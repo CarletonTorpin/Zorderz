@@ -6,9 +6,9 @@ that one source the hub builds:
   * the allowed vocabulary (products, work types, tags, people, areas),
   * the spec-writer and caption prompts (Core templates + the business's wording),
   * the JSON schema the model is forced to follow,
-  * colours and the `vocab` op the plugin fills its chips from.
+  * colours and the `vocab` op the website fills its chips from.
 With no pack the vocabulary is empty and every question is refused as
-"not configured": the Core default never invents a business's facts.
+"not configured".
 """
 import copy
 import json
@@ -18,26 +18,27 @@ from pathlib import Path
 
 import yaml
 
+from .lead_sources import EXISTING, history_of
+from .notes_dates import read_holidays
+
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 PACK_FILES = ("profile", "catalog", "parties", "territories", "mappings", "rules")
 
 # Splits that exist for every business. Tag-group splits are added from the pack.
 CORE_SPLITS = ["none", "product", "work_type", "salesperson", "area", "lead_source", "original_source", "referral_partner", "account",
-               "payment"]   # paid / unpaid / draft, from the invoice's own FreshBooks status
-TERRITORY_LABELS = {"safety_site": "Safety site", "safety_council": "Safety council"}   
+               "payment"]   # paid / unpaid / draft, from the invoice's own status in the billing system
+TERRITORY_LABELS = {"community": "Community", "district": "District"}
 PLACE_LABELS = {"tax_area": "Sales tax area", "coast_band": "Distance to the coast",            
                 "coast": "Coastal or inland",                                                   
                 "region": "Region"}                                                             
-COAST_SPLITS = ("coast_band", "coast")       # offered only where the region pack declares a coastline
 
 
-def _coast_known():
-    """Does the region pack declare a coast layer? Without one there is no distance to the coast to split by."""
-    try:
-        from . import region as R
-        return R.current().has("coast")
-    except Exception:
-        return False
+def _coast_splits():
+    """The coast splits this region has: the bands of distance where it declares a coastline, and coastal or inland where it
+    also says how wide the coast is (region.json coast_side_miles)."""
+    from . import region as R
+    reg = R.current()
+    return ("coast_band",) + (("coast",) if reg.coast_side_miles else ()) if reg.has("coast") else ()
 
 
 CORE_SPLIT_HINTS = {
@@ -98,7 +99,7 @@ class Pack:
     aliases: dict = field(default_factory=dict)
     places: dict = field(default_factory=dict)  # {town: (lat, lon)} for maps
     zips: dict = field(default_factory=dict)  # {zip5: short name} the map can draw
-    territory_splits: list = field(default_factory=list)  # ["safety_site", "safety_council"]
+    territory_splits: list = field(default_factory=list)  # ["community", "district"]
     place_splits: list = field(default_factory=list)  # ["tax_area", "coast_band"]
     regions: dict = field(default_factory=dict)  # {region: [towns]} -- every town in one
     region_words: dict = field(default_factory=dict)  # {phrase: [regions and/or towns]}
@@ -109,10 +110,16 @@ class Pack:
     include_unpaid_default: bool = True
     bundle_product: str = ""                          # the product a bundled line starts as
     drill_min_jobs: int = 0                           # rules.yml; 0 = Core's compute.MIN_JOBS
+    closed_days: dict = field(default_factory=dict)   # rules.yml charts.closed_days -- {name: rule}, days nothing is billed
     prospect: dict = field(default_factory=dict)      # rules.yml charts.prospect -- product lines, their job
                                                       # families, words and default weights; the origin
     text: dict = field(default_factory=dict)          # the pack's prompt wording
     source: str = ""
+
+    @property
+    def existing_source(self):
+        """The lead-source group of people who bought before, by the pack's own name (lead_sources.yml)."""
+        return self.text.get("existing_source") or EXISTING
 
     # ------------------------------------------------------------ vocabulary
     @property
@@ -125,9 +132,9 @@ class Pack:
 
     @property
     def offered_place_splits(self):
-        """The pack's place splits this region can answer (no coast splits without a coastline)."""
-        coast = _coast_known()
-        return [s for s in self.place_splits if coast or s not in COAST_SPLITS]
+        """The pack's place splits this region can answer."""
+        here = _coast_splits()
+        return [s for s in self.place_splits if s in here or s not in ("coast_band", "coast")]
 
     @property
     def splits(self):
@@ -276,6 +283,9 @@ class Pack:
             "salespeople_line": ", ".join(self.salespeople),
             "not_recorded": self.not_recorded,
             "lead_source_groups": t.get("lead_source_groups", "(as recorded)"),
+            "lead_source_words": t.get("lead_source_words", ""),
+            "existing_source": self.existing_source,
+            "history_source": t.get("history_source", history_of(self.existing_source)),
             "salespeople_note": t.get("salespeople_note", ""),
             "salesperson_names_rule": self._names_rule(),
             "town_example_line": ", ".join(t.get("town_examples", self.areas[:12])),
@@ -393,6 +403,16 @@ def _region_label(split, defaults):
     return lab or defaults.get(split, split)
 
 
+def _source_words(path, groups):
+    """What the model is told people say for a lead source: terms.yml charts.sources, as '"google ad", "adwords" = Google
+    Ads; ...'. "" when the pack names none."""
+    try:
+        said = ((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("charts") or {}).get("sources") or {}
+        return "; ".join(", ".join(f'"{w}"' for w in list(ws)[:8]) + f" = {g}" for g, ws in said.items() if ws and g in groups)
+    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+        return ""
+
+
 def _names(parties):
     """parties.yml charts.salesperson_names: {initials: [names]}. Only initials
     already listed under salespeople count; names must be plain words."""
@@ -470,7 +490,7 @@ def _prospect(raw):
         out["hung_within_days"] = raw["hung_within_days"]
     o = raw.get("origin")
     if isinstance(o, dict) and o.get("street") and o.get("zip"):
-        out["origin"] = {"street": str(o["street"]), "zip": str(o["zip"])[:5], "label": str(o.get("label") or "the shop")}
+        out["origin"] = {"street": str(o["street"]), "zip": str(o["zip"])[:5], "label": str(o.get("label") or "the starting point")}
     return out
 
 
@@ -501,9 +521,13 @@ def load_pack(folder):
     text["data_coverage"] = rules.get("data_coverage", "")
     ls = folder / "lead_sources.yml" if folder else None          
     if ls and ls.exists():
+        from .lead_sources import NEW_UNKNOWN, OTHER, existing, from_history
         grp = list(((yaml.safe_load(ls.read_text()) or {}).get("groups") or {}).keys())
-        from .lead_sources import NEW_UNKNOWN                     # one name, from lead_sources
-        text["lead_source_groups"] = " | ".join(grp + ["Existing Customer - from history", NEW_UNKNOWN, "Other"])
+        text["existing_source"], text["history_source"] = existing(folder), from_history(folder)
+        text["lead_source_groups"] = " | ".join(grp + [text["history_source"], NEW_UNKNOWN, OTHER])
+        said = _source_words(folder / "terms.yml", grp)
+        if said:
+            text.setdefault("lead_source_words", said)
     text["salespeople_note"] = parties.get("note", "")
     text["town_examples"] = terr.get("prompt_examples") or []
     text["town_rules"] = terr.get("prompt_rules", "")
@@ -528,7 +552,7 @@ def load_pack(folder):
         territory_splits=[x for x in (terr.get("territory_splits") or []) if x in TERRITORY_LABELS],
         place_splits=[x for x in (terr.get("place_splits") or []) if x in PLACE_LABELS],
         regions={str(k): [str(t) for t in (v or [])] for k, v in (terr.get("regions") or {}).items()},
-        # keys lose a leading "the" like every lookup does ("the mountains" never matched "mountains")
+        # keys lose a leading "the", as every lookup does ("the mountains" and "mountains" are one)
         region_words={re.sub(r"^\s*the\s+", "", str(k).strip(), flags=re.I).casefold(): [str(t) for t in (v or [])]
                       for k, v in (terr.get("region_words") or {}).items()},
         zips={str(k).zfill(5): str(v or "") for k, v in (terr.get("zips") or {}).items()
@@ -540,6 +564,7 @@ def load_pack(folder):
         include_unpaid_default=bool(rules.get("include_unpaid_default", True)),
         bundle_product=catalog.get("bundle_product", ""),
         drill_min_jobs=_min_jobs(rules.get("drill_min_jobs")),
+        closed_days=read_holidays(rules.get("closed_days")),
         prospect=_prospect(rules.get("prospect")),
         text=text,
         source=str(folder or ""),

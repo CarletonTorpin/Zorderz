@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Template - the agreement's words, loaded, checked and rendered. [CORE mechanism; the words are the business's]
+ * ZAGR_Template - the agreement's words, loaded, checked and rendered. The words are the business's.
  *
  * A template is a folder: <version>/manifest.json names the version, the language its words are written in, the
  * sections, and optionally the page order ("order"), the sections that wait for the buyer's answers ("age_sections"),

@@ -10,7 +10,7 @@ only: no names, addresses, money or invoice numbers, so it may leave this comput
   hits    = every synonym of the family's slots + the colors, longest first, on word boundaries,
             never overlapping an earlier hit;
   sizes   = a slot with `needs_next` words counts only when one follows within two words of the same clause
-            and the word before is not a number ("35 1/2" is a measurement);
+            and the word before is not a number ("10 1/2" is a measurement);
   colors  = slot from the words after it in the same clause (color_context), else the family default.
 """
 import collections

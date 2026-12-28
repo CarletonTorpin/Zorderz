@@ -2,16 +2,15 @@
 /**
  * Nutshell CRM — READ-ONLY client.
  *
- * Talks to Nutshell's REST API (https://developers.nutshell.com) from the server, with the API key kept in the
- * plugin settings (or a wp-config constant) — the phone never sees it. This class has exactly one transport
- * method, get(), and it only ever sends GET requests: nothing in the plugin can create, change, tag or delete
- * anything in Nutshell. Tagging customers would be a separate, explicit step.
+ * Talks to Nutshell's REST API (https://developers.nutshell.com) from the server, with the login the platform keeps
+ * (Zorderz -> Credentials); the phone never sees it. This class has exactly one transport method, get(), and it only
+ * ever sends GET requests: nothing in this app can create, change, tag or delete anything in Nutshell.
  *
  * Auth: HTTP Basic — username = the Nutshell login email of the person who created the key, password = the key.
  * A key made with "API access" is enough; "user impersonation" would only be needed to act as another user.
  *
  * What it reads: users (to pick whose customers to check), People (/rest/contacts), Companies (/rest/accounts),
- * Leads (/rest/leads — and the People/Companies behind them), and it can read Products, Notes and Tags.
+ * Leads (/rest/leads — and the People/Companies behind them).
  * What it keeps: an "address index" for the chosen user — normalized address keys + Nutshell IDs, no names —
  * for 10 minutes, so repeated checks do not hammer Nutshell. Customer names are fetched live for the matches only
  * and are never written to the database.
@@ -38,7 +37,7 @@ class ZDH_Nutshell {
 	}
 
 	/**
-	 * [email, key]: the ONE Nutshell login the platform keeps (Zorderz -> Settings). This app holds no copy
+	 * [email, key]: the ONE Nutshell login the platform keeps (Zorderz -> Credentials). This app holds no copy
 	 * and shows no key box. ZDH_NUTSHELL_BASE (tests) may point the client at a mock.
 	 */
 	public static function creds() {
@@ -130,14 +129,22 @@ class ZDH_Nutshell {
 
 	/* ----------------------------------------------------------- transport */
 
+	/** What went wrong the last time get() was asked, in the service's own words: for an administrator's checks only. */
+	private static $why = '';
+
+	public static function why( $e ) {
+		return '' !== self::$why ? self::$why : $e->get_error_message();
+	}
+
 	/**
-	 * The only way this plugin talks to Nutshell: an authenticated GET.
+	 * The only way this app talks to Nutshell: an authenticated GET.
 	 * Returns the decoded JSON (array) or a WP_Error. Retries once on a network error, up to twice on 429/5xx.
 	 */
 	public static function get( $path, $query = array(), $timeout = 20 ) {
+		self::$why = '';
 		list( $email, $key ) = self::creds();
 		if ( $email === '' || $key === '' ) {
-			return new WP_Error( 'nutshell_not_configured', __( 'The CRM is not set up yet: add the login email and API key on Zorderz → Settings.', 'zorderz' ) );
+			return new WP_Error( 'nutshell_not_configured', __( 'The CRM is not set up yet: add the login email and API key on Zorderz → Credentials.', 'zorderz' ) );
 		}
 		if ( ! preg_match( '#^https://#', self::base() ) && ! ( defined( 'ZDH_NUTSHELL_BASE' ) && ZDH_NUTSHELL_BASE ) ) {
 			return new WP_Error( 'nutshell_insecure', 'Nutshell must be reached over https.' );
@@ -166,7 +173,10 @@ class ZDH_Nutshell {
 				if ( $tries < 2 ) {
 					continue;
 				}
-				return new WP_Error( 'nutshell_network', __( 'Could not reach the CRM: ', 'zorderz' ) . $resp->get_error_message() );
+				// the card says what to do; what happened stands on the administrator's own check, and its kind in the log
+				self::$why = __( 'Could not reach the CRM: ', 'zorderz' ) . $resp->get_error_message();
+				error_log( 'Zorderz Doorhangers: the CRM gave no answer (' . $resp->get_error_code() . ').' );
+				return new WP_Error( 'nutshell_network', __( 'The CRM did not answer. Please try again in a minute.', 'zorderz' ) );
 			}
 			$code = (int) wp_remote_retrieve_response_code( $resp );
 			$body = (string) wp_remote_retrieve_body( $resp );
@@ -187,10 +197,14 @@ class ZDH_Nutshell {
 			}
 			if ( $code >= 400 ) {
 				$msg = is_array( $json ) ? self::error_text( $json ) : substr( wp_strip_all_tags( $body ), 0, 200 );
-				return new WP_Error( 'nutshell_http_' . $code, 'Nutshell error ' . $code . ( $msg !== '' ? ': ' . $msg : '' ) );
+				self::$why = 'Nutshell error ' . $code . ( $msg !== '' ? ': ' . $msg : '' );
+				error_log( 'Zorderz Doorhangers: the CRM refused a question (HTTP ' . $code . ', ' . strlen( $body ) . ' bytes).' );
+				/* translators: %d: the number of the error, such as 400. */
+				return new WP_Error( 'nutshell_http_' . $code, sprintf( __( 'The CRM could not answer that (%d). Please try again in a minute. If it says so again, tell an administrator.', 'zorderz' ), $code ) );
 			}
 			if ( ! is_array( $json ) ) {
-				return new WP_Error( 'nutshell_bad_json', 'Nutshell sent something that is not JSON (HTTP ' . $code . ').' );
+				self::$why = 'Nutshell sent something that is not JSON (HTTP ' . $code . ').';
+				return new WP_Error( 'nutshell_bad_json', __( 'The CRM answered in a way the app cannot use. Please try again in a minute.', 'zorderz' ) );
 			}
 			return $json;
 		}
@@ -262,24 +276,6 @@ class ZDH_Nutshell {
 		} );
 		set_transient( 'zdh_nutshell_users', $out, HOUR_IN_SECONDS );
 		return $out;
-	}
-
-	/** Products (name, SKU, price) — read only; not used by the cross-check but available for later. */
-	public static function products( $q = '' ) {
-		$r = self::get( 'products', $q !== '' ? array( 'q' => $q ) : array() );
-		return is_wp_error( $r ) ? $r : self::rows( $r, 'products' );
-	}
-
-	/** Tags of one entity type (contacts / accounts / leads). Read only. */
-	public static function tags( $type ) {
-		$r = self::get( 'tags', array( 'filter' => array( 'tagType' => $type ) ) );
-		return is_wp_error( $r ) ? $r : self::rows( $r, 'tags' );
-	}
-
-	/** One page of notes (newest first as Nutshell returns them). Read only. */
-	public static function notes( $page = 0, $limit = 50 ) {
-		$r = self::get( 'notes', array( 'page' => array( 'limit' => (int) $limit, 'page' => (int) $page ) ) );
-		return is_wp_error( $r ) ? $r : self::rows( $r, 'notes' );
 	}
 
 	/**
@@ -595,7 +591,8 @@ class ZDH_Nutshell {
 			if ( $unit === '' && $a2 !== '' && preg_match( '/^(?:#|apt\.?|apartment|unit|ste\.?|suite|spc|space|no\.?|lot|bldg\.?)?\s*#?\s*([0-9a-z][0-9a-z\-]{0,7})$/i', $a2, $m ) ) {
 				$unit = $m[1];
 			}
-			$zip  = preg_match( '/^\s*(\d{5})/', $pc, $m ) ? $m[1] : $zip_in;
+			$zip  = ZDZ_Postcode::show( ZDZ_Postcode::at_start( $pc )[0] );
+			$zip  = '' !== $zip ? $zip : $zip_in;
 			$disp = $one_line !== '' && $a1 === $one_line ? $one_line : $a1 . ( $a2 !== '' ? ' ' . $a2 : '' ) . ( $city !== '' && false === stripos( $a1, $city ) ? ', ' . $city : '' ) . ( $zip !== '' && false === strpos( $a1, $zip ) ? ' ' . $zip : '' );
 			$out[] = array(
 				'k' => ZDH_DB::match_key( $number, $street, '' ),
@@ -868,7 +865,7 @@ class ZDH_Nutshell {
 
 		// misspelled streets in Nutshell ("4400 Exampel St" typed into a lead). Stricter than the Lookup:
 		// ZIP on both sides and equal, house number equal, unit ignored, one clearly-closest street on file, and the
-		// Nutshell address must NOT exist as written on the county map. Such matches are labelled "spelling".
+		// Nutshell address must NOT exist as written on the address map. Such matches are labelled "spelling".
 		$fuzzy_rows = array();
 		foreach ( $idx['rows'] as $row ) {
 			if ( isset( $found[ $row['i'] ] ) || $row['z'] === '' || ! preg_match( '/^(\d+[a-z]?)\s+(.+?)(?:\s+#\S+)?$/', (string) $row['k'], $mm ) ) {
@@ -993,13 +990,13 @@ class ZDH_Nutshell {
 		$out = array( 'configured' => self::configured(), 'endpoint' => self::base(), 'read_only' => true );
 		if ( ! self::has_key() ) {
 			$out['ok']    = false;
-			$out['error'] = __( 'Add the CRM login email and API key first (Zorderz → Settings).', 'zorderz' );
+			$out['error'] = __( 'Add the CRM login email and API key first (Zorderz → Credentials).', 'zorderz' );
 			return $out;
 		}
 		$u = self::users( true );
 		if ( is_wp_error( $u ) ) {
 			$out['ok']    = false;
-			$out['error'] = $u->get_error_message();
+			$out['error'] = self::why( $u );
 			return $out;
 		}
 		$out['ok']    = true;
@@ -1024,7 +1021,7 @@ class ZDH_Nutshell {
 		$out['owner_filter'] = array( 'contacts' => self::owner_key( 'contacts' ), 'accounts' => self::owner_key( 'accounts' ), 'leads' => self::owner_key( 'leads' ) );
 		$idx = self::index( $owner, true );
 		if ( is_wp_error( $idx ) ) {
-			$out['index_error'] = $idx->get_error_message();
+			$out['index_error'] = self::why( $idx );
 		} else {
 			$out['records']      = $idx['counts'];
 			$out['filtered_by']  = $idx['filtered'];

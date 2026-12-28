@@ -1,0 +1,69 @@
+/* Zorderz Jobs - photos: on a job's card, in a job's photo sheet and on an opened Project (assets/js/photos.js).
+   Theme tokens only; phone first. Text takes an ink made for text (--sys-text, --sys-text-sec), 14px or more; a button
+   is 44px to press. Nothing here moves. */
+.zjobp { color: var(--sys-text); }
+.zjobp [hidden] { display: none; }
+.zjobp h4 { margin: 0; }
+.zjobp h5 { margin: 0; font-size: var(--zdz-type-meta, 14px); font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text); }
+.zjobp-card { display: flex; flex-direction: column; gap: 8px; }
+.zjobp-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.zjobp-part, .zjobp-sec { display: flex; flex-direction: column; gap: 6px; margin-top: var(--ref-space-2, 8px); }
+
+.zjobp-btn {
+	display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px;
+	border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-bg); color: var(--sys-text);
+	font: inherit; font-size: var(--ref-font-sm, 14px); font-weight: var(--sys-font-wt-sb, 600); cursor: pointer; touch-action: manipulation;
+}
+.zjobp-btn:hover:not(:disabled) { border-color: var(--sys-brand); }
+.zjobp-btn:focus-visible, .zjobp-shot:focus-visible, .zjobp-x:focus-visible, .zjobp-docs a:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }
+.zjobp-btn:disabled { opacity: .55; cursor: default; }
+.zjobp-btn svg, .zjobp-btn i { width: 18px; height: 18px; flex: none; }
+.zjobp-btn.is-main { background: var(--sys-brand); border-color: var(--sys-brand); color: var(--sys-text-brand, #fff); }
+.zjobp-btn.is-quiet { border-color: transparent; background: none; color: var(--sys-text-sec); padding: 8px 6px; }
+.zjobp-btn[data-sure="1"] { border-color: var(--sys-error); color: var(--sys-text); background: var(--sys-tint-error-bg, var(--sys-bg)); }
+
+.zjobp-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.zjobp-tile { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.zjobp-shot {
+	display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1; overflow: hidden;
+	border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-bg-alt); color: var(--sys-text-sec);
+}
+.zjobp-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.zjobp-shot svg, .zjobp-shot i { width: 28px; height: 28px; }
+.zjobp-says { font-size: var(--zdz-type-meta, 14px); color: var(--sys-text); overflow-wrap: anywhere; }
+.zjobp-who, .zjobp-note { font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zjobp-tileacts { display: flex; flex-wrap: wrap; gap: 6px; }
+.zjobp-tileacts .zjobp-btn { flex: 1 1 auto; }
+.zjobp-note, .zjobp-msg { margin: 0; line-height: 1.4; }
+.zjobp-msg { font-size: var(--ref-font-sm, 14px); color: var(--sys-text); outline: none; }
+.zjobp-msg:empty { display: none; }
+.zjobp-docs { margin: 0; padding-left: 18px; font-size: var(--ref-font-sm, 14px); }
+.zjobp-docs li { margin: 6px 0; overflow-wrap: anywhere; }
+.zjobp-docs a { color: var(--sys-text); }
+
+/* How to get in: the opened job's access notes with its codes, and an opened Project's codes by what they belong to. */
+.zjobp-access {
+	display: flex; align-items: flex-start; gap: 8px; padding: 8px 11px; border: 1px solid var(--sys-tint-border, transparent); border-radius: var(--ref-radius-sm, 8px);
+	background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); line-height: 1.4; overflow-wrap: anywhere;
+}
+.zjobp-dialog .zjobp-access { margin-bottom: 10px; }
+.zjobp-access > svg, .zjobp-access > i { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.zjobp-notes { white-space: pre-line; }
+.zprj-code-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: var(--ref-font-sm, 14px); }
+.zprj-code-row .zdz-sealed { margin: 0; }
+
+/* The sheet: under Media's viewer and the camera, over everything else. */
+.zjobp-overlay { position: fixed; inset: 0; z-index: 100000; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--sys-overlay, rgba(0, 0, 0, .5)); }
+.zjobp-dialog {
+	display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 720px; max-height: 92vh; overflow: auto; overscroll-behavior: contain;
+	padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px)); background: var(--sys-surface, var(--sys-bg)); color: var(--sys-text);
+	border: 1px solid var(--sys-border); border-radius: var(--ref-radius-lg, 16px); font-size: var(--ref-font-sm, 14px);
+}
+.zjobp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.zjobp-head h3 { margin: 0; font-size: var(--ref-font-lg, 18px); }
+.zjobp-x { min-width: 44px; min-height: 44px; border: 0; background: none; color: var(--sys-text); font-size: 26px; line-height: 1; border-radius: var(--ref-radius-sm, 8px); cursor: pointer; }
+.zjobp-sec h4 { margin-top: var(--ref-space-2, 8px); font-size: var(--ref-font-base, 16px); }
+@media (max-width: 480px) {
+	.zjobp-overlay { align-items: flex-end; padding: 0; }
+	.zjobp-dialog { max-height: 94vh; border-radius: var(--ref-radius-lg, 16px) var(--ref-radius-lg, 16px) 0 0; }
+}

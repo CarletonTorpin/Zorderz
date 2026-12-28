@@ -11,8 +11,6 @@
  *     ask the write gate. The relationship ladder itself runs with the real permission engine in its own process:
  *     zorderz-apps/apps/jobs/tests/test-reading-grant.php.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -73,14 +71,20 @@ final class JobsConfirmedPeopleTest extends TestCase {
 
 		$ajax = self::jobs( 'class-zjob-projects-ajax.php' );
 		$this->assertStringContainsString( 'may_view_project( $uid, $p )', $ajax );
-		$this->assertStringContainsString( "'confirmed' => true", $ajax, 'the list carries the Projects the person is confirmed on' );
+		$this->assertStringContainsString( 'ZJOB_Part_Search::page( $uid,', $ajax );
+		$this->assertStringContainsString( "'confirmed' => true", self::jobs( 'parts/class-zjob-part-search.php' ), 'the list carries the Projects the person is confirmed on' );
 	}
 
 	public function test_acting_paths_keep_the_write_gate(): void {
 		$this->assertStringContainsString( 'actor_may_use_project( $viewer, $project )', self::jobs( 'class-zjob-appointment-link.php' ) );
 		$this->assertStringContainsString( 'actor_may_use_project( $viewer, $project )', self::jobs( 'class-zjob-schedule-context.php' ) );
-		$this->assertStringContainsString( 'actor_may_use_project( $uid, $project )', self::jobs( 'class-zjob-project-orders.php' ) );
-		$this->assertStringContainsString( 'actor_may_use_project( $uid, $project )', self::jobs( 'class-zjob-order-paper.php' ) );
+		// A material order is acted on by one of its sides, and seeing the Project makes nobody a side of it: a tie counted
+		// without the reading grant does, or an administrator who named them to order materials.
+		$orders = self::jobs( 'class-zjob-project-orders.php' );
+		$this->assertStringContainsString( 'Zjob_Project_Visibility::relationship( $uid, $project, false )', $orders );
+		$this->assertStringContainsString( 'may_view_project( $uid, $project ) && array() !== self::sides( $uid, $project )', $orders );
+		$this->assertStringContainsString( "if ( ! \$sides && ! ( \$stock && 'approve' === \$op && self::may_approve( \$uid ) ) )", $orders, 'without a side nothing is done' );
+		$this->assertStringContainsString( "\$sides = ZJOB_Project_Orders::sides( \$uid, \$project );\n\t\tif ( ! \$sides ) {", self::jobs( 'class-zjob-order-paper.php' ) );
 		$vis = self::jobs( 'class-zjob-project-visibility.php' );
 		$this->assertStringContainsString( "\$tie = \$for_reading ? self::confirmed_tie( \$viewer, \$project ) : '';", $vis, 'a write gate never counts a confirmed step' );
 	}

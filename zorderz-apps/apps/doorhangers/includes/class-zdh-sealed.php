@@ -33,6 +33,24 @@ class ZDH_Sealed {
 		}
 		add_filter( 'zdz_sealed_may_open', array( __CLASS__, 'may_open' ), 10, 3 );
 		add_filter( 'zdz_register_capabilities', array( __CLASS__, 'guard_verbs' ), 1000 );
+		add_filter( 'zdz_sealed_scan_sources', array( __CLASS__, 'scan_sources' ), 30 );
+	}
+
+	/** zdz_sealed_scan_sources: where an older code may still stand in this app's words (ZDZ_Sealed_Scan). */
+	public static function scan_sources( $s ) {
+		$s = is_array( $s ) ? $s : array();
+		if ( class_exists( 'ZDH_DB' ) ) {
+			$s['zdh_drops'] = array(
+				'app'   => __( 'Doorhangers', 'zorderz' ),
+				'what'  => __( 'Routes: notes and description', 'zorderz' ),
+				'table' => ZDH_DB::t_drops(),
+				'cols'  => array( 'notes' => 'text', 'description' => 'text' ),
+				'scope' => static function ( $r ) {
+					return self::scope( (int) $r['id'] );
+				},
+			);
+		}
+		return $s;
 	}
 
 	/**
@@ -146,9 +164,8 @@ class ZDH_Sealed {
 	}
 
 	/**
-	 * The codes in $text: the vault's reader when the vault is on, less door sizes ("door #3080" is a door's
-	 * size, not a code: a "door" match counts only when its words say code, pin, combo or key); the fallback reader
-	 * otherwise. [[start, len, kind, words]]
+	 * The codes in $text: the vault's reader when the vault is on, less a door's own number or size (a
+	 * "door" match counts only when its words say code, pin, combo or key); the fallback reader otherwise. [[start, len, kind, words]]
 	 */
 	public static function spans( $text ) {
 		if ( ! is_string( $text ) || '' === $text ) {

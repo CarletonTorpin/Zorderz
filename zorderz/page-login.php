@@ -12,6 +12,11 @@
  * @package Zorderz
  */
 
+// A sign-in form's key, or one person's code: no page cache keeps a copy.
+if ( class_exists( 'ZDZ_Form_Keys' ) ) {
+	ZDZ_Form_Keys::not_kept();
+}
+
 // ── Bridge interstitial mode ────────────────────────────────────────────
 // This fires when Safari redirects here after Magic Login validates the token.
 // The user is already authenticated in Safari. We show a confirmation with
@@ -28,10 +33,8 @@ if ( $is_bridge ) {
 	// now, so it can open right here; the Home Screen app steps stay below.
 	$bridge_next = class_exists( 'ZDZ_Login_Next' ) ? ZDZ_Login_Next::clean( isset( $_GET['zdz_next'] ) ? wp_unslash( (string) $_GET['zdz_next'] ) : '' ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- ZDZ_Login_Next::clean() keeps only a same-site path matching ^/[A-Za-z0-9/_.-]*$ and returns '' for anything else
 
-	// The login/bridge card is white, so it wants the DARK-ink wide lockup. The
-	// Business Profile is authoritative; the theme mods below are the pre-profile
-	// way of setting a logo and stay as a fallback so an existing install does
-	// not lose its artwork the day it upgrades.
+	// The login/bridge card is white, so it wants the DARK-ink wide lockup: the
+	// Business Profile's, else a logo set in the Customizer.
 	$login_logo_url = '';
 	if ( class_exists( 'ZDZ_Business_Profile' ) ) {
 		$login_logo_url = ZDZ_Business_Profile::logo( 'wide', 'light' )['url'];
@@ -45,8 +48,8 @@ if ( $is_bridge ) {
 	}
 
 	// Brand ramp top colour, for the browser-chrome tint and as the gradient's
-	// resolved default. The Business Profile ramp is authoritative; the platform
-	// default (--ref-brand-600, #433FBD) is the neutral fallback when unset.
+	// resolved default: the Business Profile's ramp, else the platform's own
+	// (--ref-brand-600, #433FBD).
 	$brand_top = '#433FBD';
 	if ( class_exists( 'ZDZ_Business_Profile' ) ) {
 		$ramp = ZDZ_Business_Profile::get( 'brand.ramp', array() );
@@ -88,7 +91,7 @@ if ( $is_bridge ) {
 			background:#ECFDF5;border-radius:50%;display:flex;
 			align-items:center;justify-content:center;
 		}
-		.bridge-icon svg{color:#059669;width:32px;height:32px}
+		.bridge-icon svg{color:#047857;width:32px;height:32px}
 		.bridge-title{font-size:20px;font-weight:700;margin-bottom:8px;color:#111827}
 		.bridge-next{margin:4px 0 22px}
 		.bridge-next-btn{display:block;width:100%;padding:14px 18px;border-radius:12px;background:#2563eb;color:#fff;
@@ -240,9 +243,9 @@ if ( $is_bridge ) {
  * Write the bridge token to CacheStorage as a best-effort supplemental mechanism.
  * Note: On modern iOS (16+), CacheStorage is isolated between Safari and the
  * standalone PWA, so this may not be picked up. The primary mechanisms are:
- *   - REST API polling (warm start,)
- *   - Short login code (cold start,)
- * Kept for backward compatibility with any iOS versions that DO share CacheStorage.
+ *   - REST API polling (warm start)
+ *   - Short login code (cold start)
+ * It still helps on an iOS version that shares CacheStorage.
  */
 (function(){
 	try {
@@ -283,7 +286,7 @@ if ( is_user_logged_in() ) {
 $zdz_login_next = class_exists( 'ZDZ_Login_Next' ) ? ZDZ_Login_Next::remember( ZDZ_Login_Next::from_request() ) : '';
 
 // Same resolution as the bridge card above: white surface, so dark ink.
-// Business Profile first, pre-profile theme mods as the fallback.
+// Business Profile first, then the Customizer.
 $login_logo_url = '';
 if ( class_exists( 'ZDZ_Business_Profile' ) ) {
 	$login_logo_url = ZDZ_Business_Profile::logo( 'wide', 'light' )['url'];
@@ -302,6 +305,18 @@ $bridge_redirect = add_query_arg( 'zdz_bridge_request_id', '__ZDZ_REQUEST_ID__',
 if ( '' !== $zdz_login_next ) {
 	$bridge_redirect = add_query_arg( 'zdz_next', rawurlencode( $zdz_login_next ), $bridge_redirect );
 }
+
+// The same title at every address: the sign-in page answers all of them, and tells nothing of what is there.
+add_filter(
+	'document_title_parts',
+	static function () {
+		return array(
+			'title' => __( 'Sign in', 'zorderz' ),
+			'site'  => class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::name() : get_bloginfo( 'name' ),
+		);
+	},
+	PHP_INT_MAX
+);
 
 // We include the header so WP enqueues styles/scripts, then overlay everything.
 get_header(); ?>
@@ -472,7 +487,7 @@ get_header(); ?>
 		padding: 0 !important;
 		overflow: hidden !important;
 	}
-	/* Kill any plugin-injected left/right borders (blue stripe bug) */
+	/* No left or right border from the sign-in plugin's own styles */
 	.magic-login-section *,
 	.magic-login-section .magic-login-form * {
 		border-left-style: none !important;
@@ -557,8 +572,7 @@ get_header(); ?>
 		color: var(--ref-brand-600, #2563eb);
 		text-decoration: underline;
 	}
-	/* demoted "Already have a code?" affordance — quiet, secondary,
-	   sits beneath the email→code hero. Hidden once the code block is shown. */
+	/* "Already have a code?": quiet, beneath the email box. Hidden once the code box is shown. */
 	.zdz-have-code-link {
 		display: block;
 		width: 100%;
@@ -663,16 +677,14 @@ get_header(); ?>
 				<svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
 					<path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
 				</svg>
-				<h1><?php esc_html_e( 'Zorderz', 'zorderz' ); ?></h1>
+				<h1><?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::name() : get_bloginfo( 'name' ) ); ?></h1>
 				<p><?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::get( 'identity.tagline', get_bloginfo( 'description' ) ) : get_bloginfo( 'description' ) ); ?></p>
 			<?php endif; ?>
 		</div>
 
-		<!-- Email/link login form — demoted to a secondary option (hidden by
-		     default). The email is now code-only, so code entry is primary; this
-		     remains available via "Use email login instead" for anyone who wants
-		     the link form. The shortcode still renders so the OTP "Send me a code"
-		     path has its email source and Magic Login stays wired. -->
+		<!-- The email-link form, hidden until "Use email login instead" is pressed: the
+		     code below is the way in this page offers first. The shortcode is rendered
+		     either way, because "Send me a code" fills its email from it. -->
 		<div id="zdz-login-form-wrap" style="display:none;">
 		<?php if ( function_exists( 'magic_login' ) || shortcode_exists( 'magic_login_form' ) ) : ?>
 			<div class="magic-login-section">
@@ -683,21 +695,15 @@ get_header(); ?>
 		<?php endif; ?>
 		</div>
 
-		<!-- Toggle kept in the DOM for the JS handlers but hidden — code entry is
-		     now the default view, so there's nothing to toggle TO on load. -->
+		<!-- The way back to the code from the email-link form; hidden while the code is shown. -->
 		<button type="button" class="zdz-code-toggle" id="zdz-code-toggle" style="display:none;">Have a login code? Or send one instead →</button>
 
-		<!-- PRIMARY view: code login. Shown by default (`active`). Ordered the way
-		     a user actually does it: request a code (email) first, then enter it.
- login streamline: ONE input on screen at a time. The email →
-		     "Send me a code" request is the always-visible hero; the 6-digit code
-		     field is collapsed behind a demoted "Already have a code?" link so the
-		     two inputs no longer compete. (Auth plumbing unchanged — same IDs,
-		     same handlers, same endpoints.) -->
+		<!-- Sign-in by code, shown first (`active`), in the order a person does it: ask for a
+		     code by email, then enter it. One input on screen at a time: the box for the code
+		     stays closed behind "Already have a code?" until it is wanted. -->
 		<div class="zdz-code-entry active" id="zdz-code-entry">
 
-			<!-- Step 1 — request a code: enter email → code-only email is sent.
-			     This is the hero and is always visible on load. -->
+			<!-- Step 1: enter your email, and an email with a code is sent. -->
 			<div id="zdz-otp-section" style="text-align:center;">
 				<div class="zdz-code-entry-label">Enter your email to get a login code</div>
 				<input type="email" class="zdz-otp-email" id="zdz-otp-email" placeholder="Enter your email"
@@ -710,9 +716,7 @@ get_header(); ?>
 				<div class="zdz-otp-error" id="zdz-otp-error" style="font-size:14px;color:#dc2626;margin-top:8px;display:none;"></div>
 			</div>
 
-			<!-- Demoted secondary affordance: reveals the code field below. Hidden
-			     once the code block is showing (and after a code is sent, since the
-			     send handler reveals the block directly). -->
+			<!-- Opens the box for the code below; hidden while that box is open. -->
 			<button type="button" class="zdz-have-code-link" id="zdz-have-code-link">Already have a code?</button>
 
 			<!-- The way in when the sign-in email can't arrive: a backup address, or a one-time code a person
@@ -845,10 +849,8 @@ get_header(); ?>
 	}
 
 	// ── Unified login flow ──
-	// The OTP code is now injected into the Magic Login email via wp_mail filter.
-	// After the magic link form submits, we auto-transition to the code entry
-	// view since the user will receive ONE email with both the link and the code.
-	// The "Send me a code" button is kept as a fallback for direct code requests.
+	// The email of the Magic Login form carries the code too (a wp_mail filter adds it), so once that
+	// form is sent the page opens the box for the code. "Send me a code" asks for a code alone.
 	function initOTPMode() {
 		var otpSection = document.getElementById('zdz-otp-section');
 		var codeToggle = document.getElementById('zdz-code-toggle');
@@ -866,8 +868,7 @@ get_header(); ?>
 			}
 		}
 
-		// After the magic link form submits, auto-show code entry
-		// since the email now contains both the magic link AND the OTP code
+		// Once the email-link form is sent, show the box for the code (the email holds both)
 		var magicForms = document.querySelectorAll('.magic-login-section form, .magic-login-form');
 		magicForms.forEach(function(form) {
 			form.addEventListener('submit', function() {
@@ -886,8 +887,7 @@ get_header(); ?>
 						formWrap.style.display = 'none';
 						if (toggle) toggle.style.display = 'none';
 						entry.classList.add('active');
-						// A code is on the way — hide the request form and reveal the
-						// code field directly so the user just enters what they receive.
+						// A code is on the way: hide the request form and open the box for it.
 						if (otpSection) otpSection.style.display = 'none';
 						if (haveLink) haveLink.style.display = 'none';
 						if (haveBlock) { haveBlock.style.display = 'block'; haveBlock.classList.add('active'); }
@@ -904,7 +904,7 @@ get_header(); ?>
 			codeToggle.addEventListener('click', syncEmail);
 		}
 
-		// OTP send button (fallback for direct code requests)
+		// "Send me a code"
 		otpSend.addEventListener('click', function() {
 			var email = otpEmail ? otpEmail.value.trim() : '';
 			if (!email) {
@@ -928,8 +928,7 @@ get_header(); ?>
 					otpSection.style.display = 'none';
 					var entry = document.getElementById('zdz-code-entry');
 					if (entry) entry.classList.add('active');
-					// Code is on the way: hide the demoted link and reveal the code
-					// field, and tell the user prominently to check their email.
+					// A code is on the way: open the box for it and say to check the email.
 					var haveLink  = document.getElementById('zdz-have-code-link');
 					var haveBlock = document.getElementById('zdz-have-code-block');
 					var haveLabel = document.getElementById('zdz-have-code-label');
@@ -1012,7 +1011,7 @@ get_header(); ?>
 				var statusEl = document.getElementById('zdz-bridge-status');
 				if (statusEl) statusEl.textContent = 'Logging you in…';
 				setTimeout(function() {
-					window.location.href = data.redirect || '/';
+					window.location.href = data.redirect || <?php echo wp_json_encode( home_url( '/' ) ); ?>;
 				}, 300);
 			}
 		})
@@ -1033,8 +1032,7 @@ get_header(); ?>
 
 		if (!toggle || !entry || !codeInput || !submitBtn) return;
 
-		// demoted "Already have a code?" — reveal the collapsed code
-		// field so only one input is ever visible at a time on load.
+		// "Already have a code?" opens the box for the code.
 		if (haveLink && haveBlock) {
 			haveLink.addEventListener('click', function() {
 				haveBlock.style.display = 'block';
@@ -1080,8 +1078,7 @@ get_header(); ?>
 			codeInput.focus();
 		});
 
-		// "Use email login instead": reveal the demoted email/link form and hide
-		// code entry. (Code entry is the default; this is the secondary path.)
+		// "Use email login instead": show the email-link form in place of the code.
 		if (backBtn) {
 			backBtn.addEventListener('click', function() {
 				entry.classList.remove('active');
@@ -1091,8 +1088,7 @@ get_header(); ?>
 				errorEl.style.display = 'none';
 				codeInput.value = '';
 				submitBtn.disabled = true;
-				// Re-collapse the code field and restore the demoted link so the
-				// next return to this view starts clean (one input again).
+				// Close the box for the code, so coming back starts with one input again.
 				if (haveBlock) { haveBlock.style.display = 'none'; haveBlock.classList.remove('active'); }
 				if (haveLink) haveLink.style.display = '';
 				// ... and put the help away and forget the email, so the next person at this device starts clean.
@@ -1160,7 +1156,7 @@ get_header(); ?>
 					zdzForgetEmail();   // not left for the next person at this device
 					submitBtn.textContent = 'Success!';
 					setTimeout(function() {
-						window.location.href = data.redirect || '/';
+						window.location.href = data.redirect || <?php echo wp_json_encode( home_url( '/' ) ); ?>;
 					}, 300);
 				} else {
 					var msg = (data && data.message) ? data.message : 'Invalid or expired code. Try again.';

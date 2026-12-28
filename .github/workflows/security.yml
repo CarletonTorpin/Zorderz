@@ -1,14 +1,14 @@
 name: security
 
 # The security gate for every change to Zorderz. The sentinel + unit + lint jobs are fast and
-# have no external services; they are the must-pass gates. phpcs and the WordPress-harness
-# integration tests add depth. Branch protection on main should require at least: sentinel,
-# unit, lint.
+# have no external services; they are the must-pass gates. phpcs, the tests of the page scripts,
+# of the Charts hub and of the gateways, and the WordPress-harness integration tests (a real
+# database) add depth. Branch protection on main should require at least: sentinel, unit, lint.
 
 on:
   pull_request:
   push:
-    branches: [ main, wave-a ]
+    branches: [ main ]
 
 permissions:
   contents: read
@@ -78,14 +78,13 @@ jobs:
           coverage: none
           tools: composer
       - run: composer install --no-interaction --prefer-dist
-      - name: PHP_CodeSniffer (security ruleset, changed lines only, import-baselined)
-        # Runs the security-only ruleset on changed files, subtracts the accepted extraction
-        # baseline (.github/phpcs-security-baseline.json — grandfathers the one-time pre-WPCS
-        # import), then reports ONLY findings on lines this change actually touched
-        # (phpcs-changed-lines.py). Diff-line scoping keeps a contributor answerable for their own
-        # diff while still catching a real new vulnerability; the baseline stops the initial
-        # extraction merge from lighting up hundreds of inherited (mostly false-positive) findings.
-        # See docs/SECURITY-REVIEW.md.
+      - name: PHP_CodeSniffer (security ruleset, changed lines only, accepted findings baselined)
+        # Runs the security-only ruleset on changed files, subtracts the baseline of accepted
+        # findings (.github/phpcs-security-baseline.json: each one looked at, mostly false positives),
+        # then reports ONLY findings on lines this change actually touched (phpcs-changed-lines.py).
+        # Diff-line scoping keeps a contributor answerable for their own diff while still catching a
+        # real new vulnerability; the baseline keeps an accepted finding from coming up again
+        # when its line is only moved. See docs/SECURITY-REVIEW.md.
         # Full style cleanup remains `composer lint` (phpcs.xml.dist).
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
@@ -99,22 +98,96 @@ jobs:
           python3 .github/scripts/phpcs-baseline.py filter phpcs-report.json .github/phpcs-security-baseline.json > phpcs-report.filtered.json
           python3 .github/scripts/phpcs-changed-lines.py "$base" HEAD phpcs-report.filtered.json
 
+  pages:
+    name: Page script tests (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tests of the page scripts (Node's own runner, no packages)
+        run: node --test tests/js/*.test.mjs
+
+  hub:
+    name: Charts hub tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: [ '3.11', '3.13' ]   # hub/README.md: Python 3.11 or newer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: shivammathur/setup-php@v2
+        # The cross-language tests seal with the website's PHP and open with the hub, and back again.
+        with:
+          php-version: '8.2'
+          coverage: none
+          extensions: sodium
+      - name: Install the hub's packages
+        # pypdf is optional for the hub (the text inside PDF attachments); its tests are skipped without it.
+        run: python -m pip install -r hub/requirements.txt pypdf
+      - name: Hub tests
+        working-directory: hub
+        run: python -m unittest discover -s tests -t tests
+
+  gateway:
+    name: Gateway tests (Node and Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install what opens a sealed copy
+        # Only the tests of the opener need it (gateway/README.md); they are skipped without it.
+        run: python -m pip install cryptography
+      - name: Tests of the gateways, the mirror and the key maker (no network)
+        run: |
+          rc=0
+          for t in gateway/*/test*.mjs; do echo "== $t"; node "$t" || rc=1; done
+          for t in gateway/*/test_*.py; do echo "== $t"; (cd "$(dirname "$t")" && python -m unittest "$(basename "$t" .py)") || rc=1; done
+          exit $rc
+
   integration:
-    name: Integration tests (WordPress harness)
+    name: Integration tests (${{ matrix.name }})
     runs-on: ubuntu-latest
     # Advisory until confirmed green in real CI: a harness or DB-setup hiccup should not block a
-    # merge. Do not add this job to required checks until it has passed at least once. The
-    # sentinel, unit, and lint jobs are the enforced gate.
+    # merge. Do not add this job to required checks until it has passed on both databases with no
+    # skipped test (a skipped one needs a server and found none). The sentinel, unit, and lint jobs
+    # are the enforced gate.
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: MariaDB 10.6
+            image: mariadb:10.6
+            health: healthcheck.sh --connect --innodb_initialized
+          - name: MySQL 8.0
+            image: mysql:8.0
+            health: mysqladmin ping --host=127.0.0.1 --user=root --password=root --silent
     services:
       mysql:
-        image: mariadb:10.6
+        image: ${{ matrix.image }}
         env:
           MYSQL_ROOT_PASSWORD: root
         ports: [ '3306:3306' ]
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
-          --health-interval=10s --health-timeout=5s --health-retries=6
+          --health-cmd="${{ matrix.health }}"
+          --health-interval=10s --health-timeout=5s --health-retries=12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,18 +196,33 @@ jobs:
         with:
           php-version: '8.2'
           coverage: none
-          extensions: mysqli
+          extensions: mysqli, pdo_mysql
           tools: composer
       - run: composer install --no-interaction --prefer-dist
       - name: Install Subversion
-        # install-wp-tests.sh fetches the WordPress test suite over svn, which ubuntu-latest no
-        # longer ships by default (that was the exit 127 "command not found"). This job stays
-        # continue-on-error / advisory regardless.
+        # install-wp-tests.sh fetches the WordPress test suite over svn, which ubuntu-latest
+        # does not ship by default. This job stays continue-on-error / advisory regardless.
         run: sudo apt-get update && sudo apt-get install -y subversion
       - name: Install the WordPress test suite
         run: bash bin/install-wp-tests.sh wordpress_test root root 127.0.0.1:3306 latest
       - name: PHPUnit integration suite
         run: vendor/bin/phpunit -c phpunit-integration.xml.dist
+      - name: Jobs' photo and note tests on this database
+        # The unit job runs these scripts on SQLite; here the same scripts run on the server, in a
+        # scratch database of their own (they drop its tables).
+        if: ${{ !cancelled() }}
+        env:
+          ZJOB_TEST_DSN: 'mysql:host=127.0.0.1;port=3306;dbname=zorderz_scratch;charset=utf8mb4'
+          ZJOB_TEST_USER: root
+          ZJOB_TEST_PASS: root
+        run: |
+          mysqladmin create zorderz_scratch --user=root --password=root --host=127.0.0.1 --protocol=tcp
+          rc=0
+          for f in $(grep -l "photos-kit.php" zorderz-apps/apps/jobs/tests/test-*.php); do
+            echo "== $f"
+            php "$f" || rc=1
+          done
+          exit $rc
 
   build-gate:
     name: Build + packaging gate
@@ -163,13 +251,6 @@ jobs:
           if-no-files-found: error
 
 # ─────────────────────────────────────────────────────────────────────────────
-# The PII / tenant-data scan gate is deliberately NOT a CI job.
-#
-# The confidential wordlist (company + roster + product + customer terms) must
-# NEVER be handed to this repository — not committed, and NOT stored as a GitHub
-# Actions secret (a repo secret is still "handed to the repo"). The authoritative
-# gate therefore runs PRIVATELY before each release: `.github/scripts/pii-gate.sh`
-# is run against the built zips in a private environment where the wordlist is
-# supplied out-of-band via ZDZ_PII_WORDLIST and never persisted. The script itself
-# holds no terms, so it is safe in the repo; only the wordlist stays out.
+# The privacy scan (.github/scripts/pii-gate.sh) is NOT a CI job: it is run by hand before a release.
+# Names of real people, customers and businesses must not be published.
 # ─────────────────────────────────────────────────────────────────────────────

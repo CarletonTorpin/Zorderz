@@ -13,6 +13,14 @@
 
 use PHPUnit\Framework\TestCase;
 
+if ( ! function_exists( 'get_user_meta' ) ) {
+	function get_user_meta( $uid, $key = '', $single = false ) { return $GLOBALS['zdz_test_user_meta'][ (int) $uid ][ $key ] ?? ( $single ? '' : array() ); }
+}
+if ( ! function_exists( 'update_user_meta' ) ) {
+	function update_user_meta( $uid, $key, $value ) { $GLOBALS['zdz_test_user_meta'][ (int) $uid ][ $key ] = $value; return true; }
+}
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-user-roles.php';
+
 final class DataPortabilityImportGuardTest extends TestCase {
 
 	private static function is_secret( string $name ): bool {
@@ -37,7 +45,7 @@ final class DataPortabilityImportGuardTest extends TestCase {
 	}
 
 	public function test_install_state_is_not_portable(): void {
-		foreach ( array( 'zest_db_version', 'zdz_apps_version', 'zdz_item_engine_version', 'zdz_migrated_2_20_3', 'zsv_operator_cols_migrated', 'zdz_debug_capture', 'zim_vapid_public_b64', 'zdz_rename_migration_report' ) as $name ) {
+		foreach ( array( 'zest_db_version', 'zdz_apps_version', 'zdz_item_engine_version', 'zdz_goals_records_schema', 'zsv_operator_cols_migrated', 'zdz_debug_capture', 'zim_vapid_public_b64', 'zdz_rename_migration_report' ) as $name ) {
 			$this->assertTrue( ZDZ_Data_Portability::is_non_portable_option( $name ), $name );
 		}
 		foreach ( array( 'zdz_business_profile', 'zdz_role_labels', 'zest_settings' ) as $name ) {
@@ -60,6 +68,18 @@ final class DataPortabilityImportGuardTest extends TestCase {
 		$this->assertSame( array( 'zdz_business_profile' ), array_keys( $prepared['options'] ) );
 	}
 
+	public function test_a_made_up_person_has_the_apps_of_their_role(): void {
+		$was = array( $GLOBALS['zdz_test_user_roles'] ?? null, $GLOBALS['zdz_test_user_meta'] ?? null );
+		$GLOBALS['zdz_test_user_roles'] = array( 903 => array( 'zdz_sales' ) );
+		$GLOBALS['zdz_test_user_meta']  = array( 903 => array( 'zdz_allowed_apps' => array( 'jobs' ) ) );
+		$m = new ReflectionMethod( 'ZDZ_Data_Portability', 'settle_sample_person' );
+		$m->setAccessible( true );
+		$m->invoke( null, 903 );
+		$this->assertSame( 1, (int) get_user_meta( 903, ZDZ_Data_Portability::SAMPLE_USER_META, true ) );
+		$this->assertContains( 'leads', get_user_meta( 903, 'zdz_allowed_apps', true ) );
+		list( $GLOBALS['zdz_test_user_roles'], $GLOBALS['zdz_test_user_meta'] ) = $was;
+	}
+
 	/** The seed that ships in every theme zip. */
 	public function test_shipped_sample_seed_carries_no_credentials(): void {
 		if ( ! class_exists( 'ZipArchive' ) ) {
@@ -77,5 +97,22 @@ final class DataPortabilityImportGuardTest extends TestCase {
 			$this->assertFalse( self::is_secret( (string) $name ), 'seed option is a secret: ' . $name );
 			$this->assertFalse( ZDZ_Data_Portability::is_non_portable_option( (string) $name ), 'seed option is install state: ' . $name );
 		}
+	}
+
+	/** What a setup file's guide compares, word for word. */
+	public function test_a_trial_run_answers_in_one_sentence(): void {
+		$r = array( 'dry_run' => true, 'options' => 2, 'wp_settings' => 3, 'tables' => array( 'zdz_items' => 25, 'zdz_pricing_schemes' => 25 ), 'users' => 0, 'attachments' => 0, 'media_files' => 0, 'post_types' => array(), 'taxonomies' => array( 'zdz_item_subtype' => 6 ) );
+		$this->assertSame( 'Would restore: 2 options, 3 site settings, 50 table rows, 0 users, 0 attachments, 0 media files, 0 post-type records, 6 taxonomy terms.', ZDZ_Data_Portability::in_one_sentence( $r ) );
+		$this->assertStringStartsWith( 'Restored: 2 options, ', ZDZ_Data_Portability::in_one_sentence( array( 'dry_run' => false ) + $r ) );
+	}
+
+	public function test_a_setup_file_is_not_another_site(): void {
+		$m = new ReflectionMethod( 'ZDZ_Data_Portability', 'is_setup_file' );
+		$m->setAccessible( true );
+		$is = static function ( array $head, array $bundle = array() ) use ( $m ) { return $m->invoke( null, $bundle, $head ); };
+		$this->assertTrue( $is( array( 'made_with' => 'Setup page', 'source_url' => '' ) ) );
+		$this->assertFalse( $is( array( 'source_url' => '' ) ), 'a file of a site before it said where it came from' );
+		$this->assertFalse( $is( array( 'made_with' => 'Setup page', 'source_url' => 'https://app.example.com' ) ) );
+		$this->assertFalse( $is( array( 'made_with' => 'Setup page' ), array( 'users' => array( array( 'ID' => 1 ) ) ) ), 'people come from a site' );
 	}
 }

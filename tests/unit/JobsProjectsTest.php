@@ -13,8 +13,6 @@
  *   - jobs.handoff is a write: the verb registry returns needs_confirm and never runs it.
  *   - ZJOB_Accept_Notice words and recipients; ZJOB_Sealed's "on it today" rule; ZJOB_Privacy_View shaping.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -314,12 +312,12 @@ final class JobsProjectsTest extends TestCase {
 	}
 
 	public function test_shop_stock_needs_a_yes_for_the_order_as_it_stands(): void {
-		$body  = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Copper pipe', 'qty' => '2' ) ), 'parts' => array(), 'notes' => 'Restock' );
-		$order = array( 'id' => 57, 'project_id' => 'stock', 'form' => 'materials', 'status' => 'open', 'body' => $body, 'approval' => array( 'state' => 'asked' ) );
+		$body  = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Lamp shades', 'qty' => '2' ) ), 'parts' => array(), 'notes' => 'Restock' );
+		$order = array( 'id' => 101, 'project_id' => 'stock', 'form' => 'materials', 'status' => 'open', 'body' => $body, 'approval' => array( 'state' => 'asked' ) );
 		$this->assertSame( 'asked', ZJOB_Project_Orders::stock_state( $order ) );
 		$this->assertSame( '', ZJOB_Project_Orders::stock_po( $order ), 'no PO before the yes' );
 		$order['approval'] = array( 'state' => 'approved', 'body' => md5( wp_json_encode( ZJOB_Project_Orders::approval_basis( $body ) ) ) );
-		$this->assertSame( 'PO-STOCK-57', ZJOB_Project_Orders::stock_po( $order ) );
+		$this->assertSame( 'PO-STOCK-101', ZJOB_Project_Orders::stock_po( $order ) );
 		$order['body']['units'][0]['qty'] = '6';
 		$this->assertSame( 'asked', ZJOB_Project_Orders::stock_state( $order ), 'changed since the yes: asked again' );
 	}
@@ -338,13 +336,15 @@ final class JobsProjectsTest extends TestCase {
 		$this->assertTrue( ZJOB_Project_Orders::may_sign( $order, 4, array( 'operator' ), false ) );
 
 		$order['seller_ok'] = array( 'by' => 4, 'rev' => 2, 'po' => 'PO-1', 'body' => array() );
-		$this->assertFalse( ZJOB_Project_Orders::may_confirm( $order, 'operator', 4, array( 'seller', 'operator' ), false ), 'one person never confirms both sides' );
+		$this->assertTrue( ZJOB_Project_Orders::may_confirm( $order, 'operator', 4, array( 'seller', 'operator' ), false ), 'who may order their own sales without a second check confirms both sides' );
+		$GLOBALS['zdz_test_options']['zjob_order_operators']['self_ok'] = array();
+		$this->assertFalse( ZJOB_Project_Orders::may_confirm( $order, 'operator', 4, array( 'seller', 'operator' ), false ), 'anybody else never does' );
 		$this->assertTrue( ZJOB_Project_Orders::may_confirm( $order, 'operator', 1, array( 'seller', 'operator' ), true ), 'an administrator may' );
 	}
 
 	public function test_two_confirmations_are_compared_in_words(): void {
-		$a = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Door kit', 'qty' => '1', 'size' => '36 x 80' ), array( 'k' => 'u2', 'item' => 'Handle' ) ), 'notes' => '', 'kind' => 'new' );
-		$b = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Door kit', 'qty' => '2', 'size' => '36 x 80' ), array( 'k' => 'u3', 'item' => 'Sill' ) ), 'notes' => '', 'kind' => 'addon' );
+		$a = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '1', 'size' => '12 x 24' ), array( 'k' => 'u2', 'item' => 'Bracket' ) ), 'notes' => '', 'kind' => 'new' );
+		$b = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '2', 'size' => '12 x 24' ), array( 'k' => 'u3', 'item' => 'Lamp' ) ), 'notes' => '', 'kind' => 'addon' );
 		$d = ZJOB_Project_Orders::compare( 'materials', $a, $b );
 		$what = array_column( $d, 'what' );
 		$this->assertContains( 'Quantity', $what );
@@ -369,14 +369,16 @@ final class JobsProjectsTest extends TestCase {
 
 	public function test_forms_are_data_and_prefill_never_guesses(): void {
 		$this->assertNull( ZJOB_Project_Orders::clean_form( array( 'label' => 'Empty' ) ), 'a form needs fields' );
-		$rows = ZJOB_Project_Orders::prefill( 'materials', array(
-			array( 'desc' => 'Door kit', 'sub' => 'white', 'qty' => 2, 'size' => '36 x 80' ),
-			array( 'desc' => '', 'qty' => 1 ),
+		$lines = ZJOB_Order_Fill::lines_from( array(
+			array( 'description' => 'Shelf', 'sub_description' => 'white', 'quantity' => 2, 'dimensions' => '12 x 24' ),
+			array( 'description' => '', 'quantity' => 1 ),
 		) );
+		$rows  = ZJOB_Order_Fill::fill( 'materials', $lines, ZJOB_Project_Orders::forms(), array() )['units'];
 		$this->assertCount( 1, $rows );
-		$this->assertSame( 'Door kit', $rows[0]['item'] );
+		$this->assertSame( 'Shelf', $rows[0]['item'] );
 		$this->assertSame( '2', $rows[0]['qty'] );
-		$this->assertSame( 'estimate', $rows[0]['src'] );
+		$this->assertSame( '12 x 24', $rows[0]['size'], 'the size from the line\'s own size, as it was written' );
+		$this->assertSame( array( 'item' => 'estimate', 'qty' => 'estimate', 'size' => 'estimate' ), $rows[0]['src'] );
 		$this->assertArrayNotHasKey( 'colour', $rows[0], 'a colour is never guessed from the words' );
 	}
 
@@ -423,15 +425,15 @@ final class JobsProjectsTest extends TestCase {
 		$this->assertSame( '', ZJOB_Supplier_Invoices::decide( $c, array() )['project_id'] );
 		$this->assertSame( 'none', ZJOB_Supplier_Invoices::classify( '', $s )['kind'] );
 		$this->assertSame( 'foreign', ZJOB_Supplier_Invoices::classify( 'Picked up by Sam', $s )['kind'] );
-		$st = ZJOB_Supplier_Invoices::classify( 'PO-STOCK-57', $s );
+		$st = ZJOB_Supplier_Invoices::classify( 'PO-STOCK-101', $s );
 		$this->assertSame( 'stock', $st['kind'] );
-		$this->assertSame( 57, ZJOB_Supplier_Invoices::decide( $st, array(), 57 )['stock_order_id'] );
+		$this->assertSame( 101, ZJOB_Supplier_Invoices::decide( $st, array(), 101 )['stock_order_id'] );
 	}
 
 	/* ── Log a repair ─────────────────────────────────────────────────────── */
 
 	public function test_a_repair_joins_a_home_only_on_good_evidence(): void {
-		$houses = array( '12 oak st' => array( 'points' => array( array( 40.0, -75.0 ) ), 'home_ids' => array( 7 ) ) );
+		$houses = array( '12 oak st' => array( 'points' => array( array( 40.0, -75.0 ) ), 'homes' => array( 'h1' => '01J8ZQ4T7M0000000000000001' ) ) );
 		$near   = array( 'lat' => 40.0003, 'lng' => -75.0, 'acc' => 20.0 );
 		$this->assertSame( 'no_fix', ZJOB_Repair_Log::decide_join( array(), '12 Oak St', $houses )['why'] );
 		$this->assertSame( 'no_accuracy', ZJOB_Repair_Log::decide_join( array( array( 'lat' => 40.0, 'lng' => -75.0, 'acc' => null ) ), '12 Oak St', $houses )['why'] );
@@ -439,11 +441,11 @@ final class JobsProjectsTest extends TestCase {
 		$this->assertSame( 'no_street', ZJOB_Repair_Log::decide_join( array( $near ), 'Oak Street', $houses )['why'] );
 		$this->assertSame( 'no_house', ZJOB_Repair_Log::decide_join( array( $near ), '14 Oak St', $houses )['why'] );
 		$this->assertSame( 'far', ZJOB_Repair_Log::decide_join( array( array( 'lat' => 40.05, 'lng' => -75.0, 'acc' => 10.0 ) ), '12 Oak St', $houses )['why'] );
-		$two = array( '12 oak st' => array( 'points' => array( array( 40.0, -75.0 ) ), 'home_ids' => array( 7, 8 ) ) );
+		$two = array( '12 oak st' => array( 'points' => array( array( 40.0, -75.0 ) ), 'homes' => array( 'h1' => '01J8ZQ4T7M0000000000000001', 'h2' => '01J8ZQ4T7M0000000000000002' ) ) );
 		$this->assertSame( 'two_homes', ZJOB_Repair_Log::decide_join( array( $near ), '12 Oak St', $two )['why'] );
 		$ok = ZJOB_Repair_Log::decide_join( array( $near ), '12 Oak Street, Springfield', $houses );
 		$this->assertSame( '', $ok['why'] );
-		$this->assertSame( 7, $ok['home_id'] );
+		$this->assertSame( '01J8ZQ4T7M0000000000000001', $ok['to'], 'the Project it follows is text, as every Project id is' );
 		$this->assertSame( ZJOB_Repair_Log::addr_key( '12 oak st' ), ZJOB_Repair_Log::addr_key( '12 Oak Street, Unit 4, Springfield' ) );
 		$v = ZJOB_Repair_Log::visits( array(
 			array( 'media_id' => 3, 'at' => '2030-01-01 15:00:00', 'lat' => 40.0, 'lng' => -75.0 ),

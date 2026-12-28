@@ -54,15 +54,15 @@ class ZCH_Feed {
 	public static function install_sql( $charset ) {
 		$t = self::table();
 		return "CREATE TABLE $t (
-			invoice_id BIGINT UNSIGNED NOT NULL,
+			invoice_id BIGINT(20) UNSIGNED NOT NULL,
 			invoice_number VARCHAR(40) NOT NULL DEFAULT '',
 			estimate_id VARCHAR(20) NOT NULL DEFAULT '',
-			vis_state TINYINT NOT NULL DEFAULT 0,
+			vis_state TINYINT(4) NOT NULL DEFAULT 0,
 			fb_updated VARCHAR(19) NOT NULL DEFAULT '',
 			row_json MEDIUMTEXT NOT NULL,
-			row_hash CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
-			queued_at INT UNSIGNED NOT NULL DEFAULT 0,
-			sent_at INT UNSIGNED NULL DEFAULT NULL,
+			row_hash CHAR(40) NOT NULL DEFAULT '',
+			queued_at INT(10) UNSIGNED NOT NULL DEFAULT 0,
+			sent_at INT(10) UNSIGNED NULL DEFAULT NULL,
 			PRIMARY KEY  (invoice_id),
 			KEY estimate_id (estimate_id),
 			KEY sent_at (sent_at)
@@ -141,13 +141,19 @@ class ZCH_Feed {
 		return preg_match( '/^\d{4}-\d{2}-\d{2}$/', $v ) ? $v : '';
 	}
 
-	/** The billing system's status word, as its own export writes it. */
+	/**
+	 * The billing system's status word, as its own export writes it; "paid" for one it collected from a saved card, "draft"
+	 * for one that was made and never sent, whatever its text says ("created"): the hub counts no draft as sold.
+	 */
 	public static function status_word( $inv ) {
-		$map = array( 'auto-paid' => 'paid', 'resent' => 'sent', 'outstanding' => 'sent' );
+		$map = array( 'autopaid' => 'paid', 'auto-paid' => 'paid', 'resent' => 'sent', 'outstanding' => 'sent' );
 		foreach ( array( 'v3_status', 'display_status' ) as $k ) {
 			if ( isset( $inv[ $k ] ) && is_string( $inv[ $k ] ) && '' !== trim( $inv[ $k ] ) ) {
 				$w = strtolower( trim( $inv[ $k ] ) );
-				$w = $map[ $w ] ?? $w;
+				if ( 'created' === $w && '1' === trim( (string) ( is_scalar( $inv['status'] ?? null ) ? $inv['status'] : '' ) ) ) {
+					return 'draft';
+				}
+				$w = $map[ $w ] ?? ( method_exists( 'ZDZ_Compensation', 'pay_word' ) ? ZDZ_Compensation::pay_word( $w ) : $w );
 				return preg_match( '/^[a-z][a-z -]{0,19}$/', $w ) ? $w : 'sent';
 			}
 		}
@@ -176,7 +182,7 @@ class ZCH_Feed {
 		$id     = (int) ( $inv['invoiceid'] ?? $inv['id'] ?? 0 );
 		$no     = trim( (string) ( $inv['invoice_number'] ?? '' ) );
 		$issued = self::date10( $inv['create_date'] ?? '' );
-		if ( $id <= 0 || ! preg_match( '/^[A-Za-z0-9-]{1,20}$/', $no ) || '' === $issued ) {
+		if ( $id <= 0 || ! ZDZ_Doc_Number::ok( $no ) || '' === $issued ) {
 			return null;
 		}
 		$vis = (int) ( $inv['vis_state'] ?? 0 );
@@ -252,7 +258,7 @@ class ZCH_Feed {
 				// anything different is queued again. Compared by a binary hash (the table's
 				// collation would call two spellings that differ only in case equal). Assignments
 				// run left to right, so sent_at and queued_at see the OLD hash.
-				$wpdb->query(
+				$kept = $wpdb->query(
 					$wpdb->prepare(
 						// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $t is self::table(): $wpdb->prefix plus a fixed table name
 						"INSERT INTO $t (invoice_id, invoice_number, estimate_id, vis_state, fb_updated, row_json, row_hash, queued_at, sent_at)
@@ -273,7 +279,11 @@ class ZCH_Feed {
 						$now
 					)
 				);
-				$n++;
+				if ( false === $kept ) {
+					$skipped++;   // said on the settings page: not counted as handed over
+				} else {
+					$n++;
+				}
 			}
 			$s             = self::state();
 			$s['received'] = (int) $s['received'] + $n;
@@ -304,6 +314,25 @@ class ZCH_Feed {
 			$parts[] = $cur;
 		}
 		return $parts;
+	}
+
+	/**
+	 * Which of these numbers this hub takes. All of them; but a hub before 2.2.0 knows only letters, digits, and hyphens,
+	 * and refuses everything beside a number it does not know. It is asked for its version only when there is such a number.
+	 *
+	 * @param bool|null $said set to false when the hub did not say its version: then nobody knows about the others yet.
+	 * @return string[]
+	 */
+	public static function hub_takes( $client, array $numbers, &$said = null ): array {
+		$said    = true;
+		$numbers = array_map( 'strval', $numbers );
+		$plain   = array_values( array_filter( $numbers, static function ( $n ) { return 1 === preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $n ); } ) );
+		if ( count( $plain ) === count( $numbers ) ) {
+			return $plain;
+		}
+		$r = $client->call( 'health', array( 'access' => self::cron_access( 'health' ) ), 'wp_cron', function_exists( 'wp_date' ) ? wp_date( 'Y-m-d' ) : gmdate( 'Y-m-d' ) );
+		$said = ! empty( $r['ok'] ) && is_string( $r['data']['hub_version'] ?? null );
+		return $said && version_compare( $r['data']['hub_version'], '2.2.0', '>=' ) ? $numbers : $plain;
 	}
 
 	private static function cron_access( $op ) {
@@ -345,7 +374,20 @@ class ZCH_Feed {
 				$ids[]     = array( (int) $r['invoice_id'], (string) $r['row_hash'] );
 			}
 		}
-		$parts    = array_slice( self::parts( $decoded ), 0, self::MAX_PARTS );
+		$takes = array_fill_keys( self::hub_takes( $client, array_column( $decoded, 'n' ), $said ), true );
+		$held  = array();
+		foreach ( $decoded as $k => $j ) {
+			if ( ! isset( $takes[ (string) $j['n'] ] ) ) {
+				$held[] = $ids[ $k ][0];
+				unset( $decoded[ $k ], $ids[ $k ] );
+			}
+		}
+		$held = $said ? $held : array();   // it did not answer: they stay where they are, for the next hour
+		if ( $held ) {   // asked again tomorrow, so that they never stand in front of the others
+			$wpdb->query( $wpdb->prepare( "UPDATE $t SET queued_at = %d WHERE invoice_id IN (" . implode( ',', $held ) . ')', $now + 86400 ) ); // phpcs:ignore WordPress.DB.PreparedSQL -- the table's fixed name and whole numbers
+		}
+		$ids      = array_values( $ids );
+		$parts    = array_slice( self::parts( array_values( $decoded ) ), 0, self::MAX_PARTS );
 		$sent_ids = array();
 		$i        = 0;
 		foreach ( $parts as $p ) {
@@ -392,9 +434,13 @@ class ZCH_Feed {
 			$s['sent_total'] = (int) $s['sent_total'] + count( $sent_ids );
 			$s['mode']       = (string) ( $d['mode'] ?? '' );
 			/* translators: 1: invoices sent, 2: parts, 3: invoices the hub holds, 4: the hub's feed mode */
-			$s['result'] = sprintf( __( '%1$d invoice(s) sent in %2$d part(s); the hub holds %3$d (mode: %4$s)', 'zorderz' ), count( $sent_ids ), count( $parts ), (int) ( $d['feed'] ?? 0 ), '' !== $s['mode'] ? $s['mode'] : '?' );
+			$s['result'] = sprintf( __( 'Invoices sent: %1$d (parts: %2$d); the hub holds %3$d (mode: %4$s)', 'zorderz' ), count( $sent_ids ), count( $parts ), (int) ( $d['feed'] ?? 0 ), '' !== $s['mode'] ? $s['mode'] : '?' );
 		} else {
-			$s['result'] = __( 'not sent:', 'zorderz' ) . ' ' . (string) ( $reply['error']['code'] ?? 'hub unavailable' );
+			$s['result'] = $parts ? __( 'not sent:', 'zorderz' ) . ' ' . (string) ( $reply['error']['code'] ?? 'hub unavailable' ) : __( 'nothing new to send', 'zorderz' );
+		}
+		if ( $held ) {
+			/* translators: %d: how many invoices */
+			$s['result'] .= '. ' . sprintf( __( 'Invoices that wait for a newer hub (2.2.0 or later), because it cannot read their numbers yet: %d', 'zorderz' ), count( $held ) );
 		}
 		$s['queued'] = (int) $wpdb->get_var( "SELECT COUNT(*) FROM $t WHERE sent_at IS NULL" ); // phpcs:ignore WordPress.DB.PreparedSQL -- fixed table name.
 		return self::save( self::with_beat( $s, $client, $now ) );
@@ -529,7 +575,7 @@ class ZCH_Feed {
 			$lead = $lead_of[ $est ] ?? 0;
 			$name = $lead ? trim( preg_replace( '/\s+/', ' ', (string) ( $src_of[ $lead ] ?? '' ) ) ) : '';
 			$key  = ltrim( (string) $inv, '0' );
-			if ( '' === $name || '' === $key || ! preg_match( '/^[A-Za-z0-9-]{1,20}$/', $key ) ) {
+			if ( '' === $name || ! ZDZ_Doc_Number::ok( $key ) ) {
 				continue;
 			}
 			$out[ $key ] = function_exists( 'mb_substr' ) ? mb_substr( $name, 0, 120 ) : substr( $name, 0, 120 );
@@ -561,7 +607,7 @@ class ZCH_Feed {
 			. ' ' . esc_html__( 'Last sent', 'zorderz' ) . ' ' . $when( $s['last_sent'] )
 			. ( '' !== $s['result'] ? ' (' . esc_html( $s['result'] ) . ')' : '' ) . '.'
 			/* translators: %d: invoices that could not be read */
-			. ( (int) $s['skipped'] ? ' ' . esc_html( sprintf( __( '%d invoice(s) could not be read and were left out.', 'zorderz' ), (int) $s['skipped'] ) ) : '' )
+			. ( (int) $s['skipped'] ? ' ' . esc_html( sprintf( __( 'Invoices that could not be read and were left out: %d.', 'zorderz' ), (int) $s['skipped'] ) ) : '' )
 			. ' ' . esc_html__( 'Hourly check-in with the hub:', 'zorderz' ) . ' ' . $when( $s['last_beat'] )
 			. ( '' !== $s['beat'] && 'ok' !== $s['beat'] ? ' (' . esc_html( $s['beat'] ) . ')' : '' ) . '.'
 			. '</p>';

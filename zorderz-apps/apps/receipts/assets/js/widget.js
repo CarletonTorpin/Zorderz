@@ -1,41 +1,29 @@
 /**
- * Zorderz Receipts — SPA Dashboard Widget
+ * Zorderz Receipts: the dashboard widget.
  *
- * v3.6.2: UPLOAD-FIRST. Once a job is chosen, the photo UPLOADER is the
-   primary action at the top of the flow (was buried behind a toggle). Photos
-   the tech personally captured appear only as a SECONDARY "or use photos you
-   already captured" shortcut, and only when they have their own (never anyone
-   else's). The upload path requires an explicit "these are the photos I want"
-   confirm before Generate. Uploads are mirrored into the shared library
-   (ZDZ_User_Media) as company-wide / customer-tagged (see the PHP handler).
+ *   1. Find the job: a customer's name, an invoice's number, a phone number, or
+ *      an email address (zrcpt_smart_lookup). Without one, an invoice can be
+ *      uploaded as a file.
+ *   2. Its photos: upload them (they go into the shared library too, with the
+ *      customer's name) and tick that they are the right ones; or use sets of
+ *      photos taken in the app (zrcpt_match_media, ZRCPT_Media): the person's
+ *      own, and for the owner and administrators the whole team's. Sets, and the
+ *      photos of a set, can be put in order, and photos left out.
+ *   3. The date of the work, filled in from the photos.
+ *   4. Generate (zrcpt_generate), then Review & Approve, then Send, from History.
  *
- * v3.4.0: Photo sets respect the Media app's upload-batch tag (server-side,
- *   ZRCPT_Media) and every photo in the chosen set is now TOGGLEABLE — tap to
- *   exclude/include before generating. Batch-tagged sets show a "Tagged set"
- *   chip (+ the upload note). The active set shows ALL its photos, not the
- *   5-thumb preview.
- *
- * v3.1.0: Photo-first, lookup-driven — works like Prep.
- *   The tech types a name / number / phone. We find the job (FreshBooks +
- *   Nutshell), then AUTO-PULL the photos they already captured from the shared
- *   media library and present them as capture "sets" — newest set = the
- *   installation, the set before = the estimate/"before" photos. The install
- *   date is pre-filled from the photo's EXIF date. No upload step by default;
- *   a "Need to upload photos instead?" button reveals the manual path.
- *
- * Flow:
- *   1. Find job  → Smart Lookup (unchanged backend)
- *   2. On select → pull + group the user's photos (zrcpt_match_media)
- *   3. Pick set  → newest pre-selected; date pre-fills from EXIF
- *   4. Generate  → sends selected media IDs (or manually uploaded photos)
+ * An account in Privacy View (zrcptWidgetData.pv) makes TEST receipts only, and
+ *   its administrator (.pvAdmin) sees them below the real ones in History:
+ *   test-receipts.js draws both, and this file hands it what it needs. Review &
+ *   Approve is this one for the account too, with its own requests (act()) and
+ *   the server's hash of the stored page.
  *
  * Globals (wp_localize_script):
  *   zrcptWidgetData.ajaxurl, .nonce, .dashboardUrl, .version
- *   zrcptWidgetData.hasLookup  — smart lookup available
- *   zrcptWidgetData.hasMedia   — shared photo library available to auto-pull
- *   zrcptWidgetData.mode       — receipt mode ('tagged' today)
- *
- * Photo-first and lookup-driven.
+ *   zrcptWidgetData.hasLookup  the lookup is there
+ *   zrcptWidgetData.hasMedia   the shared photo library is there
+ *   zrcptWidgetData.canRead    an uploaded invoice can be read (the Ai is set up)
+ *   zrcptWidgetData.words      the words this file and test-receipts.js show
  */
 (function () {
   'use strict';
@@ -44,9 +32,23 @@
    * STATE
    * ================================================================== */
 
-  var initialized = false;   // Rule 2: Boolean init gate
+  var initialized = false;
 
-  /** Manually-uploaded photo data array: [{url, id, thumb, el}] */
+  /** An account in Privacy View: TEST receipts only, through its own requests. */
+  var PV = !!(window.zrcptWidgetData && zrcptWidgetData.pv);
+  /** That account's administrator: History also lists its test receipts. */
+  var PV_ADMIN = !PV && !!(window.zrcptWidgetData && zrcptWidgetData.pvAdmin);
+  /** The words PHP sends (translated there). */
+  var WORDS = (window.zrcptWidgetData && zrcptWidgetData.words) || {};
+  /** test-receipts.js, on the pages that have it. */
+  function tests() { return window.ZRCPTTests || null; }
+  /** The request for one step of Review & Approve: the account's own, or the real one. */
+  function act(name) {
+    if (!PV) return name;
+    return ({ zrcpt_receipt_detail: 'zrcpt_pv_detail', zrcpt_approve_receipt: 'zrcpt_pv_approve', zrcpt_send_receipt: 'zrcpt_pv_send' })[name] || '';
+  }
+
+  /** The photos uploaded here: [{url, id, thumb, el}] */
   var photoData = [];
 
   /** Number of photos currently uploading */
@@ -55,73 +57,65 @@
   /** Invoice file reference (null when using lookup) */
   var invoiceFile = null;
 
-  /** Selected lookup match (null when using file upload). For a combined set
-   *  this is the PRIMARY invoice (drives customer/photo/Nutshell context). */
+  /** The invoice picked from the lookup, or null. When several are combined, the
+   *  first one: the customer is its customer. */
   var selectedLookup = null;
 
-  /** v3.3.0 — full set of invoices selected for this receipt (1 or more, when
-   *  combining). Each element is a FreshBooks match object. */
+  /** All the invoices this receipt is for, as the lookup gave them. */
   var selectedInvoices = [];
 
-  /** Nutshell install notes from lookup */
+  /** The CRM's notes about the work. */
   var lookupInstallNotes = null;
 
-  /* v3.1.0 — photo-set (library) state */
+  /* Photo-set (library) state */
 
-  /** Capture sessions pulled from the shared library for the selected job. */
+  /** The photo sets to choose from, for the selected job. */
   var mediaSessions = [];
 
-  /** The session id currently OPEN for review (drives the big photo grid /
-   *  drag / lightbox). One set is reviewed at a time. */
+  /** They are the whole team's (the server says so), not only this person's. */
+  var teamPhotos = false;
+
+  /** Counted up with every lookup, and with every job whose photos are asked for: an
+   *  answer that comes after the next question is dropped, or it would show one
+   *  customer's invoices or photos under another's name. */
+  var lookupTurn = 0;
+  var photoTurn = 0;
+
+  /** The set that is open, with all its photos. One at a time. */
   var selectedSessionId = null;
 
-  /** MULTI-SET selection: the ids of every set INCLUDED in the receipt,
-   *  in display order. Two crews' capture sets from the same property can be
-   *  combined; the generate payload is the included sets concatenated in this
-   *  order, each in its own photo order. A blocked set (loc_status off_site) or
-   *  an already-used set can never be included. */
+  /** The ids of the sets that go on the receipt, in its order: their photos follow
+   *  each other. A new one goes last, and each can be moved. A set whose photos are
+   *  all on another receipt cannot be one. */
   var includedSetIds = [];
 
-  /** v3.4.0 — per-photo exclusions within the chosen set: media_id -> true.
-   *  The escape hatch when any grouping (however smart) disagrees with
-   *  reality: excluded photos are filtered out of BOTH photo_data and
-   *  media_ids at generate time, so provenance only records what was used.
-   *  Reset on every photo-set (re)load and on every lookup reset. */
+  /** Photos of the sets that were left out: media_id -> true. Empty again with
+   *  every new lookup. */
   var photoExcluded = {};
 
-  /** True once the user has explicitly opened the manual-upload fallback. */
+  /** An invoice file is used instead of a lookup. */
   var manualMode = false;
 
-  /** Did the install date get auto-filled from EXIF (vs. typed)? */
+  /** Was the date filled in from the photos (and not typed)? */
   var dateAutoFilled = false;
 
-  /** v3.6.2 — the tech ticked "these are the photos I want" for an UPLOADED
-   *  set. Required before Generate enables on the upload path; not used when a
-   *  captured library set is chosen (that path confirms per-photo via toggles).
-   *  Reset whenever the upload set changes or the form resets. */
+  /** "These are the photos I want" is ticked for the uploaded photos: Generate
+   *  waits for it. Off again when a photo is added or taken away. */
   var uploadConfirmed = false;
 
-  /** v3.8.0 — per-session photo ORDER: session id -> [media_id, ...]. Set the
-   *  first time a set is opened (its natural order) and updated by
-   *  drag-to-reorder. The order flows into photo_data at generate time, so the
-   *  receipt's gallery comes out exactly as arranged here — the same control
-   *  the Review & Approve preview already offers, moved up to selection time. */
+  /** The order of each set's photos: set id -> [media_id, ...], as they were
+   *  dragged. The receipt shows them in this order. */
   var photoOrder = {};
 
-  /** v3.8.0 — true when at least one selected invoice already HAS a receipt,
-   *  i.e. this generate is a REDO: it will REPLACE that receipt's content at
-   *  its existing link (same URL/share token), and it will need a fresh
-   *  Review & Approve before it can be (re)sent. Drives honest button/label
-   *  copy throughout the flow. */
+  /** One of the invoices has a receipt already: this makes it again, at the same
+   *  link, and it needs a new approval. The buttons say so. */
   var redoMode = false;
 
-  /** v3.8.0 — lightbox state for the pre-generate photo viewer. */
+  /** The full-screen photo viewer. */
   var lightbox = { open: false, sessionId: null, index: 0 };
 
-  /** v3.8.1 — once a set is chosen the OTHER set cards collapse behind a
-   *  "Change photo set" row, so the path from the chosen photos to the
-   *  Generate button is short. True only while the tech has explicitly
-   *  re-opened the picker to switch sets. */
+  /** With a set chosen the others are folded behind "Change photo set"; true
+   *  while the person has unfolded them. */
   var setPickerExpanded = false;
 
   /* ==================================================================
@@ -133,7 +127,26 @@
   function esc(s) {
     var d = document.createElement('div');
     d.textContent = s || '';
-    return d.innerHTML;
+    return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /** One of the words PHP sent, with its {names} filled in. Plain text. */
+  function word(key, vars) {
+    var t = String(WORDS[key] || '');
+    Object.keys(vars || {}).forEach(function (k) { t = t.split('{' + k + '}').join(String(vars[k])); });
+    return t;
+  }
+
+  /** Which customer an invoice is of: the billing system's id, or the name when it gave none. */
+  function customerOf(m) {
+    var id = String((m && m.customer_id) || '');
+    return id !== '' && id !== '0' ? 'id:' + id : 'name:' + String((m && m.customer_name) || '').trim().toLowerCase();
+  }
+
+  /** A sum in the business's money, as the page kit writes it; the bare figure without the kit. */
+  function money(v) {
+    var ui = (window.ZDZ || {}).ui;
+    return ui && typeof ui.money === 'function' ? ui.money(v) : String(v);
   }
 
   function hide(el) { if (el) el.style.display = 'none'; }
@@ -176,13 +189,14 @@
       flash(false);
     }
   }
-  function show(el) { if (el) el.style.display = ''; }  // Clear inline style → CSS class takes over
+  function show(el) { if (el) el.style.display = ''; }
 
-  function ajaxPost(action, formData) {
+  // exact: the request's own fields and "nonce" only. The platform lists each request of an account in Privacy View
+  // with exactly its fields, and refuses one more.
+  function ajaxPost(action, formData, exact) {
     if (!formData) formData = new FormData();
     formData.append('action', action);
-    formData.append('_nonce', zrcptWidgetData.nonce);
-    // v3.0.0: also include nonce as 'nonce' for smart_lookup endpoints
+    if (!exact) formData.append('_nonce', zrcptWidgetData.nonce);
     formData.append('nonce', zrcptWidgetData.nonce);
     return fetch(zrcptWidgetData.ajaxurl, {
       method: 'POST',
@@ -205,13 +219,8 @@
    * PROGRESS STEPS
    * ================================================================== */
 
-  var STEPS = [
-    'Sending your data to the Ai assistant\u2026',
-    'Ai is reading the invoice and photos; this usually takes 1\u20132 minutes\u2026',
-    'Still generating; complex invoices take longer\u2026',
-    'Almost done, building the receipt page\u2026',
-    'Wrapping up\u2026',
-  ];
+  // The receipt is built on this site; only an uploaded invoice is read by the Ai first, which takes longer.
+  var STEPS = (WORDS.steps && WORDS.steps.length) ? WORDS.steps : ['\u2026'];
 
   var stepIndex = 0;
   var stepTimer = null;
@@ -305,9 +314,7 @@
     if (!files.length) return;
     invoiceFile = files[0];
 
-    // v3.1.0: An uploaded invoice file is a SUPPLEMENT to (or replacement for)
-    // the lookup, used only when the tech didn't use Find. It no longer clears
-    // the selected job — clearing only happens via the "Change" button.
+    // It does not undo a job picked from the lookup: "Change" does.
     var nameEl = $('zrcpt-w-invoice-name');
     if (nameEl) {
       nameEl.textContent = '\uD83D\uDCC4 ' + invoiceFile.name + ' (' + formatFileSize(invoiceFile.size) + ')';
@@ -316,7 +323,7 @@
   }
 
   /* ==================================================================
-   * v3.0.0 — SMART LOOKUP
+   * SMART LOOKUP
    * ================================================================== */
 
   function initLookup() {
@@ -342,23 +349,25 @@
     var errEl = $('zrcpt-w-lookup-error');
     var cardsEl = $('zrcpt-w-lookup-cards');
 
-    // v3.0.0 fix: Clear any previous confirmed selection before searching
     clearLookup();
 
-    if (statusEl) { statusEl.textContent = 'Searching FreshBooks\u2026'; show(statusEl); }
+    if (statusEl) { statusEl.textContent = 'Searching\u2026'; show(statusEl); }
     if (errEl) { errEl.textContent = ''; hide(errEl); }
     if (cardsEl) { cardsEl.innerHTML = ''; }
 
     var fd = new FormData();
     fd.append('query', query);
+    var turn = ++lookupTurn;
 
     ajaxPost('zrcpt_smart_lookup', fd).then(function (res) {
+      if (turn !== lookupTurn) return;
       hide(statusEl);
 
       if (!res || !res.success) {
         if (errEl) {
           var msg = (res && res.data && res.data.message) || 'Lookup failed.';
           errEl.textContent = msg;
+          offerInvoiceUpload(errEl);
           show(errEl);
         }
         return;
@@ -368,13 +377,16 @@
       if (!matches.length) {
         if (errEl) {
           errEl.textContent = 'No matches for \u201C' + query + '\u201D.';
+          offerInvoiceUpload(errEl);
           show(errEl);
         }
         return;
       }
 
+      customerReceipts = (res.data && res.data.customer_receipts) || [];
       renderLookupCards(matches);
     }).catch(function (err) {
+      if (turn !== lookupTurn) return;
       hide(statusEl);
       if (errEl) {
         errEl.textContent = 'Network error: ' + err;
@@ -383,12 +395,30 @@
     });
   }
 
-  // v3.3.0 \u2014 Invoice-only flow with multi-select / combine.
-  // Receipts can ONLY be made from invoices. Estimates show as informational
-  // (greyed, not selectable). Unreceipted invoices are pre-checked (suggested);
-  // an invoice already on a receipt is shown with a link and an explicit
-  // "use anyway" override before it can be checked. The tech generates from one
-  // or COMBINES several invoices into a single receipt.
+  /** The receipts the customers of the last lookup have already. */
+  var customerReceipts = [];
+
+  // "Receipts on file for this customer", each with its invoices: a customer with two jobs is seen before the wrong
+  // receipt is made. '' when there are none.
+  function receiptsOnFileHTML(key) {
+    var list = customerReceipts.filter(function (r) { return 'id:' + String(r.customer_id || '') === key; });
+    if (!list.length) return '';
+    return '<div class="zrcpt-w-onfile' + (list.length > 1 ? ' zrcpt-w-onfile-many' : '') + '">'
+      + '<div class="zrcpt-w-onfile-head">' + esc(word('on_file', { n: list.length })) + '</div>'
+      + (list.length > 1 ? '<div class="zrcpt-w-onfile-warn">\u26A0 ' + esc(word('on_file_many')) + '</div>' : '')
+      + list.map(function (r) {
+          var of = (r.invoices || []).length ? word('on_file_invoice', { n: r.invoices.map(function (n) { return '#' + n; }).join(', ') }) : word('on_file_no_invoice');
+          var meta = [r.address, r.install_date || r.created].filter(Boolean).map(esc).join(' \u00B7 ');
+          return '<div class="zrcpt-w-onfile-row"><span><strong>' + esc(of) + '</strong>' + (meta ? ' <span class="zrcpt-w-muted">' + meta + '</span>' : '') + '</span>'
+            + '<a href="' + esc(r.permalink || '#') + '" target="_blank" rel="noopener">' + esc(word('on_file_view')) + ' \u2197</a></div>';
+        }).join('')
+      + '</div>';
+  }
+
+  // What the lookup found. Only an invoice can be ticked (an estimate is shown,
+  // greyed); one without a receipt is ticked already, one that has a receipt can
+  // be made again with its own button. Several of one customer make one receipt; when
+  // the invoices are of several customers, each customer's stand under the name.
   function renderLookupCards(matches) {
     var cardsEl = $('zrcpt-w-lookup-cards');
     if (!cardsEl) return;
@@ -396,16 +426,24 @@
     var invoices = matches.filter(function (m) { return m.is_invoice; });
     var nonInvoices = matches.filter(function (m) { return !m.is_invoice; });
     var selectableInvoices = invoices.filter(function (m) { return m.selectable; });
+    var customers = [];
+    invoices.forEach(function (m) { if (customers.indexOf(customerOf(m)) === -1) customers.push(customerOf(m)); });
+    var several = customers.length > 1;
+    if (several) { // one customer's after another's, in the order found
+      invoices = customers.reduce(function (all, c) { return all.concat(invoices.filter(function (m) { return customerOf(m) === c; })); }, []);
+    }
 
-    var html = '';
+    var html = several ? '' : receiptsOnFileHTML(customers.length ? customers[0] : customerOf(matches[0]));
 
     // No invoices at all \u2192 cannot generate. Be explicit about why.
     if (invoices.length === 0) {
       if (nonInvoices.some(function (m) { return (m.type === 'estimate'); })) {
-        html += '<div class="zrcpt-w-lookup-warn">\u26A0 Found an estimate but no invoice. A receipt can only be made from an invoice: invoice the job in FreshBooks, then re-run lookup.</div>';
+        html += '<div class="zrcpt-w-lookup-warn">\u26A0 Found an estimate but no invoice. A receipt can only be made from an invoice: invoice the job in the billing system, then look it up again.</div>';
       } else {
         html += '<div class="zrcpt-w-lookup-warn">\u26A0 No matching invoice found. Try the invoice #, customer name, or phone.</div>';
       }
+    } else if (customers.length > 1) {
+      html += '<div class="zrcpt-w-lookup-hint2">' + esc(word('many_customers', { n: invoices.length, c: customers.length })) + '</div>';
     } else if (invoices.length > 1) {
       html += '<div class="zrcpt-w-lookup-hint2">' + invoices.length + ' invoices for this customer. '
             + (selectableInvoices.length > 1
@@ -413,15 +451,14 @@
                 : 'Suggested invoice is checked below.') + '</div>';
     }
 
-    // Render invoices first (selectable), each with a big, obvious checkbox.
-    // v3.8.0 \u2014 an invoice that already HAS a receipt gets an explicit "Redo
-    // this receipt" button instead of the old tiny "Use anyway" text link.
-    // Redoing is honest about what happens: it REPLACES the receipt's content
-    // at the SAME link the customer already has, and it will need a fresh
-    // Review & Approve before it can be re-sent.
-    invoices.forEach(function (m) {
+    // The invoices. One that has a receipt gets "Redo receipt": the new one takes
+    // its place at the same link and needs a new approval.
+    invoices.forEach(function (m, at) {
       var i = matches.indexOf(m);
-      var amount = m.amount && m.amount !== '0.00' ? ' \u00B7 $' + m.amount : '';
+      if (several && (at === 0 || customerOf(invoices[at - 1]) !== customerOf(m))) {
+        html += '<div class="zrcpt-w-lookup-customer">' + esc(m.customer_name || '(unknown)') + '</div>' + receiptsOnFileHTML(customerOf(m));
+      }
+      var amount = m.amount && m.amount !== '0.00' ? money(m.amount) : '';
       var already = !!m.receipted;
       var cls = 'zrcpt-w-lookup-card zrcpt-w-inv' + (already ? ' zrcpt-w-inv-receipted' : '');
       html += '<label class="' + cls + '" data-i="' + i + '">';
@@ -436,12 +473,9 @@
       if (m.customer_detail && m.customer_detail.address) {
         html += '<span class="zrcpt-w-lookup-addr">' + esc(m.customer_detail.address) + '</span>';
       }
-      var refline = (m.reference ? 'Ref: ' + esc(m.reference) : '') + amount;
+      var refline = [m.reference ? 'Ref: ' + esc(m.reference) : '', esc(amount)].filter(Boolean).join(' \u00B7 ');
       if (refline) html += '<span class="zrcpt-w-lookup-ref">' + refline + '</span>';
       if (already) {
-        // v3.9.2 \u2014 calmer: one line + a compact button + one short consequence
-        // line. (The v3.8.0 full-width orange bar read as aggressive, and the
-        // three-line explainer was too many words.)
         html += '<span class="zrcpt-w-inv-flag">'
               +   '<span class="zrcpt-w-inv-flag-line">\u2713 Already has a receipt \u00B7 '
               +     '<a href="' + esc(m.receipted.permalink) + '" target="_blank" rel="noopener">view \u2197</a>'
@@ -457,7 +491,7 @@
       html += '</span></label>';
     });
 
-    // Render estimates / others as informational, greyed, not selectable.
+    // The others, greyed.
     nonInvoices.forEach(function (m) {
       var i = matches.indexOf(m);
       var label = (m.type === 'estimate') ? 'Estimate' : (m.type || 'Other');
@@ -468,15 +502,14 @@
       html += '</div>';
     });
 
-    // The generate-from-selected action (only when at least one invoice exists).
     if (invoices.length > 0) {
-      html += '<button type="button" id="zrcpt-w-use-invoices" class="zrcpt-w-lookup-use">Use selected invoice(s) \u2192</button>';
+      html += '<button type="button" id="zrcpt-w-use-invoices" class="zrcpt-w-lookup-use">Use the selected invoices \u2192</button>';
     }
 
     cardsEl.innerHTML = html;
+    if (invoices.length === 0) offerInvoiceUpload(cardsEl);
 
-    // v3.8.0 — "Redo this receipt": arms the invoice's checkbox and flips the
-    // card into an unmistakable REDO state (orange, labelled, undoable).
+    // "Redo receipt" ticks the invoice and says what it will do; "Cancel redo" undoes it.
     cardsEl.querySelectorAll('.zrcpt-w-inv-override').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
         e.preventDefault();
@@ -489,11 +522,10 @@
 
         cb.disabled = false;
         cb.checked = true;
+        onlyOneCustomer(cb);
         card.classList.remove('zrcpt-w-inv-receipted');
         card.classList.add('zrcpt-w-inv-redo');
 
-        // Swap the flag block for the armed "redoing" state + an Undo.
-        // v3.9.2 — one chip, one short line, small undo. Fewer words.
         var permalink = (matches[i] && matches[i].receipted && matches[i].receipted.permalink) || '';
         flag.innerHTML =
             '<span class="zrcpt-w-inv-redo-on">'
@@ -511,12 +543,21 @@
           undo.addEventListener('click', function (ev) {
             ev.preventDefault();
             ev.stopPropagation();
-            // Re-render the whole card list back to its initial state; simplest
-            // honest reset (nothing else is selected yet at this stage).
             renderLookupCards(matches);
           });
         }
       });
+    });
+
+    // A receipt is for one customer: ticking one customer's invoice takes the ticks off another's.
+    function onlyOneCustomer(cb) {
+      var mine = customerOf(matches[Number(cb.getAttribute('data-i'))]);
+      cardsEl.querySelectorAll('.zrcpt-w-inv-cb:checked').forEach(function (other) {
+        if (other !== cb && customerOf(matches[Number(other.getAttribute('data-i'))]) !== mine) { other.checked = false; }
+      });
+    }
+    cardsEl.querySelectorAll('.zrcpt-w-inv-cb').forEach(function (cb) {
+      cb.addEventListener('change', function () { if (cb.checked) onlyOneCustomer(cb); });
     });
 
     var useBtn = $('zrcpt-w-use-invoices');
@@ -529,15 +570,14 @@
         });
         if (!picked.length) {
           useBtn.textContent = 'Check at least one invoice first';
-          setTimeout(function () { useBtn.textContent = 'Use selected invoice(s) \u2192'; }, 2500);
+          setTimeout(function () { useBtn.textContent = 'Use the selected invoices \u2192'; }, 2500);
           return;
         }
-        selectInvoiceSet(picked);
+        selectInvoiceSet(picked.filter(function (m) { return customerOf(m) === customerOf(picked[0]); }));
       });
     }
 
-    // Fast path: exactly one suggested (unreceipted) invoice and nothing else
-    // selectable \u2192 proceed automatically, preserving the one-tap flow.
+    // One invoice, and it has no receipt: taken at once.
     if (selectableInvoices.length === 1 && invoices.length === 1) {
       selectInvoiceSet([ selectableInvoices[0] ]);
     }
@@ -545,9 +585,8 @@
 
   function selectLookupMatch(match) {
     selectedLookup = match;
-    invoiceFile = null; // Clear any manual upload
+    invoiceFile = null;
 
-    // Update confirmed area
     var confirmedEl = $('zrcpt-w-lookup-confirmed');
     if (confirmedEl) {
       var summary = (match.customer_name || '(unknown)') + ' \u00B7 ' +
@@ -574,26 +613,18 @@
     var cardsEl = $('zrcpt-w-lookup-cards');
     if (cardsEl) cardsEl.innerHTML = '';
 
-    // Set invoice link if available. The looked-up invoice IS the invoice now —
-    // we use it automatically and give the bot the full line-item context, so
-    // the tech doesn't need to upload or paste anything.
     var linkInput = $('zrcpt-w-link');
     if (linkInput && match.invoice_url) {
       linkInput.value = match.invoice_url;
     }
 
-    // v3.2.0: With a job selected from Find, the manual invoice upload/link is no
-    // longer needed (the FreshBooks invoice + its line items are pulled
-    // automatically). Hide that section to keep the flow clean; it returns via
-    // "Change" / clearLookup() or the manual-upload toggle as a fallback.
+    // No invoice file is needed for a job that was looked up.
     var invSection = $('zrcpt-w-invoice-section');
     if (invSection) hide(invSection);
 
-    // Reveal the details block (date). Date will pre-fill from EXIF once the
-    // photo set loads.
     show($('zrcpt-w-details'));
 
-    // Pull Nutshell install notes (non-blocking)
+    // The CRM's notes about the work.
     var nsEl = $('zrcpt-w-lookup-nutshell');
     var fd = new FormData();
     fd.append('customer', JSON.stringify({
@@ -604,38 +635,33 @@
     }));
 
     ajaxPost('zrcpt_pull_nutshell_install', fd).then(function (res) {
-      if (!res || !res.success) return;
+      if (!res || !res.success || selectedLookup !== match) return;
       var notes = (res.data && res.data.install_notes) || [];
       lookupInstallNotes = notes;
       if (nsEl && notes.length) {
-        nsEl.innerHTML = '<span class="zrcpt-w-ns-ok">' + notes.length + ' install note' + (notes.length === 1 ? '' : 's') + ' found on Nutshell</span>';
+        nsEl.innerHTML = '<span class="zrcpt-w-ns-ok">' + notes.length + ' note' + (notes.length === 1 ? '' : 's') + ' about the work found in the CRM</span>';
         show(nsEl);
       }
-    }).catch(function () { /* non-critical */ });
+    }).catch(function () { /* a receipt is made without them too */ });
 
-    // ── The key step: pull the photos the tech already captured. ──
     loadPhotoSets(match);
 
     updateGenerateState();
   }
 
-  // v3.3.0 — Select a SET of invoices (1 or more) for one receipt. The primary
-  // (first) invoice drives customer/photo/Nutshell context via selectLookupMatch;
-  // the full set is remembered so generate can merge their line items and save
-  // provenance for every source invoice.
+  // Take one or several invoices for one receipt. The customer and the photos are
+  // looked up for the first.
   function selectInvoiceSet(invoices) {
     if (!invoices || !invoices.length) return;
     selectedInvoices = invoices.slice();
 
-    // v3.8.0 — REDO detection: if any chosen invoice already has a receipt,
-    // this run replaces that receipt (same link) and must be re-approved.
     redoMode = invoices.some(function (m) { return !!m.receipted; });
+    materialStart(((invoices.filter(function (m) { return m.receipted; })[0] || {}).receipted || {}).material);
 
     selectLookupMatch(invoices[0]);
 
     var confirmedEl = $('zrcpt-w-lookup-confirmed');
 
-    // When combining, augment the confirmation to show all invoices in the set.
     if (invoices.length > 1 && confirmedEl) {
       var nums = invoices.map(function (m) { return '#' + m.number; }).join(', ');
       var extra = document.createElement('div');
@@ -644,8 +670,6 @@
       confirmedEl.appendChild(extra);
     }
 
-    // v3.8.0 — make the redo visible on the confirmed-job card too.
-    // v3.9.2 — one short line.
     if (redoMode && confirmedEl) {
       var prior = invoices.filter(function (m) { return m.receipted; });
       var note = document.createElement('div');
@@ -662,18 +686,45 @@
   }
 
   /* ==================================================================
-   * v3.1.0 — PHOTO SETS (auto-pulled from the shared library)
+   * PHOTO SETS (the photos in the shared library)
    * ================================================================== */
 
-  // v3.6.2 \u2014 UPLOAD-FIRST. When a job is chosen we ALWAYS show the photo
-  // section with the uploader as the primary action. We then quietly check
-  // whether THIS tech has their OWN recent captures; only if they do, we reveal
-  // a secondary "or use photos you already captured" shortcut below the
-  // uploader. We never surface anyone else's photos, and when the tech has none
-  // we show only the uploader (no error noise -- uploading is the expected path).
+  // The upload is always shown; the sets below it when there are any.
+  // Without sets nothing is said: uploading is what most people do.
   var lastPhotoMatch = null; // the job the photo sets were last loaded for (Which house? reloads them)
 
-  function loadPhotoSets(match) {
+  /* What was chosen among the sets, by the photos' own numbers: after "Which house?" is answered the sets come again from
+   * the server, some of them under another name. */
+  function heldChoices() {
+    var mids = function (s) { return (s.photos || []).map(function (p) { return p.media_id; }); };
+    var out = {};
+    mediaSessions.forEach(function (s) {
+      (s.photos || []).forEach(function (p) { if (photoExcluded[p.media_id] && !photoBarred(p)) { out[p.media_id] = true; } });
+    });
+    return {
+      sets: includedSessions().map(mids), open: selectedSessionId && findSession(selectedSessionId) ? mids(findSession(selectedSessionId)) : [], out: out,
+      order: mediaSessions.reduce(function (all, s) { return all.concat(photoOrder[s.id] || []); }, []), all: setPickerExpanded, before: before() ? before().hold() : []
+    };
+  }
+
+  function restoreChoices(held) {
+    var has = function (mids) { return function (s) { return (s.photos || []).some(function (p) { return mids.indexOf(p.media_id) !== -1; }); }; };
+    held.sets.forEach(function (mids) {
+      mediaSessions.filter(has(mids)).forEach(function (s) { if (setIsSelectable(s) && !isIncluded(s.id)) { includedSetIds.push(s.id); } });
+    });
+    Object.keys(held.out).forEach(function (mid) { photoExcluded[mid] = true; });
+    mediaSessions.forEach(function (s) {
+      var order = held.order.filter(function (mid) { return (s.photos || []).some(function (p) { return p.media_id === mid; }); });
+      if (order.length) { photoOrder[s.id] = order; }
+    });
+    var open = mediaSessions.filter(has(held.open))[0];
+    selectedSessionId = open ? open.id : null;
+    setPickerExpanded = held.all;
+    if (before()) { before().restore(held.before); }
+  }
+
+  /* held: heldChoices(), when the same job's sets are asked for again. */
+  function loadPhotoSets(match, held) {
     var section = $('zrcpt-w-photoset');
     var statusEl = $('zrcpt-w-photoset-status');
     var hintEl = $('zrcpt-w-photoset-hint');
@@ -681,7 +732,6 @@
     var emptyEl = $('zrcpt-w-photoset-empty');
     var libraryEl = $('zrcpt-w-library');
 
-    // The uploader is always the primary path; reveal the section immediately.
     if (section) show(section);
     if (sessionsEl) sessionsEl.innerHTML = '';
     if (libraryEl) hide(libraryEl);
@@ -690,145 +740,145 @@
     selectedSessionId = null;
     includedSetIds = [];
     photoExcluded = {};
-    photoOrder = {};   // v3.8.0
-    setPickerExpanded = false; // v3.8.1
+    photoOrder = {};
+    setPickerExpanded = false;
+    var turn = ++photoTurn;
+    if (before() && !held) { // a receipt that is made again keeps its before photos: the first of these invoices that has one says how many
+      var has = selectedInvoices.filter(function (m) { return m.receipted; })[0] || match;
+      before().reset(true, has && has.receipted ? has.receipted.before : 0);
+    }
 
-    // No shared library on this site -> uploader is the only path. Nothing more
-    // to check; the upload-primary block is already visible.
+    // No shared library on this site: upload only.
     if (!zrcptWidgetData.hasMedia) {
       updateGenerateState();
       return;
     }
 
-    if (statusEl) { statusEl.textContent = 'Checking for photos you already captured\u2026'; show(statusEl); }
+    if (statusEl) { statusEl.textContent = 'Looking for photos taken in the app\u2026'; show(statusEl); }
 
     var fd = new FormData();
-    // Pass GPS if the customer record happened to carry coordinates (rare today).
-    // Used ONLY server-side as the classification anchor — never echoed back.
-    if (match.customer_detail && match.customer_detail.gps_lat && match.customer_detail.gps_lng) {
-      fd.append('near_lat', match.customer_detail.gps_lat);
-      fd.append('near_lng', match.customer_detail.gps_lng);
-    }
-    // The current job's own invoice number, so its OWN receipt's photos
-    // are not locked as "used" (a redo keeps its photos).
-    if (match && match.number) {
-      fd.append('invoice_numbers', JSON.stringify([ String(match.number) ]));
+    // Every invoice this receipt is for: the photos on the receipts of these very invoices can be used again.
+    var numbers = (selectedInvoices.length ? selectedInvoices : [ match ]).map(function (m) { return String((m && m.number) || ''); }).filter(Boolean);
+    if (numbers.length) {
+      fd.append('invoice_numbers', JSON.stringify(numbers));
     }
     // Which house? The customer's address (already on this screen) lets the server place each photo against
-    // this house; only statuses come back, never a coordinate.
-    if (match && match.customer_detail && match.customer_detail.address) {
-      fd.append('address', String(match.customer_detail.address));
-    }
+    // this house; only statuses come back, never a coordinate. After a refusal, the address the check went by.
+    var house = match.house_address !== undefined ? match.house_address : (match.customer_detail && match.customer_detail.address);
+    if (house) fd.append('address', String(house));
     lastPhotoMatch = match;
-    if (window.ZRCPTHouses) { window.ZRCPTHouses.reset(); }
+    if (window.ZRCPTHouses && !held) { window.ZRCPTHouses.reset(); }
 
     ajaxPost('zrcpt_match_media', fd).then(function (res) {
+      if (turn !== photoTurn) { return; }
       hide(statusEl);
-      // Any failure / unavailable / no own-photos -> uploader only (no error
-      // noise; uploading is the expected primary action anyway).
       if (!res || !res.success) { return; }
       var data = res.data || {};
 
-      // IMPORTANT: these sessions are ALWAYS the current user's OWN captures.
-      // ZRCPT_Media scopes the query to get_current_user_id(), so we never show
-      // photos another user took.
       mediaSessions = data.sessions || [];
+      teamPhotos = !!data.team;
       photoExcluded = {};
-      photoOrder = {};   // v3.8.0
+      photoOrder = {};
       includedSetIds = [];
 
-      // Pre-exclude photos the server flagged as already-used, so the
-      // preview matches what will generate (the server re-enforces this at
-      // generate regardless, so a manual re-include is still dropped safely).
+      // Leave out the photos the server would not take, so the preview matches
+      // what will generate (the server checks them all again regardless).
       mediaSessions.forEach(function (s) {
         (s.photos || []).forEach(function (p) {
-          if (p && p.used && p.media_id) { photoExcluded[p.media_id] = true; }
+          if (p && p.media_id && photoBarred(p)) { photoExcluded[p.media_id] = true; }
         });
       });
 
       if (!data.available || !mediaSessions.length) {
-        // No photos of their own -> leave the uploader as the sole path.
         return;
       }
 
-      // The tech HAS their own captures -> reveal the secondary shortcut.
       if (libraryEl) show(libraryEl);
       if (hintEl) {
-        hintEl.textContent = (mediaSessions.length === 1
-          ? 'You have one photo set from the app. Tap it to review the photos: everything starts included; leave out or reorder any before generating.'
-          : 'You have ' + mediaSessions.length + ' photo sets from the app. Tap one to review its photos: everything starts included; leave out or reorder any before generating.');
+        hintEl.textContent = word((teamPhotos ? 'sets_team' : 'sets_own') + (mediaSessions.length === 1 ? '_one' : ''), { n: mediaSessions.length });
       }
+      if (held) { restoreChoices(held); }
       renderSessions(mediaSessions);
-      // NOTE: unlike before, we do NOT auto-select a set. Uploading is the
-      // default; using a captured set is a deliberate tap, and only then do we
-      // ask the tech to confirm which photos to include.
+      if (held) { updateGenerateState(); }
+      // None is chosen by itself: a tap takes a set.
     }).catch(function () {
-      hide(statusEl);
-      // Network hiccup -> uploader only.
+      if (turn === photoTurn) { hide(statusEl); }
     });
   }
 
-  // v3.6.2 - short "upload here, then generate" line in the photo section's
-  // empty slot (used when a captured-set selection is explicitly cleared).
+  // The photo check stopped a receipt. The sets are drawn again by the address the check went by (this page may have had
+  // another one, or none), so each photo it is not sure of can be answered for: "Which house?" or "Include anyway".
+  function askAgain(refused) {
+    if (!refused || refused.house_address === undefined || !lastPhotoMatch) return;
+    lastPhotoMatch.house_address = String(refused.house_address);
+    loadPhotoSets(lastPhotoMatch, heldChoices());
+  }
+
   function showNoPhotos(message) {
     var emptyEl = $('zrcpt-w-photoset-empty');
     if (emptyEl) {
-      emptyEl.textContent = message || 'Upload the installation photos above, then generate the receipt.';
+      emptyEl.textContent = message || 'Upload the photos of the work above, then generate the receipt.';
       show(emptyEl);
     }
     updateGenerateState();
   }
 
   function roleLabel(role) {
-    if (role === 'install') return 'Installation set';
-    if (role === 'before') return 'Before / estimate set';
+    if (role === 'newest') return 'Newest set';
+    if (role === 'previous') return 'The set before it';
     return 'Earlier set';
   }
 
-  /* The categorical location / one-time-use hint the SERVER sends
-   * (never a coordinate). on_site is selectable; off_site is blocked; used means
-   * every photo is already on another receipt. */
+  /* Where a set was taken, as the server says it (a word, never a coordinate), or
+   * that all its photos are on another receipt. */
   function locBadge(s) {
     if (s && s.has_used) { return ' · 🔒 already used'; }
-    switch (s && s.loc_status) {
-      case 'on_site':   return ' · 📍 on site';
-      case 'off_site':  return ' · ⚠ off site (can’t combine)';
-      case 'located':   return ' · 📍 located';
-      case 'unlocated': return '';
-      default:          return (s && s.has_gps) ? ' · 📍 located' : '';
-    }
+    return s && s.has_gps ? ' · 📍 located' : '';
   }
 
-  /* v3.4.0 — how many of this set's photos are still included, and the line
-   * that tells the tech (lives under the active set's photo grid). */
+  /** Why a photo cannot go on this receipt, in words: it is on another one, or somebody filed it to another house. '' when it can. */
+  function photoBarred(p) {
+    if (p && p.used) { return WORDS.photo_used || ' '; }
+    return p && p.place && p.place.status === 'filed_other' ? (WORDS.photo_house || ' ') : '';
+  }
+
+  /* before.js: photos of how it looked before the work. Not on the page of an account in Privacy View. */
+  function before() { return window.ZRCPTBefore || null; }
+
+  /* Where a photo goes: 'after' (the photos of the work), 'before', or 'out'. home: where its set goes. */
+  function goesTo(p, home) {
+    if (photoBarred(p) || photoExcluded[p.media_id]) { return 'out'; }
+    return (before() && before().choice(p.media_id)) || home;
+  }
+
+  /* How many of this set's photos go on the receipt, and the line that says so. */
   function sessUsedCount(s) {
-    return (s.photos || []).filter(function (p) { return !photoExcluded[p.media_id]; }).length;
+    return (s.photos || []).filter(function (p) { return goesTo(p, 'after') === 'after'; }).length;
   }
 
   function sessCountLabel(s) {
     var total = (s.photos || []).length;
     var used = sessUsedCount(s);
+    var early = (s.photos || []).filter(function (p) { return goesTo(p, 'after') === 'before'; }).length;
+    if (before() && before().isOpen()) { return word('count_both', { a: used, b: early, o: total - used - early }); }
     if (used === total) {
       return 'All ' + total + ' photo' + (total === 1 ? '' : 's') + ' included; tap a ✓ to leave one out';
     }
     if (used === 0) {
+      if ((s.photos || []).every(photoBarred)) { return WORDS.photos_none || ''; }
       return '⚠ Every photo is left out; tap a ＋ to include photos (or pick another set)';
     }
     return used + ' of ' + total + ' photos included · left-out photos won’t be on the receipt';
   }
 
   /* ==================================================================
-   * v3.8.0 — BATCH REVIEW at selection time.
-   * The same control the Review & Approve preview already gives (remove +
-   * drag-to-reorder) now lives HERE, before anything is generated. The active
-   * set shows every photo BIG (mobile-first, 2-up portrait), all included by
-   * default; the tech taps a photo to see it full-screen, taps the ✓ to leave
-   * one out, and presses-and-drags to reorder. The final order + selection is
-   * exactly what the generator receives.
+   * THE OPEN SET
+   * Every photo of it, large and included: a tap shows one full screen, its ✓
+   * leaves it out, press and drag puts it elsewhere. The receipt gets them like
+   * that.
    * ================================================================== */
 
-  /* Photos of a session in the tech's chosen ORDER (default: session order).
-   * Any drag persists into photoOrder[sessionId]; stale/missing ids heal. */
+  /* A set's photos in the order they were put in; one the order does not know comes last. */
   function orderedSessionPhotos(s) {
     var photos = (s && s.photos) ? s.photos.slice() : [];
     var order = s ? photoOrder[s.id] : null;
@@ -839,11 +889,10 @@
     order.forEach(function (mid) {
       if (byId[mid]) { out.push(byId[mid]); delete byId[mid]; }
     });
-    photos.forEach(function (p) { if (byId[p.media_id]) out.push(p); }); // new/unknown → append
+    photos.forEach(function (p) { if (byId[p.media_id]) out.push(p); });
     return out;
   }
 
-  /* Ensure photoOrder[sessionId] exists (seeded from natural order). */
   function ensureOrder(s) {
     if (!s) return;
     if (!photoOrder[s.id] || !photoOrder[s.id].length) {
@@ -851,13 +900,11 @@
     }
   }
 
-  /* Broken-thumbnail healing: thumb 404/HEIC → try the full file URL → if that
-   * also fails, show a clean placeholder instead of the browser's broken "?". */
+  /* A small picture that does not load gives way to the photo itself, and that to
+   * a plain drawing of a camera. */
   function wireThumbFallback(img, fullUrl) {
     if (!img) return;
-    // onerror PROPERTY (not addEventListener): re-wiring the same element —
-    // e.g. the lightbox's single <img> as the tech browses — replaces the
-    // handler instead of stacking one per photo.
+    // The property, not a listener: the viewer uses one <img> for every photo.
     img.onerror = function () {
       if (fullUrl && img.src !== fullUrl && img.getAttribute('data-tried-full') !== '1') {
         img.setAttribute('data-tried-full', '1');
@@ -867,7 +914,6 @@
       img.onerror = null;
       var cell = img.closest('.zrcpt-w-ph, .zrcpt-w-sess-thumb, .zrcpt-w-lb-imgwrap');
       if (cell) cell.classList.add('zrcpt-w-ph-broken');
-      // Neutral inline SVG placeholder (camera glyph) — never the broken icon.
       img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">' +
         '<rect width="48" height="48" rx="6" fill="#E2E8F0"/>' +
@@ -875,6 +921,57 @@
         '<circle cx="24" cy="25" r="4" fill="none" stroke="#94A3B8" stroke-width="2"/></svg>'
       );
     };
+  }
+
+  /* One large photo with its number and its button: ✓ leaves it out or puts it back; with before photos on the receipt,
+   * three buttons say where it goes. */
+  function photoCell(p, idx, home) {
+    var barred = photoBarred(p);
+    var off = goesTo(p, home) === 'out';
+    var three = before() && before().isOpen();
+    return '<div class="zrcpt-w-ph zrcpt-w-ph-lg' + (off ? ' zrcpt-w-ph-off' : '') + '" data-mid="' + p.media_id + '" data-idx="' + idx + '"' +
+      ' role="button" tabindex="0" aria-label="Photo ' + (idx + 1) + (off ? ' (left out)' : '') + ', tap to view large">' +
+      '<img src="' + esc(p.thumb || p.url) + '" data-full="' + esc(p.url || '') + '" alt="" loading="lazy" draggable="false" />' +
+      '<span class="zrcpt-w-ph-num" aria-hidden="true">' + (idx + 1) + '</span>' +
+      (barred ? '' : three ? before().pill(p, home) : '<button type="button" class="zrcpt-w-ph-toggle' + (off ? ' zrcpt-w-ph-toggle-off' : '') + '" data-mid="' + p.media_id + '"' +
+        ' aria-pressed="' + (off ? 'false' : 'true') + '"' +
+        ' aria-label="' + (off ? 'Left out: tap to include this photo' : 'Included: tap to leave this photo out') + '"' +
+        ' title="' + (off ? 'Left out: tap to include' : 'Included: tap to leave out') + '">' +
+        (off ? '+' : '✓') +
+      '</button>') +
+      (off && (barred || !three) ? '<span class="zrcpt-w-ph-offlabel"' + (barred ? '' : ' aria-hidden="true"') + '>' + esc(barred || 'Left out') + '</span>' : '') +
+    '</div>';
+  }
+
+  /* The photos of a grid: a tap shows one full screen, its buttons say where it goes. */
+  function wireCells(grid, sid) {
+    grid.querySelectorAll('img[data-full]').forEach(function (img) { wireThumbFallback(img, img.getAttribute('data-full') || ''); });
+    grid.querySelectorAll('.zrcpt-w-to-b').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        before().send(parseInt(b.getAttribute('data-mid'), 10), b.getAttribute('data-to'));
+      });
+    });
+    grid.querySelectorAll('.zrcpt-w-ph-lg').forEach(function (cell) {
+      cell.addEventListener('keydown', function (e) {
+        if (e.target.closest('.zrcpt-w-to-b, .zrcpt-w-ph-toggle')) { return; }
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openLightbox(sid, parseInt(cell.getAttribute('data-idx'), 10) || 0);
+        }
+      });
+    });
+  }
+
+  /* A before set's photos: the same, without the drag (their order is the set's). */
+  function wireBeforeGrid(grid, sid) {
+    wireCells(grid, sid);
+    grid.querySelectorAll('.zrcpt-w-ph-lg').forEach(function (cell) {
+      cell.addEventListener('click', function (e) {
+        if (!e.target.closest('.zrcpt-w-to-b')) { openLightbox(sid, parseInt(cell.getAttribute('data-idx'), 10) || 0); }
+      });
+    });
   }
 
   function sessThumbsHTML(s, isActive) {
@@ -891,40 +988,23 @@
     }
 
     ensureOrder(s);
-    var cells = orderedSessionPhotos(s).map(function (p, idx) {
-      var off = !!photoExcluded[p.media_id];
-      return '<div class="zrcpt-w-ph zrcpt-w-ph-lg' + (off ? ' zrcpt-w-ph-off' : '') + '" data-mid="' + p.media_id + '" data-idx="' + idx + '"' +
-        ' role="button" tabindex="0" aria-label="Photo ' + (idx + 1) + (off ? ' (left out)' : '') + ', tap to view large">' +
-        '<img src="' + esc(p.thumb || p.url) + '" data-full="' + esc(p.url || '') + '" alt="" loading="lazy" draggable="false" />' +
-        '<span class="zrcpt-w-ph-num" aria-hidden="true">' + (idx + 1) + '</span>' +
-        '<button type="button" class="zrcpt-w-ph-toggle' + (off ? ' zrcpt-w-ph-toggle-off' : '') + '" data-mid="' + p.media_id + '"' +
-          ' aria-pressed="' + (off ? 'false' : 'true') + '"' +
-          ' aria-label="' + (off ? 'Left out: tap to include this photo' : 'Included: tap to leave this photo out') + '"' +
-          ' title="' + (off ? 'Left out: tap to include' : 'Included: tap to leave out') + '">' +
-          (off ? '+' : '✓') +
-        '</button>' +
-        (off ? '<span class="zrcpt-w-ph-offlabel" aria-hidden="true">Left out</span>' : '') +
-      '</div>';
-    }).join('');
+    var cells = orderedSessionPhotos(s).map(function (p, idx) { return photoCell(p, idx, 'after'); }).join('');
     return '<div class="zrcpt-w-sess-photos zrcpt-w-sess-photos-lg" data-sid="' + esc(s.id) + '">' + cells + '</div>' +
       '<div class="zrcpt-w-sess-count" data-role="count">' + esc(sessCountLabel(s)) + '</div>' +
-      '<div class="zrcpt-w-sess-help">Tap a photo to see it big · tap the <strong>✓</strong> to leave one out · press &amp; drag to reorder</div>';
+      '<div class="zrcpt-w-sess-help">' + (before() && before().isOpen() ? esc(word('help_both')) : 'Tap a photo to see it big · tap the <strong>✓</strong> to leave one out · press &amp; drag to reorder') + '</div>';
   }
 
   function renderSessions(sessions) {
     var el = $('zrcpt-w-sessions');
     if (!el) return;
 
-    // v3.8.1 — COLLAPSE the unchosen sets. Once a set is active, only IT
-    // renders; the rest tuck behind one "Change photo set" row so the tech
-    // isn't scrolling past every old collection to reach Generate. Re-opening
-    // the picker (setPickerExpanded) shows them all again; choosing any set
-    // re-collapses.
+    // With one set open the others are folded behind "Change photo set", so that
+    // Generate is near.
     var activeSession = selectedSessionId ? findSession(selectedSessionId) : null;
-    // Only collapse the picker when a SINGLE set is in play; when 2+
-    // sets are combined the tech needs to see every included set at once.
+    // With several on the receipt, all are shown.
     var collapsed = !!(activeSession && !setPickerExpanded && includedSetIds.length <= 1);
-    var toRender = collapsed ? [ activeSession ] : sessions;
+    // Those on the receipt first, in its order; then the others.
+    var toRender = collapsed ? [ activeSession ] : includedSessions().concat(sessions.filter(function (s) { return !isIncluded(s.id); }));
     var hiddenCount = collapsed ? (sessions.length - 1) : 0;
 
     var html = '';
@@ -934,9 +1014,7 @@
       var selectable = setIsSelectable(s);
       var roleCls = 'zrcpt-w-sess-role-' + esc(s.role);
 
-      // v3.4.0 — batch-tagged sets (grouped by a Media-app upload, not by the
-      // time heuristic) get a chip so it's obvious WHY they're one set; the
-      // upload note (when typed) is shown truncated, full text in the title.
+      // Uploaded together in the Media app: a chip says so, with the note typed then.
       var tag = '';
       if (s.is_batch) {
         tag = '<span class="zrcpt-w-sess-tag" title="' +
@@ -944,18 +1022,12 @@
           (s.batch_note ? ' · ' + esc(truncate(s.batch_note, 26)) : '') + '</span>';
       }
 
-      var blockedNote = selectable ? '' :
-        '<span class="zrcpt-w-sess-blocked">' +
-          (s.has_used ? 'These photos are already on another receipt.'
-                      : 'This set was captured away from the job location, so it can’t be added.') +
-        '</span>';
+      var blockedNote = selectable ? '' : '<span class="zrcpt-w-sess-blocked">These photos are already on another receipt.</span>';
 
       html += '<div class="zrcpt-w-sess' + (isActive ? ' zrcpt-w-sess-active' : '') +
           (isIncl ? ' zrcpt-w-sess-included' : '') + (selectable ? '' : ' zrcpt-w-sess-blocked-card') +
           '" data-sid="' + esc(s.id) + '" role="button" tabindex="0">' +
         '<div class="zrcpt-w-sess-head">' +
-          // A checkbox controls INCLUSION (combine several sets); blocked/
-          // used sets are disabled and can never be included.
           '<input type="checkbox" class="zrcpt-w-sess-cb" data-sid="' + esc(s.id) + '"' +
             (isIncl ? ' checked' : '') + (selectable ? '' : ' disabled') +
             ' aria-label="Include this photo set" />' +
@@ -964,6 +1036,8 @@
             tag +
             '<span class="zrcpt-w-sess-date">' + esc(s.date_display) + ' · ' + s.photo_count + ' photo' + (s.photo_count === 1 ? '' : 's') +
               locBadge(s) + '</span>' +
+            (s.by_name ? '<span class="zrcpt-w-sess-by">' + esc(word('taken_by', { name: s.by_name })) + '</span>' : '') +
+            setOrderHTML(s) +
             blockedNote +
             (window.ZRCPTHouses ? window.ZRCPTHouses.setHtml(s) : '') +
           '</div>' +
@@ -972,7 +1046,6 @@
       '</div>';
     });
 
-    // v3.8.1 — the collapsed picker's expander / the expanded picker's note.
     if (collapsed && hiddenCount > 0) {
       html += '<button type="button" id="zrcpt-w-sess-expand" class="zrcpt-w-sess-expand">' +
         '▸ Change photo set <span class="zrcpt-w-sess-expand-n">' + hiddenCount + ' other set' + (hiddenCount === 1 ? '' : 's') + ' hidden</span>' +
@@ -984,11 +1057,11 @@
     }
 
     el.innerHTML = html;
+    if (before()) { before().draw(); }
     if (window.ZRCPTHouses) {
-      window.ZRCPTHouses.wire(el, function () { if (lastPhotoMatch) { loadPhotoSets(lastPhotoMatch); } });
+      window.ZRCPTHouses.wire(el, function () { if (lastPhotoMatch) { loadPhotoSets(lastPhotoMatch, heldChoices()); } });
     }
 
-    // v3.8.1 — expander wiring.
     var expandBtn = $('zrcpt-w-sess-expand');
     if (expandBtn) {
       expandBtn.addEventListener('click', function () {
@@ -1004,8 +1077,15 @@
       });
     }
 
-    // Inclusion checkboxes: toggle a set in/out of the receipt without
-    // opening it for review. Blocked/used sets are disabled and never toggle.
+    el.querySelectorAll('.zrcpt-w-sess-move').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveSet(b.getAttribute('data-sid'), Number(b.getAttribute('data-move')));
+      });
+    });
+
+    // A set's checkbox puts it on the receipt, or takes it off, without opening it.
     el.querySelectorAll('.zrcpt-w-sess-cb').forEach(function (cb) {
       cb.addEventListener('click', function (e) { e.stopPropagation(); });
       cb.addEventListener('change', function () {
@@ -1018,23 +1098,22 @@
     el.querySelectorAll('.zrcpt-w-sess').forEach(function (card) {
       var sid = card.getAttribute('data-sid');
       card.addEventListener('click', function (e) {
-        if (e.target.closest('.zrcpt-w-ph, .zrcpt-w-ph-toggle, .zrcpt-w-sess-cb')) return; // photos/checkbox handle themselves
+        if (e.target.closest('.zrcpt-w-ph, .zrcpt-w-ph-toggle, .zrcpt-w-sess-cb, .zrcpt-w-sess-move, .zrcpt-wh')) return; // photos, checkbox and "Which house?" handle themselves
         selectSession(sid, false);
       });
       card.addEventListener('keydown', function (e) {
-        if (e.target.closest('.zrcpt-w-ph, .zrcpt-w-ph-toggle, .zrcpt-w-sess-cb')) return;
+        if (e.target.closest('.zrcpt-w-ph, .zrcpt-w-ph-toggle, .zrcpt-w-sess-cb, .zrcpt-w-sess-move, .zrcpt-wh')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectSession(sid, false); }
       });
 
-      // v3.8.0 — thumbnail healing everywhere (compact strips AND big grid).
       card.querySelectorAll('img[data-full]').forEach(function (img) {
         wireThumbFallback(img, img.getAttribute('data-full') || '');
       });
 
-      // v3.8.0 — the big-grid interactions of the ACTIVE set.
+      // The photos of the open set.
       var grid = card.querySelector('.zrcpt-w-sess-photos-lg');
       if (grid) {
-        // (a) ✓ toggle → include/exclude (never opens the viewer).
+        // (a) the ✓: on the receipt, or left out
         grid.querySelectorAll('.zrcpt-w-ph-toggle').forEach(function (tg) {
           tg.addEventListener('click', function (e) {
             e.preventDefault();
@@ -1042,24 +1121,15 @@
             togglePhotoInSet(parseInt(tg.getAttribute('data-mid'), 10), card);
           });
         });
-        // (b) tap/Enter on the photo → full-screen viewer.
-        grid.querySelectorAll('.zrcpt-w-ph-lg').forEach(function (cell) {
-          cell.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              openLightbox(sid, parseInt(cell.getAttribute('data-idx'), 10) || 0);
-            }
-          });
-        });
-        // (c) press-and-drag → reorder (also decides tap-vs-drag for (b)).
+        // (b) the photo: full screen
+        wireCells(grid, sid);
+        // (c) press and drag: another place (and it tells a tap from a drag for (b))
         wireSetReorder(grid, sid, card);
       }
     });
   }
 
-  /* v3.8.0 — flip one photo in/out of the chosen set, then re-render the
-   * active card (the cell shows ✓/＋, "Left out" label, dimming, and the count
-   * line updates). Excluded photos keep their spot in the order. */
+  /* Leave a photo out of the open set, or put it back; it keeps its place. */
   function togglePhotoInSet(mid, card) {
     if (!mid) return;
     if (photoExcluded[mid]) delete photoExcluded[mid];
@@ -1069,14 +1139,9 @@
     syncLightboxToggle();
   }
 
-  /* ------------------------------------------------------------------
-   * v3.8.0 — press-and-drag reorder on the selection grid. Pointer-based
-   * (mouse + touch), same feel as the Review & Approve preview: an orange
-   * edge marks the drop side; release commits the new order. A short press
-   * that never crosses the threshold is a TAP → opens the viewer. Vertical
-   * page scrolling on touch keeps working (touch-action: pan-y): a drag only
-   * "lifts" on clear horizontal intent or after a long-press (350 ms).
-   * ------------------------------------------------------------------ */
+  /* Press and drag a photo of the open set to another place, with a mouse or a
+   * finger: a bar marks where it will go. A short press is a tap and opens it. On a
+   * phone the page still scrolls: a drag starts with a sideways move or a long press. */
   function wireSetReorder(grid, sid, card) {
     var dragEl = null, targetEl = null, dropAfter = false;
     var startX = 0, startY = 0, dragging = false, pointerId = null;
@@ -1110,14 +1175,14 @@
 
     grid.addEventListener('pointerdown', function (e) {
       if (e.button != null && e.button !== 0) return;
-      if (e.target.closest('.zrcpt-w-ph-toggle')) return;   // toggles never drag
+      if (e.target.closest('.zrcpt-w-ph-toggle, .zrcpt-w-to-b')) return;   // buttons never drag
       var cell = e.target.closest('.zrcpt-w-ph-lg');
       if (!cell) return;
       dragEl = cell;
       pointerId = e.pointerId;
       startX = e.clientX; startY = e.clientY;
       dragging = false; suppressTap = false;
-      // Long-press lifts even without horizontal movement (mobile-friendly).
+      // A long press starts a drag too.
       pressTimer = setTimeout(function () { pressTimer = null; lift(); }, 350);
     });
 
@@ -1126,12 +1191,11 @@
       var dx = e.clientX - startX, dy = e.clientY - startY;
       if (!dragging) {
         if (Math.abs(dx) < THRESH && Math.abs(dy) < THRESH) return;
-        // Clear horizontal intent lifts immediately; vertical intent = scroll.
+        // Sideways: a drag. Up or down: the page scrolls.
         if (Math.abs(dx) > Math.abs(dy)) {
           if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
           lift();
         } else {
-          // The user is scrolling the page — give the press up entirely.
           reset();
           return;
         }
@@ -1172,15 +1236,13 @@
       reset();
     });
 
-    // While a drag is LIVE, stop the browser from turning finger movement into
-    // page scroll (which would fire pointercancel and kill a long-press drag).
-    // Normal scrolling is untouched — this only bites after a lift.
+    // While a photo is dragged the page does not scroll.
     grid.addEventListener('touchmove', function (e) {
       if (dragging) e.preventDefault();
     }, { passive: false });
   }
 
-  /* Move fromMid next to toMid (before/after) in photoOrder[sid], re-render. */
+  /* Put one photo before or after another. */
   function commitReorder(sid, fromMid, toMid, after, card) {
     var s = findSession(sid);
     if (!s) return;
@@ -1194,17 +1256,13 @@
     else { order.splice(after ? ti + 1 : ti, 0, fromMid); }
     photoOrder[sid] = order;
     renderSessions(mediaSessions);
-    // Quiet confirmation on the count line.
     var freshCard = document.querySelector('.zrcpt-w-sess[data-sid="' + sid + '"]');
     var count = freshCard ? freshCard.querySelector('[data-role="count"]') : null;
     if (count) count.textContent = sessCountLabel(s) + ' · order updated';
   }
 
-  /* ------------------------------------------------------------------
-   * v3.8.0 — FULL-SCREEN photo viewer (pre-generate). Big image, ‹ › nav,
-   * swipe on touch, and the include/leave-out toggle right there. Built once,
-   * on demand; lives on <body> so it truly fills a phone screen.
-   * ------------------------------------------------------------------ */
+  /* THE PHOTO VIEWER: one photo as large as the screen, with a swipe or the arrows
+   * to the next, and the button that leaves it out. Made once, on <body>. */
   function buildLightbox() {
     if ($('zrcpt-w-lb')) return;
     var lb = document.createElement('div');
@@ -1221,6 +1279,7 @@
       +   '<div class="zrcpt-w-lb-bar">'
       +     '<span class="zrcpt-w-lb-count" id="zrcpt-w-lb-count"></span>'
       +     '<button type="button" class="zrcpt-w-lb-toggle" id="zrcpt-w-lb-toggle"></button>'
+      +     '<span id="zrcpt-w-lb-to"></span>'
       +   '</div>'
       + '</div>';
     document.body.appendChild(lb);
@@ -1241,7 +1300,6 @@
       else if (e.key === 'ArrowRight') stepLightbox(1);
     });
 
-    // Swipe left/right to change photos.
     var sx = null, sy = null;
     var wrap = lb.querySelector('.zrcpt-w-lb-imgwrap');
     wrap.addEventListener('pointerdown', function (e) { sx = e.clientX; sy = e.clientY; });
@@ -1276,7 +1334,7 @@
     lightbox.open = false;
     var lb = $('zrcpt-w-lb');
     if (lb) lb.style.display = 'none';
-    // Don't strip the body lock if the Approve modal is open underneath.
+    // Review & Approve may be open underneath.
     var approveModal = $('zrcpt-w-approve-modal');
     if (!approveModal || approveModal.style.display === 'none') {
       document.body.classList.remove('zrcpt-w-modal-open');
@@ -1309,7 +1367,7 @@
     syncLightboxToggle();
   }
 
-  /* Keep the viewer's include/leave-out button truthful after any toggle. */
+  /* The viewer's button says what the photo is now. */
   function syncLightboxToggle() {
     if (!lightbox.open) return;
     var p = lightboxPhoto();
@@ -1317,14 +1375,22 @@
     if (!p || !tg) return;
     var off = !!photoExcluded[p.media_id];
     tg.classList.toggle('zrcpt-w-lb-toggle-off', off);
-    tg.innerHTML = off
+    tg.disabled = !!photoBarred(p);
+    var where = $('zrcpt-w-lb-to');
+    var three = !tg.disabled && before() && before().isOpen();
+    tg.style.display = three ? 'none' : '';
+    if (where) {
+      where.innerHTML = three ? before().pill(p, isIncluded(lightbox.sessionId) ? 'after' : 'before') : '';
+      where.querySelectorAll('.zrcpt-w-to-b').forEach(function (b) {
+        b.addEventListener('click', function () { before().send(p.media_id, b.getAttribute('data-to')); });
+      });
+    }
+    tg.innerHTML = tg.disabled ? esc(photoBarred(p)) : off
       ? '＋ Left out: tap to include'
       : '✓ Included: tap to leave out';
   }
 
-  /* A set may be INCLUDED in the receipt only when its server-side
-   * classification says so: an off-site set (loc_status) or a fully-used set
-   * arrives with selectable === false and can never be combined. */
+  /* May this set go on the receipt? The server says so: not one whose photos are all on another receipt. */
   function setIsSelectable(s) {
     return !s || (s.selectable !== false);
   }
@@ -1335,13 +1401,8 @@
     var s = findSession(sessionId);
     if (on) {
       if (!setIsSelectable(s)) { return; }        // blocked/used — never include
-      if (!isIncluded(sessionId)) {
-        // Keep includedSetIds in display (mediaSessions) order.
-        includedSetIds = mediaSessions
-          .map(function (m) { return m.id; })
-          .filter(function (id) { return id === sessionId || isIncluded(id); });
-      }
-      // Combining a captured set clears any manual uploads (one source wins).
+      if (!isIncluded(sessionId)) { includedSetIds.push(sessionId); }
+      // Photos from the library or uploaded ones, not both.
       if (photoData.length) {
         photoData = [];
         var thumbsEl = $('zrcpt-w-thumbs');
@@ -1356,24 +1417,15 @@
 
   function selectSession(sessionId, isAuto) {
     selectedSessionId = sessionId;
-    setPickerExpanded = false;   // v3.8.1 — choosing a set collapses the rest
+    setPickerExpanded = false;   // Choosing a set collapses the rest
 
-    // Opening a SELECTABLE set for review also includes it (the common
-    // single-set flow: tap a set → reviewed AND included, exactly as before). A
-    // blocked/used set opens for review so the tech can see WHY, but is not
-    // included.
+    // Opening a set puts it on the receipt, unless it cannot go there: then it opens to say why.
     var reviewed = findSession(sessionId);
-    if (setIsSelectable(reviewed) && !isIncluded(sessionId)) {
-      includedSetIds = mediaSessions
-        .map(function (m) { return m.id; })
-        .filter(function (id) { return id === sessionId || isIncluded(id); });
-    }
+    if (setIsSelectable(reviewed) && !isIncluded(sessionId)) { includedSetIds.push(sessionId); }
 
-    // v3.4.0 — re-render so the ACTIVE card swaps its 5-thumb preview for the
-    // full toggleable photo grid (and the previous card swaps back).
     renderSessions(mediaSessions);
 
-    // Selecting a library set clears any manual photo uploads (one source wins).
+    // Photos from the library or uploaded ones, not both.
     if (photoData.length) {
       photoData = [];
       var thumbsEl = $('zrcpt-w-thumbs');
@@ -1381,11 +1433,10 @@
       updatePhotoCount();
     }
 
-    // Pre-fill install date from this set's EXIF capture date.
+    // The day it was taken is the date of the work, unless somebody typed another.
     var session = findSession(sessionId);
     if (session && session.date_input) {
       var dateInput = $('zrcpt-w-date');
-      // Only auto-fill if the user hasn't manually typed a date.
       if (dateInput && (!dateInput.value || dateAutoFilled)) {
         dateInput.value = session.date_input;
         dateAutoFilled = true;
@@ -1409,54 +1460,75 @@
     return null;
   }
 
-  /* The INCLUDED sets, in display order (each set's photos in its own
-   * chosen order). A blocked/used set is never in includedSetIds, so it can
-   * never contribute a photo even if it is the one open for review. */
+  /* The sets that go on the receipt, in its order. */
   function includedSessions() {
-    return mediaSessions.filter(function (s) { return isIncluded(s.id); });
+    return includedSetIds.map(findSession).filter(Boolean);
+  }
+
+  /* Put a set one place earlier (-1) or later (1) on the receipt. */
+  function moveSet(sessionId, by) {
+    var from = includedSetIds.indexOf(sessionId);
+    var to = from + by;
+    if (from === -1 || to < 0 || to >= includedSetIds.length) { return; }
+    includedSetIds.splice(from, 1);
+    includedSetIds.splice(to, 0, sessionId);
+    renderSessions(mediaSessions);
+    updateGenerateState();
+    var again = document.querySelector('.zrcpt-w-sess-move[data-sid="' + sessionId + '"][data-move="' + by + '"]');
+    if (again && !again.disabled) { again.focus(); }
+  }
+
+  /* "Set 1 of 2 on the receipt", with a button up and one down: for a set on the receipt, when there are several. */
+  function setOrderHTML(s) {
+    var at = includedSetIds.indexOf(s.id);
+    var n = includedSetIds.length;
+    if (at === -1 || n < 2) { return ''; }
+    function button(by, label, sign, off) {
+      return '<button type="button" class="zrcpt-w-sess-move" data-sid="' + esc(s.id) + '" data-move="' + by + '" aria-label="' + esc(word(label)) + '" title="' + esc(word(label)) + '"' + (off ? ' disabled' : '') + '>' + sign + '</button>';
+    }
+    return '<div class="zrcpt-w-sess-order"><span>' + esc(word('set_place', { i: at + 1, n: n })) + '</span>'
+      + button(-1, 'set_earlier', '↑', at === 0) + button(1, 'set_later', '↓', at === n - 1) + '</div>';
   }
 
   function selectedSessionMediaIds() {
-    var out = [];
-    includedSessions().forEach(function (s) {
-      if (!s || !s.photos) return;
-      // v3.4.0 — exclusions filtered here so provenance (media_ids) only ever
-      // records photos that were actually used. v3.8.0 — in the chosen order.
-      orderedSessionPhotos(s).forEach(function (p) {
-        if (p && p.media_id && !photoExcluded[p.media_id]) { out.push(p.media_id); }
-      });
-    });
-    return out;
+    return selectedSessionPhotos().map(function (p) { return p.media_id; }).filter(Boolean);
   }
 
-  // Full photo objects for the included library sets: { url, media_id,
-  // attachment_id }. Sent through photo_data (with resolved file_url) because
-  // media_id is the ZDZ_User_Media ROW id, not a wp attachment id; the server
-  // records provenance from attachment_id and embeds url.
+  // The photos of the work: { url, media_id, attachment_id }, those of the receipt's sets in the order they were put in,
+  // without the ones left out or sent to Before; then those of a before set that were sent to After.
   function selectedSessionPhotos() {
     var out = [];
     includedSessions().forEach(function (s) {
-      if (!s || !s.photos) return;
-      // v3.4.0 — tap-excluded photos never reach the generator. v3.8.0 — in the
-      // tech's chosen (dragged) order, per set, sets in display order.
       orderedSessionPhotos(s).forEach(function (p) {
-        if (p && p.url && !photoExcluded[p.media_id]) { out.push(p); }
+        if (p && p.url && goesTo(p, 'after') === 'after') { out.push(p); }
       });
     });
-    return out;
+    return out.concat(before() ? before().moved() : []);
   }
 
-  /* v3.6.2 — INVOICE-FILE FALLBACK (no-job path).
-   * The photo uploader is always the primary photo step once a job is chosen
-   * (see loadPhotoSets). 'Manual mode' now means only the no-lookup path where
-   * the tech attaches an invoice FILE instead of using Find; that's what
-   * zrcpt-w-manual now contains. Kept so the Generate button reveals on the
-   * no-job path and the invoice-file dropzone is available. */
+  /* An invoice file instead of a job found by lookup. */
   function openManual(forced) {
     manualMode = true;
     var manual = $('zrcpt-w-manual');
     if (manual) show(manual);
     updateGenerateState();
+  }
+
+  // The lookup gave no invoice: the person can upload the invoice itself (a picture or a PDF), and it is read. Offered
+  // only where it can be read.
+  function offerInvoiceUpload(box) {
+    if (!box || !zrcptWidgetData.canRead) return;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'zrcpt-w-lookup-link zrcpt-w-upload-instead';
+    b.textContent = WORDS.upload_invoice || '';
+    b.addEventListener('click', function () {
+      clearLookup();
+      openManual(true);
+      show($('zrcpt-w-photoset'));
+      show($('zrcpt-w-details'));
+    });
+    box.appendChild(b);
   }
 
   function closeManual() {
@@ -1467,23 +1539,26 @@
   }
 
   function clearLookup() {
+    lookupTurn++;
+    photoTurn++;
     selectedLookup = null;
     selectedInvoices = [];
+    includedSetIds = [];
     lookupInstallNotes = null;
     mediaSessions = [];
     selectedSessionId = null;
     photoExcluded = {};
-    photoOrder = {};      // v3.8.0
-    redoMode = false;     // v3.8.0
-    setPickerExpanded = false; // v3.8.1
-    closeLightbox();      // v3.8.0
+    photoOrder = {};
+    redoMode = false;
+    setPickerExpanded = false;
+    if (before()) { before().reset(false, 0); }
+    closeLightbox();
     dateAutoFilled = false;
 
     hide($('zrcpt-w-lookup-confirmed'));
     hide($('zrcpt-w-lookup-nutshell'));
     hide($('zrcpt-w-photoset'));
     hide($('zrcpt-w-details'));
-    // Restore the invoice-file fallback (hidden while a job was selected).
     var invSection = $('zrcpt-w-invoice-section');
     if (invSection) show(invSection);
 
@@ -1527,6 +1602,19 @@
     }
   }
 
+  /* Send one photo to the shared library, with the customer it is of. Answers what the server said. */
+  function sendPhoto(file) {
+    var fd = new FormData();
+    fd.append('action', 'zrcpt_upload_photo');
+    fd.append('_nonce', zrcptWidgetData.nonce);
+    fd.append('photo', file);
+    if (selectedLookup) {
+      fd.append('customer_name', selectedLookup.customer_name || '');
+      fd.append('customer_id', selectedLookup.customer_id || '');
+    }
+    return fetch(zrcptWidgetData.ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); });
+  }
+
   function uploadPhoto(file) {
     var idx = photoData.length;
     var obj = { url: null, id: null, thumb: null, el: null };
@@ -1534,17 +1622,15 @@
     updatePhotoCount();
     updateGenerateState();
 
-    // Create thumbnail placeholder
     var thumbsEl = $('zrcpt-w-thumbs');
     if (!thumbsEl) return;
 
     var thumbEl = document.createElement('div');
     thumbEl.className = 'zrcpt-w-thumb loading';
-    thumbEl.innerHTML = '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="Uploading..." />';
+    thumbEl.innerHTML = '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="Uploading…" />';
     thumbsEl.appendChild(thumbEl);
     obj.el = thumbEl;
 
-    // Show local preview if possible
     if (file.type && file.type.startsWith('image/')) {
       var reader = new FileReader();
       reader.onload = function (e) {
@@ -1557,26 +1643,7 @@
     uploading++;
     updateGenerateState();
 
-    var fd = new FormData();
-    fd.append('action', 'zrcpt_upload_photo');
-    fd.append('_nonce', zrcptWidgetData.nonce);
-    fd.append('photo', file);
-
-    // v3.6.2 — send the selected job's customer so the server can tag this
-    // upload in the shared library (saved company-wide / "For Everybody" and
-    // attributed to the customer). Empty when no job is selected yet — the
-    // server then saves it untagged, still company-wide.
-    if (selectedLookup) {
-      fd.append('customer_name', selectedLookup.customer_name || '');
-      fd.append('customer_id', selectedLookup.customer_id || '');
-    }
-
-    fetch(zrcptWidgetData.ajaxurl, {
-      method: 'POST',
-      body: fd,
-      credentials: 'same-origin'
-    })
-      .then(function (r) { return r.json(); })
+    sendPhoto(file)
       .then(function (res) {
         uploading--;
         updateGenerateState();
@@ -1585,15 +1652,13 @@
           obj.url = res.data.url;
           obj.id = res.data.id;
           obj.thumb = res.data.thumbnail || res.data.url;
-          // v3.6.2 — ZDZ_User_Media row id when the photo was mirrored into the
-          // shared library (company-wide). 0/absent on older themes.
+          // its row in the shared library, or 0
           obj.libraryId = res.data.library_id || 0;
 
           thumbEl.className = 'zrcpt-w-thumb';
           var imgEl = thumbEl.querySelector('img');
           if (imgEl) imgEl.src = obj.thumb;
 
-          // Add remove button
           var rmBtn = document.createElement('button');
           rmBtn.className = 'zrcpt-w-thumb-rm';
           rmBtn.type = 'button';
@@ -1608,7 +1673,6 @@
 
           updatePhotoCount();
         } else {
-          // v3.0.0: Show error instead of silently removing
           thumbEl.className = 'zrcpt-w-thumb error';
           var imgEl = thumbEl.querySelector('img');
           if (imgEl) imgEl.alt = 'Upload failed';
@@ -1621,14 +1685,12 @@
             updatePhotoCount();
             updateGenerateState();
           });
-          // Also log for debugging
           console.error('ZRCPT photo upload failed:', res);
           updatePhotoCount();
         }
       })
       .catch(function (err) {
         uploading--;
-        // v3.0.0: Show error instead of silently removing
         thumbEl.className = 'zrcpt-w-thumb error';
         thumbEl.title = 'Network error; tap to dismiss';
         thumbEl.style.cursor = 'pointer';
@@ -1660,22 +1722,27 @@
         countEl.classList.remove('uploading');
       }
     }
-    // v3.6.2 — show the confirm checkbox only once an upload is ready, and keep
-    // its label honest about the count. Any change to the uploaded set clears a
-    // prior confirmation so the tech re-affirms the exact set.
+    // The tick for "these are the photos I want" shows once a photo is up, says how many
+    // there are, and is off again when that changes.
     var wrap = $('zrcpt-w-upload-confirm-wrap');
     var chk = $('zrcpt-w-upload-confirm');
     var txt = $('zrcpt-w-upload-confirm-text');
     if (wrap) {
       if (ready > 0) {
         wrap.style.display = '';
-        if (txt) txt.textContent = 'These ' + ready + ' photo' + (ready !== 1 ? 's are' : ' is') + ' the ' + (ready !== 1 ? 'ones' : 'one') + ' I want to use for this receipt.';
+        if (txt) txt.textContent = (ready !== 1 ? 'These ' + ready + ' photos are the ones' : 'This photo is the one') + ' I want to use for this receipt.';
       } else {
         wrap.style.display = 'none';
         if (chk) chk.checked = false;
         uploadConfirmed = false;
       }
     }
+  }
+
+  /* Did somebody tick that this receipt is made without photos? */
+  function withoutPhotos() {
+    var box = $('zrcpt-w-no-photos');
+    return !!(box && box.checked);
   }
 
   function updateGenerateState() {
@@ -1687,19 +1754,17 @@
     var usingUpload = readyPhotos > 0;
     var hasPhotos = hasLibraryPhotos || usingUpload;
 
-    // A "source" is the job (lookup) or, as a fallback, an uploaded invoice file.
+    // The job, or an invoice file.
     var hasSource = selectedLookup || invoiceFile;
 
-    // Reveal the Generate button only once a job is chosen (or manual mode), so
-    // the widget reads as a clean step-by-step flow.
+    // Generate shows once there is one.
     if (hasSource || manualMode) {
       btn.style.display = '';
     } else {
       btn.style.display = 'none';
     }
 
-    // v3.8.0 — honest button copy: a redo is not a plain generate. Keep the
-    // leading SVG icon, swap only the text node.
+    // Making a receipt again is said on the button. Only its text changes, not its picture.
     var wantLabel = redoMode ? 'Redo Receipt (same link)' : 'Generate Receipt';
     if (btn.getAttribute('data-label') !== wantLabel) {
       btn.setAttribute('data-label', wantLabel);
@@ -1710,20 +1775,24 @@
       btn.classList.toggle('zrcpt-w-btn-redo', redoMode);
     }
 
-    // v3.6.2 — on the UPLOAD path the tech must tick the confirm box. A chosen
-    // library set already confirms its photos per-photo, so it doesn't gate here.
+    // Where the business allows a receipt without photos: a box for it, shown and kept only while none is chosen.
+    var bareWrap = $('zrcpt-w-no-photos-wrap');
+    if (bareWrap) {
+      bareWrap.style.display = hasSource && !hasPhotos && !uploading ? '' : 'none';
+      if (hasPhotos || uploading || !hasSource) { $('zrcpt-w-no-photos').checked = false; }
+    }
+
+    // Uploaded photos need their tick; those of a set were chosen one by one.
     var confirmOk = hasLibraryPhotos || !usingUpload || uploadConfirmed;
-    btn.disabled = uploading > 0 || !hasPhotos || !hasSource || !confirmOk;
+    btn.disabled = uploading > 0 || (before() && before().busy()) || (!hasPhotos && !withoutPhotos()) || !hasSource || !confirmOk;
   }
 
   /* ==================================================================
    * VIEW MANAGEMENT
    * ================================================================== */
 
-  // v3.3.3 — CLS guard. Swapping the tall input view for the short success/error
-  // card shrank the widget, which shoved every dashboard widget below it upward
-  // (the layout shift). Before swapping, pin the panel's CURRENT height as a
-  // min-height so the widget never collapses; release it when we return to input.
+  // The answer is much shorter than the form. While they change places the panel keeps its
+  // height, or everything below it on the dashboard would jump.
   function pinStageHeight() {
     var panel = $('zrcpt-w-tab-input');
     if (!panel) return;
@@ -1746,8 +1815,7 @@
   }
 
   function showStatusView() {
-    // v3.0.0: DON'T hide the input view — overlay the status on top.
-    // This prevents the widget from collapsing in height and confusing the user.
+    // The form stays, with this over it.
     var inputEl = $('zrcpt-w-input');
     if (inputEl) {
       inputEl.style.opacity = '0.15';
@@ -1757,30 +1825,21 @@
     hide($('zrcpt-w-success'));
     hide($('zrcpt-w-error'));
 
-    // Scroll the status into view so user sees the progress
     var statusEl = $('zrcpt-w-status');
     if (statusEl) statusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  /* v3.8.1 — post-swap landing. The v3.3.3 pin stopped the page from jumping,
-   * but it left the panel frozen at the FULL form height: the user — parked at
-   * the bottom by the Generate button — stared at dead space and had to scroll
-   * way back up to find "Receipt Generated". Now the swap happens under the
-   * pin (nothing moves), the viewport is anchored onto the result card, and
-   * only THEN does the pin release — the leftover space collapses below the
-   * user's anchor point, so nothing they can see shifts. */
+  /* Scroll to the answer, and only then let the panel take its own height: what gets
+   * shorter is below what the person is looking at. */
   function landOnResultCard() {
     var panel = $('zrcpt-w-tab-input');
     if (!panel) { return; }
-    // Next frame: layout reflects the swap; anchor the viewport on the card.
     requestAnimationFrame(function () {
       try {
         panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } catch (e) {
         panel.scrollIntoView();
       }
-      // Release the height pin once we're anchored. The empty pinned space
-      // sits BELOW the result card, so collapsing it never moves the card.
       setTimeout(releaseStageHeight, 900);
     });
   }
@@ -1793,7 +1852,7 @@
     hide($('zrcpt-w-status'));
     show($('zrcpt-w-success'));
     hide($('zrcpt-w-error'));
-    landOnResultCard(); // v3.8.1 — take the user TO the confirmation
+    landOnResultCard(); // Take the user TO the confirmation
 
     var addrEl = $('zrcpt-w-res-address');
     var dateEl = $('zrcpt-w-res-date');
@@ -1805,13 +1864,16 @@
 
     if (addrEl) addrEl.textContent = data.address || '--';
     if (dateEl) dateEl.textContent = data.install_date || '--';
-    if (unitsEl) unitsEl.textContent = data.vents || '--';
+    if (unitsEl) unitsEl.textContent = data.units_text || '--';
     if (photosEl) photosEl.textContent = data.photo_count || '0';
+    var materialEl = $('zrcpt-w-res-material');
+    if (materialEl) {
+      materialEl.querySelector('span').textContent = (data.materials || []).join(' \u00B7 ');
+      if ((data.materials || []).length) { show(materialEl); } else { hide(materialEl); }
+    }
     if (linkEl) linkEl.href = data.permalink || '#';
 
-    // v3.8.0 \u2014 say plainly whether this was a REDO (same link) or a new
-    // receipt, and what happens next: NOTHING has been emailed. The receipt
-    // needs Review & Approve, then a deliberate Send. One tap takes them there.
+    // A new receipt or one made again, and what comes next: nothing was emailed yet.
     var titleEl = document.querySelector('.zrcpt-w-success-title');
     if (titleEl) {
       titleEl.textContent = data.updated ? 'Receipt Updated' : 'Receipt Generated';
@@ -1834,6 +1896,10 @@
       lines += '<div class="zrcpt-w-res-next-line">\u2709 <strong>No email has been sent.</strong> Review &amp; approve the receipt, then send it from History.'
         + (prevSent ? ' (Previously sent ' + esc(prevSent) + '; it needs a fresh approval before it can be re-sent.)' : '')
         + '</div>';
+      // what to check before approving: the server says it, and never guesses
+      (data.warnings || []).forEach(function (w) {
+        lines += '<div class="zrcpt-w-res-next-line zrcpt-w-res-warn">\u26A0 ' + esc(String(w)) + '</div>';
+      });
       nextEl.innerHTML = lines;
       show(nextEl);
     }
@@ -1853,7 +1919,6 @@
         if (data.post_id) openApproveModal(parseInt(data.post_id, 10));
       };
     }
-    // The view link becomes the secondary action.
     if (linkEl) {
       linkEl.classList.remove('zrcpt-w-btn-primary');
       linkEl.classList.add('zrcpt-w-btn-secondary');
@@ -1879,7 +1944,7 @@
     hide($('zrcpt-w-status'));
     hide($('zrcpt-w-success'));
     show($('zrcpt-w-error'));
-    landOnResultCard(); // v3.8.1 — same landing for the error card
+    landOnResultCard(); // Same landing for the error card
 
     var msgEl = $('zrcpt-w-error-msg');
     if (msgEl) {
@@ -1896,10 +1961,10 @@
     lookupInstallNotes = null;
     mediaSessions = [];
     selectedSessionId = null;
-    photoExcluded = {};   // v3.4.0
-    photoOrder = {};      // v3.8.0
-    redoMode = false;     // v3.8.0
-    setPickerExpanded = false; // v3.8.1
+    photoExcluded = {};
+    photoOrder = {};
+    redoMode = false;
+    setPickerExpanded = false;
     dateAutoFilled = false;
 
     var thumbsEl = $('zrcpt-w-thumbs');
@@ -1911,8 +1976,7 @@
     var countEl = $('zrcpt-w-photo-count');
     if (countEl) countEl.textContent = '';
 
-    // v3.1.0: Don't pre-fill today's date — it should come from the photo's EXIF
-    // once a set is chosen. Leave it blank so the source label stays accurate.
+    // No date: it comes from the photos.
     var dateInput = $('zrcpt-w-date');
     if (dateInput) dateInput.value = '';
     var srcEl = $('zrcpt-w-date-source');
@@ -1925,6 +1989,7 @@
     if (lookupInput) lookupInput.value = '';
 
     clearLookup(); // also hides photoset/details/manual and resets the toggle
+    materialStart();
 
     hide($('zrcpt-w-res-fb'));
 
@@ -1939,8 +2004,35 @@
    * GENERATE RECEIPT
    * ================================================================== */
 
+  /* The grade and colour of a material, where the business has any: '' is Auto, and the server reads it from the job. */
+  function materialFields() {
+    return Array.prototype.slice.call(document.querySelectorAll('#zrcpt-widget [data-zrcpt-material] select'));
+  }
+
+  /* A second grade is asked for only once a first one is picked. */
+  function materialShow() {
+    document.querySelectorAll('#zrcpt-widget [data-zrcpt-material]').forEach(function (box) {
+      var grade = box.querySelector('[data-pick="grade"]');
+      var also = box.querySelector('[data-pick="also"]');
+      if (!also) return;
+      if (!grade.value || also.value === grade.value) also.value = '';
+      also.querySelectorAll('option').forEach(function (o) { o.disabled = !!o.value && o.value === grade.value; });
+      also.closest('label').style.display = grade.value ? '' : 'none';
+    });
+  }
+
+  /* What was picked for the receipt these invoices have already, or Auto. */
+  function materialStart(picked) {
+    materialFields().forEach(function (f) {
+      var box = f.closest('[data-zrcpt-material]');
+      var mine = (picked || {})[box.getAttribute('data-zrcpt-material')] || {};
+      f.value = mine[f.getAttribute('data-pick')] || '';
+      if (f.selectedIndex < 0) f.value = '';   // it is no longer among the choices
+    });
+    materialShow();
+  }
+
   function generateReceipt() {
-    // A job (lookup) or, as a fallback, an uploaded invoice file is required.
     if (!invoiceFile && !selectedLookup) {
       var errHint = $('zrcpt-w-lookup-error');
       if (errHint) {
@@ -1956,21 +2048,23 @@
       if (dateInput) {
         dateInput.classList.add('zrcpt-w-input-error');
         setTimeout(function () { dateInput.classList.remove('zrcpt-w-input-error'); }, 3000);
+        // Without photos nothing filled it in: say so beside it, and go there.
+        if ($('zrcpt-w-date-source')) { $('zrcpt-w-date-source').textContent = word('date_needed'); }
+        dateInput.focus();
       }
       return;
     }
 
-    // Photos can come from the library (selected set) OR manual upload.
+    // Photos of the sets, or uploaded ones.
     var libraryPhotos = includedSetIds.length ? selectedSessionPhotos() : [];
     var readyPhotos = photoData.filter(function (p) { return p.url; });
 
-    if (!libraryPhotos.length && !readyPhotos.length) {
-      // Nudge toward the photo set first, then the upload fallback.
+    if (!libraryPhotos.length && !readyPhotos.length && !withoutPhotos()) {
       var emptyEl = $('zrcpt-w-photoset-empty');
       if (mediaSessions.length) {
         var hintEl = $('zrcpt-w-photoset-hint');
         if (hintEl) {
-          hintEl.textContent = '\u26A0 Pick the installation photo set above (or upload photos).';
+          hintEl.textContent = '\u26A0 Pick a photo set above (or upload photos).';
         }
       } else if (emptyEl) {
         emptyEl.textContent = 'Add at least one photo: pick a set from your library or upload below.';
@@ -1979,42 +2073,26 @@
       return;
     }
 
-    // Build FormData
     var fd = new FormData();
     fd.append('action', 'zrcpt_generate');
     fd.append('_nonce', zrcptWidgetData.nonce);
     fd.append('install_date', dateVal);
     fd.append('invoice_url', ($('zrcpt-w-link') || {}).value || '');
-    fd.append('mode', zrcptWidgetData.mode || 'tagged');
+    materialFields().forEach(function (f) { fd.append(f.name, f.value); });
 
-    // Photo payload. BOTH sources go through photo_data:
-    //   • Manually uploaded photos: { url, id } — id is a real wp attachment id
-    //     (safe to re-parent onto the receipt post).
-    //   • Library set photos: { url, library:true } and NO id — the url is the
-    //     resolved ZDZ_User_Media file_url, and library:true ensures the server
-    //     does not re-parent them (they stay in the user's "My Photos"). We omit
-    //     id deliberately: media_id is a ZDZ_User_Media row id, not a wp
-    //     attachment id, so sending it would only mislead the id->attachment
-    //     lookup. (This is the fix for "Could not resolve any photo URLs": the
-    //     old code sent library photos as id-only media_ids and dropped the url.)
+    // Uploaded photos go with their attachment id: they are filed under the receipt.
     var photoPayload = readyPhotos.map(function (p) {
       return { url: p.url, id: p.id };
     }).concat(libraryPhotos.map(function (p) {
-      // Send the real WP attachment id (NOT media_id, the row id) so the server
-      // records provenance (_source_media_ids) and treats these as library
-      // captures. library:true routes them to $library_ids, so they are NOT
-      // re-parented — they stay in the tech's My Photos. url is included as a
-      // resolution fallback and is what the generator embeds.
+      // A photo of the library goes with its attachment id and library: true: it stays where it is.
       return { url: p.url, id: (p.attachment_id || 0), library: true };
     }));
     fd.append('photo_data', JSON.stringify(photoPayload));
+    if (!photoPayload.length) { fd.append('no_photos', '1'); }
+    if (before() && selectedLookup) { before().payload(fd); }
     if (window.ZRCPTHouses) { fd.append('vouched_media_ids', JSON.stringify(window.ZRCPTHouses.vouched())); }
 
-    // Include lookup data if available. v3.3.0: when combining several invoices
-    // into one receipt, merge every selected invoice's line items, and send the
-    // full set of invoice numbers/urls so the server can verify each is an
-    // invoice and save provenance for all of them. The primary (first) invoice
-    // still supplies the customer block + invoice_url.
+    // The job found by lookup: all its invoices' lines and numbers, with the first one's customer.
     if (selectedLookup) {
       var setInvoices = (selectedInvoices && selectedInvoices.length) ? selectedInvoices : [ selectedLookup ];
 
@@ -2034,8 +2112,6 @@
         customer_detail: selectedLookup.customer_detail || {},
       }));
 
-      // The authoritative invoice set: numbers (digits) the server re-checks are
-      // invoices, plus a parallel list of {number,type,url} for provenance.
       fd.append('invoice_numbers', JSON.stringify(
         setInvoices.map(function (inv) { return String(inv.number); })
       ));
@@ -2050,19 +2126,16 @@
       }
     }
 
-    // Fallback: include invoice file if uploaded
     if (invoiceFile) {
       fd.append('invoice_file', invoiceFile);
     }
 
-    // Switch to status view
     showStatusView();
     startSteps();
 
     var genBtn = $('zrcpt-w-generate');
     if (genBtn) genBtn.disabled = true;
 
-    // Send request
     fetch(zrcptWidgetData.ajaxurl, {
       method: 'POST',
       body: fd,
@@ -2076,6 +2149,7 @@
           loadHistory();
         } else {
           showErrorView(res.data || 'Unknown error.');
+          askAgain(res.data);
         }
       })
       .catch(function (err) {
@@ -2092,6 +2166,10 @@
    * ================================================================== */
 
   function loadHistory() {
+    if (PV) {   // its own test receipts, and nothing else
+      if (tests()) tests().history($('zrcpt-w-recent'));
+      return;
+    }
     var fd = new FormData();
     fd.append('action', 'zrcpt_widget_stats');
     fd.append('nonce', zrcptWidgetData.nonce);
@@ -2119,6 +2197,7 @@
 
         if (!d.recent || d.recent.length === 0) {
           recentEl.innerHTML = '<div class="zrcpt-w-empty">No receipts yet. Generate your first one!</div>';
+          if (PV_ADMIN && tests()) tests().adminList(recentEl);
           return;
         }
 
@@ -2126,10 +2205,7 @@
         d.recent.forEach(function (item) {
           var displayTitle = item.address || item.title || 'Receipt';
 
-          // v3.6.0 — status badge: Sent > Approved > Draft.
-          // v3.8.0 \u2014 a REDONE receipt (regenerated after it was sent) reads
-          // "Redone \u2014 approve & re-send" so nobody thinks the customer
-          // already has the new version.
+          // Sent, approved, made again after it was sent, or not approved yet.
           var badge = '';
           if (item.sent) {
             badge = '<span class="zrcpt-w-badge zrcpt-w-badge-sent">Sent</span>';
@@ -2141,7 +2217,6 @@
             badge = '<span class="zrcpt-w-badge zrcpt-w-badge-draft">Needs approval</span>';
           }
 
-          // Meta line: date + (who approved / when sent).
           var sub = esc(item.date);
           if (item.sent && item.sent_at) {
             sub += ' \u00b7 Sent ' + esc(item.sent_at);
@@ -2151,10 +2226,8 @@
             sub += ' \u00b7 Previously sent ' + esc(item.prev_sent_at) + '; this redo has NOT gone out yet';
           }
 
-          // Primary action button depends on state.
           var action;
           if (item.sent) {
-            // Already sent — allow re-opening to view/re-send.
             action = '<button type="button" class="zrcpt-w-item-action zrcpt-w-item-action-ghost" data-act="review" data-id="' + item.id + '">View</button>';
           } else if (item.approved) {
             action = '<button type="button" class="zrcpt-w-item-action zrcpt-w-item-action-send" data-act="review" data-id="' + item.id + '">Send via email</button>';
@@ -2162,8 +2235,7 @@
             action = '<button type="button" class="zrcpt-w-item-action zrcpt-w-item-action-approve" data-act="review" data-id="' + item.id + '">Review &amp; approve</button>';
           }
 
-          // v3.6.1 — a clickable + copyable link to the receipt page (NOT the
-          // customer email — only the public receipt URL is ever shown).
+          // The receipt's link, to open or copy. Never the customer's email address.
           var linkRow = '';
           if (item.permalink) {
             linkRow = '<div class="zrcpt-w-item-link">'
@@ -2178,13 +2250,7 @@
               + '</div>';
           }
 
-          // v3.9.0 — deletion state + controls.
-          //   • Pending request → amber line with the reason; requester/admin
-          //     can cancel it.
-          //   • Admins → direct "Delete" (moves to Trash; restorable from
-          //     Manage Receipts in wp-admin).
-          //   • Everyone else → "Request deletion" (reason required, goes to
-          //     the admin).
+          // An open deletion request, with its reason. An administrator deletes; everyone else asks.
           var isAdmin = !!zrcptWidgetData.isAdmin;
           var delReqRow = '';
           var delBtn = '';
@@ -2225,14 +2291,12 @@
 
         recentEl.innerHTML = html;
 
-        // Wire the per-row action buttons to open the approve/send modal.
         recentEl.querySelectorAll('.zrcpt-w-item-action[data-act="review"]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             openApproveModal(parseInt(btn.getAttribute('data-id'), 10));
           });
         });
 
-        // Wire the per-row copy-link buttons.
         recentEl.querySelectorAll('.zrcpt-w-item-copy').forEach(function (btn) {
           btn.addEventListener('click', function (e) {
             e.preventDefault();
@@ -2241,7 +2305,6 @@
           });
         });
 
-        // v3.9.0 — deletion controls.
         recentEl.querySelectorAll('.zrcpt-w-item-del').forEach(function (btn) {
           btn.addEventListener('click', function () {
             adminDeleteReceipt(parseInt(btn.getAttribute('data-id'), 10), btn);
@@ -2257,6 +2320,9 @@
             cancelDeletionRequest(parseInt(btn.getAttribute('data-id'), 10), btn);
           });
         });
+
+        // the account's test receipts, for its administrator, below the real ones
+        if (PV_ADMIN && tests()) tests().adminList(recentEl);
       })
       .catch(function () {
         var recentEl = $('zrcpt-w-recent');
@@ -2267,19 +2333,17 @@
   }
 
   /* ==================================================================
-   * v3.9.0 — DELETION (History list)
-   * Admins delete directly (server moves the receipt to Trash — its customer
-   * link dies instantly, and it stays restorable from wp-admin → Manage
-   * Receipts). Everyone else files a deletion REQUEST with a required reason;
-   * the admin gets an email + a pending queue in wp-admin and approves or
-   * declines. Requester (or an admin) can cancel a pending request.
+    * DELETION
+    * An administrator deletes a receipt (to the Trash; its link stops at once).
+    * Everyone else asks for it, with a reason; an administrator decides in wp-admin,
+    * and whoever asked can take the request back.
    * ================================================================== */
 
   function historyItemEl(postId) {
     return document.querySelector('.zrcpt-w-item[data-item-id="' + postId + '"]');
   }
 
-  // Small inline status line inside a History row (replaces alert()s).
+  // A line under a row of History.
   function setItemNote(itemEl, text, kind) {
     if (!itemEl) return;
     var note = itemEl.querySelector('[data-role="row-note"]');
@@ -2399,13 +2463,10 @@
   }
 
   /* ==================================================================
-   * v3.6.0 — APPROVE & SEND MODAL
-   * The receipt maker reviews the generated receipt (must scroll through the
-   * whole thing) and ticks an explicit checkbox before Approve enables. That
-   * is their sign-off. Sending the receipt to the customer is a separate,
-   * deliberate action that only unlocks after approval. The approval is bound
-   * to the exact receipt HTML (via a SHA-256 hash) so a later regenerate forces
-   * a fresh review.
+   * APPROVE & SEND MODAL
+    * The person scrolls through the whole receipt and ticks a box before Approve
+    * works. Sending is a step of its own, after it. The approval is for exactly the
+    * page that was shown (its SHA-256): a page that changes needs a new one.
    * ================================================================== */
 
   var approveState = {
@@ -2415,16 +2476,24 @@
     approved: false,
     canSend: false,
     busy: false,
-    photos: [],          // v3.6.4 — receipt photo URLs (for the remove grid)
-    removeBusy: false,   // v3.6.4 — a removal request is in flight
-    reorderBusy: false   // v3.6.6 — a reorder request is in flight
+    photos: [],          // Receipt photo URLs (for the remove grid)
+    removeBusy: false,   // A removal request is in flight
+    reorderBusy: false,  // a reorder request is in flight
+    rawOf: {}            // a photo's address as shown => its address in the stored page (photo_raw)
   };
 
-  // Compute a SHA-256 hex digest in the browser. Used to bind the approval to
-  // the exact HTML the approver reviewed. Falls back gracefully if SubtleCrypto
-  // is unavailable (older/non-secure contexts) — in that case we send an empty
-  // hash and the server keeps its own hash; approval still records, and the
-  // server's stale-content check still protects sending.
+  // The preview shows display_html, where a photo loads through the receipt's own link. Removing and reordering name a
+  // photo by its address in the STORED page, which is what the server compares: this gives it back.
+  function storedAddress(img) {
+    var shown = img ? (img.getAttribute('src') || '') : '';
+    return Object.prototype.hasOwnProperty.call(approveState.rawOf, shown) ? String(approveState.rawOf[shown]) : shown;
+  }
+  function photoMap(d) {
+    var m = d && d.photo_raw;
+    return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+  }
+
+  // The SHA-256 of the page that was shown, or '' where this browser has none (a page without https).
   function sha256Hex(str) {
     try {
       if (window.crypto && window.crypto.subtle && window.TextEncoder) {
@@ -2454,31 +2523,21 @@
   }
 
   /* ==================================================================
-   * v3.6.5 — REMOVE PHOTOS directly on the receipt preview
-   * The preview iframe is same-origin, so once it lays out we inject a corner
-   * × onto each photo in the receipt's OWN gallery (.gallery-item). Tapping ×
-   * opens a CENTERED "Delete this photo?" dialog (never clipped). Confirming
-   * removes that photo server-side; we then reload the preview with the updated
-   * receipt, re-inject the ×s, and re-arm the approval gate so the reviewer
-   * approves the updated receipt normally. One unified view — no side gallery.
+    * TAKING A PHOTO OFF A RECEIPT
+    * Each photo in the preview gets an × (the preview is this site's own page, so
+    * it can be reached). It asks first; then the server changes the receipt, the
+    * preview shows the new page, and that needs its own approval.
    * ================================================================== */
 
-  // The photo URL currently queued for deletion (the centered dialog acts on it).
+  // The photo the dialog is about.
   var pendingRemoveUrl = null;
 
-  // Inject a removal × onto every gallery photo inside the same-origin preview
-  // iframe document. Safe to call repeatedly (it clears prior injections first).
-  // Skipped entirely once the receipt is approved (content is locked).
+  // Put an × and a grip on every photo of the preview; none once the receipt is approved.
   function injectPhotoRemovers(doc) {
     if (!doc || !doc.body) return;
 
-    // v3.9.2 — the receipt's own FULL-SCREEN LIGHTBOX must never open inside
-    // this small preview. Its inline script fills the page with a black
-    // overlay whose close control lays out off-screen in the iframe — tapping
-    // a photo (or a grip, without dragging) turned the whole review black and
-    // "locked" it. Neutralize every path to it: no-op the global open/close
-    // functions, strip lightbox onclick attributes, and hide any lightbox
-    // container outright. (Runs even when approved — viewing must stay safe.)
+    // A receipt's own photo viewer must not open in here: it would cover the preview, and the
+    // button that closes it can lie outside.
     try {
       var w = doc.defaultView;
       if (w) {
@@ -2493,15 +2552,16 @@
       });
     } catch (e) { /* no-op */ }
 
-    if (approveState.approved) return;  // locked: no removal UI
+    if (approveState.approved || PV) return;  // locked: no removal UI (a test receipt is made again instead)
 
-    // Inject a tiny style once so the × reads clearly over any photo.
     if (!doc.getElementById('zrcpt-rm-style')) {
+      var brand = '';   // the theme's colour, which the receipt's own page does not have
+      try { brand = window.getComputedStyle(document.documentElement).getPropertyValue('--sys-brand').trim(); } catch (e) { /* below */ }
+      if (!/^#[0-9a-f]{3,8}$/i.test(brand)) brand = '#5150D6';
       var st = doc.createElement('style');
       st.id = 'zrcpt-rm-style';
       st.textContent =
-        // v3.9.2 — belt-and-braces: whatever markup variant the bot used for
-        // its lightbox, it never displays inside the preview.
+        // However it was written, a receipt's own photo viewer stays shut.
         '#lightbox,.lightbox,[id*="lightbox" i],[class*="lightbox" i]{display:none !important;}' +
         '.gallery-item{position:relative;cursor:grab;-webkit-user-select:none;user-select:none;' +
         'touch-action:none;transition:opacity .15s ease,transform .15s ease,box-shadow .15s ease;}' +
@@ -2513,26 +2573,24 @@
         'border-radius:9999px;cursor:pointer;z-index:6;-webkit-tap-highlight-color:transparent;' +
         'transition:background .15s ease,transform .15s ease;}' +
         '.zrcpt-rm-x:hover{background:#DC2626;transform:scale(1.08);}' +
-        // v3.9.2 — subtler: it's a HINT that photos drag, not a button (tapping
-        // it did nothing but LOOKED tappable, which read as broken).
+        // faint: it says that photos can be dragged, and is no button
         '.zrcpt-drag-badge{position:absolute;top:6px;left:6px;width:20px;height:20px;' +
         'display:flex;align-items:center;justify-content:center;padding:0;z-index:5;' +
         'color:rgba(255,255,255,.85);background:rgba(15,23,42,.32);border-radius:9999px;pointer-events:none;' +
         'font:600 10px/1 -apple-system,BlinkMacSystemFont,sans-serif;}' +
         '.gallery-item.zrcpt-dragging{opacity:.45;transform:scale(.96);cursor:grabbing;' +
         'box-shadow:0 8px 24px rgba(0,0,0,.35);}' +
-        '.gallery-item.zrcpt-drop-before{box-shadow:-4px 0 0 0 #e87722;}' +
-        '.gallery-item.zrcpt-drop-after{box-shadow:4px 0 0 0 #e87722;}' +
+        '.gallery-item.zrcpt-drop-before{box-shadow:-4px 0 0 0 ' + brand + ';}' +
+        '.gallery-item.zrcpt-drop-after{box-shadow:4px 0 0 0 ' + brand + ';}' +
         '.gallery-item.zrcpt-rm-busy{opacity:.5;pointer-events:none;}';
       (doc.head || doc.body).appendChild(st);
     }
 
     var items = doc.querySelectorAll('.gallery-item');
     items.forEach(function (item) {
-      // Don't double-inject.
       if (item.querySelector('.zrcpt-rm-x')) return;
       var img = item.querySelector('img');
-      var url = img ? (img.getAttribute('src') || '') : '';
+      var url = storedAddress(img);
       if (!url) return;
 
       var btn = doc.createElement('button');
@@ -2549,8 +2607,7 @@
       });
       item.appendChild(btn);
 
-      // v3.6.6 — a small drag affordance (grip) so it's obvious photos can be
-      // reordered. The whole tile is the drag handle (pointer-based below).
+      // A mark that photos can be dragged; the whole photo is the handle.
       var grip = doc.createElement('span');
       grip.className = 'zrcpt-drag-badge';
       grip.setAttribute('aria-hidden', 'true');
@@ -2558,12 +2615,9 @@
       item.appendChild(grip);
     });
 
-    // Wire pointer-based drag-to-reorder across all gallery items (works for
-    // mouse AND touch; HTML5 DnD is unreliable on touch + inside an iframe).
     wirePhotoReorder(doc);
   }
 
-  // Re-inject into whatever the preview iframe currently shows.
   function injectPhotoRemoversIntoPreview() {
     var frame = modalEl('zrcpt-w-preview-frame');
     if (!frame) return;
@@ -2572,12 +2626,8 @@
     if (doc) injectPhotoRemovers(doc);
   }
 
-  /* ------------------------------------------------------------------
-   * v3.6.6 — Drag-to-reorder photos (pointer-based; mouse + touch).
-   * Each .gallery-item in the preview is a drag handle. While dragging we show
-   * a drop indicator on the item under the pointer and, on release, move the
-   * dragged item there, recompute the URL order, and auto-save it.
-   * ------------------------------------------------------------------ */
+  /* Drag a photo of the preview to another place, with a mouse or a finger. The new order
+   * is saved when it is let go. */
   function wirePhotoReorder(doc) {
     if (approveState.approved) return;              // locked once approved
     var gallery = doc.querySelector('.gallery');
@@ -2600,7 +2650,6 @@
     }
 
     function onPointerDown(e) {
-      // Only primary button / single touch; ignore the × button.
       if (e.button != null && e.button !== 0) return;
       if (e.target && e.target.closest && e.target.closest('.zrcpt-rm-x')) return;
       if (approveState.removeBusy || approveState.reorderBusy) return;
@@ -2610,14 +2659,13 @@
       pointerId = e.pointerId;
       startX = e.clientX; startY = e.clientY;
       dragging = false;
-      // Don't preventDefault yet — let a plain click (×) still work.
+      // A click on the × still works.
     }
 
     function onPointerMove(e) {
       if (!dragEl || e.pointerId !== pointerId) return;
       if (!dragging) {
         if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD) return;
-        // Threshold crossed → begin dragging.
         dragging = true;
         dragEl.classList.add('zrcpt-dragging');
         try { gallery.setPointerCapture(pointerId); } catch (err) {}
@@ -2627,7 +2675,7 @@
       clearDropMarks();
       if (over && over !== dragEl) {
         var r = over.getBoundingClientRect();
-        // Horizontal grid: decide left/right half. (Works for wrapped rows too.)
+        // The left or the right half of the photo under the finger.
         dropAfter = (e.clientX - r.left) > r.width / 2;
         over.classList.add(dropAfter ? 'zrcpt-drop-after' : 'zrcpt-drop-before');
         targetEl = over;
@@ -2642,16 +2690,14 @@
       try { gallery.releasePointerCapture(pointerId); } catch (err) {}
 
       if (commit && dragging && dragEl && targetEl && targetEl !== dragEl) {
-        // Move dragEl to the chosen side of targetEl.
         if (dropAfter) {
           targetEl.parentNode.insertBefore(dragEl, targetEl.nextSibling);
         } else {
           targetEl.parentNode.insertBefore(dragEl, targetEl);
         }
-        // Compute the new URL order from the DOM and persist it.
         var order = [];
         gallery.querySelectorAll('.gallery-item img').forEach(function (img) {
-          var u = img.getAttribute('src');
+          var u = storedAddress(img);
           if (u) order.push(u);
         });
         submitPhotoReorder(order);
@@ -2674,8 +2720,7 @@
     gallery.addEventListener('pointercancel', onPointerCancel);
   }
 
-  // Persist a new photo order to the receipt, then refresh the preview (and
-  // re-arm the approval gate, since the content changed). Auto-saves on drop.
+  // Save the photos' new order, and show the page as it is now.
   function submitPhotoReorder(order) {
     if (!approveState.postId || approveState.reorderBusy) return;
     if (!order || !order.length) return;
@@ -2694,7 +2739,7 @@
         approveState.reorderBusy = false;
         if (!res || !res.success) {
           setModalMsg((res && res.data && res.data.message) || 'Could not save the new order.', 'err');
-          // Reload to snap back to the true server order.
+          // Back to the order the server has.
           if (approveState.postId) reopenPreviewFromServer();
           return;
         }
@@ -2710,23 +2755,21 @@
       });
   }
 
-  // Re-fetch the receipt detail and re-render the preview (used to recover the
-  // true server state after a failed reorder).
+  // Show the receipt as the server has it.
   function reopenPreviewFromServer() {
     var pid = approveState.postId;
     if (!pid) return;
     var fd = new FormData();
-    fd.append('action', 'zrcpt_receipt_detail');
+    fd.append('action', act('zrcpt_receipt_detail'));
     fd.append('nonce', zrcptWidgetData.nonce);
     fd.append('post_id', pid);
     fetch(zrcptWidgetData.ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
-      .then(function (res) { if (res && res.success) reloadApproveAfterEdit(res.data); })
+      .then(function (res) { if (res && res.success && approveState.postId === pid) reloadApproveAfterEdit(res.data); })
       .catch(function () {});
   }
 
 
-  // ----- Centered "Delete this photo?" dialog -----
   function openDeleteConfirm(url, thumbUrl) {
     pendingRemoveUrl = url;
     var dlg = modalEl('zrcpt-w-delconfirm');
@@ -2750,20 +2793,18 @@
     submitPhotoRemoval([url]);
   }
 
-  // Remove the given photo URL(s) from the receipt, then reload the modal's
-  // receipt view so the reviewer sees (and approves) the updated version.
+  // Take photos off the receipt, and show the page as it is now.
   function submitPhotoRemoval(urls) {
     if (!approveState.postId || approveState.removeBusy) return;
     if (!urls || !urls.length) return;
     approveState.removeBusy = true;
 
-    // Visually mark the matching photo(s) in the preview as busy.
     var frame = modalEl('zrcpt-w-preview-frame');
     try {
       var doc = frame && (frame.contentDocument || (frame.contentWindow && frame.contentWindow.document));
       if (doc) {
         doc.querySelectorAll('.gallery-item img').forEach(function (img) {
-          if (urls.indexOf(img.getAttribute('src')) !== -1) {
+          if (urls.indexOf(storedAddress(img)) !== -1) {
             var cell = img.closest('.gallery-item');
             if (cell) cell.classList.add('zrcpt-rm-busy');
           }
@@ -2799,15 +2840,14 @@
       });
   }
 
-  // Re-render the modal's receipt preview from a fresh detail payload (after a
-  // removal), and reset the approval gate to "needs review".
+  // Show the receipt after a change: it needs a new approval.
   function reloadApproveAfterEdit(d) {
     approveState.approved = false;
     approveState.canSend = !!(d.state && d.state.can_send);
     approveState.scrolledToEnd = false;
     approveState.photos = (d.photos || []).slice();
+    approveState.rawOf = photoMap(d);
 
-    // Reset consent + buttons to the un-approved baseline.
     var chk = modalEl('zrcpt-w-approve-check');
     if (chk) { chk.checked = false; chk.disabled = true; }
     var approveBtn = modalEl('zrcpt-w-approve-btn');
@@ -2821,29 +2861,52 @@
     var checkWrap = modalEl('zrcpt-w-approve-check-wrap');
     if (checkWrap) { checkWrap.style.display = ''; checkWrap.classList.remove('zrcpt-w-approve-check-ready'); }
 
-    // Re-render the preview with the new HTML + re-hash it. armScrollGate's
-    // onFrameLoad re-injects the ×s once the new doc lays out.
     var frame = modalEl('zrcpt-w-preview-frame');
     if (frame) {
       frame.removeAttribute('sandbox');     // same-origin: allow injection
       frame.style.height = '';
-      frame.srcdoc = d.html || '';
+      frame.srcdoc = d.display_html || d.html || '';
       frame.style.display = '';
     }
-    sha256Hex(d.html || '').then(function (hex) { approveState.htmlHash = hex; });
+    bindHash(d);
 
     armScrollGate();
   }
 
 
+  // The approval binds to the STORED page. What is shown (display_html) differs only in where its photos load from. An
+  // account in Privacy View is not sent the stored page, so the server sends its hash.
+  function bindHash(d) {
+    var state = approveState;
+    state.htmlHash = null;
+    if (PV) {
+      state.htmlHash = /^[a-f0-9]{64}$/.test(String(d.html_hash || '')) ? String(d.html_hash) : null;
+      return;
+    }
+    sha256Hex(d.html || '').then(function (hex) { state.htmlHash = hex; });
+  }
+
+  // What to look at before approving: the server says it, for whoever asks. Nothing to look at: nothing is there.
+  function showChecks(list) {
+    var box = modalEl('zrcpt-w-modal-check');
+    if (!box) return;
+    box.textContent = '';
+    (list || []).forEach(function (w) {
+      var p = document.createElement('div');
+      p.textContent = '\u26A0 ' + String(w);
+      box.appendChild(p);
+    });
+    box.style.display = (list || []).length ? '' : 'none';
+  }
+
   function openApproveModal(postId) {
     if (!postId) return;
-    approveState = { postId: postId, htmlHash: null, scrolledToEnd: false, approved: false, canSend: false, busy: false, photos: [], removeBusy: false, reorderBusy: false };
+    showChecks([]);
+    approveState = { postId: postId, htmlHash: null, scrolledToEnd: false, approved: false, canSend: false, busy: false, photos: [], removeBusy: false, reorderBusy: false, rawOf: {} };
 
     var modal = modalEl('zrcpt-w-approve-modal');
     if (!modal) return;
 
-    // Reset UI to the "reviewing" baseline.
     var chk = modalEl('zrcpt-w-approve-check');
     if (chk) { chk.checked = false; chk.disabled = true; }
     var approveBtn = modalEl('zrcpt-w-approve-btn');
@@ -2865,7 +2928,6 @@
     var loading = modalEl('zrcpt-w-preview-loading');
     if (loading) { loading.style.display = ''; loading.textContent = 'Loading receipt…'; }
 
-    // v3.6.5 — ensure the centered delete-photo dialog starts hidden.
     var dc0 = modalEl('zrcpt-w-delconfirm');
     if (dc0) dc0.style.display = 'none';
     pendingRemoveUrl = null;
@@ -2875,15 +2937,15 @@
     modal.style.display = '';
     document.body.classList.add('zrcpt-w-modal-open');
 
-    // Fetch the receipt HTML + current state.
     var fd = new FormData();
-    fd.append('action', 'zrcpt_receipt_detail');
+    fd.append('action', act('zrcpt_receipt_detail'));
     fd.append('nonce', zrcptWidgetData.nonce);
     fd.append('post_id', postId);
 
     fetch(zrcptWidgetData.ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
+        if (approveState.postId !== postId) return;   // another receipt was opened meanwhile
         if (!res || !res.success) {
           if (loading) loading.textContent = (res && res.data && res.data.message) || 'Could not load this receipt.';
           return;
@@ -2892,38 +2954,28 @@
         var sub = modalEl('zrcpt-w-modal-sub');
         if (sub) sub.textContent = (d.address || d.title || 'Receipt') + (d.install_date ? ' · ' + d.install_date : '');
 
-        // v3.6.5 — Render the receipt into a SAME-ORIGIN iframe via srcdoc (no
-        // sandbox) so the parent can inject the per-photo × removal controls into
-        // the receipt's own gallery. The stored receipt HTML is our own
-        // first-party content (authored by our generator), and its inline
-        // <script> only powers the lightbox; this is the same trust level as the
-        // public receipt page the customer already views.
+        // In a frame of this site's own (srcdoc, no sandbox), so the × can be put on its photos. The
+        // stored page was sanitized: no script is in it.
         if (frame) {
           frame.removeAttribute('sandbox');
-          frame.srcdoc = d.html || '<p style="font-family:sans-serif;padding:24px;">This receipt has no content.</p>';
+          frame.srcdoc = d.display_html || d.html || '<p style="font-family:sans-serif;padding:24px;">This receipt has no content.</p>';
           frame.style.display = '';
         }
         if (loading) loading.style.display = 'none';
 
-        // Hash the exact HTML we displayed so approval binds to it.
-        sha256Hex(d.html || '').then(function (hex) { approveState.htmlHash = hex; });
+        bindHash(d);
+        showChecks(d.warnings);
 
-        // v3.6.5 — photos are removed directly on the receipt preview (a corner ×
-        // is injected onto each gallery photo once the iframe lays out; see
-        // armScrollGate -> injectPhotoRemovers). Just remember the list + whether
-        // removal is allowed (not once approved).
         approveState.photos = (d.photos || []).slice();
+        approveState.rawOf = photoMap(d);
 
-        // Reflect existing state.
         var st = d.state || {};
         approveState.approved = !!st.approved;
         approveState.canSend = !!st.can_send;
 
         if (st.approved) {
-          // Already approved — show the audit line, skip the gate, reveal Send.
           showApprovedState(st);
         } else {
-          // Needs review: arm the scroll gate on the preview.
           armScrollGate();
         }
       })
@@ -2932,7 +2984,7 @@
       });
   }
 
-  // Replace a button's text label while preserving its leading SVG icon.
+  // Another text on a button that has a picture.
   function setSendBtnLabel(btn, label) {
     var icon = btn.querySelector('svg');
     btn.textContent = '';
@@ -2940,7 +2992,7 @@
     btn.appendChild(document.createTextNode(' ' + label));
   }
 
-  // Show the "already approved" layout: audit banner + Send button (no gate).
+  // An approved receipt: who approved it, and Send.
   function showApprovedState(st) {
     var instruct = modalEl('zrcpt-w-modal-instruct');
     if (instruct) instruct.style.display = 'none';
@@ -2967,32 +3019,24 @@
     if (sendBtn) {
       sendBtn.style.display = '';
       sendBtn.disabled = false;
-      // Make the label clear when it's a re-send, keeping the icon intact.
-      setSendBtnLabel(sendBtn, st.sent ? 'Re-send via email' : 'Send via email');
+      setSendBtnLabel(sendBtn, PV ? ((st.sent ? WORDS.send_again : WORDS.send) || '') : (st.sent ? 'Re-send via email' : 'Send via email'));
+      if (PV && st.can_send === false) sendBtn.disabled = true;   // no administrator chosen: nobody to send to
     }
   }
 
-  // Module-level handle so we can detach the previous gate's listeners every
-  // time we open a new receipt (prevents stale listeners AND, more importantly,
-  // prevents a previous receipt's "already satisfied" state from leaking in).
+  // Undoes the last armScrollGate(), so that no receipt counts as read because another was.
   var scrollGateCleanup = null;
 
-  // Arm the scroll-to-end gate. THE SCROLLER IS THE OUTER .zrcpt-w-preview
-  // CONTAINER (the iframe is sized to its own content, so the container is what
-  // overflows and scrolls). We enable the confirmation checkbox only once the
-  // user has actually scrolled that container to its bottom. We re-arm fresh on
-  // every open. This is the fix for the bug where every receipt after the first
-  // could be approved without scrolling.
+  // The box can be ticked once the whole receipt was scrolled through. The frame is as high as
+  // its page, so what scrolls is .zrcpt-w-preview around it.
   function armScrollGate() {
     var preview = modalEl('zrcpt-w-preview');
     var frame = modalEl('zrcpt-w-preview-frame');
     if (!preview || !frame) return;
 
-    // Tear down any previous gate first.
     if (typeof scrollGateCleanup === 'function') { scrollGateCleanup(); scrollGateCleanup = null; }
 
-    // Reset the gate state for this receipt and make sure the container starts
-    // at the top so a leftover scroll position can't count as "at the bottom".
+    // From the top.
     approveState.scrolledToEnd = false;
     try { preview.scrollTop = 0; } catch (e) {}
 
@@ -3010,21 +3054,14 @@
     }
 
     function atBottom() {
-      // True when the container is scrolled within 24px of its own bottom.
       return preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 24;
     }
-
     function onScroll() { if (atBottom()) markScrolledToEnd(); }
 
     preview.addEventListener('scroll', onScroll, { passive: true });
 
-    // Size the iframe to its content height (so the OUTER container scrolls),
-    // then decide whether there's anything to scroll. We re-measure after the
-    // iframe's document lays out, and a couple of times after, because receipt
-    // images can change the height as they load.
-    // Returns the measured content height in px, or 0 if the content isn't laid
-    // out yet (no doc / empty body). Only a NON-ZERO return means we have a real
-    // measurement we can trust for the short-content decision.
+    // The height of the page in the frame, or 0 while it is not there yet. Measured again as its
+    // photos load.
     function measureContentHeight() {
       try {
         var doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
@@ -3043,28 +3080,20 @@
 
     function evaluateGate() {
       var contentH = measureContentHeight();
-      // Until we have a real measurement, do NOTHING. This is the guard that
-      // stops an early tick (before srcdoc lays out, iframe still at its empty
-      // CSS height) from wrongly concluding "short → auto-pass".
+      // Not there yet: a page of no height is not one that was read.
       if (contentH <= 0) return;
 
-      // Size the OUTER container's scroller to the real content height.
       frame.style.height = contentH + 'px';
 
-      // v3.6.5 — (re)inject the × controls; images may have just laid out, and
-      // re-running is a no-op for photos that already have their ×.
       injectPhotoRemoversIntoPreview();
 
-      // Now decide using the container's real overflow.
       var visible = preview.clientHeight;
       if (contentH <= visible + 8) {
-        // Content genuinely fits — nothing to scroll, so the gate is satisfied.
+        // All of it is on screen.
         markScrolledToEnd();
       } else if (atBottom()) {
         markScrolledToEnd();
       }
-      // Otherwise: there IS more to read → gate stays locked until the user
-      // scrolls the container to the bottom (handled by onScroll).
     }
 
     var measureTimers = [];
@@ -3077,23 +3106,19 @@
     }
 
     function onFrameLoad() {
-      // Couldn't access the doc at all → don't trap the user (rare; same-origin
-      // so this normally works).
+      // The page cannot be measured: do not keep the person from approving.
       var doc = null;
       try { doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document); } catch (e) {}
       if (!doc) { markScrolledToEnd(); return; }
-      // v3.6.5 — inject the per-photo × controls into the receipt's own gallery.
       injectPhotoRemovers(doc);
       scheduleMeasures();
     }
 
     frame.addEventListener('load', onFrameLoad);
 
-    // In case the iframe content is already present (load fired before we
-    // attached), kick a measurement now too.
+    // It may be there already.
     scheduleMeasures();
 
-    // Expose teardown.
     scrollGateCleanup = function () {
       preview.removeEventListener('scroll', onScroll);
       frame.removeEventListener('load', onFrameLoad);
@@ -3109,7 +3134,6 @@
     document.body.classList.remove('zrcpt-w-modal-open');
     var checkWrap = modalEl('zrcpt-w-approve-check-wrap');
     if (checkWrap) checkWrap.style.display = '';
-    // Reset the preview frame height so the next open measures cleanly.
     var frame = modalEl('zrcpt-w-preview-frame');
     if (frame) { frame.style.height = ''; }
   }
@@ -3125,10 +3149,7 @@
       setModalMsg('Please scroll through the whole receipt first.', 'err');
       return;
     }
-    // The approval must bind to the exact HTML we showed. If this browser
-    // couldn't hash it (no SubtleCrypto — e.g. an insecure http context), don't
-    // pretend; tell the user plainly instead of letting the server reject it
-    // with a misleading "the receipt changed" message.
+    // Without the hash there is no approval: say why.
     if (!approveState.htmlHash) {
       setModalMsg('This browser can\'t approve receipts here. Please open the dashboard over a secure (https) connection and try again.', 'err');
       return;
@@ -3139,7 +3160,7 @@
     if (approveBtn) { approveBtn.disabled = true; }
 
     var fd = new FormData();
-    fd.append('action', 'zrcpt_approve_receipt');
+    fd.append('action', act('zrcpt_approve_receipt'));
     fd.append('nonce', zrcptWidgetData.nonce);
     fd.append('post_id', approveState.postId);
     fd.append('confirm', '1');
@@ -3161,7 +3182,7 @@
       })
       .catch(function () {
         approveState.busy = false;
-        setModalMsg('Network error. Please try again.', 'err');
+        setModalMsg('The server did not answer. Try again.', 'err');
         if (approveBtn) approveBtn.disabled = false;
       });
   }
@@ -3171,7 +3192,7 @@
     setModalMsg('');
     var cf = modalEl('zrcpt-w-sendconfirm');
     if (cf) cf.style.display = '';
-    // Focus the cancel button so an accidental Enter doesn't fire the send.
+    // Cancel has the focus: Enter must not send.
     var cancel = modalEl('zrcpt-w-sendconfirm-cancel');
     if (cancel) setTimeout(function () { cancel.focus(); }, 30);
   }
@@ -3189,7 +3210,7 @@
     if (sendBtn) sendBtn.disabled = true;
 
     var fd = new FormData();
-    fd.append('action', 'zrcpt_send_receipt');
+    fd.append('action', act('zrcpt_send_receipt'));
     fd.append('nonce', zrcptWidgetData.nonce);
     fd.append('post_id', approveState.postId);
 
@@ -3202,24 +3223,20 @@
           if (sendBtn) sendBtn.disabled = false;
           return;
         }
-        setModalMsg(res.data.message || 'Receipt sent to the customer.', 'ok');
+        setModalMsg(res.data.message || (PV ? '' : 'Receipt sent to the customer.'), 'ok');
         showApprovedState(res.data.state || { approved: true, sent: true });
         loadHistory();
-        // Auto-close shortly after a successful send.
         setTimeout(function () { closeApproveModal(); }, 1400);
       })
       .catch(function () {
         approveState.busy = false;
-        setModalMsg('Network error. Please try again.', 'err');
+        setModalMsg('The server did not answer. Try again.', 'err');
         if (sendBtn) sendBtn.disabled = false;
       });
   }
 
-  /* Lift the review modal out of the widget card's stacking context (to
-     document.body) so the app-shell bottom nav can no longer cover — and swallow
-     taps on — Approve / Send on mobile / Large Text. Theme tokens (--sys-*, --ref-*)
-     are declared on :root, so the modal keeps its colours and spacing after the move.
-     Runs once at init, before the modal is ever opened. */
+  /* The review stands on <body>, or the app's bottom bar would lie over Approve and Send on a
+     phone. Its colours come from :root, so they stay. */
   function portalApproveModal() {
     var modal = modalEl('zrcpt-w-approve-modal');
     if (!modal || !document.body) return;
@@ -3228,17 +3245,12 @@
       document.body.appendChild(modal);
       modal.setAttribute('data-zrcpt-portalled', '1');
     } catch (e) {
-      // Could not move it. Fall back to keeping the footer clear of the nav by
-      // measuring the nav and insetting the modal above it — Approve is then
-      // reachable even while the nav still paints in front.
+      // Where that cannot be done, keep it above the bar.
       reserveBottomNav(modal);
     }
   }
 
-  /* Fallback belt for portalApproveModal(), and insurance against any future
-     app-shell chrome that outranks us: measure the bottom nav and hold the modal
-     above it. Height is read live (it changes with the safe-area inset and with
-     Large Text), so this stays correct across rotation. */
+  /* Keep the review above the app's bottom bar, as high as that is now. */
   function reserveBottomNav(modal) {
     try {
       var nav = document.querySelector('.bnav');
@@ -3259,18 +3271,15 @@
     var approveBtn = modalEl('zrcpt-w-approve-btn');
     if (approveBtn) approveBtn.addEventListener('click', submitApproval);
 
-    // Clicking "Send via email" opens a confirm step rather than sending.
     var sendBtn = modalEl('zrcpt-w-send-btn');
     if (sendBtn) sendBtn.addEventListener('click', openSendConfirm);
     var sendYes = modalEl('zrcpt-w-sendconfirm-yes');
     if (sendYes) sendYes.addEventListener('click', function () { closeSendConfirm(); submitSend(); });
     var sendNo = modalEl('zrcpt-w-sendconfirm-cancel');
     if (sendNo) sendNo.addEventListener('click', closeSendConfirm);
-    // v3.9.2 — the send confirm is a centered overlay now; its backdrop cancels.
     var sendBd = modalEl('zrcpt-w-sendconfirm-backdrop');
     if (sendBd) sendBd.addEventListener('click', closeSendConfirm);
 
-    // v3.6.5 — centered "Delete this photo?" dialog controls.
     var delYes = modalEl('zrcpt-w-delconfirm-yes');
     if (delYes) delYes.addEventListener('click', confirmDeletePhoto);
     var delNo = modalEl('zrcpt-w-delconfirm-cancel');
@@ -3288,8 +3297,7 @@
       if (e.key !== 'Escape') return;
       var modal = modalEl('zrcpt-w-approve-modal');
       if (!modal || modal.style.display === 'none') return;
-      // v3.6.5 — Escape closes the delete-photo dialog first (if open), so it
-      // doesn't dismiss the whole review modal out from under the user.
+      // Escape closes the dialog over it first.
       var dc = modalEl('zrcpt-w-delconfirm');
       if (dc && dc.style.display !== 'none') { closeDeleteConfirm(); return; }
       var sc = modalEl('zrcpt-w-sendconfirm');
@@ -3330,38 +3338,68 @@
   }
 
   /* ==================================================================
-   * INIT (HARDENED)
+    * INIT
    * ================================================================== */
 
   function init() {
     if (initialized) return;
     initialized = true;
 
-    // Lift the review modal out of the widget card's stacking context so the
-    // app-shell bottom nav can no longer cover Approve / Send. Before any open.
     portalApproveModal();
 
-    // Tab switching
     initTabs();
 
-    // v3.0.0: Smart Lookup
+    if ((PV || PV_ADMIN) && tests()) {
+      tests().start({
+        post: ajaxPost, review: openApproveModal, history: loadHistory, note: setItemNote,
+        input: showInputView, status: showStatusView, success: showSuccessView, error: showErrorView,
+        steps: startSteps, stop: stopSteps
+      });
+    }
+    // An account in Privacy View: its test receipts, their review, and its own History. Nothing of the real flow is
+    // wired (no lookup, no photo library, no upload): each is refused to it.
+    if (PV) {
+      initApproveModal();
+      whenShown(loadHistory);
+      return;
+    }
+
     initLookup();
 
-    // Wire invoice dropzone
+    if (window.ZRCPTHouses && zrcptWidgetData.hasMedia) { whenShown(function () { window.ZRCPTHouses.sort($('zrcpt-w-sort')); }); }
+
+    if (before()) {
+      before().start({
+        word: word, esc: esc, cell: photoCell, wireCell: wireBeforeGrid,
+        sets: function () { return mediaSessions; }, included: includedSessions, isIncluded: isIncluded,
+        ordered: orderedSessionPhotos, barred: photoBarred,
+        excluded: function (mid, set) { // asked with one word, told with two
+          if (set === true) { photoExcluded[mid] = true; } else if (set === false) { delete photoExcluded[mid]; }
+          return !!photoExcluded[mid];
+        },
+        changed: function () {
+          if (mediaSessions.length) { renderSessions(mediaSessions); } else { before().draw(); }
+          updateGenerateState();
+          syncLightboxToggle();
+        },
+        send: function (file) {
+          return isHeic(file) ? convertHeicToJpeg(file).catch(function () { return file; }).then(sendPhoto) : sendPhoto(file);
+        }
+      });
+    }
+
     wireDropzone(
       $('zrcpt-w-invoice-drop'),
       $('zrcpt-w-invoice-file'),
       handleInvoiceFiles
     );
 
-    // Wire photo dropzone
     wireDropzone(
       $('zrcpt-w-photos-drop'),
       $('zrcpt-w-photos-file'),
       handlePhotoFiles
     );
 
-    // Generate button
     var genBtn = $('zrcpt-w-generate');
     if (genBtn) {
       genBtn.addEventListener('click', function (e) {
@@ -3370,7 +3408,6 @@
       });
     }
 
-    // Retry button (error view)
     var retryBtn = $('zrcpt-w-retry');
     if (retryBtn) {
       retryBtn.addEventListener('click', function () {
@@ -3378,7 +3415,6 @@
       });
     }
 
-    // New Receipt button (success view)
     var newAfterBtn = $('zrcpt-w-new-after');
     if (newAfterBtn) {
       newAfterBtn.addEventListener('click', function () {
@@ -3386,14 +3422,8 @@
       });
     }
 
-    // v3.6.2 — the old "Need to upload photos instead?" toggle and its "Hide"
-    // button are gone: the uploader is now the primary photo step, always
-    // visible once a job is chosen (see loadPhotoSets), so there is nothing to
-    // toggle. The invoice-file fallback (zrcpt-w-manual) is shown only on the
-    // no-lookup path via openManual()/clearLookup().
 
-    // v3.1.0 — if the user types a date themselves, stop auto-overwriting it
-    // from the photo EXIF and drop the "from photo date" label.
+    // A date somebody typed stays.
     var dateInput = $('zrcpt-w-date');
     if (dateInput) {
       dateInput.addEventListener('input', function () {
@@ -3403,11 +3433,7 @@
       });
     }
 
-    // v3.1.0 — NOTE: we intentionally do NOT pre-fill today's date. The install
-    // date should come from the chosen photo set's EXIF capture date; the field
-    // stays blank until a set is picked (or the user types one).
 
-    // v3.6.2 — the upload-path "these are the photos I want" confirm gate.
     var upConfirm = $('zrcpt-w-upload-confirm');
     if (upConfirm) {
       upConfirm.addEventListener('change', function () {
@@ -3416,24 +3442,30 @@
       });
     }
 
-    // v3.6.0 — wire the approve/send modal controls.
+    if ($('zrcpt-w-no-photos')) { $('zrcpt-w-no-photos').addEventListener('change', updateGenerateState); }
+
+    document.querySelectorAll('#zrcpt-widget [data-zrcpt-material]').forEach(function (box) { box.addEventListener('change', materialShow); });
+    materialShow();
+
     initApproveModal();
 
-    // Load history stats on init
-    loadHistory();
+    whenShown(loadHistory);
+  }
+
+  /** What the widget shows by itself is asked for when it comes on the screen. */
+  function whenShown(load) {
+    (window.zdzWhenShown || function (el, fn) { fn(); })($('zrcpt-widget'), load);
   }
 
   /* ==================================================================
-   * THREE-TIER INITIALIZATION
+    * START
    * ================================================================== */
 
-  // 1. Check if already in DOM
   if ($('zrcpt-widget')) {
     init();
   } else {
-    // 2. Wait for theme to inject widget HTML
+    // The dashboard puts the widget in later.
     document.addEventListener('zdz_widgets_rendered', init, { once: true });
-    // 3. Fallback safety net
     document.addEventListener('DOMContentLoaded', function () {
       setTimeout(function () { if ($('zrcpt-widget')) init(); }, 500);
     });

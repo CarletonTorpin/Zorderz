@@ -1,0 +1,11 @@
+/* The Leads tab of Estimates (leads-tab.js). */
+.zest-leads-bar { display: flex; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
+.zest-leads-bar:empty { display: none; }
+.zest-leads-view[aria-pressed="true"] { border-color: var(--sys-brand); color: var(--sys-brand); font-weight: 600; }
+.zest-lead { border: 1px solid var(--sys-border); border-radius: 8px; padding: 10px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.zest-lead-why { margin: 4px 0 0; font-size: .9em; color: var(--sys-text-sec); }
+.zest-lead-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+.zest-lead-acts .zest-btn { min-height: 44px; }
+.zest-lead-acts a.zest-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.zest-lead-acts select { flex: 1 1 160px; min-width: 0; min-height: 44px; }
+.zest-lead-say { margin: 8px 0 0; color: var(--sys-text-sec); }

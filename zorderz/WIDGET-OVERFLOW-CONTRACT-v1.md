@@ -8,7 +8,7 @@
 
 ## The Contract
 
-`.dash-widget-body` uses `overflow: clip`, NOT `hidden`, NOT `auto`, NOT `scroll`.
+On the dashboard, `.dash-widget-body` uses `overflow: clip`, NOT `hidden`, NOT `auto`, NOT `scroll`.
 
 ```css
 .dash-widget-body {
@@ -35,28 +35,30 @@ When a plugin places `position: sticky` on an element inside `.dash-widget-body`
 
 ---
 
-## Plugins That Depend on This
+(While an app is open as its own page, its `.dash-widget-body` is that page's one scroll: see KIT-OF-PARTS-v1.md, "Focus view". A sticky element then sticks to the page.)
 
-### zdz-satisfaction-surveys
+---
+
+## Who Depends on This
+
+Any app registered with `bridge_type: 'inline_widget'` that uses `position: sticky`.
+
+A section header that sticks below the dashboard's top bars:
 ```css
-.dash-widget-body .zdz-sw-section-header {
+.my-app .my-section-header {
   position: sticky;
   top: calc(var(--dash-top-h) + var(--dash-sticky-h));
 }
 ```
-The batch history header sticks below the dashboard top bar. If `.dash-widget-body` used `overflow: hidden`, this header would stick at the top of an invisible scroll container and never actually appear sticky to the user.
+With `overflow: hidden` on `.dash-widget-body`, this header would stick at the top of an invisible scroll container and never appear sticky to the person.
 
-### zdz-sketch-pad v1.0.3
+An action bar that sticks to the bottom of the screen:
 ```css
-.zsp-w-actions {
+.my-app .my-actions {
   position: sticky;
   bottom: 0;
 }
 ```
-The save action bar sticks to the bottom of the viewport. Same dependency: needs page-level scroll binding.
-
-### Future inline_widget plugins
-Any plugin registered with `bridge_type: 'inline_widget'` renders inside `.dash-widget-body`. If that plugin uses `position: sticky` on any element, it depends on this contract.
 
 ---
 
@@ -64,7 +66,7 @@ Any plugin registered with `bridge_type: 'inline_widget'` renders inside `.dash-
 
 1. **Do NOT change `overflow: clip` to `overflow: hidden`** on `.dash-widget-body`. It looks the same but breaks sticky positioning in all plugins.
 
-2. **Do NOT add `overflow-y: auto` or `max-height`** to `.dash-widget-body`. This was the original behavior (`max-height: 65vh; overflow-y: auto`) that created double-scroll traps and broke sticky elements. It was removed for exactly this reason.
+2. **Do NOT add `overflow-y: auto` or `max-height`** to `.dash-widget-body`. A scroll inside the scrolling dashboard traps the finger and breaks sticky elements.
 
 3. **Do NOT add `contain: layout`** to `.dash-widget-body` or its parent. CSS containment creates a new formatting context that traps sticky positioning.
 
@@ -82,8 +84,8 @@ Any plugin registered with `bridge_type: 'inline_widget'` renders inside `.dash-
 
 After any CSS change to `.dash-widget-body` or its ancestors:
 
-1. Open Satisfaction Surveys widget → scroll the page → batch history header should stick below the top bar
-2. Open Sketch Pad widget → draw something → save button should be visible without scrolling inside the widget
+1. A widget with a sticky section header → scroll the page → the header sticks below the top bars
+2. A widget with a sticky action bar → its buttons are visible without scrolling inside the widget
 3. On mobile (<820px) → verify no double-scroll (page scrolls as one document, no nested scrollbars inside widgets)
 
 ---

@@ -5,7 +5,6 @@
  * The real check (ZSV_Google_Reviews) on the real connector (ZDZ_Core_Google_Business) and the real
  * list lock (Zdz_Request_Guard::guarded). Stand-ins: the network (scripted pages of reviews), the
  * survey table and the options table (in memory), and a CRM that keeps what it is asked to do.
- * Neutral data only.
  *
  *   A  names: what counts as the same person, and what never does
  *   B  the hourly run, watch-only: what is listed, what is never written, how far it reads

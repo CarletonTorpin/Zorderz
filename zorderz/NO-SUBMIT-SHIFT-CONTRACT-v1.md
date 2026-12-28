@@ -2,13 +2,13 @@
 
 > **Status:** Stable
 > **Depends on:** `--sys-*` tokens (DATA-THEME-CONTRACT), `.dash-widget-body { overflow: clip }` (WIDGET-OVERFLOW-CONTRACT)
-> **Depended on by (should adopt):** Surveys (Surveys), Leads (Leads), Commissions (Commissions), Estimates (Estimates): any widget with an action button that triggers a server round-trip.
+> **Depended on by:** any widget with an action button that asks the server for something (Surveys, Leads, Commission, Estimates).
 
 ---
 
-## The problem this fixes
+## Why
 
-When a user taps an action button inside a dashboard widget ("Send to CRM", "Run New Batch", "Parse Estimate", a survey action) and the widget **re-renders / reflows / scrolls**, the user loses their place and can't tell what happened or what's next. This is a Cumulative Layout Shift (CLS) failure and was a repeated field complaint.
+When a user taps an action button inside a dashboard widget ("Send to CRM", "Run New Batch", "Parse Estimate", a survey action) and the widget **re-renders / reflows / scrolls**, the user loses their place and can't tell what happened or what's next. This is a Cumulative Layout Shift (CLS) failure.
 
 **Desired behavior:** the user **stays on the button**, the layout **does not move**, an inline **"working… / updating"** indicator appears in a space that was already reserved, and the result is **patched in place**.
 

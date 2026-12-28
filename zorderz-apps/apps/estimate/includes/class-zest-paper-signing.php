@@ -3,7 +3,7 @@
  * ZEST_Paper_Signing - "Signed on paper", the estimate's side.
  *
  * When the customer signs the paper form at the table, the salesperson records it here, with a photo of the signature
- * page (taken with the camera app there and then, or one already taken). The customer-agreements app decides everything
+ * page (taken there and then, or one already taken; ZEST_Paper_Upload). The customer-agreements app decides everything
  * (who may, the agreement's state, the date, the age answer, the photos); this class only carries the person's request
  * there and the answers back, through the seam (ZAGR_API SEAM '1': paper_for() and record_paper()). The agreements app
  * reads the signed-in person itself: nothing the browser sends names anyone.
@@ -11,7 +11,7 @@
  *   zest_paper_view {id}     the button ("can": this person may record on an unsigned agreement now) and, once
  *                            recorded, the line "Signed on paper Mon, Jan 5 - the customer can cancel until midnight Thu,
  *                            Jan 8." (or OK to order, cancelled, or waiting for an administrator's confirmation).
- *   zest_paper_record {id, date, older, disaster, language_ok, photos[]}
+ *   zest_paper_record {id, date, older, disaster, language_ok, answers[], photos[]}
  *                            records it; the agreements app's words come back as they are.
  *   zest_paper_photos {ids[] | today}
  *                            this person's own photos only, by id (what the camera app reported saving) or today's (the
@@ -110,6 +110,9 @@ final class ZEST_Paper_Signing {
 			'language_ok' => in_array( $p['language_ok'] ?? null, array( 'yes', 'no', '' ), true ) ? $p['language_ok'] : 'yes',
 			'buyer_older' => true === ( $p['buyer_older'] ?? null ),
 			'asks_age'    => true === ( $p['asks_age'] ?? null ),
+			'questions'   => array_values( array_filter( (array) ( $p['questions'] ?? array() ), static function ( $q ) {
+				return is_array( $q ) && preg_match( '/^[a-z][a-z0-9_]{0,30}$/', (string) ( $q['id'] ?? '' ) );
+			} ) ),
 			'today'       => $today,
 			'first'       => $first,
 		);
@@ -129,7 +132,10 @@ final class ZEST_Paper_Signing {
 				$ids[] = (int) $p;
 			}
 		}
-		$lang = in_array( $in['language_ok'] ?? '', array( 'yes', 'no' ), true ) ? (string) $in['language_ok'] : '';
+		$lang  = in_array( $in['language_ok'] ?? '', array( 'yes', 'no' ), true ) ? (string) $in['language_ok'] : '';
+		$staff = array_filter( (array) ( $in['answers'] ?? array() ), static function ( $v, $k ) {   // what the job's legal packs ask, each under its id
+			return is_string( $k ) && preg_match( '/^[a-z][a-z0-9_]{0,30}$/', $k ) && in_array( $v, array( 'yes', 'no' ), true );
+		}, ARRAY_FILTER_USE_BOTH );
 		try {
 			$r = ZAGR_API::record_paper( $id, array(
 				'date'        => (string) ( $in['date'] ?? '' ),
@@ -137,7 +143,7 @@ final class ZEST_Paper_Signing {
 				'disaster'    => in_array( $in['disaster'] ?? '', array( 'yes', 'no' ), true ) ? (string) $in['disaster'] : '',
 				'language_ok' => $lang,
 				'photos'      => array_slice( $ids, 0, self::MAX_PHOTOS + 1 ),
-			) );
+			) + $staff );
 		} catch ( \Throwable $e ) {
 			error_log( 'Zorderz Estimates: a paper signing on estimate id ' . $id . ' could not be recorded (' . get_class( $e ) . ').' );
 			$r = null;
@@ -221,6 +227,7 @@ final class ZEST_Paper_Signing {
 			'disaster'    => isset( $_POST['disaster'] ) ? sanitize_key( wp_unslash( $_POST['disaster'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 			'language_ok' => isset( $_POST['language_ok'] ) ? sanitize_key( wp_unslash( $_POST['language_ok'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 			'photos'      => $photos,
+			'answers'     => isset( $_POST['answers'] ) && is_array( $_POST['answers'] ) ? array_map( 'sanitize_key', array_filter( wp_unslash( $_POST['answers'] ), 'is_string' ) ) : array(), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- sanitize_key() around each value, its name checked in record(); nonce verified in ZEST_Access::load_owned() above
 		) );
 		if ( empty( $r['ok'] ) ) {
 			wp_send_json_error( array( 'code' => $r['code'], 'message' => $r['message'] ) );

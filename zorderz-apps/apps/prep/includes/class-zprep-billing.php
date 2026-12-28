@@ -1,12 +1,10 @@
 <?php
 /**
- * Zorderz Prep — billing adapter (optional secondary source + approval ground truth).
+ * Zorderz Prep: what Prep reads from the billing system, through the site's one client for it (ZDZ_Core_Freshbooks).
  *
- * ALL billing transport goes through the shared ZDZ_Core_Freshbooks client (one credential
- * + transport authority). This class adds only the prep-domain logic: look a job up by
- * number / name / phone, list APPROVED estimates for the queue, and promote their CRM
- * leads to the cut stage. The product-line gate is the configurable QUEUE (tag/subtype) —
- * NOT a hardcoded product reference test.
+ * A job looked up by number or name, the approved estimates and the recent invoices that are prep work
+ * (ZPREP_Settings::job_in_queue()), and the sync: moving a job's CRM lead to the cut stage once its estimate is approved
+ * (off until the business switches it on).
  *
  * @package Zorderz\Prep
  */
@@ -17,9 +15,97 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZPREP_Billing {
 
+	/** Does an approval in billing move the job's lead to the cut stage? 'yes' or 'no' (Prep settings). */
+	const SYNC_OPT = 'zprep_billing_ground_truth';
+
+	public static function sync_on(): bool {
+		return 'yes' === get_option( self::SYNC_OPT, 'no' );
+	}
+
 	/** @var object|null Shared billing client or null when unconfigured. */
 	private $core;
 	private string $last_error = '';
+
+	/** @var array<string,bool> each list read in this request (by its cache key): did the billing system answer for it? */
+	private static array $answered = array();
+
+	/** Did the billing system answer for every list read in this request? An empty list it did not answer for is not "nothing there". */
+	public static function lists_answered(): bool {
+		return ! in_array( false, self::$answered, true );
+	}
+
+	/** @var bool were there more recent invoices than one read holds? */
+	private static bool $cut_short = false;
+
+	/** Were there more recent invoices than one read holds? The newest are kept: an older one is missing from the list. */
+	public static function invoices_cut_short(): bool {
+		return self::$cut_short;
+	}
+
+	/** @var bool is this request to ask the billing system again, whatever was kept? */
+	private static bool $fresh = false;
+
+	/** Leave out what was kept a moment ago: the lists of this request are asked for again, each once. */
+	public static function ask_again(): void {
+		self::$fresh = true;
+	}
+
+	/** @var int[] when the lists of this request were read from the billing system (unix). */
+	private static array $read_at = array();
+
+	/** When the lists shown were read from the billing system (the oldest of them, unix); 0: none was read. */
+	public static function read_at(): int {
+		return self::$read_at ? min( self::$read_at ) : 0;
+	}
+
+	/** A list kept a moment ago, or null. */
+	private static function kept_list( string $key ): ?array {
+		if ( self::$fresh && ! isset( self::$answered[ $key ] ) ) {
+			return null;
+		}
+		$hit = get_transient( $key );
+		if ( ! is_array( $hit ) ) {
+			return null;
+		}
+		$at = (int) get_transient( $key . '_at' );
+		if ( $at > 0 ) {
+			self::$read_at[ $key ] = $at;
+		}
+		self::$answered[ $key ] = false === get_transient( $key . '_err' );
+		return $hit;
+	}
+
+	/** Keep a list for a minute, with whether the billing system answered for the whole of it. */
+	private static function keep_list( string $key, array $list, bool $answered ): void {
+		self::$answered[ $key ] = $answered;
+		self::$read_at[ $key ]  = time();
+		set_transient( $key, $list, MINUTE_IN_SECONDS );
+		set_transient( $key . '_at', time(), MINUTE_IN_SECONDS );
+		if ( $answered ) {
+			delete_transient( $key . '_err' );
+		} else {
+			set_transient( $key . '_err', 1, MINUTE_IN_SECONDS );
+		}
+	}
+
+	/** Is this an answer to a list, rather than the billing system's word that something went wrong? */
+	private static function is_list( $resp ): bool {
+		return is_array( $resp ) && is_array( $resp['response']['result'] ?? null );
+	}
+
+	/** While jobs are checked against billing, a document's row also carries how many pieces its lines name, of which kind. */
+	private static function counting(): bool {
+		return class_exists( 'ZPREP_Match' ) && ZPREP_Match::on();
+	}
+	private static function pieces_of( array $doc ): array {
+		return self::counting() ? array( 'pieces' => ZPREP_Match::tally_lines( (array) ( $doc['lines'] ?? array() ) ) ) : array();
+	}
+
+	/** What a document's lines say of the material: the colour they name ({ color, all }), and how much of it was sold (ZPREP_Queue::sold_area()). */
+	private static function material_of( array $doc ): array {
+		$lines = (array) ( $doc['lines'] ?? array() );
+		return class_exists( 'ZPREP_Colors' ) && class_exists( 'ZPREP_Queue' ) ? array( 'says_color' => ZPREP_Colors::in_lines( $lines ), 'sold' => ZPREP_Queue::sold_area( $lines ) ) : array();
+	}
 
 	public function __construct() {
 		$this->core = ZPREP_Settings::billing();
@@ -34,9 +120,8 @@ class ZPREP_Billing {
 	}
 
 	/**
-	 * GET against FreshBooks preserving literal brackets in search params (some gateways
-	 * drop percent-encoded include[]). Delegates the actual HTTP + token refresh to the
-	 * shared client's api_request().
+	 * One read from the billing system, through the shared client's api_request(). The brackets of
+	 * a search key stay as they are: a coded "include[]" is ignored by some proxies on the way.
 	 */
 	private function get( string $path, array $params = array() ): ?array {
 		if ( ! $this->core ) {
@@ -55,7 +140,7 @@ class ZPREP_Billing {
 			$endpoint .= '?' . implode( '&', $parts );
 		}
 		$resp = $this->core->api_request( 'GET', $endpoint );
-		$this->last_error = is_array( $resp ) ? '' : 'FreshBooks unreachable.';
+		$this->last_error = is_array( $resp ) ? '' : __( 'The billing system did not answer.', 'zorderz' );
 		return is_array( $resp ) ? $resp : null;
 	}
 
@@ -101,7 +186,7 @@ class ZPREP_Billing {
 
 		if ( empty( $in_queue ) ) {
 			if ( '' !== $this->last_error ) {
-				return array( 'status' => 'error', 'message' => 'Billing error: ' . $this->last_error, 'matches' => array() );
+				return array( 'status' => 'error', 'message' => $this->last_error, 'matches' => array() );
 			}
 			return array( 'status' => 'not_found', 'message' => __( 'No matching billing records found for the queue.', 'zorderz' ), 'matches' => array() );
 		}
@@ -153,7 +238,7 @@ class ZPREP_Billing {
 	}
 
 	/* ================================================================
-	 * APPROVAL GROUND TRUTH (drives the queue when the CRM lags)
+	 * APPROVED ESTIMATES
 	 * ================================================================ */
 
 	/**
@@ -166,16 +251,24 @@ class ZPREP_Billing {
 		if ( ! $this->is_ready() ) {
 			return array();
 		}
-		$cache_key = 'zprep_billing_approved2_' . max( 7, $days );
-		$cached    = get_transient( $cache_key );
-		if ( is_array( $cached ) ) {
+		$cache_key = 'zprep_billing_approved3_' . max( 7, $days ) . ( self::counting() ? '_p' : '' );
+		$cached    = self::kept_list( $cache_key );
+		if ( null !== $cached ) {
 			return $cached;
 		}
 
 		$date_min = gmdate( 'Y-m-d', time() - ( max( 7, $days ) * DAY_IN_SECONDS ) );
 		$out      = array();
-		$resp     = $this->get( '/estimates/estimates', array( 'search[date_min]' => $date_min, 'include[0]' => 'invoices', 'include[1]' => 'lines', 'per_page' => 100 ) );
+		$query    = array( 'search[date_min]' => $date_min, 'include[0]' => 'invoices', 'include[1]' => 'lines', 'per_page' => 100 );
+		$resp     = $this->get( '/estimates/estimates', $query );
+		$answered = self::is_list( $resp );
 		$ests     = $resp['response']['result']['estimates'] ?? array();
+		$pages    = $days > 60 ? min( 3, (int) ( $resp['response']['result']['pages'] ?? 1 ) ) : 1; // a longer look back is read page by page
+		for ( $page = 2; $page <= $pages && $answered; $page++ ) {
+			$resp     = $this->get( '/estimates/estimates', $query + array( 'page' => $page ) );
+			$answered = self::is_list( $resp );
+			$ests     = array_merge( $ests, $resp['response']['result']['estimates'] ?? array() );
+		}
 
 		foreach ( $ests as $est ) {
 			$ui = strtolower( (string) ( $est['ui_status'] ?? '' ) );
@@ -186,17 +279,14 @@ class ZPREP_Billing {
 				continue;
 			}
 			$bucket       = ( 'invoiced' === $ui ) ? 'billed' : 'ready';
-			$inv_status   = '';
 			$inv_statuses = array();
 			foreach ( (array) ( $est['invoices'] ?? array() ) as $li ) {
-				$vs         = strtolower( (string) ( $li['v3_status'] ?? $li['ui_status'] ?? '' ) );
-				$inv_status = '' !== $vs ? $vs : $inv_status;
+				$vs = strtolower( (string) ( $li['v3_status'] ?? $li['ui_status'] ?? '' ) );
 				if ( '' !== $vs ) {
 					$inv_statuses[] = $vs;
 				}
-				if ( in_array( $vs, array( 'paid', 'partial', 'autopaid', 'deposit-paid', 'deposit-partial' ), true ) ) {
-					$bucket = 'billed';
-					break;
+				if ( ZPREP_Billing_Chain::is_paid_word( $vs ) || in_array( $vs, array( 'partial', 'deposit-paid', 'deposit-partial' ), true ) ) {
+					$bucket = 'billed'; // and the other invoices are still read: a job is paid in full only when every one is
 				}
 				if ( '' !== $vs && 'draft' !== $vs && 'created' !== $vs ) {
 					$bucket = 'billed';
@@ -208,52 +298,17 @@ class ZPREP_Billing {
 				'customer_name'   => $this->extract_customer_name( $est ),
 				'customer_id'     => (string) ( $est['customerid'] ?? '' ),
 				'ui_status'       => $ui,
-				'invoice_status'  => $inv_status,
 				'bucket'          => $bucket,
 				'reference'       => (string) ( $est['po_number'] ?? '' ),
 				'created_at'      => (string) ( $est['create_date'] ?? $est['created_at'] ?? '' ),
 				'updated'         => (string) ( $est['updated'] ?? '' ),
 				'invoice_statuses' => $inv_statuses,
 				'sched'           => self::scheduled_guess( $est ),
-			);
+			) + self::pieces_of( $est ) + self::material_of( $est );
 		}
 
-		set_transient( $cache_key, $out, MINUTE_IN_SECONDS );
+		self::keep_list( $cache_key, $out, $answered );
 		return $out;
-	}
-
-	/**
-	 * The billing state of a job by estimate number: paid | invoiced | open | unknown |
-	 * fresh_unavailable (the last means "couldn't reach billing" — keep the job, trust CRM).
-	 */
-	public function estimate_billing_state( string $est_number ): string {
-		$est_number = trim( $est_number );
-		if ( '' === $est_number ) {
-			return 'unknown';
-		}
-		if ( ! $this->is_ready() ) {
-			return 'fresh_unavailable';
-		}
-		$resp = $this->get( '/estimates/estimates', array( 'search[estimate_number]' => $est_number, 'per_page' => 5 ) );
-		if ( '' !== $this->last_error || ! is_array( $resp ) ) {
-			return 'fresh_unavailable';
-		}
-		$ests = $resp['response']['result']['estimates'] ?? array();
-		$est  = null;
-		foreach ( $ests as $e ) {
-			if ( (string) ( $e['estimate_number'] ?? '' ) === $est_number ) {
-				$est = $e;
-				break;
-			}
-		}
-		if ( null === $est && ! empty( $ests ) ) {
-			$est = $ests[0];
-		}
-		if ( null === $est ) {
-			return 'unknown';
-		}
-		$ui = strtolower( (string) ( $est['ui_status'] ?? $est['status'] ?? '' ) );
-		return ( 'invoiced' === $ui ) ? 'invoiced' : 'open';
 	}
 
 	/* ================================================================
@@ -287,8 +342,8 @@ class ZPREP_Billing {
 	 * ================================================================ */
 	public static function run_approved_sync( string $origin = 'cron' ): array {
 		$out = array( 'checked' => 0, 'moved' => array(), 'skipped' => 0, 'errors' => array() );
-		if ( 'yes' !== get_option( 'zprep_billing_ground_truth', 'no' ) ) {
-			return $out; // Off by default: the CRM stage is the trusted signal.
+		if ( ! self::sync_on() ) {
+			return $out;
 		}
 		if ( '' === ZPREP_Settings::cut_stage_name() ) {
 			return $out; // No stage configured -> nothing to promote to.
@@ -302,7 +357,9 @@ class ZPREP_Billing {
 		if ( ! is_array( $map ) ) {
 			$map = array();
 		}
-		foreach ( $fb->list_approved_queue_estimates( 60 ) as $e ) {
+		$approved = $fb->list_approved_queue_estimates( 60 );
+		ZPREP_Test_Jobs::owners( array(), array_column( $approved, 'estimate_id' ) ); // one question for all of them
+		foreach ( $approved as $e ) {
 			if ( 'ready' !== $e['bucket'] || '' === $e['estimate_number'] ) {
 				continue;
 			}
@@ -320,6 +377,14 @@ class ZPREP_Billing {
 					continue;
 				}
 			}
+			// A test is left alone before its customer is read: its e-mail is somebody's own, and a lead found by it could be
+			// another's. It is asked about again in six hours, since the mark can be taken off; what was a test stays one until
+			// Jobs plainly says that it is not.
+			if ( ZPREP_Test_Jobs::is_test( 0, (string) $e['estimate_id'] ) || ( 'test' === ( $rec['state'] ?? '' ) && ! ZPREP_Test_Jobs::can_tell() ) ) {
+				$map[ $en ] = array( 'state' => 'test', 't' => time() );
+				++$out['skipped'];
+				continue;
+			}
 			$cust = $e['customer_id'] ? $fb->get_client( $e['customer_id'] ) : null;
 			$lead = $crm->find_lead_for_customer(
 				array(
@@ -333,6 +398,11 @@ class ZPREP_Billing {
 			if ( ! is_array( $lead ) || empty( $lead['id'] ) ) {
 				$map[ $en ] = array( 'state' => 'no_lead', 't' => time() );
 				ZPREP_Settings::disposition( 'billing_no_lead', array( 'estimate' => $en, 'origin' => $origin ) );
+				continue;
+			}
+			if ( ZPREP_Test_Jobs::is_test( (int) $lead['id'], '' ) ) { // nor is a test's lead moved, whatever estimate led to it
+				$map[ $en ] = array( 'state' => 'test', 't' => time() );
+				++$out['skipped'];
 				continue;
 			}
 			$reason = sprintf(
@@ -359,10 +429,10 @@ class ZPREP_Billing {
 	}
 
 	/* ================================================================
-	 * INVOICE ARM — recent queue invoices (for the de-dup pass)
+	 * RECENT INVOICES
 	 * ================================================================ */
 
-	/** Flatten a FreshBooks doc (notes + line name/description) to plain searchable text. */
+	/** A billing document's words: its notes, and the name and description of each line. */
 	public static function estimate_text( array $doc ): string {
 		$parts = array( (string) ( $doc['notes'] ?? '' ) );
 		foreach ( (array) ( $doc['lines'] ?? array() ) as $ln ) {
@@ -399,31 +469,27 @@ class ZPREP_Billing {
 	}
 
 	/**
-	 * Recent QUEUE invoices, read directly from FreshBooks (not via the estimate query),
-	 * so a job whose estimate never read accepted/invoiced — but that HAS an invoice —
-	 * still surfaces on the Approved-to-Cut queue. Each carries the receipt-link (installed)
-	 * + scheduled-date signals so the de-dup pass can fold or surface it. Queue membership
-	 * uses the configurable reference tag (ZPREP_Settings::job_in_queue), never a hardcoded
-	 * code. The mesh bar is left null here — the mesh summary is trade-specific
-	 * (a fixed dark/light material taxonomy) and is not part of this de-dup work;
-	 * a card with no mesh simply shows no bar, exactly as any detail-less card degrades.
+	 * Recent invoices that are prep work, read by themselves and not through their estimates, so
+	 * a job whose estimate was never marked accepted is still found. Each says whether it carries
+	 * a receipt link (the job is done) and the day it writes, if any.
 	 *
-	 * @return array[] { invoice_number, customer_name, customer_id, amount, estimateid,
-	 *                   reference, created_at, installed, scheduled, mesh }
+	 * @return array[] { invoice_number, customer_name, customer_id, estimateid, reference,
+	 *                   created_at, updated, v3_status, installed, scheduled }
 	 */
 	public function list_recent_queue_invoices( int $days = 90 ): array {
 		if ( ! $this->is_ready() ) {
 			return array();
 		}
 		$days      = (int) apply_filters( 'zprep_atc_invoice_lookback_days', max( 14, $days ) );
-		$cache_key = 'zprep_fb_qinv2_' . max( 7, $days );
-		$cached    = get_transient( $cache_key );
-		if ( is_array( $cached ) ) {
+		$cache_key = 'zprep_fb_qinv3_' . max( 7, $days ) . ( self::counting() ? '_p' : '' );
+		$cached    = self::kept_list( $cache_key );
+		if ( null !== $cached ) {
+			self::$cut_short = false !== get_transient( $cache_key . '_cut' );
 			return $cached;
 		}
 
 		$date_min = gmdate( 'Y-m-d', time() - ( $days * DAY_IN_SECONDS ) );
-		$out = array(); $page = 1; $pages = 1;
+		$out = array(); $page = 1; $pages = 1; $answered = true;
 		do {
 			$resp = $this->get( '/invoices/invoices', array(
 				'search[date_min]' => $date_min,
@@ -431,6 +497,7 @@ class ZPREP_Billing {
 				'per_page'         => 100,
 				'page'             => $page,
 			) );
+			$answered = self::is_list( $resp );
 			if ( '' !== $this->last_error || ! is_array( $resp ) ) {
 				break;
 			}
@@ -449,21 +516,21 @@ class ZPREP_Billing {
 					'invoice_number' => (string) ( $inv['invoice_number'] ?? $inv['invoiceid'] ?? '' ),
 					'customer_name'  => $cust,
 					'customer_id'    => (string) ( $inv['customerid'] ?? '' ),
-					'amount'         => (float) ( $inv['amount']['amount'] ?? 0 ),
-					'estimateid'     => (string) ( $inv['estimateid'] ?? '' ),
+					'estimateid'     => empty( $inv['estimateid'] ) ? '' : (string) $inv['estimateid'], // 0: made from no estimate. Two such invoices are two jobs
 					'reference'      => (string) ( $inv['po_number'] ?? '' ),
 					'created_at'     => (string) ( $inv['create_date'] ?? $inv['created_at'] ?? $inv['date'] ?? '' ),
 					'updated'        => (string) ( $inv['updated'] ?? '' ),
 					'v3_status'      => strtolower( (string) ( $inv['v3_status'] ?? '' ) ),
 					'installed'      => self::text_has_receipt_link( $text ),
 					'scheduled'      => self::scheduled_guess( $inv ),
-					'mesh'           => null,
-				);
+				) + self::pieces_of( $inv ) + self::material_of( $inv );
 			}
 			$page++;
-		} while ( $page <= min( $pages, 3 ) ); // sanity cap: 300 invoices/window
+		} while ( $page <= min( $pages, 3 ) ); // three hundred invoices at most
 
-		set_transient( $cache_key, $out, MINUTE_IN_SECONDS );
+		self::$cut_short = $pages > 3;
+		self::$cut_short ? set_transient( $cache_key . '_cut', 1, MINUTE_IN_SECONDS ) : delete_transient( $cache_key . '_cut' );
+		self::keep_list( $cache_key, $out, $answered );
 		return $out;
 	}
 }

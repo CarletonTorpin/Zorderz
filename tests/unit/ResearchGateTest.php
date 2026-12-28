@@ -11,8 +11,6 @@
  *     read back exactly;
  *   - an Identity Pack sets the limits, never the switch.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

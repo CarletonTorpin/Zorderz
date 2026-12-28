@@ -1,6 +1,6 @@
 <?php
 /**
- * The agreements app's record and its codes, against an in-memory database (neutral data only):
+ * The agreements app's record and its codes, against an in-memory database (made-up data):
  *
  *   - the append-only record: a keyed hash chain whose edits, cuts and anchor changes are found, and that never says
  *     "intact" without the key;
@@ -59,6 +59,18 @@ final class AgreementsRecordTest extends TestCase {
 		$this->assertNotSame( 'Sam Example', $s );
 		$this->assertSame( 'Sam Example', ZAGR_Key::open( $s, 'sig1|1' ) );
 		$this->assertNull( ZAGR_Key::open( $s, 'sig2|1' ), 'a value moved to another field does not open' );
+	}
+
+	public function test_a_cancelled_one_says_its_day_and_the_last_day_of_the_refund(): void {
+		if ( ! class_exists( 'ZAGR_API' ) ) {
+			require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/agreements/includes/class-zagr-api.php';
+		}
+		$say = new ReflectionMethod( 'ZAGR_API', 'cancelled_days' );
+		$say->setAccessible( true );
+		$row = array( 'state' => 'cancelled', 'cancelled_at' => '2026-11-05 03:00:00', 'estimate_id' => 101, 'document_sealed' => ZAGR_Key::seal( (string) json_encode( array( 'packs' => array( 'us-federal', 'us-ca' ) ) ), 'doc|101' ) );
+		$this->assertSame( array( 'cancelled_on' => '2026-11-04', 'refund_by' => '2026-11-14' ), $say->invoke( null, $row ), 'the local day, and the packs\' own time from it' );
+		$this->assertSame( array( 'cancelled_on' => '2026-11-04', 'refund_by' => '' ), $say->invoke( null, array( 'document_sealed' => 'x' ) + $row ), 'a document that does not open names no last day' );
+		$this->assertSame( array( 'cancelled_on' => '', 'refund_by' => '' ), $say->invoke( null, array( 'state' => 'signed' ) + $row ) );
 	}
 
 	public function test_appended_events_chain_and_verify(): void {

@@ -3,9 +3,9 @@
  * Zjob_Install_Date — the SINGLE scheduling authority for a Project's install date, and the
  * PUBLISHED cross-plugin resolver boundary that Prep and the Scheduler consume.
  *
- * WHY ONE AUTHORITY. Three readers once tested the schedule columns themselves and disagreed —
- * "that is how there came to be three answers." Every consumer now calls this class; nobody re-reads
- * `scheduled_appt_id` / `scheduled_start_utc` on their own.
+ * WHY ONE AUTHORITY. Two readers testing the schedule columns by themselves would sooner or later
+ * disagree. Every consumer calls this class; nobody re-reads `scheduled_appt_id` /
+ * `scheduled_start_utc` on their own.
  *
  * THE THREE-STATE CONTRACT (never conflated). Every answer carries a coarse machine `state` and a
  * finer paper `status`. The `state` is the epistemic trichotomy other apps branch on:
@@ -50,14 +50,11 @@
  * exposes a jobs table: Prep names none.
  *
  * AUTHORITY. This resolver returns only CONFIRMED dates (authority='confirmed') read off booked
- * appointments. The advisory paperwork parser (authority='inferred') is a SEPARATE service (S4); a
- * consumer that merges the two must never downgrade a scheduled answer to unknown, and never
+ * appointments. A date read out of the paperwork (authority='inferred') comes from a SEPARATE reader
+ * (ZJOB_Visits); a consumer that merges the two must never downgrade a scheduled answer to unknown, and never
  * overwrite a real appointment with an inferred guess (see merge_non_known()).
  *
- * Ships EMPTY: names no company/person/product/place/provider; seeds nothing; the CRM lead namespace
- * and every wording default resolve through filters with generic Core defaults.
- *
- * Promotion path: this reads only the Flow ref map + the jobs cache; it moves beside Flow unchanged.
+ * The CRM lead namespace and the words on paper come through filters, with plain Core defaults.
  *
  * @package Zorderz\Jobs
  */
@@ -86,7 +83,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 		const SOURCE_PROJECT_APPT = 'project_appointment';
 		const SOURCE_NONE         = 'none';
 
-		/** The provenance CLASS. This resolver only ever emits 'confirmed'; the S4 parser emits 'inferred'. */
+		/** The provenance CLASS. This resolver only ever emits 'confirmed'; a date read out of paperwork is 'inferred'. */
 		const AUTHORITY_CONFIRMED = 'confirmed';
 		const AUTHORITY_NONE      = 'none';
 
@@ -244,7 +241,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 		/**
 		 * Resolve one Project's install date for a viewer, GATED and fail-closed.
 		 *
-		 * Precedence (a [CORE] rule with tests): a JOB ROW always wins; only if no job row yields a
+		 * Precedence: a JOB ROW always wins; only if no job row yields a
 		 * known date does the Project's OWN linked appointment fill in. Neither known → the stronger of
 		 * the two non-known answers (never a downgrade).
 		 *
@@ -283,6 +280,37 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 		}
 
 		/**
+		 * for_project() for a page of Projects whose facts were read together (Zjob_Project::brief() with ROW_COLS): the same
+		 * gate, the same precedence, the same envelopes, without asking about each Project by itself.
+		 *
+		 * @param array<string,array|null> $facts project id => facts; null for one that is not there
+		 * @return array<string,array> project id => envelope
+		 */
+		public static function for_projects( array $facts, int $viewer ): array {
+			global $wpdb;
+			$held = array();
+			$ids  = array_map( 'strval', array_keys( array_filter( $facts ) ) );
+			foreach ( array_chunk( class_exists( 'Zdz_Flow_DB' ) ? $ids : array(), 300 ) as $part ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- the app's own table; one %s per id.
+				$rows = (array) $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . Zdz_Flow_DB::refs() . " WHERE `system` = 'appointment' AND entity = 'event' AND work_item_id IN (" . implode( ',', array_fill( 0, count( $part ), '%s' ) ) . ')', $part ), ARRAY_A );
+				foreach ( Zdz_Flow_Refs::in_recorded_order( $rows ) as $r ) {
+					$held[ (string) $r['work_item_id'] ] = $held[ (string) $r['work_item_id'] ] ?? (int) $r['external_id']; // the first recorded is the one
+				}
+			}
+			$out = array();
+			foreach ( $facts as $pid => $p ) {
+				if ( ! is_array( $p ) || ! self::actor_may_use( $viewer, $p ) ) {
+					$out[ $pid ] = self::envelope( self::STATUS_UNKNOWN, array( 'basis' => 'unresolved' ) );
+					continue;
+				}
+				$picked      = self::pick( self::visible_rows( $viewer, (array) $p['jobs'] ) );
+				$filled      = self::STATE_KNOWN === $picked['state'] ? $picked : self::fill_from_appointment( $held[ $pid ] ?? 0 );
+				$out[ $pid ] = self::STATE_KNOWN === $filled['state'] ? $filled : self::merge_non_known( $picked, $filled );
+			}
+			return $out;
+		}
+
+		/**
 		 * The Project's OWN linked appointment (the reverse-link fill). Reads the one `appointment` ref,
 		 * re-reads the live appointment, and returns a KNOWN date only for a live, non-zero booking.
 		 *
@@ -293,7 +321,11 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 			if ( ! class_exists( 'Zjob_Appointment_Link' ) ) {
 				return self::envelope( self::STATUS_UNKNOWN, array( 'basis' => 'no_link_engine' ) );
 			}
-			$appt_id = Zjob_Appointment_Link::appointment_for( $project_id );
+			return self::fill_from_appointment( Zjob_Appointment_Link::appointment_for( $project_id ) );
+		}
+
+		/** The same from the appointment's id, 0 for a Project that has none. */
+		private static function fill_from_appointment( int $appt_id ): array {
 			if ( $appt_id <= 0 ) {
 				return self::envelope( self::STATUS_UNKNOWN, array( 'basis' => 'no_project_appointment' ) );
 			}
@@ -533,10 +565,8 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 
 		/**
 		 * A non-empty display line for a resolved envelope. The three non-scheduled states print
-		 * DISTINCTLY. Wording is [IDENTITY→document-conventions] via the
-		 * `zjob_install_date_paper_line` filter; the Core defaults are generic English (no company /
-		 * person / product / place / provider name) and carry NO overdue/late/fault token — a missing
-		 * date is not a fault.
+		 * DISTINCTLY. A business words them on the `zjob_install_date_paper_line` filter; the Core
+		 * words carry NO overdue/late/fault token — a missing date is not a fault.
 		 *
 		 * @param array $result an envelope from pick()/for_project()/for_leads()/for_estimate_numbers().
 		 * @return string never empty.
@@ -544,7 +574,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 		public static function paper_line( array $result ): string {
 			$status = (string) ( $result['status'] ?? self::STATUS_UNKNOWN );
 			if ( self::STATUS_SCHEDULED === $status && ! empty( $result['date'] ) ) {
-				$default = (string) $result['date']; // ISO date; a tenant formats it via the filter.
+				$default = (string) $result['date']; // an ISO date; a business formats it on the filter.
 			} else {
 				$map     = array(
 					self::STATUS_UNSCHEDULED    => 'Unscheduled',
@@ -650,7 +680,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 						self::history(
 							$u['id'],
 							'job_schedule_synced',
-							'The appointment moved in the Scheduler. The job\'s time was updated to match.',
+							__( 'The appointment moved in the Schedule. The job moved with it.', 'zorderz' ),
 							array( 'from' => $u['from'], 'to' => (string) $u['start'], 'appt_id' => $appt_id, 'via' => 'scheduler-hook' )
 						);
 					}
@@ -747,16 +777,18 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 						self::history(
 							(int) $jid,
 							'job_schedule_cleared',
-							'The appointment was deleted in the Scheduler. This job is waiting for a time again.',
+							__( 'The appointment was deleted in the Schedule. This job waits for a time again.', 'zorderz' ),
 							array( 'appt_id' => $appt_id, 'via' => 'scheduler-hook' )
 						);
 					}
 				}
-				// Drop the Project's appointment ref so the calendar and the container agree again.
+				// Drop the Project's ref to it, whichever kind of visit it was, so the calendar and the container agree again.
 				if ( class_exists( 'Zdz_Flow_Refs' ) && class_exists( 'Zjob_Appointment_Link' ) ) {
-					$pid = Zdz_Flow_Refs::get( Zjob_Appointment_Link::SYSTEM, Zjob_Appointment_Link::ENTITY, (string) $appt_id );
-					if ( null !== $pid ) {
-						Zjob_Appointment_Link::forget( (string) $pid, $appt_id );
+					foreach ( array( Zjob_Appointment_Link::SYSTEM, Zjob_Appointment_Link::VISIT ) as $system ) {
+						$pid = Zdz_Flow_Refs::get( $system, Zjob_Appointment_Link::ENTITY, (string) $appt_id );
+						if ( null !== $pid ) {
+							Zjob_Appointment_Link::forget( (string) $pid, $appt_id, $system );
+						}
 					}
 				}
 			} catch ( \Throwable $e ) {
@@ -780,7 +812,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 		 * syncs on its own later clock, so the `lead` ref is routinely missing at mint time and Prep's
 		 * lead arm (for_leads) cannot find the Project. This backfill reads the lead id back from the
 		 * estimate (via the `zdz_estimate_lead_id` seam) and writes the ref. It is an ONGOING pass, not a
-		 * one-shot (a one-shot is how Projects froze for six releases): a reconciled Project leaves the
+		 * one-shot (leads keep arriving later than their estimates): a reconciled Project leaves the
 		 * candidate set, and a Project whose estimate has no lead id yet is simply retried a later tick.
 		 * A written ref is DATA, not schema — it survives a rollback.
 		 *
@@ -997,6 +1029,11 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 			}
 		}
 
+		/** The business's day ('Y-m-d') of a stored UTC time, or null when it is not one. */
+		public static function day_of( string $utc ): ?string {
+			return self::local_parts( $utc, self::default_tz() )['date'];
+		}
+
 		/** UTC 'Y-m-d H:i:s' → local date/time parts in $tz. A valid instant always yields a date. */
 		private static function local_parts( string $start_utc, string $tz ): array {
 			$start_utc = trim( $start_utc );
@@ -1086,7 +1123,7 @@ if ( ! class_exists( 'Zjob_Install_Date' ) ) {
 			return null === $id ? 0 : (int) $id;
 		}
 
-		/** The business tz (Scheduler setting → site tz → UTC). Never a hardcoded place. */
+		/** The business tz (Scheduler setting → site tz → UTC). */
 		private static function default_tz(): string {
 			if ( class_exists( 'ZJOB_Scheduler' ) && is_callable( array( 'ZJOB_Scheduler', 'default_tz' ) ) ) {
 				$tz = (string) ZJOB_Scheduler::default_tz();

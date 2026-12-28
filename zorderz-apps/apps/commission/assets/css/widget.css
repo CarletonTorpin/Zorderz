@@ -1,88 +1,155 @@
 /**
- * Commission widget styles. Neutral, theme-token-driven; no brand palette.
+ * Commission widget styles, on the theme's own colours. Made for a phone first: names and amounts share a line, and a long
+ * name wraps while the amount keeps its place.
  *
  * @package Zorderz\Commission
  */
-.zcc-widget {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-	padding: 4px 0;
+.zcc-widget { display: flex; flex-direction: column; gap: 12px; padding: 4px 0; min-width: 0; color: var(--sys-text); }
+.zcc-widget [hidden] { display: none !important; }
+
+/* What to choose. */
+.zcc-controls { display: flex; flex-direction: column; gap: 10px; }
+.zcc-quick, .zcc-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.zcc-chip, .zcc-run { min-height: 44px; }
+.zcc-plan { font-size: 0.85rem; color: var(--sys-text-sec); min-width: 0; overflow-wrap: anywhere; }
+.zcc-widget summary { cursor: pointer; min-height: 44px; display: list-item; align-content: center; padding: 6px 0; font-weight: var(--sys-font-wt-sb, 600); box-sizing: border-box; }
+.zcc-widget summary:focus-visible, .zcc-inv-num:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; border-radius: 4px; }
+.zcc-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.zcc-label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; min-width: 0; }
+.zcc-wide { grid-column: 1 / -1; }
+.zcc-label select, .zcc-label input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; box-sizing: border-box; font: inherit; font-size: 16px; color: var(--sys-text); background: var(--sys-surface); border: 1px solid var(--sys-border-strong); border-radius: var(--sys-radius-md, 8px); }
+.zcc-stale { padding: 10px 12px; border-radius: var(--sys-radius-md, 8px); border: 1px solid var(--sys-warning); background: var(--sys-surface-subtle); font-size: 0.9rem; }
+
+:root[data-theme="dark"] .zcc-widget input[type="date"] { color-scheme: dark; }   /* the little calendar in it */
+@media (prefers-color-scheme: dark) { :root[data-theme="system"] .zcc-widget input[type="date"] { color-scheme: dark; } }
+
+/* The answer. */
+.zcc-result { min-height: 1.5em; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.zcc-result.is-old > * { opacity: 0.55; }
+.zcc-for { overflow-wrap: anywhere; }
+.zcc-figure { font-size: 1.7rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.zcc-small { font-size: 0.85rem; color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zcc-note { font-size: 0.95rem; margin: 0; }
+.zcc-warn { padding: 8px 10px; border-radius: var(--sys-radius-md, 8px); border-left: 4px solid var(--sys-error); background: var(--sys-surface-subtle); font-size: 0.9rem; overflow-wrap: anywhere; }
+.zcc-num { margin-left: auto; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.zcc-sums { display: flex; flex-direction: column; max-width: 40rem; }
+.zcc-sum { display: flex; gap: 12px; padding: 6px 0; border-top: 1px solid var(--sys-border); }
+.zcc-sum:first-child { border-top: 0; }
+.zcc-sum .zcc-num { white-space: normal; }
+.zcc-sum.is-total { font-weight: 700; }
+
+/* One invoice. */
+.zcc-invoices { display: flex; flex-direction: column; gap: 10px; }
+.zcc-inv { border: 1px solid var(--sys-border); border-radius: var(--sys-radius-md, 8px); background: var(--sys-surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.zcc-inv-head, .zcc-flag-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
+.zcc-inv-num { background: none; border: 0; padding: 10px 0; margin: -6px 0; min-height: 32px; color: var(--sys-brand); text-decoration: underline; cursor: pointer; font: inherit; font-weight: 700; white-space: nowrap; }   /* a number is never broken in two */
+.zcc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.zcc-tag { font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--sys-border-strong); color: var(--sys-text); }
+.zcc-tag.is-paid { border-color: var(--sys-success); }
+.zcc-tag.is-part { border-color: var(--sys-warning); }
+.zcc-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 6px 12px; }
+.zcc-fig { display: flex; flex-direction: column; min-width: 0; }
+.zcc-fig-name { font-size: 0.8rem; color: var(--sys-text-sec); }
+.zcc-fig-sum { font-variant-numeric: tabular-nums; }
+.zcc-fig-commission .zcc-fig-sum { font-weight: 700; }
+.zcc-shared { border-left: 3px solid var(--sys-border-strong); padding-left: 10px; display: flex; flex-direction: column; gap: 4px; }
+.zcc-share { display: flex; gap: 10px; font-size: 0.9rem; }
+.zcc-share.is-own { font-weight: 700; position: relative; }   /* no colour of its own under the words: they read alike in every look */
+.zcc-share.is-own::before { content: ""; position: absolute; left: -13px; top: 0; bottom: 0; width: 3px; background: var(--sys-brand); }   /* on the line beside the box */
+.zcc-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--sys-border); font-size: 0.9rem; }
+.zcc-line-text { overflow-wrap: anywhere; }
+.zcc-line-sum { text-align: right; font-variant-numeric: tabular-nums; }
+.zcc-line-cost, .zcc-line .zcc-how { grid-column: 1 / -1; }
+.zcc-line .zcc-how summary { min-height: 32px; font-size: 0.85rem; font-weight: 400; }
+.zcc-steps { margin: 0 0 4px; padding-left: 1.4em; font-size: 0.85rem; color: var(--sys-text-sec); overflow-wrap: anywhere; }
+
+/* The invoice itself, and what Commission holds of it. */
+.zcc-inv-sheet:empty { display: none; }
+.zcc-inv-sheet { min-width: 0; }
+.zcc-strip { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--sys-border); border-radius: var(--sys-radius-md, 8px); background: var(--sys-surface-subtle); display: flex; flex-direction: column; gap: 6px; }
+.zcc-strip-title { font-weight: 700; }
+.zcc-strip-month { font-size: 0.9rem; }
+
+/* What a person has to look at, jobs, locked months, and the lock. */
+.zcc-flag { padding: 8px 0; border-top: 1px solid var(--sys-border); }
+.zcc-look .zcc-flag:not(.is-soft) { border-left: 3px solid var(--sys-warning); padding-left: 10px; }
+.zcc-month-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 0; border-top: 1px solid var(--sys-border); }
+.zcc-lock { padding: 12px; border-radius: var(--sys-radius-md, 8px); border: 1px solid var(--sys-border-strong); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.zcc-lock-btn, .zcc-lock-yes, .zcc-lock-no { min-height: 44px; }
+.zcc-settle { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.zcc-settle button { min-height: 44px; }
+.zcc-fresh { margin: 10px 0 2px 12px; }
+.zcc-lock[hidden] { display: none; }
+.zcc-no-cost { min-height: 44px; padding-left: 0; text-align: left; white-space: normal; }
+
+/* The pay sheet. */
+.zcc-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 0.9rem; }
+.zcc-switch input { width: 20px; height: 20px; accent-color: var(--sys-brand); }
+.zcc-pay { display: flex; flex-direction: column; gap: 8px; }
+.zcc-pay-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.zcc-pay-table th, .zcc-pay-table td { padding: 8px 0 8px 10px; border-top: 1px solid var(--sys-border); text-align: right; vertical-align: top; }
+.zcc-pay-table th:first-child, .zcc-pay-table td:first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+.zcc-pay-table th { font-size: 0.8rem; color: var(--sys-text-sec); font-weight: 400; border-top: 0; }
+.zcc-pay-table .is-total td { font-weight: 700; }
+.zcc-check { border-top: 1px solid var(--sys-border-strong); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.zcc-check-title { margin: 0; font-size: 1rem; font-weight: 700; }
+.zcc-result.is-no-prices .zcc-with-prices { display: none; }
+
+@media (min-width: 720px) {
+	.zcc-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	.zcc-wide { grid-column: span 2; }
 }
 
-.zcc-controls {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: flex-end;
-	gap: 10px;
-}
+/* What was sold. On a phone an invoice is a card: its number and its sum, whose it is, and a mark for each kind of goods on it. */
+.zcc-sales { border-top: 1px solid var(--sys-border); min-width: 0; }
+.zcc-sales > .zcc-quick, .zcc-sales > .zcc-fields, .zcc-sales > .zcc-go { margin: 10px 0; }
+.zcc-sales-month, .zcc-sales-run { min-height: 44px; }
+.zcc-sales-result { container-type: inline-size; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.zcc-sales-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.zcc-choice { display: flex; flex-wrap: wrap; gap: 6px; }
+.zcc-sales-bar button { min-height: 44px; }
+.zcc-sales-scroll { min-width: 0; }
+.zcc-sales-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.zcc-sales-table > thead { display: none; }
+.zcc-sales-table > tbody > .zcc-sales-row, .zcc-sales-table > tfoot > tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--sys-border); }
+.zcc-sales-table > tbody > tr > td, .zcc-sales-table > tfoot > tr > * { padding: 0; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.zcc-sales-table .zcc-sales-sum { order: 1; font-weight: 700; margin-left: auto; text-align: right; }
+.zcc-sales-table .zcc-sales-number, .zcc-sales-table > tfoot th { order: 0; }
+.zcc-sales-table > tfoot .zcc-sales-sum { flex: 1 0 60%; }   /* the kinds follow on lines of their own */
+.zcc-sales-table .zcc-sales-customer { order: 2; flex: 1 0 100%; }
+.zcc-sales-table .zcc-sales-date, .zcc-sales-table .zcc-sales-postcode, .zcc-sales-table .zcc-sales-who { order: 3; color: var(--sys-text-sec); font-size: 0.85rem; }
+.zcc-sales-table td:empty { display: none; }
+.zcc-sales-table .zcc-sales-customer:empty { display: block; height: 0; }   /* it still ends the first line */
+.zcc-sales-table .is-nobody .zcc-sales-who { color: var(--sys-text); font-weight: 600; }
+.zcc-sales-table .zcc-sales-kind { order: 4; margin: 0; white-space: normal; padding: 2px 8px; border: 1px solid var(--sys-border-strong); border-radius: 999px; font-size: 0.85rem; }
+.zcc-sales-table .zcc-sales-kind::before { content: attr(data-label) " "; color: var(--sys-text-sec); }
+.zcc-sales-table .zcc-sales-kind.is-none { display: none; }
+.zcc-sales-table .zcc-sales-date[data-label]::before { content: attr(data-label) " "; }
+.zcc-sales-more, .zcc-sales-more > td { display: block; }
+.zcc-sales-table > tbody > .zcc-sales-more > td { padding: 0 0 12px 14px; }
+.zcc-sales-toggle { background: none; border: 0; color: var(--sys-text); min-width: 32px; min-height: 44px; margin: -8px 0 -8px -8px; padding: 0; cursor: pointer; font: inherit; }
+.zcc-sales-toggle::before { content: "\25B8"; display: inline-block; }
+.zcc-sales-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
+.zcc-sales-toggle:focus-visible, .zcc-sales-scroll:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; border-radius: 4px; }
+.zcc-sales-totals .is-part td:first-child { padding-left: 14px; }
+.zcc-sales-totals .is-part td { border-top: 0; color: var(--sys-text-sec); padding-top: 2px; padding-bottom: 4px; }
 
-.zcc-label {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-	font-size: 0.85rem;
-	min-width: 0;
+@container (min-width: 700px) {
+	.zcc-sales-scroll { overflow: auto; max-height: 75vh; }
+	.zcc-sales-table > thead { display: table-header-group; }
+	.zcc-sales-table > thead th { position: sticky; top: 0; z-index: 1; background: var(--sys-surface); color: var(--sys-text-sec); font-weight: 400; font-size: 0.8rem; text-align: left; vertical-align: bottom; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--sys-border-strong); white-space: normal; }
+	.zcc-sales-table > tbody > .zcc-sales-row, .zcc-sales-table > tfoot > tr { display: table-row; }
+	.zcc-sales-table > tbody > .zcc-sales-row > td, .zcc-sales-table > tfoot > tr > * { display: table-cell; padding: 8px 10px 8px 0; border-top: 1px solid var(--sys-border); vertical-align: baseline; }
+	.zcc-sales-table td:empty, .zcc-sales-table .zcc-sales-customer:empty { display: table-cell; }
+	.zcc-sales-table > thead .zcc-num, .zcc-sales-table > tbody > .zcc-sales-row > .zcc-num, .zcc-sales-table > tfoot > tr > .zcc-num { text-align: right; padding: 8px 0 8px 10px; }
+	.zcc-sales-table .zcc-sales-number, .zcc-sales-table .zcc-sales-date, .zcc-sales-table .zcc-sales-postcode { white-space: nowrap; overflow-wrap: normal; }
+	.zcc-sales-table .zcc-sales-kind, .zcc-sales-table .zcc-sales-kind.is-none { display: table-cell; border: 0; border-top: 1px solid var(--sys-border); border-radius: 0; font-size: inherit; }
+	.zcc-sales-table .zcc-sales-kind::before { content: none; }
+	.zcc-sales-table .zcc-sales-kind.is-none { color: var(--sys-text-sec); }
+	.zcc-sales-table > tfoot > tr > * { font-weight: 700; }
+	.zcc-sales-more { display: table-row; }
+	.zcc-sales-more > td { display: table-cell; }
+	.zcc-sales-table > tbody > .zcc-sales-more > td { padding: 4px 0 14px 28px; }
+	.zcc-sales-more .zcc-pay-table { max-width: 560px; }
 }
-
-.zcc-period {
-	min-width: 0;
-	max-width: 100%;
-	padding: 8px 10px;
-	min-height: 44px;
-	box-sizing: border-box;
-}
-
-.zcc-run {
-	min-height: 44px;
-}
-
-.zcc-result {
-	min-height: 1.5em;
-}
-
-.zcc-figure {
-	font-size: 1.6rem;
-	font-weight: 700;
-	line-height: 1.1;
-}
-
-.zcc-basis {
-	font-size: 0.85rem;
-	opacity: 0.75;
-	margin-top: 2px;
-}
-
-.zcc-note {
-	font-size: 0.9rem;
-	opacity: 0.8;
-	margin: 0;
-}
-
-.zcc-warn {
-	margin-top: 8px;
-	padding: 8px 10px;
-	border-radius: 6px;
-	background: rgba( 200, 60, 60, 0.12 );
-	color: #a01919;
-	font-size: 0.85rem;
-}
-
-/* Invoice rows, the in-app invoice sheet and the month lock. */
-.zcc-who { font-size: 0.85em; opacity: 0.8; margin-bottom: 4px; }
-.zcc-rows { margin-top: 10px; }
-.zcc-row { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--sys-outline-variant, rgba(127,127,127,0.25)); }
-.zcc-inv-num { background: none; border: 0; padding: 0; color: var(--sys-primary, inherit); text-decoration: underline; cursor: pointer; font: inherit; }
-.zcc-row-amt { margin-left: auto; font-variant-numeric: tabular-nums; }
-.zcc-row-lock { font-size: 0.8em; opacity: 0.75; }
-.zcc-sheet { background: #fff; color: #111; border-radius: var(--sys-radius-md, 8px); padding: 14px; margin: 6px 0 10px; font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 18px; }
-.zcc-sheet * { color: #111; }
-.zcc-sheet-num { font-weight: 600; margin-bottom: 6px; }
-.zcc-sheet-lines { display: table; width: 100%; border-collapse: collapse; margin: 8px 0; }
-.zcc-sheet-lines td { padding: 4px 0; border-top: 1px solid #e3e3e3; font-size: 12px; }
-.zcc-num { text-align: right; white-space: nowrap; padding-left: 10px; }
-.zcc-sheet-total { font-weight: 600; text-align: right; }
-.zcc-sheet-notes { margin-top: 24px; white-space: pre-wrap; font-size: 12px; }
-.zcc-link-box { width: 100%; margin-top: 6px; }
-.zcc-lock { margin-top: 12px; padding: 10px; border-radius: var(--sys-radius-md, 8px); border: 1px solid var(--sys-outline-variant, rgba(127,127,127,0.35)); }
-.zcc-lock-note, .zcc-lock-done { margin-bottom: 6px; }

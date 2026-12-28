@@ -10,8 +10,6 @@
  *     messages, and the option rows a lock or a claim adds, and understands exactly the statements those classes make;
  *   - zdz_test_asst_router(): the Ai router with a fake provider and a stand-in coder.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -199,9 +197,10 @@ if ( ! class_exists( 'ZDZ_Test_Asst_DB' ) ) {
 					return (int) $r['session_id'] === (int) $m[1] && (int) $r['user_id'] === (int) $m[2] && 'assistant' === $r['role'] && false !== strpos( (string) $r['body'], stripslashes( $m[3] ) );
 				} ) );
 			}
-			if ( preg_match( '/^SELECT id, title, updated_at FROM wp_zana_sessions WHERE user_id = (\d+) ORDER BY updated_at DESC LIMIT (\d+)$/', $sql, $m ) ) {
-				$rows = array_values( array_filter( $this->sessions, function ( $r ) use ( $m ) { return (int) $r['user_id'] === (int) $m[1]; } ) );
-				return array_slice( array_reverse( $rows ), 0, (int) $m[2] );
+			if ( preg_match( '/^SELECT id, title, updated_at, is_pinned, shared_at FROM wp_zana_sessions WHERE user_id = (\d+)(?: AND id NOT IN \(([\d,]+)\))? ORDER BY is_pinned DESC, updated_at DESC, id DESC LIMIT (\d+) OFFSET 0$/', $sql, $m ) ) {
+				$out  = array_filter( array_map( 'intval', explode( ',', (string) $m[2] ) ) );
+				$rows = array_values( array_filter( $this->sessions, function ( $r ) use ( $m, $out ) { return (int) $r['user_id'] === (int) $m[1] && ! in_array( (int) $r['id'], $out, true ); } ) );
+				return array_slice( array_reverse( $rows ), 0, (int) $m[3] );
 			}
 			return array();
 		}

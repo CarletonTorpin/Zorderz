@@ -13,10 +13,8 @@
  *
  * ── A BOUNDED SUBSET, REFUSED LOUDLY ──────────────────────────────────────────
  *
- * RRULE is a large spec and most of it a work calendar never uses. Supporting
- * all of it means shipping a lot of surface that no real data exercises and no
- * test pins — which is how an engine ends up confidently wrong about BYSETPOS
- * two years after anybody remembers writing it.
+ * RRULE is a large spec and most of it a work calendar never uses. A part nobody
+ * uses is a part whose mistakes nobody sees.
  *
  * So: FREQ (DAILY/WEEKLY/MONTHLY/YEARLY), INTERVAL, COUNT, UNTIL, BYDAY,
  * BYMONTHDAY, BYMONTH, WKST. Everything else is REFUSED WITH A NAMED REASON.

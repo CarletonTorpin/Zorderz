@@ -1,8 +1,8 @@
 <?php
 /**
  * What reads the stored-data ledger: who may (deny by default), the home figures' sums, the ask bar's routing, accepted
- * estimates never invoiced, lead sources grouped by the business's own rules, the enricher, periods, the shadow check,
- * payment states and the invoice view's gate. Neutral data only.
+ * estimates never invoiced, lead sources grouped by the business's own rules, the enricher, periods,
+ * payment states and the invoice view's gate.
  *
  * @package Zorderz\Tests
  */
@@ -11,19 +11,25 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/ledger-test-doubles.php';
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) {
+		return parse_url( $url, $component );
+	}
+}
+
 final class LedgerAnswersTest extends TestCase {
 
 	protected function setUp(): void {
 		zdz_test_ldg_reset();
 		ZANA_Ledger_Rules::$override = array(
 			'lead_sources'  => array(
-				'codes'         => array( 'XY' => 'Example channel', 'RF' => 'Referral' ),
+				'codes'         => array( 'XY' => 'Example channel', 'QF' => 'Referral' ),
 				'suffix_codes'  => array( 'XY' ),
 				'note_keywords' => array( 'example flyer' => 'Flyers' ),
 				'note_tags'     => array( array( 'label' => 'Example channel', 'tags' => array( 'examplead', 'example ad' ), 'except' => array( 'exampleorg' ) ) ),
 				'aliases'       => array( 'flyer' => 'Flyers' ),
 			),
-			'reference'     => array( 'self_codes' => array( 'EXC' ), 'product_codes' => array( 'GA' => 'Gate' ) ),
+			'reference'     => array( 'self_codes' => array( 'EXC' ), 'product_codes' => array( 'SH' => 'Lamp' ) ),
 			'brands'        => array( 'Northwind' => array( 'northwind' ) ),
 			'source_groups' => array(
 				array( 'key' => 'channel', 'label' => 'Example channel', 'words' => array( 'example channel', 'channel ads' ), 'crm' => array( 'example + paid', '=example channel' ), 'billing' => array( '=example channel' ), 'aside' => array( '=example' ), 'aside_label' => 'Plain "example", not marked as paid' ),
@@ -41,8 +47,8 @@ final class LedgerAnswersTest extends TestCase {
 	/** Invoices (the ledger's row shape), estimates, payments for June 2026 and earlier. */
 	private function ledger_rows(): void {
 		$inv = array(
-			array( 'id' => 1, 'invoice_number' => '1001', 'customer_id' => 11, 'customer_name' => 'Example Co', 'city' => 'Riverton', 'zip' => '10001', 'd' => '2026-06-02', 'due_date' => '2026-06-02', 'paid_date' => '2026-06-05', 'amount' => 1000.0, 'paid' => 1000.0, 'outstanding' => 0.0, 'vis_state' => 0, 'status' => 4, 'lead_source' => 'Example channel', 'rep_code' => 'AB', 'mix' => '{"Gates":800,"Other":200}', 'brands' => '{"Northwind":800}' ),
-			array( 'id' => 2, 'invoice_number' => '1002', 'customer_id' => 12, 'customer_name' => 'Sam Rivera', 'city' => 'Midvale', 'zip' => '', 'd' => '2026-06-10', 'due_date' => '2026-06-12', 'paid_date' => null, 'amount' => 500.0, 'paid' => 200.0, 'outstanding' => 300.0, 'vis_state' => 2, 'status' => 2, 'lead_source' => 'Referral', 'rep_code' => 'CD', 'mix' => '{"Fencing":500}', 'brands' => '{}' ),
+			array( 'id' => 1, 'invoice_number' => '1001', 'customer_id' => 11, 'customer_name' => 'Example Co', 'city' => 'Riverton', 'zip' => '10001', 'd' => '2026-06-02', 'due_date' => '2026-06-02', 'paid_date' => '2026-06-05', 'amount' => 1000.0, 'paid' => 1000.0, 'outstanding' => 0.0, 'vis_state' => 0, 'status' => 4, 'lead_source' => 'Example channel', 'rep_code' => 'AB', 'mix' => '{"Lamps":800,"Other":200}', 'brands' => '{"Northwind":800}' ),
+			array( 'id' => 2, 'invoice_number' => '1002', 'customer_id' => 12, 'customer_name' => 'Sam Rivera', 'city' => 'Midvale', 'zip' => '', 'd' => '2026-06-10', 'due_date' => '2026-06-12', 'paid_date' => null, 'amount' => 500.0, 'paid' => 200.0, 'outstanding' => 300.0, 'vis_state' => 2, 'status' => 2, 'lead_source' => 'Referral', 'rep_code' => 'CD', 'mix' => '{"Rugs":500}', 'brands' => '{}' ),
 			array( 'id' => 3, 'invoice_number' => '1003', 'customer_id' => 13, 'customer_name' => 'Robin Lee', 'city' => 'Riverton', 'zip' => '', 'd' => '2026-06-11', 'due_date' => null, 'paid_date' => null, 'amount' => 700.0, 'paid' => 0.0, 'outstanding' => 700.0, 'vis_state' => 0, 'status' => 0, 'lead_source' => '', 'rep_code' => 'AB', 'mix' => '{}', 'brands' => '{}' ), // a draft
 			array( 'id' => 4, 'invoice_number' => '1004', 'customer_id' => 14, 'customer_name' => 'Quinn Park', 'city' => 'Riverton', 'zip' => '', 'd' => '2026-06-12', 'due_date' => null, 'paid_date' => null, 'amount' => 900.0, 'paid' => 0.0, 'outstanding' => 900.0, 'vis_state' => 1, 'status' => 2, 'lead_source' => '', 'rep_code' => 'AB', 'mix' => '{}', 'brands' => '{}' ), // deleted
 			array( 'id' => 5, 'invoice_number' => '1005', 'customer_id' => 11, 'customer_name' => 'Example Co', 'city' => 'Riverton', 'zip' => '', 'd' => '2026-02-01', 'due_date' => '2026-03-03', 'paid_date' => null, 'amount' => 400.0, 'paid' => 0.0, 'outstanding' => 400.0, 'vis_state' => 0, 'status' => 2, 'lead_source' => '', 'rep_code' => 'AB/CD', 'mix' => '{}', 'brands' => '{}' ),
@@ -282,7 +288,7 @@ final class LedgerAnswersTest extends TestCase {
 		$f = ZANA_Ledger_Answers::detect( 'northwind sales this year by month' );
 		$this->assertSame( 'Northwind', $f['brand'] );
 		$this->assertSame( 'month', $f['group'] );
-		$this->assertSame( 'Gates', ZANA_Ledger_Answers::detect( 'gate sales this year' )['category'] );
+		$this->assertSame( 'Lamps', ZANA_Ledger_Answers::detect( 'lamp sales this year' )['category'] );
 		$this->assertSame( 'owed', ZANA_Ledger_Answers::detect( 'how much is overdue' )['family'] );
 		$this->assertSame( 'paid', ZANA_Ledger_Answers::detect( 'how long do customers take to pay' )['family'] );
 		$this->assertNull( ZANA_Ledger_Answers::detect( 'how fast do we pay our suppliers' ), 'we are the payer: not this' );
@@ -305,7 +311,8 @@ final class LedgerAnswersTest extends TestCase {
 		$f = ZANA_Ledger_Answers::resolve( 'my sales this year', 7 );
 		$this->assertSame( array( 'CD' ), $f['reps'] );
 		zdz_test_ldg_as( 'sales' );
-		$this->assertNull( ZANA_Ledger_Answers::resolve( 'my sales this year', 7 ), 'company figures need company rights' );
+		$this->assertNull( ZANA_Ledger_Answers::resolve( 'sales this year', 7 ), 'company figures need company rights' );
+		$this->assertTrue( ZANA_Ledger_Answers::resolve( 'my sales this year', 7 )['counts'], 'their own, as counts' );
 		zdz_test_ldg_as( 'pv_owner' );
 		$this->assertNotNull( ZANA_Ledger_Answers::resolve( 'sales this year', 7 ) );
 		$this->assertNull( ZANA_Ledger_Answers::resolve( 'which invoices are overdue', 7 ), 'a list names customers' );
@@ -329,6 +336,31 @@ final class LedgerAnswersTest extends TestCase {
 		$this->assertSame( array( 3 ), $p['days'] );
 		$c = ZANA_Ledger_Figures::customers( ZANA_Ledger_Figures::filters(), array( '2026-06-01', '2026-06-30', '' ) );
 		$this->assertSame( array( 2, 1, 1 ), array( $c['customers'], $c['new'], $c['returning'] ), 'customer 11 was billed in February' );
+	}
+
+	public function test_new_customers_by_name_and_by_what_brought_them(): void {
+		$this->ledger_rows();
+		zdz_test_ldg_as( 'owner' );
+		foreach ( array( 'who are our new customers this month', 'how many new customers this month', 'list the first-time customers this month', 'which new customers came this month' ) as $q ) {
+			$f = ZANA_Ledger_Answers::resolve( $q, 7 );
+			$this->assertNotNull( $f, $q );
+			$a = ZANA_Ledger_Answers::answer( $f, 7 );
+			$this->assertStringContainsString( '**1 new customer**', $a, $q );
+			$this->assertStringContainsString( '- They came by: Referrals 1.', $a );
+			$this->assertStringContainsString( '| Sam Rivera | #1002 |', $a );
+			$this->assertStringNotContainsString( 'Example Co', $a, 'billed before' );
+		}
+		$q = ZANA_Ledger_Answers::quick( $f, 7 );
+		$this->assertStringContainsString( 'Referrals 1', $q );
+		$this->assertStringNotContainsString( 'Sam Rivera', $q, 'the ask bar gives the count and where they came from' );
+		$this->assertNull( ZANA_Ledger_Answers::resolve( 'list customers this month', 7 ), 'a list of all of them is not this answer' );
+		zdz_test_ldg_as( 'pv_owner' );
+		$f = ZANA_Ledger_Answers::resolve( 'who are our new customers this month', 7 );
+		$this->assertNotNull( $f );
+		$this->assertStringNotContainsString( 'Sam Rivera', ZANA_Ledger_Answers::answer( $f, 7 ), 'Privacy View: counts that name nobody' );
+		zdz_test_ldg_as( 'sales' );
+		$f = ZANA_Ledger_Answers::resolve( 'who are our new customers this month', 7 );
+		$this->assertTrue( null === $f || false === strpos( ZANA_Ledger_Answers::answer( $f, 7 ), 'Sam Rivera' ), 'names need the right to the company\'s figures' );
 	}
 
 	/* ─────────────────────────── the chat's DATA LEDGER block ─────────────────────────── */
@@ -364,6 +396,7 @@ final class LedgerAnswersTest extends TestCase {
 		$this->assertSame( 'accepted', ZANA_Billing_Gaps::detect( 'Which accepted estimates were never invoiced?' ) );
 		$this->assertSame( 'accepted', ZANA_Billing_Gaps::detect( 'accepted quotes awaiting billing' ) );
 		$this->assertSame( 'jobs', ZANA_Billing_Gaps::detect( 'which jobs are done but not invoiced' ) );
+		$this->assertSame( 'jobs', ZANA_Billing_Gaps::detect( 'which orders were delivered but never billed' ) );
 		$this->assertSame( 'deleted', ZANA_Billing_Gaps::detect( 'which completed jobs had their invoice deleted' ) );
 		$this->assertSame( '', ZANA_Billing_Gaps::detect( 'please invoice the accepted estimates' ), 'an action, not this report' );
 		$this->assertSame( '', ZANA_Billing_Gaps::detect( 'which jobs are not done yet' ) );
@@ -395,6 +428,18 @@ final class LedgerAnswersTest extends TestCase {
 		$s = ZANA_Billing_Gaps::split( $rows, $docs, false );
 		$this->assertSame( array(), $s['short'], 'a salesperson is never shown a customer\'s invoice totals' );
 		$this->assertCount( 2, $s['later'] );
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		$GLOBALS['zdz_test_filters']['zdz_currency_scale'] = function () { return 10; };
+		$this->assertSame( array(), ZANA_Billing_Gaps::split( $rows, $docs, true )['short'], 'a shortfall is measured in the business\'s own money' );
+		unset( $GLOBALS['zdz_test_filters']['zdz_currency_scale'] );
+	}
+
+	public function test_the_service_a_question_names_is_what_the_business_calls_it() {
+		$this->assertNotNull( ZANA_Lead_Sources::detect( 'how many leads from example channel in the crm this year' ) );
+		$this->assertNull( ZANA_Lead_Sources::detect( 'how many leads from example channel in card file this year' ) );
+		$GLOBALS['zdz_test_filters']['zdz_crm_label'] = function () { return 'the Card File'; };
+		$this->assertNotNull( ZANA_Lead_Sources::detect( 'how many leads from example channel in card file this year' ) );
+		$this->assertTrue( ZANA_Email_Turn::is_other_action( 'put this in card file' ) );
 	}
 
 	public function test_billing_gaps_are_refused_without_the_right_and_to_privacy_view(): void {
@@ -456,13 +501,13 @@ final class LedgerAnswersTest extends TestCase {
 		foreach ( $rows as $r ) {
 			$by[ $r['path'] ] = $r;
 		}
-		$this->assertSame( array( '1 item(s)', '1 item(s)' ), array( $by['lead_sources.codes']['from'], $by['lead_sources.codes']['to'] ), 'only the clean code counts' );
+		$this->assertSame( array( '1 item', '1 item' ), array( $by['lead_sources.codes']['from'], $by['lead_sources.codes']['to'] ), 'only the clean code counts' );
 		$this->assertSame( 'refused', $by['ledger.brands']['kind'], 'a pattern is refused, not applied' );
 		$this->assertSame( array( '0', '2020' ), array( $by['ledger.history_from_year']['from'], $by['ledger.history_from_year']['to'] ) );
 		$this->assertSame( 'note', $by['lead_sources']['kind'], 'a change to derived columns says the history is re-derived' );
 
 		$kept = ZANA_Ledger_Rules::pack_snapshot( $files, 'example' );
-		$this->assertSame( array( 'sales ledger: 4 rule(s) set' ), ZANA_Ledger_Rules::pack_apply( $files, 'example' ) );
+		$this->assertSame( array( 'sales ledger: 4 rules set' ), ZANA_Ledger_Rules::pack_apply( $files, 'example' ) );
 		$r = ZANA_Ledger_Rules::get();
 		$this->assertSame( array( 'XY' => 'Example channel' ), $r['lead_sources']['codes'], 'a list the pack carries replaces the stored one' );
 		$this->assertSame( 'channel', $r['source_groups'][0]['key'] );
@@ -480,42 +525,73 @@ final class LedgerAnswersTest extends TestCase {
 
 	public function test_the_reference_notes_and_location_line_derive_the_columns(): void {
 		$rules = ZANA_Ledger_Rules::get();
-		$r     = ZANA_Ledger_Enrich::parse_reference( '10001-EXC/GA/XY', $rules, array( 'AB' ) );
-		$this->assertSame( array( '10001', 'Gate', 'XY', 'Example channel' ), array( $r['zip'], $r['product'], $r['source_code'], $r['source_label'] ) );
+		$r     = ZANA_Ledger_Enrich::parse_reference( '10001-EXC/SH/XY', $rules, array( 'AB' ) );
+		$this->assertSame( array( '10001', 'Lamp', 'XY', 'Example channel' ), array( $r['zip'], $r['product'], $r['source_code'], $r['source_label'] ) );
 		$r = ZANA_Ledger_Enrich::parse_reference( '10001XY', $rules );
 		$this->assertSame( array( '10001', 'XY' ), array( $r['zip'], $r['source_code'] ), 'a suffix code the rules allow' );
 		$r = ZANA_Ledger_Enrich::parse_reference( '10001-AB', $rules, array( 'AB' ) );
 		$this->assertSame( '', $r['source_code'], 'a salesperson code is never a source' );
+		// a business whose references start with something else than the postal code says so in its own template
+		$was = ZANA_Ledger_Rules::signature();
+		$GLOBALS['zdz_test_options'][ ZDZ_Doc_Conventions::OPTION ] = array( 'reference_code' => array( 'write_template' => '{category}-{source}' ) );
+		ZDZ_Doc_Conventions::flush();
+		$r = ZANA_Ledger_Enrich::parse_reference( '10001-SH-XY', $rules );
+		$this->assertSame( array( '', 'Lamp', 'XY' ), array( $r['zip'], $r['product'], $r['source_code'] ), 'its own number is no postal code' );
+		$this->assertNotSame( $was, ZANA_Ledger_Rules::signature(), 'and the stored columns are derived again' );
+		unset( $GLOBALS['zdz_test_options'][ ZDZ_Doc_Conventions::OPTION ] );
+		$GLOBALS['zdz_test_options'][ ZDZ_Doc_Conventions::KEPT ] = ZDZ_Doc_Conventions::PATTERNS_BEFORE;
+		ZDZ_Doc_Conventions::flush();
+		$this->assertSame( array( $was, '10001' ), array( ZANA_Ledger_Rules::signature(), ZANA_Ledger_Enrich::parse_reference( '10001-SH-XY', $rules )['zip'] ), 'an updated site reads a reference as a new one does' );
+		unset( $GLOBALS['zdz_test_options'][ ZDZ_Doc_Conventions::KEPT ] );
+		ZDZ_Doc_Conventions::flush();
 		$doc = array(
 			'po_number' => '10001',
 			'notes'     => 'Saw the example flyer',
-			'lines'     => array( array( 'name' => 'Location', 'description' => "Riverton - (AB & CD)\nsecond line" ), array( 'name' => 'Northwind gate', 'amount' => array( 'amount' => '250.00' ) ) ),
+			'lines'     => array( array( 'name' => 'Location', 'description' => "Riverton - (AB & CD)\nsecond line" ), array( 'name' => 'Northwind lamp', 'amount' => array( 'amount' => '250.00' ) ) ),
 		);
 		$e = ZANA_Ledger_Enrich::document( $doc, $rules, array( 'rep_codes' => array( 'AB', 'CD' ) ) );
 		$this->assertSame( 'Flyers', $e['lead_source'], 'a note keyword the rules list' );
 		$this->assertSame( 'AB/CD', $e['rep'], 'both codes of a shared job' );
 		$this->assertSame( 'Riverton', $e['city'] );
 		$this->assertFalse( $e['rep_inferred'], 'never inferred' );
-		$e = ZANA_Ledger_Enrich::document( array( 'po_number' => '10001-RF', 'notes' => 'ExampleAd' ), $rules );
+		$e = ZANA_Ledger_Enrich::document( array( 'po_number' => '10001-QF', 'notes' => 'ExampleAd' ), $rules );
 		$this->assertSame( 'Example channel', $e['lead_source'], 'a note tag wins over the reference code' );
-		$e = ZANA_Ledger_Enrich::document( array( 'po_number' => '10001-RF', 'notes' => 'ExampleAd ExampleOrg' ), $rules );
+		$e = ZANA_Ledger_Enrich::document( array( 'po_number' => '10001-QF', 'notes' => 'ExampleAd ExampleOrg' ), $rules );
 		$this->assertSame( 'Referral', $e['lead_source'], 'an exception word cancels the tag' );
 		$this->assertSame( array( 'Northwind' => 250.0 ), ZANA_Ledger_Enrich::brands( $doc['lines'], $rules ) );
 		$this->assertSame( array( 'Other' => 250.0 ), ZANA_Ledger_Enrich::mix( $doc['lines'], $rules ), 'the location line is never a product' );
 		$e = ZANA_Ledger_Enrich::document( array( 'po_number' => '10001', 'lines' => array() ), ZANA_Ledger_Rules::clean( array() ) );
 		$this->assertSame( array( '', '' ), array( $e['lead_source'], $e['rep'] ), 'Core derives nothing a business did not say' );
+		$rep = static function ( string $notes ): string { return ZANA_Ledger_Enrich::document( array( 'notes' => $notes, 'lines' => array() ), ZANA_Ledger_Rules::clean( array() ) )['rep']; };
+		$this->assertSame( array( 'AB', '', '' ), array( $rep( "Call first.\nEarlier number: DESK-I-0304-R4HW (AB)" ), $rep( 'Earlier number: DESK-I-0304-R4HW' ), $rep( 'Ask at the desk (AB)' ) ), 'the code behind the Document desk\'s own number, and no other in the notes' );
 	}
 
 	public function test_grouping_labels_lose_codes_phones_and_notes(): void {
 		$this->assertSame( 'Friend', ZANA_Ledger_Enrich::label( 'Friend.  Gate code # 4321', false ) );
 		$this->assertSame( 'Neighbor', ZANA_Ledger_Enrich::label( 'Neighbor 555-010-0142', false ) );
+		$this->assertSame( 'Neighbor house', ZANA_Ledger_Enrich::label( 'Neighbor house at 12 Example Ave', false ) );
 		$this->assertSame( '', ZANA_Ledger_Enrich::label( 'Scheduled 6/10 for AB', false ) );
-		$this->assertSame( 'Riverton', ZANA_Ledger_Enrich::label( 'Location - Riverton (AB) 6/4 install', true ) );
+		foreach ( array( 'tentative', 'tenative', 'tentitive' ) as $w ) {
+			$this->assertSame( 'Northtown', ZANA_Ledger_Enrich::label( "Northtown $w 6/10", true ), 'one town, however the word after it is spelled' );
+		}
+		$this->assertSame( '', ZANA_Ledger_Enrich::label( '#5678', false ) );
+		$this->assertSame( 'Riverton', ZANA_Ledger_Enrich::label( 'Location - Riverton (AB) 6/4 delivery', true ) );
 		$this->assertSame( '', ZANA_Ledger_Enrich::label( '1250 Example Way, Riverton', true ), 'a street address is not a town' );
 		$this->assertSame( 'Riverton', ZANA_Ledger_Figures::city_label( 'riverton, XY 10001' ) );
 	}
 
-	/* ─────────────────────────── periods, shadow, state, doc ─────────────────────────── */
+	public function test_a_town_loses_its_region_code_and_never_a_short_last_word(): void {
+		$c = function ( $s ) { return ZANA_Ledger_Figures::city_label( $s ); };
+		$this->assertSame( 'Riverton', $c( 'Riverton XY' ), 'capitals after a name that is not in capitals' );
+		$this->assertSame( 'Riverton', $c( 'riverton, xy' ), 'after a comma' );
+		$this->assertSame( 'Riverton', $c( 'riverton xy 10001' ), 'before a postal code' );
+		$this->assertSame( 'Villa Ro', $c( 'Villa Ro' ), 'a name whose last word has two letters keeps it' );
+		$this->assertSame( 'Villa Ro', $c( 'VILLA RO' ) );
+		$this->assertSame( 'Villa Ro', $c( 'Villa Ro, XY 10001' ) );
+		$this->assertSame( '', $c( '' ) );
+	}
+
+	/* ─────────────────────────── periods, state, doc ─────────────────────────── */
 
 	public function test_periods_are_placed_exactly_or_refused(): void {
 		$p = function ( $m ) { return ZANA_Ledger_Periods::period_in( $m ); };
@@ -526,31 +602,12 @@ final class LedgerAnswersTest extends TestCase {
 		$this->assertNull( $p( 'sales' ) );
 		$this->assertFalse( $p( 'next month' ) );
 		$this->assertFalse( $p( '2024 and 2025' ) );
-		$this->assertFalse( $p( 'the first half of 2026' ) );
+		$this->assertSame( array( '2026-01-01', '2026-06-15', 'the first half of 2026 so far' ), $p( 'the first half of 2026' ) );
+		$this->assertFalse( $p( 'the first half of june' ) );
 		$this->assertFalse( $p( 'q4 2026' ), 'a period that has not started' );
 		$w = ZANA_Ledger_Periods::month_window( '2026-02' );
 		$this->assertSame( array( '2026-02-01', '2026-02-28', '2026-01-01' ), array( $w['from'], $w['to'], $w['year_from'] ) );
 		$this->assertArrayHasKey( 'error', ZANA_Ledger_Periods::month_window( '2022-01' ), 'too far back' );
-	}
-
-	public function test_the_shadow_check(): void {
-		$now = gmmktime( 15, 0, 0, 6, 15, 2026 );
-		$cov = array( 'invoices' => array( 'complete' => true, 'last_ok' => '2026-06-15 14:00:00' ) );
-		$win = array( 'date_min' => '2026-06-01', 'date_max' => '2026-06-30' );
-		$live = array( array( 'invoiceid' => 1, 'create_date' => '2026-06-02', 'amount' => array( 'amount' => '100.00' ), 'updated' => '2026-06-02 10:00:00' ) );
-		$row  = array( array( 'id' => 1, 'amount' => '100.00', 'd' => '2026-06-02', 'vis_state' => 0, 'u' => '2026-06-02 10:00:00' ) );
-		$c    = function ( $l, $r, $w = null, $s = array(), $cv = null ) use ( $now, $cov, $win ) { return ZANA_Ledger_Shadow::compare( 'invoices', $w ?? $win, $l, $r, $cv ?? $cov, $s, $now ); };
-		$this->assertSame( 'same', $c( $live, $row )['verdict'] );
-		$this->assertSame( 'ledger lacks', $c( $live, array() )['why'] );
-		$this->assertSame( 'amounts', $c( $live, array( array( 'amount' => '90.00' ) + $row[0] ) )['why'] );
-		$this->assertSame( 'ledger extra', $c( array(), $row )['why'] );
-		$recent = array( array( 'updated' => '2026-06-15 13:00:00' ) + $live[0] );
-		$this->assertSame( 'ledger behind', $c( $recent, array() )['why'] );
-		$this->assertSame( 'filtered', $c( $live, $row, $win + array( 'status' => 'paid' ) )['why'] );
-		$this->assertSame( 'truncated', $c( $live, $row, null, array( 'truncated' => true ) )['why'] );
-		$this->assertSame( 'not fresh', $c( $live, $row, null, array(), array( 'invoices' => array( 'complete' => true, 'last_ok' => '2026-06-14 01:00:00' ) ) )['why'] );
-		$this->assertSame( 'shadow: ledger differs (invoices, amounts)', ZANA_Ledger_Shadow::label( 'invoices', array( 'verdict' => 'differs', 'why' => 'amounts' ) ) );
-		$this->assertSame( array( 'verdict' => 'differs', 'why' => 'amounts' ), ZANA_Ledger_Shadow::turn_verdict( 'shadow: ledger same (invoices); shadow: ledger differs (estimates, amounts)' ) );
 	}
 
 	public function test_payment_states(): void {
@@ -560,6 +617,12 @@ final class LedgerAnswersTest extends TestCase {
 		$this->assertSame( 'overdue', $s( array( 'amount' => 100, 'outstanding' => 100, 'due_date' => '2026-06-01' ) ) );
 		$this->assertSame( 'outstanding', $s( array( 'amount' => 100, 'outstanding' => 100, 'due_date' => '2026-07-01' ) ) );
 		$this->assertSame( 'draft', $s( array( 'v3_status' => 'draft' ) ) );
+		foreach ( array( array( 'status' => 5 ), array( 'status' => 4 ), array( 'v3_status' => 'autopaid' ), array( 'v3_status' => 'auto-paid' ) ) as $saved_card ) {
+			$this->assertSame( 'paid', $s( $saved_card + array( 'due_date' => '2026-06-01' ) ), 'collected from a saved card: paid' );
+			$this->assertTrue( ZANA_Invoice_State::matches( $saved_card, 'paid', '2026-06-15' ) );
+			$this->assertFalse( ZANA_Invoice_State::matches( $saved_card + array( 'due_date' => '2026-06-01' ), 'overdue', '2026-06-15' ) );
+		}
+		$this->assertSame( 'overdue', $s( array( 'status' => 6, 'due_date' => '2026-06-01' ) ), 'a saved card that is still tried again has paid nothing' );
 		$this->assertTrue( ZANA_Invoice_State::matches( array( 'amount' => 100, 'outstanding' => 100, 'due_date' => '2026-06-01' ), 'unpaid', '2026-06-15' ) );
 	}
 
@@ -574,8 +637,12 @@ final class LedgerAnswersTest extends TestCase {
 		$this->assertFalse( ZANA_Invoice_Doc::may_open( zdz_test_ldg_ctx( 'kiosk' ), 'invoice', '1001' )['ok'] );
 		$doc = array( 'invoiceid' => 2, 'lines' => array( array( 'name' => 'Location', 'description' => 'Riverton - (CD)' ) ) );
 		$this->assertFalse( ZANA_Invoice_Doc::still_theirs( $doc, 'invoice', array( 'id' => 1, 'codes' => array( 'AB' ) ) ), 'not the document the ledger approved' );
-		$shape = ZANA_Invoice_Doc::shape( array( 'invoice_number' => '1001', 'amount' => array( 'amount' => '100.00' ), 'lines' => array( array( 'name' => 'Gate', 'amount' => array( 'amount' => '100.00' ), 'unit_cost' => array( 'amount' => '100.00' ) ) ) ), 'invoice', false );
+		$shape = ZANA_Invoice_Doc::shape( array( 'invoice_number' => '1001', 'amount' => array( 'amount' => '100.00' ), 'lines' => array( array( 'name' => 'Lamp', 'amount' => array( 'amount' => '100.00' ), 'unit_cost' => array( 'amount' => '100.00' ) ) ) ), 'invoice', false );
 		$this->assertNull( $shape['totals'] );
+		foreach ( array( 'autopaid' => 'paid', 'auto-paid' => 'paid', 'paid' => 'paid', 'partial' => 'partial' ) as $word => $shown ) {
+			$this->assertSame( $shown, ZANA_Invoice_Doc::shape( array( 'v3_status' => $word ), 'invoice', true )['status'], $word );
+		}
+		$this->assertSame( 'accepted', ZANA_Invoice_Doc::shape( array( 'ui_status' => 'accepted' ), 'estimate', true )['status'] );
 		$this->assertNull( $shape['lines'][0]['amount'] );
 		$this->assertTrue( ZANA_Invoice_Doc::is_draft( array() ), 'no status at all: treated as a draft' );
 		$this->assertSame( '', ZANA_Invoice_Doc::share_link_from( array( 'share_link' => 'https://evil.example.com/#/link/abc' ) ) );

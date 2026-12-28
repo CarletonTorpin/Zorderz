@@ -29,7 +29,7 @@
   --a-bad-fg: var(--sys-bad, #8a1414);
   --a-focus: var(--sys-focus-ring, #1d4ed8);
   --a-radius: 12px;
-  --a-on-blue: var(--paper-on-blue, #ffffff);
+  --a-on-band: var(--paper-on-band, #ffffff);
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -147,7 +147,7 @@ a { color: var(--a-brand); text-underline-offset: 2px; }
 .doc .steps h3, .steps .next-h { color: var(--a-brand); margin: 0 0 10px; font-size: 17px; border: 0; padding: 0; }
 .steps ol { list-style: none; counter-reset: step; display: grid; grid-template-columns: 1fr; gap: 10px; padding: 0; margin: 0; }
 .steps li { counter-increment: step; position: relative; margin: 0; padding: 10px 0 2px 46px; border-top: 3px solid var(--b1); font-size: 15px; color: var(--a-mute); line-height: 1.4; min-height: 50px; }
-.steps li::before { content: counter(step); position: absolute; left: 0; top: 10px; width: 34px; height: 34px; border-radius: 50%; background: var(--c1); color: var(--a-on-blue); font-weight: 800; font-size: 20px; line-height: 34px; text-align: center; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 10px; width: 34px; height: 34px; border-radius: 50%; background: var(--c1); color: var(--a-on-band); font-weight: 800; font-size: 20px; line-height: 34px; text-align: center; }
 .steps li strong { display: block; color: var(--a-ink); font-size: 16px; }
 .steps li > br { display: none; }
 .steps li:nth-child(2) { border-top-color: var(--b2); } .steps li:nth-child(2)::before { background: var(--c2); }

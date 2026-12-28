@@ -8,8 +8,6 @@
  *
  * Read from the bundle's main file with the PHP tokenizer.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

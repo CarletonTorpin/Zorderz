@@ -1,10 +1,11 @@
 <?php
 /**
- * ZRCPT_Sanitize — makes model-written receipt HTML safe to store and serve.
+ * ZRCPT_Sanitize: makes a receipt page safe to store and serve.
  *
- * The Ai writes the receipt page, and the app serves it on its own origin (and shows
- * it to staff in a same-origin preview). So anything that can run script is removed,
- * and the result is rebuilt so that a browser reads it exactly the way this class did.
+ * A receipt page is served on the site's own origin, and shown there to staff. Its words come
+ * from an invoice, and on a site that had 2.1 or older the Ai wrote whole pages. So anything
+ * that can run script is removed, and the result is rebuilt so that a browser reads it exactly
+ * the way this class did.
  *
  *   1. prepare: one pass with an HTML tokenizer that follows the browser's rules. The
  *      doctype, <title>, <style> blocks and stylesheet links to an allowed font host
@@ -18,9 +19,8 @@
  *      attribute, which is the one browsers use). Event handlers, srcdoc, script-capable
  *      URLs and unsafe inline CSS are removed, and dangerous elements are dropped. It
  *      runs after kses, and alone where kses is absent (standalone tests).
- *   4. The rebuilt head parts go at the very start of the document. They are never put
- *      back at positions the model chose (a model could place them inside an attribute
- *      value).
+ *   4. The rebuilt head parts go at the very start of the document, never back where they
+ *      stood: that could be inside an attribute's value.
  *
  * The result ends in plain-text state, so a caller can safely append its own blocks to
  * the end. Idempotent: clean( clean( x ) ) === clean( x ).
@@ -64,7 +64,7 @@ final class ZRCPT_Sanitize {
 	const ATTR_NAME = '/^[a-zA-Z_:][a-zA-Z0-9_:.-]*$/';
 	const WS        = " \t\n\r\f";
 
-	/** Clean model-written receipt HTML. */
+	/** Clean a receipt page. */
 	public static function clean( string $html ): string {
 		if ( '' === $html ) {
 			return $html;

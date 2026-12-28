@@ -2,16 +2,15 @@
 /**
  * ZSCH_Google — hand-rolled Google Calendar/OAuth REST client (wp_remote_*).
  *
- * Surface: authorization URL, code exchange, token refresh, identity
- * (id_token claims), and calendarList (for the conflict-calendar picker).
- * The sync engine adds events+syncToken and watch channels behind the same request
- * core. No SDKs, no Composer — same posture as ZSCH_Graph / ZDZ_Core_Nutshell.
+ * Surface: authorization URL, code exchange, token refresh, identity (id_token
+ * claims), the calendar list (for the picker), busy times out of a calendar
+ * (ZSCH_Sync), and entries into one (ZSCH_Writeback: find, create, patch,
+ * delete). No SDKs, no Composer — same posture as ZSCH_Graph / ZDZ_Core_Nutshell.
  *
  * IDENTITY: a Google Account is keyed by its immutable `sub` claim, NEVER by
  * email — a Google login may use any address (e.g. name@example.com), including
  * non-Gmail domains. Email is kept as a display label only.
  *
- * @since 1.6.0 (Connected Calendars)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -29,6 +28,12 @@ class ZSCH_Google {
 	const SCOPES = 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.readonly';
 
 	/**
+	 * What is asked of a person who wants their appointments put into their calendar: the same, with
+	 * calendar.events in the place of its reading half. Nobody else is ever asked for it.
+	 */
+	const SCOPES_WRITE = 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
+
+	/**
 	 * Build the consent-screen URL.
 	 *
 	 * access_type=offline + prompt=consent forces a refresh token even on a
@@ -36,9 +41,10 @@ class ZSCH_Google {
 	 * multiple Google identities.
 	 *
 	 * @param string $state Signed state blob.
+	 * @param bool   $write Ask for writing too.
 	 * @return string|WP_Error
 	 */
-	public static function auth_url( string $state ) {
+	public static function auth_url( string $state, bool $write = false ) {
 		$client_id = ZSCH_Settings::conncal_config()['google_client_id'];
 		if ( '' === $client_id ) {
 			return new WP_Error( 'zsch_google_unconfigured', 'Google Calendar connection is not configured.' );
@@ -47,7 +53,7 @@ class ZSCH_Google {
 			'client_id'              => $client_id,
 			'redirect_uri'           => ZSCH_OAuth::redirect_uri( 'google' ),
 			'response_type'          => 'code',
-			'scope'                  => self::SCOPES,
+			'scope'                  => $write ? self::SCOPES_WRITE : self::SCOPES,
 			'access_type'            => 'offline',
 			'prompt'                 => 'consent select_account',
 			'include_granted_scopes' => 'true',
@@ -105,7 +111,7 @@ class ZSCH_Google {
 			return $json;
 		}
 		$err = is_array( $json ) ? (string) ( $json['error'] ?? 'unknown' ) : 'unknown';
-		// v1.6.2 DIAGNOSTIC: also log Google's error_description (no secret in it).
+		// Google's error_description says what is wrong; no secret is in it.
 		$err_desc = is_array( $json ) ? (string) ( $json['error_description'] ?? '' ) : '';
 		$err_desc = preg_replace( '/\s+/', ' ', $err_desc );
 		self::log( "token error HTTP {$code}: {$err} — desc: " . substr( $err_desc, 0, 400 ) );
@@ -147,7 +153,7 @@ class ZSCH_Google {
 	 * The user's calendar list (for the picker). Requires a live account.
 	 *
 	 * @param int $account_id
-	 * @return array|WP_Error [{id,name,primary,color}]
+	 * @return array|WP_Error [{id,name,primary,color,writable}]
 	 */
 	public static function calendar_list( int $account_id ) {
 		$token = ZSCH_Vault::get_access_token( $account_id );
@@ -155,7 +161,7 @@ class ZSCH_Google {
 			return $token;
 		}
 		$resp = wp_remote_get(
-			self::API_BASE . '/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,primary,backgroundColor)',
+			self::API_BASE . '/users/me/calendarList?minAccessRole=reader&fields=items(id,summary,primary,backgroundColor,accessRole)',
 			array(
 				'timeout' => 20,
 				'headers' => array( 'Authorization' => 'Bearer ' . $token ),
@@ -181,6 +187,8 @@ class ZSCH_Google {
 				'name'    => sanitize_text_field( (string) ( $item['summary'] ?? '' ) ),
 				'primary' => ! empty( $item['primary'] ),
 				'color'   => sanitize_text_field( (string) ( $item['backgroundColor'] ?? '' ) ),
+				// A calendar somebody shares with them may be one they can only read.
+				'writable' => in_array( (string) ( $item['accessRole'] ?? 'owner' ), array( 'owner', 'writer' ), true ),
 			);
 		}
 		return $out;
@@ -200,7 +208,7 @@ class ZSCH_Google {
 	 * @param string $start_utc 'Y-m-d H:i:s' (UTC).
 	 * @param string $end_utc   'Y-m-d H:i:s' (UTC).
 	 * @param string $cursor    Reserved (syncToken) — unused in poll mode.
-	 * @return array|WP_Error { events:[{external_event_id,start_utc,end_utc,is_all_day,busy_status,title}], cursor:string }
+	 * @return array|WP_Error { events:[{external_event_id,start_utc,end_utc,is_all_day,busy_status,title,extendedProperties}], cursor:string }
 	 */
 	public static function fetch_events( int $account_id, string $external_cal_id, string $start_utc, string $end_utc, string $cursor = '' ) {
 		$token = ZSCH_Vault::get_access_token( $account_id );
@@ -214,7 +222,8 @@ class ZSCH_Google {
 			'maxResults'   => 250,
 			'timeMin'      => gmdate( 'Y-m-d\TH:i:s\Z', strtotime( $start_utc . ' UTC' ) ),
 			'timeMax'      => gmdate( 'Y-m-d\TH:i:s\Z', strtotime( $end_utc . ' UTC' ) ),
-			'fields'       => 'nextPageToken,items(id,status,transparency,visibility,summary,start,end)',
+			// extendedProperties: the mark on a copy the app wrote here (ZSCH_Writeback::has_our_mark()).
+			'fields'       => 'nextPageToken,items(id,status,transparency,visibility,summary,start,end,extendedProperties/private)',
 		);
 		$events = array();
 		$page   = '';
@@ -265,11 +274,187 @@ class ZSCH_Google {
 					'is_all_day'        => $all_day ? 1 : 0,
 					'busy_status'       => 'busy',
 					'title'             => $private ? '' : sanitize_text_field( (string) ( $ev['summary'] ?? '' ) ),
+					'extendedProperties' => array( 'private' => (array) ( $ev['extendedProperties']['private'] ?? array() ) ),
 				);
 			}
 			$page = (string) ( $json['nextPageToken'] ?? '' );
 		} while ( '' !== $page && $guard < 25 );
 		return array( 'events' => $events, 'cursor' => '' );
+	}
+
+	// ── entries into a calendar (ZSCH_Writeback) ──────────────────
+
+	/**
+	 * Has this calendar an entry that carries this mark already? Asked before a new one is made, so that an entry whose
+	 * answer never came back, or one an earlier connection left behind, is taken up again instead of made twice.
+	 *
+	 * @return string|WP_Error the entry's id, '' for none
+	 */
+	public static function find_event( int $account_id, string $external_cal_id, string $mark, int $seconds = 25 ) {
+		$url = self::events_url( $external_cal_id ) . '?' . http_build_query( array(
+			'privateExtendedProperty' => ZSCH_Writeback::STAMP_KEY . '=' . $mark,
+			'showDeleted'             => 'false',
+			'maxResults'              => 2,
+			'fields'                  => 'items(id,status)',
+		) );
+		$res = self::event_request( $account_id, 'GET', $url, null, $seconds );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		foreach ( (array) ( $res['items'] ?? array() ) as $ev ) {
+			if ( 'cancelled' !== (string) ( $ev['status'] ?? '' ) && '' !== (string) ( $ev['id'] ?? '' ) ) {
+				return (string) $ev['id'];
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Put an entry into a person's calendar.
+	 *
+	 * The id is ours (a new one for every entry): Google takes an id once, so a request it carried out and whose answer
+	 * was lost cannot make a second entry when it is sent again; it answers 409 ('zsch_exists').
+	 *
+	 * @param array  $entry what ZSCH_Writeback::event_payload() gives: already cut down to what this calendar may hold
+	 * @param string $id    letters a to v and digits, 5 to 1024 of them
+	 * @return array|WP_Error { external_event_id, etag }
+	 */
+	public static function create_event( int $account_id, string $external_cal_id, array $entry, string $id, int $seconds = 25 ) {
+		$body = array( 'id' => $id ) + self::to_google_body( $entry );
+		$body['extendedProperties'] = array( 'private' => array( ZSCH_Writeback::STAMP_KEY => (string) ( $entry['mark'] ?? '' ) ) );
+		$res  = self::event_request( $account_id, 'POST', self::events_url( $external_cal_id ) . '?supportsAttachments=true&sendUpdates=none', $body, $seconds );
+		return self::entry_of( $res );
+	}
+
+	/**
+	 * Change an entry of ours. PATCH, not PUT: only what is ours is sent, so a reminder or a colour the person set stays.
+	 * supportsAttachments, because a write without it makes Google drop what is attached to the entry.
+	 *
+	 * @return array|WP_Error { external_event_id, etag }; 'zsch_gone' when the person deleted it
+	 */
+	public static function patch_event( int $account_id, string $external_cal_id, string $external_event_id, array $entry, int $seconds = 25 ) {
+		$body = self::to_google_body( $entry );
+		foreach ( array( 'start', 'end' ) as $side ) {
+			// An entry that was a whole day and is now an hour (or the other way round): the old kind has to be taken off.
+			$body[ $side ] += array( 'date' => null, 'dateTime' => null, 'timeZone' => null );
+		}
+		$url = self::events_url( $external_cal_id ) . '/' . rawurlencode( $external_event_id ) . '?supportsAttachments=true&sendUpdates=none';
+		return self::entry_of( self::event_request( $account_id, 'PATCH', $url, $body, $seconds ) );
+	}
+
+	/**
+	 * Take an entry of ours out. Already gone is what was wanted, and is said as 'zsch_gone'.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function delete_event( int $account_id, string $external_cal_id, string $external_event_id, int $seconds = 25 ) {
+		$url = self::events_url( $external_cal_id ) . '/' . rawurlencode( $external_event_id ) . '?sendUpdates=none';
+		$res = self::event_request( $account_id, 'DELETE', $url, null, $seconds );
+		return is_wp_error( $res ) ? $res : true;
+	}
+
+	private static function events_url( string $external_cal_id ): string {
+		return self::API_BASE . '/calendars/' . rawurlencode( $external_cal_id ) . '/events';
+	}
+
+	/** The id and etag in an answer. Google keeps a deleted entry and still answers for it: that is 'zsch_gone' too. */
+	private static function entry_of( $res ) {
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		if ( 'cancelled' === (string) ( $res['status'] ?? '' ) ) {
+			return new WP_Error( 'zsch_gone', 'That entry is no longer in the calendar.', array( 'refused' => true ) );
+		}
+		if ( '' === (string) ( $res['id'] ?? '' ) ) {
+			return new WP_Error( 'zsch_no_answer', 'Google did not say whether the entry was made.' );
+		}
+		return array( 'external_event_id' => (string) $res['id'], 'etag' => (string) ( $res['etag'] ?? '' ) );
+	}
+
+	/**
+	 * An entry in Google's own shape.
+	 *
+	 * A whole day is a bare date to Google, and its end is the day AFTER the last one; here it runs from 00:00:00 to
+	 * 23:59:59 of the last day. The place is always sent, also when it is empty: a person who chose to show less must not
+	 * keep an address in their calendar from before.
+	 *
+	 * There are no guests in it, ever. Guests on a write in a person's name make their own account invite everybody.
+	 */
+	private static function to_google_body( array $entry ): array {
+		$tz    = (string) ( $entry['time_zone'] ?? 'UTC' );
+		$start = ZSCH_Graph::utc_to_graph_local( (string) ( $entry['start_utc'] ?? '' ), $tz );
+		$end   = ZSCH_Graph::utc_to_graph_local( (string) ( $entry['end_utc'] ?? '' ), $tz );
+		$body  = array(
+			'summary'      => (string) ( $entry['title'] ?? '' ),
+			'description'  => (string) ( $entry['body'] ?? '' ),
+			'location'     => (string) ( $entry['location'] ?? '' ),
+			'transparency' => ( 'free' === ( $entry['busy_status'] ?? 'busy' ) ) ? 'transparent' : 'opaque',
+		);
+		if ( ! empty( $entry['is_all_day'] ) ) {
+			$body['start'] = array( 'date' => substr( $start, 0, 10 ) );
+			$body['end']   = array( 'date' => gmdate( 'Y-m-d', strtotime( substr( $end, 0, 10 ) . ' 00:00:00 UTC' ) + DAY_IN_SECONDS ) );
+		} else {
+			$body['start'] = array( 'dateTime' => $start, 'timeZone' => $tz );
+			$body['end']   = array( 'dateTime' => $end, 'timeZone' => $tz );
+		}
+		return $body;
+	}
+
+	/**
+	 * One request about an entry, and what its answer means.
+	 *
+	 * A WP_Error whose data has `refused` says for certain that nothing was done. Without it (a line that broke, a
+	 * server error) nobody knows, and ZSCH_Writeback goes and looks before it tries again.
+	 *
+	 * @return array|WP_Error
+	 */
+	private static function event_request( int $account_id, string $method, string $url, ?array $body, int $seconds ) {
+		$token = ZSCH_Vault::get_access_token( $account_id );
+		if ( is_wp_error( $token ) ) {
+			return new WP_Error( $token->get_error_code(), $token->get_error_message(), array( 'refused' => true ) );
+		}
+		$args = array(
+			'method'  => $method,
+			'timeout' => $seconds,
+			'headers' => array( 'Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json' ),
+		);
+		if ( null !== $body ) {
+			$args['body'] = wp_json_encode( $body );
+		}
+		$resp = wp_remote_request( $url, $args );
+		if ( is_wp_error( $resp ) ) {
+			return $resp;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $resp );
+		$json = json_decode( (string) wp_remote_retrieve_body( $resp ), true );
+		if ( $code >= 200 && $code < 300 ) {
+			return is_array( $json ) ? $json : array();
+		}
+		self::log( "{$method} entry: HTTP {$code}" );
+		$retry = (int) wp_remote_retrieve_header( $resp, 'retry-after' );
+		$no    = array( 'refused' => true );
+		if ( 401 === $code ) {
+			ZSCH_Vault::mark_reauth( $account_id, $method . ' 401' );
+			return new WP_Error( 'zsch_reauth', 'This calendar needs to be reconnected.', $no );
+		}
+		if ( 403 === $code ) {
+			// Google says "you may not" and "slow down" with the same number. The first stays until the person acts.
+			$reason = (string) ( $json['error']['errors'][0]['reason'] ?? '' );
+			if ( in_array( $reason, array( 'rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded' ), true ) ) {
+				return new WP_Error( 'zsch_throttled', 'Google asks to slow down.', $no + array( 'retry_after' => max( 60, $retry ) ) );
+			}
+			return new WP_Error( 'zsch_write_denied', 'Google does not let this account add to this calendar.', $no );
+		}
+		if ( 404 === $code || 410 === $code ) {
+			return new WP_Error( 'zsch_gone', 'That entry is no longer in the calendar.', $no );
+		}
+		if ( 409 === $code ) {
+			return new WP_Error( 'zsch_exists', 'That entry is in the calendar already.', $no );
+		}
+		if ( 429 === $code ) {
+			return new WP_Error( 'zsch_throttled', 'Google asks to slow down.', $no + array( 'retry_after' => max( 60, $retry ) ) );
+		}
+		return new WP_Error( 'zsch_google_api', 'Google answered with HTTP ' . $code . '.', $code < 500 ? $no : array( 'retry_after' => $retry ) );
 	}
 
 	/**

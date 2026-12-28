@@ -1,25 +1,18 @@
 <?php
 /**
- * Inbox schema migration — v1.7.0 (per-folder ingest: message folder identity).
+ * Inbox tables, step 1.7.0: the folder a message is in.
  *
  * Adds, to wp_zib_messages, the identity of the FOLDER a message was indexed from:
  *   folder_hash  char(32)     — md5(ms_folder_id); joins a message to its wp_zib_folders row.
- *   folder_name  varchar(255) — denormalized display name (Archive, "Projects"), so the render
- *                               layer can show a real folder later without a join.
+ *   folder_name  varchar(255) — the folder's display name (Archive, "Projects"), so it can be shown without a join.
  *   KEY idx_owner_folder (owner_user_id, folder_hash) — per-folder reads.
  *
- * The existing `folder varchar(16)` COARSE label (inbox|sent|other) is KEPT and still populated, so
- * the chat / assistant render layer is untouched by 0.2b — it keeps reading `folder` exactly as
- * before. Surfacing real folder names IN chat is a later polish, not this sub-wave.
+ * Beside them the coarse label `folder varchar(16)` (inbox|sent|other), which the chat reads: 'other' is every
+ * folder but Inbox and Sent Items. The two columns are empty until every folder is read (ZIB_Folders).
  *
- * Additive + idempotent. Uses guarded ALTERs (information_schema), the house idiom here — dbDelta is
+ * Additive + idempotent. Uses guarded ALTERs (information_schema): dbDelta is
  * unreliable at incremental column/key changes and would need the whole CREATE TABLE reproduced
  * (drift risk). Mirrors ZIB_Migrate_1_1_0::ensure_fulltext().
- *
- * NOTE (0.2c precondition, deliberately NOT done here): ms_message_id stays varchar(255). Immutable
- * MESSAGE ids (longer, no ceiling) are only ever WRITTEN once the per-folder loop is enabled, which
- * is 0.2c's clean re-index — so 0.2c owns widening ms_message_id (+ a hash unique key) on the emptied
- * table. 0.2b ships the loop dormant (switch default off), so no immutable id is stored yet.
  *
  * @package Zorderz
  */

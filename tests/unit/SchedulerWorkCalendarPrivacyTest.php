@@ -44,10 +44,11 @@ final class SchedulerWorkCalendarPrivacyTest extends TestCase {
 	}
 
 	public function test_lookalike_domains_never_match(): void {
-		$this->domains( 'example.com' );
-		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@notexample.com' ), 'substring' );
-		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@example.com.attacker.net' ), 'suffix attack' );
-		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@sub.example.com' ), 'a subdomain is a different mail domain' );
+		$this->domains( 'ours.example' );
+		$this->assertTrue( ZSCH_Settings::is_work_email( 'riley@ours.example' ) );
+		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@notours.example' ), 'substring' );
+		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@ours.example.attacker.example' ), 'suffix attack' );
+		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@sub.ours.example' ), 'a subdomain is a different mail domain' );
 		$this->assertFalse( ZSCH_Settings::is_work_email( 'riley@example.net' ), 'another TLD' );
 	}
 

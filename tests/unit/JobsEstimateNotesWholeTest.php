@@ -11,8 +11,6 @@
  *     Project recorded its estimates, a few of them at most with the rest counted; a work-class source.
  *   - The Projects script draws them whole and escaped, and nothing in the stylesheet cuts them short.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -86,11 +84,11 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		unset( $GLOBALS['zdz_test_options'], $GLOBALS['zdz_test_filters'] );
 	}
 
-	/** A dictation of at least $chars characters, one sentence per opening. */
+	/** A dictation of at least $chars characters, one sentence per shelf. */
 	private function dictation( int $chars ): string {
 		$out = '';
 		for ( $i = 1; mb_strlen( $out ) < $chars; $i++ ) {
-			$out .= sprintf( 'Opening %d is 12 by 9 on the north wall, cut to fit, painted white. ', $i );
+			$out .= sprintf( 'Shelf %d is 12 by 24 on the north wall, on two brackets, painted white. ', $i );
 		}
 		return $out;
 	}
@@ -140,7 +138,7 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 	}
 
 	public function test_it_is_counted_in_characters_never_in_bytes(): void {
-		$curly = str_repeat( "The 14\u{201D} opening on the \u{201C}north\u{201D} wall \u{2014} cut to fit. ", 1150 );
+		$curly = str_repeat( "The 12\u{201D} shelf on the \u{201C}north\u{201D} wall \u{2014} painted white. ", 1150 );
 		$this->assertLessThan( 60000, mb_strlen( $curly ), 'fixture: under the bound in characters' );
 		$this->assertGreaterThan( 60000, strlen( $curly ), 'fixture: over it in bytes' );
 		foreach ( array( null, false ) as $mb ) {
@@ -232,8 +230,8 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 
 	public function amounts(): array {
 		return array(
-			array( 'Panel 12x24 $1,111.00', 'Panel 12x24' ),
-			array( 'Kit 12x12 x6 @ $37 each', 'Kit 12x12 x6' ),
+			array( 'Shelf 12x24 $1,111.00', 'Shelf 12x24' ),
+			array( 'Lamp 10x20 x6 @ $37 each', 'Lamp 10x20 x6' ),
 			array( 'Total = $2,222.00. Left side', 'Left side' ),
 			array( '1111.00 USD deposit', 'deposit' ),
 			array( 'Tax: $120.50', '' ),
@@ -253,10 +251,10 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 			array( '$1.2k', '' ),
 			array( '1111/ea', '' ),
 			array( 'Quoted at $1,111', '' ),
-			array( 'Standard height 90" - $1,111.00', 'Standard height 90"' ),
-			array( 'Is the standard height 80" or 90"? Quoted at $1,111.', 'Is the standard height 80" or 90"?' ),
+			array( 'Standard length 100" - $1,111.00', 'Standard length 100"' ),
+			array( 'Is the table 100" or 200" long? Quoted at $1,111.', 'Is the table 100" or 200" long?' ),
 			array( 'paid 500 AUD, 20 CHF', '' ),
-			array( 'Two openings on the back wall. Quoted at $1,111.00 for both. Then the rest.', 'Two openings on the back wall. for both. Then the rest.' ),
+			array( 'Two shelves on the back wall. Quoted at $1,111.00 for both. Then the rest.', 'Two shelves on the back wall. for both. Then the rest.' ),
 			array( 'Materials $1,111.00 and labor 222.00, total 2,222. Back wall first.', 'Materials and. Back wall first.' ),
 		);
 	}
@@ -273,15 +271,15 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 
 	public function what_stays(): array {
 		return array(
-			array( 'Trim 2" brown, opening 40" wide' ),
-			array( '6 kits 12x12, 2 pieces @ 90" tall' ),
+			array( 'Rug 100" long, table 40" wide' ),
+			array( '6 lamps 10x20, 2 pieces @ 100" tall' ),
 			array( 'Total 3 pieces' ),
 			array( 'Total 250 pieces' ),
 			array( 'Total 120 units' ),
-			array( 'Total 120 inches of trim' ),
+			array( 'Total 120 inches of shelf' ),
 			array( 'Quote 1001 for the Example job' ),
 			array( 'Invoice 1002 sent' ),
-			array( 'width 30 1/2 x 90' ),
+			array( 'width 10 1/2 x 20' ),
 			array( 'Price: for the pair' ),
 			array( 'rate 45' ),
 			array( 'due 2026' ),
@@ -323,9 +321,9 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		$this->assertSame( "\u{20BA}500", Zjob_Project_Resolver::without_amounts( "\u{20BA}500", self::USD ) );
 		// A sign that is not one: digits, spaces or too long are ignored rather than turned into a pattern.
 		foreach ( array( '12', 'a b', 'abcdefgh', '' ) as $junk ) {
-			$this->assertSame( 'Panel 12x24', Zjob_Project_Resolver::without_amounts( 'Panel 12x24 $1,111.00', array( 'code' => 'x', 'sign' => $junk ) ) );
+			$this->assertSame( 'Shelf 12x24', Zjob_Project_Resolver::without_amounts( 'Shelf 12x24 $1,111.00', array( 'code' => 'x', 'sign' => $junk ) ) );
 		}
-		$this->assertSame( 'Panel', Zjob_Project_Resolver::without_amounts( 'Panel $5 (.*)9', array( 'code' => 'USD', 'sign' => '(.*)' ) ), 'a sign is taken as written, never as a pattern' );
+		$this->assertSame( 'Shelf', Zjob_Project_Resolver::without_amounts( 'Shelf $5 (.*)9', array( 'code' => 'USD', 'sign' => '(.*)' ) ), 'a sign is taken as written, never as a pattern' );
 	}
 
 	public function test_a_business_names_what_it_counts(): void {
@@ -334,6 +332,8 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		$this->assertSame( 'Total 250 tiles', Zjob_Project_Resolver::without_amounts( 'Total 250 tiles', self::USD ) );
 		$this->assertSame( 'Total 120 pallets', Zjob_Project_Resolver::without_amounts( 'Total 120 pallets', self::USD ) );
 		$this->assertSame( 'Total 250 pieces', Zjob_Project_Resolver::without_amounts( 'Total 250 pieces', self::USD ), 'Core\'s own stay' );
+		$GLOBALS['zdz_test_options']['zjob_amount_count_words'] = array( "St\u{fc}ck" );
+		$this->assertSame( "Total 250 St\u{fc}ck", Zjob_Project_Resolver::without_amounts( "Total 250 St\u{fc}ck", self::USD ), 'in any alphabet' );
 		unset( $GLOBALS['zdz_test_options'] );
 		$GLOBALS['zdz_test_filters']['zjob_amount_count_words'] = function ( $words ) {
 			return array_merge( $words, array( 'tree' ) );
@@ -360,7 +360,7 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 	public function test_each_estimates_words_are_shaped_whole_and_without_amounts(): void {
 		$long = rtrim( $this->dictation( 9000 ) ) . ' LAST-WORD';
 		$d    = Zjob_Project_Resolver::said_from_rows( array(
-			array( 'doc_number' => ' 1042<b> ', 'notes' => '  Side gate is on the left. Total: $4,980.00  ', 'input_text' => 'Two openings on the back wall. Quoted at $1,111.00 for both. ' . $long ),
+			array( 'doc_number' => ' 1042<b> ', 'notes' => '  Side gate is on the left. Total: $4,980.00  ', 'input_text' => 'Two shelves on the back wall. Quoted at $1,111.00 for both. ' . $long ),
 			array( 'doc_number' => '1043', 'notes' => '', 'input_text' => "   \n " ),
 			'not a row',
 			array( 'doc_number' => 'E-7', 'billing_doc_num' => '900', 'notes' => null, 'input_text' => 'Short note.' ),
@@ -371,9 +371,9 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		$this->assertCount( 4, $d['estimates'], 'an estimate with no words is left out' );
 		$first = $d['estimates'][0];
 		$this->assertSame( array( 'estimate_num', 'notes', 'said' ), array_keys( $first ) );
-		$this->assertSame( '1042b', $first['estimate_num'], 'letters, digits and dashes only' );
+		$this->assertSame( '1042b', $first['estimate_num'], 'only what a number can hold' );
 		$this->assertSame( 'Side gate is on the left.', $first['notes'] );
-		$this->starts( 'Two openings on the back wall.', $first['said'] );
+		$this->starts( 'Two shelves on the back wall.', $first['said'] );
 		$this->ends( 'LAST-WORD', $first['said'], 'whole, to its last word' );
 		$this->assertStringNotContainsString( '1,111', $first['said'], 'money is still taken out of it' );
 		$this->assertStringNotContainsString( '$', (string) json_encode( $d ) );
@@ -502,14 +502,14 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		$db       = $GLOBALS['wpdb'];
 		$db->refs = array( array( self::PID, 42, 2 ), array( self::PID, 40, 1 ), array( '01HJOBSNOTESOTHER000000002', 77, 3 ) );
 		$db->rows = array(
-			40 => array( 'doc_number' => '1040', 'notes' => 'First estimate.', 'input_text' => 'Back wall, two openings.' ),
+			40 => array( 'doc_number' => '1040', 'notes' => 'First estimate.', 'input_text' => 'Back wall, two shelves.' ),
 			42 => array( 'doc_number' => '1042', 'notes' => 'Second estimate.', 'input_text' => '' ),
 			77 => array( 'doc_number' => '1077', 'notes' => 'Another project.', 'input_text' => '' ),
 		);
 		$r = Zjob_Project_Resolver::src_said( 5, $this->project(), false );
 		$this->assertSame( Zjob_Project_Resolver::STATE_OK, $r['state'] );
 		$this->assertSame( array( '1040', '1042' ), array_column( $r['data']['estimates'], 'estimate_num' ), 'the first recorded first; never another Project\'s' );
-		$this->assertSame( 'Back wall, two openings.', $r['data']['estimates'][0]['said'] );
+		$this->assertSame( 'Back wall, two shelves.', $r['data']['estimates'][0]['said'] );
 		$this->assertSame( 0, $r['data']['more'] );
 	}
 
@@ -604,9 +604,9 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 	}
 
 	public function test_the_script_draws_the_words_whole_and_escaped(): void {
-		$r = $this->run_js( "var long = new Array(251).join('Opening <b>one</b> is 12 by 9 & cut to fit. ') + 'LAST-WORD'; var html = saidHtml({ more: 0, estimates: [{ estimate_num: '1042', notes: 'Side gate is on the left.', said: long }] });"
-			. " return { len: long.length, whole: html.indexOf('LAST-WORD</p>') !== -1, raw: html.indexOf('<b>') !== -1, esc: html.indexOf('Opening &lt;b&gt;one&lt;/b&gt; is 12 by 9 &amp; cut to fit.') !== -1, notes: html.indexOf('<h5 class=\"zprj-said-h\">Estimate notes</h5><p>Side gate is on the left.</p>') !== -1,"
-			. " said: html.indexOf('<h5 class=\"zprj-said-h\">What the salesperson wrote or said</h5><p>Opening') !== -1, title: html.indexOf('<h4>From the estimate</h4>') !== -1, num: html.indexOf('1042') !== -1, amounts: html.indexOf('Amounts are left out here.') !== -1, cut: /\\u2026|\\.\\.\\./.test(html) };" );
+		$r = $this->run_js( "var long = new Array(251).join('Shelf <b>one</b> is 12 by 24 & is white. ') + 'LAST-WORD'; var html = saidHtml({ more: 0, estimates: [{ estimate_num: '1042', notes: 'Side gate is on the left.', said: long }] });"
+			. " return { len: long.length, whole: html.indexOf('LAST-WORD</p>') !== -1, raw: html.indexOf('<b>') !== -1, esc: html.indexOf('Shelf &lt;b&gt;one&lt;/b&gt; is 12 by 24 &amp; is white.') !== -1, notes: html.indexOf('<h5 class=\"zprj-said-h\">Estimate notes</h5><p>Side gate is on the left.</p>') !== -1,"
+			. " said: html.indexOf('<h5 class=\"zprj-said-h\">What the salesperson wrote or said</h5><p>Shelf') !== -1, title: html.indexOf('<h4>From the estimate</h4>') !== -1, num: html.indexOf('1042') !== -1, amounts: html.indexOf('Amounts are left out here.') !== -1, cut: /\\u2026|\\.\\.\\./.test(html) };" );
 		$this->assertGreaterThan( 8000, $r['len'] );
 		$this->assertTrue( $r['whole'], 'to its last word' );
 		$this->assertFalse( $r['cut'], 'the script adds no ellipsis of its own' );
@@ -629,7 +629,7 @@ final class JobsEstimateNotesWholeTest extends TestCase {
 		$detail = self::fn( 'renderDetail' );
 		$draw   = strpos( $detail, 'html += saidHtml(d.said);' );
 		$this->found( $draw, 'an opened Project draws what its estimates say' );
-		$this->assertLessThan( strpos( $detail, 'html += ordersHtml(d.orders, ro, p.id);' ), $draw, 'above its material orders, where whoever orders reads it first' );
+		$this->assertLessThan( strpos( $detail, 'ZJOBProjectOrders.panel(d.orders, ro, p.id)' ), $draw, 'above its material orders, where whoever orders reads it first' );
 	}
 
 	public function test_the_script_draws_nothing_when_there_is_nothing_and_names_each_estimate_when_there_are_several(): void {

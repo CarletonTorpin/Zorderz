@@ -14,10 +14,10 @@
  *   paper.pdf   { file, sha256, w, h, size, layout, po, date, ship[5], bill[5], notes, draft, date_format, ... }
  *     layout 'rows'            one row per unit (unit_rows, unit_cols) and per part (part_rows, part_cols); `center`
  *                              names the fields drawn centred
- *     layout 'grid'            a tally: quantities summed into the cell where a row value meets a column value
+ *     layout 'grid'            a table: quantities summed into the cell where a row value meets a column value
  *                              (grid {row, col, qty, part_row, part_col}, size_rows, part_rows (keyed), grid_cols) and
  *                              one header line (header)
- *     layout 'sheet_per_unit'  one copy of the blank per unit: text fields (fields {k: box}), a mark in the box of the
+ *     layout 'sheet_per_unit'  one page an item: text fields (fields {k: box}), a mark in the box of the
  *                              chosen option (marks {k: {option: box}}), a note line per page (page_note)
  *   paper.xlsx  { file, sha256, sheet, po, date, ship[], bill[], unit_first_row, unit_cols, part_first_row, part_cols,
  *                 notes, numeric[] (fields written as numbers), numeric_codes[] (digit-only values written as numbers,
@@ -50,8 +50,8 @@ class ZJOB_Order_Paper {
 
 	const LAYOUTS = array( 'rows', 'grid', 'sheet_per_unit' );
 
-	const SAMPLE_PDF_SHA  = '960edf5da92c94cbd024372fd59f04bcd7e46b865ed91ae492c09eea84f4545f';
-	const SAMPLE_XLSX_SHA = '503c595ee582a69b31cc8dfd81e7cacaea67764d3e81ba26078880e47ca44ff0';
+	const SAMPLE_PDF_SHA  = '3ed8bc08e7283908eee5d7bf8006640052dadc270f3526a7a69bb196115cc2ce';
+	const SAMPLE_XLSX_SHA = '4fc9033f500d9a322c55a28e11f49bf4cbe2bda40c16fe0733bffd40c2e40aae';
 
 	public static function init(): void {
 		add_action( 'wp_ajax_zjob_order_paper', array( __CLASS__, 'ajax' ) );
@@ -72,7 +72,7 @@ class ZJOB_Order_Paper {
 		}
 		$rows = array();
 		for ( $i = 0; $i < 15; $i++ ) {
-			$rows[] = array( 180 + $i * 18, 198 + $i * 18 );
+			$rows[] = array( 190 + $i * 18, 208 + $i * 18 );
 		}
 		return array(
 			'name' => 'Materials',
@@ -97,8 +97,8 @@ class ZJOB_Order_Paper {
 					'note'   => array( 480, 576 ),
 				),
 				'center' => array( 'qty' ),
-				'notes'  => array( 36, 476, 576, 546 ),
-				'draft'  => array( 36, 556, 576, 572 ),
+				'notes'  => array( 36, 486, 576, 556 ),
+				'draft'  => array( 36, 566, 576, 582 ),
 			),
 			'xlsx' => array(
 				'where'          => 'core',
@@ -268,7 +268,7 @@ class ZJOB_Order_Paper {
 		return ( isset( $out['pdf'] ) || isset( $out['xlsx'] ) ) ? $out : null;
 	}
 
-	/** A value as a row or column key of a grid ("83x45", "White"): letters, digits, dot, x, dash, space. */
+	/** A value as a row or column key of a grid ("12x24", "White"): letters, digits, dot, x, dash, space. */
 	private static function row_key( $v ): string {
 		return substr( trim( (string) preg_replace( '/[^A-Za-z0-9 .x\-_]/', '', (string) $v ) ), 0, 40 );
 	}
@@ -428,7 +428,10 @@ class ZJOB_Order_Paper {
 			$out['problems'][] = __( 'This form has no printable paper.', 'zorderz' );
 			return $out;
 		}
-		$day   = '' !== (string) ( $body['date'] ?? '' ) ? (string) $body['date'] : ( '' !== (string) ( $order['ordered_at'] ?? '' ) ? substr( (string) $order['ordered_at'], 0, 10 ) : $today );
+		$day   = '' !== (string) ( $body['date'] ?? '' ) ? (string) $body['date'] : '';
+		if ( '' === $day ) {
+			$day = '' !== (string) ( $order['ordered_on'] ?? '' ) ? (string) $order['ordered_on'] : ( '' !== (string) ( $order['ordered_at'] ?? '' ) ? self::site_day( (string) $order['ordered_at'] ) : $today );
+		}
 		$po    = (string) ( $order['po'] ?? '' );
 		$short = (string) ( '' !== (string) ( $paper['name'] ?? '' ) ? $paper['name'] : ( $form['label'] ?? 'Order' ) );
 		$out['name'] = trim( (string) preg_replace( '/[^A-Za-z0-9-]+/', '-', $short ), '-' ) . '-order'
@@ -567,7 +570,7 @@ class ZJOB_Order_Paper {
 							continue;
 						}
 						$key         = $kind . '|' . $rv . '|' . $cv;
-						$sum[ $key ] = ( $sum[ $key ] ?? 0 ) + (int) $r[ $qtyf ];
+						$sum[ $key ] = round( ( $sum[ $key ] ?? 0 ) + (float) $r[ $qtyf ], 4 );   // 2.5 rolls are no two
 					}
 				}
 				foreach ( $sum as $key => $qty ) {
@@ -668,6 +671,9 @@ class ZJOB_Order_Paper {
 		if ( empty( $cells ) ) {
 			return $xml;
 		}
+		if ( ! class_exists( 'DOMDocument' ) ) {
+			return '';
+		}
 		$doc                     = new DOMDocument();
 		$doc->preserveWhiteSpace = true;
 		$prev                    = libxml_use_internal_errors( true );
@@ -733,7 +739,7 @@ class ZJOB_Order_Paper {
 		return (string) $doc->saveXML();
 	}
 
-	/** The filled spreadsheet's bytes, or '' when it cannot be made (no blank, a changed blank, no zip support). */
+	/** The filled spreadsheet's bytes, or '' when it cannot be made (no blank, a changed blank, no zip or XML support). */
 	public static function xlsx_bytes( array $cells, array $paper ): string {
 		$x = is_array( $paper['xlsx'] ?? null ) ? $paper['xlsx'] : null;
 		if ( ! $x || ! class_exists( 'ZipArchive' ) || ! self::blank_ok( $paper, 'xlsx' ) ) {
@@ -787,7 +793,8 @@ class ZJOB_Order_Paper {
 	}
 
 	/* =====================================================================================================================
-	 * THE ENDPOINT — fill (what to draw), blank (the PDF blank's bytes), xlsx (a download), company (our details)
+	 * THE ENDPOINT — fill (what to draw), blank (the PDF blank's bytes), xlsx (a download), email (a draft to the supplier),
+	 * company (our details)
 	 * ===================================================================================================================== */
 
 	/** The order, its Project and the person's sides, or an error. Every check is the order class's own. */
@@ -810,7 +817,7 @@ class ZJOB_Order_Paper {
 			}
 			$jobs = array();
 		} else {
-			if ( ! class_exists( 'Zjob_Project_Visibility' ) || ! Zjob_Project_Visibility::actor_may_use_project( $uid, $project ) ) {
+			if ( ! class_exists( 'Zjob_Project_Visibility' ) || ! Zjob_Project_Visibility::may_view_project( $uid, $project ) ) {
 				return new WP_Error( 'zjob_paper', __( 'That order could not be found.', 'zorderz' ) );
 			}
 			$jobs = Zjob_Project::jobs_for( $pid );
@@ -831,6 +838,11 @@ class ZJOB_Order_Paper {
 			return new WP_Error( 'zjob_paper', $why );
 		}
 		return array( $order, $project, $form );
+	}
+
+	/** The site's day of a stored UTC time. */
+	private static function site_day( string $utc ): string {
+		return function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( $utc, 'Y-m-d' ) : substr( $utc, 0, 10 );
 	}
 
 	private static function today(): string {
@@ -886,14 +898,99 @@ class ZJOB_Order_Paper {
 				if ( '' === $bytes ) {
 					self::refuse( __( 'This form has no spreadsheet, or it could not be made.', 'zorderz' ), 400, true );
 				}
-				if ( class_exists( 'ZDZ_Usage' ) && method_exists( 'ZDZ_Usage', 'record' ) ) {
+				if ( class_exists( 'ZDZ_Usage' ) && method_exists( 'ZDZ_Usage', 'record' ) && ! ZJOB_Project_Orders::on_test( (string) $order['project_id'] ) ) {
 					ZDZ_Usage::record( 'jobs', 'order_form_made', (int) $order['id'] );
 				}
 				self::send_file( $bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $l['name'] . '.xlsx', true );
 				break;
+			case 'email':
+				wp_send_json_success( self::draft_email( $uid, $order, $form, $l ) );
+				break;
 			default:
 				self::refuse( __( 'That is not something an order form can do.', 'zorderz' ), 400, $get );
 		}
+	}
+
+	/* =====================================================================================================================
+	 * THE EMAIL TO THE SUPPLIER — a draft in the person's own mailbox, with the form on it. Nothing is ever sent from here.
+	 * ===================================================================================================================== */
+
+	/** Which of its files a form goes out as: the one it names, else the spreadsheet (what a supplier can work from), else the PDF. PURE. */
+	public static function email_file( array $form ): string {
+		$paper = is_array( $form['paper'] ?? null ) ? $form['paper'] : array();
+		$want  = (string) ( $form['email_file'] ?? '' );
+		if ( '' !== $want && ! empty( $paper[ $want ] ) ) {
+			return $want;
+		}
+		return ! empty( $paper['xlsx'] ) ? 'xlsx' : ( ! empty( $paper['pdf'] ) ? 'pdf' : '' );
+	}
+
+	/** The email's words: to, subject, body. PURE. */
+	public static function email_words( array $order, array $form, array $company, string $file ): array {
+		$po   = (string) ( $order['po'] ?? '' );
+		$us   = trim( (string) ( $company['ship'][0] ?? '' ) );
+		$name = class_exists( 'ZJOB_Order_Fill' ) ? ZJOB_Order_Fill::short( $form ) : (string) ( $form['label'] ?? '' );
+		/* translators: %s: an order form's name */
+		$what = sprintf( __( 'Order: %s', 'zorderz' ), $name );
+		$body = array_filter( array(
+			/* translators: %s: a purchase order number */
+			'' !== $po ? sprintf( __( 'PO: %s', 'zorderz' ), $po ) : '',
+			'xlsx' === $file ? __( 'Our order is attached as an Excel file.', 'zorderz' ) : __( 'Our order is attached.', 'zorderz' ),
+			trim( __( 'Thank you,', 'zorderz' ) . "\n" . $us ),
+		), 'strlen' );
+		return array(
+			'to'      => (string) ( $form['email'] ?? '' ),
+			'subject' => implode( ' - ', array_filter( array( 0 === stripos( $po . 'PO', 'PO' ) ? $po : 'PO ' . $po, $what, $us ), 'strlen' ) ),
+			'body'    => implode( "\n\n", $body ),
+		);
+	}
+
+	/**
+	 * Put the email with the form on it into the person's drafts. The spreadsheet is made here; the PDF is drawn in the
+	 * browser and comes with the request. Where no mailbox can take a draft the answer is the words alone, for the person's
+	 * own mail program, and the file is theirs to add.
+	 *
+	 * @param array $l layout()
+	 * @return array{ok:bool,why:string,link:string,name:string,draft:bool,mail:array}
+	 */
+	private static function draft_email( int $uid, array $order, array $form, array $l ): array {
+		$file  = self::email_file( $form );
+		$mail  = self::email_words( $order, $form, self::company(), $file );
+		$out   = array( 'ok' => false, 'why' => '', 'link' => '', 'name' => $l['name'] . '.' . $file, 'draft' => (bool) $l['draft'], 'mail' => $mail );
+		$paper = (array) $form['paper'];
+		$bytes = 'xlsx' === $file ? self::xlsx_bytes( $l['cells'], $paper ) : self::sent_pdf();
+		if ( '' === $bytes ) {
+			$out['why'] = __( 'The form could not be made for the email. Save it and add it yourself.', 'zorderz' );
+			return $out;
+		}
+		$res = function_exists( 'has_filter' ) && has_filter( 'zib_app_draft' ) ? apply_filters( 'zib_app_draft', null, $uid, array(
+			'app'     => 'jobs',
+			'to'      => $mail['to'],
+			'subject' => $mail['subject'],
+			'body'    => $mail['body'],
+			'file'    => array( 'name' => $out['name'], 'mime' => 'xlsx' === $file ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf', 'bytes' => $bytes ),
+		) ) : null;
+		if ( is_array( $res ) && ! empty( $res['ok'] ) ) {
+			$out['ok']   = true;
+			$out['link'] = (string) ( $res['link'] ?? '' );
+			if ( class_exists( 'ZDZ_Usage' ) && method_exists( 'ZDZ_Usage', 'record' ) && ! ZJOB_Project_Orders::on_test( (string) $order['project_id'] ) ) {
+				ZDZ_Usage::record( 'jobs', 'order_email_drafted', (int) $order['id'] );
+			}
+		} else {
+			$out['why'] = is_array( $res ) && is_callable( array( 'ZIB_Compose', 'app_draft_words' ) ) ? ZIB_Compose::app_draft_words( (string) ( $res['reason'] ?? '' ) )
+				: __( 'No mailbox is connected here. Open the email in your mail program, and add the form to it.', 'zorderz' );
+		}
+		return $out;
+	}
+
+	/** The PDF the browser drew, as it came with the request: at most 8 MB, and a PDF by its first bytes; '' for anything else. */
+	private static function sent_pdf(): string {
+		$f = $_FILES['pdf'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification -- nonce checked in ajax(); the file is checked below and never stored.
+		if ( ! is_array( $f ) || ! is_string( $f['tmp_name'] ?? null ) || UPLOAD_ERR_OK !== (int) ( $f['error'] ?? 1 ) || ! is_uploaded_file( $f['tmp_name'] ) || filesize( $f['tmp_name'] ) > 8388608 ) {
+			return '';
+		}
+		$b = (string) file_get_contents( $f['tmp_name'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		return 0 === strpos( $b, '%PDF-' ) ? $b : '';
 	}
 
 	/** A refusal: JSON for the app, a short page with a way back for a plain link. */

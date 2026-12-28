@@ -7,15 +7,16 @@
  *   YOURS     the Project's confirmed salesperson is you (Projects' People, role 'seller', not ended; the newest such
  *             row). With no confirmed salesperson: you made the Project, or one of its jobs carries one of your
  *             salesperson codes. A Project whose confirmed salesperson is someone else is theirs.
- *   FINISHED  every job on the Project is finished (at least one done; none open, in progress or waiting to close;
+ *   marked    somebody marked it finished, or an administrator closed it out as finished, and the day they gave is in the asked
+ *             month (ZJOB_Project_Marks). Its own day decides, never its jobs.
+ *   by_jobs   no mark, and every job on the Project is finished (at least one done; none open, in progress or waiting to close;
  *             cancelled ones count neither way) and the last one finished in the asked month, in the business time
  *             zone. A done job's time is the later of the worker's "done" and the job's close; with neither (set to
  *             done directly), its last change.
- *   no mark   Projects carry no "installed by hand" mark, so the answer sends no `marked` count (the tile then shows
- *             every count as finished work, never "marked 0").
- *   NEVER     a Project whose jobs are all cleared test jobs. A Project counts once, in the month of its last job.
+ *   NEVER     a Project whose jobs are all cleared test jobs, and one that was closed out for another reason. A Project counts
+ *             once, in the month of its own mark, else of its last job.
  *
- * WHO ASKS. Staff tier and up (salespeople, the office, admins): their own sold Projects. A tech, the shared device and
+ * WHO ASKS. Staff tier and up (salespeople, the office, admins): their own sold Projects. Somebody in the field, the shared device and
  * nobody signed in are refused. Counts only: never a customer, an address, a Project number or money. A failed read is
  * an error (success false), never 0.
  *
@@ -25,6 +26,8 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zjob-project-marks.php';
 
 class ZJOB_Installed_Counts {
 
@@ -51,7 +54,7 @@ class ZJOB_Installed_Counts {
 			'verb'          => self::VERB,
 			'provider'      => 'zjob',
 			'app'           => defined( 'ZJOB_APP_ID' ) ? ZJOB_APP_ID : 'jobs',
-			'tier'          => 'staff',   // salespeople, the office, admins; never a tech or the shared device
+			'tier'          => 'staff',   // salespeople, the office, admins; never the field or the shared device
 			'needs_app'     => false,     // read for the home screen, not through the app
 			'callback'      => array( __CLASS__, 'from_capability' ),
 			'kiosk'         => false,
@@ -197,7 +200,8 @@ class ZJOB_Installed_Counts {
 
 	public static function definitions(): array {
 		return array(
-			'installed' => 'Projects you sold whose work all finished this month (business time zone): every job on it done and the last one done this month. Yours: you are its confirmed salesperson, or none is confirmed and you made it or it carries your salesperson code. Cleared test jobs are left out.',
+			'installed' => 'Projects you sold whose work finished this month (business time zone): marked finished on a day of this month, or with no mark every job on it done and the last one done this month. Yours: you are its confirmed salesperson, or none is confirmed and you made it or it carries your salesperson code. Cleared test jobs, and Projects closed out for another reason, are left out.',
+			'marked'    => 'Of those, marked finished by a person on a day of this month.',
 			'by_jobs'   => 'Of those, counted by their jobs: every job finished, the last one this month.',
 		);
 	}
@@ -205,11 +209,11 @@ class ZJOB_Installed_Counts {
 	/**
 	 * The counts. Throws on a failed query (never zeros).
 	 *
-	 * @return array{installed:int,by_jobs:int}
+	 * @return array{installed:int,marked:int,by_jobs:int}
 	 */
 	public static function count_mine( int $uid, array $codes, array $win ): array {
 		global $wpdb;
-		$out = array( 'installed' => 0, 'by_jobs' => 0 );
+		$out = array( 'installed' => 0, 'marked' => 0, 'by_jobs' => 0 );
 		if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) || ! class_exists( 'ZJOB_DB' ) ) {
 			throw new RuntimeException( 'unavailable' );
 		}
@@ -257,7 +261,10 @@ class ZJOB_Installed_Counts {
 				$cand[ (string) $r['work_item_id'] ] = true;
 			}
 		}
-		$pids = array_keys( $cand );
+		// A Privacy View account's test is no sale of anybody's.
+		$pids = array_values( array_filter( array_map( 'strval', array_keys( $cand ) ), static function ( $pid ) {
+			return ! class_exists( 'ZJOB_Project_PV_Test' ) || ! ZJOB_Project_PV_Test::may_be_test( $pid );
+		} ) );
 		if ( ! $pids ) {
 			return $out;
 		}
@@ -289,10 +296,23 @@ class ZJOB_Installed_Counts {
 		}
 		$cleared = class_exists( 'ZJOB_Handoff' ) ? array_map( 'intval', (array) ZJOB_Handoff::cleared_ids() ) : array();
 
+		$marks = ZJOB_Project_Marks::rows( $pids );
+		if ( null === $marks ) {
+			throw new RuntimeException( 'db' );
+		}
+
 		// 3. Yours, and finished in the month.
 		foreach ( $pids as $pid ) {
 			$list = array_values( $jobs[ $pid ] ?? array() );
 			if ( ! self::is_yours( $uid, (int) ( $sellers[ $pid ] ?? 0 ), (int) ( $creators[ $pid ] ?? 0 ), array_column( $list, 'sp_code' ), $codes ) ) {
+				continue;
+			}
+			$mark = $marks[ $pid ] ?? ZJOB_Project_Marks::NONE;
+			if ( ZJOB_Project_Marks::is_dropped( $mark ) ) {
+				continue;
+			}
+			if ( '' !== $mark['installed_on'] ) {
+				$out['marked'] += $mark['installed_on'] >= $win['from'] && $mark['installed_on'] <= $win['to'] ? 1 : 0;
 				continue;
 			}
 			$at = self::finished_at( $list, $cleared );
@@ -300,7 +320,7 @@ class ZJOB_Installed_Counts {
 				$out['by_jobs']++;
 			}
 		}
-		$out['installed'] = $out['by_jobs'];
+		$out['installed'] = $out['marked'] + $out['by_jobs'];
 		return $out;
 	}
 

@@ -5,21 +5,18 @@
  * -----------------------------------------------------------------------------
  * WHAT THIS IS (the "one person in charge" model)
  * -----------------------------------------------------------------------------
- * Zorderz roles (ZDZ_User_Roles) are flat - a Field Tech is a Field Tech. This
- * class adds a lightweight HIERARCHY on top of the flat roles: any user can be a
- * "Crew Lead" who oversees a named set of other users (their "Crew"). It does NOT
- * add a role; it layers a relationship + a capability (ZDZ_Data_Permissions key
- * `lead_crew`) onto whatever role a person already has. So a Salesperson, a Field
- * Tech, or an Operator can all be made a Crew Lead over specific people without a
- * new WordPress role.
+ * Zorderz roles (ZDZ_User_Roles) are flat: two people with the same role stand
+ * side by side. This class adds a lightweight HIERARCHY on top of them: any user
+ * can be a "Crew Lead" who oversees a named set of other users (their "Crew").
+ * It does NOT add a role; it layers a relationship + a capability
+ * (ZDZ_Data_Permissions key `lead_crew`) onto whatever role a person already has.
  *
- * TERMINOLOGY (chosen with CT - deliberately field-culture, not clinical):
  *   * Crew Lead      - the person in charge of a crew.
  *   * Crew           - the set of users a Crew Lead oversees.
  *   * "reports to"   - the inverse pointer (a crew member reports to their Lead).
  *
  * -----------------------------------------------------------------------------
- * STORAGE (user meta - no table needed for the relationship)
+ * STORAGE (user meta)
  * -----------------------------------------------------------------------------
  *   * zdz_crew_members (on the LEAD)  = int[] of WP user ids this person leads.
  *   * zdz_reports_to   (on the MEMBER) = int  WP user id of this person's Lead (0/none).
@@ -28,10 +25,10 @@
  * rebuilt whenever any crew changes (so a member is never claimed by two leads).
  *
  * -----------------------------------------------------------------------------
- * THE OVERSIGHT GATE (mirrors ZL_Lead_Assignment::current_user_can_act_on_lead)
+ * THE OVERSIGHT GATE (Leads asks the same question in current_user_can_act_on_lead())
  * -----------------------------------------------------------------------------
  * can_oversee($actor, $target):
- *   * kiosk (zdz_general) actor            -> NEVER (a shared device is not a person)
+ *   * a shared device as actor            -> NEVER (it is not a person)
  *   * admin/owner (is_admin_role)         -> yes, anyone
  *   * a Crew Lead (has `lead_crew` cap)   -> yes, but ONLY for members of their own crew
  *   * everyone else                       -> only themselves
@@ -101,8 +98,7 @@ class ZDZ_Hierarchy {
 	/**
 	 * Does this user hold the Crew-Lead capability? Resolved through the theme's
 	 * data-permission engine (role default + per-user override), so an admin can
-	 * flip any single person on/off from the profile screen ("ADD A SPECIFIC USER").
-	 * Admins are always leads.
+	 * flip any single person on/off from the profile screen. Admins are always leads.
 	 */
 	public static function is_crew_lead( int $user_id ): bool {
 		if ( $user_id <= 0 ) {

@@ -10,8 +10,6 @@
  *   - The model is reached only through the platform's router, as a registered caller, never by a model name.
  *   - Who may see whose hours: deny by default; the shared device and demo mode get nothing.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -249,9 +247,12 @@ final class HoursPaySafetyTest extends TestCase {
 		$this->assertFalse( ZDZ_Core_LLM::CALLERS['hours']['kiosk_safe'], 'never on the shared device' );
 		$this->assertSame( 'hours', ZHR_Parse::CALLER );
 		$all = '';
-		foreach ( glob( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/hours/{,includes/,assets/}*.{php,js}', GLOB_BRACE ) as $f ) {
-			$all .= file_get_contents( $f );
+		foreach ( array( '*.php', '*.js', 'includes/*.php', 'includes/*.js', 'assets/*.php', 'assets/*.js' ) as $kind ) {
+			foreach ( (array) glob( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/hours/' . $kind ) as $f ) {
+				$all .= file_get_contents( $f );
+			}
 		}
+		$this->assertNotSame( '', $all );
 		$this->assertSame( 0, preg_match( '/\b(gpt-\d|gemini-|claude-|opus|sonnet|haiku|api\.poe\.com|api\.anthropic\.com)/i', $all ), 'no model name or provider address in the app' );
 	}
 

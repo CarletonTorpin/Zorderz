@@ -1604,6 +1604,40 @@ class ZDZ_Core_Credentials {
 		return ( '' !== $url && 0 === strpos( $url, 'https://' ) ) ? $url : '';
 	}
 
+	/** The note that somebody (its user id follows) began the billing sign-in on the app's own Settings; ten minutes. */
+	const HOME_NOTE = 'zdz_billing_from_home_';
+
+	/**
+	 * The provider's sign-in address for an administrator who pressed the button on the app's own Settings, with a note
+	 * for ten minutes that this is where they came from; '' where nothing on this site offers the sign-in. The managed
+	 * billing app comes first, as on the Credentials page; one that only the app offering the sign-in knows comes next.
+	 */
+	public static function fb_connect_from_home( int $uid ): string {
+		if ( $uid <= 0 || ! user_can( $uid, 'manage_options' ) ) {
+			return '';
+		}
+		$url = self::engaged( 'freshbooks' ) ? self::fb_connect_url() : (string) apply_filters( 'zdz_billing_connect_url', '', '' );
+		if ( 0 !== strpos( $url, 'https://' ) ) {
+			return '';
+		}
+		set_transient( self::HOME_NOTE . $uid, 1, 10 * MINUTE_IN_SECONDS );
+		return $url;
+	}
+
+	/**
+	 * Where the app that took the provider's answer sends this person: back to the app's Settings, with what came of it,
+	 * when they began there; '' when they began in wp-admin, whose own page then says it. The note counts once.
+	 */
+	public static function fb_way_home( int $uid, string $error = '' ): string {
+		if ( $uid <= 0 || ! get_transient( self::HOME_NOTE . $uid ) ) {
+			return '';
+		}
+		delete_transient( self::HOME_NOTE . $uid );
+		return '' === $error
+			? home_url( '/?zdz_authorized=freshbooks' )
+			: add_query_arg( 'zdz_auth_error', rawurlencode( mb_substr( trim( wp_strip_all_tags( $error ) ), 0, 200 ) ), home_url( '/' ) );
+	}
+
 	public static function handle_fb_connect(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'Not allowed.', 'zorderz' ), 403 );
@@ -1834,13 +1868,17 @@ class ZDZ_Core_Credentials {
 		$cur = self::current_values( $svc );
 		echo '<h3 style="margin-top:22px">' . esc_html( $def['label'] ) . '</h3>';
 		echo '<p class="description" style="max-width:900px">' . esc_html( $def['note'] ?? '' ) . '</p>';
-		self::expiry_line( $svc );
+		if ( '' !== implode( '', $cur ) ) {
+			self::expiry_line( $svc );
+		}
 		if ( $on ) {
 			echo '<p><span class="dashicons dashicons-yes-alt" style="color:#008a20"></span> <strong>' . esc_html__( 'Managed here', 'zorderz' ) . '</strong> '
 				/* translators: %s: date and time */
 				. esc_html( sprintf( __( 'since %s. Other screens can no longer change these values; a change made there is refused with a notice.', 'zorderz' ), self::when( (int) $state[ $svc ]['at'] ) ) ) . '</p>';
 		} else {
-			echo '<p>' . esc_html__( 'Not managed here yet: each app still keeps these on its own settings screen.', 'zorderz' ) . '</p>';
+			echo '<p>' . ( '' !== implode( '', $cur )
+				? esc_html__( 'Not managed here yet: these values were typed on an app\'s own settings screen, which can still change them.', 'zorderz' )
+				: esc_html__( 'Nothing is set yet. Open "Set values" and type them there.', 'zorderz' ) ) . '</p>';
 		}
 		echo '<table class="widefat striped" style="max-width:980px"><thead><tr><th>' . esc_html__( 'Field', 'zorderz' ) . '</th><th>' . esc_html__( 'Value', 'zorderz' ) . '</th><th>' . esc_html__( 'Stored in (format): app copy matches?', 'zorderz' ) . '</th></tr></thead><tbody>';
 		foreach ( $def['fields'] as $f => $fm ) {
@@ -1920,6 +1958,22 @@ class ZDZ_Core_Credentials {
 		self::render_backup_forms( $svc, $on );
 	}
 
+	/**
+	 * The app credentials under the heading of their group, in the order the groups are first named.
+	 *
+	 * @param array<string,array> $services As services() gives them.
+	 * @return array<string,array<string,array>> group => [ service => its definition ]
+	 */
+	public static function by_group( array $services ): array {
+		$out = array();
+		foreach ( $services as $svc => $def ) {
+			if ( 'app' === ( $def['kind'] ?? '' ) ) {
+				$out[ (string) ( $def['group'] ?? '' ) ][ $svc ] = $def;
+			}
+		}
+		return $out;
+	}
+
 	public static function render(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
@@ -1943,7 +1997,9 @@ class ZDZ_Core_Credentials {
 			$inv = self::inventory( $svc );
 			$on  = ! empty( $state[ $svc ]['fp'] );
 			echo '<h2>' . esc_html( $def['label'] ) . '</h2>';
-			self::expiry_line( $svc );
+			if ( $inv ) {
+				self::expiry_line( $svc );
+			}
 			if ( $on ) {
 				$fp = (string) $state[ $svc ]['fp'];
 				echo '<p><span class="dashicons dashicons-yes-alt" style="color:#008a20"></span> <strong>' . esc_html__( 'One key for every app:', 'zorderz' ) . '</strong> <code>' . esc_html( $fp ) . '</code>'
@@ -1954,7 +2010,7 @@ class ZDZ_Core_Credentials {
 				echo '<p>' . ( count( $inv ) > 1
 					/* translators: %d: number of keys */
 					? '<strong>' . esc_html( sprintf( __( '%d different keys are stored.', 'zorderz' ), count( $inv ) ) ) . '</strong> ' . esc_html__( 'Each app reads its own copy first, so they do not all use the same one.', 'zorderz' ) . ' '
-					: '' ) . esc_html__( 'Press "Use this one" next to the key every app should use.', 'zorderz' ) . '</p>';
+					: '' ) . ( $inv ? esc_html__( 'Press "Use this one" next to the key every app should use.', 'zorderz' ) : esc_html__( 'Nothing is set yet. Paste a key below, and every app uses it.', 'zorderz' ) ) . '</p>';
 			}
 
 			echo '<table class="widefat striped" style="max-width:980px"><thead><tr><th>' . esc_html__( 'Key', 'zorderz' ) . '</th><th>' . esc_html__( 'Stored in (format): read by', 'zorderz' ) . '</th><th></th></tr></thead><tbody>';
@@ -1986,8 +2042,8 @@ class ZDZ_Core_Credentials {
 			if ( isset( $def['canonical']['email'] ) ) {
 				echo '<input type="email" name="email" placeholder="' . esc_attr__( 'Login email', 'zorderz' ) . '" class="regular-text" autocomplete="off"> ';
 			}
-			echo '<input type="password" name="api_key" placeholder="' . esc_attr( $on ? __( 'Replace with a new key', 'zorderz' ) : __( 'Or paste a new key', 'zorderz' ) ) . '" class="regular-text" autocomplete="new-password"> ';
-			echo '<button class="button">' . esc_html( $on ? __( 'Replace for every app', 'zorderz' ) : __( 'Use a new key', 'zorderz' ) ) . '</button></form>';
+			echo '<input type="password" name="api_key" placeholder="' . esc_attr( $on ? __( 'Replace with a new key', 'zorderz' ) : ( $inv ? __( 'Or paste a new key', 'zorderz' ) : __( 'Paste a key', 'zorderz' ) ) ) . '" class="regular-text" autocomplete="new-password"> ';
+			echo '<button class="button">' . esc_html( $on ? __( 'Replace for every app', 'zorderz' ) : ( $inv ? __( 'Use a new key', 'zorderz' ) : __( 'Use this key', 'zorderz' ) ) ) . '</button></form>';
 
 			self::render_backup_forms( $svc, $on );
 			if ( $on ) {
@@ -1995,17 +2051,12 @@ class ZDZ_Core_Credentials {
 			}
 		}
 
-		// App credentials, by group.
-		$group = '';
-		foreach ( self::services() as $svc => $def ) {
-			if ( 'app' !== ( $def['kind'] ?? '' ) ) {
-				continue;
+		// App credentials, by group. A service that an app adds stands with the others of its group.
+		foreach ( self::by_group( self::services() ) as $group => $services ) {
+			echo '<h2 style="margin-top:34px">' . esc_html( $group ) . '</h2>';
+			foreach ( $services as $svc => $def ) {
+				self::render_app( $svc, $def, $state );
 			}
-			if ( $group !== $def['group'] ) {
-				$group = $def['group'];
-				echo '<h2 style="margin-top:34px">' . esc_html( $group ) . '</h2>';
-			}
-			self::render_app( $svc, $def, $state );
 		}
 		if ( class_exists( 'ZDZ_Cred_Expiry' ) ) {
 			ZDZ_Cred_Expiry::render_form();

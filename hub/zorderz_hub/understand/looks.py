@@ -1,6 +1,6 @@
 """Every chart that could honestly draw an answer, with a score for its shape.
 
-The hub no longer hands the page one chart type and nothing else: it sends
+The hub sends the page the type it would draw and every other one that fits:
 
   look = {
     "by":      who chose the type below: words | rule | model | previous | shape | spec

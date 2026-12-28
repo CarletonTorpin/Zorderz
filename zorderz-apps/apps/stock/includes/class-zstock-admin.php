@@ -2,11 +2,10 @@
 /**
  * Zorderz Stock — settings page.
  *
- * Stock-specific settings ONLY. Shared credentials (Poe key, FreshBooks) and the platform AI
- * model live in the theme's Core Settings — this page does not re-collect them (no AES cascade,
- * no per-plugin credential fields). The catalog is managed in Zorderz → Item Engine; the "Apply
- * sample catalog" action here is a thin, confirmed pass-through to the Item Engine's own sample
- * mechanism — the catalog is never auto-seeded.
+ * Stock's own settings: taking paid jobs off the stock, who sees what things cost, the supplier list,
+ * and a name for an invoice without one. The keys of the Ai and of billing are the site's (Zorderz → Credentials),
+ * and the catalog is managed in Zorderz → Item Engine; "Apply sample catalog" here asks the Item
+ * Engine to load its own, after a yes.
  *
  * @package Zorderz\Stock
  */
@@ -24,9 +23,13 @@ class ZSTOCK_Admin {
 		add_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
 		add_action( 'admin_post_zstock_apply_sample', array( __CLASS__, 'handle_apply_sample' ) );
 		add_action( 'admin_post_zstock_save_suppliers', array( __CLASS__, 'handle_save_suppliers' ) );
-		// Reschedule the sweep when the sync options change.
-		add_action( 'update_option_zstock_auto_sync', 'zstock_reschedule_sync' );
-		add_action( 'update_option_zstock_sync_interval', 'zstock_reschedule_sync' );
+		// Reschedule the sweep when the sync options change; an option saved for the first time is "added".
+		foreach ( array( 'update_option_', 'add_option_' ) as $when ) {
+			add_action( $when . 'zstock_auto_sync', 'zstock_reschedule_sync', 10, 0 );
+			add_action( $when . 'zstock_sync_interval', 'zstock_reschedule_sync', 10, 0 );
+		}
+		add_action( 'update_option_zstock_auto_sync', array( 'ZSTOCK_Sweep', 'switched' ), 5, 2 );
+		add_action( 'add_option_zstock_auto_sync', array( __CLASS__, 'first_switched' ), 5, 2 );
 	}
 
 	public static function register_menu() {
@@ -42,11 +45,17 @@ class ZSTOCK_Admin {
 	}
 
 	public static function register_settings() {
-		register_setting( self::GROUP, 'zstock_assistant', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+		// the start day is saved before the switch: turning the switch on sets it to today, unless a person chose one
+		register_setting( self::GROUP, ZSTOCK_Sweep::FROM_OPTION, array( 'sanitize_callback' => array( 'ZSTOCK_Sweep', 'sanitize_from' ) ) );
 		register_setting( self::GROUP, 'zstock_auto_sync', array( 'sanitize_callback' => array( __CLASS__, 'sanitize_bool' ) ) );
 		register_setting( self::GROUP, 'zstock_sync_interval', array( 'sanitize_callback' => array( __CLASS__, 'sanitize_interval' ) ) );
-		register_setting( self::GROUP, 'zstock_low_stock_email', array( 'sanitize_callback' => 'sanitize_email' ) );
 		register_setting( self::GROUP, 'zstock_default_supplier_name', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+		register_setting( self::GROUP, ZSTOCK_Access::COSTS_OPT, array( 'sanitize_callback' => array( 'ZSTOCK_Access', 'clean_costs' ) ) );
+	}
+
+	/** The switch saved for the first time: it was off until now. */
+	public static function first_switched( $option, $value ) {
+		ZSTOCK_Sweep::switched( '', $value );
 	}
 
 	public static function sanitize_bool( $v ) {
@@ -62,11 +71,11 @@ class ZSTOCK_Admin {
 			return;
 		}
 
-		$poe_ok = class_exists( 'ZDZ_Core_Settings' ) && '' !== ZDZ_Core_Settings::get_poe_api_key();
+		$ai_ok  = ZSTOCK_Engine::ai_ready();
 		$fb_ok  = class_exists( 'ZDZ_Core_FreshBooks' ) && ( new ZDZ_Core_FreshBooks() )->is_configured();
 		$empty  = class_exists( 'ZSTOCK_Catalog' ) ? ZSTOCK_Catalog::is_empty() : true;
 
-		settings_errors( 'zstock' );
+		settings_errors(); // "Settings saved.", or why something was not
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Stock: Settings', 'zorderz' ); ?></h1>
@@ -75,23 +84,24 @@ class ZSTOCK_Admin {
 			<div style="background:#fff;padding:14px 18px;border:1px solid #ccd0d4;margin:16px 0;max-width:640px;">
 				<h3 style="margin-top:0;"><?php esc_html_e( 'Status', 'zorderz' ); ?></h3>
 				<p>
-					<?php esc_html_e( 'Ai (Poe):', 'zorderz' ); ?>
-					<?php echo $poe_ok ? '<span style="color:green;">&#10003; ' . esc_html__( 'configured', 'zorderz' ) . '</span>' : '<span style="color:#b32d2e;">&#10007; ' . esc_html__( 'not configured', 'zorderz' ) . '</span>'; ?>
-					&nbsp;|&nbsp;
-					<?php esc_html_e( 'Billing (FreshBooks):', 'zorderz' ); ?>
+					<?php esc_html_e( 'Ai:', 'zorderz' ); ?>
+					<?php echo $ai_ok ? '<span style="color:green;">&#10003;</span> ' : '<span style="color:#b32d2e;">&#10007;</span> '; ?><?php echo esc_html( ZSTOCK_Engine::ai_words() ); ?>
+				</p>
+				<p>
+					<?php esc_html_e( 'Billing system:', 'zorderz' ); ?>
 					<?php echo $fb_ok ? '<span style="color:green;">&#10003; ' . esc_html__( 'connected', 'zorderz' ) . '</span>' : '<span style="color:#b32d2e;">&#10007; ' . esc_html__( 'not connected', 'zorderz' ) . '</span>'; ?>
 				</p>
 				<p class="description">
-					<?php esc_html_e( 'Credentials are shared platform settings: set them in Zorderz → Settings, not here.', 'zorderz' ); ?>
+					<?php esc_html_e( 'Credentials are shared platform settings: set them in Zorderz → Credentials, not here.', 'zorderz' ); ?>
 				</p>
 			</div>
 
 			<div style="background:<?php echo $empty ? '#fff8e5' : '#f0fdf4'; ?>;padding:14px 18px;border:1px solid <?php echo $empty ? '#f0d48a' : '#bbf7d0'; ?>;margin:16px 0;max-width:640px;">
 				<h3 style="margin-top:0;"><?php esc_html_e( 'Catalog', 'zorderz' ); ?></h3>
 				<?php if ( $empty ) : ?>
-					<p><?php esc_html_e( 'The catalog is empty. Stock tracks whatever items you define in the Item Engine, including each item’s Bill of Materials (its “consumes”). Define items in Zorderz → Item Engine, or load a fictional demo catalog to try the app.', 'zorderz' ); ?></p>
+					<p><?php esc_html_e( 'The catalog is empty. Stock tracks whatever items you define in the Item Engine, and what each is made of. Define items in Zorderz → Item Engine, or load a fictional demo catalog to try the app.', 'zorderz' ); ?></p>
 				<?php else : ?>
-					<p><?php esc_html_e( 'Stock is reading the Item Engine catalog. Manage items and their Bill of Materials in Zorderz → Item Engine.', 'zorderz' ); ?></p>
+					<p><?php esc_html_e( 'Stock is reading the Item Engine catalog. The items, and what each is made of, are kept in Zorderz → Item Engine.', 'zorderz' ); ?></p>
 				<?php endif; ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin-top:8px;"
 					onsubmit="return confirm('<?php echo esc_js( __( 'Load the fictional sample catalog into the Item Engine? This adds clearly-marked demo items only.', 'zorderz' ) ); ?>');">
@@ -105,20 +115,23 @@ class ZSTOCK_Admin {
 				<?php settings_fields( self::GROUP ); ?>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th scope="row"><label for="zstock_assistant"><?php esc_html_e( 'Inventory bot name', 'zorderz' ); ?></label></th>
-						<td>
-							<input type="text" id="zstock_assistant" name="zstock_assistant" class="regular-text"
-								value="<?php echo esc_attr( get_option( 'zstock_assistant', '' ) ); ?>" />
-							<p class="description"><?php esc_html_e( 'Optional Poe bot to answer inventory questions. Leave blank to use the platform’s default Ai model with the built-in prompt template.', 'zorderz' ); ?></p>
-						</td>
-					</tr>
-					<tr>
 						<th scope="row"><?php esc_html_e( 'Auto-deduct from billed jobs', 'zorderz' ); ?></th>
 						<td>
 							<label>
 								<input type="checkbox" name="zstock_auto_sync" value="1" <?php checked( get_option( 'zstock_auto_sync', '' ), '1' ); ?> />
-								<?php esc_html_e( 'Automatically deduct materials from stock when jobs are billed (via each item’s Bill of Materials).', 'zorderz' ); ?>
+								<?php esc_html_e( 'Automatically deduct materials from stock when a job’s invoice is paid, in part or whole (by what each item is made of, in Zorderz → Item Engine).', 'zorderz' ); ?>
 							</label>
+							<?php foreach ( ZSTOCK_Sweep::page_words() as $line ) : ?>
+							<p class="description"><?php echo esc_html( $line ); ?></p>
+							<?php endforeach; ?>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="zstock_sweep_from"><?php esc_html_e( 'Count paid invoices from', 'zorderz' ); ?></label></th>
+						<td>
+							<input type="date" id="zstock_sweep_from" name="<?php echo esc_attr( ZSTOCK_Sweep::FROM_OPTION ); ?>"
+								value="<?php echo esc_attr( ZSTOCK_Sweep::from() ); ?>" max="<?php echo esc_attr( ZSTOCK_Sweep::today() ); ?>" />
+							<p class="description"><?php esc_html_e( 'The day you last counted your shelf is a good start. An earlier day takes the jobs since then off at the next read. An invoice that is changed or deleted later is put right.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 					<tr>
@@ -133,19 +146,21 @@ class ZSTOCK_Admin {
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><label for="zstock_low_stock_email"><?php esc_html_e( 'Low-stock alert email', 'zorderz' ); ?></label></th>
-						<td>
-							<input type="email" id="zstock_low_stock_email" name="zstock_low_stock_email" class="regular-text"
-								value="<?php echo esc_attr( get_option( 'zstock_low_stock_email', '' ) ); ?>" />
-							<p class="description"><?php esc_html_e( 'Where to send low-stock alerts. Leave blank to disable.', 'zorderz' ); ?></p>
-						</td>
-					</tr>
-					<tr>
 						<th scope="row"><label for="zstock_default_supplier_name"><?php esc_html_e( 'Default supplier name', 'zorderz' ); ?></label></th>
 						<td>
 							<input type="text" id="zstock_default_supplier_name" name="zstock_default_supplier_name" class="regular-text"
 								value="<?php echo esc_attr( get_option( 'zstock_default_supplier_name', '' ) ); ?>" />
 							<p class="description"><?php esc_html_e( 'Used when a parsed invoice has no supplier name.', 'zorderz' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="zstock_costs_for"><?php esc_html_e( 'Who sees what things cost', 'zorderz' ); ?></label></th>
+						<td>
+							<select id="zstock_costs_for" name="<?php echo esc_attr( ZSTOCK_Access::COSTS_OPT ); ?>">
+								<option value="admins" <?php selected( ZSTOCK_Access::costs_for(), 'admins' ); ?>><?php esc_html_e( 'The owner and administrators', 'zorderz' ); ?></option>
+								<option value="everyone" <?php selected( ZSTOCK_Access::costs_for(), 'everyone' ); ?>><?php esc_html_e( 'Everyone who has Stock', 'zorderz' ); ?></option>
+							</select>
+							<p class="description"><?php esc_html_e( 'What an item costs, what an order came to, and what the stock is worth. Quantities are for everyone who has Stock. The shared device never sees costs.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 				</table>
@@ -178,13 +193,16 @@ class ZSTOCK_Admin {
 		<?php
 	}
 
-	/** Parse "Name | match" lines into rows. PURE. */
-	public static function parse_supplier_lines( string $text ): array {
-		$rows = array();
+	/** Parse "Name | match" lines into rows; a line that is not one goes into $unread as it was typed. PURE. */
+	public static function parse_supplier_lines( string $text, ?array &$unread = null ): array {
+		$rows   = array();
+		$unread = array();
 		foreach ( preg_split( '/\r\n|\r|\n/', $text ) as $line ) {
 			$parts = array_map( 'trim', explode( '|', (string) $line, 2 ) );
 			if ( 2 === count( $parts ) && '' !== $parts[0] && '' !== $parts[1] ) {
 				$rows[] = array( 'name' => $parts[0], 'match' => $parts[1] );
+			} elseif ( '' !== trim( (string) $line ) ) {
+				$unread[] = trim( (string) $line );
 			}
 		}
 		return $rows;
@@ -196,21 +214,31 @@ class ZSTOCK_Admin {
 			wp_die( esc_html__( 'Not allowed.', 'zorderz' ) );
 		}
 		check_admin_referer( 'zstock_save_suppliers' );
-		$rows                            = self::parse_supplier_lines( sanitize_textarea_field( wp_unslash( $_POST['zstock_suppliers_text'] ?? '' ) ) );
-		list( $saved, $added, $removed ) = ZSTOCK_Suppliers::save( $rows );
+		$rows = self::parse_supplier_lines( sanitize_textarea_field( wp_unslash( $_POST['zstock_suppliers_text'] ?? '' ) ), $refused );
+		$ok   = array();
+		foreach ( $rows as $r ) {   // what cannot be saved is named, so nothing typed disappears unsaid
+			if ( '' === ZSTOCK_Suppliers::trouble( array( $r ) ) ) {
+				$ok[] = $r;
+			} else {
+				$refused[] = $r['name'] . ' | ' . $r['match'];
+			}
+		}
+		foreach ( array_splice( $ok, ZSTOCK_Suppliers::MAX ) as $r ) {
+			$refused[] = $r['name'] . ' | ' . $r['match'];
+		}
+		list( $saved, $added, $removed ) = ZSTOCK_Suppliers::save( $ok );
 		foreach ( $added as $m ) {
 			self::audit( 'supplier_added', $m );
 		}
 		foreach ( $removed as $m ) {
 			self::audit( 'supplier_removed', $m );
 		}
-		$refused = count( $rows ) - count( $saved );
-		$msg     = $refused > 0
-			/* translators: 1: suppliers saved, 2: lines refused */
-			? sprintf( __( 'Saved %1$d suppliers. %2$d line(s) were refused: your own domain, a whole free-mail domain, a duplicate, or not an address.', 'zorderz' ), count( $saved ), $refused )
+		$msg = $refused
+			/* translators: 1: suppliers saved, 2: the lines refused, as they were typed */
+			? sprintf( __( 'Suppliers saved: %1$d. Not saved, because each needs a name, a | and the supplier’s own address or @domain (not yours, and not a whole free-mail domain): %2$s', 'zorderz' ), count( $saved ), implode( ' ; ', $refused ) )
 			/* translators: %d: suppliers saved */
-			: sprintf( __( 'Saved %d suppliers.', 'zorderz' ), count( $saved ) );
-		add_settings_error( 'zstock', 'zstock_suppliers', $msg, $refused > 0 ? 'warning' : 'success' );
+			: sprintf( _n( 'Saved %d supplier.', 'Saved %d suppliers.', count( $saved ), 'zorderz' ), count( $saved ) );
+		add_settings_error( 'zstock', 'zstock_suppliers', esc_html( $msg ), $refused ? 'warning' : 'success' );
 		set_transient( 'settings_errors', get_settings_errors(), 30 );
 		wp_safe_redirect( admin_url( 'admin.php?page=zstock-settings&settings-updated=1#zstock-suppliers' ) );
 		exit;

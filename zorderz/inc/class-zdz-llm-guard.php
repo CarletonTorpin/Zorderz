@@ -10,7 +10,8 @@
  *   Eligible: the Messages API (POST /v1/messages and nothing under it), prompt caching, images and PDF documents sent
  *   inline (base64 or text), adaptive thinking, effort, structured outputs (output_config.format, json_schema: only the
  *   JSON schema is cached, for up to 24 hours -- so a schema carries no customer data), basic web search
- *   (web_search_20250305) called directly.
+ *   (web_search_20250305) called directly, and reading the answer as it is written (`stream`, a boolean: the same
+ *   request to the same endpoint, delivered as server-sent events).
  *   Never: message batches (/v1/messages/batches, long retention), the Files API (a "file" source or a file_id), code
  *   execution, the MCP connector (mcp_servers), containers, Agent Skills, web search with dynamic filtering (any other web
  *   search version, or allowed_callers other than ["direct"]), and any anthropic-beta header whatever it turns on.
@@ -49,7 +50,7 @@ class ZDZ_LLM_Guard {
 	 *
 	 * @return array{models:string[],geo:string}
 	 */
-	public static function policy( array $given = null ) {
+	public static function policy( ?array $given = null ) {
 		if ( is_array( $given ) ) {
 			return array(
 				'models' => array_values( array_filter( array_map( 'strval', (array) ( $given['models'] ?? array() ) ), 'strlen' ) ),
@@ -115,7 +116,7 @@ class ZDZ_LLM_Guard {
 	 * @param bool       $allow_web true only for the router's `web` role
 	 * @param array|null $policy    [ 'models' => [...], 'geo' => '' ]; null reads the router's configuration
 	 */
-	public static function problems( $url, $headers, $body, $allow_web = false, array $policy = null ) {
+	public static function problems( $url, $headers, $body, $allow_web = false, ?array $policy = null ) {
 		$pol = self::policy( $policy );
 		$out = array();
 		$u   = is_string( $url ) ? self::parse_url( $url ) : null;
@@ -148,8 +149,8 @@ class ZDZ_LLM_Guard {
 		} elseif ( $pol['geo'] !== ( $body['inference_geo'] ?? null ) ) {
 			$out[] = 'inference_geo';                  // the configured region, exactly
 		}
-		if ( ! empty( $body['stream'] ) ) {
-			$out[] = 'stream';                         // the router reads one answer; nothing streams
+		if ( array_key_exists( 'stream', $body ) && ! is_bool( $body['stream'] ) ) {
+			$out[] = 'stream';                         // the same request read as it is written (server-sent events); true or false only
 		}
 		if ( array_key_exists( 'output_config', $body ) ) {
 			$oc = $body['output_config'];
@@ -258,7 +259,7 @@ class ZDZ_LLM_Guard {
 	}
 
 	/** null when the request may be sent; otherwise a WP_Error naming what is wrong (never the content). */
-	public static function check( $url, $headers, $body, $allow_web = false, array $policy = null ) {
+	public static function check( $url, $headers, $body, $allow_web = false, ?array $policy = null ) {
 		$p = self::problems( $url, $headers, $body, $allow_web, $policy );
 		if ( ! $p ) {
 			return null;

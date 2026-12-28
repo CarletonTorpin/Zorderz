@@ -92,9 +92,9 @@ class ZCH_Rest {
 			( isset( $reply['data']['lines'] ) ? count( $reply['data']['lines'] ) : null );
 		ZCH_Store::audit( $op, ! empty( $reply['ok'] ), $reply['error']['code'] ?? null, $rows, $client->last_ms, $question );
 		if ( 'hub_unavailable' === ( $reply['error']['code'] ?? '' ) ) {
-			update_option( 'zch_last_fail', time(), false );
+			ZCH_Hub_Client::failed();
 		} elseif ( ! empty( $reply['ok'] ) ) {
-			delete_option( 'zch_last_fail' );
+			ZCH_Hub_Client::answered();
 		}
 		return $reply;
 	}
@@ -224,7 +224,7 @@ class ZCH_Rest {
 		if ( empty( $reply['ok'] ) ) {
 			return self::out( $reply );
 		}
-		delete_option( 'zch_last_fail' );
+		ZCH_Hub_Client::answered();
 		return new WP_REST_Response( array( 'ok' => true, 'data' => ZCH_Prospect::for_page( (array) $reply['data'] ) ), 200 );
 	}
 
@@ -377,7 +377,7 @@ class ZCH_Rest {
 		if ( '' === $kind ) {
 			$kind = 'invoice';
 		}
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $no ) || ! in_array( $kind, array( 'invoice', 'estimate' ), true ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $no ) || ! in_array( $kind, array( 'invoice', 'estimate' ), true ) ) {
 			return null;
 		}
 		return array( $no, $kind );
@@ -529,7 +529,7 @@ class ZCH_Rest {
 		$tid  = is_string( $tid ) ? $tid : '';
 		$line = $req->get_param( 'line_id' );
 		if ( ! $p || ! preg_match( '/^[a-z][0-9]{2}$/D', $tid )
-			|| ( null !== $line && ( ! is_string( $line ) || ! preg_match( '/^[A-Za-z0-9:_-]{1,40}$/D', $line ) ) ) ) {
+			|| ( null !== $line && ( ! is_string( $line ) || ! preg_match( '/^' . ZDZ_Doc_Number::PART . '(?:-\d{1,6})?$/uD', $line ) ) ) ) {
 			return self::bad_card();
 		}
 		list( $no, $kind ) = $p;
@@ -655,7 +655,11 @@ class ZCH_Rest {
 	/** People a chart can be shared with: names only, and only those with Charts. */
 	public static function people() {
 		$out = array();
-		foreach ( get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 200 ) ) as $u ) {
+		$everybody = (array) get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 200 ) );
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( $everybody );
+		}
+		foreach ( $everybody as $u ) {
 			if ( (int) $u->ID !== get_current_user_id() && ZCH_Access::allowed( (int) $u->ID ) ) {
 				$out[] = array( 'id' => (int) $u->ID, 'name' => $u->display_name );
 			}
@@ -701,7 +705,8 @@ class ZCH_Rest {
 			$payload['saved'] = $saved;
 			return new WP_REST_Response( array( 'ok' => true, 'data' => $payload ), 200 );
 		}
-		$snap = $mine ? ZCH_Store::get_snapshot( (int) $g['id'] ) : null;
+		// A chart the hub cannot draw as it was saved (a fact or a place it does not know) says so: yesterday's picture would not.
+		$snap = $mine && 'unknown_part' !== ( $reply['error']['code'] ?? '' ) ? ZCH_Store::get_snapshot( (int) $g['id'] ) : null;
 		if ( $snap ) {       // offline: show the last aggregates with their date.
 			return new WP_REST_Response(
 				array(

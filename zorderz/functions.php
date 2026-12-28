@@ -3,31 +3,21 @@
 /**
  * THE ONE version floor. Keep in lock-step with style.css.
  *
- * Zorderz versions start at 1.0.0. The update check compares this string for
- * INEQUALITY, not ordering, so a lower number than an install last saw is
- * mechanically safe: it fires the reload prompt once.
- *
- * Why one constant: wp_get_theme()->get('Version') can return '' when a host
- * runs early callbacks before the theme header is read, so several places need
- * an explicit fallback (the asset version, the boot version the page reports,
- * and the footer update ping). When those were separate hand-kept copies, one
- * release bumped two of them and missed the third; the page then reported one
- * version against the ping's other and showed a permanent "App update ready"
- * toast. One constant now feeds all of them.
+ * wp_get_theme()->get('Version') can return '' when a host runs early callbacks
+ * before the theme header is read, so the asset version, the boot version the
+ * page reports and the footer's update ping each need a fallback. They all take
+ * it from here: two copies that disagree would show a permanent "App update
+ * ready" toast, because the update check compares the strings for INEQUALITY,
+ * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.1.2' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.2.0' );
 }
 /**
  * The REST namespace, in exactly one place.
  *
- * WHY A CONSTANT AND NOT A LITERAL
- * Every register_rest_route() call and every rest_url() call that hands the base
- * URL to the browser must agree. If one rest_url() is missed when the namespace
- * changes, nothing errors server-side: the front end simply gets a 404 on every
- * call, which looks like "the photo upload is broken" or "KPI fetch failed"
- * rather than like a namespace mismatch. A literal that has to agree with itself
- * in two dozen files will eventually disagree; a constant cannot.
+ * Every register_rest_route() and every rest_url() handed to the browser must agree: where one does not, the page only
+ * gets a 404 and nothing says why.
  */
 if ( ! defined( 'ZDZ_REST_NS' ) ) {
 	define( 'ZDZ_REST_NS', 'zorderz/v1' );
@@ -49,9 +39,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * WordPress 6.7 added a _doing_it_wrong notice when any textdomain is loaded
  * before the `init` hook. WooCommerce core (and several WC-aware plugins) register
  * `woocommerce`-domain strings at plugin-load time, so this notice fires on EVERY
- * request — it flooded debug.log with ~3,700 identical entries in a single day.
- * It is benign (a WooCommerce-ecosystem timing quirk, not our code or a real bug)
- * and there is no clean app-side hook to defer WooCommerce's own early load.
+ * request and fills debug.log. It is benign (a WooCommerce timing quirk, not a
+ * fault), and there is no hook to defer WooCommerce's own early load.
  *
  * This filter suppresses ONLY that one notice and ONLY for the `woocommerce`
  * textdomain — every other _doing_it_wrong notice (including for our own domains)
@@ -72,75 +61,74 @@ add_filter(
 );
 
 // Force display_errors off for AJAX requests.
-// PHP Warnings/Notices output to the response body corrupt JSON and
-// silently break frontend AJAX chains (discovered in Surveys
-// batch creation failure — a single "Undefined array key" Warning
-// killed the entire multi-step batch process). Errors still go to
-// debug.log via WP_DEBUG_LOG; this only prevents screen output.
+// A PHP warning or notice printed into the response body makes its JSON
+// unreadable, and a chain of requests stops there without a word. Errors
+// still go to debug.log via WP_DEBUG_LOG; this only prevents screen output.
 if ( defined( 'DOING_AJAX' ) && DOING_AJAX ) {
 	@ini_set( 'display_errors', '0' );
 }
 
 // Load all inc/ class files explicitly
+require_once get_template_directory() . '/inc/missing-php-functions.php'; // First: the mb_ and ctype_ functions, on a server whose PHP lacks them
+require_once get_template_directory() . '/inc/request-path.php'; // zdz_request_path(): the asked-for address below this site's home, also when WordPress is in a subfolder
+require_once get_template_directory() . '/inc/table-collation.php'; // A new table can be compared with the ones that are there, also on a site that was moved
+require_once get_template_directory() . '/inc/named-locks.php'; // A site on SQLite has the locks that MySQL has
+require_once get_template_directory() . '/inc/user-list-cache.php'; // Two ways to ask for the accounts never get each other's answer from WordPress' cache
 require_once get_template_directory() . '/inc/interface-zdz-app.php';
 require_once get_template_directory() . '/inc/class-zdz-salesperson-code.php'; // ZDZ_Salesperson_Code — one person's salesperson code (the profile's, else the party code)
 require_once get_template_directory() . '/inc/class-zdz-core-settings.php';
-// v1.1.1 fix: instantiate Core Settings NOW so its parent admin menu (zdz-core-settings)
-// hooks admin_menu before the Business Profile / Item Engine submenu classes (loaded just
-// below) do. Otherwise those submenus register against a not-yet-existent parent, become
-// orphaned, and WordPress denies direct access ("Sorry, you are not allowed to access this
-// page.") even for administrators. get_instance() is a singleton, so the later call in the
-// init block is a harmless no-op.
+// Core Settings starts NOW, so that its parent admin menu (zdz-core-settings) hooks admin_menu
+// before the submenu classes loaded just below. A submenu registered under a parent that is not
+// there yet is orphaned, and WordPress refuses it ("Sorry, you are not allowed to access this
+// page.") even to administrators. get_instance() is a singleton: the call in the init block is a
+// no-op.
 ZDZ_Core_Settings::get_instance();
-require_once get_template_directory() . '/inc/class-zdz-business-profile.php'; // v1.0.0: the business's own identity (names, brand, contact, senders, locale)
-require_once get_template_directory() . '/inc/class-zdz-identity-pack.php';    // v1.0.0: import a business as data — preview, confirm, revert
-require_once get_template_directory() . '/inc/class-zdz-business-profile-admin.php'; // v1.0.0: the screens for both of the above
+require_once get_template_directory() . '/inc/class-zdz-business-profile.php'; // The business's own identity (names, brand, contact, senders, locale)
+require_once get_template_directory() . '/inc/class-zdz-identity-pack.php';    // Import a business as data — preview, confirm, revert
+require_once get_template_directory() . '/inc/class-zdz-identity-pack-upload.php'; // A pack from a person's computer, for the Identity Pack page
+require_once get_template_directory() . '/inc/class-zdz-business-profile-admin.php'; // The screens for both of the above
+require_once get_template_directory() . '/inc/class-zdz-admin-pages.php';      // Every page of ours in wp-admin reads well on a phone
 
-require_once get_template_directory() . '/inc/class-zdz-item-engine.php';       // v1.1.0: Item Engine — the shared admin-defined catalog (Products/Services, subtypes, aliases, pricing schemes) and the single authority for the cross-app COUNTS CONTRACT. Ships EMPTY. Self-boots (schema only); jobs taxonomy filters resolve through it.
-require_once get_template_directory() . '/inc/class-zdz-item-engine-admin.php'; // v1.1.0: the Item Engine admin screen (catalog, subtypes, pricing schemes, counts-contract status, optional sample set)
-require_once get_template_directory() . '/inc/class-zdz-doc-conventions.php'; // v1.1.0: Document Conventions (ZDZ_Doc_Conventions) — the business's house style applied ON OUTPUT. Ships neutral; self-boots.
-require_once get_template_directory() . '/inc/class-zdz-compensation.php'; // v1.1.0: Compensation Core service (ZDZ_Compensation) — commission structures/tiers, split policies, piece rates, product minimums, ledger kinds, card-fee handling, pay calendar, payability gate, attribution precedence. Ships EMPTY. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-item-engine.php';       // Item Engine — the shared admin-defined catalog (Products/Services, subtypes, aliases, pricing schemes) and the single authority for the cross-app COUNTS CONTRACT. Self-boots (schema only); jobs taxonomy filters resolve through it.
+require_once get_template_directory() . '/inc/class-zdz-item-engine-admin.php'; // The Item Engine admin screen (catalog, subtypes, pricing schemes, counts-contract status, optional sample set)
+require_once get_template_directory() . '/inc/class-zdz-item-pack.php';         // The catalog out of an Identity Pack (catalog.yml: subtypes, items)
+require_once get_template_directory() . '/inc/class-zdz-doc-number.php';       // What an invoice's or an estimate's number can look like (ZDZ_Doc_Number)
+require_once get_template_directory() . '/inc/class-zdz-doc-conventions.php'; // Document Conventions (ZDZ_Doc_Conventions) — the business's house style applied ON OUTPUT. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-compensation.php'; // Compensation Core service (ZDZ_Compensation) — commission structures/tiers, split policies, product minimums, ledger kinds, when a sale is payable, who a sale belongs to. Self-boots.
 require_once get_template_directory() . '/inc/class-zdz-answer-authority.php'; // Answer Authority — confidence tier (confirmed>derived>inferred>unknown, propagates through arithmetic) + the SINGLE outbound gate (chat/email/push/digest/stream): no answer leaves stronger than its evidence. Self-boots.
-require_once get_template_directory() . '/inc/class-zdz-rule-governance.php'; // v1.1.0: Rule Governance — rules as typed parameterised objects; the prompt is a rendering of the rule set. A cited rule must exist (fails loudly); the safety floor is non-overridable. Self-boots.
-require_once get_template_directory() . '/inc/class-zdz-doc-preservation.php'; // Zdz_Doc_Preservation — shared estimate+invoice preservation lock (arm-from-typed-rules, restore-preserving-internal-fields). Stateless; no self-boot.
-require_once get_template_directory() . '/inc/class-zdz-doc-guard.php';        // Zdz_Doc_Guard — identity-blind, fail-open zero-regression value floor (protects document totals on update). Stateless; no self-boot.
-require_once get_template_directory() . '/inc/class-zdz-model-registry.php'; // v1.1.0: Model Registry — per-task model slots; capability/fallback/retired maps ship EMPTY; base model read from ZDZ_Core_Settings; Poe stays the v1 gateway. Self-boots.
-require_once get_template_directory() . '/inc/class-zdz-request-guard.php';   // Zdz_Request_Guard — wall-clock request budget (reserve-next-call), per-cURL-handle timeout clamp, crash-safe global cron lock. Ends worker-exhaustion 502s. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-rule-governance.php'; // Rule Governance — rules as typed parameterised objects; the prompt is a rendering of the rule set. A cited rule must exist (fails loudly); the safety floor is non-overridable. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-doc-preservation.php'; // Zdz_Doc_Preservation — keeps the priced lines of an estimate or invoice as they were when its wording is edited. Stateless; no self-boot.
+require_once get_template_directory() . '/inc/class-zdz-doc-guard.php';        // Zdz_Doc_Guard — an update never loses money from a document without a word. Stateless; no self-boot.
+require_once get_template_directory() . '/inc/class-zdz-model-registry.php'; // Model Registry — the model for each task: a slot of its own, else the base model of ZDZ_Core_Settings; capability, fallback and successor maps on filters. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-request-guard.php';   // Zdz_Request_Guard — wall-clock request budget (reserve-next-call), per-cURL-handle timeout clamp, crash-safe global cron lock. Self-boots.
 require_once get_template_directory() . '/inc/class-zdz-service-breaker.php'; // Zdz_Service_Breaker — general per-service circuit breaker (3 fails → 15-min pause) + auth-wall. Self-boots.
 require_once get_template_directory() . '/inc/class-zdz-sweep.php';           // Zdz_Sweep — budgeted wall-clock background sweep composing guard+breaker (cursor, lock, starved-pass logging). The shared sweep that background jobs (schedule inference, the Jobs project and geo sweeps) build on. Self-boots.
 
 require_once get_template_directory() . '/inc/class-zdz-core-poe.php';
 require_once get_template_directory() . '/inc/class-zdz-core-freshbooks.php';
-require_once get_template_directory() . '/inc/class-zdz-token-service.php'; // v1.1.0: Connections credential authority — provider-agnostic single-flight OAuth refresher (ZDZ_Token_Service). Self-boots; registers the bundled FreshBooks provider via zdz_token_providers. Consumed by ZDZ_Core_FreshBooks::refresh_token().
+require_once get_template_directory() . '/inc/class-zdz-token-service.php'; // Connections credential authority — provider-agnostic single-flight OAuth refresher (ZDZ_Token_Service). Self-boots; registers the bundled FreshBooks provider via zdz_token_providers. Consumed by ZDZ_Core_FreshBooks::refresh_token().
 require_once get_template_directory() . '/inc/class-zdz-core-nutshell.php';
 require_once get_template_directory() . '/inc/class-zdz-core-review-bridge.php';
-require_once get_template_directory() . '/inc/class-zdz-name-match.php'; // ZDZ_Name_Match — shared soundalike/homophone name matcher (Core). No name list ships: the curated groups live in the private option zdz_name_homophones (+ the zdz_name_homophones_map filter).
-// An older build kept the curated list as a file beside the class; move it into the private option and
-// delete it. Only a file_exists() runs once the move is done, so the database is not asked on every request.
-add_action( 'init', function () {
-	if ( class_exists( 'ZDZ_Name_Match' ) && method_exists( 'ZDZ_Name_Match', 'migrate_legacy_file' )
-		&& is_file( get_template_directory() . '/inc/' . ZDZ_Name_Match::LEGACY_FILE ) ) {
-		ZDZ_Name_Match::migrate_legacy_file( get_template_directory() . '/inc' );
-	}
-}, 1 );
-require_once get_template_directory() . '/inc/class-zdz-contact-bridge.php'; // orchestrator contact-lookup capability ([ZDZ_CONTACT])
-require_once get_template_directory() . '/inc/class-zdz-orchestrator.php'; // deterministic Poe-free dashboard intent classifier (/zorderz/v1/orchestrate)
+require_once get_template_directory() . '/inc/class-zdz-name-match.php'; // ZDZ_Name_Match — shared soundalike/homophone name matcher. The business's own groups are in the option zdz_name_homophones (+ the zdz_name_homophones_map filter).
+require_once get_template_directory() . '/inc/class-zdz-contact-bridge.php'; // a customer's contact details, for the home page's card (contact.lookup)
+require_once get_template_directory() . '/inc/class-zdz-orchestrator.php'; // what a typed ask on the home page is, by rules (/zorderz/v1/orchestrate)
 require_once get_template_directory() . '/inc/class-zdz-plugin-api.php';
 require_once get_template_directory() . '/inc/class-zdz-share-link.php'; // reusable secret share-link primitives (ZDZ_Share_Link)
+require_once get_template_directory() . '/inc/class-zdz-postcode.php'; // ZDZ_Postcode: a postal code read the way the business's country writes one; areas by code or by place
 require_once get_template_directory() . '/inc/class-zdz-maps.php'; // ZDZ_Maps — map-provider seam (zdz_maps_providers filter, Core default) + client config emitter for the shared zdzMapsUrl() helper. Self-boots.
 require_once get_template_directory() . '/inc/class-zdz-rest-api.php';
 require_once get_template_directory() . '/inc/class-zdz-user-roles.php';
+require_once get_template_directory() . '/inc/class-zdz-leaving-person.php';  // ZDZ_Leaving_Person — what WordPress's "Delete Users" page says of a person's work
 
-// ── Rename migration ─────────────────────────────────────────────────
-// Applies the identifier renames that apps declare on `zdz_rename_map` (options,
-// user meta, roles, capabilities, tables, cron, app ids). Idempotent and guarded
-// by a stored version; a no-op on a fresh install. Must load before anything
-// that reads a renamed option or resolves a role.
+// ── Stored names that changed ───────────────────────────────────────
+// Carries what a site stored under an earlier name to the current one, from the
+// rows apps declare on `zdz_rename_map` (options, user meta, roles, capabilities,
+// tables, cron, app ids). Guarded by a stored version; a no-op on a fresh install.
+// Must load before anything that reads such an option or resolves a role.
 require_once get_template_directory() . '/inc/class-zdz-rename-migration.php';
 // Runs at the earliest point a theme can act. NOTE: WordPress loads plugins
 // BEFORE themes, so a plugin's own schema code may already have created a
-// new-named table by now. The migration handles that case by moving rows
-// rather than skipping — see migrate_tables().
+// new-named table by now; migrate_tables() copies the rows across then.
 add_action( 'after_setup_theme', [ 'ZDZ_Rename_Migration', 'maybe_run' ], 0 );
 
 require_once get_template_directory() . '/inc/class-zdz-admin-ui.php';
@@ -152,10 +140,12 @@ require_once get_template_directory() . '/inc/class-zdz-kpi-metrics.php';
 require_once get_template_directory() . '/inc/class-zdz-data-permissions.php'; // Cross-plugin data permission resolution
 require_once get_template_directory() . '/inc/class-zdz-hierarchy.php'; // Crew Lead hierarchy (ZDZ_Hierarchy)
 require_once get_template_directory() . '/inc/class-zdz-report-spec.php';    // report/chart spec validator — the security boundary (pure; allow-lists source/entity/filter/window). Self-contained.
-require_once get_template_directory() . '/inc/class-zdz-report-sources.php'; // report event-source registry + money-entitlement gate + Flow-outbox reader. Ships EMPTY. Self-boots.
-require_once get_template_directory() . '/inc/class-zdz-party.php'; // v1.1.0: authoritative "selectable people" roster (ZDZ_Party) — first shape of the Party core service
-require_once get_template_directory() . '/inc/class-zdz-inference.php'; // Zdz_Inference — CRON-only, side-effect-free advisory schedule inference (Connections-in → Identity parser → TIER_INFERRED → non-autoloaded cache → read-only consumers). Self-boots its cron; ships no parser (infers nothing until configured).
-require_once get_template_directory() . '/inc/class-zdz-integration-tests.php'; // 7B: Integration health check panel
+require_once get_template_directory() . '/inc/class-zdz-report-sources.php'; // report event-source registry + money-entitlement gate + Flow-outbox reader. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-party.php'; // ZDZ_Party — the authoritative roster of selectable people
+require_once get_template_directory() . '/inc/class-zdz-inference.php'; // Zdz_Inference — reads the paperwork in the background and suggests, never writes. Self-boots its cron; reads nothing until a parser is there.
+require_once get_template_directory() . '/inc/class-zdz-inference-dates.php'; // Zdz_Inference_Dates — that parser: the day of the work in an estimate's or invoice's own words. Off until the business switches it on.
+Zdz_Inference_Dates::boot();
+require_once get_template_directory() . '/inc/class-zdz-integration-tests.php'; // Integration health check panel
 
 // ── Kernel: verbs, people, app groups, consent, credential formats ──────
 require_once get_template_directory() . '/inc/class-zdz-capabilities.php';  // ZDZ_Capabilities — one list of every app's verbs; can()/invoke() with a fail-closed write rule; GET /zorderz/v1/capabilities (admins)
@@ -200,6 +190,12 @@ ZDZ_Cred_Expiry::boot();
 // Helpers the apps call before the server sends to an address a person or an administrator
 // gave it, or records who asked. No hooks of their own.
 require_once get_template_directory() . '/inc/class-zdz-push-endpoint.php'; // ZDZ_Push_Endpoint — a Web Push endpoint is stored and sent to only on a known push service (zdz_push_endpoint_hosts adds hosts)
+require_once get_template_directory() . '/inc/class-zdz-plain-text.php';    // ZDZ_Plain_Text — a "<" somebody typed stays one, and the rest of the note with it. Self-boots.
+require_once get_template_directory() . '/inc/class-zdz-csv.php';           // ZDZ_Csv — every export writes its cells through it, so a spreadsheet runs none of them as a formula
+require_once get_template_directory() . '/inc/class-zdz-fresh-page.php';   // ZDZ_Fresh_Page: after a customer's press the page as it is now, also where the host keeps copies
+require_once get_template_directory() . '/inc/class-zdz-mail-address.php';  // ZDZ_Mail_Address: how long an address may be, and an email that goes even when its reply address is refused
+add_filter( 'wp_mail', array( 'ZDZ_Mail_Address', 'no_machine_answers' ), 100 );   // what the site writes by itself, no program answers
+add_action( 'wp_mail_failed', array( 'ZDZ_Mail_Address', 'line_refused' ) );
 require_once get_template_directory() . '/inc/class-zdz-client-ip.php';     // ZDZ_Client_IP — the address a record keeps: REMOTE_ADDR, or a trusted proxy's value on zdz_client_ip; never a forwarded header
 require_once get_template_directory() . '/inc/class-zdz-outbound.php';      // ZDZ_Outbound — admin-configured addresses through wp_safe_remote_request(), redirects capped; private only where a service sits there by design
 // ── Kernel: request and outbound safety (END) ───────────────────────────
@@ -211,13 +207,18 @@ ZDZ_Step_Runner::boot();
 // ── Kernel: public pages read by the server, and long work in steps (END) ──
 
 // ── Kernel: privacy and usage records ────────────────────────────────
+require_once get_template_directory() . '/inc/class-zdz-access-words.php'; // ZDZ_Access_Words — access codes in other languages, and the business's own words for one
 require_once get_template_directory() . '/inc/class-zdz-sealed.php';       // ZDZ_Sealed — the vault for gate, lockbox, alarm, door and keypad codes; POST /zorderz/v1/sealed/<id>/open
+require_once get_template_directory() . '/inc/class-zdz-contact-text.php'; // ZDZ_Contact_Text — phones and street addresses as other countries write them, for every place that hides a person's details
+require_once get_template_directory() . '/inc/class-zdz-contact-reader.php'; // ZDZ_Contact_Reader — phone numbers and streets however people write them, and what only looks like one
 require_once get_template_directory() . '/inc/class-zdz-private.php';      // ZDZ_Private — codes customer details before words reach a model or an app's own tables (ZDZ_Private::for( 'assistant' ))
 require_once get_template_directory() . '/inc/class-zdz-sealed-admin.php'; // Zorderz → Gate code key: the codes' key state, printed recovery code, ZDZ_SEALED_KEY
+require_once get_template_directory() . '/inc/class-zdz-sealed-scan.php';  // the same page: codes that still stand in older words, counted and then sealed; who opened a code lately
 require_once get_template_directory() . '/inc/class-zdz-ask-context.php';  // ZDZ_Ask_Context — "Ask chat about this": a widget's text, privacy-checked, POST /zorderz/v1/ask-context
 require_once get_template_directory() . '/inc/class-zdz-usage.php';        // ZDZ_Usage — the Usage view (GET /zorderz/v1/admin/usage), each person's own (GET /zorderz/v1/usage/mine), record()
 ZDZ_Sealed::boot();
 ZDZ_Sealed_Admin::boot();
+ZDZ_Sealed_Scan::boot();
 ZDZ_Ask_Context::init();
 ZDZ_Usage::boot();
 // ── Kernel: the app's own key (BEGIN) ───────────────────────────────────
@@ -245,11 +246,19 @@ if ( defined( 'ZDZ_LLM_FAKE' ) && ZDZ_LLM_FAKE ) {
 }
 require_once get_template_directory() . '/inc/class-zdz-llm-ledger.php';                 // ZDZ_LLM_Ledger — one row per call + the spend holds
 require_once get_template_directory() . '/inc/class-zdz-core-llm.php';                   // ZDZ_Core_LLM::ask( $role, $request, $ctx )
+require_once get_template_directory() . '/inc/llm/class-zdz-llm-meter.php';              // ZDZ_LLM_Meter — the model gateway's own calls in the same ledger and budget
+require_once get_template_directory() . '/inc/class-zdz-plain-letter.php';               // ZDZ_Plain_Words and ZDZ_Plain_Letter — which words are known to be nobody's, for an outside Ai service
+require_once get_template_directory() . '/inc/llm/class-zdz-llm-stand-ins.php';          // ZDZ_LLM_Stand_Ins — "[NAME-1]" for every other word, put back in the answer
+ZDZ_Outside_Ai::boot();                                                                  // the business's own words for it: Zorderz → Ai usage, knowledge.yml outside_ai
+require_once get_template_directory() . '/inc/llm/class-zdz-llm-cover.php';              // ZDZ_LLM_Cover — "[private 1]" for the details an app holds in its own columns
+require_once get_template_directory() . '/inc/llm/class-zdz-llm-road.php';               // ZDZ_LLM_Road::ask() — router, else gateway; coded and counted on both
 require_once get_template_directory() . '/inc/class-zdz-llm-admin.php';                  // Zorderz → Ai usage (with Setup) and Ai checks
 require_once get_template_directory() . '/db/migrate-llm-ledger.php';                    // the ledger and holds tables, once per schema version
 ZDZ_Core_LLM::boot();
 ZDZ_LLM_Ledger::boot();
 ZDZ_LLM_Admin::boot();
+
+require_once get_template_directory() . '/inc/class-zdz-form-keys.php'; // ZDZ_Form_Keys: a page filled in before signing in works whatever a page cache does (its key's clock, and no kept copy)
 
 // ── Kernel: Privacy View and the price book ─────────────────────────────
 // ZDZ_Privacy_View boots here, before after_setup_theme: its gate runs first of
@@ -257,12 +266,20 @@ ZDZ_LLM_Admin::boot();
 // has put in Privacy View.
 require_once get_template_directory() . '/inc/class-zdz-privacy-view.php';  // ZDZ_Privacy_View — deny-by-default surfaces and pseudonyms for one account; Zorderz → Privacy View look-up
 require_once get_template_directory() . '/inc/class-zdz-privacy-view-gate-file.php'; // ZDZ_Privacy_View_Gate_File — the optional must-use file that runs that gate before any plugin loads: status, an administrator's install / update / remove, Site Health
+require_once get_template_directory() . '/inc/class-zdz-privacy-asks.php';  // ZDZ_Privacy_Asks — such an account asks to see one photo; the administrator chosen on that page allows it for an hour or denies it
 require_once get_template_directory() . '/inc/class-zdz-price-book.php';    // ZDZ_Price_Book — the priced catalog over the Item Engine (grid schemes); costs admin-only; filled by the Identity Pack
+require_once get_template_directory() . '/inc/class-zdz-price-book-packages.php'; // ZDZ_Price_Book_Packages — one price for a whole job, its parts listed with a count
 require_once get_template_directory() . '/inc/class-zdz-price-book-admin.php'; // Zorderz → Price Book
+require_once get_template_directory() . '/inc/class-zdz-price-book-versions.php'; // ZDZ_Price_Book_Versions: every earlier price list, what changed, and bringing one back
+require_once get_template_directory() . '/inc/class-zdz-passkey.php';      // ZDZ_Passkey — an account in Privacy View confirms its sign-in with a passkey, when an administrator requires it; Zorderz → Privacy View
 ZDZ_Privacy_View::boot();
+ZDZ_Privacy_Asks::boot();
 ZDZ_Privacy_View_Gate_File::boot();
+ZDZ_Passkey::boot();
 ZDZ_Price_Book::boot();
+ZDZ_Price_Book_Packages::boot();
 ZDZ_Price_Book_Admin::init();
+ZDZ_Price_Book_Versions::boot();
 // ── end Privacy View and the price book ─────────────────────────────────
 
 // ── The assistant's kernel: ask-bar phrases and actions, each person's apps (BEGIN) ──
@@ -273,6 +290,8 @@ require_once get_template_directory() . '/inc/class-zdz-ask-phrases.php'; // ZDZ
 require_once get_template_directory() . '/inc/class-zdz-ask-actions.php'; // ZDZ_Ask_Actions — the work people do, said or typed, opens the app that does it (zdz_ask_actions)
 require_once get_template_directory() . '/inc/class-zdz-for-you.php';     // ZDZ_For_You — each person's apps by work hours and the hour; POST /zorderz/v1/for-you/reset
 ZDZ_For_You::init();
+require_once get_template_directory() . '/inc/class-zdz-work-week.php';   // ZDZ_Work_Week — when the business works, day by day (Zorderz, Settings, "When we work")
+ZDZ_Work_Week::init();
 add_action( 'wp_enqueue_scripts', function () {
 	if ( ! is_user_logged_in() || ! function_exists( 'wp_script_is' ) || ! wp_script_is( 'zdz-app-js', 'enqueued' ) ) {
 		return;
@@ -291,35 +310,47 @@ add_action( 'wp_enqueue_scripts', function () {
 }, 30 );
 // ── The assistant's kernel (END) ──
 
-// ── Backend infrastructure (no frontend changes) ──────────────
-// Adds ZDZ_User_Goals + ZDZ_Personal_Records classes and runs their
-// one-time DB migration. Purely additive — does NOT modify KPI metric
-// collection, cache keys, or any existing render path.
+// ── Goals, personal records, and the media every app shares ───
 require_once get_template_directory() . '/inc/class-zdz-user-goals.php';
 require_once get_template_directory() . '/inc/class-zdz-personal-records.php';
+require_once get_template_directory() . '/inc/class-zdz-file-stream.php'; // ZDZ_File_Stream: a file, or the stretch of it a video player asks for
 require_once get_template_directory() . '/inc/class-zdz-user-media.php'; // Shared media management for sketches, photos, documents
+require_once get_template_directory() . '/inc/class-zdz-team-files.php'; // ZDZ_Team_Files: the team's files are private media items
+require_once get_template_directory() . '/inc/class-zdz-visitor-door.php'; // ZDZ_Visitor_Door: what WordPress tells somebody who is not signed in, and whether the business shows its pages to visitors
+require_once get_template_directory() . '/inc/class-zdz-file-door.php'; // ZDZ_File_Door: /?zdz_file=, a stored file for whom it is, where the business's server sends its address there
+require_once get_template_directory() . '/inc/class-zdz-file-rule.php'; // ZDZ_File_Rule: that rule for the server, "Who opens a stored file" on Zorderz → Settings
+ZDZ_File_Door::boot();
+ZDZ_File_Rule::boot();
 require_once get_template_directory() . '/inc/class-zdz-media-share.php';  // ZDZ_Media_Share — per-recipient media share grants under the tokened media links
 require_once get_template_directory() . '/inc/class-zdz-media-marks.php';  // ZDZ_Media_Marks — drawings on a photo, kept apart from it: per-person layers, sharing, notes; /media/{id}/marks
 require_once get_template_directory() . '/inc/class-zdz-media-geocoder.php';   // EXIF inspector: offline reverse geocoder (privacy-first)
 require_once get_template_directory() . '/inc/class-zdz-media-exif.php';       // EXIF inspector: report builder
 require_once get_template_directory() . '/inc/class-zdz-media-exif-rest.php';  // EXIF inspector: GET /zorderz/v1/media/{id}/exif
 require_once get_template_directory() . '/inc/class-zdz-geocoder.php';         // ZDZ_Geocoder — forward geocoder + shared address cache-key contract (networked-off by default). Server-side only; coordinates never cross a client boundary.
-require_once get_template_directory() . '/inc/class-zdz-media-location.php';   // ZDZ_Media_Location — media-set location classifier (CATEGORICAL STATUS ONLY; closes the raw-centroid leak).
+require_once get_template_directory() . '/inc/class-zdz-place-names.php';      // ZDZ_Place_Names: the business's own list of places, for a photo's details
+require_once get_template_directory() . '/inc/class-zdz-geocoder-settings.php'; // ZDZ_Geocoder_Settings: which service finds addresses on the map (off until an administrator chooses)
+ZDZ_Place_Names::boot();
+ZDZ_Geocoder_Settings::boot();
+require_once get_template_directory() . '/inc/class-zdz-turned-off.php';       // Zorderz → Turned off as it ships: every feature that waits for a switch or a value, and whether it is on here
+ZDZ_Turned_Off::init();
+require_once get_template_directory() . '/inc/class-zdz-media-location.php';   // ZDZ_Media_Location — media-set location classifier (answers with one word, never a coordinate).
 require_once get_template_directory() . '/inc/class-zdz-magic-link-bridge.php'; // PWA magic login bridge
 require_once get_template_directory() . '/inc/class-zdz-login-next.php';         // ZDZ_Login_Next — signing in returns to the in-app page that asked for it (same-site, allow-listed paths only)
 require_once get_template_directory() . '/inc/class-zdz-signin-routes.php';      // ZDZ_Signin_Routes — sign-in codes kept per account, backup sign-in addresses, the one-time code a person gives; Zorderz → Sign-in routes
 ZDZ_Signin_Routes::boot();
 require_once get_template_directory() . '/inc/class-zdz-alert-router.php'; // Cross-plugin alert routing + notification delivery
-require_once get_template_directory() . '/inc/class-zdz-data-portability.php'; // v1.4.0: Company Data Export / Import (portability, backup, migration) under Tools -> Zorderz Data
+require_once get_template_directory() . '/inc/class-zdz-alert-grants-setting.php'; // ZDZ_Alert_Grants_Setting: "Notices for the field and the shop" on Zorderz -> Settings
+ZDZ_Alert_Grants_Setting::boot();
+require_once get_template_directory() . '/inc/class-zdz-data-portability.php'; // Company Data Export / Import (portability, backup, migration) under Tools -> Zorderz Data
 require_once get_template_directory() . '/inc/class-zdz-tour.php'; // the guided tour, offered once the sample company is loaded (ZDZ_Tour; player in assets/js/zdz-tour.js)
-require_once get_template_directory() . '/inc/class-zdz-apps-autoinstall.php'; // v1.6.0: one-upload onboarding — the active theme installs + activates the bundled apps plugin once, so a first install is a single upload
-require_once get_template_directory() . '/db/migrate-2.13.0.php';
-require_once get_template_directory() . '/db/migrate-2.17.1.php'; // zdz_user_media table
+require_once get_template_directory() . '/inc/class-zdz-site-clock.php'; // ZDZ_Site_Clock: Home asks an administrator for the time zone while nobody has set one
+ZDZ_Site_Clock::boot();
+require_once get_template_directory() . '/inc/class-zdz-apps-autoinstall.php'; // One-upload onboarding — the active theme installs + activates the bundled apps plugin once, so a first install is a single upload
+require_once get_template_directory() . '/db/migrate-goals-and-records.php'; // zdz_user_goals and zdz_personal_records tables
 require_once get_template_directory() . '/db/migrate-alert-router.php'; // zdz_notifications table
 require_once get_template_directory() . '/db/migrate-bell.php';         // the bell's first day: alerts older than 30 days marked read
 require_once get_template_directory() . '/db/migrate-places.php';       // zdz_places: the geocoder's permanent cache
-require_once get_template_directory() . '/db/migrate-2.20.3.php'; // clean deprecated zdz_pr_* user meta
-require_once get_template_directory() . '/db/migrate-2.20.4.php'; // zdz_user_media EXIF columns (captured_at, gps_lat, gps_lng)
+require_once get_template_directory() . '/db/migrate-privacy-asks.php'; // zdz_privacy_asks: the asks to see a photo (Privacy View)
 
 // Initialize PWA Magic Link Bridge (registers REST routes + login_redirect filter)
 ZDZ_Magic_Link_Bridge::get_instance();
@@ -327,10 +358,10 @@ ZDZ_Magic_Link_Bridge::get_instance();
 // Initialize View-As role switcher (registers hooks before 'init' fires)
 ZDZ_View_As::init();
 
-// v1.4.0: Company Data Export / Import (admin_menu + admin_post handlers)
+// Company Data Export / Import (admin_menu + admin_post handlers)
 ZDZ_Data_Portability::init();
 
-// v1.6.0: one-upload onboarding — install + activate the bundled apps plugin once.
+// One-upload onboarding — install + activate the bundled apps plugin once.
 ZDZ_Apps_AutoInstall::init();
 
 // Initialize Singleton Classes
@@ -412,42 +443,22 @@ remove_action( 'wp_head', 'wp_shortlink_wp_head', 10 );
 
 // Enqueue Scripts and Styles
 add_action( 'wp_enqueue_scripts', function() {
-	// ── FIX: $version was resolving to EMPTY on the live site. ──
-	// Live evidence: every theme asset shipped as `?ver=.1781587569` — note the
-	// LEADING DOT with no version before it — and assets passing the bare
-	// $version (lucide, dashboard-personalization) shipped as `?ver=7.0`, i.e.
-	// WordPress had substituted the WP-core fallback because the value was empty.
-	// wp_get_theme()->get('Version') can return '' this early/under some stacking
-	// (object cache / theme-root timing on WP Engine), which (a) made the ?ver=
-	// malformed and (b) — combined with the year-long max-age on these assets —
-	// froze every browser onto one cache key that never changes, so a deployed
-	// fix could never reach an already-cached visitor. Pin an explicit constant
-	// and harden the fallbacks so ?ver= is ALWAYS well-formed and content-keyed.
+	// get( 'Version' ) can be '' this early on some hosts; WordPress would then put its own version after ?ver=, which
+	// no update of the theme changes.
 	$version = wp_get_theme()->get( 'Version' );
 	if ( ! is_string( $version ) || $version === '' ) {
 		$version = ZDZ_THEME_VER_FLOOR; // single source — see the constant's docblock
 	}
 
-	// ── (hardened): Content-based cache-busting for the theme's
-	// OWN assets. Versioning by the theme version string alone lets a CDN /
-	// NitroPack / PWA service-worker keep serving an OLD app.js after a deploy if
-	// the ?ver= didn't change. Append the file's modification time so the ?ver=
-	// changes the instant a file's content changes — no manual bump required, and
-	// every cache layer is forced to re-fetch. If filemtime() fails, fall back to
-	// the version string (never to empty, which is what caused the frozen cache).
-	// Applies only to local theme files (skips vendored/CDN assets).
+	// The theme's own files carry the time they last changed (?ver=<version>.<time>), so every cache takes a changed file
+	// at once. No time to be had: the version alone.
 	$asset_ver = function( $rel_path ) use ( $version ) {
 		$abs   = get_template_directory() . $rel_path;
 		$mtime = @filemtime( $abs );
 		return $mtime ? ( $version . '.' . $mtime ) : $version;
 	};
 
-	// ── Performance — self-host Inter fonts and Lucide icons.
-	// Eliminates three external CDN dependencies (fonts.googleapis.com,
-	// fonts.gstatic.com, cdn.jsdelivr.net) that were render-blocking and
-	// added 1-8 seconds on slow cellular connections. Font files now live
-	// in assets/fonts/, Lucide UMD bundle in assets/js/vendor/.
-	// The old preconnect hints are removed — no external CDNs needed.
+	// The font (Inter) and the icons (Lucide) come from the theme itself: no other server is asked before the page is drawn.
 	wp_enqueue_style( 'zdz-fonts', get_template_directory_uri() . '/assets/css/fonts.css', [], $asset_ver( '/assets/css/fonts.css' ) );
 	wp_enqueue_script( 'zdz-lucide', get_template_directory_uri() . '/assets/js/vendor/lucide.min.js', [], $version, true );
 
@@ -457,10 +468,6 @@ add_action( 'wp_enqueue_scripts', function() {
 	if ( class_exists( 'ZDZ_App_Groups' ) ) {
 		wp_add_inline_style( 'zdz-app-css', ZDZ_App_Groups::css_vars() ); // the five group colours + the reserved "needs you" colour
 	}
-
-	// ── Resource preloading is handled by NitroPack ──
-	// NitroPack analyzes real page loads and generates optimal preload
-	// hints automatically. Manual preloads would duplicate its work.
 
 	wp_enqueue_script( 'zdz-overlay-escape-js', get_template_directory_uri() . '/assets/js/overlay-escape.js', [], $asset_ver( '/assets/js/overlay-escape.js' ), true );
 	wp_enqueue_script( 'zdz-app-js', get_template_directory_uri() . '/assets/js/app.js', ['zdz-lucide', 'zdz-overlay-escape-js'], $asset_ver( '/assets/js/app.js' ), true );
@@ -498,6 +505,12 @@ add_action( 'wp_enqueue_scripts', function() {
 		wp_enqueue_style( 'zdz-tour-css', get_template_directory_uri() . '/assets/css/zdz-tour.css', [ 'zdz-app-css' ], $asset_ver( '/assets/css/zdz-tour.css' ) );
 		wp_enqueue_script( 'zdz-tour-js', get_template_directory_uri() . '/assets/js/zdz-tour.js', [ 'zdz-bridge-js' ], $asset_ver( '/assets/js/zdz-tour.js' ), true );
 	}
+	// "Set your clock", on an administrator's Home while the site has no time zone; its card looks like the tour's.
+	if ( class_exists( 'ZDZ_Site_Clock' ) && ZDZ_Site_Clock::page_needs( get_current_user_id() ) ) {
+		wp_enqueue_style( 'zdz-tour-css', get_template_directory_uri() . '/assets/css/zdz-tour.css', [ 'zdz-app-css' ], $asset_ver( '/assets/css/zdz-tour.css' ) );
+		wp_enqueue_script( 'zdz-site-clock-js', get_template_directory_uri() . '/assets/js/site-clock.js', [ 'zdz-app-js' ], $asset_ver( '/assets/js/site-clock.js' ), true );
+		wp_localize_script( 'zdz-site-clock-js', 'zdzClockCard', ZDZ_Site_Clock::for_js() );
+	}
 
 	// EXIF inspector: on-demand photo metadata panel. CSS depends on
 	// zdz-app-css for the shared design tokens; JS depends on zdz-app-js so the
@@ -517,9 +530,8 @@ add_action( 'wp_enqueue_scripts', function() {
 		true
 	);
 
-	// optional personalization layer — drag-reorder KPI cards
-	// and Personal Records strip. Self-contained; fails closed via its
-	// own sessionStorage kill switch if anything goes wrong.
+	// Dragging the home tiles into another order, and the strip of personal records. It switches itself off for the
+	// session when something in it fails.
 	wp_enqueue_style(
 		'zdz-dashboard-personalization-css',
 		get_template_directory_uri() . '/assets/css/dashboard-personalization.css',
@@ -555,19 +567,12 @@ add_action( 'wp_enqueue_scripts', function() {
 		$effective_role = ZDZ_View_As::get_emulated_role();
 	}
 
-	// ── Shared-kiosk greeting alias (zdz_general) ───────────────────────────
-	// Never greet the workshop iPad by the literal shared login name
-	// ("General"). Because the account is touched by everyone in the shop, the
-	// header should read the company name (or a neutral "there") instead.
-	// We override $first_name at the PHP layer so the alias is server-
-	// controlled and renderGreeting() in app.js — which prints
-	// state.user.firstName (i.e. zdzData.userFirstName) — needs no special
-	// case. Keyed on the EFFECTIVE role so an admin using View-As to preview
-	// the kiosk sees the alias too. Filterable for easy tuning.
+	// The shared device greets by the business's name, not by its account's ("General"): everybody uses it. The role in
+	// effect decides, so an administrator previewing it sees the same. Filter zdz_general_greeting_name.
 	if ( 'zdz_general' === $effective_role ) {
 		$first_name = apply_filters(
 			'zdz_general_greeting_name',
-			get_bloginfo( 'name' ) ?: 'there'   // → "Good afternoon, Zorderz" or "… there"
+			( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::name() : get_bloginfo( 'name' ) ) ?: 'there'   // "Good afternoon, Example Co", or "... there"
 		);
 	}
 
@@ -600,6 +605,7 @@ add_action( 'wp_enqueue_scripts', function() {
 		'userId'         => $user_id,
 		'userRole'       => $effective_role,
 		'userRoleLabel'  => $role_label,
+		'privacyView'    => ZDZ_Privacy_View::is_on( $user_id ), // this page is an account's in Privacy View (its photos can be asked for; nothing of its home is kept in the browser)
 		'isAdmin'        => $is_admin,
 		'userName'       => $display_name,
 		'userInitial'    => $initial,
@@ -623,14 +629,15 @@ add_action( 'wp_enqueue_scripts', function() {
 		'askHint'        => ZDZ_Orchestrator::quick_hint_pattern(),
 		// ── end home screen ──
 		'themeVersion'   => $version,
+		'homeUrl'        => home_url( '/' ),
+		'adminUrl'       => admin_url(),
 		'logoutUrl'      => wp_logout_url( home_url( '/login/' ) ),
 		'userFirstName'  => $first_name,
 		'customLogoUrl'  => $custom_logo_url,
 		'logoLight'      => $logo_light,
 		'logoDark'       => $logo_dark,
 		'logoVertical'   => $logo_vertical,
-		'reviewBridge'   => ( new ZDZ_Core_ReviewBridge() )->is_configured(), //
-		'gameAvailable'  => defined( 'ZG_PLUGIN_URL' ), // true when the Game app is loaded (the constant its entry file defines) — read this flag instead of sniffing the DOM for the game
+		'reviewBridge'   => ( new ZDZ_Core_ReviewBridge() )->is_configured(),
 		'dataPermissions' => class_exists( 'ZDZ_Data_Permissions' ) ? ZDZ_Data_Permissions::resolve( $user_id ) : [], // Cross-plugin data permissions for frontend gating
 		// Kiosk / Demo mode flags. These are computed against the
 		// REAL (cookie-authenticated) administrator — NOT the switched runtime
@@ -695,8 +702,7 @@ add_action( 'wp_enqueue_scripts', function() {
  * Virtual /sw.js endpoint: serves the theme's sw.js from root scope.
  */
 add_action( 'template_redirect', function () {
-	$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
-	$path        = trim( parse_url( $request_uri, PHP_URL_PATH ), '/' );
+	$path = trim( zdz_request_path(), '/' );
 
 	// Many managed hosts configure nginx to serve *.js paths statically and to
 	// 404 a .js URL that has no physical file, without ever consulting
@@ -741,8 +747,7 @@ add_action( 'template_redirect', function () {
  * layer (host page cache, optimisation plugin, browser HTTP cache) can pin it.
  */
 add_action( 'template_redirect', function () {
-	$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
-	$path        = trim( parse_url( $request_uri, PHP_URL_PATH ), '/' );
+	$path = trim( zdz_request_path(), '/' );
 	if ( 'zdz-version' !== $path ) {
 		return;
 	}
@@ -753,17 +758,28 @@ add_action( 'template_redirect', function () {
 		$theme_ver = ZDZ_THEME_VER_FLOOR; // single source — see the constant's docblock
 	}
 
-	$out = array( 'theme' => (string) $theme_ver );
-	foreach ( array(
+	$out  = array( 'theme' => (string) $theme_ver );
+	$list = array(
+		'apps' => 'ZDZ_APPS_VERSION', // the apps come in one bundle: a theme that is newer than its apps shows here
 		'zana' => 'ZANA_VERSION',
 		'zest' => 'ZEST_VERSION',
 		'zcc'  => 'ZCC_VERSION',
 		'zsch' => 'ZSCH_VERSION',
 		'zim'  => 'ZIM_VERSION',
 		'zdzpvg' => 'ZDZ_PV_GATE_VERSION', // the Privacy View early gate, when its must-use file is installed
-	) as $key => $const ) {
-		if ( defined( $const ) ) {
-			$out[ $key ] = (string) constant( $const );
+	);
+	/**
+	 * What /zdz-version tells beside the theme: short name => the name of a constant ('MY_APP_VERSION' or
+	 * 'My_App::VERSION'). A business's own app adds itself here. An answer that is no list is not taken, so nobody can
+	 * silence the page by mistake. Nothing is loaded for it and nothing is read from the database.
+	 */
+	$more = apply_filters( 'zdz_version_components', $list );
+	foreach ( is_array( $more ) && $more ? $more : $list as $key => $const ) {
+		if ( ! is_string( $const ) || ! preg_match( '/^(?:([A-Za-z_\\\\][\w\\\\]*)::)?[A-Za-z_]\w*$/', $const, $m ) || ( ! empty( $m[1] ) && ! class_exists( $m[1], false ) ) ) {
+			continue;
+		}
+		if ( defined( $const ) && is_scalar( constant( $const ) ) && 'theme' !== $key ) {
+			$out[ sanitize_key( (string) $key ) ] = (string) constant( $const );
 		}
 	}
 
@@ -781,6 +797,9 @@ add_action( 'template_redirect', function () {
 // cannot be served on some hosts). Default scope for a root-level script URL
 // is '/', and the route also sends Service-Worker-Allowed: /.
 add_action( 'wp_footer', function () {
+	if ( ! is_user_logged_in() && class_exists( 'ZDZ_Visitor_Door' ) && ZDZ_Visitor_Door::opens() ) {
+		return; // a page of the business's website, not the app
+	}
 	// Same empty-version hardening as the enqueue callback (see ZDZ_THEME_VER_FLOOR).
 	$zdz_boot_ver = wp_get_theme()->get( 'Version' );
 	if ( ! is_string( $zdz_boot_ver ) || $zdz_boot_ver === '' ) {
@@ -837,14 +856,42 @@ add_action( 'wp_footer', function () {
 		// (window.__zdzReg).
 		var lastCheck = Date.now();
 		var verNagged = false;
-		function zdzVersionPing() {
+		// An ordinary reload may bring the same kept page again (a phone's own store, a page cache), so the address
+		// changes: "cb" is a name every gate of this site lets through.
+		function zdzBustReload() {
+			try {
+				var u = new URL(window.location.href);
+				u.searchParams.set('cb', Date.now().toString(36));
+				window.location.replace(u.toString());
+			} catch (e) { window.location.reload(); }
+		}
+		// Somebody who has begun is never interrupted: a box with the cursor in it, or anything typed or picked since the
+		// page opened, wherever the cursor is now.
+		var began = false;
+		['input', 'change'].forEach(function (what) { document.addEventListener(what, function () { began = true; }, true); });
+		function zdzBusy() {
+			var el = document.activeElement, tag = el ? String(el.tagName || '').toLowerCase() : '';
+			return began || tag === 'input' || tag === 'textarea' || tag === 'select' || !!(el && el.isContentEditable);
+		}
+		// Once per version in six hours: where the new page does not come even so, the phone must not load for ever.
+		function zdzOnceFor(version) {
+			try {
+				var was = JSON.parse(localStorage.getItem('zdz_fresh_reload') || 'null');
+				if (was && was.v === version && Date.now() - (was.t || 0) < 6 * 60 * 60 * 1000) { return false; }
+				localStorage.setItem('zdz_fresh_reload', JSON.stringify({ v: version, t: Date.now() }));
+				return true;
+			} catch (e) { return false; }   // no storage to remember it in: the pill asks
+		}
+		// atOpening: the look just after the page opened. A page from before an update heals itself then; later on it asks.
+		function zdzVersionPing(atOpening) {
 			if (verNagged || !bootVer) return;
-			fetch('/zdz-version', { cache: 'no-store', credentials: 'same-origin' })
+			fetch(<?php echo wp_json_encode( (string) wp_parse_url( home_url( '/zdz-version' ), PHP_URL_PATH ) ); ?>, { cache: 'no-store', credentials: 'same-origin' })
 				.then(function (r) { return r.ok ? r.json() : null; })
 				.then(function (j) {
 					if (j && j.theme && j.theme !== bootVer) {
+						if (atOpening === true && !zdzBusy() && zdzOnceFor(j.theme)) { zdzBustReload(); return; }
 						verNagged = true;
-						zdzUpdateToast(function () { window.location.reload(); });
+						zdzUpdateToast(zdzBustReload);
 					}
 				})
 				.catch(function () {});
@@ -858,12 +905,12 @@ add_action( 'wp_footer', function () {
 		}
 		document.addEventListener('visibilitychange', function () { zdzFreshnessCheck(false); });
 		setInterval(function () { zdzFreshnessCheck(true); }, 60 * 60 * 1000);
-		setTimeout(zdzVersionPing, 20000); // first ping shortly after boot
+		setTimeout(function () { zdzVersionPing(true); }, 10000);
 
 		// ── SW registration (gated; see PHP note above) ─────────────────
 		var SW_ON = <?php echo $zdz_sw_on ? 'true' : 'false'; ?>;
 		if (SW_ON && 'serviceWorker' in navigator) {
-		navigator.serviceWorker.register('/zdz-sw', { scope: '/', updateViaCache: 'none' }).then(function (reg) {
+		navigator.serviceWorker.register(<?php echo wp_json_encode( (string) wp_parse_url( home_url( '/zdz-sw' ), PHP_URL_PATH ) ); ?>, { scope: <?php echo wp_json_encode( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ); ?>, updateViaCache: 'none' }).then(function (reg) {
 			window.__zdzReg = reg;
 			try {
 				// ── UPDATE FLOW ──
@@ -923,12 +970,13 @@ add_action( 'wp_footer', function () {
 
 /* ── Logged-in HTML must never be cached by the device ──
  * Devices can reuse a CACHED dashboard shell for days: an iOS home-screen PWA
- * keeps serving its locally cached HTML (with a long-stale baked nonce and old
- * ?ver= script URLs), so plugin updates and fresh nonces never reach the
- * device (server-side purges can't touch a device's own HTTP cache). Send
+ * keeps serving its locally cached HTML, with a nonce that has run out and
+ * script URLs from before an update, and purging a server cache cannot reach a
+ * device's own HTTP cache. Send
  * explicit no-cache headers on logged-in front-end page loads so browsers and
- * PWAs revalidate the shell on every launch. Anonymous traffic is untouched: a
- * page cache keeps caching it exactly as before. (Belt and braces: the service
+ * PWAs revalidate the shell on every launch. A visitor's pages are untouched: a
+ * page cache may keep them, except those with a form, which say so themselves
+ * (ZDZ_Form_Keys::not_kept()). (Belt and braces: the service
  * worker also fetches navigations network-first with an HTTP-cache bypass;
  * this header makes the non-SW first load correct too.)
  */
@@ -962,25 +1010,15 @@ add_filter( 'script_loader_tag', function( $tag, $handle ) {
 		$tag = str_replace( ' src=', ' defer src=', $tag );
 	}
 
-	// ── NitroPack Strong mode — protect the SPA boot chain ──
-	// NitroPack Strong defers JavaScript (adds `defer` attribute) and may
-	// combine or reorder scripts for performance. This is safe for most
-	// sites, but the SPA boot chain has strict dependency ordering:
-	//   zdz-lucide must load before zdz-app-js (app.js calls lucide.createIcons)
-	//   zdz-app-js must load before zdz-bridge-js (bridge reads window state)
-	//
-	// Excluding these from NitroPack's JS pipeline ensures the boot chain
-	// executes exactly as WordPress enqueued it — no combining, reordering,
-	// or additional deferral that could break the dependency sequence.
-	//
-	// The nitro-exclude class is NitroPack's inline exclusion signal.
-	// ALSO add these patterns to NitroPack → Settings → Exclusions:
-	//   lucide.min.js
-	//   app.js
-	//   bridge.js
-	$nitro_critical = [ 'zdz-lucide', 'zdz-app-js', 'zdz-bridge-js' ];
-	if ( in_array( $handle, $nitro_critical, true ) ) {
-		$tag = str_replace( '<script ', '<script class="nitro-exclude" ', $tag );
+	// ── The boot chain runs in the order WordPress enqueued it ──
+	// An optimisation plugin may defer, combine or reorder scripts, but these depend on each other:
+	//   zdz-lucide before zdz-app-js (app.js calls lucide.createIcons)
+	//   zdz-app-js before zdz-bridge-js (bridge reads window state)
+	// The marks below are the ones Autoptimize, WP Rocket, SG Optimizer, Cloudflare's Rocket Loader and
+	// NitroPack read as "leave this script alone". A plugin that has a list of its own to fill in wants
+	// lucide.min.js, app.js and bridge.js on it.
+	if ( in_array( $handle, [ 'zdz-lucide', 'zdz-app-js', 'zdz-bridge-js' ], true ) ) {
+		$tag = str_replace( '<script ', '<script class="nitro-exclude" data-no-optimize="1" data-no-defer="1" data-cfasync="false" ', $tag );
 	}
 
 	return $tag;
@@ -991,26 +1029,14 @@ add_filter( 'script_loader_tag', function( $tag, $handle ) {
  * Switching them to media="print" with an onload swap to "all" lets the
  * browser download them without blocking rendering.
  *
- * Core CSS (zdz-fonts, zdz-style, zdz-app-css) is LEFT as normal
- * render-blocking. NitroPack (Strong mode) handles CSS optimization for
- * the authenticated SPA — it extracts critical above-the-fold CSS, inlines
- * it, and defers the rest. This is smarter than blanket deferral because
- * NitroPack knows which CSS rules are actually needed above the fold from
- * its page analysis. We only defer secondary/plugin CSS that NitroPack
- * might not recognise as non-critical.
+ * Core CSS (zdz-fonts, zdz-style, zdz-app-css) stays render-blocking: the first
+ * paint needs it.
  *
  * App CSS (Messaging zim-*, Game zg-*, Estimates zest-*, Leads zl-*,
  * Invoices zic-*) is also deferred via prefix match: these apps' styles are
  * only needed when their specific sub-view is active, well after first paint.
  */
 add_filter( 'style_loader_tag', function( $tag, $handle ) {
-	// Core theme CSS — let NitroPack handle these
-	$nitro_handles = [ 'zdz-fonts', 'zdz-style', 'zdz-app-css' ];
-	if ( in_array( $handle, $nitro_handles, true ) ) {
-		return $tag; // NitroPack will optimize these
-	}
-
-	// Secondary CSS — defer ourselves (NitroPack may not know these are non-critical)
 	$lazy_handles = [
 		'zdz-bug-reporter-css',
 		'zdz-dashboard-personalization-css',
@@ -1054,9 +1080,8 @@ add_action( 'template_redirect', function() {
 		return;
 	}
 
-	// Allow health-check and ACME/SSL-verification requests through.
-	$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
-	if ( strpos( $request_uri, '/.well-known/' ) !== false ) {
+	// Health checks, and the checks before a certificate is issued.
+	if ( zdz_is_well_known_request() ) {
 		return;
 	}
 
@@ -1065,21 +1090,28 @@ add_action( 'template_redirect', function() {
 		return;
 	}
 
-	$path = trim( parse_url( $request_uri, PHP_URL_PATH ), '/' );
+	$path = trim( zdz_request_path(), '/' );
 	if ( $path === 'login' || $path === 'register' ) {
 		return;
 	}
 
 	if ( ! is_user_logged_in() ) {
+		// A page of the business's own website, where it shows those to visitors.
+		if ( class_exists( 'ZDZ_Visitor_Door' ) && ZDZ_Visitor_Door::opens() ) {
+			return;
+		}
 		// An in-app page opened signed out (a vault document, say) is remembered, so signing in
 		// comes back to it. ZDZ_Login_Next keeps only an allow-listed, same-site path.
 		if ( class_exists( 'ZDZ_Login_Next' ) ) {
-			ZDZ_Login_Next::remember( (string) parse_url( $request_uri, PHP_URL_PATH ) );
+			ZDZ_Login_Next::remember( zdz_request_path() );
 		}
 		// Serve the login page directly with HTTP 200 instead of redirecting (HTTP 302).
-		// Redirects block WP Engine SSL certificate provisioning because the
-		// verification system cannot follow redirect chains to validate the domain.
+		// A host that checks a domain before it issues a certificate may not follow a
+		// redirect.
 		status_header( 200 );
+		if ( ! headers_sent() ) {
+			header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) ); // WordPress has said "a feed" already where one was asked for
+		}
 		include get_theme_file_path( 'page-login.php' );
 		exit;
 	}
@@ -1141,7 +1173,7 @@ add_action( 'customize_register', function( $wp_customize ) {
 	] );
 	$wp_customize->add_control( new WP_Customize_Image_Control( $wp_customize, 'zdz_logo_vertical', [
 		'label'       => __( 'Logo: Vertical / Square (Sidebar)', 'zorderz' ),
-		'description' => __( 'Portrait or 1:1 logo for the sidebar navigation. Recommended: T on top, company name below. Used on tablet/desktop where the nav is a vertical sidebar. Falls back to the standard logo if not set.', 'zorderz' ),
+		'description' => __( 'Portrait or 1:1 logo for the sidebar navigation. Used on tablet/desktop where the nav is a vertical sidebar. Falls back to the standard logo if not set.', 'zorderz' ),
 		'section'     => 'zdz_logos',
 	] ) );
 } );
@@ -1183,8 +1215,8 @@ add_action( 'after_switch_theme', function() {
 
 /* ── Fresh-nonce endpoint for widget keepalive ──
  * Installed PWAs hold their auth cookie for days, but WP nonces expire in
- * 12–24h — the root of the "mysteriously logged out / quietly stopped
- * saving" class. Widgets (the Scheduler; Analytics has its own twin) call
+ * 12–24h, and a page left open past that quietly stops saving. Widgets (the
+ * Scheduler; Analytics has its own twin) call
  * this on a 6h timer + on foreground to keep a live REST nonce. Cookie-auth
  * only; minting a nonce for the logged-in user is exactly what a page load
  * does, so this exposes nothing new. */
@@ -1210,11 +1242,11 @@ add_action( 'wp_ajax_zdz_fresh_nonce', $zdz_fresh_nonce );
  * 1. A password reset kills every OTHER session for that user — a stolen
  *    or shared login can be evicted by resetting the password.
  * 2. Admin-capable accounts get a capped "remember me" (3 days instead of
- *    14) — the roles that can see pay data shouldn't ride month-old
- *    cookies on a lost phone. Field/kiosk roles keep the long cookie
- *    (convenience is the point on the shop iPad).
- * NOTE: a managed host may set its own auth cookie (for example wpe-auth on
- * WP Engine). It is platform-managed: never build logic on it. */
+ *    14): an account that can see pay data shouldn't ride a month-old cookie
+ *    on a lost phone. Everyone else, the shared device included, keeps the
+ *    long one.
+ * NOTE: a managed host may set an auth cookie of its own. It is the host's:
+ * never build logic on it. */
 add_action( 'after_password_reset', function ( $user ) {
 	if ( $user instanceof WP_User ) {
 		$manager = WP_Session_Tokens::get_instance( $user->ID );
@@ -1290,10 +1322,9 @@ add_action( 'admin_print_scripts', function () {
 
 /**
  * ── Business Profile: dynamic PWA manifest ────────────────────────────
- * The manifest was a static file with a fixed name and colours that ignored
- * the profile, and a path to a theme folder that no longer existed. It is now generated from the
- * Business Profile and served at /zdz-manifest.json (extension-less routes are
- * unreliable on some managed hosts, so this one keeps its extension).
+ * The name, colours and icons a home screen shows come from the Business Profile,
+ * so the manifest is generated and served at /zdz-manifest.json (extension-less
+ * routes are unreliable on some managed hosts, so this one keeps its extension).
  *
  * It is served to everyone, signed in or not, ahead of the access control below.
  * Browsers fetch a manifest WITHOUT cookies (unless the link asks for credentials),

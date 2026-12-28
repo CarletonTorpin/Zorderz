@@ -18,7 +18,7 @@
  *     under the old one (a job's rows and the options table alike), and then the old key's line can go;
  *   - a key id made of digits only is still a key id (PHP turns such an array key into a number).
  *
- * Made-up keys only, drawn on every run. Neutral data only.
+ * Made-up keys only, drawn on every run.
  *
  * @package Zorderz\Tests
  */

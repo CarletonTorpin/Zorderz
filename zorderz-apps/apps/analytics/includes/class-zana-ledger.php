@@ -12,6 +12,8 @@
  *      after two years in a row with nothing in them. Payments: once a day the current year is read again whole (in
  *      January the year before too, and one older year in rotation), and a payment that read did not return is removed:
  *      a payment deleted or moved to another month leaves no trace.
+ *      And the documents this site changed itself, read by their id: such a change does not move the billing system's
+ *      "updated" time, so it would never come with what changed (ZANA_Ledger_Own).
  *   2. When the derivation rules change (ZANA_Ledger_Rules::signature(), or the catalog's version), every document is
  *      read once more and only its derived columns (lead source, brands, salesperson, town, postal code, mix, due and
  *      paid dates) are rewritten where they differ. The copy stays complete while it runs.
@@ -84,6 +86,9 @@ class ZANA_Ledger {
 
 	public static function boot(): void {
 		ZANA_Ledger_Store::maybe_install();
+		if ( class_exists( 'ZANA_Ledger_Own' ) ) {
+			ZANA_Ledger_Own::boot();
+		}
 		add_action( self::CRON_HOOK, array( __CLASS__, 'cron' ) );
 		add_action( 'init', array( __CLASS__, 'ensure_scheduled' ) );
 		add_filter( 'zjob_order_job_invoice', array( __CLASS__, 'job_invoice_number' ), 10, 2 );
@@ -142,7 +147,7 @@ class ZANA_Ledger {
 				'updated_since' => null,   // Y-m-d: the what-changed cursor
 				'rows'          => 0,
 				'last_ok'       => null,   // UTC "Y-m-d H:i:s" of the last good pass
-				'caught_up_at'  => null,   // UTC: when a pass last read every change there was
+				'caught_up_at'  => null,   // UTC: every change made before this moment is in the copy (the start of the last cycle read to its end)
 				'last_error'    => '',
 				'relabel_v'     => '',     // the rules the stored derived columns match
 				'relabel_target' => '',
@@ -154,6 +159,8 @@ class ZANA_Ledger {
 				'relabel_done_at' => null,
 				'relabel_error' => '',
 				'backfill_rules' => '',
+				'stages_v'      => '',     // invoices, estimates: the version of the stage facts every stored document has (STAGES)
+				'backfill_stages' => '',
 				'reread_on'     => '',     // payments: the day (UTC) the current year was last read again whole
 				'reread_year'   => null,   // ...the year being read again
 				'reread_page'   => 1,
@@ -248,15 +255,26 @@ class ZANA_Ledger {
 						$s[ $kind ]['last_ok']    = self::utc();
 						$s[ $kind ]['last_error'] = '';
 						$steps[] = $kind . ': ' . $n . ' rows';
+						if ( class_exists( 'ZANA_Billing_Down' ) ) {
+							ZANA_Billing_Down::ok();   // it answered: the chat asks it again
+						}
 					} catch ( \Throwable $e ) {
 						$failed = true;
-						$s[ $kind ]['last_error'] = substr( $e->getMessage(), 0, 300 );
+						$s[ $kind ]['last_error'] = self::cut( $e->getMessage(), 300 );
 						$steps[] = $kind . ' error';
-						error_log( 'Zorderz Analytics ledger: the ' . $kind . ' sync failed: ' . $e->getMessage() );
+						error_log( 'Zorderz Analytics ledger: the ' . $kind . ' sync failed: ' . ZANA_Log_Words::why( $e ) );
 					}
 					self::save_state( $s );
 				}
-				if ( ! $failed && self::relabel_pending( $s ) ) {
+				if ( ! $failed && class_exists( 'ZANA_Ledger_Own' ) && self::time_left( $fb_deadline, 6 ) ) {
+					$n = ZANA_Ledger_Own::read( $fb, static function () use ( $fb_deadline ) {
+						return self::time_left( $fb_deadline, 6 );
+					}, $ctx, self::timeout( $fb_deadline ) );
+					if ( $n > 0 ) {
+						$steps[] = 'changed here: ' . $n . ' read again';
+					}
+				}
+				if ( ! $failed && ( self::relabel_pending( $s ) || self::stages_pending( $s ) ) ) {
 					$rl_deadline = ( $ns_early && ! empty( $s['leads']['enabled'] ) ) ? $deadline - self::CRM_RESERVE : $deadline;
 					try {
 						$n = self::relabel_fb( $fb, $s, $rl_deadline, $ctx );
@@ -264,7 +282,7 @@ class ZANA_Ledger {
 					} catch ( \Throwable $e ) {
 						$failed = true;
 						$steps[] = 're-derive error';
-						error_log( 'Zorderz Analytics ledger: re-deriving the stored labels failed: ' . $e->getMessage() );
+						error_log( 'Zorderz Analytics ledger: re-deriving the stored labels failed: ' . ZANA_Log_Words::why( $e ) );
 					}
 					self::save_state( $s );
 				}
@@ -281,9 +299,9 @@ class ZANA_Ledger {
 					$steps[] = 'leads: ' . $n . ' rows';
 				} catch ( \Throwable $e ) {
 					$failed = true;
-					$s['leads']['last_error'] = substr( $e->getMessage(), 0, 300 );
+					$s['leads']['last_error'] = self::cut( $e->getMessage(), 300 );
 					$steps[] = 'leads error';
-					error_log( 'Zorderz Analytics ledger: the CRM leads sync failed: ' . $e->getMessage() );
+					error_log( 'Zorderz Analytics ledger: the CRM leads sync failed: ' . ZANA_Log_Words::why( $e ) );
 				}
 				self::save_state( $s );
 			} elseif ( ! $ns ) {
@@ -306,7 +324,7 @@ class ZANA_Ledger {
 					return true;
 				}
 			}
-			if ( self::relabel_pending( $s ) ) {
+			if ( self::relabel_pending( $s ) || self::stages_pending( $s ) ) {
 				return true;
 			}
 		}
@@ -372,9 +390,10 @@ class ZANA_Ledger {
 			}
 			if ( (int) $st['inc_list'] >= count( $lists ) ) {
 				// Done: next time from a day before this cycle began (the billing system filters by date; a little is read
-				// twice, which is harmless).
+				// twice, which is harmless). The copy is complete up to the moment the cycle BEGAN: a document changed while it
+				// ran may have been on a page already read.
 				$st['updated_since'] = gmdate( 'Y-m-d', (int) $st['inc_started'] - DAY_IN_SECONDS );
-				$st['caught_up_at']  = self::utc();
+				$st['caught_up_at']  = self::utc( (int) $st['inc_started'] );
 				$st['inc_started']   = 0;
 				$st['inc_list']      = 0;
 				$st['inc_page']      = 1;
@@ -389,7 +408,8 @@ class ZANA_Ledger {
 				$st['vis']            = 0;
 				$st['year_seen']      = 0;
 				$st['empty_years']    = 0;
-				$st['backfill_rules'] = self::rules_version();
+				$st['backfill_rules']  = self::rules_version();
+				$st['backfill_stages'] = self::STAGES;
 				if ( empty( $st['updated_since'] ) ) {
 					$st['updated_since'] = gmdate( 'Y-m-d', self::now() - DAY_IN_SECONDS );
 				}
@@ -420,6 +440,9 @@ class ZANA_Ledger {
 						if ( self::rules_version() === (string) $st['backfill_rules'] && null === $st['relabel_year'] ) {
 							$st['relabel_v'] = self::rules_version();
 						}
+						if ( self::STAGES === (string) $st['backfill_stages'] ) {
+							$st['stages_v'] = self::STAGES;
+						}
 					} else {
 						$st['year']      = $y - 1;
 						$st['page']      = 1;
@@ -439,6 +462,9 @@ class ZANA_Ledger {
 	public static function upsert_fb( string $kind, array $items, array $ctx = array() ): int {
 		$n     = 0;
 		$store = self::store();
+		if ( 'invoices' === $kind && ! empty( $ctx['override'] ) && class_exists( 'ZCC_Attribution' ) && method_exists( 'ZCC_Attribution', 'ready_docs' ) ) {
+			ZCC_Attribution::ready_docs( $items );
+		}
 		foreach ( $items as $doc ) {
 			if ( ! is_array( $doc ) ) {
 				continue;
@@ -467,10 +493,17 @@ class ZANA_Ledger {
 			'rules'     => ZANA_Ledger_Rules::get(),
 			'rep_codes' => class_exists( 'ZANA_Ledger_Access' ) ? array_keys( ZANA_Ledger_Access::rep_map() ) : array(),
 		);
-		if ( class_exists( 'ZCC_Rep_Overrides' ) && method_exists( 'ZCC_Rep_Overrides', 'get_code' ) ) {
+		if ( class_exists( 'ZCC_Attribution' ) && method_exists( 'ZCC_Attribution', 'given_code' ) ) {
+			$ctx['override'] = array( 'ZCC_Attribution', 'given_code' );   // whose sale Commission says it is, where the location line names nobody
+		} elseif ( class_exists( 'ZCC_Rep_Overrides' ) && method_exists( 'ZCC_Rep_Overrides', 'get_code' ) ) {
 			$ctx['override'] = array( 'ZCC_Rep_Overrides', 'get_code' );
 		}
 		return $ctx;
+	}
+
+	/** The billing system's word for how an invoice stands, with one word for paid: also when it was collected from a saved card. */
+	private static function pay_word( string $word ): string {
+		return method_exists( 'ZDZ_Compensation', 'is_paid_word' ) && ZDZ_Compensation::is_paid_word( $word ) ? 'paid' : $word;
 	}
 
 	public static function invoice_row( array $inv, array $ctx = array() ): ?array {
@@ -484,7 +517,8 @@ class ZANA_Ledger {
 		$enr    = ZANA_Ledger_Enrich::document( $inv, $rules, $ctx );
 		return array(
 			'invoice_id'     => $id,
-			'invoice_number' => substr( (string) ( $inv['invoice_number'] ?? '' ), 0, 40 ),
+			'invoice_number' => self::cut( (string) ( $inv['invoice_number'] ?? '' ), 40 ),
+			'estimate_id'    => max( 0, (int) ( is_scalar( $inv['estimateid'] ?? null ) ? $inv['estimateid'] : 0 ) ),
 			'customer_id'    => (int) ( $inv['customerid'] ?? 0 ),
 			'customer_name'  => self::cut( ZANA_Ledger_Enrich::customer_name( $inv ), 255 ),
 			'city'           => self::cut( '' !== $enr['city'] ? $enr['city'] : ZANA_Ledger_Enrich::label( (string) ( $inv['city'] ?? '' ), true, $rules ), 120 ),
@@ -496,9 +530,9 @@ class ZANA_Ledger {
 			'paid'           => round( max( 0, $amount - $out ), 2 ),
 			'outstanding'    => $out,
 			'status'         => self::invoice_status( $inv ),
-			'pay_status'     => substr( (string) ( $inv['payment_status'] ?? ( $inv['v3_status'] ?? '' ) ), 0, 30 ),
+			'pay_status'     => self::cut( self::pay_word( (string) ( $inv['payment_status'] ?? ( $inv['v3_status'] ?? '' ) ) ), 30 ),
 			'lead_source'    => self::cut( $enr['lead_source'], 80 ),
-			'rep_code'       => substr( $enr['rep'], 0, 20 ),
+			'rep_code'       => self::cut( $enr['rep'], 20 ),
 			'rep_inferred'   => 0,
 			'mix'            => (string) json_encode( ZANA_Ledger_Enrich::mix( $inv['lines'] ?? array(), $rules ) ),
 			'brands'         => (string) json_encode( (object) ZANA_Ledger_Enrich::brands( $inv['lines'] ?? array(), $rules ) ),
@@ -518,17 +552,18 @@ class ZANA_Ledger {
 		$status = strtolower( (string) ( $est['ui_status'] ?? ( $est['display_status'] ?? '' ) ) );
 		return array(
 			'estimate_id'     => $id,
-			'estimate_number' => substr( (string) ( $est['estimate_number'] ?? '' ), 0, 40 ),
+			'estimate_number' => self::cut( (string) ( $est['estimate_number'] ?? '' ), 40 ),
 			'customer_id'     => (int) ( $est['customerid'] ?? 0 ),
 			'customer_name'   => self::cut( ZANA_Ledger_Enrich::customer_name( $est ), 255 ),
 			'city'            => self::cut( '' !== $enr['city'] ? $enr['city'] : ZANA_Ledger_Enrich::label( (string) ( $est['city'] ?? '' ), true, $rules ), 120 ),
 			'est_date'        => self::date( $est['create_date'] ?? '' ),
+			'accepted_date'   => self::date( $est['accepted_date'] ?? '' ),
 			'amount'          => self::money( $est['amount'] ?? 0 ),
-			'status_label'    => substr( $status, 0, 30 ),
+			'status_label'    => self::cut( $status, 30 ),
 			'accepted'        => ( ! empty( $est['accepted'] ) || false !== strpos( $status, 'accept' ) ) ? 1 : 0,
 			'invoiced'        => ( ! empty( $est['invoiced'] ) || ! empty( $est['invoices'] ) || false !== strpos( $status, 'invoiced' ) ) ? 1 : 0,
 			'lead_source'     => self::cut( $enr['lead_source'], 80 ),
-			'rep_code'        => substr( $enr['rep'], 0, 20 ),
+			'rep_code'        => self::cut( $enr['rep'], 20 ),
 			'mix'             => (string) json_encode( ZANA_Ledger_Enrich::mix( $est['lines'] ?? array(), $rules ) ),
 			'brands'          => (string) json_encode( (object) ZANA_Ledger_Enrich::brands( $est['lines'] ?? array(), $rules ) ),
 			'vis_state'       => (int) ( $est['vis_state'] ?? 0 ),
@@ -595,7 +630,7 @@ class ZANA_Ledger {
 			'invoice_id' => (int) ( $p['invoiceid'] ?? 0 ),
 			'pay_date'   => self::date( $p['date'] ?? '' ),
 			'amount'     => self::money( $p['amount'] ?? 0 ),
-			'pay_type'   => substr( ZANA_Ledger_Rules::label( $p['type'] ?? '' ), 0, 40 ),
+			'pay_type'   => self::cut( ZANA_Ledger_Rules::label( $p['type'] ?? '' ), 40 ),
 			'vis_state'  => (int) ( $p['vis_state'] ?? 0 ),
 			'fb_updated' => self::datetime( $p['updated'] ?? '' ),
 			'synced_at'  => self::utc(),
@@ -638,7 +673,7 @@ class ZANA_Ledger {
 			}
 			if ( $complete ) {
 				$st['updated_since'] = gmdate( 'Y-m-d', (int) $st['inc_started'] - DAY_IN_SECONDS );
-				$st['caught_up_at']  = self::utc();
+				$st['caught_up_at']  = self::utc( (int) $st['inc_started'] );
 				$st['inc_started']   = 0;
 				$st['inc_page']      = 1;
 			}
@@ -711,7 +746,7 @@ class ZANA_Ledger {
 				if ( (int) $st['reread_page'] >= max( 1, (int) $res['pages'] ) ) {
 					self::store()->sweep_payments( $y, (string) $st['reread_started'] );
 					if ( $y === (int) gmdate( 'Y', self::now() ) ) {
-						$st['caught_up_at'] = self::utc();
+						$st['caught_up_at'] = max( (string) $st['caught_up_at'], (string) $st['reread_started'] );
 					}
 					$next = (array) $st['reread_queue'];
 					if ( $next ) {
@@ -735,11 +770,12 @@ class ZANA_Ledger {
 
 	/* ─────────────────────────── re-deriving the stored labels ─────────────────────────── */
 
-	/** The rules the derived columns are written under: the rules' signature and the catalog's version. */
+	/** The rules the derived columns are written under: the rules' signature, the catalog's version, and how Commission tells whose sale an invoice is. */
 	public static function rules_version(): string {
 		$cat = null !== self::$catalog_version ? (string) self::$catalog_version
 			: ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'version' ) ? (string) ZDZ_Item_Engine::version() : '0' );
-		return ZANA_Ledger_Rules::signature() . '.' . $cat;
+		$who = class_exists( 'ZCC_Attribution' ) && method_exists( 'ZCC_Attribution', 'version' ) ? ZCC_Attribution::version() : '';
+		return ZANA_Ledger_Rules::signature() . '.' . $cat . ( '' !== $who ? '.' . $who : '' );
 	}
 
 	/** Is a re-derive due? Only once a kind's history is loaded, and only while its derived columns are older than the rules. */
@@ -747,6 +783,23 @@ class ZANA_Ledger {
 		$v = self::rules_version();
 		foreach ( array( 'invoices', 'estimates' ) as $k ) {
 			if ( ! empty( $s[ $k ]['done'] ) && $v !== (string) ( $s[ $k ]['relabel_v'] ?? '' ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Which facts about a document's stages the copy keeps: the day an estimate was accepted, and the estimate an invoice
+	 * was made from. Documents read before it kept them are read again once, in the same walk as a change of the rules; the
+	 * labels stay as good as they were, so nothing waits for it but a question about how long the stages take.
+	 */
+	const STAGES = '1';
+
+	/** Were some documents stored without their stage facts? */
+	public static function stages_pending( array $s ): bool {
+		foreach ( array( 'invoices', 'estimates' ) as $k ) {
+			if ( ! empty( $s[ $k ]['done'] ) && self::STAGES !== (string) ( $s[ $k ]['stages_v'] ?? '' ) ) {
 				return true;
 			}
 		}
@@ -763,7 +816,7 @@ class ZANA_Ledger {
 		$store   = self::store();
 		foreach ( array( 'invoices', 'estimates' ) as $kind ) {
 			$st = &$s[ $kind ];
-			if ( empty( $st['done'] ) || $v === (string) $st['relabel_v'] ) {
+			if ( empty( $st['done'] ) || ( $v === (string) $st['relabel_v'] && self::STAGES === (string) $st['stages_v'] ) ) {
 				unset( $st );
 				continue;
 			}
@@ -790,7 +843,7 @@ class ZANA_Ledger {
 				try {
 					$res = $fb->list_page( $kind, $search, (int) $st['relabel_page'], self::timeout( $deadline ) );
 				} catch ( \Throwable $e ) {
-					$st['relabel_error'] = substr( $e->getMessage(), 0, 300 );
+					$st['relabel_error'] = self::cut( $e->getMessage(), 300 );
 					if ( preg_match( '/time(?:d)?\s?out|cURL error 28/i', $e->getMessage() ) ) {
 						break 2; // a slow page is out of time, not a failure: the chain carries on from this cursor
 					}
@@ -821,6 +874,7 @@ class ZANA_Ledger {
 						$st['relabel_page'] = 1;
 					} elseif ( $y <= $floor ) {
 						$st['relabel_v']       = $v;
+						$st['stages_v']        = self::STAGES;
 						$st['relabel_done_at'] = self::utc();
 						$st['relabel_year']    = null;
 						$st['relabel_vis']     = 0;
@@ -837,7 +891,7 @@ class ZANA_Ledger {
 				}
 				self::save_state( $s );
 			}
-			$unfinished = $v !== (string) $st['relabel_v'];
+			$unfinished = $v !== (string) $st['relabel_v'] || self::STAGES !== (string) $st['stages_v'];
 			unset( $st );
 			if ( $unfinished ) {
 				break; // out of time: estimates wait until invoices are done
@@ -850,7 +904,9 @@ class ZANA_Ledger {
 	public static function derived_of( string $kind, array $row ): array {
 		$keys = array( 'lead_source', 'brands', 'rep_code', 'city', 'mix' );
 		if ( 'invoices' === $kind ) {
-			$keys = array_merge( $keys, array( 'zip', 'due_date', 'paid_date' ) );
+			$keys = array_merge( $keys, array( 'zip', 'due_date', 'paid_date', 'estimate_id' ) );
+		} else {
+			$keys[] = 'accepted_date';
 		}
 		return array_intersect_key( $row, array_flip( $keys ) );
 	}
@@ -865,7 +921,7 @@ class ZANA_Ledger {
 				}
 				continue;
 			}
-			if ( in_array( $k, array( 'due_date', 'paid_date' ), true ) ) {
+			if ( in_array( $k, array( 'due_date', 'paid_date', 'accepted_date' ), true ) ) {
 				if ( self::date( $h ) !== $v ) {
 					return true;
 				}
@@ -952,9 +1008,9 @@ class ZANA_Ledger {
 				$st['notes_error']  = '';
 				$st['notes_errors'] = 0;
 			} catch ( \Throwable $e ) {
-				$st['notes_error']  = substr( $e->getMessage(), 0, 300 );
+				$st['notes_error']  = self::cut( $e->getMessage(), 300 );
 				$st['notes_errors'] = (int) $st['notes_errors'] + 1;
-				error_log( 'Zorderz Analytics ledger: the lead notes step failed (the leads sync is unaffected): ' . $e->getMessage() );
+				error_log( 'Zorderz Analytics ledger: the lead notes step failed (the leads sync is unaffected): ' . ZANA_Log_Words::why( $e ) );
 			}
 		}
 
@@ -996,7 +1052,7 @@ class ZANA_Ledger {
 		$acct  = ( ! empty( $l['primaryAccount'] ) && is_array( $l['primaryAccount'] ) ) ? (int) ( $l['primaryAccount']['id'] ?? 0 ) : 0;
 		return array(
 			'lead_id'     => $id,
-			'lead_number' => substr( (string) ( $l['number'] ?? '' ), 0, 40 ),
+			'lead_number' => self::cut( (string) ( $l['number'] ?? '' ), 40 ),
 			'name'        => self::cut( (string) $name, 255 ),
 			'created_at'  => self::datetime( $l['createdTime'] ?? '' ),
 			'closed_at'   => self::datetime( $l['closedTime'] ?? '' ),
@@ -1208,8 +1264,8 @@ class ZANA_Ledger {
 
 	/* ─────────────────────────── clients ─────────────────────────── */
 
-	/** The billing client, or null when the billing system is not connected. */
-	protected static function fb_client() {
+	/** The billing client the copy is made with (reads only), or null when the billing system is not connected. */
+	public static function fb_client() {
 		if ( null !== self::$fb ) {
 			return self::$fb ?: null;
 		}
@@ -1293,6 +1349,7 @@ class ZANA_Ledger {
 				'last_ok'      => $s[ $k ]['last_ok'],
 				'caught_up_at' => $s[ $k ]['caught_up_at'],
 				'last_error'   => '' !== (string) $s[ $k ]['last_error'],
+				'stages'       => ! empty( $s[ $k ]['done'] ) && self::STAGES === (string) $s[ $k ]['stages_v'],
 				'relabelling'  => in_array( $k, array( 'invoices', 'estimates' ), true ) && ! empty( $s[ $k ]['done'] ) && self::rules_version() !== (string) $s[ $k ]['relabel_v'],
 			);
 		}

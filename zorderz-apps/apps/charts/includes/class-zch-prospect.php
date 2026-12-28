@@ -27,15 +27,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZCH_Prospect {
 	/**
-	 * The ingredients the reference hub knows. Census and own-data ingredients are always there;
-	 * the place ingredients (fire_zone, burned_before, safety_area, inland, lot_size) exist when
-	 * the hub's region pack carries the layer behind them. Any other hub may offer more, under the
-	 * same key shape; the hub checks every key against its own closed list.
+	 * The shape of an ingredient's key. Which ingredients there are is the hub's to say (its vocabulary lists them, with
+	 * their labels): the reference hub always has those of the census and the business's own records, and those of a
+	 * place only where its region pack holds the layer behind them. The hub checks every key against its own list.
 	 */
-	const INGREDIENTS = array(
-		'few_customers', 'product_nearby', 'single_family', 'owners', 'older_homes', 'not_hung', 'close',
-		'fire_zone', 'burned_before', 'safety_area', 'inland', 'lot_size',
-	);
 	const KEY          = '/^[a-z][a-z_]{1,29}$/D';
 	const MAX_INGREDIENTS = 24;
 	const MAX_ROWS     = 20;
@@ -197,11 +192,10 @@ class ZCH_Prospect {
 	 */
 	public static function street_facts( $null, $streets, $near = null, $uid = 0 ) {
 		$uid = (int) $uid ? (int) $uid : get_current_user_id();
-		if ( ! is_array( $streets ) || ! $streets || $uid <= 0 ) {
+		if ( ! is_array( $streets ) || ! $streets || $uid <= 0 || ZCH_Door::privacy_view( $uid ) ) {
 			return $null;
 		}
-		$last = (int) get_option( 'zch_last_fail', 0 );
-		if ( $last && time() - $last < 300 ) {        // down a moment ago: do not wait 20 s per street.
+		if ( ZCH_Hub_Client::backed_off() ) {         // down a moment ago: do not wait 20 s per street.
 			return $null;
 		}
 		$client = ZCH_Hub_Client::from_config();
@@ -239,7 +233,7 @@ class ZCH_Prospect {
 		$reply = $client->call( 'run_v2', $body, 'wp_' . $uid, wp_date( 'Y-m-d' ) );
 		ZCH_Store::audit( 'run_v2', ! empty( $reply['ok'] ), $reply['error']['code'] ?? null, null, $client->last_ms, null, 'ui' );
 		if ( 'hub_unavailable' === ( $reply['error']['code'] ?? '' ) ) {
-			update_option( 'zch_last_fail', time(), false );
+			ZCH_Hub_Client::failed();
 			return $null;
 		}
 		if ( empty( $reply['ok'] ) || 'streets' !== ( $reply['data']['status'] ?? '' ) ) {
@@ -296,7 +290,7 @@ class ZCH_Prospect {
 		$rows  = isset( $reply['data']['result']['rows'] ) ? count( (array) $reply['data']['result']['rows'] ) : null;
 		ZCH_Store::audit( 'run_v2', ! empty( $reply['ok'] ), $reply['error']['code'] ?? null, $rows, $client->last_ms, null, $caller );
 		if ( 'hub_unavailable' === ( $reply['error']['code'] ?? '' ) ) {
-			update_option( 'zch_last_fail', time(), false );
+			ZCH_Hub_Client::failed();
 		}
 		return $reply;
 	}

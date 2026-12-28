@@ -48,6 +48,7 @@ class ZANA_Ledger_Figures {
 			'top'      => 0,
 			'dates'    => true,
 			'ask'      => array(),
+			'each_year' => null,   // [ first month, last month, name ]: "june sales by year" is the june of every year
 		), $f );
 	}
 
@@ -126,16 +127,35 @@ class ZANA_Ledger_Figures {
 
 	/* ─────────────────────────── filters ─────────────────────────── */
 
-	/** A town as one label: the cleaned label, a trailing region code or postal code taken off, words capitalised. */
+	/**
+	 * A town as one label: the cleaned label, a trailing region code or postal code taken off, words capitalised. Two
+	 * letters at the end are a region code after a comma, before a postal code, when they are the business's own region, or
+	 * in capitals after a name that is not ("Springfield OR"). Otherwise they are part of the name ("Villa Ro").
+	 */
 	public static function city_label( $raw ): string {
-		$l = ZANA_Ledger_Enrich::label( (string) $raw, true );
-		$l = trim( (string) preg_replace( '/[\s,]+[A-Za-z]{2}\.?(?:[\s,]+\d{3,10}(?:-\d{4})?)?\s*$|[\s,]+\d{3,10}(?:-\d{4})?\s*$/', '', $l ) );
+		$raw = trim( (string) $raw );
+		$l   = ZANA_Ledger_Enrich::label( $raw, true );
+		$l   = trim( (string) preg_replace( '/[\s,]+\d{3,10}(?:-\d{4})?\s*$/', '', $l ) );
+		if ( preg_match( '/^(.*[^\s,])([\s,]+)([A-Za-z]{2})\.?$/s', $l, $m ) ) {
+			$code   = strtoupper( $m[3] );
+			$region = class_exists( 'ZDZ_Business_Profile' ) ? strtoupper( trim( (string) ZDZ_Business_Profile::get( 'contact.address.region', '' ) ) ) : '';
+			if ( false !== strpos( $m[2], ',' ) || $code === $region || ( $code === $m[3] && strtoupper( $m[1] ) !== $m[1] )
+				|| preg_match( '/[\s,]' . $m[3] . '\.?[\s,]+\d{3,10}(?:-\d{4})?$/', $raw ) ) {
+				$l = $m[1];
+			}
+		}
 		$l = trim( (string) preg_replace( '/\s+/', ' ', $l ), ' ,.' );
 		return '' === $l ? '' : ucwords( strtolower( $l ) );
 	}
 
-	/** Does a row pass the filters (salesperson, town, postal code, lead-source group)? */
+	/** Does a row pass the filters (salesperson, town, postal code, lead-source group, the same months of every year up to today)? */
 	public static function passes( array $f, array $r ): bool {
+		if ( ! empty( $f['each_year'] ) ) {
+			$d = substr( (string) ( $r['d'] ?? '' ), 0, 10 );
+			if ( $d > ZANA_Ledger_Periods::today() || (int) substr( $d, 5, 2 ) < $f['each_year'][0] || (int) substr( $d, 5, 2 ) > $f['each_year'][1] ) {
+				return false;
+			}
+		}
 		if ( $f['reps'] && ! ZANA_Ledger_Access::rep_matches( (string) ( $r['rep_code'] ?? '' ), (array) $f['reps'] ) ) {
 			return false;
 		}
@@ -258,7 +278,7 @@ class ZANA_Ledger_Figures {
 		return $out;
 	}
 
-	/** Estimates: { n, value, accepted, accepted_value, invoiced, invoiced_value, either, declined, open, open_value, drafts, groups }. */
+	/** Estimates: { n, value, accepted, accepted_value, invoiced, invoiced_value, either, declined, open, open_value, drafts, groups label => { value, jobs, won, accepted, accepted_value, open, open_value } }. */
 	public static function estimates( array $f, $p ): array {
 		$f   = self::filters( $f );
 		$out = array( 'n' => 0, 'value' => 0.0, 'accepted' => 0, 'accepted_value' => 0.0, 'invoiced' => 0, 'invoiced_value' => 0.0,
@@ -278,8 +298,9 @@ class ZANA_Ledger_Figures {
 			}
 			$out['n']++;
 			$out['value'] += $v;
-			$acc = ! empty( $r['accepted'] );
-			$inv = ! empty( $r['invoiced'] );
+			$acc  = ! empty( $r['accepted'] );
+			$inv  = ! empty( $r['invoiced'] );
+			$open = false;
 			if ( $acc ) {
 				$out['accepted']++;
 				$out['accepted_value'] += $v;
@@ -293,11 +314,12 @@ class ZANA_Ledger_Figures {
 			} elseif ( false !== strpos( $label, 'declin' ) ) {
 				$out['declined']++;
 			} else {
+				$open = true;
 				$out['open']++;
 				$out['open_value'] += $v;
 			}
 			foreach ( self::keys( $f, $r, $v ) as $k => $kv ) {
-				self::add_group( $out['groups'], (string) $k, $kv, array( 'won' => $inv ? 1 : 0 ) );
+				self::add_group( $out['groups'], (string) $k, $kv, array( 'won' => $inv ? 1 : 0, 'accepted' => $acc ? 1 : 0, 'accepted_value' => $acc ? $kv : 0.0, 'open' => $open ? 1 : 0, 'open_value' => $open ? $kv : 0.0 ) );
 			}
 		}
 		return $out;
@@ -401,12 +423,17 @@ class ZANA_Ledger_Figures {
 		return 1 === $n % 2 ? (float) $a[ intdiv( $n, 2 ) ] : ( $a[ $n / 2 - 1 ] + $a[ $n / 2 ] ) / 2;
 	}
 
-	/** Customers billed in the period: { customers, new, returning, repeat, value }; new = their first invoice ever is in it. */
+	/**
+	 * Customers billed in the period: { customers, new, returning, repeat, value, first }; new = their first invoice ever is
+	 * in it. first: those customers, by the day they came: { name, number, date, value: billed in the period, source: the
+	 * lead source of their first invoice }. It names customers: only for someone who may list them (ZANA_Ledger_Access).
+	 */
 	public static function customers( array $f, $p ): array {
 		$f     = self::filters( $f );
 		$seen  = array();
 		$jobs  = array();
 		$value = 0.0;
+		$who   = array();
 		foreach ( self::rows( 'invoices', $p ) as $r ) {
 			$cid = (int) ( $r['customer_id'] ?? 0 );
 			if ( $cid <= 0 || (float) $r['amount'] <= 0 || ! self::passes( $f, $r ) ) {
@@ -419,9 +446,15 @@ class ZANA_Ledger_Figures {
 			$seen[ $cid ] = true;
 			$jobs[ $cid ] = ( $jobs[ $cid ] ?? 0 ) + 1;
 			$value       += $v;
+			$d            = substr( (string) ( $r['d'] ?? '' ), 0, 10 );
+			if ( ! isset( $who[ $cid ] ) || $d < $who[ $cid ]['date'] ) {
+				$who[ $cid ] = array( 'name' => (string) ( $r['customer_name'] ?? '' ), 'number' => (string) ( $r['invoice_number'] ?? '' ), 'date' => $d, 'source' => (string) ( $r['lead_source'] ?? '' ), 'value' => $who[ $cid ]['value'] ?? 0.0 );
+			}
+			$who[ $cid ]['value'] += $v;
 		}
 		$repeat = count( array_filter( $jobs, function ( $n ) { return $n >= 2; } ) );
 		$new    = 0;
+		$came   = array();
 		if ( $seen && null !== $p ) {
 			$first = array();
 			foreach ( self::rows( 'invoices', null ) as $r ) {
@@ -435,15 +468,18 @@ class ZANA_Ledger_Figures {
 				$fd = $first[ $c ] ?? '';
 				if ( '' !== $fd && $fd >= $p[0] && $fd <= $p[1] ) {
 					$new++;
+					$came[] = $who[ $c ];
 				}
 			}
 		}
+		usort( $came, static function ( $a, $b ) { return array( $a['date'], $a['name'] ) <=> array( $b['date'], $b['name'] ); } );
 		return array(
 			'customers' => count( $seen ),
 			'new'       => null === $p ? count( $seen ) : $new,
 			'returning' => null === $p ? 0 : count( $seen ) - $new,
 			'repeat'    => $repeat,
 			'value'     => round( $value, 2 ),
+			'first'     => $came,
 		);
 	}
 

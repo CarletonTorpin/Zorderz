@@ -8,7 +8,7 @@
  *   person sets the time they finished -- the app never makes one up. Door-hanger walks start and stop the clock by
  *   themselves. Everyone sees their own hours, simply; the admin tier sees everyone's, against the standard hours, with
  *   how much of each stretch the app's own record backs up, and sets the standard hours and the business's rules.
- * Version:     1.0.1
+ * Version:     1.2.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -35,9 +35,9 @@
  *   attributed to nobody until a person chooses -- never to the owner, the uploader or the closest name. Nobody sees
  *   another person's hours unless ZHR_Access lets them (deny by default); the shared device and demo mode are refused.
  *
- * Ships EMPTY: no people, no rates, no standard hours, no meal, overtime or pay-period rules, no reminder time. The
- * business sets them in the app (Settings, admin tier) or an Identity Pack writes them (rules.yml `hours`,
- * compensation.yml `hourly`; ZHR_Pack).
+ * A new install has no rates, no standard hours, no meal, overtime or pay-period rules, and no reminder time: the business
+ * sets them in the app (Settings, admin tier) or an Identity Pack writes them (rules.yml `hours`, compensation.yml
+ * `hourly`; ZHR_Pack).
  *
  * @package Zorderz\Hours
  */
@@ -45,28 +45,30 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZHR_VERSION', '1.0.1' );
+define( 'ZHR_VERSION', '1.2.0' );
 define( 'ZHR_DB_VERSION', '1.0.0' );
 define( 'ZHR_APP_ID', 'hours' );
 define( 'ZHR_FILE', __FILE__ );
 define( 'ZHR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZHR_URL', plugin_dir_url( __FILE__ ) );
 
-require_once ZHR_DIR . 'includes/class-zhr-rules.php';
-require_once ZHR_DIR . 'includes/class-zhr-time.php';
-require_once ZHR_DIR . 'includes/class-zhr-attribution.php';
-require_once ZHR_DIR . 'includes/class-zhr-access.php';
-require_once ZHR_DIR . 'includes/class-zhr-schedule.php';
-require_once ZHR_DIR . 'includes/class-zhr-db.php';
-require_once ZHR_DIR . 'includes/class-zhr-private.php';
-require_once ZHR_DIR . 'includes/class-zhr-clock.php';
-require_once ZHR_DIR . 'includes/class-zhr-collect.php';
-require_once ZHR_DIR . 'includes/class-zhr-parse.php';
-require_once ZHR_DIR . 'includes/class-zhr-rest.php';
-require_once ZHR_DIR . 'includes/class-zhr-bridge.php';
-require_once ZHR_DIR . 'includes/class-zhr-forgot.php';
-require_once ZHR_DIR . 'includes/class-zhr-pack.php';
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-rules.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-time.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-attribution.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-access.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-schedule.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-db.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-private.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-clock.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-collect.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-parse.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-rest.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-bridge.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-forgot.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-pack.php' );
+zdz_app_file( ZHR_DIR . 'includes/class-zhr-dotplot-source.php' );   // what Dot Plot may show of hours
 
 /** A pack's rules.yml `hours` and compensation.yml `hourly` blocks write the settings (ZHR_Pack). */
 add_filter( 'zdz_identity_pack_consumers', array( 'ZHR_Pack', 'register' ) );
@@ -200,7 +202,11 @@ function zhr_people() {
 		return $memo;
 	}
 	$out = array();
-	foreach ( get_users( array( 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 500 ) ) as $u ) {
+	$everybody = (array) get_users( array( 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 500 ) );
+	if ( function_exists( 'zdz_people_ready' ) ) {
+		zdz_people_ready( $everybody );
+	}
+	foreach ( $everybody as $u ) {
 		$uid = (int) $u->ID;
 		if ( ! zhr_user_can_use( $uid ) ) {
 			continue;
@@ -216,6 +222,42 @@ function zhr_people() {
 	$memo = $out;
 	return $out;
 }
+
+/**
+ * Whose hours the office sees for a period: everyone who holds Hours, and whoever worked in it and holds Hours no more.
+ * Somebody's last days are paid like any others, also when their account is gone; it has no name then, and keeps its
+ * number, so that two can be told apart. Never the shared device, nor an account in Privacy View.
+ */
+function zhr_people_in( $from, $to ) {
+	$out  = zhr_people();
+	$have = array_flip( array_map( 'intval', array_column( $out, 'id' ) ) );
+	foreach ( ZHR_DB::entries( 0, $from, $to ) as $e ) {
+		$uid = (int) $e['user_id'];
+		if ( $uid <= 0 || isset( $have[ $uid ] ) || $e['work_date'] < $from ) { // an old clock still running is not work in this period
+			continue;
+		}
+		$have[ $uid ] = true;
+		if ( zhr_is_shared( $uid ) || ( class_exists( 'ZDZ_Privacy_View' ) && method_exists( 'ZDZ_Privacy_View', 'is_on' ) && ZDZ_Privacy_View::is_on( $uid ) ) ) {
+			continue;
+		}
+		$u     = get_userdata( $uid );
+		$out[] = array(
+			'id'       => $uid,
+			/* translators: %d: the number of a deleted account */
+			'name'     => $u ? (string) $u->display_name : sprintf( __( 'Someone who left (account %d)', 'zorderz' ), $uid ),
+			'first'    => '',
+			'last'     => '',
+			'initials' => zhr_initials_of( $uid ),
+			'gone'     => ! $u,
+		);
+	}
+	return $out;
+}
+
+/** The home screen's "At work" hours, for people without their own: the standard week, while the office has ticked it. */
+add_filter( 'zdz_work_hours_default', function ( $hours ) {
+	return ZHR_Time::home_hours( zhr_get_settings() ) ?? $hours;
+} );
 
 /**
  * When the business turns on "everyone on staff has Hours", every staff role holds it, through the platform's ADD-only
@@ -306,7 +348,7 @@ add_action(
 		if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 			return; // degrade gracefully on a missing or older theme
 		}
-		require_once ZHR_DIR . 'includes/class-zhr-app.php';
+		zdz_app_file( ZHR_DIR . 'includes/class-zhr-app.php' );
 		add_filter(
 			'zdz_register_apps',
 			function ( $apps ) {
@@ -414,7 +456,8 @@ function zhr_export_csv( $me, $who, $kind, $period, $from, $to ) {
 		if ( ! $admin ) {
 			return new WP_Error( 'forbidden', __( 'You can only download your own hours.', 'zorderz' ) );
 		}
-		$uids = wp_list_pluck( zhr_people(), 'id' );
+		$list = zhr_people_in( $from, $to );
+		$uids = array_column( $list, 'id' );
 	} else {
 		$uid = ( 'me' === $who || '' === $who ) ? (int) $me : (int) $who;
 		if ( $uid <= 0 || ! get_userdata( $uid ) ) { // 0 would read everyone's entries as one person's
@@ -426,9 +469,10 @@ function zhr_export_csv( $me, $who, $kind, $period, $from, $to ) {
 		$uids = array( $uid );
 	}
 	$names = array();
+	$list  = $list ?? array();
 	foreach ( $uids as $u ) {
 		$ud          = get_userdata( (int) $u );
-		$names[ $u ] = $ud ? $ud->display_name : __( 'Person', 'zorderz' ) . ' ' . (int) $u;
+		$names[ $u ] = $ud ? $ud->display_name : (string) ( array_column( $list, 'name', 'id' )[ $u ] ?? '' );
 	}
 	$label = 'all' === $who ? 'everyone' : sanitize_file_name( strtolower( str_replace( ' ', '-', $names[ $uids[0] ] ?? 'me' ) ) );
 	$csv   = "\xEF\xBB\xBF"; // spreadsheets read UTF-8 with the mark

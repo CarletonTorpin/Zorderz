@@ -1,7 +1,7 @@
 <?php
 /**
  * ZAGR_Settings - the mode, the business facts an agreement prints, lead times, the template in use and its
- * approval, and the readiness list. [CORE mechanism; the values are the business's]
+ * approval, and the readiness list. The values are the business's.
  *
  * Mode: off | test | on, default test (only estimates marked as tests get agreements). "on" is refused until every
  * item the readiness list needs for "on" is done. In test, an agreement needs only what signing itself needs (the
@@ -208,16 +208,29 @@ class ZAGR_Settings {
 		return true;
 	}
 
-	/** $in: a list of groups (strings from the form are fine). */
-	public static function save_lead( array $in ): void {
-		$out = array();
+	/**
+	 * Save the table's rows. $in: a list of groups (strings from the form are fine). An id typed with spaces or capitals is written the way ids are ("Shelf repair" → "shelf-repair").
+	 *
+	 * @return string[] the ids that were left out: no letter or digit in it, there already, or past the 20 rows there is room for
+	 */
+	public static function save_lead( array $in ): array {
+		$out  = array();
+		$left = array();
 		foreach ( $in as $g ) {
-			$c = self::clean_group( $g );
+			$typed = self::clean( is_array( $g ) ? ( $g['id'] ?? '' ) : '', 60 );
+			if ( '' === $typed ) {
+				continue;
+			}
+			$g['id'] = substr( trim( (string) preg_replace( '/[^a-z0-9_-]+/', '-', strtolower( function_exists( 'remove_accents' ) ? remove_accents( $typed ) : $typed ) ), '-_' ), 0, 30 );
+			$c       = self::clean_group( $g );
 			if ( null !== $c && ! isset( $out[ $c['id'] ] ) && count( $out ) < 20 ) {
 				$out[ $c['id'] ] = $c;
+			} else {
+				$left[] = $typed;
 			}
 		}
 		update_option( self::OPT_LEAD, array_values( $out ) );
+		return $left;
 	}
 
 	/* ---------------------------------------------------------------- the template version */
@@ -348,8 +361,9 @@ class ZAGR_Settings {
 			return array( 'id' => $id, 'label' => $label, 'ok' => $ok, 'needed' => in_array( $mode, $needed_in, true ), 'per_agreement' => false, 'citation' => $citation, 'pack' => '', 'kind' => 'core' );
 		};
 		$both = array( 'test', 'on' );
+		$abroad = null === $doc && '' !== ZAGR_Pack::why_none();
 		$rows = array(
-			$row( 'pack', __( 'a legal pack that loads (Business Profile, Legal pack)', 'zorderz' ), null !== $packs && array() !== $packs, $both ),
+			$row( 'pack', $abroad ? __( 'a legal pack for your country (Business Profile, Legal pack): the packs here are the law of the United States', 'zorderz' ) : __( 'a legal pack that loads (Business Profile, Legal pack)', 'zorderz' ), null !== $packs && array() !== $packs, $both ),
 			$row( 'key', __( 'the agreements key', 'zorderz' ), ZAGR_Key::usable(), $both ),
 			$row( 'template', __( 'a template that loads', 'zorderz' ), null !== $tpl, $both ),
 			$row( 'cancel_email', __( 'the email address for cancellations', 'zorderz' ), ZAGR_Checklist::fact_ok( 'cancel_email', $f['cancel_email'] ?? '' ), $both ),
@@ -359,6 +373,9 @@ class ZAGR_Settings {
 			$row( 'complete', __( 'a template with no words still to come (marked "to come"): the starter template is only a skeleton', 'zorderz' ), null !== $tpl && empty( $tpl['has_todo'] ) && empty( $tpl['starter'] ), array( 'on' ) ),
 			$row( 'approved', __( 'the recorded approval of the template in use', 'zorderz' ), self::template_approved( $version ), array( 'on' ) ),
 		);
+		if ( ! class_exists( 'DOMDocument' ) ) {   // the signed PDF is laid out from the template's HTML; only a server that cannot shows this row
+			$rows[] = $row( 'pdf', __( 'PHP\'s "dom" extension, which the signed PDF is made with (your host can switch it on)', 'zorderz' ), false, $both );
+		}
 		if ( $packs ) {
 			$rows = array_merge( $rows, ZAGR_Checklist::rows( $packs, $mode, array(
 				'facts'             => $f,

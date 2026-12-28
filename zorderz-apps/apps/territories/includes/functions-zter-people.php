@@ -51,7 +51,7 @@ function zter_is_admin( $uid ) {
 	return function_exists( 'user_can' ) && user_can( $uid, 'manage_options' );
 }
 
-/** Staff or above as the registry ranks it (sales, the operator, the shop, the admin tier); not a tech, not the shared device. */
+/** Staff or above as the registry ranks it (sales, the operator, the shop, the admin tier); not the field, not the shared device. */
 function zter_is_staff( $uid ) {
 	$uid = (int) $uid;
 	if ( $uid <= 0 || zter_is_kiosk( $uid ) ) {
@@ -105,6 +105,16 @@ function zter_initials( $uid ) {
 	return preg_match( '/^[A-Z]{2,3}$/', $ini ) ? $ini : '';
 }
 
+/** How a person is written in a line of the history: their initials, else their name; a number only for somebody who is gone. */
+function zter_short( $uid ) {
+	$ini = zter_initials( $uid );
+	if ( '' !== $ini ) {
+		return $ini;
+	}
+	$u = get_userdata( (int) $uid );
+	return $u && '' !== trim( (string) $u->display_name ) ? trim( (string) $u->display_name ) : '#' . (int) $uid;
+}
+
 /** One person who may be given work: on the team, not the shared device, with routing initials. */
 function zter_assignable( $uid ) {
 	return zter_is_team_member( $uid ) && '' !== zter_initials( $uid );
@@ -132,9 +142,13 @@ function zter_user_by_initials( $ini ) {
  * them could be picked by a rule.
  */
 function zter_duplicate_initials() {
-	$by = array();
-	$m  = zter_initials_meta();
-	foreach ( (array) get_users( array( 'meta_key' => $m, 'meta_compare' => 'EXISTS', 'fields' => array( 'ID', 'display_name' ), 'number' => 1000 ) ) as $u ) {
+	$by    = array();
+	$m     = zter_initials_meta();
+	$users = (array) get_users( array( 'meta_key' => $m, 'meta_compare' => 'EXISTS', 'fields' => array( 'ID', 'display_name' ), 'number' => 1000 ) );
+	if ( function_exists( 'zdz_people_ready' ) ) {
+		zdz_people_ready( $users );
+	}
+	foreach ( $users as $u ) {
 		$uid = (int) $u->ID;
 		$ini = strtoupper( trim( (string) get_user_meta( $uid, $m, true ) ) );
 		if ( '' !== $ini ) {
@@ -165,8 +179,12 @@ function zter_team( $flush = false ) {
 	if ( null !== $memo ) {
 		return $memo;
 	}
-	$out = array();
-	foreach ( (array) get_users( array( 'role__in' => zter_team_roles(), 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 500 ) ) as $u ) {
+	$out   = array();
+	$users = (array) get_users( array( 'role__in' => zter_team_roles(), 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 500 ) );
+	if ( function_exists( 'zdz_people_ready' ) ) {
+		zdz_people_ready( $users );
+	}
+	foreach ( $users as $u ) {
 		$uid = (int) $u->ID;
 		if ( ! zter_is_team_member( $uid ) ) {
 			continue; // the shared device (even holding a staff role) and anyone without a staff role is not on the team

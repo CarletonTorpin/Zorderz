@@ -10,13 +10,17 @@
  *   - the "Edited by" line is added once per person per day, and not for the person the provenance line names;
  *   - a save needs the edit token this screen was given for this estimate.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
 use PHPUnit\Framework\TestCase;
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { return parse_url( $url, $component ); }
+}
+if ( ! function_exists( 'wp_timezone_string' ) ) {
+	function wp_timezone_string() { return 'UTC'; }
+}
 require_once __DIR__ . '/support/estimate-stubs.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-doc-conventions.php';
 
@@ -32,6 +36,9 @@ final class EstimateLineEditsTest extends TestCase {
 	protected function tearDown(): void {
 		unset( $GLOBALS['zdz_test_user_meta'], $GLOBALS['zdz_test_options'], $GLOBALS['zdz_test_filters'] );
 		ZDZ_Doc_Conventions::flush();
+		if ( class_exists( 'ZDZ_Business_Profile', false ) ) {
+			ZDZ_Business_Profile::flush();
+		}
 	}
 
 	private static function doc( array $over = array() ): array {
@@ -142,6 +149,55 @@ final class EstimateLineEditsTest extends TestCase {
 		$this->assertSame( 'count', ZEST_Line_Edits::verify( $res['lines'], array( 'lines' => array( $wire[0] ) ) ) );
 	}
 
+	/** The new figure of line 1 after one change, or the refusal's words. */
+	private static function after( string $type, string $typed ) {
+		$res = ZEST_Line_Edits::apply( ZEST_Line_Edits::lines_from_doc( self::doc() ), array( array( 'type' => $type, 'line' => 0, 'to' => $typed ) ), array( 'text' => true, 'qty' => true, 'price' => true, 'add_remove' => true ) );
+		return empty( $res['ok'] ) ? (string) $res['error'] : $res['lines'][0][ $type ];
+	}
+
+	private static function writes( string $format, string $sign ): void {
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'number_format' => $format, 'currency_sign' => $sign ) );
+		ZDZ_Business_Profile::flush();
+	}
+
+	public function test_a_figure_is_read_in_the_business_s_own_number_format(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		self::writes( '1.234,56', '€' );
+		foreach ( array( '1234,50' => 1234.5, '1.234,50' => 1234.5, '1 234,5' => 1234.5, '1.234' => 1234.0, '€ 12,50' => 12.5, '12.50' => 12.5, '-5,25' => -5.25, '1234.50' => 1234.5 ) as $typed => $want ) {
+			$this->assertSame( $want, self::after( 'rate', (string) $typed ), (string) $typed );
+		}
+		foreach ( array( '1,234', '1,234.50', '12,50,1', 'free' ) as $typed ) {
+			$this->assertSame( 'Line 1: the price must be a number. Type it like 1.234,50.', self::after( 'rate', $typed ), $typed );
+		}
+		$this->assertSame( 1.5, self::after( 'qty', '1,5' ) );
+		$this->assertSame( 'Line 1: the quantity must be a number above 0. Type it like 1,5.', self::after( 'qty', '1.000' ) );
+		$this->assertSame( 'Line 1: the quantity must be a number above 0.', self::after( 'qty', '0' ), 'read well, and no quantity' );
+		$all = array( 'text' => true, 'qty' => true, 'price' => true, 'add_remove' => true );
+		$add = static function ( string $qty, string $rate ) use ( $all ) {
+			$res = ZEST_Line_Edits::apply( ZEST_Line_Edits::lines_from_doc( self::doc() ), array( array( 'type' => 'add', 'name' => 'Extra', 'qty' => $qty, 'rate' => $rate ) ), $all );
+			return empty( $res['ok'] ) ? $res['error'] : array( $res['lines'][2]['qty'], $res['lines'][2]['rate'] );
+		};
+		$this->assertSame( array( 2.5, 1234.5 ), $add( '2,5', '1.234,50' ) );
+		$this->assertSame( 'A new line needs a price (0 is fine). Type it like 1.234,50.', $add( '1', '1,234' ) );
+		$this->assertSame( 'A new line needs a quantity above 0. Type it like 1,5.', $add( '1.000', '5' ) );
+		self::writes( "1'234.56", 'CHF ' );
+		$this->assertSame( 1234.5, self::after( 'rate', "1'234.50" ) );
+
+		// "1,234.56": a comma only ever stands between thousands
+		self::writes( '1,234.56', '$' );
+		foreach ( array( '1,234.50' => 1234.5, '$12.5' => 12.5, '1,000' => 1000.0, '12.345' => 'Line 1: the price must be a number.', '1.234,50' => 'Line 1: the price must be a number. Type it like 1,234.50.', '1234,50' => 'Line 1: the price must be a number. Type it like 1,234.50.', '12,50' => 'Line 1: the price must be a number. Type it like 1,234.50.', '1,2345' => 'Line 1: the price must be a number. Type it like 1,234.50.', '1,00,000' => 100000.0, "1'234" => 'Line 1: the price must be a number.' ) as $typed => $want ) {
+			$this->assertSame( $want, self::after( 'rate', (string) $typed ), (string) $typed );
+		}
+		$this->assertSame( 1000.0, self::after( 'qty', '1,000' ) );
+		$this->assertSame( 'Line 1: the quantity must be a number above 0. Type it like 1.5.', self::after( 'qty', '1,5' ), 'never 15' );
+		// a currency without cents
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'currency' => 'JPY', 'number_format' => '1,234.56', 'currency_sign' => '' ) );
+		ZDZ_Business_Profile::flush();
+		$this->assertSame( 250000.0, self::after( 'rate', '250,000' ), 'above 100,000: an everyday price there' );
+		$this->assertSame( 'Line 1: the price must be a number. Type it like 1,234.', self::after( 'rate', '1234.50' ) );
+		$this->assertSame( '¥1,234', ZEST_Line_Edits::money( 1234 ) );
+	}
+
 	public function test_nothing_changed_saves_nothing(): void {
 		$lines = ZEST_Line_Edits::lines_from_doc( self::doc() );
 		$res   = ZEST_Line_Edits::apply( $lines, array( array( 'type' => 'qty', 'line' => 0, 'to' => '2' ) ), array( 'text' => true, 'qty' => true, 'price' => true, 'add_remove' => true ) );
@@ -172,5 +228,21 @@ final class EstimateLineEditsTest extends TestCase {
 		$this->assertTrue( ZEST_Edit_Token::drop( 81, $t ) );
 		$this->assertSame( ZEST_Edit_Token::says_none(), ZEST_Edit_Token::check( 81, 7, $t ) );
 		$this->assertSame( '', ZEST_Edit_Token::issue( 0, 7 ), 'nobody signed in, no token' );
+	}
+
+	/** The billing system does not answer, so the lines are the site's own copy: its tax and discount are not on it. */
+	public function test_a_billing_estimate_read_from_the_site_s_copy_says_no_total_and_no_paper(): void {
+		$doc = self::doc( array( 'amount' => array( 'amount' => '1592.35' ) ) );
+		$row = array( 'id' => 7, 'customer_name' => 'Pat Morgan', 'billing_doc_id' => '91006', 'estimate_json' => (string) json_encode( array( 'line_items' => array( array( 'name' => 'Lamp', 'quantity' => 2, 'unit_price' => 822.92 ) ) ) ) );
+
+		$there = ZEST_Line_Edits::head( $row, $doc, 'billing', true );
+		$this->assertSame( 1592.35, $there['total'], 'read from the billing system' );
+
+		$copy = ZEST_Line_Edits::head( $row, $doc, 'local', true );
+		$this->assertNull( $copy['total'], 'a total without its tax and discount is a wrong total' );
+		$this->assertSame( '', $copy['paper'] );
+		$this->assertSame( 'Pat Morgan', $copy['customer'] );
+
+		$this->assertNull( ZEST_Line_Edits::head( $row, $doc, 'billing', false )['total'], 'somebody who sees no prices' );
 	}
 }

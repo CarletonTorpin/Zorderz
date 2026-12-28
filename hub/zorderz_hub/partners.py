@@ -15,17 +15,15 @@ after. The same shape as accounts.Directory.mask / mask_spec / unmask:
     any listed spelling that reached the log some other way ("[partner]").
 
 "Partner n" fits the spec schema's partners pattern, and "partner" is one of the
-misses log's own words, so neither had to change. A spelling made only of everyday
-words ("Top Shade", "Mobile Fix") is matched only when typed with capitals, the
-way accounts' short nicknames are case-sensitive, so "top shade jobs" and
-"mobile fix repairs" still mean the words, not the company.
+misses log's own words. A spelling made only of everyday words ("Top Lamp", "Best
+Home") is matched only when typed with capitals, the way accounts' short nicknames
+are case-sensitive, so "top lamp jobs" and "best home jobs" still mean the words, not
+the company.
 """
 import copy
 import re
 from functools import lru_cache
 from pathlib import Path
-
-import yaml
 
 from . import names
 from .lead_sources import partner_of, rules
@@ -39,7 +37,7 @@ HIDDEN = "[partner]"
 def _everyday(pack_dir):
     """Words that aren't a company's own: the misses log's chart words and every word
     in the Identity Pack outside lead_sources.yml (products, tags, towns, ...)."""
-    from .misses import _COMMON, _WORD
+    from .misses import _COMMON, _WORD, chart_words
     words = set(_COMMON)
 
     def walk(v):
@@ -54,12 +52,10 @@ def _everyday(pack_dir):
             words.update(w.casefold() for w in _WORD.findall(v))
 
     for f in sorted(Path(pack_dir).glob("*.yml")):
-        if f.name in names.PACK_REFERENCE_FILES:          
-            continue
         if f.name == "lead_sources.yml":
             continue
         try:
-            walk(yaml.safe_load(f.read_text(encoding="utf-8")))
+            walk(chart_words(f))
         except Exception:        # an unreadable file adds no everyday words (so more is masked)
             continue
     return frozenset(words)
@@ -70,6 +66,7 @@ def _phrases(pack_dir):
     """Whole phrases the pack uses for something else: every string in
     the pack outside lead_sources.yml, the quoted phrases inside its long texts, and
     the lead-source groups' own words (a group's word is never a partner's)."""
+    from .misses import chart_words
     out = set()
 
     def add(v):
@@ -90,10 +87,8 @@ def _phrases(pack_dir):
             add(v)
 
     for f in sorted(Path(pack_dir).glob("*.yml")):
-        if f.name in names.PACK_REFERENCE_FILES:          
-            continue
         try:
-            raw = yaml.safe_load(f.read_text(encoding="utf-8"))
+            raw = chart_words(f)
         except Exception:
             continue
         if f.name == "lead_sources.yml":
@@ -102,7 +97,7 @@ def _phrases(pack_dir):
     return frozenset(out)
 
 
-_SEP = r"[\s\-]*"     # "Acme Lawn", "Acme-Lawn", "AcmeLawn", "Sun&Shade"
+_SEP = r"[\s\-]*"     # "Acme Lawn", "Acme-Lawn", "AcmeLawn", "Salt&Pepper"
 
 
 def _capitals(word):
@@ -120,7 +115,7 @@ _MATCHERS = {}
 
 def matchers(pack_dir=None):
     """[(pattern, partner name)], longest spelling first."""
-    pack_dir = str(pack_dir or names.PACK_DIR)
+    pack_dir = str(pack_dir or names.pack_dir())
     r = rules(pack_dir)
     key = (pack_dir, id(r))
     if key in _MATCHERS:
@@ -232,8 +227,7 @@ def mask_spec(spec, mapping=None, pack_dir=None):
 def resolve(spec, mapping):
     """The model's placeholders in filters.partners → the real names. A placeholder
     the hub didn't hand out (or one the person typed themselves) is dropped, and so is
-    "[partner]" (a partner past the 30-placeholder limit, which can't be resolved:
-    ); anything else (the "(no listed partner named)" choice) is kept."""
+    "[partner]" (a partner past the 30-placeholder limit, which can't be resolved); anything else (the "(no listed partner named)" choice) is kept."""
     f = spec.setdefault("filters", {})
     out = []
     for p in f.get("partners") or []:

@@ -4,9 +4,8 @@
    system fallback so the card renders consistently on every device.
 
    The card is a brand surface. Its colours DERIVE from the theme's brand ramp
-   (--ref-brand-*, emitted by ZDZ_Business_Profile), so re-skinning the business
-   re-skins the card; the hex fallbacks below are the platform's neutral default
-   palette, never a specific business's colours.
+   (--ref-brand-*, from the Business Profile); the colours written below are the
+   platform's own, used when the theme sends none.
 
    The CARD is the sliding element; the OVERLAY (backdrop + pinned close
    button) never transforms, so the close button is always reachable and a
@@ -35,10 +34,9 @@
 }
 
 :root{
-  /* Card ink + accents, derived from the brand ramp with neutral fallbacks. */
-  --zqid-navy:var(--ref-brand-700,#36339C);
+  /* The card's colours, from the brand ramp. */
+  --zqid-text:var(--ref-brand-700,#36339C);
   --zqid-ink:#000000;
-  --zqid-gray:#606262;
   --zqid-accent:var(--ref-brand-500,#5150D6);
   /* Decorative wave bands, lightest → darkest, from the brand ramp. */
   --zqid-s1:var(--ref-brand-300,#B1BCFF);
@@ -83,7 +81,7 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
   box-shadow:0 .12em .9em rgba(0,0,0,.55);
   overflow:hidden;
   text-align:center;
-  color:var(--zqid-navy);
+  color:var(--zqid-text);
   -webkit-user-select:none;user-select:none;
   line-height:1;
 }
@@ -95,7 +93,7 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
 .zqid-logo-text{
   left:6%;width:88%;top:6.5%;
   font-size:1.4em;font-weight:900;letter-spacing:.02em;
-  color:var(--zqid-navy);text-align:center;line-height:1.05;
+  color:var(--zqid-text);text-align:center;line-height:1.05;
   text-transform:uppercase;
 }
 .zqid-formerly{
@@ -105,7 +103,7 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
   color:var(--zqid-ink);text-align:center;white-space:nowrap;line-height:1;
 }
 
-/* personal block — offsets measured from the print card */
+/* the person's lines */
 .zqid-abs{position:absolute;left:0;width:100%;transform:translateY(-50%);white-space:nowrap;line-height:1}
 .zqid-name{top:35%;font-size:1.22em;font-weight:700;letter-spacing:.005em}
 .zqid-title{top:41%;font-size:.68em;font-weight:600;font-style:italic}
@@ -114,8 +112,8 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
 .zqid-email{top:60.9%;font-size:.60em;font-weight:700}
 .zqid-license{top:66.3%;font-size:.58em;font-weight:400}
 
-/* graceful compaction when optional lines are absent (keeps the card
-   balanced for people without a title and/or cell on file) */
+/* graceful compaction when optional lines are absent (for people
+   with no title or cell on file) */
 .zqid-no-title .zqid-name{top:36.5%}
 .zqid-no-cell .zqid-main{top:52.8%}
 .zqid-no-cell .zqid-email{top:57.6%}
@@ -125,7 +123,7 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
 .zqid-no-title.zqid-no-cell .zqid-email{top:56%}
 .zqid-no-title.zqid-no-cell .zqid-license{top:62.3%}
 
-/* tappable contact lines keep the print look (no browser blue/underline) */
+/* tappable contact lines keep the card's look (no browser blue or underline) */
 .zqid-abs a{color:inherit;text-decoration:none;-webkit-tap-highlight-color:rgba(0,0,0,.12)}
 
 .zqid-wave{position:absolute;bottom:0;left:0;width:100%;height:36.9%;display:block}
@@ -150,5 +148,4 @@ html.zqid-lock body{overflow:hidden!important;overscroll-behavior:none}
 .zqid-overlay[aria-hidden="false"] .zqid-hint{animation:zqidFade 6s forwards}
 @keyframes zqidFade{0%,70%{opacity:1}100%{opacity:0}}
 
-/* The card face is a fixed brand asset: identical in light/dark/system/sunlight
-   modes on purpose — only the backdrop is themed. */
+/* The card face looks the same in light, dark and sunlight modes: only the backdrop is themed. */

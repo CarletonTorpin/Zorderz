@@ -172,7 +172,7 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 		}
 
 		/**
-		 * THE PER-COMPONENT GATE (B5). Given the project's child job ROWS, return the ids of the jobs
+		 * THE PER-COMPONENT GATE. Given the project's child job ROWS, return the ids of the jobs
 		 * this viewer could open in Jobs — nothing else may contribute assets to the Record. Runs
 		 * ZJOB_Jobs::actor_can_manage() per row BEFORE any asset read. This door and
 		 * Zjob_Project_Visibility::relationship() answer DIFFERENT questions (open THIS job vs. see the
@@ -331,7 +331,7 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 				$num   = trim( (string) ( $row['doc_number'] ?? '' ) );
 				$num   = '' !== $num ? $num : trim( (string) ( $row['billing_doc_num'] ?? '' ) );
 				$out[] = array(
-					'estimate_num' => (string) preg_replace( '/[^A-Za-z0-9\-]/', '', $num ),
+					'estimate_num' => ZDZ_Doc_Number::clean( $num ),
 					'notes'        => $notes,
 					'said'         => $said,
 				);
@@ -514,7 +514,7 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 		 * Remove every amount of money from a string: a number with a currency mark before or after it, a rate
 		 * ("@ 37 each", "111/ea"), a number written as money after a money word ("Total 2,222", "Cost: 333"), and the
 		 * money word left with nothing after it ("Tax:"). Measurements and counts are not money and stay ("48 in",
-		 * "12x24", "Total 3 pieces", "Total 120 ft of gutter guard"); so does a document number ("Quote 1001"). Line
+		 * "12x24", "Total 3 pieces", "Total 100 ft of rope"); so does a document number ("Quote 1001"). Line
 		 * breaks are kept. A bare number after a money word stays only when a measure or a counting word follows it:
 		 * Core knows the measures and the plainest counting words, and a business adds its own
 		 * (`zjob_amount_count_words`), since what it counts is its own. A text the amounts cannot be taken out of comes
@@ -540,7 +540,7 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 			// separators or cents ("Total 2,222", "Labor 222.00"), never "Total 3 pieces".
 			$big = '\d{1,3}(?:[,. ]\d{3})+(?:[.,]\d{1,2})?|\d{3,}(?:[.,]\d{1,2})?|\d+[.,]\d{2}';
 			// A bare number is money only after the money words themselves (not "Quote 1001", "Invoice 1002": document
-			// numbers), and never when a measure or a counting word follows ("Total 120 ft of gutter guard").
+			// numbers), and never when a measure or a counting word follows ("Total 100 ft of rope").
 			$bare_labels = '(?:price[ds]?|priced at|cost[s]?|total|sub-?total|grand total|amount|deposit|balance|tax|labou?r|fee[s]?|charge[s]?|paid|msrp|retail|discount)';
 			$unit        = '(?![^\S\n]*(?:"|\'|\x{201D}|\x{2019}|in\b|inch|inches|ft\b|feet|foot|yd\b|yards?\b|x\b|\x{00D7}|mm\b|cm\b|m\b|sq|linear|lf\b|%|' . self::count_words() . '))';
 			$steps = array(
@@ -570,14 +570,17 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 			return trim( $s );
 		}
 
+		/** Option: what this business counts, a list of words. */
+		const COUNT_WORDS = 'zjob_amount_count_words';
+
 		/**
 		 * The counting words after which a bare number is a count, not money, as one pattern. Core: the plainest ones.
-		 * A business adds what it counts (option `zjob_amount_count_words`, a list of words; filter of the same name).
-		 * Letters only; each also matches with a final "s". A number with a currency mark is money whatever follows it.
+		 * A business adds what it counts (Jobs settings, "What you count"; rules.yml `jobs.count_words`; filter
+		 * `zjob_amount_count_words`). Letters only; each also matches with a final "s". A number with a currency mark is money whatever follows it.
 		 */
 		private static function count_words(): string {
 			$words = array( 'pc', 'piece', 'unit', 'item', 'set', 'pair' );
-			$own   = function_exists( 'get_option' ) ? get_option( 'zjob_amount_count_words', array() ) : array();
+			$own   = function_exists( 'get_option' ) ? get_option( self::COUNT_WORDS, array() ) : array();
 			$words = array_merge( $words, is_array( $own ) ? array_values( $own ) : array() );
 			if ( function_exists( 'apply_filters' ) ) {
 				$more  = apply_filters( 'zjob_amount_count_words', $words );
@@ -585,8 +588,8 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 			}
 			$out = array();
 			foreach ( $words as $w ) {
-				$w = strtolower( (string) preg_replace( '/[^a-z]/i', '', is_scalar( $w ) ? (string) $w : '' ) );
-				if ( strlen( $w ) >= 2 && count( $out ) < 60 ) {
+				$w = mb_strtolower( (string) preg_replace( '/[^\p{L}]/u', '', is_scalar( $w ) ? (string) $w : '' ) );
+				if ( mb_strlen( $w ) >= 2 && count( $out ) < 60 ) {
 					$out[ $w ] = preg_quote( $w, '/' ) . 's?\b';
 				}
 			}
@@ -658,8 +661,8 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 
 		/**
 		 * WORK: a light schedule read — the earliest linked, non-zero, live-status appointment start
-		 * across the project's child jobs. (The full three-state install-date resolver is C1; this is
-		 * a fact-of-scheduling panel, and it carries no money.)
+		 * across the project's child jobs. (Which day an install is on is Zjob_Install_Date's to say.
+		 * This panel only says what is on the calendar, and it carries no money.)
 		 */
 		public static function src_schedule( int $viewer, array $project, bool $see_money ): array {
 			unset( $viewer, $see_money );
@@ -680,7 +683,7 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 			return array( 'state' => self::STATE_OK, 'data' => array( 'scheduled' => true, 'start_utc' => $earliest ) );
 		}
 
-		/** WORK: activity counts only — never note bodies, never raw asset URLs (that is B5). */
+		/** WORK: activity counts only — never note bodies, never raw asset URLs. */
 		public static function src_activity( int $viewer, array $project, bool $see_money ): array {
 			unset( $viewer, $see_money );
 			$counts = ( isset( $project['counts'] ) && is_array( $project['counts'] ) )
@@ -697,13 +700,14 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 		}
 
 		/**
-		 * WORK: the RECORD — photos + notes under the per-component gate. Counts span EVERY
-		 * component (a count discloses nothing); the visible photo strip and the notes come ONLY from
-		 * jobs this viewer could open in Jobs. Honest output: the panel states when it holds FEWER pictures
-		 * than the count — a short strip under a big number is a silent lie. Every media URL is a
-		 * secure token minted by ZJOB_Photos::for_jobs (never a raw uploads URL — geo-PII); notes are
-		 * top-level with NO include-internal flag anywhere. The MODEL never sees this panel — the model
-		 * path (Zjob_Project::summarize_project) is counts-only by an allow-list.
+		 * WORK: the RECORD — photos + notes under the per-component gate: ONLY from jobs this viewer could
+		 * open in Jobs. The photos, and their count, are the ones ZJOB_Media::record() shows this viewer (what
+		 * is held back is never hinted at; what could not be checked is said in `photo_reason`). The note count
+		 * spans EVERY component (a count discloses nothing). Honest output: the panel states when it holds
+		 * FEWER pictures than the count — a short strip under a big number is a silent lie. Every media URL is
+		 * the photo server's (never a raw uploads URL — geo-PII); notes are top-level with NO include-internal
+		 * flag anywhere. The MODEL never sees this panel — the model path (Zjob_Project::summarize_project) is
+		 * counts-only by an allow-list.
 		 */
 		public static function src_record( int $viewer, array $project, bool $see_money ): array {
 			unset( $see_money );
@@ -716,7 +720,6 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 				return array( 'state' => self::STATE_EMPTY, 'data' => array( 'photo_count' => 0, 'note_count' => 0 ) );
 			}
 
-			// Counts span EVERY component regardless of who may open it (a count discloses nothing).
 			$all_ids = array();
 			foreach ( $jobs as $j ) {
 				$id = (int) ( $j['id'] ?? 0 );
@@ -724,41 +727,21 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 					$all_ids[] = $id;
 				}
 			}
-			$photo_count = ( class_exists( 'ZJOB_Photos' ) && method_exists( 'ZJOB_Photos', 'counts_for' ) )
-				? (int) array_sum( ZJOB_Photos::counts_for( $jobs ) ) : 0;
-			$note_count  = ( class_exists( 'ZJOB_Notes' ) && method_exists( 'ZJOB_Notes', 'counts_for' ) )
+			$note_count = ( class_exists( 'ZJOB_Notes' ) && method_exists( 'ZJOB_Notes', 'counts_for' ) )
 				? (int) array_sum( ZJOB_Notes::counts_for( $all_ids ) ) : 0;
 
 			// THE PER-COMPONENT GATE: assets come ONLY from jobs this viewer could open in Jobs.
-			$openable_ids  = self::openable_job_ids( $jobs, $viewer );
-			$openable_set  = array_fill_keys( $openable_ids, true );
-			$openable_jobs = array();
-			foreach ( $jobs as $j ) {
-				if ( isset( $openable_set[ (int) ( $j['id'] ?? 0 ) ] ) ) {
-					$openable_jobs[] = $j;
-				}
-			}
+			$openable_ids = self::openable_job_ids( $jobs, $viewer );
 
-			// Photos — confirmed-only, ONLY openable jobs; for_jobs already mints secure URLs.
+			// Photos — confirmed-only, ONLY openable jobs, ONLY those this viewer is shown.
+			$record = $openable_ids && class_exists( 'ZJOB_Media' ) ? ZJOB_Media::record( $openable_ids, $viewer, $project, 60 ) : array();
 			$photos = array();
-			if ( ! empty( $openable_jobs ) && class_exists( 'ZJOB_Photos' ) && method_exists( 'ZJOB_Photos', 'for_jobs' ) ) {
-				foreach ( ZJOB_Photos::for_jobs( $openable_jobs, array( 'min_confidence' => 'confirmed' ) ) as $jid => $list ) {
-					foreach ( (array) $list as $m ) {
-						$url = (string) ( $m['url'] ?? '' );
-						if ( '' === $url ) {
-							continue; // never a raw fallback
-						}
-						$photos[] = array(
-							'job_id'      => (int) $jid,
-							'media_id'    => (int) ( $m['media_id'] ?? 0 ),
-							'url'         => $url,
-							'thumb_url'   => (string) ( $m['thumb_url'] ?? $url ),
-							'captured_at' => (string) ( $m['captured_at'] ?? '' ),
-							// geo coords deliberately dropped — the panel shows the image, not a map pin.
-						);
-					}
+			foreach ( (array) ( $record['items'] ?? array() ) as $m ) {
+				if ( '' !== (string) $m['url'] ) { // never a raw fallback
+					$photos[] = array_intersect_key( $m, array_flip( array( 'job_id', 'media_id', 'url', 'thumb_url', 'captured_at' ) ) );
 				}
 			}
+			$photo_count = (int) ( $record['confirmed'] ?? 0 );
 
 			// Notes — top-level only, ONLY openable ids (there is NO include-internal flag anywhere).
 			$notes = array();
@@ -782,9 +765,10 @@ if ( ! class_exists( 'Zjob_Project_Resolver' ) ) {
 			return array(
 				'state' => self::STATE_OK,
 				'data'  => array(
-					'photo_count'    => $photo_count, // spans all components
+					'photo_count'    => $photo_count, // only openable, only what this viewer is shown
+					'photo_reason'   => (string) ( $record['reason'] ?? '' ),
 					'note_count'     => $note_count,  // spans all components
-					'photos'         => $photos,      // only openable, secure URLs
+					'photos'         => $photos,      // the same, the newest ones, secure URLs
 					'notes'          => $notes,       // only openable, top-level
 					'shown_photos'   => $shown_photos,
 					'strip_is_short' => ( $shown_photos < $photo_count ), // honest output: a short strip says so

@@ -3,8 +3,8 @@
  * Zorderz Jobs — the Job Dossier: narrative history (wp_zdz_job_events).
  *
  * An append-only timeline of what happened to a job — created, assigned, scheduled,
- * worked, completed, closed, a note or photo added. It is the substrate the Record
- * panel later reads to tell a job's story.
+ * worked, completed, closed, a note or photo added. The Record panel reads it to
+ * tell a job's story.
  *
  * TWO DELIBERATE PROPERTIES:
  *   1. Append-only. record() only ever INSERTs. History is never rewritten; a
@@ -20,9 +20,8 @@
  * customer-facing surface (a receipt renderer asks for the `customer` ceiling and
  * physically cannot receive a staff/internal row — see for_jobs()'s max_visibility).
  *
- * `sp_code` is a minimal salesperson-attribution shim on the event (the union-of-legacy
- * meta-keys mapping is [IDENTITY->mappings]); the full ZDZ_Party sp_code facet is
- * deferred — estimate-minted Projects attribute via created_by instead.
+ * `sp_code` is the salesperson's short code, when the job carries one. A Project made
+ * from an estimate is attributed by who created it instead.
  *
  * SCHEMA SELF-BOOT: this class owns ensure_schema() for BOTH dossier tables
  * (wp_zdz_job_events and wp_zdz_job_notes), version-gated by the option
@@ -40,7 +39,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZJOB_Events {
 
 	/** Bumps when the events/notes DDL changes. Independent of ZJOB_DB's version. */
-	const DB_VERSION        = '1.0.0';
+	const DB_VERSION        = '1.1.0';
 	const DB_VERSION_OPTION = 'zjob_dossier_db_version';
 
 	/** Visibility tiers (the Flow event envelope). internal is the most restricted. */
@@ -89,11 +88,14 @@ class ZJOB_Events {
 		$events = self::table();
 		$notes  = self::notes_table();
 
-		$events_present = ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) === $events );
-		$notes_present  = ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $notes ) ) === $notes );
-		$version_ok     = ( get_option( self::DB_VERSION_OPTION ) === self::DB_VERSION );
+		$look       = static function () use ( $wpdb, $events, $notes ) {
+			return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) === $events
+				&& $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $notes ) ) === $notes;
+		};
+		$present    = function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'jobs_history', self::DB_VERSION, $look ) : $look();
+		$version_ok = ( get_option( self::DB_VERSION_OPTION ) === self::DB_VERSION );
 
-		if ( $events_present && $notes_present && $version_ok ) {
+		if ( $present && $version_ok ) {
 			self::$ensured = true;
 			return;
 		}
@@ -122,6 +124,7 @@ class ZJOB_Events {
 
 		// Threaded notes. parent_id 0 = a top-level thread root; else the root's id.
 		// visibility defaults to 'internal' — the safest tier for the bluntest PII.
+		// crm_copied_at: when a note shared with the team was copied to the CRM.
 		$sql_notes = "CREATE TABLE {$notes} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			job_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
@@ -133,6 +136,7 @@ class ZJOB_Events {
 			created_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			updated_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
 			deleted_at DATETIME NULL DEFAULT NULL,
+			crm_copied_at DATETIME NULL DEFAULT NULL,
 			PRIMARY KEY  (id),
 			KEY job_id (job_id),
 			KEY job_thread (job_id, parent_id),
@@ -166,7 +170,7 @@ class ZJOB_Events {
 	 *                              unknown value is clamped to 'staff'.
 	 *     @type int    $actor_id   Who acted (0 => a system actor).
 	 *     @type string $actor_kind user|system. Inferred from actor_id when omitted.
-	 *     @type string $sp_code    Salesperson short-code shim (optional).
+	 *     @type string $sp_code    The salesperson's short code (optional).
 	 *     @type array  $context    Structured detail (stored as JSON; whitelisted keys
 	 *                              feed the composed summary).
 	 * }

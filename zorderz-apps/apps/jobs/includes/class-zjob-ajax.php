@@ -24,8 +24,10 @@ class ZJOB_AJAX {
 		add_action( 'wp_ajax_zjob_set_eta',             [ __CLASS__, 'set_eta' ] );
 		add_action( 'wp_ajax_zjob_set_schedule',        [ __CLASS__, 'set_schedule' ] );
 		add_action( 'wp_ajax_zjob_clear_schedule',      [ __CLASS__, 'clear_schedule' ] );
+		add_action( 'wp_ajax_zjob_time_ask',            [ __CLASS__, 'time_ask' ] );
 		add_action( 'wp_ajax_zjob_create_from_estimate', [ __CLASS__, 'create_from_estimate' ] );
 		add_action( 'wp_ajax_zjob_estimate_rollup',     [ __CLASS__, 'estimate_rollup' ] );
+		add_action( 'wp_ajax_zjob_line_types',          [ __CLASS__, 'line_types' ] );
 		add_action( 'wp_ajax_zjob_worker_complete',     [ __CLASS__, 'worker_complete' ] );
 		add_action( 'wp_ajax_zjob_close_job',           [ __CLASS__, 'close_job' ] );
 		add_action( 'wp_ajax_zjob_self_attest_close',   [ __CLASS__, 'self_attest_close' ] ); // solo single-party attestation
@@ -35,6 +37,11 @@ class ZJOB_AJAX {
 	}
 
 	/** Shared preamble: verify nonce, return the true current user id, block kiosk. */
+	/** What "Send as jobs" answers: "2 lines sent as jobs.", "1 of 3 lines sent as jobs.", "1 line sent as a job." */
+	private static function sent_words( int $made, int $asked ): string {
+		return ( $made === $asked ? '' : $made . ' of ' ) . ( 1 === $asked ? '1 line sent as a job.' : $asked . ' lines sent as jobs.' );
+	}
+
 	private static function gate(): int {
 		check_ajax_referer( ZJOB_NONCE, 'nonce' );
 		$uid = get_current_user_id();
@@ -65,10 +72,10 @@ class ZJOB_AJAX {
 			'customer_name'     => isset( $_POST['customer_name'] ) ? sanitize_text_field( wp_unslash( $_POST['customer_name'] ) ) : '',
 			'source_ref'        => isset( $_POST['source_ref'] ) ? sanitize_text_field( wp_unslash( $_POST['source_ref'] ) ) : '',
 			'parent_lead_id'    => isset( $_POST['parent_lead_id'] ) ? (int) $_POST['parent_lead_id'] : 0,
-			'crm_contact_id'    => isset( $_POST['crm_contact_id'] ) ? (int) $_POST['crm_contact_id'] : ( isset( $_POST['nutshell_contact_id'] ) ? (int) $_POST['nutshell_contact_id'] : 0 ),
+			'crm_contact_id'    => isset( $_POST['crm_contact_id'] ) ? (int) $_POST['crm_contact_id'] : 0, // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::gate() above.
 			'assigned_user_id'  => $assignee,
 			'brand'             => isset( $_POST['brand'] ) ? sanitize_text_field( wp_unslash( $_POST['brand'] ) ) : '',
-			'qty'               => isset( $_POST['qty'] ) ? (int) $_POST['qty'] : 0,
+			'qty'               => isset( $_POST['qty'] ) ? ZJOB_Jobs::count_of( sanitize_text_field( wp_unslash( $_POST['qty'] ) ) ) : 0, // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::gate() above.
 			'notes'             => isset( $_POST['notes'] ) ? sanitize_textarea_field( wp_unslash( $_POST['notes'] ) ) : '',
 			'customer_business' => isset( $_POST['customer_business'] ) ? sanitize_text_field( wp_unslash( $_POST['customer_business'] ) ) : '',
 			'customer_address'  => isset( $_POST['customer_address'] ) ? sanitize_text_field( wp_unslash( $_POST['customer_address'] ) ) : '',
@@ -105,7 +112,28 @@ class ZJOB_AJAX {
 		] );
 	}
 
-	/** List jobs the caller may see, bucketed Past/Present/Future. */
+	/**
+	 * One Project's jobs out of the caller's own list, whatever their bucket (opened from a finished Project, "Present"
+	 * would say there is nothing): [ rows, { id, code, name } or null ]. The Project only narrows the list, and it is named
+	 * only when the list holds one of its jobs, so asking tells nobody that a Project is there.
+	 */
+	private static function project_jobs( int $uid, string $pid ): array {
+		if ( ! class_exists( 'Zjob_Project' ) || 1 !== preg_match( '/\A[A-Za-z0-9_-]{1,64}\z/', $pid ) ) {
+			return [ [], null ];
+		}
+		$rows = ZJOB_Jobs::list_for( $uid, '', array_column( Zjob_Project::jobs_for( $pid ), 'id' ) );
+		if ( ! $rows ) {
+			return [ [], null ];
+		}
+		$p    = Zjob_Project::get_raw( $pid );
+		$name = '';
+		foreach ( $rows as $r ) {
+			$name = '' !== $name ? $name : trim( (string) ( '' !== (string) $r['customer_name'] ? $r['customer_name'] : ( $r['customer_business'] ?? '' ) ) );
+		}
+		return [ $rows, [ 'id' => $pid, 'code' => (string) ( $p['human_code'] ?? '' ), 'name' => $name ] ];
+	}
+
+	/** List jobs the caller may see: bucketed Past/Present/Future, or (project_id) one Project's, all of them. */
 	public static function list_jobs(): void {
 		$uid = self::gate();
 		if ( class_exists( 'ZJOB_User_Log' ) && method_exists( 'ZJOB_User_Log', 'log_active_daily' ) ) {
@@ -113,9 +141,37 @@ class ZJOB_AJAX {
 		}
 		$bucket_req = isset( $_POST['bucket'] ) ? sanitize_key( wp_unslash( $_POST['bucket'] ) ) : '';
 		$status     = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( $_POST['status'] ) ) : '';
-		$rows       = ZJOB_Jobs::list_for( $uid, '' === $bucket_req ? $status : '' );
+		$pid        = isset( $_POST['project_id'] ) ? sanitize_text_field( wp_unslash( $_POST['project_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::gate() above.
+		$project    = null;
+		if ( '' !== $pid ) {
+			$bucket_req = '';
+			list( $rows, $project ) = self::project_jobs( $uid, $pid );
+		} else {
+			$rows = ZJOB_Jobs::list_for( $uid, '' === $bucket_req ? $status : '' );
+		}
 
-		$out = array_map( static function ( $r ) use ( $uid ) {
+		// The people and the finish photos of all the cards, read together.
+		$people = [];
+		$photos = [];
+		foreach ( $rows as $r ) {
+			array_push( $people, (int) $r['assigned_user_id'], (int) $r['created_by'], (int) ( $r['closed_by'] ?? 0 ) );
+			if ( in_array( (string) $r['status'], [ 'pending_close', 'done' ], true ) ) {
+				$photos = array_merge( $photos, (array) json_decode( (string) ( $r['finish_media_ids'] ?? '' ), true ) );
+			}
+		}
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( array_unique( array_filter( $people ) ) );
+		}
+		if ( class_exists( 'ZJOB_Photos' ) ) {
+			ZJOB_Photos::tokens_ready( array_filter( $photos, 'is_numeric' ) );
+		}
+
+		// Whose the time of each is: set here, or asked about; and what is asked.
+		$times = ZJOB_Set_Time::for_cards( (int) $uid, $rows );
+
+		$out = array_map( static function ( $r ) use ( $uid, $times ) {
+			$time     = $times[ (int) $r['id'] ];
+			$r        = $time['job'];
 			$assignee = get_userdata( (int) $r['assigned_user_id'] );
 			$creator  = get_userdata( (int) $r['created_by'] );
 			$is_mine  = ( (int) $r['assigned_user_id'] === (int) $uid );
@@ -151,14 +207,19 @@ class ZJOB_AJAX {
 				'access_notes'      => $r['access_notes'] ?? '',
 				'source_ref'        => $r['source_ref'],
 				'brand'             => $r['brand'],
-				'qty'               => (int) $r['qty'],
+				'qty'               => ZJOB_Jobs::count_of( $r['qty'] ),
 				'notes'             => $r['notes'],
 				'status'            => $status,
-				'assignee_name'     => $assignee ? $assignee->display_name : ( '#' . $r['assigned_user_id'] ),
-				'creator_name'      => $creator ? $creator->display_name : ( '#' . $r['created_by'] ),
+				'assignee_name'     => $assignee ? $assignee->display_name : __( 'Someone who left', 'zorderz' ),
+				// Named only where somebody else handed it over: who gave a job to themselves is the person on it already.
+				'creator_name'      => (int) $r['created_by'] === (int) $r['assigned_user_id'] ? '' : ( $creator ? $creator->display_name : ( (int) $r['created_by'] > 0 ? __( 'Someone who left', 'zorderz' ) : '' ) ),
 				'is_mine'           => $is_mine,
-				'bucket'            => ZJOB_Jobs::bucket_for( $r, (int) $uid ),
-				'can_schedule'      => ZJOB_Jobs::actor_can_self_schedule( $uid, $r ),
+				'bucket'            => ! empty( $time['ask']['can_answer'] ) ? 'present' : ZJOB_Jobs::bucket_for( $r, (int) $uid, $time['can_schedule'] ),   // who asks for another time waits for this person
+				'can_schedule'      => $time['can_schedule'],
+				'asks'              => $time['asks'],        // somebody else set the time: this person asks for another one
+				'time_set'          => $time['set_words'],
+				'time_of_project'   => $time['of_project'],  // it is the visit booked for the whole project
+				'ask'               => $time['ask'],         // the open one: their own, or one this person may answer
 				'can_complete'      => $can_complete,
 				'can_close'         => $can_close,
 				'can_self_attest'   => $can_self_attest,
@@ -173,14 +234,19 @@ class ZJOB_AJAX {
 				'worker_done_at'    => $r['worker_done_at'] ?? '',
 				'finish_verified'   => (int) ( $r['finish_verified'] ?? 0 ) === 1,
 				'finish_photos'     => $finish_photos,
+				'no_photo'          => $finish_done && ZJOB_Jobs::without_photo( $r ),
 				'closed_at'         => $r['closed_at'] ?? '',
 				'closed_by_name'    => $closer ? $closer->display_name : '',
 				'close_deadline'      => $r['close_deadline'] ?? '',
 				'close_extended_count'=> (int) ( $r['close_extended_count'] ?? 0 ),
 				'child_lead_id'     => (int) $r['crm_child_lead_id'],
+				'ready'             => ZJOB_Job_Stage::ready_words( $r ),
+				'stage'             => ZJOB_Job_Stage::said( $r ),
 				'created_at'        => $r['created_at'],
 			];
 		}, $rows );
+		$out = ZJOB_Media::on_cards( $out, $rows, $uid ); // each card's photos, camera and map point, in one read each
+		$out = class_exists( 'ZJOB_Sealed' ) ? ZJOB_Sealed::on_cards( $out, $uid ) : $out; // and what its Show code buttons need
 
 		if ( in_array( $bucket_req, [ 'present', 'future', 'past' ], true ) ) {
 			$out = array_values( array_filter( $out, static function ( $h ) use ( $bucket_req ) {
@@ -191,40 +257,19 @@ class ZJOB_AJAX {
 		wp_send_json_success( [
 			'jobs'                => $out,
 			'pending_close_count' => ZJOB_Jobs::count_closable_pending( $uid ),
+			// Whose jobs these are, in words: a short list reads the same whether it is everybody's or the caller's own.
+			'scope'               => class_exists( 'ZJOB_Scope' ) ? ZJOB_Scope::label( ZJOB_Scope::for_user( $uid ) ) : '',
+			'project'             => $project,
 		] );
 	}
 
-	/**
-	 * The specialist roster a caller may assign to. Sourced from the platform Party
-	 * register (ZDZ_Party::selectable_people) — the single authoritative roster —
-	 * excluding the caller. Falls back to app users when the Party service is absent.
-	 */
+	/** The people a caller may give a job to (ZJOB_Jobs::assignable_people). */
 	public static function assignees(): void {
 		$uid = self::gate();
 		if ( ! ZJOB_Jobs::user_can_hand_off( $uid ) ) {
 			wp_send_json_error( [ 'message' => 'not_permitted' ], 403 );
 		}
-		$out = [];
-		if ( class_exists( 'ZDZ_Party' ) && method_exists( 'ZDZ_Party', 'selectable_people' ) ) {
-			$people = ZDZ_Party::selectable_people( [ 'exclude' => [ $uid ], 'include_self' => false ] );
-			foreach ( $people as $p ) {
-				$out[] = [ 'id' => (int) $p['id'], 'name' => (string) $p['name'] ];
-			}
-		} else {
-			// Fallback: app users minus the caller and the kiosk.
-			$users = get_users( [ 'fields' => [ 'ID', 'display_name' ], 'number' => 500, 'orderby' => 'display_name', 'order' => 'ASC' ] );
-			foreach ( $users as $u ) {
-				$id = (int) $u->ID;
-				if ( $id === $uid ) {
-					continue;
-				}
-				if ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $id ) ) {
-					continue;
-				}
-				$out[] = [ 'id' => $id, 'name' => $u->display_name ];
-			}
-		}
-		wp_send_json_success( [ 'assignees' => $out ] );
+		wp_send_json_success( [ 'assignees' => ZJOB_Jobs::assignable_people( $uid ) ] );
 	}
 
 	/** Reassign a job (actor must be able to manage it). */
@@ -320,7 +365,7 @@ class ZJOB_AJAX {
 		}
 		$res = ZJOB_Jobs::set_schedule( $id, $start, $dur, $uid );
 		if ( empty( $res['ok'] ) ) {
-			$code = ( $res['error'] === 'not_permitted' ) ? 403 : 400;
+			$code = in_array( $res['error'], [ 'not_permitted', 'must_ask' ], true ) ? 403 : 400;
 			wp_send_json_error( [ 'message' => $res['error'] ], $code );
 		}
 		if ( class_exists( 'ZJOB_Notify' ) ) {
@@ -335,7 +380,28 @@ class ZJOB_AJAX {
 		] );
 	}
 
-	/** Clear a job's schedule. Dispatch-gated. */
+	/** A time somebody else set: ask for another one, take the ask back, say yes or no (ZJOB_Set_Time::act()). */
+	public static function time_ask(): void {
+		$uid = self::gate();
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- gate() checked the nonce
+		$id  = isset( $_POST['id'] ) ? (int) $_POST['id'] : 0;
+		$op  = isset( $_POST['op'] ) ? sanitize_key( wp_unslash( $_POST['op'] ) ) : '';
+		if ( $id <= 0 || ! in_array( $op, [ 'ask', 'back', 'yes', 'no' ], true ) ) {
+			wp_send_json_error( [ 'message' => 'bad_request' ], 400 );
+		}
+		$res = ZJOB_Set_Time::act( $uid, $id, $op, [
+			'start_local' => isset( $_POST['start_local'] ) ? sanitize_text_field( wp_unslash( $_POST['start_local'] ) ) : '',
+			'note'        => isset( $_POST['note'] ) ? sanitize_text_field( wp_unslash( $_POST['note'] ) ) : '',
+			'ask_id'      => isset( $_POST['ask_id'] ) ? (int) $_POST['ask_id'] : 0,
+		] );
+		// phpcs:enable
+		if ( empty( $res['ok'] ) ) {
+			wp_send_json_error( [ 'message' => $res['error'] ], 409 );
+		}
+		wp_send_json_success( [ 'id' => $id ] );
+	}
+
+	/** Clear a job's schedule. Gated as setting it is. */
 	public static function clear_schedule(): void {
 		$uid = self::gate();
 		$id  = isset( $_POST['id'] ) ? (int) $_POST['id'] : 0;
@@ -344,7 +410,7 @@ class ZJOB_AJAX {
 		}
 		$res = ZJOB_Jobs::clear_schedule( $id, $uid );
 		if ( empty( $res['ok'] ) ) {
-			$code = ( $res['error'] === 'not_permitted' ) ? 403 : 400;
+			$code = in_array( $res['error'], [ 'not_permitted', 'must_ask' ], true ) ? 403 : 400;
 			wp_send_json_error( [ 'message' => $res['error'] ], $code );
 		}
 		wp_send_json_success( [ 'id' => $id ] );
@@ -389,20 +455,34 @@ class ZJOB_AJAX {
 			if ( $customer_business === '' && ! empty( $r['business'] ) )  { $customer_business = $r['business']; }
 		}
 
+		// What the page and the CRM did not say, the estimate itself does: the crew needs the address and the phone.
+		if ( class_exists( 'Zjob_Project' ) && ( $customer_name === '' || $customer_address === '' || $customer_phone === '' || $customer_business === '' ) ) {
+			$c = Zjob_Project::estimate_customer( $estimate_id, $uid );
+			$customer_name     = $customer_name !== '' ? $customer_name : sanitize_text_field( $c['name'] );
+			$customer_business = $customer_business !== '' ? $customer_business : sanitize_text_field( $c['business'] );
+			$customer_address  = $customer_address !== '' ? $customer_address : sanitize_text_field( $c['address'] );
+			$customer_phone    = $customer_phone !== '' ? $customer_phone : sanitize_text_field( $c['phone'] );
+		}
+
 		$source_ref = $estimate_num !== '' ? ( 'estimate #' . $estimate_num ) : 'estimate';
 		$results    = [];
 
+		// A line that only says where the work is, at no price, is not work: nobody can do it or close it.
+		$lines = array_filter( $lines, static function ( $ln ) {
+			return is_array( $ln ) && ! self::is_bookkeeping_line( (string) ( $ln['description'] ?? '' ), $ln );
+		} );
+		if ( empty( $lines ) ) {
+			wp_send_json_error( [ 'message' => 'not_job_lines' ], 400 );
+		}
+
 		foreach ( $lines as $ln ) {
-			if ( ! is_array( $ln ) ) {
-				continue;
-			}
 			$desc = isset( $ln['description'] ) ? sanitize_text_field( (string) $ln['description'] ) : '';
 			if ( $desc === '' ) {
 				continue;
 			}
 			$sub  = isset( $ln['sub_description'] ) ? sanitize_text_field( (string) $ln['sub_description'] ) : '';
 			$dims = isset( $ln['dimensions'] ) ? sanitize_text_field( (string) $ln['dimensions'] ) : '';
-			$qty  = isset( $ln['quantity'] ) ? (int) $ln['quantity'] : ( isset( $ln['qty'] ) ? (int) $ln['qty'] : 0 );
+			$qty  = ZJOB_Jobs::count_of( $ln['quantity'] ?? ( $ln['qty'] ?? 0 ) );
 			$component = ( ! empty( $ln['component'] ) ) ? sanitize_key( (string) $ln['component'] ) : self::guess_component( $desc . ' ' . $sub );
 			$brand     = self::guess_brand( $desc . ' ' . $sub );
 			$line_index = isset( $ln['line_index'] ) ? (int) $ln['line_index'] : -1;
@@ -463,8 +543,32 @@ class ZJOB_AJAX {
 			'total'            => count( $results ),
 			'assigned_user_id' => $assignee,
 			'results'          => $results,
-			'message'          => sprintf( '%d of %d line(s) sent as jobs.', $created, count( $results ) ),
+			'message'          => self::sent_words( (int) $created, count( $results ) ),
 		] );
+	}
+
+	/**
+	 * What kind of work each of these lines is, as the catalog says it: { types: [ a kind of job, or '' ] }, in the order they
+	 * were asked for. '' for a line the catalog does not know: a guess is not said to be one. Read-only; handoff-gated.
+	 */
+	public static function line_types(): void {
+		$uid = self::gate();
+		if ( ! ZJOB_Jobs::user_can_hand_off( $uid ) ) {
+			wp_send_json_error( [ 'message' => 'not_permitted' ], 403 );
+		}
+		$texts = json_decode( isset( $_POST['lines_json'] ) ? (string) wp_unslash( $_POST['lines_json'] ) : '', true ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- JSON; every text of it is sanitized in types_of(); gate() checked the nonce
+		wp_send_json_success( [ 'types' => self::types_of( is_array( $texts ) ? array_slice( array_values( $texts ), 0, 200 ) : [] ) ] );
+	}
+
+	/** @return string[] the kind of job of each text, '' where the catalog has none or names one that no job here can have. */
+	public static function types_of( array $texts ): array {
+		$kinds = function_exists( 'zjob_components' ) ? zjob_components() : [];
+		return array_map( static function ( $t ) use ( $kinds ): string {
+			$t   = is_scalar( $t ) ? mb_substr( sanitize_text_field( (string) $t ), 0, 500 ) : '';
+			$is  = '' !== $t ? apply_filters( 'zdz_job_classify_component', null, $t ) : null;
+			$key = is_string( $is ) ? sanitize_key( $is ) : '';
+			return isset( $kinds[ $key ] ) ? $key : '';
+		}, $texts );
 	}
 
 	/** Return the job rollup for an estimate. Read-only; handoff-gated. */
@@ -477,14 +581,14 @@ class ZJOB_AJAX {
 		if ( $estimate_id <= 0 ) {
 			wp_send_json_error( [ 'message' => 'bad_request' ], 400 );
 		}
-		wp_send_json_success( ZJOB_Jobs::rollup_for_estimate( $estimate_id ) );
+		wp_send_json_success( ZJOB_Jobs::rollup_for_estimate( $estimate_id, $uid ) );
 	}
 
 	/* =======================================================================
 	 * TWO-PARTY COMPLETION
 	 * ======================================================================= */
 
-	/** The worker marks THEIR part of a job complete (mandatory finish photos + GPS). */
+	/** The worker marks THEIR part of a job complete (the finish photos the business asks for + GPS). */
 	public static function worker_complete(): void {
 		$uid = self::gate();
 		$id  = isset( $_POST['id'] ) ? (int) $_POST['id'] : 0;
@@ -623,6 +727,50 @@ class ZJOB_AJAX {
 		] );
 	}
 
+	/**
+	 * The words an estimate line begins with when, at no price, it is not work to send to somebody: it says where the work
+	 * is, or it is one of the lines the business puts first or last on every estimate (its document conventions).
+	 *
+	 * @return string[]
+	 */
+	public static function bookkeeping_lines(): array {
+		$words = array( 'location', 'property location' );
+		if ( class_exists( 'ZDZ_Doc_Conventions' ) ) {
+			foreach ( (array) ZDZ_Doc_Conventions::get( 'estimate.leading', array() ) as $l ) {
+				$words = array_merge( $words, array( $l['description'] ?? '' ), (array) ( $l['description_synonyms'] ?? array() ) );
+			}
+			foreach ( (array) ZDZ_Doc_Conventions::get( 'estimate.trailing', array() ) as $l ) {
+				$words = array_merge( $words, array( $l['text'] ?? '' ), (array) ( $l['normalize_variants'] ?? array() ) );
+			}
+		}
+		$words = (array) apply_filters( 'zjob_bookkeeping_lines', $words );
+		return array_values( array_unique( array_filter( array_map( static function ( $w ) {
+			return is_scalar( $w ) ? trim( (string) $w ) : '';
+		}, $words ), 'strlen' ) ) );
+	}
+
+	/**
+	 * Is this estimate line only bookkeeping (at no price it says where the work is, or closes the paper), not work to send
+	 * to somebody? One that begins with one of bookkeeping_lines(). A line with a price always is work, and so is a
+	 * free one that names some ("Repair, no charge").
+	 */
+	public static function is_bookkeeping_line( string $desc, array $line = [] ): bool {
+		foreach ( [ 'unit_price', 'price', 'rate', 'unit_cost' ] as $k ) {
+			if ( isset( $line[ $k ] ) && '' !== $line[ $k ] ) {
+				if ( abs( (float) $line[ $k ] ) >= 0.005 ) {
+					return false;
+				}
+				break;
+			}
+		}
+		foreach ( self::bookkeeping_lines() as $start ) {
+			if ( preg_match( '/^\s*' . preg_quote( $start, '/' ) . '(?![\p{L}\p{N}])/iu', $desc ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** Parse a JSON array or comma-separated list into unique positive ints. */
 	private static function parse_id_list( string $raw ): array {
 		$raw = trim( $raw );
@@ -642,14 +790,11 @@ class ZJOB_AJAX {
 	}
 
 	/**
-	 * Guess the job component from a line-item description.
-	 *
-	 * Item Engine binding: classification belongs to the catalog. We bind
-	 * `zdz_job_classify_component` (return a component key to decide); absent that,
-	 * a GENERIC work-type heuristic maps a repair/service line to 'service'; otherwise
-	 * the default job kind. NO product name is hardcoded.
+	 * The kind of job a line item's words ask for: what the catalog says
+	 * (`zdz_job_classify_component`); else 'service' when it says repair, service or fix;
+	 * else the default kind.
 	 */
-	private static function guess_component( string $text ): string {
+	public static function guess_component( string $text ): string {
 		$pre = apply_filters( 'zdz_job_classify_component', null, $text );
 		if ( is_string( $pre ) && $pre !== '' ) {
 			return sanitize_key( $pre );
@@ -662,11 +807,7 @@ class ZJOB_AJAX {
 	}
 
 	/**
-	 * Best-effort brand/model detection from a line-item description.
-	 *
-	 * Item Engine binding: brand/model tokens live in the catalog. We bind
-	 * `zdz_job_detect_brand` (return the detected brand string); the neutral fallback
-	 * is '' — NO brand list is hardcoded.
+	 * The brand or model a line item names, from the catalog (`zdz_job_detect_brand`); '' without one.
 	 */
 	private static function guess_brand( string $text ): string {
 		$b = apply_filters( 'zdz_job_detect_brand', '', $text );

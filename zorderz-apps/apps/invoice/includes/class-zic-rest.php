@@ -7,7 +7,7 @@
  *     theme's single ZDZ_REST_NS constant so the namespace is never typed twice.
  *
  * If the theme (which defines ZDZ_REST_NS) is absent, the REST routes decline to
- * register rather than fatal — consistent with the rest of the bundle.
+ * register rather than fatal, like the rest of the bundle.
  *
  * @package Zorderz
  */
@@ -30,6 +30,13 @@ class ZIC_REST {
 				return $v;
 			}
 		);
+	}
+
+	/** A pay page opens for anyone who has its address: an account in Privacy View is never sent one. */
+	public static function secret_links( $rows ) {
+		$rows   = is_array( $rows ) ? $rows : array();
+		$rows[] = array( 'path' => 'pay', 'query' => 'zic_pay_token', 'key' => 'token', 'whole' => 32 );
+		return $rows;
 	}
 
 	public static function register_routes() {
@@ -69,25 +76,57 @@ class ZIC_REST {
 		if ( ! $tok ) {
 			return;
 		}
-		global $wpdb;
-		$t_inv = $wpdb->prefix . 'zic_invoices';
-		$inv   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t_inv} WHERE token = %s", $tok ), ARRAY_A );
+		// Found or not, it is one customer's page: no cache keeps it, no search engine lists it, no other site learns its address.
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true );
+		}
+		nocache_headers();
+		if ( class_exists( 'ZDZ_Share_Link' ) ) {
+			ZDZ_Share_Link::send_private_headers();
+		}
+		$inv = ZIC_DB::invoice_by_token( (string) $tok );
+		list( $inv, $no, $failed ) = self::page_state( $inv, wp_unslash( $_GET ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- page_state() only looks whether two marks are there
 		include ZIC_PLUGIN_DIR . 'templates/payment-page.php';
 		exit;
 	}
 
+	/**
+	 * What a pay page shows: [ the invoice as it stands now, why there is nothing to pay on it (WP_Error) or null, did a
+	 * try to pay it fail just now ].
+	 *
+	 * A customer who comes back from paying (the card service's redirect_status, or this app's own zic_paid) can be here
+	 * before the card service's message is, or that message can be lost. So the payment itself is asked how it stands, and a
+	 * payment that was made is written down.
+	 *
+	 * @param array $get The address' query.
+	 */
+	public static function page_state( ?array $inv, array $get ): array {
+		if ( ! $inv ) {
+			return array( null, null, false );
+		}
+		$no   = ZIC_Payment_Engine::not_open( $inv );
+		$back = is_scalar( $get['redirect_status'] ?? null ) ? (string) $get['redirect_status'] : '';
+		if ( $no || ( '' === $back && empty( $get['zic_paid'] ) ) || '' === (string) ( $inv['payment_intent_id'] ?? '' ) ) {
+			return array( $inv, $no, false );
+		}
+		$r   = ZIC_Payment_Engine::intent_for( $inv );
+		$now = ZIC_DB::invoice( $inv['id'] );
+		if ( is_wp_error( $r ) ) {
+			$no = $r;
+			if ( 'unavailable' === $r->get_error_code() && 'failed' !== $back ) {
+				$no = new WP_Error( 'unknown', __( 'We could not tell if the payment went through. Please open this page again before you try once more, or contact us.', 'zorderz' ) );
+			}
+		}
+		return array( $now ? $now : $inv, $no, 'failed' === $back );
+	}
+
+	/** The payment for the invoice behind a pay page: always the same one, whichever page asks (ZIC_Payment_Engine::intent_for()). */
 	public static function payment_intent( $req ) {
-		$tok = $req->get_param( 'token' );
-		global $wpdb;
-		$t_inv = $wpdb->prefix . 'zic_invoices';
-		$inv   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t_inv} WHERE token = %s", $tok ), ARRAY_A );
+		$inv = ZIC_DB::invoice_by_token( $req->get_param( 'token' ) );
 		if ( ! $inv ) {
 			return new WP_Error( 'nf', 'not found', array( 'status' => 404 ) );
 		}
-		if ( in_array( $inv['status'], array( 'paid', 'refunded' ), true ) ) {
-			return new WP_Error( 'ap', 'already paid', array( 'status' => 409 ) );
-		}
-		$r = ZIC_Stripe::create_payment_intent( (int) $inv['amount_cents'], $inv['currency'], array( 'invoice_id' => $inv['id'] ) );
+		$r = ZIC_Payment_Engine::intent_for( $inv );
 		if ( is_wp_error( $r ) ) {
 			return $r;
 		}
@@ -111,11 +150,9 @@ class ZIC_REST {
 		if ( '' === $event_id ) {
 			return new WP_Error( 'bad_json', 'bad', array( 'status' => 400 ) );
 		}
-		// Idempotency: Stripe delivers AT LEAST ONCE; the same event id can arrive
-		// repeatedly. With UNIQUE(stripe_event_id), INSERT IGNORE inserts 0 rows for
-		// a duplicate — process ONLY when this is a NEW row, so a redelivered
-		// payment_intent.succeeded cannot re-fire receipts or flip a refunded
-		// invoice back to paid.
+		// The card service delivers a message at least once: the same one can come again, and is kept as one row. The row says
+		// that it came, not that it was worked through (the site can die in between), so a payment that is told again is
+		// looked at again: record_payment_succeeded() changes nothing and writes to nobody for one that is written down.
 		$inserted = $wpdb->query(
 			$wpdb->prepare(
 				"INSERT IGNORE INTO {$t_wh} (stripe_event_id, type, payload, created_at) VALUES (%s, %s, %s, %s)",
@@ -125,38 +162,40 @@ class ZIC_REST {
 				gmdate( 'Y-m-d H:i:s' )
 			)
 		);
-		if ( 0 === $inserted ) {
-			return array(
-				'received'  => true,
-				'duplicate' => true,
-			);
-		}
 		if ( ( $evt['type'] ?? '' ) === 'payment_intent.succeeded' ) {
-			$pi         = $evt['data']['object'];
+			$pi         = is_array( $evt['data']['object'] ?? null ) ? $evt['data']['object'] : array();
 			$invoice_id = isset( $pi['metadata']['invoice_id'] ) ? (int) $pi['metadata']['invoice_id'] : 0;
-			if ( $invoice_id ) {
-				ZIC_Payment_Engine::record_payment_succeeded( $invoice_id, $pi );
+			if ( $invoice_id && 'failed' === ZIC_Payment_Engine::record_payment_succeeded( $invoice_id, $pi ) ) {
+				return new WP_Error( 'retry', 'not recorded', array( 'status' => 500 ) );   // the card service tells it again
 			}
 		}
-		return array( 'received' => true );
+		return array( 'received' => true ) + ( 0 === $inserted ? array( 'duplicate' => true ) : array() );
 	}
 
+	/**
+	 * Is the message signed with our secret? While a secret is being changed at the card service, a message carries a
+	 * signature for the old one and one for the new one, for up to a day: any of them that fits is enough.
+	 */
 	protected static function verify_sig( $raw, $header, $secret ) {
-		if ( ! $header ) {
-			return false;
-		}
-		$parts = array();
-		foreach ( explode( ',', $header ) as $p ) {
-			$kv = explode( '=', $p, 2 );
-			if ( count( $kv ) === 2 ) {
-				$parts[ $kv[0] ] = $kv[1];
+		$at   = '';
+		$sigs = array();
+		foreach ( explode( ',', (string) $header ) as $p ) {
+			$kv = explode( '=', trim( $p ), 2 );
+			if ( 2 === count( $kv ) && 't' === $kv[0] ) {
+				$at = $kv[1];
+			} elseif ( 2 === count( $kv ) && 'v1' === $kv[0] ) {
+				$sigs[] = $kv[1];
 			}
 		}
-		if ( empty( $parts['t'] ) || empty( $parts['v1'] ) ) {
+		if ( '' === $at ) {
 			return false;
 		}
-		$signed   = $parts['t'] . '.' . $raw;
-		$expected = hash_hmac( 'sha256', $signed, $secret );
-		return hash_equals( $expected, $parts['v1'] );
+		$expected = hash_hmac( 'sha256', $at . '.' . $raw, (string) $secret );
+		foreach ( $sigs as $sig ) {
+			if ( hash_equals( $expected, $sig ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 }

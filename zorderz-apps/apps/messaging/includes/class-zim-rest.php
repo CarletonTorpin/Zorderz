@@ -2,11 +2,10 @@
 /**
  * ZIM_REST
  *
- * Registers the REST endpoints that other Zorderz ecosystem plugins
- * need to integrate with messaging. These are *read-only* surfaces for
- * cross-plugin UI coordination — NOT a public messaging API for
- * third-party consumers. The endpoints expose only what the current
- * user could already see in the widget.
+ * The REST endpoints other Zorderz apps
+ * use to work with Messages: an unread total, a person by login, the channels
+ * someone is in, and a post to a channel as the signed-in person. They expose only what the current
+ * user could already see in the widget, and are not an API for third parties.
  *
  * Routes (all under the `zim/v1` namespace):
  *
@@ -14,15 +13,13 @@
  *     Returns this user's total unread count across all conversations:
  *        { unread: <int>, by_conversation: [ { id, unread }, ... ] }
  *     Cap-gated on `zdz_access_app`, customer-facing-hidden blocks with 404.
- *     Used by zdz-sales-analytics v1.12.3+ to drive the "💬 Team" unread badge.
+ *     Used by the chat (Analytics) for its "Team" unread badge.
  *
  * Why REST and not admin-ajax.php:
- *   the analytics app's embed lives on a different page than messaging's widget, so
+ *   The chat's embed lives on a different page than messaging's widget, so
  *   `zimData.nonce` (the admin-ajax nonce) isn't in scope. REST uses
  *   the standard `X-WP-Nonce` cookie-bound nonce, which Analytics already has
  *   (via `wpApiSettings` from wp-api core or its own localized rest nonce).
- *
- * @since 1.0.2
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -41,7 +38,7 @@ class ZIM_REST {
 				'permission_callback' => array( __CLASS__, 'permission_check' ),
 			),
 
-			// v1.0.3 — resolve a WordPress login to a teammate record.
+			// Resolve a WordPress login to a teammate record.
 			// Returns 404 for unknown logins, or users lacking zdz_access_app
 			// (so typos and outsiders don't leak membership information).
 			'/user-by-login' => array(
@@ -63,7 +60,7 @@ class ZIM_REST {
 				),
 			),
 
-			// v1.0.20: List channels the current user belongs to.
+			// List channels the current user belongs to.
 			// Used by Analytics and Knowledge Vault for "share to channel" pickers.
 			'/channels' => array(
 				'methods'             => WP_REST_Server::READABLE,
@@ -71,8 +68,8 @@ class ZIM_REST {
 				'permission_callback' => array( __CLASS__, 'permission_check' ),
 			),
 
-			// v1.0.20: Post a message to a channel on behalf of the current user.
-			// Used by the assistant "post to #channel" feature.
+			// Post a message to a channel on behalf of the current user.
+			// Used by the chat for "post this to #channel".
 			// Requires: channel_slug (string) + body (string).
 			// The message is posted AS the current logged-in user (not a bot).
 			'/post' => array(
@@ -164,7 +161,7 @@ class ZIM_REST {
 	}
 
 	/**
-	 * v1.0.20: List channels the current user belongs to.
+	 * List channels the current user belongs to.
 	 * Returns slug, name, and whether it's the announcements channel.
 	 */
 	public static function get_channels( WP_REST_Request $req ) {
@@ -185,11 +182,10 @@ class ZIM_REST {
 	}
 
 	/**
-	 * v1.0.20: Post a message to a channel as the current user.
+	 * Post a message to a channel as the current user.
 	 *
-	 * Cross-plugin integration point — the analytics app's the assistant uses this to post
-	 * AI-generated content to channels when the user says "post this to #X".
-	 * The message appears as FROM the user who asked the assistant, not from a bot.
+	 * The chat uses this when somebody says "post this to #X".
+	 * The message appears as FROM the person who asked, not from a bot.
 	 *
 	 * Security: same permission stack as the AJAX post handler —
 	 * logged-in + zdz_access_app + membership + customer-facing gate.
@@ -200,11 +196,9 @@ class ZIM_REST {
 			return new WP_Error( 'zim_unavailable', 'Not available.', array( 'status' => 404 ) );
 		}
 
-		// v1.0.24 — Read-only roles (the shared kiosk `zdz_general`) cannot post.
-		// This route is the cross-plugin "post to #channel" surface the assistant
-		// uses; blocking it here gives a clean 403 and makes the lockdown
-		// explicit at the integration boundary. ZIM_Messages::post() refuses
-		// read-only authors too, so this is belt-and-suspenders.
+		// Read-only roles (the shared device's `zdz_general`) cannot post.
+		// Refused here with a clean 403; ZIM_Messages::post() refuses
+		// read-only authors too.
 		if ( function_exists( 'zim_user_can_write' ) && ! zim_user_can_write() ) {
 			return new WP_Error(
 				'zim_read_only',
@@ -236,14 +230,14 @@ class ZIM_REST {
 
 		// Post the message. ZIM_Messages::post() handles announcements admin check,
 		// mention reconciliation, and notification dispatch.
-		$result = ZIM_Messages::post( $conv_id, $user_id, $body );
+		$result = ZIM_Messages::post( $conv_id, $user_id, wp_slash( $body ) );   // post() reads it as a request's words, with slashes
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 
 		return rest_ensure_response( array(
 			'success'    => true,
-			'message_id' => (int) $result,
+			'message_id' => (int) $result['message_id'],
 			'channel'    => '#' . $slug,
 			'posted_by'  => wp_get_current_user()->display_name,
 		) );

@@ -1,27 +1,17 @@
 <?php
 /**
- * ZMI_Import — bulk-load per-account Exchange identities from a pasted roster.
+ * ZMI_Import: many people's mailbox identities at once, from a pasted list.
  *
- * Many providers structure a small business's mailboxes as a ROLE address (install@,
- * tech@, shop@…) with each person's first name as a personal alias (e.g. alex@…); some
- * people are just name@ with no role alias. This tool turns a pasted roster into
- * `zmi_mailbox_identity` records, matching each row to a WordPress user — which only the
- * live site can resolve, since users live in the DB, not the app files.
+ * One person per line, separated by "|" (blank lines and lines starting with # are skipped):
+ *   Display Name | primary@example.com | other@example.com, another@example.com
  *
- * Matching is exact + safe: try each address (primary, then aliases) against `user_email`;
- * else an EXACT, UNIQUE display-name match. Anything ambiguous or unmatched is REPORTED,
- * never guessed (same fail-safe posture as the resolver). Preview first; apply only what
- * matched.
+ * Each line is matched to an account on this site: by any of its addresses first, else by a display name that exactly
+ * one account has. A line that matches nobody, or more than one, is reported and never guessed. The preview writes
+ * nothing; the import writes the matched lines only.
  *
- * Roster line format (pipe-delimited; blank/`#` lines ignored):
- *   Display Name | primary@domain | alias1@domain, alias2@domain
- *
- * Ships with an EMPTY default roster — no person is pre-loaded for any tenant. Paste your
- * own roster on the settings screen; shared/service boxes go in the service-mailbox
- * registry, not here.
+ * The business's shared mailboxes are not people and are listed in their own box.
  *
  * @package Zorderz\Mailbox_Identity
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -30,18 +20,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZMI_Import {
 
-	/**
-	 * The default roster shown in the settings textarea. Ships EMPTY (comment lines only,
-	 * which the parser ignores) — no real person is compiled into this app. Paste your own
-	 * roster and use Preview / Import below.
-	 */
+	/** What the list's box shows until something is saved: how to write a line, in comment lines the parser skips. */
 	public static function default_roster(): string {
 		return <<<TXT
-# Display Name | primary mailbox (Exchange role) | first-name / WP-login alias(es)
-# One person per line, pipe-delimited. Matching is by email first, then an exact,
-# unique display-name match, never a guess. Shared/service boxes (a support inbox,
-# a sales inbox…) go in the service-mailbox registry above, not here. This roster
-# ships empty; paste your own team below.
+# Display Name | primary mailbox | other addresses
+# One person per line. A line is matched by its addresses first, then by an exact
+# display name that only one account has. Shared mailboxes go in their own box above.
 TXT;
 	}
 
@@ -87,11 +71,11 @@ TXT;
 				return array( 'uid' => (int) $u->ID, 'by' => 'email:' . $addr );
 			}
 		}
-		$name = strtolower( trim( (string) $row['name'] ) );
+		$name = mb_strtolower( trim( (string) $row['name'] ) );
 		if ( '' !== $name ) {
 			$hits = array();
 			foreach ( get_users( array( 'fields' => array( 'ID', 'display_name' ) ) ) as $u ) {
-				if ( strtolower( trim( (string) $u->display_name ) ) === $name ) {
+				if ( mb_strtolower( trim( (string) $u->display_name ) ) === $name ) {
 					$hits[] = (int) $u->ID;
 				}
 			}

@@ -1,0 +1,12 @@
+/* Route Planner: Place yard signs (signs.js). The search's chips, the cards and the booking are drawn as Park the trailer's
+   are (trailer.css); here is only what yard signs add. Colours come from the app's own --zrp-* names (app.css). A customer's
+   home is a square marker with an H on it, so it is told from a corner by its shape and its letter, never by colour alone. */
+.zrp-app .zrp-stepper { display: inline-flex; align-items: center; gap: .35rem; }
+.zrp-app .zrp-stepper .zrp-chip { min-width: 44px; justify-content: center; }
+.zrp-stepper-n { min-width: 4.5rem; text-align: center; font-weight: 700; }
+.zrp-tmap.zrp-sgmap { height: min(42vh, 300px); }
+.zrp-app .zrp-sg .zrp-doit { min-height: 56px; }
+.zrp-app .zrp-sg .zrp-booked p { margin: .3rem 0 0 !important; color: inherit; }
+.zrp-app .zrp-sg-homes { margin: 1rem 0 .25rem !important; font-size: 1.05rem !important; font-weight: 700 !important; color: var(--zrp-text) !important; text-transform: none !important; letter-spacing: 0 !important; }
+.zrp-app .zrp-sg-home { border-left: 6px solid var(--zrp-ok-fg); }
+.zrp-app .zrp-pin.is-home, .zrp-app .zrp-tpin.is-home span { border-radius: 8px; background: var(--zrp-ok-fg); color: var(--zrp-ok-bg); font-size: 13px; }

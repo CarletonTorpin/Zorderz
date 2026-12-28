@@ -147,6 +147,19 @@ class ZDZ_Sealed_Admin {
 			} elseif ( 'saved' === $do && ZDZ_Sealed::can_keep() ) {
 				ZDZ_Sealed::mark_code_saved( $uid );
 				$msg = array( 'notice-success', __( 'Thank you. Keep the printed code with your other printed codes.', 'zorderz' ) );
+			} elseif ( 'words' === $do && class_exists( 'ZDZ_Access_Words' ) ) {
+				$typed = array_filter( array_map( 'trim', preg_split( '/[\r\n,;]+/', sanitize_textarea_field( wp_unslash( (string) ( $_POST['zdz_sealed_words'] ?? '' ) ) ) ) ), 'strlen' );
+				$words = ZDZ_Access_Words::clean( array_values( $typed ) );
+				if ( ! self::record( $uid, 'sealed_words_saved', 'Gate code key: the business\'s own words for a code were saved (' . count( $words ) . ')' ) ) {
+					$msg = array( 'notice-error', __( 'Nothing was changed: the change could not be recorded. Try again.', 'zorderz' ) );
+				} else {
+					update_option( ZDZ_Access_Words::OPT, $words );
+					$left = count( $typed ) - count( $words );
+					$msg  = array( 'notice-success', $left > 0
+						/* translators: %d: how many of the typed lines were not kept */
+						? sprintf( _n( 'Saved. %d line was left out: a word is 2 to 40 letters, digits, spaces, or hyphens, and each counts once.', 'Saved. %d lines were left out: a word is 2 to 40 letters, digits, spaces, or hyphens, and each counts once.', $left, 'zorderz' ), $left )
+						: __( 'Saved.', 'zorderz' ) );
+				}
 			} elseif ( 'check' === $do ) {
 				$typed = (string) wp_unslash( $_POST['zdz_sealed_code'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- read as a code, never stored or echoed
 				// how many characters were read, and which look-alikes are both valid letters, so a misread is easy to
@@ -219,6 +232,15 @@ class ZDZ_Sealed_Admin {
 		echo '<input type="hidden" name="zdz_sealed_do" value="check"><input type="password" id="zdz-sealed-code" name="zdz_sealed_code" value="" class="regular-text" autocomplete="new-password" autocapitalize="characters" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;max-width:100%" placeholder="AAAA BBBB CCCC …"> <button class="button">' . esc_html__( 'Check', 'zorderz' ) . '</button> '
 			. '<label style="display:inline-block;margin:6px 8px 0 0"><input type="checkbox" onchange="document.getElementById(\'zdz-sealed-code\').type=this.checked?\'text\':\'password\'"> ' . esc_html__( 'Show what I typed', 'zorderz' ) . '</label> '
 			. '<span class="description">' . esc_html__( 'Says whether a printed code is this site\'s, and how many characters it read. Nothing is stored.', 'zorderz' ) . '</span></form>';
+
+		if ( class_exists( 'ZDZ_Access_Words' ) ) {
+			echo '<h2>' . esc_html__( 'Your own words for a code', 'zorderz' ) . '</h2>';
+			echo '<p style="max-width:860px">' . esc_html__( 'The usual words are known in English, German, French, Spanish, Portuguese, Italian, Dutch, Danish, Norwegian, Swedish, and Polish. If your team writes a code another way, add the word here, one on each line. A number after it is then sealed like any other code.', 'zorderz' ) . '</p>';
+			echo '<form method="post" action="' . $action . '">'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- esc_url() above
+			wp_nonce_field( 'zdz_sealed_codes' );
+			echo '<input type="hidden" name="zdz_sealed_do" value="words"><textarea name="zdz_sealed_words" rows="4" class="large-text" style="max-width:480px" aria-label="' . esc_attr__( 'Your own words for a code', 'zorderz' ) . '">' . esc_textarea( implode( "\n", ZDZ_Access_Words::own() ) ) . '</textarea><p><button class="button">' . esc_html__( 'Save the words', 'zorderz' ) . '</button></p></form>';
+		}
+		do_action( 'zdz_sealed_admin_after' ); // codes already typed, and who opened one lately (ZDZ_Sealed_Scan)
 		echo '</div>';
 	}
 }

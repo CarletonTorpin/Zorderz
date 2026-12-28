@@ -1,39 +1,37 @@
 <?php
 /**
- * FILE: class-zl-poe-client.php
- * MODULE: Zorderz Leads
+ * ZL_Poe_Client: how Leads asks the Ai. A thin adapter over the platform's one road for an app's
+ * question (ZDZ_LLM_Road): the site's Ai router as soon as it is set up (its models, its
+ * prices, its monthly budget), else the model gateway, where that is all a site has.
  *
- * ARCHITECTURE ROLE:
- * A thin, leads-shaped ADAPTER over the shared platform AI gateway
- * (ZDZ_Core_Poe). It preserves the leads-specific call surface — a string-prompt
- * query() and a parallel query_parallel() — and the leads message-assembly
- * conventions (system + user roles, deterministic temperature), while routing
- * every request through the ONE choke: the private provider endpoint POST, the
- * retired hardcoded model handle, the in-request sleep()/backoff and the SSE
- * fallback all live in the gateway now, not here.
+ * WHAT LEAVES THE SITE: never a customer's name, phone number, email or street as
+ * written. The road codes what the site's coder knows, on both roads; the lead generator
+ * covers what a lead's own row holds (ZDZ_LLM_Cover, passed as 'cover'), and the details
+ * are put back into the answer. With no coder nothing is sent. No leads question ever
+ * searches the web. Where whoever answers keeps what it is asked, or passes it on (outside()),
+ * the lead generator sends only words that are known to be harmless (ZDZ_Plain_Words).
  *
- * WHY (one model gateway): every AI call on the platform must leave through a
- * single repaired client so stream:false, the per-family reasoning knob, the
- * no-sleep retry, the registry remap and the WP_Error+status contract are applied
- * uniformly. This adapter keeps leads' callers unchanged while making that real.
- *
- * The concrete model is resolved from config (the zl_ai_model option / the model
- * registry) with a NEUTRAL, empty default — a business's model comes from its
- * connections pack; Core ships no dead handle. The credential is read by the
- * gateway from Core settings (apps never pass a key).
+ * The gateway's model is resolved from config (the zl_ai_model option / the model
+ * registry's planner slot), empty until somebody chooses one; the router's models are the business's own
+ * (Zorderz -> Ai usage).
  *
  * Reliability: each call is routed past Zdz_Service_Breaker (a sick upstream is
- * short-circuited; three consecutive 401s hit the auth wall WITHOUT tripping the
- * breaker, because a 401 is our config, not a sick upstream) and its cost is
- * observed for Zdz_Request_Guard's adaptive reservation, so a slow AI batch can't
- * exhaust workers. The cURL clamp applies automatically whenever an enclosing
- * sweep has a budget open (and no-ops otherwise, keeping interactive patience).
+ * short-circuited; three consecutive refused keys hit the auth wall WITHOUT tripping the
+ * breaker, because that is our config, not a sick upstream) and its cost is observed for
+ * Zdz_Request_Guard's adaptive reservation, so a slow Ai batch can't exhaust workers. A
+ * used-up budget, a setup that is not finished or a call we cut short ourselves says
+ * nothing about the service's health.
  *
- * CALLERS (contract unchanged):
- * - ZL_Lead_Generator::expand_filter_with_ai()
- * - ZL_Lead_Generator::validate_lead_with_ai()
- * - ZL_Lead_Generator::refine_lead_description()
- * - ZL_Lead_Generator::finalize_batch()
+ * Time: a host ends a request after a fixed time whatever PHP's own limit says. A
+ * background request says when it must be done (set_deadline()), and every call in
+ * it waits at most the time left; with too little left none is made, and the
+ * caller's own fallback takes over, so the work ends cleanly instead of being cut.
+ *
+ * CALLERS:
+ * - ZL_Lead_Generator::ai_expand_product_filter_from_names()
+ * - ZL_Lead_Generator::ai_refine_descriptions()
+ * - ZL_Lead_Generator::ai_strict_validate()
+ * - ZL_Lead_Generator::ai_batch_summary()
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -42,87 +40,163 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZL_Poe_Client {
 
-    /**
-     * @var string
-     * Retained for constructor-signature back-compat only. The gateway reads the
-     * single platform credential from Core settings; this is not sent.
-     */
+    /** This app in the router's table of callers. */
+    const CALLER = 'leads';
+
+    /** @var string This app's own copy of the gateway's key, '' where the platform holds one. Never logged or answered. */
     private $api_key;
 
-    /**
-     * @var string
-     * Default model handle for this client. May be '' (neutral) — resolved from
-     * the registry / zl_ai_model option at call time. No vendor literal here.
-     */
+    /** @var string The gateway's model for this client. May be '' (neutral): resolved from the registry at call time. */
     private $default_bot;
 
-    /** @var ZDZ_Core_Poe|null Lazily-built shared gateway, reused across calls. */
-    private $gateway = null;
+    /** The least time a call is worth making for (the gateway never waits less), in seconds. */
+    const MIN_SECONDS = 15;
+
+    /** With this much time, the platform's fallback model may be asked too when the first one fails. */
+    const FAILOVER_SECONDS = 60;
+
+    /** The longest any one call waits. */
+    const MAX_SECONDS = 180;
+
+    /** @var float|null The Unix time by which this request's Ai calls must be done; null = no limit (a person's own request). */
+    private static $deadline = null;
+
+    /** Say when this request's Ai calls must be done (a Unix time); null clears it. */
+    public static function set_deadline( $ts ): void {
+        self::$deadline = is_numeric( $ts ) ? (float) $ts : null;
+    }
+
+    /** Whole seconds left before the deadline, or null when none is set. */
+    public static function seconds_left(): ?int {
+        return null === self::$deadline ? null : (int) floor( self::$deadline - microtime( true ) );
+    }
+
+    /** Does this error say that the answer did not come in time? */
+    public static function is_timeout( string $message ): bool {
+        return (bool) preg_match( '/timed out|cURL error 28|did not answer in time/i', $message );
+    }
+
+    /**
+     * How long one call may take: what its caller allows ('timeout'), inside what is left of the request. Null: no limit;
+     * 0: too little is left to ask at all.
+     */
+    public static function call_seconds( array $http = array() ): ?int {
+        $own  = isset( $http['timeout'] ) ? max( self::MIN_SECONDS, min( self::MAX_SECONDS, (int) $http['timeout'] ) ) : null;
+        $left = self::seconds_left();
+        if ( null === $left ) {
+            return $own;
+        }
+        return $left < self::MIN_SECONDS ? 0 : min( $own ?? self::MAX_SECONDS, $left );
+    }
+
+    /**
+     * Pure. What the gateway is told about a call's time: how long it may wait, and whether the fallback model may be asked too.
+     * It may only when there is time left for that second try.
+     */
+    public static function limits( ?int $seconds, bool $one_try = false ): array {
+        if ( null === $seconds ) {
+            return $one_try ? array( '_no_failover' => true ) : array();
+        }
+        if ( $one_try || $seconds < self::FAILOVER_SECONDS ) {
+            return array( '_budget_s' => $seconds, '_no_failover' => true );
+        }
+        return array( '_budget_s' => $seconds - self::MIN_SECONDS );
+    }
 
     /**
      * Constructor.
      *
-     * @param string $api_key     Ignored for the request (kept for back-compat).
-     * @param string $default_bot Default model handle; '' resolves from config.
+     * @param string $api_key     This app's own gateway key; used only where the platform holds none.
+     * @param string $default_bot The gateway's model; '' resolves from config.
      */
     public function __construct( $api_key = '', $default_bot = '' ) {
-        $this->api_key     = $api_key;
+        $this->api_key     = (string) $api_key;
         $this->default_bot = (string) $default_bot;
     }
 
-    /** The neutral, filterable service key for the breaker/guard (never a brand). */
+    /** Is anything set up that can answer Leads: the router, or the gateway's key and a model? */
+    public static function ready( string $api_key = '', string $model = '' ): bool {
+        return class_exists( 'ZDZ_LLM_Road' ) && ZDZ_LLM_Road::ready( 'classify', ( new self( $api_key, $model ) )->context( null, null ) );
+    }
+
+    /** Would a question of this kind go to a service that keeps what it is asked, or passes it on? */
+    public function outside( string $role = 'classify' ): bool {
+        return class_exists( 'ZDZ_LLM_Road' ) && method_exists( 'ZDZ_LLM_Road', 'outside' ) && ZDZ_LLM_Road::outside( $role, $this->context( null, null ) );
+    }
+
+    /** Who answers Leads' questions, or what is missing, in words for the settings page. */
+    public static function road_words( string $api_key = '', string $model = '' ): string {
+        return class_exists( 'ZDZ_LLM_Road' ) ? ZDZ_LLM_Road::road_words( 'classify', ( new self( $api_key, $model ) )->context( null, null ) ) : '';
+    }
+
+    /** What the road is told about who asks. */
+    private function context( ?int $seconds, $bot ): array {
+        return array(
+            'caller'  => self::CALLER,
+            'user_id' => function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0,
+            'seconds' => $seconds,
+            'model'   => $this->resolve_model( $bot ),
+            'key'     => $this->own_key(),
+        );
+    }
+
+    /** This app's own key, only where the platform holds none. */
+    private function own_key(): string {
+        $platform = class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_poe_api_key' ) ? trim( (string) ZDZ_Core_Settings::get_poe_api_key() ) : '';
+        return '' === $platform ? trim( $this->api_key ) : '';
+    }
+
+    /** What the platform's breaker and request budget call this service. */
     private function service() {
         return (string) apply_filters( 'zl_ai_service', 'leads_ai' );
     }
 
-    /** Build (once) and return the shared gateway. */
-    private function gateway() {
-        if ( $this->gateway instanceof ZDZ_Core_Poe ) {
-            return $this->gateway;
-        }
-        // No api_key argument: the gateway owns the single credential.
-        $this->gateway = new ZDZ_Core_Poe();
-        return $this->gateway;
-    }
-
     /**
      * Resolve a concrete model handle from an explicit request, then the client
-     * default, then the registry — with a neutral empty default. An empty result
-     * is passed through to the gateway, which surfaces a diagnosable "no model
-     * configured" error rather than a dead hardcoded handle.
+     * default, then the registry, with a neutral empty default. An empty result
+     * means the platform's base model; with none configured the road says so
+     * rather than asking a model that is not there.
      */
     private function resolve_model( $requested ) {
         $model = $requested ? (string) $requested : $this->default_bot;
         if ( '' === $model && class_exists( 'ZDZ_Model_Registry' ) ) {
-            // The leads planner/enrichment slot; config-driven, ships empty.
             $model = (string) ZDZ_Model_Registry::model_for( 'planner' );
         }
         return $model;
     }
 
     /**
-     * Query the AI and return the full text response.
+     * Ask the Ai and return the full text of its answer, the customer's details put back.
      *
-     * Preserves the leads call surface: a string prompt + optional system prompt
-     * assembled into role messages, deterministic temperature by default, and
-     * bot-specific extras (e.g. thinking_budget / web_search) passed through for
-     * the gateway's reasoning-family translation. Throws on error, exactly as the
-     * previous private client did, so callers that catch Throwable are unchanged.
+     * Throws on any failure, with a sentence a person can act on, so no caller ever reads
+     * "no answer" as "nothing matches".
      *
-     * @param string      $prompt        The user prompt.
-     * @param string|null $bot_name      Optional model handle (defaults to config).
-     * @param string      $system_prompt Optional system instructions.
-     * @param float|null  $temperature   Optional temperature (null → 0.0 default).
-     * @param array       $extra_params  Optional extras (thinking_budget, web_search…).
-     * @return string The assistant text.
-     * @throws Exception On any gateway error (after the gateway's own no-sleep retry).
+     * @param string|array $prompt        The question: a text (someone's words or data), or parts, each
+     *                                    { type: 'text', text, company: true for the app's own instructions }.
+     * @param string|null  $bot_name      Optional gateway model (defaults to config).
+     * @param string       $system_prompt Optional system instructions (the app's own words).
+     * @param float|null   $temperature   Optional temperature, for the gateway (null -> 0.0).
+     * @param array        $extra_params  Optional extras for the gateway (thinking_budget ...).
+     * @param array        $http          Optional: 'timeout' (seconds) and 'retries' (1 = one try, no fallback model);
+     *                                    'role' (the kind of call, default classify), 'cover' (the ZDZ_LLM_Cover whose
+     *                                    covers stand in the words), 'drop' (true: covers and codes are taken out of the
+     *                                    answer), 'plain' (product words that are no names here), 'sums' (an outside
+     *                                    service is not told sums of money and long numbers), 'checked' (everybody
+     *                                    was taken out of the words already), 'max_output'.
+     * @return string The answer.
+     * @throws Exception On any failure, or when no time is left.
      */
-    public function query( $prompt, $bot_name = null, $system_prompt = '', $temperature = null, $extra_params = array() ) {
-        if ( ! class_exists( 'ZDZ_Core_Poe' ) ) {
-            throw new Exception( 'Ai gateway (ZDZ_Core_Poe) is unavailable.' );
+    public function query( $prompt, $bot_name = null, $system_prompt = '', $temperature = null, $extra_params = array(), $http = array() ) {
+        if ( ! class_exists( 'ZDZ_LLM_Road' ) ) {
+            throw new Exception( 'Ai error: the Ai is not available on this site.' );
         }
 
         $service = $this->service();
+        $http    = is_array( $http ) ? $http : array();
+        $seconds = self::call_seconds( $http );
+        if ( 0 === $seconds ) {
+            throw new Exception( 'Ai call not made: timed out (no time left in this request).' );
+        }
 
         // Short-circuit a sick upstream: don't hold a worker on a service that is
         // already paused by the breaker.
@@ -130,22 +204,22 @@ class ZL_Poe_Client {
             throw new Exception( 'Ai service temporarily paused (circuit breaker open).' );
         }
 
-        $model = $this->resolve_model( $bot_name );
-
-        // Leads-specific message assembly (system + user).
-        $messages = array();
-        if ( ! empty( $system_prompt ) ) {
-            $messages[] = array( 'role' => 'system', 'content' => $system_prompt );
+        $request = array(
+            'system'      => (string) $system_prompt,
+            'content'     => is_array( $prompt ) ? $prompt : (string) $prompt,
+            'temperature' => null !== $temperature ? (float) $temperature : 0.0,
+            // Every leads question carries lead data (purchase history) or works on it, and none
+            // needs the web: no leads call searches it.
+            'knobs'       => self::without_web( is_array( $extra_params ) ? $extra_params : array() ) + self::limits( $seconds, 1 === (int) ( $http['retries'] ?? 0 ) ),
+        );
+        foreach ( array( 'cover', 'drop', 'plain', 'sums', 'checked', 'max_output' ) as $k ) {
+            if ( isset( $http[ $k ] ) ) {
+                $request[ $k ] = $http[ $k ];
+            }
         }
-        $messages[] = array( 'role' => 'user', 'content' => (string) $prompt );
-
-        $temp  = ( null !== $temperature ) ? (float) $temperature : 0.0;
-        // Every leads prompt carries lead data (names, purchase history) or works on it, and none
-        // needs the web: no leads call searches it (query_parallel() runs through here too).
-        $extra = self::without_web( is_array( $extra_params ) ? $extra_params : array() );
 
         $t      = microtime( true );
-        $result = $this->gateway()->query( $messages, $temp, $extra, $model );
+        $result = ZDZ_LLM_Road::ask( (string) ( $http['role'] ?? 'classify' ), $request, $this->context( $seconds, $bot_name ) );
         $cost   = microtime( true ) - $t;
 
         // Feed the enclosing sweep's adaptive reservation (no-op if no budget open).
@@ -153,26 +227,17 @@ class ZL_Poe_Client {
             Zdz_Request_Guard::observe( $service, $cost );
         }
 
-        // Error paths — support both the gateway's WP_Error return and the legacy
-        // 'Error: …' string sentinel, converting either to a thrown Exception.
         if ( is_wp_error( $result ) ) {
-            $data    = $result->get_error_data();
-            $status  = ( is_array( $data ) && isset( $data['status'] ) ) ? (int) $data['status'] : 0;
-            $message = $result->get_error_message();
-            $this->note_failure( $service, $status, $message );
-            throw new Exception( 'Ai error: ' . $message ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- caught by the lead generator: written to the server log and returned in JSON that the progress log shows through escapeHtml(); never echoed as HTML.
-        }
-
-        $text = (string) $result;
-        if ( 0 === strncmp( $text, 'Error: ', 7 ) ) {
-            $this->note_failure( $service, $this->sniff_status( $text ), $text );
-            throw new Exception( $text );
+            $data = $result->get_error_data();
+            $kind = is_array( $data ) ? (string) ( $data['kind'] ?? '' ) : '';
+            $this->note_failure( $service, $kind, null !== $seconds && $seconds < self::FAILOVER_SECONDS );
+            throw new Exception( 'Ai error: ' . $result->get_error_message() ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- caught by the lead generator: written to the server log and returned in JSON that the progress log shows through escapeHtml(); never echoed as HTML.
         }
 
         if ( class_exists( 'Zdz_Service_Breaker' ) ) {
             Zdz_Service_Breaker::record_success( $service );
         }
-        return $text;
+        return (string) ( $result['text'] ?? '' );
     }
 
     /**
@@ -185,7 +250,7 @@ class ZL_Poe_Client {
     public static function without_web( array $extra ): array {
         if ( array_key_exists( 'web_search', $extra ) ) {
             if ( ! empty( $extra['web_search'] ) && function_exists( 'error_log' ) ) {
-                error_log( '[ZL] web_search dropped from an Ai call: lead data never goes to a web-searching model.' );
+                error_log( 'Zorderz Leads: web_search dropped from an Ai call: lead data never goes to a web-searching model.' );
             }
             unset( $extra['web_search'] );
         }
@@ -193,119 +258,37 @@ class ZL_Poe_Client {
     }
 
     /**
-     * Route a failure to the breaker: an auth failure (401/403) hits the AUTH
-     * WALL — counted, aborts after the threshold, but does NOT trip the breaker
-     * (a 401 is our config, not a sick upstream). Anything else is a hard failure.
+     * Tell the breaker about a failure, by its kind (ZDZ_LLM_Road): a refused key hits the AUTH
+     * WALL (counted, aborts after the threshold, but does NOT trip the breaker: that is our
+     * config, not a sick upstream); a service that is busy, unreachable or too slow is a hard
+     * failure. What is ours alone (nothing set up, the month's budget, no coder, the shared
+     * device, a call we cut short ourselves) says nothing about the service.
      */
-    private function note_failure( $service, $status, $message ) {
+    private function note_failure( $service, string $kind, bool $cut_short ) {
         if ( ! class_exists( 'Zdz_Service_Breaker' ) ) {
             return;
         }
-        $is_auth = in_array( (int) $status, array( 401, 403 ), true )
-            || false !== stripos( (string) $message, 'rejected the API key' )
-            || false !== stripos( (string) $message, 'No Poe API key' );
-        if ( $is_auth ) {
+        if ( 'key' === $kind ) {
             Zdz_Service_Breaker::record_auth_failure( $service );
-        } else {
+        } elseif ( in_array( $kind, array( 'busy', 'net', 'http', 'bad', 'points' ), true ) || ( 'slow' === $kind && ! $cut_short ) ) {
             Zdz_Service_Breaker::record_failure( $service );
         }
     }
 
-    /** Best-effort HTTP status sniff from a legacy 'Error: …' string. */
-    private function sniff_status( $text ) {
-        if ( preg_match( '/HTTP\s+(\d{3})/', (string) $text, $m ) ) {
-            return (int) $m[1];
-        }
-        return 0;
-    }
-
     /**
-     * Dispatch many AI queries in parallel through the shared gateway.
+     * Ask several questions, one after the other. A question that fails is an answer with an error, never a lost one.
      *
-     * Preserves the leads item shape and the result contract
-     * ( id => { text, error, status, was_429 } ) the batch refiner consumes. When
-     * the gateway exposes query_many() the whole fan-out (and the SSE decode) is
-     * the gateway's; otherwise this falls back to a serial loop that still routes
-     * every call through the gateway via query(). Either way there is no private
-     * provider request here.
-     *
-     * @param array[]        $items       Each: { id, prompt, system, temperature, extra_params, bot }.
-     * @param int            $cap         Concurrency cap (gateway clamps).
-     * @param callable|null  $on_progress fn(id, result_arr, done, total).
-     * @return array id => { text:string, error:string, status:int, was_429:bool }
+     * @param array[] $items Each: { id, prompt, http }, as query() takes them.
+     * @return array id => { text:string, error:string }
      */
-    public function query_parallel( array $items, $cap = 4, $on_progress = null ) {
-        if ( empty( $items ) ) {
-            return array();
-        }
-
-        $service = $this->service();
-
-        // If the upstream is already paused, degrade to the safe "no refinement"
-        // shape rather than starting a parallel batch against a sick service.
-        if ( class_exists( 'Zdz_Service_Breaker' ) && Zdz_Service_Breaker::is_open( $service ) ) {
-            $out = array();
-            foreach ( $items as $i => $it ) {
-                $id = (string) ( $it['id'] ?? ( 'i' . $i ) );
-                $out[ $id ] = array( 'text' => '', 'error' => 'breaker_open', 'status' => 0, 'was_429' => false );
-            }
-            return $out;
-        }
-
-        // Preferred path: the shared gateway's parallel dispatch.
-        if ( class_exists( 'ZDZ_Core_Poe' ) && method_exists( 'ZDZ_Core_Poe', 'query_many' ) ) {
-            $requests = array();
-            foreach ( $items as $i => $it ) {
-                $id       = (string) ( $it['id'] ?? ( 'i' . $i ) );
-                $messages = array();
-                if ( ! empty( $it['system'] ) ) {
-                    $messages[] = array( 'role' => 'system', 'content' => $it['system'] );
-                }
-                $messages[] = array( 'role' => 'user', 'content' => (string) ( $it['prompt'] ?? '' ) );
-
-                $temp = ( isset( $it['temperature'] ) && $it['temperature'] !== null ) ? (float) $it['temperature'] : 0.0;
-
-                $requests[] = array(
-                    'id'           => $id,
-                    'messages'     => $messages,
-                    'temperature'  => $temp,
-                    'extra_params' => ( isset( $it['extra_params'] ) && is_array( $it['extra_params'] ) ) ? $it['extra_params'] : array(),
-                    'model'        => $this->resolve_model( $it['bot'] ?? '' ),
-                );
-            }
-            return $this->gateway()->query_many( $requests, max( 1, (int) $cap ), $on_progress );
-        }
-
-        // Serial fallback (gateway lacks query_many): still routes through the
-        // gateway via query(), preserving the exact return shape.
-        return $this->serial_fallback( $items, $on_progress );
-    }
-
-    /** Serial equivalent of query_parallel — same result contract, via query(). */
-    private function serial_fallback( array $items, $on_progress = null ) {
-        $out   = array();
-        $total = count( $items );
-        $done  = 0;
+    public function query_each( array $items ) {
+        $out = array();
         foreach ( $items as $i => $it ) {
             $id = (string) ( $it['id'] ?? ( 'i' . $i ) );
             try {
-                $text = $this->query(
-                    $it['prompt']      ?? '',
-                    $it['bot']         ?? null,
-                    $it['system']      ?? '',
-                    $it['temperature'] ?? null,
-                    $it['extra_params'] ?? array()
-                );
-                $out[ $id ] = array( 'text' => $text, 'error' => '', 'status' => 200, 'was_429' => false );
+                $out[ $id ] = array( 'text' => $this->query( $it['prompt'] ?? '', null, '', null, array(), $it['http'] ?? array() ), 'error' => '' );
             } catch ( \Throwable $e ) {
-                $msg     = $e->getMessage();
-                $was_429 = ( false !== strpos( $msg, '429' ) );
-                $out[ $id ] = array( 'text' => '', 'error' => $msg, 'status' => $was_429 ? 429 : 0, 'was_429' => $was_429 );
-            }
-            $done++;
-            if ( is_callable( $on_progress ) ) {
-                try { call_user_func( $on_progress, $id, $out[ $id ], $done, $total ); }
-                catch ( \Throwable $e ) { /* noop */ }
+                $out[ $id ] = array( 'text' => '', 'error' => $e->getMessage() );
             }
         }
         return $out;

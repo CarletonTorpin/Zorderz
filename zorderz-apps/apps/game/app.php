@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Zorderz Game
- * Description: Casual block-breaker for the Zorderz dashboard. Optional "extras" tile — no external calls, no cron, no business data. High scores persist per user.
- * Version:     1.5.5
+ * Description: A casual block-breaker for the dashboard: an optional tile with a leaderboard. It calls no outside service, runs no background job, and holds no business data.
+ * Version:     1.7.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -10,37 +10,25 @@
  * Requires PHP: 8.0
  *
  * ── What this is ──────────────────────────────────────────────────────
- * A self-contained block-breaker rendered on an HTML canvas, shipped as an
- * OPTIONAL extras tile in the Zorderz apps bundle. It makes no external API
- * calls, schedules no cron, and stores no business data. High scores live in
- * one small table (one row per user — their personal best) and surface as a
- * leaderboard. The engine is entirely in assets/js/game.js.
+ * A block-breaker drawn on an HTML canvas (the engine is assets/js/game.js), offered as an
+ * optional tile. High scores live in one small table (one row per user: their personal
+ * best) and are shown as a leaderboard.
  *
- * ── Neutral, no baked-in branding ─────────────────────────────────────
- * Configurable for the public release:
- *   - The first level shows a neutral
- *     block wall; a site MAY supply its own welcome pattern via the
- *     `zg_first_pattern` filter (an array of row strings). No company letters
- *     are baked in.
- *   - Level 2 shows the signed-in user's
- *     own first initial when it maps to a glyph, otherwise it falls through to a
- *     random pattern — there is no hardcoded fallback letter.
- *   - Dropped the analytics/chat embed hook (the "play while you wait" coupling
- *     to another app) and its results overlay. The game is a standalone tile.
- *   - Identifiers use the short `zg` prefix. REST is registered under the
- *     theme's single ZDZ_REST_NS constant (never typed twice).
+ * The first game opens with a plain block wall; a site can greet people with its own
+ * pattern through the `zg_first_pattern` filter (an array of row strings, 8 columns each).
+ * Level 2 is the player's own first initial, when the pixel font has that letter. Every
+ * other level is a random pattern.
  *
  * ── Architecture ──────────────────────────────────────────────────────
  * PREFIX:  zg_
- * CLASSES: ZG_App (widget), ZG_Scores (persistence)
+ * CLASS:   ZG_Scores (persistence); the tile itself is registered below
  * TABLE:   wp_zg_game_scores (user_id, score, level, pattern, created_at)
  * REST:    ZDZ_REST_NS/game-scores  (GET leaderboard, GET /me, POST submit)
  * NONCE:   wp_rest (X-WP-Nonce)
  * THEME:   registers via the `zdz_register_apps` filter on after_setup_theme
  *          (Zorderz\Widget_App_Interface). The theme publishes the
  *          --zdz-game-max-h scale-to-fit budget for data-app-id="game"; the
- *          engine reads it. Deps missing → the app declines to register rather
- *          than failing.
+ *          engine reads it. Without a compatible theme the app does not register.
  *
  * @package Zorderz
  */
@@ -48,17 +36,18 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZG_VERSION', '1.5.5' );
+define( 'ZG_VERSION', '1.7.0' );
 define( 'ZG_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZG_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZG_DB_VERSION', '1.0.0' );
 
-require_once ZG_PLUGIN_DIR . 'includes/class-zg-scores.php';
+zdz_app_file( ZG_PLUGIN_DIR . 'includes/class-zg-scores.php' );
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * ACTIVATION — DB SCHEMA (schema only; ships EMPTY, never seeded)
+ * ACTIVATION — DB SCHEMA
  * ═══════════════════════════════════════════════════════════════════════════
  * Exposed to the bundle via the manifest ( 'activate' => 'zg_activate' ), and
  * self-healed on plugins_loaded below so the table exists even when the module
@@ -72,12 +61,12 @@ function zg_activate() {
 	$charset = $wpdb->get_charset_collate();
 
 	dbDelta( "CREATE TABLE {$table} (
-		id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-		user_id     BIGINT UNSIGNED NOT NULL,
-		score       INT UNSIGNED    NOT NULL DEFAULT 0,
-		level       INT UNSIGNED    NOT NULL DEFAULT 1,
-		pattern     VARCHAR(32)     NOT NULL DEFAULT 'wall',
-		created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+		user_id BIGINT(20) UNSIGNED NOT NULL,
+		score INT(10) UNSIGNED NOT NULL DEFAULT 0,
+		level INT(10) UNSIGNED NOT NULL DEFAULT 1,
+		pattern VARCHAR(32) NOT NULL DEFAULT 'wall',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (id),
 		KEY idx_user_score (user_id, score DESC),
 		KEY idx_leaderboard (score DESC, created_at ASC)
@@ -206,11 +195,9 @@ add_action( 'after_setup_theme', function () {
 				'cc'          => '#CC79A7',
 				'desc'        => 'Casual block-breaker game.',
 				'description' => 'Casual block-breaker game.',
-				// Declarative intent. Live access is granted per user via
-				// `zdz_allowed_apps` meta and resolved in ZDZ_Plugin_API; this is
-				// the real Zorderz role set (verified against ZDZ_User_Roles), not
-				// the gate. An optional extra — offered broadly, including the
-				// shared kiosk (zdz_general).
+				// The roles this tile is offered to: everybody, the shared device
+				// included. Who really has it is decided per user (`zdz_allowed_apps`,
+				// resolved in ZDZ_Plugin_API).
 				'roles'       => array( 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech', 'zdz_general' ),
 				'bridge_type' => 'inline_widget',
 				'admin_url'   => '', // frontend-only; no WP Admin page.
@@ -241,18 +228,16 @@ add_action( 'after_setup_theme', function () {
 					'restUrl'   => $rest_url,
 					'restNonce' => wp_create_nonce( 'wp_rest' ),
 					'userId'    => $user_id,
-					// Used only to draw the player's own initial on level 2. Empty
-					// → no initial level (falls through to a random pattern).
+					// Used only to draw the player's own initial on level 2.
 					'userName'  => $user ? $user->display_name : '',
 					'version'   => ZG_VERSION,
-					// Optional neutral-default welcome pattern override. A site can
-					// return an array of row strings (8 cols each) from the
-					// `zg_first_pattern` filter; null → the built-in neutral wall.
+					// A site's own pattern for a person's first game: an array of row
+					// strings (8 columns each). null: the built-in wall.
 					'firstPattern' => apply_filters( 'zg_first_pattern', null ),
 				)
 			);
 			?>
-			<div class="zg-wrap" id="zg-game-root" data-mode="standalone">
+			<div class="zg-wrap" id="zg-game-root">
 				<div class="zg-tabs">
 					<button class="zg-tab zg-tab--active" data-tab="game">Game</button>
 					<button class="zg-tab" data-tab="scores">High scores</button>
@@ -264,7 +249,6 @@ add_action( 'after_setup_theme', function () {
 					</div>
 					<div class="zg-canvas-wrap" id="zg-canvas-wrap">
 						<canvas id="zg-canvas"></canvas>
-						<div class="zg-pause-banner" id="zg-pause-banner">Paused</div>
 					</div>
 				</div>
 				<div class="zg-panel zg-panel--scores" id="zg-panel-scores" style="display:none">

@@ -13,8 +13,7 @@
  * supplies a made-up map through a get_option() stand-in. Its groups keep the relations the
  * matcher has to handle: Casey/Kacie share a metaphone key; Quinn/Kwin and Sean/Shawn are split by
  * metaphone and joined only by the curated map; "Example Glass" and "Exemple Glass" are distinct
- * businesses that must co-surface but never merge. It also covers moving an older build's
- * name-homophones.json into the option and deleting the file.
+ * businesses that must co-surface but never merge.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );
@@ -37,13 +36,8 @@ $GLOBALS['__zdz_nm_fixture'] = array(
 );
 $GLOBALS['__zdz_nm_opts']['zdz_name_homophones'] = $GLOBALS['__zdz_nm_fixture'];
 if ( function_exists( 'get_option' ) ) { fwrite( STDERR, "Run this from the command line, not inside WordPress: it writes test data to the option.\n" ); exit( 2 ); }
-$GLOBALS['__zdz_nm_tr'] = array();
 if ( ! function_exists( 'get_option' ) ) {
-	function get_transient( $k ) { return $GLOBALS['__zdz_nm_tr'][ $k ] ?? false; }
-	function set_transient( $k, $v, $t ) { $GLOBALS['__zdz_nm_tr'][ $k ] = $v; return true; }
 	function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['__zdz_nm_opts'] ) ? $GLOBALS['__zdz_nm_opts'][ $k ] : $d; }
-	function add_option( $k, $v, $dep = '', $autoload = 'yes' ) { $GLOBALS['__zdz_nm_opts'][ $k ] = $v; $GLOBALS['__zdz_nm_autoload'][ $k ] = $autoload; return true; }
-	function update_option( $k, $v, $autoload = null ) { $GLOBALS['__zdz_nm_opts'][ $k ] = $v; return true; }
 }
 
 /* Stub apply_filters BEFORE the class loads its map, so the extension-filter test is real
@@ -82,7 +76,7 @@ function has($n,$arr){ return in_array( strtolower($n), array_map('strtolower',$
 
 /* ── class present + version ── */
 ok( 'ZDZ_Name_Match class loaded', class_exists('ZDZ_Name_Match') );
-ok( 'VERSION 1.2.0', ZDZ_Name_Match::VERSION === '1.2.0' );
+ok( 'VERSION 1.3.0', ZDZ_Name_Match::VERSION === '1.3.0' );
 
 /* ── the map comes from the private option, and the zdz_name_homophones_map FILTER ran ── */
 $map = ZDZ_Name_Match::load_homophone_map();
@@ -109,7 +103,7 @@ ok( 'variants(sean) has shawn', has('shawn', hv('sean')) );
 ok( 'variants(quinn) has kwin', has('kwin', hv('quinn')) );
 ok( 'variants symmetric (shawn→sean)', has('sean', hv('shawn')) );
 ok( 'variants never returns the query itself', ! has('sean', hv('sean')) );
-ok( 'variants(example glass) === [] (distinct_but_confusable, not a spelling group)', hv('example glass') === array() );
+ok( 'variants(example rugs) === [] (distinct_but_confusable, not a spelling group)', hv('example rugs') === array() );
 ok( 'variants(unknown) === []', hv('zzznotaname') === array() );
 
 /* ── sounds_like ── */
@@ -139,34 +133,6 @@ ok( 'parse_rule() names the sound-not-spelling principle', stripos($rule,'sound'
 ok( 'parse_rule() carries the [AMBIGUOUS] escape hatch', strpos($rule,'[AMBIGUOUS') !== false );
 ok( 'parse_rule() forbids merging soundalikes', stripos($rule,'never merge') !== false );
 
-/* ── moving an older build's file into the private option, then deleting it ── */
-$tmp = sys_get_temp_dir() . '/zdz-nm-' . getmypid();
-@mkdir( $tmp );
-file_put_contents( $tmp . '/name-homophones.json', json_encode( $GLOBALS['__zdz_nm_fixture'] ) );
-unset( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones'] );
-ok( 'migrate: a valid old file is moved into the option', ZDZ_Name_Match::migrate_legacy_file( $tmp ) === 'imported'
-	&& count( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones']['surnames'] ) === 3 );
-ok( 'migrate: ...never autoloaded', ( $GLOBALS['__zdz_nm_autoload']['zdz_name_homophones'] ?? '' ) === 'no' );
-ok( 'migrate: ...and the public file is deleted', ! file_exists( $tmp . '/name-homophones.json' ) );
-ok( 'migrate: nothing to do when there is no file', ZDZ_Name_Match::migrate_legacy_file( $tmp ) === 'none' );
-$GLOBALS['__zdz_nm_opts']['zdz_name_homophones']['surnames'][] = array( 'sound' => 'x', 'spellings' => array( 'Robin', 'Robyn' ) );
-file_put_contents( $tmp . '/name-homophones.json', json_encode( $GLOBALS['__zdz_nm_fixture'] ) );
-ok( 'migrate: an option that already holds every group of the file is kept as it is, and the file goes',
-	ZDZ_Name_Match::migrate_legacy_file( $tmp ) === 'kept' && count( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones']['surnames'] ) === 4 && ! file_exists( $tmp . '/name-homophones.json' ) );
-/* a SMALLER list already in the option must not cost the file's groups */
-$GLOBALS['__zdz_nm_opts']['zdz_name_homophones'] = array( 'surnames' => array( array( 'sound' => 'x', 'spellings' => array( 'Robin', 'Robyn' ) ) ) );
-file_put_contents( $tmp . '/name-homophones.json', json_encode( $GLOBALS['__zdz_nm_fixture'] ) );
-$res = ZDZ_Name_Match::migrate_legacy_file( $tmp );
-ok( 'migrate: a smaller list already in the option is MERGED with the file (nothing dropped), then the file goes',
-	$res === 'merged' && count( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones']['surnames'] ) === 4
-	&& count( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones']['given_names'] ) === 1 && ! file_exists( $tmp . '/name-homophones.json' ), $res );
-unset( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones'] );
-file_put_contents( $tmp . '/name-homophones.json', '{"not":"a list"}' );
-ok( 'migrate: a file that is not a list is left alone and nothing is stored', ZDZ_Name_Match::migrate_legacy_file( $tmp ) === 'invalid'
-	&& file_exists( $tmp . '/name-homophones.json' ) && ! isset( $GLOBALS['__zdz_nm_opts']['zdz_name_homophones'] ) );
-ok( 'migrate: ...and is not tried again for an hour (not on every request)', ZDZ_Name_Match::migrate_legacy_file( $tmp ) === 'wait' );
-@unlink( $tmp . '/name-homophones.json' ); @rmdir( $tmp );
-
 /* merge_maps / is_map / group_count are pure */
 ok( 'is_map: needs surname groups with spellings', ZDZ_Name_Match::is_map( $GLOBALS['__zdz_nm_fixture'] ) && ! ZDZ_Name_Match::is_map( array( 'surnames' => array( array( 'sound' => 'x' ) ) ) ) );
 ok( 'merge_maps: the same group in another order is not added twice',
@@ -191,9 +157,6 @@ ok( '...but not a part that is only a piece of a word', sl('xqsmi','xqsmith-xqjo
 ok( 'a nickname and its full name still sound alike (chris / christopher; bob / robert)', sl('chris','christopher') === true && sl('christopher','chris') === true && sl('bob','robert') === true );
 ok( 'letters in any alphabet count once (6 of 9 letters, though only 3 are a-z)', nc('xqññoñ','xqññoñvwj') === false && sl('xqññoñ','xqññoñvwj') === true );
 ok( 'contained_alike is public and symmetric', ZDZ_Name_Match::contained_alike('xqkarlov','xqkarlovski') === true && ZDZ_Name_Match::contained_alike('xqkarlovski','xqkarlov') === true && ZDZ_Name_Match::contained_alike('','x') === false );
-
-$fn = file_get_contents( __DIR__ . '/../../zorderz/functions.php' );
-ok( 'functions.php runs the move on init, only while the old file exists', strpos( $fn, 'migrate_legacy_file' ) !== false && strpos( $fn, "ZDZ_Name_Match::LEGACY_FILE" ) !== false && strpos( $fn, 'is_file(' ) !== false );
 
 /* summary */
 echo implode("\n", $checks), "\n";

@@ -12,7 +12,7 @@
  * THE MODEL — three rules, all conservative:
  *   1. PASTED TEXT IS NOT THE PERSON'S REQUEST. A pasted message ends with a sign-off — "Thanks, Robin",
  *      "Thanks for your help,\nRobin", "Best,\nRobin E.", "-Robin", "— Robin", "--\nRobin", a name alone under the
- *      message, "Sent from my iPhone", then any phone / address / website lines of a signature — and starts
+ *      message, "Sent from my phone", then any phone / address / website lines of a signature — and starts
  *      with a greeting ("Hi Alex,"), after the person's own instruction ("Help me respond to this: …", "Please
  *      help me reply - …"), on the line after one that ends in a colon, or at the start of the turn — never
  *      before the person's own opening line or sentence when that is an instruction or their own mailbox
@@ -58,7 +58,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZANA_Mail_Compose {
 
 	/** A turn that starts with a write verb (a bare "email" deliberately excluded — see above). */
-	const LEADING = '/^(?:can\s+you\s+|could\s+you\s+|please\s+|pls\s+|hey\s+|now\s+|go\s+ahead\s+and\s+|go\s+|just\s+)*((?:draft|compose|repl(?:y|ies)|respond|rspnd|respnd|rspond|repsond|rply|forward|write\s+(?:back|a|an|the)|send)\b)/';
+	const LEADING = '/^(?:can\s+you\s+|could\s+you\s+|please\s+|pls\s+|hey\s+|now\s+|go\s+ahead\s+and\s+|go\s+|just\s+)*((?:draft|compose|repl(?:y|ies)|respond|forward|write\s+(?:back|a|an|the)|send)\b)/';
 
 	/** Only the tail of a very long turn is read (the instruction is at the end or the start). */
 	const TAIL_BYTES = 8000;
@@ -75,11 +75,11 @@ class ZANA_Mail_Compose {
 	/** A modifier between the determiner and the noun: a content word ("a quick FOLLOW-UP email") — never "a list OF the emails". */
 	const MOD_WORD = '(?!(?:of|from|about|in|on|with|to|for|by|at|and|or|the|a|an|my|our|your|his|her|their|all|any|every|each|some|these|those|this|that|i|we|you|he|she|they|it|me|us|them|last|latest|recent)\b)[a-z][a-z\'\-]*';
 
-	/** Email-shaped nouns (plus a few common misspellings and "text", which is a write all the same). */
-	const NOUN = '(?:e[\s\-]?mails?|mails?|emial|emal|eamil|emaill|messages?|msgs?|repl(?:y|ies)|responses?|letters?|notes?|texts?|txts?|follow[\s\-]?ups?)';
+	/** Email-shaped nouns (and "text", which is a write all the same). */
+	const NOUN = '(?:e[\s\-]?mails?|mails?|messages?|msgs?|repl(?:y|ies)|responses?|letters?|notes?|texts?|txts?|follow[\s\-]?ups?)';
 
 	/** The same, singular only ("give me AN email I can send her"). */
-	const NOUN_ONE = '(?:e[\s\-]?mail|mail|emial|emal|eamil|message|msg|reply|response|letter|note|text|txt|follow[\s\-]?up)';
+	const NOUN_ONE = '(?:e[\s\-]?mail|mail|message|msg|reply|response|letter|note|text|txt|follow[\s\-]?up)';
 
 	/** Adjectives allowed with no determiner ("write QUICK email", "draft REPLY email"). */
 	const ADJ = '(?:quick|short|brief|friendly|polite|professional|nice|new|follow[\s\-]?up|followup|check[\s\-]?in|thank[\s\-]?you|formal|simple|personal|little|courteous|warm|separate|reply|response|confirmation|scheduling|intro(?:ductory)?)';
@@ -123,13 +123,13 @@ class ZANA_Mail_Compose {
 	const QUOTE_INTRO = '/\b(?:said|says|wrote|writes|asked|asks|texted|replied|responded|mentioned|messaged|emailed)\s*$/';
 
 	/** A word that starts an instruction — never part of a sign-off name ("Thanks, Robin WRITE to her"). */
-	const INSTRUCTION_WORD = '/^(?:(?:write|rite|draft|compose|send|shoot|email|e-mail|reply|respond|rspnd|respnd|rspond|repsond|rply|answer|get|follow|reach|circle|tell|ask|let|lets|can|could|would|will|should|shall|must|gotta|please|pls|plz|kindly|need|give|gimme|make|create|generate|prepare|put|whip|fire|type|help|what|how|thoughts|an|a|the|i|im|ok|okay|now|so|and|then|also|just|but|btw|hey|hi|hello|yo|did|do|does|is|are|was|were|who|any|have|has|search|find|show|check|pull|look|remind|text|hit|mind|we|response|msg)(?:\'s)?|i\'?(?:d|m|ll|ve))$/i';
+	const INSTRUCTION_WORD = '/^(?:(?:write|rite|draft|compose|send|shoot|email|e-mail|reply|respond|answer|get|follow|reach|circle|tell|ask|let|lets|can|could|would|will|should|shall|must|gotta|please|pls|plz|kindly|need|give|gimme|make|create|generate|prepare|put|whip|fire|type|help|what|how|thoughts|an|a|the|i|im|ok|okay|now|so|and|then|also|just|but|btw|hey|hi|hello|yo|did|do|does|is|are|was|were|who|any|have|has|search|find|show|check|pull|look|remind|text|hit|mind|we|response|msg)(?:\'s)?|i\'?(?:d|m|ll|ve))$/i';
 
 	/** Words that are never a sign-off's name, whatever their case ("Thanks! If not…", "thanks, and draft…"). */
 	const NOT_NAME = '/^(?:she|he|they|it|you|u|we|me|us|them|him|her|for|to|so|much|again|a|an|the|and|in|on|at|of|all|very|everyone|anyone|both|guys|lot|alot|tons|anyway|though|btw|but|or|if|as|now|then|when|once|also|just|please|pls|otherwise|because|since|unless|until|while|here|there|this|that|these|those|no|yes|ok|okay|advance|thanks|thank|thx|ty|cheers|regards|sincerely|appreciated)$/i';
 
 	/** A phone number or an email address — a signature's contact line. */
-	const CONTACT = '(?:(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}(?:[ \t]*(?:x|ext\.?)[ \t]*\d{1,5})?|[A-Za-z0-9][A-Za-z0-9._%+\-]*@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,24})';
+	const CONTACT = '(?:(?:(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}|\+\d(?:[ .\-()]{0,2}\d){7,14})(?:[ \t]*(?:x|ext\.?)[ \t]*\d{1,5})?|[A-Za-z0-9][A-Za-z0-9._%+\-]*@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,24})';
 
 	/**
 	 * A customer's question to the company, as it appears in a pasted message: "did you get my email?", "have you
@@ -158,9 +158,42 @@ class ZANA_Mail_Compose {
 		if ( null !== self::$memo && self::$memo[0] === $user_message ) {
 			return self::$memo[1];
 		}
-		$result     = self::analyse( $user_message );
+		$result     = self::analyse( self::spelled( $user_message ) );
 		self::$memo = array( $user_message, $result );
 		return $result;
+	}
+
+	/** The words a request about mail turns on: read also when they hold one typing slip. */
+	const MAIL_WORDS = array( 'reply', 'response', 'respond', 'answer', 'email', 'emails', 'message', 'received', 'recent', 'latest', 'newest' );
+
+	/** Ordinary words (and a name) one letter away from those: never taken for a slip. */
+	const NO_SLIP = array( 'replay', 'relay', 'repay', 'rely', 'responses', 'responds', 'answers', 'emil', 'emailer', 'massage', 'messages', 'receives', 'receiver', 'receive', 'resent',
+		'repent', 'relent', 'regent', 'recant', 'latent', 'lamest' );
+
+	/**
+	 * The text with a slip in one of MAIL_WORDS put right: one letter missing, added or wrong, or two swapped, with the
+	 * first letter as it should be. Only words in small letters, or the first word of all; everything else stays. Pure.
+	 */
+	public static function spelled( string $text ): string {
+		return (string) preg_replace_callback( '/(?<![\p{L}\p{N}@.\/_\'\-])(?:[a-z]{4,9}|(?<=^)[A-Z][a-z]{3,8})(?![\p{L}\p{N}@_\'\-]|\.\p{L})/u', static function ( $m ) {
+			$w = strtolower( $m[0] );
+			if ( in_array( $w, self::MAIL_WORDS, true ) || in_array( $w, self::NO_SLIP, true ) ) {
+				return $m[0];
+			}
+			foreach ( self::MAIL_WORDS as $k ) {
+				if ( $w[0] !== $k[0] || abs( strlen( $w ) - strlen( $k ) ) > 1 ) {
+					continue;
+				}
+				$near = 1 === levenshtein( $w, $k );
+				for ( $i = 1; ! $near && strlen( $w ) === strlen( $k ) && $i < strlen( $k ) - 1; $i++ ) {
+					$near = $k === substr( $w, 0, $i ) . $w[ $i + 1 ] . $w[ $i ] . substr( $w, $i + 2 );
+				}
+				if ( $near ) {
+					return $w === $m[0] ? $k : ucfirst( $k );
+				}
+			}
+			return $m[0];
+		}, $text );
 	}
 
 	/** Convenience: detect()['compose']. */
@@ -399,8 +432,8 @@ class ZANA_Mail_Compose {
 	 *       to this");
 	 *   a name alone on the line under the message ("…same model.\nRobin E.") and "Robin E." straight after a
 	 *       sentence's end;
-	 *   "Sent from my iPhone", "Sent from Yahoo Mail for Android", "Get Outlook for iOS" — the device words
-	 *       that follow are Capitalised or numbers ("iPhone 15 Pro"), never an instruction ("…iPhone  reply");
+	 *   "Sent from my Phone", "Sent from Yahoo Mail for Android", "Get Outlook for iOS" — the device words
+	 *       that follow are Capitalised or numbers ("Phone 5 Pro"), never an instruction ("…Phone  reply");
 	 * and, below the last of them, a signature's phone numbers and addresses.
 	 */
 	private static function signoff_ends( string $text ): array {
@@ -462,7 +495,7 @@ class ZANA_Mail_Compose {
 				}
 			}
 		}
-		// "Sent from my iPhone" and its kin.
+		// "Sent from my Phone" and its kin.
 		if ( preg_match_all( '/(?:\bSent|(?:^|\n)[ \t]*sent)\s+from\s+(?:my\s+)?[A-Za-z][A-Za-z0-9]*|\bGet\s+Outlook\s+for\s+[A-Za-z]+/', $text, $all, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $all[0] as $m ) {
 				$stop = (int) $m[1] + strlen( $m[0] );
@@ -650,7 +683,7 @@ class ZANA_Mail_Compose {
 
 		// imperative — a communication verb where an instruction can start.
 		$imperatives = array(
-			'/\b(?:repl(?:y|ies)|respond|rspnd|respnd|rspond|repsond|rply|answer)\b(?!\s+(?:from|by|yet|is|was|are|were|will|would|should|has|had)\b)/',
+			'/\b(?:repl(?:y|ies)|respond|answer)\b(?!\s+(?:from|by|yet|is|was|are|were|will|would|should|has|had)\b)/',
 			'/\bwrite\s+(?:(?:her|him|them|this\s+\w+|that\s+\w+|the\s+\w+|[a-z][a-z\'\-]*)\s+)?back\b/',
 			'/\bwrite\s+(?:to\b(?!\s+(?:me|us)\b)|(?:her|him|them)\b|(?:this|that|the)\s+(?:person|individual|customer|client|homeowner|lady|guy|gentleman|woman|man|lead|prospect|family|couple|contact)\b|(?:up\s+|out\s+)?something\b)/',
 			'/\b(?:draft|compose)\b/',
@@ -706,7 +739,7 @@ class ZANA_Mail_Compose {
 		if ( 0 === $from && preg_match( '/^(?:hi|hey|hello|yo)\s+[a-z][a-z\'\-]*[\s,]*$/', $before ) ) {
 			return true; // "Hi Alex, reply to her…"
 		}
-		if ( preg_match( '/(?:\d{3}[\s.\-]?\d{4}|@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,24}|https?:\/\/\S+|\bwww\.\S+|\b[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:com|net|org|us|co|biz|info|io|app))[.,;:]?$/', $before ) ) {
+		if ( preg_match( '/(?:\d{3}[\s.\-]?\d{4}|\+\d(?:[ .\-()]{0,2}\d){7,14}|@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,24}|https?:\/\/\S+|\bwww\.\S+|\b[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.(?:com|net|org|biz|info|io|app|co|us|ca|uk|ie|au|nz|de|at|ch|fr|be|nl|es|pt|it|mx|eu))[.,;:]?$/', $before ) ) {
 			return true; // straight after a pasted phone number, address or link: "…(555) 555-0199 reply to this"
 		}
 		return (bool) preg_match( '/^[A-Z]/', substr( $orig, $pos, 1 ) ); // a Capitalized verb mid-sentence

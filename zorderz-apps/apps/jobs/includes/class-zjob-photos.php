@@ -85,7 +85,7 @@ class ZJOB_Photos {
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/media.php';
-		$att_id = media_handle_upload( 'photo', 0 );
+		$att_id = media_handle_upload( 'photo', 0, zdz_team_file_post(), zdz_team_file_overrides() );
 		if ( is_wp_error( $att_id ) ) {
 			wp_send_json_error( [ 'message' => 'upload_failed', 'detail' => $att_id->get_error_message() ], 500 );
 		}
@@ -110,7 +110,7 @@ class ZJOB_Photos {
 			'privacy'          => 'private',
 			'gps_lat'          => $lat,
 			'gps_lng'          => $lng,
-			'captured_at'      => $captured,
+			'captured_at'      => self::wall_time( $captured ),
 			'meta'             => [
 				'job_id'       => $job_id,
 				'sha256'       => $sha,
@@ -150,8 +150,34 @@ class ZJOB_Photos {
 		return ! empty( $found );
 	}
 
+	/** Tokens read together this request: media id => token (tokens_ready()). */
+	private static $tokens = [];
+
+	/** Read the tokens of many photos in one statement. A photo that has none yet is given one when its link is made. */
+	public static function tokens_ready( array $media_ids ): void {
+		$ids = array_diff( array_unique( array_filter( array_map( 'intval', $media_ids ) ) ), array_keys( self::$tokens ) );
+		if ( count( $ids ) < 2 ) {
+			return; // one photo reads its own
+		}
+		global $wpdb;
+		foreach ( array_chunk( $ids, 500 ) as $some ) {
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				'SELECT id, share_token FROM ' . self::media_table() . ' WHERE id IN (' . implode( ',', array_fill( 0, count( $some ), '%d' ) ) . ')', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- the media table's own name; one %d per id
+				$some
+			), ARRAY_A );
+			foreach ( (array) $rows as $r ) {
+				if ( strlen( (string) $r['share_token'] ) >= 24 ) { // a shorter one is replaced when the link is made (ZDZ_User_Media)
+					self::$tokens[ (int) $r['id'] ] = (string) $r['share_token'];
+				}
+			}
+		}
+	}
+
 	/** Mint (via the theme) + return the media row's share_token. */
 	private static function token_for_media( int $media_id ): string {
+		if ( isset( self::$tokens[ $media_id ] ) ) {
+			return self::$tokens[ $media_id ];
+		}
 		if ( class_exists( 'ZDZ_User_Media' ) && method_exists( 'ZDZ_User_Media', 'get_by_id' ) ) {
 			$row = ZDZ_User_Media::get_by_id( $media_id ); // shape_out mints + persists share_token
 			if ( is_array( $row ) && ! empty( $row['share_token'] ) ) {
@@ -666,15 +692,21 @@ class ZJOB_Photos {
 		return self::cache_rows( $rows );
 	}
 
-	/** Media captured by a set of users within [start-pad, end+pad]. */
+	/** A photo's time as the media library keeps it, on the clock where it was taken: one sent in UTC ("...Z") becomes the site's. */
+	private static function wall_time( string $at ): string {
+		$ts = 'Z' === substr( $at, -1 ) ? strtotime( $at ) : false;
+		return $ts ? (string) wp_date( 'Y-m-d H:i:s', $ts ) : $at;
+	}
+
+	/** Media captured by a set of users within [start-pad, end+pad]. The visit is in UTC, a photo's time is the site's own. */
 	private static function media_rows_in_window( array $user_ids, string $start_utc, string $end_utc, int $pad_min ): array {
 		global $wpdb;
 		$user_ids = array_values( array_unique( array_filter( array_map( 'intval', $user_ids ) ) ) );
 		if ( empty( $user_ids ) || '' === $start_utc ) {
 			return [];
 		}
-		$from = gmdate( 'Y-m-d H:i:s', strtotime( $start_utc ) - $pad_min * 60 );
-		$to   = gmdate( 'Y-m-d H:i:s', strtotime( '' !== $end_utc ? $end_utc : $start_utc ) + $pad_min * 60 );
+		$from = wp_date( 'Y-m-d H:i:s', strtotime( $start_utc . ' UTC' ) - $pad_min * 60 );
+		$to   = wp_date( 'Y-m-d H:i:s', strtotime( ( '' !== $end_utc ? $end_utc : $start_utc ) . ' UTC' ) + $pad_min * 60 );
 		$mtable = self::media_table();
 		$ph     = implode( ',', array_fill( 0, count( $user_ids ), '%d' ) );
 		$params = array_merge( $user_ids, [ $from, $to ] );

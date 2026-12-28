@@ -11,22 +11,15 @@
  * someone who already holds its 128-bit random name; a web-server rule denying the folder
  * is still recommended where one can be set.
  *
- * - New files: every writer asks random_name() (uploads through wp_handle_upload's
- *   unique_filename_callback).
- * - Existing files: renamed in place, in small batches (a lock, BATCH per run, WP-Cron
- *   plus a throttled admin page load). Before each rename the old -> new path is recorded
- *   (relative to uploads, so it survives a staging copy), so a reader holding an old path
- *   still finds the file (renamed()). A media attachment's file, its generated sizes and
- *   its original image are renamed with it. Every row naming the old path is updated.
- *   A file that cannot be renamed is retried at most MAX_ATTEMPTS times, then left and
- *   counted. Unreferenced old-named files in the Vault folder (older than an hour, so an
- *   upload in progress is never touched) are renamed too.
- * - Vault documents filed elsewhere in uploads are renamed only when the attachment is
- *   the Vault's own (post_status private) or there is no attachment; others are counted.
- * - ZKV_PRIVATE_DIR (wp-config.php) still lets another host keep the files anywhere.
- * - Logs carry counts only, never names.
- *
- * Layer: [CORE].
+ * - New files: every writer asks random_name() (an upload through wp_handle_upload's unique_filename_callback).
+ * - Files that still have their own name are renamed where they are, a few at a time (BATCH each run, by WP-Cron and by
+ *   administrators' page loads). The change is written down first, so a reader that holds the former path still finds the
+ *   file (renamed()). A media item's sizes and its original go with it, and every row that names the path is changed. After
+ *   MAX_ATTEMPTS a file is left as it is and counted. Files in the Vault folder that no row names are renamed too, once
+ *   they are an hour old (an upload may still be on its way).
+ * - A document filed elsewhere in uploads is renamed only when its media item is the Vault's own, or it has none; the
+ *   others are counted.
+ * - ZKV_PRIVATE_DIR (wp-config.php) lets a host keep the files anywhere. The log has counts, never names.
  */
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
@@ -92,6 +85,21 @@ class ZKV_File_Names {
 		return false;
 	}
 
+	/**
+	 * zdz_file_door_closed: a document of Knowledge opens through its own page, where its category decides who may read it, and by
+	 * its file's address to nobody. (New ones lie in the Vault's own folder, which no address opens; this is for one filed
+	 * elsewhere in uploads.)
+	 */
+	public static function only_by_its_own_page( $closed, $records, $rel = '' ) {
+		global $wpdb;
+		if ( true === $closed ) {
+			return true;
+		}
+		$ids = implode( ',', array_filter( array_map( 'intval', (array) $records ) ) );
+		$sql = "SELECT id FROM {$wpdb->prefix}zkv_documents WHERE file_url LIKE %s" . ( '' !== $ids ? " OR attachment_id IN ({$ids})" : '' ) . ' LIMIT 1';
+		return $wpdb->get_var( $wpdb->prepare( $sql, '%' . $wpdb->esc_like( '/' . ltrim( (string) $rel, '/' ) ) ) ) ? true : $closed; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql is a fixed statement on this app's own table; $ids are whole numbers cast above
+	}
+
 	// ── the rename record ──────────────────────────────────────────
 
 	/** A path as a key: relative to uploads (survives a staging copy), else absolute. */
@@ -114,7 +122,7 @@ class ZKV_File_Names {
 		return substr( $key, 2 );
 	}
 
-	/** Record old -> new. Refuses when the old path already has a record (another run is on it). */
+	/** Write down where a file goes. Refuses when it is written down already (another run is on it). */
 	private static function remember( $from, $to ) {
 		$map = (array) get_option( self::MAP_OPT, array() );
 		$k   = self::key( $from );
@@ -131,7 +139,7 @@ class ZKV_File_Names {
 	}
 
 	/**
-	 * Where a file with this OLD path lives now, or ''. Follows the record (one hop or more),
+	 * Where a file with this former path lives now, or ''. Follows the record (one hop or more),
 	 * never a guess by name, and only to a file that exists inside the allowed folders.
 	 */
 	public static function renamed( $path ) {
@@ -155,6 +163,7 @@ class ZKV_File_Names {
 		add_action( 'admin_init', array( __CLASS__, 'maybe_run_admin' ) );
 		add_action( 'init', array( __CLASS__, 'maybe_schedule' ), 20 );
 		add_action( 'admin_notices', array( __CLASS__, 'admin_notice' ) );
+		add_filter( 'zdz_file_door_closed', array( __CLASS__, 'only_by_its_own_page' ), 10, 3 );
 	}
 
 	public static function pending() {
@@ -208,7 +217,9 @@ class ZKV_File_Names {
 						$url = rtrim( (string) ( wp_upload_dir()['baseurl'] ?? '' ), '/' ) . '/' . ltrim( substr( str_replace( '\\', '/', $rp ), strlen( str_replace( '\\', '/', (string) realpath( self::uploads_dir() ) ) ) ), '/' );
 						$own = ! function_exists( 'attachment_url_to_postid' ) || 0 === (int) attachment_url_to_postid( $url );
 					} else {
-						$own = function_exists( 'get_post_status' ) && 'private' === get_post_status( $att );
+						// Every app keeps its files as private media items: one another app stored is not the Vault's to rename.
+						$own = function_exists( 'get_post_status' ) && 'private' === get_post_status( $att )
+							&& ! ( class_exists( 'ZDZ_Team_Files' ) && ZDZ_Team_Files::is_team_file( $att ) );
 					}
 					if ( ! $own ) { $out['kept']++; $out['kept_ids'][] = (int) $doc['id']; continue; }
 				}
@@ -272,9 +283,9 @@ class ZKV_File_Names {
 		if ( $n < 1 ) { return; }
 		$ids = array_merge( (array) ( $st['kept_ids'] ?? array() ), (array) ( $st['gave_up_ids'] ?? array() ) );
 		echo '<div class="notice notice-warning"><p><strong>Knowledge Vault:</strong> ' . (int) $n
-			. ' file(s) still have their original, guessable names: filed outside the Vault folder and also used by the site, or could not be renamed'
+			. ( 1 === (int) $n ? ' file still has its original, guessable name' : ' files still have their original, guessable names' ) . ': filed outside the Vault folder and also used by the site, or could not be renamed'
 			. ( $ids ? ' (document IDs ' . esc_html( implode( ', ', array_map( 'intval', $ids ) ) ) . ')' : '' )
-			. '. Upload those documents to the Vault again, or delete them.</p></div>';
+			. ( 1 === (int) $n ? '. Upload that document to the Vault again, or delete it.' : '. Upload those documents to the Vault again, or delete them.' ) . '</p></div>';
 	}
 
 	private static function inside( $path, $root ) {
@@ -443,8 +454,9 @@ class ZKV_File_Names {
 		return $out;
 	}
 
+	/** The files that guard the folder itself (zkv_create_secure_vault_dir()): under another name they would guard nothing. */
 	private static function is_guard_file( $path ) {
-		return in_array( basename( (string) $path ), array( '.htaccess', 'index.php', 'index.html' ), true );
+		return in_array( strtolower( basename( (string) $path ) ), array( '.htaccess', 'web.config', 'index.php', 'index.html' ), true );
 	}
 
 	// ── deleting ───────────────────────────────────────────────────

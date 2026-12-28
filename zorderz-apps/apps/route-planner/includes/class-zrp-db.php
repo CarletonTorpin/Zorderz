@@ -39,8 +39,8 @@ class ZRP_DB {
 			started_at datetime NOT NULL,
 			ended_at datetime NULL,
 			status varchar(10) NOT NULL DEFAULT 'running',
-			distance_m int NOT NULL DEFAULT 0,
-			note_count int NOT NULL DEFAULT 0,
+			distance_m int(11) NOT NULL DEFAULT 0,
+			note_count int(11) NOT NULL DEFAULT 0,
 			track_json longtext NULL,
 			PRIMARY KEY  (id),
 			KEY user_started (user_id, started_at)
@@ -54,15 +54,15 @@ class ZRP_DB {
 			said_at datetime NULL,
 			lat decimal(10,7) NULL,
 			lng decimal(10,7) NULL,
-			acc_m int NULL,
+			acc_m int(11) NULL,
 			speed_mps decimal(6,2) NULL,
-			heading int NULL,
+			heading int(11) NULL,
 			said varchar(500) NOT NULL DEFAULT '',
 			scope varchar(14) NOT NULL DEFAULT 'here',
 			side varchar(1) NOT NULL DEFAULT '',
 			street varchar(120) NOT NULL DEFAULT '',
 			street_key varchar(120) NOT NULL DEFAULT '',
-			zip varchar(5) NOT NULL DEFAULT '',
+			zip varchar(10) NOT NULL DEFAULT '',
 			city varchar(60) NOT NULL DEFAULT '',
 			seg_id bigint(20) NULL,
 			house_number varchar(20) NOT NULL DEFAULT '',
@@ -95,6 +95,7 @@ class ZRP_DB {
 		ZRP_Audio::create_tables();
 		ZRP_Codes::create_tables();
 		ZRP_Plan::create_tables(); // who sent which planned route to Doorhangers
+		do_action( 'zrp_create_tables' );
 	}
 
 	public static function now() {

@@ -10,7 +10,6 @@
  * One mailbox per user (UNIQUE owner_user_id). Reconnecting REPLACES the grant
  * in place — same row id — rather than inserting a sibling.
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -63,8 +62,8 @@ class ZIB_Connections {
 		if ( $existing_id <= 0 ) {
 			$insert = array_merge( $identity, array(
 				'owner_user_id'   => $owner_user_id,
-				'index_mode'      => 'none', // D10 — nothing indexes until the owner chooses.
-				'window_start'    => gmdate( 'Y-m-d H:i:s', strtotime( '-1 year' ) ), // R4 — 12-month floor.
+				'index_mode'      => 'none', // Nothing is indexed until its owner chooses.
+				'window_start'    => gmdate( 'Y-m-d H:i:s', strtotime( '-' . ZIB_Settings::history_months() . ' months' ) ),
 				'backfill_status' => 'pending',
 				'connected_at'    => gmdate( 'Y-m-d H:i:s' ),
 			) );
@@ -74,9 +73,9 @@ class ZIB_Connections {
 			}
 			$existing_id = (int) $wpdb->insert_id;
 		} else {
-			// Reconnect. If the oid changed (a DIFFERENT mailbox), P1 must purge
-			// the old Ballast + re-backfill; for P0 we just refresh identity.
-			$wpdb->update( self::t(), $identity, array( 'id' => $existing_id ), null, array( '%d' ) );
+			// Connected before: the same row, with this sign-in's identity and tokens. What was indexed stays. The list of
+			// folders is looked at again soon, and a wait Microsoft asked for ends with the old sign-in.
+			$wpdb->update( self::t(), $identity + array( 'folders_at' => null, 'wait_until' => null ), array( 'id' => $existing_id ), null, array( '%d' ) );
 		}
 
 		$stored = ZIB_Vault::store_tokens(
@@ -147,7 +146,7 @@ class ZIB_Connections {
 		) );
 	}
 
-	/** Set the index mode (owner-scoped). Narrowing purges out-of-scope mail in P1. */
+	/** Set the index mode (owner-scoped). Any change empties the index and starts it again under the new rule. */
 	public static function set_index_mode( int $user_id, int $account_id, string $mode ) {
 		global $wpdb;
 		if ( ! in_array( $mode, self::MODES, true ) ) {
@@ -160,9 +159,8 @@ class ZIB_Connections {
 		$changed = ( (string) $row->index_mode !== $mode );
 
 		if ( $changed ) {
-			// A mode change re-scopes what's indexed. Purge the Ballast and reset
-			// the backfill so the account re-indexes cleanly under the new rule —
-			// the safe, simple choice (correct for both widening and narrowing).
+			// What is indexed follows the mode, so a change empties the index and resets the
+			// backfill: the account is indexed afresh under the new rule, whether that is wider or narrower.
 			if ( class_exists( 'ZIB_Ingest' ) ) {
 				ZIB_Ingest::purge_account( $account_id );
 			}
@@ -180,11 +178,16 @@ class ZIB_Connections {
 				array( '%s', '%s', '%s', '%s', '%s', '%s' ),
 				array( '%d' )
 			);
+			// Read it now, not at the next round up to ten minutes away. (An argument of its own: WordPress drops a
+			// single event that looks like the repeating one.)
+			if ( 'none' !== $mode && ZIB_Settings::ingest_enabled() ) {
+				wp_schedule_single_event( time(), 'zib_cron_sync', array( 'now' ) );
+			}
 		}
 		return true;
 	}
 
-	/** Owner opt-in that lets admins search THIS mailbox (default off, R6). */
+	/** Owner opt-in that lets admins search THIS mailbox (default off). */
 	public static function set_admin_search_enabled( int $user_id, int $account_id, bool $on ) {
 		global $wpdb;
 		if ( ! self::get_owned_account( $user_id, $account_id ) ) {
@@ -195,15 +198,13 @@ class ZIB_Connections {
 	}
 
 	/**
-	 * Delete an owned account. In P1 this also purges the Ballast
-	 * (messages/participants/seen) for the account; P0 has no content tables yet.
+	 * Delete an owned account, with everything indexed for it.
 	 */
 	public static function delete_account( int $user_id, int $account_id ): bool {
 		global $wpdb;
 		if ( ! self::get_owned_account( $user_id, $account_id ) ) {
 			return false; // Not yours (or gone) — indistinguishable, on purpose.
 		}
-		// Disconnect purges the Ballast for this account (messages/participants/seen).
 		if ( class_exists( 'ZIB_Ingest' ) ) {
 			ZIB_Ingest::purge_account( $account_id );
 		}

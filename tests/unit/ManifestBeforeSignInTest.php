@@ -8,8 +8,6 @@
  * sign-in page instead of the app's name, colours and icons. These tests read the
  * theme's own hook registrations with the PHP tokenizer and check the order.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

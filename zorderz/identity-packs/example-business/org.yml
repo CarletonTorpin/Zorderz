@@ -10,7 +10,7 @@
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
 
 departments:
   - { key: sales,   label: "Sales" }
@@ -36,33 +36,33 @@ roles:
     label: "Estimator"
     department: sales
     default_apps:
-      allowed: [zdz-camera, zdz-media, internal-messaging, zdz-sketch-pad]
+      allowed: [zdz-camera, zdz-media, internal-messaging, zdz-notes, zdz-sketch-pad]
 
   - slug: zdz_operator
     label: "Scheduler"
     department: ops
     tier: staff                      # verb ladder: viewer | staff | admin (admin only for owner/admin roles)
     default_apps:
-      allowed: [zdz-media, internal-messaging]
+      allowed: [zdz-media, internal-messaging, zdz-notes]
 
   - slug: zdz_mfg
     label: "Shop Lead"
     department: mfg
     default_apps:
-      allowed: [zdz-camera, zdz-media, internal-messaging]
+      allowed: [zdz-camera, zdz-media, internal-messaging, zdz-notes]
 
   - slug: zdz_tech
     label: "Service Tech"
     department: field
     tier: viewer
     default_apps:
-      allowed: [zdz-camera, zdz-sketch-pad, internal-messaging]
+      allowed: [zdz-camera, zdz-sketch-pad, internal-messaging, zdz-notes]
 
   - slug: zdz_general
-    label: "Shop Tablet"
+    label: "Front Desk"
     # The shared, unattended device. It is the most-shared identity on the
     # platform, so it deliberately gets the least. Do not widen this without
-    # deciding who can walk up to that tablet.
+    # deciding who can walk up to that device.
     default_apps:
       allowed: [zdz-camera, internal-messaging]
 
@@ -102,3 +102,25 @@ alerts:
       jobs: [in_app, push]
     zdz_mfg:
       jobs: [in_app]
+
+# The company's vehicles and trailers in Team Roles. A key is chosen once and
+# never changes: marks (parties.yml) and other files name the vehicle by it.
+# kind: truck, van, car or trailer. brand: the name painted on it. A length is
+# a trailer's only, with its tongue: length_ft, or length_m. assigned_to: one
+# person by initials, and then it is theirs alone; an entry whose person can't
+# be found is left out. in_use: false takes one off the list. A vehicle that
+# is there already keeps every value not named here.
+team_roles:
+  # The business's own abilities, beside the items of its catalog. group: work
+  # (a kind of work; type names its kind of project), site (a site condition)
+  # or task (job_role names the step in Jobs it stands for). A key is chosen
+  # once: marks (parties.yml) and driving_ability name the ability by it.
+  abilities:
+    - { key: heavy-lifting, label: "Heavy lifting", group: site }
+    - { key: drive-company-vehicle, label: "Drive a company vehicle", group: task }
+  # The ability that decides who may take a vehicle nobody marked them for: a
+  # key from the list above, or of one on the Team Roles page.
+  # driving_ability: drive-company-vehicle
+  vehicles:
+    - { key: van_1, kind: van, name: "Van 1", brand: "Blue Harbor", assigned_to: AE }
+    - { key: service_trailer, kind: trailer, name: "Service trailer", length_ft: 10 }

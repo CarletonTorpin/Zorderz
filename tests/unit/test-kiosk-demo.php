@@ -135,7 +135,9 @@ ok( is_array( $r ) && ! empty( $r['active'] ), 'Demo Mode on for this device' );
 $sess = $GLOBALS['meta'][1]['session_tokens'];
 ok( ! empty( $sess[ hash( 'sha256', 'phone-token' ) ]['zdz_kiosk_demo']['active'] ), 'the record is in the phone\'s sign-in' );
 ok( empty( $sess[ hash( 'sha256', 'laptop-token' ) ]['zdz_kiosk_demo'] ), 'and not in the laptop\'s' );
-ok( false === strpos( json_encode( $sess ), '4321' ), 'the PIN is kept only as a hash' );
+$kept = array();
+array_walk_recursive( $sess, static function ( $v ) use ( &$kept ) { $kept[] = (string) $v; } );
+ok( ! in_array( '4321', $kept, true ), 'the PIN is kept only as a hash' );   // a value of its own: a time or a hash can hold these digits by chance
 
 new_request( 'phone-token' );
 ok( 2 === ZDZ_Kiosk_Demo::filter_current_user( 1 ), 'the phone now runs as the General account' );

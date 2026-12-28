@@ -7,16 +7,20 @@
  * What an answer may carry, besides its words (each written by the server only; a marker-shaped string in the model's
  * own text is defused on the server before the answer is stored, so the model cannot draw any of these):
  *
- *   [ZDZ_CONFIRM:<32 hex>]                                   a held change, drawn as a Confirm card
+ *   [ZDZ_CONFIRM:<32 hex>(|<app>)]                           a held change, drawn as a Confirm card; with an app, one that
+ *                                                            can also be finished there ("Open in Email")
  *   [ZANA_DM_DRAFT:<32 hex>|@login|Name]words[/ZANA_DM_DRAFT] a direct message to a teammate, held on the server and
  *                                                            sent only by the Send press
- *   [ZANA_POST_DRAFT:#channel]words[/ZANA_POST_DRAFT]        a post for a channel (the person copies it)
+ *   [ZANA_POST_DRAFT:<32 hex>|#channel|Name]words[/ZANA_POST_DRAFT]  a post for a team channel, held the same way and posted
+ *                                                            only by the Post press; without an id the person copies it
  *   [ZDZ_EMAIL_DRAFT(:Name)]to:/subject:/---/body[/ZDZ_EMAIL_DRAFT]  an email draft: never a send from the chat
+ *   [ZIB_MAIL]{"items":[…]}[/ZIB_MAIL]                       messages out of the person's own mailbox, each opened in place
  *   <div class="zana-charts-chips"> buttons </div>           "Open in Charts" buttons (and a small chart of their rows)
  *   <div class="zana-app-chips"> buttons </div>              "Open in <app>" buttons with the settings the app opens with
  *   <!--ZANA_OPEN_PAGE:{"url","title","id"}-->               a page of this site, opened in the app
- *   <a href="#" data-zana-doc-kind="invoice|estimate">#1001</a>  an invoice or estimate that opens under its line (and a
- *                                                            "#1001" in a table column headed Invoice or Estimate)
+ *   <a href="#" data-zana-doc-kind="invoice|estimate" data-zana-doc-number="1001">#1001</a>  an invoice or estimate that opens under its line (and a
+ *                                                            "#1001" in a table column headed Invoice or Estimate);
+ *                                                            with data-zana-doc-open="1", by itself as the answer arrives
  *
  * Nothing in an answer is ever read as HTML. The few shapes above are matched exactly and turned into data; any other
  * markup stays visible as the text it is.
@@ -89,6 +93,7 @@
    */
   function safeHref(href) {
     var h = str(href).trim();
+    if (/^#zana-session=\d{1,18}$/.test(h)) { return h; }   // one of the person's own chats, opened in place (chat.js)
     if (!h || h.length > 2000 || /[\s"'<>`\\]/.test(h) || /[\u0000-\u001f\u007f]/.test(h)) return '';
     if (/^https:\/\/[^/?#]+/i.test(h)) return h;
     if (/^mailto:[^/]/i.test(h)) return h;
@@ -115,10 +120,13 @@
     var u = safeSiteUrl(href, origin);
     if (!u) return false;
     var path = u.replace(/^https:\/\/[^/]+/i, '');
-    return /^\/vault\/[A-Za-z0-9_-][A-Za-z0-9_./-]{0,200}$/.test(path.split(/[?#]/)[0]);
+    return /^(?:\/[^/]+)*?\/vault\/[A-Za-z0-9_-][A-Za-z0-9_./-]{0,200}$/.test(path.split(/[?#]/)[0]);
   }
 
   /* ── markdown (a safe subset) ──────────────────────────────────────────────────────────────────── */
+
+  /** A backslash before one of these: that character as it is, never a mark (outside code). */
+  var ESCAPED = /[!-\/:-@\[-`{-~]/;
 
   /**
    * Inline marks of one line: [{t:'text',v}] | {t:'strong'|'em'|'del',c:[…]} | {t:'code',v} | {t:'link',href,c:[…]}
@@ -133,6 +141,7 @@
     var i = 0;
     while (i < s.length) {
       var c = s.charAt(i);
+      if (c === '\\' && ESCAPED.test(s.charAt(i + 1))) { buf += s.charAt(i + 1); i += 2; continue; }
       var rest = s.slice(i);
       var m;
       if (c === DOC && (m = /^(\d{1,4})/.exec(rest))) { flush(); out.push({ t: 'doc', i: parseInt(m[1], 10) }); i += m[0].length; continue; }
@@ -275,20 +284,35 @@
     return out;
   }
 
+  /** Characters written with a backslash before them, set aside while plainText() takes the marks out; code is left as it is. */
+  var ASIDE = 0xE100;
+  function setAside(s) {
+    return s.replace(/```[\s\S]*?(?:```|$)|`[^`\n]{1,500}`|\\([!-\/:-@\[-`{-~])/g, function (all, ch) { return ch ? String.fromCharCode(ASIDE + ch.charCodeAt(0)) : all; });
+  }
+  function putBack(s) {
+    return s.replace(/[\uE121-\uE17E]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - ASIDE); });
+  }
+
   /** The words of an answer as a person reads them (for Copy): markers' cards and markup taken out. */
   function plainText(text) {
-    return str(text)
-      .replace(/\[ZDZ_CONFIRM:[a-f0-9]{32}\]/g, '')
+    return putBack(setAside(str(text)
+      .replace(/\[ZIB_MAIL\]([\s\S]*?)(?:\[\/ZIB_MAIL\]|$)/g, function (all, json) {
+        var m = mailMessages(json);
+        return !m ? '' : m.items.map(function (x, i) {
+          return (i + 1) + '. ' + [x.subject, x.who, x.date].filter(Boolean).join(' · ') + '\n' + x.body;
+        }).join('\n\n');
+      })
+      .replace(/\[ZDZ_CONFIRM:[a-f0-9]{32}(?:\|[a-z0-9-]{2,40})?\]/g, '')
       .replace(/\[ZANA_RESEARCH(?:_OFFER)?:[a-f0-9]{1,9}\]/g, '')
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/\[ZANA_DM_DRAFT:[^\]]*\]|\[\/ZANA_DM_DRAFT\]|\[ZANA_POST_DRAFT:[^\]]*\]|\[\/ZANA_POST_DRAFT\]|\[\/?ZDZ_EMAIL_DRAFT[^\]]*\]/g, '')
-      .replace(/<div class="zana-(?:charts|app)-chips">[\s\S]*?<\/div>/g, '')
+      .replace(/<div class="zana-(?:charts|app)-chips">[\s\S]*?<\/div>/g, ''))
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)')
       .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-      .replace(/\n{3,}/g, '\n\n')
+      .replace(/\n{3,}/g, '\n\n'))
       .trim();
   }
 
@@ -418,7 +442,8 @@
     var k = kind === 'estimate' ? 'estimate' : (kind === 'invoice' ? 'invoice' : '');
     if (!k) return null;
     var t = str(text).replace(/\s+/g, ' ').trim();
-    var n = /#\s*([A-Za-z0-9-]{1,20})\b/.exec(t) || /^(?:(?:invoice|estimate|inv|est)\.?\s*)?([0-9]{2,20})$/i.exec(t);
+    // the shape of a number: class-zdz-doc-number.php
+    var n = /#\s*([\p{L}\p{N}](?:[\p{L}\p{N}./_:-]{0,38}[\p{L}\p{N}])?)/u.exec(t) || /^(?:(?:invoice|estimate|inv|est)\.?\s*)?([0-9]{2,20})$/i.exec(t);
     if (!n || !/\d/.test(n[1])) return null;
     return { kind: k, number: n[1] };
   }
@@ -446,14 +471,44 @@
   }
 
   /**
+   * The messages of a mail answer ({items: [{id, subject, date, from | to, body, att}], open}), as the card draws them:
+   * {k: 'mail', open, items: [{id, subject, date, who, got, body, files}]}. null when there is none that can be read.
+   * Every field is text; the page never reads one as HTML.
+   */
+  function mailMessages(json) {
+    var d = null;
+    try { d = JSON.parse(str(json).trim()); } catch (e) { d = null; }
+    var rows = d && Array.isArray(d.items) ? d.items : [];
+    var items = rows.filter(function (x) { return x && typeof x === 'object'; }).slice(0, 25).map(function (x) {
+      return {
+        id: Math.max(0, parseInt(x.id, 10) || 0),
+        subject: str(x.subject).slice(0, 300),
+        date: str(x.date).slice(0, 60),
+        who: str(x.from || x.to).slice(0, 200),
+        got: !!x.from,
+        body: str(x.body).slice(0, 20000),
+        files: !!parseInt(x.att, 10)
+      };
+    });
+    return items.length ? { k: 'mail', open: !!(d && d.open) || items.length === 1, items: items } : null;
+  }
+
+  /**
    * Take the server's cards out of an answer, leaving a place-holder line for each: {text, cards:[…], docs:[…]}.
    * Code fences are left exactly as written (an explanation of a marker never becomes a card).
+   * pages: the addresses of the business's own website the server lists (CFG.sitePages). Only those, whole, and this
+   * site's own open; a marker with any other address is dropped.
    */
-  function extractCards(text, origin) {
+  function extractCards(text, origin, pages) {
     var cards = [];
     var docs = [];
     function card(c) { cards.push(c); return '\n\n' + CARD + (cards.length - 1) + CARD_END + '\n\n'; }
-    var src = str(text).slice(0, MAX_TEXT).replace(/[-]/g, '');
+    var src = str(text).replace(/[-]/g, '');
+    // messages out of the person's own mailbox, before anything is cut to length: half a card would be code on the screen
+    src = src.replace(/\[ZIB_MAIL\]([\s\S]*?)(?:\[\/ZIB_MAIL\]|$)/g, function (all, json) {
+      var m = mailMessages(json);
+      return m ? card(m) : '';
+    }).slice(0, MAX_TEXT);
     var parts = src.split(/(```[\s\S]*?(?:```|$))/);
     for (var p = 0; p < parts.length; p++) {
       if (p % 2 === 1) continue;
@@ -462,6 +517,7 @@
         var o = null;
         try { o = JSON.parse(json); } catch (e) { o = null; }
         var url = o && typeof o === 'object' ? safeSiteUrl(o.url, origin) : '';
+        if (!url && o && /^https:\/\//i.test(str(o.url)) && (Array.isArray(pages) ? pages : []).indexOf(o.url) >= 0) url = o.url;
         if (!url) return '';
         return card({ k: 'page', url: url, title: str(o.title).replace(/[<>&]/g, '').slice(0, 80) || 'page', id: str(o.id).slice(0, 80) });
       });
@@ -473,8 +529,8 @@
       s = s.replace(/\[ZANA_DM_DRAFT:\s*@?([^|\[\]\n]{1,100})\]([\s\S]{0,8000}?)\[\/ZANA_DM_DRAFT\]/g, function (all, who, body) {
         return card({ k: 'dm', id: '', target: who.trim(), name: '', body: str(body).trim() });
       });
-      s = s.replace(/\[ZANA_POST_DRAFT:#([a-z0-9_-]{1,60})\]([\s\S]{0,8000}?)\[\/ZANA_POST_DRAFT\]/gi, function (all, ch, body) {
-        return card({ k: 'post', channel: ch.toLowerCase(), body: str(body).trim() });
+      s = s.replace(/\[ZANA_POST_DRAFT:(?:([a-f0-9]{32})\|)?#([a-z0-9_-]{1,60})(?:\|([^\[\]\n]{0,120}))?\]([\s\S]{0,8000}?)\[\/ZANA_POST_DRAFT\]/gi, function (all, id, ch, name, body) {
+        return card({ k: 'post', id: id || '', channel: ch.toLowerCase(), name: str(name).trim(), body: str(body).trim() });
       });
       s = s.replace(/\[ZDZ_EMAIL_DRAFT(?::([^\]\n]{0,80}))?\]([\s\S]{0,12000}?)\[\/ZDZ_EMAIL_DRAFT\]/g, function (all, name, raw) {
         var d = parseEmailDraft(raw);
@@ -484,17 +540,20 @@
         var items = parseChips(inner);
         return items.length ? card({ k: 'chips', items: items }) : '';
       });
-      s = s.replace(/\[ZDZ_CONFIRM:([a-f0-9]{32})\]/g, function (all, id) { return card({ k: 'confirm', id: id }); });
+      s = s.replace(/\[ZDZ_CONFIRM:([a-f0-9]{32})(?:\|([a-z0-9-]{2,40}))?\]/g, function (all, id, app) { return card({ k: 'confirm', id: id, app: app || '' }); });
       // deep research: a run (its plan, its progress, or the trail under its answer) and the "Go deeper" button
       s = s.replace(/\[ZANA_RESEARCH:(\d{1,9})\]/g, function (all, id) { return card({ k: 'research', id: parseInt(id, 10) }); });
       s = s.replace(/\[ZANA_RESEARCH_OFFER:([a-f0-9]{8})\]/g, function (all, tag) { return card({ k: 'research_offer', tag: tag }); });
-      s = s.replace(/<a href="#" data-zana-doc-kind="(invoice|estimate)"[^<>]{0,200}>([^<>]{1,40})<\/a>/g, function (all, kind, words) {
-        var ref = docRef(unentity(words), kind);
+      s = s.replace(/<a href="#" data-zana-doc-kind="(invoice|estimate)"([^<>]{0,200})>([^<>]{1,40})<\/a>/g, function (all, kind, more, words) {
+        var said = /\bdata-zana-doc-number="([^"<>]{1,40})"/.exec(more);   // the whole number, also one with spaces
+        var ref = said ? { kind: kind, number: unentity(said[1]) } : docRef(unentity(words), kind);
         if (!ref) return unentity(words);
-        docs.push({ kind: ref.kind, number: ref.number, text: unentity(words) });
+        docs.push({ kind: ref.kind, number: ref.number, text: unentity(words), open: /\bdata-zana-doc-open="1"/.test(more) });
         return DOC + (docs.length - 1) + CARD_END;
       });
       s = s.replace(/<br\s*\/?>/gi, '\n');
+      // a block of data no card here is made of is never shown as code
+      s = s.replace(/\[(Z[A-Z]{1,5}_[A-Z0-9_]{2,40})(?::[^\]\n]{0,200})?\]\s*(?:\{|\[\s*\{)[\s\S]*?(?:\[\/\1\]|$)/g, '');
       parts[p] = s;
     }
     return { text: parts.join(''), cards: cards, docs: docs };
@@ -608,6 +667,27 @@
     return scored.slice(0, Math.max(0, n | 0)).map(function (x) { return x.it; });
   }
 
+  /** A text as single spaced words in small letters, with a space at both ends, whatever its alphabet. */
+  function plainWords(s) { return ' ' + String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' '; }
+
+  /**
+   * Up to n questions that go with `asked`: of `own` (the person's starter questions) and of `subjects` ({ words, ask }), those
+   * about a subject the question names; the person's own starters when it names none. Never one that was asked already.
+   */
+  function goesWith(asked, subjects, own, before, n, weights, rand) {
+    var q = plainWords(asked);
+    var hit = function (text, words) { return words.some(function (w) { return text.indexOf(plainWords(w)) !== -1; }); };
+    var on = (subjects || []).filter(function (s) { return hit(q, s.words); });
+    var words = [].concat.apply([], on.map(function (s) { return s.words; }));
+    var seen = {};
+    [asked].concat(before || []).forEach(function (b) { seen[plainWords(b)] = true; });
+    var fresh = function (list) { return list.filter(function (x) { var k = plainWords(x); if (seen[k]) { return false; } seen[k] = true; return true; }); };
+    var mine = fresh((own || []).filter(function (o) { return !on.length || hit(plainWords(o), words); }));
+    var rest = fresh([].concat.apply([], on.map(function (s) { return s.ask; })));
+    var out = weightedPick(mine, n, function (x) { return x; }, weights, rand);
+    return out.concat(weightedPick(rest, n - out.length, function (x) { return x; }, weights, rand));
+  }
+
   /* ── Confirm cards, turns, the docked thread ───────────────────────────────────────────────────── */
 
   /**
@@ -672,10 +752,12 @@
     docRef: docRef,
     tableDocKinds: tableDocKinds,
     inlineText: inlineText,
+    mailMessages: mailMessages,
     extractCards: extractCards,
     fmtMini: fmtMini,
     miniModel: miniModel,
     weightedPick: weightedPick,
+    goesWith: goesWith,
     confirmExpired: confirmExpired,
     parseTime: parseTime,
     pollLimit: pollLimit,

@@ -47,7 +47,7 @@ class ZANA_Mail_Relevance {
 	const ADMIN_OPT = 'zana_mail_admin_words';
 
 	/** Supply words every business shares. */
-	const CORE_SUPPLY = array( 'rolls?', 'spools?', 'pallets?', 'materials?', 'suppliers?', 'vendors?', 'bulk', 'inventory', 'restock', 'p\.?\s?o\.?', 'purchase\s+order', 'hardware', 'parts' );
+	const CORE_SUPPLY = array( 'pallets?', 'materials?', 'suppliers?', 'vendors?', 'bulk', 'inventory', 'restock', 'p\.?\s?o\.?', 'purchase\s+order', 'hardware', 'parts' );
 
 	/** Admin topics every business shares (workers' comp anchored to "work…", so "compensation" alone never matches). */
 	const CORE_ADMIN = array(
@@ -57,7 +57,7 @@ class ZANA_Mail_Relevance {
 		'coi',
 		'certificate\s+of\s+insurance',
 		'bond(?:ed|ing|s)?',
-		'contractor\'?s?\s+licen[sc]e',
+		'(?:business|trade|professional|operating)\s+licen[sc]e',
 		'licen[sc]e\s+renewal',
 		'payroll[\s\-]?tax',
 	);
@@ -410,5 +410,60 @@ class ZANA_Mail_Relevance {
 			return '';
 		}
 		return $tail;
+	}
+
+	/**
+	 * What to add up when the person asks how many of a thing they ORDERED: "how many boxes of desk lamps have we ordered
+	 * from Example Co this year" → {metric: sum_qty, kind: product, unit: "boxes", label: "desk lamp", from: "example
+	 * co", since, until}. The inbox adds the quantities up, an order's several emails counted once, and shows each order.
+	 *
+	 * array() when the turn is not that shape, or holds anything this does not read ("for the Example Street job", "in
+	 * March"): a total over the wrong mail would be a wrong number, and the list of messages is a right answer. What was
+	 * SPENT is never added up: one order's emails name the same amount several times (each line, the subtotal, the
+	 * total). Pure.
+	 *
+	 * @param string $today Y-m-d, the site's date
+	 */
+	public static function order_total( string $user_message, string $today ): array {
+		$mq = strtolower( trim( (string) preg_replace( '/[\x{2018}\x{2019}]/u', "'", $user_message ) ) );
+		$buy = '(?:re-?)?(?:order(?:ed)?|purchased?|bought|buy)';
+		$ask = '(?:(?:hey|hi|ok|okay|so|and|please|pls|can|could|you|tell|me|do|know|check|search|look|see|in|at|through|from|according|to|my|the|e-?mails?|inbox|mailbox|mail)\b[\s,:.;]*)*';
+		if ( ! preg_match( '/^' . $ask . 'how\s+many\s+([a-z][a-z0-9 \-]{1,60}?)(?:\s+from\s+([^?!;,]{2,60}?))?\s+(?:have|had|did|do)\s+(?:i|we)\s+(?:(?:ever|already|just|recently|actually)\s+)?' . $buy . '\b([^?!;]*)[?!.\s]*$/', $mq, $m ) ) {
+			return array();
+		}
+		$thing = trim( $m[1] );
+		$from  = trim( (string) preg_replace( '/^(?:the|a|an|my|our)\s+/', '', trim( (string) $m[2] ) ) );
+		$rest  = ' ' . trim( $m[3], " .\t" ) . ' ';
+
+		// the time, cut out of the rest (and out of "from Example Co this year")
+		$since = $until = '';
+		$times = array( 'today' => 'today', 'yesterday' => 'yesterday', 'this week' => 'this_week', 'last week' => 'last_week', 'this month' => 'this_month', 'last month' => 'last_month', 'this year' => 'this_year', 'so far this year' => 'this_year' );
+		if ( class_exists( 'ZANA_Mail_Followup' ) && preg_match( '/ (so far this year|today|yesterday|(?:this|last) (?:week|month)|this year)(?= )/', $rest, $t ) ) {
+			list( $since, $until ) = ZANA_Mail_Followup::range_for_period( $times[ $t[1] ], $today );
+			$rest = str_replace( $t[0], ' ', $rest );
+		}
+		if ( '' === $from && preg_match( '/ from ([a-z0-9][a-z0-9 .&\'\-]{1,60}?) $/', $rest, $f ) ) {
+			$from = self::extract_query( 'from ' . $f[1] );
+			$rest = trim( $f[1] ) === $from || trim( (string) preg_replace( '/^(?:the|a|an|my|our)\s+/', '', $f[1] ) ) === $from ? str_replace( $f[0], ' ', $rest ) : $rest;
+		}
+		$rest = (string) preg_replace( '/ (?:so far|in total|in all|altogether|to date|please|(?:in|per|according to) my (?:e-?mails?|inbox|mailbox|mail))(?= )/', ' ', $rest );
+		if ( '' !== trim( $rest ) ) {
+			return array();
+		}
+
+		// "boxes of desk lamps", "boxes", or "desk lamps"
+		$units = 'units?|pieces?|pcs?|box(?:es)?|cases?|bundles?|pallets?|sheets?|rolls?|yards?|feet';
+		$unit  = '';
+		if ( preg_match( '/^(' . $units . ')(?:\s+of\s+(.+))?$/', $thing, $u ) ) {
+			$unit  = $u[1];
+			$thing = trim( (string) ( $u[2] ?? '' ) );
+		}
+		$thing = trim( (string) preg_replace( '/^(?:the|a|an|our|my|those|these)\s+/', '', $thing ) );
+		if ( preg_match( '/\b(?:e-?mails?|messages?|orders?|invoices?|estimates?|quotes?|receipts?|repl(?:y|ies)|times|people|customers?|jobs?|of)\b/', $thing ) || ( '' === $thing && '' === $unit ) ) {
+			return array();
+		}
+		// one word for one and for many: "desk lamps" also finds "desk lamp", "boxes" "box", "batteries" "battery"
+		$thing = (string) preg_replace( array( '/(?<=[a-z]{3})ies$/', '/(?<=ch|sh|ss|x)es$/', '/(?<=[a-rt-z])s$/' ), '', $thing, 1 );
+		return array( 'metric' => 'sum_qty', 'kind' => 'product', 'label' => $thing, 'unit' => $unit, 'from' => $from, 'since' => $since, 'until' => $until );
 	}
 }

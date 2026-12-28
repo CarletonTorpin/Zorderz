@@ -16,8 +16,10 @@
   python -m zorderz_hub pivots rank|show     the invoice-card pivots, ranked from this computer's logs
   python -m zorderz_hub bench                time drills and cards on the store (timings only)
   python -m zorderz_hub line-options         the estimate tap-to-change map (product words and counts only)
-  python -m zorderz_hub weather|zipfacts|safety|places|prospect ...   the public-data downloads, by hand
+  python -m zorderz_hub weather|zipfacts|areas|places|prospect ...   the public-data downloads, by hand
   python -m zorderz_hub feed-check|feed-mode the website's live invoice feed
+
+and one command for each part of the hub that has one (parts.py; `python -m zorderz_hub --help` lists them).
 
 There is deliberately no command that answers a question in plaintext.
 """
@@ -27,9 +29,15 @@ import os
 import sys
 from pathlib import Path
 
-from . import HUB_VERSION, compute, config, importer, names, store
+from . import HUB_VERSION, amounts, compute, config, importer, names, parts, store
 from .audit import Audit
 from .pack import load_pack
+
+
+def say_word_problems(hub):
+    """Entries of the identity pack's word list the hub could not use, in the hub's log (stderr)."""
+    for said in hub.word_problems():
+        print(f"zorderz-hub: {said}", file=sys.stderr, flush=True)
 
 
 def cmd_accounts(cfg, args):
@@ -38,8 +46,6 @@ def cmd_accounts(cfg, args):
     import os
     import yaml
     from . import accounts
-    if getattr(args, "clean", False):
-        return _clean_nicknames(accounts.config_path())
     mod = importer.adapter(cfg["adapter"])
     if not hasattr(mod, "suggest_accounts"):
         print("This data source can't suggest accounts; write the list by hand.")
@@ -64,44 +70,6 @@ def cmd_accounts(cfg, args):
     print(f"Wrote {out} (private). Review it, then run the import.")
     if out != target:
         print(f"(Your existing list {target.name} was left as it is.)")
-    return 0
-
-
-def _clean_nicknames(path):
-    """Take out nicknames that are only the name's initials. Everything else in the file is kept. Prints counts
-    only."""
-    import os
-    import yaml
-    from . import accounts
-    if not path.exists():
-        print("No accounts list yet; nothing to clean.")
-        return 0
-    text = path.read_text(encoding="utf-8")
-    head = "".join(l for l in text.splitlines(keepends=True) if l.startswith("#"))
-    raw = yaml.safe_load(text) or {}
-    removed = 0
-    for item in raw.get("accounts") or []:
-        if not isinstance(item, dict):
-            continue
-        ini = accounts.initials(str(item.get("name") or "")).casefold()
-        nicks = [str(n) for n in item.get("nicknames") or []]
-        keep = [n for n in nicks if not ini or n.strip().casefold() != ini]
-        removed += len(nicks) - len(keep)
-        if keep:
-            item["nicknames"] = keep
-        else:
-            item.pop("nicknames", None)
-    backup = path.with_name(path.name + ".before-clean")
-    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(head + yaml.safe_dump(raw, sort_keys=False, allow_unicode=True, width=200))
-    os.chmod(path, 0o600)
-    os.chmod(backup, 0o600)
-    print(f"Removed {removed} generated initials from {len(raw.get('accounts') or [])} accounts. "
-          f"Backup: {backup.name}. Acronyms of 3+ letters still work when they fit one business.")
     return 0
 
 
@@ -161,17 +129,17 @@ def cmd_pivots(cfg, args):
 
 
 def cmd_bench(cfg, args):
-    """Time drills and invoice cards on the real store. Prints timings only."""
+    """Time drills and invoice cards on this hub's store. Prints timings only."""
     import random
     import statistics
     import time as _t
     from .audit import Audit as _A
-    from .llm import LMStudio
+    from .llm import ModelServer
     from .ops import Hub
     pack = load_pack(cfg["pack_dir"])
     cfg = {**cfg, "audit_log": str(Path(cfg.get("audit_log") or names.HUB_HOME / "logs" / "audit.jsonl").parent
                                    / "bench-audit.jsonl")}
-    hub = Hub(cfg, pack, LMStudio({"url": "http://127.0.0.1:9"}, token=""), _A(cfg["audit_log"]))
+    hub = Hub(cfg, pack, ModelServer({"url": "http://127.0.0.1:9"}, token=""), _A(cfg["audit_log"]))
     if hub.data is None:
         print("No store yet.")
         return 2
@@ -226,7 +194,8 @@ def cmd_region(cfg, args):
             lay = reg.layers[name]
             where = lay.spec.get("path") if lay.kind == "file" else lay.url
             ok = (lay.path().exists() if lay.kind == "file" and lay.path() else True)
-            print(f"  layer {name:16} {lay.kind:16} {where}" + ("" if ok else "   MISSING FILE"))
+            print(f"  layer {name:16} {lay.kind:16} {where}" + ("" if ok else "   MISSING FILE") +
+                  ("" if name in R.LAYERS else "   NOT READ: the hub knows no layer of that name"))
         zp = W.zip_areas_path(cfg.get("pack_dir"))
         print(f"  ZIP outlines: {zp or 'none'}")
         return 0
@@ -363,7 +332,7 @@ def cmd_weather(cfg, args):
 
 
 def cmd_zipfacts(cfg, args):
-    """the ZIP facts, by hand. Public Census and the state fire agency data only."""
+    """The ZIP facts, by hand. Public data only: the Census and the region's hazard layer."""
     from . import zipfacts as Z
     store = Z.Store(cfg, cfg.get("pack_dir"))
     if args.action == "update":
@@ -371,14 +340,14 @@ def cmd_zipfacts(cfg, args):
         print("Reading the Census (ACS, Gazetteer) and the region's hazard zones for the map's ZIPs …", flush=True)
         st = up.run_once(say=lambda t: print("  " + t, flush=True), force=getattr(args, "force", False))
         s = Z.summary(store)
-        print(f"ZIP facts: {s['zips']} ZIP(s) with Census figures ({s.get('acs') or 'no ACS yet'}); fire zones "
-              f"{'on file' if s.get('fire') else 'not on file'}; {st.get('requests', 0)} request(s), "
+        print(f"ZIP facts: {s['zips']} ZIP(s) with Census figures ({s.get('acs') or 'no ACS yet'}); hazard zones "
+              f"{'on file' if s.get('hazard') else 'not on file'}; {st.get('requests', 0)} request(s), "
               f"{round((st.get('bytes') or 0) / 1e6, 1)} MB" + (f"; error: {st['error']}" if st.get("error") else ""))
         return 0 if not st.get("error") else 1
     if args.action == "status":
         s = Z.summary(store)
         print(f"ZIP facts: {s['zips']} ZIP(s); {s.get('acs') or 'no ACS yet'}; Gazetteer {s.get('gazetteer') or '-'}; "
-              f"fire zones {'yes' if s.get('fire') else 'no'}; built {s.get('built') or '-'}; last try "
+              f"hazard zones {'yes' if s.get('hazard') else 'no'}; built {s.get('built') or '-'}; last try "
               f"{s.get('last_try') or '-'}" + (f"; last error: {s['error']}" if s.get("error") else ""))
         print(f"  Folder: {store.folder}")
         return 0
@@ -411,10 +380,11 @@ def cmd_zipfacts(cfg, args):
 
 
 def cmd_places(cfg, args):
-    """Example City places by hand: the region's address points and parcels, fire history, sales tax areas,
-    mosquito zones and the coast. Public data only; a run by hand reads every source due at once (the hub's
-    own nightly run reads at most one big source a night)."""
+    """The region's places by hand: address points and parcels, past events, sales tax areas, sightings and the
+    coast. Public data only; a run by hand reads every source due at once (the hub's own nightly run reads at most one
+    big source a night)."""
     from . import places as PL
+    PL.settings(cfg)                               # the region pack, with its own names for things
     st = PL.Store(cfg, cfg.get("pack_dir"))
     if args.action == "update":
         only = [x.strip() for x in (args.only or "").split(",") if x.strip()] or None
@@ -481,25 +451,26 @@ def cmd_places(cfg, args):
     return 2
 
 
-def cmd_safety(cfg, args):
-    """the safety sites and safety councils, by hand. Public the listing body and region data, plus our own
-    totals (counts and dollars per territory) in the sales CSV; no customer is named."""
-    from . import safety as F
+def cmd_areas(cfg, args):
+    """The region's communities and districts, by hand. Public data, plus our own totals (counts and money for each) in the
+    sales CSV; no customer is named."""
+    from . import areas as F
+    F.settings(cfg)                                # the region pack, with its own names for things
     st = F.Store(cfg, cfg.get("pack_dir"))
     if args.action == "update":
         up = F.Updater(cfg, store=st, version=HUB_VERSION)
-        print("Reading the region's safety sites, safety councils and address points …", flush=True)
+        print("Reading the region's communities, districts and address points …", flush=True)
         r = up.run_once(say=lambda t: print("  " + t, flush=True), force=getattr(args, "force", False))
         if r.get("skipped"):                                      # the hub's own update holds the lock
-            print("The hub is updating them right now; `zorderz_hub safety status` shows when it's done.")
+            print("The hub is updating them right now; `zorderz_hub areas status` shows when it's done.")
             return 1
         if r.get("unchanged"):                                    
             print(f"Nothing to do: {r.get('requests', 0)} request(s) to check. To rebuild anyway: "
-                  "zorderz_hub safety update --force")
+                  "zorderz_hub areas update --force")
             return 0
         s = F.summary(st)
-        print(f"Safety sites: {s['sites']} site(s) ({s['traced']} traced), {s['councils']} council(s), "
-              f"{r.get('addresses', 0)} address point(s); {r.get('requests', 0)} request(s), "
+        print(f"Named areas: communities {s['communities']} ({s['listed']} in the region's list of outlines), "
+              f"districts {s['districts']}, {r.get('addresses', 0)} address point(s); {r.get('requests', 0)} request(s), "
               f"{round((r.get('bytes') or 0) / 1e6, 1)} MB" + (f"; error: {r['error']}" if r.get("error") else ""))
         for n in r.get("notes") or []:
             print("  note: " + n)
@@ -507,8 +478,9 @@ def cmd_safety(cfg, args):
         return 0 if not r.get("error") else 1
     if args.action == "status":
         s = F.summary(st)
-        print(f"Safety sites: {s['sites']} site(s) ({s['traced']} traced), {s['councils']} council(s); built "
-              f"{s.get('built') or '-'}; last try {s.get('last_try') or '-'}" + (f"; error: {s['error']}" if s['error'] else ""))
+        print(f"Named areas: communities {s['communities']} ({s['listed']} in the region's list of outlines), "
+              f"districts {s['districts']}; built {s.get('built') or '-'}; last try {s.get('last_try') or '-'}"
+              + (f"; error: {s['error']}" if s['error'] else ""))
         live = st.status()
         if live.get("running"):                                   # a run in progress, as it goes
             import datetime as _dt
@@ -526,52 +498,51 @@ def cmd_safety(cfg, args):
         try:
             meta = store.load(cfg["store"]).meta.get("territories") or {}
             if meta:
-                print(f"  Customers matched at the last import: {meta.get('in_safety_site', 0)} in a safety site, "
-                      f"{meta.get('in_safety_council', 0)} in a council (of {meta.get('with_street', 0)} with a "
+                print(f"  Customers matched at the last import: {meta.get('in_community', 0)} in a community, "
+                      f"{meta.get('in_district', 0)} in a district (of {meta.get('with_street', 0)} with a "
                       "street address)")
         except Exception:
             pass
         print(f"  Folder: {st.folder}")
         return 0
     t = st.territories()
-    if not t.get("sites"):
-        print("No safety areas on file yet: run  zorderz_hub safety update")
+    if not (t.get("communities") or t.get("districts")):
+        print("No named areas on file yet: run  zorderz_hub areas update")
         return 1
     if args.action == "show":
         want = (args.name or "").casefold()
-        for x in t["sites"] + t["councils"]:
+        for x in t["communities"] + t["districts"]:
             if want and want not in x["name"].casefold():
                 continue
-            sp = x.get("sponsor") or {}
             print(f"{x['name']}: {x.get('homes')} homes ({x.get('addresses')} address points)"
-                  + (f"; {x.get('method')}, {x.get('confidence')} confidence" if x.get("method") else "")
-                  + (f"; run by {sp.get('name')}" if sp.get("name") else "")
-                  + (f"; council {x.get('council')}" if x.get("council") else ""))
+                  + (f"; drawn as: {x['drawn']}" if x.get("drawn") else "")
+                  + (f"; in {x['district']}" if x.get("district") else "")
+                  + "".join(f"; {k}: {v}" for k, v in (x.get("about") or {}).items()))
         return 0
     if args.action == "export":
-        out = Path(args.out) if args.out else st.folder / "safety-for-sales.csv"
+        out = Path(args.out) if args.out else st.folder / "areas-for-sales.csv"
         totals = {}
         try:
             data = store.load(cfg["store"])
             totals = F.territory_totals(data, load_pack(cfg["pack_dir"]))
         except Exception as e:
             print(f"(our totals left blank: {type(e).__name__})")
-        rows = F.export_rows(st, totals)
-        F.write_csv(out, rows, F.SITE_COLUMNS)
-        print(f"Wrote {len(rows)} rows (sites and councils) to {out}")
+        rows, columns = F.export_rows(st, totals)
+        F.write_csv(out, rows, columns)
+        print(f"Wrote {len(rows)} rows (communities and districts) to {out}")
         return 0
     if args.action == "addresses":
-        out = Path(args.out) if args.out else st.folder / "safety-addresses.csv"
-        cols = ["safety_sites", "safety_council", "num", "frac", "pdir", "name", "sfx", "postd", "unit", "zip",
-                "apn", "community", "lon", "lat"]
-        n = F.write_csv(out, st.iter_addresses(), cols)           # row by row: half a million points
+        out = Path(args.out) if args.out else st.folder / "areas-addresses.csv"
+        cols = ["communities", "district", "num", "frac", "predir", "name", "suffix", "postdir", "unit", "zip",
+                "parcel", "place", "lon", "lat"]
+        n = F.write_csv(out, st.iter_addresses(), cols)           # row by row: there can be very many
         print(f"Wrote {n:,} region address points (public data) to {out}")
         return 0
     return 2
 
 
 def cmd_feed_check(cfg, args):
-    """compare the website's live invoice feed with the business's exports, the way the importer reads both.
+    """Compare the website's live invoice feed with the business's exports, the way the importer reads both.
     Prints counts and invoice numbers only."""
     from . import feed
     rep = feed.parity(cfg, cfg["store"])
@@ -581,8 +552,8 @@ def cmd_feed_check(cfg, args):
 
 
 def cmd_feed_mode(cfg, args):
-    """shadow (keep the feed, use nothing), live (write it beside the customer
-    list so the importer reads it), off. "live" runs the check first; --force skips it."""
+    """shadow (keep the feed, use nothing), live (write it beside the exports, so that the importer reads it), off.
+    "live" runs the check first; --force skips it."""
     from . import feed
     archived = args.archived
     if args.mode == "live":
@@ -598,7 +569,7 @@ def cmd_feed_mode(cfg, args):
         wrote = feed.write_live(cfg, cfg["store"])
         st = feed.status(cfg["store"])
         print(f"Wrote \"{feed.LIVE_CSV}\" ({st['invoices'] - st['deleted']} invoices; archived ones "
-              f"{'included' if feed.include_archived(cfg['store']) else 'left out'}) beside your customer list"
+              f"{'included' if feed.include_archived(cfg['store']) else 'left out'}) beside your exports"
               if wrote else "The live file was already up to date.")
         print("The running hub rebuilds its store within a minute; every new batch from the website does the same.")
     else:
@@ -609,12 +580,12 @@ def cmd_feed_mode(cfg, args):
 
 
 def cmd_prospect(cfg, args):
-    """describe the neighborhoods now (the hub also does it by itself on first use, in the background)."""
-    from . import safety as fw_mod, places as pl_mod, prospect as pr_mod, zipfacts as zf_mod
+    """Describe the neighborhoods now (the hub also does it by itself on first use, in the background)."""
+    from . import areas as sa_mod, places as pl_mod, prospect as pr_mod, zipfacts as zf_mod
     ps = pl_mod.Store(cfg, cfg.get("pack_dir"))
-    fw = fw_mod.folder_of(cfg) if fw_mod.settings(cfg)["mode"] == "on" else None     # as the hub itself does
+    sa = sa_mod.folder_of(cfg) if sa_mod.settings(cfg)["mode"] == "on" else None     # as the hub itself does
     zf = zf_mod.folder_of(cfg) if zf_mod.settings(cfg)["mode"] == "on" else None
-    cells = pr_mod.Cells(ps.folder, fw, zf, lookup_factory=lambda: pl_mod.Lookup(ps))
+    cells = pr_mod.Cells(ps.folder, sa, zf, lookup_factory=lambda: pl_mod.Lookup(ps))
     if not cells.available:
         print("No region address points on the hub computer yet: run `python3 -m zorderz_hub places update` first.")
         return 1
@@ -703,6 +674,31 @@ def cmd_keys(cfg, args):
     return 0
 
 
+def add_part_commands(sub):
+    """{name: parts.Command} of the hub's parts, each added to the parser. A name of the hub's own stays the hub's."""
+    out = {}
+    for c in parts.commands():
+        if c.name in sub.choices:
+            continue
+        p = sub.add_parser(c.name, help=c.help)
+        if c.setup is not None:
+            c.setup(p)
+        out[c.name] = c
+    return out
+
+
+def part_command(ap, args, extra, offered):
+    """The part's command `args` is for, or None for one of the hub's own. Words argparse could not place are an
+    error, except plain words after an option of a command that takes free text."""
+    cmd = offered.get(args.cmd)
+    if extra:
+        if cmd is not None and cmd.loose and not any(e.startswith("-") for e in extra):
+            args.args = list(getattr(args, "args", None) or []) + extra
+        else:
+            ap.error("unrecognized arguments: " + " ".join(extra))
+    return cmd
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="zorderz_hub", description=f"Charts hub {HUB_VERSION}")
     ap.add_argument("--config", default=None)
@@ -725,14 +721,12 @@ def main(argv=None):
     a = sub.add_parser("accounts", help="write a starting list of named accounts (on this machine only)")
     a.add_argument("--min-jobs", type=int, default=1)
     a.add_argument("--limit", type=int, default=0, help="0 = every business")
-    a.add_argument("--clean", action="store_true",
-                   help="remove the initials an older version added as nicknames from your list")
     ms = sub.add_parser("misses", help="write a short report of questions Charts couldn't answer well")
     ms.add_argument("--since", default="7d", help="how far back: 7d, 30d, or a number of days")
     pv = sub.add_parser("pivots", help="rank or show the invoice-card pivots")
     pv.add_argument("action", choices=["rank", "show"])
     pv.add_argument("--sample", type=int, default=40, help="real invoices to try each template on")
-    bn = sub.add_parser("bench", help="time drills and invoice cards on the real store (timings only)")
+    bn = sub.add_parser("bench", help="time drills and invoice cards on this hub's store (timings only)")
     bn.add_argument("--n", type=int, default=40)
     lo = sub.add_parser("line-options", help="build the Estimate Creator's tap-to-change map")
     lo.add_argument("--out", default="", help="folder for line-options.json + report (default: beside the store)")
@@ -749,17 +743,17 @@ def main(argv=None):
     wx.add_argument("--to", dest="date_to", default="", help="show/export: last day (YYYY-MM-DD)")
     wx.add_argument("--out", default="", help="export: the CSV file to write")
     wx.add_argument("--months", type=int, default=0, help="update: fetch at most this many months (0 = all)")
-    fw = sub.add_parser("safety", help="safety sites and safety councils: update | status | show | "
+    sa = sub.add_parser("areas", help="the region's communities and districts: update | status | show | "
                                          "export | addresses")
-    fw.add_argument("action", choices=["update", "status", "show", "export", "addresses"])
-    fw.add_argument("--name", default="", help="show: part of a site's or council's name")
-    fw.add_argument("--out", default="", help="export / addresses: the CSV file to write")
-    fw.add_argument("--force", action="store_true", help="update: rebuild even if nothing has changed")
-    pl = sub.add_parser("places", help="the region pack's places (address points, parcels, fire history, sales tax, "
-                                       "mosquitoes, coast): update | status | show | locate")
+    sa.add_argument("action", choices=["update", "status", "show", "export", "addresses"])
+    sa.add_argument("--name", default="", help="show: part of a name")
+    sa.add_argument("--out", default="", help="export / addresses: the CSV file to write")
+    sa.add_argument("--force", action="store_true", help="update: rebuild even if nothing has changed")
+    pl = sub.add_parser("places", help="the region pack's places (address points, parcels, past events, sales tax, "
+                                       "sightings, coast): update | status | show | locate")
     pl.add_argument("action", choices=["update", "status", "show", "locate"])
     pl.add_argument("--force", action="store_true", help="update: read again even if nothing has changed")
-    pl.add_argument("--only", default="", help="update: just these sources, e.g. tax,fires")
+    pl.add_argument("--only", default="", help="update: just these sources, e.g. tax,coast")
     pl.add_argument("--zip", default="", help="show / locate: a ZIP code")
     pl.add_argument("--address", default="", help="locate: a street address (stays on the hub computer)")
     pr = sub.add_parser("prospect", help="the prospecting neighborhoods: build (now) | status")
@@ -774,13 +768,19 @@ def main(argv=None):
     fm.add_argument("--force", action="store_true", help="turn live on without a clean feed-check")
     fm.add_argument("--archived", choices=["include", "exclude"], default=None,
                     help="archived invoices in the live file (default: whatever your exports do)")
-    args = ap.parse_args(argv)
+    offered = add_part_commands(sub)
+    args, extra = ap.parse_known_args(argv)
+    of_part = part_command(ap, args, extra, offered)
 
     if args.cmd == "init":
         path = config.write_default(args.config)
         print(f"Config: {path}")
         return 0
     cfg = config.load(args.config)
+    amounts.set_current(cfg)
+    names.use_pack(cfg)
+    if of_part is not None:
+        return of_part.run(cfg, args) or 0
     if args.cmd == "keys":
         return cmd_keys(cfg, args)
     if args.cmd == "import":
@@ -795,29 +795,8 @@ def main(argv=None):
             print(f"Import refused: {e}", file=sys.stderr)
             return 1
         print(f"Store rebuilt: data as of {meta['data_as_of']}; rows {meta['row_counts']}")
-        m = meta.get("measured") or {}
-        if m.get("from_invoice_lines") is not None:
-            print(f"Invoice lines: {m['from_invoice_lines']} measured jobs counted from lines listed at $0.")
-        if not m.get("export"):
-            print("CRM export: none found in the import folder (measured units come from the invoice lines).")
-        elif m.get("error"):
-            print(f"CRM export: found but couldn't be read ({m['error']}); invoice lines used instead.")
-        else:
-            by = m.get("by", {})
-            print(f"CRM export: {m.get('estimates', 0)} measured estimates; {m.get('matched', 0)} matched to an "
-                  f"invoice (email {by.get('email', 0)}, phone {by.get('phone', 0)}, name+street "
-                  f"{by.get('name_street', 0)}, name {by.get('name', 0)}); {m.get('no_customer', 0)} customer "
-                  f"not found; {m.get('no_invoice', 0)} with no matching invoice yet.")
-        ll = meta.get("lead_links") or {}
-        if ll.get("client_lists"):
-            print(f"FreshBooks client lists: {ll['client_lists']} file(s); contact details added for "
-                  f"{ll.get('customers_with_client_contacts', 0)} customers the invoices knew only by name "
-                  "(used on the hub computer for matching only, never stored).")
-        if ll.get("leads_with_source"):
-            print(f"CRM lead sources: {ll['leads_with_source']} leads with a source; {ll.get('matched', 0)} "
-                  f"linked to an invoice ({ll.get('no_customer', 0)} customer not found, "
-                  f"{ll.get('no_invoice', 0)} with no invoice within 6 months). Used where an invoice has "
-                  "no source, once the website has sent the source names.")
+        for note in meta.get("import_notes") or []:
+            print(f"  {note}")
         return 0
     if args.cmd == "assistant":
         # the plug-in point: an assistant module installed beside the hub (zorderz_hub.assistant) provides
@@ -859,33 +838,37 @@ def main(argv=None):
         return 0
     if args.cmd == "line-options":
         return cmd_line_options(cfg, args)
-    if args.cmd == "feed-check":
-        return cmd_feed_check(cfg, args)
-    if args.cmd == "feed-mode":
-        return cmd_feed_mode(cfg, args)
+    if args.cmd in ("feed-check", "feed-mode"):
+        from .feed import FeedError
+        try:
+            return (cmd_feed_check if args.cmd == "feed-check" else cmd_feed_mode)(cfg, args)
+        except FeedError as e:
+            print(f"Nothing changed: {e}", file=sys.stderr)
+            return 1
     if args.cmd == "weather":
         return cmd_weather(cfg, args)
     if args.cmd == "zipfacts":
         return cmd_zipfacts(cfg, args)
-    if args.cmd == "safety":
-        return cmd_safety(cfg, args)
+    if args.cmd == "areas":
+        return cmd_areas(cfg, args)
     if args.cmd == "places":
         return cmd_places(cfg, args)
     if args.cmd == "prospect":
         return cmd_prospect(cfg, args)
     if args.cmd in ("serve", "selfcheck"):
-        from .llm import LMStudio
+        from .llm import ModelServer
         from .ops import Hub
         from .selfcheck import SelfCheck
         from .server import serve
         pack = load_pack(cfg["pack_dir"])
-        lm = LMStudio(cfg["lmstudio"], config.lmstudio_token(cfg))
+        lm = ModelServer(cfg["lmstudio"], config.lmstudio_token(cfg))
         mod = importer.adapter(cfg["adapter"])
         from . import accounts as acct
         loader = (lambda: acct.load(acct.config_path(), mod.analytics_key())) \
             if hasattr(mod, "analytics_key") else None
         hub = Hub(cfg, pack, lm, Audit(cfg["audit_log"]), accounts_loader=loader)
         hub.selfcheck = SelfCheck(hub)
+        say_word_problems(hub)
         if args.cmd == "selfcheck":
             r = hub.selfcheck.run(accept=args.accept)
             if args.accept:
@@ -908,20 +891,23 @@ def main(argv=None):
             from . import zipfacts as zipfacts_mod
             hub.zipfacts_updater = zipfacts_mod.Updater(cfg, store=hub.zipfacts, version=HUB_VERSION)
             hub.zipfacts_updater.start()
-        if hub.safety is not None:             # checked 04:50; off-peak only
-            from . import safety as safety_mod
-            hub.safety_updater = safety_mod.Updater(cfg, store=hub.safety, version=HUB_VERSION)
-            hub.safety_updater.start()
+        if hub.areas is not None:             # checked 04:50; off-peak only
+            from . import areas as areas_mod
+            hub.areas_updater = areas_mod.Updater(cfg, store=hub.areas, version=HUB_VERSION)
+            hub.areas_updater.start()
         if hub.places is not None:               # 01:10 nightly when due; off-peak only; one big read a night
             from . import places as places_mod
             hub.places_updater = places_mod.Updater(cfg, store=hub.places, version=HUB_VERSION)
             hub.places_updater.start()
         httpd = serve(cfg, hub)
         print(f"Charts hub {HUB_VERSION} on {cfg['listen']}:{cfg['port']} (sealed only)", flush=True)
+        beside = parts.start_all(hub)            # what the parts run beside the server; never waited for
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            parts.stop_all(beside)
         return 0
     return 2
 

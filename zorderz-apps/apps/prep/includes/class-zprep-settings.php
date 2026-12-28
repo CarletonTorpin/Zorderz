@@ -1,21 +1,14 @@
 <?php
 /**
- * Zorderz Prep — settings + identity resolution.
+ * Zorderz Prep: what the business has set, and where Prep asks for the rest.
  *
- * Everything that would differ between businesses lives here as configuration, read from
- * a Core service or a tenant option/filter, never hardcoded:
- *
- *   - the QUEUE TAG + queue SUBTYPE (what makes a job "prep work" — was a hardcoded
- *     reference token bound to a single product line),
- *   - the ROLL / MATERIAL model (widths, colours, availability) with supplier costs that
- *     SHIP EMPTY,
- *   - the fabrication WORKSPACE profile (table sizes, margins, sheet-length caps — an
- *     operations concept, not a material property),
- *   - the CRM cut STAGE name + the AI model,
- *   - the cut-sheet LETTERHEAD (Business Profile),
- *   - Core-service accessors for CRM / AI / billing (Connections layer),
- *   - the Item-Engine seams for the piece vocabulary, "is this a cut piece?", and default
- *     sizes — with NEUTRAL fallbacks so an empty catalog never crashes.
+ *   - which work is prep work: the queue tag, the queue subtype and the CRM stage that means "ready to cut";
+ *   - the rolls: width, colour, whether it is in stock, what a foot costs. None until the business lists its own;
+ *   - how the shop cuts: the rough edge, the longest sheet, what is worth keeping;
+ *   - internal orders: what they are for, the sheet they start from, what the material costs;
+ *   - the letterhead of a cut sheet (Business Profile), and the shared clients for the CRM, the Ai and billing;
+ *   - the catalog's answers (Item Engine): what a piece is called, whether it is cut here, its usual size. An empty
+ *     catalog answers by the shape and the size alone.
  *
  * @package Zorderz\Prep
  */
@@ -27,28 +20,96 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZPREP_Settings {
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * Stored settings + defaults. Costs default to 0.00 (EMPTY): the roll
-	 * WIDTHS/COLOURS are the fabrication mechanism (the business edits them), and
-	 * no supplier price ships in code.
+	 * The stored settings
 	 * ────────────────────────────────────────────────────────────────── */
 
-	/** @return array The default settings blob. Roll costs are 0 (ship empty). */
+	const OPT = 'zprep_settings';
+
+	/** What each setting is until the business sets it. */
 	public static function defaults(): array {
 		return array(
-			'grungy_end_margin_in' => 0.5,
-			'min_saveable_in'      => 12.0,
-			'black_tiebreaker'     => 'fewest_sheets',
-			'ai_model'             => '',   // '' => fall back to ZDZ_Core_Settings::get_ai_model().
-			'queue_tag'            => '',   // '' => accept every job (no product-line gate).
-			'queue_subtype'        => '',   // '' => no Item-Engine subtype gate.
-			'cut_stage_name'       => '',   // '' => auto-queue disabled; lookup still works.
-			'rolls'                => array(),   // '' / [] => use the neutral default roll set below.
+			'rough_edge_in'            => 0.0,             // taken off the far edge of a roll; 0 = the whole width is used
+			'min_saveable_in'          => 12.0,            // an offcut is kept when both its sides are at least this
+			'roll_tiebreaker'          => 'fewest_sheets',
+			'max_sheet_in'             => 100.0,           // the longest sheet; what is longer is one pull off the roll
+			'max_sheet_wide_in'        => 0.0,             // ... off a roll of at least wide_roll_in; 0 = the same as max_sheet_in
+			'wide_roll_in'             => 0.0,             // 0 = no roll counts as a wide one
+			'half_blank_in'            => 0.0,             // the square two pieces are cut from when a note gives no size; 0 = ask for it
+			'bought_shapes'            => array(),         // shapes that come ready-made where the catalog says nothing of the piece (ROUND_SHAPES)
+			'section_overage_grace_in' => 6.0,             // how far parts measured later may run over what was sold (ZPREP_Sections)
+			'section_height_grace_in'  => 0.0,             // how much higher than the longer piece a part may be before a person is asked
+			'cut_ability'              => '',              // a Team Roles ability a person must hold to be given a job; '' = anyone
+			'ai_model'                 => '',              // '' = the site's own model
+			'queue_tag'                => '',              // '' = every job
+			'queue_subtype'            => '',              // '' = every kind of product
+			'cut_stage_name'           => '',              // '' = no list of jobs from the CRM; a lookup still works
+			'queue_max_jobs'           => 25,              // how many jobs the list shows before it says that there are more; 0 = all
+			'queue_scheduled_only'     => false,           // true: only jobs whose install day is known are listed (ZPREP_Queue)
+			'rolls'                    => array(),         // the rolls the business cuts from
 		);
 	}
 
-	/** @return array Merged stored settings over defaults. */
+	/** The shapes `bought_shapes` may name. A rectangle is always cut here. */
+	const ROUND_SHAPES = array( 'circle', 'half_circle' );
+
+	/** Shapes as stored: those of ROUND_SHAPES, each once. PURE. */
+	public static function clean_shapes( $raw ): array {
+		$raw = is_array( $raw ) ? array_filter( $raw, 'is_string' ) : array();
+		return array_values( array_intersect( self::ROUND_SHAPES, array_map( 'strtolower', array_map( 'trim', $raw ) ) ) );
+	}
+
+	/**
+	 * Numbers that versions before 2.2 had built in. An updated site keeps them, written into its settings once by
+	 * keep_how_it_cuts() where it typed none of its own; a new one has the defaults above.
+	 */
+	const CUT_BEFORE = array(
+		'rough_edge_in'            => 0.5,
+		'min_saveable_in'          => 12.0,
+		'roll_tiebreaker'          => 'fewest_sheets',
+		'max_sheet_in'             => 60.0,
+		'max_sheet_wide_in'        => 48.0,
+		'wide_roll_in'             => 60.0,
+		'half_blank_in'            => 0.0,
+		'bought_shapes'            => array( 'circle' ),
+		'section_overage_grace_in' => 6.0,
+	);
+
+	/**
+	 * After an update: a site that has used Prep gets the numbers above written into its settings where it has none of
+	 * its own, so that its plans stay the same. One that has not used it gets the defaults. Runs until the settings
+	 * hold every one of these keys, which a site set up today does from the start.
+	 *
+	 * @param callable|null $used fn(): bool, for tests; the site's own tables when null.
+	 */
+	public static function keep_how_it_cuts( ?callable $used = null ): void {
+		$stored = get_option( self::OPT, null );
+		$have   = is_array( $stored ) ? $stored : array();
+		if ( ! array_diff_key( self::CUT_BEFORE, $have ) ) {
+			return;
+		}
+		if ( ! is_array( $stored ) && false === get_option( 'zprep_db_version', false ) ) {
+			return; // Prep was never set up here: activation writes the defaults
+		}
+		$ran = ! empty( $have['rolls'] ) || (bool) ( $used ? $used() : self::was_used() );
+		update_option( self::OPT, $have + ( $ran ? self::CUT_BEFORE : array_intersect_key( self::defaults(), self::CUT_BEFORE ) ) );
+	}
+
+	/** Has this site ever planned a cut here: a leftover, a cut list, or an order of its own? */
+	private static function was_used(): bool {
+		global $wpdb;
+		foreach ( array( 'zdz_prep_leftovers', 'zprep_cut_state', 'zprep_remakes' ) as $name ) {
+			$table = $wpdb->prefix . $name;
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is one of the three above, after the site's own prefix.
+			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) === $table && $wpdb->get_var( "SELECT 1 FROM {$table} LIMIT 1" ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** @return array the stored settings over the defaults. */
 	public static function all(): array {
-		$opts = get_option( 'zprep_settings', array() );
+		$opts = get_option( self::OPT, array() );
 		return array_merge( self::defaults(), is_array( $opts ) ? $opts : array() );
 	}
 
@@ -59,8 +120,7 @@ class ZPREP_Settings {
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * Core-service accessors (Connections layer). Fail soft (return null)
-	 * rather than fabricate a client from copied credentials.
+	 * The site's shared clients; null when one is not there or not set up.
 	 * ────────────────────────────────────────────────────────────────── */
 
 	/** @return object|null CRM client, or null when unavailable/unconfigured. */
@@ -72,14 +132,6 @@ class ZPREP_Settings {
 		return $ns->is_configured() ? $ns : null;
 	}
 
-	/** @return object|null AI client, or null when unavailable. */
-	public static function ai() {
-		if ( ! class_exists( 'ZDZ_Core_Poe' ) ) {
-			return null;
-		}
-		return new ZDZ_Core_Poe( '', self::ai_model() );
-	}
-
 	/** @return object|null Billing provider client, or null when unavailable/unconfigured. */
 	public static function billing() {
 		if ( ! class_exists( 'ZDZ_Core_Freshbooks' ) ) {
@@ -89,7 +141,7 @@ class ZPREP_Settings {
 		return $fb->is_configured() ? $fb : null;
 	}
 
-	/** @return string The Poe model to use for measurement parsing. */
+	/** @return string the gateway model that reads measurements. */
 	public static function ai_model(): string {
 		$m = trim( (string) self::get( 'ai_model', '' ) );
 		if ( '' === $m && class_exists( 'ZDZ_Core_Settings' ) ) {
@@ -102,7 +154,7 @@ class ZPREP_Settings {
 	 * The QUEUE TAG + SUBTYPE: which work is prep work is the business's own
 	 * setting. A queue tag is a reference token that marks a job as prep work; a
 	 * queue subtype binds the queue to an Item Engine subtype, so the product-line
-	 * gate reads the item's own subtype. BOTH ship EMPTY.
+	 * gate reads the item's own subtype. Neither is set to begin with.
 	 * ────────────────────────────────────────────────────────────────── */
 
 	/** @return string The reference-code token that marks a prep job. '' = accept all. */
@@ -118,12 +170,9 @@ class ZPREP_Settings {
 	/**
 	 * Does a reference/description qualify for the prep queue?
 	 *
-	 * Resolution order (nothing hardcoded to a trade):
-	 *   1. Item Engine — if a queue subtype is configured, ask the catalog whether the
-	 *      text names an item of that subtype (the product-line gate reads the subtype).
-	 *   2. Queue tag  — if a tag is configured, require it as a reference token.
-	 *   3. Neither configured — accept (empty catalog / fresh install => allow-all, with
-	 *      a logged disposition so "we accepted everything" is never silent).
+	 *   1. With a queue subtype set, the catalog is asked whether the text names an item of it.
+	 *   2. With a queue tag set, the reference must carry it.
+	 *   3. With neither, every job does, and that is recorded as a disposition.
 	 *
 	 * @param string $reference The record's reference/PO token.
 	 * @param string $text      Free text (description / notes) to classify.
@@ -152,60 +201,51 @@ class ZPREP_Settings {
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * ROLL / MATERIAL model. Widths + colours are the fabrication mechanism (the
-	 * business edits them); COSTS SHIP EMPTY. A width/colour that does not exist is
-	 * the ABSENCE of that entry in the availability set.
+	 * The rolls the business cuts from. A width it does not stock in a colour is
+	 * simply not on the list.
 	 * ────────────────────────────────────────────────────────────────── */
 
-	/**
-	 * The roll/material set. Each entry: { width_in:int, color:string, cost_per_ft:float,
-	 * available:bool }. Ships a default set (widths + generic colours) with ZERO costs; a
-	 * business overrides it via Settings or the `zprep_rolls` filter.
-	 *
-	 * @return array<int,array{width_in:int,color:string,cost_per_ft:float,available:bool}>
-	 */
-	public static function rolls(): array {
-		$stored = self::get( 'rolls', array() );
-		$rolls  = ( is_array( $stored ) && ! empty( $stored ) ) ? $stored : self::default_rolls();
-
+	/** Rolls as data: each a whole width in inches and a colour, with what a foot costs (0: not said). Any other is left out. PURE. */
+	public static function clean_rolls( $raw ): array {
 		$out = array();
-		foreach ( (array) $rolls as $r ) {
-			$w = (int) ( $r['width_in'] ?? 0 );
-			$c = strtolower( trim( (string) ( $r['color'] ?? '' ) ) );
+		foreach ( is_array( $raw ) ? $raw : array() as $r ) {
+			$w = is_array( $r ) ? (int) ( $r['width_in'] ?? 0 ) : 0;
+			$c = is_array( $r ) ? strtolower( trim( (string) ( $r['color'] ?? '' ) ) ) : '';
 			if ( $w <= 0 || '' === $c ) {
 				continue;
 			}
 			$out[] = array(
 				'width_in'    => $w,
 				'color'       => $c,
-				'cost_per_ft' => max( 0.0, (float) ( $r['cost_per_ft'] ?? 0.0 ) ), // EMPTY by default.
+				'cost_per_ft' => max( 0.0, (float) ( $r['cost_per_ft'] ?? 0.0 ) ),
 				'available'   => ! isset( $r['available'] ) || (bool) $r['available'],
 			);
 		}
-		/**
-		 * Filter the roll/material set. Costs are empty by default.
-		 *
-		 * @param array $out Roll entries.
-		 */
-		return (array) apply_filters( 'zprep_rolls', $out );
+		return $out;
 	}
 
 	/**
-	 * The default roll set: two widths in a dark colour + one in a light colour, so the
-	 * tool works for a demo; NO brand names and NO costs. Availability is data: a
-	 * width/colour that does not exist is simply absent.
+	 * The rolls (Prep settings, or catalog.yml prep.rolls). None until the business lists its own.
 	 *
-	 * @return array
+	 * @return array<int,array{width_in:int,color:string,cost_per_ft:float,available:bool}>
 	 */
-	private static function default_rolls(): array {
-		return array(
-			array( 'width_in' => 36, 'color' => 'black', 'cost_per_ft' => 0.0, 'available' => true ),
-			array( 'width_in' => 60, 'color' => 'black', 'cost_per_ft' => 0.0, 'available' => true ),
-			array( 'width_in' => 36, 'color' => 'white', 'cost_per_ft' => 0.0, 'available' => true ),
-		);
+	public static function rolls(): array {
+		/**
+		 * The rolls the business cuts from.
+		 *
+		 * @param array $rolls each { width_in, color, cost_per_ft, available }.
+		 */
+		return (array) apply_filters( 'zprep_rolls', self::clean_rolls( self::get( 'rolls', array() ) ) );
 	}
 
-	/** @return int[] Available roll widths for a colour, widest first-agnostic (as declared). */
+	/** Why nothing can be laid out in a colour: there is no roll at all (Prep then makes no plan and says this), or none in that colour. */
+	public static function no_roll_message(): string {
+		return self::rolls()
+			? __( 'No roll in this color.', 'zorderz' )
+			: __( 'No roll is set up yet. An administrator lists the rolls you cut from in Prep\'s settings.', 'zorderz' );
+	}
+
+	/** @return int[] the widths in stock in a colour, in the order they are listed. */
 	public static function roll_widths_for_color( string $color ): array {
 		$color = strtolower( trim( $color ) );
 		$out   = array();
@@ -217,7 +257,7 @@ class ZPREP_Settings {
 		return array_values( array_unique( $out ) );
 	}
 
-	/** @return float Per-linear-foot cost for a (width,color) roll. 0.0 when unset (empty). */
+	/** @return float what a foot of this roll costs; 0.0 when the business has not said. */
 	public static function roll_cost_per_ft( int $width_in, string $color ): float {
 		$color = strtolower( trim( $color ) );
 		foreach ( self::rolls() as $r ) {
@@ -228,7 +268,10 @@ class ZPREP_Settings {
 		return 0.0;
 	}
 
-	/** @return string[] The distinct roll colours available (for the UI + parser vocab). */
+	/** The word for the one colour of a business that has listed no roll. */
+	const PLAIN_COLOR = 'standard';
+
+	/** @return string[] the colours of the rolls in stock; PLAIN_COLOR alone when no roll is listed. */
 	public static function roll_colors(): array {
 		$out = array();
 		foreach ( self::rolls() as $r ) {
@@ -237,49 +280,56 @@ class ZPREP_Settings {
 			}
 		}
 		$colors = array_keys( $out );
-		return $colors ?: array( 'black' );
+		return $colors ?: array( self::PLAIN_COLOR );
 	}
 
 	/** @return string The default roll colour (first declared available colour). */
 	public static function default_color(): string {
 		$colors = self::roll_colors();
-		return $colors[0] ?? 'black';
+		return $colors[0] ?? self::PLAIN_COLOR;
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * FABRICATION WORKSPACE profile. An operations concept — table
-	 * sizes, margins, sheet-length caps — deliberately NOT a material property.
-	 * Core mechanism defaults, tenant-overridable.
+	 * How the shop cuts (Prep settings, or rules.yml prep.cutting)
 	 * ────────────────────────────────────────────────────────────────── */
 
-	public static function grungy_margin_in(): float {
-		return max( 0.0, (float) self::get( 'grungy_end_margin_in', 0.5 ) );
+	/** What is taken off a roll's far edge, in inches: that much of its width is never planned on. */
+	public static function rough_edge_in(): float {
+		return max( 0.0, (float) self::get( 'rough_edge_in', 0 ) );
 	}
 
 	public static function min_saveable_in(): float {
 		return max( 0.0, (float) self::get( 'min_saveable_in', 12.0 ) );
 	}
 
-	public static function black_tiebreaker(): string {
-		$v = (string) self::get( 'black_tiebreaker', 'fewest_sheets' );
+	/** Between two rolls that take a piece equally well: 'fewest_sheets' (the narrower roll) or 'shortest_length'. */
+	public static function roll_tiebreaker(): string {
+		$v = (string) self::get( 'roll_tiebreaker', 'fewest_sheets' );
 		return in_array( $v, array( 'fewest_sheets', 'shortest_length' ), true ) ? $v : 'fewest_sheets';
 	}
 
-	/**
-	 * Max printable sheet length (inches) for a given roll width — "what a human can
-	 * carry", not a material limit. Overridable via `zprep_max_page_length`.
-	 *
-	 * @param int $roll_w Roll width in inches.
-	 * @return float
-	 */
-	public static function max_page_length_in( int $roll_w ): float {
-		$default = ( $roll_w >= 60 ) ? 48.0 : 60.0;
-		return (float) apply_filters( 'zprep_max_page_length', $default, $roll_w );
+	/** A number of the settings, or its default when it is not above 0. */
+	private static function length_of( string $key ): float {
+		$v = (float) self::get( $key, 0 );
+		return $v > 0 ? $v : (float) self::defaults()[ $key ];
 	}
 
-	/** @return float The per-batch planning max sheet length. */
+	/**
+	 * The longest sheet cut off a roll of this width: what the shop can handle, not a limit of the material. A roll of
+	 * at least `wide_roll_in` may have its own.
+	 *
+	 * @param int $roll_w Roll width in inches.
+	 */
+	public static function max_page_length_in( int $roll_w ): float {
+		$wide    = self::length_of( 'wide_roll_in' );
+		$longest = $wide > 0 && $roll_w >= $wide ? self::length_of( 'max_sheet_wide_in' ) : 0.0;
+		$longest = $longest > 0 ? $longest : self::length_of( 'max_sheet_in' );
+		return (float) apply_filters( 'zprep_max_page_length', $longest, $roll_w );
+	}
+
+	/** The longest sheet a batch is counted in. */
 	public static function max_sheet_length_in(): float {
-		return (float) apply_filters( 'zprep_max_sheet_length', 60.0 );
+		return (float) apply_filters( 'zprep_max_sheet_length', self::length_of( 'max_sheet_in' ) );
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
@@ -287,14 +337,19 @@ class ZPREP_Settings {
 	 * ────────────────────────────────────────────────────────────────── */
 
 	/**
-	 * The CRM pipeline stage that means "approved, ready to cut". Ships EMPTY — each CRM
-	 * names its stages differently. When empty, the auto-queue is disabled (the lookup
-	 * box still works). Overridable via `zprep_cut_stage_name`.
+	 * The CRM pipeline stage that means "approved, ready to cut", as the business's CRM names
+	 * it. While none is set there is no list of jobs from the CRM (the lookup box still works).
+	 * Filter `zprep_cut_stage_name`.
 	 *
 	 * @return string
 	 */
 	public static function cut_stage_name(): string {
 		return trim( (string) apply_filters( 'zprep_cut_stage_name', self::get( 'cut_stage_name', '' ) ) );
+	}
+
+	/** The paper cut sheets are printed on, 'letter' or 'A4': the Business Profile's paper size, which follows the country until one is chosen. */
+	public static function paper(): string {
+		return class_exists( 'ZDZ_Business_Profile_Paper' ) && 'a4' === ZDZ_Business_Profile_Paper::size() ? 'A4' : 'letter';
 	}
 
 	/** @return string The cut-sheet letterhead, from Business Profile (site name fallback). */
@@ -309,9 +364,8 @@ class ZPREP_Settings {
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * ITEM-ENGINE seams. The piece vocabulary, "is this a cut piece?" and
-	 * default sizes come from the catalog; an EMPTY catalog degrades to a
-	 * neutral geometry rule. Nothing here hardcodes a piece list.
+	 * What the catalog (Item Engine) says of a piece: its name, whether it is
+	 * cut here, its usual size. With an empty catalog the shape decides.
 	 * ────────────────────────────────────────────────────────────────── */
 
 	/** Item Engine match with the mirrored-filter fallback. @return array|null item. */
@@ -337,8 +391,8 @@ class ZPREP_Settings {
 
 	/**
 	 * Human label for a piece "kind". The kind is either an Item Engine item id (from
-	 * classification) or the AI's own free token when the catalog is empty. Prefer the
-	 * catalog's display name; otherwise humanise the token — never a hardcoded map.
+	 * classification) or the Ai's own word when the catalog is empty. The catalog's display
+	 * name first; otherwise the word itself, written out.
 	 *
 	 * @param string $kind
 	 * @return string
@@ -348,6 +402,10 @@ class ZPREP_Settings {
 		if ( '' === $kind ) {
 			return __( 'Piece', 'zorderz' );
 		}
+		$own = class_exists( 'ZPREP_Kinds' ) ? ZPREP_Kinds::own_label( $kind ) : ''; // the name in Prep's own list of kinds
+		if ( '' !== $own ) {
+			return $own;
+		}
 		$item = self::item_get( $kind );
 		if ( is_array( $item ) && ! empty( $item['display_name'] ) ) {
 			return (string) $item['display_name'];
@@ -356,14 +414,18 @@ class ZPREP_Settings {
 	}
 
 	/**
-	 * Default fabrication dimensions for a kind that arrived with no size (e.g. a piece
-	 * the installer trims on-site). Read from the item's attributes when the catalog has
-	 * it; NEUTRAL fallback = null (the engine then flags "needs dimensions").
+	 * The size a kind is cut at when a note gives it none. Prep's own list of kinds first (its standard size),
+	 * then the item's attributes when the catalog has it; else null, and the engine says
+	 * that the piece needs its dimensions.
 	 *
 	 * @param string $kind
 	 * @return array{w:float,h:float}|null
 	 */
 	public static function default_dimensions_for( string $kind ) {
+		$blank = class_exists( 'ZPREP_Kinds' ) ? ZPREP_Kinds::blank_for( $kind ) : null;
+		if ( $blank ) {
+			return $blank;
+		}
 		$item = self::item_get( $kind );
 		if ( is_array( $item ) ) {
 			$attr = isset( $item['attributes'] ) && is_array( $item['attributes'] ) ? $item['attributes'] : array();
@@ -374,7 +436,7 @@ class ZPREP_Settings {
 			}
 		}
 		/**
-		 * Filter default dimensions for a sizeless kind. NEUTRAL default: none.
+		 * The size of a kind that came with none. None unless this answers.
 		 *
 		 * @param array|null $dims { w, h } or null.
 		 * @param string     $kind
@@ -385,18 +447,20 @@ class ZPREP_Settings {
 			: null;
 	}
 
+	/** @return string[] the shapes that come ready-made where the catalog says nothing of the piece (rules.yml prep.cutting.bought_shapes). */
+	public static function bought_shapes(): array {
+		return self::clean_shapes( self::get( 'bought_shapes', array() ) );
+	}
+
 	/**
-	 * Is a piece something the shop CUTS from roll stock, or a pre-made deliverable that
-	 * ships with the order but is installed as-is? The answer comes from the Item Engine
-	 * (`attributes.is_fabricated`), never a hardcoded list of piece names.
+	 * Is a piece CUT here, or bought ready-made and sent with the order? The catalog says (`attributes.is_fabricated`).
 	 *
-	 * NEUTRAL geometry fallback (empty catalog): a round piece is treated as a pre-made
-	 * deliverable (it isn't nested from a rectangular strip); everything else is cuttable
-	 * once it has real dimensions.
+	 * Where it says nothing, the shapes the business buys (setting `bought_shapes`) are ready-made, and everything else
+	 * is cut once it has its dimensions.
 	 *
 	 * @param string $kind
 	 * @param string $shape 'rectangle' | 'circle' | 'half_circle'
-	 * @return bool True = cut from roll stock; false = pre-made deliverable (off cut sheets).
+	 * @return bool True: cut here. False: ready-made, on no cut sheet.
 	 */
 	public static function is_cuttable_piece( string $kind, string $shape ): bool {
 		$item = self::item_get( $kind );
@@ -406,8 +470,7 @@ class ZPREP_Settings {
 				return (bool) $attr['is_fabricated'];
 			}
 		}
-		// Neutral fallback: round pieces are pre-made deliverables; the rest are cut.
-		$cuttable = ( 'circle' !== $shape );
+		$cuttable = ! in_array( $shape, self::bought_shapes(), true );
 		return (bool) apply_filters( 'zprep_is_cuttable_piece', $cuttable, $kind, $shape );
 	}
 
@@ -417,17 +480,17 @@ class ZPREP_Settings {
 	 * stock sheet the form starts from, the kinds of piece it offers and what
 	 * the material costs are the business's: an administrator sets them on
 	 * Prep's settings page, or an Identity Pack does (rules.yml
-	 * prep.internal_orders, costs.yml prep.material_cost_per_sq_in). Core
-	 * ships one general purpose, no sheet size and no cost.
+	 * prep.internal_orders, costs.yml prep.material_cost_per_sq_in). Until
+	 * then there is one general purpose, no sheet size and no cost.
 	 * ────────────────────────────────────────────────────────────────── */
 
 	const INTERNAL_OPT   = 'zprep_internal_orders';
 	const COST_RATES_OPT = 'zprep_material_cost_rates';
-	/** How the business numbers a building's sides, as one line the parser is told (Identity Pack rules.yml prep.side_convention). */
+	/** How the business names the places pieces go to, as one line the parser is told (Identity Pack rules.yml prep.side_convention). */
 	const SIDES_OPT      = 'zprep_side_convention';
-	const DEFAULT_SIDES  = 'Side 1 is the front-entrance side; sides are numbered 1→2→3→4 going counter-clockwise.';
+	const DEFAULT_SIDES  = 'A side is the number or the letter the note gives it.';
 
-	/** A side convention as stored: one line of at most 300 characters, or '' (Core's default applies). */
+	/** A side convention as stored: one line of at most 300 characters, or '' (Core's line applies). */
 	public static function clean_side_convention( $raw ): string {
 		$v = is_scalar( $raw ) ? trim( preg_replace( '/\s+/u', ' ', (string) $raw ) ) : '';
 		$v = preg_replace( '/[\x00-\x1F\x7F]/u', '', $v );
@@ -444,16 +507,25 @@ class ZPREP_Settings {
 	}
 	const MAX_PURPOSES   = 20;
 
-	/** The one purpose Core ships: key => { label, code }. */
+	/** The one purpose there is until the business lists its own: key => { label, code }. */
 	public static function default_internal_purposes(): array {
 		return array(
 			'general' => array( 'label' => __( 'Internal use', 'zorderz' ), 'code' => 'GEN' ),
 		);
 	}
 
+	/** The purpose of a Privacy View account's test order. Kept for those: no business purpose can take this key. */
+	const TEST_PURPOSE = 'pv_test';
+
 	/**
 	 * Purposes as data: key => { label, code }. A key is a slug; a code is 2 to 6 capital letters or digits (it is the
-	 * middle of a reference code); a purpose missing either, or its label, is left out, and a code is used once.
+	 * middle of a reference code); a purpose missing either, or its label, is left out, and a code is used once. A
+	 * purpose may also say:
+	 *   sizes => 'measured'   the sizes typed on such an order are what was measured, not the pieces themselves: a kind
+	 *                         cut from a blank is then cut from it. 'pieces', or nothing, is the other way; any other word
+	 *                         is read as 'measured'
+	 *   customer => true      it is a customer's job whose paperwork is to follow: never the shop's own use
+	 *   counted => false      not the shop's own use: the year-end page lists it apart, outside its totals
 	 * Accepts a list of { key, label, code } or a map key => { label, code }. PURE apart from sanitize_key.
 	 */
 	public static function clean_internal_purposes( $raw ): array {
@@ -466,16 +538,34 @@ class ZPREP_Settings {
 			$key   = substr( sanitize_key( (string) ( $p['key'] ?? ( is_string( $k ) ? $k : '' ) ) ), 0, 40 );
 			$label = trim( strip_tags( (string) ( $p['label'] ?? '' ) ) );
 			$code  = strtoupper( (string) preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $p['code'] ?? '' ) ) );
-			if ( '' === $key || '' === $label || strlen( $code ) < 2 || strlen( $code ) > 6 || isset( $out[ $key ] ) || isset( $used[ $code ] ) ) {
+			if ( '' === $key || self::TEST_PURPOSE === $key || '' === $label || strlen( $code ) < 2 || strlen( $code ) > 6 || isset( $out[ $key ] ) || isset( $used[ $code ] ) ) {
 				continue;
 			}
 			$used[ $code ] = true;
-			$out[ $key ]   = array( 'label' => substr( $label, 0, 60 ), 'code' => $code );
+			$out[ $key ]   = array( 'label' => mb_substr( $label, 0, 60 ), 'code' => $code ) + ( in_array( self::sizes_word( $p['sizes'] ?? '' ), array( '', 'pieces' ), true ) ? array() : array( 'sizes' => 'measured' ) );
+			$customer      = isset( $p['customer'] ) && self::says( $p['customer'], true );
+			if ( $customer ) {
+				$out[ $key ]['customer'] = true;
+			}
+			if ( $customer || ( isset( $p['counted'] ) && self::says( $p['counted'], false ) ) ) {
+				$out[ $key ]['counted'] = false;
+			}
 			if ( count( $out ) >= self::MAX_PURPOSES ) {
 				break;
 			}
 		}
 		return $out;
+	}
+
+	/** What a purpose says of its sizes, in lower case; '' for nothing. PURE. */
+	private static function sizes_word( $v ): string {
+		return is_string( $v ) ? strtolower( trim( $v ) ) : '';
+	}
+
+	/** Does a setting plainly say yes ($want true) or no ($want false)? Anything else says neither. PURE. */
+	private static function says( $v, bool $want ): bool {
+		$v = is_string( $v ) ? strtolower( trim( $v ) ) : $v;
+		return in_array( $v, $want ? array( true, 1, '1', 'yes', 'true', 'on' ) : array( false, 0, '0', 'no', 'false', 'off' ), true );
 	}
 
 	/** The stored internal-orders settings, cleaned: { purposes, default_sheet }. */
@@ -496,7 +586,7 @@ class ZPREP_Settings {
 		return ZPREP_Engine::clean_stock_sheet( $sheet );
 	}
 
-	/** What an internal order may be for: the business's purposes, else the one Core ships. key => { label, code }. */
+	/** What an internal order may be for: the business's purposes, else the general one. key => { label, code }. */
 	public static function internal_purposes(): array {
 		$mine = self::internal_orders()['purposes'];
 		$mine = self::clean_internal_purposes( apply_filters( 'zprep_internal_purposes', $mine ) );
@@ -509,11 +599,16 @@ class ZPREP_Settings {
 	}
 
 	/**
-	 * The kinds of piece an internal order may hold: the catalog's kinds for this queue that are cut from stock exactly
-	 * as typed, and Custom. slug => label. With an empty catalog: Custom alone.
+	 * The kinds of piece an internal order may hold: the catalog's kinds for this queue that are cut from stock, those of
+	 * Prep's own list, and Custom. slug => label. With an empty catalog and no list: Custom alone.
 	 */
 	public static function internal_kinds(): array {
 		$out = array();
+		foreach ( class_exists( 'ZPREP_Kinds' ) ? ZPREP_Kinds::all() : array() as $id => $kind ) {
+			if ( self::is_cuttable_piece( (string) $id, 'rectangle' ) ) {
+				$out[ (string) $id ] = self::kind_label( (string) $id );
+			}
+		}
 		if ( class_exists( 'ZDZ_Item_Engine' ) ) {
 			$filter  = array();
 			$subtype = self::queue_subtype();
@@ -554,7 +649,7 @@ class ZPREP_Settings {
 				continue;
 			}
 			$rate = (float) $rate;
-			if ( $rate > 0 && $rate < 100 ) {
+			if ( $rate > 0 && $rate < self::rate_max() ) {
 				$out[ $color ] = round( $rate, 6 );
 			}
 		}
@@ -571,12 +666,17 @@ class ZPREP_Settings {
 		$rate  = $rates[ $color ] ?? ( $rates['*'] ?? 0.0 );
 		$rate  = apply_filters( 'zprep_material_cost_rate', $rate, $color );
 		$rate  = is_numeric( $rate ) ? (float) $rate : 0.0;
-		return ( $rate > 0 && $rate < 100 ) ? $rate : 0.0;
+		return ( $rate > 0 && $rate < self::rate_max() ) ? $rate : 0.0;
+	}
+
+	/** What a square inch cannot cost: 100 dollars, or as much in a currency with smaller units (10,000 yen). */
+	private static function rate_max(): int {
+		return 100 * ( class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'money_scale' ) ? (int) ZDZ_Business_Profile::money_scale() : 1 );
 	}
 
 	/* ─────────────────────────────────────────────────────────────────
-	 * Dispositions — NOTHING is silent. Every drop/skip/promote/allow-all
-	 * routes here so the future Core Flow service can consume the ledger.
+	 * Dispositions: every job or piece Prep leaves out, moves or completes is
+	 * announced here, so nothing happens unsaid.
 	 * ────────────────────────────────────────────────────────────────── */
 
 	public static function disposition( string $code, array $context = array() ): void {

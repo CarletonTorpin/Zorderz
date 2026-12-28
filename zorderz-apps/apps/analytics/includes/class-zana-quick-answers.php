@@ -4,7 +4,10 @@
  * from stored data when one of the ledger's rule routes takes it. No model, no live billing or CRM call, nothing
  * written; anything else answers `answered: false` and the ask bar offers the chat as before.
  *
- * The routes, in order (each decides who may, through ZANA_Ledger_Access):
+ * A short price question is answered first, from the price book (ZANA_Price_Route): for someone who may see prices, and
+ * on the shared device only when an administrator switched that on; nothing else answers there.
+ *
+ * The other routes, in order (each decides who may, through ZANA_Ledger_Access):
  *   billing_gaps   accepted estimates never invoiced (a list, cut to its first lines; the chat has the rest)
  *   lead_sources   lead counts by source (ZANA_Lead_Sources)
  *   ledger         sales, estimates, money owed, invoices paid, customers (ZANA_Ledger_Answers; a list is the chat's)
@@ -42,6 +45,7 @@ class ZANA_Quick_Answers {
 			'app'         => ZANA_APP_ID,
 			'tier'        => 'viewer', // each route decides who may
 			'kiosk'       => false,
+			'kiosk_bounded' => class_exists( 'ZANA_Price_Route' ) && ZANA_Price_Route::shared_on(),   // price questions only (invoke())
 			'side_effect' => false,
 			'outside'     => false,
 			'summary'     => 'Answer a question from stored data when one of the ledger\'s rule routes takes it (no model).',
@@ -62,7 +66,8 @@ class ZANA_Quick_Answers {
 		$args = is_array( $args ) ? $args : array();
 		$uid  = (int) ( $args['user_id'] ?? 0 );
 		if ( ! empty( $args['is_kiosk'] ) ) {
-			return array( 'success' => true, 'answered' => false, 'reason' => 'kiosk' );
+			$md = class_exists( 'ZANA_Price_Route' ) ? (string) ZANA_Price_Route::quick( (string) ( $args['question'] ?? ( $args['query'] ?? '' ) ), $uid, true ) : '';
+			return '' !== $md ? self::done( 'price', $md, microtime( true ) ) : array( 'success' => true, 'answered' => false, 'reason' => 'kiosk' );
 		}
 		return self::answer( (string) ( $args['question'] ?? ( $args['query'] ?? '' ) ), $uid );
 	}
@@ -76,10 +81,17 @@ class ZANA_Quick_Answers {
 		if ( '' === $q || strlen( $q ) > 400 || $uid <= 0 || false !== stripos( $q, $fence ) ) {
 			return $no;
 		}
+		if ( class_exists( 'ZANA_Customer_View' ) && ZANA_Customer_View::on( $uid ) ) {
+			return $no + array( 'reason' => 'customer_view' );   // a customer looks on: the chat answers, with what it may say then
+		}
 		$ctx = ZANA_Ledger_Access::context( $uid );
 		$why = ZANA_Ledger_Access::why_not( $ctx, 'leads' );
-		if ( in_array( $why, array( 'signed_out', 'kiosk', 'demo' ), true ) ) {
+		if ( in_array( $why, array( 'signed_out', 'kiosk', 'demo', 'access_level' ), true ) ) {
 			return $no + array( 'reason' => $why );
+		}
+		$price = class_exists( 'ZANA_Price_Route' ) ? ZANA_Price_Route::quick( $q, $uid ) : null;
+		if ( null !== $price ) {
+			return '' !== $price ? self::done( 'price', $price, $t0 ) : $no; // someone not shown prices: the chat says so
 		}
 		$ledger = '' === $why; // the ledger's own routes need the staff or admin tier; an added route decides for itself
 		$kind   = '';
@@ -128,6 +140,11 @@ class ZANA_Quick_Answers {
 		if ( '' === $kind || '' === $md ) {
 			return $no;
 		}
+		return self::done( $kind, $md, $t0 );
+	}
+
+	/** An answered reply. */
+	private static function done( string $kind, string $md, float $t0 ): array {
 		return array(
 			'success'  => true,
 			'answered' => true,

@@ -16,6 +16,10 @@
 
 use PHPUnit\Framework\TestCase;
 
+if ( ! function_exists( '_n' ) ) {
+	function _n( $one, $many, $n, $d = null ) { return 1 === (int) $n ? $one : $many; }
+}
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/receipts/includes/class-zrcpt-guards.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/receipts/includes/class-zrcpt-houses.php';
 
 class ReceiptsWhichHouseTest extends TestCase {
@@ -49,6 +53,18 @@ class ReceiptsWhichHouseTest extends TestCase {
 		$pl = ZRCPT_Houses::place( $this->photo( 2 ), $this->target(), array( $this->neighbour( 200 ) ) );
 		$this->assertSame( 'near_this', $pl['status'] );
 		$this->assertSame( 2, $pl['dist_m'] );
+	}
+
+	public function test_a_photo_named_after_another_customer_is_not_sure_wherever_it_was_taken() {
+		$named = array( 'names_other' => true );
+		$pl    = ZRCPT_Houses::place( $this->photo( 2, 5, $named ), $this->target(), array() );
+		$this->assertSame( array( 'which_house', 'Its tag or note names another customer.' ), array( $pl['status'], $pl['why'] ) );
+		$this->assertSame( 'which_house', ZRCPT_Houses::gate_reason( $pl, true ), 'and no "Include anyway"' );
+		$this->assertSame( 'which_house', ZRCPT_Houses::place( array( 'media_id' => 1 ) + $named, $this->target(), array() )['status'], 'nor without a place' );
+		// Who took it from this job, or filed it here, has said whose it is.
+		$this->assertSame( 'job_this', ZRCPT_Houses::place( $this->photo( 2, 5, $named + array( 'job_id' => 7 ) ), $this->target(), array(), array( 7 => 'this' ) )['status'] );
+		$filed = array( 'house_key' => 'inv:1001', 'house_address' => '12 Example St, Springfield, 11111' );
+		$this->assertSame( 'filed_this', ZRCPT_Houses::place( $this->photo( 2, 5, $named ), $this->target(), array(), array(), $filed )['status'] );
 	}
 
 	public function test_two_neighbours_in_reach_is_which_house() {
@@ -112,7 +128,7 @@ class ReceiptsWhichHouseTest extends TestCase {
 		$this->assertSame( 'other_job', ZRCPT_Houses::gate_reason( array( 'status' => 'job_other' ), true ) );
 		$this->assertSame( '', ZRCPT_Houses::gate_reason( array( 'status' => 'unlocated' ), false ) );
 		$msg = ZRCPT_Houses::refusal_message( array( 'which_house' => 2, 'off_site' => 1 ) );
-		$this->assertStringContainsString( '2 photo(s) still need', $msg );
+		$this->assertStringContainsString( '2 photos still need', $msg );
 		$this->assertStringContainsString( 'Include anyway', $msg );
 	}
 

@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Events - the record: append-only, one row per event, a keyed hash chain per agreement. [CORE]
+ * ZAGR_Events - the record: append-only, one row per event, a keyed hash chain per agreement.
  *
  * Each event keeps its UTC time (to the microsecond), its sequence number (1, 2, 3 … per agreement), who acted
  * (customer, staff:<user id>, or system), the IP address and user agent SEALED under the agreements key, a JSON detail

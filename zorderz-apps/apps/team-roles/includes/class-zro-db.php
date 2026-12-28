@@ -4,7 +4,8 @@
  *
  *   {prefix}zro_answers   one row per person per ability (or item cell) that someone has marked:
  *                         level (can | learning | cannot), an optional note and "since" date, who
- *                         last changed it and when. No row = not marked, which answers Can't.
+ *                         last changed it and when. No row = not marked, which answers Can't. A
+ *                         mark for a vehicle is a row too, under "vehicle:<key>" (ZRO_Vehicles).
  *   {prefix}zro_history   every change, never edited or deleted: who, when, from -> to (level,
  *                         note, since), and how (grid | copy | migrate | ability). Changes to the
  *                         list of abilities are kept here too, with user_id 0.
@@ -30,10 +31,6 @@ class ZRO_DB {
 	/** Switch to (true) or away from (false) the in-memory store. Starting it empties it. */
 	public static function memory( $on = true ) {
 		self::$mem = $on ? array( 'answers' => array(), 'history' => array(), 'claims' => array(), 'seq' => 0 ) : null;
-	}
-
-	public static function in_memory() {
-		return null !== self::$mem;
 	}
 
 	public static function t_answers() {
@@ -177,18 +174,29 @@ class ZRO_DB {
 		return $out;
 	}
 
-	/** Does anyone hold any mark at all (any ability, any level)? Team Roles is "in use" then. */
+	/**
+	 * Does anyone hold any mark for an ability or an item (any level)? Team Roles is "in use" then. A
+	 * mark for a vehicle does not count: it says nothing about who sells, installs or repairs, and
+	 * other apps ask "in use" before they hold work or pay back for a missing mark.
+	 */
 	public static function has_marks() {
 		if ( null !== self::$mem ) {
 			foreach ( self::$mem['answers'] as $rows ) {
-				if ( ! empty( $rows ) ) {
-					return true;
+				foreach ( array_keys( $rows ) as $k ) {
+					if ( ! self::is_vehicle( $k ) ) {
+						return true;
+					}
 				}
 			}
 			return false;
 		}
 		global $wpdb;
-		return null !== $wpdb->get_var( 'SELECT 1 FROM ' . self::t_answers() . ' LIMIT 1' ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix and a fixed name (t_answers()); the query takes no values
+		return null !== $wpdb->get_var( 'SELECT 1 FROM ' . self::t_answers() . " WHERE ability NOT LIKE 'vehicle:%' LIMIT 1" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix and a fixed name (t_answers()); the pattern is a fixed word
+	}
+
+	/** Is this key a mark for a vehicle ("vehicle:<key>")? */
+	private static function is_vehicle( $ability ) {
+		return 0 === strpos( (string) $ability, 'vehicle:' );
 	}
 
 	/** How many marks one key holds (anyone, any level). */
@@ -222,8 +230,10 @@ class ZRO_DB {
 	/**
 	 * Set one cell. Writes the answer and a history row, only when something changed. Returns
 	 * ['changed' => bool, 'answer' => row] or WP_Error. The caller has already decided the actor may.
+	 * $keep_cannot: keep a first Can't as a mark (a vehicle's: no mark there follows the general
+	 * ability instead of reading Can't).
 	 */
-	public static function set( $uid, $ability, $level, $note, $since, $by, $source = 'grid', $detail = '' ) {
+	public static function set( $uid, $ability, $level, $note, $since, $by, $source = 'grid', $detail = '', $keep_cannot = false ) {
 		$uid = (int) $uid;
 		if ( ! in_array( $level, self::LEVELS, true ) ) {
 			return new WP_Error( 'bad_level', __( 'Choose Can, Learning or Can\'t.', 'zorderz' ), array( 'status' => 400 ) );
@@ -235,7 +245,7 @@ class ZRO_DB {
 		if ( $old && $old['level'] === $level && $old['note'] === $note && $old['since'] === (string) $since ) {
 			return array( 'changed' => false, 'answer' => $old );
 		}
-		if ( ! $old && 'cannot' === $level && '' === $note && null === $since ) {
+		if ( ! $old && 'cannot' === $level && '' === $note && null === $since && ! $keep_cannot ) {
 			return array( 'changed' => false, 'answer' => null ); // not marked already reads Can't: nothing to keep
 		}
 		$now = self::now();
@@ -259,6 +269,7 @@ class ZRO_DB {
 				return new WP_Error( 'db', __( 'That could not be saved just now. Try again.', 'zorderz' ), array( 'status' => 500 ) );
 			}
 		}
+		self::marks_changed();
 		self::log( array(
 			'user_id'    => $uid,
 			'ability'    => (string) $ability,
@@ -289,9 +300,17 @@ class ZRO_DB {
 				return new WP_Error( 'db', __( 'That could not be saved just now. Try again.', 'zorderz' ), array( 'status' => 500 ) );
 			}
 		}
+		self::marks_changed();
 		self::log( array( 'user_id' => (int) $uid, 'ability' => (string) $ability, 'from_level' => $old['level'], 'to_level' => '', 'from_note' => $old['note'],
 			'from_since' => $old['since'], 'changed_by' => (int) $by, 'source' => 'grid', 'detail' => 'Back to not marked' ) );
 		return true;
+	}
+
+	/** What else in this request was worked out from the marks is read again. */
+	private static function marks_changed() {
+		if ( class_exists( 'ZRO_Vehicles', false ) ) {
+			ZRO_Vehicles::forget_answers();
+		}
 	}
 
 	/** Add one history row. Never updated or deleted. */
@@ -308,7 +327,7 @@ class ZRO_DB {
 			'changed_by' => (int) ( $h['changed_by'] ?? 0 ),
 			'changed_at' => self::now(),
 			'source'     => substr( (string) ( $h['source'] ?? 'grid' ), 0, 20 ),
-			'detail'     => substr( (string) ( $h['detail'] ?? '' ), 0, 255 ),
+			'detail'     => function_exists( 'mb_substr' ) ? mb_substr( (string) ( $h['detail'] ?? '' ), 0, 255 ) : substr( (string) ( $h['detail'] ?? '' ), 0, 255 ),
 		);
 		if ( null !== self::$mem ) {
 			$row['id']                 = ++self::$mem['seq'];
@@ -321,10 +340,13 @@ class ZRO_DB {
 
 	/**
 	 * History, newest first. $uids: only these people (null = everyone, including ability-list
-	 * changes with user_id 0). $ability: only this key ('' = all).
+	 * changes with user_id 0). $ability: only this key ('' = all). $own_vehicles_only: a viewer
+	 * outside the admin tier, who reads vehicle marks of their own only; the others are left out in
+	 * the query, so a page of history stays full.
 	 */
-	public static function history( $uids, $ability = '', $limit = 100, $before_id = 0 ) {
-		$limit = max( 1, min( 501, (int) $limit ) );
+	public static function history( $uids, $ability = '', $limit = 100, $before_id = 0, $own_vehicles_only = 0 ) {
+		$own_vehicles_only = (int) $own_vehicles_only;
+		$limit             = max( 1, min( 501, (int) $limit ) );
 		if ( is_array( $uids ) ) {
 			$uids = array_values( array_filter( array_map( 'intval', $uids ) ) );
 			if ( ! $uids ) {
@@ -333,9 +355,10 @@ class ZRO_DB {
 		}
 		if ( null !== self::$mem ) {
 			$rows = array_reverse( self::$mem['history'] );
-			$rows = array_values( array_filter( $rows, function ( $r ) use ( $uids, $ability, $before_id ) {
+			$rows = array_values( array_filter( $rows, function ( $r ) use ( $uids, $ability, $before_id, $own_vehicles_only ) {
 				return ( ! is_array( $uids ) || in_array( (int) $r['user_id'], $uids, true ) )
 					&& ( '' === (string) $ability || $r['ability'] === (string) $ability )
+					&& ( $own_vehicles_only <= 0 || (int) $r['user_id'] === $own_vehicles_only || ! self::is_vehicle( $r['ability'] ) )
 					&& ( $before_id <= 0 || $r['id'] < $before_id );
 			} ) );
 			return array_slice( $rows, 0, $limit );
@@ -349,6 +372,10 @@ class ZRO_DB {
 		if ( '' !== (string) $ability ) {
 			$where[] = 'ability = %s';
 			$args[]  = (string) $ability;
+		}
+		if ( $own_vehicles_only > 0 ) {
+			$where[] = "NOT ( user_id <> %d AND ability LIKE 'vehicle:%%' )";
+			$args[]  = $own_vehicles_only;
 		}
 		if ( $before_id > 0 ) {
 			$where[] = 'id < %d';

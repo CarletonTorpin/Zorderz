@@ -1,11 +1,11 @@
 <?php
 /**
- * Inbox schema migration — v1.1.0 (P1: Ballast + ingest).
+ * Inbox tables, step 1.1.0: the mail index.
  *
- * Idempotent, additive. Creates the sealed Ballast:
+ * Idempotent, additive:
  *   wp_zib_messages     — one row per in-scope indexed message. Bodies are
  *                          CIPHERTEXT (body_enc, ZIB_Crypto). subject / snippet /
- *                          parties_text are plaintext + FULLTEXT (D4 hybrid).
+ *                          parties_text are plaintext + FULLTEXT, so they can be searched.
  *   wp_zib_participants — from/to/cc parties per message (classification + match).
  *   wp_zib_seen         — dedupe ledger incl. EXCLUDED messages, which carry NO
  *                          content — an out-of-scope body is never even stored.
@@ -29,12 +29,19 @@ class ZIB_Migrate_1_1_0 {
 		$charset = $wpdb->get_charset_collate();
 		$p       = $wpdb->prefix;
 
-		// class = 'internal' | 'external' ; direction = 'in' | 'out' ; folder = 'inbox' | 'sent'
+		// Ids that stay when a message is moved are longer and have no documented length, so the columns that hold them are
+		// made wide when every folder is read (ZIB_Ingest::rebuild()). Such a column is never narrowed again here.
+		$msg_id  = self::is_wide( "{$p}zib_messages" ) ? 'text' : 'varchar(255)';
+		$seen_id = self::is_wide( "{$p}zib_seen" ) ? 'text' : 'varchar(255)';
+
+		// The unique key is the hash of the message id (step 1.11.0 makes it, when every row has its hash).
+		// class = 'internal' | 'external' ; direction = 'in' | 'out' | 'draft' ; folder = 'inbox' | 'sent' | 'other'
 		dbDelta( "CREATE TABLE {$p}zib_messages (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			owner_user_id bigint(20) unsigned NOT NULL,
 			account_id bigint(20) unsigned NOT NULL,
-			ms_message_id varchar(255) NOT NULL,
+			ms_message_id {$msg_id} NOT NULL,
+			ms_message_hash char(32) NOT NULL DEFAULT '',
 			ms_internet_message_id varchar(255) NOT NULL DEFAULT '',
 			ms_conversation_id varchar(255) NOT NULL DEFAULT '',
 			folder varchar(16) NOT NULL DEFAULT '',
@@ -54,7 +61,6 @@ class ZIB_Migrate_1_1_0 {
 			indexed_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
-			UNIQUE KEY uq_msg (account_id, ms_message_id),
 			KEY idx_owner_recv (owner_user_id, received_at),
 			KEY idx_conv (ms_conversation_id)
 		) {$charset};" );
@@ -78,26 +84,42 @@ class ZIB_Migrate_1_1_0 {
 		dbDelta( "CREATE TABLE {$p}zib_seen (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			account_id bigint(20) unsigned NOT NULL,
-			ms_message_id varchar(255) NOT NULL,
+			ms_message_id {$seen_id} NOT NULL,
+			ms_message_hash char(32) NOT NULL DEFAULT '',
 			class varchar(16) NOT NULL DEFAULT 'external',
 			decision varchar(12) NOT NULL DEFAULT 'excluded',
 			received_at datetime DEFAULT NULL,
 			seen_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
-			UNIQUE KEY uq_seen (account_id, ms_message_id),
 			KEY idx_acct (account_id)
 		) {$charset};" );
 
 		self::ensure_fulltext();
 	}
 
-	/** Add the FULLTEXT(subject, snippet, parties_text) index once (idempotent). */
+	/** Does this table's ms_message_id hold ids of any length? */
+	public static function is_wide( string $table ): bool {
+		global $wpdb;
+		return 'text' === strtolower( (string) $wpdb->get_var( $wpdb->prepare(
+			'SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s',
+			$table,
+			'ms_message_id'
+		) ) ); // phpcs:ignore WordPress.DB
+	}
+
+	/**
+	 * Add the FULLTEXT(subject, snippet, parties_text) index once (idempotent).
+	 *
+	 * Migration 1.3.0 adds a wider index (ft_zib_all) and 1.10.0 then drops this one. All migrations run again on every
+	 * update, so where the wider one is there this one is not built anew, only to be dropped a moment later: on a large
+	 * mailbox that takes minutes.
+	 */
 	public static function ensure_fulltext(): void {
 		global $wpdb;
 		$table = $wpdb->prefix . 'zib_messages';
 		$have  = $wpdb->get_var( $wpdb->prepare(
 			"SELECT COUNT(1) FROM information_schema.STATISTICS
-			 WHERE table_schema = %s AND table_name = %s AND index_name = 'ft_zib_search'",
+			 WHERE table_schema = %s AND table_name = %s AND index_name IN ( 'ft_zib_search', 'ft_zib_all' )",
 			DB_NAME, $table
 		) );
 		if ( (int) $have > 0 ) {

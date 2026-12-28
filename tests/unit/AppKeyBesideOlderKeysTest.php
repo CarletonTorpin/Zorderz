@@ -11,7 +11,7 @@
  *   - stored credentials (ZDZ_Core_Crypto) are still kept under the salts, and still cannot be read once they change.
  *
  * Each moment is a process of its own (support/app-key-site.php): the salts change between two of them, and the gate
- * codes' key line is a constant. Made-up keys only, drawn on every run. Neutral data only.
+ * codes' key line is a constant. Made-up keys only, drawn on every run.
  *
  * @package Zorderz\Tests
  */

@@ -1,6 +1,7 @@
 <?php
 /**
- * ZDZ_Privacy_View: what an account in Privacy View is sent, in five places where a detail could still show.
+ * ZDZ_Privacy_View: what an account in Privacy View is sent, in five places where a detail could still show, and one
+ * where too much was hidden.
  *
  *   A. a link's %-encoded piece (a query value, a path segment, a key, the fragment) is read decoded, masked, and
  *      written back encoded, so the link still works; the whole link is then read as before, so nothing is unhidden;
@@ -9,17 +10,20 @@
  *   C. a team member's initials in a sentence: in a list, after a role word, or on their own (unless also a word);
  *   D. a one-word display name ("admin") in a name field is that person (their first name in their own thread);
  *   E. the messaging app's edit, delete, select and swipe-delete controls are not drawn on the account's pages;
+ *   F. the business's own logo is drawn, whatever its file is called; every other upload is the grey placeholder;
  * and the words those rules lean on are the business's own where another business's would differ (role labels, the
  * names of its systems, its product words, its region codes).
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
 
 use PHPUnit\Framework\TestCase;
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { return parse_url( (string) $url, $component ); }
+}
 require_once __DIR__ . '/support/privacy-view-gate-doubles.php';
+require_once __DIR__ . '/../../zorderz/inc/class-zdz-business-profile.php';
 
 final class PrivacyViewSmallFixesTest extends TestCase {
 
@@ -262,9 +266,13 @@ final class PrivacyViewSmallFixesTest extends TestCase {
 
 	public function test_the_accounts_pages_hide_controls_it_may_not_use(): void {
 		$page = (string) ZDZ_Privacy_View::mask_html( '<!doctype html><html><head></head><body><div class="zim-w-msg-actions"><button>edit</button></div></body></html>' );
-		$this->assertStringContainsString( '<style id="zdz-pv-banner-css">.zim-w-msg-actions,.zim-w-select-btn,.zim-w-swipe-zone{display:none!important}</style>', $page, 'the account\'s page carries the rule, beside the banner' );
+		$this->assertStringContainsString( '<style id="zdz-pv-banner-css">:root{--zdz-pv-band:' . ZDZ_Privacy_View::BANNER_PX . 'px}:root[data-theme="sunlight"]{--sys-on-danger:var(--ref-gray-0,#FFFFFF)}.zim-w-msg-actions,.zim-w-select-btn,.zim-w-swipe-zone{display:none!important}</style>', $page, 'the account\'s page carries the rule, beside the banner' );
 		$this->assertSame( 1, substr_count( $page, 'zdz-pv-banner-css' ), 'once' );
 		$this->assertStringNotContainsString( 'zdz-pv-banner-css', (string) ZDZ_Privacy_View::mask_html( '<p>x</p>', false ), 'and only where the banner goes' );
+		// the page knows the band's height only where the band is, so a sheet can leave room for it (tests/js/privacy-view-band.test.mjs)
+		$this->assertStringContainsString( 'box-sizing:border-box;height:' . ZDZ_Privacy_View::BANNER_PX . 'px;', $page );
+		$this->assertSame( 1, substr_count( $page, '--zdz-pv-band' ) );
+		$this->assertStringNotContainsString( '--zdz-pv-band', (string) ZDZ_Privacy_View::mask_html( '<html><body><p>x</p></body></html>', false ) );
 		$GLOBALS['zdz_test_filters']['zdz_privacy_view_hidden_controls'] = function ( $selectors ) {
 			return array( '.example-edit-btn', '#example-delete', '.example-row  .example-more', 'body', '.a{}body{display:none', '.x, .y', 9, '</style><script>' );
 		};
@@ -273,6 +281,51 @@ final class PrivacyViewSmallFixesTest extends TestCase {
 		$page = (string) ZDZ_Privacy_View::mask_html( '<!doctype html><html><head></head><body><p>x</p></body></html>' );
 		$this->assertStringContainsString( '.zim-w-swipe-zone,.example-edit-btn,#example-delete,.example-row .example-more{display:none!important}</style>', $page );
 		$this->assertStringNotContainsString( '<script>', $page );
+	}
+
+	/* ── F. the business's own logo ───────────────────────────────────────────── */
+
+	/** What comes out for a page that holds one logo and one other upload, as an image and in the page's script data. */
+	private static function page_with( $logo, $other ) {
+		$html = '<!doctype html><html><body><img class="a" src="https://example.com/wp-content/uploads/' . $logo . '"><img class="b" src="https://example.com/wp-content/uploads/' . $other . '">'
+			. '<script>var d=' . json_encode( array( 'logo' => 'https://example.com/wp-content/uploads/' . $logo, 'photo' => 'https://example.com/wp-content/uploads/' . $other ) ) . ';</script></body></html>';
+		$out = (string) ZDZ_Privacy_View::mask_response( $html, 'text/html' );
+		preg_match( '/class="a" src="([^"]*)"/', $out, $a );
+		preg_match( '/class="b" src="([^"]*)"/', $out, $b );
+		preg_match( '/var d=(\{.*?\});/', $out, $j );
+		$j = json_decode( (string) ( $j[1] ?? '' ), true );
+		return array( $a[1] ?? '', $b[1] ?? '', $j['logo'] ?? '', $j['photo'] ?? '' );
+	}
+
+	public function test_the_business_own_logo_is_drawn_whatever_its_file_is_called(): void {
+		foreach ( array( '2026/08/example-hardware-logo.png', '2026/08/Example-Hardware-Logo-30045.png', '2026/08/INV-30045.png', '2026/08/logo@2x.png', '2026/08/jordan-blake.svg', '2026/08/logo 1.png' ) as $logo ) {
+			$GLOBALS['zdz_test_options'][ ZDZ_Business_Profile::OPTION ] = array(
+				'identity' => array( 'trading_name' => 'Example Hardware' ),
+				'brand'    => array( 'logo' => array( 'square' => array( 'light' => 'https://example.com/wp-content/uploads/' . $logo ) ) ),
+			);
+			ZDZ_Business_Profile::flush();
+			ZDZ_Privacy_View::flush();
+			ZDZ_Test_Kpv_Request::set( 'coder', new ZDZ_Test_Kpv_Coder() );
+			ZDZ_Privacy_View::new_view();
+			foreach ( array( '2026/08/example-hardware-front-door.jpg', $logo . '.jpg', $logo . '-300x200.png', 'x/' . $logo, '2026/08/a.png' ) as $other ) {
+				list( $img, $photo, $js, $js_photo ) = self::page_with( $logo, $other );
+				if ( false === strpos( $logo, ' ' ) ) {   // an address with a space in it is not one address: only its hiding matters
+					$this->assertSame( 'https://example.com/wp-content/uploads/' . $logo, $img, $logo );
+					$this->assertSame( 'https://example.com/wp-content/uploads/' . $logo, $js, $logo . ', in the script' );
+				}
+				$this->assertStringNotContainsString( 'uploads', $photo, "$other beside $logo" );
+				$this->assertStringNotContainsString( 'uploads', $js_photo, "$other beside $logo, in the script" );
+			}
+		}
+		ZDZ_Business_Profile::flush();
+	}
+
+	public function test_the_placeholder_says_the_day_the_photo_was_taken(): void {
+		$this->assertSame( '2026-12-20', ZDZ_Privacy_View::photo_day( array( 'captured_at' => '2026-12-20 10:30:00', 'created_at' => '2026-12-22 09:00:00' ) ), 'as the lists beside it' );
+		foreach ( array( null, '', '0000-00-00 00:00:00', 'yesterday' ) as $unknown ) {
+			$this->assertSame( '2026-12-22', ZDZ_Privacy_View::photo_day( array( 'captured_at' => $unknown, 'created_at' => '2026-12-22 09:00:00' ) ), 'else the day it came in' );
+		}
+		$this->assertSame( '', ZDZ_Privacy_View::photo_day( array() ) );
 	}
 
 	/* ── a reply an app coded itself comes out as it went in ──────────────────── */
@@ -316,5 +369,19 @@ final class PrivacyViewSmallFixesTest extends TestCase {
 		$walk( $shaped, $got, '' );
 		$this->assertSame( array(), $diff, 'codes, fixed words, "[name]", numbers, dates and ids come out exactly as they went in' );
 		$this->assertSame( array(), self::leaks( $out ) );
+	}
+
+	/** Whatever the coder found is called what it is, and one phone number has one stand-in however it is written. */
+	public function test_a_detail_is_called_what_it_is(): void {
+		$phone = ZDZ_Privacy_View::phone( '555-555-0142' );
+		foreach ( array( '555-555-0142', '(555) 555 - 0142', '+15555550142', '555–555–0142', '555-555-0142 x12', '555-555-0142 ext. 5' ) as $p ) {
+			$this->assertSame( $phone, ZDZ_Privacy_View::detail( $p ), $p );
+		}
+		foreach ( array( '1450 oak hollow st', 'PO Box 4421', 'Beispielstraße 12a', 'Calle Ejemplo #123', '1450 Highway 78' ) as $s ) {
+			$this->assertSame( ZDZ_Privacy_View::street( $s ), ZDZ_Privacy_View::detail( $s ), $s );
+		}
+		foreach ( array( 'Alex Example', 'Lamp Store 24 Hours' ) as $n ) {
+			$this->assertSame( ZDZ_Privacy_View::customer( $n ), ZDZ_Privacy_View::detail( $n ), $n );
+		}
 	}
 }

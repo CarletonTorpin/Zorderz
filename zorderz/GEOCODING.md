@@ -25,8 +25,8 @@ that *could* send data off your server, so it's built privacy-first.
    isn't retried.
 
 ### Coverage & overhead
-- The bundled sample is a small national spread (~22 places across many states, a
-  couple with neighborhoods) — enough to demonstrate the format and exercise the
+- The bundled sample is a small national spread (the largest city of each state and a few more, two of
+  them parts of a city) — enough to demonstrate the format and exercise the
   resolver, NOT real coverage. Swap in your region's dataset (below) for that.
 - The dataset is parsed into memory **only when a resolution actually happens**,
   and statically cached for the rest of that request. If nobody opens a Details
@@ -51,9 +51,9 @@ add_filter( 'zdz_media_geocode_dataset_path', function () {
 
 ## Upgrading to STREET-LEVEL (self-hosted Nominatim)
 
-When you stand up your own OpenStreetMap Nominatim instance (e.g. on the Mac
-Studio, or any box you control), you get street-level accuracy **with no public
-API and no third-party data sharing**: the coordinate goes only to *your* server.
+When you stand up your own OpenStreetMap Nominatim instance (on any machine you
+control), you get street-level accuracy **with no public API and no third-party
+data sharing**: the coordinate goes only to *your* server.
 Wire it through the single filter seam; the inspector code doesn't change:
 
 ```php
@@ -85,7 +85,7 @@ add_filter( 'zdz_media_reverse_geocode', function ( $pre, $lat, $lng ) {
         [
             'timeout' => 4,
             // Nominatim asks for an identifying UA / referrer.
-            'headers' => [ 'User-Agent' => 'Zorderz/2.21 (self-hosted)' ],
+            'headers' => [ 'User-Agent' => 'Zorderz (self-hosted)' ],
         ]
     );
     if ( is_wp_error( $resp ) || 200 !== (int) wp_remote_retrieve_response_code( $resp ) ) {
@@ -129,13 +129,42 @@ add_filter( 'zdz_media_reverse_geocode', function ( $pre, $lat, $lng ) {
 ### Standing up Nominatim (outline)
 - Use the official `mediagis/nominatim` Docker image.
 - Import a region extract (e.g. `north-america-latest.osm.pbf` from Geofabrik);
-  a single-state extract (e.g. `california-latest.osm.pbf`) is small and fast.
-- A 96 GB machine handles a full North-America (or even planet) import; for a
-  state extract it's very comfortable.
-- For your **production website** to reach a Nominatim running on your Mac Studio,
+  a single state's or province's extract is small and fast.
+- A whole continent needs a machine with a lot of memory (tens of gigabytes); a
+  state or province extract is comfortable on an ordinary one.
+- For your **production website** to reach a Nominatim running on your own computer,
   the instance must be reachable from where the site runs (reverse proxy / tunnel
   + TLS, and the box must be up when photos are resolved). For local
   experimentation, point the filter at `http://localhost:8080` while testing.
+
+## From an address to a map point (off by default)
+
+The other direction, a typed address to a point, is `ZDZ_Geocoder`. It makes no
+network call until an administrator turns it on under **Zorderz → Settings →
+Addresses on the map**: the public service of the US Census Bureau (addresses in
+the United States, no key), or a service of your own. The same can be set in code
+(`zdz_media_networked_geocode_enabled`, `zdz_media_geocode_endpoint`, and a
+`secret://` key if it needs one), or answer `zdz_media_forward_geocode` yourself. Each address is looked up once and kept in
+the site's own table; one that fails waits an hour, then six, then a day, then is
+given up.
+
+**What a contact card does with it.** Someone asks the home screen's bar for a
+customer's contact info and is shown the street address. With a provider set up,
+the card's map link pins that house: a map app given only words looks them up
+near wherever the *device* thinks it is, and a device without GPS can be wrong by
+a country. So that street address (never a name, a phone or an e-mail) goes to
+your provider the first time it is shown, at most 20 new addresses a minute, with
+a ten-minute rest after a slow failure.
+
+The point is used only when the provider's answer says the same house number and
+the same postal code (or the same town and region, when the address has no postal
+code). So your provider must say what it matched: `matchedAddress`,
+`display_name`, a GeoJSON `label`, or `matched` from your own resolver. With
+nothing to check, the link carries the words, and the business's country after
+them (Business Profile, Contact, Address), as it does with no provider at all.
+
+A card never carries a point in Privacy View, on the shared device, or beside a
+name and a town alone.
 
 ## A note on public APIs (why they're not the default)
 

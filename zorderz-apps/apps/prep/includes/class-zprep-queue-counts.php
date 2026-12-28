@@ -5,7 +5,8 @@
  * was read. Counts only — no customer, address or amount leaves this verb.
  *
  * An open internal order in the asker's list (the shop cutting for itself) is a job ready to
- * cut. It has no install day, so it is never "this week". A remake is not counted.
+ * cut. It has no install day, so it is never "this week". A remake is not counted, nor is an order
+ * the shop sent that nobody has taken yet, nor a test.
  *
  * The queue is Prep's own (ZPREP_Dashboard::build_queue()), read in the background with the
  * asker as the current user and without the billing self-heal, and kept per person. An
@@ -127,7 +128,7 @@ class ZPREP_Queue_Counts {
 		}
 		$c = array( 'to_cut' => 0, 'this_week' => 0, 'possible' => 0 );
 		foreach ( $payload['jobs'] as $job ) {
-			if ( ! is_array( $job ) || 'remake' === (string) ( $job['kind'] ?? '' ) ) {
+			if ( ! is_array( $job ) || 'remake' === (string) ( $job['kind'] ?? '' ) || ! empty( $job['test'] ) || ( isset( $job['purpose_code'] ) && ZPREP_Settings::TEST_PURPOSE === $job['purpose_code'] ) ) {
 				continue;
 			}
 			if ( 'internal' === (string) ( $job['kind'] ?? '' ) ) {
@@ -137,7 +138,7 @@ class ZPREP_Queue_Counts {
 				}
 				continue;
 			}
-			if ( ! empty( $job['fb_possible'] ) ) {
+			if ( ! empty( $job['billing_possible'] ) ) {
 				$c['possible']++;
 				continue;
 			}

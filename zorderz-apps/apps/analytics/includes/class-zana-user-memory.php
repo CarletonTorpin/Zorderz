@@ -48,7 +48,7 @@ class ZANA_User_Memory {
 	const SENSITIVE = '/\b(?:health|medic|ill(?:ness)?\b|sick|diagnos|disease|diabet|cancer|surgery|hospital|doctor|therap|depress|anxiet|pregnan|baby|divorc|marri|wife|husband|girlfriend|boyfriend|partner\'s|kids?\b|children|son\b|daughter|religio|church|mosque|synagogue|pray|faith|politic|democrat|republican|vote|election|sexual|gay\b|lesbian|transgender|drink|alcohol|drunk|drug|salar|paycheck|debt|loan|mortgage|bankrupt|lawsuit|sued|arrest|criminal|password|social security|ssn\b|ethnic|immigra|visa\b|years? old|lazy|angry|rude|careless|incompetent|stupid|dumb)\w*/i';
 
 	/** Marks of a company or customer detail: money, e-mail, links, document numbers, long numbers, phone numbers. */
-	const COMPANY = '/(\$|@|https?:|www\.|\b(?:invoice|estimate|lead|job|order)\s*#?\s*\d|\b\d{5,}\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b)/i';
+	const COMPANY = '/(\p{Sc}|@|https?:|www\.|\b(?:invoice|estimate|lead|job|order)\s*#?\s*\d|\b\d{5,}\b|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b|\+\d(?:[ .\-()]{0,2}\d){7,14})/iu';
 
 	/** Tests hand in the model: callable( string $prompt, int $uid ) => string. */
 	public static $model = null;
@@ -100,12 +100,12 @@ class ZANA_User_Memory {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		$t = self::table();
 		dbDelta( "CREATE TABLE {$t} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			user_id BIGINT UNSIGNED NOT NULL,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
 			category VARCHAR(40) NOT NULL DEFAULT '',
 			fact_key VARCHAR(100) NOT NULL DEFAULT '',
 			fact_value TEXT NOT NULL,
-			source_session_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			source_session_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
 			updated_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
 			PRIMARY KEY  (id),
@@ -161,6 +161,16 @@ class ZANA_User_Memory {
 			return false;
 		}
 		return (bool) $wpdb->delete( self::table(), array( 'id' => $id, 'user_id' => $uid, 'category' => self::CATEGORY ), array( '%d', '%d', '%s' ) );
+	}
+
+	/** Delete all of THIS person's sentences: how many went; null when it failed. */
+	public static function delete_all( int $uid ): ?int {
+		global $wpdb;
+		if ( $uid <= 0 || ( class_exists( 'ZANA_Pseudonym_Route' ) && ZANA_Pseudonym_Route::is_on( $uid ) ) ) {
+			return 0;
+		}
+		$n = $wpdb->delete( self::table(), array( 'user_id' => $uid, 'category' => self::CATEGORY ), array( '%d', '%s' ) );
+		return false === $n ? null : (int) $n;
 	}
 
 	/* ─────────────────────────── the rules ────────────────────────── */
@@ -364,7 +374,7 @@ class ZANA_User_Memory {
 		), ARRAY_A );
 		$by_day = array();
 		foreach ( (array) $rows as $r ) {
-			$by_day[ substr( (string) $r['created_at'], 0, 10 ) ][] = trim( mb_substr( wp_strip_all_tags( (string) $r['body'] ), 0, 300 ) );
+			$by_day[ substr( (string) $r['created_at'], 0, 10 ) ][] = trim( mb_substr( wp_strip_all_tags( class_exists( 'ZANA_Attach' ) ? ZANA_Attach::unmark( (string) $r['body'] ) : (string) $r['body'] ), 0, 300 ) );
 		}
 		return $by_day;
 	}

@@ -4,8 +4,8 @@
  *
  * Each Core role has its own list (option `zana_role_prompts_<bucket>`, one question per line, Zorderz → Chat
  * settings; filter `zana_role_starter_prompts`). Core ships a few neutral questions any business can ask; a business
- * writes its own (its voice or knowledge pack fills the options). The shared device gets none (the chat is not offered
- * there). GET {ns}/analytics/starters returns the signed-in person's list.
+ * writes its own (its voice or knowledge pack fills the options). The shared device has a list of its own, and none while
+ * it may not ask (ZANA_Shared_Device::starters()). GET {ns}/analytics/starters returns the signed-in person's list.
  *
  * @package Zorderz\Analytics
  */
@@ -96,10 +96,13 @@ class ZANA_Starters {
 		return implode( "\n", self::lines( (string) $v ) );
 	}
 
-	/** The signed-in person's list (none for the shared device). */
+	/** The signed-in person's list; the shared device's own while it may ask, else none. */
 	public static function for_user( int $uid ): array {
-		if ( $uid <= 0 || ( class_exists( 'ZANA_LLM_Client' ) && ZANA_LLM_Client::is_shared_device( $uid ) ) ) {
+		if ( $uid <= 0 ) {
 			return array();
+		}
+		if ( class_exists( 'ZANA_LLM_Client' ) && ZANA_LLM_Client::is_shared_device( $uid ) ) {
+			return class_exists( 'ZANA_Shared_Device' ) && ZANA_Shared_Device::serves( $uid ) ? ZANA_Shared_Device::starters() : array();
 		}
 		$u = function_exists( 'get_userdata' ) ? get_userdata( $uid ) : null;
 		return self::get_prompts( self::bucket_for_roles( $u ? (array) $u->roles : array() ) );

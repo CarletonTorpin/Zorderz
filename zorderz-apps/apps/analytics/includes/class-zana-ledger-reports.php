@@ -13,7 +13,9 @@
  *   receivables  every open invoice, any year: owed, by days past due, archived balances apart
  *
  * Every block starts with its coverage (how far back each copy reaches, as of when), so a partial copy is said to be
- * partial, never presented as complete. Only for company rights (ZANA_Ledger_Access); a Privacy View account gets the
+ * partial, never presented as complete. While the billing system cannot be read and the copy is old, the block says how old
+ * and the server prints it under the answer (ZANA_Copy_First::standing()); what waits for the billing system is left out,
+ * and the block says that instead. Only for company rights (ZANA_Ledger_Access); a Privacy View account gets the
  * figures without the lists that name customers.
  *
  * @package Zorderz\Analytics
@@ -39,15 +41,44 @@ class ZANA_Ledger_Reports {
 			if ( ! ZANA_Ledger_Access::may( $ctx, 'company' ) ) {
 				return $data;
 			}
-			$block = self::block_for( (string) $message, ! ZANA_Ledger_Access::may( $ctx, 'list' ) );
+			$block = self::turn_block( (string) $message, $ctx );
 		} catch ( \Throwable $e ) {
 			error_log( 'Zorderz Analytics: the ledger block failed (' . get_class( $e ) . ').' );
 			return $data;
 		}
 		if ( '' !== $block ) {
-			$data['text'] = trim( (string) ( $data['text'] ?? '' ) . "\n\n" . $block );
+			$data['text']    = trim( (string) ( $data['text'] ?? '' ) . "\n\n" . $block );
+			$data['records'] = true;   // an amount that is not in it is not on file (ZANA_Answer_Check)
+			if ( class_exists( 'ZANA_Copy_First' ) ) {
+				$data['verified_figures'] = array_merge( (array) ( $data['verified_figures'] ?? array() ), ZANA_Copy_First::figures_in( $block ) );   // the server computed every one of them
+			}
 		}
 		return $data;
+	}
+
+	/** The block for a turn: block_for(), except while the copy it is read from is old and the billing system cannot be read. */
+	private static function turn_block( string $message, array $ctx ): string {
+		$groups   = self::wants( $message );
+		$no_names = ! ZANA_Ledger_Access::may( $ctx, 'list' );
+		$billing  = array_values( array_diff( $groups, array( 'leads' ) ) );   // leads are the CRM's
+		if ( ! $billing || ! class_exists( 'ZANA_Copy_First' ) ) {
+			return $groups ? self::block( $groups, $no_names ) : '';
+		}
+		$kinds = array_values( array_unique( array_map( function ( $g ) { return 'estimates' === $g ? 'estimates' : 'invoices'; }, $billing ) ) );
+		$stand = ZANA_Copy_First::standing( $kinds, $ctx );
+		if ( $stand['use'] ) {
+			$block = self::block( $groups, $no_names );
+			if ( '' === $block || ! $stand['old'] ) {
+				return $block;
+			}
+			ZANA_Copy_Age::used( $stand['at'], true );
+			return ZANA_Copy_Age::model_line( $stand['at'] ) . "\n" . $block;
+		}
+		if ( ZANA_Copy_Age::pay_waits() ) {
+			return '';   // that has been said (ZANA_Copy_First::data_context())
+		}
+		$leads = in_array( 'leads', $groups, true ) ? self::block( array( 'leads' ), $no_names ) . "\n\n" : '';
+		return $leads . '=== INVOICES AND ESTIMATES ===' . "\nNO FIGURES for these: " . ZANA_Copy_First::waits_words( $stand['why'] ) . '. Say so; never estimate them.' . "\n" . '=== END INVOICES AND ESTIMATES ===';
 	}
 
 	/** Which report groups a question asks for (empty: not a ledger question). Pure but for the vocabulary. */
@@ -86,7 +117,7 @@ class ZANA_Ledger_Reports {
 		if ( preg_match( '/\b(leads?|crm|win\s+rate|won|lost|days\s+to\s+close|pipeline)\b/', $q ) ) {
 			$g['leads'] = true;
 		}
-		$money = preg_match( '/(\$|\b(money|invoices?|balances?|amounts?|payments?|paid|pay|bills?|billing|cash|dollars?|revenue|accounts?|collection\s+rate|customers?\s+(still\s+)?owe)\b)/', $q );
+		$money = preg_match( '/(\p{Sc}|\b(money|invoices?|balances?|amounts?|payments?|paid|pay|bills?|billing|cash|dollars?|revenue|accounts?|collection\s+rate|customers?\s+(still\s+)?owe)\b)/u', $q );
 		if ( preg_match( '/\b(a\/?r|receivables?|unpaid|overdue|past\s+due|late\s+(invoices?|payments?|payers?)|open\s+invoices?|not\s+(yet\s+)?paid|still\s+(due|owe)|owed|owing|collection\s+rate)\b/', $q )
 			|| ( $money && preg_match( '/\b(outstanding|collections?|aging|ageing|owes?)\b/', $q ) ) ) {
 			$g['receivables'] = true;
@@ -147,9 +178,9 @@ class ZANA_Ledger_Reports {
 				: $k . ': PARTIAL, loaded back to ' . ( null !== ( $c['loaded_from'] ?? null ) ? (string) $c['loaded_from'] : 'the current year so far' ) . ' (' . (int) $c['rows'] . ' documents; older years still loading)';
 		}
 		$l      = (array) ( $cov['leads'] ?? array() );
-		$bits[] = (int) ( $l['rows'] ?? 0 ) <= 0 ? 'CRM leads: not loaded yet' : ( ! empty( $l['complete'] ) ? 'CRM leads: all ' . (int) $l['rows'] : 'CRM leads: PARTIAL, ' . (int) $l['rows'] . ' loaded so far' );
-		$last   = max( (string) ( $cov['invoices']['last_ok'] ?? '' ), (string) ( $cov['leads']['last_ok'] ?? '' ) );
-		return 'COVERAGE: ' . implode( '; ', $bits ) . ( '' !== $last ? '. Synced ' . $last . ' UTC.' : '.' )
+		$last   = (string) ( $l['last_ok'] ?? '' );
+		$bits[] = ( (int) ( $l['rows'] ?? 0 ) <= 0 ? 'CRM leads: not loaded yet' : ( ! empty( $l['complete'] ) ? 'CRM leads: all ' . (int) $l['rows'] : 'CRM leads: PARTIAL, ' . (int) $l['rows'] . ' loaded so far' ) ) . ( '' !== $last ? ', last read ' . $last . ' UTC' : '' );
+		return 'COVERAGE: ' . implode( '; ', $bits ) . '.' . ( class_exists( 'ZANA_Copy_First' ) ? ' ' . ZANA_Copy_First::source_line( ZANA_Copy_First::as_of( 'invoices', $cov ), ZANA_Ledger_Periods::now() ) : '' )
 			. ' These are COMPANY-WIDE figures. If a year asked about is outside this coverage, say so; never present a partial year as complete.';
 	}
 

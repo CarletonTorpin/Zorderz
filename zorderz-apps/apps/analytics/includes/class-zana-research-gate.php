@@ -108,6 +108,9 @@ class ZANA_Research_Gate {
 		if ( self::demo() ) {
 			return __( 'Deep research is not available in Demo Mode', 'zorderz' );
 		}
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid ) ) {
+			return ZANA_Agg_Lane::REFUSAL;
+		}
 		if ( self::privacy_view( $uid ) ) {
 			return __( 'Deep research is not available in Privacy View', 'zorderz' );
 		}

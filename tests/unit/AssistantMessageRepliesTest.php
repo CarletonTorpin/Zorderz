@@ -15,7 +15,7 @@
  *     words only to the administrator, once;
  *   - its notes chat is never listed and closed to everything but these replies.
  *
- * Neutral data only (Alex, Jordan, Robin, Sam, Riley Example, Example Co, 555 numbers, example.com).
+ * Made-up data (Alex, Jordan, Robin, Sam, Riley Example, Example Co, 555 numbers, example.com).
  *
  * @package Zorderz\Tests
  */
@@ -24,13 +24,14 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/messaging-test-doubles.php';
 require_once __DIR__ . '/support/assistant-doubles.php';
+require_once __DIR__ . '/support/agg-lane-doubles.php';
 
 $zdz_asst_root = dirname( __DIR__, 2 );
 foreach ( array( 'mentions', 'dms', 'attachments' ) as $zdz_asst_f ) {
 	require_once $zdz_asst_root . '/zorderz-apps/apps/messaging/includes/class-zim-' . $zdz_asst_f . '.php';
 }
 require_once $zdz_asst_root . '/zorderz/inc/class-zdz-capabilities.php';
-foreach ( array( 'markers', 'db', 'allowance', 'llm-client', 'pseudonym-route', 'actions', 'prompt-builder', 'user-memory', 'chat', 'style-memory', 'drafts-page', 'pv-dm-agent' ) as $zdz_asst_f ) {
+foreach ( array( 'markers', 'db', 'allowance', 'llm-client', 'pseudonym-route', 'actions', 'prompt-builder', 'user-memory', 'chat', 'chat-list', 'style-memory', 'drafts-page', 'pv-dm-agent' ) as $zdz_asst_f ) {
 	require_once $zdz_asst_root . '/zorderz-apps/apps/analytics/includes/class-zana-' . $zdz_asst_f . '.php';
 }
 
@@ -373,6 +374,34 @@ final class AssistantMessageRepliesTest extends TestCase {
 		$GLOBALS['zdz_test_options'][ ZANA_PV_DM_Agent::DAILY_OPT ] = 0;           // the line was taken away meanwhile
 		$this->assertSame( 'gone', $this->runs() );
 		$this->assertSame( array(), $this->turns, 'no line, no call' );
+	}
+
+	/** An account whose chat is totals only (ZANA_Agg_Lane) has no answer written in its name. */
+	public function test_an_account_whose_chat_is_totals_only_is_never_answered_for(): void {
+		$level = function ( string $l ) {
+			Zdz_Test_Agg_Kernel::reset();
+			Zdz_Test_Agg_Kernel::$on    = array( self::ROBIN => true );
+			Zdz_Test_Agg_Kernel::$level = array( self::ROBIN => $l );
+			Zdz_Test_Agg::set( array( 'kernel' => 'Zdz_Test_Agg_Kernel' ) );
+		};
+		try {
+			$level( 'aggregate' );
+			$mid = $this->posts( self::ALEX, 'What time does the depot open?' );
+			$this->assertSame( array(), $this->kicks, 'no turn is started' );
+			$this->assertSame( 0, ZANA_PV_DM_Agent::thread_of( $mid, self::THREAD, self::ALEX ) );
+			$this->assertSame( 'refused', ZANA_PV_DM_Agent::dispatch( self::ROBIN, self::THREAD, self::ALEX, $mid ), 'nor by any other way to one' );
+			$this->assertSame( array(), $this->kicks );
+			$this->assertArrayNotHasKey( self::lock(), $GLOBALS['wpdb']->opt, 'and the thread is not held' );
+
+			$level( '' );
+			$this->posts( self::ALEX, 'And on Saturday?' );
+			$this->assertCount( 1, $this->kicks, 'in Privacy View without the level: as before' );
+			$level( 'aggregate' );                                             // the level was turned on while the turn waited
+			$this->assertSame( 'gone', $this->runs() );
+			$this->assertSame( array( array(), array() ), array( $this->turns, $this->replies() ) );
+		} finally {
+			Zdz_Test_Agg::down();
+		}
 	}
 
 	public function test_a_failed_turn_says_so_once_and_frees_the_thread(): void {
@@ -738,6 +767,15 @@ final class AssistantMessageRepliesTest extends TestCase {
 		$this->assertSame( array( 'role' => 'assistant', 'content' => 'Noted.' ), $history[3] );
 		$this->assertSame( 'Three jobs are on Friday.', $history[4]['content'] );
 
+		// notes from an answer whose figures came from an old copy say how old they are, however short they are cut
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-ledger-periods.php';
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-copy-first.php';
+		$aged = $db->session( self::ROBIN, 'May' );
+		$db->said_in_chat( $aged, self::ROBIN, 'user', 'Sales in May?' );
+		$old  = $db->said_in_chat( $aged, self::ROBIN, 'assistant', str_repeat( 'word ', 400 ) . "\n\n" . ZANA_Copy_Age::line( 'Mon, Jun 15, 9:00 am UTC' ) );
+		$GLOBALS['zdz_test_user_meta'][ self::ROBIN ][ ZIM_DM_Send::SOURCES_META ] = array( $m1 => array( 's' => $aged, 'm' => $old ) );
+		$this->assertStringEndsWith( ' … ' . ZANA_Copy_Age::TAG . 'Mon, Jun 15, 9:00 am UTC]', ZANA_PV_DM_Agent::chat_notes( self::ROBIN, $rows ) );
+
 		// a thread's own notes are never read back as one of its chats
 		$notes_chat = $this->turns[0][1];
 		$GLOBALS['zdz_test_user_meta'][ self::ROBIN ][ ZIM_DM_Send::SOURCES_META ] = array( $m1 => array( 's' => $notes_chat, 'm' => 0 ) );
@@ -799,7 +837,7 @@ final class AssistantMessageRepliesTest extends TestCase {
 		}
 		$app = (string) file_get_contents( $inc . 'app.php' );
 		foreach ( array( 'answer-rules', 'fact-starters', 'style-memory', 'pv-dm-agent', 'drafts-page' ) as $f ) {
-			$this->assertStringContainsString( "require_once ZANA_DIR . 'includes/class-zana-" . $f . ".php';", $app );
+			$this->assertStringContainsString( "zdz_app_file( ZANA_DIR . 'includes/class-zana-" . $f . ".php' );", $app );
 			$this->assertFileExists( $inc . 'includes/class-zana-' . $f . '.php' );
 		}
 		$this->assertStringContainsString( 'ZANA_PV_DM_Agent::boot();', $app );

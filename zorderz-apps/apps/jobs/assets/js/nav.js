@@ -3,21 +3,19 @@
  *
  * Injects a "Jobs" item into the theme's main nav (.bnav) right after "Apps",
  * mirroring how other apps inject nav items. Tapping it opens the
- * Jobs app via the theme's global openApp('jobs'). Also hides the legacy
- * bug-report trigger from the bar (moved out of the bottom nav per the Jobs
- * rebuild). Self-contained in the plugin so the theme needs no edit.
+ * Jobs app via the theme's global openApp('jobs').
  *
  * Idempotent; re-tries because .bnav / other plugins' nav items can render late.
  *
  * @package Zorderz\Jobs
- * @since 1.2.0
  */
 (function () {
 	'use strict';
 
 	var cfg = window.zjobNav || {};
 	// Kiosk / no-access users never get the Jobs nav (a shared device is not a person; the server still gates).
-	if (cfg.canSeeJobs === false) { return; }
+	// WordPress hands a script's settings over as text: no is "", yes is "1".
+	if ('canSeeJobs' in cfg && !cfg.canSeeJobs) { return; }
 
 	function drawIcons() {
 		if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -71,7 +69,9 @@
 		window.openApp('projects');
 		return true;
 	}
-	if (!openProjectLink()) {
+	// Asked for before its panel is on the page, the app would open behind the home screen: then it waits for the panels.
+	var drawn = document.querySelector('.dash-widget-container[data-app-id="projects"]');
+	if (!drawn || !openProjectLink()) {
 		document.addEventListener('zdz_widgets_rendered', function once() {
 			document.removeEventListener('zdz_widgets_rendered', once);
 			openProjectLink();

@@ -9,7 +9,7 @@
  *
  * Every count is for ONE period: leads created in it, each lead's status now (won, lost, cancelled, open). "How many did
  * we win last month" also gets the leads closed won in that month, whenever they came in. For a group the billing
- * system also tags, the same dates' estimates and invoices with that label are given beside the CRM's count (dollars
+ * system also tags, the same dates' estimates and invoices with that label are given beside the CRM's count (money
  * only with the revenue right).
  *
  * Recognised by rule with an allow-list of words: a word this reader does not know ("leads in <town>", "leads for
@@ -131,12 +131,12 @@ class ZANA_Lead_Sources {
 			return true;
 		}
 		// a person: "how many leads does <name> have"
-		$skip = array_merge( array( 'we', 'you', 'i', 'it', 'our', 'the', 'they', 'that', 'this', 'crm' ), self::group_words() );
+		$skip = array_merge( array( 'we', 'you', 'i', 'it', 'our', 'the', 'they', 'that', 'this', 'crm' ), ZANA_Identity::service_words(), self::group_words() );
 		$skip = implode( '|', array_map( function ( $w ) { return preg_quote( $w, '/' ) . '\b'; }, $skip ) );
 		if ( preg_match( '/\b(?:does|did|has|have)\s+(?!' . $skip . ')[a-z]+\s+(?:have|had|got|get|gotten|bring|brought|generate|generated|close|closed|win|won)\b/', $m ) ) {
 			return true;
 		}
-		if ( preg_match( '/\b(?:worth|values?|valued|pipeline|revenue|sales|sold|money|dollars?|\$|income|profit|spend|spent|cost|costs|cpl|roi|budget|cpa|price)\b/', $m ) ) {
+		if ( preg_match( '/\b(?:worth|values?|valued|pipeline|revenue|sales|sold|money|dollars?|euros?|income|profit|spend|spent|cost|costs|cpl|roi|budget|cpa|price)\b/', $m ) ) {
 			return true;
 		}
 		if ( preg_match( '/\b(?:vs\.?|versus|compared?|comparison|than|difference|trend|growth|grow|change|up or down|better|worse)\b/', $m ) ) {
@@ -153,7 +153,7 @@ class ZANA_Lead_Sources {
 		if ( ! preg_match_all( '/\b(?:from|via|through|by way of|off|out of)\s+(?:the\s+|our\s+|a\s+)?([a-z][a-z\'-]*(?:\s+[a-z][a-z\'-]*){0,2})/', $m, $r ) ) {
 			return false;
 		}
-		$ok = '/^(?:in|during|for|over|within|to|and|or|so far|the past|past|last|this|since|our|each|every|all|no source|each source|every source|all sources|which source|what source|source|sources|nutshell|the crm|crm|this year|last year|this month|last month|today|yesterday|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|20\d\d|q[1-4])\b/';
+		$ok = '/^(?:in|during|for|over|within|to|and|or|so far|the past|past|last|this|since|our|each|every|all|no source|each source|every source|all sources|which source|what source|source|sources|(?:the )?(?:' . ZANA_Identity::service_alt() . ')|this year|last year|this month|last month|today|yesterday|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|20\d\d|q[1-4])\b/';
 		foreach ( $r[1] as $phrase ) {
 			$phrase = trim( $phrase );
 			if ( preg_match( $ok, $phrase ) ) {
@@ -207,7 +207,7 @@ class ZANA_Lead_Sources {
 			. 'in|from|for|during|on|via|through|with|the|our|all|a|an|were|was|are|is|there|been|so|far|what|what\'s|whats|where|which|'
 			. 'by|per|each|every|source|sources|channel|channels|breakdown|break|down|it|them|best|top|most|and|or|to|only|just|'
 			. 'win|wins|won|close|closing|closed|conversion|conversions|convert|converted|rate|rates|lost|cancelled|canceled|open|still|active|pending|'
-			. 'can|tell|me|give|show|please|know|nutshell|crm|now|currently|altogether|overall)$/';
+			. 'can|tell|me|give|show|please|know|' . ZANA_Identity::service_alt() . '|now|currently|altogether|overall)$/';
 		$left = array();
 		foreach ( preg_split( '/[^a-z0-9\']+/', $rest, -1, PREG_SPLIT_NO_EMPTY ) as $w ) {
 			if ( ! preg_match( $ok, $w ) ) {
@@ -366,7 +366,7 @@ class ZANA_Lead_Sources {
 	/* ─────────────────────────── answering ─────────────────────────── */
 
 	protected static function n( $v ): string {
-		return number_format( (int) $v );
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (int) $v ) : number_format( (int) $v );
 	}
 
 	protected static function plural( $n, string $one, string $many ): string {
@@ -425,7 +425,7 @@ class ZANA_Lead_Sources {
 	}
 
 	/**
-	 * The answer, whole (markdown). $ctx: ZANA_Ledger_Access context (dollars with company rights, percentages likewise).
+	 * The answer, whole (markdown). $ctx: ZANA_Ledger_Access context (money with company rights, percentages likewise).
 	 */
 	public static function answer( array $f, array $ctx ): string {
 		$f       = array_merge( array( 'groups' => array(), 'period' => null, 'status' => '', 'by_month' => false, 'breakdown' => true ), $f );

@@ -4,8 +4,8 @@
  * from a file, without ever holding the whole document in memory.
  *
  * The vulnerability feed is one JSON object keyed by advisory id and runs to well over
- * 100 MB. Decoding it whole inside a web or cron request, on a PHP worker with a few hundred
- * megabytes and a request wall of about a minute, is how a cron job becomes an outage.
+ * 100 MB. Decoded whole, it would need more memory than a PHP worker usually has and more time
+ * than a web or cron request usually gets.
  *
  * How: a byte scanner that tracks only "inside a string?" and the nesting depth, jumping over
  * uninteresting bytes with strcspn() (so the PHP loop runs once per quote or bracket, not once

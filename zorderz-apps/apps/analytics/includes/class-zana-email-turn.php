@@ -2,12 +2,11 @@
 /**
  * ZANA_Email_Turn — "is this turn about WRITING AN EMAIL, and is it a follow-up to one?" Pure decisions.
  *
- * Three things go wrong without it. A pasted customer question with a reply request at the end ("…Please advise,
- * thank you. And write the email to riley@example.com") reads like a multi-part research question; "check my past sent
- * emails to figure out how I write these" reads like a mailbox recall (wrong job: it answers "here are your emails"
- * and drafts nothing); and "try again" / "write it differently" carry no email word, so the drafting rules and the
- * business's voice are never loaded and the redo comes back as plain, unsigned text. This class is the one place
- * those decisions are made. ZANA_Mail_Compose is used when present.
+ * Three kinds of message are easy to misread. A pasted customer question with a reply request at the end ("…Please
+ * advise, thank you. And write the email to riley@example.com") looks like a question of many parts; "check my past sent
+ * emails to figure out how I write these" looks like a search of the mailbox; and "try again" / "write it differently"
+ * carry no email word, though the drafting rules and the business's voice belong to them. This class is the one place
+ * where those decisions are made. ZANA_Mail_Compose is used when present.
  *
  * @package Zorderz\Analytics
  */
@@ -150,7 +149,7 @@ class ZANA_Email_Turn {
 
 	/** Another app's action — those own their fast paths. */
 	public static function is_other_action( string $msg ): bool {
-		return (bool) preg_match( '/\b(schedul\w*|book\s+(?:an?|the|her|him|them)|appointments?|reschedul\w*|calendar|estimates?|invoices?|leads?|nutshell|crm|jobs?|projects?|commissions?|surveys?|exclude|assign|working|available|availability|free\s+(?:on\s+)?(?:mon|tue|wed|thu|fri|sat|sun|today|tomorrow|this|next)\w*)\b|\bdm\s+@|\bpost\s+(?:this\s+)?to\s+#/i', $msg );
+		return (bool) preg_match( '/\b(schedul\w*|book\s+(?:an?|the|her|him|them)|appointments?|reschedul\w*|calendar|estimates?|invoices?|leads?|' . ZANA_Identity::service_alt() . '|jobs?|projects?|commissions?|surveys?|exclude|assign|working|available|availability|free\s+(?:on\s+)?(?:mon|tue|wed|thu|fri|sat|sun|today|tomorrow|this|next)\w*)\b|\bdm\s+@|\bpost\s+(?:this\s+)?to\s+#/i', $msg );
 	}
 
 	/** A question (not a request), or a request to SEE / FIND something — those keep their own routes. */
@@ -262,8 +261,9 @@ class ZANA_Email_Turn {
 	 * Remove the business's own name before keyword tests: a business name that contains an ordinary word ("Best",
 	 * "Count", "Sum") is a NAME, not a request to total something up or count — a pasted email signed "<name> / <business>"
 	 * must not read as a count request. The names come from the Business Profile (trading, legal and short names);
-	 * only a Capitalised or ALL-CAPS spelling counts, as a name is written, and never right before a product or sales
-	 * word ("what were <name> door sales" stays a count). With no profile, nothing is removed.
+	 * only a Capitalised or ALL-CAPS spelling counts, as a name is written, and never right before a sales word or one of
+	 * the catalog's trade words (ZDZ_Ask_Phrases)
+	 * word ("what were <name> widget sales" stays a count). With no profile, nothing is removed.
 	 */
 	public static function without_company_name( string $msg ): string {
 		$re = self::company_name_re();
@@ -306,7 +306,12 @@ class ZANA_Email_Turn {
 			return '';
 		}
 		uksort( $alts, function ( $a, $b ) { return strlen( (string) $b ) - strlen( (string) $a ); } );
-		return '/\b(?:' . implode( '|', $alts ) . ')(?:\s+(?:Company|COMPANY|company|Co|CO)\.?)?\b(?!s)(?!\s+(?:doors?|repairs?|sales?|jobs?|installs?|orders?|count|counts))/';
+		$sales = 'repairs?|sales?|jobs?|installs?|orders?|counts?';
+		if ( class_exists( 'ZDZ_Ask_Phrases' ) ) {
+			$trade = ZDZ_Ask_Phrases::trade_alt();
+			$sales = '' !== $trade ? $trade . '|' . $sales : $sales;
+		}
+		return '/\b(?:' . implode( '|', $alts ) . ')(?:\s+(?:Company|COMPANY|company|Co|CO)\.?)?\b(?!s)(?!\s+(?:' . $sales . '))/';
 	}
 
 	/**

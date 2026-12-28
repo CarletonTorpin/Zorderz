@@ -38,8 +38,8 @@ require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-contacts.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-core-freshbooks.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-core-nutshell.php';
 foreach ( array( 'ledger-rules', 'ledger-enrich', 'ledger-store', 'ledger', 'ledger-access', 'ledger-periods', 'ledger-figures',
-	'lead-sources', 'ledger-answers', 'ledger-reports', 'billing-gaps', 'home-figures', 'quick-answers', 'ledger-shadow', 'invoice-state',
-	'invoice-doc' ) as $zdz_test_ldg_part ) {
+	'identity', 'email-turn', 'lead-sources', 'ledger-answers', 'ledger-reports', 'billing-gaps', 'home-figures', 'quick-answers', 'invoice-state',
+	'invoice-doc', 'my-figures', 'pay-methods', 'stage-times', 'doc-route', 'customer-block' ) as $zdz_test_ldg_part ) {
 	require_once ZANA_DIR . 'includes/class-zana-' . $zdz_test_ldg_part . '.php';
 }
 
@@ -238,7 +238,7 @@ function zdz_test_ldg_reset(): void {
 	ZANA_Ledger_Answers::$ready       = true;
 	ZANA_Ledger_Answers::$cities      = array( 'Riverton', 'Midvale' );
 	ZANA_Ledger_Answers::$zips        = array( '10001' );
-	ZANA_Ledger_Answers::$categories  = array( 'gate' => 'Gates', 'fence' => 'Fencing' );
+	ZANA_Ledger_Answers::$categories  = array( 'lamp' => 'Lamps', 'rug' => 'Rugs' );
 	ZANA_Ledger_Answers::$relabelling = false;
 	ZANA_Lead_Sources::$ready     = true;
 	ZANA_Home_Figures::$now       = gmmktime( 15, 0, 0, 6, 15, 2026 );
@@ -251,7 +251,6 @@ function zdz_test_ldg_reset(): void {
 	ZANA_Invoice_Doc::$sharer     = null;
 	ZANA_Invoice_Doc::$ledger     = null;
 	ZANA_Invoice_Doc::$breadth    = function () { return null; };
-	ZANA_Ledger_Shadow::reset();
 	unset( $GLOBALS['zdz_test_filters']['zana_quick_routes'], $GLOBALS['zdz_test_filters']['zana_crm_app_note_patterns'], $GLOBALS['zdz_test_filters']['zana_crm_contact_note_patterns'], $GLOBALS['zdz_test_filters']['zdz_contact_note_opening'] );
 }
 

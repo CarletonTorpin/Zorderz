@@ -23,19 +23,26 @@
  *
  * ON SAVE the create route resolves the token → origin and passes it to
  * ZSCH_Appointments::create(); the origin is read from the token, NEVER from the
- * request body. claim() is single-USE (deleted on read) and single-USER (bound to
- * the actor who minted it) — a token presented by another user is refused (IDOR).
+ * request body. A token is single-USER (bound to the actor who minted it: one
+ * presented by another user is refused, IDOR) and single-USE: peek() reads it, and
+ * release() spends it once the save has succeeded, so a save that is refused for a
+ * bad time can be corrected and sent again. claim() does both at once.
  * Even so, the receiver RE-DERIVES its own gate: the born-linked write re-runs both
  * of Jobs' fail-closed gates (Zjob_Schedule_Context::on_created → attach()).
  *
- * The Core-default token TTL is 2h, so a token outlives a slow save.
- * The authoritative value is Jobs' Zjob_Schedule_Context::token_ttl(); this reads
- * it when present and otherwise the same `zdz_compose_context_token_ttl` filter, so
- * the TTL is never a second hardcode of an already-configurable value.
+ * THE BOOKING SHEET (ZSCH_Booking) uses the same contract through compose() and
+ * stash_sheet(): there the whole cleaned bundle stays on the server, so what the
+ * visit is for and where it is are never the page's to say.
  *
- * Ships EMPTY: names no company/person/product/place/provider; seeds nothing.
+ * A TEST PROJECT'S bundle carries `pv_test`, the Privacy View account's id, set by
+ * the contributor. It is read from a bundle composed here or claimed by its token,
+ * never from a request. Only the booking sheet may use one: this editor road
+ * refuses it, and nothing of it is stashed or sent back.
  *
- * @since 1.9.0 (scheduler 1.7.1 → 1.8.0 in the Zorderz arc)
+ * How long a token lasts is Jobs' to say (Zjob_Schedule_Context::token_ttl(), two hours
+ * unless the `zdz_compose_context_token_ttl` filter says otherwise); without Jobs the same
+ * filter is asked here.
+ *
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -56,7 +63,7 @@ class Zsch_Intake {
 	/**
 	 * The REST entry — POST zorderz/v1/scheduler/intake  { ns, ref_id }.
 	 * can_write is enforced by the route's permission_callback; the actor is
-	 * re-derived from the session here (never from the body — INV-Session).
+	 * re-derived from the session here (never from the body).
 	 *
 	 * @param WP_REST_Request $req
 	 * @return WP_REST_Response|array
@@ -88,46 +95,52 @@ class Zsch_Intake {
 			return array( 'ok' => false, 'error' => 'bad_args' );
 		}
 
-		// Fire the compose contract. The context's origin comes from the launch;
-		// the CONTRIBUTOR re-gates the actor and decides what (if anything) to
-		// return. The origin is trusted only here (hook payload), never a body.
-		$context = array( 'ns' => $ns, 'ref_id' => $ref, 'actor' => $actor );
-		$bundle  = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_compose_context', array(), $context ) : array();
-		$bundle  = is_array( $bundle ) ? $bundle : array();
+		$bundle = self::compose( $ns, $ref, $actor );
 
-		// The trusted origin to stash: what the contributor echoed back, else the
-		// launch pair. (A contributor that declined leaves the bundle empty; we
-		// still stash the launch origin so a blank editor can be saved & linked.)
-		$origin = ( isset( $bundle['origin'] ) && is_array( $bundle['origin'] ) )
-			? array(
-				'ns'     => (string) ( $bundle['origin']['ns'] ?? $ns ),
-				'ref_id' => (string) ( $bundle['origin']['ref_id'] ?? $ref ),
-			)
-			: array( 'ns' => $ns, 'ref_id' => $ref );
-
-		// A refusal (already booked) needs no token — the UI jumps to the existing
-		// appointment. Never leak anything beyond the id + the date.
-		if ( ! empty( $bundle['refused'] ) ) {
+		// A test Project's visit is the booking sheet's alone.
+		if ( ! empty( $bundle['pv_test'] ) ) {
 			return array(
-				'ok'      => true,
-				'refused' => (string) $bundle['refused'],
-				'appt_id' => (int) ( $bundle['appt_id'] ?? 0 ),
-				'when'    => isset( $bundle['when'] ) ? (string) $bundle['when'] : null,
+				'ok'    => false,
+				'error' => class_exists( 'ZSCH_PV_Test' ) ? ZSCH_PV_Test::w_book_only() : __( 'That could not be done from here.', 'zorderz' ),
+				'code'  => 'zsch_pv_book_only',
 			);
 		}
 
-		// SANITIZE every prefill field (a contributor is another plugin). The
-		// whitelist STRUCTURALLY excludes any money key — none can pass.
-		$prefill = self::sanitize_prefill( ( isset( $bundle['prefill'] ) && is_array( $bundle['prefill'] ) ) ? $bundle['prefill'] : array() );
-		$facts   = self::sanitize_facts( ( isset( $bundle['facts'] ) && is_array( $bundle['facts'] ) ) ? $bundle['facts'] : array() );
+		// A refusal (already booked) needs no token — the UI jumps to the existing
+		// appointment. Never leak anything beyond the id, the date and the sentence.
+		if ( '' !== $bundle['refused'] ) {
+			return array(
+				'ok'      => true,
+				'refused' => $bundle['refused'],
+				'appt_id' => $bundle['appt_id'],
+				'when'    => $bundle['when'],
+				'error'   => $bundle['error'],
+			);
+		}
+
+		if ( $bundle['told_no'] ) {
+			return array( 'ok' => false, 'error' => $bundle['error'] );
+		}
+
+		// The origin to stash: a contributor that stayed silent leaves the bundle empty,
+		// and the launch origin is still kept, so a blank editor can be saved & linked.
+		$origin  = $bundle['origin'];
+		$prefill = $bundle['prefill'];
+		$facts   = $bundle['facts'];
 
 		// Free-slot suggestion — LOCAL reads only.
 		$suggest = class_exists( 'Zsch_Suggest' )
 			? Zsch_Suggest::open_slots( $actor, array(
 				'duration_min' => (int) ( $prefill['duration_min'] ?? 0 ),
-				'owner_id'     => (int) ( $prefill['owner_id'] ?? 0 ),
+				'owner_id'     => $bundle['suggest']['user_id'] > 0 ? $bundle['suggest']['user_id'] : (int) ( $prefill['owner_id'] ?? 0 ),
 			) )
 			: array();
+
+		// The editor says whose calendar the visit goes on, so it is told only of
+		// somebody this person may book: for anyone else the visit stays their own.
+		if ( ! class_exists( 'ZSCH_Appointments' ) || ! ZSCH_Appointments::may_set_owner( $actor, (int) $prefill['owner_id'], 'shared' ) ) {
+			$prefill['owner_id'] = 0;
+		}
 
 		// Stash the origin (+ actor) under an opaque, single-user token. The origin
 		// NEVER reaches the client.
@@ -150,11 +163,125 @@ class Zsch_Intake {
 	}
 
 	/**
+	 * Ask the contributors about one origin, and clean what they answer.
+	 *
+	 * The context's origin comes from the launch; the CONTRIBUTOR re-gates the
+	 * actor and decides what (if anything) to return. `ok` is true only when one
+	 * gave a prefill: nobody answering, a Project this person may not open and a
+	 * Project that is already booked all come back not ok, with one sentence.
+	 *
+	 * @param string $ns
+	 * @param string $ref
+	 * @param int    $actor the acting user (server-derived).
+	 * @return array{ok:bool,told_no:bool,error:string,refused:string,appt_id:int,when:?string,origin:array,prefill:array,suggest:array,facts:array,pv_test?:int}
+	 */
+	public static function compose( string $ns, string $ref, int $actor ): array {
+		$raw = function_exists( 'apply_filters' )
+			? apply_filters( 'zdz_compose_context', array(), array( 'ns' => $ns, 'ref_id' => $ref, 'actor' => $actor ) )
+			: array();
+		$raw = is_array( $raw ) ? $raw : array();
+
+		$text   = function_exists( 'sanitize_text_field' ) ? 'sanitize_text_field' : 'trim';
+		$origin = ( isset( $raw['origin'] ) && is_array( $raw['origin'] ) ) ? $raw['origin'] : array();
+		$given  = isset( $raw['prefill'] ) && is_array( $raw['prefill'] ) && $raw['prefill'];
+		$out    = array(
+			'ok'      => false,
+			'told_no' => array_key_exists( 'ok', $raw ) && empty( $raw['ok'] ), // a contributor said no in words, rather than staying silent
+			'error'   => call_user_func( $text, (string) ( is_scalar( $raw['error'] ?? '' ) ? ( $raw['error'] ?? '' ) : '' ) ),
+			'refused' => call_user_func( $text, (string) ( is_scalar( $raw['refused'] ?? '' ) ? ( $raw['refused'] ?? '' ) : '' ) ),
+			'appt_id' => max( 0, (int) ( $raw['appt_id'] ?? 0 ) ),
+			'when'    => isset( $raw['when'] ) && is_scalar( $raw['when'] ) ? call_user_func( $text, (string) $raw['when'] ) : null,
+			'origin'  => array(
+				'ns'     => (string) ( $origin['ns'] ?? $ns ),
+				'ref_id' => (string) ( $origin['ref_id'] ?? $ref ),
+			),
+			// SANITIZE every prefill field (a contributor is another plugin). The
+			// whitelist STRUCTURALLY excludes any money key — none can pass.
+			'prefill' => self::sanitize_prefill( $given ? $raw['prefill'] : array() ),
+			'suggest' => array( 'user_id' => max( 0, (int) ( is_array( $raw['suggest'] ?? null ) ? ( $raw['suggest']['user_id'] ?? 0 ) : 0 ) ) ),
+			'facts'   => self::sanitize_facts( ( isset( $raw['facts'] ) && is_array( $raw['facts'] ) ) ? $raw['facts'] : array() ),
+		);
+
+		$pv = $raw['pv_test'] ?? 0;
+		$pv = ( is_int( $pv ) || ( is_string( $pv ) && preg_match( '/^\d{1,20}$/', $pv ) ) ) ? max( 0, (int) $pv ) : 0; // an id, nothing else
+		if ( $pv > 0 ) {
+			$out['pv_test'] = $pv;
+		}
+
+		if ( '' !== $out['refused'] || $out['told_no'] ) {
+			$out['error'] = '' !== $out['error'] ? $out['error'] : __( 'That cannot be booked from here.', 'zorderz' );
+			return $out;
+		}
+		$out['ok'] = $given;
+		if ( ! $given && '' === $out['error'] ) {
+			$out['error'] = __( 'That is not available on your account.', 'zorderz' );
+		}
+		if ( $given && ! ZSCH_Time_Ask::may_book( $actor, $out['origin']['ns'], $out['origin']['ref_id'] ) ) {
+			$out['ok']      = false;
+			$out['told_no'] = true;
+			$out['error']   = ZSCH_Time_Ask::not_yours_to_book();
+		}
+		return $out;
+	}
+
+	/**
+	 * Keep a composed bundle for the booking sheet, whole, under a token of its own.
+	 *
+	 * @return string the token, or '' when none could be made.
+	 */
+	public static function stash_sheet( array $bundle, int $actor ): string {
+		if ( $actor <= 0 || empty( $bundle['ok'] ) ) {
+			return '';
+		}
+		return self::stash( array(
+			'origin'  => $bundle['origin'],
+			'actor'   => $actor,
+			'created' => time(),
+			'sheet'   => $bundle,
+		) );
+	}
+
+	/**
+	 * What a token holds, for the person it was made for, without spending it:
+	 * `origin` {ns, ref_id}, and `sheet` (the whole bundle) for a booking sheet's.
+	 * Empty when it is missing, expired, or somebody else's (IDOR).
+	 *
+	 * @return array{origin?:array{ns:string,ref_id:string},sheet?:array}
+	 */
+	public static function peek( string $token, int $actor ): array {
+		$token = self::normalize_token( $token );
+		if ( '' === $token || $actor <= 0 || ! function_exists( 'get_transient' ) ) {
+			return array();
+		}
+		$payload = get_transient( self::TRANSIENT_PREFIX . $token );
+		if ( ! is_array( $payload ) || (int) ( $payload['actor'] ?? 0 ) !== $actor ) {
+			return array();
+		}
+		$ns  = (string) ( $payload['origin']['ns'] ?? '' );
+		$ref = (string) ( $payload['origin']['ref_id'] ?? '' );
+		if ( '' === $ns || '' === $ref ) {
+			return array();
+		}
+		$out = array( 'origin' => array( 'ns' => $ns, 'ref_id' => $ref ) );
+		if ( isset( $payload['sheet'] ) && is_array( $payload['sheet'] ) ) {
+			$out['sheet'] = $payload['sheet'];
+		}
+		return $out;
+	}
+
+	/** Spend a token after the save it was for has succeeded. Only its own person can. */
+	public static function release( string $token, int $actor ): void {
+		if ( self::peek( $token, $actor ) && function_exists( 'delete_transient' ) ) {
+			delete_transient( self::TRANSIENT_PREFIX . self::normalize_token( $token ) );
+		}
+	}
+
+	/**
 	 * Claim the origin for a token — single-USE (deleted on read) and single-USER
 	 * (bound to the minting actor). Returns the origin `{ns, ref_id}` or an EMPTY
 	 * array when the token is missing, expired, or presented by another user
-	 * (IDOR). The create route calls this on save; the origin is never read from
-	 * the request body.
+	 * (IDOR). For a caller whose save cannot fail after this; the create route
+	 * uses peek() and release().
 	 *
 	 * @param string $token
 	 * @param int    $actor
@@ -240,13 +367,23 @@ class Zsch_Intake {
 		$s_area = function_exists( 'sanitize_textarea_field' ) ? 'sanitize_textarea_field' : 'trim';
 
 		$out = array(
-			'title'        => isset( $p['title'] ) ? call_user_func( $s_text, (string) $p['title'] ) : '',
-			'location'     => isset( $p['location'] ) ? call_user_func( $s_text, (string) $p['location'] ) : '',
-			'body'         => isset( $p['body'] ) ? call_user_func( $s_area, (string) $p['body'] ) : '',
-			'owner_id'     => isset( $p['owner_id'] ) ? max( 0, (int) $p['owner_id'] ) : 0,
-			'duration_min' => isset( $p['duration_min'] ) ? max( 0, (int) $p['duration_min'] ) : 0,
-			'attendees'    => array(),
+			'title'                => isset( $p['title'] ) ? call_user_func( $s_text, (string) $p['title'] ) : '',
+			'location'             => isset( $p['location'] ) ? call_user_func( $s_text, (string) $p['location'] ) : '',
+			'body'                 => isset( $p['body'] ) ? call_user_func( $s_area, (string) $p['body'] ) : '',
+			'owner_id'             => isset( $p['owner_id'] ) ? max( 0, (int) $p['owner_id'] ) : 0,
+			'duration_min'         => isset( $p['duration_min'] ) ? max( 0, (int) $p['duration_min'] ) : 0,
+			'attendees'            => array(),
+			// What the visit IS: an estimate visit, or the install. The contributor knows the Project's stage.
+			'kind'                 => 'visit' === ( $p['kind'] ?? '' ) ? 'visit' : 'install',
+			// People already on the job, as accounts.
+			'participant_user_ids' => array(),
 		);
+		foreach ( is_array( $p['participant_user_ids'] ?? null ) ? $p['participant_user_ids'] : array() as $uid ) {
+			$uid = is_scalar( $uid ) ? (int) $uid : 0;
+			if ( $uid > 0 && ! in_array( $uid, $out['participant_user_ids'], true ) && count( $out['participant_user_ids'] ) < 20 ) {
+				$out['participant_user_ids'][] = $uid;
+			}
+		}
 
 		// Attendees: valid emails only (never a money value, never free text).
 		if ( isset( $p['attendees'] ) && is_array( $p['attendees'] ) ) {
@@ -259,16 +396,22 @@ class Zsch_Intake {
 			$out['attendees'] = array_values( array_unique( $emails ) );
 		}
 
-		// The 1.11.0 inferred-date seat: an optional concrete start/end wall-clock a
-		// contributor may suggest (a human still confirms). Whitelisted + sanitized.
-		if ( isset( $p['start_local'] ) ) {
-			$out['start_local'] = call_user_func( $s_text, (string) $p['start_local'] );
-		}
-		if ( isset( $p['end_local'] ) ) {
-			$out['end_local'] = call_user_func( $s_text, (string) $p['end_local'] );
+		// An optional start and end, in local time, that a contributor may suggest
+		// (a person still confirms). Anything that is not one is left out.
+		foreach ( array( 'start_local', 'end_local' ) as $k ) {
+			if ( isset( $p[ $k ] ) ) {
+				$out[ $k ] = self::local_time( $p[ $k ] );
+			}
 		}
 
 		return $out;
+	}
+
+	/** 'Y-m-d H:i' or 'Y-m-d H:i:s' (a T between them is fine) as 'Y-m-d H:i:s', else ''. */
+	private static function local_time( $v ): string {
+		return is_scalar( $v ) && preg_match( '/^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/', trim( (string) $v ), $m )
+			? $m[1] . ' ' . $m[2] . ':' . $m[3] . ':00'
+			: '';
 	}
 
 	/** Sanitize the ≤4 context chips; label/value text only, no money. */

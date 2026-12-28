@@ -104,12 +104,6 @@ class ZKV_Viewer {
 		exit;
 	}
 
-	/** The path of the current request (no query), e.g. "/vault/x". */
-	public static function request_path() {
-		$p = wp_parse_url( isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '', PHP_URL_PATH ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- unslashed and cut to its path by wp_parse_url(); used for route matching only.
-		return is_string( $p ) ? untrailingslashit( $p ) : '';
-	}
-
 	/**
 	 * What kind of preview a file gets.
 	 *
@@ -252,7 +246,7 @@ class ZKV_Viewer {
 			'home'   => $home,
 		);
 		if ( 'pdf' === $kind ) {
-			// Pdf.js is ES modules only: the library is import()ed and the worker is a module too.
+			// pdf.js comes as ES modules: the library is import()ed, and its worker is a module too.
 			$cfg = array_merge( $cfg, self::pdfjs_urls() );
 		}
 		$n = ' nonce="' . esc_attr( $nonce ) . '"';
@@ -292,9 +286,9 @@ class ZKV_Viewer {
 </head>
 <body>
 <header class="bar">
-	<button type="button" id="zkv-back" aria-label="Back">&#8249; Back</button>
+	<button type="button" id="zkv-back">&#8249; <?php esc_html_e( 'Back', 'zorderz' ); ?></button>
 	<h1><?php echo esc_html( $title ); ?></h1>
-	<?php if ( ! $missing ) : ?><a href="<?php echo esc_url( $dl_url ); ?>" download>Download</a><?php endif; ?>
+	<?php if ( ! $missing ) : ?><a href="<?php echo esc_url( $dl_url ); ?>" download><?php esc_html_e( 'Download', 'zorderz' ); ?></a><?php endif; ?>
 </header>
 <main id="zkv-doc">
 <?php if ( 'image' === $kind ) : ?>
@@ -304,17 +298,17 @@ class ZKV_Viewer {
 <?php elseif ( 'audio' === $kind ) : ?>
 	<audio class="media" src="<?php echo esc_url( $raw_url ); ?>" controls></audio>
 <?php elseif ( $missing ) : ?>
-	<p class="note"><strong>The original file is missing on the server.</strong> Ask whoever looks after the Vault to upload it again.<?php echo '' !== $text ? ' Below is the text the Vault read from it when it was added.' : ''; ?></p>
+	<p class="note"><strong><?php esc_html_e( 'The original file is missing on the server.', 'zorderz' ); ?></strong> <?php echo esc_html( __( 'Ask whoever looks after the Vault to upload it again.', 'zorderz' ) . ( '' !== $text ? ' ' . __( 'Below is the text the Vault read from it when it was added.', 'zorderz' ) : '' ) ); ?></p>
 	<?php if ( '' !== $text ) : ?><div class="text"><?php echo esc_html( $text ); ?></div><?php endif; ?>
 <?php elseif ( 'text' === $kind ) : ?>
 	<?php if ( '' !== $text ) : ?>
-		<p class="note">Text of this file as the Vault read it. Use Download for the original.</p>
+		<p class="note"><?php esc_html_e( 'Text of this file as the Vault read it. Use Download for the original.', 'zorderz' ); ?></p>
 		<div class="text"><?php echo esc_html( $text ); ?></div>
 	<?php else : ?>
-		<div class="status">There is no preview for this kind of file.<br><a class="dl" href="<?php echo esc_url( $dl_url ); ?>" download>Download the file</a></div>
+		<div class="status"><?php esc_html_e( 'There is no preview for this kind of file.', 'zorderz' ); ?><br><a class="dl" href="<?php echo esc_url( $dl_url ); ?>" download><?php esc_html_e( 'Download the file', 'zorderz' ); ?></a></div>
 	<?php endif; ?>
 <?php else : ?>
-	<div class="status" id="zkv-status">Loading…</div>
+	<div class="status" id="zkv-status"><?php esc_html_e( 'Loading…', 'zorderz' ); ?></div>
 	<div id="zkv-pages"></div>
 <?php endif; ?>
 </main>
@@ -362,7 +356,7 @@ class ZKV_Viewer {
 	}, function () { fallback(noViewer); });
 
 	function show(pdfjsLib) {
-	// IsEvalSupported:false — defence in depth against script from a crafted font
+	// isEvalSupported: false, a second guard against script from a crafted font
 	// (CVE-2024-4367, fixed upstream); the page's CSP has no 'unsafe-eval' either.
 	pdfjsLib.getDocument({ url: CFG.raw, withCredentials: true, isEvalSupported: false }).promise.then(function (pdf) {
 		var n = pdf.numPages;
@@ -387,7 +381,7 @@ class ZKV_Viewer {
 					slot.style.aspectRatio = base.width + ' / ' + base.height;
 					var cssW = slot.clientWidth || 800;
 					var scale = (cssW / base.width) * dpr;
-					var max = 12e6; // pixels per page canvas: keeps an iPad inside its memory
+					var max = 12e6; // pixels of one page's drawing: a tablet's memory holds it
 					if (base.width * base.height * scale * scale > max) {
 						scale = Math.sqrt(max / (base.width * base.height));
 					}

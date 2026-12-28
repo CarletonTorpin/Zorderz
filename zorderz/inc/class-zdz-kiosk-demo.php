@@ -55,8 +55,7 @@
  *           the logged-in cookie gone, the auth cookie's token still finds
  *           the record (token()).
  *
- * Upgrading from the account-wide record in user meta: an active record is
- * copied onto the one sign-in it was bound to, or onto EVERY session of that
+ * A site that had 1.x keeps one record for the whole account in user meta: an active one is copied onto the one sign-in it was bound to, or onto EVERY session of that
  * admin when it was not bound (each device that was in Demo Mode stays in it,
  * with the same PIN, and can now leave it on its own), then deleted.
  *
@@ -69,13 +68,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_Kiosk_Demo {
 
-	/** User-meta key of the earlier account-wide record. Read only to migrate it, then deleted. */
+	/** User-meta key a site that had 1.x may hold: one record for the whole account. Read only to move it, then deleted. */
 	const META_KEY = 'zdz_kiosk_demo';
 
 	/** The key of the demo record inside a device's login-session record. */
 	const SESSION_KEY = 'zdz_kiosk_demo';
 
-	/** Option set to '2' once every legacy account-wide record has been moved onto sessions. */
+	/** Option set to '2' once every account-wide record of 1.x has been moved onto sessions. */
 	const STORE_OPTION = 'zdz_kiosk_demo_store';
 
 	/** Wrong PINs in a row before exit locks. */
@@ -90,7 +89,7 @@ class ZDZ_Kiosk_Demo {
 	/** True once we have actually switched identity this request. */
 	private static $switched = false;
 
-	/** Users whose legacy record was already looked for this request. */
+	/** Users whose 1.x record was already looked for this request. */
 	private static $migrated = array();
 
 	/** The General account id this request actually runs as (0 when not switched). */
@@ -114,7 +113,7 @@ class ZDZ_Kiosk_Demo {
 		// admin is cached in $current_user and the filter never runs. On 'init' (priority 0) re-resolve once.
 		add_action( 'init', array( __CLASS__, 'ensure_switch_applied' ), 0 );
 
-		// Move any earlier account-wide record onto sessions, once.
+		// A site that had 1.x: move its account-wide records onto sessions, once.
 		add_action( 'init', array( __CLASS__, 'maybe_migrate_all' ), 1 );
 
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
@@ -199,7 +198,7 @@ class ZDZ_Kiosk_Demo {
 		return '';
 	}
 
-	/** The demo record for this device, or [] (moves a legacy account-wide record first). */
+	/** The demo record for this device, or [] (moves a 1.x account-wide record first). */
 	public static function device_state( int $uid, ?string $token = null ): array {
 		$token = null === $token ? self::token() : $token;
 		if ( $uid <= 0 || '' === $token || ! class_exists( 'WP_Session_Tokens' ) ) {
@@ -299,10 +298,10 @@ class ZDZ_Kiosk_Demo {
 		return is_array( $back ) && isset( $back[ self::SESSION_KEY ] ) && $back[ self::SESSION_KEY ] === $state;
 	}
 
-	// ── Upgrade from the account-wide record ──────────────────
+	// ── A site that had 1.x: from the account-wide record to sessions ──────────────────
 
 	/**
-	 * A legacy record on this user: if it was active, put it on EVERY one of their sessions (every device that was
+	 * A 1.x record on this user: if it was active, put it on EVERY one of their sessions (every device that was
 	 * in Demo Mode stays in it — fail closed), then delete the user meta. Inactive leftovers are just deleted.
 	 */
 	public static function maybe_migrate_user( int $uid ): ?array {
@@ -310,11 +309,11 @@ class ZDZ_Kiosk_Demo {
 			return null;
 		}
 		self::$migrated[ $uid ] = true;
-		$legacy = get_user_meta( $uid, self::META_KEY, true );
-		if ( '' === $legacy || false === $legacy || null === $legacy ) {
+		$old = get_user_meta( $uid, self::META_KEY, true );
+		if ( '' === $old || false === $old || null === $old ) {
 			return null;
 		}
-		if ( ! is_array( $legacy ) || empty( $legacy['active'] ) || empty( $legacy['pin_hash'] ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+		if ( ! is_array( $old ) || empty( $old['active'] ) || empty( $old['pin_hash'] ) || ! class_exists( 'WP_Session_Tokens' ) ) {
 			delete_user_meta( $uid, self::META_KEY ); // an inactive leftover
 			return null;
 		}
@@ -322,34 +321,34 @@ class ZDZ_Kiosk_Demo {
 			// A session store we cannot list. Never drop the record (fail closed): each device
 			// signed in before the upgrade copies it into its own session on its next request; after 14 days
 			// (longer than any sign-in lasts) the account-wide record is deleted.
-			self::migrate_into_this_session( $uid, $legacy );
+			self::migrate_into_this_session( $uid, $old );
 			return null;
 		}
 		if ( ! self::lock( $uid ) ) {
 			// Busy. The record stays and this request runs in Demo Mode from it (fail closed); the
 			// next request tries the move again.
 			unset( self::$migrated[ $uid ] );
-			return self::legacy_record( $legacy );
+			return self::old_record( $old );
 		}
 		try {
 			self::fresh( $uid );
 			// Read the record again under the lock: a request that waited must not put back a record
 			// another request already moved (and whose Demo Mode may since have been ended with the PIN).
-			$legacy = get_user_meta( $uid, self::META_KEY, true );
-			if ( ! is_array( $legacy ) || empty( $legacy['active'] ) || empty( $legacy['pin_hash'] ) ) {
+			$old = get_user_meta( $uid, self::META_KEY, true );
+			if ( ! is_array( $old ) || empty( $old['active'] ) || empty( $old['pin_hash'] ) ) {
 				return null;
 			}
 			$sessions = (array) self::raw_sessions( $uid );
 			// A record bound to the one sign-in that started it goes to that sign-in only (if it has ended, the record
 			// is stale and is dropped); an unbound record goes to every sign-in of the account (fail closed).
-			$bound = (string) ( $legacy['session'] ?? '' );
+			$bound = (string) ( $old['session'] ?? '' );
 			$only  = '' !== $bound ? hash( 'sha256', $bound ) : '';
 			foreach ( $sessions as $verifier => $session ) {
 				if ( '' !== $only && ! hash_equals( $only, (string) $verifier ) ) {
 					continue;
 				}
 				if ( is_array( $session ) && ! isset( $session[ self::SESSION_KEY ] ) ) {
-					$sessions[ $verifier ][ self::SESSION_KEY ] = self::legacy_record( $legacy );
+					$sessions[ $verifier ][ self::SESSION_KEY ] = self::old_record( $old );
 				}
 			}
 			update_user_meta( $uid, 'session_tokens', $sessions );
@@ -361,7 +360,7 @@ class ZDZ_Kiosk_Demo {
 	}
 
 	/** The custom-store path of the migration: this device only, once, and only a sign-in from before the upgrade. */
-	private static function migrate_into_this_session( int $uid, array $legacy ) {
+	private static function migrate_into_this_session( int $uid, array $old ) {
 		$at = (int) get_option( self::STORE_OPTION . '_at', 0 );
 		if ( ! $at ) {
 			$at = time();
@@ -373,7 +372,7 @@ class ZDZ_Kiosk_Demo {
 			$session = $manager->get( $token );
 			if ( is_array( $session ) && empty( $session['zdz_kiosk_demo_carried'] ) && (int) ( $session['login'] ?? 0 ) <= $at ) {
 				$session['zdz_kiosk_demo_carried'] = 1;
-				$session[ self::SESSION_KEY ]     = self::legacy_record( $legacy );
+				$session[ self::SESSION_KEY ]     = self::old_record( $old );
 				$manager->update( $token, $session );
 			}
 		}
@@ -382,19 +381,19 @@ class ZDZ_Kiosk_Demo {
 		}
 	}
 
-	private static function legacy_record( array $legacy ): array {
+	private static function old_record( array $old ): array {
 		return array(
 			'active'         => true,
-			'pin_hash'       => (string) $legacy['pin_hash'],
-			'target_user_id' => (int) ( $legacy['target_user_id'] ?? 0 ),
-			'started_at'     => (string) ( $legacy['started_at'] ?? current_time( 'mysql' ) ),
+			'pin_hash'       => (string) $old['pin_hash'],
+			'target_user_id' => (int) ( $old['target_user_id'] ?? 0 ),
+			'started_at'     => (string) ( $old['started_at'] ?? current_time( 'mysql' ) ),
 			'device'         => 'carried over from an earlier version',
 			'fails'          => 0,
 			'locked_until'   => 0,
 		);
 	}
 
-	/** Once per site: move every legacy record (also for admins who never come back, so no PIN hash lingers). */
+	/** Once per site: move every 1.x record (also for admins who never come back, so no PIN hash lingers). */
 	public static function maybe_migrate_all() {
 		if ( '2' === get_option( self::STORE_OPTION ) ) {
 			return;
@@ -613,7 +612,7 @@ class ZDZ_Kiosk_Demo {
 
 		$target = self::get_target_user_id();
 		if ( ! $target ) {
-			return new WP_Error( 'no_kiosk_user', 'There is no shared General account to switch to. An administrator needs to create one (role General, Shared Kiosk).', array( 'status' => 409 ) );
+			return new WP_Error( 'no_kiosk_user', 'There is no shared General account to switch to. An administrator needs to create one (role: ' . self::kiosk_role_label() . ').', array( 'status' => 409 ) );
 		}
 		if ( ! self::is_kiosk_account( $target, $admin_uid ) ) {
 			return new WP_Error( 'self_target', 'The General account must be a plain shared login, not an administrator.', array( 'status' => 409 ) );
@@ -731,6 +730,12 @@ class ZDZ_Kiosk_Demo {
 		) );
 	}
 
+	/** What the business calls the shared device's role. */
+	private static function kiosk_role_label(): string {
+		$labels = class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'get_role_labels' ) ? ZDZ_User_Roles::get_role_labels() : array();
+		return (string) ( $labels['zdz_general'] ?? 'General (Shared Kiosk)' );
+	}
+
 	/** STATUS for this device. */
 	public static function rest_status() {
 		$admin_uid = self::resolve_real_user_id();
@@ -740,7 +745,7 @@ class ZDZ_Kiosk_Demo {
 			'active'           => (bool) $active,
 			'kiosk_user_id'    => self::$switched ? get_current_user_id() : 0,
 			'real_admin_id'    => (int) $admin_uid,
-			'kiosk_role_label' => 'General (Shared Kiosk)',
+			'kiosk_role_label' => self::kiosk_role_label(),
 			'started_at'       => $state['started_at'] ?? null,
 			'locked_until'     => (int) ( $state['locked_until'] ?? 0 ),
 		) );

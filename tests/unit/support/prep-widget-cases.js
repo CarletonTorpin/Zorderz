@@ -49,32 +49,38 @@ var document = { createElement: function (tag) { return new El(tag); }, getEleme
 var visible = /var ATC_VISIBLE = (\d+);/.exec(src);
 if (!visible) { throw new Error('widget.js no longer says how many jobs it shows before "Show more"'); }
 
-var names = ['esc', 'hide', 'show', 'fmtIn', 'pageMargin', 'marginLabel', 'isShopCard', 'cardJobKey', 'wrapWithAssign', 'buildInternalCard', 'renderApprovedEmpty',
-  'renderApprovedToCut', 'pageStockLabel', 'shopJobRef', 'renderNestingSVG', 'ioAttr', 'ioHoursText', 'ioCardLine'];
-var colours = { meshBg: '#aaa', cutLine: '#111', grungy: '#777', label: '#000' };
-var body = 'var ATC_VISIBLE = ' + visible[1] + ';\n' +
+var swatch = /var SWATCH = \{[^}]*\};/.exec(src), ink = /var PAGE_BG = [^;]*;/.exec(src);
+if (!swatch || !ink) { throw new Error('widget.js has no SWATCH or no PAGE_BG'); }
+
+var names = ['paletteFor', 'esc', 'hide', 'show', 'fmtIn', 'pageMargin', 'marginLabel', 'isShopCard', 'shopRights', 'inPrivacyView', 'cardJobKey', 'wrapWithAssign', 'buildInternalCard', 'renderApprovedEmpty',
+  'renderApprovedToCut', 'pageStockLabel', 'shopJobRef', 'renderNestingSVG', 'ioAttr', 'ioHoursText', 'ioCardLine',
+  'calcTotalSqFt', 'materialFeet', 'deliverableSizes', 'asCut', 'installLineFor', 'installLine', 'buildSyncNoteBody', 'drawingHighIn', 'buildPrintCSS', 'rowSize', 'kindLabel', 'renderMeasurementsEditor', 'colorChoice', 'gradeSet', 'gradeChoice', 'rollSplit', 'rollName', 'rowRoll', 'rollWords'];
+var body = swatch[0] + '\n' + ink[0] + '\nvar ATC_VISIBLE = ' + visible[1] + ';\n' +
   'function $(id) { return document.getElementById(id); }\n' +
+  'function drawReaderNotes() {}\n' +
+  'function drawColorLine() {}\nvar window = {};\n' +
   'function planInternal() {} function openAssign() {} function setErr() {}\n' +
   'function buildApprovedCard(j) { var e = document.createElement("i"); e.job = j.job_key || ("lead:" + j.lead_id); return e; }\n' +
   names.map(lift).join('\n') + '\nreturn {' + names.map(function (n) { return n + ':' + n; }).join(',') + '};';
 
 function widget(canManage) {
-  return new Function('document', 'zprepWidgetData', 'PALETTE', body)(document, { canManage: canManage }, { grey: colours, black: colours, pageBg: '#fff', dim: '#555' });
+  return new Function('document', 'zprepWidgetData', 'state', body)(document, { canManage: canManage, version: '1', user: { name: 'Sam' } }, state);
 }
 function flat(el) {
   return { tag: el.tag, cls: el.className, attrs: el.attrs, html: el.html, text: el.text, kids: el.children.map(flat), job: el.job };
 }
 
-var out = {};
+var out = {}, state = { plan: null, customer: {} };
 var w = widget(false);
 
-var roll = { color: 'grey', roll_width_in: 48, sheet_length: 40, grungy_margin: 0.5, linear_feet: 3.33, pieces: [{ x: 0, y: 0, w: 20, h: 15, label: '20×15', kind: 'custom' }] };
-var sheet = { color: 'grey', roll_width_in: 24, sheet_length: 32, grungy_margin: 0, stock_sheet: { w: 24, l: 32 }, linear_feet: 2.67, pieces: roll.pieces };
+var roll = { color: 'grey', roll_width_in: 48, sheet_length: 40, rough_edge: 0.5, linear_feet: 3.33, pieces: [{ x: 0, y: 0, w: 20, h: 15, label: '20×15', kind: 'custom' }] };
+var sheet = { color: 'grey', roll_width_in: 24, sheet_length: 32, rough_edge: 0, stock_sheet: { w: 24, l: 32 }, linear_feet: 2.67, pieces: roll.pieces };
 out.labels = [w.pageStockLabel(roll), w.pageStockLabel(sheet)];
 out.svg = { roll: w.renderNestingSVG(roll, false, {}), sheet: w.renderNestingSVG(sheet, false, {}) };
-var roll1 = Object.assign({}, roll, { grungy_margin: 1 }), roll0 = Object.assign({}, roll, { grungy_margin: 0 });
+var roll1 = Object.assign({}, roll, { rough_edge: 1 }), roll0 = Object.assign({}, roll, { rough_edge: 0 });
 out.margins = { one: w.renderNestingSVG(roll1, false, {}), zero: w.renderNestingSVG(roll0, false, {}),
   quarter: w.marginLabel(0.25), unset: w.pageMargin({ roll_width_in: 48 }) };
+out.colours = { dark: w.paletteFor('Black'), light: w.paletteFor('white'), unknown: w.paletteFor('sea foam'), none: w.paletteFor('') };
 out.refs = [w.shopJobRef({ kind: 'internal', ref_code: 'INT-GEN-26-001' }), w.shopJobRef({ kind: 'internal' }), w.shopJobRef({ kind: 'remake', remake_id: 7 }), w.shopJobRef(null)];
 out.shop = [w.isShopCard({ kind: 'internal' }), w.isShopCard({ kind: 'remake' }), w.isShopCard({ lead_id: 5 }), w.isShopCard(null)];
 out.hours = [w.ioHoursText(1.5), w.ioHoursText('2.256'), w.ioHoursText(0), w.ioHoursText('soon')];
@@ -116,5 +122,30 @@ out.list = {
   none: list([])
 };
 out.visible = Number(visible[1]);
+
+// The note of a finished job: a sheet made longer by hand counts as it is now, and every size is named.
+state.plan = {
+  pages: [{ roll_width_in: 72, color: 'white', sheet_length: 48 }, { roll_width_in: 72, color: 'white', sheet_length: 48 }, { roll_width_in: 48, color: 'black', sheet_length: 30 }],
+  material_cost: { rolls: [{ label: '72" White', width: 72, color: 'white', feet: 6.92 }, { label: '48" Black', width: 48, color: 'black', feet: 2.5 }] },
+  deliverables: [
+    { label: 'Panel', qty: 5, dimensions: { '20" × 30"': 2, '10" × 12"': 3 } },
+    { label: 'Cover', qty: 1, dimensions: { '8" × 8"': 1 } },
+    { label: 'Ready one', qty: 3, not_cut: true, dimensions: { '4" × 4"': 1, '5" × 5"': 2 } }
+  ]
+};
+out.note = w.buildSyncNoteBody();
+// What is said about later notes on the lead, above the rows.
+function later(ai) {
+  page = { 'zprep-w-measurements': new El('div') };
+  state.ai = ai; state.appliedAdjustments = true; state.measurements = [{ kind: 'custom', qty: 2, width_in: 10, height_in: 12, color: 'white' }];
+  w.renderMeasurementsEditor();
+  return page['zprep-w-measurements'].innerHTML;
+}
+out.later = [later({ withheld: 0 }), later({ withheld: 1 }), later(null)];
+// How high a drawing is printed: what its page leaves it.
+var line = function (n) { return Array.from({ length: n }, function () { return { qty: 2, label: 'Panel', dims: '20" × 30"' }; }); };
+out.high = [w.drawingHighIn([{ deliverables: line(1) }]), w.drawingHighIn([{ deliverables: line(1) }, { deliverables: line(6) }]),
+  w.drawingHighIn([{ deliverables: line(1) }], state.plan.deliverables.slice(2)), w.drawingHighIn([{ deliverables: line(40) }])];
+out.printCss = w.buildPrintCSS(3.2);
 
 process.stdout.write(JSON.stringify(out));

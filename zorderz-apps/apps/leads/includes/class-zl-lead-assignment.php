@@ -1,42 +1,16 @@
 <?php
 /**
- * ZL Lead Assignment — per-lead ownership, kept by the app.
+ * ZL_Lead_Assignment: whose lead it is, and who may act on it.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHAT THIS IS
- * ─────────────────────────────────────────────────────────────────────────────
- * This class makes a user of the app the owner of a lead, and makes that
- * ownership the **source of truth for assignment** — the app's own checkable data,
- * usable with NO Nutshell account. (Nutshell remains authoritative only for the
- * CRM pipeline *stage*; that's a separate concern.)
+ * A lead's owner is a user of the app (assigned_user_id), put there by an administrator or an operator, or when a search is
+ * filed as a group. This app decides it: a read of the CRM never changes it, and the app works with no CRM login at all.
+ * Where the lead stands in the sales pipeline is the CRM's to know.
  *
- * The model, per the CRM-integration best practice "choose one system as master
- * and use a source flag to prevent overwrites":
- *   • the app owns WHO the lead is assigned to + the rep's task state.
- *   • Nutshell owns the pipeline stage (advanced automatically on Nutshell).
- *   • Default data flow is app → Nutshell (push); we never let a CRM read
- *     overwrite the app's assignment.
+ * An administrator or an operator may act on any lead, a salesperson only on their own (current_user_can_act_on_lead()),
+ * and the shared device on none: it is not a person.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * AUTHORITATIVE vs. FUZZY
- * ─────────────────────────────────────────────────────────────────────────────
- * Assignment going forward is EXPLICIT: an admin picks a WP user; we store that
- * user id on the lead row (assigned_user_id) with a timestamp and the assigning
- * admin. We do NOT infer ownership from a fuzzy name/initial match at act-time.
- *
- * The legacy fuzzy resolver (ZL_Lead_Interaction::resolve_salesperson_code) maps
- * a *code* like "NW" → a user by username/display-name/initials. That fuzziness
- * is fine for a one-time BACKFILL SEED of pre-existing rows (backfill_from_batches)
- * but is deliberately NOT the authoritative path. New leads get an explicit owner.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * SECURITY: the ownership gate (closes a real gap)
- * ─────────────────────────────────────────────────────────────────────────────
- * Today several rep-facing handlers authorize on "any app user" (zdz_access_app).
- * current_user_can_act_on_lead() is the gate the handlers should call: an admin/
- * operator may act on any lead; a salesperson may act ONLY on a lead assigned to
- * them. On the shared kiosk (zdz_general) the per-user lead view is suppressed —
- * a kiosk is not "a salesperson" (most-restrictive-wins).
+ * A salesperson's CODE is the letters by which the CRM and the settings page know them; resolve_code_to_user() finds the
+ * user it stands for.
  *
  * @package Zorderz\Leads
  */
@@ -158,15 +132,16 @@ class ZL_Lead_Assignment {
 		if ( $user_id <= 0 ) {
 			return 0;
 		}
-		$where = array( 'assigned_user_id = %d' );
-		$args  = array( $user_id );
+		// A dropped lead is never counted, nor one of a Privacy View account's test (except for that account).
+		$where = array( 'assigned_user_id = %d', "contact_status <> 'dropped'",
+			"NOT EXISTS ( SELECT 1 FROM {$wpdb->prefix}zl_batches bt WHERE bt.id = {$wpdb->prefix}zl_leads.batch_id AND bt.pv_test > 0 AND bt.pv_test <> %d )" );
+		$args  = array( $user_id, $user_id );
 
 		if ( ! empty( $opts['pending_only'] ) ) {
 			$where[] = "contact_status = 'pending'";
 		}
 		if ( ! empty( $opts['new_today'] ) ) {
-			// Site-local midnight boundary (consistent with the Analytics tz fix):
-			// compare assigned_at (stored UTC) against today's local-midnight in UTC.
+			// since midnight where the site is; assigned_at is kept in UTC
 			$midnight_local = current_time( 'Y-m-d' ) . ' 00:00:00';
 			$midnight_utc   = get_gmt_from_date( $midnight_local );
 			$where[]        = 'assigned_at >= %s';
@@ -245,8 +220,7 @@ class ZL_Lead_Assignment {
 			}
 		}
 
-		// Audit trail via the theme's admin-dashboard logger when available
-		// (the same audit log the rest of the platform writes to).
+		// the platform's audit log
 		if ( $assigned > 0 && class_exists( '\Zorderz\ZDZ_Admin_Dashboard' )
 			&& method_exists( '\Zorderz\ZDZ_Admin_Dashboard', 'log_action' ) ) {
 			\Zorderz\ZDZ_Admin_Dashboard::log_action(
@@ -266,29 +240,136 @@ class ZL_Lead_Assignment {
 		return array( 'success' => true, 'assigned' => $assigned, 'error' => '' );
 	}
 
+	/**
+	 * Give leads to somebody, or take them from whoever has them ($assignee 0), with everything that follows: a dropped lead is
+	 * left out, each lead's trail says from whom to whom, and the CRM is told where it is told of assignments. The app's Assign
+	 * and the chat's both come here.
+	 *
+	 * @param int[] $lead_ids
+	 * @return array { success:bool, assigned:int, error:string }
+	 */
+	public static function give( array $lead_ids, int $assignee, int $actor ): array {
+		global $wpdb;
+		$no = static function ( string $error ): array {
+			return array( 'success' => false, 'assigned' => 0, 'error' => $error );
+		};
+		if ( ! self::is_lead_admin( $actor ) ) {
+			return $no( __( 'Only administrators and operators can assign leads.', 'zorderz' ) );
+		}
+
+		// Who each lead had (its event says from whom to whom).
+		$before = array();
+		foreach ( array_chunk( array_values( array_unique( array_filter( array_map( 'intval', $lead_ids ) ) ) ), 500 ) as $chunk ) {
+			foreach ( (array) $wpdb->get_results( $wpdb->prepare(
+				"SELECT id, batch_id, assigned_user_id FROM {$wpdb->prefix}zl_leads WHERE contact_status <> 'dropped' AND id IN (" . implode( ',', array_fill( 0, count( $chunk ), '%d' ) ) . ')',
+				...$chunk ), ARRAY_A ) as $r ) {
+				$before[ (int) $r['id'] ] = $r;
+			}
+		}
+		$lead_ids = array_values( array_intersect( array_map( 'intval', $lead_ids ), array_keys( $before ) ) );
+
+		// A Privacy View account assigns only its own test's leads, to itself or its administrator; and nobody gives a lead to
+		// such an account.
+		if ( ZL_Lead_Groups::pv_on( $actor ) ) {
+			if ( ! ZL_Lead_Groups::pv_may_assign( $before, $assignee, $actor ) ) {
+				return $no( __( 'This account works only with its own test searches.', 'zorderz' ) );
+			}
+		} elseif ( $assignee > 0 && ZL_Lead_Groups::pv_on( $assignee ) ) {
+			return $no( __( 'Pick someone who uses the app.', 'zorderz' ) );
+		}
+
+		$result = self::assign( $lead_ids, $assignee, $actor );
+		if ( empty( $result['success'] ) ) {
+			return $result;
+		}
+		if ( (int) $result['assigned'] > 0 ) {
+			ZL_Lead_Groups::on_assign( $before, $assignee, $actor );
+			if ( $assignee > 0 && function_exists( 'zl_usage' ) ) {
+				// One per press, whatever the number of leads; an unassign (0) is not an assignment, and a person's id is not an
+				// item's number, so no number.
+				zl_usage( 'leads_assigned' );
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * The people leads can be given to, by name: whoever works leads and is a person of the business's own.
+	 *
+	 * @return array<int,object> users
+	 */
+	public static function people(): array {
+		return array_values( array_filter( (array) get_users( array(
+			'role__in' => array( 'zdz_owner', 'zdz_admin', 'zdz_operator', 'zdz_sales' ),
+			'orderby'  => 'display_name',
+			'order'    => 'ASC',
+			'number'   => 200,
+		) ), static function ( $u ): bool {
+			// a Privacy View account and the shared device are never given leads
+			return ! ZL_Lead_Groups::pv_on( (int) $u->ID ) && ! self::is_kiosk( (int) $u->ID );
+		} ) );
+	}
+
+	/**
+	 * Whom words name: "me", a salesperson's code, a whole name, or a first name only one of them has. Never a guess.
+	 *
+	 * @return array{ id:int, name:string, among:string[] } id 0 when nobody is meant for sure; among: the names it could be
+	 */
+	public static function person_named( string $words, int $asker ): array {
+		$words  = trim( (string) preg_replace( '/\s+/u', ' ', $words ) );
+		$people = self::people();
+		$yes    = static function ( $u ): array {
+			return array( 'id' => (int) $u->ID, 'name' => (string) $u->display_name, 'among' => array() );
+		};
+		$fits   = array();
+		foreach ( '' !== $words ? $people : array() as $u ) {
+			if ( preg_match( '/^(?:me|myself|i)$/i', $words ) ? (int) $u->ID === $asker : 0 === strcasecmp( trim( (string) $u->display_name ), $words ) ) {
+				return $yes( $u );
+			}
+		}
+		if ( preg_match( '/^[\p{L}\p{N}]{1,5}$/u', $words ) ) {
+			$id = self::resolve_code_to_user( strtoupper( $words ), true );
+			foreach ( $people as $u ) {
+				if ( $id > 0 && (int) $u->ID === $id ) {
+					return $yes( $u );
+				}
+			}
+		}
+		foreach ( '' !== $words ? $people : array() as $u ) {
+			$name = trim( (string) $u->display_name );
+			if ( 0 === strcasecmp( (string) strtok( $name, ' ' ), $words ) || 0 === stripos( $name, $words . ' ' ) ) {
+				$fits[] = $u;
+			}
+		}
+		if ( 1 === count( $fits ) ) {
+			return $yes( $fits[0] );
+		}
+		return array( 'id' => 0, 'name' => '', 'among' => array_map( static function ( $u ) {
+			return (string) $u->display_name;
+		}, $fits ? $fits : $people ) );
+	}
+
 	/* ═══════════════════════════════════════════════════════════════════════
-	 * CODE ↔ USER MAP (hardened; used for backfill + admin convenience)
+	 * WHO A CODE STANDS FOR
 	 * ═══════════════════════════════════════════════════════════════════════ */
 
 	/**
-	 * Resolve a salesperson CODE (e.g. "NW") to a WP user id, explicitly.
-	 * Order of authority (most explicit first):
-	 *   1. A user whose 'zl_salesperson_code' meta EXACTLY equals the code.
-	 *   2. A user whose 'zdz_salesperson_initials' meta exactly equals the code.
-	 *   3. (last resort) the legacy fuzzy resolver's inverse — username match.
-	 * Returns 0 if unresolved. This is intentionally stricter than the legacy
-	 * fuzzy resolver: exact-meta wins, fuzzy is the final fallback only.
+	 * The user a salesperson's code stands for, or 0:
+	 *   1. the one whose own Leads code it is ('zl_salesperson_code');
+	 *   2. else the one whose initials it is ('zdz_salesperson_initials'), then whose party code ('zdz_party_code');
+	 *   3. else the one ZL_Lead_Interaction::resolve_salesperson_code() finds it for, by login or display name.
 	 *
 	 * @param string $code
+	 * @param bool   $exact Only by the code on the person's own account (1 and 2): what decides whose a search is to file or
+	 *                      delete, since login and display names can be changed.
 	 * @return int WP user id, or 0.
 	 */
-	public static function resolve_code_to_user( string $code ): int {
+	public static function resolve_code_to_user( string $code, bool $exact = false ): int {
 		$code = trim( $code );
 		if ( $code === '' ) {
 			return 0;
 		}
 
-		// 1. Exact zl_salesperson_code meta.
 		$users = get_users( array(
 			'meta_key'   => 'zl_salesperson_code',
 			'meta_value' => $code,
@@ -299,21 +380,19 @@ class ZL_Lead_Assignment {
 			return (int) $users[0];
 		}
 
-		// 2. Exact zdz_salesperson_initials meta (case-insensitive compare).
-		$users = get_users( array(
-			'meta_key'   => 'zdz_salesperson_initials',
-			'meta_value' => $code,
-			'number'     => 1,
-			'fields'     => 'ID',
-		) );
-		if ( ! empty( $users ) ) {
-			return (int) $users[0];
+		foreach ( array( 'zdz_salesperson_initials', 'zdz_party_code' ) as $key ) {
+			$users = get_users( array(
+				'meta_key'   => $key,
+				'meta_value' => $code,
+				'number'     => 1,
+				'fields'     => 'ID',
+			) );
+			if ( ! empty( $users ) ) {
+				return (int) $users[0];
+			}
 		}
 
-		// 3. Legacy fuzzy fallback (username/display-name) — only as a last resort
-		//    for backfill. We invert ZL_Lead_Interaction::resolve_salesperson_code
-		//    by scanning candidate app users and asking what code each resolves to.
-		if ( class_exists( 'ZL_Lead_Interaction' )
+		if ( ! $exact && class_exists( 'ZL_Lead_Interaction' )
 			&& method_exists( 'ZL_Lead_Interaction', 'resolve_salesperson_code' ) ) {
 			$candidates = get_users( array( 'fields' => 'ID', 'number' => 200 ) );
 			foreach ( $candidates as $uid ) {
@@ -328,78 +407,4 @@ class ZL_Lead_Assignment {
 		return 0;
 	}
 
-	/**
-	 * One-time backfill: seed assigned_user_id for rows still NULL, from each
-	 * lead's batch salesperson code. Idempotent (only touches NULL rows), never
-	 * overwrites an explicit assignment. Returns the number of rows seeded.
-	 *
-	 * @return int
-	 */
-	public static function backfill_from_batches(): int {
-		global $wpdb;
-
-		// Pull distinct (batch_id, code) for batches whose leads still lack an owner.
-		$rows = $wpdb->get_results(
-			"SELECT DISTINCT b.id AS batch_id, b.assigned_to AS code
-			 FROM {$wpdb->prefix}zl_batches b
-			 INNER JOIN {$wpdb->prefix}zl_leads l ON l.batch_id = b.id
-			 WHERE l.assigned_user_id IS NULL
-			   AND b.assigned_to IS NOT NULL AND b.assigned_to <> ''",
-			ARRAY_A
-		);
-		if ( empty( $rows ) ) {
-			// Nothing to seed (a new site, or every lead already has an owner): the deferred
-			// marker is cleared here too, or the next request would run this query again.
-			if ( empty( $wpdb->last_error ) ) {
-				delete_option( 'zl_assignment_backfill_pending' );
-			}
-			return 0;
-		}
-
-		$seeded     = 0;
-		$code_cache = array(); // code → user id (avoid re-resolving)
-		$now_utc    = current_time( 'mysql', true );
-
-		foreach ( $rows as $r ) {
-			$code     = (string) $r['code'];
-			$batch_id = (int) $r['batch_id'];
-			if ( ! array_key_exists( $code, $code_cache ) ) {
-				$code_cache[ $code ] = self::resolve_code_to_user( $code );
-			}
-			$uid = (int) $code_cache[ $code ];
-			if ( $uid <= 0 ) {
-				continue; // leave NULL (admin-only) when unresolved
-			}
-			// Only seed rows still NULL for this batch (idempotent).
-			$seeded += (int) $wpdb->query( $wpdb->prepare(
-				"UPDATE {$wpdb->prefix}zl_leads
-				 SET assigned_user_id = %d, assigned_at = %s, assigned_by = 0
-				 WHERE batch_id = %d AND assigned_user_id IS NULL",
-				$uid, $now_utc, $batch_id
-			) );
-		}
-
-		// Clear any deferred marker now that we've run.
-		delete_option( 'zl_assignment_backfill_pending' );
-
-		return $seeded;
-	}
-
-	/**
-	 * Run a deferred backfill if the migration marked one pending (the helper
-	 * wasn't loaded at upgrade time). Cheap no-op otherwise. Hook on init.
-	 *
-	 * @return void
-	 */
-	public static function maybe_run_deferred_backfill(): void {
-		if ( get_option( 'zl_assignment_backfill_pending' ) ) {
-			$seeded = self::backfill_from_batches();
-			if ( $seeded > 0 ) {
-				error_log( 'ZL: deferred assignment backfill seeded ' . (int) $seeded . ' lead(s).' );
-			}
-		}
-	}
 }
-
-// Run any deferred backfill once classes are loaded (cheap guarded check).
-add_action( 'init', array( 'ZL_Lead_Assignment', 'maybe_run_deferred_backfill' ), 20 );

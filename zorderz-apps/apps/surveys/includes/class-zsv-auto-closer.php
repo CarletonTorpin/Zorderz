@@ -2,8 +2,7 @@
 /**
  * Zorderz Surveys — grace-window auto-close sweep.
  *
- * Structural twin of the review checker: a self-scheduling daily cron plus a manual
- * AJAX escape hatch. The actual decisioning (and the SAFETY FLOOR — never system-Won
+ * A daily cron that schedules itself, plus a manual AJAX run for an administrator. The actual decisioning (and the SAFETY FLOOR — never system-Won
  * without human review) lives in ZSV_Survey_Manager::auto_close_stale_leads(). This
  * class only wires the trigger and builds a CRM-only manager.
  *

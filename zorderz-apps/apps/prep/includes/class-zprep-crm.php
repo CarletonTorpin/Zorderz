@@ -1,15 +1,12 @@
 <?php
 /**
- * Zorderz Prep — CRM adapter.
+ * Zorderz Prep: what Prep reads from the CRM and writes to it, through the site's one client for it (ZDZ_Core_Nutshell).
  *
- * ALL CRM transport goes through the shared ZDZ_Core_Nutshell client (one credential +
- * transport authority); this class adds only the prep-domain logic on top:
- *   - find the lead(s) for a job, and pick/assemble its measurement block,
- *   - list leads sitting in the configurable "ready to cut" pipeline stage,
- *   - write the cut-completion note and advance/promote the pipeline stage,
- * all recognising the neutral, VERSIONED data-contract blocks defined in app.php. Nothing
- * hardcodes a block string inline, and the product-line gate is the configurable QUEUE
- * (tag/subtype).
+ *   - the lead(s) of a job, and its measurements out of their notes;
+ *   - the leads in the business's "ready to cut" stage;
+ *   - the note that a job is cut, and the step to the next stage.
+ *
+ * The headings of those notes are in app.php; which leads are prep work is ZPREP_Settings::job_in_queue()'s to say.
  *
  * @package Zorderz\Prep
  */
@@ -18,12 +15,24 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zprep-notes.php'; // which note on a lead is which
+
 class ZPREP_Crm {
+
+	/** The headings and the closing rule of the text the reader is given. Prep's own words: ZPREP_Reader_Cover sends them as written. */
+	const BASE_HEAD   = '=== BASE MEASUREMENTS (primary block — source of truth for sizes) ===';
+	const ADJUST_HEAD = '=== ADJUSTMENT NOTES (apply these to the base — they may add, remove, recolour, or re-size items) ===';
+	const ADJUST_RULE = 'When an adjustment changes a quantity or colour, the FINAL quantities you output MUST reflect the adjustment, not the base alone. Record what you changed in that item\'s notes field.';
+
+	/** The CRM's own number for the kind of activity logged when a job is cut; 0: the first kind it has. */
+	const ACTIVITY_OPT = 'zprep_crm_activity_type_id';
 
 	/** @var object|null Shared CRM client (ZDZ_Core_Nutshell) or null when unconfigured. */
 	private $core;
 
 	private array $last_trace          = array();
+	/** @var bool did the last list_leads_by_stage() fill its whole page? Then there may be more leads than it holds. */
+	private bool $more                 = false;
 	private string $last_advance_status = '';
 
 	public function __construct() {
@@ -34,12 +43,13 @@ class ZPREP_Crm {
 		return null !== $this->core;
 	}
 
-	public function get_last_trace(): array {
-		return $this->last_trace;
+	/** May there be more leads in the cut stage than the last list held? */
+	public function may_be_more(): bool {
+		return $this->more;
 	}
 
-	public function get_last_advance_status(): string {
-		return $this->last_advance_status;
+	public function get_last_trace(): array {
+		return $this->last_trace;
 	}
 
 	/** Delegate one RPC to the shared client. Returns result array/scalar or null. */
@@ -51,100 +61,62 @@ class ZPREP_Crm {
 	}
 
 	/* ================================================================
-	 * DATA-CONTRACT recognition (versioned; legacy aliases accepted)
+	 * WHICH NOTE IS WHICH
 	 * ================================================================ */
 
-	/** True when a note body carries the inbound MEASUREMENTS contract block. */
+	/** Does the note hold a job's measurements? */
 	public function note_has_measurements( string $note ): bool {
-		if ( '' === $note ) {
-			return false;
-		}
-		if ( stripos( $note, ZPREP_CONTRACT_MEAS_MARKER ) !== false && stripos( $note, ZPREP_CONTRACT_MEAS_MARKER2 ) !== false ) {
-			return true;
-		}
-		$dep = zprep_contract_deprecated_aliases();
-		foreach ( (array) ( $dep['meas'] ?? array() ) as $alias ) {
-			if ( '' !== $alias && stripos( $note, $alias ) !== false && stripos( $note, ZPREP_CONTRACT_MEAS_MARKER2 ) !== false ) {
-				return true;
-			}
-		}
-		return false;
+		return ZPREP_Notes::has_measurements( $note );
 	}
 
-	/** True when a note body is one of OUR machine-written cut-completion logs. */
+	/** Is the note one Prep wrote when a job was cut? */
 	public function is_machine_cut_note( string $note ): bool {
-		if ( stripos( $note, ZPREP_CONTRACT_CUT_COMPLETE ) !== false ) {
-			return true;
-		}
-		if ( preg_match( '/\b' . preg_quote( ZPREP_CONTRACT_SIGNATURE, '/' ) . '\s+v\d/i', $note ) ) {
-			return true;
-		}
-		$dep = zprep_contract_deprecated_aliases();
-		foreach ( (array) ( $dep['cut'] ?? array() ) as $alias ) {
-			if ( '' !== $alias && stripos( $note, $alias ) !== false ) {
-				return true;
-			}
-		}
-		return false;
+		return ZPREP_Notes::is_cut_note( $note );
 	}
 
-	/** Choose the base measurement block from a lead's notes (contract, then dims heuristic). */
+	/** The base measurement block among a lead's notes: the newest measurements added, else the job's own block (ZPREP_Notes::pick_block()). */
 	public function pick_measurement_block( array $notes ): string {
-		foreach ( $notes as $n ) {
-			if ( $this->note_has_measurements( (string) $n ) ) {
-				return (string) $n;
-			}
-		}
-		foreach ( $notes as $n ) {
-			if ( preg_match( '/\[\s*\d+(\.\d+)?\s*"?\s*[xX×]\s*\d+/u', (string) $n ) ) {
-				return (string) $n;
-			}
-		}
-		return (string) ( $notes[0] ?? '' );
+		return ZPREP_Notes::pick_block( $notes );
+	}
+
+	/** The notes the reader is handed on top of the base block, trimmed, in the lead's order (ZPREP_Notes::adjustments()). */
+	public function adjustment_notes( array $notes, string $block = '' ): array {
+		return ZPREP_Notes::adjustments( $notes, $block );
 	}
 
 	/**
 	 * The FULL parser input: the base measurement block plus every other note on the
-	 * lead as a labelled adjustment, so field adjustments change the cut quantities. Our
-	 * own machine cut-notes are skipped. Dollar amounts are stripped (prep never needs
-	 * price, and the platform norm is "the model never sees a dollar").
+	 * lead as a labelled adjustment, so that what was changed on site changes what is cut.
+	 * Prep's own notes are left out, and so is every amount of money.
 	 */
 	public function build_parse_input( array $notes, string $primary_block = '' ): string {
 		if ( '' === $primary_block ) {
 			$primary_block = $this->pick_measurement_block( $notes );
 		}
 
-		$adjustments = array();
-		foreach ( $notes as $n ) {
-			$n = (string) $n;
-			if ( '' === trim( $n ) || $n === $primary_block || $this->is_machine_cut_note( $n ) ) {
-				continue;
-			}
-			$adjustments[] = trim( $n );
-		}
+		$adjustments = $this->adjustment_notes( $notes, $primary_block );
 
 		if ( empty( $adjustments ) ) {
-			return $this->strip_dollar_amounts( $primary_block );
+			return $this->without_money( $primary_block );
 		}
 
-		$out  = "=== BASE MEASUREMENTS (primary block — source of truth for sizes) ===\n";
+		$out  = self::BASE_HEAD . "\n";
 		$out .= trim( $primary_block ) . "\n\n";
-		$out .= "=== ADJUSTMENT NOTES (apply these to the base — they may add, remove, recolour, or re-size items) ===\n";
+		$out .= self::ADJUST_HEAD . "\n";
 		foreach ( $adjustments as $i => $adj ) {
 			$out .= '--- Adjustment note ' . ( $i + 1 ) . " ---\n" . $adj . "\n\n";
 		}
-		$out .= 'When an adjustment changes a quantity or colour, the FINAL quantities you output MUST reflect the adjustment, not the base alone. Record what you changed in that item\'s notes field.';
-		return $this->strip_dollar_amounts( rtrim( $out ) );
+		$out .= self::ADJUST_RULE;
+		return $this->without_money( rtrim( $out ) );
 	}
 
-	/** Remove dollar AMOUNTS (keep bare numbers so dimensions/quantities survive). */
-	private function strip_dollar_amounts( string $text ): string {
-		if ( strpos( $text, '$' ) === false ) {
-			return $text;
-		}
-		$text = preg_replace( '/\s*[@=]?\s*\$\s*\d[\d,]*(?:\.\d+)?\s*(?:\/\s*(?:ft|sq\s?ft|sf|lf|ea|each|unit|roll))?/i', ' ', $text );
-		$text = preg_replace( '/[ \t]{2,}/', ' ', (string) $text );
-		return (string) $text;
+	/**
+	 * Remove money amounts, in dollars or the business's own currency, on either side of its sign (bare numbers stay, so
+	 * dimensions and quantities survive). Never across a line end: a priced line must not run into the next.
+	 */
+	private function without_money( string $text ): string {
+		$out = class_exists( 'ZDZ_Money_Text' ) ? ZDZ_Money_Text::without( $text ) : (string) preg_replace( '/[ \t]*[@=]?[ \t]*\$[ \t]*\d(?:[\d.,]*\d)?/', ' ', $text );   // an older theme beside this app: dollars only
+		return $out === $text ? $text : (string) preg_replace( '/[ \t]{2,}/', ' ', $out );
 	}
 
 	/* ================================================================
@@ -230,6 +202,31 @@ class ZPREP_Crm {
 		return $this->fetch_lead_with_meta( $lead_id );
 	}
 
+	/**
+	 * The lead whose own measurements name exactly this estimate, or null. The CRM's text search gives its best guess even
+	 * for a weak hit, so a lead is taken only when its measurement block carries the number. Light: a few leads are opened at
+	 * most, and none after $until (a microtime; 0 sets no limit).
+	 */
+	public function find_lead_by_estimate_number( string $number, float $until = 0.0 ): ?array {
+		$number = trim( $number );
+		if ( ! $this->is_ready() || '' === $number ) {
+			return null;
+		}
+		$hits = $this->rpc( 'searchLeads', array( 'string' => $number, 'limit' => 5 ) );
+		foreach ( array_slice( is_array( $hits ) ? array_filter( $hits, 'is_array' ) : array(), 0, 3 ) as $stub ) {
+			$lid = (int) ( $stub['id'] ?? 0 );
+			if ( $lid <= 0 || ( $until > 0 && microtime( true ) > $until ) ) {
+				continue;
+			}
+			$lead  = $this->fetch_lead_with_meta( $lid, $stub );
+			$block = $lead ? ZPREP_Notes::pick_block( $lead['notes'] ) : '';
+			if ( ZPREP_Notes::reads_as_block( $block ) && ZPREP_Notes::block_number( $block ) === $number ) {
+				return $lead;
+			}
+		}
+		return null;
+	}
+
 	private function fetch_lead_with_meta( int $lid, array $stub = array() ): ?array {
 		$is_full = ( isset( $stub['milestone'] ) || isset( $stub['notes'] ) || isset( $stub['rev'] ) ) && empty( $stub['stub'] );
 		$lead    = $is_full ? $stub : $this->rpc( 'getLead', array( 'leadId' => $lid ) );
@@ -276,19 +273,14 @@ class ZPREP_Crm {
 			}
 		}
 
-		$block = '';
-		foreach ( $notes as $n ) {
-			if ( $this->note_has_measurements( (string) $n ) ) {
-				$block = (string) $n;
-				break;
-			}
-		}
-		if ( $block ) {
+		// The card says what the job will be: its facts are read from the block the job is cut from.
+		$block = $this->pick_measurement_block( $notes );
+		if ( $this->note_has_measurements( $block ) ) {
 			if ( ! $meta['customer'] && preg_match( '/Customer:\s*(.+)/i', $block, $m ) ) {
 				$meta['customer'] = trim( $m[1] );
 			}
-			if ( preg_match( '/Estimate\s*#?:?\s*(\d+)/i', $block, $m ) ) {
-				$meta['estimate_number'] = trim( $m[1] );
+			if ( '' !== ZPREP_Notes::block_number( $block ) ) {
+				$meta['estimate_number'] = ZPREP_Notes::block_number( $block );
 			}
 			if ( ! $meta['city'] && preg_match( '/Address:\s*.+?,\s*([^,]+),/i', $block, $m ) ) {
 				$meta['city'] = trim( $m[1] );
@@ -299,12 +291,9 @@ class ZPREP_Crm {
 	}
 
 	/**
-	 * Count the pieces the shop must actually CUT from a measurement block — for the card
-	 * badge. A line counts when it (a) is not a non-cut document line (installation / tax
-	 * / fee / receipt / link / location) AND (b) positively reads as a cut piece: it
-	 * carries a bracketed [W" x H"] dimension, OR the Item Engine classifies it to a
-	 * cuttable item. Empty catalog => the dimension test alone. Nothing hardcodes a piece
-	 * list.
+	 * How many pieces a measurement block asks for, for the number on the card. A line
+	 * counts when it carries a size in brackets, [W" x H"], or names an item the catalog says
+	 * is cut here; a document's own line (the labour, a tax, a link, an address) never does.
 	 */
 	private function count_prep_pieces_in_block( string $block ): int {
 		if ( '' === $block ) {
@@ -319,21 +308,9 @@ class ZPREP_Crm {
 			if ( $qty <= 0 ) {
 				continue;
 			}
-			$l = strtolower( $line );
-			// Non-cut document lines (generic kinds — never a product taxonomy).
-			if ( preg_match( '/\binstallation\b|\binstall\b|\bappt\.?\s*summary\b/', $l ) ) {
+			if ( ZPREP_Kinds::is_document_line( $line ) ) {
 				continue;
 			}
-			if ( preg_match( '/\btax\b|\bfee\b|\bfees\b|\bdiscount\b|\bdeposit\b|\bsurcharge\b/', $l ) ) {
-				continue;
-			}
-			if ( preg_match( '#\breceipt\b|\blink\b|https?://#', $l ) ) {
-				continue;
-			}
-			if ( preg_match( '/\b(location|property location)\b/', $l ) ) {
-				continue;
-			}
-			// Positive cut-piece signal.
 			$has_dims = (bool) preg_match( '/\[\s*\d+(?:\.\d+)?\s*"?\s*[xX×]\s*\d+/u', $line );
 			if ( $has_dims ) {
 				$total += $qty;
@@ -361,6 +338,7 @@ class ZPREP_Crm {
 	 */
 	public function list_leads_by_stage( int $limit = 100 ): array {
 		$this->last_trace = array();
+		$this->more       = false;
 		$stage            = ZPREP_Settings::cut_stage_name();
 		if ( ! $this->is_ready() || '' === $stage ) {
 			if ( '' === $stage ) {
@@ -390,6 +368,7 @@ class ZPREP_Crm {
 			return array();
 		}
 
+		$this->more  = count( $result ) >= $limit;
 		$jobs        = array();
 		$filtered_ok = ! empty( $milestone_ids );
 		foreach ( $result as $lead ) {
@@ -428,13 +407,16 @@ class ZPREP_Crm {
 				'customer'        => (string) ( $m['customer'] ?? '' ),
 				'city'            => (string) ( $m['city'] ?? '' ),
 				'date'            => (string) ( $m['date'] ?? '' ),
-				'cut_count'    => (int) ( $m['cut_count'] ?? 0 ),
+				'cut_count'       => (int) ( $m['cut_count'] ?? 0 ),
 				'estimate_number' => (string) ( $m['estimate_number'] ?? '' ),
 				'stage_name'      => $stage_name,
 				'description'     => (string) ( $full['description'] ?? '' ),
 				'_created_ts'     => $created_ts,
 				'_lead_id'        => $lid,
 			);
+			if ( class_exists( 'ZPREP_Match' ) && ZPREP_Match::on() ) {
+				$jobs[ count( $jobs ) - 1 ]['match_c'] = ZPREP_Match::lead_side( (array) ( $full['notes'] ?? array() ) ); // for the job check; never sent on
+			}
 		}
 
 		usort(
@@ -447,10 +429,6 @@ class ZPREP_Crm {
 			}
 		);
 
-		$max_return = (int) apply_filters( 'zprep_queue_max_jobs', 25 );
-		if ( $max_return > 0 && count( $jobs ) > $max_return ) {
-			$jobs = array_slice( $jobs, 0, $max_return );
-		}
 		foreach ( $jobs as &$j ) {
 			unset( $j['_created_ts'], $j['_lead_id'] );
 		}
@@ -502,6 +480,28 @@ class ZPREP_Crm {
 		return $ids;
 	}
 
+	/** Asks the CRM for its stages, now: is it there, does it know the site's key, and does it have the cut stage the settings name? */
+	public function test(): array {
+		if ( ! $this->is_ready() ) {
+			return array( 'ok' => false, 'message' => __( 'CRM not configured (set credentials in Core Settings).', 'zorderz' ) );
+		}
+		$names = array();
+		foreach ( (array) $this->rpc( 'findMilestones', array( 'limit' => 250 ) ) as $ms ) {
+			if ( is_array( $ms ) ) {
+				$names[] = strtolower( trim( (string) ( $ms['name'] ?? '' ) ) );
+			}
+		}
+		if ( ! $names ) {
+			return array( 'ok' => false, 'message' => __( 'The CRM did not answer, or it refused the email or the key.', 'zorderz' ) );
+		}
+		$cut = ZPREP_Settings::cut_stage_name();
+		if ( '' !== $cut && ! in_array( strtolower( $cut ), $names, true ) ) {
+			/* translators: %s: the name of a pipeline stage. */
+			return array( 'ok' => false, 'message' => sprintf( __( 'The CRM answered, but it has no stage named "%s".', 'zorderz' ), $cut ) );
+		}
+		return array( 'ok' => true, 'message' => __( 'The CRM answered.', 'zorderz' ) );
+	}
+
 	private function pipeline_milestones( int $stageset_id ): array {
 		$cache_key = 'zprep_pipeline_' . $stageset_id;
 		$cached    = get_transient( $cache_key );
@@ -527,7 +527,7 @@ class ZPREP_Crm {
 			}
 		}
 		usort( $out, fn( $a, $b ) => $a['position'] <=> $b['position'] );
-		set_transient( $cache_key, $out, 12 * HOUR_IN_SECONDS );
+		set_transient( $cache_key, $out, $out ? 12 * HOUR_IN_SECONDS : 10 * MINUTE_IN_SECONDS ); // no list is a CRM that did not answer: ask again soon
 		return $out;
 	}
 
@@ -590,7 +590,9 @@ class ZPREP_Crm {
 			return null;
 		}
 		$next = $pipeline[ $cur_idx + 1 ];
-		$this->rpc( 'editLead', array( 'leadId' => $lead_id, 'rev' => $rev, 'lead' => array( 'milestoneId' => (int) $next['id'] ) ) );
+		if ( null === $this->rpc( 'editLead', array( 'leadId' => $lead_id, 'rev' => $rev, 'lead' => array( 'milestoneId' => (int) $next['id'] ) ) ) ) {
+			return null; // refused, or no answer: the lead is where it was, and the person is told to move it
+		}
 		$this->last_advance_status = 'advanced';
 		return (string) ( $next['name'] ?? 'Next stage' );
 	}
@@ -649,7 +651,10 @@ class ZPREP_Crm {
 			$res['to']      = $cur_name;
 			return $res;
 		}
-		$this->rpc( 'editLead', array( 'leadId' => $lead_id, 'rev' => $rev, 'lead' => array( 'milestoneId' => (int) $cut_ms['id'] ) ) );
+		if ( null === $this->rpc( 'editLead', array( 'leadId' => $lead_id, 'rev' => $rev, 'lead' => array( 'milestoneId' => (int) $cut_ms['id'] ) ) ) ) {
+			$res['error'] = 'The CRM did not take the new stage.';
+			return $res;
+		}
 		$res['moved'] = true;
 		$res['to']    = (string) $cut_ms['name'];
 		$this->rpc( 'newNote', array( 'entity' => array( 'entityType' => 'Leads', 'id' => $lead_id ), 'note' => $reason ) );
@@ -679,7 +684,7 @@ class ZPREP_Crm {
 	}
 
 	private function resolve_activity_type_id(): int {
-		$override = (int) get_option( 'zprep_crm_activity_type_id', 0 );
+		$override = (int) get_option( self::ACTIVITY_OPT, 0 );
 		if ( $override > 0 ) {
 			return $override;
 		}

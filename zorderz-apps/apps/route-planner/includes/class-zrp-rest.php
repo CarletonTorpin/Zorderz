@@ -2,8 +2,8 @@
 /**
  * ZRP_REST -- the Route Planner page's own routes, <platform namespace>/route-planner/.
  *
- * Every route: signed in, holds the Route Planner (zrp_user_can_use: never the shared kiosk), the person is the session
- *. A note is parsed, scrubbed and snapped HERE, from the words and the position the phone sent: the phone's own
+ * Every route: signed in, holds the Route Planner (zrp_user_can_use: never the shared kiosk), the person is the session's
+ * own. A note is parsed, scrubbed and snapped HERE, from the words and the position the phone sent: the phone's own
  * suggestion is never trusted. Confirming is a person's press or "keep that"; a note is confirmed or discarded
  * by the person who said it, or by the admin tier.
  *
@@ -22,8 +22,11 @@
  *   POST codes                {kind, label, code, note_id | lat+lng}: seal a typed code
  *   POST codes/<id>/reveal    the code, to the admin tier or the walker assigned a route there today; logged
  *   POST codes/<id>/delete    the admin tier, or the person who added it
+ *   GET/POST codes/invoices   the administrators: codes from the business's own invoices, reviewed first (ZRP_Invoice_Codes)
+ *   POST ask                  {text}: a sentence, read whole; what the Plan tab is to do with it (ZRP_Hang)
  *   
  *   POST plan, plan/area, plan/send, plan/create; GET plan/sends   planned routes (ZRP_Plan)
+ *   GET mkt; POST mkt/...     the trailers and the yard signs (ZRP_Mkt::routes)
  */
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -78,6 +81,7 @@ class ZRP_REST {
 		register_rest_route( self::ns(), self::BASE . '/codes/(?P<id>\d+)/delete', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'code_delete' ), 'permission_callback' => $may ) );
 		// planned routes (ZRP_Plan)
 		ZRP_Plan::routes( $may );
+		do_action( 'zrp_rest_routes', $may );
 	}
 
 	private static function err( $code, $msg, $status = 400 ) {
@@ -134,7 +138,7 @@ class ZRP_REST {
 		$uid = get_current_user_id();
 		$s   = zrp_get_settings();
 		$v   = ZRP_Vocab::vocabulary();
-		return rest_ensure_response( array(
+		$out = array(
 			'vocab'   => self::vocab_out(),
 			'pending' => array_map( function ( $n ) use ( $v ) { return self::note_out( $n, $v ); }, ZRP_DB::notes( array( 'user' => $uid, 'status' => array( 'pending' ) ), 200 ) ),
 			'drives'  => ZRP_DB::drives( $uid, false, 10 ),
@@ -148,7 +152,9 @@ class ZRP_REST {
 			'codes'     => ZRP_Codes::ready() ? 1 : 0,
 			// planning routes
 			'plan'      => self::plan_boot( $uid, $s ),
-		) );
+		);
+		$out = (array) apply_filters( 'zrp_boot', $out, $uid );
+		return rest_ensure_response( $out );
 	}
 
 	/**
@@ -173,6 +179,10 @@ class ZRP_REST {
 			'limits'   => ZRP_Weather::limits(),
 			'per_hour' => (int) round( ZRP_Plan::per_hour() ),
 			'today'    => ZRP_Plan::today(),
+			'day_secs' => ZRP_Plan::day_secs(),
+			'choices'  => array( 'hours' => ZRP_Plan::HOURS, 'start' => range( ZRP_Plan::START_MIN, ZRP_Plan::START_MAX ) ),
+			'check_secs' => ZRP_Plan::CHECK_SECS,
+			'rank_for' => ZRP_Hang_Rank::boot(),
 			'people'   => $people,
 			'negative' => function_exists( 'zrp_plan_negative_tags' ) ? zrp_plan_negative_tags() : array(),
 			'max'      => array( 'streets' => ZRP_Plan::MAX_STREETS, 'houses' => ZRP_Plan::MAX_HOUSES, 'count' => ZRP_Plan::MAX_COUNT, 'hours' => ZRP_Plan::MAX_HOURS ),
@@ -298,7 +308,7 @@ class ZRP_REST {
 				$said = '' !== $kept ? $kept : $said;
 			}
 			if ( '' === $kept && '' !== $removed ) {
-				$in['status'] = 'retracted'; // "pools here, scratch that": all of it taken back
+				$in['status'] = 'retracted'; // "porches here, scratch that": all of it taken back
 				$in['why']    = 'corrected in the same sentence';
 				$removed      = '';
 			}
@@ -490,8 +500,9 @@ class ZRP_REST {
 	/* ------------------------------------------------------------------ sealed gate codes */
 
 	public static function codes_list( WP_REST_Request $req ) {
-		$me = get_current_user_id();
-		return rest_ensure_response( array( 'ready' => ZRP_Codes::ready(), 'codes' => array_map( function ( $c ) use ( $me ) { return ZRP_Codes::out( $c, $me ); }, ZRP_Codes::all() ) ) );
+		$me   = get_current_user_id();
+		$rows = array_values( array_filter( ZRP_Codes::all(), function ( $c ) use ( $me ) { return ZRP_Codes::listed_for( $c, $me ); } ) );
+		return rest_ensure_response( array( 'ready' => ZRP_Codes::ready(), 'codes' => array_map( function ( $c ) use ( $me ) { return ZRP_Codes::out( $c, $me ); }, $rows ) ) );
 	}
 
 	/** POST codes {kind, label, code, note_id | lat+lng}: a typed code, sealed at once; placed on a note's street or a point. */
@@ -562,6 +573,7 @@ class ZRP_REST {
 			return self::err( 'forbidden', 'Only the person who added it, or an administrator, can delete a code.', 403 );
 		}
 		$wpdb->delete( ZRP_Codes::t_codes(), array( 'id' => (int) $c['id'] ) );
+		ZRP_Codes::forget_fp( (string) ( $c['fp'] ?? '' ) );   // one from an invoice does not come back the next time codes are brought in
 		return rest_ensure_response( array( 'id' => (int) $c['id'], 'deleted' => true ) );
 	}
 }

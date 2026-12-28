@@ -8,7 +8,7 @@
 	z-index: 2147483590; /* above app pages and their dialogs (Send as job sits at 100000) */
 	pointer-events: none;
 	border-radius: 14px;
-	box-shadow: 0 0 0 3px var(--sys-brand, #433FBD), 0 0 0 9999px rgba(10, 12, 40, .55);
+	box-shadow: 0 0 0 3px var(--sys-brand, #5150D6), 0 0 0 9999px rgba(10, 12, 40, .55);
 	transition: left .2s ease, top .2s ease, width .2s ease, height .2s ease;
 }
 
@@ -130,8 +130,8 @@
 }
 
 .zdz-tour-btn-primary {
-	border-color: var(--sys-brand, #433FBD);
-	background: var(--sys-brand, #433FBD);
+	border-color: var(--sys-brand, #5150D6);
+	background: var(--sys-brand, #5150D6);
 	color: var(--sys-text-brand, #FFFFFF);
 }
 
@@ -175,7 +175,7 @@
 	padding: 8px 12px;
 	border: 0;
 	border-radius: 10px;
-	background: var(--sys-brand, #433FBD);
+	background: var(--sys-brand, #5150D6);
 	color: var(--sys-text-brand, #FFFFFF);
 	font: inherit;
 	font-weight: 700;
@@ -211,7 +211,7 @@
 	margin: 0 0 16px;
 	padding: 14px 16px;
 	border: 1px solid var(--sys-border, #D0D4E0);
-	border-left: 4px solid var(--sys-brand, #433FBD);
+	border-left: 4px solid var(--sys-brand, #5150D6);
 	border-radius: 14px;
 	background: var(--sys-surface, #FFFFFF);
 	color: var(--sys-text, #1A1A1A);

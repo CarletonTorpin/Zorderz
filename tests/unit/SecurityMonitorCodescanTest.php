@@ -151,6 +151,13 @@ final class SecurityMonitorCodescanTest extends TestCase {
 		$this->assertTrue( self::has( self::rules( 'add_action( "wp_ajax_example_wipe", "f" ); function f() { global $wpdb; $wpdb->delete( "t", array( "id" => 1 ) ); wp_send_json_success(); }' ), 'handler-no-nonce' ), '$wpdb->delete() is not harmless' );
 		$this->assertTrue( self::has( self::rules( 'add_action( "admin_post_example_x", "f" ); function f() { wp_verify_nonce( $_POST["n"], "x" ); delete_option( "x" ); }' ), 'handler-no-nonce' ), 'a nonce check whose result is thrown away' );
 		$this->assertFalse( self::has( self::rules( 'add_action( "admin_post_example_x", "f" ); function f() { wp_verify_nonce( $_POST["n"], "x" ) or die(); delete_option( "x" ); }' ), 'handler-no-nonce' ) );
+		$held = 'class A { static $nonce = "wp_verify_nonce"; function __construct() { add_action( "wp_ajax_example_x", array( $this, "h" ) ); } function h() { self::serve(); } static function serve() { %s delete_option( "x" ); } }';
+		$this->assertFalse( self::has( self::rules( sprintf( $held, 'if ( ! call_user_func( self::$nonce, $n, "x" ) ) { return; }' ) ), 'handler-no-nonce' ), 'a check the class keeps in its own $nonce' );
+		$this->assertTrue( self::has( self::rules( sprintf( $held, 'call_user_func( self::$nonce, $n, "x" );' ) ), 'handler-no-nonce' ), '... whose result is thrown away' );
+		$this->assertTrue( self::has( self::rules( sprintf( $held, 'if ( ! call_user_func( self::$other, $n, "x" ) ) { return; }' ) ), 'handler-no-nonce' ) );
+		$deny = 'add_action( "admin_post_example_x", "f" ); function f() { if ( ! on() ) { return; } wp_die( "no" ); } function on() { return 1 === (int) get_user_meta( 1, "x", true ); }';
+		$this->assertFalse( self::has( self::rules( $deny ), 'handler-no-nonce' ), 'it only looks, and refuses' );
+		$this->assertTrue( self::has( self::rules( str_replace( 'return 1 ===', 'delete_option( "x" ); return 1 ===', $deny ) ), 'handler-no-nonce' ), 'what it calls writes' );
 		$this->assertFalse( self::has( self::rules( 'add_action( "admin_post_example_go", "f" ); function f() { wp_safe_redirect( admin_url( "admin.php?page=x" ) ); exit; }' ), 'handler-no-nonce' ) );
 		$this->assertFalse( self::has( self::rules( 'class A { function __construct() { add_action( "wp_ajax_example_x", function () { $this->go(); } ); } function go() { check_ajax_referer( "x" ); delete_option( "x" ); } }' ), 'handler-no-nonce' ) );
 		$this->assertFalse( self::has( self::rules( 'class B extends A { function __construct() { add_action( "admin_post_example_x", array( $this, "h" ) ); } function h() { parent::guard(); delete_option( "x" ); } } class A { function guard() { check_admin_referer( "x" ); } }' ), 'handler-no-nonce' ) );
@@ -163,6 +170,8 @@ final class SecurityMonitorCodescanTest extends TestCase {
 		$this->assertCount( 1, array_filter( $r, function ( $x ) { return 0 === strpos( $x, 'rest-public' ); } ), 'public routes: one row per component' );
 		$this->assertContains( 'rest-no-permission:low', $r );
 		$this->assertCount( 2, $r );
+		$named = ZSM_Codescan::resolve_component( ZSM_Codescan::scan_source( $src = '<?php ' . 'register_rest_route( EXAMPLE_NS, EXAMPLE_ROUTE, array( "callback" => "f", "permission_callback" => fn() => true ) ); register_rest_route( EXAMPLE_NS, "/open", array( "callback" => "f", "permission_callback" => fn() => true ) );', self::PATH ), ZSM_Codescan::index_functions( $src, self::PATH ) );
+		$this->assertMatchesRegularExpression( '/\(2\): \(\w[\w.-]*\.php:\d+\), …\/open \(\w[\w.-]*\.php:\d+\)/u', $named[0]['message'], 'a route whose name is in a constant is said by its place' );
 		$this->assertContains( 'rest-public:info', self::rules( 'register_rest_route( "example/v1", "/a", array( "methods" => "GET", "callback" => "f", "permission_callback" => fn() => true ) );' ) );
 		$this->assertTrue( self::has( self::rules( 'register_rest_route( "example/v1", "/a", array( array( "methods" => "GET", "callback" => "f", "permission_callback" => "can" ), array( "methods" => "POST", "callback" => "g" ) ) );' ), 'rest-no-permission' ) );
 	}

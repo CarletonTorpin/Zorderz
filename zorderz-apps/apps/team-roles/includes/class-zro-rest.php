@@ -4,8 +4,11 @@
  *   - everyone who holds the app sees their OWN row and its history;
  *   - a crew lead also sees their crew's rows (ZDZ_Hierarchy::can_oversee), read only;
  *   - the admin tier sees everyone, changes any cell, copies one person's answers onto another,
- *     and edits the list of abilities;
- *   - the shared device never holds the app, so every route refuses it.
+ *     and edits the lists of abilities and vehicles;
+ *   - vehicles: everyone sees the ones in use and what they may take themselves; who has which, and
+ *     anyone else's vehicle marks, are the admin tier's to see (also not a crew lead's);
+ *   - the shared device never holds the app, and an account in Privacy View is not a user of it
+ *     (ZRO_Privacy_View answers it apart), so every route refuses them.
  *
  * @package Zorderz\TeamRoles
  */
@@ -40,7 +43,10 @@ class ZRO_REST {
 		$r( '/ability', 'POST', 'ability', $admin );
 		$r( '/ability/retire', 'POST', 'ability_retire', $admin );
 		$r( '/ability/move', 'POST', 'ability_move', $admin );
-		// The one-time move of older marks into items. Preview writes nothing.
+		// The company's vehicles: add or change one; choose the ability that decides when there is no mark.
+		$r( '/vehicle', 'POST', 'vehicle', $admin );
+		$r( '/vehicle/rule', 'POST', 'vehicle_rule', $admin );
+		// The one-time move of the marks for kinds of work into items. The preview writes nothing.
 		$r( '/migrate/preview', 'POST', 'migrate_preview', $admin );
 		$r( '/migrate', 'POST', 'migrate_apply', $admin );
 	}
@@ -88,6 +94,9 @@ class ZRO_REST {
 		foreach ( $people as $p ) {
 			$cells = array();
 			foreach ( $ans[ $p['id'] ] ?? array() as $k => $a ) {
+				if ( ! $admin && (int) $p['id'] !== (int) $me && null !== ZRO_Vehicles::key_of( $k ) ) {
+					continue; // someone else's vehicle marks would say who has which
+				}
 				if ( ! isset( $names[ $a['updated_by'] ] ) ) {
 					$names[ $a['updated_by'] ] = self::name_of( $a['updated_by'] );
 				}
@@ -122,29 +131,99 @@ class ZRO_REST {
 			'canEdit'   => $admin,
 			'scope'     => $admin ? 'everyone' : ( count( $rows ) > 1 ? 'crew' : 'self' ),
 			'migration' => $admin ? array( 'needed' => ZRO_Migrate::needed(), 'done' => $moved ? array( 'at' => substr( (string) $moved['at'], 0, 10 ), 'by' => self::name_of( $moved['by'] ), 'cells' => (int) $moved['cells'] ) : null ) : null,
+			'vehicles'  => ZRO_Vehicles::for_page( $me, $people ),
 		);
 	}
 
-	/** Set one cell (admin tier). */
+	/* ── the company's vehicles (admin tier) ──────────────────────────────────────────────────── */
+
+	/** Add (no key) or change (key) a vehicle: kind, name, brand, length_ft, assigned_to, on. The page's vehicles come back. */
+	public static function vehicle( WP_REST_Request $req ) {
+		$in = array();
+		foreach ( array( 'kind', 'name', 'brand', 'length_ft', 'assigned_to', 'on' ) as $k ) {
+			if ( null !== $req->get_param( $k ) ) {
+				$in[ $k ] = $req->get_param( $k );
+			}
+		}
+		$key = is_scalar( $req->get_param( 'key' ) ) ? (string) $req->get_param( 'key' ) : '';
+		$me  = get_current_user_id();
+		$r   = '' === $key ? ZRO_Vehicles::add( $in, $me ) : ZRO_Vehicles::edit( $key, $in, $me );
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		/* translators: %s: name of a vehicle */
+		$msg = '' === $key ? sprintf( __( 'Added "%s".', 'zorderz' ), $r['name'] ) : __( 'Saved.', 'zorderz' );
+		return array( 'vehicle' => $r['key'], 'vehicles' => ZRO_Vehicles::for_page( $me, zro_visible_team( $me ) ), 'message' => $msg );
+	}
+
+	/** Choose the ability that decides who may take a vehicle with no mark: its key, '' for none, or '+' to add one. */
+	public static function vehicle_rule( WP_REST_Request $req ) {
+		$me = get_current_user_id();
+		$r  = ZRO_Vehicles::set_general( $req->get_param( 'ability' ), $me );
+		return is_wp_error( $r ) ? $r : array( 'vehicles' => ZRO_Vehicles::for_page( $me, zro_visible_team( $me ) ), 'abilities' => ZRO_Abilities::export( true ), 'message' => __( 'Saved.', 'zorderz' ) );
+	}
+
+	/** After the ability that decides changed for someone: what they may take now. Any other key: null. */
+	private static function vehicles_after( $uid, $store ) {
+		if ( $store !== ZRO_Vehicles::general_key() ) {
+			return null;
+		}
+		return (object) ZRO_Vehicles::answers_of( $uid, array_keys( ZRO_Vehicles::all() ), get_current_user_id() );
+	}
+
+	/**
+	 * One person's mark for one vehicle: Can, Can't, or 'unset' (no mark: the general ability decides). Learning is not a
+	 * mark for a vehicle. Kept in the history like any mark.
+	 */
+	private static function vehicle_cell( $uid, $vkey, $level, $note ) {
+		$me = get_current_user_id();
+		$v  = ZRO_Vehicles::get( $vkey );
+		if ( ! $v ) {
+			return new WP_Error( 'no_vehicle', __( 'That vehicle is not on the list. Reload Team Roles.', 'zorderz' ), array( 'status' => 404 ) );
+		}
+		$store = ZRO_Vehicles::cell( $v['key'] );
+		if ( 'unset' === $level ) {
+			$r = ZRO_DB::clear( $uid, $store, $me );
+			return is_wp_error( $r ) ? $r : array( 'changed' => $r, 'cell' => null, 'answer' => ZRO_Vehicles::may_take( $uid, $v['key'], $me ) );
+		}
+		if ( ! in_array( $level, array( 'can', 'cannot' ), true ) ) {
+			return new WP_Error( 'bad_level', __( 'For a vehicle, choose Can or Can\'t, or clear the mark.', 'zorderz' ), array( 'status' => 400 ) );
+		}
+		$r = ZRO_DB::set( $uid, $store, $level, is_scalar( $note ) ? (string) $note : '', '', $me, 'grid', '', true );
+		return is_wp_error( $r ) ? $r : array( 'changed' => $r['changed'], 'cell' => self::cell_out( $r['answer'] ), 'answer' => ZRO_Vehicles::may_take( $uid, $v['key'], $me ) );
+	}
+
+	/** A stored answer as the page reads it, or null. */
+	private static function cell_out( $ans ) {
+		return $ans ? array( 'level' => $ans['level'], 'note' => $ans['note'], 'since' => $ans['since'], 'by' => self::name_of( $ans['updated_by'] ), 'at' => substr( $ans['updated_at'], 0, 10 ) ) : null;
+	}
+
+	/* ── one cell (admin tier) ────────────────────────────────────────────────────────────────── */
+
+	/** Set one cell. */
 	public static function cell( WP_REST_Request $req ) {
 		$uid = self::member( $req->get_param( 'user' ) );
 		if ( is_wp_error( $uid ) ) {
 			return $uid;
 		}
-		$key  = (string) $req->get_param( 'ability' );
+		$key     = is_scalar( $req->get_param( 'ability' ) ) ? (string) $req->get_param( 'ability' ) : '';
+		$vehicle = ZRO_Vehicles::key_of( $key );
+		if ( null !== $vehicle ) {
+			return self::vehicle_cell( $uid, $vehicle, (string) $req->get_param( 'level' ), $req->get_param( 'note' ) );
+		}
 		$cell = ZRO_Abilities::parse_cell( $key );
 		$a    = $cell ? $cell[0] : ZRO_Abilities::get( $key );
 		if ( ! $a || ! empty( $a['retired'] ) ) {
 			return new WP_Error( 'no_ability', __( 'That ability is not in use. Reload Team Roles.', 'zorderz' ), array( 'status' => 404 ) );
 		}
 		if ( 'item' === $a['group'] && ! $cell ) {
-			/* translators: %s: item */
-			return new WP_Error( 'no_ability', sprintf( __( 'Choose Sell, Install or Repair for %s.', 'zorderz' ), $a['label'] ), array( 'status' => 400 ) );
+			/* translators: 1: what someone may do with an item, such as Sell, Install or Repair, 2: item */
+			return new WP_Error( 'no_ability', sprintf( __( 'Choose %1$s for %2$s.', 'zorderz' ), ZRO_Abilities::role_words( true ), $a['label'] ), array( 'status' => 400 ) );
 		}
 		if ( ZRO_Abilities::merged_into( $a ) ) {
 			// Its answer comes from the items now; a mark here would be hidden and contradict them.
-			/* translators: %s: kind of work */
-			return new WP_Error( 'merged', sprintf( __( '"%s" moved into items. Change Sell, Install or Repair there.', 'zorderz' ), $a['label'] ), array( 'status' => 409 ) );
+			/* translators: 1: kind of work, 2: what someone may do with an item, such as Sell, Install or Repair */
+			return new WP_Error( 'merged', sprintf( __( '"%1$s" moved into items. Change %2$s there.', 'zorderz' ), $a['label'], ZRO_Abilities::role_words( true ) ), array( 'status' => 409 ) );
 		}
 		$store = $cell ? ZRO_Abilities::cell_key( $a['key'], $cell[1] ) : $a['key'];
 		$since = (string) $req->get_param( 'since' );
@@ -158,18 +237,18 @@ class ZRO_REST {
 		if ( 'unset' === $level ) {
 			// Back to not marked (the Undo of a first mark): the row goes; the history keeps from -> ''.
 			$r = ZRO_DB::clear( $uid, $store, get_current_user_id() );
-			return is_wp_error( $r ) ? $r : array( 'changed' => $r, 'cell' => null, 'answer' => ZRO_Roles::person_can( $uid, $store ) );
+			return is_wp_error( $r ) ? $r : array( 'changed' => $r, 'cell' => null, 'answer' => ZRO_Roles::person_can( $uid, $store ), 'vehicles' => self::vehicles_after( $uid, $store ) );
 		}
 		$note = $req->get_param( 'note' );
 		$r    = ZRO_DB::set( $uid, $store, $level, null === $note ? '' : (string) $note, $since, get_current_user_id(), 'grid' );
 		if ( is_wp_error( $r ) ) {
 			return $r;
 		}
-		$ans = $r['answer'];
 		return array(
-			'changed' => $r['changed'],
-			'cell'    => $ans ? array( 'level' => $ans['level'], 'note' => $ans['note'], 'since' => $ans['since'], 'by' => self::name_of( $ans['updated_by'] ), 'at' => substr( $ans['updated_at'], 0, 10 ) ) : null,
-			'answer'  => ZRO_Roles::person_can( $uid, $store ),
+			'changed'  => $r['changed'],
+			'cell'     => self::cell_out( $r['answer'] ),
+			'answer'   => ZRO_Roles::person_can( $uid, $store ),
+			'vehicles' => self::vehicles_after( $uid, $store ),
 		);
 	}
 
@@ -177,7 +256,8 @@ class ZRO_REST {
 	 * Copy one person's answers onto another (admin tier): to start a new person from someone who
 	 * does the same work. For every ability in use, the target's level becomes the source's (not
 	 * marked counts as Can't). Notes and dates are the source's own and are not copied. Each
-	 * changed cell is a history row.
+	 * changed cell is a history row. Marks for vehicles are not copied: which vehicle someone takes
+	 * is theirs, not their work's.
 	 */
 	public static function copy( WP_REST_Request $req ) {
 		$from = self::member( $req->get_param( 'from' ) );
@@ -237,7 +317,11 @@ class ZRO_REST {
 		$jr    = $req->get_param( 'job_role' );
 		$opts  = array( 'roles' => $roles, 'addon' => null === $addon ? null : rest_sanitize_boolean( $addon ), 'job_role' => is_scalar( $jr ) ? (string) $jr : null );
 		if ( null !== $roles && ! array_intersect( $roles, array_keys( ZRO_Abilities::ROLES ) ) ) {
-			return new WP_Error( 'no_roles', __( 'Tick at least one of Sell, Install and Repair.', 'zorderz' ), array( 'status' => 400 ) );
+			return new WP_Error( 'no_roles', 
+				/* translators: %s: what someone may do with an item, such as Sell, Install and Repair */
+				sprintf( __( 'Tick at least one of %s.', 'zorderz' ), ZRO_Abilities::role_words() ),
+				array( 'status' => 400 )
+			 );
 		}
 		if ( '' === $key ) {
 			$before = ZRO_Abilities::all( true );
@@ -285,9 +369,9 @@ class ZRO_REST {
 			$uids = $admin ? null : array_map( function ( $p ) { return $p['id']; }, zro_visible_team( $me ) );
 		}
 		$ability = (string) $req->get_param( 'ability' );
-		$ability = preg_match( '/^[a-z0-9_\-]{1,128}$/', $ability ) ? $ability : '';
+		$ability = preg_match( '/^[a-z0-9_\-:]{1,128}$/', $ability ) ? $ability : ''; // with ":" a vehicle's marks
 		$limit   = max( 1, min( 500, (int) ( $req->get_param( 'limit' ) ?: 100 ) ) );
-		$rows    = ZRO_DB::history( $uids, $ability, $limit + 1, (int) $req->get_param( 'before' ) );
+		$rows    = ZRO_DB::history( $uids, $ability, $limit + 1, (int) $req->get_param( 'before' ), $admin ? 0 : $me );
 		$more    = count( $rows ) > $limit;
 		$rows    = array_slice( $rows, 0, $limit );
 		$labels  = array();
@@ -298,6 +382,9 @@ class ZRO_REST {
 					$labels[ ZRO_Abilities::cell_key( $k, $r ) ] = ZRO_Abilities::cell_label( $a, $r );
 				}
 			}
+		}
+		foreach ( ZRO_Vehicles::all() as $k => $v ) {
+			$labels[ ZRO_Vehicles::cell( $k ) ] = $v['name'];
 		}
 		$names = array();
 		$out   = array();

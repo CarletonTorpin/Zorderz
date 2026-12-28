@@ -1,38 +1,32 @@
 <?php
 /**
- * Inbox schema migration — v1.3.0 (P6a: ingest-time enrichment — index cards, extracts, tags).
+ * Inbox tables, step 1.3.0: what ZIB_Enrich reads out of each message (summary, cleaned text, facts, tags).
  *
- * Additive + idempotent. Extends the Ballast with a per-message "index card" and a
- * tag layer so the assistant can COMPUTE answers ("how many units of a product have
- * I ordered") from structured, owner-scoped data instead of re-reading raw bodies.
+ * Additive + idempotent. An answer that counts or adds up ("how many units of a product have
+ * I ordered") comes from these structured, owner-scoped rows and never from a raw body.
  *
- * New columns on wp_zib_messages (added by guarded ALTER — NOT dbDelta, which would
- * re-diff the whole P1 table definition and risk drift):
+ * New columns on wp_zib_messages (added by guarded ALTER, NOT dbDelta, which would
+ * compare the whole table definition again):
  *   body_clean_text  MEDIUMTEXT   — quoted-history/signature-stripped body, PLAINTEXT so
- *                                   it can be FULLTEXT-indexed (D4 hybrid; the raw full
+ *                                   it can be FULLTEXT-indexed (the raw full
  *                                   body stays ciphertext in body_enc, untouched).
- *   gist             VARCHAR(512) — one-line summary. Deterministic first line in P6a; a
- *                                   quarantined synthesizer can fill it richly in P6b.
- *   card_enc         LONGTEXT     — full structured card JSON (entities, commitments, money
- *                                   refs), ENCRYPTED at rest (ZIB_Crypto), like the body.
+ *   gist             VARCHAR(512) — one-line summary: the first line that says something.
+ *   card_enc         LONGTEXT     — the summary and the facts as JSON, ENCRYPTED at rest
+ *                                   (ZIB_Crypto), like the body.
  *   enrich_ver       INT          — enrichment version applied (0 = not yet enriched).
  *   enriched_at      DATETIME
  *
  * New tables:
  *   wp_zib_extracts      — normalized, SQL-aggregatable facts (product+qty, money, order/
- *                           PO refs, commitments). Owner-scoped. The SUM-able layer.
+ *                           PO refs). Owner-scoped. What can be added up.
  *   wp_zib_tags          — the tag REGISTRY (definitions only). scope global|user. Global
- *                           is a curated, PII-screened, human-authored vocabulary; user tags
- *                           are private to their owner and NEVER shown/suggested cross-user
- *                           (the covert-channel guard — a tag like 'HideFromThisPerson' can
- *                           never reach another user's eyes).
+ *                           is a curated, human-authored vocabulary (SEED_TAGS); a user tag
+ *                           is private to its owner.
  *   wp_zib_message_tags  — tag ASSIGNMENTS. ALWAYS owner-scoped; never crosses users.
  *
  * A NEW FULLTEXT index ft_zib_all(subject, snippet, parties_text, gist, body_clean_text)
- * is added ALONGSIDE the existing ft_zib_search, so the live owner_chat MATCH (still on
- * ft_zib_search) is UNTOUCHED by P6a; the richer retrieval is wired in a later phase.
+ * is what every search reads; 1.10.0 drops the narrower ft_zib_search.
  *
- * @since 0.6.0 (P6a — enrichment foundation)
  * @package Zorderz
  */
 
@@ -42,16 +36,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZIB_Migrate_1_3_0 {
 
-	/** Codified global seed taxonomy: [ tag_key, Label, definition ]. PII-free, human-authored. */
+	/** The tags everybody has: [ tag_key, Label, definition ]. */
 	const SEED_TAGS = array(
 		array( 'conversation', 'Conversation', 'A back-and-forth human exchange, not a one-way notice or automated message.' ),
 		array( 'transaction',  'Transaction',  'A message about a purchase, order, payment, invoice, or receipt.' ),
-		array( 'order',        'Order',        'Placing, confirming, or discussing a product or material order.' ),
+		array( 'order',        'Order',        'Placing, confirming, or discussing an order.' ),
 		array( 'quote',        'Quote',        'A price quote or estimate requested, sent, or discussed.' ),
 		array( 'invoice',      'Invoice',      'An invoice or bill sent or received.' ),
 		array( 'receipt',      'Receipt',      'A payment receipt or confirmation of payment.' ),
 		array( 'shipping',     'Shipping',     'Shipment, delivery, tracking, or logistics status.' ),
-		array( 'scheduling',   'Scheduling',   'Arranging or confirming an appointment, install, or visit date.' ),
+		array( 'scheduling',   'Scheduling',   'Arranging or confirming an appointment, a job, or a visit date.' ),
 		array( 'complaint',    'Complaint',    'Dissatisfaction, a problem report, or a request to fix something.' ),
 		array( 'follow-up',    'Follow-up',    'Chasing a reply, checking status, or continuing an open thread.' ),
 		array( 'lead',         'Lead',         'A prospective-customer inquiry or a lead notification.' ),
@@ -160,8 +154,7 @@ class ZIB_Migrate_1_3_0 {
 
 	/**
 	 * Add the richer FULLTEXT(subject, snippet, parties_text, gist, body_clean_text) index
-	 * ALONGSIDE ft_zib_search (which stays, so the live owner_chat MATCH is untouched here).
-	 * Idempotent; requires the new columns to exist first (add_message_columns runs before).
+	 * once. Requires the new columns to exist first (add_message_columns runs before).
 	 */
 	public static function ensure_enriched_fulltext(): void {
 		global $wpdb;

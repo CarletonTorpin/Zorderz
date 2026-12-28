@@ -12,7 +12,7 @@
  *   - Places, location lines and $0 lines never carry a cost; the invoice fetch reads every page.
  *   - The compensation pack skips people the site does not have.
  *
- * Neutral data only: made-up people (Alex, Jordan, Sam, Casey), made-up items, made-up rates.
+ * Made-up data: made-up people (Alex, Jordan, Sam, Casey), made-up items, made-up rates.
  *
  * @package Zorderz\Tests
  */
@@ -289,6 +289,37 @@ final class CommissionPaySafetyTest extends TestCase {
 		$this->assertSame( 'unconfigured', $none['summary']['commission_rate'] );
 	}
 
+	/** The billing system says money off the whole invoice as an amount below zero; commission goes by what was left to pay. */
+	public function test_a_discount_on_the_invoice_lowers_the_commission(): void {
+		$m   = static function ( string $v ): array { return array( 'amount' => $v, 'code' => 'USD' ); };
+		$raw = array(
+			'id' => 24, 'invoice_number' => '9024', 'organization' => 'Example Customer', 'create_date' => '2026-01-05', 'date_paid' => '2026-01-15', 'v3_status' => 'paid', 'po_number' => '(AL)',
+			'amount' => $m( '967.50' ), 'outstanding' => $m( '0.00' ), 'paid' => $m( '967.50' ), 'discount_value' => '10', 'discount_total' => $m( '-100.00' ),
+			'lines' => array( array( 'name' => 'Widget A', 'description' => '', 'qty' => '2', 'unit_cost' => $m( '500.00' ), 'amount' => $m( '1000.00' ) ) ),
+		);
+		$inv  = ZCC_FreshBooks::normalize_invoice( $raw );
+		$calc = ZCC_Calc_Engine::calculate( ZCC_Attribution::partition( array( $inv ), self::ALEX )['matched'], self::ALEX, '2026-01' );
+		$this->assertSame( 700.0, $calc['summary']['net_commissionable'], '1,000 less 100 off, less 200 of cost' );
+		$this->assertSame( 70.0, $calc['summary']['total_commission'] );
+		$t = ZCC_Invoice_View::shape( $raw, true )['totals'];
+		$this->assertSame( array( 100.0, 67.5 ), array( $t['discount'], $t['tax'] ), 'the tax beside it: 7.5% of 900' );
+	}
+
+	public function test_a_plan_that_cannot_pay_says_what_is_missing(): void {
+		$plan = static function ( array $p ): string { return ZDZ_Compensation::plan_gap( $p + array( 'configured' => true ) ); };
+		$this->assertStringContainsString( 'No pay plan', ZDZ_Compensation::plan_gap( array( 'configured' => false ) ) );
+		$this->assertStringContainsString( 'has no tiers', $plan( array( 'structure' => 'tiered', 'tiers' => array() ) ) );
+		$this->assertStringContainsString( 'no commission rate', $plan( array( 'structure' => 'flat_rate', 'rate_percent' => null ) ) );
+		$this->assertStringContainsString( 'no bonus per job', $plan( array( 'structure' => 'per_job_bonus', 'bonus_per_job' => 0.0 ) ) );
+		foreach ( array( array( 'structure' => 'tiered', 'tiers' => array( array( 'ceiling' => null, 'rate' => 7.0 ) ) ), array( 'structure' => 'flat_rate', 'rate_percent' => 8.0 ), array( 'structure' => 'per_job_bonus', 'bonus_per_job' => 25.0 ), array( 'structure' => 'salary_only' ), array( 'structure' => 'piece_rate' ) ) as $ok ) {
+			$this->assertSame( '', $plan( $ok ) );
+		}
+		$this->plan( self::JORDAN, array( 'zdz_comp_structure' => 'tiered', 'zdz_party_code' => 'JO' ) );
+		$calc = ZCC_Calc_Engine::calculate( array( $this->inv( 25, array( 'JO' ), array( array( 'Widget A', 500 ) ) ) ), self::JORDAN, '2026-01' );
+		$this->assertSame( 0.0, $calc['summary']['total_commission'] );
+		$this->assertStringContainsString( 'has no tiers', implode( ' ', array_column( $calc['flags'], 'reason' ) ), 'a figure of nothing never stands alone' );
+	}
+
 	/* ── piece-rate pay from recorded installers ─────────────────────────── */
 
 	public function test_the_self_test_keeps_its_deliberate_miss_out_of_the_log(): void {
@@ -408,11 +439,6 @@ final class CommissionPaySafetyTest extends TestCase {
 		$this->assertSame( array( 'widget-a' => 2 ), ZCC_Installer_Pay::tally_for_party( self::SAM, $invs )['withheld'] );
 	}
 
-	public function test_the_pay_screen_shows_the_team_roles_note(): void {
-		$js = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/commission/assets/js/widget.js' );
-		$this->assertStringContainsString( 'data.team_roles_note', $js );
-	}
-
 	/* ── locked months ───────────────────────────────────────────────────── */
 
 	public function test_lock_month_freezes_exactly_that_figure(): void {
@@ -473,6 +499,7 @@ final class CommissionPaySafetyTest extends TestCase {
 		$this->assertFalse( ZCC_Visibility::may_see_costs( self::ADMIN ), 'an account in Privacy View never' );
 		$this->assertFalse( ZCC_Visibility::is_pay_admin( self::ADMIN ) );
 
+		$GLOBALS['zdz_test_options']['zdz_compensation_settings']['payability']['in_question'] = 'pay';
 		$calc  = ZCC_Calc_Engine::calculate( array( $this->inv( 81, array( 'AL' ), array( array( 'Widget A install', 0.0 ), array( 'Widget A install', 500 ) ) ) ), self::ALEX, '2026-01' );
 		$shown = ZCC_Visibility::shape_calc( $calc, false );
 		$json  = json_encode( $shown );
@@ -532,8 +559,8 @@ final class CommissionPaySafetyTest extends TestCase {
 		$this->assertStringContainsString( '(AL)', ZCC_Places::neutralize( 'Widget - (AL) Repair' ), 'the code stays' );
 		$this->assertStringNotContainsString( 'North Example', ZCC_Places::neutralize( 'North Example service call' ) );
 		$this->assertSame( 'service call', strtolower( trim( ZCC_Places::neutralize( 'Widget service call' ) ) ), 'a one-word place with no product context goes' );
-		$this->assertStringContainsString( 'Widget', ZCC_Places::neutralize( 'Widget 36 x 80' ), 'with a size the word stays' );
-		$this->assertStringNotContainsString( 'Widget', ZCC_Places::neutralize( 'Widget - (AL) 36 x 80' ), 'just before a code it is a place' );
+		$this->assertStringContainsString( 'Widget', ZCC_Places::neutralize( 'Widget 12 x 24' ), 'with a size the word stays' );
+		$this->assertStringNotContainsString( 'Widget', ZCC_Places::neutralize( 'Widget - (AL) 12 x 24' ), 'just before a code it is a place' );
 
 		$raw = array( 'id' => 5, 'invoice_number' => '0005', 'v3_status' => 'paid', 'lines' => array(
 			array( 'name' => 'Location', 'description' => 'Widget - (AL)', 'qty' => 1, 'amount' => array( 'amount' => '0.00' ) ),
@@ -594,6 +621,40 @@ final class CommissionPaySafetyTest extends TestCase {
 
 	/* ── material cost rules ─────────────────────────────────────────────── */
 
+	public function test_a_tax_rate_is_typed_and_shown_in_the_business_s_own_number_format(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/commission/includes/class-zcc-admin.php';
+		$writes = static function ( string $format ): void {
+			$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'number_format' => $format ) );
+			ZDZ_Business_Profile::flush();
+		};
+		$do = static function ( string $method, $arg ) {
+			$m = new ReflectionMethod( 'ZCC_Admin', $method );
+			$m->setAccessible( true );
+			return $m->invoke( null, $arg );
+		};
+		$save = static function ( string $typed ) use ( $do ) {
+			$r = ZCC_Material_Cost::save( array( 'areas' => array( 'Example Area' => $do( 'typed_rate', $typed ) ) ), 1, '2026-01-10' );
+			return $r['ok'] ? ZCC_Material_Cost::get()['areas']['Example Area'] : $r['error'];
+		};
+		$no = 'The rate for Example Area must be a percent from 0 to under 100.';
+		$writes( '1.234,56' );
+		$this->assertSame( array( 8.1, 8.125, 8.1, 7.0 ), array_map( $save, array( '8,1', '8,125', '8.1', '7' ) ) );
+		foreach ( array( '8.125' => '8,125', '7' => '7', '0.5' => '0,5' ) as $stored => $shown ) {
+			$this->assertSame( $shown, $do( 'shown_rate', (float) $stored ) );
+			$this->assertSame( (float) $stored, (float) $save( $shown ), 'a list saved again without a change keeps its rates' );
+		}
+		foreach ( array( '8.125', '8,1,2', 'x', '' ) as $typed ) {
+			$this->assertSame( $no . ' Type it like 1,5.', $save( $typed ), $typed );
+		}
+		$this->assertSame( $no, $save( '150' ) );
+		$writes( '1,234.56' );   // as it always was
+		$this->assertSame( array( 8.1, 8.125, $no, $no, $no ), array_map( $save, array( '8.1', '8.125', '8,1', '150', '' ) ) );
+		$this->assertSame( '8.125', $do( 'shown_rate', 8.125 ) );
+		unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+		ZDZ_Business_Profile::flush();
+	}
+
 	public function test_material_cost_rules_validate_and_apply_only_from_the_start_date(): void {
 		$this->assertFalse( ZCC_Material_Cost::save( array( 'start_date' => '2026-02-30' ), self::ADMIN, '2026-01-10' )['ok'], 'not a real date' );
 		$this->assertFalse( ZCC_Material_Cost::save( array( 'start_date' => '2026-01-01' ), self::ADMIN, '2026-01-10' )['ok'], 'a past day needs its own confirmation' );
@@ -632,5 +693,19 @@ final class CommissionPaySafetyTest extends TestCase {
 		$this->assertCount( 2, $r['skipped'], 'the unknown person and the duplicate plan are said, never given to someone else' );
 		$this->assertSame( array( 'widget-a' ), array_keys( $r['piece_rates'] ) );
 		$this->assertSame( array(), ZDZ_Compensation::pack_read( array() )['plans'], 'Core ships an empty plan' );
+		$this->assertNull( ZDZ_Compensation::pack_read( array() )['ledger_words'] );
+	}
+
+	public function test_a_pack_names_the_businesss_own_words_for_money_that_is_no_sale(): void {
+		$file = array( 'ledger_words' => array( 'pass_through' => array( ' Licence renewal ', 'x', 'Licence renewal' ), 'discount' => 'Rabatt', 'lottery' => array( 'ticket' ) ) );
+		$r    = ZDZ_Compensation::pack_read( $file );
+		$this->assertSame( array( 'pass_through' => array( 'Licence renewal' ), 'discount' => array( 'Rabatt' ) ), $r['ledger_words'] );
+		$this->assertCount( 1, $r['skipped'], 'a kind there is not is said' );
+		$had = $GLOBALS['zdz_test_options'][ ZDZ_Compensation::OPT_LEDGER_KINDS ] ?? null;
+		$this->assertNull( ZDZ_Compensation::classify_ledger_kind( 'Licence renewal', 90.0 ) );
+		ZDZ_Compensation::pack_apply( array( 'compensation' => $file ) );
+		$this->assertSame( 'pass_through', ZDZ_Compensation::classify_ledger_kind( 'Licence renewal', 90.0 )['kind'] );
+		$this->assertSame( 'discount', ZDZ_Compensation::classify_ledger_kind( 'Discount', -9.0 )['kind'], 'Core\'s words stay' );
+		$GLOBALS['zdz_test_options'][ ZDZ_Compensation::OPT_LEDGER_KINDS ] = $had;
 	}
 }

@@ -1,6 +1,6 @@
 <?php
 /**
- * Messaging schema migration — v1.0.0
+ * Messaging tables
  *
  * Idempotent. Safe to run repeatedly; dbDelta handles schema diffs.
  *
@@ -80,6 +80,8 @@ class ZIM_Migrate_1_0_0 {
 		// ── messages ──────────────────────────────────────────────
 		// Soft-delete: deleted_at IS NOT NULL. Body preserved only for audit.
 		// edited_at updated when resolve() reconciles mentions.
+		// letter_hash: the email an answer came from (ZIM_Email_Reply), once:
+		// the unique key is what keeps the same letter from being posted twice.
 		//
 		// NB: dbDelta cannot add FULLTEXT indexes reliably (it treats them as
 		// regular KEYs). We declare normal key at CREATE, then ALTER to FULLTEXT
@@ -93,7 +95,9 @@ class ZIM_Migrate_1_0_0 {
 			edited_at datetime DEFAULT NULL,
 			deleted_at datetime DEFAULT NULL,
 			deleted_by_user_id bigint(20) unsigned DEFAULT NULL,
+			letter_hash char(64) DEFAULT NULL,
 			PRIMARY KEY  (id),
+			UNIQUE KEY idx_letter (letter_hash),
 			KEY idx_conv_created (conversation_id, created_at),
 			KEY idx_author (author_user_id),
 			KEY idx_deleted (deleted_at)

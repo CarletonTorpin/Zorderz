@@ -1,6 +1,7 @@
 <?php
 /**
- * ZANA_DM_Card — a direct message the chat drafted, sent only when the person presses Send, once.
+ * ZANA_DM_Card — a message the chat drafted for a teammate or a team channel, sent only when the person presses Send or
+ * Post, once.
  *
  * The model may draft a message to a teammate as `[ZANA_DM_DRAFT:@login]the message[/ZANA_DM_DRAFT]`. Nothing is sent
  * from that. The server reads each draft (hold()):
@@ -17,6 +18,11 @@
  * conversation_id, message }; the card in the saved answer then reads what happened, so a reloaded chat never shows an
  * armed card. Without the messaging app the press says so and nothing is sent.
  *
+ * A post for a team channel goes the same way: `[ZANA_POST_DRAFT:#channel]the post[/ZANA_POST_DRAFT]`, held only for a
+ * channel this person may write in (Messages says which: filter `zim_postable_channels`), its card
+ * `[ZANA_POST_DRAFT:<32 hex id>|#channel|Channel name]…`, and the press handed to `zim_channel_post`. Where Messages has no
+ * such seam the draft stays a card to copy.
+ *
  * Before the press, the person may change a held draft's words (revise(): the same person, chat and recipient, plain
  * text, the hold's remaining time); what Send sends is always the server's copy.
  *
@@ -31,6 +37,8 @@ class ZANA_DM_Card {
 
 	const OPEN    = '[ZANA_DM_DRAFT:';
 	const CLOSE   = '[/ZANA_DM_DRAFT]';
+	const POST    = '[ZANA_POST_DRAFT:';
+	const POSTED  = '[/ZANA_POST_DRAFT]';
 	const TTL     = 600;
 	const MAX_LEN = 4000;
 	const PREFIX  = 'zana_dm_';
@@ -50,8 +58,30 @@ class ZANA_DM_Card {
 		return function_exists( 'has_filter' ) && (bool) has_filter( 'zim_dm_send' );
 	}
 
+	/** The channels this person may post in: slug => name. Null when Messages cannot be asked. */
+	public static function channels( int $uid ): ?array {
+		if ( $uid <= 0 || ! function_exists( 'has_filter' ) || ! has_filter( 'zim_channel_post' ) || ! has_filter( 'zim_postable_channels' ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( (array) apply_filters( 'zim_postable_channels', null, $uid ) as $c ) {
+			if ( is_array( $c ) && preg_match( '/^[a-z0-9_-]{1,60}$/', (string) ( $c['slug'] ?? '' ) ) ) {
+				$out[ (string) $c['slug'] ] = trim( str_replace( array( '|', ']', '[', "\n" ), ' ', (string) ( $c['name'] ?? $c['slug'] ) ) );
+			}
+		}
+		return $out;
+	}
+
 	/** The instructions block ('' when messages cannot be sent from here). */
 	public static function prompt_block( int $uid ): string {
+		$channels = self::channels( $uid );
+		$posts    = $channels ? 'POSTS IN A TEAM CHANNEL: when the person asks you to post or share something with the team or in a channel, write the post as' . "\n"
+			. self::POST . '#channel]the post' . self::POSTED . "\n"
+			. 'The channels: #' . implode( ', #', array_slice( array_keys( $channels ), 0, 40 ) ) . '. When it is not clear which one, ask. Nothing is posted until the person presses Post on it. One post per answer. Never claim it was posted.' : '';
+		return trim( self::dm_block( $uid ) . "\n\n" . $posts );
+	}
+
+	private static function dm_block( int $uid ): string {
 		if ( $uid <= 0 || ! self::available() ) {
 			return '';
 		}
@@ -89,6 +119,7 @@ class ZANA_DM_Card {
 	 * from here: the card carries an id the server holds.
 	 */
 	public static function hold( string $answer, int $uid, int $session_id ): string {
+		$answer = false === stripos( $answer, self::POST ) ? $answer : self::hold_posts( $answer, $uid, $session_id );
 		if ( false === strpos( $answer, self::OPEN ) ) {
 			return $answer;
 		}
@@ -110,6 +141,30 @@ class ZANA_DM_Card {
 			$name = str_replace( array( '|', ']', '[' ), ' ', (string) $to['name'] );
 			$log  = str_replace( array( '|', ']', '[' ), '', (string) $to['login'] );
 			return self::OPEN . $id . '|@' . $log . '|' . trim( $name ) . ']' . $body . self::CLOSE;
+		}, $answer );
+		return is_string( $out ) ? $out : $answer;
+	}
+
+	/** The same for posts: held for a channel the person may write in; for another one the draft becomes a note that names theirs. */
+	private static function hold_posts( string $answer, int $uid, int $session_id ): string {
+		$mine = self::channels( $uid );
+		if ( null === $mine || $session_id <= 0 ) {
+			return $answer;   // a card to copy
+		}
+		$out = preg_replace_callback( '/\[ZANA_POST_DRAFT:\s*#?([A-Za-z0-9_-]{1,60})\s*\]([\s\S]*?)\[\/ZANA_POST_DRAFT\]/i', function ( $m ) use ( $mine, $uid, $session_id ) {
+			$slug = strtolower( (string) $m[1] );
+			$body = trim( (string) $m[2] );
+			if ( ! isset( $mine[ $slug ] ) ) {
+				/* translators: 1: a channel, 2: a list of channels */
+				$which = $mine ? sprintf( __( '(You cannot post in #%1$s. Your channels: %2$s.)', 'zorderz' ), $slug, '#' . implode( ', #', array_keys( $mine ) ) ) : __( '(There is no team channel you can post in.)', 'zorderz' );
+				return $which . "\n\n" . $body;
+			}
+			if ( '' === $body || mb_strlen( $body ) > self::MAX_LEN ) {
+				return __( '(That message was empty or too long to send from the chat.)', 'zorderz' );
+			}
+			$id = bin2hex( random_bytes( 16 ) );
+			set_transient( self::key( $uid, $session_id, $id ), array( 'channel' => $slug, 'body' => $body, 'at' => time() ), self::TTL );
+			return self::POST . $id . '|#' . $slug . '|' . $mine[ $slug ] . ']' . $body . self::POSTED;
 		}, $answer );
 		return is_string( $out ) ? $out : $answer;
 	}
@@ -149,24 +204,30 @@ class ZANA_DM_Card {
 		}
 		$key  = self::key( $uid, $session_id, $id );
 		$held = get_transient( $key );
-		if ( ! is_array( $held ) || empty( $held['to'] ) || '' === (string) ( $held['body'] ?? '' ) ) {
+		if ( ! is_array( $held ) || ( empty( $held['to'] ) && empty( $held['channel'] ) ) || '' === (string) ( $held['body'] ?? '' ) ) {
 			return $fail( __( 'That message has expired. Ask again and I\'ll draft it again.', 'zorderz' ) );
 		}
 		if ( ! self::claim( $key ) ) {
 			return $fail( __( 'That message was already sent.', 'zorderz' ), 'already_sent' );
 		}
 		delete_transient( $key );
-		if ( ! self::available() ) {
+		$channel = (string) ( $held['channel'] ?? '' );
+		if ( '' !== $channel ? null === self::channels( $uid ) : ! self::available() ) {
 			return $fail( __( 'Messages is not available, so nothing was sent.', 'zorderz' ) );
 		}
-		$r = apply_filters( 'zim_dm_send', null, $uid, (int) $held['to'], (string) $held['body'], array(
-			'source' => array( 'app' => 'chat', 'session_id' => $session_id, 'message_id' => 0 ),
-		) );
+		$from = array( 'source' => array( 'app' => 'chat', 'session_id' => $session_id, 'message_id' => 0 ) );
+		$r    = '' !== $channel
+			? apply_filters( 'zim_channel_post', null, $uid, $channel, (string) $held['body'], $from )
+			: apply_filters( 'zim_dm_send', null, $uid, (int) $held['to'], (string) $held['body'], $from );
 		if ( is_wp_error( $r ) ) {
 			return $fail( $r->get_error_message() );
 		}
 		if ( ! is_array( $r ) || empty( $r['conversation_id'] ) ) {
 			return $fail( __( 'Messages did not take it, so nothing was sent.', 'zorderz' ) );
+		}
+		if ( '' !== $channel ) {
+			/* translators: %s: a team channel */
+			return array( 'success' => true, 'message' => sprintf( __( 'Posted in #%s.', 'zorderz' ), $channel ), 'channel' => $channel, 'conversation_id' => (int) $r['conversation_id'], 'message_id' => (int) ( $r['message_id'] ?? 0 ) );
 		}
 		return array( 'success' => true, 'message' => __( 'Sent.', 'zorderz' ), 'conversation_id' => (int) $r['conversation_id'], 'message_id' => (int) ( $r['message_id'] ?? 0 ) );
 	}
@@ -190,11 +251,11 @@ class ZANA_DM_Card {
 		$key  = self::key( $uid, $session_id, $id );
 		$held = get_transient( $key );
 		$left = is_array( $held ) ? self::TTL - ( time() - (int) ( $held['at'] ?? 0 ) ) : 0;
-		if ( ! is_array( $held ) || empty( $held['to'] ) || $left <= 0 ) {
+		if ( ! is_array( $held ) || ( empty( $held['to'] ) && empty( $held['channel'] ) ) || $left <= 0 ) {
 			return $fail( __( 'That message has expired. Ask again and I\'ll draft it again.', 'zorderz' ) );
 		}
 		// plain words only, and nothing that could read as a card's own brackets
-		$body = trim( str_replace( array( self::OPEN, self::CLOSE ), '', wp_strip_all_tags( $body ) ) );
+		$body = trim( str_replace( array( self::OPEN, self::CLOSE, self::POST, self::POSTED ), '', wp_strip_all_tags( $body ) ) );
 		if ( '' === $body || mb_strlen( $body ) > self::MAX_LEN ) {
 			return $fail( __( 'That message is empty or too long to send from the chat.', 'zorderz' ) );
 		}
@@ -211,10 +272,10 @@ class ZANA_DM_Card {
 			return;
 		}
 		$t    = ZANA_DB::messages_table();
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, body FROM {$t} WHERE session_id = %d AND user_id = %d AND role = 'assistant' AND body LIKE %s", $session_id, $uid, '%' . $wpdb->esc_like( self::OPEN . $id ) . '%' ), ARRAY_A );   // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is this app's own (ZANA_DB), every value is a placeholder
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, body FROM {$t} WHERE session_id = %d AND user_id = %d AND role = 'assistant' AND body LIKE %s", $session_id, $uid, '%' . $wpdb->esc_like( '_DRAFT:' . $id . '|' ) . '%' ), ARRAY_A );   // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is this app's own (ZANA_DB), every value is a placeholder
 		foreach ( (array) $rows as $row ) {
-			$new = preg_replace_callback( '/(\[ZANA_DM_DRAFT:' . $id . '\|[^\]]*\])[\s\S]*?(\[\/ZANA_DM_DRAFT\])/', function ( $m ) use ( $body ) {
-				return $m[1] . $body . $m[2];
+			$new = preg_replace_callback( '/(\[(ZANA_DM_DRAFT|ZANA_POST_DRAFT):' . $id . '\|[^\]]*\])[\s\S]*?(\[\/\2\])/', function ( $m ) use ( $body ) {
+				return $m[1] . $body . $m[3];
 			}, (string) $row['body'] );
 			if ( is_string( $new ) && $new !== (string) $row['body'] ) {
 				$wpdb->update( $t, array( 'body' => $new ), array( 'id' => (int) $row['id'] ), array( '%s' ), array( '%d' ) );
@@ -229,14 +290,14 @@ class ZANA_DM_Card {
 			return;
 		}
 		$t    = ZANA_DB::messages_table();
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, body FROM {$t} WHERE session_id = %d AND user_id = %d AND role = 'assistant' AND body LIKE %s", $session_id, $uid, '%' . $wpdb->esc_like( self::OPEN . $id ) . '%' ), ARRAY_A );   // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, body FROM {$t} WHERE session_id = %d AND user_id = %d AND role = 'assistant' AND body LIKE %s", $session_id, $uid, '%' . $wpdb->esc_like( '_DRAFT:' . $id . '|' ) . '%' ), ARRAY_A );   // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		foreach ( (array) $rows as $row ) {
-			$body = (string) preg_replace( '/\[ZANA_DM_DRAFT:' . $id . '\|[^\]]*\][\s\S]*?\[\/ZANA_DM_DRAFT\]/', '(' . str_replace( '$', '\$', $note ) . ')', (string) $row['body'] );
+			$body = (string) preg_replace( '/\[(ZANA_DM_DRAFT|ZANA_POST_DRAFT):' . $id . '\|[^\]]*\][\s\S]*?\[\/\1\]/', '(' . str_replace( '$', '\$', $note ) . ')', (string) $row['body'] );
 			$wpdb->update( $t, array( 'body' => $body ), array( 'id' => (int) $row['id'] ), array( '%s' ), array( '%d' ) );
 		}
 	}
 
-	/** admin-ajax: the Send press. */
+	/** admin-ajax: the Send press, and the Post press. */
 	public static function ajax_confirm(): void {
 		check_ajax_referer( ZANA_NONCE, 'nonce' );
 		$uid = (int) get_current_user_id();
@@ -247,7 +308,7 @@ class ZANA_DM_Card {
 		$id  = sanitize_key( wp_unslash( (string) ( $_POST['id'] ?? '' ) ) );   // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$r   = self::confirm( $uid, $sid, $id );
 		if ( preg_match( '/^[a-f0-9]{32}$/', $id ) && ( ! empty( $r['success'] ) || 'already_sent' === ( $r['code'] ?? '' ) ) ) {
-			self::settle( $sid, $uid, $id, ! empty( $r['success'] ) ? __( 'Message sent.', 'zorderz' ) : $r['message'] );
+			self::settle( $sid, $uid, $id, ! empty( $r['success'] ) && empty( $r['channel'] ) ? __( 'Message sent.', 'zorderz' ) : $r['message'] );
 		}
 		if ( empty( $r['success'] ) ) {
 			wp_send_json_error( $r );

@@ -71,8 +71,8 @@ foreach ( array( 'capabilities', 'hierarchy', 'ask-context', 'privacy-view', 'pu
 	require_once $zdz_test_rcd_root . '/zorderz/inc/class-zdz-' . $zdz_test_rcd_f . '.php';
 }
 foreach ( array( 'markers', 'allowance', 'llm-client', 'plain-math', 'actions', 'pseudonym-route', 'prompt-builder', 'db', 'mail-compose', 'mail-relevance',
-	'mail-recall', 'mail-followup', 'mail-crossuser', 'mail-continuation', 'mail-guard', 'email-turn', 'email-cooldown', 'mail-route', 'compose',
-	'user-memory', 'turn-timings', 'push', 'charts-tool', 'hours-route', 'plan-routes', 'page-nav', 'vault-links', 'label-clean', 'sealed', 'app-reads',
+	'mail-recall', 'mail-followup', 'mail-crossuser', 'mail-continuation', 'identity', 'email-turn', 'email-cooldown', 'mail-route', 'compose',
+	'user-memory', 'turn-timings', 'push', 'charts-tool', 'hours-route', 'plan-routes', 'page-nav', 'vault-links', 'sealed', 'app-reads',
 	'dm-card', 'company-facts', 'starters', 'web-note', 'routes', 'name-variants', 'records', 'data-fit', 'chat' ) as $zdz_test_rcd_f ) {
 	require_once $zdz_test_rcd_root . '/zorderz-apps/apps/analytics/includes/class-zana-' . $zdz_test_rcd_f . '.php';
 }

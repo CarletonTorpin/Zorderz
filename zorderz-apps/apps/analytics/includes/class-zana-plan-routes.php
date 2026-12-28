@@ -76,7 +76,7 @@ class ZANA_Plan_Routes {
 	/**
 	 * Is this a request to plan several door-hanger routes? Returns array( count, date|null, area, notes[] ) or null.
 	 * Pure (no WordPress beyond the clock): the words only. Read by rule, like the hours route: the request starts with
-	 * "plan" (after a polite lead-in), and every word after "routes" must be a day, a time of day, a place, a ZIP, an
+	 * "plan" (after a polite lead-in), and every word after "routes" must be a day, a time of day, a place, a postal code, an
 	 * address or a courtesy. Anything else (a person, named streets, "next week", "last saturday", a second request)
 	 * means the words are not this request's, and the chat answers them as usual.
 	 */
@@ -190,7 +190,7 @@ class ZANA_Plan_Routes {
 				$area = self::clean_area( $addr );
 				continue;
 			}
-			// a ZIP: "near 99999", "in 99901", "99999"
+			// a postal code: "near 99999", "in 99901", "99999"
 			if ( preg_match( '/^(?:' . $pre . '|for\s+)?(\d{5})(?=\s|,|$)/', $r, $x ) ) {
 				if ( '' !== $area && $area !== $x[1] ) {
 					return null;
@@ -241,7 +241,9 @@ class ZANA_Plan_Routes {
 			$d = $today->setDate( (int) $x[1], (int) $x[2], (int) $x[3] );
 		} elseif ( preg_match( '/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/', $m, $x ) ) {
 			$y = isset( $x[3] ) && '' !== $x[3] ? ( strlen( $x[3] ) === 2 ? 2000 + (int) $x[3] : (int) $x[3] ) : null;
-			$d = self::month_day( $today, (int) $x[1], (int) $x[2], $y );
+			// in figures the way the business writes a date: 11/14 or 14/11
+			$dm = class_exists( 'ZDZ_Business_Profile' ) && 'j' === ZDZ_Business_Profile::date_order();
+			$d  = self::month_day( $today, (int) $x[ $dm ? 2 : 1 ], (int) $x[ $dm ? 1 : 2 ], $y );
 		} elseif ( preg_match( '/\b(' . implode( '|', array_keys( self::MONTHS ) ) . ')\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/', $m, $x ) ) {
 			$d = self::month_day( $today, self::MONTHS[ $x[1] ], (int) $x[2], null );
 		} elseif ( preg_match( '/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(' . implode( '|', array_keys( self::MONTHS ) ) . ')\b/', $m, $x ) ) {
@@ -389,9 +391,6 @@ class ZANA_Plan_Routes {
 			. "\u{1F5FA}\u{FE0F} " . esc_html__( 'Open in Route Planner', 'zorderz' ) . '</button></div>';
 		return $line . "\n\n" . $btn;
 	}
-
-	/** The server's button, exactly as answer() writes it. */
-	const CHIP_RE = '/<div class="zana-app-chips"><button type="button" class="zana-app-open zana-rp-open" data-rp="[A-Za-z0-9_-]{2,600}">[^<]{1,60}<\/button><\/div>/';
 
 	/** Any Route Planner button markup in a text (a model's, or one fed to it) -- removed before the server's goes on. */
 	public static function strip_chip_markup( $text ) {

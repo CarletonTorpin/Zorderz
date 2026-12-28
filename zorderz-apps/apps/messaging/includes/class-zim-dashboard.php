@@ -23,7 +23,7 @@
  *   data flows Messages table → fetch_since() → JSON → client. The only
  *   caches this plugin writes are:
  *     - ZIM_Widget's static `should_render()` (per-request)
- *     - ZIM_Preview_Cards' `zim_fb_preview_*` transients (metadata only)
+ *     - ZIM_Vault_Cards' `zim_vault_preview_*` transients (metadata only)
  *     - ZIM_Search's static FT-availability probe (per-request)
  */
 
@@ -52,7 +52,7 @@ class ZIM_Dashboard {
 			'zim_preview_ref'         => 'ajax_preview_ref',
 			'zim_share_ref'           => 'ajax_share_ref',     // share a message's #NNNN with its conversation
 			'zim_unshare_ref'         => 'ajax_unshare_ref',   // stop sharing it
-			'zim_preview_vault'       => 'ajax_preview_vault', // v1.0.20: Knowledge Vault doc previews
+			'zim_preview_vault'       => 'ajax_preview_vault', // Knowledge Vault doc previews
 			'zim_set_quiet_hours'     => 'ajax_set_quiet_hours',
 			'zim_dm_open'             => 'ajax_dm_open',
 			'zim_autocomplete_users'  => 'ajax_autocomplete_users',
@@ -76,7 +76,7 @@ class ZIM_Dashboard {
 	 * client-side diagnostics impossible ("403 with no body"). We pass
 	 * false as the third arg to suppress the auto-die and handle it
 	 * ourselves, returning a distinguishable JSON error so callers (and
-	 * especially cross-plugin callers like the analytics app's team-embed) can tell
+	 * especially another app, like the chat's team panel) can tell
 	 * "bad nonce" apart from "missing capability" apart from
 	 * "customer-facing mode."
 	 */
@@ -94,8 +94,7 @@ class ZIM_Dashboard {
 				'code'    => 'zim_not_logged_in',
 			), 403 );
 		}
-		// Dual capability check — matches Analytics v1.9.27+'s pattern:
-		// WordPress admin (manage_options) OR Zorderz custom cap (zdz_access_app).
+		// WordPress admin (manage_options) OR the Zorderz capability (zdz_access_app).
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
 			wp_send_json_error( array(
 				'message' => 'User lacks manage_options or zdz_access_app capability.',
@@ -121,7 +120,7 @@ class ZIM_Dashboard {
 		if ( class_exists( 'ZIM_Privacy_View' ) && ZIM_Privacy_View::on() ) {
 			wp_send_json_error( array( 'message' => 'Admin required.' ), 403 );   // never an administrator's action
 		}
-		// v1.0.24 — read-only roles (kiosk) are never admins; refuse explicitly
+		// Read-only roles (the shared device) are never admins; refuse explicitly
 		// so channel-create / member-add can't be driven by the shared account.
 		$this->deny_if_read_only();
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -134,8 +133,8 @@ class ZIM_Dashboard {
 	}
 
 	/**
-	 * v1.0.24 — Front door for *write* endpoints. Runs the normal gate(), then
-	 * refuses read-only roles (the shared kiosk `zdz_general`). Every mutation
+	 * Front door for *write* endpoints. Runs the normal gate(), then
+	 * refuses read-only roles (the shared device's `zdz_general`). Every mutation
 	 * handler (post, edit, delete, bulk-delete, upload, dm-open) calls this
 	 * instead of gate(). The refusal is deterministic and server-side; the
 	 * client also hides the composer, but that is courtesy UX, not the
@@ -191,13 +190,20 @@ class ZIM_Dashboard {
 		);
 		$since = isset( $_GET['since'] ) ? absint( $_GET['since'] ) : 0;
 
+		// Taken before the reading, so nothing that changes meanwhile falls between two polls.
+		$now      = gmdate( 'c' );
 		$messages = ZIM_Messages::fetch_since( $conversation_id, $since, 50 );
 		$latest   = ! empty( $messages ) ? (int) end( $messages )['id'] : 0;
+		// Messages the page already shows that were edited or deleted since its last answer.
+		$changed  = isset( $_GET['changed_since'] )
+			? ZIM_Messages::fetch_changed( $conversation_id, $since, absint( $_GET['changed_since'] ) )
+			: array();
 
 		wp_send_json_success( array(
 			'messages'    => $messages,
+			'changed'     => $changed,
 			'latest_id'   => $latest,
-			'server_time' => gmdate( 'c' ),
+			'server_time' => $now,
 		) );
 	}
 
@@ -212,8 +218,10 @@ class ZIM_Dashboard {
 		);
 		$before = isset( $_GET['before'] ) ? absint( $_GET['before'] ) : 0;
 
+		$now      = gmdate( 'c' );
 		$messages = ZIM_Messages::fetch_before( $conversation_id, $before, 50 );
 		wp_send_json_success( array(
+			'server_time' => $now,
 			'messages'  => $messages,
 			'oldest_id' => $messages ? (int) $messages[0]['id'] : 0,
 			'has_more'  => count( $messages ) >= 50,
@@ -280,14 +288,18 @@ class ZIM_Dashboard {
 			$shared = ZIM_Doc_Shares::grant_for_message( (int) $result['message_id'], $conversation_id, get_current_user_id(), $stored, $share );
 		}
 
-		// Counted here, not in ZIM_Messages::post(): e-mail replies, the chat, other apps' notices and media cards post
+		// Counted here, not in ZIM_Messages::post(): email replies, the chat, other apps' notices and media cards post
 		// through it too.
 		function_exists( 'zim_usage' ) && zim_usage( 'message_sent', (int) $conversation_id );
 		if ( $shared > 0 ) {
 			function_exists( 'zim_usage' ) && zim_usage( 'document_shared', (int) $result['message_id'] );
 		}
 
-		$fresh = ZIM_Messages::fetch_since( $conversation_id, (int) $result['message_id'] - 1, 1 );
+		// Everything after the last message the page has, so one that somebody else wrote a moment earlier is not passed
+		// over: the page counts on from the newest message in this answer.
+		$mid   = (int) $result['message_id'];
+		$since = isset( $_POST['since'] ) ? min( absint( $_POST['since'] ), $mid - 1 ) : $mid - 1; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in gate_write() at the top of this handler.
+		$fresh = ZIM_Messages::fetch_since( $conversation_id, $since, 50 );
 		wp_send_json_success( array(
 			'message_id' => (int) $result['message_id'],
 			'messages'   => $fresh,
@@ -308,7 +320,10 @@ class ZIM_Dashboard {
 			), 400 );
 		}
 		function_exists( 'zim_usage' ) && zim_usage( 'message_edited', $message_id );
-		wp_send_json_success( array( 'message_id' => (int) $result['message_id'] ) );
+		wp_send_json_success( array(
+			'message_id' => (int) $result['message_id'],
+			'message'    => ZIM_Messages::one( (int) $result['message_id'] ), // as it is kept now, for the page to draw
+		) );
 	}
 
 	public function ajax_delete() {
@@ -326,7 +341,7 @@ class ZIM_Dashboard {
 	}
 
 	/**
-	 * v1.0.21: Bulk-delete multiple messages in one request.
+	 * Bulk-delete multiple messages in one request.
 	 * Accepts a comma-separated list of message IDs.
 	 */
 	public function ajax_bulk_delete() {
@@ -380,7 +395,8 @@ class ZIM_Dashboard {
 		$conversation_id = $this->require_member(
 			isset( $_GET['conversation_id'] ) ? absint( $_GET['conversation_id'] ) : 0
 		);
-		$query = (string) ( $_GET['q'] ?? '' );
+		// The bracket is kept as it is stored, so "<rosa@example.com>" can be looked for.
+		$query = isset( $_GET['q'] ) ? sanitize_text_field( str_replace( '<', '&lt;', (string) wp_unslash( $_GET['q'] ) ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized here.
 
 		$hits = ZIM_Search::search( $conversation_id, $query, get_current_user_id(), 50 );
 		wp_send_json_success( array( 'hits' => $hits, 'count' => count( $hits ) ) );
@@ -465,16 +481,25 @@ class ZIM_Dashboard {
 	public function ajax_channel_create() {
 		$this->gate_admin();
 
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- the nonce is checked in gate_admin()
 		$slug        = sanitize_title( wp_unslash( $_POST['slug'] ?? '' ) );
 		$name        = sanitize_text_field( wp_unslash( $_POST['name'] ?? '' ) );
-		$description = sanitize_text_field( wp_unslash( $_POST['description'] ?? '' ) );
+		$description = mb_substr( sanitize_text_field( wp_unslash( $_POST['description'] ?? '' ) ), 0, 500 );
 		$is_private  = ! empty( $_POST['is_private'] );
 		$invite_ids  = isset( $_POST['invite_user_ids'] )
 			? array_map( 'absint', (array) $_POST['invite_user_ids'] )
 			: array();
 
+		$typed       = trim( ltrim( sanitize_text_field( wp_unslash( $_POST['slug'] ?? '' ) ), '#' ) );
+		// phpcs:enable
+		if ( false !== strpos( $slug, '%' ) ) {
+			// A name in another script ("配送"): its address would be a row of %-codes, so it gets a short one of its own
+			// and the channel is shown by the name as it was typed.
+			$name = '' !== $name ? $name : '#' . mb_substr( $typed, 0, 60 );
+			$slug = 'c-' . substr( md5( mb_strtolower( $typed ) ), 0, 12 );
+		}
 		if ( '' === $slug ) {
-			wp_send_json_error( array( 'message' => 'Slug required.' ), 400 );
+			wp_send_json_error( array( 'message' => 'Give the channel a name with at least one letter or number.' ), 400 );
 		}
 
 		$id = ZIM_Channels::create( array(
@@ -485,7 +510,7 @@ class ZIM_Dashboard {
 			'created_by'  => get_current_user_id(),
 		) );
 		if ( $id <= 0 ) {
-			wp_send_json_error( array( 'message' => 'Channel could not be created (duplicate slug?).' ), 400 );
+			wp_send_json_error( array( 'message' => 'The channel was not made. Is there already one with that name?' ), 400 );
 		}
 
 		foreach ( $invite_ids as $uid ) {
@@ -509,14 +534,18 @@ class ZIM_Dashboard {
 			wp_send_json_error( array( 'message' => 'Missing conversation or user.' ), 400 );
 		}
 		if ( ! zim_user_has_access( $user_id ) ) {
-			wp_send_json_error( array( 'message' => 'User lacks access.' ), 400 );
+			wp_send_json_error( array( 'message' => 'This person does not have Messages.' ), 400 );
 		}
-		// v1.0.27 (hardening): members are added to CHANNELS only. A DM is a fixed
+		// Members are added to CHANNELS only. A DM is a fixed
 		// 1:1 pair (created with exactly its two members); refusing a DM conversation
 		// here stops an admin from injecting a third party into someone's private DM.
 		$conv = ZIM_Channels::get( $conv_id );
 		if ( ! $conv || 'channel' !== $conv->kind ) {
 			wp_send_json_error( array( 'message' => 'Members can only be added to channels.' ), 400 );
+		}
+		// Somebody who is in it already keeps their role unless the request names one.
+		if ( ! isset( $_POST['role'] ) && ZIM_Membership::is_member( $user_id, $conv_id ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in gate_admin() at the top of this handler.
+			wp_send_json_success();
 		}
 		ZIM_Channels::add_member( $conv_id, $user_id, $role );
 		wp_send_json_success();
@@ -537,34 +566,13 @@ class ZIM_Dashboard {
 
 		// The document itself, as the billing system shows it, only for someone who may see it -- their own right in
 		// Estimates, or a share from the message's sender (ZIM_Doc_Shares). Decided per person, per request; nothing
-		// about a document is cached here. Without a document provider it says so: the plain card below would hand
-		// every viewer the same customer and total.
-		if ( class_exists( 'ZIM_Doc_Shares' ) ) {
-			$mid = isset( $_GET['message_id'] ) ? absint( $_GET['message_id'] ) : 0;
-			if ( $mid && ! $this->message_visible( $mid ) ) {
-				$mid = 0;
-			}
-			$kind = isset( $_GET['kind'] ) ? sanitize_key( wp_unslash( $_GET['kind'] ) ) : '';
-			wp_send_json_success( ZIM_Doc_Shares::preview_for( get_current_user_id(), (string) $number, $mid, $kind ) );
+		// about a document is cached here.
+		$mid = isset( $_GET['message_id'] ) ? absint( $_GET['message_id'] ) : 0;
+		if ( $mid && ! $this->message_visible( $mid ) ) {
+			$mid = 0;
 		}
-
-		$card = ZIM_Preview_Cards::get_card( $number );
-		if ( is_wp_error( $card ) ) {
-			// Graceful neutral chip so the UI doesn't surface a scary error.
-			wp_send_json_success( array(
-				'id'            => $number,
-				'number'        => (string) $number,
-				'kind'          => 'document',
-				'customer_name' => '',
-				'total'         => null,
-				'currency'      => '',
-				'status'        => '',
-				'url'           => '',   // a card never sends anyone off to the billing system
-				'source'        => 'fallback',
-				'unavailable'   => true,
-			) );
-		}
-		wp_send_json_success( $card );
+		$kind = isset( $_GET['kind'] ) ? sanitize_key( wp_unslash( $_GET['kind'] ) ) : '';
+		wp_send_json_success( ZIM_Doc_Shares::preview_for( get_current_user_id(), (string) $number, $mid, $kind ) );
 	}
 
 	/** Is this message in a conversation the current user belongs to? */
@@ -578,8 +586,8 @@ class ZIM_Dashboard {
 	}
 
 	/**
-	 * "Share with this conversation": the sender shares the #NNNN in a message they sent (one sent unticked, or
-	 * before shares existed). Only its author (ZIM_Doc_Shares::share_message checks).
+	 * "Share with this conversation": the sender shares the #NNNN in a message they sent (one sent
+	 * unticked, or a number added by an edit). Only its author (ZIM_Doc_Shares::share_message checks).
 	 */
 	public function ajax_share_ref() {
 		$this->gate_write();
@@ -618,11 +626,11 @@ class ZIM_Dashboard {
 	}
 
 	/**
-	 * v1.0.20: Knowledge Vault document preview.
+	 * Knowledge Vault document preview.
 	 *
 	 * Accepts either `id` (numeric vault doc ID) or `slug` (pretty URL slug).
 	 * Delegates to ZIM_Vault_Cards which calls Knowledge Vault's REST endpoint via
-	 * internal dispatch — same pattern as FreshBooks preview cards.
+	 * internal dispatch — as the estimate and invoice cards are.
 	 */
 	public function ajax_preview_vault() {
 		$this->gate();
@@ -704,7 +712,7 @@ class ZIM_Dashboard {
 		$other = isset( $_POST['user_id'] ) ? absint( $_POST['user_id'] ) : 0;
 		$conv_id = ZIM_DMs::get_or_create_conversation( get_current_user_id(), $other );
 		if ( $conv_id <= 0 ) {
-			wp_send_json_error( array( 'message' => 'Cannot open DM.' ), 400 );
+			wp_send_json_error( array( 'message' => 'No conversation can be opened with this person.' ), 400 );
 		}
 		wp_send_json_success( array( 'conversation_id' => (int) $conv_id ) );
 	}
@@ -718,7 +726,7 @@ class ZIM_Dashboard {
 		$conv_id = $this->require_member(
 			isset( $_GET['conversation_id'] ) ? absint( $_GET['conversation_id'] ) : 0
 		);
-		$q = (string) ( $_GET['q'] ?? '' );
+		$q = isset( $_GET['q'] ) ? sanitize_text_field( wp_unslash( $_GET['q'] ) ) : '';
 		wp_send_json_success( array(
 			'candidates' => ZIM_Mentions::autocomplete_candidates( $conv_id, $q, 10 ),
 		) );
@@ -732,14 +740,11 @@ class ZIM_Dashboard {
 		$this->gate();
 		global $wpdb;
 
-		$q    = trim( (string) ( $_GET['q'] ?? '' ) );
+		$q    = isset( $_GET['q'] ) ? trim( sanitize_text_field( wp_unslash( $_GET['q'] ) ) ) : '';
 		$like = '%' . $wpdb->esc_like( $q ) . '%';
 
-		// v1.0.23: Removed `ID <> %d` exclusion so the current user appears
-		// in their own search results. This lets users initiate a self-DM
-		// ("Notes to Self") from the Messaging New DM picker — not only via
-		// the assistant. The ZIM_DMs::get_or_create_conversation() backend
-		// now allows $user_a === $user_b.
+		// The person themselves is in the results too, so "Notes to Self" can be
+		// opened from this picker (ZIM_DMs allows $user_a === $user_b).
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT ID, user_login, display_name
 			   FROM {$wpdb->users}

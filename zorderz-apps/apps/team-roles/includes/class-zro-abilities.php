@@ -15,14 +15,15 @@
  *                             item's own attributes (`work_roles`, `addon`, `project_type`) as the
  *                             starting point.
  *   work  Kinds of work       added by the business, each optionally tied to a kind of project
- *                             (ZJOB_Project_Types). Once older marks have been moved into items
- *                             (ZRO_Migrate) a kind of work is MERGED: it leaves the grid, keeps its
- *                             key, answers and history, and is answered from the items it covered.
+ *                             (ZJOB_Project_Types). A business that marked its people here before its
+ *                             catalog had items can move those marks onto the items (ZRO_Migrate). The
+ *                             kind of work is then MERGED: it leaves the grid, keeps its key, answers
+ *                             and history, and is answered from the items it covers.
  *   site  Site conditions     added by the business (for example working at height, or in a confined space).
  *   task  Tasks               added by the business; a task may name the Jobs step it matches
  *                             (`job_role`, one of ZJOB_Project_People::ROLES).
  *
- * Core ships no abilities and no items. An ability is retired, never deleted: the history names it.
+ * The business writes its own abilities. One is retired, never deleted: the history names it.
  *
  * @package Zorderz\TeamRoles
  */
@@ -72,13 +73,26 @@ class ZRO_Abilities {
 		);
 	}
 
-	/** The role labels people read. */
+	/** What people read for each role. A business that calls them something else says so on the `zro_role_labels` filter. */
 	public static function role_labels() {
-		return array(
+		$out = array(
 			'sell'    => __( 'Sell', 'zorderz' ),
 			'install' => __( 'Install', 'zorderz' ),
 			'repair'  => __( 'Repair', 'zorderz' ),
 		);
+		$own = apply_filters( 'zro_role_labels', array() );
+		foreach ( is_array( $own ) ? array_intersect_key( $own, $out ) : array() as $role => $label ) {
+			$label        = is_scalar( $label ) ? ZRO_DB::plain( (string) $label, 24 ) : '';
+			$out[ $role ] = '' !== $label ? $label : $out[ $role ];
+		}
+		return $out;
+	}
+
+	/** Those labels in a sentence: "Sell, Install and Repair" (or with "or"). */
+	public static function role_words( $or = false ) {
+		$l = array_values( self::role_labels() );
+		/* translators: 1, 2, 3: what someone may do with an item, such as Sell, Install, and Repair */
+		return $or ? sprintf( __( '%1$s, %2$s, or %3$s', 'zorderz' ), $l[0], $l[1], $l[2] ) : sprintf( __( '%1$s, %2$s, and %3$s', 'zorderz' ), $l[0], $l[1], $l[2] );
 	}
 
 	/** The Jobs steps a task may name (the Jobs app's list when it is installed). */
@@ -129,12 +143,6 @@ class ZRO_Abilities {
 		foreach ( is_array( $s ) ? $s : array() as $id => $r ) {
 			if ( is_array( $r ) && is_string( $id ) && '' !== $id ) {
 				$out[ $id ] = $r;
-			}
-		}
-		// An item row carried in the abilities list from an earlier install sets the same things.
-		foreach ( self::stored_rows() as $r ) {
-			if ( 'item' === ( $r['group'] ?? '' ) && ! empty( $r['key'] ) && ! isset( $out[ $r['key'] ] ) ) {
-				$out[ (string) $r['key'] ] = array( 'roles' => (array) ( $r['roles'] ?? array() ), 'addon' => ! empty( $r['addon'] ), 'hidden' => ! empty( $r['retired'] ) );
 			}
 		}
 		return $out;
@@ -351,6 +359,11 @@ class ZRO_Abilities {
 		return $out;
 	}
 
+	/** May a key chosen in an Identity Pack be a key? Never one with the separator of a cell key in it. */
+	public static function key_ok( $key ) {
+		return is_string( $key ) && strlen( $key ) <= self::MAX_KEY && (bool) preg_match( '/^[a-z][a-z0-9_-]*$/D', $key ) && false === strpos( $key, self::SEP );
+	}
+
 	/** A new key from a label: lower-case words joined by _, unique among all (retired included). */
 	public static function key_from_label( $label ) {
 		$base = strtolower( function_exists( 'remove_accents' ) ? remove_accents( (string) $label ) : (string) $label );
@@ -370,9 +383,7 @@ class ZRO_Abilities {
 	}
 
 	private static function save( array $plain ) {
-		// Item rows carried from an earlier install stay where they are (they set item settings).
-		$keep = array_values( array_filter( self::stored_rows(), function ( $r ) { return 'item' === ( $r['group'] ?? '' ); } ) );
-		update_option( self::OPTION, array_merge( array_values( $plain ), $keep ), false );
+		update_option( self::OPTION, array_values( $plain ), false );
 		self::flush();
 	}
 
@@ -383,12 +394,16 @@ class ZRO_Abilities {
 	/**
 	 * Add an ability. Returns the new row, or WP_Error. A label already used by an ability in use is
 	 * refused (two columns with one name could not be told apart); a retired one with that label is
-	 * brought back instead. Items are added in the catalog, not here.
+	 * brought back instead. Items are added in the catalog, not here. $opts['key']: a key of the
+	 * business's own choosing (an Identity Pack's); without one it is made from the label.
 	 */
 	public static function add( $label, $group, $type, $by, $opts = array() ) {
 		$label = self::clean_label( $label );
 		if ( 'item' === $group ) {
-			return self::err( 'item_in_catalog', __( 'Items come from the catalog. Add the item there and it appears here with Sell, Install and Repair.', 'zorderz' ) );
+			return self::err( 'item_in_catalog', 
+				/* translators: %s: what someone may do with an item, such as Sell, Install, and Repair */
+				sprintf( __( 'Items come from the catalog. Add the item there and it appears here with %s.', 'zorderz' ), self::role_words() )
+			 );
 		}
 		if ( '' === $label ) {
 			return self::err( 'no_label', __( 'Give the ability a name.', 'zorderz' ) );
@@ -412,6 +427,10 @@ class ZRO_Abilities {
 		if ( count( array_filter( self::plain_all(), function ( $a ) { return empty( $a['retired'] ); } ) ) >= self::MAX_COUNT ) {
 			return self::err( 'too_many', __( 'That is as many abilities as the grid can hold. Retire one you no longer use.', 'zorderz' ) );
 		}
+		$key = (string) ( $opts['key'] ?? '' );
+		if ( '' !== $key && ( ! self::key_ok( $key ) || isset( $all[ $key ] ) ) ) {
+			return self::err( 'bad_key', __( 'That key is taken, or is not one an ability can have.', 'zorderz' ) );
+		}
 		$plain = self::plain_all();
 		$max   = 0;
 		foreach ( $plain as $a ) {
@@ -419,7 +438,7 @@ class ZRO_Abilities {
 				$max = max( $max, (int) $a['order'] );
 			}
 		}
-		$row = self::clean_row( array( 'key' => self::key_from_label( $label ), 'label' => $label, 'group' => $group, 'type' => $type, 'order' => $max + 10,
+		$row = self::clean_row( array( 'key' => '' !== $key ? $key : self::key_from_label( $label ), 'label' => $label, 'group' => $group, 'type' => $type, 'order' => $max + 10,
 			'job_role' => (string) ( $opts['job_role'] ?? '' ), 'added_by' => (int) $by, 'added_at' => function_exists( 'current_time' ) ? current_time( 'mysql' ) : gmdate( 'Y-m-d H:i:s' ) ) );
 		$plain[ $row['key'] ] = $row;
 		self::save( $plain );
@@ -505,7 +524,10 @@ class ZRO_Abilities {
 		if ( array_key_exists( 'roles', $opts ) && null !== $opts['roles'] ) {
 			$roles = array_values( array_intersect( array_keys( self::ROLES ), array_map( 'strval', (array) $opts['roles'] ) ) );
 			if ( ! $roles ) {
-				return self::err( 'no_roles', __( 'Tick at least one of Sell, Install and Repair.', 'zorderz' ) );
+				return self::err( 'no_roles', 
+					/* translators: %s: what someone may do with an item, such as Sell, Install, and Repair */
+					sprintf( __( 'Tick at least one of %s.', 'zorderz' ), self::role_words() )
+				 );
 			}
 			$labels = self::role_labels();
 			$won    = array_diff( $roles, self::roles_of( $cur ) );
@@ -561,6 +583,20 @@ class ZRO_Abilities {
 		self::save( $plain );
 		ZRO_DB::log( array( 'user_id' => 0, 'ability' => $key, 'changed_by' => (int) $by, 'source' => 'ability', 'detail' => ( $retired ? 'Retired "' : 'Brought back "' ) . $cur['label'] . '"' ) );
 		return self::get( $key );
+	}
+
+	/** Take plain abilities out of the list again: only for undoing what an Identity Pack added (ZRO_Abilities_Pack). */
+	public static function drop( array $keys, $by, $detail ) {
+		$plain = self::plain_all();
+		$gone  = array_intersect_key( $plain, array_flip( array_map( 'strval', $keys ) ) );
+		if ( ! $gone ) {
+			return 0;
+		}
+		self::save( array_diff_key( $plain, $gone ) );
+		foreach ( $gone as $k => $a ) {
+			ZRO_DB::log( array( 'user_id' => 0, 'ability' => $k, 'changed_by' => (int) $by, 'source' => 'ability', 'detail' => '"' . $a['label'] . '" ' . $detail ) );
+		}
+		return count( $gone );
 	}
 
 	/** Move a plain ability one place up or down within its group. Items keep the catalog's order. */

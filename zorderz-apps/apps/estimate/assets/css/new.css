@@ -1,0 +1,82 @@
+/*
+ * Zorderz Estimates - New estimate (assets/js/new.js), several at once (many.js), and a change said in words (change.js). The
+ * theme's tokens only; a tint only with its paired ink.
+ */
+/* What the scripts hide is hidden, also where a rule below gives it a layout of its own. */
+.zest-w [hidden], .zest-sheet [hidden] { display: none !important; }
+
+/* On a wide screen a line's words and its price stay near each other. */
+#zest-box, #zest-preview, #zest-cards, #zest-asks { max-width: 860px; }
+
+/* the box */
+#zest-box, #zest-preview { display: flex; flex-direction: column; gap: 10px; }
+#zest-box .zest-action-row { margin-top: 0; align-items: flex-end; }
+.zest-number { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.zest-number .zest-input { min-height: 44px; }
+.zest-status.is-error { color: var(--sys-tint-error-fg, #991B1B); }
+.zest-picked { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); }
+.zest-picked > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.zest-picked .zest-btn { color: inherit; border-color: currentColor; }
+#zest-asks { display: flex; flex-direction: column; gap: 8px; }
+#zest-asks:not(:empty) { margin-bottom: 10px; }
+.zest-ways { display: flex; flex-direction: column; }
+
+/* the photos */
+.zest-shots { display: flex; flex-wrap: wrap; gap: 8px; }
+.zest-shot { position: relative; width: 72px; height: 72px; }
+.zest-shot .zest-thumb { box-sizing: border-box; cursor: default; border: 1px solid var(--sys-border, GrayText); }
+.zest-shot-name { display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 72px; height: 72px; padding: 4px; border: 1px solid var(--sys-border, GrayText); border-radius: 8px; font-size: .7em; overflow: hidden; overflow-wrap: anywhere; }
+.zest-shot-out { position: absolute; top: -8px; right: -8px; width: 32px; min-height: 32px; height: 32px; padding: 0; border-radius: 999px; background: var(--sys-surface, Canvas); color: var(--sys-text, CanvasText); line-height: 1; font-size: 1.2em; }
+
+/* photos sent with several estimates at once: a tap gives one to an estimate */
+.zest-pool { margin-top: 8px; }
+.zest-pool summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.zest-pool .zest-shots { margin-top: 8px; }
+.zest-shot-pick { padding: 0; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.zest-shot-pick .zest-thumb { cursor: pointer; }
+.zest-shot-pick.is-on { box-shadow: 0 0 0 3px var(--sys-brand, Highlight); }
+.zest-shot-pick.is-elsewhere .zest-thumb, .zest-shot-pick.is-elsewhere .zest-shot-name { opacity: .45; }
+.zest-shot-pick:focus-visible { outline: 3px solid var(--sys-brand, Highlight); outline-offset: 3px; }
+.zest-shot-pick[disabled] { cursor: default; }
+.zest-shot-mark { display: none; position: absolute; right: 4px; bottom: 4px; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: 999px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); font-weight: 700; }
+.zest-shot-pick.is-on .zest-shot-mark { display: flex; }
+
+/* the readings that wait */
+.zest-readings { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.zest-reading { padding: 10px 12px; border: 1px solid var(--sys-border, GrayText); border-radius: 10px; }
+.zest-reading.is-done { border-color: var(--sys-brand, Highlight); }
+.zest-reading .zest-note:empty { display: none; }
+.zest-reading > .zest-note { margin-top: 6px; }
+.zest-many .zest-action-row { margin-top: 0; }
+.zest-reading .zest-action-row { margin-top: 8px; }
+.zest-many { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--sys-border-strong, GrayText); border-radius: 12px; }
+.zest-many .zest-list-head { margin: 0; }
+.zest-w-count { display: inline-block; min-width: 1.5em; margin-left: 6px; padding: 1px 5px; border-radius: 999px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); font-size: .8em; text-align: center; }
+
+/* the review */
+#zest-preview { scroll-margin-top: 12px; }
+.zest-new-head .zest-row-name { font-size: 1.1em; }
+.zest-new-found { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.zest-new-found .zest-w-list { align-self: stretch; }
+.zest-new-found > .zest-btn { padding: 8px 16px; text-align: left; }
+.zest-whom { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.zest-whom legend { padding: 0; margin-bottom: 4px; }
+.zest-whom summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; overflow-wrap: anywhere; color: var(--sys-text-sec, CanvasText); }
+.zest-new-head, .zest-new-lines-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.zest-line-words { flex: 1 1 45%; min-width: 0; overflow-wrap: anywhere; }
+.zest-new-lines .zest-line-price, .zest-said-change .zest-line-price { margin-left: auto; }
+.zest-new-lines .zest-line-tools { margin-top: 2px; gap: 6px; }
+.zest-new-lines .zest-line-tools .zest-btn { flex: 0 1 auto; padding: 0 10px; font-size: .95em; }
+.zest-new-lines .zest-line, .zest-said-change .zest-line { flex-wrap: wrap; }
+.zest-new-lines .zest-line.is-changed { border-left: 3px solid var(--sys-brand, Highlight); padding-left: 8px; }
+.zest-was { color: var(--sys-text-ter, GrayText); }
+.zest-leftout { padding: 8px 0; border-bottom: 1px solid var(--sys-border, GrayText); }
+.zest-leftout > .zest-input { margin-top: 8px; }
+.zest-new-words summary, .zest-said-change summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.zest-new-words label, .zest-new-acts label, .zest-new-lines label { display: block; margin-bottom: 8px; }
+.zest-new-acts .zest-action-row { margin-top: 0; }
+.zest-new-acts .zest-btn-primary { flex: 1 1 100%; }
+.zest-new-acts > .zest-note, .zest-new-acts > .zest-line-meta { margin-top: 8px; }
+.zest-new-acts > .zest-note:empty { display: none; }
+.zest-said-change .zest-list { margin: 0; padding-left: 1.2em; }
+#zest-preview > div:empty { display: none; }

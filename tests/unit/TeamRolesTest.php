@@ -11,8 +11,6 @@
  *   - The chat verb's word match: catalog aliases, role words, a tie is a question.
  *   - The Jobs kinds of project are configuration: an empty list names nothing.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -276,6 +274,17 @@ final class TeamRolesTest extends TestCase {
 		$this->assertSame( 'can', $d['sells'], 'their own Sell task beats their role' );
 		$this->assertSame( 'can', $d['installs'], 'a tech installs by role' );
 		$this->assertSame( 'cannot', ZRO_Migrate::person_defaults( self::BLAKE )['installs'] );
+	}
+
+	/* ── what the three roles are called ──────────────────────────────────────────────────── */
+
+	public function test_a_business_may_call_the_three_roles_something_else(): void {
+		$this->assertSame( array( 'Sell', 'Install', 'Repair' ), array_values( ZRO_Abilities::role_labels() ) );
+		$GLOBALS['zdz_test_filters']['zro_role_labels'] = static function () { return array( 'install' => 'Deliver', 'repair' => '', 'other' => 'No' ); };
+		$this->assertSame( array( 'sell' => 'Sell', 'install' => 'Deliver', 'repair' => 'Repair' ), ZRO_Abilities::role_labels(), 'an empty name and an unknown role change nothing' );
+		$this->assertSame( 'Sell, Deliver, and Repair', ZRO_Abilities::role_words() );
+		$this->assertSame( 'Sell, Deliver, or Repair', ZRO_Abilities::role_words( true ) );
+		unset( $GLOBALS['zdz_test_filters']['zro_role_labels'] );
 	}
 
 	/* ── the chat verb's words ────────────────────────────────────────────────────────────── */

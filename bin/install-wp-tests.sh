@@ -18,16 +18,20 @@ TMPDIR=$(echo "$TMPDIR" | sed -e "s/\/$//")
 WP_TESTS_DIR=${WP_TESTS_DIR-$TMPDIR/wordpress-tests-lib}
 WP_CORE_DIR=${WP_CORE_DIR-$TMPDIR/wordpress}
 
+# An address that answers with an error is an error here (curl alone would save the error page as the file).
 download() {
-  if command -v curl >/dev/null; then curl -s "$1" >"$2";
+  if command -v curl >/dev/null; then curl -fsSL "$1" -o "$2";
   elif command -v wget >/dev/null; then wget -nv -O "$2" "$1";
+  else echo "curl or wget is needed" >&2; return 1;
   fi
 }
 
 if [[ $WP_VERSION == 'latest' ]]; then
-  WP_TESTS_TAG="trunk"
   download https://api.wordpress.org/core/version-check/1.7/ "$TMPDIR/wp-latest.json"
-  LATEST_VERSION=$(grep -o '"version":"[^"]*' "$TMPDIR/wp-latest.json" | sed 's/"version":"//' | head -1)
+  LATEST_VERSION=$(grep -o '"version":"[^"]*' "$TMPDIR/wp-latest.json" | sed 's/"version":"//' | sed -n 1p)
+  if [ -z "$LATEST_VERSION" ]; then echo "wordpress.org did not say which version is the latest" >&2; exit 1; fi
+  # WordPress and its test library are the same version.
+  WP_VERSION=$LATEST_VERSION
   WP_TESTS_TAG="tags/$LATEST_VERSION"
 else
   WP_TESTS_TAG="tags/$WP_VERSION"
@@ -35,9 +39,8 @@ fi
 
 install_wp() {
   [ -d "$WP_CORE_DIR" ] && return
+  download "https://wordpress.org/wordpress-${WP_VERSION}.tar.gz" "$TMPDIR/wordpress.tar.gz"
   mkdir -p "$WP_CORE_DIR"
-  download "https://wordpress.org/wordpress-${WP_VERSION}.tar.gz" "$TMPDIR/wordpress.tar.gz" || \
-    download "https://wordpress.org/latest.tar.gz" "$TMPDIR/wordpress.tar.gz"
   tar --strip-components=1 -zxmf "$TMPDIR/wordpress.tar.gz" -C "$WP_CORE_DIR"
 }
 

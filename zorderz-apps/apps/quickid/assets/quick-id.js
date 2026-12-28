@@ -166,7 +166,7 @@
 	});
 	window.addEventListener('pagehide', function () { if (drag) { hardReset(); } });
 
-	/* ---------------- gesture engine (hardened) ---------------- */
+	/* ---------------- gesture engine ---------------- */
 
 	var EDGE = 24;                       // touch must START within 24px of the left edge
 	var PREVIEW_DX = 42;                 // deliberate horizontal pull before the card even appears

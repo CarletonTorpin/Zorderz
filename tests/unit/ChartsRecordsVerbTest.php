@@ -58,7 +58,7 @@ require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-capabilities.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-hierarchy.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-sealed.php';
 $zdz_test_rec_dir = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/';
-foreach ( array( 'envelope', 'config', 'access', 'hub-client', 'store', 'prospect', 'chat-bridge', 'prospect-verb', 'records-verb' ) as $zdz_test_rec_f ) {
+foreach ( array( 'envelope', 'config', 'access', 'hub-client', 'store', 'prospect', 'chat-bridge', 'prospect-verb', 'records-verb', 'door' ) as $zdz_test_rec_f ) {
 	require_once $zdz_test_rec_dir . 'class-zch-' . $zdz_test_rec_f . '.php';
 }
 
@@ -157,10 +157,10 @@ final class ChartsRecordsVerbTest extends TestCase {
 					'meta'          => array( 'data_as_of' => '2026-03-02' ),
 					'lines'         => array(
 						array(
-							'text' => 'Sample bracket, painted to match the trim', 'family' => 'Shade sails', 'tags' => array( 'Rush' ), 'date' => '2025-06-02',
+							'text' => 'Sample bracket, painted to match the trim', 'family' => 'Benches', 'tags' => array( 'Rush' ), 'date' => '2025-06-02',
 							'town' => 'Northtown', 'invoice_no' => '990101', 'dollars' => 185.0, 'customer_name' => 'HIDDEN CUSTOMER', 'invoice_url' => 'https://billing.example.com/x',
 						),
-						array( 'text' => 'Sample painted hooks (12)', 'family' => 'Shade sails', 'tags' => array(), 'date' => '2024-03-09', 'town' => 'Southport', 'invoice_no' => '990102', 'dollars' => 24.5 ),
+						array( 'text' => 'Sample painted hooks (12)', 'family' => 'Benches', 'tags' => array(), 'date' => '2024-03-09', 'town' => 'Southport', 'invoice_no' => '990102', 'dollars' => 24.5 ),
 					),
 				),
 			);
@@ -171,7 +171,7 @@ final class ChartsRecordsVerbTest extends TestCase {
 				'data' => array(
 					'total' => 1,
 					'jobs'  => array(
-						array( 'invoice_no' => '990101', 'date' => '2025-06-02', 'town' => 'Northtown', 'products' => array( 'Shade sails' ), 'amount' => 4200.0, 'salesperson' => 'JM', 'source' => 'Sample', 'partner' => '', 'customer' => 'HIDDEN CUSTOMER' ),
+						array( 'invoice_no' => '990101', 'date' => '2025-06-02', 'town' => 'Northtown', 'products' => array( 'Benches' ), 'amount' => 4200.0, 'salesperson' => 'JM', 'source' => 'Sample', 'partner' => '', 'customer' => 'HIDDEN CUSTOMER' ),
 					),
 				),
 			);
@@ -226,7 +226,7 @@ final class ChartsRecordsVerbTest extends TestCase {
 		$a = $this->ask( 1, array(
 			'op'        => 'search_lines',
 			'text'      => '  painted  ',
-			'filters'   => array( 'salespeople' => array( 'JM' ), 'nonsense' => array( 'x' ), 'products' => 'Shade sails', 'accounts' => array( 'k1' ) ),
+			'filters'   => array( 'salespeople' => array( 'JM' ), 'nonsense' => array( 'x' ), 'products' => 'Benches', 'accounts' => array( 'k1' ) ),
 			'date_from' => '2019-01-01',
 			'date_to'   => 'not a date',
 			'limit'     => 500,
@@ -235,7 +235,7 @@ final class ChartsRecordsVerbTest extends TestCase {
 		$this->assertSame( 'search_lines', $a['op'] );
 		$this->assertCount( 2, $a['lines'] );
 		$this->assertSame(
-			array( 'text' => 'Sample bracket, painted to match the trim', 'date' => '2025-06-02', 'town' => 'Northtown', 'invoice_no' => '990101', 'family' => 'Shade sails', 'tags' => array( 'Rush' ), 'dollars' => 185.0 ),
+			array( 'text' => 'Sample bracket, painted to match the trim', 'date' => '2025-06-02', 'town' => 'Northtown', 'invoice_no' => '990101', 'family' => 'Benches', 'tags' => array( 'Rush' ), 'dollars' => 185.0 ),
 			$a['lines'][0]
 		);
 		$flat = json_encode( $a );
@@ -251,7 +251,7 @@ final class ChartsRecordsVerbTest extends TestCase {
 		$this->assertSame( 'search_lines', $call['op'] );
 		$this->assertSame( 'wp_1', $call['user'], 'asked as the signed-in person' );
 		$this->assertSame( 'painted', $call['body']['text'] );
-		$this->assertSame( array( 'salespeople' => array( 'JM' ), 'products' => array( 'Shade sails' ) ), $call['body']['filters'], 'known filters only, each a list' );
+		$this->assertSame( array( 'salespeople' => array( 'JM' ), 'products' => array( 'Benches' ) ), $call['body']['filters'], 'known filters only, each a list' );
 		$this->assertSame( '2019-01-01', $call['body']['date_from'] );
 		$this->assertArrayNotHasKey( 'date_to', $call['body'], 'a bad date is dropped' );
 		$this->assertSame( ZCH_Records_Verb::MAX_LINES, $call['body']['limit'], 'the limit is capped at the hub\'s own' );
@@ -276,7 +276,7 @@ final class ChartsRecordsVerbTest extends TestCase {
 		$j = $this->ask( 1, array( 'op' => 'list_jobs', 'filters' => array( 'salespeople' => array( 'JM' ) ), 'date_from' => '2024-01-01', 'limit' => 9999 ) );
 		$this->assertTrue( $j['success'], json_encode( $j ) );
 		$this->assertSame(
-			array( 'invoice_no' => '990101', 'date' => '2025-06-02', 'town' => 'Northtown', 'products' => array( 'Shade sails' ), 'amount' => 4200.0, 'salesperson' => 'JM' ),
+			array( 'invoice_no' => '990101', 'date' => '2025-06-02', 'town' => 'Northtown', 'products' => array( 'Benches' ), 'amount' => 4200.0, 'salesperson' => 'JM' ),
 			$j['jobs'][0],
 			'known keys only: no source, no partner, no customer'
 		);
@@ -533,9 +533,9 @@ final class ChartsRecordsVerbTest extends TestCase {
 	public function test_the_common_words_are_the_business_s_own_and_core_ships_none(): void {
 		ZCH_Store::$settings = array();
 		$this->assertSame( array(), ZCH_Records_Verb::common_words() );
-		ZCH_Store::$settings = array( 'records_common' => array( ' Panel ', 'panel', 'x', 'drop;table', 'Ünit', str_repeat( 'a', 60 ) ) );
-		$this->assertSame( array( 'panel', 'ünit' ), ZCH_Records_Verb::common_words() );
-		$this->assertSame( array( 'panel', 'white trim', 'post-cap' ), ZCH_Records_Verb::clean_words( "Panel\nwhite   trim, post-cap\n\n<b>" ) );
+		ZCH_Store::$settings = array( 'records_common' => array( ' Shelf ', 'shelf', 'x', 'drop;table', 'Ünit', str_repeat( 'a', 60 ) ) );
+		$this->assertSame( array( 'shelf', 'ünit' ), ZCH_Records_Verb::common_words() );
+		$this->assertSame( array( 'shelf', 'white paint', 'two-tone' ), ZCH_Records_Verb::clean_words( "Shelf\nwhite   paint, two-tone\n\n<b>" ) );
 		$this->assertCount( 80, ZCH_Records_Verb::clean_words( array_map( function ( $i ) { return 'word' . $i; }, range( 1, 200 ) ) ) );
 	}
 }

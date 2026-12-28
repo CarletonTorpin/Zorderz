@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build the three Zorderz release artifacts.
+# Build the four Zorderz release artifacts.
 #
 #   ./build.sh
 #
@@ -16,8 +16,11 @@
 #   zorderz-hub-<version>.zip     The reference Charts hub (a Python service the
 #                                 business runs on its own computer; see
 #                                 hub/README.md). Never inside the theme or apps zips.
+#   zorderz-gateway-<version>.zip The gateways (Cloudflare Workers the business runs in
+#                                 its own account) with their mirror; see
+#                                 gateway/README.md. Never inside the theme or apps zips.
 #
-# The version is read from the theme's style.css, so both artifacts always agree.
+# The version is read from the theme's style.css, so all of them always agree.
 # The vendored copy under zorderz/bundled/zorderz-apps/ is a build product and is
 # gitignored; only zorderz/bundled/.gitkeep is tracked.
 #
@@ -90,10 +93,12 @@ while IFS= read -r rel; do
       wp-admin/*|wp-includes/*) continue ;;
     esac
     target="${appdir}/${ref#/}"
+    # A file that several apps share stands beside zorderz-apps.php and is reached with dirname( ..., 2 ).
+    case "${line}" in *"dirname("*", 2 )"*) target="zorderz-apps/${ref#/}" ;; esac
     if [ ! -f "${target}" ]; then
       gate_note "${slug}: loader requires '${ref}' but ${target} is missing (partial zip)"
     fi
-  done < <(grep -E '(require|include)(_once)?([[:space:]]|\()' "${appfile}" || true)
+  done < <(grep -E '((require|include)(_once)?|zdz_app_file)([[:space:]]|\()' "${appfile}" || true)
 
   # (b') A silent glob()-driven include is the exact partial-zip failure mode — forbid it
   #      on the load path (an enumerated require_once cannot silently skip a file).
@@ -154,6 +159,41 @@ if [ "${header_count}" != "${manifest_count}" ] || [ "${header_names}" != "${man
   gate_note "the plugin header says ${header_count:-?} apps (${header_names:-unreadable}); the manifest lists ${manifest_count}: write \"${manifest_count} apps (${manifest_names}).\" in its Description"
 fi
 
+# (h) The gateways: every file their guide names must be there, each Worker must be one whole file that can be pasted into
+#     Cloudflare's editor (no imports), and everything must parse.
+GATEWAY_FILES=(
+  README.md contract-vectors.json
+  docs-gate/zdz-docs-gate.js docs-gate/wrangler.example.toml docs-gate/RESTORE.md docs-gate/fake-cloudflare.mjs
+  docs-gate/serve-local.mjs docs-gate/test-docs-gate.mjs docs-gate/test-history.mjs docs-gate/test-restore.mjs
+  media-gate/zdz-media-gate.js media-gate/wrangler.example.toml media-gate/fake-bucket.mjs media-gate/serve-local.mjs
+  media-gate/test-media-gate.mjs
+  media-mirror/media_mirror.py media-mirror/zdz3d_open.py media-mirror/test_media_mirror.py
+  make-keys/make_keys.py make-keys/test_make_keys.py
+)
+for f in "${GATEWAY_FILES[@]}"; do
+  if [ ! -s "gateway/${f}" ]; then
+    gate_note "gateway: ${f} is missing or empty"
+    continue
+  fi
+  case "${f}" in
+    *-gate/zdz-*-gate.js)
+      if grep -qE '^[[:space:]]*import[[:space:]({*]|[^.A-Za-z]import\(|(^|[^.A-Za-z])require\(' "gateway/${f}"; then
+        gate_note "gateway: ${f} imports something; a Worker is one file"
+      fi ;;
+  esac
+  case "${f}" in
+    *.js|*.mjs)
+      if command -v node >/dev/null 2>&1 && ! node --input-type=module --check < "gateway/${f}" >/dev/null 2>&1; then
+        gate_note "gateway: ${f} does not parse"
+      fi ;;
+    *.py)
+      if command -v python3 >/dev/null 2>&1 \
+        && ! python3 -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "gateway/${f}" >/dev/null 2>&1; then
+        gate_note "gateway: ${f} does not compile"
+      fi ;;
+  esac
+done
+
 if [ "${gate_fail}" -ne 0 ]; then
   echo "build.sh: REFUSING to package — ${gate_fail} completeness problem(s) above." >&2
   exit 1
@@ -190,10 +230,30 @@ if [ -d hub ]; then
   zip -rq "dist/zorderz-hub-${VER}.zip" hub -x '*.git*' -x '*/.DS_Store' -x '*/__pycache__/*' -x '*.pyc' -x '*/.pytest_cache/*'
 fi
 
-# The hub never rides inside the theme or the apps bundle.
+# 5) The gateways and their mirror, on their own: exactly the files listed above, so nothing somebody keeps beside them
+#    (a filled-in wrangler.toml, keys, caches) can ride along.
+gateway_list="$(printf 'gateway/%s\n' "${GATEWAY_FILES[@]}" | sort)"
+printf '%s\n' "${gateway_list}" | zip -q "dist/zorderz-gateway-${VER}.zip" -@
+if ! diff <(printf '%s\n' "${gateway_list}") <(unzip -Z1 "dist/zorderz-gateway-${VER}.zip" | sort) >&2; then
+  echo "build.sh: REFUSING — the gateway zip is not whole." >&2
+  exit 1
+fi
+# A tracked file that the list does not name would be left out without a word.
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if ! diff <(git ls-files gateway | sort) <(printf '%s\n' "${gateway_list}") >&2; then
+    echo "build.sh: REFUSING — GATEWAY_FILES and the tracked files of gateway/ differ (above)." >&2
+    exit 1
+  fi
+fi
+
+# The hub and the gateways never ride inside the theme or the apps bundle.
 for z in "dist/zorderz-theme-${VER}.zip" "dist/zorderz-apps-${VER}.zip"; do
   if unzip -Z1 "${z}" | grep -qE '(^|/)hub/zorderz_hub/'; then
     echo "build.sh: REFUSING — ${z} contains the hub." >&2
+    exit 1
+  fi
+  if unzip -Z1 "${z}" | grep -qE '(^|/)(gateway/(docs-gate|media-gate|media-mirror|make-keys)/|zdz-(docs|media)-gate\.js$)'; then
+    echo "build.sh: REFUSING — ${z} contains the gateways." >&2
     exit 1
   fi
 done

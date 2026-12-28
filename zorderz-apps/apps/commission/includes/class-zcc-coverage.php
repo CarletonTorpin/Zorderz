@@ -1,18 +1,18 @@
 <?php
 /**
- * ZCC_Coverage — commission attribution-coverage TELEMETRY (observability only).
+ * ZCC_Coverage: is every invoice of a period somebody's, and could a late payment have been missed?
  *
- * This is the caller/assembly layer for the PURE ZCC_Calc_Engine::build_coverage()
- * counter. It answers ONE question — "is every fetched invoice attributed to a
- * rep, and is anything sitting past the payment-lookback floor where it could
- * vanish silently?" — reporting COUNTS plus the single unassigned-revenue total
- * (company-wide revenue with no rep code). It is deliberately incapable of
- * exposing a per-person pay figure: it never reads a rate, a tier, a piece rate,
- * a minimum, or a COGS value. It is a read-only step AFTER the money is computed,
- * so it can never change a payout (parity gate).
+ * It counts invoices and gives one amount, the total of those that name nobody. It reads no rate, no cost, and no plan, and
+ * it names no person, so it cannot show what somebody earns. It is made from invoices that were read already and changes
+ * nothing: no figure of Commission depends on it.
  *
- * Surface rule: `unattributed_rev` is a coverage figure, but it IS a revenue
- * number, so it stays ADMIN-ONLY — never a chat / email / digest / kiosk surface.
+ * That one amount is what the whole company billed, so it is shown to administrators only (the Coverage tab, and the
+ * route `commission/coverage`): never in the chat, an email or on the shared device.
+ *
+ * THE LOOK-BACK. Commission goes by the day an invoice was PAID, and the billing system is asked for the invoices ISSUED
+ * from so many days before the period. An invoice paid later than that after it was issued is not among them. A commission
+ * figure and pay by the piece look for it by its payment (ZCC_FreshBooks::get_paid_late()); a count does not. The gauge here
+ * says how close the period came.
  *
  * @package Zorderz\Commission
  */
@@ -23,84 +23,81 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZCC_Coverage {
 
-	/**
-	 * Core default for the payment-lookback floor, in days. Commission fetches by
-	 * payment date via an issue-date over-fetch of this many days; an invoice paid
-	 * more than this after issue is never fetched — so never flagged. Tenant-tunable
-	 * via the `zcc_payment_lookback_days` filter; it is a [CORE] default, not a
-	 * tenant value.
-	 */
+	/** How many days before a period its invoices are read from, until an administrator says otherwise. */
 	const LOOKBACK_DEFAULT = 75;
 
-	/** The tenant-tunable payment-lookback floor (whole days). Never below 1. */
+	/** The setting (Commission settings, "Reading invoices"; an Identity Pack's rules file, commission.lookback_days). */
+	const LOOKBACK_OPTION = 'zcc_payment_lookback';
+
+	/** The look-back in whole days, at least 1. The filter `zcc_payment_lookback_days` has the last word. */
 	public static function lookback_days(): int {
-		$d = (int) apply_filters( 'zcc_payment_lookback_days', self::LOOKBACK_DEFAULT );
+		$set = function_exists( 'get_option' ) ? (int) get_option( self::LOOKBACK_OPTION, 0 ) : 0;
+		$d   = (int) apply_filters( 'zcc_payment_lookback_days', $set > 0 ? $set : self::LOOKBACK_DEFAULT );
 		return $d > 0 ? $d : self::LOOKBACK_DEFAULT;
 	}
 
 	/**
-	 * Build a coverage snapshot from a set of NORMALISED invoices (the shape
-	 * ZCC_FreshBooks::get_invoices() returns). Reads only: the presence of
-	 * attribution codes (attributed vs not), one coverage revenue figure per
-	 * invoice (billed total — summed ONLY into the unassigned bucket), the two
-	 * dates (for the lookback gauge), and the in-memory Tier-2 shadow candidate
-	 * (for the shadow-ready count). It reads NO rate and NO cost, and it resolves
-	 * NO code to a person — so it cannot surface an individual's pay. The counting
-	 * is delegated to the pure ZCC_Calc_Engine::build_coverage().
+	 * The figures for some invoices, as ZCC_FreshBooks::get_invoices() gives them.
 	 *
-	 * @param array  $invoices     Normalised invoices.
-	 * @param int    $target_party Optional rep this run is "for" (0 = aggregate).
-	 * @param string $as_of        Optional 'YYYY-MM-DD' reference date (default: today, WP tz).
-	 * @return array The coverage snapshot (see ZCC_Calc_Engine::build_coverage()).
+	 * @param array  $invoices Normalised invoices.
+	 * @param string $as_of    'YYYY-MM-DD', the day an unpaid invoice is measured to; '' is today.
+	 * @return array{ fetched:int, attributed:int, unattributed:int, unattributed_rev:float, by_estimate:int, initials_only:int,
+	 *   lookback_days:int, gap_near_floor:int, gap_over_floor:int, max_gap_days:int }
+	 *   by_estimate: of the unattributed, those that go to the salesperson of their estimate, where the business counts that.
+	 *   initials_only: of the unattributed, those whose text holds one person's initials without brackets: a code that was
+	 *   written another way, for a person to look at. gap_near_floor: paid in the last fifth of the look-back.
 	 */
-	public static function snapshot( array $invoices, int $target_party = 0, string $as_of = '' ): array {
-		$rows = [];
+	public static function snapshot( array $invoices, string $as_of = '' ): array {
+		$back  = self::lookback_days();
+		$today = self::day( '' !== $as_of ? $as_of : ( function_exists( 'current_time' ) ? current_time( 'Y-m-d' ) : gmdate( 'Y-m-d' ) ) );
+		$out   = [
+			'fetched'          => 0,
+			'attributed'       => 0,
+			'unattributed'     => 0,
+			'unattributed_rev' => 0.0,
+			'by_estimate'      => 0,
+			'initials_only'    => 0,
+			'lookback_days'    => $back,
+			'gap_near_floor'   => 0,
+			'gap_over_floor'   => 0,
+			'max_gap_days'     => 0,
+		];
+		$estimate = class_exists( 'ZCC_Attribution' ) && ZCC_Attribution::by_estimate();
+		if ( $estimate ) {
+			ZCC_Attribution::ready( $invoices );
+		}
 		foreach ( $invoices as $inv ) {
 			if ( ! is_array( $inv ) ) {
 				continue;
 			}
-			$codes  = isset( $inv['salesperson_codes'] ) && is_array( $inv['salesperson_codes'] ) ? $inv['salesperson_codes'] : [];
-			$shadow = isset( $inv['t2_shadow']['candidate'] ) ? (string) $inv['t2_shadow']['candidate'] : '';
-			$rows[] = [
-				'codes'            => $codes,
-				// Coverage revenue = the invoice's billed total. A company-wide
-				// revenue number, summed ONLY across the unassigned bucket. NOT a
-				// commission and NOT a COGS. Never per-person.
-				'revenue'          => (float) ( $inv['total_amount'] ?? $inv['gross_billed'] ?? 0 ),
-				// Left unresolved on purpose: resolving a code to a party would read
-				// the compensation plan (rates). Coverage never does. other_reps
-				// therefore reports 0 unless a caller supplies resolved ids.
-				'attributed_party' => (int) ( $inv['attributed_party'] ?? 0 ),
-				'date_completed'   => (string) ( $inv['date_completed'] ?? '' ),
-				'date_paid'        => (string) ( $inv['date_paid'] ?? '' ),
-				'unknown_lines'    => (int) ( $inv['unknown_lines'] ?? 0 ),
-				'shadow_candidate' => $shadow,
-			];
+			$out['fetched']++;
+			if ( array_filter( array_map( 'strval', (array) ( $inv['salesperson_codes'] ?? [] ) ), 'strlen' ) ) {
+				$out['attributed']++;
+			} else {
+				$out['unattributed']++;
+				$out['unattributed_rev'] += (float) ( $inv['total_amount'] ?? $inv['gross_billed'] ?? 0 );
+				$out['by_estimate']      += $estimate && 'estimate' === ZCC_Attribution::resolve( $inv, 'sale' )['source'] ? 1 : 0;
+				$out['initials_only']    += '' !== (string) ( $inv['initials_only'] ?? '' ) ? 1 : 0;
+			}
+			$issued = self::day( (string) ( $inv['date_completed'] ?? '' ) );
+			$paid   = self::day( (string) ( $inv['date_paid'] ?? '' ) ) ?? $today;
+			if ( null === $issued || null === $paid ) {
+				continue;
+			}
+			$gap                 = max( 0, $paid - $issued );
+			$out['max_gap_days'] = max( $out['max_gap_days'], $gap );
+			if ( $gap > $back ) {
+				$out['gap_over_floor']++;
+			} elseif ( $gap >= (int) floor( $back * 0.8 ) ) {
+				$out['gap_near_floor']++;
+			}
 		}
-
-		$ctx = [
-			'invoices'      => $rows,
-			'lookback_days' => self::lookback_days(),
-			'as_of'         => $as_of !== '' ? $as_of : self::today(),
-			'target_party'  => $target_party,
-		];
-
-		return ZCC_Calc_Engine::build_coverage( $ctx );
+		$out['unattributed_rev'] = round( $out['unattributed_rev'], 2 );
+		return $out;
 	}
 
-	/** Today's date in the WP timezone (falls back to UTC outside WordPress). */
-	private static function today(): string {
-		return function_exists( 'current_time' ) ? current_time( 'Y-m-d' ) : gmdate( 'Y-m-d' );
-	}
-
-	/**
-	 * Emit the coverage debug line — ONLY under WP_DEBUG, and only to the error
-	 * log (a developer surface, never a user one). No-op otherwise. The line
-	 * carries counts + the unassigned-revenue total and NO per-person figure.
-	 */
-	public static function maybe_log( array $coverage ): void {
-		if ( defined( 'WP_DEBUG' ) && WP_DEBUG && function_exists( 'error_log' ) ) {
-			error_log( ZCC_Calc_Engine::coverage_log_line( $coverage ) );
-		}
+	/** A date's leading 'YYYY-MM-DD' as a whole number of days, or null. The time zone does not matter to it. */
+	private static function day( string $date ): ?int {
+		return preg_match( '/^(\d{4})-(\d{2})-(\d{2})/', trim( $date ), $m ) ? (int) floor( gmmktime( 0, 0, 0, (int) $m[2], (int) $m[3], (int) $m[1] ) / 86400 ) : null;
 	}
 }

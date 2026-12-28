@@ -1,0 +1,84 @@
+/* Route Planner: the panel for logging the trailers and the yard signs (marketing.js).
+   Colours come from the app's own --zrp-* names (app.css), which follow the theme. A coloured pill or number carries its own
+   ink and the class .zdz-pair, so the sunlight theme leaves the pair alone. Every press is at least 44 px high. */
+.zrp-front h2 { font-size: 1.3rem !important; }
+.zrp-two { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.zrp-two > :only-child { grid-column: 1 / -1; }
+.zrp-app .zrp-two .zrp-btn { width: 100%; }
+.zrp-err { color: var(--zrp-warn-fg) !important; background: var(--zrp-warn-bg); padding: .5rem .7rem; border-radius: 8px; }
+.zrp-app .zrp-link { background: none !important; border: 0 !important; color: var(--zrp-brand) !important; text-decoration: underline; min-height: 44px; padding: 0 .2rem !important; cursor: pointer; font-size: .95rem; box-shadow: none !important; }
+
+.zrp-mkt { margin: 0 0 1rem; padding: 0 0 .8rem; border-bottom: 1px solid var(--zrp-border); }
+.zrp-mkt .zrp-chips { margin: 0 0 .4rem; }
+.zrp-app .zrp-mkt .zrp-chip { min-height: 44px; }
+.zrp-app .zrp-mkt a:not(.zrp-btn) { color: var(--zrp-brand); }
+
+/* the two big buttons */
+.zrp-mkt-log { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin: 0 0 .5rem; }
+.zrp-mkt-log > :only-child { grid-column: 1 / -1; }
+.zrp-app .zrp-mkt-big { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; min-height: 84px; padding: .8rem .9rem !important; border-radius: 14px !important; border: 2px solid var(--zrp-brand) !important; background: var(--zrp-surface) !important; color: var(--zrp-text) !important; text-align: left; cursor: pointer; box-shadow: none !important; }
+.zrp-app .zrp-mkt-big strong { font-size: 1.1rem; font-weight: 800; color: var(--zrp-brand) !important; }
+.zrp-app .zrp-mkt-big span { font-size: .88rem; color: var(--zrp-muted) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-mkt-big:disabled { opacity: .55; cursor: default; }
+
+/* the line at the top, and a question on a card */
+.zrp-mkt-line { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .4rem 0 .6rem; padding: .6rem .7rem; border-radius: 10px; background: var(--zrp-band); }
+.zrp-mkt-line > span { flex: 1 1 14rem; font-weight: 600; }
+.zrp-mkt-asks { margin: .5rem 0 .75rem; }
+.zrp-mkt-ask { display: flex; gap: .65rem; align-items: center; }
+.zrp-mkt-item.zrp-mkt-ask { align-items: flex-start; }
+.zrp-mkt-askmain { min-width: 0; flex: 1; }
+.zrp-mkt-askmain .zrp-mkt-see { margin-top: 0; }
+
+/* the lists and their cards */
+.zrp-app .zrp-mkt-h { font-size: 1rem !important; margin: .8rem 0 .4rem !important; color: var(--zrp-text) !important; }
+.zrp-app .zrp-mkt-h span { font-weight: 400; color: var(--zrp-muted) !important; font-size: .9rem; }
+.zrp-mkt-list { list-style: none; margin: 0; padding: 0; }
+.zrp-mkt-item { border: 1px solid var(--zrp-border); border-left: 6px solid var(--zrp-brand); border-radius: 10px; padding: .55rem .7rem; margin: 0 0 .55rem; background: var(--zrp-surface); }
+.zrp-mkt-item.is-need { border-left-color: var(--zdz-needs-you, #D55E00); }
+.zrp-app .zrp-mkt-head { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: .5rem; min-height: 44px; padding: 0 !important; border: 0 !important; background: none !important; color: var(--zrp-text) !important; text-align: left; cursor: pointer; box-shadow: none !important; }
+.zrp-mkt-headl { display: flex; align-items: center; gap: .55rem; min-width: 0; }
+.zrp-mkt-title { font-weight: 800; font-size: 1.02rem; overflow-wrap: anywhere; }
+.zrp-app .zrp-mkt-where, .zrp-app .zrp-mkt-meta { margin: .1rem 0 !important; font-size: .92rem !important; }
+.zrp-app .zrp-mkt-meta { color: var(--zrp-muted) !important; }
+.zrp-app .zrp-mkt-missing { margin: .3rem 0 !important; font-weight: 700; }
+.zrp-mkt-see { margin: .35rem 0 0; font-weight: 700; color: var(--zrp-text); }
+.zrp-app .zrp-mkt-zone { margin: .2rem 0 !important; overflow-wrap: anywhere; }
+.zrp-mkt-acts { margin-top: .4rem; flex-wrap: wrap; gap: .5rem; }
+.zrp-mkt-thumb, .zrp-mkt-sthumb, .zrp-mkt-askimg { box-sizing: border-box; flex: none; object-fit: cover; border-radius: 8px; border: 1px solid var(--zrp-border); background: var(--zrp-surface); }
+.zrp-mkt-thumb { width: 44px; height: 44px; }
+.zrp-mkt-sthumb { width: 40px; height: 40px; }
+.zrp-mkt-askimg { width: 64px; height: 64px; }
+
+.zrp-mkt-pill { display: inline-block; padding: .1rem .55rem; border-radius: 1em; font-size: .8rem; font-weight: 700; background: var(--zrp-band); color: var(--zrp-text); white-space: nowrap; }
+.zrp-mkt-pill.is-need { background: var(--zdz-needs-you, #D55E00); color: var(--zdz-needs-you-ink, #FFFFFF); }
+.zrp-mkt-pill.is-due { background: var(--zrp-warn-bg); color: var(--zrp-warn-fg); }
+.zrp-mkt-pill.is-done { background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); }
+.zrp-mkt-pill.is-plan { border: 1px solid currentColor; }
+
+/* a drop's signs, its pins still to place, its customers' homes */
+.zrp-mkt-signs { margin: .5rem 0 0; padding-left: 0; list-style: none; }
+.zrp-mkt-sign { border-top: 1px solid var(--zrp-border); padding: .5rem 0; }
+.zrp-mkt-sign.is-back, .zrp-mkt-sign.is-missing { opacity: .7; }
+.zrp-mkt-sign .zrp-row { flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
+.zrp-mkt-srow { display: flex; align-items: center; gap: .5rem; }
+.zrp-app .zrp-mkt-pins { margin: .4rem 0; padding-left: 0; list-style: none; }
+.zrp-app .zrp-mkt-pins li { padding: .25rem 0; }
+.zrp-app .zrp-mkt-pins li.is-next { font-weight: 600; }
+.zrp-app .zrp-pin-n { display: inline-flex; align-items: center; justify-content: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .3rem; border-radius: var(--ref-radius-sm, 8px); background: var(--zrp-brand); color: var(--zrp-on-brand); font-weight: 800; font-size: .9rem; }
+.zrp-app .zrp-pin-n.is-home { background: var(--zrp-ok-fg); color: var(--zrp-ok-bg); }
+.zrp-app .zrp-mkt-home { margin: .3rem 0 0; gap: .4rem; flex-wrap: wrap; align-items: center; }
+.zrp-app .zrp-mkt-off { margin: .5rem 0 0; }
+.zrp-app .zrp-mkt-off-row { margin: 0 0 .4rem; }
+
+/* what is folded away: done, undone, the trailers now, a log's history */
+.zrp-mkt-done summary, .zrp-mkt-now summary { cursor: pointer; padding: .65rem 0; font-weight: 700; }
+.zrp-mkt-now { margin-top: .5rem; }
+.zrp-mkt-now .zrp-mkt-item p { margin: 0; }
+.zrp-mkt-hist { margin-top: .4rem; font-size: .85rem; }
+.zrp-mkt-hist summary { cursor: pointer; color: var(--zrp-muted); padding: .65rem 0; }
+.zrp-mkt-histl { margin: .3rem 0 0; padding-left: 1.2rem; }
+.zrp-mkt-histl li { margin: .1rem 0; }
+
+@media (max-width: 420px) { .zrp-two { grid-template-columns: 1fr; } }
+@media (max-width: 360px) { .zrp-mkt-log { grid-template-columns: 1fr; } }

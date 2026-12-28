@@ -1,6 +1,6 @@
 <?php
 /**
- * Zorderz Scheduler schema migration — v1.10.0.
+ * Zorderz Scheduler: repeating appointments, idempotent creates and the change log.
  *
  * Idempotent and ADDITIVE ONLY: every new column is nullable or carries a
  * default, so existing rows need no data change and the migration is a pure
@@ -56,7 +56,6 @@
  * ZSCH_Appointments::migrate_once(); its columns are listed in
  * zsch_tables_exist() so a folder-overwrite update still self-heals.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

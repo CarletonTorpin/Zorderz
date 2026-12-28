@@ -2,10 +2,10 @@
 /**
  * ZANA_Invoice_State — one rule for "where does this invoice's money stand?". Pure.
  *
- * A status filter that knew only the billing system's numeric statuses (draft / sent / viewed / paid) matched nothing for
- * "partial", "unpaid", "outstanding" or "overdue". The payment state reads the billing system's own strings (v3_status,
- * payment_status), the amounts (paid / outstanding) and the due date. The only numeric status it trusts is 4 = paid;
- * draft / sent / viewed keep their numeric meaning.
+ * The billing system's numeric status says draft, sent, viewed or paid; "partial", "unpaid", "outstanding" and "overdue"
+ * are not among them. So the payment state is read from the billing system's own words (v3_status, payment_status), the
+ * amounts (paid / outstanding) and the due date. Of the numbers only the two that say paid are trusted for it (4, and 5 for
+ * one collected from a saved card: ZDZ_Compensation::PAID_STATUS_CODES); draft, sent and viewed keep their numeric meaning.
  *
  * @package Zorderz\Analytics
  */
@@ -24,6 +24,13 @@ class ZANA_Invoice_State {
 
 	public static function is_payment_filter( $filter ): bool {
 		return in_array( strtolower( trim( (string) $filter ) ), self::PAYMENT_WORDS, true );
+	}
+
+	/** Paid by the billing system's own word or number: also one it collected from a saved card (ZDZ_Compensation). */
+	private static function says_paid( int $status, array $words ): bool {
+		$codes = defined( 'ZDZ_Compensation::PAID_STATUS_CODES' ) ? ZDZ_Compensation::PAID_STATUS_CODES : array( 4, 5 );
+		$paid  = method_exists( 'ZDZ_Compensation', 'paid_words' ) ? ZDZ_Compensation::paid_words() : array( 'paid', 'autopaid', 'auto-paid' );
+		return in_array( $status, $codes, true ) || array() !== array_intersect( $words, $paid );
 	}
 
 	private static function money( $v ) {
@@ -46,7 +53,7 @@ class ZANA_Invoice_State {
 			return 'draft';
 		}
 		// nothing left to pay is paid: a paid-up invoice, one settled by a credit, a $0 invoice
-		if ( 4 === $status || 'paid' === $ps || in_array( $v3, array( 'paid', 'autopaid', 'auto-paid' ), true )
+		if ( self::says_paid( $status, array( $ps, $v3 ) )
 			|| ! empty( $doc['date_paid'] ) || ( null !== $out && $out <= 0.004 )
 			|| ( null === $out && null !== $paid && null !== $amt && $paid >= $amt - 0.004 && $amt > 0 ) ) {
 			return 'paid';

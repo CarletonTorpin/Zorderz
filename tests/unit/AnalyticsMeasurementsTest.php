@@ -11,12 +11,16 @@
  *   - the question needs a size word and a catalog kind (or "all", "average"); years narrow it;
  *   - the answer names no customer, street or person; staff and the admin tier only, never the shared device.
  *
- * Neutral data only ("widget" and "panel" are made-up catalog items).
+ * Made-up data ("widget" and "tray" are made-up catalog items).
  *
  * @package Zorderz\Tests
  */
 
 use PHPUnit\Framework\TestCase;
+
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { return parse_url( (string) $url, $component ); }
+}
 
 require_once __DIR__ . '/ledger-test-doubles.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-measurements.php';
@@ -28,12 +32,12 @@ final class AnalyticsMeasurementsTest extends TestCase {
 	protected function setUp(): void {
 		ZANA_Measurements::$classify = static function ( $line ) {
 			$l = strtolower( (string) $line );
-			return false !== strpos( $l, 'widget' ) ? 'widget' : ( false !== strpos( $l, 'panel' ) ? 'panel' : '' );
+			return false !== strpos( $l, 'widget' ) ? 'widget' : ( false !== strpos( $l, 'tray' ) ? 'tray' : '' );
 		};
 		ZANA_Measurements::$label = static function ( $k ) {
 			return ucfirst( (string) $k ) . 's';
 		};
-		ZANA_Measurements::$kinds = array( 'widget' => array( 'Widget' ), 'panel' => array( 'Panel', 'board panel' ) );
+		ZANA_Measurements::$kinds = array( 'widget' => array( 'Widget' ), 'tray' => array( 'Tray', 'wood tray' ) );
 		ZANA_Measurements::$rows  = null;
 		$GLOBALS['zdz_test_filters']['zana_measure_block_markers'] = static function () {
 			return array( self::BLOCK );
@@ -59,42 +63,55 @@ final class AnalyticsMeasurementsTest extends TestCase {
 	}
 
 	public function test_sizes_as_written(): void {
-		$this->assertSame( array( 'kind' => 'rect', 'a' => 14.0, 'b' => 24.0 ), ZANA_Measurements::size_in( 'Widget 24 x 14' ) );
-		$this->assertSame( array( 'kind' => 'rect', 'a' => 14.5, 'b' => 24.0 ), ZANA_Measurements::size_in( 'Widget [14 1/2" x 24"]' ) );
-		$this->assertSame( array( 'kind' => 'rect', 'a' => 24.0, 'b' => 36.0 ), ZANA_Measurements::size_in( "Panel 2' x 3'" ), 'feet are turned into inches' );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 10.0, 'b' => 20.0 ), ZANA_Measurements::size_in( 'Widget 20 x 10' ) );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 10.5, 'b' => 20.0 ), ZANA_Measurements::size_in( 'Widget [10 1/2" x 20"]' ) );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 12.0, 'b' => 24.0 ), ZANA_Measurements::size_in( "Tray 1' x 2'" ), 'feet are turned into inches' );
 		$this->assertSame( array( 'kind' => 'round', 'd' => 8.0 ), ZANA_Measurements::size_in( 'Round widget 8" dia' ) );
-		$this->assertSame( array( 'kind' => 'ambiguous' ), ZANA_Measurements::size_in( 'Widget 14 x 24 x 2' ), 'which number is the count cannot be told' );
-		$this->assertSame( 2, ZANA_Measurements::size_in( 'Widget 14x24 x2' )['qty'] );
+		$this->assertSame( array( 'kind' => 'ambiguous' ), ZANA_Measurements::size_in( 'Widget 10 x 20 x 2' ), 'which number is the count cannot be told' );
+		$this->assertSame( 2, ZANA_Measurements::size_in( 'Widget 10x20 x2' )['qty'] );
 		$this->assertNull( ZANA_Measurements::size_in( 'Widget, size to be checked' ) );
 		$GLOBALS['zdz_test_filters']['zana_measure_bounds'] = static function () {
 			return array( 1, 96 );
 		};
-		$this->assertNull( ZANA_Measurements::size_in( 'Panel 14 x 120' ), 'outside the business\'s bounds is not a size' );
+		$this->assertNull( ZANA_Measurements::size_in( 'Tray 10 x 120' ), 'outside the business\'s bounds is not a size' );
+	}
+
+	public function test_a_unit_written_beside_a_size_becomes_the_business_s_own(): void {
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 10.0, 'b' => 20.0 ), ZANA_Measurements::size_in( 'Widget 25.4 cm x 50.8 cm' ), 'inches where the business measures in inches' );
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'units' => 'metric' ) );
+		ZDZ_Business_Profile::flush();
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 60.5, 'b' => 90.0 ), ZANA_Measurements::size_in( 'Widget 60,5 x 90 cm' ) );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 120.0, 'b' => 240.0 ), ZANA_Measurements::size_in( 'Tray 1200 mm x 2.4 m' ) );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 1200.0, 'b' => 2400.0 ), ZANA_Measurements::size_in( 'Tray 1200 x 2400' ), 'a bare number is kept as written' );
+		$this->assertSame( array( 'kind' => 'rect', 'a' => 25.4, 'b' => 50.8 ), ZANA_Measurements::size_in( 'Widget 10" x 20"' ) );
+		unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+		ZDZ_Business_Profile::flush();
 	}
 
 	public function test_what_a_line_is(): void {
 		$this->assertTrue( ZANA_Measurements::skipped( 'Installation of widgets' ) );
 		$this->assertTrue( ZANA_Measurements::skipped( 'Address: 12 Example Lane' ) );
 		$this->assertTrue( ZANA_Measurements::skipped( 'See https://example.com/x' ) );
-		$this->assertFalse( ZANA_Measurements::skipped( 'Widget 14 x 24' ) );
+		$this->assertFalse( ZANA_Measurements::skipped( 'Widget 10 x 20' ) );
 		$GLOBALS['zdz_test_filters']['zana_measure_skip_words'] = static function () {
 			return array( 'ready-made' );
 		};
-		$this->assertTrue( ZANA_Measurements::skipped( 'Ready-made widget 14 x 24' ), 'the business\'s own words' );
+		$this->assertTrue( ZANA_Measurements::skipped( 'Ready-made widget 10 x 20' ), 'the business\'s own words' );
 
-		$this->assertSame( 3, ZANA_Measurements::qty_in( '1. Widget [14 x 24] × 3' ) );
-		$this->assertSame( 1, ZANA_Measurements::qty_in( '1. Widget [14 x 24]' ) );
-		$this->assertSame( 2, ZANA_Measurements::qty_in( 'Widgets (2) 14 x 24', false ) );
-		$this->assertSame( 4, ZANA_Measurements::qty_in( 'Widget 14 x 24 qty 4', false ) );
+		$this->assertSame( 3, ZANA_Measurements::qty_in( '1. Widget [10 x 20] × 3' ) );
+		$this->assertSame( 1, ZANA_Measurements::qty_in( '1. Widget [10 x 20]' ) );
+		$this->assertSame( 2, ZANA_Measurements::qty_in( 'Widgets (2) 10 x 20', false ) );
+		$this->assertSame( 4, ZANA_Measurements::qty_in( 'Widget 10 x 20 qty 4', false ) );
 
-		$p = ZANA_Measurements::parse_text( "Widget 14 x 24 × 2\nPanel × 3\nSomething else 10 x 10\nLabour 1 x 1", true );
+		$p = ZANA_Measurements::parse_text( "Widget 10 x 20 × 2\nTray × 3\nSomething else 10 x 10\nLabour 1 x 1", true );
 		$this->assertCount( 1, $p['items'], 'a line naming no catalog item is not counted' );
-		$this->assertSame( array( 'panel' => 3 ), $p['unsized'], 'no size written is counted as such, never filled in' );
+		$this->assertSame( array( 'tray' => 3 ), $p['unsized'], 'no size written is counted as such, never filled in' );
 	}
 
 	public function test_which_notes_on_a_job(): void {
 		$newest = self::block( "1. Widget [16 x 20] × 2" );
-		$older  = self::block( "1. Widget [14 x 24] × 5" );
+		$older  = self::block( "1. Widget [10 x 20] × 5" );
 		$own    = 'Widget 30 x 30 (1)';
 		$li     = ZANA_Measurements::lead_items( array( $newest, $own, $older ) );
 		$this->assertSame( 'block', $li['from'] );
@@ -113,7 +130,7 @@ final class AnalyticsMeasurementsTest extends TestCase {
 	public function test_the_question(): void {
 		$now = gmmktime( 12, 0, 0, 6, 1, 2026 );
 		$this->assertSame( array( 'kinds' => array( 'widget' ), 'years' => array() ), ZANA_Measurements::detect( 'What widget sizes have we measured?', $now ) );
-		$this->assertSame( array( 'kinds' => array( 'panel' ), 'years' => array( 2025 ) ), ZANA_Measurements::detect( 'Board panel dimensions last year', $now ) );
+		$this->assertSame( array( 'kinds' => array( 'tray' ), 'years' => array( 2025 ) ), ZANA_Measurements::detect( 'Wood tray dimensions last year', $now ) );
 		$this->assertSame( array( 'kinds' => array(), 'years' => array( 2024, 2026 ) ), ZANA_Measurements::detect( 'average measurements in 2024 and this year', $now ) );
 		$this->assertNull( ZANA_Measurements::detect( 'how many widgets did we sell', $now ), 'no size word' );
 		$this->assertNull( ZANA_Measurements::detect( 'what size is the widget on #1234', $now ), 'one document is not this route\'s' );
@@ -122,40 +139,40 @@ final class AnalyticsMeasurementsTest extends TestCase {
 
 	public function test_counting_and_the_words(): void {
 		$leads = array(
-			11 => ZANA_Measurements::lead_items( array( self::block( "1. Widget [14 x 24] × 2\n2. Panel × 1" ) ) ),
-			12 => ZANA_Measurements::lead_items( array( self::block( "1. Widget [14 x 24] × 1\n2. Widget [16 x 20] × 1" ) ) ),
+			11 => ZANA_Measurements::lead_items( array( self::block( "1. Widget [10 x 20] × 2\n2. Tray × 1" ) ) ),
+			12 => ZANA_Measurements::lead_items( array( self::block( "1. Widget [10 x 20] × 1\n2. Widget [16 x 20] × 1" ) ) ),
 		);
 		$agg = ZANA_Measurements::aggregate( $leads );
 		$this->assertSame( 2, $agg['leads'] );
 		$this->assertSame( 4, $agg['kinds']['widget']['units'] );
 		$this->assertSame( 2, $agg['kinds']['widget']['jobs'] );
-		$this->assertSame( array( 'units' => 3, 'jobs' => 2 ), $agg['kinds']['widget']['sizes']['14 × 24'] );
-		$this->assertSame( 1, $agg['kinds']['panel']['unsized'] );
-		$this->assertSame( array( 14.0, 24.0 ), ZANA_Measurements::median_sides( $agg['kinds']['widget']['rect'] ) );
-		$only = ZANA_Measurements::aggregate( $leads, array( 'panel' ) );
-		$this->assertSame( array( 'panel' ), array_keys( $only['kinds'] ) );
+		$this->assertSame( array( 'units' => 3, 'jobs' => 2 ), $agg['kinds']['widget']['sizes']['10 × 20'] );
+		$this->assertSame( 1, $agg['kinds']['tray']['unsized'] );
+		$this->assertSame( array( 10.0, 20.0 ), ZANA_Measurements::median_sides( $agg['kinds']['widget']['rect'] ) );
+		$only = ZANA_Measurements::aggregate( $leads, array( 'tray' ) );
+		$this->assertSame( array( 'tray' ), array_keys( $only['kinds'] ) );
 
 		$md = ZANA_Measurements::render( $agg, array( 'years' => array() ) );
-		$this->assertStringContainsString( '| 14 × 24 | 3 | 2 |', $md );
+		$this->assertStringContainsString( '| 10 × 20 | 3 | 2 |', $md );
 		$this->assertStringContainsString( 'never guessed', $md );
 		$this->assertStringNotContainsString( 'Example Lane', $md );
 	}
 
 	public function test_who_may_ask_and_the_answer_from_the_copy(): void {
 		ZANA_Measurements::$rows = array(
-			array( 'lead_id' => 11, 'created_at' => '2026-02-01 10:00:00', 'body' => self::block( "Customer: Alex Example\n1. Widget [14 x 24] × 2" ) ),
+			array( 'lead_id' => 11, 'created_at' => '2026-02-01 10:00:00', 'body' => self::block( "Customer: Alex Example\n1. Widget [10 x 20] × 2" ) ),
 			array( 'lead_id' => 12, 'created_at' => '2025-02-01 10:00:00', 'body' => 'Widget 16 x 20 (1)' ),
 		);
 		ZANA_Ledger_Access::$context = static function ( $uid ) {
 			return array( 7 => array( 'tier' => 'staff' ), 8 => array( 'tier' => 'kiosk' ), 9 => array( 'tier' => 'viewer' ) )[ (int) $uid ] ?? array();
 		};
 		$md = ZANA_Measurements::answer( 7, array( 'kinds' => array( 'widget' ), 'years' => array( 2026 ) ) );
-		$this->assertStringContainsString( '| 14 × 24 | 2 | 1 |', $md );
+		$this->assertStringContainsString( '| 10 × 20 | 2 | 1 |', $md );
 		$this->assertStringNotContainsString( '16 × 20', $md, 'the year narrows it' );
 		$this->assertStringNotContainsString( 'Alex', $md, 'no customer is named' );
-		$this->assertStringNotContainsString( '14 × 24', ZANA_Measurements::answer( 8, array( 'kinds' => array(), 'years' => array() ) ), 'never the shared device' );
-		$this->assertStringNotContainsString( '14 × 24', ZANA_Measurements::answer( 9, array( 'kinds' => array(), 'years' => array() ) ), 'staff and the admin tier only' );
-		$this->assertStringNotContainsString( '14 × 24', ZANA_Measurements::answer( 0, array( 'kinds' => array(), 'years' => array() ) ) );
+		$this->assertStringNotContainsString( '10 × 20', ZANA_Measurements::answer( 8, array( 'kinds' => array(), 'years' => array() ) ), 'never the shared device' );
+		$this->assertStringNotContainsString( '10 × 20', ZANA_Measurements::answer( 9, array( 'kinds' => array(), 'years' => array() ) ), 'staff and the admin tier only' );
+		$this->assertStringNotContainsString( '10 × 20', ZANA_Measurements::answer( 0, array( 'kinds' => array(), 'years' => array() ) ) );
 	}
 
 	public function test_wired_into_the_chat_and_the_ask_bar(): void {

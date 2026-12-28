@@ -16,6 +16,14 @@
  * Nothing here writes anything (`side_effect` false); nothing is stored but the audit line
  * every hub call gets.
  *
+ * A hub that did not answer a moment ago (ZCH_Hub_Client::backed_off()) is asked nothing: a chart, a
+ * recipe and the word lists answer at once what a failed call would, so a sleeping hub costs a chat
+ * turn one wait and not one for each chart. A refusal is still that refusal, and territories, which
+ * need no hub, still answer.
+ *
+ * An account in Privacy View gets nothing from this verb, whatever the spec: its one door to Charts
+ * is ZCH_Agg.
+ *
  * @package Zorderz\Charts
  */
 
@@ -81,6 +89,10 @@ class ZCH_Chat_Bridge {
 			return self::no( 'bad_spec', __( 'No chart spec.', 'zorderz' ) );
 		}
 		$spec = self::clean_v2( $spec );
+		// Charts' own rules deny such an account everything, but a territory question asks Territories' instead: closed here.
+		if ( ZCH_Door::privacy_view( $uid ) ) {
+			return self::no( 'charts_access', __( 'Charts is not turned on for this account.', 'zorderz' ), true );
+		}
 		if ( isset( $spec['prospect'] ) ) {                       // a canvassing recipe.
 			return self::run_prospect( $spec['prospect'], $uid );
 		}
@@ -109,7 +121,7 @@ class ZCH_Chat_Bridge {
 		// A money ask from a person without money is refused here, by the verb itself, not left
 		// to the hub's floors or to the chat's own list check (other callers can use this verb).
 		if ( empty( $b['money'] ) && self::asks_money( $spec ) ) {
-			return self::no( 'money', __( 'Dollar figures are not available to this account.', 'zorderz' ), true );
+			return self::no( 'money', __( 'Money figures are not available to this account.', 'zorderz' ), true );
 		}
 		// By-person asks need by_person, or compare (the hub then answers in counts).
 		if ( empty( $b['by_person'] ) && empty( $b['compare'] ) && self::asks_person( $spec ) ) {
@@ -120,6 +132,9 @@ class ZCH_Chat_Bridge {
 			ZCH_Store::audit( 'run_v2', false, 'not_configured', null, null, null );
 			return self::no( 'hub_unavailable', ZCH_Config::local_message() );
 		}
+		if ( ZCH_Hub_Client::backed_off() ) {
+			return self::not_answered( 'hub_unavailable' );
+		}
 		$body  = array( 'spec' => $spec, 'access' => $b );
 		$reply = $client->call( 'run_v2', $body, 'wp_' . $uid, wp_date( 'Y-m-d' ) );
 		$rows  = isset( $reply['data']['result']['rows'] ) ? count( $reply['data']['result']['rows'] ) : null;
@@ -127,15 +142,15 @@ class ZCH_Chat_Bridge {
 		if ( empty( $reply['ok'] ) ) {
 			$code = (string) ( $reply['error']['code'] ?? 'hub_error' );
 			if ( 'hub_unavailable' === $code ) {
-				update_option( 'zch_last_fail', time(), false );
+				ZCH_Hub_Client::failed();
 			}
 			if ( 'bad_request' === $code ) {
 				// A hub that does not run v2 specs: say so, never guess a chart.
 				return self::no( 'hub_too_old', __( 'Charts did not answer: the hub does not run specs yet.', 'zorderz' ) );
 			}
-			/* translators: %s: an error code */
-			return self::no( $code, sprintf( __( 'Charts did not answer (%s).', 'zorderz' ), $code ) );
+			return self::not_answered( $code );
 		}
+		ZCH_Hub_Client::answered();
 		$d      = $reply['data'];
 		$status = (string) ( $d['status'] ?? 'invalid' );
 		if ( 'invalid' === $status ) {
@@ -145,6 +160,12 @@ class ZCH_Chat_Bridge {
 			return self::no( 'clarify', (string) ( $d['clarify_question'] ?? __( 'Charts needs a clearer spec.', 'zorderz' ) ) );
 		}
 		return self::shape( $d, $b, $spec );
+	}
+
+	/** What a chart or a recipe says when the hub did not answer it, or was not asked because it did not answer a moment ago. */
+	private static function not_answered( string $code ): array {
+		/* translators: %s: an error code */
+		return self::no( $code, sprintf( __( 'Charts did not answer (%s).', 'zorderz' ), $code ) );
 	}
 
 	/** Drop the columns a person without money must not get. */
@@ -250,15 +271,19 @@ class ZCH_Chat_Bridge {
 		if ( ! ZCH_Store::settings()['bot_totals'] ) {
 			return self::no( 'bot_totals', __( 'Charts totals are not shared with the assistant (Charts > Settings > Assistant).', 'zorderz' ), true );
 		}
-		$reply = ZCH_Prospect::run( $recipe, $uid, 'bot' );
+		// Only for a person who may run one: anybody else still gets Charts' own refusal, for which the hub is not asked.
+		if ( ZCH_Hub_Client::backed_off() && in_array( 'run_v2', ZCH_Access::block( $uid, 'bot' )['ops'], true ) ) {
+			return self::not_answered( 'hub_unavailable' );
+		}
+		$reply = ZCH_Prospect::run( $recipe, $uid, 'bot' );      // it remembers a hub that did not answer.
 		if ( empty( $reply['ok'] ) ) {
 			$code = (string) ( $reply['error']['code'] ?? 'hub_error' );
 			if ( 'forbidden' === $code ) {
 				return self::no( 'charts_access', __( 'Charts is not turned on for this account.', 'zorderz' ), true );
 			}
-			/* translators: %s: an error code */
-			return self::no( $code, sprintf( __( 'Charts did not answer (%s).', 'zorderz' ), $code ) );
+			return self::not_answered( $code );
 		}
+		ZCH_Hub_Client::answered();
 		$d      = (array) $reply['data'];
 		$status = (string) ( $d['status'] ?? '' );
 		if ( 'prospect' === $status ) {
@@ -361,12 +386,19 @@ class ZCH_Chat_Bridge {
 			return $hit;
 		}
 		$client = ZCH_Hub_Client::from_config();
-		if ( ! $client ) {
+		if ( ! $client || ZCH_Hub_Client::backed_off() ) {        // no lists this turn, and nothing kept.
 			return array();
 		}
 		$reply = $client->call( 'vocab', array( 'access' => $b ), 'wp_' . $uid, wp_date( 'Y-m-d' ) );
 		ZCH_Store::audit( 'vocab', ! empty( $reply['ok'] ), $reply['error']['code'] ?? null, null, $client->last_ms, null );
-		if ( empty( $reply['ok'] ) || ! is_array( $reply['data'] ) ) {
+		if ( 'hub_unavailable' === ( $reply['error']['code'] ?? '' ) ) {
+			ZCH_Hub_Client::failed();
+		}
+		if ( empty( $reply['ok'] ) ) {
+			return array();
+		}
+		ZCH_Hub_Client::answered();
+		if ( ! is_array( $reply['data'] ?? null ) ) {
 			return array();
 		}
 		$out = self::vocab_shape( $reply['data'], $b, $uid );

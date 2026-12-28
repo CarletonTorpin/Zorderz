@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * message's body is never pulled into the system.
  *
  * SAFE NO-OP UNTIL CONFIGURED. Credentials are read from the platform's
- * Connections binding, never hardcoded. Every method returns cleanly (a WP_Error
+ * Connections binding. Every method returns cleanly (a WP_Error
  * or an empty result) until the connector is configured AND the person has
  * connected their own mailbox — the "dark by default" posture the whole
  * subsystem ships in.
@@ -32,7 +32,6 @@ if ( ! defined( 'ABSPATH' ) ) {
  * acting user id and a connector resolves it to that user's own stored grant.
  * The shared kiosk is never admitted (a device owns no mailbox).
  *
- * @since 1.8.0
  * @package Zorderz
  */
 interface Mailbox_Connector {

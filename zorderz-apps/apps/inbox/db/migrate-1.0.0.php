@@ -1,26 +1,20 @@
 <?php
 /**
- * Inbox schema migration — v1.0.0 (P0, Connect).
+ * Inbox tables, step 1.0.0: the connected mailboxes.
  *
- * Idempotent (dbDelta). Additive only. Creates the ONE table P0 needs:
+ * Idempotent (dbDelta). Additive only.
  *
  *   wp_zib_accounts  one row per user's connected M365 mailbox (the encrypted
- *                     token vault lives on this row). Nothing else exists yet —
- *                     the Ballast content tables (wp_zib_messages, _participants,
- *                     _seen, _shares, _access_log) arrive in P1/P2 migrations.
+ *                     token vault lives on this row).
  *
- * DESIGN NOTES (mirroring the Scheduler's own Connected-Calendars migration):
  *   - `ms_object_id` is Entra's IMMUTABLE `oid` — the identity key. `upn` /
  *     `email_label` are display only (an address can change; the oid cannot).
  *   - Tokens are ciphertext only (ZIB_Vault); nothing here is usable from a
  *     DB dump alone.
  *   - `token_version` powers the vault's single-flight refresh.
- *   - UNIQUE (owner_user_id): one mailbox per user in v1. Reconnecting REPLACES
+ *   - UNIQUE (owner_user_id): one mailbox per user. Reconnecting REPLACES
  *     the row in place (ZIB_Connections::upsert_account).
- *   - The P1 columns (index_mode, admin_search_enabled, window_start,
- *     backfill_*, delta_* cursors) ship NOW so P1 needs no ALTER — the
- *     "ship the columns early" discipline from the Scheduler. `index_mode`
- *     defaults to 'none': nothing is ever indexed until the owner picks a mode.
+ *   - `index_mode` defaults to 'none': nothing is ever indexed until the owner picks a mode.
  *
  * @package Zorderz
  */

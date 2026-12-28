@@ -5,8 +5,8 @@
  * So a role can be pointed at Poe by an admin's choice (never automatically: when the native provider is down the
  * router says so plainly rather than hopping). Nothing about the gateway is rewritten here: the messages go to
  * request() as OpenAI-shaped messages and its answer comes back as it is. Poe has no zero-retention contract, so the
- * admin view says plainly that a role pointed here sends its (coded) data to Poe. Poe reports no tokens: its calls are
- * ledgered at $0 with their outcome and time.
+ * admin view says plainly that a role pointed here sends its (coded) data to Poe. What a call used and cost is worked out
+ * by ZDZ_LLM_Meter, as for a call that goes to the gateway by itself; the router writes the one row for it (`_counted`).
  *
  * The gateway is asked for exactly the model the router chose (`_no_failover`: its own fallback would answer from a
  * model nobody picked for this role) and to stop by the call's deadline (`_budget_s`, never under 15 seconds).
@@ -91,7 +91,8 @@ class ZDZ_LLM_Poe implements ZDZ_LLM_Provider {
 		}
 		$model  = (string) ( $neutral['model'] ?? '' );
 		$budget = (int) max( self::MIN_BUDGET_S, floor( ZDZ_LLM_Wire::seconds_left( $deadline, $this->now() ) ) );
-		$r      = $client->request( self::messages( $neutral ), 0.0, array( '_budget_s' => $budget, '_no_failover' => true ), $model );
+		$sent   = self::messages( $neutral );
+		$r      = $client->request( $sent, 0.0, array( '_budget_s' => $budget, '_no_failover' => true, '_counted' => true ), $model );
 		if ( is_wp_error( $r ) ) {
 			// The gateway's own words never reach a page; its HTTP status gives the kind.
 			$d  = $r->get_error_data();
@@ -103,15 +104,22 @@ class ZDZ_LLM_Poe implements ZDZ_LLM_Provider {
 		if ( ! empty( $neutral['json_schema'] ) && method_exists( $client, 'parse_llm_json' ) ) {
 			$json = $client->parse_llm_json( $text );
 		}
+		$used  = is_array( $r ) && isset( $r['model'] ) ? (string) $r['model'] : $model;
+		$usage = ZDZ_LLM_Wire::zero_usage();
+		$usd   = 0.0;
+		if ( class_exists( 'ZDZ_LLM_Meter' ) ) {
+			$usage = ZDZ_LLM_Meter::usage( is_array( $r ) && is_array( $r['data'] ?? null ) ? $r['data'] : array(), ZDZ_LLM_Meter::size( $sent )[0], $text );
+			$usd   = ZDZ_LLM_Meter::usd( $used, $usage );
+		}
 		return array(
 			'text'      => $text,
 			'json'      => $json,
 			'citations' => array(),
-			'usage'     => ZDZ_LLM_Wire::zero_usage(),
-			'model'     => is_array( $r ) && isset( $r['model'] ) ? (string) $r['model'] : $model,
+			'usage'     => $usage,
+			'model'     => $used,
 			'http'      => is_array( $r ) ? (int) ( $r['status'] ?? 200 ) : 200,
 			'stop'      => '',
-			'usd'       => 0.0,
+			'usd'       => $usd,
 		);
 	}
 }

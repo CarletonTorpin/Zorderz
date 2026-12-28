@@ -60,7 +60,7 @@ class ZSM_Admin {
 
 		// Honest scope.
 		$fresh = ZSM_Feed::freshness_line();
-		echo '<div class="notice notice-info inline"><p><strong>' . esc_html__( 'Scope:', 'zorderz' ) . '</strong> ' . esc_html( ZSM_Report::scope_line() ) . ' '
+		echo '<div class="notice notice-info inline"><p>' . esc_html( ZSM_Report::scope_line() ) . ' '
 			. esc_html__( 'Your own code is in no public feed, so the monitor reads it itself once a day (the code check).', 'zorderz' ) . ' '
 			. ( ZSM_Feed::alarm() ? '<span style="color:#b32d2e">' . esc_html( $fresh ) . '</span>' : esc_html( $fresh ) ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in both branches
 			. '</p></div>';
@@ -85,7 +85,7 @@ class ZSM_Admin {
 			echo '<p style="color:#555;font-size:12px">' . esc_html(
 				sprintf(
 					/* translators: 1: variant, 2: size, 3: seconds, 4: steps, 5: seconds, 6: seconds, 7: MB, 8: memory limit, 9: records, 10: matched records, 11: ranges */
-					__( 'Last good sync (%1$s feed): %2$s downloaded in %3$.1f s; read in %4$d step(s), %5$.1f s in all, longest %6$.1f s; peak memory %7$.0f MB of %8$s; %9$s records, %10$s about software installed here, %11$s version ranges cached.', 'zorderz' ),
+					__( 'Last good sync (%1$s feed): %2$s downloaded in %3$.1f s; read in %5$.1f s in all (steps: %4$d), longest %6$.1f s; peak memory %7$.0f MB of %8$s; %9$s records, %10$s about software installed here, %11$s version ranges cached.', 'zorderz' ),
 					(string) $metrics['variant'],
 					size_format( (int) $metrics['bytes'] ),
 					(float) $metrics['download_s'],
@@ -109,7 +109,7 @@ class ZSM_Admin {
 			echo '<p style="color:#555;font-size:12px">' . esc_html(
 				sprintf(
 					/* translators: 1: files, 2: how long ago, 3: findings */
-					__( 'Last code check: %1$s files of your own code read %2$s ago, %3$d finding(s).', 'zorderz' ),
+					__( 'Last code check: %1$s files of your own code read %2$s ago, findings: %3$d.', 'zorderz' ),
 					number_format_i18n( (int) $cs['files'] ),
 					human_time_diff( (int) $cs['at'] ),
 					(int) $cs['findings']
@@ -195,7 +195,7 @@ class ZSM_Admin {
 				esc_html( $u->user_email )
 			);
 		}
-		echo '<p class="description">' . esc_html__( 'Each person gets the digest as an in-app notification (the bell) and an e-mail, through the alert router, plus a copy in Messages as a note to themselves when the messaging app is installed. With none ticked, the first administrator gets it.', 'zorderz' ) . '</p></td></tr>';
+		echo '<p class="description">' . esc_html__( 'Each person gets the digest as an in-app notification (the bell) and an email, through the alert router, plus a copy in Messages as a note to themselves when the messaging app is installed. With none ticked, the first administrator gets it.', 'zorderz' ) . '</p></td></tr>';
 
 		$follow = ZSM::baseline_follows();
 		echo '<tr><th>' . esc_html__( 'Version baseline', 'zorderz' ) . '</th><td><select name="zsm_baseline_mode">';
@@ -307,7 +307,7 @@ class ZSM_Admin {
 				$n = ZSM_Report::maybe_send_digest( ZSM::run_scan(), true );
 				return $n > 0
 					/* translators: %d: number of people */
-					? sprintf( _n( 'Digest sent to %d person (the bell; e-mail where the alert router sends it; a copy in Messages).', 'Digest sent to %d people (the bell; e-mail where the alert router sends it; a copy in Messages).', $n, 'zorderz' ), $n )
+					? sprintf( _n( 'Digest sent to %d person (the bell; email where the alert router sends it; a copy in Messages).', 'Digest sent to %d people (the bell; email where the alert router sends it; a copy in Messages).', $n, 'zorderz' ), $n )
 					: __( 'The digest reached no one: no recipient could be notified (check the alert router and the recipients).', 'zorderz' );
 
 			case 'baseline':
@@ -343,7 +343,7 @@ class ZSM_Admin {
 				$json = (string) wp_unslash( $_POST['zsm_code_json'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- parsed as JSON; every field is escaped on output
 				$n    = ZSM_Code::import_json( $json );
 				/* translators: %d: number of findings */
-				return $n >= 0 ? sprintf( __( 'Imported %d code finding(s).', 'zorderz' ), $n ) : __( 'That report could not be read (it is not JSON).', 'zorderz' );
+				return $n >= 0 ? sprintf( __( 'Code findings imported: %d.', 'zorderz' ), $n ) : __( 'That report could not be read (it is not JSON).', 'zorderz' );
 		}
 		return '';
 	}
@@ -518,6 +518,9 @@ class ZSM_Admin {
 		$rows = $wpdb->get_results( 'SELECT * FROM ' . ZSM_DB::aliases_table() . ' ORDER BY local_slug', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- fixed identifier
 		echo '<h2>' . esc_html__( 'Slug aliases', 'zorderz' ) . ' <span style="font-weight:400;font-size:12px;color:#777">' . esc_html__( '(when a plugin\'s folder name differs from the feed\'s slug)', 'zorderz' ) . '</span></h2>';
 		echo '<table class="widefat" style="max-width:640px"><thead><tr><th>' . esc_html__( 'Folder slug', 'zorderz' ) . '</th><th>' . esc_html__( 'Feed slug', 'zorderz' ) . '</th><th></th></tr></thead><tbody>';
+		if ( ! $rows ) {
+			echo '<tr><td colspan="3">' . esc_html__( 'None. Most sites need none.', 'zorderz' ) . '</td></tr>';
+		}
 		foreach ( (array) $rows as $a ) {
 			echo '<tr><td>' . esc_html( (string) $a['local_slug'] ) . '</td><td>' . esc_html( (string) $a['feed_slug'] ) . '</td><td><form method="post">';
 			wp_nonce_field( 'zsm_alias' );

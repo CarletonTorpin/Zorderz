@@ -1,0 +1,55 @@
+/* The totals card of an account in Privacy View (assets/charts-agg.js). The theme's own colours; the card has no scroll
+   area of its own but the one wide table. */
+.zcha { --zcha-ink: var(--sys-text, #1d2327); --zcha-muted: var(--sys-text-sec, #646970); --zcha-line: var(--sys-border, #dcdcde);
+  --zcha-surface: var(--sys-surface, #fff); --zcha-accent: var(--sys-brand, #2271b1);
+  color: var(--zcha-ink); font-size: 14px; line-height: 1.45; min-height: 220px; }
+.zcha [hidden] { display: none !important; }
+.zcha-skel i { display: block; height: 14px; margin: 10px 0; border-radius: 6px; background: var(--zcha-line); opacity: .6; }
+.zcha-skel i:first-child { height: 42px; }
+.zcha-ask { display: flex; gap: 6px; margin: 0 0 10px; }
+.zcha-input { flex: 1; min-width: 0; min-height: 42px; padding: 0 12px; font-size: 16px; color: inherit;
+  background: var(--zcha-surface); border: 1px solid var(--zcha-line); border-radius: 10px; }
+.zcha-input:focus, .zcha-select:focus, .zcha-go:focus-visible { outline: 2px solid var(--zcha-accent); outline-offset: 1px; }
+.zcha-go { min-height: 42px; padding: 0 16px; border: 0; border-radius: 10px; font: inherit; font-weight: 600; font-size: 15px;
+  color: var(--sys-text-brand, #fff); background: var(--zcha-accent); cursor: pointer; }
+.zcha-go[disabled] { opacity: .55; cursor: default; }
+.zcha-build { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 12px; padding: 0 0 12px;
+  border-bottom: 1px solid var(--zcha-line); }
+.zcha-pick { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.zcha-pick-label { font-size: 12px; color: var(--zcha-muted); }
+.zcha-select { min-height: 38px; max-width: 100%; padding: 0 8px; font: inherit; color: inherit; background: var(--zcha-surface);
+  border: 1px solid var(--zcha-line); border-radius: 8px; }
+.zcha-title { margin: 0 0 6px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.zcha-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.zcha-chip { padding: 2px 10px; font-size: 13px; border: 1px solid var(--zcha-line); border-radius: 14px; background: var(--zcha-surface); }
+.zcha-figure { margin: 6px 0 0; font-size: 40px; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; }
+.zcha-figure.zcha-small { font-size: 24px; font-weight: 600; }
+.zcha-unit { margin: 2px 0 4px; color: var(--zcha-muted); }
+.zcha-also { margin: 0 0 10px; font-size: 13px; }
+/* The theme makes a table inside a widget a block that scrolls sideways. Here a table stays a table: a list is label,
+   figure and bar, and always fits; groups by periods can be wider than the card, so it sits in an area of its own
+   (.zcha-scroll) that scrolls sideways and takes the keyboard. */
+.dash-widget-body .zcha-table, .zcha-table { display: table; overflow: visible; }
+.zcha-table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; }
+.zcha-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 0 10px; }
+.zcha-scroll:focus-visible { outline: 2px solid var(--zcha-accent); outline-offset: 1px; }
+.zcha-scroll .zcha-table { width: auto; min-width: 100%; margin: 0; }
+.zcha-again { margin: 0 0 10px; }
+.zcha-table th, .zcha-table td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--zcha-line); text-align: left; vertical-align: middle;
+  font-weight: 400; overflow-wrap: anywhere; }
+.zcha-table thead th { font-size: 12px; color: var(--zcha-muted); font-weight: 600; }
+.zcha-table .zcha-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.zcha-barcell { width: 34%; padding-right: 0; }
+.zcha-bar { display: block; height: 10px; min-width: 2px; border-radius: 3px; background: var(--zcha-accent); }
+.zcha-small, .zcha-table .zcha-small td { color: var(--zcha-muted); font-style: italic; }
+.zcha-period { margin: 12px 0 2px; font-size: 14px; font-weight: 600; }
+.zcha-total { margin: 0 0 6px; font-weight: 600; }
+.zcha-caption { margin: 0 0 6px; }
+.zcha-note, .zcha-read, .zcha-foot, .zcha-msg { margin: 0 0 6px; color: var(--zcha-muted); font-size: 13px; }
+.zcha-msg { padding: 10px 0; font-size: 14px; }
+.zcha.is-busy .zcha-answer { opacity: .6; }
+@media (max-width: 520px) {
+  .zcha-build { display: grid; grid-template-columns: 1fr 1fr; }
+  .zcha-show { grid-column: 1 / -1; }
+  .zcha-barcell { display: none; }
+}

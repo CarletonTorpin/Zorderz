@@ -78,7 +78,12 @@ final class LlmGuardTest extends TestCase {
 	}
 
 	public function test_streaming_thinking_and_output_config_shapes(): void {
-		$this->assertContains( 'stream', ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'stream' => true ) ), false, self::pol() ) );
+		foreach ( array( true, false ) as $v ) {
+			$this->assertSame( array(), ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'stream' => $v ) ), false, self::pol() ), 'the answer may be read as it is written' );
+		}
+		foreach ( array( 'yes', 1, null ) as $v ) {
+			$this->assertContains( 'stream', ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'stream' => $v ) ), false, self::pol() ), 'a boolean, and nothing else' );
+		}
 		$this->assertContains( 'thinking', ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'thinking' => array( 'type' => 'enabled', 'budget_tokens' => 9 ) ) ), false, self::pol() ) );
 		$this->assertContains( 'output_config', ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'output_config' => array( 'effort' => 'medium', 'other' => 1 ) ) ), false, self::pol() ) );
 		$this->assertContains( 'effort', ZDZ_LLM_Guard::problems( self::URL, self::headers(), self::body( array( 'output_config' => array( 'effort' => 'extreme' ) ) ), false, self::pol() ) );

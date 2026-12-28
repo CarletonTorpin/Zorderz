@@ -4,9 +4,9 @@ Theme URI: https://zorderz.org
 Author: Zorderz
 Author URI: https://zorderz.com
 Description: The Zorderz platform kernel. Turns a WordPress site into a business app: a mobile-first dashboard with runtime plugin auto-discovery, a four-mode theme system, roles and per-user data permissions, a shared media store with EXIF and offline place lookup, secret share-links, an alert router, and a REST surface plugins build on. Out of the box it is a blank slate - the business supplies its own identity, people, catalog and rules.
-Version: 2.1.2
+Version: 2.2.0
 Requires at least: 6.5
-Tested up to: 6.9
+Tested up to: 7.2
 Requires PHP: 8.0
 Update URI: https://zorderz.org/
 License: GNU General Public License v2 or later
@@ -57,17 +57,15 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
 :root, :root[data-theme="light"] {
   --sys-bg:var(--ref-gray-100);--sys-bg-alt:var(--ref-gray-200);
   --sys-surface:var(--ref-gray-0);--sys-surface-raised:#F8FAFC;
-  /* surface-raised is now slate-50 (one step from base white surface)
-     so plugins relying on a real one-step elevation — alternating rows,
-     skeleton shimmer gradients, card-on-card patterns — render the same in
-     light mode as they already do in dark/system. Resolving it to the
-     surface white would give zero contrast against the surface. */
+  /* one step from the white surface (slate-50), so a real step in elevation
+     (alternating rows, skeleton shimmer, a card on a card) shows in light mode
+     as it does in dark. */
   --sys-surface-blur:rgba(255,255,255,.82);
   --sys-surface-subtle:rgba(0,0,0,.03);
   --sys-text:var(--ref-gray-900);--sys-text-sec:var(--ref-gray-600);
-  /* contrast retune: ter was gray-500, which passes on white surface
-     (4.76:1) but FAILS on the --sys-bg gray-100 header zone (4.34:1). gray-600
-     clears AA on both surface (7.58:1) and bg-100 (6.92:1). */
+  /* gray-600 for the third text colour too: it passes AA on the white surface
+     (7.58:1) and on the page background, gray-100 (6.92:1). gray-500 would
+     fail on the latter (4.34:1). */
   --sys-text-ter:var(--ref-gray-600);--sys-text-inv:var(--ref-gray-0);
   --sys-text-brand:var(--ref-gray-0);
   --sys-border:var(--ref-gray-200);--sys-border-strong:var(--ref-gray-300);
@@ -83,10 +81,10 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-font-wt-sb:600;--sys-font-wt-b:700;
   --sys-focus:0 0 0 3px var(--ref-brand-200);
   --sys-topbar-bg:var(--ref-brand-700);--sys-topbar-text:var(--ref-gray-0);
-  /* tint pairs: status surfaces (badges/pills/chips). Components must
-     use bg+fg TOGETHER - never a tint bg under --sys-text. All pairs clear
-     WCAG AA (most AAA) on their own bg; border token is transparent except
-     Sunlight, which renders monochrome + border per its design language. */
+  /* Tint pairs for status surfaces (badges, pills, chips): use bg and fg
+     TOGETHER, never a tint bg under --sys-text. Every pair clears WCAG AA on
+     its own bg. The border token is transparent, except in Sunlight, which
+     draws in black and white with a border. */
   --sys-tint-success-bg:var(--ref-green-100);--sys-tint-success-fg:var(--ref-green-800);
   --sys-tint-warning-bg:var(--ref-amber-100);--sys-tint-warning-fg:var(--ref-amber-800);
   --sys-tint-error-bg:var(--ref-red-100);--sys-tint-error-fg:var(--ref-red-800);
@@ -101,11 +99,9 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-surface:var(--ref-gray-800);--sys-surface-raised:var(--ref-gray-700);
   --sys-surface-blur:rgba(30,41,59,.82);
   --sys-surface-subtle:rgba(255,255,255,.05);
-  /* contrast retune: secondary/tertiary text must clear WCAG AA on the
-     WIDGET SURFACE (--sys-surface = gray-800), not just the page bg. Old values
-     (sec=gray-400 @5.71:1 borderline, ter=gray-500 @3.07:1 FAIL on surface)
-     produced the "gray text on dark-gray" complaint. New: sec=gray-300 (9.85:1,
-     AAA) and ter=gray-400 (5.71:1, AA) on gray-800. */
+  /* The second and third text colours clear WCAG AA on the WIDGET SURFACE
+     (--sys-surface, gray-800), which is lighter than the page: gray-300
+     (9.85:1) and gray-400 (5.71:1). */
   --sys-text:var(--ref-gray-100);--sys-text-sec:var(--ref-gray-300);
   --sys-text-ter:var(--ref-gray-400);--sys-text-inv:var(--ref-gray-900);
   /* ink on a brand fill. Dark mode lightens the fill to brand-400 so brand TEXT
@@ -126,10 +122,10 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-font-wt-sb:600;--sys-font-wt-b:700;
   --sys-focus:0 0 0 3px var(--ref-brand-800);
   --sys-topbar-bg:var(--ref-gray-900);--sys-topbar-text:var(--ref-gray-100);
-  /* tint pairs: status surfaces (badges/pills/chips). Components must
-     use bg+fg TOGETHER - never a tint bg under --sys-text. All pairs clear
-     WCAG AA (most AAA) on their own bg; border token is transparent except
-     Sunlight, which renders monochrome + border per its design language. */
+  /* Tint pairs for status surfaces (badges, pills, chips): use bg and fg
+     TOGETHER, never a tint bg under --sys-text. Every pair clears WCAG AA on
+     its own bg. The border token is transparent, except in Sunlight, which
+     draws in black and white with a border. */
   --sys-tint-success-bg:var(--ref-green-900);--sys-tint-success-fg:var(--ref-green-300);
   --sys-tint-warning-bg:var(--ref-amber-900);--sys-tint-warning-fg:var(--ref-amber-300);
   --sys-tint-error-bg:var(--ref-red-900);--sys-tint-error-fg:var(--ref-red-300);
@@ -142,10 +138,8 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
 :root[data-theme="sunlight"] {
   --sys-bg:#FFFFFF;--sys-bg-alt:#FFFFFF;
   --sys-surface:#FFFFFF;--sys-surface-raised:#F1F5F9;
-  /* surface-raised lifted to slate-100 (a touch more contrast than
-     light theme to suit Sunlight's high-vis baseline) so alternating rows
-     and elevation gradients are still perceptible without compromising
-     21:1 text contrast. */
+  /* slate-100, a touch more than in light mode, so alternating rows can
+     still be told apart outdoors; text on it stays at 21:1. */
   --sys-surface-blur:rgba(255,255,255,.95);
   --sys-surface-subtle:rgba(0,0,0,.04);
   --sys-text:#000000;--sys-text-sec:#000000;
@@ -161,10 +155,10 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-font-wt-sb:800;--sys-font-wt-b:900;
   --sys-focus:0 0 0 4px #000;
   --sys-topbar-bg:#000000;--sys-topbar-text:#FFFFFF;
-  /* tint pairs: status surfaces (badges/pills/chips). Components must
-     use bg+fg TOGETHER - never a tint bg under --sys-text. All pairs clear
-     WCAG AA (most AAA) on their own bg; border token is transparent except
-     Sunlight, which renders monochrome + border per its design language. */
+  /* Tint pairs for status surfaces (badges, pills, chips): use bg and fg
+     TOGETHER, never a tint bg under --sys-text. Every pair clears WCAG AA on
+     its own bg. The border token is transparent, except in Sunlight, which
+     draws in black and white with a border. */
   --sys-tint-success-bg:#FFFFFF;--sys-tint-success-fg:#000000;
   --sys-tint-warning-bg:#FFFFFF;--sys-tint-warning-fg:#000000;
   --sys-tint-error-bg:#FFFFFF;--sys-tint-error-fg:#000000;
@@ -180,8 +174,8 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-surface:var(--ref-gray-800);--sys-surface-raised:var(--ref-gray-700);
   --sys-surface-blur:rgba(30,41,59,.82);
   --sys-surface-subtle:rgba(255,255,255,.05);
-  /* contrast retune — mirror of explicit dark mode (see above):
-     sec=gray-300 (9.85:1 AAA), ter=gray-400 (5.71:1 AA) on --sys-surface. */
+  /* As in dark mode above: gray-300 (9.85:1) and gray-400 (5.71:1) on
+     --sys-surface. */
   --sys-text:var(--ref-gray-100);--sys-text-sec:var(--ref-gray-300);
   --sys-text-ter:var(--ref-gray-400);--sys-text-inv:var(--ref-gray-900);
   /* ink on a brand fill. Dark mode lightens the fill to brand-400 so brand TEXT
@@ -200,10 +194,10 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
   --sys-font-wt-sb:600;--sys-font-wt-b:700;
   --sys-focus:0 0 0 3px var(--ref-brand-800);
   --sys-topbar-bg:var(--ref-gray-900);--sys-topbar-text:var(--ref-gray-100);
-  /* tint pairs: status surfaces (badges/pills/chips). Components must
-     use bg+fg TOGETHER - never a tint bg under --sys-text. All pairs clear
-     WCAG AA (most AAA) on their own bg; border token is transparent except
-     Sunlight, which renders monochrome + border per its design language. */
+  /* Tint pairs for status surfaces (badges, pills, chips): use bg and fg
+     TOGETHER, never a tint bg under --sys-text. Every pair clears WCAG AA on
+     its own bg. The border token is transparent, except in Sunlight, which
+     draws in black and white with a border. */
   --sys-tint-success-bg:var(--ref-green-900);--sys-tint-success-fg:var(--ref-green-300);
   --sys-tint-warning-bg:var(--ref-amber-900);--sys-tint-warning-fg:var(--ref-amber-300);
   --sys-tint-error-bg:var(--ref-red-900);--sys-tint-error-fg:var(--ref-red-300);
@@ -213,7 +207,7 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
 }}
 
 /* === RESPONSIVE TYPOGRAPHY === */
-/* TABLET (≥600px) — iPad mini portrait, small tablets */
+/* Tablets, portrait (≥600px) */
 @media (min-width: 600px) {
   :root {
     --ref-font-xs:   16px;
@@ -230,7 +224,7 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
     --ref-space-6: 28px;
   }
 }
-/* Desktop sidebar breakpoint — +4pt readability boost */
+/* From the sidebar's width up: read from further away */
 @media (min-width: 820px) {
   :root {
     --ref-font-xs:   19px;
@@ -243,7 +237,7 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
     --ref-font-3xl:  48px;
   }
 }
-/* iPad Pro 11"/13" portrait + landscape */
+/* Large tablets, portrait and landscape */
 @media (min-width: 900px) {
   :root {
     --ref-font-xs:   16px;
@@ -299,10 +293,9 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
 /* === END RESPONSIVE TYPOGRAPHY === */
 
 /* === LARGER TEXT (data-zdz-textscale="lg") ===
-   One-step accessibility bump: every --ref-font-* tier x1.125, rounded to
-   whole px. Spacing tokens untouched (layout-safe); cut-plan SVG labels use
-   attribute sizing and are intentionally unaffected. Attribute is set
-   pre-paint in header.php from localStorage zdz_textscale. */
+   One step up for reading: every --ref-font-* size x1.125, rounded to whole
+   px. Spacing stays, so no layout moves. The attribute is set before the
+   first paint in header.php from localStorage zdz_textscale. */
 :root[data-zdz-textscale="lg"] {
     --ref-font-xs: 18px;
     --ref-font-sm: 20px;
@@ -413,19 +406,14 @@ Tags: mobile-first, one-column, custom-colors, custom-logo, full-width-template,
 /* === END TYPE ROLES === */
 
 
-/* ── iOS 26 Liquid Glass hardening ──
- * iOS 26 samples the backgrounds of html/body and fixed/sticky bars for its
- * glass effects — an element relying on an inherited/transparent background
- * can render smeared or invisible. Pin explicit
- * backgrounds at the root and on the known fixed-position chrome. */
+/* ── iOS glass effects ──
+ * iOS samples the backgrounds of html, body and the fixed or sticky bars for
+ * its glass effects; a bar that relies on an inherited or transparent
+ * background can come out smeared or invisible. So these have a background
+ * of their own. */
 html, body {
 	background: var(--sys-bg, #0b1220);
 }
-.zdz-install-banner,
-.sheet-overlay,
-.bottom-sheet {
+.zdz-install-banner {
 	background-color: var(--sys-surface, #131c2e);
-}
-.sheet-overlay {
-	background-color: var(--sys-overlay, rgba(3, 7, 18, 0.6));
 }

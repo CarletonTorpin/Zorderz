@@ -16,7 +16,7 @@
  * admin_init, the AJAX action. It serves that with PHP's own web server, so cookies, the address and the body are
  * parsed by PHP itself, and each request reports which of those steps ran.
  *
- * Skipped, with a line saying so, where a local server cannot be started. Neutral data only.
+ * Skipped, with a line saying so, where a local server cannot be started.
  *
  * Run: php tests/unit/test-privacy-view-early-gate.php
  */
@@ -525,7 +525,7 @@ $r = send( 'GET', '/wp-admin/index.php', null, array( 'Cookie' => $TEAM ) );
 ok( $all_ran( $r ) && null === note(), 'a team member\'s wp-admin request notes nothing', $r['names'] ?? $r );
 $r = send( 'GET', '/wp-admin/index.php', null, array( 'Cookie' => $ADMIN ) );
 ok( $all_ran( $r ) && 'zdz_privacy_view_declared' === ( $r['ev']['option:written'] ?? null ), 'an administrator\'s does (the must-use file is installed, so there is a reader)', $r['names'] ?? $r );
-ok( array( 'ajax' => array( 'example_read' => array( 'example_id' ) ), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array() ) === note(), 'the note: the app\'s read with its one field; nothing of Core\'s own lists', note() );
+ok( array( 'ajax' => array( 'example_read' => array( 'example_id' ) ), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array(), 'figures' => array(), 'pages' => array() ) === note(), 'the note: the app\'s read with its one field; nothing of Core\'s own lists', note() );
 $r = send( 'GET', '/wp-admin/index.php', null, array( 'Cookie' => $ADMIN ) );
 ok( $all_ran( $r ) && ! $ran( $r, 'option:written' ), 'nothing changed: not written again', $r['names'] ?? $r );
 $r = send( 'POST', $AJAX, 'action=example_read&nonce=n&example_id=5', $FORM + array( 'Cookie' => $PV ) );

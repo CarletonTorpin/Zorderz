@@ -3,10 +3,11 @@
  * ZJOB_Upcoming — "what work is coming up, and what was sold for it?", published as the read verb `jobs.upcoming_work`
  * for Prep's Upcoming production and its prep sheets.
  *
- * WHAT IT ANSWERS. The sold Projects (at least one job not cancelled; not finished) whose install visit falls on a day
+ * WHAT IT ANSWERS. The sold Projects (a job that is not cancelled, or before there is one a customer who said yes; not
+ * finished, not closed out) whose install visit falls on a day
  * in the window: the same visit My next uses (a live job's scheduled time, or the Project's linked appointment; the
  * next one coming, else the latest passed). Days are the business's local days. With `unscheduled`, also the sold
- * Projects with no visit yet made within IDLE_DAYS, each with install_day ''.
+ * Projects with no visit yet made within the last days (ZJOB_Rules' upcoming_days), each with install_day ''.
  *
  * INPUT   from, to      'Y-m-d' local, to >= from, at most MAX_DAYS apart (default today and the next 30 days)
  *         kinds         optional job kinds; a Project with any of them is kept
@@ -17,7 +18,7 @@
  *   upcoming production from):
  *       key 'project:<id>', jobs ['job:<id>', ...], number (the estimate's document number), kinds, install_day, city,
  *       installer (initials), lines [{name, description, qty}] with every amount taken out of the words
- *   + an asker who may open the Project: street (the street line) and cutter (the confirmed preparer's first name)
+ *   + an asker who may open the Project: street (the street line) and preparer (their first name, once confirmed)
  *   never: a customer's name, phone, email or notes, and never money.
  *
  * A failed read is an error (success false), never "nothing coming up".
@@ -35,7 +36,6 @@ class ZJOB_Upcoming {
 	const MAX_DAYS  = 30;
 	const MAX_ITEMS = 150;
 	const MAX_LINES = 40;
-	const IDLE_DAYS = 45;
 
 	/** Injected in tests: "now" (unix). */
 	public static $now = null;
@@ -55,13 +55,13 @@ class ZJOB_Upcoming {
 			'verb'          => self::VERB,
 			'provider'      => 'zjob',
 			'app'           => defined( 'ZJOB_APP_ID' ) ? ZJOB_APP_ID : 'jobs',
-			'tier'          => 'staff',  // the shop, the office, sales, administrators; never a tech or the shared device
+			'tier'          => 'staff',  // the shop, the office, sales, administrators; never the field or the shared device
 			'needs_app'     => false,    // asked by Prep for its own screen
 			'callback'      => array( __CLASS__, 'from_capability' ),
 			'kiosk'         => false,
 			'kiosk_bounded' => false,
 			'side_effect'   => false,
-			'summary'       => 'The sold work whose install visit falls in a window of days (and, if asked, sold work not yet booked): kinds, day, town, installer initials and what was sold, with no amounts. Never a customer name or money.',
+			'summary'       => 'The sold work whose install visit falls in a window of days (and, if asked, sold work not yet booked): kinds, day, town, the initials of who does it and what was sold, with no amounts. Never a customer name or money.',
 		);
 	}
 
@@ -72,7 +72,7 @@ class ZJOB_Upcoming {
 	/**
 	 * Amounts out of a line's words: a currency sign and a number (with an optional "/unit" or "per unit"), a bare
 	 * price with cents and a rate, a rate after "@", a time rate, and a money word followed by a figure written as
-	 * money. Sizes and counts stay ("36x60", "Total 6 pieces", "Track 120.00 long"). PURE.
+	 * money. Sizes and counts stay ("12x24", "Total 6 pieces", "Rope 100.00 long"). PURE.
 	 */
 	public static function strip_amounts( string $text ): string {
 		$units = '(?:ft|foot|feet|linear\s*(?:ft|foot|feet)|lin\.?\s*ft|sq\.?\s?ft|sf|lf|m|m2|sqm|ea\.?|each|unit|pc|piece|roll|hr|hrs|hour|day|item)';
@@ -104,11 +104,15 @@ class ZJOB_Upcoming {
 		return count( $parts ) > 1 ? (string) $parts[0] : '';
 	}
 
-	/** A person's initials from their display name (two letters at most). */
+	/** A person's own code, else the first letters of their name. */
 	private static function initials( int $uid ): string {
 		$u = $uid > 0 && function_exists( 'get_userdata' ) ? get_userdata( $uid ) : null;
 		if ( ! $u ) {
 			return '';
+		}
+		if ( class_exists( 'ZDZ_Salesperson_Code' ) ) {
+			$shown = ZDZ_Salesperson_Code::shown( $uid, (string) $u->display_name );
+			return '?' === $shown ? '' : $shown;
 		}
 		$out = '';
 		foreach ( preg_split( '/\s+/', trim( (string) $u->display_name ) ) as $w ) {
@@ -120,7 +124,7 @@ class ZJOB_Upcoming {
 	}
 
 	/**
-	 * Which Projects are in: an install day within [from, to], or (when asked) no visit and made within IDLE_DAYS; kept
+	 * Which Projects are in: an install day within [from, to], or (when asked) no visit and made lately; kept
 	 * when no kinds were asked, or any of its kinds was. PURE.
 	 *
 	 * @param array  $p    { install_day: 'Y-m-d'|'' , kinds: string[], created: 'Y-m-d' }
@@ -173,13 +177,15 @@ class ZJOB_Upcoming {
 		$kinds = array_values( array_filter( array_map( static function ( $k ) {
 			return is_scalar( $k ) ? strtolower( (string) preg_replace( '/[^a-z0-9_\-]/i', '', (string) $k ) ) : '';
 		}, (array) ( $args['kinds'] ?? array() ) ) ) );
-		$idle_since = ( new DateTimeImmutable( '@' . ( $now - self::IDLE_DAYS * 86400 ) ) )->setTimezone( $tz )->format( 'Y-m-d' );
+		$idle       = max( 1, (int) apply_filters( 'zjob_upcoming_idle_days', ZJOB_Rules::get( 'upcoming_days' ) ) );
+		$idle_since = ( new DateTimeImmutable( '@' . ( $now - $idle * 86400 ) ) )->setTimezone( $tz )->format( 'Y-m-d' );
 		try {
-			$data  = ZJOB_My_Next::read( $now );
+			$data  = ZJOB_My_Next::read( $now, $uid );
 			$items = array();
 			foreach ( $data['projects'] as $pid => $row ) {
 				$jobs = $data['jobs'][ $pid ] ?? array();
-				if ( ! ZJOB_My_Next::is_sold( $jobs ) || ZJOB_My_Next::is_installed( (string) $row['state'], $jobs ) ) {
+				$at   = ZJOB_My_Next::stands( $row, $jobs );
+				if ( ! $at['sold'] || $at['installed'] ) {
 					continue;
 				}
 				$p            = self::facts( (string) $pid, $row, $jobs, $data, $tz );
@@ -245,12 +251,12 @@ class ZJOB_Upcoming {
 		return array(
 			'install_day' => $visit ? ZJOB_My_Counts::local_day( (string) $visit['start_utc'], $tz ) : '',
 			'visit'       => $visit,
-			'kinds'       => array_keys( $kinds ),
+			'kinds'       => $jobs ? array_keys( $kinds ) : ZJOB_My_Next::kinds_for( $row, array() ),
 		);
 	}
 
 	private static function item( string $pid, array $p, array $row, array $jobs, array $data, int $uid ): array {
-		$first = $jobs[0] ?? array();
+		$first = $jobs[0] ?? array( 'customer_address' => $row['address'] ?? '' );
 		$lines = array();
 		if ( class_exists( 'ZJOB_Project_Orders' ) ) {
 			foreach ( array_slice( ZJOB_Project_Orders::estimate_lines( $pid ), 0, self::MAX_LINES ) as $ln ) {
@@ -271,7 +277,7 @@ class ZJOB_Upcoming {
 			}, array_filter( $jobs, static function ( $j ) {
 				return 'cancelled' !== (string) ( $j['status'] ?? '' );
 			} ) ) ),
-			'number'      => self::estimate_number( $eids ),
+			'number'      => self::estimate_number( $jobs ? $eids : array_map( 'intval', $data['estimates'][ $pid ] ?? array() ) ),
 			'kinds'       => $p['kinds'],
 			'install_day' => (string) $p['install_day'],
 			'city'        => ZJOB_My_Next::city_of( (string) ( $first['customer_address'] ?? '' ) ),
@@ -282,9 +288,9 @@ class ZJOB_Upcoming {
 		// The street and the preparer only for someone who may open the Project (the read gate).
 		if ( class_exists( 'Zjob_Project_Visibility' ) && Zjob_Project_Visibility::may_view_project( $uid, $project ) ) {
 			$out['street'] = self::street( (string) ( $first['customer_address'] ?? '' ) );
-			$cutter        = (int) ( $data['people'][ $pid ]['preparer'] ?? 0 );
-			$u             = $cutter > 0 && function_exists( 'get_userdata' ) ? get_userdata( $cutter ) : null;
-			$out['cutter'] = $u ? (string) strtok( (string) $u->display_name, ' ' ) : '';
+			$by              = (int) ( $data['people'][ $pid ]['preparer'] ?? 0 );
+			$u               = $by > 0 && function_exists( 'get_userdata' ) ? get_userdata( $by ) : null;
+			$out['preparer'] = $u ? (string) strtok( (string) $u->display_name, ' ' ) : '';
 		}
 		return $out;
 	}
@@ -297,6 +303,6 @@ class ZJOB_Upcoming {
 		}
 		// Only integers are inlined.
 		$n = (string) $wpdb->get_var( 'SELECT doc_number FROM ' . ZEST_DB::estimates_table() . ' WHERE id IN (' . implode( ',', $ids ) . ") AND doc_number <> '' ORDER BY id ASC LIMIT 1" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-		return (string) preg_replace( '/[^A-Za-z0-9\-]/', '', $n );
+		return ZDZ_Doc_Number::clean( $n );
 	}
 }

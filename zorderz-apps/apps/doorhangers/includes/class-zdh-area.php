@@ -3,13 +3,15 @@
  * ZDH_Area -- the address source's houses and roads of an area, for another app. The houses come through the address
  * seam (`zdh_address_provider`, else the regional address layer, a local mirror of it first, else the open street map).
  *
- * Two registry READ verbs, registered by ZDH_Bridge:
+ * Three registry READ verbs, registered by ZDH_Bridge:
  *
  *   doorhangers.area_houses   the houses and road segments of an area -- what planWalks (assets/walks.js) needs
  *                             to cut walks, and what a drive-by survey needs to know which block it is on.
  *       Input (one of):  envelope {xmin, ymin, xmax, ymax} (lng/lat; at most ~5 x 5.5 km, ZDH_Geo's own cap)
  *                        near {lat, lng} + radius_m (25-800 m)
  *                        streets [names] (at most 12) + zip / city -- whole streets, the address source's houses only
+ *              facts     false when the caller only looks (a postal code, a street name) and need not wait for what each
+ *                        street is like to walk; default true
  *       Output, by who asks:
  *         | who asks                         | gets                                                                  |
  *         |----------------------------------|-----------------------------------------------------------------------|
@@ -17,19 +19,26 @@
  *         |                                  | no_solicit}; k is the route key ZDH_Plan checks (house_key())      |
  *         | anyone else the verb allows      | houses {k, lat, lng, seg, street, street_key, zip, city}: an opaque k,|
  *         |                                  | no house number; No-Solicit houses left out; counts per street        |
- *         | both                             | segments {id, name, key, path, fnode, tnode}; counts                  |
+ *         | both                             | segments {id, name, key, path, fnode, tnode, road_fields(), wf?};      |
+ *         |                                  | counts                                                                |
  *         | the shared kiosk                 | nothing (refused by the registry and here)                            |
  *         | anyone                           | never a name, a contact, a delivery record or who lives there         |
  *       Tier staff (sales and admin plan routes), no Doorhangers needed (needs_app false: the planner's people may not
  *       hold Doorhangers, and they get the minimum form). A holder sees a No-Solicit house flagged, so a map draws it
  *       red and a planner leaves it out; anyone else never sees it at all.
  *
+ *   doorhangers.area_roads    every road segment in a box with its kind, its subdivision, whose rules hold on each side and
+ *                             how many homes are on it, counted by the map -- never a house, a number or a point. For a
+ *                             planner of things that stand by the road (a trailer, a yard sign).
+ *       Input: envelope {xmin, ymin, xmax, ymax}, at most ROADS_DEG a side. Tier staff, no Doorhangers needed; anyone the
+ *       registry lets through gets the same answer, since nothing in it is a house. Never the kiosk.
+ *
  *   doorhangers.hung_streets  the streets door hangers went on, or are planned for -- ZDH_Bridge::hung_streets() as a
  *                             verb, the same shape as the filter `zdh_hung_streets` (which stays, for PHP callers).
  *       Input: days (1-3650, default 365). Holders of Doorhangers only (the whole log is every holder's); never the
  *       kiosk. No house, no person.
  *
- * Both: the person comes from the registry's stamp ($args['user_id']), never from the caller; a failed read is an error,
+ * All: the person comes from the registry's stamp ($args['user_id']), never from the caller; a failed read is an error,
  * never an empty success. Nothing is stored.
  */
 
@@ -41,6 +50,9 @@ class ZDH_Area {
 
 	const VERB_AREA   = 'doorhangers.area_houses';
 	const VERB_HUNG   = 'doorhangers.hung_streets';
+	const VERB_ROADS  = 'doorhangers.area_roads';
+	const ROADS_DEG   = 0.026;  // area_roads: the box's widest side, in degrees (under 3 km)
+	const MAX_ROADS   = 2000;   // a road layer's usual page size for one envelope
 	const MAX_HOUSES  = 2000;   // an address layer's usual page size for one envelope
 	const MAX_SEGS    = 1500;
 
@@ -60,6 +72,19 @@ class ZDH_Area {
 					. 'points, streets and segments for anyone it allows; house numbers and No-Solicit flags only for holders of Doorhangers, '
 					. 'No-Solicit houses left out for anyone else. '
 					. 'Never a name or contact; never the shared device.',
+			),
+			self::VERB_ROADS => array(
+				'verb'          => self::VERB_ROADS,
+				'provider'      => 'doorhangers',
+				'app'           => 'doorhangers',
+				'tier'          => 'staff',
+				'needs_app'     => false,
+				'callback'      => array( __CLASS__, 'roads_from_capability' ),
+				'kiosk'         => false,
+				'kiosk_bounded' => false,
+				'side_effect'   => false,
+				'summary'       => 'The road segments in a box (under 3 km a side), each with its kind of road, subdivision, whose rules hold '
+					. 'on each side and how many homes are on it, counted by the map. Never a house, a number or a name; never the shared device.',
 			),
 			self::VERB_HUNG => array(
 				'verb'          => self::VERB_HUNG,
@@ -150,10 +175,10 @@ class ZDH_Area {
 		$v   = self::VERB_AREA;
 		$uid = (int) ( $args['user_id'] ?? 0 );
 		if ( ! empty( $args['is_kiosk'] ) || zdh_is_kiosk( $uid ) ) {
-			return self::no( $v, 'kiosk', 'Doorhangers is not available on the shared device.', true );
+			return self::no( $v, 'kiosk', __( 'Doorhangers is not available on the shared device.', 'zorderz' ), true );
 		}
 		if ( $uid <= 0 ) {
-			return self::no( $v, 'signed_out', 'Sign in first.', true );
+			return self::no( $v, 'signed_out', __( 'Sign in first.', 'zorderz' ), true );
 		}
 		$holder = zdh_user_can_use( $uid );
 		$env    = self::envelope_from( $args );
@@ -168,16 +193,16 @@ class ZDH_Area {
 			}
 		}
 		if ( count( $names ) > ZDH_Plan::MAX_STREETS ) {
-			return self::no( $v, 'too_many_streets', 'At most ' . ZDH_Plan::MAX_STREETS . ' streets at a time.' );
+			return self::no( $v, 'too_many_streets', sprintf( /* translators: %d: a number */ __( 'At most %d streets at a time.', 'zorderz' ), ZDH_Plan::MAX_STREETS ) );
 		}
 		if ( ! $env && ! $names ) {
-			return self::no( $v, 'no_area', 'Give an area: a box, a point and radius, or street names.' );
+			return self::no( $v, 'no_area', __( 'Give an area: a box, a point and radius, or street names.', 'zorderz' ) );
 		}
 		if ( $env ) {
 			$res = ZDH_Geo::find_in_area( array(), $env );
 		} else {
 			$streets = array_map( function ( $n ) { return array( 'name' => $n, 'coverage' => 'full', 'from' => '', 'to' => '' ); }, $names );
-			$zip     = substr( preg_replace( '/[^0-9]/', '', (string) ( $args['zip'] ?? '' ) ), 0, 5 );
+			$zip     = ZDZ_Postcode::kept( $args['zip'] ?? '' );
 			$city    = mb_substr( sanitize_text_field( (string) ( $args['city'] ?? '' ) ), 0, 60 );
 			$res     = ZDH_Geo::find( $streets, array(), array( 'zip' => $zip, 'city' => $city ) );
 		}
@@ -187,11 +212,11 @@ class ZDH_Area {
 				'too_big' === $code ? 'That area is too large. Ask for a smaller one.' : ( 'zdh_no_source' === $code ? $res->get_error_message() : 'The address map did not answer. Try again in a minute.' ) );
 		}
 		if ( ! is_array( $res ) || ! isset( $res['addresses'] ) || ! is_array( $res['addresses'] ) ) {
-			return self::no( $v, 'map_down', 'The address map did not answer. Try again in a minute.' );
+			return self::no( $v, 'map_down', __( 'The address map did not answer. Try again in a minute.', 'zorderz' ) );
 		}
 		if ( ! ZDH_Geo::plannable( (string) ( $res['source'] ?? '' ) ) ) {
 			// outside the regional layer: the open map's guesses are for drawing, never for planning (as the plan seam)
-			return self::no( $v, 'not_region', 'The regional address layer has no houses there. Routes are only planned from it.' );
+			return self::no( $v, 'not_region', __( 'The regional address layer has no houses there. Routes are only planned from it.', 'zorderz' ) );
 		}
 		$addr = array_values( array_filter( $res['addresses'], function ( $a ) { return is_array( $a ) && isset( $a['lat'], $a['lng'] ) && null !== $a['lat'] && null !== $a['lng']; } ) );
 		$truncated = count( $addr ) >= self::MAX_HOUSES;
@@ -202,7 +227,7 @@ class ZDH_Area {
 			$addr = ZDH_NoSolicit::tag( $addr );
 			if ( is_object( $wpdb ) && ! empty( $wpdb->last_error ) ) {
 				// an unread No-Solicit list must not look like "no house has a sign"
-				return self::no( $v, 'db', 'The No-Solicit list could not be read just now.' );
+				return self::no( $v, 'db', __( 'The No-Solicit list could not be read just now.', 'zorderz' ) );
 			}
 		}
 		$houses    = array();
@@ -243,7 +268,7 @@ class ZDH_Area {
 				'seg'        => isset( $a['seg'] ) && null !== $a['seg'] ? (int) $a['seg'] : null,
 				'street'     => $st,
 				'street_key' => $skey,
-				'zip'        => substr( preg_replace( '/[^0-9]/', '', (string) ( $a['zip'] ?? '' ) ), 0, 5 ),
+				'zip'        => ZDZ_Postcode::kept( $a['zip'] ?? '' ),
 				'city'       => (string) ( $a['city'] ?? '' ),
 			);
 			if ( $holder ) {
@@ -255,31 +280,18 @@ class ZDH_Area {
 		}
 		$segments = array();
 		foreach ( array_slice( (array) ( $res['segments'] ?? array() ), 0, self::MAX_SEGS ) as $s ) {
-			if ( ! is_array( $s ) || empty( $s['path'] ) || ! is_array( $s['path'] ) ) {
-				continue;
+			$row = is_array( $s ) ? self::segment_out( $s ) : null;
+			if ( $row ) {
+				$segments[] = $row;
 			}
-			$path = array();
-			foreach ( array_slice( $s['path'], 0, 400 ) as $p ) {
-				if ( is_array( $p ) && count( $p ) >= 2 && is_numeric( $p[0] ) && is_numeric( $p[1] ) ) {
-					$path[] = array( round( (float) $p[0], 7 ), round( (float) $p[1], 7 ) );
-				}
-			}
-			if ( count( $path ) < 2 ) {
-				continue;
-			}
-			$segments[] = array(
-				'id'    => isset( $s['id'] ) ? (int) $s['id'] : null,
-				'name'  => (string) ( $s['name'] ?? '' ),
-				'key'   => (string) ( $s['key'] ?? ( class_exists( 'ZDH_DB' ) ? ZDH_DB::street_key( (string) ( $s['name'] ?? '' ) ) : '' ) ),
-				'path'  => $path,
-				'fnode' => isset( $s['fnode'] ) && is_numeric( $s['fnode'] ) ? (int) $s['fnode'] : null,
-				'tnode' => isset( $s['tnode'] ) && is_numeric( $s['tnode'] ) ? (int) $s['tnode'] : null,
-			);
 		}
 		if ( $houses && ! $segments ) {
 			// the road layer did not answer (ZDH_Geo keeps that quiet); houses with no roads would plan as one walk in no
 			// order
-			return self::no( $v, 'map_down', 'The road map did not answer. Try again in a minute.' );
+			return self::no( $v, 'map_down', __( 'The road map did not answer. Try again in a minute.', 'zorderz' ) );
+		}
+		if ( $segments && class_exists( 'ZDH_Walk_Facts' ) && false !== ( $args['facts'] ?? true ) ) {
+			$segments = ZDH_Walk_Facts::attach( $segments, (string) ( $res['source'] ?? 'region' ) );
 		}
 		return array(
 			'success'   => true,
@@ -294,5 +306,131 @@ class ZDH_Area {
 			'envelope'  => $env ?: ( $res['envelope'] ?? null ),
 			'zip'       => (string) ( $res['zip'] ?? '' ),
 		);
+	}
+
+	/* ------------------------------------------------------------------ road segments as another app reads them */
+
+	/** One segment for another app: its line, its corners and what kind of road it is; null when it has no line. */
+	private static function segment_out( array $s ) {
+		$path = array();
+		foreach ( array_slice( is_array( $s['path'] ?? null ) ? $s['path'] : array(), 0, 400 ) as $p ) {
+			if ( is_array( $p ) && count( $p ) >= 2 && is_numeric( $p[0] ) && is_numeric( $p[1] ) ) {
+				$path[] = array( round( (float) $p[0], 7 ), round( (float) $p[1], 7 ) );
+			}
+		}
+		if ( count( $path ) < 2 ) {
+			return null;
+		}
+		return array(
+			'id'    => isset( $s['id'] ) ? (int) $s['id'] : null,
+			'name'  => (string) ( $s['name'] ?? '' ),
+			'key'   => (string) ( $s['key'] ?? ( class_exists( 'ZDH_DB' ) ? ZDH_DB::street_key( (string) ( $s['name'] ?? '' ) ) : '' ) ),
+			'path'  => $path,
+			'fnode' => isset( $s['fnode'] ) && is_numeric( $s['fnode'] ) ? (int) $s['fnode'] : null,
+			'tnode' => isset( $s['tnode'] ) && is_numeric( $s['tnode'] ) ? (int) $s['tnode'] : null,
+		) + self::road_fields( $s );
+	}
+
+	/**
+	 * What kind of road a segment is (kind, busy: ZDH_Geo's closed list) and the region's own words for it: its road and
+	 * segment class, its subdivision, whose rules hold on its left and right (upper case, so one list of places can name them),
+	 * its speed and length. Empty or null = not known.
+	 */
+	public static function road_fields( array $s ) {
+		$pos = function ( $k ) use ( $s ) { return isset( $s[ $k ] ) && is_numeric( $s[ $k ] ) && (int) $s[ $k ] > 0 ? (int) $s[ $k ] : null; };
+		return array(
+			'kind'      => in_array( $s['kind'] ?? '', ZDH_Geo::ROAD_KINDS, true ) ? $s['kind'] : '',
+			'busy'      => empty( $s['busy'] ) ? 0 : 1,
+			'road_class'  => ZDH_Geo::code( $s['road_class'] ?? '' ),
+			'segment_class'  => ZDH_Geo::code( $s['segment_class'] ?? '' ),
+			'subdivision'  => $pos( 'subdivision' ),
+			'left_jurisdiction'      => strtoupper( ZDH_Geo::code( $s['left_jurisdiction'] ?? '' ) ),
+			'right_jurisdiction'      => strtoupper( ZDH_Geo::code( $s['right_jurisdiction'] ?? '' ) ),
+			'speed'     => $pos( 'speed' ),
+			'length_ft' => isset( $s['length_ft'] ) && is_numeric( $s['length_ft'] ) && (float) $s['length_ft'] > 0 ? round( (float) $s['length_ft'], 1 ) : null,
+		);
+	}
+
+	/* ------------------------------------------------------------------ doorhangers.area_roads */
+
+	public static function roads_from_capability( array $args ): array {
+		$v   = self::VERB_ROADS;
+		$uid = (int) ( $args['user_id'] ?? 0 );
+		if ( ! empty( $args['is_kiosk'] ) || zdh_is_kiosk( $uid ) ) {
+			return self::no( $v, 'kiosk', __( 'Doorhangers is not available on the shared device.', 'zorderz' ), true );
+		}
+		if ( $uid <= 0 ) {
+			return self::no( $v, 'signed_out', __( 'Sign in first.', 'zorderz' ), true );
+		}
+		$env = self::envelope_from( array( 'envelope' => $args['envelope'] ?? null ) );
+		if ( ! $env ) {
+			return self::no( $v, 'no_area', __( 'Give a box: xmin, ymin, xmax, ymax.', 'zorderz' ) );
+		}
+		if ( $env['xmax'] - $env['xmin'] > self::ROADS_DEG || $env['ymax'] - $env['ymin'] > self::ROADS_DEG ) {
+			return self::no( $v, 'too_big', __( 'That area is too large. Ask for a smaller one.', 'zorderz' ) );
+		}
+		$got = self::roads_and_counts( $env );
+		if ( is_wp_error( $got ) ) {
+			$none = 'zdh_no_source' === $got->get_error_code();
+			return self::no( $v, $none ? 'no_source' : 'map_down', $none ? __( 'No road map is set for this site.', 'zorderz' ) : __( 'The road map did not answer. Try again in a minute.', 'zorderz' ) );
+		}
+		$segments = array();
+		$on       = 0;
+		foreach ( array_slice( $got['segments'], 0, self::MAX_ROADS ) as $s ) {
+			$row = is_array( $s ) && ! empty( $s['id'] ) ? self::segment_out( $s ) : null;
+			if ( ! $row ) {
+				continue;
+			}
+			$row['homes'] = (int) ( $got['counts'][ $row['id'] ] ?? 0 );
+			$on          += $row['homes'];
+			$segments[]   = $row;
+		}
+		if ( ! $segments ) {
+			return self::no( $v, 'no_roads', __( 'The map has no roads in that box.', 'zorderz' ) );
+		}
+		return array(
+			'success'   => true,
+			'verb'      => $v,
+			'segments'  => $segments,
+			'counts'    => array( 'segments' => count( $segments ), 'homes' => array_sum( array_map( 'intval', $got['counts'] ) ), 'homes_on_segments' => $on, 'homes_without_segment' => (int) ( $got['counts'][0] ?? 0 ) ),
+			'truncated' => count( $got['segments'] ) >= self::MAX_ROADS || $got['exceeded'],
+			'envelope'  => $env,
+			'source'    => $got['source'],
+		);
+	}
+
+	/**
+	 * The roads in a box and how many homes are on each: from the regional map, which counts them itself, when one is set;
+	 * else from the map the app plans on (the site's own provider, or the open map), whose houses are counted here and go
+	 * no further. { segments, counts: [segment id => n, 0 => with no segment], exceeded, source } or WP_Error.
+	 */
+	private static function roads_and_counts( array $env ) {
+		$s = ZDH_Geo::source();
+		if ( ZDH_Geo::configured() && '' !== $s['layers']['roads'] ) {
+			$segs = ZDH_Geo::segments_in_envelope( $env );
+			if ( is_wp_error( $segs ) || ! is_array( $segs ) ) {
+				return new WP_Error( 'zdh_gis_bad', 'roads' );
+			}
+			$homes = ZDH_Geo::home_counts( $env );
+			if ( is_wp_error( $homes ) ) {
+				return new WP_Error( 'zdh_gis_bad', 'counts' );
+			}
+			return array( 'segments' => $segs, 'counts' => (array) $homes['counts'], 'exceeded' => ! empty( $homes['exceeded'] ), 'source' => 'region' );
+		}
+		$res = ZDH_Geo::find_in_area( array(), $env );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		if ( ! is_array( $res ) || ! is_array( $res['segments'] ?? null ) ) {
+			return new WP_Error( 'zdh_gis_bad', 'roads' );
+		}
+		$counts = array();
+		foreach ( (array) ( $res['addresses'] ?? array() ) as $a ) {
+			if ( is_array( $a ) ) {
+				$k            = isset( $a['seg'] ) && null !== $a['seg'] ? (int) $a['seg'] : 0;
+				$counts[ $k ] = ( $counts[ $k ] ?? 0 ) + 1;
+			}
+		}
+		return array( 'segments' => $res['segments'], 'counts' => $counts, 'exceeded' => false, 'source' => (string) ( $res['source'] ?? '' ) );
 	}
 }

@@ -15,7 +15,7 @@
  *   The scan     the sealed-codes scan (filter zdz_sealed_scan_sources) cuts codes in the chat's history and in "About
  *                you" sentences.
  *
- * A door SIZE is not a code ("storm door #3080", "French door no. 6080"): a "door" span counts only when its words say
+ * The number beside a door may be its own, or its size: a "door" span counts only when its words say
  * code, pin, combo or key. Without the theme's ZDZ_Sealed nothing here changes a word.
  *
  * @package Zorderz\Analytics
@@ -51,7 +51,7 @@ class ZANA_Sealed {
 		return ! method_exists( 'ZDZ_Sealed', 'might_have_code' ) || (bool) ZDZ_Sealed::might_have_code( $text );
 	}
 
-	/** The codes in $text, less door sizes: [ [start, len, kind, words] ]. */
+	/** The codes in $text, less a door's own number or size: [ [start, len, kind, words] ]. */
 	public static function spans( $text ): array {
 		if ( ! is_string( $text ) || '' === $text || ! self::on() || ! self::might( $text ) ) {
 			return array();

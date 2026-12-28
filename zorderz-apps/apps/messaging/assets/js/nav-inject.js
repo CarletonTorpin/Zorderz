@@ -1,5 +1,5 @@
 /**
- * Messaging v1.0.17 — Team bottom-nav tab injector
+ * Messages: the Team tab in the bottom bar
  *
  * Runs on Zorderz theme front page (where #view-main and .bnav exist).
  * Mirrors the pattern Analytics uses to inject its Chat tab — creates a sub-view
@@ -57,7 +57,7 @@
 			'<iframe ' +
 				'id="zim-team-tab-frame" ' +
 				'src="about:blank" ' +
-				'data-src="/?zim_page=1&zdz_embed=theme" ' +
+				'data-src="' + String((window.zimNavData && window.zimNavData.home) || '/').replace(/[^A-Za-z0-9:\/._~%-]/g, '') + '?zim_page=1&zdz_embed=theme" ' +
 				'loading="lazy" ' +
 				'style="width:100%;height:100%;border:0;display:block;background:transparent;opacity:0;transition:opacity 0.18s ease;" ' +
 				'title="Team messaging"></iframe>';
@@ -102,9 +102,8 @@
 				frame.style.opacity = '0';
 				if (skeleton) skeleton.style.display = 'flex';
 
-				// v1.0.16 — Single shared "reveal" path so both the load
-				// event and the timeout fallback can't double-fire or fight
-				// each other. Whichever fires first wins; the other is a no-op.
+				// One shared "reveal" path for the load event and the
+				// timeout fallback: whichever fires first wins; the other is a no-op.
 				var revealed = false;
 				var fallbackTimer = null;
 				function reveal(reason) {
@@ -132,7 +131,7 @@
 					reveal('load');
 				});
 
-				// v1.0.16 — Hard timeout fallback. If the iframe never fires
+				// Hard timeout fallback. If the iframe never fires
 				// `load` (network stall, blocked request, redirect chain that
 				// never settles), reveal anyway after 8s so the user isn't
 				// stuck staring at the skeleton forever. The iframe will keep
@@ -158,25 +157,16 @@
 		startBadgePoll();
 	}
 
-	// Minimal unread count polling — only when nav is visible (not when another
-	// sub-view is active, to avoid wasted work). Every 45s.
-	//
-	// v1.0.16 — wired up.
-	// v1.0.17 — gated on Page Visibility. While the tab is hidden (background
-	// or minimized) the interval is fully cleared so the browser's wake budget
-	// isn't burnt on a badge nobody can see. On tab refocus we fire one
-	// immediate fetch so the count is fresh by the time the user looks.
-	// We don't need an on-screen check here the way the inline widget does
-	// (the bottom-nav `#ni-team-badge` is always rendered while the SPA is
-	// visible — it's not gated to a sub-view).
+	// Only while the tab is visible: hidden (background or minimized), the interval is
+	// cleared, and on refocus one immediate fetch makes the count fresh.
+	// The badge itself (`#ni-team-badge`) is always on screen while the shell is, so
+	// there is no on-screen check here as the inline widget has.
 	var badgePollTimer = null;
 	function startBadgePoll() {
 		function start() {
 			if (badgePollTimer) return;
 			if (!document.hidden) fetchBadge();
-			// v1.1.1 — 45s → 60s. The bottom-nav badge is a background convenience;
-			// a slower cadence trims uncacheable admin-ajax load (part of the 502 /
-			// low-cache-hit-ratio mitigation).
+			// Once a minute: the badge is a convenience, and an admin-ajax answer cannot be cached.
 			badgePollTimer = setInterval(fetchBadge, 60000);
 		}
 		function stop() {

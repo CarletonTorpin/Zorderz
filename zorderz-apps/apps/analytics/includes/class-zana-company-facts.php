@@ -5,11 +5,11 @@
  * A fact is { id (a slug), category, label, value, tier_limit, sort_order }. The chat's instructions get the facts the
  * asker's level may see (filter_by_tier() BEFORE the block is built: a fact above someone's level is never even
  * named in their instructions), cached per level and version: every save, delete or reorder bumps the version, so a
- * stale block is never served. Core ships NO facts: a business types its own (Zorderz → Chat facts) or imports a CSV,
- * or its knowledge pack writes them.
+ * stale block is never served. The business types its facts on Zorderz → Chat, or imports a CSV there (ZANA_Facts_File).
  *
  *   categories   business | people | products | conventions | do_not
- *   tier_limit   all | operator+ | admin
+ *   tier_limit   all | operator+ | admin; one that is none of these is never saved, and a stored one that is not is the
+ *                admin level's alone
  *
  * Admin REST (manage_options): GET / POST {ns}/analytics/facts, DELETE {ns}/analytics/facts/<id>, POST
  * {ns}/analytics/facts/order, GET {ns}/analytics/facts/csv, POST {ns}/analytics/facts/csv. Every change is written to
@@ -29,6 +29,8 @@ class ZANA_Company_Facts {
 	const VERSION_OPTION = 'zana_facts_version';
 	const CATEGORIES     = array( 'business', 'people', 'products', 'conventions', 'do_not' );
 	const TIER_LIMITS    = array( 'all', 'operator+', 'admin' );
+	const VALUE_MAX      = 4000;   // characters of one fact
+	const IMPORT_MAX     = 500;    // rows one import reads; a longer file is said to be one
 
 	/** Tests hand in the facts (array of rows). */
 	public static $rows = null;
@@ -48,9 +50,9 @@ class ZANA_Company_Facts {
 			label VARCHAR(200) NOT NULL DEFAULT '',
 			value TEXT NOT NULL,
 			tier_limit VARCHAR(16) NOT NULL DEFAULT 'all',
-			sort_order INT NOT NULL DEFAULT 100,
+			sort_order INT(11) NOT NULL DEFAULT 100,
 			updated_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
-			updated_by BIGINT UNSIGNED NULL,
+			updated_by BIGINT(20) UNSIGNED NULL,
 			PRIMARY KEY  (id),
 			KEY category (category)
 		) " . $wpdb->get_charset_collate() . ';' );
@@ -81,7 +83,7 @@ class ZANA_Company_Facts {
 			'id'         => substr( (string) preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) ( $f['id'] ?? '' ) ) ), 0, 64 ),
 			'category'   => in_array( $f['category'] ?? '', self::CATEGORIES, true ) ? (string) $f['category'] : 'business',
 			'label'      => mb_substr( trim( wp_strip_all_tags( (string) ( $f['label'] ?? '' ) ) ), 0, 200 ),
-			'value'      => mb_substr( trim( (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', wp_strip_all_tags( (string) ( $f['value'] ?? '' ) ) ) ), 0, 4000 ),
+			'value'      => mb_substr( trim( (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', wp_strip_all_tags( (string) ( $f['value'] ?? '' ) ) ) ), 0, self::VALUE_MAX ),
 			'tier_limit' => self::normalize_tier_limit( (string) ( $f['tier_limit'] ?? 'all' ) ),
 			'sort_order' => (int) ( $f['sort_order'] ?? 100 ),
 		);
@@ -89,6 +91,21 @@ class ZANA_Company_Facts {
 
 	private static function normalize_tier_limit( string $t ): string {
 		return in_array( $t, self::TIER_LIMITS, true ) ? $t : 'all';
+	}
+
+	/** '' when the category and the level are ones there are (an empty one takes Core's), else why not. Pure. */
+	private static function known( array $f ): string {
+		$c = trim( (string) ( $f['category'] ?? '' ) );
+		$t = trim( (string) ( $f['tier_limit'] ?? '' ) );
+		if ( '' !== $c && ! in_array( $c, self::CATEGORIES, true ) ) {
+			/* translators: %s: the categories there are */
+			return sprintf( __( 'The category must be one of: %s.', 'zorderz' ), implode( ', ', self::CATEGORIES ) );
+		}
+		if ( '' !== $t && ! in_array( $t, self::TIER_LIMITS, true ) ) {
+			/* translators: %s: the levels there are */
+			return sprintf( __( 'Who sees it must be one of: %s.', 'zorderz' ), implode( ', ', self::TIER_LIMITS ) );
+		}
+		return '';
 	}
 
 	/** '' when the fact may be saved, else why not. Pure. */
@@ -105,8 +122,9 @@ class ZANA_Company_Facts {
 	/** Create or update one fact. { success, fact? , error? } */
 	public static function save( array $fact ): array {
 		global $wpdb;
+		$err = self::known( $fact );
 		$f   = self::sanitize( $fact );
-		$err = self::validate( $f );
+		$err = '' !== $err ? $err : self::validate( $f );
 		if ( '' !== $err ) {
 			return array( 'success' => false, 'error' => $err );
 		}
@@ -164,14 +182,13 @@ class ZANA_Company_Facts {
 		$rank = array( 'viewer' => 0, 'staff' => 1, 'operator' => 2, 'admin' => 3 );
 		$have = $rank[ $tier ] ?? 0;
 		return array_values( array_filter( $facts, function ( $f ) use ( $have ) {
-			$need = array( 'all' => 0, 'operator+' => 2, 'admin' => 3 )[ self::normalize_tier_limit( (string) ( $f['tier_limit'] ?? 'all' ) ) ];
-			return $have >= $need;
+			return $have >= ( array( 'all' => 0, 'operator+' => 2, 'admin' => 3 )[ (string) ( $f['tier_limit'] ?? 'all' ) ] ?? 3 );   // a level nobody knows is the highest
 		} ) );
 	}
 
-	/** The instructions block for a level ('' when there are no facts it may see). Cached per level and version. */
-	public static function block( string $tier ): string {
-		$key = self::CACHE_PREFIX . $tier . '_v' . (int) get_option( self::VERSION_OPTION, 0 );
+	/** The instructions block for a level ('' when there are no facts it may see), of these categories only when some are named. Cached per level and version. */
+	public static function block( string $tier, array $only = array() ): string {
+		$key = self::CACHE_PREFIX . $tier . ( $only ? '_' . implode( '_', $only ) : '' ) . '_v' . (int) get_option( self::VERSION_OPTION, 0 );
 		if ( ! is_array( self::$rows ) && function_exists( 'get_transient' ) ) {
 			$hit = get_transient( $key );
 			if ( is_string( $hit ) ) {
@@ -179,6 +196,7 @@ class ZANA_Company_Facts {
 			}
 		}
 		$facts = self::filter_by_tier( self::get_all(), $tier );
+		$facts = $only ? array_values( array_filter( $facts, function ( $f ) use ( $only ) { return in_array( $f['category'] ?? '', $only, true ); } ) ) : $facts;
 		$out   = '';
 		if ( $facts ) {
 			$names = array( 'business' => 'The business', 'people' => 'People', 'products' => 'Products and services', 'conventions' => 'How things are done', 'do_not' => 'Never do' );
@@ -202,41 +220,90 @@ class ZANA_Company_Facts {
 	public static function export_csv(): string {
 		$out = "id,category,label,value,tier_limit,sort_order\n";
 		foreach ( self::get_all() as $f ) {
-			$out .= implode( ',', array_map( function ( $c ) {
-				$c = (string) $c;
-				if ( preg_match( '/^[=+\-@]/', $c ) ) {
-					$c = "'" . $c;
-				}
-				return '"' . str_replace( '"', '""', $c ) . '"';
-			}, array( $f['id'], $f['category'], $f['label'], $f['value'], $f['tier_limit'], $f['sort_order'] ) ) ) . "\n";
+			$out .= ZDZ_Csv::line( array( $f['id'], $f['category'], $f['label'], $f['value'], $f['tier_limit'], $f['sort_order'] ), "\n" );
 		}
 		return $out;
 	}
 
-	/** Import a CSV with the export's header (adds or replaces by id). { saved, errors[] } */
+	/**
+	 * Import a CSV: a header with the export's columns, in any order (sort_order may be left out), then one fact a row;
+	 * adds, or replaces by id. Read as CSV is written, so a quoted value may hold line breaks, commas and quotes. Every
+	 * row that is not taken is named with its number, its id and why; none is guessed at, and none is widened to more
+	 * people than it says.
+	 *
+	 * @return array{saved:int,errors:string[]}
+	 */
 	public static function import_csv( string $csv ): array {
-		$lines = preg_split( '/\r\n|\r|\n/', trim( $csv ) );
-		$head  = str_getcsv( (string) array_shift( $lines ) );
+		$csv = 0 === strpos( $csv, "\xEF\xBB\xBF" ) ? substr( $csv, 3 ) : $csv;   // a spreadsheet's byte-order mark
+		if ( '' === trim( $csv ) ) {
+			return array( 'saved' => 0, 'errors' => array( __( 'The file is empty.', 'zorderz' ) ) );
+		}
+		if ( false === strpos( $csv, "\n" ) ) {
+			$csv = str_replace( "\r", "\n", $csv );   // some spreadsheets end a line with a carriage return alone
+		}
+		$fh = fopen( 'php://temp', 'r+' );   // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- memory, not a file: fgetcsv() needs a stream
+		fwrite( $fh, $csv );                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- the same stream
+		rewind( $fh );
+		$head = array_map( function ( $c ) { return strtolower( trim( (string) $c ) ); }, (array) fgetcsv( $fh, 0, ',', '"', '' ) );
+		foreach ( array( 'id', 'category', 'label', 'value', 'tier_limit' ) as $need ) {
+			if ( 1 !== count( array_keys( $head, $need, true ) ) ) {
+				fclose( $fh );   // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- the same stream
+				/* translators: %s: a column's name */
+				return array( 'saved' => 0, 'errors' => array( sprintf( __( 'The first line must name each column once: id, category, label, value, tier_limit, sort_order. Look at: %s.', 'zorderz' ), $need ) ) );
+			}
+		}
 		$saved = 0;
 		$errs  = array();
-		if ( array_map( 'strtolower', $head ) !== array( 'id', 'category', 'label', 'value', 'tier_limit', 'sort_order' ) ) {
-			return array( 'saved' => 0, 'errors' => array( __( 'The first line must be: id,category,label,value,tier_limit,sort_order', 'zorderz' ) ) );
-		}
-		foreach ( array_slice( $lines, 0, 500 ) as $i => $line ) {
-			if ( '' === trim( $line ) ) {
+		$no    = 1;
+		$read  = 0;
+		while ( false !== ( $row = fgetcsv( $fh, 0, ',', '"', '' ) ) ) {
+			$no++;
+			if ( array( null ) === $row || '' === trim( implode( '', $row ) ) ) {
 				continue;
 			}
-			$c = str_getcsv( $line );
-			$c = array_map( function ( $x ) { return 0 === strpos( (string) $x, "'" ) && preg_match( '/^\'[=+\-@]/', (string) $x ) ? substr( (string) $x, 1 ) : (string) $x; }, $c );
-			$r = self::save( array_combine( array( 'id', 'category', 'label', 'value', 'tier_limit', 'sort_order' ), array_pad( array_slice( $c, 0, 6 ), 6, '' ) ) );
-			if ( ! empty( $r['success'] ) ) {
+			if ( ++$read > self::IMPORT_MAX ) {
+				/* translators: 1: rows read, 2: a row number */
+				$errs[] = sprintf( __( 'Only the first %1$d rows were read. Import the rest, from row %2$d on, as another file.', 'zorderz' ), self::IMPORT_MAX, $no );
+				break;
+			}
+			$row  = array_map( function ( $x ) { return ZDZ_Csv::read( (string) $x ); }, $row );
+			$fact = count( $row ) === count( $head ) ? array_combine( $head, $row ) : array();
+			$why  = self::row_refusal( $row, $head, $fact );
+			if ( '' === $why ) {
+				$r   = self::save( array_map( 'trim', $fact ) );
+				$why = empty( $r['success'] ) ? (string) $r['error'] : '';
+			}
+			if ( '' === $why ) {
 				$saved++;
+				continue;
+			}
+			$id = mb_substr( trim( (string) ( $fact['id'] ?? $row[0] ) ), 0, 64 );
+			if ( '' === $id ) {
+				/* translators: 1: row number, 2: why it was not imported */
+				$errs[] = sprintf( __( 'Row %1$d: %2$s', 'zorderz' ), $no, $why );
 			} else {
-				/* translators: 1: line number, 2: the reason */
-				$errs[] = sprintf( __( 'Line %1$d: %2$s', 'zorderz' ), $i + 2, (string) $r['error'] );
+				/* translators: 1: row number, 2: the fact's id, 3: why it was not imported */
+				$errs[] = sprintf( __( 'Row %1$d (%2$s): %3$s', 'zorderz' ), $no, $id, $why );
 			}
 		}
+		fclose( $fh );   // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- the same stream
 		return array( 'saved' => $saved, 'errors' => $errs );
+	}
+
+	/** Why a row of an import is not one fact, '' when it may be. Pure. */
+	private static function row_refusal( array $row, array $head, array $fact ): string {
+		if ( ! $fact ) {
+			/* translators: 1: columns found, 2: columns expected */
+			return sprintf( __( 'it has %1$d columns, and the first line has %2$d. A value with a comma or a line break needs quotes around it.', 'zorderz' ), count( $row ), count( $head ) );
+		}
+		if ( '' === trim( $fact['category'] ) || '' === trim( $fact['tier_limit'] ) ) {
+			return __( 'it needs a category and who sees it.', 'zorderz' );
+		}
+		if ( mb_strlen( trim( $fact['value'] ) ) > self::VALUE_MAX ) {
+			/* translators: %d: characters */
+			return sprintf( __( 'its value is longer than %d characters.', 'zorderz' ), self::VALUE_MAX );
+		}
+		return '';
 	}
 
 	private static function log( string $what, string $id ): void {

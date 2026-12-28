@@ -3,7 +3,7 @@
 # Zorderz security sentinel.
 #
 # Scans the ADDED lines of a diff for the small set of "tells" that a disguised bug-fix uses
-# to switch off a security property (see docs/SECURITY-REVIEW.md and the audit). It looks only
+# to switch off a security property (see docs/SECURITY-REVIEW.md). It looks only
 # at added lines, so it never trips on existing safe code — only on a change that introduces a
 # dangerous pattern. Two tiers:
 #
@@ -87,7 +87,7 @@ printf '%s\n' "${DIFF}" | awk '
     if (!comment && f ~ /class-zdz-apps-autoinstall\.php$/ && line ~ /is_admin[ \t]*\(/)
       block("is_admin() in the auto-installer — must stay current_user_can(install/activate)")
 
-    # Login identity must never be sourced from a request in the magic-link bridge (audit H1).
+    # Login identity must never be sourced from a request in the magic-link bridge.
     if (!comment && f ~ /class-zdz-magic-link-bridge\.php$/ \
                  && (line ~ /get_user_by[ \t]*\([^)]*(email|login)/ \
                      || line ~ /get_param[ \t]*\([^)]*(user_id|email|login)/))
@@ -111,7 +111,7 @@ printf '%s\n' "${DIFF}" | awk '
     if (!comment && line ~ /phpcs:ignore/ && (line ~ /\$wpdb/ || line ~ /PreparedSQL/))
       warn("new phpcs:ignore on a DB line — justify the raw query in review")
 
-    # Re-introducing raw inline serving in a knowledge route (audit H3): route through the
+    # Re-introducing raw inline serving in a knowledge route: route through the
     # zkv_serve_file_headers() helper (nosniff + safe disposition) instead.
     if (!comment && f ~ /knowledge/ && line ~ /Content-Disposition:[ \t]*inline/)
       warn("raw inline Content-Disposition in a knowledge route — use zkv_serve_file_headers()")

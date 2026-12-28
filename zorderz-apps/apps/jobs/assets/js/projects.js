@@ -1,16 +1,49 @@
 /**
  * Zorderz Jobs - the Projects hub.
  *
- * Mine first, then everything the person may see; each card with its install chip (the date the install-date
+ * Mine first, then everything the person may see; each card with where the Project stands, its kinds of work, the jobs
+ * done, who sold it, its last activity and its install chip (the date the install-date
  * resolver prints, or "Unscheduled" / "Unknown" - never a raw date). Tapping a card opens the Project: where it
  * stands, its jobs, its people, what its estimates say in words (their notes and what the salesperson wrote or said,
  * whole) and its material orders, with only the buttons the server said this person may use
- * (it checks every action again). /?zprj=<id>[&at=orders] opens a Project straight away. The list refreshes when the
- * app comes back to the front, so an appointment moved in the Scheduler shows its new day on the chip.
+ * (it checks every action again). /?zprj=<id>[&at=orders|next] opens a Project straight away, and so does any other
+ * app: openApp('projects', { project_id: id, at: 'orders' or 'next' }), or { side: 'marketing' }. The list and an opened Project are read again
+ * when the app comes back to the front and when a visit is booked, moved or cancelled.
  *
- * The row that starts an order shows straight away only where what was sold calls for a supplier's order (the server
- * says: orders.sold_needs). On any other job the order panel is one line, "Order something for this job", and a press
- * opens exactly what was there. Hidden, never removed; nothing the server checks depends on it.
+ * SECTIONS. The server sorts the list: sold and in progress, open quotes, finished lately, older; each with how many it has
+ * and its first cards. "Show more" asks for the next ones of that section alone. Kind and Stage narrow the list, each
+ * there only where it has something to choose from. The search shows what is on the page at once and then asks the server,
+ * which looks in every Project this person may open, whatever is on the page; an answer to words typed before is dropped.
+ *
+ * FOLLOW UP. A card says where its quote stands with the customer, in Estimates' own words, and the Follow up button
+ * asks the server for only those somebody has to get back to now. Neither is there when Estimates says nothing.
+ *
+ * Material orders and the materials desk are project-orders.js (window.ZJOBProjectOrders), on the page before this file.
+ *
+ * THE MARKETING SIDE. Where the page has the switch, Marketing puts everything of the customers away and hands
+ * window.ZJOBMarketing its place (marketing.js); which side a person used last is remembered in their own browser.
+ *
+ * PARTS. A subject of its own ("people", "sold", "billing") has a script of its own, assets/js/part-<name>.js, which is
+ * on the page before this one and adds itself:
+ *
+ *     (window.zjobProjectParts = window.zjobProjectParts || []).push({
+ *         name: 'people',                      // what the server calls it: its data is d.parts.people
+ *         place: 'jobs',                       // it stands after: head | next | jobs | people | notes | home | billing | said | orders | photos
+ *         instead: 'people',                   // optional: a section of this file it takes the place of (jobs | people | home | billing | said)
+ *         html: function (data, ctx) {},       // its markup, or '' for nothing; ctx = { id, project, d, readOnly, esc, word, post, refresh, open }
+ *         mount: function (el, data, ctx) {},  // optional: el is its own holder, drawn and on the page
+ *         card: function (data, row, ctx) {}   // optional: a line on its card in the list (markup)
+ *     });
+ *
+ * A part draws in its own holder, <div class="zprj-part" data-part="people">, listens for presses there only (and stops
+ * them), and asks ctx.refresh() to read the Project again. One that throws is left out; the rest is drawn. While a press is
+ * on its way it puts data-busy on what it drew: the Project is then not drawn again under it. The same while somebody is
+ * filling a form in it. A Project the person has left is not opened again.
+ *
+ * PLACES FOR OTHERS. An opened Project has four holders, <div class="zprj-slot" data-slot="ask|next|notes|photos">. Its
+ * photos are drawn by photos.js, its notes by the Notes app when that is on the page. Once it is drawn the event
+ * `zjob_project_drawn` { el, projectId, data } is fired on document, for whatever else belongs on it. Such a script
+ * asks window.ZJOBProjects.refresh(id) to read that Project again, quietly.
  *
  * @package Zorderz\Jobs
  */
@@ -51,129 +84,447 @@
 
 	function chip(install) {
 		var st = (install && install.status) || 'unknown';
-		var line = (install && install.line) || 'Unknown';
+		var line = st === 'unknown' ? word('dayUnknown', 'Day not known') : ((install && install.line) || '');
 		var time = install && install.time ? ' ' + install.time : '';
 		var more = install && install.spread ? ' +1 more' : '';
 		return '<span class="zprj-chip zprj-chip-' + esc(st) + '"><i data-lucide="calendar"></i>' + esc(line + time + more) + '</span>';
 	}
 
+	/* Where a Project stands, in the server's words. */
+	function stageChip(stage, status) {
+		return '<span class="zprj-status' + (stage ? ' zprj-st-' + esc(String(stage.key).replace(/_/g, '-')) : '') + '">' + esc(stage ? stage.label : (STATUS[status] || status)) + '</span>';
+	}
+
+	/* The day it was finished takes the place of the booked one; what was called off needs no day, nor does a quote without one. */
+	function dayChip(said, stage, install) {
+		if (said) { return '<span class="zprj-chip zprj-chip-done"><i data-lucide="check"></i>' + esc(said) + '</span>'; }
+		var no = stage && (stage.key === 'cancelled' || stage.key === 'closed' || (stage.key === 'quote' && !(install && install.status !== 'unknown')));
+		return no ? '' : chip(install);
+	}
+
+	/* The same in the head of an opened Project, from its `stage` part. The day it was finished says that it is. */
+	function standsHtml(d, p) {
+		var st = (d.parts || {}).stage || null;
+		return '<div class="zprj-head-meta">' + (st && st.installed && st.key === 'installed' ? '' : stageChip(st, p.status)) + dayChip(st && st.installed, st, d.install) + '<span class="zprj-code">' + esc(p.code) + '</span></div>' +
+			(st && (st.kinds || []).length ? '<div class="zprj-kinds">' + esc(st.kinds.join(' \u00b7 ')) + '</div>' : '') + (st && st.about ? '<div class="zprj-meta">' + esc(st.about) + '</div>' : '');
+	}
+
 	/* ---- list ------------------------------------------------------------ */
-	var state = { view: 'mine', rows: [], open: '', startOpen: '' };
+	var begun = false; // the hub has been on the screen: from then on it keeps itself up to date
+	var state = { side: 'customers', view: 'mine', rows: [], open: '', opening: '', at: '', follow: null, followOn: false, asked: 0,
+		sections: null, kinds: [], kind: '', stage: '', found: null, looked: 0, timer: 0 };
+
+	/* What the list is asked for: the view, and only the filters that are on. */
+	function asking(more) {
+		var d = { view: state.view + (state.followOn ? '-due' : '') };
+		if (state.kind) { d.kind = state.kind; }
+		if (state.stage) { d.stage = state.stage; }
+		Object.keys(more || {}).forEach(function (k) { d[k] = more[k]; });
+		return d;
+	}
+
+	function inSection(key) { return state.rows.filter(function (r) { return r.section === key; }); }
 
 	function loadList(root, quiet) {
 		var list = root.querySelector('.zprj-list');
+		var mine = ++state.asked;
 		if (!quiet) { list.innerHTML = '<div class="zprj-empty">Loading&hellip;</div>'; }
-		return post('zdz_jobs_projects_list', { view: state.view }).then(function (res) {
+		return post('zdz_jobs_projects_list', asking()).then(function (res) {
+			if (mine !== state.asked) { return; } // another list was asked for meanwhile
 			if (!res || !res.success) {
 				if (!quiet) { list.innerHTML = '<div class="zprj-empty">Could not load projects.</div>'; }
 				return;
 			}
-			state.rows = (res.data && res.data.rows) || [];
+			var d = res.data || {};
+			var rows = d.rows || [];
+			state.rows = quiet ? withOpened(rows, d.sections) : rows;
+			state.sections = Array.isArray(d.sections) ? d.sections : null; // null: one plain list
+			if (Array.isArray(d.kinds)) { state.kinds = d.kinds; }
+			if ('follow' in d || !state.stage) {
+				state.follow = d.follow || null; // null: there is nothing to filter by
+				state.followOn = !!(state.follow && state.follow.on);
+			}
+			drawFollowButton(root);
+			drawPicks(root);
+			renderList(root);
+			if (quiet && typed(root)) { find(root); }
+		});
+	}
+
+	/* The same list read again: the further cards somebody had opened stay under the new ones, as far as they still count. */
+	function withOpened(rows, sections) {
+		var there = {};
+		rows.forEach(function (r) { there[r.id] = true; });
+		return (sections || []).reduce(function (all, s) {
+			var now = rows.filter(function (r) { return r.section === s.section; }).length;
+			var had = inSection(s.section).filter(function (r) { return !there[r.id]; });
+			var most = Math.min(inSection(s.section).length, s.n) - now;
+			return most > 0 ? all.concat(had.slice(0, most)) : all;
+		}, rows.slice());
+	}
+
+	/* The next cards of a section, or of what was found, under the ones that are there. */
+	function showMore(root, b) {
+		var key = b.getAttribute('data-more');
+		var found = key === 'found' ? state.found : null;
+		var mine = state.asked, looked = state.looked;
+		b.disabled = true;
+		post('zdz_jobs_projects_list', found ? { view: state.view, q: found.q, offset: found.rows.length } : asking({ stage: key, offset: inSection(key).length })).then(function (res) {
+			if (found ? looked !== state.looked || state.found !== found : mine !== state.asked) { return; } // the list is another one now
+			b.disabled = false;
+			var d = (res && res.success && res.data) || null;
+			if (!d) {
+				b.textContent = word('moreFailed', 'Could not load more. Try again.');
+				return;
+			}
+			var there = {};
+			(found ? found.rows : state.rows).forEach(function (r) { there[r.id] = true; });
+			var rows = (d.rows || []).filter(function (r) { return !there[r.id]; });
+			if (found) {
+				found.rows = found.rows.concat(rows);
+				found.n = rows.length ? parseInt(d.found, 10) || 0 : found.rows.length;
+			} else {
+				state.rows = state.rows.concat(rows);
+				(state.sections || []).forEach(function (s) {
+					(d.sections || []).forEach(function (x) { if (x.section === s.section) { s.n = x.n; } });
+					if (s.section === key && !rows.length) { s.n = inSection(key).length; } // there are no more
+				});
+			}
+			renderList(root);
+			var next = rows.length ? root.querySelector('.zprj-card[data-id="' + rows[0].id + '"]') : null;
+			if (next) { next.focus(); }
+		});
+	}
+
+	/* The Follow up button, with how many cards it leaves in this list. */
+	function drawFollowButton(root) {
+		var b = root.querySelector('.zprj-follow-only');
+		if (!b) { return; }
+		b.hidden = !state.follow;
+		b.classList.toggle('is-active', state.followOn);
+		b.setAttribute('aria-pressed', state.followOn ? 'true' : 'false');
+		b.textContent = word('followUp', 'Follow up') + (state.follow ? ' \u00b7 ' + (parseInt(state.follow.n, 10) || 0) : '');
+	}
+
+	/* Kind and Stage: each is there while it has two things to choose from, or is on. */
+	function drawPicks(root) {
+		var fill = function (sel, all, on, list) {
+			var box = root.querySelector(sel);
+			if (!box) { return; }
+			var html = '<option value="">' + esc(all) + '</option>' + list.map(function (x) {
+				return '<option value="' + esc(x[0]) + '"' + (x[0] === on ? ' selected' : '') + '>' + esc(x[1]) + ' (' + (parseInt(x[2], 10) || 0) + ')</option>';
+			}).join('');
+			if (box._html !== html) { box._html = html; box.innerHTML = html; }
+			box.value = on;
+			box.hidden = state.view === 'desk' || (!on && list.length < 2);
+		};
+		fill('.zprj-kind-only', word('allKinds', 'All kinds'), state.kind, state.kinds.map(function (k) { return [k.key, k.label, k.n]; }));
+		fill('.zprj-stage-only', word('allStages', 'All stages'), state.stage, (state.sections || []).filter(function (s) { return s.n > 0 || s.section === state.stage; }).map(function (s) { return [s.section, s.label, s.n]; }));
+	}
+
+	/* Where a quote stands with its customer: Estimates' own words. One that is due is marked by more than its colour. */
+	function followLine(f) {
+		return f && f.line ? '<span class="zprj-follow' + (f.due ? ' is-due' : '') + '">' + esc(f.line) + '</span>' : '';
+	}
+
+	/** Words as they are looked for: small letters without their accents ("jose" finds "José"). */
+	function fold(s) {
+		s = String(s).toLowerCase();
+		try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* an old browser: accents stay */ }
+		return s;
+	}
+
+	function typed(root) { return String(root.querySelector('.zprj-search').value || '').replace(/\s+/g, ' ').trim(); }
+
+	/* Ask the server for the Projects the typed words name. An account that only looks has no such search. */
+	function find(root) {
+		var q = typed(root);
+		var mine = ++state.looked;
+		if (q.length < 2 || cfg().readOnly) { return; }
+		post('zdz_jobs_projects_list', { view: state.view, q: q }).then(function (res) {
+			if (mine !== state.looked || typed(root) !== q) { return; } // other words since
+			var d = (res && res.success && res.data) || null;
+			state.found = d && 'found' in d ? { q: q, rows: d.rows || [], n: parseInt(d.found, 10) || 0 } : { q: q, rows: null, n: 0 };
 			renderList(root);
 		});
 	}
 
+	function onType(root) {
+		clearTimeout(state.timer);
+		state.looked++;
+		renderList(root);
+		if (typed(root).length >= 2) { state.timer = setTimeout(function () { find(root); }, 250); }
+	}
+
+	function cardHtml(root, r) {
+		var orders = r.orders && r.orders.count
+			? '<span class="zprj-meta">Materials: ' + parseInt(r.orders.placed, 10) + ' of ' + parseInt(r.orders.count, 10) + ' ordered</span>' : '';
+		return '<button type="button" class="zprj-card" data-id="' + esc(r.id) + '">' +
+			'<span class="zprj-card-top"><strong>' + esc(r.customer || r.business || r.code) + '</strong>' + stageChip(r.stage, r.status) + '</span>' +
+			(r.address ? '<span class="zprj-addr">' + esc(r.address) + '</span>' : '') +
+			((r.kinds || []).length ? '<span class="zprj-kinds">' + esc(r.kinds.join(' \u00b7 ')) + '</span>' : '') +
+			(r.about ? '<span class="zprj-meta">' + esc(r.about) + '</span>' : '') + followLine(r.follow) + cardParts(root, r) +
+			'<span class="zprj-card-foot">' + (r.test ? '<span class="zprj-chip">' + esc(word('test', 'Test')) + '</span>' : '') + dayChip(r.installed, r.stage, r.install) + '<span class="zprj-code">' + esc(r.code) + '</span>' + orders +
+			((r.parts || []).length ? '<span class="zprj-meta">+' + r.parts.length + ' more estimate' + (r.parts.length === 1 ? '' : 's') + ' at this home</span>' : '') + '</span>' +
+			'</button>';
+	}
+
+	function moreButton(key, plain, left) {
+		return '<button type="button" class="zprj-btn zprj-btn-ghost zprj-more" data-more="' + esc(key) + '">' + esc(plain + ' (' + left + ')') + '</button>';
+	}
+
+	/* What was typed: what the server found, or until it answers what of it is on the page. */
+	function foundHtml(root, q) {
+		var cards = function (rows) { return rows.map(function (r) { return cardHtml(root, r); }).join(''); };
+		var f = state.found && state.found.q === typed(root) ? state.found : null;
+		if (f && f.rows) {
+			return '<p class="zprj-meta zprj-found">' + esc(word('found', 'Found: %d').replace('%d', f.n)) + '</p>' + (f.n ? cards(f.rows) : '<div class="zprj-empty">' + esc(word('foundNone', 'No project matches that.')) + '</div>') +
+				(f.n > f.rows.length ? moreButton('found', word('showMore', 'Show more'), f.n - f.rows.length) : '');
+		}
+		var here = state.rows.filter(function (r) { return fold([r.customer, r.business, r.address, r.code].join(' ')).indexOf(q) !== -1; });
+		var asks = !f && !cfg().readOnly && q.length >= 2;
+		var note = asks ? word('looking', 'Looking in every project.') : (f ? word('foundHere', 'The search could not be reached. These are the matches on this page.') : '');
+		return (note ? '<p class="zprj-meta zprj-found">' + esc(note) + '</p>' : '') + (here.length || asks ? cards(here) : '<div class="zprj-empty">' + esc(word('foundNone', 'No project matches that.')) + '</div>');
+	}
+
 	function renderList(root) {
 		var list = root.querySelector('.zprj-list');
-		var q = (root.querySelector('.zprj-search').value || '').toLowerCase().trim();
-		var rows = state.rows.filter(function (r) {
-			if (!q) { return true; }
-			return [r.customer, r.business, r.address, r.code].join(' ').toLowerCase().indexOf(q) !== -1;
-		});
-		if (!rows.length) {
-			list.innerHTML = '<div class="zprj-empty">' + (state.view === 'mine'
-				? 'Nothing of yours here yet. Try "All I can see".'
-				: 'No projects to show.') + '</div>';
-			return;
+		var q = fold(typed(root));
+		var older = word('showOlder', 'Show older'), more = word('showMore', 'Show more');
+		var html = '';
+		if (q) {
+			html = foundHtml(root, q);
+		} else if (state.sections) {
+			html = state.sections.map(function (s) {
+				var rows = inSection(s.section);
+				if (!(s.n > 0) || (state.stage && s.section !== state.stage)) { return ''; }
+				return '<section class="zprj-group" data-section="' + esc(s.section) + '"><h3 class="zprj-group-h">' + esc(s.label) + ' <span class="zprj-group-n">' + (parseInt(s.n, 10) || 0) + '</span></h3>' +
+					(s.note ? '<p class="zprj-meta">' + esc(s.note) + '</p>' : '') + rows.map(function (r) { return cardHtml(root, r); }).join('') +
+					(s.n > rows.length ? moreButton(s.section, rows.length ? more : (s.section === 'tests' ? word('showTests', 'Show tests') : older), s.n - rows.length) : '') + '</section>';
+			}).join('');
+		} else {
+			html = state.rows.map(function (r) { return cardHtml(root, r); }).join('');
 		}
-		list.innerHTML = rows.map(function (r) {
-			var orders = r.orders && r.orders.count
-				? '<span class="zprj-meta">Materials: ' + parseInt(r.orders.placed, 10) + ' of ' + parseInt(r.orders.count, 10) + ' ordered</span>' : '';
-			return '<button type="button" class="zprj-card" data-id="' + esc(r.id) + '">' +
-				'<span class="zprj-card-top"><strong>' + esc(r.customer || r.business || r.code) + '</strong>' +
-				'<span class="zprj-status">' + esc(STATUS[r.status] || r.status) + '</span></span>' +
-				(r.address ? '<span class="zprj-addr">' + esc(r.address) + '</span>' : '') +
-				'<span class="zprj-card-foot">' + chip(r.install) + '<span class="zprj-code">' + esc(r.code) + '</span>' + orders +
-				((r.parts || []).length ? '<span class="zprj-meta">+' + r.parts.length + ' more estimate' + (r.parts.length === 1 ? '' : 's') + ' at this home</span>' : '') + '</span>' +
-				'</button>';
-		}).join('');
+		list.innerHTML = html || '<div class="zprj-empty">' + (state.kind || state.stage ? esc(word('pickedNone', 'Nothing of this kind here.')) : (state.followOn ? esc(word('followNone', 'No estimate here has to be followed up now.')) : (state.view === 'mine'
+			? 'Nothing of yours here yet. Try "All I can see".'
+			: 'No projects to show.'))) + '</div>';
 		drawIcons();
 	}
 
 	/* ---- detail ---------------------------------------------------------- */
-	function openProject(root, id, at) {
-		state.open = id;
+	/* quiet: the same Project read again; what is on the screen stays there until the answer is in. */
+	function openProject(root, id, at, quiet) {
+		if (state.open === id && state.opening === id) { state.at = at || state.at; return; } // on its way already
 		var det = root.querySelector('.zprj-detail');
-		root.querySelector('.zprj-list').hidden = true;
-		root.querySelector('.zprj-bar').hidden = true;
-		det.hidden = false;
-		det.innerHTML = '<div class="zprj-empty">Loading&hellip;</div>';
+		quiet = !!quiet && state.open === id && !!det._data;
+		state.open = id;
+		state.opening = quiet ? '' : id;
+		state.at = at || '';
+		if (!quiet) {
+			showSide(root, 'customers');
+			hide(root, '.zprj-side', true);
+			root.querySelector('.zprj-list').hidden = true;
+			root.querySelector('.zprj-bar').hidden = true;
+			det.hidden = false;
+			det._data = null;
+			det.innerHTML = '<div class="zprj-empty">Loading&hellip;</div>';
+		}
 		post('zdz_jobs_project_detail', { project_id: id }).then(function (res) {
+			if (state.open !== id || (quiet && (state.opening || !res || !res.success || busy()))) { return; } // left, or no reason to draw over it
+			state.opening = '';
 			if (!res || !res.success) {
 				det.innerHTML = backBtn() + '<div class="zprj-empty">' + esc((res && res.data && res.data.message) || 'That project is not available.') + '</div>';
 				return;
 			}
 			renderDetail(root, res.data);
-			if (at === 'orders') {
-				var o = det.querySelector('.zprj-orders');
-				if (o && o.scrollIntoView) { o.scrollIntoView(); }
-			}
+			land(det, quiet ? '' : state.at);
 		});
+	}
+
+	/* Opened for one part of it: take the person there, and the keyboard with them. */
+	function land(det, at) {
+		var to = at === 'orders' ? det.querySelector('.zprj-orders') : (at === 'next' ? det.querySelector('.zprj-slot[data-slot="next"]') : null);
+		if (!to || !to.firstChild) { return; }
+		if (to.scrollIntoView) { to.scrollIntoView(); }
+		var h = to.querySelector('h4[tabindex]');
+		if (h) { try { h.focus({ preventScroll: true }); } catch (e) { h.focus(); } }
+	}
+
+	/* Is someone typing, choosing or looking at something here that a new drawing would take away? */
+	function busy() {
+		return !!document.querySelector('.zprj-part [data-busy]') || !!(window.ZJOBProjectOrders && window.ZJOBProjectOrders.busy()) || !!(window.ZJOBPhotos && window.ZJOBPhotos.busy()) || !!(window.ZJOBProjectNext && window.ZJOBProjectNext.busy());
+	}
+
+	/* The address as a link that starts a route to the house, where the page has the platform's map links. */
+	function addrHtml(p, ro) {
+		if (!p.customer_address) { return ''; }
+		var url = !ro && typeof window.zdzMapsUrl === 'function' ? window.zdzMapsUrl(p.customer_address, { directions: true, point: p.map || null }) : '';
+		return '<div class="zprj-addr">' + (url ? '<a class="zprj-map" href="' + esc(url) + '" target="_blank" rel="noopener"><i data-lucide="map-pin"></i>' + esc(p.customer_address) + '</a>' : esc(p.customer_address)) + '</div>';
+	}
+
+	function slot(name) { return '<div class="zprj-slot" data-slot="' + name + '"></div>'; }
+
+	/* Fill the holders, and tell whoever else draws on an opened Project. */
+	function fillSlots(det, d, ro) {
+		var id = String((d.project || {}).id || '');
+		var at = function (name) { return det.querySelector('.zprj-slot[data-slot="' + name + '"]'); };
+		if (window.ZJOBPhotos && d.media) {
+			at('photos').classList.add('zprj-sec');
+			window.ZJOBPhotos.drawProject(at('photos'), d.media, { id: id, readOnly: ro });
+		}
+		if (window.ZDZNotes && typeof window.ZDZNotes.slot === 'function') {
+			at('notes').innerHTML = window.ZDZNotes.slot('project', id);
+			if (at('notes').innerHTML) { at('notes').classList.add('zprj-sec'); }
+			if (typeof window.ZDZNotes.mount === 'function') { window.ZDZNotes.mount(at('notes')); }
+		}
+		try { document.dispatchEvent(new CustomEvent('zjob_project_drawn', { detail: { el: det, projectId: id, data: d } })); } catch (e) { /* an old browser: nothing else draws here */ }
 	}
 
 	function closeProject(root) {
 		state.open = '';
+		state.opening = '';
 		root.querySelector('.zprj-detail').hidden = true;
+		hide(root, '.zprj-side', false);
 		root.querySelector('.zprj-list').hidden = false;
 		root.querySelector('.zprj-bar').hidden = false;
 		loadList(root, true);
+	}
+
+	/* ---- customers or marketing ------------------------------------------ */
+	function hide(root, sel, on) { var e = root.querySelector(sel); if (e) { e.hidden = on; } }
+
+	function sideKey() { return 'zjob_projects_side_' + ((window.zjobMarketing && window.zjobMarketing.me) || 0); }
+
+	/* Put one side on the page and the other away. False where there is no Marketing side here. */
+	function showSide(root, side) {
+		var place = root.querySelector('.zprj-mkt');
+		if (!place || !window.ZJOBMarketing) { return false; }
+		var mkt = side === 'marketing';
+		root.querySelectorAll('[data-side]').forEach(function (b) {
+			var on = (b.getAttribute('data-side') === 'marketing') === mkt;
+			b.classList.toggle('is-active', on);
+			b.setAttribute('aria-pressed', on ? 'true' : 'false');
+		});
+		place.hidden = !mkt;
+		root.querySelector('.zprj-bar').hidden = mkt;
+		root.querySelector('.zprj-list').hidden = mkt || state.view === 'desk';
+		root.querySelector('.zprj-desk').hidden = mkt || state.view !== 'desk';
+		if (mkt && state.open) { state.open = ''; state.opening = ''; hide(root, '.zprj-side', false); }
+		if (mkt) { root.querySelector('.zprj-detail').hidden = true; window.ZJOBMarketing.show(place); }
+		state.side = mkt ? 'marketing' : 'customers';
+		return true;
+	}
+
+	function pickSide(root, side) {
+		if (!showSide(root, side)) { return; }
+		try { window.localStorage.setItem(sideKey(), state.side); } catch (e) { /* not remembered */ }
+	}
+
+	/* ---- parts ------------------------------------------------------------ */
+	function parts() { return Array.isArray(window.zjobProjectParts) ? window.zjobProjectParts : []; }
+
+	function ctxOf(root, d) {
+		var id = String(((d || {}).project || {}).id || '');
+		return { id: id, project: (d || {}).project || null, d: d || null, readOnly: !!cfg().readOnly, esc: esc, word: word, post: post, icons: drawIcons,
+			refresh: function () { return state.open === id ? openProject(root, id, '', true) : null; }, reload: function () { return loadList(root, true); }, open: function (other, at) { openProject(root, String(other), at || ''); } };
+	}
+
+	/* The parts that have something to say of this Project: their markup, by the place they stand after. */
+	function drawParts(root, d) {
+		var said = d.parts || {}, ctx = ctxOf(root, d), out = { at: {}, instead: {}, mounts: [], ctx: ctx };
+		parts().forEach(function (p) {
+			if (!p || !p.name || typeof p.html !== 'function' || !said[p.name]) { return; }
+			var html = '';
+			try { html = p.html(said[p.name], ctx) || ''; } catch (e) { return; }
+			if (!html) { return; }
+			var at = p.place || 'said';
+			out.at[at] = (out.at[at] || '') + '<div class="zprj-part" data-part-name="' + esc(p.name) + '">' + html + '</div>';
+			if (p.instead) { out.instead[p.instead] = true; }
+			out.mounts.push(p);
+		});
+		return out;
+	}
+
+	function mountParts(det, d, drawn) {
+		drawn.mounts.forEach(function (p) {
+			var el = det.querySelector('.zprj-part[data-part-name="' + p.name + '"]');
+			if (!el || typeof p.mount !== 'function') { return; }
+			try { p.mount(el, d.parts[p.name], drawn.ctx); } catch (e) { /* its markup stands; the rest goes on */ }
+		});
+	}
+
+	function cardParts(root, r) {
+		var said = r.parts_said || {};
+		return parts().map(function (p) {
+			if (!p || typeof p.card !== 'function' || !said[p.name]) { return ''; }
+			try { return p.card(said[p.name], r, ctxOf(root, null)) || ''; } catch (e) { return ''; }
+		}).join('');
 	}
 
 	function backBtn() {
 		return '<button type="button" class="zprj-back" data-act="back"><i data-lucide="chevron-left"></i>Projects</button>';
 	}
 
+	/* What can be done with a job from its Project: open it, and the camera. */
+	function jobActs(j, shoot, ro) {
+		var open = j.opens && !ro && window.ZJOBSheet ? '<button type="button" class="zprj-btn" data-act="job" data-job="' + esc(j.id) + '" aria-label="' + esc(word('openJobNamed', 'Open the job: %s').replace('%s', j.kind)) + '">' + esc(word('openJob', 'Open the job')) + '</button>' : '';
+		return open || shoot ? '<div class="zprj-actions">' + open + shoot + '</div>' : '';
+	}
+
+	/* Where a job stands, in words. */
+	function jobState(s) {
+		return { open: word('jobOpen', 'open'), in_progress: word('jobGoing', 'in progress'), pending_close: word('jobWaits', 'waiting to be signed off'), closed: word('jobClosed', 'closed'), cancelled: word('jobOff', 'cancelled') }[s] || String(s || '').replace('_', ' ');
+	}
+
 	function renderDetail(root, d) {
 		var p = d.project || {};
 		var det = root.querySelector('.zprj-detail');
 		var ro = !!cfg().readOnly;
-		// "Order something for this job" was pressed on one Project: another Project opens with the line again.
-		if (state.startOpen !== String(p.id)) { state.startOpen = ''; }
 		var html = backBtn() +
 			'<div class="zprj-head"><h3>' + esc(p.customer_name || p.customer_business || p.code) + '</h3>' +
-			(p.customer_address ? '<div class="zprj-addr">' + esc(p.customer_address) + '</div>' : '') +
-			'<div class="zprj-head-meta"><span class="zprj-status">' + esc(STATUS[p.status] || p.status) + '</span>' + chip(d.install) +
-			'<span class="zprj-code">' + esc(p.code) + '</span></div></div>';
+			addrHtml(p, ro) +
+			standsHtml(d, p) + '</div>';
 
+		var drawn = drawParts(root, d);
+		var after = function (place) { return drawn.at[place] || ''; };
+		html += after('head');
 		if (d.gate) {
 			html += '<div class="zprj-gate ' + (d.gate.ok_to_order ? 'is-ok' : 'is-wait') + '">' +
 				esc(d.gate.ok_to_order ? d.gate.chip : d.gate.message) + '</div>';
 		}
+		html += slot('ask') + slot('next') + after('next');
 
-		html += '<section class="zprj-sec"><h4>Jobs</h4>' + ((d.jobs || []).length ? (d.jobs || []).map(function (j) {
+		// The jobs this person may take photos from have the camera beside them: one tap.
+		var shoot = {};
+		((d.media && d.media.camera_jobs) || []).forEach(function (j) { shoot[j.id] = window.ZJOBPhotos && !ro ? window.ZJOBPhotos.shootButton(j.id) : ''; });
+		if (!drawn.instead.jobs) { html += '<section class="zprj-sec"><h4>' + esc(word('headJobs', 'Jobs')) + '</h4>' + ((d.jobs || []).length ? (d.jobs || []).map(function (j) {
 			return '<div class="zprj-row"><span>' + esc(j.kind) + '</span><span class="zprj-meta">' + esc(j.assignee) +
-				' &middot; ' + esc(j.status.replace('_', ' ')) + (j.scheduled ? '' : ' &middot; not scheduled') + '</span></div>';
-		}).join('') : '<div class="zprj-meta">No jobs you can open yet.</div>') + '</section>';
+				' &middot; ' + esc(jobState(j.status)) + (j.scheduled || ['open', 'in_progress'].indexOf(j.status) === -1 ? '' : ' &middot; ' + esc(word('notScheduled', 'not scheduled'))) + '</span></div>' + jobActs(j, shoot[j.id] || '', ro);
+		}).join('') : '<div class="zprj-meta">' + esc(word('noJobs', 'No jobs you can open yet.')) + '</div>') + '</section>'; }
+		html += after('jobs');
 
-		html += '<section class="zprj-sec"><h4>People</h4>' + ((d.people || []).length ? (d.people || []).map(function (x) {
+		if (!drawn.instead.people) { html += '<section class="zprj-sec"><h4>' + esc(word('headPeople', 'People')) + '</h4>' + ((d.people || []).length ? (d.people || []).map(function (x) {
 			return '<div class="zprj-row"><span>' + esc(x.label) + '</span><span class="zprj-meta">' + esc(x.name) + '</span></div>';
-		}).join('') : '<div class="zprj-meta">Nobody confirmed yet.</div>') + '</section>';
+		}).join('') : '<div class="zprj-meta">' + esc(word('noPeople', 'Nobody confirmed yet.')) + '</div>') + '</section>'; }
+		html += after('people') + slot('notes') + after('notes');
 
-		if (d.home && (d.home.parts || []).length) {
-			html += '<section class="zprj-sec"><h4>This home\'s other estimates</h4><div class="zprj-actions">' + d.home.parts.map(function (x) {
-				return '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="part" data-part="' + esc(x.id) + '">' + esc(x.code || 'Project') + ' \u00b7 ' + esc(STATUS[x.status] || x.status) + '</button>';
+		if (!drawn.instead.home && d.home && (d.home.parts || []).length) {
+			html += '<section class="zprj-sec"><h4>' + esc(word('headHome', 'This home\'s other estimates')) + '</h4><div class="zprj-actions">' + d.home.parts.map(function (x) {
+				return '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="part" data-part="' + esc(x.id) + '">' + esc(x.code || 'Project') + ' \u00b7 ' + esc(x.stage || STATUS[x.status] || x.status) + followLine(x.follow) + '</button>';
 			}).join('') + '</div></section>';
 		}
-		if (d.home && d.home.billing) { html += billingHtml(d.home.billing); }
-		html += saidHtml(d.said);
-		html += ordersHtml(d.orders, ro, p.id);
+		html += after('home');
+		if (!drawn.instead.billing && d.home && d.home.billing) { html += billingHtml(d.home.billing); }
+		html += after('billing');
+		if (!drawn.instead.said) { html += saidHtml(d.said); }
+		html += after('said');
+		html += (window.ZJOBProjectOrders ? window.ZJOBProjectOrders.panel(d.orders, ro, p.id) : '') + after('orders');
+		html += slot('photos') + after('photos');
 		det.innerHTML = html;
 		det._data = d;
-		var sec = det.querySelector('.zprj-orders');
-		if (sec) {
-			sec._v = d.orders;
-			sec._done = function (v) { det._data.orders = v; };
-		}
+		fillSlots(det, d, ro);
+		mountParts(det, d, drawn);
+		if (window.ZJOBProjectOrders) { window.ZJOBProjectOrders.bind(det, d.orders, function (v) { det._data.orders = v; }); }
 		drawIcons();
 	}
 
@@ -195,22 +546,16 @@
 			'<div class="zprj-meta">' + esc(word('noAmounts', 'Amounts are left out here.')) + '</div></section>';
 	}
 
-	/* ---- material orders (a Project's, or the shop's own stock on the desk) ------------------------------------
-	   One panel per section: <section class="zprj-orders" data-project="...">. The server decides every button; this
-	   only draws them and sends what the person did. An open order may be edited (each field as the form defines it)
-	   and saved against the revision it was opened at, so two people editing at once never overwrite each other. */
-	var edits = {};
-
 	/* The Project's invoices as the billing system kept them: sent, viewed, reminded, paid; for money viewers only. */
 	function billingHtml(list) {
-		if (!list.length) { return '<section class="zprj-sec"><h4>Billing</h4><div class="zprj-meta">No invoices on file yet.</div></section>'; }
+		if (!list.length) { return '<section class="zprj-sec"><h4>' + esc(word('headBilling', 'Billing')) + '</h4><div class="zprj-meta">' + esc(word('noInvoices', 'No invoices on file yet.')) + '</div></section>'; }
 		var money = function (v) { return v == null ? '' : Number(v).toFixed(2); };
-		return '<section class="zprj-sec"><h4>Billing</h4>' + list.map(function (h) {
+		return '<section class="zprj-sec"><h4>' + esc(word('headBilling', 'Billing')) + '</h4>' + list.map(function (h) {
 			var s = h.summary || {};
 			var bits = [];
 			if (s.sent_count) { bits.push('sent ' + s.sent_count + 'x, last ' + String(s.last_sent).slice(0, 10)); }
 			if (s.viewed_count) { bits.push('viewed ' + String(s.last_viewed).slice(0, 10)); }
-			if (s.reminders) { bits.push(s.reminders + ' reminder(s)'); }
+			if (s.reminders) { bits.push('reminders: ' + s.reminders); }
 			if (s.last_payment) { bits.push('last paid ' + s.last_payment); }
 			if (!h.log) { bits.push('history not read yet'); }
 			return '<div class="zprj-row"><span>' + esc(h.number ? '#' + h.number : 'Invoice') + ' \u00b7 ' + esc(h.status || '') + '</span><span class="zprj-meta">' +
@@ -219,405 +564,130 @@
 		}).join('') + '</section>';
 	}
 
-	function stepsHtml(o) {
-		var s = o.steps || {};
-		var first = o.stock ? 'Approved' : 'Sold';
-		return '<div class="zprj-steps">' +
-			'<span class="' + (s.first ? 'is-done' : '') + '">' + first + '</span>' +
-			'<span class="' + (s.checked ? 'is-done' : '') + '">Checked</span>' +
-			'<span class="' + (s.ordered ? 'is-done' : '') + '">Ordered</span></div>';
-	}
-
-	function shown(f, v) {
-		if (v === '' || v == null) { return ''; }
-		if (f.type === 'choice') { for (var i = 0; i < (f.options || []).length; i++) { if (String(f.options[i][0]) === String(v)) { return f.options[i][1]; } } }
-		return String(v);
-	}
-
-	function fieldInput(f, v, list, i) {
-		var a = ' data-list="' + list + '" data-i="' + i + '" data-k="' + esc(f.k) + '"';
-		if (f.type === 'choice') {
-			return '<select class="zprj-in"' + a + ' aria-label="' + esc(f.label) + '"><option value=""></option>' + (f.options || []).map(function (o) {
-				return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(v || '') ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
-			}).join('') + '</select>';
-		}
-		return '<input class="zprj-in" type="' + (f.type === 'number' ? 'number' : 'text') + '"' + a + ' value="' + esc(v || '') + '" placeholder="' + esc(f.label) + '"' +
-			(f.max ? ' maxlength="' + parseInt(f.max, 10) + '"' : '') + (f.hint ? ' title="' + esc(f.hint) + '"' : '') + ' aria-label="' + esc(f.label) + '">';
-	}
-
-	function editorHtml(o) {
-		var e = edits[o.id];
-		var block = function (list, fields, word) {
-			if (!(fields || []).length) { return ''; }
-			return '<div class="zprj-ed-list"><div class="zprj-ed-h">' + esc(word) + '</div>' + (e[list] || []).map(function (r, i) {
-				return '<div class="zprj-ed-row">' + fields.map(function (f) { return fieldInput(f, r[f.k], list, i); }).join('') +
-					'<button type="button" class="zprj-btn zprj-btn-ghost" data-act="ed-del" data-list="' + list + '" data-i="' + i + '" data-order="' + o.id + '" aria-label="Remove">&times;</button></div>';
-			}).join('') + '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="ed-add" data-list="' + list + '" data-order="' + o.id + '">Add a line</button></div>';
-		};
-		return '<div class="zprj-editor" data-order="' + o.id + '">' + block('units', o.fields, 'Lines') + block('parts', o.part_fields, 'Parts') +
-			'<label class="zprj-ed-notes">Notes<textarea class="zprj-in" data-list="notes" rows="2" maxlength="600">' + esc(e.notes || '') + '</textarea></label>' +
-			'<div class="zprj-actions"><button type="button" class="zprj-btn zprj-btn-primary" data-act="save" data-order="' + o.id + '" data-rev="' + o.rev + '">Save</button>' +
-			'<button type="button" class="zprj-btn zprj-btn-ghost" data-act="ed-cancel" data-order="' + o.id + '">Cancel</button></div></div>';
-	}
-
-	/* ---- order forms only where there is something to order ------------------------------------------------------
-	   needsOrder(): what was sold calls for a supplier's order. The server decides (the kinds of work the business
-	   orders materials for, the one test My next's "order" step asks too); only an explicit false hides anything, so an
-	   older reply with no such field, a Project whose kinds are not known and the shop's own stock all show the start
-	   row as before.
-	   formsTucked(): the start row is behind the line - this person could start an order, the job does not call for one
-	   and nobody has pressed the line on this Project.
-	   ordersQuiet(): the WHOLE panel is that one line - there is no order on the job to show either. */
-	function needsOrder(v) { return !!v.stock || v.sold_needs !== false; }
-	function canStart(v, ro) { return !ro && !!v.can_start && (v.forms || []).length > 0; }
-	function formsTucked(v, ro, pid) { return canStart(v, ro) && !needsOrder(v) && state.startOpen !== String(pid); }
-	function ordersQuiet(v, ro, pid) { return formsTucked(v, ro, pid) && !(v.orders || []).length; }
-	function moreLine() {
-		return '<p class="zprj-ord-more"><button type="button" class="zprj-ord-morebtn" data-act="more" aria-expanded="false">' +
-			esc(word('orderMore', 'Order something for this job')) + '</button></p>';
-	}
-
-	function ordersHtml(v, ro, pid) {
-		if (!v) { return ''; }
-		var quiet = ordersQuiet(v, ro, pid);
-		var html = '<section class="zprj-sec zprj-orders' + (quiet ? ' is-quiet' : '') + '" data-project="' + esc(pid) + '">';
-		if (quiet) { return html + moreLine() + '<div class="zprj-msg" aria-live="polite"></div></section>'; }
-		html += '<h4>' + (v.stock ? 'Shop stock orders' : 'Material orders') + '</h4>';
-		if (v.po) { html += '<div class="zprj-meta">This job\'s PO: <strong>' + esc(v.po) + '</strong></div>'; }
-		html += (v.orders || []).map(function (o) {
-			var rows = (o.body && o.body.units ? o.body.units : []).map(function (u) {
-				return '<li>' + esc((o.fields || []).map(function (f) { return shown(f, u[f.k]); }).filter(Boolean).join(' · ')) + '</li>';
-			}).join('') + (o.body && o.body.parts ? o.body.parts : []).map(function (u) {
-				return '<li>' + esc((o.part_fields || []).map(function (f) { return shown(f, u[f.k]); }).filter(Boolean).join(' · ')) + '</li>';
-			}).join('');
-			var btns = '';
-			var appr = o.approval ? '<div class="zprj-why">' + esc(o.approval.state === 'approved' ? 'Approved.' : (o.approval.state === 'declined' ? 'Not approved.' : 'Waiting for an approver.')) +
-				(o.approval.why ? ' Reason: ' + esc(o.approval.why) : '') + (o.approval.answer ? ' Answer: ' + esc(o.approval.answer) : '') + '</div>' : '';
-			if (!ro) {
-				if (o.status === 'open' && o.can_edit && !edits[o.id]) { btns += '<button type="button" class="zprj-btn" data-act="edit" data-order="' + o.id + '">Edit</button>'; }
-				if (o.can_confirm && o.can_confirm.seller) { btns += '<button type="button" class="zprj-btn" data-act="confirm" data-side="seller" data-order="' + o.id + '" data-rev="' + o.rev + '">Confirm as sold</button>'; }
-				if (o.can_confirm && o.can_confirm.operator) { btns += '<button type="button" class="zprj-btn" data-act="confirm" data-side="operator" data-order="' + o.id + '" data-rev="' + o.rev + '">Confirm checked</button>'; }
-				if (o.approval && o.status === 'open' && v.approver) {
-					btns += '<button type="button" class="zprj-btn" data-act="approve" data-yes="1" data-order="' + o.id + '" data-rev="' + o.rev + '">Approve</button>' +
-						'<button type="button" class="zprj-btn zprj-btn-ghost" data-act="approve" data-yes="" data-order="' + o.id + '" data-rev="' + o.rev + '">Decline</button>';
-				}
-				if (o.can_order) {
-					btns += '<select class="zprj-via" data-order="' + o.id + '">' + Object.keys(cfg().via || {}).map(function (k) {
-						return '<option value="' + esc(k) + '">' + esc(cfg().via[k]) + '</option>';
-					}).join('') + '</select><button type="button" class="zprj-btn zprj-btn-primary" data-act="ordered" data-order="' + o.id + '" data-rev="' + o.rev + '">Mark ordered</button>';
-				}
-				if (o.status === 'ordered' && o.can_edit) { btns += '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="undo" data-order="' + o.id + '">Undo ordered</button>'; }
-				if (o.status === 'open' && o.can_edit) { btns += '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="discard" data-order="' + o.id + '">Discard</button>'; }
-				btns += paperBtns(o);
-			}
-			var why = o.status === 'open' && !o.can_order && o.order_why ? '<div class="zprj-why">' + esc(o.order_why) + '</div>' : '';
-			return '<div class="zprj-order"><div class="zprj-order-top"><strong>' + esc(o.form_label) + '</strong>' +
-				(o.po ? '<span class="zprj-code">' + esc(o.po) + '</span>' : '') + '</div>' + stepsHtml(o) + appr +
-				(edits[o.id] && !ro ? editorHtml(o) : (rows ? '<ul class="zprj-units">' + rows + '</ul>' : '') + (o.body && o.body.notes ? '<div class="zprj-meta">' + esc(o.body.notes) + '</div>' : '')) +
-				(o.diff_words ? '<div class="zprj-why">The two confirmations differ: ' + esc(o.diff_words) + '</div>' : '') +
-				why + (btns ? '<div class="zprj-actions">' + btns + '</div>' : '') + '</div>';
-		}).join('');
-		if (formsTucked(v, ro, pid)) {
-			html += moreLine(); // a job with nothing to order keeps the start row one press away
-		} else if (canStart(v, ro)) {
-			html += '<div class="zprj-start"><select class="zprj-form">' + v.forms.map(function (f) {
-				return '<option value="' + esc(f.key) + '">' + esc(f.label) + '</option>';
-			}).join('') + '</select>' + (v.stock ? '<input type="text" class="zprj-reason" maxlength="300" placeholder="Why the shop needs it">'
-				: '<select class="zprj-kind">' + Object.keys(v.kinds || {}).map(function (k) {
-					return '<option value="' + esc(k) + '">' + esc(v.kinds[k]) + '</option>';
-				}).join('') + '</select>') + '<button type="button" class="zprj-btn" data-act="start">' + (v.stock ? 'Ask for stock' : 'Start an order') + '</button></div>';
-		}
-		return html + '<div class="zprj-msg" aria-live="polite"></div></section>';
-	}
-
-	/* The supplier's own form: a filled PDF (drawn here) and the filled spreadsheet (a download). Only for someone who
-	   may act on the order; the server checks the go sign and the PO again. */
-	function paperBtns(o) {
-		if (!o.paper || (!o.paper.pdf && !o.paper.xlsx) || !(o.can_edit || o.status === 'ordered') || !window.ZJOBOrderPaper) { return ''; }
-		var held = o.status === 'open' && (o.agreement || o.po_refusal);
-		var off = held ? ' disabled title="' + esc(o.agreement || o.po_refusal) + '"' : '';
-		var out = '';
-		if (o.paper.pdf) { out += '<button type="button" class="zprj-btn zprj-btn-ghost" data-act="pdf" data-order="' + o.id + '"' + off + '>Form (PDF)</button>'; }
-		if (o.paper.xlsx) {
-			out += held ? '<button type="button" class="zprj-btn zprj-btn-ghost"' + off + '>Excel file</button>'
-				: '<a class="zprj-btn zprj-btn-ghost" href="' + esc(window.ZJOBOrderPaper.xlsxUrl(o.id)) + '">Excel file</a>';
-		}
-		return out;
-	}
-
-	function makePdf(sec, el) {
-		var msg = sec.querySelector('.zprj-msg');
-		el.disabled = true;
-		if (msg) { msg.textContent = 'Filling the form…'; }
-		window.ZJOBOrderPaper.pdf(el.getAttribute('data-order')).then(function (r) {
-			el.disabled = false;
-			if (msg) {
-				msg.innerHTML = '<a href="' + esc(r.url) + '" download="' + esc(r.name) + '" target="_blank" rel="noopener">Open ' + esc(r.name) + '</a>' +
-					((r.problems || []).length ? '<ul class="zprj-problems">' + r.problems.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' : '');
-			}
-		}).catch(function (e) {
-			el.disabled = false;
-			if (msg) { msg.textContent = (e && e.message) || 'The form could not be filled.'; }
-		});
-	}
-
-	function orderById(sec, id) {
-		return ((sec._v && sec._v.orders) || []).filter(function (o) { return String(o.id) === String(id); })[0] || null;
-	}
-
-	function redrawOrders(sec, v) {
-		var wrap = document.createElement('div');
-		wrap.innerHTML = ordersHtml(v, !!cfg().readOnly, sec.getAttribute('data-project'));
-		var fresh = wrap.firstChild;
-		fresh._v = v;
-		fresh._done = sec._done;
-		sec.parentNode.replaceChild(fresh, sec);
-		if (typeof fresh._done === 'function') { fresh._done(v); }
-		drawIcons();
-		return fresh;
-	}
-
-	/* Read the editor's inputs back into the edit buffer. */
-	function readEditor(sec, id) {
-		var e = edits[id];
-		if (!e) { return; }
-		sec.querySelectorAll('.zprj-editor[data-order="' + id + '"] .zprj-in').forEach(function (el) {
-			var list = el.getAttribute('data-list');
-			if (list === 'notes') { e.notes = el.value; return; }
-			var i = parseInt(el.getAttribute('data-i'), 10);
-			if (e[list] && e[list][i]) { e[list][i][el.getAttribute('data-k')] = el.value; }
-		});
-	}
-
-	function orderAct(sec, el) {
-		var act = el.getAttribute('data-act');
-		var id = el.getAttribute('data-order') || '';
-		var o = orderById(sec, id);
-		if (act === 'pdf') { makePdf(sec, el); return; }
-		if (act === 'more') {
-			// Show what this panel always showed, here, and put the keyboard on the start row. Nothing is asked of the
-			// server: starting an order is still the start row's own button.
-			state.startOpen = String(sec.getAttribute('data-project') || '');
-			var again = redrawOrders(sec, sec._v);
-			var first = again.querySelector('.zprj-start select, .zprj-start input, .zprj-start button');
-			if (first && typeof first.focus === 'function') { try { first.focus(); } catch (e) { /* not focusable here */ } }
-			return;
-		}
-		if (act === 'edit' && o) {
-			edits[id] = JSON.parse(JSON.stringify({ units: (o.body && o.body.units) || [], parts: (o.body && o.body.parts) || [], notes: (o.body && o.body.notes) || '', kind: (o.body && o.body.kind) || 'new' }));
-			redrawOrders(sec, sec._v);
-			return;
-		}
-		if (act === 'ed-cancel') { delete edits[id]; redrawOrders(sec, sec._v); return; }
-		if (act === 'ed-add' || act === 'ed-del') {
-			readEditor(sec, id);
-			var list = el.getAttribute('data-list');
-			if (act === 'ed-add') { edits[id][list].push({ k: 'n' + Date.now().toString(36) }); } else { edits[id][list].splice(parseInt(el.getAttribute('data-i'), 10), 1); }
-			redrawOrders(sec, sec._v);
-			return;
-		}
-		var data = { op: act, project_id: sec.getAttribute('data-project'), order_id: id, rev: el.getAttribute('data-rev') || (o ? o.rev : '') };
-		if (act === 'confirm') { data.side = el.getAttribute('data-side'); }
-		if (act === 'approve') { data.yes = el.getAttribute('data-yes') || ''; }
-		if (act === 'ordered') {
-			var via = sec.querySelector('.zprj-via[data-order="' + id + '"]');
-			data.via = via ? via.value : '';
-		}
-		if (act === 'save') {
-			readEditor(sec, id);
-			data.body = JSON.stringify(edits[id]);
-		}
-		if (act === 'start') {
-			data.form = (sec.querySelector('.zprj-form') || {}).value || 'materials';
-			var reason = sec.querySelector('.zprj-reason');
-			data.body = JSON.stringify({ kind: (sec.querySelector('.zprj-kind') || {}).value || 'new', notes: reason ? reason.value : '' });
-		}
-		el.disabled = true;
-		post('zjob_order_act', data).then(function (res) {
-			if (res && res.success) {
-				if (act === 'save') { delete edits[id]; }
-				redrawOrders(sec, res.data);
-			} else {
-				el.disabled = false;
-				var msg = sec.querySelector('.zprj-msg');
-				if (msg) { msg.textContent = (res && res.data && res.data.message) || 'That did not work. Try again.'; }
-			}
-		});
-	}
-
-	/* ---- the materials desk ------------------------------------------------------------------------------------
-	   Shop-stock orders (the same order panel, on the shop's own "project"), supplier invoices matched to a job by the
-	   PO printed on them (anything else waits, with the reason, for a person who names the job and says how they
-	   know), our details as printed on supplier forms, and (administrators) who orders and how PO numbers read. */
-	function lines5(name, list) {
-		var out = '';
-		for (var i = 0; i < 5; i++) {
-			out += '<input type="text" class="zprj-in" maxlength="60" data-co="' + name + '" data-i="' + i + '" value="' + esc((list || [])[i] || '') + '" aria-label="' + esc(name + ' line ' + (i + 1)) + '">';
-		}
-		return out;
-	}
-
-	function deskHtml(d) {
-		var html = '';
-		if (d.stock) {
-			d.stock.approver = !!d.approver;
-			html += ordersHtml(d.stock, !!cfg().readOnly, 'stock');
-		}
-		if (d.invoices) {
-			html += '<section class="zprj-sec zprj-inv"><h4>Supplier invoices</h4>' + (d.invoices.length ? '<ul class="zprj-units">' + d.invoices.map(function (v) {
-				var head = esc(v.supplier) + ' ' + esc(v.number) + ' · ' + esc(v.date) + (v.amount != null ? ' · ' + esc(Number(v.amount).toFixed(2)) : '') + ' · PO ' + esc(v.po || 'none');
-				if (v.state === 'flagged') {
-					return '<li class="is-flagged">' + head + '<div class="zprj-why">' + esc(v.why || 'Not matched.') + '</div>' +
-						'<div class="zprj-actions"><input type="text" class="zprj-in" data-inv-code="' + v.id + '" maxlength="40" placeholder="Project code">' +
-						'<input type="text" class="zprj-in" data-inv-note="' + v.id + '" maxlength="250" placeholder="How you know">' +
-						'<button type="button" class="zprj-btn" data-desk="match" data-id="' + v.id + '">Match</button></div></li>';
-				}
-				return '<li>' + head + ' <span class="zprj-meta">' + (v.how === 'hand' ? 'matched by hand' : 'matched by its PO') + '</span></li>';
-			}).join('') + '</ul>' : '<div class="zprj-meta">No supplier invoices recorded yet.</div>') +
-				'<div class="zprj-actions zprj-inv-add"><input type="text" class="zprj-in" data-inv="supplier" maxlength="40" placeholder="Supplier">' +
-				'<input type="text" class="zprj-in" data-inv="number" maxlength="40" placeholder="Invoice number">' +
-				'<input type="date" class="zprj-in" data-inv="date" aria-label="Invoice date">' +
-				'<input type="text" class="zprj-in" data-inv="po" maxlength="48" placeholder="PO printed on it">' +
-				'<input type="number" step="0.01" class="zprj-in" data-inv="amount" placeholder="Amount">' +
-				'<button type="button" class="zprj-btn" data-desk="add">Record</button></div></section>';
-		}
-		if (d.company) {
-			html += '<section class="zprj-sec zprj-co"><h4>Our details on supplier forms</h4>' +
-				'<div class="zprj-co-cols"><div><div class="zprj-ed-h">Ship to</div>' + lines5('ship', d.company.ship) + '</div>' +
-				'<div><div class="zprj-ed-h">Bill to</div>' + lines5('bill', d.company.same ? d.company.ship : d.company.bill) + '</div></div>' +
-				'<label><input type="checkbox" data-co-same' + (d.company.same ? ' checked' : '') + '> Bill to is the same as ship to</label>' +
-				(d.company.set ? '' : '<div class="zprj-meta">Not saved yet: these come from the business profile until someone saves them.</div>') +
-				'<div class="zprj-actions"><button type="button" class="zprj-btn" data-desk="company">Save our details</button></div></section>';
-		}
-		if (d.admin && d.operators) {
-			var pick = function (key, chosen) {
-				return d.operators.candidates.map(function (c) {
-					return '<label class="zprj-pick"><input type="checkbox" data-pick="' + key + '" value="' + c.id + '"' + (chosen.indexOf(c.id) !== -1 ? ' checked' : '') + '> ' + esc(c.name) + '</label>';
-				}).join('');
-			};
-			html += '<section class="zprj-sec zprj-ops"><h4>Who checks and orders materials</h4>' + pick('ids', d.operators.ids) +
-				'<h4>May sign off their own sales</h4>' + pick('self_ok', d.operators.self_ok) +
-				'<h4>Approves shop-stock requests</h4>' + pick('approvers', d.operators.approvers) +
-				'<div class="zprj-meta">With nobody named, administrators do each of these.</div>' +
-				'<div class="zprj-actions"><button type="button" class="zprj-btn" data-desk="operators">Save</button></div></section>';
-		}
-		if (d.admin && d.po) {
-			html += '<section class="zprj-sec zprj-po"><h4>Purchase order numbers</h4><div class="zprj-actions">' +
-				'<input type="text" class="zprj-in" data-po="prefix" maxlength="12" value="' + esc(d.po.prefix) + '" aria-label="Prefix">' +
-				'<select class="zprj-in" data-po="sep" aria-label="Separator">' + ['-', '_', ''].map(function (s) { return '<option value="' + s + '"' + (s === d.po.sep ? ' selected' : '') + '>' + (s || 'none') + '</option>'; }).join('') + '</select>' +
-				'<input type="text" class="zprj-in" data-po="stock_prefix" maxlength="16" value="' + esc(d.po.stock_prefix) + '" aria-label="Shop stock word">' +
-				'<label><input type="checkbox" data-po="drop_zeros"' + (d.po.drop_zeros ? ' checked' : '') + '> Drop leading zeros</label>' +
-				'<button type="button" class="zprj-btn" data-desk="po">Save</button></div><div class="zprj-meta">An invoice numbered 01234 gives ' + esc(d.po.example) + '.</div></section>';
-		}
-		return html + '<div class="zprj-msg zprj-desk-msg" aria-live="polite"></div>';
-	}
-
-	function renderDesk(root, d) {
-		var box = root.querySelector('.zprj-desk');
-		box.innerHTML = deskHtml(d);
-		box._data = d;
-		var sec = box.querySelector('.zprj-orders');
-		if (sec) {
-			sec._v = d.stock;
-			sec._done = function (v) { box._data.stock = v; v.approver = !!box._data.approver; };
-		}
-		drawIcons();
-	}
-
-	function loadDesk(root) {
-		var box = root.querySelector('.zprj-desk');
-		box.innerHTML = '<div class="zprj-empty">Loading&hellip;</div>';
-		return post('zjob_materials_desk', { op: 'view' }).then(function (res) {
-			if (!res || !res.success) {
-				box.innerHTML = '<div class="zprj-empty">' + esc((res && res.data && res.data.message) || 'The desk could not be loaded.') + '</div>';
-				return;
-			}
-			renderDesk(root, res.data);
-		});
-	}
-
-	function deskAct(root, el) {
-		var box = root.querySelector('.zprj-desk');
-		var what = el.getAttribute('data-desk');
-		var say = function (m) { var x = box.querySelector('.zprj-desk-msg'); if (x) { x.textContent = m; } };
-		var val = function (sel) { var x = box.querySelector(sel); return x ? x.value : ''; };
-		var req;
-		if (what === 'match') {
-			var id = el.getAttribute('data-id');
-			req = post('zjob_supinv', { op: 'match', id: id, project_id: val('[data-inv-code="' + id + '"]'), note: val('[data-inv-note="' + id + '"]') });
-		} else if (what === 'add') {
-			req = post('zjob_supinv', { op: 'add', supplier: val('[data-inv="supplier"]'), number: val('[data-inv="number"]'), date: val('[data-inv="date"]'), po: val('[data-inv="po"]'), amount: val('[data-inv="amount"]') });
-		} else if (what === 'company') {
-			var c = { ship: [], bill: [], same: !!(box.querySelector('[data-co-same]') || {}).checked };
-			box.querySelectorAll('[data-co]').forEach(function (x) { c[x.getAttribute('data-co')][+x.getAttribute('data-i')] = x.value; });
-			req = post('zjob_order_paper', { op: 'company', company: JSON.stringify(c) });
-		} else if (what === 'operators') {
-			var picked = { ids: [], self_ok: [], approvers: [] };
-			box.querySelectorAll('[data-pick]:checked').forEach(function (x) { picked[x.getAttribute('data-pick')].push(parseInt(x.value, 10)); });
-			req = post('zjob_materials_desk', { op: 'operators', ids: JSON.stringify(picked.ids), self_ok: JSON.stringify(picked.self_ok), approvers: JSON.stringify(picked.approvers) });
-		} else if (what === 'po') {
-			req = post('zjob_materials_desk', { op: 'po', prefix: val('[data-po="prefix"]'), sep: val('[data-po="sep"]'), stock_prefix: val('[data-po="stock_prefix"]'), drop_zeros: (box.querySelector('[data-po="drop_zeros"]') || {}).checked ? '1' : '' });
-		} else {
-			return;
-		}
-		el.disabled = true;
-		req.then(function (res) {
-			el.disabled = false;
-			if (!res || !res.success) { say((res && res.data && res.data.message) || 'That did not work. Try again.'); return; }
-			loadDesk(root).then(function () { var x = root.querySelector('.zprj-desk-msg'); if (x) { x.textContent = 'Saved.'; } });
-		});
+	/* The materials desk, by its own tab. False where this person has none. */
+	function openDesk(root) {
+		var tab = root.querySelector('.zprj-tab[data-view="desk"]');
+		if (!tab) { return false; }
+		showSide(root, 'customers');
+		tab.click();
+		return true;
 	}
 
 	/* ---- boot ------------------------------------------------------------ */
-	function init() {
+	/* want: the Project to start with, when another app asked for one. */
+	function start(want) {
 		var root = document.getElementById('zjob-projects');
 		if (!root || root.dataset.zprjInited) { return; }
 		root.dataset.zprjInited = '1';
 
 		root.addEventListener('click', function (e) {
+			if (e.defaultPrevented || e.target.closest('.zprj-mkt')) { return; } // the other side minds its own presses
+			var side = e.target.closest('[data-side]');
+			if (side) { pickSide(root, side.getAttribute('data-side')); return; }
+			if (e.target.closest('.zprj-follow-only')) {
+				state.followOn = !state.followOn;
+				loadList(root);
+				return;
+			}
 			var tab = e.target.closest('.zprj-tab');
 			if (tab) {
-				root.querySelectorAll('.zprj-tab').forEach(function (t) { t.classList.toggle('is-active', t === tab); });
+				root.querySelectorAll('.zprj-tab[data-view]').forEach(function (t) { t.classList.toggle('is-active', t === tab); });
 				state.view = tab.getAttribute('data-view') || 'mine';
 				var desk = state.view === 'desk';
 				root.querySelector('.zprj-desk').hidden = !desk;
 				root.querySelector('.zprj-list').hidden = desk;
 				root.querySelector('.zprj-search').hidden = desk;
-				if (desk) { loadDesk(root); } else { loadList(root); }
+				drawPicks(root);
+				if (desk) { state.follow = null; drawFollowButton(root); window.ZJOBProjectOrders.loadDesk(root); } else { loadList(root); }
 				return;
 			}
+			var more = e.target.closest('[data-more]');
+			if (more) { showMore(root, more); return; }
 			var card = e.target.closest('.zprj-card');
 			if (card) { openProject(root, card.getAttribute('data-id'), ''); return; }
 			var dk = e.target.closest('[data-desk]');
-			if (dk) { deskAct(root, dk); return; }
+			if (dk) { window.ZJOBProjectOrders.deskAct(root, dk); return; }
 			var act = e.target.closest('[data-act]');
 			if (!act) { return; }
 			if (act.getAttribute('data-act') === 'back') { closeProject(root); return; }
+			if (act.getAttribute('data-act') === 'job') {
+				if (window.ZJOBSheet) { window.ZJOBSheet.open(act.getAttribute('data-job'), { tab: 'overview', project: state.open, back: act }); }
+				return;
+			}
 			if (act.getAttribute('data-act') === 'part') { openProject(root, act.getAttribute('data-part'), ''); return; }
 			var sec = act.closest('.zprj-orders');
-			if (sec) { orderAct(sec, act); }
+			if (sec) { window.ZJOBProjectOrders.act(sec, act); }
 		});
-		root.querySelector('.zprj-search').addEventListener('input', function () { renderList(root); });
+		root.querySelector('.zprj-search').addEventListener('input', function () { onType(root); });
+		root.addEventListener('change', function (e) {
+			var kind = e.target.closest('.zprj-kind-only'), stage = e.target.closest('.zprj-stage-only');
+			if (!kind && !stage) { return; }
+			state[kind ? 'kind' : 'stage'] = String(e.target.value || '');
+			loadList(root);
+		});
 
-		// Back to the front: refresh, so a moved appointment shows its new day on the chips.
+		// Back to the front, or a visit booked, moved or cancelled: read again, so the chips and the next step say so.
+		var again = function (id) {
+			if (!begun || busy() || (!state.open && state.view === 'desk')) { return; } // not opened yet, or under someone's typing
+			if (state.side === 'marketing') {
+				if (!id) { window.ZJOBMarketing.refresh(); }
+			} else if (state.open) {
+				if (!id || id === state.open) { openProject(root, state.open, '', true); }
+			} else { loadList(root, true); }
+		};
 		document.addEventListener('visibilitychange', function () {
-			if (document.visibilityState !== 'visible' || Object.keys(edits).length) { return; } // never under someone's typing
-			if (state.view === 'desk') { return; }
-			if (state.open) { openProject(root, state.open, ''); } else { loadList(root, true); }
+			if (document.visibilityState === 'visible') { again(''); }
 		});
+		['zsch_booked', 'zsch_booking_cancelled'].forEach(function (name) {
+			document.addEventListener(name, function (e) {
+				var d = (e && e.detail) || {};
+				again(String((d.origin && d.origin.ref_id) || (d.appointment && d.appointment.project_id) || ''));
+			});
+		});
+		window.ZJOBProjects = { refresh: function (id) { again(String(id || '')); } };
 
-		var want = window.zjobOpenProject || null;
+		want = want || window.zjobOpenProject || null;
 		if (!want) {
 			try {
 				var qs = new URLSearchParams(window.location.search);
 				if (qs.get('zprj')) { want = { id: qs.get('zprj'), at: qs.get('at') || '' }; }
 			} catch (e) { /* older browser: the list still opens */ }
 		}
-		loadList(root).then(function () {
-			if (want && want.id) { openProject(root, String(want.id), want.at || ''); window.zjobOpenProject = null; }
+		window.zjobOpenProject = null;
+		if (want && want.id === 'desk') { // a notice about shop stock: the desk, for whoever has one
+			if (openDesk(root)) { return; }
+			want = null;
+		}
+		if (want && want.id) { openProject(root, String(want.id), want.at || ''); }
+		else if (want && want.side) { pickSide(root, want.side); }
+		(window.zdzWhenShown || function (el, fn) { fn(); })(root, function () {
+			begun = true;
+			var last = '';
+			try { last = window.localStorage.getItem(sideKey()); } catch (e) { /* nothing remembered */ }
+			if (!want && !state.open && last === 'marketing' && state.side !== last) { showSide(root, last); }
+			loadList(root);
 		});
 	}
 
+	/* Opened by another app with a Project to show, when the hub is on the page already. */
+	document.addEventListener('zdz_app_launch', function (e) {
+		var d = (e && e.detail) || {};
+		if (d.appId !== 'projects') { return; }
+		var o = d.options || {};
+		var said = window.zjobOpenProject || {};
+		var id = String(o.project_id || said.id || '');
+		var want = id ? { id: id, at: String(o.at || (String(said.id || '') === id ? said.at : '') || '') } : null;
+		var side = !want && (o.side === 'marketing' || o.side === 'customers') ? o.side : '';
+		var root = document.getElementById('zjob-projects');
+		if (!root) { return; } // not drawn yet: it starts with window.zjobOpenProject, where that is set
+		window.zjobOpenProject = null;
+		if (!root.dataset.zprjInited) { start(want || (side ? { side: side } : null)); }
+		else if (want && want.id === 'desk') { if (state.open) { closeProject(root); } openDesk(root); }
+		else if (want) { openProject(root, want.id, want.at); }
+		else if (side) { if (state.open) { closeProject(root); } pickSide(root, side); }
+	});
+
+	function init() { start(null); }
 	document.addEventListener('zdz_widgets_rendered', init);
 	document.addEventListener('DOMContentLoaded', init);
 	init();

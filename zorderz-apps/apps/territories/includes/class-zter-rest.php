@@ -87,6 +87,20 @@ class ZTER_REST {
 		return new WP_Error( 'zter', $msg, array( 'status' => $status ) );
 	}
 
+	/** Area => how people write it, for the areas in these lists that are written another way than they are kept. */
+	private static function written( array $lists ) {
+		$out = array();
+		foreach ( ZTER_Area::zip() ? array() : $lists as $list ) {
+			foreach ( (array) $list as $a ) {
+				$shown = ZTER_Area::show( $a );
+				if ( $shown !== (string) $a ) {
+					$out[ (string) $a ] = $shown;
+				}
+			}
+		}
+		return $out;
+	}
+
 	/* ── state ────────────────────────────────────────────────────────────────────────────────────────── */
 
 	public static function state( WP_REST_Request $req ) {
@@ -112,10 +126,12 @@ class ZTER_REST {
 			'canEdit' => $admin, 'canReview' => $review, 'me' => $me, 'people' => $people,
 			'generation' => ZTER_DB::generation(), 'version' => ZTER_VERSION,
 			// the zones this person may see (admin-only ones for the admin tier alone)
-			// staff as the registry ranks it (sales, the operator, the shop); a tech sees no zones, as in the verbs
+			// staff as the registry ranks it (sales, the operator, the shop); anyone below sees no zones, as in the verbs
 			// no-go zones too, for the admin tier only (they edit them here; the map verbs never give them out)
 			'zones' => ZTER_Zones::visible_to( $admin, zter_is_staff( $me ), true ),
 			'zonesVersion' => ZTER_Zones::all()['version'],
+			'area' => ZTER_Area::for_js(),   // what an area is here, and how each one shown is written
+			'written' => (object) self::written( array_merge( array_column( $people, 'zips' ), array_column( ZTER_Zones::visible_to( $admin, zter_is_staff( $me ), true ), 'zips' ), $review ? array_column( ZTER_Rules::get( 'stub' )['rows'], 'zips' ) : array(), $review ? array_column( ZTER_Rules::get( 'install' )['rows'], 'zips' ) : array() ) ),
 		);
 		$known = ZTER_Kinds::abilities();
 		foreach ( $out['zones'] as &$z ) {   // the kinds of work in words, for those who don't get the abilities list
@@ -144,7 +160,7 @@ class ZTER_REST {
 		$items = ZTER_Kinds::item_list();
 		$out  += array(
 			'rules'        => $lists['stub'],
-			'installRules' => $lists['install'],                // who installs a won job
+			'installRules' => $lists['install'],                // who does a won job
 			'items'        => null === $abs ? null : $items,    // what the rules and the words table name
 			'words'        => ZTER_Kinds::rows(),
 			'abilities'    => null === $abs ? null : $work,      // the kinds of work, for the zones that still name them
@@ -205,10 +221,10 @@ class ZTER_REST {
 		}
 		list( $ok, $bad ) = ZTER_DB::parse_zips( $req->get_param( 'zips' ) );
 		if ( $bad ) {
-			return self::err( sprintf( __( 'These are not five-digit ZIP codes: %s. Nothing was saved.', 'zorderz' ), implode( ', ', $bad ) ) );
+			return self::err( sprintf( ZTER_Area::words( __( 'These are not five-digit ZIP codes: %s. Nothing was saved.', 'zorderz' ) ), implode( ', ', $bad ) ) );
 		}
 		if ( count( $ok ) > ZTER_DB::MAX_ZIPS_PER_PERSON ) {
-			return self::err( sprintf( __( 'At most %d ZIP codes per person.', 'zorderz' ), ZTER_DB::MAX_ZIPS_PER_PERSON ) );
+			return self::err( sprintf( ZTER_Area::words( __( 'At most %d ZIP codes per person.', 'zorderz' ) ), ZTER_DB::MAX_ZIPS_PER_PERSON ) );
 		}
 		list( $add, $del ) = ZTER_DB::set_zips( $uid, $ok, self::me() );
 		return array( 'ok' => true, 'user_id' => $uid, 'zips' => ZTER_DB::zips_of( $uid ), 'added' => $add, 'removed' => $del, 'generation' => ZTER_DB::generation() );
@@ -339,7 +355,7 @@ class ZTER_REST {
 			$dd  = $h['detail'];
 			$rid = is_array( $dd ) ? (string) ( $dd['rule'] ?? '' ) : '';
 			if ( '' !== $rid && ! isset( $when[ $rid ] ) && ZTER_Rules::stage( $dd['stage'] ?? 'stub' ) === $st ) {
-				$when[ $rid ] = array( 'at' => (string) $h['changed_at'], 'by' => zter_initials( (int) $h['changed_by'] ) ?: '#' . (int) $h['changed_by'], 'live' => ! empty( $dd['live'] ) );
+				$when[ $rid ] = array( 'at' => (string) $h['changed_at'], 'by' => zter_short( (int) $h['changed_by'] ), 'live' => ! empty( $dd['live'] ) );
 			}
 		}
 		$team = array();
@@ -355,7 +371,7 @@ class ZTER_REST {
 			$pool = array();
 			if ( 'territory' === $r['who'] ) {
 				foreach ( $all as $uid => $zips ) {
-					if ( zter_is_team_member( $uid ) && ( ! $r['zips'] || array_intersect( $r['zips'], $zips ) ) ) {
+					if ( zter_is_team_member( $uid ) && ( ! $r['zips'] || ZTER_Area::meet( $r['zips'], $zips ) ) ) {
 						$pool[] = (int) $uid;
 					}
 				}
@@ -423,8 +439,8 @@ class ZTER_REST {
 			}
 			if ( ! empty( $r['with_rest'] ) ) {
 				$warn[] = 'install' === $st
-					? 'With other work on the job, this rule suggests two installers ("' . ( zter_initials( (int) $r['person'] ) ?: '?' ) . ' & …", the second from the rules below it). An asking app that shows one installer gets no suggestion for those jobs.'
-					: 'With other work on the stub, this rule writes two people ("' . ( zter_initials( (int) $r['person'] ) ?: '?' ) . ' & …"). An asking app that writes one person keeps its own pick for those stubs.';
+					? 'With other work on the job, this rule suggests two people ("' . ( zter_initials( (int) $r['person'] ) ?: '?' ) . ' & …", the second from the rules below it). An asking app that shows one person gets no suggestion for those jobs.'
+					: 'With other work on the stub (the estimate without prices yet), this rule writes two people ("' . ( zter_initials( (int) $r['person'] ) ?: '?' ) . ' & …"). An asking app that writes one person keeps its own pick for those stubs.';
 			}
 			$w = $week[ $r['id'] ] ?? array( 'decided' => 0, 'differ' => 0, 'live' => 0 );
 			$out[] = array(
@@ -456,7 +472,7 @@ class ZTER_REST {
 	}
 
 	public static function save_settings( WP_REST_Request $req ) {
-		$s = ZTER_DB::save_settings( array( 'peers_visible' => (bool) $req->get_param( 'peers_visible' ), 'reviewers' => (array) $req->get_param( 'reviewers' ) ), self::me() );
+		$s = ZTER_DB::save_settings( array( 'peers_visible' => (bool) $req->get_param( 'peers_visible' ), 'reviewers' => (array) $req->get_param( 'reviewers' ), 'areas_by' => $req->get_param( 'areas_by' ) ), self::me() );
 		return array( 'ok' => true, 'settings' => $s );
 	}
 
@@ -522,7 +538,7 @@ class ZTER_REST {
 		return array(
 			'id' => $d['id'], 'at' => $d['created_at'], 'test' => (bool) $d['is_test'], 'label' => $d['label'], 'stage' => $st,
 			'seller' => ! empty( $d['seller_user_id'] ) ? zter_initials( (int) $d['seller_user_id'] ) : '',
-			'asker' => zter_initials( $d['asker_id'] ), 'zip' => $d['zip'], 'zipFrom' => $d['zip_from'],
+			'asker' => zter_initials( $d['asker_id'] ), 'zip' => ZTER_Area::show( $d['zip'] ), 'zipFrom' => $d['zip_from'],
 			'kinds' => array_map( function ( $k ) use ( $abs ) { return array( 'key' => $k, 'label' => ZTER_Kinds::stored_label( $k, $abs ) ); }, $d['kinds'] ),
 			'kindState' => $d['kind_state'], 'lines' => $notes,
 			'ruleId' => $d['rule_id'], 'ruleNo' => $no, 'ruleVersion' => $d['rule_version'], 'sentence' => $sentence,
@@ -533,7 +549,7 @@ class ZTER_REST {
 			'candidates' => $cands, 'hiddenCandidates' => $hidden, 'trail' => self::trail_for( $d['trail'], zter_is_admin( $viewer ) ),
 			'refer' => (int) ( $d['refer'] ?? 0 ), // 1 shadow, 2 live: outside every service area
 			'applied' => $d['applied_at'], 'doc' => $d['applied_doc'], 'notice' => $d['notice'],
-			'confirmed' => self::confirmed_words( $d ), // the installer the salesperson said Yes (or Another) to; each part ("AB & CD", "AB & …")
+			'confirmed' => self::confirmed_words( $d ), // who the salesperson said Yes (or Another) to; each part ("AB & CD", "AB & …")
 			'confirmedDone' => count( array_filter( (array) ( $d['confirmed_people'] ?? array() ) ) ) >= max( 1, count( (array) ( $d['live_people'] ?? array() ) ) ) || ( empty( $d['confirmed_people'] ) && ! empty( $d['confirmed_user_id'] ) && count( (array) ( $d['live_people'] ?? array() ) ) < 2 ),
 			'note' => '' !== $d['note_reason'] ? array( 'by' => zter_initials( $d['note_by'] ), 'to' => $d['note_to'] ? zter_initials( $d['note_to'] ) : '', 'reason' => $d['note_reason'], 'at' => $d['note_at'] ) : null,
 		);
@@ -545,12 +561,9 @@ class ZTER_REST {
 	 * where that person is never sent.
 	 */
 	public static function trail_for( array $trail, $admin ) {
-		if ( $admin ) {
-			return array_values( $trail );
-		}
 		$out = array();
 		foreach ( $trail as $t ) {
-			if ( false === strpos( (string) $t, ZTER_Rules::NOGO_MARK ) ) {
+			if ( $admin || false === strpos( (string) $t, ZTER_Rules::NOGO_MARK ) ) {
 				$out[] = (string) $t;
 			}
 		}
@@ -627,7 +640,7 @@ class ZTER_REST {
 			return self::err( __( 'That person was not looked at for this decision.', 'zorderz' ), 404 );
 		}
 		if ( ! zter_can_see_roles_row( self::me(), $uid ) ) {
-			return self::err( __( 'Team Roles shows that person\'s notes only to them, their crew lead and the admin tier.', 'zorderz' ), 403 );
+			return self::err( __( 'Team Roles shows that person\'s notes only to them, their crew lead, and administrators.', 'zorderz' ), 403 );
 		}
 		$abs = ZTER_Kinds::abilities();
 		$out = array();
@@ -681,7 +694,7 @@ class ZTER_REST {
 		return array( 'ok' => true );
 	}
 
-	/** Who was confirmed, each part of a two-installer job ("AB & CD"; "AB & …" while the second is open). */
+	/** Who was confirmed, each part of a job for two people ("AB & CD"; "AB & …" while the second is open). */
 	private static function confirmed_words( array $d ) {
 		$cp = array_values( (array) ( $d['confirmed_people'] ?? array() ) );
 		if ( ! $cp ) {
@@ -711,7 +724,7 @@ class ZTER_REST {
 			return self::err( __( 'Pick a salesperson on the team.', 'zorderz' ) );
 		}
 		list( , $rec ) = ZTER_Rules::route( array(
-			'zip' => (string) $req->get_param( 'zip' ), 'reference' => (string) $req->get_param( 'reference' ), 'lines' => array_slice( $lines, 0, 60 ),
+			'zip' => (string) $req->get_param( 'zip' ), 'city' => (string) $req->get_param( 'zip' ), 'reference' => (string) $req->get_param( 'reference' ), 'lines' => array_slice( $lines, 0, 60 ),
 			'default_initials' => (string) $req->get_param( 'default' ), 'asker_id' => self::me(), 'dry' => true,
 			'stage' => $st, 'seller_user_id' => $seller, 'pairs' => true,
 		) );
@@ -746,8 +759,8 @@ class ZTER_REST {
 	public static function history( WP_REST_Request $req ) {
 		$h = ZTER_DB::history( (int) ( $req->get_param( 'limit' ) ?: 50 ), (int) $req->get_param( 'before' ) );
 		foreach ( $h['rows'] as &$r ) {
-			$r['by']     = zter_initials( $r['changed_by'] ) ?: ( $r['changed_by'] ? '#' . $r['changed_by'] : 'setup' );
-			$r['person'] = $r['user_id'] ? ( zter_initials( $r['user_id'] ) ?: '#' . $r['user_id'] ) : '';
+			$r['by']     = $r['changed_by'] ? zter_short( $r['changed_by'] ) : 'setup';
+			$r['person'] = $r['user_id'] ? zter_short( $r['user_id'] ) : '';
 		}
 		unset( $r );
 		return $h;

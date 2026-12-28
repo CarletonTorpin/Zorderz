@@ -12,22 +12,29 @@
  *      (ZDZ_Compensation::plan_by_code). Reserved place/source tokens are never people. Two or
  *      more resolved codes make a shared job, split by ZCC_Split.
  *   2. A rep override row (ZCC_Rep_Overrides) — a person's explicit assignment — when the
- *      document has no code that resolves, or to settle a disagreement (below).
+ *      document has no code that resolves, or to settle a disagreement (below). It wins over the
+ *      codes on the document too, when they are the very ones the administrator read as they
+ *      gave the sale away; with other codes the sale waits (ZCC_Held).
  *   3. A recorded assignment from another app (the estimate's salesperson, a confirmed
  *      Territories decision), answered on the `zcc_attribution_people` filter. Used when there
  *      is no document code and no override; exactly one person is required.
+ *      The salesperson of the estimate the invoice was made from is such a record when the business
+ *      says so (ZDZ_Compensation::attribution()['source'] is `code_or_estimate`; every site starts
+ *      with `code`). Of it: who has no pay plan is paid nothing, and an invoice a month locked for
+ *      somebody else is not given on by itself. Words in brackets that are no code of anybody's and
+ *      are not written in capitals, "(new)", do not stand in the way of it.
  *   If the document names people and a recorded assignment names only others, the records
- *   disagree: a review item, unless an override row settles it.
+ *   disagree: a review item, unless an override row settles it. If it names only
+ *   some of the people who are recorded, it is paid by the document, and waits (ZCC_Held).
  *
  * INSTALL (piece-rate pay):
  *   1. The job's confirmed installer(s), answered on `zcc_attribution_people` with role
  *      'install' (the Jobs app's confirmed installer, a Territories install decision). Two
  *      installers are paid only when each entry says which items are theirs (`items`);
  *      otherwise the job is a review item.
- *   2. With no recorded installer, the Core piece-rate mode (`per_job`) makes the job a review
- *      item. A business that sets the mode `company_wide` gives such a job to the piece worker
- *      only when exactly one person is configured as a piece worker. Two or more: a review
- *      item (never split, never paid twice).
+ *   2. With no recorded installer the job is a review item (the mode `per_job`, which every site
+ *      starts with). In the mode `company_wide` it goes to its piece worker when there is no
+ *      doubt who that is, and is a review item otherwise (never split, never paid twice).
  *   Team Roles, when in use (at least one mark exists), must mark the installer "Can" install
  *   each item; units of an item they are not marked for are withheld for review
  *   (ZCC_Installer_Pay). With no marks at all the check is skipped and the pay screen says so.
@@ -47,12 +54,35 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZCC_Attribution {
 
 	/**
-	 * Tests install a callable( int $invoice_id ) => string override code here. Production
-	 * leaves it null and reads ZCC_Rep_Overrides.
+	 * Tests install a callable( int $invoice_id ) => string override code, or { code, user_id, over },
+	 * here. Production leaves it null and reads ZCC_Rep_Overrides.
 	 *
 	 * @var callable|null
 	 */
 	public static $override_lookup = null;
+
+	/** Tests install a callable( array $asks ) => array here, in place of ZEST_Salesperson::who_sold(). @var callable|null */
+	public static $who_sold = null;
+
+	/** How many invoices are asked about at once. */
+	const ASK = 500;
+
+	/** @var array<int,int> invoice id => the salesperson of the estimate behind it, 0 for nobody. Read by ready(). */
+	private static $made = [];
+
+	/** @var array<int,int[]> invoice id => the people a month locked it for. Read by ready(). */
+	private static $locked = [];
+
+	/** Forget what was read (tests). */
+	public static function flush(): void {
+		self::$made   = [];
+		self::$locked = [];
+	}
+
+	/** Does an invoice without a code belong to the salesperson of its estimate here? */
+	public static function by_estimate(): bool {
+		return class_exists( 'ZDZ_Compensation' ) && 'code_or_estimate' === ( ZDZ_Compensation::attribution()['source'] ?? 'code' );
+	}
 
 	/**
 	 * Who this invoice's money is for, in one role.
@@ -60,8 +90,9 @@ class ZCC_Attribution {
 	 * @param array  $inv  A normalised invoice (ZCC_FreshBooks::normalize_invoice()).
 	 * @param string $role 'sale' | 'install'.
 	 * @return array{ role:string, status:string, people:int[], items:array, codes:string[],
-	 *   unresolved_codes:string[], source:string, reason:string }
+	 *   unresolved_codes:string[], source:string, reason:string, recorded:int[] }
 	 *   status: one | shared | none | ambiguous. Only one and shared pay anyone.
+	 *   recorded: whom other records name for a sale that goes by the codes on the document.
 	 */
 	public static function resolve( array $inv, string $role = 'sale' ): array {
 		$role = 'install' === $role ? 'install' : 'sale';
@@ -74,6 +105,7 @@ class ZCC_Attribution {
 			'unresolved_codes' => [],
 			'source'           => '',
 			'reason'           => '',
+			'recorded'         => [],
 		];
 		$external = self::external( $inv, $role );
 
@@ -85,6 +117,9 @@ class ZCC_Attribution {
 		$reserved = class_exists( 'ZDZ_Compensation' ) ? array_map( 'strtoupper', (array) ( ZDZ_Compensation::attribution()['reserved_tokens'] ?? [] ) ) : [];
 		$codes    = class_exists( 'ZCC_Split' ) ? ZCC_Split::normalize_codes( (array) ( $inv['salesperson_codes'] ?? [] ) ) : [];
 		$codes    = array_values( array_diff( $codes, $reserved ) );
+		if ( self::by_estimate() && isset( $inv['codes_in_capitals'] ) ) {
+			$codes = array_values( array_filter( $codes, static function ( $c ) use ( $inv ) { return in_array( $c, $inv['codes_in_capitals'], true ) || self::party_for_code( $c ) > 0; } ) );
+		}
 		$doc      = [];
 		$doc_codes = [];
 		foreach ( $codes as $c ) {
@@ -101,15 +136,23 @@ class ZCC_Attribution {
 		$out['codes'] = $doc_codes;
 
 		// 2. A person's override row.
-		$ov_code  = self::override_code( (int) ( $inv['invoice_id'] ?? 0 ) );
-		$override = '' !== $ov_code ? self::party_for_code( $ov_code ) : 0;
+		$given    = self::given( (int) ( $inv['invoice_id'] ?? 0 ) );
+		$override = $given['user_id'];
+		$nobody   = $override > 0 && empty( ZDZ_Compensation::get_plan( $override )['configured'] );   // whom it was given to has no pay plan any more
 
 		// 3. A recorded assignment from another app.
 		$ext = array_values( array_unique( array_column( $external, 'user_id' ) ) );
 
 		if ( $doc ) {
+			if ( $override > 0 && '' !== $given['over'] && ZCC_Rep_Overrides::over( $codes ) === $given['over'] ) {
+				if ( $nobody ) {
+					$out['reason'] = 'given_without_plan';
+					return $out;
+				}
+				return self::one( $out, $override, 'override', 'override_settles' );
+			}
 			if ( $ext && ! array_intersect( $doc, $ext ) ) {
-				if ( $override > 0 ) {
+				if ( $override > 0 && ! $nobody ) {
 					return self::one( $out, $override, 'override', 'override_settles' );
 				}
 				$out['status'] = 'ambiguous';
@@ -121,6 +164,11 @@ class ZCC_Attribution {
 			$out['people'] = $doc;
 			$out['source'] = 'document_code';
 			$out['reason'] = $out['unresolved_codes'] ? 'some_codes_unknown' : '';
+			$out['recorded'] = $ext;
+			return $out;
+		}
+		if ( $nobody ) {
+			$out['reason'] = 'given_without_plan';
 			return $out;
 		}
 		if ( $override > 0 ) {
@@ -131,7 +179,21 @@ class ZCC_Attribution {
 			return $out;
 		}
 		if ( 1 === count( $ext ) ) {
-			return self::one( $out, (int) $ext[0], (string) ( $external[0]['source'] ?? 'recorded' ), '' );
+			$from = (string) ( $external[0]['source'] ?? 'recorded' );
+			if ( 'estimate' === $from ) {
+				if ( empty( ZDZ_Compensation::get_plan( (int) $ext[0] )['configured'] ) ) {
+					$out['reason'] = 'estimate_without_plan';
+					return $out;
+				}
+				$others = array_diff( self::$locked[ (int) ( $inv['invoice_id'] ?? 0 ) ] ?? [], $ext );
+				if ( $others ) {
+					$out['status'] = 'ambiguous';
+					$out['people'] = array_values( array_merge( $ext, $others ) );
+					$out['reason'] = 'locked_for_another';
+					return $out;
+				}
+			}
+			return self::one( $out, (int) $ext[0], $from, '' );
 		}
 		if ( count( $ext ) > 1 ) {
 			$out['status'] = 'ambiguous';
@@ -217,6 +279,7 @@ class ZCC_Attribution {
 	public static function partition( array $invoices, int $party_id ): array {
 		$matched = [];
 		$review  = [];
+		self::ready( $invoices );
 		foreach ( $invoices as $inv ) {
 			if ( ! is_array( $inv ) ) {
 				continue;
@@ -243,9 +306,11 @@ class ZCC_Attribution {
 		return [
 			'invoice_id'     => (int) ( $inv['invoice_id'] ?? 0 ),
 			'invoice_number' => (string) ( $inv['invoice_number'] ?? '' ),
+			'estimate_number' => (string) ( $inv['estimate_number'] ?? '' ),
 			'role'           => (string) $res['role'],
 			'status'         => (string) $res['status'],
 			'reason'         => (string) $res['reason'],
+			'month'          => substr( ZCC_FreshBooks::day_of( $inv, 'paid' ), 0, 7 ),
 			'people'         => array_map( 'intval', (array) $res['people'] ),
 			'codes'          => array_values( array_merge( (array) $res['codes'], (array) $res['unresolved_codes'] ) ),
 		];
@@ -254,13 +319,21 @@ class ZCC_Attribution {
 	/** What each review reason means, for the screens. */
 	public static function reason_text( string $reason ): string {
 		$t = [
-			'no_attribution'        => __( 'No salesperson code, override or recorded salesperson: nobody is paid until one is set.', 'zorderz' ),
-			'unknown_code'          => __( 'The code on the invoice matches nobody with a plan: nobody is paid until it is fixed or overridden.', 'zorderz' ),
-			'document_disagrees'    => __( 'The invoice code and the recorded salesperson are different people: nobody is paid until a person settles it with an override.', 'zorderz' ),
+			'no_attribution'        => __( 'It names no salesperson: nobody is paid until a person says whose sale it is.', 'zorderz' ),
+			'unknown_code'          => __( 'The code on it belongs to nobody with a pay plan: nobody is paid until a person says whose sale it is.', 'zorderz' ),
+			'document_disagrees'    => __( 'The invoice code and the recorded salesperson are different people: nobody is paid until a person says whose sale it is.', 'zorderz' ),
+			'estimate_without_plan' => __( 'No salesperson code, and whoever the estimate names has no pay plan: nobody is paid until a person settles it.', 'zorderz' ),
+			'locked_for_another'    => __( 'The estimate names somebody else now than when a month was locked with this sale: nobody else is paid on it until a person settles it.', 'zorderz' ),
 			'several_people'        => __( 'More than one person is recorded for this sale: nobody is paid until a person settles it.', 'zorderz' ),
-			'no_installer'          => __( 'No installer is recorded for this job: its units are not paid until one is.', 'zorderz' ),
-			'several_installers'    => __( 'Two installers are recorded without saying whose items are whose: the units are not paid until a person settles it.', 'zorderz' ),
-			'several_piece_workers' => __( 'More than one piece worker could have done this job: its units are not paid until an installer is recorded.', 'zorderz' ),
+			'no_installer'          => __( 'No installer is recorded for this job: its units are not counted until one is.', 'zorderz' ),
+			'several_installers'    => __( 'Two installers are recorded without saying whose items are whose: the units are not counted until a person settles it.', 'zorderz' ),
+			'several_piece_workers' => __( 'More than one piece worker could have done this job: its units are not counted until an installer is recorded.', 'zorderz' ),
+			'booked_as_money'       => __( 'A line names this item but was read as a fee, a tip or a refund, so it counts no piece and pays nobody. If it is a sale, word the line without that term.', 'zorderz' ),
+			'unclear_number'        => __( 'A line counts no piece of this item: how many it sells can be read two ways, it may not sell them (a deposit, a balance, a delivery, an installation, a repair), it names something that is not in the catalog as well, or it has no price and says more pieces than the priced lines sell. Word the lines so that they say one number, or set the quantity.', 'zorderz' ),
+			'check_count'           => __( 'What a line sold, or how many, is not sure, so its pieces wait until an administrator lets them count, or not.', 'zorderz' ),
+			'given_without_plan'    => __( 'An administrator gave it to somebody who has no pay plan any more: nobody is paid until a person says whose sale it is.', 'zorderz' ),
+			'to_lock'               => __( 'It is settled, and its month is over without it. Open that month in Commission and lock it, again if it was locked before: then it is in it.', 'zorderz' ),
+			'in_question'           => __( 'Something about this sale is in question, so nothing is paid on it until an administrator has looked at it.', 'zorderz' ),
 			'not_marked'            => __( 'The installer is not marked able to install this item in Team Roles: those units are held for review.', 'zorderz' ),
 		];
 		return $t[ $reason ] ?? __( 'Needs a person to look.', 'zorderz' );
@@ -271,22 +344,34 @@ class ZCC_Attribution {
 		if ( ! class_exists( 'ZDZ_Compensation' ) ) {
 			return 0;
 		}
-		$plan = ZDZ_Compensation::plan_by_code( strtoupper( trim( $code ) ) );
+		$plan = ZDZ_Compensation::plan_by_code( $code );
 		return is_array( $plan ) ? (int) ( $plan['party_id'] ?? 0 ) : 0;
 	}
 
+	/**
+	 * What an administrator said of this sale by hand.
+	 *
+	 * @return array{code:string,user_id:int,over:string,by_code:bool} user_id 0: nothing, or a code that nobody has (any more);
+	 *         by_code: only a code was kept, so the person is whoever has it now
+	 */
+	public static function given( int $invoice_id ): array {
+		$row = null;
+		if ( $invoice_id > 0 && is_callable( self::$override_lookup ) ) {
+			$row = call_user_func( self::$override_lookup, $invoice_id );
+		} elseif ( $invoice_id > 0 && isset( $GLOBALS['wpdb'] ) && is_object( $GLOBALS['wpdb'] ) && class_exists( 'ZCC_Rep_Overrides' ) ) {
+			$row = ZCC_Rep_Overrides::given( $invoice_id );
+		}
+		$row  = is_array( $row ) ? $row : [ 'code' => $row ];
+		$code = ZDZ_Compensation::code_key( $row['code'] ?? '' );
+		$uid  = (int) ( $row['user_id'] ?? 0 );
+		return [ 'code' => $code, 'user_id' => $uid > 0 ? $uid : ( '' !== $code ? self::party_for_code( $code ) : 0 ), 'over' => (string) ( $row['over'] ?? '' ), 'by_code' => $uid <= 0 ];
+	}
+
+	/** The code of whom a sale was given to by hand, the one they have now; '' when it was given to nobody. */
 	private static function override_code( int $invoice_id ): string {
-		if ( $invoice_id <= 0 ) {
-			return '';
-		}
-		if ( is_callable( self::$override_lookup ) ) {
-			return strtoupper( trim( (string) call_user_func( self::$override_lookup, $invoice_id ) ) );
-		}
-		global $wpdb;
-		if ( ! is_object( $wpdb ) || ! class_exists( 'ZCC_Rep_Overrides' ) ) {
-			return '';
-		}
-		return ZCC_Rep_Overrides::get_code( $invoice_id );
+		$given = self::given( $invoice_id );
+		$now   = $given['by_code'] ? '' : ZDZ_Compensation::code_key( ZDZ_Compensation::get_plan( $given['user_id'] )['code'] ?? '' );
+		return '' !== $now ? $now : $given['code'];
 	}
 
 	/** Configured piece workers' party ids. */
@@ -321,6 +406,92 @@ class ZCC_Attribution {
 	}
 
 	/**
+	 * Read who made the estimates behind these invoices, and whom a month locked them for, in a few queries for all of them.
+	 * resolve() reads by itself what was not read here. Nothing is read while only a code on the invoice counts.
+	 *
+	 * @param array $invoices Normalised invoices.
+	 */
+	public static function ready( array $invoices ): void {
+		if ( ! self::by_estimate() ) {
+			return;
+		}
+		$ask = [];
+		foreach ( $invoices as $inv ) {
+			$id = is_array( $inv ) ? (int) ( $inv['invoice_id'] ?? 0 ) : 0;
+			if ( $id > 0 && ! isset( self::$made[ $id ] ) ) {
+				$ask[ $id ] = [ 'number' => (string) ( $inv['invoice_number'] ?? '' ), 'estimate_number' => (string) ( $inv['estimate_number'] ?? '' ) ];
+			}
+		}
+		$who = self::$who_sold ?? ( class_exists( 'ZEST_Salesperson' ) && method_exists( 'ZEST_Salesperson', 'who_sold' ) ? [ 'ZEST_Salesperson', 'who_sold' ] : null );
+		foreach ( $who ? array_chunk( $ask, self::ASK, true ) : [] as $some ) {
+			try {
+				$got = (array) call_user_func( $who, $some );
+			} catch ( \Throwable $e ) {
+				$got = [];   // nobody is named, so the sale waits for a person
+			}
+			foreach ( $some as $id => $x ) {
+				self::$made[ $id ] = (int) ( $got[ $id ]['user_id'] ?? 0 );
+			}
+			self::$locked = ZCC_Ledger::locked_for( array_keys( array_filter( array_intersect_key( self::$made, $some ) ) ) ) + self::$locked;
+		}
+	}
+
+	/** ready() for invoices as the billing system has them. */
+	public static function ready_docs( array $docs ): void {
+		self::ready( ! self::by_estimate() ? [] : array_map( static function ( $d ) {
+			$d = is_array( $d ) ? $d : [];
+			return [ 'invoice_id' => (int) ( $d['id'] ?? $d['invoiceid'] ?? 0 ), 'invoice_number' => (string) ( $d['invoice_number'] ?? '' ), 'estimate_number' => (string) ( $d['estimate_number'] ?? '' ) ];
+		}, $docs ) );
+	}
+
+	/** The estimate's answer on `zcc_attribution_people`: its salesperson, where the business counts that. */
+	public static function estimate_people( $people, $inv, $role ) {
+		$people = is_array( $people ) ? $people : [];
+		$id     = is_array( $inv ) ? (int) ( $inv['invoice_id'] ?? 0 ) : 0;
+		if ( 'sale' !== $role || $id <= 0 || ! self::by_estimate() ) {
+			return $people;
+		}
+		if ( ! isset( self::$made[ $id ] ) ) {
+			self::ready( [ $inv ] );
+		}
+		if ( ! empty( self::$made[ $id ] ) ) {
+			$people[] = [ 'user_id' => self::$made[ $id ], 'source' => 'estimate' ];
+		}
+		return $people;
+	}
+
+	/**
+	 * The code of whoever an invoice without one belongs to, for a list that keeps codes (the sales figures of the chat and of
+	 * the home screen): the one a person gave it to, else, where the business counts more than two to four letters from A to
+	 * Z on the invoice, Commission's own answer. '' when it waits for a person.
+	 *
+	 * @param array $doc The invoice as the billing system has it.
+	 */
+	public static function given_code( int $invoice_id, array $doc = [] ): string {
+		$code = self::override_code( $invoice_id );
+		if ( '' !== $code || ! $doc || ! self::says_more() ) {
+			return $code;
+		}
+		$res   = self::resolve( ZCC_FreshBooks::normalize_invoice( $doc ), 'sale' );
+		$codes = [];
+		foreach ( in_array( $res['status'], [ 'one', 'shared' ], true ) ? $res['people'] : [] as $uid ) {
+			$codes[] = ZDZ_Compensation::code_key( ZDZ_Compensation::get_plan( (int) $uid )['code'] ?? '' );
+		}
+		return implode( '/', array_filter( $codes, 'strlen' ) );
+	}
+
+	/** Does an invoice belong to somebody here by more than two to four letters from A to Z in brackets on it? */
+	private static function says_more(): bool {
+		return self::by_estimate() || 'letters' !== ( ZDZ_Compensation::attribution()['codes'] ?? 'letters' );
+	}
+
+	/** What the answers go by, for a list that has to be read again when it changes; '' as every site starts. */
+	public static function version(): string {
+		$a = ZDZ_Compensation::attribution();
+		return self::says_more() ? $a['source'] . '.' . $a['codes'] : '';
+	}
+
+	/**
 	 * The Territories answer on `zcc_attribution_people`: a decision a person or the estimate
 	 * app confirmed (confirmed_user_id), for the estimate this invoice carries, the latest one,
 	 * never a test and never a shadow guess. Stage 'stub' answers the sale, 'install' the job.
@@ -334,7 +505,7 @@ class ZCC_Attribution {
 		if ( '' === $doc ) {
 			$doc = trim( (string) ( $inv['reference'] ?? '' ) );
 		}
-		if ( '' === $doc || ! preg_match( '/^[A-Za-z0-9-]{1,40}$/', $doc ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $doc ) ) {
 			return $people;
 		}
 		global $wpdb;

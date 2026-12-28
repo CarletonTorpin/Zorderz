@@ -106,9 +106,8 @@
    trigger style recalcs inside the game subtree on every frame. isolation
    creates a local stacking context so compositing stays local. transform-origin
    + transition support the JS scale-to-fit (scaling the wrap, not the canvas
-   backing buffer, keeps per-frame pixel work unchanged and keeps the pause
-   banner aligned; getBoundingClientRect reports the post-transform box so input
-   mapping needs no changes). */
+   backing buffer, keeps per-frame pixel work unchanged; getBoundingClientRect
+   reports the post-transform box, so input mapping needs nothing). */
 .zg-canvas-wrap {
 	position: relative;
 	border-radius: 12px;
@@ -158,27 +157,6 @@
 /* Honour reduced-motion: the fit still applies, just without the animation. */
 @media (prefers-reduced-motion: reduce) {
 	.zg-canvas-wrap { transition: none; }
-}
-
-/* ── Pause banner ── */
-.zg-pause-banner {
-	position: absolute;
-	top: 50%;
-	left: 50%;
-	transform: translate(-50%, -50%);
-	background: rgba(0,0,0,0.55);
-	color: #fff;
-	padding: 5px 16px;
-	border-radius: 8px;
-	font-size: 12px;
-	font-weight: 500;
-	pointer-events: none;
-	opacity: 0;
-	transition: opacity .2s;
-}
-
-.zg-pause-banner.zg--show {
-	opacity: 1;
 }
 
 /* ── Scores table ── */
@@ -257,9 +235,9 @@
 	border-color: rgba(0,0,0,0.15);
 }
 
-/* ── Sunlight / Game Boy DMG mode ── */
+/* ── Sunlight mode ── */
 [data-theme="sunlight"] .zg-wrap {
-	font-family: monospace; /* Authentic retro feel */
+	font-family: monospace;
 }
 [data-theme="sunlight"] .zg-hud {
 	font-size: 15px;

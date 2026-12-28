@@ -1,51 +1,26 @@
 <?php
 /**
- * Zorderz Leads - Admin Settings Class
- * 
- * FILE: class-zl-admin.php
- * VERSION: 1.2.1
- * 
- * ARCHITECTURE CONTEXT:
- * This file handles the WordPress admin interface for configuring Zorderz Leads.
- * It manages API credentials (FreshBooks, Nutshell CRM, Poe AI), batch processing parameters,
- * and salesperson territory mapping.
- * 
- * BUSINESS CONTEXT:
- * Built for the business. Manages settings to connect their FreshBooks invoicing
- * to their Nutshell CRM pipeline, using the shared AI gateway for data enrichment.
- * 
- * CREDENTIAL SHARING:
- * To prevent duplicate data entry, this plugin attempts to read API credentials from the
- * "Satisfaction Surveys" plugin's wp_options if its own fields are blank.
+ * ZL_Admin: the Leads settings page, the billing sign-in, and who may do what in the widget.
+ *
+ * Logins and keys are kept in Zorderz, Credentials, for every app; Leads reads them there first. The boxes on this page
+ * are for a site that keeps a login of its own for Leads, and disappear for a service that Credentials manages.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-/**
- * Class ZL_Admin
- * 
- * Orchestrates the settings page, option registration, data sanitization/encryption,
- * and the FreshBooks OAuth 2.0 callback flow.
- */
 class ZL_Admin {
 
-    /**
-     * Constructor: Hooks into WordPress admin actions.
-     */
     public function __construct() {
-        // Register the menu items in the WP Admin sidebar
         add_action( 'admin_menu', array( $this, 'add_admin_menu' ) );
-        // Register the settings fields and sanitization callbacks
         add_action( 'admin_init', array( $this, 'register_settings' ) );
-        // Intercept the FreshBooks OAuth redirect callback
+        // The way back from the billing sign-in
         add_action( 'admin_init', array( $this, 'handle_oauth_callback' ) );
         // Connect starts here: it issues the CSRF state, then sends the admin to the billing sign-in.
         add_action( 'admin_post_zl_fb_connect', array( $this, 'handle_fb_connect' ) );
         // The credentials screen can offer a one-click Connect while Leads holds the billing sign-in.
         add_filter( 'zdz_billing_connect_url', array( __CLASS__, 'billing_connect_url' ), 10, 2 );
-        // v1.5.2 — FreshBooks diagnostic test (settings page button)
         add_action( 'wp_ajax_zl_test_freshbooks', array( $this, 'ajax_test_freshbooks' ) );
     }
 
@@ -53,7 +28,6 @@ class ZL_Admin {
      * Adds the main menu page, sub-menu page, and a hidden page for OAuth callbacks.
      */
     public function add_admin_menu() {
-        // Main menu item
         add_menu_page(
             'Leads',
             'Leads',
@@ -63,7 +37,6 @@ class ZL_Admin {
             'dashicons-groups',
             51
         );
-        // Visible settings submenu (mirrors main menu)
         add_submenu_page(
             'zl-settings',
             'Settings',
@@ -72,89 +45,36 @@ class ZL_Admin {
             'zl-settings',
             array( $this, 'settings_page_html' )
         );
-        // Hidden OAuth callback endpoint (no UI rendered, handled in admin_init)
+        // Where the billing sign-in comes back to; handled in admin_init, never shown
         add_submenu_page( '', 'OAuth Callback', 'OAuth Callback', 'manage_options', 'zl-callback', '__return_false' );
     }
 
     // ── Encryption helpers ──────────────────────────────────────────
 
-    /**
-     * Encrypts sensitive data (API keys, secrets) using AES-256-CBC.
-     * Uses the WordPress 'auth' salt as the encryption key.
-     * 
-     * @param string $data The plaintext data to encrypt.
-     * @return string The encrypted string, or empty if input was empty.
-     */
+    /** A key or a secret as the options table keeps it: AES-256-CBC, with the site's auth salt as its key. */
     private function encrypt( $data ) {
         if ( empty( $data ) ) return '';
         $key = wp_salt( 'auth' );
-        // Generate a 16-byte IV from the hash of the key
         $iv  = substr( hash( 'sha256', $key ), 0, 16 );
         return openssl_encrypt( $data, 'AES-256-CBC', $key, 0, $iv );
     }
 
-    /**
-     * Decrypts sensitive data encrypted by $this->encrypt().
-     * 
-     * @param string $data The encrypted data.
-     * @return string|false The decrypted plaintext, or empty/false on failure.
-     */
-    private function decrypt( $data ) {
-        if ( empty( $data ) ) return '';
-        $key = wp_salt( 'auth' );
-        $iv  = substr( hash( 'sha256', $key ), 0, 16 );
-        return openssl_decrypt( $data, 'AES-256-CBC', $key, 0, $iv );
-    }
-
-    // ── Credential sharing: get value from our options or fall back to survey plugin ──
-
-    /**
-     * Retrieves a plaintext option, falling back to the Survey plugin's option if empty.
-     * 
-     * @param string $zl_key    This plugin's option key.
-     * @param string $survey_key The Survey plugin's option key.
-     * @param mixed  $default    Default value if neither exists.
-     * @return mixed The resolved option value.
-     */
-    public static function get_shared_option( $zl_key, $survey_key, $default = '' ) {
-        // The platform's copy first (Core settings), so this app's own copies can retire.
+    // ── Reading a login or a key ────────────────────────────────────
+    /** A login or an id kept as it is: the platform's (Credentials), else the one saved on this page, else ''. */
+    public static function get_shared_option( $zl_key ) {
         $core = self::core_first( $zl_key );
         if ( '' !== $core ) return $core;
-        // The Nutshell login email Zorderz → Credentials manages wins.
         if ( 'zl_ns_email' === $zl_key ) {
             $managed = self::managed_nutshell();
             if ( null !== $managed ) return $managed['email'];
         }
-        $val = get_option( $zl_key, '' );
-        if ( ! empty( $val ) ) return $val;
-        return get_option( $survey_key, $default );
+        return get_option( $zl_key, '' );
     }
 
-    /**
-     * Retrieves an encrypted option string, falling back to the Survey plugin.
-     * 
-     * @param string $zl_key    This plugin's option key.
-     * @param string $survey_key The Survey plugin's option key.
-     * @return string The encrypted string.
-     */
-    public static function get_shared_encrypted( $zl_key, $survey_key ) {
-        $val = get_option( $zl_key, '' );
-        if ( ! empty( $val ) ) return $val; // Already encrypted
-        return get_option( $survey_key, '' ); // Survey plugin's encrypted value
-    }
-
-    /**
-     * Retrieves and decrypts a shared option.
-     * 
-     * @param string $zl_key    This plugin's option key.
-     * @param string $survey_key The Survey plugin's option key.
-     * @return string The decrypted plaintext.
-     */
-    public static function decrypt_shared( $zl_key, $survey_key ) {
-        // The platform's copy first (Core settings), so this app's own copies can retire.
+    /** A key or a secret, readable: the platform's (Credentials), else the one saved on this page, else ''. */
+    public static function decrypt_shared( $zl_key ) {
         $core = self::core_first( $zl_key );
         if ( '' !== $core ) return $core;
-        // The key Zorderz → Credentials manages wins.
         if ( 'zl_poe_api_key' === $zl_key ) {
             $managed = self::managed_key( 'poe' );
             if ( '' !== $managed ) return $managed;
@@ -162,13 +82,11 @@ class ZL_Admin {
             $managed = self::managed_nutshell();
             if ( null !== $managed ) return $managed['api_key'];
         }
-        $encrypted = self::get_shared_encrypted( $zl_key, $survey_key );
-        if ( empty( $encrypted ) ) return '';
+        $sealed = get_option( $zl_key, '' );
+        if ( empty( $sealed ) ) return '';
         $key = wp_salt( 'auth' );
-        $iv  = substr( hash( 'sha256', $key ), 0, 16 );
-        return openssl_decrypt( $encrypted, 'AES-256-CBC', $key, 0, $iv );
+        return openssl_decrypt( $sealed, 'AES-256-CBC', $key, 0, substr( hash( 'sha256', $key ), 0, 16 ) );
     }
-
     // ── keys managed by Zorderz → Credentials ──
 
     /** The key Zorderz → Credentials manages for $svc, or '' (then use our own). */
@@ -199,7 +117,7 @@ class ZL_Admin {
         return ( '' !== $email && '' !== $key ) ? array( 'email' => $email, 'api_key' => $key ) : null;
     }
 
-    /** True while Zorderz → Credentials manages $svc ('poe' | 'nutshell'); false on an older theme or none. */
+    /** True while Zorderz → Credentials manages $svc ('poe' | 'nutshell'); false without that screen. */
     public static function managed_engaged( string $svc ): bool {
         return class_exists( 'ZDZ_Core_Credentials' ) && is_callable( array( 'ZDZ_Core_Credentials', 'engaged' ) )
             && (bool) ZDZ_Core_Credentials::engaged( $svc );
@@ -304,7 +222,7 @@ class ZL_Admin {
         }
         $client_id = trim( (string) $client_id );
         if ( '' === $client_id ) {
-            $client_id = trim( (string) self::get_shared_option( 'zl_fb_client_id', 'zdz_surveys_fb_client_id' ) );
+            $client_id = trim( (string) self::get_shared_option( 'zl_fb_client_id' ) );
         }
         $auth = self::authorize_url_for( $client_id, (int) get_current_user_id() );
         return '' !== $auth ? $auth : $url;
@@ -330,7 +248,7 @@ class ZL_Admin {
             wp_die( esc_html__( 'Only an admin can connect the billing system.', 'zorderz' ) );
         }
         check_admin_referer( 'zl_fb_connect' );
-        $client_id = self::get_shared_option( 'zl_fb_client_id', 'zdz_surveys_fb_client_id' );
+        $client_id = self::get_shared_option( 'zl_fb_client_id' );
         if ( '' === (string) $client_id ) {
             wp_die( esc_html__( 'Add the billing app\'s Client ID in the Leads settings first.', 'zorderz' ) );
         }
@@ -347,9 +265,7 @@ class ZL_Admin {
      * Registers all WordPress options used by this plugin, including sanitization rules.
      */
     public function register_settings() {
-        // FreshBooks API Settings
-        // While Zorderz → Credentials manages the FreshBooks app
-        // (client id / secret), those two rows are not registered, so saving never writes them.
+        // A login that Zorderz → Credentials manages has no box here and is not registered, so saving never writes it.
         if ( ! self::cred_managed( 'freshbooks' ) ) {
             register_setting( 'zl_options_group', 'zl_fb_client_id' );
             register_setting( 'zl_options_group', 'zl_fb_client_secret', array(
@@ -357,15 +273,14 @@ class ZL_Admin {
             ) );
         }
         register_setting( 'zl_options_group', 'zl_fb_account_id' );
-        // a form rendered while FreshBooks was managed (marker posted) never writes those rows.
+        // The page may have been drawn while Credentials managed a login (it then posts a marker) and be saved after that
+        // ended. Those rows keep their value: options.php would empty them.
         foreach ( array( 'zl_fb_client_id', 'zl_fb_client_secret' ) as $fb_opt ) {
             add_filter( 'pre_update_option_' . $fb_opt, function ( $new, $old ) {
                 return self::managed_posted( 'freshbooks' ) ? $old : $new;
             }, 10, 2 );
         }
 
-        // a form rendered while a key was managed (marker posted) never writes that key's
-        // rows, even if Credentials was undone before it was submitted (options.php would blank them).
         add_filter( 'pre_update_option_zl_poe_api_key', function ( $new, $old ) {
             return self::managed_posted( 'poe' ) ? $old : $new;
         }, 10, 2 );
@@ -375,9 +290,6 @@ class ZL_Admin {
             }, 10, 2 );
         }
 
-        // Nutshell CRM API Settings
-        // while Zorderz → Credentials manages a key, its rows are not registered,
-        // so saving this form never writes them (the theme owns and guards those rows).
         if ( ! self::managed_engaged( 'nutshell' ) ) {
             register_setting( 'zl_options_group', 'zl_ns_email' );
             register_setting( 'zl_options_group', 'zl_ns_api_key', array(
@@ -385,7 +297,6 @@ class ZL_Admin {
             ) );
         }
 
-        // Poe AI Settings
         if ( ! self::managed_engaged( 'poe' ) ) {
             register_setting( 'zl_options_group', 'zl_poe_api_key', array(
                 'sanitize_callback' => array( $this, 'sanitize_encrypted' ),
@@ -393,7 +304,6 @@ class ZL_Admin {
         }
         register_setting( 'zl_options_group', 'zl_ai_model' );
 
-        // Batch processing and filtering settings
         register_setting( 'zl_options_group', 'zl_leads_per_batch', array(
             'sanitize_callback' => 'absint',
         ) );
@@ -404,18 +314,37 @@ class ZL_Admin {
             'sanitize_callback' => 'absint',
         ) );
 
-        // Salespeople configuration (stored as JSON)
         register_setting( 'zl_options_group', 'zl_salespeople', array(
             'sanitize_callback' => array( $this, 'sanitize_salespeople' ),
         ) );
 
-        // Excluded companies list (newline separated)
-        register_setting( 'zl_options_group', 'zl_excluded_companies' );
+        register_setting( 'zl_options_group', ZL_Choices::EXCLUDED_OPTION, array(
+            'sanitize_callback' => 'sanitize_textarea_field',
+        ) );
+        register_setting( 'zl_options_group', ZL_Choices::LINES_OPTION, array(
+            'sanitize_callback' => 'sanitize_textarea_field',
+        ) );
+        register_setting( 'zl_options_group', ZL_Choices::STEPS_OPTION, array(
+            'sanitize_callback' => array( 'ZL_Choices', 'save_steps' ),
+        ) );
+
+        ZL_Sells::register();   // what is sold, the pipelines, the area
+
+        register_setting( 'zl_options_group', ZL_Choices::FIELD_OPTION, array(
+            'sanitize_callback' => 'sanitize_text_field',
+        ) );
+
+        // The CRM tag of a contact who asked not to be emailed; blank: the CRM is not asked (ZL_No_Email)
+        register_setting( 'zl_options_group', ZL_No_Email::TAG_OPTION, array(
+            'type'              => 'string',
+            'default'           => ZL_No_Email::TAG_DEFAULT,
+            'sanitize_callback' => 'sanitize_text_field',
+        ) );
     }
 
     /**
      * Sanitizes and encrypts password/secret fields.
-     * Prevents overwriting the actual encrypted value if the UI submits the '********' mask.
+     * '********' is what the box shows for a value that is there: it keeps that value.
      * 
      * @param string $value The submitted input value.
      * @return string The encrypted value to store in the database.
@@ -423,7 +352,6 @@ class ZL_Admin {
     public function sanitize_encrypted( $value ) {
         if ( empty( $value ) ) return '';
         
-        // If the user didn't change the masked password, keep the existing DB value
         if ( $value === '********' ) {
             $filter = current_filter();
             if ( strpos( $filter, 'fb_client_secret' ) !== false ) return get_option( 'zl_fb_client_secret' );
@@ -431,7 +359,6 @@ class ZL_Admin {
             return get_option( 'zl_ns_api_key' );
         }
         
-        // Otherwise, encrypt the new plaintext value
         return $this->encrypt( $value );
     }
 
@@ -469,17 +396,16 @@ class ZL_Admin {
             $state = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';
             $why   = ZL_OAuth_State::verify( $state, (int) get_current_user_id() );
             if ( '' !== $why ) {
-                error_log( '[ZL] billing sign-in refused: state ' . $why . '.' );
+                error_log( 'Zorderz Leads: billing sign-in refused, state ' . $why . '.' );
                 wp_die( esc_html( ZL_OAuth_State::refusal( $why ) ), esc_html__( 'Sign-in refused', 'zorderz' ), array( 'response' => 403, 'back_link' => true ) );
             }
 
             $code          = sanitize_text_field( $_GET['code'] );
-            $client_id     = self::get_shared_option( 'zl_fb_client_id', 'zdz_surveys_fb_client_id' );
-            $client_secret = self::decrypt_shared( 'zl_fb_client_secret', 'zdz_surveys_fb_client_secret' );
+            $client_id     = self::get_shared_option( 'zl_fb_client_id' );
+            $client_secret = self::decrypt_shared( 'zl_fb_client_secret' );
             $redirect_uri  = admin_url( 'admin.php?page=zl-callback' );
 
-            // Step 1: Exchange authorization code for tokens
-            $token_response = wp_remote_post( 'https://api.freshbooks.com/auth/oauth/token', array(
+            $token_response = wp_remote_post( ZL_FreshBooks::TOKEN_URL, array(
                 'body'    => wp_json_encode( array(
                     'grant_type'    => 'authorization_code',
                     'client_id'     => $client_id,
@@ -491,238 +417,133 @@ class ZL_Admin {
             ) );
 
             if ( is_wp_error( $token_response ) ) {
+                self::go_home_from_signin( __( 'FreshBooks could not be reached. Try again.', 'zorderz' ) );
                 wp_die( 'OAuth Error: ' . esc_html( $token_response->get_error_message() ) );
             }
 
             $token_body = json_decode( wp_remote_retrieve_body( $token_response ), true );
 
-            // Step 2: Store tokens if successful
             if ( isset( $token_body['access_token'] ) ) {
                 update_option( 'zl_fb_access_token', $token_body['access_token'] );
                 if ( isset( $token_body['refresh_token'] ) ) {
                     update_option( 'zl_fb_refresh_token', $token_body['refresh_token'] );
                 }
 
-                // Step 3: Discover the FreshBooks Account ID via the FreshBooks client.
-                // v1.5.1 — Uses the robust discover_account_id() method which handles
-                // multiple business membership formats and reports clear errors.
+                // Which account the invoices are in.
                 try {
                     $fb = new ZL_FreshBooks( $client_id, $client_secret );
                     $fb->set_access_token( $token_body['access_token'] );
                     $discovered_id = $fb->discover_account_id();
                     update_option( 'zl_fb_account_id', $discovered_id );
-                    error_log( 'ZL OAuth: Account ID discovered: ' . $discovered_id );
                 } catch ( \Throwable $e ) {
-                    error_log( 'ZL OAuth: Account ID discovery failed: ' . $e->getMessage() );
-                    // Still redirect — token is saved, user can troubleshoot from settings
+                    error_log( 'Zorderz Leads: the billing account could not be read: ' . $e->getMessage() );
+                    // The sign-in itself is saved; the page says what is missing.
+                    self::go_home_from_signin( __( 'The sign-in is saved, but which account it is could not be read. Open Leads in wp-admin, Settings.', 'zorderz' ) );
                     wp_redirect( admin_url( 'admin.php?page=zl-settings&fb_success=1&fb_warn=' . urlencode( $e->getMessage() ) ) );
                     exit;
                 }
 
+                self::go_home_from_signin();
                 // Redirect back to settings page with success flag
                 wp_redirect( admin_url( 'admin.php?page=zl-settings&fb_success=1' ) );
                 exit;
             } else {
+                self::go_home_from_signin( __( 'FreshBooks did not accept the sign-in. Check the Client ID, the Client Secret, and the redirect address.', 'zorderz' ) );
                 wp_die( 'Failed to retrieve access token.' );
             }
+        } elseif ( isset( $_GET['page'], $_GET['error'] ) && 'zl-callback' === $_GET['page'] && current_user_can( 'manage_options' ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the provider's answer; nothing is changed by it
+            self::go_home_from_signin( __( 'FreshBooks was not connected: the sign-in was turned down there.', 'zorderz' ) );
         }
     }
 
-    // ── FreshBooks diagnostic test (v1.5.2) ──────────────────────
-
     /**
-     * AJAX handler: Test the FreshBooks API connection from the settings page.
-     *
-     * Makes three diagnostic API calls and returns the results:
-     * 1. /users/me — verifies the token and account identity
-     * 2. Invoices query WITHOUT status filter — checks if ANY invoices exist
-     * 3. Invoices query WITH status=4 — checks for paid invoices specifically
-     *
-     * This gives clear, user-visible feedback when the "Test Connection" button
-     * is clicked on the settings page — no error log digging required.
-     *
-     * @since 1.5.2
+     * Back to the app's Settings, with what came of the sign-in, when it began there. Began on a wp-admin page: does
+     * nothing, and that page says it.
+     */
+    private static function go_home_from_signin( string $error = '' ) {
+        $url = method_exists( 'ZDZ_Core_Credentials', 'fb_way_home' ) ? ZDZ_Core_Credentials::fb_way_home( (int) get_current_user_id(), $error ) : '';
+        if ( '' !== $url ) {
+            wp_safe_redirect( $url );
+            exit;
+        }
+    }
+
+    // ── "Test the connection" ───────────────────────────────────────
+    /**
+     * Ask FreshBooks three things and say what came back, a line each: whose account this is, how many paid invoices it has
+     * in the look-back, and whether it gives their lines (without those a search cannot filter by product).
      */
     public function ajax_test_freshbooks() {
         if ( ! current_user_can( 'manage_options' ) ) {
-            wp_send_json_error( 'Unauthorized.' );
+            wp_send_json_error( __( 'Not allowed.', 'zorderz' ) );
         }
         check_ajax_referer( 'zl_settings_nonce', 'nonce' );
 
-        $results = array();
-
-        // Gather credentials
-        $client_id     = self::get_shared_option( 'zl_fb_client_id', 'zdz_surveys_fb_client_id' );
-        $client_secret = self::decrypt_shared( 'zl_fb_client_secret', 'zdz_surveys_fb_client_secret' );
-        $account_id    = self::get_shared_option( 'zl_fb_account_id', 'zdz_surveys_fb_account_id' );
-        $access_token  = self::get_shared_option( 'zl_fb_access_token', 'zdz_surveys_fb_access_token' );
-
-        $results['credentials'] = array(
-            'client_id'    => ! empty( $client_id ) ? substr( $client_id, 0, 12 ) . '...' : '(EMPTY)',
-            'client_secret'=> ! empty( $client_secret ) ? 'set (' . strlen( $client_secret ) . ' chars)' : '(EMPTY)',
-            'account_id'   => ! empty( $account_id ) ? $account_id : '(EMPTY)',
-            'access_token' => ! empty( $access_token ) ? 'set (' . strlen( $access_token ) . ' chars)' : '(EMPTY)',
-            'token_source' => ! empty( get_option( 'zl_fb_access_token', '' ) ) ? 'ZL plugin' : ( ! empty( get_option( 'zdz_surveys_fb_access_token', '' ) ) ? 'Shared from Surveys' : 'NONE' ),
-        );
-
-        if ( empty( $access_token ) ) {
-            $results['error'] = 'No access token found. Click "Connect FreshBooks" first.';
-            wp_send_json_success( $results );
+        $token   = (string) self::get_shared_option( 'zl_fb_access_token' );
+        $account = (string) self::get_shared_option( 'zl_fb_account_id' );
+        if ( '' === $token ) {
+            wp_send_json_success( array( 'lines' => array( array( false, __( 'FreshBooks is not connected yet. Press "Connect FreshBooks" first.', 'zorderz' ) ) ) ) );
         }
+        $ask = function ( $path ) use ( $token ) {
+            $r = wp_remote_get( ZL_FreshBooks::API_BASE . $path, array( 'headers' => array( 'Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json' ), 'timeout' => 30 ) );
+            if ( is_wp_error( $r ) ) {
+                return array( null, $r->get_error_message() );
+            }
+            $code = (int) wp_remote_retrieve_response_code( $r );
+            $body = json_decode( (string) wp_remote_retrieve_body( $r ), true );
+            return 200 === $code && is_array( $body ) ? array( $body['response'] ?? array(), '' ) : array( null, 'HTTP ' . $code );
+        };
+        /* translators: %s: what went wrong */
+        $failed = __( 'FreshBooks did not answer: %s', 'zorderz' );
+        $lines  = array();
 
-        $headers = array(
-            'Authorization' => 'Bearer ' . $access_token,
-            'Content-Type'  => 'application/json',
-        );
-
-        // Test 1: /users/me — verify token and identity
-        $me = wp_remote_get( 'https://api.freshbooks.com/auth/api/v1/users/me', array(
-            'headers' => $headers,
-            'timeout' => 15,
-        ) );
-
-        if ( is_wp_error( $me ) ) {
-            $results['test_identity'] = array( 'status' => 'ERROR', 'message' => $me->get_error_message() );
+        list( $me, $why ) = $ask( '/auth/api/v1/users/me' );
+        if ( null === $me ) {
+            $lines[] = array( false, sprintf( $failed, $why ) . '. ' . __( 'If it says HTTP 401, connect FreshBooks again.', 'zorderz' ) );
         } else {
-            $me_code = wp_remote_retrieve_response_code( $me );
-            $me_body = json_decode( wp_remote_retrieve_body( $me ), true );
-            if ( 200 === (int) $me_code && isset( $me_body['response'] ) ) {
-                $resp = $me_body['response'];
-                $memberships = isset( $resp['business_memberships'] ) ? $resp['business_memberships'] : array();
-                $biz_names = array();
-                $biz_ids   = array();
-                foreach ( $memberships as $m ) {
-                    $b = isset( $m['business'] ) ? $m['business'] : array();
-                    $biz_names[] = isset( $b['name'] ) ? $b['name'] : '(unnamed)';
-                    $biz_ids[]   = isset( $b['account_id'] ) ? $b['account_id'] : ( isset( $b['id'] ) ? $b['id'] : '?' );
-                }
-                $results['test_identity'] = array(
-                    'status'     => 'OK',
-                    'http_code'  => $me_code,
-                    'email'      => isset( $resp['email'] ) ? $resp['email'] : 'N/A',
-                    'businesses' => $biz_names,
-                    'account_ids'=> $biz_ids,
-                    'using_id'   => $account_id,
-                    'match'      => in_array( $account_id, $biz_ids, true ) ? 'YES' : 'NO: MISMATCH!',
-                );
-            } else {
-                $results['test_identity'] = array(
-                    'status'  => 'FAILED',
-                    'http_code' => $me_code,
-                    'body'    => substr( wp_remote_retrieve_body( $me ), 0, 500 ),
-                );
+            $accounts = array();
+            foreach ( (array) ( $me['business_memberships'] ?? array() ) as $m ) {
+                $accounts[ (string) ( $m['business']['account_id'] ?? '' ) ] = (string) ( $m['business']['name'] ?? '' );
             }
+            $known   = isset( $accounts[ $account ] );
+            $lines[] = array( $known, $known
+                /* translators: 1: name of the business in FreshBooks, 2: account id */
+                ? sprintf( __( 'Signed in to %1$s (account %2$s).', 'zorderz' ), $accounts[ $account ], $account )
+                /* translators: %s: account id */
+                : sprintf( __( 'The account Leads asks (%s) is not one of this sign-in. Connect FreshBooks again.', 'zorderz' ), '' !== $account ? $account : __( 'none', 'zorderz' ) ) );
         }
 
-        // Test 2: Invoice query WITHOUT status filter — any invoices at all?
-        if ( ! empty( $account_id ) ) {
-            $url_any = add_query_arg(
-                array( 'page' => 1, 'per_page' => 1 ),
-                "https://api.freshbooks.com/accounting/account/{$account_id}/invoices/invoices"
-            );
-            $inv_any = wp_remote_get( $url_any, array( 'headers' => $headers, 'timeout' => 15 ) );
-
-            if ( is_wp_error( $inv_any ) ) {
-                $results['test_any_invoices'] = array( 'status' => 'ERROR', 'message' => $inv_any->get_error_message() );
-            } else {
-                $any_code = wp_remote_retrieve_response_code( $inv_any );
-                $any_body = json_decode( wp_remote_retrieve_body( $inv_any ), true );
-                $any_total = isset( $any_body['response']['result']['total'] ) ? $any_body['response']['result']['total'] : 'N/A';
-                $results['test_any_invoices'] = array(
-                    'status'    => 200 === (int) $any_code ? 'OK' : 'FAILED',
-                    'http_code' => $any_code,
-                    'total'     => $any_total,
-                    'message'   => 200 === (int) $any_code
-                        ? "Found {$any_total} total invoice(s) in account {$account_id}"
-                        : 'HTTP ' . $any_code . ': ' . substr( wp_remote_retrieve_body( $inv_any ), 0, 300 ),
-                );
-            }
-
-            // Test 3: Invoice query WITH status=4 (paid) and 5-year lookback
-            $date_min = gmdate( 'Y-m-d', strtotime( '-1825 days' ) );
-            $url_paid = add_query_arg(
-                array(
-                    'search[status]'   => 4,
-                    'search[date_min]' => $date_min,
-                    'page'             => 1,
-                    'per_page'         => 1,
-                ),
-                "https://api.freshbooks.com/accounting/account/{$account_id}/invoices/invoices"
-            );
-            $inv_paid = wp_remote_get( $url_paid, array( 'headers' => $headers, 'timeout' => 15 ) );
-
-            if ( is_wp_error( $inv_paid ) ) {
-                $results['test_paid_invoices'] = array( 'status' => 'ERROR', 'message' => $inv_paid->get_error_message() );
-            } else {
-                $paid_code = wp_remote_retrieve_response_code( $inv_paid );
-                $paid_body = json_decode( wp_remote_retrieve_body( $inv_paid ), true );
-                $paid_total = isset( $paid_body['response']['result']['total'] ) ? $paid_body['response']['result']['total'] : 'N/A';
-                $results['test_paid_invoices'] = array(
-                    'status'    => 200 === (int) $paid_code ? 'OK' : 'FAILED',
-                    'http_code' => $paid_code,
-                    'total'     => $paid_total,
-                    'date_min'  => $date_min,
-                    'message'   => 200 === (int) $paid_code
-                        ? "Found {$paid_total} paid invoice(s) since {$date_min}"
-                        : 'HTTP ' . $paid_code . ': ' . substr( wp_remote_retrieve_body( $inv_paid ), 0, 300 ),
-                );
-            }
-
-            // v1.5.3 — Test 4: Pipeline mirror — EXACTLY matches get_paid_invoices_page()
-            // Uses include[]=lines and per_page=100, which is the only difference between
-            // the working diagnostic test (above) and the failing pipeline fetch.
-            // This definitively proves whether include[]=lines is the culprit.
-            $lookback  = (int) get_option( 'zl_lookback_days', 730 );
-            $date_min4 = gmdate( 'Y-m-d', strtotime( "-{$lookback} days" ) );
-            $url_pipe  = add_query_arg(
-                array(
-                    'search[status]'   => 4,
-                    'search[date_min]' => $date_min4,
-                    'include[]'        => 'lines',
-                    'page'             => 1,
-                    'per_page'         => 100,
-                ),
-                "https://api.freshbooks.com/accounting/account/{$account_id}/invoices/invoices"
-            );
-            $inv_pipe = wp_remote_get( $url_pipe, array( 'headers' => $headers, 'timeout' => 45 ) );
-
-            if ( is_wp_error( $inv_pipe ) ) {
-                $results['test_pipeline_mirror'] = array( 'status' => 'ERROR', 'message' => $inv_pipe->get_error_message() );
-            } else {
-                $pipe_code  = wp_remote_retrieve_response_code( $inv_pipe );
-                $pipe_raw   = wp_remote_retrieve_body( $inv_pipe );
-                $pipe_body  = json_decode( $pipe_raw, true );
-                $pipe_total = isset( $pipe_body['response']['result']['total'] ) ? $pipe_body['response']['result']['total'] : 'N/A';
-                $pipe_count = isset( $pipe_body['response']['result']['invoices'] ) ? count( $pipe_body['response']['result']['invoices'] ) : 0;
-
-                // Determine if this test shows the pipeline bug
-                $pipe_ok      = 200 === (int) $pipe_code && is_numeric( $pipe_total ) && (int) $pipe_total > 0;
-                $pipe_message = '';
-                if ( $pipe_ok ) {
-                    $pipe_message = "Found {$pipe_total} paid invoices with include[]=lines (page has {$pipe_count} invoices)";
-                } elseif ( 200 === (int) $pipe_code && 0 === (int) $pipe_total ) {
-                    // THIS IS THE BUG — include[]=lines returns 0 but Test 3 found thousands
-                    $pipe_message = "⚠ 0 invoices with include[]=lines! This is the pipeline bug. "
-                                  . "Test 3 found {$paid_total} without include[]=lines. "
-                                  . "The v1.5.3 fallback will automatically work around this.";
-                } else {
-                    $pipe_message = 'HTTP ' . $pipe_code . ': ' . substr( $pipe_raw, 0, 300 );
-                }
-
-                $results['test_pipeline_mirror'] = array(
-                    'status'       => $pipe_ok ? 'OK' : ( 200 === (int) $pipe_code ? 'MISMATCH' : 'FAILED' ),
-                    'http_code'    => $pipe_code,
-                    'total'        => $pipe_total,
-                    'page_count'   => $pipe_count,
-                    'date_min'     => $date_min4,
-                    'lookback_days'=> $lookback,
-                    'url'          => $url_pipe,
-                    'message'      => $pipe_message,
-                );
-            }
+        $days  = ZL_Choices::lookback();
+        $since = ZL_Choices::since( $days );
+        /* translators: %s: a date */
+        $when  = ZL_Choices::is_all( $days ) ? __( 'all history', 'zorderz' ) : sprintf( __( 'since %s', 'zorderz' ), $since );
+        foreach ( '' !== $account ? array( '' => __( 'Paid invoices', 'zorderz' ), '&include%5B%5D=lines' => __( 'Paid invoices with their lines', 'zorderz' ) ) : array() as $more => $what ) {
+            list( $n, $why ) = self::count_paid( $ask, $account, $since, $more );
+            $lines[]         = null === $n ? array( false, sprintf( $failed, $why ) )
+                /* translators: 1: what was counted, 2: from when, such as "since 2026-01-31" or "all history", 3: number */
+                : array( $n > 0, sprintf( __( '%1$s, %2$s: %3$d.', 'zorderz' ), $what, $when, $n ) );
         }
+        wp_send_json_success( array( 'lines' => $lines ) );
+    }
 
-        wp_send_json_success( $results );
+    /**
+     * How many paid invoices FreshBooks has since a day: [ number, '' ], or [ null, why ] when it did not answer. Those it
+     * collected from a saved card are a list of their own: without an answer for them, or where its rows are others, the first
+     * list alone is the number.
+     *
+     * @param callable $ask path => [ answer or null, why ].
+     */
+    public static function count_paid( callable $ask, string $account, string $since, string $more ): array {
+        $n = 0;
+        foreach ( ZL_FreshBooks::paid_codes() as $i => $code ) {
+            list( $got, $why ) = $ask( '/accounting/account/' . rawurlencode( $account ) . '/invoices/invoices?search%5Bstatus%5D=' . (int) $code . '&search%5Bdate_min%5D=' . $since . '&page=1&per_page=1' . $more );
+            if ( 0 === $i && null === $got ) {
+                return array( null, $why );
+            }
+            $first = is_array( $got ) ? ( $got['result']['invoices'][0]['status'] ?? null ) : null;
+            $n    += 0 === $i || (int) $code === (int) $first ? (int) ( $got['result']['total'] ?? 0 ) : 0;
+        }
+        return array( $n, '' );
     }
 
     // ── Settings page HTML ─────────────────────────────────────────
@@ -733,63 +554,43 @@ class ZL_Admin {
     public function settings_page_html() {
         if ( ! current_user_can( 'manage_options' ) ) return;
 
-        // Display success notice if returning from OAuth flow
-        if ( isset( $_GET['fb_success'] ) ) {
-            echo '<div class="notice notice-success is-dismissible"><p>FreshBooks connected successfully!</p></div>';
+        if ( isset( $_GET['fb_success'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a word in the address after the sign-in; it only shows a sentence
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'FreshBooks is connected.', 'zorderz' ) . '</p></div>';
+        }
+        if ( isset( $_GET['fb_warn'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- as above
+            echo '<div class="notice notice-warning"><p>' . esc_html__( 'The account your invoices are in could not be read. Press "Test the connection" below to see why.', 'zorderz' ) . '</p></div>';
         }
 
-        // Check for survey plugin credentials to display sharing notices
-        $survey_fb  = get_option( 'zdz_surveys_fb_access_token', '' );
-        $survey_ns  = get_option( 'zdz_surveys_ns_api_key', '' );
-        $survey_poe = get_option( 'zdz_surveys_poe_api_key', '' );
-        $has_survey = ! empty( $survey_fb ) || ! empty( $survey_ns );
-
-        // Determine current credential status (resolving shared fallbacks)
-        $fb_token   = self::get_shared_option( 'zl_fb_access_token', 'zdz_surveys_fb_access_token' );
-        $ns_key     = self::get_shared_encrypted( 'zl_ns_api_key', 'zdz_surveys_ns_api_key' );
-        $poe_key    = self::get_shared_encrypted( 'zl_poe_api_key', 'zdz_surveys_poe_api_key' );
-        // a managed service's status reflects the managed key (and is never "shared from Survey").
-        // When engaged but the managed value is empty, the status falls back exactly like the reads do.
         $fb_managed  = self::cred_managed( 'freshbooks' );
         $ns_managed  = self::managed_engaged( 'nutshell' );
         $poe_managed = self::managed_engaged( 'poe' );
-        if ( $ns_managed && null !== self::managed_nutshell() ) {
-            $ns_key    = true;
-            $survey_ns = '';
-        }
-        if ( $poe_managed && '' !== self::managed_key( 'poe' ) ) {
-            $poe_key    = true;
-            $survey_poe = '';
-        }
+        $own_key     = (string) self::decrypt_shared( 'zl_poe_api_key' );
+        $ai_model    = (string) get_option( 'zl_ai_model', '' );
+        $ai_words    = ZL_Poe_Client::road_words( $own_key, $ai_model ); // who answers Leads' questions, or what is missing
+        $status      = array(
+            array( 'FreshBooks', '' !== (string) self::get_shared_option( 'zl_fb_access_token' ), __( 'connected', 'zorderz' ), __( 'not connected', 'zorderz' ) ),
+            array( 'Nutshell', '' !== (string) self::decrypt_shared( 'zl_ns_api_key' ), __( 'set up', 'zorderz' ), __( 'not set up', 'zorderz' ) ),
+            array( 'Ai', ZL_Poe_Client::ready( $own_key, $ai_model ), $ai_words, $ai_words ),
+        );
 
-        $fb_status  = $fb_token ? '<span style="color:green;font-weight:bold;">✅ Connected</span>' : '<span style="color:red;font-weight:bold;">❌ Not Connected</span>';
-        $ns_status  = $ns_key ? '<span style="color:green;font-weight:bold;">✅ Configured</span>' : '<span style="color:red;font-weight:bold;">❌ Not Configured</span>';
-        $poe_status = $poe_key ? '<span style="color:green;font-weight:bold;">✅ Configured</span>' : '<span style="color:gray;font-weight:bold;">⚠️ Not Set (Ai features disabled)</span>';
-
-        // Load salespeople configuration
         $salespeople = json_decode( get_option( 'zl_salespeople', '[]' ), true );
         if ( ! is_array( $salespeople ) ) $salespeople = zl_salespeople();
 
-        // Connect goes through this site's start action, which issues the sign-in's CSRF state.
-        $client_id = self::get_shared_option( 'zl_fb_client_id', 'zdz_surveys_fb_client_id' );
+        $client_id = self::get_shared_option( 'zl_fb_client_id' );
         $oauth_url = self::connect_start_url();
 
         ?>
-        <div class="wrap">
+        <style>@media (max-width:782px){.zl-set .form-table{table-layout:fixed}.zl-set select{max-width:100%}}</style>
+        <div class="wrap zl-set">
             <h1>Leads: Settings</h1>
+            <?php settings_errors(); // "Settings saved.", or why something was not ?>
             <p class="description">v<?php echo esc_html( ZL_VERSION ); ?></p>
 
-            <?php if ( $has_survey ) : ?>
-            <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:14px 20px;margin:16px 0;">
-                <strong>🔗 Satisfaction Surveys detected.</strong> API credentials are shared automatically. Override below if needed.
-            </div>
-            <?php endif; ?>
-
             <div style="background:#fff;padding:15px;border:1px solid #ccd0d4;margin-bottom:20px;">
-                <h3>Connection Status</h3>
-                <p><strong>FreshBooks:</strong> <?php echo wp_kses_post( $fb_status ); ?><?php echo $survey_fb && empty( get_option( 'zl_fb_access_token' ) ) ? ' <em style="color:#6b7280;">(shared from Survey plugin)</em>' : ''; ?></p>
-                <p><strong>Nutshell CRM:</strong> <?php echo wp_kses_post( $ns_status ); ?><?php echo $survey_ns && empty( get_option( 'zl_ns_api_key' ) ) ? ' <em style="color:#6b7280;">(shared from Survey plugin)</em>' : ''; ?></p>
-                <p><strong>Poe Ai:</strong> <?php echo wp_kses_post( $poe_status ); ?><?php echo $survey_poe && empty( get_option( 'zl_poe_api_key' ) ) ? ' <em style="color:#6b7280;">(shared from Survey plugin)</em>' : ''; ?></p>
+                <h3><?php esc_html_e( 'Connections', 'zorderz' ); ?></h3>
+                <?php foreach ( $status as $s ) : ?>
+                <p><strong><?php echo esc_html( $s[0] ); ?>:</strong> <span style="font-weight:600;color:<?php echo $s[1] ? '#065f46' : '#991b1b'; ?>;"><?php echo esc_html( $s[1] ? $s[2] : $s[3] ); ?></span></p>
+                <?php endforeach; ?>
             </div>
 
             <form action="options.php" method="post">
@@ -799,8 +600,8 @@ class ZL_Admin {
                 <?php if ( $fb_managed ) : ?><input type="hidden" name="zdz_cred_managed[freshbooks]" value="1" /><?php endif; ?>
 
                 <!-- ── Salespeople Configuration ────────────────── -->
-                <h2>👥 Salespeople &amp; Territories</h2>
-                <p class="description">Configure active salespeople and the Nutshell territory codes they handle. Leads are matched to salespeople by their Territory custom field in Nutshell.</p>
+                <h2>Salespeople and territories</h2>
+                <p class="description">Who gets leads, their code in the CRM, and the territories they look after. A customer's territory is what the CRM says (the field named below), else the service area their postal code is in. With nobody listed here the team is used, each person with their initials as code and territory.</p>
                 <table class="form-table" id="zl-salespeople-table">
                     <thead>
                         <tr>
@@ -815,30 +616,28 @@ class ZL_Admin {
                         <tr class="zl-sp-row">
                             <td><input type="text" class="zl-sp-code" value="<?php echo esc_attr( $sp['code'] ); ?>" style="width:60px;" /></td>
                             <td><input type="text" class="zl-sp-name" value="<?php echo esc_attr( $sp['name'] ); ?>" style="width:200px;" /></td>
-                            <td><input type="text" class="zl-sp-territories" value="<?php echo esc_attr( $sp['territories'] ); ?>" style="width:200px;" placeholder="e.g. NW,ZONE-1" /></td>
-                            <td><button type="button" class="button zl-sp-remove" onclick="this.closest('tr').remove();tslUpdateSalespeople();">✕</button></td>
+                            <td><input type="text" class="zl-sp-territories" value="<?php echo esc_attr( $sp['territories'] ); ?>" style="width:200px;" placeholder="NORTH, EAST" /></td>
+                            <td><button type="button" class="button zl-sp-remove" onclick="this.closest('tr').remove();zlUpdateSalespeople();">✕</button></td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
-                <button type="button" class="button" onclick="tslAddSalesperson()">+ Add Salesperson</button>
+                <button type="button" class="button" onclick="zlAddSalesperson()">Add a salesperson</button>
                 <input type="hidden" name="zl_salespeople" id="zl-salespeople-json" value="<?php echo esc_attr( wp_json_encode( $salespeople ) ); ?>" />
                 <script>
 
-                function tslAddSalesperson() {
-                // Dynamically add a new salesperson row to the UI
+                function zlAddSalesperson() {
                     var tbody = document.querySelector('#zl-salespeople-table tbody');
                     var row = document.createElement('tr');
                     row.className = 'zl-sp-row';
                     row.innerHTML = '<td><input type="text" class="zl-sp-code" value="" style="width:60px;" /></td>' +
                         '<td><input type="text" class="zl-sp-name" value="" style="width:200px;" /></td>' +
-                        '<td><input type="text" class="zl-sp-territories" value="" style="width:200px;" placeholder="e.g. SE,ZONE-2" /></td>' +
-                        '<td><button type="button" class="button zl-sp-remove" onclick="this.closest(\'tr\').remove();tslUpdateSalespeople();">✕</button></td>';
+                        '<td><input type="text" class="zl-sp-territories" value="" style="width:200px;" placeholder="NORTH, EAST" /></td>' +
+                        '<td><button type="button" class="button zl-sp-remove" onclick="this.closest(\'tr\').remove();zlUpdateSalespeople();">✕</button></td>';
                     tbody.appendChild(row);
-                    tslUpdateSalespeople();
+                    zlUpdateSalespeople();
                 }
-                function tslUpdateSalespeople() {
-                // Serialize the table rows into JSON and update the hidden input field
+                function zlUpdateSalespeople() {
                     var rows = document.querySelectorAll('.zl-sp-row');
                     var data = [];
                     rows.forEach(function(row) {
@@ -850,74 +649,84 @@ class ZL_Admin {
                     document.getElementById('zl-salespeople-json').value = JSON.stringify(data);
                 }
                 document.addEventListener('input', function(e) {
-                // Update the hidden JSON field automatically on any input change
                     if (e.target.classList.contains('zl-sp-code') || e.target.classList.contains('zl-sp-name') || e.target.classList.contains('zl-sp-territories')) {
-                        tslUpdateSalespeople();
+                        zlUpdateSalespeople();
                     }
                 });
                 </script>
                 <hr>
 
-                <!-- ── Batch Settings ────────────────────────────── -->
+                <!-- ── Searches ──────────────────────────────────── -->
 
-                <h2>⚙️ Batch Settings</h2>
+                <h2>Searches</h2>
                 <table class="form-table">
                     <tr>
-                        <th>Leads Per Batch</th>
+                        <th>Leads in a full search</th>
                         <td><input type="number" name="zl_leads_per_batch" min="1" max="200" value="<?php echo esc_attr( get_option( 'zl_leads_per_batch', 50 ) ); ?>" class="small-text" />
-                        <p class="description">Number of leads to generate per full batch (default: 50).</p></td>
+                        <p class="description">At most this many, the best ones first.</p></td>
                     </tr>
                     <tr>
-                        <th>FreshBooks Lookback</th>
+                        <th>How far back</th>
                         <td>
                             <select name="zl_lookback_days">
                                 <?php
-                                $current_lookback = (int) get_option( 'zl_lookback_days', 730 );
-                                $options = array(
-                                // Includes the extended lookback (all history)
-                                    180  => '6 Months',
-                                    365  => '1 Year',
-                                    730  => '2 Years',
-                                    1095 => '3 Years',
-                                    1825 => '5 Years',
-                                    3650 => '10 Years',
-                                    5475 => '15 Years',
-                                    9500 => 'All history (~26 years)',
-                                );
-                                foreach ( $options as $val => $label ) {
-                                    printf( '<option value="%d" %s>%s</option>', $val, selected( $current_lookback, $val, false ), esc_html( $label ) );
+                                foreach ( ZL_Choices::lookbacks() as $val => $label ) {
+                                    printf( '<option value="%d" %s>%s</option>', (int) $val, selected( ZL_Choices::lookback(), (int) $val, false ), esc_html( $label ) );
                                 }
                                 ?>
                             </select>
-                            <p class="description">How far back to pull purchase history from FreshBooks.</p>
+                            <p class="description">Customers with a paid invoice in this time are looked at. A search can choose another.</p>
                         </td>
                     </tr>
                     <tr>
-                        <th>Cooldown Period (days)</th>
+                        <th>Cool-down (days)</th>
                         <td><input type="number" name="zl_cooldown_days" min="0" max="365" value="<?php echo esc_attr( get_option( 'zl_cooldown_days', 90 ) ); ?>" class="small-text" />
-                        <p class="description">Don't regenerate same customer as a lead within this many days.</p></td>
+                        <p class="description">A customer who was made a lead is left alone for this long.</p></td>
                     </tr>
                     <tr>
-                        <th>Excluded Companies</th>
-                        <td><textarea name="zl_excluded_companies" rows="3" style="width:400px;" placeholder="One company name per line"><?php echo esc_textarea( get_option( 'zl_excluded_companies', '' ) ); ?></textarea>
-                        <p class="description">One company name per line (case-insensitive). These will be skipped.</p></td>
+                        <th>Companies to leave out</th>
+                        <td><textarea name="zl_excluded_companies" rows="3" style="width:400px;max-width:100%;" placeholder="One per line"><?php echo esc_textarea( get_option( 'zl_excluded_companies', '' ) ); ?></textarea>
+                        <p class="description">One per line: a company, or a part of its name. A customer whose company or name has it is never a lead.</p></td>
+                    </tr>
+                    <tr>
+                        <th><label for="zl-line-words"><?php esc_html_e( 'Invoice lines that are no purchase', 'zorderz' ); ?></label></th>
+                        <td><textarea id="zl-line-words" name="<?php echo esc_attr( ZL_Choices::LINES_OPTION ); ?>" rows="4" style="width:400px;max-width:100%;"><?php echo esc_textarea( implode( "\n", ZL_Choices::rows( (string) get_option( ZL_Choices::LINES_OPTION, implode( "\n", ZL_Choices::LINES ) ) ) ) ); ?></textarea>
+                        <p class="description"><?php esc_html_e( 'One word or phrase per line, such as "discount". A line with one of them is not listed as something the customer bought.', 'zorderz' ); ?></p></td>
+                    </tr>
+                    <tr>
+                        <th><label for="zl-steps"><?php esc_html_e( 'What a large customer spends', 'zorderz' ); ?></label></th>
+                        <td><input type="text" id="zl-steps" name="<?php echo esc_attr( ZL_Choices::STEPS_OPTION ); ?>" value="<?php echo esc_attr( implode( ', ', ZL_Choices::steps() ) ); ?>" class="regular-text" />
+                        <p class="description"><?php esc_html_e( 'Blank: each customer is compared with the middle customer of the search, and four times what that one spent is a large customer. To set it yourself, write four amounts in your own currency, largest first. Whoever spent the first earns 25 of a lead\'s 100 points, then 20, 15 and 10; less than the last earns 5.', 'zorderz' ); ?></p></td>
+                    </tr>
+                    <tr>
+                        <th><label for="zl-territory-field"><?php esc_html_e( 'CRM field with the territory', 'zorderz' ); ?></label></th>
+                        <td><input type="text" id="zl-territory-field" name="<?php echo esc_attr( ZL_Choices::FIELD_OPTION ); ?>" value="<?php echo esc_attr( ZL_Choices::territory_field() ); ?>" class="regular-text" maxlength="80" />
+                        <p class="description"><?php esc_html_e( 'If the CRM keeps each contact\'s territory in a field of its own, the name of that field. Blank: the postal code decides.', 'zorderz' ); ?></p></td>
+                    </tr>
+                    <tr>
+                        <th><label for="zl-no-email-tag"><?php esc_html_e( 'Do-not-email CRM tag', 'zorderz' ); ?></label></th>
+                        <td><input type="text" id="zl-no-email-tag" name="<?php echo esc_attr( ZL_No_Email::TAG_OPTION ); ?>" value="<?php echo esc_attr( ZL_No_Email::tag() ); ?>" class="regular-text" maxlength="80" />
+                        <p class="description"><?php esc_html_e( 'A contact with this tag in the CRM is never emailed from a lead\'s card. Leave it blank if the CRM has no such tag: it is then not asked. "Asked not to be emailed" on a card works either way.', 'zorderz' ); ?></p></td>
                     </tr>
                 </table>
                 <hr>
 
-                <!-- ── API Credentials ──────────────────────────── -->
+                <?php ZL_Sells::rows(); ?>
+                <hr>
 
-                <h2>🔑 FreshBooks API</h2>
+                <!-- ── Connections ──────────────────────────────── -->
+
+                <h2>FreshBooks</h2>
                 <?php if ( $fb_managed ) : ?>
                 <?php echo self::managed_note_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built from esc_url() and fixed text. ?>
                 <?php else : ?>
-                <p class="description">Leave blank to use credentials from Satisfaction Surveys plugin (if installed).</p>
+                <p class="description"><?php esc_html_e( 'The FreshBooks app Leads signs in with. Better kept on Zorderz → Credentials, where every app reads it.', 'zorderz' ); ?></p>
                 <?php endif; ?>
                 <table class="form-table">
                     <?php if ( ! $fb_managed ) : ?>
                     <tr>
                         <th>Client ID</th>
-                        <td><input type="text" name="zl_fb_client_id" value="<?php echo esc_attr( get_option( 'zl_fb_client_id' ) ); ?>" class="regular-text" placeholder="<?php echo $survey_fb ? 'Using survey plugin credentials' : ''; ?>" /></td>
+                        <td><input type="text" name="zl_fb_client_id" value="<?php echo esc_attr( get_option( 'zl_fb_client_id' ) ); ?>" class="regular-text" /></td>
                     </tr>
                     <tr>
                         <th>Client Secret</th>
@@ -935,121 +744,42 @@ class ZL_Admin {
                         <a href="<?php echo esc_url( $oauth_url ); ?>" class="button button-secondary">Connect FreshBooks</a>
                         &nbsp;
                         <?php endif; ?>
-                        <button type="button" id="zl-test-fb" class="button button-secondary" style="background:#f0f7ff;border-color:#2271b1;">🔍 Test FreshBooks Connection</button>
+                        <button type="button" id="zl-test-fb" class="button button-secondary"><?php esc_html_e( 'Test the connection', 'zorderz' ); ?></button>
                     </p>
-                    <div id="zl-fb-test-results" style="display:none;margin:10px 0;padding:12px 16px;background:#fafafa;border:1px solid #ccd0d4;border-radius:4px;max-width:700px;font-family:monospace;font-size:13px;white-space:pre-wrap;line-height:1.6;"></div>
+                    <ul id="zl-fb-test-results" aria-live="polite" style="display:none;margin:10px 0;padding:12px 16px;background:#fafafa;border:1px solid #ccd0d4;border-radius:4px;max-width:700px;"></ul>
                     <script>
                     document.getElementById('zl-test-fb').addEventListener('click', function() {
                         var btn = this;
                         var box = document.getElementById('zl-fb-test-results');
+                        var show = function(lines) {
+                            box.textContent = '';
+                            lines.forEach(function(l) {
+                                var li = document.createElement('li');
+                                li.textContent = l[1];
+                                li.style.color = l[0] ? '#065f46' : '#991b1b';
+                                box.appendChild(li);
+                            });
+                            box.style.display = 'block';
+                            btn.disabled = false;
+                        };
                         btn.disabled = true;
-                        btn.textContent = '⏳ Testing...';
-                        box.style.display = 'block';
-                        box.textContent = 'Running FreshBooks diagnostic tests...\n';
-
                         var fd = new FormData();
                         fd.append('action', 'zl_test_freshbooks');
-                        fd.append('nonce', '<?php echo wp_create_nonce("zl_settings_nonce"); ?>');
-
+                        fd.append('nonce', '<?php echo esc_js( wp_create_nonce( 'zl_settings_nonce' ) ); ?>');
                         fetch(ajaxurl, { method: 'POST', body: fd })
                             .then(function(r) { return r.json(); })
-                            .then(function(resp) {
-                                var d = resp.data || {};
-                                var out = '═══ FreshBooks Diagnostic Report ═══\n\n';
-
-                                // Credentials
-                                var c = d.credentials || {};
-                                out += '📋 CREDENTIALS\n';
-                                out += '  Client ID:    ' + (c.client_id || '?') + '\n';
-                                out += '  Client Secret: ' + (c.client_secret || '?') + '\n';
-                                out += '  Account ID:   ' + (c.account_id || '?') + '\n';
-                                out += '  Access Token: ' + (c.access_token || '?') + '\n';
-                                out += '  Token Source: ' + (c.token_source || '?') + '\n\n';
-
-                                if (d.error) {
-                                    out += '❌ ' + d.error + '\n';
-                                    box.textContent = out;
-                                    btn.disabled = false;
-                                    btn.textContent = '🔍 Test FreshBooks Connection';
-                                    return;
-                                }
-
-                                // Identity test
-                                var id = d.test_identity || {};
-                                out += '👤 IDENTITY TEST (' + (id.status || '?') + ')\n';
-                                if (id.status === 'OK') {
-                                    out += '  Email:       ' + (id.email || 'N/A') + '\n';
-                                    out += '  Businesses:  ' + (id.businesses || []).join(', ') + '\n';
-                                    out += '  Account IDs: ' + (id.account_ids || []).join(', ') + '\n';
-                                    out += '  Using ID:    ' + (id.using_id || '?') + '\n';
-                                    out += '  ID Match:    ' + (id.match || '?') + '\n';
-                                } else {
-                                    out += '  HTTP ' + (id.http_code || '?') + ': ' + (id.body || id.message || 'Unknown error') + '\n';
-                                }
-                                out += '\n';
-
-                                // Any invoices test
-                                var any = d.test_any_invoices || {};
-                                out += '📄 ANY INVOICES TEST (' + (any.status || '?') + ')\n';
-                                out += '  ' + (any.message || 'N/A') + '\n\n';
-
-                                // Paid invoices test
-                                var paid = d.test_paid_invoices || {};
-                                out += '💰 PAID INVOICES TEST (' + (paid.status || '?') + ')\n';
-                                out += '  ' + (paid.message || 'N/A') + '\n';
-                                if (paid.date_min) out += '  Date min: ' + paid.date_min + '\n';
-                                out += '\n';
-
-                                // v1.5.3 — Pipeline mirror test (include[]=lines)
-                                var pipe = d.test_pipeline_mirror || {};
-                                out += '🔧 PIPELINE MIRROR TEST (' + (pipe.status || '?') + ')\n';
-                                out += '  ' + (pipe.message || 'N/A') + '\n';
-                                if (pipe.lookback_days) out += '  Lookback: ' + pipe.lookback_days + ' days (date_min: ' + pipe.date_min + ')\n';
-                                if (pipe.url) out += '  URL: ' + pipe.url + '\n';
-                                if (pipe.status === 'MISMATCH') {
-                                    out += '  ⚡ This means include[]=lines is causing the 0-invoice bug.\n';
-                                    out += '  ⚡ v1.5.3 has an automatic fallback to work around this.\n';
-                                }
-
-                                // Summary
-                                out += '\n═══════════════════════════════════\n';
-                                if (id.match === 'NO: MISMATCH!') {
-                                    out += '⚠️ PROBLEM: Account ID mismatch! Click "Connect FreshBooks" to fix.\n';
-                                } else if (any.total === 0 || any.total === '0') {
-                                    out += '⚠️ PROBLEM: 0 invoices in this account. The Account ID may be wrong.\n';
-                                } else if (paid.total === 0 || paid.total === '0') {
-                                    out += '⚠️ PROBLEM: Invoices exist but 0 are marked as "paid" (status=4).\n';
-                                } else if (id.status === 'FAILED') {
-                                    out += '⚠️ PROBLEM: Token is invalid/expired. Click "Connect FreshBooks".\n';
-                                } else if (pipe.status === 'MISMATCH') {
-                                    out += '⚠️ include[]=lines bug detected! v1.5.3 auto-fallback is active.\n';
-                                    out += '✅ Pipeline will fetch invoices without line items (product filter limited).\n';
-                                } else if (paid.total && parseInt(paid.total) > 0) {
-                                    out += '✅ Everything looks good! ' + paid.total + ' paid invoices found.\n';
-                                    if (pipe.status === 'OK') {
-                                        out += '✅ Pipeline mirror test passed: include[]=lines is working.\n';
-                                    }
-                                }
-
-                                box.textContent = out;
-                                btn.disabled = false;
-                                btn.textContent = '🔍 Test FreshBooks Connection';
-                            })
-                            .catch(function(err) {
-                                box.textContent = '❌ Request failed: ' + err.message;
-                                btn.disabled = false;
-                                btn.textContent = '🔍 Test FreshBooks Connection';
-                            });
+                            .then(function(r) { show(r.success ? r.data.lines : [[false, String(r.data || '')]]); })
+                            .catch(function(err) { show([[false, err.message]]); });
                     });
                     </script>
                 <?php endif; ?>
                 <hr>
-                <h2>🔑 Nutshell CRM API</h2>
+                <h2>Nutshell</h2>
 
                 <?php if ( $ns_managed ) : ?>
                 <?php echo self::managed_note_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- managed_note_html() is fixed text and an esc_url() link ?>
                 <?php else : ?>
-                <p class="description">Leave blank to use credentials from Satisfaction Surveys plugin.</p>
+                <p class="description"><?php esc_html_e( 'The login Leads uses in the CRM. Better kept on Zorderz → Credentials, where every app reads it.', 'zorderz' ); ?></p>
 
                 <table class="form-table">
                     <tr>
@@ -1063,9 +793,9 @@ class ZL_Admin {
                 </table>
                 <?php endif; ?>
                 <hr>
-                <h2>🤖 Poe Ai (LLM Integration)</h2>
+                <h2>Ai: the model gateway</h2>
 
-                <p class="description">Used for purchase description refinement and batch summaries. Leave blank to use Survey plugin credentials.</p>
+                <p class="description">Leads asks the site's own Ai as soon as it is set up (Zorderz → Ai usage). Until then it asks the model gateway, with the key and the model below. Customers' names, phones, emails and streets are coded either way.</p>
 
                 <table class="form-table">
                     <tr>
@@ -1078,21 +808,18 @@ class ZL_Admin {
                         <?php endif; ?>
                     </tr>
                     <tr>
-                        <th>Ai Model</th>
+                        <th>Gateway model</th>
                         <td>
                             <?php
-                            // Choices come from config (the model registry / connections
-                            // pack), never a hardcoded roster. When none are registered,
-                            // fall back to a free-text field so an operator on any gateway
-                            // can enter the handle their pack uses. The stored value is
-                            // always preserved so a save never loses it.
+                            // The models the site knows (ZDZ_Model_Registry), else a box to type one in. The one that is
+                            // saved is always among them.
                             $current_model = get_option( 'zl_ai_model', '' );
                             $choices = ( class_exists( 'ZDZ_Model_Registry' ) && method_exists( 'ZDZ_Model_Registry', 'choices' ) )
                                 ? (array) ZDZ_Model_Registry::choices()
                                 : array();
                             if ( ! empty( $choices ) ) {
                                 if ( '' !== $current_model && ! isset( $choices[ $current_model ] ) ) {
-                                    $choices[ $current_model ] = $current_model; // never drop a saved value
+                                    $choices[ $current_model ] = $current_model;
                                 }
                                 echo '<select name="zl_ai_model">';
                                 foreach ( $choices as $val => $label ) {
@@ -1114,34 +841,36 @@ class ZL_Admin {
                 <?php submit_button( 'Save Settings' ); ?>
             </form>
 
-            <!-- ── Permission Management (v1.5.0) ──────────────── -->
+            <!-- ── Permission Management ──────────────── -->
             <hr>
-            <h2>🔐 Widget Permissions</h2>
+            <h2>Who may do what</h2>
             <p class="description">
-                Control which features each role or specific username can access in the frontend dashboard widget.
-                <br>These settings apply to the app inline widget; the backend WP Admin dashboard is always fully accessible to administrators.
+                What each role, or one person, may do in the Leads app on the dashboard. In wp-admin an administrator may always do everything.
             </p>
 
             <?php
             $perm_config = ZL_Permissions::get_config();
             $perm_defs   = ZL_Permissions::get_feature_definitions();
             $all_keys    = ZL_Permissions::get_all_feature_keys();
+            $role_names  = wp_roles()->get_names();
+            $role_name   = static function ( $slug ) use ( $role_names ) { return isset( $role_names[ $slug ] ) ? translate_user_role( $role_names[ $slug ] ) : $slug; };
             ?>
 
             <div id="zl-permissions-ui" style="background:#fff; border:1px solid #ccd0d4; padding:20px; margin-top:10px;">
 
                 <!-- Role Permissions -->
-                <h3>Role Permissions</h3>
-                <p class="description">Select which features each Zorderz role can access.</p>
+                <h3>Roles</h3>
+                <p class="description">What each Zorderz role may do.</p>
 
-                <table class="widefat" style="margin-bottom:20px;">
+                <div style="overflow-x:auto;margin-bottom:20px;"><!-- on a phone the table moves in its own frame -->
+                <table class="widefat">
                     <thead>
                         <tr>
                             <th style="width:200px;">Feature</th>
-                            <th style="width:120px;">zdz_owner</th>
-                            <th style="width:120px;">zdz_admin</th>
-                            <th style="width:120px;">zdz_sales</th>
-                            <th style="width:120px;">zdz_operator</th>
+                            <th style="width:120px;"><?php echo esc_html( $role_name( 'zdz_owner' ) ); ?></th>
+                            <th style="width:120px;"><?php echo esc_html( $role_name( 'zdz_admin' ) ); ?></th>
+                            <th style="width:120px;"><?php echo esc_html( $role_name( 'zdz_sales' ) ); ?></th>
+                            <th style="width:120px;"><?php echo esc_html( $role_name( 'zdz_operator' ) ); ?></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1203,29 +932,28 @@ class ZL_Admin {
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                </div>
 
                 <p><label>
                     <input type="checkbox" id="zl-perm-owner-all" <?php checked( $owner_has_all ); ?> />
-                    <strong>zdz_owner gets ALL permissions</strong> (overrides individual checkboxes)
+                    <strong><?php /* translators: %s: the name of a role */ echo esc_html( sprintf( __( '%s may do everything', 'zorderz' ), $role_name( 'zdz_owner' ) ) ); ?></strong>
                 </label></p>
                 <p><label>
                     <input type="checkbox" id="zl-perm-admin-all" <?php checked( $admin_has_all ); ?> />
-                    <strong>zdz_admin gets ALL permissions</strong> (overrides individual checkboxes)
+                    <strong><?php /* translators: %s: the name of a role */ echo esc_html( sprintf( __( '%s may do everything', 'zorderz' ), $role_name( 'zdz_admin' ) ) ); ?></strong>
                 </label></p>
 
                 <!-- Username Overrides -->
-                <h3 style="margin-top:20px;">Username Overrides</h3>
+                <h3 style="margin-top:20px;">One person</h3>
                 <p class="description">
-                    Grant or revoke specific features for individual usernames.
-                    Prefix with <code>!</code> to revoke (e.g., <code>!view_pricing</code> hides dollar amounts for that user).
-                    Without prefix, the feature is granted even if their role doesn't include it.
+                    Give one person something their role may not do, or take it away with <code>!</code> in front: <code>!view_pricing</code> hides amounts from them.
                 </p>
 
-                <table class="widefat" id="zl-perm-users-table" style="margin-bottom:10px;">
+                <table class="widefat" id="zl-perm-users-table" style="margin-bottom:10px;table-layout:fixed;">
                     <thead>
                         <tr>
-                            <th style="width:200px;">Username</th>
-                            <th>Feature Overrides (comma-separated)</th>
+                            <th style="width:35%;">Username</th>
+                            <th>What they may do, with commas</th>
                             <th style="width:60px;"></th>
                         </tr>
                     </thead>
@@ -1235,8 +963,8 @@ class ZL_Admin {
                     if ( empty( $user_overrides ) ) :
                     ?>
                         <tr class="zl-perm-user-row">
-                            <td><input type="text" class="zl-perm-username" value="" style="width:100%;" placeholder="e.g. john_doe" /></td>
-                            <td><input type="text" class="zl-perm-user-features" value="" style="width:100%;" placeholder="e.g. !view_pricing, can_generate_full" /></td>
+                            <td><input type="text" class="zl-perm-username" value="" style="width:100%;" placeholder="alex" /></td>
+                            <td><input type="text" class="zl-perm-user-features" value="" style="width:100%;" placeholder="!view_pricing, can_generate_full" /></td>
                             <td><button type="button" class="button zl-perm-user-remove" onclick="this.closest('tr').remove();">✕</button></td>
                         </tr>
                     <?php
@@ -1254,31 +982,31 @@ class ZL_Admin {
                     ?>
                     </tbody>
                 </table>
-                <button type="button" class="button" onclick="tslAddPermUserRow()">+ Add Username Override</button>
+                <button type="button" class="button" onclick="zlAddPermUserRow()">Add a person</button>
 
                 <p style="margin-top:15px;">
-                    <button type="button" class="button button-primary" id="zl-perm-save-btn" onclick="tslSavePermissions()">
+                    <button type="button" class="button button-primary" id="zl-perm-save-btn" onclick="zlSavePermissions()">
                         Save Permissions
                     </button>
                     <span id="zl-perm-save-status" style="margin-left:10px;font-weight:600;"></span>
                 </p>
 
                 <script>
-                function tslAddPermUserRow() {
+                function zlAddPermUserRow() {
                     var tbody = document.querySelector('#zl-perm-users-table tbody');
                     var row = document.createElement('tr');
                     row.className = 'zl-perm-user-row';
-                    row.innerHTML = '<td><input type="text" class="zl-perm-username" value="" style="width:100%;" placeholder="e.g. jane_smith" /></td>' +
-                        '<td><input type="text" class="zl-perm-user-features" value="" style="width:100%;" placeholder="e.g. !view_pricing, can_generate_full" /></td>' +
+                    row.innerHTML = '<td><input type="text" class="zl-perm-username" value="" style="width:100%;" placeholder="alex" /></td>' +
+                        '<td><input type="text" class="zl-perm-user-features" value="" style="width:100%;" placeholder="!view_pricing, can_generate_full" /></td>' +
                         '<td><button type="button" class="button zl-perm-user-remove" onclick="this.closest(\'tr\').remove();">✕</button></td>';
                     tbody.appendChild(row);
                 }
 
-                function tslSavePermissions() {
+                function zlSavePermissions() {
                     var btn    = document.getElementById('zl-perm-save-btn');
                     var status = document.getElementById('zl-perm-save-status');
                     btn.disabled = true;
-                    status.textContent = 'Saving...';
+                    status.textContent = 'Saving…';
                     status.style.color = '#2271b1';
 
                     // Build roles config
@@ -1341,17 +1069,17 @@ class ZL_Admin {
                     .then(function(res) {
                         btn.disabled = false;
                         if (res.success) {
-                            status.textContent = '✅ Permissions saved!';
+                            status.textContent = 'Saved.';
                             status.style.color = '#065f46';
                             setTimeout(function() { status.textContent = ''; }, 3000);
                         } else {
-                            status.textContent = '❌ ' + (res.data || 'Save failed');
+                            status.textContent = (res.data || 'That could not be saved.');
                             status.style.color = '#991b1b';
                         }
                     })
                     .catch(function(err) {
                         btn.disabled = false;
-                        status.textContent = '❌ Network error';
+                        status.textContent = 'No connection. Try again.';
                         status.style.color = '#991b1b';
                     });
                 }
@@ -1369,9 +1097,8 @@ class ZL_Admin {
                 });
                 </script>
 
-                <!-- Available feature keys reference -->
                 <details style="margin-top:15px;">
-                    <summary style="cursor:pointer;color:#6b7280;font-size:12px;">Available feature keys reference</summary>
+                    <summary style="cursor:pointer;color:#6b7280;font-size:12px;">The names of everything a person may do</summary>
                     <ul style="font-size:12px;color:#6b7280;columns:2;">
                         <?php foreach ( $all_keys as $key ) : ?>
                             <li><code><?php echo esc_html( $key ); ?></code></li>

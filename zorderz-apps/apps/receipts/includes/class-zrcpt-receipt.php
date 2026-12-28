@@ -1,28 +1,14 @@
 <?php
 /**
- * ZRCPT_Receipt — the Receipts app engine.
+ * ZRCPT_Receipt: the Receipts app's engine.
  *
- * Generates a customer-facing installation/service receipt: look up the job by name /
- * document number / phone / email through the configured billing provider + CRM, attach the
- * install photos from the shared media store, render a neutral letterhead template, and
- * publish a token-gated public receipt page with a reviewer Approve-&-Send gate.
+ * Makes a customer's receipt for completed work: finds the job by name, document number, phone, or
+ * email in the billing system and the CRM, takes the photos of the work, counts the units on the
+ * invoice, has ZRCPT_Receipt_Builder and ZRCPT_Writer make the page, and stores it. The page opens
+ * by a private link, and is sent to the customer only after a person read and approved it.
  *
- * CONFIGURABLE:
- *   - The single receipt mode is generic and product-tag-bound (MODE_TAGGED). The admin picks which
- *     Item Engine tag/subtype receipts apply to; NO product name is compiled in.
- *   - Unit counting binds to the Item Engine COUNTS CONTRACT (zrcpt_count_* helpers ->
- *     ZDZ_Item_Engine::count_phrase()/classify()); with an empty catalog
- *     it degrades to a neutral all-line count.
- *   - Letterhead / email identity (name, colours, sender, logo, address) come from
- *     ZDZ_Business_Profile; the words come from the platform's Ai router (ZRCPT_Writer, caller
- *     'receipts'), which codes every customer detail before anything leaves the site.
- *   - Document conventions (closing line, price rounding, reference code, receipt-link line)
- *     bind through the `zrcpt_document_convention` filter with neutral fallbacks (the Core
- *     Document Conventions service is not built yet — see app.php).
- *   - The image CDN base + app-domain URL rewrite come from ZDZ_Business_Profile
- *     (web.asset_cdn_host / web.app_domain); NO production hostname is compiled in.
- *   - Billing OAuth resolves through ZDZ_Core_FreshBooks / ZDZ_Token_Service (single-flight
- *     refresh); the plugin no longer POSTs the token endpoint itself.
+ * Also here: the settings, the wp-admin screens (Receipts, Manage Receipts), the requests of the
+ * dashboard widget, and the receipt line on the invoice. Where each value comes from is in app.php.
  *
  * @package Zorderz\Receipts
  */
@@ -42,14 +28,17 @@ final class ZRCPT_Receipt {
         return self::$instance;
     }
 
-    const VERSION      = '3.13.0';
-
-    /** @var int last authoritative unit count computed by build_customer_block (diagnostics). */
-    private $last_vent_count = 0;
     private static $share_wordlist = null; // share-token wordlist cache
+    private $fb_line_why = '';             // why fb_add_receipt_link() did not do it, in words
+    private static $saving = false;        // a receipt's post is being saved: save_without_link()
+
     const POST_TYPE    = 'zrcpt_receipt';
+    /** The test receipts of an account in Privacy View (ZRCPT_Privacy_View): a type of their own, so nothing that asks for POST_TYPE counts, lists, matches or updates one. */
+    const TEST_POST_TYPE = 'zrcpt_receipt_test';
     const OPTION_GROUP = 'zrcpt';
     const OPTION_KEY   = 'zrcpt_options';
+    /** A receipt's before photos, by their numbers in the library, in their order. */
+    const BEFORE_META = '_zrcpt_before_media_ids';
     const NONCE_ACTION = 'zrcpt_nonce';
 
     /**
@@ -60,43 +49,14 @@ final class ZRCPT_Receipt {
     const SANITIZE_REV  = '2';
     const SANITIZE_META = '_zrcpt_sanitized';
 
-    /**
-     * Receipt "modes". The default mode is bound to an admin-chosen Item Engine tag/subtype
-     * — NO product name is compiled in (the product name is configurable, not baked in):
-     *   - 'tagged'       : any completed job for the tenant's configured item tag (default;
-     *                      an EMPTY tag means "any completed job", i.e. no restriction).
-     *   - 'general'      : any completed job; supports before/after photo pairs.
-     *   - 'property_mgmt': multi-unit job broken down per apartment/unit, so a property
-     *                      manager has one receipt itemizing every unit for their insurer.
-     * The mode drives (a) which billing reference/item filter is applied, (b) how photos are
-     * grouped, and (c) the AI prompt + on-page rendering. Unknown/unset → 'tagged'.
-     * See receipt_mode() / mode_config().
-     */
-    const MODE_TAGGED        = 'tagged';
-    const MODE_GENERAL       = 'general';
-    const MODE_PROPERTY_MGMT = 'property_mgmt';
-    // (No product-named mode constant: any legacy stored value maps to MODE_TAGGED
-    // via receipt_mode(), so no brand word is compiled in.)
-
-    // Current, platform-registered app id (matches ZRCPT_APP_ID and the app config 'id').
+    /** This app's id on the platform (ZRCPT_APP_ID, and 'id' in the app's config). */
     const APP_ID = 'receipts';
 
     /**
-     * v3.6.9 — Server-authoritative app-access check (the server is the boundary / a shared device is never a person).
-     *
-     * Mirrors the theme's app-visibility rule (ZDZ_Plugin_API::get_user_app_configs):
-     * manage_options -> allow; Safe Mode -> deny; app in zdz_denied_apps -> deny (even
-     * owner); owner/admin role -> allow; else the app id must be in the user's
-     * zdz_allowed_apps; if that meta is absent, fall back to the role's default app
-     * set (ADD-only - never widens). This REPLACES the previous blanket
-     * current_user_can('zdz_access_app') gate, which every custom role holds and
-     * which therefore over-authorized roles that were never granted this app.
-     * (A shared-device role granted this app in its default set still passes.)
-     *
-     * Evaluates the REAL current user (not a ZDZ_View_As emulation). The platform's own
-     * ladder (ZDZ_Plugin_API::user_can_access_app) answers when the theme has it, so the
-     * per-person grants and Privacy View apply here exactly as on the dashboard; the inline
-     * copy below is the fallback for an older theme.
+     * May this person use Receipts? The platform's own answer (ZDZ_Plugin_API::user_can_access_app()), so
+     * per-person grants, Safe Mode, and Privacy View count here exactly as on the dashboard. It is asked of
+     * the person who is really signed in, not of one an administrator is viewing as. Without the theme,
+     * administrators only.
      */
     public static function user_can_access( ?int $user_id = null ): bool {
         $user_id = $user_id ?? get_current_user_id();
@@ -107,45 +67,13 @@ final class ZRCPT_Receipt {
         if ( is_callable( [ 'ZDZ_Plugin_API', 'user_can_access_app' ] ) ) {
             return (bool) ZDZ_Plugin_API::user_can_access_app( (int) $user_id, (string) $app_id );
         }
-
-        if ( current_user_can( 'manage_options' ) ) {
-            return true;
-        }
-        $user = get_userdata( $user_id );
-        if ( ! $user ) {
-            return false;
-        }
-        if ( get_user_meta( $user_id, 'zdz_safe_mode', true ) ) {
-            return false;
-        }
-        $denied = get_user_meta( $user_id, 'zdz_denied_apps', true );
-        if ( is_array( $denied ) && in_array( $app_id, $denied, true ) ) {
-            return false;
-        }
-        $role = $user->roles[0] ?? '';
-        if ( ZDZ_User_Roles::is_admin_role( $role ) ) {
-            return true;
-        }
-        $allowed = get_user_meta( $user_id, 'zdz_allowed_apps', true );
-        if ( is_array( $allowed ) ) {
-            return in_array( $app_id, $allowed, true );
-        }
-        $defaults = ZDZ_User_Roles::get_default_apps_for_role( $role );
-        if ( null === $defaults ) {
-            return true;
-        }
-        return is_array( $defaults ) && in_array( $app_id, $defaults, true );
+        return user_can( (int) $user_id, 'manage_options' );
     }
 
     /**
-     * v3.6.9 (H3) - Per-receipt ownership check. A receipt records its creator in
-     * the _created_by meta at creation. Only that creator, or a site admin
-     * (manage_options), may read the full PII detail of / approve / send / mutate
-     * a given receipt - so one authorized user can no longer act on another's
-     * receipt by post_id (e.g. email a stranger's receipt to that customer).
-     *
-     * Legacy receipts created before _created_by existed carry no owner meta;
-     * for those we require manage_options. This fails safe.
+     * May this person open, approve, send, or change this receipt? Only the one who made it (the
+     * _created_by meta) and administrators: a receipt shows a customer's details. One with no maker
+     * on record is for administrators only.
      */
     public static function current_user_can_manage_receipt( int $post_id ): bool {
         if ( current_user_can( 'manage_options' ) ) {
@@ -164,15 +92,13 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     /**
-     * Curated share-token wordlist (EFF short wordlist, 1288 words, CC-BY).
-     * Short (3-6 chars), concrete, unambiguous, voice/typing-friendly. Loaded
-     * once; malformed entries are filtered so a corrupt file can't silently
-     * shrink entropy below the floor.
+     * The words a private link is made of (EFF short wordlist, 1288 words, CC-BY): short, easy to
+     * read aloud and to type. Loaded once; anything that is not such a word is left out.
      * @return string[]
      */
     public static function share_wordlist(): array {
         if ( null === self::$share_wordlist ) {
-            $file = __DIR__ . '/data/share-wordlist.php';
+            $file = dirname( __DIR__ ) . '/data/share-wordlist.php'; // the app's data folder, beside includes/
             $list = is_readable( $file ) ? ( require $file ) : [];
             $list = array_values( array_filter( (array) $list, static function ( $w ) {
                 return is_string( $w ) && preg_match( '/^[a-z]{3,6}$/', $w );
@@ -183,19 +109,15 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Generate a human-writable capability token: N real words, hyphen-joined,
-     * chosen with the OS CSPRNG. Default 4 words over ~1288 words ≈ 41 bits —
-     * infeasible to enumerate against a live, rate-limited endpoint while staying
-     * short + easy to read aloud / retype. Returns '' if the list is too small to
-     * be safe (caller must then refuse to publish an unprotected receipt).
+     * A new link token: random words joined by hyphens. Four words of about 1288 are some 41 bits, too
+     * many to guess against a rate-limited address, and still easy to read aloud. '' when the list is
+     * too short to be safe: the caller then publishes nothing.
      */
     public static function generate_share_token( int $words = 4 ): string {
         $words = max( 4, $words );
         $list  = self::share_wordlist();
-        // CONSOLIDATE onto the Core primitive: ZDZ_Share_Link::mint_words()
-        // owns the CSPRNG draw and the ≥1000-word entropy floor (refuses below it).
-        // Keeps the 4-word human-typeable default receipts print/forward. Local
-        // fallback preserved for an older theme without the primitive.
+        // The platform's own draw, which refuses a list under 1000 words. The one below is for a site
+        // whose theme is not active.
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'mint_words' ) ) {
             return ZDZ_Share_Link::mint_words( $list, $words );
         }
@@ -210,10 +132,7 @@ final class ZRCPT_Receipt {
         return implode( '-', $picked );
     }
 
-    /** Normalize an incoming token for lookup. Delegates to the Core primitive
-     *  (ZDZ_Share_Link::normalize) so every consumer canonicalizes identically;
-     *  the Core form additionally tolerates digits, a harmless superset for the
-     *  letter-only word tokens, so existing stored tokens still resolve. */
+    /** A token as it came in, made ready for the lookup (ZDZ_Share_Link::normalize()). */
     public static function normalize_share_token( string $t ): string {
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'normalize' ) ) {
             return ZDZ_Share_Link::normalize( $t );
@@ -225,10 +144,8 @@ final class ZRCPT_Receipt {
         return trim( (string) $t, '-' );
     }
 
-    /** Resolve the OPT-IN receipt share-link TTL in days (default 0 = OFF,
-     *  so forwarded-to-insurer links never break). Delegates to the Core policy
-     *  (ZDZ_Share_Link::ttl_days('receipt')), which reads the Business Profile
-     *  opt-in and the zdz_share_link_ttl_days filter. 0 when the primitive absent. */
+    /** After how many days a receipt's link stops working. 0 (the default): never, so a link a customer
+     *  passed on keeps working. ZDZ_Share_Link::ttl_days( 'receipt' ) reads the Business Profile. */
     public static function share_ttl_days(): int {
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'ttl_days' ) ) {
             return (int) ZDZ_Share_Link::ttl_days( 'receipt' );
@@ -236,10 +153,8 @@ final class ZRCPT_Receipt {
         return 0;
     }
 
-    /** Stamp the immutable expiry companion on a FRESH mint only. Computed
-     *  ONCE from the TTL-at-mint; never recomputed, so a later TTL change can't
-     *  move (or create) the deadline of an already-issued link. TTL off => 0
-     *  (never expires); we still write 0 so the field is explicit. */
+    /** Write when a NEW link expires (0 = never). Written once, as the link is made: changing the
+     *  setting later never moves the date of a link somebody already has. */
     private static function stamp_share_expiry( int $post_id ): void {
         $ttl = self::share_ttl_days();
         $expires_at = ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'expires_at_for' ) )
@@ -255,16 +170,14 @@ final class ZRCPT_Receipt {
         if ( $existing !== '' ) {
             return $existing;
         }
-        // Mint a token that no OTHER receipt already holds, so two receipts can
-        // never share a link and cross-serve. Collisions are astronomically rare
-        // (~41 bits), so this loop practically always succeeds on the first try.
+        // Never a token another receipt already has.
         $token = '';
         for ( $try = 0; $try < 5; $try++ ) {
             $candidate = self::generate_share_token();
             if ( $candidate === '' ) {
-                return ''; // wordlist too small — refuse to publish unprotected
+                return ''; // the word list is too short: publish nothing
             }
-            if ( self::receipt_id_for_token( $candidate ) === 0 ) {
+            if ( self::receipt_id_for_token( $candidate, true ) === 0 ) { // unique across real and test receipts
                 $token = $candidate;
                 break;
             }
@@ -273,29 +186,23 @@ final class ZRCPT_Receipt {
             return '';
         }
         update_post_meta( $post_id, '_share_token', $token );
-        // Stamp the opt-in expiry ONCE, at mint. The early-return above
-        // (an already-issued token) never reaches here, so a live link's expiry
-        // is never re-stamped or created by a later config change.
         self::stamp_share_expiry( $post_id );
         return $token;
     }
 
     /**
-     * v3.7.0: rotate a receipt's share token — mint a FRESH unique token and
-     * overwrite _share_token, which immediately REVOKES the old
-     * /receipt/<old-token> link (a leaked link stops resolving). Unlike
-     * ensure_share_token() this does NOT early-return an existing token.
-     * Returns the new token, or '' on failure (wordlist too small / no unique
-     * candidate after several tries).
+     * Give a receipt a new link. The one it had stops working at once.
+     *
+     * @return string the new token, or '' when none could be made
      */
     public static function regenerate_share_token( int $post_id ): string {
         $token = '';
         for ( $try = 0; $try < 6; $try++ ) {
             $candidate = self::generate_share_token();
             if ( $candidate === '' ) {
-                return ''; // wordlist too small — refuse
+                return ''; // the word list is too short
             }
-            $owner = self::receipt_id_for_token( $candidate );
+            $owner = self::receipt_id_for_token( $candidate, true ); // unique across real and test receipts
             if ( $owner === 0 || $owner === (int) $post_id ) {
                 $token = $candidate;
                 break;
@@ -305,14 +212,11 @@ final class ZRCPT_Receipt {
             return '';
         }
         update_post_meta( (int) $post_id, '_share_token', $token );
-        // A deliberate revoke mints a NEW link, so it gets a NEW expiry
-        // computed from the current TTL (fresh link, fresh clock).
         self::stamp_share_expiry( (int) $post_id );
         return $token;
     }
 
-    /** The public capability URL for a receipt: https://site/receipt/<token>/
-     *  (token-only; the address is not in the URL, so nothing is enumerable). */
+    /** A receipt's private link: https://site/receipt/<token>/. It says nothing about the customer. */
     public static function receipt_share_url( int $post_id ): string {
         $token = self::ensure_share_token( $post_id );
         if ( $token === '' ) {
@@ -321,14 +225,18 @@ final class ZRCPT_Receipt {
         return home_url( '/receipt/' . $token . '/' );
     }
 
-    /** Resolve a receipt id from a token, constant-time. 0 on any miss. */
-    public static function receipt_id_for_token( string $incoming ): int {
+    /**
+     * Resolve a receipt id from a token, constant-time. 0 on any miss. $with_tests also finds a test receipt: only the
+     * receipt's own page, its photos and the check that a new link is free ask for that. Everything else sees real
+     * receipts only.
+     */
+    public static function receipt_id_for_token( string $incoming, bool $with_tests = false ): int {
         $token = self::normalize_share_token( $incoming );
         if ( $token === '' || strpos( $token, '-' ) === false ) {
             return 0; // a real token is >= 2 hyphen-joined words
         }
         $q = new WP_Query( [
-            'post_type'      => self::POST_TYPE,
+            'post_type'      => $with_tests ? [ self::POST_TYPE, self::TEST_POST_TYPE ] : self::POST_TYPE,
             'post_status'    => 'publish',
             'posts_per_page' => 1,
             'no_found_rows'  => true,
@@ -346,55 +254,43 @@ final class ZRCPT_Receipt {
         return $post_id;
     }
 
+    /** Is this post one of the test receipts (ZRCPT_Privacy_View)? */
+    public static function is_test_receipt( int $post_id ): bool {
+        return $post_id > 0 && self::TEST_POST_TYPE === (string) get_post_type( $post_id );
+    }
+
     /**
-     * v3.6.9 (C1) — Cutover timestamp. Receipts created BEFORE this are "legacy"
-     * (their printed /receipt/<address> links keep working); receipts created
-     * AFTER are token-only (address never resolves). Set once, on first load
-     * after the 3.6.9 deploy, so there is a hard, race-light boundary.
+     * The test receipt a link names, or 0. It reads the database itself: the platform's gate asks before WordPress has
+     * registered any post type.
      */
-    public function maybe_set_token_cutover() {
-        if ( get_option( 'zrcpt_token_cutover', '' ) === '' ) {
-            update_option( 'zrcpt_token_cutover', gmdate( 'Y-m-d H:i:s' ) );
-        }
-    }
-
-    /** Is this receipt a legacy (pre-cutover) one whose printed address URL must
-     *  keep working? Lexicographic compare on the ISO GMT datetime. Before the
-     *  cutover is set, treat all as legacy (fails safe: nothing breaks). */
-    public static function receipt_is_legacy( $post ): bool {
-        $cutover = (string) get_option( 'zrcpt_token_cutover', '' );
-        if ( $cutover === '' ) {
-            return true;
-        }
-        $created = is_object( $post ) ? (string) $post->post_date_gmt : '';
-        if ( $created === '' ) {
-            return true;
-        }
-        return ( $created <= $cutover );
-    }
-
-    /** Resolve a receipt id from a legacy address slug — ONLY for grandfathered
-     *  pre-cutover receipts. New receipts return 0 here (not address-reachable). */
-    public static function receipt_id_for_legacy_slug( string $path ): int {
-        $slug = sanitize_title( $path );
-        if ( $slug === '' ) {
+    public static function test_id_for_token( string $incoming ): int {
+        global $wpdb;
+        $token = self::normalize_share_token( $incoming );
+        if ( $token === '' || strpos( $token, '-' ) === false || ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
             return 0;
         }
-        $post = get_page_by_path( $slug, OBJECT, self::POST_TYPE );
-        if ( ! $post || $post->post_status !== 'publish' ) {
-            return 0;
-        }
-        if ( ! self::receipt_is_legacy( $post ) ) {
-            return 0; // new receipts are token-only — never reachable by address
-        }
-        return (int) $post->ID;
+        $id = (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_share_token' WHERE p.post_type = %s AND p.post_status = 'publish' AND m.meta_value = %s ORDER BY p.ID LIMIT 1",
+            self::TEST_POST_TYPE,
+            $token
+        ) );
+        return $id > 0 && hash_equals( (string) get_post_meta( $id, '_share_token', true ), $token ) ? $id : 0;
     }
 
-    /** Make get_permalink() for receipts return the token URL everywhere (email,
-     *  FreshBooks link, admin history) — one filter instead of touching every
-     *  call site. */
+    /**
+     * On the team's own screens (History, Manage Receipts, Review & Approve) get_permalink() of a receipt is its private
+     * link. WordPress asks for a post's address on pages of its own that anybody may open too (trackback, the feed of
+     * comments): there, and for whoever may not be told, its plain address stays (?post_type=&p=), which holds the number
+     * that was asked and opens nothing, and no link is made for a receipt that has none.
+     *
+     * What this app writes or sends asks link_to_send(), and the customer's page, photos, and PDF receipt_share_url():
+     * neither hangs on who is signed in. get_permalink() has no place there.
+     */
     public function filter_receipt_permalink( $url, $post ) {
-        if ( is_object( $post ) && isset( $post->post_type ) && $post->post_type === self::POST_TYPE ) {
+        if ( is_object( $post ) && isset( $post->post_type ) && in_array( $post->post_type, [ self::POST_TYPE, self::TEST_POST_TYPE ], true ) ) {
+            if ( self::$saving || ! self::may_be_told_link( (int) $post->ID ) ) {
+                return $url;
+            }
             $token_url = self::receipt_share_url( (int) $post->ID );
             if ( $token_url !== '' ) {
                 return $token_url;
@@ -403,14 +299,60 @@ final class ZRCPT_Receipt {
         return $url;
     }
 
-    /** Keep receipts out of XML sitemaps (belt-and-suspenders; a non-public CPT
-     *  is already excluded by core, but explicit is safer). */
+    /**
+     * WordPress writes a post's address down once, when the post is made (its "guid"), and prints it in the feed of its
+     * comments. A receipt that was made before save_without_link() has its private link there: the same rule for it.
+     */
+    public function filter_receipt_guid( $guid, $id = 0 ) {
+        $type = $id ? (string) get_post_type( (int) $id ) : '';
+        if ( in_array( $type, [ self::POST_TYPE, self::TEST_POST_TYPE ], true ) && ! self::may_be_told_link( (int) $id ) ) {
+            return home_url( '/?post_type=' . $type . '&p=' . (int) $id );
+        }
+        return $guid;
+    }
+
+    /**
+     * Who may be told a receipt's private link: somebody signed in who has this app, and the site's own work (WordPress'
+     * cron, the command line). An account in Privacy View only that of a receipt it may open, also when a job runs for it.
+     */
+    private static function may_be_told_link( int $post_id ): bool {
+        $in = is_user_logged_in();
+        if ( $in && ZRCPT_Privacy_View::on() ) {
+            return ZRCPT_Privacy_View::may_open( $post_id, (int) get_current_user_id() );
+        }
+        if ( ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+            return true;
+        }
+        return $in && ( current_user_can( 'manage_options' ) || self::user_can_access() );
+    }
+
+    /** A receipt's private link for what this app itself writes or sends: the invoice's line, the customer's email, the office's. */
+    private static function link_to_send( int $post_id ): string {
+        return self::receipt_share_url( $post_id ) ?: (string) get_permalink( $post_id );
+    }
+
+    /**
+     * Save a receipt's post without telling its private link to anything that listens: WordPress would write it into the
+     * post's guid, and a page cache asks for the address of every post that is saved, to fetch and keep the page.
+     *
+     * @return int|\WP_Error
+     */
+    private static function save_without_link( array $post ) {
+        self::$saving = true;
+        try {
+            return empty( $post['ID'] ) ? wp_insert_post( $post, true ) : wp_update_post( $post, true );
+        } finally {
+            self::$saving = false;
+        }
+    }
+
+    /** No receipt in an XML sitemap. */
     public function exclude_from_sitemaps( $post_types ) {
-        unset( $post_types[ self::POST_TYPE ] );
+        unset( $post_types[ self::POST_TYPE ], $post_types[ self::TEST_POST_TYPE ] );
         return $post_types;
     }
 
-    /** The ONLY front-end route to a receipt: /receipt/<token-or-legacy-slug>/. */
+    /** The ONLY front-end route to a receipt: /receipt/<its token>/. */
     public function add_share_rewrite() {
         add_rewrite_rule(
             '^receipt/([^/]+)/?$',
@@ -423,18 +365,15 @@ final class ZRCPT_Receipt {
         return $vars;
     }
 
-    /** Best-effort per-IP rate limit on the token endpoint (blunts guessing —
-     *  matters most for the legacy address URLs, which carry no secret). Fail
-     *  open: a real customer opening their link a few times is well under the cap. */
+    /** At most this many receipt pages a minute for one address (against guessing links). When the
+     *  address cannot be told, the page opens. */
     private function share_rate_ok(): bool {
         $limit = (int) apply_filters( 'zrcpt_share_rate_limit', 30 );
         if ( $limit <= 0 ) {
             return true;
         }
-        // Delegate to the Core per-IP limiter (namespaced 'receipt', so it
-        // never shares a budget with another app), passing the receipts filter's
-        // limit. Fail-open behaviour and the transient store are identical; the
-        // local implementation stays as a fallback for an older theme.
+        // The platform's counter, under this app's own name; the one below is for a site whose theme is
+        // not active.
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'rate_ok' ) ) {
             return ZDZ_Share_Link::rate_ok( 'receipt', $limit, MINUTE_IN_SECONDS );
         }
@@ -451,9 +390,8 @@ final class ZRCPT_Receipt {
         return true;
     }
 
-    /** 404 that never confirms a receipt exists (don't leak existence). Delegates
-     *  to the Core primitive's not_found() (a real 404 + noindex + theme 404),
-     *  with the local implementation kept as a fallback. */
+    /** "Not found", the same whether or not such a receipt exists (ZDZ_Share_Link::not_found(), or the
+     *  same by hand when the theme is not active). */
     private function receipt_404() {
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'not_found' ) ) {
             nocache_headers();
@@ -485,43 +423,49 @@ final class ZRCPT_Receipt {
         add_filter( 'manage_' . self::POST_TYPE . '_posts_columns', [ $this, 'receipt_columns' ] );
         add_action( 'manage_' . self::POST_TYPE . '_posts_custom_column', [ $this, 'receipt_column_content' ], 10, 2 );
 
-        // v3.7.0: admin "Regenerate link" row action (revoke a leaked secret link)
+        // "Regenerate link" in the list of receipts
         add_filter( 'post_row_actions', [ $this, 'receipt_row_actions' ], 10, 2 );
         add_action( 'admin_post_zrcpt_regenerate_link', [ $this, 'handle_regenerate_link' ] );
         add_action( 'admin_notices', [ $this, 'regenerate_link_notice' ] );
 
-        // v3.9.0 — Manage Receipts admin table + deletion-request workflow.
-        //   Admin-side (admin-post, manage_options + nonce each):
+        // Manage Receipts and the deletion requests. For administrators:
         add_action( 'admin_post_zrcpt_admin_trash_receipt',   [ $this, 'handle_admin_trash_receipt' ] );
         add_action( 'admin_post_zrcpt_admin_restore_receipt', [ $this, 'handle_admin_restore_receipt' ] );
         add_action( 'admin_post_zrcpt_admin_delete_forever',  [ $this, 'handle_admin_delete_forever' ] );
         add_action( 'admin_post_zrcpt_admin_decline_delreq',  [ $this, 'handle_admin_decline_delreq' ] );
-        // v3.9.3 — manual invoice-link repair from the Manage Receipts table.
         add_action( 'admin_post_zrcpt_admin_sync_fb_link',    [ $this, 'handle_admin_sync_fb_link' ] );
-        //   Widget-side (AJAX):
+        // From the widget:
         add_action( 'wp_ajax_zrcpt_request_deletion',      [ $this, 'ajax_request_deletion' ] );
         add_action( 'wp_ajax_zrcpt_cancel_delete_request', [ $this, 'ajax_cancel_delete_request' ] );
         add_action( 'wp_ajax_zrcpt_admin_delete_receipt',  [ $this, 'ajax_admin_delete_receipt' ] );
 
         // Allow HEIC uploads
         add_filter( 'upload_mimes', [ $this, 'allow_heic_mimes' ] );
+        add_filter( 'zdz_team_file_ids', [ __CLASS__, 'team_files' ], 10, 2 ); // a receipt's photos and its invoice picture are the team's own files
 
-        // Template override — serve raw HTML for receipt pages.
-        // Uses template_redirect at priority 1 (very early) to intercept BEFORE
-        // the Zorderz theme's login gate can block public receipt access.
+        // The receipt's own page, before the theme's sign-in page would answer for it.
         add_action( 'template_redirect', [ $this, 'receipt_template' ], 1 );
 
-        // Flush rewrite rules when the plugin version changes (handles updates).
+        // Renew the links' rewrite rules when the app's version changes.
         add_action( 'admin_init', [ $this, 'maybe_flush_rewrite_rules' ] );
 
-        // v3.6.9 (C1) — secret share-link routing + de-index.
+        // The private links.
         add_action( 'init', [ $this, 'add_share_rewrite' ] );
-        add_action( 'init', [ $this, 'maybe_set_token_cutover' ] );
         add_action( 'init', [ $this, 'maybe_set_approval_cutoff' ], 0 );
-        add_action( 'init', [ $this, 'maybe_flush_rewrite_rules' ], 99 ); // v3.6.9 (C1): flush on first front-end hit too (printed links)
+        add_action( 'init', [ $this, 'maybe_flush_rewrite_rules' ], 99 ); // also when the first visit after an update is a customer's
         add_filter( 'query_vars', [ $this, 'add_share_query_var' ] );
         add_filter( 'post_type_link', [ $this, 'filter_receipt_permalink' ], 10, 2 );
+        add_filter( 'get_the_guid', [ $this, 'filter_receipt_guid' ], 10, 2 );
         add_filter( 'wp_sitemaps_post_types', [ $this, 'exclude_from_sitemaps' ] );
+
+        // A receipt in the trash leaves no kept PDF file behind.
+        foreach ( [ 'wp_trash_post', 'before_delete_post' ] as $gone ) {
+            add_action( $gone, static function ( $id ) {
+                if ( in_array( get_post_type( (int) $id ), [ self::POST_TYPE, self::TEST_POST_TYPE ], true ) ) {
+                    ZRCPT_Receipt_File::forget( (int) $id );
+                }
+            } );
+        }
 
         // Shortcode
         add_shortcode( 'zrcpt_receipt_gen', [ $this, 'render_shortcode' ] );
@@ -532,58 +476,32 @@ final class ZRCPT_Receipt {
         // AJAX — generate receipt
         add_action( 'wp_ajax_zrcpt_generate', [ $this, 'ajax_generate' ] );
 
-        // v2.9.0 — Auto-Lookup AJAX endpoints + Test Connection diagnostics.
+        // The lookup of the form page, and the settings page's connection checks.
         add_action( 'wp_ajax_zrcpt_lookup',                 [ $this, 'ajax_lookup' ] );
         add_action( 'wp_ajax_zrcpt_pull_nutshell_install',  [ $this, 'ajax_pull_nutshell_install' ] );
         add_action( 'wp_ajax_zrcpt_test_fb',                [ $this, 'ajax_test_fb' ] );
         add_action( 'wp_ajax_zrcpt_test_ns',                [ $this, 'ajax_test_ns' ] );
 
-        // v3.0.0 — Smart Lookup
+        // The widget's lookup.
         add_action( 'wp_ajax_zrcpt_smart_lookup', [ $this, 'ajax_smart_lookup' ] );
 
-        // v3.1.0 — Photo-first: pull the tech's already-captured photos from the
-        // shared media library and group them into capture sessions so the newest
-        // set can be used as the installation set with no upload step.
+        // The person's own photos in the shared media library, as sets.
         add_action( 'wp_ajax_zrcpt_match_media', [ $this, 'ajax_match_media' ] );
 
-        // v3.6.0 — Approve & Send. The tech who generated the receipt must
-        // PREVIEW it (scroll through the whole thing) and affirmatively approve
-        // it — that click is their sign-off / providence that the receipt is
-        // correct. Only an APPROVED receipt may be sent to the customer.
-        //   • zrcpt_receipt_detail — returns one receipt's HTML + approval/send
-        //     state to drive the preview-and-approve modal in History.
-        //   • zrcpt_approve_receipt — records the signed-in approver, timestamp,
-        //     IP, user agent, and a hash of the exact HTML they approved.
-        //   • zrcpt_send_receipt — emails the verified customer (FB/Nutshell
-        //     address) the link to their receipt; refuses unless approved.
+        // Review & Approve: one receipt's page and state; the approval (who, when, and a hash of the page
+        // they saw); the email to the customer, only once approved.
         add_action( 'wp_ajax_zrcpt_receipt_detail',  [ $this, 'ajax_receipt_detail' ] );
         add_action( 'wp_ajax_zrcpt_approve_receipt', [ $this, 'ajax_approve_receipt' ] );
         add_action( 'wp_ajax_zrcpt_send_receipt',    [ $this, 'ajax_send_receipt' ] );
-        // v3.6.4 — remove photo(s) from a receipt during Review & Approve.
         add_action( 'wp_ajax_zrcpt_remove_photos',   [ $this, 'ajax_remove_photos' ] );
-        // v3.6.6 — drag-to-reorder photos during Review & Approve.
         add_action( 'wp_ajax_zrcpt_reorder_photos',  [ $this, 'ajax_reorder_photos' ] );
-
-        // v2.9.0: the ?zrcpt_from_cutter=1 handoff must bypass WP Engine's
-        // full-page cache. Emit a Cache-Control: private, no-cache header whenever
-        // the query param is present.
-        add_action( 'send_headers', [ $this, 'maybe_bypass_page_cache' ] );
-
-        // v2.9.0 — load the embedded FB/NS/HEIC clients.
-        require_once __DIR__ . '/class-zrcpt-freshbooks.php';
-        require_once __DIR__ . '/class-zrcpt-nutshell.php';
-        require_once __DIR__ . '/class-zrcpt-heic.php';
-
-        // v3.1.0 — bridge to the shared ZDZ_User_Media store (already-captured photos).
-        require_once __DIR__ . '/class-zrcpt-media.php';
 
         $this->forget_gateway_settings();
     }
 
     /**
-     * Receipts are written through the platform's Ai router, so this module keeps no gateway key and
-     * no bot handle of its own. An install that stored them here (a key in plain text) has both
-     * removed once; nothing reads them.
+     * A site that had 1.x may still keep an Ai key and a bot's name in this app's settings, in plain text. Nothing reads
+     * them: both are removed, once.
      */
     private function forget_gateway_settings() {
         $opts = get_option( self::OPTION_KEY, [] );
@@ -611,16 +529,9 @@ final class ZRCPT_Receipt {
                 'not_found'          => __( 'No receipts found.', 'zorderz' ),
                 'not_found_in_trash' => __( 'No receipts found in Trash.', 'zorderz' ),
             ],
-            'public'              => false, // v3.6.9 (C1): was true — killed enumeration
-            // v3.9.1 — REQUIRED for the wp-admin menu to exist at all. show_ui
-            // DEFAULTS to the value of `public`, so the C1 lockdown silently
-            // flipped it false — WordPress only builds menus for show_ui=true
-            // post types, so "Receipts" (and Settings, and the
-            // v3.7.0 Regenerate-link list, and v3.9.0 Manage Receipts) never
-            // rendered. show_ui=true restores the ADMIN UI ONLY: the front
-            // stays locked (public=false, publicly_queryable=false, rewrite=
-            // false, query_var=false, show_in_rest=false) and the list screen
-            // is capability-gated (capability_type 'page' → edit_pages).
+            // Not public: a receipt opens by its private link only (add_share_rewrite()), never by its
+            // id, its name, or REST. show_ui is for wp-admin, where the list asks for edit_pages.
+            'public'              => false,
             'show_ui'             => true,
             'show_in_menu'        => true,
             'menu_icon'           => 'dashicons-media-document',
@@ -628,12 +539,33 @@ final class ZRCPT_Receipt {
             'supports'            => [ 'title' ],
             'has_archive'         => false,
             'exclude_from_search' => true,
-            'publicly_queryable'  => false, // v3.6.9 (C1): stops ?p=<id> / bare-slug
+            'publicly_queryable'  => false,
             'show_in_rest'        => false,
             'capability_type'     => 'page',
-            'rewrite'             => false,  // v3.6.9 (C1): served via add_share_rewrite + token
+            'rewrite'             => false,
             'query_var'           => false,
             'show_in_nav_menus'   => false,
+        ] );
+
+        // The test receipts (ZRCPT_Privacy_View): no admin screen, no page of their own, no REST, no export. One is
+        // reached only through that class and its own /receipt/<token>/ link.
+        register_post_type( self::TEST_POST_TYPE, [
+            'labels'              => [ 'name' => __( 'Test receipts', 'zorderz' ), 'singular_name' => __( 'Test receipt', 'zorderz' ) ],
+            'public'              => false,
+            'show_ui'             => false,
+            'show_in_menu'        => false,
+            'show_in_admin_bar'   => false,
+            'show_in_nav_menus'   => false,
+            'supports'            => [ 'title' ],
+            'has_archive'         => false,
+            'exclude_from_search' => true,
+            'publicly_queryable'  => false,
+            'show_in_rest'        => false,
+            'capability_type'     => 'page',
+            'rewrite'             => false,
+            'query_var'           => false,
+            'can_export'          => false,
+            'delete_with_user'    => true, // the account's own: they go with it
         ] );
     }
 
@@ -642,9 +574,10 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     public function add_admin_menu() {
-        // v3.9.0 — the receipt-aware management table (status, deletion
-        // requests, trash/restore). The label carries a pending-request bubble
-        // exactly like the WP comments-moderation one.
+        if ( ZRCPT_Privacy_View::on() ) {
+            return; // for an account in Privacy View no page of Receipts exists, in any spelling
+        }
+        // Manage Receipts, with the number of open deletion requests beside its name.
         $pending = $this->pending_delete_request_count();
         $bubble  = $pending > 0
             ? ' <span class="awaiting-mod count-' . $pending . '"><span class="pending-count">' . $pending . '</span></span>'
@@ -667,10 +600,8 @@ final class ZRCPT_Receipt {
             [ $this, 'render_settings_page' ]
         );
 
-        // Dashboard page for Zorderz iframe bridge
-        // Uses 'read' capability so non-admin app roles (zdz_sales, zdz_operator) can access it.
-        // Hidden from the admin menu (an empty parent; a null one makes PHP 8.1+ log deprecation notices on every
-        // admin page) and accessed via direct URL or SPA bridge.
+        // The form as a page of its own ('read': the page itself asks who may use Receipts). It has no menu entry: an
+        // empty parent, because a null one makes PHP 8.1+ log a deprecation notice on every admin page.
         $hook = add_submenu_page(
             '',
             __( 'Generate Receipt', 'zorderz' ),
@@ -693,7 +624,7 @@ final class ZRCPT_Receipt {
         $new['cb']           = $columns['cb'];
         $new['title']        = 'Title';
         $new['zrcpt_address'] = 'Address';
-        $new['zrcpt_date']    = 'Install Date';
+        $new['zrcpt_date']    = 'Date of the work';
         $new['zrcpt_slug']    = 'URL Slug';
         $new['date']         = 'Created';
         return $new;
@@ -718,8 +649,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.7.0: add a "Regenerate link" row action to each receipt in the CPT list
-     * so an authorized user can REVOKE a leaked secret link by rotating its token.
+     * "Regenerate link" in the list of receipts: a link that got into the wrong hands stops working.
      */
     public function receipt_row_actions( $actions, $post ) {
         if ( ! ( $post instanceof \WP_Post ) || $post->post_type !== self::POST_TYPE ) {
@@ -740,8 +670,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.7.0: admin-post handler — verify nonce + access + per-receipt ownership,
-     * rotate the token, redirect back to the receipt list with a status flag.
+     * Gives the receipt a new link and goes back to the list.
      */
     public function handle_regenerate_link() {
         $post_id = isset( $_GET['post'] ) ? (int) $_GET['post'] : 0;
@@ -757,9 +686,7 @@ final class ZRCPT_Receipt {
         }
         $new    = self::regenerate_share_token( $post_id );
         $status = ( $new !== '' ) ? 'zrcpt_link_ok' : 'zrcpt_link_err';
-        // v3.9.3 — a revoked token = a NEW receipt URL. The invoice's
-        // receipt-link line ("Receipt - Link") must follow immediately, or it
-        // keeps pointing at the dead old link. Best-effort; never blocks.
+        // The line on the invoice must follow, or it keeps pointing at the link that stopped working.
         if ( $new !== '' ) {
             try { $this->fb_sync_receipt_link( $post_id ); } catch ( \Throwable $e ) {
                 error_log( 'ZRCPT FB SYNC: post-revoke sync failed for post ' . $post_id . ': ' . $e->getMessage() );
@@ -772,7 +699,7 @@ final class ZRCPT_Receipt {
         exit;
     }
 
-    /** v3.7.0: confirmation notice after a link regenerate. */
+    /** Confirmation notice after a link regenerate. */
     public function regenerate_link_notice() {
         if ( ! empty( $_GET['zrcpt_link_ok'] ) ) {
             echo '<div class="notice notice-success is-dismissible"><p>Receipt secret link regenerated: the old link no longer works.</p></div>';
@@ -787,10 +714,54 @@ final class ZRCPT_Receipt {
             'default'           => self::defaults(),
         ] );
 
-        add_settings_section( 'zrcpt_api', __( 'Receipt writer', 'zorderz' ), function () {
-            echo '<p>' . esc_html__( 'Receipts are written through the platform\'s Ai router: its models, budgets and privacy coding (Zorderz → Ai usage). Nothing is set here.', 'zorderz' ) . ' '
-                . '<strong>' . esc_html( class_exists( 'ZRCPT_Writer' ) ? ZRCPT_Writer::ready_label() : __( 'not available', 'zorderz' ) ) . '</strong></p>';
+        register_setting( self::OPTION_GROUP, ZRCPT_Privacy_View::MODE_OPTION, [
+            'type'              => 'string',
+            'sanitize_callback' => static function ( $v ) { return 'test' === $v ? 'test' : 'off'; },
+            'default'           => 'off',
+        ] );
+
+        add_settings_section( 'zrcpt_api', __( 'How receipts are made', 'zorderz' ), function () {
+            echo '<p>' . esc_html__( 'A receipt is built on this site from the invoice you look up: no Ai is needed. An invoice uploaded as a picture or a PDF is read by the Ai first (its models and budget: Zorderz → Ai usage).', 'zorderz' ) . '</p>'
+                . '<p>' . esc_html__( 'Reading an uploaded invoice:', 'zorderz' ) . ' <strong>' . esc_html( ZRCPT_Invoice_Reader::ready_label() ) . '</strong></p>';
         }, 'zrcpt-settings' );
+
+        add_settings_field( 'list_lines', __( 'What was done', 'zorderz' ), function () {
+            echo '<label><input type="checkbox" name="' . esc_attr( self::OPTION_KEY ) . '[list_lines]" value="1" ' . checked( ! empty( self::get_options()['list_lines'] ), true, false ) . ' /> '
+                . esc_html__( 'List what the invoice\'s lines are called on the receipt', 'zorderz' ) . '</label>'
+                . '<p class="description">' . esc_html__( 'Names only: never a price, a discount, a phone number or an access code.', 'zorderz' ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
+
+        add_settings_field( 'reader_any_provider', __( 'Who may read an uploaded invoice', 'zorderz' ), function () {
+            echo '<label><input type="checkbox" name="' . esc_attr( self::OPTION_KEY ) . '[reader_any_provider]" value="1" ' . checked( ! empty( self::get_options()['reader_any_provider'] ), true, false ) . ' /> '
+                . esc_html__( 'Use whichever Ai provider is set for documents', 'zorderz' ) . '</label>'
+                . '<p class="description">' . esc_html__( 'An invoice picture shows your customer\'s address and cannot be coded. Leave this off to send it only to the site\'s primary Ai model, on the site\'s own key.', 'zorderz' ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
+
+        add_settings_field( 'photo_days', __( 'Photos to choose from', 'zorderz' ), function () {
+            $box = '<input type="number" name="' . esc_attr( self::OPTION_KEY ) . '[photo_days]" value="' . (int) self::get_options()['photo_days'] . '" min="1" max="' . (int) ZRCPT_Media::MAX_LOOKBACK . '" step="1" class="small-text" />';
+            /* translators: %s: a box with a number */
+            echo '<label>' . sprintf( esc_html__( 'Those of the last %s days', 'zorderz' ), $box ) . '</label>' // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above
+                . '<p class="description">' . esc_html__( 'A business that finishes work long after it was started looks back further.', 'zorderz' ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
+
+        add_settings_field( 'without_photos', __( 'Receipts without photos', 'zorderz' ), function () {
+            echo '<label><input type="checkbox" name="' . esc_attr( self::OPTION_KEY ) . '[without_photos]" value="1" ' . checked( ! empty( self::get_options()['without_photos'] ), true, false ) . ' /> '
+                . esc_html__( 'A receipt may be made without a photo', 'zorderz' ) . '</label>'
+                . '<p class="description">' . esc_html__( 'For work that nobody photographs, such as inside a customer\'s home. Whoever makes the receipt ticks a box for it each time, and the receipt says that it has no photos of the finished work.', 'zorderz' ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
+
+        add_settings_field( 'photo_route', __( 'Photos on a receipt\'s page', 'zorderz' ), function () {
+            $words = [
+                'camera' => __( 'Photos the team stored load through the receipt\'s own link', 'zorderz' ),
+                'all'    => __( 'Every photo loads through the receipt\'s own link', 'zorderz' ),
+                'off'    => __( 'Every photo loads by its own file address', 'zorderz' ),
+            ];
+            echo '<select name="' . esc_attr( self::OPTION_KEY ) . '[photo_route]">';
+            foreach ( $words as $k => $w ) {
+                echo '<option value="' . esc_attr( $k ) . '" ' . selected( ZRCPT_Photo_Route::mode(), $k, false ) . '>' . esc_html( $w ) . '</option>';
+            }
+            echo '</select><p class="description">' . esc_html__( 'Through its own link, a receipt shows its photos even when your host refuses direct file addresses, and a link opens only the photos of its own receipt.', 'zorderz' ) . ( ZRCPT_Own_Files::door_on() ? ' <strong>' . esc_html__( 'Your server sends the addresses of stored files to Zorderz now (Zorderz → Settings, Who opens a stored file), so every photo of a receipt goes by its own link, whatever is chosen here.', 'zorderz' ) . '</strong>' : '' ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
 
         add_settings_field( 'cdn_base_url', 'Image CDN base URL', function () {
             $val = esc_attr( self::get_options()['cdn_base_url'] );
@@ -799,22 +770,60 @@ final class ZRCPT_Receipt {
                . "Prefer setting this in Business Profile → Web (asset CDN host), which this field falls back to. "
                . "Leave blank to serve images from your site domain.</p>";
         }, 'zrcpt-settings', 'zrcpt_api' );
+
+        add_settings_field( 'privacy_view', __( 'Test receipts in Privacy View', 'zorderz' ), function () {
+            $words = [
+                'off'  => __( 'Closed: an account in Privacy View has none of Receipts', 'zorderz' ),
+                'test' => __( 'Open: it may make test receipts from a test Project', 'zorderz' ),
+            ];
+            echo '<select name="' . esc_attr( ZRCPT_Privacy_View::MODE_OPTION ) . '">';
+            foreach ( $words as $k => $w ) {
+                echo '<option value="' . esc_attr( $k ) . '" ' . selected( ZRCPT_Privacy_View::open() ? 'test' : 'off', $k, false ) . '>' . esc_html( $w ) . '</option>';
+            }
+            /* translators: %s: the words every test customer's name starts with */
+            echo '</select><p class="description">' . esc_html( sprintf( __( 'A test Project is one whose customer is called "%s …". Its receipts are marked TEST, are kept apart from your customers\' receipts, are never counted, and can be sent only to the administrator the account may message.', 'zorderz' ), ZRCPT_Privacy_View::test_mark() ) ) . '</p>';
+        }, 'zrcpt-settings', 'zrcpt_api' );
     }
 
+    /**
+     * Clean these settings before they are stored. WordPress asks this for every write in wp-admin: the settings page's own
+     * form (it sends `form`), where a box that is not ticked is missing and means no, and a write by code, such as an
+     * Identity Pack's, where a missing setting is one that nobody has chosen and stays missing.
+     */
     public function sanitize_options( $input ) {
-        $cdn = trim( $input['cdn_base_url'] ?? '' );
-        // Strip trailing slashes and ensure https://
-        if ( $cdn ) {
-            $cdn = rtrim( $cdn, '/' );
-            if ( strpos( $cdn, '://' ) === false ) {
-                $cdn = 'https://' . $cdn;
+        $input = is_array( $input ) ? $input : [];
+        $form  = isset( $input['form'] );
+        $out   = [];
+        if ( $form || isset( $input['cdn_base_url'] ) ) {
+            $cdn = trim( (string) ( $input['cdn_base_url'] ?? '' ) );
+            // Strip trailing slashes and ensure https://
+            if ( $cdn ) {
+                $cdn = rtrim( $cdn, '/' );
+                if ( strpos( $cdn, '://' ) === false ) {
+                    $cdn = 'https://' . $cdn;
+                }
+            }
+            $out['cdn_base_url'] = esc_url_raw( $cdn );
+        }
+        foreach ( [ 'list_lines', 'reader_any_provider', 'without_photos' ] as $key ) {
+            if ( $form || isset( $input[ $key ] ) ) {
+                $out[ $key ] = empty( $input[ $key ] ) ? 0 : 1;
             }
         }
-        // The item tag has no field here (a filter or a pack sets it): a save keeps it.
-        $raw = get_option( self::OPTION_KEY, [] );
-        $out = [ 'cdn_base_url' => esc_url_raw( $cdn ) ];
-        if ( is_array( $raw ) && isset( $raw['item_tag'] ) && is_string( $raw['item_tag'] ) ) {
-            $out['item_tag'] = sanitize_text_field( $raw['item_tag'] );
+        if ( $form || isset( $input['photo_route'] ) ) {
+            $out['photo_route'] = in_array( $input['photo_route'] ?? '', ZRCPT_Photo_Route::MODES, true ) ? $input['photo_route'] : 'camera';
+        }
+        if ( ZRCPT_Media::days_ok( $input['photo_days'] ?? '' ) ) {
+            $out['photo_days'] = (int) $input['photo_days'];
+        } elseif ( $form ) {
+            $out['photo_days'] = (int) self::get_options()['photo_days']; // as it was
+            /* translators: 1: the smallest number of days, 2: the largest */
+            add_settings_error( self::OPTION_KEY, 'photo_days', sprintf( __( 'The number of days was not changed: it is a whole number from %1$d to %2$d.', 'zorderz' ), 1, ZRCPT_Media::MAX_LOOKBACK ) );
+        }
+        // The item receipts are for has no field here (a filter or a pack sets it): the form keeps it.
+        $from = $form ? get_option( self::OPTION_KEY, [] ) : $input;
+        if ( is_array( $from ) && isset( $from['item_tag'] ) && is_string( $from['item_tag'] ) ) {
+            $out['item_tag'] = sanitize_text_field( $from['item_tag'] );
         }
         return $out;
     }
@@ -822,21 +831,14 @@ final class ZRCPT_Receipt {
     public function render_settings_page() {
         if ( ! current_user_can( 'manage_options' ) ) return;
 
-        // Warn if pretty permalinks are not configured
-        $permalink_structure = get_option( 'permalink_structure', '' );
+        // (That customer links need "Post name" permalinks is said on every screen by the theme: zdz_plain_links_notice().)
         ?>
         <div class="wrap">
-            <h1>Receipt Generator</h1>
-            <?php if ( empty( $permalink_structure ) ) : ?>
-                <div class="notice notice-error">
-                    <p><strong>Pretty Permalinks Required</strong>: Receipt URLs are currently ugly
-                    (<code>?zrcpt_receipt=slug</code>). Go to
-                    <a href="<?php echo esc_url( admin_url( 'options-permalink.php' ) ); ?>">Settings &rarr; Permalinks</a>
-                    and choose any structure other than "Plain" (we recommend <strong>Post name</strong>)
-                    to get clean <code>/receipt/slug/</code> URLs.</p>
-                </div>
-            <?php endif; ?>
+            <h1><?php esc_html_e( 'Receipt settings', 'zorderz' ); ?></h1>
+            <p><a class="button" href="<?php echo esc_url( ZRCPT_Words_Page::url() ); ?>"><?php esc_html_e( 'Your words and material cards', 'zorderz' ); ?></a></p>
+            <?php settings_errors(); // "Settings saved.", or why something was not ?>
             <form method="post" action="options.php">
+                <input type="hidden" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[form]" value="1" />
                 <?php settings_fields( self::OPTION_GROUP ); do_settings_sections( 'zrcpt-settings' ); submit_button(); ?>
             </form>
             <hr />
@@ -846,40 +848,36 @@ final class ZRCPT_Receipt {
 
             <h2>Credentials &amp; Connection Status</h2>
             <p>
-                Auto-lookup uses the platform's shared billing (FreshBooks) and CRM (Nutshell)
-                credentials, resolved through the theme's Core settings
-                (<code>ZDZ_Core_Settings</code>) and refreshed by the kernel token service
-                (single-flight OAuth). Configure them once in the Zorderz settings.
+                The lookup uses the billing and CRM connections of this site. They are set up once,
+                in Zorderz &rarr; Credentials.
             </p>
             <p>
                 <strong>Billing connection:</strong>
                 <?php if ( ( class_exists( 'ZDZ_Core_Settings' ) && ( new ZRCPT_FreshBooks() )->is_ready() ) ) : ?>
-                    <span style="color:#0a7a3a;font-weight:600;">✓ Connected: auto-lookup enabled</span>
+                    <span style="color:#0a7a3a;font-weight:600;">✓ Connected: the lookup works</span>
                 <?php else : ?>
-                    <span style="color:#b32d2e;font-weight:600;">✗ Not configured: connect a billing provider in Zorderz settings to enable auto-lookup</span>
+                    <span style="color:#b32d2e;font-weight:600;">✗ Not set up: connect the billing system in Zorderz &rarr; Credentials to use the lookup</span>
                 <?php endif; ?>
             </p>
 
             <p>
-                <strong>Photo library (auto-pull):</strong>
+                <strong>Photo library:</strong>
                 <?php if ( class_exists( 'ZDZ_User_Media' ) && method_exists( 'ZDZ_User_Media', 'get_user_media' ) ) : ?>
-                    <span style="color:#0a7a3a;font-weight:600;">✓ Available: the generator pulls each tech's already-captured photos automatically</span>
+                    <span style="color:#0a7a3a;font-weight:600;">✓ Available: people can use the photos they already took in the app</span>
                 <?php else : ?>
-                    <span style="color:#b32d2e;font-weight:600;">✗ Not available: requires the Zorderz theme's shared media store (ZDZ_User_Media). The generator will fall back to manual photo upload.</span>
+                    <span style="color:#b32d2e;font-weight:600;">✗ Not available: it needs the Zorderz theme. Photos can still be uploaded for each receipt.</span>
                 <?php endif; ?>
                 <br />
                 <span class="description">
-                    v3.1.0 is photo-first: the tech types a name / number / phone, and the
-                    generator pulls the FreshBooks job, the Nutshell install notes, and the
-                    installation photos they already captured (newest capture set = the
-                    install). The install date is read from the photo's EXIF date. Manual
-                    upload is an optional fallback.
+                    For a job somebody looked up, the app offers the photos that person took in the
+                    last months, as sets: one set for each visit or upload, the newest first. The date
+                    of the work is filled in from the photos and can be changed.
                 </span>
             </p>
 
             <p>
-                <button type="button" class="button button-primary" id="zrcpt-test-fb-btn">Test FreshBooks</button>
-                <button type="button" class="button button-primary" id="zrcpt-test-ns-btn" style="margin-left:8px;">Test Nutshell</button>
+                <button type="button" class="button button-primary" id="zrcpt-test-fb-btn">Test the billing connection</button>
+                <button type="button" class="button button-primary" id="zrcpt-test-ns-btn">Test the CRM connection</button>
             </p>
 
             <div id="zrcpt-test-results" style="margin-top:1em;"></div>
@@ -900,7 +898,7 @@ final class ZRCPT_Receipt {
                 var ajaxurl = '<?php echo esc_js( admin_url( 'admin-ajax.php' ) ); ?>';
                 var resultsEl = document.getElementById('zrcpt-test-results');
 
-                function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':String(s)); return d.innerHTML; }
+                function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':String(s)); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
                 function run(btn, action, label) {
                     btn.disabled = true;
@@ -972,21 +970,18 @@ final class ZRCPT_Receipt {
                     resultsEl.prepend(block);
                 }
 
-                document.getElementById('zrcpt-test-fb-btn').addEventListener('click', function(){ run(this, 'zrcpt_test_fb', 'FreshBooks'); });
-                document.getElementById('zrcpt-test-ns-btn').addEventListener('click', function(){ run(this, 'zrcpt_test_ns', 'Nutshell'); });
+                document.getElementById('zrcpt-test-fb-btn').addEventListener('click', function(){ run(this, 'zrcpt_test_fb', 'Billing'); });
+                document.getElementById('zrcpt-test-ns-btn').addEventListener('click', function(){ run(this, 'zrcpt_test_ns', 'CRM'); });
             })();
             </script>
 
-            <p style="margin-top:2em;">Plugin version: <code><?php echo esc_html( self::VERSION ); ?></code></p>
+            <p style="margin-top:2em;">Plugin version: <code><?php echo esc_html( ZRCPT_VERSION ); ?></code></p>
         </div>
         <?php
     }
 
     /* =====================================================================
-       Zorderz DASHBOARD PAGE
-       Renders the receipt form in a standalone admin page accessible by all
-       app roles. Detects zdz_mobile=1 to hide WP Admin chrome when loaded
-       inside the Zorderz SPA bottom sheet iframe.
+       THE FORM AS A PAGE OF WP-ADMIN (?zdz_mobile=1: without wp-admin's own bars, for a frame)
        ===================================================================== */
 
     public function render_dashboard_page() {
@@ -994,7 +989,6 @@ final class ZRCPT_Receipt {
             wp_die( 'Please log in to use the receipt generator.' );
         }
 
-        // The Zorderz iframe bridge appends ?zdz_mobile=1 to hide WP Admin chrome.
         $is_mobile = isset( $_GET['zdz_mobile'] ) && $_GET['zdz_mobile'] === '1'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display flag only
 
         if ( $is_mobile ) {
@@ -1012,12 +1006,12 @@ final class ZRCPT_Receipt {
             echo '<h1>Receipt Generator</h1>';
         }
 
-        if ( ! ZRCPT_Writer::ready() && current_user_can( 'manage_options' ) ) {
-            echo '<div class="notice notice-error"><p>' . esc_html__( 'Receipts cannot be written yet:', 'zorderz' ) . ' '
-               . esc_html( ZRCPT_Writer::ready_label() ) . '.</p></div>';
+        if ( ! ZRCPT_Invoice_Reader::ready() && current_user_can( 'manage_options' ) ) {
+            echo '<div class="notice notice-info"><p>' . esc_html__( 'An invoice uploaded as a picture cannot be read yet:', 'zorderz' ) . ' '
+               . esc_html( ZRCPT_Invoice_Reader::ready_label() ) . '. ' . esc_html__( 'Receipts from a looked-up job do not need it.', 'zorderz' ) . '</p></div>';
         }
 
-        $this->render_form();
+        $this->render_form( $is_mobile );
 
         echo '</div>';
     }
@@ -1029,30 +1023,38 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       TEMPLATE OVERRIDE — serve raw HTML for receipt pages
+       THE RECEIPT'S PAGE
        ===================================================================== */
 
     /**
-     * Hooked to `template_redirect` at priority 1 (very early).
-     *
-     * Fires BEFORE the Zorderz theme can render its login gate, so
-     * receipt pages are served as public stand-alone HTML pages — no theme
-     * header, footer, or login wall. If no _receipt_html meta exists, we
-     * fall through and let WordPress handle the request normally.
+     * On template_redirect, before the theme would show its sign-in page: a receipt opens for whoever has its link, as a
+     * page of its own without the theme's header and footer. Any other request is left to WordPress.
      */
     public function receipt_template() {
         $path = (string) get_query_var( 'zrcpt_receipt_path' );
         if ( $path === '' ) {
-            // The CPT is non-public, so a singular receipt query should never
-            // resolve — but if some legacy path still does, refuse to echo it
-            // without a token rather than leak it.
-            if ( is_singular( self::POST_TYPE ) ) {
+            // No address but the private link shows a receipt, whatever else may lead to one.
+            if ( is_singular( [ self::POST_TYPE, self::TEST_POST_TYPE ] ) ) {
                 $this->receipt_404();
             }
             return;
         }
 
-        // Blunt online guessing (matters most for legacy address URLs).
+        // An account in Privacy View opens only its own test receipts; every other receipt is the same 404 as a wrong
+        // link. Its photos come drawn again from their pixels, never a file's own bytes.
+        $pv = ZRCPT_Privacy_View::on();
+
+        // One of this receipt's photos, through its own link. Answered before the page's own count of requests:
+        // receipt_photo_answer() says how it is limited.
+        if ( isset( $_GET[ ZRCPT_Photo_Route::QUERY ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a public read by its own secret link
+            $photo = is_string( $_GET[ ZRCPT_Photo_Route::QUERY ] ) ? sanitize_text_field( wp_unslash( $_GET[ ZRCPT_Photo_Route::QUERY ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- as above
+            if ( $pv ) {
+                ZRCPT_Privacy_View::send_redrawn( ZRCPT_Privacy_View::account_photo_file( $path, $photo, (int) get_current_user_id() ) ); // exits
+            }
+            $this->serve_receipt_photo( $path, $photo ); // exits
+        }
+
+        // Against guessing links.
         if ( ! $this->share_rate_ok() ) {
             status_header( 429 );
             header( 'Retry-After: 60' );
@@ -1062,23 +1064,19 @@ final class ZRCPT_Receipt {
             exit;
         }
 
-        // 1) Word-token route (new, secure). 2) Legacy printed-address route
-        //    (only pre-cutover receipts resolve here).
-        $post_id = self::receipt_id_for_token( $path );
-        if ( ! $post_id ) {
-            $post_id = self::receipt_id_for_legacy_slug( $path );
-        }
+        // Only a receipt's own private link opens it, a test receipt's too. Never the customer's street, though WordPress
+        // keeps the page under that name: anybody can guess a street.
+        $post_id = self::receipt_id_for_token( $path, true );
         if ( ! $post_id ) {
             $this->receipt_404();
         }
+        $test = self::is_test_receipt( (int) $post_id );
+        if ( $pv && ( ! $test || ! ZRCPT_Privacy_View::open() || ! ZRCPT_Privacy_View::may_open( (int) $post_id, (int) get_current_user_id() ) ) ) {
+            $this->receipt_404(); // the account's own test receipt, or nothing
+        }
 
-        // OPT-IN link expiry. A link past its stamped deadline resolves to
-        // a 404 (never a distinguishable "expired" response, so it stays non-
-        // enumerable). Absent/0 means "never expires" — the default-off posture,
-        // and the reason a TTL change can't invalidate an already-issued link.
-        $expires_at = (int) get_post_meta( $post_id, '_share_expires_at', true );
-        if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'is_expired' )
-            && ZDZ_Share_Link::is_expired( $expires_at ) ) {
+        // Past its date (none by default): the same 404, never "expired".
+        if ( self::link_expired( (int) $post_id ) ) {
             $this->receipt_404();
         }
 
@@ -1100,8 +1098,27 @@ final class ZRCPT_Receipt {
             }
         }
 
-        while ( ob_get_level() > 0 ) {
-            ob_end_clean();
+        // The same receipt as a PDF file. Never for the account in Privacy View: a file passes none of the platform's masks.
+        $file = isset( $_GET[ ZRCPT_Receipt_File::QUERY ] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a public read by its own secret link
+        if ( $file && $pv ) {
+            $this->receipt_404();
+        }
+        if ( $file ) {
+            $this->serve_receipt_file( (int) $post_id, $html ); // exits
+        }
+
+        if ( $pv ) {
+            // The account's page: only the receipt's own recorded photos, each through its link, every other file address
+            // taken out by the platform, and the platform's mask kept on the way out. If that cannot be done, nothing is
+            // sent: not even the 404 template, because nothing would be in front of it to mask it.
+            $html = ZRCPT_Privacy_View::account_page( (int) $post_id, $html );
+            if ( $html === '' || ! ZRCPT_Privacy_View::keep_net_only() ) {
+                ZRCPT_Privacy_View::plain_404(); // exits
+            }
+        } else {
+            while ( ob_get_level() > 0 ) {
+                ob_end_clean();
+            }
         }
 
         status_header( 200 );
@@ -1109,9 +1126,8 @@ final class ZRCPT_Receipt {
         // The page may run only this app's own receipt script file.
         header( 'Content-Security-Policy: ' . $this->receipt_csp(), true );
         header( 'X-Content-Type-Options: nosniff', true );
-        // Layered de-index + capability-URL hygiene, via the Core primitive when
-        // present (X-Robots-Tag noindex/nofollow, Referrer-Policy, nosniff,
-        // private no-store) — one source for the private-artifact header set.
+        // Not indexed, not cached, and its address not passed on: the platform's headers for a private page, or the same
+        // ones by hand when the theme is not active.
         if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'send_private_headers' ) ) {
             ZDZ_Share_Link::send_private_headers();
         } else {
@@ -1120,26 +1136,278 @@ final class ZRCPT_Receipt {
             header( 'Cache-Control: private, no-store, max-age=0', true );
         }
         nocache_headers();
-        echo $this->inject_receipt_runtime( $html ); // phpcs:ignore WordPress.Security.EscapeOutput -- sanitized at the write (ZRCPT_Sanitize) and checked above
+        if ( ! $pv ) { // the account's page was made above, with its own allowed files
+            // Its photos through its own link, so they show whatever the host refuses. Only what is sent changes. A test
+            // receipt shows anyone else its recorded photos only, and says that it is a test.
+            $file = self::receipt_file_url( (int) $post_id, $html );
+            $html = $test ? ZRCPT_Privacy_View::test_page( (int) $post_id, $html ) : $this->receipt_page_photos( (int) $post_id, $html );
+            $html = self::with_file_link( $html, $file );
+        }
+        echo $this->inject_receipt_runtime( $html ); // phpcs:ignore WordPress.Security.EscapeOutput -- sanitized at the write (ZRCPT_Sanitize) and checked above; the photo route only swaps an address for this receipt's own
         exit;
     }
 
     /* =====================================================================
-       REWRITE RULES — flush on version change
+       A RECEIPT AS A PDF FILE (ZRCPT_Receipt_File)
+       ===================================================================== */
+
+    /** The address of a receipt's PDF file, or '' when this server cannot make one of this page. */
+    public static function receipt_file_url( int $post_id, string $html ): string {
+        $url = self::receipt_share_url( $post_id );
+        return '' !== $url && ZRCPT_Receipt_File::can( $html ) ? $url . ( strpos( $url, '?' ) === false ? '?' : '&' ) . ZRCPT_Receipt_File::QUERY . '=pdf' : '';
+    }
+
+    /** The page as sent, with "Download the PDF" beside "Print this page". The stored page has no such link, so an approval never covers one. */
+    public static function with_file_link( string $html, string $url ): string {
+        if ( $url === '' ) {
+            return $html;
+        }
+        $a     = '<a href="' . esc_url( $url ) . '" class="zrcpt-file">' . esc_html__( 'Download the PDF', 'zorderz' ) . '</a>';
+        $print = '#(<p class="zrcpt-print">.*?</a>)(</p>)#s';
+        if ( preg_match( $print, $html ) ) {
+            return (string) preg_replace_callback( $print, static function ( $m ) use ( $a ) { return $m[1] . ' &middot; ' . $a . $m[2]; }, $html, 1 );
+        }
+        $p  = '<style>@media print{.zrcpt-file-line{display:none}}</style><p class="zrcpt-file-line" style="text-align:center;margin:20px 0">' . $a . '</p>'; // a page without that line
+        $at = stripos( $html, '</body>' );
+        return $at === false ? $html . $p : substr( $html, 0, $at ) . $p . substr( $html, $at );
+    }
+
+    /** What a receipt's file is called where it is saved: the business and the street; of a test receipt, never the street. */
+    public static function receipt_file_name( int $post_id ): string {
+        $biz    = sanitize_title( class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::name() : (string) get_bloginfo( 'name' ) );
+        $test   = self::is_test_receipt( $post_id );
+        $street = $test ? '' : sanitize_title( (string) get_post_meta( $post_id, '_address_short', true ) );
+        $name   = trim( $biz . ( $test ? '-test' : '' ) . '-receipt-' . ( $street !== '' ? $street : $post_id ), '-' );
+        return ( preg_match( '/^[A-Za-z0-9\-_]{1,150}$/', $name ) ? $name : 'receipt-' . $post_id ) . '.pdf';
+    }
+
+    /** The bytes of a receipt's file: the kept copy, else made now; '' when it cannot be made. $html: the stored page. */
+    public function receipt_file( int $post_id, string $html ): string {
+        $test = self::is_test_receipt( $post_id );
+        $env  = [
+            'url'   => self::receipt_share_url( $post_id ),
+            'name'  => class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::name() : (string) get_bloginfo( 'name' ),
+            'fetch' => ! $test,
+        ];
+        if ( $test ) { // its recorded photos only, asked again each time, and never a kept copy
+            $files       = ZRCPT_Photo_Route::files( $html, ZRCPT_Privacy_View::account_env( $post_id ) );
+            $env['disk'] = static function ( string $url ) use ( $files ): string {
+                return preg_match( '/[?&]' . ZRCPT_Photo_Route::QUERY . '=([a-f0-9]{16})$/', $url, $m ) ? (string) ( $files[ $m[1] ] ?? '' ) : '';
+            };
+            $html = ZRCPT_Privacy_View::test_page( $post_id, $html );
+            return ZRCPT_Receipt_File::can( $html ) ? ZRCPT_Receipt_File::make( $html, $env ) : '';
+        }
+        $keep  = ZRCPT_Receipt_File::kept_as( $post_id, $html, $env['url'] );
+        $bytes = ZRCPT_Receipt_File::kept( $keep );
+        if ( $bytes !== '' || ! ZRCPT_Receipt_File::can( $html ) ) {
+            return $bytes;
+        }
+        $site        = ZRCPT_Photo_Route::env( null, true );
+        $env['disk'] = static function ( string $url ) use ( $site, $post_id ): string {
+            $rel = $site ? ZRCPT_Photo_Route::rel_path( $url, $site['hosts'], $site['base_path'] ) : '';
+            return $rel === '' || ( ZRCPT_Own_Files::door_on() && ! ZRCPT_Own_Files::may_give( $post_id, $rel ) ) ? '' : ZRCPT_Photo_Route::disk_path( $rel, $site['dir'] );
+        };
+        $bytes = ZRCPT_Receipt_File::make( $html, $env );
+        if ( $bytes !== '' ) {
+            ZRCPT_Receipt_File::keep( $keep, $post_id, $bytes );
+        }
+        return $bytes;
+    }
+
+    /** Send a receipt's file and exit. receipt_template() has checked everything the page itself checks. */
+    private function serve_receipt_file( int $post_id, string $html ): void {
+        if ( function_exists( 'set_time_limit' ) ) {
+            @set_time_limit( 90 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a host can refuse it; then the host's own limit holds
+        }
+        $bytes = '';
+        try {
+            $bytes = $this->receipt_file( $post_id, $html );
+        } catch ( \Throwable $e ) {
+            error_log( 'ZRCPT PDF: the file of post ' . $post_id . ' could not be made: ' . $e->getMessage() );
+        }
+        while ( ob_get_level() > 0 ) {
+            ob_end_clean();
+        }
+        nocache_headers();
+        header( 'X-Robots-Tag: noindex, nofollow', true );
+        header( 'Referrer-Policy: no-referrer', true );
+        header( 'Cache-Control: private, no-store, max-age=0', true );
+        header( 'X-Content-Type-Options: nosniff', true );
+        if ( $bytes === '' ) {
+            status_header( 500 );
+            header( 'Content-Type: text/plain; charset=utf-8', true );
+            echo esc_html__( 'The PDF could not be made. Open the receipt\'s link and print the page instead: your browser can save it as a PDF.', 'zorderz' );
+            exit;
+        }
+        status_header( 200 );
+        header( 'Content-Type: application/pdf', true );
+        header( 'Content-Disposition: attachment; filename="' . self::receipt_file_name( $post_id ) . '"', true );
+        header( 'Content-Length: ' . strlen( $bytes ), true );
+        echo $bytes; // phpcs:ignore WordPress.Security.EscapeOutput -- the bytes of a PDF file made here
+        exit;
+    }
+
+    /* =====================================================================
+       A RECEIPT'S PHOTOS THROUGH ITS OWN LINK (ZRCPT_Photo_Route)
        ===================================================================== */
 
     /**
-     * Flush rewrite rules when the plugin version changes.
-     * This ensures /receipt/<slug>/ pretty permalinks work after updates,
-     * not just on first activation.
+     * The page as sent: each routed photo address becomes this receipt's own /receipt/<token>/?photo=<id>. With no link of
+     * its own, nothing changes. The stored page is never touched.
      */
+    public function receipt_page_photos( int $post_id, string $html ): string {
+        $base = $html === '' ? '' : self::receipt_share_url( $post_id );
+        if ( $base === '' ) {
+            return $html;
+        }
+        $html = ZRCPT_Photo_Route::rewrite( $html, $base, self::photo_env( $post_id ) )[0];
+        // An invoice that is a file of this site: the code to scan leads where its button does.
+        $code = '~(<section class="zrcpt-paid-panel"(?:(?!</section>).)*?<a href="([^"]*[?&](?:amp;)?' . ZRCPT_Photo_Route::QUERY . '=[a-f0-9]{16})"(?:(?!</section>).)*?<div class="zrcpt-invoice-code"[^>]*>)<svg\b.*?</svg>~s';
+        $new  = preg_replace_callback( $code, static function ( array $m ): string {
+            $svg = ZRCPT_QR::svg( html_entity_decode( $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ), 132, __( 'Scan to open your invoice', 'zorderz' ) );
+            return $m[1] . $svg;
+        }, $html );
+        return is_string( $new ) ? $new : $html;
+    }
+
+    /**
+     * The key a receipt's photo ids are made with: an HMAC of the receipt's id under the site's salt, so an id comes from
+     * the receipt's own page or Review & Approve and is never worked out from a file name. A change of the site's salts
+     * changes every id; pages are sent fresh, so they follow. '' (no routing) on a site without a salt.
+     */
+    public static function photo_key( int $post_id ): string {
+        $salt = (string) wp_salt( 'auth' );
+        return $salt === '' ? '' : hash_hmac( 'sha256', 'zrcpt-photo-route|' . $post_id, $salt );
+    }
+
+    /** What the photo route needs, with this receipt's key; null when nothing is routed. */
+    private static function photo_env( int $post_id ): ?array {
+        $env = ZRCPT_Photo_Route::env();
+        $key = self::photo_key( $post_id );
+        $may = static function ( string $rel ) use ( $post_id ): bool { return ZRCPT_Own_Files::may_give( $post_id, $rel ); };
+        return $env && $key !== '' ? [ 'key' => $key, 'may' => $may, 'light' => ZRCPT_Own_Files::door_on() ] + $env : null;
+    }
+
+    /**
+     * Answer /receipt/<token>/?photo=<id> and exit. A found photo streams from disk; anything else gets the same small
+     * 404, so the answer never confirms that a receipt exists, and a guessing address over the limit gets the page's 429.
+     */
+    private function serve_receipt_photo( string $path, string $id ): void {
+        $a = $this->receipt_photo_answer( $path, $id );
+        if ( 200 === $a['status'] && $a['file'] !== '' ) {
+            ZRCPT_Photo_Route::send( $a['file'], 'HEAD' === strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ), ZRCPT_Own_Files::door_on() ? 600 : 86400 ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only compared with 'HEAD'
+        }
+        while ( ob_get_level() > 0 ) {
+            ob_end_clean();
+        }
+        status_header( 429 === $a['status'] ? 429 : 404 );
+        nocache_headers();
+        header( 'X-Robots-Tag: noindex', true );
+        header( 'Content-Type: text/plain; charset=utf-8', true );
+        if ( 429 === $a['status'] ) {
+            header( 'Retry-After: 60' );
+            echo esc_html__( 'Too many requests. Please wait a minute and open your link again.', 'zorderz' );
+        } else {
+            echo esc_html__( 'Not found.', 'zorderz' );
+        }
+        exit;
+    }
+
+    /**
+     * Decide a photo request, with no output: { status: 200|404|429, file: path }.
+     *
+     * A photo is answered (200) only when everything the page checks holds (the link's token resolves and has not
+     * expired, the receipt may be shown to whoever asks, and its stored page is the sanitized one the page serves) and
+     * the id is one of the routed files that page shows. By token only, as the page itself.
+     *
+     * Every other answer is the same miss, so nothing tells a real link from a wrong one: under the guessing limit a miss
+     * is counted, as a page request is, and gets 404; at or over it, 429. A full answer is given even over the limit, so
+     * a page whose view took the last slot, or an office address many people share, still shows its photos. It tells a
+     * guesser nothing: only the receipt's own page hands out an id.
+     */
+    public function receipt_photo_answer( string $path, string $id ): array {
+        $under   = $this->share_rate_peek();
+        $file    = '';
+        $post_id = self::receipt_id_for_token( $path, true ); // a test receipt's own link too
+        $id      = strtolower( trim( $id ) );
+        $light   = ZRCPT_Photo_Route::LIGHT === substr( $id, 16 );
+        $id      = $light ? substr( $id, 0, 16 ) : $id;
+        if ( $post_id && preg_match( '/^[a-f0-9]{16}$/', $id ) && ! self::link_expired( $post_id ) && $this->public_view_allowed( $post_id ) ) {
+            $html = (string) get_post_meta( $post_id, '_receipt_html', true );
+            if ( $html !== '' && $this->is_sanitized( $post_id, $html ) ) {
+                // a test receipt answers only its own recorded photos, never another file its page names
+                $env  = self::is_test_receipt( $post_id ) ? ZRCPT_Privacy_View::account_env( $post_id ) : self::photo_env( $post_id );
+                $file = (string) ( ZRCPT_Photo_Route::files( $html, $env )[ $id ] ?? '' );
+                // The page takes the lighter copy; the viewer, and a browser that opens the photo by itself, the whole one.
+                if ( $light && $file !== '' && 'document' !== sanitize_key( wp_unslash( $_SERVER['HTTP_SEC_FETCH_DEST'] ?? '' ) ) ) {
+                    $file = ZRCPT_Own_Files::light( (string) ZRCPT_Photo_Route::files( $html, $env, true )[ $id ], $file, (string) $env['dir'] );
+                }
+            }
+        }
+        if ( $file !== '' ) {
+            return [ 'status' => 200, 'file' => $file ];
+        }
+        if ( ! $under ) {
+            return [ 'status' => 429, 'file' => '' ];
+        }
+        $this->share_rate_ok(); // counts the miss
+        return [ 'status' => 404, 'file' => '' ];
+    }
+
+    /** Is this receipt's link past the deadline stamped when it was made? Absent or 0 never expires. */
+    private static function link_expired( int $post_id ): bool {
+        return class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'is_expired' )
+            && ZDZ_Share_Link::is_expired( (int) get_post_meta( $post_id, '_share_expires_at', true ) );
+    }
+
+    /** Is whoever asks under the guessing limit? Like share_rate_ok(), but it counts nothing. */
+    private function share_rate_peek(): bool {
+        $limit = (int) apply_filters( 'zrcpt_share_rate_limit', 30 );
+        if ( $limit <= 0 ) {
+            return true;
+        }
+        if ( class_exists( 'ZDZ_Share_Link' ) && method_exists( 'ZDZ_Share_Link', 'rate_peek' ) ) {
+            return ZDZ_Share_Link::rate_peek( 'receipt', $limit );
+        }
+        $ip = $this->client_ip();
+        return $ip === '' || (int) get_transient( 'zrcpt_rl_' . md5( $ip ) ) < $limit;
+    }
+
+    /**
+     * For Review & Approve: the receipt with its photos through its own link (display_html), and each new address => the
+     * stored one (photo_raw). The screen shows display_html, hashes html for the approval (the stored page, always), and
+     * names a photo by its stored address when it removes or reorders it, because that is what the stored page holds.
+     */
+    private function review_photo_view( int $post_id, string $html ): array {
+        $base = $html === '' ? '' : self::receipt_share_url( $post_id );
+        $env  = $base === '' ? null : self::photo_env( $post_id );
+        if ( ! $env ) {
+            return [ 'display_html' => $html, 'photo_raw' => new \stdClass() ];
+        }
+        list( $out, $map ) = ZRCPT_Photo_Route::rewrite( $html, $base, $env );
+        // Where one photo is written two ways (a CDN address in the gallery, this site's in another section), give back
+        // the spelling that remove and reorder compare against.
+        foreach ( $this->extract_receipt_photos( $html ) as $u ) {
+            $to = ZRCPT_Photo_Route::route_for( (string) $u, $base, $env );
+            if ( $to !== '' ) {
+                $map[ $to ] = (string) $u;
+            }
+        }
+        return [ 'display_html' => $out, 'photo_raw' => $map ? $map : new \stdClass() ];
+    }
+
+    /* =====================================================================
+       REWRITE RULES
+       ===================================================================== */
+
+    /** Renewed when the app's version changes, so that /receipt/<token>/ works after an update too. */
     public function maybe_flush_rewrite_rules() {
         $stored = get_option( 'zrcpt_version', '' );
-        if ( $stored !== self::VERSION ) {
+        if ( $stored !== ZRCPT_VERSION ) {
             $this->register_post_type();
             $this->add_share_rewrite();
             flush_rewrite_rules();
-            update_option( 'zrcpt_version', self::VERSION );
+            update_option( 'zrcpt_version', ZRCPT_VERSION );
         }
     }
 
@@ -1148,59 +1416,43 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     public function render_shortcode( $atts ) {
+        if ( ZRCPT_Privacy_View::on() ) {
+            return ''; // an account in Privacy View has no generator but its own test one, in the app
+        }
         if ( ! is_user_logged_in() ) {
             return '<p style="text-align:center;padding:2rem;color:#888;">Please <a href="' . wp_login_url( get_permalink() ) . '">log in</a> to use the receipt generator.</p>';
         }
-        if ( ! self::user_can_access() ) { // v3.6.9 (L1): only users granted this app see the generator UI
+        if ( ! self::user_can_access() ) { // Only users granted this app see the generator UI
             return '<p style="text-align:center;padding:2rem;color:#888;">You do not have access to the receipt generator.</p>';
         }
-        if ( ! ZRCPT_Writer::ready() && current_user_can( 'manage_options' ) ) {
-            return '<p style="text-align:center;padding:2rem;color:#c00;">' . esc_html__( 'Receipts cannot be written yet:', 'zorderz' ) . ' ' . esc_html( ZRCPT_Writer::ready_label() ) . '.</p>';
-        }
 
-        // v2.9.0 — enqueue the Auto-Lookup assets.
+        // The lookup bar.
         wp_enqueue_style(
             'zrcpt-lookup-css',
-            plugin_dir_url( __FILE__ ) . 'assets/css/lookup.css',
+            ZRCPT_URL . 'assets/css/lookup.css',
             [],
-            self::VERSION
+            zrcpt_asset_ver( 'assets/css/lookup.css' )
         );
         wp_enqueue_script(
             'zrcpt-lookup-js',
-            plugin_dir_url( __FILE__ ) . 'assets/js/lookup.js',
+            ZRCPT_URL . 'assets/js/lookup.js',
             [],
-            self::VERSION,
+            zrcpt_asset_ver( 'assets/js/lookup.js' ),
             true
         );
 
-        // v2.9.0 — handoff reader. If ?zrcpt_from_cutter=1 is present, pass
-        // estimate_id + customer_id to the front-end so the lookup auto-runs.
-        $from_cutter = [];
-        if ( ! empty( $_GET['zrcpt_from_cutter'] ) ) {
-            $from_cutter = [
-                'estimate_id' => isset( $_GET['estimate_id'] ) ? absint( $_GET['estimate_id'] ) : 0,
-                'customer_id' => isset( $_GET['customer_id'] ) ? absint( $_GET['customer_id'] ) : 0,
-                'source'      => 'prep',
-            ];
-        }
-
         wp_localize_script( 'zrcpt-lookup-js', 'zrcptLookupData', [
-            'ajaxurl'    => admin_url( 'admin-ajax.php' ),
-            'nonce'      => wp_create_nonce( self::NONCE_ACTION ),
-            'fromCutter' => (object) $from_cutter, // object so JS sees {} when empty
+            'ajaxurl' => admin_url( 'admin-ajax.php' ),
+            'nonce'   => wp_create_nonce( self::NONCE_ACTION ),
         ] );
 
         ob_start();
-        $this->render_lookup_bar();        // v2.9.0 new
-        $this->render_form();              // existing manual-upload path — unchanged
+        $this->render_lookup_bar();
+        $this->render_form();
         return ob_get_clean();
     }
 
-    /**
-     * v2.9.0 — Lookup bar rendered ABOVE the existing upload form.
-     * Keeps the manual-upload path fully functional — this is an addition,
-     * not a replacement.
-     */
+    /** The lookup bar, above the form. */
     private function render_lookup_bar() {
         ?>
         <div class="zrcpt-lookup" id="zrcpt-lookup">
@@ -1236,7 +1488,8 @@ final class ZRCPT_Receipt {
         return preg_match( '/^#[0-9A-Fa-f]{6}$/', $v ) ? $v : $default;
     }
 
-    private function render_form() {
+    /** @param bool $heading Its own heading; not on a page that has one already. */
+    private function render_form( bool $heading = true ) {
         $nonce    = wp_create_nonce( self::NONCE_ACTION );
         $ajax_url = admin_url( 'admin-ajax.php' );
         ?>
@@ -1252,6 +1505,8 @@ final class ZRCPT_Receipt {
 .zrcpt-field .note{font-size:.78rem;color:#999;margin-bottom:.35rem}
 .zrcpt-field input[type=text],.zrcpt-field input[type=url],.zrcpt-field input[type=date]{width:100%;padding:.55rem .7rem;border:1px solid #ddd;border-radius:6px;font-size:.9rem}
 .zrcpt-field input:focus{outline:none;border-color:var(--zrcpt-ink)}
+.zrcpt-material{border:0;padding:0;margin-left:0;margin-right:0}.zrcpt-material legend{color:var(--zrcpt-ink);font-weight:600;font-size:.9rem;padding:0;margin-bottom:.3rem}
+.zrcpt-material-row{display:flex;flex-wrap:wrap;gap:.6rem}.zrcpt-material-row label{flex:1 1 170px;min-width:0}.zrcpt-material select{width:100%;padding:.55rem .7rem;font-size:.9rem;margin-top:.2rem}
 .zrcpt-drop{border:2px dashed #ccc;border-radius:8px;padding:1.4rem 1rem;text-align:center;cursor:pointer;background:#fafafa;transition:all .15s}
 .zrcpt-drop:hover,.zrcpt-drop.over{border-color:var(--zrcpt-ink);background:var(--zrcpt-ink-soft)}
 .zrcpt-drop .ico{font-size:1.6rem;margin-bottom:.2rem}
@@ -1289,8 +1544,9 @@ final class ZRCPT_Receipt {
 </style>
 
 <div class="zrcpt" id="zrcpt-app">
-    <h2>Receipt Generator</h2>
-    <p class="sub">Upload your invoice and installation photos to create a branded receipt page</p>
+    <?php if ( $heading ) : ?><h2>Receipt Generator</h2><?php endif; ?>
+
+    <p class="sub">Upload the invoice and the photos of the work to make a receipt page</p>
 
     <div class="zrcpt-card">
         <!-- FORM -->
@@ -1310,7 +1566,7 @@ final class ZRCPT_Receipt {
             </div>
 
             <div class="zrcpt-field">
-                <label>Installation Photos</label>
+                <label>Photos of the work</label>
                 <p class="note">JPG, PNG, WEBP, or HEIC · uploaded to your media library</p>
                 <div class="zrcpt-drop" id="zrcpt-photo-drop">
                     <div class="ico">&#128247;</div>
@@ -1322,9 +1578,11 @@ final class ZRCPT_Receipt {
             </div>
 
             <div class="zrcpt-field">
-                <label for="zrcpt-date">Installation Date</label>
+                <label for="zrcpt-date">Date of the work</label>
                 <input type="date" name="install_date" id="zrcpt-date" required />
             </div>
+
+<?php echo ZRCPT_Grades::picker( ZRCPT_Receipt_Builder::configured_cards(), [ 'group' => 'zrcpt-field zrcpt-material', 'label' => '', 'select' => '' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in picker() ?>
 
             <div class="zrcpt-field">
                 <label for="zrcpt-inv-url">Invoice Link <span style="font-weight:400;color:#999">(optional)</span></label>
@@ -1337,8 +1595,8 @@ final class ZRCPT_Receipt {
         <!-- PROGRESS -->
         <div class="zrcpt-progress" id="zrcpt-progress">
             <div class="spin"></div>
-            <div class="st" id="zrcpt-status">Sending to Ai&hellip;</div>
-            <div class="sub" id="zrcpt-substatus">This usually takes 30&ndash;90 seconds</div>
+            <div class="st" id="zrcpt-status"><?php echo esc_html__( 'Reading the invoice…', 'zorderz' ); ?></div>
+            <div class="sub" id="zrcpt-substatus"><?php echo esc_html__( 'An uploaded invoice can take up to a minute', 'zorderz' ); ?></div>
         </div>
 
         <!-- SUCCESS -->
@@ -1522,15 +1780,11 @@ final class ZRCPT_Receipt {
     });
 
     /* --- progress steps --- */
-    var steps = [
-        ['Sending invoice to Ai\u2026',     'The assistant is reading your invoice'],
-        ['Analyzing line items\u2026',       'Extracting quantities and details'],
-        ['Verifying invoice data\u2026',     'Double-checking counts and address'],
-        ['Building receipt page\u2026',      'Generating HTML with your photos'],
-        ['Creating WordPress page\u2026',    'Setting up the vanity URL'],
-        ['Almost there\u2026',              'Finalizing \u2014 this can take a minute or two'],
-        ['Still working\u2026',             'Complex invoices may need extra processing time'],
-    ];
+    var steps = <?php echo wp_json_encode( [
+        [ __( 'Reading the invoice…', 'zorderz' ), __( 'An uploaded invoice can take up to a minute', 'zorderz' ) ],
+        [ __( 'Building the receipt…', 'zorderz' ), __( 'Counts, sections and your photos', 'zorderz' ) ],
+        [ __( 'Still working…', 'zorderz' ), __( 'A long invoice takes longer to read', 'zorderz' ) ],
+    ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON with every HTML character hex-escaped, inside a script ?>;
     var stepTimer;
     function startSteps(){
         var i = 0; setStep(0);
@@ -1557,32 +1811,34 @@ final class ZRCPT_Receipt {
 
         var xhr = new XMLHttpRequest();
         xhr.open('POST', ajaxUrl);
-        xhr.timeout = 400000; /* 2 retries × 180s + overhead */
+        xhr.timeout = 200000; /* an uploaded invoice is read once, inside a minute or so */
         xhr.onload = function(){
             clearInterval(stepTimer);
             try { var res = JSON.parse(xhr.responseText); } catch(ex) { show(errorEl); errMsg.textContent = 'Invalid server response.'; return; }
             if(res.success){
                 var d = res.data;
-                var vents = esc(d.vents).replace(/,\s*/g, '<br>');
+                var unitsText = esc(d.units_text).replace(/,\s*/g, '<br>');
                 var fbHtml = '';
                 if(d.fb_linked){
                     var docLabel = (d.fb_doc_type === 'estimate') ? 'Estimate' : 'Invoice';
-                    fbHtml = '<dt>FreshBooks</dt><dd style="color:#16a34a;">&#10003; Receipt link added to ' + docLabel + ' #' + esc(d.fb_doc_number) + '</dd>';
+                    fbHtml = '<dt>Billing</dt><dd style="color:#047857;">&#10003; Receipt link added to ' + docLabel + ' #' + esc(d.fb_doc_number) + '</dd>';
                 } else if(d.fb_error){
-                    fbHtml = '<dt>FreshBooks</dt><dd style="color:#b00;">' + esc(d.fb_error) + '</dd>';
+                    fbHtml = '<dt>Billing</dt><dd style="color:#b00;">' + esc(d.fb_error) + '</dd>';
                 }
                 document.getElementById('zrcpt-meta').innerHTML =
                     '<dt>Address</dt><dd>' + esc(d.address) + '</dd>'
                   + '<dt>Date</dt><dd>' + esc(d.install_date) + '</dd>'
-                  + '<dt>Units</dt><dd>' + vents + '</dd>'
+                  + '<dt>Units</dt><dd>' + unitsText + '</dd>'
                   + '<dt>Photos</dt><dd>' + d.photo_count + ' images</dd>'
+                  + ((d.materials && d.materials.length) ? '<dt><?php echo esc_js( __( 'Material', 'zorderz' ) ); ?></dt><dd>' + d.materials.map(esc).join('<br>') + '</dd>' : '')
                   + fbHtml
+                  + ((d.warnings && d.warnings.length) ? '<dt><?php echo esc_js( __( 'Check first', 'zorderz' ) ); ?></dt><dd style="color:#b45309;">' + d.warnings.map(esc).join('<br>') + '</dd>' : '')
                   + '<div class="permalink-row">&#128279; <a href="' + esc(d.permalink) + '">' + esc(d.permalink) + '</a></div>';
                 document.getElementById('zrcpt-link').href = d.permalink;
                 show(successEl);
             } else {
                 show(errorEl);
-                errMsg.textContent = res.data || 'Unknown error.';
+                errMsg.textContent = (res.data && res.data.message) || res.data || 'Unknown error.';
             }
         };
         xhr.onerror = function(){ clearInterval(stepTimer); show(errorEl); errMsg.textContent = 'Network error.'; };
@@ -1590,7 +1846,7 @@ final class ZRCPT_Receipt {
         xhr.send(fd);
     });
 
-    function esc(s){ var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+    function esc(s){ var d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 })();
 </script>
         <?php
@@ -1606,7 +1862,7 @@ final class ZRCPT_Receipt {
         if ( ! is_user_logged_in() || ! wp_verify_nonce( $_POST['_nonce'] ?? '', self::NONCE_ACTION ) ) {
             wp_send_json_error( 'Not authorized.', 403 );
         }
-        if ( ! self::user_can_access() ) { // v3.6.9 (M2): require real app-access, not just any logged-in user
+        if ( ! self::user_can_access() ) { // who may open the Receipts app, not anybody signed in
             wp_send_json_error( 'Not authorized.', 403 );
         }
 
@@ -1622,11 +1878,8 @@ final class ZRCPT_Receipt {
         $tmp_path = $_FILES['photo']['tmp_name'];
         $base_name = pathinfo( $_FILES['photo']['name'], PATHINFO_FILENAME );
 
-        // v3.6.2 — read the photo's forensic capture provenance (EXIF capture
-        // time + GPS) from the ORIGINAL file, BEFORE Imagick strips it below, so
-        // the shared-library mirror keeps the real "when/where" the shot was
-        // taken (the same provenance the Camera app records). Best-effort: a photo
-        // with no EXIF simply mirrors with a null captured_at.
+        // When and where the photo was taken, read from the original file before Imagick takes it out below, for the
+        // photo's row in the shared library. A photo without it is saved without it.
         $exif_provenance = $this->read_exif_provenance( $tmp_path );
 
         $max_dim = 2048;   // Max width or height — keeps files web-friendly
@@ -1661,8 +1914,8 @@ final class ZRCPT_Receipt {
 
                 $new_name = $base_name . '.jpg';
                 $att_id = media_handle_sideload(
-                    [ 'name' => $new_name, 'tmp_name' => $tmp ],
-                    0, 'Installation photo'
+                    [ 'name' => zdz_team_file_name( $new_name ), 'tmp_name' => $tmp ],
+                    0, __( 'Photo of the work', 'zorderz' ), zdz_team_file_post()
                 );
                 if ( is_wp_error( $att_id ) ) {
                     @unlink( $tmp );
@@ -1677,26 +1930,21 @@ final class ZRCPT_Receipt {
                         . 'or try using Safari/Chrome which can auto-convert HEIC.'
                     );
                 }
-                // Non-HEIC: Imagick failed — fall back to raw upload
-                $att_id = media_handle_upload( 'photo', 0, [ 'post_title' => 'Installation photo' ] );
+                // Any other picture is kept as it came.
+                $att_id = media_handle_upload( 'photo', 0, zdz_team_file_post( [ 'post_title' => __( 'Photo of the work', 'zorderz' ) ] ), zdz_team_file_overrides() );
                 if ( is_wp_error( $att_id ) ) {
                     wp_send_json_error( $att_id->get_error_message() );
                 }
             }
         } else {
-            $att_id = media_handle_upload( 'photo', 0, [ 'post_title' => 'Installation photo' ] );
+            $att_id = media_handle_upload( 'photo', 0, zdz_team_file_post( [ 'post_title' => __( 'Photo of the work', 'zorderz' ) ] ), zdz_team_file_overrides() );
             if ( is_wp_error( $att_id ) ) {
                 wp_send_json_error( $att_id->get_error_message() );
             }
         }
 
-        // v3.6.2 — mirror this upload into the SHARED media library
-        // (ZDZ_User_Media) as a company-wide "For Everybody" photo, tagged with
-        // the receipt's customer (resolved from the FreshBooks/Nutshell job the
-        // tech selected). This gives the company a durable, attributed record of
-        // every install photo a tech uploads here — not just a private file on
-        // one receipt. Best-effort and non-fatal: if the shared store isn't
-        // present, or anything fails, the receipt upload itself still succeeds.
+        // Keep it in the shared media library too, with the customer's name, for everyone. When that fails the photo
+        // still goes on the receipt.
         $library_media_id = $this->mirror_upload_to_library( $att_id, $exif_provenance );
 
         wp_send_json_success( [
@@ -1710,11 +1958,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.6.2 — Read forensic capture provenance (EXIF DateTimeOriginal + GPS)
-     * from an image file. Used to preserve the real capture time/location when
-     * mirroring a receipt upload into the shared library, BEFORE we strip EXIF
-     * for the web-friendly attachment. Returns ['captured_at'=>?string 'Y-m-d
-     * H:i:s', 'gps_lat'=>?float, 'gps_lng'=>?float]; any field may be null.
+     * When and where a photo was taken, from the picture's own EXIF; each is null when the file does not say.
      *
      * @param string $path Absolute path to the original uploaded image.
      * @return array{captured_at:?string,gps_lat:?float,gps_lng:?float}
@@ -1770,16 +2014,9 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.6.2 — Save a just-uploaded attachment into the shared media library
-     * (ZDZ_User_Media) as a company-wide "For Everybody" photo, tagged with the
-     * receipt's customer. Returns the new ZDZ_User_Media row id, or 0 if the
-     * store is unavailable or the save failed (never throws — the caller treats
-     * mirroring as a best-effort bonus, not a requirement).
-     *
-     * Customer context comes from the request the widget sends alongside the
-     * file (the FreshBooks/Nutshell job the tech selected): `customer_name`,
-     * `customer_id`. We record it on the row's title/description AND in
-     * meta_json.receipt so the photo is discoverable by customer later.
+     * Save an uploaded photo in the shared media library (ZDZ_User_Media), for everyone. The customer of the job the
+     * person chose comes with the upload (customer_name, customer_id) and is written in the photo's title, its
+     * description and meta_json.receipt, so the photo is found by customer. Never throws.
      *
      * @param int   $att_id          WP attachment id of the (web-friendly) upload.
      * @param array $exif_provenance Result of read_exif_provenance() on the original.
@@ -1805,20 +2042,17 @@ final class ZRCPT_Receipt {
         $file_url  = (string) wp_get_attachment_url( $att_id );
         if ( $file_url === '' ) return 0;
         $thumb_url = (string) ( wp_get_attachment_image_url( $att_id, 'large' ) ?: $file_url );
-        $filename  = wp_basename( get_attached_file( $att_id ) ?: $file_url );
+        // The name the file came with (the stored one is random), for whoever reads the media library.
+        $filename  = isset( $_FILES['photo']['name'] ) && is_string( $_FILES['photo']['name'] ) ? sanitize_file_name( wp_unslash( $_FILES['photo']['name'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- ajax_upload_photo() checked the nonce before it calls this
+        $filename  = $filename !== '' ? $filename : wp_basename( $file_url );
 
-        // A human-readable, customer-tagged title so the photo reads sensibly in
-        // the Media library and in any "photos for <customer>" search later.
-        $title = $customer_name !== ''
-            ? sprintf( 'Installation · %s', $customer_name )
-            : 'Installation photo';
+        /* translators: %s: the customer's name */
+        $title = $customer_name !== '' ? sprintf( __( 'Work · %s', 'zorderz' ), $customer_name ) : __( 'Photo of the work', 'zorderz' );
         $description = $customer_name !== ''
-            ? sprintf( 'Installation photo uploaded via the Receipt app for %s.', $customer_name )
-            : 'Installation photo uploaded via the Receipt app.';
+            /* translators: %s: the customer's name */
+            ? sprintf( __( 'Photo of the work, uploaded in Receipts for %s.', 'zorderz' ), $customer_name )
+            : __( 'Photo of the work, uploaded in Receipts.', 'zorderz' );
 
-        // meta_json — keep the same envelope shape other apps use, under a
-        // dedicated `receipt` key (additive; no schema/contract change). This is
-        // also where the customer association lives durably.
         $meta = [
             'receipt' => array_filter( [
                 'customer'    => $customer_name,
@@ -1838,15 +2072,13 @@ final class ZRCPT_Receipt {
             'source_ref'       => $customer_id !== '' ? ( 'customer:' . $customer_id ) : 'receipt-upload',
             'title'            => $title,
             'description'      => $description,
-            // The key request: receipt uploads are company-wide, not private.
-            // The Media library's "Everyone" toggle maps to privacy='public'.
+            // For everyone in the company (Media's "Everyone").
             'privacy'          => 'public',
             'wp_attachment_id' => $att_id,
             'meta'             => $meta,
         ];
 
-        // Carry forensic capture provenance when we have it (read-only at ingest,
-        // exactly like the Camera app). When absent, the store records upload time.
+        // Without a time of its own, the library uses the time of the upload.
         if ( ! empty( $exif_provenance['captured_at'] ) ) {
             $save_args['captured_at'] = $exif_provenance['captured_at'];
         }
@@ -1856,8 +2088,6 @@ final class ZRCPT_Receipt {
         }
 
         try {
-            // ZDZ_User_Media::save() returns the inserted row (with 'id') on
-            // success, or null on failure.
             $row = ZDZ_User_Media::save( $save_args );
             return ( is_array( $row ) && ! empty( $row['id'] ) ) ? (int) $row['id'] : 0;
         } catch ( \Throwable $e ) {
@@ -1871,21 +2101,11 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     public function ajax_generate() {
-
-        // v3.3.8 — DEPLOY PROOF. This line fires on every generate. If you don't
-        // see "ZRCPT VERSION 3.3.14 ajax_generate ENTER" in debug.log right after a
-        // generate, WP Engine is still serving a cached older build (clear
-        // opcache / "Clear all caches", or deactivate→reactivate the plugin).
-        error_log( 'ZRCPT VERSION ' . self::VERSION . ' ajax_generate ENTER' );
-
         $this->zrcpt_clean_output_buffer();
         if ( ! is_user_logged_in() || ! wp_verify_nonce( $_POST['_nonce'] ?? '', self::NONCE_ACTION ) ) {
             wp_send_json_error( 'Security check failed.', 403 );
         }
-        // v3.6.0 — hold generate to the same dual-RBAC bar as the other endpoints.
-        // This is the endpoint that decides what becomes the stored customer email,
-        // so authorization (not just a CSRF nonce) matters here.
-        if ( ! self::user_can_access() ) { // v3.6.9 (H1): real app-access, not blanket zdz_access_app
+        if ( ! self::user_can_access() ) {
             wp_send_json_error( 'You are not allowed to do that.', 403 );
         }
 
@@ -1896,47 +2116,29 @@ final class ZRCPT_Receipt {
         $photo_items      = json_decode( $photo_json, true );
         if ( ! is_array( $photo_items ) ) $photo_items = [];
 
-        // v3.1.0 — receipt mode (tagged today; future modes gated in receipt_mode()).
-        $mode = $this->receipt_mode( sanitize_text_field( $_POST['mode'] ?? '' ) );
-
-        // v3.1.0 — Photos selected from the shared library (already captured by
-        // the tech). These come as attachment IDs only. We mark them as library
-        // photos so we DON'T re-parent them onto the receipt post — they live in
-        // the user's media library and must stay in "My Photos".
-        $media_ids_json = stripslashes( $_POST['media_ids'] ?? '' );
-        $media_ids      = $media_ids_json ? json_decode( $media_ids_json, true ) : [];
-        if ( is_array( $media_ids ) ) {
-            foreach ( $media_ids as $mid ) {
-                $mid = (int) $mid;
-                if ( $mid > 0 ) {
-                    $photo_items[] = [ 'id' => $mid, 'library' => true ];
-                }
-            }
-        }
-
-        if ( empty( $install_date_raw ) ) wp_send_json_error( 'Installation date is required.' );
-        if ( empty( $photo_items ) ) {
+        if ( empty( $install_date_raw ) ) wp_send_json_error( 'Choose the date of the work.' );
+        // Without a photo only where the business allows it, and only when somebody chose that for this very receipt.
+        $no_photos = ! $photo_items && ! empty( self::get_options()['without_photos'] ) && '1' === sanitize_key( wp_unslash( $_POST['no_photos'] ?? '' ) );
+        if ( empty( $photo_items ) && ! $no_photos ) {
             wp_send_json_error( 'No photos selected. Choose a photo set from your library, or upload photos manually.' );
         }
 
-        // v3.0.0: Lookup data from smart lookup — makes invoice file optional.
+        // The invoice found by lookup: with one, no invoice file is needed.
         $lookup_json      = stripslashes( $_POST['lookup_data'] ?? '' );
         $lookup_data      = $lookup_json ? json_decode( $lookup_json, true ) : null;
         $has_lookup       = is_array( $lookup_data ) && ! empty( $lookup_data['number'] );
         $has_invoice_file = ! empty( $_FILES['invoice_file']['tmp_name'] );
+        // The grade and colour that somebody picked for a material. A choice that is no longer there stops here: on Auto
+        // the receipt could state another one than was picked.
+        $picks = ZRCPT_Grades::picks( isset( $_POST['material'] ) ? map_deep( wp_unslash( $_POST['material'] ), 'sanitize_text_field' ) : [], ZRCPT_Receipt_Builder::configured_cards() ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- every value through sanitize_text_field(), and picks() keeps only the ids of this business's own grades and colours
+        if ( null === $picks ) {
+            wp_send_json_error( __( 'The grades or colors of a material were changed after this page was opened. Load the page again and pick once more.', 'zorderz' ) );
+        }
 
         if ( ! $has_invoice_file && ! $has_lookup ) wp_send_json_error( 'Find a job via lookup first (or upload an invoice file).' );
 
-        // v3.3.0 — INVOICE-ONLY GATE (server-side).
-        // The set of FreshBooks documents this receipt is built from (one, or
-        // several when combining). Every one MUST be an invoice — estimates are
-        // proposals and can never become a receipt. This gate runs server-side
-        // on every lookup-driven generate, independent of the front-end UI, so a
-        // mis-built or stale client can't slip an estimate through. (The `type`
-        // value itself originates from the FreshBooks search results echoed via
-        // the client; a future hardening could re-fetch each doc to re-verify its
-        // type server-side, but for this internal tool the gate on the returned
-        // type is sufficient.)
+        // INVOICES ONLY. The documents this receipt is made from (one, or several combined): each must be an invoice,
+        // whatever the page offered. An estimate is a proposal and never becomes a receipt.
         $invoice_set_json = stripslashes( $_POST['invoice_set'] ?? '' );
         $invoice_set      = $invoice_set_json ? json_decode( $invoice_set_json, true ) : [];
         if ( ! is_array( $invoice_set ) ) $invoice_set = [];
@@ -1946,8 +2148,6 @@ final class ZRCPT_Receipt {
         if ( ! is_array( $invoice_numbers ) ) $invoice_numbers = [];
 
         if ( $has_lookup ) {
-            // Build the type list to validate. Prefer the explicit set; fall back
-            // to the single lookup_data doc.
             $types_to_check = [];
             if ( ! empty( $invoice_set ) ) {
                 foreach ( $invoice_set as $doc ) {
@@ -1960,273 +2160,101 @@ final class ZRCPT_Receipt {
                 if ( $t !== 'invoice' ) {
                     wp_send_json_error(
                         'Receipts can only be generated from invoices, not estimates. '
-                        . 'Invoice the job in FreshBooks, then generate the receipt.'
+                        . 'Invoice the job in the billing system, then generate the receipt.'
                     );
                 }
             }
         }
 
-        // Normalize the source invoice numbers (digits) for provenance + the
-        // already-receipted cross-check. Falls back to the single lookup number.
-        $source_invoice_numbers = [];
-        foreach ( $invoice_numbers as $n ) {
-            $d = preg_replace( '/[^0-9]/', '', (string) $n );
-            if ( $d !== '' ) $source_invoice_numbers[] = $d;
-        }
+        // The invoices this receipt is for, by their whole numbers (ZRCPT_Guards::doc_number()): what they are searched
+        // by, what the receipt is found by later, and what a person reads. Falls back to the single lookup number.
+        $source_invoice_numbers = ZRCPT_Guards::doc_numbers( $invoice_numbers );
         if ( empty( $source_invoice_numbers ) && $has_lookup ) {
-            $d = preg_replace( '/[^0-9]/', '', (string) ( $lookup_data['number'] ?? '' ) );
-            if ( $d !== '' ) $source_invoice_numbers[] = $d;
+            $source_invoice_numbers = ZRCPT_Guards::doc_numbers( [ $lookup_data['number'] ?? '' ] );
         }
-        $source_invoice_numbers = array_values( array_unique( $source_invoice_numbers ) );
 
         /* --- Format date --- */
         $ts = strtotime( $install_date_raw );
         if ( ! $ts ) wp_send_json_error( 'Invalid date.' );
-        $day = (int) date( 'j', $ts );
-        $suf = date( 'S', mktime( 0, 0, 0, 1, $day ) );
-        $install_date = date( 'F ', $ts ) . $day . $suf . date( ', Y', $ts );
+        $install_date = self::work_date_text( $ts );
 
         /* --- Collect photo URLs --- */
-        $photo_urls    = [];
-        $photo_ids     = [];   // uploaded photos (safe to re-parent to the receipt)
-        $library_ids   = [];   // library photos (must NOT be re-parented)
+        // A library photo that is on another published receipt is refused here, whatever the page offered. This job's own
+        // receipt does not count: making it again keeps its photos.
+        $used_index     = self::get_used_media_index( $source_invoice_numbers );
+        $seen           = [];
+        $taken          = self::collect_photos( $photo_items, $used_index, $seen );
+        $photo_urls     = $taken['urls'];
+        $photo_ids      = $taken['uploaded']; // uploaded here: they are filed under the receipt
+        $library_ids    = $taken['library'];  // from the library: they stay where they are
+        $used_rejected  = $taken['used'];
+        $unknown_photos = $taken['unknown'];  // sent by an address that is no file of the library: the house check refuses them
 
-        // Re-enforce one-time-use SERVER-SIDE: a library photo already on
-        // another published receipt is refused here even if a stale client offers
-        // it. The current job's OWN receipt is excluded (a redo keeps its photos).
-        $used_index    = self::get_used_media_index( $source_invoice_numbers );
-        $used_rejected = 0;
-
-        foreach ( $photo_items as $item ) {
-            $url = '';
-
-            // Prefer server-side lookup by attachment ID (most reliable)
-            if ( ! empty( $item['id'] ) ) {
-                $att_id = (int) $item['id'];
-                // A used LIBRARY photo can't land on a second receipt — drop it.
-                if ( ! empty( $item['library'] ) && $att_id > 0 && isset( $used_index[ $att_id ] ) ) {
-                    $used_rejected++;
-                    continue;
-                }
-                $file   = get_post_meta( $att_id, '_wp_attached_file', true );
-                if ( $file ) {
-                    $uploads = wp_upload_dir();
-                    // Build URL from the base upload URL + relative file path
-                    $url = trailingslashit( $uploads['baseurl'] ) . $file;
-                }
-                if ( ! $url ) {
-                    // Fallback to wp_get_attachment_url
-                    $url = wp_get_attachment_url( $att_id );
-                }
-                if ( ! empty( $item['library'] ) ) {
-                    $library_ids[] = $att_id;
-                } else {
-                    $photo_ids[] = $att_id;
-                }
-            }
-
-            // If no URL from ID lookup, use client-provided URL
-            if ( empty( $url ) && ! empty( $item['url'] ) ) {
-                $url = $item['url'];
-            }
-
-            if ( empty( $url ) ) continue;
-
-            // Normalize: relative → absolute
-            if ( strpos( $url, '/' ) === 0 ) {
-                $url = rtrim( home_url(), '/' ) . $url;
-            }
-
-            // Normalize: force HTTPS
-            $url = preg_replace( '/^http:\/\//', 'https://', $url );
-
-            $photo_urls[] = $url;
-        }
-
-        // If every offered photo was rejected as already-used, say so
-        // plainly (a used install photo belongs to the receipt it first went on).
         if ( empty( $photo_urls ) && $used_rejected > 0 ) {
             wp_send_json_error(
                 'Those photos are already on another receipt and can’t be reused. '
-                . 'Capture or upload photos for THIS job, then generate.'
+                . 'Take or upload photos of this job, then generate.'
             );
         }
 
-        if ( empty( $photo_urls ) ) {
-            wp_send_json_error(
-                'Could not resolve any photo URLs from your uploads. '
-                . 'Please try re-uploading your installation photos. '
-                . '(Debug: ' . count( $photo_items ) . ' photo items received, '
-                . 'raw data: ' . substr( $photo_json, 0, 300 ) . ')'
-            );
+        if ( empty( $photo_urls ) && ! $no_photos ) {
+            error_log( 'ZRCPT GEN REFUSED: no file found for any of ' . count( $photo_items ) . ' photos.' );
+            wp_send_json_error( 'The files of these photos were not found. Upload the photos again, then generate.' );
         }
 
-        /* --- Read & prepare invoice file --- */
-        $file_b64  = null;
-        $file_mime = null;
-        $file_ext  = null;
-        $orig_name = '';
-        $tmp_path  = null;
+        // Photos of how it looked before the work, when there are any: read like the others, and never one that is among
+        // them already. A receipt made again without a word about them keeps those it has.
+        $before_items = json_decode( wp_unslash( $_POST['before_photo_data'] ?? '' ), true ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON; collect_photos() takes ids and addresses only
+        $before_items = is_array( $before_items ) ? $before_items : [];
+        $before_clear = '1' === sanitize_key( wp_unslash( $_POST['before_clear'] ?? '' ) );
+        $before_kept  = ! $before_items && ! $before_clear ? $this->before_photos_of( $source_invoice_numbers ) : [];
+        $before       = self::collect_photos( $before_kept ?: $before_items, $used_index, $seen );
+        if ( $before_items && ! $before['urls'] && $before['used'] > 0 ) {
+            wp_send_json_error( __( 'The before photos are already on another receipt and cannot be used again. Choose others, or take the before photos off, then generate.', 'zorderz' ) );
+        }
 
+        // A photo that opens for its people only is not opened for a customer by somebody who may not see it himself.
+        $foreign = ZRCPT_Own_Files::not_theirs( array_merge( $photo_urls, $before['urls'] ), array_filter( array_map( function ( $number ) { return (int) ( $this->receipt_for_invoice( $number )['post_id'] ?? 0 ); }, $source_invoice_numbers ) ) );
+        if ( $foreign > 0 ) {
+            /* translators: %d: a number of photos */
+            wp_send_json_error( sprintf( _n( '%d of these photos is one you cannot see yourself, so you cannot put it on a receipt. Ask whose it is to share it with you, or choose others.', '%d of these photos are ones you cannot see yourself, so you cannot put them on a receipt. Ask whose they are to share them with you, or choose others.', $foreign, 'zorderz' ), $foreign ) );
+        }
+
+        /* --- An invoice uploaded as a file (read by the Ai only when the lookup gave no count) --- */
+        $upload = null;
         if ( $has_invoice_file ) {
-        $file      = $_FILES['invoice_file'];
-        $orig_name = sanitize_file_name( $file['name'] );
-        $file_ext  = strtolower( pathinfo( $orig_name, PATHINFO_EXTENSION ) );
-        $tmp_path  = $file['tmp_name'];
-
-        $allowed = [ 'pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif' ];
-        if ( ! in_array( $file_ext, $allowed, true ) ) wp_send_json_error( 'Unsupported file type.' );
-        if ( $file['size'] > 15 * 1024 * 1024 )        wp_send_json_error( 'File too large (max 15 MB).' );
-
-        // Compress image invoices to reduce API payload (max 1600px, JPEG quality 80)
-        $img_exts = [ 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif' ];
-        if ( in_array( $file_ext, $img_exts, true ) && class_exists( 'Imagick' ) ) {
-            try {
-                $im = new \Imagick();
-                $im->readImage( $tmp_path );
-                $im->autoOrient();  // Fix rotation before anything else
-                $im->setImageFormat( 'jpeg' );
-                $im->setImageCompressionQuality( 80 );
-                $im->stripImage();
-                $w = $im->getImageWidth();
-                $h = $im->getImageHeight();
-                if ( $w > 1600 || $h > 1600 ) {
-                    $im->thumbnailImage( 1600, 1600, true );
-                }
-                $compressed = $tmp_path . '-compressed.jpg';
-                $im->writeImage( $compressed );
-                $im->destroy();
-                $file_b64 = base64_encode( file_get_contents( $compressed ) );
-                @unlink( $compressed );
-                $file_ext  = 'jpeg';
-                $orig_name = pathinfo( $orig_name, PATHINFO_FILENAME ) . '.jpg';
-            } catch ( \Exception $e ) {
-                // Compression failed — use original
-                $file_b64 = base64_encode( file_get_contents( $tmp_path ) );
+            $upload = $this->prepare_invoice_upload( $_FILES['invoice_file'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the name goes through sanitize_file_name() and the type through a fixed list in prepare_invoice_upload(); nothing else of it is used
+            if ( is_wp_error( $upload ) ) {
+                wp_send_json_error( $upload->get_error_message() );
             }
-        } else {
-            $file_b64 = base64_encode( file_get_contents( $tmp_path ) );
+        } elseif ( $has_lookup && ! empty( $lookup_data['invoice_url'] ) && empty( $invoice_url ) ) {
+            $invoice_url = esc_url_raw( $lookup_data['invoice_url'] );
         }
+        $orig_name = $upload ? (string) $upload['name'] : 'Invoice-' . ( $lookup_data['number'] ?? 'lookup' ) . '.txt';
 
-        $mime_map = [
-            'pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
-            'png' => 'image/png', 'webp' => 'image/webp', 'heic' => 'image/heic', 'heif' => 'image/heif',
-        ];
-        $file_mime = $mime_map[ $file_ext ] ?? $file['type'];
+        /* --- The photos' addresses on the page --- */
+        // On the image CDN's address when the business has one (Business Profile), else on this site's.
+        $page_photo_urls  = $this->photo_urls_for_page( $photo_urls );
+        $page_before_urls = $this->photo_urls_for_page( $before['urls'] );
 
-        } elseif ( $has_lookup ) {
-            // ── NEW PATH: Lookup-based (no file upload) ─────────────────
-            // Build a text document from the lookup data; it goes to the writer as text
-            // (ZRCPT_Writer::invoice_part()).
-            $inv_lines = [];
-            $inv_lines[] = '=== INVOICE FROM FRESHBOOKS (auto-lookup) ===';
-            $inv_lines[] = '';
-            $inv_lines[] = 'Document: ' . ucfirst( $lookup_data['type'] ?? 'invoice' ) . ' #' . ( $lookup_data['number'] ?? '' );
-            if ( ! empty( $lookup_data['customer_name'] ) )  $inv_lines[] = 'Customer: ' . $lookup_data['customer_name'];
-            $detail = $lookup_data['customer_detail'] ?? [];
-            if ( ! empty( $detail['address'] ) )  $inv_lines[] = 'Address:  ' . $detail['address'];
-            if ( ! empty( $detail['phone'] ) )    $inv_lines[] = 'Phone:    ' . $detail['phone'];
-            if ( ! empty( $detail['email'] ) )    $inv_lines[] = 'Email:    ' . $detail['email'];
-            if ( ! empty( $lookup_data['reference'] ) ) $inv_lines[] = 'Reference: ' . $lookup_data['reference'];
-            if ( ! empty( $lookup_data['amount'] ) && $lookup_data['amount'] !== '0.00' ) {
-                $inv_lines[] = 'Amount:   $' . $lookup_data['amount'];
-            }
-            $inv_lines[] = '';
-            if ( ! empty( $lookup_data['lines'] ) ) {
-                $inv_lines[] = '=== LINE ITEMS ===';
-                foreach ( $lookup_data['lines'] as $ln ) {
-                    $desc = is_array( $ln ) ? ( $ln['name'] ?? $ln['description'] ?? '' ) : (string) $ln;
-                    $qty  = is_array( $ln ) ? ( $ln['qty'] ?? '1' ) : '1';
-                    $cost = is_array( $ln ) ? ( $ln['unit_cost']['amount'] ?? $ln['amount']['amount'] ?? '' ) : '';
-                    if ( $desc !== '' ) {
-                        $inv_lines[] = '  • ' . $desc . ( $cost ? " — \${$cost} x {$qty}" : '' );
-                    }
-                }
-            }
-            $inv_text = implode( "\n", $inv_lines );
-
-            $file_b64  = base64_encode( $inv_text );
-            $file_mime = 'text/plain';
-            $file_ext  = 'txt';
-            $orig_name = 'Invoice-' . ( $lookup_data['number'] ?? 'unknown' ) . '.txt';
-            $tmp_path  = null; // No physical file — skip hi-res upload
-
-            if ( ! empty( $lookup_data['invoice_url'] ) && empty( $invoice_url ) ) {
-                $invoice_url = esc_url_raw( $lookup_data['invoice_url'] );
-            }
-        }
-
-        /* --- Build message text --- */
-        // Rewrite photo URLs onto the configured image CDN so the receipt HTML uses
-        // CDN-served images when a business fronts its uploads with one. The CDN host and
-        // the set of "alternate" domains an upload URL might carry both come from
-        // ZDZ_Business_Profile — NO production hostname is compiled in. The CDN base ships
-        // EMPTY; with nothing configured this is a no-op and site-domain URLs are used.
-        $cdn_base_url   = $this->cdn_base_url();
-        $bot_photo_urls = $photo_urls;
-
-        if ( $cdn_base_url ) {
-            $site_url  = rtrim( home_url(), '/' );
-            $alt_hosts = $this->photo_alt_origins( $site_url );
-            $origins   = array_merge( array( $site_url ), $alt_hosts );
-            $bot_photo_urls = array_map( function ( $url ) use ( $cdn_base_url, $origins ) {
-                foreach ( $origins as $origin ) {
-                    if ( $origin !== '' && strpos( $url, $origin ) === 0 ) {
-                        return $cdn_base_url . substr( $url, strlen( $origin ) );
-                    }
-                }
-                return $url;
-            }, $photo_urls );
-        }
-
-        $mode_cfg = $this->mode_config( $mode );
-
-        $msg = '';
-        // Mode header — tells the writer what kind of receipt this is. Today this is
-        // always the tagged install; future modes (before/after, per-unit) change
-        // only this header + the photo framing, not the pipeline.
-        $msg .= "Receipt type: {$mode_cfg['label']}\n";
-        $msg .= "Document heading: {$mode_cfg['doc_heading']}\n";
-        $msg .= "Installed: {$install_date}\n";
-        // The invoice links never go to the writer: the page draws them once the share
-        // links are resolved (below).
-
-        // v3.0.0: If we have lookup data, inject the customer block.
-        // v3.2.0: also detect supplemental (non-screen) materials and inject the
-        // Knowledge-Vault-backed materials block.
-        $install_notes_arr = [];
-        // v3.3.5 — AUTHORITATIVE LINE ITEMS, fetched server-side.
-        // The client's lookup_data['lines'] is unreliable: when the lookup was
-        // served by Prep's delegated search, the match objects carry NO line
-        // items (Prep returns type/number/customer only). That left the prompt
-        // with no quantities → "1 unit". So we re-fetch each source
-        // invoice's full lines here, from FreshBooks directly (fb_find_document
-        // uses include[]=lines), and use THOSE. Falls back to the client lines
-        // only if the server fetch yields nothing (e.g. FreshBooks unreachable).
+        // The invoices themselves, asked of the billing system here: their lines, their customer, and whether they are
+        // paid. What the page sent about them is not evidence.
         $authoritative_lines = [];
-        $primary_invoice_id  = 0; // first invoice's FreshBooks id — for the share link
-        // v3.6.6 — capture the FreshBooks id of EVERY source invoice (keyed by
-        // its number) so a combo receipt can resolve a customer share link for
-        // each and link the receipt back onto all of them — not just the primary.
-        $invoice_ids = []; // number(string) => fb invoice id(int)
-        // Capture the per-source PAYMENT FACTS (provider status + amounts)
-        // for the paid-panel honesty gate. SoR-derived, server-side, never trusted
-        // from the client. Only invoices contribute a payment source.
-        $payment_sources = [];
-        // SAME-CUSTOMER GUARD (privacy). A receipt is for ONE billing customer; its public
-        // link must never ride on another customer's invoice. The first kept invoice fixes
-        // the receipt's customer; a later invoice of a different (or unconfirmable)
-        // customer is dropped, failing closed. When the receipt is bound to an item tag,
-        // invoices without the tag are dropped too (that filter alone fails open). The
-        // link-write check in fb_add_receipt_link() is the final backstop.
+        $primary_invoice_id  = 0;  // the first invoice's id in the billing system, for its customer link
+        $invoice_ids         = []; // every invoice's: number(string) => id(int)
+        $payment_sources     = []; // each invoice's status and amounts, for the invoice panel (ZRCPT_Finalize)
+        // ONE CUSTOMER. The first invoice kept fixes the receipt's customer; a later one of another customer, or of one
+        // that cannot be told, is left out. When receipts are for one kind of work, invoices without it are left out too
+        // (unless that would leave none). fb_add_receipt_link() checks the customer once more before it writes the link.
         $found_docs = [];
+        $kept_docs  = []; // the invoices this receipt is made from, as the billing system gave them
         foreach ( $source_invoice_numbers as $inv_no ) {
-            $f = $this->fb_find_document( $inv_no );
-            if ( $f && ! empty( $f['doc'] ) ) {
+            $f = $this->fb_find_invoice( $inv_no );
+            if ( $f ) {
                 $found_docs[ (string) $inv_no ] = $f;
             }
         }
-        $tag_only  = ( $mode === self::MODE_TAGGED ) && zrcpt_receipt_item_tag() !== '';
+        $tag_only  = zrcpt_receipt_item_tag() !== '';
         $partition = ZRCPT_Guards::partition_invoices(
             array_map( static function ( $f ) { return (array) $f['doc']; }, $found_docs ),
             $tag_only,
@@ -2249,14 +2277,13 @@ final class ZRCPT_Receipt {
         foreach ( $partition['kept'] as $inv_no ) {
             $found = $found_docs[ $inv_no ] ?? null;
             if ( $found && ! empty( $found['doc'] ) ) {
-                $this_id = (int) ( $found['doc']['invoiceid'] ?? $found['doc']['id'] ?? 0 );
+                $kept_docs[] = (array) $found['doc'];
+                $this_id     = (int) ( $found['doc']['invoiceid'] ?? $found['doc']['id'] ?? 0 );
                 if ( $this_id > 0 ) { $invoice_ids[ (string) $inv_no ] = $this_id; }
                 if ( ! $primary_invoice_id ) {
                     $primary_invoice_id = $this_id;
                 }
-                if ( ( $found['type'] ?? '' ) === 'invoice' ) {
-                    $payment_sources[] = $this->fb_payment_source( (array) $found['doc'], $inv_no );
-                }
+                $payment_sources[] = $this->fb_payment_source( (array) $found['doc'], $inv_no );
                 if ( ! empty( $found['doc']['lines'] ) && is_array( $found['doc']['lines'] ) ) {
                     foreach ( $found['doc']['lines'] as $ln ) {
                         $authoritative_lines[] = $ln;
@@ -2264,31 +2291,22 @@ final class ZRCPT_Receipt {
                 }
             }
         }
-        if ( empty( $authoritative_lines ) && $has_lookup ) {
-            $authoritative_lines = $lookup_data['lines'] ?? [];
-        }
-
-        // v3.3.9 — Belt-and-suspenders: if the loop above didn't resolve a
-        // primary invoice id (e.g. source_invoice_numbers came through empty),
-        // try once more from the single lookup number so the share-link block
-        // below still runs. This is the same id fb_link_receipt resolves later,
-        // surfaced earlier so the receipt HTML itself gets the customer link.
-        if ( $primary_invoice_id === 0 && $has_lookup ) {
-            $fallback_no = preg_replace( '/[^0-9]/', '', (string) ( $lookup_data['number'] ?? '' ) );
+        // Nothing found above (the list of source invoices can come through empty): once more, by the lookup's own number,
+        // so the receipt still has its lines, its customer and its invoice's link.
+        if ( ! $found_docs && $has_lookup ) {
+            $fallback_no = ZRCPT_Guards::doc_number( $lookup_data['number'] ?? '' );
             if ( $fallback_no !== '' ) {
-                $found = $this->fb_find_document( $fallback_no );
-                if ( $found && ! empty( $found['doc'] ) ) {
-                    $primary_invoice_id = (int) ( $found['doc']['invoiceid'] ?? $found['doc']['id'] ?? 0 );
+                $found = $this->fb_find_invoice( $fallback_no );
+                if ( $found ) {
+                    $found_docs[ $fallback_no ] = $found;
+                    $kept_docs[]                = (array) $found['doc'];
+                    $primary_invoice_id         = (int) ( $found['doc']['invoiceid'] ?? $found['doc']['id'] ?? 0 );
                     if ( $primary_invoice_id > 0 ) { $invoice_ids[ (string) $fallback_no ] = $primary_invoice_id; }
-                    // Anchor the receipt's customer here too, so the link-write check has
-                    // an identity on this fallback path.
                     if ( $primary_customer_id === '' ) {
                         $primary_customer_id = trim( (string) ( $found['doc']['customerid'] ?? '' ) );
                     }
-                    if ( empty( $payment_sources ) && ( $found['type'] ?? '' ) === 'invoice' ) {
-                        $payment_sources[] = $this->fb_payment_source( (array) $found['doc'], $fallback_no );
-                    }
-                    if ( empty( $authoritative_lines ) && ! empty( $found['doc']['lines'] ) && is_array( $found['doc']['lines'] ) ) {
+                    $payment_sources[] = $this->fb_payment_source( (array) $found['doc'], $fallback_no );
+                    if ( ! empty( $found['doc']['lines'] ) && is_array( $found['doc']['lines'] ) ) {
                         $authoritative_lines = $found['doc']['lines'];
                     }
                     if ( empty( $source_invoice_numbers ) ) {
@@ -2298,25 +2316,42 @@ final class ZRCPT_Receipt {
             }
         }
 
-        // Compute the AUTHORITATIVE unit count here (from the server-fetched billing lines)
-        // and rebuild the text document the writer reads so the count cannot be missed: a
-        // model left to itself may estimate a count from prices, and unit lines on a
-        // flat-rate job carry none. The text leads with the total twice: a tagged
-        // ZRCPT_COUNT_MARKER line the writer's instructions name, and a sentence.
-        $auth_vent_count = $this->compute_vent_count( $authoritative_lines );
-        if ( $auth_vent_count > 0 && $has_lookup ) {
-            $file_b64  = base64_encode( $this->build_bot_invoice_text( $lookup_data, $authoritative_lines, $auth_vent_count ) );
-            $file_mime = 'text/plain';
-            $file_ext  = 'txt';
-            if ( empty( $orig_name ) || substr( $orig_name, -4 ) !== '.txt' ) {
-                $orig_name = 'Invoice-' . ( $lookup_data['number'] ?? 'lookup' ) . '.txt';
-            }
+        // Every invoice the receipt is for must be one the billing system has just confirmed. Without one of them its
+        // count, its customer and whether it is paid are unknown, and the page's word for them is not evidence.
+        $unconfirmed = array_values( array_diff( $source_invoice_numbers, array_map( 'strval', array_keys( $found_docs ) ) ) );
+        if ( $has_lookup && ( $unconfirmed || ! $kept_docs ) ) {
+            $unconfirmed = $unconfirmed ?: [ sanitize_text_field( (string) $lookup_data['number'] ) ];
+            error_log( 'ZRCPT GEN REFUSED: not confirmed by the billing system: [' . implode( ',', $unconfirmed ) . ']' );
+            wp_send_json_error( sprintf(
+                /* translators: %s: invoice numbers, for example "#1001, #1002" */
+                _n( 'The billing system did not confirm invoice %s just now, so this receipt was not made. Try again in a minute.', 'The billing system did not confirm invoices %s just now, so this receipt was not made. Try again in a minute.', count( $unconfirmed ), 'zorderz' ),
+                '#' . implode( ', #', $unconfirmed )
+            ) );
+        }
+        if ( empty( $authoritative_lines ) && $has_lookup ) {
+            $authoritative_lines = $lookup_data['lines'] ?? []; // an invoice the billing system has without its lines
         }
 
-        // v3.3.7 — Resolve the CUSTOMER-FACING share link for the primary invoice
-        // and use it as the invoice link on the receipt (overriding any internal
-        // /#/invoice/ URL the client may have sent). This is the logged-out
-        // homeowner URL the FreshBooks "Share via Link" produces.
+        // Which house? A photo the system is not sure of, and nobody has answered for, stops the receipt here, whatever
+        // the picker showed. It comes before anything is read by the Ai, written, or asked of the billing system again:
+        // asking for an invoice's customer link can mark that invoice as sent.
+        $shown_address = $has_lookup && is_scalar( $lookup_data['customer_detail']['address'] ?? '' ) ? trim( (string) ( $lookup_data['customer_detail']['address'] ?? '' ) ) : '';
+        $house_address = $this->house_address( $kept_docs, $primary_customer_id, $shown_address );
+        $vouched       = json_decode( sanitize_text_field( wp_unslash( $_POST['vouched_media_ids'] ?? '[]' ) ), true );
+        $house_check   = ZRCPT_Houses::check( array_merge( $library_ids, $photo_ids, $before['library'], $before['uploaded'] ), $unknown_photos + $before['unknown'], $house_address, $source_invoice_numbers, is_array( $vouched ) ? $vouched : [], (int) get_current_user_id(), $primary_customer_id );
+        if ( empty( $house_check['ok'] ) ) {
+            error_log( 'ZRCPT which house: generate refused - ' . wp_json_encode( $house_check['counts'] ) );
+            // with the address the photos were checked against: the picker places them by it again, to be answered for
+            wp_send_json_error( [ 'message' => (string) $house_check['message'], 'house_address' => $house_address ] );
+        }
+        $job_address = $house_address !== '' ? $house_address : $shown_address; // what the receipt prints
+
+        // The unit count, from the billing system's own lines. No count and an uploaded invoice: the picture is read.
+        $unit_count   = $this->compute_unit_count( $authoritative_lines );
+        $from_picture = ( null !== $upload && $unit_count <= 0 );
+
+        // The invoice's own customer link (the billing system's "share via link", which opens without signing in) goes
+        // on the receipt, in place of whatever address the request carried.
         if ( $primary_invoice_id > 0 ) {
             $share = $this->fb_get_share_link( $primary_invoice_id );
             if ( $share !== '' ) {
@@ -2324,266 +2359,86 @@ final class ZRCPT_Receipt {
             }
         }
 
-        // The invoice links never go to the model: the page draws them. The primary invoice's
-        // customer-facing share link goes on the invoice panel (ZRCPT_Finalize); a receipt that
+        // The primary invoice's customer-facing share link goes on the invoice panel (ZRCPT_Finalize); a receipt that
         // covers several invoices also lists one "View invoice #N" link per invoice. Only a
         // customer-facing link is used, never the internal staff /#/invoice/ view, and the share
         // URL is kept verbatim (esc_url_raw would strip the fragment that makes it work).
         $invoice_links = []; // number => customer-facing link
         if ( count( $source_invoice_numbers ) > 1 ) {
-            $invoice_link_pairs = []; // "num=url", for the log line below
             foreach ( $source_invoice_numbers as $inv_no ) {
                 $num = (string) $inv_no;
                 $iid = $invoice_ids[ $num ] ?? 0;
                 $url = '';
-                // Reuse the primary's resolved share link; fetch the rest.
                 if ( $iid > 0 && $iid === $primary_invoice_id && $invoice_url !== '' ) {
                     $url = $invoice_url;
                 } elseif ( $iid > 0 ) {
                     $url = $this->fb_get_share_link( $iid );
                 }
-                if ( $url !== '' && strpos( $url, '#/invoice/' ) === false ) {
-                    $invoice_link_pairs[] = $num . '=' . $url;
+                if ( $url !== '' && strpos( $url, '#/invoice/' ) === false ) { // the primary's may be an address typed by hand
                     $invoice_links[ $num ] = $url;
                 }
             }
             error_log( sprintf(
                 'ZRCPT COMBO LINKS: invoices=[%s] resolved_links=%d',
-                implode( ',', $source_invoice_numbers ), count( $invoice_link_pairs )
+                implode( ',', $source_invoice_numbers ), count( $invoice_links )
             ) );
         }
 
-        // v3.3.9 — CONTENT DIAGNOSTICS (before the call). One greppable line that proves
-        // whether the data feeding the receipt is actually correct, instead of us
-        // inferring from timestamps. If authoritative_lines is 0 here, the
-        // server-side fetch loop above did NOT run (empty invoice numbers) or
-        // FreshBooks returned no lines — that's the "1 unit" cause.
+        // One log line of what the receipt is made from: counts and ids, never a customer's detail.
         error_log( sprintf(
-            'ZRCPT GEN PRE: invoice_numbers=[%s] authoritative_lines=%d primary_invoice_id=%d has_lookup=%s invoice_url=%s',
+            'ZRCPT GEN PRE: invoice_numbers=[%s] authoritative_lines=%d unit_count=%d primary_invoice_id=%d has_lookup=%s invoice_url=%s',
             implode( ',', $source_invoice_numbers ),
             count( $authoritative_lines ),
+            $unit_count,
             $primary_invoice_id,
             $has_lookup ? 'yes' : 'no',
-            ( $invoice_url !== '' ? $invoice_url : '(none)' )
+            ( $invoice_url !== '' ? 'yes' : 'no' )
         ) );
 
-        // v3.3.12 — Server-side Nutshell notes for material detection. A supplemental catalog item
-        // supplemental product detail (extra catalog items) lives in the NUTSHELL lead
-        // notes, not the FreshBooks invoice lines. Previously install_notes came
-        // ONLY from the client ($_POST), so if the front-end didn't pre-pull them,
-        // the materials detector never saw the supplemental-item detail. Now: if the client
-        // sent none, we fetch them here server-side (same as we do for line items)
-        // — and we keep the FULL lead notes (not just install-day) so product
-        // mentions anywhere in the lead are available to the detector.
-        $all_lead_notes = [];   // full lead notes text, for material detection
-        if ( $has_lookup ) {
-            $install_notes_json = stripslashes( $_POST['install_notes'] ?? '' );
-            $install_notes_arr  = $install_notes_json ? json_decode( $install_notes_json, true ) : [];
-            if ( ! is_array( $install_notes_arr ) ) $install_notes_arr = [];
-
-            // Server-side fetch when the client didn't supply notes, OR to enrich
-            // material detection with the full note set regardless.
-            if ( class_exists( 'ZRCPT_Nutshell' ) ) {
-                try {
-                    $ns = new ZRCPT_Nutshell();
-                    if ( $ns->is_ready() ) {
-                        $detail = $lookup_data['customer_detail'] ?? [];
-                        $lead = $ns->find_lead_for_customer( [
-                            'name'            => $lookup_data['customer_name'] ?? '',
-                            'email'           => $detail['email'] ?? '',
-                            'phone'           => $detail['phone'] ?? '',
-                            'estimate_number' => $lookup_data['number'] ?? '',
-                        ] );
-                        if ( is_array( $lead ) ) {
-                            // Full notes (any text) → material-detection haystack.
-                            foreach ( (array) ( $lead['notes'] ?? [] ) as $ln ) {
-                                $body = is_array( $ln ) ? ( $ln['content'] ?? $ln['note'] ?? '' ) : (string) $ln;
-                                if ( $body !== '' ) { $all_lead_notes[] = $body; }
-                            }
-                            // If client sent no install notes, derive them now so
-                            // the customer block still shows install-day context.
-                            if ( empty( $install_notes_arr ) ) {
-                                $derived = $ns->find_install_notes_for_lead( $lead );
-                                if ( is_array( $derived ) ) { $install_notes_arr = $derived; }
-                            }
-                        }
-                    }
-                } catch ( \Throwable $e ) {
-                    error_log( 'ZRCPT Nutshell server-side notes fetch failed: ' . $e->getMessage() );
-                }
+        /* --- The receipt, built here from the job's facts (ZRCPT_Receipt_Builder) --- */
+        // Only after every photo passed the house check above. A looked-up invoice needs no Ai; an uploaded one is read
+        // by it first (ZRCPT_Invoice_Reader). Neither ever sees a photo of the work, a link or a price to place.
+        $checks = [];
+        if ( $from_picture ) {
+            $read = ZRCPT_Invoice_Reader::read( (string) $upload['b64'], (string) $upload['ext'], (int) get_current_user_id(), $this->reader_options() );
+            if ( is_wp_error( $read ) ) {
+                self::log_refusal( 'generate', $read );
+                wp_send_json_error( $read->get_error_message() );
             }
-
-            // v3.5.0 — FRESHBOOKS-ONLY FALLBACK. Plenty of jobs have a
-            // FreshBooks invoice but NO matching Nutshell lead (online orders,
-            // walk-ins, leads logged under a different name). Before this, the
-            // customer block then simply had no install-notes section and the
-            // writer lost the detail that was sitting in plain sight ON the
-            // invoice ("(4) units. White Color.", a reference code,
-            // "Tax included."). Now, when Nutshell yielded
-            // nothing, we read the invoice itself: its substantive line text +
-            // reference + the computed unit count become the install details,
-            // under an honest "read from the FreshBooks invoice" header.
-            $notes_source = 'nutshell';
-            if ( empty( $install_notes_arr ) ) {
-                $derived_inv = $this->derive_install_notes_from_invoice( $lookup_data, $authoritative_lines );
-                if ( ! empty( $derived_inv ) ) {
-                    $install_notes_arr = $derived_inv;
-                    $notes_source      = 'invoice';
-                    error_log( 'ZRCPT notes: no Nutshell install notes — derived '
-                        . count( $derived_inv ) . ' install detail line(s) from the FreshBooks document.' );
-                }
-            }
-
-            $cust_block = $this->build_customer_block(
-                $lookup_data,
-                $authoritative_lines,
-                $install_notes_arr,
-                $notes_source
-            );
-            $msg .= "\n" . $cust_block . "\n";
-
-            // v3.3.0 — Combined-invoice framing. When several invoices were
-            // merged, the line items above already include all of them; tell the
-            // writer to present ONE complete installation covering the full scope,
-            // not separate per-invoice sections. The customer sees completed
-            // work, not our billing logistics.
-            if ( count( $source_invoice_numbers ) > 1 ) {
-                $msg .= "\n=== Combined invoices ===\n";
-                $msg .= "This receipt covers " . count( $source_invoice_numbers ) . " invoices for the same "
-                      . "property (#" . implode( ', #', $source_invoice_numbers ) . "). The line items above "
-                      . "are the COMBINED scope. Present a SINGLE, complete installation receipt covering all "
-                      . "of this work together — do not split it into per-invoice sections or mention invoice "
-                      . "numbers/billing logistics. Emphasize the totality of what was installed.\n";
-            }
-        }
-
-        // v3.2.0 — Supplemental materials (extra catalog items detected via the Item Engine,
-        // caulk) documented in the abbreviated code-approved style, sourced from
-        // a knowledge source via the zrcpt_materials_context filter. Reads from the
-        // invoice/estimate line items + the install notes. Returns '' (no-op) when
-        // nothing relevant is detected or the vault is unavailable.
-        // v3.3.5: detect from the SERVER-FETCHED lines (not the unreliable
-        // client lines) so supplemental catalog items are seen even on the
-        // delegated-search path.
-        // v3.3.12 — feed the FULL Nutshell lead notes into the detector's extra
-        // text (in addition to install notes + invoice lines), so product detail
-        // that only appears in a lead note — e.g. a named supplemental item —
-        // is detected and its KV specs pulled. The reference/description fields
-        // are appended as before.
-        $supp_extra = trim(
-            ( $has_lookup ? ( ( $lookup_data['reference'] ?? '' ) . ' ' . ( $lookup_data['description'] ?? '' ) . ' ' . ( $lookup_data['line_text'] ?? '' ) ) : '' )
-            . ' ' . implode( ' ', $all_lead_notes )
-        );
-        $supp_block = $this->build_supplemental_materials_block(
-            $authoritative_lines,
-            $install_notes_arr,
-            $supp_extra
-        );
-        if ( $supp_block !== '' ) {
-            $msg .= $supp_block;
-            error_log( 'ZRCPT materials: supplemental block ADDED (lead_notes=' . count( $all_lead_notes )
-                . ', install_notes=' . count( $install_notes_arr ) . ').' );
+            $facts  = $this->picture_facts( $read, $job_address );
+            $checks = ZRCPT_Invoice_Reader::checks( $read, $job_address );
         } else {
-            error_log( 'ZRCPT materials: no supplemental block (nothing detected) — lead_notes='
-                . count( $all_lead_notes ) . ', install_notes=' . count( $install_notes_arr ) . '.' );
+            $said  = $has_lookup ? $this->note_texts( $lookup_data, $authoritative_lines ) : [ 'notes' => '', 'older_notes' => '', 'beside_lines' => [] ];
+            $facts = $said + $this->job_facts( $authoritative_lines, $job_address, implode( ' ', array_merge( $said['beside_lines'], [ $said['notes'], $said['older_notes'] ] ) ) );
         }
+        $receipt = $this->build_receipt_or_fail( [
+            'heading'       => self::heading(),
+            'install_date'  => $install_date,
+            'photo_urls'    => $page_photo_urls,
+            'no_photos'     => $no_photos,
+            'invoice_links' => $invoice_links,
+            'closing_line'  => (string) zrcpt_document_convention( 'closing_line', '' ),
+            'colour'        => $this->color_from_prep( $has_lookup ? $lookup_data : [], $primary_customer_id, $install_date_raw ),
+            'picks'         => $picks,
+            'cut'           => $this->cut_from_prep( $has_lookup ? $lookup_data : [], $primary_customer_id, $install_date_raw ),
+            'list_lines'    => ! empty( self::get_options()['list_lines'] ),
+        ] + $facts, 'generate' );
+        $html       = (string) base64_decode( $receipt['html_base64'] );
+        $unit_count = $receipt['total_units'];
 
-        // The colour the shop recorded cutting this job in (Prep's per-job plan record), as
-        // a fact the receipt states — never a guess from text. Only when every piece of the
-        // job was one colour; nothing is said otherwise.
-        $shop_color = $this->color_from_prep( $has_lookup ? $lookup_data : [], $primary_customer_id );
-        if ( $shop_color !== '' ) {
-            $msg .= "\n=== Material colour recorded by the shop ===\n";
-            $msg .= 'Every piece on this job was cut in: ' . $shop_color . ". State this colour where the receipt names the material colour; do not use any other colour.\n";
-        }
-
-        // The photos never go to the model: the page places the checked set itself (ZRCPT_Writer::page()),
-        // in this order. The model is told only how many there are.
-
-        // Which house? Every photo handed to the generator is placed against this customer's house; a photo the
-        // system is not sure of, and nobody has answered for, stops the receipt (checked here, whatever the picker
-        // showed). A source that cannot answer refuses everything.
-        if ( class_exists( 'ZRCPT_Houses' ) ) {
-            $wh_vouched = json_decode( sanitize_text_field( wp_unslash( $_POST['vouched_media_ids'] ?? '[]' ) ), true );
-            $wh_check   = ZRCPT_Houses::gate(
-                array_merge( $library_ids, $photo_ids ),
-                ZRCPT_Houses::target( [
-                    'address'         => $has_lookup ? (string) ( $lookup_data['customer_detail']['address'] ?? '' ) : '',
-                    'invoice_numbers' => $source_invoice_numbers,
-                ] ),
-                is_array( $wh_vouched ) ? $wh_vouched : [],
-                0,
-                (int) get_current_user_id(),
-                (string) $primary_customer_id
-            );
-            if ( empty( $wh_check['ok'] ) ) {
-                error_log( 'ZRCPT which house: generate refused - ' . wp_json_encode( $wh_check['counts'] ) );
-                wp_send_json_error( (string) $wh_check['message'] );
-            }
-        }
-
-        /* --- The words, through the platform's Ai router; the page around them is built here --- */
-        // Only after every photo passed the house check above. The model gets the facts and the invoice;
-        // never a photo, a link or a price to place.
-        $receipt = ZRCPT_Writer::write( $msg, ZRCPT_Writer::invoice_part( $file_b64, (string) $file_mime ), [
-            'heading'          => (string) $mode_cfg['doc_heading'],
-            'install_date'     => $install_date,
-            'photo_urls'       => $bot_photo_urls,
-            'invoice_links'    => $invoice_links,
-            'closing_line'     => (string) zrcpt_document_convention( 'closing_line', '' ),
-            'fallback_address' => $has_lookup ? (string) ( $lookup_data['customer_detail']['address'] ?? '' ) : '',
-        ] );
-        if ( is_wp_error( $receipt ) ) {
-            wp_send_json_error( $receipt->get_error_message() );
-        }
-
-        $html = base64_decode( $receipt['html_base64'] );
-        if ( ! $html ) wp_send_json_error( 'Failed to decode receipt HTML.' );
-
-        // AUTHORITATIVE COUNT OVERRIDE. A model may still write a different number
-        // than the total it was handed. We KNOW the right count from the billing line
-        // items ($this->last_vent_count, computed in build_customer_block). So we
-        // deterministically rewrite every "N <unit>" in the page and the unit summary,
-        // rather than trusting the model.
-        // No-op when we have no authoritative count (e.g. manual-file path).
-        // Prefer build_customer_block's total; fall back to the count we computed
-        // from $authoritative_lines earlier (covers any path where the customer
-        // block wasn't built but we still fetched lines).
-        $authoritative_count = (int) $this->last_vent_count;
-        if ( $authoritative_count <= 0 && ! empty( $auth_vent_count ) ) {
-            $authoritative_count = (int) $auth_vent_count;
-        }
-        if ( $authoritative_count > 0 ) {
-            $html = $this->force_vent_count_in_html( $html, $authoritative_count );
-            $receipt['vent_summary'] = $this->force_vent_count_in_text(
-                $receipt['vent_summary'] ?? '', $authoritative_count
-            );
-            // Re-encode so the stored _receipt_html matches the corrected HTML.
-            $receipt['html_base64'] = base64_encode( $html );
-        }
-
-        // FINALIZE: append the print/email-durable full-size photo
-        // gallery and the proof-of-payment panel via the idempotent sentinel
-        // pipeline. The gallery uses the receipt's OWN rendered photo order (so it
-        // matches the inline strip exactly); the paid panel asserts "Payment in
-        // Full" ONLY when the payment-claim gate confirms it from the SoR facts.
-        // Runs on $html (the exact bytes create_receipt_page stores and the
-        // approval hash later binds), so the appended sections are covered by both.
+        // The full-size photos and the invoice panel, which says "Payment in Full" only when the billing system's own
+        // facts do. Added before the page is stored, so an approval covers them too.
         if ( class_exists( 'ZRCPT_Finalize' ) ) {
             $gallery_urls = $this->extract_receipt_photos( $html );
             if ( empty( $gallery_urls ) ) { $gallery_urls = $photo_urls; }
             $html = ZRCPT_Finalize::finalize_html( $html, [
                 'photo_urls'      => $gallery_urls,
+                'before_urls'     => $page_before_urls,
                 'invoice_url'     => $invoice_url,
                 'invoice_numbers' => $source_invoice_numbers,
                 'payment_sources' => $payment_sources,
             ] );
-            // SANITIZE AT GENERATE too, not only at approve. The receipt is
-            // published (token-reachable) the instant it is created, and the
-            // reviewer previews the STORED HTML in a same-origin iframe — both
-            // before any approval. Storing only sanitized HTML closes the stored-
-            // XSS window on the preview and the public URL; the approve-time pass
-            // then re-verifies and binds the hash (idempotent on clean HTML).
+            // Only a sanitized page is ever stored: the review shows it on this site's own origin.
             $html = ZRCPT_Finalize::sanitize( $html );
             $receipt['html_base64'] = base64_encode( $html );
         }
@@ -2593,30 +2448,19 @@ final class ZRCPT_Receipt {
         /* translators: %s: the short address of the job */
         $title = sprintf( __( 'Receipt · %s', 'zorderz' ), $receipt['address_short'] );
 
-        // v3.3.6: regenerating the same invoice UPDATES its existing receipt in
-        // place (same URL) instead of spawning a new post each time. Pass the
-        // source invoice numbers so create_receipt_page can find the prior
-        // receipt by invoice (one invoice → one receipt) rather than by the
-        // writer's vanity slug, which varies between runs and caused a NEW page
-        // (…-2, …-3) every regeneration.
+        // An invoice that already has a receipt keeps it: the page is updated and its link stays the same.
         $page = $this->create_receipt_page( $slug, $html, $title, $receipt, $source_invoice_numbers );
         if ( is_wp_error( $page ) ) wp_send_json_error( $page->get_error_message() );
 
         $post_id = $page['post_id'];
 
-        /* --- v3.8.0 — REDO housekeeping (truthful state after a regenerate) ---
-         * A regenerate REPLACES the receipt content at the same post/URL. Any
-         * prior approval was for the OLD content, and any prior "Sent" was the
-         * OLD version reaching the customer. Leaving those flags in place made
-         * History claim a redone receipt was already "Sent" — so nobody knew
-         * the corrected version still needed approval + a re-send. Now, when an
-         * UPDATE changes the content:
-         *   • the approval is invalidated (same rule as photo remove/reorder;
-         *     the send path already refuses stale approvals — this makes the
-         *     UI say so up front instead of at send time);
-         *   • _sent_at is archived to _prev_sent_at (shown as "Previously
-         *     sent …") and the current-version send markers are cleared. The
-         *     full _send_log audit history is untouched.
+        // Its own files: what its link may hand out, and nothing else its page may name.
+        ZRCPT_Own_Files::put( $post_id, array_merge( $photo_urls, $before['urls'] ), $invoice_url );
+
+        /* --- A receipt made again ---
+         * What was approved, and what the customer got, was the page as it was. So an update that changes the page takes
+         * the approval back, and turns "sent" into "previously sent" (_prev_sent_at): the new page needs an approval and a
+         * send of its own. The log of what was sent (_send_log) stays whole.
          */
         if ( ! empty( $page['updated'] ) ) {
             $new_hash      = hash( 'sha256', $html );
@@ -2637,33 +2481,51 @@ final class ZRCPT_Receipt {
             }
         }
 
-        /* --- Associate photos with the receipt page ---
-         * Uploaded photos (manual fallback) are re-parented to the receipt so
-         * they're tidied under it. LIBRARY photos are NOT re-parented — they
-         * belong to the tech's media library ("My Photos") and must stay there;
-         * we only record which library media this receipt used, so the link is
-         * traceable without moving anything. */
+        // What somebody picked for a material: making this receipt again starts from it. One that has left the list since cannot
+        // be picked again by itself: the form stood at Auto, and the reviewer is told.
+        $gone = ZRCPT_Grades::gone( get_post_meta( $post_id, ZRCPT_Grades::META, true ), ZRCPT_Receipt_Builder::configured_cards() );
+        if ( $gone ) {
+            /* translators: %s: names of grades or colors that were taken off a list */
+            $checks[] = sprintf( __( 'This receipt was made before with a grade or a color that is not in your list any more: %s. Look at what it says now, or pick it and make the receipt again.', 'zorderz' ), ZRCPT_Receipt_Builder::join( $gone ) );
+        }
+        if ( $picks ) {
+            update_post_meta( $post_id, ZRCPT_Grades::META, $picks );
+        } else {
+            delete_post_meta( $post_id, ZRCPT_Grades::META );
+        }
+        // What somebody has to look at: whoever opens this receipt later is told as well, each as far as their account goes.
+        $look = ZRCPT_Grades::to_keep( $receipt['materials'] );
+        if ( $look ) {
+            update_post_meta( $post_id, ZRCPT_Grades::LOOK_META, $look );
+        } else {
+            delete_post_meta( $post_id, ZRCPT_Grades::LOOK_META );
+        }
+
+        /* --- The receipt's photos ---
+         * Those uploaded for it are filed under it. Those from the library stay where they are; the receipt only keeps
+         * which ones it used. */
         foreach ( $photo_ids as $pid ) {
             wp_update_post( [ 'ID' => $pid, 'post_parent' => $post_id ] );
         }
         if ( ! empty( $library_ids ) ) {
             update_post_meta( $post_id, '_source_media_ids', array_values( array_unique( $library_ids ) ) );
+        } else {
+            delete_post_meta( $post_id, '_source_media_ids' ); // made again without them: they are free for another receipt
         }
 
-        // Record the mode this receipt was generated in (tagged today).
-        update_post_meta( $post_id, '_receipt_mode', $mode );
+        foreach ( $before['uploaded'] as $pid ) {
+            wp_update_post( [ 'ID' => $pid, 'post_parent' => $post_id ] );
+        }
+        if ( $before['order'] ) {
+            update_post_meta( $post_id, self::BEFORE_META, $before['order'] );
+        } else {
+            delete_post_meta( $post_id, self::BEFORE_META );
+        }
 
-        /* --- v3.6.0 — Persist the VERIFIED customer email for later sending ---
-         * The Approve → Send flow happens later (in History), so we snapshot the
-         * customer's contact here. SECURITY: the address we will later email is
-         * re-fetched HERE, SERVER-SIDE, straight from FreshBooks (and Nutshell as
-         * a fallback) keyed only by the customer/lead id — we deliberately do NOT
-         * trust any email the browser sent in $lookup_data, because that blob is
-         * client-controlled and could be tampered with to redirect the receipt to
-         * an attacker's inbox. Only the customer_id (an integer we re-validate) is
-         * taken as a hint; the email itself comes from the trusted source of
-         * record. The stored email is NEVER returned to the browser: the person
-         * approving doesn't see or edit it; the system uses it. */
+        /* --- The customer's email address, for sending later ---
+         * Read here, on the server, from the billing system, or else from the CRM, by the customer's id. An address the
+         * page sent is never used: it could have been changed to send the receipt to somebody else. The address is never
+         * sent to the page either: whoever approves the receipt does not see it. */
         $verified_email = '';
         $verified_src   = 'none';
         $cust_id_hint   = 0;
@@ -2671,7 +2533,7 @@ final class ZRCPT_Receipt {
             $cust_id_hint = (int) ( $lookup_data['customer_id'] ?? 0 );
         }
 
-        // 1) Authoritative: re-fetch the client from FreshBooks by id.
+        // 1) The billing system's client, by id.
         if ( $cust_id_hint > 0 && class_exists( 'ZRCPT_FreshBooks' ) ) {
             try {
                 $fb_v = new ZRCPT_FreshBooks();
@@ -2688,17 +2550,16 @@ final class ZRCPT_Receipt {
             }
         }
 
-        // 2) Fallback: the Nutshell lead for this customer (also server-side).
+        // 2) The CRM's lead of this customer.
         if ( $verified_email === '' && class_exists( 'ZRCPT_Nutshell' ) ) {
             try {
                 $ns_v = new ZRCPT_Nutshell();
                 if ( method_exists( $ns_v, 'is_ready' ) && $ns_v->is_ready() && method_exists( $ns_v, 'find_lead_for_customer' ) ) {
-                    // Name is only a search key; the email returned is from the CRM.
+                    // The name only finds the lead; the address is the CRM's own.
                     $name_key = is_array( $lookup_data ) ? (string) ( $lookup_data['customer_name'] ?? '' ) : '';
                     $lead_v = $ns_v->find_lead_for_customer( [ 'name' => $name_key ] );
                     $ns_email = '';
                     if ( is_array( $lead_v ) ) {
-                        // Lead email may live under a few shapes depending on the client.
                         $ns_email = (string) ( $lead_v['email']
                             ?? ( is_array( $lead_v['emails'] ?? null ) ? ( $lead_v['emails'][0] ?? '' ) : '' )
                             ?? '' );
@@ -2718,51 +2579,43 @@ final class ZRCPT_Receipt {
             update_post_meta( $post_id, '_customer_email', $verified_email );
             update_post_meta( $post_id, '_customer_email_source', $verified_src );
         } else {
-            // No verified email from the source of record. Record that fact so the
-            // Send step refuses cleanly — we never invent or prompt for an address.
+            // None on record: Send then says so. Nobody is asked to type one.
             delete_post_meta( $post_id, '_customer_email' );
             update_post_meta( $post_id, '_customer_email_source', 'none' );
         }
 
-        // Customer NAME is display-only (greeting); a sanitized client value is fine.
+        // The name is only for the greeting and the lists.
         if ( is_array( $lookup_data ) && ! empty( $lookup_data['customer_name'] ) ) {
             update_post_meta( $post_id, '_customer_name', sanitize_text_field( (string) $lookup_data['customer_name'] ) );
         }
 
-        // v3.3.0 — Provenance: record EVERY source invoice this receipt was built
-        // from, as its own meta row (so the cross-check '=' query finds merged
-        // receipts too, and so a single invoice maps to its receipt for the
-        // one-invoice-one-receipt rule). Stored as a LIST deliberately — a future
-        // "split one invoice across multiple receipts" needs no schema change.
-        // The receipt's billing customer, for the same-customer link-write check on every
-        // later re-sync of the invoice link.
+        // The receipt's billing customer: the invoice's link line is written again later, and only on this customer's
+        // invoices.
         if ( $primary_customer_id !== '' ) {
             update_post_meta( $post_id, '_fb_customer_id', $primary_customer_id );
         }
+        // Every invoice it was made from, one row each, so a receipt for several is found by any of them.
         if ( ! empty( $source_invoice_numbers ) ) {
             delete_post_meta( $post_id, '_fb_doc_numbers' );
             foreach ( $source_invoice_numbers as $num ) {
                 add_post_meta( $post_id, '_fb_doc_numbers', $num, false );
             }
-            // Also set the legacy single-value meta to the primary for back-compat
-            // with anything that reads _fb_doc_number directly.
             update_post_meta( $post_id, '_fb_doc_number', $source_invoice_numbers[0] );
+            update_post_meta( $post_id, '_fb_numbers_whole', '1' ); // numbers_are_whole()
         }
 
         /* --- Upload hi-res invoice image --- */
-        if ( $tmp_path ) {
-        $hires = $this->make_hires_invoice( $tmp_path, $file_ext, $orig_name );
-        if ( $hires && ! is_wp_error( $hires ) ) {
-            $media_id = $this->upload_to_media_library( $hires['path'], $hires['name'], $post_id );
-            if ( ! is_wp_error( $media_id ) ) {
-                update_post_meta( $post_id, '_invoice_media_id', $media_id );
+        if ( $upload ) {
+            $hires = $this->make_hires_invoice( $upload['tmp'], $upload['ext'], $upload['name'] );
+            if ( $hires && ! is_wp_error( $hires ) ) {
+                $media_id = $this->upload_to_media_library( $hires['path'], $hires['name'], $post_id );
+                if ( ! is_wp_error( $media_id ) ) {
+                    update_post_meta( $post_id, '_invoice_media_id', $media_id );
+                }
             }
         }
-        }
 
-        /* --- FreshBooks Integration (v2.8.0) --- */
-        // v3.6.6 — pass ALL source invoice numbers so a combo receipt writes its
-        // link back onto EVERY invoice it was built from (not just the primary).
+        /* --- The receipt's link on each of its invoices --- */
         $fb_result = $this->fb_link_receipt(
             $post_id,
             $page['permalink'],
@@ -2772,100 +2625,723 @@ final class ZRCPT_Receipt {
             $primary_customer_id
         );
 
-        // v3.3.9 — CONTENT DIAGNOSTICS (post-create). The single line that
-        // answers "did this actually work?": which post was written, its final
-        // URL (should be the clean /receipt/{address}/ canonical), whether it was
-        // an update or a new post, the computed unit count (compare against the
-        // writer's "N units" headline), and the resolved customer share link. Grep
-        // the log for `ZRCPT GEN SUMMARY`.
+        // The one line that answers "did this work?": which post was written, whether it was an
+        // update, the count, where the facts came from and whether the invoice was linked. No
+        // customer link goes into a log: whoever reads it could open the receipt or the invoice.
         error_log( sprintf(
-            'ZRCPT GEN SUMMARY: post_id=%d updated=%s permalink=%s vent_count_computed=%d bot_vent_summary=%s share_link=%s fb_linked=%s',
+            'ZRCPT GEN SUMMARY: post_id=%d updated=%s link=%s unit_count=%d facts=%s share_link=%s fb_linked=%s',
             $post_id,
             ! empty( $page['updated'] ) ? 'yes' : 'no(new)',
-            $page['permalink'],
-            (int) $this->last_vent_count,
-            ( $receipt['vent_summary'] ?? '(none)' ),
-            ( $fb_result['share_link'] ?? get_post_meta( $post_id, '_fb_share_link', true ) ?: '(none)' ),
+            self::receipt_share_url( $post_id ) !== '' ? 'yes' : 'no',
+            $unit_count,
+            $from_picture ? 'picture' : 'lookup',
+            ( $fb_result['share_link'] ?? get_post_meta( $post_id, '_fb_share_link', true ) ) ? 'yes' : 'no',
             $fb_result['linked'] ? 'yes' : ( 'no:' . ( $fb_result['error'] ?: 'unknown' ) )
         ) );
+
+        if ( empty( $page['updated'] ) ) {
+            zrcpt_usage( 'receipt_generated', (int) $post_id ); // a new receipt: one made again is not counted
+        }
 
         wp_send_json_success( [
             'permalink'     => $page['permalink'],
             'post_id'       => $post_id,
             'address'       => $receipt['address_short'],
             'install_date'  => $receipt['install_date'],
-            'vents'         => $receipt['vent_summary'] ?? '',
+            'units_text'         => $receipt['unit_summary'] ?? '',
             'photo_count'   => count( $photo_urls ),
+            // the grade and colour it states, by material: only for a business that has them
+            'materials'     => array_values( array_filter( array_map( static function ( $m ) { return $m['text'] !== '' ? $m['title'] . ': ' . $m['text'] : ''; }, $receipt['materials'] ), 'strlen' ) ),
             'vanity_slug'   => $receipt['vanity_slug'],
             'fb_linked'     => $fb_result['linked'],
             'fb_doc_type'   => $fb_result['doc_type'],
             'fb_doc_number' => $fb_result['doc_number'],
             'fb_error'      => $fb_result['error'],
-            // v3.8.0 — so the success view can say, honestly, whether this
-            // REPLACED an existing receipt and that NOTHING has been emailed
-            // yet (approve → send is always a separate, deliberate step).
+            // did it replace a receipt that was there?
             'updated'       => ! empty( $page['updated'] ),
             'state'         => $this->get_approval_state( $post_id ),
+            // What to check before approving (a fact the receipt could not be sure of, never a
+            // guess), and whether the invoice was looked up or read from a picture.
+            'warnings'      => ZRCPT_Receipt_Builder::warnings( $receipt, $from_picture, $checks, ZRCPT_Grades::may_see( get_current_user_id() ) ),
+            'built_by'      => $from_picture ? 'picture' : 'lookup',
         ] );
     }
 
+    /* =====================================================================
+       THE RECEIPT IS BUILT HERE
+       ---------------------------------------------------------------------
+       ZRCPT_Receipt_Builder makes the words and ZRCPT_Writer the page, on this
+       site, with no Ai. Only an invoice uploaded as a file is read by the Ai
+       (ZRCPT_Invoice_Reader), and only when the lookup gave no count. A refusal
+       is one plain sentence on screen and one log line of codes.
+       ===================================================================== */
+
     /**
-     * v3.3.11 — Sum the unit quantities from FreshBooks line items,
-     * using the SAME rule as build_customer_block: count catalog-unit lines
-     * (matched by the catalog-driven unit noun), excluding the flat "installation
-     * of the primary product…" labor line, discounts, the location line, and the receipt-link
-     * line. Returns the integer total (0 if none).
+     * An uploaded invoice, checked and ready: { b64, ext, name, tmp }. A photo is turned upright and made a JPEG of at
+     * most 1600 pixels when this server can do that (HEIC included); otherwise it goes as it is.
+     *
+     * @return array|WP_Error
      */
-    private function compute_vent_count( $lines ): int {
+    private function prepare_invoice_upload( array $file ) {
+        $name = sanitize_file_name( (string) ( $file['name'] ?? '' ) );
+        $ext  = strtolower( pathinfo( $name, PATHINFO_EXTENSION ) );
+        $tmp  = (string) ( $file['tmp_name'] ?? '' );
+        if ( ! in_array( $ext, [ 'pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif' ], true ) ) {
+            return new \WP_Error( 'zrcpt_upload_type', __( 'That kind of file cannot be used. Upload the invoice as a PDF, JPEG, PNG, WebP or HEIC.', 'zorderz' ) );
+        }
+        if ( (int) ( $file['size'] ?? 0 ) > 15 * 1024 * 1024 ) {
+            return new \WP_Error( 'zrcpt_upload_size', __( 'That file is too large (15 MB at most).', 'zorderz' ) );
+        }
+        if ( $ext !== 'pdf' && class_exists( 'Imagick' ) ) {
+            try {
+                $im = new \Imagick();
+                $im->readImage( $tmp );
+                $im->autoOrient(); // upright before anything else
+                $im->setImageFormat( 'jpeg' );
+                $im->setImageCompressionQuality( 80 );
+                $im->stripImage();
+                if ( $im->getImageWidth() > 1600 || $im->getImageHeight() > 1600 ) {
+                    $im->thumbnailImage( 1600, 1600, true );
+                }
+                $small = (string) $im->getImageBlob();
+                $im->clear();
+                if ( $small !== '' ) {
+                    return [ 'b64' => base64_encode( $small ), 'ext' => 'jpeg', 'name' => pathinfo( $name, PATHINFO_FILENAME ) . '.jpg', 'tmp' => $tmp ];
+                }
+            } catch ( \Throwable $e ) {
+                error_log( 'ZRCPT: an uploaded invoice picture could not be resized; it is used as it is.' );
+            }
+        }
+        $raw = (string) file_get_contents( $tmp );
+        if ( $raw === '' ) {
+            return new \WP_Error( 'zrcpt_upload_empty', __( 'That file could not be opened. Upload the invoice again.', 'zorderz' ) );
+        }
+        return [ 'b64' => base64_encode( $raw ), 'ext' => $ext, 'name' => $name, 'tmp' => $tmp ];
+    }
+
+    /**
+     * The files of the photos a page chose: { urls, uploaded: ids, library: ids, order: every id as it came, used: how many
+     * are on another receipt, unknown: how many are no file of the library }.
+     *
+     * $seen holds what was taken so far. A list that comes after the first one never takes a photo that is in it: not by
+     * its number, not by its address, and not a second copy of the same file.
+     */
+    private static function collect_photos( array $items, array $used_index, array &$seen ): array {
+        $out    = [ 'urls' => [], 'uploaded' => [], 'library' => [], 'order' => [], 'used' => 0, 'unknown' => 0 ];
+        $second = (bool) $seen;
+        foreach ( $items as $item ) {
+            $item = (array) $item;
+            $url  = '';
+            $id   = (int) ( $item['id'] ?? 0 );
+            $list = ! empty( $item['library'] ) ? 'library' : 'uploaded';
+            $unknown = false;
+            if ( ! empty( $item['id'] ) ) {
+                if ( 'library' === $list && $id > 0 && isset( $used_index[ $id ] ) ) {
+                    $out['used']++;
+                    continue;
+                }
+                $file = get_post_meta( $id, '_wp_attached_file', true );
+                if ( $file ) {
+                    $uploads = wp_upload_dir();
+                    $url = trailingslashit( $uploads['baseurl'] ) . $file;
+                }
+                if ( ! $url ) {
+                    $url = wp_get_attachment_url( $id );
+                }
+            }
+
+            // No file by its id: the address the page sent, and the library's own record of that file, so it is checked
+            // like every other photo.
+            if ( empty( $url ) && ! empty( $item['url'] ) && is_string( $item['url'] ) ) {
+                $url = $item['url'];
+                $at  = function_exists( 'attachment_url_to_postid' ) ? (int) attachment_url_to_postid( (string) preg_replace( '/[?#].*$/', '', $url ) ) : 0;
+                if ( $at > 0 && isset( $used_index[ $at ] ) ) {
+                    $out['used']++;
+                    continue;
+                }
+                if ( $at > 0 ) {
+                    if ( ! empty( $item['id'] ) && $id !== $at ) {
+                        $out[ $list ][] = $id; // the number that has no file is checked too, and refused
+                    }
+                    $id   = $at;
+                    $list = 'library';
+                } else {
+                    $unknown = true;
+                }
+            }
+
+            if ( empty( $url ) ) {
+                if ( ! empty( $item['id'] ) ) {
+                    $out[ $list ][] = $id;
+                }
+                continue;
+            }
+
+            // Normalize: relative → absolute, https
+            if ( strpos( $url, '/' ) === 0 ) {
+                $url = rtrim( home_url(), '/' ) . $url;
+            }
+            $url = ZRCPT_Guards::photo_address( $url, home_url( '/' ) );
+
+            $marks = [ 'url:' . strtolower( (string) preg_replace( '/[?#].*$/', '', $url ) ) ];
+            $path  = $id > 0 && ! $unknown ? (string) get_attached_file( $id ) : '';
+            if ( $path !== '' && is_file( $path ) && is_readable( $path ) ) {
+                $marks[] = 'file:' . md5_file( $path );
+            }
+            if ( $second && array_intersect_key( array_flip( $marks ), $seen ) ) {
+                continue;
+            }
+            $seen += array_fill_keys( $marks, true );
+            if ( $unknown ) {
+                $out['unknown']++;
+            }
+            if ( $id > 0 && ( ! $unknown || ! empty( $item['id'] ) ) ) {
+                $out[ $list ][] = $id;
+                $out['order'][] = $id;
+            }
+            $out['urls'][] = $url;
+        }
+        return $out;
+    }
+
+    /** The before photos of the receipt that these invoices have already, as collect_photos() reads them. */
+    private function before_photos_of( array $invoice_numbers ): array {
+        foreach ( $invoice_numbers as $number ) {
+            $has = $this->receipt_for_invoice( $number );
+            if ( $has && ! empty( $has['post_id'] ) ) {
+                $ids = array_filter( array_map( 'intval', (array) get_post_meta( (int) $has['post_id'], self::BEFORE_META, true ) ) );
+                return array_values( array_map( static function ( $id ) { return [ 'id' => $id, 'library' => true ]; }, $ids ) );
+            }
+        }
+        return [];
+    }
+
+    /** The photos' addresses as the page shows them: on the image CDN when the business has one, as they are otherwise. */
+    private function photo_urls_for_page( array $urls ): array {
+        $cdn = self::cdn_base_url();
+        if ( $cdn === '' ) {
+            return array_values( $urls );
+        }
+        $site    = rtrim( home_url(), '/' );
+        $origins = array_merge( [ $site ], $this->photo_alt_origins( $site ) );
+        return array_values( array_map( static function ( $url ) use ( $cdn, $origins ) {
+            foreach ( $origins as $origin ) {
+                if ( $origin !== '' && strpos( (string) $url, $origin ) === 0 ) {
+                    return $cdn . substr( (string) $url, strlen( $origin ) );
+                }
+            }
+            return $url;
+        }, $urls ) );
+    }
+
+    /**
+     * A looked-up job as the builder takes it. The count is compute_unit_count()'s, the one every receipt uses; the kinds
+     * are given beside it only when they make up the whole of it.
+     */
+    public function job_facts( array $lines, string $address, string $notes = '' ): array {
+        $tag   = zrcpt_receipt_item_tag();
+        $count = $this->compute_unit_count( $lines );
+        return [
+            'address'     => $address,
+            'lines'       => $lines,
+            'count'       => $count,
+            'count_words' => $count > 0 ? zrcpt_count_phrase( $tag, $count ) : '',
+            'parts'       => $this->unit_parts( $lines, $count ),
+            'units'       => self::units_word( $tag ),
+            'item'        => $tag,
+            'items'       => $this->named_items( $lines, $notes ),
+            'notes'       => $notes,
+            'picture'     => false,
+        ];
+    }
+
+    /** An uploaded invoice's fields as the builder takes them, with this business's own unit word. */
+    private function picture_facts( array $read, string $job_address ): array {
+        $facts = ZRCPT_Invoice_Reader::facts( $read, $job_address );
+        $tag   = zrcpt_receipt_item_tag();
+        return $facts + [
+            'count_words' => $facts['count'] > 0 ? zrcpt_count_phrase( $tag, $facts['count'] ) : '',
+            'units'       => self::units_word( $tag ),
+            'item'        => $tag,
+            'items'       => $this->named_items( $facts['lines'] ),
+        ];
+    }
+
+    /** The unit word, plural: the receipt's own item's, else the business's neutral one. */
+    public static function units_word( string $tag ): string {
+        if ( $tag !== '' && class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'count_meta' ) ) {
+            $word = trim( (string) ( ZDZ_Item_Engine::count_meta( $tag )['unit_noun_plural'] ?? '' ) );
+            if ( $word !== '' ) {
+                return $word;
+            }
+        }
+        return zrcpt_unit_noun( true );
+    }
+
+    /**
+     * The count by kind, as phrases ("8 lamps", "4 shelves"): only when every counted line names a kind of the catalog,
+     * there are at least two, each has a unit word of its own, and together they are the whole count. Otherwise none, and
+     * the receipt gives the total.
+     *
+     * @return string[]
+     */
+    private function unit_parts( array $lines, $total ): array {
+        if ( $total <= 0 || ! zrcpt_catalog_has_kinds() ) {
+            return [];
+        }
+        $by = $this->units_by_kind( $lines );
+        if ( isset( $by[''] ) ) {
+            return [];
+        }
+        $by = array_filter( $by );
+        if ( count( $by ) < 2 || abs( array_sum( $by ) - $total ) > 0.005 ) {
+            return [];
+        }
+        $out   = [];
+        $words = [];
+        foreach ( $by as $kind => $n ) {
+            $phrase  = zrcpt_count_phrase( (string) $kind, $n );
+            $out[]   = $phrase;
+            $words[] = zrcpt_count_phrase( (string) $kind, 2 );
+        }
+        return count( array_unique( $words ) ) === count( $words ) ? $out : [];
+    }
+
+    /**
+     * The catalog items the invoice's lines name: [ { id, label, own } ]. A line is the only evidence that something was
+     * used; a note can only say which kind of it (a note's more specific child of an item a line names), never add an
+     * item. `own` marks what the receipt is about: its item tag and anything under it or, with no tag set, the units the
+     * catalog counts. An empty catalog names nothing.
+     *
+     * @return array<int,array{id:string,label:string,own:bool}>
+     */
+    private function named_items( array $lines, string $notes = '' ): array {
+        $text = ZRCPT_Receipt_Builder::line_text( $lines );
+        if ( $text === '' || ! class_exists( 'ZDZ_Item_Engine' ) || ! method_exists( 'ZDZ_Item_Engine', 'match_all' ) ) {
+            return [];
+        }
+        $tag   = zrcpt_receipt_item_tag();
+        $noted = trim( $notes ) !== '' ? (array) ZDZ_Item_Engine::match_all( $notes ) : [];
+        $out   = [];
+        foreach ( (array) ZDZ_Item_Engine::match_all( $text ) as $item ) {
+            $id = is_array( $item ) ? (string) ( $item['id'] ?? '' ) : '';
+            if ( $id === '' || isset( $out[ $id ] ) ) {
+                continue;
+            }
+            $own  = $tag !== ''
+                ? ( strpos( $id, $tag ) === 0 || (string) ( $item['subtype'] ?? '' ) === $tag )
+                : ! empty( $item['countable'] );
+            $emit = $item;
+            foreach ( $noted as $n ) {
+                $nid = is_array( $n ) ? (string) ( $n['id'] ?? '' ) : '';
+                if ( $nid !== '' && $nid !== $id && strpos( $nid, $id ) === 0 ) {
+                    $emit = $n;
+                    break;
+                }
+            }
+            $label = trim( (string) ( $emit['display_name'] ?? '' ) );
+            $out[ $id ] = [
+                'id'    => (string) $emit['id'],
+                'label' => $label !== '' ? $label : (string) ( $emit['subtype'] ?? '' ),
+                'own'   => $own,
+            ];
+        }
+        return array_values( $out );
+    }
+
+    /**
+     * Words that may add a detail to something the lines already name, matched against the business's own cards and catalog
+     * and never printed themselves: { notes: the notes of the work that the form shows, older_notes: the rest of the
+     * customer's record in the CRM, which is asked only when a match could change the receipt, beside_lines: the invoice's
+     * reference and description }. A note is a line.
+     */
+    private function note_texts( array $lookup_data, array $lines ): array {
+        $sent = json_decode( wp_unslash( (string) ( $_POST['install_notes'] ?? '' ) ), true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- ajax_generate() verified the nonce; the words are only matched, never stored or shown
+        $text = static function ( $n ): string {
+            $n = is_array( $n ) ? ( $n['content'] ?? $n['note'] ?? $n['body'] ?? '' ) : $n;
+            return is_scalar( $n ) ? trim( (string) preg_replace( '/[ \t]+/', ' ', (string) $n ) ) : '';
+        };
+        $work   = array_filter( array_map( $text, is_array( $sent ) ? $sent : [] ), 'strlen' );
+        $older  = [];
+        $useful = false;
+        foreach ( ZRCPT_Receipt_Builder::configured_cards() as $card ) {
+            $useful = $useful || ! empty( $card['pairs'] ) || ! empty( $card['grades'] ) || ! empty( $card['colours'] );
+        }
+        if ( ( $useful || $this->named_items( $lines ) ) && class_exists( 'ZRCPT_Nutshell' ) ) {
+            try {
+                $ns = new ZRCPT_Nutshell();
+                if ( $ns->is_ready() ) {
+                    $detail = (array) ( $lookup_data['customer_detail'] ?? [] );
+                    $lead   = $ns->find_lead_for_customer( [
+                        'name'            => $lookup_data['customer_name'] ?? '',
+                        'email'           => $detail['email'] ?? '',
+                        'phone'           => $detail['phone'] ?? '',
+                        'estimate_number' => $lookup_data['number'] ?? '',
+                    ] );
+                    $older = array_filter( array_map( $text, is_array( $lead ) ? (array) ( $lead['notes'] ?? [] ) : [] ), 'strlen' );
+                }
+            } catch ( \Throwable $e ) {
+                error_log( 'ZRCPT: the CRM notes could not be read: ' . $e->getMessage() );
+            }
+        }
+        $facts = [ (string) ( $lookup_data['reference'] ?? '' ), (string) ( $lookup_data['description'] ?? '' ) ];
+        return [ 'notes' => implode( "\n", $work ), 'older_notes' => implode( "\n", array_diff( $older, $work ) ), 'beside_lines' => array_values( array_filter( array_map( 'trim', $facts ), 'strlen' ) ) ];
+    }
+
+    /** What the invoice reader is told about this business: its unit word, the kinds it counts, and which model may read. */
+    private function reader_options(): array {
+        $kinds = [];
+        if ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'count_categories' ) ) {
+            foreach ( (array) ZDZ_Item_Engine::count_categories() as $meta ) {
+                $kinds[] = (string) ( $meta['display_name'] ?? '' );
+            }
+        }
+        return [
+            'units'        => self::units_word( zrcpt_receipt_item_tag() ),
+            'kinds'        => $kinds,
+            'primary_only' => empty( self::get_options()['reader_any_provider'] ),
+            'seconds'      => (int) apply_filters( 'zrcpt_invoice_read_seconds', ZRCPT_Invoice_Reader::SECONDS ),
+        ];
+    }
+
+    /** Build the receipt from its facts, or end the request with a plain sentence and one log line. */
+    private function build_receipt_or_fail( array $facts, string $path ): array {
+        $receipt = ZRCPT_Receipt_Builder::build( $facts );
+        if ( is_wp_error( $receipt ) ) {
+            self::log_refusal( $path, $receipt );
+            wp_send_json_error( ZRCPT_Receipt_Builder::refusal( $receipt ) );
+        }
+        return $receipt;
+    }
+
+    /** One log line per refusal: where, which kind and why, as codes. Never a customer detail. */
+    private static function log_refusal( string $path, \WP_Error $e ): void {
+        error_log( ZRCPT_Receipt_Builder::refusal_line( $path, $e, (int) get_current_user_id(), ZRCPT_VERSION ) );
+    }
+
+    /* =====================================================================
+       TEST RECEIPTS (ZRCPT_Privacy_View)
+       ---------------------------------------------------------------------
+       The generator's road from the builder onward, on made-up data.
+       ZRCPT_Privacy_View has checked who asks, the test Project, the photos
+       (its own, on test Projects only), the count and the day's limit before
+       any of these runs. Each one acts only on a TEST_POST_TYPE post. None of
+       them reads or writes the billing system or the CRM, writes a link onto
+       an invoice, reads the shop's record, runs the house check or touches a
+       real receipt (a real generate never matches a test one: its own type).
+       ===================================================================== */
+
+    /**
+     * Build one test receipt like a real one and store it as a NEW test receipt. Returns the reply's fields, or a
+     * WP_Error whose code ZRCPT_Privacy_View says plainly.
+     *
+     * @param array $spec uid, project_id (text), project_code, customer (it carries the business's test mark), address,
+     *                    install_date (Y-m-d), units, colour, picks, photos (each media_id, att_id, url, rels): all checked by
+     *                    ZRCPT_Privacy_View::do_generate().
+     */
+    public function test_receipt_build( array $spec ) {
+        $uid    = (int) ( $spec['uid'] ?? 0 );
+        $units  = (int) ( $spec['units'] ?? 0 );
+        $pid    = ZRCPT_Privacy_View::project_id( $spec['project_id'] ?? '' );
+        $photos = array_values( array_filter( (array) ( $spec['photos'] ?? [] ), 'is_array' ) );
+        $ts     = strtotime( (string) ( $spec['install_date'] ?? '' ) );
+        if ( $uid <= 0 || $units <= 0 || $pid === '' || ! $photos || ! $ts ) {
+            return new \WP_Error( 'pv', __( 'This test receipt is missing something. Start it again.', 'zorderz' ) );
+        }
+        $tag   = zrcpt_receipt_item_tag();
+        $word  = self::units_word( $tag );
+        $lines = [ [ 'name' => ucfirst( $word ), 'description' => '' ] ]; // the made-up invoice: one line, named by the unit word
+        $urls  = array_values( array_filter( array_map( static function ( $ph ) {
+            return ZRCPT_Guards::photo_address( (string) ( $ph['url'] ?? '' ), home_url( '/' ) );
+        }, $photos ) ) );
+
+        $receipt = ZRCPT_Receipt_Builder::build( [
+            'heading'      => self::heading(),
+            'install_date' => self::work_date_text( $ts ), // as the generator prints it
+            'address'      => (string) ( $spec['address'] ?? '' ),
+            'count'        => $units,
+            'count_words'  => zrcpt_count_phrase( $tag, $units ),
+            'units'        => $word,
+            'lines'        => $lines,
+            'item'         => $tag,
+            'colour'       => (string) ( $spec['colour'] ?? '' ),
+            'picks'        => (array) ( $spec['picks'] ?? [] ), // never what the shop cut: that is read by a real customer
+            'photo_urls'   => $this->photo_urls_for_page( $urls ),
+            'closing_line' => (string) zrcpt_document_convention( 'closing_line', '' ),
+            'list_lines'   => ! empty( self::get_options()['list_lines'] ),
+        ] );
+        if ( is_wp_error( $receipt ) ) {
+            return $receipt; // logged and said plainly by ZRCPT_Privacy_View
+        }
+        // No invoice, so no invoice panel. Then the same sanitizer as every receipt.
+        $html = (string) base64_decode( $receipt['html_base64'] );
+        $html = ZRCPT_Finalize::finalize_html( $html, [ 'photo_urls' => $this->extract_receipt_photos( $html ) ] );
+        $html = ZRCPT_Finalize::sanitize( $html );
+        if ( trim( $html ) === '' ) {
+            return new \WP_Error( 'pv', __( 'Nothing on this receipt was safe to show. Make it again.', 'zorderz' ) );
+        }
+
+        // Always a NEW post of the test type, under a name of its own: nothing is matched, so nothing is updated.
+        $address = sanitize_text_field( (string) $receipt['address_short'] );
+        $post_id = self::save_without_link( [
+            /* translators: %s: the short address on the test receipt */
+            'post_title'   => sprintf( __( 'Test receipt · %s', 'zorderz' ), $address ),
+            'post_content' => '',
+            'post_status'  => 'publish',
+            'post_type'    => self::TEST_POST_TYPE,
+            'post_author'  => $uid,
+            'post_name'    => 'test-' . bin2hex( random_bytes( 6 ) ),
+        ] );
+        if ( is_wp_error( $post_id ) || ! $post_id ) {
+            return new \WP_Error( 'zrcpt_not_saved', '', [ 'why' => 'insert' ] );
+        }
+        $post_id = (int) $post_id;
+        update_post_meta( $post_id, '_created_by', $uid );
+        update_post_meta( $post_id, '_zrcpt_test', '1' );
+        update_post_meta( $post_id, '_zrcpt_test_project', $pid ); // text, never a number
+        update_post_meta( $post_id, '_zrcpt_test_project_code', sanitize_text_field( (string) ( $spec['project_code'] ?? '' ) ) );
+        // The photos it was made from, with their files: what its page and its photo links may show (allowed_rels()).
+        update_post_meta( $post_id, '_zrcpt_test_media', array_map( static function ( $ph ) {
+            return [
+                'media_id' => (int) ( $ph['media_id'] ?? 0 ),
+                'att_id'   => (int) ( $ph['att_id'] ?? 0 ),
+                'rels'     => array_values( array_filter( array_map( 'strval', (array) ( $ph['rels'] ?? [] ) ), 'strlen' ) ),
+            ];
+        }, $photos ) );
+        $this->store_receipt_html( $post_id, $html, false );
+        self::ensure_share_token( $post_id );
+        update_post_meta( $post_id, '_address_short', $address );
+        update_post_meta( $post_id, '_install_date', sanitize_text_field( (string) $receipt['install_date'] ) );
+        update_post_meta( $post_id, '_vanity_slug', sanitize_title( (string) $receipt['vanity_slug'] ) );
+        update_post_meta( $post_id, '_customer_name', sanitize_text_field( (string) ( $spec['customer'] ?? '' ) ) );
+        update_post_meta( $post_id, '_customer_email_source', 'none' ); // never a customer's address: Send goes to the administrator
+        error_log( sprintf( 'ZRCPT TEST RECEIPT: post_id=%d by uid %d from test project %s, %d photo(s), count=%d (nothing sent to billing or the CRM)', $post_id, $uid, $pid, count( $urls ), $units ) );
+
+        return [
+            'post_id'      => $post_id,
+            'permalink'    => self::receipt_share_url( $post_id ),
+            'address'      => $address,
+            'install_date' => (string) $receipt['install_date'],
+            'units_text'        => (string) ( $receipt['unit_summary'] ?? '' ),
+            'photo_count'  => count( $urls ),
+            'state'        => $this->get_approval_state( $post_id ),
+        ];
+    }
+
+    /**
+     * Review & Approve's view of a test receipt for the account: the page as its own link shows it to the account
+     * (display_html), the hash of the STORED page (what an approval binds to: the account's view differs in its photo
+     * addresses and in what the platform's mask codes) and its state.
+     */
+    public function test_receipt_detail( int $post_id ) {
+        if ( ! self::is_test_receipt( $post_id ) ) {
+            return new \WP_Error( 'pv', __( 'Receipt not found.', 'zorderz' ) );
+        }
+        $html = (string) get_post_meta( $post_id, '_receipt_html', true );
+        if ( $html !== '' && ! $this->is_sanitized( $post_id, $html ) ) {
+            $html = $this->sanitize_stored_receipt( $post_id, $html );
+        }
+        return [
+            'post_id'      => $post_id,
+            'title'        => (string) get_the_title( $post_id ),
+            'address'      => (string) get_post_meta( $post_id, '_address_short', true ),
+            'install_date' => (string) get_post_meta( $post_id, '_install_date', true ),
+            'permalink'    => self::receipt_share_url( $post_id ),
+            'display_html' => $html === '' ? '' : ZRCPT_Privacy_View::account_page( $post_id, $html ),
+            'html_hash'    => $html === '' ? '' : hash( 'sha256', $html ),
+            'state'        => $this->get_approval_state( $post_id ),
+        ];
+    }
+
+    /**
+     * Approve a test receipt: ajax_approve_receipt()'s rule and records (the stored page's hash must be the one it was
+     * shown; who, when, from which address, a log line). Nothing is sent by it.
+     */
+    public function test_receipt_approve( int $post_id, int $uid, string $hash ) {
+        $changed = __( 'The receipt changed since you opened it. Please re-open and review it again.', 'zorderz' );
+        if ( ! self::is_test_receipt( $post_id ) ) {
+            return new \WP_Error( 'pv', __( 'Receipt not found.', 'zorderz' ) );
+        }
+        $html = (string) get_post_meta( $post_id, '_receipt_html', true );
+        if ( $html === '' ) {
+            return new \WP_Error( 'pv', __( 'This receipt has no content to approve.', 'zorderz' ) );
+        }
+        $server_hash = hash( 'sha256', $html );
+        if ( $hash === '' || ! hash_equals( $server_hash, $hash ) || ! $this->is_sanitized( $post_id, $html ) ) {
+            return new \WP_Error( 'pv', $changed );
+        }
+        $user = get_userdata( $uid );
+        $name = $user ? ( $user->display_name ?: $user->user_login ) : ( 'User #' . $uid );
+        $now  = current_time( 'mysql' );
+        update_post_meta( $post_id, '_approved_by_user_id', $uid );
+        update_post_meta( $post_id, '_approved_by_name', sanitize_text_field( $name ) );
+        update_post_meta( $post_id, '_approved_by_email', sanitize_email( $user ? (string) $user->user_email : '' ) );
+        update_post_meta( $post_id, '_approved_at', $now );
+        update_post_meta( $post_id, '_approved_ip', $this->client_ip() );
+        update_post_meta( $post_id, '_approved_user_agent', substr( sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ?? '' ) ), 0, 300 ) );
+        update_post_meta( $post_id, '_approved_html_hash', $server_hash );
+        $log   = get_post_meta( $post_id, '_approval_log', true );
+        $log   = is_array( $log ) ? $log : [];
+        $log[] = [ 'user_id' => $uid, 'name' => $name, 'at' => $now, 'ip' => $this->client_ip(), 'html_hash' => $server_hash ];
+        update_post_meta( $post_id, '_approval_log', $log );
+        error_log( sprintf( 'ZRCPT TEST APPROVE: post_id=%d by uid %d hash=%s', $post_id, $uid, substr( $server_hash, 0, 12 ) ) );
+        return [
+            'post_id' => $post_id,
+            'message' => __( 'Test receipt approved. You can send it to your administrator now.', 'zorderz' ),
+            'state'   => $this->get_approval_state( $post_id ),
+        ];
+    }
+
+    /** May this test receipt be sent now? Approved, and its page unchanged since: true, or a WP_Error. */
+    public function test_receipt_send_ready( int $post_id ) {
+        if ( ! self::is_test_receipt( $post_id ) ) {
+            return new \WP_Error( 'pv', __( 'Receipt not found.', 'zorderz' ) );
+        }
+        if ( (string) get_post_meta( $post_id, '_approved_at', true ) === '' ) {
+            return new \WP_Error( 'not_approved', __( 'Approve the receipt before sending it.', 'zorderz' ) );
+        }
+        $html  = (string) get_post_meta( $post_id, '_receipt_html', true );
+        $bound = (string) get_post_meta( $post_id, '_approved_html_hash', true );
+        if ( $html === '' || $bound === '' || ! hash_equals( $bound, hash( 'sha256', $html ) ) ) {
+            return new \WP_Error( 'stale_approval', __( 'This receipt changed after it was approved. Please review and approve it again before sending.', 'zorderz' ) );
+        }
+        return true;
+    }
+
+    /**
+     * Send a test receipt to $to, the account's administrator (ZRCPT_Privacy_View took the address from that person's own
+     * account: it is never typed and never sent back). The customer's email itself, with a TEST note on top and TEST in
+     * the subject. Logged like a real send; the CRM is not told.
+     */
+    public function test_receipt_send( int $post_id, int $uid, string $to ) {
+        $ready = $this->test_receipt_send_ready( $post_id );
+        if ( is_wp_error( $ready ) ) {
+            return $ready;
+        }
+        $to = sanitize_email( $to );
+        if ( $to === '' || ! is_email( $to ) ) {
+            return new \WP_Error( 'pv', __( 'No administrator is chosen for this account yet, so a test receipt has nobody to go to.', 'zorderz' ) );
+        }
+        $address = (string) get_post_meta( $post_id, '_address_short', true );
+        $first   = $this->customer_first_name( ZRCPT_Privacy_View::without_mark( (string) get_post_meta( $post_id, '_customer_name', true ) ) );
+        $subject = __( 'TEST receipt from Privacy View', 'zorderz' ) . ( $address !== '' ? ' · ' . $address : '' );
+        // the note has no colour of its own: a border in the text's colour, so it reads in a light and a dark mail app
+        $note = '<div style="border:2px solid;border-radius:8px;padding:12px 14px;margin:0 0 16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;"><strong>'
+              . esc_html__( 'This is a TEST receipt.', 'zorderz' ) . '</strong> '
+              . esc_html__( 'The Privacy View account made it from a test Project, and it was sent only to you. No customer received anything.', 'zorderz' ) . '</div>';
+        $body = $this->build_receipt_email_html( $first, $address, self::receipt_share_url( $post_id ), self::receipt_file_url( $post_id, (string) get_post_meta( $post_id, '_receipt_html', true ) ) );
+        $at   = stripos( $body, '<body' );
+        $gt   = $at !== false ? strpos( $body, '>', $at ) : false;
+        $body = $gt !== false ? substr( $body, 0, $gt + 1 ) . $note . substr( $body, $gt + 1 ) : $note . $body;
+
+        $force = static function () { return 'text/html'; };
+        add_filter( 'wp_mail_content_type', $force, 99 );
+        $sent = wp_mail( $to, $subject, $body, [ 'From: ' . $this->receipt_from_name() . ' <' . $this->receipt_from_email() . '>', 'Content-Type: text/html; charset=UTF-8' ] );
+        remove_filter( 'wp_mail_content_type', $force, 99 );
+        if ( ! $sent ) {
+            return new \WP_Error( 'mail_failed', __( 'The email could not be sent. Please try again later.', 'zorderz' ) );
+        }
+        $now  = current_time( 'mysql' );
+        $user = get_userdata( $uid );
+        $name = $user ? ( $user->display_name ?: $user->user_login ) : ( 'User #' . $uid );
+        update_post_meta( $post_id, '_sent_at', $now );
+        update_post_meta( $post_id, '_sent_to', $to ); // kept for the record; never sent to the account
+        update_post_meta( $post_id, '_sent_by_user_id', $uid );
+        update_post_meta( $post_id, '_sent_by_name', sanitize_text_field( $name ) );
+        delete_post_meta( $post_id, '_prev_sent_at' );
+        $log   = get_post_meta( $post_id, '_send_log', true );
+        $log   = is_array( $log ) ? $log : [];
+        $log[] = [ 'at' => $now, 'to' => $to, 'by' => $name, 'by_uid' => $uid, 'auto' => false, 'test' => true ];
+        update_post_meta( $post_id, '_send_log', $log );
+        error_log( sprintf( 'ZRCPT TEST SEND: post_id=%d to the account\'s administrator by uid %d (send #%d)', $post_id, $uid, count( $log ) ) );
+        return [ 'post_id' => $post_id, 'message' => __( 'Sent to your administrator.', 'zorderz' ), 'state' => $this->get_approval_state( $post_id ) ];
+    }
+
+    /**
+     * The units a job had, from the billing system's own lines, by one rule for every receipt: the lines that are units
+     * (line_is_countable_unit()), each with its quantity and the count in its text, what was taken back taken off
+     * (units_by_kind()). A whole number, or a fraction (2.5 yards); 0 when there is none.
+     *
+     * @return int|float
+     */
+    private function compute_unit_count( $lines ) {
         if ( ! is_array( $lines ) ) { return 0; }
 
-        // DOCUMENT-TOTAL rule. When a unit line states
-        // the count in PROSE ("…Total of 33 units…") at Qty 1, that stated
-        // total OVERRIDES the per-line sum (deliberately override, NOT max — a
-        // summary line plus its itemised lines must not double-count). Gated so a
-        // discount line ("total of 99") and a non-unit noun ("total of 250 linear
-        // feet") never trip it. The noun is catalog-driven (COUNTS CONTRACT).
-        $exclusions = (array) apply_filters( 'zrcpt_noncount_line_tokens', [
-            'discount', 'refund', 'credit', 'fee', 'tip', 'gratuity',
-            'receipt', 'location', 'tax', 'installation included',
-            'installation of', 'install of', 'labor', 'labour',
-        ] );
+        // A total written out in words on a line of quantity 1 ("Total of 24 items") is the count, instead of the sum of
+        // the lines: the lines beside it say the same units again.
         $doc_total = self::detect_document_total(
-            $lines, zrcpt_unit_noun( false ), zrcpt_unit_noun( true ), $exclusions
+            $lines, zrcpt_unit_noun( false ), zrcpt_unit_noun( true ), self::noncount_words()
         );
         if ( $doc_total > 0 ) {
             return $doc_total;
         }
-
-        $total = 0;
-        foreach ( $lines as $ln ) {
-            if ( ! is_array( $ln ) ) { continue; }
-            $name  = trim( (string) ( $ln['name'] ?? '' ) );
-            $desc  = trim( (string) ( $ln['description'] ?? '' ) );
-            $qty   = isset( $ln['qty'] ) ? (string) $ln['qty'] : '';
-            $label = $this->line_label( $name, $desc );
-            if ( $label === '' ) { continue; }
-            if ( ! $this->line_is_vent_unit( $label ) ) { continue; }
-            // v3.5.0 — effective count: QTY × any count embedded in the line's
-            // own text ("(4) units…" with QTY 1 counts as 4).
-            $total += $this->line_effective_count( $name, $desc, $qty );
-        }
-        return $total;
+        $n = round( array_sum( $this->units_by_kind( $lines ) ), 2 );
+        return floor( $n ) === $n ? (int) $n : $n;
     }
 
     /**
-     * Detect a stated DOCUMENT TOTAL in a unit line's prose:
-     * "total of N <noun>", where N is followed WITHIN ≤2 WORDS by the unit noun
-     * (so "total of 250 linear feet" ≠ 250 unless "feet" is the unit noun). The
-     * candidate line must pass the unit-line filter (the $noncount_tokens), so a
-     * "discount — total of 99" line can never be read as a unit count. Pure and
-     * WP-free (the noun is passed in) so it can be harnessed directly. Returns the
-     * largest stated total found, or 0 when none.
+     * The units of the lines, by the catalog kind each names ('' for a line that names none, which counts only while the
+     * catalog is empty).
+     *
+     *   - A quantity of 0 is an option nobody took, whatever its text says: nothing.
+     *   - A quantity below 0 is something taken back: it comes off its own kind.
+     *   - An amount below 0 with a quantity above it is a piece taken back when it gives back the very price of one, else a
+     *     price lowered, which is no unit.
+     *   - No kind counts below 0.
+     *
+     * @return array<string,float> kind => units, only what is above 0
+     */
+    private function units_by_kind( array $lines ): array {
+        $sold = $back = $each = $maybe = [];
+        foreach ( $lines as $ln ) {
+            if ( ! is_array( $ln ) ) { continue; }
+            $name = trim( (string) ( $ln['name'] ?? '' ) );
+            $desc = trim( (string) ( $ln['description'] ?? '' ) );
+            if ( '' === $name . $desc || ! $this->line_is_countable_unit( $name, $desc ) ) { continue; }
+            $n = $this->line_effective_count( $name, $desc, $ln['qty'] ?? '' );
+            if ( 0.0 === $n ) { continue; }
+            $kind   = zrcpt_catalog_has_kinds() ? zrcpt_count_classify( $this->line_label( $name, $desc ) ) : '';
+            $money  = static function ( $m ) { $m = is_array( $m ) ? ( $m['amount'] ?? null ) : $m; return is_numeric( $m ) ? (float) $m : null; };
+            $amount = $money( $ln['amount'] ?? null ) ?? (float) $money( $ln['unit_cost'] ?? null ) * ( is_numeric( $ln['qty'] ?? null ) ? (float) $ln['qty'] : 1.0 );
+            $one    = (int) round( abs( $amount / $n ) * 100 );
+            if ( $n < 0 ) {
+                $back[ $kind ] = ( $back[ $kind ] ?? 0 ) - $n;
+            } elseif ( $amount < -0.004 ) {
+                $maybe[] = [ $kind, $n, $one ];
+            } else {
+                $sold[ $kind ]        = ( $sold[ $kind ] ?? 0 ) + $n;
+                $each[ $kind ][ $one ] = true;
+            }
+        }
+        foreach ( $maybe as list( $kind, $n, $one ) ) {
+            if ( isset( $each[ $kind ][ $one ] ) || isset( $each[ $kind ][ $one - 1 ] ) || isset( $each[ $kind ][ $one + 1 ] ) ) {
+                $back[ $kind ] = ( $back[ $kind ] ?? 0 ) + $n;
+            }
+        }
+        foreach ( $sold as $kind => $n ) {
+            $sold[ $kind ] = max( 0, $n - ( $back[ $kind ] ?? 0 ) );
+        }
+        return array_filter( $sold );
+    }
+
+    /** Words that make a line no unit: money, places and flat labour. Whole words: "fee" is not in "coffee". */
+    private static function noncount_words(): array {
+        return array_values( array_filter( array_map( 'trim', array_map( 'strval', (array) apply_filters( 'zrcpt_noncount_line_tokens', [
+            'discount', 'refund', 'credit', 'fee', 'tip', 'gratuity',
+            'receipt', 'location', 'tax', 'taxes', 'installation included',
+            'installation of', 'install of', 'labor', 'labour',
+        ] ) ) ), 'strlen' ) );
+    }
+
+    /**
+     * The total a line states in words: "total of N items", the unit word within two words of the number, so "total of
+     * 100 kilos" is none unless kilos are the unit. A line with one of $noncount_tokens ("discount, total of 99") is
+     * never read for one. The largest such total, or 0. Pure.
      *
      * @param array    $lines           Billing line items (arrays or strings).
      * @param string   $unit_singular   The item's unit noun, singular.
      * @param string   $unit_plural     The item's unit noun, plural.
-     * @param string[] $noncount_tokens Substrings that disqualify a line.
+     * @param string[] $noncount_tokens Words that disqualify a line, as whole words.
      * @return int
      */
     public static function detect_document_total( array $lines, string $unit_singular, string $unit_plural, array $noncount_tokens = [] ): int {
@@ -2894,15 +3370,9 @@ final class ZRCPT_Receipt {
             if ( $label === '' ) { continue; }
             $hay = strtolower( $label );
 
-            // The candidate must not be a metadata / adjustment / labor line.
-            $skip = false;
-            foreach ( $noncount_tokens as $tok ) {
-                $tok = strtolower( (string) $tok );
-                if ( $tok !== '' && strpos( $hay, $tok ) !== false ) { $skip = true; break; }
-            }
-            if ( $skip ) { continue; }
+            if ( ZRCPT_Receipt_Builder::has_word( $label, $noncount_tokens ) ) { continue; }
 
-            // "total of N [one optional word] <noun>" — noun within ≤2 words of N.
+            // "total of N [one word] <noun>"
             if ( preg_match( '/\btotal\s+of\s+(\d{1,4})\s+(?:[a-z0-9\-]+\s+){0,1}' . $noun . '\b/i', $hay, $m ) ) {
                 $n = (int) $m[1];
                 if ( $n > $best ) { $best = $n; }
@@ -2912,10 +3382,8 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.5.0 — Shared line-item helpers. compute_vent_count() and
-     * build_customer_block() previously each carried a copy of the label/
-     * filter/count logic ("using the SAME rule as…" by convention only); they
-     * now share these so the two can never drift again.
+     * What a line is called, for the count (compute_unit_count()) and the count by kind (unit_parts()):
+     * its name, with its description when that says more.
      */
     private function line_label( string $name, string $desc ): string {
         $label = $name !== '' ? $name : $desc;
@@ -2926,33 +3394,21 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Is this line a countable product/service UNIT (not a metadata / labor / adjustment line)?
+     * Is this line a unit of the job: a thing sold or done, and not money, a place, or flat labour (noncount_words())?
      *
-     * Uses the Item Engine COUNTS
-     * CONTRACT: a line counts when it classifies to a countable kind (and, if a receipt item
-     * tag is configured, to that tag or a child of it). Metadata / adjustment / flat-labor
-     * lines are always excluded: discounts, refunds, fees, tips, the receipt-link line, the
-     * location line, tax / "installation included" lines, and a flat "installation of …" labor
-     * line. With an EMPTY catalog the classifier returns nothing, so we fall back to "any
-     * non-metadata line is a unit" — the neutral behaviour that keeps a fresh install working
-     * with NO taxonomy. NO product word is hardcoded.
+     * Those words are looked for in what the line is called, as whole words, and in its description too unless the name
+     * itself names something of the catalog ("Lamp", "tax included" is a lamp). With a catalog, a unit is a line that
+     * names one of its countable kinds, and the receipt's own item when one is set. With an empty catalog, every other
+     * line is a unit.
      */
-    private function line_is_countable_unit( string $label ): bool {
-        $hay = strtolower( $label );
-        // Never a unit: metadata / adjustment (ledger) / flat-labor lines. These mirror the
-        // document-convention $0 metadata lines plus the ledger entry kinds and the labor line.
-        $exclusions = (array) apply_filters( 'zrcpt_noncount_line_tokens', [
-            'discount', 'refund', 'credit', 'fee', 'tip', 'gratuity',
-            'receipt', 'location', 'tax', 'installation included',
-            'installation of', 'install of', 'labor', 'labour',
-        ] );
-        foreach ( $exclusions as $tok ) {
-            $tok = strtolower( (string) $tok );
-            if ( $tok !== '' && strpos( $hay, $tok ) !== false ) {
-                return false;
-            }
+    private function line_is_countable_unit( string $name, string $desc ): bool {
+        $label  = $this->line_label( $name, $desc );
+        $called = ZRCPT_Receipt_Builder::line_name( [ 'name' => $name, 'description' => $desc ] );
+        $words  = self::noncount_words();
+        if ( ZRCPT_Receipt_Builder::is_link_label( $called ) || ZRCPT_Receipt_Builder::has_word( $called, $words )
+            || ( ZRCPT_Receipt_Builder::has_word( $label, $words ) && ( ! zrcpt_catalog_has_kinds() || zrcpt_count_classify( $called ) === '' ) ) ) {
+            return false;
         }
-        // Catalog-driven: does this line classify to a countable kind (matching the tag if set)?
         if ( zrcpt_catalog_has_kinds() ) {
             $kind = zrcpt_count_classify( $label );
             if ( $kind === '' ) {
@@ -2964,54 +3420,34 @@ final class ZRCPT_Receipt {
             }
             return true;
         }
-        // Neutral fallback (empty catalog): any non-metadata line is a countable unit.
-        return $hay !== '';
-    }
-
-    /** @deprecated Legacy alias for line_is_countable_unit(); retained for BC. */
-    private function line_is_vent_unit( string $label ): bool {
-        return $this->line_is_countable_unit( $label );
+        return $label !== '';
     }
 
     /**
-     * THE QTY-FIELD TRAP: an invoice line can carry the real unit count in its
-     * TEXT — "(4) units. White Color." — while the billing system's quantity
-     * field is 1 (one flat-priced bundle). Counting the quantity alone yields 1,
-     * and because the count is authoritative all the way into the receipt's HTML,
-     * the receipt would say "This home has 1 unit" for a 4-unit job.
+     * The number of units a line says in words, or 0. An invoice line can sell a set at one price: its quantity is 1, and
+     * the count stands in its text. The first of these wins, the name before the description:
      *
-     * This parses a unit count out of the line's own text. Patterns, in
-     * priority order (first hit wins; name checked before description):
-     *   1. "(4) Units"        — parenthesized bare integer (a common
-     *                                 convention; code/percent/money/size
-     *                                 parens like (AB), (50%), ($100), (2x4)
-     *                                 never match — digits only).
-     *   2. "qty 4" / "quantity: 4"  — explicit quantity wording in the text.
-     *   3. "4 Units"          — leading bare count; NEVER a size: the
-     *                                 next word must not be a unit (in/inch/
-     *                                 ft/mm/…) or another number ("4 6x6…").
-     *   4. "4x …" / "… x4"          — multiplier shorthand; dimensions like
-     *                                 "12x6" are rejected (digit on the other
-     *                                 side of the x).
-     * Returns 0 when no convincing count is present.
+     *   1. a whole number alone in brackets: "Lamps (6)", never "(50%)" or "(10x20)"
+     *   2. "qty 6", "quantity: 6"
+     *   3. a number in front: "6 lamps", never a size ("6 ft", "6 10x20")
+     *   4. "6x lamps", "lamps x6", never a size ("10x20")
      */
     private function parse_count_from_text( string $name, string $desc ): int {
         $texts = [ trim( $name ), trim( $desc ) ];
 
-        // 1. Parenthesized bare integer.
+        // 1. In brackets.
         foreach ( $texts as $t ) {
             if ( $t !== '' && preg_match( '/\(\s*(\d{1,3})\s*\)/', $t, $m ) ) {
                 return (int) $m[1];
             }
         }
-        // 2. Explicit qty/quantity wording.
+        // 2. After "qty".
         foreach ( $texts as $t ) {
             if ( $t !== '' && preg_match( '/\bq(?:uantity|ty)\.?\s*[:#]?\s*(\d{1,3})\b/i', $t, $m ) ) {
                 return (int) $m[1];
             }
         }
-        // 3. Leading bare count ("4 Units") — next token must not be a
-        //    unit word or another number.
+        // 3. In front, when what follows is no measure and no number.
         foreach ( $texts as $t ) {
             if ( $t !== '' && preg_match( '/^\s*(\d{1,3})\s+(\S+)/', $t, $m ) ) {
                 $next = strtolower( trim( $m[2], '.,()"\'' ) );
@@ -3024,7 +3460,7 @@ final class ZRCPT_Receipt {
                 }
             }
         }
-        // 4. Multiplier shorthand ("4x …" / "… x4"); dimensions rejected.
+        // 4. With an x, and no number on its other side.
         foreach ( $texts as $t ) {
             if ( $t === '' ) { continue; }
             if ( preg_match( '/\b(\d{1,3})\s*[x×](?!\s*\d)/iu', $t, $m ) ) {
@@ -3038,139 +3474,17 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.5.0 — Effective unit count for one line: the parsed-from-text count
-     * (when present) times the QTY field (when > 1; a QTY of 2 on a "(4) …"
-     * pack line means two packs = 8 units). No text count → plain QTY.
+     * How many units one line speaks of: the count in its text (when present) times its quantity (a quantity of 2 on a
+     * "Lamps (6)" line means two sets, 12 units). A quantity of 0 is 0 whatever the text says, one below 0 stays below 0,
+     * a fraction stays a fraction. A line that states no quantity is its text's count, else 0.
      */
-    private function line_effective_count( string $name, string $desc, $qty_raw ): int {
-        $qty    = is_numeric( $qty_raw ) ? (int) $qty_raw : 0;
+    private function line_effective_count( string $name, string $desc, $qty_raw ): float {
         $text_n = $this->parse_count_from_text( $name, $desc );
-        if ( $text_n > 0 ) {
-            return $qty > 1 ? $qty * $text_n : $text_n;
+        if ( ! is_numeric( $qty_raw ) ) {
+            return (float) $text_n;
         }
-        return max( 0, $qty );
+        return (float) $qty_raw * max( 1, $text_n );
     }
-
-    /**
-     * Build the text "invoice" we attach for the receipt writer, leading with an explicit,
-     * unambiguous total so the writer never has to guess the count from pricing. The authoritative
-     * count is stated two ways: a tagged ZRCPT_COUNT_MARKER line the writer's instructions name
-     * directly, and a prose line using the item's OWN unit noun (COUNTS CONTRACT). The unit
-     * noun comes from the Item Engine (or the generic fallback), so this text carries no
-     * product name.
-     */
-    private function build_bot_invoice_text( array $lookup_data, array $lines, int $vent_count ): string {
-        $out = [];
-        $out[] = '=== JOB DOCUMENT (auto-lookup from the billing provider) ===';
-        $out[] = '';
-        // The authoritative count, stated two ways the writer understands.
-        $tag    = zrcpt_receipt_item_tag();
-        $phrase = zrcpt_count_phrase( $tag, $vent_count ); // e.g. "63 screens" / "63 items"
-        $out[] = ZRCPT_COUNT_MARKER . ': ' . $vent_count;
-        $out[] = $phrase . ' completed for this job. This is the authoritative count from the '
-               . 'billing line-item quantities — use THIS number, do not estimate from pricing.';
-        $out[] = '';
-        $out[] = 'Document: ' . ucfirst( (string) ( $lookup_data['type'] ?? 'invoice' ) ) . ' #' . ( $lookup_data['number'] ?? '' );
-        if ( ! empty( $lookup_data['customer_name'] ) ) { $out[] = 'Customer: ' . $lookup_data['customer_name']; }
-        $detail = $lookup_data['customer_detail'] ?? [];
-        if ( ! empty( $detail['address'] ) ) { $out[] = 'Address: ' . $detail['address']; }
-        if ( ! empty( $detail['phone'] ) )   { $out[] = 'Phone: ' . $detail['phone']; }
-        if ( ! empty( $detail['email'] ) )   { $out[] = 'Email: ' . $detail['email']; }
-        if ( ! empty( $lookup_data['reference'] ) ) { $out[] = 'Reference: ' . $lookup_data['reference']; }
-        $out[] = '';
-        $out[] = '=== LINE ITEMS ===';
-        foreach ( $lines as $ln ) {
-            if ( ! is_array( $ln ) ) {
-                $s = trim( (string) $ln );
-                if ( $s !== '' ) { $out[] = '  • ' . $s; }
-                continue;
-            }
-            $name = trim( (string) ( $ln['name'] ?? '' ) );
-            $desc = trim( (string) ( $ln['description'] ?? '' ) );
-            $qty  = isset( $ln['qty'] ) ? (string) $ln['qty'] : '';
-            $label = $this->line_label( $name, $desc );
-            if ( $label === '' ) { continue; }
-            $line = '  • ' . $label;
-            // v3.5.0 — when the line text carries the real unit count
-            // ("(4) units…", qty 1), state the effective count inline
-            // so the writer never re-derives the wrong number from the bare qty.
-            $eff = $this->line_effective_count( $name, $desc, $qty );
-            if ( $qty !== '' && $qty !== '0' ) {
-                if ( $eff > 0 && is_numeric( $qty ) && $eff !== (int) $qty ) {
-                    $line .= '  (qty: ' . $qty . ' — the line text specifies ' . $eff . ' units; count it as ' . $eff . ')';
-                } else {
-                    $line .= '  (qty: ' . $qty . ')';
-                }
-            }
-            $out[] = $line;
-        }
-        return implode( "\n", $out );
-    }
-
-    /**
-     * The unit-noun regex fragment used to find the writer's count headline. Built from the
-     * configured unit noun (Item Engine per-item noun, or the neutral fallback) — NO product
-     * word is hardcoded. Matches both the plural and singular forms.
-     */
-    private function unit_noun_pattern(): string {
-        $plural   = zrcpt_unit_noun( true );
-        $singular = zrcpt_unit_noun( false );
-        $stem     = preg_quote( rtrim( $plural, 's' ), '/' );
-        $forms    = array_unique( array_filter( [ preg_quote( $plural, '/' ), preg_quote( $singular, '/' ), $stem . 's?' ] ) );
-        return '(?:' . implode( '|', $forms ) . ')';
-    }
-
-    /**
-     * Force the authoritative unit count into the writer's HTML headline.
-     *
-     * The writer's headline is some variation of "This home has N <units>" (the number is often
-     * wrapped, e.g. "<strong>1</strong> screens"). We replace the number immediately preceding
-     * the configured unit noun with the authoritative count from the billing line items,
-     * targeting ONLY the "<number> <unit-noun>" pattern so we never touch counts that mean
-     * something else (photos, certifications, etc.). Idempotent and safe: no match → unchanged.
-     * The unit noun is catalog-driven, so no product word is compiled in.
-     *
-     * @param string $html  Decoded receipt HTML.
-     * @param int    $count Authoritative unit count.
-     */
-    private function force_unit_count_in_html( string $html, int $count ): string {
-        if ( $count <= 0 || $html === '' ) { return $html; }
-
-        $noun    = $this->unit_noun_pattern();
-        $pattern = '/(<(?:strong|b|span)[^>]*>\s*)?\b\d[\d,]*(\s*<\/(?:strong|b|span)>)?(\s*' . $noun . ')/i';
-
-        $replaced = preg_replace_callback(
-            $pattern,
-            function ( $m ) use ( $count ) {
-                $open  = $m[1] ?? '';
-                $close = $m[2] ?? '';
-                $tail  = $m[3] ?? '';
-                return $open . $count . $close . $tail;
-            },
-            $html,
-            -1,
-            $n
-        );
-
-        if ( $replaced === null ) { return $html; } // regex failure → keep original
-        if ( $n === 0 ) {
-            error_log( 'ZRCPT force_unit_count: no "N <unit>" headline found to correct (wanted ' . $count . ').' );
-            return $html;
-        }
-        error_log( 'ZRCPT force_unit_count: corrected ' . $n . ' headline occurrence(s) to ' . $count . '.' );
-        return $replaced;
-    }
-
-    /** Same correction for a plain-text summary like "1 screens (…)". */
-    private function force_unit_count_in_text( string $text, int $count ): string {
-        if ( $count <= 0 || $text === '' ) { return $text; }
-        $out = preg_replace( '/\b\d[\d,]*(\s*' . $this->unit_noun_pattern() . ')/i', $count . '$1', $text, 1, $n );
-        return ( $out !== null && $n > 0 ) ? $out : $text;
-    }
-
-    /** @deprecated Legacy aliases retained for BC. */
-    private function force_vent_count_in_html( string $html, int $count ): string { return $this->force_unit_count_in_html( $html, $count ); }
-    private function force_vent_count_in_text( string $text, int $count ): string { return $this->force_unit_count_in_text( $text, $count ); }
 
     /* =====================================================================
        FILE PROCESSING
@@ -3210,61 +3524,44 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     private function create_receipt_page( $slug, $html, $title, $meta, $invoice_numbers = [] ) {
-        // v3.3.6 — Find the existing receipt to UPDATE, preferring the INVOICE
-        // match (one invoice → one receipt) so a regenerate refreshes the SAME
-        // page/URL. The writer's vanity slug varies run-to-run, so matching by slug
-        // alone spawned a new post (…-2, …-3) every time — the stale-URL problem.
+        // One job, one receipt: when it has one already, that page is updated and keeps its link.
         $existing_id  = 0;
         $existing_post = null;
 
-        $matched_by_invoice = false; // only an invoice match may reuse a page bound to another invoice
-
-        // 1) By source invoice number (authoritative).
+        // 1) By the invoice's number. A receipt that keeps only the digits of its numbers can be another
+        //    invoice's (A-1001, B-1001): that one is used again only by the address, below.
         foreach ( (array) $invoice_numbers as $inv_no ) {
             $hit = $this->receipt_for_invoice( $inv_no );
-            if ( $hit && ! empty( $hit['post_id'] ) ) {
-                $existing_id        = (int) $hit['post_id'];
-                $matched_by_invoice = true;
+            if ( $hit && $hit['exact'] ) {
+                $existing_id = (int) $hit['post_id'];
                 break;
             }
         }
-        // 2) v3.3.9 — By CANONICAL ADDRESS (the real fix for "the page never
-        //    updates"). The very first receipt for an address was made by old
-        //    code that never stored _fb_doc_number(s), so step (1) can't see it
-        //    and every regenerate spawns a NEW post at a suffixed slug while the
-        //    canonical /receipt/{address}/ URL stays frozen on that first post.
-        //    Here we find the receipt at the clean, UNSUFFIXED address slug (and,
-        //    as a secondary signal, any receipt whose _address_short matches),
-        //    preferring the OLDEST such post — that's the canonical page the
-        //    customer's link points at. We then update THAT post in place.
-        $address_short = (string) ( $meta['address_short'] ?? '' );
+        // 2) By the address, for a receipt with no invoice number of its own: the oldest page there, asked whether it is
+        //    this job's (page_is_this_jobs()).
+        $address_short  = (string) ( $meta['address_short'] ?? '' );
+        $address_full   = trim( (string) ( $meta['address_full'] ?? '' ) );
         $canonical_slug = $this->canonical_address_slug( $address_short, $slug );
         if ( ! $existing_id && $canonical_slug !== '' ) {
-            $existing_id = $this->find_receipt_by_address( $canonical_slug, $address_short );
+            $existing_id = $this->find_receipt_by_address( $canonical_slug, $address_short, (array) $invoice_numbers, $address_full );
         }
 
-        // 3) Fallback: by the writer's vanity slug (legacy; varies run-to-run).
-        if ( ! $existing_id ) {
+        // 3) By the page's own name. Never with an empty one: WordPress adds no filter for name '', so the
+        //    answer would be the newest receipt, and this job's page would overwrite another customer's.
+        if ( ! $existing_id && (string) $slug !== '' ) {
             $by_slug = get_posts( [
                 'post_type'      => self::POST_TYPE,
                 'name'           => $slug,
                 'posts_per_page' => 1,
                 'post_status'    => 'any',
             ] );
-            if ( ! empty( $by_slug ) ) { $existing_id = (int) $by_slug[0]->ID; }
-        }
-
-        // Two jobs, one place: a page found only by address/slug that is bound to other
-        // invoices belongs to a different job. Make a new page instead of taking over the
-        // link that job's customer already has.
-        if ( $existing_id && ! ZRCPT_Guards::reuse_allowed( $matched_by_invoice, (array) get_post_meta( $existing_id, '_fb_doc_numbers', false ), (array) $invoice_numbers ) ) {
-            error_log( 'ZRCPT DEDUPE GUARD: address/slug match on post #' . $existing_id
-                . ' is bound to other invoice(s); creating a new receipt for [' . implode( ',', array_map( 'strval', (array) $invoice_numbers ) ) . '].' );
-            $existing_id = 0;
+            if ( ! empty( $by_slug ) && $this->page_is_this_jobs( (int) $by_slug[0]->ID, (array) $invoice_numbers, $address_full ) ) { $existing_id = (int) $by_slug[0]->ID; }
         }
 
         if ( $existing_id ) {
             $existing_post = get_post( $existing_id );
+        } elseif ( $canonical_slug !== '' && ! $this->slug_is_free_or_owned( $canonical_slug, 0 ) ) {
+            error_log( 'ZRCPT DEDUPE GUARD: the page at this address is another job\'s or another house\'s; making a new receipt for [' . implode( ',', array_map( 'strval', (array) $invoice_numbers ) ) . '].' );
         }
 
         $post_data = [
@@ -3275,71 +3572,52 @@ final class ZRCPT_Receipt {
         ];
 
         if ( $existing_id && $existing_post ) {
-            // UPDATE in place. v3.3.9 — RECLAIM the clean canonical address slug
-            // when possible so regenerations converge on /receipt/{address}/
-            // instead of being stuck on whatever (possibly suffixed) slug this
-            // post happens to have. We only rename to $canonical_slug if that slug
-            // is free or already owned by THIS post; otherwise we keep the
-            // existing slug (never steal another post's URL). If no canonical slug
-            // could be derived, keep the existing slug exactly as before.
+            // The page takes the address's own name when no other page has it, and keeps its name otherwise.
             $post_data['ID'] = $existing_id;
             $target_slug = $existing_post->post_name;
             if ( $canonical_slug !== '' && $this->slug_is_free_or_owned( $canonical_slug, $existing_id ) ) {
                 $target_slug = $canonical_slug;
             }
             $post_data['post_name'] = $target_slug;
-            $post_id = wp_update_post( $post_data, true );
+            $post_id = self::save_without_link( $post_data );
         } else {
-            // No existing receipt → create one at the clean canonical address slug
-            // (falls back to the writer's vanity slug only if we couldn't derive one).
             $post_data['post_name'] = ( $canonical_slug !== '' ) ? $canonical_slug : $slug;
-            $post_id = wp_insert_post( $post_data, true );
+            $post_id = self::save_without_link( $post_data );
         }
         if ( is_wp_error( $post_id ) ) return $post_id;
 
         // Sanitized at the write, stored byte-for-byte (update_post_meta() unslashes).
         $html = class_exists( 'ZRCPT_Finalize' ) ? ZRCPT_Finalize::sanitize( (string) $html ) : (string) $html;
         $this->store_receipt_html( (int) $post_id, $html, false );
-        // v3.6.9 (H3): stamp the creator ONCE so ownership survives regenerates
-        // (create_receipt_page reuses the canonical post for the same job).
+        // Whoever made it first stays its maker.
         if ( ! get_post_meta( $post_id, '_created_by', true ) ) {
             update_post_meta( $post_id, '_created_by', get_current_user_id() );
         }
-        self::ensure_share_token( $post_id ); // v3.6.9 (C1): every new receipt gets a word-link
+        self::ensure_share_token( $post_id );
         update_post_meta( $post_id, '_address_short', $meta['address_short'] ?? '' );
+        if ( $address_full !== '' ) {
+            update_post_meta( $post_id, '_address_full', $address_full );
+        }
         update_post_meta( $post_id, '_install_date', $meta['install_date'] ?? '' );
         update_post_meta( $post_id, '_vanity_slug', $meta['vanity_slug'] ?? '' );
 
-        // v3.3.9 — Backfill invoice-number meta onto the (possibly old) canonical
-        // post so the next regenerate matches it by invoice in step (1) and the
-        // dedupe stays stable even if the address changes spelling later.
+        // So that the next time it is found by its invoice, however the address is spelled then.
         if ( ! empty( $invoice_numbers ) ) {
             $have = (array) get_post_meta( $post_id, '_fb_doc_numbers', false );
-            foreach ( (array) $invoice_numbers as $inv_no ) {
-                $d = preg_replace( '/[^0-9]/', '', (string) $inv_no );
-                if ( $d !== '' && ! in_array( $d, $have, true ) ) {
-                    add_post_meta( $post_id, '_fb_doc_numbers', $d, false );
-                }
+            foreach ( array_diff( ZRCPT_Guards::doc_numbers( (array) $invoice_numbers ), $have ) as $inv_no ) {
+                add_post_meta( $post_id, '_fb_doc_numbers', $inv_no, false );
             }
         }
 
-        return [ 'post_id' => $post_id, 'permalink' => get_permalink( $post_id ), 'updated' => (bool) $existing_id ];
+        return [ 'post_id' => $post_id, 'permalink' => self::link_to_send( (int) $post_id ), 'updated' => (bool) $existing_id ];
     }
 
     /**
-     * v3.3.9 — Build the clean, canonical address slug for a receipt, e.g.
-     * "123 Example St." → "123-example-st" (plus zip if the vanity slug
-     * carried one). We anchor on the writer's vanity slug when it already looks like
-     * an address slug (it usually encodes the same address + zip), falling back
-     * to sanitizing the human address. Returns '' if nothing usable.
+     * The name of the page at an address: "100 Example St." is "100-example-st". '' when nothing can be made of it.
      */
     private function canonical_address_slug( string $address_short, string $vanity_slug ): string {
-        // The vanity slug from the writer is typically the address already (e.g.
-        // "123-example-st-90210"); strip any numeric dedupe suffix WordPress
-        // may have appended on a prior insert (…-2, …-3) — but DON'T strip a zip.
         $vs = sanitize_title( $vanity_slug );
-        // Remove a trailing "-<n>" only when it's a small dedupe counter (1–2
-        // digits) AND the slug has other parts before it (so we never nuke a zip).
+        // Without the number WordPress adds to a name that is taken (-2, -3): one or two digits, so a postcode stays.
         $vs = preg_replace( '/-(?:[1-9]|[1-9][0-9])$/', '', $vs );
         if ( $vs !== '' ) {
             return $vs;
@@ -3348,16 +3626,14 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.3.9 — Find the canonical receipt post for an address: the OLDEST receipt
-     * whose post_name is the canonical slug (or starts with it + a dedupe
-     * suffix), or whose _address_short meta matches. Returns the post id or 0.
-     * Preferring the oldest means we converge on the very first receipt — the URL
-     * the customer's FreshBooks link and any bookmarks already point at.
+     * The receipt at an address that this job may update: the OLDEST one whose name is the address's own (or that name
+     * with a number after it), or whose street line is the same, and that page_is_this_jobs() accepts; 0 when none is.
+     * The oldest first, because that is the page the customer's link and bookmarks already open.
      */
-    private function find_receipt_by_address( string $canonical_slug, string $address_short ): int {
+    private function find_receipt_by_address( string $canonical_slug, string $address_short, array $invoice_numbers, string $address_full ): int {
         if ( $canonical_slug === '' ) { return 0; }
 
-        // 1) Exact canonical slug, or canonical slug + WP dedupe suffix.
+        // 1) By its name.
         $candidates = get_posts( [
             'post_type'      => self::POST_TYPE,
             'post_status'    => [ 'publish', 'private', 'draft' ],
@@ -3368,19 +3644,19 @@ final class ZRCPT_Receipt {
             'no_found_rows'  => true,
         ] );
         $slug_re = '/^' . preg_quote( $canonical_slug, '/' ) . '(?:-[0-9]+)?$/';
-        foreach ( $candidates as $pid ) {
-            $p = get_post( $pid );
-            if ( $p && preg_match( $slug_re, $p->post_name ) ) {
-                return (int) $pid;
+        foreach ( $candidates as $receipt_id ) {
+            $p = get_post( $receipt_id );
+            if ( $p && preg_match( $slug_re, $p->post_name ) && $this->page_is_this_jobs( (int) $receipt_id, $invoice_numbers, $address_full ) ) {
+                return (int) $receipt_id;
             }
         }
 
-        // 2) Secondary: match by _address_short meta (oldest first).
+        // 2) By its street line.
         if ( $address_short !== '' ) {
             $by_addr = get_posts( [
                 'post_type'      => self::POST_TYPE,
                 'post_status'    => [ 'publish', 'private', 'draft' ],
-                'posts_per_page' => 1,
+                'posts_per_page' => 50,
                 'orderby'        => 'ID',
                 'order'          => 'ASC',
                 'fields'         => 'ids',
@@ -3389,15 +3665,30 @@ final class ZRCPT_Receipt {
                     [ 'key' => '_address_short', 'value' => $address_short, 'compare' => '=' ],
                 ],
             ] );
-            if ( ! empty( $by_addr ) ) { return (int) $by_addr[0]; }
+            foreach ( $by_addr as $receipt_id ) {
+                if ( $this->page_is_this_jobs( (int) $receipt_id, $invoice_numbers, $address_full ) ) { return (int) $receipt_id; }
+            }
         }
 
         return 0;
     }
 
     /**
-     * v3.3.9 — True if $slug is unused, or is already used only by $owner_id.
-     * Prevents stealing another receipt's URL when reclaiming the canonical slug.
+     * May this job take over a page found only by its address or its name? Two jobs at one place: a page bound to other
+     * invoices is another job's, and its customer already has the link. The same street line in another town: when both
+     * whole addresses are known they must be the same house. A page too many does no harm; writing over another
+     * customer's page does.
+     */
+    private function page_is_this_jobs( int $post_id, array $invoice_numbers, string $address_full ): bool {
+        if ( ! ZRCPT_Guards::reuse_allowed( false, self::numbers_of( $post_id ), $invoice_numbers, ! self::numbers_are_whole( $post_id ) ) ) {
+            return false;
+        }
+        $kept = trim( (string) get_post_meta( $post_id, '_address_full', true ) );
+        return $kept === '' || $address_full === '' || ZRCPT_Houses::norm( $kept ) === ZRCPT_Houses::norm( $address_full ) || ZRCPT_Houses::same_address( $kept, $address_full );
+    }
+
+    /**
+     * Is this page name free, or $owner_id's own?
      */
     private function slug_is_free_or_owned( string $slug, int $owner_id ): bool {
         $holders = get_posts( [
@@ -3413,6 +3704,26 @@ final class ZRCPT_Receipt {
         return false;
     }
 
+    /**
+     * zdz_team_file_ids: the pictures that hang under a receipt or that one names, whether or not the media store has a
+     * row for them. (WordPress shows a picture under a published post to everybody, and a receipt is one.)
+     */
+    public static function team_files( $mine, $ids ) {
+        global $wpdb;
+        $mine = is_array( $mine ) ? $mine : [];
+        $ids  = array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
+        if ( ! $ids ) {
+            return $mine;
+        }
+        $in    = implode( ',', $ids );
+        $types = [ self::POST_TYPE, self::TEST_POST_TYPE ];
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- $ids and $in are whole numbers cast above
+        $under = $wpdb->get_col( $wpdb->prepare( "SELECT a.ID FROM {$wpdb->posts} a INNER JOIN {$wpdb->posts} r ON r.ID = a.post_parent WHERE a.ID IN ({$in}) AND r.post_type IN (%s, %s)", $types ) );
+        $named = $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_invoice_media_id' AND meta_value IN ('" . implode( "','", $ids ) . "')" );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
+        return array_merge( $mine, (array) $under, (array) $named );
+    }
+
     private function upload_to_media_library( $file_path, $filename, $parent = 0 ) {
         if ( ! function_exists( 'media_handle_sideload' ) ) {
             require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -3421,7 +3732,7 @@ final class ZRCPT_Receipt {
         }
         $tmp = wp_tempnam( $filename );
         copy( $file_path, $tmp );
-        $att_id = media_handle_sideload( [ 'name' => $filename, 'tmp_name' => $tmp ], $parent );
+        $att_id = media_handle_sideload( [ 'name' => zdz_team_file_name( $filename ), 'tmp_name' => $tmp ], $parent, sanitize_text_field( pathinfo( $filename, PATHINFO_FILENAME ) ), zdz_team_file_post() );
         if ( is_wp_error( $att_id ) ) @unlink( $tmp );
         return $att_id;
     }
@@ -3431,21 +3742,43 @@ final class ZRCPT_Receipt {
        ===================================================================== */
 
     private static function defaults() {
-        return [ 'cdn_base_url' => '' ];
+        return [ 'cdn_base_url' => '', 'list_lines' => 1, 'reader_any_provider' => 0, 'photo_route' => 'camera', 'photo_days' => ZRCPT_Media::LOOKBACK_DAYS, 'without_photos' => 0 ];
     }
 
-    /** The module's options (the image CDN base; the item tag a filter or a pack sets). */
+    /** This app's options (its settings page; the item tag comes from a pack or a filter). */
     public static function get_options() {
         return wp_parse_args( get_option( self::OPTION_KEY, [] ), self::defaults() );
     }
 
     /**
-     * The colour Prep recorded cutting this job in, or ''. Read through
-     * ZPREP_Plan_Preview::cut_color_for() (per job: the document number first, then the
-     * customer's latest plan); '' when Prep is absent, nothing was recorded, or the job was
+     * What Prep may know this job by besides its invoice's number: the estimate that invoice was made from, by the site's own
+     * copy of the billing system. None without that copy.
+     *
+     * @return string[]
+     */
+    private static function estimate_keys( string $invoice_number ): array {
+        global $wpdb;
+        if ( $invoice_number === '' || ! class_exists( 'ZANA_Ledger_Store' ) ) {
+            return [];
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the ledger's own table names; the numbers are placeholders
+        $rows = $wpdb->get_results( $wpdb->prepare( 'SELECT i.invoice_id, e.estimate_number FROM ' . ZANA_Ledger_Store::table( 'invoices' ) . ' i LEFT JOIN ' . ZANA_Ledger_Store::table( 'estimates' ) . ' e ON e.estimate_id = i.estimate_id AND i.estimate_id > 0 WHERE i.invoice_number IN ( %s, %s ) AND i.vis_state <> 1 LIMIT 2', $invoice_number, ltrim( $invoice_number, '0' ) ), ARRAY_A );
+        $n    = is_array( $rows ) && count( $rows ) === 1 ? (string) $rows[0]['estimate_number'] : ''; // a number that two invoices carry says nothing
+        return trim( $n ) !== '' ? [ trim( $n ), 'est:' . trim( $n ) ] : [];
+    }
+
+    /** The end of the day the work was done, in whatever time zone, for what cannot be of it any more; 0 when it is no day. */
+    private static function end_of_day( string $install_date ): int {
+        $t = $install_date !== '' ? strtotime( $install_date ) : false;
+        return $t ? $t + 2 * DAY_IN_SECONDS : 0;
+    }
+
+    /**
+     * The colour the shop recorded for this job in Prep (ZPREP_Plan_Preview::cut_color_for(): by the document number, else
+     * what all of the customer's plans up to the work's day say). '' without Prep, without a record, or when the job was of
      * more than one colour.
      */
-    private function color_from_prep( array $lookup_data, string $customer_id ): string {
+    private function color_from_prep( array $lookup_data, string $customer_id, string $install_date = '' ): string {
         if ( ! class_exists( 'ZPREP_Plan_Preview' ) || ! method_exists( 'ZPREP_Plan_Preview', 'cut_color_for' ) ) {
             return '';
         }
@@ -3454,7 +3787,7 @@ final class ZRCPT_Receipt {
             return '';
         }
         try {
-            $c = (string) ZPREP_Plan_Preview::cut_color_for( $name, $customer_id !== '' ? $customer_id : trim( (string) ( $lookup_data['customer_id'] ?? '' ) ), trim( (string) ( $lookup_data['number'] ?? '' ) ) );
+            $c = (string) ZPREP_Plan_Preview::cut_color_for( $name, $customer_id !== '' ? $customer_id : trim( (string) ( $lookup_data['customer_id'] ?? '' ) ), trim( (string) ( $lookup_data['number'] ?? '' ) ), 0, self::end_of_day( $install_date ), self::estimate_keys( trim( (string) ( $lookup_data['number'] ?? '' ) ) ) );
         } catch ( \Throwable $e ) {
             return '';
         }
@@ -3462,10 +3795,29 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Does a billing document carry the receipt's item tag? True when the tag is empty (no
-     * restriction); when the reference / PO carries the tag as its own token; when a note
-     * mentions it; or when a line classifies (Item Engine) to the tag's item. Used only to
-     * keep untagged invoices out of a tagged receipt, and that filter fails open.
+     * The grades and colours the shop recorded for this job in Prep, by Prep's own names, the most of it first
+     * (ZPREP_Plan_Preview::cut_for(), which also says how sure it is); both empty without Prep or a record. A plan made after
+     * the work was done is no record of it. Asked only when a card has any.
+     *
+     * @return array{grade:string[],color:string[]}
+     */
+    private function cut_from_prep( array $lookup_data, string $customer_id, string $install_date = '' ): array {
+        $none = [ 'grade' => [], 'color' => [] ];
+        $name = trim( (string) ( $lookup_data['customer_name'] ?? '' ) );
+        if ( $name === '' || ! ZRCPT_Grades::choices( ZRCPT_Receipt_Builder::configured_cards() ) || ! class_exists( 'ZPREP_Plan_Preview' ) || ! method_exists( 'ZPREP_Plan_Preview', 'cut_for' ) ) {
+            return $none;
+        }
+        try {
+            return (array) ZPREP_Plan_Preview::cut_for( $name, $customer_id !== '' ? $customer_id : trim( (string) ( $lookup_data['customer_id'] ?? '' ) ), trim( (string) ( $lookup_data['number'] ?? '' ) ), 0, self::end_of_day( $install_date ), self::estimate_keys( trim( (string) ( $lookup_data['number'] ?? '' ) ) ) ) + $none;
+        } catch ( \Throwable $e ) {
+            return $none;
+        }
+    }
+
+    /**
+     * Is this document about the item receipts are for? Yes when they are for any job; when its reference or purchase
+     * order number has the item's id as a word; when its note names it; or when one of its lines is that item. It only
+     * keeps other work off a receipt, and leaves everything on when nothing would be left.
      */
     public function invoice_matches_item_tag( array $doc ): bool {
         $tag = strtolower( trim( zrcpt_receipt_item_tag() ) );
@@ -3494,82 +3846,32 @@ final class ZRCPT_Receipt {
         return false;
     }
 
-    /* =====================================================================
-       RECEIPT MODE
-       The default mode ('tagged') is bound to an admin-chosen Item Engine
-       tag/subtype — no product name is compiled in. A request may pass `mode`;
-       we validate it against the known set, migrate the legacy product-named
-       value, and fall back to the tagged mode.
-       ===================================================================== */
-
-    public function receipt_mode( $requested = '' ) {
-        $requested = is_string( $requested ) ? trim( $requested ) : '';
-        // Any legacy product-named value is unknown here and falls through to the
-        // tagged default below, so no product word is compiled in for the migration.
-        $known = [ self::MODE_TAGGED, self::MODE_GENERAL, self::MODE_PROPERTY_MGMT ];
-        if ( in_array( $requested, $known, true ) ) {
-            // The tagged mode is always allowed; the richer layouts stay dormant behind a
-            // filter until a future release enables them.
-            if ( $requested === self::MODE_TAGGED ) return $requested;
-            $enabled = apply_filters( 'zrcpt_enabled_modes', [ self::MODE_TAGGED ] );
-            return in_array( $requested, (array) $enabled, true ) ? $requested : self::MODE_TAGGED;
-        }
-        return self::MODE_TAGGED;
-    }
-
     /**
-     * Per-mode configuration consumed by the lookup filter, the photo grouping, and the AI
-     * prompt/rendering. Keeping these declarative means "add a mode" is "add an entry here".
-     *
-     * The tagged mode's label/heading/filter come from the admin-chosen Item Engine tag; an
-     * EMPTY tag yields a neutral "Completed Job" with NO item filter, so a fresh install works
-     * without any catalog. NO product name is hardcoded.
+     * The heading of a receipt: the business's own (Receipts → Words); else the name of the item receipts are for ("Table Receipt"), or "Completed Work" when they
+     * are for any completed job.
      */
-    public function mode_config( $mode ) {
-        $mode = $this->receipt_mode( $mode );
-
-        // Resolve a human label for the configured item tag from the Item Engine, if any.
-        $tag       = zrcpt_receipt_item_tag();
-        $tag_label = '';
-        if ( $tag !== '' && class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'get' ) ) {
-            $item = ZDZ_Item_Engine::get( $tag );
-            if ( is_array( $item ) ) {
-                $tag_label = (string) ( $item['display_name'] ?? $item['subtype'] ?? '' );
-            }
+    public static function heading(): string {
+        $mine = ZRCPT_Receipt_Builder::say( 'document_heading' );
+        if ( $mine !== '' ) {
+            return $mine;
         }
-        $tagged_label   = $tag_label !== '' ? ( $tag_label . ' Job' ) : __( 'Completed Job', 'zorderz' );
-        $tagged_heading = $tag_label !== '' ? ( $tag_label . ' Receipt' ) : __( 'Completed Work', 'zorderz' );
+        $tag   = zrcpt_receipt_item_tag();
+        $item  = $tag !== '' && class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'get' ) ? ZDZ_Item_Engine::get( $tag ) : null;
+        $label = is_array( $item ) ? (string) ( $item['display_name'] ?? $item['subtype'] ?? '' ) : '';
+        return $label !== '' ? $label . ' Receipt' : __( 'Completed Work', 'zorderz' );
+    }
 
-        $configs = [
-            self::MODE_TAGGED => [
-                'label'        => $tagged_label,
-                'tag_filter'   => $tag,   // item tag/subtype the billing lookup is restricted to ('' = none)
-                'photo_layout' => 'install_set', // newest session = the completed work
-                'doc_heading'  => $tagged_heading,
-            ],
-            self::MODE_GENERAL => [
-                'label'        => __( 'General Job (Before / After)', 'zorderz' ),
-                'tag_filter'   => '',
-                'photo_layout' => 'before_after', // pair the two newest sessions
-                'doc_heading'  => __( 'Completed Work', 'zorderz' ),
-            ],
-            self::MODE_PROPERTY_MGMT => [
-                'label'        => __( 'Property Management (Per-Unit)', 'zorderz' ),
-                'tag_filter'   => '',
-                'photo_layout' => 'per_unit', // group sessions/photos by unit
-                'doc_heading'  => __( 'Property Service Report', 'zorderz' ),
-            ],
-        ];
-        return $configs[ $mode ] ?? $configs[ self::MODE_TAGGED ];
+    /** The date of the work as a receipt prints and keeps it: "March 4th, 2026", in the business's order of day and month. */
+    public static function work_date_text( int $ts ): string {
+        return date( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'F jS, Y' ) : 'F jS, Y', $ts );
     }
 
     /* =====================================================================
-       IMAGE CDN — base + origins from ZDZ_Business_Profile.
-       NO production hostname is compiled in. The CDN base ships EMPTY (a no-op).
+       IMAGE CDN (none unless the business sets one)
        ===================================================================== */
 
-    /** The configured image-CDN base URL, or '' when none. Business Profile → option fallback. */
-    private function cdn_base_url(): string {
+    /** The image CDN's address: the Business Profile's, else this app's own setting, else ''. */
+    public static function cdn_base_url(): string {
         $cdn = '';
         if ( class_exists( 'ZDZ_Business_Profile' ) ) {
             $cdn = (string) ZDZ_Business_Profile::get( 'web.asset_cdn_host', '' );
@@ -3589,9 +3891,8 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Alternate origins an upload URL might legitimately carry besides home_url() — the
-     * business's declared app/marketing domains from ZDZ_Business_Profile. Used only to
-     * rewrite those onto the CDN base; NO hostname is compiled in. Returns absolute origins.
+     * The other addresses a photo of this site may have: the app's and the web site's domains in the Business Profile.
+     * A photo under one of them is moved to the CDN too.
      *
      * @param string $site_url the current home_url() (already slash-trimmed)
      * @return string[]
@@ -3617,14 +3918,12 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       BILLING INVOICE INTEGRATION
-       Uses Zorderz Core's billing credentials (ZDZ_Core_Settings::get_credential(),
-       managed in Zorderz → Credentials). After a receipt page is created, finds
-       the matching invoice/estimate and appends a receipt-link line item with
-       $0.00 cost pointing to the receipt URL.
+       THE RECEIPT'S LINK ON THE INVOICE
+       Once a receipt is made, its invoices get a line of no cost that holds its
+       link. The billing connection is Core's (Zorderz → Credentials).
        ===================================================================== */
 
-    /** One billing credential from Zorderz Core, or '' (decoded whatever format it is stored in). */
+    /** One billing credential from Zorderz Core, or ''. */
     private function fb_credential( string $key ): string {
         if ( class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_credential' ) ) {
             return trim( (string) ZDZ_Core_Settings::get_credential( $key ) );
@@ -3635,18 +3934,14 @@ final class ZRCPT_Receipt {
     private function fb_get_access_token()  { return $this->fb_credential( 'fb_access_token' ); }
     private function fb_get_account_id()    { return $this->fb_credential( 'fb_account_id' ); }
 
-    /**
-     * Check if billing credentials are available in Core.
-     */
+    /** Is the billing connection set up? */
     private function fb_has_credentials() {
         return ! empty( $this->fb_get_access_token() ) && ! empty( $this->fb_get_account_id() );
     }
 
     /**
-     * Refresh the billing access token through the kernel, never here. Refresh tokens are
-     * single-use: two independent refreshers revoke each other, so the refresh goes through
-     * the single-flight token service (via ZDZ_Core_FreshBooks when present) and the rotated
-     * token is read back from Core. A refresh the service declines is not retried here.
+     * A new access token, asked of Core and never fetched here: a refresh token works once, so two that refresh lock each
+     * other out. When Core cannot, it is not tried again here.
      *
      * @return string|false the new access token, or false.
      */
@@ -3721,7 +4016,9 @@ final class ZRCPT_Receipt {
         }
 
         if ( $code >= 400 ) {
-            error_log( "ZRCPT FreshBooks {$method} {$url} → HTTP {$code}: " . substr( wp_remote_retrieve_body( $resp ), 0, 300 ) );
+            // The log gets the error's numbers, not the answer: it can repeat a customer's details.
+            preg_match_all( '/"errno"\s*:\s*"?(\d{1,9})/', (string) wp_remote_retrieve_body( $resp ), $errno );
+            error_log( "ZRCPT FreshBooks {$method} " . strtok( (string) $url, '?' ) . " → HTTP {$code}, error " . ( implode( ', ', $errno[1] ) ?: 'not numbered' ) );
             return null;
         }
 
@@ -3731,46 +4028,32 @@ final class ZRCPT_Receipt {
     /* --- Invoice / Estimate search --- */
 
     /**
-     * Search FreshBooks for an invoice or estimate by document number.
-     *
-     * Tries invoices first (most common for completed installations),
-     * then falls back to estimates.
+     * Search FreshBooks for an invoice, else an estimate, by its whole number. An answer that holds another document's
+     * number is passed over: what follows writes a customer's link onto it, or makes a receipt from it.
      *
      * @param string $number  The invoice/estimate number to search for.
      * @return array|null  [ 'type' => 'invoice'|'estimate', 'doc' => ... ] or null.
      */
     private function fb_find_document( $number ) {
+        $number     = ZRCPT_Guards::doc_number( $number );
         $account_id = $this->fb_get_account_id();
-        if ( empty( $account_id ) || empty( $number ) ) return null;
+        if ( empty( $account_id ) || $number === '' ) return null;
 
-        $base = "https://api.freshbooks.com/accounting/account/{$account_id}";
-
-        // Try invoice first. include[]=direct_links carries the customer share
-        // token (#/link/{token}) — the link a logged-out homeowner can open.
-        $url  = $base . '/invoices/invoices?search[invoice_number]=' . rawurlencode( $number ) . '&include[]=lines&include[]=direct_links';
-        $resp = $this->fb_request( 'GET', $url );
-        $invoices = $resp['response']['result']['invoices'] ?? [];
-        if ( ! empty( $invoices ) ) {
-            return [ 'type' => 'invoice', 'doc' => $invoices[0] ];
+        foreach ( [ 'invoice', 'estimate' ] as $type ) {
+            $resp = $this->fb_request( 'GET', "https://api.freshbooks.com/accounting/account/{$account_id}/{$type}s/{$type}s"
+                . "?search[{$type}_number]=" . rawurlencode( $number ) . '&include[]=lines' );
+            foreach ( (array) ( $resp['response']['result'][ $type . 's' ] ?? [] ) as $doc ) {
+                if ( is_array( $doc ) && ZRCPT_Guards::same_number( ZRCPT_Guards::doc_number( $doc[ $type . '_number' ] ?? '' ), $number ) ) {
+                    return [ 'type' => $type, 'doc' => $doc ];
+                }
+            }
         }
-
-        // Fallback: try estimate
-        $url  = $base . '/estimates/estimates?search[estimate_number]=' . rawurlencode( $number ) . '&include[]=lines';
-        $resp = $this->fb_request( 'GET', $url );
-        $estimates = $resp['response']['result']['estimates'] ?? [];
-        if ( ! empty( $estimates ) ) {
-            return [ 'type' => 'estimate', 'doc' => $estimates[0] ];
-        }
-
         return null;
     }
 
     /**
-     * Normalize a FreshBooks invoice doc to the payment-source shape the
-     * paid-panel honesty gate consumes: the provider status string plus the SoR
-     * amounts. The gate (ZRCPT_Finalize::resolve_payment + ZDZ_Answer_Authority)
-     * decides paid/void/partial from these; this only extracts the facts. The
-     * status STRINGS are provider vocabulary (mapping); nothing here asserts paid.
+     * What the billing system says of one invoice's payment: its status word and its amounts. Whether that means "paid"
+     * is decided in ZRCPT_Finalize::claim_paid(), not here.
      *
      * @param array      $doc    A FreshBooks invoice document.
      * @param int|string $number The invoice number (for the panel display).
@@ -3792,96 +4075,95 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Build the customer-facing FreshBooks share URL from a doc's direct_links.
-     * `https://my.freshbooks.com/#/link/{token}` opens for a logged-out viewer
-     * (the homeowner) — unlike `#/invoice/{id}`, which is the internal view.
-     * Returns '' when no share token is present.
+     * The house of a receipt, as the billing system has it: the invoice's own address, else the customer's record there;
+     * '' when it has neither. $shown is the address the person was shown (the photo picker placed the photos by it): it
+     * only chooses between those two, and counts for nothing when it is neither.
      */
+    private function house_address( array $docs, string $customer_id, string $shown = '' ): string {
+        $own = '';
+        foreach ( $docs as $doc ) {
+            $parts = [];
+            foreach ( [ 'street', 'city', 'province', 'code' ] as $k ) {
+                $parts[] = is_scalar( $doc[ $k ] ?? '' ) ? trim( (string) ( $doc[ $k ] ?? '' ) ) : '';
+            }
+            if ( $parts[0] !== '' ) {
+                $own = implode( ', ', array_filter( $parts, 'strlen' ) );
+                break;
+            }
+        }
+        if ( ! $docs || $customer_id === '' || ( $own !== '' && ( $shown === '' || ZRCPT_Houses::same_address( $own, $shown ) ) ) ) {
+            return $own;
+        }
+        try {
+            $billing = new ZRCPT_FreshBooks();
+            $client  = $billing->is_ready() ? $billing->get_client( $customer_id ) : null;
+        } catch ( \Throwable $e ) {
+            $client = null;
+        }
+        $record = is_array( $client ) ? trim( (string) ( $client['address'] ?? '' ) ) : '';
+        return $own === '' || ( $record !== '' && ZRCPT_Houses::same_address( $record, $shown ) ) ? $record : $own;
+    }
+
     /**
-     * Get the CUSTOMER-FACING "Share via Link" URL for an invoice.
-     *
-     * This is the link that opens for a logged-OUT viewer (the homeowner) —
-     * https://my.freshbooks.com/#/link/{token}. It is generated/returned by a
-     * dedicated (undocumented) accounting endpoint that the FreshBooks web UI's
-     * "More Actions → Share via Link" uses:
+     * fb_find_document(), when what it found is the invoice with this number; else null. Estimates have numbers of their
+     * own: one with the same number can be another customer's, and a receipt is never made from it.
+     */
+    private function fb_find_invoice( string $number ): ?array {
+        $found = $this->fb_find_document( $number );
+        return $found && 'invoice' === $found['type'] ? $found : null;
+    }
+
+    /**
+     * An invoice's own customer link: the "share via link" address, which opens for a customer who is not signed in to
+     * the billing system.
      *
      *   GET /accounting/account/{acct}/invoices/invoices/{id}/share_link?share_method=share_link
      *
-     * The same GET both generates the link (marking the invoice Sent, the
-     * documented side effect) and returns the existing one — so it is safe to
-     * call on every regenerate. Requires the user:invoices:write scope (we have
-     * it). The response carries a `share_link` field with the FULL URL.
+     * The same request makes the link (which can mark the invoice as sent) and gives back the one that is there, so it
+     * can be made again on every generate. It needs the user:invoices:write scope.
      *
-     * IMPORTANT: this is NOT the invoice's `direct_links[].token`, which is an
-     * internal reference that 404s as a /#/link/ URL. We only fall back to that
-     * (then to the internal /#/invoice/ view) if the share_link call fails.
+     * '' when there is none: the receipt then names the invoice and shows no button. An address is never put together
+     * from an id or a token, because neither opens for a customer. The log says why, never what the answer held.
      *
-     * @param int|string $invoice_id FreshBooks invoice id (invoiceid).
-     * @param array       $doc        The invoice doc (for fallback only).
-     * @param string      $type       'invoice' (fallback only).
-     * @return string The share URL, or '' if nothing could be resolved.
+     * @param int|string $invoice_id The billing system's own id of the invoice, not its number.
      */
-    private function fb_get_share_link( $invoice_id, array $doc = [], string $type = 'invoice' ): string {
+    private function fb_get_share_link( $invoice_id ): string {
         $account_id = $this->fb_get_account_id();
         $invoice_id = (int) $invoice_id;
-
-        if ( $account_id && $invoice_id > 0 ) {
-            $url = "https://api.freshbooks.com/accounting/account/{$account_id}"
-                 . "/invoices/invoices/{$invoice_id}/share_link?share_method=share_link";
-            $resp = $this->fb_request( 'GET', $url );
-
-            // The value may be the full URL or a bare token, and may sit at the
-            // top level or inside the standard accounting response.result wrapper.
-            $candidates = [];
-            if ( is_array( $resp ) ) {
-                $candidates[] = $resp['share_link'] ?? null;
-                $candidates[] = $resp['response']['result']['share_link']['share_link'] ?? null;
-                $candidates[] = $resp['response']['result']['share_link'] ?? null;
-                $candidates[] = $resp['response']['result']['client_view_link'] ?? null;
-            }
-            foreach ( $candidates as $c ) {
-                if ( is_string( $c ) && $c !== '' ) {
-                    // Full URL already → use as-is. Bare token → wrap it.
-                    if ( strpos( $c, 'http' ) === 0 || strpos( $c, '#/link/' ) !== false ) {
-                        return $c;
-                    }
-                    return "https://my.freshbooks.com/#/link/{$c}";
-                }
-            }
-            // v3.3.8 — Log the FULL decoded response (truncated), not just the
-            // top-level keys. The previous keys-only line couldn't reveal where
-            // the link actually sits when it's nested. With the whole envelope in
-            // the log we can lock the exact field path in the candidates[] list
-            // above on the next real run.
-            error_log( 'ZRCPT share_link: endpoint returned no share_link for invoice #' . $invoice_id
-                . ' — resp keys: ' . ( is_array( $resp ) ? implode( ',', array_keys( $resp ) ) : gettype( $resp ) )
-                . ' — full resp: ' . substr( wp_json_encode( $resp ), 0, 1500 ) );
+        if ( ! $account_id || $invoice_id <= 0 ) {
+            return '';
         }
+        $resp = $this->fb_request( 'GET', "https://api.freshbooks.com/accounting/account/{$account_id}"
+            . "/invoices/invoices/{$invoice_id}/share_link?share_method=share_link" );
+        $link = self::share_link_from( $resp );
+        if ( $link === '' ) {
+            error_log( 'ZRCPT share_link: no customer link for invoice #' . $invoice_id . ( is_array( $resp ) ? ' (the answer held none)' : ' (no answer)' ) );
+        }
+        return $link;
+    }
 
-        // v3.3.12 — The direct_links[].token fallback was REMOVED. It produces a
-        // /#/link/{token} URL that is a KNOWN-DEAD customer link (e.g.
-        // 3wMtiTbkqQyMCzPQ → "Something went wrong"); emitting it is worse than
-        // emitting nothing, because the receipt then shows a button that 404s for
-        // the homeowner. The share_link endpoint above is confirmed working (its
-        // JWT /#/link/eyJ… URL opens for a logged-out viewer), so we rely on it.
-        //
-        // Last resort ONLY: the internal account view. This is staff-only and
-        // will NOT open for the homeowner — but it is not a broken-customer-link
-        // trap, and the receipt code can choose to suppress the button when the
-        // URL is the internal /#/invoice/ form. We log so this case is visible.
-        if ( $invoice_id > 0 ) {
-            error_log( 'ZRCPT share_link: endpoint did not return a link for invoice #' . $invoice_id
-                . ' — falling back to the internal /#/invoice/ view (staff-only). '
-                . 'If you see this, capture the "full resp" line above so the field path can be fixed.' );
-            return "https://my.freshbooks.com/#/invoice/{$invoice_id}";
+    /**
+     * The customer link in the billing system's answer: a whole https address of its own share view (/#/link/...), or ''.
+     * Its staff views (/#/invoice/, /#/estimate/), a bare token and any other site's address are none.
+     */
+    public static function share_link_from( $data ): string {
+        $found = is_array( $data ) ? [
+            $data['share_link'] ?? null,
+            $data['response']['result']['share_link']['share_link'] ?? null,
+            $data['response']['result']['share_link'] ?? null,
+            $data['response']['result']['client_view_link'] ?? null,
+        ] : [];
+        foreach ( $found as $c ) {
+            $c = is_string( $c ) ? trim( $c ) : '';
+            if ( preg_match( '~^https://([a-z0-9-]+\.)*freshbooks\.com/#/link/[^/]~i', $c ) && ! preg_match( '/[\s<>"\'`]/', $c ) ) {
+                return $c;
+            }
         }
         return '';
     }
 
     /**
-     * Compare two receipt URLs ignoring noise (whitespace, trailing slash,
-     * http/https). Used to decide whether an invoice's receipt-link line is
-     * CURRENT or STALE.
+     * Are these the same receipt's address? A slash at the end and http or https make no difference.
      */
     public static function fb_receipt_url_equals( $a, $b ): bool {
         $norm = static function ( $u ) {
@@ -3892,57 +4174,34 @@ final class ZRCPT_Receipt {
         return $norm( $a ) !== '' && $norm( $a ) === $norm( $b );
     }
 
-    /**
-     * Ensure the receipt-link line ("Receipt - Link") on a FreshBooks invoice or
-     * estimate points at $receipt_url.
-     *
-     * v3.9.3 — VERIFY-AND-REFRESH, not merely add-if-absent. The old
-     * "idempotency" check bailed out the moment ANY line named 'Installation
-     * Receipt - Link' existed — without ever comparing its URL. That was safe
-     * only while one invoice's receipt URL could never change; two features
-     * broke that invariant: admin DELETE + regenerate mints a NEW post with a
-     * NEW share token (the invoice #15583 field failure — the invoice kept a
-     * link to the trashed receipt while three consecutive generates logged
-     * "already exists" and skipped), and the v3.7.0 "Regenerate link" token
-     * revoke changes the URL of the SAME post. Now:
-     *   • line exists and URL matches      → no write, log "already current"
-     *   • line exists with a DIFFERENT URL → rewrite that line in place
-     *     (every matching line, if duplicates exist), log "REFRESHED"
-     *   • no line                          → append, exactly as before
-     * Passing $receipt_url = '' BLANKS the line's description (used when a
-     * receipt is deleted with no successor, so the invoice never carries a
-     * dead link); with '' and no existing line, nothing is added.
-     * Preserves all other lines verbatim (lineid, taxes, etc.).
-     *
-     * @param string $doc_type    'invoice' or 'estimate'.
-     * @param int    $doc_id      FreshBooks document ID.
-     * @param string $receipt_url The receipt page permalink ('' = blank the line).
-     * @return bool  True on success (including no-op), false on failure.
-     */
-    /**
-     * The label for the $0 receipt-link line written onto the billing document (a document
-     * convention). Bound through the `zrcpt_document_convention` filter; the default carries
-     * no product or brand word.
-     */
+    /** What the line that holds the receipt's link is called on the invoice (zrcpt_document_convention()). */
     private function receipt_link_label(): string {
         $label = (string) zrcpt_document_convention( 'receipt_link_label', 'Receipt - Link' );
         return $label !== '' ? $label : 'Receipt - Link';
     }
 
     /**
-     * Does a billing line name identify the receipt-link line? Matches the configured label AND
-     * the label written before 2.1.1 ("Installation Receipt - Link"), so those lines still resolve.
+     * Is this the line that holds the receipt's link? By its name now, or by one it had before: a line written then is found
+     * and put right, never written a second time.
      */
     private function is_receipt_link_line( string $name ): bool {
-        $name = trim( $name );
-        if ( $name === '' ) {
-            return false;
-        }
-        $known = array_unique( array_filter( [ $this->receipt_link_label(), 'Installation Receipt - Link' ] ) );
-        return in_array( $name, $known, true );
+        return ZRCPT_Receipt_Builder::is_link_label( $name );
     }
 
+    /**
+     * Make the receipt's line on an invoice hold $receipt_url: add the line when there is none, and put the address right
+     * in every line that has another one (a receipt made anew, or given a new link). '' empties the line, for a receipt
+     * that was deleted, and adds none. Every other line stays as it is, and so do the total and the date: what was saved is
+     * compared with what was there (ZDZ_Invoice_Lines). $this->fb_line_why says why not, for the person who asked.
+     *
+     * @param string $doc_type             'invoice' or 'estimate'.
+     * @param int    $doc_id               The billing system's own id of the document.
+     * @param string $receipt_url          The receipt's link ('' = empty the line).
+     * @param string $expected_customer_id The receipt's billing customer.
+     * @return bool  Is the line as it should be now?
+     */
     private function fb_add_receipt_link( $doc_type, $doc_id, $receipt_url, $expected_customer_id = '' ) {
+        $this->fb_line_why = '';
         $account_id = $this->fb_get_account_id();
         if ( empty( $account_id ) || empty( $doc_id ) ) {
             error_log( 'ZRCPT fb_add_receipt_link: missing account_id=' . ( $account_id ?: 'EMPTY' ) . ' or doc_id=' . ( $doc_id ?: 'EMPTY' ) );
@@ -3953,7 +4212,6 @@ final class ZRCPT_Receipt {
         $doc_key  = ( $doc_type === 'estimate' ) ? 'estimate' : 'invoice';
         $base     = "https://api.freshbooks.com/accounting/account/{$account_id}";
 
-        // GET current document with its lines (include[]=lines ensures lines come back)
         $url  = "{$base}/{$endpoint}/{$doc_id}?include[]=lines";
         $resp = $this->fb_request( 'GET', $url );
         $doc  = $resp['response']['result'][ $doc_key ] ?? null;
@@ -3962,18 +4220,15 @@ final class ZRCPT_Receipt {
             return false;
         }
 
-        // The backstop of the same-customer guard: the receipt link is written only onto a
-        // document of the receipt's own customer (fail closed when either is unknown).
-        // Blanking a link line is always allowed.
+        // The link goes only onto a document of the receipt's own customer. When either is unknown, it is not written.
         if ( ! ZRCPT_Guards::link_write_allowed( (string) $receipt_url, (string) $expected_customer_id, (string) ( $doc['customerid'] ?? '' ) ) ) {
             error_log( "ZRCPT PRIVACY GUARD: refusing receipt-link write on {$doc_type} #{$doc_id} (customer mismatch or unresolved; fail-closed)." );
             return false;
         }
 
-        // v3.9.3 — inspect every existing receipt-link line and decide.
         $lines       = $doc['lines'] ?? [];
-        $have_line   = false;   // any receipt-link line exists (either label)
-        $needs_write = false;   // at least one such line carries a different URL
+        $have_line   = false;
+        $needs_write = false;   // one of them holds another address
         foreach ( $lines as $line ) {
             if ( ! $this->is_receipt_link_line( (string) ( $line['name'] ?? '' ) ) ) { continue; }
             $have_line = true;
@@ -3992,49 +4247,61 @@ final class ZRCPT_Receipt {
             return true; // nothing to blank
         }
 
-        // Build updated lines array — preserve existing lines with writable
-        // fields, REWRITING every receipt-link line's description to the
-        // target URL (or to '' when blanking).
+        // The document's own lines as they are, and the address in the receipt's line. Nothing is written when the lines did
+        // not come with the answer, or when one of them would lose what it is tied to.
+        if ( ! ZDZ_Invoice_Lines::whole( $doc ) ) {
+            error_log( "ZRCPT fb_add_receipt_link: {$doc_type} #{$doc_id} came without its lines; nothing was written." );
+            return false;
+        }
+        if ( ZDZ_Invoice_Lines::tied( $lines ) ) {
+            $this->fb_line_why = __( 'one of its lines belongs to a project, to hours, or to a retainer, so the link has to be put there by hand', 'zorderz' );
+            error_log( "ZRCPT fb_add_receipt_link: {$doc_type} #{$doc_id} has a line that cannot be written back whole; nothing was written." );
+            return false;
+        }
         $updated_lines = [];
-        $stale_seen    = '';
-        $writable_keys = [ 'lineid', 'type', 'name', 'description', 'qty', 'unit_cost',
-                           'taxName1', 'taxAmount1', 'taxName2', 'taxAmount2' ];
         foreach ( $lines as $line ) {
-            $preserved = [];
-            foreach ( $writable_keys as $k ) {
-                if ( isset( $line[ $k ] ) ) {
-                    $preserved[ $k ] = $line[ $k ];
-                }
-            }
+            $preserved = ZDZ_Invoice_Lines::to_send( (array) $line );
             if ( $this->is_receipt_link_line( (string) ( $preserved['name'] ?? '' ) ) ) {
-                if ( $stale_seen === '' ) { $stale_seen = (string) ( $preserved['description'] ?? '' ); }
                 $preserved['description'] = $receipt_url;
             }
             $updated_lines[] = $preserved;
         }
 
-        // No receipt-link line at all → append one (original behavior).
         if ( ! $have_line ) {
+            $currency = $doc['currency_code'] ?? $doc['amount']['code'] ?? ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) : 'USD' );
             $updated_lines[] = [
                 'type'        => 0,
                 'name'        => $this->receipt_link_label(),
                 'description' => $receipt_url,
                 'qty'         => '1',
-                'unit_cost'   => [ 'amount' => '0.00', 'code' => 'USD' ],
+                'unit_cost'   => [ 'amount' => '0.00', 'code' => (string) $currency ],
             ];
         }
 
-        // PUT the updated document
         $put_url = "{$base}/{$endpoint}/{$doc_id}";
-        $resp = $this->fb_request( 'PUT', $put_url, [
-            $doc_key => [ 'lines' => $updated_lines ],
-        ] );
+        $fields  = [ 'lines' => $updated_lines ];
+        if ( ZDZ_Invoice_Lines::date( $doc ) !== '' ) {
+            $fields['create_date'] = ZDZ_Invoice_Lines::date( $doc ); // a write without it can move the invoice to today
+        }
+        $resp = $this->fb_request( 'PUT', $put_url, [ $doc_key => $fields ] );
 
         if ( $resp ) {
+            $now = $resp['response']['result'][ $doc_key ] ?? null;
+            if ( ! ZDZ_Invoice_Lines::whole( $now ) || ! $now['lines'] ) { // the answer to a write can come without the lines: look
+                $now = ( $this->fb_request( 'GET', $url ) )['response']['result'][ $doc_key ] ?? null;
+            }
+            $other = ZDZ_Invoice_Lines::whole( $now ) ? ZDZ_Invoice_Lines::changed( $doc, $now, function ( array $l ): bool {
+                return $this->is_receipt_link_line( (string) ( $l['name'] ?? '' ) );
+            } ) : [];
+            if ( $other ) {
+                $this->fb_line_why = __( 'please look at it in your billing system: something else on it is not as it was', 'zorderz' );
+                error_log( "ZRCPT FreshBooks: {$doc_type} #{$doc_id} is not as it was after the receipt link was written (" . implode( ', ', array_keys( $other ) ) . ').' );
+                return false;
+            }
             if ( $have_line && $receipt_url === '' ) {
-                error_log( "ZRCPT FreshBooks: Receipt link CLEARED on {$doc_type} #{$doc_id} (was: {$stale_seen})." );
+                error_log( "ZRCPT FreshBooks: Receipt link CLEARED on {$doc_type} #{$doc_id}." );
             } elseif ( $have_line ) {
-                error_log( "ZRCPT FreshBooks: Receipt link REFRESHED on {$doc_type} #{$doc_id} (was: {$stale_seen} → now: {$receipt_url})." );
+                error_log( "ZRCPT FreshBooks: Receipt link REFRESHED on {$doc_type} #{$doc_id} (it held another address)." );
             } else {
                 error_log( "ZRCPT FreshBooks: Receipt link added to {$doc_type} #{$doc_id}." );
             }
@@ -4045,38 +4312,23 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Extract invoice/estimate number from a filename.
-     *
-     * Handles common naming patterns:
-     *   "Invoice 10234.pdf"        → 10234
-     *   "Estimate 5012.pdf"        → 5012
-     *   "Invoice 10234-4.pdf"      → 10234
-     *   "INV-10234.pdf"            → 10234
-     *   "EST-5012.pdf"             → 5012
-     *   "10234.pdf"                → 10234
-     *
-     * @param string $filename  The uploaded file's original name.
-     * @return string  The extracted document number, or empty string.
+     * The invoice's number in the name of an uploaded file: 1001 for "Invoice 1001.pdf", "INV-1001.pdf", "1001.pdf", and
+     * "Invoice 1001-2.pdf"; '' when the name has none.
      */
     private function extract_document_number( $filename ) {
         $name = pathinfo( $filename, PATHINFO_FILENAME );
 
-        // "Invoice 10234" / "Estimate 5012" / "Invoice 10234-4"
+        // "Invoice 1001", "Estimate 1001", "Invoice 1001-2"
         if ( preg_match( '/(?:invoice|estimate|est|inv)[#\s._-]*(\d{3,})/i', $name, $m ) ) {
             return $m[1];
         }
 
-        // "INV-10234" / "EST-5012"
-        if ( preg_match( '/^(?:INV|EST)[#\s._-]*(\d{3,})/i', $name, $m ) ) {
-            return $m[1];
-        }
-
-        // Just a number: "10234.pdf"
+        // Only a number: "1001"
         if ( preg_match( '/^(\d{3,})(?:[_-]\d+)?$/', $name, $m ) ) {
             return $m[1];
         }
 
-        // Number at end: "doc-10234"
+        // A number at the end: "doc-1001"
         if ( preg_match( '/(\d{3,})(?:-\d+)?$/', $name, $m ) ) {
             return $m[1];
         }
@@ -4085,21 +4337,16 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Link a receipt to its FreshBooks invoice/estimate.
+     * Put the receipt's link on each of its invoices (fb_add_receipt_link()) and keep on the receipt which ones have it.
+     * The receipt is made already: what goes wrong here is logged and said, and never undoes it.
      *
-     * Orchestrates the full FreshBooks integration:
-     *   1. Extract document number from uploaded filename.
-     *   2. Search FreshBooks for matching invoice or estimate.
-     *   3. Add the receipt-link line item.
-     *   4. Store the FreshBooks document reference in post meta.
-     *
-     * Non-blocking: failures are logged but never prevent receipt creation.
-     *
-     * @param int    $post_id       The receipt WordPress post ID.
-     * @param string $receipt_url   The receipt page permalink.
-     * @param string $invoice_name  The uploaded invoice filename.
-     * @param array  $receipt_data  Parsed receipt data from the receipt writer.
-     * @return array  Status array: [ 'linked' => bool, 'doc_type' => ..., 'doc_number' => ..., 'error' => ... ]
+     * @param int      $post_id              The receipt.
+     * @param string   $receipt_url          Its link.
+     * @param string   $invoice_name         The name of the uploaded invoice, for its number when no other is known.
+     * @param array    $receipt_data         The receipt's record.
+     * @param string[] $all_numbers          The numbers of its invoices.
+     * @param string   $expected_customer_id Its billing customer.
+     * @return array [ 'linked' => bool, 'doc_type', 'doc_number', 'error', 'share_link' ]
      */
     public function fb_link_receipt( $post_id, $receipt_url, $invoice_name, $receipt_data = [], $all_numbers = [], $expected_customer_id = '' ) {
         $result = [
@@ -4107,47 +4354,35 @@ final class ZRCPT_Receipt {
             'doc_type'   => '',
             'doc_number' => '',
             'error'      => '',
-            'share_link' => '', // v3.3.9 — populated on success for diagnostics
+            'share_link' => '',
         ];
 
-        // Check if FreshBooks credentials are available
         if ( ! $this->fb_has_credentials() ) {
-            $result['error'] = 'FreshBooks not connected: receipt link not added.';
+            $result['error'] = 'The billing system is not connected: the receipt\'s link was not added to the invoice.';
             error_log( 'ZRCPT FreshBooks: No credentials available, skipping invoice link.' );
             return $result;
         }
 
-        // v3.6.6 — Build the list of invoice/estimate numbers to link. For a
-        // combo receipt the caller passes EVERY source invoice number so the
-        // receipt link is written back onto ALL of them; otherwise we fall back
-        // to the single number derived from the filename / writer response.
-        $numbers = [];
-        foreach ( (array) $all_numbers as $n ) {
-            $d = preg_replace( '/[^0-9]/', '', (string) $n );
-            if ( $d !== '' ) { $numbers[] = $d; }
-        }
+        $numbers = ZRCPT_Guards::doc_numbers( (array) $all_numbers );
         if ( empty( $numbers ) ) {
             $doc_number = $this->extract_document_number( $invoice_name );
             if ( empty( $doc_number ) && ! empty( $receipt_data['invoice_number'] ) ) {
-                $doc_number = preg_replace( '/[^0-9]/', '', $receipt_data['invoice_number'] );
+                $doc_number = ZRCPT_Guards::doc_number( $receipt_data['invoice_number'] );
             }
             if ( empty( $doc_number ) && ! empty( $receipt_data['estimate_number'] ) ) {
-                $doc_number = preg_replace( '/[^0-9]/', '', $receipt_data['estimate_number'] );
+                $doc_number = ZRCPT_Guards::doc_number( $receipt_data['estimate_number'] );
             }
             if ( ! empty( $doc_number ) ) { $numbers[] = $doc_number; }
         }
-        $numbers = array_values( array_unique( $numbers ) );
 
         if ( empty( $numbers ) ) {
-            $result['error'] = 'Could not determine invoice/estimate number from filename "' . $invoice_name . '".';
+            $result['error'] = 'No invoice number was found in the name of the file "' . $invoice_name . '".';
             error_log( 'ZRCPT FreshBooks: No document number found in filename: ' . $invoice_name );
             return $result;
         }
 
-        // Link the receipt onto EACH invoice. The first successfully-linked doc
-        // is the "primary" and populates the legacy single-value meta + the
-        // returned share link (back-compat); every linked doc id/number is also
-        // stored as a list.
+        // The first one that takes the link is the receipt's main invoice (_fb_doc_type, _fb_doc_id, _fb_doc_number,
+        // _fb_share_link); all of them are kept as lists too.
         $linked_ids     = [];
         $linked_numbers = [];
         $share_links    = []; // number => share link url
@@ -4161,8 +4396,7 @@ final class ZRCPT_Receipt {
                 error_log( "ZRCPT FreshBooks: Document #{$doc_number} not found." );
                 continue;
             }
-            // Same-customer check (privacy): a document of another or an unknown customer
-            // is skipped before anything is written to it.
+            // Another customer's document, or one of an unknown customer, is never written to.
             if ( ! ZRCPT_Guards::link_write_allowed( (string) $receipt_url, (string) $expected_customer_id, (string) ( $found['doc']['customerid'] ?? '' ) ) ) {
                 $errors[] = "#{$doc_number} skipped (customer mismatch)";
                 error_log( "ZRCPT IDENTITY GUARD: fb_link_receipt skipping #{$doc_number} (document customer differs from the receipt's, or one is unknown)." );
@@ -4179,7 +4413,7 @@ final class ZRCPT_Receipt {
 
             $linked = $this->fb_add_receipt_link( $type, $fb_doc_id, $receipt_url, (string) $expected_customer_id );
             if ( ! $linked ) {
-                $errors[] = "#{$doc_number} link failed";
+                $errors[] = "#{$doc_number} " . ( $this->fb_line_why !== '' ? $this->fb_line_why : 'link failed' );
                 error_log( "ZRCPT FreshBooks: Failed to add receipt link to {$type} #{$doc_number}." );
                 continue;
             }
@@ -4187,11 +4421,9 @@ final class ZRCPT_Receipt {
             $linked_ids[]     = (string) $fb_doc_id;
             $linked_numbers[] = (string) $doc_number;
 
-            // Resolve this invoice's customer-facing share link.
-            $sl = $this->fb_get_share_link( $fb_doc_id, $found['doc'], $type );
+            $sl = $type === 'invoice' ? $this->fb_get_share_link( $fb_doc_id ) : ''; // an estimate has no invoice link
             if ( $sl !== '' ) { $share_links[ (string) $doc_number ] = $sl; }
 
-            // First linked doc = primary (legacy single-value meta + return).
             if ( ! $primary_set ) {
                 $primary_set          = true;
                 $result['linked']     = true;
@@ -4209,10 +4441,6 @@ final class ZRCPT_Receipt {
             error_log( "ZRCPT FreshBooks: Successfully linked receipt (post #{$post_id}) to {$type} #{$doc_number} (ID: {$fb_doc_id})." );
         }
 
-        // v3.6.6 — store the full list of linked doc ids + the per-invoice share
-        // links so a combo receipt's provenance and "view invoice" links are
-        // complete (not just the primary). Keeps the existing _fb_doc_numbers
-        // provenance list — written by the generate handler — authoritative.
         if ( ! empty( $linked_ids ) ) {
             update_post_meta( $post_id, '_fb_doc_ids', array_values( array_unique( $linked_ids ) ) );
         }
@@ -4223,7 +4451,6 @@ final class ZRCPT_Receipt {
         if ( ! $result['linked'] ) {
             $result['error'] = 'Could not link any invoice: ' . ( $errors ? implode( '; ', $errors ) : 'unknown error' );
         } elseif ( ! empty( $errors ) ) {
-            // Linked at least one, but not all — surface the partial failure.
             $result['error'] = 'Some invoices were not linked: ' . implode( '; ', $errors );
         }
 
@@ -4236,26 +4463,19 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       v3.9.3 — INVOICE-LINK SYNC (the "link on the invoice is 100% openable"
-       guarantee). One rule: whatever changes a receipt's URL — or which
-       receipt an invoice should point at — immediately re-syncs the
-       invoice's receipt-link line. Sync points:
-         • every generate (fb_link_receipt, now verify-and-refresh)
-         • "Regenerate link" token revoke  → fb_sync_receipt_link()
-         • Restore from Trash (guarded)    → fb_sync_receipt_link()
-         • Trash: successor receipt exists → sync the successor;
-                  no successor            → BLANK the line (no dead links)
-         • Manage Receipts "Sync FB link" row action (manual repair)
-       All best-effort: FreshBooks trouble is logged, never blocks the
-       receipt operation itself.
+       THE LINK ON THE INVOICE FOLLOWS THE RECEIPT
+       Whatever changes a receipt's link, or which receipt an invoice has, puts
+       the invoice's line right at once: a receipt made or made again, a new
+       link, a receipt restored; one that is deleted leaves the line to the
+       receipt that replaced it, or empty. "Fix invoice link" in Manage Receipts
+       does the same by hand. Trouble with the billing system is logged and
+       never stops what was being done.
        ===================================================================== */
 
     /**
-     * Re-point every linked FreshBooks document at THIS receipt's current URL.
-     * Thin wrapper over fb_link_receipt() (which is verify-and-refresh as of
-     * v3.9.3), fed from the receipt's stored provenance.
+     * Put this receipt's link as it is now on each of its invoices.
      *
-     * @return array fb_link_receipt()-shaped result (linked/doc/error/…).
+     * @return array what fb_link_receipt() answers
      */
     public function fb_sync_receipt_link( int $post_id ): array {
         $numbers = (array) get_post_meta( $post_id, '_fb_doc_numbers', false );
@@ -4266,11 +4486,11 @@ final class ZRCPT_Receipt {
         if ( empty( $numbers ) ) {
             return [ 'linked' => false, 'doc_type' => '', 'doc_number' => '', 'error' => 'No linked invoice numbers on this receipt.', 'share_link' => '' ];
         }
-        $url = get_permalink( $post_id );
-        error_log( 'ZRCPT FB SYNC: post_id=' . $post_id . ' → re-pointing [' . implode( ',', $numbers ) . '] at ' . $url );
+        $url = self::link_to_send( $post_id );
+        error_log( 'ZRCPT FB SYNC: post_id=' . $post_id . ' → re-pointing [' . implode( ',', $numbers ) . '] at its current link' );
         $expected_customer_id = (string) get_post_meta( $post_id, '_fb_customer_id', true );
         if ( $expected_customer_id === '' ) {
-            // A receipt saved before the customer was recorded: its primary invoice names it.
+            // A site that had 1.x has receipts without their customer: their invoice names it.
             $primary = $this->fb_find_document( (string) $numbers[0] );
             if ( $primary && ! empty( $primary['doc']['customerid'] ) ) {
                 $expected_customer_id = (string) $primary['doc']['customerid'];
@@ -4281,9 +4501,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Blank the receipt-link line on the given invoice/estimate numbers (used
-     * when a receipt is deleted with NO successor — an invoice must never
-     * carry a link that 404s). Best-effort per document.
+     * Empty the receipt's line on these invoices: the receipt is deleted and none replaced it.
      */
     private function fb_clear_receipt_link_for_numbers( array $numbers ): void {
         foreach ( array_unique( array_filter( array_map( 'strval', $numbers ) ) ) as $n ) {
@@ -4301,9 +4519,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * After a receipt is trashed: every invoice it was linked to must either
-     * point at its SUCCESSOR receipt (if one exists, published) or carry NO
-     * link at all. Called from trash_receipt(); best-effort.
+     * After a receipt is deleted: each of its invoices gets the link of the receipt that replaced it, or none.
      */
     private function fb_sync_after_trash( int $post_id ): void {
         $numbers = (array) get_post_meta( $post_id, '_fb_doc_numbers', false );
@@ -4315,7 +4531,7 @@ final class ZRCPT_Receipt {
         $synced_successors = [];
         foreach ( $numbers as $n ) {
             $successor = $this->receipt_for_invoice( $n ); // trash excluded by its query
-            if ( $successor && ! empty( $successor['post_id'] ) && (int) $successor['post_id'] !== $post_id ) {
+            if ( $successor && $successor['exact'] && (int) $successor['post_id'] !== $post_id ) {
                 $sid = (int) $successor['post_id'];
                 if ( ! in_array( $sid, $synced_successors, true ) ) {
                     $synced_successors[] = $sid;
@@ -4334,42 +4550,21 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       v2.9.0 — AUTO-LOOKUP + HANDOFF + DIAGNOSTICS
+       THE LOOKUP AND THE CONNECTION CHECKS
        ===================================================================== */
 
-    /**
-     * Cache bypass for the Prep module handoffs. WP Engine (and any full-page
-     * cache) would otherwise serve everyone the same pre-populated page.
-     * Hooked to send_headers so it runs before content is emitted.
-     * Belt + suspenders with the `?_ts=<timestamp>` param on the
-     * cutter's side.
-     */
-    public function maybe_bypass_page_cache() {
-        if ( ! empty( $_GET['zrcpt_from_cutter'] ) ) {
-            nocache_headers();
-            header( 'Cache-Control: private, no-cache, no-store, must-revalidate' );
-            header( 'Pragma: no-cache' );
-        }
-    }
-
-    /**
-     * Nonce + capability guard for the new admin AJAX endpoints.
-     */
+    /** The nonce, and who may use Receipts. */
     private function zrcpt_ajax_guard() {
         $this->zrcpt_clean_output_buffer();
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
-        if ( ! self::user_can_access() ) { // v3.6.9 (H1): real app-access, not blanket zdz_access_app
+        if ( ! self::user_can_access() ) {
             wp_send_json_error( [ 'message' => 'Unauthorized' ], 403 );
         }
     }
 
     /**
-     * v3.1.1 (chat-regression class safety net): keep AJAX JSON CLEAN.
-     * WP 6.7+ can emit a "_load_textdomain_just_in_time" notice (or any other
-     * PHP notice/warning from a plugin loaded before init) straight into the
-     * response body, which corrupts the JSON and surfaces as "Network error"
-     * or "Lookup failed" in the UI. Suppress display + discard any stray output
-     * already buffered, then start a clean buffer so only our JSON is sent.
+     * Nothing but the answer in the answer: a PHP notice printed in front of it (another plugin's, say) would make the
+     * JSON unreadable.
      */
     private function zrcpt_clean_output_buffer() {
         if ( ! headers_sent() ) {
@@ -4380,9 +4575,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * AJAX — zrcpt_lookup. Search FB for an estimate/invoice by number/name/phone.
-     * Delegates to ZRCPT_FreshBooks::search() which prefers ZPREP_FreshBooks if
-     * the Prep module plugin is active.
+     * zrcpt_lookup: the form page's lookup, by number, name, or phone.
      */
     public function ajax_lookup() {
         $this->zrcpt_ajax_guard();
@@ -4394,7 +4587,7 @@ final class ZRCPT_Receipt {
 
         $fb = new ZRCPT_FreshBooks();
         if ( ! $fb->is_ready() ) {
-            wp_send_json_error( [ 'message' => 'FreshBooks is not configured. Connect a billing provider in Zorderz settings to enable auto-lookup.' ] );
+            wp_send_json_error( [ 'message' => 'The billing system is not connected. An administrator connects it in Zorderz → Credentials.' ] );
         }
 
         $result = $fb->search( $query, [
@@ -4409,7 +4602,7 @@ final class ZRCPT_Receipt {
 
         $matches = $result['matches'];
 
-        // Enrich first match with client detail (address/phone/email for the card).
+        // The first one with the customer's address, phone, and email.
         if ( ! empty( $matches[0]['customer_id'] ) ) {
             $client = $fb->get_client( $matches[0]['customer_id'] );
             if ( $client ) {
@@ -4421,8 +4614,8 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * AJAX — zrcpt_pull_nutshell_install. Pull install-day activity + notes for
-     * the selected customer's Nutshell lead.
+     * zrcpt_pull_nutshell_install: the notes about the work on this customer's lead in the CRM. A receipt is made without
+     * them too.
      */
     public function ajax_pull_nutshell_install() {
         $this->zrcpt_ajax_guard();
@@ -4435,8 +4628,7 @@ final class ZRCPT_Receipt {
 
         $ns = new ZRCPT_Nutshell();
         if ( ! $ns->is_ready() ) {
-            // Not an error — receipt can still generate without install notes.
-            wp_send_json_success( [ 'install_notes' => [], 'message' => 'Nutshell not configured; proceeding without install notes.' ] );
+            wp_send_json_success( [ 'install_notes' => [], 'message' => 'The CRM is not connected; the receipt is made without its notes.' ] );
         }
 
         $lead = $ns->find_lead_for_customer( [
@@ -4450,13 +4642,10 @@ final class ZRCPT_Receipt {
             wp_send_json_success( [
                 'install_notes' => [],
                 'trace'         => $ns->get_last_trace(),
-                'message'       => 'No matching Nutshell lead; proceeding without install notes.'
+                'message'       => 'This customer was not found in the CRM; the receipt is made without its notes.'
             ] );
         }
 
-        // Pass the full lead array (it already carries notes[] from
-        // find_lead_for_customer) so install-note discovery needs no extra API
-        // call and never depends on a delegate method that may not exist.
         $notes = $ns->find_install_notes_for_lead( $lead );
 
         wp_send_json_success( [
@@ -4466,7 +4655,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * AJAX — zrcpt_test_fb. Diagnostic probes (delegates to the Prep module).
+     * zrcpt_test_fb: the settings page's check of the billing connection.
      */
     public function ajax_test_fb() {
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
@@ -4490,7 +4679,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * AJAX — zrcpt_test_ns.
+     * zrcpt_test_ns: the same for the CRM.
      */
     public function ajax_test_ns() {
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
@@ -4512,12 +4701,11 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.0.0 — AJAX: Smart Lookup. AI-powered flexible invoice search.
-     * Available to ALL logged-in users.
+     * zrcpt_smart_lookup: the widget's lookup, for whoever may use Receipts.
      */
     public function ajax_smart_lookup() {
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
-        if ( ! self::user_can_access() ) { // v3.6.9 (H2): was current_user_can('read') — any subscriber could search FreshBooks
+        if ( ! self::user_can_access() ) {
             wp_send_json_error( [ 'message' => 'You do not have access to the receipt generator.' ], 403 );
         }
 
@@ -4528,10 +4716,9 @@ final class ZRCPT_Receipt {
 
         $fb = new ZRCPT_FreshBooks();
         if ( ! $fb->is_ready() ) {
-            wp_send_json_error( [ 'message' => 'Billing is not connected. Ask an admin to connect a billing provider in Zorderz settings.' ] );
+            wp_send_json_error( [ 'message' => 'Billing is not connected. Ask an administrator to connect it in Zorderz → Credentials.' ] );
         }
 
-        // Classify the input (heuristic fast-path, AI for ambiguous)
         $classified = $this->classify_lookup_input( $raw_input );
 
         $result = $fb->search( $classified, [
@@ -4540,7 +4727,7 @@ final class ZRCPT_Receipt {
             'tag_filter'         => zrcpt_receipt_item_tag(),
         ] );
 
-        // Retry with raw string if AI classification returned nothing
+        // Nothing by that reading: once more with what was typed.
         if ( empty( $result['matches'] ) && $classified['type'] !== 'raw' ) {
             $result = $fb->search( $raw_input, [
                 'include_estimates' => true,
@@ -4555,7 +4742,7 @@ final class ZRCPT_Receipt {
 
         $matches = $result['matches'];
 
-        // Enrich first match with client detail
+        // The first one with the customer's address, phone, and email.
         if ( ! empty( $matches[0]['customer_id'] ) && empty( $matches[0]['customer_detail'] ) ) {
             $client = $fb->get_client( $matches[0]['customer_id'] );
             if ( $client ) {
@@ -4563,65 +4750,58 @@ final class ZRCPT_Receipt {
             }
         }
 
-        // v3.3.0 — Invoice-only flow + receipt cross-check. Mark which matches
-        // are invoices (the only selectable type), which are already on a
-        // receipt (not suggested), and surface estimates as informational only.
         $annotated = $this->annotate_matches_for_receipt( $matches );
+
+        // Every receipt the customers found here have already, each with its invoices: a customer with two jobs is seen
+        // before the wrong one is made.
+        $customers = array_slice( array_values( array_unique( array_filter( array_map( static function ( $m ) {
+            return trim( (string) ( $m['customer_id'] ?? '' ) );
+        }, $matches ), 'strlen' ) ) ), 0, 10 );
 
         wp_send_json_success( [
             'matches'            => $annotated['matches'],
             'invoice_count'      => $annotated['invoice_count'],
             'selectable_count'   => $annotated['selectable_count'],
             'has_estimates_only' => $annotated['has_estimates_only'],
+            'customer_receipts'  => $this->receipts_for_customers( $customers ),
             'query'              => $raw_input,
         ] );
     }
 
     /**
-     * Classify user input for smart lookup (heuristic fast-path).
+     * What was typed: an email address, a phone number, a document's number, or a name.
      */
     private function classify_lookup_input( $input ) {
         $trimmed = trim( $input );
 
-        // Email (check first — most specific)
         if ( filter_var( $trimmed, FILTER_VALIDATE_EMAIL ) ) {
             return [ 'type' => 'email', 'value' => $trimmed, 'raw' => $input ];
         }
 
-        // Phone: 7+ digits total in the string (catches 555-555-0142, (555) 555-0123, etc.)
+        // A phone number: 7 to 15 digits, however they are written
         $all_digits = preg_replace( '/[^0-9]/', '', $trimmed );
         if ( strlen( $all_digits ) >= 7 && strlen( $all_digits ) <= 15 ) {
             return [ 'type' => 'phone', 'value' => $trimmed, 'raw' => $input ];
         }
 
-        // Pure number: "1042", "#1042"
+        // "1001", "#1001"
         $clean = preg_replace( '/[\s#]/', '', $trimmed );
         if ( preg_match( '/^\d{3,}$/', $clean ) ) {
             return [ 'type' => 'number', 'value' => preg_replace( '/[^0-9]/', '', $trimmed ), 'raw' => $input ];
         }
 
-        // Document keyword + number: "Invoice 1042", "Inv #1042", "EST 1001"
-        if ( preg_match( '/^(?:invoice|inv|estimate|est|receipt|rec)[#\s._-]*(\d{3,})/i', $trimmed, $m ) ) {
+        // "Invoice 1001", "Inv #1001"
+        if ( preg_match( '/^(?:invoice|inv|estimate|est|receipt|rec)[#\s._-]*(\d+(?:[.\/_-]\d+)+|\d{3,})/i', $trimmed, $m ) ) {
             return [ 'type' => 'number', 'value' => $m[1], 'raw' => $input ];
         }
 
-        // Default: name
         return [ 'type' => 'name', 'value' => $trimmed, 'raw' => $input ];
     }
 
     /**
-     * v3.1.0 — AJAX: Match already-captured photos to a selected job.
-     *
-     * This is the heart of the photo-first flow. After the tech picks a job
-     * (via Smart Lookup), the widget calls this to pull the photos they already
-     * captured in Zorderz and group them into capture sessions. The newest
-     * session is the installation set; the one before is the estimate/"before"
-     * set. We also hand back an EXIF-derived install DATE so the form can
-     * pre-fill it.
-     *
-     * Available to ALL logged-in users; strictly scoped to the caller's own
-     * media (kiosk-safe — under the kiosk identity switch the request genuinely
-     * IS the shared user, so "your photos" is correctly limited).
+     * zrcpt_match_media: the photos of the job somebody looked up, as sets (ZRCPT_Media), with the day of the newest set.
+     * Their own; the whole team's for the owner and administrators (ZRCPT_Media::sees_team()), with who took each set.
+     * On the shared device, the shared account's.
      */
     public function ajax_match_media() {
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
@@ -4632,8 +4812,6 @@ final class ZRCPT_Receipt {
         $user_id = get_current_user_id();
 
         if ( ! ZRCPT_Media::is_available() ) {
-            // Older theme without the shared store — not an error; the widget
-            // simply falls back to manual upload.
             wp_send_json_success( [
                 'available' => false,
                 'sessions'  => [],
@@ -4641,35 +4819,14 @@ final class ZRCPT_Receipt {
             ] );
         }
 
-        // Optional GPS gate from the selected customer (passed by the widget when
-        // FreshBooks gave us a geocodable address; today we only gate when the
-        // client actually carried coordinates, which is rare, so this is mostly
-        // a no-op until address geocoding is added — left in so the path exists).
-        $opts = [ 'lookback_days' => 120 ];
-        $near_lat = isset( $_POST['near_lat'] ) ? (float) $_POST['near_lat'] : null;
-        $near_lng = isset( $_POST['near_lng'] ) ? (float) $_POST['near_lng'] : null;
-        if ( is_numeric( $near_lat ) && is_numeric( $near_lng ) && ( $near_lat || $near_lng ) ) {
-            $opts['near_lat'] = $near_lat;
-            $opts['near_lng'] = $near_lng;
-        }
+        $team   = ZRCPT_Media::sees_team( (int) $user_id );
+        $result = ZRCPT_Media::get_sessions_for_user( $user_id, [ 'team' => $team ] );
 
-        $result = ZRCPT_Media::get_sessions_for_user( $user_id, $opts );
-
-        // Suggested install date = newest session's capture date (editable client-side).
-        // Read BEFORE we sanitize (date_input is preserved through sanitization).
         $suggested_date = '';
         if ( ! empty( $result['sessions'][0]['date_input'] ) ) {
             $suggested_date = $result['sessions'][0]['date_input'];
         }
 
-        // LOCATION INTEGRITY (geo-PII boundary). Classify each set
-        // server-side and hand the client ONLY a categorical loc_status; strip
-        // every coordinate (session centroid + per-photo GPS). The anchor
-        // (customer coordinates) is used only to classify and never emitted.
-        $anchor = null;
-        if ( is_numeric( $near_lat ) && is_numeric( $near_lng ) && ( $near_lat || $near_lng ) ) {
-            $anchor = [ 'lat' => (float) $near_lat, 'lng' => (float) $near_lng ];
-        }
         // Which house? Every photo is placed against THIS customer's house (the address and invoice numbers the
         // widget already holds) before the coordinates are stripped; only statuses, reasons, distances and each
         // house's letter and street line go to the browser.
@@ -4682,25 +4839,19 @@ final class ZRCPT_Receipt {
                 'invoice_numbers' => is_array( $wh_numbers ) ? $wh_numbers : [],
             ] ) );
         }
-        $sessions = ZRCPT_Media::sanitize_sessions_for_client(
-            $raw_sessions,
-            $anchor,
-            'self'
-        );
+        $sessions = ZRCPT_Media::sanitize_sessions_for_client( $raw_sessions );
+        foreach ( $sessions as &$s ) {
+            $by           = (int) ( $s['taken_by'] ?? 0 );
+            $person       = $team && $by > 0 && $by !== (int) $user_id ? get_userdata( $by ) : null;
+            $s['by_name'] = $person ? (string) $person->display_name : '';
+            unset( $s['taken_by'] );
+        }
+        unset( $s );
 
-        // ONE-TIME-USE PHOTOS. Mark photos already on a PUBLISHED receipt
-        // as locked in the picker (server re-enforces at generate regardless).
-        // Exclude the current job's own receipt so a redo keeps its photos.
-        $exclude_numbers = [];
+        // A photo that is on another published receipt cannot be chosen again (ajax_generate() refuses it too).
         $lk_json = stripslashes( $_POST['invoice_numbers'] ?? '' );
         $lk      = $lk_json ? json_decode( $lk_json, true ) : [];
-        if ( is_array( $lk ) ) {
-            foreach ( $lk as $n ) {
-                $d = preg_replace( '/[^0-9]/', '', is_array( $n ) ? (string) ( $n['number'] ?? '' ) : (string) $n );
-                if ( $d !== '' ) { $exclude_numbers[] = $d; }
-            }
-        }
-        $used = self::get_used_media_index( $exclude_numbers );
+        $used    = self::get_used_media_index( array_map( static function ( $n ) { return is_array( $n ) ? ( $n['number'] ?? '' ) : $n; }, is_array( $lk ) ? $lk : [] ) );
         if ( ! empty( $used ) ) {
             foreach ( $sessions as &$s ) {
                 if ( empty( $s['photos'] ) || ! is_array( $s['photos'] ) ) { continue; }
@@ -4711,7 +4862,6 @@ final class ZRCPT_Receipt {
                     if ( ! $p['used'] ) { $all_used = false; }
                 }
                 unset( $p );
-                // A set whose every photo is already used can't be combined.
                 if ( $all_used ) { $s['selectable'] = false; }
                 $s['has_used'] = $all_used;
             }
@@ -4723,542 +4873,166 @@ final class ZRCPT_Receipt {
             'sessions'       => $sessions,
             'total_photos'   => $result['total_photos'],
             'suggested_date' => $suggested_date,
+            'team'           => $team,
         ] );
     }
 
     /**
-     * The cross-receipt USED-PHOTO index: the union of _source_media_ids
-     * (WP attachment ids) across every PUBLISHED receipt, so an install photo
-     * already on one customer's receipt can't land on another's. Only
-     * post_status=publish counts (trashing a receipt frees its photos). The
-     * current job's OWN receipt is excluded by invoice number so a redo keeps
-     * its photos. No new schema — a post-meta union.
+     * The library photos that are on a published receipt: a photo of one customer's job never goes on another's. A
+     * deleted receipt gives its photos back.
      *
-     * @param string[] $exclude_invoice_numbers Digit invoice numbers of the job
-     *                 being (re)built; receipts referencing any are skipped.
-     * @return array<int,bool> Set of used attachment ids (id => true).
+     * @param string[] $exclude_invoice_numbers The job being made: its own receipt does not count, so making it again
+     *                                          keeps its photos.
+     * @return array<int,bool> attachment id => true
      */
     public static function get_used_media_index( array $exclude_invoice_numbers = [] ): array {
-        $exclude = [];
-        foreach ( $exclude_invoice_numbers as $n ) {
-            $d = preg_replace( '/[^0-9]/', '', (string) $n );
-            if ( $d !== '' ) { $exclude[ $d ] = true; }
-        }
-
-        $q = new WP_Query( [
-            'post_type'      => self::POST_TYPE,
-            'post_status'    => 'publish',
-            'posts_per_page' => -1,
-            'no_found_rows'  => true,
-            'fields'         => 'ids',
-            'meta_key'       => '_source_media_ids',
-        ] );
+        $exclude = ZRCPT_Guards::doc_numbers( $exclude_invoice_numbers );
 
         $used = [];
-        foreach ( (array) $q->posts as $pid ) {
-            $pid = (int) $pid;
-            // Skip the current job's own receipt(s) so a redo keeps its photos.
-            if ( ! empty( $exclude ) ) {
-                $own = (array) get_post_meta( $pid, '_fb_doc_numbers', false );
-                $is_own = false;
-                foreach ( $own as $num ) {
-                    $d = preg_replace( '/[^0-9]/', '', (string) $num );
-                    if ( $d !== '' && isset( $exclude[ $d ] ) ) { $is_own = true; break; }
+        foreach ( [ '_source_media_ids', self::BEFORE_META ] as $key ) {
+            $q = new WP_Query( [
+                'post_type'      => self::POST_TYPE,
+                'post_status'    => 'publish',
+                'posts_per_page' => -1,
+                'no_found_rows'  => true,
+                'fields'         => 'ids',
+                'meta_key'       => $key,
+            ] );
+            foreach ( (array) $q->posts as $pid ) {
+                $pid = (int) $pid;
+                if ( self::is_for( $pid, $exclude ) ) { continue; }
+                $ids = get_post_meta( $pid, $key, true );
+                if ( ! is_array( $ids ) ) { continue; }
+                foreach ( $ids as $mid ) {
+                    $mid = (int) $mid;
+                    if ( $mid > 0 ) { $used[ $mid ] = true; }
                 }
-                if ( $is_own ) { continue; }
-            }
-            $ids = get_post_meta( $pid, '_source_media_ids', true );
-            if ( ! is_array( $ids ) ) { continue; }
-            foreach ( $ids as $mid ) {
-                $mid = (int) $mid;
-                if ( $mid > 0 ) { $used[ $mid ] = true; }
             }
         }
         return $used;
     }
 
-    /**
-     * Build a plain-text customer block for the AI input when auto-lookup
-     * succeeds. Replaces the invoice-image upload on that path.
-     * Keeps the manual-upload path unchanged.
-     */
-    /**
-     * v3.5.0 — Derive install details from the FreshBooks document itself,
-     * used when no Nutshell lead/notes exist for the customer. The invoice
-     * usually says everything the receipt needs — product, count, color,
-     * what's included — it was just never being READ as install context:
-     *   "(4) units. White Color."  → product, count, color
-     *   "Tax included."                    → scope wording
-     *   Reference "12345-AB"               → job/category code
-     * We pass the substantive line text through verbatim (the writer is good at
-     * reading prose) plus the computed unit count, and skip pure plumbing
-     * (the receipt-link line, URLs, empty/zero rows' boilerplate).
-     *
-     * @param array $lookup_data FreshBooks lookup payload (type/number/reference).
-     * @param array $lines       Authoritative (server-fetched) line items.
-     * @return array<string>     Note strings, '' when nothing useful was found.
-     */
-    private function derive_install_notes_from_invoice( array $lookup_data, array $lines ): array {
-        $notes = [];
-
-        foreach ( (array) $lines as $ln ) {
-            if ( ! is_array( $ln ) ) {
-                $t = trim( (string) $ln );
-                if ( $t !== '' && stripos( $t, 'http' ) === false ) { $notes[] = $t; }
-                continue;
-            }
-            $name  = trim( (string) ( $ln['name'] ?? '' ) );
-            $desc  = trim( (string) ( $ln['description'] ?? '' ) );
-            $label = $this->line_label( $name, $desc );
-            if ( $label === '' ) { continue; }
-            $hay = strtolower( $label );
-            // Skip plumbing lines: the receipt link and bare URLs. Keep the
-            // location line (job-area context) and all product/scope text.
-            if ( strpos( $hay, 'receipt' ) !== false && strpos( $hay, 'link' ) !== false ) { continue; }
-            if ( strpos( $hay, 'http://' ) !== false || strpos( $hay, 'https://' ) !== false ) { continue; }
-            $notes[] = $label;
-        }
-
-        if ( empty( $notes ) ) { return []; }
-
-        // Job/category reference (e.g. an invoice reference code) up front.
-        if ( ! empty( $lookup_data['reference'] ) ) {
-            array_unshift( $notes, 'Invoice reference: ' . trim( (string) $lookup_data['reference'] ) );
-        }
-
-        // The unit count, restated as install context (same number the
-        // headline override uses, so every layer agrees).
-        $count = $this->compute_vent_count( $lines );
-        if ( $count > 0 ) {
-            $notes[] = zrcpt_count_phrase( zrcpt_receipt_item_tag(), $count )
-                     . ' installed per the invoice line text/quantities.';
-        }
-
-        return $notes;
-    }
-
-    public function build_customer_block( array $customer, array $lines = [], array $install_notes = [], string $notes_source = 'nutshell' ): string {
-        $parts = [];
-        $parts[] = '=== Customer (from FreshBooks auto-lookup) ===';
-        if ( ! empty( $customer['name'] ) )    $parts[] = 'Name:    ' . $customer['name'];
-        if ( ! empty( $customer['address'] ) ) $parts[] = 'Address: ' . $customer['address'];
-        if ( ! empty( $customer['email'] ) )   $parts[] = 'Email:   ' . $customer['email'];
-        if ( ! empty( $customer['phone'] ) )   $parts[] = 'Phone:   ' . $customer['phone'];
-        if ( ! empty( $customer['number'] ) )  $parts[] = 'Doc #:   ' . $customer['number'];
-
-        // v3.3.9 — reset before (re)computing so the diagnostic never reports a
-        // stale or carried-over count when this block has no lines to total.
-        $this->last_vent_count = 0;
-
-        if ( ! empty( $lines ) ) {
-            $parts[] = '';
-            $parts[] = '=== Line items (with quantities) ===';
-            // CRITICAL: include the QUANTITY on every line. Without it the writer
-            // can't total the units and falls back to "1 unit" (it was
-            // only seeing the headline line). FreshBooks puts the real counts on
-            // the per-line quantities (e.g. one unit line × 55, another × 2,
-            // a third × 6).
-            $vent_qty_total = 0;
-            foreach ( $lines as $ln ) {
-                if ( is_array( $ln ) ) {
-                    $name = trim( (string) ( $ln['name'] ?? '' ) );
-                    $desc = trim( (string) ( $ln['description'] ?? '' ) );
-                    $qty  = isset( $ln['qty'] ) ? (string) $ln['qty'] : '';
-                    $label = $this->line_label( $name, $desc );
-                    if ( $label === '' ) continue;
-                    // v3.5.0 — effective units: QTY × any count embedded in the
-                    // line's own text ("(4) units…" with QTY 1 = 4).
-                    // When they differ, SAY SO on the line so the writer can't
-                    // re-derive the wrong number from the raw qty.
-                    $eff = $this->line_effective_count( $name, $desc, $qty );
-                    $line = '  • ' . $label;
-                    if ( $qty !== '' && $qty !== '0' ) {
-                        if ( $eff > 0 && is_numeric( $qty ) && $eff !== (int) $qty ) {
-                            $line .= '  (qty: ' . $qty . ' — the line text specifies ' . $eff
-                                   . ' units; count it as ' . $eff . ')';
-                        } else {
-                            $line .= '  (qty: ' . $qty . ')';
-                        }
-                    }
-                    $parts[] = $line;
-                    // Sum effective units for lines that look like countable
-                    // units (skip the flat "installation" labor line, discounts,
-                    // and the receipt-link/location lines).
-                    if ( $this->line_is_vent_unit( $label ) ) {
-                        $vent_qty_total += $eff;
-                    }
-                } else {
-                    $s = trim( (string) $ln );
-                    if ( $s !== '' ) $parts[] = '  • ' . $s;
-                }
-            }
-            if ( $vent_qty_total > 0 ) {
-                $noun = zrcpt_unit_noun( true );
-                $parts[] = '';
-                $parts[] = 'UNIT COUNT: the per-line unit counts above sum to '
-                    . $vent_qty_total . ' ' . $noun . ' completed. A count written in the line TEXT '
-                    . '(e.g. "(4) …") overrides the bare qty field — that is already reflected in '
-                    . 'this total. Use THIS total (not "1") for the "N ' . $noun . '" headline. If a '
-                    . 'single flat-price "installation"/labor line also appears, it is the '
-                    . 'whole-job labor line — do not add it to the count.';
-            }
-            // SINGLE SOURCE OF TRUTH. The authoritative headline count is
-            // compute_vent_count() (which honours the document-total rule), NOT a
-            // parallel local sum. In the common no-document-total case this is
-            // byte-identical to $vent_qty_total (same line filter + effective
-            // count), so parity is preserved; when a "Total of N" prose line is
-            // present it wins, and a future count fix can never again land on the
-            // un-preferred counter. ajax_generate prefers this value.
-            $this->last_vent_count = $this->compute_vent_count( $lines );
-        }
-
-        if ( ! empty( $install_notes ) ) {
-            $parts[] = '';
-            // v3.5.0 — honest header: when no Nutshell lead exists, the notes
-            // below were derived from the FreshBooks document itself, and the
-            // writer should treat them as the install details.
-            $parts[] = ( $notes_source === 'invoice' )
-                ? '=== Install details (read from the FreshBooks invoice — no Nutshell lead was found) ==='
-                : '=== Install-day notes from Nutshell ===';
-            foreach ( $install_notes as $n ) {
-                $body = is_array( $n ) ? ( $n['content'] ?? '' ) : (string) $n;
-                if ( $body !== '' ) {
-                    $parts[] = '• ' . $body;
-                }
-            }
-        }
-
-        return implode( "\n", $parts );
-    }
-
     /* =====================================================================
-       SUPPLEMENTAL MATERIALS (Item Engine bound)
-
-       A job sometimes involves catalog items OTHER than the receipt's primary
-       tagged item — accessories, companion products, extra materials. This
-       detects them from the job text THROUGH THE ITEM ENGINE (never a hardcoded
-       product, brand or part-number list) and asks the writer to document each one
-       briefly, pulling any authoritative spec text from a knowledge source via a
-       neutral filter.
-
-       NO product, brand, part number, or trade standard is compiled in. With an
-       empty catalog (or no Item Engine) match_all() returns nothing, so the whole
-       feature degrades to '' — the receipt documents the primary item as usual
-       and no supplemental section is emitted.
+       WHICH INVOICE HAS WHICH RECEIPT
+         • A receipt is made from invoices only. The lookup shows estimates too,
+           but they cannot be chosen, and ajax_generate() refuses them.
+         • An invoice that has a receipt already is not suggested; a person can
+           choose to make its receipt again.
+         • One receipt can be for several invoices of one customer: each number
+           is kept (_fb_doc_numbers).
        ===================================================================== */
 
-    /**
-     * Detect catalog items named in the job text that are NOT the primary receipt
-     * item (the configured tag). Binds to the Item Engine resolver contract
-     * (ZDZ_Item_Engine::match_all — longest-alias-wins) and degrades to an empty
-     * result on an empty catalog / absent engine. NO brand or product word is
-     * hardcoded here — the vocabulary lives in the catalog.
-     *
-     * Installed products are what the job BILLED (line items),
-     * never what a note merely mentions. So a product is EVIDENCED only by the
-     * line-item text; the note text may ONLY enrich the display brand of an item
-     * the lines already show (e.g. the lines name a catalog item, a note
-     * names a specific branded "4-inch" child of it). A catalog item named solely in a
-     * note is NOT emitted (the D2 defect).
-     *
-     * @param string $line_text Billing line-item text (the evidence).
-     * @param string $note_text Install / lead note text (enrichment only).
-     * @return array{items:array<int,array>,tags:string[],knowledge:bool}
-     */
-    private function detect_supplemental_materials( string $line_text, string $note_text = '' ): array {
-        $line_text = trim( $line_text );
-        if ( $line_text === '' ) {
-            return [ 'items' => [], 'tags' => [], 'knowledge' => false ];
-        }
-        // The primary item this receipt is about — its own lines are the base
-        // product, never a "supplemental" material.
-        $primary = zrcpt_receipt_item_tag();
-
-        $have_engine = class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'match_all' );
-        // D2: line items are the ONLY thing that can EVIDENCE an installed product.
-        $line_matches = $have_engine ? (array) ZDZ_Item_Engine::match_all( $line_text ) : [];
-        // Notes may only ENRICH — never introduce — a product.
-        $note_matches = ( $have_engine && trim( $note_text ) !== '' )
-            ? (array) ZDZ_Item_Engine::match_all( $note_text )
-            : [];
-
-        if ( empty( $line_matches ) ) {
-            return [ 'items' => [], 'tags' => [], 'knowledge' => false ];
-        }
-
-        $items = [];
-        $tags  = [];
-        $seen  = [];
-        $knowledge = false;
-        foreach ( $line_matches as $item ) {
-            if ( ! is_array( $item ) ) {
-                continue;
-            }
-            $id = (string) ( $item['id'] ?? '' );
-            if ( $id === '' || isset( $seen[ $id ] ) ) {
-                continue;
-            }
-            // Exclude the primary tagged item and anything under it — that is the
-            // base product, documented in its own section, not a supplemental one.
-            if ( $primary !== '' ) {
-                $subtype = (string) ( $item['subtype'] ?? '' );
-                if ( $id === $primary || $subtype === $primary || strpos( $id, $primary ) === 0 ) {
-                    continue;
-                }
-            }
-            // Enrich: if a NOTE names a MORE-SPECIFIC child of this line item
-            // (its id starts with this id), use the note item's richer label/
-            // attributes — but only ever as an enrichment of a line-evidenced item.
-            $emit = $item;
-            foreach ( $note_matches as $nm ) {
-                if ( ! is_array( $nm ) ) { continue; }
-                $nid = (string) ( $nm['id'] ?? '' );
-                if ( $nid !== '' && $nid !== $id && strpos( $nid, $id ) === 0 ) {
-                    $emit = $nm; // the child enriches the parent the lines evidenced
-                    break;
-                }
-            }
-            $label = (string) ( $emit['display_name'] ?? ( $emit['subtype'] ?? ( $emit['id'] ?? $id ) ) );
-            if ( $label === '' ) {
-                continue;
-            }
-            $seen[ $id ] = true;
-            $items[]     = $emit;
-            $tags[]      = $label;
-            if ( $this->material_documents_from_knowledge( $emit ) ) {
-                $knowledge = true;
-            }
-        }
-
-        return [
-            'items'     => $items,
-            'tags'      => array_values( array_unique( $tags ) ),
-            'knowledge' => $knowledge,
-        ];
+    /** The invoice numbers a receipt is for: the list, or the single number of a receipt saved before there was one. @return string[] */
+    private static function numbers_of( int $post_id ): array {
+        $list = ZRCPT_Guards::doc_numbers( (array) get_post_meta( $post_id, '_fb_doc_numbers', false ) );
+        return $list ?: ZRCPT_Guards::doc_numbers( [ get_post_meta( $post_id, '_fb_doc_number', true ) ] );
     }
 
-    /**
-     * Does this material class DOCUMENT ITSELF FROM external spec
-     * knowledge (a fitted part, which pulls an approved-product spec), or is it SELF-
-     * DOCUMENTED (a consumable, which is described from a fixed instruction
-     * with no knowledge pull)? Reads the Item Engine `documents_from` attribute
-     * defensively, then a mirrored filter, then a receipts-local override.
-     *
-     * Core default when the class is UNKNOWN (empty catalog / attribute unset):
-     * FALSE — do NOT pull external knowledge. This is the fail-safe:
-     * the server never renders an unbacked manufacturer spec for a class it can't
-     * confirm should pull one (which product a consumable is paired with is the
-     * business's own KNOWLEDGE, declared via the attribute, not assumed by Core).
-     *
-     * @param array $item An Item Engine match row.
-     * @return bool
-     */
-    private function material_documents_from_knowledge( array $item ): bool {
-        $id = (string) ( $item['id'] ?? '' );
-        // 1) Item Engine attribute (C3), read straight off the match row.
-        $attrs = $item['attributes'] ?? [];
-        if ( is_array( $attrs ) && array_key_exists( 'documents_from', $attrs ) ) {
-            return strtolower( (string) $attrs['documents_from'] ) === 'knowledge';
+    /** Are they whole numbers? A receipt saved before this was marked keeps the digits only of a number like INV-1001. */
+    public static function numbers_are_whole( int $post_id ): bool {
+        return '1' === (string) get_post_meta( $post_id, '_fb_numbers_whole', true );
+    }
+
+    /** Is this receipt for one of these invoices? $exact: by the whole number, not by digits that are all the receipt keeps. */
+    private static function is_for( int $post_id, array $numbers, bool $exact = false ): bool {
+        $digits_kept = ! $exact && ! self::numbers_are_whole( $post_id );
+        foreach ( $numbers ? self::numbers_of( $post_id ) : [] as $kept ) {
+            foreach ( $numbers as $n ) {
+                if ( ZRCPT_Guards::same_number( $kept, $n, $digits_kept ) ) { return true; }
+            }
         }
-        // 2) Mirrored filter — a catalog/knowledge module may answer for an id.
-        $v = apply_filters( 'zdz_item_documents_from', null, $id, $item );
-        if ( is_string( $v ) && $v !== '' ) {
-            return strtolower( $v ) === 'knowledge';
-        }
-        // 3) Receipts-local override (bool) for tenants without the C3 attribute.
-        $v2 = apply_filters( 'zrcpt_material_documents_from_knowledge', null, $id, $item );
-        if ( is_bool( $v2 ) ) {
-            return $v2;
-        }
-        // Fail-safe default: self-documented (no knowledge pull).
         return false;
     }
 
     /**
-     * The canonical material keys for the writer's allowlist: the Item Engine ids of
-     * the detected supplemental items. Catalog-driven — NO hardcoded key list.
+     * The receipt that is for an invoice, by the invoice's number: its list of numbers, or the single one.
      *
-     * @param array $detected Result of detect_supplemental_materials().
-     * @return string[] item ids.
-     */
-    private function canonical_material_keys( array $detected ): array {
-        $keys = [];
-        foreach ( (array) ( $detected['items'] ?? [] ) as $item ) {
-            $id = is_array( $item ) ? (string) ( $item['id'] ?? '' ) : '';
-            if ( $id !== '' ) {
-                $keys[] = $id;
-            }
-        }
-        return array_values( array_unique( $keys ) );
-    }
-
-    /**
-     * Build the "additional items" prompt block for the writer. Detects supplemental
-     * catalog items from the job text, pulls any authoritative spec text from a
-     * knowledge source via the neutral `zrcpt_materials_context` filter (ships
-     * returning '' — a knowledge module registers on it), and instructs the writer to
-     * document each detected item briefly and ONLY from supported detail. Returns
-     * '' when nothing applies (empty catalog / nothing detected).
-     *
-     * @param array  $lines         Billing line items.
-     * @param array  $install_notes Install notes (array of {content}|string).
-     * @param string $extra_text    Any extra text (reference, description).
-     */
-    private function build_supplemental_materials_block( array $lines, array $install_notes = [], string $extra_text = '' ): string {
-        // Keep LINE-ITEM text and NOTE text SEPARATE. Line items are
-        // the evidence for what was installed; notes/reference/description may only
-        // enrich a line-evidenced item, never introduce one.
-        $line_parts = [];
-        foreach ( $lines as $ln ) {
-            if ( is_array( $ln ) ) {
-                $line_parts[] = (string) ( $ln['name'] ?? '' ) . ' ' . (string) ( $ln['description'] ?? '' );
-            } else {
-                $line_parts[] = (string) $ln;
-            }
-        }
-        $note_parts = [ $extra_text ];
-        foreach ( $install_notes as $n ) {
-            $note_parts[] = is_array( $n ) ? (string) ( $n['content'] ?? '' ) : (string) $n;
-        }
-        $line_text = trim( implode( ' ', array_filter( $line_parts ) ) );
-        $note_text = trim( implode( ' ', array_filter( $note_parts ) ) );
-        if ( $line_text === '' ) {
-            return '';
-        }
-
-        $detected = $this->detect_supplemental_materials( $line_text, $note_text );
-        if ( empty( $detected['tags'] ) ) {
-            // Diagnostic — makes a wrong/absent render diagnosable from the log.
-            error_log( 'ZRCPT materials: keys=[] line_evidenced=no knowledge=no' );
-            return '';
-        }
-
-        // Explicit, machine-readable allowlist of what to document (catalog ids).
-        $material_keys = $this->canonical_material_keys( $detected );
-
-        // Pull external spec knowledge ONLY for a class that DOCUMENTS
-        // FROM knowledge (a fitted part). A self-documented class (a consumable) never
-        // triggers a knowledge query, so a consumable's tag can't drag in a part
-        // manufacturer's guideline. When nothing is knowledge-documented the
-        // context stays '' and the writer documents the item(s) generically.
-        $context = '';
-        if ( ! empty( $detected['knowledge'] ) ) {
-            $query = 'Supplemental materials specification: ' . implode( ', ', $detected['tags'] )
-                   . ' approved product specification and applicable standard.';
-            $cache_key = 'zrcpt_matctx_' . md5( $query );
-            $context   = get_transient( $cache_key );
-            if ( ! is_string( $context ) || $context === '' ) {
-                $context = (string) apply_filters( 'zrcpt_materials_context', '', $query, $detected );
-                if ( $context !== '' ) {
-                    set_transient( $cache_key, $context, HOUR_IN_SECONDS );
-                }
-            }
-        }
-
-        // Diagnostic: keys / whether knowledge was pulled / tags.
-        error_log( sprintf(
-            'ZRCPT materials: keys=[%s] line_evidenced=yes knowledge=%s vault=%s tags=[%s]',
-            implode( ',', $material_keys ),
-            ! empty( $detected['knowledge'] ) ? 'Y' : 'N',
-            ( $context !== '' ) ? 'Y' : 'N',
-            implode( ',', $detected['tags'] )
-        ) );
-
-        // Build the block. Even without a knowledge source we still tell the writer
-        // WHAT was detected so it can note it conservatively.
-        $block  = "\n=== Additional items (not the primary product) ===\n";
-        $block .= "ZRCPT_MATERIALS: " . implode( ', ', $material_keys ) . "\n";
-        $block .= "(Authoritative detected-items list. Document ONLY these as additional items and "
-                . "name no extra manufacturer beyond them. Do NOT infer any product or brand from the "
-                . "reference text below — that text is for specifications only.)\n";
-        $block .= "This job also involved the following item(s) beyond the primary product, detected "
-                . "from the billing line items and the technician's install notes: "
-                . implode( '; ', $detected['tags'] ) . ".\n";
-        $block .= "Document each one BRIEFLY: its name, any applicable standard or specification the "
-                . "reference material below supports, and a one-line reason it was used. Keep it shorter "
-                . "than the primary product's write-up.\n";
-        $block .= "Use ONLY the authoritative details from the reference material below. If a specific "
-                . "product, part number, or standard is not supported there, describe the item generically "
-                . "rather than inventing one. Do not show prices on the receipt.\n";
-
-        if ( $context !== '' ) {
-            $block .= "--- BEGIN SPEC REFERENCE (specifications only; NOT a list of what was installed) ---\n";
-            $block .= $context . "\n";
-            $block .= "--- END SPEC REFERENCE ---\n";
-        } else {
-            $block .= "(No reference material available — describe the detected items generically and "
-                    . "conservatively, without specific product numbers or standards.)\n";
-        }
-
-        return $block;
-    }
-
-    /* =====================================================================
-       INVOICE-ONLY FLOW + RECEIPT CROSS-CHECK (v3.3.0)
-
-       Rules:
-         • A receipt can ONLY be generated from INVOICES. Estimates are
-           proposals — they may appear in lookup as informational, but are
-           never selectable and the generate handler hard-refuses them.
-         • Cross-check against receipts we already published: each candidate
-           invoice is checked against existing 'zrcpt_receipt' posts. An
-           invoice already on a receipt is NOT suggested (one invoice → one
-           receipt today) but can be used with an explicit override.
-         • When several invoices match a customer, the tech can pick one or
-           COMBINE several into a single receipt; merged provenance is saved.
-
-       Future-proofing: the receipt↔invoice link is stored as a LIST
-       (_fb_doc_numbers) and the cross-check is a query, not a unique
-       constraint — so a later "split one invoice across multiple receipts"
-       (e.g. property-manager per-unit, or differing product-category
-       receipt types) needs no schema change, only relaxing the gate.
-       ===================================================================== */
-
-    /**
-     * Find an existing published receipt that already references a given
-     * FreshBooks invoice/estimate number. Matches both the legacy single
-     * _fb_doc_number meta and the v3.3.0 _fb_doc_numbers list (merged receipts).
-     *
-     * @param string|int $number Invoice/estimate number (any format; normalized to digits).
-     * @return array|null { post_id, permalink, title } or null if none.
+     * @param string|int $number Invoice number, as the billing system writes it.
+     * @return array|null { post_id, permalink, title, exact, before, material } or null if none. 'exact' is false when the receipt keeps
+     *                    only the digits of its numbers, and these are the same: it can be another invoice's.
      */
     public function receipt_for_invoice( $number ) {
-        $digits = preg_replace( '/[^0-9]/', '', (string) $number );
-        if ( $digits === '' ) { return null; }
+        $number = ZRCPT_Guards::doc_number( $number );
+        if ( $number === '' ) { return null; }
 
-        // Legacy single-number meta.
-        $q = new \WP_Query( [
+        $asked = array_values( array_unique( [ $number, (string) preg_replace( '/[^0-9]/', '', $number ) ] ) );
+        $q     = new \WP_Query( [
             'post_type'      => self::POST_TYPE,
             'post_status'    => [ 'publish', 'private', 'draft' ],
-            'posts_per_page' => 1,
+            'posts_per_page' => 50,
             'fields'         => 'ids',
             'no_found_rows'  => true,
             'meta_query'     => [
                 'relation' => 'OR',
-                [ 'key' => '_fb_doc_number', 'value' => $digits, 'compare' => '=' ],
-                // The list meta stores each number as its own row (add_post_meta
-                // per number), so a plain '=' match also finds merged receipts.
-                [ 'key' => '_fb_doc_numbers', 'value' => $digits, 'compare' => '=' ],
+                [ 'key' => '_fb_doc_number', 'value' => $asked, 'compare' => 'IN' ],
+                [ 'key' => '_fb_doc_numbers', 'value' => $asked, 'compare' => 'IN' ],
             ],
         ] );
 
-        if ( empty( $q->posts ) ) { return null; }
-        $pid = (int) $q->posts[0];
-        return [
-            'post_id'   => $pid,
-            'permalink' => get_permalink( $pid ),
-            'title'     => get_the_title( $pid ),
-        ];
+        foreach ( [ true, false ] as $exact ) {
+            foreach ( array_map( 'intval', (array) $q->posts ) as $receipt_id ) {
+                if ( self::is_for( $receipt_id, [ $number ], $exact ) ) {
+                    return [
+                        'post_id'   => $receipt_id,
+                        'permalink' => get_permalink( $receipt_id ),
+                        'title'     => get_the_title( $receipt_id ),
+                        'exact'     => $exact,
+                        'before'    => count( array_filter( (array) get_post_meta( $receipt_id, self::BEFORE_META, true ) ) ), // how many before photos it has
+                        'material'  => array_filter( (array) get_post_meta( $receipt_id, ZRCPT_Grades::META, true ), 'is_array' ), // the grade and colour picked for it
+                    ];
+                }
+            }
+        }
+        return null;
     }
 
     /**
-     * Enrich a list of FreshBooks lookup matches for the invoice-only flow:
-     *   • is_invoice    — true for invoices (the only selectable type).
-     *   • selectable    — invoices that are NOT already receipted.
-     *   • receipted     — { post_id, permalink, title } if already on a receipt.
-     *   • suggested     — pre-select hint: unreceipted invoices.
-     * Estimates are kept (informational) but marked is_invoice=false /
-     * selectable=false with a reason. Sorts invoices first, newest first.
+     * The receipts these customers of the billing system have, the newest first: at most 25. A receipt made before its
+     * customer was kept (_fb_customer_id) is not among them.
+     *
+     * @param string[] $customer_ids
+     * @return array<int,array{post_id:int,customer_id:string,permalink:string,address:string,install_date:string,created:string,invoices:string[]}>
+     */
+    public function receipts_for_customers( array $customer_ids ): array {
+        $customer_ids = array_values( array_unique( array_filter( array_map( static function ( $c ) { return trim( (string) $c ); }, $customer_ids ), 'strlen' ) ) );
+        if ( ! $customer_ids ) {
+            return [];
+        }
+        $ids = get_posts( [
+            'post_type'      => self::POST_TYPE,
+            'post_status'    => [ 'publish', 'private', 'draft' ],
+            'posts_per_page' => 25,
+            'orderby'        => 'date',
+            'order'          => 'DESC',
+            'fields'         => 'ids',
+            'no_found_rows'  => true,
+            'meta_query'     => [ [ 'key' => '_fb_customer_id', 'value' => $customer_ids, 'compare' => 'IN' ] ], // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+        ] );
+        $day = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y' ) : 'M j, Y';
+        $out = [];
+        foreach ( array_map( 'intval', (array) $ids ) as $pid ) {
+            $post  = get_post( $pid );
+            $out[] = [
+                'post_id'      => $pid,
+                'customer_id'  => (string) get_post_meta( $pid, '_fb_customer_id', true ),
+                'permalink'    => (string) get_permalink( $pid ),
+                'address'      => (string) get_post_meta( $pid, '_address_short', true ),
+                'install_date' => (string) get_post_meta( $pid, '_install_date', true ),
+                'created'      => $post ? (string) mysql2date( $day, (string) $post->post_date ) : '',
+                'invoices'     => self::numbers_of( $pid ),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * What the lookup found, with what may be done with each:
+     *   is_invoice   only an invoice can have a receipt
+     *   receipted    { post_id, permalink, title } of the receipt it has already, or null
+     *   selectable   an invoice without a receipt
+     *   suggested    ticked at first: the same, when it is the only one; of several, a person ticks theirs
+     *   reason       why one cannot be chosen
+     * Invoices first, the newest first.
      *
      * @param array $matches Raw matches from ZRCPT_FreshBooks::search().
      * @return array { matches, invoice_count, selectable_count, has_estimates_only }
@@ -5278,17 +5052,16 @@ final class ZRCPT_Receipt {
                 $existing = $this->receipt_for_invoice( $m['number'] ?? '' );
                 if ( $existing ) {
                     $m['receipted']  = $existing;
-                    $m['selectable'] = false;            // already receipted → not suggested
+                    $m['selectable'] = false;
                     $m['suggested']  = false;
-                    $m['reason']     = 'Already on an installation receipt.';
+                    $m['reason']     = 'This invoice has a receipt already.';
                 } else {
                     $m['receipted']  = null;
                     $m['selectable'] = true;
-                    $m['suggested']  = true;             // unreceipted invoice → suggest it
+                    $m['suggested']  = true;
                     $selectable_count++;
                 }
             } else {
-                // Estimate (or other) — informational only, never selectable.
                 $m['receipted']  = null;
                 $m['selectable'] = false;
                 $m['suggested']  = false;
@@ -5298,8 +5071,11 @@ final class ZRCPT_Receipt {
             }
             $out[] = $m;
         }
+        if ( $selectable_count > 1 ) {
+            // Ticked for them, the one somebody taps would be the one left out of the receipt.
+            $out = array_map( static function ( $m ) { $m['suggested'] = false; return $m; }, $out );
+        }
 
-        // Sort: invoices first, then by number descending (newest-ish first).
         usort( $out, function ( $a, $b ) {
             $ai = ! empty( $a['is_invoice'] ) ? 0 : 1;
             $bi = ! empty( $b['is_invoice'] ) ? 0 : 1;
@@ -5318,30 +5094,21 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       v3.6.0 — APPROVE & SEND
+       APPROVE & SEND
        ---------------------------------------------------------------------
-       The receipt generator preps everything; the human who made the receipt
-       is the one accountable for it being correct. So before a receipt can go
-       to the customer, the signed-in user must PREVIEW it (scroll the whole
-       thing) and click "I approve". That click is their sign-off — we capture
-       who, when, from what IP/user-agent, and a hash of the EXACT receipt HTML
-       they saw, so there's durable providence that they approved THIS content.
+       Whoever makes a receipt answers for it: they scroll through all of it
+       and approve it before it can go to the customer. The approval keeps who,
+       when, from which address and browser, and a hash of the exact page they
+       saw; a page that changes needs a new one.
 
-       Approving does NOT send (today). Sending is a second, deliberate action
-       in History, and is only permitted once a receipt is approved. The
-       auto-send-on-approve path is built but gated off behind a filter, so it
-       can be switched on later without a rewrite.
+       Approving sends nothing. Sending is a step of its own in History (the
+       filter zrcpt_auto_send_on_approve joins the two).
        ===================================================================== */
 
-    /**
-     * Shared guard for the approve/send/detail endpoints: valid nonce + the
-     * same dual-RBAC the rest of the widget uses (WP admin OR a Zorderz
-     * app role). Returns the current user id on success; emits JSON error and
-     * exits otherwise.
-     */
+    /** The nonce, and who may use Receipts. The person's id, or the request ends here. */
     private function approve_send_guard(): int {
         check_ajax_referer( self::NONCE_ACTION, 'nonce' );
-        if ( ! self::user_can_access() ) { // v3.6.9 (H1): real app-access, not blanket zdz_access_app
+        if ( ! self::user_can_access() ) {
             wp_send_json_error( [ 'message' => 'You are not allowed to do that.' ] );
         }
         $uid = get_current_user_id();
@@ -5351,16 +5118,13 @@ final class ZRCPT_Receipt {
         return (int) $uid;
     }
 
-    /** Validate that $post_id is one of our receipts; emit error + exit if not. */
+    /** One of our receipts that this person may act on, or the request ends here. */
     private function require_receipt_post( $post_id ): \WP_Post {
         $post_id = (int) $post_id;
         $post = $post_id ? get_post( $post_id ) : null;
         if ( ! $post || $post->post_type !== self::POST_TYPE ) {
             wp_send_json_error( [ 'message' => 'Receipt not found.' ] );
         }
-        // v3.6.9 (H3): per-receipt ownership. Only the creator (or an admin) may
-        // read the PII detail of / approve / send / mutate this receipt, so an
-        // authorized user can't act on another user's receipt by post_id.
         if ( ! self::current_user_can_manage_receipt( (int) $post->ID ) ) {
             wp_send_json_error( [ 'message' => 'You are not allowed to act on this receipt.' ], 403 );
         }
@@ -5381,9 +5145,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Read the current approval state of a receipt into a plain array the JS
-     * can branch on. `approved` and `sent` are the two booleans the UI cares
-     * about; the rest is the human-readable audit detail.
+     * Where a receipt stands: approved, sent, and by whom and when, in words.
      */
     public function get_approval_state( int $post_id ): array {
         $approved_at = (string) get_post_meta( $post_id, '_approved_at', true );
@@ -5393,14 +5155,10 @@ final class ZRCPT_Receipt {
         $approved = ( $approved_at !== '' );
         $sent     = ( $sent_at !== '' );
 
-        // "Approved by you" if the current user is the approver — a small nicety
-        // for the History list.
         $by_uid   = (int) get_post_meta( $post_id, '_approved_by_user_id', true );
         $is_me    = ( $by_uid && $by_uid === get_current_user_id() );
 
-        // v3.8.0 — when a SENT receipt is redone, ajax_generate archives the old
-        // send timestamp here. Non-empty means: an OLDER version reached the
-        // customer, and the current (redone) version has NOT gone out yet.
+        // Made again after it was sent: the customer has the page as it was then, and not this one yet.
         $prev_sent = (string) get_post_meta( $post_id, '_prev_sent_at', true );
 
         return [
@@ -5411,18 +5169,20 @@ final class ZRCPT_Receipt {
             'sent'            => $sent,
             'sent_at'         => $sent_at ? mysql2date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y g:i a' ) : 'M j, Y g:i a' ), $sent_at ) : '',
             'prev_sent_at'    => ( ! $sent && $prev_sent !== '' ) ? mysql2date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y g:i a' ) : 'M j, Y g:i a' ), $prev_sent ) : '',
-            // Whether we even CAN send: a verified customer email must exist.
             'can_send'        => ( get_post_meta( $post_id, '_customer_email', true ) !== '' ),
         ];
     }
 
+    /** What a reviewer has to look at about the materials of a stored receipt, for the person who asks. @return string[] */
+    private function material_checks( int $post_id ): array {
+        $kept = array_filter( (array) get_post_meta( $post_id, ZRCPT_Grades::LOOK_META, true ), 'is_array' );
+        $may  = $kept ? ZRCPT_Grades::may_see( get_current_user_id() ) : [];
+        return array_merge( [], ...array_map( static function ( $m ) use ( $may ) { return ZRCPT_Grades::checks( $m, $may ); }, array_values( $kept ) ) );
+    }
+
     /**
-     * AJAX: zrcpt_receipt_detail
-     * Returns one receipt's stored HTML (for the in-modal preview the approver
-     * must scroll through) plus its current approval/send state and a few
-     * display fields. The receipt HTML is the saved `_receipt_html` — exactly
-     * what the customer-facing page renders — so the approver reviews the real
-     * thing. The customer email is deliberately NOT included.
+     * zrcpt_receipt_detail: one receipt for Review & Approve. The page is the stored one, which the customer will see, and
+     * the customer's email address is not in the answer.
      */
     public function ajax_receipt_detail() {
         $this->approve_send_guard();
@@ -5442,34 +5202,24 @@ final class ZRCPT_Receipt {
             'install_date'=> (string) get_post_meta( $post_id, '_install_date', true ),
             'permalink'   => get_permalink( $post_id ),
             'html'        => $html,
-            // v3.6.4 — the ordered photo URLs in this receipt, so the Review &
-            // Approve UI can show a removable thumbnail for each (the source of
-            // truth is the receipt's own JS images[] array; see extract).
             'photos'      => $this->extract_receipt_photos( $html ),
             'state'       => $this->get_approval_state( $post_id ),
-        ] );
+            // what to look at before approving, as far as this account may know where it comes from
+            'warnings'    => $this->material_checks( $post_id ),
+        ] + $this->review_photo_view( $post_id, $html ) );
     }
 
     /**
-     * AJAX: zrcpt_remove_photos  (v3.6.4)
-     * Remove one or more photos from a receipt during Review & Approve. The
-     * reviewer taps the ✕ on a photo in the preview and confirms; we drop that
-     * image from the stored _receipt_html (gallery items + the JS images[] array
-     * + the "View N Installation Photos" count) and from _source_media_ids, then
-     * re-save. This is receipt-only — the photo stays in the shared media
-     * library. Editing the HTML naturally changes its hash, so any prior
-     * approval is invalidated and the reviewer re-approves the updated receipt
-     * (the modal reloads the fresh version and re-arms the gate).
+     * zrcpt_remove_photos: take photos off a receipt in Review & Approve. They stay in the media library. The page
+     * changes, so it needs a new approval.
      *
-     * Input: post_id, urls[] (the exact image src values to remove). We match by
-     * URL so re-indexing is unambiguous even if the client's order drifted.
+     * Input: post_id, urls[] (the photos, by their address in the stored page).
      */
     public function ajax_remove_photos() {
         $this->approve_send_guard();
         $post = $this->require_receipt_post( $_POST['post_id'] ?? 0 );
         $post_id = (int) $post->ID;
 
-        // Accept urls as a JSON array or a urls[] form array.
         $remove = [];
         if ( isset( $_POST['urls'] ) && is_array( $_POST['urls'] ) ) {
             $remove = array_map( 'strval', wp_unslash( $_POST['urls'] ) );
@@ -5477,7 +5227,6 @@ final class ZRCPT_Receipt {
             $decoded = json_decode( wp_unslash( (string) $_POST['urls'] ), true );
             if ( is_array( $decoded ) ) { $remove = array_map( 'strval', $decoded ); }
         }
-        // Normalize: trim, drop empties, de-dupe.
         $remove = array_values( array_unique( array_filter( array_map( 'trim', $remove ) ) ) );
         if ( empty( $remove ) ) {
             wp_send_json_error( [ 'message' => 'No photos were selected to remove.' ] );
@@ -5503,20 +5252,17 @@ final class ZRCPT_Receipt {
         if ( $removed_count <= 0 ) {
             wp_send_json_error( [ 'message' => 'Those photos are not on this receipt (it may have changed). Please reopen and try again.' ] );
         }
-        // Guard: never strip the gallery to nothing — a receipt with zero photos
-        // reads as broken. Require at least one to remain.
+        // A receipt keeps at least one photo.
         if ( empty( $kept ) ) {
             wp_send_json_error( [ 'message' => 'You can’t remove every photo: a receipt needs at least one. Leave one photo, or regenerate the receipt instead.' ] );
         }
 
-        // Rebuild the three photo-bearing regions of the stored HTML from $kept.
         $new_html = $this->rewrite_receipt_photos( $html, $kept );
         if ( $new_html === null || $new_html === $html ) {
             wp_send_json_error( [ 'message' => 'Could not update the receipt photos. Please regenerate the receipt.' ] );
         }
 
-        // Keep the appended full-size gallery in sync with the removal
-        // (the paid panel and everything else are left untouched). Idempotent.
+        // The full-size photos follow; the invoice panel stays as it is.
         if ( class_exists( 'ZRCPT_Finalize' ) ) {
             $new_html = ZRCPT_Finalize::refresh_fullsize_gallery( $new_html, $kept );
             $new_html = ZRCPT_Finalize::sanitize( $new_html );
@@ -5524,15 +5270,9 @@ final class ZRCPT_Receipt {
 
         $this->store_receipt_html( $post_id, $new_html, false );
 
-        // Keep _source_media_ids consistent: drop the rows whose file_url was
-        // removed (best-effort — these ids power provenance, not the rendered
-        // gallery, so a mismatch is harmless but we keep them tidy).
         $this->prune_source_media_ids( $post_id, $remove );
 
-        // Removing content changes the approval surface. Clear any prior approval
-        // so the reviewer must re-approve the updated receipt (the modal reloads
-        // the fresh HTML and re-arms the scroll/checkbox gate, exactly as for a
-        // regenerated receipt). We keep the _approval_log history intact.
+        // The page changed: it needs a new approval.
         $this->invalidate_approval( $post_id );
 
         error_log( sprintf(
@@ -5546,31 +5286,20 @@ final class ZRCPT_Receipt {
             'photos'        => $this->extract_receipt_photos( $new_html ),
             'removed_count' => $removed_count,
             'state'         => $this->get_approval_state( $post_id ),
-        ] );
+        ] + $this->review_photo_view( $post_id, $new_html ) );
     }
 
     /**
-     * AJAX: zrcpt_reorder_photos  (v3.6.6)
-     * Reorder the photos on a receipt during Review & Approve. The reviewer drags
-     * a photo to a new position in the receipt preview; we receive the FULL list
-     * of photo URLs in their new order and rebuild the stored _receipt_html in
-     * that order (gallery items + lightbox images[] + re-indexed openLightbox()).
-     * This is the same deterministic rewrite the remove path uses — just a
-     * different ordering of the same set.
+     * zrcpt_reorder_photos: put the photos of a receipt in another order in Review & Approve. The list must be the same
+     * photos, none added and none missing. The page changes, so it needs a new approval.
      *
-     * The submitted list MUST be a permutation of the receipt's current photos
-     * (same set, no additions/removals) — reordering never adds or drops a photo.
-     * Like every content edit, it invalidates any prior approval so the reviewer
-     * re-approves the updated receipt.
-     *
-     * Input: post_id, order[] (every current photo URL, in the new sequence).
+     * Input: post_id, order[] (every photo, by its address in the stored page).
      */
     public function ajax_reorder_photos() {
         $this->approve_send_guard();
         $post = $this->require_receipt_post( $_POST['post_id'] ?? 0 );
         $post_id = (int) $post->ID;
 
-        // Accept order as a JSON array or an order[] form array.
         $order = [];
         if ( isset( $_POST['order'] ) && is_array( $_POST['order'] ) ) {
             $order = array_map( 'strval', wp_unslash( $_POST['order'] ) );
@@ -5593,17 +5322,13 @@ final class ZRCPT_Receipt {
             wp_send_json_error( [ 'message' => 'No photos found on this receipt.' ] );
         }
 
-        // The submitted order must be a PERMUTATION of the current photos: the
-        // same set, just rearranged. This rejects a stale/mismatched client
-        // (e.g. a photo was removed in another tab) and guarantees reordering
-        // never silently adds or drops a photo. Compare as multisets via sort.
+        // The same photos: one may have been taken off in another tab.
         $a = $current; $b = $order;
         sort( $a ); sort( $b );
         if ( $a !== $b ) {
             wp_send_json_error( [ 'message' => 'The photo set changed since you opened it. Please reopen the receipt and try again.' ] );
         }
 
-        // No-op if the order didn't actually change.
         if ( $order === $current ) {
             wp_send_json_success( [
                 'post_id'   => $post_id,
@@ -5611,16 +5336,15 @@ final class ZRCPT_Receipt {
                 'photos'    => $current,
                 'reordered' => false,
                 'state'     => $this->get_approval_state( $post_id ),
-            ] );
+            ] + $this->review_photo_view( $post_id, $html ) );
         }
 
-        // Rebuild the photo regions in the new order (same rewrite as remove).
         $new_html = $this->rewrite_receipt_photos( $html, $order );
         if ( $new_html === null || $new_html === $html ) {
             wp_send_json_error( [ 'message' => 'Could not reorder the receipt photos. Please regenerate the receipt.' ] );
         }
 
-        // Re-order the appended full-size gallery to match (idempotent).
+        // The full-size photos follow.
         if ( class_exists( 'ZRCPT_Finalize' ) ) {
             $new_html = ZRCPT_Finalize::refresh_fullsize_gallery( $new_html, $order );
             $new_html = ZRCPT_Finalize::sanitize( $new_html );
@@ -5628,9 +5352,6 @@ final class ZRCPT_Receipt {
 
         $this->store_receipt_html( $post_id, $new_html, false );
 
-        // Reordering changes the approval surface (the order of photos the
-        // approver signs off on), so clear any prior approval — consistent with
-        // removal. The modal reloads the fresh HTML and re-arms the gate.
         $this->invalidate_approval( $post_id );
 
         error_log( sprintf(
@@ -5644,15 +5365,12 @@ final class ZRCPT_Receipt {
             'photos'    => $this->extract_receipt_photos( $new_html ),
             'reordered' => true,
             'state'     => $this->get_approval_state( $post_id ),
-        ] );
+        ] + $this->review_photo_view( $post_id, $new_html ) );
     }
 
     /**
-     * v3.6.4 — Extract the ordered list of installation-photo URLs from a stored
-     * receipt HTML. The canonical source is the receipt's own lightbox array
-     * (`const images = [ 'a', 'b', ... ];`), which is exactly what the gallery
-     * renders and what the customer page uses. Falls back to scraping the
-     * .gallery <img src> values if the array isn't found.
+     * The photos of a stored page, in order. A page made on a site that had 2.1 or older lists them in its script
+     * (`const images = [ 'a', 'b' ];`); every other page has them in its gallery.
      *
      * @param string $html Stored _receipt_html.
      * @return string[] Photo URLs, in order.
@@ -5660,10 +5378,8 @@ final class ZRCPT_Receipt {
     private function extract_receipt_photos( string $html ): array {
         if ( $html === '' ) { return []; }
 
-        // Primary: the JS images array.
         if ( preg_match( '/const\s+images\s*=\s*\[(.*?)\]\s*;/s', $html, $m ) ) {
             $inner = $m[1];
-            // Capture single- or double-quoted URL string literals.
             if ( preg_match_all( '/([\'"])(.*?)\1/s', $inner, $um ) ) {
                 $urls = array_map( function ( $u ) { return html_entity_decode( $u ); }, $um[2] );
                 $urls = array_values( array_filter( array_map( 'trim', $urls ) ) );
@@ -5671,7 +5387,6 @@ final class ZRCPT_Receipt {
             }
         }
 
-        // Fallback: gallery <img src> values.
         if ( preg_match( '/<div class="gallery">(.*?)<\/div>\s*<div class="gallery-note">/s', $html, $gm ) ) {
             if ( preg_match_all( '/<img[^>]+src="([^"]+)"/i', $gm[1], $im ) ) {
                 return array_values( array_filter( array_map( 'trim', array_map( 'html_entity_decode', $im[1] ) ) ) );
@@ -5681,31 +5396,26 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.6.4 — Rewrite the photo-bearing regions of a stored receipt HTML so it
-     * shows exactly $kept (ordered). Rebuilds: (1) the .gallery items with
-     * correctly re-indexed openLightbox(i) handlers, (2) the JS `const images`
-     * array, and (3) the "View N Installation Photos" count in the CTA. Returns
-     * the new HTML, or null if the gallery couldn't be located.
+     * The stored page with exactly these photos, in this order: its gallery, the list in the script of an older page,
+     * and the number in the link down to the photos. Null when the page has no gallery.
      *
      * @param string   $html Stored HTML.
      * @param string[] $kept Ordered URLs to keep.
      * @return string|null
      */
     private function rewrite_receipt_photos( string $html, array $kept ): ?string {
-        // (1) Rebuild the gallery items (div.gallery-item > img). The page's lightbox
-        // comes from the receipt script file, which opens any .gallery-item photo, so no
-        // inline handler is written.
+        // (1) The gallery. The page's script file opens any .gallery-item photo larger, so none carries a handler.
         $items = '';
         foreach ( array_values( $kept ) as $i => $url ) {
             $u = esc_url( $url );
             $items .= '            <div class="gallery-item">' . "\n";
-            $items .= '                <img src="' . $u . '" alt="Installation photo ' . ( $i + 1 ) . '" loading="eager">' . "\n";
+            /* translators: %d: photo number */
+            $items .= '                <img src="' . $u . '" alt="' . esc_attr( sprintf( __( 'Photo %d', 'zorderz' ), $i + 1 ) ) . '" loading="eager">' . "\n";
             $items .= '            </div>' . "\n";
         }
         $gallery_new = '<div class="gallery">' . "\n" . $items . '        </div>';
         $replaced = preg_replace(
             '/<div class="gallery">.*?<\/div>(\s*<div class="gallery-note">)/s',
-            // Preserve the trailing gallery-note opener captured in group 1.
             $this->pcre_safe( $gallery_new ) . '$1',
             $html,
             1,
@@ -5716,9 +5426,8 @@ final class ZRCPT_Receipt {
         }
         $html = $replaced;
 
-        // (2) Rebuild the JS images array.
+        // (2) The list in an older page's script.
         $entries = implode( ",\n            ", array_map( function ( $u ) {
-            // Single-quoted JS string; escape backslashes and single quotes.
             return "'" . str_replace( [ '\\', "'" ], [ '\\\\', "\\'" ], $u ) . "'";
         }, array_values( $kept ) ) );
         $images_new = 'const images = [' . "\n            " . $entries . "\n        ];";
@@ -5729,8 +5438,10 @@ final class ZRCPT_Receipt {
             1
         );
 
-        // (3) Update the photo-count in the CTA: "View N Installation Photos".
+        // (3) The number in the link down to the photos. A page made on a site that had 2.1 or older has it in the words
+        //     "View N Installation Photos".
         $n = count( $kept );
+        $html = preg_replace( '/(<span class="photo-count">)\d+(<\/span>)/', '${1}' . $n . '${2}', (string) $html, 1 );
         $html = preg_replace(
             '/(View\s+)\d+(\s+Installation Photos)/',
             '${1}' . $n . '${2}',
@@ -5747,9 +5458,7 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * v3.6.4 — Drop removed photos from _source_media_ids by resolving each
-     * stored ZDZ_User_Media row's file_url and matching the removed URLs. Pure
-     * housekeeping (provenance), never fatal.
+     * Take the removed photos off the receipt's own list of library photos (_source_media_ids).
      *
      * @param int      $post_id
      * @param string[] $removed_urls
@@ -5758,14 +5467,13 @@ final class ZRCPT_Receipt {
         $ids = get_post_meta( $post_id, '_source_media_ids', true );
         if ( ! is_array( $ids ) || empty( $ids ) ) { return; }
         if ( ! class_exists( 'ZDZ_User_Media' ) || ! method_exists( 'ZDZ_User_Media', 'get_by_id' ) ) {
-            return; // can't resolve urls → leave ids as-is (harmless)
+            return;
         }
         $removed_set = array_fill_keys( array_map( 'trim', $removed_urls ), true );
         $kept_ids = [];
         foreach ( $ids as $mid ) {
             $row = ZDZ_User_Media::get_by_id( (int) $mid );
             $url = is_array( $row ) ? trim( (string) ( $row['file_url'] ?? '' ) ) : '';
-            // Keep the id unless its file_url was one of the removed photos.
             if ( $url !== '' && isset( $removed_set[ $url ] ) ) { continue; }
             $kept_ids[] = (int) $mid;
         }
@@ -5773,7 +5481,7 @@ final class ZRCPT_Receipt {
     }
 
     /* =====================================================================
-       STORED HTML — sanitized at every write, gated before it is public
+       THE STORED PAGE: sanitized whenever it is written, checked before it is shown
        ===================================================================== */
 
     /** Is the stored page marked as cleaned by the current sanitizer revision? */
@@ -5803,10 +5511,9 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Sanitize a stored receipt that is not marked (saved by an older build, or by an older
-     * sanitizer revision) and store it. Used when such a receipt is opened for review,
-     * approved or served. An empty result is stored too: the page had nothing safe to show
-     * (the public link then 404s). Returns the HTML to use.
+     * Sanitize a stored receipt that has no mark of the current sanitizer (a site that had an earlier release has such
+     * pages) and store it: when it is opened for review, approved, or shown. An empty result is stored too: nothing on
+     * the page was safe to show, and its link then answers "not found". Returns the page to use.
      */
     private function sanitize_stored_receipt( int $post_id, string $html ): string {
         $new = class_exists( 'ZRCPT_Finalize' ) ? ZRCPT_Finalize::sanitize( $html ) : '';
@@ -5821,8 +5528,8 @@ final class ZRCPT_Receipt {
 
     /**
      * May this request see the public receipt page? Signed-in users with Receipts access:
-     * always. Everyone else: only once the receipt was approved or sent (now, or before a
-     * redo), or when it predates the approval flow (made before the rule first ran).
+     * always. Everyone else: only once the receipt was approved or sent (as it is now, or as it was before it was made
+     * again), or when it is older than the approval rule.
      * Filter: zrcpt_public_view_allowed( $allowed, $post_id ) — it may only narrow: a filter
      * cannot open an unapproved receipt to the public.
      */
@@ -5861,26 +5568,46 @@ final class ZRCPT_Receipt {
         return ( false === $stored ) ? $now : null;
     }
 
+    /** On a receipt that came from another site (Company Data): what approval_mark() said there. */
+    const RULE_SINCE = '_approval_rule_since';
+    const RULE_HOLDS = 'approval';
+
     /**
-     * Created and last changed before the install's approval cutoff, and never reviewed.
-     * The cutoff is the moment the approval rule first ran (maybe_set_approval_cutoff()),
-     * so links shared before an upgrade stay working and new ones need an approval. With
-     * an empty cutoff nothing predates the flow and every receipt needs an approval.
+     * Created and last changed before the approval rule began, and never reviewed: its link was shared before there was a
+     * rule, and stays working. The rule began here when it first ran (maybe_set_approval_cutoff()); with an empty cutoff
+     * nothing predates it and every receipt needs an approval.
      */
     private function predates_approval_flow( int $post_id ): bool {
+        return self::RULE_HOLDS !== self::approval_mark( $post_id );
+    }
+
+    /**
+     * What a receipt takes along to another site: when the rule began, for one that predates it, and RULE_HOLDS for every
+     * other. A receipt that came with such a mark is judged by it: the moment the rule began here says nothing about a
+     * receipt made somewhere else, and every one of those is older.
+     */
+    public static function approval_mark( int $post_id ): string {
+        $date   = '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D';
         $cutoff = trim( (string) get_option( 'zrcpt_approval_cutoff_gmt', '' ) );
-        if ( ! preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $cutoff ) ) {
-            return false;
+        if ( ! preg_match( $date, $cutoff ) ) {
+            return self::RULE_HOLDS;
+        }
+        $came = (string) get_post_meta( $post_id, self::RULE_SINCE, true );
+        if ( '' !== $came ) {
+            if ( ! preg_match( $date, $came ) ) {
+                return self::RULE_HOLDS;
+            }
+            $cutoff = $came;
         }
         $log = get_post_meta( $post_id, '_approval_log', true );
         if ( is_array( $log ) && ! empty( $log ) ) {
-            return false;
+            return self::RULE_HOLDS;
         }
         $post = get_post( $post_id );
-        if ( ! $post ) {
-            return false;
+        if ( ! $post || ! self::before_cutoff( (string) ( $post->post_date_gmt ?? '' ), (string) ( $post->post_modified_gmt ?? '' ), $cutoff ) ) {
+            return self::RULE_HOLDS;
         }
-        return self::before_cutoff( (string) ( $post->post_date_gmt ?? '' ), (string) ( $post->post_modified_gmt ?? '' ), $cutoff );
+        return $cutoff;
     }
 
     /** Pure: created before $cutoff, and not changed since (a redo moves the modified date). */
@@ -5932,15 +5659,13 @@ final class ZRCPT_Receipt {
         if ( $base === '' ) {
             return $html;
         }
-        $ver = rawurlencode( function_exists( 'zrcpt_asset_ver' ) ? zrcpt_asset_ver( 'assets/js/zrcpt-receipt.js' ) : self::VERSION );
+        $ver = rawurlencode( function_exists( 'zrcpt_asset_ver' ) ? zrcpt_asset_ver( 'assets/js/zrcpt-receipt.js' ) : ZRCPT_VERSION );
         return $html . "\n" . '<script src="' . esc_url( $base . 'zrcpt-receipt.js?ver=' . $ver ) . '" defer></script>' . "\n";
     }
 
     /**
-     * v3.6.4 — Invalidate any existing approval (used after the receipt content
-     * changes, e.g. photos removed). Clears the approval fields so the receipt
-     * reads as "Needs approval" and cannot be sent until re-approved, while
-     * preserving the _approval_log history.
+     * Take the approval back, because the page changed: the receipt needs a new one before it can be sent. The log of
+     * approvals (_approval_log) stays whole.
      *
      * @param int $post_id
      */
@@ -5954,22 +5679,15 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * AJAX: zrcpt_approve_receipt
-     * Records the signed-in user's affirmative sign-off on a receipt. The
-     * client must echo back the hash of the receipt HTML it actually displayed
-     * (a scroll-gated preview + an explicit "I have read and approved this"
-     * checkbox), and we verify it against the stored HTML so the approval is
-     * bound to THIS content — if the receipt is regenerated later, the old
-     * approval no longer matches and must be re-done.
+     * zrcpt_approve_receipt: the signed-in person approves a receipt. The page sends the hash of what it showed, and that
+     * must be the stored page's: the approval is for exactly that page.
      */
     public function ajax_approve_receipt() {
         $uid  = $this->approve_send_guard();
         $post = $this->require_receipt_post( $_POST['post_id'] ?? 0 );
         $post_id = (int) $post->ID;
 
-        // The affirmative-consent flag the UI sets only when BOTH the scroll-to-
-        // end gate and the confirmation checkbox are satisfied. Defense in depth:
-        // the button is disabled until then client-side; we re-require it here.
+        // The page sends it once the whole receipt was scrolled through and the box is ticked.
         $confirmed = isset( $_POST['confirm'] ) && in_array( (string) $_POST['confirm'], [ '1', 'true', 'on', 'yes' ], true );
         if ( ! $confirmed ) {
             wp_send_json_error( [ 'message' => 'Please confirm you have read and approved the receipt.' ] );
@@ -5984,19 +5702,13 @@ final class ZRCPT_Receipt {
         }
         $server_hash = hash( 'sha256', $html );
 
-        // Bind the approval to the exact content the user saw. The client sends
-        // the hash of the HTML it rendered; it must match what we have stored.
         $client_hash = isset( $_POST['html_hash'] ) ? preg_replace( '/[^a-f0-9]/i', '', (string) $_POST['html_hash'] ) : '';
         if ( $client_hash === '' || ! hash_equals( $server_hash, strtolower( $client_hash ) ) ) {
             wp_send_json_error( [ 'message' => 'The receipt changed since you opened it. Please re-open and review it again.' ] );
         }
 
-        // Sanitize again at approve (defense in depth for model-authored public HTML).
-        // The reviewer's echo-back was validated against exactly what they saw
-        // ($server_hash) above. Any active content left in the stored page is removed
-        // and the approval hash is bound to the sanitized page, so a prompt-injected
-        // payload a reviewer clicked through can never run on the public receipt URL.
-        // A clean receipt is unchanged, so this is a no-op in the normal case.
+        // Sanitized once more: nothing that can run is ever on a page the customer opens. A page that is clean already,
+        // as it should be, does not change.
         $clean = class_exists( 'ZRCPT_Finalize' ) ? ZRCPT_Finalize::sanitize( $html ) : $html;
         if ( $clean !== $html ) {
             error_log( 'ZRCPT APPROVE: the sanitizer removed active content from stored HTML for post ' . $post_id );
@@ -6006,8 +5718,6 @@ final class ZRCPT_Receipt {
             wp_send_json_error( [ 'message' => 'This receipt has no content that is safe to show.' ] );
         }
         $this->store_receipt_html( $post_id, $html, false );
-        // Bind the approval to what is actually SERVED (the sanitized HTML), so the
-        // send-time re-check compares like-for-like.
         $server_hash = hash( 'sha256', $html );
 
         $user = get_userdata( $uid );
@@ -6022,8 +5732,7 @@ final class ZRCPT_Receipt {
         update_post_meta( $post_id, '_approved_user_agent', sanitize_text_field( substr( (string) ( $_SERVER['HTTP_USER_AGENT'] ?? '' ), 0, 300 ) ) );
         update_post_meta( $post_id, '_approved_html_hash',  $server_hash );
 
-        // Append to an immutable-ish approval log (every approval event, in case
-        // a regenerate forces a re-approval — we keep the full history).
+        // Every approval stays in the log.
         $log = get_post_meta( $post_id, '_approval_log', true );
         if ( ! is_array( $log ) ) { $log = []; }
         $log[] = [
@@ -6040,12 +5749,10 @@ final class ZRCPT_Receipt {
             $post_id, $name, $uid, $now, $this->client_ip(), substr( $server_hash, 0, 12 )
         ) );
 
-        // v3.6.0 — Auto-send-on-approve is intentionally GATED OFF. A human has
-        // approved, so an automated system MAY take over — but today the shop
-        // wants send to stay a separate, deliberate click. Flip this filter to
-        // true (per-receipt $post_id available) to enable auto-send later; the
-        // send path below is already production-ready.
-        $auto_sent       = null;  // null unless the gated auto-send fired
+        zrcpt_usage( 'receipt_approved', $post_id, [ 'uid' => $uid ] );
+
+        // Sending is a click of its own, unless a business joins the two with this filter.
+        $auto_sent       = null;  // null: not tried
         $auto_send_error = '';
         if ( apply_filters( 'zrcpt_auto_send_on_approve', false, $post_id ) ) {
             $auto_result = $this->deliver_receipt_email( $post_id, $uid, true );
@@ -6062,17 +5769,13 @@ final class ZRCPT_Receipt {
             'message'         => 'Receipt approved. You can now send it to the customer.',
             'state'           => $this->get_approval_state( $post_id ),
             'auto_sent'       => $auto_sent,        // true | false | null
-            'auto_send_error' => $auto_send_error,  // '' unless auto-send was on and failed
+            'auto_send_error' => $auto_send_error,
         ] );
     }
 
     /**
-     * AJAX: zrcpt_send_receipt
-     * Emails the customer the link to their finished receipt. Hard requirements:
-     *   1) the receipt is APPROVED, and the approval still matches current HTML;
-     *   2) a VERIFIED customer email (from FreshBooks/Nutshell) exists.
-     * The approver never sees or types the address — we use only the verified
-     * one captured at generation time.
+     * zrcpt_send_receipt: email the customer the link to their receipt. It must be approved as it is now, and the
+     * customer's address must be on record in the billing system or the CRM: nobody sees or types it here.
      */
     public function ajax_send_receipt() {
         $uid  = $this->approve_send_guard();
@@ -6083,6 +5786,7 @@ final class ZRCPT_Receipt {
         if ( is_wp_error( $result ) ) {
             wp_send_json_error( [ 'message' => $result->get_error_message() ] );
         }
+        zrcpt_usage( 'receipt_sent', $post_id, [ 'uid' => $uid ] ); // here, where a person pressed Send: not for one its approval sent
         wp_send_json_success( [
             'message' => 'Receipt sent to the customer.',
             'state'   => $this->get_approval_state( $post_id ),
@@ -6090,19 +5794,15 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Core send routine, shared by the manual Send button and the (gated)
-     * auto-send-on-approve path. Enforces the approve-first and verified-email
-     * rules, sends via wp_mail() using the SAME From identity and HTML content
-     * type as the satisfaction-survey emails, logs the send, and mirrors it to
-     * Nutshell when a lead id is known.
+     * Send an approved receipt, from the business's own sender for documents (Business Profile), and log it.
      *
-     * @param int  $post_id Receipt post id.
-     * @param int  $uid     Acting user id (the approver / sender).
-     * @param bool $is_auto Whether this is the gated auto-send path.
+     * @param int  $post_id The receipt.
+     * @param int  $uid     Who sends it.
+     * @param bool $is_auto Sent by its approval (zrcpt_auto_send_on_approve).
      * @return true|\WP_Error
      */
     private function deliver_receipt_email( int $post_id, int $uid, bool $is_auto = false ) {
-        // ── 1) Must be approved, and the approval must still match the HTML ──
+        // 1) Approved, and the page is still the one that was approved.
         $approved_at = (string) get_post_meta( $post_id, '_approved_at', true );
         if ( $approved_at === '' ) {
             return new \WP_Error( 'not_approved', 'Approve the receipt before sending it.' );
@@ -6112,36 +5812,30 @@ final class ZRCPT_Receipt {
         if ( $html === '' ) {
             return new \WP_Error( 'no_html', 'This receipt has no content to send.' );
         }
-        // Always verify the approval is bound to the CURRENT content. If the
-        // stored hash is missing (should never happen — approval writes it
-        // atomically) OR it no longer matches, treat the approval as stale and
-        // require a fresh review. Fail closed: never send content the human
-        // didn't actually sign off on.
         if ( $approved_hash === '' || ! hash_equals( $approved_hash, hash( 'sha256', $html ) ) ) {
             return new \WP_Error( 'stale_approval', 'This receipt changed after it was approved. Please review and approve it again before sending.' );
         }
 
-        // ── 2) Verified customer email only (never typed, never from client) ──
+        // 2) The address on record.
         $to = sanitize_email( (string) get_post_meta( $post_id, '_customer_email', true ) );
         if ( $to === '' || ! is_email( $to ) ) {
-            return new \WP_Error( 'no_email', 'No verified customer email is on file for this job (from FreshBooks/Nutshell), so it cannot be sent automatically.' );
+            return new \WP_Error( 'no_email', 'Neither the billing system nor the CRM has an email address for this customer, so the receipt cannot be sent from here.' );
         }
 
         $first_name = $this->customer_first_name( (string) get_post_meta( $post_id, '_customer_name', true ) );
         $address    = (string) get_post_meta( $post_id, '_address_short', true );
-        $receipt_url= get_permalink( $post_id );
+        $receipt_url= self::link_to_send( $post_id );
 
-        $subject = 'Your installation receipt' . ( $address !== '' ? ' for ' . $address : '' );
-        $body    = $this->build_receipt_email_html( $first_name, $address, $receipt_url );
+        $subject = 'Your receipt' . ( $address !== '' ? ' for ' . $address : '' );
+        $body    = $this->build_receipt_email_html( $first_name, $address, $receipt_url, self::receipt_file_url( $post_id, (string) get_post_meta( $post_id, '_receipt_html', true ) ) );
 
-        // ── 3) Send via wp_mail() — same From + HTML content type as Surveys ──
+        // 3) Send.
         $headers = [
             'From: ' . $this->receipt_from_name() . ' <' . $this->receipt_from_email() . '>',
             'Content-Type: text/html; charset=UTF-8',
         ];
 
-        // Ensure HTML content type even if another plugin filters it; mirror the
-        // surveys app's belt-and-suspenders approach.
+        // Another plugin may set the type of every email: this one is HTML.
         $force_html = function () { return 'text/html'; };
         add_filter( 'wp_mail_content_type', $force_html, 99 );
         $sent = wp_mail( $to, $subject, $body, $headers );
@@ -6152,7 +5846,7 @@ final class ZRCPT_Receipt {
             return new \WP_Error( 'mail_failed', 'The email could not be sent. Please check the mail configuration and try again.' );
         }
 
-        // ── 4) Log the send (audit) ──
+        // 4) Log it.
         $now  = current_time( 'mysql' );
         $user = get_userdata( $uid );
         $name = $user ? ( $user->display_name ?: $user->user_login ) : ( 'User #' . $uid );
@@ -6161,8 +5855,6 @@ final class ZRCPT_Receipt {
         update_post_meta( $post_id, '_sent_to', $to );
         update_post_meta( $post_id, '_sent_by_user_id', $uid );
         update_post_meta( $post_id, '_sent_by_name', sanitize_text_field( $name ) );
-        // v3.8.0 — the redone version has now gone out; clear the "previously
-        // sent, redo pending" marker (full history stays in _send_log).
         delete_post_meta( $post_id, '_prev_sent_at' );
 
         $send_log = get_post_meta( $post_id, '_send_log', true );
@@ -6181,16 +5873,11 @@ final class ZRCPT_Receipt {
             $post_id, $to, $name, $uid, $is_auto ? 'yes' : 'no', $now, count( $send_log )
         ) );
 
-        // ── 5) Mirror to Nutshell (best-effort; non-critical) ──
-        $this->log_send_to_nutshell( $post_id, $to, $subject, $now, count( $send_log ), $is_auto );
-
         return true;
     }
 
     /**
-     * From-name for receipt emails — the business's document-sender identity, from
-     * ZDZ_Business_Profile (senders.documents → default → business name). NO person or
-     * company name is compiled in; a tenant sets it in Business Profile settings.
+     * The sender's name of receipt emails: the Business Profile's sender for documents, else the site's name.
      */
     private function receipt_from_name(): string {
         $name = '';
@@ -6204,7 +5891,7 @@ final class ZRCPT_Receipt {
         return (string) apply_filters( 'zrcpt_email_from_name', $name );
     }
 
-    /** From-address for receipt emails — the business's document-sender address. */
+    /** The sender's address of receipt emails: the same sender's, else the administrator's. */
     private function receipt_from_email(): string {
         $email = '';
         if ( class_exists( 'ZDZ_Business_Profile' ) ) {
@@ -6217,7 +5904,7 @@ final class ZRCPT_Receipt {
         return (string) apply_filters( 'zrcpt_email_from_email', $email );
     }
 
-    /** First-name extraction for a friendly greeting; falls back to "there". */
+    /** The customer's first name for the greeting, or "there". */
     private function customer_first_name( string $full_name ): string {
         $full_name = trim( $full_name );
         if ( $full_name === '' ) { return 'there'; }
@@ -6226,18 +5913,14 @@ final class ZRCPT_Receipt {
     }
 
     /**
-     * Branded HTML email announcing the customer's receipt is ready, with a button to view it.
-     * ALL identity is neutral/from ZDZ_Business_Profile: the header wordmark + signature are
-     * the business name, the header/button colours derive from the brand ramp, and the sender
-     * line is the document-sender name. NO product, person or company name is compiled in — an
-     * unconfigured install renders the site name and the default ramp, and still reads cleanly.
+     * The email that tells a customer their receipt is ready, with a button that opens it. The names and colours are the
+     * Business Profile's.
      */
-    private function build_receipt_email_html( string $first_name, string $address, string $receipt_url ): string {
+    private function build_receipt_email_html( string $first_name, string $address, string $receipt_url, string $file_url = '' ): string {
         $url   = esc_url( $receipt_url );
         $fname = esc_html( $first_name );
         $addr  = $address !== '' ? esc_html( $address ) : '';
 
-        // Identity + palette from Business Profile (neutral fallbacks).
         $biz_name  = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::name() : get_bloginfo( 'name' );
         $sign_name = $this->receipt_from_name();
         $header_bg = class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'brand.ramp.600', '#433FBD' ) : '#433FBD';
@@ -6290,7 +5973,7 @@ View your receipt
 </table>
 
 <p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#666666;">If the button doesn\'t work, copy and paste this link into your browser:<br><a href="' . $url . '" style="color:' . $header_bg . ';">' . $url . '</a></p>
-
+' . ( $file_url !== '' ? '<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#666666;"><a href="' . esc_url( $file_url ) . '" style="color:' . $header_bg . ';">' . esc_html__( 'Download your receipt as a PDF', 'zorderz' ) . '</a></p>' : '' ) . '
 <p style="margin:16px 0 8px;font-size:15px;line-height:1.6;color:#333333;">Thank you for your business,</p>
 <p style="margin:0;font-size:15px;line-height:1.6;">
 <span class="zrcpt-email-sig-name" style="font-weight:600;color:#333333;">' . $sign_name . '</span>
@@ -6302,81 +5985,20 @@ View your receipt
 </body></html>';
     }
 
-    /**
-     * Record the receipt send in the WordPress audit log (post meta). The full
-     * providence trail — who approved, when, from what IP/UA, the approved-HTML
-     * hash, and every send event — lives on the receipt post itself, which is
-     * durable and self-contained.
-     *
-     * NOTE on Nutshell: the Receipts plugin reads from Nutshell (to look up
-     * the job) but deliberately does NOT write back to it. The two plugins are
-     * kept independent and must not share write paths. If a sanctioned Nutshell
-     * note API is added to ZRCPT_Nutshell in the future, mirror the send here by
-     * resolving the lead via $ns->find_lead_for_customer([...]) and posting a
-     * note — guarded by method_exists so it stays a no-op until then.
-     */
-    private function log_send_to_nutshell( int $post_id, string $to, string $subject, string $now, int $send_count, bool $is_auto ): void {
-        // Intentionally a no-op today: the WP post-meta audit log (_send_log,
-        // _sent_at, _sent_to, _sent_by_name, plus the _approval_log) is the
-        // system of record for send/approval providence. Left as a clearly named
-        // seam so a future, sanctioned CRM mirror has an obvious home.
-        if ( ! class_exists( 'ZRCPT_Nutshell' ) ) { return; }
-        if ( ! method_exists( 'ZRCPT_Nutshell', 'new_note' ) ) { return; }
-        try {
-            $ns = new ZRCPT_Nutshell();
-            if ( ! method_exists( $ns, 'is_ready' ) || ! $ns->is_ready() ) { return; }
-            $name = (string) get_post_meta( $post_id, '_customer_name', true );
-            $lead = $ns->find_lead_for_customer( [ 'name' => $name, 'email' => $to ] );
-            $lead_id = is_array( $lead ) ? (int) ( $lead['id'] ?? 0 ) : 0;
-            if ( ! $lead_id ) { return; }
-
-            $approver    = (string) get_post_meta( $post_id, '_approved_by_name', true );
-            $approved_at = (string) get_post_meta( $post_id, '_approved_at', true );
-            $url         = get_permalink( $post_id );
-
-            $note  = "[Receipt] Receipt sent\n";
-            $note .= "────────────\n";
-            $note .= "To: {$to}\n";
-            $note .= "Subject: {$subject}\n";
-            $note .= "Sent: {$now}" . ( $is_auto ? " (auto)" : "" ) . "\n";
-            if ( $approver !== '' ) {
-                $note .= "Approved by: {$approver}" . ( $approved_at !== '' ? " at {$approved_at}" : '' ) . "\n";
-            }
-            if ( $send_count > 1 ) {
-                $note .= "This is send #{$send_count} for this receipt\n";
-            }
-            $note .= "Receipt: {$url}\n";
-
-            $ns->new_note( [ 'entityType' => 'Leads', 'id' => $lead_id ], $note );
-        } catch ( \Throwable $e ) {
-            error_log( 'ZRCPT: Nutshell send-note (optional) skipped for post ' . $post_id . ': ' . $e->getMessage() );
-        }
-    }
-
     /* =====================================================================
-       v3.9.0 — MANAGE RECEIPTS (ADMIN TABLE) + DELETION-REQUEST WORKFLOW
+       MANAGE RECEIPTS, AND ASKING FOR A DELETION
+         • Administrators: a table of every receipt in wp-admin, to delete one
+           (it goes to the Trash and its link stops at once), restore it (with
+           the same link), delete it for good, or give it a new link.
+         • Everyone else asks for a deletion in History, with a reason. The
+           administrators see it here and by email, and agree or decline; who
+           asked can take it back.
 
-       Two roles, two paths:
-         • ADMIN (manage_options): a backend table of every receipt — status,
-           invoices, customer, creator, link — with Delete (→ Trash, so it's
-           recoverable), Restore, Delete-forever, and Regenerate-link. Trashing
-           kills the share link immediately (both the token route and the
-           legacy address route resolve 'publish' only); Restore revives the
-           SAME link (the token is preserved).
-         • NON-ADMIN (app users): cannot delete. They file a DELETION REQUEST
-           with a required reason (from the widget's History list). The admin
-           sees a pending-requests panel + a menu bubble, gets an email, and
-           Approves (trashes) or Declines. The requester can cancel their own
-           pending request.
-
-       Meta:
-         _delete_request      pending request { user_id, name, reason, at, ip }
-                              (at most one pending per receipt; cleared on
-                              approve / decline / cancel)
-         _delete_request_log  append-only audit of every request/resolution
+       _delete_request      the open request { user_id, name, reason, at, ip }
+       _delete_request_log  every request and what became of it
        ===================================================================== */
 
-    /** Count receipts with a pending deletion request (menu bubble + panel). */
+    /** How many deletion requests are open. */
     public function pending_delete_request_count(): int {
         static $count = null;
         if ( null !== $count ) { return $count; }
@@ -6397,7 +6019,7 @@ View your receipt
         return ( is_array( $req ) && ! empty( $req['at'] ) ) ? $req : null;
     }
 
-    /** Append one entry to the receipt's deletion audit log. */
+    /** One more line in the receipt's deletion log. */
     private function delreq_log( int $post_id, string $event, array $extra = [] ): void {
         $log = get_post_meta( $post_id, '_delete_request_log', true );
         if ( ! is_array( $log ) ) { $log = []; }
@@ -6411,7 +6033,7 @@ View your receipt
         update_post_meta( $post_id, '_delete_request_log', $log );
     }
 
-    /** Shared trash routine (admin table + widget admin-delete + approvals). */
+    /** Delete a receipt (to the Trash), wherever that was asked for. */
     private function trash_receipt( int $post_id, string $context ): bool {
         $req = $this->delete_request_of( $post_id );
         $ok  = (bool) wp_trash_post( $post_id );
@@ -6424,15 +6046,13 @@ View your receipt
         }
         error_log( sprintf( 'ZRCPT DELETE: post_id=%d trashed (%s) by uid=%d — share link now 404s; restorable from Manage Receipts.',
             $post_id, $context, get_current_user_id() ) );
-        // v3.9.3 — the invoice must never keep a link that now 404s: point it
-        // at the successor receipt if one exists, otherwise blank the line.
         try { $this->fb_sync_after_trash( $post_id ); } catch ( \Throwable $e ) {
             error_log( 'ZRCPT FB SYNC: post-trash sync failed for post ' . $post_id . ': ' . $e->getMessage() );
         }
         return true;
     }
 
-    /** Human state of a receipt for the admin table (mirrors the widget). */
+    /** Where a receipt stands, for the table: [ key, words ]. */
     public function receipt_state_for_admin( int $post_id ): array {
         $state = $this->get_approval_state( $post_id );
         if ( ! empty( $state['sent'] ) ) {
@@ -6459,14 +6079,13 @@ View your receipt
         $paged    = max( 1, (int) ( $_GET['paged'] ?? 1 ) );
         $per_page = 20;
 
-        // ── Notices after admin-post redirects ──
         $notices = [
             'trashed'    => [ 'success', 'Receipt moved to Trash. Its share link stops working immediately, and its invoice link line was re-pointed (or blanked if no other receipt exists). You can restore it from the Trash view.' ],
             'restored'   => [ 'success', 'Receipt restored. Its share link works again (same link as before), and the invoice link was re-synced.' ],
             'deleted'    => [ 'success', 'Receipt permanently deleted.' ],
             'declined'   => [ 'success', 'Deletion request declined. The receipt is untouched.' ],
-            'fbsynced'   => [ 'success', 'FreshBooks invoice link re-synced to this receipt’s current URL.' ],
-            'fbsync_err' => [ 'error',   'Could not re-sync the FreshBooks invoice link: check the debug log (ZRCPT FB SYNC lines).' ],
+            'fbsynced'   => [ 'success', 'The invoice now has this receipt’s link.' ],
+            'fbsync_err' => [ 'error',   'The invoice could not be given this receipt’s link. The debug log says why (lines with ZRCPT FB SYNC).' ],
             'error'      => [ 'error',   'That action could not be completed.' ],
         ];
         if ( isset( $_GET['zrcpt_notice'], $notices[ $_GET['zrcpt_notice'] ] ) ) {
@@ -6474,7 +6093,6 @@ View your receipt
             echo '<div class="notice notice-' . esc_attr( $n[0] ) . ' is-dismissible"><p>' . esc_html( $n[1] ) . '</p></div>';
         }
 
-        // ── Build the query for the current view ──
         $args = [
             'post_type'      => self::POST_TYPE,
             'post_status'    => ( $status === 'trash' ) ? 'trash' : 'publish',
@@ -6486,11 +6104,12 @@ View your receipt
         if ( $search !== '' ) {
             $digits = preg_replace( '/[^0-9]/', '', $search );
             if ( $digits !== '' && $digits === preg_replace( '/[^0-9#\s]/', '', $search ) ) {
-                // Looks like an invoice number → match provenance meta.
+                // Looks like an invoice number → match provenance meta: the whole number, or its digits.
+                $asked = [ $digits, ZRCPT_Guards::doc_number( $search ) ];
                 $args['meta_query'][] = [
                     'relation' => 'OR',
-                    [ 'key' => '_fb_doc_numbers', 'value' => $digits, 'compare' => '=' ],
-                    [ 'key' => '_fb_doc_number',  'value' => $digits, 'compare' => '=' ],
+                    [ 'key' => '_fb_doc_numbers', 'value' => $asked, 'compare' => 'IN' ],
+                    [ 'key' => '_fb_doc_number',  'value' => $asked, 'compare' => 'IN' ],
                 ];
             } else {
                 $args['s'] = $search; // title carries the address
@@ -6511,7 +6130,6 @@ View your receipt
         }
         $q = new \WP_Query( $args );
 
-        // ── Tab counts (cheap: one query each, ids only) ──
         $count_for = function ( $key ) use ( $status_meta ) {
             $a = [
                 'post_type' => self::POST_TYPE, 'posts_per_page' => 1, 'fields' => 'ids',
@@ -6532,10 +6150,10 @@ View your receipt
         ];
 
         echo '<div class="wrap"><h1 class="wp-heading-inline">Manage Receipts</h1>';
-        echo '<p>Every installation receipt, with the same state the app shows, plus admin-only delete. '
+        echo '<p>Every receipt, with the same state the app shows. '
            . '<strong>Delete moves a receipt to Trash</strong>: its customer link stops working immediately, and it can be restored (same link) or deleted forever from the Trash view.</p>';
 
-        // ── Pending deletion requests panel (always on top when any exist) ──
+        // ── The open deletion requests ──
         $pending_q = new \WP_Query( [
             'post_type' => self::POST_TYPE, 'post_status' => 'publish', 'posts_per_page' => 50,
             'meta_query' => [ [ 'key' => '_delete_request', 'compare' => 'EXISTS' ] ],
@@ -6594,7 +6212,7 @@ View your receipt
             $idate = (string) get_post_meta( $pid, '_install_date', true );
             $invs  = (array) get_post_meta( $pid, '_fb_doc_numbers', false );
             $cust  = (string) get_post_meta( $pid, '_customer_name', true );
-            $esrc  = (string) get_post_meta( $pid, '_customer_email_source', true );
+            $esrc  = [ 'freshbooks' => 'billing system', 'nutshell' => 'CRM' ][ (string) get_post_meta( $pid, '_customer_email_source', true ) ] ?? '';
             $creator = get_userdata( (int) get_post_meta( $pid, '_created_by', true ) );
             $req   = $this->delete_request_of( $pid );
             list( $skey, $slabel ) = $this->receipt_state_for_admin( $pid );
@@ -6602,10 +6220,10 @@ View your receipt
 
             echo '<tr' . ( $req ? ' style="background:#FCF0F0;"' : '' ) . '>';
             echo '<td><strong>' . esc_html( $addr ?: $p->post_title ) . '</strong>';
-            if ( $idate ) { echo '<br /><span style="color:#666;">Installed ' . esc_html( $idate ) . '</span>'; }
+            if ( $idate ) { echo '<br /><span style="color:#666;">Work done ' . esc_html( $idate ) . '</span>'; }
             echo '</td>';
             echo '<td>' . ( $invs ? esc_html( '#' . implode( ', #', $invs ) ) : '–' ) . '</td>';
-            echo '<td>' . esc_html( $cust ?: '–' ) . ( $esrc && $esrc !== 'none' ? '<br /><span style="color:#666;">email via ' . esc_html( $esrc ) . '</span>' : '' ) . '</td>';
+            echo '<td>' . esc_html( $cust ?: '–' ) . ( $esrc !== '' ? '<br /><span style="color:#666;">email from the ' . esc_html( $esrc ) . '</span>' : '' ) . '</td>';
             echo '<td><span style="color:' . esc_attr( $scolor ) . ';font-weight:600;">' . esc_html( $slabel ) . '</span>';
             if ( $req ) {
                 echo '<br /><span style="color:#8a1f1f;">🗑 Deletion requested by ' . esc_html( (string) ( $req['name'] ?? '?' ) ) . ': “' . esc_html( (string) ( $req['reason'] ?? '' ) ) . '”</span>';
@@ -6626,7 +6244,7 @@ View your receipt
                     'zrcpt_regenerate_link_' . $pid
                 );
                 echo '<a class="button button-small" href="' . esc_url( $regen ) . '" onclick="return confirm(\'Regenerate this secret link? The current link stops working immediately (the invoice line is re-synced automatically).\');">New link</a>';
-                echo $this->admin_action_form( 'zrcpt_admin_sync_fb_link', $pid, 'Sync FB link', 'button button-small' );
+                echo $this->admin_action_form( 'zrcpt_admin_sync_fb_link', $pid, 'Fix invoice link', 'button button-small' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- admin_action_form() escapes every value it prints; $pid is a whole number
                 if ( $req ) {
                     echo $this->admin_action_form( 'zrcpt_admin_trash_receipt', $pid, 'Approve & delete', 'button button-small button-primary', 'Delete this receipt? Its customer link stops working immediately. (It moves to Trash and can be restored.)' );
                     echo $this->admin_action_form( 'zrcpt_admin_decline_delreq', $pid, 'Decline', 'button button-small' );
@@ -6642,8 +6260,7 @@ View your receipt
         // ── Pagination ──
         $total_pages = (int) $q->max_num_pages;
         if ( $total_pages > 1 ) {
-            // NOTE: no esc_url_raw here — it would percent-encode the %#%
-            // placeholder before paginate_links can substitute the page number.
+            // Not through esc_url_raw(): it would encode the %#% that paginate_links() fills in.
             $links = paginate_links( [
                 'base'    => add_query_arg( [ 'paged' => '%#%', 'status' => $status, 's' => $search ?: false ], $base_url ),
                 'format'  => '',
@@ -6661,7 +6278,7 @@ View your receipt
         wp_reset_postdata();
     }
 
-    /** One inline admin-post form button (nonce'd; optional confirm). */
+    /** One button of the table: a small form with its own nonce, that may ask first. */
     private function admin_action_form( string $action, int $post_id, string $label, string $classes = 'button', string $confirm = '' ): string {
         $on = $confirm !== '' ? ' onsubmit="return confirm(' . esc_attr( wp_json_encode( $confirm ) ) . ');"' : '';
         return '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline;margin:0;"' . $on . '>'
@@ -6672,7 +6289,7 @@ View your receipt
             . '</form>';
     }
 
-    /** Shared guard for the admin-post handlers → validated post id. */
+    /** Administrators only, with the action's nonce: the receipt's id, or the request ends here. */
     private function admin_action_guard( string $action ): int {
         if ( ! current_user_can( 'manage_options' ) ) { wp_die( 'Unauthorized.' ); }
         $post_id = (int) ( $_POST['post_id'] ?? 0 );
@@ -6682,7 +6299,7 @@ View your receipt
         return $post_id;
     }
 
-    /** Redirect back to the Manage Receipts page with a notice key. */
+    /** Back to Manage Receipts, with one of its notices. */
     private function manage_redirect( string $notice, string $view = '' ): void {
         $url = admin_url( 'edit.php?post_type=' . self::POST_TYPE . '&page=zorderz-manage&zrcpt_notice=' . rawurlencode( $notice ) );
         if ( $view !== '' ) { $url .= '&status=' . rawurlencode( $view ); }
@@ -6698,9 +6315,7 @@ View your receipt
 
     public function handle_admin_restore_receipt() {
         $post_id = $this->admin_action_guard( 'zrcpt_admin_restore_receipt' );
-        // WP restores trashed posts to 'draft' by default — a draft receipt's
-        // share link would stay dead. Restore straight to publish (same token,
-        // same link).
+        // WordPress restores a post as a draft, whose link would not open: a receipt comes back published.
         $to_publish = function () { return 'publish'; };
         add_filter( 'wp_untrash_post_status', $to_publish, 99 );
         $ok = (bool) wp_untrash_post( $post_id );
@@ -6708,10 +6323,7 @@ View your receipt
         if ( $ok ) {
             $this->delreq_log( $post_id, 'restored' );
             error_log( 'ZRCPT DELETE: post_id=' . $post_id . ' restored to publish — share link live again.' );
-            // v3.9.3 — re-point the invoice at this receipt again, but ONLY if
-            // no newer receipt has taken over its invoice(s) in the meantime
-            // (receipt_for_invoice resolves the current owner; if that's a
-            // different post, its link stays — use "Sync FB link" to force).
+            // The invoice gets this receipt's link again, unless a newer receipt has taken its place.
             try {
                 $numbers = (array) get_post_meta( $post_id, '_fb_doc_numbers', false );
                 $owner   = ! empty( $numbers ) ? $this->receipt_for_invoice( $numbers[0] ) : null;
@@ -6745,9 +6357,7 @@ View your receipt
         $this->manage_redirect( 'declined' );
     }
 
-    /** v3.9.3 — Manage Receipts "Sync FB link": force the invoice's receipt
-     *  link line to this receipt's CURRENT URL. The repair tool for any stale
-     *  line (and the belt to the automatic braces). */
+    /** "Fix invoice link": put this receipt's link on its invoice, whatever is there. */
     public function handle_admin_sync_fb_link() {
         $post_id = $this->admin_action_guard( 'zrcpt_admin_sync_fb_link' );
         $res = $this->fb_sync_receipt_link( $post_id );
@@ -6758,9 +6368,8 @@ View your receipt
      * Widget-side deletion endpoints.
      * ------------------------------------------------------------------ */
 
-    /** Widget lookup WITHOUT the ownership gate — a deletion REQUEST doesn't
-     *  read or mutate receipt content; the admin is the control point. It
-     *  still requires login + app access + a valid receipt id. */
+    /** Any receipt, whoever made it: asking for a deletion shows and changes nothing of it, and an administrator
+     *  decides. approve_send_guard() has checked who asks. */
     private function require_receipt_post_any( $post_id ): \WP_Post {
         $post_id = (int) $post_id;
         $post = $post_id ? get_post( $post_id ) : null;
@@ -6771,9 +6380,7 @@ View your receipt
     }
 
     /**
-     * AJAX: zrcpt_request_deletion — a non-admin asks the admin to delete a
-     * receipt. Reason is REQUIRED (that's the accountability half of the
-     * feature). One pending request per receipt. Emails the site admin.
+     * zrcpt_request_deletion: ask the administrators to delete a receipt, with a reason. One open request per receipt.
      */
     public function ajax_request_deletion() {
         $uid  = $this->approve_send_guard();
@@ -6806,18 +6413,18 @@ View your receipt
         update_post_meta( $post_id, '_delete_request', $req );
         $this->delreq_log( $post_id, 'requested', [ 'reason' => $reason ] );
 
-        // Notify the admin (best-effort; the request stands even if mail fails).
+        // The request stands even when the email cannot be sent.
         $addr   = (string) get_post_meta( $post_id, '_address_short', true );
         $manage = admin_url( 'edit.php?post_type=' . self::POST_TYPE . '&page=zorderz-manage&status=delreq' );
-        $body   = "A deletion request was filed for an installation receipt.\n\n"
+        $body   = "Somebody asked for a receipt to be deleted.\n\n"
                 . 'Receipt:  ' . ( $addr ?: get_the_title( $post_id ) ) . "\n"
-                . 'Link:     ' . get_permalink( $post_id ) . "\n"
+                . 'Link:     ' . self::link_to_send( (int) $post_id ) . "\n"
                 . 'By:       ' . $name . "\n"
                 . 'Reason:   ' . $reason . "\n\n"
                 . "Approve or decline it here:\n" . $manage . "\n";
         @wp_mail( get_option( 'admin_email' ), 'Receipt deletion requested: ' . ( $addr ?: '#' . $post_id ), $body );
 
-        error_log( sprintf( 'ZRCPT DELREQ: post_id=%d requested by %s (uid %d): %s', $post_id, $name, $uid, $reason ) );
+        error_log( sprintf( 'ZRCPT DELREQ: post_id=%d requested by uid %d', $post_id, $uid ) );   // who and why stand on the receipt
 
         wp_send_json_success( [
             'message' => 'Request sent to the admin. The receipt stays up until they approve the deletion.',
@@ -6830,7 +6437,7 @@ View your receipt
         ] );
     }
 
-    /** AJAX: zrcpt_cancel_delete_request — the requester (or an admin) cancels. */
+    /** zrcpt_cancel_delete_request: who asked, or an administrator, takes the request back. */
     public function ajax_cancel_delete_request() {
         $uid  = $this->approve_send_guard();
         $post = $this->require_receipt_post_any( $_POST['post_id'] ?? 0 );
@@ -6848,8 +6455,7 @@ View your receipt
         wp_send_json_success( [ 'message' => 'Deletion request cancelled.' ] );
     }
 
-    /** AJAX: zrcpt_admin_delete_receipt — direct delete from the widget (admins
-     *  only). Same trash semantics as the admin table. */
+    /** zrcpt_admin_delete_receipt: an administrator deletes a receipt from the widget (to the Trash, as in the table). */
     public function ajax_admin_delete_receipt() {
         $this->approve_send_guard();
         if ( ! current_user_can( 'manage_options' ) ) {

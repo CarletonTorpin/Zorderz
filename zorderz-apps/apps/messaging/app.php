@@ -2,122 +2,72 @@
 /**
  * Plugin Name: Zorderz Messaging
  * Plugin URI:  https://zorderz.org
- * Description: One-to-one direct messages and team channels inside the Zorderz Field OS. @mentions, phone notifications held to quiet hours, estimate and invoice cards shared one document at a time.
- * Version:     1.10.1
+ * Description: One-to-one direct messages and team channels inside Zorderz. @mentions, phone notifications held to quiet hours, estimate and invoice cards shared one document at a time.
+ * Version:     1.12.1
  * Author:      Zorderz
  * Text Domain: zdz-internal-messaging
  * Requires PHP: 8.0
  *
- * 1.9.0
- *   - zim_queue_notice (ZIM_Notices): another app's notice, queued as one push and released after the person's quiet
- *     hours (their own, else the business's, else Core's: ZDZ_Quiet_Hours); several released together become one
- *     digest. Never the shared device, a read-only role, someone without Messages, or an account in Privacy View.
- *   - Push belongs to a device: signing out removes only that device's subscription (session_hash). The read verb
- *     messaging.push_setup answers Settings -> Notifications; zim_push_test sends a test; the widget's bell runs the
- *     theme's shared routine.
- *   - Estimates and invoices in a message (ZIM_Doc_Shares, wp_zim_doc_grants): a #NNNNN opens the document, read
- *     only, for its own salesperson, an administrator, or someone its sender shared that one document with. "invoice
- *     #N" means the invoice; any other #N the estimate. Cards never link out to the billing system.
- *   - Editing in place; shared-media gallery cards (ZIM_Media_Cards); vault documents open inside the app; a link in
- *     a message never navigates the messenger frame.
- *   - ZIM_Privacy_View: an account in Privacy View messages only the administrator chosen for it and sees only that
- *     thread. zim_dm_send (ZIM_DM_Send): the seam another app sends a direct message through. The compact one-thread
- *     view the chat docks (?zim_compact=1). messaging.unread_counts. Usage actions through ZDZ_Usage::record().
- *   - Core seeds #announcements only; the business's channels come from an administrator or its Identity Pack
- *     (org.yml messaging.channels).
- * 1.1.8 (asset cache refresh): no behaviour change; the version bump refreshes the JS/CSS asset cache.
- * 1.1.4 (video chapter embed inside the messenger): a trusted-origin Vimeo player with a clickable chapter list
- *   renders inside a message WITHOUT weakening either sanitizer. The server strips <iframe>/<script>/<style> at the
- *   write chokepoint (wp_kses_post) and the client re-strips on render (DOMPurify), so a passed-through embed's
- *   seeking script never runs. Instead, ZIM_Messages::extract_video_embeds() runs FIRST in post()/edit(), recognises
- *   ONLY a trusted-origin player.vimeo.com embed, and distils it to a plain-text [zdz-video]<hex>[/zdz-video] token
- *   carrying only the numeric video id and the chapter list (which survives kses untouched); the client's
- *   wireVideoEmbeds() rebuilds the player with the iframe origin FIXED to player.vimeo.com and seeks host-side via
- *   the Vimeo postMessage API (with a #t= reload fallback); chapter clicks never navigate. The trusted-origin
- *   allow-list is a Core constant (Vimeo) exposed via the `zim_video_embed_hosts` filter. edit() runs the same
- *   extract + wp_kses_post() the post() path does.
- * 1.1.3 (DM-email cooldown, testable and resettable): the per-conversation cooldown routes through the
- *   `zim_email_cooldown_seconds` filter (default 30 min; 0 disables it). An admin button (Messaging -> Channels ->
- *   "DM email testing") clears every zim_last_email_convo_* stamp so the next direct message e-mails at once.
- * 1.1.2 (DM-email diagnostics): greppable `ZIM_DM_EMAIL:` debug lines on the direct-message e-mail path (sent,
- *   suppressed by the cooldown, no e-mail on file), WP_DEBUG only.
- * 1.1.1 (poll-load reduction): the widget polls every 10 s (server-provided `pollIntervalMs`, filterable via
- *   `zim_poll_interval_ms`; client floor 8 s), backs off x2 per failed poll up to 120 s and snaps back on success,
- *   so a struggling host is given room to recover. Bottom-nav badge poll 60 s.
- * 1.1.0 (two-way e-mail <-> direct message bridge): a direct-message e-mail carries the message text and a
- *   Reply-To of <mailbox>+dm-<token>@<mail-domain>; replying posts straight back into the conversation as the
- *   recipient. The token is opaque and signed (HMAC-SHA256, constant-time verify); the sender must be the person the
- *   e-mail went to, and the write still goes through ZIM_Messages::post() (read-only roles refused). The knowledge
- *   vault's mailbox reader (ZKV_Mailbox) hands such replies here before turning mail into documents, so the inbox
- *   has one reader; an unroutable reply is dropped, logged and filed under "Messaging Failed".
- * 1.0.26: the cron_schedules label is a plain string (a translation call before `init` raised a notice on every
- *   request, which could corrupt AJAX JSON with WP_DEBUG_DISPLAY on).
- * 1.0.25: the people-search field turns off autocorrect, autocapitalize and spellcheck.
- * 1.0.24 (shared-device hardening): read-only role support for the shared account (`zdz_general`):
- *   zim_user_is_read_only(), zim_user_can_write(), zim_read_only_roles() (filterable). Every write path refuses
- *   read-only users server-side (AJAX gate_write()/gate_admin(); ZIM_Messages::post() and
- *   ZIM_DMs::get_or_create_conversation() at the model layer, which also closes the REST "post to #channel" route);
- *   the composer is not rendered for them. Read access to #announcements comes from the seed's auto-join.
- * 1.0.22: font sizes and the desktop layout (820 px and 1280 px breakpoints).
+ * Team messaging that lives inside the app: one-to-one direct messages and channels (Core's #announcements, plus
+ * whatever the business creates or its Identity Pack lists), @mentions, phone notifications, and estimate and
+ * invoice cards.
  *
- * ============================================================================
- * PROGRAMMER NOTES
- * ============================================================================
- * ROLE: Bootstrap. Constants, schema activation, class loading, theme hook.
+ * WHO. Everyone with Messages reads and writes. The shared device (`zdz_general`) reads #announcements and does
+ * nothing else: zim_user_can_write() is asked on every write path, in AJAX, REST, and the model itself. An account in
+ * Privacy View messages only the administrator chosen for it (ZIM_Privacy_View). While the chat's customer-facing mode
+ * is on for a person, nothing of this app is drawn and every endpoint answers 404.
  *
- * BUSINESS CONTEXT:
- * A business needs internal team messaging that lives *inside* the Field OS
- * rather than in a separate chat product: one-to-one direct messages and
- * channels (Core's #announcements, plus whatever the business creates) with
- * @mentions, push notifications, and inline estimate and invoice cards.
+ * REAL TIME is HTTP polling: at most two requests at a time per tab (the open conversation and the list), every ten
+ * seconds (filter `zim_poll_interval_ms`), slower while the host fails, and none while the tab is hidden.
  *
- * DELIBERATELY NOT INCLUDED (see README "Not in this release"):
- *  - Threaded replies / reactions / typing indicators
- *  - External integrations (chat bridges)
- *  - WebSockets: HTTP polling (design rule 1)
- *  - Cross-conversation search
+ * NOTICES. A push for a mention and for the first unread message of a conversation (ZIM_Push), held to the person's
+ * quiet hours (ZDZ_Quiet_Hours); several released together become one (ZIM_Notifications). A direct message also goes
+ * as an email, at most once per conversation every 30 minutes (filter `zim_email_cooldown_seconds`; 0: every time),
+ * and replying to that email posts back into the conversation (ZIM_Email_Reply; the Knowledge Vault's mailbox reader
+ * hands such replies over, so the mailbox has one reader).
  *
- * REAL-TIME MODEL:
- * HTTP polling. One in-flight poll per open conversation + one for the
- * sidebar badges. Total <= 2 concurrent AJAX requests per tab.
+ * DOCUMENTS. "#1234" opens the estimate and "invoice #1234" the invoice, inside the app and read only, for whoever may
+ * see it or was shared that one document (ZIM_Doc_Shares). Vault documents (ZIM_Vault_Cards) and shared photos and
+ * videos (ZIM_Media_Cards) show as cards. A video with chapters pasted from a web page plays in the message,
+ * with its chapters (ZIM_Messages::extract_video_embeds()).
  *
- * SELF-CONTAINED:
- * This plugin uses NO external API clients. Estimate and invoice cards read
- * through the Estimates app's document reader (zdz_fb_document_for_viewer)
- * or, without it, the analytics app's /zorderz/v1/freshbooks-preview/{id}
- * endpoint; with neither, a #NNNNN chip shows its number only. See design rule 2.
+ * OTHER APPS use the filters `zim_dm_send` (ZIM_DM_Send), `zim_postable_channels` and `zim_channel_post`
+ * (ZIM_Channel_Post), and `zim_queue_notice` (ZIM_Notices), the action `zim_message_posted`, the read verbs messaging.push_setup and messaging.unread_counts, and the routes under zim/v1
+ * (ZIM_REST). No outside service is called directly.
  *
- * CUSTOMER-FACING MODE:
- * If the analytics app's customer-facing mode is active for the current user, this plugin
- * hides entirely — widget returns null, full-page route renders the theme's
- * generic "not available" template. Never a visible refusal. See design rule 5.
+ * The limits below (size of a file, time to edit, ...) are constants a site may define for itself first, in wp-config.php.
+ * "Design rule N" in this app's comments is a row of the table in README.md.
  *
- * DB TABLES (see db/migrate-1.0.0.php):
- *  wp_zim_conversations       — channels + DMs, unified namespace
- *  wp_zim_members             — user-to-conversation memberships + read cursor
- *  wp_zim_messages            — message bodies (FULLTEXT on body)
- *  wp_zim_attachments         — file metadata linked to messages
- *  wp_zim_mentions            — mention rows (preserved on soft-delete)
- *  wp_zim_push_subscriptions  — Web Push endpoints, per user + UA + session
- *  wp_zim_notification_queue  — deferred pushes (quiet hours) + digest log
- *  wp_zim_doc_grants          — one document shared with a conversation's people
- * ============================================================================
+ * TABLES (db/migrate-1.0.0.php):
+ *  wp_zim_conversations       channels and direct conversations
+ *  wp_zim_members             who is in which conversation, and how far they have read
+ *  wp_zim_messages            the messages (FULLTEXT on body)
+ *  wp_zim_attachments         the files of a message
+ *  wp_zim_mentions            who was mentioned (kept when a message is deleted)
+ *  wp_zim_push_subscriptions  the devices a person gets notifications on, per sign-in
+ *  wp_zim_notification_queue  notices waiting for the end of somebody's quiet hours, and those sent
+ *  wp_zim_doc_grants          one document shared with the people of one conversation
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZIM_VERSION', '1.10.1' );
+define( 'ZIM_VERSION', '1.12.1' );
 define( 'ZIM_PLUGIN_FILE', __FILE__ );
 define( 'ZIM_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZIM_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZIM_NONCE', 'zim_nonce' );
 
 // Attachment policy (design rule 9).
-define( 'ZIM_MAX_UPLOAD_BYTES', 5 * 1024 * 1024 ); // 5 MB
-define( 'ZIM_ATTACHMENT_RETENTION_DAYS', 30 );
+if ( ! defined( 'ZIM_MAX_UPLOAD_BYTES' ) ) {
+	define( 'ZIM_MAX_UPLOAD_BYTES', 5 * 1024 * 1024 ); // 5 MB
+}
+if ( ! defined( 'ZIM_ATTACHMENT_RETENTION_DAYS' ) ) {
+	define( 'ZIM_ATTACHMENT_RETENTION_DAYS', 30 );
+}
 
 if ( ! defined( 'ZIM_ALLOWED_MIMES' ) ) {
 	define( 'ZIM_ALLOWED_MIMES', wp_json_encode( array(
@@ -131,15 +81,21 @@ if ( ! defined( 'ZIM_ALLOWED_MIMES' ) ) {
 }
 
 // Message edit window (design rule 3).
-define( 'ZIM_EDIT_WINDOW_SECONDS', 5 * MINUTE_IN_SECONDS );
+if ( ! defined( 'ZIM_EDIT_WINDOW_SECONDS' ) ) {
+	define( 'ZIM_EDIT_WINDOW_SECONDS', 5 * MINUTE_IN_SECONDS );
+}
 
 // Push subscription rotation (design rule 6).
-define( 'ZIM_PUSH_ROTATION_DAYS', 90 );
+if ( ! defined( 'ZIM_PUSH_ROTATION_DAYS' ) ) {
+	define( 'ZIM_PUSH_ROTATION_DAYS', 90 );
+}
 
 // Email fallback cooldown.
-define( 'ZIM_EMAIL_DIGEST_COOLDOWN_SECONDS', 30 * MINUTE_IN_SECONDS );
+if ( ! defined( 'ZIM_EMAIL_DIGEST_COOLDOWN_SECONDS' ) ) {
+	define( 'ZIM_EMAIL_DIGEST_COOLDOWN_SECONDS', 30 * MINUTE_IN_SECONDS );
+}
 
-// Default quiet hours (user-overridable).
+// Quiet hours when nobody has set any (ZDZ_Quiet_Hours asks the person's own first, then the business's).
 define( 'ZIM_DEFAULT_QUIET_START', '21:00' );
 define( 'ZIM_DEFAULT_QUIET_END',   '07:00' );
 
@@ -154,13 +110,9 @@ function zim_allowed_mimes() {
 /**
  * Roles that get *read-only* access to messaging.
  *
- * v1.0.24 — The shared workshop-kiosk account (`zdz_general`, see the theme's
- * class-zdz-user-roles.php and the "General Account Hardening" how-to) must be
- * able to READ #announcements but must never be able to send, post, DM, edit,
- * delete, upload, create a channel, or create a conversation. The platform's
- * least-privilege design says: define the behaviour once at the role layer and
- * let every surface inherit it. This list is that single source of truth on
- * the messaging side. Filterable so future read-only roles need no code edit.
+ * The shared device's account (`zdz_general`) reads #announcements and never
+ * sends, posts, edits, deletes, uploads, or opens a conversation. Every surface
+ * asks this one list. Filterable, so another read-only role needs no code.
  *
  * @return string[] lowercase role slugs
  */
@@ -169,7 +121,7 @@ function zim_read_only_roles() {
 }
 
 /**
- * Is this user one of the messaging read-only roles (e.g. the shared kiosk)?
+ * Is this user one of the messaging read-only roles (the shared device's)?
  *
  * Read-only users can load the widget and read conversations they belong to
  * (in practice: #announcements, which auto-joins everyone), but every write
@@ -217,19 +169,16 @@ function zim_user_can_write( $user_id = null ) {
 /**
  * Does the given user have access to the messaging plugin?
  *
- * Dual capability check — matches the analytics app's pattern (since v1.9.27):
+ * Dual capability check:
  *   WordPress admin (manage_options) OR Zorderz custom (zdz_access_app).
  *
  * Use this everywhere instead of raw `current_user_can('zdz_access_app')` so
  * admins who haven't been explicitly granted the custom cap still get access.
  *
- * v1.0.24 — Read-only roles (the shared kiosk `zdz_general`) are admitted here
- * too. The hardening role is defined with only `read` caps and deliberately
- * does NOT carry `zdz_access_app`, yet it must still be able to *read*
- * #announcements. Admitting it at the access gate (while every write path is
- * separately blocked via zim_user_can_write()) is what makes "read the
- * announcements, send nothing" possible without granting the broad app cap.
- * It also lets seed_defaults() auto-join the kiosk to #announcements.
+ * Read-only roles (the shared device's `zdz_general`) are let in here
+ * too: that role has only `read` and NOT `zdz_access_app`, yet it must read
+ * #announcements. Every write path is refused separately
+ * (zim_user_can_write()), and seed_defaults() can join it to #announcements.
  *
  * @param int|null $user_id  Defaults to current user when null/0.
  * @return bool
@@ -254,15 +203,13 @@ function zim_activate() {
 	ZIM_Migrate_1_0_0::run();
 
 	// Seed default channels + auto-join existing users by role.
-	require_once ZIM_PLUGIN_DIR . 'includes/class-zim-channels.php';
+	zdz_app_file( ZIM_PLUGIN_DIR . 'includes/class-zim-channels.php' );
 	ZIM_Channels::seed_defaults();
 
-	// v1.0.2 — make the tile visible to every eligible user on first install.
-	// The theme (2.13.x) gates tile visibility behind the per-user
-	// `zdz_allowed_apps` meta for non-admin roles. Without this grant, sales /
-	// operator / mfg / tech users could activate the plugin and still never
-	// see the "Messages" tile. Admin-class roles (zdz_owner, zdz_admin,
-	// manage_options) bypass that meta entirely, so they don't need a grant.
+	// Make the tile visible to every eligible user on first install.
+	// The theme shows a tile only when the per-user `zdz_allowed_apps` meta
+	// lists it, except to administrator-class roles (zdz_owner, zdz_admin,
+	// manage_options), which need no grant.
 	zim_grant_tile_to_all_eligible_users();
 
 	// Schedule crons.
@@ -323,6 +270,7 @@ function zim_grant_tile_to_user( $user_id ) {
 }
 
 // On login, top up the grant for any user who doesn't yet have it.
+add_action( 'zdz_person_apps_set', 'zim_grant_tile_to_user' ); // a new account, or a new role
 add_action( 'wp_login', function( $user_login, $user ) {
 	if ( $user instanceof WP_User ) {
 		zim_grant_tile_to_user( $user->ID );
@@ -334,13 +282,9 @@ add_filter( 'cron_schedules', function( $schedules ) {
 	if ( empty( $schedules['zim_every_minute'] ) ) {
 		$schedules['zim_every_minute'] = array(
 			'interval' => 60,
-			// v1.0.25: plain string — NOT __(). The cron_schedules filter fires before
-			// the `init` action, so a translation call here triggered WP 6.7+'s
-			// "_load_textdomain_just_in_time was called incorrectly" PHP notice on EVERY
-			// request. That notice was leaking into the Analytics chat's AJAX JSON responses
-			// (DOING_AJAX guard runs too late to catch a load-time notice), corrupting
-			// them → "Network error creating/loading session." The label is admin-only
-			// (the WP-Cron schedules screen); it does not need early translation.
+			// A plain string, NOT __(): the cron_schedules filter runs before `init`, where a translation call raises
+			// a PHP notice on every request, and a notice printed into an AJAX answer breaks its JSON. Only
+			// administrators see the label.
 			'display'  => 'Every minute (Messaging)',
 		);
 	}
@@ -381,7 +325,7 @@ function zim_deactivate() {
 	wp_clear_scheduled_hook( 'zim_cron_dispatch_notifications' );
 	wp_clear_scheduled_hook( 'zim_cron_purge_attachments' );
 	wp_clear_scheduled_hook( 'zim_cron_rotate_push_keys' );
-	// v1.1.0 — the email↔DM bridge's guarded self-poll fallback.
+	// The email↔DM bridge's own mailbox check.
 	wp_clear_scheduled_hook( 'zim_email_reply_self_poll' );
 }
 
@@ -405,7 +349,7 @@ add_action( 'plugins_loaded', 'zim_load_includes' );
 function zim_load_includes() {
 	$dir = ZIM_PLUGIN_DIR . 'includes/';
 	foreach ( glob( $dir . '*.php' ) as $file ) {
-		require_once $file;
+		zdz_app_file( $file );
 	}
 
 	// Wire cron callbacks after classes are loaded.
@@ -416,16 +360,19 @@ function zim_load_includes() {
 	if ( class_exists( 'ZIM_DM_Send' ) ) {
 		ZIM_DM_Send::init();   // zim_dm_send: Messages' own seam for a direct message pressed in another app (the chat)
 	}
+	if ( class_exists( 'ZIM_Channel_Post' ) ) {
+		ZIM_Channel_Post::init();   // zim_postable_channels and zim_channel_post: the same for a post in a team channel
+	}
 	add_action( 'zim_cron_purge_attachments',      array( 'ZIM_Attachments', 'cron_purge' ) );
+	add_action( 'zim_cron_purge_attachments',      array( 'ZIM_Doc_Shares', 'purge_old' ) );
 	add_action( 'zim_cron_rotate_push_keys',       array( 'ZIM_Push', 'rotate_keys_if_due' ) );
 
-	// v1.0.27 (security): membership-gated attachment streamer. Chat files used to
-	// sit at public, enumerable wp-uploads URLs with no access check (IDOR). They are
-	// now served ONLY through this login+member+token gate; the browser never receives
-	// the raw file path. See ZIM_Attachments::maybe_serve().
+	// A chat file is served ONLY through this login + member + token gate; the browser
+	// never receives the file's own address. See ZIM_Attachments::maybe_serve().
 	add_action( 'template_redirect', array( 'ZIM_Attachments', 'maybe_serve' ) );
+	add_filter( 'zdz_file_door_closed', array( 'ZIM_Attachments', 'only_by_its_own_link' ), 10, 2 );
 
-	// v1.1.0: the two-way email ↔ DM bridge. Registers the guarded self-poll
+	// The two-way email ↔ DM bridge. Registers the guarded self-poll
 	// fallback (a no-op whenever the Knowledge Vault mailbox is active — the
 	// vault is the primary reader and hands DM replies to us). Outbound minting
 	// and inbound handling are static and need no wiring here.
@@ -457,15 +404,18 @@ function zim_load_includes() {
 	add_filter( 'zdz_register_capabilities', array( 'ZIM_Push', 'register_capabilities' ) );
 	// messaging.unread_counts: this person's unread messages as Messages' own badge counts them (counts only).
 	add_filter( 'zdz_register_capabilities', array( 'ZIM_Unread_Counts', 'register_capabilities' ) );
+	// Someone added after the installation joins the channels of their role (#announcements for everyone).
+	add_action( 'zdz_person_apps_set', array( 'ZIM_Channels', 'join_seeded' ), 20 );
 	// The business's own channels, from its Identity Pack (org.yml messaging.channels).
 	add_filter( 'zdz_identity_pack_consumers', array( 'ZIM_Channels', 'pack_consumer' ) );
-	// The class names of the business's own training-video pages (mappings.yml messaging.video_embed_classes).
+	// The class names the business's own pages use around a video and its chapters, and the video sites that play in a
+	// message (mappings.yml messaging.video_embed_classes, messaging.video_hosts).
 	add_filter( 'zdz_identity_pack_consumers', array( 'ZIM_Messages', 'pack_consumer' ) );
 
 	// Full-page route — ?zim_page=1 renders the inline widget full-viewport.
 	add_action( 'template_redirect', 'zim_maybe_render_full_page' );
 
-	// v1.0.9 — Team bottom-nav tab injector.
+	// Team bottom-nav tab injector.
 	// Enqueues only on the theme's front page (is_front_page), where the
 	// .bnav bottom nav lives. Skipped on admin, on the messaging full-page
 	// route itself (would cause recursion), and for logged-out users.
@@ -476,13 +426,12 @@ function zim_enqueue_nav_inject() {
 	if ( is_admin() ) return;
 	if ( ! is_user_logged_in() ) return;
 	if ( ! empty( $_GET['zim_page'] ) ) return; // don't inject into ourselves
-	// v1.0.21: Removed the is_front_page()/is_home() check. On some WP
-	// configurations (no static front page set, or index.php fallback),
-	// these conditionals return false even though the SPA is rendering.
-	// The JS itself guards on (#view-main + .bnav) existing, so the
-	// enqueue is safe on any front-end page — the script no-ops if the
-	// SPA shell isn't in the DOM.
+	// Asked for on every front-end page: whether a page is the app shell cannot be told reliably here
+	// (is_front_page() is false on some set-ups), so the script itself looks for #view-main and .bnav and
+	// does nothing without them.
 	if ( ! function_exists( 'zim_user_has_access' ) || ! zim_user_has_access() ) return;
+	// Somebody whose Messages is turned off (User Management, Permissions) has no Team button either, an administrator too.
+	if ( in_array( 'internal-messaging', (array) get_user_meta( get_current_user_id(), 'zdz_denied_apps', true ), true ) ) return;
 
 	wp_enqueue_style(
 		'zim-nav-inject',
@@ -500,12 +449,13 @@ function zim_enqueue_nav_inject() {
 	wp_localize_script( 'zim-nav-inject', 'zimNavData', array(
 		'ajaxUrl' => admin_url( 'admin-ajax.php' ),
 		'nonce'   => wp_create_nonce( ZIM_NONCE ),
+		'home'    => home_url( '/' ),
 		'label'   => __( 'Team', 'zorderz' ),   // the bottom bar's word, in the site's language
 	) );
 }
 
 /**
- * v1.0.2 — Register REST routes (cross-plugin coordination surfaces).
+ * Register REST routes (cross-plugin coordination surfaces).
  * Runs only on REST requests — zero cost on other page loads.
  */
 add_action( 'rest_api_init', function () {
@@ -515,7 +465,7 @@ add_action( 'rest_api_init', function () {
 } );
 
 /**
- * Full-page view handler for the Tier 1 fallback and direct deep-links.
+ * Full-page view handler for the phone view and direct links.
  *
  * Pattern: /?zim_page=1 — theme bridge opens this in its iframe/app shell.
  * Applies the same customer-facing hide as the inline widget (design rule 5).
@@ -549,7 +499,7 @@ function zim_maybe_render_full_page() {
 
 	$is_embed = ! empty( $_GET['zdz_embed'] );
 
-	// v1.0.9 — respect user's theme preference even in embed mode.
+	// Respect user's theme preference even in embed mode.
 	// The theme stores preference in localStorage.zdz_theme (client-side only),
 	// so we can't read it from PHP. Instead we render a tiny inline script
 	// that reads localStorage on iframe boot and sets data-theme before the
@@ -634,11 +584,7 @@ function zim_render_unavailable() {
 
 /**
  * ────────────────────────────────────────────────────────
- * ZORDERZ THEME INTEGRATION — Tier 2 widget + Tier 1 iframe fallback.
- * ────────────────────────────────────────────────────────
- *
- * MUST run inside after_setup_theme — the theme's interfaces aren't defined
- * until then (Gotcha #1 of the ecosystem ref; Theme v2.10.1 convention).
+ * THE TILE. Inside after_setup_theme: the theme's interfaces do not exist before it.
  */
 add_action( 'after_setup_theme', function() {
 
@@ -649,7 +595,6 @@ add_action( 'after_setup_theme', function() {
 		return;
 	}
 
-	// ── TIER 2 — inline widget (theme v2.0+) ──
 	if ( interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 
 		class ZIM_App implements \Zorderz\Widget_App_Interface {
@@ -662,11 +607,8 @@ add_action( 'after_setup_theme', function() {
 					'cat'         => 'Team',
 					'cc'          => '#56B4E9',
 					'desc'        => 'Team messaging, channels, @mentions.',
-					// v1.0.24 — zdz_general (shared kiosk) is included so the
-					// Messages tile is visible on the workshop iPad. Its access
-					// is read-only: it can open the widget and read
-					// #announcements, but every write path refuses it
-					// (see zim_user_can_write()).
+					// zdz_general (the shared device) sees the tile and reads #announcements;
+					// every write path refuses it (zim_user_can_write()).
 					'roles'       => array( 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech', 'zdz_general' ),
 					'bridge_type' => 'inline_widget',
 					'admin_url'   => home_url( '/?zim_page=1' ),
@@ -674,8 +616,7 @@ add_action( 'after_setup_theme', function() {
 			}
 
 			public function render_mobile_view( int $user_id ): void {
-				// Tier-2 deployments use the inline widget; mobile view is only hit
-				// if the theme bridge routes here directly. Redirect to full-page.
+				// The inline widget is what people see; this is for a shell that routes to the mobile view directly.
 				echo '<iframe src="' . esc_url( home_url( '/?zim_page=1&zdz_mobile=1' ) ) . '" style="width:100%;height:100%;border:none;" title="Messages"></iframe>';
 			}
 
@@ -686,36 +627,6 @@ add_action( 'after_setup_theme', function() {
 				}
 				$widget = new ZIM_Widget();
 				return $widget->render_dashboard_widget( $user_id, 'inline' );
-			}
-		}
-
-		add_filter( 'zdz_register_apps', function( $apps ) {
-			$apps['internal-messaging'] = new ZIM_App();
-			return $apps;
-		} );
-
-	// ── TIER 1 — standard iframe tile (theme v1.x) ──
-	} elseif ( interface_exists( '\Zorderz\App_Interface' ) ) {
-
-		class ZIM_App implements \Zorderz\App_Interface {
-
-			public function get_config(): array {
-				return array(
-					'id'          => 'internal-messaging',
-					'nm'          => 'Messages',
-					'icon'        => 'message-square',
-					'cat'         => 'Team',
-					'cc'          => '#56B4E9',
-					'desc'        => 'Team messaging.',
-					// v1.0.24 — see Tier 2 note: kiosk gets read-only access.
-					'roles'       => array( 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech', 'zdz_general' ),
-					'bridge_type' => 'iframe',
-					'admin_url'   => home_url( '/?zim_page=1' ),
-				);
-			}
-
-			public function render_mobile_view( int $user_id ): void {
-				echo '<iframe src="' . esc_url( home_url( '/?zim_page=1&zdz_mobile=1' ) ) . '" style="width:100%;height:100%;border:none;" title="Messages"></iframe>';
 			}
 		}
 

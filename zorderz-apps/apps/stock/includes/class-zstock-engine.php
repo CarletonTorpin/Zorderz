@@ -3,13 +3,11 @@
  * Zorderz Stock — inventory engine.
  *
  * Stock summary, reorder needs, usage forecasting, the immutable ledger, BOM-driven consumption,
- * AI invoice parsing and the inventory brain — all catalog-driven through ZSTOCK_Catalog (the
- * Item Engine binding). Current stock is the SUM of the ledger; wp_zstock_stock caches it.
+ * and reading a supplier's invoice, all by the catalog (ZSTOCK_Catalog, the Item Engine). Current stock is the SUM of the ledger; wp_zstock_stock caches it.
  *
- * AI goes through the shared ZDZ_Core_Poe client (credentials from ZDZ_Core_Settings); there is
- * no plugin-local HTTP client and no credential cascade. Prompts are assembled at runtime from
- * the Business Profile + the live catalog and the in-repo neutral template — nothing about any
- * one business is baked in.
+ * Ai goes through the platform's one road for an app's question (ZDZ_LLM_Road): the site's Ai
+ * router as soon as it is set up, else the model gateway; customer details are coded and the
+ * month's budget counts on both.
  *
  * @package Zorderz\Stock
  */
@@ -26,8 +24,7 @@ class ZSTOCK_Engine {
 
 	/**
 	 * Insert a ledger entry and set the cached current_stock from the ledger. The ledger is append-only, and every
-	 * write goes through ZSTOCK_Orders::ledger_add() — this is kept as the engine's entry point for the consumption
-	 * sweep and older callers.
+	 * write goes through ZSTOCK_Orders::ledger_add(); this is the engine's way there.
 	 *
 	 * @param string $item_id   Item Engine item id.
 	 * @param float  $quantity  Positive = stock in, negative = stock out.
@@ -69,23 +66,42 @@ class ZSTOCK_Engine {
 		return $sum;
 	}
 
-	/** Set an item's par/reorder policy override (null clears an override → inherit from catalog). */
+	/** Set both levels of an item: how many to keep (par) and when to order. null: the catalog's own number counts again. */
 	public static function set_stock_policy( $item_id, $par, $reorder ) {
+		return self::set_levels( (string) $item_id, array( 'par_level' => $par, 'reorder_point' => $reorder ) );
+	}
+
+	/**
+	 * Set the levels that are named, and only those: two people who each change one do not undo each other's.
+	 *
+	 * @param array<string,float|null> $levels par_level and/or reorder_point; null takes the item's own number away, so
+	 *                                         that the catalog's counts again.
+	 */
+	public static function set_levels( string $item_id, array $levels ): bool {
 		global $wpdb;
-		$tbl = ZSTOCK_DB::stock_table();
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant; values prepared.
-		$wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO `{$tbl}` (item_id, current_stock, par_level, reorder_point, updated_at)
-				 VALUES (%s, 0, %f, %f, %s)
-				 ON DUPLICATE KEY UPDATE par_level = VALUES(par_level), reorder_point = VALUES(reorder_point), updated_at = VALUES(updated_at)",
-				(string) $item_id,
-				(float) $par,
-				(float) $reorder,
-				current_time( 'mysql' )
-			)
-		);
-		return true;
+		$tbl  = ZSTOCK_DB::stock_table();
+		$cols = array( 'item_id', 'current_stock' );
+		$vals = array( '%s', '0' );
+		$args = array( $item_id );
+		$set  = array();
+		foreach ( array( 'par_level', 'reorder_point' ) as $col ) {
+			if ( ! array_key_exists( $col, $levels ) ) {
+				continue;
+			}
+			$cols[] = $col;
+			$vals[] = null === $levels[ $col ] ? 'NULL' : '%f';
+			$set[]  = "{$col} = VALUES({$col})";
+			if ( null !== $levels[ $col ] ) {
+				$args[] = (float) $levels[ $col ];
+			}
+		}
+		if ( ! $set ) {
+			return true;
+		}
+		$args[] = current_time( 'mysql' );
+		$sql    = "INSERT INTO `{$tbl}` (" . implode( ', ', $cols ) . ', updated_at) VALUES (' . implode( ', ', $vals ) . ', %s) ON DUPLICATE KEY UPDATE ' . implode( ', ', $set ) . ', updated_at = VALUES(updated_at)';
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the table is $wpdb->prefix plus a fixed name, the columns are the two literals above; every value is a placeholder.
+		return false !== $wpdb->query( $wpdb->prepare( $sql, $args ) );
 	}
 
 	/** All cached stock-state rows keyed by item_id. */
@@ -101,6 +117,84 @@ class ZSTOCK_Engine {
 			$out[ (string) $r['item_id'] ] = $r;
 		}
 		return $out;
+	}
+
+	/** One item as the lists show it (catalog and state merged); null when neither the catalog nor Stock knows it. */
+	public static function item( string $item_id ): ?array {
+		return ZSTOCK_Catalog::view( $item_id, self::state_of( $item_id ) );
+	}
+
+	/** The stock row of one item; empty when it has none. */
+	private static function state_of( string $item_id ): array {
+		global $wpdb;
+		$tbl = ZSTOCK_DB::stock_table();
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table is $wpdb->prefix plus a fixed name; the id is a placeholder.
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM `{$tbl}` WHERE item_id = %s", $item_id ), ARRAY_A );
+		return is_array( $row ) ? $row : array();
+	}
+
+	/**
+	 * The two levels of an item, each with where it comes from: `own` is the number set in Stock (null: none), `catalog`
+	 * the one the catalog says, which counts while there is no own one.
+	 *
+	 * @return array{par:array{own:?float,catalog:float},reorder:array{own:?float,catalog:float}}
+	 */
+	public static function levels( string $item_id ): array {
+		$row = self::state_of( $item_id );
+		$cat = ZSTOCK_Catalog::view( $item_id ) ?? array();
+		return array(
+			'par'     => array( 'own' => isset( $row['par_level'] ) ? (float) $row['par_level'] : null, 'catalog' => (float) ( $cat['par_level'] ?? 0 ) ),
+			'reorder' => array( 'own' => isset( $row['reorder_point'] ) ? (float) $row['reorder_point'] : null, 'catalog' => (float) ( $cat['reorder_point'] ?? 0 ) ),
+		);
+	}
+
+	/**
+	 * The last 100 changes of one item, newest first: when, what, how many, and (with $names) who, for which order or
+	 * invoice, and the note.
+	 */
+	public static function item_log( string $item_id, bool $names = true ): array {
+		global $wpdb;
+		$ledger = ZSTOCK_DB::ledger_table();
+		$rows   = $wpdb->get_results(
+			$wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the tables are $wpdb's own names; the id is a placeholder.
+				"SELECT l.id, l.transaction_type, l.quantity_change, l.reference_label, l.notes, l.created_at, u.display_name AS who FROM `{$ledger}` l
+				 LEFT JOIN {$wpdb->users} u ON l.user_id = u.ID
+				 WHERE l.item_id = %s ORDER BY l.created_at DESC, l.id DESC LIMIT 100",
+				$item_id
+			),
+			ARRAY_A
+		);
+		$words  = self::change_words();
+		$format = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() . ' ' . ZDZ_Business_Profile::time_format() : 'Y-m-d H:i';
+		$out    = array();
+		foreach ( (array) $rows as $r ) {
+			$one = array(
+				'id'   => (int) $r['id'],
+				'when' => (string) mysql2date( $format, (string) $r['created_at'] ),
+				'what' => $words[ (string) $r['transaction_type'] ] ?? (string) $r['transaction_type'],
+				'qty'  => (float) $r['quantity_change'],
+			);
+			if ( $names ) {
+				$one += array( 'who' => (string) ( $r['who'] ?? '' ), 'label' => (string) $r['reference_label'], 'notes' => (string) ( $r['notes'] ?? '' ) );
+			}
+			$out[] = $one;
+		}
+		return $out;
+	}
+
+	/** What each kind of change is called on the screen. */
+	public static function change_words(): array {
+		return array(
+			'SUPPLIER_ORDER'  => __( 'Received', 'zorderz' ),
+			'JOB_CONSUMPTION' => __( 'Used on a job', 'zorderz' ),
+			'MANUAL_ADJUST'   => __( 'Corrected', 'zorderz' ),
+			'CYCLE_COUNT'     => __( 'Counted', 'zorderz' ),
+			'WASTE'           => __( 'Waste', 'zorderz' ),
+			'DAMAGE'          => __( 'Damaged', 'zorderz' ),
+			'RETURN'          => __( 'Returned', 'zorderz' ),
+			'TRANSFER'        => __( 'Moved', 'zorderz' ),
+		);
 	}
 
 	/** Every tracked item as a display view (catalog + state merged). Neutral when empty. */
@@ -230,21 +324,21 @@ class ZSTOCK_Engine {
 		$ledger        = ZSTOCK_DB::ledger_table();
 		$lookback_days = max( 1, (int) $lookback_days );
 		$forecast_days = max( 1, (int) $forecast_days );
-		$since         = gmdate( 'Y-m-d H:i:s', time() - ( $lookback_days * DAY_IN_SECONDS ) );
+		$since         = wp_date( 'Y-m-d H:i:s', time() - ( $lookback_days * DAY_IN_SECONDS ) );   // created_at is the site's time
 
 		$consumed = array();
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $ledger ) ) === $ledger ) {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-					"SELECT item_id, SUM(ABS(quantity_change)) AS total FROM `{$ledger}`
-					 WHERE quantity_change < 0 AND created_at >= %s GROUP BY item_id",
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table's name is $wpdb->prefix plus a fixed name; the day is a placeholder.
+					"SELECT item_id, SUM(-1 * quantity_change) AS total FROM `{$ledger}`
+					 WHERE ( quantity_change < 0 OR transaction_type = 'JOB_CONSUMPTION' ) AND created_at >= %s GROUP BY item_id",
 					$since
 				),
 				ARRAY_A
 			);
 			foreach ( (array) $rows as $r ) {
-				$consumed[ (string) $r['item_id'] ] = (float) $r['total'];
+				$consumed[ (string) $r['item_id'] ] = max( 0.0, (float) $r['total'] );   // what an invoice gave back was not used
 			}
 		}
 
@@ -292,185 +386,113 @@ class ZSTOCK_Engine {
 	 * BOM-DRIVEN CONSUMPTION (billed jobs → stock deductions)
 	 * ================================================================ */
 
-	/**
-	 * Consumption entries for one billed invoice, via each line's Item Engine `consumes[]`.
-	 *
-	 * @param array $invoice { id|invoiceid, lines:[ { name, qty|quantity } ] }
-	 * @return array<int,array>
-	 */
-	public static function calculate_consumption( array $invoice ) {
-		$invoice_id  = $invoice['id'] ?? $invoice['invoiceid'] ?? 0;
-		$lines       = is_array( $invoice['lines'] ?? null ) ? $invoice['lines'] : array();
-		$consumption = array();
-		foreach ( $lines as $line ) {
-			$name = trim( (string) ( $line['name'] ?? '' ) );
-			$qty  = (float) ( $line['qty'] ?? $line['quantity'] ?? 1 );
-			if ( '' === $name || $qty <= 0 ) {
-				continue;
-			}
-			foreach ( ZSTOCK_Catalog::resolve_consumption( $name, $qty ) as $c ) {
-				$c['source_invoice_id'] = $invoice_id;
-				$consumption[]          = $c;
-			}
-		}
-		return $consumption;
-	}
-
-	/**
-	 * The auto consumption sweep: pull billed invoices from the configured source (FreshBooks by
-	 * default; overridable via `zstock_consumption_invoices`), and post a JOB_CONSUMPTION deduction
-	 * per resolved BOM entry — de-duped by source invoice id. A missing/unconfigured source is a
-	 * logged disposition, never a crash.
-	 *
-	 * @return array summary
-	 */
+	/** Take what paid invoices used off the shelf (ZSTOCK_Sweep: which ones, from when, and what a change does). */
 	public static function run_consumption_sweep() {
-		global $wpdb;
-		$since     = (string) get_option( 'zstock_last_sync', '' );
-		$since     = $since ?: gmdate( 'Y-m-d', time() - ( 30 * DAY_IN_SECONDS ) );
-		$invoices  = self::fetch_billed_invoices( $since );
-		$processed = 0;
-		$deducted  = 0;
-		$skipped   = 0;
-
-		$sync_tbl = ZSTOCK_DB::sync_log_table();
-		foreach ( (array) $invoices as $invoice ) {
-			$inv_id = (string) ( $invoice['id'] ?? $invoice['invoiceid'] ?? '' );
-			if ( '' === $inv_id ) {
-				continue;
-			}
-			$already = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-					"SELECT COUNT(*) FROM `{$sync_tbl}` WHERE source_invoice_id = %s",
-					$inv_id
-				)
-			);
-			if ( $already ) {
-				$skipped++;
-				continue;
-			}
-			$consumption = self::calculate_consumption( (array) $invoice );
-			foreach ( $consumption as $entry ) {
-				self::add_ledger_entry(
-					$entry['item_id'],
-					-1 * (float) $entry['quantity'],
-					'JOB_CONSUMPTION',
-					'invoice',
-					$inv_id,
-					'Job invoice #' . $inv_id,
-					'From: ' . $entry['source_line']
-				);
-				$deducted++;
-			}
-			$wpdb->insert(
-				$sync_tbl,
-				array(
-					'source_invoice_id' => $inv_id,
-					'invoice_date'      => (string) ( $invoice['create_date'] ?? $invoice['invoice_date'] ?? '' ),
-					'items_count'       => count( $consumption ),
-					'synced_at'         => current_time( 'mysql' ),
-				),
-				array( '%s', '%s', '%d', '%s' )
-			);
-			$processed++;
-		}
-		update_option( 'zstock_last_sync', current_time( 'mysql' ), false );
-		zstock_log( "consumption sweep: {$processed} invoices, {$deducted} deductions, {$skipped} skipped" );
-		return array(
-			'invoices_processed' => $processed,
-			'items_consumed'     => $deducted,
-			'invoices_skipped'   => $skipped,
-			'sync_since'         => $since,
-		);
-	}
-
-	/**
-	 * Fetch billed invoices from the configured source. Default: ZDZ_Core_FreshBooks (a bound
-	 * provider). Override the whole source via `zstock_consumption_invoices`.
-	 *
-	 * @param string $since YYYY-MM-DD
-	 * @return array invoices (each with a `lines` array)
-	 */
-	private static function fetch_billed_invoices( $since ) {
-		$pre = apply_filters( 'zstock_consumption_invoices', null, $since );
-		if ( is_array( $pre ) ) {
-			return $pre;
-		}
-		if ( ! class_exists( 'ZDZ_Core_FreshBooks' ) ) {
-			zstock_log( 'consumption sweep: no billing provider available (ZDZ_Core_FreshBooks absent) — nothing fetched' );
-			return array();
-		}
-		try {
-			$fb = new ZDZ_Core_FreshBooks();
-			if ( method_exists( $fb, 'is_configured' ) && ! $fb->is_configured() ) {
-				zstock_log( 'consumption sweep: FreshBooks not configured — nothing fetched' );
-				return array();
-			}
-			$result = $fb->get_invoices(
-				array(
-					'search[date_min]' => $since,
-					'include[]'        => 'lines',
-					'per_page'         => 100,
-				)
-			);
-			return is_array( $result ) ? $result : array();
-		} catch ( \Throwable $e ) {
-			zstock_log( 'consumption sweep: provider error — ' . $e->getMessage() );
-			return array();
-		}
+		return ZSTOCK_Sweep::run();
 	}
 
 	/* ================================================================
-	 * AI: invoice parsing + inventory brain (shared ZDZ_Core_Poe)
+	 * Ai: reading an invoice (ZDZ_LLM_Road)
 	 * ================================================================ */
 
-	/** Build a Poe client from the shared credentials, or null if no key is configured. */
-	private static function poe() {
-		if ( ! class_exists( 'ZDZ_Core_Poe' ) ) {
+	/** What the road is told about who asks. */
+	private static function ai_context() {
+		return array(
+			'caller'  => 'stock',
+			'user_id' => (int) get_current_user_id(),
+			'model'   => (string) zstock_default_model(),
+		);
+	}
+
+	/** Can anything read a supplier's invoice here? */
+	public static function ai_ready() {
+		return class_exists( 'ZDZ_LLM_Road' ) && ZDZ_LLM_Road::ready( 'read_document', self::ai_context() );
+	}
+
+	/** Who answers Stock's questions, or what is missing, in words for the settings page. */
+	public static function ai_words() {
+		return class_exists( 'ZDZ_LLM_Road' ) ? ZDZ_LLM_Road::road_words( 'read_document', self::ai_context() ) : __( 'The Ai is not available on this site.', 'zorderz' );
+	}
+
+	/** The widest a picture goes to the Ai, in pixels, and the most it may weigh (bytes) before it is made smaller. */
+	const PICTURE_WIDTH = 2000;
+	const PICTURE_BYTES = 2097152;
+	/** The largest file that is read at all. */
+	const FILE_BYTES = 20971520;
+
+	/**
+	 * An uploaded invoice as a part of a question: its bytes for the site's own Ai, its address for a gateway that fetches it.
+	 * null when the file cannot be read, or is of a kind the Ai does not take.
+	 */
+	public static function invoice_part( $file_path, $file_url ) {
+		$path = (string) $file_path;
+		if ( '' === $path ) {
+			$up   = wp_upload_dir();
+			$base = (string) ( $up['baseurl'] ?? '' );
+			$path = '' !== $base && 0 === strpos( (string) $file_url, $base . '/' ) ? (string) $up['basedir'] . substr( (string) $file_url, strlen( $base ) ) : '';
+		}
+		if ( '' === $path || false !== strpos( $path, '..' ) || ! is_readable( $path ) || filesize( $path ) > self::FILE_BYTES ) {
 			return null;
 		}
-		$key = class_exists( 'ZDZ_Core_Settings' ) ? ZDZ_Core_Settings::get_poe_api_key() : '';
-		if ( '' === $key ) {
-			return null;
+		$raw  = (string) file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions -- this site's own upload, read once
+		$mime = 0 === strpos( $raw, '%PDF' ) ? 'application/pdf' : (string) ( @getimagesizefromstring( $raw )['mime'] ?? '' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a file that is no picture gives false
+		if ( 'application/pdf' === $mime ) {
+			return array( 'type' => 'pdf', 'data' => base64_encode( $raw ), 'url' => (string) $file_url );
 		}
-		// Always pass an explicit model so the client never has to resolve a default itself; no model
-		// configured anywhere means no client (the caller says the Ai is not set up).
-		$model = zstock_default_model();
-		if ( '' === $model && '' === zstock_assistant() ) {
-			return null;
+		$takes = in_array( $mime, array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp' ), true );
+		if ( ! $takes || strlen( $raw ) > self::PICTURE_BYTES ) {   // a phone's own format, or a picture larger than a page needs
+			$editor = wp_get_image_editor( $path );
+			if ( ! is_wp_error( $editor ) ) {
+				$editor->resize( self::PICTURE_WIDTH, self::PICTURE_WIDTH );
+				$saved = $editor->save( get_temp_dir() . 'zstock-' . bin2hex( random_bytes( 8 ) ) . '.jpg', 'image/jpeg' );
+				if ( ! is_wp_error( $saved ) && ! empty( $saved['path'] ) && is_readable( $saved['path'] ) ) {
+					$raw   = (string) file_get_contents( $saved['path'] ); // phpcs:ignore WordPress.WP.AlternativeFunctions -- the copy made on the line above
+					$mime  = 'image/jpeg';
+					$takes = true;
+					wp_delete_file( $saved['path'] );
+				}
+			}
 		}
-		return new ZDZ_Core_Poe( $key, $model );
+		return $takes ? array( 'type' => 'image', 'media_type' => $mime, 'data' => base64_encode( $raw ), 'url' => (string) $file_url ) : null;
 	}
 
 	/**
-	 * Parse a supplier-invoice image into structured line items. The prompt is assembled at
-	 * runtime with the Business Profile descriptor — no company/industry is typed in.
+	 * Parse a supplier-invoice image or PDF into structured line items.
 	 *
-	 * @param string $file_url
+	 * @param string $file_url  The upload's address.
+	 * @param string $file_path Where it is on disk ('' = worked out from the address).
 	 * @return array parsed data or [ 'error' => ... ]
 	 */
-	public static function parse_supplier_invoice( $file_url ) {
-		$poe = self::poe();
-		if ( ! $poe ) {
-			return array( 'error' => __( 'Ai client not configured. Add a Poe API key in Zorderz settings.', 'zorderz' ) );
+	public static function parse_supplier_invoice( $file_url, $file_path = '' ) {
+		if ( ! class_exists( 'ZDZ_LLM_Road' ) ) {
+			return array( 'error' => self::ai_words() );
 		}
-		$messages = array(
-			array( 'role' => 'system', 'content' => self::invoice_parse_prompt() ),
+		$ctx  = self::ai_context();
+		$part = self::invoice_part( $file_path, $file_url );
+		if ( null === $part ) {
+			if ( 'gateway' !== ZDZ_LLM_Road::road( 'read_document', $ctx ) ) {
+				return array( 'error' => __( 'This file could not be read for the Ai. Save the invoice as a JPEG picture or a PDF and try again.', 'zorderz' ) );
+			}
+			$part = array( 'type' => 'image', 'url' => (string) $file_url );   // the gateway fetches it itself
+		}
+		$answer = ZDZ_LLM_Road::ask(
+			'read_document',
 			array(
-				'role'    => 'user',
-				'content' => array(
-					array( 'type' => 'text', 'text' => 'Parse this supplier invoice. Extract all line items, quantities, unit prices, and totals. Return structured JSON.' ),
-					array( 'type' => 'image_url', 'image_url' => array( 'url' => $file_url ) ),
+				'system'     => self::invoice_parse_prompt(),
+				'content'    => array(
+					array( 'type' => 'text', 'text' => 'Parse this supplier invoice. Extract all line items, quantities, unit prices, and totals. Return structured JSON.', 'company' => true ),
+					$part,
 				),
+				'json'       => true,
+				'max_output' => 12000,
+				'knobs'      => array( 'thinking_budget' => 8192 ),
 			),
+			$ctx
 		);
-		$response = $poe->query( $messages, 0.0, array( 'thinking_budget' => 8192 ), zstock_default_model() );
-		if ( 0 === strpos( $response, 'Error' ) ) {
-			zstock_log( 'invoice parse error: ' . substr( $response, 0, 300 ) );
-			return array( 'error' => __( 'Ai parsing failed.', 'zorderz' ) );
+		if ( is_wp_error( $answer ) ) {
+			return array( 'error' => $answer->get_error_message() );
 		}
-		$parsed = $poe->parse_llm_json( $response );
+		$parsed = ZDZ_Core_LLM::parse_json( (string) $answer['text'] );
 		if ( ! $parsed ) {
 			return array( 'error' => __( 'Could not extract structured data from the invoice.', 'zorderz' ) );
 		}
@@ -506,7 +528,7 @@ class ZSTOCK_Engine {
 		return $out;
 	}
 
-	/** The invoice-parse system prompt — generic, business-named at runtime, no product names. */
+	/** What the Ai is told to do with an invoice. */
 	private static function invoice_parse_prompt() {
 		$who = zstock_business_descriptor();
 		return "You are an invoice-parsing assistant for {$who}.\n\n"
@@ -544,77 +566,5 @@ class ZSTOCK_Engine {
 			}
 		}
 		return array( 'matched' => $matched, 'unmatched' => $unmatched );
-	}
-
-	/**
-	 * Ask the inventory brain a question. The "built-in product catalog knowledge" is not a
-	 * baked list — it is the in-repo neutral template (defaults/assistant-prompt.md)
-	 * assembled at runtime with the live Item Engine catalog snapshot and sent through ZDZ_Core_Poe
-	 * using the configured bot name (blank ⇒ the platform default model).
-	 *
-	 * @param string $query
-	 * @param array  $context  Inventory data to ground the answer.
-	 * @return string
-	 */
-	public static function query_assistant( $query, array $context = array() ) {
-		$poe = self::poe();
-		if ( ! $poe ) {
-			return __( 'Ai client not configured. Add a Poe API key in Zorderz settings.', 'zorderz' );
-		}
-		$messages = array( array( 'role' => 'system', 'content' => self::assistant_system_prompt() ) );
-		if ( ! empty( $context ) ) {
-			$messages[] = array(
-				'role'    => 'system',
-				'content' => "INVENTORY DATA (from this business's stock records):\n\n" . wp_json_encode( $context, JSON_PRETTY_PRINT ),
-			);
-		}
-		$messages[] = array( 'role' => 'user', 'content' => (string) $query );
-
-		$response = $poe->query( $messages, 0.2, array(), zstock_assistant() );
-
-		// Strip the answer sentinel.
-		foreach ( array( ZSTOCK_ASSISTANT_SENTINEL ) as $sentinel ) {
-			$pos = strpos( $response, $sentinel );
-			if ( false !== $pos ) {
-				$response = trim( substr( $response, $pos + strlen( $sentinel ) ) );
-				break;
-			}
-		}
-		return $response;
-	}
-
-	/**
-	 * Assemble the brain system prompt from the in-repo template + Business Profile + a compact
-	 * live catalog snapshot. Placeholders: {{business}}, {{catalog}}, {{sentinel}}.
-	 */
-	private static function assistant_system_prompt() {
-		$template = @file_get_contents( ZSTOCK_DIR . 'defaults/assistant-prompt.md' );
-		if ( ! is_string( $template ) || '' === trim( $template ) ) {
-			$template = "You are an inventory-intelligence assistant for {{business}}.\n"
-				. "Use only the catalog and inventory data provided; never invent products, SKUs or prices.\n"
-				. "When you are confident of a final answer, prefix it with {{sentinel}}.\n\n"
-				. "CATALOG:\n{{catalog}}\n";
-		}
-		return strtr(
-			$template,
-			array(
-				'{{business}}' => zstock_business_descriptor(),
-				'{{catalog}}'  => self::catalog_snapshot(),
-				'{{sentinel}}' => ZSTOCK_ASSISTANT_SENTINEL,
-			)
-		);
-	}
-
-	/** A compact text snapshot of the live catalog for prompt grounding. Empty ⇒ a neutral note. */
-	private static function catalog_snapshot() {
-		$lines = array();
-		foreach ( self::items() as $it ) {
-			$sku    = '' !== $it['sku'] ? " [{$it['sku']}]" : '';
-			$lines[] = "- {$it['name']}{$sku} ({$it['category']}), unit: {$it['unit']}";
-			if ( count( $lines ) >= 200 ) {
-				break;
-			}
-		}
-		return $lines ? implode( "\n", $lines ) : '(no catalog items defined yet)';
 	}
 }

@@ -91,8 +91,10 @@ class ZDZ_Media_Exif_REST {
 
 		$meta = self::decode_meta( $record );
 
-		// Already resolved (or explicitly resolved-to-nothing) → don't re-query.
-		if ( array_key_exists( 'geo_place', $meta ) ) {
+		// Already resolved (or explicitly resolved-to-nothing) → don't re-query, unless it was read from another list of
+		// places than the business has now.
+		$list = class_exists( 'ZDZ_Place_Names' ) ? ZDZ_Place_Names::mark() : '';
+		if ( array_key_exists( 'geo_place', $meta ) && ! self::from_older_list( $meta, $list ) ) {
 			return $record;
 		}
 		if ( ! class_exists( 'ZDZ_Media_Geocoder' ) ) {
@@ -105,13 +107,26 @@ class ZDZ_Media_Exif_REST {
 		// coordinate that resolved to nothing (out of coverage). We store
 		// false→ null distinction as: geo_place present but empty array means
 		// "tried, nothing".
-		$meta['geo_place'] = is_array( $place ) ? $place : [];
+		// A name read from an earlier list stays when the new one knows none.
+		$meta['geo_place'] = is_array( $place ) ? $place : ( is_array( $meta['geo_place'] ?? null ) ? $meta['geo_place'] : [] );
+		if ( '' !== $list ) {
+			$meta['geo_list'] = $list;
+		}
 
 		self::persist_meta( (int) $record['id'], $meta );
 
 		// Reflect into the in-memory record we pass to the report builder.
 		$record['meta_json'] = $meta;
 		return $record;
+	}
+
+	/**
+	 * Was this photo's place read (or not found) in another list than $list, the one there is now? Only for places the
+	 * list on this server gave: what a resolver of the business's own answered stays. PURE.
+	 */
+	public static function from_older_list( array $meta, string $list ): bool {
+		$place = $meta['geo_place'] ?? null;
+		return $list !== (string) ( $meta['geo_list'] ?? '' ) && is_array( $place ) && in_array( $place['provider'] ?? 'offline-local', array( 'offline-local' ), true );
 	}
 
 	/* ───────────────────────── permissions ───────────────────────── */

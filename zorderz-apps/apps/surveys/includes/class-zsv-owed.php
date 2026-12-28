@@ -298,13 +298,14 @@ class ZSV_Owed {
 		return self::read( self::WON_OPTION );
 	}
 
-	public static function won_owed_add( int $wp_lead_id, int $crm_lead_id ): void {
+	/** @param string $for What the lead is won by: 'emailed', or 'reviewed'. */
+	public static function won_owed_add( int $wp_lead_id, int $crm_lead_id, string $for = 'emailed' ): void {
 		if ( $wp_lead_id < 1 || $crm_lead_id < 1 ) {
 			return;
 		}
-		self::locked( function () use ( $wp_lead_id, $crm_lead_id ) {
+		self::locked( function () use ( $wp_lead_id, $crm_lead_id, $for ) {
 			$l                = self::read( self::WON_OPTION );
-			$l[ $wp_lead_id ] = array( 'crm' => $crm_lead_id, 'since' => self::now() );
+			$l[ $wp_lead_id ] = array( 'crm' => $crm_lead_id, 'since' => self::now() ) + ( 'emailed' === $for ? array() : array( 'for' => $for ) );
 			self::write( self::WON_OPTION, $l );
 		} );
 	}

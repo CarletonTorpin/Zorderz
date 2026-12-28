@@ -109,6 +109,20 @@ final class NotifyMediaMarksShareTest extends TestCase {
 		$this->assertTrue( ZDZ_Media_Marks::is_stale( $doc, 1, 1 ) );
 	}
 
+	/** A Project's id is text, so a drawing made in one keeps its Project, also after it is saved and read again. */
+	public function test_a_drawing_keeps_the_project_it_was_made_in(): void {
+		$one = ZDZ_Media_Marks::clean( array( self::line( 'abc123' ) ) );
+		foreach ( array( 'project:01JB2Q9ZK4T7XW3M5N8P6R0VAC', 'project:79', 'job:JB-2041' ) as $ctx ) {
+			list( $doc ) = ZDZ_Media_Marks::with_layer( ZDZ_Media_Marks::decode( null ), 1, $one, '2026-01-15 10:00:00', $ctx );
+			$doc         = ZDZ_Media_Marks::decode( (string) wp_json_encode( $doc ) );
+			$this->assertSame( array( 'project', $ctx ), array( $doc['layers'][0]['share'], $doc['layers'][0]['context'] ), $ctx );
+		}
+		foreach ( array( 'project:', 'project:a b', "project:7\n", 'Project:7', 'project:' . str_repeat( 'a', 65 ), 'project:7|2' ) as $ctx ) {
+			list( $doc ) = ZDZ_Media_Marks::with_layer( ZDZ_Media_Marks::decode( null ), 1, $one, '2026-01-15 10:00:00', $ctx );
+			$this->assertSame( array( 'private', '' ), array( $doc['layers'][0]['share'], $doc['layers'][0]['context'] ), 'not an id: ' . $ctx );
+		}
+	}
+
 	public function test_a_photo_holds_at_most_twenty_drawings(): void {
 		$doc = ZDZ_Media_Marks::decode( null );
 		for ( $u = 100; $u < 120; $u++ ) {
@@ -156,10 +170,10 @@ final class NotifyMediaMarksShareTest extends TestCase {
 		$this->assertSame( array( 0, 0 ), ZDZ_Media_Marks::counts_for( null, 2, $row ) );
 	}
 
-	public function test_an_older_document_reads_as_shared_layers(): void {
-		$doc = ZDZ_Media_Marks::decode( array( 'rev' => 3, 'strokes' => array( self::line( 'abc123' ) + array( 'by' => 1 ), self::line( 'def456' ) + array( 'by' => 2 ) ) ) );
-		$this->assertCount( 2, $doc['layers'] );
-		$this->assertSame( 'team', $doc['layers'][0]['share'], 'it was shown to everyone, so it stays so' );
+	public function test_what_is_not_a_drawing_document_reads_as_none(): void {
+		foreach ( array( null, '', 'not json', array( 'strokes' => array( self::line( 'abc123' ) ) ) ) as $raw ) {
+			$this->assertSame( array( 'v' => 2, 'layers' => array() ), ZDZ_Media_Marks::decode( $raw ) );
+		}
 	}
 
 	public function test_a_quarter_turn_turns_the_drawing(): void {

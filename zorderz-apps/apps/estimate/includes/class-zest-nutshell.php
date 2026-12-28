@@ -2,14 +2,9 @@
 /**
  * ZEST_Nutshell — CRM helpers over the theme's shared ZDZ_Core_Nutshell client.
  *
- * The module holds no CRM credentials and pins no endpoint — the theme's Connections
- * layer owns the account, key and host discovery. This class adds estimate-shaped CRM
- * work: creating a lead/stub for an estimate and writing the billing document number
- * back to a custom field. Every external NAME (pipeline, milestone, custom field) is
- * resolved to an id through the Mappings layer via a filter, not matched by literal
- * string — so a CRM rename is a no-op instead of a silent break. The
- * platform never CREATES a pipeline/stage/field; an unresolved mapping is logged, never
- * guessed.
+ * The module holds no CRM credentials and pins no endpoint: the theme's Connections layer owns the account, key and host
+ * discovery. This class says which lead is an estimate's and writes a note on one. Making a lead, once, and naming the
+ * estimate on it is ZEST_Crm_Lead's; the CRM's own names (a pipeline, a stage, a field) come from the CRM mappings.
  *
  * @package Zorderz\Estimate
  */
@@ -39,81 +34,27 @@ class ZEST_Nutshell {
 		return null !== self::client();
 	}
 
-	/**
-	 * Resolve an internal mapping id to the external CRM id. Reads the Mappings layer
-	 * (crm.pipelines / crm.milestones / crm.custom_fields …) through a filter. Returns
-	 * '' when unresolved, and logs it — a bind-by-name never happens here.
-	 *
-	 * @param string $kind One of pipelines|milestones|tags|outcomes|custom_fields.
-	 * @param string $id   Internal mapping id.
-	 */
-	public static function external_id( string $kind, string $id ): string {
-		$map = (array) apply_filters( 'zdz_crm_mappings', array() );
-		$ext = $map[ $kind ][ $id ]['external_id'] ?? '';
-		if ( '' === (string) $ext ) {
-			error_log( sprintf( 'Zorderz Estimates: CRM mapping %s.%s is unresolved — skipping (resolve it in the connection wizard).', $kind, $id ) );
-		}
-		return (string) $ext;
-	}
-
-	/**
-	 * Create a CRM lead for an estimate. Binds the pipeline by mapping id (never a
-	 * literal pipeline name). Failure-tolerant: a CRM outage never blocks the billing
-	 * estimate — it returns an error the caller logs as a disposition.
-	 *
-	 * @param array $lead { contact:array, pipeline_id:string, reference:string, note:string }
-	 * @return array{ ok:bool, lead_id:string, error:string }
-	 */
-	public static function create_lead( array $lead ): array {
-		$out    = array( 'ok' => false, 'lead_id' => '', 'error' => '' );
-		$client = self::client();
-		if ( ! $client ) {
-			$out['error'] = 'CRM not configured.';
-			return $out;
-		}
-		$pipeline_ext = '';
-		if ( ! empty( $lead['pipeline_id'] ) ) {
-			$pipeline_ext = self::external_id( 'pipelines', (string) $lead['pipeline_id'] );
-		}
-		$payload = array(
-			'contact'   => (array) ( $lead['contact'] ?? array() ),
-			'reference' => (string) ( $lead['reference'] ?? '' ),
-			'note'      => (string) ( $lead['note'] ?? '' ),
-		);
-		if ( '' !== $pipeline_ext ) {
-			$payload['stagesetId'] = $pipeline_ext;
-		}
-		try {
-			$resp = $client->create_lead( $payload );
-		} catch ( \Throwable $e ) {
-			$out['error'] = 'CRM lead create failed: ' . $e->getMessage();
-			return $out;
-		}
-		$lead_id = $resp['result']['id'] ?? ( $resp['lead_id'] ?? '' );
-		if ( ! $lead_id ) {
-			$out['error'] = 'CRM lead create returned no id.';
-			return $out;
-		}
-		$out['ok']      = true;
-		$out['lead_id'] = (string) $lead_id;
-		return $out;
+	/** Is this a request of an account in Privacy View? Then nothing is written to the CRM, whoever asks for it. */
+	private static function held(): bool {
+		return class_exists( 'ZEST_Privacy_View' ) && ZEST_Privacy_View::writes_nothing_outside();
 	}
 
 	/**
 	 * The CRM lead that is positively this estimate's, by the rule "Add measurements" uses
 	 * (ZEST_Added_Measurements::lead_matches()): its id. 0 when there is no CRM, no lead or number on the estimate, or
 	 * the lead does not name this estimate (nothing is ever written to a lead that is not shown to be this
-	 * estimate's). -1 when the lead could not be read just now, so nothing is known either way.
+	 * estimate's). -1 when nothing is known either way just now: the lead could not be read, or it is still on its way
+	 * (ZEST_Desk_Lead::on_its_way()). Whoever has something to say on it then tries again later.
 	 */
 	public static function estimate_lead_id( array $row ): int {
 		$lead_id = (int) preg_replace( '/\D/', '', (string) ( $row['crm_lead_id'] ?? '' ) );
 		$number  = ltrim( (string) ( $row['billing_doc_num'] ?? '' ), '#' );
-		if ( $lead_id <= 0 || '' === $number || ! class_exists( 'ZEST_Added_Measurements' ) ) {
-			return 0;
-		}
-		$client = self::client();
+		$client  = '' !== $number && class_exists( 'ZEST_Added_Measurements' ) ? self::client() : null;
 		if ( ! $client || ! method_exists( $client, 'read_lead' ) ) {
 			return 0;
+		}
+		if ( $lead_id <= 0 ) {
+			return class_exists( 'ZEST_Desk_Lead' ) && ZEST_Desk_Lead::on_its_way( (int) ( $row['id'] ?? 0 ) ) ? -1 : 0;
 		}
 		try {
 			$lead = $client->read_lead( $lead_id );
@@ -133,7 +74,7 @@ class ZEST_Nutshell {
 	 */
 	public static function add_lead_note( int $lead_id, string $text ): bool {
 		$client = self::client();
-		if ( ! $client || $lead_id <= 0 || '' === trim( $text ) || ! method_exists( $client, 'add_note' ) ) {
+		if ( ! $client || $lead_id <= 0 || '' === trim( $text ) || ! method_exists( $client, 'add_note' ) || self::held() ) {
 			return false;
 		}
 		$text = class_exists( 'ZEST_Sealed' ) ? ZEST_Sealed::cut( $text ) : $text;
@@ -144,34 +85,5 @@ class ZEST_Nutshell {
 			return false;
 		}
 		return null !== $res && false !== $res;
-	}
-
-	/**
-	 * Write the billing document number to the mapped custom field on a lead. OUTBOUND
-	 * only — the platform reads its own record, never a CRM note body, back (a note body is
-	 * never parsed as a protocol).
-	 */
-	public static function set_billing_doc_number( string $lead_id, string $number ): bool {
-		$client = self::client();
-		if ( ! $client || '' === $lead_id ) {
-			return false;
-		}
-		$field_ext = self::external_id( 'custom_fields', 'billing_document_number' );
-		if ( '' === $field_ext ) {
-			return false; // unresolved mapping — logged in external_id()
-		}
-		try {
-			if ( method_exists( $client, 'add_note' ) ) {
-				// Record via the client's own write path; the concrete field write is
-				// provider-specific and delegated to the core client's rpc.
-				return (bool) $client->rpc_call( 'editLead', array(
-					'leadId'  => $lead_id,
-					'lead'    => array( 'customFields' => array( $field_ext => $number ) ),
-				) );
-			}
-		} catch ( \Throwable $e ) {
-			error_log( 'Zorderz Estimates: set_billing_doc_number failed (non-fatal): ' . $e->getMessage() );
-		}
-		return false;
 	}
 }

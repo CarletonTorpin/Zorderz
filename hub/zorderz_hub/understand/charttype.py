@@ -2,8 +2,8 @@
 
 Chosen by rule from what ran (not from the question's words, and never by a model); a
 chart type the person named wins when the numbers allow it (compute.run still turns a pie
-of averages into bars). The rules, from the plan's research (Few, Cleveland & McGill,
-the Financial Times visual vocabulary, Tableau Show Me):
+of averages into bars). The rules follow what is known of how people read charts (Few,
+Cleveland & McGill, the Financial Times visual vocabulary):
 
   one number                               → big number
   periods compared (2–4 windows)           → columns, one per period (grouped by split)

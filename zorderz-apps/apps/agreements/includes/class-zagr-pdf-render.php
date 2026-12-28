@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_PDF_Render - the agreement, the change order and the signature page as PDFs. [CORE]
+ * ZAGR_PDF_Render - the agreement, the change order and the signature page as PDFs.
  *
  * Draws the template's allowed HTML (h2 h3 p strong ul li table tr th td br) with ZAGR_PDF. A statutory statement
  * written <p class="stat-bold"> is set in 12-point bold. The preview carries a "PREVIEW, NOT SIGNED" line and no

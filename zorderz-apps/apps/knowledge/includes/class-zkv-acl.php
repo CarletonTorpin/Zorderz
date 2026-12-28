@@ -1,62 +1,34 @@
 <?php
 /**
- * ZKV_ACL — the single authoritative access predicate for private transcripts.
+ * ZKV_ACL - who may see which document. The one rule; every query of the Vault carries it.
  *
- * THE RULE (v1.5.0): a document row is admitted iff
- *   (it is NOT a transcript AND the caller passes the normal visibility rule)
- *   OR
- *   (it IS a transcript AND the caller's user id has a wp_zkv_doc_parties row
- *    — plus, in VIEW mode only, an active whole-document share).
+ * A document is there for a person when
+ *   - it is no transcript and the ordinary rule lets them see it (administrators: all of them; everyone else: those for
+ *     all employees), or
+ *   - it is a private transcript and they speak in it (a row in zkv_doc_parties), or, to view it only, somebody who
+ *     speaks in it shared all of it with them and that share is active.
+ * Administrators have no way in to a transcript they do not speak in. Whether a document IS a transcript is asked of one
+ * column only, visibility = 'transcript_private': a query that forgets this class and asks for 'all_employees', as the
+ * ordinary ones do, then hides a transcript instead of showing it.
  *
- * "Is a transcript" is tested ONLY as visibility = 'transcript_private'.
- * There is deliberately no second boolean column that could drift — the
- * fail-toward-hiding tripwire (every legacy query filters
- * visibility='all_employees') and this ACL key off the SAME column, so a
- * transcript that a forgotten code path touches is hidden, never exposed.
+ * TWO MODES, each its own method:
+ *   sql_where_chat( $uid, $alias )   the chat (ZKV_ZANA_Bridge). A share is never counted: it lets a person read, and never
+ *                                    changes what the chat may answer from. A Private document is never there.
+ *   sql_where_view( $uid, $alias )   everything a person looks at: the list, the search, REST, the file. An excerpt does
+ *                                    not count here; it is shown from its own stored copy.
  *
- * TWO MODES, TWO NAMED METHODS (not a stringly-typed flag — a typo'd mode
- * would silently mis-scope; a typo'd method name is a fatal caught by php -l):
+ * Both return SQL that begins with " AND ", holds no placeholders, and carries only whole numbers and fixed words, so it
+ * fits into a prepared query and into a plain one alike. The transcripts a person may see are looked up once per request
+ * and written into it as a list of ids.
  *
- *   sql_where_chat( $uid, $alias )  — party-only. THE ASSISTANT'S BRIDGE USES
- *       THIS. Shares are never consulted: a share lends a *view*, not a chat
- *       seat, so sharing can never widen who the bot answers for.
- *   sql_where_view( $uid, $alias )  — party OR active, unexpired, unrevoked
- *       WHOLE-document share. REST search/context/preview/pricing/deep-search,
- *       the dashboard AJAX readers, and the /vault/{slug} serve gate use this.
- *       Excerpt shares are NOT admitted here — an excerpt is served solely
- *       from its own materialized copy (see the excerpt route), never by
- *       unlocking the full document.
- *
- * COMPOSE CONTRACT (the D1 fix): both methods return a PLACEHOLDER-FREE
- * fragment beginning with " AND ..." in which every user-derived value is a
- * hard-cast integer interpolated directly. The callers concatenate the
- * fragment into queries that are variously run through $wpdb->prepare() with
- * positional args (search/context/deep-search), or raw (pricing, bridge
- * pricing-density). A fragment containing % tokens or its own inner prepare()
- * would shift the outer positional bindings / double-prepare; this one cannot.
- *
- * PERF + PROVABILITY (the D9 shape): instead of a per-row correlated EXISTS,
- * the caller's admissible transcript doc-ids are pre-resolved ONCE per request
- * (a user is a party to only a handful of transcripts) and interpolated as a
- * PK IN (...) list. The allowed set is computed in PHP where the red-team
- * harness can log and assert it.
- *
- * ADMIN IS NOT PRIVILEGED HERE. Admin-ness relaxes only the non-transcript
- * half (preserving today's exact behavior for normal/admin_only docs). The
- * transcript half has NO admin branch — an admin who is not a party fails it.
- *
- * FAIL CLOSED: uid 0 / logged out / unknown → non-admin with an empty
- * transcript set → the fragment collapses to today's
- * " AND visibility='all_employees'", which excludes every transcript.
- *
- * @since 1.5.0
+ * Fails closed: signed out or unknown, the rule is " AND visibility = 'all_employees'".
  */
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 class ZKV_ACL {
 
-	/** The visibility value that marks a transcript. The ONLY transcript test. */
+	/** What visibility says of a transcript. Nothing else is asked. */
 	const VIS_TRANSCRIPT = 'transcript_private';
 
 	/** Per-request caches: uid → int[] of doc ids. */
@@ -68,9 +40,7 @@ class ZKV_ACL {
 	// ──────────────────────────────────────────────────────────────
 
 	/**
-	 * Party-only predicate — the CHAT rule. Used by ZKV_ZANA_Bridge on every
-	 * query it runs, so no transcript byte can enter a model context except
-	 * for a party.
+	 * The chat's rule.
 	 *
 	 * @param int    $uid   Requesting WP user id (server-derived, never model-supplied).
 	 * @param string $alias Alias of wp_zkv_documents in the caller's query.
@@ -84,8 +54,7 @@ class ZKV_ACL {
 	}
 
 	/**
-	 * View predicate — party OR active whole-document share. Used by every
-	 * human-facing read surface (REST, dashboard AJAX, file serve).
+	 * The rule for everything a person looks at.
 	 *
 	 * @param int    $uid   Requesting WP user id.
 	 * @param string $alias Alias of wp_zkv_documents in the caller's query.
@@ -101,17 +70,14 @@ class ZKV_ACL {
 	}
 
 	/**
-	 * Assemble the fragment from the pre-resolved admissible transcript ids.
+	 * Put the rule together.
 	 *
-	 * Non-admin, no ids : " AND {a}.visibility = 'all_employees'"   (== today)
-	 * Non-admin, ids    : " AND ( {a}.visibility = 'all_employees' OR
-	 *                       ( {a}.visibility = 'transcript_private' AND {a}.id IN (…) ) )"
-	 * Admin, no ids     : " AND {a}.visibility <> 'transcript_private'"
-	 * Admin, ids        : " AND ( {a}.visibility <> 'transcript_private' OR
-	 *                       ( {a}.visibility = 'transcript_private' AND {a}.id IN (…) ) )"
+	 * Not an administrator, no transcripts: " AND {a}.visibility = 'all_employees'"
+	 * Administrator, no transcripts:        " AND {a}.visibility <> 'transcript_private'"
+	 * With transcripts, either is widened:  " AND ( ... OR ( {a}.visibility = 'transcript_private' AND {a}.id IN (...) ) )"
 	 *
-	 * The transcript arm re-asserts visibility='transcript_private' so a stale
-	 * ACL row on a doc that reverted to normal can never widen the normal rule.
+	 * The last part says 'transcript_private' again, so a row left in zkv_doc_parties never widens the rule for a document
+	 * that is an ordinary one now.
 	 */
 	private static function build_fragment( $uid, $alias, array $ids ) {
 		$alias = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $alias );
@@ -142,7 +108,7 @@ class ZKV_ACL {
 	// ──────────────────────────────────────────────────────────────
 
 	/**
-	 * Transcript doc-ids the user is a PARTY to. The chat-admissible set.
+	 * The transcripts this person speaks in: what the chat may use.
 	 *
 	 * @return int[]
 	 */
@@ -163,9 +129,8 @@ class ZKV_ACL {
 	}
 
 	/**
-	 * Transcript doc-ids the user holds an ACTIVE WHOLE-document share on.
-	 * Active = not revoked, not expired — evaluated NOW, on this request, so
-	 * revocation/expiry take effect on the recipient's next click.
+	 * The transcripts shared whole with this person by a share that is active now, so an end or a stop counts from their
+	 * next click.
 	 *
 	 * @return int[]
 	 */
@@ -199,19 +164,24 @@ class ZKV_ACL {
 	//  Point checks
 	// ──────────────────────────────────────────────────────────────
 
-	/** Is this user a named party of this document? (The chat-mode point check.) */
+	/** Does this person speak in this transcript? */
 	public static function is_party( $uid, $doc_id ) {
 		return in_array( (int) $doc_id, self::party_doc_ids( (int) $uid ), true );
 	}
 
 	/**
-	 * May this user open/read the WHOLE document? Party OR active whole share.
-	 * (The serve-gate / download point check. Excerpt shares do NOT qualify.)
+	 * May this person open the WHOLE document? They speak in it, or were given all of it. An excerpt is not enough.
 	 */
 	public static function can_view_whole( $uid, $doc_id ) {
 		$doc_id = (int) $doc_id;
 		if ( self::is_party( $uid, $doc_id ) ) { return true; }
 		return in_array( $doc_id, self::whole_share_doc_ids( (int) $uid ), true );
+	}
+
+	/** A document's title, for somebody who may open it; '' for everybody else: a title can say what they may not know. */
+	public static function title_for( int $uid, int $doc_id ): string {
+		global $wpdb;
+		return (string) $wpdb->get_var( $wpdb->prepare( "SELECT d.title FROM {$wpdb->prefix}zkv_documents d WHERE d.id = %d", $doc_id ) . self::sql_where_view( $uid, 'd' ) ); // phpcs:ignore WordPress.DB.PreparedSQL -- the rule is a fragment without input, as in every other query here
 	}
 
 	/** Is this visibility value the transcript marker? */
@@ -252,9 +222,8 @@ class ZKV_ACL {
 	}
 
 	/**
-	 * Load one ACTIVE excerpt share addressed to this user, by share id.
-	 * The excerpt serve route's ONLY read. Returns the row (incl. the
-	 * materialized excerpt_text) or null — never falls back to the document.
+	 * One ACTIVE excerpt made for this person, by the share's id, with its stored text; else null. The only thing the excerpt
+	 * page reads.
 	 */
 	public static function active_excerpt_share( $share_id, $uid ) {
 		global $wpdb;
@@ -306,14 +275,11 @@ class ZKV_ACL {
 	}
 
 	// ──────────────────────────────────────────────────────────────
-	//  Role helper (mirrors the platform's existing admin definition)
+	//  Administrators
 	// ──────────────────────────────────────────────────────────────
 
 	/**
-	 * Same admin test the existing visibility_sql() implementations use:
-	 * ZDZ_User_Roles::is_admin_role( first role ) when the theme is present,
-	 * else manage_options. Applies ONLY to the non-transcript half of the
-	 * predicate — never to the transcript arm.
+	 * Is this an administrator, as the platform says it? Counts for ordinary documents only, never for a transcript.
 	 */
 	public static function is_admin_user( $uid ) {
 		$uid = (int) $uid;
@@ -342,6 +308,19 @@ class ZKV_ACL {
 		}
 		$u = is_object( $user ) ? $user : get_userdata( $uid );
 		return $u && in_array( 'zdz_general', (array) ( $u->roles ?? array() ), true );
+	}
+
+	/**
+	 * May this person add documents: the platform's permission "Knowledge Vault Uploads", by role or their own. The one
+	 * question of every road a document comes by: the upload form (a file or pasted text), the chat, and an email.
+	 */
+	public static function may_upload( int $uid ): bool {
+		return $uid > 0 && ( ! class_exists( 'ZDZ_Data_Permissions' ) || ZDZ_Data_Permissions::can( $uid, 'upload_to_knowledge_vault' ) );
+	}
+
+	/** What somebody is told who may not. */
+	public static function no_upload(): string {
+		return __( 'Your account may not add documents to Knowledge. An administrator can change that.', 'zorderz' );
 	}
 
 	// ──────────────────────────────────────────────────────────────

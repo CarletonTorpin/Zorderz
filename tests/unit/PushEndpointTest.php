@@ -14,7 +14,7 @@
  *   - A stored row on an unknown host is dropped at send time and never sent to; a refusal reaches the person as the
  *     status code in words, never any of the service's reply.
  *
- * Neutral data only (example.com, invented tokens).
+ * Made-up data (example.com, invented tokens).
  *
  * @package Zorderz\Tests
  */

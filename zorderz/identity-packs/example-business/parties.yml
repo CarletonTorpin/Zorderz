@@ -6,14 +6,15 @@
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
 
 people:
   - initials: AE
     name: "Alex (example)"
     # Team Roles marks: can, learning or cannot. Items by their catalog id with
-    # sell / install / repair; abilities by their key in Team Roles. A cell's
-    # note and date are kept; cells not named are left as they are.
+    # sell / install / repair; abilities by their key in Team Roles; vehicles by
+    # their key (org.yml), can or cannot. A cell's note and date are kept; cells
+    # not named are left as they are.
     team_roles:
       items:
         ex-pump: { sell: can, install: learning }
@@ -23,7 +24,9 @@ people:
       items:
         ex-pump: { install: can, repair: can }
       abilities:
-        roof-access: learning
+        heavy-lifting: learning
+      vehicles:
+        service_trailer: can
   - initials: JE
     name: "Jordan (example)"
     team_roles:

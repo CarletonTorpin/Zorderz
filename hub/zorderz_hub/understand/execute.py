@@ -220,17 +220,17 @@ def _effective_cut(cut, ws, anchor):
 
 
 # ---------------------------------------------------------------- the plan
-def run(spec, runner, anchor, first=None):
-    """Run a v2 spec. Raises ExecuteError (plain words) when it can't."""
-    s = S.full(spec)
-    pack = runner.pack
-    first = first or dt.date(anchor.year - 10, 1, 1)
+def windows_of(s, anchor, first):
+    """The dated windows of a full v2 spec, compared periods cut to like days, the notes that say so, and the day each year is
+    cut at (or None). Raises ExecuteError."""
     try:
         ws = _resolve_all(s["periods"], anchor, first)
     except P.PeriodError as e:
         raise ExecuteError(str(e)) from None
-    notes, extra = [], {}
-    grain = s.get("date_part") or s.get("grain") or "none"
+    notes = []
+    early = [w.label for w in ws if w.end < first]
+    if early:
+        notes.append(f"The first invoice is from {P._fmt_day(first)}, so there is nothing to show for {' or '.join(early)}")
     cmp = s.get("compare")
 
     # comparisons the question asked for by name
@@ -247,15 +247,30 @@ def run(spec, runner, anchor, first=None):
         ws, said = _match_partial(ws)
         if said:
             notes.append(said)
-    filters_extra = {}
+    cut = None
     if s.get("to_date_cut"):
         cut, moved = _effective_cut(s["to_date_cut"], ws, anchor)
-        filters_extra["day_cut"] = cut
-        s["to_date_cut"] = cut
         label = f"Jan 1–{MONTH_ABBR[cut[0] - 1]} {cut[1]}"
         notes.append(f"Every year counts {label} only" +
                      (f" (the data runs to {anchor:%b} {anchor.day}, so every year stops there)" if moved else ""))
+    return ws, notes, cut
 
+
+def run(spec, runner, anchor, first=None):
+    """Run a v2 spec. Raises ExecuteError (plain words) when it can't."""
+    s = S.full(spec)
+    pack = runner.pack
+    first = first or dt.date(anchor.year - 10, 1, 1)
+    ws, notes, cut = windows_of(s, anchor, first)
+    extra, filters_extra = {}, {}
+    grain = s.get("date_part") or s.get("grain") or "none"
+    if cut:
+        filters_extra["day_cut"] = s["to_date_cut"] = cut
+
+    if s.get("agg") in ("jobs_per_customer", "job_range", "per_job") and s.get("split") not in (None, "", "none"):
+        from .describe import split_word
+        notes.append(f"Not split by {split_word(s.pop('split')).replace('_', ' ')}: this is one figure for all of these jobs together")
+        s.pop("facet", None)
     if s.get("agg") == "jobs_per_customer":
         a = _jobs_per_customer(s, runner, ws, notes, extra, anchor)
     elif s.get("agg") == "job_range":
@@ -280,7 +295,7 @@ def run(spec, runner, anchor, first=None):
 
 def _sync(a):
     """What the caller may see can be less than was asked (scope, money, per-person
-    rights): the v2 spec is brought in line with the version 1 that ran, so the title
+    rights): the v2 spec is brought in line with the version 1 that ran, so that title
     and captions never describe a chart that wasn't drawn."""
     ran, s = a.v1 or {}, a.spec
     f, rf = s.setdefault("filters", {}), ran.get("filters") or {}
@@ -568,7 +583,7 @@ def _per_job(s, runner, ws, grain, notes, extra, filters_extra):
         notes.append(f"{blank} of {total_jobs} jobs have no unit count; the average uses the other "
                      f"{int(whole.size)}")
     if rows["estimated"].any():
-        notes.append("Units include estimates for lot bids and bundled lines")
+        notes.append("Units include estimates where a line has one price for a whole lot")
     result = {"columns": ["period", "group", "value", "jobs", "revenue", "pct"], "rows": out_rows,
               "totals": {"value": extra["per_job"]["average"], "jobs": total_jobs, "revenue": None,
                          "by_period": by_period, "jobs_by_period": {}},
@@ -597,8 +612,8 @@ def _kind_of(token):
 
 
 def _match_partial(ws):
-    """Like with like: when the latest of several same-kind periods is still running
-, the earlier ones are cut to the same days."""
+    """Like with like: when the latest of several same-kind periods is still running, the earlier ones are cut to the
+    same days."""
     last = ws[-1]
     kind = _kind_of(last.token)
     if not last.partial or not kind or any(_kind_of(w.token) != kind for w in ws):

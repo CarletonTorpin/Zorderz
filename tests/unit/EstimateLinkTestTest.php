@@ -8,8 +8,6 @@
  *     such a link is ever passed on, as text;
  *   - nothing is stored; the answer is fixed words.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

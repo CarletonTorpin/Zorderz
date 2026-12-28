@@ -3,8 +3,8 @@
  * Zorderz Surveys — AJAX endpoints backing the dashboard widget.
  *
  * Every write endpoint re-checks the nonce + capability server-side. Read endpoints
- * scope rows to what the caller may see. The heavy batch/enrich orchestration is the
- * survey manager's; this class is the transport.
+ * scope rows to what the caller may see. The batch is ZSV_Batch's and the rest of the
+ * workflow the survey manager's; this class is the transport.
  *
  * @package Zorderz\Surveys
  */
@@ -24,6 +24,11 @@ class ZSV_Dashboard {
 		add_action( 'wp_ajax_zsv_send_invite', array( __CLASS__, 'ajax_send_invite' ) );
 		add_action( 'wp_ajax_zsv_send_log', array( __CLASS__, 'ajax_send_log' ) );
 		add_action( 'wp_ajax_zsv_exclude', array( __CLASS__, 'ajax_exclude' ) );
+		add_action( 'wp_ajax_zsv_batches', array( __CLASS__, 'ajax_batches' ) );
+		add_action( 'wp_ajax_zsv_card', array( __CLASS__, 'ajax_card' ) );
+		add_action( 'wp_ajax_zsv_mark_reviewed', array( __CLASS__, 'ajax_mark_reviewed' ) );
+		ZSV_Tasks::init();
+		ZSV_Picks::init();
 	}
 
 	/**
@@ -74,87 +79,111 @@ class ZSV_Dashboard {
 	 * One row of the widget's list, from a survey row. `invited` is true when the customer was
 	 * e-mailed by the row's own time, its send log, or the list of e-mails whose time the row would
 	 * not take ($apart), so the page never offers Send for a customer the site would refuse.
+	 * `elsewhere_at` and `elsewhere_id` are set when the customer's ADDRESS was e-mailed on another
+	 * follow-up ($elsewhere, from ZSV_Send_Once::marks()): not "invited" itself, and not offered either.
+	 * `added`, `emailed_text` and `elsewhere_day` are the times as the business writes them, for showing.
 	 * `closed` says the lead is closed in the CRM. With `invited` and `reviewed` it is what the page
-	 * needs to know whether anybody has handled the customer yet. Pure.
+	 * needs to know whether anybody has handled the customer yet.
 	 */
-	public static function recent_row( array $r, array $apart = array() ): array {
+	public static function recent_row( array $r, array $apart = array(), ?array $elsewhere = null ): array {
 		$id      = (int) ( $r['id'] ?? 0 );
-		$emailed = ZSV_Send_Once::emailed_at( $r );
-		if ( '' === $emailed && isset( $apart[ $id ] ) ) {
-			$emailed = (string) $apart[ $id ];
-		}
+		$emailed = ZSV_Send_Once::last_emailed( $r, $apart );
+		$name    = trim( ( $r['first_name'] ?? '' ) . ' ' . ( $r['last_name'] ?? '' ) );
 		return array(
 			'id'         => $id,
-			'name'       => trim( ( $r['first_name'] ?? '' ) . ' ' . ( $r['last_name'] ?? '' ) ),
+			'name'       => '' !== $name ? $name : (string) ( $r['email'] ?? '' ),
 			'city'       => (string) ( $r['city'] ?? '' ),
 			'status'     => (string) ( $r['operator_status'] ?? '' ),
 			'invited'    => '' !== $emailed,
 			'emailed_at' => $emailed,
+			'emailed_text' => ZSV_Settings::stamp_local( $emailed ),
+			'elsewhere_at' => $elsewhere ? (string) $elsewhere['at'] : '',
+			'elsewhere_day' => $elsewhere ? ZSV_Settings::stamp_local( (string) $elsewhere['at'], true ) : '',
+			'elsewhere_id' => $elsewhere ? (int) $elsewhere['id'] : 0,
 			'reviewed'   => ! empty( $r['review_left'] ),
 			'closed'     => in_array( strtolower( trim( (string) ( $r['crm_status'] ?? '' ) ) ), self::CRM_CLOSED, true ),
 			'notes'      => trim( (string) ( $r['operator_notes'] ?? '' ) ),
 			'work'       => trim( (string) ( $r['work_description'] ?? '' ) ),
 			'date'       => (string) ( $r['created_at'] ?? '' ),
+			'added'      => ZSV_Settings::stamp_local( (string) ( $r['created_at'] ?? '' ), true ),
 		);
 	}
 
+	/** One page of the list (ZSV_List::page()). */
 	public static function ajax_recent(): void {
 		self::guard();
-		global $wpdb;
-		$leads = ZSV_DB::leads_table();
-		$rows  = $wpdb->get_results(
-			"SELECT id, first_name, last_name, city, operator_status, operator_notes, work_description, crm_status, email_sent_at, email_send_log, review_left, created_at
-			 FROM {$leads} ORDER BY created_at DESC LIMIT 30",
-			ARRAY_A
-		);
-		$apart = ZSV_Send_Once::unrecorded();
-		$out   = array();
-		foreach ( (array) $rows as $r ) {
-			$out[] = self::recent_row( (array) $r, $apart );
-		}
-		wp_send_json_success( $out );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard(); each value is cast.
+		$batch = isset( $_POST['batch'] ) ? max( 0, (int) $_POST['batch'] ) : 0;
+		$page  = isset( $_POST['page'] ) ? (int) $_POST['page'] : 1;
+		$late  = ! empty( $_POST['waiting'] );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		wp_send_json_success( ZSV_List::page( $batch, $late, $page ) );
 	}
 
-	/** Run a batch: fetch settled invoices, screen, open follow-ups. */
+	/** The batches and what became of them (ZSV_List::batches()). */
+	public static function ajax_batches(): void {
+		self::guard();
+		wp_send_json_success( ZSV_List::batches( isset( $_POST['page'] ) ? (int) $_POST['page'] : 1 ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard(); cast to int.
+	}
+
+	/** One customer's card. */
+	public static function ajax_card(): void {
+		self::guard();
+		$card = ZSV_List::card( isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0, get_current_user_id() ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard(); cast to int.
+		if ( null === $card ) {
+			wp_send_json_error( __( 'That customer is no longer in the list. Reload.', 'zorderz' ) );
+		}
+		wp_send_json_success( $card );
+	}
+
+	/** A person records a customer's review, and where it was left. */
+	public static function ajax_mark_reviewed(): void {
+		self::guard();
+		$id     = isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard(); cast to int.
+		$source = isset( $_POST['source'] ) ? sanitize_key( wp_unslash( $_POST['source'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard().
+		$r      = ( new ZSV_Survey_Manager() )->record_review( $id, $source, (string) wp_get_current_user()->display_name );
+		if ( isset( $r['error'] ) ) {
+			wp_send_json_error( $r['error'] );
+		}
+		zsv_usage( 'survey_review_recorded', $id );
+		wp_send_json_success( $r );
+	}
+
+	/**
+	 * One step of a batch (ZSV_Batch): a press of Run batch starts one, or goes on with the one that is waiting;
+	 * the page then sends its `batch` back until `done`. With `look` a new batch stops before anything is made
+	 * (`waiting`), and goes on when the page sends the numbers of the ticked customers (`keep`), or ends with `cancel`.
+	 * `size` and `word` are this batch's own: how many customers, and whose go first. A batch that cannot start or has
+	 * to stop answers an error that is a sentence.
+	 */
 	public static function ajax_run_batch(): void {
 		self::guard();
-		$manager = new ZSV_Survey_Manager();
-		$stats   = $manager->run_batch();
-		if ( ! empty( $stats['created'] ) ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard().
+		$id   = isset( $_POST['batch'] ) ? sanitize_key( wp_unslash( $_POST['batch'] ) ) : '';
+		$size = isset( $_POST['size'] ) ? (int) $_POST['size'] : 0;
+		$ask  = array( 'look' => ! empty( $_POST['look'] ), 'cancel' => ! empty( $_POST['cancel'] ) );
+		if ( isset( $_POST['word'] ) ) {
+			$ask['word'] = substr( sanitize_text_field( wp_unslash( $_POST['word'] ) ), 0, 100 );
+		}
+		if ( isset( $_POST['keep'] ) ) {
+			$ask['keep'] = array_filter( array_map( 'intval', (array) $_POST['keep'] ) );
+		}
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		$answer = ( new ZSV_Survey_Manager() )->batch()->step( $id, $size > 0 ? min( 50, $size ) : 0, $ask );
+		if ( ! empty( $answer['error'] ) ) {
+			wp_send_json_error( $answer['error'] );
+		}
+		if ( $answer['done'] && $answer['created'] > 0 ) {
 			zsv_usage( 'survey_batch_created' );
 		}
-		wp_send_json_success( $stats );
+		wp_send_json_success( $answer );
 	}
 
-	/** Sync operator notes for open leads (bounded to the sync window). */
+	/** One step of "Sync operator notes" (ZSV_Sync): the page sends `after` back until `done`. */
 	public static function ajax_sync(): void {
 		self::guard();
-		global $wpdb;
-		$leads  = ZSV_DB::leads_table();
-		$window = (int) get_option( 'zsv_sync_window_days', 60 );
-		$sql    = "SELECT id, crm_lead_id FROM {$leads} WHERE crm_lead_id IS NOT NULL AND crm_lead_id <> ''";
-		if ( $window > 0 ) {
-			$sql .= $wpdb->prepare( ' AND created_at >= DATE_SUB(NOW(), INTERVAL %d DAY)', $window );
-		}
-		$sql .= ' ORDER BY created_at DESC LIMIT 200';
-		$rows = $wpdb->get_results( $sql, ARRAY_A );
-
-		$manager = new ZSV_Survey_Manager();
-		$results = $manager->sync_operator_notes( (array) $rows );
-		foreach ( $results as $wp_id => $data ) {
-			$wpdb->update(
-				$leads,
-				array(
-					'operator_notes'  => (string) $data['operator_notes'],
-					'operator_status' => (string) $data['operator_status'],
-					'crm_synced_at'   => current_time( 'mysql' ),
-				),
-				array( 'id' => (int) $wp_id ),
-				array( '%s', '%s', '%s' ),
-				array( '%d' )
-			);
-		}
-		wp_send_json_success( array( 'synced' => count( $results ) ) );
+		$after = isset( $_POST['after'] ) ? max( 0, (int) $_POST['after'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard(); cast to int.
+		wp_send_json_success( ZSV_Sync::step( new ZSV_Survey_Manager(), $after ) );
 	}
 
 	/** Seconds into a request after which no further customer's e-mail is started. */
@@ -166,25 +195,32 @@ class ZSV_Dashboard {
 	 * manager (an id cannot bypass it); the CRM's part runs after the e-mail under its own
 	 * short budget, and what it could not do is owed, never lost.
 	 *
-	 * ONE E-MAIL PER CUSTOMER, UNLESS A PERSON ASKS AGAIN (ZSV_Send_Once). In order:
+	 * ONE E-MAIL PER PERSON, UNLESS SOMEBODY ASKS AGAIN (ZSV_Send_Once). In order:
 	 *   1. what holds an invite back whoever asks (no address, the call outcome, no review
-	 *      destination): a skip, and the customer's lock is never taken;
-	 *   2. the customer's send lock, without waiting: held elsewhere, or not answered by the
-	 *      database, and nothing is sent;
-	 *   3. the row read AGAIN under the lock, then the list of e-mails whose time a row would not
+	 *      destination): a skip, and no lock is taken;
+	 *   2. the send locks, the follow-up's and its address's, without waiting: held elsewhere, or not
+	 *      answered by the database, and nothing is sent;
+	 *   3. the row read AGAIN under the locks, then the list of e-mails whose time a row would not
 	 *      take: a customer already e-mailed is skipped unless $again;
-	 *   4. a lead a person closed as lost or cancelled in the CRM is skipped;
-	 *   5. the e-mail; then the time and the send log are written from the fresh copy. A write that
+	 *   4. every other follow-up with the same address: e-mailed on one of them inside the window, the
+	 *      customer is skipped unless $again; they cannot be read, and nothing is sent;
+	 *   5. $again covers what the person was shown ($seen) and nothing newer: the address e-mailed
+	 *      after that time, on this follow-up or another, and nothing is sent;
+	 *   6. the CRM is asked how the lead stands now: one somebody closed as lost or cancelled, or deleted, is skipped. When
+	 *      it does not answer, what the last sync saw decides;
+	 *   7. the e-mail; then the time and the send log are written from the fresh copy. A write that
 	 *      fails is tried once more, and failing that the customer is remembered apart;
-	 *   6. the lock is let go, on every way out, before the CRM work.
+	 *   8. the locks are let go, on every way out, before the CRM work.
 	 *
-	 * @param bool $again A person asked to e-mail this customer again (see asked_again()).
+	 * @param bool   $again A person asked to e-mail this customer again (see asked_again()).
+	 * @param string $seen  The last-e-mailed time that person was shown; '' = this follow-up's own.
 	 * @return array{id:int,result:string,reason:string,crm:string} plus, when they apply:
-	 *   already_emailed + emailed_at (skipped: e-mailed before), in_progress (skipped: another
-	 *   request is e-mailing them now), send_no (sent: which send this was), unrecorded (sent, but
-	 *   the row would not take the time; the site remembers it and will refuse a second send).
+	 *   already_emailed + emailed_at (skipped: e-mailed before), elsewhere { id, batch } (that e-mail
+	 *   was on another follow-up), in_progress (skipped: another request is e-mailing them now),
+	 *   send_no (sent: which send this was), unrecorded (sent, but the row would not take the time;
+	 *   the site remembers it and will refuse a second send).
 	 */
-	public static function send_one( ZSV_Survey_Manager $manager, int $lead_id, bool $again = false ): array {
+	public static function send_one( ZSV_Survey_Manager $manager, int $lead_id, bool $again = false, string $seen = '' ): array {
 		global $wpdb;
 		$leads = ZSV_DB::leads_table();
 		$lead  = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$leads} WHERE id = %d", $lead_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $leads is $wpdb->prefix plus a fixed table name; the id is a placeholder.
@@ -200,7 +236,9 @@ class ZSV_Dashboard {
 			return $skip( $hold );
 		}
 
-		$lock = ZSV_Send_Once::lock( $lead_id );
+		$lead['work_phrase'] = $manager->work_phrase( $lead );   // may ask the Ai: before anybody has to wait on a lock
+
+		$lock = ZSV_Send_Once::lock( $lead_id, (string) ( $lead['email'] ?? '' ) );
 		if ( 1 !== $lock ) {
 			if ( -1 === $lock ) {
 				error_log( sprintf( 'Zorderz Surveys: survey e-mail — #%d NOT sent: the database did not answer the send lock.', $lead_id ) );
@@ -211,28 +249,49 @@ class ZSV_Dashboard {
 
 		$unrecorded = false;
 		try {
-			$fresh = $wpdb->get_row( $wpdb->prepare( "SELECT email_sent_at, email_send_log FROM {$leads} WHERE id = %d", $lead_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $leads is $wpdb->prefix plus a fixed table name; the id is a placeholder.
+			$fresh = $wpdb->get_row( $wpdb->prepare( "SELECT email_sent_at, email_send_log, operator_status, crm_status FROM {$leads} WHERE id = %d", $lead_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $leads is $wpdb->prefix plus a fixed table name; the id is a placeholder.
 			if ( ! is_array( $fresh ) ) {
 				return $skip( 'row_unreadable' ); // never sent on a guess
 			}
 			$lead['email_sent_at']  = $fresh['email_sent_at'] ?? null;
 			$lead['email_send_log'] = $fresh['email_send_log'] ?? null;
-			$log        = ZSV_Send_Once::send_log( $lead );
-			$emailed_at = ZSV_Send_Once::emailed_at( $lead );
-			if ( '' === $emailed_at ) {
-				$apart = ZSV_Send_Once::unrecorded();
-				if ( isset( $apart[ $lead_id ] ) ) {
-					$emailed_at = (string) $apart[ $lead_id ];
-				}
+			foreach ( array( 'operator_status', 'crm_status' ) as $k ) {   // left out, or closed, by somebody in the meantime
+				$lead[ $k ] = $fresh[ $k ] ?? ( $lead[ $k ] ?? null );
 			}
+			$log        = ZSV_Send_Once::send_log( $lead );
+			$on_row     = ZSV_Send_Once::emailed_at( $lead );
+			$emailed_at = ZSV_Send_Once::last_emailed( array( 'id' => $lead_id ) + $lead, ZSV_Send_Once::unrecorded() );
 			if ( '' !== $emailed_at && ! $again ) {
 				return $skip( 'already_invited', array( 'already_emailed' => true, 'emailed_at' => $emailed_at ) );
 			}
-			// A send the log never took still counts, so a send a person asks for again is send #2.
-			if ( '' !== $emailed_at && ! $log ) {
-				$log = array( $emailed_at );
+			// The same person on another follow-up counts too: one e-mail per address, not per follow-up.
+			$elsewhere = ZSV_Send_Once::emailed_elsewhere( (string) ( $lead['email'] ?? '' ), $lead_id );
+			if ( false === $elsewhere ) {
+				error_log( sprintf( 'Zorderz Surveys: survey e-mail — #%d NOT sent: the other follow-ups with its address could not be read.', $lead_id ) );
+				return $skip( 'others_unreadable' );   // never sent on a failed read
 			}
-			if ( in_array( strtolower( trim( (string) ( $lead['crm_status'] ?? '' ) ) ), array( 'lost', 'cancelled', 'canceled', 'deleted' ), true ) ) {
+			if ( $elsewhere && ! $again ) {
+				return $skip( 'already_elsewhere', array( 'already_emailed' => true, 'emailed_at' => $elsewhere['at'], 'elsewhere' => array( 'id' => $elsewhere['id'], 'batch' => $elsewhere['batch'] ) ) );
+			}
+			if ( $again ) {
+				// "Send again" was said about the time on the screen. An e-mail after it (another device,
+				// another follow-up with this address) is one the person did not know about.
+				$newer  = $elsewhere && $elsewhere['at'] > $emailed_at;
+				$newest = $newer ? $elsewhere['at'] : $emailed_at;
+				if ( '' !== $newest && $newest > ( '' !== $seen ? $seen : $emailed_at ) ) {
+					$more = array( 'already_emailed' => true, 'emailed_at' => $newest );
+					if ( $newer ) {
+						$more['elsewhere'] = array( 'id' => $elsewhere['id'], 'batch' => $elsewhere['batch'] );
+					}
+					return $skip( 'emailed_since', $more );
+				}
+			}
+			// A send the log never took still counts, so a send a person asks for again is send #2.
+			if ( '' !== $emailed_at && ( ! $log || $emailed_at !== $on_row ) ) {
+				$log[] = $emailed_at;
+			}
+			$lead['crm_status'] = self::state_now( $manager, $lead );
+			if ( ZSV_Crm::holds_email( $lead['crm_status'] ) ) {
 				return $skip( 'crm_closed' );
 			}
 
@@ -266,14 +325,45 @@ class ZSV_Dashboard {
 		if ( $again && $send_no > 1 ) {
 			error_log( sprintf( 'Zorderz Surveys: survey e-mail — #%d e-mailed AGAIN because a person asked (send #%d).', $lead_id, $send_no ) );
 		}
+		if ( $elsewhere ) {   // only a person's "send again" gets here with one
+			error_log( sprintf( 'Zorderz Surveys: survey e-mail — #%d e-mailed although its address was e-mailed on follow-up #%d on %s, because a person asked.', $lead_id, $elsewhere['id'], $elsewhere['at'] ) );
+		}
 		zsv_usage( 'survey_emails_sent', $lead_id );
 		// Emailing is a satisfactory signal → close as Won with a reason (owed when it fails).
-		$crm = ! empty( $lead['crm_lead_id'] ) ? $manager->after_send_bookkeeping( $lead_id, (int) $lead['crm_lead_id'], (string) $res['channel'], $send_no ) : 'none';
+		$crm = ! empty( $lead['crm_lead_id'] ) ? $manager->after_send_bookkeeping( $lead_id, (int) $lead['crm_lead_id'], (string) $res['channel'], $send_no, (array) $elsewhere ) : 'none';
 		$out = array( 'id' => $lead_id, 'result' => 'sent', 'reason' => '', 'crm' => $crm, 'send_no' => $send_no );
 		if ( $unrecorded ) {
 			$out['unrecorded'] = true;
 		}
 		return $out;
+	}
+
+	/** Seconds the CRM may take, just before an e-mail, to say how the customer's lead stands. */
+	const ASK_STATE_S = 8;
+
+	/** How the customer's lead stands: the CRM's word now, kept on the row, or the row's when the CRM does not answer. */
+	private static function state_now( ZSV_Survey_Manager $manager, array $lead ): string {
+		$known = trim( (string) ( $lead['crm_status'] ?? '' ) );
+		$id    = (int) ( $lead['crm_lead_id'] ?? 0 );
+		if ( $id < 1 ) {
+			return $known;
+		}
+		$opened = ZSV_Budget::open( 'send_ask', (float) self::ASK_STATE_S );
+		try {
+			$now = $manager->ask_lead( $id );
+		} finally {
+			if ( $opened ) {
+				ZSV_Budget::close();
+			}
+		}
+		if ( ! $now || '' === $now['state'] ) {
+			return $known;
+		}
+		if ( 0 !== strcasecmp( $known, $now['state'] ) ) {
+			global $wpdb;
+			$wpdb->update( ZSV_DB::leads_table(), array( 'crm_status' => $now['state'], 'crm_synced_at' => current_time( 'mysql' ) ), array( 'id' => (int) $lead['id'] ), array( '%s', '%s' ), array( '%d' ) );
+		}
+		return $now['state'];
 	}
 
 	/**
@@ -303,8 +393,13 @@ class ZSV_Dashboard {
 			wp_send_json_error( 'No lead selected' );
 		}
 		$raw   = isset( $_POST['send_again'] ) ? wp_unslash( $_POST['send_again'] ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce verified in self::guard(); asked_again() keeps whole numbers only.
-		$again = self::asked_again( array( $id ), $raw, get_current_user_id() );
-		wp_send_json_success( self::send_one( new ZSV_Survey_Manager(), $id, in_array( $id, $again, true ) ) );
+		$again = in_array( $id, self::asked_again( array( $id ), $raw, get_current_user_id() ), true );
+		$seen  = isset( $_POST['send_again_seen'] ) ? wp_unslash( $_POST['send_again_seen'] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce verified in self::guard(); seen_time() keeps a 'Y-m-d H:i:s' time and nothing else.
+		$res   = self::send_one( new ZSV_Survey_Manager(), $id, $again, $again ? ZSV_Send_Once::seen_time( $seen ) : '' );
+		if ( ! empty( $res['emailed_at'] ) ) {
+			$res['emailed_text'] = ZSV_Settings::stamp_local( (string) $res['emailed_at'] );   // as the business writes it, for showing
+		}
+		wp_send_json_success( $res );
 	}
 
 	/**
@@ -363,7 +458,7 @@ class ZSV_Dashboard {
 			$id     = (int) ( $r['id'] ?? 0 );
 			$result = preg_replace( '/[^a-z_]/', '', (string) ( $r['result'] ?? '' ) );
 			$reason = strtolower( (string) ( $r['reason'] ?? '' ) );
-			if ( ! preg_match( '/^(already_invited|send_in_progress|lock_unavailable|row_unreadable|crm_closed|not_found|no_email|no_review_destination|send_failed|time|request_failed|no_answer|status_holds_[a-z_]{1,30})$/', $reason ) ) {
+			if ( ! preg_match( '/^(already_invited|already_elsewhere|emailed_since|others_unreadable|send_in_progress|lock_unavailable|row_unreadable|crm_closed|not_found|no_email|no_review_destination|send_failed|time|request_failed|no_answer|status_holds_[a-z_]{1,30})$/', $reason ) ) {
 				$reason = '' === $reason ? '' : 'other'; // the widget sends codes; anything else is never logged as written
 			}
 			if ( 'sent' === $result ) {
@@ -394,19 +489,23 @@ class ZSV_Dashboard {
 
 	public static function ajax_exclude(): void {
 		self::guard();
-		$manager = new ZSV_Survey_Manager();
-		$res     = $manager->exclude_customer_with_reason(
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce verified in self::guard().
+		$res = ( new ZSV_Survey_Manager() )->exclude_customer_with_reason(
 			array(
-				'email'      => isset( $_POST['email'] ) ? sanitize_email( wp_unslash( $_POST['email'] ) ) : '',
-				'name'       => isset( $_POST['name'] ) ? sanitize_text_field( wp_unslash( $_POST['name'] ) ) : '',
-				'reason'     => isset( $_POST['reason'] ) ? sanitize_text_field( wp_unslash( $_POST['reason'] ) ) : '',
+				'email'       => isset( $_POST['email'] ) ? sanitize_email( wp_unslash( $_POST['email'] ) ) : '',
+				'name'        => isset( $_POST['name'] ) ? sanitize_text_field( wp_unslash( $_POST['name'] ) ) : '',
+				'reason'      => isset( $_POST['reason'] ) ? sanitize_textarea_field( wp_unslash( $_POST['reason'] ) ) : '',
+				'job_ref'     => isset( $_POST['job_ref'] ) ? sanitize_text_field( wp_unslash( $_POST['job_ref'] ) ) : '',
+				'wp_lead_id'  => isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0,
 				'crm_lead_id' => isset( $_POST['crm_lead_id'] ) ? (int) $_POST['crm_lead_id'] : 0,
-				'permanent'  => ! empty( $_POST['permanent'] ),
-				'actor'      => wp_get_current_user()->display_name,
+				'permanent'   => ! empty( $_POST['permanent'] ),
+				'actor'       => (string) wp_get_current_user()->display_name,
+				'user_id'     => get_current_user_id(),
 			)
 		);
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
 		if ( empty( $res['ok'] ) ) {
-			wp_send_json_error( 'Nothing was recorded: a reason is required.' );
+			wp_send_json_error( $res['message'] );
 		}
 		wp_send_json_success( $res );
 	}

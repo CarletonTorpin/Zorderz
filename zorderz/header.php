@@ -47,13 +47,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	 * Inline critical CSS for app shell & skeleton screen.
 	 *
 	 * This block renders the background color, bottom nav bar shape, and a
-	 * pulsing skeleton placeholder BEFORE any external CSS or JS downloads.
-	 * The user sees the familiar app frame within ~100ms of navigation start
-	 * instead of staring at a blank screen for 3-15 seconds on slow cellular.
+	 * pulsing skeleton placeholder BEFORE any external CSS or JS downloads, so
+	 * on a slow connection the app's frame is there at once, not a blank screen.
 	 *
 	 * When app.js finishes booting and adds .zdz-ready to <body>, the skeleton
-	 * hides and the real content appears. The CSS animation fallback (3s) in
-	 * app.css is retained for the edge case where JS fails entirely.
+	 * hides and the real content appears. If it never does, a CSS animation in
+	 * app.css shows the page after a few seconds.
 	 *
 	 * These styles intentionally duplicate a small subset of app.css / style.css
 	 * tokens — that's the point. They must work before those files download.
@@ -61,11 +60,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	?>
 	<style>
 	/* ---- Skeleton: shown before JS boots ---- */
-	body{margin:0;background:#F8FAFC;overflow:hidden}
-	@media(prefers-color-scheme:dark){html:not([data-theme="light"]):not([data-theme="sunlight"]) body{background:#020617}}
-	html[data-theme="dark"] body{background:#020617}
-	html[data-theme="light"] body{background:#F8FAFC}
-	html[data-theme="sunlight"] body{background:#fff}
+	/* :where() weighs nothing, so app.css paints the page as soon as it is there: a heavier rule here would keep this
+	   color for good, and the bar at the top would stand out from the page. */
+	body{margin:0;background:#F1F5F9;overflow:hidden}
+	@media(prefers-color-scheme:dark){:where(html:not([data-theme="light"]):not([data-theme="sunlight"])) body{background:#020617}}
+	:where(html[data-theme="dark"]) body{background:#020617}
+	:where(html[data-theme="light"]) body{background:#E9EEF5}
+	:where(html[data-theme="sunlight"]) body{background:#fff}
 	.zdz-skeleton{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
 	  font-family:'Inter',system-ui,-apple-system,sans-serif}
 	.zdz-skel-main{flex:1;padding:60px 16px 16px}
@@ -98,13 +99,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	/* Hide main content until app boots (prevents FOUC) */
 	body:not(.zdz-ready) #view-main,
 	body:not(.zdz-ready) #app-viewport,
-	body:not(.zdz-ready) #cmd-overlay,
 	body:not(.zdz-ready) #zdz-bug-overlay,
 	body:not(.zdz-ready) #zdz-install-banner,
 	body:not(.zdz-ready) #toast-container{visibility:hidden;height:0;overflow:hidden}
-	/* 4s failsafe: if JS never boots, show content anyway */
-	@keyframes zdz-skel-hide{to{display:none}}
-	@keyframes zdz-content-show{to{visibility:visible;height:auto;overflow:visible}}
 	</style>
 
 	<?php wp_head(); ?>
@@ -112,6 +109,56 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 <body <?php body_class(); ?>>
 <?php wp_body_open(); ?>
+<?php
+/**
+ * A way out when the app never starts: a script that did not arrive leaves the grey bars standing, and an app on the
+ * Home Screen has no reload of its own. This watcher stands in the page itself, because the files are what may be
+ * missing (app.js has a rescue of its own, for an error while it runs). It offers one button after six seconds, or after
+ * three when something has failed, and takes it away again when a slow phone gets there after all. Pages without the app
+ * have none of it.
+ */
+if ( wp_script_is( 'zdz-app-js', 'enqueued' ) ) :
+	?>
+<script>
+(function () {
+	var began = Date.now(), failed = false, button = null;
+	function ready() { return document.body.classList.contains('zdz-ready'); }
+	function offer() {
+		button = document.createElement('button');
+		button.type = 'button';
+		button.id = 'zdz-stuck-reload';
+		button.textContent = <?php echo wp_json_encode( __( 'Reload', 'zorderz' ) ); ?>;
+		button.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(72px + env(safe-area-inset-bottom, 0px));' +
+			'z-index:2147483647;min-height:48px;padding:0 28px;border:0;border-radius:999px;cursor:pointer;' +
+			'background:var(--sys-brand, #5150D6);color:var(--sys-text-brand, #fff);font:700 17px/1 system-ui, sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)';
+		button.addEventListener('click', function () {
+			button.disabled = true;
+			button.textContent = <?php echo wp_json_encode( __( 'Loading…', 'zorderz' ) ); ?>;
+			try {
+				var u = new URL(window.location.href);
+				u.searchParams.set('cb', Date.now().toString(36));   // past a kept copy of this same page
+				window.location.replace(u.toString());
+			} catch (e) { window.location.reload(); }
+		});
+		document.body.appendChild(button);
+	}
+	function fail() { failed = true; }
+	window.addEventListener('error', fail, true);   // "true": a file that did not load says so only on the way down
+	window.addEventListener('unhandledrejection', fail);
+	var look = setInterval(function () {
+		if (ready()) {
+			clearInterval(look);
+			window.removeEventListener('error', fail, true);
+			window.removeEventListener('unhandledrejection', fail);
+			if (button) { button.remove(); }
+			return;
+		}
+		var waited = Date.now() - began;
+		if (!button && (waited >= 6000 || (failed && waited >= 3000))) { offer(); }
+	}, 1000);
+})();
+</script>
+<?php endif; ?>
 
 <!-- App shell skeleton — visible instantly, hidden by zdz-ready -->
 <div class="zdz-skeleton" aria-hidden="true" role="presentation">

@@ -14,10 +14,9 @@ class ZDZ_Admin_Dashboard {
 	private static $instance = null;
 
 	/**
-	 * Current audit-log schema version. Bump to trigger dbDelta. 1.2.0: the daily usage rollups (zdz_usage_daily), and
+	 * Current audit-log schema version. Bump to trigger dbDelta. The daily usage rollups (zdz_usage_daily), and
 	 * three columns on the log -- device (phone / desktop_app / browser), session_id (one page load) and secs (how long
-	 * an app stayed open, on app_close) -- with an index for the Usage view's window reads. Nothing is renamed or
-	 * dropped: apps that read id, user_id, action_type, action_detail, app_id, meta_json and created_at still can.
+	 * an app stayed open, on app_close) -- with an index for the Usage view's window reads. Apps read id, user_id, action_type, action_detail, app_id, meta_json, and created_at.
 	 */
 	const DB_VERSION = '1.2.0';
 
@@ -213,17 +212,7 @@ class ZDZ_Admin_Dashboard {
 			true
 		);
 
-		$roles = [
-			'administrator' => 'WP Administrator',
-			'zdz_owner'      => 'Owner',
-			'zdz_admin'      => 'Administrator',
-			'zdz_sales'      => 'Salesperson',
-			'zdz_operator'   => 'Operator',
-			'zdz_mfg'        => 'Shop Foreman',
-			'zdz_tech'       => 'Field Tech',
-			'zdz_general'    => 'General (Shared Kiosk)',
-			'subscriber'    => 'Subscriber',
-		];
+		$roles = ZDZ_User_Roles::get_role_labels();
 
 		$apps = $this->get_apps_list();
 
@@ -411,8 +400,9 @@ class ZDZ_Admin_Dashboard {
 			'allowed_apps'    => $allowed_apps,
 			'denied_apps'     => $denied_apps,
 			'app_permissions' => (object) $perms,
+			'apps'            => class_exists( 'ZDZ_Plugin_API' ) ? ZDZ_Plugin_API::get_instance()->get_user_app_ids( (int) $user->ID ) : [], // what their Home Screen shows
 			'safe_mode'       => (bool) $safe_mode,
-			'last_login'      => (string) get_user_meta( $user->ID, 'zdz_last_login', true ),
+			'last_login'      => self::site_moment( (string) get_user_meta( $user->ID, 'zdz_last_login', true ) ),
 			// The person's badge: their tone (and whether an administrator chose it), its ink and outline, the tones
 			// to choose from, and the shape their highest role gives (more sides, more privileges).
 			'color'           => $pc['color'],
@@ -423,6 +413,11 @@ class ZDZ_Admin_Dashboard {
 			'color_tones'     => class_exists( 'ZDZ_Person_Color' ) ? ZDZ_Person_Color::tones_for_js() : [],
 			'shape'           => class_exists( 'ZDZ_Person_Color' ) ? ZDZ_Person_Color::shape_for_roles( (array) $roles ) : '',
 		];
+	}
+
+	/** A time kept in the site's own zone, with that zone ("2026-12-05T17:00:00-05:00"), as a browser in any zone reads it; '' for none. */
+	private static function site_moment( string $local ): string {
+		return '' !== $local ? (string) mysql2date( 'c', $local, false ) : '';
 	}
 
 	/**
@@ -491,11 +486,11 @@ class ZDZ_Admin_Dashboard {
 				$user->set_role( $new_role );
 
 				self::log_action(
-					$user_id,
+					get_current_user_id(),   // whoever did it; whom it was done to is in the words, and in `about`
 					'role_change',
-					sprintf( 'Role changed from %s to %s', $old_role, $new_role ),
+					sprintf( 'Role of %1$s changed from %2$s to %3$s', $user->display_name, self::role_words( $old_role ), self::role_words( $new_role ) ),
 					'',
-					[ 'old_role' => $old_role, 'new_role' => $new_role ]
+					[ 'about' => (int) $user_id, 'old_role' => $old_role, 'new_role' => $new_role ]
 				);
 			}
 		}
@@ -589,7 +584,7 @@ class ZDZ_Admin_Dashboard {
 			$changes['denied_apps']  = $denied;
 		}
 
-		// Legacy: also accept flat arrays directly (from class-zdz-admin-ui.php form or API calls).
+		// Two flat lists are accepted too (an API call may send them).
 		if ( isset( $body['allowed_apps'] ) && is_array( $body['allowed_apps'] ) ) {
 			$allowed = array_map( 'sanitize_text_field', $body['allowed_apps'] );
 			update_user_meta( $user_id, 'zdz_allowed_apps', $allowed );
@@ -604,17 +599,23 @@ class ZDZ_Admin_Dashboard {
 
 		if ( ! empty( $changes ) ) {
 			self::log_action(
-				$user_id,
+				get_current_user_id(),
 				'permission_change',
-				'User permissions updated',
+				sprintf( 'Apps of %s changed', get_userdata( $user_id )->display_name ),
 				'',
-				$changes
+				[ 'about' => (int) $user_id ] + $changes
 			);
 		}
 
 		$updated_user = get_userdata( $user_id );
 
 		return rest_ensure_response( [ 'success' => true, 'data' => $this->format_user( $updated_user ) ] );
+	}
+
+	/** A role as its name, for the log. */
+	private static function role_words( string $role ): string {
+		$name = (string) ( wp_roles()->role_names[ $role ] ?? '' );
+		return '' !== $name ? translate_user_role( $name ) : ( '' !== $role ? $role : 'none' );
 	}
 
 	/**
@@ -632,11 +633,14 @@ class ZDZ_Admin_Dashboard {
 
 		$user_id = $request->get_param( 'user_id' );
 		if ( ! empty( $user_id ) ) {
-			$where[]  = 'user_id = %d';
+			// what they did, and what was done to their account (its role, its apps)
+			$where[]  = '( user_id = %d OR meta_json LIKE %s OR meta_json LIKE %s )';
 			$values[] = (int) $user_id;
+			$values[] = $wpdb->esc_like( '{"about":' . (int) $user_id . ',' ) . '%';
+			$values[] = $wpdb->esc_like( '{"about":' . (int) $user_id . '}' ) . '%';
 		}
 
-		$action_type = $request->get_param( 'action_type' );
+		$action_type = $request->get_param( 'action_type' ) ?: $request->get_param( 'action' );   // the page's word for it
 		if ( ! empty( $action_type ) ) {
 			$where[]  = 'action_type = %s';
 			$values[] = $action_type;
@@ -650,15 +654,15 @@ class ZDZ_Admin_Dashboard {
 		}
 
 		$date_from = $request->get_param( 'date_from' );
-		if ( ! empty( $date_from ) ) {
-			$where[]  = 'created_at >= %s';
-			$values[] = $date_from;
+		if ( ! empty( $date_from ) && self::day_start( $date_from ) > 0 ) {
+			$where[]  = 'created_at >= FROM_UNIXTIME(%d)';
+			$values[] = self::day_start( $date_from );
 		}
 
 		$date_to = $request->get_param( 'date_to' );
-		if ( ! empty( $date_to ) ) {
-			$where[]  = 'created_at <= %s';
-			$values[] = $date_to;
+		if ( ! empty( $date_to ) && self::day_start( $date_to, 1 ) > 0 ) {
+			$where[]  = 'created_at < FROM_UNIXTIME(%d)';   // that day too, to its end
+			$values[] = self::day_start( $date_to, 1 );
 		}
 
 		$where_sql = '';
@@ -676,19 +680,35 @@ class ZDZ_Admin_Dashboard {
 		}
 
 		// Items.
-		$limit_sql = $wpdb->prepare( 'ORDER BY created_at DESC LIMIT %d OFFSET %d', $per_page, $offset );
+		$limit_sql = $wpdb->prepare( 'ORDER BY created_at DESC, id DESC LIMIT %d OFFSET %d', $per_page, $offset );
 
 		if ( ! empty( $values ) ) {
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$items = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} {$where_sql} {$limit_sql}", $values ), ARRAY_A );
+			$items = $wpdb->get_results( $wpdb->prepare( "SELECT *, UNIX_TIMESTAMP(created_at) AS ts FROM {$table} {$where_sql} {$limit_sql}", $values ), ARRAY_A );
 		} else {
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$items = $wpdb->get_results( "SELECT * FROM {$table} {$where_sql} {$limit_sql}", ARRAY_A );
+			$items = $wpdb->get_results( "SELECT *, UNIX_TIMESTAMP(created_at) AS ts FROM {$table} {$where_sql} {$limit_sql}", ARRAY_A );
 		}
 
 		if ( ! is_array( $items ) ) {
 			$items = [];
 		}
+		// created_at is the database's own clock, which no browser can know: the moment goes with it. The page reads the
+		// other names it is given here too.
+		foreach ( $items as &$item ) {
+			$who = get_userdata( (int) $item['user_id'] );
+			$item['timestamp'] = gmdate( 'c', (int) $item['ts'] );
+			$item['user_name'] = $who ? (string) $who->display_name : '';
+			if ( in_array( (string) $item['action_type'], [ 'role_change', 'permission_change' ], true ) && ! isset( ( json_decode( (string) $item['meta_json'], true ) ?: [] )['about'] ) ) {
+				/* translators: %s: the person whose role or apps were changed. Older rows kept them, and not who did it. */
+				$item['user_name'] = sprintf( __( 'Not kept (about %s)', 'zorderz' ), '' !== $item['user_name'] ? $item['user_name'] : '#' . (int) $item['user_id'] );
+			}
+			$item['action']    = (string) $item['action_type'];
+			$item['detail']    = (string) $item['action_detail'];
+			$item['app']       = (string) $item['app_id'];
+			unset( $item['ts'] );
+		}
+		unset( $item );
 
 		$pages = (int) ceil( $total / $per_page );
 
@@ -700,6 +720,14 @@ class ZDZ_Admin_Dashboard {
 				'pages' => $pages,
 			],
 		] );
+	}
+
+	/** The moment a day ('Y-m-d') begins where the site is, or $plus days later; 0 when it is not a day. */
+	private static function day_start( $day, int $plus = 0 ): int {
+		if ( ! is_string( $day ) || ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $day ) ) {
+			return 0;
+		}
+		return ( new DateTimeImmutable( $day . ' 00:00:00', wp_timezone() ) )->modify( '+' . $plus . ' days' )->getTimestamp();
 	}
 
 	/**
@@ -869,7 +897,7 @@ class ZDZ_Admin_Dashboard {
 		if ( class_exists( 'ZDZ_Consent' ) && method_exists( 'ZDZ_Consent', 'may_record' ) ) {
 			return (bool) ZDZ_Consent::may_record( 'usage_records', (int) $user_id );
 		}
-		return true;   // without the consent service: as before
+		return true;   // without the consent service records are kept
 	}
 
 	/** Phone, or browser, read from the user agent when the page did not say (the server's own page_view). */
@@ -1002,10 +1030,13 @@ class ZDZ_Admin_Dashboard {
 	/**
 	 * Track a user logout event.
 	 *
-	 * Hooked to `wp_logout`.
+	 * Hooked to `wp_logout`. WordPress signs the person out BEFORE it fires that hook and hands their id over as its
+	 * argument, so the current user is nobody by then: the id passed is the one to record.
+	 *
+	 * @param int $user_id The id WordPress passes (0 from an older caller: then whoever is still signed in).
 	 */
-	public static function track_logout() {
-		$user_id = get_current_user_id();
+	public static function track_logout( $user_id = 0 ) {
+		$user_id = (int) $user_id > 0 ? (int) $user_id : (int) get_current_user_id();
 		if ( $user_id ) {
 			self::log_action( $user_id, 'logout', 'User logged out' );
 		}
@@ -1345,18 +1376,8 @@ class ZDZ_Admin_Dashboard {
 	}
 }
 
-// ── Interoperability shim: \Zorderz\ZDZ_Admin_Dashboard alias ─────────────
-// Companion plugins (e.g. zdz-sales-analytics) write to the shared action log via
-// \Zorderz\ZDZ_Admin_Dashboard::log_action(), matching the namespaced
-// \Zorderz\ App interfaces in interface-zdz-app.php. This class lives in the
-// GLOBAL namespace, so without an alias those calls — which the plugin guards with
-// class_exists( '\Zorderz\ZDZ_Admin_Dashboard' ) — resolve to false, and every
-// cross-plugin audit entry (analytics_session, memory edits, cache clears, etc.)
-// is silently dropped. The alias makes the namespaced reference resolve to this
-// class so that logging actually lands. Purely additive: the theme's own code
-// keeps calling the global name, and any plugin already using the global name is
-// unaffected. (ZDZ_Data_Permissions is intentionally left global — the plugin calls
-// it unprefixed, so it already resolves.)
+// The same class under the \Zorderz namespace, like the app interfaces in interface-zdz-app.php: an app writes to the
+// action log with \Zorderz\ZDZ_Admin_Dashboard::log_action().
 if ( ! class_exists( 'Zorderz\\ZDZ_Admin_Dashboard', false ) ) {
 	class_alias( 'ZDZ_Admin_Dashboard', 'Zorderz\\ZDZ_Admin_Dashboard' );
 }

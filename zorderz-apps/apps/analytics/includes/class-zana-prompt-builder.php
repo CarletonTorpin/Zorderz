@@ -196,7 +196,7 @@ class ZANA_Prompt_Builder {
 		$lines = array();
 		foreach ( $people as $p ) {
 			$name = (string) ( $p['name'] ?? '' );
-			$ini  = strtoupper( (string) ( $p['initials'] ?? '' ) );
+			$ini  = strtoupper( (string) ( $p['shown'] ?? $p['initials'] ?? '' ) );
 			if ( '' === $name ) {
 				continue;
 			}
@@ -210,6 +210,9 @@ class ZANA_Prompt_Builder {
 
 	/** Permissions: what this reader may see, from the one permission authority. */
 	public static function permissions_block( int $user_id ): string {
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $user_id ) ) {
+			return 'ACCESS LEVEL: totals only. No model answers this account; if one is ever asked, its whole answer is: "' . ZANA_Agg_Lane::REFUSAL . '".';
+		}
 		if ( class_exists( 'ZDZ_Data_Permissions' ) && method_exists( 'ZDZ_Data_Permissions', 'build_prompt_block' ) ) {
 			return trim( (string) ZDZ_Data_Permissions::build_prompt_block( $user_id ) );
 		}

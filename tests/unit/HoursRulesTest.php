@@ -250,6 +250,20 @@ final class HoursRulesTest extends TestCase {
 
 	/* ── an Identity Pack ─────────────────────────────────────────────────── */
 
+	public function test_what_a_person_may_add_and_the_words_of_a_no(): void {
+		$ctx = array( 'now_ts' => ZHR_Time::ts( '2026-03-04 12:00:00' ), 'is_admin' => true, 'edit_from' => '2026-01-01', 'others' => array() );
+		$add = static function ( string $day, string $from, string $to ) use ( $ctx ): array {
+			return ZHR_Time::check_entry( array( 'date' => $day, 'start' => $from, 'end' => $to, 'note' => '' ), $ctx );
+		};
+		$night = $add( '2026-03-02', '22:00', '02:15' );
+		$this->assertTrue( $night['ok'] );
+		$this->assertSame( 255, $night['entry']['minutes'], 'a night shift runs past midnight' );
+		$same = $add( '2026-03-02', '17:00', '17:00' );
+		$this->assertFalse( $same['ok'] );
+		$this->assertStringContainsString( 'the same time', $same['problems'][0][1], 'one time twice is a slip, not a shift of a whole day' );
+		$this->assertStringContainsString( 'more than 16 hours', $add( '2026-03-02', '08:00', '07:00' )['problems'][0][1] );
+	}
+
 	public function test_a_pack_sets_the_rules_checked_and_refuses_what_it_cannot_read(): void {
 		$this->assertNull( ZHR_Pack::plan( array( 'rules' => array( 'other' => 1 ) ) ), 'no hours block: nothing to do' );
 		$p = ZHR_Pack::plan( array(

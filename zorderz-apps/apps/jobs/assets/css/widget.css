@@ -2,9 +2,9 @@
  * Zorderz Jobs - Inline Dashboard Widget CSS
  *
  * Scoped to .zjob-w (and the zjob- prefix) to prevent CSS bleed into the
- * the dashboard SPA host. Built entirely on the theme's --sys-* / --ref-*
+ * dashboard SPA host. Built entirely on the theme's --sys-* / --ref-*
  * design tokens so Light / Dark / System / Sunlight all track automatically;
- * every token carries a hard-coded fallback so the widget still renders if it
+ * every token carries a fallback so the widget still renders if it
  * is ever loaded outside the theme shell (the convention every app follows).
  *
  * The theme wraps this body in the shared .dash-widget-container /
@@ -15,7 +15,6 @@
  * natural height and the dashboard page scrolls as one document.
  *
  * @package Zorderz\Jobs
- * @since 1.1.0
  */
 
 /* ==========================================================================
@@ -111,6 +110,22 @@
 	flex-wrap: wrap;
 	gap: var(--ref-space-2, 8px);
 }
+.zjob-w-filters[hidden], .zjob-focus[hidden], .zjob-scope[hidden] { display: none; }
+
+/* One Project's jobs are shown: which, and the way back to all of them. */
+.zjob-focus {
+	display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ref-space-2, 8px);
+	padding: 8px 12px;
+	font-size: var(--ref-font-sm, 13px);
+	color: var(--sys-tint-info-fg, var(--sys-text));
+	background: var(--sys-tint-info-bg, var(--sys-bg-alt));
+	border: 1px solid var(--sys-tint-border, transparent);
+	border-radius: var(--ref-radius-sm, 8px);
+	overflow-wrap: anywhere;
+}
+/* Whose jobs the list holds. */
+.zjob-scope { margin: 0; font-size: var(--ref-font-sm, 13px); color: var(--sys-text-sec); }
+
 .zjob-chip {
 	display: inline-flex;
 	align-items: center;
@@ -136,6 +151,11 @@
 	color: var(--sys-text-brand, #FFFFFF);
 	background: var(--sys-brand, #5150D6);
 	border-color: var(--sys-brand, #5150D6);
+}
+/* The four lists, with their numbers, on one line of a phone, and 44px to press. */
+@media (max-width: 480px) {
+	.zjob-w-filters { gap: 6px; }
+	.zjob-chip { min-height: 44px; padding: 6px 8px; letter-spacing: 0; }
 }
 .zjob-chip:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
 
@@ -284,7 +304,7 @@
 	border-radius: var(--ref-radius-sm, 8px);
 	word-break: break-word;
 }
-.zjob-access i { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
+.zjob-access i, .zjob-access > svg { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
 
 /* Card action row: horizontal, full-width, top divider (overrides the base
    right-aligned action column). */
@@ -340,7 +360,7 @@
 }
 .zjob-sched-edit:hover { background: var(--sys-bg-alt, #F1F5F9); }
 .zjob-sched-edit i { width: 13px; height: 13px; }
-.zjob-sched-edit.is-set-time { color: var(--sys-brand, #5150D6); border-color: var(--sys-border, #E2E8F0); }
+.zjob-sched-edit.is-set-time { min-height: 40px; padding: 8px 12px; font-size: var(--ref-font-sm, 13px); color: var(--sys-brand, #5150D6); border-color: var(--sys-border, #E2E8F0); }
 .zjob-sched-edit.is-set-time:hover { border-color: var(--sys-brand, #5150D6); background: var(--sys-bg-alt, #F1F5F9); }
 
 /* The date/time editor. */
@@ -361,19 +381,41 @@
 .zjob-sched-input:focus { outline: none; border-color: var(--sys-brand, #5150D6); box-shadow: 0 0 0 2px rgba(81, 80, 214, 0.2); }
 .zjob-sched-factions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* Primary mini button (Save / Schedule) - filled variant of .zjob-mini. */
-.zjob-mini-primary {
+/* Whose the time is, and the open ask for another one. */
+.zjob-sched-by {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+	font-size: var(--ref-font-sm, 13px); color: var(--sys-text-sec, #475569);
+}
+.zjob-ask {
+	display: flex; flex-direction: column; gap: 6px;
+	padding: 9px 11px;
+	color: var(--sys-text, #0F172A); background: var(--sys-bg-alt, #F1F5F9);
+	border: 1px solid var(--sys-border, #E2E8F0); border-radius: var(--ref-radius-sm, 8px);
+}
+.zjob-ask.is-yours { color: var(--sys-tint-warning-fg, #92400E); background: var(--sys-tint-warning-bg, #FEF3C7); border-color: transparent; }
+.zjob-ask p { margin: 0; font-size: 14px; line-height: 1.4; color: inherit; overflow-wrap: anywhere; }
+.zjob-ask .zjob-ask-head { font-size: 15px; font-weight: var(--sys-font-wt-b, 700); }
+.zjob-ask .zjob-ask-word { font-style: italic; }
+.zjob-item .zjob-ask-err { margin: 0; font-size: 14px; line-height: 1.4; color: var(--sys-tint-error-fg, #991B1B); }
+.zjob-ask-err[hidden], .zjob-ask-no[hidden], .zjob-ask-yesno[hidden] { display: none; }
+.zjob-ask-no { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.zjob-ask-no .zjob-sched-input { flex: 1 1 180px; width: auto; min-width: 0; }
+.zjob-ask .zjob-mini, .zjob-ask-form .zjob-mini { min-height: 40px; padding: 8px 14px; font-size: var(--ref-font-sm, 13px); }
+
+/* Primary mini button (Save / Schedule) - filled variant of .zjob-mini. Both classes, so that .zjob-mini further down does
+ * not take the fill away and leave its letters in the fill's own colour under a finger. */
+.zjob-mini.zjob-mini-primary {
 	color: #FFFFFF;
 	background: var(--ref-brand-500, #5150D6);
 	border-color: var(--ref-brand-500, #5150D6);
 }
-.zjob-mini-primary:hover:not(:disabled) {
+.zjob-mini.zjob-mini-primary:hover:not(:disabled) {
 	background: var(--ref-brand-600, #433FBD);
 	border-color: var(--ref-brand-600, #433FBD);
 	color: #FFFFFF;
 }
-[data-theme="sunlight"] .zjob-mini-primary { background: #1A1A1A; color: #FFFFFF; border-color: #1A1A1A; }
-[data-theme="sunlight"] .zjob-mini-primary:hover:not(:disabled) { background: #000000; border-color: #000000; }
+[data-theme="sunlight"] .zjob-mini.zjob-mini-primary { background: #1A1A1A; color: #FFFFFF; border-color: #1A1A1A; }
+[data-theme="sunlight"] .zjob-mini.zjob-mini-primary:hover:not(:disabled) { background: #000000; border-color: #000000; }
 
 /* Status badge - semantic tint pairs (identical in dark + system-dark). */
 .zjob-badge {
@@ -426,8 +468,8 @@
 .zjob-mini:disabled { opacity: 0.5; cursor: default; }
 .zjob-mini i { width: 13px; height: 13px; }
 .zjob-mini-ghost { background: transparent; color: var(--sys-text-ter, #64748B); border-color: transparent; }
-.zjob-mini-ghost:hover:not(:disabled) { color: var(--sys-error, #DC2626); border-color: transparent; }
-.zjob-mini-msg { font-size: 10.5px; color: var(--sys-error, #DC2626); max-width: 160px; text-align: right; line-height: 1.35; }
+.zjob-mini-ghost:hover:not(:disabled) { color: var(--sys-tint-error-fg, #991B1B); border-color: transparent; }
+.zjob-mini-msg { font-size: 10.5px; color: var(--sys-tint-error-fg, #991B1B); max-width: 160px; text-align: right; line-height: 1.35; }
 
 /* ==========================================================================
  * 5. FORM (Hand off panel)
@@ -539,9 +581,9 @@
 }
 .zjob-inline-status.is-visible { opacity: 1; }
 .zjob-inline-status.zjob-is-busy { color: var(--sys-text-sec, #475569); }
-.zjob-inline-status.zjob-is-ok   { color: var(--sys-success, #16A34A); }
-.zjob-inline-status.zjob-is-warn { color: var(--sys-warning, #D97706); }
-.zjob-inline-status.zjob-is-err  { color: var(--sys-error, #DC2626); }
+.zjob-inline-status.zjob-is-ok   { color: var(--sys-tint-success-fg, #065F46); }
+.zjob-inline-status.zjob-is-warn { color: var(--sys-tint-warning-fg, #92400E); }
+.zjob-inline-status.zjob-is-err  { color: var(--sys-tint-error-fg, #991B1B); }
 
 /* ==========================================================================
  * 7. SUNLIGHT MODE - high-contrast overrides (as the Estimates and Prep widgets do)
@@ -706,10 +748,11 @@
 	padding: 12px 16px; border-top: 1px solid var(--sys-border, #E2E8F0);
 }
 .zjobc-status { flex: 1; min-width: 0; font-size: var(--ref-font-sm, 13px); color: var(--sys-text-sec, #475569); }
+@media (max-width: 480px) { .zjobc-foot { flex-wrap: wrap; justify-content: flex-end; } .zjobc-status:not(:empty) { flex: 1 0 100%; } }
 .zjobc-status.is-busy { color: var(--sys-text-sec, #475569); }
-.zjobc-status.is-ok   { color: var(--sys-success, #16A34A); }
-.zjobc-status.is-warn { color: var(--sys-warning, #D97706); }
-.zjobc-status.is-err  { color: var(--sys-error, #DC2626); }
+.zjobc-status.is-ok   { color: var(--sys-tint-success-fg, #065F46); }
+.zjobc-status.is-warn { color: var(--sys-tint-warning-fg, #92400E); }
+.zjobc-status.is-err  { color: var(--sys-tint-error-fg, #991B1B); }
 .zjobc-cancel, .zjobc-go {
 	appearance: none; cursor: pointer; font-family: inherit; font-size: 15px;
 	min-height: 46px; padding: 10px 18px; border-radius: var(--ref-radius-md, 12px);
@@ -804,7 +847,7 @@
 }
 .zjob-ext-days:focus { outline: none; border-color: var(--sys-brand, #5150D6); }
 .zjob-ext-msg { font-size: 11px; color: var(--sys-text-sec, #475569); }
-.zjob-ext-msg.is-err { color: var(--sys-error, #DC2626); }
+.zjob-ext-msg.is-err { color: var(--sys-tint-error-fg, #991B1B); }
 
 /* Solo single-party attestation inline form (revealed by "Close (solo attestation)"). */
 .zjob-att-form { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
@@ -819,7 +862,7 @@
 .zjob-att-reason:focus { outline: none; border-color: var(--sys-brand, #5150D6); box-shadow: 0 0 0 2px rgba(81, 80, 214, 0.2); }
 .zjob-att-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .zjob-att-msg { font-size: 11px; color: var(--sys-text-sec, #475569); }
-.zjob-att-msg.is-err { color: var(--sys-error, #DC2626); }
+.zjob-att-msg.is-err { color: var(--sys-tint-error-fg, #991B1B); }
 
 
 /* ==========================================================================
@@ -868,11 +911,23 @@
 	background: var(--sys-surface, #FFFFFF);
 }
 .zjob-next.is-held { border-color: var(--sys-warning, #D97706); }
+.zjob-next.is-top { border-color: var(--sys-brand, #1E40AF); }
+.zjob-next.is-later { background: var(--sys-bg-alt, #F1F5F9); }
 .zjob-next.is-past { opacity: .8; }
 .zjob-next-top { display: flex; align-items: center; gap: var(--ref-space-2, 8px); flex-wrap: wrap; }
 .zjob-next-top svg, .zjob-next-top i { width: 16px; height: 16px; flex: none; }
+.zjob-next-top .zjob-next-pic { width: 40px; height: 40px; flex: none; object-fit: cover; border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg-alt, #F1F5F9); }
 .zjob-next-when { margin-left: auto; color: var(--sys-text-sec, #475569); font-size: var(--ref-font-xs, 12px); }
 .zjob-next-where, .zjob-next-why { color: var(--sys-text-sec, #475569); margin-top: 4px; overflow-wrap: anywhere; }
-.zjob-next-code { font-size: var(--ref-font-xs, 12px); opacity: .8; }
+.zjob-next-code { font-size: var(--ref-font-xs, 12px); opacity: .8; white-space: nowrap; }
 .zjob-next-act { margin-top: var(--ref-space-2, 8px); }
 .zjob-next-h { margin: var(--ref-space-4, 16px) 0 var(--ref-space-2, 8px); font-size: var(--ref-font-sm, 13px); color: var(--sys-text-sec, #475569); }
+
+/* What a job heard before its visit: the shop is done, the stage of its lead. */
+.zjob-heard { display: flex; flex-wrap: wrap; gap: 6px; }
+.zjob-heard-one { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--sys-tint-info-bg, var(--sys-bg-alt)); color: var(--sys-tint-info-fg, var(--sys-text)); font-size: var(--zdz-type-meta, 14px); }
+.zjob-heard-one svg, .zjob-heard-one i { width: 16px; height: 16px; flex: none; }
+
+/* The browser's own calendar button follows the page's light or dark. */
+[data-theme="dark"] .zjob-w input[type="datetime-local"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { [data-theme="system"] .zjob-w input[type="datetime-local"] { color-scheme: dark; } }

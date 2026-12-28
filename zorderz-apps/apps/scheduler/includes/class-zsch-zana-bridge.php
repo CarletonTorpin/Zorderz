@@ -23,10 +23,11 @@
  *     refuses; the engine should also strip the [ZSCH_BOOK] marker on kiosk as
  *     a backstop.
  *
- * REGISTRY-READY: get_capability_descriptor() shapes the verbs as
- * future zdz_register_capabilities callbacks with side_effect declared.
+ * PRIVACY VIEW: an account in Privacy View uses the Schedule inside the app only
+ * (ZSCH_Privacy_View). All three verbs refuse it.
  *
- * @since 1.0.0
+ * get_capability_descriptor() describes the verbs, side_effect declared.
+ *
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -48,7 +49,7 @@ class ZSCH_ZANA_Bridge {
 	}
 
 	/**
-	 * v1.5.4 (security): resolve the TRUE acting user + kiosk. True-session-wins -- the live
+	 * Resolve the TRUE acting user + kiosk. True-session-wins -- the live
 	 * session decides who is acting and whether this is the shared kiosk; the payload's
 	 * requesting_user_id / is_kiosk are advisory and used ONLY on the session-less async seam.
 	 * Stops a forged requesting_user_id from reading/creating another user's schedule (or
@@ -78,12 +79,17 @@ class ZSCH_ZANA_Bridge {
 		return array( $uid, $is_kiosk );
 	}
 
+	/** Is the one asking an account in Privacy View? */
+	private static function in_privacy_view( $uid ) {
+		return class_exists( 'ZSCH_Privacy_View' ) && ZSCH_Privacy_View::is_on( (int) $uid );
+	}
+
 	/**
 	 * READ — availability for a named person (or the whole team) in a window.
 	 *
 	 * @param array $payload {
-	 *   query|user_id : who (display-name/login to resolve, or explicit id; omit for team),
-	 *   start, end    : 'Y-m-d' or ISO; defaults to the next 7 days,
+	 *   query|user_id: who (display-name/login to resolve, or explicit id; omit for team),
+	 *   start, end: 'Y-m-d' or ISO; defaults to the next 7 days,
 	 *   tier, is_kiosk, requesting_user_id
 	 * }
 	 * @return array structured result
@@ -93,10 +99,14 @@ class ZSCH_ZANA_Bridge {
 			return self::fail( 'unavailable', 'Scheduler is not available.' );
 		}
 		list( $uid, $is_kiosk ) = self::resolve_actor( $payload );
+		if ( self::in_privacy_view( $uid ) ) {
+			return self::deny( __( 'Not available in Privacy View.', 'zorderz' ) );
+		}
 		list( $start_utc, $end_utc, $label ) = self::resolve_window( $payload );
 
-		// Resolve target user (optional).
-		$target_id = self::resolve_user( $payload );
+		// Resolve target user (optional). Asked through the registry with no name: the whole team, not the asker.
+		$stamped   = ! empty( $payload['user_id'] ) && (int) $payload['user_id'] === (int) ( $payload['requesting_user_id'] ?? 0 );
+		$target_id = $stamped && '' === trim( (string) ( $payload['query'] ?? '' ) ) ? 0 : self::resolve_user( $payload );
 		if ( isset( $payload['query'] ) && '' !== trim( (string) $payload['query'] ) && ! $target_id ) {
 			return self::clarify( "I couldn't find a team member matching \"" . sanitize_text_field( $payload['query'] ) . "\". Who did you mean?" );
 		}
@@ -107,14 +117,18 @@ class ZSCH_ZANA_Bridge {
 		// Also surface busy times from actual appointments (so "free?" accounts
 		// for booked events, not just painted availability).
 		$appts = array();
-		foreach ( $ids as $uid ) {
+		foreach ( $ids as $member_id ) {
 			// On kiosk we only consider SHARED appointments as busy-makers and
 			// only expose their titles; personal details are withheld.
+			// Read as the person, SHOWN to the one who asked: a test visit on
+			// somebody's calendar is busy time to anyone else who asks about them.
 			$rows = ZSCH_Appointments::query(
-				$is_kiosk ? 0 : $uid,
+				$is_kiosk ? 0 : (int) $member_id,
 				$start_utc,
 				$end_utc,
-				$is_kiosk ? array( 'scope' => 'shared' ) : array( 'scope' => 'all', 'owner_id' => $uid )
+				$is_kiosk
+					? array( 'scope' => 'shared' )
+					: array( 'scope' => 'all', 'owner_id' => (int) $member_id, 'shown_to' => $uid )
 			);
 			foreach ( $rows as $r ) {
 				if ( $target_id && (int) $r['owner_user_id'] !== (int) $target_id && 'shared' !== $r['scope'] ) {
@@ -124,7 +138,7 @@ class ZSCH_ZANA_Bridge {
 			}
 		}
 
-		// v1.7.0 (Connected Calendars sync) — also count EXTERNAL conflict
+		// Also count EXTERNAL conflict
 		// calendars (Google/Microsoft) as busy-makers so "is a teammate free?"
 		// reflects their outside commitments. Busy-only (no titles); personal data → never
 		// surfaced on the shared kiosk.
@@ -175,6 +189,9 @@ class ZSCH_ZANA_Bridge {
 			return self::fail( 'unavailable', 'Scheduler is not available.' );
 		}
 		list( $viewer_id, $is_kiosk ) = self::resolve_actor( $payload );
+		if ( self::in_privacy_view( $viewer_id ) ) {
+			return self::deny( __( 'Not available in Privacy View.', 'zorderz' ) );
+		}
 		list( $start_utc, $end_utc, $label ) = self::resolve_window( $payload );
 
 		// On kiosk, "my schedule" is meaningless (shared account) → show the
@@ -198,6 +215,7 @@ class ZSCH_ZANA_Bridge {
 			'message'      => '',
 			'error'        => '',
 			'window'       => array( 'label' => $label, 'start' => $start_utc, 'end' => $end_utc ),
+			'target'       => $is_kiosk ? null : self::user_brief( $args['owner_id'] ?? $viewer_id ),   // whose it is: a teammate's only for an administrator
 			'events'       => $events,
 			'kiosk'        => $is_kiosk,
 			'source'       => self::SOURCE,
@@ -222,6 +240,9 @@ class ZSCH_ZANA_Bridge {
 		list( $actor_id, $is_kiosk ) = self::resolve_actor( $payload );
 		if ( $is_kiosk ) {
 			return self::deny( 'Creating appointments is disabled on the shared device.' );
+		}
+		if ( self::in_privacy_view( $actor_id ) ) {
+			return self::deny( __( 'Not available in Privacy View.', 'zorderz' ) );
 		}
 		if ( $actor_id <= 0 || ! zsch_user_can_write( $actor_id ) ) {
 			return self::deny( 'You do not have permission to create appointments.' );
@@ -262,7 +283,7 @@ class ZSCH_ZANA_Bridge {
 		);
 	}
 
-	// ── L4-ready descriptor ────────────────────────────────────────
+	// ── Descriptor ────────────────────────────────────────
 
 	/**
 	 * Capability descriptors, published on the zdz_register_capabilities registry.
@@ -340,14 +361,15 @@ class ZSCH_ZANA_Bridge {
 		return $out;
 	}
 
+	/**
+	 * Whom the question is about; 0: nobody in particular. A name that was asked for comes first: the registry writes the
+	 * asker's own id into every payload (user_id and requesting_user_id), and that is not who was asked about.
+	 */
 	private static function resolve_user( array $payload ) {
-		if ( ! empty( $payload['user_id'] ) ) {
-			$uid = (int) $payload['user_id'];
-			return ( $uid > 0 && zsch_user_has_access( $uid ) ) ? $uid : 0;
-		}
 		$q = trim( (string) ( $payload['query'] ?? '' ) );
-		if ( '' === $q ) {
-			return 0;
+		if ( '' === $q || 'me' === strtolower( $q ) ) {
+			$uid = (int) ( $payload['user_id'] ?? 0 );
+			return ( $uid > 0 && zsch_user_has_access( $uid ) ) ? $uid : 0;
 		}
 		// Try login, then display-name (case-insensitive, confidence-gated:
 		// only resolve on a single unambiguous match).

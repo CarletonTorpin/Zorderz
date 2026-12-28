@@ -13,7 +13,7 @@
  *     test-push rate;
  *   - library links: [VAULT-n] becomes a link, a document the reader cannot see is never named, a code block is kept,
  *     no reader means no change, the recipient warning sits outside the card;
- *   - access codes cut (a door size is not a code; only this app's verbs are wrapped);
+ *   - access codes cut (a door's own number is not a code; only this app's verbs are wrapped);
  *   - the direct-message card: held, sent once through Messages' seam, never for another chat, never in Privacy View;
  *   - read adapters (roles.who_can), the hours / route-plan / page routes, email turns, the rest period, compose,
  *     Charts' spec check and markers, label cleaning, answer times, the business's facts, starters.
@@ -77,8 +77,8 @@ require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-ask-context.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-privacy-view.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-push-setup.php';
 foreach ( array( 'markers', 'allowance', 'llm-client', 'pseudonym-route', 'db', 'mail-compose', 'mail-relevance', 'mail-recall', 'mail-followup',
-	'mail-crossuser', 'mail-continuation', 'mail-guard', 'email-turn', 'email-cooldown', 'mail-route', 'compose', 'user-memory',
-	'turn-timings', 'push', 'charts-tool', 'hours-route', 'plan-routes', 'page-nav', 'vault-links', 'label-clean', 'sealed',
+	'mail-crossuser', 'mail-continuation', 'identity', 'email-turn', 'email-cooldown', 'mail-route', 'compose', 'user-memory',
+	'turn-timings', 'push', 'charts-tool', 'hours-route', 'plan-routes', 'page-nav', 'vault-links', 'sealed',
 	'app-reads', 'dm-card', 'company-facts', 'starters', 'web-note', 'routes' ) as $zcht_f ) {
 	require_once $zcht_dir . 'class-zana-' . $zcht_f . '.php';
 }
@@ -121,6 +121,11 @@ if ( ! class_exists( 'ZDZ_Test_Cht_DB' ) ) {
 			if ( preg_match( "/FROM wp_zana_memory WHERE user_id = (\d+) AND category = '([a-z_]+)'/", $sql, $m ) ) {
 				return array_values( array_filter( $this->rows['wp_zana_memory'] ?? array(), function ( $r ) use ( $m ) {
 					return (int) $r['user_id'] === (int) $m[1] && $r['category'] === $m[2];
+				} ) );
+			}
+			if ( preg_match( "/FROM wp_zana_email_cooldown WHERE \( customer_name = '([^']*)' OR \( customer_email <> '' AND customer_email = '([^']*)' \) \) AND sent_at >= '([^']+)'/", $sql, $m ) ) {
+				return array_values( array_filter( $this->rows['wp_zana_email_cooldown'] ?? array(), function ( $r ) use ( $m ) {
+					return ( $r['customer_name'] === $m[1] || ( '' !== $r['customer_email'] && $r['customer_email'] === $m[2] ) ) && $r['sent_at'] >= $m[3];
 				} ) );
 			}
 			return array();
@@ -293,6 +298,52 @@ class ChatRoutesTest extends TestCase {
 		$this->assertSame( 'widen', ZANA_Mail_Route::plan( 7, 'yes', $hist )['mail'] );
 	}
 
+	public function test_how_many_were_ordered_is_read_or_left_to_the_list() {
+		$t = static function ( $q ) { return ZANA_Mail_Relevance::order_total( $q, '2026-05-15' ); };
+		$this->assertSame(
+			array( 'metric' => 'sum_qty', 'kind' => 'product', 'label' => 'desk lamp', 'unit' => 'boxes', 'from' => 'example co', 'since' => '2026-01-01', 'until' => '2026-05-15' ),
+			$t( 'How many boxes of desk lamps have we ordered from Example Co this year?' )
+		);
+		$this->assertSame( array( 'pallets', '', 'example co' ), array( $t( 'how many pallets have we ordered from Example Co?' )['unit'], $t( 'how many pallets have we ordered from Example Co?' )['label'], $t( 'how many pallets from the Example Co did I buy' )['from'] ) );
+		$this->assertSame( array( '2026-04-01', '2026-04-30' ), array( $t( 'check my email, how many rugs did I order last month' )['since'], $t( 'check my email, how many rugs did I order last month' )['until'] ) );
+		foreach ( array( 'switches' => 'switch', 'boxes' => '', 'batteries' => 'batter', 'glass' => 'glass', 'rugs' => 'rug' ) as $said => $label ) {
+			$this->assertSame( $label, $t( "how many {$said} have we ordered so far" )['label'], $said );
+		}
+		foreach ( array(
+			'how many rugs have we ordered for the Example Street job',   // which job is not in the count
+			'how many rugs have we ordered in March',                     // a time this does not read
+			'In March, how many rugs have we ordered?',
+			'how many rugs did we order last year',
+			'how many orders have we placed with Example Co',
+			'how many emails have I ordered from Example Co',
+			'how much have I spent with Example Co',                      // an amount is never added up
+			'how many rugs did we sell',
+			'which rugs have we ordered',
+		) as $q ) {
+			$this->assertSame( array(), $t( $q ), $q );
+		}
+	}
+
+	public function test_how_many_were_ordered_is_added_up_by_the_inbox_and_nothing_counted_lists_the_messages() {
+		$calls = array();
+		$found = 2;
+		ZANA_Mail_Route::$inbox = function ( $fn, $args ) use ( &$calls, &$found ) {
+			$calls[] = array( $fn, $args );
+			return 'handle_analyze' === $fn ? array( 'ok' => true, 'count' => $found, 'render' => "\u{1F4EC} a total of **7 pallets**" ) : array( 'ok' => true, 'count' => 1, 'render' => "\u{1F4EC} 1 message" );
+		};
+		$ask  = 'how many pallets have we ordered from Example Co?';
+		$plan = ZANA_Mail_Route::plan( 7, $ask );
+		$this->assertSame( 'search', $plan['mail'] );
+		$this->assertStringContainsString( '7 pallets', (string) ZANA_Mail_Route::answer( $plan, 7, $ask ) );
+		$this->assertSame( array( 'handle_analyze', 7 ), array( $calls[0][0], $calls[0][1][1] ), 'the turn\'s signed-in person' );
+		$this->assertCount( 1, $calls );
+		$found = 0;
+		$this->assertStringContainsString( '1 message', (string) ZANA_Mail_Route::answer( $plan, 7, $ask ) );
+		$this->assertSame( 'handle_marker', $calls[2][0] );
+		$this->assertSame( 'refused', ZANA_Mail_Route::plan( 7, $ask, array(), array( 'privacy_view' => true ) )['mail'] );
+		$this->assertArrayNotHasKey( 'sum', ZANA_Mail_Route::plan( 7, 'how many emails do I have from Example Co' ) );
+	}
+
 	public function test_privacy_view_never_reads_mail_from_the_chat() {
 		$plan = ZANA_Mail_Route::plan( 7, 'check my inbox for the permit', array(), array( 'privacy_view' => true ) );
 		$this->assertSame( 'refused', $plan['mail'] );
@@ -312,9 +363,7 @@ class ChatRoutesTest extends TestCase {
 		$this->assertSame( 7, $calls[0][1][1], 'the turn\'s signed-in person, never anyone from the words' );
 		ZANA_Mail_Route::$inbox = function () { return null; };
 		$route = ZANA_Routes::before_model( 7, 'how many emails do I have from Example Co', array() );
-		$this->assertSame( ZANA_Mail_Guard::refusal(), $route['answer'] );
-		$this->assertTrue( ZANA_Mail_Guard::model_authored_mail_answer( array( 'mail' => 'search' ), false, 'No emails to Alex on file.' ) );
-		$this->assertFalse( ZANA_Mail_Guard::model_authored_mail_answer( array(), false, 'Anything.' ) );
+		$this->assertSame( ZANA_Mail_Route::unread(), $route['answer'], 'a mail question the inbox could not answer never goes to a model' );
 	}
 
 	public function test_the_shared_device_gets_no_route_at_all() {
@@ -343,8 +392,41 @@ class ChatRoutesTest extends TestCase {
 		$this->assertFalse( $d['can_email'] );
 		$this->assertSame( 16, $d['days_remaining'] );
 		$this->assertTrue( ZANA_Email_Cooldown::decide( array( array( 'date' => '2026-05-10 10:00:00', 'type' => 'inbound' ), array( 'date' => '2026-05-01 10:00:00', 'type' => 'outreach' ) ), 30 )['can_email'] );
-		$this->assertSame( 'work', ZANA_Email_Cooldown::classify( 'Scheduled the installation for Tuesday' ) );
+		$this->assertSame( 'work', ZANA_Email_Cooldown::classify( 'Scheduled the delivery for Tuesday' ) );
+		$this->assertSame( 'work', ZANA_Email_Cooldown::classify( 'Measure on Tuesday' ) );
 		$this->assertSame( 'outreach', ZANA_Email_Cooldown::classify( 'anything unread' ), 'an unread note counts as outreach' );
+	}
+
+	public function test_a_second_email_inside_the_rest_period_is_asked_about_first() {
+		ZANA_Email_Cooldown::$now = strtotime( '2026-05-03 18:00:00 UTC' );
+		$this->assertTrue( ZANA_Email_Cooldown::log_sent( 7, 'Alex Example', 'Alex@example.com', 'A new bench for your garden' ) );
+		ZANA_Email_Cooldown::$now = strtotime( '2026-05-15 12:00:00 UTC' );
+		$ask = function ( array $to, string $subject = 'Benches again', string $name = '' ) { return ZANA_Email_Cooldown::ask( $to, $name, $subject ); };
+		$this->assertSame( '', $ask( array( 'alex@example.com' ) ), 'no rest period: nothing is asked' );
+		$GLOBALS['zdz_test_options'][ ZANA_Email_Cooldown::DAYS_OPT ] = 30;
+		$this->assertSame( 'alex@example.com was emailed on May 3, 2026. This business waits 30 days between emails like this one. 19 days are left. Open it anyway?', $ask( array( 'alex@example.com' ) ) );
+		$this->assertStringStartsWith( 'Alex Example was emailed on', $ask( array(), 'Hello again', 'Alex Example' ), 'a draft without an address goes by the name on it' );
+		$this->assertStringStartsWith( 'alex@example.com was emailed on', $ask( array( 'jordan@example.com', 'alex@example.com' ) ), 'one of several' );
+		$this->assertSame( '', $ask( array( 'jordan@example.com' ) ), 'somebody else' );
+		$this->assertSame( '', $ask( array() ), 'nobody named' );
+		$this->assertSame( '', $ask( array( 'alex@example.com' ), 'Re: your question' ), 'an answer to their own message' );
+		$this->assertSame( '', $ask( array( 'alex@example.com' ), 'Your appointment on Tuesday' ), 'work in progress' );
+		ZANA_Email_Cooldown::$now = strtotime( '2026-06-03 12:00:00 UTC' );
+		$this->assertSame( '', $ask( array( 'alex@example.com' ) ), 'the period is over' );
+	}
+
+	public function test_an_email_about_work_or_none_at_all_starts_no_rest_period() {
+		$GLOBALS['zdz_test_options'][ ZANA_Email_Cooldown::DAYS_OPT ] = 30;
+		ZANA_Email_Cooldown::$now = strtotime( '2026-05-15 12:00:00 UTC' );
+		ZANA_Email_Cooldown::log_sent( 7, '', 'alex@example.com', 'Your appointment on Tuesday' );
+		$this->assertSame( '', ZANA_Email_Cooldown::ask( array( 'alex@example.com' ), '', 'A new bench' ) );
+		$this->assertFalse( ZANA_Email_Cooldown::log_sent( 9, '', 'alex@example.com', 'A new bench' ), 'nothing is kept from the shared device' );
+		foreach ( array( 'Re: hello', 'RE[2]: hello', 'AW: Hallo', 'Sv : hej' ) as $yes ) {
+			$this->assertTrue( ZANA_Email_Cooldown::is_reply( $yes ), $yes );
+		}
+		foreach ( array( 'Regarding your roof', 'Reply wanted', '', 'Red benches: new' ) as $no ) {
+			$this->assertFalse( ZANA_Email_Cooldown::is_reply( $no ), $no );
+		}
 	}
 
 	public function test_a_draft_opens_in_the_email_app_or_a_mail_link_and_never_from_the_shared_device() {
@@ -472,10 +554,10 @@ class ChatRoutesTest extends TestCase {
 
 	/* ─────────────────────────── access codes ─────────────────────────── */
 
-	public function test_codes_are_cut_door_sizes_are_not_and_only_this_apps_verbs_are_wrapped() {
+	public function test_codes_are_cut_a_doors_number_is_not_and_only_this_apps_verbs_are_wrapped() {
 		ZANA_Sealed::$finder = function ( $t ) {
 			$out = array();
-			foreach ( array( '4821' => 'gate', '#3080' => 'door' ) as $w => $k ) {
+			foreach ( array( '4821' => 'gate', '#12' => 'door' ) as $w => $k ) {
 				$p = strpos( $t, $w );
 				if ( false !== $p ) {
 					$out[] = array( $p, strlen( $w ), $k );
@@ -484,7 +566,7 @@ class ChatRoutesTest extends TestCase {
 			return $out;
 		};
 		ZANA_Sealed::$labeler = function ( $k ) { return '[' . $k . ' code sealed]'; };
-		$this->assertSame( 'gate [gate code sealed], storm door #3080', ZANA_Sealed::cut( 'gate 4821, storm door #3080' ) );
+		$this->assertSame( 'gate [gate code sealed], door #12', ZANA_Sealed::cut( 'gate 4821, door #12' ) );
 		$this->assertSame( array( 'a' => array( 'b' => 'code [gate code sealed]' ) ), ZANA_Sealed::deep( array( 'a' => array( 'b' => 'code 4821' ) ) ) );
 		$caps = ZANA_Sealed::guard_verbs( array(
 			'x.mine'  => array( 'callable' => array( 'ZANA_Starters', 'defaults' ) ),
@@ -516,6 +598,47 @@ class ChatRoutesTest extends TestCase {
 		$this->assertCount( 1, $sent );
 	}
 
+	/** Messages, with the channels the person may write in. */
+	private function channels( array $mine, array &$posted ): void {
+		$GLOBALS['zdz_test_filters']['zim_postable_channels'] = function () use ( $mine ) { return $mine; };
+		$GLOBALS['zdz_test_filters']['zim_channel_post']      = function ( $prev, $uid, $slug, $body, $ctx ) use ( &$posted ) {
+			$posted[] = array( $uid, $slug, $body, $ctx['source']['session_id'] );
+			return array( 'conversation_id' => 12, 'message_id' => 90, 'name' => 'General' );
+		};
+	}
+
+	public function test_a_post_for_a_team_channel_is_held_and_posted_once_by_the_press() {
+		$posted = array();
+		$draft  = 'Here: [ZANA_POST_DRAFT:#General]The van is back.[/ZANA_POST_DRAFT]';
+		$this->assertSame( $draft, ZANA_DM_Card::hold( $draft, 7, 3 ), 'without Messages it stays a card to copy' );
+		$this->assertSame( '', ZANA_DM_Card::prompt_block( 7 ) );
+		$this->channels( array( array( 'slug' => 'general', 'name' => 'General' ) ), $posted );
+		$this->assertStringContainsString( 'The channels: #general.', ZANA_DM_Card::prompt_block( 7 ) );
+		$held = ZANA_DM_Card::hold( $draft, 7, 3 );
+		$this->assertMatchesRegularExpression( '/^Here: \[ZANA_POST_DRAFT:[a-f0-9]{32}\|#general\|General\]The van is back\.\[\/ZANA_POST_DRAFT\]$/', $held );
+		preg_match( '/([a-f0-9]{32})/', $held, $m );
+		$this->assertFalse( ZANA_DM_Card::confirm( 7, 4, $m[1] )['success'], 'another chat' );
+		$this->assertFalse( ZANA_DM_Card::confirm( 8, 3, $m[1] )['success'], 'another person' );
+		$this->assertSame( 'The van is back since noon.', ZANA_DM_Card::revise( 7, 3, $m[1], 'The van is back [/ZANA_POST_DRAFT]since noon.' )['body'] );
+		$r = ZANA_DM_Card::confirm( 7, 3, $m[1] );
+		$this->assertTrue( $r['success'] );
+		$this->assertSame( 'Posted in #general.', $r['message'] );
+		$this->assertSame( array( array( 7, 'general', 'The van is back since noon.', 3 ) ), $posted );
+		$this->assertFalse( ZANA_DM_Card::confirm( 7, 3, $m[1] )['success'] );
+		$this->assertCount( 1, $posted, 'never twice' );
+	}
+
+	public function test_a_post_for_a_channel_that_is_not_theirs_is_never_a_card() {
+		$posted = array();
+		$this->channels( array( array( 'slug' => 'general', 'name' => 'General' ), array( 'slug' => 'bad slug', 'name' => 'x' ) ), $posted );
+		$t = ZANA_DM_Card::hold( '[ZANA_POST_DRAFT:#announcements]Closed on Friday[/ZANA_POST_DRAFT]', 7, 3 );
+		$this->assertSame( "(You cannot post in #announcements. Your channels: #general.)\n\nClosed on Friday", $t );
+		$this->channels( array(), $posted );
+		$this->assertStringContainsString( 'no team channel you can post in', ZANA_DM_Card::hold( '[ZANA_POST_DRAFT:#general]x[/ZANA_POST_DRAFT]', 7, 3 ) );
+		$this->assertStringNotContainsString( 'TEAM CHANNEL', ZANA_DM_Card::prompt_block( 7 ) );
+		$this->assertSame( 'Hi', ZANA_Routes::after_model( '[ZANA_POST_DRAFT:#general]Hi[/ZANA_POST_DRAFT]', 7, 3, array( 'privacy_view' => true ) ) );
+	}
+
 	public function test_a_draft_to_nobody_or_from_privacy_view_is_never_a_card() {
 		ZANA_DM_Card::$recipient = function () { return null; };
 		$GLOBALS['zdz_test_filters']['zim_dm_send'] = function () { return null; };
@@ -527,8 +650,8 @@ class ChatRoutesTest extends TestCase {
 	/* ─────────────────────────── read adapters ─────────────────────────── */
 
 	public function test_roles_who_can_detection_is_by_words_only() {
-		$this->assertSame( array( 'query' => 'second-story ladder' ), ZANA_App_Reads::roles_detect( 'who can use a second-story ladder?' ) );
-		$this->assertSame( array( 'query' => 'roof access', 'person' => 'riley' ), ZANA_App_Reads::roles_detect( 'is Riley able to do roof access' ) );
+		$this->assertSame( array( 'query' => 'heavy-load forklift' ), ZANA_App_Reads::roles_detect( 'who can use a heavy-load forklift?' ) );
+		$this->assertSame( array( 'query' => 'site surveys', 'person' => 'riley' ), ZANA_App_Reads::roles_detect( 'is Riley able to do site surveys' ) );
 		$this->assertNull( ZANA_App_Reads::roles_detect( 'who can come tomorrow at 9?' ) );
 		$this->assertNull( ZANA_App_Reads::roles_detect( 'can you send me the report' ) );
 	}
@@ -536,19 +659,19 @@ class ChatRoutesTest extends TestCase {
 	public function test_roles_route_shows_the_apps_words_and_refuses_only_its_own_kind() {
 		ZANA_App_Reads::$why_not = function () { return ''; };
 		ZANA_App_Reads::$invoke  = function ( $verb, $payload ) {
-			return array( 'success' => true, 'message' => 'Sam and Riley.', 'ability' => array( 'key' => 'ladder_2', 'label' => 'Second-story ladder' ) );
+			return array( 'success' => true, 'message' => 'Sam and Riley.', 'ability' => array( 'key' => 'forklift_2', 'label' => 'Heavy-load forklift' ) );
 		};
-		$r = ZANA_App_Reads::route( 7, 'who can use a second-story ladder?' );
+		$r = ZANA_App_Reads::route( 7, 'who can use a heavy-load forklift?' );
 		$this->assertSame( 'answered', $r['outcome'] );
 		$this->assertStringContainsString( '_From Team Roles._', $r['markdown'] );
 		$this->assertStringContainsString( 'Sam and Riley\\.', $r['markdown'], 'the app\'s words as text' );
 		$this->assertStringContainsString( "(Team Roles's answer was shown", ZANA_App_Reads::model_text( $r['markdown'] ), 'never shown to a model later' );
 		ZANA_App_Reads::$why_not   = function () { return 'tier'; };
 		ZANA_App_Reads::$abilities = array();
-		$this->assertNull( ZANA_App_Reads::route( 7, 'who can use a second-story ladder?' ), 'no list: nothing is claimed' );
-		ZANA_App_Reads::$abilities = array( array( 'key' => 'ladder_2', 'label' => 'Second-story ladder' ) );
-		$this->assertSame( 'refused', ZANA_App_Reads::route( 7, 'who can use a second-story ladder?' )['outcome'] );
-		$this->assertNull( ZANA_App_Reads::route( 9, 'who can use a second-story ladder?', array(), true ) );
+		$this->assertNull( ZANA_App_Reads::route( 7, 'who can use a heavy-load forklift?' ), 'no list: nothing is claimed' );
+		ZANA_App_Reads::$abilities = array( array( 'key' => 'forklift_2', 'label' => 'Heavy-load forklift' ) );
+		$this->assertSame( 'refused', ZANA_App_Reads::route( 7, 'who can use a heavy-load forklift?' )['outcome'] );
+		$this->assertNull( ZANA_App_Reads::route( 9, 'who can use a heavy-load forklift?', array(), true ) );
 		$this->assertSame( array( 'query' => 'x' ), ZANA_App_Reads::clean_payload( array( 'query' => 'x', 'user_id' => 99, 'tier' => 'admin' ) ) );
 	}
 
@@ -576,7 +699,7 @@ class ChatRoutesTest extends TestCase {
 		$this->assertNull( ZANA_Plan_Routes::detect( 'plan a route on Example Dr' ) );
 		ZANA_Plan_Routes::$can = true;
 		$a = ZANA_Plan_Routes::answer( $p, 7 );
-		$this->assertMatchesRegularExpression( ZANA_Plan_Routes::CHIP_RE, substr( $a, strpos( $a, '<div' ) ) );
+		$this->assertMatchesRegularExpression( '~<div class="zana-app-chips"><button type="button" class="zana-app-open zana-rp-open" data-rp="[A-Za-z0-9_-]{2,600}">[^<]{1,60}</button></div>~', $a );
 		$this->assertSame( array( 'mode' => 'plan', 'area' => '99999', 'date' => '2026-05-16', 'count' => 3, 'go' => true ), ZANA_Plan_Routes::launch_options( $p ) );
 		$this->assertSame( 'x', ZANA_Plan_Routes::strip_chip_markup( 'x<div class="zana-app-chips"><button data-rp="AAAA">y</button></div>' ) );
 	}
@@ -590,10 +713,33 @@ class ChatRoutesTest extends TestCase {
 		$a = ZANA_Page_Nav::route( 'show me the services page' );
 		$this->assertStringContainsString( '<!--ZANA_OPEN_PAGE:{"url":"https://www.example.com/services/"', $a );
 		$this->assertNull( ZANA_Page_Nav::route( 'show me services revenue last month' ), 'a data question' );
+		$this->assertStringContainsString( 'Here is the **Services** page of the website.', $a, 'another address than the app: nothing opens by itself, so nothing says that it does' );
+		$this->assertSame( array( 'https://www.example.com/services/', 'https://www.example.com/calc/' ), ZANA_Page_Nav::addresses(), 'what the chat page may open' );
 		$this->assertNotNull( ZANA_Page_Nav::route( 'open the price calculator' ), 'a tool may name a price word' );
 		$this->assertNull( ZANA_Page_Nav::get_by_id( 'bad' ), 'only http(s) pages' );
 		$this->assertStringContainsString( 'Did you mean', ZANA_Page_Nav::route( 'show me the servics page please' ) . ZANA_Page_Nav::render( null, 'services overview' ) );
 		$this->assertStringNotContainsString( 'ZANA_OPEN_PAGE', ZANA_Routes::after_model( 'x <!--ZANA_OPEN_PAGE:{"url":"https://evil.example"}-->', 7, 1 ), 'only the page route writes the directive' );
+	}
+
+	public function test_a_page_is_opened_from_the_opening_line_only() {
+		ZANA_Page_Nav::reset( array( 'primary_pages' => array(
+			array( 'id' => 'home', 'name' => 'Home', 'url' => 'https://example.com/', 'aliases' => array( 'home page' ) ),
+			array( 'id' => 'lamps', 'name' => 'Lamps', 'url' => 'https://example.com/lamps/', 'aliases' => array() ),
+		) ) );
+		$pasted = "Send Alex this emailNorthtown's new parking rules apply to streets like yours.\r\n\r\nThe rules give everyone until the end of February to get a permit.\r\n\r\nYou can see more on the home page:\r\n\r\nhttps://example.com/parking-rules/";
+		$this->assertNotNull( ZANA_Page_Nav::resolve( $pasted ), 'the words of the whole message do name a page' );
+		$this->assertNull( ZANA_Page_Nav::route( $pasted ), 'but only its first line is read, and that asks for none' );
+		$this->assertTrue( ZANA_Email_Turn::is_email_task( $pasted ), 'an email to write' );
+
+		$this->assertNull( ZANA_Page_Nav::route( "Our new rules apply to homes like yours.\nYou can see more about it on the home page." ), 'the verb is on the second line' );
+		$this->assertNull( ZANA_Page_Nav::route( "Open the home page\n" . str_repeat( 'More pasted text. ', 30 ) ), 'a long message is pasted text' );
+		$this->assertNull( ZANA_Page_Nav::route( str_repeat( 'well, ', 28 ) . 'open the home page' ), 'and so is a long first line' );
+		$this->assertNull( ZANA_Page_Nav::route( 'Write Alex an email about the lamps page and show the price' ), 'an email to write opens no page' );
+
+		$this->assertStringContainsString( '"id":"lamps"', (string) ZANA_Page_Nav::route( '  show me the lamps page  ' ) );
+		$this->assertStringContainsString( '"id":"lamps"', (string) ZANA_Page_Nav::route( "open the lamps page\nthanks!" ), 'a short second line changes nothing' );
+		$this->assertStringContainsString( 'ZANA_OPEN_PAGE', (string) ZANA_Page_Nav::route( 'open home' ) );
+		$this->assertSame( '', ZANA_Page_Nav::opening_line( " \n " ) );
 	}
 
 	/* ─────────────────────────── Charts ─────────────────────────── */
@@ -644,15 +790,7 @@ class ChatRoutesTest extends TestCase {
 		$this->assertSame( 'We serve the Inner Zone.', ZANA_Charts_Tool::guard_admin_only_zones( 'We serve the Inner Zone.' ), 'not a draft: unchanged' );
 	}
 
-	/* ─────────────────────────── labels, timings, facts, starters ─────────────────────────── */
-
-	public function test_labels_are_names_only() {
-		$this->assertSame( 'Friend', ZANA_Label_Clean::source( 'Friend. Gate code # 1234' ) );
-		$this->assertSame( 'Neighbor house', ZANA_Label_Clean::source( 'Neighbor house at 12 Example Ave' ) );
-		$this->assertSame( 'Springfield', ZANA_Label_Clean::city( 'Location - Springfield (XY) - (AB) 6/4 9 am install' ) );
-		$this->assertSame( '', ZANA_Label_Clean::city( '1250 Example Road, Springfield' ) );
-		$this->assertSame( '', ZANA_Label_Clean::source( '#5678' ) );
-	}
+	/* ─────────────────────────── timings, facts, starters ─────────────────────────── */
 
 	public function test_answer_times_keep_labels_and_times_only() {
 		$row = ZANA_Turn_Timings::row( array( 'session_id' => 3, 'kind' => 'Hours!', 'status' => 'odd', 'how' => 'route', 'model' => 'm<x>' ), 100.0, 101.5 );

@@ -1,25 +1,14 @@
 <?php
 /**
- * Zorderz Leads — Rejection accounting + "no matches is a result"
+ * ZL_Rejection_Ledger: where a search's customers went.
  *
- * Legibility over the SAME numbers. This adds no counting authority and moves no total;
- * it only makes an existing outcome legible. Two disciplines:
+ * Every customer a search looked at either became a lead or was left out at exactly one step, so
+ *   scanned == matched + everything left out
+ * always holds; a search whose numbers do not add up has a fault in its counting, and says so (balances()).
  *
- *   1. THE FUNNEL BALANCES. Every candidate that entered a run either became a lead or
- *      was dropped at exactly one named gate. So `scanned == matched + Σ rejections`
- *      always holds; {@see balances()} is the check, and a run that cannot balance is a
- *      bug in the caller's accounting, surfaced rather than hidden. "Nothing silent."
+ * A search that finds nobody has an answer too: finished, and which step left everybody out. It is never shown as an error.
  *
- *   2. "NO MATCHES" IS A RESULT. An empty run is a definite answer — a neutral outcome at
- *      100% that NAMES the gate that emptied it — not a blank, a 0%, or red error text.
- *      Red text that isn't an error trains an operator to ignore red text, so an empty
- *      result gets its own outcome object, never `failed`.
- *
- * Territory (and any place) names in the human message come from CONFIG passed by the
- * caller — never a literal in this file. With no names configured it falls back to the
- * bare codes; it never invents a place name.
- *
- * Pure PHP: no WordPress, no I/O. Proven in a no-WP harness.
+ * Names of territories come from the caller (the business's settings); a code with no name is shown as it is. Pure.
  *
  * @package Zorderz\Leads
  */
@@ -30,21 +19,17 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZL_Rejection_Ledger {
 
-	/**
-	 * Canonical gate order + human labels. A gate not listed here is still accepted
-	 * (its slug is humanized), so the mechanism is future-proof as more gates are
-	 * instrumented — but these are the funnel's known drop points.
-	 *
-	 * @var array<string,string>
-	 */
+	/** The steps that leave customers out, in their order, and what a person reads for each. Another one reads as its own slug. */
 	const GATE_LABELS = array(
 		'cooldown'       => 'recently contacted (cooldown)',
+		'spend'          => 'spend range',
 		'product'        => 'product filter',
 		'enrich'         => 'no usable contact data',
 		'pre_candidate'  => 'earlier filters',
-		'territory'      => 'territory / service area',
+		'territory'      => 'territory or service area',
+		'place'          => 'location filter',
+		'unread'         => 'records that could not be read',
 		'over_limit'     => 'beyond the batch limit',
-		'demographic'    => 'demographic filter',
 		'duplicate'      => 'already a lead (duplicate)',
 		'ai_validation'  => 'Ai strict review',
 	);
@@ -170,7 +155,7 @@ class ZL_Rejection_Ledger {
 	 * A legible, one-paragraph account of where the candidates went. Names every gate
 	 * that dropped anything (in canonical order), calls out the dominant gate, and —
 	 * when territory is dominant and `territory_seen` is supplied — names the territories
-	 * the candidates were actually in, using CONFIG names. When the AI review is the gate
+	 * the candidates were actually in, using CONFIG names. When the Ai review is the gate
 	 * that emptied the run, it says so in the operator's terms.
 	 *
 	 * @param array $ledger
@@ -226,7 +211,7 @@ class ZL_Rejection_Ledger {
 			$dn = (int) ( $rej[ $dominant ] ?? 0 );
 
 			if ( $dominant === 'ai_validation' ) {
-				// The AI review gate speaks in the operator's terms.
+				// The Ai review gate speaks in the operator's terms.
 				$passed = $matched + $dn;
 				$parts[] = sprintf(
 					'%d passed every filter, then the Ai review dropped %s, not a territory or product miss.',
@@ -245,9 +230,9 @@ class ZL_Rejection_Ledger {
 					}
 				}
 				if ( ! empty( $named ) ) {
-					$msg .= ' Candidates were in ' . implode( ', ', $named ) . ': a territory mismatch, not a product one. Try All Salespeople.';
+					$msg .= ' Candidates were in ' . implode( ', ', $named ) . ': a territory mismatch, not a product one. Try all salespeople.';
 				} else {
-					$msg .= ' Try widening the service area or All Salespeople.';
+					$msg .= ' Try a wider service area, or all salespeople.';
 				}
 				$parts[] = $msg;
 			} else {
@@ -259,10 +244,7 @@ class ZL_Rejection_Ledger {
 	}
 
 	/**
-	 * "No matches" as a definite result object — never null, never an error. A neutral
-	 * terminal outcome at 100% that carries the balanced funnel and a legible message.
-	 * Distinct from `failed`/`complete` so the poller and badges can render it in its own
-	 * (neutral) colour.
+	 * The answer of a search that found nobody: finished, no error, with its numbers and one sentence on why.
 	 *
 	 * @param array $ledger
 	 * @param array $territory_names  Config code => name map.
@@ -272,10 +254,10 @@ class ZL_Rejection_Ledger {
 	public static function no_matches_result( array $ledger, array $territory_names = array(), array $opts = array() ): array {
 		return array(
 			'outcome'        => 'no_matches',
-			'is_result'      => true,   // a definite answer …
-			'is_error'       => false,  // … not an error
+			'is_result'      => true,
+			'is_error'       => false,
 			'status'         => 'no_matches',
-			'pct'            => 100,     // it ran to completion; 0% reads as "died early"
+			'pct'            => 100,     // it ran to its end
 			'scanned'        => (int) ( $ledger['scanned'] ?? 0 ),
 			'matched'        => (int) ( $ledger['matched'] ?? 0 ),
 			'rejections'     => isset( $ledger['rejections'] ) && is_array( $ledger['rejections'] ) ? $ledger['rejections'] : array(),

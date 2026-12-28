@@ -16,8 +16,9 @@
  *   doc       one invoice or estimate opened in the chat: company and not Privacy View, or (own) a salesperson whose
  *             code the document carries, re-checked on the document itself (ZANA_Invoice_Doc).
  *
- * Refused always: signed out, the shared device, Demo Mode, an account with no rung on the ladder. The ledger holds no
- * cost data, so no cost rule is needed here; one that ever does must be the admin tier only.
+ * Refused always: signed out, the shared device, Demo Mode, an account whose chat is totals only (ZANA_Agg_Lane), an
+ * account with no rung on the ladder. The ledger holds no cost data, so no cost rule is needed here; one that ever does
+ * must be the admin tier only.
  *
  * @package Zorderz\Analytics
  */
@@ -47,11 +48,18 @@ class ZANA_Ledger_Access {
 	/** The asker's context: identity, rung, flags and rights. */
 	public static function context( int $uid ): array {
 		if ( is_callable( self::$context ) ) {
-			return self::normalize( (array) call_user_func( self::$context, $uid ) + array( 'user_id' => $uid ) );
+			$c = self::normalize( (array) call_user_func( self::$context, $uid ) + array( 'user_id' => $uid ) );
+		} else {
+			if ( ! isset( self::$memo[ $uid ] ) ) {
+				self::$memo[ $uid ] = self::read_context( $uid );
+			}
+			$c = self::$memo[ $uid ];
 		}
-		if ( isset( self::$memo[ $uid ] ) ) {
-			return self::$memo[ $uid ];
-		}
+		// totals only is asked each time: it is about the person signed in as well, who can change within one background run
+		return class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid ) ? self::normalize( array( 'aggregate' => true ) + $c ) : $c;
+	}
+
+	private static function read_context( int $uid ): array {
 		$ctx = array( 'user_id' => $uid );
 		if ( $uid > 0 ) {
 			$ctx['tier']         = class_exists( 'ZDZ_Capabilities' ) ? ZDZ_Capabilities::tier_of( $uid ) : '';
@@ -64,11 +72,10 @@ class ZANA_Ledger_Access {
 			$ctx['own']          = 'allow' === ( $perm['view_own_commission'] ?? 'deny' );
 			$ctx['codes']        = self::codes_for( $uid );
 		}
-		self::$memo[ $uid ] = self::normalize( $ctx );
-		return self::$memo[ $uid ];
+		return self::normalize( $ctx );
 	}
 
-	/** Every key present, typed; a kiosk floor no right can lift. */
+	/** Every key present, typed; a floor no right can lift for the shared device and for an account at totals only. */
 	public static function normalize( array $c ): array {
 		$c = array_merge( array(
 			'user_id'      => 0,
@@ -76,6 +83,7 @@ class ZANA_Ledger_Access {
 			'is_kiosk'     => false,
 			'privacy_view' => false,
 			'demo'         => false,
+			'aggregate'    => false,
 			'revenue'      => false,
 			'others'       => false,
 			'own'          => false,
@@ -86,13 +94,13 @@ class ZANA_Ledger_Access {
 		if ( 'kiosk' === $c['tier'] ) {
 			$c['is_kiosk'] = true;
 		}
-		if ( $c['is_kiosk'] ) {
+		if ( $c['is_kiosk'] || $c['aggregate'] ) {
 			$c['revenue'] = false;
 			$c['others']  = false;
 			$c['own']     = false;
 			$c['codes']   = array();
 		}
-		foreach ( array( 'is_kiosk', 'privacy_view', 'demo', 'revenue', 'others', 'own' ) as $k ) {
+		foreach ( array( 'is_kiosk', 'privacy_view', 'demo', 'aggregate', 'revenue', 'others', 'own' ) as $k ) {
 			$c[ $k ] = (bool) $c[ $k ];
 		}
 		$c['codes'] = self::clean_codes( (array) $c['codes'] );
@@ -100,7 +108,8 @@ class ZANA_Ledger_Access {
 	}
 
 	/**
-	 * May this context read $what? '' when yes, else the reason: signed_out | kiosk | demo | tier | rights | privacy_view.
+	 * May this context read $what? '' when yes, else the reason: signed_out | kiosk | demo | access_level | tier | rights |
+	 * privacy_view.
 	 * $what: company | mine | leads | list | doc_all | doc_own.
 	 */
 	public static function why_not( array $c, string $what ): string {
@@ -113,6 +122,9 @@ class ZANA_Ledger_Access {
 		}
 		if ( $c['demo'] ) {
 			return 'demo';
+		}
+		if ( $c['aggregate'] ) {
+			return 'access_level';
 		}
 		if ( ! in_array( $c['tier'], array( 'staff', 'admin' ), true ) ) {
 			return 'tier';
@@ -156,23 +168,41 @@ class ZANA_Ledger_Access {
 			'kiosk'        => __( 'That is not available on the shared device.', 'zorderz' ),
 			'demo'         => __( 'Not available in Demo Mode.', 'zorderz' ),
 			'privacy_view' => __( 'This account sees totals and counts only.', 'zorderz' ),
+			'access_level' => class_exists( 'ZANA_Agg_Lane' ) ? ZANA_Agg_Lane::REFUSAL : __( 'That is not available on your account.', 'zorderz' ),
 		);
 		return $m[ $why ] ?? __( 'That is not available on your account.', 'zorderz' );
 	}
 
 	/* ─────────────────────────── salesperson codes ─────────────────────────── */
 
-	/** 2-4 capital letters each, no duplicates. */
+	/**
+	 * One salesperson code, in capitals, or '' for what is none: two to four letters from A to Z; where the business's codes
+	 * can be more than that (ZDZ_Compensation::CODE_KINDS), one to four letters of any alphabet or digits.
+	 */
+	public static function one_code( string $c ): string {
+		$c = strtoupper( trim( $c ) );
+		if ( preg_match( '/^[A-Z]{2,4}$/', $c ) ) {
+			return $c;
+		}
+		if ( ! class_exists( 'ZDZ_Compensation' ) || ! method_exists( 'ZDZ_Compensation', 'code_key' ) || 'any' !== ( ZDZ_Compensation::attribution()['codes'] ?? '' ) ) {
+			return '';
+		}
+		$c = ZDZ_Compensation::code_key( $c );
+		return preg_match( '/^[\p{L}\p{N}]{1,4}$/u', $c ) ? $c : '';
+	}
+
+	/** Salesperson codes out of texts that can hold several, no duplicates. */
 	public static function clean_codes( array $codes ): array {
 		$out = array();
 		foreach ( $codes as $c ) {
-			foreach ( preg_split( '/[\/,&+\s]+/', strtoupper( trim( (string) $c ) ) ) as $one ) {
-				if ( preg_match( '/^[A-Z]{2,4}$/', $one ) ) {
+			foreach ( preg_split( '/[\/,&+\s]+/', (string) $c, -1, PREG_SPLIT_NO_EMPTY ) as $one ) {
+				$one = self::one_code( $one );
+				if ( '' !== $one ) {
 					$out[ $one ] = true;
 				}
 			}
 		}
-		return array_keys( $out );
+		return array_map( 'strval', array_keys( $out ) );
 	}
 
 	/** A person's salesperson codes, from their own user record (never from the request). */
@@ -207,7 +237,11 @@ class ZANA_Ledger_Access {
 			foreach ( $keys as $k ) {
 				$q[] = array( 'key' => (string) $k, 'compare' => 'EXISTS' );
 			}
-			foreach ( (array) get_users( array( 'meta_query' => $q, 'fields' => array( 'ID', 'display_name' ), 'number' => 500 ) ) as $u ) {
+			$everybody = (array) get_users( array( 'meta_query' => $q, 'fields' => array( 'ID', 'display_name' ), 'number' => 500 ) );
+			if ( function_exists( 'zdz_people_ready' ) ) {
+				zdz_people_ready( $everybody );
+			}
+			foreach ( $everybody as $u ) {
 				foreach ( self::codes_for( (int) $u->ID ) as $code ) {
 					$map[ $code ] = isset( $map[ $code ] ) && $map[ $code ] !== (string) $u->display_name ? $code : (string) $u->display_name;
 				}

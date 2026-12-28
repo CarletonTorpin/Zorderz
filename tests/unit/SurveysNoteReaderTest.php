@@ -2,7 +2,7 @@
 /**
  * Surveys: a call note with a send instruction is read in context.
  *
- *   G  Glued sentences ("again.Send", "Happy!Send") read as two sentences; "v.m.", "a.m.", "e.g.",
+ *   G  Glued sentences ("Good.Send", "Happy!Send") read as two sentences; "n.a.", "a.m.", "e.g.",
  *      titles, decimals and web addresses are left alone.
  *   S  Clauses (comma, semicolon, colon, spaced dash) are judged one by one: the send clause must
  *      be clean, and a SOFT aside elsewhere (the customer may call later: the whole clause, with
@@ -33,6 +33,10 @@ if ( ! function_exists( 'delete_option' ) ) {
 }
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	function wp_cache_delete( ...$a ) { return true; }
+}
+
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $part = -1 ) { return parse_url( (string) $url, $part ); }
 }
 
 $zsv210n = dirname( __DIR__, 2 );
@@ -85,35 +89,35 @@ final class SurveysNoteReaderTest extends TestCase {
 
 	public function test_a_note_typed_with_no_space_after_the_stop_reads_like_the_same_note_with_one(): void {
 		$this->all( 'satisfied', array(
-			'Great! Will Call again.Send review link',
+			'Great! Will call again.Send review link',
 			'Will call again.Send the link',
 			'Great! Will call again. Send review link',
 			'Happy!Send link',
 		) );
-		$r = $this->m->parse_status_multi( array( '3/6/26 Left VM', '3/9/26 Great! Will Call again.Send review link' ) );
-		$this->assertSame( 'satisfied', $r['status'], 'an older voicemail, then the glued note' );
+		$r = $this->m->parse_status_multi( array( '3/6/26 No answer', '3/9/26 Great! Will call again.Send review link' ) );
+		$this->assertSame( 'satisfied', $r['status'], 'an older try, then the glued note' );
 	}
 
 	public function test_what_ungluing_leaves_alone(): void {
-		$same = array( 'left v.m. today', 'at 9 a.m.call', 'e.g.the order', 'see example.com', 'example.net', 'example.app', 'alex@example.co.uk', 'Mr.Morgan', 'Elm St.send', 'rated 5.5', 'Dr.Reed called' );
+		$same = array( 'n.a. today', 'at 9 a.m.call', 'e.g.the order', 'see example.com', 'example.net', 'example.app', 'alex@example.co.uk', 'Mr.Morgan', 'Elm St.send', 'rated 5.5', 'Dr.Reed called' );
 		foreach ( $same as $s ) {
 			$this->assertSame( $s, ZSV_Note_Reader::unglue_sentences( $s ), $s );
 		}
-		$this->assertSame( 'again. Send', ZSV_Note_Reader::unglue_sentences( 'again.Send' ) );
+		$this->assertSame( 'Good. Send', ZSV_Note_Reader::unglue_sentences( 'Good.Send' ) );
 		$this->assertSame( 'Great! Send', ZSV_Note_Reader::unglue_sentences( 'Great!Send' ) );
 		$this->assertSame( 'Really?! Yes', ZSV_Note_Reader::unglue_sentences( 'Really?!Yes' ) );
 		$this->assertSame( array( 'Good.', 'Will call again.', 'Send the link' ), ZSV_Note_Reader::sentences( '3/9/26  Good.Will call again.Send the link' ), 'the call date is dropped, the note split' );
 	}
 
 	public function test_a_voicemail_still_wins_over_a_glued_send(): void {
-		$this->assertSame( 'left_vm', $this->status( '3/9/26 Left VM.Send review link' ) );
+		$this->assertSame( 'left_vm', $this->status( '3/9/26 Voicemail.Send review link' ) );
 		$this->assertSame( 'left_vm', $this->status( '3/9/26 No answer.Will try again' ) );
-		// A business whose operator writes "v.m.": the abbreviation is not split, and still means voicemail.
+		// A business whose operator writes "n.a." for no answer: the abbreviation is not split, and keeps its meaning.
 		$GLOBALS['zdz_test_filters']['zsv_status_vocabulary'] = function ( $v ) {
-			$v['voicemail'][] = 'left v.m.';
+			$v['voicemail'][] = 'n.a.';
 			return $v;
 		};
-		$this->assertSame( 'left_vm', $this->status( '3/9/26 Left v.m.Will try again' ) );
+		$this->assertSame( 'left_vm', $this->status( '3/9/26 Tuesday n.a. Will try again' ) );
 	}
 
 	/* ── S: a soft aside in another clause ─────────────────────────────────────────── */
@@ -138,11 +142,11 @@ final class SurveysNoteReaderTest extends TestCase {
 		$this->all( 'needs_attention', array(
 			'Good. Follow up next week, send review link',
 			'Good, try again tomorrow, send review link',
-			'Need to call her partner, send review link later',
+			'Need to call the office, send review link later',
 			"Good, I'll call back tomorrow, send review link",
 			'Good, will call her back, send review link',
 			'Good, we will call the manager, send link',
-			'Good, tech to come back, send link',
+			'Good, somebody to come back, send link',
 			'Good, will call again and send review link',
 			'Good, reschedule, send link',
 			'Good, manager not available, send link',
@@ -151,7 +155,7 @@ final class SurveysNoteReaderTest extends TestCase {
 
 	public function test_hard_caveats_glued_or_in_another_sentence_hold_it(): void {
 		$this->all( 'needs_attention', array(
-			'Good!Follow up next wk.Send link',
+			'Good!Follow up next week.Send link',
 			'Good, follow up.Send link',
 			'Great! Follow up next week. Send review link.',
 			'Talked briefly.Will call back.Send link',
@@ -185,12 +189,11 @@ final class SurveysNoteReaderTest extends TestCase {
 			'Callback Monday, send link',
 			'Busy, will call back later, send link',
 			'Good, Alex will call back about the timing, send link',
-			'Good, tech will call back to set up the install, send link',
-			'Good, rep will call back w/ quote, send link',
+			'Good, Sam will call back to set up the visit, send link',
+			'Good, Riley will call back with a price, send link',
 			'Will call when the part comes in, send review link',
 			'Will call back once the parts arrive, send link',
-			'Good, will call landlord back, send link',
-			'Good, will call his wife back, send link',
+			'Good, will call the office back, send link',
 			'Good, will call mrs morgan back, send link',
 			'Good, will call again for the install, send link',
 			'Good, she will call back to schedule, send link',
@@ -203,23 +206,22 @@ final class SurveysNoteReaderTest extends TestCase {
 		$this->all( 'needs_attention', array(
 			'Loves it - will call again for more work - send review link',
 			'Happy; he will get back to us about the timing; ok to send',
-			'Great: they will call us for the upstairs, send link',
+			'Great: they will call us for the shelves, send link',
 			'Great, she will call back, to schedule the last visit, send link',
-			"Great, she'll call back - about the install upstairs - send link",
+			"Great, she'll call back - about the install - send link",
 			'Great, customer will call back, for the service call, send link',
 			'Good, she will call back for her refund, send link',
 			'Good, he will call back for the balance he disputes, send link',
 			'Good, client will call back for the remaining items, send link',
-			'Good, will call again for the other 3 rooms, send link',
-			'Good, will call us for the second room, send link',
-			'Good, she will call back if it acts up again, send link',
+			'Good, will call again for the other 3 lamps, send link',
+			'Good, will call us for the second table, send link',
+			'Good, she will call back if it comes loose, send link',
 			"Good, she'll call back whenever the manager approves it, send link",
 			'Good, she will get back to us when the part is replaced, send link',
 			'Good, he will get back to us about the credit, send link',
 			'Great, get back to us re the order, send link',
-			'Renter answered, owner to call back, send link',
-			'Husband answered, wife to call back, send link',
-			'Husband answered, wife will call back, send link',
+			'Neighbor answered, owner to call back, send link',
+			'Neighbor answered, owner will call back, send link',
 			'Good, she will call back, send link if ok',
 			'Good, she will call back if anything comes up, wants a price on another one, send link',
 		) );
@@ -283,7 +285,8 @@ final class SurveysNoteReaderTest extends TestCase {
 		$this->assertSame( 'follow_up', $this->status( '3/9/26 Great. Send link after the last one goes in.' ), 'a send that waits on unfinished work is a hold' );
 		$this->assertSame( 'follow_up', $this->status( '3/9/26 Great, needs a call back, send link' ) );
 		$this->assertSame( 'left_vm', $this->status( '3/9/26 Not home.' ) );
-		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, no google account, send the other link' ) );
+		$GLOBALS['zdz_test_options']['zsv_review_url_primary'] = 'https://reviews.example.com/write';
+		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, no example account, send the other link' ) );
 		$this->assertSame( 'needs_attention', $this->status( '3/9/26 Spoke for a while' ), 'nothing recognised: a person reads it' );
 		$this->assertSame( 'not_contacted', $this->status( '   ' ) );
 	}
@@ -309,7 +312,7 @@ final class SurveysNoteReaderTest extends TestCase {
 
 	public function test_what_a_soft_aside_is(): void {
 		foreach ( array(
-			'will call again', 'Will Call again.', 'she will call back if anything comes up', "she'll call back", "he'll get back to us",
+			'will call again', 'WILL CALL AGAIN.', 'she will call back if anything comes up', "she'll call back", "he'll get back to us",
 			'she will call back if anything else comes up', 'customer will call us anytime', 'and he will call us', 'they may call again in the future',
 			'client might call us back if needed', 'they can call back if any questions', 'she will callback', 'he will call-back any time',
 			'may call us if they need anything else',
@@ -319,8 +322,8 @@ final class SurveysNoteReaderTest extends TestCase {
 		foreach ( array(
 			'will call back later', 'will call when the part comes in', 'alex will call back', 'will get back to her', 'customer wants a callback',
 			'will call again for the install', 'she will call back to schedule', "i'll call back", 'will call back', 'call her back',
-			'they will call us for the upstairs', 'he will get back to us about the timing', 'get back to us', 'owner to call back', 'customer to call back',
-			'wife will call back', 'she will call back if it acts up again', 'she may get back to us', 'will call again tomorrow', '',
+			'they will call us for the shelves', 'he will get back to us about the timing', 'get back to us', 'owner to call back', 'customer to call back',
+			'neighbor will call back', 'she will call back if it comes loose', 'she may get back to us', 'will call again tomorrow', '',
 		) as $c ) {
 			$this->assertFalse( ZSV_Note_Reader::is_soft_callback_clause( $c ), $c );
 		}
@@ -336,7 +339,7 @@ final class SurveysNoteReaderTest extends TestCase {
 	}
 
 	public function test_open_work_is_a_word_beginning(): void {
-		foreach ( array( 'to schedule the next visit', 'the install', 'her refund', 'second room', 'needs repairs', 'a new part friday', 'awaiting approval' ) as $s ) {
+		foreach ( array( 'to schedule the next visit', 'the install', 'her refund', 'second table', 'needs repairs', 'a new part friday', 'awaiting approval' ) as $s ) {
 			$this->assertTrue( ZSV_Note_Reader::mentions_open_work( $s ), $s );
 		}
 		foreach ( array( 'very happy', 'will call again', 'departed early', 'reinstated' ) as $s ) {
@@ -355,10 +358,43 @@ final class SurveysNoteReaderTest extends TestCase {
 		foreach ( ZSV_Pack::READING_KEYS as $k ) {
 			$this->assertNotEmpty( $r[ $k ], $k );
 		}
-		foreach ( ZSV_Pack::VOCABULARY_KEYS as $k ) {
+		foreach ( array_diff( ZSV_Pack::VOCABULARY_KEYS, array( 'no_primary_account' ) ) as $k ) {
 			$this->assertNotEmpty( $v[ $k ], $k );
 		}
 		$this->assertContains( "don't", ZSV_Settings::negation_words() );
+	}
+
+	public function test_no_account_words_follow_the_review_site_the_business_uses(): void {
+		$this->assertSame( '', ZSV_Settings::review_site_name() );
+		$this->assertSame( array( 'no google', 'not on google', 'does not have google', 'doesn\'t have google', 'does not use google', 'doesn\'t use google' ), ZSV_Settings::status_vocabulary()['no_primary_account'] );
+		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, no Google account' ), 'also before a review page is set' );
+		$this->assertSame( 'satisfied', $this->status( '3/9/26 Happy, no example account' ) );
+		foreach ( array( 'https://reviews.example.com/write' => 'example', 'https://www.example.org' => 'example', 'https://example.co.uk/r' => 'example', 'not an address' => '', 'https://g.page/r/abc/review' => 'google', 'https://maps.app.goo.gl/abc' => 'google', 'https://xy.example/r' => '' ) as $url => $name ) {
+			$GLOBALS['zdz_test_options']['zsv_review_url_primary'] = $url;
+			$this->assertSame( $name, ZSV_Settings::review_site_name(), $url );
+		}
+		foreach ( array( 'https://g.page/r/abc/review', 'https://maps.app.goo.gl/abc', 'https://xy.example/r' ) as $url ) {
+			$GLOBALS['zdz_test_options']['zsv_review_url_primary'] = $url;
+			$this->assertSame( 'needs_attention', $this->status( '3/9/26 no go, no app, no xylophone' ), 'a short name is never looked for inside other words: ' . $url );
+		}
+		$GLOBALS['zdz_test_options']['zsv_review_url_primary'] = 'https://reviews.example.com/write';
+		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, not on Example' ) );
+		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, not on Google' ) );
+		foreach ( array( '3/9/26 All good; called, no', '3/9/26 vm box full' ) as $note ) {
+			$this->assertSame( 'left_vm', $this->status( $note ), $note );
+		}
+		$GLOBALS['zdz_test_options'][ ZSV_Settings::VOCABULARY_OPTION ] = array( 'no_primary_account' => array( 'has no account' ) );
+		$this->assertSame( 'no_primary_account', $this->status( '3/9/26 Happy, has no account there' ), 'the business\'s own words, where it sets them' );
+	}
+
+	public function test_a_pack_sets_how_long_a_follow_up_waits(): void {
+		$this->assertSame( array( 168, 168, 10, 90 ), array( ZSV_Settings::grace_hours_default(), ZSV_Settings::grace_hours_callback(), ZSV_Settings::batch_size(), ZSV_Settings::fetch_lookback_days() ) );
+		$plan = ZSV_Pack::plan_follow_up( array( 'surveys.follow_up' => array( 'wait_hours' => 48, 'wait_hours_not_reached' => '72', 'batch_size' => 51, 'other' => 1 ) ) );
+		$this->assertSame( array( 'zsv_grace_hours_default' => 48, 'zsv_grace_hours_callback' => 72 ), array_column( $plan['writes'], 'value', 'option' ) );
+		$refused = array_column( $plan['refused'], 'path' );
+		sort( $refused );
+		$this->assertSame( array( 'surveys.follow_up.batch_size', 'surveys.follow_up.other' ), $refused );
+		$this->assertSame( array( 'surveys.follow_up' ), array_column( ZSV_Pack::plan_follow_up( array( 'surveys.follow_up' => 5 ) )['refused'], 'path' ) );
 	}
 
 	public function test_a_stored_list_replaces_cores_one_key_at_a_time(): void {
@@ -483,5 +519,57 @@ final class SurveysNoteReaderTest extends TestCase {
 		$GLOBALS['zdz_test_options']['zsv_greviews_candidate_days'] = -4;
 		$this->assertSame( 365, ZSV_Settings::greviews_lookback_days() );
 		$this->assertSame( 1, ZSV_Settings::greviews_candidate_days() );
+	}
+
+	/** "4/6/26" is the fourth of June where the business writes the day first: which note is the newer one follows it. */
+	public function test_a_call_date_is_read_the_way_the_business_writes_one() {
+		$notes = array( '5/2/26 Still broken', '4/6/26 Very happy, all good' );
+		$this->assertSame( 'follow_up', $this->m->parse_status_multi( $notes )['status'], 'May 2 is after April 6' );
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'date_format' => 'j/n/Y' ) );
+		ZDZ_Business_Profile::flush();
+		$this->assertSame( 'satisfied', $this->m->parse_status_multi( $notes )['status'], '4 June is after 5 February' );
+		$this->assertSame( 'satisfied', $this->m->parse_status_multi( array( '5.2.26 Still broken', '4.6.26 Very happy, all good' ) )['status'] );
+		$this->assertSame( array( 'Good.', 'Send the link' ), ZSV_Note_Reader::sentences( '4.6.26 Good.Send the link' ), 'the call date is dropped' );
+		unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+		ZDZ_Business_Profile::flush();
+	}
+
+	public function test_the_call_comes_first_unless_the_business_does_not_call() {
+		foreach ( array( '', 'not_contacted', 'left_vm', 'follow_up', 'needs_attention', 'no_online_review', 'excluded' ) as $s ) {
+			$this->assertFalse( $this->m->invite_permitted( $s ), $s );
+		}
+		$this->assertTrue( $this->m->invite_permitted( 'satisfied' ) );
+		$GLOBALS['zdz_test_options']['zsv_email_without_call'] = '1';
+		$this->assertTrue( $this->m->invite_permitted( '' ) );
+		$this->assertTrue( $this->m->invite_permitted( 'not_contacted' ) );
+		foreach ( array( 'left_vm', 'follow_up', 'needs_attention', 'no_online_review', 'excluded' ) as $s ) {
+			$this->assertFalse( $this->m->invite_permitted( $s ), $s . ' holds it whatever the setting' );
+		}
+	}
+
+	public function test_no_problems_is_no_problem(): void {
+		$this->all( 'satisfied', array( 'Everything good, no problems', 'No issues, very happy', 'Zero problems', 'Not a problem at all, send link', 'No other issues. Loves it.', 'No complaints. Send link.' ) );
+		$this->all( 'follow_up', array( 'Problem with the lock, no issues otherwise', 'Happy, but there is an issue', 'Complaint about the noise' ) );
+	}
+
+	public function test_something_broken_holds_the_note_unless_it_was_put_right(): void {
+		$this->all( 'follow_up', array( 'Great but the door is stuck', 'Happy. She said the part is missing', 'Fixed the frame, the door is bent', 'Very happy, though one corner is loose' ) );
+		$this->all( 'satisfied', array( 'We replaced the torn seal. Very happy, send link', 'The door was stuck, was repaired, all good', 'Nothing broken, all good', 'Great job, no longer sticking' ) );
+		$this->all( 'needs_attention', array( 'Good, she will call back if it comes loose, send link' ) );
+	}
+
+	public function test_nobody_there_and_no_account_said_another_way(): void {
+		$this->all( 'left_vm', array( 'Wrong number', 'Number disconnected', 'Number not working', 'Number is not in service' ) );
+		$this->all( 'no_primary_account', array( 'Happy, does not have Google', 'Loves it, doesn\'t use Google' ) );
+	}
+
+	public function test_why_a_customer_is_held(): void {
+		$why = function ( string $status, string $notes ): string { return $this->m->why_held( $status, $notes ); };
+		$this->assertSame( 'The door is stuck.', $why( 'follow_up', "3/9/26 Left voicemail\n3/12/26 Great work. The door is stuck." ) );
+		$this->assertSame( 'She has a problem with the lock', $why( 'follow_up', '3/9/26 No issues with the frame. She has a problem with the lock' ) );
+		$this->assertSame( 'Will call when the part is there', $why( 'needs_attention', '3/9/26 Spoke with him. Will call when the part is there' ) );
+		$this->assertSame( 'Talked for a while', $why( 'needs_attention', '3/9/26 Talked for a while' ), 'nothing in it says more: the note itself' );
+		$this->assertSame( '', $why( 'satisfied', 'Happy' ) );
+		$this->assertSame( '', $why( 'follow_up', '' ) );
 	}
 }

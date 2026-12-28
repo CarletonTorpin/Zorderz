@@ -1,0 +1,20 @@
+/*
+ * What a person is told about the reading of a job's notes, above its rows (reader-notes.js): the office's one line with
+ * Details, and the sentence anyone else gets. Theme colours only; a warning uses the theme's checked pair of a ground
+ * and its ink, so it can be read in every theme.
+ */
+.zprep-r-office { margin: 0 0 10px; padding: 0 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm); background: var(--sys-surface); color: var(--sys-text); font-size: 14px; line-height: 1.4; }
+.zprep-r-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+.zprep-r-title { font-weight: var(--sys-font-wt-b); }
+.zprep-r-line { color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zprep-r-toread { padding: 2px 8px; border-radius: var(--ref-radius-xs); background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); font-weight: var(--sys-font-wt-sb); }
+.zprep-r-more { appearance: none; min-height: 44px; margin-left: auto; padding: 10px 0; border: 0; background: none; color: var(--sys-text-sec); font: inherit; font-weight: var(--sys-font-wt-sb); text-decoration: underline; cursor: pointer; }
+.zprep-r-more:focus-visible { outline: none; border-radius: var(--ref-radius-xs); box-shadow: var(--sys-focus); }
+.zprep-r-body { padding-bottom: 10px; }
+.zprep-r-body[hidden] { display: none; }
+.zprep-r-body > p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.zprep-r-body > p:last-child { margin-bottom: 0; }
+.zprep-r-check,
+.zprep-r-ask { padding: 8px 12px; border-radius: var(--ref-radius-xs); background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); font-size: 14px; line-height: 1.4; }
+.zprep-r-check { white-space: pre-line; }
+.zprep-r-ask { margin: 0 0 10px; }

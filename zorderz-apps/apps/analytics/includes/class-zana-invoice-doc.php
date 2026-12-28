@@ -53,7 +53,7 @@ class ZANA_Invoice_Doc {
 	public static function may_open( array $ctx, string $kind, string $number ): array {
 		$no = array( 'ok' => false, 'money' => false, 'scope' => '' );
 		$ctx = ZANA_Ledger_Access::normalize( $ctx );
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $number ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $number ) ) {
 			return $no;
 		}
 		$breadth = self::charts_breadth( $ctx['user_id'] );
@@ -93,7 +93,7 @@ class ZANA_Invoice_Doc {
 	/** The ledger's live row for a number: { id, rep }, or null (none, or two live documents under one number). */
 	public static function ledger_rep( string $kind, string $number ): ?array {
 		$n = ltrim( trim( $number ), '0' );
-		if ( '' === $n || ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $n ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $n ) ) {
 			return null;
 		}
 		if ( is_array( self::$ledger ) ) {
@@ -264,8 +264,8 @@ class ZANA_Invoice_Doc {
 			);
 		}
 		$total    = self::money( $d['amount'] ?? null );
-		$discount = self::money( $d['discount_total'] ?? null );
-		$tax      = null !== $total ? round( $total - $sub + (float) $discount, 2 ) : null;
+		$discount = abs( (float) self::money( $d['discount_total'] ?? null ) );   // said there as an amount below zero
+		$tax      = null !== $total ? round( $total - $sub + $discount, 2 ) : null;
 		if ( null !== $tax && abs( $tax ) < 0.005 ) {
 			$tax = 0.0;
 		}
@@ -281,7 +281,7 @@ class ZANA_Invoice_Doc {
 			'issued'    => $issued,
 			'due'       => $due,
 			'reference' => self::t( $d['po_number'] ?? '', 200 ),
-			'status'    => self::t( $d['v3_status'] ?? ( $d['ui_status'] ?? ( $d['display_status'] ?? '' ) ), 40 ),
+			'status'    => self::status( $d['v3_status'] ?? ( $d['ui_status'] ?? ( $d['display_status'] ?? '' ) ), $est ),
 			'currency'  => self::t( $cur, 8 ),
 			'billed_to' => $billed,
 			'lines'     => $lines,
@@ -297,6 +297,12 @@ class ZANA_Invoice_Doc {
 			'terms'     => self::t( $d['terms'] ?? '', 5000 ),
 			'money'     => $money,
 		);
+	}
+
+	/** A document's state in the billing system's word; an invoice that it collected from a saved card is paid, as everywhere on the site. */
+	private static function status( $word, bool $est ): string {
+		$w = self::t( $word, 40 );
+		return ! $est && class_exists( 'ZDZ_Compensation' ) && method_exists( 'ZDZ_Compensation', 'is_paid_word' ) && ZDZ_Compensation::is_paid_word( $w ) ? 'paid' : $w;
 	}
 
 	/** Not sent yet: no customer link. Fail closed: any status saying so, or no status at all. */

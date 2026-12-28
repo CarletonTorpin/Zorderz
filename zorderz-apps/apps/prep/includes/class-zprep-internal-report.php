@@ -16,6 +16,10 @@
  * Nothing here is an estimate made by the app. A figure that is missing is said to be missing and counted beside its
  * total: hours nobody typed are "not entered", never 0, and a total with nothing in it is blank, never 0.00.
  *
+ * WHAT IS NOT COUNTED. An order for a purpose that is not the shop's own use (a customer's job whose paperwork is to
+ * follow) has a line of its own under the totals. One the shop sent that nobody has taken yet is listed and says so.
+ * Neither is in the totals. A test order is not on this page at all.
+ *
  * WHO: manage_options only (the page, the menu item and the spreadsheet each check). Money appears here and nowhere
  * else in Prep: an order's card, which goes to whoever cuts it, carries none.
  *
@@ -114,16 +118,28 @@ class ZPREP_Internal_Report {
 			'labor_minutes' => (int) $fig['labor_minutes'],
 			'labor_hours'   => round( $fig['labor_minutes'] / 60, 2 ),
 			'labor_by'      => self::user_name( (int) ( $row['labor_by'] ?? 0 ) ),
-			'cut'           => ( 'complete' === $cut_state ),
+			'cut'           => ( 'complete' === $cut_state ) || ZPREP_Remakes::nothing_left( $row ),
+			'pieces_cut_before' => (int) $fig['pieces_cut_before'],
+			'counted'       => ZPREP_Remakes::purpose_counted( $purpose ),
+			'customers'     => ZPREP_Remakes::purpose_is_customers( $purpose ),
+			'waiting'       => ZPREP_Remakes::is_asked( $row ),
+			'from_photo'    => ZPREP_Remakes::SOURCE_PHOTO === (string) ( $row['source'] ?? '' ),
 			'cut_by'        => $cut_by,
 			'cut_on'        => $cut_on,
 			'made_by'       => self::user_name( (int) ( $row['created_by'] ?? 0 ) ),
 		);
 	}
 
+	/** Is this line in the counted totals? An order waiting to be taken, and one that is not the shop's own use, are not. PURE. */
+	private static function is_counted( array $l ): bool {
+		return empty( $l['waiting'] ) && false !== ( $l['counted'] ?? true );
+	}
+
 	/**
 	 * Totals for the year: one line per purpose that has an order, then 'all'. A sum never hides a gap: beside each
-	 * total is how many orders (or rows) it could not include. PURE apart from the purposes' order.
+	 * total is how many orders (or rows) it could not include. 'not_counted' adds up the orders that are not the shop's
+	 * own use (null when there are none), and 'waiting' says how many nobody has taken yet; neither is inside 'all'.
+	 * PURE apart from the purposes' order.
 	 */
 	public static function totals( array $lines ): array {
 		$blank = array(
@@ -134,7 +150,18 @@ class ZPREP_Internal_Report {
 		$by           = array();
 		$all          = $blank;
 		$all['label'] = __( 'All internal orders', 'zorderz' );
+		$apart        = $blank;
+		$waiting      = 0;
+		$apart['label'] = __( 'Not the shop\'s own use (not counted above)', 'zorderz' );
 		foreach ( $lines as $l ) {
+			if ( ! self::is_counted( $l ) ) {
+				if ( empty( $l['waiting'] ) ) {
+					$apart = self::add_line( $apart, $l );
+				} else {
+					++$waiting;
+				}
+				continue;
+			}
 			$k = (string) $l['purpose_code'];
 			if ( ! isset( $by[ $k ] ) ) {
 				$by[ $k ]          = $blank;
@@ -154,7 +181,12 @@ class ZPREP_Internal_Report {
 		foreach ( $by as $k => $t ) {
 			$ordered[ $k ] = self::round_totals( $t );
 		}
-		return array( 'by_purpose' => $ordered, 'all' => self::round_totals( $all ) );
+		return array(
+			'by_purpose'  => $ordered,
+			'all'         => self::round_totals( $all ),
+			'not_counted' => $apart['orders'] > 0 ? self::round_totals( $apart ) : null,
+			'waiting'     => $waiting,
+		);
 	}
 
 	/** One order added to a running total. PURE. */
@@ -212,10 +244,11 @@ class ZPREP_Internal_Report {
 		$out   = array();
 		$out[] = array(
 			__( 'Reference', 'zorderz' ), __( 'Made on', 'zorderz' ), __( 'Order', 'zorderz' ), __( 'What for', 'zorderz' ), __( 'Who for', 'zorderz' ),
-			__( 'Why', 'zorderz' ), __( 'Colour', 'zorderz' ), __( 'Cut from', 'zorderz' ), __( 'Pieces', 'zorderz' ), __( 'Sq in (pieces)', 'zorderz' ),
+			__( 'Why', 'zorderz' ), __( 'Color', 'zorderz' ), __( 'Cut from', 'zorderz' ), __( 'Pieces', 'zorderz' ), __( 'Sq in (pieces)', 'zorderz' ),
 			__( 'Sheets used', 'zorderz' ), __( 'Sq in (whole sheets)', 'zorderz' ), __( 'Cost rate per sq in', 'zorderz' ), __( 'Material cost', 'zorderz' ),
 			__( 'Cost note', 'zorderz' ), __( 'Would sell for', 'zorderz' ), __( 'Rows with no price', 'zorderz' ), __( 'Hours', 'zorderz' ),
 			__( 'Hours entered by', 'zorderz' ), __( 'Cut', 'zorderz' ), __( 'Cut by', 'zorderz' ), __( 'Cut on', 'zorderz' ), __( 'Made by', 'zorderz' ),
+			__( 'Counted as own use', 'zorderz' ),
 		);
 		foreach ( $lines as $l ) {
 			$out[] = array(
@@ -242,15 +275,26 @@ class ZPREP_Internal_Report {
 				self::csv_text( (string) $l['cut_by'] ),
 				$l['cut_on'],
 				self::csv_text( (string) $l['made_by'] ),
+				self::counted_text( $l ),
 			);
 		}
 		return $out;
 	}
 
-	/** A typed text cell must never be read by a spreadsheet as a formula. PURE. */
+	/** Is an order counted as the shop's own use, and why not? */
+	private static function counted_text( array $l ): string {
+		if ( self::is_counted( $l ) ) {
+			return __( 'yes', 'zorderz' );
+		}
+		if ( ! empty( $l['waiting'] ) ) {
+			return __( 'no (waiting to be taken)', 'zorderz' );
+		}
+		return empty( $l['customers'] ) ? __( 'no', 'zorderz' ) : __( 'no (a customer\'s job, paperwork to follow)', 'zorderz' );
+	}
+
+	/** A typed text cell: on one line, and never read by a spreadsheet as a formula (ZDZ_Csv). */
 	public static function csv_text( string $s ): string {
-		$s = trim( (string) preg_replace( '/[\r\n\t]+/', ' ', $s ) );
-		return ( '' !== $s && false !== strpos( '=+-@', $s[0] ) ) ? "'" . $s : $s;
+		return ZDZ_Csv::cell( trim( (string) preg_replace( '/[\r\n\t]+/', ' ', $s ) ) );
 	}
 
 	private static function plain( float $n ): string {
@@ -318,17 +362,14 @@ class ZPREP_Internal_Report {
 	}
 
 	/**
-	 * Write the rows as CSV. The escape character is switched OFF (the last argument): with PHP's default, a quote
-	 * that follows a backslash is not doubled, so a typed  x\",=1+1,"  would end its cell early and hand a
-	 * spreadsheet "=1+1" as a cell of its own, past csv_text()'s guard. With it off every quote is doubled, which is
-	 * what a spreadsheet expects.
+	 * Write the rows as CSV, each through ZDZ_Csv::put() (a cell csv_text() made safe stays as it is).
 	 *
 	 * @param resource $fh
 	 */
 	public static function write_csv( $fh, array $rows ): void {
 		fwrite( $fh, "\xEF\xBB\xBF" ); // so a spreadsheet reads it as UTF-8
 		foreach ( $rows as $r ) {
-			fputcsv( $fh, $r, ',', '"', '' );
+			ZDZ_Csv::put( $fh, $r );
 		}
 	}
 
@@ -399,8 +440,23 @@ class ZPREP_Internal_Report {
 					<tr><?php self::totals_cells( $t, false ); ?></tr>
 				<?php endforeach; ?>
 				</tbody>
-				<tfoot><tr><?php self::totals_cells( $tot['all'], true ); ?></tr></tfoot>
+				<tfoot><tr><?php self::totals_cells( $tot['all'], true ); ?></tr>
+				<?php if ( $tot['not_counted'] ) : ?>
+					<tr><?php self::totals_cells( $tot['not_counted'], false ); ?></tr>
+				<?php endif; ?>
+				</tfoot>
 			</table>
+			<?php if ( $tot['not_counted'] ) : ?>
+				<p class="description" style="max-width:900px;"><?php esc_html_e( 'A customer\'s order the shop cut before its estimate or invoice was on file is shop work, but it is not the shop\'s own use: it has its own line and is left out of the totals above. Once its paperwork is in, it belongs with that customer\'s job.', 'zorderz' ); ?></p>
+			<?php endif; ?>
+			<?php if ( $tot['waiting'] > 0 ) : ?>
+				<p class="description">
+					<?php
+					/* translators: %d: orders. */
+					echo esc_html( sprintf( _n( '%d order sent by the shop is still waiting to be taken in Prep, and is not counted yet.', '%d orders sent by the shop are still waiting to be taken in Prep, and are not counted yet.', (int) $tot['waiting'], 'zorderz' ), (int) $tot['waiting'] ) );
+					?>
+				</p>
+			<?php endif; ?>
 
 			<h2><?php esc_html_e( 'Each order', 'zorderz' ); ?></h2>
 			<table class="widefat striped">
@@ -417,7 +473,7 @@ class ZPREP_Internal_Report {
 						<td><code><?php echo esc_html( $l['ref_code'] ); ?></code></td>
 						<td><?php echo esc_html( $l['made_on'] ); ?></td>
 						<td><strong><?php echo esc_html( $l['name'] ); ?></strong><?php if ( '' !== $l['why'] ) : ?><br><span class="description"><?php echo esc_html( $l['why'] ); ?></span><?php endif; ?></td>
-						<td><?php echo esc_html( $l['purpose'] ); ?></td>
+						<td><?php echo esc_html( $l['purpose'] ); ?><?php foreach ( self::purpose_notes( $l ) as $note ) : ?><br><span class="description"><?php echo esc_html( $note ); ?></span><?php endforeach; ?></td>
 						<td><?php echo esc_html( $l['for_whom'] ); ?></td>
 						<td><?php echo esc_html( $l['stock'] . ', ' . $l['color'] ); ?></td>
 						<td><?php echo (int) $l['pieces']; ?></td>
@@ -477,12 +533,30 @@ class ZPREP_Internal_Report {
 				<li><?php esc_html_e( 'Material cost is the pieces\' square inches × what the material cost per square inch when the order was made. The rate is kept on the order, so a later change does not move a past year. It is blank when no rate was on file.', 'zorderz' ); ?></li>
 				<li><?php esc_html_e( 'Would sell for is quantity × the price typed on each row. Rows with no price are counted, never guessed.', 'zorderz' ); ?></li>
 				<li><?php esc_html_e( 'Hours are typed on the order by a person. The app does not time the work. An order nobody has typed hours on is counted beside the total, not added as zero.', 'zorderz' ); ?></li>
-				<li><?php esc_html_e( 'An order is listed in the year it was made. Removed orders are left out.', 'zorderz' ); ?></li>
+				<li><?php esc_html_e( 'An order is listed in the year it was made. Removed orders and test orders are left out.', 'zorderz' ); ?></li>
 			</ul>
 			<p class="description"><?php esc_html_e( 'This page is a record of the work. How it is treated in the accounts is for your accountant to say.', 'zorderz' ); ?></p>
 			<?php endif; ?>
 		</div>
 		<?php
+	}
+
+	/** What is said under an order's purpose: that it is not counted, that it came from a photo, what was cut before it was entered. */
+	private static function purpose_notes( array $l ): array {
+		$out = array();
+		if ( ! empty( $l['waiting'] ) ) {
+			$out[] = __( 'waiting to be taken; not counted', 'zorderz' );
+		} elseif ( ! self::is_counted( $l ) ) {
+			$out[] = __( 'not counted', 'zorderz' );
+		}
+		if ( ! empty( $l['from_photo'] ) ) {
+			$out[] = __( 'from a photo', 'zorderz' );
+		}
+		if ( ! empty( $l['pieces_cut_before'] ) ) {
+			/* translators: %d: pieces. */
+			$out[] = sprintf( _n( '%d piece cut before it was entered', '%d pieces cut before it was entered', (int) $l['pieces_cut_before'], 'zorderz' ), (int) $l['pieces_cut_before'] );
+		}
+		return $out;
 	}
 
 	private static function rows_no_price( int $n ): string {

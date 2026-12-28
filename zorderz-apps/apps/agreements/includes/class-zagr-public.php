@@ -5,7 +5,7 @@
  * host's page cache must never keep a copy), no referrer, nosniff, no framing, and a CSP that runs only this app's own
  * script file and reads only its own stylesheet and brand-colour block.
  *
- * handle() is the whole answer as data ({ status, headers, body, cookie }), so the suites can compare answers byte for
+ * handle() is the whole answer as data ({ status, headers, body, cookie }), so the tests can compare answers byte for
  * byte: a wrong link, a replaced (revoked) link and a malformed one get the very same 404, and never a cookie.
  *
  * A page view makes no session, sets no cookie and writes no event; the first real step does (the PDF opened, or a form
@@ -38,6 +38,14 @@ class ZAGR_Public {
 		add_action( 'init', array( __CLASS__, 'maybe_flush' ), 99 );
 		add_filter( 'query_vars', array( __CLASS__, 'query_vars' ) );
 		add_action( 'template_redirect', array( __CLASS__, 'serve' ), 1 );
+		add_filter( 'zdz_privacy_view_secret_links', array( __CLASS__, 'secret_links' ) );
+	}
+
+	/** The six words open the agreement for anyone who has them: an account in Privacy View is never sent them. */
+	public static function secret_links( $rows ) {
+		$rows   = is_array( $rows ) ? $rows : array();
+		$rows[] = array( 'path' => 'agreement', 'query' => self::QV, 'key' => 'words', 'whole' => ZAGR_Words::COUNT, 'words' => array( 'ZAGR_Words', 'wordlist' ) );
+		return $rows;
 	}
 
 	public static function add_rewrite(): void {
@@ -66,8 +74,8 @@ class ZAGR_Public {
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
-		// belt and braces beside the no-store headers: page caches that honor it never keep an agreement page (
-		// a first view no longer sets a cookie, so a cache can't rely on one; the cache exclusion is a post-deploy check)
+		// beside the no-store headers: page caches that honor it never keep an agreement page (a first view sets no
+		// cookie, so a cache can't tell by one)
 		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
 			define( 'DONOTCACHEPAGE', true );
 		}
@@ -158,7 +166,9 @@ class ZAGR_Public {
 		return self::resp( 429, ZAGR_Page::plain( 'too_many', 'help_line', array( 'phone' => ZAGR_Settings::facts()['help_phone'] ) ), array( 'Retry-After' => '60' ) );
 	}
 
+	/** After a press: the same page, under an address of which no host has kept a copy. */
 	private static function redirect( string $url ): array {
+		$url = class_exists( 'ZDZ_Fresh_Page' ) ? ZDZ_Fresh_Page::after( $url ) : $url;
 		return array( 'status' => 303, 'headers' => array_merge( self::headers(), array( 'Location' => $url ) ), 'body' => '', 'cookie' => null );
 	}
 
@@ -237,7 +247,7 @@ class ZAGR_Public {
 
 	/**
 	 * could the customer sign this agreement now? What the page below offers: ready (the business
-	 * signed; a ready row is never signed yet), a mode that admits it, English answered yes, the frozen document opening,
+	 * signed; a ready row is never signed yet), a mode that admits it, the language question answered yes, the frozen document opening,
 	 * and nothing on the readiness list undone (which in test and on includes a usable key). status_for() reports it as
 	 * `signable` (an order gate holds ordering for an unsigned agreement only while the customer could sign it).
 	 */
@@ -250,7 +260,7 @@ class ZAGR_Public {
 	/**
 	 * why an unsigned agreement (draft, ready, signing) can't be signed now, '' when it
 	 * can (signable() true) or when it isn't unsigned. status_for() reports it as `unsignable_why`. Two are decisions
-	 * and come first: 'language_no' (the sales talk wasn't in English) and 'mode' (off, or test mode and a customer who
+	 * and come first: 'language_no' (the sale was made in another language) and 'mode' (off, or test mode and a customer who
 	 * isn't a test one). The rest are waits: 'draft' (the business hasn't signed it, or the language isn't answered),
 	 * 'key' (the agreements key can't be used), 'readiness' (a Settings readiness item is undone), 'document' (the
 	 * frozen document doesn't open). An order gate releases only on a decision.
@@ -299,7 +309,7 @@ class ZAGR_Public {
 
 	private static function answer( string $words, string $method, array $get, array $post, array $cookie ): array {
 		if ( ! ZAGR_Install::ready() ) {
-			// tables a pre-release test build left: never read, never written
+			// tables of another shape: never read, never written
 			return self::resp( 503, ZAGR_Page::plain( 'unavailable_title', 'unavailable_body', array( 'phone' => ZAGR_Settings::facts()['help_phone'] ) ), array( 'Retry-After' => '3600' ) );
 		}
 		// every field is a string; an array-valued one (age[]=…) is empty, so nothing casts an array
@@ -505,7 +515,7 @@ class ZAGR_Public {
 			}
 			$b = ZAGR_Document::before_age( $doc, array( 'sign_date' => $today, 'url' => $vm['action'] ) );
 			return $vm + array( 'kind' => 'agreement', 'age' => '', 'age_q' => self::age_question( $doc ), 'sections' => $b['sections'], 'locked' => false,
-				'order' => $b['order'], 'age_sections' => $b['age_sections'], 'layout' => $b['layout'] );
+				'order' => $b['order'], 'age_sections' => $b['age_sections'], 'layout' => $b['layout'], 'language' => (string) ( $b['language'] ?? '' ) );
 		}
 		$x     = ZAGR_Flow::render( $row, $t, $today );
 		if ( ! $x ) {
@@ -538,6 +548,7 @@ class ZAGR_Public {
 			'order'          => array_keys( $x['render']['sections'] ),
 			'age_sections'   => (array) ( $x['render']['age_sections'] ?? array() ),
 			'layout'         => (string) ( $x['render']['layout'] ?? 'classic' ),
+			'language'       => (string) ( $x['render']['language'] ?? '' ),
 			'kept_name'      => ZAGR_Flow::kept_name( $sess ),
 		);
 	}

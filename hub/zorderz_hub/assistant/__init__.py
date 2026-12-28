@@ -9,8 +9,7 @@ work: it pulls each turn's sealed body from the website, runs it (engine.py) wit
 (store.py) and its spend in a numbers-only ledger with holds (ledger.py).
 
 Off by default: `assistant.mode` "on" and `assistant.site` (the website's own https address) in the hub config turn
-it on. Nothing here names a business, a person, a model, a price or a workspace: each turn brings those from the
-website, and the business's own instructions, if any, come from a plain text file it writes (instructions_file).
+it on. The people, the model, its prices and the workspace come with each turn from the website, and the business's own instructions, if any, come from a plain text file it writes (instructions_file).
 """
 from .link import Link, LinkError, health, status  # noqa: F401
 from .runner import serve  # noqa: F401

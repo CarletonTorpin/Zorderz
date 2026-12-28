@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Document - the request checked, the frozen document, and the words drawn from the template. [CORE]
+ * ZAGR_Document - the request checked, the frozen document, and the words drawn from the template.
  *
  * check(): every key of ensure()'s request, the schedule's arithmetic (deposit + balance = total = the contract
  * amount; a price above zero; the deposit within the lowest limit any applicable legal pack sets, a backstop: the
@@ -9,7 +9,9 @@
  *   doc_hash = lowercase hex SHA-256 of wp_json_encode( [ document, schedule, salesperson ],
  *              JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ), each object's keys in this order:
  *     document    { number, date, lines: [ { name, description, qty, amount_cents } ], contract_cents, tax_cents, discount_cents }
- *     schedule    { deposit_cents, balance_cents, total_cents, plan_version }
+ *     schedule    { deposit_cents, balance_cents, total_cents, plan_version, parts? }
+ *                 parts [ { amount_cents, when, due } ]: two to six payments in place of a deposit and the rest; when is
+ *                 approve, sign or start (before the work: together the deposit), half or done; due says it in words
  *     salesperson { name, registration }
  *   (values as given, keys put in that order; extra keys are not part of the hash.)
  *
@@ -94,7 +96,16 @@ class ZAGR_Document {
 
 	/* ---------------------------------------------------------------- the request */
 
+	/** When a payment may be due, and which of these are before the work: what is asked then is the deposit the law speaks of. */
+	const WHENS  = array( 'approve', 'sign', 'start', 'half', 'done' );
+	const BEFORE = array( 'approve', 'sign', 'start' );
+
 	public static function canonical( array $document, array $schedule, array $salesperson ): array {
+		$parts = array();
+		foreach ( is_array( $schedule['parts'] ?? null ) ? $schedule['parts'] : array() as $p ) {
+			$p       = (array) $p;
+			$parts[] = array( 'amount_cents' => $p['amount_cents'] ?? null, 'when' => $p['when'] ?? null, 'due' => $p['due'] ?? null );
+		}
 		$lines = array();
 		foreach ( (array) ( $document['lines'] ?? array() ) as $l ) {
 			$l       = (array) $l;
@@ -119,7 +130,7 @@ class ZAGR_Document {
 				'balance_cents' => $schedule['balance_cents'] ?? null,
 				'total_cents'   => $schedule['total_cents'] ?? null,
 				'plan_version'  => $schedule['plan_version'] ?? null,
-			),
+			) + ( $parts ? array( 'parts' => $parts ) : array() ),
 			array(
 				'name'         => $salesperson['name'] ?? null,
 				'registration' => $salesperson['registration'] ?? null,
@@ -213,6 +224,9 @@ class ZAGR_Document {
 		if ( $s['deposit_cents'] + $s['balance_cents'] !== $s['total_cents'] || $s['total_cents'] !== $d['contract_cents'] ) {
 			return $bad( 'The payments don\'t add up to the contract amount.' );
 		}
+		if ( ! self::parts_ok( $s ) ) {
+			return $bad( 'The payments of the schedule need an amount above zero, a time (approve, sign, start, half, or done), and its words, and must add up to the deposit and the rest.' );
+		}
 		$region = ZAGR_Pack::region_of( $b );
 		$stack  = ZAGR_Pack::stack_for( $region );
 		$cap    = ZAGR_Pack::deposit_cap( $stack, $d['contract_cents'], $d['tax_cents'] );
@@ -240,9 +254,14 @@ class ZAGR_Document {
 				return $bad( 'families must be a list of { family, units }.' );
 			}
 			foreach ( $req['families'] as $f ) {
-				if ( ! is_array( $f ) || ! is_string( $f['family'] ?? null ) || ! isset( $groups[ $f['family'] ] )
-					|| ! is_int( $f['units'] ?? null ) || $f['units'] < 0 ) {
-					return $bad( 'Each family must be one of the lead-time groups in Settings, with its units as a whole number.' );
+				if ( ! is_array( $f ) || ! is_string( $f['family'] ?? null ) || ! is_int( $f['units'] ?? null ) || $f['units'] < 0 ) {
+					return $bad( 'Each family needs its name, and its units as a whole number.' );
+				}
+				if ( ! $groups ) {
+					continue;   // no lead times in Settings: the dates read "To be confirmed"
+				}
+				if ( ! isset( $groups[ $f['family'] ] ) ) {
+					return $bad( sprintf( 'The group of work "%s" has no lead time yet. An administrator adds it in Settings, Agreements, Lead times; then approve again.', substr( $f['family'], 0, 40 ) ) );
 				}
 				$fam[ $f['family'] ] = ( $fam[ $f['family'] ] ?? 0 ) + $f['units'];
 			}
@@ -351,7 +370,47 @@ class ZAGR_Document {
 		return $h . '<tr><td><strong>Contract price</strong></td><td></td><td><strong>' . self::e( self::money( $contract_cents ) ) . '</strong></td></tr></table>';
 	}
 
+	/** Are the schedule's own payments (when it has any) whole, and do they say the same as its deposit and its rest? */
+	private static function parts_ok( array $s ): bool {
+		if ( ! isset( $s['parts'] ) ) {
+			return true;
+		}
+		$sum = array( true => 0, false => 0 );
+		if ( ! is_array( $s['parts'] ) || ! $s['parts'] || count( $s['parts'] ) > 6 ) {
+			return false;
+		}
+		foreach ( $s['parts'] as $p ) {
+			if ( ! is_array( $p ) || ! is_int( $p['amount_cents'] ?? null ) || $p['amount_cents'] <= 0 || ! in_array( $p['when'] ?? null, self::WHENS, true )
+				|| ! is_string( $p['due'] ?? null ) || '' === trim( $p['due'] ) || strlen( $p['due'] ) > 600 ) {
+				return false;
+			}
+			$sum[ in_array( $p['when'], self::BEFORE, true ) ] += $p['amount_cents'];
+		}
+		return $sum[ true ] === $s['deposit_cents'] && $sum[ false ] === $s['balance_cents'];
+	}
+
+	/** What the customer pays the moment they sign, in cents: the deposit, or of the business's own payments those due then. */
+	public static function due_on_signing( array $schedule ): int {
+		$now = 0;
+		foreach ( (array) ( $schedule['parts'] ?? array() ) as $p ) {
+			$now += in_array( $p['when'] ?? '', array( 'approve', 'sign' ), true ) ? (int) $p['amount_cents'] : 0;
+		}
+		return max( 0, empty( $schedule['parts'] ) ? (int) ( $schedule['deposit_cents'] ?? 0 ) : $now );
+	}
+
+	/** A sentence's first letter as a table writes it: "When the work begins". */
+	private static function capital( string $s ): string {
+		return function_exists( 'mb_strtoupper' ) ? mb_strtoupper( mb_substr( $s, 0, 1 ) ) . mb_substr( $s, 1 ) : ucfirst( $s );
+	}
+
 	public static function schedule_rows( array $schedule ): array {
+		if ( ! empty( $schedule['parts'] ) ) {
+			$rows = array();
+			foreach ( array_values( (array) $schedule['parts'] ) as $i => $p ) {
+				$rows[] = array( ZAGR_Strings::t( 'pay_part', array( 'number' => $i + 1 ) ), self::capital( (string) $p['due'] ), (int) $p['amount_cents'] );
+			}
+			return $rows;
+		}
 		return array(
 			array( ZAGR_Strings::t( 'pay_deposit' ), ZAGR_Strings::t( 'pay_deposit_due' ), (int) $schedule['deposit_cents'] ),
 			array( ZAGR_Strings::t( 'pay_final' ), ZAGR_Strings::t( 'pay_final_due' ), (int) $schedule['balance_cents'] ),
@@ -442,8 +501,21 @@ class ZAGR_Document {
 		$diff  = (int) $new['schedule']['total_cents'] - (int) $old['schedule']['total_cents'];
 		$delta = 0 === $diff ? 'No change to the contract price' : ( $diff > 0 ? 'Adds ' . self::money( $diff ) . ' to the contract price' : 'Subtracts ' . self::money( -$diff ) . ' from the contract price' );
 		$h    .= '</table><p><strong>' . self::e( $delta ) . '</strong></p><table class="changes-totals"><tr><th>What</th><th>Before</th><th>Now</th></tr>';
-		foreach ( array( array( 'Contract price', 'total_cents' ), array( ZAGR_Strings::t( 'pay_deposit' ), 'deposit_cents' ), array( ZAGR_Strings::t( 'pay_final' ), 'balance_cents' ) ) as $r ) {
-			$h .= '<tr><td><strong>' . self::e( $r[0] ) . '</strong></td><td>' . self::e( self::money( (int) $old['schedule'][ $r[1] ] ) ) . '</td><td>' . self::e( self::money( (int) $new['schedule'][ $r[1] ] ) ) . '</td></tr>';
+		$money = array( array( 'Contract price', (int) $old['schedule']['total_cents'], (int) $new['schedule']['total_cents'] ) );
+		if ( empty( $old['schedule']['parts'] ) && empty( $new['schedule']['parts'] ) ) {
+			foreach ( array( 'pay_deposit' => 'deposit_cents', 'pay_final' => 'balance_cents' ) as $label => $k ) {
+				$money[] = array( ZAGR_Strings::t( $label ), (int) $old['schedule'][ $k ], (int) $new['schedule'][ $k ] );
+			}
+		} else {   // payment by payment, in their order; one that is not there comes to nothing
+			$a = self::schedule_rows( $old['schedule'] );
+			$b = self::schedule_rows( $new['schedule'] );
+			for ( $i = 0; $i < max( count( $a ), count( $b ) ); $i++ ) {
+				$r       = $b[ $i ] ?? $a[ $i ];
+				$money[] = array( $r[0] . ' (' . $r[1] . ')', (int) ( $a[ $i ][2] ?? 0 ), (int) ( $b[ $i ][2] ?? 0 ) );
+			}
+		}
+		foreach ( $money as $r ) {
+			$h .= '<tr><td><strong>' . self::e( $r[0] ) . '</strong></td><td>' . self::e( self::money( $r[1] ) ) . '</td><td>' . self::e( self::money( $r[2] ) ) . '</td></tr>';
 		}
 		$was_done = self::dates( $old, $cancel_by )[1];
 		$now_done = self::dates( $new, $cancel_by )[1];
@@ -560,7 +632,7 @@ class ZAGR_Document {
 			$all      .= '<section data-s="' . $s . '">' . "\n" . $out[ $s ] . "\n</section>\n";
 		}
 		return array( 'sections' => $out, 'html' => $all, 'hash' => hash( 'sha256', $all ), 'values' => $vals, 'template_files' => $tpl['files_hash'],
-			'layout' => ZAGR_Template::layout( $tpl ), 'age_sections' => ZAGR_Template::age_sections( $tpl ) );
+			'layout' => ZAGR_Template::layout( $tpl ), 'age_sections' => ZAGR_Template::age_sections( $tpl ), 'language' => (string) $tpl['language'] );
 	}
 
 	/**
@@ -580,7 +652,7 @@ class ZAGR_Document {
 				$out[ $s ] = ZAGR_Template::render( $tpl['sections'][ $s ], $vals );
 			}
 		}
-		return array( 'sections' => $out, 'order' => ZAGR_Template::order( $tpl ), 'age_sections' => $ages, 'layout' => ZAGR_Template::layout( $tpl ) );
+		return array( 'sections' => $out, 'order' => ZAGR_Template::order( $tpl ), 'age_sections' => $ages, 'layout' => ZAGR_Template::layout( $tpl ), 'language' => (string) $tpl['language'] );
 	}
 
 	/** A change order's own words (the change-order fragment). @throws ZAGR_Template_Error */
@@ -589,7 +661,7 @@ class ZAGR_Document {
 		$vals = self::values( $doc, $ctx );
 		$html = ZAGR_Template::render( $tpl['sections']['change-order'], $vals );
 		$all  = '<section data-s="change-order">' . "\n" . $html . "\n</section>\n";
-		return array( 'sections' => array( 'change-order' => $html ), 'html' => $all, 'hash' => hash( 'sha256', $all ), 'values' => $vals, 'layout' => ZAGR_Template::layout( $tpl ) );
+		return array( 'sections' => array( 'change-order' => $html ), 'html' => $all, 'hash' => hash( 'sha256', $all ), 'values' => $vals, 'layout' => ZAGR_Template::layout( $tpl ), 'language' => (string) $tpl['language'] );
 	}
 
 	/** The electronic-signature consent's words and their hash. @throws ZAGR_Template_Error */

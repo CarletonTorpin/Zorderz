@@ -405,6 +405,27 @@ final class LlmRouterTest extends TestCase {
 		$this->assertRefusedBeforeSending( $this->ask( 'chat', self::q( 'Hello' ), array( 'primary_only' => true ) ), 'primary_only', $fake );
 	}
 
+	public function test_a_call_may_name_the_slot_and_the_effort(): void {
+		$one = function ( array $ctx, array $options = array() ) {
+			$GLOBALS['zdz_test_options'] = $options + $GLOBALS['zdz_test_options'];
+			$fake = $this->script( array( ZDZ_LLM_Fake::answer( 'Yes.' ) ) );
+			$this->assertIsArray( $this->ask( 'chat', self::q( 'Hello' ), $ctx ) );
+			return array( $fake->requests[0]['model'], $fake->requests[0]['effort'] );
+		};
+		$this->assertSame( array( self::PRIMARY, 'medium' ), $one( array() ) );
+		$this->assertSame( array( self::QUICK, 'medium' ), $one( array( 'slot' => 'quick' ) ) );
+		$this->assertSame( array( self::QUICK, 'high' ), $one( array( 'slot' => 'quick', 'effort' => 'high' ) ) );
+		$this->assertSame( array( self::FALLBACK, 'medium' ), $one( array( 'slot' => 'fallback', 'effort' => 'max' ) ), 'an effort it does not know is left out' );
+		$fake = $this->script( array( ZDZ_LLM_Fake::answer( 'Yes.' ) ) );
+		$this->assertIsArray( $this->ask( 'reason', self::q( 'Hello' ), array( 'effort' => 'max' ) ) );
+		$this->assertSame( 'high', $fake->requests[0]['effort'], '... and the role keeps its own' );
+		foreach ( array( self::QUICK, 'best', array( 'quick' ), 1 ) as $no ) {
+			$this->assertSame( self::PRIMARY, $one( array( 'slot' => $no ) )[0], 'a slot, never a model\'s name' );
+		}
+		$this->assertSame( self::PRIMARY, $one( array( 'slot' => 'quick', 'primary_only' => true ) )[0], 'the narrower rule wins' );
+		$this->assertSame( self::PRIMARY, $one( array( 'slot' => 'quick' ), array( 'zdz_model_slot_llm_quick' => '' ) )[0], 'no quick model on this site: answered as before' );
+	}
+
 	public function test_a_failure_that_another_model_would_share_is_not_retried(): void {
 		$fake = $this->script( array( ZDZ_LLM_Wire::error( 'auth', 401 ), ZDZ_LLM_Fake::answer( 'never' ) ) );
 		$res  = $this->ask( 'chat', self::q( 'Hello' ) );

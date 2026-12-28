@@ -1,8 +1,8 @@
 # Zorderz Internal Messaging
 
-Internal team messaging for the Zorderz Field OS ecosystem.
+Internal team messaging for Zorderz: channels and 1:1 direct messages between the people of a business.
 
-A WordPress plugin that provides real-time-ish channels and 1:1 direct messages between Zorderz operators, admins, sales, manufacturing, and tech roles. Renders as an inline dashboard widget inside the Zorderz theme; a full-page view is available at `?zim_page=1`.
+It shows as an inline dashboard widget inside the Zorderz theme and as the Team tab; a full-page view is available at `?zim_page=1`.
 
 **Slug:** `zdz-internal-messaging`
 **Namespace:** `ZIM_`
@@ -14,11 +14,12 @@ A WordPress plugin that provides real-time-ish channels and 1:1 direct messages 
 - The Zorderz theme of the same release (the theme and the apps bundle move in lockstep; Messaging builds against the `\Zorderz\Widget_App_Interface` the theme exports).
 - WordPress **6.5+**
 - PHP **8.0+** (matches the theme's floor; tested through 8.3). Requires `openssl` and `hash_hkdf` (both in PHP core).
-- MySQL **5.7+** or MariaDB **10.2+** (FULLTEXT search falls back to LIKE if the FT index can't be created).
+- MySQL **5.7+** or MariaDB **10.3+** (FULLTEXT search falls back to LIKE if the FT index can't be created).
 
 ### Optional but recommended
 
-- **The Chat app (Analytics)**: enables rich `#NNNNN` preview cards from the billing system (via the `/zorderz/v1/freshbooks-preview/{id}` REST endpoint, gated by the `zdz_preview_proxy_available` filter) and the coordinated customer-facing hard-block (via the `zdz_customer_facing_active` filter). Without it, `#NNNNN` references still open the document where one can be shown; preview metadata is just unavailable.
+- **Estimates**: a `#NNNNN` in a message opens the estimate (`invoice #NNNNN` the invoice), read only, through its document reader (the `zdz_fb_document_for_viewer` filter). Without it the chip shows its number only.
+- **The Chat app (Analytics)**: its customer-facing mode hides Messages (the `zdz_customer_facing_active` filter).
 - **HEIC image support**: HEIC uploads are converted server-side to JPEG on hosts with ImageMagick/Imagick; without it, HEIC is accepted only where the host can already handle the format.
 
 ---
@@ -35,7 +36,7 @@ A WordPress plugin that provides real-time-ish channels and 1:1 direct messages 
 		- `zim_purge_attachments`: daily (orphans + soft-deleted attachments ≥30 days old)
 		- `zim_rotate_vapid_if_due`: daily (rotates push keys every 90 days)
 	- Generates a VAPID keypair for Web Push.
-3. Grant desired users the `zdz_access_app` capability via the Zorderz theme's role editor (or via CLI / `user_can` directly). All `zdz_owner`, `zdz_admin`, `zdz_sales`, `zdz_operator`, `zdz_mfg`, `zdz_tech` roles in the Zorderz ecosystem normally already have this capability.
+3. Give people the app under **Zorderz → User Management**. A role brings its usual apps; one person can be given more, or fewer.
 
 ### Deactivate / uninstall
 
@@ -45,32 +46,31 @@ Deactivation stops crons but leaves data intact. Uninstall (via WordPress → Pl
 
 ## Architecture highlights
 
-- **Polling over WebSockets**: 3-second HTTP polls, max 2 concurrent per tab. 50 messages per poll cap. Scales to hundreds of concurrent users on a normal shared-host PHP/MySQL stack; WebSockets are the v2 roadmap.
+- **Polling, not WebSockets**: an HTTP poll every 10 seconds, max 2 concurrent per tab, at most 50 messages per poll, none while the tab is hidden, and fewer while the host fails. It runs on a normal shared-host PHP/MySQL stack.
 - **Unified `wp_zim_conversations` table**: one ID space for both channels (`kind='channel'`) and DMs (`kind='dm'`). DMs are deterministic: `UNIQUE KEY (user_a, user_b)` with `user_a < user_b` always. There can only ever be one DM between any two users.
 - **Soft-delete preserves audit trail**: deletes blank the body, mark `deleted_at`, and keep mention rows so the user's inbox history is intact. Attachments on deleted messages are physically purged 30 days later by cron.
 - **Web Push is self-contained**: no Minishlink/WebPush or other external SDK. `openssl` + `hash_hkdf` implement RFC 8291 (aes128gcm) and ES256 VAPID JWTs directly. Keys rotate every 90 days.
 - **Customer-facing hard-block at PHP render time**: when the analytics app's customer-facing mode is active for the current user, the widget renders nothing at all and every AJAX endpoint returns **404, not 403**, so the plugin's existence is not leaked to a screen a customer might see.
 
-The Analytics app owns the `/zorderz/v1/freshbooks-preview/{id}` endpoint contract (see its REST layer).
-
 ---
 
 ## Configuration
 
-Almost nothing to configure. Sensible defaults out of the box:
+Almost nothing to configure. The constants may be defined in `wp-config.php`; the filters are for code.
 
-| Setting                      | Default       | Option key / constant                   |
+| Setting                      | Default       | Option, constant, or filter              |
 |------------------------------|---------------|------------------------------------------|
 | Edit window                  | 5 minutes     | `ZIM_EDIT_WINDOW_SECONDS`               |
 | Attachment size cap          | 5 MB          | `ZIM_MAX_UPLOAD_BYTES`                  |
-| Allowed MIME types           | jpeg/png/webp/heic/pdf | `ZIM_ALLOWED_MIMES` (JSON)      |
+| Allowed MIME types           | jpeg/png/webp/gif/heic/pdf | `ZIM_ALLOWED_MIMES` (JSON)  |
 | Quiet hours                  | the person's own, else the business's (Zorderz → Settings → Quiet hours), else 21:00 to 07:00 | user meta `zim_quiet_hours_`; option `zdz_quiet_hours` (`ZDZ_Quiet_Hours`) |
-| Poll interval                | 3000 ms       | hardcoded (JS + server)                  |
-| Messages per poll            | 50            | hardcoded                                |
+| Poll interval                | 10 seconds (8 at the least) | filter `zim_poll_interval_ms` |
+| Messages per poll            | 50            | fixed                                    |
 | VAPID key rotation           | 90 days       | `ZIM_PUSH_ROTATION_DAYS`                |
-| Email digest per-convo cooldown | 30 minutes | `ZIM_EMAIL_DIGEST_COOLDOWN_SECONDS`     |
+| Emails per conversation      | one every 30 minutes at most | `ZIM_EMAIL_DIGEST_COOLDOWN_SECONDS`, filter `zim_email_cooldown_seconds` (0: every time) |
+| Files of deleted messages    | kept 30 days  | `ZIM_ATTACHMENT_RETENTION_DAYS`         |
 
-Users change their own quiet hours from the widget's ⚙︎ menu or Settings → Notifications.
+People change their own quiet hours in Messages, under Settings, or on the home page under Settings → Notifications → Quiet hours.
 
 ---
 
@@ -78,8 +78,10 @@ Users change their own quiet hours from the widget's ⚙︎ menu or Settings →
 
 `WP Admin → Messaging` (visible to `manage_options`):
 
-- **Channels**: list all channels; create new; click through to manage members.
-- **Audit log**: CSV export of plugin admin actions (channel creation, member add/remove). Regular message traffic is **not** logged, too voluminous to be actionable.
+- **Channels**: every channel, "Create channel", and "Manage" beside each, for its members. On the same page:
+	- **Emails about a direct message**: "Email the next message at once" ends the wait between two emails of a conversation, for somebody who tries out replies by email.
+	- **Videos in messages**: which video sites may play in a message.
+- **Audit log**: "Download CSV" exports what administrators did (channel creation, members added or removed). Regular message traffic is **not** logged, too voluminous to be actionable.
 
 Regular users use only the inline widget.
 
@@ -90,7 +92,7 @@ Regular users use only the inline widget.
 | #  | Rule                                                               | How it is kept |
 |----|--------------------------------------------------------------------|--------------------|
 | 1  | No WebSockets                                                      | HTTP polling, 2-in-flight ceiling |
-| 2  | No external API clients                                            | Web Push done directly; FreshBooks proxied through Analytics |
+| 2  | No external API clients                                            | Web Push done directly; the billing system is read through Estimates |
 | 3  | Mention reconcile only notifies ADDED (edit doesn't re-notify)     | `ZIM_Mentions::reconcile()` diffs and returns `added`/`removed`; only `added` triggers push |
 | 4  | Soft-delete preserves mention rows                                 | delete blanks body + stamps `deleted_at`; mention rows untouched |
 | 5  | Customer-facing hide at PHP render time, not 403                   | `ZIM_Widget::should_render()` + all AJAX gates return 404 |
@@ -117,7 +119,7 @@ Regular users use only the inline widget.
 - Output uses `esc_html`/`esc_attr`/`esc_url` at the boundary; client-side, `DOMPurify` sanitizes the marked.js HTML before insertion.
 - Upload path uses `wp_handle_upload` + explicit MIME whitelist + size check.
 - Push payloads are E2E encrypted per RFC 8291 (aes128gcm + ECDH). VAPID ES256 signatures are raw-R||S (not DER) per RFC 8292.
-- **Vimeo chapter embed.** A first-party training-video embed is never passed through the sanitizers. `ZIM_Messages::extract_video_embeds()` runs *before* `wp_kses_post()` in `post()`/`edit()`, recognizes **only** a trusted-origin `player.vimeo.com` player (origin checked on a parsed URL; id validated numeric), and distills it to a plain-text `[zdz-video]<hex>[/zdz-video]` token that survives kses untouched. Client `wireVideoEmbeds()` rebuilds the player with the iframe origin **hard-fixed** to `player.vimeo.com` and inserts chapter labels via `textContent`. A forged token can never point the iframe off Vimeo. The trusted-origin list is a Core default (Vimeo) exposed via the `zim_video_embed_hosts` filter. The chapter list is read from Zorderz' own class names (`zdz-video-embed`, `zdz-video-chapter`, `zdz-video-heading`, `zdz-video-title`); a business whose pages use other class names names them in its Identity Pack (`mappings.yml messaging.video_embed_classes`, any of `embed`, `chapter`, `heading`, `title`), and code can change them with the `zim_video_embed_classes` filter.
+- **Video embed.** A video copied from a web page is never passed through the sanitizers. `ZIM_Messages::extract_video_embeds()` runs *before* `wp_kses_post()` in `post()`/`edit()`, recognizes **only** the player of a video site the business chose ("Videos in messages", or `mappings.yml messaging.video_hosts` in an Identity Pack; Vimeo until somebody chooses), with its origin checked on a parsed URL and its id by that site's own pattern, and distills it to a plain-text `[zdz-video]<hex>[/zdz-video]` token that survives kses untouched. Client `wireVideoEmbeds()` rebuilds the player at the one address the script holds for that site and inserts chapter labels via `textContent`. A forged token can never point the iframe anywhere else. The sites are the ones `ZIM_Videos::SITES` lists; the `zim_video_embed_hosts` filter adds another host for the Vimeo player. The chapter list is read from Zorderz' own class names (`zdz-video-embed`, `zdz-video-chapter`, `zdz-video-heading`, `zdz-video-title`); a business whose pages use other class names names them in its Identity Pack (`mappings.yml messaging.video_embed_classes`, any of `embed`, `chapter`, `heading`, `title`), and code can change them with the `zim_video_embed_classes` filter.
 
 ---
 

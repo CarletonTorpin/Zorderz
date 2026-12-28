@@ -1,6 +1,6 @@
 <?php
 /**
- * ZSTOCK_Lookup — Stock's read verb for the home ask bar: "how many fine cloth rolls do we have".
+ * ZSTOCK_Lookup — Stock's read verb for the home ask bar: "how many packs of card do we have".
  *
  * `stock.lookup` finds the items whose name, category or SKU hold every word asked, and says how many are on hand.
  *
@@ -69,14 +69,14 @@ class ZSTOCK_Lookup {
 		return array_values( array_unique( $out ) );
 	}
 
-	/** rolls -> roll; glass stays glass. PURE. */
+	/** sheets -> sheet; glass stays glass. PURE. */
 	public static function singular( string $w ): string {
 		return ( strlen( $w ) > 3 && 's' === substr( $w, -1 ) && 'ss' !== substr( $w, -2 ) ) ? substr( $w, 0, -1 ) : $w;
 	}
 
 	/**
-	 * Does this item hold every word, as a WHOLE word of the given fields ("tom" must not find "Bottom rail", nor
-	 * "ray" find "Gray cloth")? A SKU also counts whole, singular like the asked word. PURE.
+	 * Does this item hold every word, as a WHOLE word of the given fields ("tom" must not find "Custom card",
+	 * nor "ray" find "Gray card")? A SKU also counts whole, singular like the asked word. PURE.
 	 */
 	public static function matches( array $item, array $words, array $fields = array( 'name', 'category', 'sku' ) ): bool {
 		if ( ! $words ) {

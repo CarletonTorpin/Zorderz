@@ -7,7 +7,7 @@
  * hours decide "at work" the same way, across midnight too.
  *
  * The page's functions are lifted out of app.js itself (tests/unit/support/app-js-ask.js) and run in Node with the
- * rules the server hands the page. Neutral data only.
+ * rules the server hands the page.
  *
  * @package Zorderz\Tests
  */
@@ -48,7 +48,7 @@ final class AskBarPageParityTest extends TestCase {
 			),
 			'stock'      => array(
 				'how much tape do we have', 'do we have any hinges in stock?', 'how many leads do we have', "what's available tomorrow",
-				'how many are left on the Example job right now please tell me', 'are there any brackets available', 'got any rollers left',
+				'how many are left on the Example job right now please tell me', 'are there any brackets available', 'got any shelves left',
 			),
 			'launch'     => array(
 				'new estimate for Jordan Example', 'estimate for Jordan', 'schedule tomorrow', 'open commission by salesperson', 'open leads',
@@ -63,13 +63,18 @@ final class AskBarPageParityTest extends TestCase {
 		$week  = array( 'days' => array( 1, 2, 3, 4, 5 ), 'start' => '09:00', 'end' => '17:00' );
 		$night = array( 'days' => array( 5 ), 'start' => '22:00', 'end' => '06:00' );
 		$flat  = array( 'days' => array( 1 ), 'start' => '08:00', 'end' => '08:00' );
-		return array(
+		$split = ZDZ_For_You::sanitize_hours( array( 'week' => array( 1 => array( array( '09:00', '14:00' ), array( '17:00', '20:00' ) ), 5 => array( array( '18:00', '02:00' ) ), 6 => array( array( '09:00', '12:30' ) ) ) ) );
+		$cases = array();
+		foreach ( array( array( 1, 539 ), array( 1, 540 ), array( 1, 839 ), array( 1, 840 ), array( 1, 1019 ), array( 1, 1020 ), array( 1, 1200 ), array( 2, 600 ), array( 5, 1079 ), array( 5, 1439 ), array( 6, 0 ), array( 6, 119 ), array( 6, 120 ), array( 6, 749 ), array( 6, 750 ), array( 7, 60 ) ) as $c ) {
+			$cases[] = array( 'hours' => $split, 'dow' => $c[0], 'min' => $c[1] );
+		}
+		return array_merge( $cases, array(
 			array( 'hours' => $week, 'dow' => 1, 'min' => 540 ), array( 'hours' => $week, 'dow' => 1, 'min' => 1020 ),
 			array( 'hours' => $week, 'dow' => 1, 'min' => 539 ), array( 'hours' => $week, 'dow' => 6, 'min' => 600 ),
 			array( 'hours' => $night, 'dow' => 5, 'min' => 1380 ), array( 'hours' => $night, 'dow' => 6, 'min' => 120 ),
 			array( 'hours' => $night, 'dow' => 6, 'min' => 400 ), array( 'hours' => $night, 'dow' => 5, 'min' => 600 ),
 			array( 'hours' => $flat, 'dow' => 1, 'min' => 480 ),
-		);
+		) );
 	}
 
 	/** Run the page's interpreters once over the corpus; null when Node is not installed here. */

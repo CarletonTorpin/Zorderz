@@ -1,105 +1,58 @@
 <?php
 /**
- * ZPREP Nesting — v2.1.1 guillotine strip-row cut optimizer.
+ * ZPREP_Nesting: lays pieces out on sheets that one person can cut with a straight blade.
  *
- * WHY THIS REPLACES THE v2.1.0 Maximal-Rectangles PACKER
- * ------------------------------------------------------
- * v2.1.0 introduced true 2-D bin-packing (MaxRects + Best-Short-Side-Fit +
- * seeded Monte-Carlo), scored fewest-sheets ≫ fewest-cuts ≫ least-waste. It
- * packed *tightly* but produced layouts the shop could not cut cleanly by hand:
- * piece types interleaved within a sheet, sub-rows that didn't share a seam
- * with the row above (the "jump-out"), and pieces seated away from the left
- * edge. The operator could not run one straight blade across the whole body of
- * the sheet.
+ * A tight layout that cannot be cut cleanly by hand is no use at the bench, so the way a sheet is built rules out what is
+ * hard to cut, and the search only chooses among layouts that are easy:
  *
- * This version makes the shop's cutting preferences STRUCTURAL rather than
- * merely scored, so a clean cut path is guaranteed, not hoped for:
+ *   STRIP ROWS          A sheet is a stack of rows that span its full usable width. Each row holds pieces of one size, laid
+ *                       left to right, so every boundary between rows is one straight cut from edge to edge: the sheet is
+ *                       cut into rows, then each row into pieces. Small pieces of one size make one strip, cut with the
+ *                       same crosscut again and again.
+ *   ONE SIZE AT A TIME  Rows of one size stand together, and a sheet is filled with one size before another is started, so
+ *                       a sheet can carry one label with its one size. Sizes are never mixed within a block.
+ *   FROM THE LEFT       A piece takes the smallest free place across the sheet, so what is left over is one piece at the
+ *                       far right (or the bottom).
+ *   ONE COLOUR          The engine hands over one roll colour, and half rounds apart from the rest, at a time.
  *
- *   • STRIP ROWS (guillotine-friendly, P2 + P3). A sheet is a vertical stack of
- *     full-usable-width *strip rows*. Each row holds pieces of ONE type, laid
- *     left→right across the width. Because every row spans the full usable
- *     width, every boundary between rows is a single straight cross-cut that
- *     runs edge-to-edge — the operator rips the sheet into rows, then cross-cuts
- *     each row into pieces. No notches, no interrupted seams, ever. Repeated
- *     small pieces (e.g. four 8×8 on a 36" roll) naturally form one full-width
- *     strip the operator slices with identical cross-cuts.
+ * The search tries several set orders and then a number of shuffled ones, always from the same seed, so a job always gets
+ * the same layout. The score puts the number of sheets first: a tidier layout never costs a sheet.
  *
- *   • SAME-TYPE GROUPING (P1). One type per row, and rows of the same type are
- *     placed contiguously; the packer prefers to fill a whole sheet with one
- *     type before opening another, so a sheet can be labeled "all 8×8" /
- *     "all 15×7". Types never interleave within a sheet.
+ * A piece may be turned: it lies with its long side across the sheet where that costs no material (long straight cuts),
+ * and the other way where that is shorter.
  *
- *   • LEFT-HAND BIAS (P4). Every piece is placed at the smallest free x in its
- *     row, so leftover always lands on the far right. Enforced by construction.
+ * Output: one "page" record per sheet, each piece with its place { x, y, w, h } in inches (x across the roll's width, y
+ * along its length), plus piece_count, used_len and deliverables.
  *
- *   • v2.1.0 INVARIANTS PRESERVED (P5). Same usable width (roll_w − right
- *     margin), same per-sheet max length, white/black isolation + half-dome
- *     isolation (the engine still groups before calling us — we pack one
- *     single-color / single-shape group at a time).
- *
- *   • MORE SEARCH (P6). Several deterministic groupings/orderings PLUS a larger
- *     seeded Monte-Carlo budget, all under RNG seed 1337 so a given job always
- *     yields the same layout. The packed result is chosen by a score that now
- *     puts same-type-grouping and straight-cut cleanliness ABOVE waste and
- *     comparable to cut count — but sheets still dominate, so we never open an
- *     extra roll just to look tidier.
- *
- * Rotation: a rectangular piece is oriented so its LONG side runs ACROSS the
- * sheet width (e.g. a 15×7 lies flat, 15" across, in 7"-tall rows), so the
- * operator makes long straight rips across the body of the sheet rather than
- * many short ones — the shop's stated priority (longest cuts contiguous), even
- * when standing the piece up would nest more across.
- *
- * Output: an array of "page" records, one per sheet, each with absolute
- * per-piece {x,y,w,h} in inches (x = across the roll width, y = along its
- * length), plus piece_count / used_len / deliverables. This is byte-for-byte
- * the same shape compute_nesting_pages() consumed from the v2.1.0 packer, so
- * the SVG/print/leftover code downstream is unchanged.
- *
- * Pure / dependency-free (no WP calls) so it can be unit-tested offline.
+ * Pure: no WordPress calls, so it can be tested by itself.
  */
 
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 class ZPREP_Nesting {
 
-	/**
-	 * Search budget. P6: "move to ~10 Monte-Carlo instead of ~5 — it should do
-	 * more." We keep a small time ceiling for the field device and a trial cap;
-	 * RNG is seeded so results are reproducible regardless of how many trials
-	 * the budget allows.
-	 */
+	/** How long and how often the search tries another layout. The seed is fixed: the same job always gets the same one. */
 	const TIME_BUDGET_SEC   = 4.0;
-	const MAX_RANDOM_TRIALS = 400;    // raised from 240 (P6: explore more)
-	const RNG_SEED          = 1337;   // deterministic runs (same job → same layout)
+	const MAX_RANDOM_TRIALS = 400;
+	const RNG_SEED          = 1337;
 
 	/**
 	 * Scoring weights, in strict priority bands so a higher band can never be
 	 * traded for any amount of a lower one:
-	 *   1. Fewest sheets        — never add a roll pull for cosmetics (W_SHEET).
-	 *   2. Straight-cut penalty — any layout here is guillotine-clean by
-	 *      construction, so this term only separates row COUNT (each row is one
-	 *      edge-to-edge cross-cut). Fewer, fuller rows = fewer cross-cuts (P2).
-	 *   3. Same-type purity     — a sheet that mixes types costs per extra type
-	 *      present on it; one-type sheets score best (P1).
-	 *   4. Cut operations       — total straight cuts (rips + cross-cuts).
-	 *   5. Waste                — final tie-breaker (least leftover area).
+	 *   1. the fewest sheets;
+	 *   2. cuts that run from edge to edge (no T-junction: a cut that has to stop at another one);
+	 *   3. the least waste (fill the width; more and shorter crosscuts are fine);
+	 *   4. between layouts that waste the same, pieces laid with their long side across, so cuts run the full width;
+	 *   5. the fewest straight cuts.
 	 *
 	 * The bands are spaced so the worst realistic value of a lower band can't
 	 * climb into the one above it.
-	 *
-	 * v2.1.8 priority (the shop's decision): minimize SHEETS, then keep cuts
-	 * guillotine-clean (no T-JUNCTIONS — a cut should never stop at a
-	 * perpendicular one), then minimize WASTE (fill the width — shorter/more
-	 * cross-cuts are acceptable), and finally, as a TIE-BREAKER among
-	 * equal-waste layouts, prefer pieces laid long-side-ACROSS so cuts run the
-	 * full length wherever it costs nothing. Cut count is the last tie-breaker.
 	 */
-	const W_SHEET    = 1000000000.0; // band 1 — fewest sheets (never trade a roll pull)
-	const W_TJUNCT   = 100000.0;     // band 2 — clean guillotine cuts (no interrupted cuts)
-	const W_WASTE    = 1.0;          // band 3 — least waste (fill the width; short cuts OK)
-	const W_ORIENT   = 0.05;         // band 4 — prefer long-side-across when waste-neutral
-	const W_CUT      = 0.001;        // band 5 — fewest straight cuts (final tie-breaker)
+	const W_SHEET    = 1000000000.0; // 1: sheets
+	const W_TJUNCT   = 100000.0;     // 2: interrupted cuts
+	const W_WASTE    = 1.0;          // 3: waste, square inches
+	const W_ORIENT   = 0.05;         // 4: pieces laid the other way
+	const W_CUT      = 0.001;        // 5: straight cuts
 
 	private float $margin;       // right-side usable-width margin (in)
 	private float $max_len;      // max sheet length (in) for this workspace
@@ -108,7 +61,7 @@ class ZPREP_Nesting {
 	private array $dropped = []; // pieces the last pack() was handed and did not place (see get_dropped())
 
 	/**
-	 * @param int   $roll_w  Nominal roll width (e.g. 36 or 60).
+	 * @param int   $roll_w  Nominal roll width (e.g. 40).
 	 * @param float $margin  Right-side margin removed from usable width.
 	 * @param float $max_len Maximum usable length per sheet.
 	 */
@@ -545,7 +498,7 @@ class ZPREP_Nesting {
 	/** Total sheet-length a bucket needs as full-width strip rows. */
 	private function bucket_row_length( array $b, float $usable_w ): float {
 		// Quantity-aware so the footprint matches the orientation the packer will
-		// actually use for this many pieces (v2.1.16).
+		// actually use for this many pieces.
 		list( $across, $row_h ) = $this->best_orientation( $b, $usable_w, null, (int) ( $b['qty'] ?? 0 ) );
 		if ( $across < 1 ) return INF;
 		$rows = (int) ceil( $b['qty'] / $across );
@@ -555,33 +508,17 @@ class ZPREP_Nesting {
 	/**
 	 * Choose a piece type's orientation for full-width strip-row packing.
 	 *
-	 * v2.1.16 — MINIMUM-LENGTH orientation, with the shop's long-side-across cut
-	 * preference kept as the tie-breaker.
+	 * Of the orientations that fit, the one that uses the least sheet length for this type's
+	 * quantity (rows x row height). On a tie the longer side lies across (one long straight
+	 * cut), then the fuller row, then the piece as it was measured. With 40"
+	 * of a roll to use:
+	 *   4 pieces of 20 x 10: 20 across is 2 a row, 2 rows, 20"; 10 across is 4 a row, 1 row, 20": 20 across.
+	 *   3 pieces of 18 x 12: 18 across is 2 a row, 2 rows, 24"; 12 across is 3 a row, 1 row, 18": 12 across.
+	 * So the first layout tried is already a good one, and the search has only the order of the
+	 * types and the merges left to vary.
 	 *
-	 * WHY THIS CHANGED. The old rule always stood the piece long-side-ACROSS
-	 * (largest across-dimension first) for the longest contiguous cut. That is
-	 * the right call when it is free — but it sometimes COSTS roll length. Real
-	 * examples on a 36" roll (35.5" usable):
-	 *   • 4× a 14×24 piece — long-across packs 1/row → 4 rows = 56"; laying it
-	 *     14-across packs 2/row → 2 rows = 48" (saves 8").
-	 *   • 6× 20×10      — long-across 1/row → 60"; 20-across-rotated 3/row → 40".
-	 * The previous code only reached the cheaper layout if the Monte-Carlo search
-	 * happened to roll the right per-type orientation — non-deterministic and the
-	 * main reason the compute felt slow (it leaned on hundreds of random trials).
-	 *
-	 * Now we pick, among fitting orientations, the one that uses the LEAST total
-	 * sheet length for this type's quantity (rows × row-height). Ties — including
-	 * the very common single-row case where both orientations cost the same — go
-	 * to the LONGER across-dimension (the shop's preferred full-length cut), then
-	 * to the fuller row, then un-rotated for stability. So when long-side-across
-	 * is waste-neutral it is still chosen; it is only overridden when standing the
-	 * piece the other way genuinely saves material. This makes the FIRST
-	 * (deterministic) trial already good; the Monte-Carlo then only has to explore
-	 * type ORDER and merges, so it converges fast and reproducibly.
-	 *
-	 * $qty lets us compare true total length (rows depend on how many pieces).
-	 * When $qty is null we fall back to comparing a single row (row-height), which
-	 * preserves the old call sites that only wanted the per-row height.
+	 * Rows depend on how many pieces there are, so $qty is needed for the true length; with null
+	 * one row is compared.
 	 *
 	 * @return array{0:int,1:float,2:bool} [ pieces_across, row_height, rotated ]
 	 */
@@ -610,11 +547,9 @@ class ZPREP_Nesting {
 			$fit[] = [ 'across' => $across, 'rowh' => $ph, 'rot' => $rot, 'pw' => $pw, 'length' => $length ];
 		}
 		if ( empty( $fit ) ) {
-			// Nothing fits the given width. Do NOT force-place — return across=0 so
-			// callers (esp. fit_block_in_strip / build_type_block) correctly treat
-			// this as "no pieces placeable here" and reject, rather than laying a
-			// piece off the edge of the sheet. (Bugfix v2.1.10: the old fail-safe
-			// returned [1,$h,false] and produced out-of-bounds pieces in width strips.)
+			// Nothing fits the given width: across = 0, which every caller (fit_block_in_strip(),
+			// build_type_block()) reads as "no piece can be placed here". Never a piece laid off
+			// the edge of the sheet.
 			return [ 0, $h, false ];
 		}
 
@@ -628,7 +563,7 @@ class ZPREP_Nesting {
 			}
 		}
 
-		// Least total length first; tie → longer across-cut (shop preference);
+		// Least total length first; tie → the longer cut across;
 		// tie → fuller row; tie → un-rotated for stability.
 		usort( $fit, function ( $a, $z ) {
 			if ( abs( $a['length'] - $z['length'] ) > 1e-6 ) return $a['length'] <=> $z['length']; // less material
@@ -645,20 +580,20 @@ class ZPREP_Nesting {
 	 * ONE PACKING PASS — fill sheets with full-width single-type strip rows,
 	 * introducing types in $order, one type fully placed before the next.
 	 *
-	 * v2.1.7 — LEFTOVER-STRIP FILL. When a type's primary orientation leaves a
-	 * width strip on the right (e.g. a 23"-wide column on a 35.5" sheet leaves
-	 * 12.5"), we pack MORE of the SAME piece into that strip, rotated 90° (short
+	 * LEFTOVER-STRIP FILL. When a type's primary orientation leaves a
+	 * width strip on the right (e.g. a 30"-wide column on 40" of sheet leaves
+	 * 10"), we pack MORE of the SAME piece into that strip, rotated 90° (short
 	 * side across the strip, long side along the length). That right-hand strip
-	 * gets ripped off and discarded anyway, so subdividing it adds pieces using
+	 * gets cut off and discarded anyway, so subdividing it adds pieces using
 	 * material that was already going to be cut — it does NOT introduce a new
-	 * cross-body cut and does not disturb the primary full-width rips. The strip
-	 * is its own clean guillotine sub-region: one rip separates it from the
+	 * cross-body cut and does not disturb the primary full-width cuts. The strip
+	 * is its own clean guillotine sub-region: one cut separates it from the
 	 * primary block, then short cross-cuts divide it.
 	 * =================================================================== */
 	/**
 	 * Pack ONE piece type into clean, single-type sheets.
 	 *
-	 * Each sheet is "Sheet 4 quality":
+	 * Each sheet has:
 	 *   • PRIMARY zone: long-side-across columns, left-justified, stacked down the
 	 *     length to the page cap (full-width straight rips between rows).
 	 *   • STRIP zone: the right-hand leftover width filled with the SAME piece
@@ -693,7 +628,7 @@ class ZPREP_Nesting {
 		if ( $qty < 1 ) return [ 'placed' => [], 'rows' => [], 'len' => 0.0, 'count' => 0 ];
 
 		// Pass the actual quantity so the orientation choice minimizes TOTAL
-		// length (rows × row-height), not just per-row height (v2.1.16).
+		// length (rows × row-height), not just per-row height.
 		list( $across, $row_h, $rot ) = $this->best_orientation( $b, $usable_w, $force_rot, $qty );
 		$pw = $rot ? (float) $b['h'] : (float) $b['w'];   // primary width (across)
 		$ph = $rot ? (float) $b['w'] : (float) $b['h'];   // primary height (along length)
@@ -823,12 +758,11 @@ class ZPREP_Nesting {
 			}
 
 			// (B) SIDE-BY-SIDE MERGE — when the base block is a tall column that
-			// leaves an empty WIDTH strip on the right (e.g. five 23×12 leave a
-			// 12.5" strip running the full sheet length), fill that strip with
-			// another WHOLE partial as a clean block. One rip down the strip's
+			// leaves an empty WIDTH strip on the right (e.g. five 30×8 on 40" of sheet
+			// leave a 10" strip running the full sheet length), fill that strip with
+			// another WHOLE partial as a clean block. One cut down the strip's
 			// left edge separates it from the base, so cuts stay guillotine-clean.
-			// Accept only a partial that fits ENTIRELY — so a sheet is truly
-			// retired (your rule: merge only when it saves a whole sheet).
+			// Only a partial that fits ENTIRELY: a merge has to save a whole sheet.
 			$base_right = 0.0;
 			foreach ( $bin['placed'] as $pp ) $base_right = max( $base_right, $pp['x'] + $pp['w'] );
 			$strip_x = $base_right; $strip_w = $usable_w - $strip_x;
@@ -906,30 +840,21 @@ class ZPREP_Nesting {
 	}
 
 	/* ===================================================================
-	 * SCORING — guillotine cut quality first (your rule: prefer cuts that run
-	 * the ENTIRE length of the sheet in either direction; a cut that stops at a
-	 * perpendicular cut — a T-junction — is bad), then waste, then sheet count.
-	 *
-	 * Priority bands (a higher band can never be traded for any amount of lower):
-	 *   1. Fewest sheets        (W_SHEET)   — never open a roll pull for cosmetics
-	 *   2. Fewest T-junctions   (W_TJUNCT)  — every interrupted cut is penalized
-	 *   3. Fewest total cuts    (W_CUT)     — simpler is better
-	 *   4. Least waste          (W_WASTE)   — tightest fill, the tie-breaker
+	 * SCORING: the bands above (W_SHEET ... W_CUT), summed over the sheets.
 	 * =================================================================== */
 	private function score_layout( array $bins, float $usable_w ): float {
 		$sheets    = count( $bins );
 		$tjunct    = 0;
 		$cuts      = 0;
 		$waste     = 0.0;
-		$against   = 0;   // pieces NOT laid long-side-across (shop dispreference)
+		$against   = 0;   // pieces NOT laid with their long side across
 
 		foreach ( $bins as $bin ) {
 			$rects = [];
 			foreach ( $bin['placed'] as $p ) {
 				$rects[] = [ 'x' => $p['x'], 'y' => $p['y'], 'w' => $p['w'], 'h' => $p['h'] ];
-				// "Across" is the x/width axis on the sheet. The shop prefers the
-				// piece's LONG side to run across (longest contiguous cut). Count
-				// pieces oriented the other way as a soft dispreference.
+				// "Across" is the x/width axis on the sheet. A piece whose LONG side runs
+				// across gives one long cut; the ones laid the other way count a little against.
 				if ( $p['w'] + 1e-6 < $p['h'] ) $against++;
 			}
 			$len = $bin['used_len'];
@@ -954,8 +879,7 @@ class ZPREP_Nesting {
 	 * region. A region is guillotine-separable if there is a FULL-SPAN cut
 	 * (edge-to-edge, vertical or horizontal) that splits it into two non-empty
 	 * sub-regions with NO rectangle straddling the cut line; we then recurse on
-	 * each side. Each such cut runs the entire length/width of the (sub)region —
-	 * exactly the "cut across the whole body" the shop wants.
+	 * each side. Each such cut runs the entire length/width of the (sub)region.
 	 *
 	 * If no full-span cut exists but >1 rectangle remains, the remaining internal
 	 * boundaries are T-JUNCTIONS (a cut would have to stop at a perpendicular
@@ -1015,9 +939,8 @@ class ZPREP_Nesting {
 	}
 
 	/* ===================================================================
-	 * EMIT — convert a packed bin into the page record the app consumes.
-	 * (Same shape as the v2.1.0 packer: pieces[], piece_count, used_len,
-	 *  deliverables[].)
+	 * EMIT: a packed bin as the page record the app reads (pieces[], piece_count,
+	 * used_len, deliverables[]).
 	 * =================================================================== */
 	private function emit_page( array $bin, float $usable_w ): array {
 		$pieces = [];

@@ -1,16 +1,13 @@
 /*
- * Zorderz Estimates — manual PDF import (milestone #54).
+ * Zorderz Estimates - the Import page: an estimate or invoice that the business already has as a PDF.
  *
- * Flow: operator uploads an existing business's estimate/invoice PDF → pdf.js extracts the
- * text in the browser (worker is the VENDORED file, never a CDN) → the text is parsed into
- * the canonical document model by the server (async parse queue, mode:'import', with a
- * sync REST fallback) → the operator reviews and edits an editable draft → on Confirm it is
- * POSTed to the EXISTING /estimate/import or /invoice/import endpoint with the wp_rest nonce.
+ * The PDF's text is read in the browser (pdf.js, from this app's own folder, never a CDN). The server turns it into
+ * lines, a customer and totals (a background job, or at once over REST where jobs do not run). A person reviews and
+ * corrects the draft, and Confirm sends it to /estimate/import or /invoice/import with the wp_rest nonce.
  *
- * Nothing is imported until the human confirms. All money/line values are preserved verbatim
- * (no repricing). A totals mismatch against the document's printed total is flagged, never
- * silently corrected. If a PDF yields too little text (scanned images), a paste/manual entry
- * fallback is shown. All dynamic text is inserted as textContent / escaped.
+ * Nothing is imported before that Confirm. Amounts stay as printed (nothing is priced again). A total that does not
+ * match the one printed on the document is said, never corrected. A PDF with too little text (a scan) offers a box to
+ * paste or type the text in. Every word from a document is written as text, never as markup.
  */
 ( function () {
 	'use strict';
@@ -55,14 +52,15 @@
 	function esc( s ) {
 		var d = document.createElement( 'div' );
 		d.textContent = ( s == null ) ? '' : String( s );
-		return d.innerHTML;
+		return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 	}
-	function attr( s ) { return esc( s ).replace( /"/g, '&quot;' ); }
+	function attr( s ) { return esc( s ); }
 	function num( n ) { var v = parseFloat( n ); return isNaN( v ) ? 0 : v; }
+	/** An amount as the business writes one (cfg.money, from the server: this page has no kit). */
 	function money( n ) {
-		var v = num( n );
-		var s = Math.abs( v ).toLocaleString( undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 } );
-		return ( v < 0 ? '−$' : '$' ) + s;
+		var v = num( n ), m = cfg.money || { sign: '$', point: '.', group: ',', places: 2 };
+		var p = Math.abs( v ).toFixed( m.places ).split( '.' );
+		return ( v < 0 ? '−' : '' ) + m.sign + p[ 0 ].replace( /\B(?=(\d{3})+$)/g, m.group ) + ( p[ 1 ] ? m.point + p[ 1 ] : '' );
 	}
 
 	function setStatus( msg, cls ) {
@@ -178,7 +176,7 @@
 			}
 			var d = res.data;
 			if ( d.status === 'done' && d.result ) { return handleResult( d.result, text ); }
-			if ( d.status === 'error' ) { setStatus( d.error || 'Parse failed.', 'err' ); return; }
+			if ( d.status === 'error' ) { setStatus( d.error || 'It could not be read. Try again.', 'err' ); return; }
 			if ( d.status === 'running' ) { sawRunning = true; }
 			setStatus( ( d.progress && d.progress.stage ) ? ( 'Working… (' + d.progress.stage + ')' ) : 'Working…' );
 			// Loopback likely disabled: still queued after ~9s and never ran → sync fallback.
@@ -192,13 +190,13 @@
 		setStatus( 'Parsing document…' );
 		rest( 'estimate/parse', { text: text, kind: kindVal() } ).then( function ( r ) {
 			if ( r.j && r.j.ok ) { handleResult( r.j, text ); }
-			else { setStatus( ( r.j && r.j.error ) || ( 'Parse failed (HTTP ' + r.http + ').' ), 'err' ); }
+			else { setStatus( ( r.j && r.j.error ) || ( 'It could not be read (HTTP ' + r.http + ').' ), 'err' ); }
 		} );
 	}
 
 	function handleResult( result, text ) {
 		if ( ! result || ! result.ok || ! result.doc ) {
-			setStatus( ( result && result.error ) || 'Parse failed.', 'err' );
+			setStatus( ( result && result.error ) || 'It could not be read. Try again.', 'err' );
 			return;
 		}
 		setStatus( '' );
@@ -263,7 +261,8 @@
 			+ fldInput( 'Street', 'f-cstreet', c.street )
 			+ fldInput( 'City', 'f-ccity', c.city )
 			+ fldInput( ( window.ZDZ && window.ZDZ.ui && window.ZDZ.ui.regionLabel ) ? window.ZDZ.ui.regionLabel() : 'State', 'f-cstate', c.state )
-			+ fldInput( ( window.ZDZ && window.ZDZ.ui && window.ZDZ.ui.postcodeLabel ) ? window.ZDZ.ui.postcodeLabel() : 'ZIP', 'f-czip', c.zip );
+			+ fldInput( ( window.ZDZ && window.ZDZ.ui && window.ZDZ.ui.postcodeLabel ) ? window.ZDZ.ui.postcodeLabel() : 'ZIP', 'f-czip', c.zip )
+			+ fldInput( 'Tax number', 'f-ctax', c.tax_no );
 
 		var rows = doc.items.map( function ( li, i ) { return lineRow( li, i ); } ).join( '' );
 
@@ -271,7 +270,7 @@
 			+ '<label>Discount <select id="f-dtype">'
 			+ selOpt( doc.discount_type || 'none', 'none', 'None' )
 			+ selOpt( doc.discount_type || 'none', 'percent', 'Percent %' )
-			+ selOpt( doc.discount_type || 'none', 'amount', 'Amount $' )
+			+ selOpt( doc.discount_type || 'none', 'amount', 'Amount ' + ( cfg.money ? attr( cfg.money.sign.trim() ) : '$' ) )
 			+ '</select> <input id="f-dval" type="number" step="0.01" value="' + attr( num( doc.discount_value ) ) + '"></label>'
 			+ '<label>Tax <input id="f-tax" type="number" step="0.01" value="' + attr( num( doc.tax ) ) + '"></label>'
 			+ '<label>Shipping <input id="f-ship" type="number" step="0.01" value="' + attr( num( doc.shipping ) ) + '"></label>'
@@ -321,6 +320,7 @@
 		on( 'f-ccity', 'input', function () { c.city = this.value; } );
 		on( 'f-cstate', 'input', function () { c.state = this.value; } );
 		on( 'f-czip', 'input', function () { c.zip = this.value; } );
+		on( 'f-ctax', 'input', function () { c.tax_no = this.value; } );
 
 		on( 'f-dtype', 'change', function () { doc.discount_type = this.value; recompute( doc ); } );
 		on( 'f-dval', 'input', function () { doc.discount_value = num( this.value ); recompute( doc ); } );

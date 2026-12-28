@@ -3,8 +3,7 @@
  * Knowledge Vault preview cards in messages.
  *
  * Detects vault references in message bodies and renders preview cards
- * showing the document title, synopsis, type, and a link. Mirrors the
- * ZIM_Preview_Cards pattern for FreshBooks #NNNNN references.
+ * showing the document title, synopsis, type, and a link.
  *
  * Detection patterns (any of these trigger a vault card):
  *   - [VAULT-{id}]         — the assistant citation format
@@ -12,10 +11,8 @@
  *   - your site's /vault/{slug} — full URL
  *
  * Data comes from Knowledge Vault's REST endpoint `/zorderz/v1/vault/preview/{id}`
- * via internal REST dispatch (no external HTTP). Graceful fallback
- * when Knowledge Vault isn't active.
- *
- * v1.0.20: Initial implementation.
+ * via internal REST dispatch (no external HTTP). Without the Knowledge
+ * Vault the card says the document is unavailable.
  *
  * @package Messaging
  */
@@ -125,17 +122,16 @@ class ZIM_Vault_Cards {
 	/**
 	 * Normalize the Knowledge Vault response into the compact form our renderer expects.
 	 *
-	 * v1.0.21: Use the vault PAGE URL (/vault/{slug}) instead of the raw
-	 * file_url. The file_url points to the physical upload (PDF/DOCX) which
-	 * browsers download rather than display. The vault page renders the
-	 * document inline with full formatting, navigation, and metadata —
-	 * exactly what team members expect when clicking a link in chat.
+	 * The vault PAGE URL (/vault/{slug}), not the file's own address:
+	 * a browser downloads a file, while the page draws the document
+	 * with its formatting, navigation, and metadata,
+	 * which is what somebody expects who taps a link in chat.
 	 */
 	private static function normalize_card( $data ) {
 		$slug = sanitize_title( $data['slug'] ?? '' );
 
 		// Build the vault page URL from the slug — this opens in-browser.
-		// Fall back to file_url only if slug is missing (legacy documents).
+		// Fall back to file_url only if slug is missing.
 		$vault_url = '';
 		if ( $slug ) {
 			$vault_url = home_url( '/vault/' . $slug );

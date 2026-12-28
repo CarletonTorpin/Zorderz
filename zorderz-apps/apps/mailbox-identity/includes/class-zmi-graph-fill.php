@@ -1,20 +1,16 @@
 <?php
 /**
- * ZMI_Graph_Fill — "Pull from Microsoft": read a mailbox's proxy addresses (aliases) from
- * Microsoft Graph and hand them back for the profile screen to store.
+ * ZMI_Graph_Fill: "Pull from Microsoft", a mailbox's other addresses read from Microsoft Graph for the profile screen.
  *
- * REUSES the existing app-only Scheduler token: ZSCH_Graph::get_token(). That app must be
- * granted the APPLICATION permission `User.Read.All` (admin-consented) for the directory
- * read below. If the token or scope isn't there yet, this returns a clear WP_Error and the
- * admin simply types aliases by hand; nothing breaks.
+ * It uses the Scheduler's app-only token (ZSCH_Graph::get_token()). That Microsoft app needs the application permission
+ * User.Read.All with admin consent for this read. Without the token or the permission it answers a clear WP_Error, and
+ * the addresses are typed by hand.
  *
  *   GET /v1.0/users/{mailbox}?$select=userPrincipalName,mail,proxyAddresses,otherMails
  *
- * proxyAddresses entries are "SMTP:primary@x" (uppercase = primary) and "smtp:alias@x"
- * (lowercase = alias). We return the primary + the alias list, normalized.
+ * In proxyAddresses, "SMTP:primary@x" (capitals) is the primary address and "smtp:alias@x" another one.
  *
  * @package Zorderz\Mailbox_Identity
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -66,9 +62,7 @@ class ZMI_Graph_Fill {
 	}
 
 	/**
-	 * Parse a Graph user payload into { upn, primary, aliases[], oid }. PURE (no WP calls that
-	 * matter for the unit under test beyond normalize) — kept separate so it's testable with a
-	 * fixture.
+	 * What Graph answered about a mailbox, as { upn, primary, aliases[], oid }.
 	 *
 	 * @param array $u
 	 * @return array{upn:string,primary:string,aliases:string[],oid:string}
@@ -103,7 +97,7 @@ class ZMI_Graph_Fill {
 		);
 	}
 
-	/** The app-only token, reused from the Scheduler. WP_Error if that path isn't available. */
+	/** The Scheduler's app-only token, or a WP_Error when there is none. */
 	private static function token() {
 		if ( class_exists( 'ZSCH_Graph' ) && method_exists( 'ZSCH_Graph', 'get_token' ) ) {
 			$t = ZSCH_Graph::get_token();

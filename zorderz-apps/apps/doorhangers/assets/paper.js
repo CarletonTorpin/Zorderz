@@ -2,13 +2,13 @@
    Pure functions: no DOM, no Leaflet, no network, so they can be tested on made-up sheets.
    app.js draws the picture on a canvas, hands the pixels here, and keeps the screens.
 
-   A printed route sheet ("North 2", the walked streets in highlighter) reaches us three ways: a phone PHOTO of the paper (seen
+   A printed route sheet with the walked streets marked reaches us three ways: a phone PHOTO of the paper (seen
    at an angle, so sizes change across the sheet), a flat SCAN or PDF page, or a map SCREENSHOT. The reader names 5–8
    intersections with their position in the picture (0–1000 of its width and height); the server finds each one on
-   the map's roads. From those pairs this file lines the picture up with the ground, finds the highlighter, and decides
+   the map's roads. From those pairs this file lines the picture up with the ground, finds the marking, and decides
    which mapped houses it marks.
 
-   Lining up — the rules, settled by probing with random sheets (see the tests):
+   Lining up, by these rules:
    - FLAT fit (scale, rotation, shift) from 2+ intersections: screenshots, scans, and the default.
    - PERSPECTIVE fit (a homography, Hartley-normalised DLT) only for a photo, and only with 5+ intersections kept — one
      more than it needs, so it can't simply bend to whatever it is given.
@@ -258,7 +258,7 @@
 		return { ok: true, why: '' };
 	}
 
-	/* ------------------------------------------------------------ the highlighter
+	/* ------------------------------------------------------------ the marking
 	   Colour ranges in HSV: [hue from, hue to], least saturation, least brightness. Neon yellow-green highlighter reads at
 	   hue 70–80° in a phone photo, so yellow runs to 98°. Red wraps past 360°. */
 	var COLOURS = { orange: [8, 48, 0.42, 0.5], red: [340, 372, 0.45, 0.4], yellow: [45, 98, 0.35, 0.5], pink: [295, 350, 0.3, 0.55], green: [70, 165, 0.45, 0.35], blue: [195, 250, 0.5, 0.35] };
@@ -346,7 +346,7 @@
 			if (x > 0) { stack.push(i - 1); } if (x < w - 1) { stack.push(i + 1); }
 			if (i >= w) { stack.push(i - w); } if (i < w * (h - 1)) { stack.push(i + w); }
 		}
-		// a highlighted paper map means the streets, not the blocks they ring; and when the whole border is the marking
+		// a marked paper map means the streets, not the blocks they ring; and when the whole border is the marking
 		// colour (the flood never started), nothing can be called enclosed
 		var lineOnly = !!opts.lineOnly || !outside;
 		var interior = lineOnly ? 0 : w * h - lineCells - outside;
@@ -407,8 +407,8 @@
 	   street are inside the marking too. On paper a house counts when it is inside the marking AND its street is one the
 	   reader named, or the marking covers half or more of its road segment (a court the reader missed). A screenshot keeps
 	   the plain rule: inside the marking.
-	   Ours: the other app's rule let a NAMED street's next block in — 2nd Ave walked from B St south, the first
-	   houses of 2nd Ave north of B St are inside the B St stroke and 2nd Ave is named. So a named street's house also needs
+	   A NAMED street's next block must not come in with it: 2nd Ave walked from B St south, the first houses of 2nd
+	   Ave north of B St are inside the B St stroke, and 2nd Ave is named. So a named street's house also needs
 	   its own block marked past the corner: half of it, or an unbroken stretch longer than the corner spill (spillM: the
 	   widening plus half a stroke). Without run/spillM, or a house with no segment, the rule is as before.
 	   The half-covered rule takes the same care: its marked stretch must be longer than the spill too, unless the
@@ -422,7 +422,7 @@
 			if (a.lat == null) { a.selected = false; return; }
 			var p = o.inv(a.lat, a.lng), inMark = o.hit(p[0], p[1]);
 			var known = a.seg != null && cover[a.seg] != null, along = known ? cover[a.seg] >= 0.5 : true;
-			// …and the half must be more than the corner spill: a short block BETWEEN two highlighted streets is half
+			// …and the half must be more than the corner spill: a short block BETWEEN two marked streets is half
 			// covered by the two spills alone. A dead end marked to its end is a court the reader missed.
 			if (along && known && o.run && o.spillM > 0 && o.run[a.seg] != null && !(o.run[a.seg] > o.spillM)) { along = !!(o.dead && o.dead[a.seg] && cover[a.seg] >= 0.9); }
 			var key = a.street_key || '';
@@ -434,16 +434,19 @@
 		return n;
 	}
 
-	/* ------------------------------------------------------------ the ZIP (the first real sheet came out under a ZIP
-	   remembered from the route before, in another city, so none of its intersections were found)
-	   A ZIP the reader is sure of replaces any remembered one. A guess it is unsure of is not used on a stack of sheets
+	/* ------------------------------------------------------------ the ZIP
+	   Under a ZIP remembered from a route in another city none of a sheet's intersections is found, so a ZIP the reader
+	   is sure of replaces any remembered one. A guess it is unsure of is not used on a stack of sheets
 	   (the map is searched instead); the one-photo form takes it only when it has nothing else. ZIP+4 is cut to five.
-	   Returns {zip, note}. */
-	function zipFor(current, guess, confidence, isSheet) {
-		var g = String(guess || '').replace(/\D/g, '').slice(0, 5), cur = String(current || '').replace(/\D/g, '').slice(0, 5);
+	   pc says how the country writes a code (app.js, PC); without it a code is a ZIP. Returns {zip, note}. */
+	function zipFor(current, guess, confidence, isSheet, pc) {
+		var other = pc && !pc.take;
+		function read(v) { v = String(v || ''); return other ? v.toUpperCase().trim() : v.replace(/\D/g, '').slice(0, 5); }
+		function bare(v) { return v.replace(/[^A-Z0-9]/g, ''); }
+		var g = read(guess), cur = read(current), whole = other ? new RegExp(pc.re).test(g) : g.length === 5;
 		var sure = !!confidence && confidence !== 'low';
-		if (g.length === 5 && sure && g !== cur) { return { zip: g, note: 'ZIP ' + g + ' read off the map' + (cur ? ' (not ' + cur + ')' : '') }; }
-		if (g.length === 5 && !cur && !isSheet && guess) { return { zip: g, note: '' }; }
+		if (whole && sure && bare(g) !== bare(cur)) { return { zip: g, note: (other ? pc.word.charAt(0).toUpperCase() + pc.word.slice(1) : 'ZIP') + ' ' + g + ' read off the map' + (cur ? ' (not ' + cur + ')' : '') }; }
+		if (whole && !cur && !isSheet && guess) { return { zip: g, note: '' }; }
 		return { zip: cur, note: '' };
 	}
 
@@ -453,7 +456,7 @@
 		var lines = [], runs = {};
 		(list || []).forEach(function (n) {
 			var s = String(n == null ? '' : n).trim(); if (!s) { return; }
-			var m = /^(.+?): ZIP (\d+) had no match; used (\d+)\.?$/.exec(s);
+			var m = /^(.+?): ZIP ([A-Z\d][A-Z\d -]*) had no match; used ([A-Z\d][A-Z\d -]*)\.?$/.exec(s);
 			if (m) {
 				var k = m[2] + '>' + m[3];
 				if (!runs[k]) { runs[k] = { from: m[2], to: m[3], n: 0, at: lines.length }; lines.push(null); }

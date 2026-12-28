@@ -12,7 +12,7 @@
  *     role, no capability — so ONE call sits on a POST, an admin save and a chat marker
  *     without three rule copies.
  *   - FAIL-OPEN. An unreadable prior total ($prior === null) is NOT evidence of a hazard
- *     (honest output read in the forgotten direction): the write proceeds.
+ *     (nobody can say what would be lost): the write proceeds.
  *   - FILTER ESCAPE, NEVER A ROLE. The escape hatch is `zdz_allow_zero_regression`,
  *     a filter defaulting false.
  *   - INVOICES ARE EXEMPT. They append a revision, never replace lines — callers simply
@@ -20,7 +20,6 @@
  *
  * Shared by the estimate create + update + chat paths.
  *
- * @since   1.2.0
  * @package Zorderz
  */
 
@@ -74,8 +73,6 @@ class Zdz_Doc_Guard {
 	 *   - a top-level amount/total (an object-level figure the provider reports), OR
 	 *   - the sum over line items of unit_cost['amount'] × qty (the WIRE line shape).
 	 * Returns null when nothing readable is present — which drives the guard fail-open.
-	 *
-	 * A1 discipline: unit_cost is read as a nested member, never cast as an array.
 	 *
 	 * @param array $provider_payload
 	 * @return float|null
@@ -138,29 +135,20 @@ class Zdz_Doc_Guard {
 		return $sum;
 	}
 
-	/* ---- wording ([IDENTITY→voice] with a neutral Core default) ---- */
+	/* ---- wording ---- */
 
 	/** The refusal message, quoting both figures. Overridable via the voice filter. */
 	private static function refusal_message( float $prior_total, float $new_total, array $ctx ): string {
 		$default = sprintf(
-			'This would take the document from %s to %s. Nothing was written. Add pricing, or create a $0 stub deliberately if that is intended.',
+			'This would take the document from %s to %s. Nothing was written. Add pricing, or start a new document without prices if that is what you want.',
 			self::money( $prior_total ),
 			self::money( $new_total )
 		);
 		return (string) apply_filters( 'zdz_doc_guard_refusal_message', $default, $prior_total, $new_total, $ctx );
 	}
 
-	/** Format a money figure with the tenant currency sigil (defaults to "$0.00"). */
+	/** A figure in the business's own currency and number format ("$0.00"). */
 	private static function money( float $v ): string {
-		$sigil = '$';
-		$dec   = '.';
-		$thou  = ',';
-		if ( class_exists( 'ZDZ_Answer_Authority' ) && method_exists( 'ZDZ_Answer_Authority', 'currency' ) ) {
-			$c     = (array) ZDZ_Answer_Authority::currency();
-			$sigil = (string) ( $c['sigil'] ?? $sigil );
-			$dec   = (string) ( $c['decimal'] ?? $dec );
-			$thou  = (string) ( $c['thousands'] ?? $thou );
-		}
-		return $sigil . number_format( $v, 2, $dec, $thou );
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( $v ) : '$' . number_format( $v, 2 );
 	}
 }

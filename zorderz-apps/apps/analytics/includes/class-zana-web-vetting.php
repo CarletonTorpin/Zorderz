@@ -121,7 +121,7 @@ class ZANA_Web_Vetting {
 		return $last2;
 	}
 
-	/** The name part of a site's domain, letters and digits only: example-co.com → exampleco. */
+	/** The name part of a site's domain, letters and digits only: example-co.example → exampleco. */
 	public static function owner_label( $domain ): string {
 		$d = self::registrable_domain( $domain );
 		if ( '' === $d ) {
@@ -225,7 +225,7 @@ class ZANA_Web_Vetting {
 	 */
 	public static function extract_figures( $text ): array {
 		$out = array();
-		if ( ! preg_match_all( '/(\$\s*)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(%|percent\b)?/i', (string) $text, $m, PREG_SET_ORDER ) ) {
+		if ( ! preg_match_all( '/(\p{Sc}\s*)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(%|percent\b)?/iu', (string) $text, $m, PREG_SET_ORDER ) ) {
 			return $out;
 		}
 		foreach ( $m as $g ) {
@@ -382,13 +382,13 @@ class ZANA_Web_Vetting {
 				$url = self::clean_url( is_array( $s ) ? ( $s['url'] ?? '' ) : $s );
 				if ( '' !== $url ) {
 					$quote = is_array( $s ) && is_scalar( $s['quote'] ?? null ) ? trim( (string) $s['quote'] ) : '';
-					$src[] = array( 'url' => $url, 'quote' => substr( $quote, 0, 600 ) );
+					$src[] = array( 'url' => $url, 'quote' => mb_substr( $quote, 0, 600 ) );
 				}
 			}
 			$out[] = array(
 				'id'      => count( $out ) + 1,
 				'claim'   => $claim,
-				'subject' => substr( trim( is_scalar( $c['subject'] ?? null ) ? (string) $c['subject'] : '' ), 0, 80 ),
+				'subject' => mb_substr( trim( is_scalar( $c['subject'] ?? null ) ? (string) $c['subject'] : '' ), 0, 80 ),
 				'figures' => self::extract_figures( $claim ),
 				'sources' => array_slice( $src, 0, 4 ),
 			);
@@ -397,16 +397,6 @@ class ZANA_Web_Vetting {
 			}
 		}
 		return $out;
-	}
-
-	/** True only for a well-formed EMPTY list ([] or {"claims":[]}): anything else is a listing that failed. */
-	public static function is_empty_claim_list( $text ): bool {
-		$t = trim( (string) preg_replace( '/^```(?:json)?|```$/m', '', (string) $text ) );
-		$j = json_decode( $t, true );
-		if ( array() === $j ) {
-			return true;
-		}
-		return is_array( $j ) && array_key_exists( 'claims', $j ) && array() === $j['claims'] && 1 === count( $j );
 	}
 
 	/** What a second search found for a claim: [{ url, quote, value, stance supports|contradicts }], eight at most. */
@@ -430,8 +420,8 @@ class ZANA_Web_Vetting {
 			$stance = strtolower( is_scalar( $e['stance'] ?? null ) ? (string) $e['stance'] : 'supports' );
 			$out[]  = array(
 				'url'    => $url,
-				'quote'  => substr( trim( is_scalar( $e['quote'] ?? null ) ? (string) $e['quote'] : '' ), 0, 600 ),
-				'value'  => substr( trim( is_scalar( $e['value'] ?? null ) ? (string) $e['value'] : '' ), 0, 200 ),
+				'quote'  => mb_substr( trim( is_scalar( $e['quote'] ?? null ) ? (string) $e['quote'] : '' ), 0, 600 ),
+				'value'  => mb_substr( trim( is_scalar( $e['value'] ?? null ) ? (string) $e['value'] : '' ), 0, 200 ),
 				'stance' => 'contradicts' === $stance ? 'contradicts' : 'supports',
 			);
 			if ( count( $out ) >= 8 ) {

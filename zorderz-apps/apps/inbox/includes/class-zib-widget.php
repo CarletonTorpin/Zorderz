@@ -1,6 +1,6 @@
 <?php
 /**
- * ZIB_Widget — the inline "Connected Email" card (P0 UI).
+ * ZIB_Widget — the inline "Connected Email" card.
  *
  * Registers Inbox as a dashboard inline-widget app (bridge_type
  * 'inline_widget') and renders a small card the current user manages their OWN
@@ -9,10 +9,9 @@
  * mailbox" opt-in. The card shell is server-rendered; assets/js/zib-connections.js
  * fills it from GET the connection route.
  *
- * KIOSK: the widget renders nothing for the read-only kiosk — mail is
+ * SHARED DEVICE: the widget renders nothing for it — mail is
  * personal, and Inbox has no read-only seat.
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -27,13 +26,13 @@ class ZIB_Widget {
 
 		// MUST run inside after_setup_theme — the theme interface ZIB_App
 		// implements isn't defined earlier (plugins_loaded fires before the
-		// theme's functions.php is even loaded). Mirrors the house pattern.
+		// theme's functions.php is even loaded).
 		add_action( 'after_setup_theme', function () {
 			add_filter( 'zdz_register_apps', array( __CLASS__, 'register_app' ) );
 		} );
 	}
 
-	/** Only render for a logged-in, non-kiosk, feature-enabled user. */
+	/** Drawn for a signed-in person, never on the shared device, while the feature is on. */
 	public static function should_render(): bool {
 		return is_user_logged_in()
 			&& zib_user_has_access()
@@ -79,11 +78,9 @@ class ZIB_Widget {
 	/**
 	 * The card shell — JS populates it from the REST connection state.
 	 *
-	 * Config (rest URL, nonce, start URL, mode options) is baked into
-	 * data-attributes on the element, NOT relied upon from wp_localize_script —
-	 * a JS optimizer (NitroPack) can strip or reorder an injected inline
-	 * `var zibCfg`, but it cannot rewrite these attributes. The script reads
-	 * from here first and falls back to window.zibCfg.
+	 * Config (rest URL, nonce, start URL, mode options) is written as data-attributes on the element: a page
+	 * optimizer may strip or reorder an inline `var zibCfg`, never these. The script reads them first and
+	 * falls back to window.zibCfg.
 	 */
 	public static function render_card_shell(): string {
 		$labels = array(
@@ -126,17 +123,13 @@ class ZIB_Widget {
 	/**
 	 * Register the app tile (widget-only; the icon jumps to the card).
 	 *
-	 * This filter callback runs when the theme ENUMERATES apps — i.e. well
-	 * after the theme has loaded — so the Widget_App_Interface is defined by
-	 * now even though it was not when the plugin first loaded. The app-object
-	 * class lives in its own file and is required lazily, because a file that
-	 * `implements \Zorderz\Widget_App_Interface` fatals if required before
-	 * the interface exists. A partial install (theme absent, or an old theme
-	 * without this interface) declines cleanly — no tile, no error.
+	 * The theme runs this filter when it lists its apps, after it has loaded, so Widget_App_Interface exists here.
+	 * The app object's class is in a file of its own, required only here: a file that implements that interface
+	 * fatals when it is read before the interface exists. Without the interface there is no tile, and no error.
 	 */
 	public static function register_app( $apps ) {
 		if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
-			return $apps; // older/absent theme: no inline-widget tile (harmless)
+			return $apps; // no theme that shows inline apps: no tile
 		}
 		if ( ! class_exists( 'ZIB_App' ) ) {
 			require_once ZIB_PLUGIN_DIR . 'includes/class-zib-app.php';

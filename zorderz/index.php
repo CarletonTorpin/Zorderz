@@ -15,8 +15,14 @@ if ( is_user_logged_in() && file_exists( get_theme_file_path( 'front-page.php' )
 	exit;
 }
 
-// Not logged in — the template_redirect auth check in functions.php
-// normally handles this, but as a safety net show a minimal message.
+// Not signed in: a page the business shows to visitors (ZDZ_Visitor_Door).
+if ( class_exists( 'ZDZ_Visitor_Door' ) && ZDZ_Visitor_Door::opens() ) {
+	include get_theme_file_path( 'public-page.php' );
+	exit;
+}
+
+// Anything else: the sign-in gate in functions.php answers a browser before this. A program that asks for JSON
+// comes here and is told no more than this.
 get_header();
 ?>
 <div style="padding: 2rem; text-align: center;">

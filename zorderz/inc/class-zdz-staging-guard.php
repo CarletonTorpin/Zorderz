@@ -386,7 +386,7 @@ final class ZDZ_Staging_Guard {
 		$bar->add_node( array(
 			'id'    => 'zdz-staging-guard',
 			'title' => esc_html__( 'STAGING GUARD ON', 'zorderz' ),
-			'meta'  => array( 'title' => __( 'E-mail, outbound writes and background jobs are blocked on this copy.', 'zorderz' ) ),
+			'meta'  => array( 'title' => __( 'Email, outbound writes and background jobs are blocked on this copy.', 'zorderz' ) ),
 		) );
 	}
 
@@ -409,7 +409,7 @@ final class ZDZ_Staging_Guard {
 		}
 		$st = self::status();
 		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'The staging guard is on', 'zorderz' ) . '</strong>: ' . esc_html( self::reason_text( $st['reason'] ) ) . ' '
-			. esc_html__( 'E-mail, outbound writes (billing, CRM, Microsoft, Google, Stripe, SMS, push) and background jobs are blocked. Each blocked attempt is written to the PHP error log with the prefix [zdz-staging-guard].', 'zorderz' ) . '</p>';
+			. esc_html__( 'Email, outbound writes (billing, CRM, Microsoft, Google, Stripe, SMS, push) and background jobs are blocked. Each blocked attempt is written to the PHP error log with the prefix [zdz-staging-guard].', 'zorderz' ) . '</p>';
 		if ( 'copy' === $st['reason'] ) {
 			$pin = self::pin();
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><p>';
@@ -433,6 +433,6 @@ final class ZDZ_Staging_Guard {
 			return; // switched off on the live site itself: nothing to warn about
 		}
 		echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'The staging guard is switched off', 'zorderz' ) . '</strong> '
-			. esc_html__( '(ZDZ_STAGING_GUARD is off in wp-config.php) on a site that is not the recorded live site. E-mail, provider writes and background jobs here reach real customers.', 'zorderz' ) . '</p></div>';
+			. esc_html__( '(ZDZ_STAGING_GUARD is off in wp-config.php) on a site that is not the recorded live site. Email, provider writes and background jobs here reach real customers.', 'zorderz' ) . '</p></div>';
 	}
 }

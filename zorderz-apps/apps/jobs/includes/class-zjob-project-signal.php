@@ -12,7 +12,7 @@
  *   a Projects-specific ranking column. The signal is a Projects concept, so it lives in a
  *   Projects-owned side table keyed 1:1 to the project's work_item id.
  *
- * THE CLOCK INVARIANT (B4): the signal has its own `signal_at`, NEVER the work item's
+ * THE CLOCK INVARIANT: the signal has its own `signal_at`, NEVER the work item's
  * `updated_at`/`state_since`. Writing an ordering column off a general-purpose "touched"
  * timestamp is exactly how a cache silently reorders every surface each pass. `signal_at`
  * moves only when compute_signal() actually ran.
@@ -29,9 +29,8 @@ if ( ! class_exists( 'Zjob_Project_Signal' ) ) {
 	class Zjob_Project_Signal {
 
 		/**
-		 * Bump when the facet schema changes. 1.0.1 quotes the `signal` column: SIGNAL is a
-		 * reserved word in MySQL and MariaDB, so the 1.0.0 definition never created the table
-		 * there. The new number makes those sites try again.
+		 * Bump when the facet's table changes. The `signal` column is quoted wherever it is named:
+		 * SIGNAL is a reserved word in MySQL and MariaDB.
 		 */
 		const DB_VERSION        = '1.0.1';
 		const DB_VERSION_OPTION = 'zjob_project_signal_db_version';
@@ -75,7 +74,7 @@ if ( ! class_exists( 'Zjob_Project_Signal' ) ) {
 		public static function schema_sql( string $table, string $charset ): string {
 			return "CREATE TABLE {$table} (
 				project_id VARCHAR(26) NOT NULL,
-				`signal` INT NOT NULL DEFAULT 0,
+				`signal` INT(11) NOT NULL DEFAULT 0,
 				signal_at DATETIME NULL DEFAULT NULL,
 				reasons_json LONGTEXT NULL DEFAULT NULL,
 				PRIMARY KEY  (project_id),

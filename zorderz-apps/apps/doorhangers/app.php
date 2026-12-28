@@ -4,8 +4,8 @@
  * Description: Door-hanger routes: plan an area on the map, walk it with GPS ticking off houses, log the walk with
  *   weather and neighborhood context, look an address up ("did they get a hanger?"), digitize old screenshots and
  *   paper maps (a stack of photos or a PDF of printed route sheets, each read and lined up with the street map),
- *   cross-check a person's CRM customers, export. Ships with NO business data: no areas, no walkers, no offer.
- * Version:     1.0.1
+ *   cross-check a person's CRM customers, export.
+ * Version:     1.2.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -15,15 +15,22 @@
  * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin. It registers with the theme
  * through the `zdz_register_apps` filter on after_setup_theme and declines cleanly when the theme is absent.
  *
- * WHAT IS THE BUSINESS'S TO SET (Core ships each one empty or neutral):
+ * WHAT IS THE BUSINESS'S TO SET (each one is empty, or a plain starting value, until then):
  *   - The area it works in: city, state/region and county default to the Business Profile address; the map opens on
  *     the `map_center` setting, else on the Business Profile address (rounded to about a kilometre), else on a world
  *     view. Pack: territories.yml `canvassing.default_area`, `canvassing.map_center`.
  *   - Where house addresses come from: a regional GIS address layer (`zdh_address_source`, see ZDH_Geo), else the open
- *     street map. Pack: territories.yml `canvassing.address_source`.
- *   - Hazard map layers for the walk log (`zdh_hazard_layers`). Pack: territories.yml `canvassing.hazard_layers`.
+ *     street map; and what the region's own road codes mean (`road_kinds`, `busy_classes`). Pack: territories.yml
+ *     `canvassing.address_source`.
+ *   - Hazard map layers for the walk log (`zdh_hazard_layers`), and what the screen calls a zone and a past event
+ *     (`zdh_hazard_names`). Pack: territories.yml `canvassing.hazard_layers`, `canvassing.hazard_names`.
  *   - The service the hanger advertises and the hanger types. Pack: catalog.yml `canvassing.service`, `.hanger_types`.
  *   - The walking pace and re-visit numbers below are starting values. Pack: rules.yml `canvassing.*`.
+ *   - What the marks on its maps mean, for the reader. Pack: rules.yml `canvassing.map_key`.
+ *   - When its schools and places of worship are busy (ZDH_Walk_Rules). Pack: rules.yml `canvassing.school_*`,
+ *     `canvassing.worship_hours`.
+ * What each street is like to walk (hills, schools, sidewalks) and how many customers live on a private street come from
+ * the business's own Charts hub, when it has one; without it a walk is planned as if flat and says nothing about either.
  *
  * SAFETY FLOORS (a business may narrow them, never widen them):
  *   - A house with a "No Soliciting" sign is never on a route, never ticked, never in a list a route is made from.
@@ -37,32 +44,40 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZDH_VERSION', '1.0.1' );
-define( 'ZDH_DB_VERSION', '1.0.0' );         // the schema's own number; bump when create_tables() changes
+define( 'ZDH_VERSION', '1.2.0' );
+define( 'ZDH_DB_VERSION', '1.3.0' );         // the schema's own number; bump when create_tables() changes
 define( 'ZDH_APP_ID', 'doorhangers' );       // the app id the theme knows (tiles, access, groups, capabilities)
 define( 'ZDH_MAPLIBRE_REL', '5.24.0' );      // assets/vendor/maplibre/maplibre-gl.js (+ leaflet-maplibre-gl.js 0.1.4)
 define( 'ZDH_FILE', __FILE__ );
 define( 'ZDH_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZDH_URL', plugin_dir_url( __FILE__ ) );
 
-require_once ZDH_DIR . 'includes/class-zdh-db.php';
-require_once ZDH_DIR . 'includes/class-zdh-geo.php';
-require_once ZDH_DIR . 'includes/class-zdh-local.php';
-require_once ZDH_DIR . 'includes/class-zdh-llm.php';
-require_once ZDH_DIR . 'includes/class-zdh-enrich.php';
-require_once ZDH_DIR . 'includes/class-zdh-nutshell.php';
-require_once ZDH_DIR . 'includes/class-zdh-import.php';
-require_once ZDH_DIR . 'includes/class-zdh-nosolicit.php';
-require_once ZDH_DIR . 'includes/class-zdh-plan.php';
-require_once ZDH_DIR . 'includes/class-zdh-bridge.php';
-require_once ZDH_DIR . 'includes/class-zdh-area.php';
-require_once ZDH_DIR . 'includes/class-zdh-rest.php';
-require_once ZDH_DIR . 'includes/class-zdh-sealed.php';
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-db.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-geo.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-local.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-llm.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-enrich.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-nutshell.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-import.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-nosolicit.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-gates.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-walk-facts.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-walk-rules.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-plan.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-bridge.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-area.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-mkt.php' );
+ZDH_Mkt::boot();
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-rest.php' );
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-sealed.php' );
 ZDH_Sealed::boot();
+zdz_app_file( ZDH_DIR . 'includes/class-zdh-pack.php' );
+add_filter( 'zdz_identity_pack_consumers', array( 'ZDH_Pack', 'register' ) );
 
 /* -------------------------------------------------------------------------
- * Settings. No key lives here: the AI key and the CRM login are the platform's (Zorderz -> Settings). No role list:
+ * Settings. No key lives here: the AI key and the CRM login are the platform's (Zorderz -> Credentials). No role list:
  * the theme decides who holds the app. No page, no password, no layout switch.
  * ---------------------------------------------------------------------- */
 
@@ -79,8 +94,8 @@ function zdh_default_settings() {
 		'osm_fallback'   => 1,      // ask the open street map when no regional address layer answers
 		'revisit_days'   => 90,
 		'auto_radius_m'  => 25,
-		'walk_size'      => 60,
-		'walk_rate'      => 40,
+		'walk_size'      => 50,
+		'walk_rate'      => 50,
 		'route_style'    => 'loop',
 		'nutshell_user'  => '',     // the site default CRM user for the cross-check ("12-users"); a person's own wins
 		'nutshell_user_name' => '',
@@ -166,6 +181,12 @@ function zdh_area_defaults() {
 		'county' => $county,
 		'zip'    => zdh_profile( 'contact.address.postal' ),
 	);
+}
+
+/** A state or region as it is kept: a code in capitals ("nd" -> "ND"), a name as it is written, never cut ("North Dakota"). */
+function zdh_state_text( $v ) {
+	$v = trim( sanitize_text_field( (string) $v ) );
+	return mb_strlen( $v ) <= 3 ? mb_strtoupper( $v ) : mb_substr( $v, 0, 60 );
 }
 
 /**
@@ -300,6 +321,9 @@ function zdh_people() {
 	}
 	$out   = array();
 	$users = get_users( array( 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 200 ) );
+	if ( function_exists( 'zdz_people_ready' ) ) {
+		zdz_people_ready( $users );
+	}
 	foreach ( $users as $u ) {
 		$uid = (int) $u->ID;
 		if ( ! zdh_user_can_use( $uid ) ) {
@@ -338,6 +362,10 @@ add_action( 'plugins_loaded', 'zdh_maybe_upgrade' );
 
 /** The vision job: a WP-Cron single event, never a public route. */
 add_action( 'zdh_run_vision_job', array( 'ZDH_REST', 'run_job_cron' ) );
+add_filter( 'zdz_outside_ai_towns', static function ( $list ) {   // the towns of the canvassing area are towns the business works in
+	return array_merge( is_array( $list ) ? $list : array(), class_exists( 'ZDH_DB' ) ? array_map( 'ucwords', ZDH_DB::known_places() ) : array() );
+} );
+add_filter( 'zdz_team_file_ids', array( 'ZDH_REST', 'team_files' ), 10, 2 );   // the screenshots are the team's own files
 
 /* -------------------------------------------------------------------------
  * The theme's seams: the app itself.
@@ -404,6 +432,15 @@ function zdh_register_shared_scripts() {
 }
 add_action( 'init', 'zdh_register_shared_scripts' );
 
+/** The school days and hours the business states, printed before walks.js on a page that loads it (this app's or another's). */
+function zdh_print_walk_rules() {
+	$rules = wp_script_is( 'zdh-walks', 'enqueued' ) ? ZDH_Walk_Rules::inline_script() : '';
+	if ( '' !== $rules ) {
+		wp_add_inline_script( 'zdh-walks', $rules, 'before' );
+	}
+}
+add_action( 'wp_print_footer_scripts', 'zdh_print_walk_rules', 1 ); // before the footer's scripts themselves are printed
+
 /**
  * The PDF reader (pdf.js, library and worker) for scanned route maps: the one copy the apps bundle ships, kept by the
  * Estimates app (its vendor/pdfjs README names the version; the Knowledge app's viewer reads the same copy). Both files
@@ -455,8 +492,11 @@ function zdh_enqueue_app( $user_id ) {
 	zdh_register_shared_scripts();
 	wp_enqueue_script( 'zdh-walks' ); // planWalks, shared with the Route Planner
 	$deps[] = 'zdh-walks';
-	wp_enqueue_script( 'zdh-sealed-show', ZDH_URL . 'assets/zdz-sealed-show.js', array(), ZDH_VERSION, true ); // Show code (shared; the first copy loaded wins)
-	$deps[] = 'zdh-sealed-show';
+	wp_enqueue_script( 'zdh-field', ZDH_URL . 'assets/field.js', array( 'zdh-walks' ), ZDH_VERSION, true ); // a walk's decisions: gates, sides of the street, signs, the finish
+	$deps[] = 'zdh-field';
+	if ( class_exists( 'ZDZ_Sealed' ) && method_exists( 'ZDZ_Sealed', 'show_script' ) ) {
+		$deps[] = ZDZ_Sealed::show_script(); // Show code
+	}
 	wp_enqueue_script( 'zdh-app', ZDH_URL . 'assets/app.js', $deps, ZDH_VERSION, true );
 
 	$user = get_userdata( (int) $user_id );
@@ -473,9 +513,11 @@ function zdh_enqueue_app( $user_id ) {
 		'defaultCity'   => $area['city'],
 		'defaultState'  => $area['state'],
 		'county'        => $area['county'],
-		'zipHint'       => preg_replace( '/[^0-9]/', '', (string) $area['zip'] ), // the Business Profile's postal code as the box's hint
+		'zipHint'       => ZDZ_Postcode::kept( $area['zip'] ), // the Business Profile's postal code as the box's hint
+		'postcode'      => ZDZ_Postcode::for_js(), // how the country writes one, and what the business calls it
 		'mapCenter'     => array( 'point' => zdh_map_center() ), // nested so null stays null
 		'areaSource'    => ZDH_Geo::source_label(),
+		'hazard'        => ZDH_Geo::hazard_names(),
 		'llmReady'      => ZDH_LLM::ready() ? '1' : '',
 		'model'         => ZDH_LLM::model(),
 		'leafletImages' => $v . 'leaflet/images/',
@@ -497,7 +539,7 @@ function zdh_enqueue_app( $user_id ) {
 
 /* -------------------------------------------------------------------------
  * Zorderz -> Doorhangers (wp-admin): the app's own numbers, the import, the connection check, the phone reports.
- * No key box: the AI key and the CRM login are on Zorderz -> Settings.
+ * No key box: the AI key and the CRM login are on Zorderz -> Credentials.
  * ---------------------------------------------------------------------- */
 
 add_action( 'admin_menu', function () {
@@ -513,6 +555,10 @@ add_action( 'admin_init', function () {
 	register_setting( 'zdh', ZDH_Geo::SOURCE_OPTION, array(
 		'type'              => 'array',
 		'sanitize_callback' => array( 'ZDH_Geo', 'sanitize_source_input' ),
+	) );
+	register_setting( 'zdh', ZDH_Walk_Rules::OPTION, array(
+		'type'              => 'array',
+		'sanitize_callback' => array( 'ZDH_Walk_Rules', 'sanitize_input' ),
 	) );
 } );
 
@@ -536,8 +582,13 @@ function zdh_sanitize_settings( $in ) {
 		}
 	}
 	if ( isset( $in['map_center'] ) ) {
-		$pt                = zdh_parse_point( (string) $in['map_center'] );
-		$out['map_center'] = $pt ? $pt[0] . ',' . $pt[1] : '';
+		$typed = trim( (string) $in['map_center'] );
+		$pt    = zdh_parse_point( $typed );
+		if ( $pt || '' === $typed ) {
+			$out['map_center'] = $pt ? $pt[0] . ',' . $pt[1] : '';
+		} elseif ( function_exists( 'add_settings_error' ) ) {   // not a place: the stored one stays
+			add_settings_error( 'zdh_settings', 'zdh_map_center', __( 'Map opens at: this is not a latitude and a longitude, so it was not changed. Type it like 40.7128, -74.0060.', 'zorderz' ) );
+		}
 	}
 	// a cleared or non-numeric number box keeps the stored value
 	foreach ( array( 'revisit_days' => array( 0, 730 ), 'auto_radius_m' => array( 8, 80 ), 'walk_size' => array( 5, 500 ), 'walk_rate' => array( 5, 300 ) ) as $k => $r ) {
@@ -545,10 +596,11 @@ function zdh_sanitize_settings( $in ) {
 		if ( null !== $v ) { $out[ $k ] = max( $r[0], min( $r[1], (int) $v ) ); }
 	}
 	if ( isset( $in['route_style'] ) ) { $out['route_style'] = 'street' === $in['route_style'] ? 'street' : 'loop'; }
-	$v = zdh_num_in( $in, 'pace_drive_mph' );
-	if ( null !== $v ) { $out['pace_drive_mph'] = round( max( 3.0, min( 30.0, $v ) ), 1 ); }
-	$v = zdh_num_in( $in, 'pace_walk_mph' );
-	if ( null !== $v ) { $out['pace_walk_mph'] = round( max( 1.0, min( 29.5, $v ) ), 1 ); }
+	$per = 'metric' === ( $in['pace_units'] ?? '' ) ? 1.609344 : 1;   // typed in km/h, kept in mph; a box left as it was shown keeps what was stored
+	foreach ( array( 'pace_drive_mph' => array( 3.0, 30.0 ), 'pace_walk_mph' => array( 1.0, 29.5 ) ) as $k => $r ) {
+		$v = zdh_num_in( $in, $k );
+		if ( null !== $v && ( 1 === $per || abs( $v - round( $cur[ $k ] * $per, 1 ) ) > 0.001 ) ) { $out[ $k ] = round( max( $r[0], min( $r[1], $v / $per ) ), 1 ); }
+	}
 	if ( $out['pace_walk_mph'] >= $out['pace_drive_mph'] ) { $out['pace_walk_mph'] = max( 1.0, $out['pace_drive_mph'] - 0.5 ); }
 	foreach ( array( 'pace_drive_s' => array( 5, 120 ), 'pace_walk_s' => array( 5, 120 ), 'pace_acc_m' => array( 5, 50 ), 'pace_jump_m' => array( 100, 2000 ) ) as $k => $r ) {
 		$v = zdh_num_in( $in, $k );
@@ -560,7 +612,7 @@ function zdh_sanitize_settings( $in ) {
 			$out[ $box ] = empty( $in[ $box ] ) ? 0 : 1;
 		}
 	}
-	if ( isset( $in['paper_key'] ) ) { $out['paper_key'] = substr( sanitize_textarea_field( $in['paper_key'] ), 0, 2000 ); }
+	if ( isset( $in['paper_key'] ) ) { $out['paper_key'] = mb_substr( sanitize_textarea_field( $in['paper_key'] ), 0, 2000 ); }
 	if ( isset( $in['hanger_types'] ) ) { $out['hanger_types'] = sanitize_textarea_field( $in['hanger_types'] ); }
 	$ns_before = $cur['nutshell_user'];
 	if ( isset( $in['nutshell_user'] ) ) {
@@ -597,6 +649,7 @@ function zdh_settings_page() {
 	?>
 	<div class="wrap">
 		<h1><?php esc_html_e( 'Doorhangers', 'zorderz' ); ?></h1>
+		<?php settings_errors(); // "Settings saved.", or why something was not ?>
 		<p><?php esc_html_e( 'The app is on the home screen of everyone who holds it. Its keys live on', 'zorderz' ); ?> <a href="<?php echo esc_url( $cred_url ); ?>"><?php esc_html_e( 'the platform\'s credentials page', 'zorderz' ); ?></a>:
 			<?php esc_html_e( 'Ai', 'zorderz' ); ?> <strong><?php echo ZDH_LLM::ready() ? esc_html__( 'set', 'zorderz' ) : esc_html__( 'not set', 'zorderz' ); ?></strong><?php if ( '' !== ZDH_LLM::model() ) : ?> (<?php esc_html_e( 'model', 'zorderz' ); ?> <code><?php echo esc_html( ZDH_LLM::model() ); ?></code>)<?php endif; ?>,
 			<?php esc_html_e( 'CRM', 'zorderz' ); ?> <strong><?php echo ZDH_Nutshell::has_key() ? esc_html__( 'set', 'zorderz' ) : esc_html__( 'not set', 'zorderz' ); ?></strong>.</p>
@@ -636,7 +689,7 @@ function zdh_settings_page() {
 				<tr>
 					<th scope="row"><label for="zdh_radius"><?php esc_html_e( 'Auto-mark radius (meters)', 'zorderz' ); ?></label></th>
 					<td><input type="number" id="zdh_radius" name="zdh_settings[auto_radius_m]" value="<?php echo esc_attr( (int) $s['auto_radius_m'] ); ?>" min="8" max="80" style="width:90px">
-					<p class="description"><?php esc_html_e( 'A house is ticked when the phone comes within this distance of it (25 m covers both sides of a residential street).', 'zorderz' ); ?></p></td>
+					<p class="description"><?php esc_html_e( 'A house is ticked when the phone comes within this distance of it, from its own side of the street. Walked street by street, both sides tick together.', 'zorderz' ); ?></p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="zdh_walk_size"><?php esc_html_e( 'Walks', 'zorderz' ); ?></label></th>
@@ -650,9 +703,10 @@ function zdh_settings_page() {
 				</tr>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'Walking vs. driving', 'zorderz' ); ?></th>
-					<td>
-						<label><?php esc_html_e( 'Driving: faster than', 'zorderz' ); ?> <input type="number" step="0.1" min="3" max="30" name="zdh_settings[pace_drive_mph]" value="<?php echo esc_attr( $s['pace_drive_mph'] ); ?>" style="width:70px"> <?php esc_html_e( 'mph for', 'zorderz' ); ?> <input type="number" min="5" max="120" name="zdh_settings[pace_drive_s]" value="<?php echo esc_attr( (int) $s['pace_drive_s'] ); ?>" style="width:60px"> s</label><br>
-						<label><?php esc_html_e( 'Walking again: slower than', 'zorderz' ); ?> <input type="number" step="0.1" min="1" max="29.5" name="zdh_settings[pace_walk_mph]" value="<?php echo esc_attr( $s['pace_walk_mph'] ); ?>" style="width:70px"> <?php esc_html_e( 'mph for', 'zorderz' ); ?> <input type="number" min="5" max="120" name="zdh_settings[pace_walk_s]" value="<?php echo esc_attr( (int) $s['pace_walk_s'] ); ?>" style="width:60px"> s</label><br>
+					<td><?php $km = class_exists( 'ZDZ_Business_Profile' ) && 'metric' === ZDZ_Business_Profile::units(); ?>
+						<input type="hidden" name="zdh_settings[pace_units]" value="<?php echo $km ? 'metric' : 'us'; ?>">
+						<label><?php esc_html_e( 'Driving: faster than', 'zorderz' ); ?> <input type="number" step="0.1" min="<?php echo $km ? 4.8 : 3; ?>" max="<?php echo $km ? 48.3 : 30; ?>" name="zdh_settings[pace_drive_mph]" value="<?php echo esc_attr( (string) round( $s['pace_drive_mph'] * ( $km ? 1.609344 : 1 ), 1 ) ); ?>" style="width:70px"> <?php echo esc_html( $km ? __( 'km/h for', 'zorderz' ) : __( 'mph for', 'zorderz' ) ); ?> <input type="number" min="5" max="120" name="zdh_settings[pace_drive_s]" value="<?php echo esc_attr( (int) $s['pace_drive_s'] ); ?>" style="width:60px"> s</label><br>
+						<label><?php esc_html_e( 'Walking again: slower than', 'zorderz' ); ?> <input type="number" step="0.1" min="<?php echo $km ? 1.6 : 1; ?>" max="<?php echo $km ? 47.5 : 29.5; ?>" name="zdh_settings[pace_walk_mph]" value="<?php echo esc_attr( (string) round( $s['pace_walk_mph'] * ( $km ? 1.609344 : 1 ), 1 ) ); ?>" style="width:70px"> <?php echo esc_html( $km ? __( 'km/h for', 'zorderz' ) : __( 'mph for', 'zorderz' ) ); ?> <input type="number" min="5" max="120" name="zdh_settings[pace_walk_s]" value="<?php echo esc_attr( (int) $s['pace_walk_s'] ); ?>" style="width:60px"> s</label><br>
 						<label><?php esc_html_e( 'Ignore GPS fixes looser than ±', 'zorderz' ); ?> <input type="number" min="5" max="50" name="zdh_settings[pace_acc_m]" value="<?php echo esc_attr( (int) $s['pace_acc_m'] ); ?>" style="width:60px"> m</label> &nbsp;
 						<label><?php esc_html_e( 'A jump of', 'zorderz' ); ?> <input type="number" min="100" max="2000" name="zdh_settings[pace_jump_m]" value="<?php echo esc_attr( (int) $s['pace_jump_m'] ); ?>" style="width:75px"> <?php esc_html_e( 'm between fixes is driving', 'zorderz' ); ?></label>
 						<p class="description"><?php esc_html_e( 'While the app thinks someone is driving, no house is ticked and the stretch is drawn dashed. The defaults sit just above walking speed; change them after a field test. The walker can always overrule it with I\'m on foot or I\'m driving.', 'zorderz' ); ?></p>
@@ -660,19 +714,36 @@ function zdh_settings_page() {
 				</tr>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'Spoken turns', 'zorderz' ); ?></th>
-					<td><label><input type="checkbox" name="zdh_settings[nav_voice]" value="1" <?php checked( ! empty( $s['nav_voice'] ) ); ?>> <?php esc_html_e( 'Offer spoken turns in pocket mode ("Next block in 200 feet")', 'zorderz' ); ?></label>
+					<td><label><input type="checkbox" name="zdh_settings[nav_voice]" value="1" <?php checked( ! empty( $s['nav_voice'] ) ); ?>> <?php echo esc_html( $km ? __( 'Offer spoken turns in pocket mode ("Next block in 60 meters")', 'zorderz' ) : __( 'Offer spoken turns in pocket mode ("Next block in 200 feet")', 'zorderz' ) ); ?></label>
 					<p class="description"><?php esc_html_e( 'Off by default. When on, each walker still turns it on for their own phone, in pocket mode only.', 'zorderz' ); ?></p></td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="zdh_paper_key"><?php esc_html_e( 'Paper map key', 'zorderz' ); ?></label></th>
-					<td><textarea id="zdh_paper_key" name="zdh_settings[paper_key]" rows="5" class="large-text" placeholder="<?php echo esc_attr( __( 'Yellow highlight = hung door hangers on that street', 'zorderz' ) . "\n" . __( 'X = skipped (no soliciting)', 'zorderz' ) ); ?>"><?php echo esc_textarea( $s['paper_key'] ); ?></textarea>
-					<p class="description"><?php esc_html_e( 'For digitizing old printed route maps: what each highlighter colour and mark means, one per line. The reader follows this key.', 'zorderz' ); ?></p></td>
+					<th scope="row"><label for="zdh_paper_key"><?php esc_html_e( 'Map key', 'zorderz' ); ?></label></th>
+					<td><textarea id="zdh_paper_key" name="zdh_settings[paper_key]" rows="5" class="large-text" placeholder="<?php echo esc_attr( __( 'Green line = walked', 'zorderz' ) . "\n" . __( 'X = skipped', 'zorderz' ) ); ?>"><?php echo esc_textarea( $s['paper_key'] ); ?></textarea>
+					<p class="description"><?php esc_html_e( 'What each color and mark on your marked maps means, one per line. The reader follows this key.', 'zorderz' ); ?></p></td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'School and worship hours', 'zorderz' ); ?></th>
+					<td>
+						<?php $rules = ZDH_Walk_Rules::get(); $opt = ZDH_Walk_Rules::OPTION; ?>
+						<p class="description" style="margin:0 0 8px"><?php esc_html_e( 'For the Route Planner: when your Charts hub knows the schools and places of worship near each street, a route is kept away from a school at its drop-off and pick-up, and from a place of worship while it is busy. An empty box keeps the starting values: school from Monday to Friday, 07:30 to 09:00 and 14:00 to 16:00 at every level, worship on Sunday 08:00 to 13:00. "none" says there are none.', 'zorderz' ); ?></p>
+						<p style="margin:0 0 8px"><label for="zdh_school_days"><?php esc_html_e( 'School days', 'zorderz' ); ?></label><br>
+						<input type="text" id="zdh_school_days" class="regular-text" name="<?php echo esc_attr( $opt ); ?>[weekdays_text]" value="<?php echo esc_attr( ZDH_Walk_Rules::text( 'weekdays', $rules ) ); ?>" placeholder="Mon, Tue, Wed, Thu, Fri"></p>
+						<p style="margin:0 0 8px"><label for="zdh_school_off"><?php esc_html_e( 'Days without school, one a line', 'zorderz' ); ?></label><br>
+						<textarea id="zdh_school_off" rows="5" class="regular-text code" name="<?php echo esc_attr( $opt ); ?>[closed_text]" placeholder="07-01 to 08-20&#10;05-08 observed&#10;3rd Mon 01&#10;4th Thu 11 -1 +1&#10;2026-10-13"><?php echo esc_textarea( ZDH_Walk_Rules::text( 'closed', $rules ) ); ?></textarea><br>
+						<span class="description"><?php esc_html_e( 'Month and day, every year; with a year in front, once. "observed": on a weekend it is kept on the Friday or the Monday. "4th Thu 11 -1 +1": the fourth Thursday of November with the day before and the day after.', 'zorderz' ); ?></span></p>
+						<p style="margin:0 0 8px"><label for="zdh_school_hours"><?php esc_html_e( 'Drop-off and pick-up, one level a line', 'zorderz' ); ?></label><br>
+						<textarea id="zdh_school_hours" rows="4" class="regular-text code" name="<?php echo esc_attr( $opt ); ?>[hours_text]" placeholder="elementary 07:30-09:00, 14:00-16:00&#10;middle 07:30-09:00, 14:00-16:00&#10;high 07:30-09:00, 14:00-16:00&#10;other 07:30-09:00, 14:00-16:00"><?php echo esc_textarea( ZDH_Walk_Rules::text( 'hours', $rules ) ); ?></textarea></p>
+						<p style="margin:0"><label for="zdh_worship"><?php esc_html_e( 'Worship hours, one a line', 'zorderz' ); ?></label><br>
+						<textarea id="zdh_worship" rows="2" class="regular-text code" name="<?php echo esc_attr( $opt ); ?>[worship_text]" placeholder="Sun 08:00-13:00"><?php echo esc_textarea( ZDH_Walk_Rules::text( 'worship', $rules ) ); ?></textarea></p>
+					</td>
 				</tr>
 				<tr>
 					<th scope="row"><?php esc_html_e( 'House addresses', 'zorderz' ); ?></th>
 					<td>
 						<p class="description" style="margin:0 0 6px"><?php echo esc_html( sprintf( __( 'Now: %s.', 'zorderz' ), ZDH_Geo::source_label() ) ); ?> <?php esc_html_e( 'A regional GIS address layer (an ArcGIS feature service of address points, road centerlines and postal areas) is set here as JSON, or by your Identity Pack.', 'zorderz' ); ?></p>
 						<textarea name="<?php echo esc_attr( ZDH_Geo::SOURCE_OPTION ); ?>[json]" rows="8" class="large-text code"><?php echo esc_textarea( (string) $src_json ); ?></textarea>
+						<p class="description" style="margin:6px 0 0"><?php echo esc_html( sprintf( /* translators: %s: the list of road kinds */ __( 'road_kinds says what the region\'s own road codes mean, so busy roads are walked as borders and private streets are flagged: {"code": "kind"}, each kind one of %s. busy_classes lists the road classes that are busy whatever the kind.', 'zorderz' ), implode( ', ', ZDH_Geo::ROAD_KINDS ) ) ); ?></p>
 						<label style="display:block;margin-top:6px"><input type="checkbox" name="zdh_settings[osm_fallback]" value="1" <?php checked( ! empty( $s['osm_fallback'] ) ); ?>> <?php esc_html_e( 'Ask the open street map when the regional layer has no houses there (sends street names and an area to the public map service)', 'zorderz' ); ?></label>
 					</td>
 				</tr>
@@ -691,7 +762,7 @@ function zdh_settings_page() {
 							<?php if ( $s['nutshell_user'] !== '' ) : ?><option value="<?php echo esc_attr( $s['nutshell_user'] ); ?>" selected><?php echo esc_html( $s['nutshell_user_name'] ?: $s['nutshell_user'] ); ?></option><?php endif; ?>
 						</select>
 						<input type="hidden" id="zdh_ns_user_name" name="zdh_settings[nutshell_user_name]" value="<?php echo esc_attr( $s['nutshell_user_name'] ); ?>">
-						<span class="description" id="zdh_ns_user_note"><?php echo ZDH_Nutshell::has_key() ? esc_html__( 'Loading the CRM user list…', 'zorderz' ) : esc_html__( 'Set the CRM login on Zorderz → Settings first.', 'zorderz' ); ?></span>
+						<span class="description" id="zdh_ns_user_note"><?php echo ZDH_Nutshell::has_key() ? esc_html__( 'Loading the CRM user list…', 'zorderz' ) : esc_html__( 'Set the CRM login on Zorderz → Credentials first.', 'zorderz' ); ?></span>
 					</td>
 				</tr>
 			</table>
@@ -743,7 +814,7 @@ function zdh_settings_page() {
 			'armDelete'  => __( 'Press again to delete them all', 'zorderz' ),
 			'deleteAll'  => __( 'Delete all reports', 'zorderz' ),
 			'noUsers'    => __( 'Could not load the user list.', 'zorderz' ),
-			'noUsersKey' => __( 'Could not load the user list (check the login on Zorderz → Settings).', 'zorderz' ),
+			'noUsersKey' => __( 'Could not load the user list (check the login on Zorderz → Credentials).', 'zorderz' ),
 			'usersIn'    => __( 'users in the CRM.', 'zorderz' ),
 			'none'       => __( 'none', 'zorderz' ),
 			'disabled'   => __( 'disabled', 'zorderz' ),

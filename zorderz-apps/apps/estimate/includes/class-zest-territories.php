@@ -34,9 +34,8 @@ if ( ! class_exists( 'ZEST_Territories' ) ) {
 
 	class ZEST_Territories {
 
-		const VERB         = 'territories.route_for';
-		const PREVIEW_VERB = 'territories.preview_route';
-		const MAX_LINES    = 60;
+		const VERB      = 'territories.route_for';
+		const MAX_LINES = 60;
 
 		/** Is a verb registered? Building the registry runs every app's registration, so it is guarded too. */
 		private static function has_verb( string $verb ): bool {
@@ -53,11 +52,15 @@ if ( ! class_exists( 'ZEST_Territories' ) ) {
 		/** The one user whose initials are these (case-insensitive), or 0 when none or several. */
 		public static function user_with_initials( string $ini ): int {
 			$ini = strtoupper( trim( $ini ) );
-			if ( ! preg_match( '/^[A-Z]{2,3}$/', $ini ) ) {
+			if ( ! preg_match( '/^[A-Z]{2,4}$/', $ini ) ) {
 				return 0;
 			}
 			$found = array();
-			foreach ( (array) get_users( array( 'meta_key' => 'zdz_user_initials', 'meta_compare' => 'EXISTS', 'fields' => 'ID', 'number' => 500 ) ) as $id ) {
+			$everybody = (array) get_users( array( 'meta_key' => 'zdz_user_initials', 'meta_compare' => 'EXISTS', 'fields' => 'ID', 'number' => 500 ) );
+			if ( function_exists( 'zdz_people_ready' ) ) {
+				zdz_people_ready( $everybody );
+			}
+			foreach ( $everybody as $id ) {
 				$id = (int) ( is_object( $id ) ? ( $id->ID ?? 0 ) : $id );
 				if ( $id > 0 && strtoupper( trim( (string) get_user_meta( $id, 'zdz_user_initials', true ) ) ) === $ini ) {
 					$found[] = $id;
@@ -112,6 +115,7 @@ if ( ! class_exists( 'ZEST_Territories' ) ) {
 			try {
 				$a = ZDZ_Capabilities::invoke( self::VERB, array(
 					'zip'              => (string) ( $c['zip'] ?? ( $doc['customer_zip'] ?? '' ) ),
+					'city'             => (string) ( $c['city'] ?? '' ),   // read where territories are places
 					'reference'        => $ref,
 					'lines'            => self::lines( $doc ),
 					'default_initials' => $default,
@@ -194,7 +198,7 @@ if ( ! class_exists( 'ZEST_Territories' ) ) {
 			}
 			if ( 'live' === ( $route['mode'] ?? '' ) && (int) ( $route['user_id'] ?? 0 ) > 0 && '' !== $number && class_exists( 'ZEST_DB' ) ) {
 				global $wpdb;
-				$wpdb->update( ZEST_DB::estimates_table(), array( 'salesperson' => substr( $written, 0, 32 ) ), array( 'billing_doc_num' => $number ) );
+				$wpdb->update( ZEST_DB::estimates_table(), array( 'salesperson' => mb_substr( $written, 0, 32 ) ), array( 'billing_doc_num' => $number ) );
 			}
 			try {
 				do_action( 'zest_operator_routed', $decision, $number, $written );

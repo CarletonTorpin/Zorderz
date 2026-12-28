@@ -1,71 +1,45 @@
 /**
- * Zorderz Media - shared controller.
+ * Zorderz Media: the controller of the gallery, the dashboard card and the viewer.
  *
- * requests, toasts, the loader and busy buttons are the theme's kit of parts
- * (ZDZ.ui), and each photo shows its uploader's badge in the lower-right corner.
- * The bulk upload keeps its own XMLHttpRequest, because it shows each file's upload progress and the
- * kit's requests have no progress events.
- *
- * The LIGHTBOX is built around the photo instead of around the chrome.
- * The stage is the full viewport; the top bar and the meta panel float over
- * it, and the meta panel is a collapsed-by-default sheet. A stage squeezed by
- * the chrome left a phone in portrait with wide black borders, small images
- * and no useful zoom. The zoom engine was fine -- the stage was not. The meta
- * panel was a normal-flow flex child running to ~370px of an ~850px viewport,
- * so a portrait photo was being fitted into a landscape-shaped box and
- * pillarboxed. Because zoom scale 1 means "fit", the squeezed stage was also
- * capping how far you could zoom: 4x of an already-shrunken image never reached
- * 1:1 pixels on a 4000px original. Enlarging the fit raises that ceiling by the
- * same ratio, with no change to the zoom maths.
- * Also: real touch double-tap (it previously relied on a synthesised
- * dblclick that touch-action:none suppresses on phones); progressive paint
- * (thumbnail first, original swapped in on decode) instead of staring at an
- * empty stage while 4-8MB streams; an error path for HEIC originals, which
- * every non-Apple browser fails to decode and which used to fail to silent
- * black; a pan re-clamp on load, resize and rotate; and an iOS keyboard inset
- * so the software keyboard cannot cover the note field.
- *
- * (v2.3.3 makes the dashboard WIDGET
- * browsable on its own: a larger first page + a "Load more" button that appends
- * pages in place, so users don't have to open "See All" to see beyond the
- * recent slice. v2.3.0 added the admin-only "All" scope: browse every photo
- * org-wide incl. private; server-enforced admin gate. v2.2.0 added selection
- * mode + delete: granular or bulk, double-confirmed, owner-or-admin.)
+ * Requests, toasts, the loader and busy buttons are the theme's kit of parts (ZDZ.ui). The bulk upload keeps its own
+ * XMLHttpRequest, because it shows each file's upload progress and the kit's requests have no progress events.
  *
  * ONE controller, TWO surfaces:
- *   • window.ZMLMedia.mountWidget(rootEl)      → compact dashboard card
- *   • window.ZMLMedia.mountFullscreen(rootEl)  → roomy #app-body gallery
+ *   • window.ZMLMedia.mountWidget(rootEl)      → the dashboard card: a first page and "Load more"
+ *   • window.ZMLMedia.mountFullscreen(rootEl)  → the full view in #app-body: sections by day, filters, selection
+ * It is loaded on the page itself, so it also runs for the full view, whose markup the theme injects without scripts.
  *
- * Enqueued GLOBALLY on the SPA front page (not injected via innerHTML), so it
- * runs reliably on both surfaces — including the full-screen ajax_html surface,
- * which therefore does NOT depend on the theme reviving #app-body scripts.
+ * EVERYONE FIRST. Both surfaces open on "Everyone": every photo for an administrator, the team's photos for anyone else
+ * (the server decides). A private photo is the exception, so it is the one that carries a mark. Photos are filed by the
+ * DAY they were taken, by the server's own rule and the site's own today. The full view has a row of one-tap filters;
+ * each only narrows what the server already lets this person see. "?zml_photo=<id>" opens one photo, which is where a
+ * notice about a note lands. Delete, one photo or many, asks twice and is for the owner or an administrator.
  *
- * The lightbox is a single shared, top-level layer reused by both surfaces. It
- * is appended to <body> AND uses position:fixed with a very high z-index; on
- * the dashboard there is no transformed ancestor, so fixed positioning behaves
- * correctly (the v1 bug was opening it inside the transformed .app-viewport).
- *
- * Modeled on the iOS Photos mental model: date-section grid, tap to open a
- * viewer, swipe/arrow nav, share/open, in-place notes, and a visibility toggle.
+ * THE VIEWER is one top-level layer for both surfaces, appended to <body>: inside the app's viewport, which has a
+ * transform, position:fixed would not fill the screen. It is built around the photo. The stage is the whole viewport;
+ * the top bar and the details float over it, and the details are a sheet that is closed at first, because "fit" (zoom 1)
+ * is measured against the stage and a stage squeezed by the chrome would shrink every photo and cap the zoom with it.
+ * The thumbnail is painted first and the original swapped in once decoded; an original the browser cannot decode (HEIC
+ * outside Safari) says so; the pan is clamped again on load, resize and rotate; double-tap is detected by hand, because
+ * touch-action:none suppresses the browser's dblclick on phones; and the sheet rises above the iOS keyboard.
  */
 (function () {
   'use strict';
 
   function cfg() { return window.zmlApp || {}; }
   function byId(id) { return document.getElementById(id); }
-  function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : s); return d.innerHTML; }
-  function escAttr(s) { return esc(s).replace(/"/g, '&quot;'); }
-  // Phone tiles must look sharp. A tile on a 3x phone needs ~360 pixels and the thumb is 300; the theme
-  // also offers a 768-pixel thumb, which high-density screens now pick.
+  function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : s); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  function escAttr(s) { return esc(s); }
+  // High-density screens take the theme's 768-pixel thumb: a tile on a 3x phone needs ~360 pixels, and the plain
+  // thumb is 300.
   function thumbSrcset(it) {
     if (!it || !it.thumbnail_2x_url || !it.thumbnail_url) return '';
     return ' srcset="' + escAttr(it.thumbnail_url) + ' 1x, ' + escAttr(it.thumbnail_2x_url) + ' 2x"';
   }
 
-  /* the app now runs on the theme's kit of parts (ZDZ.ui): its
-   * requests, toasts, loader and busy buttons are the kit's, so a 502 page, a timeout or a lost signal
-   * reads as one plain sentence, the same in every app. The kit is looked up when it is used (it loads
-   * in the footer beside this file), and when it is missing the app says so instead of failing silently. */
+  /* With the kit's requests a 502 page, a timeout or a lost signal reads as one plain sentence, the same in every
+   * app. The kit is looked up when it is used (it loads in the footer beside this file); when it is missing the app
+   * says so. */
   var NEEDS_KIT = 'This app needs a newer Zorderz theme. Reload the app.';
   function ui() { return (window.ZDZ && window.ZDZ.ui) ? window.ZDZ.ui : null; }
 
@@ -103,10 +77,19 @@
     return ui() ? ZDZ.ui.loadingHtml(label) : '<div class="zml-empty">' + esc(label) + '</div>';
   }
 
+  /* A private photo is the exception, so it is the one that carries a mark: for its owner, and for an administrator,
+   * who sees it under Everyone. */
+  var LOCK_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+  var PRIVATE_TITLE = 'Private: only its owner and administrators see it';
+  function isPrivate(it) { return !!it && (it.privacy || 'private') === 'private'; }
+  function isPrivateMarked(it) { return isPrivate(it) && !it.is_shared && (it.is_owner || !!cfg().is_admin); }
+  /* "Everyone" is every photo for an administrator and the team's photos for everyone else (the server decides). */
+  function everyoneScope() { return cfg().is_admin ? 'all' : 'team'; }
+
   /* A small badge in the lower-right corner of each photo says who uploaded it. The server sends the
    * uploader's initials only (never an id, name or email); the kit draws that person's badge (their
-   * shape and tone, from zdzData.people). No initials (the shared kiosk, an account without initials,
-   * an older server) means no badge. */
+   * shape and tone, from zdzData.people). No initials (the shared device, an account without initials)
+   * means no badge. */
   function whoBadge(it, cls) {
     var ini = it && it.uploader_initials ? String(it.uploader_initials) : '';
     if (!ini || !ui() || typeof ZDZ.ui.personChip !== 'function') return '';
@@ -115,20 +98,24 @@
 
   /* ── Date grouping (iOS-Photos / Google-Photos style section headers) ──── */
 
-  function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
-
   function parseDate(ds) {
     if (!ds) return null;
     var d = new Date(String(ds).replace(' ', 'T'));
     return isNaN(d.getTime()) ? null : d;
   }
 
-  // compact relative time for the My-Photos card footer. Mirrors
-  // zdz-camera's gallery timeAgo so the two surfaces read identically.
+  // The time stored with a photo is the site's own, without a zone, so "now" is the site's clock too (zdzData.siteOffsetMin,
+  // minutes from UTC): a person in another zone reads the same "5m ago". Without it, this device's clock.
+  function siteNow() {
+    var n = new Date(), off = window.zdzData && window.zdzData.siteOffsetMin;
+    return isFinite(parseInt(off, 10)) ? new Date(n.getTime() + (parseInt(off, 10) + n.getTimezoneOffset()) * 60000) : n;
+  }
+
+  // A short relative time for the card's footer, as the Camera's own gallery says it.
   function timeAgo(ds) {
     var d = parseDate(ds);
     if (!d) return '';
-    var s = Math.floor((new Date() - d) / 1000);
+    var s = Math.floor((siteNow() - d) / 1000);
     if (s < 60) return 'just now';
     if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 86400) return Math.floor(s / 3600) + 'h ago';
@@ -136,19 +123,43 @@
     return d.toLocaleDateString();
   }
 
-  function groupLabel(ds) {
-    var d = parseDate(ds);
-    if (!d) return 'Earlier';
-    var today = startOfDay(new Date());
-    var day = startOfDay(d);
-    var dayMs = 86400000;
-    if (day === today) return 'Today';
-    if (day === today - dayMs) return 'Yesterday';
-    if (day > today - 7 * dayMs) return 'This Week';
-    var now = new Date();
-    if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return 'This Month';
-    if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(undefined, { month: 'long' });
-    return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  // A section is named from the photo's DAY ('YYYY-MM-DD', by the server's one rule, zml_day_of) against the SITE's today
+  // (sent with every list), counted in whole calendar days: never by the device's clock, time zone or daylight saving.
+  function dayNum(ymd) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+    return m ? Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000) : null;
+  }
+  function deviceToday() {   // only when the server sent no today
+    var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  // The time a photo is filed by, by the server's one rule (zml_when_of): the time taken, unless that is no real calendar
+  // time, before 2 Jan 2000, or after the photo was added; then the time added. The tile and the viewer show it.
+  // ('2000-01-02 00:00:00' is ZML_TAKEN_FLOOR in inc/zml-day.php: the two change together.)
+  function itemWhen(it) {
+    var c = String((it && it.created_at) || ''), t = String((it && it.captured_at) || '');
+    var m = /^(\d{4})-(\d{2})-(\d{2}) \d{2}:\d{2}:\d{2}$/.exec(t), real = false;
+    if (m) { var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])); real = d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3]; }
+    return (real && t >= '2000-01-02 00:00:00' && t <= c) ? t : c;
+  }
+  // The photo's day as the server sent it ('day'); failing that, the same rule here.
+  function itemDay(it) {
+    if (it && /^\d{4}-\d{2}-\d{2}$/.test(String(it.day || ''))) return String(it.day);
+    var at = itemWhen(it);
+    return /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : '';
+  }
+  function groupLabel(day, today) {
+    var n = dayNum(day), t = dayNum(today);
+    if (n === null || t === null) return 'Earlier';
+    var ago = t - n;
+    if (ago <= 0) return 'Today';
+    if (ago === 1) return 'Yesterday';
+    if (ago <= 6) return 'This Week';
+    var dy = +day.slice(0, 4), dm = +day.slice(5, 7);
+    if (dy === +today.slice(0, 4) && dm === +today.slice(5, 7)) return 'This Month';
+    var first = new Date(Date.UTC(dy, dm - 1, 1));
+    if (dy === +today.slice(0, 4)) return first.toLocaleDateString(undefined, { month: 'long', timeZone: 'UTC' });
+    return first.toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
   }
 
   function prettyDate(ds) {
@@ -159,12 +170,26 @@
   }
 
   function sourceBadge(item) {
+    var flat = !!(item.d3 && item.d3.flat);   // added though its 3D was gone: never called 3D
+    if (item.media_type === 'spatial_video') return flat ? 'Flat video' : '3D video';
+    if (item.media_type === 'spatial_photo') return flat ? 'Flat photo' : '3D photo';
+    if (item.media_type === 'scan') return '3D scan';
     if (item.media_type === 'video') return 'Video';
     if (item.source_app === 'zdz-sketch-pad') return 'Sketch';
     if (item.source_app === 'zdz-camera') return 'Camera';
     if (item.media_type === 'sketch') return 'Sketch';
     return 'Photo';
   }
+
+  /* What a few items are called together: [ one, many ]. "photo" when that is what they all are, else the kind they
+   * share, else "item". */
+  function nounOf(items) {
+    var kinds = {};
+    (items || []).forEach(function (it) { kinds[isVideo(it) ? 'video' : (sourceBadge(it) === 'Sketch' ? 'sketch' : (it.media_type === 'scan' ? 'item' : 'photo'))] = 1; });
+    var k = Object.keys(kinds), one = k.length > 1 ? 'item' : (k[0] || 'photo');
+    return [one, one === 'sketch' ? 'sketches' : one + 's'];
+  }
+  function capital(word) { return word.charAt(0).toUpperCase() + word.slice(1); }
 
   // "M:SS" from milliseconds (clip duration).
   function fmtDur(ms) {
@@ -173,8 +198,7 @@
     return m + ':' + (s < 10 ? '0' : '') + s;
   }
   function isVideo(item) { return !!(item && (item.is_video || item.media_type === 'video')); }
-  // the lower-right video badge (camcorder glyph + duration) drawn on a
-  // video cell's thumbnail. Empty for photos/sketches.
+  // A clip's badge on its tile (a camcorder and its length). Empty for photos and sketches.
   function videoBadge(item) {
     if (!isVideo(item)) return '';
     var dur = item.duration_ms ? ('<span class="zml-cell-vdur">' + esc(fmtDur(item.duration_ms)) + '</span>') : '';
@@ -183,12 +207,37 @@
       dur +
     '</span>';
   }
+  // A 3D tile says what it is in its corner badge (sourceBadge); this only marks it for the stylesheet.
+  function d3Badge(item) { return item && item.d3 && !item.d3.flat ? '<span class="zml-cell-3d" aria-hidden="true"></span>' : ''; }
+
+  /* ── An account in Privacy View ─────────────────────────────────────────────────────────────
+   * The server says so, and gives it a list of its own: the team's photos with no title, note, place, file name or
+   * person on any of them, and every picture the platform's placeholder. The page then draws nothing that changes
+   * anything and asks for nothing but that list; the server refuses the rest anyway. WordPress writes a true as the
+   * string "1" and a false as "": any word that is not a plain "no" counts, so in doubt the page only looks. */
+  function isPv() {
+    var v = cfg().pv;
+    return v === true || v === 1 || (typeof v === 'string' && v !== '' && v !== '0' && v.toLowerCase() !== 'false');
+  }
+  /* The account may ask a person to show it one picture (never a clip or a document; the platform decides again on every
+   * ask). While that is allowed, the viewer shows the photo's full-size address with zdz_pva=<the ask's number>, the one
+   * address the photo server sends the picture at. Every other address of the photo keeps the placeholder, so when the
+   * approval ends and the viewer goes back to the plain address, no picture is left under an address this page uses. */
+  var PV_ASKABLE = ['photo', 'sketch', 'image'];
+  function pvApproved(it) { return isPv() && !!it && (it._pva | 0) > 0 && !!it.file_url; }
+  function pvSrc(it) {
+    var url = String(it.file_url);
+    return url + (url.indexOf('?') === -1 ? '?' : '&') + 'zdz_pva=' + (it._pva | 0);
+  }
 
   /* ─────────────────────────────────────────────────────────────────────────
    * Surface — a reusable controller for one grid (widget or fullscreen).
    * Each surface owns its own scope/type/paging state and DOM nodes, but they
    * share the single global lightbox.
    * ──────────────────────────────────────────────────────────────────────── */
+
+  /* No filter on. `batch`: one upload's photos, turned on only by that upload's own message. */
+  function noFilters() { return { who: '', notes: false, forme: false, when: '', priv: false, tag: '', here: null, batch: '' }; }
 
   function Surface(opts) {
     this.kind = opts.kind;                 // 'widget' | 'fullscreen'
@@ -199,13 +248,18 @@
     this.pageSize = opts.pageSize || (cfg().pageSize || 40);
     this.grouped = opts.grouped !== false; // widget: false (flat strip), fs: true
 
-    this.scope = opts.scope || 'public';
+    this.scope = opts.scope || everyoneScope();
     this.type = '';
     this.offset = 0;
     this.hasMore = true;
     this.loading = false;
     this.items = [];
     this.io = null;
+
+    /* filters: each only narrows what the server already lets this person see */
+    this.f = noFilters();
+    this.facets = null;      // what this list can offer: { people: [initials], tags: [words] }
+    this.tagsOpen = false;
 
     /* selection mode (granular/bulk delete) */
     this.selectMode = false;
@@ -221,12 +275,13 @@
     if (seg) seg.addEventListener('click', function (e) {
       var btn = e.target.closest('.zml-seg-btn'); if (!btn) return;
       if (btn.dataset.scope === self.scope) return;
-      // the "All" scope is admin-only. The server also enforces this
-      // (downgrades a non-admin to 'public'), and the tab is only rendered for
-      // admins; this is a belt-and-suspenders guard so a stale/injected button
-      // can't drive the client into an unauthorized scope.
+      // Only an administrator's Everyone asks for 'all'; the server decides (anyone else gets 'team').
       if (btn.dataset.scope === 'all' && !cfg().is_admin) return;
       self.scope = btn.dataset.scope;
+      if (!self.privAllowed()) self.f.priv = false;   // "Private" means something only in My Photos or for an administrator
+      if (self.scope === 'mine') self.f.who = '';      // a teammate's badge means nothing among my own photos
+      if (self.scope !== 'mine') self.f.batch = '';    // an upload's photos are my own (they are saved private)
+      self.renderFilters();
       seg.querySelectorAll('.zml-seg-btn').forEach(function (b) {
         var on = b === btn;
         b.classList.toggle('zml-active', on);
@@ -245,6 +300,28 @@
       self.resetAndLoad();
     });
 
+    // "Look further" under a filtered list that has more photos to look through
+    if (this.gridWrap) this.gridWrap.addEventListener('click', function (e) {
+      var fb = e.target.closest('.zml-further'); if (!fb || self.loading || !self.hasMore) return;
+      self._dry = 0;
+      busy(fb, function () { return self.loadMore(false); });
+    });
+
+    // the filter row (full view): one tap on, one tap off, any of them together
+    var fbar = this.root.querySelector('.zml-fbar');
+    if (fbar) {
+      fbar.addEventListener('click', function (e) {
+        var b = e.target.closest('.zml-fchip'); if (!b || b.disabled) return;
+        self.toggleFilter(b.dataset.f, b.dataset.v || '');
+      });
+      fbar.addEventListener('change', function (e) {
+        var inp = e.target.closest('.zml-fday'); if (!inp) return;
+        var v = String(inp.value || '');
+        self.f.when = /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+        self.renderFilters(); self.resetAndLoad();
+      });
+    }
+
     // Widget "See All" → open the full-screen gallery via the theme Bridge,
     // carrying the current scope/type so the big view opens where you were.
     var seeall = this.root.querySelector('[data-action="seeall"]');
@@ -259,9 +336,9 @@
     // "Add Photos" → open the bulk-upload sheet. Present on both surfaces.
     var add = this.root.querySelector('[data-action="add"]');
     if (add) add.addEventListener('click', function () { Uploader.open(self); });
+    this.bindAdd3d(add);
 
-    // "Select" toggles selection mode (fullscreen gallery only; the
-    // compact widget deletes via the lightbox instead).
+    // "Select" (the full view only; from the dashboard card a photo is deleted in the viewer).
     var sel = this.root.querySelector('[data-action="select"]');
     if (sel) sel.addEventListener('click', function () { self.toggleSelectMode(); });
 
@@ -274,8 +351,124 @@
     }
   };
 
+  /* ── Filters ─────────────────────────────────────────────────────────────────────────────── */
+  Surface.prototype.privAllowed = function () { return this.scope === 'mine' || (!!cfg().is_admin && this.scope === 'all'); };
+  Surface.prototype.hasFilters = function () {
+    var f = this.f; return !!(f.who || f.notes || f.forme || f.when || f.priv || f.tag || f.here || f.batch);
+  };
+  // What goes with the list request. A Privacy View account has Notes and a day only: the server refuses a request of its
+  // with any other field.
+  Surface.prototype.filterFields = function () {
+    var f = this.f, o = {}, pv = isPv();
+    if (f.notes) o.notes = 1;
+    if (f.when) o.when = f.when;
+    if (pv) return o;
+    if (f.who) o.who = f.who;
+    if (f.forme) o.forme = 1;
+    if (f.priv && this.privAllowed()) o.priv = 1;
+    if (f.tag) o.tag = f.tag;
+    if (f.here) { o.lat = f.here.lat; o.lng = f.here.lng; }
+    if (f.batch) o.batch = f.batch;
+    return o;
+  };
+  Surface.prototype.toggleFilter = function (name, value) {
+    var f = this.f;
+    if (isPv() && name !== 'notes' && name !== 'when' && name !== 'day') return;
+    if (name === 'who') f.who = (f.who === value) ? '' : value;
+    else if (name === 'notes') f.notes = !f.notes;
+    else if (name === 'forme') f.forme = !f.forme;
+    else if (name === 'priv') f.priv = !f.priv;
+    else if (name === 'when') f.when = (f.when === value) ? '' : value;
+    else if (name === 'tag') f.tag = (f.tag === value) ? '' : value;
+    else if (name === 'batch') f.batch = '';   // "Just added" is only ever turned off here
+    else if (name === 'day') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f.when)) { this.pickDay(); return; }   // the date arrives by the input's change
+      f.when = '';
+    }
+    else if (name === 'tags') {
+      this.tagsOpen = !this.tagsOpen;
+      if (this.tagsOpen || !f.tag) { this.renderFilters(); return; }
+      f.tag = '';
+    }
+    else if (name === 'here') {
+      if (!f.here) { this.askHere(); return; }
+      f.here = null;
+    } else return;
+    this.renderFilters();
+    this.resetAndLoad();
+  };
+  // The phone's own date picker, on the row's hidden date input.
+  Surface.prototype.pickDay = function () {
+    var inp = this.root.querySelector('.zml-fday'); if (!inp) return;
+    try { if (typeof inp.showPicker === 'function') inp.showPicker(); else { inp.focus(); inp.click(); } } catch (e) { try { inp.focus(); inp.click(); } catch (e2) { /* no picker on this device */ } }
+  };
+  // Where this person stands, asked of the phone on the tap. Nothing is kept, and it is sent only as this filter.
+  Surface.prototype.askHere = function () {
+    var self = this;
+    if (!navigator.geolocation) { sayError({ message: 'This device cannot say where it is.' }); return; }
+    if (this.hereBusy) return;   // the phone is still being asked (the row may have been drawn again meanwhile)
+    this.hereBusy = true; this.renderFilters();
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      self.hereBusy = false;
+      self.f.here = { lat: +pos.coords.latitude.toFixed(6), lng: +pos.coords.longitude.toFixed(6) };
+      self.renderFilters(); self.resetAndLoad();
+    }, function () {
+      self.hereBusy = false; self.renderFilters();
+      sayError({ message: 'Could not get your location. Check that location is allowed for this app.' });
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+  };
+  // The row: the people with a photo in this list, then one word each. Every value that goes inside an attribute is
+  // escaped FOR an attribute (a keyword may hold a quote).
+  Surface.prototype.renderFilters = function () {
+    var bar = this.root ? this.root.querySelector('.zml-fbar') : null; if (!bar) return;
+    var pv = isPv();   // for the account: Notes and a day, never a person, a place or a keyword
+    if (this.scope === 'shared' || !ui() || (pv && this.scope === 'mine')) { bar.hidden = true; bar.innerHTML = ''; return; }
+    var f = this.f, fac = this.facets || {}, h = '', SEP = '<span class="zml-fsep" aria-hidden="true"></span>';
+    var chip = function (name, value, label, on, extra, dis) {
+      return '<button type="button" class="zml-fchip' + (extra || '') + '" data-f="' + escAttr(name) + '"' + (value ? ' data-v="' + escAttr(value) + '"' : '') +
+        (dis ? ' disabled' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+    };
+    // up to 30 of a kind; the one chosen always shows, to be turned off again
+    var offered = function (list, chosen) {
+      var l = pv ? [] : (list || []).slice(0, 30);
+      if (!pv && chosen && l.indexOf(chosen) === -1) l.unshift(chosen);
+      return l;
+    };
+    if (!pv && f.batch) h += chip('batch', '', 'Just added', true) + SEP;
+    var people = offered(fac.people, f.who);
+    people.forEach(function (ini) {
+      var badge = (typeof ZDZ.ui.personChip === 'function') ? ZDZ.ui.personChip(ini, { size: 'sm', title: 'Photos by ' + ini }) : esc(ini);
+      h += '<button type="button" class="zml-fchip zml-fchip-who" data-f="who" data-v="' + escAttr(ini) + '" aria-pressed="' + (f.who === ini ? 'true' : 'false') +
+        '" aria-label="Photos by ' + escAttr(ini) + '">' + badge + '</button>';
+    });
+    if (people.length) h += SEP;
+    h += chip('notes', '', 'Notes', f.notes);
+    if (!pv) h += chip('forme', '', 'For me', f.forme);
+    h += chip('when', 'today', 'Today', f.when === 'today');
+    h += chip('when', 'week', 'Week', f.when === 'week');
+    if (!pv) h += chip('here', '', 'Here', !!f.here, '', !!this.hereBusy);
+    if (!pv && this.privAllowed()) h += chip('priv', '', 'Private', f.priv);
+    var tags = offered(fac.tags, f.tag);
+    if (tags.length) {
+      h += chip('tags', '', 'Tags', this.tagsOpen || !!f.tag);
+      if (this.tagsOpen || f.tag) tags.forEach(function (t) { h += chip('tag', t, esc(t), f.tag === t, ' zml-fchip-tag'); });
+    }
+    // Day: a button like the others. Off, it opens the date picker; on, one tap turns it off.
+    var isDay = /^\d{4}-\d{2}-\d{2}$/.test(f.when);
+    h += chip('day', '', isDay ? esc(prettyDay(f.when)) : 'Day', isDay, ' zml-fchip-day') +
+      '<input type="date" class="zml-fday" tabindex="-1" aria-label="Photos from one day"' + (isDay ? ' value="' + escAttr(f.when) + '"' : '') + '>';
+    bar.innerHTML = h;
+    bar.hidden = false;
+  };
+  function prettyDay(ymd) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); if (!m) return 'Day';
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  }
+
   Surface.prototype.resetAndLoad = function () {
     if (this.selectMode) this.exitSelectMode();   // selection can't survive a reload
+    // A new list always asks, even while an older request is on its way: the older answer is dropped when it lands.
+    this.serial = (this.serial || 0) + 1; this.loading = false; this._dry = 0; this.cursor = '';
     this.offset = 0; this.hasMore = true; this.items = [];
     if (this.gridWrap) this.gridWrap.innerHTML = loaderHtml('Loading…');   // the kit's loader
     this.loadMore(true);
@@ -286,26 +479,44 @@
     if (this.loading || (!this.hasMore && !isFirst)) return Promise.resolve();
     this.loading = true;
 
+    var serial = this.serial || 0;
     var req = { scope: this.scope, media_type: this.type, offset: this.offset };
-    // the widget shows a useful first page (12 ≈ 4 rows on phones) and
-    // a "Load more" button appends further pages IN PLACE, so the widget is
-    // browsable on its own without opening the full-screen gallery. (The
-    // full-screen surface keeps the theme's larger page size.)
+    // The dashboard card shows 12 (about 4 rows on a phone), and "Load more" adds
+    // further pages in place. The full view has the larger page.
     if (this.kind === 'widget') req.limit = 12;
+    Object.assign(req, this.filterFields());
+    // a filtered list's place (and every place of a Privacy View account) is a sealed word from the server, never a
+    // number the page could read or change
+    if ((this.hasFilters() || isPv()) && this.cursor) { req.cursor = this.cursor; delete req.offset; }
+    // what the row can offer is asked for once for each tab, not on every tap
+    if (isFirst && this.root && this.root.querySelector('.zml-fbar') && this.facetsFor !== this.scope) req.facets = 1;
 
     return ajax('zml_list', req).then(function (data) {
+      if (serial !== (self.serial || 0)) return;   // an answer to a list that has since been replaced
       self.loading = false;
       data = data || {};
       var batch = data.items || [];
       self.items = self.items.concat(batch);
       self.hasMore = !!data.has_more;
       self.offset = (typeof data.offset === 'number') ? data.offset : (self.offset + batch.length);
+      if (typeof data.cursor === 'string') self.cursor = data.cursor;
+      if (typeof data.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.today)) self.today = data.today;
+      if (data.facets) { self.facets = data.facets; self.facetsFor = self.scope; }
+      if (isFirst) self.renderFilters();
+      // A page with nothing to show but more behind it (the server looked through as many rows as it does in one go):
+      // look further by itself, a few times, before the screen says anything is empty.
+      if (!batch.length && self.hasMore && (self._dry = (self._dry || 0) + 1) <= 5) { return self.loadMore(false); }
+      self._dry = 0;
       self.render();
+      // where an upload's photos went is said once its own reload is back, never on a later list's
+      if (isFirst && self._uploaded) { var up = self._uploaded; self._uploaded = null; if (up.serial === serial) self.tellUploaded(up.days, up.batch); }
     }).catch(function (err) {
+      if (serial !== (self.serial || 0)) return;
       self.loading = false;
+      if (isFirst) self._uploaded = null;
       var msg = (err && err.message) || 'Couldn\u2019t load media. Try again.';
-      // the kit's plain sentence, where the grid would be (first page) - or, for a later page,
-      // a toast with Try again, and the "Load more" button is put back (it used to stay on "Loading\u2026").
+      // The kit's plain sentence, where the grid would be (first page), or, for a later page, a toast with Try again,
+      // and the "Load more" button is put back.
       if (isFirst) {
         if (self.gridWrap) self.gridWrap.innerHTML = '<div class="zml-empty zml-load-error" role="alert">' + esc(msg) + '</div>';
       } else {
@@ -316,43 +527,103 @@
   };
 
   Surface.prototype.emptyMessage = function () {
+    if (isPv() && (this.scope === 'mine' || this.scope === 'shared')) {
+      return 'Nothing here in Privacy View. This account has no photos of its own, and none are shared with it.';
+    }
+    if (this.hasFilters()) {
+      return 'No photos match. Turn a filter off to see more.';
+    }
     if (this.scope === 'mine') {
       return 'You haven\u2019t added any media yet. Add photos here, take them with the Camera app, or save a sketch; they\u2019ll all show up here.';
     }
-    // v2.3.0 \u2014 admin-only "All" scope: every photo org-wide, incl. private.
     if (this.scope === 'all') {
       return 'No media in the organization yet. Every photo (from any user, including private ones) will appear here.';
     }
-    return 'No public media yet. Items shared to the organization will appear here.';
+    if (this.scope === 'shared') {
+      return 'Nothing has been shared with you yet.';
+    }
+    return 'No photos from the team yet. A photo its owner makes visible to the Team shows here for everyone.';
   };
 
   // Called when a bulk upload finishes (\u22651 photo saved). Bulk uploads land in
   // the user's own library at privacy=private, so they only belong in the "My
-  // Photos" scope. Switch there (reflecting the control) and reload so the new
-  // photos appear at the top \u2014 simplest correct refresh, no manual splicing.
-  Surface.prototype.afterUpload = function () {
+  // Photos" scope. Switch there (reflecting the control) and reload \u2014 simplest
+  // correct refresh, no manual splicing. The list goes by the day each photo was
+  // TAKEN, so older photos land under their own month and not at the top: `days`
+  // (the day of each photo saved) lets tellUploaded say where, once it is back.
+  Surface.prototype.afterUpload = function (days, batch) {
     if (this.scope !== 'mine') {
       this.scope = 'mine';
       reflectControls(this.root, this.scope, this.type);
     }
+    this.f = noFilters(); this.tagsOpen = false;   // the photos just added must show
+    this.renderFilters();
+    this._uploaded = null;
     this.resetAndLoad();
+    // kept for THIS reload only (its serial; the reply always lands after this line)
+    this._uploaded = (days && days.length) ? { days: days.slice(), batch: String(batch || ''), serial: this.serial || 0 } : null;
+  };
+
+  // A short message after an upload of older photos: where they went, with Show. Nothing to say when every photo went
+  // under Today, at the top.
+  Surface.prototype.tellUploaded = function (days, batch) {
+    var self = this, today = this.today || deviceToday(), t = dayNum(today), order = [], count = {}, older = false;
+    if (t === null || !ui()) return;
+    days.slice().sort().reverse().forEach(function (d) {
+      if (dayNum(d) === null) return;
+      var l = groupLabel(d, today);
+      if (!(l in count)) { count[l] = 0; order.push(l); }
+      count[l]++;
+      if (dayNum(d) < t) older = true;
+    });
+    if (!older) return;
+    var n = days.length, text = 'Added ' + n + (n === 1 ? ' photo' : ' photos');
+    if (order.length === 1) {
+      text += ', under ' + order[0] + '.';
+    } else {
+      var parts = order.slice(0, 2).map(function (l) { return count[l] + ' under ' + l; });
+      var rest = order.slice(2).reduce(function (sum, l) { return sum + count[l]; }, 0);
+      if (rest) parts.push(rest + ' under earlier dates');
+      text += ': ' + parts.join(', ') + '.';
+    }
+    // Show opens exactly this upload's photos ("Just added", by its batch), whatever days they span. The dashboard card
+    // has no filter row to turn it off again, so there the message says where, and offers nothing.
+    if (this.kind !== 'fullscreen' || !/^batch_[A-Za-z0-9_-]{6,64}$/.test(String(batch || ''))) { ZDZ.ui.toast(text); return; }
+    ZDZ.ui.toast(text, { action: 'Show', onAction: function () {
+      // the upload's photos are in My Photos, whichever tab was chosen since the message came
+      if (self.scope !== 'mine') { self.scope = 'mine'; reflectControls(self.root, self.scope, self.type); }
+      self.f = noFilters(); self.f.batch = String(batch);
+      self.tagsOpen = false;
+      self.renderFilters();
+      self.resetAndLoad();
+    } });
   };
 
   Surface.prototype.render = function () {
     var self = this;
     var wrap = this.gridWrap; if (!wrap) return;
 
+    // A filtered list that has looked as far as it does by itself, with more photos still to look through, says so and
+    // offers to go on: never "nothing matches" while that is not yet known.
+    var further = (this.kind === 'fullscreen' && this.hasFilters() && this.hasMore)
+      ? '<div class="zml-further-wrap"><button type="button" class="zml-fchip zml-further">Look further</button></div>' : '';
     if (!this.items.length) {
-      wrap.innerHTML = '<div class="zml-empty">' + esc(this.emptyMessage()) + '</div>';
+      wrap.innerHTML = '<div class="zml-empty">' + esc(further ? 'Nothing in the newest photos.' : this.emptyMessage()) + '</div>' + further;
       return;
     }
 
     var html = '';
     if (this.grouped) {
-      // Date-section grouped grid (fullscreen).
-      var groups = [], index = {};
+      // Date-section grouped grid (fullscreen). A photo sits under its DAY: the day it was taken (itemDay), which the
+      // Today, Week and Day filters and the home tile count by too. The server sends the lists in that order, so the
+      // sections arrive in date order and only grow at the bottom as pages come; data-pos is the photo's place in the
+      // list, as the viewer steps. The Shared tab comes newest SHARE first, so its sections go by the day shared.
+      var groups = [], index = {}, today = this.today || deviceToday();
+      var dayOf = this.scope === 'shared'
+        ? function (it) { var sa = String(it.shared_at || ''); return /^\d{4}-\d{2}-\d{2}/.test(sa) ? sa.slice(0, 10) : itemDay(it); }
+        : itemDay;
       this.items.forEach(function (it) {
-        var label = groupLabel(it.created_at);
+        var label = groupLabel(dayOf(it), today);
         if (!(label in index)) { index[label] = groups.length; groups.push({ label: label, items: [] }); }
         groups[index[label]].items.push(it);
       });
@@ -366,11 +637,9 @@
       html += '<div class="zml-grid zml-grid-compact">';
       this.items.forEach(function (it) { html += self.cellHTML(it); });
       html += '</div>';
-      // "Load more" — append the next page in place so the widget is
-      // browsable beyond the first slice WITHOUT opening the full-screen view.
-      // The card simply grows downward (no nested scroll → honours the theme's
-      // WIDGET-OVERFLOW-CONTRACT). Shown only while more pages exist; a "See
-      // All" is still available for the roomy grouped gallery.
+      // "Load more" adds the next page in place; the card grows downward, with no
+      // scroll of its own (the theme's WIDGET-OVERFLOW-CONTRACT). Shown only while
+      // there are more pages.
       if (this.hasMore) {
         var moreLabel = this.loading ? 'Loading…' : 'Load more';
         html += '<button type="button" class="zml-w-more" data-action="more"' +
@@ -381,26 +650,23 @@
       }
     }
 
-    wrap.innerHTML = html;
+    wrap.innerHTML = html + further;
     this.outlineCells();   // the outline on each photo with drawings this person sees
 
     wrap.querySelectorAll('.zml-cell').forEach(function (cell) {
       cell.addEventListener('click', function () {
         var pos = parseInt(this.dataset.pos, 10);
-        // in selection mode a tap toggles the checkmark instead of
-        // opening the viewer.
+        // While selecting, a tap checks the photo; otherwise it opens the viewer.
         if (self.selectMode) { self.toggleSelect(pos, this); return; }
         Lightbox.open(self, pos);
       });
     });
 
-    // wire the widget "Load more" button.
     var moreBtn = wrap.querySelector('.zml-w-more');
     if (moreBtn) {
       moreBtn.addEventListener('click', function () {
         if (self.loading || !self.hasMore) return;
-        // the kit's busy button (keeps its size) until the page arrives and
-        // loadMore() re-renders the grid.
+        // Busy until the page arrives and loadMore() draws the grid again.
         busy(this, function () { return self.loadMore(false); });
       });
     }
@@ -410,43 +676,42 @@
   Surface.prototype.cellHTML = function (it) {
     var pos = this.items.indexOf(it);
     var note = it.note ? '<span class="zml-cell-note" title="Has a note" aria-hidden="true">\uD83D\uDCDD</span>' : '';
-    // Visibility dot — only meaningful (and only shown) for the owner's items.
+    // The lock on a private photo (isPrivateMarked).
     var vis = '';
-    if (it.is_owner && it.privacy === 'public') {
-      vis = '<span class="zml-cell-vis" title="Visible to everyone" aria-hidden="true">' +
-        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20a15.3 15.3 0 0 1 0-20"/></svg></span>';
+    if (isPrivateMarked(it)) {
+      vis = '<span class="zml-cell-vis zml-cell-lock" title="' + PRIVATE_TITLE + '" aria-hidden="true">' + LOCK_SVG + '</span>';
     }
-    // selection-mode affordances. Photos the viewer may NOT delete
-    // (not theirs, not an admin) render dimmed and unselectable in select mode.
+    // While selecting, photos this person may NOT delete are dimmed and cannot be
+    // chosen.
     var selCls = '';
     if (this.selectMode) {
       selCls = it.can_delete ? (this.selected[it.id] ? ' zml-checked' : '') : ' zml-nodel';
     }
-    // My-Photos parity footer (revealed only by .zml-grid-cards CSS on
-    // the full-screen grid; the compact widget hides it, so its markup is inert
-    // there). Name · time-ago · source pill, mirroring zdz-camera's gallery card.
-    var when = timeAgo(it.captured_at || it.created_at);
+    // The footer: name, how long ago, where it came from. The stylesheet shows it on
+    // the full view's cards (.zml-grid-cards) only.
+    var when = timeAgo(itemWhen(it));   // the time the photo is filed by
     var foot =
       '<span class="zml-cell-foot">' +
-        '<span class="zml-cell-title">' + esc(it.title || 'Untitled') + '</span>' +
+        '<span class="zml-cell-title">' + esc(isPv() ? 'Title hidden' : (it.title || 'Untitled')) + '</span>' +
         '<span class="zml-cell-metarow">' +
           '<span class="zml-cell-time">' + esc(when) + '</span>' +
           '<span class="zml-cell-src">' + esc(sourceBadge(it)) + '</span>' +
         '</span>' +
       '</span>';
-    // The THUMB wraps the image + every overlay so the footer can sit beneath it
-    // Overlays stay absolutely positioned against the thumb, not the
-    // card, so the badge/check/note/vis land exactly as before.
-    // v2.10.3: who uploaded it, in the thumb's lower-right corner (drawn before the clip badge,
+    // The THUMB wraps the image and every overlay, which are placed against it, so
+    // the footer can sit beneath.
+    // Who uploaded it, in the thumb's lower-right corner (drawn before the clip badge,
     // which steps left of it in CSS).
     var who = whoBadge(it, 'zml-cell-who');
     return '<button type="button" class="zml-cell' + selCls + '" data-pos="' + pos + '" data-id="' + it.id + '" ' +
       'aria-label="' + escAttr((it.title || 'Media') + ': ' + sourceBadge(it) + (who ? ', uploaded by ' + it.uploader_initials : '')) + '">' +
       '<span class="zml-cell-thumb">' +
         '<img class="zml-cell-img" src="' + escAttr(it.thumbnail_url) + '"' + thumbSrcset(it) + ' alt="' + escAttr(it.title) + '" loading="lazy" />' +
-        '<span class="zml-cell-badge">' + esc(sourceBadge(it)) + '</span>' +
+        // A plain clip says what it is with its camcorder: the word beside it would say it twice, on top of the play sign.
+        (it.media_type === 'video' ? '' : '<span class="zml-cell-badge">' + esc(sourceBadge(it)) + '</span>') +
         who +
         videoBadge(it) +
+        d3Badge(it) +
         vis + note +
         '<span class="zml-cell-check" aria-hidden="true">' +
           '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
@@ -456,9 +721,7 @@
       '</button>';
   };
 
-  /* 
-     the kit's outline and badge on the thumb of every photo with drawings this person sees (marks_n / notes_n, sent
-     with the list). Nothing on an older theme. */
+  /* The kit's outline and badge on every photo with drawings this person sees (marks_n / notes_n, sent with the list). */
   Surface.prototype.outlineCells = function () {
     if (!this.gridWrap || !window.ZDZ || !ZDZ.ui || !ZDZ.ui.marks || !ZDZ.ui.marks.outline) return;
     var self = this;
@@ -469,15 +732,13 @@
     });
   };
 
-  // Update one item's cell affordances (note dot / visibility dot) in place,
+  // Update one item's cell affordances (note dot / private lock) in place,
   // without re-rendering the whole grid (no layout shift).
   Surface.prototype.refreshCell = function (it) {
     if (!this.gridWrap) return;
     var pos = this.items.indexOf(it);
     var cell = this.gridWrap.querySelector('.zml-cell[data-pos="' + pos + '"]');
     if (!cell) return;
-    // overlays now live inside .zml-cell-thumb (falls back to the cell
-    // for any pre-2.7.0 markup that might linger), so create/insert against it.
     var thumb = cell.querySelector('.zml-cell-thumb') || cell;
 
     var noteDot = thumb.querySelector('.zml-cell-note');
@@ -490,16 +751,16 @@
     }
 
     var visDot = thumb.querySelector('.zml-cell-vis');
-    var shouldShowVis = it.is_owner && it.privacy === 'public';
+    var shouldShowVis = isPrivateMarked(it);
     if (shouldShowVis && !visDot) {
       var v = document.createElement('span');
-      v.className = 'zml-cell-vis'; v.title = 'Visible to everyone'; v.setAttribute('aria-hidden', 'true');
-      v.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20a15.3 15.3 0 0 1 0-20"/></svg>';
+      v.className = 'zml-cell-vis zml-cell-lock'; v.title = PRIVATE_TITLE; v.setAttribute('aria-hidden', 'true');
+      v.innerHTML = LOCK_SVG;
       thumb.insertBefore(v, thumb.querySelector('.zml-cell-note') || null);
     } else if (!shouldShowVis && visDot) {
       visDot.remove();
     }
-    if (window.ZDZ && ZDZ.ui && ZDZ.ui.marks && ZDZ.ui.marks.outline) ZDZ.ui.marks.outline(thumb, it.marks_n | 0, it.notes_n | 0);   // v2.13.0
+    if (window.ZDZ && ZDZ.ui && ZDZ.ui.marks && ZDZ.ui.marks.outline) ZDZ.ui.marks.outline(thumb, it.marks_n | 0, it.notes_n | 0);
   };
 
   /* ─────────────────────────────────────────────────────────────────────────
@@ -513,6 +774,7 @@
    * ──────────────────────────────────────────────────────────────────────── */
 
   Surface.prototype.toggleSelectMode = function () {
+    if (isPv()) return;   // a Privacy View account changes nothing, so it has nothing to select for
     if (this.selectMode) this.exitSelectMode(); else this.enterSelectMode();
   };
 
@@ -625,14 +887,29 @@
     this.render();
   };
 
+  // "Add 3D" beside "Add Photos", only for someone the server says may add 3D files. Its script (zml-3d.js) comes after
+  // this one, so the button asks for it when it is pressed.
+  Surface.prototype.bindAdd3d = function (add) {
+    var self = this, may = cfg().d3;
+    if (!add || !may || !may.on || may.on === '0' || isPv() || this.root.querySelector('[data-action="add3d"]')) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = add.className + ' zml-add-3d'; b.setAttribute('data-action', 'add3d');
+    b.setAttribute('aria-label', 'Add 3D files'); b.innerHTML = '<span>Add</span><b>3D</b>';
+    add.parentNode.insertBefore(b, add.nextSibling);
+    b.addEventListener('click', function () { if (window.ZML3D) window.ZML3D.open(self); else say('Add 3D is still loading. Try again in a moment.'); });
+    if (this.kind !== 'fullscreen') return;
+    var beside = function () { if (add.offsetWidth) b.style.right = (14 + add.offsetWidth + 8) + 'px'; };   // the full view pins Add to the top right: just left of it
+    beside();
+    if (window.ResizeObserver) new ResizeObserver(beside).observe(add); else window.addEventListener('resize', beside);
+  };
+
   /* ─────────────────────────────────────────────────────────────────────────
    * Uploader — bulk "Add Photos" sheet, shared by both surfaces.
    *
    * Flow: pick many photos → (optional) one batch note → upload. Each file is
-   * POSTed individually to zml_upload (mirrors the camera's resilient
-   * one-file-per-request path) with limited concurrency so a weak shop uplink
-   * isn't overwhelmed. All files in one "Add Photos" action share a batch id, so
-   * the server can group them (and later attach a job/customer to the batch).
+   * POSTed on its own to zml_upload, a few at a time, so one bad file or a weak
+   * connection never costs the others. All files in one "Add Photos" action share
+   * a batch id, so the server can group them.
    *
    * METADATA: for each file we read EXIF IN-BROWSER via exifr (the only way to
    * recover HEIC provenance, which PHP can't parse) and send captured_at / GPS
@@ -713,6 +990,7 @@
     busy: false,
 
     open: function (surface) {
+      if (isPv()) return;   // no adding for a Privacy View account (the server refuses it too)
       this.surface = surface;
       this.build();
       this.reset();
@@ -796,7 +1074,7 @@
 
     addFiles: function (fileList) {
       if (!fileList || !fileList.length) return;
-      var max = (cfg().maxUploadBytes || 0);
+      var max = Number(cfg().maxUploadBytes) || 0;   // WordPress writes numbers as text: "0" is no limit
       var added = 0, skipped = [];
       for (var i = 0; i < fileList.length; i++) {
         var f = fileList[i];
@@ -883,9 +1161,12 @@
             ok = !!(resp && resp.success);
             if (ok) {
               it.status = 'done'; it.pct = 100;
+              var sd = resp.data && resp.data.item && resp.data.item.day;   // the day it is filed under
+              if (typeof sd === 'string' && sd) { (self._days = self._days || []).push(sd); }
             } else {
               it.status = 'error';
               it.error = (resp && resp.data) ? String(resp.data) : ('Failed (' + xhr.status + ')');
+              it.told = !!(resp && resp.data);   // the site itself said why
             }
             self.renderList();
             resolve(ok);
@@ -927,7 +1208,7 @@
         if (nextIndex >= queue.length) return Promise.resolve();
         var myIndex = nextIndex++;
         var it = queue[myIndex];
-        it.error = '';
+        it.error = ''; it.told = false;
         return self.uploadOne(it, batchId, myIndex, batchCount, note).then(function (good) {
           done++; if (good) ok++;
           return pump(); // this worker pulls the next item
@@ -945,13 +1226,18 @@
         var failed = batchCount - ok;
         var foot = byId('zml-up-foot');
         if (ok > 0 && self.surface && typeof self.surface.afterUpload === 'function') {
-          // Refresh the gallery so the new photos show immediately.
-          self.surface.afterUpload();
+          // Refresh the gallery so the new photos show immediately (and say where, when not under Today).
+          var days = self._days || []; self._days = [];
+          self.surface.afterUpload(days, batchId);
         }
         if (foot) {
           if (ok > 0 && failed === 0) {
             foot.innerHTML = '<div class="zml-up-ok">Added ' + ok + (ok === 1 ? ' photo' : ' photos') + ' ✓</div>';
             setTimeout(function () { self.close(); }, 900);
+          } else if (queue.every(function (q) { return q.status !== 'error' || q.told; })) {
+            // each one left out carries the site's own reason: no better connection and no second try changes it
+            foot.innerHTML = ok > 0 ? '<div class="zml-up-ok">Added ' + ok + ', ' + failed + ' not added. The reason is in the list above.</div>'
+              : '<div class="zml-up-skip">Nothing was added. The reason is in the list above.</div>';
           } else if (ok > 0) {
             foot.innerHTML = '<div class="zml-up-ok">Added ' + ok + ', ' + failed + ' failed. You can retry the failed ones.</div>';
           } else {
@@ -967,9 +1253,8 @@
   };
 
   /* ─────────────────────────────────────────────────────────────────────────
-   * ConfirmSheet — the DOUBLE confirmation every delete goes through (product
-   * decision: single AND bulk ask twice, because deletion also removes the
-   * underlying attachment file — it is genuinely unrecoverable).
+   * ConfirmSheet: every delete, one photo or many, asks TWICE, because it also
+   * removes the photo's file and nothing brings it back.
    *
    *   Step 1: summary — "Delete N photos?"
    *   Step 2: the point of no return — explicit "can't be undone" copy, with
@@ -1017,9 +1302,10 @@
       this.built = true;
     },
 
-    open: function (count) {
+    open: function (count, noun) {
       this.build();
       this._count = count;
+      this._noun = noun || nounOf([]);
       var self = this;
       return new Promise(function (resolve) {
         self._resolve = resolve;
@@ -1030,12 +1316,12 @@
 
     renderStep: function (step) {
       this._step = step;
-      var n = this._count, one = (n === 1);
+      var n = this._count, one = (n === 1), noun = this._noun;
       var stepEl = byId('zml-cf-step'), t = byId('zml-cf-title'), b = byId('zml-cf-body');
       var cancel = byId('zml-cf-cancel'), confirmBtn = byId('zml-cf-confirm');
       if (step === 1) {
         stepEl.textContent = 'Step 1 of 2';
-        t.textContent = one ? 'Delete this photo?' : 'Delete ' + n + ' photos?';
+        t.textContent = one ? 'Delete this ' + noun[0] + '?' : 'Delete ' + n + ' ' + noun[1] + '?';
         b.textContent = one
           ? 'It will be removed from the library for everyone.'
           : 'They will be removed from the library for everyone.';
@@ -1044,11 +1330,11 @@
         confirmBtn.classList.remove('zml-cf-final');
       } else {
         stepEl.textContent = 'Step 2 of 2: confirm again';
-        t.textContent = 'Permanently delete ' + (one ? 'this photo' : n + ' photos') + '?';
+        t.textContent = 'Permanently delete ' + (one ? 'this ' + noun[0] : n + ' ' + noun[1]) + '?';
         b.textContent = 'This can’t be undone. ' + (one
-          ? 'The photo and its file are deleted permanently.'
-          : 'The photos and their files are deleted permanently.');
-        cancel.textContent = one ? 'Keep photo' : 'Keep photos';
+          ? 'The ' + noun[0] + ' and its file are deleted permanently.'
+          : 'The ' + noun[1] + ' and their files are deleted permanently.');
+        cancel.textContent = 'Keep ' + (one ? noun[0] : noun[1]);
         confirmBtn.textContent = 'Yes, delete permanently';
         confirmBtn.classList.add('zml-cf-final');
       }
@@ -1230,11 +1516,9 @@
     }
   };
 
-  // Open the share dialog for a set of media ids, then POST the share. The
-  // media_ids go as a real array (media_ids[]), which the server reads and the
-  // theme re-authorizes per item; the note + recipient ride along.
-  // through the kit (media_ids as an array is sent as media_ids[], as before); `button`
-  // (optional) shows busy while it runs.
+  // Open the share dialog for a set of media ids, then POST the share: media_ids[] (the
+  // theme authorizes each item), the note and the recipient. `button` (optional) shows
+  // busy while it runs.
   function openShareDialog(ids, button, doneCb) {
     if (!ids || !ids.length) return;
     SharePrompt.open(ids.length).then(function (pick) {
@@ -1262,7 +1546,7 @@
   }
 
   /*
-   * THE one delete path (bulk select bar AND the lightbox button).
+   * The one delete path (the selection's bar AND the viewer's button).
    * Double-confirms via ConfirmSheet, POSTs zml_delete, then removes exactly
    * the server-confirmed `deleted` ids from the active surface and refreshes
    * the other one. Partial failures keep their cells and are reported via
@@ -1272,7 +1556,8 @@
    */
   function performDelete(surface, ids, opts) {
     opts = opts || {};
-    return ConfirmSheet.open(ids.length).then(function (ok) {
+    var noun = nounOf(((surface && surface.items) || []).filter(function (it) { return ids.indexOf(it.id) >= 0 || ids.indexOf(String(it.id)) >= 0; }));
+    return ConfirmSheet.open(ids.length, noun).then(function (ok) {
       if (!ok) return null;
       // the kit's busy button + request; a failure is the kit's sentence in a toast.
       return busy(opts.button || null, function () {
@@ -1286,9 +1571,9 @@
           refreshOtherSurface(surface);
         }
         if (failed.length) {
-          say(failed.length + ' photo' + (failed.length === 1 ? '' : 's') + ' couldn’t be deleted: ' + String((failed[0] && failed[0].reason) || 'unknown reason'), 'error');
+          say(failed.length + ' ' + noun[failed.length === 1 ? 0 : 1] + ' couldn’t be deleted: ' + String((failed[0] && failed[0].reason) || 'unknown reason'), 'error');
         } else if (deleted.length) {
-          say(deleted.length === 1 ? 'Photo deleted' : deleted.length + ' photos deleted', 'success');
+          say(deleted.length === 1 ? capital(noun[0]) + ' deleted' : deleted.length + ' ' + noun[1] + ' deleted', 'success');
         }
         return { deleted: deleted, failed: failed };
       }).catch(function (err) {
@@ -1357,12 +1642,10 @@
             '<span class="zml-lb-back-label">Back</span>' +
           '</button>' +
           '<span class="zml-lb-title" id="zml-lb-title"></span>' +
-          // "View full size" = real in-lightbox zoom (pinch + double-tap,
-          // drag to pan), driven by a CSS transform on the image. Never navigates
-          // the window (a <button>, not an <a href=file_url> — that stranded
-          // tab-less desktop/PWA webviews on the raw file). "Back"/Esc/backdrop
-          // still exit from any zoom level (close action unchanged — invariant
-          // I3). Prev/next arrows are shown only at fit (hidden once zoomed in).
+          // Zoom, in the viewer itself (pinch, double-tap, drag to pan). A
+          // <button>, never a link to the file: an installed app has no tabs, and
+          // the person would be stuck on the raw file. Back, Esc and the backdrop
+          // close the viewer from any zoom; the arrows show only at fit.
           '<button type="button" class="zml-lb-btn" id="zml-lb-open" aria-label="Zoom in" aria-pressed="false" title="Zoom in">' +
             '<svg class="zml-lb-open-in" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>' +
             '<svg class="zml-lb-open-out" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="display:none;"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/><path d="M8 11h6"/></svg>' +
@@ -1370,13 +1653,12 @@
           '<button type="button" class="zml-lb-btn zml-lb-share" id="zml-lb-share" aria-label="Share to a teammate" title="Share to a teammate" style="display:none;">' +
             '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>' +
           '</button>' +
-          // rotate this photo 90°. Tap to
-          // preview instantly; a Save/Reset bar appears over the stage.
+          // Rotate 90°: a tap previews it, and a Save/Reset bar appears over the stage.
           '<button type="button" class="zml-lb-btn zml-lb-rotate" id="zml-lb-rotate" aria-label="Rotate 90°" title="Rotate 90°" style="display:none;">' +
             '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>' +
           '</button>' +
           // draw on the photo without changing it (the theme's ZDZ.ui.marks
-          // draws and saves). v2.13.0: anyone who sees the photo draws their own drawing, and the eye
+          // draws and saves). Anyone who sees the photo draws their own drawing, and the eye
           // is "Drawings" - who drew what, show / hide each, and your own sharing (the kit's list).
           '<button type="button" class="zml-lb-btn zml-lb-draw" id="zml-lb-draw" aria-label="Draw on this photo" title="Draw on this photo" style="display:none;">' +
             '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>' +
@@ -1400,17 +1682,24 @@
           '<button type="button" class="zml-lb-rotate-reset" id="zml-lb-rotate-reset">Reset</button>' +
           '<button type="button" class="zml-lb-rotate-save" id="zml-lb-rotate-save">Save</button>' +
         '</div>' +
+        // after a drawing is saved for its maker alone: one line and one press to show it to the team
+        // (offerShare(); never by itself)
+        '<div class="zml-lb-tellbar" id="zml-lb-tellbar" role="status" style="display:none;">' +
+          '<span class="zml-lb-tellbar-say" id="zml-lb-tellbar-say"></span>' +
+          '<button type="button" class="zml-lb-tellbar-go" id="zml-lb-tellbar-go">Show the team</button>' +
+          '<button type="button" class="zml-lb-tellbar-no" id="zml-lb-tellbar-no" aria-label="Not now">\u2715</button>' +
+        '</div>' +
         '<button type="button" class="zml-lb-nav zml-lb-next" id="zml-lb-next" aria-label="Next">' +
           '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></button>' +
-        // the meta panel is a COLLAPSED-BY-DEFAULT overlay sheet. It used
-        // to be a normal-flow flex child ~370px tall, which is what crushed the
-        // stage and pillarboxed every portrait photo. The summary line (source +
-        // date) is now the tappable handle; everything else lives in the body.
+        // The details: a sheet over the stage, closed at first. The summary line
+        // (source and date) is its handle; everything else is in the body.
         '<div class="zml-lb-meta" id="zml-lb-meta">' +
+          // for an account in Privacy View: the platform's "Ask to see" bar
+          '<div class="zml-lb-pvask" id="zml-lb-pvask" hidden></div>' +
           '<button type="button" class="zml-lb-meta-toggle" id="zml-lb-meta-toggle" ' +
                   'aria-expanded="false" aria-controls="zml-lb-meta-body">' +
             '<span class="zml-lb-row" id="zml-lb-info"></span>' +
-            // v2.10.3: the uploader's badge, at the right end of the summary line.
+            // The uploader's badge, at the right end of the summary line.
             '<span class="zml-lb-who" id="zml-lb-who"></span>' +
             '<svg class="zml-lb-meta-caret" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>' +
           '</button>' +
@@ -1420,12 +1709,14 @@
           //    user-tap "Open in Maps"). Populated by render() from the theme's
           //    GET /zorderz/v1/media/{id}/exif. Empty (display:none) when no GPS. ──
           '<div class="zml-lb-loc" id="zml-lb-loc" style="display:none;"></div>' +
+          // ── A 3D file: what it holds, and its original ──
+          '<div class="zml-lb-3d" id="zml-lb-3d" hidden></div>' +
 
           // ── Visibility control ──
           '<div class="zml-lb-vis" id="zml-lb-vis" style="display:none;">' +
             '<div class="zml-lb-vis-seg" role="group" aria-label="Who can see this">' +
               '<button type="button" class="zml-vis-btn" data-visible="me">Visible only to You</button>' +
-              '<button type="button" class="zml-vis-btn" data-visible="everyone">Visible to Everyone</button>' +
+              '<button type="button" class="zml-vis-btn" data-visible="team">Visible to the Team</button>' +
             '</div>' +
             '<span class="zml-inline-status" id="zml-lb-vis-status" aria-live="polite"></span>' +
           '</div>' +
@@ -1441,7 +1732,7 @@
             '<p class="zml-lb-note-ro" id="zml-lb-note-ro" style="display:none;"></p>' +
           '</div>' +
 
-          // ── v2.5.0: Tags (chips; owner OR admin can add & remove) ──
+          // ── Tags (chips; owner OR admin can add & remove) ──
           '<div class="zml-lb-tags-wrap" id="zml-lb-tags-wrap" style="display:none;">' +
             '<label class="zml-lb-note-label" id="zml-lb-tags-label">Tags</label>' +
             '<div class="zml-lb-tags" id="zml-lb-tags"></div>' +
@@ -1452,7 +1743,7 @@
             '<span class="zml-inline-status" id="zml-lb-tags-status" aria-live="polite"></span>' +
           '</div>' +
 
-          // ── v2.11.0: Belongs to (administrators only — hidden otherwise). The theme keeps who uploaded it. ──
+          // ── Belongs to (administrators only — hidden otherwise). The theme keeps who uploaded it. ──
           '<div class="zml-lb-owner" id="zml-lb-owner" style="display:none;">' +
             '<label class="zml-lb-note-label" for="zml-lb-owner-sel">Belongs to</label>' +
             '<div class="zml-lb-tag-add">' +
@@ -1462,12 +1753,11 @@
             '<p class="zml-lb-owner-up" id="zml-lb-owner-up"></p>' +
           '</div>' +
 
-          // ── v2.2.0: Delete. Goes
-          //    through the same DOUBLE-confirmed performDelete() path as bulk. ──
+          // ── Delete (asks twice, performDelete()) ──
           '<div class="zml-lb-danger" id="zml-lb-danger" style="display:none;">' +
             '<button type="button" class="zml-lb-del" id="zml-lb-del">' +
               '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>' +
-              '<span>Delete photo</span>' +
+              '<span id="zml-lb-del-word">Delete photo</span>' +
             '</button>' +
           '</div>' +
           '</div>' +   // /.zml-lb-meta-body
@@ -1478,7 +1768,7 @@
       byId('zml-lb-prev').addEventListener('click', function () { Lightbox.step(-1); });
       byId('zml-lb-next').addEventListener('click', function () { Lightbox.step(1); });
       byId('zml-lb-save').addEventListener('click', function () { Lightbox.saveNote(); });
-      byId('zml-lb-del').addEventListener('click', function () { Lightbox.deleteCurrent(); });   // v2.2.0
+      byId('zml-lb-del').addEventListener('click', function () { Lightbox.deleteCurrent(); });
       // tag add (button + Enter); per-chip removal is bound in renderTags().
       byId('zml-lb-tag-btn').addEventListener('click', function () { Lightbox.addTagFromInput(); });
       byId('zml-lb-tag-input').addEventListener('keydown', function (e) {
@@ -1488,27 +1778,25 @@
       // stage hosts the real gesture zoom (pinch / double-tap / drag-pan).
       byId('zml-lb-open').addEventListener('click', function () { Lightbox.buttonZoom(); });
       var _shb = byId('zml-lb-share'); if (_shb) _shb.addEventListener('click', function () { Lightbox.shareCurrent(); });
-      var _rob = byId('zml-lb-rotate');       if (_rob) _rob.addEventListener('click', function () { Lightbox.rotateStep(); });   // v2.10.0
+      var _rob = byId('zml-lb-rotate');       if (_rob) _rob.addEventListener('click', function () { Lightbox.rotateStep(); });
       var _ror = byId('zml-lb-rotate-reset'); if (_ror) _ror.addEventListener('click', function () { Lightbox.rotateReset(); });
       var _ros = byId('zml-lb-rotate-save');  if (_ros) _ros.addEventListener('click', function () { Lightbox.rotateSave(); });
-      var _drb = byId('zml-lb-draw');  if (_drb) _drb.addEventListener('click', function () { Lightbox.drawStart(); });     // v2.12.0
+      var _drb = byId('zml-lb-draw');  if (_drb) _drb.addEventListener('click', function () { Lightbox.drawStart(); });
       var _mkb = byId('zml-lb-marks'); if (_mkb) _mkb.addEventListener('click', function () { Lightbox.marksPanel(this); });  // Drawings
       byId('zml-lb-meta-toggle').addEventListener('click', function () { Lightbox.toggleMeta(); });
       this.bindZoomGestures(byId('zml-lb-stage'));
 
-      // the image had NO error handler. A HEIC original -- which is what
-      // an iPhone uploads, untouched, by design -- cannot be decoded by Chrome,
-      // Firefox, Edge or Android, so the stage rendered EMPTY BLACK with no way
-      // to tell that apart from "still loading". Fall back to the JPEG
-      // derivative, then to an honest message.
+      // An iPhone uploads a HEIC original, kept as it is, which Chrome, Firefox,
+      // Edge and Android cannot decode. Fall back to the JPEG made from it, then to
+      // a message that says so.
       var img = byId('zml-lb-img');
       img.addEventListener('error', function () { Lightbox._onImgError(); });
       // clampPan() reads img.clientWidth live, so after any src change it would
       // clamp against the PREVIOUS photo's dimensions until the next transform.
       img.addEventListener('load', function () { Lightbox._onImgLoad(); });
 
-      // Nothing re-evaluated the pan clamp on rotate or resize, so a zoomed photo
-      // could sit outside the stage after an orientation change.
+      // The pan clamp is checked again on rotate and resize, or a zoomed photo could
+      // sit outside the stage.
       var reflow = function () {
         var lb = byId('zml-lb');
         if (lb && lb.style.display !== 'none') Lightbox.applyTransform(false);
@@ -1537,9 +1825,8 @@
         if (Lightbox.scale > Lightbox.fitScale + 0.01) return; // zoomed → ignore
         if (Lightbox._movedWhilePanning) { Lightbox._movedWhilePanning = false; return; }
         if (e.target !== ov && e.target.id !== 'zml-lb-stage') return;
-        // with the meta sheet open, a tap on the photo means "put the
-        // sheet away", not "leave the viewer". Closing the whole lightbox when
-        // someone dismisses a panel would be the wrong-feeling kind of surprise.
+        // With the details open, a tap on the photo puts the sheet away; it does not
+        // leave the viewer.
         if (Lightbox.metaOpen) { Lightbox.toggleMeta(false); return; }
         Lightbox.close();
       });
@@ -1552,6 +1839,10 @@
         Lightbox.syncSaveEnabled();
       });
 
+      // The "Show the team" line after a drawing is saved for its maker alone.
+      byId('zml-lb-tellbar-go').addEventListener('click', function () { Lightbox.shareMine(); });
+      byId('zml-lb-tellbar-no').addEventListener('click', function () { Lightbox.hideTell(); });
+
       // Visibility buttons.
       byId('zml-lb-vis').addEventListener('click', function (e) {
         var btn = e.target.closest('.zml-vis-btn'); if (!btn) return;
@@ -1561,6 +1852,10 @@
       // an administrator moves the photo to its rightful owner.
       byId('zml-lb-owner-btn').addEventListener('click', function () { Lightbox.saveOwner(); });
 
+      byId('zml-lb-3d').addEventListener('click', function (e) {
+        if (e.target.closest('a')) Lightbox.open3d(e);
+      });
+
       this.built = true;
     },
 
@@ -1569,14 +1864,13 @@
       return (s && this.index >= 0 && this.index < s.items.length) ? s.items[this.index] : null;
     },
 
-    /* -- v2.4.0: the meta sheet ------------------------------------------
+    /* -- The meta sheet ------------------------------------------
      * Collapsed, it is a slim summary bar. Expanded, it slides up over the
      * photo, capped and scrollable. `inert` is what actually removes the
-     * collapsed contents from the tab order and the accessibility tree --
-     * max-height:0 with overflow:hidden hides them visually but leaves the note
-     * textarea and every button keyboard-reachable, which is a real a11y bug,
-     * not a cosmetic one. inert is supported in Safari 17+, and the aria-hidden
-     * line keeps older engines honest.
+     * collapsed contents from the tab order and the accessibility tree:
+     * max-height:0 with overflow:hidden would leave the note and every button
+     * reachable by keyboard. inert needs Safari 17+; aria-hidden serves browsers
+     * without it.
      */
     toggleMeta: function (force) {
       var ov = byId('zml-lb'), body = byId('zml-lb-meta-body'),
@@ -1595,7 +1889,7 @@
       }
     },
 
-    /* -- v2.4.0: image load / error --------------------------------------- */
+    /* -- Image load / error --------------------------------------- */
     _onImgLoad: function () {
       // Re-clamp against the newly loaded photo's real dimensions.
       this.applyTransform(false);
@@ -1611,6 +1905,7 @@
       var pre = new Image();
       pre.onload = function () {
         if (L.index !== idxAtStart) return;          // user moved on
+        if (L._hiRes !== want) return;               // something newer was shown meanwhile (an allowed ask's address)
         var cur = byId('zml-lb-img'); if (!cur) return;
         cur.src = want;
         L._hiRes = null;
@@ -1684,8 +1979,10 @@
       // stop any playing clip so audio never continues under the grid.
       var vidEl = byId('zml-lb-video');
       if (vidEl) { try { vidEl.pause(); } catch (e) {} vidEl.removeAttribute('src'); vidEl.onended = null; vidEl.style.display = 'none'; }
+      this.hideTell();
       this.resetZoom(false); // clear zoom transform on close
       var _mi = byId('zml-lb-img'); if (_mi && _mi._zdzMarks) _mi._zdzMarks.cancel();   // a drawing in progress ends with the viewer
+      this._askOff(byId('zml-lb-pvask'));   // the ask's bar stops reading its state
       this.toggleMeta(false);
       this._clearFallback();
       ov.style.removeProperty('--zml-kb');
@@ -1751,7 +2048,7 @@
       // Near the end of a paginating (fullscreen) surface → fetch more.
       if (s.kind === 'fullscreen' && n >= s.items.length - 3 && s.hasMore) s.loadMore(false);
     },
-    // ── v2.0.3: Real in-lightbox zoom ──────────────────────────────────────
+    // ── Real in-lightbox zoom ──────────────────────────────────────
     // The image is fit-to-screen by CSS (object-fit:contain) at scale 1; zoom
     // is a CSS transform we drive in JS: translate(tx,ty) scale(s). Supports
     // pinch (trackpad/touch), double-tap/click (toggle 2× at the point), and
@@ -1834,17 +2131,12 @@
         if (zin) zin.style.display = zoomedIn ? 'none' : '';
         if (zout) zout.style.display = zoomedIn ? '' : 'none';
       }
-      // hiding the arrows while zoomed is now purely CSS (opacity +
-      // pointer-events on .zml-zoomed), which lets the same mechanism hide the
-      // top bar and the meta sheet too. Setting style.display here as well would
-      // fight that, and the old `display:none !important` fallback could not
-      // coexist with any second reason to hide chrome. The :disabled rule still
-      // handles the ends of the list.
+      // The stylesheet hides the arrows, the top bar and the details while zoomed
+      // (.zml-zoomed); nothing here sets display.
       if (zoomedIn && this.metaOpen) this.toggleMeta(false);
     },
 
-    // one implementation of "toggle zoom at this point", shared by the
-    // desktop dblclick path and the touch double-tap path.
+    // Toggle zoom at a point, for the mouse's dblclick and the touch double-tap.
     _toggleZoomAt: function (clientX, clientY) {
       var f = this._focalFromClient(clientX, clientY);
       if (this.scale > this.fitScale + 0.01) this.resetZoom(true);
@@ -1874,13 +2166,12 @@
         L.zoomTo(L.scale * factor, f.x, f.y, false);
       }, { passive: false });
 
-      // Double-click toggles 2x at the point. On touch this fired only via a
-      // SYNTHESISED dblclick, which touch-action:none on this stage suppresses in
-      // several mobile engines -- so double-tapping a photo on a phone, the
-      // universal idiom, often did nothing at all. _lastTapAt guards against
-      // handling the same gesture twice where the engine does synthesise one.
+      // Double-click toggles 2x at the point. Touch has its own detection below
+      // (touch-action:none on this stage suppresses the browser's dblclick in several
+      // mobile engines); _lastTapAt keeps one gesture from counting twice where the
+      // engine does send one.
       stage.addEventListener('dblclick', function (e) {
-        if (isVideo(L.current())) return;   // v2.8.0
+        if (isVideo(L.current())) return;
         if (Date.now() - (L._lastTapAt || 0) < 500) return;   // touch path handled it
         e.preventDefault();
         L._toggleZoomAt(e.clientX, e.clientY);
@@ -1889,7 +2180,7 @@
       // Mouse drag to pan (only meaningful when zoomed).
       var dragging = false, lastX = 0, lastY = 0;
       stage.addEventListener('mousedown', function (e) {
-        if (isVideo(L.current())) return;   // v2.8.0
+        if (isVideo(L.current())) return;
         if (L.scale <= L.fitScale + 0.01) return;
         dragging = true; lastX = e.clientX; lastY = e.clientY;
         L._movedWhilePanning = false;
@@ -1924,7 +2215,7 @@
         }
       }, { passive: false });
       stage.addEventListener('touchmove', function (e) {
-        if (isVideo(L.current())) return;   // v2.8.0
+        if (isVideo(L.current())) return;
         if (e.touches.length === 2 && pinchStartDist > 0) {
           e.preventDefault();
           var m = mid(e.touches); var f = L._focalFromClient(m.x, m.y);
@@ -1937,12 +2228,11 @@
           L.applyTransform(false);
         }
       }, { passive: false });
-      // Manual double-tap detection. Implemented HERE, in the same handler that
-      // owns the touch lifecycle, rather than as a second racing source of truth.
+      // Double-tap, in the handler that owns the touches.
       var lastTapT = 0, lastTapX = 0, lastTapY = 0;
       var DOUBLE_MS = 300, DOUBLE_SLOP = 32;
       stage.addEventListener('touchend', function (e) {
-        if (isVideo(L.current())) return;   // v2.8.0
+        if (isVideo(L.current())) return;
         if (e.touches.length < 2) pinchStartDist = 0;
         if (e.touches.length === 0) tPanning = false;
 
@@ -1973,7 +2263,7 @@
       openShareDialog([ it.id ], byId('zml-lb-share'));
     },
 
-    // ── v2.10.0: rotate a photo 90° at a time — instant local preview, one save ──
+    // ── Rotate a photo 90° at a time — instant local preview, one save ──
     // Owner/admin, photos only. Each tap adds 90° CW to a preview transform (see
     // applyTransform); Save re-encodes the file + thumbnails server-side (the new
     // official orientation, correct everywhere) and swaps in the fresh image.
@@ -2048,12 +2338,11 @@
       }).catch(function (err) { sayError(err); });
     },
 
-    // ── v2.12.0: drawings on a photo, apart from the photo ───────────────────
+    // ── Drawings on a photo, apart from the photo ───────────────────
     // The theme's kit draws them over the image and follows the zoom, the pan and the rotate preview by
-    // itself (ZDZ.ui.marks); on an older theme there is no layer and both buttons stay hidden.
-    // anyone who sees a photo draws on it, each person's drawing is
-    // their own (private until they share it), an arrow can end in a Post-it note. The viewer loads the
-    // drawings THIS person sees when the photo opens; "Drawings" lists them (the kit's panel).
+    // itself (ZDZ.ui.marks). Anyone who sees a photo may draw on it; each person's drawing is their own
+    // (private until they share it), and an arrow can end in a Post-it note. The viewer loads the drawings
+    // THIS person sees when the photo opens; "Drawings" lists them (the kit's panel).
     _marksLayer: function () {
       var img = byId('zml-lb-img');
       if (!img || !window.ZDZ || !ZDZ.ui || !ZDZ.ui.marks || !ZDZ.ui.marks.panel) return null;
@@ -2064,14 +2353,90 @@
       }
       return layer;
     },
+    /* ── Ask to see a photo ──
+     * For an account in Privacy View every picture is the platform's placeholder. Under one, the platform's bar
+     * (ZDZPvAsk) asks the person an administrator chose to show it. Once that person allows it, the photo is asked for
+     * again and arrives drawn again from its pixels (no EXIF, no place, no file name) for as long as the approval
+     * lasts; then the placeholder again. The platform holds every rule: without its bar nothing is drawn here. */
+    _askOff: function (box) {
+      if (!box || !box._zml) return;
+      if (window.ZDZPvAsk && typeof ZDZPvAsk.unmount === 'function') ZDZPvAsk.unmount(box);
+      box.hidden = true; box._zml = 0;
+    },
+    renderAsk: function (it) {
+      var box = byId('zml-lb-pvask'); if (!box) return;
+      var A = window.ZDZPvAsk, L = this, id = it ? (it.id | 0) : 0;
+      if (!isPv() || !A || typeof A.mount !== 'function' || !id || isVideo(it) || PV_ASKABLE.indexOf(String(it.media_type || 'photo')) === -1) { this._askOff(box); return; }
+      if (box._zml === id) return;   // the same photo drawn again: the bar keeps its place
+      this._askOff(box);
+      box._zml = id; box.hidden = false;
+      var show = function (askId) {
+        it._pva = askId | 0;   // 0: the plain address again (the placeholder)
+        var now = L.current(), img = byId('zml-lb-img');
+        if (!now || (now.id | 0) !== id || !img) return;   // the viewer has moved on; the item keeps what to show
+        L._hiRes = null;
+        img.src = pvApproved(it) ? pvSrc(it) : (it.file_url || it.thumbnail_url);
+      };
+      A.mount(box, id, { onAllowed: function (until, askId) { show(askId); }, onEnded: function () { show(0); } });
+    },
+    /* The platform's Privacy View bar is fixed along the foot of the screen: the details sheet keeps that much room. */
+    _pvRoom: function () {
+      var meta = byId('zml-lb-meta'), bar = isPv() ? byId('zdz-pv-banner') : null;
+      var h = bar && meta ? Math.ceil(bar.getBoundingClientRect().height || 0) : 0;
+      if (!(h > 0 && h < 120)) return;
+      if (meta._pvBase == null) meta._pvBase = parseFloat(window.getComputedStyle(meta).paddingBottom) || 0;   // the sheet's own room, read once
+      meta.style.paddingBottom = 'calc(' + (meta._pvBase + h) + 'px + env(safe-area-inset-bottom, 0px))';
+    },
+    /* A 3D file: one line that says what it holds, and "Open the original". The addresses a list hands out run out (15
+     * minutes to open the original, an hour to play), so a 3D item opened here asks for its own afresh, and the link asks
+     * once more when it is pressed after 12 minutes. */
+    render3d: function (it) {
+      var box = byId('zml-lb-3d'), d = it.d3;
+      if (!box) return;
+      box.hidden = !d;
+      box.innerHTML = !d ? '' : '<span class="zml-lb-3d-label">' + esc(d.label || '3D') + '</span>' +
+        (d.open ? ' <a class="zml-lb-3d-open" href="' + escAttr(d.open) + '" rel="noopener">Open the original</a>' : '');
+      if (d && !isPv() && !(Date.now() - (d._at || 0) < 60000)) this.fresh3d(it);
+    },
+    /** Fresh addresses for a 3D item; the viewer follows if it still shows it. Resolves to its d3, or null. */
+    fresh3d: function (it) {
+      var lb = this;
+      return ajax('zml_item', { media_id: it.id }).then(function (data) {
+        var got = data && data.item;
+        if (!got || !got.d3) return null;
+        it.d3 = got.d3; it.d3._at = Date.now();
+        if (got.is_video && got.file_url) it.file_url = got.file_url;
+        if (lb.current() === it) {
+          var a = document.querySelector('#zml-lb-3d .zml-lb-3d-open'), v = byId('zml-lb-video');
+          if (a && it.d3.open) a.setAttribute('href', it.d3.open);
+          if (v && got.is_video && v.paused && !(v.currentTime > 0) && v.getAttribute('src') !== it.file_url) { v.setAttribute('src', it.file_url); try { v.load(); } catch (e) {} }
+        }
+        return it.d3;
+      }, function () { return null; });
+    },
+    open3d: function (e) {
+      var it = this.current();
+      if (!it || !it.d3 || Date.now() - (it.d3._at || 0) < 12 * 60000) return;   // the link's own address is still good
+      e.preventDefault();
+      this.fresh3d(it).then(function (d) {
+        if (d && d.open) window.location.href = d.open;
+        else say('Could not open it just now. Check the connection and try again.', 'error');
+      });
+    },
     renderMarks: function (it) {
+      if (isPv()) {   // the account's drawings are not asked for: the server refuses it that read
+        var none = this._marksLayer();
+        if (none) { try { none.hide(false); none.set(null); } catch (e) {} }
+        this.syncMarksToggle();
+        return;
+      }
       var layer = this._marksLayer();
       var video = !it || isVideo(it);
       if (layer) {
         layer.hide(false);
         if (video) { layer.set(null); }
         else {
-          var L = this, got = layer.load(it.id);
+          var L = this, got = layer.load(it.id, it.mark_query ? { query: it.mark_query } : undefined);
           if (got && got.then) got.then(function (v) { if (v && layer.photoId === (it.id | 0)) L._marksCounted(it, layer); });
         }
       }
@@ -2093,6 +2458,7 @@
     },
     syncMarksToggle: function () {
       var it = this.current(), layer = this._marksLayer(), b = byId('zml-lb-marks'), drb = byId('zml-lb-draw');
+      if (isPv()) { if (drb) drb.style.display = 'none'; if (b) b.style.display = 'none'; return; }
       var video = !it || isVideo(it);
       var here = !!(layer && it && layer.photoId === (it.id | 0));
       if (drb) {
@@ -2112,18 +2478,69 @@
       if (!layer || this.pendingCW) return;
       ZDZ.ui.marks.panel(layer, { anchor: anchor || null, onDraw: function () { L.drawStart(); } });
     },
+    // ── A saved drawing that only its maker sees ──
+    // The theme starts every drawing as its maker's alone, and its bar says so. A note on a teammate's photo is usually
+    // meant for that teammate, so right after such a save the viewer offers ONE press, "Show the team": the theme's own
+    // sharing choice ("Everyone who can see this photo"). Media's notice then tells the photo's owner, and anyone the
+    // note is addressed to. A person presses it; nothing is ever shown to anyone by itself. Offered once for each save;
+    // "x" or the next photo puts it away.
+    _tell: null,
+    offerShare: function (it, layer) {
+      var bar = byId('zml-lb-tellbar'), text = byId('zml-lb-tellbar-say');
+      if (!bar || !text || !it || !layer || !layer.mine || !ui() || typeof ZDZ.ui.rest !== 'function') return;
+      var mine = layer.photoId === (it.id | 0) ? layer.mine() : null;
+      if (!mine || mine.share !== 'private' || !(mine.strokes || []).length) { this.hideTell(); return; }
+      this._tell = { id: it.id | 0, layer: layer, query: layer.query || null };
+      text.textContent = it.is_owner ? 'Only you see your drawing.' : 'Only you see your drawing. ' + (it.uploader_initials ? it.uploader_initials + ' has not been told.' : 'Nobody has been told.');
+      bar.style.display = '';
+    },
+    hideTell: function () {
+      var bar = byId('zml-lb-tellbar');
+      if (bar) bar.style.display = 'none';
+      this._tell = null;
+    },
+    shareMine: function () {
+      var t = this._tell, L = this, go = byId('zml-lb-tellbar-go');
+      if (!t || L._telling) return;
+      var q = '', src = t.query || {};
+      Object.keys(src).forEach(function (k) {   // another app's grant on the photo, as the theme sends it
+        if (/^[a-z_]{1,20}$/.test(k) && src[k] != null && src[k] !== '') q += (q ? '&' : '?') + encodeURIComponent(k) + '=' + encodeURIComponent(String(src[k]));
+      });
+      L._telling = true;
+      busy(go, function () {
+        return ZDZ.ui.rest('zorderz/v1/media/' + t.id + '/marks/share' + q, { method: 'POST', body: { share: 'team', people: [] } });
+      }).then(function () {
+        L._telling = false;
+        var text = byId('zml-lb-tellbar-say'), cur = L.current();
+        if (L._tell === t && text) {
+          text.textContent = 'Everyone who can see this photo sees your drawing now.';
+          if (go) go.style.display = 'none';
+          setTimeout(function () { if (L._tell === t) { L.hideTell(); } if (go) go.style.display = ''; }, 2600);
+        } else if (go) { go.style.display = ''; }
+        if (cur && (cur.id | 0) === t.id && t.layer.photoId === t.id) {
+          var got = t.layer.load(t.id, t.query ? { query: t.query } : undefined);
+          if (got && got.then) got.then(function () { L.syncMarksToggle(); }, function () {});
+        }
+      }).catch(function (err) { L._telling = false; sayError(err); });
+    },
+
     drawStart: function () {
       var it = this.current(), layer = this._marksLayer();
       if (!it || !layer || isVideo(it) || this.pendingCW) return;
       if (!it.can_mark && !(layer.photoId === (it.id | 0) && layer.canMark())) return;
       this.resetZoom(false);          // draw on the whole photo, at fit
       this.toggleMeta(false);
+      this.hideTell();
       layer.hide(false);
       var L = this;
-      layer.edit({ id: it.id,
+      layer.edit({ id: it.id, context: it.mark_context || '', query: it.mark_query || undefined,
         done: function (view, saved) {
-          if (saved) L._viewCounted(it, view);   // the item and its tile, so paging back and the grid agree
+          if (saved) {
+            L._viewCounted(it, view);   // the item and its tile, so paging back and the grid agree
+            if (typeof it.on_marks === 'function') it.on_marks(it.marks_n | 0, it.notes_n | 0, true);   // a note may read otherwise with the same count
+          }
           L.syncMarksToggle();
+          if (saved) L.offerShare(it, layer); else L.hideTell();
         },
         // someone else saved first: the bar shows what is there now
         refresh: function (view) { L._viewCounted(it, view); }
@@ -2132,13 +2549,11 @@
 
     render: function () {
       var it = this.current(); if (!it) return;
+      if (this._tell && this._tell.id !== (it.id | 0)) this.hideTell();   // the line belongs to the photo it was saved on
 
-      // v2.4.0 PROGRESSIVE PAINT. Until now the lightbox went straight at the
-      // full-resolution original -- a 4-8MB iPhone file, streamed by PHP with no
-      // range support -- so every open and every arrow press stared at an empty
-      // stage until the whole thing arrived. Paint the already-cached thumbnail
-      // first, then swap the original in behind it once it has decoded. The
-      // thumbnail is already in the payload, so this costs no server change.
+      // PROGRESSIVE PAINT. An original is 4 to 8 MB. The thumbnail, which the grid
+      // has loaded already, is painted first, and the original swapped in once it has
+      // decoded.
       var img = byId('zml-lb-img');
       var vidEl = byId('zml-lb-video');
       byId('zml-lb-title').textContent = it.title || sourceBadge(it);
@@ -2151,7 +2566,7 @@
       this._triedFallback = false;
       this._clearFallback();
 
-      if (isVideo(it)) {
+      if (isVideo(it) && !isPv()) {   // for the account a clip is its placeholder, as a photo is: never played
         // ── Video: stream it inline (gated, Range-served) — never a download ──
         if (img) { img.style.display = 'none'; img.removeAttribute('src'); }
         this._hiRes = null;
@@ -2167,26 +2582,39 @@
       } else {
         if (vidEl) { try { vidEl.pause(); } catch (e) {} vidEl.removeAttribute('src'); vidEl.onended = null; vidEl.style.display = 'none'; }
         if (img) img.style.display = '';
-        // v2.4.0 PROGRESSIVE PAINT: thumbnail first, full-res swapped in on decode.
-        if (it.thumbnail_url && it.thumbnail_url !== it.file_url) {
+        // An approval's address is used only while this photo's own bar is up and has said "allowed": a photo opened
+        // afresh starts at its plain address, for a browser may paint an address it drew before from memory.
+        if (isPv() && (byId('zml-lb-pvask') || {})._zml !== (it.id | 0)) it._pva = 0;
+        // PROGRESSIVE PAINT: thumbnail first, full-res swapped in on decode.
+        if (pvApproved(it)) {
+          this._hiRes = null;          // an allowed ask: the approval's own address, full size only
+          img.src = pvSrc(it);
+        } else if (it.thumbnail_url && it.thumbnail_url !== it.file_url) {
           this._hiRes = it.file_url;
           img.src = it.thumbnail_url;
         } else {
           this._hiRes = null;
           img.src = it.file_url;
         }
-        img.alt = it.title || 'Media';
+        img.alt = isPv() ? 'Photo hidden in Privacy View' : (it.title || 'Media');
         // each photo (open / prev / next) starts at fit-to-screen.
         this.resetZoom(false);
       }
-      this.renderMarks(it);   // v2.12.0 / v2.13.0: the drawings this person sees on it (a video has none)
+      this.renderMarks(it);   // the drawings this person sees on it (a video has none)
+      this.renderAsk(it);     // "Ask to see", for an account in Privacy View
+      this._pvRoom();
 
-      // Info row: source · captured/created date. (Location is no longer a
-      // dead text label here — it's an interactive control rendered below.)
+      // Info row: source · the photo's date. (The place has a control of its own, below.)
       var bits = [ sourceBadge(it) ];
-      var when = it.captured_at || it.created_at;
+      var when = itemWhen(it);   // the time the photo is filed by
       if (when) bits.push(prettyDate(when));
+      if (isPv()) {   // that drawings and notes are there is said; they are not loaded
+        var drawn = it.marks_n | 0, noted = it.notes_n | 0;
+        if (isVideo(it) && it.duration_ms) bits.push('Clip ' + fmtDur(it.duration_ms));
+        if (drawn) bits.push(drawn + (drawn === 1 ? ' drawing' : ' drawings') + (noted ? ', ' + noted + (noted === 1 ? ' note' : ' notes') : ''));
+      }
       byId('zml-lb-info').textContent = bits.join('  ·  ');
+      this.render3d(it);
       var whoEl = byId('zml-lb-who');
       if (whoEl) { whoEl.innerHTML = whoBadge(it, 'zml-lb-who-in'); whoEl.hidden = !whoEl.innerHTML; }
       if (it.owner_initials) {   // moved to someone else - say whose it is now, beside who uploaded it
@@ -2201,9 +2629,9 @@
       var visWrap = byId('zml-lb-vis');
       if (it.is_owner) {
         visWrap.style.display = '';
-        var isPublic = (it.privacy === 'public');
+        var seen = !isPrivate(it);   // team or public: the team sees it
         visWrap.querySelectorAll('.zml-vis-btn').forEach(function (b) {
-          var on = (b.dataset.visible === (isPublic ? 'everyone' : 'me'));
+          var on = (b.dataset.visible === (seen ? 'team' : 'me'));
           b.classList.toggle('zml-active', on);
           b.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
@@ -2226,23 +2654,25 @@
         this.syncSaveEnabled();
       } else {
         ta.style.display = 'none'; actions.style.display = 'none';
-        if (it.note) {
+        var roText = isPv() ? 'Title and note: hidden in Privacy View' : it.note;
+        if (roText) {
           if (label) label.style.display = '';
-          ro.style.display = ''; ro.textContent = it.note;
+          ro.style.display = ''; ro.textContent = roText;
         } else {
           if (label) label.style.display = 'none';
           ro.style.display = 'none';
         }
       }
 
-      // ── v2.2.0: Delete affordance ──
+      // ── Delete affordance ──
+      byId('zml-lb-del-word').textContent = 'Delete ' + nounOf([it])[0];
       var danger = byId('zml-lb-danger');
       if (danger) danger.style.display = it.can_delete ? '' : 'none';
 
-      // ── v2.5.0: keyword tags (chips + add/remove for owner or admin) ──
+      // ── Keyword tags (chips + add/remove for owner or admin) ──
       this.renderTags();
 
-      // ── v2.11.0: Belongs to (administrators) ──
+      // ── Belongs to (administrators) ──
       this.renderOwner(it);
 
       // Disable nav at the ends.
@@ -2250,14 +2680,12 @@
       byId('zml-lb-next').disabled = (this.index >= this.surface.items.length - 1);
     },
 
-    /* ── Location (Option 2: self-contained — no theme EXIF panel dependency) ──
-     * The cell payload tells us IF a photo is geotagged (gps_lat/gps_lng). When
-     * it is, we show a compact, tappable "Located" control. Tapping it fetches
-     * the theme's GET /zorderz/v1/media/{id}/exif ONCE (cached per id) and reveals the
-     * resolved place name, the formatted coordinates, a provenance chip
-     * (Photo GPS vs Device location), and a user-tap "Open in Maps" link. The map
-     * link only contacts a provider if the user taps it — the privacy model the
-     * inspector was built around is preserved; we're only rendering the report.
+    /* ── Location ──
+     * The list says IF a photo has a place (gps_lat/gps_lng); then a small "Located"
+     * control shows. A tap on it asks the theme's GET /zorderz/v1/media/{id}/exif ONCE
+     * (kept per id) and shows the place's name, the coordinates, where they came from
+     * (the photo's GPS or the device's location) and an "Open in Maps" link. No map
+     * provider is contacted unless the person taps that link.
      */
     renderLocation: function (it) {
       var box = byId('zml-lb-loc'); if (!box) return;
@@ -2397,8 +2825,7 @@
 
     syncSaveEnabled: function () {
       var btn = byId('zml-lb-save'); if (!btn) return;
-      // Save is enabled only when the text actually changed (prevents the
-      // "kept saving the same thing again and again" behavior).
+      // Save is enabled only when the text has changed.
       if (btn.classList.contains('zdz-btn-busy')) return; // mid-save, leave as-is
       btn.disabled = !this.noteDirty;
     },
@@ -2412,8 +2839,8 @@
       var btn = byId('zml-lb-save');
       var note = ta.value;
 
-      // No-shift busy state (v2.10.3: the kit's busy(), which keeps the button's box
-      // and takes one press at a time); the status slot says what is happening.
+      // The kit's busy() keeps the button's box and takes one press at a time; the
+      // status slot says what is happening.
       if (status) { status.textContent = 'Saving…'; status.classList.remove('is-error'); }
 
       busy(btn, function () { return ajax('zml_save_note', { media_id: it.id, note: note }); }).then(function (data) {
@@ -2430,7 +2857,7 @@
       });
     },
 
-    // ── v2.5.0: keyword tags ────────────────────────────────────────────────
+    // ── Keyword tags ────────────────────────────────────────────────
     renderTags: function () {
       var it = this.current(); if (!it) return;
       var wrap = byId('zml-lb-tags-wrap');
@@ -2552,13 +2979,18 @@
         // The grid tile's badge: always the person who uploaded it (unchanged by a move).
         if (L.current() === it) L.render();
         say('Moved', 'success');
+        // An app that handed the viewer its photos (openItems) reads its own list again.
+        try { document.dispatchEvent(new CustomEvent('zml_photo_moved', { detail: { id: id } })); } catch (e) { /* its next refresh shows it */ }
       }).catch(function (err) { sayError(err); });
     },
 
     saveVisibility: function (visible) {
       var it = this.current(); if (!it || !it.is_owner) return;
-      var targetPrivacy = (visible === 'everyone') ? 'public' : 'private';
-      if (it.privacy === targetPrivacy) return;  // already there — no-op
+      // The choice is the team or only you. A photo already open to everyone ('public') is one the team sees, so "the
+      // Team" leaves it as it is.
+      var targetPrivacy = (visible === 'me') ? 'private' : 'team';
+      // already there: no-op (an item another app handed the viewer may carry no privacy at all: then nothing is)
+      if (it.privacy && isPrivate(it) === (targetPrivacy === 'private')) return;
 
       var self = this;
       var wrap = byId('zml-lb-vis');
@@ -2576,17 +3008,16 @@
         wrap.classList.remove('zml-busy');
         it.privacy = (data && data.privacy) ? data.privacy : targetPrivacy;
         // Reflect selected state.
-        var isPublic = (it.privacy === 'public');
+        var seen = !isPrivate(it);
         btns.forEach(function (b) {
-          var on = (b.dataset.visible === (isPublic ? 'everyone' : 'me'));
+          var on = (b.dataset.visible === (seen ? 'team' : 'me'));
           b.classList.toggle('zml-active', on);
           b.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
-        if (status) status.textContent = isPublic ? 'Shared with everyone \u2713' : 'Now private \u2713';
+        if (status) status.textContent = seen ? 'The team can see it \u2713' : 'Now private \u2713';
         self.surface.refreshCell(it);
-        // If we made it private while viewing the Organization scope, it no
-        // longer belongs there — drop it from that surface's list quietly.
-        if (!isPublic && self.surface.scope === 'public') {
+        // Made private while the team's photos are on screen: it leaves that list.
+        if (!seen && (self.surface.scope === 'public' || self.surface.scope === 'team')) {
           self.dropCurrentFromSurface();
         }
         setTimeout(function () { if (status) status.textContent = ''; }, 2200);
@@ -2597,10 +3028,9 @@
       });
     },
 
-    // delete the photo being viewed. Same double-confirmed path as
-    // bulk delete; on success the surface list has already been updated by
-    // performDelete(), so we just re-anchor the viewer (next photo, or close
-    // when none remain).
+    // Delete the photo on screen, by the same path as many photos. performDelete()
+    // has updated the list; the viewer goes to the next photo, or closes when none
+    // is left.
     deleteCurrent: function () {
       var it = this.current(); if (!it || !it.can_delete) return;
       var self = this;
@@ -2647,9 +3077,10 @@
     }
   };
 
-  // Hardware/browser back closes the viewer.
-  window.addEventListener('popstate', function () {
+  // Hardware/browser back closes the viewer. Landing on the viewer's own entry means that something over it closed: it stays.
+  window.addEventListener('popstate', function (e) {
     var lb = byId('zml-lb');
+    if (e && e.state && e.state.zmlLB) return;
     if (lb && lb.style.display !== 'none') Lightbox.teardown();
   });
 
@@ -2665,17 +3096,14 @@
     _pendingFsState: null,
 
     /**
-     * open the shared viewer on an ARBITRARY list of photos.
-     *
-     * Added so the Jobs app can show a job's photos in the SAME viewer as
-     * everything else rather than growing a second, worse one. Two photo
-     * viewers in one product is precisely how a shared standard erodes: they drift, one gets the zoom fix
-     * and the other does not, and the person using them has to remember which
-     * is which.
+     * Open the viewer on a list of photos of the caller's own, so another app
+     * (Jobs, Estimates) shows its photos in the same viewer as everything else.
      *
      * `items` need only carry what the lightbox actually reads:
      *   { id, file_url, thumbnail_url, title, note, captured_at, created_at,
      *     gps_lat, gps_lng, source_app, is_owner, can_delete, privacy }
+     * and, for the drawings on it: marks_n, notes_n, can_mark; mark_context, what a drawing begun here belongs to
+     * ("project:<id>"); mark_query, the grant its address carries; on_marks( drawings, notes, saved ), told when they changed.
      * Anything missing degrades to a hidden control, not an error.
      *
      * The caller's array is COPIED. A borrowed surface must never be able to
@@ -2695,7 +3123,9 @@
         items: copy,
         hasMore: false,
         loadMore: function () {},
-        refreshCell: function () {},          // no grid to refresh
+        refreshCell: function (it) {          // no grid to refresh; the caller may want to know how many drawings there are now
+          if (it && typeof it.on_marks === 'function') it.on_marks(it.marks_n | 0, it.notes_n | 0, false);
+        },
         removeItemsByIds: function (ids) {    // keep delete coherent if it is ever allowed
           if (!Array.isArray(ids)) return;
           for (var i = copy.length - 1; i >= 0; i--) {
@@ -2720,10 +3150,26 @@
         root: rootEl,
         gridWrap: rootEl.querySelector('#zml-w-grid') || rootEl.querySelector('.zml-w-grid'),
         grouped: false,
-        scope: 'mine'   // the dashboard widget defaults to "My Photos"
+        scope: everyoneScope()   // everyone's photos first, on the dashboard too
       });
       widgetSurface.bindControls();
-      widgetSurface.resetAndLoad();
+      (window.zdzWhenShown || function (el, fn) { fn(); })(rootEl, function () { if (!widgetSurface.serial) widgetSurface.resetAndLoad(); });
+
+      // A photo from the camera or a new sketch is in the list the next time the card is looked at; a burst of photos is
+      // one look. A list that has not been asked for yet has it anyway, and one with photos ticked is left alone.
+      var waiting = false;
+      var isNew = function () {
+        if (waiting || !widgetSurface.serial) return;
+        waiting = true;
+        setTimeout(function () {
+          (window.zdzWhenShown || function (el, fn) { fn(); })(rootEl, function () {
+            waiting = false;
+            if (!widgetSurface.selectMode) widgetSurface.resetAndLoad();
+          });
+        }, 1500);
+      };
+      document.addEventListener('zcam_photo_saved', isNew);
+      document.addEventListener('zsp_sketch_saved', isNew);
     },
 
     mountFullscreen: function (rootEl) {
@@ -2736,12 +3182,13 @@
       var initial = ZMLMedia._pendingFsState || {};
       ZMLMedia._pendingFsState = null;
 
-      // never start in the admin-only "All" scope for a non-admin
-      // (e.g. a carried-over state); fall back to the public org view. The
-      // server enforces this too; this keeps the UI coherent (a scope whose
-      // tab isn't rendered would leave no active segment).
-      var initialScope = initial.scope || 'public';
-      if (initialScope === 'all' && !cfg().is_admin) initialScope = 'public';
+      // everyone's photos first. "Everyone" is one tab: 'all' for an administrator,
+      // 'team' for anyone else, and 'public' has none of its own, so each of them
+      // (e.g. a carried-over state) opens as this person's Everyone. The server
+      // enforces this too; this keeps the UI coherent (a scope whose tab isn't
+      // rendered would leave no active segment).
+      var initialScope = initial.scope || everyoneScope();
+      if (initialScope === 'all' || initialScope === 'team' || initialScope === 'public') initialScope = everyoneScope();
 
       fsSurface = new Surface({
         kind: 'fullscreen',
@@ -2762,8 +3209,8 @@
     }
   };
 
-  // the app needs the theme's kit (ZDZ.ui). Without it, say so in the grid
-  // instead of leaving the loader running forever. Returns true when the kit is there.
+  // The app needs the theme's kit (ZDZ.ui). Without it the grid says so, and the loader
+  // stops. Returns true when the kit is there.
   function needKit(gridWrap) {
     if (ui()) return true;
     if (gridWrap) gridWrap.innerHTML = '<div class="zml-empty zml-load-error" role="alert">' + esc(NEEDS_KIT) + '</div>';
@@ -2803,10 +3250,31 @@
 
   window.ZMLMedia = ZMLMedia;
 
-  // Boot: install the #app-body watcher, and mount the widget if it's already
-  // on the page. Both are idempotent.
+  /* "?zml_photo=<id>" opens that one photo in the viewer, with the drawings and notes this person sees on it: where a
+   * notice about a note lands, in one tap. The server decides whether it is theirs to see. The address is cleaned at
+   * once, so a reload or a shared link does not open it again. Not for a Privacy View account, whose only photos are
+   * those of its own list. */
+  var linkTried = false;
+  function openFromLink() {
+    if (linkTried || isPv()) return;
+    var search = String(window.location.search || ''), m = /[?&]zml_photo=(\d{1,12})(?=&|#|$)/.exec(search);
+    if (!m) return;
+    linkTried = true;
+    try {
+      var rest = search.replace(/([?&])zml_photo=\d{1,12}(&|$)/, function (x, a, b) { return b ? a : ''; });
+      window.history.replaceState(window.history.state, '', window.location.pathname + rest + window.location.hash);
+    } catch (e) { /* the photo still opens */ }
+    if (!ui()) return;
+    ajax('zml_item', { media_id: m[1] }).then(function (data) {
+      if (data && data.item) ZMLMedia.openItems([data.item], 0);
+    }).catch(function (err) { sayError(err); });
+  }
+
+  // Boot: install the #app-body watcher, open a photo the address names, and mount
+  // the widget if it's already on the page. All are idempotent.
   function boot() {
     watchAppBody();
+    openFromLink();
     var w = byId('zml-w');
     if (w && w.dataset.zmlMounted !== '1') ZMLMedia.mountWidget(w);
   }

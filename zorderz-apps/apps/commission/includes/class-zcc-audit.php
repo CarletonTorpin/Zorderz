@@ -2,10 +2,9 @@
 /**
  * ZCC_Audit — commission calculation audit trail.
  *
- * Every calculation run is stored permanently with its full breakdown. This
- * table is the MIGRATION GATE: replaying it must reproduce
- * per-invoice net_commissionable and total_commission identically before and
- * after every step of a taxonomy migration. Core mechanism; no taxonomy.
+ * Every calculation run is stored permanently with its full breakdown, so that a
+ * figure somebody was shown can be explained later, whatever the catalog, the
+ * costs, or the plan say by then.
  *
  * @package Zorderz\Commission
  */
@@ -22,10 +21,13 @@ class ZCC_Audit {
 	}
 
 	/** Store a calculation result. Returns the audit-log entry id. */
-	public static function log_calculation( array $result, int $actor_id, int $subject_party_id, string $date_start, string $date_end ): int {
+	/** @param string $show_only which invoices alone it was asked for ("sent"); '' for those a commission goes by, as a month's page has them */
+	public static function log_calculation( array $result, int $actor_id, int $subject_party_id, string $date_start, string $date_end, string $show_only = '' ): int {
 		global $wpdb;
 		$summary = $result['summary'] ?? [];
-		$flags   = $result['flags'] ?? [];
+		$flags   = array_merge( (array) ( $result['flags'] ?? [] ), ...array_map( static function ( $h ) {   // what was left out of the figure, and why
+			return array_map( static function ( $q ) { return $q + [ 'held' => true ]; }, (array) ( $h['questions'] ?? [] ) );
+		}, array_values( (array) ( $result['held'] ?? [] ) ) ) );
 
 		$wpdb->insert( self::table_name(), [
 			'user_id'            => $actor_id,
@@ -42,12 +44,13 @@ class ZCC_Audit {
 			'total_commission'   => (float) ( $summary['total_commission'] ?? 0 ),
 			'detail_json'        => wp_json_encode( $result['invoices'] ?? [] ),
 			'flags_json'         => ! empty( $flags ) ? wp_json_encode( $flags ) : null,
+			'show_only'          => substr( $show_only, 0, 20 ),
 		] );
 		return (int) $wpdb->insert_id;
 	}
 
 	/**
-	 * Generic disposition logger — used to surface loud, non-silent drops. Callers pass ids,
+	 * Logs a decision that left something out or unpaid, so that nothing is dropped in silence. Callers pass ids,
 	 * counts and reason codes only: never a customer's name, a line's text or free notes, so
 	 * the error log never holds customer details.
 	 */
@@ -57,6 +60,22 @@ class ZCC_Audit {
 		}
 		do_action( 'zdz_flow_disposition', 'commission', $event, $context );
 		error_log( 'ZCC disposition [' . $event . ']: ' . wp_json_encode( $context ) );
+	}
+
+	/**
+	 * The newest stored calculations, without their lines, for the administrators' list on the settings page.
+	 *
+	 * @return array[]|null each: at (a Unix time), user_id, target_user_id, date_range_start, date_range_end, invoice_count,
+	 *                      commission_rate, total_commission; null when the table could not be read
+	 */
+	public static function recent( int $limit = 50 ): ?array {
+		global $wpdb;
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			'SELECT id, UNIX_TIMESTAMP( computed_at ) AS at, user_id, target_user_id, date_range_start, date_range_end, invoice_count, commission_rate, total_commission
+			 FROM ' . self::table_name() . ' ORDER BY id DESC LIMIT %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table_name() is $wpdb->prefix plus a fixed name
+			max( 1, min( 200, $limit ) )
+		), ARRAY_A );
+		return is_array( $rows ) && '' === (string) $wpdb->last_error ? $rows : null;
 	}
 
 	/** How many synthetic runs are in progress (the self-test); their deliberate misses are not real ones. */
@@ -77,52 +96,5 @@ class ZCC_Audit {
 		} finally {
 			--self::$muted;
 		}
-	}
-
-	public static function get_entries( array $args = [] ): array {
-		global $wpdb;
-		$table  = self::table_name();
-		$where  = [ '1=1' ];
-		$params = [];
-		if ( ! empty( $args['target_user_id'] ) ) {
-			$where[]  = 'target_user_id = %d';
-			$params[] = (int) $args['target_user_id'];
-		}
-		if ( ! empty( $args['user_id'] ) ) {
-			$where[]  = 'user_id = %d';
-			$params[] = (int) $args['user_id'];
-		}
-		$limit     = min( 50, max( 1, (int) ( $args['per_page'] ?? 20 ) ) );
-		$offset    = max( 0, ( (int) ( $args['page'] ?? 1 ) - 1 ) * $limit );
-		$where_sql = implode( ' AND ', $where );
-
-		$query    = "SELECT id, user_id, target_user_id, date_range_start, date_range_end, invoice_count, gross_billed, total_cogs, total_cc_fees, total_discounts, net_commissionable, commission_rate, total_commission, computed_at FROM {$table} WHERE {$where_sql} ORDER BY computed_at DESC LIMIT %d OFFSET %d";
-		$params[] = $limit;
-		$params[] = $offset;
-		$rows     = $wpdb->get_results( $wpdb->prepare( $query, $params ), ARRAY_A );
-
-		$total = (int) $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(*) FROM {$table} WHERE {$where_sql}",
-			array_slice( $params, 0, -2 ) ?: [ null ]
-		) );
-
-		return [
-			'items'    => $rows ?: [],
-			'total'    => $total,
-			'page'     => (int) ( $args['page'] ?? 1 ),
-			'per_page' => $limit,
-			'pages'    => max( 1, (int) ceil( $total / $limit ) ),
-		];
-	}
-
-	public static function get_entry( int $id ): ?array {
-		global $wpdb;
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM " . self::table_name() . " WHERE id = %d", $id ), ARRAY_A );
-		if ( ! $row ) {
-			return null;
-		}
-		$row['detail'] = json_decode( $row['detail_json'] ?? '[]', true );
-		$row['flags']  = json_decode( $row['flags_json'] ?? '[]', true );
-		return $row;
 	}
 }

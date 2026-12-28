@@ -5,14 +5,12 @@
  *
  * A thin adapter over ZIB_Graph / ZIB_OAuth / ZIB_Connections: it resolves the
  * acting user to THEIR OWN stored mailbox grant and delegates. The two-stage
- * read (metadata via backfill/changes, one body via fetch_body) and the
- * read-only, no-send scope boundary live in ZIB_Graph and are unchanged here.
+ * read (metadata via backfill/changes, one body via fetch_body) is ZIB_Graph's.
  *
  * Registered on the `zdz_mailbox_connectors` filter (from app.php, on
  * after_setup_theme once the theme interface exists) so a future provider —
  * Gmail / IMAP — can slot in beside it with no change to the consuming code.
  *
- * @since 1.8.0
  * @package Zorderz
  */
 

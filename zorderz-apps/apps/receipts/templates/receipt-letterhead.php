@@ -1,20 +1,9 @@
 <?php
 /**
- * Neutral in-repo receipt letterhead template (Zorderz Receipts).
+ * The letterhead: the head of every receipt page. ZRCPT_Writer::page() puts the receipt's words under it.
  *
- * WHY THIS FILE EXISTS: the customer-facing receipt
- * letterhead + certification copy is a neutral, placeholder-driven template that ships
- * IN-REPO — no business name, colours or product wording is baked into a receipt.
- * ALL identity is resolved at RENDER TIME from ZDZ_Business_Profile — there is NO
- * company, person, product, place or provider name here.
- *
- * HOW IT IS USED:
- *   - As the deterministic letterhead/header of a receipt page: ZRCPT_Writer::page() puts the
- *     model's words under it (the model writes words only; the frame is authored here), so the
- *     model is replaceable and never the source of the letterhead.
- *
- * Consumers call zrcpt_render_letterhead( $ctx ) (see below) or the `zrcpt_letterhead_template`
- * filter. Everything degrades cleanly on an unconfigured install (site name + default ramp).
+ * Its name, logo, address, phone, licence line, and colours are the Business Profile's; what is not set there is left
+ * out (the site's name and Zorderz' own colours stand in). The filter `zrcpt_letterhead_template` can replace it whole.
  *
  * @package Zorderz\Receipts
  */
@@ -25,15 +14,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 if ( ! function_exists( 'zrcpt_letterhead_identity' ) ) {
     /**
-     * Resolve the neutral letterhead identity from Business Profile (with WordPress fallbacks).
+     * What the letterhead says about the business.
      *
-     * @return array{name:string,logo_html:string,address:string,phone:string,primary:string,accent:string,ink:string}
+     * @return array{name:string,logo_html:string,address:string,phone:string,license:string,primary:string,accent:string,ink:string}
      */
     function zrcpt_letterhead_identity(): array {
         $name = get_bloginfo( 'name' );
         $logo = '';
         $addr = '';
         $phone = '';
+        $license = '';
         $primary = '#433FBD';
         $accent  = '#5150D6';
         if ( class_exists( 'ZDZ_Business_Profile' ) ) {
@@ -41,6 +31,7 @@ if ( ! function_exists( 'zrcpt_letterhead_identity' ) ) {
             $logo    = ZDZ_Business_Profile::logo_html( 'wide', 'dark', 40 );
             $addr    = (string) ZDZ_Business_Profile::address_line();
             $phone   = (string) ZDZ_Business_Profile::get( 'contact.phone', '' );
+            $license = (string) ZDZ_Business_Profile::get( 'identity.license', '' ); // the business's own licence line, as it wrote it
             $primary = (string) ZDZ_Business_Profile::get( 'brand.ramp.600', $primary );
             $accent  = (string) ZDZ_Business_Profile::get( 'brand.ramp.500', $accent );
         }
@@ -49,6 +40,7 @@ if ( ! function_exists( 'zrcpt_letterhead_identity' ) ) {
             'logo_html' => $logo,
             'address'   => $addr,
             'phone'     => $phone,
+            'license'   => $license,
             'primary'   => $primary,
             'accent'    => $accent,
             'ink'       => '#ffffff',
@@ -58,10 +50,10 @@ if ( ! function_exists( 'zrcpt_letterhead_identity' ) ) {
 
 if ( ! function_exists( 'zrcpt_render_letterhead' ) ) {
     /**
-     * Render the neutral letterhead HEADER block for a receipt.
+     * The letterhead of one receipt.
      *
-     * @param array $ctx { heading?:string, subheading?:string } — the mode's doc heading etc.
-     * @return string HTML (safe: identity is escaped; brand colours are attribute-escaped).
+     * @param array $ctx { heading?: string, subheading?: string }
+     * @return string HTML, escaped
      */
     function zrcpt_render_letterhead( array $ctx = [] ): string {
         $id       = zrcpt_letterhead_identity();
@@ -72,6 +64,7 @@ if ( ! function_exists( 'zrcpt_render_letterhead' ) ) {
         $meta = [];
         if ( $id['address'] !== '' ) { $meta[] = esc_html( $id['address'] ); }
         if ( $id['phone'] !== '' )   { $meta[] = esc_html( $id['phone'] ); }
+        if ( $id['license'] !== '' ) { $meta[] = esc_html( $id['license'] ); }
         $meta_html = $meta ? '<div class="zrcpt-lh-meta">' . implode( ' &middot; ', $meta ) . '</div>' : '';
 
         $html  = '<header class="zrcpt-letterhead" style="background:' . esc_attr( $id['primary'] ) . ';color:' . esc_attr( $id['ink'] ) . ';padding:24px 28px;border-radius:8px 8px 0 0;">';
@@ -84,8 +77,7 @@ if ( ! function_exists( 'zrcpt_render_letterhead' ) ) {
         $html .= '</header>';
 
         /**
-         * Filter the rendered letterhead. Lets a tenant swap the entire frame without editing
-         * code, and is the documented seam for a future Core Document Conventions renderer.
+         * The letterhead, for a business that prints its own.
          */
         return (string) apply_filters( 'zrcpt_letterhead_template', $html, $ctx, $id );
     }

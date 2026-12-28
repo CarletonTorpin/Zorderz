@@ -9,8 +9,6 @@
  *   - the chat asks research in its three places, in the right order;
  *   - the app loads it as one bounded block, its script only where the chat is.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -148,6 +146,16 @@ final class ResearchInChatTest extends TestCase {
 	public function test_nothing_is_drawn_for_a_run_that_is_not_the_viewers(): void {
 		$this->assertTrue( $this->r( 'goneHidden' ) );
 		$this->assertTrue( $this->r( 'badId' ) );
+	}
+
+	/** A run whose card is not on the screen any more: its person is told once, and a page in the background says that it is one. */
+	public function test_somebody_who_went_elsewhere_is_told_when_it_is_ready(): void {
+		$this->assertSame( 0, $this->r( 'watchQuiet' ), 'not while it runs' );
+		$this->assertSame( array( array( 'Ready.', 'Open' ) ), $this->r( 'watchToasts' ) );
+		$this->assertSame( array( 7 ), $this->r( 'watchOpened' ) );
+		$this->assertSame( array_fill( 0, 3, '/research/12?away=1' ), $this->r( 'watchAsked' ) );
+		$this->assertSame( array( 0, 1 ), $this->r( 'watchBack' ), 'its card came back: nothing is asked twice, nothing is said' );
+		$this->assertSame( array( 'Your deep research is ready.', 'Your deep research stopped early.', '' ), $this->r( 'endWords' ) );
 	}
 
 	public function test_the_script_writes_no_markup_from_what_it_is_told(): void {

@@ -1,11 +1,7 @@
 <?php
 /**
- * User Media — Shared Media Management Layer
- *
- * Provides a centralized database table and API for user-uploaded
- * media across all Zorderz plugins (Sketch Pad, Estimate Creator
- * photos, future camera/document apps). Each media record ties a
- * WordPress attachment to a user, source app, and privacy level.
+ * User media: one table for the photos, sketches, videos, and documents people add in any app. Each record
+ * ties a WordPress attachment to a person, the app it came from, and who may see it.
  *
  * Plugins call the static methods directly:
  *   ZDZ_User_Media::save( [ 'user_id' => ..., 'file_url' => ..., ... ] );
@@ -79,8 +75,8 @@ class ZDZ_User_Media {
 		//      thumbnail/re-encode — those strip EXIF). We resolve the path
 		//      from wp_attachment_id via get_attached_file(), which returns the
 		//      full-size original.
-		// The complete raw EXIF block is always preserved in meta_json ("logs
-		// are everything") even when only the normalized columns are queried.
+		// The complete raw EXIF block is always preserved in meta_json, even
+		// though only the normalized columns are queried.
 		$captured_at = isset( $args['captured_at'] ) && $args['captured_at'] !== '' ? $args['captured_at'] : null;
 		$gps_lat     = isset( $args['gps_lat'] ) && $args['gps_lat'] !== '' ? $args['gps_lat'] : null;
 		$gps_lng     = isset( $args['gps_lng'] ) && $args['gps_lng'] !== '' ? $args['gps_lng'] : null;
@@ -152,26 +148,26 @@ class ZDZ_User_Media {
 		}
 
 		$data['id'] = (int) $wpdb->insert_id;
+
+		// The file behind it, and the still a clip shows, are the team's: WordPress lists them to nobody else.
+		if ( class_exists( 'ZDZ_Team_Files' ) ) {
+			ZDZ_Team_Files::keep( $att_id );
+			ZDZ_Team_Files::keep( (int) ( $meta['poster_attachment_id'] ?? 0 ) );
+		}
 		return $data;
 	}
 
 	/**
-	 * Ensure the user_media table exists. Called on first save
-	 * in case the migration hasn't run via admin_init yet
-	 * (e.g. user saves a sketch before visiting wp-admin).
-	 */
-	/**
-	 * The table's schema version, in ONE place: the fast-path gate and both stamps read it, so a
-	 * bump can never update one and miss another (the column would then never appear on an
-	 * existing site while new code writes to it). 6: marks_json, the drawings on a photo.
+	 * The table's schema version, in ONE place: the fast path and both stamps read it. 6: marks_json, the drawings
+	 * on a photo (5 on a site that had 1.x).
 	 */
 	const SCHEMA_VERSION = 6;
 
 	/**
-	 * Make the table, or bring it up to SCHEMA_VERSION, now rather than on the first save. The theme's
-	 * set-up and every admin request call this (a stamped site leaves after one option read), so a new
-	 * site never runs on the first-release table: readers that never save (the hourly Jobs location
-	 * pass, the receipt photo match) ask for captured_at and gps_lat from the start.
+	 * Make the table, or bring it up to SCHEMA_VERSION, now rather than on the first save: readers that never
+	 * save (the hourly Jobs location pass, the receipt photo match) ask for captured_at and gps_lat from the
+	 * start. Runs when the theme is activated and on every request; a site whose table is up to date leaves
+	 * after one option read, and a change that failed is tried again on the next one.
 	 */
 	public static function install(): void {
 		self::ensure_table();
@@ -188,58 +184,29 @@ class ZDZ_User_Media {
 		$exists = $wpdb->get_var( "SHOW TABLES LIKE '{$table}'" ) === $table;
 		if ( $exists ) {
 			$cols = $wpdb->get_col( "DESCRIBE `{$table}`", 0 );
-			if ( ! in_array( 'meta_json', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `meta_json` longtext AFTER `wp_attachment_id`" );
-			}
-			if ( ! in_array( 'description', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `description` text AFTER `title`" );
-			}
-			// ── (schema 3): EXIF provenance columns ──
-			// captured_at + GPS are extracted once at ingest and never altered
-			// afterward (see update() whitelist). Indexed so the analytics layer
-			// can match photos to an invoice by date window + bounding-box on
-			// lat/lng. Added idempotently — each guarded by a column check.
-			if ( ! in_array( 'captured_at', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `captured_at` datetime NULL AFTER `updated_at`" );
-			}
-			if ( ! in_array( 'gps_lat', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `gps_lat` decimal(10,7) NULL AFTER `captured_at`" );
-			}
-			if ( ! in_array( 'gps_lng', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `gps_lng` decimal(10,7) NULL AFTER `gps_lat`" );
-			}
-			// ── (schema 4): per-record share_token for the gated media proxy ──
-			// Private media is served ONLY via /?zdz_media=<id>&t=<token> (see serve()),
-			// never at its raw wp-uploads URL. Opaque 128-bit token, distinct from the
-			// receipt word-token and the chat-attachment token (per-domain separation).
-			if ( ! in_array( 'share_token', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `share_token` varchar(64) NOT NULL DEFAULT '' AFTER `wp_attachment_id`" );
-			}
-			// Indexes — guard against duplicates (re-adding a KEY errors).
-			$idx = $wpdb->get_col( "SHOW INDEX FROM `{$table}`", 2 ); // col 2 = Key_name
-			if ( ! in_array( 'idx_captured', (array) $idx, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD KEY `idx_captured` (`captured_at`)" );
-			}
-			if ( ! in_array( 'idx_geo', (array) $idx, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD KEY `idx_geo` (`gps_lat`, `gps_lng`)" );
-			}
-			// ── (schema 5): index source_ref for O(1) dedupe ──
-			// zdz-camera dedupes a retried upload by source_ref ('photo:uid:<uid>');
-			// without this key get_by_source_ref would full-scan. Composite
-			// (user_id, source_ref) since source_ref embeds a client-supplied uid.
-			if ( ! in_array( 'idx_source_ref', (array) $idx, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD KEY `idx_source_ref` (`user_id`, `source_ref`)" );
-			}
-			// ── schema 6: the drawings on a photo, in their own column so a tag edit, a rotate or an
-			// owner move (all meta_json) never races a drawing, and the photo file is never touched.
-			if ( ! in_array( 'marks_json', $cols, true ) ) {
-				$wpdb->query( "ALTER TABLE `{$table}` ADD COLUMN `marks_json` longtext NULL AFTER `meta_json`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- {$table} is $wpdb->prefix plus the class constant TABLE
-			}
-			// Stamp success only when every ALTER above succeeded: a permissions error, a row-size
-			// limit or a lock timeout leaves the stamp alone, so the upgrade is tried again.
-			if ( $wpdb->last_error ) {
-				error_log( 'ZDZ_User_Media::ensure_table upgrade failed, NOT stamping schema: ' . $wpdb->last_error );
-				return;
+			$keys = (array) $wpdb->get_col( "SHOW INDEX FROM `{$table}`", 2 ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $wpdb->prefix plus a fixed name; column 2 is the key's name
+			// A site that had 1.x or 2.0 may hold the table without these, whether or not it ever saved a photo. The
+			// drawings on a photo have their own column, so a tag edit, a rotate, or an owner move (all meta_json) never
+			// races a drawing, and the photo file is never touched.
+			$missing = array_diff_key( array(
+				'captured_at' => 'ADD COLUMN `captured_at` datetime NULL AFTER `updated_at`',
+				'gps_lat'     => 'ADD COLUMN `gps_lat` decimal(10,7) NULL AFTER `captured_at`',
+				'gps_lng'     => 'ADD COLUMN `gps_lng` decimal(10,7) NULL AFTER `gps_lat`',
+				'share_token' => "ADD COLUMN `share_token` varchar(64) NOT NULL DEFAULT '' AFTER `wp_attachment_id`",
+				'marks_json'  => 'ADD COLUMN `marks_json` longtext NULL AFTER `meta_json`',
+			), array_flip( (array) $cols ) ) + array_diff_key( array(
+				'idx_captured'   => 'ADD KEY `idx_captured` (`captured_at`)',
+				'idx_geo'        => 'ADD KEY `idx_geo` (`gps_lat`, `gps_lng`)',
+				'idx_source_ref' => 'ADD KEY `idx_source_ref` (`user_id`, `source_ref`)',
+			), array_flip( $keys ) );
+			// Stamped only when every change went through: a permissions error, a row-size limit, or a lock timeout
+			// leaves the stamp alone, and the rest is tried again on the next request.
+			foreach ( $missing as $change ) {
+				$wpdb->query( "ALTER TABLE `{$table}` {$change}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- {$table} is $wpdb->prefix plus the class constant TABLE, {$change} one of the lines above
+				if ( $wpdb->last_error ) {
+					error_log( 'ZDZ_User_Media: the media table could not be brought up to date: ' . $wpdb->last_error );
+					return;
+				}
 			}
 			update_option( 'zdz_media_schema', self::SCHEMA_VERSION, true );
 			$verified = true;
@@ -406,7 +373,7 @@ class ZDZ_User_Media {
 	 * ZDZ_User_Media-consumer admin: WP administrator / zdz_owner / zdz_admin) —
 	 * mirroring how get_team_media() is likewise un-gated and relies on its
 	 * caller. Rows still pass through shape_out(), so every URL returned is a
-	 * token-gated proxy link, never a raw uploads path (item-#1 contract).
+	 * token-gated proxy link, never a raw uploads path.
 	 *
 	 * Access note: private media served via /?zdz_media=<id>&t=<token> is ALREADY
 	 * viewable by admins at the serve() layer ("private → owner +
@@ -525,15 +492,16 @@ class ZDZ_User_Media {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- {$s} and {$m} are $wpdb->prefix plus class constants; $where holds only the fixed fragments above, each with its own placeholder
 		$sql = $wpdb->prepare(
-			"SELECT m.*, MAX(s.created_at) AS shared_at,
-			        SUBSTRING_INDEX(GROUP_CONCAT(s.shared_by ORDER BY s.created_at DESC), ',', 1) AS shared_by,
-			        SUBSTRING_INDEX(GROUP_CONCAT(s.share_group ORDER BY s.created_at DESC), ',', 1) AS share_group
+			"SELECT m.*, s.created_at AS shared_at, s.shared_by AS shared_by, s.share_group AS share_group
 			   FROM {$s} s INNER JOIN {$m} m ON m.id = s.media_id
 			  WHERE " . implode( ' AND ', $where ) . "
-			  GROUP BY m.id
-			  ORDER BY shared_at DESC
+			    AND NOT EXISTS ( SELECT 1 FROM {$s} l
+			         WHERE l.recipient_id = s.recipient_id AND l.media_id = s.media_id AND l.revoked_at IS NULL
+			           AND ( l.expires_at IS NULL OR l.expires_at > %s )
+			           AND ( l.created_at > s.created_at OR ( l.created_at = s.created_at AND l.id > s.id ) ) )
+			  ORDER BY s.created_at DESC, s.id DESC
 			  LIMIT %d OFFSET %d",
-			array_merge( $params, [ $limit, $offset ] )
+			array_merge( $params, [ $now, $limit, $offset ] )
 		);
 		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 
@@ -1284,13 +1252,12 @@ class ZDZ_User_Media {
 		return round( $decimal, 7 );
 	}
 
-	/* ═══ gated media serving (theme-infra fix) ═══
-	 * Private media was previously handed to the browser as a raw, public wp-uploads
-	 * URL — the `privacy` field only filtered LIST queries, not file access, so a
-	 * private photo/sketch was retrievable by anyone who had/guessed the URL. Now the
-	 * getters return a gated URL and the file streams ONLY to an authorized viewer.
-	 * Access mapping: private → owner + admins (view_others_data);
-	 * team/public → any logged-in user. Serves camera + media-library + sketch-pad. */
+	/* ═══ gated media serving ═══
+	 * The getters hand out a gated address (/?zdz_media=<id>&t=<token>), and behind it the file goes only to somebody who
+	 * may see it: private → its owner, administrators (view_others_data) and a person it was shared with; team and
+	 * public → whoever is signed in. The file's own address in uploads is not gated here: the web server hands it out,
+	 * unless the business's server sends such addresses to ZDZ_File_Door. So no list names it (the media item is private, see ZDZ_Team_Files), its name cannot be guessed (the apps
+	 * store it under a random one), and no page of ours should print it. */
 
 	/** Get-or-lazily-mint the opaque per-record token (persisted). */
 	private static function token_for( array $row ): string {
@@ -1304,13 +1271,14 @@ class ZDZ_User_Media {
 		return $tok;
 	}
 
-	/** Membership/privacy-gated URL for a media record (never the raw file path). */
+	/** Membership/privacy-gated URL for a media record (never the raw file path). $size: 'full', 'thumb', or 'thumb2x'. */
 	public static function secure_url( array $row, string $size = 'full' ): string {
 		$id = (int) ( $row['id'] ?? 0 );
 		$tok = self::token_for( $row );
 		if ( $id <= 0 || '' === $tok ) { return (string) ( $row['file_url'] ?? '' ); }
 		$args = array( 'zdz_media' => $id, 't' => $tok );
 		if ( 'thumb' === $size ) { $args['s'] = 'thumb'; }
+		if ( 'thumb2x' === $size ) { $args['s'] = 'thumb2'; }   // the 768 pixel copy, for a screen with two or three dots a pixel
 		// A cache-buster, so an in-place edit (a rotate rewrites the file and its thumbnails) shows at once instead of
 		// the browser's ten-minute private copy. serve() ignores `v`; it only changes the address when updated_at does.
 		if ( ! empty( $row['updated_at'] ) ) { $args['v'] = (int) strtotime( (string) $row['updated_at'] ); }
@@ -1319,10 +1287,11 @@ class ZDZ_User_Media {
 
 	/** Rewrite a row's URLs to the gated proxy before it leaves the data layer. */
 	private static function shape_out( array $row ): array {
-		$tok = self::token_for( $row );      // mint once, then reuse for both URLs
-		$row['share_token']   = $tok;
-		$row['file_url']      = self::secure_url( $row, 'full' );
-		$row['thumbnail_url'] = self::secure_url( $row, 'thumb' );
+		$tok = self::token_for( $row );      // mint once, then reuse for every address
+		$row['share_token']      = $tok;
+		$row['file_url']         = self::secure_url( $row, 'full' );
+		$row['thumbnail_url']    = self::secure_url( $row, 'thumb' );
+		$row['thumbnail_2x_url'] = self::secure_url( $row, 'thumb2x' );
 		// How many drawings, and notes, the person asking sees on it - never the lines themselves (a list of photos
 		// stays small; the viewer fetches the drawings of the one photo it opens). The stored drawings stay here.
 		if ( array_key_exists( 'marks_json', $row ) ) {
@@ -1336,17 +1305,11 @@ class ZDZ_User_Media {
 	/**
 	 * Cross-user visibility predicate — "may this viewer see OTHER users' data?"
 	 *
-	 * v1.6.2: promoted from private to PUBLIC as a sanctioned shared
-	 * boundary so every app resolves cross-user visibility through this ONE ladder
-	 * (guard the call with method_exists()) instead of forking a drifted copy
-	 * that silently omits the view_others_data rung. This is a VISIBILITY change only;
-	 * the ladder and its verdicts are byte-for-byte unchanged (no behaviour widened):
+	 * Every app asks here, so there is one answer. In order:
 	 *   1) manage_options (owner/admin override)  →  true
 	 *   2) ZDZ_Data_Permissions::can($uid,'view_others_data')  (the capability rung)
 	 *   3) last-resort role fallback when Data Permissions is absent.
-	 * Capability/trait based, never a role-slug literal for the security decision.
-	 * It fails closed, so publishing it can only GRANT the already-data-permitted
-	 * set, never invent a capability. Consumers keep their own GPS/property fence.
+	 * It fails closed. An app that also limits by place or property keeps its own check beside this.
 	 */
 	public static function viewer_can_view_others( int $uid ): bool {
 		if ( $uid <= 0 ) { return false; }
@@ -1394,7 +1357,43 @@ class ZDZ_User_Media {
 		return ( $real && $base && 0 === strpos( $real, $base ) ) ? $real : '';
 	}
 
-	/** template_redirect entry — /?zdz_media=<id>&t=<token>[&s=thumb]. */
+	/**
+	 * The picture that stands for an item in a list, as a file on this server; '' when it has none.
+	 *
+	 * Only a picture is ever answered. For a photo that is one of the copies WordPress made (300 pixels wide, or 768 for
+	 * a sharp screen, never the twelve-megapixel original while a copy is there); for a clip it is the cover that was
+	 * stored with it, and never the clip, which no list can draw and which would be fetched whole for every tile.
+	 */
+	private static function tile_path( array $row, bool $sharp ): string {
+		$is_picture = static function ( string $path ): bool {
+			return '' !== $path && 0 === strpos( (string) wp_check_filetype( $path )['type'], 'image/' ) && is_readable( $path );
+		};
+		$att = (int) ( $row['wp_attachment_id'] ?? 0 );
+		if ( $att > 0 && function_exists( 'image_get_intermediate_size' ) ) {
+			foreach ( $sharp ? array( 'medium_large', 'large', 'medium' ) : array( 'medium' ) as $size ) {
+				$copy = image_get_intermediate_size( $att, $size );
+				$path = ! empty( $copy['path'] ) ? trailingslashit( wp_get_upload_dir()['basedir'] ) . $copy['path'] : '';
+				if ( $is_picture( $path ) ) { return $path; }
+			}
+			$path = (string) get_attached_file( $att );   // a picture smaller than every copy
+			if ( $is_picture( $path ) ) { return $path; }
+		}
+		foreach ( array( 'thumbnail_url', 'file_url' ) as $k ) {
+			$path = self::url_to_local_path( (string) ( $row[ $k ] ?? '' ) );
+			if ( $is_picture( $path ) ) { return $path; }
+		}
+		return '';
+	}
+
+	/** The tile of a clip that has no cover: a plain square with a play sign. Fixed text, nothing of the item in it. */
+	private static function clip_tile(): string {
+		return '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">'
+			. '<title>' . htmlspecialchars( (string) __( 'Video', 'zorderz' ), ENT_QUOTES, 'UTF-8' ) . '</title>'
+			. '<rect width="100%" height="100%" fill="#6b7280"/><circle cx="150" cy="150" r="54" fill="none" stroke="#fff" stroke-width="8"/>'
+			. '<path d="M134 122l44 28-44 28z" fill="#fff"/></svg>';
+	}
+
+	/** template_redirect entry — /?zdz_media=<id>&t=<token>[&s=thumb|thumb2]. */
 	public static function maybe_serve(): void {
 		if ( ! isset( $_GET['zdz_media'] ) ) { return; }
 		self::serve();
@@ -1404,7 +1403,9 @@ class ZDZ_User_Media {
 		$fail = static function () { status_header( 404 ); header( 'X-Robots-Tag: noindex, nofollow', true ); exit; };
 		$id  = isset( $_GET['zdz_media'] ) ? absint( $_GET['zdz_media'] ) : 0;
 		$tok = isset( $_GET['t'] ) ? (string) wp_unslash( $_GET['t'] ) : '';
-		$want_thumb = ( ( $_GET['s'] ?? '' ) === 'thumb' );
+		$size       = isset( $_GET['s'] ) ? sanitize_key( wp_unslash( $_GET['s'] ) ) : '';
+		$sharp      = 'thumb2' === $size;
+		$want_thumb = $sharp || 'thumb' === $size;
 		if ( $id <= 0 || '' === $tok ) { $fail(); }
 
 		global $wpdb;
@@ -1429,30 +1430,26 @@ class ZDZ_User_Media {
 			$fail();
 		}
 
-		// Resolve the file: prefer the WP attachment (thumb = 'medium'); fall back to the stored URL's path.
-		$path = '';
+		// The file: for a small picture its tile, else the attachment, else the stored address's own path. A clip without a
+		// cover has no tile: one is drawn below. Anything else without one (a document) is sent as it is.
+		$path = $want_thumb ? self::tile_path( $row, $sharp ) : '';
 		$att  = (int) ( $row['wp_attachment_id'] ?? 0 );
-		if ( $want_thumb && $att > 0 && function_exists( 'image_get_intermediate_size' ) ) {
-			$thumb = image_get_intermediate_size( $att, 'medium' );
-			if ( ! empty( $thumb['path'] ) ) { $path = trailingslashit( wp_get_upload_dir()['basedir'] ) . $thumb['path']; }
-		}
+		$bare = $want_thumb && '' === $path;
 		if ( '' === $path && $att > 0 ) { $path = (string) get_attached_file( $att ); }
-		if ( '' === $path ) {
-			$src  = $want_thumb ? ( $row['thumbnail_url'] ?: $row['file_url'] ) : $row['file_url'];
-			$path = self::url_to_local_path( (string) $src );
-		}
+		if ( '' === $path ) { $path = self::url_to_local_path( (string) $row['file_url'] ); }
 		if ( '' === $path || ! is_readable( $path ) ) { $fail(); }
 
 		$mime = wp_check_filetype( $path )['type'] ?: 'application/octet-stream';
 		// A Privacy View account gets a placeholder the photo's size and shape (or a photo an app vouches for, re-drawn
 		// without its data), never the file, its name or its location. serve_photo() sends it and stops.
 		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on() ) {
+			$row['captured_at'] = (string) ( self::get_by_id( $id )['captured_at'] ?? '' );   // the placeholder says the day it was taken
 			ZDZ_Privacy_View::serve_photo( $path, (string) $mime, $row );
 		}
-		$name = sanitize_file_name( (string) ( $row['filename'] ?: ( 'media-' . (int) $row['id'] ) ) );
+		$drawn = $bare && 0 === strpos( (string) $mime, 'video/' ) ? self::clip_tile() : '';
+		$name  = '' !== $drawn ? 'video.svg' : sanitize_file_name( (string) ( $row['filename'] ?: ( 'media-' . (int) $row['id'] ) ) );
 		while ( ob_get_level() > 0 ) { ob_end_clean(); }
-		header( 'Content-Type: ' . $mime );
-		header( 'Content-Length: ' . (string) filesize( $path ) );
+		header( 'Content-Type: ' . ( '' !== $drawn ? 'image/svg+xml; charset=utf-8' : $mime ) );
 		header( 'Content-Disposition: inline; filename="' . $name . '"' );
 		header( 'X-Content-Type-Options: nosniff', true );
 		header( 'X-Robots-Tag: noindex, nofollow', true );
@@ -1461,8 +1458,22 @@ class ZDZ_User_Media {
 		// browser cache, or a REVOKED share could keep rendering from cache after access is
 		// pulled. Owner and team/public keep the short cache.
 		$no_store = ( 'private' === (string) $row['privacy'] && ! $is_owner );
+		// Nor may a photo asked for with its number written any other way ("041"): that is how a Privacy View account's
+		// addresses are written (ZDZ_Privacy_View_Links::own_photo_addresses()), and no browser may hold a real photo
+		// under an address that account will ask for.
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared with the row's own number, as it was written
+		$asked = isset( $_GET['zdz_media'] ) && is_scalar( $_GET['zdz_media'] ) ? (string) wp_unslash( $_GET['zdz_media'] ) : '';
+		if ( $asked !== (string) (int) $row['id'] ) {
+			$no_store = true;
+		}
 		header( 'Cache-Control: ' . ( $no_store ? 'private, no-store, must-revalidate' : 'private, max-age=600, must-revalidate' ), true );
-		readfile( $path );
+		if ( '' !== $drawn ) {
+			header( 'Content-Length: ' . strlen( $drawn ) );
+			echo $drawn; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- clip_tile(): fixed markup and one escaped word
+			exit;
+		}
+		// The whole file, or the stretch a video player asks for, in pieces.
+		if ( ! ZDZ_File_Stream::send( $path ) ) { $fail(); }
 		exit;
 	}
 
@@ -1477,7 +1488,7 @@ class ZDZ_User_Media {
 	 * @param int $media_id
 	 * @param int $viewer_id The person rotating it.
 	 * @param int $cw        Clockwise degrees to apply now: 90, 180 or 270.
-	 * @return array|bool    Fresh gated URLs [ 'file_url', 'thumbnail_url', 'marks_n', 'notes_n' ], or false.
+	 * @return array|bool    Fresh gated URLs [ 'file_url', 'thumbnail_url', 'thumbnail_2x_url', 'marks_n', 'notes_n' ], or false.
 	 */
 	public static function rotate_photo( int $media_id, int $viewer_id, int $cw ) {
 		global $wpdb;
@@ -1568,14 +1579,16 @@ class ZDZ_User_Media {
 		$fresh = self::get_by_id( $media_id );
 		if ( ! is_array( $fresh ) ) { return true; }
 		return array(
-			'file_url'      => self::secure_url( $fresh, 'full' ),
-			'thumbnail_url' => self::secure_url( $fresh, 'thumb' ),
-			'marks_n'       => (int) ( $fresh['marks_n'] ?? 0 ),   // the drawings turned with it; the viewer reads them again
-			'notes_n'       => (int) ( $fresh['notes_n'] ?? 0 ),
+			'file_url'         => self::secure_url( $fresh, 'full' ),
+			'thumbnail_url'    => self::secure_url( $fresh, 'thumb' ),
+			'thumbnail_2x_url' => self::secure_url( $fresh, 'thumb2x' ),
+			'marks_n'          => (int) ( $fresh['marks_n'] ?? 0 ),   // the drawings turned with it; the viewer reads them again
+			'notes_n'          => (int) ( $fresh['notes_n'] ?? 0 ),
 		);
 	}
 }
 
 add_action( 'template_redirect', array( 'ZDZ_User_Media', 'maybe_serve' ) );
 // A site whose table was made at an older schema and has saved nothing since is brought up to date here.
-add_action( 'admin_init', array( 'ZDZ_User_Media', 'install' ) );
+add_action( 'init', array( 'ZDZ_User_Media', 'install' ) );
+add_action( 'after_switch_theme', array( 'ZDZ_User_Media', 'install' ) );

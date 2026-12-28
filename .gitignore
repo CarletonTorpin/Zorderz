@@ -24,9 +24,15 @@ node_modules/
 /zorderz/bundled/zorderz-apps/
 /dist/
 
-# Git bundles (produced for hand-off, not tracked)
+# Git bundles
 *.bundle
 
 # Python caches
 __pycache__/
 *.pyc
+
+# A gateway's filled-in Wrangler settings, its cache, and keys made with gateway/make-keys
+/gateway/*/wrangler.toml
+/gateway/*/.wrangler/
+/gateway/**/worker-secrets.json
+zorderz-*-gateway-keys-*/

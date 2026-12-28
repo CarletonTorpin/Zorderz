@@ -9,7 +9,7 @@
 	--zrp-text: var(--sys-text, #1F2328);
 	--zrp-muted: var(--sys-text-muted, #4B5563);
 	--zrp-border: var(--sys-border, #AEB6C2);
-	--zrp-band: var(--sys-bg-subtle, #F5F5F5);
+	--zrp-band: var(--sys-bg-subtle, var(--sys-bg, #F5F5F5));
 	--zrp-surface: var(--sys-surface, #FFFFFF);
 	--zrp-on-brand: var(--sys-text-inv, #FFFFFF);
 	--zrp-ok-bg: var(--sys-tint-success-bg, #E6F6EE); --zrp-ok-fg: var(--sys-tint-success-fg, #0B5A3E);
@@ -85,7 +85,7 @@
 
 /* map */
 .zrp-map { height: min(62vh, 520px); border-radius: 12px; border: 1px solid var(--zrp-border); background: var(--zrp-band); }
-.zrp-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0 0; }
+.zrp-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0; }
 .zrp-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: .35rem; vertical-align: -1px; border: 2px solid rgba(0,0,0,.25); }
 .zrp-app .leaflet-popup-content { color: #1F2328; font-size: .92rem; }
 
@@ -155,3 +155,109 @@
 .zrp-app .zdz-loading-spinner { display: inline-block; width: 1em; height: 1em; vertical-align: -2px; border: 2px solid var(--zrp-border); border-top-color: var(--zrp-brand); border-radius: 50%; animation: zrp-spin .8s linear infinite; }
 @keyframes zrp-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .zrp-app .zdz-loading-spinner { animation: none; } }
+
+/* ---- The Plan tab from a sentence, what routes are ranked for, and the codes that invoices hold ---- */
+
+/* The sentence box, on Start and on the Plan form */
+.zrp-say-row { display: flex; gap: .5rem; margin: 0 0 .8rem; }
+.zrp-app .zrp-say-row input { flex: 1 1 auto; min-width: 0; min-height: 48px; padding: .55rem .75rem; font-size: 16px; border: 2px solid var(--zrp-border); border-radius: 10px; background: var(--zrp-surface); color: var(--zrp-text); }
+.zrp-app .zrp-say-row .zrp-btn { flex: 0 0 auto; }
+.zrp-app .zrp-mic[aria-pressed="true"] { background: var(--zrp-ok-bg) !important; color: var(--zrp-ok-fg) !important; border-color: var(--zrp-ok-fg) !important; }
+@media (max-width: 420px) { .zrp-say-row { flex-wrap: wrap; } .zrp-app .zrp-say-row input { flex-basis: 100%; } .zrp-app .zrp-say-row .zrp-btn { flex: 1 1 0; } }
+/* with Start there are up to six tabs: one row that scrolls sideways on a narrow phone, never a second row */
+.zrp-tabs.has-start { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.zrp-app .zrp-tabs.has-start .zrp-tab { flex: 1 0 auto; padding: .4rem .55rem !important; }
+@media (max-width: 430px) { .zrp-tabs.has-start { gap: 0; } .zrp-app .zrp-tabs.has-start .zrp-tab { padding: .4rem .3rem !important; font-size: .9rem !important; } } /* six words on a phone: none of them off the edge */
+
+/* "Count most": the wishes, as chips under the form; folded, the line still says what counts */
+.zrp-app .zrp-wishes summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+.zrp-app .zrp-wishes summary::-webkit-details-marker { display: none; }
+.zrp-app .zrp-wishes summary::before { content: "\25B8"; font-size: .9em; }
+.zrp-app .zrp-wishes[open] summary::before { content: "\25BE"; }
+.zrp-app .zrp-wishes .zrp-wsum { font-weight: 400; overflow-wrap: anywhere; }
+.zrp-app .zrp-wishes .zrp-chips { margin: .35rem 0 0; }
+/* a date input keeps a width of its own on some phones unless told otherwise, and runs over its neighbor */
+.zrp-app .zrp-field input[type="date"] { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%; }
+
+/* What was understood: chips for what was said; the usual, not said, dashed; then the words that were not used */
+.zrp-app .zrp-asked { border-left: 4px solid var(--zrp-brand); }
+.zrp-app .zrp-asked p { margin: 0 0 .45rem !important; }
+.zrp-app .zrp-asked p:last-child { margin-bottom: 0 !important; }
+.zrp-app .zrp-asked-said { font-weight: 600; overflow-wrap: anywhere; }
+.zrp-app .zrp-saids { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.zrp-app .zrp-said { display: inline-block; padding: .3rem .7rem; border-radius: var(--ref-radius-md, 10px); border: 2px solid var(--zrp-ok-fg); background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); font-size: .92rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.zrp-app .zrp-said.is-soft { border: 2px dashed var(--zrp-border); background: var(--zrp-surface); color: var(--zrp-text); font-weight: 600; }
+.zrp-app .zrp-unread { color: var(--zrp-warn-fg) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-asked-notes { overflow-wrap: anywhere; }
+.zrp-app .zrp-took { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; font-variant-numeric: tabular-nums; }
+.zrp-app .zrp-took .zrp-jump { min-height: 44px; padding: .45rem .9rem !important; }
+.zrp-app .zrp-checking p, .zrp-app .zrp-autopick { margin: 0 !important; }
+.zrp-app .zrp-unsure p { margin: 0 !important; }
+
+/* A sentence's plan, short and large, for somebody on the street: the chips are the form (Change opens it), one placeholder holds
+   the result's place, the picked route comes first, and the other routes, the map and the notes come after it */
+.zrp-plan.is-compact { display: flex; flex-direction: column; }
+.zrp-plan.is-compact > #zrp-pbody { order: 1; }
+.zrp-plan.is-compact > .zrp-formcard { order: 2; }
+.zrp-plan.is-compact > #zrp-proutes { order: 3; margin-bottom: .8rem; }
+.zrp-plan.is-compact > #zrp-pmapcard { order: 4; }
+.zrp-plan.is-compact > #zrp-psends { order: 5; }
+.zrp-plan.is-compact:not(.is-form-open) > .zrp-formcard { display: none; }
+.zrp-app .zrp-chiprow { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .3rem; }
+.zrp-app .zrp-chiprow .zrp-said, .zrp-app .zrp-chiprow .zrp-said.is-soft { cursor: pointer; font: inherit; font-weight: 700; min-height: 48px; padding: .35rem .75rem; border: 2px solid var(--zrp-ok-fg); background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); }
+.zrp-app .zrp-change { margin-left: auto; }
+.zrp-app .zrp-rwait { min-height: 17rem; display: flex; align-items: center; }
+.zrp-app .zrp-rwait-big { font-size: 1.3rem !important; font-weight: 700; margin: 0 !important; overflow-wrap: anywhere; }
+.zrp-routes.is-short { display: flex; flex-direction: column; }
+.zrp-routes.is-short > .zrp-route.is-picked { order: -2; }
+.zrp-routes.is-short > .zrp-others { order: -1; width: 100%; }
+.zrp-routes.is-short:not(.others-open) > .zrp-route:not(.is-picked) { display: none; }
+.zrp-app .zrp-route { scroll-margin-top: 96px; }
+.zrp-app .zrp-make-big { width: 100%; min-height: 52px; font-size: 1.2rem !important; margin: .5rem 0 .3rem; }
+.zrp-app .zrp-plan.is-compact .zrp-route .zrp-preview { padding: 0 !important; background: none !important; border: 0 !important; margin: 0 !important; }
+
+/* What is folded away on a card: a triangle after the words, turned down when open */
+.zrp-app .zrp-why, .zrp-app .zrp-pdetail, .zrp-app .zrp-wx1, .zrp-app details.zrp-counts { margin: .4rem 0 0; }
+.zrp-app .zrp-why > summary, .zrp-app .zrp-pdetail > summary, .zrp-app .zrp-wx1 > summary, .zrp-app .zrp-counts > summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; gap: .4rem; font-weight: 700; color: var(--zrp-text); list-style: none; }
+.zrp-app .zrp-why > summary::-webkit-details-marker, .zrp-app .zrp-pdetail > summary::-webkit-details-marker, .zrp-app .zrp-wx1 > summary::-webkit-details-marker, .zrp-app .zrp-counts > summary::-webkit-details-marker { display: none; }
+.zrp-app .zrp-why > summary::after, .zrp-app .zrp-pdetail > summary::after, .zrp-app .zrp-wx1 > summary::after, .zrp-app .zrp-counts > summary::after { content: "\25B8"; font-size: .9em; }
+.zrp-app .zrp-why[open] > summary::after, .zrp-app .zrp-pdetail[open] > summary::after, .zrp-app .zrp-wx1[open] > summary::after, .zrp-app .zrp-counts[open] > summary::after { content: "\25BE"; }
+.zrp-app .zrp-pdetail ul { margin: 0 0 .4rem 1.1rem; padding: 0; }
+/* the day's weather in one line */
+.zrp-app .zrp-wx1 > summary { border-radius: 10px; padding: .3rem .7rem; border: 2px solid var(--zrp-border); }
+.zrp-app .zrp-wx1-ok > summary { background: var(--zrp-ok-bg); border-color: var(--zrp-ok-fg); color: var(--zrp-ok-fg); }
+.zrp-app .zrp-wx1-gust > summary, .zrp-app .zrp-wx1-flag > summary { background: var(--zrp-warn-bg); border-color: var(--zrp-warn-fg); color: var(--zrp-warn-fg); }
+.zrp-app .zrp-wx1-day { margin: .5rem 0 0 !important; }
+
+@media (max-width: 700px) {
+	.zrp-plan.is-compact, .zrp-plan.is-compact p, .zrp-plan.is-compact li, .zrp-plan.is-compact summary, .zrp-plan.is-compact .zrp-help, .zrp-plan.is-compact .zrp-rline, .zrp-plan.is-compact .zrp-said { font-size: 17px !important; }
+	.zrp-plan.is-compact .zrp-rhead h3, .zrp-plan.is-compact .zrp-rfacts, .zrp-plan.is-compact .zrp-rfacts strong { font-size: 20px !important; line-height: 1.3 !important; }
+	.zrp-plan.is-compact .zrp-rwait-big { font-size: 21px !important; }
+	.zrp-plan.is-compact .zrp-btn { min-height: 48px; font-size: 17px !important; }
+	.zrp-plan.is-compact .zrp-make-big { min-height: 56px; font-size: 20px !important; }
+	.zrp-plan.is-compact .zrp-rlabel, .zrp-plan.is-compact .zrp-rnum { font-size: 17px !important; }
+	.zrp-plan.is-compact .zrp-chip { min-height: 48px; font-size: 17px !important; }
+	.zrp-plan.is-compact .zrp-wishes summary { min-height: 48px; }
+	.zrp-plan.is-compact .zrp-formcard .zrp-field, .zrp-plan.is-compact .zrp-formcard .zrp-field input, .zrp-plan.is-compact .zrp-formcard .zrp-field select { font-size: 17px !important; }
+	.zrp-plan.is-compact .zrp-formcard .zrp-field input, .zrp-plan.is-compact .zrp-formcard .zrp-field select { min-height: 48px; }
+}
+
+/* On the map: P where to park (the theme holds everything in an app to its parent's width, and a marker's parent has none), and the
+   drive between two loops. On the card: a private road's gate, and a school's own hours */
+.zrp-app .leaflet-marker-icon.zrp-pmark { max-width: none; max-height: none; }
+.zrp-app .zrp-pmark { width: 22px; height: 22px; border-radius: 5px; background: var(--zrp-text); color: var(--zrp-surface); font: 700 13px/18px system-ui, sans-serif; text-align: center; border: 2px solid var(--zrp-surface); }
+.zrp-app path.zrp-rdrive { stroke: var(--zrp-muted); }
+.zrp-app .zrp-rgate { background: var(--zrp-warn-bg); color: var(--zrp-warn-fg) !important; border-radius: 8px; padding: .3rem .55rem; }
+.zrp-app .zrp-rgate .zrp-rlabel, .zrp-app .zrp-rgate .zrp-link { color: var(--zrp-warn-fg) !important; }
+.zrp-app .zrp-rgate .zrp-link { display: inline-block; min-height: 0; padding: .7rem 0 !important; margin: -.7rem 0; }   /* a finger's height, without pushing the lines apart */
+
+/* The routes planned in Doorhangers and not walked yet; the codes from invoices, one row a street */
+.zrp-app .zrp-dhp { justify-content: space-between; flex-wrap: nowrap; padding: .35rem 0; border-top: 1px solid var(--zrp-border); }
+.zrp-app .zrp-dhp p { margin: 0 !important; min-width: 0; overflow-wrap: anywhere; }
+.zrp-app .zrp-dhp .zrp-btn { flex: 0 0 auto; }
+.zrp-inv-list { list-style: none; margin: 0 0 .6rem; padding: 0; max-height: 26rem; overflow-y: auto; }
+.zrp-inv-list li { justify-content: space-between; flex-wrap: nowrap; padding: .45rem 0; border-top: 1px solid var(--zrp-border); }
+.zrp-inv-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.zrp-app .zrp-inv-list .zrp-btn { flex: 0 0 auto; min-height: 44px; padding: .4rem .8rem !important; }
+.zrp-app .zrp-inv-list .is-out strong { text-decoration: line-through; }
+.zrp-app .zrp-inv-said { font-weight: 700; }

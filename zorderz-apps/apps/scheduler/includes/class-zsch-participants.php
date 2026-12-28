@@ -28,11 +28,6 @@
  *
  * NO MONEY: a participant row carries an id and a timestamp — never a figure.
  *
- * Ships EMPTY: names no company/person/product/place/provider; seeds nothing. The
- * display vocabulary ("People", "Just you so far.") is [IDENTITY→voice] and lives
- * in the client, not here.
- *
- * @since 1.9.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -62,7 +57,7 @@ class ZSCH_Participants {
 		if ( $user_id <= 0 ) {
 			return false;
 		}
-		// A device is never a party (INV-Kiosk) — even before the roster check.
+		// A device is never a party — even before the roster check.
 		if ( function_exists( 'zsch_user_is_read_only' ) && zsch_user_is_read_only( $user_id ) ) {
 			return false;
 		}
@@ -77,6 +72,31 @@ class ZSCH_Participants {
 		}
 		// Party model unavailable — fall back to "a real, existing account".
 		return function_exists( 'get_userdata' ) ? (bool) get_userdata( $user_id ) : false;
+	}
+
+	/**
+	 * Everybody may_be_added() says yes to, in one read of the roster: { id, name, initials }. For the picker; adding asks again.
+	 *
+	 * @return array<int,array{id:int,name:string,initials:string}>
+	 */
+	public static function addable(): array {
+		$rows = array();
+		if ( class_exists( 'ZDZ_Party' ) && is_callable( array( 'ZDZ_Party', 'selectable_people' ) ) ) {
+			$rows = ZDZ_Party::selectable_people( array( 'include_self' => true ) );
+		} elseif ( class_exists( 'ZSCH_Availability' ) ) {
+			foreach ( ZSCH_Availability::team_members() as $m ) {
+				$rows[] = array( 'id' => $m['user_id'], 'name' => $m['name'] );
+			}
+		}
+		$out = array();
+		foreach ( $rows as $p ) {
+			$uid = (int) ( $p['id'] ?? 0 );
+			if ( $uid > 0 && ! ( function_exists( 'zsch_user_is_read_only' ) && zsch_user_is_read_only( $uid ) ) ) {
+				$name  = (string) ( $p['name'] ?? '' );
+				$out[] = array( 'id' => $uid, 'name' => $name, 'initials' => (string) ( $p['initials'] ?? '' ) ?: self::initials( $name ) );
+			}
+		}
+		return $out;
 	}
 
 	/* ===================================================================
@@ -111,6 +131,12 @@ class ZSCH_Participants {
 		}
 		if ( ! self::can_modify( $actor, $appt ) ) {
 			return array( 'ok' => false, 'error' => 'forbidden' );
+		}
+		/* On a test visit (ZSCH_PV_Test), everyone added is one of the two it is for:
+		 * anyone else would see it in full. One outside: refused, nobody added. */
+		$two = self::test_two( $appt );
+		if ( null !== $two && array_diff( array_filter( array_map( 'intval', $user_ids ) ), $two ) ) {
+			return array( 'ok' => false, 'error' => 'test_visit' );
 		}
 
 		$owner_id = (int) ( $appt['owner_user_id'] ?? 0 );
@@ -161,7 +187,7 @@ class ZSCH_Participants {
 		}
 
 		foreach ( $added as $uid ) {
-			// Zero-subscriber by design ("on an appointment" != "assigned to a job").
+			// Heard by ZSCH_Writeback only: "on an appointment" is not "assigned to a job".
 			if ( function_exists( 'do_action' ) ) {
 				do_action( 'zsch_participant_added', $appt_id, $uid, $actor );
 			}
@@ -171,9 +197,9 @@ class ZSCH_Participants {
 	}
 
 	/**
-	 * Remove one participant (soft — keeps the row so a re-add is a revive and a
-	 * future write-back can purge the party's copy first — the no-orphan rule). Gated as
-	 * an edit (IDOR re-gate). The owner is not a row, so there is nothing to
+	 * Remove one participant (soft — keeps the row, so a re-add is a revive). The
+	 * copy in their own calendar is taken out by ZSCH_Writeback, which hears of it
+	 * from the action below. Gated as an edit (IDOR re-gate). The owner is not a row, so there is nothing to
 	 * remove for them.
 	 *
 	 * @param int $actor
@@ -295,15 +321,18 @@ class ZSCH_Participants {
 	}
 
 	/**
-	 * Present the current participants for the UI: id / name / initials only
-	 * (email stays server-side, matching ZDZ_Party's privacy posture). The owner
-	 * is not included (it is shown by the UI separately as "you"/owner).
+	 * Present the current participants for the UI: id / name / initials
+	 * (email stays server-side, matching ZDZ_Party's privacy posture), and how
+	 * the copy in their own calendar stands: 'off' without one, else 'pending',
+	 * 'synced', 'error', or 'orphan' (they deleted it). Never which calendar.
+	 * The owner is not included (it is shown by the UI separately as "you"/owner).
 	 *
 	 * @param int $appt_id
-	 * @return array<int,array{user_id:int,name:string,initials:string}>
+	 * @return array<int,array{user_id:int,name:string,initials:string,writeback:string}>
 	 */
 	public static function list_for( int $appt_id ): array {
-		$out = array();
+		$out    = array();
+		$copies = class_exists( 'ZSCH_Writeback' ) ? ( ZSCH_Writeback::states_map( array( $appt_id ) )[ $appt_id ] ?? array() ) : array();
 		foreach ( self::participant_ids( (int) $appt_id ) as $uid ) {
 			$name = '';
 			if ( function_exists( 'get_userdata' ) ) {
@@ -313,10 +342,18 @@ class ZSCH_Participants {
 			$out[] = array(
 				'user_id'  => $uid,
 				'name'     => $name,
-				'initials' => self::initials( $name ),
+				'initials' => self::initials( $name, (int) $uid ),
+				'writeback' => $copies[ $uid ] ?? 'off',
 			);
 		}
 		return $out;
+	}
+
+	/** How the copy in the own calendar of whoever the appointment belongs to stands: the states of list_for(). */
+	public static function owner_state( int $appt_id ): string {
+		$row = is_callable( array( 'ZSCH_Appointments', 'get_raw' ) ) ? ZSCH_Appointments::get_raw( $appt_id ) : null;
+		$uid = $row ? (int) ( is_array( $row ) ? ( $row['owner_user_id'] ?? 0 ) : ( $row->owner_user_id ?? 0 ) ) : 0;
+		return $uid > 0 && class_exists( 'ZSCH_Writeback' ) ? (string) ( ZSCH_Writeback::states_map( array( $appt_id ) )[ $appt_id ][ $uid ] ?? 'off' ) : 'off';
 	}
 
 	/**
@@ -455,6 +492,20 @@ class ZSCH_Participants {
 		return (bool) ZSCH_Appointments::can_modify( $actor, $appt );
 	}
 
+	/**
+	 * The two people a test visit is for, or null for any other appointment.
+	 * Without ZSCH_PV_Test a marked row is for nobody.
+	 *
+	 * @return int[]|null
+	 */
+	private static function test_two( array $appt ): ?array {
+		if ( ! class_exists( 'ZSCH_PV_Test' ) ) {
+			return empty( $appt['pv_test'] ) ? null : array();
+		}
+		$pv = ZSCH_PV_Test::of( $appt );
+		return $pv > 0 ? ZSCH_PV_Test::two( $pv ) : null;
+	}
+
 	/** The raw appointment row, or null (guarded). */
 	private static function appointment_raw( int $appt_id ) {
 		if ( ! class_exists( 'ZSCH_Appointments' ) || ! is_callable( array( 'ZSCH_Appointments', 'get_raw' ) ) ) {
@@ -471,7 +522,10 @@ class ZSCH_Participants {
 		return $raw;
 	}
 
-	private static function initials( string $name ): string {
+	private static function initials( string $name, int $uid = 0 ): string {
+		if ( class_exists( 'ZDZ_Salesperson_Code' ) ) {
+			return ZDZ_Salesperson_Code::shown( $uid, $name );
+		}
 		$parts = preg_split( '/\s+/', trim( $name ) );
 		$ini   = '';
 		foreach ( (array) $parts as $p ) {

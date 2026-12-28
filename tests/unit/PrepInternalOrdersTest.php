@@ -41,7 +41,7 @@ final class PrepInternalOrdersTest extends ZPrepIo_Case {
 			KEY idx_status (status)
 		) ;";
 
-	const NEW_COLUMNS = array( 'kind', 'purpose_code', 'for_whom', 'ref_code', 'sheet_w', 'sheet_l', 'sheets_used', 'labor_minutes', 'labor_by', 'labor_at', 'cost_rate' );
+	const NEW_COLUMNS = array( 'kind', 'purpose_code', 'for_whom', 'ref_code', 'sheet_w', 'sheet_l', 'sheets_used', 'labor_minutes', 'labor_by', 'labor_at', 'cost_rate', 'source' );
 
 	private function year2(): string {
 		return gmdate( 'y' );
@@ -150,9 +150,12 @@ final class PrepInternalOrdersTest extends ZPrepIo_Case {
 		$this->assertTrue( is_wp_error( $e ) );
 		$this->assertSame( 'zprep_internal_no_plan', $e->get_error_code() );
 		// Longer than a bench piece can be: on a roll that is a pull measured on site, which an order does not hold.
-		$e = ZPREP_Remakes::create( self::order( array( 'stock' => 'roll', 'sheet_w' => '', 'sheet_l' => '', 'pieces' => array( self::piece( 1, 20, 80 ) ) ) ), self::ALEX );
+		$e = ZPREP_Remakes::create( self::order( array( 'stock' => 'roll', 'sheet_w' => '', 'sheet_l' => '', 'pieces' => array( self::piece( 2, 20, 30 ), self::piece( 1, 20, 80 ) ) ) ), self::ALEX );
 		$this->assertTrue( is_wp_error( $e ) );
 		$this->assertSame( 'zprep_internal_no_plan', $e->get_error_code() );
+		// It says which row, and the longest a piece can be: the limit is on the settings screen, not on this form.
+		$this->assertStringContainsString( '20 x 80 in.', $e->get_error_message() );
+		$this->assertStringContainsString( 'the longest is ' . ZPREP_Remakes::num( ZPREP_Settings::max_page_length_in( 48 ) ) . ' in.', $e->get_error_message() );
 		$this->assertSame( 0, $this->order_count() );
 	}
 
@@ -181,7 +184,7 @@ final class PrepInternalOrdersTest extends ZPrepIo_Case {
 		$this->assertSame( 0, (int) $this->saved( array( 'stock' => 'roll', 'sheet_w' => '', 'sheet_l' => '', 'force_roll' => 44 ) )['force_roll'] );
 
 		$this->assertSame(
-			array( 'use_leftovers' => false, 'source_job' => 'remake:' . $row['id'], 'workspace' => 'flat', 'force_roll' => 0, 'stock_sheet' => array( 'w' => 24, 'l' => 32.0 ) ),
+			array( 'use_leftovers' => false, 'source_job' => 'remake:' . $row['id'], 'workspace' => 'small', 'force_roll' => 0, 'stock_sheet' => array( 'w' => 24, 'l' => 32.0 ) ),
 			ZPREP_Remakes::plan_options( $row ),
 			'the plan is made from the order: its own stock, and never the leftover library'
 		);
@@ -217,7 +220,7 @@ final class PrepInternalOrdersTest extends ZPrepIo_Case {
 
 	public function test_a_remake_is_saved_as_it_always_was(): void {
 		$row = ZPREP_Remakes::create(
-			array( 'customer_label' => 'Example Co', 'reason_code' => 'miscut', 'color' => 'sand', 'force_roll' => 36, 'parent_job_key' => 'est:1001', 'pieces' => array( array( 'qty' => 2, 'kind' => 'custom', 'width' => 10, 'height' => 12 ) ) ),
+			array( 'customer_label' => 'Example Co', 'reason_code' => 'miscut', 'color' => 'sand', 'force_roll' => 48, 'parent_job_key' => 'est:1001', 'pieces' => array( array( 'qty' => 2, 'kind' => 'custom', 'width' => 10, 'height' => 12 ) ) ),
 			self::ALEX
 		);
 		$this->assertIsArray( $row );
@@ -242,7 +245,7 @@ final class PrepInternalOrdersTest extends ZPrepIo_Case {
 		$this->assertGreaterThan( 0.0, (float) $row['cost_rate'], '(the order does hold a rate and a price: the card has something to leave out)' );
 		$card = ZPREP_Remakes::card( $row );
 		$this->assertSame(
-			array( 'ref_code', 'purpose_code', 'purpose_label', 'for_whom', 'sheet', 'sheets_used', 'pieces', 'sq_in', 'labor_hours', 'labor_set', 'labor_by_name' ),
+			array( 'ref_code', 'purpose_code', 'purpose_label', 'for_whom', 'sheet', 'sheets_used', 'pieces', 'pieces_cut_before', 'sq_in', 'source', 'counted', 'asked', 'sent_by_name', 'sent_to_name', 'labor_hours', 'labor_set', 'labor_by_name' ),
 			array_values( array_diff( array_keys( $card ), array( 'kind', 'remake_id', 'job_key', 'source_job', 'title', 'customer', 'parent_label', 'parent_job_key', 'reason_code', 'reason_label', 'reason_text', 'standard_note', 'color', 'force_roll', 'install_date', 'status', 'assignee_id', 'assignee_name', 'measurements' ) ) ),
 			'what an internal order adds to a card'
 		);

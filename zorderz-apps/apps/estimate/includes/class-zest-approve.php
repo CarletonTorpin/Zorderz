@@ -2,8 +2,9 @@
 /**
  * ZEST_Approve - Approve and Send, with every check in front of them.
  *
- *   zest_approve {id, language_ok?, disaster_repair?}
- *     1. the estimate is the person's (ZEST_Access), never the shared device;
+ *   zest_approve {id, fp?, language_ok?, disaster_repair?}
+ *     1. the estimate is the person's (ZEST_Access), never the shared device, and still the copy they looked at (fp, the
+ *        fingerprint the screen was given with it): one that changed since is not approved unseen;
  *     2. refused while it surely asks a deposit over the limit (ZEST_Deposit_Check) or still offers two options of one
  *        line (ZEST_Price_Book_Lines: the total counts both until one is chosen);
  *     3. where the payment-notes switch wants a schedule (ZEST_Terms_Note::wanted) and the estimate is in a schedule
@@ -12,13 +13,17 @@
  *     4. with the agreements app: the language question is asked once per estimate (an administrator may answer again),
  *        ensure() makes or refreshes the agreement, and the person who approves signs for the business, when they see
  *        prices (someone who doesn't approves as before and signs nothing, so Send waits for someone who does).
- *   zest_send {id}
+ *   zest_send {id, to?}
+ *     to: the address the person was shown, only compared: an estimate that has another one by now is not sent;
  *     only an approved estimate, and only the copy that was approved: Approve keeps a fingerprint of the estimate as it
  *     was approved (approval_fp: its lines, notes, terms, customer, total and reference), and any change since, here or
  *     in the billing system, means approving again;
  *     the deposit check again; an in-scope estimate whose schedule is missing or out of date is refused; with the
- *     agreements app, an agreement the business has not signed for this copy is refused; then the billing system
- *     e-mails it (its copy checked for gate codes first) and this app's row says sent.
+ *     agreements app, an agreement the business has not signed for this copy is refused; one archived in the billing
+ *     system, and one without a price (unless this person may give those out), stays here; then the billing system emails it
+ *     (its copy checked for gate codes first), or this site does where there is nothing else to send with (ZEST_Own_Mail), and
+ *     this app's row says sent. One send at a time, and none within RESEND_S of
+ *     the last, so two presses never write to a customer twice.
  *
  * Both record the action in the Usage view (ZDZ_Usage, through zest_usage()). Nothing here is a model's.
  *
@@ -29,7 +34,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zest-own-lines.php';
+require_once __DIR__ . '/class-zest-own-mail.php';   // the site's own email, where nothing else sends
+
 class ZEST_Approve {
+
+	/** Seconds after a send in which the same estimate is not sent again. */
+	const RESEND_S = 60;
 
 	public static function init(): void {
 		add_action( 'wp_ajax_zest_approve', array( __CLASS__, 'ajax_approve' ) );
@@ -51,8 +62,10 @@ class ZEST_Approve {
 	public static function approval_fp( array $doc ): string {
 		$lines = ZEST_Line_Edits::lines_from_doc( $doc );
 		$amt   = is_array( $doc['amount'] ?? null ) ? ( $doc['amount']['amount'] ?? 0 ) : ( $doc['amount'] ?? 0 );
+		$notes = (string) ( $doc['notes'] ?? '' );
 		$parts = array(
-			ZEST_Line_Edits::base_hash( $lines, (string) ( $doc['notes'] ?? '' ) ),
+			// (the line "Mark accepted" adds changes nothing the customer was asked to say yes to)
+			ZEST_Line_Edits::base_hash( $lines, class_exists( 'ZEST_Accept_Record' ) ? ZEST_Accept_Record::without_line( $notes ) : $notes ),
 			trim( (string) ( $doc['terms'] ?? '' ) ),
 			(string) ( $doc['customerid'] ?? '' ),
 			number_format( is_numeric( $amt ) ? (float) $amt : 0.0, 2, '.', '' ),
@@ -105,12 +118,45 @@ class ZEST_Approve {
 	}
 
 	/**
-	 * Approve one estimate. $in: language_ok ('yes' | 'no' | ''), disaster_repair ('yes' | 'no' | ''). Returns { ok,
-	 * code, message, ask? }; ask = 'language' when the agreement needs the language answer first (nothing written).
+	 * Approve one estimate. $in: fp (the copy the person looked at, '' not said), language_ok ('yes' | 'no' | ''),
+	 * disaster_repair ('yes' | 'no' | ''). Returns { ok, code, message, ask? }; ask = 'language' when the agreement needs the
+	 * language answer first (nothing written).
 	 */
 	public static function approve( array $row, int $uid, array $in = array() ): array {
+		if ( ZEST_Access::is_pv_test( $row ) ) {
+			return array( 'ok' => false, 'code' => 'pv_test', 'message' => ZEST_PV_Test::words( 'fixed' ) );   // no agreement, no schedule, no billing write
+		}
+		if ( 'void' === (string) ( $row['status'] ?? '' ) ) {
+			return array( 'ok' => false, 'code' => 'void', 'message' => __( 'This estimate was taken off the lists. Put it back first.', 'zorderz' ) );
+		}
+		// What is approved is what stands on the screen: one that never got the business's own lines gets them now, and is looked at again.
+		$own = ZEST_Own_Lines::before_it_goes( $row, $uid );
+		if ( $own['look'] ) {
+			return array( 'ok' => false, 'code' => 'moved', 'message' => $own['said'] );
+		}
+		$row = $own['row'];
+		// One that is only in this app goes to the billing system first: from there it can be emailed.
+		$moved = class_exists( 'ZEST_Dashboard' ) ? ZEST_Dashboard::to_billing( $row, $uid ) : array( 'row' => $row, 'message' => '' );
+		if ( (string) ( $moved['row']['billing_doc_id'] ?? '' ) !== (string) ( $row['billing_doc_id'] ?? '' ) ) {
+			$in['fp'] = '';   // made there a moment ago from the very copy that was looked at
+		}
+		if ( ! empty( $moved['look'] ) ) {
+			return array( 'ok' => false, 'code' => 'moved', 'message' => $moved['message'] );
+		}
+		$r = self::approve_now( $moved['row'], $uid, $in );
+		if ( '' !== $moved['message'] . $own['said'] ) {
+			$r['message'] = trim( (string) ( $r['message'] ?? '' ) . ' ' . trim( $moved['message'] . ' ' . $own['said'] ) );
+		}
+		return $r;
+	}
+
+	private static function approve_now( array $row, int $uid, array $in ): array {
 		$id = (int) $row['id'];
 		list( $doc, $from ) = ZEST_Deposit_Check::doc_for( $row );
+		$seen = (string) ( $in['fp'] ?? '' );
+		if ( '' !== $seen && ! hash_equals( self::approval_fp( $doc ), $seen ) ) {
+			return array( 'ok' => false, 'code' => 'moved', 'message' => __( 'This estimate changed since you opened it, so it was not approved. Look at it as it is now, then approve it.', 'zorderz' ) );
+		}
 		$no = ZEST_Deposit_Check::refusal( $row, $doc, 'approved', $uid );
 		if ( $no ) {
 			return array( 'ok' => false ) + $no;
@@ -137,19 +183,22 @@ class ZEST_Approve {
 		// the staff questions the job's legal packs ask (a disaster repair, ...): answered once per estimate, never assumed
 		$answers = array();
 		if ( $seam ) {
-			foreach ( ZEST_Terms_Note::staff_questions( ZEST_Deposit_Check::region( $row ) ) as $qid => $key ) {
+			$region = ZEST_Deposit_Check::region( $row );
+			foreach ( ZEST_Terms_Note::staff_questions( $region ) as $qid => $key ) {
 				$given = (string) ( $in[ $key ] ?? '' );
 				if ( in_array( $given, array( 'yes', 'no' ), true ) ) {
 					ZEST_Terms_Note::set_staff_answer( $id, $qid, 'yes' === $given );
 				}
 				$answers[ $key ] = ZEST_Terms_Note::staff_answer( $id, $qid );
 				if ( null === $answers[ $key ] && $sees ) {
-					return array( 'ok' => false, 'code' => 'ask', 'ask' => $key, 'message' => __( 'The agreement for this job asks a question first. Answer it once for this estimate.', 'zorderz' ) );
+					$ask = ZEST_Terms_Note::staff_words( $region )[ $qid ] ?? '';
+					return array( 'ok' => false, 'code' => 'ask', 'ask' => $key, 'message' => trim( $ask . ' ' . __( 'The agreement for this job asks a question first. Answer it once for this estimate.', 'zorderz' ) ) );
 				}
 			}
 		}
 
 		// the schedule in the notes
+		$url = '';
 		if ( $want && $plan['in_scope'] ) {
 			if ( ! $plan['ok'] ) {
 				return array( 'ok' => false, 'code' => 'plan', 'message' => __( 'The payment schedule can\'t be worked out:', 'zorderz' ) . ' ' . implode( '; ', $sees ? $plan['why'] : $plan['why_plain'] ) . '.' );
@@ -191,6 +240,17 @@ class ZEST_Approve {
 				$key = ZEST_Terms_Note::signed_key( $doc, $plan, (string) ( $row['billing_doc_num'] ?? '' ), (string) ( $doc['create_date'] ?? substr( (string) ( $row['created_at'] ?? '' ), 0, 10 ) ) );
 				ZEST_Terms_Note::settle( $id, $key, $signed, $uid, $req, ZEST_Terms_Note::seller( $row )['uid'] );
 			}
+			// An agreement made just now has its link only now: it goes into the notes, where the customer finds it.
+			$made = $signed && '' === $url ? ZEST_Terms_Note::link_for( $id ) : '';
+			if ( '' !== $made ) {
+				$new = ZEST_Terms_Note::put( (string) ( $doc['notes'] ?? '' ), ZEST_Terms_Note::render( $plan, ZEST_Terms_Note::link_line( $made ) ) );
+				$w   = self::write_notes( $row, $doc, $from, $new, null );
+				if ( ! empty( $w['ok'] ) ) {
+					$doc['notes'] = $new;
+				} else {
+					$said = __( 'The agreement\'s link could not be put on the estimate just now. Approve it again before you send it.', 'zorderz' );
+				}
+			}
 		}
 		// bound to the copy as it is now, the billing system's own words read back after any write above
 		if ( 'billing' === $from && class_exists( 'ZEST_Billing_Doc' ) ) {
@@ -206,14 +266,30 @@ class ZEST_Approve {
 		$msg = __( 'Approved.', 'zorderz' );
 		if ( $signed ) {
 			$msg .= ' ' . __( 'The agreement is signed for the business and ready for the customer.', 'zorderz' );
-		} elseif ( '' !== $said ) {
+		}
+		if ( '' !== $said ) {
 			$msg .= ' ' . $said;
 		}
 		return array( 'ok' => true, 'code' => 'ok', 'message' => $msg, 'signed' => $signed );
 	}
 
+	/** May this person send an estimate that comes to nothing? The admin tier, and whoever may save one without prices (ZEST_Making::sellers_may_zero() among them). */
+	private static function may_send_unpriced( int $uid ): bool {
+		$may = ZEST_Access::is_admin_tier( $uid ) || user_can( $uid, 'zest_create_zero_estimates' ) || ZEST_Making::sellers_may_zero();
+		return $may && (bool) apply_filters( 'zdz_allow_zero_total', $may, array( 'path' => 'send' ) );
+	}
+
 	/** Why this estimate may not be sent now, or null. */
 	public static function send_refusal( array $row, array $doc, int $uid ): ?array {
+		if ( 'void' === (string) ( $row['status'] ?? '' ) ) {
+			return array( 'code' => 'void', 'message' => __( 'This estimate was taken off the lists. Put it back first.', 'zorderz' ) );
+		}
+		if ( 0 !== (int) ( $doc['vis_state'] ?? 0 ) ) {
+			return array( 'code' => 'archived', 'message' => __( 'This estimate is archived or deleted in the billing system, so it was not sent.', 'zorderz' ) );
+		}
+		if ( ZEST_Line_Edits::total( ZEST_Line_Edits::lines_from_doc( $doc ) ) <= 0 && ! self::may_send_unpriced( $uid ) ) {
+			return array( 'code' => 'no_price', 'message' => __( 'This estimate has no price yet. Price it before sending it.', 'zorderz' ) );
+		}
 		$no = self::approval_refusal( $row, $doc );
 		if ( $no ) {
 			return $no;
@@ -243,34 +319,82 @@ class ZEST_Approve {
 	}
 
 	public static function send( array $row, int $uid ): array {
+		if ( ZEST_Access::is_pv_test( $row ) ) {
+			return array( 'ok' => false, 'code' => 'pv_test', 'message' => ZEST_PV_Test::words( 'fixed' ) );   // it goes to its administrator alone (ZEST_PV_Test::send())
+		}
+		global $wpdb;
+		$id   = (int) $row['id'];
+		$lock = 'zest_send_' . md5( ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . $wpdb->prefix . '|' . $id );
+		$held = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock ) );
+		if ( null !== $held && '0' === (string) $held ) {
+			return array( 'ok' => false, 'code' => 'sending', 'message' => __( 'This estimate is being sent right now. Wait a moment, then look at it before trying again.', 'zorderz' ) );
+		}
+		try {
+			if ( get_transient( 'zest_sent_now_' . $id ) ) {
+				return array( 'ok' => false, 'code' => 'just_sent', 'message' => __( 'It was sent a moment ago. Wait a minute before sending it again.', 'zorderz' ) );
+			}
+			$r = self::send_now( $row, $uid );
+			if ( ! empty( $r['ok'] ) ) {
+				set_transient( 'zest_sent_now_' . $id, 1, self::RESEND_S );
+			}
+			return $r;
+		} finally {
+			if ( '1' === (string) $held ) {
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+			}
+		}
+	}
+
+	private static function send_now( array $row, int $uid ): array {
+		$own = ZEST_Own_Lines::before_it_goes( $row, $uid );   // approved before there was a paper for it: what goes out is what was approved
+		if ( $own['look'] ) {
+			return array( 'ok' => false, 'code' => 'moved', 'message' => $own['said'] );
+		}
+		$row                = $own['row'];
 		list( $doc, $from ) = ZEST_Deposit_Check::doc_for( $row );
+		if ( 'billing' !== $from && '' !== (string) ( $row['billing_doc_id'] ?? '' ) ) {
+			return array( 'ok' => false, 'code' => 'unread', 'message' => __( 'The billing system could not be read just now, so nothing was sent. Try again in a minute.', 'zorderz' ) );
+		}
 		$no = self::send_refusal( $row, $doc, $uid );
 		if ( $no ) {
 			return array( 'ok' => false ) + $no;
 		}
-		if ( 'billing' !== $from ) {
-			return array( 'ok' => false, 'code' => 'no_billing', 'message' => __( 'This estimate is not in a billing system that can e-mail it. Print it or send it from there.', 'zorderz' ) );
+		$own  = 'billing' !== $from && ZEST_Own_Mail::offered( $row );   // no billing system and no Document desk: this site emails it itself
+		$away = 'billing' !== $from && ! $own && class_exists( 'ZEST_Away' ) && ZEST_Away::can_email( $row, $uid );   // the Document desk emails it
+		if ( 'billing' !== $from && ! $own && ! $away ) {
+			return array( 'ok' => false, 'code' => 'no_billing', 'message' => __( 'This estimate is not in a billing system that can email it. Print it or send it from there.', 'zorderz' ) );
 		}
 		$before = '' !== (string) ( $row['sent_at'] ?? '' ) || 'sent' === (string) ( $row['status'] ?? '' );
-		$r      = ZEST_Billing_Doc::email( (string) $row['billing_doc_id'], (string) ( $row['customer_email'] ?? '' ) );
+		$r      = $own ? ZEST_Own_Mail::send( $row, $uid ) : ( $away ? ZEST_Away::email( $row, $uid ) : ZEST_Billing_Doc::email( (string) $row['billing_doc_id'], (string) ( $row['customer_email'] ?? '' ) ) );
 		if ( empty( $r['ok'] ) ) {
 			return array( 'ok' => false, 'code' => 'send', 'message' => (string) $r['error'] );
 		}
-		self::update_row( $row, array( 'status' => 'sent', 'sent_at' => current_time( 'mysql', true ) ) );
+		$done = ! empty( $row['accepted_at'] ) || in_array( (string) ( $row['status'] ?? '' ), array( 'accepted', 'converted' ), true );
+		$data = array( 'sent_at' => current_time( 'mysql', true ) ) + ( $done ? array() : array( 'status' => 'sent' ) );   // an accepted one sent once more stays accepted
+		if ( class_exists( 'ZEST_Follow_Clock' ) ) {
+			// The follow-up line starts again from this send, on the status the billing system gave the new email.
+			$data += ZEST_Follow_Clock::on() && (int) ( $r['status'] ?? 0 ) > 0 ? ZEST_Follow_Clock::status_fields( (int) $r['status'], (int) ( $row['billing_status'] ?? 0 ) ) : array();
+		}
+		self::update_row( $row, $data );
+		if ( class_exists( 'ZEST_Follow_Clock' ) ) {
+			ZEST_Follow_Clock::forget_due();
+		}
 		if ( function_exists( 'zest_usage' ) ) {
 			zest_usage( $before ? 'estimate_resent' : 'estimate_sent', (int) $row['id'] );
 		}
-		return array( 'ok' => true, 'code' => 'ok', 'message' => __( 'Sent.', 'zorderz' ) );
+		/* translators: %s: an email address */
+		return array( 'ok' => true, 'code' => 'ok', 'message' => $before ? sprintf( __( 'Sent again to %s.', 'zorderz' ), (string) $row['customer_email'] ) : sprintf( __( 'Sent to %s.', 'zorderz' ), (string) $row['customer_email'] ) );
 	}
 
 	public static function ajax_approve(): void {
 		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
 		$in = array(
+			'fp'              => isset( $_POST['fp'] ) ? preg_replace( '/[^a-f0-9]/', '', (string) wp_unslash( $_POST['fp'] ) ) : '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- hex only; nonce verified in ZEST_Access::load_owned() above
 			'language_ok'     => isset( $_POST['language_ok'] ) ? sanitize_key( wp_unslash( $_POST['language_ok'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 			'disaster_repair' => isset( $_POST['disaster_repair'] ) ? sanitize_key( wp_unslash( $_POST['disaster_repair'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 		);
 		foreach ( isset( $_POST['answers'] ) && is_array( $_POST['answers'] ) ? wp_unslash( $_POST['answers'] ) : array() as $k => $v ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- each key and value checked here; nonce verified in ZEST_Access::load_owned() above
-			if ( preg_match( '/^[a-z][a-z0-9_]{0,30}$/', (string) $k ) && in_array( $v, array( 'yes', 'no' ), true ) && ! isset( $in[ $k ] ) ) {
+			if ( preg_match( '/^[a-z][a-z0-9_]{0,30}$/', (string) $k ) && 'fp' !== $k && in_array( $v, array( 'yes', 'no' ), true ) && '' === (string) ( $in[ $k ] ?? '' ) ) {
 				$in[ $k ] = $v;
 			}
 		}
@@ -283,6 +407,10 @@ class ZEST_Approve {
 
 	public static function ajax_send(): void {
 		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
+		$to = isset( $_POST['to'] ) && is_string( $_POST['to'] ) ? ZEST_FreshBooks::clean_email( sanitize_text_field( wp_unslash( $_POST['to'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+		if ( '' !== $to && 0 !== strcasecmp( $to, ZEST_FreshBooks::clean_email( $row['customer_email'] ?? '' ) ) ) {
+			wp_send_json_error( array( 'code' => 'other_address', 'message' => __( 'Somebody changed the email address of this estimate since you opened it, so it was not sent. Look at the address, then send it.', 'zorderz' ) ) );
+		}
 		$r = self::send( $row, $uid );
 		if ( empty( $r['ok'] ) ) {
 			wp_send_json_error( $r );

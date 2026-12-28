@@ -99,7 +99,7 @@ class ZANA_Pseudonym_Route {
 		foreach ( $codes as $c ) {
 			$hits = (array) ZDZ_Privacy_View::lookup( $c );
 			if ( ! $hits ) {
-				$lines[] = '- **' . $c . '**: ' . __( 'no match among customers, team members, invoices or estimates. It may stand for an e-mail, a phone number or a street (those aren\'t kept to look up), or it was mistyped.', 'zorderz' );
+				$lines[] = '- **' . $c . '**: ' . __( 'no match among customers, team members, invoices or estimates. It may stand for an email, a phone number or a street (those aren\'t kept to look up), or it was mistyped.', 'zorderz' );
 				continue;
 			}
 			$lines[] = '- **' . $c . '**: ' . implode( '; ', array_map( 'strval', array_slice( $hits, 0, 3 ) ) )

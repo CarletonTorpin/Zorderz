@@ -1,15 +1,78 @@
 # Extra words people use for the pack's names.
+#
+# An entry of `terms` gives `words` a meaning: products, tags, work_types and customer_type (names of this pack), and
+# `note` (said under the chart). A word can depend on the words around it:
+#
+#   context / unless        words that must also be in the question / words that stop the entry
+#   next / prev             words right after / right before the phrase that make the entry apply (they win over the rest)
+#   not_next / not_prev     words right after / before that say it is not this entry: it is then `otherwise`
+#   alone: false            with none of those beside it, it is `otherwise` too, unless something else in the question
+#                           groups or narrows it
+#   stop_next / stop_prev   words right after / before that leave the phrase unread
+#   otherwise               the grouping the phrase is read as when it is not this entry ("product" = by product), and
+#   otherwise_note          the note under the chart then
+#
+# Put a bare yes, no, on or off in quotes ("no"): without them YAML reads it as true or false. A name or a value the
+# hub can't use skips the entry; the hub never guesses.
 charts:
   terms:
-    - {words: [window film, films], products: [Solar window film, Privacy window film, Window film (type not stated)]}
-    - {words: [tint, tinting], products: [Window film (type not stated)]}
-    - {words: [sun sail, sun sails], products: [Shade sails]}
+    - {words: [planters, planter], products: [Stone planters, Wood planters]}
+    - {words: [garden lamp, lamp, lamps, garden light, garden lights], products: [Garden lamps]}
+    - {words: [letterbox, letterboxes], products: [Mailboxes]}
+    - words: [new install, new installs, new installation, new installations, install, installs, installation,
+              installations, new]
+      work_types: [Installation]
+      unless: [new customer, new customers, new vs, non-repeat]
+    # "Service" is one kind of work ("service calls", "repairs and services") and also what the business sells ("which
+    # services sold best"). The words beside it decide.
+    - words: [repair, repairs, fix, fixes, service call, service calls, service work, repair work, repair service,
+              repair services, service and repair, service and repairs, services and repairs, services and repair,
+              repair and service, repairs and service, repairs and services, repair and services]
+      work_types: [Repairs]
+      unless: [service vs new install, service and new install]
+    - words: [service]
+      work_types: [Repairs]
+      stop_prev: &not_ours [customer]
+      next: &one_kind [call, calls, job, jobs, visit, visits, work, ticket, tickets, order, orders, invoice, invoices,
+                       appointment, appointments, request, requests, trip, trips, technician, technicians, department,
+                       only]
+      not_prev: &what_we_sell [what, which, each, every, any, by, per, top, best, biggest, popular, selling, leading,
+                               type of, types of, kind of, kinds of, sort of, sorts of, products and, product and,
+                               products or, product or]
+      not_next: [and product, and products, or product, or products, category, categories]
+      otherwise: product
+      otherwise_note: &all_sold >-
+        "Service(s)" read as everything sold, not only repair and service jobs; ask for "repairs" or "service calls"
+        for those
+    - words: [services]
+      work_types: [Repairs]
+      stop_prev: *not_ours
+      next: *one_kind
+      prev: [that were, that was, that are, that is, which were, which was, which are, jobs were, jobs are, jobs was,
+             job was, job is, only, just, solely, "no", not, not counting, revenue was, revenue is, sales was,
+             sales were, sales is, sales are, money was, many were, many are]
+      not_prev: *what_we_sell
+      not_next: [category, categories]
+      alone: false
+      otherwise: product
+      otherwise_note: *all_sold
   sources:
     Google Ads: [google ad, google ads, adwords]
-    Existing Customer: [past customer, repeat customer]
+    Past customers: [past customer, repeat customer]
+  # what this business is asked about and Charts cannot count: the words, what to say, and what to show instead
+  # (revenue_by_product | revenue_by_month | recent_history | jobs_by_source | none)
+  not_in_charts:
+    - words: [warranty claims, warranty work]
+      say: Invoices here don't say what was warranty work, so Charts can't count it.
+      fallback: none
   regions_undefined: []
   area_short:
     mid: Midvale
   product_detail_split:
-    Window film (type not stated): brand
+    Wood planters: brand
   company_names: [Example Co, Example Company]
+  # days a note may name ("call them before Harvest Day"), besides Christmas and New Year, which every hub knows: a month
+  # and a day, or a weekday of a month
+  holidays:
+    Harvest Day: 2nd saturday of october
+    Founders Day: 6-15

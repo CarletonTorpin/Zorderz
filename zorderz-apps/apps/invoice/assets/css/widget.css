@@ -1,5 +1,6 @@
 .zic-widget{padding:14px;border:1px solid var(--sys-border,#ddd);border-radius:8px;background:var(--sys-surface,#fff);color:var(--sys-text,#1a1a1a)}
 .zic-widget h3{margin:0 0 6px;font-size:16px;color:inherit}
 .zic-widget p{margin:0 0 12px;color:var(--sys-text-sec,#555);font-size:13px}
-.zic-widget-btn{display:inline-block;background:var(--sys-brand,#433FBD);color:var(--sys-text-brand,#fff);text-decoration:none;padding:8px 14px;border-radius:6px;font-size:14px}
+.zic-widget-btn + p{margin-top:16px}
+.zic-widget-btn{display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;background:var(--sys-brand,#433FBD);color:var(--sys-text-brand,#fff);text-decoration:none;padding:8px 14px;border-radius:6px;font-size:14px}
 .zic-widget-btn:hover{filter:brightness(1.05)}

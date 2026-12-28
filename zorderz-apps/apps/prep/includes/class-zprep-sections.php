@@ -1,12 +1,11 @@
 <?php
 /**
- * ZPREP_Sections — field-measured panels for an area the estimate sold as a run.
+ * ZPREP_Sections: the parts of a long piece, measured after it was sold by its length.
  *
- * An estimate line can be a correct sale and still not be a cut piece: forty feet of coverage sold as an area, whose
- * division into panels is a fact of the site that no note records and no rule can derive. Prep does not pretend to
- * plan it (ZPREP_Engine prints it as a run that needs a field measurement). What Prep does is keep the panels someone
- * standing at the site reads off a tape, and turn them into a real cut sheet: each panel a `section`, all of a run's
- * panels on one continuous pull, in the order they were measured.
+ * An estimate line can be a correct sale and still not be a cut piece: a length sold as one line, whose division into
+ * parts no note records and no rule can derive. Prep does not pretend to plan it (ZPREP_Engine prints it as a run whose
+ * parts are still to be measured). What Prep does is keep the parts somebody measures, and turn them into a real cut
+ * sheet: each part a `section`, all of a run's parts on one continuous pull, in the order they were measured.
  *
  * IDENTITY. A section belongs to a job through Prep's one job key (ZPREP_Cut_State::resolve_job_key), so a job reached
  * by its CRM lead and by its estimate number keeps one set of sections.
@@ -48,21 +47,21 @@ class ZPREP_Sections {
 		$charset = $wpdb->get_charset_collate();
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		dbDelta( "CREATE TABLE {$table} (
-			id             BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-			created_at     DATETIME        NOT NULL DEFAULT '0000-00-00 00:00:00',
-			updated_at     DATETIME        NOT NULL DEFAULT '0000-00-00 00:00:00',
-			created_by     BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
-			job_key        VARCHAR(80)     NOT NULL DEFAULT '',
-			lead_id        BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
-			source_job     VARCHAR(64)     NOT NULL DEFAULT '',
-			name           VARCHAR(128)    NOT NULL DEFAULT '',
-			kind           VARCHAR(64)     NOT NULL DEFAULT '',
-			status         VARCHAR(16)     NOT NULL DEFAULT 'draft',
-			color          VARCHAR(32)     NOT NULL DEFAULT '',
-			run_length_in  DECIMAL(8,2)    NULL DEFAULT NULL,
-			run_height_in  DECIMAL(6,2)    NULL DEFAULT NULL,
-			panels         LONGTEXT        NULL,
-			notes          TEXT            NULL,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			created_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			updated_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			job_key VARCHAR(80) NOT NULL DEFAULT '',
+			lead_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			source_job VARCHAR(64) NOT NULL DEFAULT '',
+			name VARCHAR(128) NOT NULL DEFAULT '',
+			kind VARCHAR(64) NOT NULL DEFAULT '',
+			status VARCHAR(16) NOT NULL DEFAULT 'draft',
+			color VARCHAR(32) NOT NULL DEFAULT '',
+			run_length_in DECIMAL(8,2) NULL DEFAULT NULL,
+			run_height_in DECIMAL(6,2) NULL DEFAULT NULL,
+			panels LONGTEXT NULL,
+			notes TEXT NULL,
 			PRIMARY KEY  (id),
 			KEY idx_key (job_key),
 			KEY idx_lead (lead_id),
@@ -99,8 +98,8 @@ class ZPREP_Sections {
 				'h'     => round( $h, 2 ),
 				'w'     => round( $w, 2 ),
 				'qty'   => min( 999, max( 1, (int) ( $p['qty'] ?? 1 ) ) ),
-				'label' => substr( trim( (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', (string) ( $p['label'] ?? '' ) ) ), 0, 64 ),
-				'note'  => substr( trim( (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', (string) ( $p['note'] ?? '' ) ) ), 0, 191 ),
+				'label' => mb_substr( trim( (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', (string) ( $p['label'] ?? '' ) ) ), 0, 64 ),
+				'note'  => mb_substr( trim( (string) preg_replace( '/[\x00-\x1F\x7F]/', ' ', (string) ( $p['note'] ?? '' ) ) ), 0, 191 ),
 			);
 			if ( count( $out ) >= self::MAX_PANELS ) {
 				break;
@@ -155,6 +154,11 @@ class ZPREP_Sections {
 		$g = class_exists( 'ZPREP_Settings' ) ? ZPREP_Settings::get( 'section_overage_grace_in', null ) : null;
 		$g = ( null === $g || '' === $g ) ? self::GRACE_DEFAULT : (float) $g;
 		return max( 0.0, (float) apply_filters( 'zprep_section_grace_in', $g ) );
+	}
+
+	/** How much higher than its run a panel may be before the page asks whether it is right. */
+	public static function height_grace_in(): float {
+		return class_exists( 'ZPREP_Settings' ) ? max( 0.0, (float) ZPREP_Settings::get( 'section_height_grace_in', 2 ) ) : 2.0;
 	}
 
 	/** A colour Prep has a roll for, or the default colour. */
@@ -231,7 +235,7 @@ class ZPREP_Sections {
 		global $wpdb;
 		$id         = (int) ( $args['id'] ?? 0 );
 		$lead_id    = (int) ( $args['lead_id'] ?? 0 );
-		$source_job = substr( trim( (string) ( $args['source_job'] ?? '' ) ), 0, 64 );
+		$source_job = mb_substr( trim( (string) ( $args['source_job'] ?? '' ) ), 0, 64 );
 		$panels     = self::clean_panels( $args['panels'] ?? array() );
 		$job_key    = self::job_key( $lead_id, $source_job );
 		if ( '' === $job_key ) {
@@ -251,14 +255,14 @@ class ZPREP_Sections {
 			'job_key'       => $job_key,
 			'lead_id'       => $lead_id,
 			'source_job'    => $source_job,
-			'name'          => substr( trim( sanitize_text_field( (string) ( $args['name'] ?? '' ) ) ), 0, 128 ),
-			'kind'          => substr( sanitize_text_field( (string) ( $args['kind'] ?? '' ) ), 0, 64 ),
+			'name'          => mb_substr( trim( sanitize_text_field( (string) ( $args['name'] ?? '' ) ) ), 0, 128 ),
+			'kind'          => mb_substr( sanitize_text_field( (string) ( $args['kind'] ?? '' ) ), 0, 64 ),
 			'status'        => empty( $panels ) ? self::STATUS_DRAFT : self::STATUS_MEASURED,
 			'color'         => self::color_of( (string) ( $args['color'] ?? '' ) ),
 			'run_length_in' => $num( $args['run_length_in'] ?? null ),
 			'run_height_in' => $num( $args['run_height_in'] ?? null ),
 			'panels'        => wp_json_encode( $panels ),
-			'notes'         => substr( sanitize_textarea_field( (string) ( $args['notes'] ?? '' ) ), 0, 2000 ),
+			'notes'         => mb_substr( sanitize_textarea_field( (string) ( $args['notes'] ?? '' ) ), 0, 2000 ),
 			'updated_at'    => $now,
 		);
 		if ( $id > 0 ) {

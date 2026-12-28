@@ -6,7 +6,7 @@
  *   one typed name signing behind an emailed code, the signed PDF, a Cancel button, change orders, a paper signing
  *   recorded with photos of the signature page, and an append-only record with a keyed hash chain. Built switched off
  *   for customers: test mode until an administrator turns it on.
- * Version:     1.0.0
+ * Version:     1.2.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -15,11 +15,13 @@
  *
  * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin.
  *
- * LEGAL PACKS: the law an agreement follows ships as selectable packs of public law under packs/ (us-federal, the
- * default for a business in the United States; us-ca, layered on it for a job in California). Each rule carries its
- * citation, the date it took effect and the date it was last checked. The Business Profile's legal.agreement_pack
- * chooses the pack; the job address's state adds the state layer. The packs and the bundled starter template are not
- * legal advice, and the settings screen says so: a business has its own lawyer review them and write its terms.
+ * LEGAL PACKS: the law an agreement follows comes in selectable packs of public law, one folder each under packs/: a
+ * country's pack (us-federal is what a business in the United States starts with), and state packs that are layered on
+ * it. Each rule carries its citation, the date it took effect and the date it was last checked. The Business Profile's
+ * legal.agreement_pack chooses the pack; the state in the job's address adds that state's layer when there is a pack for
+ * it, and the country's pack alone applies when there is none. A pack for one more state is one more folder, here or in
+ * the business's own (ZAGR_Pack::dirs()). The packs and the bundled starter template are not legal advice, and the
+ * settings screen says so: a business has its own lawyer review them and write its terms.
  *
  * THE SEAM: the estimate app calls ZAGR_API behind class_exists( 'ZAGR_API' ) (ensure, contractor_sign, status_for,
  * schedule_for, link_for, record_paper, paper_for) and answers the filter zagr_estimate_salespeople. Other apps read
@@ -41,43 +43,44 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZAGR_VERSION', '1.0.0' );
+define( 'ZAGR_VERSION', '1.2.0' );
 define( 'ZAGR_FILE', __FILE__ );
 define( 'ZAGR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZAGR_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZAGR_APP_ID', 'agreements' );
 
-require_once ZAGR_DIR . 'includes/class-zagr-clock.php';
-require_once ZAGR_DIR . 'includes/class-zagr-business-days.php';
-require_once ZAGR_DIR . 'includes/class-zagr-calendar.php';
-require_once ZAGR_DIR . 'includes/class-zagr-strings.php';
-require_once ZAGR_DIR . 'includes/class-zagr-words.php';
-require_once ZAGR_DIR . 'includes/class-zagr-key.php';
-require_once ZAGR_DIR . 'includes/class-zagr-template.php';
-require_once ZAGR_DIR . 'includes/class-zagr-pack.php';
-require_once ZAGR_DIR . 'includes/class-zagr-checklist.php';
-require_once ZAGR_DIR . 'includes/class-zagr-settings.php';
-require_once ZAGR_DIR . 'includes/class-zagr-install.php';
-require_once ZAGR_DIR . 'includes/class-zagr-events.php';
-require_once ZAGR_DIR . 'includes/class-zagr-store.php';
-require_once ZAGR_DIR . 'includes/class-zagr-document.php';
-require_once ZAGR_DIR . 'includes/class-zagr-pdf.php';
-require_once ZAGR_DIR . 'includes/class-zagr-pdf-paper.php';
-require_once ZAGR_DIR . 'includes/class-zagr-pdf-render.php';
-require_once ZAGR_DIR . 'includes/class-zagr-storage.php';
-require_once ZAGR_DIR . 'includes/class-zagr-mailer.php';
-require_once ZAGR_DIR . 'includes/class-zagr-codes.php';
-require_once ZAGR_DIR . 'includes/class-zagr-people.php';
-require_once ZAGR_DIR . 'includes/class-zagr-alerts.php';
-require_once ZAGR_DIR . 'includes/class-zagr-paper.php';
-require_once ZAGR_DIR . 'includes/class-zagr-api.php';
-require_once ZAGR_DIR . 'includes/class-zagr-verbs.php';
-require_once ZAGR_DIR . 'includes/class-zagr-flow.php';
-require_once ZAGR_DIR . 'includes/class-zagr-page.php';
-require_once ZAGR_DIR . 'includes/class-zagr-public.php';
-require_once ZAGR_DIR . 'includes/class-zagr-admin.php';
-require_once ZAGR_DIR . 'includes/class-zagr-identity.php';
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-clock.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-business-days.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-calendar.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-strings.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-words.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-key.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-template.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-pack.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-checklist.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-settings.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-install.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-events.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-store.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-document.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-pdf.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-pdf-paper.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-pdf-render.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-storage.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-mailer.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-codes.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-people.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-alerts.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-paper.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-api.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-verbs.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-flow.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-page.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-public.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-admin.php' );
+zdz_app_file( ZAGR_DIR . 'includes/class-zagr-identity.php' );
 
 // The business's legal pack, agreement facts and lead times, from an Identity Pack (preview, apply, revert).
 add_filter( 'zdz_identity_pack_consumers', array( 'ZAGR_Identity', 'register' ) );
@@ -117,7 +120,15 @@ add_filter(
 				$list[ $id ] = sprintf( __( '%s (and its national pack)', 'zorderz' ), (string) ( $p['meta']['label'] ?? $id ) );
 			}
 		}
-		$choices['legal.agreement_pack'] = $list;
+		if ( ! method_exists( 'ZDZ_Business_Profile', 'agreement_pack_for' ) ) {
+			$choices['legal.agreement_pack'] = $list;
+			return $choices;
+		}
+		// blank: nobody has chosen, and the business's country decides
+		$cc     = '' === trim( (string) ZDZ_Business_Profile::get( 'contact.address.country', '' ) ) ? '' : ZDZ_Business_Profile::country();
+		$follow = ZDZ_Business_Profile::agreement_pack_for( $cc );
+		/* translators: %s: a legal pack's label */
+		$choices['legal.agreement_pack'] = array( '' => sprintf( __( 'Follow the country (%s)', 'zorderz' ), $list[ $follow ] ?? $follow ) ) + $list;
 		return $choices;
 	}
 );

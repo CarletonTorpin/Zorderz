@@ -3,12 +3,11 @@
  * ZANA_Fact_Starters — blank entries for the business's facts that the chat checks a document against.
  *
  * A document that states facts (ZANA_Answer_Rules, "documents that state facts") is checked against the business's own
- * standing: its legal names, its registrations and licences, and who may sign for it. Those are the business's facts,
- * typed by the business on Zorderz → Chat → The business's facts. Core ships none of them. What it ships is two blank
- * entries, each a list of field labels with nothing after them:
+ * facts: its legal name, its registrations, and who may sign for it. The business types those on Zorderz → Chat → The
+ * business's facts. Two blank entries make a start, each a list of field labels with nothing after them:
  *
- *   business-entities      legal names, kind of entity, registrations, licences, insurance
- *   business-signatories   who may sign and in what role, who reads a document before it leaves the business
+ *   business-entities      legal and trading names, registrations, licences and permits, insurance
+ *   business-signatories   who may sign what, and who checks a document before it is sent
  *
  * Choosing one fills the "add a fact" form with its labels. Nothing is stored until the administrator saves it, and a
  * label left as it came (nothing typed after it) is dropped at save, so an entry never states an empty field. Both are
@@ -32,15 +31,15 @@ class ZANA_Fact_Starters {
 			'business-entities'    => array(
 				'category'   => 'business',
 				'tier_limit' => 'operator+',
-				'label'      => __( 'Legal entities, registrations and licences', 'zorderz' ),
+				'label'      => __( 'Legal names and registrations', 'zorderz' ),
 				'fields'     => array(
 					__( 'Legal name of the business, exactly as registered', 'zorderz' ),
 					__( 'Kind of entity', 'zorderz' ),
 					__( 'Registration number, and where it is registered', 'zorderz' ),
 					__( 'Trading names it uses', 'zorderz' ),
-					__( 'Licences it holds (name, class, number, who holds each)', 'zorderz' ),
-					__( 'Insurance on record (kind, insurer, policy number)', 'zorderz' ),
-					__( 'Related businesses, if any (legal name, kind, registration, what each does)', 'zorderz' ),
+					__( 'Licenses and permits (name, number, expiry date)', 'zorderz' ),
+					__( 'Insurance (kind, insurer, policy number)', 'zorderz' ),
+					__( 'Other companies, if any (legal name, registration number)', 'zorderz' ),
 					__( 'Always looked up live before it is stated (status, expiry dates)', 'zorderz' ),
 				),
 			),
@@ -50,9 +49,9 @@ class ZANA_Fact_Starters {
 				'label'      => __( 'Who signs for the business', 'zorderz' ),
 				'fields'     => array(
 					__( 'Who may sign for the business, and in what role', 'zorderz' ),
-					__( 'Who signs payroll and employment papers', 'zorderz' ),
-					__( 'Who signs when the usual signer is away', 'zorderz' ),
-					__( 'Who reads a document before it leaves the business', 'zorderz' ),
+					__( 'What each of them may sign', 'zorderz' ),
+					__( 'Who signs when they are away', 'zorderz' ),
+					__( 'Who checks a document before it is sent', 'zorderz' ),
 				),
 			),
 		);

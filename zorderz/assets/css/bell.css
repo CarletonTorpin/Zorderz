@@ -4,7 +4,7 @@
 /* ---------------------------------------------------------------- the buttons */
 .zdz-bell{position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;
   -webkit-tap-highlight-color:transparent;touch-action:manipulation;font:inherit}
-.zdz-bell:focus-visible{outline:3px solid var(--sys-brand,#2563EB);outline-offset:2px}
+.zdz-bell:focus-visible{outline:3px solid var(--sys-brand, #5150D6);outline-offset:2px}
 .zdz-bell:active{transform:scale(.94)}
 .zdz-bell-icon{width:20px;height:20px;stroke-width:var(--sys-icon-wt,2);flex:0 0 auto}
 
@@ -45,7 +45,7 @@
   padding:var(--ref-space-3,12px) var(--ref-space-1,4px);text-align:left;background:none;border:0;color:var(--sys-text);
   font:inherit;cursor:pointer;box-sizing:border-box}
 .zdz-bell-row:hover{background:var(--sys-surface-subtle,rgba(0,0,0,.04))}
-.zdz-bell-row:focus-visible{outline:3px solid var(--sys-brand,#2563EB);outline-offset:-3px}
+.zdz-bell-row:focus-visible{outline:3px solid var(--sys-brand, #5150D6);outline-offset:-3px}
 .zdz-bell-dot{flex:0 0 10px;width:10px;height:10px;margin-top:6px;border-radius:50%;background:transparent}
 .zdz-bell-item.is-unread .zdz-bell-dot{background:var(--sys-brand)}
 .zdz-bell-text{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -56,7 +56,7 @@
 .zdz-bell-age{font-size:var(--ref-font-xs,13px);color:var(--sys-text-ter)}
 .zdz-bell-status{min-height:0;margin:var(--ref-space-2,8px) 0 0;font-size:var(--ref-font-sm,15px);color:var(--sys-text-sec)}
 .zdz-bell-status:empty{margin:0}
-.zdz-bell-status.is-error{color:var(--sys-error,var(--sys-text))}
+.zdz-bell-status.is-error{color:var(--sys-tint-error-fg,#991B1B)}
 .zdz-bell-empty{margin:var(--ref-space-4,16px) 0;color:var(--sys-text-sec);font-size:var(--ref-font-sm,15px)}
 .zdz-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);border:0;white-space:nowrap}
 

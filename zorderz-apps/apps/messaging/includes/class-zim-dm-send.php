@@ -66,7 +66,7 @@ class ZIM_DM_Send {
 		// with its prefix, by ZIM_Messages::post() itself.
 		if ( class_exists( 'ZIM_Privacy_View' ) && ZIM_Privacy_View::on( $sender_id ) ) {
 			if ( ZIM_Privacy_View::partner() <= 0 || $recipient_id !== ZIM_Privacy_View::partner() ) {
-				return new WP_Error( 'zim_privacy_view', 'This account may message only the administrator chosen for it (Zorderz -> Privacy View).' );
+				return new WP_Error( 'zim_privacy_view', __( 'This account may message only the administrator chosen for it (Zorderz → Privacy View).', 'zorderz' ) );
 			}
 		}
 		$conversation_id = (int) ZIM_DMs::get_or_create_conversation( $sender_id, $recipient_id );

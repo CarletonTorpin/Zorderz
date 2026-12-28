@@ -1,18 +1,18 @@
 /**
- * Zorderz Surveys — "Send again" on the Surveys settings screen.
+ * Zorderz Surveys — the two buttons of the Surveys settings screen that send an email: "Send me a test" and "Send again".
  *
  * A customer is sent the review request once; the site refuses a second one. This is the one
  * place a person can ask for it: one customer at a time, after a question that names the customer
  * and says when they were e-mailed. Only an OK sends the request, with `send_again` carrying that
- * customer's own number and nobody else's. The decision is the site's either way: it sends again
- * only for an administrator, and only the customer named in the same request.
+ * customer's own number and nobody else's, and `send_again_seen` the last time the row showed. The
+ * decision is the site's either way: it sends again only for an administrator, only the customer
+ * named in the same request, and not when the address was e-mailed after the time that was shown.
  */
 ( function () {
 	'use strict';
 
 	var cfg = window.zsvAdmin || {};
-	var table = document.getElementById( 'zsv-sent' );
-	if ( ! table || ! cfg.ajaxurl ) {
+	if ( ! cfg.ajaxurl ) {
 		return;
 	}
 	var words = cfg.words || {};
@@ -27,12 +27,14 @@
 	function sayResult( r ) {
 		if ( ! r || ! r.result ) { return words.error || ''; }
 		if ( r.result === 'sent' ) {
-			return r.unrecorded ? ( words.unrecorded || '' ) : fill( words.sent, '', '', String( r.send_no || 2 ) );
+			if ( r.unrecorded ) { return words.unrecorded || ''; }
+			return r.send_no === 1 ? ( words.sent_first || '' ) : fill( words.sent, '', '', String( r.send_no || 2 ) );
 		}
 		if ( r.result === 'failed' ) { return words.failed || ''; }
 		if ( r.in_progress ) { return words.in_progress || ''; }
+		if ( r.reason === 'emailed_since' ) { return fill( words.since, '', String( r.emailed_text || r.emailed_at || '' ), '' ); }
 		if ( r.already_emailed ) { return words.refused || ''; }
-		if ( r.reason === 'lock_unavailable' ) { return words.lock || ''; }
+		if ( r.reason === 'lock_unavailable' || r.reason === 'others_unreadable' ) { return words.lock || ''; }
 		if ( r.reason === 'row_unreadable' ) { return words.unreadable || ''; }
 		if ( r.reason === 'crm_closed' ) { return words.crm_closed || ''; }
 		return words.held || '';
@@ -49,6 +51,25 @@
 		} ).then( function ( res ) { return res.json(); } );
 	}
 
+	/* "Send me a test": the site sends the review email to the person who is signed in. */
+	var test = document.getElementById( 'zsv-test-email' );
+	if ( test ) {
+		test.addEventListener( 'click', function () {
+			var out = document.getElementById( 'zsv-test-result' );
+			var say = function ( t ) { if ( out ) { out.textContent = t; } };
+			test.disabled = true;
+			say( words.sending || '' );
+			post( { action: 'zsv_test_email', nonce: cfg.nonce || '' } ).then( function ( res ) {
+				var d = res ? res.data : '';
+				say( res && res.success && d ? String( d.message || '' ) : ( typeof d === 'string' && d ? d : words.test_error || '' ) );
+			} ).catch( function () { say( words.test_error || '' ); } ).then( function () { test.disabled = false; } );
+		} );
+	}
+
+	var table = document.getElementById( 'zsv-sent' );
+	if ( ! table ) {
+		return;
+	}
 	table.addEventListener( 'click', function ( e ) {
 		var btn = e.target && e.target.closest ? e.target.closest( '.zsv-send-again' ) : null;
 		if ( ! btn || btn.disabled ) { return; }
@@ -64,7 +85,7 @@
 		var say = function ( t ) { if ( out ) { out.textContent = ' ' + t; } };
 		btn.disabled = true;
 		say( words.sending || '' );
-		post( { action: 'zsv_send_invite', nonce: cfg.nonce || '', lead_id: id, send_again: id } ).then( function ( res ) {
+		post( { action: 'zsv_send_invite', nonce: cfg.nonce || '', lead_id: id, send_again: id, send_again_seen: btn.getAttribute( 'data-seen' ) || '' } ).then( function ( res ) {
 			if ( ! res || ! res.success ) {
 				say( words.error || '' );
 				return;

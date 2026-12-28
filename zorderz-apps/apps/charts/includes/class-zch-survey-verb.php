@@ -18,7 +18,8 @@
  *            a salesperson without Charts still gets their drives read, and the sealed block is
  *            `survey_only`; the hub answers survey ops and health to it and nothing of the store's
  *            (no figures, no names, no jobs). Jobs are filed under the asking person (`wp_<id>`);
- *            another person's job is "not found".
+ *            another person's job is "not found". Never an account in Privacy View, named or signed in:
+ *            refused before the hub is asked.
  *   Output   the hub's words, as they are: they are the driver's own sentences (the route planner
  *            scrubs them before it keeps anything). Nothing here is stored but the audit line. A
  *            failed call is an error, never an empty success.
@@ -187,6 +188,9 @@ class ZCH_Survey_Verb {
 		$uid = (int) ( $args['user_id'] ?? 0 );
 		if ( ! empty( $args['is_kiosk'] ) || ZCH_Access::is_kiosk( $uid ) ) {
 			return self::no( 'kiosk', __( 'Not available on the shared device.', 'zorderz' ), true );
+		}
+		if ( ZCH_Door::privacy_view( $uid ) ) {
+			return self::no( 'privacy_view', __( 'Not available at this access level', 'zorderz' ), true );
 		}
 		if ( $uid <= 0 ) {
 			return self::no( 'signed_out', __( 'Sign in first.', 'zorderz' ), true );

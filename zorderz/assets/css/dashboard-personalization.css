@@ -1,17 +1,13 @@
 /*!
- * Zorderz Theme — Dashboard Personalization Styles
+ * Zorderz Theme: the drag handle on a home tile and the Personal Records strip
  *
- * Scoped tightly to only the new elements we inject:
- *   - .zdz-drag-handle          (added inside each .kpi-card by JS)
- *   - .zdz-card-placeholder     (appears while dragging)
- *   - .zdz-records-strip        (injected after .kpi-grid)
+ * Only what dashboard-personalization.js puts on the page:
+ *   - .zdz-drag-handle          (inside each .kpi-card)
+ *   - .zdz-card-placeholder     (while a card is dragged)
+ *   - .zdz-records-strip        (after .kpi-grid)
  *
- * Intentionally DOES NOT override .kpi-card, .kpi-grid, or any other
- * existing theme selector. Uses --sys-* / --ref-* design tokens
- * throughout so responsive scaling and theme variants work correctly.
- *
- * Converted all hard-coded px values to design tokens.
- *          --sys-surface-subtle is now defined in style.css for all 4 themes.
+ * It does not restyle .kpi-card, .kpi-grid or any other part of the theme. Sizes and colours are the design tokens
+ * (--sys-*, --ref-*), so it follows every width and every display mode.
  */
 
 /* ── Drag handle (only positioned inside cards that got augmented) ── */
@@ -69,7 +65,7 @@
 	border: 1px solid var(--sys-border);
 	border-radius: var(--ref-radius-md);
 }
-.zdz-records-strip.is-empty { opacity: 0.6; }
+.zdz-records-strip.is-empty { opacity: 0.9; } /* its one sentence has to be readable */
 
 .zdz-records-title {
 	margin: 0 0 var(--ref-space-3);
@@ -80,6 +76,8 @@
 	text-transform: uppercase;
 }
 
+/* Nothing yet: one sentence over the whole width, not in the first of the tiles' columns. */
+.zdz-records-grid > .personal-records-empty { grid-column: 1 / -1; }
 .zdz-records-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

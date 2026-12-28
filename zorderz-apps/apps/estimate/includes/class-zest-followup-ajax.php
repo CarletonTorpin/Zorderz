@@ -22,6 +22,8 @@
  *                                                   back. Then the record; a fixed-words correction for the CRM lead;
  *                                                   whoever asked (or was asked) is told.
  *   `id` is always this app's own estimate row. Nothing here looks an estimate up by number or by name.
+ *   One press that records a try, and the emails and texts written from the list, are ZEST_Reach_Ajax's: it records
+ *   through record() here, so there is one path, one lock and one set of checks for every answer.
  *
  * WHO
  *   re-send         the admin tier, or an operator who sees other people's data (ZDZ_Data_Permissions), for an
@@ -152,10 +154,11 @@ class ZEST_Followup_Ajax {
 
 	/**
 	 * Signed in as a person with Estimates, never the shared device; a write never from an account in Privacy View.
-	 * Ends the request otherwise.
+	 * Ends the request otherwise. $also: a nonce of its own this request takes beside the app's, for the page of another
+	 * app that was handed it (ZEST_Follow_Lines).
 	 */
-	private static function gate( bool $write ): int {
-		$uid = ZEST_Access::guard();
+	public static function gate( bool $write, string $also = '' ): int {
+		$uid = '' !== $also && check_ajax_referer( $also, 'nonce', false ) && is_user_logged_in() ? (int) get_current_user_id() : ZEST_Access::guard();
 		if ( ! self::has_app( $uid ) ) {
 			wp_send_json_error( array( 'message' => __( 'Not allowed.', 'zorderz' ) ), 403 );
 		}
@@ -183,6 +186,11 @@ class ZEST_Followup_Ajax {
 		return true;
 	}
 
+	/** Is there nobody else here an estimate could be sent to? Then nobody is offered to send one "to the salesperson". */
+	public static function alone( int $uid ): bool {
+		return class_exists( 'ZEST_Dashboard' ) && ! array_filter( ZEST_Dashboard::assignable_people(), static function ( $p ) use ( $uid ) { return (int) ( $p['id'] ?? 0 ) !== $uid; } );
+	}
+
 	/**
 	 * May this person re-send estimates to their salespeople at all? The admin tier, or an operator who sees other
 	 * people's data; a business chooses otherwise on the filter. Never the shared device, never nobody.
@@ -205,9 +213,9 @@ class ZEST_Followup_Ajax {
 		return true === apply_filters( 'zest_followup_can_send', (bool) $can, $uid );
 	}
 
-	/** May this person re-send THIS estimate? They may re-send at all, and may open it. */
+	/** May this person re-send THIS estimate? They may re-send at all, and may open it; never a test estimate. */
 	public static function may_send( int $uid, array $row ): bool {
-		return self::can_send( $uid ) && ( ZEST_Access::is_admin_tier( $uid ) || ZEST_Access::may_open( $row, $uid ) );
+		return self::can_send( $uid ) && ! ZEST_Access::is_pv_test( $row ) && ( ZEST_Access::is_admin_tier( $uid ) || ZEST_Access::may_open( $row, $uid ) );
 	}
 
 	/** Did an administrator remove this person's access to this estimate? */
@@ -260,13 +268,16 @@ class ZEST_Followup_Ajax {
 			return (array) $work();
 		} finally {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+			if ( class_exists( 'ZEST_Follow_Clock' ) ) {
+				ZEST_Follow_Clock::forget_due();   // after the write: where the estimate stands is worked out again
+			}
 		}
 	}
 
 	/* ================================================================ the estimate */
 
 	/** The estimate row id from the request: digits only, or the request ends. */
-	private static function request_id(): int {
+	public static function request_id(): int {
 		$raw = isset( $_POST['id'] ) ? wp_unslash( $_POST['id'] ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce verified in self::gate() (ZEST_Access::guard()); digits only, checked on the next line
 		if ( ! is_string( $raw ) || ! preg_match( '/\A[1-9]\d{0,17}\z/', $raw ) ) {
 			wp_send_json_error( array( 'message' => __( 'Which estimate? Reload the list and try again.', 'zorderz' ) ) );
@@ -274,8 +285,11 @@ class ZEST_Followup_Ajax {
 		return (int) $raw;
 	}
 
-	/** '' when this app's copy says the estimate is still undecided; else why not. */
+	/** '' when this app's copy says the estimate is still undecided; else why not. A test estimate is followed up by nobody. */
 	public static function not_open( array $row ): string {
+		if ( ZEST_Access::is_pv_test( $row ) ) {
+			return ZEST_PV_Test::words( 'follow' );
+		}
 		if ( 'estimate' !== (string) ( $row['doc_type'] ?? 'estimate' ) ) {
 			return __( 'Only an estimate can be followed up from here.', 'zorderz' );
 		}
@@ -418,7 +432,8 @@ class ZEST_Followup_Ajax {
 		return array(
 			'map'  => $map,
 			'any'  => array_fill_keys( array_map( 'intval', $any ), true ),
-			'meta' => array( 'can_send' => self::can_send( $uid ), 'outcomes' => $outcomes, 'channels' => $channels, 'max_note' => ZEST_Followup::MAX_NOTE ),
+			'meta' => array( 'can_send' => self::can_send( $uid ), 'alone' => self::alone( $uid ), 'outcomes' => $outcomes, 'channels' => $channels, 'max_note' => ZEST_Followup::MAX_NOTE )
+				+ ( class_exists( 'ZEST_Follow_Lines' ) ? ZEST_Follow_Lines::list_meta( $uid ) : array() ),
 		);
 	}
 
@@ -426,7 +441,7 @@ class ZEST_Followup_Ajax {
 
 	public static function ajax_people(): void {
 		$uid = self::gate( true );
-		$row = ZEST_Access::row( self::request_id() );
+		$row = ZEST_Access::row( self::request_id(), $uid );
 		self::reply( $row ? self::who_is_on( $row, $uid ) : self::no( __( 'This app has no record of that estimate, so it can\'t be followed up from here.', 'zorderz' ) ) );
 	}
 
@@ -453,7 +468,7 @@ class ZEST_Followup_Ajax {
 
 	public static function ajax_send(): void {
 		$uid = self::gate( true );
-		$row = ZEST_Access::row( self::request_id() );
+		$row = ZEST_Access::row( self::request_id(), $uid );
 		if ( ! $row ) {
 			self::reply( self::no( __( 'This app has no record of that estimate, so it can\'t be followed up from here.', 'zorderz' ) ) );
 		}
@@ -592,25 +607,31 @@ class ZEST_Followup_Ajax {
 	/* ================================================================ 3. the answer */
 
 	public static function ajax_answer(): void {
-		$uid = self::gate( true );
-		$row = ZEST_Access::row( self::request_id() );
+		$uid = self::gate( true, 'zest_reach' );   // "Talked with them", after Call them on another app's page, too
+		$row = ZEST_Access::row( self::request_id(), $uid );
 		if ( ! $row ) {
 			self::reply( self::no( __( 'This app has no record of that estimate, so it can\'t be followed up from here.', 'zorderz' ) ) );
 		}
-		$r = self::answer( $row, $uid, array(
+		self::reply( self::record( $row, $uid, array(
 			'answer'  => isset( $_POST['answer'] ) ? sanitize_key( wp_unslash( $_POST['answer'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) above
 			'outcome' => isset( $_POST['outcome'] ) ? sanitize_key( wp_unslash( $_POST['outcome'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) above
 			'channel' => isset( $_POST['channel'] ) ? sanitize_key( wp_unslash( $_POST['channel'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) above
 			'note'    => isset( $_POST['note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['note'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) above
 			'expect'  => isset( $_POST['expect'] ) ? sanitize_text_field( wp_unslash( $_POST['expect'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) above
-		) );
+		) ) );
+	}
+
+	/** An answer recorded, its CRM note on its way, and `follow`: where the estimate stands now (its line, or null). */
+	public static function record( array $row, int $uid, array $in ): array {
+		$r = self::answer( $row, $uid, $in );
 		if ( ! empty( $r['ok'] ) && ! empty( $r['id'] ) ) {
 			// The CRM note goes from cron (the CRM never holds up the answer). The second argument only makes each answer's
 			// event its own: WordPress drops a second event with the same arguments within ten minutes.
 			self::schedule_note( (int) $r['id'], 5, '' );
 			unset( $r['id'] );
+			$r['follow'] = class_exists( 'ZEST_Follow_Lines' ) ? ZEST_Follow_Lines::one( (int) $row['id'], $uid ) : null;
 		}
-		self::reply( $r );
+		return $r;
 	}
 
 	private static function schedule_note( int $id, int $in_seconds, string $mark ): void {
@@ -1052,7 +1073,7 @@ class ZEST_Followup_Ajax {
 			return self::no( __( 'Not available in Privacy View.', 'zorderz' ), 403, 'zdz_privacy_view' );
 		}
 		$fu  = ZEST_Followup::get( $fu_id );
-		$row = $fu ? ZEST_Access::row( (int) $fu['estimate_id'] ) : null;
+		$row = $fu ? ZEST_Access::row( (int) $fu['estimate_id'], $uid ) : null;
 		// Who may is settled before anything is said about the follow-up, so an id tells a stranger nothing.
 		if ( ! $fu || ! $row || ! ( self::may_answer( $uid, $row, null ) || ( (int) $fu['answered_by'] === $uid && ! self::revoked( $uid, (int) $row['id'] ) ) ) ) {
 			return self::no( __( 'You can only do that for your own estimates.', 'zorderz' ), 403 );
@@ -1079,7 +1100,7 @@ class ZEST_Followup_Ajax {
 
 	public static function ajax_reopen(): void {
 		$uid = self::gate( true );
-		$row = ZEST_Access::row( self::request_id() );
+		$row = ZEST_Access::row( self::request_id(), $uid );
 		if ( ! $row ) {
 			self::reply( self::no( __( 'This app has no record of that estimate, so it can\'t be followed up from here.', 'zorderz' ) ) );
 		}
@@ -1134,7 +1155,7 @@ class ZEST_Followup_Ajax {
 
 	public static function history( int $estimate_id, int $uid ): array {
 		$pv  = self::pv();
-		$row = ZEST_Access::row( $estimate_id );
+		$row = ZEST_Access::row( $estimate_id, $uid );
 		// For an account in Privacy View "this app has no such estimate" and "it is not yours" are one answer, so which
 		// ids exist is not something it can test.
 		if ( ! $row ) {
@@ -1221,7 +1242,7 @@ class ZEST_Followup_Ajax {
 
 	public static function ajax_undo(): void {
 		$uid = self::gate( true );
-		$row = ZEST_Access::row( self::request_id() );
+		$row = ZEST_Access::row( self::request_id(), $uid );
 		if ( ! $row ) {
 			self::reply( self::no( __( 'This app has no record of that estimate, so it can\'t be followed up from here.', 'zorderz' ) ) );
 		}

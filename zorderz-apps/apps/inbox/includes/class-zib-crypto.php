@@ -1,6 +1,6 @@
 <?php
 /**
- * ZIB_Crypto — content-at-rest encryption for the Ballast (D4 hybrid).
+ * ZIB_Crypto — encryption at rest for the bodies of indexed mail.
  *
  * Mirrors ZIB_Vault's sealing (libsodium secretbox, or AES-256-CTR + HMAC
  * fallback) but with a SEPARATE key domain ('zib-content-v1'), so mail bodies
@@ -11,9 +11,8 @@
  * Threat model: a DB-only compromise (backup leak, cross-plugin SQLi, DB-level
  * access) yields ciphertext for every mail BODY — the bulk of the sensitive
  * content. It does NOT defend a full-server compromise where wp-config leaks
- * too (the key derives from wp_salt); that ceiling was disclosed and accepted.
+ * too: the key derives from wp_salt.
  *
- * @since 0.2.0 (P1 — Ballast + ingest)
  * @package Zorderz
  */
 

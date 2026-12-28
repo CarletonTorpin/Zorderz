@@ -34,6 +34,15 @@
  *     server sends a placeholder; every other response passes the output filter, which holds chunks to the end, checks
  *     there is memory to mask before it starts (a fatal error inside an output handler would send its input as it
  *     is), refuses anything it cannot read, refuses on any error, and starts again after WordPress's last flush.
+ *  5. KEYS. An address that opens a customer's page for anyone who has it (a receipt, an agreement, a payment page) has
+ *     its key taken out of everything the account is sent, whichever app's reply carries it, and a photo's address is
+ *     written as nobody else's is, so no browser shows it a photo a team member opened (ZDZ_Privacy_View_Links).
+ *
+ * What an administrator may open to one account, each in a class of its own:
+ *   - one photo for an hour, when the account asks to see it and that administrator allows it (ZDZ_Privacy_Asks);
+ *   - totals over groups of customers, never a name, a row or a list (ZDZ_Privacy_View_Level, ZDZ_Privacy_View_Figures);
+ *   - a second reader behind the rules, a model on the business's own hub that can only hide more; off by default
+ *     (ZDZ_Privacy_View_Net).
  *
  * Every reply the account gets has its own random tag (four consonants), and every pseudonym in it is Tag·CODE: one
  * shape for customers, team, streets, e-mails, phones, invoices, estimates and photos. Within one reply a thing keeps
@@ -56,7 +65,18 @@
  *   - zdz_privacy_view_allowed_ajax / zdz_privacy_view_allowed_rest  add an action or route once it masks its own
  *     output and has tests; zdz_privacy_view_ajax_keys names the fields each added action's requests carry (none
  *     named, none allowed; an added action comes by POST and uploads nothing; a route is read, never written);
- *   - zdz_privacy_view_allowed_apps  the app says it is one made safe for the account, so the app shell lists it;
+ *   - zdz_privacy_view_allowed_apps  the app says it is one made safe for the account (its id is the second argument),
+ *     so the app shell lists it; zdz_privacy_view_app_only  and that the account uses it only inside the app: its
+ *     registry verbs stay closed;
+ *   - zdz_privacy_view_front_pages  a page of its own the account may open by its address; it says itself, for each
+ *     address, whether the page is the account's;
+ *   - zdz_privacy_view_secret_links  the pages it opens to anyone who has their address (ZDZ_Privacy_View_Links);
+ *   - zdz_privacy_view_page_apps  a full-screen app whose page is sent to the account with the app list, because its
+ *     request for the page is refused;
+ *   - zdz_privacy_view_app_phrases  whole phrases its screens write themselves, kept as written;
+ *   - zdz_privacy_view_net_actions, zdz_privacy_view_net_value_keys  the replies the second reader checks, and keys
+ *     whose one-word value is the app's own word;
+ *   - zdz_privacy_view_askable ($bool, $media_row, $account)  true for a photo its own list shows the account;
  *   - zdz_privacy_view_hidden_controls  selectors of its own buttons the account may not use (not drawn for it);
  *   - zdz_privacy_view_signin_rest, zdz_privacy_view_trigger_headers, zdz_privacy_view_login_keys  a site's own
  *     sign-in routes, and the headers and wp-login.php marker its host or page cache uses;
@@ -74,27 +94,42 @@
  * handed to the account).
  *
  * @package Zorderz
- * @since   2.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+// The parts of this class. Loaded here and not by the theme's own list: the early gate loads this file alone.
+require_once __DIR__ . '/class-zdz-privacy-view-level.php';
+require_once __DIR__ . '/class-zdz-privacy-view-net.php';
+require_once __DIR__ . '/class-zdz-privacy-view-figures.php';
+require_once __DIR__ . '/class-zdz-privacy-view-links.php';
+
 class ZDZ_Privacy_View {
 
 	const VERSION    = '1.0.0';
 	const META       = 'zdz_privacy_view';
+	/** The level inside Privacy View: exactly this value is "Aggregate figures", anything else is none (level()). */
+	const LEVEL_META = 'zdz_privacy_view_level';
+	const LEVEL_AGG  = 'aggregate';
+	/** The chat's switch inside that level: off while it holds exactly CHAT_OFF, else on, the narrow way (chat_aggregate()). */
+	const CHAT_META  = 'zdz_privacy_view_chat';
+	const CHAT_OFF   = 'off';
 	const PAGE       = 'zdz-privacy-view';
 	const VOCAB_OPT  = 'zdz_privacy_view_vocabulary';   // array( 'words' => [], 'phrases' => [] ), written by an Identity Pack
 	const ABC        = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 	const MID        = '·';
 	const BANNER_ID  = 'zdz-pv-banner';
+	/** The band's height in pixels: one line of its words, and 4 pixels above and below. The page it is on carries it as
+	 *  the CSS variable --zdz-pv-band, so what stands at the foot of the screen can keep clear of it (zdz-kit.css: a sheet). */
+	const BANNER_PX  = 29;
 	/** Controls the account may not use, hidden on its pages: the messaging app's edit, delete, select and swipe-delete
 	 *  (the server refuses each of them for this account anyway). Plain class or id selectors; an app adds its own on
 	 *  the zdz_privacy_view_hidden_controls filter (hidden_controls()). */
 	const HIDDEN_CONTROLS = array( '.zim-w-msg-actions', '.zim-w-select-btn', '.zim-w-swipe-zone' );
 	const NAME_GONE  = '[name]';
+	const LINK_GONE  = '[link]';  // a link that says whose it is: hidden whole (addresses_first())
 	const MAX_BYTES  = 1500000;   // a response larger than this is refused before masking (no out-of-memory path)
 	const CHUNK      = 16384;     // PHP hands the filter the output in pieces this size; the filter holds them itself
 	const MEM_PER_BYTE = 80;      // what masking costs in memory per byte of output (measured 20-60 with the name rule), with room
@@ -132,6 +167,22 @@ class ZDZ_Privacy_View {
 	 * is refused (403, why: "field"). No filter changes a row; an app declares rows for its own actions (ajax_keys()).
 	 */
 	const AJAX_BASE_KEYS = array( 'action', 'nonce' );
+	/**
+	 * ASKING TO SEE A PHOTO: the account's two requests of ZDZ_Privacy_Asks, one that sends an ask (a photo's number and a
+	 * line of reason) and one that reads the state of its own ask. Neither opens anything: only the administrator the
+	 * account may message does, on their own side, and then that one photo for an hour. Open while its table is there.
+	 */
+	const ASK_AJAX = array( 'zdz_pv_ask', 'zdz_pv_ask_state' );
+	/**
+	 * A HELD SESSION'S TWO REQUESTS. While the account's sign-in waits for its passkey (ZDZ_Passkey::held()), these are
+	 * the only AJAX actions it may send, by POST, each with exactly these fields, and nothing on the lists is open to it.
+	 * Once the session has passed, both are closed. No request ADDS a passkey: an administrator adds it, in their browser.
+	 */
+	const PK_AJAX = array( 'zdz_pk_options', 'zdz_pk_verify' );
+	const PK_KEYS = array(
+		'zdz_pk_options' => array(),
+		'zdz_pk_verify'  => array( 'pk_id', 'pk_client', 'pk_auth', 'pk_sig', 'pk_user' ),
+	);
 	const AJAX_KEYS = array(
 		// the chat
 		'zana_send_message'          => array( 'message', 'session_id' ),
@@ -141,7 +192,7 @@ class ZDZ_Privacy_View {
 		'zana_cancel_pending_action' => array( 'id', 'session_id' ),
 		'zana_refresh_nonce'         => array(),
 		// Projects
-		'zdz_jobs_projects_list'     => array( 'view' ),
+		'zdz_jobs_projects_list'     => array( 'view', 'stage', 'kind', 'offset' ), // never its search ("q"), which reads names in the clear
 		'zdz_jobs_project_detail'    => array( 'project_id' ),
 		// the app shell's keep-alive ("action" alone)
 		'zdz_fresh_nonce'            => array(),
@@ -149,9 +200,12 @@ class ZDZ_Privacy_View {
 		'zana_confirm_zim_dm'        => array( 'id', 'session_id' ),
 		'zim_sidebar'                => array(),
 		'zim_fetch_before'           => array( 'conversation_id', 'before' ),
-		'zim_poll'                   => array( 'conversation_id', 'since' ),
+		'zim_poll'                   => array( 'conversation_id', 'since', 'changed_since' ),
 		'zim_mark_read'              => array( 'conversation_id', 'message_id' ),
-		'zim_post'                   => array( 'conversation_id', 'body', 'attachment_ids', 'share_refs' ),
+		'zim_post'                   => array( 'conversation_id', 'body', 'attachment_ids', 'share_refs', 'since' ),
+		// asking to see one photo (ASK_AJAX)
+		'zdz_pv_ask'                 => array( 'media_id', 'reason' ),
+		'zdz_pv_ask_state'           => array( 'media_id' ),
 	);
 	/** The only actions sent by GET, with their fields in the address (the messaging app's three reads). Every other
 	 *  action comes by POST with nothing in the address at all, so no field name of the body's can be written there.
@@ -171,8 +225,13 @@ class ZDZ_Privacy_View {
 	/** The only apps the app shell lists for the account (ZDZ_Plugin_API): the chat and Projects (read only). An app
 	 *  that masks its own replies and refuses everything else itself adds its id on zdz_privacy_view_allowed_apps. */
 	const ALLOWED_APPS = array( 'sales-analytics', 'projects' );
-	/** Front end: the app shell itself, and a photo (a placeholder). Each with the only query keys it may carry. */
-	const FRONT_KEYS = array( '' => array( 'cb' ), 'zdz_media' => array( 'zdz_media', 't', 's', 'v' ) );
+	/** Front end: the app shell itself; a photo (a placeholder; zdz_pva, a number, makes the address one an administrator
+	 *  allowed: ZDZ_Privacy_Asks); and the version beacon. Each with the only query keys it may carry. */
+	const FRONT_KEYS = array( '' => array( 'cb' ), 'zdz_media' => array( 'zdz_media', 't', 's', 'v', 'zdz_pva' ), 'zdz_file' => array( 'zdz_file' ), 'version' => array( 'cb' ) );
+	/** Where the version beacon answers, exactly as it is asked for: the same few version numbers for everyone. */
+	const VERSION_PATHS = array( '/zdz-version', '/zdz-version/' );
+	/** At most this many different addresses are put to the apps in one request (each may ask the database). */
+	const PAGE_ASKS = 64;
 	/** The docked direct-message thread page: exactly these keys (and an optional cache-buster). */
 	const DM_PAGE_KEYS = array( 'zim_page', 'zdz_embed', 'zim_compact', 'c' );
 	/**
@@ -213,7 +272,7 @@ class ZDZ_Privacy_View {
 	 * What the site's apps declare on the filters, as an administrator's last wp-admin request saw it. The early gate
 	 * (the must-use file) judges a request before any app has loaded, so it cannot ask them; it reads this note
 	 * instead, and the gate proper (after_setup_theme) then asks the apps themselves. Kept only while that file is
-	 * installed. array( 'ajax' => [ action => [ field, ... ] ], 'rest' => [], 'signin' => [], 'headers' => [], 'login' => [] ).
+	 * installed. Its shape: clean_declared().
 	 */
 	const DECLARED_OPT = 'zdz_privacy_view_declared';
 
@@ -250,7 +309,7 @@ class ZDZ_Privacy_View {
 	/** Phrases that read like a name but are not one (holidays, set expressions). Lower case. The business's own come
 	 *  from its Identity Pack and the zdz_privacy_view_words filter. */
 	const SAFE_PHRASES = array( 'will call', 'grant funding', 'martin luther king', 'presidents day', 'veterans day',
-		'mother s day', 'father s day', 'new year', 'labor day', 'memorial day', 'black friday', 'el nino', 'el niño' );
+		'mother s day', 'father s day', 'new year', 'labor day', 'memorial day', 'black friday' );
 
 	/** Courtesy titles: the capitalised word after one is a name. */
 	const HONORIFICS = array( 'mr', 'mrs', 'ms', 'mx', 'dr', 'miss', 'mister', 'sir', 'madam', 'madame', 'senor', 'señor', 'senora', 'señora', 'sra', 'sr' );
@@ -281,13 +340,13 @@ class ZDZ_Privacy_View {
 		'week', 'weeks', 'day', 'days', 'change', 'trend', 'summary', 'note', 'notes', 'next', 'steps', 'step', 'paid', 'owed',
 		'due', 'overdue', 'open', 'closed', 'won', 'lost', 'new', 'old', 'last', 'prior', 'previous', 'same', 'peak', 'peaked',
 		'source', 'sources', 'region', 'regions', 'area', 'areas', 'zip', 'zips', 'county', 'north', 'south', 'east', 'west',
-		'central', 'coastal', 'inland', 'valley', 'answer', 'answered', 'instant', 'records', 'data', 'what',
+		'central', 'answer', 'answered', 'instant', 'records', 'data', 'what',
 		'why', 'how', 'where', 'who', 'which', 'when', 'this', 'that', 'these', 'those', 'the', 'and', 'for', 'from', 'with',
 		'per', 'only', 'more', 'less', 'up', 'down', 'still', 'not', 'no', 'yes', 'is', 'are', 'was', 'a', 'an', 'of', 'in',
 		'on', 'by', 'to', 'at', 'as', 'or',
 		// channels and systems
 		'google', 'ads', 'ad', 'facebook', 'instagram', 'yelp', 'freshbooks', 'nutshell', 'quickbooks', 'stripe', 'outlook',
-		'microsoft', 'gmail', 'organic', 'referral', 'referrals', 'newspaper', 'website', 'web', 'email', 'phone', 'text',
+		'microsoft', 'gmail', 'organic', 'referral', 'referrals', 'website', 'web', 'email', 'phone', 'text',
 		'call', 'calls', 'search', 'maps', 'business', 'profile', 'reviews', 'review', 'anthropic', 'claude', 'poe', 'gemini',
 		// calendar
 		'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november',
@@ -297,8 +356,8 @@ class ZDZ_Privacy_View {
 		'thur', 'thurs', 'fri', 'sat', 'sun', 'christmas', 'thanksgiving', 'easter', 'halloween', 'memorial', 'labor',
 		// pseudonym words and this mode's own labels
 		'inv', 'est', 'photo', 'hidden', 'private', 'sealed', 'gate', 'code',
-		// acronyms of four letters or more (three or fewer in capitals are never names), tech and brands answers name
-		'hvac', 'fema', 'osha', 'usps', 'ups', 'fedex', 'chatgpt', 'openai', 'iphone', 'ipad', 'android', 'linkedin',
+		// acronyms of four letters or more (three or fewer in capitals are never names), carriers, systems and fonts
+		'usps', 'ups', 'fedex', 'chatgpt', 'openai', 'iphone', 'ipad', 'android', 'linkedin',
 		'youtube', 'tiktok', 'wordpress', 'vimeo', 'zoom', 'slack', 'excel', 'openstreetmap', 'leaflet', 'mapbox',
 		'cloudflare', 'blinkmacsystemfont', 'segoe', 'roboto', 'helvetica', 'arial', 'inter', 'menlo', 'monaco', 'consolas',
 		'courier', 'georgia', 'verdana', 'tahoma',
@@ -334,6 +393,13 @@ class ZDZ_Privacy_View {
 	private static $defer_ready = false;   // at plugins_loaded, first of all: the apps have loaded no class and declared nothing yet
 	private static $stripped    = array(); // the cookie names taken away from this request (names only)
 	private static $input       = null;    // tests put a request body here (input())
+	private static $judge_uid   = null;    // at plugins_loaded, whose request verdict() is judging (by WordPress's cookie check; the signed-in user is not settled yet)
+	private static $in_link     = 0;       // a link, a path or a query is being read: a number in it is never a figure
+	private static $pages       = array(); // own_page()'s answers in this request
+	private static $app_words   = null;    // app_phrase()'s phrases, made ready once: array( what the filter returned, patterns )
+	/** Every sign-in cookie the Cookie header carried, by name, in its order, as keep_cookies() first saw it: login and
+	 *  session token. null: not looked yet. Never logged, stored or sent. */
+	private static $signin_seen = null;
 
 	/* ================================================================== who */
 
@@ -346,6 +412,45 @@ class ZDZ_Privacy_View {
 		}
 		$user_id = null === $user_id ? ( function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0 ) : (int) $user_id;
 		return $user_id > 0 && '1' === (string) get_user_meta( $user_id, self::META, true );
+	}
+
+	/** Is this the moment after the early gate found the account's cookie and before WordPress can say who is signed in? */
+	public static function before_sign_in() {
+		return '' !== self::$early_login && ! function_exists( 'wp_get_current_user' );
+	}
+
+	/**
+	 * This user's level inside Privacy View (the signed-in user by default): '' or 'aggregate'. '' unless Privacy View is
+	 * on for the user and the stored value is exactly that word. Asked before WordPress can say who is signed in: ''.
+	 */
+	public static function level( $user_id = null ) {
+		if ( null === $user_id && self::before_sign_in() ) {
+			return '';
+		}
+		$user_id = null === $user_id ? ( function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0 ) : (int) $user_id;
+		return $user_id > 0 && self::is_on( $user_id ) && self::LEVEL_AGG === get_user_meta( $user_id, self::LEVEL_META, true ) ? self::LEVEL_AGG : '';
+	}
+
+	/**
+	 * Is this account's chat totals only (the signed-in user when $uid is 0; a negative id is nobody)? True while its level is
+	 * "Aggregate figures" and the chat's switch is not off. The chat asks this before anything else in a turn; true means
+	 * the turn is answered from Charts' totals alone. Reads user meta only.
+	 */
+	public static function chat_aggregate( $uid = 0 ) {
+		$uid = (int) $uid;
+		if ( 0 === $uid ) {
+			$uid = self::before_sign_in() || ! function_exists( 'get_current_user_id' ) ? 0 : (int) get_current_user_id();
+		}
+		return $uid > 0 && self::LEVEL_AGG === self::level( $uid ) && self::CHAT_OFF !== get_user_meta( $uid, self::CHAT_META, true );
+	}
+
+	/** The one writer of each is ZDZ_Privacy_View_Level; these two are for the code that asks here. */
+	public static function set_level( $user_id, $level ) {
+		return ZDZ_Privacy_View_Level::set( $user_id, $level );
+	}
+
+	public static function set_chat( $user_id, $on ) {
+		return ZDZ_Privacy_View_Level::set_chat( $user_id, $on );
 	}
 
 	/** Forget everything kept for this request (tests, and after a profile change). */
@@ -365,6 +470,10 @@ class ZDZ_Privacy_View {
 		self::$dm_names = null;
 		self::$by_code  = array();
 		self::$coder    = null;
+		self::$pages    = array();
+		self::$app_words = null;
+		ZDZ_Privacy_View_Figures::forget();
+		ZDZ_Privacy_View_Links::forget();
 	}
 
 	/* ================================================================== boot */
@@ -377,7 +486,9 @@ class ZDZ_Privacy_View {
 		// those: it calls early_gate() below before any plugin loads.
 		add_action( 'after_setup_theme', array( __CLASS__, 'gate' ), PHP_INT_MIN );
 		add_action( 'init', array( __CLASS__, 'start' ), 0 );
-		add_action( 'admin_init', array( __CLASS__, 'guard_admin' ), 0 );
+		// The second look is FIRST on admin_init, before any app's handler there: an app's own lock may narrow a request
+		// (write a field into it), and the request this checks is the one that was sent.
+		add_action( 'admin_init', array( __CLASS__, 'guard_admin' ), PHP_INT_MIN );
 		add_filter( 'rest_pre_dispatch', array( __CLASS__, 'guard_rest' ), 0, 3 );
 		add_action( 'admin_post', array( __CLASS__, 'refuse' ), 0 );
 		add_action( 'admin_post_nopriv', array( __CLASS__, 'refuse' ), 0 );
@@ -395,8 +506,11 @@ class ZDZ_Privacy_View {
 		add_filter( 'authenticate', array( __CLASS__, 'no_xmlrpc' ), 999, 1 );
 		// the business's own safe words and phrases travel in its Identity Pack (knowledge.yml `privacy_view`)
 		add_filter( 'zdz_identity_pack_consumers', array( __CLASS__, 'pack_consumer' ) );
+		add_filter( 'zdz_export_non_portable_option_patterns', array( 'ZDZ_Privacy_View_Net', 'stays_here' ) );
 		// what the apps declare on the filters, noted for the early gate (only while its file is installed)
 		add_action( 'admin_init', array( __CLASS__, 'remember_declared' ), 99 );
+		// an account's level has one writer, and lives and goes with its Privacy View
+		ZDZ_Privacy_View_Level::boot();
 	}
 
 	/* ================================================================== the Identity Pack's part */
@@ -544,6 +658,11 @@ class ZDZ_Privacy_View {
 	 * A declaration held to its shape, whatever a filter returned or the stored note holds. Anything else is dropped:
 	 *   ajax     [ action => [ field, ... ] ]  lower-case action names Core does not list itself, each with the field
 	 *            names its requests may carry besides "action" and "nonce" (plain names; none declared, none allowed)
+	 *   figures  the same, for the requests for totals: open only at the level "Aggregate figures", while Charts' own door
+	 *            says so (ZDZ_Privacy_View_Figures). An action here is never one of 'ajax'
+	 *   pages    [ array( path, keys, one ), ... ]  the pages an app may open to the account by their address: a pattern
+	 *            held at both ends, its query keys (name => a pattern its value must match, or '') and whether at most one
+	 *            of them may come. Whether an address is the account's own is asked of the app itself (own_page())
 	 *   rest     routes the account may read (GET or HEAD only; rest_allowed() never lets a write or a sign-in route by)
 	 *   signin   sign-in routes a signed-out browser uses (let by before WordPress can say who is signed in)
 	 *   headers  starts of $_SERVER names of request headers that refuse a request (never one every browser sends)
@@ -551,23 +670,16 @@ class ZDZ_Privacy_View {
 	 * Sorted, so two equal declarations compare equal.
 	 */
 	public static function clean_declared( $d ) {
-		$d    = is_array( $d ) ? $d : array();
-		$out  = array( 'ajax' => array(), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array() );
-		$core = array_merge( self::ALLOWED_AJAX, self::DM_AJAX );
-		foreach ( is_array( $d['ajax'] ?? null ) ? $d['ajax'] : array() as $action => $fields ) {
-			if ( ! is_string( $action ) || ! preg_match( '/\A[a-z0-9_\-]{1,80}\z/', $action ) || in_array( $action, $core, true ) || count( $out['ajax'] ) >= 200 ) {
-				continue;   // Core's own actions keep Core's rows
+		$d   = is_array( $d ) ? $d : array();
+		$out = array( 'ajax' => array(), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array(), 'figures' => array(), 'pages' => array() );
+		$out['figures'] = self::clean_rows( $d['figures'] ?? null );
+		$out['ajax']    = array_diff_key( self::clean_rows( $d['ajax'] ?? null ), $out['figures'] );
+		foreach ( is_array( $d['pages'] ?? null ) ? $d['pages'] : array() as $row ) {
+			$row = self::clean_page( $row );
+			if ( null !== $row && count( $out['pages'] ) < 40 && ! in_array( $row, $out['pages'], true ) ) {
+				$out['pages'][] = $row;
 			}
-			$row = array();
-			foreach ( is_array( $fields ) ? $fields : array() as $f ) {
-				if ( is_string( $f ) && preg_match( '/\A[A-Za-z0-9_\-]{1,64}\z/', $f ) && ! in_array( $f, self::AJAX_BASE_KEYS, true ) && count( $row ) < 40 ) {
-					$row[ $f ] = true;
-				}
-			}
-			ksort( $row );
-			$out['ajax'][ $action ] = array_map( 'strval', array_keys( $row ) );
 		}
-		ksort( $out['ajax'] );
 		foreach ( array( 'rest', 'signin' ) as $part ) {
 			foreach ( is_array( $d[ $part ] ?? null ) ? $d[ $part ] : array() as $route ) {
 				if ( is_string( $route ) && preg_match( '#\A/[A-Za-z0-9_\-/.]{1,160}\z#', $route ) && ! self::odd_path( $route ) && count( $out[ $part ] ) < 100 ) {
@@ -599,6 +711,77 @@ class ZDZ_Privacy_View {
 		return $out;
 	}
 
+	/** The actions whose rows are Core's own, whatever an app declares. */
+	private static function core_actions() {
+		return array_merge( self::ALLOWED_AJAX, self::DM_AJAX, self::ASK_AJAX, self::PK_AJAX );
+	}
+
+	/** [ action => [ field, ... ] ] held to its shape, sorted; Core's own actions keep Core's rows. */
+	private static function clean_rows( $rows ) {
+		$core = self::core_actions();
+		$out  = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $action => $fields ) {
+			if ( ! is_string( $action ) || ! preg_match( '/\A[a-z0-9_\-]{1,80}\z/', $action ) || in_array( $action, $core, true ) || count( $out ) >= 200 ) {
+				continue;
+			}
+			$row = array();
+			foreach ( is_array( $fields ) ? $fields : array() as $f ) {
+				if ( is_string( $f ) && preg_match( '/\A[A-Za-z0-9_\-]{1,64}\z/', $f ) && ! in_array( $f, self::AJAX_BASE_KEYS, true ) && count( $row ) < 40 ) {
+					$row[ $f ] = true;
+				}
+			}
+			ksort( $row );
+			$out[ $action ] = array_map( 'strval', array_keys( $row ) );
+		}
+		ksort( $out );
+		return $out;
+	}
+
+	/**
+	 * Is this a whole pattern, with its delimiters, held at both ends ("#^/receipt/([a-z-]+)/?$#"), so it can never match
+	 * more than it names? One choice at its top ("^/a|/b$") would be held at one end only; so would the m modifier.
+	 */
+	private static function held_pattern( $p ) {
+		if ( ! is_string( $p ) || strlen( $p ) > 300 || ! preg_match( '/\A([#~\/!%@])((?:\^|\\\\A).+(?:\$|\\\\z))\1([iusD]*)\z/s', $p, $m ) ) {
+			return false;
+		}
+		for ( $i = 0, $deep = 0, $class = false, $n = strlen( $m[2] ); $i < $n; $i++ ) {
+			$c = $m[2][ $i ];
+			if ( '\\' === $c ) {
+				$i++;
+			} elseif ( $class ) {
+				$class = ']' !== $c;
+			} elseif ( '[' === $c ) {
+				$class = true;
+				$i    += '^' === ( $m[2][ $i + 1 ] ?? '' ) ? 1 : 0;
+				$i    += ']' === ( $m[2][ $i + 1 ] ?? '' ) ? 1 : 0;   // a "]" first in a class is itself
+			} elseif ( '(' === $c || ')' === $c ) {
+				$deep += '(' === $c ? 1 : -1;
+			} elseif ( '|' === $c && 0 === $deep ) {
+				return false;
+			}
+		}
+		return false !== @preg_match( $p, '' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a pattern that does not compile is answered here: the page stays closed
+	}
+
+	/** A page an app may open to the account, held to its shape: array( path, keys, one ); null when it is not one. */
+	private static function clean_page( $row ) {
+		if ( ! is_array( $row ) || ! self::held_pattern( $row['path'] ?? null ) || preg_match( $row['path'], '/' ) ) {
+			return null;   // (nor the home address itself)
+		}
+		$keys = array();
+		foreach ( is_array( $row['keys'] ?? null ) ? $row['keys'] : array() as $k => $v ) {
+			$name = is_int( $k ) ? $v : $k;
+			$pat  = is_int( $k ) ? '' : $v;
+			if ( ! is_string( $name ) || ! preg_match( '/\A[A-Za-z0-9_\-]{1,64}\z/', $name ) || ( '' !== $pat && ! self::held_pattern( $pat ) ) || count( $keys ) >= 20 ) {
+				return null;
+			}
+			$keys[ $name ] = $pat;
+		}
+		ksort( $keys );
+		return array( 'path' => $row['path'], 'keys' => $keys, 'one' => true === ( $row['one'] ?? false ) );
+	}
+
 	/**
 	 * What the site's apps and plugins declare right now, on the filters (each is handed Core's own list and returns
 	 * the list; what it adds is added, and Core's own entries stay Core's):
@@ -609,14 +792,15 @@ class ZDZ_Privacy_View {
 	 *   zdz_privacy_view_signin_rest      sign-in routes (never opened to the account itself)
 	 *   zdz_privacy_view_trigger_headers  headers this site's host or page cache acts on
 	 *   zdz_privacy_view_login_keys       a host's own marker on wp-login.php addresses
-	 * An app adds its filters as its file loads or on plugins_loaded: the gate judges at after_setup_theme, first of all.
+	 *   zdz_privacy_view_front_pages      pages of its own the account may open by their address
+	 * The requests for totals are Charts' own (its class says which). An app adds its filters as its file loads or on plugins_loaded: the gate judges at after_setup_theme, first of all.
 	 */
 	public static function declared_now() {
 		$ask = function ( $hook, $core ) {
 			$v = function_exists( 'apply_filters' ) ? apply_filters( $hook, $core ) : $core;
 			return is_array( $v ) ? $v : $core;   // a filter that returns nonsense changes nothing
 		};
-		$core = array_merge( self::ALLOWED_AJAX, self::DM_AJAX );
+		$core = self::core_actions();
 		$rows = $ask( 'zdz_privacy_view_ajax_keys', self::AJAX_KEYS );
 		$ajax = array();
 		foreach ( $ask( 'zdz_privacy_view_allowed_ajax', self::ALLOWED_AJAX ) as $a ) {
@@ -636,7 +820,14 @@ class ZDZ_Privacy_View {
 			'signin'  => $added( 'zdz_privacy_view_signin_rest', self::core_signin_rest() ),
 			'headers' => $added( 'zdz_privacy_view_trigger_headers', self::TRIGGER_HEADERS ),
 			'login'   => $added( 'zdz_privacy_view_login_keys', self::WPLOGIN_KEYS ),
+			'figures' => ZDZ_Privacy_View_Figures::rows(),
+			'pages'   => $ask( 'zdz_privacy_view_front_pages', array() ),
 		) );
+	}
+
+	/** The account's requests for totals, action => fields: as Charts names them, or, before it has loaded, as the note has them. */
+	public static function figures_rows() {
+		return self::before_apps() ? self::declared_kept()['figures'] : self::clean_rows( ZDZ_Privacy_View_Figures::rows() );
 	}
 
 	/** The note kept of those declarations (see DECLARED_OPT), held to its shape again as it is read. */
@@ -693,6 +884,20 @@ class ZDZ_Privacy_View {
 			// was chosen is already known and is asked there. The gate proper asks both.
 			return self::$early || ( self::dm_partner() > 0 && ( self::$defer_ready || self::dm_narrowed() ) );
 		}
+		if ( in_array( $action, self::ASK_AJAX, true ) ) {
+			return self::before_apps() || self::asks_ready();   // (the theme's own: not loaded yet at the early gate's two looks)
+		}
+		if ( isset( self::figures_rows()[ $action ] ) ) {
+			// Totals: never without the level, which needs no app to be read, so an account without it is refused at the
+			// first look; then while Charts' own door says it is open. Whatever else lists the action.
+			if ( self::$early ) {
+				return ZDZ_Privacy_View_Level::every_named( self::cookie_logins() );
+			}
+			if ( self::$defer_ready ) {
+				return null !== self::$judge_uid && self::LEVEL_AGG === self::level( (int) self::$judge_uid );
+			}
+			return ZDZ_Privacy_View_Figures::ready();
+		}
 		if ( self::before_apps() ) {
 			// no app has loaded to declare its own: Core's list, and what the apps declared when last asked. The gate
 			// proper asks the apps themselves, so an action whose app has gone is refused there.
@@ -705,6 +910,11 @@ class ZDZ_Privacy_View {
 		return in_array( $action, self::ALLOWED_AJAX, true ) || isset( self::declared_now()['ajax'][ $action ] );
 	}
 
+	/** Can the account ask to see a photo on this site now? */
+	public static function asks_ready() {
+		return class_exists( 'ZDZ_Privacy_Asks' ) && true === ZDZ_Privacy_Asks::ready();
+	}
+
 	/**
 	 * The only field names an allowed action may carry: "action", "nonce" and its own row. Core's rows are Core's: no
 	 * filter widens one. An action an app added names its fields on zdz_privacy_view_ajax_keys; none named, none allowed.
@@ -713,6 +923,13 @@ class ZDZ_Privacy_View {
 		$action = strtolower( (string) $action );
 		if ( array_key_exists( $action, self::AJAX_KEYS ) ) {
 			return array_merge( self::AJAX_BASE_KEYS, self::AJAX_KEYS[ $action ] );
+		}
+		if ( array_key_exists( $action, self::PK_KEYS ) ) {
+			return array_merge( self::AJAX_BASE_KEYS, self::PK_KEYS[ $action ] );   // (opened by held_verdict() alone)
+		}
+		$figures = self::figures_rows();
+		if ( isset( $figures[ $action ] ) ) {
+			return array_merge( self::AJAX_BASE_KEYS, $figures[ $action ] );
 		}
 		$d = self::declared();
 		return array_merge( self::AJAX_BASE_KEYS, $d['ajax'][ $action ] ?? array() );
@@ -759,15 +976,64 @@ class ZDZ_Privacy_View {
 	 * May the app shell list this app for the account, and may the account open it? Core's two, and an app that says
 	 * on zdz_privacy_view_allowed_apps that it is one made safe for the account: it masks its own replies where the
 	 * data is, refuses every request of its own but its listed reads, and declares those reads on the two AJAX filters.
-	 * An app that does not say so is not listed, and each of its requests is refused.
+	 * An app that does not say so is not listed, and each of its requests is refused. $user_id: whose list it is (the
+	 * signed-in user by default); an app that is not open to every such account answers for that one.
 	 */
-	public static function app_allowed( $app_id ) {
+	public static function app_allowed( $app_id, $user_id = null ) {
 		$app_id = is_string( $app_id ) ? $app_id : '';
 		if ( '' === $app_id ) {
 			return false;
 		}
-		$list = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_allowed_apps', self::ALLOWED_APPS ) : self::ALLOWED_APPS;
+		$uid  = null === $user_id ? ( ! self::before_sign_in() && function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0 ) : (int) $user_id;
+		$list = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_allowed_apps', self::ALLOWED_APPS, $uid ) : self::ALLOWED_APPS;
 		return is_array( $list ) && in_array( $app_id, $list, true );
+	}
+
+	/** The apps the account may use only inside the app (zdz_privacy_view_app_only). */
+	public static function app_only() {
+		return array_values( array_filter( self::added( 'zdz_privacy_view_app_only', array() ), 'is_string' ) );
+	}
+
+	/**
+	 * What the apps add on a filter where a row that went missing would show something. Each app's callback is asked alone,
+	 * with $ours, and what they give is put together: so an app can only add. One that joins the names it knows to the list
+	 * it is handed, and loses the rows another app gave with options, or that returns its own list and nothing else, takes
+	 * nothing away. A row with a name keeps it; of two for one name the later counts.
+	 */
+	public static function added( $filter, array $ours ) {
+		$hook = $GLOBALS['wp_filter'][ $filter ] ?? null;
+		if ( ! is_object( $hook ) || ! is_array( $hook->callbacks ?? null ) ) {
+			$list = function_exists( 'apply_filters' ) ? apply_filters( $filter, $ours ) : $ours;   // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- one of this class's own three filters, named by its callers
+			return is_array( $list ) ? $list : $ours;
+		}
+		$out = $ours;
+		foreach ( $hook->callbacks as $at ) {
+			foreach ( (array) $at as $one ) {
+				$got = is_callable( $one['function'] ?? null ) ? call_user_func( $one['function'], $ours ) : array();
+				foreach ( is_array( $got ) ? $got : array() as $name => $row ) {
+					if ( is_string( $name ) ) {
+						$out[ $name ] = $row;
+					} elseif ( ! in_array( $row, $out, true ) ) {
+						$out[] = $row;
+					}
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Is a registry verb that needs this app closed to this user? Listing an app for the account's own small part of it
+	 * must not open the app's verbs to it, which read or write the business's records (ZDZ_Capabilities asks).
+	 */
+	public static function verb_app_closed( $app, $uid ) {
+		return is_string( $app ) && '' !== $app && self::is_on( (int) $uid ) && in_array( $app, self::app_only(), true );
+	}
+
+	/** The full-screen apps whose page is sent to the account with the app list (zdz_privacy_view_page_apps). */
+	public static function page_apps() {
+		$list = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_page_apps', array() ) : array();
+		return array_values( array_filter( is_array( $list ) ? $list : array(), 'is_string' ) );
 	}
 
 	/** The starts of the $_SERVER names of the request headers that refuse a request: Core's, and this site's own. */
@@ -789,15 +1055,104 @@ class ZDZ_Privacy_View {
 		return ! array_diff( $keys, self::ALLOWED_SCREENS[ $key ] );
 	}
 
-	/** A front-end request: the app shell at the home address, or a photo; GET only; only the listed query keys. */
+	/* ---- the pages an app opens to the account by their address ---- */
+
+	/** An address below the site's home ("/receipt/..."), from the path as it was sent; '' when it is not below it. */
+	private static function below_home( $path, $home_path ) {
+		$home = rtrim( '/' . trim( (string) $home_path, '/' ), '/' );
+		return '' === $home ? (string) $path : ( 0 === strpos( (string) $path, $home . '/' ) ? (string) substr( (string) $path, strlen( $home ) ) : '' );
+	}
+
+	/** May these query keys, with the values the request carries for them, come with this page? */
+	private static function page_keys_ok( array $page, array $values ) {
+		if ( $page['one'] && count( $values ) > 1 ) {
+			return false;
+		}
+		foreach ( $values as $name => $value ) {
+			if ( ! array_key_exists( $name, $page['keys'] ) || ! is_string( $value ) || ( '' !== $page['keys'][ $name ] && 1 !== preg_match( $page['keys'][ $name ], $value ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Is the page at this address (below the site's home) one an app opens to the account? The app's own row for it says
+	 * so, with its `ok`, handed what its pattern matched; only exactly true opens it, and an error does not. Asked once
+	 * for each address, of at most PAGE_ASKS addresses in a request.
+	 */
+	public static function own_page( $address ) {
+		$address = (string) $address;
+		if ( isset( self::$pages[ $address ] ) ) {
+			return self::$pages[ $address ];
+		}
+		if ( self::before_apps() || count( self::$pages ) >= self::PAGE_ASKS || ! self::is_on() || ! function_exists( 'apply_filters' ) ) {
+			return false;
+		}
+		$ok   = false;
+		$rows = apply_filters( 'zdz_privacy_view_front_pages', array() );
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$page = self::clean_page( $row );
+			if ( null === $page || ! is_callable( $row['ok'] ?? null ) || 1 !== preg_match( $page['path'], $address, $m ) ) {
+				continue;
+			}
+			try {
+				$ok = true === call_user_func( $row['ok'], $m );
+			} catch ( \Throwable $e ) {
+				$ok = false;
+			}
+			if ( $ok ) {
+				break;
+			}
+		}
+		return self::$pages[ $address ] = $ok;
+	}
+
+	/** May "?name=value" come with the page at this address, by the row of an app that has one for it? */
+	public static function own_page_query( $address, $query ) {
+		if ( ! preg_match( '/\A\?([A-Za-z0-9_\-]{1,64})=([A-Za-z0-9_.\-]*)\z/', (string) $query, $q ) ) {
+			return false;
+		}
+		foreach ( self::declared()['pages'] as $page ) {
+			if ( 1 === preg_match( $page['path'], (string) $address ) && self::page_keys_ok( $page, array( $q[1] => $q[2] ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** A front-end request: the app shell at the home address, a photo, the version beacon, or a page of an app that says it
+	 *  is the account's own; GET only; only the listed query keys. */
 	public static function front_allowed( $path, array $keys, $home_path = '/' ) {
-		$path = '/' . trim( (string) $path, '/' );
+		$raw  = (string) $path;
+		$path = '/' . trim( $raw, '/' );
 		$home = '/' . trim( (string) $home_path, '/' );
+		if ( in_array( self::below_home( $raw, $home_path ), self::VERSION_PATHS, true ) ) {
+			// public and the same for everyone: it reads no user, option, field or cookie, and tells the account's page
+			// that a new version is there to reload into
+			return count( $keys ) <= 1 && ! array_diff( $keys, self::FRONT_KEYS['version'] );
+		}
 		if ( $path !== $home && $path !== rtrim( $home, '/' ) . '/index.php' ) {
-			return false;   // only the home address, exactly as written
+			// only the home address, exactly as written -- or a page an app opens to it. Before the apps have loaded only
+			// the page's shape can be told, by the note; whether it is the account's own, the gate proper asks the app.
+			$below  = self::below_home( $raw, $home_path );
+			$values = array();
+			foreach ( $keys as $k ) {
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only matched against the page's own patterns, nothing is stored or shown
+				$values[ $k ] = $_GET[ $k ] ?? null;
+			}
+			foreach ( '' === $below ? array() : self::declared()['pages'] as $page ) {
+				if ( 1 === preg_match( $page['path'], $below ) && self::page_keys_ok( $page, $values ) && ( self::before_apps() || self::own_page( $below ) ) ) {
+					return true;
+				}
+			}
+			return false;
 		}
 		if ( in_array( 'zdz_media', $keys, true ) ) {
 			return ! array_diff( $keys, self::FRONT_KEYS['zdz_media'] );   // the photo server sends a placeholder
+		}
+		if ( in_array( 'zdz_file', $keys, true ) ) {
+			return ! array_diff( $keys, self::FRONT_KEYS['zdz_file'] );   // ZDZ_File_Door gives it the business's logos and what every visitor sees, nothing else
 		}
 		if ( in_array( 'zim_page', $keys, true ) ) {
 			// its direct-message thread, docked under a chat answer (the messaging app opens only that thread for it),
@@ -932,12 +1287,23 @@ class ZDZ_Privacy_View {
 		if ( isset( $_SERVER['HTTP_COOKIE'] ) ) {
 			$kept = array();
 			$seen = array();
+			// The first look (the early gate's, where its file is installed) writes down every sign-in cookie the header
+			// carried, before the second of a name is dropped below; a later look finds the header already cut.
+			$names = self::signin_names();
+			$look  = null === self::$signin_seen && array() !== $names;
+			if ( $look ) {
+				self::$signin_seen = array();
+			}
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- the header is rewritten keeping whole pieces of itself; nothing of it is stored, echoed or logged
 			foreach ( explode( ';', (string) $_SERVER['HTTP_COOKIE'] ) as $piece ) {
 				$piece = ltrim( $piece, " \t" );
 				$eq    = strpos( $piece, '=' );
 				// the name as PHP keys it: not %-decoded, "." and " " as "_"; the first of two is the one PHP keeps
 				$name  = strtr( false === $eq ? $piece : substr( $piece, 0, $eq ), array( '.' => '_', ' ' => '_' ) );
+				if ( $look && false !== $eq && in_array( $name, $names, true ) ) {
+					$p = explode( '|', rawurldecode( rtrim( substr( $piece, $eq + 1 ) ) ) );   // as PHP decodes a cookie ("+" stays "+")
+					self::$signin_seen[ $name ][] = 4 === count( $p ) ? array( 'login' => (string) $p[0], 'token' => (string) $p[2] ) : array( 'login' => '', 'token' => '' );
+				}
 				// a value as setcookie() writes it (no "," that a looser reader could split on)
 				$plain = false !== $eq && preg_match( '/\A[A-Za-z0-9%._~+\-]*\z/', rtrim( substr( $piece, $eq + 1 ) ) );
 				if ( '' !== $piece && $plain && ! isset( $seen[ $name ] ) && isset( $_COOKIE[ $name ] ) && $keep( $name ) ) {
@@ -951,6 +1317,44 @@ class ZDZ_Privacy_View {
 		}
 		self::$stripped = array_values( array_unique( array_merge( self::$stripped, $gone ) ) );
 		return $gone;
+	}
+
+	/** The names WordPress reads its sign-in cookies under, and the ones the early gate's file worked out before WordPress
+	 *  set them. */
+	private static function signin_names() {
+		$names = array();
+		foreach ( array( 'LOGGED_IN_COOKIE', 'AUTH_COOKIE', 'SECURE_AUTH_COOKIE' ) as $c ) {
+			if ( defined( $c ) ) {
+				$names[] = (string) constant( $c );
+			}
+		}
+		foreach ( isset( $GLOBALS['zdz_pv_gate_names'] ) && is_array( $GLOBALS['zdz_pv_gate_names'] ) ? $GLOBALS['zdz_pv_gate_names'] : array() as $n ) {
+			if ( is_string( $n ) && '' !== $n ) {
+				$names[] = $n;
+			}
+		}
+		return array_values( array_unique( $names ) );
+	}
+
+	/**
+	 * The sign-in cookies the Cookie header carried under one name, in its order (the first is the one PHP and WordPress
+	 * read), as keep_cookies() first saw them: each its login and session token ('' and '' when it is not WordPress's
+	 * shape); empty when it has not looked. For the passkey service alone: a token never leaves this request.
+	 */
+	public static function signin_cookie_tokens( $name ) {
+		return is_array( self::$signin_seen ) && isset( self::$signin_seen[ (string) $name ] ) ? self::$signin_seen[ (string) $name ] : array();
+	}
+
+	/** Every login a sign-in cookie on this request names, and the one the early gate found. */
+	private static function cookie_logins() {
+		$out = array( (string) self::$early_login );
+		foreach ( self::signin_names() as $name ) {
+			$v = $_COOKIE[ $name ] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only the login it names is read, and compared in PHP with the database's own
+			if ( is_string( $v ) && 3 === substr_count( $v, '|' ) ) {
+				$out[] = trim( (string) explode( '|', $v )[0] );
+			}
+		}
+		return array_values( array_unique( array_filter( $out, 'strlen' ) ) );
 	}
 
 	private static function overridden() {
@@ -1146,7 +1550,7 @@ class ZDZ_Privacy_View {
 	/** What a refusal may say back: one word from a fixed list, never anything the request itself wrote. */
 	public static function why_word( $why ) {
 		foreach ( array( 'ajax-field' => 'field', 'ajax-file' => 'file', 'ajax-body' => 'body', 'ajax-action' => 'action', 'ajax-path' => 'address',
-			'ajax-method' => 'method', 'rest-field' => 'field', 'login-field' => 'field', 'body' => 'body', 'query' => 'address', 'header' => 'header' ) as $start => $word ) {
+			'ajax-method' => 'method', 'rest-field' => 'field', 'login-field' => 'field', 'body' => 'body', 'query' => 'address', 'header' => 'header', 'passkey' => 'passkey' ) as $start => $word ) {
 			if ( is_string( $why ) && 0 === strpos( $why, $start . ':' ) ) {
 				return $word;
 			}
@@ -1164,6 +1568,9 @@ class ZDZ_Privacy_View {
 	 * acts on it. Returns the verdict for tests: '' allowed, or the reason it was refused.
 	 */
 	public static function verdict() {
+		if ( ! self::before_apps() ) {
+			ZDZ_Privacy_View_Figures::let_by( '' );   // named again below, only for a request that goes through
+		}
 		$kind   = self::request_kind();
 		$method = self::method();
 		$keys   = self::query_keys();
@@ -1189,6 +1596,9 @@ class ZDZ_Privacy_View {
 		if ( ! in_array( $kind, array( 'ajax', 'login' ), true ) && ( ! empty( $_FILES ) || self::unread_body() ) ) {
 			return 'body:' . $kind;   // nor any body at all, which a handler could read for itself
 		}
+		if ( self::passkey_held() ) {
+			return self::held_verdict( $kind, $path, $method, $keys );   // this sign-in waits for its passkey: nothing on the lists
+		}
 		switch ( $kind ) {
 			case 'ajax':
 				$asked  = self::asked();
@@ -1196,7 +1606,11 @@ class ZDZ_Privacy_View {
 				if ( ! self::ajax_allowed( $action ) ) {
 					return 'ajax:' . $action;
 				}
-				return self::ajax_shape( $action, $path, $method );   // the whole request, not its name
+				$why = self::ajax_shape( $action, $path, $method );   // the whole request, not its name
+				if ( '' === $why && ! self::before_apps() ) {
+					ZDZ_Privacy_View_Figures::let_by( $action );   // the gate's own word, now that the whole request has passed
+				}
+				return $why;
 			case 'rest':
 				$route = self::rest_route( $path );
 				if ( null === $route ) {
@@ -1208,22 +1622,7 @@ class ZDZ_Privacy_View {
 				$extra = array_diff( $keys, self::REST_KEYS );   // init runs for a REST call too
 				return $extra ? 'rest-field:' . reset( $extra ) : '';
 			case 'login':
-				// wp-login.php runs init too, so it is held like everything else: by GET, with no body, its address as
-				// PHP read it, and only its listed fields (signing out and the pages around it)
-				$asked = self::asked();
-				$act   = null === $asked ? '' : ( is_string( $asked ) ? $asked : '?' );
-				if ( ! in_array( $act, array( '', 'login', 'logout', 'loggedout' ), true ) || ( isset( $_GET['action'] ) ? $_GET['action'] !== $act : '' !== $act ) ) {
-					return 'login:' . $act;
-				}
-				// phpcs:ignore WordPress.Security.NonceVerification.Missing -- only whether a body or a file came at all
-				if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) || ! empty( $_POST ) || ! empty( $_FILES ) || self::unread_body() ) {
-					return 'body:login';
-				}
-				if ( ! self::plain_query( false, true ) ) {
-					return 'query:login';
-				}
-				$extra = array_diff( $keys, self::login_keys() );
-				return $extra ? 'login-field:' . reset( $extra ) : '';
+				return self::login_verdict( $method, $keys );
 			case 'admin':
 				$pagenow = self::pagenow();
 				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- cut to [a-z0-9_-] and compared with the listed screens
@@ -1234,6 +1633,118 @@ class ZDZ_Privacy_View {
 		}
 		$home = function_exists( 'home_url' ) ? (string) parse_url( home_url( '/' ), PHP_URL_PATH ) : '/';
 		return self::front_allowed( $path, $keys, '' !== $home ? $home : '/' ) ? '' : 'front:' . $path;
+	}
+
+	/**
+	 * wp-login.php runs init too, so it is held like everything else: by GET, with no body, its address as PHP read it, and
+	 * only its listed fields (signing out and the pages around it).
+	 */
+	private static function login_verdict( $method, array $keys ) {
+		$asked = self::asked();
+		$act   = null === $asked ? '' : ( is_string( $asked ) ? $asked : '?' );
+		if ( ! in_array( $act, array( '', 'login', 'logout', 'loggedout' ), true ) || ( isset( $_GET['action'] ) ? $_GET['action'] !== $act : '' !== $act ) ) {
+			return 'login:' . $act;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- only whether a body or a file came at all
+		if ( ! in_array( $method, array( 'GET', 'HEAD' ), true ) || ! empty( $_POST ) || ! empty( $_FILES ) || self::unread_body() ) {
+			return 'body:login';
+		}
+		if ( ! self::plain_query( false, true ) ) {
+			return 'query:login';
+		}
+		$extra = array_diff( $keys, self::login_keys() );
+		return $extra ? 'login-field:' . reset( $extra ) : '';
+	}
+
+	/**
+	 * Is this request's session held for the account's passkey (ZDZ_Passkey::held())? Asked by verdict() at every stage, for
+	 * the account only. Whose request it is: before the plugins, every login its cookies name (the service asks the
+	 * database which of them need a passkey; no answer is held); at plugins_loaded, the account WordPress's cookie check
+	 * named; after that, the signed-in user. An error here holds it: this can only narrow what the account may do. A theme
+	 * without the passkey service can require none, so nothing is held.
+	 */
+	private static function passkey_held() {
+		try {
+			if ( ! class_exists( 'ZDZ_Passkey', false ) ) {
+				$file = __DIR__ . '/class-zdz-passkey.php';   // (the early gate loads this class alone)
+				if ( ! is_readable( $file ) ) {
+					return false;
+				}
+				require_once $file;
+			}
+			if ( null === self::$judge_uid && self::$early ) {
+				$ids = ZDZ_Passkey::early_uids( self::cookie_logins() );
+				if ( ! is_array( $ids ) ) {
+					return true;
+				}
+				foreach ( $ids as $one ) {
+					if ( self::is_on( $one ) && ZDZ_Passkey::held( $one ) ) {
+						return true;
+					}
+				}
+				return false;
+			}
+			$uid = null !== self::$judge_uid ? (int) self::$judge_uid : ( function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0 );
+			return false !== ZDZ_Passkey::held( $uid );
+		} catch ( \Throwable $e ) {
+			return true;
+		}
+	}
+
+	/**
+	 * A held session's verdict. Open: GET or HEAD of the home address (its page, which asks for the passkey), with the app's
+	 * own reload key at most; its two requests (PK_AJAX), each read whole as any allowed action is; and wp-login.php as the
+	 * lists have it, to sign out. Everything else is refused, whatever the lists say.
+	 */
+	private static function held_verdict( $kind, $path, $method, array $keys ) {
+		if ( 'ajax' === $kind ) {
+			$asked  = self::asked();
+			$action = strtolower( preg_replace( '/[^a-z0-9_\-]/i', '', is_string( $asked ) ? $asked : '' ) );
+			return in_array( $action, self::PK_AJAX, true ) ? self::ajax_shape( $action, $path, $method ) : 'passkey:ajax:' . $action;
+		}
+		if ( 'login' === $kind ) {
+			return self::login_verdict( $method, $keys );
+		}
+		if ( 'front' === $kind ) {
+			$home = '/' . trim( self::home_path(), '/' );
+			$p    = '/' . trim( (string) $path, '/' );
+			$open = ( $p === $home || $p === rtrim( $home, '/' ) . '/index.php' ) && ! array_diff( $keys, self::FRONT_KEYS[''] );
+			return $open ? '' : 'passkey:front:' . $path;
+		}
+		return 'passkey:' . $kind;
+	}
+
+	/** What a held session's refusal says to a script. $plain: before the theme has loaded, when nothing can be translated yet. */
+	private static function held_line( $plain = false ) {
+		return $plain ? 'This account is waiting for its passkey. Open the home page to confirm this sign-in.'
+			: __( 'This account is waiting for its passkey. Open the home page to confirm this sign-in.', 'zorderz' );
+	}
+
+	/** The same as a page: the way out first, for a person who is signed in to this account by mistake; then the home page,
+	 *  where the passkey is asked for. HTML; its words and addresses escaped here. */
+	private static function held_page( $plain = false ) {
+		$w = $plain ? array(
+			'This browser is signed in to an account in Privacy View. Did you mean to sign in as yourself? Do not confirm.',
+			'Sign out',
+			'Then sign in with your own address.',
+			'This account is waiting for its passkey. Confirm this sign-in on the home page. Nothing else opens until then.',
+			'Open the home page',
+		) : array(
+			__( 'This browser is signed in to an account in Privacy View. Did you mean to sign in as yourself? Do not confirm.', 'zorderz' ),
+			__( 'Sign out', 'zorderz' ),
+			__( 'Then sign in with your own address.', 'zorderz' ),
+			__( 'This account is waiting for its passkey. Confirm this sign-in on the home page. Nothing else opens until then.', 'zorderz' ),
+			__( 'Open the home page', 'zorderz' ),
+		);
+		$e = function ( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); };
+		return '<p>' . $e( $w[0] ) . ' <a href="' . $e( self::logout_path() ) . '">' . $e( $w[1] ) . '</a>. ' . $e( $w[2] ) . '</p><p>' . $e( $w[3] )
+			. '</p><p><a href="' . $e( self::home_path() ) . '">' . $e( $w[4] ) . '</a></p>';
+	}
+
+	/** WordPress's own sign-out address, with no token, so it can be written at every stage; wp-login.php asks once more. */
+	private static function logout_path() {
+		$site = function_exists( 'site_url' ) ? (string) parse_url( site_url( '/' ), PHP_URL_PATH ) : '/';
+		return '/' . ltrim( trim( $site, '/' ) . '/', '/' ) . 'wp-login.php?action=logout';
 	}
 
 	/** The REST route a request names (?rest_route= or the address after /wp-json/); null when it is written oddly. */
@@ -1351,10 +1862,12 @@ class ZDZ_Privacy_View {
 		// the apps declare?" cannot be asked of them here: before_apps(). The request is still held to its action,
 		// fields, method and address, and to whether a direct-message partner was chosen.
 		self::$defer_ready = true;
+		self::$judge_uid   = $uid;   // whose session and level are read (the signed-in user is not settled here)
 		try {
 			$why = self::verdict();
 		} finally {
 			self::$defer_ready = false;
+			self::$judge_uid   = null;
 		}
 		if ( '' !== $why ) {
 			self::refuse_early( $why );
@@ -1374,9 +1887,11 @@ class ZDZ_Privacy_View {
 		$kind        = self::request_kind();
 		self::$early = false;
 		$json        = 'ajax' === $kind || 'rest' === $kind;
+		$held        = 0 === strpos( (string) $why, 'passkey:' );
 		$body        = $json
-			? (string) json_encode( array( 'success' => false, 'data' => array( 'code' => 'zdz_privacy_view', 'message' => 'Not available in Privacy View.', 'why' => self::why_word( $why ) ) ) )
-			: '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Privacy View</title></head><body><p>This is not available in Privacy View (customer details are hidden and nothing can be changed from this account).</p></body></html>';
+			? (string) json_encode( array( 'success' => false, 'data' => array( 'code' => 'zdz_privacy_view', 'message' => $held ? self::held_line( true ) : 'Not available in Privacy View.', 'why' => self::why_word( $why ) ) ) )
+			: '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Privacy View</title></head><body>'
+				. ( $held ? self::held_page( true ) : '<p>This is not available in Privacy View (customer details are hidden and nothing can be changed from this account).</p>' ) . '</body></html>';
 		if ( null !== self::$halt ) {
 			call_user_func( self::$halt, $why, $json, $body );
 			return;
@@ -1401,12 +1916,21 @@ class ZDZ_Privacy_View {
 		self::keep_cookies();   // (again: the early gate took them first, where its file is installed)
 		$why = self::verdict();
 		if ( '' === $why ) {
+			if ( self::passkey_held() ) {
+				// a held session's page, or one of its two requests: answered here, before any app's init, and the request
+				// ends there (for wp-login.php nothing is done: WordPress signs out)
+				ZDZ_Passkey::serve( (int) get_current_user_id(), self::request_kind() );
+			}
 			return;
 		}
 		error_log( 'Zorderz Privacy View: refused ' . self::plain_line( $why ) );
 		$kind = self::request_kind();
+		$held = 0 === strpos( (string) $why, 'passkey:' );
 		if ( 'ajax' === $kind || 'rest' === $kind ) {
-			wp_send_json_error( array( 'code' => 'zdz_privacy_view', 'message' => __( 'Not available in Privacy View.', 'zorderz' ), 'why' => self::why_word( $why ) ), 403 );
+			wp_send_json_error( array( 'code' => 'zdz_privacy_view', 'message' => $held ? self::held_line() : __( 'Not available in Privacy View.', 'zorderz' ), 'why' => self::why_word( $why ) ), 403 );
+		}
+		if ( $held ) {
+			wp_die( self::held_page(), esc_html__( 'Privacy View', 'zorderz' ), array( 'response' => 403 ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- fixed words and two of the site's own paths, each escaped in held_page()
 		}
 		wp_die( esc_html__( 'This is not available in Privacy View (customer details are hidden and nothing can be changed from this account).', 'zorderz' ), esc_html__( 'Privacy View', 'zorderz' ), array( 'response' => 403 ) );
 	}
@@ -1461,7 +1985,7 @@ class ZDZ_Privacy_View {
 		}
 		self::start();   // signed in later than the gate (it saw no user): the output filter starts here
 		$route = method_exists( $request, 'get_route' ) ? (string) $request->get_route() : '';
-		if ( self::rest_allowed( $route, $request->get_method() ) ) {
+		if ( self::rest_allowed( $route, $request->get_method() ) && ! self::passkey_held() ) {
 			return $result;
 		}
 		return new WP_Error( 'zdz_privacy_view', __( 'Not available in Privacy View.', 'zorderz' ), array( 'status' => 403 ) );
@@ -1489,7 +2013,9 @@ class ZDZ_Privacy_View {
 		$on = self::is_on( (int) $user->ID );
 		echo '<h2>' . esc_html__( 'Privacy View', 'zorderz' ) . '</h2><table class="form-table"><tr><th>' . esc_html__( 'Privacy View', 'zorderz' ) . '</th><td><label><input type="checkbox" name="zdz_privacy_view" value="1"' . ( $on ? ' checked' : '' ) . '> ';
 		echo esc_html__( 'This account sees pseudonyms instead of customer and team details, and cannot change anything.', 'zorderz' );
-		echo '</label><p class="description">' . esc_html__( 'Only an administrator can change this, and never on their own account.', 'zorderz' ) . '</p></td></tr></table>';
+		echo '</label><p class="description">' . esc_html__( 'Only an administrator can change this, and never on their own account.', 'zorderz' ) . '</p>';
+		ZDZ_Privacy_View_Level::profile_row( (int) $user->ID );   // the level inside Privacy View, a box of its own
+		echo '</td></tr></table>';
 		wp_nonce_field( 'zdz_privacy_view_' . (int) $user->ID, 'zdz_privacy_view_nonce' );
 	}
 
@@ -1498,15 +2024,21 @@ class ZDZ_Privacy_View {
 		if ( ! current_user_can( 'edit_users' ) || $user_id === (int) get_current_user_id() || self::is_on() ) {
 			return;
 		}
-		$nonce = isset( $_POST['zdz_privacy_view_nonce'] ) ? (string) wp_unslash( $_POST['zdz_privacy_view_nonce'] ) : '';   // phpcs:ignore
+		$nonce = isset( $_POST['zdz_privacy_view_nonce'] ) && is_string( $_POST['zdz_privacy_view_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['zdz_privacy_view_nonce'] ) ) : '';
 		if ( ! wp_verify_nonce( $nonce, 'zdz_privacy_view_' . $user_id ) ) {
 			return;
 		}
-		if ( ! empty( $_POST['zdz_privacy_view'] ) ) {   // phpcs:ignore
+		if ( ! self::is_on( $user_id ) ) {
+			ZDZ_Privacy_View_Level::set( $user_id, '' );   // a level left from before never comes back with the tick
+		}
+		if ( ! empty( $_POST['zdz_privacy_view'] ) ) {
 			update_user_meta( $user_id, self::META, '1' );
 		} else {
 			delete_user_meta( $user_id, self::META );
 		}
+		// the level is what its own box says while Privacy View is on; off, it goes, whoever unticked it
+		$box = isset( $_POST[ self::LEVEL_META ] ) && is_string( $_POST[ self::LEVEL_META ] ) ? sanitize_text_field( wp_unslash( $_POST[ self::LEVEL_META ] ) ) : '';
+		ZDZ_Privacy_View_Level::profile_saved( $user_id, $box );
 	}
 
 	/* ================================================================== pseudonyms */
@@ -1642,13 +2174,20 @@ class ZDZ_Privacy_View {
 	/** A sealed detail (opened from an ⟦e⟧ code) as its pseudonym, by what it looks like. */
 	public static function detail( $plain ) {
 		$plain = trim( (string) $plain );
+		if ( preg_match( '~^(?:https?://|www\.)~i', $plain ) ) {
+			return self::LINK_GONE;
+		}
 		if ( false !== strpos( $plain, '@' ) ) {
 			return self::email( $plain );
 		}
-		if ( strlen( preg_replace( '/\D+/', '', $plain ) ) >= 7 && preg_match( '/^[\d\s().+\-]+$/', $plain ) ) {
-			return self::phone( $plain );
+		// a phone number in any layout, without its extension: one number, one stand-in
+		$digits = (string) preg_replace( '/\s?(?:x|ext\.?|extension)\s?\d{1,5}$/iu', '', $plain );
+		if ( strlen( preg_replace( '/\D+/', '', $digits ) ) >= 7 && ! preg_match( '/\p{L}/u', $digits ) ) {
+			return self::phone( $digits );
 		}
-		if ( preg_match( '/^\d/', $plain ) ) {
+		// a house number, a P.O. box, or a street with its number behind it ("Beispielstraße 12a")
+		if ( preg_match( '/^(?:\d|p\.?\s?o\.?\s?b|post\s+office|postfach|apartado|casella|caixa|bo[iî]te|(?:calle|av|avenida|blvd|boulevard|calz(?:ada)?|carretera|privada|paseo)\b.*\d)|stra(?:ß|ss)e\s+\d/iu', $plain )
+			|| ( class_exists( 'ZDZ_Contact_Text' ) && '' === trim( ZDZ_Contact_Text::addresses( $plain, static function () { return ''; } ) ) ) ) {
 			return self::street( $plain );
 		}
 		return self::customer( $plain );
@@ -1797,7 +2336,7 @@ class ZDZ_Privacy_View {
 		if ( null === self::$places ) {
 			$p = array();
 			foreach ( array_merge( self::coder_places(), self::SAFE_PHRASES ) as $x ) {
-				$p[ strtolower( trim( preg_replace( '/\s+/', ' ', (string) $x ) ) ) ] = true;
+				$p[ mb_strtolower( trim( preg_replace( '/\s+/', ' ', (string) $x ) ) ) ] = true;   // as the words are read below, accents too
 			}
 			$p += self::vocabulary()['phrases'];
 			$p += self::product_terms()['phrases'];
@@ -2003,7 +2542,7 @@ class ZDZ_Privacy_View {
 			}
 		}
 		foreach ( $s['initials'] as $i => $id ) {
-			$t = (string) preg_replace( '/\(' . $i . '\)|(?<=\bby\s)' . $i . '\b|(?<=\bBy\s)' . $i . '\b|(?<=Submitted by:\s)' . $i . '\b/u', '(' . self::staff( $id ) . ')', $t );
+			$t = (string) preg_replace( '/\(' . $i . '\)|(?<=\bby\s)' . $i . '\b|(?<=\bBy\s)' . $i . '\b|(?<=\bby:\s)' . $i . '\b/u', '(' . self::staff( $id ) . ')', $t );
 		}
 		return self::initials_prose( $t, $s['initials'] );
 	}
@@ -2106,7 +2645,14 @@ class ZDZ_Privacy_View {
 		return $t;
 	}
 
-	private static function doc_pass( $t, $bare = true ) {
+	/**
+	 * Invoice and estimate numbers: labelled ("Invoice 1234"), "#1234", and, in text a person reads ($bare), any number the
+	 * ledger holds as one. One exception, in the last step alone: a number a totals reply explains itself, as a figure of its
+	 * own, stays while that reply is masked -- never in a link ($link, or anywhere inside one), and never where it reads as a
+	 * document's number (ZDZ_Privacy_View_Figures::may_stay()).
+	 */
+	private static function doc_pass( $t, $bare = true, $link = false ) {
+		$keep = $bare && ! $link && 0 === self::$in_link ? ZDZ_Privacy_View_Figures::numbers() : array();
 		$t = (string) preg_replace_callback( '/\b(Estimates?|Est\.?|EST|estimates?)(\s*(?:#|No\.?|no\.?|number|num\.?)?\s*[:\-]?\s*)#?(\d{3,8})\b/u', function ( $m ) {
 			return $m[1] . str_replace( '#', '', $m[2] ) . self::doc( 'estimate', $m[3] );
 		}, $t );
@@ -2124,13 +2670,17 @@ class ZDZ_Privacy_View {
 		if ( ! $docs ) {
 			return $t;
 		}
-		return (string) preg_replace_callback( '/(?<![\d$€£.,#\/\-:·\p{L}_])(\d{3,8})(?![\d%_\p{L}]|[.,]\d)/u', function ( $m ) use ( $docs ) {
-			$n = ltrim( $m[1], '0' );
-			if ( ! isset( $docs[ $n ] ) || ( 4 === strlen( $m[1] ) && (int) $m[1] >= 1990 && (int) $m[1] <= 2099 ) ) {
-				return $m[0];
+		return (string) preg_replace_callback( '/(?<![\d$€£.,#\/\-:·\p{L}_])(\d{3,8})(?![\d%_\p{L}]|[.,]\d)/u', function ( $m ) use ( $docs, $keep, $t ) {
+			$d = $m[1][0];
+			$n = ltrim( $d, '0' );
+			if ( ! isset( $docs[ $n ] ) || ( 4 === strlen( $d ) && (int) $d >= 1990 && (int) $d <= 2099 ) ) {
+				return $m[0][0];
+			}
+			if ( isset( $keep[ $d ] ) && ZDZ_Privacy_View_Figures::may_stay( $t, $m[1][1], strlen( $d ) ) ) {
+				return $m[0][0];
 			}
 			return self::doc( $docs[ $n ], $n );
-		}, $t );
+		}, $t, -1, $count, PREG_OFFSET_CAPTURE );   // (a text the pattern cannot read comes back empty)
 	}
 
 	/** Where invoice and estimate numbers are kept: kind => array( table suffix, column ). The sales ledger by default;
@@ -2176,11 +2726,24 @@ class ZDZ_Privacy_View {
 		return self::$docs = (array) apply_filters( 'zdz_privacy_view_known_docs', $out );
 	}
 
+	/** The words written before a street's name ("1450 Via Example"), with a capital: Core's and the region's own. */
+	private static function street_first(): string {
+		static $alt = null;
+		if ( null === $alt ) {
+			$words = class_exists( 'ZDZ_Sealed' ) ? ZDZ_Sealed::street_first_words() : array( 'avenida', 'calle', 'camino', 'paseo', 'piazza', 'plaza', 'rua', 'rue', 'strada', 'via', 'viale' );
+			$alt   = implode( '|', array_map( static function ( $w ) {
+				return preg_quote( mb_convert_case( (string) $w, MB_CASE_TITLE, 'UTF-8' ), '/' );
+			}, $words ) ) ?: 'Via';
+		}
+		return $alt;
+	}
+
 	/** A street address written out ("1450 Example St"): its pseudonym, whether or not the app knows it. */
 	private static function street_pass( $t ) {
 		$sfx = 'St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Blvd|Boulevard|Ln|Lane|Ct|Court|Way|Pl|Place|Cir|Circle|Ter|Terrace|Trl|Trail|Pkwy|Parkway|Hwy|Highway|Row|Sq|Square|Glen|Loop|Pass|Path|Run|Vista|Point|Pt|Crest|Ridge|Heights|Hts|Cv|Cove';
-		return (string) preg_replace_callback( '/(?<![\d\p{L}·])\d{1,6}(?:-?[A-Z])?\s+(?:[NSEW]\.?\s+)?(?:(?:Camino|Calle|Via|Avenida|Paseo)\s+(?:(?:de|del|la|las|los|el)\s+)*\p{Lu}[\p{L}\'’\-]*(?:\s+\p{Lu}[\p{L}\'’\-]*)?|(?:\p{Lu}[\p{L}\'’\-]*\.?\s+){1,4}(?:' . $sfx . ')\b\.?)/u', function ( $m ) {
-			return self::street( $m[0] );
+		return (string) preg_replace_callback( '/(?<![\d\p{L}·])\d{1,6}(?:-?[A-Z])?\s+(?:[NSEW]\.?\s+)?(?:(?:' . self::street_first() . ')\s+(?:(?:de|del|la|las|los|el|du|des|da|do|di|le|les)\s+)*\p{Lu}[\p{L}\'’\-]*(?:\s+\p{Lu}[\p{L}\'’\-]*)?|(?:\p{Lu}[\p{L}\'’\-]*\.?\s+){1,4}(?:' . $sfx . ')\b\.?)/u', function ( $m ) {
+			// in a totals reply, a postal code's group ("10010 Example Point") is a place that ends in a street word
+			return ZDZ_Privacy_View_Figures::zip_group( $m[0], self::places() ) ? $m[0] : self::street( $m[0] );
 		}, $t );
 	}
 
@@ -2250,7 +2813,7 @@ class ZDZ_Privacy_View {
 			}
 			$r['cls'] = 'name';
 		}
-		// a short acronym in capitals (YTD, HOA, CA) is not a name, unless it is a name word written in capitals (LEE)
+		// a short acronym in capitals (YTD, HOA, PO) is not a name, unless it is a name word written in capitals (LEE)
 		if ( 'name' === $r['cls'] && mb_strlen( $plain ) <= 3 && $plain === mb_strtoupper( $plain ) ) {
 			$r['cls'] = 'safe';
 		}
@@ -2449,12 +3012,51 @@ class ZDZ_Privacy_View {
 				$bond[ $i ] = true;
 			}
 		}
+		// In a totals reply, a label of its own spares ITS words from this rule and nothing more. The rule has decided above
+		// as it would without labels; then a word inside a label is let go, every other word keeps its answer, and a bond to
+		// a word let go is cut ("Robin Hill" with "Hill" a label reads "[name] Hill", never "Robin Hill").
+		$unbond = array();
+		if ( ZDZ_Privacy_View_Figures::has_labels() ) {
+			$spans = array();
+			foreach ( $pieces as $pi => $txt ) {
+				$spans[ $pi ] = 'text' === ( $kinds[ $pi ] ?? 'text' ) ? ZDZ_Privacy_View_Figures::label_spans( (string) $txt ) : array();
+			}
+			for ( $i = 0; $i < $n; $i++ ) {
+				if ( $m[ $i ] && $spans[ $tok[ $i ]['p'] ] && ZDZ_Privacy_View_Figures::in_spans( $spans[ $tok[ $i ]['p'] ], $tok[ $i ]['o'], $tok[ $i ]['o'] + $tok[ $i ]['l'] ) ) {
+					$m[ $i ] = false;
+					foreach ( array( $i - 1, $i ) as $b ) {
+						if ( $b >= 0 && $b < $n - 1 && $bond[ $b ] ) {
+							$bond[ $b ]   = false;
+							$unbond[ $b ] = true;
+						}
+					}
+				}
+			}
+		}
 		// edits, per piece: the first word of a group becomes [name]; the rest, and what lies between, go (Markdown
 		// marks are kept so bold stays balanced; tags are untouched)
 		$strip = function ( $g ) {
 			return (string) preg_replace( '/[^*_~`]/u', '', str_replace( '%20', '', (string) $g ) );
 		};
 		$edits = array();
+		foreach ( array_keys( $unbond ) as $b ) {
+			// a bond cut beside a label's word: what lay between keeps its spaces and marks, not its letters ("de la")
+			$x    = $tok[ $b ];
+			$y    = $tok[ $b + 1 ];
+			$from = $x['o'] + $x['l'];
+			$seg  = $x['p'] === $y['p'] ? array( array( $x['p'], $from, $y['o'] - $from ) ) : array( array( $x['p'], $from, strlen( (string) $pieces[ $x['p'] ] ) - $from ), array( $y['p'], 0, $y['o'] ) );
+			for ( $q = $x['p'] + 1; $q < $y['p']; $q++ ) {
+				if ( 'text' === ( $kinds[ $q ] ?? 'text' ) ) {
+					$seg[] = array( $q, 0, strlen( (string) $pieces[ $q ] ) );
+				}
+			}
+			foreach ( $seg as $sg ) {
+				$g = substr( (string) $pieces[ $sg[0] ], $sg[1], $sg[2] );
+				if ( '' !== $g && preg_match( '/\p{L}/u', $g ) ) {
+					$edits[ $sg[0] ][] = array( $sg[1], $sg[2], (string) preg_replace( '/[\p{L}\p{M}]+/u', '', $g ) );
+				}
+			}
+		}
 		for ( $i = 0; $i < $n; $i++ ) {
 			if ( ! $m[ $i ] ) {
 				continue;
@@ -2549,8 +3151,106 @@ class ZDZ_Privacy_View {
 		return $texts;
 	}
 
+	/** One stand-in as it is written ("Bcdf·I0LO9"), inside a pattern. */
+	const CODE_RE = '\p{L}{3,6}·[0-9A-Z]{4}[0-9A-Z_]';
+
+	/**
+	 * An e-mail address, in any letters, an apostrophe between two of them included; also one a stand-in already stands in
+	 * ("robin@Bcdf·I0LO9.example": an app coded its customer's name first).
+	 */
+	const MAIL_RE = '/(?<![\p{L}\p{M}\p{N}._%+\-·])(?:[\p{L}\p{M}\p{N}._%+\-·]|(?<=[\p{L}\p{N}])[\'’](?=[\p{L}\p{N}]))++@(?:[\p{L}\p{M}\p{N}\-·_]+\.)*(?:' . self::CODE_RE . '|(?<=\.)\p{L}{2,})/u';
+
+	/** A link in a sentence: from its scheme or "www.", or a host with a path. What closes a sentence is not part of it. */
+	const LINK_RE = '~(?:(?<![\p{L}\p{N}])(?:https?|ftp)://|(?<![\p{L}\p{N}.\-])www\.|(?<![\p{L}\p{N}@._\-/·])(?:[\p{L}\p{N}][\p{L}\p{N}\-·_]*\.)+\p{L}{2,}(?::\d{1,5})?/)'
+		. '(?:[^\s<>"\'`|\\()\[\]]|\([^\s<>"\'()]*\)|\[(?:name|link|private)\])*(?<![.,;:!?*])~iu';
+
+	/**
+	 * Addresses and links before anything inside them is read for names. A name coded inside one leaves the rest of it
+	 * readable, and the rest says whose it is as well ("r.k@", "/r-k"), in parts no list of names holds. So an e-mail address
+	 * is coded whole, and a link that names somebody anywhere becomes LINK_GONE; every other link stays as it is.
+	 */
+	private static function addresses_first( $t ) {
+		$t = preg_replace_callback( self::LINK_RE, function ( $m ) {
+			return self::link_tells( $m[0] ) ? self::LINK_GONE : $m[0];
+		}, (string) $t );
+		$t = null === $t ? null : preg_replace_callback( self::MAIL_RE, function ( $m ) { return self::email( $m[0] ); }, $t );
+		if ( null === $t ) {
+			throw new RuntimeException( 'a text whose addresses cannot be read' );   // refused, never sent
+		}
+		return $t;
+	}
+
+	/**
+	 * Does this link say whose it is? A stand-in or an e-mail address in it; a name, a street or a document's number as it
+	 * is written; or one with its words apart, as a slug joins them ("/alex-example/12-sample-lane", "?q=Alex%20Example").
+	 */
+	private static function link_tells( $u ) {
+		if ( preg_match( '/' . self::CODE_RE . '|⟦[ce]:|\[(?:name|link|private)\]/u', $u ) || preg_match( self::MAIL_RE, $u ) ) {
+			return true;
+		}
+		self::$in_link++;
+		try {
+			if ( self::strict_names( self::read_details( $u ) ) !== $u ) {
+				return true;
+			}
+			$w = html_entity_decode( $u, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			for ( $i = 0; $i < 3 && rawurldecode( $w ) !== $w; $i++ ) {
+				$w = rawurldecode( $w );
+			}
+			$w = mb_check_encoding( $w, 'UTF-8' ) ? $w : $u;
+			// apart from what was set aside (private-use characters), and without the scheme
+			$w = trim( (string) preg_replace( array( '/^[a-z]+:\/\//i', '/[\x{E000}-\x{F8FF}]+/u', '/[\/\-_.+=&?#%~:;,@]+/u' ), ' ', $w ) );
+			if ( preg_match( self::MAIL_RE, rawurldecode( $u ) ) ) {
+				return true;
+			}
+			foreach ( array_unique( array( $w, mb_convert_case( $w, MB_CASE_TITLE, 'UTF-8' ) ) ) as $x ) {
+				if ( self::from_codes( self::unmask_ordinary( $x, self::coder()->encode( $x ) ) ) !== $x || self::staff_full( $x ) !== $x
+					|| self::street_pass( $x ) !== $x || self::doc_pass( $x, false, true ) !== $x ) {
+					return true;
+				}
+			}
+			return false;
+		} finally {
+			self::$in_link--;
+		}
+	}
+
+	/** After every pass: a link or an address a later pass wrote a stand-in into goes whole too. */
+	private static function no_half_address( $t ) {
+		if ( false === strpos( $t, self::MID ) && false === strpos( $t, self::NAME_GONE ) ) {
+			return $t;
+		}
+		$t = preg_replace_callback( self::LINK_RE, function ( $m ) {
+			return preg_match( '/' . self::CODE_RE . '|\[(?:name|private)\]/u', $m[0] ) ? self::LINK_GONE : $m[0];
+		}, $t );
+		$t = null === $t ? null : preg_replace_callback( self::MAIL_RE, function ( $m ) { return self::email( $m[0] ); }, $t );
+		if ( null === $t ) {
+			throw new RuntimeException( 'a text whose addresses cannot be read' );
+		}
+		return $t;
+	}
+
+	/**
+	 * For an app that codes names of its own before the prose pass (this Project's customer, the people of this order):
+	 * every e-mail address and every link in these words, whole. The app knows more names than the platform, and a link in a
+	 * note about one customer is that customer's, whatever it says. Throws when the text cannot be read: send none of it.
+	 */
+	public static function whole_addresses( $s ) {
+		$t = preg_replace( self::LINK_RE, self::LINK_GONE, (string) $s );
+		$t = null === $t ? null : preg_replace_callback( self::MAIL_RE, function ( $m ) { return self::email( $m[0] ); }, $t );
+		if ( null === $t ) {
+			throw new RuntimeException( 'a text whose addresses cannot be read' );
+		}
+		return $t;
+	}
+
 	/** Every pass but the name rule (HTML runs the name rule across its text pieces itself). */
 	private static function prose_base( $s ) {
+		return self::read_details( self::addresses_first( $s ) );
+	}
+
+	/** Names, streets, addresses and numbers, wherever they stand. */
+	private static function read_details( $s ) {
 		$t = self::from_codes( self::unmask_ordinary( (string) $s, self::coder()->encode( (string) $s ) ) );
 		$t = self::staff_full( $t );
 		$t = self::staff_prose( $t );
@@ -2693,8 +3393,95 @@ class ZDZ_Privacy_View {
 		}, $t );
 	}
 
+	/**
+	 * The apps' own phrases (zdz_privacy_view_app_phrases), made ready once a request: the ones with no number as a set, the
+	 * ones with a count ("%d": one or two digits) as patterns. Each is a whole phrase as an app's screen writes it: two words
+	 * or more, letters, spaces and , . ' & / ( ) - only, at most 60 characters. A row that is not one is dropped.
+	 */
+	private static function app_phrases() {
+		if ( null === self::$app_words ) {
+			$list = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_app_phrases', array() ) : array();
+			$out  = array( 'whole' => array(), 'count' => array() );
+			foreach ( array_slice( is_array( $list ) ? $list : array(), 0, 1000 ) as $p ) {
+				if ( ! is_string( $p ) || mb_strlen( $p ) > 60 || trim( $p ) !== $p || preg_match_all( '/\p{L}+/u', str_replace( '%d', ' ', $p ) ) < 2
+					|| ! preg_match( '/\A[\p{L} ,.\'&\/()\-]+\z/u', str_replace( '%d', '', $p ) ) ) {
+					continue;
+				}
+				if ( false === strpos( $p, '%d' ) ) {
+					$out['whole'][ $p ] = true;
+				} else {
+					$out['count'][] = '/\A' . str_replace( '%d', '\d{1,2}', preg_quote( $p, '/' ) ) . '\z/u';
+				}
+			}
+			self::$app_words = $out;
+		}
+		return self::$app_words;
+	}
+
+	/**
+	 * Is this WHOLE value one of the apps' own phrases, exactly as the app writes it? Not a piece of a text, not another case
+	 * or spacing. Inside a masking call the value is read as it will be sent. A phrase that is also a name the coder knows,
+	 * a customer or a team member, is that person here; so it is when the lists cannot be read.
+	 */
+	public static function app_phrase( $s ) {
+		if ( ! is_string( $s ) || '' === $s ) {
+			return false;
+		}
+		$s = self::unprotect( $s );
+		if ( strlen( $s ) > 240 || mb_strlen( $s ) > 60 ) {
+			return false;
+		}
+		$own = self::app_phrases();
+		$hit = isset( $own['whole'][ $s ] );
+		foreach ( $hit ? array() : $own['count'] as $rx ) {
+			if ( 1 === preg_match( $rx, $s ) ) {
+				$hit = true;
+				break;
+			}
+		}
+		if ( ! $hit ) {
+			return false;
+		}
+		try {
+			$idx = self::coder_lists();
+			$n   = self::norm( $s );
+			return is_array( $idx ) && '' !== $n && ! isset( $idx['ledger'][ $n ] ) && ! isset( $idx['other'][ $n ] ) && ! isset( $idx['team'][ $n ] )
+				&& self::staff_exact( $s, true ) <= 0;
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
+
+	/** The coder's lists of the people it knows (ledger, other, team), or null when it keeps none that can be read. */
+	public static function coder_lists() {
+		$c   = self::coder();
+		$idx = method_exists( $c, 'index' ) ? $c->index() : null;
+		return is_array( $idx ) ? $idx : null;
+	}
+
+	/** Do the rules that know a person or read a detail leave this text, standing alone, exactly as it is? */
+	public static function rules_leave( $s ) {
+		$kept       = self::$kept;
+		self::$kept = array();
+		self::$depth++;
+		try {
+			return self::prose_base( (string) $s ) === (string) $s;
+		} finally {
+			self::$depth--;
+			self::$kept = $kept;
+		}
+	}
+
+	/** What protect() set aside in the text being masked now: placeholder => original (for the second reader's map). */
+	public static function set_aside() {
+		return self::$kept;
+	}
+
 	/** Prose: every pass. */
 	public static function mask_prose( $s ) {
+		if ( self::app_phrase( $s ) ) {
+			return $s;
+		}
 		if ( 0 === self::$depth ) {
 			return self::guarded( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
 		}
@@ -2705,7 +3492,7 @@ class ZDZ_Privacy_View {
 		if ( preg_match( '/<(?:[a-z][a-z0-9]*)\b[^>]*>/i', $s ) && preg_match( '/<\/[a-z]/i', $s ) ) {
 			return self::mask_html( $s, false );   // HTML inside a field: its tags kept, its text masked across them
 		}
-		return self::strict_names( self::prose_base( $s ) );
+		return self::no_half_address( self::strict_names( self::prose_base( $s ) ) );
 	}
 
 	/** A team member's own name words, case-sensitive (a quiet field may hold "Alex"). */
@@ -2720,6 +3507,9 @@ class ZDZ_Privacy_View {
 
 	/** Quiet (machine fields and script code): known names, team names and e-mails only; ids, colours, URLs stay whole. */
 	public static function mask_quiet( $s ) {
+		if ( self::app_phrase( $s ) ) {
+			return $s;
+		}
 		if ( 0 === self::$depth ) {
 			return self::guarded( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
 		}
@@ -2728,10 +3518,11 @@ class ZDZ_Privacy_View {
 			return $s;
 		}
 		$coder = self::coder();
-		$t = method_exists( $coder, 'names_only' ) ? self::unmask_ordinary( $s, $coder->names_only( $s ) ) : $s;
-		$t = (string) preg_replace_callback( '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/iu', function ( $m ) {
+		// an e-mail address before the names: one coded inside it would leave the rest (letters only: a quote ends a string here)
+		$s = (string) preg_replace_callback( '/(?<![\p{L}\p{M}\p{N}._%+\-])[\p{L}\p{M}\p{N}._%+\-]++@[\p{L}\p{M}\p{N}.\-]+\.\p{L}{2,}/u', function ( $m ) {
 			return self::email( $m[0] );
-		}, $t );
+		}, $s );
+		$t = method_exists( $coder, 'names_only' ) ? self::unmask_ordinary( $s, $coder->names_only( $s ) ) : $s;
 		return self::staff_logins( self::staff_words( self::staff_full( self::from_codes( $t ) ) ), false );   // "@login" too (bare logins: prose only)
 	}
 
@@ -2781,7 +3572,13 @@ class ZDZ_Privacy_View {
 		if ( class_exists( 'ZDZ_Private' ) && method_exists( 'ZDZ_Private', 'own_names' ) ) {
 			$n = array_merge( $n, (array) ZDZ_Private::own_names() );   // the names the coder never codes
 		}
-		$n = array_merge( $n, (array) apply_filters( 'zdz_privacy_view_own_names', array() ) );
+		// A name an app gives here is set aside from EVERY rule. Not in a request for totals: there Charts gives its labels on
+		// this same filter, and a label is spared the guess and nothing else (ZDZ_Privacy_View_Figures).
+		foreach ( ZDZ_Privacy_View_Figures::request() ? array() : (array) apply_filters( 'zdz_privacy_view_own_names', array() ) as $given ) {
+			if ( is_string( $given ) ) {
+				$n[] = $given;
+			}
+		}
 		$n = array_values( array_unique( array_filter( array_map( 'trim', $n ), function ( $x ) {
 			return mb_strlen( $x ) >= 3;
 		} ) ) );
@@ -2803,14 +3600,50 @@ class ZDZ_Privacy_View {
 		return false;
 	}
 
+	/** This page's setting for the words a made-up customer's name starts with (test_mark()). */
+	const TEST_MARK_OPT = 'zdz_test_mark';
+
+	/**
+	 * The words a business starts a made-up customer's name with, so a test record is told from a real one: this page's
+	 * setting, else the mark the Estimates or the Agreements app is set to, else "Test Customer".
+	 */
+	public static function test_mark() {
+		foreach ( array( self::TEST_MARK_OPT, 'zest_test_fixture', 'zagr_test_fixture' ) as $o ) {
+			$m = self::clean_mark( function_exists( 'get_option' ) ? get_option( $o, '' ) : '' );
+			if ( '' !== $m ) {
+				return $m;
+			}
+		}
+		return 'Test Customer';
+	}
+
+	/**
+	 * A mark held to its shape: two to four words, four letters or more, at most 40 characters, letters, digits, "-" and
+	 * single spaces; else ''. Never one word: a customer whose name begins with it would count as made up.
+	 */
+	private static function clean_mark( $m ) {
+		$m = is_string( $m ) ? trim( (string) preg_replace( '/\s+/u', ' ', $m ) ) : '';
+		$n = substr_count( $m, ' ' ) + 1;
+		return $n >= 2 && $n <= 4 && preg_match( '/\A[\p{L}\p{N}][\p{L}\p{N} \-]{2,39}\z/u', $m ) && preg_match_all( '/\p{L}/u', $m ) >= 4 ? $m : '';
+	}
+
+	/** Does this customer's name start with that mark (whole words, any case)? */
+	public static function is_test_name( $name ) {
+		$mark = mb_strtolower( self::test_mark() );
+		$name = is_scalar( $name ) ? mb_strtolower( trim( (string) preg_replace( '/\s+/u', ' ', (string) $name ) ) ) : '';
+		return 0 === strpos( $name, $mark ) && 1 !== preg_match( '/\A[\p{L}\p{N}]/u', substr( $name, strlen( $mark ) ) );
+	}
+
 	/**
 	 * Marks a business uses for made-up records (a test project, a demo customer), kept exactly as written: never a
-	 * customer. None by default; a business adds its own on zdz_privacy_view_kept_marks. Each is two words or more, so
-	 * a single word that marks a test record can never let a real name through.
+	 * customer. The test customer's mark (test_mark()), and what a business adds on zdz_privacy_view_kept_marks. Each is two
+	 * words or more, so a single word that marks a test record can never let a real name through.
 	 */
 	private static function kept_marks() {
-		$out = array();
-		foreach ( (array) ( function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_kept_marks', array() ) : array() ) as $m ) {
+		$out  = array();
+		$more = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_privacy_view_kept_marks', array() ) : array();
+		foreach ( array_merge( array( self::test_mark() ), is_array( $more ) ? $more : array() ) as $m ) {
+			$m = is_scalar( $m ) ? $m : '';
 			$w = preg_split( '/\s+/u', trim( (string) $m ), -1, PREG_SPLIT_NO_EMPTY );
 			if ( count( $w ) >= 2 && count( $w ) <= 4 && mb_strlen( implode( ' ', $w ) ) <= 40 ) {
 				$out[] = $w;
@@ -2824,6 +3657,10 @@ class ZDZ_Privacy_View {
 		if ( ! is_string( $s ) || '' === $s ) {
 			return $s;
 		}
+		$aside = function ( $x ) { return self::hold( $x ); };
+		$s     = ZDZ_Privacy_View_Links::photo_numbers( $s, $aside );
+		$s     = ZDZ_Privacy_View_Links::take_out( $s, $aside );   // a text a key can still be read in is refused, never sent
+		$s     = self::hold_own_pictures( $s );
 		foreach ( self::kept_marks() as $words ) {
 			if ( false === stripos( $s, $words[0] ) ) {
 				continue;
@@ -3010,7 +3847,7 @@ class ZDZ_Privacy_View {
 	/** Already a pseudonym (a second pass over masked output leaves it as it is). */
 	public static function is_pseudonym( $s ) {
 		$s = trim( (string) $s );
-		return self::NAME_GONE === $s || '[private]' === $s || '[gate code sealed]' === $s
+		return self::NAME_GONE === $s || self::LINK_GONE === $s || '[private]' === $s || '[gate code sealed]' === $s
 			|| 1 === preg_match( '/^(?:Cust|Staff|Inv|Est|Photo|email|phone|street|[' . self::VIEW_ABC . '][' . strtolower( self::VIEW_ABC ) . ']{3})·[0-9A-Z]{4}[0-9A-Z_]$/u', $s );
 	}
 
@@ -3026,10 +3863,19 @@ class ZDZ_Privacy_View {
 		if ( 0 === self::$depth ) {
 			return self::guarded( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
 		}
+		self::$in_link++;   // whatever text a piece of it holds once decoded, this is a link, a path, a query or a token
+		try {
+			return self::machine_value( $v, $docs );
+		} finally {
+			self::$in_link--;
+		}
+	}
+
+	private static function machine_value( $v, $docs ) {
 		if ( is_string( $v ) && preg_match( '#^((?:[a-z][a-z0-9+.\-]*:)?//[^/?\#\s]+)(.*)$#is', $v, $um ) ) {
 			// a URL: its scheme and host are kept (a host is a site, not a person); the rest is read
 			// a link carries invoice numbers in its path or query ("?doc=1234"): any number the ledger knows is masked
-			return $um[1] . ( '' === $um[2] ? '' : self::doc_pass( self::mask_machine( $um[2], $docs ), $docs ) );
+			return $um[1] . ( '' === $um[2] ? '' : self::doc_pass( self::mask_machine( $um[2], $docs ), $docs, true ) );
 		}
 		$v = (string) $v;
 		if ( '' === trim( $v ) ) {
@@ -3084,9 +3930,11 @@ class ZDZ_Privacy_View {
 		// words inside it ("Alex_Quinn_Estimate.pdf", "AlexQuinn"): a file name, or a value with no digits -- never a random
 		// token (a key, a nonce: its capitals are not words)
 		$wordy = preg_match( '/\.[A-Za-z0-9]{2,5}$/', $d ) || ! preg_match( '/\d/', $d );
-		$t = ! $wordy ? $d : (string) preg_replace_callback( '/\p{Lu}\p{Ll}{2,}(?![\p{Ll}])/u', function ( $m ) {   // "AlexQuinn": both
-			return 'name' === self::word_class( $m[0] )['cls'] ? self::NAME_GONE : $m[0];
-		}, $d );
+		$spans = $wordy ? ZDZ_Privacy_View_Figures::label_spans( $d ) : array();   // (a totals reply's own labels are spared this guess too)
+		$t     = ! $wordy ? $d : (string) preg_replace_callback( '/\p{Lu}\p{Ll}{2,}(?![\p{Ll}])/u', function ( $m ) use ( $spans ) {   // "AlexQuinn": both
+			list( $w, $at ) = $m[0];
+			return 'name' === self::word_class( $w )['cls'] && ! ZDZ_Privacy_View_Figures::in_spans( $spans, $at, $at + strlen( $w ) ) ? self::NAME_GONE : $w;
+		}, $d, -1, $count, PREG_OFFSET_CAPTURE );
 		if ( $t !== $d ) {
 			$v = $t;
 		}
@@ -3099,7 +3947,7 @@ class ZDZ_Privacy_View {
 		}
 		// a path or query ("/x?doc=1234"): numbers the ledger knows are masked in it, as in a full link
 		$linkish = (bool) preg_match( '#^/[^/\s]|^[^\s]*\?[^\s]*=#', $v );
-		return $docs ? self::doc_pass( self::mask_quiet( $v ), $linkish ) : self::mask_quiet( $v );
+		return $docs ? self::doc_pass( self::mask_quiet( $v ), $linkish, $linkish ) : self::mask_quiet( $v );
 	}
 
 	/** JavaScript code: the text inside its string literals (those with a space in them: words people read). */
@@ -3173,23 +4021,38 @@ class ZDZ_Privacy_View {
 
 	/** A value by its key. Objects stay objects (stdClass), arrays stay arrays. */
 	public static function mask_value( $v, $key = '' ) {
-		if ( is_object( $v ) ) {
-			$out = new stdClass();
-			foreach ( get_object_vars( $v ) as $k => $x ) {
-				$nk = self::mask_key( (string) $k );
-				$out->{$nk} = self::mask_value( $x, (string) $k );
+		if ( is_string( $v ) && ZDZ_Privacy_View_Figures::in_scope() ) {
+			// one of the chat's own answers made of totals, exactly as it came: its figures hold for this text alone
+			$figs = ZDZ_Privacy_View_Figures::for_text( self::unprotect( $v ), function () use ( $v, $key ) { return self::mask_value( $v, $key ); } );
+			if ( null !== $figs ) {
+				return $figs;
 			}
-			return $out;
+		}
+		if ( is_object( $v ) ) {
+			$walk = function () use ( $v ) {
+				$out = new stdClass();
+				foreach ( get_object_vars( $v ) as $k => $x ) {
+					$nk         = self::masked_key( (string) $k );
+					$out->{$nk} = self::mask_value( $x, (string) $k );
+				}
+				return $out;
+			};
+			// the account's own words (its note, its order) come back as it wrote them: the second reader does not read them
+			return ZDZ_Privacy_View_Net::is_own( $v ) ? ZDZ_Privacy_View_Net::off( $walk ) : $walk();
 		}
 		if ( is_array( $v ) ) {
 			$out = array();
 			foreach ( $v as $k => $x ) {
-				$out[ is_string( $k ) ? self::mask_key( $k ) : $k ] = self::mask_value( $x, is_string( $k ) ? $k : $key );
+				$out[ is_string( $k ) ? self::masked_key( $k ) : $k ] = self::mask_value( $x, is_string( $k ) ? $k : $key );
 			}
 			return $out;
 		}
 		if ( null === $v || is_bool( $v ) ) {
 			return $v;
+		}
+		if ( ZDZ_Privacy_View_Net::is_page( $key ) ) {
+			// a whole page in one field: the rules alone read it, as they read the same page at its own address
+			return ZDZ_Privacy_View_Net::off( function () use ( $v, $key ) { return self::mask_value( $v, $key ); } );
 		}
 		$kind = self::key_kind( $key );
 		$s    = (string) $v;
@@ -3199,9 +4062,17 @@ class ZDZ_Privacy_View {
 		if ( 'name' === $kind && self::own_field( $s ) ) {
 			return $v;   // the account's own first or last name, as a whole field ("userFirstName")
 		}
+		if ( 'name' === $kind && 1 === preg_match( '/\A(?:you|your administrator)\z/i', trim( $s ) ) ) {
+			return $v;   // the words an app writes for the account itself and for its administrator ("sent_to_name": "your administrator")
+		}
 		if ( '' === trim( $s ) || self::is_pseudonym( $s ) || preg_match( '/^[\x{E010}-\x{E8FF}\s.,\-]+$/u', $s )
 			|| preg_match( '/^#[0-9A-Fa-f]{3,8}$|^(?=[0-9]*[A-Fa-f])[0-9A-Fa-f]{6}$|^(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)\/[A-Za-z_\/\-+0-9]+$|^UTC$/', trim( $s ) ) ) {
 			return $v;   // empty, already a pseudonym, or only the business's / the account's own name
+		}
+		// a list's sealed place ("cursor") is one run of 60 to 200 letters, digits, - and _. Only a value of exactly that
+		// shape under exactly that key is kept whole, as a nonce is, or the next page could not be asked for
+		if ( is_string( $v ) && 'cursor' === self::norm_key( $key ) && 1 === preg_match( '/\A[A-Za-z0-9_\-]{60,200}\z/', $s ) ) {
+			return $v;
 		}
 		// a whole value that is a team member's login or display name, in any case, is their
 		// pseudonym whatever the key ("name": "jdoe" -- WordPress's display name is the login by default)
@@ -3222,28 +4093,29 @@ class ZDZ_Privacy_View {
 				}
 				return is_string( $v ) && preg_match( '/\p{L}/u', $s ) ? self::customer( $s ) : $v;
 			case 'email':
-				return false !== strpos( $s, '@' ) ? self::email( $s ) : ( is_string( $v ) ? self::mask_prose( $s ) : $v );
+				return false !== strpos( $s, '@' ) ? self::email( $s ) : ( is_string( $v ) ? self::field_prose( $s, $key ) : $v );
 			case 'phone':
-				return strlen( preg_replace( '/\D+/', '', $s ) ) >= 7 ? self::phone( $s ) : $v;
+				// (a phone or document field with something else in it is read as text, never sent as it is)
+				return strlen( preg_replace( '/\D+/', '', $s ) ) >= 7 ? self::phone( $s ) : ( is_string( $v ) ? self::field_prose( $s, $key ) : $v );
 			case 'street':
 				return is_string( $v ) ? self::street( $s ) : $v;
 			case 'doc:invoice':
 			case 'doc:estimate':
-				return preg_match( '/\d/', $s ) ? self::doc( substr( $kind, 4 ), preg_replace( '/[^\d]/', '', $s ) ) : $v;
+				return preg_match( '/\d/', $s ) ? self::doc( substr( $kind, 4 ), preg_replace( '/[^\d]/', '', $s ) ) : ( is_string( $v ) ? self::field_prose( $s, $key ) : $v );
 			case 'login':
 				// a team member's login is their pseudonym, like their name
 				$lg = self::staff_names()['logins'] ?? array();
 				if ( isset( $lg[ strtolower( trim( $s ) ) ] ) ) {
 					return self::staff( $lg[ strtolower( trim( $s ) ) ] );
 				}
-				return is_string( $v ) ? self::mask_prose( $s ) : $v;
+				return is_string( $v ) ? self::field_prose( $s, $key ) : $v;
 			case 'initials':
 				$ini = self::staff_names()['initials'];
 				$u   = strtoupper( trim( $s ) );
 				if ( isset( $ini[ $u ] ) ) {
 					return self::staff( $ini[ $u ] );
 				}
-				return is_string( $v ) ? self::mask_prose( $s ) : $v;
+				return is_string( $v ) ? self::field_prose( $s, $key ) : $v;
 		}
 		// a whole value that is an invoice or estimate number the ledger knows is a document pseudonym under a key that
 		// names a document ("number": "1234", "job_invoice": 1234, "reference") -- text or number; under any
@@ -3259,17 +4131,34 @@ class ZDZ_Privacy_View {
 			return $v;   // a number in any other field: an amount, a count, an id
 		}
 		if ( 'id' === $kind ) {
-			return self::mask_machine( $v, false );   // an id is never read as an invoice or estimate number (a chat session id can equal one)
+			return self::field_machine( $v, false );   // an id is never read as an invoice or estimate number (a chat session id can equal one)
 		}
 		// a machine value (a URL, a state) or a token-like string (no spaces, 16+ characters, digits in it: a key, a
 		// nonce, a hash): known names, team, e-mails and invoice numbers only, so it is not broken
 		if ( 'machine' === $kind || ( strlen( $v ) >= 16 && ! preg_match( '/\s/', $v ) && preg_match_all( '/\d/', $v ) >= 2 && preg_match( '/^[A-Za-z0-9+\/=_\-.:?&%#~]+$/', $v ) ) ) {
-			return self::mask_machine( $v );
+			return self::field_machine( $v, true );
 		}
 		if ( preg_match( '#^(?:[a-z][a-z0-9+.\-]*:)?//\S+$|^/[^/\s]\S*$#i', trim( $v ) ) ) {
-			return self::mask_machine( $v );   // a link in any field: read as a link
+			return self::field_machine( $v, true );   // a link in any field: read as a link
 		}
-		return self::mask_prose( $v );
+		return self::field_prose( $v, $key );
+	}
+
+	/** A field's free text; in a reply the second reader checks, a stand-in for it until the reply is whole. */
+	private static function field_prose( $s, $key ) {
+		if ( ! ZDZ_Privacy_View_Net::active() ) {
+			return self::mask_prose( $s );
+		}
+		return ZDZ_Privacy_View_Net::hold( ZDZ_Privacy_View_Net::off( function () use ( $s ) { return self::mask_prose( $s ); } ), $key );
+	}
+
+	/** A field's machine value: never free text, so never the second reader's. */
+	private static function field_machine( $v, $docs ) {
+		return ZDZ_Privacy_View_Net::active() ? ZDZ_Privacy_View_Net::off( function () use ( $v, $docs ) { return self::mask_machine( $v, $docs ); } ) : self::mask_machine( $v, $docs );
+	}
+
+	private static function masked_key( $k ) {
+		return ZDZ_Privacy_View_Net::active() ? ZDZ_Privacy_View_Net::off( function () use ( $k ) { return self::mask_key( $k ); } ) : self::mask_key( $k );
 	}
 
 	/** A key that is a name, a phone or a document number (a map by customer) is masked; an identifier key is left alone. */
@@ -3284,10 +4173,16 @@ class ZDZ_Privacy_View {
 		return preg_match( '/^[a-zA-Z0-9_\-]*$/', $k ) && ! preg_match( '/@/', $k ) && ( strtolower( $k ) === $k || preg_match( '/^[a-z]+(?:[A-Z][a-z0-9]*)+$/', $k ) ) ? $k : self::mask_prose( $k );
 	}
 
+	/** One whole reply, masked; when it is the chat's and carries answers made of totals, with their figures in reach. */
+	private static function with_chat_figures( $fn, array $args ) {
+		$figs = ZDZ_Privacy_View_Figures::chat_entries();
+		return null === $figs ? self::guarded( $fn, $args ) : ZDZ_Privacy_View_Figures::scoped( $figs, function () use ( $fn, $args ) { return self::guarded( $fn, $args ); } );
+	}
+
 	/** JSON text in, masked JSON text out, same shape. Not JSON: null (the caller refuses or treats it as text). */
 	public static function mask_json_text( $json ) {
 		if ( 0 === self::$depth ) {
-			return self::guarded( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
+			return self::with_chat_figures( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
 		}
 		$trim = trim( (string) $json );
 		if ( '' === $trim ) {
@@ -3378,7 +4273,7 @@ class ZDZ_Privacy_View {
 			$kinds[ $i ] = 'text';
 			$texts[ $i ] = '' === $p ? '' : self::prose_base( html_entity_decode( $p, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 		}
-		$texts = self::names_batched( $texts, $kinds );
+		$texts = array_map( array( __CLASS__, 'no_half_address' ), self::names_batched( $texts, $kinds ) );
 		foreach ( $parts as $i => $p ) {
 			if ( 'text' !== $kinds[ $i ] || '' === $p ) {
 				continue;
@@ -3392,11 +4287,13 @@ class ZDZ_Privacy_View {
 		if ( ! $banner ) {
 			return $out;
 		}
-		$bar = '<div id="' . self::BANNER_ID . '" role="status" style="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;'
-			. 'background:var(--sys-danger,currentColor);color:var(--sys-on-danger,inherit);font:600 13px/1.6 system-ui,sans-serif;'
-			. 'text-align:center;padding:4px 8px;pointer-events:none">' . esc_html( self::banner_text() ) . '</div>'
+		// always one line, so that its height is the one the page is told; dark words on the theme's red, white ones where a
+		// theme's red is black (sunlight), and the same two colours on a page that carries no theme (wp-admin)
+		$bar = '<div id="' . self::BANNER_ID . '" role="status" style="position:fixed;left:0;right:0;bottom:0;z-index:2147483647;box-sizing:border-box;height:' . self::BANNER_PX . 'px;'
+			. 'background:var(--sys-danger,#EF4444);color:var(--sys-on-danger,#0F172A);font:600 13px/' . ( self::BANNER_PX - 8 ) . 'px system-ui,sans-serif;'
+			. 'text-align:center;padding:4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none">' . esc_html( self::banner_text() ) . '</div>'
 			// controls the account may not use are not drawn for it (the server refuses each of them anyway)
-			. '<style id="' . self::BANNER_ID . '-css">' . implode( ',', self::hidden_controls() ) . '{display:none!important}</style>';
+			. '<style id="' . self::BANNER_ID . '-css">:root{--zdz-pv-band:' . self::BANNER_PX . 'px}:root[data-theme="sunlight"]{--sys-on-danger:var(--ref-gray-0,#FFFFFF)}' . implode( ',', self::hidden_controls() ) . '{display:none!important}</style>';
 		return preg_match( '/<body\b[^>]*>/i', $out ) ? (string) preg_replace( '/(<body\b[^>]*>)/i', '$1' . $bar, $out, 1 ) : $out;
 	}
 
@@ -3604,7 +4501,20 @@ class ZDZ_Privacy_View {
 
 	public static function mask_response( $buffer, $content_type = '' ) {
 		if ( 0 === self::$depth ) {
-			return self::guarded( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
+			if ( ! ZDZ_Privacy_View_Figures::reply_due() ) {
+				return self::with_chat_figures( __FUNCTION__, func_get_args() );   // the business's own names, addresses and the account's own name are set aside first
+			}
+			// the one reply of a request for totals: worked out here, for THIS reply, and forgotten when it has been masked
+			// (the own names too: they are read again without the labels Charts gives on the same filter)
+			$args      = func_get_args();
+			self::$own = null;
+			try {
+				ZDZ_Privacy_View_Figures::begin( $buffer );
+				return self::guarded( __FUNCTION__, $args );
+			} finally {
+				self::$own = null;
+				ZDZ_Privacy_View_Figures::end();
+			}
 		}
 		$ct = strtolower( (string) $content_type );
 		if ( strlen( (string) $buffer ) > self::MAX_BYTES ) {
@@ -3618,7 +4528,13 @@ class ZDZ_Privacy_View {
 		}
 		$trim = ltrim( (string) $buffer );
 		if ( '' !== $trim && ( false !== strpos( $ct, 'json' ) || '{' === $trim[0] || '[' === $trim[0] ) ) {
-			$j = self::mask_json_text( $trim );
+			$j = null;
+			ZDZ_Privacy_View_Net::begin();   // (does nothing unless this is a reply the second reader checks)
+			try {
+				$j = self::mask_json_text( $trim );
+			} finally {
+				$j = ZDZ_Privacy_View_Net::end( $j );
+			}
 			if ( null !== $j ) {
 				return self::no_uploads( $j );
 			}
@@ -3644,14 +4560,8 @@ class ZDZ_Privacy_View {
 	 * Photos reach the account only through ?zdz_media= (ZDZ_User_Media::serve), which decides placeholder or not.
 	 */
 	public static function no_uploads( $s ) {
-		$s = (string) $s;
-		$base = '/wp-content/uploads';
-		if ( function_exists( 'wp_get_upload_dir' ) ) {
-			$p = (string) parse_url( (string) ( wp_get_upload_dir()['baseurl'] ?? '' ), PHP_URL_PATH );
-			if ( '' !== trim( $p, '/' ) ) {
-				$base = '/' . trim( $p, '/' );
-			}
-		}
+		$s    = ZDZ_Privacy_View_Links::own_photo_addresses( (string) $s );   // on every reply, whatever its kind
+		$base = self::uploads_base();
 		$segs = array_values( array_filter( explode( '/', $base ), 'strlen' ) );
 		if ( ! $segs || false === stripos( $s, end( $segs ) ) ) {
 			return $s;
@@ -3675,6 +4585,31 @@ class ZDZ_Privacy_View {
 	public static function gone_url() {
 		$p = function_exists( 'get_template_directory_uri' ) ? (string) parse_url( (string) get_template_directory_uri(), PHP_URL_PATH ) : '';
 		return '' !== $p ? rtrim( $p, '/' ) . '/assets/images/pv-photo-hidden.svg' : self::UPLOAD_GONE;
+	}
+
+	/** Where uploads are on this site, as a path: "/wp-content/uploads" unless the site keeps them elsewhere. */
+	private static function uploads_base() {
+		$p = function_exists( 'wp_get_upload_dir' ) ? trim( (string) parse_url( (string) ( wp_get_upload_dir()['baseurl'] ?? '' ), PHP_URL_PATH ), '/' ) : '';
+		return '' !== $p ? '/' . $p : '/wp-content/uploads';
+	}
+
+	/**
+	 * The addresses of the business's own pictures, set aside whole before anything reads the text: a logo's file name
+	 * often holds the business's name, a number or an "@", and a pass that changed it would leave a grey box in its place.
+	 * The exact addresses only; nothing longer.
+	 */
+	private static function hold_own_pictures( $s ) {
+		$base = self::uploads_base();
+		if ( false === stripos( $s, $base ) && false === stripos( $s, str_replace( '/', '\\/', $base ) ) ) {
+			return $s;
+		}
+		foreach ( array_keys( self::company_uploads( $base ) ) as $path ) {
+			// each slash as it is, or escaped as JSON writes it
+			$rx = implode( '(?:\\\\)?/', array_map( function ( $x ) { return preg_quote( $x, '#' ); }, explode( '/', $path ) ) );
+			$r  = preg_replace_callback( '#' . $rx . '(?![\p{L}\p{N}._~%@+\-/\\\\])#iu', function ( $m ) { return self::hold( $m[0] ); }, $s );
+			$s  = null === $r ? $s : $r;
+		}
+		return $s;
 	}
 
 	/** The business's own pictures under the uploads folder (logos, site icon), as lower-case paths. */
@@ -3760,7 +4695,7 @@ class ZDZ_Privacy_View {
 			if ( isset( $rot[ $o ] ) ) {
 				$r = imagerotate( $img, $rot[ $o ], 0 );
 				if ( $r ) {
-					imagedestroy( $img );
+					unset( $img );
 					$img = $r;
 				}
 			}
@@ -3773,24 +4708,44 @@ class ZDZ_Privacy_View {
 		$out = imagecreatetruecolor( $nw, $nh );
 		imagefill( $out, 0, 0, imagecolorallocate( $out, 255, 255, 255 ) );   // a transparent PNG on white
 		imagecopyresampled( $out, $img, 0, 0, 0, 0, $nw, $nh, $w, $h );
-		imagedestroy( $img );
+		unset( $img );
 		ob_start();
 		imagejpeg( $out, null, 85 );
 		$bytes = (string) ob_get_clean();
-		imagedestroy( $out );
+		unset( $out );
 		return 0 === strpos( $bytes, "\xFF\xD8" ) ? $bytes : '';
 	}
 
-	/** A placeholder the size and shape of the photo: its date and a photo pseudonym, nothing else. */
+	/** A placeholder the size and shape of the photo: its date and a photo pseudonym, nothing else. The words are short lines
+	 *  in the middle, inside the square a tile shows of the picture, so they are never cut off. */
 	public static function photo_placeholder( $width, $height, $date = '', $media_id = 0 ) {
-		$w = max( 40, min( 4000, (int) $width ?: 800 ) );
-		$h = max( 40, min( 4000, (int) $height ?: 600 ) );
-		$label = ( function_exists( '__' ) ? __( 'Photo hidden', 'zorderz' ) : 'Photo hidden' ) . ( preg_match( '/^\d{4}-\d{2}-\d{2}/', (string) $date ) ? ' · ' . substr( (string) $date, 0, 10 ) : '' )
-			. ' · ' . self::tag( 'Photo' ) . self::code( 'photo', 'm' . (int) $media_id );
-		$fs = max( 10, (int) round( min( $w, $h ) / 14 ) );
+		$w     = max( 40, min( 4000, (int) $width ?: 800 ) );
+		$h     = max( 40, min( 4000, (int) $height ?: 600 ) );
+		$day   = preg_match( '/^\d{4}-\d{2}-\d{2}/', (string) $date ) ? substr( (string) $date, 0, 10 ) : '';
+		$lines = array_values( array_filter( array( function_exists( '__' ) ? (string) __( 'Photo hidden', 'zorderz' ) : 'Photo hidden', $day, self::tag( 'Photo' ) . self::code( 'photo', 'm' . (int) $media_id ) ), 'strlen' ) );
+		$side  = min( $w, $h );
+		$long  = max( array_map( function ( $l ) { return mb_strlen( $l, 'UTF-8' ); }, $lines ) );
+		// about 0.62 em a character: the words keep to four fifths of the square's width and three fifths of its height
+		$fs    = max( 6, (int) floor( min( $side * 0.8 / ( 0.62 * $long ), $side * 0.6 / ( 1.25 * count( $lines ) ), $side / 9 ) ) );
+		$lh    = (int) round( $fs * 1.25 );
+		$top   = $h / 2 - ( count( $lines ) - 1 ) * $lh / 2;
+		$text  = '';
+		foreach ( $lines as $i => $line ) {
+			$text .= '<text x="50%" y="' . round( $top + $i * $lh, 1 ) . '" dominant-baseline="middle" text-anchor="middle" '
+				. 'font-family="system-ui,sans-serif" font-size="' . $fs . '" fill="#111827">' . htmlspecialchars( $line, ENT_QUOTES, 'UTF-8' ) . '</text>';
+		}
 		return '<svg xmlns="http://www.w3.org/2000/svg" width="' . $w . '" height="' . $h . '" viewBox="0 0 ' . $w . ' ' . $h . '">'
-			. '<rect width="100%" height="100%" fill="#9ca3af"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" '
-			. 'font-family="system-ui,sans-serif" font-size="' . $fs . '" fill="#111827">' . htmlspecialchars( $label, ENT_QUOTES, 'UTF-8' ) . '</text></svg>';
+			. '<title>' . htmlspecialchars( implode( ' · ', $lines ), ENT_QUOTES, 'UTF-8' ) . '</title><rect width="100%" height="100%" fill="#9ca3af"/>' . $text . '</svg>';
+	}
+
+	/** The day a photo was taken, as the lists beside it say; the day it came in where that is not known. */
+	public static function photo_day( array $row ) {
+		foreach ( array( 'captured_at', 'created_at' ) as $k ) {
+			if ( preg_match( '/^[1-9]\d{3}-\d{2}-\d{2}/', (string) ( $row[ $k ] ?? '' ), $m ) ) {
+				return $m[0];
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -3816,7 +4771,7 @@ class ZDZ_Privacy_View {
 			}
 		}
 		$dim = ( 0 === strpos( (string) $mime, 'image/' ) && function_exists( 'getimagesize' ) ) ? @getimagesize( (string) $path ) : false;   // phpcs:ignore
-		$svg = self::photo_placeholder( $dim ? $dim[0] : 800, $dim ? $dim[1] : 600, (string) ( $row['created_at'] ?? '' ), (int) ( $row['id'] ?? 0 ) );
+		$svg = self::photo_placeholder( $dim ? $dim[0] : 800, $dim ? $dim[1] : 600, self::photo_day( $row ), (int) ( $row['id'] ?? 0 ) );
 		while ( ob_get_level() > 0 ) {
 			ob_end_clean();
 		}
@@ -4054,11 +5009,11 @@ class ZDZ_Privacy_View {
 		$q    = isset( $_GET['pv'] ) ? trim( (string) wp_unslash( $_GET['pv'] ) ) : '';   // phpcs:ignore
 		$hits = '' !== $q ? self::lookup( $q ) : null;
 		echo '<div class="wrap"><h1>' . esc_html__( 'Privacy View', 'zorderz' ) . '</h1>';
-		echo '<p>' . esc_html__( 'An account with Privacy View on (ticked on its user profile by an administrator) sees pseudonyms instead of customer details, team members\' names and invoice numbers, reaches only the chat and Ai usage, and cannot change anything. Paste a pseudonym from a report to see what it stands for.', 'zorderz' ) . '</p>';
+		echo '<p>' . esc_html__( 'An account with Privacy View on (ticked on its user profile by an administrator) sees pseudonyms instead of customer details, team members\' names and invoice numbers. It reaches only the chat, Ai usage and what an app opens to it, and changes nothing but test records of its own. Paste a pseudonym from a report to see what it stands for.', 'zorderz' ) . '</p>';
 		echo '<form method="get"><input type="hidden" name="page" value="' . esc_attr( self::PAGE ) . '"><input type="text" name="pv" value="' . esc_attr( $q ) . '" placeholder="Bcdf·7K3QX" class="regular-text"> <button class="button">' . esc_html__( 'Look up', 'zorderz' ) . '</button></form>';
 		if ( null !== $hits ) {
 			if ( ! $hits ) {
-				echo '<p>' . esc_html__( 'No match. Check the spelling (the last character is a check character). E-mails, phones and streets are not kept to look up: find them on the customer\'s record.', 'zorderz' ) . '</p>';
+				echo '<p>' . esc_html__( 'No match. Check the spelling (the last character is a check character). Emails, phones and streets are not kept to look up: find them on the customer\'s record.', 'zorderz' ) . '</p>';
 			} else {
 				echo '<ul>';
 				foreach ( $hits as $h ) {
@@ -4071,10 +5026,47 @@ class ZDZ_Privacy_View {
 		echo '<h2>' . esc_html__( 'Accounts with Privacy View on', 'zorderz' ) . '</h2>';
 		echo $users ? '<ul>' . implode( '', array_map( function ( $u ) { return '<li>' . esc_html( $u->display_name ) . '</li>'; }, $users ) ) . '</ul>' : '<p>' . esc_html__( 'None.', 'zorderz' ) . '</p>';   // phpcs:ignore -- escaped per item
 		self::render_dm_partner();
+		if ( class_exists( 'ZDZ_Passkey' ) && method_exists( 'ZDZ_Passkey', 'render_admin' ) ) {
+			ZDZ_Passkey::render_admin();   // which account's sign-in needs a passkey, and its passkeys
+		}
+		ZDZ_Privacy_View_Level::render();
+		ZDZ_Privacy_View_Net::render();
+		if ( class_exists( 'ZDZ_Privacy_Asks' ) && method_exists( 'ZDZ_Privacy_Asks', 'render_admin' ) ) {
+			ZDZ_Privacy_Asks::render_admin();   // the record of asks to see a photo, with Take back
+		}
+		self::render_test_mark();
 		if ( class_exists( 'ZDZ_Privacy_View_Gate_File' ) ) {
 			ZDZ_Privacy_View_Gate_File::render();   // the optional must-use file: where it stands, and the buttons
 		}
 		echo '</div>';
+	}
+
+	/** The words a made-up customer's name starts with: this page's field for test_mark(). Empty: the apps' own setting. */
+	private static function render_test_mark() {
+		$said = '';
+		if ( 'POST' === ( $_SERVER['REQUEST_METHOD'] ?? '' ) && isset( $_POST['zdz_pv_test_mark'] ) && function_exists( 'check_admin_referer' ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only compared with the literal 'POST'
+			check_admin_referer( 'zdz_pv_test_mark' );
+			$typed = is_string( $_POST['zdz_pv_test_mark'] ) ? sanitize_text_field( wp_unslash( $_POST['zdz_pv_test_mark'] ) ) : '';
+			$mark  = self::clean_mark( $typed );
+			if ( '' === $typed ) {
+				delete_option( self::TEST_MARK_OPT );
+				$said = __( 'Cleared.', 'zorderz' );
+			} elseif ( '' === $mark ) {
+				$said = __( 'Not saved: use two to four words, at most 40 characters, with letters, digits, spaces and "-" only.', 'zorderz' );
+			} else {
+				update_option( self::TEST_MARK_OPT, $mark, false );
+				$said = __( 'Saved.', 'zorderz' );
+			}
+		}
+		echo '<h2>' . esc_html__( 'Test records', 'zorderz' ) . '</h2>';
+		echo '<p>' . esc_html__( 'A customer whose name starts with these words is made up. The apps that let an account in Privacy View make a record of its own (an estimate, a receipt) make only such records, and these words are the one name the account is sent as written.', 'zorderz' ) . '</p>';
+		if ( '' !== $said ) {
+			echo '<div class="notice notice-info inline"><p>' . esc_html( $said ) . '</p></div>';
+		}
+		echo '<form method="post">';
+		wp_nonce_field( 'zdz_pv_test_mark' );
+		echo '<label>' . esc_html__( 'A test customer\'s name starts with', 'zorderz' ) . ' <input type="text" name="zdz_pv_test_mark" maxlength="40" value="' . esc_attr( self::clean_mark( get_option( self::TEST_MARK_OPT, '' ) ) ) . '" placeholder="' . esc_attr( self::test_mark() ) . '"></label> ';
+		echo '<button class="button">' . esc_html__( 'Save', 'zorderz' ) . '</button></form>';
 	}
 
 	/* ================================================================== the one person it may message */
@@ -4101,17 +5093,24 @@ class ZDZ_Privacy_View {
 	}
 
 	private static function render_dm_partner() {
+		$said = '';
 		if ( 'POST' === ( $_SERVER['REQUEST_METHOD'] ?? '' ) && isset( $_POST['zdz_pv_dm_to'] ) && function_exists( 'check_admin_referer' ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only compared with the literal 'POST'
 			check_admin_referer( 'zdz_pv_dm_to' );
 			$to = (int) $_POST['zdz_pv_dm_to'];
 			if ( 0 === $to || self::dm_partner_ok( $to ) ) {
 				update_option( self::DM_OPTION, $to, false );
+				$said = __( 'Saved.', 'zorderz' );
+			} else {
+				$said = __( 'Not saved: that person cannot be chosen.', 'zorderz' );
 			}
 		}
 		$now    = self::dm_partner();
 		$admins = function_exists( 'get_users' ) ? get_users( array( 'capability' => 'manage_options', 'fields' => array( 'ID', 'display_name' ) ) ) : array();
 		echo '<h2>' . esc_html__( 'Who it may message', 'zorderz' ) . '</h2>';
-		echo '<p>' . esc_html__( 'A Privacy View account may send a direct message to one administrator only, and read only that conversation (customer details hidden). Nobody: messaging stays closed to it.', 'zorderz' ) . '</p>';
+		echo '<p>' . esc_html__( 'A Privacy View account may send a direct message to one administrator only, and read only that conversation (customer details hidden). The same administrator gets its asks to see a photo and is the only one who can allow them. Nobody: messaging and asking stay closed to it.', 'zorderz' ) . '</p>';
+		if ( '' !== $said ) {
+			echo '<div class="notice notice-info inline"><p>' . esc_html( $said ) . '</p></div>';
+		}
 		echo '<form method="post">';
 		if ( function_exists( 'wp_nonce_field' ) ) {
 			wp_nonce_field( 'zdz_pv_dm_to' );

@@ -63,7 +63,7 @@ class ZCC_Ai {
 	public static function unclear_lines( array $invoices ): array {
 		$out = [];
 		foreach ( $invoices as $inv ) {
-			foreach ( (array) ( $inv['lines'] ?? [] ) as $line ) {
+			foreach ( ZCC_Goods::lines( $inv, 'costs', ZCC_Material_Cost::invoice_day( $inv ) ) as $line ) {
 				if ( ! is_array( $line ) || abs( (float) ( $line['amount'] ?? 0 ) ) <= 0.005 ) {
 					continue;
 				}

@@ -14,8 +14,6 @@
  *     not go are put back in front, and one that has not gone can be dropped;
  *   - the lists read only the columns they need: never the typed words.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

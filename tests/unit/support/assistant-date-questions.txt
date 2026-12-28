@@ -1,0 +1,73 @@
+# Whole questions, read the same way. Marville is a town of the business; it sells lamps, shelves, and tables.
+Which accepted estimates were never invoiced? | -
+Which accepted estimates for June Example were never invoiced? | -
+Which accepted estimates for April Doe were never invoiced? | -
+Did Mrs. March accept an estimate we never invoiced? | -
+Accepted estimates on March Lane never invoiced | -
+Accepted estimates at 2025 Sample Ave never invoiced | -
+Accepted estimates over $2000 never invoiced | -
+Accepted estimates over 2000 dollars never invoiced | -
+Accepted estimates under 2025 dollars never invoiced | -
+Is estimate 2025 accepted and not invoiced? | -
+Accepted estimates 1001, 1002 and 1003, never invoiced? | -
+Accepted estimates in Marville never invoiced | -
+Which accepted estimates from Marville have no invoice? | -
+Accepted estimates for 12 lamps or more never invoiced | -
+Accepted estimates for 1/2 inch buttons never invoiced | -
+Accepted estimates for 3/4 yard of linen never invoiced | -
+Accepted estimates of 24 x 36 tables never invoiced | -
+Accepted estimates for same day service never invoiced | -
+Accepted estimates net 30 days never invoiced | -
+Accepted estimates by month never invoiced | -
+How many accepted estimates per week are never invoiced? | -
+Which accepted estimates need to be invoiced this week? | -
+Accepted estimates that should be invoiced by Friday | -
+Which accepted estimates do we have to bill before the end of the month? | -
+Which estimates are accepted right now and not invoiced? | -
+Which accepted estimates are still not invoiced as of today? | -
+Today's list of accepted estimates with no invoice | -
+Which accepted estimates may never have been invoiced? | -
+May I see the accepted estimates with no invoice? | -
+Which accepted estimates may we have missed to invoice? | -
+Accepted estimates with a 50/50 deposit never invoiced | -
+Accepted estimates in the 5th floor job never invoiced | -
+Accepted estimates sold by April never invoiced | -
+Accepted estimates from the second visit never invoiced | -
+Show me the last 5 accepted estimates never invoiced | -
+Top 10 accepted estimates never invoiced | -
+The 3 biggest accepted estimates never invoiced | -
+Accepted estimates since the customer signed, never invoiced | -
+Estimates accepted today with no invoice | 2026-06-15 2026-06-15
+Today's accepted estimates with no invoice | 2026-06-15 2026-06-15
+Yesterday's accepted estimates with no invoice | 2026-06-14 2026-06-14
+May's accepted estimates with no invoice | 2026-05-01 2026-05-31
+May accepted estimates with no invoice | 2026-05-01 2026-05-31
+June 5th estimates accepted and never invoiced | 2026-06-05 2026-06-05
+Since June 5th estimates accepted but never invoiced | 2026-06-05 2026-06-15
+Accepted estimates since June 5 on Sample Drive never invoiced | 2026-06-05 2026-06-15
+Accepted estimates in 2025 for Sample Court never invoiced | 2025-01-01 2025-12-31
+Accepted estimates in Marville since June 5 never invoiced | 2026-06-05 2026-06-15
+Accepted estimates over $500 since June 5 never invoiced | 2026-06-05 2026-06-15
+Accepted estimates since June 5 over $500 never invoiced | 2026-06-05 2026-06-15
+Accepted estimates between June 1 and June 10 and over 5k never invoiced | 2026-06-01 2026-06-10
+Accepted estimates in May (12 estimates) never invoiced | 2026-05-01 2026-05-31
+Accepted estimates of 2025 never invoiced | 2025-01-01 2025-12-31
+2025 accepted estimates never invoiced | 2025-01-01 2025-12-31
+Accepted estimates 2025 never invoiced | 2025-01-01 2025-12-31
+Accepted Estimates For June Never Invoiced | 2026-06-01 2026-06-15
+ACCEPTED ESTIMATES SINCE JUNE 5 NEVER INVOICED | 2026-06-05 2026-06-15
+Accepted estimates in the last 30 never invoiced | F
+This week I want to invoice the accepted estimates. Which are they? | F
+We meet on 6/12, which accepted estimates have no invoice? | F
+I am off until Monday, which accepted estimates have no invoice? | F
+Installed in May, accepted, and never invoiced | F
+Estimates accepted in April and never invoiced in May | F
+Estimates accepted in April but invoiced in May | F
+Accepted estimates that customers approved in April, May, or June, never invoiced | 2026-04-01 2026-06-15
+Which accepted lamp estimates from May have no invoice? | 2026-05-01 2026-05-31
+Which accepted 14 day table estimates have no invoice? | -
+Accepted estimates in April & May never invoiced | 2026-04-01 2026-05-31
+Which quotes accepted in April and May have not been billed yet? | F
+Estimates accepted in May that are still not invoiced in June | F
+Estimates accepted in May, still not invoiced today | 2026-05-01 2026-05-31
+Estimates accepted since May, not invoiced as of today | 2026-05-01 2026-06-15

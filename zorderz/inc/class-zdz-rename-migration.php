@@ -1,33 +1,36 @@
 <?php
 /**
- * Zorderz — Rename Migration
+ * Zorderz: stored names that changed
  *
- * Carries an existing install from the legacy identifier scheme to the
- * Zorderz scheme without data loss.
+ * When a release renames something Zorderz stores (an option, a user meta key,
+ * a role, a capability, a table, a cron hook, an app's id), this service carries
+ * what the site has under the earlier name over to the current one, so nothing
+ * is lost on an update. A fresh install has nothing to carry.
  *
- * WHY THIS EXISTS
- * The transition renames every identifier the platform owns: option keys, user
- * meta, role slugs, capabilities and tables. On a fresh install that is free.
- * On an install that is already running a business it is not: WordPress filters
- * a user's roles against the roles that are currently registered, so a renamed
- * role silently evaporates, and any code that matches a role slug as a literal
- * string stops matching. In this platform that includes the shared-device
- * privacy check, which fails OPEN. This migration is what makes the rename safe.
+ * WHY ONE SERVICE
+ * A stored name that changes and is not carried fails without a word. A setting
+ * goes back to its default, a person's app disappears from their home. A role is
+ * the worst: WordPress keeps only the roles that are registered now, so the
+ * person is left with none, and every check that reads a role slug stops
+ * matching, the shared-device check among them. The steps below are ordered so
+ * that this cannot happen.
  *
  * DESIGN
- *  - Idempotent. Guarded by a stored schema version; safe to run repeatedly.
+ *  - Idempotent. Guarded by a stored version; running it again only carries what
+ *    is not there yet and never overwrites a value under the current name.
  *  - Non-destructive by default. Options and user meta are COPIED, not moved, so
  *    a rollback is possible until cleanup is explicitly run.
- *  - Verified. Every phase checks its own result before advancing.
+ *  - Reported. Every step writes what it did, and what it left alone, to the report.
  *  - Additive-then-subtractive for roles. New roles are registered and users
  *    reassigned BEFORE any old role is removed, so nobody is ever role-less.
- *  - Extensible. Plugins register their own prefix maps on the `zdz_rename_map`
- *    filter rather than shipping their own migrations.
+ *  - Declared by the app that owns the name, as a row on the `zdz_rename_map`
+ *    filter, never as a migration of its own.
  *
  * USAGE
- *   Automatic on load once the theme is active.
+ *   Automatic, once per VERSION, while the theme loads.
  *   Dry run: define( 'ZDZ_RENAME_DRY_RUN', true ) in wp-config.php.
  *   Report:  get_option( 'zdz_rename_migration_report' )
+ *   Drop the copies kept under earlier names: wp eval 'ZDZ_Rename_Migration::cleanup();'
  *
  * @package Zorderz
  */
@@ -38,34 +41,31 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_Rename_Migration {
 
-	/** Bump when the map below changes in a way that needs re-running. */
-	const VERSION = 2;
+	/** Raised in a release that adds a row to the map, so that a site which ran the last one carries the new names too. */
+	const VERSION = 3;
 
 	const VERSION_OPTION = 'zdz_rename_migration_version';
 	const REPORT_OPTION  = 'zdz_rename_migration_report';
 	const LOCK_OPTION    = 'zdz_rename_migration_lock';
+	const LOCK_S         = 600;
 
 	/** @var array Lines collected for the report. */
 	private static $log = [];
 
 	/**
-	 * The canonical prefix map. Longest/most specific first.
+	 * Every rename there is: earlier name => current name, by kind.
 	 *
-	 * Plugins add their own via the `zdz_rename_map` filter rather than
-	 * duplicating this machinery.
-	 *
-	 * @return array{tables:array,options:array,user_meta:array,roles:array,caps:array,cron:array}
+	 * @return array{tables:array,options:array,user_meta:array,roles:array,caps:array,cron:array,app_ids:array,app_id_meta:array}
 	 */
 	public static function map() {
-		// Core ships no entries of its own: an app or a private add-on declares the names it renames on the
-		// `zdz_rename_map` filter, in this same shape.
+		// An app or an add-on declares the names it renames on the `zdz_rename_map` filter, in this same shape.
 		$map = [
-			'tables'      => [], // old table suffix => new table suffix (without $wpdb->prefix)
+			'tables'      => [], // table names without $wpdb->prefix
 			'options'     => [], // exact option keys
 			'user_meta'   => [], // exact user meta keys
-			'roles'       => [], // role slug => new role slug
-			'caps'        => [], // capability => new capability
-			'cron'        => [], // cron hook => new cron hook
+			'roles'       => [], // role slugs
+			'caps'        => [], // capabilities
+			'cron'        => [], // cron hooks
 			/*
 			 * App-id VALUES stored inside meta arrays. Renaming a meta KEY is not enough: zdz_allowed_apps /
 			 * zdz_denied_apps / zdz_home_pins hold app ids as values. Without the value rename, a grant keeps
@@ -77,10 +77,7 @@ class ZDZ_Rename_Migration {
 		];
 
 		/**
-		 * Let plugins register their own rename map.
-		 *
-		 * Each plugin returns the same structure with its own keys merged in.
-		 * This replaces per-plugin migration code.
+		 * The rows of every app: the same structure, with the app's own keys merged in.
 		 */
 		return apply_filters( 'zdz_rename_map', $map );
 	}
@@ -101,15 +98,12 @@ class ZDZ_Rename_Migration {
 		if ( (int) get_option( self::VERSION_OPTION, 0 ) >= self::VERSION ) {
 			return;
 		}
-		// Crude but effective re-entrancy guard: two concurrent requests on a
-		// cold cache must not both migrate.
-		if ( get_option( self::LOCK_OPTION ) ) {
-			return;
+		if ( ! self::lock() ) {
+			return; // another request is at it
 		}
-		update_option( self::LOCK_OPTION, time(), false );
 
 		self::$log = [];
-		self::log( sprintf( 'Zorderz rename migration v%d starting%s', self::VERSION, self::dry_run() ? ' (DRY RUN)' : '' ) );
+		self::log( sprintf( 'Zorderz stored names v%d starting%s', self::VERSION, self::dry_run() ? ' (DRY RUN)' : '' ) );
 
 		$map = self::map();
 
@@ -134,6 +128,22 @@ class ZDZ_Rename_Migration {
 	}
 
 	/**
+	 * One request at a time. A request that the host stopped in the middle leaves its lock behind: after LOCK_S it counts
+	 * for nothing, else the names would never be carried over, and nobody would be told.
+	 */
+	private static function lock(): bool {
+		if ( add_option( self::LOCK_OPTION, time(), '', false ) ) {
+			return true;
+		}
+		$held = (int) get_option( self::LOCK_OPTION, 0 );
+		if ( abs( time() - $held ) < self::LOCK_S ) {
+			return false;
+		}
+		update_option( self::LOCK_OPTION, time(), false );
+		return true;
+	}
+
+	/**
 	 * Tables are renamed in place. Destructive, so we verify the target does not
 	 * already exist and that the source does.
 	 */
@@ -147,7 +157,7 @@ class ZDZ_Rename_Migration {
 			$has_new = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $new_t ) ) === $new_t;
 
 			if ( ! $has_old ) {
-				self::log( "table  SKIP  {$old_t} (source absent — fresh install)" );
+				self::log( "table  SKIP  {$old_t} (source absent)" );
 				continue;
 			}
 
@@ -155,9 +165,9 @@ class ZDZ_Rename_Migration {
 				// Both tables exist. This happens on a real upgrade: WordPress
 				// loads plugins BEFORE the theme, so a plugin's own schema code
 				// can create the new-named table before this migration runs.
-				// A plain skip here would silently orphan the legacy rows, so
-				// instead: if the new table is empty and the old one has data,
-				// move the data across.
+				// Skipping it would leave the rows where nothing reads them, so
+				// when the new table is empty and the old one has data, the data
+				// is copied across.
 				$old_rows = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$old_t}`" ); // phpcs:ignore WordPress.DB.PreparedSQL
 				$new_rows = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$new_t}`" ); // phpcs:ignore WordPress.DB.PreparedSQL
 
@@ -166,7 +176,7 @@ class ZDZ_Rename_Migration {
 					continue;
 				}
 				if ( $new_rows > 0 ) {
-					self::log( "table  MANUAL {$old_t} ({$old_rows} rows) -> {$new_t} ({$new_rows} rows) — BOTH have data, not merged automatically" );
+					self::log( "table  MANUAL {$old_t} ({$old_rows} rows) -> {$new_t} ({$new_rows} rows) : BOTH have data, not merged automatically" );
 					continue;
 				}
 				if ( self::dry_run() ) {
@@ -264,7 +274,7 @@ class ZDZ_Rename_Migration {
 					continue;
 				}
 				if ( ! self::dry_run() ) {
-					update_user_meta( $row->user_id, $new, maybe_unserialize( $row->meta_value ) );
+					update_user_meta( $row->user_id, $new, wp_slash( maybe_unserialize( $row->meta_value ) ) ); // (it takes slashes off what it is given)
 				}
 				$n++;
 			}
@@ -276,15 +286,14 @@ class ZDZ_Rename_Migration {
 	 * Roles are additive first. Every user is moved onto the new role before any
 	 * old role is removed, so no account is ever left without one.
 	 *
-	 * This ordering is deliberate: the previous implementation called
-	 * remove_role() before add_role() on every activation, which meant a user
-	 * holding that role had it filtered away by WordPress and fell through to a
-	 * permissive default. That is the failure this method exists to avoid.
+	 * The order matters. With the old role removed first, WordPress would filter
+	 * it out of every account that holds it, and an account without a role gets
+	 * whatever a check does for "no role".
 	 */
 	private static function migrate_roles_and_caps( array $roles, array $caps ) {
 		$wp_roles = wp_roles();
 
-		// Phase 1 — create the new roles, mirroring the old definition.
+		// First the new roles, each with the old one's definition.
 		foreach ( $roles as $old => $new ) {
 			if ( $wp_roles->is_role( $new ) ) {
 				self::log( "role   SKIP  {$new} (exists)" );
@@ -292,7 +301,7 @@ class ZDZ_Rename_Migration {
 			}
 			$old_role = $wp_roles->get_role( $old );
 			if ( ! $old_role ) {
-				self::log( "role   SKIP  {$old} (absent — fresh install)" );
+				self::log( "role   SKIP  {$old} (absent)" );
 				continue;
 			}
 			$label = isset( $wp_roles->role_names[ $old ] ) ? $wp_roles->role_names[ $old ] : $new;
@@ -310,7 +319,7 @@ class ZDZ_Rename_Migration {
 			self::log( sprintf( 'role   %s %s -> %s (%d caps)', self::dry_run() ? 'WOULD ' : 'OK   ', $old, $new, count( $caps_in ) ) );
 		}
 
-		// Phase 2 — move every user onto the new role.
+		// Then every user moves onto the new role.
 		foreach ( $roles as $old => $new ) {
 			$users = get_users( [ 'role' => $old, 'fields' => 'ID' ] );
 			foreach ( $users as $uid ) {
@@ -325,7 +334,7 @@ class ZDZ_Rename_Migration {
 			}
 		}
 
-		// Phase 3 — user-level capabilities granted directly rather than by role.
+		// Capabilities a user was given directly rather than by a role.
 		foreach ( $caps as $cap_old => $cap_new ) {
 			$holders = get_users( [ 'meta_key' => $GLOBALS['wpdb']->get_blog_prefix() . 'capabilities', 'fields' => 'ID' ] );
 			$moved = 0;
@@ -343,20 +352,20 @@ class ZDZ_Rename_Migration {
 			}
 		}
 
-		// Phase 4 — retire the old roles, but ONLY once nobody holds them.
+		// Last, the old roles go, but ONLY once nobody holds them.
 		foreach ( $roles as $old => $new ) {
 			if ( ! $wp_roles->is_role( $old ) ) {
 				continue;
 			}
 			$remaining = get_users( [ 'role' => $old, 'fields' => 'ID', 'number' => 1 ] );
 			if ( $remaining ) {
-				self::log( "role   KEEP  {$old} (still held — not removed)" );
+				self::log( "role   KEEP  {$old} (still held, not removed)" );
 				continue;
 			}
 			if ( ! self::dry_run() ) {
 				remove_role( $old );
 			}
-			self::log( sprintf( 'role   %s retired %s', self::dry_run() ? 'WOULD ' : 'OK   ', $old ) );
+			self::log( sprintf( 'role   %s removed %s', self::dry_run() ? 'WOULD ' : 'OK   ', $old ) );
 		}
 	}
 
@@ -400,6 +409,7 @@ class ZDZ_Rename_Migration {
 		}
 	}
 
+	/** A scheduled job goes on under its current hook at the time, and in the rhythm, it already has. */
 	private static function migrate_cron( array $cron ) {
 		foreach ( $cron as $old => $new ) {
 			$ts = wp_next_scheduled( $old );
@@ -407,9 +417,14 @@ class ZDZ_Rename_Migration {
 				continue;
 			}
 			if ( ! self::dry_run() ) {
+				$rhythm = (string) wp_get_schedule( $old );
 				wp_clear_scheduled_hook( $old );
 				if ( ! wp_next_scheduled( $new ) ) {
-					wp_schedule_event( $ts, 'daily', $new );
+					if ( '' === $rhythm ) {
+						wp_schedule_single_event( $ts, $new );
+					} else {
+						wp_schedule_event( $ts, $rhythm, $new );
+					}
 				}
 			}
 			self::log( sprintf( 'cron   %s %s -> %s', self::dry_run() ? 'WOULD ' : 'OK   ', $old, $new ) );
@@ -417,10 +432,10 @@ class ZDZ_Rename_Migration {
 	}
 
 	/**
-	 * Remove the retained legacy option and user-meta keys.
+	 * Delete the options and user meta kept under their earlier names.
 	 *
-	 * Deliberately NOT automatic. Run it only once the install is confirmed
-	 * healthy on the new keys.
+	 * Nothing calls it. An administrator runs it by hand (see USAGE) once the
+	 * site is known to work under the current names.
 	 */
 	public static function cleanup() {
 		$map = self::map();

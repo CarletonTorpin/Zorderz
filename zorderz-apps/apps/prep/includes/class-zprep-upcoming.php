@@ -3,19 +3,27 @@
  * ZPREP_Upcoming — Upcoming production: the sold work coming up, the prep sheet each job needs, and by when.
  *
  * WHERE THE LIST COMES FROM. The jobs app's read verb `jobs.upcoming_work` (ZJOB_Upcoming), asked as the person: the
- * sold work whose install falls in the next VERB_DAYS days, and the sold work not yet booked. Kinds, the install day,
+ * sold work whose install comes up in the verb's window (30 days), and the sold work not yet booked. Kinds, the install day,
  * the town, the installer's initials and what was sold (never an amount, never a customer's name) come from it. A
  * verb that is missing, fails or refuses is said, never shown as "nothing coming up".
  *
- * WHAT IS THE BUSINESS'S (rules.yml prep.*, written into options by its Identity Pack or set by an administrator):
- *   sheets        zprep_prep_sheets: [{ key, label, kinds[], words[], lead_days, capacity, steps[] }] — which prep sheet
- *                 a kind of work gets (a sheet with `words` is offered only when a line names one of them), how many
- *                 working days before the install it must be ready, how many the shop can prepare on one day, and the
- *                 steps printed on it. Core: one sheet per kind of work, ready on the install day, no limit, no steps.
- *   working days  zprep_working_days: ISO weekdays (1 = Monday). Core: every day.
+ * WHAT IS THE BUSINESS'S (rules.yml prep.*, written into options by its Identity Pack, or set on Prep's settings page,
+ * ZPREP_Upcoming_Admin):
+ *   sheets        zprep_prep_sheets: [{ key, label, kinds[], words[], lead_days, capacity, steps[], fields[], unit,
+ *                 unit_fields[], abilities[] }] — which prep sheet a kind of work gets (a sheet with `words` is offered
+ *                 only when a line names one of them; any sheet can be picked by hand), how many working days before the
+ *                 install it must be ready, how many the shop can prepare on one day, the steps printed on it, the boxes
+ *                 to fill in for the job (`fields`) and for each piece sold (`unit_fields`, a row for each; `unit` is what
+ *                 one is called), and the Team Roles abilities of whoever can prepare it. Core: one sheet per kind of
+ *                 work, ready on the install day, no limit, no steps and no boxes.
+ *   working days  zprep_working_days: ISO weekdays (1 = Monday), else the days of "When we work" once it is filled in. Core: every day.
  *   who sees it   zprep_upcoming_audience: 'prep' (everyone who can open Prep, never a grant-only assignee) or 'admin'
  *                 (any other value reads as 'admin': the narrow side). zprep_upcoming_hidden_roles: role slugs never
  *                 shown it, whatever else allows it. Core: 'prep', no role hidden.
+ *
+ * WHO A SHEET IS FOR is offered from Team Roles: those marked Can for the sheet's abilities and for Prep's own (the setting
+ * "Who may be given a job"), then those marked Learning. Nobody is chosen by the page: left blank, the sheet has a line to
+ * write the name on.
  *
  * WHAT IS CORE: asking the verb, the windows (prep-by days counted back over working days), the day buckets and the
  * over-capacity flag, and the rule that printing a prep sheet records nothing.
@@ -30,7 +38,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZPREP_Upcoming {
 
 	const VERB         = 'jobs.upcoming_work';
-	const VERB_DAYS    = 30;
 	const SHEETS_OPT   = 'zprep_prep_sheets';
 	const DAYS_OPT     = 'zprep_working_days';
 	const AUDIENCE_OPT = 'zprep_upcoming_audience';
@@ -58,7 +65,7 @@ class ZPREP_Upcoming {
 			foreach ( array_slice( (array) $v, 0, $max ) as $x ) {
 				$x = $slug ? strtolower( (string) preg_replace( '/[^a-z0-9_\-]/i', '', (string) $x ) ) : trim( strip_tags( (string) $x ) );
 				if ( '' !== $x ) {
-					$out[] = substr( $x, 0, $len );
+					$out[] = mb_substr( $x, 0, $len );
 				}
 			}
 			return array_values( array_unique( $out ) );
@@ -66,12 +73,16 @@ class ZPREP_Upcoming {
 		$cap = isset( $s['capacity'] ) && is_numeric( $s['capacity'] ) && (int) $s['capacity'] > 0 ? (int) $s['capacity'] : null;
 		return array(
 			'key'       => $key,
-			'label'     => substr( $label, 0, 80 ),
+			'label'     => mb_substr( $label, 0, 80 ),
 			'kinds'     => $list( $s['kinds'] ?? array(), 40, 64, true ),
 			'words'     => $list( $s['words'] ?? array(), 40, 40, false ),
 			'lead_days' => max( 0, min( 30, (int) ( $s['lead_days'] ?? 0 ) ) ),
 			'capacity'  => $cap,
 			'steps'     => $list( $s['steps'] ?? array(), 30, 200, false ),
+			'fields'      => $list( $s['fields'] ?? array(), 30, 60, false ),
+			'unit'        => is_scalar( $s['unit'] ?? '' ) ? mb_substr( trim( strip_tags( (string) ( $s['unit'] ?? '' ) ) ), 0, 40 ) : '',
+			'unit_fields' => $list( $s['unit_fields'] ?? array(), 8, 40, false ),
+			'abilities'   => $list( $s['abilities'] ?? array(), 20, 120, true ),
 		);
 	}
 
@@ -96,26 +107,23 @@ class ZPREP_Upcoming {
 			if ( '' === $k ) {
 				continue;
 			}
-			$out[] = array(
-				'key'       => $k,
-				'label'     => function_exists( 'zjob_component_label' ) ? zjob_component_label( $k ) : ucwords( str_replace( array( '_', '-' ), ' ', $k ) ),
-				'kinds'     => array( $k ),
-				'words'     => array(),
-				'lead_days' => 0,
-				'capacity'  => null,
-				'steps'     => array(),
-			);
+			$label = function_exists( 'zjob_component_label' ) ? (string) zjob_component_label( $k ) : ucwords( str_replace( array( '_', '-' ), ' ', $k ) );
+			$core  = self::clean_sheet( array( 'key' => $k, 'label' => $label, 'kinds' => array( $k ) ) );
+			if ( $core ) {
+				$out[] = $core;
+			}
 		}
 		return $out;
 	}
 
-	/** ISO weekdays the shop works (1 = Monday). Core: every day. */
+	/** ISO weekdays the shop works (1 = Monday): its own list, else the business's week once it is filled in, else every day. */
 	public static function working_days(): array {
 		$raw  = function_exists( 'get_option' ) ? get_option( self::DAYS_OPT, array() ) : array();
 		$days = array_values( array_unique( array_filter( array_map( 'intval', (array) $raw ), static function ( $d ) {
 			return $d >= 1 && $d <= 7;
 		} ) ) );
-		return $days ? $days : array( 1, 2, 3, 4, 5, 6, 7 );
+		$week = $days || ! class_exists( 'ZDZ_Work_Week' ) ? null : ZDZ_Work_Week::days();
+		return $days ? $days : ( $week ? $week : array( 1, 2, 3, 4, 5, 6, 7 ) );
 	}
 
 	/* ── The windows (pure) ───────────────────────────────────────────────────────────────────────────── */
@@ -244,6 +252,78 @@ class ZPREP_Upcoming {
 		return array( 'items' => $out, 'days' => $day_rows );
 	}
 
+	/* ── Who a sheet is for ───────────────────────────────────────────────────────────────────────────── */
+
+	/**
+	 * Who can prepare each sheet, from Team Roles' answers. PURE.
+	 *
+	 * @param array      $sheets  the sheets.
+	 * @param array|null $prep    who may be given a prep job: rows { user_id, name, level }, or null when Prep names no ability
+	 *                            for it.
+	 * @param array      $marked  ability key => its rows, or null where Team Roles did not answer.
+	 * @return array sheet key => { state: 'ok'|'none'|'missing'|'unset', can: [{ id, name }], learning: [{ id, name }] }
+	 */
+	public static function people_for( array $sheets, ?array $prep, array $marked ): array {
+		$out = array();
+		foreach ( $sheets as $s ) {
+			$asked = array();
+			foreach ( $s['abilities'] as $key ) {
+				$asked[] = $marked[ $key ] ?? null;
+			}
+			if ( null !== $prep && ! $s['abilities'] ) {
+				$asked = array( $prep );
+			}
+			$row = array( 'state' => 'unset', 'can' => array(), 'learning' => array() );
+			if ( $asked ) {
+				$row['state'] = array_filter( $asked, 'is_array' ) ? 'none' : 'missing';
+				$level        = array(); // the best mark of each person over the sheet's abilities
+				foreach ( array_filter( $asked, 'is_array' ) as $rows ) {
+					foreach ( $rows as $p ) {
+						$id = is_array( $p ) ? (int) ( $p['user_id'] ?? 0 ) : 0;
+						if ( $id > 0 && '' !== trim( (string) ( $p['name'] ?? '' ) ) && 'can' !== ( $level[ $id ][0] ?? '' ) ) {
+							$level[ $id ] = array( 'can' === ( $p['level'] ?? '' ) ? 'can' : 'learning', trim( (string) $p['name'] ) );
+						}
+					}
+				}
+				if ( null !== $prep ) { // and for preparing at all: no mark there, no name here; Learning there is Learning here
+					$at = array_column( $prep, 'level', 'user_id' );
+					foreach ( $level as $id => $l ) {
+						if ( ! isset( $at[ $id ] ) ) {
+							unset( $level[ $id ] );
+						} elseif ( 'can' !== $at[ $id ] ) {
+							$level[ $id ][0] = 'learning';
+						}
+					}
+				}
+				foreach ( $level as $id => $l ) {
+					$row[ $l[0] ][] = array( 'id' => $id, 'name' => $l[1] );
+					$row['state']   = 'ok';
+				}
+				foreach ( array( 'can', 'learning' ) as $k ) {
+					usort( $row[ $k ], static function ( $a, $b ) { return strcasecmp( $a['name'], $b['name'] ); } );
+				}
+			}
+			$out[ $s['key'] ] = $row;
+		}
+		return $out;
+	}
+
+	/** people_for(), asked of Team Roles; each ability once. */
+	private static function people( array $sheets ): array {
+		$ask = static function ( string $key ): ?array {
+			$rows = apply_filters( 'zdz_people_who_can', null, $key, array( 'learning' => true ) );
+			return is_array( $rows ) ? $rows : null;
+		};
+		$prep   = trim( (string) apply_filters( 'zprep_cut_ability', (string) ZPREP_Settings::get( 'cut_ability', '' ) ) );
+		$marked = array();
+		foreach ( $sheets as $s ) {
+			foreach ( $s['abilities'] as $key ) {
+				$marked[ $key ] = array_key_exists( $key, $marked ) ? $marked[ $key ] : $ask( $key );
+			}
+		}
+		return self::people_for( $sheets, '' !== $prep ? $ask( $prep ) : null, $marked );
+	}
+
 	/* ── Who sees it, and the endpoint ────────────────────────────────────────────────────────────────── */
 
 	public static function allowed( int $uid ): bool {
@@ -309,6 +389,7 @@ class ZPREP_Upcoming {
 			'sheets' => $sheets,
 			'items'  => $plan['items'],
 			'days'   => $plan['days'],
+			'people' => self::people( $sheets ),
 		) );
 	}
 }

@@ -2,9 +2,8 @@
 /**
  * Zdz_Service_Breaker — a general per-service circuit breaker.
  *
- * A sibling to the token-refresh cooldown already in class-zdz-token-service.php
- * (which is refresh-specific, keyed on zdz_tok_*_cooldown_until). This one is the
- * GENERAL per-service breaker: it short-circuits a sick upstream so a background
+ * The token service (class-zdz-token-service.php) keeps a cooldown of its own for
+ * token refreshes; this is the breaker for every other call. It short-circuits a sick upstream so a background
  * loop stops hammering it, and — critically — it distinguishes a sick upstream
  * from OUR OWN misconfiguration:
  *
@@ -16,11 +15,9 @@
  *     fixable misconfiguration behind a 15-minute wait.
  *
  * State is runtime options only (zdz_breaker_<service>_*); no table, no schema,
- * no seeded data. The <service> string is always the caller's — a provider name
- * resolved from the connections pack at the call site — never hardcoded here, so
- * no vendor literal lives in this file. [CORE] mechanism throughout.
+ * no seeded data. The <service> string is the caller's: the name of the provider
+ * it is about to call.
  *
- * @since   1.7.0
  * @package Zorderz
  */
 
@@ -67,6 +64,20 @@ class Zdz_Service_Breaker {
 				$fails, $pause
 			) );
 		}
+	}
+
+	/**
+	 * Pause a service now, for this long. For a caller that has already seen enough (a whole list that failed
+	 * after its own retries) and knows how long its kind of trouble lasts. It never cuts a longer pause short;
+	 * one success ends it, as it ends any other.
+	 */
+	public static function pause( $service, $seconds, $why = '' ) {
+		$until = time() + max( 1, (int) $seconds );
+		if ( (int) get_option( self::key( $service, 'until' ), 0 ) >= $until ) {
+			return;
+		}
+		update_option( self::key( $service, 'until' ), $until, false );
+		self::log_disposition( $service, 'breaker_open', sprintf( '%s — pausing %ds', '' !== (string) $why ? (string) $why : 'paused by its caller', (int) $seconds ) );
 	}
 
 	/**

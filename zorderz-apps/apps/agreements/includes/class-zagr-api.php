@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_API - the one seam between an estimate and its agreement. [CORE]
+ * ZAGR_API - the one seam between an estimate and its agreement.
  *
  * The estimate app calls it only behind class_exists( 'ZAGR_API' ), inside try/catch. Nothing here throws: a failure
  * comes back as { ok: false, code, message } with a message that names what is wrong, never a value.
@@ -48,10 +48,15 @@
  *                             paper dates it takes today: local Y-m-d, 30 days back at most and never before the
  *                             estimate's own date), language_ok ('yes' | 'no' | '': not asked yet; then record_paper()
  *                             takes $in['language_ok']), buyer_older (the buyer answered 65 or older online), asks_age
- *                             (the job's legal packs ask it), waiting_for ('admin_confirm' | '', as status_for's) }
+ *                             (the job's legal packs ask it), waiting_for ('admin_confirm' | '', as status_for's),
+ *                             questions (what the packs ask the staff and nobody answered yet: [ { id, label, why } ];
+ *                             record_paper() takes each answer, yes | no, under its id) }
  *   schedule_for( $id )       { ok, as (signed | offered), deposit_cents, balance_cents, total_cents, plan_version, payments, pending }
  *   link_for( $id )           the six-word link for the estimate, or '' (an unsigned agreement only where the mode allows
  *                             agreements; a signed one keeps its link in every mode)
+ *
+ * Told to whoever listens: zagr_signed ( int $estimate_id, array { via: online | paper, by } ) once an agreement is signed,
+ * and zagr_signature_undone ( int $estimate_id ) once an administrator took a paper signing back.
  *
  * The estimate app also answers the filter zagr_estimate_salespeople ( array $user_ids, int $estimate_id ): the
  * salespeople it names on an estimate, who may record its paper signing.
@@ -427,7 +432,7 @@ final class ZAGR_API {
 
 	/** Where the agreement stands. Never a name, email, IP or typed signature. */
 	public static function status_for( int $estimate_id ): array {
-		$none = array( 'ok' => false, 'state' => 'none', 'signed_at' => '', 'copy_received_at' => '', 'cancel_by' => '', 'ok_to_order' => false, 'change_pending' => false, 'url' => '', 'signable' => false, 'error' => false, 'unsignable_why' => '', 'made_at' => '', 'signed_via' => '', 'waiting_for' => '' );
+		$none = array( 'ok' => false, 'state' => 'none', 'signed_at' => '', 'copy_received_at' => '', 'cancel_by' => '', 'ok_to_order' => false, 'change_pending' => false, 'url' => '', 'signable' => false, 'error' => false, 'unsignable_why' => '', 'made_at' => '', 'signed_via' => '', 'waiting_for' => '', 'cancelled_on' => '', 'refund_by' => '' );
 		$failed          = $none;   // the same answer as no agreement, and error says it is a failure
 		$failed['error'] = true;
 		try {
@@ -458,11 +463,48 @@ final class ZAGR_API {
 				'unsignable_why'   => ZAGR_Public::unsignable_why( $row ),   // why not, '' when it can be
 				'made_at'          => self::iso( $row['created_at'] ?? '' ),   // when it was made, UTC
 				'signed_via'       => ZAGR_Paper::signed_via( $row ),   // online | paper | '' (additive)
-				'waiting_for'      => $wait ? 'admin_confirm' : '',     // additive, last
-			);
+				'waiting_for'      => $wait ? 'admin_confirm' : '',     // additive
+			) + self::cancelled_days( $row );                          // additive, last
 		} catch ( \Throwable $e ) {
 			return $failed;
 		}
+	}
+
+	/* ================================================================ what other apps are told */
+
+	/**
+	 * The agreement of an estimate was signed just now ($via online, by the customer; paper, recorded by $by). A listener
+	 * that fails never undoes a signature.
+	 */
+	public static function tell_signed( int $estimate_id, string $via, int $by ): void {
+		self::tell( 'zagr_signed', $estimate_id, array( 'via' => $via, 'by' => $by ) );
+	}
+
+	/** An administrator took a paper signing back: the agreement is unsigned again. */
+	public static function tell_undone( int $estimate_id ): void {
+		self::tell( 'zagr_signature_undone', $estimate_id );
+	}
+
+	private static function tell( string $event, int $estimate_id, array ...$more ): void {
+		if ( $estimate_id <= 0 || ! function_exists( 'do_action' ) ) {
+			return;
+		}
+		try {
+			do_action( $event, $estimate_id, ...$more );
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz agreements: a listener of ' . $event . ' failed (' . get_class( $e ) . ').' ); // phpcs:ignore
+		}
+	}
+
+	/** A cancelled agreement: the local day it was cancelled, and the last day its refund is due ('' where no legal pack sets a time). */
+	private static function cancelled_days( array $row ): array {
+		$out = array( 'cancelled_on' => '', 'refund_by' => '' );
+		if ( 'cancelled' === (string) $row['state'] && ! empty( $row['cancelled_at'] ) ) {
+			$out['cancelled_on'] = ZAGR_Clock::local_day( ZAGR_Clock::ts( (string) $row['cancelled_at'] ) );
+			$doc                 = ZAGR_Key::usable() ? ZAGR_Store::document( $row ) : null;
+			$out['refund_by']    = $doc ? ZAGR_Pack::refund_by( ZAGR_Document::stack( $doc ), $out['cancelled_on'] ) : '';
+		}
+		return $out;
 	}
 
 	/* ================================================================ signed on paper */
@@ -474,9 +516,12 @@ final class ZAGR_API {
 	 */
 	public static function record_paper( int $estimate_id, array $in ): array {
 		try {
+			$staff = array_filter( $in, static function ( $v, $k ) {   // the packs' own questions, each under its id
+				return is_string( $k ) && 1 === preg_match( '/^[a-z][a-z0-9_]{0,30}$/', $k ) && in_array( $v, array( 'yes', 'no' ), true );
+			}, ARRAY_FILTER_USE_BOTH );
 			return ZAGR_Paper::record( $estimate_id, (int) get_current_user_id(), array(
 				'date' => $in['date'] ?? '', 'older' => $in['older'] ?? '', 'disaster' => $in['disaster'] ?? '', 'language_ok' => $in['language_ok'] ?? ( $in['english'] ?? '' ), 'photos' => is_array( $in['photos'] ?? null ) ? $in['photos'] : array(),
-			), 'app' );
+			) + $staff, 'app' );
 		} catch ( \Throwable $e ) {
 			return array( 'ok' => false, 'code' => 'error', 'message' => 'The paper signing could not be recorded just now. Try again in a minute.' );
 		}
@@ -485,7 +530,7 @@ final class ZAGR_API {
 	/** Where a paper signing stands for the signed-in person (the estimate's button and line in the app). Never throws. */
 	public static function paper_for( int $estimate_id ): array {
 		// the same keys as the answer below, empty
-		$out = array( 'ok' => false, 'can_record' => false, 'state' => 'none', 'signed_via' => '', 'signed_on' => '', 'cancel_by' => '', 'ok_to_order' => false, 'today' => '', 'first' => '', 'language_ok' => '', 'buyer_older' => false, 'asks_age' => false, 'waiting_for' => '' );
+		$out = array( 'ok' => false, 'can_record' => false, 'state' => 'none', 'signed_via' => '', 'signed_on' => '', 'cancel_by' => '', 'ok_to_order' => false, 'today' => '', 'first' => '', 'language_ok' => '', 'buyer_older' => false, 'asks_age' => false, 'waiting_for' => '', 'questions' => array() );
 		try {
 			$row = ZAGR_Install::ready() && $estimate_id > 0 ? ZAGR_Store::by_estimate( $estimate_id ) : null;
 			if ( ! $row ) {
@@ -509,10 +554,20 @@ final class ZAGR_API {
 				'buyer_older' => ZAGR_Paper::buyer_older( $row ),                 // the buyer answered 65 or older on the agreement page
 				'asks_age'    => ZAGR_Paper::asks_age( $row ),                    // the job's legal packs ask whether any buyer is 65 or older
 				'waiting_for' => $wait ? 'admin_confirm' : '',                     // an administrator confirms a late one first
+				'questions'   => self::staff_asks( $row ),
 			);
 		} catch ( \Throwable $e ) {
 			return $out;
 		}
+	}
+
+	/** What the agreement's legal packs ask the staff and nobody answered yet, as a screen asks it. */
+	private static function staff_asks( array $row ): array {
+		$out = array();
+		foreach ( ZAGR_Paper::open_questions( $row ) as $id => $q ) {
+			$out[] = array( 'id' => (string) $id, 'label' => (string) ( $q['label'] ?? $id ), 'why' => (string) ( $q['why'] ?? '' ) );
+		}
+		return $out;
 	}
 
 	private static function payments( array $s ): array {

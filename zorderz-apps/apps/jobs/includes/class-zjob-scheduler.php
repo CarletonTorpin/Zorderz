@@ -9,8 +9,8 @@
  *
  * Best-effort + fail-closed: every call is guarded by class_exists so a missing or
  * older Scheduler degrades gracefully (scheduling simply reports unavailable; the job
- * record is never harmed). The caller (ZJOB_Jobs) gates who may schedule; the plain
- * worker never does.
+ * record is never harmed). The caller (ZJOB_Jobs) gates who may schedule
+ * (ZJOB_Set_Time), and the Schedule asks its own rule again below every change.
  *
  * @package Zorderz\Jobs
  */
@@ -68,7 +68,8 @@ class ZJOB_Scheduler {
 		}
 
 		$tz       = self::default_tz();
-		$duration = $duration_min > 0 ? $duration_min : self::default_duration_min( $row );
+		$planned  = array( 'start_utc' => $row['scheduled_start_utc'] ?? '', 'end_utc' => $row['scheduled_end_utc'] ?? '' );
+		$duration = $duration_min > 0 ? $duration_min : self::planned_minutes( $planned, $row );
 		$window   = self::local_window( $start_local, $duration, $tz );
 		if ( null === $window ) {
 			$out['error'] = 'bad_time';
@@ -87,15 +88,34 @@ class ZJOB_Scheduler {
 		);
 
 		$existing = (int) ( $row['scheduled_appt_id'] ?? 0 );
+		$was      = $existing > 0 ? ZSCH_Appointments::get_raw( $existing ) : null;
+		if ( is_array( $was ) && ( ! empty( $was['deleted_at'] ) || ZJOB_Set_Time::used_up( $actor_id, $was ) ) ) {
+			$existing = 0;   // taken off the calendar meanwhile; or over, and somebody else had set it: a new visit, and the old one stays as it was
+		}
+		$new = array_merge( $fields, array(
+			'calendar_scope' => 'shared',   // dispatch info the whole team can see
+			'owner_id'       => $assignee,  // honoured when the actor is a Scheduler admin
+			'busy_status'    => 'busy',
+			'color'          => self::JOB_COLOR,
+		) );
+		// A Privacy View account's test job: its new visit is made by the Schedule's one writer of that mark, so nobody but
+		// the two ever sees it, and never as an ordinary one.
+		try {
+			$account = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::of_job( $row ) : 0;
+		} catch ( \Throwable $e ) {
+			$out['error'] = 'scheduler_unavailable';
+			return $out;
+		}
 		if ( $existing > 0 ) {
+			if ( is_array( $was ) && '' !== (string) ( $was['visit_kind'] ?? '' ) ) {
+				// Booked with Book: its title and the note to the crew are the booking's own. A new time changes neither.
+				unset( $fields['title'], $fields['location'], $fields['body'] );
+			}
 			$res = ZSCH_Appointments::update( $actor_id, $existing, $fields );
+		} elseif ( $account > 0 ) {
+			$res = is_callable( array( 'ZSCH_PV_Test', 'create' ) ) ? ZSCH_PV_Test::create( $actor_id, $new, $account ) : array( 'error' => ZJOB_Project_PV_Test::w_not_yet() );
 		} else {
-			$res = ZSCH_Appointments::create( $actor_id, array_merge( $fields, array(
-				'calendar_scope' => 'shared',   // dispatch info the whole team can see
-				'owner_id'       => $assignee,  // honoured when the actor is a Scheduler admin
-				'busy_status'    => 'busy',
-				'color'          => self::JOB_COLOR,
-			) ) );
+			$res = ZSCH_Appointments::create( $actor_id, $new );
 		}
 
 		if ( empty( $res['success'] ) ) {
@@ -118,7 +138,7 @@ class ZJOB_Scheduler {
 	}
 
 	/**
-	 * Cancel a job's schedule: delete the linked appointment. ok=true when there was
+	 * Cancel a job's schedule: delete the linked appointment, unless another job is done on it. ok=true when there was
 	 * nothing to do (no link) or the delete succeeded.
 	 *
 	 * @return array{ok:bool,error:string}
@@ -134,6 +154,15 @@ class ZJOB_Scheduler {
 			$out['error'] = 'scheduler_unavailable';
 			return $out;
 		}
+		if ( self::others_on( $appt, (int) ( $row['id'] ?? 0 ) ) ) {
+			$out['ok'] = true; // another job is done on that visit: this one leaves it, the visit stays
+			return $out;
+		}
+		$was = ZSCH_Appointments::get_raw( $appt );
+		if ( is_array( $was ) && ZJOB_Set_Time::used_up( $actor_id, $was ) ) {
+			$out['ok'] = true; // it is over, and somebody else had set it: it stays in the calendar, and the job has no time any more
+			return $out;
+		}
 		$res = ZSCH_Appointments::delete( $actor_id, $appt );
 		$out['ok'] = ! empty( $res['success'] );
 		if ( ! $out['ok'] ) {
@@ -142,7 +171,39 @@ class ZJOB_Scheduler {
 		return $out;
 	}
 
+	/** Is another job that is still to do on this appointment? */
+	private static function others_on( int $appt, int $job_id ): bool {
+		global $wpdb;
+		if ( ! class_exists( 'ZJOB_DB' ) || ! isset( $wpdb ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; both values are placeholders.
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . ZJOB_DB::table() . " WHERE scheduled_appt_id = %d AND id <> %d AND status IN ('open','in_progress','pending_close')", $appt, $job_id ) ) > 0;
+	}
+
 	/* ---------------------------------------------------------------------- */
+
+	/** How long a visit is planned for, in minutes: a new time keeps it. The job's usual length for one without two times, or an all-day one. */
+	public static function planned_minutes( array $span, array $job ): int {
+		$s = strtotime( (string) ( $span['start_utc'] ?? '' ) . ' UTC' );
+		$e = strtotime( (string) ( $span['end_utc'] ?? '' ) . ' UTC' );
+		$m = '' !== (string) ( $span['start_utc'] ?? '' ) && $s && $e ? (int) round( ( $e - $s ) / 60 ) : 0;
+		return $m >= 5 && $m <= 12 * 60 ? $m : self::default_duration_min( $job );
+	}
+
+	/**
+	 * A wall-clock start of the business's time zone ("Y-m-dTH:i") and so many minutes, as two moments in UTC; null when it is
+	 * no time.
+	 *
+	 * @return array{0:string,1:string}|null
+	 */
+	public static function window_utc( string $start_local, int $minutes ): ?array {
+		$tz = self::default_tz();
+		$w  = preg_match( '/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/', trim( $start_local ) ) ? self::local_window( $start_local, $minutes, $tz ) : null;
+		return null === $w ? null : array_map( static function ( $t ) use ( $tz ) {
+			return ( new DateTime( $t, new DateTimeZone( $tz ) ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' );
+		}, $w );
+	}
 
 	/**
 	 * Validate a wall-clock start and derive the end. Returns [start_norm, end] as
@@ -174,14 +235,17 @@ class ZJOB_Scheduler {
 		return mb_substr( $title, 0, 200 );
 	}
 
-	/** Appointment body: concise internal context (never a customer artifact). */
+	/**
+	 * Appointment body: concise internal context (never a customer artifact). No customer phone: the entry is copied to
+	 * the mailbox of the person going, which may be a phone other people see. The number is on the job.
+	 */
 	private static function body_for( array $row ): string {
 		$lines = array();
 		$lines[] = 'Job #' . (int) ( $row['id'] ?? 0 ) . ' (internal - not a customer invoice line).';
 		if ( ! empty( $row['customer_business'] ) ) { $lines[] = 'Business: ' . $row['customer_business']; }
-		if ( ! empty( $row['customer_phone'] ) )    { $lines[] = 'Phone: ' . $row['customer_phone']; }
-		if ( ! empty( $row['brand'] ) || ! empty( $row['qty'] ) ) {
-			$lines[] = 'Item: ' . trim( (string) ( $row['brand'] ?? '' ) . ' x' . (int) ( $row['qty'] ?? 0 ) );
+		$qty = ZJOB_Jobs::count_of( $row['qty'] ?? 0 );
+		if ( ! empty( $row['brand'] ) || $qty > 0 ) {
+			$lines[] = 'Item: ' . trim( (string) ( $row['brand'] ?? '' ) . ' x' . $qty );
 		}
 		if ( ! empty( $row['access_notes'] ) ) { $lines[] = 'Access: ' . $row['access_notes']; }
 		if ( ! empty( $row['notes'] ) )        { $lines[] = 'Notes: ' . $row['notes']; }

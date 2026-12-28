@@ -1,0 +1,26 @@
+/* Zorderz Prep: the office's box under the list of jobs (match.js). Theme colours only, so light, dark, system and
+   sunlight all follow. */
+
+.zprep-m-box { margin-top: 10px; padding: 4px 12px 8px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm); font-size: 13px; line-height: 1.45; color: var(--sys-text); background: var(--sys-surface); }
+.zprep-m-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+.zprep-m-title { font-weight: var(--sys-font-wt-b); }
+.zprep-m-line, .zprep-m-diff, .zprep-m-note, .zprep-m-when { color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zprep-m-note { font-style: italic; }
+.zprep-m-job { overflow-wrap: anywhere; }
+.zprep-m-row, .zprep-m-more { padding: 8px 0 0; border-top: 1px solid var(--sys-border); margin-top: 6px; }
+.zprep-m-box > .zprep-m-err { padding: 6px 0; }
+/* What waits to be read: the theme's warning pair, whose text is legible on its own background in every mode. */
+.zprep-m-toread { margin: 4px 0; padding: 4px 8px; border: 1px solid currentColor; border-radius: var(--ref-radius-xs); background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); }
+.zprep-m-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin: 4px 0 8px; padding: 6px 8px; border-radius: var(--ref-radius-sm); background: var(--sys-surface-raised); color: var(--sys-text); }
+.zprep-m-ask-q, .zprep-m-err { flex: 1 1 100%; }
+.zprep-m-err { font-weight: var(--sys-font-wt-sb); }
+.zprep-m-err:focus { outline: none; }
+.zprep-m-press { appearance: none; border: 0; background: none; min-height: 44px; padding: 10px 0; font: inherit; font-weight: var(--sys-font-wt-sb); color: var(--sys-brand); cursor: pointer; text-align: left; }
+.zprep-m-press:disabled { opacity: 0.6; cursor: default; }
+.zprep-m-toggle { margin-left: auto; }
+.zprep-m-tag { background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); border-color: currentColor; }
+.zprep-w-atc-billtag + .zprep-m-tag { margin-left: 6px; }
+.zprep-m-tag.is-released { background: var(--sys-surface-raised); color: var(--sys-text-sec); border-color: var(--sys-border); }
+
+/* A row cut from a standard blank: the size it is trimmed to, under the size it is cut at. */
+.zprep-w-m-trim { margin-top: 4px; }

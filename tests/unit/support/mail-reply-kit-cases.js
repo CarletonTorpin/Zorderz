@@ -3,7 +3,6 @@
  *   node -e "<this file>" <path to chat-kit.js> <base64 of JSON { name: answer }>
  * Prints one JSON object: for each answer the kinds of card the page draws, the email card as the page reads it, the
  * addresses and the mail link the card's button gets, and every link the words beside the cards become.
- * Neutral data only.
  */
 var K = require(process.argv[1]);
 var answers = JSON.parse(Buffer.from(process.argv[2], 'base64').toString('utf8'));

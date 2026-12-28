@@ -1,15 +1,12 @@
 <?php
 /**
- * FreshBooks OAuth 2.0 for the invoicing module — a SEPARATE, ISOLATED
- * connection instance.
+ * FreshBooks OAuth 2.0 for the invoicing module: a connection of its own.
  *
- * This deliberately does NOT delegate to any shared cross-plugin token service.
- * FreshBooks refresh tokens are single-use, and this app is a distinct OAuth
- * application from the platform's primary FreshBooks connection; sharing a
- * refresher is exactly what let a primary-account refresh clobber this app's
- * tokens in the source. Keeping the refresh self-contained on the app's own
- * `zic_fb_*` options keeps the two instances isolated. The FreshBooks OAuth
- * hosts are provider endpoints, not business identity.
+ * FreshBooks refresh tokens are single-use, and this app is a different OAuth
+ * application from the platform's FreshBooks connection. If both refreshed
+ * through one service, each refresh would lock the other out, so this class
+ * refreshes its own tokens on its own `zic_fb_*` options and asks no shared
+ * token service.
  *
  * @package Zorderz
  */
@@ -69,7 +66,7 @@ class ZIC_FreshBooks_OAuth {
 
 	public static function handle_start() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( 'nope' );
+			wp_die( esc_html__( 'Only an administrator can do this.', 'zorderz' ) );
 		}
 		check_admin_referer( 'zic_fb_oauth_start' );
 		if ( ! self::is_configured() ) {
@@ -94,7 +91,7 @@ class ZIC_FreshBooks_OAuth {
 
 	public static function handle_callback() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( 'nope' );
+			wp_die( esc_html__( 'Only an administrator can do this.', 'zorderz' ) );
 		}
 		$code  = isset( $_GET['code'] ) ? sanitize_text_field( wp_unslash( $_GET['code'] ) ) : '';
 		$state = isset( $_GET['state'] ) ? sanitize_text_field( wp_unslash( $_GET['state'] ) ) : '';

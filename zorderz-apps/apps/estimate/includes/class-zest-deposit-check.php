@@ -12,8 +12,12 @@
  *                    token}: the same copy read again, the token checked, then written (billing system and this app's
  *                    row), read back and checked. Gate codes are cut first. A priced line, the billing system's own
  *                    deposit request and any invoice are changed by hand.
- *   the list         zest_dep_scan (admin tier, never the shared device): this app's open estimates, newest first, a
- *                    page at a time, each read here from its stored copy.
+ *   the list         zest_dep_scan {kind, page} (admin tier, never the shared device), a page at a time: `own`, this app's
+ *                    open estimates and the ones accepted in the last SCAN_DAYS that have no invoice yet, each read here
+ *                    from its stored copy, and test estimates not among them; then, where a billing system is connected,
+ *                    `estimate` and `invoice`: what it holds from the last SCAN_DAYS that this app has no estimate for,
+ *                    estimates as above and invoices with money owing, read there now. Each says where it stands (stage),
+ *                    for what can be done about it depends on that.
  *
  * The limit is the job's: ZEST_Deposit_Limit::for_region() for the state on the estimate (unknown: the strictest that
  * could apply). With no limit in force nothing is found and nothing is refused.
@@ -30,6 +34,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZEST_Deposit_Check {
 
 	const PAGE = 50;
+
+	/** How far back, how many pages of the billing system's documents, and how many extra estimates a page of invoices may read. */
+	const SCAN_DAYS  = 365;
+	const SCAN_PAGES = 60;
+	const SCAN_READS = 3;
 
 	public static function init(): void {
 		add_action( 'wp_ajax_zest_dep_check', array( __CLASS__, 'ajax_check' ) );
@@ -74,10 +83,29 @@ class ZEST_Deposit_Check {
 				return array( $doc, 'billing' );
 			}
 		}
+		$row = $read_billing && class_exists( 'ZEST_Own_Lines' ) ? ZEST_Own_Lines::as_on_paper( $row ) : $row;
 		$doc = ZEST_Salesperson::doc_from_row( $row );
 		$doc['estimate_number'] = (string) ( $row['billing_doc_num'] ?? '' );
 		$doc['customer_name']   = (string) ( $row['customer_name'] ?? '' );
-		return array( $doc, 'local' );
+		return array( $doc + self::beside_the_lines( $row ), 'local' );
+	}
+
+	/**
+	 * What an estimate kept here has beside its lines, so that its payments come to what its own paper says: a discount on the
+	 * whole of it (discount_value, a percent, or discount_total, money), and the tax and the shipping it came with from another
+	 * program (own_tax, own_shipping). [] for one that is only its lines and the tax marked on them.
+	 */
+	private static function beside_the_lines( array $row ): array {
+		$n     = static function ( string $k ) use ( $row ): float { return is_numeric( $row[ $k ] ?? null ) ? (float) $row[ $k ] : 0.0; };
+		$type  = (string) ( $row['discount_type'] ?? 'none' );
+		$items = json_decode( (string) ( $row['items_json'] ?? '' ), true );
+		$ours  = class_exists( 'ZEST_Tax' ) && is_array( $items ) && ZEST_Tax::stamped( $items );   // its tax is on its lines
+		return array_filter( array(
+			'discount_value' => 'percent' === $type ? $n( 'discount_value' ) : 0.0,
+			'discount_total' => 'amount' === $type ? -$n( 'discount_value' ) : 0.0,
+			'own_tax'        => $ours ? 0.0 : $n( 'tax_amount' ),
+			'own_shipping'   => $n( 'shipping_amount' ),
+		) );
 	}
 
 	/** The findings for this estimate's document (the app's own schedule block, exactly right, is not read). */
@@ -174,6 +202,7 @@ class ZEST_Deposit_Check {
 		if ( ! hash_equals( $token, $sent ) ) {
 			wp_send_json_error( array( 'code' => 'changed', 'message' => __( 'The estimate changed since this preview, so nothing was written. Look at the fix again.', 'zorderz' ) ) );
 		}
+		$was = $doc;
 		// the $0 lines' new words go back on the billing system's own lines, every other field kept
 		if ( 'billing' === $from ) {
 			$wire = (array) ( $doc['lines'] ?? array() );
@@ -189,7 +218,16 @@ class ZEST_Deposit_Check {
 			}
 			$doc = is_array( $res['doc'] ) && ! empty( $res['doc']['lines'] ) ? $res['doc'] : ( ZEST_Billing_Doc::read( 'estimate', (string) $row['billing_doc_id'] ) ?: $doc );
 		}
-		self::store_local( $row, (string) $notes, (string) $terms, $new_lines );
+		self::store_local( $row, (string) $notes, (string) $terms, $new_lines, $lines );
+		$as   = static function ( array $all ): array { return array_map( static function ( $l ) { return array( 'unit_cost' => $l['rate'] ) + $l; }, $all ); };
+		$told = ZEST_Line_Edits::changed( $as( $lines ), $as( $new_lines ) );
+		foreach ( array( 'notes' => $notes, 'terms' => $terms ) as $k => $now ) {
+			$had = trim( (string) ( $was[ $k ] ?? '' ) );
+			if ( $had !== trim( (string) $now ) ) {
+				$told[] = ZEST_Changes::words( $k, $had, trim( (string) $now ) );
+			}
+		}
+		ZEST_Changes::keep( $row, $told, $uid, __( 'The deposit wording was put right.', 'zorderz' ) );
 		$row  = ZEST_Access::row( (int) $row['id'] ) ?: $row;
 		$left = ZEST_Deposit_Rule::blocking( self::findings( $row, 'billing' === $from ? $doc : self::doc_for( $row, false )[0] ) );
 		wp_send_json_success( array(
@@ -200,29 +238,31 @@ class ZEST_Deposit_Check {
 		) );
 	}
 
-	/** This app's copy follows a fix: notes, terms, and the $0 lines' words. */
-	private static function store_local( array $row, string $notes, string $terms, array $lines ): void {
+	/**
+	 * This app's copy follows a fix: notes, terms, and the $0 lines' words. $was: the same lines before it. Only one whose words
+	 * changed is written, on the same line of the copy (ZEST_Same_Lines): the house's own lines may stand between them there.
+	 */
+	private static function store_local( array $row, string $notes, string $terms, array $lines, array $was ): void {
 		global $wpdb;
 		$items = json_decode( (string) ( $row['items_json'] ?? '' ), true );
 		$items = is_array( $items ) ? array_values( $items ) : array();
-		foreach ( $lines as $i => $l ) {
-			if ( ! isset( $items[ $i ] ) || ! is_array( $items[ $i ] ) ) {
+		$items = array_values( array_filter( $items, 'is_array' ) );
+		foreach ( ZEST_Same_Lines::pairs( $was, $items ) as $i => $k ) {
+			$l = $lines[ $i ] ?? $was[ $i ];
+			if ( array( (string) $l['name'], (string) $l['description'] ) === array( (string) $was[ $i ]['name'], (string) $was[ $i ]['description'] ) ) {
 				continue;
 			}
-			if ( array_key_exists( 'sub_description', $items[ $i ] ) || ! isset( $items[ $i ]['name'] ) ) {
-				$items[ $i ]['description']     = (string) $l['name'];
-				$items[ $i ]['sub_description'] = (string) $l['description'];
-			} else {
-				$items[ $i ]['name']        = (string) $l['name'];
-				$items[ $i ]['description'] = (string) $l['description'];
-			}
+			$words = class_exists( 'ZEST_Sizes' ) ? ZEST_Sizes::without_sets( (string) $l['description'] ) : (string) $l['description'];
+			$ours  = array_key_exists( 'sub_description', $items[ $k ] ) || ! isset( $items[ $k ]['name'] );
+			$items[ $k ][ $ours ? 'description' : 'name' ]            = (string) $l['name'];
+			$items[ $k ][ $ours ? 'sub_description' : 'description' ] = $words;
 		}
 		$data = array( 'notes' => $notes, 'terms' => $terms, 'items_json' => wp_json_encode( $items ), 'updated_at' => current_time( 'mysql', true ), 'seal_hold' => (string) ( $row['seal_hold'] ?? '' ) );
 		$data = array_intersect_key( (array) apply_filters( 'zest_row_data', $data, (int) get_current_user_id() ), $data );
 		$wpdb->update( ZEST_DB::estimates_table(), $data, array( 'id' => (int) $row['id'] ) );
 	}
 
-	/** The list: this app's open estimates (admin tier), one page, each read from its stored copy. */
+	/** The list (admin tier): one page of `own`, `estimate` or `invoice`. { rows, page, more, next: the kind that comes after this one, or '' }. */
 	public static function ajax_scan(): void {
 		$uid = ZEST_Access::guard();
 		ZEST_Access::no_kiosk( $uid );
@@ -230,29 +270,107 @@ class ZEST_Deposit_Check {
 			wp_send_json_error( array( 'message' => __( 'Only the admin tier can list the estimates that ask too much up front.', 'zorderz' ) ), 403 );
 		}
 		$page = isset( $_POST['page'] ) ? max( 0, (int) $_POST['page'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::guard() above
+		$kind = isset( $_POST['kind'] ) ? sanitize_key( wp_unslash( $_POST['kind'] ) ) : 'own'; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::guard() above
+		$live = class_exists( 'ZEST_Billing_Doc' ) && ZEST_Billing_Doc::available();
+		if ( in_array( $kind, array( 'estimate', 'invoice' ), true ) ) {
+			$got = $live ? self::scan_billing( $kind, $page ) : null;
+			if ( null === $got ) {
+				wp_send_json_error( array( 'message' => __( 'The billing system could not be read just now. Try again in a minute.', 'zorderz' ) ) );
+			}
+			wp_send_json_success( $got + array( 'page' => $page, 'next' => 'estimate' === $kind ? 'invoice' : '' ) );
+		}
+		wp_send_json_success( self::scan_own( $page ) + array( 'page' => $page, 'next' => $live ? 'estimate' : '' ) );
+	}
+
+	/** Where an estimate of this app stands: accepted, sent (the customer has it), or draft. */
+	private static function stage( array $row ): string {
+		$st   = (string) ( $row['status'] ?? '' );
+		$seen = ZEST_FreshBooks::follow_signal( (int) ( $row['billing_status'] ?? 0 ) );
+		if ( 'accepted' === $st || ! empty( $row['accepted_at'] ) || in_array( $seen, array( 'customer_accepted', 'invoiced' ), true ) ) {
+			return 'accepted';
+		}
+		return 'sent' === $st || ! empty( $row['sent_at'] ) || in_array( $seen, array( 'sent', 'viewed', 'replied' ), true ) ? 'sent' : 'draft';
+	}
+
+	/** One document as the list shows it. $stage: invoice, accepted, sent, draft, or other. */
+	private static function scan_row( string $kind, array $found, string $number, string $customer, string $stage ): array {
+		$sure = ZEST_Deposit_Rule::blocking( $found );
+		return array(
+			'kind'     => $kind,
+			'stage'    => $stage,
+			'number'   => $number,
+			'customer' => $customer,
+			'sure'     => count( $sure ),
+			'possible' => count( $found ) - count( $sure ),
+			'first'    => self::cut( (string) ( $found[0]['where'] . ': ' . $found[0]['words'] ) ),
+			'fixable'  => (bool) array_filter( $found, static function ( $f ) { return ! empty( $f['fixable'] ); } ),
+		);
+	}
+
+	private static function scan_own( int $page ): array {
 		global $wpdb;
 		$rows = (array) $wpdb->get_results( $wpdb->prepare(
-			'SELECT * FROM ' . ZEST_DB::estimates_table() . " WHERE doc_type = 'estimate' AND status NOT IN ('declined','void','accepted','converted') ORDER BY id DESC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a fixed name (ZEST_DB::estimates_table())
-			self::PAGE, $page * self::PAGE
+			'SELECT * FROM ' . ZEST_DB::estimates_table() . " WHERE doc_type = 'estimate' AND ( status NOT IN ('declined','void','accepted','converted') OR ( status = 'accepted' AND COALESCE( accepted_at, created_at ) >= %s ) )" . ZEST_Access::real_sql() . ' ORDER BY id DESC LIMIT %d OFFSET %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a fixed name (ZEST_DB::estimates_table()); real_sql() one of two fixed texts
+			gmdate( 'Y-m-d H:i:s', (int) strtotime( current_time( 'mysql' ) . ' UTC' ) - self::SCAN_DAYS * 86400 ), self::PAGE, $page * self::PAGE
 		), ARRAY_A );
 		$out = array();
 		foreach ( $rows as $row ) {
 			list( $doc ) = self::doc_for( $row, false );
 			$found       = self::findings( $row, $doc );
-			if ( ! $found ) {
+			if ( $found ) {
+				$out[] = array( 'id' => (int) $row['id'] ) + self::scan_row( 'own', $found, (string) $row['billing_doc_num'], (string) $row['customer_name'], self::stage( $row ) );
+			}
+		}
+		return array( 'rows' => $out, 'more' => count( $rows ) === self::PAGE );
+	}
+
+	/** One page of the billing system's own documents, or null when it does not answer. Its filters are not relied on: the day, the state and what is owed are read off each. */
+	private static function scan_billing( string $kind, int $page ): ?array {
+		$since = gmdate( 'Y-m-d', time() - self::SCAN_DAYS * 86400 );
+		$got   = ZEST_Billing_Doc::list_page( $kind, array( 'date_min' => $since ), $page + 1, false, 25 );
+		if ( null === $got ) {
+			return null;
+		}
+		$t0    = microtime( true );
+		$reads = 0;
+		$out   = array();
+		foreach ( $got['items'] as $doc ) {
+			$id = (string) preg_replace( '/\D/', '', (string) ( $doc['id'] ?? ( $doc[ $kind . 'id' ] ?? '' ) ) );
+			if ( '' === $id || 0 !== (int) ( $doc['vis_state'] ?? 0 ) || substr( (string) ( $doc['create_date'] ?? '' ), 0, 10 ) < $since ) {
 				continue;
 			}
-			$sure  = ZEST_Deposit_Rule::blocking( $found );
-			$out[] = array(
-				'id'       => (int) $row['id'],
-				'number'   => (string) $row['billing_doc_num'],
-				'customer' => (string) $row['customer_name'],
-				'sure'     => count( $sure ),
-				'possible' => count( $found ) - count( $sure ),
-				'first'    => self::cut( (string) ( $found[0]['where'] . ': ' . $found[0]['words'] ) ),
-				'fixable'  => (bool) array_filter( $found, static function ( $f ) { return ! empty( $f['fixable'] ); } ),
-			);
+			$row = ZEST_Billing_View::local_row( $doc, $kind );   // an invoice: the estimate it was made from
+			$job = 0;
+			$at  = 'invoice';
+			if ( 'estimate' === $kind ) {
+				$is = $row ? '' : ZEST_FreshBooks::status_signal( $doc );
+				if ( $row || 'invoiced' === $is || ZEST_Billing_Doc::is_invoiced( $doc ) || 'declined' === strtolower( (string) ( $doc['ui_status'] ?? '' ) ) ) {
+					continue;   // read with this app's own, or its invoice is what counts now, or turned down
+				}
+				$at = array( 'customer_accepted' => 'accepted', 'sent' => 'sent', 'viewed' => 'sent', 'replied' => 'sent', 'draft' => 'draft' )[ $is ] ?? 'other';
+			} else {
+				$owed = is_array( $doc['outstanding'] ?? null ) ? ( $doc['outstanding']['amount'] ?? 0 ) : ( $doc['outstanding'] ?? 0 );
+				if ( ! is_numeric( $owed ) || (float) $owed <= 0.004 ) {
+					continue;
+				}
+				$est = (string) ( $doc['estimateid'] ?? '' );
+				if ( ZEST_Deposit_Rule::needs_estimate( $doc ) ) {   // its deposit is measured against the whole job
+					$whole = $row ? self::doc_for( $row, false )[0] : null;
+					if ( null === $whole && $reads < self::SCAN_READS && microtime( true ) - $t0 < 40 ) {
+						$reads++;
+						$whole = ZEST_Billing_Doc::read( 'estimate', $est );
+					}
+					$job = is_array( $whole ) ? ZEST_Deposit_Rule::base( $whole ) : 0;
+				}
+			}
+			$state = $row ? (string) ( $row['customer_state'] ?? '' ) : (string) ( $doc['province'] ?? '' );
+			self::use_limit( array( 'customer_state' => $state ) );
+			$found = ZEST_Deposit_Rule::doc_findings( class_exists( 'ZEST_Terms_Note' ) ? ZEST_Terms_Note::unread( $doc, 0 ) : $doc, $job );
+			if ( $found ) {
+				$name  = trim( (string) ( $doc['fname'] ?? '' ) . ' ' . (string) ( $doc['lname'] ?? '' ) );
+				$out[] = array( 'id' => $id ) + self::scan_row( $kind, $found, (string) ( $doc[ $kind . '_number' ] ?? '' ), '' !== $name ? $name : (string) ( $doc['organization'] ?? '' ), $at );
+			}
 		}
-		wp_send_json_success( array( 'rows' => $out, 'page' => $page, 'more' => count( $rows ) === self::PAGE ) );
+		return array( 'rows' => $out, 'more' => $page + 1 < min( self::SCAN_PAGES, $got['pages'] ), 'pages' => min( self::SCAN_PAGES, $got['pages'] ) );
 	}
 }

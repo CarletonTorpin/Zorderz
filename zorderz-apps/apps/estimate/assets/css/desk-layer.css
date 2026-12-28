@@ -1,0 +1,9 @@
+/*
+ * Zorderz Estimates - a document of the Document desk over the screen it was opened from (assets/js/desk-layer.js): over the
+ * opened estimate and its photos, under the messages. The theme's tokens only.
+ */
+html.zest-layer-open, html.zest-layer-open body { overflow: hidden; }
+.zest-layer { position: fixed; inset: 0; z-index: 100002; overflow: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;
+	padding: max(12px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom)); background: var(--sys-bg, Canvas); color: var(--sys-text, CanvasText); }
+.zest-layer:focus { outline: none; }
+html.zest-layer-open #toast-container { z-index: 100003; }

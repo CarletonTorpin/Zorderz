@@ -50,6 +50,20 @@ final class DataPortabilityLogoUrlsTest extends TestCase {
 		$this->assertSame( '', $in['brand']['logo']['square']['dark'] );
 	}
 
+	public function test_a_notice_people_already_have_opens_this_site(): void {
+		$call = static function ( string $name, ...$a ) {
+			$m = new ReflectionMethod( 'ZDZ_Data_Portability', $name );
+			$m->setAccessible( true );
+			return $m->invoke( null, ...$a );
+		};
+		$move = $call( 'page_move', array( 'source_url' => 'https://old.example/team/' ) );
+		$this->assertSame( array( 'https://old.example/team' => rtrim( home_url(), '/' ) ), $move );
+		$meta = (string) json_encode( array( 'url' => 'https://old.example/team/?zprj=4' ) );
+		$this->assertSame( array( 'url' => home_url( '/?zprj=4' ) ), json_decode( $call( 'moved', $meta, $move ), true ) );
+		$this->assertSame( array(), $call( 'page_move', array( 'source_url' => home_url() ) ) );
+		$this->assertSame( array(), $call( 'page_move', array( 'source_url' => 'old.example' ) ) );
+	}
+
 	public function test_a_profile_without_logos_or_without_an_uploads_address_is_unchanged(): void {
 		$p = array( 'identity' => array( 'trading_name' => 'Example Co' ) );
 		$this->assertSame( $p, ZDZ_Data_Portability::portable_logo_urls( $p, 'https://a.example/wp-content/uploads', 'out' ) );

@@ -10,7 +10,8 @@
  *               system_prefix / system_tier (strings) and their *_company marks: the cached blocks (rules 15 and 17);
  *               cache_latest false takes the conversation mark off the last message
  *     $ctx      caller (an app id from CALLERS), user_id (0 for background work), deadline (unix seconds the answer
- *               must arrive by), cap_usd (optional, at most the role's cap), primary_only (bool, rule 14)
+ *               must arrive by), cap_usd (optional, at most the role's cap), primary_only (bool, rule 14), on_text (a
+ *               callable that sees a chat or reason answer as it is written, rule 18), slot and effort (rule 20)
  *     returns   text (still CODED: the caller decodes with ZDZ_Private::for( 'llm' )->decode( $text, $show )), json (when
  *               a schema was given and it checked), citations (web), usage, model, provider, fallback, coded_count,
  *               picture_sent, usd, tries, stop
@@ -52,7 +53,9 @@
  *   7  money: each try priced at its worst case first (fit()), max_output lowered to fit; caps per call ($1 by default),
  *      the site's month and the account's month (the business's budgets); bell alerts at 50% and 80% of the site's line
  *   8  cache marks: a byte-stable prefix -- nothing here adds a date or a name to it
- *   9  the shared device: refused unless the caller is registered kiosk-safe (none is)
+ *   9  the shared device: refused unless the caller is registered kiosk-safe (none is), or its row names an
+ *      administrator's setting (kiosk_by), that setting is on, and this very call says that it is the bounded one
+ *      made for the shared device ($ctx['shared_device'] = true, role chat): may_serve_shared_device()
  *  10  structured outputs on the native provider, and the JSON is always checked here too; a schema carrying customer
  *      data is refused (a provider may cache a schema for a day)
  *  11  never batches, the Files API, code execution, mcp_servers or dynamic filtering (ZDZ_LLM_Guard)
@@ -73,12 +76,34 @@
  *  16  within a call each distinct sealed code (⟦e:<70-90 characters>⟧, about forty tokens) goes out as a short handle
  *      (⟦e:k7x2q⟧: 4 letters and digits and a mod-37 check character) and comes back as itself before the answer is read.
  *      The prefix's handles are made from the prefix itself; every other handle is random per call. A handle the call
- *      never gave out, or a slipped copy of one, stays a handle and from_reader() drops it
+ *      never gave out, or a slipped copy of one, stays a handle and from_reader() drops it. A code that comes back broken
+ *      over a line, in capitals, in other brackets, with its brackets written out or without any is read as the code it is,
+ *      for every caller (mend_codes(), ZDZ_Private_Codes), and only when this very call sent it. A model is told how a
+ *      code looks and to copy it as it is: by the caller's own instructions, or, where they do not, by the router
+ *      (ZDZ_Private_Codes::NOTE, after the instructions, only on a call that carries codes)
  *  17  $request['system_tier']: after the prefix, the part that is the same for everyone at one permission level, its own
  *      block with the 1-hour mark; coded and handled with salts fixed by its own words; refused on `web`; another
  *      provider gets prefix + tier + system as one text, in that order. With no prefix it becomes the prefix
- *
- * No app calls it yet; apps move to it one at a time and keep their current road until they do.
+ *  18  $ctx['on_text'] (a callable) asks for the answer as it is written. Only `chat` and `reason` (STREAM_ROLES), with
+ *      no JSON form and no pictures, and only from a provider that can (send_stream()); anything else is answered whole
+ *      and on_text is never called. It gets fn( string $text_so_far, int $try ): the text through the same two steps as
+ *      the final answer (rule 16's handles back to codes, then from_reader()), so it is still CODED and holds nothing
+ *      the final answer would not; a code, a handle or a word cut off at the end is held back until it is whole
+ *      (stream_safe()). A retry starts its text again ($try says which one is being written). Returning false stops the
+ *      read: the call ends as zdz_llm_cancelled, billed and never asked again. The money, the ledger row and the final
+ *      answer are the same as for a call that was not read this way. A caller asks whether the router can by
+ *      defined( 'ZDZ_Core_LLM::STREAM_ROLES' )
+ *  19  a provider that is not under zero retention (passes_on(): the Poe gateway, an entry without such terms) is told only
+ *      words that are known to be harmless, for every caller and every role: after rule 5 each other word of the messages goes
+ *      out as a stand-in ("[NAME-1]", ZDZ_LLM_Stand_Ins) and comes back as itself in the answer. Of text a caller
+ *      marks as the business's own (rule 13) only what is known as somebody's is held. $request['plain'] (strings): product words of this question;
+ *      $request['checked'] true: the app took everybody out itself (ZDZ_Plain_Words::clean()), so only what is known as
+ *      somebody's is held; $request['sums'] true: sums of money and long numbers are held too; $request['drop'] true: the answer must name nobody,
+ *      so its stand-ins come back as "[private]". Where the words cannot be looked at, nothing is sent
+ *  20  $ctx['slot'] = 'quick' or 'fallback' asks the native provider with the model of that slot first (the chat of the
+ *      shared device may be put on the quick one); $ctx['effort'] = 'medium' or 'high' goes before the role's own. A slot,
+ *      never a model's name, so it lives on when a model is replaced; a slot with no model in it, a role given to another
+ *      provider, and rule 14 leave the call as it was. The money, the retry and the fallback stay the same
  *
  * @package Zorderz
  */
@@ -87,9 +112,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zdz-private-codes.php';
+require_once __DIR__ . '/llm/class-zdz-llm-stand-ins.php';   // rule 19
+
 class ZDZ_Core_LLM {
 
-	const VERSION = '1.0.0';
+	const VERSION = '1.1.0';
 
 	/** The Model Registry slots the router resolves its models through. */
 	const SLOTS = array( 'primary' => 'llm_primary', 'quick' => 'llm_quick', 'fallback' => 'llm_fallback' );
@@ -137,7 +165,9 @@ class ZDZ_Core_LLM {
 
 	/**
 	 * Who may call, by app id. documents: may send pictures and PDFs on read_document (reading them is that app's job).
-	 * kiosk_safe: may be called for the shared device (none is). zdz-llm-checks is the Ai checks page's golden sets
+	 * documents_by: an administrator's setting that lets this app send them, off until it is '1' (may_send_documents()).
+	 * kiosk_safe: may be called for the shared device (none is). kiosk_by: an administrator's setting that lets this app
+	 * make one bounded kind of call for it, off until it is '1' (may_serve_shared_device()). zdz-llm-checks is the Ai checks page's golden sets
 	 * (made-up inputs only). No filter extends this list: a new picture-sending caller is a reviewed code change.
 	 */
 	const CALLERS = array(
@@ -148,17 +178,42 @@ class ZDZ_Core_LLM {
 		'prep'                  => array( 'documents' => true,  'kiosk_safe' => false ),
 		'knowledge-vault'       => array( 'documents' => true,  'kiosk_safe' => false ),
 		'doorhangers'           => array( 'documents' => true,  'kiosk_safe' => false ),
-		'sales-analytics'       => array( 'documents' => false, 'kiosk_safe' => false ),
+		'sales-analytics'       => array( 'documents' => false, 'documents_by' => 'zana_send_pictures', 'kiosk_safe' => false, 'kiosk_by' => 'zana_shared_device_chat' ),
 		'leads'                 => array( 'documents' => false, 'kiosk_safe' => false ),
 		'surveys'               => array( 'documents' => false, 'kiosk_safe' => false ),
 		'dotplot'               => array( 'documents' => false, 'kiosk_safe' => false ),
 		'inbox'                 => array( 'documents' => false, 'kiosk_safe' => false ),
 		'hours'                 => array( 'documents' => true,  'kiosk_safe' => false ),
+		'route-planner'         => array( 'documents' => false, 'kiosk_safe' => false ), // reads a town's public rules for roadside signs (web, then extract); no pictures
 		'zdz-llm-checks'        => array( 'documents' => true,  'kiosk_safe' => false ),
 	);
 
+	/** May this caller send pictures and PDFs: by its own row, or by the administrator's setting its row names. */
+	public static function may_send_documents( array $who ) {
+		if ( ! empty( $who['documents'] ) ) {
+			return true;
+		}
+		return ! empty( $who['documents_by'] ) && function_exists( 'get_option' ) && '1' === (string) get_option( $who['documents_by'], '0' );
+	}
+
+	/**
+	 * May this caller make this call for the shared device? A row marked kiosk-safe: any. Else only while the setting its
+	 * row names is on, only as the role chat (never the web, never a document), and only for a call that says so itself:
+	 * every other call of the same app stays refused there, also one that is added later.
+	 */
+	public static function may_serve_shared_device( array $who, string $role, array $ctx ): bool {
+		if ( ! empty( $who['kiosk_safe'] ) ) {
+			return true;
+		}
+		return ! empty( $who['kiosk_by'] ) && 'chat' === $role && true === ( $ctx['shared_device'] ?? null )
+			&& function_exists( 'get_option' ) && '1' === (string) get_option( $who['kiosk_by'], '0' );
+	}
+
 	/** Roles that carry business data: an OpenAI-compatible entry without checked terms cannot carry them. */
 	const DATA_ROLES = array( 'classify', 'extract', 'read_document', 'write', 'chat', 'reason' );
+
+	/** Rule 18: the roles whose answer a caller may see as it is written. */
+	const STREAM_ROLES = array( 'chat', 'reason' );
 
 	private static $instance = null;
 
@@ -331,6 +386,23 @@ class ZDZ_Core_LLM {
 		return self::coder_ok( $c ) ? $c : null;
 	}
 
+	/**
+	 * Rule 19: does whoever answers this kind of call keep what it is asked, or pass it on? Everybody but the native provider,
+	 * a model server of the business's own, and a provider whose checked terms promise zero retention.
+	 *
+	 * @param string|array $role a kind of call, or its row (role()).
+	 */
+	public static function passes_on( $role ) {
+		$r = is_array( $role ) ? $role : self::role( (string) $role );
+		if ( ! is_array( $r ) ) {
+			return true;
+		}
+		if ( 'openai' === ( $r['provider'] ?? '' ) ) {
+			return ! ( new ZDZ_LLM_OpenAI_Compatible( (string) $r['entry_id'], (array) $r['entry'] ) )->keeps_nothing();
+		}
+		return 'anthropic' !== ( $r['provider'] ?? '' );
+	}
+
 	/** A coder the router can rely on: it codes going out and checks what comes back. */
 	public static function coder_ok( $c ) {
 		return is_object( $c ) && method_exists( $c, 'encode' ) && method_exists( $c, 'from_reader' );
@@ -485,13 +557,24 @@ class ZDZ_Core_LLM {
 		return (int) ( $bytes / 3 ) + 1 + $fixed + 50;
 	}
 
-	/** Pages in a base64 PDF (its /Type /Page objects), 0 when it cannot tell. */
+	/** Pages in a base64 PDF (its /Type /Page objects, also those a newer program packs into compressed ones), 0 when it cannot tell. */
 	public static function pdf_pages( $b64 ) {
 		$raw = base64_decode( $b64, true );
 		if ( false === $raw ) {
 			return 0;
 		}
-		return (int) preg_match_all( '#/Type\s*/Page(?![a-zA-Z])#', $raw );
+		$page = '#/Type\s*/Page(?![a-zA-Z])#';
+		$n    = (int) preg_match_all( $page, $raw );
+		if ( $n > 0 || ! preg_match_all( '#/Type\s*/ObjStm[^>]{0,200}>>\s*stream\r?\n#', $raw, $m, PREG_OFFSET_CAPTURE ) ) {
+			return $n;
+		}
+		foreach ( array_slice( $m[0], 0, 200 ) as $x ) {
+			$at   = $x[1] + strlen( $x[0] );
+			$end  = strpos( $raw, 'endstream', $at );
+			$text = false === $end ? false : @gzuncompress( substr( $raw, $at, $end - $at ), 4194304 );   // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- another packing: these objects are not counted
+			$n   += is_string( $text ) ? (int) preg_match_all( $page, $text ) : 0;
+		}
+		return $n;
 	}
 
 	/**
@@ -636,6 +719,13 @@ class ZDZ_Core_LLM {
 		return $this->written ? (bool) end( $this->written ) : false;
 	}
 
+	/** No Ai model is set: said to whoever can set one as what to do, and to anybody else as whom to ask. */
+	public static function no_model_words(): string {
+		return function_exists( 'current_user_can' ) && current_user_can( 'manage_options' )
+			? __( 'This needs an Ai service first: add its key under Zorderz → Credentials, then choose a model under Zorderz → Ai usage. The rest of Zorderz works without it.', 'zorderz' )
+			: __( 'No Ai model is set for this yet. An admin sets the models for the Ai on the Ai usage page.', 'zorderz' );
+	}
+
 	private function handle_call( $role, array $request, array $ctx ) {
 		$t0     = $this->now();
 		$caller = (string) ( $ctx['caller'] ?? '' );
@@ -652,7 +742,7 @@ class ZDZ_Core_LLM {
 		$who     = self::CALLERS[ $caller ];
 		$uid     = (int) ( $ctx['user_id'] ?? 0 );
 		$session = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-		if ( empty( $who['kiosk_safe'] ) && ( ( $uid > 0 && self::is_kiosk( $uid ) ) || ( $session > 0 && self::is_kiosk( $session ) ) ) ) {
+		if ( ! self::may_serve_shared_device( $who, (string) $role, $ctx ) && ( ( $uid > 0 && self::is_kiosk( $uid ) ) || ( $session > 0 && self::is_kiosk( $session ) ) ) ) {
 			// the shared device's own session is refused too, whatever user_id the caller passes
 			return $this->refuse( 'kiosk', __( 'The Ai is not available on the shared device.', 'zorderz' ), $row );
 		}
@@ -663,11 +753,17 @@ class ZDZ_Core_LLM {
 			}
 			$r['model']        = self::models()['primary'];
 			$r['primary_only'] = true;
+		} elseif ( 'anthropic' === $r['provider'] && in_array( $ctx['slot'] ?? '', array( 'quick', 'fallback' ), true ) ) {
+			// rule 20: the model of another slot, when there is one in it
+			$r['model'] = '' !== self::models()[ $ctx['slot'] ] ? self::models()[ $ctx['slot'] ] : $r['model'];
+		}
+		if ( in_array( $ctx['effort'] ?? '', array( 'medium', 'high' ), true ) ) {
+			$r['effort'] = $ctx['effort'];
 		}
 		$row['provider'] = $r['provider'];
 		$row['model']    = self::model_code( $r['model'] );
 		if ( '' === (string) $r['model'] ) {
-			return $this->refuse( 'model', __( 'No Ai model is set for this yet. An admin sets the models for the Ai on the Ai usage page.', 'zorderz' ), $row );
+			return $this->refuse( 'model', self::no_model_words(), $row );
 		}
 
 		// ---- the request, in the neutral shape
@@ -753,7 +849,7 @@ class ZDZ_Core_LLM {
 		// ---- rule 5: pictures and PDFs only from a document reader, only on read_document
 		if ( $pictures ) {
 			$row['picture_sent'] = 0;
-			if ( 'read_document' !== $role || empty( $who['documents'] ) || empty( $r['pictures'] ) ) {
+			if ( 'read_document' !== $role || ! self::may_send_documents( $who ) || empty( $r['pictures'] ) ) {
 				return $this->refuse( 'picture', __( 'This app may not send pictures or documents to the Ai.', 'zorderz' ), $row );
 			}
 		}
@@ -776,6 +872,15 @@ class ZDZ_Core_LLM {
 		}
 		if ( $pictures && empty( $caps['images'] ) ) {
 			return $this->refuse( 'picture', __( 'The Ai chosen for this cannot read pictures.', 'zorderz' ), $row );
+		}
+		if ( $pictures && 'native' !== ( $caps['pdf'] ?? '' ) ) {   // it takes a PDF as its words alone: without them it would answer about nothing
+			foreach ( $messages as $m ) {
+				foreach ( $m['content'] as $p ) {
+					if ( 'pdf' === $p['type'] && '' === trim( $p['text'] ) ) {
+						return $this->refuse( 'picture', __( 'The Ai chosen for this cannot read a PDF. A picture of the page works.', 'zorderz' ), $row );
+					}
+				}
+			}
 		}
 
 		// ---- rule 5: no coder, nothing sent (every provider is outside the site)
@@ -903,6 +1008,11 @@ class ZDZ_Core_LLM {
 			$allowed_c = array_merge( $allowed_c, self::ledger_codes( $t ) );
 			$allowed_e = array_merge( $allowed_e, self::sealed_codes( $t ) );
 		}
+		// rule 16: a caller that does not say how a code looks has it said here. It goes after everything a provider keeps
+		// (the prefix, the tier), and it is the site's own fixed sentence: there is nothing in it to code
+		if ( ! $web && ( $allowed_c || $allowed_e ) && false === strpos( $prefix . $tier . $system, ZDZ_Private_Codes::NOTE_MARK ) ) {
+			$system .= ( '' !== $system ? "\n\n" : '' ) . ZDZ_Private_Codes::NOTE;
+		}
 		// rule 16: a sealed code is 70-90 random characters, about forty tokens each, and a chat turn's data carries
 		// hundreds. Within this call each distinct one goes out as a short handle (⟦e:k7x2q⟧) and comes back as itself
 		// before anything reads the answer. The prefix's handles are made from the prefix, so it stays the same bytes on
@@ -919,6 +1029,30 @@ class ZDZ_Core_LLM {
 					}
 				}
 			}
+		}
+		// rule 19: a provider that keeps what it is asked, or passes it on, is told only words that are known to be harmless
+		$held = null;
+		if ( self::passes_on( $r ) ) {
+			$held   = new ZDZ_LLM_Stand_Ins();
+			$plain  = array_values( array_filter( (array) ( $request['plain'] ?? array() ), 'is_string' ) );
+			$sums   = true === ( $request['sums'] ?? null );
+			$read   = true === ( $request['checked'] ?? null );
+			$system = $held->hide( $system, array( 'company' => array() !== $sys_o, 'sums' => $sums ) );
+			$ok     = null !== $system;
+			foreach ( $messages as $i => $m ) {
+				foreach ( $m['content'] as $j => $p ) {
+					if ( $ok && isset( $p['text'] ) && is_string( $p['text'] ) && '' !== $p['text'] ) {
+						$t  = $held->hide( $p['text'], array( 'company' => $read || ! empty( $p['company'] ), 'plain' => $plain, 'sums' => $sums ) );
+						$ok = null !== $t;
+						$messages[ $i ]['content'][ $j ]['text'] = (string) $t;
+					}
+				}
+			}
+			if ( ! $ok ) {
+				return $this->refuse( 'coder', __( 'Private details can\'t be coded right now, so nothing was sent to the Ai.', 'zorderz' ), $row );
+			}
+			$system .= $held->count() ? ZDZ_LLM_Stand_Ins::NOTE : '';
+			$coded  += $held->count();
 		}
 		$row['coded_count']  = $coded + $caught;
 		$row['caught_count'] = $caught;
@@ -962,8 +1096,12 @@ class ZDZ_Core_LLM {
 				'coder'         => $coder,
 				'allowed'       => array( $allowed_c, $allowed_e ),
 				'handles'       => $handles,    // rule 16
+				'held'          => $held,       // rule 19
 				'company_words' => $company_words,
 				'pictures'      => $pictures,
+				// rule 18: the caller's on_text, only where an answer still being written can be read the same way
+				'on_text'       => ( isset( $ctx['on_text'] ) && is_callable( $ctx['on_text'] ) && in_array( $role, self::STREAM_ROLES, true )
+					&& ! $schema && ! $web && ! $pictures ) ? $ctx['on_text'] : null,
 			), $budget, $deadline, $t0 );
 		} catch ( Throwable $e ) {
 			// Something threw while a try may have been out. Still one ledger row, counted at the whole booking (its
@@ -1088,7 +1226,12 @@ class ZDZ_Core_LLM {
 			}
 			$n['max_output'] = $fit[0];
 			$tries++;
-			$res = $prov->send( $n, $deadline );
+			if ( ! empty( $in['on_text'] ) && method_exists( $prov, 'send_stream' ) ) {
+				// rule 18: the same try, read as it arrives; the caller sees each piece through the final answer's own steps
+				$res = $prov->send_stream( $n, $deadline, $this->stream_emitter( $in['on_text'], $tries, (array) ( $in['handles'] ?? array() ), $coder, $allowed_c, $allowed_e ) );
+			} else {
+				$res = $prov->send( $n, $deadline );
+			}
 			if ( is_wp_error( $res ) && 'poe' === $r['provider'] && ! isset( ( (array) $res->get_error_data() )['kind'] ) ) {
 				// a gateway's own words never reach a page; its HTTP status gives the kind
 				$st  = is_numeric( $res->get_error_data() ) ? (int) $res->get_error_data() : 0;
@@ -1118,7 +1261,15 @@ class ZDZ_Core_LLM {
 			$usage  = self::add( $usage, $u );
 			$spent += null !== $res['usd'] ? (float) $res['usd'] : ( null !== $rates ? self::cost( $rates, $u, 'openai' !== $r['provider'] ) : 0.0 );
 			$res    = self::from_handles_res( $res, (array) ( $in['handles'] ?? array() ) );   // rule 16: the full codes back first
+			$held   = $in['held'] ?? null;
+			if ( $held && $schema ) {
+				$res['text'] = ZDZ_LLM_Stand_Ins::quoted( (string) $res['text'] );   // rule 19: a stand-in without its quotes is no JSON
+			}
 			$out    = $this->answer( $res, $schema, $coder, $allowed_c, $allowed_e, (array) ( $in['company_words'] ?? array() ) );
+			if ( $held && ! is_wp_error( $out ) ) {
+				$out['text'] = true === ( $request['drop'] ?? null ) ? ZDZ_LLM_Stand_Ins::gone( (string) $out['text'] ) : $held->show( (string) $out['text'], (bool) preg_match( '/^\s*(?:```(?:json)?\s*)?[\[{]/i', (string) $out['text'] ) );
+				$out['json'] = is_array( $out['json'] ) ? $held->show( $out['json'] ) : $out['json'];
+			}
 			$row    = array_merge( $row, self::usage_row( $usage ), array(
 				'provider'  => $prov->name(),
 				'model'     => self::model_code( $model ),
@@ -1359,6 +1510,47 @@ class ZDZ_Core_LLM {
 		return $map;
 	}
 
+	/**
+	 * Rule 18: what the adapter calls with the text so far. Each piece goes through stream_safe(), rule 16's handles back
+	 * to codes, and from_reader() -- the final answer's own steps -- before the caller sees it. A caller's exception is
+	 * the caller's: it is logged by name only and the read goes on. Only an explicit false stops it.
+	 */
+	private function stream_emitter( callable $on_text, $try, array $handles, $coder, array $allowed_c, array $allowed_e ) {
+		return function ( $raw ) use ( $on_text, $try, $handles, $coder, $allowed_c, $allowed_e ) {
+			$safe = self::stream_safe( (string) $raw );
+			if ( '' === trim( $safe ) ) {
+				return true;
+			}
+			$text = $coder->from_reader( self::from_handles( $safe, $handles ), $allowed_c, null, $allowed_e );
+			try {
+				return false !== call_user_func( $on_text, (string) $text, (int) $try );
+			} catch ( Throwable $e ) {
+				if ( function_exists( 'error_log' ) ) {
+					error_log( 'ZDZ_Core_LLM: a caller reading an answer as it is written threw (' . get_class( $e ) . '); the read goes on.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- a class name only, never the text
+				}
+				return true;
+			}
+		};
+	}
+
+	/**
+	 * Rule 18: the text so far without its unfinished end. A code or handle whose closing bracket has not arrived is held
+	 * back (from its opening one), and so is a word still being written (after the last space or line break), so a name is
+	 * never shown half-coded or half-written. Text that ends in a space or a line break is returned as it is.
+	 */
+	public static function stream_safe( $text ) {
+		$text = (string) $text;
+		$open = strrpos( $text, self::OPEN );
+		if ( false !== $open && false === strpos( $text, self::CLOSE, $open ) ) {
+			$text = substr( $text, 0, $open );
+		}
+		if ( '' === $text || preg_match( '/\s$/u', $text ) ) {
+			return $text;
+		}
+		$cut = max( (int) strrpos( $text, ' ' ), (int) strrpos( $text, "\n" ), (int) strrpos( $text, "\t" ) );
+		return $cut > 0 ? substr( $text, 0, $cut + 1 ) : '';
+	}
+
 	/** Each sealed code in a text as its handle. */
 	public static function to_handles( $text, array $map ) {
 		if ( ! $map || '' === (string) $text ) {
@@ -1370,15 +1562,47 @@ class ZDZ_Core_LLM {
 	}
 
 	/**
+	 * A code a model wrote back in another dress, as it was given: broken over a line or with a space in it, in capitals,
+	 * in brackets of another kind or in none. Only its dress: the characters of a code are never changed or guessed, a
+	 * handle in other brackets counts only when the call gave it out ($known: [ handle => anything ]), and what any code
+	 * may open is still decided by what was sent (from_handles(), from_reader(), which reads the ledger's codes the same
+	 * way: it knows which were sent).
+	 */
+	public static function mend_codes( $text, array $known = array() ) {
+		if ( ! is_string( $text ) || '' === $text ) {
+			return $text;
+		}
+		$gap  = '(?:[\s*`]|\\\\[nrt])*';
+		$bare = static function ( $id ) {
+			return (string) preg_replace( '/[\s*`]+|\\\\[nrt]/u', '', (string) $id );
+		};
+		$out = preg_replace_callback( '/(⟦|\[{1,2}|【)' . $gap . '([ce])' . $gap . ':' . $gap . '((?:[A-Za-z0-9_\-]' . $gap . '){1,100})(?:⟧|\]{1,2}|】)/iu', static function ( $m ) use ( $bare, $known ) {
+			$kind = strtolower( $m[2] );
+			$id   = $bare( $m[3] );
+			$low  = strtolower( $id );
+			$ours = '⟦' === $m[1];
+			if ( 'e' === $kind && self::handle_ok( $low ) && ( $ours || isset( $known[ $low ] ) ) ) {
+				return self::OPEN . 'e:' . $low . self::CLOSE;
+			}
+			if ( 'c' === $kind && ctype_digit( $id ) && ( $ours || '[[' === $m[1] || '【' === $m[1] ) ) {
+				return self::OPEN . 'c:' . $id . self::CLOSE;
+			}
+			return $ours ? self::OPEN . $kind . ':' . $id . self::CLOSE : $m[0];
+		}, $text );
+		return ZDZ_Private_Codes::read_back( null === $out ? $text : $out, array(), array_keys( $known ) );
+	}
+
+	/**
 	 * Each handle in what came back as its sealed code. Only a well-formed handle this call gave out: a slip fails its
 	 * check character and opens nothing; a handle the call never gave out is left as it is (from_reader() then drops
 	 * it, as any code a reader made up).
 	 */
 	public static function from_handles( $text, array $map ) {
+		$back = array_flip( $map );
+		$text = self::mend_codes( $text, $back );
 		if ( ! $map || ! is_string( $text ) || '' === $text ) {
 			return $text;
 		}
-		$back = array_flip( $map );
 		return (string) preg_replace_callback( '/' . self::OPEN . 'e:([0-9a-z]{4}[0-9a-z_])' . self::CLOSE . '/u', function ( $m ) use ( $back ) {
 			return ( self::handle_ok( $m[1] ) && isset( $back[ $m[1] ] ) ) ? self::OPEN . 'e:' . $back[ $m[1] ] . self::CLOSE : $m[0];
 		}, $text );
@@ -1386,9 +1610,6 @@ class ZDZ_Core_LLM {
 
 	/** An answer's text and JSON (keys too) with the full codes back. */
 	private static function from_handles_res( array $res, array $map ) {
-		if ( ! $map ) {
-			return $res;
-		}
 		$res['text'] = self::from_handles( (string) ( $res['text'] ?? '' ), $map );
 		if ( isset( $res['json'] ) && is_array( $res['json'] ) ) {
 			$res['json'] = self::from_handles_deep( $res['json'], $map );
@@ -1670,7 +1891,7 @@ class ZDZ_Core_LLM {
 
 	/** This month's record of the marks already announced. */
 	private static function alerts_sent() {
-		$month = gmdate( 'Y-m' );
+		$month = ZDZ_LLM_Ledger::month();
 		$sent  = function_exists( 'get_option' ) ? get_option( self::ALERTS_OPTION, array() ) : array();
 		return is_array( $sent ) && isset( $sent['month'] ) && $month === $sent['month'] && is_array( $sent['at'] ?? null ) ? $sent : array( 'month' => $month, 'at' => array() );
 	}
@@ -1695,7 +1916,11 @@ class ZDZ_Core_LLM {
 		if ( ! function_exists( 'get_users' ) ) {
 			return $out;
 		}
-		foreach ( get_users( array( 'fields' => array( 'ID' ), 'number' => 300 ) ) as $u ) {
+		$users = (array) get_users( array( 'fields' => array( 'ID' ), 'number' => 300 ) );
+		if ( function_exists( 'cache_users' ) ) {
+			cache_users( array_map( static function ( $u ) { return (int) $u->ID; }, $users ) ); // one read for everyone's role
+		}
+		foreach ( $users as $u ) {
 			$id    = (int) $u->ID;
 			$admin = class_exists( 'ZDZ_Hierarchy' ) ? ZDZ_Hierarchy::is_admin( $id ) : ( function_exists( 'user_can' ) && user_can( $id, 'manage_options' ) );
 			if ( $admin && ! self::is_kiosk( $id ) ) {

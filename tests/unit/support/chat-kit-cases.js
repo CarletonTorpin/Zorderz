@@ -1,6 +1,6 @@
 /*
  * The chat helpers' cases, run by ChatSurfaceTest.php in Node: node -e "<this file>" <path to chat-kit.js>.
- * Prints one JSON object; the PHP test asserts on it. Neutral data only.
+ * Prints one JSON object; the PHP test asserts on it.
  */
 var K = require(process.argv[1]);
 function b64u(o) { return Buffer.from(JSON.stringify(o)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -58,6 +58,9 @@ var text = [
   '```', '[ZDZ_CONFIRM:' + 'b'.repeat(32) + ']', '```'
 ].join('\n');
 out.cards = K.extractCards(text, 'https://example.com');
+out.website = ['https://www.example.org/prices/', 'https://www.example.org/prices/?x=1', 'https://www.example.org.evil.example/prices/', 'http://www.example.org/plain/', 'javascript:alert(1)'].map(function (u) {
+  return K.extractCards('Here.\n<!--ZANA_OPEN_PAGE:' + JSON.stringify({ url: u, title: 'Prices', id: 'p' }) + '-->', 'https://example.com', ['https://www.example.org/prices/', 'http://www.example.org/plain/', 'javascript:alert(1)']).cards.map(function (c) { return c.url; });
+});
 
 var bad = [
   '<button type="button" class="zana-charts-open" data-zch="not base64!">x</button>',
@@ -101,7 +104,7 @@ var at = 1778000000000;
 out.time = {
   expired: [K.confirmExpired(at, 600, at + 600000), K.confirmExpired(at, 600, at + 660000), K.confirmExpired(at, 600, at + 660001),
     K.confirmExpired(0, 600, at), K.confirmExpired(at, 0, at + 9e9)],
-  parsed: [K.parseTime('2026-05-05T08:53:20-08:00'), K.parseTime('2026-05-06 00:53:20'), K.parseTime('not a time')],
+  parsed: [K.parseTime('2026-05-05T17:53:20+01:00'), K.parseTime('2026-05-06 00:53:20'), K.parseTime('not a time')],
   poll: [K.pollLimit(180000, 1, 1), K.pollLimit(180000, 2, 1), K.pollLimit(180000, 2, 2)],
   dock: [K.dockSrc('https://example.com', 42), K.dockSrc('https://example.com/', 0)]
 };
@@ -110,5 +113,6 @@ out.mail = {
   none: K.mailtoFor('[no email on file]', 'Hi', '')
 };
 out.docRef = [K.docRef('#1001', 'invoice'), K.docRef('estimate 2002', 'estimate'), K.docRef('#abc', 'invoice'), K.docRef('#1001', 'receipt')];
+out.docRefOwn = ['#2026/0014', 'Invoice #INV_7.', '#Ž-12: paid', '#2026.14', 'Invoice #1001 (paid)'].map(function (t) { return (K.docRef(t, 'invoice') || {}).number; });
 
 process.stdout.write(JSON.stringify(out));

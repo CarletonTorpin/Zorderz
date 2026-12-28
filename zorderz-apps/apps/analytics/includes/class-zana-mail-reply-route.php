@@ -40,6 +40,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zana-answer-check.php';
+
 class ZANA_Mail_Reply_Route {
 
 	/** The records connector's seam: apply_filters( HOOK_RECORDS, null, int $uid, array{addr,name} $sender ) => list of customer records. */
@@ -219,6 +221,10 @@ class ZANA_Mail_Reply_Route {
 		);
 		$rec             = self::records( $uid, $src );
 		$meta['records'] = $rec['state'];
+		// What the reply is written from, for the outbound gate: the email itself, this customer's records, and the request.
+		ZANA_Answer_Check::begin( $message, array(), array( 'uid' => $uid, 'writing' => true ) );
+		ZANA_Answer_Check::read( (string) ( $src['subject'] ?? '' ) . "\n" . (string) ( $src['text'] ?? '' ), false );
+		ZANA_Answer_Check::read( (string) ( $rec['block'] ?? '' ), false );
 
 		$system = class_exists( 'ZANA_Prompt_Builder' ) ? ZANA_Prompt_Builder::build( $uid, $context ) : '';
 		$extra  = self::extras( $uid );
@@ -293,6 +299,9 @@ class ZANA_Mail_Reply_Route {
 		}
 		if ( class_exists( 'ZANA_Compose' ) ) {
 			$add( ZANA_Compose::draft_rules() );
+		}
+		if ( class_exists( 'ZANA_Writing_Voice' ) ) {
+			$add( ZANA_Writing_Voice::chat_block() );
 		}
 		$add( ZANA_Mail_Reply::rules() );
 		return $out;
@@ -389,7 +398,7 @@ class ZANA_Mail_Reply_Route {
 			return is_array( $r ) ? $r : array( 'ok' => false, 'error' => '' );
 		}
 		if ( ! class_exists( 'ZANA_LLM_Client' ) ) {
-			return array( 'ok' => false, 'error' => __( 'The assistant isn\'t set up on this site yet (the Ai router is missing).', 'zorderz' ) );
+			return array( 'ok' => false, 'error' => __( 'The assistant isn\'t set up on this site yet (the site\'s Ai is missing).', 'zorderz' ) );
 		}
 		$client = new ZANA_LLM_Client( $uid );
 		$r      = $client->chat( $messages, array( 'budget_s' => $budget ) ); // never the web, never a second call
@@ -455,6 +464,11 @@ class ZANA_Mail_Reply_Route {
 		return array( 'answer' => $answer, 'verdict' => $verdict );
 	}
 
+	/** The gate's context for words of this turn: a figure without a source is marked, never a reason to withhold a letter. */
+	private static function known( string $text, array $figures ): array {
+		return array( 'records' => false, 'figures' => 'look' ) + ZANA_Answer_Check::context( $text, array( 'verified_figures' => $figures ) );
+	}
+
 	/** Words through the platform's outbound gate (channel 'chat'). { verdict, text }. */
 	private static function gate( string $text, array $figures ): array {
 		if ( '' === trim( $text ) || ! class_exists( 'ZDZ_Answer_Authority' ) ) {
@@ -463,12 +477,7 @@ class ZANA_Mail_Reply_Route {
 		$g = ZDZ_Answer_Authority::gate( array(
 			'channel' => 'chat',
 			'text'    => $text,
-			'context' => array(
-				'verified_figures'        => $figures,
-				'allowed_fallback_claims' => array(),
-				'sor_outcomes'            => array(),
-				'side_effect'             => false,
-			),
+			'context' => self::known( $text, $figures ),
 		) );
 		return array( 'verdict' => (string) ( $g['verdict'] ?? 'ok' ), 'text' => (string) ( $g['text'] ?? $text ) );
 	}
@@ -482,7 +491,7 @@ class ZANA_Mail_Reply_Route {
 		if ( '' === trim( $draft ) || ! class_exists( 'ZDZ_Answer_Authority' ) ) {
 			return '';
 		}
-		$a       = ZDZ_Answer_Authority::assess( $draft, array( 'verified_figures' => $figures, 'side_effect' => false ) );
+		$a       = ZDZ_Answer_Authority::assess( $draft, array( 'claims' => 'any' ) + self::known( $draft, $figures ) );   // a draft states every outcome to the customer
 		$claims  = array();
 		$amounts = array();
 		foreach ( (array) ( $a['dispositions'] ?? array() ) as $d ) {

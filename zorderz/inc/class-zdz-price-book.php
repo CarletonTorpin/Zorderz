@@ -9,10 +9,9 @@
  * zdz_price_book_costs, because the Item Engine's catalog is readable by every signed-in user.
  *
  * ── CONTRACT ─────────────────────────────────────────────────────────────────────────────────
- *  - Ships empty. Core holds no product, size, price, cost or supplier: a business's book arrives in its Identity
- *    Pack (catalog, pricing and costs files, the `price_book` block of each) and goes live only through the pack's
- *    preview -> confirm -> snapshot flow, which revert undoes. Readers of an empty book get null / [] / '' and keep
- *    their own neutral behaviour.
+ *  - A business's book arrives in its Identity Pack (catalog, pricing, and costs files, the `price_book` block of
+ *    each) and goes live only through the pack's preview -> confirm -> snapshot flow, which revert undoes. Without a
+ *    book readers get null / [] / '' and go on as they are.
  *  - Numbers are never written by a model. A line is priced in code (match_line), from the words of its name and
  *    sub-line and its size, with the family's matching vocabulary from the pack; a line the book cannot price says
  *    why instead of guessing. A line's notes are never read.
@@ -25,10 +24,9 @@
  *    the document is written (two documents at once cannot both get it), confirmed after, released if the write
  *    fails or an administrator voids it.
  *
- * Inches are the size unit; parse_wh() reads inches, feet, millimetres and centimetres.
+ * Sizes are kept in inches; parse_wh() reads inches, feet, millimetres, and centimetres.
  *
  * @package Zorderz
- * @since   2.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -308,6 +306,35 @@ class ZDZ_Price_Book {
 	}
 
 	/**
+	 * Every word a family's lines are written with, as one pattern: its names, label, brand and aliases, the words of each
+	 * choice and of a pair, and each single word of its names and label. '' when there is no such family. For a reader that
+	 * answers only a question it understands whole (the chat's price answers): a word this pattern does not cover is not one
+	 * the book reads. Words that only stop a price (vetoes, other brands, products not in the book, flags) are not in it.
+	 */
+	public static function vocabulary( $family ) {
+		$f = self::family( $family ); // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- self::family() is this class's own method, not the removed fam extension
+		if ( ! $f ) {
+			return '';
+		}
+		$m      = (array) $f['match'];
+		$names  = array_merge( array( (string) $f['label'], (string) $f['brand'] ), (array) ( $m['names'] ?? array() ), (array) ( $m['generic_names'] ?? array() ), (array) ( $m['sub_names'] ?? array() ) );
+		$words  = array_merge( $names, (array) $f['aliases'], (array) ( $m['pair']['words'] ?? array() ) );
+		foreach ( (array) ( $m['selectors'] ?? array() ) as $sel ) {
+			foreach ( (array) ( $sel['options'] ?? array() ) as $list ) {
+				$words = array_merge( $words, (array) $list );
+			}
+		}
+		foreach ( $names as $n ) {
+			if ( is_string( $n ) && 0 !== strpos( $n, 're:' ) ) {
+				$words = array_merge( $words, (array) preg_split( '/[^\p{L}\p{N}]+/u', $n, -1, PREG_SPLIT_NO_EMPTY ) );
+			}
+		}
+		$words = array_values( array_unique( array_filter( array_map( 'strval', array_filter( $words, 'is_scalar' ) ), 'strlen' ) ) );
+		usort( $words, function ( $a, $b ) { return array( 0 === strpos( $b, 're:' ), mb_strlen( $b ) ) <=> array( 0 === strpos( $a, 're:' ), mb_strlen( $a ) ); } );   // the longest phrase wins where two begin together
+		return self::pattern( $words );
+	}
+
+	/**
 	 * Is this line one of the family's products? Decided from the line's NAME (description), or from the name plus the
 	 * family's name in the sub-line when the name is one of the family's generic names. Another brand in the name
 	 * means it is that brand's. Notes are never read.
@@ -333,8 +360,8 @@ class ZDZ_Price_Book {
 	}
 
 	/**
-	 * Parse an opening size to [w, h] inches ([null, null] when absent). Accepts 36" x 80", 36x80, 35 1/2 x 81 3/4,
-	 * 36-1/2" x 80", 36 by 96, 3' x 6'8", 914mm x 2032mm, 36" W x 80" H, and 80" H x 36" W (labels win over order).
+	 * Parse a size to [w, h] inches ([null, null] when absent). Accepts 10" x 20", 10x20, 10 1/2 x 20 1/4,
+	 * 10-1/2" x 20", 10 by 20, 1' x 2'6", 250mm x 500mm, 10" W x 20" H, and 20" H x 10" W (labels win over order).
 	 * Smart quotes and × are normalised.
 	 */
 	public static function parse_wh( $s ) {
@@ -384,7 +411,7 @@ class ZDZ_Price_Book {
 		return (float) $s;
 	}
 
-	/** A size for a note: 36, 36.5 (never 36.50). */
+	/** A size for a note: 10, 10.5 (never 10.50). */
 	public static function fmt_in( $v ) {
 		if ( null === $v ) {
 			return '?';
@@ -397,8 +424,8 @@ class ZDZ_Price_Book {
 	const REASONS = array(
 		'other'        => 'Work that is not a unit this book prices (service, parts, removal, a credit or a fee) - not priced from the book.',
 		'not_in_book'  => 'This product is not in the price book yet - price by hand.',
-		'size_needed'  => 'This item is priced by its size - add the opening (W x H) to price it.',
-		'too_wide'     => 'A {w}" opening is wider than this product is offered - price by hand.',
+		'size_needed'  => 'This item is priced by its size. Add the size (W x H) to price it.',
+		'too_wide'     => 'This product is not made {w}" wide - price by hand.',
 		'no_fit'       => 'Nothing in the price book covers {w}" wide x {h}" tall - price by hand.',
 		'no_price'     => 'The price book has no list price for this item - price by hand.',
 		'choice_unpriced' => 'Both choices were named and one of them could not be priced - write each as its own line.',
@@ -420,10 +447,11 @@ class ZDZ_Price_Book {
 	 *   selectors [ {key, options: {value: [words]}, default, fallback: {value: other value}, applies_when: {fact: value},
 	 *               choice: bool} ]          a variant attribute chosen by the line's words; a value no variant has
 	 *                                        falls back along `fallback`; two `choice` values named split the line in two
-	 *   pair      {words, doubled_when: {fact: value}}   a pair: each unit half the width; doubled price when it applies
-	 *   single    {max_width, max_pair_width, applies_when}   wider than one unit: priced as a pair; wider than a pair:
-	 *                                        no price
-	 *   swap      {below_height, applies_when}   a size wider than tall, under that height, is read turned
+	 *   pair      {words, doubled_when: {fact: value}}   words that say a line is two units side by side; the doubled
+	 *                                        price when the condition holds
+	 *   single    {max_width, max_pair_width, applies_when}   how wide one unit can be: a wide item may be split into two
+	 *                                        units side by side, up to max_pair_width; a wider one has no price
+	 *   swap      {below_height, applies_when}   up to this height, a size written the other way round is turned
 	 *   size      {default_width, default_height, applies_when, required_when}
 	 *   fit       {order: [width|height, ...], by: {fact-value: order}}   which covering variant is the smallest
 	 *   notes     [ {when: {fact: value}, text} ]   what the matcher assumed, for the person writing the estimate
@@ -433,7 +461,7 @@ class ZDZ_Price_Book {
 	 *             a reason may name any selector's chosen value ({key})
 	 * Facts a condition may name: every selector key (its chosen value), named:<key> (true when the line named it),
 	 * from:<key> (the value before a fallback), every flag, pair, forced_pair, swapped, size_assumed, sized,
-	 * other_brand, priced (a listed price was found), and choice (on a split line). A note's text may use {w}, {h}, {leaf} and {other}.
+	 * other_brand, priced (a listed price was found), and choice (on a split line). A note's text may use {w}, {h}, {unit_width}, and {other}.
 	 *
 	 * @param array $line description, sub_description, dimensions, quantity (notes are never read).
 	 * @return array matched, sku, price (a pair's whole price when doubled), kind, double, assumed[], reason, label,
@@ -621,26 +649,26 @@ class ZDZ_Price_Book {
 			$facts['pair']        = true;
 			$facts['forced_pair'] = true;
 		}
-		$leaf = ( null !== $w && $facts['pair'] ) ? $w / 2 : $w;
-		if ( $sing_on && null !== $leaf && $leaf > (float) $single['max_width'] + 1e-6 ) {
-			$vars['{w}']    = self::fmt_in( $w );
-			$vars['{h}']    = self::fmt_in( $h );
-			$vars['{leaf}'] = self::fmt_in( $leaf );
+		$unit_w = ( null !== $w && $facts['pair'] ) ? $w / 2 : $w;
+		if ( $sing_on && null !== $unit_w && $unit_w > (float) $single['max_width'] + 1e-6 ) {
+			$vars['{w}']          = self::fmt_in( $w );
+			$vars['{h}']          = self::fmt_in( $h );
+			$vars['{unit_width}'] = $vars['{leaf}'] = self::fmt_in( $unit_w );
 			$r['assumed']   = array_merge( $r['assumed'], self::notes_for( $m, $facts, $vars ) );
 			$r['reason']    = self::reason( $f, 'too_wide', $vars + self::fact_vars( $facts, (array) ( $m['labels'] ?? array() ) ) );
 			return $r;
 		}
-		if ( null === $leaf || null === $h ) {
+		if ( null === $unit_w || null === $h ) {
 			if ( isset( $size['default_width'], $size['default_height'] ) && ( empty( $size['applies_when'] ) || self::holds( $size['applies_when'], $facts ) ) ) {
-				$leaf                  = null === $leaf ? (float) $size['default_width'] : $leaf;
+				$unit_w                = null === $unit_w ? (float) $size['default_width'] : $unit_w;
 				$h                     = null === $h ? (float) $size['default_height'] : $h;
 				$facts['size_assumed'] = true;
 			}
 		}
-		$vars['{w}']    = self::fmt_in( $w );
-		$vars['{h}']    = self::fmt_in( $h );
-		$vars['{leaf}'] = self::fmt_in( $leaf );
-		$best             = self::fit( $variants, $sels, $facts, $leaf, $h, (array) ( $m['fit'] ?? array() ) );
+		$vars['{w}']          = self::fmt_in( $w );
+		$vars['{h}']          = self::fmt_in( $h );
+		$vars['{unit_width}'] = $vars['{leaf}'] = self::fmt_in( $unit_w );   // the second name is that of notes written before 2.2
+		$best             = self::fit( $variants, $sels, $facts, $unit_w, $h, (array) ( $m['fit'] ?? array() ) );
 		$facts['priced']  = $best && null !== ( $best[1]['price'] ?? null );
 		$r['assumed']     = array_merge( $r['assumed'], self::notes_for( $m, $facts, $vars ) );
 		$kind             = (string) $r['kind'];
@@ -896,6 +924,11 @@ class ZDZ_Price_Book {
 		return max( 0.0, min( 0.95, (float) $t ) );
 	}
 
+	/** The highest price or cost an item may have: MAX_MONEY dollars, and what that is, to a power of ten, in a currency of smaller units. */
+	private static function max_money(): int {
+		return self::MAX_MONEY * ( class_exists( 'ZDZ_Business_Profile' ) ? (int) ZDZ_Business_Profile::money_scale() : 1 );
+	}
+
 	/**
 	 * Validate one family payload: array( 'family' => [...], 'variants' => [...] ) with each variant's price and cost
 	 * already joined (pack_book() does this). Returns [errors[], warnings[], clean payload|null]. Every rule is enforced
@@ -944,17 +977,17 @@ class ZDZ_Price_Book {
 				continue;
 			}
 			$cost = $it['cost'] ?? null;
-			if ( null !== $cost && ( ! is_numeric( $cost ) || (float) $cost < 0 || (float) $cost > self::MAX_MONEY ) ) {
-				$errors[] = "{$sku}: cost must be empty or a number from 0 to " . self::MAX_MONEY . '.';
+			if ( null !== $cost && ( ! is_numeric( $cost ) || (float) $cost < 0 || (float) $cost > self::max_money() ) ) {
+				$errors[] = "{$sku}: cost must be empty or a number from 0 to " . self::max_money() . '.';
 				continue;
 			}
 			$price = $it['price'] ?? null;
-			if ( null !== $price && ( ! is_numeric( $price ) || (float) $price < 0 || (float) $price > self::MAX_MONEY ) ) {
-				$errors[] = "{$sku}: price must be empty or a number from 0 to " . self::MAX_MONEY . '.';
+			if ( null !== $price && ( ! is_numeric( $price ) || (float) $price < 0 || (float) $price > self::max_money() ) ) {
+				$errors[] = "{$sku}: price must be empty or a number from 0 to " . self::max_money() . '.';
 				continue;
 			}
 			$dbl = $it['double_price'] ?? null;
-			if ( null !== $dbl && ( ! is_numeric( $dbl ) || (float) $dbl < 0 || (float) $dbl > self::MAX_MONEY ) ) {
+			if ( null !== $dbl && ( ! is_numeric( $dbl ) || (float) $dbl < 0 || (float) $dbl > self::max_money() ) ) {
 				$errors[] = "{$sku}: double price must be empty or a number.";
 				continue;
 			}
@@ -1119,6 +1152,7 @@ class ZDZ_Price_Book {
 	 *   pricing.yml  price_book: { version, families: [ {key, price_rules, rules} ],
 	 *                              prices: [ {sku, price, double_price, basis} ] }
 	 *   costs.yml    price_book: { families: [ {key, source} ], costs: [ {sku, cost, source} ] }
+	 * (pricing.yml price_book.packages is ZDZ_Price_Book_Packages'.)
 	 * Returns array( errors[], warnings[], families => [key => clean payload], version ), or null when no file has a
 	 * price_book block. A variant with no price row is "quote by hand"; a price or cost row naming no variant is an
 	 * error, so a typing slip never prices the wrong thing.
@@ -1127,6 +1161,7 @@ class ZDZ_Price_Book {
 		$cat = (array) ( $files['catalog']['price_book'] ?? array() );
 		$pri = (array) ( $files['pricing']['price_book'] ?? array() );
 		$cos = (array) ( $files['costs']['price_book'] ?? array() );
+		unset( $pri['packages'] );   // ZDZ_Price_Book_Packages reads those
 		if ( ! $cat && ! $pri && ! $cos ) {
 			return null;
 		}
@@ -1237,8 +1272,8 @@ class ZDZ_Price_Book {
 		$d    = self::diff( $from, $to );
 		$rows[] = array( 'file' => 'catalog', 'path' => 'price_book.families', 'from' => $from ? implode( ', ', array_keys( (array) self::published()['families'] ) ) : '(no price book)', 'to' => implode( ', ', array_keys( $book['families'] ) ) );
 		$rows[] = array( 'file' => 'catalog', 'path' => 'price_book.items', 'from' => (string) count( (array) ( $from['items'] ?? array() ) ), 'to' => count( $to['items'] ) . ' (' . $d['counts']['added'] . ' new, ' . $d['counts']['removed'] . ' removed)' );
-		$rows[] = array( 'file' => 'pricing', 'path' => 'price_book.prices', 'from' => '', 'to' => $d['counts']['price'] . ' price change(s)' );
-		$rows[] = array( 'file' => 'costs', 'path' => 'price_book.costs', 'from' => '', 'to' => $d['counts']['cost'] . ' cost change(s) (amounts on Zorderz -> Price Book)' );
+		$rows[] = array( 'file' => 'pricing', 'path' => 'price_book.prices', 'from' => '', 'to' => sprintf( _n( '%d price change', '%d price changes', (int) $d['counts']['price'], 'zorderz' ), (int) $d['counts']['price'] ) );
+		$rows[] = array( 'file' => 'costs', 'path' => 'price_book.costs', 'from' => '', 'to' => sprintf( _n( '%d cost change', '%d cost changes', (int) $d['counts']['cost'], 'zorderz' ), (int) $d['counts']['cost'] ) . ' (amounts on Zorderz → Price Book)' );
 		if ( $book['warnings'] ) {
 			$rows[] = array( 'file' => 'pricing', 'path' => 'price_book.warnings', 'from' => '', 'to' => count( $book['warnings'] ) . ' to review: ' . implode( '; ', array_slice( $book['warnings'], 0, 5 ) ) );
 		}
@@ -1278,16 +1313,19 @@ class ZDZ_Price_Book {
 		}
 		update_option( self::COSTS_OPT, $costs, false );
 		update_option( self::VERSION_OPT, array(
-			'label'      => '' !== $book['version'] ? $book['version'] : gmdate( 'Y-m-d' ),
+			'label'      => '' !== $book['version'] ? $book['version'] : current_time( 'Y-m-d' ),
 			'pack'       => (string) $slug,
 			'applied_at' => gmdate( 'c' ),
 			'by'         => function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0,
 		), false );
 		self::flush();
+		if ( class_exists( 'ZDZ_Price_Book_Versions' ) ) {
+			ZDZ_Price_Book_Versions::mark( 'pack', (string) $slug );
+		}
 		self::audit( 'price_book_pack', 'Price book applied from pack ' . $slug . ': ' . implode( ', ', array_keys( $book['families'] ) ) . " ({$done} items)" );
 		$msg = array( sprintf( 'Price book applied: %d famil%s, %d items.', count( $book['families'] ), 1 === count( $book['families'] ) ? 'y' : 'ies', $done ) );
 		if ( $book['warnings'] ) {
-			$msg[] = count( $book['warnings'] ) . ' price-book item(s) to review on Zorderz -> Price Book.';
+			$msg[] = sprintf( _n( '%d price-book item', '%d price-book items', count( $book['warnings'] ), 'zorderz' ), count( $book['warnings'] ) ) . ' to review on Zorderz → Price Book.';
 		}
 		return $msg;
 	}
@@ -1338,8 +1376,8 @@ class ZDZ_Price_Book {
 		return str_replace( '_', '-', (string) $key );
 	}
 
-	/** Before a pack is applied: the families it would replace (item and scheme), the costs and the version. */
-	public static function pack_snapshot() {
+	/** The whole book as it stands, to put back later: each family's item and scheme, the costs, and the version. */
+	public static function snapshot() {
 		$fam = array();
 		if ( class_exists( 'ZDZ_Item_Engine' ) ) {
 			foreach ( (array) ZDZ_Item_Engine::all( array( 'active' => true ) ) + (array) ZDZ_Item_Engine::all( array( 'active' => false ) ) as $id => $it ) {
@@ -1349,13 +1387,21 @@ class ZDZ_Price_Book {
 				}
 			}
 		}
-		$snap = array(
+		return array(
 			'families' => $fam,
 			'costs'    => get_option( self::COSTS_OPT, null ),
 			'version'  => get_option( self::VERSION_OPT, null ),
 		);
+	}
+
+	/** Before a pack is applied: the book it would replace. */
+	public static function pack_snapshot() {
+		if ( class_exists( 'ZDZ_Price_Book_Versions' ) ) {
+			ZDZ_Price_Book_Versions::keep();   // the list the pack replaces, if it is not among the versions yet
+		}
+		$snap = self::snapshot();
 		update_option( self::SNAPSHOT_OPT, $snap, false );   // kept out of the pack's own snapshot (it can be large)
-		return array( 'kept' => self::SNAPSHOT_OPT, 'families' => array_keys( $fam ) );
+		return array( 'kept' => self::SNAPSHOT_OPT, 'families' => array_keys( $snap['families'] ) );
 	}
 
 	/** Revert: families the pack added are removed, families it replaced come back, costs and version as they were. */
@@ -1364,6 +1410,21 @@ class ZDZ_Price_Book {
 		if ( ! is_array( $snap ) || ! class_exists( 'ZDZ_Item_Engine' ) ) {
 			return;
 		}
+		self::put_back( $snap );
+		delete_option( self::SNAPSHOT_OPT );
+		if ( class_exists( 'ZDZ_Price_Book_Versions' ) ) {
+			ZDZ_Price_Book_Versions::mark( 'undo' );
+		}
+	}
+
+	/**
+	 * The book as a snapshot() has it: families that are not in it are removed, the others come back, costs and version as
+	 * they were. Returns what could not be written, in words; [] when all of it is there again.
+	 *
+	 * @return string[]
+	 */
+	public static function put_back( array $snap ) {
+		$wrong  = array();
 		$before = (array) ( $snap['families'] ?? array() );
 		foreach ( (array) ZDZ_Item_Engine::all( array( 'active' => true ) ) + (array) ZDZ_Item_Engine::all( array( 'active' => false ) ) as $id => $it ) {
 			$key = (string) ( $it['attributes'][ self::FAMILY_ATTR ] ?? '' );
@@ -1375,11 +1436,14 @@ class ZDZ_Price_Book {
 			}
 		}
 		foreach ( $before as $key => $b ) {
-			if ( is_array( $b['scheme'] ?? null ) ) {
-				ZDZ_Item_Engine::save_scheme( $b['scheme'] );
-			}
-			if ( is_array( $b['item'] ?? null ) ) {
-				ZDZ_Item_Engine::save_item( $b['item'] );
+			$did = array(
+				is_array( $b['scheme'] ?? null ) ? ZDZ_Item_Engine::save_scheme( $b['scheme'] ) : true,
+				is_array( $b['item'] ?? null ) ? ZDZ_Item_Engine::save_item( $b['item'] ) : true,
+			);
+			foreach ( $did as $r ) {
+				if ( is_wp_error( $r ) ) {
+					$wrong[] = $key . ': ' . $r->get_error_message();
+				}
 			}
 		}
 		foreach ( array( self::COSTS_OPT => 'costs', self::VERSION_OPT => 'version' ) as $opt => $k ) {
@@ -1389,8 +1453,8 @@ class ZDZ_Price_Book {
 				delete_option( $opt );
 			}
 		}
-		delete_option( self::SNAPSHOT_OPT );
 		self::flush();
+		return $wrong;
 	}
 
 	/* =========================================================================================

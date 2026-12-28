@@ -5,20 +5,27 @@ cannot say "2025" over a chart of 2024, or "Brightline" over a chart that isn't 
 read_as() lists each part of the reading in plain words, marking the parts Charts assumed
 (the person didn't say them), so a wrong guess is easy to spot and fix.
 """
-from .. import compute
+from .. import amounts, compute, region
 from . import spec2 as S
 
 MEASURE = {"revenue": "Revenue", "jobs": "Jobs", "customers": "Customers", "units": "Units",
            "avg_job": "Average job"}
 SPLIT = {"product": "product", "work_type": "work type", "salesperson": "salesperson", "area": "town",
          "lead_source": "lead source", "original_source": "first source", "referral_partner": "referring company",
-         "account": "account", "safety_site": "safety site", "safety_council": "safety council",
+         "account": "account",
          "tax_area": "sales tax area", "coast_band": "distance to the coast",   
          "coast": "coastal or inland", "payment": "paid or unpaid",             
          "region": "region"}                                                    
 GRAIN = {"year": "year", "quarter": "quarter", "month": "month", "week": "week", "day": "day"}
 PART = {"month_of_year": "month of the year", "quarter_of_year": "quarter of the year",
         "week_of_year": "week of the year", "day_of_week": "weekday", "season": "season"}
+
+
+def split_word(split):
+    """What a split is called in a sentence; a community or a district by the region's own word."""
+    if split in compute.TERRITORY_SPLITS:
+        return region.current().label(split).lower()
+    return SPLIT.get(split, split)
 
 
 def _names(values, limit=2, joiner=" and "):
@@ -29,7 +36,7 @@ def _names(values, limit=2, joiner=" and "):
 
 
 def _products(ps, pack=None):
-    """Product names, a whole family named once ("Window film" for its three kinds)."""
+    """Product names, a whole family named once ("Planters" for its two kinds)."""
     ps = list(ps)
     for fam in (getattr(pack, "families", None) or []):
         members = set(fam["products"])
@@ -40,7 +47,7 @@ def _products(ps, pack=None):
 
 
 def subject(s, pack):
-    """What the chart is about: "Shade sails", "New / install window film", "Google Ads"."""
+    """What the chart is about: "Garden lamps", "Installation planters", "Google Ads"."""
     f = s.get("filters") or {}
     parts = []
     if f.get("tags"):
@@ -63,10 +70,10 @@ def subject(s, pack):
         who.append("in " + _names(f["areas"], 3))
     if f.get("zips"):
         who.append("in ZIP " + _names(f["zips"], 4))      
-    for k_, word in (("safety_sites", "safety sites"), ("safety_councils", "safety councils")):   
+    for k_, split in compute.TERRITORY_FILTERS.items():
         v_ = f.get(k_) or []
         if v_:
-            who.append(("in " + word) if "*" in v_ else "in " + _names(v_, 3))
+            who.append(f"in any {split_word(split)}" if "*" in v_ else "in " + _names(v_, 3))
     if f.get("tax_areas"):                                                                                  
         who.append("in the " + _names(f["tax_areas"], 3) + " tax area" + ("s" if len(f["tax_areas"]) > 1 else ""))
     if f.get("coast_bands"):
@@ -83,6 +90,11 @@ def subject(s, pack):
         who.append("business customers" if f["customer_type"] == "business" else "homeowners")
     if f.get("repeat_customers_only"):
         who.append("repeat customers")
+    out = [str(v) for k in S.EXCLUDES if k != "exclude_lead_sources" for v in f.get(k) or [] if not str(v).startswith("(")]
+    if out:
+        who.append("without " + _names(out, 3))                                      # "Revenue without Repairs"
+    if f.get("exclude_lead_sources"):
+        who.append("not tagged " + _names([str(v) for v in f["exclude_lead_sources"]], 3, " or "))
     js = job_size_phrase(f)                                                                                  
     if js:
         # "Jobs of $5,000 or more each" / "Revenue from jobs of $5,000 or more"
@@ -103,7 +115,7 @@ def settings_words(v1, f, pack):
 
 
 def switch_words(v1, pack):
-    """the words a pack gives a switch's value when it isn't the default ("only invoices that say shade-sail")."""
+    """The words a pack gives a switch's value when it isn't the default ("only invoices that name a brand")."""
     out = []
     for sw in getattr(pack, "switches", None) or []:
         val = (v1 or {}).get(sw.field)
@@ -117,8 +129,8 @@ def switch_words(v1, pack):
 def _money(v):
     v = float(v)
     if v >= 1_000_000 and v % 100_000 == 0:
-        return f"${v / 1_000_000:g} million"
-    return f"${v:,.0f}" if v == int(v) else f"${v:,.2f}"
+        return amounts.sign() + amounts.marks(f"{v / 1_000_000:g} million")
+    return amounts.whole(v) if v == int(v) else amounts.exact(v)
 
 
 def job_size_phrase(f):
@@ -144,7 +156,7 @@ def job_size_phrase(f):
 
 FILTER_OF = {"product": "products", "area": "areas", "salesperson": "salespeople", "lead_source": "lead_sources",
              "work_type": "work_types", "referral_partner": "partners", "original_source": "original_sources",
-             "account": "accounts", "safety_site": "safety_sites", "safety_council": "safety_councils",
+             "account": "accounts", "community": "communities", "district": "districts",
              "tax_area": "tax_areas", "coast_band": "coast_bands", "coast": "coast_sides", "region": "regions"}
 
 
@@ -230,7 +242,7 @@ def title(answer, pack):
         elif split == "area" and s.get("chart_type") == "map" and getattr(pack, "zips", None):
             by.append("by ZIP code")             # the map is drawn by ZIP
         else:
-            by.append("by " + SPLIT.get(split, split.replace("_", " ")))
+            by.append("by " + split_word(split).replace("_", " "))
     grain = s.get("date_part") or s.get("grain")
     if answer.kind == "overlay" and s.get("date_part") in ("season", "day_of_week"):
         by.append("by " + PART[s["date_part"]])   # years by season are not "by month"
@@ -243,7 +255,7 @@ def title(answer, pack):
     if by:
         text += (", " if versus or answer.kind == "series" else " ") + " and ".join(by)
     if s.get("facet") and answer.kind == "plain":
-        text += f", one chart per {SPLIT.get(s['facet'], s['facet'])}"
+        text += f", one chart per {split_word(s['facet'])}"
     if s.get("months"):
         text += ", " + months_phrase(s["months"]) + " only"
     for words in switch_words(v1, pack):                       # a pack rule set off its default
@@ -309,7 +321,7 @@ def read_as(answer, assumptions=()):
         sp = s["split"]
         word = "ZIP code (each job in its customer's ZIP)" if sp == "area" \
             and "zips" in (getattr(answer, "result", None) or {}) else None      # the ZIP map
-        out.append("Split: " + (word or (sp[4:].replace("_", " ") if sp.startswith("tag_") else SPLIT.get(sp, sp))))
+        out.append("Split: " + (word or (sp[4:].replace("_", " ") if sp.startswith("tag_") else split_word(sp))))
     if s.get("compare"):
         out.append("Compared with: " + {"prior_year": "the same days a year earlier",
                                         "prior_period": "the period just before",

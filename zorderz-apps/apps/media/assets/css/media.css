@@ -1,67 +1,16 @@
-/* Zorderz Media - Library Styles
+/* Zorderz Media: the library's styles.
  *
- * Two surfaces (dashboard widget + full-screen gallery) + one shared lightbox.
- * Uses the theme's real --sys- and --ref- tokens so it tracks light/dark/system/
- * sunlight. Fallback values match the THEME palette (brand #5150D6), not the
- * v1 placeholder purple.
+ * Two surfaces (the dashboard card and the full-screen gallery) and the viewer they share, in the theme's own tokens
+ * (--sys-..., --ref-...), so they follow light, dark, system and sunlight. The fallback values are the theme's palette.
  *
- * widget usability: (1) scope tabs are sized to their labels (not
- * forced equal thirds) so "Organization" is never truncated, scrolling
- * horizontally only if all three can't fit; (2) a "Load more" button
- * (.zml-w-more) under the compact grid appends more photos in place so the
- * widget is browsable without opening "See All" — the card grows downward with
- * no nested scroll (honours WIDGET-OVERFLOW-CONTRACT).
+ * What holds everywhere:
+ *   - The dashboard card grows downward and never scrolls inside itself (WIDGET-OVERFLOW-CONTRACT).
+ *   - Tabs never wrap: a group too wide for its row scrolls sideways.
+ *   - Tap targets are 40 to 44 px. A text field is 16 px or more, so iOS does not zoom in on it.
+ *   - A busy button keeps its box and the status line keeps its height, so nothing moves.
  *
- * LIGHTBOX MADE MOBILE-FIRST. The stage is now the full viewport and
- * both chrome layers (top bar, meta panel) float over it; the meta panel became
- * a collapsed-by-default sheet. On an iPhone 17 Pro Max in portrait this takes a
- * 3:4 photo from roughly 330x440 (about 35% of the screen, with ~55px of black
- * down each side) to 440x587 (about 61%, no horizontal black), and raises the
- * effective ceiling of the unchanged 4x zoom by the same ratio. Also: arrows now
- * centre on the image rather than the viewport, chrome hides while zoomed, the
- * first media queries in this component's history, an iOS keyboard inset so the
- * software keyboard cannot cover the note field, and a visible fallback when a
- * browser cannot decode a HEIC original. See the v2.4.0 note below about the
- * zero-width space this file used to rely on.
- *
- * CRITICAL parse fix: this file's banner contained the literal
- * sequence STAR-SLASH inside a comment (the token pair was written "--sys-*" then
- * "/--ref-*"), which PREMATURELY CLOSED the opening comment. Everything after
- * it parsed as invalid CSS, so the browser discarded the ENTIRE stylesheet
- * (0 rules applied) — the Media widget rendered with NO styling at all: plain
- * unstyled tab/chip text, no pills, no hover/click affordances.
- *
- * the v2.3.2 "fix" was NOT a rewording. It wedged a literal U+200B
- * ZERO WIDTH SPACE between the two characters, and then claimed in this banner
- * that the pair no longer appeared. It did appear; it was merely invisible. Any
- * linter, minifier, sed pass, sanitising editor or automated edit that strips
- * zero-width characters would have silently re-created the bug and taken the
- * whole stylesheet down again. The sequence is now spelled out in prose
- * (STAR-SLASH) and no zero-width character is load-bearing anywhere in this
- * file. GUARD WHEN EDITING: never let those two characters sit adjacent inside
- * a comment, and do not "fix" it with an invisible separator. The real gate is
- * a parse check that asserts cssRules.length > 0 (see the build notes).
- *
- * mobile bar layout fix for the 3-tab scope set (My Photos /
- * Organization / All). The v2.0.1 widget bar was a single-row 3-column grid
- * sized for TWO tabs; the admin "All" tab (added in v2.3.0) overflowed it, so
- * the segmented control wrapped into a tall dark stack and Add/See-All got
- * squeezed off-center. Now:
- *   • WIDGET bar is TWO rows — the segmented control on its own full-width row
- *     (equal-width tabs that never wrap; horizontal-scroll fallback à la
- *     zdz-estimate-creator's .zest-w-tabs), and Add + See All on a second,
- *     right-aligned row.
- *   • FULL-SCREEN bar reserves a top row for the pinned Select/Add corners
- *     (top padding), so the centered scope segment sits BELOW them and can
- *     never collide — instead of the old attempt to squeeze it between them.
- *   • Consistent ~40–44px tap targets; dark/system/sunlight parity preserved.
- *
- * Key fixes vs v1:
- *   • Scope segmented control + chips are CENTERED.
- *   • Lightbox note input is ≥16px so iOS never auto-zooms it.
- *   • A local no-shift "busy" pattern (.zdz-btn-busy + .zml-inline-status):
- *     the Save button keeps its box and shows a spinner; the status slot
- *     reserves its height so revealing text causes no reflow.
+ * When editing a comment: never write a star directly followed by a slash inside one (two token names with wildcards do
+ * it easily). It ends the comment, and the browser then drops every rule after it.
  */
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -69,12 +18,8 @@
    ════════════════════════════════════════════════════════════════════════ */
 
 /* Scope segmented control.
-   Base: an inline pill-group whose tabs never wrap. When there are more tabs
-   than fit the width (e.g. the admin 3-tab My Photos / Organization / All), the
-   group degrades to a hidden-scrollbar horizontal SCROLL rather than wrapping
-   into a stack — the same pattern zdz-estimate-creator uses for .zest-w-tabs.
-   Surface overrides below decide alignment (widget = full-width row; full-screen
-   = centered). */
+   Base: an inline pill-group whose tabs never wrap; one too wide for its row
+   scrolls sideways, without a scrollbar. The surfaces below decide where it sits. */
 .zml-seg { display:inline-flex; gap:4px; padding:3px; background:var(--sys-bg-alt,#E2E8F0);
   border-radius:10px; max-width:100%; overflow-x:auto; overflow-y:hidden;
   -webkit-overflow-scrolling:touch; scrollbar-width:none; scroll-snap-type:x proximity; }
@@ -91,7 +36,7 @@
 /* Type chips. */
 .zml-chips, .zml-w-chips { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
 .zml-chip { appearance:none; cursor:pointer; padding:6px 14px; font-size:var(--ref-font-xs,15px);
-  font-weight:500; line-height:1; border:1px solid var(--sys-border,#E2E8F0); border-radius:var(--ref-radius-sm,8px); /* v2.10.3: not an oval */
+  font-weight:500; line-height:1; border:1px solid var(--sys-border,#E2E8F0); border-radius:var(--ref-radius-sm,8px);
   background:var(--sys-surface,#FFF); color:var(--sys-text-sec,#475569);
   transition:background 150ms,color 150ms,border-color 150ms; -webkit-tap-highlight-color:transparent;
   min-height:36px; }
@@ -109,16 +54,15 @@
   -webkit-tap-highlight-color:transparent; transition:transform 120ms, box-shadow 120ms; }
 .zml-cell:hover { transform:translateY(-1px); box-shadow:0 4px 12px rgba(0,0,0,0.12); }
 .zml-cell:focus-visible { outline:3px solid var(--sys-brand,#5150D6); outline-offset:2px; }
-/* the THUMB (not the cell) is the positioning context for every image
-   overlay and it carries the aspect ratio — so a card can grow a text footer
-   beneath it without the badge/note/vis/check overlays drifting. Square by
-   default, which keeps the dense compact peek identical to pre-2.7.0. */
+/* The THUMB, not the cell, is what the overlays are placed against, and it carries
+   the aspect ratio (square, unless the grid says otherwise), so a card can have a
+   text footer beneath it. */
 .zml-cell-thumb { position:relative; display:block; aspect-ratio:1/1; overflow:hidden;
   background:var(--sys-bg-alt,#E2E8F0); }
-.zml-cell-img { width:100%; height:100%; object-fit:cover; display:block; }
+/* Two classes: the theme gives every picture inside a card height:auto, and a wide photo would leave a bar below it. */
+.zml-cell-thumb .zml-cell-img { width:100%; height:100%; object-fit:cover; display:block; }
 
-/* text footer — hidden everywhere by default; only the full-screen card
-   grid (.zml-grid-cards) reveals it. Mirrors zdz-camera's My-Photos info block. */
+/* The text footer: only the full view's cards (.zml-grid-cards) show it. */
 .zml-cell-foot { display:none; padding:8px 10px; }
 .zml-cell-title { display:block; font-size:12px; font-weight:500; line-height:1.3;
   color:var(--sys-text,#0F172A); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -127,7 +71,7 @@
   gap:6px; margin-top:3px; }
 .zml-cell-time { font-size:10px; color:var(--sys-text-ter,#64748B); white-space:nowrap; }
 .zml-cell-src { display:inline-flex; padding:1px 6px; border-radius:4px; font-size:9px;
-  font-weight:600; background:rgba(14,165,233,0.1); color:#0284C7; white-space:nowrap; }
+  font-weight:600; background:var(--sys-tint-info-bg,#EAEDFE); color:var(--sys-tint-info-fg,#433FBD); white-space:nowrap; }
 
 .zml-cell-badge { position:absolute; left:6px; bottom:6px; padding:2px 7px; border-radius:6px;
   font-size:11px; font-weight:700; color:#FFF; background:rgba(15,23,42,0.66); backdrop-filter:blur(2px); }
@@ -136,9 +80,8 @@
 .zml-cell-vis { position:absolute; left:6px; top:6px; width:20px; height:20px; display:flex;
   align-items:center; justify-content:center; color:#FFF; border-radius:50%;
   background:rgba(81,80,214,0.92); filter:drop-shadow(0 1px 2px rgba(0,0,0,0.45)); }
-/* video indicator — lower-right camcorder + duration (the free corner;
-   source badge is bottom-left, note top-right, visibility top-left). Shown in
-   BOTH the dense grid and the card grid. */
+/* A clip: a camcorder and its length, lower right (the source badge is bottom
+   left, the note top right, the lock top left). */
 .zml-cell-video { position:absolute; right:6px; bottom:6px; display:inline-flex; align-items:center;
   gap:4px; padding:2px 6px; border-radius:6px; font-size:11px; font-weight:700; color:#FFF;
   background:rgba(15,23,42,0.72); backdrop-filter:blur(2px); line-height:1; pointer-events:none; }
@@ -156,10 +99,9 @@
 .zml-lb-who { flex-shrink:0; line-height:0; }
 .zml-lb-who[hidden] { display:none; }
 
-/* ── v2.7.0 · My-Photos card grid (full-screen) ─────────────────────────────
-   Visual parity with zdz-camera's "My Photos" gallery: roomier 4:3 cards, each
-   with a titled info footer (name · time · source). Applied ONLY to the
-   full-screen grouped grid; the compact dashboard strip keeps dense squares. */
+/* ── The full view's cards ──────────────────────────────────────────────────
+   Roomier 4:3 cards, each with a footer (name · time · source), as in the
+   Camera's own gallery. The dashboard card keeps small squares. */
 .zml-grid-cards { grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; }
 @media (min-width:520px) {
   .zml-grid-cards { grid-template-columns:repeat(auto-fill, minmax(184px, 1fr)); gap:14px; }
@@ -180,24 +122,17 @@
   font-family:var(--sys-font,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif);
   color:var(--sys-text,#0F172A); }
 
-/* TWO-ROW bar. The v2.0.1 single-row 3-column grid (spacer | segment |
-   See All) was built for a TWO-tab segment; the admin third tab ("All") made
-   the centered segment overflow its column, so the pill wrapped into a tall
-   dark stack and Add/See-All got squeezed off-center. The bar is now two clean
-   rows — the segmented control on its own full-width row (equal-width tabs that
-   never wrap; they scroll horizontally if ever too many), and the actions
-   (Add + See All) right-aligned on a second row. Robust for 2 OR 3 tabs and
-   consistent with the full-screen bar's stacked idiom. */
+/* The bar has two rows, so tabs and buttons never squeeze each other: the tabs,
+   then the actions (Add, See All) at the right. */
 .zml-w-bar { display:flex; flex-direction:column; gap:10px; }
 
-/* Row 1 — segmented control. v2.3.3: tabs are sized to their LABELS (not forced
-   into equal thirds), so "Organization" is never truncated. The group centers
-   itself and, if all three tabs ever exceed the width, the base rule's
-   overflow-x scroll takes over (no wrap, no clipping). */
+/* Row 1: the tabs, centered, each as wide as its label. */
+/* safe: where the three do not fit, the row starts at the first one, instead of cutting it off on the left for good. */
 .zml-w .zml-seg { display:inline-flex; max-width:100%; margin:0 auto;
-  justify-content:center; }
+  justify-content:safe center; }
 .zml-w .zml-seg-btn { flex:0 0 auto; text-align:center; justify-content:center;
   white-space:nowrap; }
+@media (max-width:420px) { .zml-w .zml-seg, .zml-fs-bar .zml-seg { gap:0; } .zml-w .zml-seg-btn, .zml-fs-bar .zml-seg-btn { padding-inline:10px; } }
 
 /* Row 2 — actions, right-aligned with comfortable spacing. */
 .zml-w-actions { display:flex; align-items:center; justify-content:flex-end; gap:12px;
@@ -241,22 +176,13 @@
   font-family:var(--sys-font,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif);
   color:var(--sys-text,#0F172A); background:var(--sys-bg,#F1F5F9); }
 
-/* the corner actions (Select top-left, Add top-right) are pinned
-   absolutely (rules further below), so they occupy a "row 0". Reserve vertical
-   space for that row with top padding, then stack the scope segment and chips
-   BELOW it — instead of the old approach of shrinking the segment horizontally
-   between the corners (which, with the admin 3-tab set, tucked the tabs under
-   the buttons). The segment is centered, full-width-capable, and scrolls
-   horizontally if it can't fit — it can never collide with the corner buttons
-   because it lives on its own row underneath them. */
+/* Select and Add are pinned in the top corners (rules further below). The top
+   padding keeps that row for them; the tabs and chips stack beneath it, so they
+   never meet the buttons at any width. */
 .zml-fs-bar { position:sticky; top:0; z-index:5; display:flex; flex-direction:column;
   align-items:center; gap:10px; padding:60px 14px 12px; background:var(--sys-bg,#F1F5F9);
   border-bottom:1px solid var(--sys-border,#E2E8F0); }
-/* The scope segment is centered and full-width-capable; it sits on its own row
-   BELOW the corner-pinned Select/Add (which the 60px top padding reserves), so
-   it can never collide with them at any width. It scrolls horizontally only if
-   its tabs truly can't fit. Cap the width on wide screens so it stays a tidy
-   centered control rather than stretching across a desktop. */
+/* Capped on a wide screen, so the tabs do not stretch across a desktop. */
 .zml-fs-bar .zml-seg { max-width:100%; }
 @media (min-width:620px) {
   .zml-fs-bar .zml-seg { max-width:min(100%, 520px); }
@@ -277,29 +203,15 @@
 
 body.zml-lb-open { overflow:hidden; }
 
-/* FULL-BLEED STAGE. THE FIX FOR "TONS OF BLACK BORDER".
-   Before: .zml-lb-top and .zml-lb-meta were normal-flow flex children, so the
-   stage got only the height left over after them. On a phone the meta panel
-   (info + location + visibility + note + save + delete) ran to roughly 370px of
-   an ~850px viewport. That crushed the stage into a SHORT, WIDE box, and a
-   PORTRAIT photo fitted into a landscape box pillarboxes -- which is where the
-   black bars came from. The bars are horizontal; the cause was vertical. Note
-   the arrows were never the reason: .zml-lb-nav has always been absolutely
-   positioned and costs zero layout width. It merely sat IN the black.
-   Now both chrome layers are absolutely positioned OVER the stage, so the stage
-   is the entire viewport and the photo is bounded only by its own aspect ratio.
-   Second-order win: zoom scale 1 == fit, so enlarging the fit also raises the
-   effective ceiling of the unchanged maxScale:4 -- more real detail at maximum
-   zoom without touching one line of the zoom engine.
-   Uses the existing position:fixed + inset:0 rather than introducing dvh units,
-   which appear nowhere else in this plugin or the theme. */
+/* THE STAGE IS THE WHOLE VIEWPORT. The top bar and the details are placed OVER it
+   and take no height from it, so a photo is bounded only by its own shape. Zoom 1
+   is "fit", so a larger fit is also more detail at the highest zoom. */
 .zml-lb { position:fixed; inset:0; z-index:100050; display:flex; flex-direction:column;
   background:rgba(8,10,16,0.95); }
 
-/* Top chrome floats over the photo. The scrim is not decoration: the title is
-   white text that now sits on top of whatever the photo happens to be, and a
-   bright sky would render it invisible without it. Safe-area padding moved off
-   .zml-lb and onto the chrome so the stage can run edge to edge. */
+/* The top bar floats over the photo. Its dark gradient keeps the white title
+   readable over a bright picture. The safe-area padding is here, not on .zml-lb, so
+   the stage runs edge to edge. */
 .zml-lb-top { position:absolute; top:0; left:0; right:0; z-index:3;
   display:flex; align-items:center; gap:10px; color:#fff;
   padding:12px 14px; padding-top:calc(12px + env(safe-area-inset-top,0px));
@@ -312,26 +224,15 @@ body.zml-lb-open { overflow:hidden; }
   background:rgba(255,255,255,0.12); text-decoration:none; -webkit-tap-highlight-color:transparent; }
 .zml-lb-btn:hover { background:rgba(255,255,255,0.22); }
 
-/* the top-left control is an explicit BACK affordance (chevron + label)
-   so the full-screen viewer never reads as a dead-end "broad browser page"
-  . Same close action as before (history-back / teardown);
-   only the affordance changed. Auto-width to fit the label; keeps the ≥44px
-   tap target and matches the prev/next chevron idiom. */
+/* The way back: a chevron with its word, at the top left. As wide as its label. */
 .zml-lb-back { width:auto; gap:6px; padding:0 14px 0 10px; font:inherit;
   font-size:var(--ref-font-xs,15px); font-weight:600; }
 .zml-lb-back svg { flex-shrink:0; }
 .zml-lb-back-label { line-height:1; }
 
-/* The nav arrows are position:absolute SIBLINGS of this element, so their
-   containing block is .zml-lb, not the stage -- position:relative here does not
-   capture them. It is set anyway so any future absolutely-positioned CHILD (the
-   HEIC fallback card below is one) anchors to the image area rather than the
-   window. The arrows are fixed by a different mechanism: now that the top bar
-   and the meta panel are both out of flow, the stage is the only in-flow child
-   and fills .zml-lb exactly, so top:50% finally lands on the image's centre
-   instead of ~136px below it.
-   Padding dropped to zero and the border-radius removed: at full bleed a rounded
-   corner just clips the photo against the screen edge. */
+/* The stage is the only child in the flow, so it fills .zml-lb and the arrows
+   (placed against .zml-lb) are centered on the photo. position:relative is for its
+   own absolutely placed children, such as the fallback card below. */
 .zml-lb-stage { flex:1; min-height:0; position:relative;
   display:flex; align-items:center; justify-content:center;
   padding:0; overflow:hidden; touch-action:none; }
@@ -342,51 +243,38 @@ body.zml-lb-open { overflow:hidden; }
    touch handling (the stage gestures bail for video in media.js). */
 .zml-lb-video { max-width:100%; max-height:100%; width:auto; height:auto; object-fit:contain;
   display:block; margin:auto; background:#000; z-index:2; position:relative; touch-action:auto; }
-/* Cross-browser honesty: an iPhone HEIC original cannot be decoded by Chrome,
-   Firefox, Edge or Android. Until v2.4.0 that failed to an EMPTY BLACK STAGE
-   with no error handler -- indistinguishable from "still loading" or "the app
-   is broken". media.js now falls back to the JPEG derivative and, if that also
-   fails, shows this instead of nothing. */
+/* Shown when neither the original (an iPhone's HEIC, outside Safari) nor the JPEG
+   made from it can be displayed. */
 .zml-lb-fallback { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
   max-width:min(84%,420px); text-align:center; color:#CBD5E1; font-size:13px; line-height:1.5;
   padding:16px 18px; border-radius:12px; background:rgba(255,255,255,0.06);
   border:1px solid rgba(255,255,255,0.14); }
 .zml-lb-fallback strong { display:block; color:#F1F5F9; font-size:var(--ref-font-sm,17px);
   font-weight:600; margin-bottom:6px; }
-/* real in-lightbox zoom (pinch / double-tap / drag), driven by a JS
-   transform on the image. The stage clips; the image is panned via transform.
-   So the original is viewable WITHOUT navigating away from the lightbox. */
+/* Zoom (pinch, double-tap, drag) is a transform the script sets on the image; the
+   stage clips it. */
 .zml-lb.zml-zoomed .zml-lb-stage { cursor:grab; }
 .zml-lb.zml-zoomed .zml-lb-stage:active { cursor:grabbing; }
-/* hide-while-zoomed moved from `display:none !important` to opacity +
-   pointer-events. The !important display rule could not coexist with any second
-   reason to hide chrome, and opacity is already this component's idiom for the
-   same job (see .zml-lb-nav:disabled). While zoomed, ALL chrome gets out of
-   the way -- you are inspecting the photo, not the UI. "Back"/Esc still exit. */
+/* While zoomed, all chrome gets out of the way. By opacity, as for a disabled
+   arrow, so it can be hidden for more than one reason. Back and Esc still close. */
 .zml-lb.zml-zoomed .zml-lb-nav,
 .zml-lb.zml-zoomed .zml-lb-top,
 .zml-lb.zml-zoomed .zml-lb-meta { opacity:0; pointer-events:none; }
 .zml-lb-open-in, .zml-lb-open-out { display:block; }
 
-/* the lightbox previously had NOT ONE media query -- its layout was
-   byte-identical on a 393px phone and a 2560px monitor. In landscape (or any
-   short viewport) the expanded sheet must not swallow the photo, and the top
-   chrome can afford to be tighter. */
+/* On a short viewport (a phone on its side) the open sheet must not cover the photo,
+   and the top bar is tighter. */
 @media (max-height:520px) {
   .zml-lb-top { padding:8px 12px; padding-top:calc(8px + env(safe-area-inset-top,0px)); }
   .zml-lb.zml-meta-open .zml-lb-meta-body { max-height:52vh; }
   .zml-lb-meta-toggle { min-height:40px; }
 }
-/* Pointer-precise devices get a slightly larger hit area on the arrows and do
-   not need the phone-sized tap targets crowding a wide photo. */
+/* On a wide screen the open sheet is a little lower. */
 @media (min-width:900px) {
   .zml-lb.zml-meta-open .zml-lb-meta-body { max-height:min(56vh,520px); }
 }
 
-/* the arrows used to sit in the black margin, where a translucent-white
-   pill was perfectly legible. Now the photo runs edge to edge and they sit ON
-   it -- and white-on-white over a bright sky is invisible. Same problem the
-   title had, same answer: give them their own dark scrim. */
+/* The arrows sit ON the photo, so they carry a dark ground of their own. */
 .zml-lb-nav { position:absolute; top:50%; transform:translateY(-50%); width:48px; height:48px;
   display:flex; align-items:center; justify-content:center; border:none; border-radius:50%;
   background:rgba(8,10,16,0.55); color:#fff; cursor:pointer;
@@ -405,7 +293,7 @@ body.zml-lb-open { overflow:hidden; }
   position:fixed; left:50%; bottom:calc(96px + env(safe-area-inset-bottom,0px));
   transform:translateX(-50%); z-index:12;
   display:flex; align-items:center; gap:10px;
-  padding:8px 10px 8px 16px; border-radius:var(--ref-radius-lg,16px); /* v2.10.3: not an oval */
+  padding:8px 10px 8px 16px; border-radius:var(--ref-radius-lg,16px);
   background:rgba(8,10,16,0.86); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
   box-shadow:0 6px 20px rgba(0,0,0,0.5); }
 .zml-lb-rotate-hint { color:#FFF; font-size:14px; font-weight:600; white-space:nowrap; }
@@ -415,21 +303,15 @@ body.zml-lb-open { overflow:hidden; }
   -webkit-tap-highlight-color:transparent; }
 .zml-lb-rotate-reset { background:transparent; color:#CBD5E1; border-color:rgba(255,255,255,0.35); }
 .zml-lb-rotate-reset:hover { background:rgba(255,255,255,0.12); }
-.zml-lb-rotate-save { position:relative; background:var(--sys-brand,#2563EB); color:var(--sys-text-brand,#FFF); }
-.zml-lb-rotate-save:hover { background:var(--sys-brand-hover,#1D4ED8); }
+.zml-lb-rotate-save { position:relative; background:var(--sys-brand,#5150D6); color:var(--sys-text-brand,#FFF); }
+.zml-lb-rotate-save:hover { background:var(--sys-brand-hover,#433FBD); }
 .zml-lb-rotate-save:disabled { opacity:0.6; cursor:default; }
 
-/* THE META PANEL IS NOW AN OVERLAY SHEET, COLLAPSED BY DEFAULT.
-   This is the single change that gives the photo its screen back. It also fixes
-   a latent bug: the panel had no max-height and the stage had min-height:0, so a
-   long read-only note grew the panel without bound and collapsed the stage
-   toward zero -- with body.zml-lb-open{overflow:hidden} and no scroller on
-   .zml-lb, that overflow was simply unreachable.
-   Collapsed it is a slim tappable summary (source + date + chevron). Expanded it
-   slides up over the photo, capped and scrollable, so it can never again steal
-   the whole viewport. --zml-kb is the iOS keyboard inset (see media.js): with a
-   fixed-position sheet the software keyboard would otherwise cover the note
-   field the user just tapped into. */
+/* THE DETAILS: a sheet over the photo, closed at first. Closed, it is one slim line
+   to tap (source, date, chevron). Open, it slides up over the photo, with a highest
+   height and its own scroll, so a long note never takes the whole viewport. --zml-kb
+   is the height of the iOS keyboard (see media.js), which would otherwise cover the
+   note field. */
 .zml-lb-meta { position:absolute; left:0; right:0; bottom:0; z-index:3;
   color:#E5E7EB; padding:0 16px calc(10px + env(safe-area-inset-bottom,0px));
   background:linear-gradient(to top, rgba(8,10,16,0.90) 0%, rgba(8,10,16,0.74) 62%, rgba(8,10,16,0) 100%);
@@ -509,8 +391,7 @@ body.zml-lb-open { overflow:hidden; }
 /* ── Note ── */
 .zml-lb-note-wrap { display:flex; flex-direction:column; gap:6px; }
 .zml-lb-note-label { font-size:11px; font-weight:700; letter-spacing:0.03em; text-transform:uppercase; color:#94A3B8; }
-/* font-size 16px is the iOS auto-zoom threshold — keep it ≥16 so focusing the
-   note never zooms the viewport (the v1 bug). --ref-font-sm is 17px. */
+/* 16px or more, or iOS zooms in when the note is tapped. --ref-font-sm is 17px. */
 .zml-lb-note { width:100%; resize:vertical; min-height:46px; max-height:160px; padding:10px 12px;
   font:inherit; font-size:var(--ref-font-sm,17px); line-height:1.4; color:#F1F5F9;
   background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.18); border-radius:10px;
@@ -522,13 +403,11 @@ body.zml-lb-open { overflow:hidden; }
 .zml-lb-note-actions { display:flex; align-items:center; justify-content:flex-end; gap:12px;
   min-height:40px; /* reserve space so showing status causes no shift */ }
 
-/* No-shift inline status slot (local copy of the theme's contract intent).
-   Always occupies its line height; text fades in via opacity. */
+/* The status line keeps its height, so its words never move anything. */
 .zml-inline-status { font-size:13px; color:#86EFAC; min-height:1em; opacity:1;
   transition:opacity 150ms; }
 
-/* No-shift busy button. v2.10.3: busy is the kit's ZDZ.ui.busy(); its look (.zdz-btn-busy) is the
-   theme's, so the private spinner that was here is gone. */
+/* Busy is the kit's ZDZ.ui.busy(), and its look (.zdz-btn-busy) is the theme's. */
 .zml-lb-save { position:relative; appearance:none; border:none; cursor:pointer;
   padding:10px 18px; border-radius:8px; font-size:var(--ref-font-xs,15px); font-weight:600; color:var(--sys-text-brand, #FFFFFF);
   background:var(--sys-brand,#5150D6); -webkit-tap-highlight-color:transparent; min-height:44px;
@@ -556,9 +435,7 @@ body.zml-lb-open { overflow:hidden; }
    it doesn't push the centered scope/chip stack around. */
 .zml-fs-bar { position:relative; }
 .zml-fs-bar .zml-add { position:absolute; top:12px; right:14px; }
-/* on phones the pinned top-right Add collapses to a compact "+" so the
-   top action row (Select · Add) stays uncrowded; the full label returns at
-   ≥620px where the bar has room. Matches the widget's compact Add. */
+/* On a phone the pinned Add is only its "+"; the label shows from 620px up. */
 @media (max-width:619px) {
   .zml-fs-bar .zml-add span { display:none; }
   .zml-fs-bar .zml-add { padding:8px 12px; gap:0; }
@@ -568,9 +445,7 @@ body.zml-lb-open { overflow:hidden; }
    (Layout for .zml-w-actions is defined with the two-row bar above.) */
 .zml-add-sm { padding:8px 14px; min-height:40px; font-size:13px; }
 
-/* On very narrow widgets, drop the Add label to just the + to avoid crowding.
-   The two-row bar means this is rarely needed now, but it keeps the actions row
-   tidy on the smallest phones. */
+/* On the narrowest phones Add is only its "+" here too. */
 @media (max-width:360px) {
   .zml-add-sm span { display:none; }
   .zml-add-sm { padding:8px 10px; }
@@ -656,8 +531,12 @@ body.zml-no-scroll { overflow:hidden; }
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .zml-up-status { font-size:12px; color:var(--sys-text-sec,#475569); font-variant-numeric:tabular-nums;
   white-space:nowrap; }
-.zml-up-row.is-error .zml-up-status { color:#DC2626; }
-.zml-up-row.is-done  .zml-up-status { color:#16A34A; font-weight:600; }
+/* A photo that was not added says why in full, on a line of its own under its name. */
+.zml-up-row.is-error .zml-up-status { grid-column:1 / -1; grid-row:2; white-space:normal; overflow-wrap:anywhere;
+  line-height:1.4; color:var(--sys-tint-error-fg,#991B1B); }
+.zml-up-row.is-error .zml-up-x,
+.zml-up-row.is-error .zml-up-bar { grid-column:3; grid-row:1; }
+.zml-up-row.is-done  .zml-up-status { color:var(--sys-tint-success-fg,#065F46); font-weight:600; }
 .zml-up-x { appearance:none; border:none; cursor:pointer; width:28px; height:28px; border-radius:8px;
   background:transparent; color:var(--sys-text-ter,#64748B); font-size:20px; line-height:1;
   display:inline-flex; align-items:center; justify-content:center; -webkit-tap-highlight-color:transparent; }
@@ -672,7 +551,7 @@ body.zml-no-scroll { overflow:hidden; }
 
 .zml-up-foot { padding:0 16px 14px; }
 .zml-up-foot:empty { padding:0; }
-.zml-up-ok   { font-size:13px; font-weight:600; color:#16A34A; }
+.zml-up-ok   { font-size:13px; font-weight:600; color:var(--sys-tint-success-fg,#065F46); }
 .zml-up-skip { font-size:13px; color:var(--sys-text-sec,#475569); }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -684,28 +563,24 @@ body.zml-no-scroll { overflow:hidden; }
 [data-theme="dark"] .zml-fs-bar { background:var(--sys-bg,#020617); }
 [data-theme="dark"] .zml-seg { background:var(--sys-bg-alt,#0F172A); }
 [data-theme="dark"] .zml-seg-btn.zml-active { background:var(--sys-surface,#1E293B); }
-[data-theme="dark"] .zml-chip { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
+[data-theme="dark"] .zml-chip:not(.zml-active) { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
 [data-theme="dark"] .zml-w-more { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
 [data-theme="dark"] .zml-w-more:hover { background:var(--sys-bg-alt,#0F172A); }
 [data-theme="dark"] .zml-cell { background:var(--sys-surface,#1E293B); }
 [data-theme="dark"] .zml-grid-cards .zml-cell { background:var(--sys-surface,#1E293B); }
-[data-theme="dark"] .zml-cell-src { background:rgba(56,189,248,0.16); color:#7DD3FC; } /* v2.7.0 footer pill */
 
 @media (prefers-color-scheme:dark) {
   [data-theme="system"] .zml-fs,
   [data-theme="system"] .zml-fs-bar { background:var(--sys-bg,#020617); }
   [data-theme="system"] .zml-seg { background:var(--sys-bg-alt,#0F172A); }
   [data-theme="system"] .zml-seg-btn.zml-active { background:var(--sys-surface,#1E293B); }
-  [data-theme="system"] .zml-chip { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
+  [data-theme="system"] .zml-chip:not(.zml-active) { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
   [data-theme="system"] .zml-w-more { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
   [data-theme="system"] .zml-w-more:hover { background:var(--sys-bg-alt,#0F172A); }
   [data-theme="system"] .zml-cell { background:var(--sys-surface,#1E293B); }
-  [data-theme="system"] .zml-cell-src { background:rgba(56,189,248,0.16); color:#7DD3FC; } /* v2.7.0 footer pill */
 }
 
-/* Upload sheet — dark fallbacks (it uses --sys-* tokens, so it mostly tracks
-   automatically; these set the hard-coded fallbacks for dark explicitly so the
-   sheet is correct even before the theme's tokens apply). */
+/* The upload sheet in the dark theme, with dark fallback values. */
 [data-theme="dark"] .zml-up-sheet { background:var(--sys-surface,#1E293B); color:var(--sys-text,#F1F5F9); }
 [data-theme="dark"] .zml-up-note,
 [data-theme="dark"] .zml-up-pick,
@@ -730,7 +605,7 @@ body.zml-no-scroll { overflow:hidden; }
 [data-theme="sunlight"] .zml-cell { border:2px solid #000; }
 [data-theme="sunlight"] .zml-cell-badge { background:#000; }
 [data-theme="sunlight"] .zml-cell-vis { background:#000; }
-[data-theme="sunlight"] .zml-cell-src { background:#000; color:#fff; } /* v2.7.0 footer pill — high-contrast */
+[data-theme="sunlight"] .zml-cell-src { background:#000; color:#fff; }
 [data-theme="sunlight"] .zml-seeall { color:#000; text-decoration:underline; }
 [data-theme="sunlight"] .zml-w-more { background:#fff; color:#000; border:2px solid #000; }
 [data-theme="sunlight"] .zml-lb-save { background:#000; }
@@ -811,7 +686,7 @@ body.zml-no-scroll { overflow:hidden; }
 .zml-cf-cancel:hover { background:var(--sys-bg-alt,#E2E8F0); }
 .zml-cf-confirm { appearance:none; cursor:pointer; padding:10px 16px; min-height:44px;
   border-radius:10px; border:1px solid var(--sys-danger,#DC2626);
-  background:var(--sys-surface,#FFF); color:var(--sys-danger,#DC2626);
+  background:var(--sys-surface,#FFF); color:var(--sys-tint-error-fg,#991B1B);
   font-size:var(--ref-font-xs,15px); font-weight:700; -webkit-tap-highlight-color:transparent;
   transition:background 150ms,color 150ms,filter 150ms; }
 .zml-cf-confirm:hover { background:rgba(220,38,38,0.08); }
@@ -843,7 +718,7 @@ html body.zml-no-scroll #toast-container { z-index:100090; }
 [data-theme="dark"] .zml-selbar,
 [data-theme="dark"] .zml-cf-card { background:var(--sys-surface,#0F172A); }
 
-/* ── v2.5.0: keyword tags (lightbox) ──────────────────────────────────────── */
+/* ── Keyword tags (lightbox) ──────────────────────────────────────── */
 .zml-lb-tags-wrap { margin-top: 12px; }
 #zml-lb-tags-label { display: block; margin-bottom: 6px; }
 .zml-lb-tags { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -879,7 +754,7 @@ html body.zml-no-scroll #toast-container { z-index:100090; }
 }
 .zml-lb-tag-btn[disabled], .zml-lb-tag-btn.zdz-btn-busy { opacity: .6; cursor: default; }
 
-/* ── v2.6.0: bulk-tag (selection bar button + prompt) ─────────────────────── */
+/* ── Bulk-tag (selection bar button + prompt) ─────────────────────── */
 .zml-selbar-tag {
   font: inherit; font-size: 14px; font-weight: 600;
   min-height: 38px; padding: 7px 14px;
@@ -895,7 +770,7 @@ html body.zml-no-scroll #toast-container { z-index:100090; }
   border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px);
 }
 
-/* ── v2.9.0 — Share-to-teammate dialog + Share buttons ─────────────────────
+/* ── Share-to-teammate dialog + Share buttons ─────────────────────
  * The dialog reuses the confirm-frame chrome (.zml-cf / .zml-cf-card /
  * .zml-cf-actions) that the tag prompt already styles; these rules cover only
  * the share-specific inner elements. The Share buttons reuse the existing
@@ -912,11 +787,40 @@ html body.zml-no-scroll #toast-container { z-index:100090; }
 .zml-sp-note{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid rgba(127,127,127,.4);border-radius:8px;font-size:14px;resize:vertical;background:transparent;color:inherit;font-family:inherit}
 .zml-lb-share svg{display:block}
 
-/* the widget's Load more sits on a white surface; the theme's busy mark (brand ink) was white
-   on white. It takes the button's text color. */
+/* ── Add 3D: its button beside Add Photos, the 3D tile, the viewer's 3D line, the sheet ─────────────── */
+.zml-add-3d { gap:4px; background:var(--sys-surface); color:var(--sys-brand); box-shadow:inset 0 0 0 1.5px var(--sys-brand); }
+.zml-add-3d b { font-weight:800; letter-spacing:.02em; }
+[data-theme="sunlight"] .zml-add-3d { background:var(--sys-surface); color:var(--sys-text); box-shadow:inset 0 0 0 1.5px var(--sys-text); }
+.zml-cell-3d { display:none; }   /* the corner badge says "3D video", "3D photo" or "3D scan" */
+.zml-cell-badge:has(~ .zml-cell-3d) { background:var(--sys-brand); }
+.zml-cell-badge:has(~ .zml-cell-video) { bottom:32px; }   /* a clip's name stands above its length, never under it */
+/* the viewer's details are dark in every theme: these take its own colour */
+.zml-lb-3d { margin:4px 0 8px; font-size:14px; color:inherit; }
+.zml-lb-3d-label { margin-right:8px; font-weight:600; }
+.zml-lb-3d-open { display:inline-block; padding:12px 0; font-weight:600; color:inherit; text-decoration:underline; }
+.zml3d-lede, .zml3d-tip { margin:0 0 10px; font-size:14px; color:var(--sys-text-sec); }
+.zml3d-list { display:grid; gap:8px; margin:12px 0; }
+.zml3d-empty { margin:0; font-size:14px; color:var(--sys-text-sec); }
+.zml3d-row { padding:10px 12px; border:1px solid var(--sys-border); border-radius:var(--ref-radius-md,12px); }
+.zml3d-row-top { display:flex; justify-content:space-between; gap:10px; font-size:14px; }
+.zml3d-name { font-weight:600; overflow-wrap:anywhere; }
+.zml3d-size { color:var(--sys-text-sec); white-space:nowrap; }
+.zml3d-verdict { margin-top:4px; font-size:14px; font-weight:600; }
+.zml3d-verdict.zml3d-kept { color:var(--sys-brand); }
+.zml3d-verdict.zml3d-lost { color:var(--sys-tint-error-fg); }
+.zml3d-why { font-weight:400; color:var(--sys-text-sec); }
+.zml3d-state { margin-top:4px; font-size:14px; color:var(--sys-text-sec); }
+.zml3d-failed .zml3d-state { color:var(--sys-tint-error-fg); }
+.zml3d-bar { height:6px; margin-top:6px; overflow:hidden; border-radius:3px; background:var(--sys-border); }
+.zml3d-bar span { display:block; height:100%; background:var(--sys-brand); transition:width 200ms; }
+.zml3d-mini { appearance:none; min-height:44px; margin-top:8px; padding:6px 14px; border:1px solid var(--sys-border); border-radius:var(--ref-radius-sm,8px);
+  background:var(--sys-surface); color:var(--sys-text); font:inherit; font-size:14px; cursor:pointer; }
+@media (prefers-reduced-motion:reduce) { .zml3d-bar span { transition:none; } }
+
+/* The busy mark takes the button's text colour: Load more sits on a white surface. */
 .zml-w-more.zdz-btn-busy::after { color: var(--sys-text); }
 
-/* ── v2.11.0: Belongs to (administrators) ───────────────────────────────── */
+/* ── Belongs to (administrators) ───────────────────────────────── */
 .zml-lb-owner { margin-top: 12px; }
 .zml-lb-owner-sel {
   flex: 1 1 auto; min-width: 0; font: inherit; font-size: 17px;
@@ -927,11 +831,11 @@ html body.zml-no-scroll #toast-container { z-index:100090; }
 .zml-lb-owner-up { margin: 6px 0 0; font-size: 13px; color: var(--sys-text-sec); }
 .zml-lb-owner-up:empty { display: none; }
 
-/* ── v2.12.0: Draw, and hide or show the marks ─────────────────────── */
+/* ── Draw, and hide or show the marks ─────────────────────── */
 .zml-lb-draw svg, .zml-lb-marks svg { display: block; }
 .zml-lb-marks[aria-pressed="true"] { opacity: .6; }
-/* While someone draws (the theme's drawing bar is open), the viewer's own chrome gets out of the photo's way
-  : the top bar, the details sheet, the arrows and the rotate bar. */
+/* While someone draws (the theme's drawing bar is open), the top bar, the details, the arrows and the rotate bar get out
+   of the photo's way. */
 html.zdz-marking .zml-lb-top, html.zdz-marking .zml-lb-meta, html.zdz-marking .zml-lb-nav,
 html.zdz-marking .zml-lb-rotate-bar { visibility: hidden; }
 
@@ -942,3 +846,51 @@ html.zdz-marking .zml-lb-rotate-bar { visibility: hidden; }
   background: var(--sys-tint-warning-bg, rgba(255,179,0,.9)); color: var(--sys-tint-warning-fg, #1f2933); font-size: 11px; line-height: 16px; font-weight: 700; text-align: center; }
 .zml-lb-marks-n:empty { display: none; }
 .zml-cell-thumb > .zdz-marks-badge { right: auto; bottom: auto; top: 6px; left: 50%; transform: translateX(-50%); }
+
+/* "Only you see your drawing. [Show the team]": one line over the photo's foot, after a drawing is saved for its maker
+   alone. 18 px words, a 44 px button. Dark over the photo in every theme mode, as the rotate bar is, so its colours are
+   fixed and not tokens (a token would turn with the mode). Hidden while someone draws. */
+.zml-lb-tellbar {
+  position:fixed; left:50%; bottom:calc(96px + env(safe-area-inset-bottom,0px));
+  transform:translateX(-50%); z-index:12; width:max-content; max-width:calc(100vw - 24px); box-sizing:border-box;
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center;
+  padding:8px 8px 8px 16px; border-radius:var(--ref-radius-lg,16px);
+  background:rgba(8,10,16,0.9); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
+  box-shadow:0 6px 20px rgba(0,0,0,0.5); }
+.zml-lb-tellbar-say { color:rgb(255,255,255); font-size:var(--ref-font-sm,18px); line-height:1.3; font-weight:600; }
+.zml-lb-tellbar-go, .zml-lb-tellbar-no {
+  appearance:none; cursor:pointer; min-height:44px; border-radius:var(--ref-radius-md,12px);
+  font-size:var(--ref-font-sm,18px); font-weight:700; border:1px solid transparent; -webkit-tap-highlight-color:transparent; }
+.zml-lb-tellbar-go { position:relative; padding:6px 16px; background:rgb(255,255,255); color:rgb(11,18,32); }
+.zml-lb-tellbar-go:disabled { opacity:0.6; cursor:default; }
+.zml-lb-tellbar-no { min-width:44px; padding:6px 10px; background:transparent; color:rgb(203,213,225); border-color:rgba(255,255,255,0.35); }
+html.zdz-marking .zml-lb-tellbar { visibility:hidden; }
+/* the lock on a private photo's tile */
+.zml-cell-lock svg { display:block; }
+
+/* The filter row: people's badges, then one word each. One line that scrolls sideways on a phone; every chip 44 px tall
+   with 18 px words; on = the brand fill, as the type chips. */
+.zml-fbar { position:relative; display:flex; flex-wrap:nowrap; gap:8px; width:100%; overflow-x:auto; padding:2px 2px 6px; box-sizing:border-box;
+  -webkit-overflow-scrolling:touch; scrollbar-width:none; align-items:center; }
+.zml-fbar::-webkit-scrollbar { display:none; }
+.zml-fbar[hidden] { display:none; }
+.zml-fchip { position:relative; flex:0 0 auto; appearance:none; cursor:pointer; min-height:44px; padding:6px 14px; box-sizing:border-box;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;
+  font-size:var(--ref-font-sm,18px); font-weight:500; line-height:1; border:1px solid var(--sys-border,#E2E8F0);
+  border-radius:var(--ref-radius-sm,8px); background:var(--sys-surface,#FFF); color:var(--sys-text-sec,#475569);
+  transition:background 150ms,color 150ms,border-color 150ms; -webkit-tap-highlight-color:transparent; }
+.zml-fchip[aria-pressed="true"] { background:var(--sys-brand,#5150D6); border-color:var(--sys-brand,#5150D6); color:var(--sys-text-brand,#FFF); }
+.zml-fchip-who { min-width:44px; padding:4px 8px; }
+.zml-fchip-who[aria-pressed="true"] { box-shadow:0 0 0 2px var(--sys-brand,#5150D6); background:var(--sys-surface,#FFF); }
+.zml-fchip:disabled { opacity:.6; cursor:default; }
+/* Day's own date input: there for the phone's picker, never seen (16 px so iOS does not zoom the page) */
+.zml-fday { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; border:0; padding:0; margin:0; font-size:16px; }
+.zml-further-wrap { display:flex; justify-content:center; padding:12px 0 20px; }
+.zml-fsep { flex:0 0 1px; align-self:stretch; margin:6px 2px; background:var(--sys-border,#E2E8F0); }
+[data-theme="dark"] .zml-fchip { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
+[data-theme="dark"] .zml-fchip[aria-pressed="true"] { background:var(--sys-brand,#5150D6); border-color:var(--sys-brand,#5150D6); }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .zml-fchip { background:var(--sys-surface,#1E293B); border-color:var(--sys-border,#334155); }
+  [data-theme="system"] .zml-fchip[aria-pressed="true"] { background:var(--sys-brand,#5150D6); border-color:var(--sys-brand,#5150D6); }
+}
+[data-theme="sunlight"] .zml-fchip[aria-pressed="true"] { background:rgb(0,0,0); border-color:rgb(0,0,0); color:rgb(255,255,255); }

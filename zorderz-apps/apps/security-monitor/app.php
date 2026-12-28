@@ -8,7 +8,7 @@
  *   optional vulnerability feed (Wordfence Intelligence, free tier) is connected, matches the
  *   installed third-party components and core against it. A severity-ranked digest goes to the
  *   chosen administrators through the alert router. Installs no third-party security plugin.
- * Version:     1.0.0
+ * Version:     1.1.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -53,25 +53,26 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 define( 'ZSM_DIR', plugin_dir_path( __FILE__ ) );
 
-require_once ZSM_DIR . 'includes/class-zsm-policy.php';
-require_once ZSM_DIR . 'includes/class-zsm.php';
-require_once ZSM_DIR . 'includes/class-zsm-db.php';
-require_once ZSM_DIR . 'includes/class-zsm-inventory.php';
-require_once ZSM_DIR . 'includes/class-zsm-currency.php';
-require_once ZSM_DIR . 'includes/class-zsm-feed-stream.php';
-require_once ZSM_DIR . 'includes/class-zsm-feed.php';
-require_once ZSM_DIR . 'includes/class-zsm-matcher.php';
-require_once ZSM_DIR . 'includes/class-zsm-findings.php';
-require_once ZSM_DIR . 'includes/class-zsm-report.php';
-require_once ZSM_DIR . 'includes/class-zsm-code.php';
-require_once ZSM_DIR . 'includes/class-zsm-codescan.php';
-require_once ZSM_DIR . 'includes/class-zsm-admin.php';
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-policy.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-db.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-inventory.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-currency.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-feed-stream.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-feed.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-matcher.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-findings.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-report.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-code.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-codescan.php' );
+zdz_app_file( ZSM_DIR . 'includes/class-zsm-admin.php' );
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
-	require_once ZSM_DIR . 'includes/class-zsm-cli.php';
+	zdz_app_file( ZSM_DIR . 'includes/class-zsm-cli.php' );
 }
 
 add_action( 'plugins_loaded', array( 'ZSM', 'boot' ), 20 );

@@ -11,27 +11,18 @@ body{background:var(--sys-bg);color:var(--sys-text);font-size:var(--ref-font-bas
   min-height:100vh;min-height:100dvh;
   -webkit-tap-highlight-color:transparent;user-select:none;
   touch-action:pan-y pinch-zoom;
-  /* Changed from 100vw to 100%. On mobile browsers, 100vw
-     includes the scrollbar gutter width, making the body wider than the
-     visible viewport. This causes the entire layout to shift right — the
-     left edge gets proper padding but the right column clips past the
-     screen edge. 100% constrains to the actual visible width. */
+  /* 100%, never 100vw: on mobile browsers 100vw includes the scrollbar gutter, which makes the body wider than the
+     visible viewport and pushes the right column past the screen edge. */
   max-width:100%;
   position:relative}
 
-/* Hard constraint on html to prevent ANY horizontal overflow.
-   The body's overflow:clip should handle this, but iOS Safari PWA sometimes
-   ignores it when the html element itself is wider. Belt and suspenders. */
+/* html is held to the viewport's width as well: an installed iOS app can ignore the body's overflow:clip when the html
+   element itself is wider. */
 html {
   overflow-x:hidden;
   width:100%;
   max-width:100%;
 }
-/* visibility:hidden moved to inline skeleton CSS in header.php.
-   Body is visible from the start; the skeleton overlay covers content
-   until zdz-ready fires. The old 3s CSS fallback is replaced by the
-   skeleton's own failsafe animation. */
-body.zdz-ready{}
 button{border:none;background:none;font:inherit;color:inherit;cursor:pointer;
   outline:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button:focus-visible{box-shadow:var(--sys-focus);border-radius:var(--ref-radius-sm)}
@@ -40,16 +31,14 @@ input,textarea,select{font:inherit;color:inherit;border:none;outline:none;
 input:focus-visible,textarea:focus-visible,select:focus-visible{box-shadow:var(--sys-focus)}
 a{color:var(--sys-brand);text-decoration:none;touch-action:manipulation}
 h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
-/* Utility classes consumed by app.js settings templates */
+/* Utility classes for the settings templates in app.js */
 .mt-4{margin-top:var(--ref-space-4)!important}
 .w-full{width:100%!important}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;
   animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
-/* Reduce Motion means FADE, not freeze (a platform rule). The rule above stops
-   every animation after one cycle, which left every loader in every app still, so people with Reduce Motion
-   on could not tell that anything was working. Loaders get a gentle opacity "breathe" instead: no movement,
-   no rotation, no shimmer sweep. Matched by class name, because each app still ships its own spinner. */
+/* Reduce Motion means FADE, not freeze (a platform rule). The rule above stops every animation after one cycle, and a loader
+   that stands still does not say that anything is working. So loaders get a gentle opacity "breathe": no movement, no
+   rotation, no shimmer sweep. Matched by class name, because an app may ship its own spinner. */
 @keyframes zdz-breathe{0%,100%{opacity:1}50%{opacity:.35}}
 @media(prefers-reduced-motion:reduce){
   [class*="spinner"],[class*="-spin"],.is-spinning,.app-loading-spinner,.zdz-btn-busy::after,
@@ -59,35 +48,20 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   .zdz-inline-skel .zdz-shimmer::after,.zdz-inline-skel .zdz-shimmer-line::after{animation:none!important;display:none}
 }
 
-/* ---- CSS fallback if JS fails ---- */
-/* If JS never boots (no zdz-ready), the skeleton auto-hides after 4s
-   and content becomes visible via the inline <style> failsafe in header.php.
-   The old visibility:hidden + 3s unhide animation is removed — the skeleton
-   approach gives users immediate visual feedback instead of a blank screen. */
-
 /* ================================================================
-   DESIGN-TOKEN ALIAS SUB-TIER (Tier-2b) — additive, presentational only
+   DESIGN-TOKEN ALIASES
    ----------------------------------------------------------------
-   Some apps still reference older or Material-style --sys-*
-   token names this theme does not DEFINE (canonical names live in
-   style.css TIER-2). Left undefined, each such reference falls back to
-   whatever hardcoded literal the app supplied — a value frozen in one
-   mode that never follows the theme into dark / system / sunlight ("the
-   fallback IS the bug's disguise"). This single :root block maps every
-   such stale name onto its canonical token via var(), so the name
-   resolves — and reflows — across all four modes with ZERO edits in the
-   apps. Declared once; re-resolves in each element's cascade because CSS
-   custom properties substitute at use time (so ordering vs. style.css is
-   irrelevant).
+   The canonical token names are in style.css. An app may write a
+   Material-style --sys-* name instead; each one here points to its
+   canonical token, so it follows the theme through light, dark,
+   system and sunlight instead of falling back to the app's own
+   fixed colour. Custom properties are substituted where they are
+   used, so the order against style.css does not matter.
 
-   EXCLUDED ON PURPOSE — aliasing these would STRIP intended branding or
-   is unnecessary:
-     • --sys-accent            (accent — a brand colour)
-     • --sys-surface-2, --sys-surface-3  (the raised-amber vs neutral
-       conflict — no single neutral target is correct)
-     • --sys-tint-border       (already a canonical token in style.css)
-     • font-family tokens       (a font does not vary by theme, so its
-       fallback is not a disguised bug)
+   Not aliased, on purpose:
+     • --sys-accent                      (an accent is a colour of its own)
+     • --sys-surface-2, --sys-surface-3  (no single neutral target is right)
+     • font-family tokens                (a font does not change with the mode)
    ================================================================ */
 :root{
   /* text / ink */
@@ -121,6 +95,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   /* surfaces / backgrounds */
   --sys-bg-raised: var(--sys-surface-raised);
   --sys-bg-hover: var(--sys-bg-alt);
+  --sys-bg-subtle: var(--sys-surface-subtle);
   --sys-surface-variant: var(--sys-surface-subtle);
   --sys-color-surface-container: var(--sys-surface-raised);
   --sys-color-secondary-container: var(--sys-surface-subtle);
@@ -141,30 +116,25 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
      and overflow-y:auto on sub-views never triggers a scrollbar.
      min-height retained as fallback for edge cases. */
   height:100vh;height:100dvh}
-#view-login.active{display:flex;align-items:center;justify-content:center}
-#view-main{padding-bottom:calc(49px + env(safe-area-inset-bottom,0px));
+/* --zdz-pv-band: the height of the band at the foot of a Privacy View account's page (class-zdz-privacy-view.php), set only
+   on a page that carries the band. What stands on the bottom edge keeps clear of it, here and in the rules below. */
+#view-main{padding-bottom:calc(49px + env(safe-area-inset-bottom,0px) + var(--zdz-pv-band,0px));
   overscroll-behavior:contain;
   transition:transform .35s cubic-bezier(.32,.72,0,1),opacity .35s ease}
 .sub-view{display:none;flex:1;overflow-y:auto;overflow-x:clip;
   /* contain overscroll so iOS rubber-banding does not reveal the
-     darker page void behind the surface (the "ugly black section" on scroll). */
+     darker page behind the surface. */
   overscroll-behavior:contain;
   padding:var(--ref-space-4);padding-top:calc(env(safe-area-inset-top,0px) + var(--ref-space-3));
   max-width:100%;width:100%}
 .sub-view.active{display:block}
-/* Enforce the visibility contract with !important so that plugin CSS
-   using ID selectors (e.g. #sv-team { display:flex } in nav-inject.css) cannot
-   accidentally override the base .sub-view { display:none }. Without this,
-   ID-specificity (1,0,0) beats the class rule (0,1,0) and the non-active sub-view
-   renders its content below the active view — visually leaking skeleton/loading
-   states at the bottom of the page. When .active IS present, plugins' own display
-   value (flex/grid/etc.) still wins normally since this :not(.active) guard won't
-   match. */
+/* An app's own rule on its sub-view's id (#sv-team { display:flex } in nav-inject.css) would beat the class rule above, and
+   a sub-view that is not active would draw its content below the active one. !important keeps it hidden; when .active is
+   there, the app's own display value (flex, grid) applies, because this selector does not match. */
 .sub-view:not(.active){display:none !important}
 
-/* Pull-to-refresh indicator — inserted at the top of the active
-   sub-view by initPullToRefresh() in app.js. Consistent with the Analytics/Messaging
-   plugin-level PTR pattern but at the theme shell level. */
+/* Pull-to-refresh indicator, put at the top of the active sub-view by initPullToRefresh() in app.js. Chat and Messages have
+   one of their own inside their lists. */
 .zdz-pull-indicator {
   display: flex;
   align-items: center;
@@ -182,8 +152,6 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 /* ================================================================
    LOGIN
    ================================================================ */
-#view-login{background:linear-gradient(145deg,var(--ref-brand-600) 0%,var(--ref-brand-900) 50%,var(--ref-brand-950) 100%);
-  padding:var(--ref-space-4)}
 .login-card{background:var(--sys-surface);border-radius:var(--ref-radius-2xl);
   padding:var(--ref-space-8) var(--ref-space-6);width:100%;max-width:380px;
   box-shadow:var(--sys-shadow-xl)}
@@ -219,12 +187,11 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 
 /* ================================================================
    NO-SUBMIT-SHIFT HOOKS
-   Shared affordances for the "stay on the button, show inline status,
-   never reflow" submit pattern. Plugins opt in (Surveys, Leads,
-   Commissions, Estimates) so every widget behaves identically.
-   See NO-SUBMIT-SHIFT-CONTRACT-v1.md. CLS-correct by construction:
-   the busy button keeps its box dimensions, the status slot reserves
-   its space when empty, and everything animates with opacity only.
+   Shared parts for "stay on the button, show the status inline,
+   never reflow". Any widget may use them, so every widget behaves
+   alike. See NO-SUBMIT-SHIFT-CONTRACT-v1.md: the busy button keeps
+   its box, the status slot keeps its space when empty, and
+   everything animates with opacity only.
    ================================================================ */
 /* Busy button: keep EXACT dimensions while working — never let the label
    swap change width/height (that is the layout shift). Spinner replaces the
@@ -242,18 +209,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 /* --zdz-busy-ink is the button's own text color, read by ZDZ.ui.busy() before the label is hidden, so the
    mark shows on a light button as well as a dark one. */
 .btn-outline.zdz-btn-busy::after,.zdz-btn-busy.zdz-btn-busy-ink-text::after{color:var(--zdz-busy-ink, var(--sys-text))}
-/* defer to plugin-supplied busy contents.
-   The hook above is for a PLAIN button — the theme hides the label and paints
-   its own ::after spinner. But some plugins (e.g. Surveys) ALSO inject their
-   own spinner + "Running…/Syncing…" label INTO the button and then add
-   .zdz-btn-busy as the contract instructs. Without this guard the theme's
-   `color:transparent` + `> * {visibility:hidden}` + ::after would erase the
-   plugin's label and double the spinner. When the busy button contains a
-   plugin-injected spinner/label child, step back entirely: don't blank the
-   text, don't hide children, and suppress the theme ::after — let the plugin's
-   own busy UI show. Plugins that inject nothing (e.g. Leads) are unaffected and
-   still get the theme spinner. (:has() is already used elsewhere in this file;
-   Safari 17+/target devices support it.) */
+/* An app may put its own spinner and label ("Running...") INTO the busy button. Then the theme steps back: it does not blank
+   the text, does not hide the children, and draws no spinner of its own. A plain button gets the theme's spinner. */
 .zdz-btn-busy:has(> [class*="spinner"]),
 .zdz-btn-busy:has(> [class*="busy-label"]){
   color:inherit !important;
@@ -282,8 +239,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   width:1em;height:1em;flex-shrink:0;
   border:2px solid var(--sys-border);border-top-color:var(--sys-brand);
   border-radius:50%;animation:appSpin .7s linear infinite}
-.zdz-inline-status.is-success{color:var(--sys-success)}
-.zdz-inline-status.is-error{color:var(--sys-error)}
+.zdz-inline-status.is-success{color:var(--sys-tint-success-fg,#065F46)}
+.zdz-inline-status.is-error{color:var(--sys-tint-error-fg,#991B1B)}
 [data-theme="sunlight"] .zdz-inline-status{border:2px solid #000}
 
 /* ================================================================
@@ -291,8 +248,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
    ================================================================ */
 .greeting-row{padding:var(--ref-space-2) 0 var(--ref-space-1);
   display:flex;align-items:center;justify-content:space-between;
-  /* reserve the refresh button's full height so the row cannot
-     vertically collapse into the search trigger below it. */
+  /* the refresh button's full height, so the row cannot
+     collapse into the ask field below it. */
   min-height:40px}
 .greeting-row h2{font-size:var(--ref-font-xl);font-weight:var(--sys-font-wt-b);
   letter-spacing:-.02em;color:var(--sys-text);margin:0;line-height:1.2}
@@ -301,10 +258,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   display:flex;align-items:center;justify-content:center;flex-shrink:0;
   color:var(--sys-text-sec);background:var(--sys-surface);
   border:1px solid var(--sys-border);
-  /* keep the refresh button's tap region self-contained so it can
-     never share/overlap a hit-rect with the search trigger on large phones.
-     position:relative + z-index keeps it above the adjacent search button;
-     touch-action prevents gesture bleed during the compact-bar transition. */
+  /* above the ask field and with a tap region of its own, so on a
+     large phone the two never share one; touch-action keeps a gesture from
+     carrying over while the bar changes to its compact form. */
   position:relative;z-index:2;touch-action:manipulation;
   transition:all var(--ref-dur-fast) var(--ref-ease);cursor:pointer}
 .zdz-refresh-btn:hover{color:var(--sys-brand);border-color:var(--sys-brand);
@@ -314,39 +270,17 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 /* Inner wrapper for greeting + refresh alignment */
 .greeting-row-inner{display:flex;align-items:center;justify-content:space-between;width:100%}
 
-/* ================================================================
-   DASHBOARD SEARCH TRIGGER
-   ================================================================ */
-.dash-search-trigger{display:flex;align-items:center;gap:var(--ref-space-2);
-  width:100%;padding:var(--ref-space-3) var(--ref-space-4);
-  background:var(--sys-surface);border:1.5px solid var(--sys-border);
-  /* rounded rectangle (was --ref-radius-full pill — the only oval in
-     the UI). Matches the dock tiles / cards so the search bar is visually
-     consistent in both its full and compact states. */
-  border-radius:var(--ref-radius-lg);min-height:48px;
-  color:var(--sys-text-ter);font-size:var(--ref-font-base);
-  /* explicit top gap guarantees vertical separation from the
-     greeting/refresh row above; touch-action keeps the tap region clean. */
-  margin-top:var(--ref-space-2);margin-bottom:var(--ref-space-3);
-  touch-action:manipulation;
-  transition:border-color var(--ref-dur-fast) var(--ref-ease),
-  box-shadow var(--ref-dur-fast) var(--ref-ease)}
-.dash-search-trigger:hover{border-color:var(--sys-brand);box-shadow:var(--sys-shadow-sm)}
-.dash-search-trigger:active{transform:scale(.99)}
-.dash-search-trigger svg{flex-shrink:0}
-.dash-search-trigger span{flex:1;text-align:left}
 
 /* ================================================================
- APP DOCK — 2-column big-touch grid
+   APP DOCK: 2-column big-touch grid
    Full-column rounded squares, large icons + labels, portrait-first.
+   The sizes that apply are set under "2. APP DOCK" further down.
    ================================================================ */
-/* bigger tiles — more padding, min-height, and label text for
-   mobile readability. Icons unchanged per design spec. */
+/* big tiles: padding, height and label size for reading on a phone */
 .app-dock{
-  /* minmax(0, 1fr) instead of bare 1fr — Safari WebKit can
-     resolve 1fr to fractional px that exceeds the container when combined
-     with gap on high-DPI devices. minmax(0, 1fr) constrains the minimum
-     and prevents sub-pixel overflow on the right column. */
+  /* minmax(0, 1fr), not a bare 1fr: with a gap on a high-DPI device
+     Safari can resolve 1fr to fractions of a pixel that add up to more
+     than the container, and the right column is cut. */
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:var(--ref-space-3);
   padding:var(--ref-space-3) 0 var(--ref-space-4);
@@ -398,59 +332,21 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   font-size:var(--ref-font-lg);font-weight:var(--sys-font-wt-sb);
   color:var(--sys-text);text-align:center;line-height:1.25;
   max-width:100%;word-wrap:break-word;
-  /* reserve a fixed two-line band so a 1- vs 2-line label (e.g.
-     "Commissions" wrapping) can never change tile height — eliminates the
-     per-tile cumulative layout shift. Labels longer than two lines clamp
-     with an ellipsis rather than growing the tile.
-     the band is now sized off a FIXED unit (--dock-label-lh, derived
-     from the full-size font) instead of `2em` of the element's own font-size,
-     so a smaller .is-long label reserves the SAME pixel band. Content is
-     TOP-anchored (-webkit-box-pack:start) so a 1-line label aligns with line 1
-     of a 2-line label rather than floating to the band's center — this is what
-     keeps every label in a row on a shared baseline. */
+  /* A fixed two-line band, so a one-line and a two-line label never
+     change a tile's height. The band is sized from --dock-label-lh, not from
+     the element's own font size, and its content starts at the top, so every
+     label in a row shares a baseline. A longer label ends in an ellipsis. */
   --dock-label-lh:calc(var(--ref-font-lg) * 1.25);
   min-height:calc(var(--dock-label-lh) * 2);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
   -webkit-box-pack:start;
   overflow:hidden}
-/* Description hidden by default — too cluttered on phone */
-.dock-desc{display:none}
-/* Long-label fit: only the long dock names ("Commissions", "Knowledge") are
-   slightly smaller so they sit on ONE line — not a global type change. app.js
-   tags labels over a length threshold with .is-long; these rules shrink ONLY
-   those.
-   Alignment: shrink the FONT ONLY. Forcing
-   the label to one line AND collapsing its reserved height to `1.25em` made a
-   long label's text block half as tall as its neighbors' and, inside the
-   center-justified tile, dropped it to a lower vertical position (long names
-   rendered smaller AND lower than short ones). With the band height no longer
-   overridden, the long label keeps the same top-anchored two-line band as
-   every other tile, so the whole row shares one baseline. The smaller font
-   still comfortably fits on one line within that band. */
-/* UNIFORM LABEL SIZE: one point size for the text under the apps. The
-   .is-long shrink is removed so EVERY app label
-   renders at the same size. Long names (Estimates, Commission, Knowledge,
-   Analytics, Messages) now wrap to two lines inside the reserved two-line band
-   (already top-anchored, so the row stays baseline-aligned) instead of being
-   shrunk to fit one line. Result: one consistent type size across the whole
-   dock/grid, still aligned, no truncation. The .is-long class may still be
-   emitted by app.js — these no-op overrides keep the size uniform regardless. */
-.dock-label.is-long{
-  font-size:var(--ref-font-lg);   /* same as base — no shrink */
-}
-.app-ic .nm.is-long{
-  font-size:var(--ref-font-sm);   /* same as base — no shrink */
-}
 /* Tablet+ (600px): bigger icons, more padding */
 @media(min-width:600px){
   .dock-app{min-height:150px;padding:var(--ref-space-6) var(--ref-space-5)}
   .dock-icon{width:84px;height:84px;border-radius:var(--ref-radius-xl)}
   .dock-icon svg{width:40px;height:40px}
   .dock-label{font-size:var(--ref-font-xl)}
-  /* Show description only on tablet where there's room */
-  .dock-desc{display:-webkit-box;font-size:var(--ref-font-xs);color:var(--sys-text-sec);
-    text-align:center;line-height:1.3;max-width:100%;
-    -webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
 }
 /* Wide tablet / desktop: 3-col if many apps */
 @media(min-width:900px){
@@ -462,9 +358,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 :root[data-theme="light"] .dock-app{background:var(--ref-gray-0);border-color:var(--ref-gray-200)}
 
 /* ================================================================
- NOTIFICATION BADGES (on nav items)
-   Non-red, subtle brand-accent badge. Plugins inject badge elements;
-   this provides the styling contract.
+   NOTIFICATION BADGES (on nav items)
+   A quiet badge in the brand's colour, never red. An app puts the
+   element there; this is how it looks.
    ================================================================ */
 .ni-badge{position:absolute;top:2px;right:50%;transform:translateX(calc(50% + 14px));
   min-width:18px;height:18px;border-radius:var(--ref-radius-full);
@@ -477,9 +373,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 [data-theme="sunlight"] .ni-badge{background:#000;color:#fff;border:1.5px solid #fff}
 
 /* ================================================================
- ADD-TO-HOMESCREEN INSTALL BANNER
+   ADD-TO-HOMESCREEN INSTALL BANNER
    ================================================================ */
-.zdz-install-banner{position:fixed;bottom:calc(49px + env(safe-area-inset-bottom,0px) + 8px);
+.zdz-install-banner{position:fixed;bottom:calc(49px + env(safe-area-inset-bottom,0px) + var(--zdz-pv-band,0px) + 8px);
   left:16px;right:16px;z-index:140;
   background:var(--sys-surface);border:1px solid var(--sys-border);
   border-radius:var(--ref-radius-lg);box-shadow:var(--sys-shadow-lg);
@@ -501,6 +397,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 @media(min-width:820px){
   .zdz-install-banner{left:96px;max-width:480px}
 }
+/* Home only: in Team or Chat it would lie over the message box and its Send button */
+.zdz-away .zdz-install-banner,.zdz-focus-open .zdz-install-banner{display:none!important}
 [data-theme="sunlight"] .zdz-install-banner{border:2px solid #000}
 [data-theme="sunlight"] .zdz-install-how-btn{background:#000}
 
@@ -544,12 +442,12 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   font-size:14px;color:var(--sys-text,#e2e8f0);line-height:1.4;
   padding-top:3px;
 }
-.zdz-ios-guide-content strong{color:var(--sys-brand,#60a5fa);font-weight:600;}
+.zdz-ios-guide-content strong{color:var(--sys-brand, #5150D6);font-weight:600;}
 .zdz-ios-guide-icon{
   flex-shrink:0;width:36px;height:36px;
   display:flex;align-items:center;justify-content:center;
   background:var(--sys-bg-alt,#374151);border-radius:8px;
-  color:var(--sys-brand,#60a5fa);
+  color:var(--sys-brand, #5150D6);
 }
 .zdz-ios-guide-arrow{
   display:flex;justify-content:flex-end;margin-top:16px;padding-right:8px;
@@ -564,61 +462,10 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 }
 
 /* ================================================================
-   QUICK STATS ROW — larger touch-friendly stat cards
+   QUICK STATS (the home tiles' strip before it is drawn)
    ================================================================ */
 .quick-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ref-space-3);padding:var(--ref-space-3) 0}
-.stat-pill{display:flex;align-items:center;gap:var(--ref-space-3);
-  padding:var(--ref-space-4);background:var(--sys-surface);
-  border:1px solid var(--sys-border);border-radius:var(--ref-radius-lg);
-  box-shadow:var(--sys-shadow-sm);min-height:64px;min-width:0;
-  cursor:pointer;transition:all var(--ref-dur-fast) var(--ref-ease)}
-@media(hover:hover){
-  .stat-pill:hover{box-shadow:var(--sys-shadow-md);border-color:var(--sys-brand)}
-}
-.stat-pill:active{transform:scale(.95);box-shadow:none;
-  background:var(--sys-surface-subtle);border-color:var(--sys-brand);
-  transition-duration:50ms}
-.stat-pill .stat-icon{width:36px;height:36px;border-radius:var(--ref-radius-md);display:flex;
-  align-items:center;justify-content:center;flex-shrink:0}
-.stat-pill .stat-icon svg{width:20px;height:20px}
-.stat-pill .stat-val{font-size:var(--ref-font-md);font-weight:var(--sys-font-wt-sb)}
-.stat-pill .stat-label{font-size:var(--ref-font-sm);color:var(--sys-text-sec)}
-/* When 3 pills, let the third span full width */
-.quick-stats .stat-pill:nth-child(3):last-child{grid-column:1 / -1}
 
-/* ================================================================
-   SEARCH BAR (inline — hidden by default, kept for compatibility)
-   ================================================================ */
-.search-wrap{position:relative;margin-bottom:var(--ref-space-3)}
-.search-bar{display:flex;align-items:center;gap:var(--ref-space-2);
-  background:var(--sys-surface);border:1.5px solid var(--sys-border);
-  /* match .dash-search-trigger — rounded rectangle, not pill. */
-  border-radius:var(--ref-radius-lg);padding:0 var(--ref-space-4);
-  min-height:52px;transition:border-color var(--ref-dur-fast) var(--ref-ease),
-  box-shadow var(--ref-dur-fast) var(--ref-ease)}
-.search-bar:focus-within{border-color:var(--sys-brand);box-shadow:var(--sys-shadow-md)}
-.search-bar svg{color:var(--sys-text-ter);flex-shrink:0;width:18px;height:18px}
-.search-bar input{flex:1;background:none;font-size:var(--ref-font-base);
-  color:var(--sys-text);min-height:50px;user-select:text}
-.search-bar input::placeholder{color:var(--sys-text-ter)}
-.search-results{position:absolute;top:calc(100% + 4px);left:0;right:0;
-  background:var(--sys-surface);border:1px solid var(--sys-border);
-  border-radius:var(--ref-radius-lg);box-shadow:var(--sys-shadow-lg);
-  max-height:320px;overflow-y:auto;z-index:90;display:none}
-.search-results.show{display:block}
-.search-item{display:flex;align-items:center;gap:var(--ref-space-3);
-  padding:var(--ref-space-3) var(--ref-space-4);cursor:pointer;
-  transition:background var(--ref-dur-fast) var(--ref-ease)}
-.search-item:hover{background:var(--sys-bg-alt)}
-.search-item .si-icon{width:36px;height:36px;border-radius:var(--ref-radius-sm);
-  display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
-.search-item .si-text{flex:1;min-width:0}
-.search-item .si-name{font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-md)}
-.search-item .si-hint{font-size:var(--ref-font-xs);color:var(--sys-text-ter);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.search-item .si-slash{font-size:var(--ref-font-xs);color:var(--sys-text-ter);
-  font-family:monospace;background:var(--sys-bg-alt);padding:2px 6px;
-  border-radius:var(--ref-radius-xs);flex-shrink:0}
 
 /* ================================================================
    RECENTLY USED
@@ -670,12 +517,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .app-ic .nm{font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-md);
   text-align:center;color:var(--sys-text-sec);line-height:1.2;
   max-width:96px;
-  /* uniform size, no truncation. Was white-space:nowrap + ellipsis +
-     a single-line band, which (with the .is-long shrink removed) would clip a
-     long name like "Commission" at full size. Now the label wraps to a fixed
-     TWO-line band (sized off the full font), top-anchored, clamped at 2 lines —
-     so every grid label is the same size, never truncated, and still shares a
-     top baseline with its neighbours whether it's 1 or 2 lines. */
+  /* A fixed two-line band sized from the full font, starting at the top and
+     clamped at two lines, so a one-line and a two-line name share a baseline.
+     The launcher's own rules further down put every name on one line. */
   --nm-lh:calc(var(--ref-font-sm) * 1.2);
   min-height:calc(var(--nm-lh) * 2);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
@@ -715,10 +559,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .action-card .ac-name{font-size:var(--ref-font-md);font-weight:var(--sys-font-wt-sb)}
 .action-card .ac-desc{font-size:var(--ref-font-sm);color:var(--sys-text-sec);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-/* the large cards fit the screen. A grid track of plain 1fr is never narrower than its card's widest line,
-   and a description kept on one line made each card 780-820px wide on a 390px phone: the second column (and every
-   app in it) sat off-screen, and the names, centred in the too-wide card, were off-screen too. Tracks may now shrink
-   (minmax(0,1fr)), a card may shrink (min-width:0), its words start at the left, and a phone shows one card a row. */
+/* The large cards fit the screen. A grid track of plain 1fr is never narrower than its card's widest line, so a
+   description kept on one line would make each card wider than a phone. Tracks may shrink (minmax(0,1fr)), a card may shrink
+   (min-width:0), its words start at the left, and a phone shows one card a row. */
 .app-grid-hero{grid-template-columns:minmax(0,1fr)}
 @media (min-width:600px){.app-grid-hero{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .action-card{min-width:0;width:100%;text-align:left}
@@ -728,12 +571,10 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .sub-view.active{animation:viewFadeIn var(--ref-dur-norm) var(--ref-ease)}
 
 /* ================================================================
-   KPI METRIC GRID (Owner / Admin / Mfg views)
+   HOME TILES (.kpi-grid)
    ================================================================ */
 .kpi-grid{
-  /* minmax(0,1fr) (was bare 1fr) — same Safari/high-DPI sub-pixel
-     fix the app dock uses. Bare 1fr + gap can resolve to fractional px that
-     exceeds the container, clipping the right column. */
+  /* minmax(0,1fr), not a bare 1fr: see .app-dock */
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:var(--ref-space-3);padding:var(--ref-space-2) 0;margin-bottom:var(--ref-space-3)}
 .kpi-card{
@@ -774,17 +615,14 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   .kpi-grid{grid-template-columns:repeat(4,1fr)}
   .kpi-card.kpi-primary{grid-column:span 2}}
 @media(min-width:900px){
-  .kpi-grid:not(.kpi-grid-compact){grid-template-columns:repeat(4,1fr)}}
+  .kpi-grid{grid-template-columns:repeat(4,1fr)}}
 
 /* ---- Sunlight overrides ---- */
 [data-theme="sunlight"] .action-card{border:2.5px solid #000;box-shadow:none}
 [data-theme="sunlight"] .app-ic .ic{border:2.5px solid #000;box-shadow:none}
-[data-theme="sunlight"] .stat-pill{border:2px solid #000;box-shadow:none}
 [data-theme="sunlight"] .kpi-card{border:2.5px solid #000;box-shadow:none}
 [data-theme="sunlight"] .kpi-card.kpi-primary{border-width:3px}
 [data-theme="sunlight"] .recent-chip{border:2px solid #000}
-[data-theme="sunlight"] .search-bar{border:2px solid #000}
-[data-theme="sunlight"] .dash-search-trigger{border:2px solid #000}
 [data-theme="sunlight"] .bnav{border-top:2px solid #000}
 
 /* Bigger bottom nav on tablet (before sidebar breakpoint) */
@@ -795,54 +633,6 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   .ni .ni-label{font-size:15px}
 }
 
-/* ================================================================
-   BOTTOM SHEET (App Interaction Panel — legacy, kept for plugins)
-   ================================================================ */
-.sheet-overlay{position:fixed;inset:0;background:var(--sys-overlay);z-index:200;
-  opacity:0;pointer-events:none;transition:opacity var(--ref-dur-norm) var(--ref-ease)}
-.sheet-overlay.show{opacity:1;pointer-events:auto}
-.bottom-sheet{position:fixed;bottom:0;left:0;right:0;z-index:210;
-  background:var(--sys-surface);border-radius:var(--ref-radius-2xl) var(--ref-radius-2xl) 0 0;
-  box-shadow:var(--sys-shadow-xl);transform:translateY(100%);
-  transition:transform var(--ref-dur-slow) var(--ref-ease-spring);
-  max-height:92dvh;display:flex;flex-direction:column;
-  padding-bottom:env(safe-area-inset-bottom,0)}
-.bottom-sheet.show{transform:translateY(0)}
-.sheet-handle{width:36px;height:4px;background:var(--sys-border-strong);
-  border-radius:var(--ref-radius-full);margin:var(--ref-space-3) auto var(--ref-space-2);flex-shrink:0}
-.sheet-header{display:flex;align-items:center;gap:var(--ref-space-3);
-  padding:0 var(--ref-space-5) var(--ref-space-4);border-bottom:1px solid var(--sys-border)}
-.sheet-header .sh-icon{width:44px;height:44px;border-radius:var(--ref-radius-md);
-  display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
-.sheet-header .sh-icon svg{width:22px;height:22px;stroke-width:var(--sys-icon-wt)}
-.sheet-header .sh-info{flex:1;min-width:0}
-.sheet-header .sh-title{font-size:var(--ref-font-lg);font-weight:var(--sys-font-wt-sb)}
-.sheet-header .sh-desc{font-size:var(--ref-font-sm);color:var(--sys-text-sec)}
-.sheet-header .sh-close{color:var(--sys-text-ter)}
-.sheet-body{flex:1;overflow-y:auto;padding:var(--ref-space-4) var(--ref-space-5);
-  -webkit-overflow-scrolling:touch}
-.sheet-body .fg{margin-bottom:var(--ref-space-4)}
-.sheet-body .fg label{display:block;font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-md);
-  color:var(--sys-text-sec);margin-bottom:var(--ref-space-1)}
-.sheet-body .fg input,.sheet-body .fg select,.sheet-body .fg textarea{width:100%;
-  padding:var(--ref-space-3) var(--ref-space-4);border:1.5px solid var(--sys-border);
-  border-radius:var(--ref-radius-md);background:var(--sys-bg);font-size:var(--ref-font-base);
-  min-height:52px;transition:border-color var(--ref-dur-fast) var(--ref-ease)}
-.sheet-body .fg input:focus,.sheet-body .fg select:focus,.sheet-body .fg textarea:focus{
-  border-color:var(--sys-brand)}
-.sheet-body .fg textarea{min-height:80px;resize:vertical}
-.sheet-footer{padding:var(--ref-space-4) var(--ref-space-5);border-top:1px solid var(--sys-border);
-  display:flex;gap:var(--ref-space-3)}
-.sheet-footer .btn{flex:1}
-
-/* ---- Output area ---- */
-.output-area{margin-top:var(--ref-space-4);padding:var(--ref-space-4);
-  background:var(--sys-bg-alt);border-radius:var(--ref-radius-md);
-  border-left:3px solid var(--sys-success);font-size:var(--ref-font-sm);
-  font-family:'Inter',monospace;line-height:1.65;white-space:pre-wrap;
-  word-break:break-word;display:none;color:var(--sys-text)}
-.output-area.visible{display:block}
-.output-area.loading{border-left-color:var(--sys-brand)}
 
 /* Shimmer */
 .shimmer{background:linear-gradient(90deg,var(--sys-bg-alt) 25%,var(--sys-border) 50%,var(--sys-bg-alt) 75%);
@@ -851,16 +641,21 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
 /* ================================================================
-   BOTTOM NAVIGATION (3-item: Dashboard | Logo | Chat)
+   BOTTOM NAVIGATION (Apps | Chat | bug report | logo)
    ================================================================ */
 .bnav{position:fixed;bottom:0;left:0;right:0;z-index:150;
   background-color:var(--sys-surface);
   background:var(--sys-surface-blur);backdrop-filter:blur(16px);
   -webkit-backdrop-filter:blur(16px);
   border-top:1px solid var(--sys-border);
-  padding-bottom:env(safe-area-inset-bottom,0);
+  padding-bottom:calc(env(safe-area-inset-bottom,0px) + var(--zdz-pv-band,0px));
   display:flex;align-items:center;justify-content:center;min-height:49px;
   transition:transform .35s cubic-bezier(.32,.72,0,1)}
+/* The small calendar and clock in a date or time field are drawn dark by the browser: on a dark field they are turned light. */
+[data-theme="dark"] input::-webkit-calendar-picker-indicator{filter:invert(1)}
+@media(prefers-color-scheme:dark){
+  [data-theme="system"] input::-webkit-calendar-picker-indicator{filter:invert(1)}
+}
 /* Dark mode solid fallback for nav bar */
 [data-theme="dark"] .bnav{background-color:var(--ref-gray-800)}
 @media(prefers-color-scheme:dark){
@@ -888,14 +683,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .bnav-logo img{max-width:100px;max-height:36px;width:auto;height:auto;object-fit:contain}
 .bnav-logo-text{font-size:var(--ref-font-lg);font-weight:var(--sys-font-wt-b);
   color:var(--sys-brand);letter-spacing:-.02em}
-/* logo contrast safety net.
-   The correct fix is uploading a dark-inked light-mode logo to zdz_logo_light
-   (see DATA-THEME-CONTRACT). But if that asset is missing/misconfigured, the
-   dark-mode (light-inked) wordmark renders on a near-white bar and becomes
-   invisible. As a defensive backstop in the light surfaces ONLY, paint a
-   subtle neutral chip behind the logo so a light-inked wordmark still reads.
-   Scoped to light/sunlight; dark mode (where the light-inked logo is correct)
-   is untouched. Kept subtle so it's invisible when the right asset IS used. */
+/* Logo contrast. A dark-inked logo belongs on the light surfaces (zdz_logo_light, see DATA-THEME-CONTRACT). When a site has
+   only a light-inked one, it would disappear on a near-white bar, so the light modes (light and sunlight) paint a faint
+   neutral chip behind the logo. With the right artwork the chip is hardly seen. Dark mode has none. */
 :root[data-theme="light"] .bnav-logo,
 :root[data-theme="sunlight"] .bnav-logo{
   background:var(--sys-surface-subtle);border-radius:var(--ref-radius-md)}
@@ -904,8 +694,6 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .bnav-logo.settings-active{opacity:1;position:relative}
 .bnav-logo.settings-active::after{content:'';position:absolute;bottom:2px;
   width:24px;height:3px;background:var(--sys-brand);border-radius:var(--ref-radius-full)}
-
-/* FAB (Floating Action Button) — REMOVED */
 
 /* ================================================================
    SETTINGS
@@ -965,18 +753,9 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 @keyframes toastOut{to{transform:translateY(-20px);opacity:0}}
 
 /* ================================================================
-   COMMAND PALETTE (Spotlight)
+   ASK BAR: the rows of its results
+   (the field and the list's place: "INLINE ASK FIELD" below)
    ================================================================ */
-.cmd-overlay{position:fixed;inset:0;background:var(--sys-overlay);z-index:250;
-  display:none;align-items:flex-start;justify-content:center;padding-top:80px}
-.cmd-overlay.show{display:flex}
-.cmd-box{background:var(--sys-surface);border-radius:var(--ref-radius-xl);
-  box-shadow:var(--sys-shadow-xl);width:calc(100% - 32px);max-width:480px;
-  overflow:hidden}
-.cmd-input-wrap{display:flex;align-items:center;gap:var(--ref-space-3);
-  padding:var(--ref-space-4);border-bottom:1px solid var(--sys-border)}
-.cmd-input-wrap svg{color:var(--sys-text-ter);flex-shrink:0}
-.cmd-input-wrap input{flex:1;font-size:var(--ref-font-lg);background:none;user-select:text}
 .cmd-results{max-height:360px;overflow-y:auto}
 .cmd-item{display:flex;align-items:center;gap:var(--ref-space-3);width:100%;text-align:left;
   padding:var(--ref-space-3) var(--ref-space-4);cursor:pointer;
@@ -993,29 +772,21 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   border-radius:var(--ref-radius-xs);flex-shrink:0}
 .cmd-item-analytics{border-top:1px solid var(--sys-border)}
 .cmd-item-analytics .ci-desc{font-style:italic}
-.cmd-empty{padding:var(--ref-space-8);text-align:center;color:var(--sys-text-ter);
-  font-size:var(--ref-font-sm)}
-
-/* ================================================================
-   BUG REPORT — Moved to bug-reporter.css
-   ================================================================ */
 
 /* ================================================================
    SUNLIGHT MODE SPECIFIC
    ================================================================ */
-[data-theme="sunlight"] .bottom-sheet{border:2px solid #000;border-bottom:none}
 [data-theme="sunlight"] .profile-card{border:2px solid #000}
 [data-theme="sunlight"] .settings-row{border:2px solid #000}
 [data-theme="sunlight"] .theme-btn{border:2px solid #000}
 [data-theme="sunlight"] .toast{border:2px solid #000}
 
 /* ================================================================
-   DARK MODE CONTRAST (A7)
-   Increased border visibility and card elevation for dark/system.
+   DARK MODE CONTRAST
+   Stronger borders and card elevation for dark and system-dark.
    ================================================================ */
 [data-theme="dark"] .kpi-card,
-[data-theme="dark"] .dash-widget-container,
-[data-theme="dark"] .stat-pill{
+[data-theme="dark"] .dash-widget-container{
   border-color:var(--ref-gray-600);
   box-shadow:0 2px 8px rgba(0,0,0,.35)}
 [data-theme="dark"] .dash-widget-header{
@@ -1023,8 +794,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 [data-theme="dark"] .kpi-label{color:var(--ref-gray-300)}
 @media(prefers-color-scheme:dark){
   [data-theme="system"] .kpi-card,
-  [data-theme="system"] .dash-widget-container,
-  [data-theme="system"] .stat-pill{
+  [data-theme="system"] .dash-widget-container{
     border-color:var(--ref-gray-600);
     box-shadow:0 2px 8px rgba(0,0,0,.35)}
   [data-theme="system"] .dash-widget-header{
@@ -1058,10 +828,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .dash-widget-header .dw-title{
   font-size:var(--ref-font-md);font-weight:var(--sys-font-wt-sb);margin:0;
 }
-/* widget-header ^/v arrows are NAVIGATION (page
-   through the widget stack, stop at ends). Reorder moves to a long-press edit
-   mode below. Class renamed .dw-reorder → .dw-nav; styling is unchanged so the
-   arrows look identical. Min tap target is enforced by the T4 mobile block. */
+/* The ^/v arrows in a widget's header page through the widget stack and stop at its ends. A long press on a header turns
+   reordering on (below). On a phone their tap target is held to the minimum further down. */
 .dw-nav{
   margin-left:auto;display:flex;gap:2px;flex-shrink:0;
 }
@@ -1074,11 +842,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .dw-nav-btn:active:not(:disabled){background:var(--sys-brand, #5150D6);color:var(--sys-text-brand, #FFFFFF);transform:scale(0.92);}
 .dw-nav-btn:disabled{opacity:0.25;cursor:not-allowed;}
 .dw-nav-btn svg{pointer-events:none;}
-/* patched-8: dark-mode chevron contrast. The currentColor SVG arrows
-   were nearly invisible on the dark widget surface when inking from
-   --sys-text-sec. Pin the glyph to full --sys-text and give the tap target a
-   faint surface lift + stronger border so it reads on the shop floor. Light
-   and sunlight are unchanged. */
+/* Dark mode: the arrows take the full text colour, a faint lift and a stronger border, so they can be read in poor light. */
 [data-theme="dark"] .dw-nav-btn{
   color:var(--sys-text, #f1f5f9);
   background:rgba(255,255,255,.06);
@@ -1091,10 +855,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
     border-color:var(--ref-gray-600);
   }
 }
-/* long-press reorder edit mode. Entered by long-pressing a
-   widget header; the arrows then MOVE the widget and a "Done reordering" chip
-   is shown. Ring makes the mode unmistakable so the arrows don't read as
-   broken navigation. */
+/* Reordering, entered by a long press on a widget's header: the arrows then MOVE the widget and a "Done reordering" chip is
+   shown. The ring says that the arrows do something else now. */
 .zdz-widget-reordering .dash-widget-header{
   box-shadow:inset 0 0 0 2px var(--sys-brand, #5150D6);
   cursor:grab;
@@ -1103,7 +865,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   background:var(--sys-brand, #5150D6);color:var(--sys-text-brand, #FFFFFF);border-color:var(--sys-brand, #5150D6);
 }
 .zdz-widget-reorder-done{
-  position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom, 0px) + 76px);
+  position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom, 0px) + var(--zdz-pv-band, 0px) + 76px);
   transform:translateX(-50%);z-index:60;
   padding:10px 18px;min-height:44px;border:none;border-radius:var(--ref-radius-full, 999px);
   background:var(--sys-brand, #5150D6);color:var(--sys-text-brand, #FFFFFF);font-weight:var(--sys-font-wt-sb, 600);
@@ -1115,42 +877,15 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 
 /* ================================================================
    GAME CONTAINER BUDGET (wide screens / landscape)
-   The game shown during AI waits is "tiny in the middle" on desktop/
-   wide-tablet. The THEME owns the container height; the zdz-game PLUGIN
-   scales its canvas (letterbox, no resolution change) to fill it.
-   Contract: a game surface may grow to --zdz-game-max-h. On phones the
-   budget is unchanged; on >=900px and in landscape it is larger so the
-   plugin has vertical room to scale into. Target the game widget body
-   or any element the plugin tags with [data-zdz-game-surface].
+   The theme owns the height of the Game's card; the Game scales its
+   canvas (letterboxed, at its own resolution) to fill it. A game
+   surface may grow to --zdz-game-max-h: a fixed height on a phone,
+   more from 900px up and in landscape. It applies to the Game's
+   widget body and to any element marked [data-zdz-game-surface].
+   The Game's own stylesheet loads later and sets the variable to 0
+   on :root, so the budget is set on the card, which always wins.
    ================================================================ */
-:root{ --zdz-game-max-h: 480px; }
-@media (min-width: 900px){ :root{ --zdz-game-max-h: 720px; } }
-@media (orientation: landscape) and (min-width: 740px){ :root{ --zdz-game-max-h: 78vh; } }
 
-/* ────────────────────────────────────────────────────────────────
-   THE ACTUAL BLACK-SLIVER ROOT CAUSE (finally).
-   The earlier fix was structurally right (min-height on the container, body
-   flex:1 1 auto + max-height) but STILL produced the sliver, because
-   the budget variable resolved to 0px at the point of use.
-
-   Why: the zdz-game PLUGIN's own stylesheet (assets/css/game.css,
-   v1.5.2) declares  :root{ --zdz-game-max-h: 0px }  as its "no extra
-   budget" fallback — and game.css is enqueued AFTER the theme's
-   app.css. At equal :root specificity, the LATER sheet wins, so the
-   theme's :root{480px} above is overridden back to 0px on the live
-   page. Every `var(--zdz-game-max-h)` below then evaluated to 0:
-       container min-height:0  →  collapses
-       body     max-height:0   →  clips the 324px game wrap to ~44px
-   = the black sliver. (Verified live: computed --zdz-game-max-h on
-   :root read 0px; the rule was present in the CSSOM but futile.)
-
-   FIX: stop depending on the bare-:root variable the plugin owns and
-   resets. Re-declare the budget on the game CONTAINER selector, whose
-   specificity (0,1,1 — class + attribute) beats :root (0,0,1), so it
-   wins regardless of sheet load order. Proven live: with the budget
-   declared on this selector the container computed the real value
-   (480 / 720 / 78vh) instead of 0. The :root defaults above are kept
-   only as a harmless fallback for any element outside the container. */
 .dash-widget-container[data-app-id="game"]{ --zdz-game-max-h: 480px; }
 @media (min-width: 900px){
   .dash-widget-container[data-app-id="game"]{ --zdz-game-max-h: 720px; }
@@ -1159,32 +894,17 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   .dash-widget-container[data-app-id="game"]{ --zdz-game-max-h: 78vh; }
 }
 
-/* / / the registered Game app id is "game" (NOT
-   "zdz-game"). The container gets a min-height so it grows (max-height alone
-   only caps, never stretches); the body is flex:1 1 auto with a matching
-   min-height so it FILLS the grown container instead of collapsing to the
-   game's intrinsic 44px. With the container-scoped budget above, the
-   var() references here now resolve to the real budget instead of the
-   plugin's 0px — so the container grows, the body fills, and the canvas
-   paints at full height. No more black sliver. */
+/* A max-height only caps, so the card gets a min-height to grow to, and its body fills the grown card instead of shrinking to
+   the canvas. */
 .dash-widget-container[data-app-id="game"]{
-  /* max() floor: even in the pathological case where some later sheet resets
-     the budget var to 0 again, the container still keeps a usable height
-     instead of collapsing. Proven live: with the container-scoped var above
-     resolving correctly this grows to the budget; the floor is belt-and-braces. */
+  /* the floor: a usable height even where the budget reads 0 */
   min-height:max(var(--zdz-game-max-h), 480px);
 }
 .dash-widget-container[data-app-id="game"] .dash-widget-body,
 .dash-widget-container[data-app-id="game"] > div:last-child,
 .dash-widget-container[data-app-id="game"] [data-zdz-game-surface]{
   flex:1 1 auto;
-  /* The deployed bug was specifically here: max-height:var(--zdz-game-max-h)
-     evaluated to max-height:0 (plugin's :root won), which CLIPPED the 324px
-     game wrap to the ~44px sliver. A max() floor on BOTH min/max-height means
-     the body can never be clipped to nothing again; the container's own
-     max-height (max(560px,88vh)) remains the real ceiling, and the inner
-     body keeps its overflow scroll for anything taller. (Verified live: body
-     grew 44px → 493px once max-height was lifted off 0.) */
+  /* the same floor on both, so the body is never clipped to nothing */
   min-height:max(var(--zdz-game-max-h), 436px);
   max-height:max(var(--zdz-game-max-h), 436px);
 }
@@ -1201,7 +921,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
    FULL-SCREEN APP VIEWPORT
    ================================================================ */
 /* Instant jump on mobile (no slide animation) */
-.app-viewport{position:fixed;inset:0;z-index:200;background:var(--sys-bg);
+.app-viewport{position:fixed;inset:0 0 var(--zdz-pv-band,0px);z-index:200;background:var(--sys-bg);
   display:flex;flex-direction:column;
   transform:translateY(100%);
   transition:none;
@@ -1231,9 +951,8 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .app-header-actions{display:flex;align-items:center;gap:var(--ref-space-1)}
 
 /* ---- App Body ---- */
-/* surface background (not the darker --sys-bg page void) so short
-   ajax_html content doesn't flash a black band, and contain overscroll so
-   rubber-banding past the content reveals the surface, not the void. */
+/* The surface colour, not the darker page behind it, so a short page never flashes a dark band; overscroll is contained, so
+   rubber-banding shows the surface. */
 .app-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;
   background:var(--sys-surface);overscroll-behavior:contain}
 .app-body.has-iframe{overflow:hidden}
@@ -1248,7 +967,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 .app-error{padding:var(--ref-space-6);text-align:center;color:var(--sys-text-sec);
   font-size:var(--ref-font-sm)}
 
-/* ----: document layer (Bridge.openDoc) — above the app viewport ---- */
+/* ---- Document layer (Bridge.openDoc), above the app viewport ---- */
 .app-viewport.zdz-doc-layer{z-index:210}
 .zdz-doc-download{font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-sb);color:var(--sys-brand);
   padding:8px 10px;border-radius:var(--ref-radius-md);text-decoration:none;white-space:nowrap}
@@ -1329,7 +1048,7 @@ body.app-active #view-main{pointer-events:none}
   }
 
   #view-main {
-    padding-bottom: 0;
+    padding-bottom: var(--zdz-pv-band, 0px);
     padding-left: 88px;     /* match wider sidebar */
   }
 
@@ -1354,12 +1073,9 @@ body.app-active #view-main{pointer-events:none}
   .app-grid {
     grid-template-columns: repeat(8, 1fr);
   }
-  .cmd-overlay {
-    padding-top: 120px;
-  }
 }
 
-/* App Authorizations + Nutshell modal (company-wide) */
+/* App Authorizations, and the CRM credentials dialog (one account for the company) */
 .zdz-app-auth-card { margin-bottom: var(--ref-space-4, 16px); }
 .zdz-app-auth-card .zdz-auth-hint {
   font-size: var(--ref-font-xs, 13px);
@@ -1519,7 +1235,7 @@ body.app-active #view-main{pointer-events:none}
 }
 .zdz-ns-error {
   background: rgba(239,68,68,.1);
-  color: var(--sys-error);
+  color: var(--sys-tint-error-fg, #991B1B);
   border: 1px solid var(--sys-error);
   border-radius: var(--ref-radius-sm, 8px);
   padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
@@ -1532,11 +1248,10 @@ body.app-active #view-main{pointer-events:none}
 }
 .zdz-ns-footer .btn.is-loading { opacity: .7; cursor: wait; }
 
-/* === LAYOUT sidebar preserved on desktop, sticky headers === */
+/* === LAYOUT === */
 
-/* 1. SINGLE-COLUMN DASHBOARD — widget zone and grid container stack vertically.
-      The .app-grid itself keeps its responsive grid columns (repeat(3-6,1fr))
-      defined above. Only the outer containers stack. */
+/* 1. SINGLE-COLUMN DASHBOARD: the widget zone and the grid container stack
+      vertically; the .app-grid inside keeps its own columns. */
 .dash-widget-zone,
 #app-grid-container {
   display: flex !important;
@@ -1546,8 +1261,7 @@ body.app-active #view-main{pointer-events:none}
   max-width: 100%;
 }
 .dash-widget-container,
-.dash-widget-zone > *,
-.app-card {
+.dash-widget-zone > * {
   width: 100% !important;
   max-width: 100% !important;
   min-width: 0 !important;
@@ -1556,7 +1270,6 @@ body.app-active #view-main{pointer-events:none}
 
 /* Wrap rows — no horizontal scrolling anywhere */
 .recent-row,
-.app-chips-row,
 .greeting-row {
   display: flex !important;
   flex-direction: row !important;
@@ -1570,7 +1283,7 @@ body.app-active #view-main{pointer-events:none}
   max-width: 100%;
 }
 
-/* 2. SCROLL OWNERSHIP — .sub-view owns vertical scroll */
+/* 2. SCROLL OWNERSHIP: the .sub-view owns the vertical scroll */
 .view.active {
   height: 100vh;
   height: 100dvh;
@@ -1578,7 +1291,7 @@ body.app-active #view-main{pointer-events:none}
   flex-direction: column;
   min-height: 0;
   overflow: clip;
-  max-width: 100%; /* was 100vw which includes scrollbar gutter */
+  max-width: 100%; /* never 100vw: it includes the scrollbar gutter */
 }
 .sub-view {
   flex: 1 1 auto;
@@ -1589,16 +1302,15 @@ body.app-active #view-main{pointer-events:none}
   overscroll-behavior-y: none;
   max-width: 100%;
 }
-/* Hard clip — prevent ANY horizontal shift */
+/* No sideways shift, ever */
 #view-main, #sv-dash, .app-viewport {
   max-width: 100%;
-  overflow-x: hidden; /* changed from clip to hidden — iOS WebKit converts
-                         clip to auto when paired with overflow-y:auto */
+  overflow-x: hidden; /* hidden, not clip: next to overflow-y:auto
+                         iOS WebKit turns clip into auto */
   overscroll-behavior-x: none;
 }
-/* The right-side layout shift is caused by the sub-view's
-   scroll container being wider than the viewport. Force explicit width
-   and symmetric padding. */
+/* The dashboard's scroll container is never wider than the screen: an
+   explicit width and the same padding on both sides. */
 #sv-dash.sub-view {
   width: 100%;
   box-sizing: border-box;
@@ -1610,18 +1322,14 @@ body.app-active #view-main{pointer-events:none}
   max-width: 100%;
   box-sizing: border-box;
 }
-/* when a widget is launched from the dock, bridge.js scrolls it to the
-   top of #sv-dash via scrollIntoView({block:'start'}). scroll-margin-top reserves
-   space above the target equal to the sticky dash chrome (top bar + sticky icon
-   strip) plus a small gap, so the launched widget's header lands just below the
-   chrome instead of under it. Declarative offset — no JS geometry. */
+/* A widget opened from the dock is scrolled to the top of #sv-dash (bridge.js). scroll-margin-top keeps room for what
+   sticks above it (the top bar and the icon strip) plus a small gap, so its header lands just below them. */
 .dash-widget-container {
   scroll-margin-top: calc(var(--dash-top-h, 0px) + var(--dash-sticky-h, 0px) + 8px);
 }
 .app-body { min-height: 0; }
 
-/* 3. STICKY WIDGET HEADERS — handled in the consolidated block below.
-      Container setup (overflow, isolation) remains here. */
+/* 3. The cards that hold sticky widget headers (the headers themselves: "STICKY WIDGET HEADERS" below). */
 @media (max-width: 1199.98px) {
   .dash-widget-container {
     position: relative;
@@ -1639,8 +1347,8 @@ body.app-active #view-main{pointer-events:none}
   }
 }
 
-/* 4. BOTTOM NAV — ONLY phones + iPad mini (<820px).
-      At ≥820px the theme's original left-sidebar rules take over untouched. */
+/* 4. BOTTOM NAV: phones and small tablets (<820px). From 820px up it is
+      the left sidebar above. */
 @media (max-width: 819.98px) {
   .bnav {
     position: fixed !important;
@@ -1653,7 +1361,7 @@ body.app-active #view-main{pointer-events:none}
     min-height: 49px;
     flex-direction: row !important;
     z-index: 200;
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--zdz-pv-band, 0px));
     transform: translateZ(0);
     backface-visibility: hidden;
     -webkit-backdrop-filter: saturate(180%) blur(12px);
@@ -1682,17 +1390,18 @@ body.app-active #view-main{pointer-events:none}
     padding-bottom: calc(
       56px +
       env(safe-area-inset-bottom, 0px) +
+      var(--zdz-pv-band, 0px) +
       12px
     );
   }
 }
 
-/* 5. TABLET-PORTRAIT-AND-UP SCROLL FIX (≥600px, doesn't touch nav) */
+/* 5. From 600px up the active view clips, so only its sub-view scrolls */
 @media (min-width: 600px) {
   .view.active { overflow: clip; }
 }
 
-/* 6. Desktop reading-width cap (sidebar preserved by theme default) */
+/* 6. Desktop reading width */
 @media (min-width: 1280px) {
   .sub-view {
     max-width: 1200px;
@@ -1704,20 +1413,10 @@ body.app-active #view-main{pointer-events:none}
   .sub-view { max-width: 1400px; }
 }
 
-/* 6b. Full-width opt-out — chat-style sub-views need to fill the
-   viewport on desktop. iMessage/Slack on macOS are full-width by design;
-   the messaging plugin's Team tab and any future chat-shaped plugin should
-   match that expectation. Plugins opt in by adding `.zdz-fullwidth` to
-   their .sub-view element. The Zorderz Internal Messaging plugin's #sv-team is
-   wired in here directly so it works without any plugin-side change.
-   Cap-overrides repeat at every cap breakpoint so a more-specific media
-   rule above can't sneak the cap back in. The !important on the base rule
-   matches what the messaging plugin previously shipped in nav-inject.css —
-   migrating the responsibility to the theme keeps that contract.
-
-   Note: this co-exists fine with the messaging plugin's own #sv-team rule
-   in nav-inject.css (v1.0.13). When that plugin drops its workaround in a
-   future release, this is the one source of truth. */
+/* 6b. Full width on a desktop, for a chat-shaped sub-view that should fill
+   the window. An app adds `.zdz-fullwidth` to its .sub-view element; the
+   Messages app's #sv-team is named here. Repeated at each width where the
+   cap above applies, so the cap cannot come back. */
 .sub-view.zdz-fullwidth,
 #sv-team {
   max-width: none !important;
@@ -1735,30 +1434,25 @@ body.app-active #view-main{pointer-events:none}
   #sv-team { max-width: none; }
 }
 
-/* 7. App viewport cleanup */
+/* 7. A closed app viewport takes no part in the page */
 .app-viewport:not(.active) { visibility: hidden; pointer-events: none; }
 /* === END LAYOUT === */
-/* === STICKY HEADER AESTHETIC FIX === */
-/* Sticky widget headers need:
-   1. Explicit opaque background (not inherit — that resolves to transparent
-      when the parent chain has no solid bg, causing content peek-through)
-   2. Rounded top corners matching the card container
-   3. Soft bottom shadow instead of hard edge
-   4. top: var(--dash-top-h) so they stick BELOW the dash-top, not behind it
-   overflow:clip on containers clips at the border-radius without creating a
-   scrolling context, so sticky children still work. */
+/* === STICKY WIDGET HEADERS ===
+   A sticky widget header needs:
+   1. an opaque background of its own (inherit can resolve to transparent,
+      and then the content shows through)
+   2. rounded top corners like its card
+   3. a soft shadow below it
+   4. a top offset below the top bar and the icon strip
+   overflow:clip on the card clips at its corners without making a scroll
+   container, so the header still sticks to the page's scroll. An app may
+   mark a header of its own with [data-sticky-header]. */
 
-/* --dash-top-h is set by JS after measuring .dash-top height.
-   Widget headers use it to stick right below the greeting/search bar,
-   eliminating the 20-80px transparent gap where content was peeking through. */
+/* The measured heights of .dash-top and of the icon strip (app.js). A sticky
+   header stands right below both. */
 :root { --dash-top-h: 0px; --dash-sticky-h: 0px; }
 
 @media (max-width: 1199.98px) {
-  .widget-card {
-    overflow: clip;
-    overflow-clip-margin: 0;
-  }
-
   .dash-widget-container > *:first-child,
   .dash-widget-container > div > *:first-child:not(div),
   .dash-widget-container .widget-header,
@@ -1766,24 +1460,17 @@ body.app-active #view-main{pointer-events:none}
   .dash-widget-container > header,
   .dash-widget-container > h2:first-child,
   .dash-widget-container > h3:first-child,
-  .widget-card > .widget-header,
-  .widget-card > header,
-  .widget-card > h3:first-child,
-  /* cover plugin headers rendered inside app-body scroll context */
+  /* headers an app draws inside the full-screen viewport */
   .app-body .widget-header,
   .app-body .card-header,
   .app-body > div > header:first-child,
   .app-body [data-sticky-header] {
     position: sticky !important;
-    /* Widget headers stick below BOTH the greeting bar AND the
-       sticky icon bar. Previously they stuck at --dash-top-h only, which
-       is the same position as the icon bar — so headers slid behind it.
-       Adding --dash-sticky-h pushes widget headers below the icon bar. */
+    /* below the top bar AND the icon strip, never behind the strip */
     top: calc(var(--dash-top-h, 0px) + var(--dash-sticky-h, 0px)) !important;
     z-index: 20 !important;
 
-    /* Explicit opaque surface — NEVER inherit or transparent. This is the
-       fix for the "content peeking under header" bug. */
+    /* opaque, so nothing shows through */
     background: var(--sys-surface, #fff) !important;
     background-clip: padding-box !important;
 
@@ -1798,7 +1485,6 @@ body.app-active #view-main{pointer-events:none}
     padding-inline: var(--ref-space-4, 16px);
   }
 }
-/* === END STICKY HEADER AESTHETIC FIX === */
 
 /* ================================================================
    DASH-TOP — sticky greeting + search
@@ -1806,29 +1492,25 @@ body.app-active #view-main{pointer-events:none}
 .dash-top{
   position:sticky;top:0;z-index:30;
   background:var(--sys-bg);
-  /* Extend into safe area so content never peeks above the greeting */
+  /* Extend into the safe area so content never peeks above the greeting */
   padding-top:calc(env(safe-area-inset-top, 0px) + var(--ref-space-3));
   padding-bottom:var(--ref-space-2);
-  /* shadow removed at rest — over a near-white light-mode bg the
-     hairline read as a horizontal "cut off" seam (dark/sun never showed it
-     because they force a matched background below). A subtle separation is
-     reapplied only in the compact/scrolled state (.dash-compact), when the
-     bar is genuinely floating over scrolled content. */
+  /* No shadow at rest: on a near-white page a hairline reads as a seam.
+     The compact state below, when the bar floats over content, has one. */
 }
-/* The dashboard sub-view must have NO padding-top — the sticky
-   dash-top covers the full top area (including safe-area on notched phones).
-   Without this, the sub-view's padding creates a gap above the stuck header
-   where content scrolls through and is visible as a "bar". */
+/* The dashboard sub-view has no padding at the top: the sticky .dash-top
+   covers that area, the safe area included. Padding there would leave a gap
+   in which scrolling content shows. */
 #sv-dash.sub-view{ padding-top:0 }
-/* Greeting — shrink text to fit instead of truncating with "..." */
+/* Greeting: the text shrinks to fit instead of ending in "..." */
 .greeting-row h2,.greeting-row-inner h2{
   white-space:nowrap;overflow:hidden;
   max-width:calc(100% - 56px);
-  /* Scale from 18px (cramped) to full xl size, fitting the viewport */
+  /* from 18px up to the full size, by the width of the screen */
   font-size:clamp(18px, 5.5vw, var(--ref-font-xl));
 }
-/* pseudo-element covers any sub-pixel gap at the bottom edge
-   so scrolling content never peeks through below the sticky bar */
+/* covers a sub-pixel gap at the bottom edge, so scrolling content never
+   shows below the bar */
 .dash-top::after{
   content:'';display:block;position:absolute;
   left:0;right:0;bottom:-2px;height:2px;
@@ -1842,27 +1524,21 @@ body.app-active #view-main{pointer-events:none}
 }
 [data-theme="sunlight"] .dash-top{background:#FFFFFF;box-shadow:0 4px 6px -4px rgba(0,0,0,.15)}
 [data-theme="sunlight"] .dash-top::after{background:#FFFFFF}
-/* explicit light-mode parity. Light previously fell through to
-   --sys-bg with no matched cover, which (with the old hairline shadow) showed
-   a seam under the greeting/search zone. Match .dash-top and its ::after
-   cover to the page background so the sticky header blends seamlessly, the
-   same way dark/system/sunlight already do. */
+/* Light mode: the bar and its cover take the page's background, so it blends
+   in without a seam. */
 :root[data-theme="light"] .dash-top{background:var(--sys-bg)}
 :root[data-theme="light"] .dash-top::after{background:var(--sys-bg)}
-/* reintroduce a subtle separation ONLY when scrolled/compact, so the
-   floating bar reads as elevated over content without showing a seam at rest. */
+/* A faint separation while the bar is compact and floats over content. */
 .dash-top.dash-compact{box-shadow:0 4px 6px -4px rgba(0,0,0,.12)}
 
 /* ================================================================
- DASH-STICKY — compact app bar (visible on scroll)
+   DASH-STICKY: compact app bar (visible on scroll)
    top uses --dash-top-h so it sits below dash-top, not behind it
    ================================================================ */
 .dash-sticky{
   position:fixed;left:0;right:0;
-  /* Removed env(safe-area-inset-top) — it was double-counted.
-     --dash-top-h is measured from getBoundingClientRect().height on .dash-top,
-     which ALREADY includes the safe-area padding. Adding safe-area again
-     pushed the bar below the search bar by ~47px on notched iPhones in PWA. */
+  /* --dash-top-h is the measured height of .dash-top, which already holds
+     the safe area: do not add env(safe-area-inset-top) here. */
   top:var(--dash-top-h,0px);
   z-index:35;
   background:var(--sys-bg);
@@ -1921,7 +1597,7 @@ body.app-active #view-main{pointer-events:none}
 [data-theme="sunlight"] .sticky-app-icon{border:2px solid #000;box-shadow:none}
 
 /* ================================================================
- SUNLIGHT MODE — additional overrides
+   SUNLIGHT MODE: dock, tiles and buttons
    ================================================================ */
 [data-theme="sunlight"] .dock-icon{box-shadow:none}
 [data-theme="sunlight"] .kpi-value{color:#000}
@@ -1929,16 +1605,6 @@ body.app-active #view-main{pointer-events:none}
 [data-theme="sunlight"] .btn-brand{background:#000;color:#fff}
 [data-theme="sunlight"] .btn-brand:hover{background:#222}
 [data-theme="sunlight"] .btn-brand:active{background:#000}
-
-/* ================================================================
- WIDGET HIGHLIGHT — pulse animation for deep-link
-   ================================================================ */
-@keyframes widgetHighlight{
-  0%{box-shadow:0 0 0 0 rgba(81,80,214,.4)}
-  50%{box-shadow:0 0 0 8px rgba(81,80,214,.15)}
-  100%{box-shadow:0 0 0 0 rgba(81,80,214,0)}
-}
-.widget-highlight{animation:widgetHighlight .8s ease 2}
 
 /* ── Dock & Sticky Bar Edit Mode (unified reorder) ── */
 @keyframes dock-shake {
@@ -2024,32 +1690,17 @@ body.app-active #view-main{pointer-events:none}
 }
 [data-theme="sunlight"] .dock-edit-done { background:#000; }
 
-/* ================================================================
-   THEME IMPROVEMENT BATCH
-   ================================================================ */
-
 /* ── Light mode contrast improvements ─────────────────────────── */
-/* CRITICAL: These rules are scoped to [data-theme="light"] ONLY.
-   Using :root or unscopied selectors breaks dark mode by forcing
-   white backgrounds on every card.
-   
-   Strategy: subtle box-shadow instead of borders. Shadows respect
-   the existing background color (no forced white), and they're
-   softer than the 1px border approach which created "big white box"
-   artifacts the user didn't like. */
+/* Scoped to [data-theme="light"] only: on :root they would put white cards into dark mode. A faint shadow, not a border: it
+   leaves the card's own background alone. */
 
-[data-theme="light"] .kpi-card,
-[data-theme="light"] .stat-pill {
+[data-theme="light"] .kpi-card {
   box-shadow:0 1px 3px rgba(0,0,0,.06), 0 0 0 1px rgba(0,0,0,.04);
-}
-[data-theme="light"] .app-tile {
-  box-shadow:0 1px 3px rgba(0,0,0,.05), 0 0 0 1px rgba(0,0,0,.03);
 }
 [data-theme="light"] #profile-card-area > div {
   box-shadow:0 1px 4px rgba(0,0,0,.06), 0 0 0 1px rgba(0,0,0,.04);
 }
-/* Personal Records container */
-[data-theme="light"] .dash-widget-zone .personal-records-card,
+/* Personal records */
 [data-theme="light"] [class*="personal-record"] {
   box-shadow:0 1px 3px rgba(0,0,0,.05);
 }
@@ -2060,14 +1711,11 @@ body {
   -webkit-text-size-adjust:100%;
 }
 #view-main, .sub-view {
-  max-width:100%; /* was 100vw */
+  max-width:100%;
   overflow-x:clip;
 }
 #app-grid-container {
   overflow:hidden;
-}
-.app-tile {
-  min-width:0;
 }
 .view.active {
   min-height:100dvh;
@@ -2079,18 +1727,9 @@ body {
               opacity 250ms ease-out;
 }
 
-/* ── KPI error state ──────────────────────────────────────────── */
-.kpi-value.kpi-error {
-  color:var(--ref-amber-500);
-  font-size:var(--ref-font-md);
-}
+/* ── A home tile that could not be refreshed ──────────────────── */
 .kpi-card.kpi-error-card {
   border-left:3px solid var(--ref-amber-500);
-}
-.kpi-error-hint {
-  font-size:11px;
-  color:var(--ref-amber-600);
-  margin-top:2px;
 }
 
 /* ── Personal records: empty state ────────────────────────────── */
@@ -2108,19 +1747,12 @@ body {
 }
 
 /* ── Widget overflow & layout containment ─────────────────────── */
-/* Removed max-height:65vh and overflow-y:auto that caused
-   "double scrolling" — widgets now expand to natural height and the
-   page scrolls as one continuous document. No nested scroll traps.
-   
-   CRITICAL: Must use overflow:clip (not hidden). overflow:hidden
-   creates a scroll container per CSS spec, which traps position:sticky
-   inside the widget body. overflow:clip clips visual overflow without
-   creating a scroll container, so plugin sticky headers (Surveys
-   batch history, Sketch save bar) bind to the page-level scroll
-   context (#sv-dash.sub-view) and stick correctly.
-   
-   Do NOT change to overflow:hidden or overflow:auto — plugins depend
-   on this NOT being a scroll container. */
+/* Widgets grow to their natural height and the page scrolls as one
+   document; there is no scroll inside a widget.
+
+   overflow:clip, never hidden or auto: hidden and auto make the body a
+   scroll container, and position:sticky inside the widget would then stick
+   to the body instead of the page (WIDGET-OVERFLOW-CONTRACT-v1.md). */
 .dash-widget-body {
   overflow:clip;
   max-width:100%;
@@ -2130,8 +1762,8 @@ body {
   max-width:100%;
   box-sizing:border-box;
 }
-/* Widget stat rows (a "2 BATCHES / 11 LEADS" style row) — ensure
-   the row wraps instead of overflowing on narrow screens */
+/* Rows of figures wrap on a narrow screen instead of running out of the
+   widget */
 .dash-widget-body [class*="stats-row"],
 .dash-widget-body [class*="stat-grid"] {
   flex-wrap:wrap;
@@ -2145,18 +1777,15 @@ body {
 }
 
 /* ── Layout shift prevention ──────────────────────────────────── */
-/* The sticky app bar was shifting left/right on appear/disappear.
-   Force containment so it doesn't affect document flow. */
+/* The sticky app bar comes and goes without moving the page */
 .dash-sticky {
   contain:layout style;
 }
-/* The app dock should reserve its space to prevent CLS when it
-   scrolls out of view and the sticky bar replaces it.
-   Removed contain:layout — it created an independent
-   formatting context that could miscalculate grid column widths
-   on high-DPI iOS devices with sub-pixel rounding. */
+/* The dock keeps its space when it scrolls out of view and the sticky bar
+   takes over. No contain:layout here: its own formatting context can
+   miscalculate the grid's column widths on high-DPI iOS devices. */
 #app-dock {
-  min-height:68px; /* prevent collapse before icons load */
+  min-height:68px; /* before the icons load */
 }
 
 /* ── Dash-sticky desktop sidebar offset ────────────── */
@@ -2169,45 +1798,36 @@ body {
 }
 
 /* ── Mobile top spacing reduction ──────────────────── */
-/* Tighten the gap between the search bar and mini-app icons on
-   portrait phones. Every pixel counts for usable widget space. */
+/* A smaller gap between the ask field and the app icons on portrait phones */
 @media (max-width: 819.98px) {
   .dash-top {
-    padding-bottom: var(--ref-space-1);  /* was ref-space-2 (8px→4px) */
+    padding-bottom: var(--ref-space-1);
   }
   .greeting-row {
-    padding: var(--ref-space-1) 0 0;     /* was ref-space-2 0 ref-space-1 */
+    padding: var(--ref-space-1) 0 0;
   }
   .app-dock {
-    padding-top: var(--ref-space-1);     /* was ref-space-3 (12px→4px) */
-    padding-bottom: var(--ref-space-2);  /* was ref-space-4 (16px→8px) */
+    padding-top: var(--ref-space-1);
+    padding-bottom: var(--ref-space-2);
   }
 }
 
-/* ── Search bar compact-on-scroll ──────────────────── */
-/* When user scrolls down, the dash-top shrinks dramatically to
-   reclaim screen real estate. JS adds .dash-compact class at ~40%
-   of the sticky threshold, and .dash-sticky-on when the icon strip
-   appears. GPU-accelerated via translateZ(0) for consistent
-   smoothness across iPhone, iPad, and desktop. */
+/* ── Top bar, compact on scroll ─────────────────────── */
+/* When the page scrolls, the top bar shrinks. app.js adds .dash-compact at
+   about 40% of the distance at which the icon strip appears, and
+   .dash-sticky-on when it does. */
 .dash-top {
   transition: padding 150ms ease, box-shadow 100ms ease;
-  transform: translateZ(0); /* GPU composite layer — consistent across devices */
+  transform: translateZ(0); /* a layer of its own, so it stays smooth */
   -webkit-transform: translateZ(0);
-}
-.dash-search-trigger {
-  transition: padding 150ms ease, min-height 150ms ease, font-size 150ms ease;
 }
 .dash-top.dash-compact {
   padding-top: calc(env(safe-area-inset-top, 0px) + 2px);
   padding-bottom: 0;
 }
-/* Solid box-shadow extends below dash-top, covering scrolling
-   content in the gap between search bar and sticky icon strip. ONLY
-   active when both compact AND sticky bar are visible (.dash-sticky-on
-   added by JS when the icon strip appears). Without this gate, the
-   shadow covers dock tiles that are still visible during the compact-
-   only window (compact triggers before sticky). */
+/* A solid shadow below the bar covers the gap between it and the icon
+   strip. Only while both are there (.dash-sticky-on): the bar turns compact
+   earlier, and until then dock tiles are still visible in that gap. */
 .dash-top.dash-compact.dash-sticky-on {
   box-shadow: 0 80px 0 0 var(--sys-bg);
 }
@@ -2221,12 +1841,6 @@ body {
 }
 [data-theme="sunlight"] .dash-top.dash-compact.dash-sticky-on {
   box-shadow: 0 80px 0 0 #FFFFFF;
-}
-.dash-top.dash-compact .dash-search-trigger {
-  padding: 8px var(--ref-space-3);
-  min-height: 36px;
-  font-size: 14px;
-  border-radius: var(--ref-radius-sm);
 }
 .dash-top.dash-compact .greeting-row {
   display: none;
@@ -2276,58 +1890,55 @@ body:has(#zdz-kiosk-banner) #view-main{padding-top:calc(env(safe-area-inset-top,
 .zdz-pin-eye svg,.zdz-pin-eye i{width:22px;height:22px}
 
 /* ================================================================
- *  LEADS ACTION TILE
- *  "You have N leads to contact" — surfaced at the top of the
- *  dashboard for a salesperson from the unified action-items feed.
- *  Visual language matches .dash-search-trigger / dock tiles: a
- *  raised surface card, rounded-lg, 48px+ tap target, subtle hover
- *  shadow, scale-on-press. The left accent rail is driven by the
- *  --leads-tile-accent custom property set inline from the server's
- *  item color, with urgency modifiers for emphasis.
- * ================================================================ */
+   LEADS ACTION TILE
+   "You have N leads to contact": at the top of the dashboard for a
+   salesperson, from the action-items feed. A raised card with a
+   large tap target; its left rail takes --leads-tile-accent, set
+   inline from the item's own colour, and its urgency adds weight.
+   ================================================================ */
 .leads-tile{margin-top:var(--ref-space-2);margin-bottom:var(--ref-space-3)}
 .leads-tile-btn{
   display:flex;align-items:center;gap:var(--ref-space-3);
   width:100%;padding:var(--ref-space-3) var(--ref-space-4);
   background:var(--sys-surface-raised,var(--sys-surface));
   border:1.5px solid var(--sys-border);
-  border-left:4px solid var(--leads-tile-accent,#22C55E);
+  border-left:4px solid var(--leads-tile-accent,#E69F00);
   border-radius:var(--ref-radius-lg);min-height:56px;
   color:var(--sys-text);text-align:left;cursor:pointer;
   touch-action:manipulation;
   transition:border-color var(--ref-dur-fast) var(--ref-ease),
     box-shadow var(--ref-dur-fast) var(--ref-ease),
     transform var(--ref-dur-fast) var(--ref-ease)}
-.leads-tile-btn:hover{border-color:var(--leads-tile-accent,#22C55E);box-shadow:var(--sys-shadow-sm)}
+.leads-tile-btn:hover{border-color:var(--leads-tile-accent,#E69F00);box-shadow:var(--sys-shadow-sm)}
 .leads-tile-btn:active{transform:scale(.99)}
 .leads-tile-btn:focus-visible{box-shadow:var(--sys-focus)}
 .leads-tile-icon{
   flex-shrink:0;display:flex;align-items:center;justify-content:center;
   width:40px;height:40px;border-radius:var(--ref-radius-md);
-  color:var(--leads-tile-accent,#22C55E);
-  background:color-mix(in srgb,var(--leads-tile-accent,#22C55E) 14%,transparent)}
+  color:var(--leads-tile-accent,#E69F00);
+  background:color-mix(in srgb,var(--leads-tile-accent,#E69F00) 14%,transparent)}
 .leads-tile-icon svg{width:22px;height:22px}
 .leads-tile-body{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--ref-space-2)}
 .leads-tile-count{
   font-size:var(--ref-font-xl);font-weight:var(--sys-font-wt-b,700);
-  color:var(--leads-tile-accent,#22C55E);line-height:1;flex-shrink:0}
+  color:var(--leads-tile-accent,#E69F00);line-height:1;flex-shrink:0}
 .leads-tile-label{
   font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-md,500);
   color:var(--sys-text-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .leads-tile-cta{
   flex-shrink:0;font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-sb,600);
-  color:var(--leads-tile-accent,#22C55E);white-space:nowrap}
-/* Urgency modifiers: high gets a soft tinted field + heavier weight. */
+  color:var(--leads-tile-accent,#E69F00);white-space:nowrap}
+/* high urgency: a soft tinted field */
 .leads-tile--high .leads-tile-btn,.leads-tile-btn.leads-tile--high{
-  background:color-mix(in srgb,var(--leads-tile-accent,#22C55E) 8%,var(--sys-surface-raised,var(--sys-surface)))}
+  background:color-mix(in srgb,var(--leads-tile-accent,#E69F00) 8%,var(--sys-surface-raised,var(--sys-surface)))}
 @media (prefers-reduced-motion:reduce){
   .leads-tile-btn{transition:none}
   .leads-tile-btn:active{transform:none}}
 
-/* Inline orchestrator answer card (dashboard "ask" field) */
+/* An answer card under the ask field */
 #zdz-inline-answer{margin:var(--ref-space-2,8px) 0 var(--ref-space-1,4px)}
 .zdz-inline-card{background:var(--sys-surface,#fff);border:1px solid var(--sys-border,#E2E8F0);
-  border-left:3px solid var(--sys-brand,#6366F1);border-radius:var(--ref-radius-md,10px);
+  border-left:3px solid var(--sys-brand, #5150D6);border-radius:var(--ref-radius-md,10px);
   padding:var(--ref-space-3,12px) var(--ref-space-4,16px);box-shadow:var(--sys-shadow-sm,0 1px 2px rgba(0,0,0,.06));
   font-size:var(--ref-font-sm,15px);color:var(--sys-text,#0F172A)}
 .zdz-inline-loading{color:var(--sys-text-ter,#94A3B8);font-style:italic}
@@ -2335,16 +1946,16 @@ body:has(#zdz-kiosk-banner) #view-main{padding-top:calc(env(safe-area-inset-top,
 .zdz-inline-co{font-weight:400;color:var(--sys-text-sec,#64748B)}
 .zdz-inline-row{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 0;
   color:var(--sys-text,#0F172A);text-decoration:none;line-height:1.35;word-break:break-word}
-a.zdz-inline-row{color:var(--sys-brand,#6366F1)}
+a.zdz-inline-row{color:var(--sys-brand, #5150D6)}
 .zdz-inline-ic{flex:0 0 auto;width:20px;text-align:center}
 .zdz-inline-msg{line-height:1.45}
 .zdz-inline-sub{margin-top:6px;color:var(--sys-text-sec,#64748B)}
 .zdz-inline-note{margin-top:6px;font-size:var(--ref-font-xs,13px);color:var(--sys-text-ter,#94A3B8)}
 .zdz-inline-chat{margin-top:var(--ref-space-3,12px);min-height:36px;padding:6px 14px;
-  font-size:var(--ref-font-sm,14px);font-weight:600;color:var(--sys-brand,#6366F1);
-  background:transparent;border:1px solid var(--sys-brand,#6366F1);border-radius:var(--ref-radius-sm,8px);
+  font-size:var(--ref-font-sm,14px);font-weight:600;color:var(--sys-brand, #5150D6);
+  background:transparent;border:1px solid var(--sys-brand, #5150D6);border-radius:var(--ref-radius-sm,8px);
   cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-.zdz-inline-chat:hover{color:var(--sys-text-brand, #FFFFFF);background:var(--sys-brand,#6366F1)}
+.zdz-inline-chat:hover{color:var(--sys-text-brand, #FFFFFF);background:var(--sys-brand, #5150D6)}
 
 /* QUICK ANSWER card: a figure from the business's records, under the ask bar (the Analytics app's ask.quick). The body is the
    answer's own HTML (p, strong, em, ul, table), sized for the dropdown; tables never scroll sideways. */
@@ -2371,7 +1982,7 @@ a.zdz-inline-row{color:var(--sys-brand,#6366F1)}
 @media (prefers-reduced-motion:reduce){.zdz-qa-nudge{animation:none}}
 .dash-ask .cmd-results:has(.zdz-qa-card){max-height:min(78vh,680px)}
 
-/* Inline COMMISSION card — headline figure + collapsible drill-down. */
+/* A commission answer: the figure, and its details folded below it. */
 .zdz-cc-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .zdz-cc-amount{font-size:var(--ref-font-2xl,26px);font-weight:var(--sys-font-wt-sb,600);color:var(--sys-text,#0F172A)}
 .zdz-cc-who{font-size:var(--ref-font-sm,14px);color:var(--sys-text-sec,#64748B)}
@@ -2400,21 +2011,18 @@ a.zdz-inline-row{color:var(--sys-brand,#6366F1)}
 [data-theme="dark"] .zdz-cc-amount,[data-theme="dark"] .zdz-cc-row-r,[data-theme="dark"] .zdz-cc-sec-head{color:var(--sys-text,#E2E8F0)}
 [data-theme="dark"] .zdz-inline-chip{color:var(--sys-text-sec,#94A3B8);border-color:var(--sys-border,#334155)}
 
-/* INSTANT SKELETON + freshness. The card frame paints immediately with
-   a shimmering placeholder for the figure; a cache hit fills it in ~50ms. */
+/* The card's frame is painted at once with a shimmering placeholder for the
+   figure, and filled in when the answer comes. */
 .zdz-shimmer,.zdz-shimmer-line{position:relative;overflow:hidden;background:var(--sys-border,#E2E8F0);
   border-radius:6px;color:transparent!important}
 .zdz-cc-amount.zdz-shimmer{display:inline-block;min-width:96px;height:24px}
 .zdz-shimmer-line{display:block;height:12px;margin:6px 0;width:70%}
 .zdz-contact-card .zdz-shimmer-line:nth-of-type(2){width:55%}
-/* the inline placeholder's class is .zdz-inline-skel. It used to be .zdz-skeleton, which is
-   also the boot screen, and header.php's `body.zdz-ready .zdz-skeleton{display:none}` hid every inline placeholder
-   once the app had loaded, so a tapped answer showed nothing until the server replied. */
+/* .zdz-inline-skel, not .zdz-skeleton: that one is the boot screen's, and header.php hides it once the app has loaded. */
 .zdz-inline-skel .zdz-shimmer::after,.zdz-inline-skel .zdz-shimmer-line::after{content:'';position:absolute;inset:0;
   transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);
   animation:zdzShimmer 1.1s ease-in-out infinite}
 @keyframes zdzShimmer{100%{transform:translateX(100%)}}
-@media (prefers-reduced-motion: reduce){.zdz-skeleton .zdz-shimmer::after,.zdz-skeleton .zdz-shimmer-line::after{animation:none}}
 [data-theme="dark"] .zdz-shimmer,[data-theme="dark"] .zdz-shimmer-line{background:var(--sys-border,#334155)}
 [data-theme="dark"] .zdz-inline-skel .zdz-shimmer::after,[data-theme="dark"] .zdz-inline-skel .zdz-shimmer-line::after{
   background:linear-gradient(90deg,transparent,rgba(255,255,255,.10),transparent)}
@@ -2429,16 +2037,14 @@ a.zdz-inline-row{color:var(--sys-brand,#6366F1)}
 
 /* ============================================================
    INLINE ASK FIELD + RESULTS DROPDOWN
-   Replaces the pop-up command-palette overlay. The field sits inline in
-   #dash-top; #cmd-results drops down beneath it (absolute, so it overlays the
-   dashboard tiles instead of pushing them down). Reuses .cmd-item/.ci-* styles.
+   The field sits in #dash-top; #cmd-results drops down beneath it, laid over
+   the dashboard's tiles instead of pushing them down. Its rows are
+   .cmd-item / .ci-*.
    ============================================================ */
 .dash-ask {
   position:relative;
-  /* Explicit separation from the greeting/refresh row above: on mobile the
-     refresh button could visually "touch" the search bar, because the greeting
-     row's small bottom padding (--ref-space-1) isn't enough of a gap. A dedicated top margin guarantees clear air between the two without
-     needing more height elsewhere. */
+  /* clear air below the greeting row, so the refresh button and the field
+     never touch on a phone */
   margin-top:var(--ref-space-3);
 }
 .dash-ask-field {
@@ -2470,52 +2076,38 @@ a.zdz-inline-row{color:var(--sys-brand,#6366F1)}
   -webkit-overflow-scrolling:touch;
 }
 .dash-ask .cmd-results.show { display:block; }
-/* results are never covered by the app strip. .dash-top is sticky at z-index 30 with a
-   transform, which makes it a stacking context, so the dropdown's own z-index 200 can never rise above 30;
-   the fixed app strip (.dash-sticky, 35) painted over it. While the field has
-   focus or results are open, the whole top bar goes above the strip; the strip also steps aside. */
+/* The app strip never covers the results. .dash-top is sticky at z-index 30 and has a transform, so it is a stacking context
+   and the list's own z-index cannot rise above it, while the strip stands at 35. While the field has the focus or results
+   are open, the whole top bar goes above the strip, and the strip steps aside. */
 .dash-top:focus-within,.dash-top:has(.cmd-results.show){z-index:40}
 body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-events:none!important}
 
 /* ════════════════════════════════════════════════════════════════
-   MOBILE DASHBOARD DENSITY + UNIFICATION
-   Goals, in order:
-     1. Reclaim vertical space — the greeting + app dock ate ~25% of the
-        screen; target ~15% while keeping every tap target >= 44px.
-     2. Unify dashboard widget tiles so different apps (surveys vs.
-        estimates) share ONE card shell — same footer, same max size.
-     3. Bump light-mode contrast a touch so white cards read against the bg.
-     4. Theme-aware text + overflow guards for embedded app widgets
-        (commission calculator dark text / off-screen controls; knowledge
-        base horizontal width). These are belt-and-suspenders theme-side
-        overrides; the deeper fixes live in the apps themselves.
-   Everything here is additive and scoped — no existing rule is removed,
-   so older behavior is preserved and this block is easy to audit/revert.
+   DASHBOARD DENSITY AND ONE LOOK FOR EVERY WIDGET
+     1. A small greeting: the greeting and the ask field take about 15%
+        of a phone's screen, with every tap target at 44px or more.
+     2. The dock's sizes.
+     3. One card shell for every app's widget, with the same foot.
+     4. Light mode's page background and card edges.
+     5. Guards for a widget that paints its own surfaces.
    ════════════════════════════════════════════════════════════════ */
 
-/* ---- 1. GREETING: tighter, single compact line ---------------------
-   Was: padding 8px/4px + min-height 40px, xl greeting text. The greeting
-   is a glance, not a headline — trim its vertical footprint. Refresh
-   button stays 40px (its own tap target), so the row can't collapse. */
+/* ---- 1. GREETING: one compact line --------------------------------
+   A glance, not a headline. The refresh button keeps its own 40px, so the
+   row cannot collapse. */
 .greeting-row{
   padding:var(--ref-space-1) 0 0 !important;
   min-height:36px !important;
 }
 .greeting-row h2,.greeting-row-inner h2{
-  /* Slightly smaller ceiling than --ref-font-xl so the greeting reads as a
-     subtitle, not a banner. clamp keeps it from cramping on small phones. */
+  /* reads as a subtitle, not a banner; clamp keeps it from cramping on a
+     small phone */
   font-size:clamp(17px, 4.6vw, 24px) !important;
   line-height:1.15 !important;
 }
 
 /* ---- 2. APP DOCK ----------------------------------------------------
-   SIZE: a density pass that shrank the dock icons (72→56 / 84→64) and
-   tiles (130/150→96/118) with UNSCOPED !important rules would apply at
-   EVERY width, including tablet/desktop, where the icons and tiles look
-   too small. These rules keep the larger footprint at all widths.
-   They are kept (rather than deleted) as explicit, auditable overrides
-   that re-assert the base values over any other !important still around.
-   The greeting trim (section 1) stays — only the dock size is restored. */
+   The dock's sizes at every width. */
 .app-dock{
   gap:var(--ref-space-3) !important;
   padding:var(--ref-space-3) 0 var(--ref-space-4) !important;
@@ -2526,138 +2118,74 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
   gap:var(--ref-space-3) !important;
 }
 .dock-icon{
-  /* Larger icon plate: 80 on phone, svg 38. The ≥600 block below takes it to 96. */
+  /* 80 on a phone, 96 from 600px up (below) */
   width:80px !important;height:80px !important;
 }
 .dock-icon svg{width:38px !important;height:38px !important}
 .dock-label{
-  /* Keep the fixed 2-line band (prevents per-tile layout shift). Font size
-     is governed by the base .dock-label / .is-long rules (uniform), not forced here, so all labels stay the same size + aligned. */
+  /* the two-line band of the base rule; the font size is the base rule's too */
   line-height:1.25 !important;
 }
-/* Tablet+ — larger icon plate + tile height. icon 84→96, svg 40→44,
-   tile 150→158 so the bigger plate keeps comfortable breathing room. */
+/* From 600px up: a larger icon plate and tile. */
 @media(min-width:600px){
   .dock-app{min-height:158px !important;padding:var(--ref-space-6) var(--ref-space-5) !important}
   .dock-icon{width:96px !important;height:96px !important}
   .dock-icon svg{width:44px !important;height:44px !important}
 }
 
-/* ---- 3. UNIFIED DASHBOARD WIDGET SHELL ----------------------------
-   Different apps' dashboard widgets should look like one family, with the
-   same bottom part where they sit. Each app renders its own body, but the
-   OUTER shell (.dash-widget-container) is the theme's. Pin a consistent
-   max-height and a uniform footer rhythm so every app's dashboard widget
-   sits in an identically-sized card. The estimate widget was the tallest;
-   this caps it a touch smaller and lets shorter widgets fill the same
-   frame, so the grid reads as one family. Bodies scroll inside the cap
-   rather than each card free-sizing. */
+/* ---- 3. ONE CARD SHELL FOR EVERY WIDGET ----------------------------
+   Each app draws its own body; the shell (.dash-widget-container) is the
+   theme's, so every widget has the same header, body and foot. A widget is
+   as tall as its content ("NO SCROLL INSIDE A WIDGET" below). */
 .dash-widget-zone{ gap:var(--ref-space-3) !important; }
 .dash-widget-container{
-  /* Let content-heavy widgets grow toward the full viewport when possible
-     (e.g. Game). A flat cap (380px on a typical window) would clamp EVERY
-     widget to a short slab — the Game's content is ~678px. The cap is
-     content-driven:
-       • max-height is a GENEROUS viewport-relative ceiling (88vh, never below
-         560px) — so a tall widget (Game, Camera) expands to nearly the whole
-         screen, while a short widget (a one-line status) stays short because
-         max-height only caps, it doesn't stretch.
-       • the inner body keeps its own overflow scroll (below) as the safety
-         valve for anything taller than the ceiling.
-     The unified-shell look (header / scrolling body / footer rhythm) is
-     unchanged; widgets simply size to their content again instead of all
-     being forced to one short height. */
   max-height:max(560px, 88vh);
   display:flex;flex-direction:column;
 }
 .dash-widget-container > .dash-widget-header{ flex:0 0 auto; }
 .dash-widget-container > .dash-widget-body,
-.dash-widget-container > .dw-body,
 .dash-widget-container > div:last-child{
   flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
 }
-/* Uniform footer seat: whatever a plugin puts last in its widget gets the
-   same bottom padding + top hairline, so all cards share one "bottom part". */
-.dash-widget-container .dw-footer,
-.dash-widget-container .widget-footer,
+/* The foot: what an app marks with [data-widget-footer] gets the same padding and hairline in every card. */
 .dash-widget-container [data-widget-footer]{
   border-top:1px solid var(--sys-border);
   padding:var(--ref-space-3) var(--ref-space-4) !important;
   margin-top:auto;
 }
 
-/* ---- 3b. SURVEY BATCH TEXT: bigger, no truncated names -------------
-   Survey batch text must be readable and names must not be truncated when
-   a lot of batch info is shown. Floor the font size and allow wrapping inside
-   the Surveys widget so batch labels/customer names show in full. Scoped
-   to the surveys widget so nothing else changes. Selectors are broad on
-   purpose (the plugin's exact classes vary by version); they only raise a
-   floor and unclamp wrapping, never restyle. */
-.dash-widget-container[data-app-id*="survey"] *,
-.dash-widget-container[data-app-id*="satisfaction"] *{
+/* ---- 3b. SURVEYS: text that can be read -----------------------------
+   Much is shown on one card here, so no text is smaller than 15px. */
+.dash-widget-container[data-app-id*="survey"] *{
   font-size:max(1em, 15px);
 }
-.dash-widget-container[data-app-id*="survey"] .batch-name,
-.dash-widget-container[data-app-id*="survey"] .batch-title,
-.dash-widget-container[data-app-id*="survey"] .name,
-.dash-widget-container[data-app-id*="satisfaction"] .batch-name,
-.dash-widget-container[data-app-id*="satisfaction"] .name{
-  white-space:normal !important;overflow:visible !important;
-  text-overflow:clip !important;word-break:break-word;
-}
 
-/* ---- 4. LIGHT-MODE CONTRAST BUMP ----------------------------------
-   Light mode needs a little more contrast between the background and the
-   cards: a slightly brighter/cooler page bg so white cards pop. The light
-   bg token is --ref-gray-100 (#F1F5F9), surfaces are pure white.
-   Nudge the page bg one cooler step so the white surfaces separate more
-   clearly, and firm up the card border. Only the LIGHT theme is touched;
-   dark/sunlight/system are untouched. */
+/* ---- 4. LIGHT MODE: PAGE AND CARDS ----------------------------------
+   One step cooler than --ref-gray-100, so white cards stand out from the
+   page, and a slightly firmer card edge. Light mode only. */
 :root[data-theme="light"]{
-  --sys-bg:#E9EEF5;          /* was gray-100 #F1F5F9 — a touch deeper/cooler */
+  --sys-bg:#E9EEF5;
   --sys-bg-alt:#DCE3EC;
-  --sys-border:#D2DBE6;      /* slightly stronger card edge for definition */
+  --sys-border:#D2DBE6;
 }
 :root[data-theme="light"] .dash-widget-container,
-:root[data-theme="light"] .kpi-card,
-:root[data-theme="light"] .stat-pill{
+:root[data-theme="light"] .kpi-card{
   box-shadow:0 1px 3px rgba(40,40,118,.10),0 1px 2px rgba(40,40,118,.06);
 }
 
-/* ---- 4b. EMBEDDED-WIDGET CONTRAST + OVERFLOW GUARDS ----------------
-   Belt-and-suspenders for plugin-rendered widgets (commission calculator,
-   knowledge base, media) that paint their own surfaces: in dark mode such a
-   widget can show very dark text on dark areas, or elements running off the
-   screen. The real fix is in each app, but these theme overrides prevent the
-   worst cases regardless:
-     • force readable text color from the theme token on un-themed children
-     • never let a widget's inner content exceed the card width. */
+/* ---- 5. GUARD FOR A WIDGET WIDER THAN ITS CARD -----------------------
+   An app may write a fixed width. The theme keeps the content inside the
+   card. */
 .app-body, .dash-widget-body{ max-width:100%; }
 .app-body *, .dash-widget-body *{ max-width:100%; box-sizing:border-box; }
 .app-body img, .app-body table, .app-body pre,
 .dash-widget-body img, .dash-widget-body table, .dash-widget-body pre{
   max-width:100% !important;height:auto;overflow-x:auto;
 }
-/* Commission calculator (and any widget tagged with its id): in dark/system,
-   pin any element that inherited a hard-coded dark text color back to the
-   readable theme token. We can't restyle the plugin's markup, but we can
-   guarantee text/background CONTRAST follows the active theme. */
-[data-theme="dark"] .dash-widget-container[data-app-id*="commission"] :where(p,span,td,th,li,label,div),
-[data-theme="dark"] #app-body[data-app-id*="commission"] :where(p,span,td,th,li,label,div){
-  color:var(--sys-text);
-}
-@media(prefers-color-scheme:dark){
-  [data-theme="system"] .dash-widget-container[data-app-id*="commission"] :where(p,span,td,th,li,label,div),
-  [data-theme="system"] #app-body[data-app-id*="commission"] :where(p,span,td,th,li,label,div){
-    color:var(--sys-text);
-  }
-}
 
-/* ---- 5. KNOWLEDGE BASE: use the horizontal width ------------------
-   When the Knowledge app renders in the full-screen viewport, let its body
-   and any inner iframe/content span the full available width (the SPA's
-   global max-width opt-out). Padding stays modest so reading lines aren't
-   edge-to-edge uncomfortable, but the wasted side gutters are removed. */
+/* ---- 6. KNOWLEDGE: the full width -----------------------------------
+   In the full-screen viewport its body and any frame inside take the whole
+   width. */
 #app-viewport[data-app-id*="knowledge"] .app-body,
 #app-viewport[data-app-id*="vault"] .app-body{
   padding-left:0;padding-right:0;
@@ -2672,96 +2200,65 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
 }
 
 /* ────────────────────────────────────────────────────────────────
-   KPI CARD UNIFORMITY + extra top-zone trim
-   The dashboard METRIC cards (.kpi-card inside .kpi-grid, e.g. a reviews
-   count, a billing total, a leads count) can render at different heights
-   / as different-sized squares, not lined up. They are .kpi-card — a
-   DIFFERENT element from the .dash-widget-container widgets normalized
-   above — so they need their own rules. Also, the top zone (greeting +
-   search + horizontal app dock) should stay under ~15% of the screen, so
-   it is trimmed a bit more.
+   HOME TILES: ONE SIZE, AND A LOW TOP BAR
    ──────────────────────────────────────────────────────────────── */
 
-/* ---- KPI metric cards: ONE uniform size across the whole grid ----
-   Force every row to the same height (grid-auto-rows:1fr) and give each
-   card a single fixed min-height, so a 2-line label (e.g. "WEBSITE
-   REVIEWS") or a "FreshBooks · updated just now" sub-line can no longer
-   make one card taller than its neighbours. Cards stretch to fill their
-   cell, content top-aligns, and the grid reads as uniform squares. */
+/* ---- One size for every tile ----
+   Rows of one height and one min-height for all, so a label of two lines or
+   a long second line never makes one tile taller than its neighbours. */
 .kpi-grid{
   grid-auto-rows:1fr !important;       /* equal-height rows */
   align-items:stretch !important;
-  gap:var(--ref-space-2) !important;   /* tighter, matches the dock */
+  gap:var(--ref-space-2) !important;
 }
 .kpi-card{
   min-height:104px !important;         /* one height for ALL cards */
   height:100% !important;              /* fill the equal-height row cell */
   justify-content:flex-start !important;
 }
-/* The "primary" revenue cards (YTD/MTD) were intentionally bigger; on the
-   phone that's what made the top row tower over the rest. Pin them to the
-   SAME footprint as every other card so the grid is truly uniform. */
+/* The two revenue tiles are drawn larger; on a phone they take the same room as the others. */
 .kpi-card.kpi-primary{
   min-height:104px !important;
   padding:var(--ref-space-3) var(--ref-space-4) !important;
-  grid-column:auto !important;         /* no 2-col span on phone */
+  grid-column:auto !important;         /* one column on a phone */
 }
 .kpi-card.kpi-primary .kpi-value{
-  font-size:var(--ref-font-xl) !important;  /* match non-primary value size */
+  font-size:var(--ref-font-xl) !important;  /* the others' value size */
 }
-/* Keep the sub-line from adding height: clamp it to one line. */
+/* The second line stays on one line. */
 .kpi-sub{
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;
 }
-/* Labels may wrap to 2 lines without changing the card height (the fixed
-   min-height + stretch absorbs it); just keep them tidy. */
+/* A label may wrap to two lines; the tile's height holds it. */
 .kpi-label{ line-height:1.15; }
-/* On tablet+ the primary cards may resume spanning 2 columns if desired,
-   but still share the uniform height. (Comment-only note — the base
-   600px rule already restores the 4-col grid; we deliberately do NOT
-   re-enable the 2-col span on phones.) */
+/* From 600px up the revenue tiles span two columns. */
 @media(min-width:600px){
   .kpi-card.kpi-primary{ grid-column:span 2 !important; }
 }
 
-/* ---- Also normalize the simpler .stat-pill strip (tech/sales roles) ----
-   Same idea for the other KPI surface so it's uniform too. */
+/* The strip before it is drawn as tiles. */
 .quick-stats{ grid-auto-rows:1fr !important; align-items:stretch !important; }
-.quick-stats .stat-pill{ min-height:72px !important; height:100% !important; }
 
-/* ---- Extra top-zone trim: get the header zone under ~15% ----
-   Tighten the sticky dash-top padding and the horizontal app-dock row
-   (the scrolling icon strip: .app-dock) a little more. Tap targets in the
-   strip stay comfortable (icon plate + label still ~ 78px tall). */
+/* ---- The top bar: greeting and ask field within about 15% of the screen ---- */
 .dash-top{
   padding-top:calc(env(safe-area-inset-top, 0px) + var(--ref-space-2)) !important;
   padding-bottom:var(--ref-space-1) !important;
 }
 .dash-ask-field{ min-height:44px !important; padding:10px 14px !important; }
-/* the top-zone trim re-trimmed .app-dock padding here, but
-   that selector also matches the main vertical springboard dock — so it was
-   re-shrinking the dock we just restored in section 2. Padding is now left to
-   the section-2 restore (space-3/space-4) so the dock keeps its larger,
-   breathing footprint at all widths. (The scrolled compact strip below uses
-   .dash-sticky / .sticky-app-icon, which are still trimmed on purpose.) */
-/* Greeting: one more small step down. */
 .greeting-row{ min-height:32px !important; }
 .greeting-row h2,.greeting-row-inner h2{ font-size:clamp(16px,4.3vw,22px) !important; }
 
-/* ---- Scrolled state: the compact sticky app strip (.dash-sticky) ----
-   When the user scrolls, the greeting+search (.dash-top) stays pinned AND
-   the .dash-sticky app strip slides in below it — stacked, that doubled
-   header can push past 15% of the screen. Trim the sticky
-   strip's icon plate + padding so the scrolled header is shorter. Icons
-   stay tappable (44px). */
+/* ---- Scrolled: the compact app strip (.dash-sticky) ----
+   It stands below the pinned top bar, so it is kept low: 44px icons, which
+   can still be tapped with a thumb. */
 .dash-sticky{ padding:2px 0 !important; }
 .sticky-app-icon{ width:44px !important; height:44px !important; }
 .sticky-app-icon svg{ width:22px !important; height:22px !important; }
 .sticky-app-label{ font-size:9px !important; }
 
-/* ---- subtle dashboard build stamp ----
-   Tiny, muted, centered. Just enough to read which build is loaded; never
-   draws attention. Sits at the very bottom of the dashboard scroll. */
+/* ---- The build stamp ----
+   Tiny, muted and centred at the very bottom of the dashboard: enough to
+   read which build is loaded. */
 .zdz-build-stamp{
   text-align:center;
   font-size:11px;
@@ -2771,65 +2268,32 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
   letter-spacing:.02em;
   -webkit-user-select:none;user-select:none;
 }
-/* === END KPI UNIFORMITY + TOP-ZONE TRIM === */
-/* === END MOBILE DASHBOARD DENSITY + UNIFICATION PASS === */
-
 /* ════════════════════════════════════════════════════════════════
-   DESKTOP DASHBOARD CORRECTNESS
-   Authoritative, source-LAST overrides. Everything here is intentionally
-   the final word in the cascade so it wins over earlier theme rules AND
-   over any later-loading plugin stylesheet at equal specificity.
-
-   Goals:
-     1. Normalize the icon-name type size — ONE size for every app label,
-        sized so the LONGEST name (Commission / Knowledge) fits on a single
-        line; every shorter name renders at that same size.
-     2. Tile tap must land on the right widget with content visible — no
-        dead taps, no black screen.
-     3. Widgets must NOT scroll inside themselves — they grow to natural
-        height and the dashboard page scrolls as one document. Long content
-        (e.g. Leads "All Leads") opens via expansion sections, growing the
-        widget downward instead of trapping a scrollbar.
-     4. Surveys "Batch History" sticky banner must not float over unrelated
-        content.
-     5. Commission calculator (and the scheduler) must render readable text
-        in dark / system mode — no dark-on-dark.
+   THE FINAL WORD ON NAMES, SCROLL AND DARK TEXT
+   These rules stand after the ones above, and with !important, so they
+   also win over an app's stylesheet that loads later.
+     1. One type size for every app name.
+     2. No widget scrolls inside itself: it grows, and the page scrolls.
+     3. Commission and the Scheduler can be read in dark and system-dark.
    ════════════════════════════════════════════════════════════════ */
 
-/* ---- 1. UNIFORM APP-LABEL TYPE SIZE ------------------------------
-   The deployed dashboard showed "Camera" and "Commission" at different
-   sizes. The fix: a SINGLE shared size token, applied to BOTH the
-   springboard grid label (.app-ic .nm) and the vertical dock label
-   (.dock-label), with the .is-long divergence fully neutralised. The
-   size is chosen so the longest real app name ("Commission", 10 chars)
-   fits on ONE line within the tile's label box at every breakpoint, and
-   every shorter name renders at that exact same size — so a row reads as
-   one consistent type size with a shared baseline.
-
-   --zdz-applabel-size is defined per-breakpoint (phones smallest tiles →
-   smaller; desktop/tablet wider tiles → larger) and capped so the long
-   word never overflows. Labels are single-line (no wrap, no 2-line band)
-   so they can never reflow to a different height or position. */
+/* ---- 1. ONE SIZE FOR EVERY APP NAME ------------------------------
+   One token for the grid's names (.app-ic .nm) and the dock's (.dock-label),
+   on one line, so a row shares a baseline and no name changes a tile's
+   height. */
 :root{
-  /* ONE flat size at EVERY width — a single standard,
-     no per-breakpoint graduation. 18px is the chosen standard. On the very
-     narrowest phones (3-col grid, ~360px) "Commission" can be a hair wider
-     than the tile at 18px; the label's text-overflow:ellipsis handles that
-     by trimming to "Commiss…" rather than shrinking the font or wrapping —
-     so the size stays uniform across the whole row on every device. */
+  /* 18px at every width. Where a long name is a hair wider than its tile (a
+     narrow phone), it ends in an ellipsis rather than being drawn smaller or
+     wrapped. The focus home sets a size of its own further down. */
   --zdz-applabel-size:18px;
   --zdz-applabel-lh:1.2;
 }
 
-/* Springboard grid label — single line, uniform, sized to fit the long
-   name. Overrides the earlier 2-line band + the .is-long no-op. */
-.app-grid .app-ic .nm,
-.app-grid .app-ic .nm.is-long{
+/* The grid's names. */
+.app-grid .app-ic .nm{
   font-size:var(--zdz-applabel-size) !important;
   line-height:var(--zdz-applabel-lh) !important;
-  /* Single line — the size already guarantees the longest name fits, so a
-     reserved 2-line band is no longer needed and would only add dead space
-     and re-introduce baseline drift. */
+  /* one line, so no two-line band */
   display:block !important;
   -webkit-line-clamp:none !important;
   white-space:nowrap !important;
@@ -2838,10 +2302,8 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
   min-height:calc(var(--zdz-applabel-size) * var(--zdz-applabel-lh)) !important;
   max-width:100% !important;
 }
-/* Vertical dock label (left springboard / "Apps" list tiles) — same token,
-   same single-line treatment, so dock and grid labels match each other too. */
-.app-dock .dock-app .dock-label,
-.app-dock .dock-app .dock-label.is-long{
+/* The dock's names: the same size, the same single line. */
+.app-dock .dock-app .dock-label{
   font-size:var(--zdz-applabel-size) !important;
   line-height:var(--zdz-applabel-lh) !important;
   display:block !important;
@@ -2852,98 +2314,39 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
   min-height:calc(var(--zdz-applabel-size) * var(--zdz-applabel-lh)) !important;
 }
 
-/* ---- 3. NO INTERNAL WIDGET SCROLL — WIDGETS GROW, PAGE SCROLLS ----
-   A widget expands as needed and never scrolls within itself. The unified
-   shell above caps every
-   container at max-height:max(560px,88vh) and made the body
-   overflow-y:auto — i.e. it TRAPPED a scrollbar inside each widget. That
-   is exactly what we're removing.
-
-   New behavior:
-     • .dash-widget-container has NO max-height — it grows to its content.
-     • the body is overflow:clip (NOT auto) — this both removes the
-       internal scrollbar AND satisfies WIDGET-OVERFLOW-CONTRACT-v1
-       (clip = no scroll container, so plugin position:sticky still binds
-       to the page scroll). overflow:auto VIOLATED that contract; clip
-       restores it.
-     • the single scroll owner remains #sv-dash.sub-view (the page), so
-       the whole dashboard scrolls as one document.
-
-   This block is source-LAST and uses the SAME selectors as the unified
-   shell block, so it overrides it without needing to delete those rules. */
+/* ---- 2. NO SCROLL INSIDE A WIDGET ------------------------------------
+     • .dash-widget-container has no max-height: it grows to its content.
+     • its body is overflow:clip: no scrollbar, and no scroll container, so
+       position:sticky inside it sticks to the page's scroll
+       (WIDGET-OVERFLOW-CONTRACT-v1.md).
+     • the one scroll is #sv-dash.sub-view, so the dashboard scrolls as one
+       document. */
 .dash-widget-container{
-  max-height:none !important;   /* was max(560px,88vh) — no cap, grow freely */
-}
-.dash-widget-container > .dash-widget-body,
-.dash-widget-container > .dw-body,
-.dash-widget-container > div:last-child,
-.dash-widget-body{
-  overflow:clip !important;     /* was overflow-y:auto — kills internal scroll,
-                                   keeps sticky binding to page (contract) */
   max-height:none !important;
 }
-/* Game is the one widget that legitimately wants a fixed budget so its
-   canvas fills a known box. Keep its container/body floor (it never
-   scrolled internally anyway — the canvas letterboxes), but drop the hard
-   max-height clamp so it too can grow to its budget without a scrollbar. */
+.dash-widget-container > .dash-widget-body,
+.dash-widget-container > div:last-child,
+.dash-widget-body{
+  overflow:clip !important;     /* no scroll container (see the contract) */
+  max-height:none !important;
+}
+/* The Game has a height budget (above) and letterboxes its canvas, so it needs no scrollbar either. */
 .dash-widget-container[data-app-id="game"] .dash-widget-body,
 .dash-widget-container[data-app-id="game"] > div:last-child,
 .dash-widget-container[data-app-id="game"] [data-zdz-game-surface]{
   overflow:clip !important;
 }
 
-/* ---- 4. SURVEYS "BATCH HISTORY" BANNER — STOP IT HOVERING ----------
-   The Batch History banner must not clip through and hover over other
-   content while the page scrolls. Cause: the surveys app
-   pinned .zdz-sw-section-header with position:sticky. That was correct when
-   the widget body scrolled internally — the header stayed put while you
-   scrolled inside the widget. But section 3 above removed internal widget
-   scroll, so the ONLY scrolling ancestor left is the page (#sv-dash); the
-   sticky therefore bound to the page and, once you scrolled past the
-   Surveys widget, floated at the top of the viewport over whatever widget
-   was beneath it.
-
-   CSS fact: position:sticky needs a SCROLLABLE ancestor; it cannot be
-   "contained" to a non-scrolling box (overflow:clip is non-scrollable and
-   so can't serve as the sticky's scrollport). Since the widget no longer
-   scrolls internally, the header has nothing useful to stick to — so the
-   correct fix is to make it a normal in-flow header. It then scrolls with
-   its own content and can never hover over other widgets. We enforce that
-   here too (defensively, in case an older/cached plugin widget.css still
-   says sticky), and keep an opaque background. `isolation:isolate` on the
-   container is harmless insurance for z-index scoping. */
-.dash-widget-container[data-app-id*="survey"],
-.dash-widget-container[data-app-id*="satisfaction"]{
-  isolation:isolate;            /* own stacking context (z-index hygiene) */
-}
-.dash-widget-container[data-app-id*="survey"] .zdz-sw-section-header,
-.dash-widget-container[data-app-id*="satisfaction"] .zdz-sw-section-header{
-  position:static !important;   /* never sticky → never hovers over neighbours */
-  z-index:auto !important;
-  background:var(--sys-surface) !important;  /* always opaque */
-  background-clip:padding-box !important;
-}
-
-/* ---- 5. COMMISSION + SCHEDULER DARK-THEME TEXT --------------------
-   The commission and scheduler widgets showed very dark text on dark
-   areas. The narrower rule above (section 4b of the mobile pass) only
-   pinned a handful of tags and only matched [data-app-id*="commission"].
-   Broaden it: in
-   dark/system mode, force EVERY text-bearing element inside the
-   commission OR scheduler widget to the readable theme token, and pin
-   their input/control surfaces to the raised surface token so the form
-   fields (the FROM/TO dates, dropdowns) aren't dark-on-dark either.
-   Light & sunlight are untouched. */
-[data-theme="dark"] .dash-widget-container[data-app-id*="commission"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-[data-theme="dark"] .dash-widget-container[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-[data-theme="dark"] #app-body[data-app-id*="commission"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-[data-theme="dark"] #app-body[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag){
+/* ---- 3. SCHEDULER IN DARK AND SYSTEM-DARK ---------------------------
+   Every element that holds text takes the theme's text colour, and inputs
+   and selects the raised surface, so a form field is never dark on dark.
+   .zdz-pair (a tint with its own ink) is left alone. */
+[data-theme="dark"] .dash-widget-container[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair),
+[data-theme="dark"] #app-body[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair){
   color:var(--sys-text) !important;
 }
 /* Inputs / selects / the date + dropdown controls — readable fill + text */
-[data-theme="dark"] .dash-widget-container[data-app-id*="commission"] :where(input,select,textarea),
 [data-theme="dark"] .dash-widget-container[data-app-id*="schedul"] :where(input,select,textarea),
-[data-theme="dark"] #app-body[data-app-id*="commission"] :where(input,select,textarea),
 [data-theme="dark"] #app-body[data-app-id*="schedul"] :where(input,select,textarea){
   color:var(--sys-text) !important;
   background:var(--sys-surface-raised) !important;
@@ -2951,187 +2354,62 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
 }
 /* Same for system mode following an OS dark preference. */
 @media(prefers-color-scheme:dark){
-  [data-theme="system"] .dash-widget-container[data-app-id*="commission"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-  [data-theme="system"] .dash-widget-container[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-  [data-theme="system"] #app-body[data-app-id*="commission"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag),
-  [data-theme="system"] #app-body[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair):not(.zcc-status-badge):not(.zcc-tag-nc):not(.zcc-ip-tag){
+  [data-theme="system"] .dash-widget-container[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair),
+  [data-theme="system"] #app-body[data-app-id*="schedul"] :where(p,span,td,th,li,label,div,a,small,strong,em,h1,h2,h3,h4,h5,h6,option):not(.zdz-pair){
     color:var(--sys-text) !important;
   }
-  [data-theme="system"] .dash-widget-container[data-app-id*="commission"] :where(input,select,textarea),
   [data-theme="system"] .dash-widget-container[data-app-id*="schedul"] :where(input,select,textarea),
-  [data-theme="system"] #app-body[data-app-id*="commission"] :where(input,select,textarea),
   [data-theme="system"] #app-body[data-app-id*="schedul"] :where(input,select,textarea){
     color:var(--sys-text) !important;
     background:var(--sys-surface-raised) !important;
     border-color:var(--sys-border) !important;
   }
 }
-/* === END DESKTOP DASHBOARD CORRECTNESS PASS === */
-
-/* ══════════════════════════════════════════════════════════════════════════
-   Widget Interaction Standard + Mobile UX Standard: chips wrap, labelled status chips (one palette), mobile UX.
-   ══════════════════════════════════════════════════════════════════════════ */
-
-/* ── Pipeline stepper + status-chip standard (the house pattern) ─────────────
-   Plugins SHOULD render pipelines as .zdz-stepper > .zdz-status-chip.is-*, which
-   WRAP by construction (never an inner horizontal scroll) and use ONE palette. */
-.zdz-stepper{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;}
-.zdz-status-chip{
-  display:inline-flex;align-items:center;gap:5px;
-  padding:3px 9px;border-radius:var(--ref-radius-full,999px);
-  font-size:13px;font-weight:var(--sys-font-wt-sb,600);line-height:1.3;
-  white-space:nowrap;border:1px solid transparent;
-}
-.zdz-status-chip::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0;}
-.zdz-status-chip.is-plain::before{display:none;}
-/* One documented palette — meaning defined ONCE, used everywhere:
-   done=green · active/attention=amber · todo/idle=gray · review=blue ·
-   alert/error=red · special=purple. */
-.zdz-status-chip.is-done   {color:#059669;background:color-mix(in srgb,#10B981 14%,transparent);border-color:color-mix(in srgb,#10B981 30%,transparent);}
-.zdz-status-chip.is-active {color:#B45309;background:color-mix(in srgb,#F59E0B 16%,transparent);border-color:color-mix(in srgb,#F59E0B 34%,transparent);}
-.zdz-status-chip.is-todo   {color:var(--sys-text-ter,#64748B);background:var(--sys-bg-alt,#F1F5F9);border-color:var(--sys-border,#E2E8F0);}
-.zdz-status-chip.is-review {color:#2563EB;background:color-mix(in srgb,#3B82F6 14%,transparent);border-color:color-mix(in srgb,#3B82F6 30%,transparent);}
-.zdz-status-chip.is-alert  {color:#DC2626;background:color-mix(in srgb,#EF4444 14%,transparent);border-color:color-mix(in srgb,#EF4444 30%,transparent);}
-.zdz-status-chip.is-special{color:#9333EA;background:color-mix(in srgb,#A855F7 14%,transparent);border-color:color-mix(in srgb,#A855F7 30%,transparent);}
-/* Dark-mode brighten (a dark rule needs a system-dark parity block). */
-[data-theme="dark"] .zdz-status-chip.is-done   {color:#34D399;}
-[data-theme="dark"] .zdz-status-chip.is-active {color:#FBBF24;}
-[data-theme="dark"] .zdz-status-chip.is-todo   {color:var(--sys-text-sec,#94A3B8);}
-[data-theme="dark"] .zdz-status-chip.is-review {color:#93C5FD;}
-[data-theme="dark"] .zdz-status-chip.is-alert  {color:#FCA5A5;}
-[data-theme="dark"] .zdz-status-chip.is-special{color:#E9D5FF;}
-@media(prefers-color-scheme:dark){
-  [data-theme="system"] .zdz-status-chip.is-done   {color:#34D399;}
-  [data-theme="system"] .zdz-status-chip.is-active {color:#FBBF24;}
-  [data-theme="system"] .zdz-status-chip.is-todo   {color:var(--sys-text-sec,#94A3B8);}
-  [data-theme="system"] .zdz-status-chip.is-review {color:#93C5FD;}
-  [data-theme="system"] .zdz-status-chip.is-alert  {color:#FCA5A5;}
-  [data-theme="system"] .zdz-status-chip.is-special{color:#E9D5FF;}
-}
-/* Sunlight: maximal contrast — solid white fill, black ink + border. */
-[data-theme="sunlight"] .zdz-status-chip{color:#000;background:#fff;border-color:#000;}
-[data-theme="sunlight"] .zdz-status-chip::before{background:#000;}
-
-/* ── Defensive wrap for the CURRENT surveys pipeline strip ──────────────────
-   The reference widget's stepper (.zdz-sw-pip-steps) is a non-wrapping flex row
-   that CLIPS on a phone (field report: "it goes left-right, can't fit Follow-Up
-   / Emailed / Reviewed"). Until the surveys plugin adopts .zdz-stepper
-   the theme makes it wrap: connectors drop on phones (they
-   cannot survive a wrap) and each step becomes a self-contained labeled chip.
-   Large font is preserved. */
-.dash-widget-body .zdz-sw-pip-steps{flex-wrap:wrap;row-gap:6px;}
-@media (max-width:600px){
-  .dash-widget-body .zdz-sw-pip-steps{gap:6px;}
-  .dash-widget-body .zdz-sw-pip-connector{display:none;}
-  .dash-widget-body .zdz-sw-pip-step{
-    padding:3px 9px;border-radius:var(--ref-radius-full,999px);
-    background:var(--sys-bg-alt,#F1F5F9);border:1px solid var(--sys-border,#E2E8F0);
-  }
-}
-
-/* ── T4 — Mobile UX Standard v1 (non-breaking) ─────────────────────────────
-   (1) Tap targets: interactive controls in app surfaces are >=44px on phones
-  . Applied as a MINIMUM only, so a
-   good layout is never shrunk. The small header nav arrows are intentionally
-   exempt (secondary controls with tap slop from header padding). */
+/* ── Tap targets ─────────────────────────────────────────────────
+   Controls inside an app are at least 44px tall on a phone. A minimum only,
+   so a layout is never shrunk. The small arrows in a widget's header are
+   exempt: its padding gives them room. */
 @media (max-width:820px){
   .dash-widget-body :where(button,.btn,a.btn,[role="button"],input[type="submit"],input[type="button"],select),
   #app-body :where(button,.btn,a.btn,[role="button"],input[type="submit"],input[type="button"],select){
     min-height:44px;
   }
 }
-/* (2) Label hierarchy: a shared utility to demote long secondary labels so they
-   stop dominating a row on a phone; plus a defensive touch for the surveys
-   "SCREENED FOR" context value. */
-.zdz-label-secondary{
-  font-size:12px;font-weight:var(--sys-font-wt-med,500);
-  color:var(--sys-text-ter,#64748B);letter-spacing:0;text-transform:none;
-}
-@media (max-width:600px){
-  .dash-widget-body .zdz-sw-pip-context-val{white-space:normal;overflow:visible;text-overflow:clip;}
-}
-/* (3) Scroll affordance: where a horizontal scroll region is genuinely
-   unavoidable, opt in with .zdz-hscroll for a discoverable right-edge fade.
-   Pipelines WRAP instead — this is for wide tables/timelines only. */
-.zdz-hscroll{position:relative;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;}
-.zdz-hscroll::after{
-  content:"";position:absolute;top:0;right:0;bottom:0;width:22px;pointer-events:none;
-  background:linear-gradient(to right,transparent,var(--sys-surface,#fff));
-}
-[data-theme="dark"] .zdz-hscroll::after{background:linear-gradient(to right,transparent,var(--sys-surface,#0f172a));}
-@media(prefers-color-scheme:dark){
-  [data-theme="system"] .zdz-hscroll::after{background:linear-gradient(to right,transparent,var(--sys-surface,#0f172a));}
-}
-/* === END WIDGET STANDARDS === */
-
-/* a KPI tile serving cached data while its source is failing must
-   LOOK different, not just read differently. Amber rather than red: the number
-   is still probably right, it is just old. Red would say "wrong". */
-.kpi-card.kpi-stale, .stat-pill.kpi-stale { position: relative; }
-.kpi-card.kpi-stale .kpi-value, .stat-pill.kpi-stale .kpi-value { opacity: 0.72; }
-.kpi-card.kpi-stale .kpi-sub, .stat-pill.kpi-stale .kpi-sub {
-  font-weight: 600; /* the age itself carries the amber, as a tint pair (.kpi-age.is-old), in all four modes */
+/* A home tile that shows a kept figure while its source fails must LOOK
+   different, not only read differently. Amber, not red: the figure is
+   probably right, only old. */
+.kpi-card.kpi-stale { position: relative; }
+.kpi-card.kpi-stale .kpi-value { opacity: 0.72; }
+.kpi-card.kpi-stale .kpi-sub {
+  font-weight: 600; /* the age carries the amber, as a tint pair (.kpi-age.is-old) */
 }
 .kpi-card.kpi-stale::before {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
   border: 1px solid rgba(180, 83, 9, 0.45); pointer-events: none;
 }
 
-/* the theme anchors #sv-dash itself (app.js initDashScrollAnchor),
-   the same way on Chrome, Safari and iPad. Native anchoring off here so Chrome
-   doesn't make a second correction against an anchor of its own choosing. */
+/* The theme keeps #sv-dash steady itself (app.js initDashScrollAnchor), the
+   same way in every browser, so the browser's own scroll anchoring is off
+   here: two corrections would add up. */
 #sv-dash{ overflow-anchor:none; }
 
-/* "Ask chat about this" on every widget (assets/js/ask-chat.js).
-   The header button matches the ^/v nav buttons; the panel sits under the
-   header, in flow (no inner scroll: WIDGET-OVERFLOW-CONTRACT-v1). */
-.dw-ask-btn{
-  width:32px;height:28px;margin:0 6px 0 auto;border:1px solid var(--sys-border, #e2e8f0);border-radius:var(--ref-radius-sm, 6px);
-  background:var(--sys-surface, #fff);color:var(--sys-text, #1e293b);cursor:pointer;flex:0 0 auto;
-  display:flex;align-items:center;justify-content:center;padding:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation;
-}
-.dw-ask-btn[aria-expanded="true"]{background:var(--sys-brand, #5150D6);border-color:var(--sys-brand, #5150D6);color:var(--sys-text-brand, #FFFFFF);}
-.dw-ask-btn svg{pointer-events:none;}
-[data-theme="dark"] .dw-ask-btn:not([aria-expanded="true"]){color:var(--sys-text, #f1f5f9);background:rgba(255,255,255,.06);border-color:var(--ref-gray-600);}
-@media(prefers-color-scheme:dark){
-  [data-theme="system"] .dw-ask-btn:not([aria-expanded="true"]){color:var(--sys-text, #f1f5f9);background:rgba(255,255,255,.06);border-color:var(--ref-gray-600);}
-}
-.zdz-ask{padding:10px 16px 4px;border-bottom:1px solid var(--sys-border, #e2e8f0);}
-.zdz-ask[hidden]{display:none !important;}
-.zdz-ask-row{display:flex;gap:8px;}
-.zdz-ask-input{flex:1 1 auto;min-width:0;min-height:44px;padding:0 12px;border:1px solid var(--sys-border, #e2e8f0);
-  border-radius:var(--ref-radius-sm, 8px);background:var(--sys-surface-raised, var(--sys-surface, #fff));color:var(--sys-text, #1e293b);font-size:16px;}
-.zdz-ask-send{min-height:44px;padding:0 16px;border:0;border-radius:var(--ref-radius-sm, 8px);background:var(--sys-brand, #5150D6);
-  color:var(--sys-text-brand, #FFFFFF);font-weight:600;cursor:pointer;}
-.zdz-ask-preview{margin:8px 0 6px;font-size:13px;color:var(--sys-text-sec, #64748b);}
-.zdz-ask-preview summary{cursor:pointer;min-height:32px;display:flex;align-items:center;}
-.zdz-ask-hidden{margin:4px 0 6px;}
-.zdz-ask-text{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
-  color:var(--sys-text, #1e293b);background:var(--sys-surface-subtle, #f8fafc);border-radius:6px;padding:8px 10px;}
-.dw-ask-btn + .dw-nav{margin-left:0;}
-
-/* ════════════════════════════════════════════════════════════════
- USABILITY: THE APP SHOWS IT HEARD YOU
-   ════════════════════════════════════════════════════════════════ */
-/* Sidebar: the logo never sits on the bottom edge on a desktop. It keeps
-   about 2.5% of the screen height plus the safe-area inset. The sidebar and everything beside it also
-   respect the left inset, so a phone on its side never puts the Dynamic Island over the sidebar. */
+/* The sidebar on a desktop: the logo stands about 2.5% of the screen's height above the bottom edge, plus the safe area. The
+   sidebar and everything beside it keep the left inset too, so a phone on its side never puts its camera over them. */
 @media (min-width: 820px) {
-  .bnav{padding-bottom:calc(2.5dvh + env(safe-area-inset-bottom, 0px));
+  .bnav{padding-bottom:calc(2.5dvh + env(safe-area-inset-bottom, 0px) + var(--zdz-pv-band, 0px));
     padding-left:env(safe-area-inset-left, 0px);width:calc(88px + env(safe-area-inset-left, 0px))}
   .bnav .bnav-logo{height:auto;margin-bottom:0}
   #view-main{padding-left:calc(88px + env(safe-area-inset-left, 0px));padding-right:env(safe-area-inset-right, 0px)}
   .dash-sticky{left:calc(88px + env(safe-area-inset-left, 0px))}
 }
 
-/* The compact app strip follows the scroll instead of popping in. app.js sets --strip-p from 0 to 1
-   over the last ~70px before the second row of tiles leaves; while it is between 0 and 1 the strip moves in
-   by that much (a fade only, with Reduce Motion). At 1 the usual .visible state takes over. */
+/* The compact app strip follows the scroll. app.js sets --strip-p from 0 to 1 over the last ~70px before the second row of
+   tiles leaves; in between, the strip moves in by that much (a fade only, with Reduce Motion). At 1 .visible takes over. */
 .dash-sticky.zdz-strip-partial{transition:none!important;
   transform:translateY(calc((var(--strip-p, 0) - 1) * 110%));opacity:var(--strip-p, 0);pointer-events:none}
 @media(prefers-reduced-motion:reduce){ .dash-sticky.zdz-strip-partial{transform:none} }
 
-/* Contact card: Call, Message and Directions as buttons; chat becomes a quiet text link. */
+/* Contact card: Call, Message and Directions as buttons; the chat is a quiet text link. */
 .zdz-inline-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:var(--ref-space-3,12px)}
 .zdz-inline-act{flex:1 1 0;min-width:88px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;
   gap:6px;padding:8px 6px;border-radius:var(--ref-radius-sm,8px);border:1px solid var(--sys-border,#CBD5E1);
@@ -3145,32 +2423,30 @@ body:has(.dash-ask .cmd-results.show) .dash-sticky{opacity:0!important;pointer-e
   text-underline-offset:3px}
 .zdz-inline-chat.zdz-inline-chat--link:hover{background:transparent;color:var(--sys-brand,#5150D6)}
 
-/* Viewport check (?zdz_viewport=1): a small read-out of the real layout width, zoom and matched layout, so a
-   phone on its side can be measured in one tap before the landscape layout is changed. */
+/* Viewport check (?zdz_viewport=1): a small read-out of the real layout width, the zoom and the layout that matched. */
 #zdz-vp-probe{position:fixed;z-index:2147483000;left:calc(env(safe-area-inset-left,0px) + 8px);
   bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:calc(100vw - 16px);padding:8px 10px;border-radius:8px;
   background:rgba(15,23,42,.92);color:#fff;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;pointer-events:auto}
 
-/* the profile card shows the person's own badge (shape = privilege) when the kit knows them. */
+/* The profile card shows the person's own badge (shape = privilege) when the kit knows them. */
 .profile-avatar.has-badge{background:none;width:auto;height:auto;border-radius:0}
 
 /* ══════════════════════════════════════════════════════════════════════════
-   THE FOCUS VIEW (FOCUS-VIEW-CONTRACT-v1.md)
-   Less scrolling, more like pages: tapping an app opens it as its own page (bridge.js focusWidget): its
-   card is fixed over the screen where it stands. Home is the ask bar, the launcher and Today. Everything below
-   is keyed on body.zdz-focus-home / .zdz-focus-open / .zdz-focused, so with the view off the page is as before.
+   THE FOCUS VIEW (KIT-OF-PARTS-v1.md, "Focus view")
+   Tapping an app opens it as its own page (bridge.js focusWidget): its card is fixed over the screen where it
+   stands. Home is the ask bar, the launcher and Today. Everything below is keyed on body.zdz-focus-home /
+   .zdz-focus-open / .zdz-focused; with the view off (Settings, "Apps as pages") none of it applies.
    ══════════════════════════════════════════════════════════════════════════ */
 
-/* An open page no longer traps position:fixed. A transform (even translateY(0) or scale(1)) and will-change:
-   transform make the viewport the containing block of every fixed element inside it; the Media library has
-   worked around that since by mounting its sheets on <body>. The full-screen apps (Media's gallery and
-   the like) stop being a trap: the slide/scale is still there while a page opens; at rest there is none. */
+/* An open page at rest has no transform. A transform (even translateY(0) or scale(1)) and will-change:transform make the
+   viewport the containing block of every position:fixed element inside it, so an app's own sheet could not cover the
+   screen. The slide is still there while a page opens. */
 .app-viewport.active{transform:none;will-change:auto}
 
 /* The page an app opens in: its own card, fixed over the whole screen where it stands (bridge.js focusWidget).
    Nothing is moved, so frames, scroll positions and half-typed text inside survive opening and closing it.
    Its header is the page header (Back, the app's plate and name, Ask chat, Pin); its body is the one scroll. */
-body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused{position:fixed!important;inset:0;z-index:205;
+body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused{position:fixed!important;inset:0 0 var(--zdz-pv-band,0px);z-index:205;
   width:auto!important;max-width:none!important;height:auto;min-height:0;max-height:none!important;margin:0!important;
   border:0;border-radius:0;box-shadow:none;isolation:auto;overflow:hidden;display:flex;flex-direction:column;
   background:var(--sys-surface);visibility:visible;pointer-events:auto;--dash-top-h:0px;--dash-sticky-h:0px}
@@ -3184,7 +2460,7 @@ body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused > div
      IS the page's scroll. */
   overflow-x:hidden!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
   padding-bottom:calc(var(--ref-space-4) + env(safe-area-inset-bottom,0px))}
-/* Game: the page is its budget (the card's 480/720/78vh floors were for the stacked dashboard). */
+/* Game: the page is its budget, not the card's floors on the dashboard. */
 body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused[data-app-id="game"]{--zdz-game-max-h:var(--zdz-focus-h, 80vh);min-height:0}
 body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused[data-app-id="game"] > .dash-widget-body{min-height:0;max-height:none}
 [data-theme="sunlight"] .dash-widget-container.zdz-focused{border:0}
@@ -3203,8 +2479,7 @@ body:has(#zdz-kiosk-banner) .dash-widget-container.zdz-focused > .dash-widget-he
   margin-right:-4px;border-radius:var(--ref-radius-md);color:var(--sys-brand);background:transparent;
   -webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .zdz-focused .dw-page-back:hover{background:var(--sys-brand-light)}
-/* The <1200px sticky-header rule (".dash-widget-container > div > *:first-child") would make Back sticky, padded
-   and shadowed. */
+/* The sticky-header rule under 1200px (".dash-widget-container > div > *:first-child") must not take Back for a header. */
 .dash-widget-container.zdz-focused > .dash-widget-header > .dw-page-back{position:static!important;top:auto!important;
   padding:0!important;box-shadow:none!important;border-radius:var(--ref-radius-md)!important;background:transparent!important;z-index:auto!important}
 .zdz-focused .dw-pin{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 10px;margin-left:auto;flex:none;
@@ -3215,8 +2490,7 @@ body:has(#zdz-kiosk-banner) .dash-widget-container.zdz-focused > .dash-widget-he
 .zdz-focused .dash-widget-header .dw-ask-btn{margin-left:auto}
 .zdz-focused .dash-widget-header .dw-ask-btn ~ .dw-pin{margin-left:0}
 
-/* Home. The dock and the strip that chased it are replaced by the launcher under the ask bar; Recently used
-   sat under every widget and has nothing left to save time on. */
+/* Home: the launcher under the ask bar stands for the dock, its strip and Recently used. */
 body.zdz-focus-home #app-dock,
 body.zdz-focus-home #dash-sticky,
 body.zdz-focus-home #recent-section{display:none!important}
@@ -3224,40 +2498,26 @@ body.zdz-focus-home #app-grid-container{margin-top:var(--ref-space-2)}
 .zdz-today-label{margin-top:var(--ref-space-2)}
 .zdz-today-label[hidden]{display:none}
 
-/* A widget that is not pinned is PARKED: laid out at its real width far above the page (so anything it
-   measures at start-up is right, and a check like Messages' "is my widget on screen?" says no), hidden, out of
-   the tab order, taking no space. Its scripts run exactly as before. */
+/* A widget that is not pinned is PARKED: laid out at its real width far above the page (so anything it measures at start-up
+   is right, and a check like "is my widget on screen?" says no), hidden, out of the tab order, taking no space. Its scripts
+   run all the same. */
 body.zdz-focus-home #dash-widget-zone{position:relative}
 body.zdz-focus-home #dash-widget-zone > .dash-widget-container.zdz-parked{position:absolute!important;top:-200000px;
   left:0;right:0;visibility:hidden;pointer-events:none}
 /* A card whose plugin opened its own surface from it (Camera, Dot Plot) stays visible while parked, so a fixed
    overlay it shows can be seen and tapped; its in-page content is still far above the page. */
 body.zdz-focus-home #dash-widget-zone > .dash-widget-container.zdz-parked.zdz-parked-live{visibility:visible;pointer-events:auto}
-/* Only pinned cards are on home, so the up/down arrows that walked the long stack have nothing to walk. */
+/* Only pinned cards are on home, so the up/down arrows have nothing to walk through. */
 body.zdz-focus-home #dash-widget-zone > .dash-widget-container .dw-nav{display:none}
 
-/* The launcher on a phone: five to a row, so each group is one row and every app is on the first screen
-   (from home to any app is one tap with no scrolling). Labels are 13px here only, which departs from the 18px
-   standard on purpose: at 18px five names do not fit a phone's width, and four to a row does not fit
-   one screen. Tablets and desktops keep 18px. Larger text (Settings) brings 16px and four to a row back. */
+/* The launcher on a phone: tight groups (its columns and sizes are under "Names under the icons" below). */
 @media (max-width:819.98px){
-  body.zdz-focus-home .app-grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--ref-space-2) 2px}
-  body.zdz-focus-home .app-ic{padding:4px 0;gap:6px}
-  body.zdz-focus-home .app-ic .ic{width:56px;height:56px;border-radius:var(--ref-radius-md)}
-  body.zdz-focus-home .app-ic .ic svg{width:26px;height:26px}
-  body.zdz-focus-home .app-grid .app-ic .nm,
-  body.zdz-focus-home .app-grid .app-ic .nm.is-long{font-size:var(--zdz-applabel-size)!important;min-height:calc(var(--zdz-applabel-size) * 1.2)!important;letter-spacing:-.01em}
   body.zdz-focus-home .cat-section{margin-bottom:var(--ref-space-3)}
-  body.zdz-focus-home .cat-label{margin-bottom:4px;font-size:12px}
-  /* Larger text (Settings) wins over fitting every app on one screen: four to a row, bigger labels. */
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-ic .ic{width:64px;height:64px}
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid .app-ic .nm,
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid .app-ic .nm.is-long{font-size:var(--zdz-applabel-size)!important;min-height:calc(var(--zdz-applabel-size) * 1.2)!important}
+  body.zdz-focus-home .cat-label{margin-bottom:4px}
 }
 
-/* The launcher on a tablet or a desktop: the groups sit side by side (two or three to a row, five apps across
-   each), so every app is on the first screen at the 18px label standard. */
+/* The launcher on a tablet or a desktop: the groups sit side by side, two or three to a row and five apps across each, so
+   every app is on the first screen. */
 @media (min-width:820px){
   body.zdz-focus-home #app-grid-container{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));
     gap:var(--ref-space-2) var(--ref-space-6);align-items:start}
@@ -3266,32 +2526,21 @@ body.zdz-focus-home #dash-widget-zone > .dash-widget-container .dw-nav{display:n
   body.zdz-focus-home .cat-section{margin-bottom:0}
 }
 
-/* ── Kit follow-ups ──────────────────────────────────────
-   Surveys' step chips are never ovals on a phone (the status-chip rule draws them with --ref-radius-full). */
-@media (max-width:600px){
-  .dash-widget-body .zdz-sw-pip-step{border-radius:var(--ref-radius-sm,8px)}
-}
-
-/* ── Layout details ─────────────────────────
-   The launcher on a desktop: at 18px some names were cut ("Estimat…", "Commi…") in a 1200px window, two groups to a
-   row. Here the names are 16px and use the whole column. Phones keep 13px (Larger text 16px). */
+/* On a tablet or a desktop a name uses its whole column. */
 @media (min-width:820px){
   body.zdz-focus-home .app-ic{padding-left:0;padding-right:0}
-  body.zdz-focus-home .app-grid .app-ic .nm,
-  body.zdz-focus-home .app-grid .app-ic .nm.is-long{font-size:var(--zdz-applabel-size)!important;min-height:calc(var(--zdz-applabel-size) * 1.2)!important}
+  body.zdz-focus-home .app-grid .app-ic .nm{font-size:var(--zdz-applabel-size)!important;min-height:calc(var(--zdz-applabel-size) * 1.2)!important}
 }
-/* Game scales itself from the window's height; in a short window its page scrolled 8px. A slimmer top and bottom
-   margin keeps the whole game on the page. */
+/* The Game scales itself from the window's height; a slim top and bottom margin keeps all of it on the page in a short
+   window. */
 body.zdz-focus-open #dash-widget-zone > .dash-widget-container.zdz-focused[data-app-id="game"] > .dash-widget-body{padding-top:8px!important;
   padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))!important}
 
 
-/* ── Your apps, and 18px names on a phone ─────────────────────────────────────────
-   App names centered under the icon on one line, never two stacked lines. A phone shows four to a row (five 18px names do not fit), each name centered on
-   the full width of its column, on one line. zdzFitLabels() draws a name that is still too wide a little tighter,
-   then a size smaller, never below 14px; nothing wraps or is cut. */
-body.zdz-focus-home .app-grid .app-ic .nm,
-body.zdz-focus-home .app-grid .app-ic .nm.is-long{width:100%;max-width:none;text-align:center;text-overflow:ellipsis!important;
+/* ── Names under the icons ─────────────────────────────────────────────
+   One line, centred under the icon on the full width of its column. A phone shows four to a row. zdzFitLabels() (app.js)
+   draws a name that is still too wide a little tighter, then a size smaller, never below 14px; after that it ends in "…". */
+body.zdz-focus-home .app-grid .app-ic .nm{width:100%;max-width:none;text-align:center;text-overflow:ellipsis!important;
   box-sizing:border-box;padding:0;margin:0 auto}
 body.zdz-focus-home .app-grid .app-ic .nm.nm-tight{letter-spacing:-.035em!important}
 body.zdz-focus-home .app-grid .app-ic .nm.nm-ellipsis{text-overflow:ellipsis!important}
@@ -3300,15 +2549,13 @@ body.zdz-focus-home .app-grid .app-ic .nm.nm-ellipsis{text-overflow:ellipsis!imp
   body.zdz-focus-home .app-ic{padding:2px 0;gap:6px;min-width:0}
   body.zdz-focus-home .app-ic .ic{width:60px;height:60px;border-radius:var(--ref-radius-md)}
   body.zdz-focus-home .app-ic .ic svg{width:28px;height:28px}
-  body.zdz-focus-home .app-grid .app-ic .nm,
-  body.zdz-focus-home .app-grid .app-ic .nm.is-long{font-size:var(--zdz-applabel-size)!important;line-height:1.2!important;
+  body.zdz-focus-home .app-grid .app-ic .nm{font-size:var(--zdz-applabel-size)!important;line-height:1.2!important;
     min-height:calc(var(--zdz-applabel-size) * 1.2)!important;letter-spacing:0}
   body.zdz-focus-home .cat-label{font-size:13px}
   /* Larger text (Settings): three to a row, 20px names and bigger icons. */
   html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ref-space-3) 6px}
   html[data-zdz-textscale="lg"] body.zdz-focus-home .app-ic .ic{width:68px;height:68px}
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid .app-ic .nm,
-  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid .app-ic .nm.is-long{font-size:var(--zdz-applabel-size)!important;line-height:1.2!important;
+  html[data-zdz-textscale="lg"] body.zdz-focus-home .app-grid .app-ic .nm{font-size:var(--zdz-applabel-size)!important;line-height:1.2!important;
     min-height:calc(var(--zdz-applabel-size) * 1.2)!important;letter-spacing:0}
 }
 /* "At work" / "After hours": a label like the groups', with the switch at its right. On a tablet or a desktop it
@@ -3329,16 +2576,11 @@ body.zdz-focus-home .zdz-fy-switch{background:none;border:0;padding:6px 0 6px 8p
 }
 
 
-/* ── Launcher names that fit, one step smaller ───────────────────────────────────
-   A fit measured in the phone's own font before Inter swaps in (app.js zdzFitLabels) could cut a long name at its
-   box, or let two names touch, so:
-   1. One size, the --zdz-applabel-size token, one step under the classic page's on the focus home: phone 18 → 17px,
-      Larger text 20 → 19px, desktop 16 → 15px (Larger text 16px). clamp() starts a narrow phone smaller (15 / 17px at
-      320px). Every focus-home launcher rule above now reads the token instead of a fixed
-      size. The token is set on body.zdz-focus-home, so the classic page keeps its 18px.
-   2. Never touch, whatever the fit did: text-overflow:ellipsis (was clip), and the space between two names is the
-      columns' 6px gap, and two names' ink is never closer than 6px.
-   Body text and the --ref-font-* scale are unchanged: Chat and Messages read those tokens. */
+/* ── The size of a launcher name on the focus home ─────────────────────────
+   1. One token, --zdz-applabel-size: 17px on a phone (19px with Larger text), 15px on a desktop (16px). clamp() starts a
+      narrow phone smaller. It is set on body.zdz-focus-home; the page with the focus view off keeps its 18px.
+   2. Two names never touch, even before zdzFitLabels() has run: text-overflow:ellipsis, and the 6px between columns.
+   The --ref-font-* scale is not touched: Chat and Messages read those tokens. */
 body.zdz-focus-home{--zdz-applabel-size:clamp(15px, 4.36vw, 17px);--zdz-type-label:var(--zdz-applabel-size)}
 html[data-zdz-textscale="lg"] body.zdz-focus-home{--zdz-applabel-size:clamp(17px, 4.873vw, 19px);--zdz-type-label:var(--zdz-applabel-size)}
 /* Safari before 13.4 has no clamp(): a whole size instead, so a name never inherits something smaller. */
@@ -3350,19 +2592,17 @@ html[data-zdz-textscale="lg"] body.zdz-focus-home{--zdz-applabel-size:clamp(17px
   body.zdz-focus-home{--zdz-applabel-size:15px;--zdz-type-label:15px}
   html[data-zdz-textscale="lg"] body.zdz-focus-home{--zdz-applabel-size:16px;--zdz-type-label:16px}
 }
-/* The classic page (Settings → "Apps as pages" off) keeps its one 18px size for its grid and dock. */
-/* 3. Room for a badge (the "needs you" count, the bell's): a badge sits 6px past its
-   plate's corner, and with the 6px gap the right column's badge overhangs the launcher by up to 3px at 320px. The
-   launcher no longer cuts it off; #sv-dash still clips the page's sides, so nothing can scroll sideways. */
+/* 3. Room for a badge (the "needs you" count): it sits 6px past its plate's corner, so on the narrowest phone the right
+      column's badge stands up to 3px outside the launcher, which does not cut it off. #sv-dash clips the page's sides, so
+      nothing scrolls sideways. */
 body.zdz-focus-home #app-grid-container{overflow:visible}
 /* The Logout sheet's line (the PIN sheet's .zdz-pin-intro, without the PIN). */
 .zdz-logout-intro{margin:0;color:var(--sys-text-sec);font-size:var(--zdz-type-body, var(--ref-font-base))}
 
-/* the home tiles say what they count and how old the number is.
-   Under the value: the detail ("31 invoices"), then the age on its own line ("as of 10:31"; on one line a phone cut
-   the age off). An age older than its interval (or a tile that couldn't refresh) wears
-   the warning tint PAIR (--sys-tint-warning-bg with its own -fg, defined for light, dark, sunlight and
-   system-dark), never a lone amber text color. "Not counted yet" sits in the value slot, smaller. */
+/* A home tile says what it counts and how old the number is. Under the value: the detail ("31 invoices"), then the age on a
+   line of its own ("as of 10:31"). An age past its interval, or a tile that could not refresh, wears the warning tint PAIR
+   (--sys-tint-warning-bg with its own -fg, defined for every mode), never a lone amber text colour. "Not counted yet" sits
+   in the value's place, smaller. */
 .kpi-when{font-size:var(--ref-font-xs);color:var(--sys-text-ter);margin-top:1px;line-height:1.35;max-width:100%}
 /* the age is never cut off: on the narrowest phones (320px) "as of 6:30 AM" wraps rather than ending in "…" */
 .kpi-when .kpi-age{display:inline-block;max-width:100%;overflow-wrap:anywhere}
@@ -3387,7 +2627,7 @@ body.zdz-focus-home #app-grid-container{overflow:visible}
 .kpi-sheet-p{margin:2px 0 0;font-size:var(--ref-font-sm);line-height:1.45;color:var(--sys-text)}
 /* sunlight's warning pair is plain black on white by design, so an old age is also boxed and bold there */
 [data-theme="sunlight"] .kpi-age.is-old,[data-theme="sunlight"] .kpi-sheet-state.is-old{outline:2px solid #000;outline-offset:-1px;font-weight:800}
-/* .x: a tile's split in its sheet (Billed / Collected / Still owed / Invoices) */
+/* a tile's split in its sheet (Billed / Collected / Still owed / Invoices) */
 .kpi-sheet-parts{display:grid;grid-template-columns:1fr auto;gap:4px 16px;margin:8px 0 0;padding:8px 0 0;border-top:1px solid var(--sys-border)}
 .kpi-sheet-parts dt{margin:0;font-size:var(--ref-font-sm);color:var(--sys-text-sec)}
 .kpi-sheet-parts dd{margin:0;font-size:var(--ref-font-sm);font-weight:600;color:var(--sys-text);text-align:right;font-variant-numeric:tabular-nums}

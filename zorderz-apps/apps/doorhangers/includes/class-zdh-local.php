@@ -10,12 +10,12 @@
  * house number, a ZIP, a count, a box) and only with the parameters it uses; anything else, or a mirror that does not
  * answer, goes to the layer itself. Postal outlines and road lines always come from the layer.
  *
- * The same seam can give the walk log what a place is like: the ZIP's neighborhood figures, past fires and the miles
+ * The same seam can give the walk log what a place is like: the ZIP's neighborhood figures, past events and the miles
  * to the coast (`zdh_local_lookup` with 'place'), in place of a public statistics service.
  *
  *   apply_filters( 'zdh_local_lookup', null, 'address_points', $question, $uid )  -> { features | count | exceeded }
- *   apply_filters( 'zdh_local_lookup', null, 'place', { lat, lng }, $uid )         -> { zip, zip_facts, acs_year, fires,
- *                                                                                      last_fire_year, miles_to_coast }
+ *   apply_filters( 'zdh_local_lookup', null, 'place', { lat, lng }, $uid )         -> { zip, zip_facts, acs_year,
+ *                                                                                      past_events, hazard_year, miles_to_coast }
  *
  * Public map and statistics data only; nothing here carries a customer.
  */
@@ -88,6 +88,7 @@ class ZDH_Local {
 		$num  = preg_quote( ZDH_Geo::f( 'addresses', 'number' ), '/' );
 		$name = preg_quote( ZDH_Geo::f( 'addresses', 'name' ), '/' );
 		$zip  = preg_quote( ZDH_Geo::f( 'addresses', 'zip' ), '/' );
+		$w    = (string) preg_replace( "/\($zip = $s OR $zip = $s\)/", ZDH_Geo::f( 'addresses', 'zip' ) . " = '$1'", $w ); // one code written two ways: the first is how it is kept
 		if ( preg_match( "/^$num = (\d+) AND $name = $s(?: AND $zip = $s)?$/", $w, $m ) ) {
 			$q['num']  = (int) $m[1];
 			$q['name'] = self::unq( $m[2] );
@@ -147,7 +148,7 @@ class ZDH_Local {
 		return array( 'features' => array_values( (array) ( $r['features'] ?? array() ) ), 'zdh_source' => 'local' );
 	}
 
-	/** What a place is like, from the mirror: ZIP, town, the ZIP's figures, past fire, the coast. Null when off. */
+	/** What a place is like, from the mirror: ZIP, town, the ZIP's figures, past events, the coast. Null when off. */
 	public static function place( $lat, $lng ) {
 		if ( ! has_filter( 'zdh_local_lookup' ) || ! is_numeric( $lat ) || ! is_numeric( $lng ) ) {
 			return null;

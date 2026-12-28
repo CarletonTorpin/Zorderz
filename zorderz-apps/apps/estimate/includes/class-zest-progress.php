@@ -3,8 +3,7 @@
  * ZEST_Progress — lightweight, transient-backed progress for a background parse job.
  *
  * A long vision/parse call reports staged progress so the widget can show "Reading
- * note… / Pricing…" instead of a dead spinner. Nothing here is identity; it is pure
- * UX plumbing keyed by job id.
+ * note… / Pricing…" instead of a dead spinner. Kept by job id.
  *
  * @package Zorderz\Estimate
  */

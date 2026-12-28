@@ -2,24 +2,23 @@
 /**
  * Zsch_Suggest — genuinely-free time, from LOCAL reads, ZERO network.
  *
- * open_slots() offers a handful of free start times for the intake editor. It is
- * ADVISORY: a human picks and confirms; nothing here books. It walks a business-
- * hours grid over a short horizon and drops any slot that overlaps a busy interval
- * gathered from THREE LOCAL READS (no provider call on this interactive path):
+ * open_slots() offers a handful of free start times for the intake editor and the
+ * booking sheet. It is ADVISORY: a human picks and confirms; nothing here books. It
+ * walks a business-hours grid over a short horizon and drops any slot that overlaps
+ * a busy interval gathered from LOCAL READS (no provider call on this interactive
+ * path):
  *
- *   1. the owner's own local appointments      (ZSCH_Appointments::query)
+ *   1. appointments that make the owner busy: theirs, and those they are on
+ *                                               (ZSCH_Appointments::busy_rows_for)
  *   2. the owner's painted BUSY availability    (ZSCH_Availability::query)
- *   3. events the owner is a PARTICIPANT of      (ZSCH_Participants::busy_for)
  *
  * (Connected-calendar external busy is also folded in when present — but it too is
  * a local mirror read (ZSCH_Sync::read_busy), never a live provider call.)
  *
- * Business hours + duration are [IDENTITY→profile]: business hours via the
- * `zsch_business_hours` filter (Core default Mon–Fri 08:00–17:00) and the duration
- * via the EXISTING ZJOB_Scheduler::default_duration_min() mechanism (never a second
- * hardcode of the already-configurable 2-hour default). tz via ZSCH_Settings.
- *
- * @since 1.9.0
+ * The hours are the business's usual ones when it has set them (Zorderz, Settings,
+ * "When we work", or org.yml work_hours.default; a day may have two stretches:
+ * ZDZ_Work_Week), else Mon–Fri 08:00–17:00, then the `zsch_business_hours` filter. The length of a visit is Jobs' answer
+ * (ZJOB_Scheduler::default_duration_min()), the time zone ZSCH_Settings'.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -78,7 +77,7 @@ class Zsch_Suggest {
 		$win_start_s = $now->format( 'Y-m-d H:i:s' );
 		$win_end_s   = $window_end->format( 'Y-m-d H:i:s' );
 
-		$busy = self::gather_busy( $actor, $owner, $win_start_s, $win_end_s ); // array of [start_ts,end_ts]
+		$busy = self::gather_busy( $owner, $win_start_s, $win_end_s ); // array of [start_ts,end_ts]
 
 		$hours = self::business_hours();
 		$slots = array();
@@ -92,25 +91,21 @@ class Zsch_Suggest {
 			if ( ! in_array( $dow, $hours['days'], true ) ) {
 				continue;
 			}
-			list( $bh_start, $bh_end ) = self::day_bounds( $cursor, $hours, $zone );
-			$slot = clone $bh_start;
-			while ( $slot->getTimestamp() + ( $duration * 60 ) <= $bh_end->getTimestamp() ) {
-				if ( count( $slots ) >= self::MAX_SLOTS ) {
-					break;
+			foreach ( self::day_bounds( $cursor, $hours, $zone ) as list( $bh_start, $bh_end ) ) {
+				// Counted in seconds: PHP's modify( '+15 minutes' ) is an hour out on the night the clock goes back.
+				$last = (int) $bh_end->format( 'U' ) - $duration * 60;
+				for ( $ts = (int) $bh_start->format( 'U' ); $ts <= $last && count( $slots ) < self::MAX_SLOTS; $ts += self::GRID_MIN * 60 ) {
+					$slot_utc = new DateTime( '@' . $ts );
+					// Never suggest a slot in the past.
+					if ( $ts >= $now->getTimestamp() && ! self::overlaps_busy( $slot_utc, $duration, $busy ) ) {
+						$slots[] = array(
+							'start_local' => ( new DateTime( '@' . $ts ) )->setTimezone( $zone )->format( 'Y-m-d H:i' ),
+							'end_local'   => ( new DateTime( '@' . ( $ts + $duration * 60 ) ) )->setTimezone( $zone )->format( 'Y-m-d H:i' ),
+							'start_utc'   => gmdate( 'Y-m-d\TH:i:s\Z', $ts ),
+							'end_utc'     => gmdate( 'Y-m-d\TH:i:s\Z', $ts + $duration * 60 ),
+						);
+					}
 				}
-				$slot_end = ( clone $slot )->modify( '+' . $duration . ' minutes' );
-				// Never suggest a slot in the past.
-				$slot_utc = ( clone $slot )->setTimezone( $utc );
-				if ( $slot_utc->getTimestamp() >= $now->getTimestamp() && ! self::overlaps_busy( $slot_utc, $duration, $busy ) ) {
-					$end_utc = ( clone $slot_end )->setTimezone( $utc );
-					$slots[] = array(
-						'start_local' => $slot->format( 'Y-m-d H:i' ),
-						'end_local'   => $slot_end->format( 'Y-m-d H:i' ),
-						'start_utc'   => $slot_utc->format( 'Y-m-d\TH:i:s\Z' ),
-						'end_utc'     => $end_utc->format( 'Y-m-d\TH:i:s\Z' ),
-					);
-				}
-				$slot->modify( '+' . self::GRID_MIN . ' minutes' );
 			}
 		}
 		return $slots;
@@ -120,17 +115,17 @@ class Zsch_Suggest {
 	 * INTERNAL
 	 * =================================================================== */
 
-	/** Gather busy intervals [ [start_ts,end_ts], … ] from the three local reads. */
-	private static function gather_busy( int $actor, int $owner, string $win_start_s, string $win_end_s ): array {
+	/** Gather busy intervals [ [start_ts,end_ts], … ] from the local reads. */
+	private static function gather_busy( int $owner, string $win_start_s, string $win_end_s ): array {
 		$intervals = array();
 
-		// 1) The owner's own appointments (local).
-		if ( class_exists( 'ZSCH_Appointments' ) && is_callable( array( 'ZSCH_Appointments', 'query' ) ) ) {
-			$rows = ZSCH_Appointments::query( $actor, $win_start_s, $win_end_s, array( 'scope' => 'all', 'owner_id' => $owner ) );
-			foreach ( (array) $rows as $r ) {
-				$s = self::iso_to_ts( (string) ( $r['start_utc'] ?? '' ) );
-				$e = self::iso_to_ts( (string) ( $r['end_utc'] ?? '' ) );
-				if ( $s && $e && 'free' !== (string) ( $r['busy_status'] ?? 'busy' ) ) {
+		// 1) Appointments the owner has or is on (local). A colleague's visit on the
+		//    shared calendar does not make the owner busy.
+		if ( class_exists( 'ZSCH_Appointments' ) && is_callable( array( 'ZSCH_Appointments', 'busy_rows_for' ) ) ) {
+			foreach ( ZSCH_Appointments::busy_rows_for( array( $owner ), $win_start_s, $win_end_s ) as $r ) {
+				$s = self::mysql_to_ts( (string) ( $r['start_utc'] ?? '' ) ); // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.mysql_DeprecatedRemoved -- a method of this class, not the old mysql extension
+				$e = self::mysql_to_ts( (string) ( $r['end_utc'] ?? '' ) ); // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.mysql_DeprecatedRemoved -- a method of this class, not the old mysql extension
+				if ( $s && $e ) {
 					$intervals[] = array( $s, $e );
 				}
 			}
@@ -145,17 +140,6 @@ class Zsch_Suggest {
 				}
 				$s = self::iso_to_ts( (string) ( $b['start_utc'] ?? '' ) );
 				$e = self::iso_to_ts( (string) ( $b['end_utc'] ?? '' ) );
-				if ( $s && $e ) {
-					$intervals[] = array( $s, $e );
-				}
-			}
-		}
-
-		// 3) Events the owner is a PARTICIPANT of (local).
-		if ( class_exists( 'ZSCH_Participants' ) && is_callable( array( 'ZSCH_Participants', 'busy_for' ) ) ) {
-			foreach ( ZSCH_Participants::busy_for( $owner, $win_start_s, $win_end_s ) as $p ) {
-				$s = self::mysql_to_ts( (string) ( $p['start_utc'] ?? '' ) );
-				$e = self::mysql_to_ts( (string) ( $p['end_utc'] ?? '' ) );
 				if ( $s && $e ) {
 					$intervals[] = array( $s, $e );
 				}
@@ -189,25 +173,33 @@ class Zsch_Suggest {
 		return false;
 	}
 
-	/** Business-hours start/end DateTimes for a given day (in the business tz). */
+	/** The stretches of a given day the business works, each its start and end as DateTimes (in the business tz). */
 	private static function day_bounds( DateTime $day, array $hours, DateTimeZone $zone ): array {
-		list( $sh, $sm ) = self::hm( $hours['start'], 8, 0 );
-		list( $eh, $em ) = self::hm( $hours['end'], 17, 0 );
-		$start = clone $day;
-		$start->setTime( $sh, $sm, 0 );
-		$end = clone $day;
-		$end->setTime( $eh, $em, 0 );
-		return array( $start, $end );
+		$week = ! empty( $hours['week'] );
+		$out  = array();
+		foreach ( $week ? ZDZ_Work_Week::stretches( $hours, (int) $day->format( 'N' ) ) : array( array( $hours['start'], $hours['end'] ) ) as $s ) {
+			list( $sh, $sm ) = self::hm( $s[0], 8, 0 );
+			list( $eh, $em ) = self::hm( $s[1], 17, 0 );
+			$start = clone $day;
+			$start->setTime( $sh, $sm, 0 );
+			$end = clone $day;
+			$end->setTime( $eh, $em, 0 );
+			if ( $week && $end <= $start ) {
+				$end->modify( '+1 day' ); // a stretch of the week may run past midnight
+			}
+			$out[] = array( $start, $end );
+		}
+		return $out;
 	}
 
 	/**
-	 * Business hours — [IDENTITY→profile] via `zsch_business_hours`. Core default
-	 * Mon–Fri 08:00–17:00. Validated so a bad filter value cannot break the walk.
+	 * Business hours: the business's usual hours when it has set them, else
+	 * Mon–Fri 08:00–17:00, then `zsch_business_hours`. Validated so a bad filter value cannot break the walk.
 	 *
-	 * @return array{days:int[],start:string,end:string}
+	 * @return array{days:int[],start:string,end:string,week?:array} `week` where the business filled in its week (ZDZ_Work_Week)
 	 */
 	public static function business_hours(): array {
-		$default = array( 'days' => array( 1, 2, 3, 4, 5 ), 'start' => '08:00', 'end' => '17:00' );
+		$default = self::usual_hours();
 		$h = function_exists( 'apply_filters' ) ? apply_filters( 'zsch_business_hours', $default ) : $default;
 		if ( ! is_array( $h ) ) {
 			return $default;
@@ -224,10 +216,28 @@ class Zsch_Suggest {
 		}
 		$start = self::valid_hm( (string) ( $h['start'] ?? '' ) ) ? (string) $h['start'] : $default['start'];
 		$end   = self::valid_hm( (string) ( $h['end'] ?? '' ) ) ? (string) $h['end'] : $default['end'];
-		return array( 'days' => $days, 'start' => $start, 'end' => $end );
+		$out = array( 'days' => $days, 'start' => $start, 'end' => $end );
+		// Days or times changed beside the week (a filter that only knows those) take the week away.
+		$own = isset( $h['week'] ) ? ZDZ_For_You::sanitize_hours( $out + array( 'week' => $h['week'] ) ) : null;
+		return empty( $own['week'] ) ? $out : $out + array( 'week' => $own['week'] );
 	}
 
-	/** Duration via the existing ZJOB_Scheduler mechanism (no new hardcode). */
+	/**
+	 * The hours the platform keeps for the whole business (ZDZ_For_You), when
+	 * somebody has set them there; else this app's own default.
+	 */
+	private static function usual_hours(): array {
+		$core = array( 'days' => array( 1, 2, 3, 4, 5 ), 'start' => '08:00', 'end' => '17:00' );
+		if ( ! class_exists( 'ZDZ_For_You' ) || ! is_callable( array( 'ZDZ_For_You', 'default_hours' ) ) || ! is_callable( array( 'ZDZ_For_You', 'sanitize_hours' ) ) ) {
+			return $core;
+		}
+		$own = ZDZ_For_You::default_hours();
+		$set = null !== ZDZ_For_You::sanitize_hours( function_exists( 'get_option' ) ? get_option( ZDZ_For_You::OPT_HOURS, null ) : null )
+			|| ZDZ_For_You::CORE_HOURS !== $own;   // stored, or set by the filter of the same name
+		return $set ? array_intersect_key( $own, array( 'days' => 1, 'start' => 1, 'end' => 1, 'week' => 1 ) ) : $core;
+	}
+
+	/** How long a visit usually takes: Jobs' answer. */
 	private static function default_duration_min(): int {
 		if ( class_exists( 'ZJOB_Scheduler' ) && is_callable( array( 'ZJOB_Scheduler', 'default_duration_min' ) ) ) {
 			$d = (int) ZJOB_Scheduler::default_duration_min();

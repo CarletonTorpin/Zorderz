@@ -29,7 +29,6 @@
  * "nothing to assert" instead of failing — a check that cries wolf on a change
  * in the law would be switched off, and then it protects nothing.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -353,7 +352,7 @@ class ZSCH_Tzdata {
 			$local = gmdate( 'Y-m-d H:i:s', $wall );
 			$want  = $wall - $gap['before'];                        // resolved at the PRE-gap offset
 			$res = self::resolve( $local, $tz );
-			$got = $res ? $res->getTimestamp() : null;
+			$got = $res ? (int) $res->format( 'U' ) : null;   // getTimestamp() reads the wall clock again on PHP 8.0
 			$checks[] = array(
 				'name'   => 'spring-forward gap uses the pre-gap offset',
 				'status' => ( $got === $want ) ? 'pass' : 'fail',
@@ -380,7 +379,7 @@ class ZSCH_Tzdata {
 			$local = gmdate( 'Y-m-d H:i:s', $wall );
 			$want  = $wall - $ovl['before'];                        // the FIRST of the two instants
 			$res = self::resolve( $local, $tz );
-			$got = $res ? $res->getTimestamp() : null;
+			$got = $res ? (int) $res->format( 'U' ) : null;   // getTimestamp() reads the wall clock again on PHP 8.0
 			$checks[] = array(
 				'name'   => 'fall-back overlap resolves to the first occurrence',
 				'status' => ( $got === $want ) ? 'pass' : 'fail',

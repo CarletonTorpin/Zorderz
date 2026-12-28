@@ -1,177 +1,72 @@
 <?php
 /**
  * Module: Zorderz - Knowledge
- * Description: Company-wide document repository with AI indexing. Upload documents;
- *   an assistant extracts structured knowledge that is searchable across the
- *   platform. Optional per-document visibility, party-siloed transcripts, and a
- *   runtime pricing-authority context feed for the platform assistant. Ships
- *   EMPTY: no company facts, no product corpus, no seeded categories.
- * Version:     1.8.1
+ * Description: The business's documents in one place. Upload, scan, paste, or email a document in: the Ai gives it a
+ *   title, a category, and a summary, and its whole text becomes searchable, here and in the chat. A document is for all
+ *   employees, for administrators, Private (never read by an Ai, stored encrypted), or a private transcript that only the
+ *   people who speak in it can open.
+ * Version:     1.10.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: zorderz
  * Requires PHP: 8.0
  *
- * This is a bundled app module (loaded by zorderz-apps.php), not a standalone
- * plugin. It registers with the theme through the `zdz_register_apps` filter on
- * after_setup_theme and declines cleanly when the theme is absent. Identity
- * (business name / industry / login route), AI credentials and model come from
- * the theme's Core services (ZDZ_Business_Profile, ZDZ_Core_Settings,
- * ZDZ_Core_Poe) — nothing about any one business is hardcoded.
+ * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin. It registers with the theme through
+ * the `zdz_register_apps` filter on after_setup_theme and declines cleanly when the theme is absent. The business's name,
+ * trade, and sign-in page, and the Ai's key and model, come from the theme (ZDZ_Business_Profile, ZDZ_Core_Settings,
+ * ZDZ_LLM_Road, the Model Registry's slot `knowledge`).
  *
- * SECURITY POSTURE (uploads): the AUTHENTICATED /vault/{slug} route is the
- * PRIMARY access control — it enforces login + the app-access grant + the
- * per-document visibility ACL before streaming a byte. The physical store also
- * carries a deny-all .htaccess (Apache) and web.config (IIS) as defence-in-depth,
- * but .htaccess is inert on nginx and is never the guarantee;
- * zkv_vault_protection_report() raises a loud admin health warning when the web
- * server cannot honour the file-level rule. Activation writes SCHEMA ONLY —
- * no categories, facts or product keywords are seeded, and upgrades never insert
- * business rows.
+ * FILES. Stored in uploads/zkv-vault (or ZKV_PRIVATE_DIR) under names of 32 random characters (ZKV_File_Names); the name a
+ * person sees is the document's. They are served only through /vault/{slug}, which asks for a sign-in, the app, and the
+ * right to open that document before it sends a byte. The folder also carries a deny-all .htaccess and web.config; a server
+ * that reads neither (nginx) is covered by the route and the random names (zkv_vault_protection_report()). /vault/{slug}
+ * itself is a readable page (ZKV_Viewer); the file is ?raw=1, and &dl=1 downloads it.
  *
+ * WHO MAY OPEN WHAT. ZKV_ACL is the one rule every query uses, in two modes: view (lists, search, the file) and chat
+ * (which never takes a share into account). Other apps ask through the zdz_vault_* filters (ZKV_Files).
  *
- *   PRIVATE DOCUMENTS (ZKV_Private, column is_private) — a switch per document, off by
- *     default. A Private document is never sent to any Ai service (no title suggestion, no
- *     index, no page images, never another upload's category context, never chat); its file
- *     is stored encrypted (libsodium secretstream) with no plain copy (no media attachment,
- *     no image sizes, no extracted text); it is found by its title and the Context the person
- *     typed. One data key, wrapped by keys derived from the site's own secret keys in
- *     wp-config.php (or ZKV_PRIVATE_KEK); a recovery code, shown only to administrators and
- *     logged on every showing, unlocks it if those keys are ever reset. Fails closed.
- *   OUTSIDE LINKS (ZKV_Ext_Links, table zkv_ext_links) — /vault/l/<token>, no sign-in, for
- *     a fixed number of days (14 or 30 by default, filter zkv_ext_link_days); only the
- *     token's hash is stored; every request re-checks the link and the maker's right to share.
- *   ONE ACCESS CHECK FOR OTHER APPS (ZKV_Files) — the zdz_vault_find_for_user,
- *     zdz_vault_file_for_user, zdz_vault_file_bytes and zdz_vault_outside_link filters.
- *   UNGUESSABLE FILE NAMES (ZKV_File_Names) — every stored file is 32 random hex characters
- *     plus its extension; files from earlier versions are renamed in place in small batches,
- *     each rename recorded first so nothing loses its file.
- *   VIEWER (ZKV_Viewer) — /vault/{slug} is a readable page (PDFs drawn page by page with the
- *     bundled pdf.js, images and video inline, other files as their extracted text); the file
- *     itself is ?raw=1 (&dl=1 downloads). The page sends a Content-Security-Policy with a
- *     per-request nonce. A signed-out visit remembers the document (ZDZ_Login_Next).
- *   A person's title and category are theirs (title_locked / category_locked): the index
- *     no longer replaces them; Rename and change category in the detail view.
- *   pdftotext runs from one helper (fixed paths first, no shell lookup).
- *   The Ai gateway key reads the platform credential first; while it, or the mail-in
- *     Microsoft 365 app, is managed on Zorderz → Credentials, the settings screens show a
- *     note instead of the fields. The model comes from the Model Registry (slot `knowledge`,
- *     roster `zdz_model_choices`): no model name is written into this app.
+ * PRIVATE DOCUMENTS (ZKV_Private, column is_private), a switch per document, off by default. Never sent to any Ai: no
+ * title suggestion, no index, no page images, never in the chat. The file is stored encrypted, with no plain copy, and is
+ * found by its title and the Context the person typed. The key is wrapped by the site's own secret keys in wp-config.php
+ * (or ZKV_PRIVATE_KEK); a recovery code, shown only to administrators and logged on every showing, unlocks it if those
+ * keys are ever reset. Fails closed.
  *
- * v1.7.1 (fresh-install schema + chat wiring):
- *   SCHEMA SELF-HEAL — the zkv_documents CREATE TABLE now declares
- *     is_pricing_authority and transcript_status (plus their indexes) directly, so
- *     dbDelta adds them on every activation/upgrade. Before this they existed ONLY
- *     in the version-gated migration, which a fresh install at the current version
- *     (or an upgrade whose request died after the version bump but before the ALTERs)
- *     skips — leaving every document insert (upload, chat-upload, paste, email-in)
- *     failing with "Failed to create document record." The migration block is kept
- *     as-is for older installs and simply no-ops once the columns exist.
- *   CHAT BRIDGE — the analytics/Chat assistant reads its per-turn data context from
- *     the neutral `zdz_analytics_data_context` filter (ships empty). This app now
- *     hooks that filter and feeds it the ACL-scoped ZKV_ZANA_Bridge inventory +
- *     matched content, so an indexed, permitted vault document is answerable in chat.
+ * PRIVATE TRANSCRIPTS (ZKV_Transcript, visibility 'transcript_private'). Open only to the uploader and to the people who speak in
+ * them. An administrator who is neither sees nothing, not even that it exists.
+ *   - Only the uploader makes one: the "Private transcript" choice, or [transcript] in an email's subject. The Ai may only
+ *     suggest it, in the administrators' queue; the document stays an ordinary one until somebody confirms.
+ *   - The speakers found are proposed to the uploader, who confirms who may see it. Nobody else is let in
+ *     before that.
+ *   - With no speaker matched to an account it waits in the queue, which shows the file's name, the speakers' labels, and
+ *     one line around each, never the text.
+ *   - Somebody who speaks in it may share it, whole or as chosen lines, for reading only, with an end date if they like,
+ *     and stop it. Chosen lines are stored as their own text, so what was left out is not in the copy. A share is never
+ *     part of the chat. /vault/shared lists what was shared with a person, with or without the Knowledge app.
  *
- * v1.6.0: identifiers under the zkv/ZKV prefix; REST under the single
- *   ZDZ_REST_NS namespace; proprietary licence → GPL-2.0-or-later; product-name
- *   literals → the settings-driven `zkv_product_keywords` list (density-scoring
- *   mechanics unchanged); indexer/classifier prompts assembled at runtime from
- *   ZDZ_Business_Profile with no typed company/product; route-level auth made
- *   the documented primary gate + a health warning for .htaccess-only hosts;
- *   login route read from settings. Prior behaviour preserved.
+ * OUTSIDE LINKS (ZKV_Ext_Links): /vault/l/<token>, no sign-in, for a set number of days (filter zkv_ext_link_days). Only
+ * the token's hash is stored, and every request checks the link and its maker's right to share again.
  *
- * v1.5.2 (FIELD-REVIEW FIXES — KV1/KV2/KV3):
- *   KV1 SCOPED TRANSCRIPT ACCESS — a named party or the holder of an active
- *     whole-document share can now OPEN a transcript shared with them even if
- *     they lack the coarse `knowledge-vault` app grant (the unlisted-recipient bug: sharing
- *     used to be a silent failure — the card called the recipient a party but the serve
- *     gate 404'd him, and share-create refused him outright). The bypass is
- *     limited to transcript docs the ACL already admits and grants NO reach into
- *     the general vault (normal docs still require the app grant; dashboard and
- *     search stay coarse-gated). New coarse-grant-free "/vault/shared" landing
- *     page lists every transcript/excerpt shared with a user.
- *   KV2 EXPLICIT-BY-DEFAULT SHARING — an opt-in private transcript no longer
- *     auto-grants its detected parties. Detection now stages them as SUGGESTIONS
- *     (status 'pending_confirm') and the uploader must confirm who may see it
- *     before anyone is granted. Nothing is shared until the uploader confirms.
- *   KV3 PRICING-DOC GATING — a document becomes a pricing authority ONLY when it
- *     is in a designated pricing folder (category 'pricing-documents', filter
- *     `zkv_pricing_category_slugs`) AND explicitly enabled. Uploads never
- *     auto-flag pricing. Admin review/clear endpoints added for existing entries.
- *   No change to the ZKV_ACL predicate (the 0%-cross-over core) or the schema
- *     shape; transcript_status gains the 'pending_confirm' lifecycle value.
+ * PRICE SOURCES. An administrator may mark a document as a price source; the chat then reads its price tables first
+ * (ZKV_Bridge, ZKV_ZANA_Bridge). Uploading never marks one.
  *
- * v1.5.1 (MODEL MODERNIZATION): the indexer was offering retired/old LLM handles.
- *   The AI Model picker (both settings screens) moves Gemini-2.5-Flash → Gemini-3.6-
- *   Flash and Claude-Opus-4.6 → Claude-Opus-4.8 (Gemini-3.1-Pro + Claude-Sonnet-4.6
- *   unchanged). ZKV_Dashboard::poe_query() gains an alias map so a STORED
- *   zkv_ai_model carrying an old handle (Gemini-2.5-/3-/3.5-Flash, Gemini-3-Pro,
- *   Opus-4.6/4.7, Sonnet-4.5, GPT-5.2) falls forward to a live model without
- *   re-saving settings. poe_query sends no reasoning params, so no thinking_budget/
- *   family concern here. Indexing/schema behavior otherwise unchanged from:
+ * EMAIL-IN (ZKV_Mailbox, ZKV_Email_Ingest). Staff forward an email to the mailbox the administrator set; every few minutes
+ * it is read and filed. Replies to a direct message that arrive in the same mailbox are handed to Messages first.
  *
- * v1.5.0 (PRIVATE TRANSCRIPTS — party-siloed documents, 0% cross-over):
- *   A transcript document is readable ONLY by the WP users who are its named
- *   speaking parties — everywhere at once: vault list/search, /vault/{slug},
- *   preview chips, AND the assistant's retrieval context. Admins/owners who are
- *   not parties see nothing (silent 404 / absent — a person reads only their own; fail closed).
- *
- *   Mechanics (see ZKV_ACL):
- *   - visibility = 'transcript_private' + wp_zkv_doc_parties ACL keyed on WP
- *     user IDs. One authoritative predicate, two modes: sql_where_chat()
- *     (party-only — the Analytics bridge uses this) and sql_where_view() (party OR
- *     active whole-doc share — REST/dashboard/serve use this). Placeholder-free
- *     fragments (hard-cast ints) so they compose with the existing prepared AND
- *     unprepared query styles without double-prepare breakage.
- *   - Every legacy query filters visibility='all_employees', so a transcript
- *     is invisible-by-default to any path not explicitly ACL-routed
- *     (fails toward hiding, never exposing).
- *   - Detection is OPT-IN: the uploader's "Private transcript" choice (or an
- *     email subject [transcript] tag) is the only auto-privatize trigger. AI
- *     detection only files a suggestion in the admin queue; the doc stays a
- *     normal visible document until an admin confirms — a mis-detect can never
- *     silently vanish a normal document from its own uploader.
- *   - Zero resolved parties → transcript_status='latent': retained, dark,
- *     listed in the admin queue (metadata + speaker labels + ±1 line context
- *     only — never the body) until an admin binds the confirmed real person.
- *   - Party-initiated sharing: view-only, no re-share, optional expiry,
- *     revocable. Whole-doc shares unlock the normal view surfaces; excerpt
- *     shares are MATERIALIZED (only the shared lines are stored/served from
- *     wp_zkv_doc_shares.excerpt_text — redacted text is byte-absent, never
- *     CSS-masked). Shares never reach chat (chat predicate is party-only).
- *   - Line rendition (wp_zkv_transcript_lines) stored at transcript ingest:
- *     the stable, non-overlapping coordinate system excerpt selection and the
- *     admin queue's ±1-line context read from (chunks overlap; lines don't).
- *   - Closes a pre-existing leak in the same pass: ZKV_ZANA_Bridge previously
- *     applied NO visibility filter, so admin_only chunk text could reach any
- *     user's the assistant context. All bridge queries are now ACL-scoped, and the
- *     shared inventory transient is tier-keyed (admin/staff) + transcript-free.
- *
- * v1.4.1 (shared-mailbox coordination for the messaging DM-reply bridge):
- *   The mailbox poller now (a) selects toRecipients/ccRecipients so a
- *   consumer can see the delivery address, and (b) hands a DM-reply email off to
- *   Zorderz Internal Messaging (ZIM_Email_Reply) BEFORE turning it into a vault
- *   document. A message addressed to <mailbox>+dm-<token>@… (or carrying an in-body DM
- *   token) is posted back into the DM and filed as "Vault Processed"; an
- *   unroutable one is filed under "Messaging Failed". This keeps the vault as the
- *   single reader of the shared mailbox (no two-poller race). No behaviour change
- *   for ordinary forwarded-document mail; no DB migration.
+ * THE BUSINESS'S OWN WORDS come from its Identity Pack, knowledge.yml `documents` (ZKV_Pack): its categories, its product
+ * names, its words for a price, and the categories a price source must be filed in. Without a pack there are none of them.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 /**
- * Safe response headers for serving a stored knowledge file (shared by both file-serve routes,
- * so the allowlist cannot drift between two copies). Defense in depth so a future upload
- * allowlist slip cannot become stored XSS: send X-Content-Type-Options: nosniff always, and
- * Content-Disposition: inline ONLY for a small allowlist of types safe to render in the site's
- * own origin (raster images, PDF, plain text). Everything else, including any scriptable type
- * (SVG, HTML, XML), is sent as an attachment so the browser downloads it instead of executing
- * it in-origin. This is a no-op for the file types the vault serves today; it only changes
- * behavior if a scriptable type is ever allowed into the upload allowlist.
+ * Safe response headers for serving a stored file, shared by both routes that serve one: X-Content-Type-Options: nosniff
+ * always, and Content-Disposition: inline ONLY for the few types that are safe to show in the site's own origin (raster
+ * images, PDF, plain text). Every other type, one that can carry a script above all (SVG, HTML, XML), is sent as an
+ * attachment, so the browser downloads it instead of running it.
  */
 if ( ! function_exists( 'zkv_safe_disposition' ) ) {
 	function zkv_safe_disposition( string $mime ): string {
@@ -190,76 +85,61 @@ if ( ! function_exists( 'zkv_serve_file_headers' ) ) {
 	}
 }
 
-define( 'ZKV_VERSION', '1.8.1' );
+define( 'ZKV_VERSION', '1.10.1' );
 define( 'ZKV_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZKV_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZKV_NONCE', 'zkv_nonce' );
-define( 'ZKV_MAX_UPLOAD_BYTES', 50 * 1024 * 1024 );
+if ( ! defined( 'ZKV_MAX_UPLOAD_BYTES' ) ) {
+	define( 'ZKV_MAX_UPLOAD_BYTES', 50 * 1024 * 1024 );   // the server's own php.ini limits apply too
+}
 
-// Secure vault storage directory. Files are served ONLY through the
-// authenticated /vault/{slug} route (the primary gate). A deny-all .htaccess /
-// web.config are written here as defence-in-depth, but the route auth — not the
-// web-server file rule — is the guarantee (see zkv_vault_protection_report()).
+// Where the files are. They are served ONLY through the signed-in /vault/{slug} route; the deny-all .htaccess and
+// web.config written there are a second layer (see zkv_vault_protection_report()).
 $zkv_upload_dir = wp_upload_dir();
-// Files live in uploads/zkv-vault (so a host's uploads backup includes them) under random 32-hex
-// names (ZKV_File_Names), so a file can only be fetched by someone who already holds its name.
-// ZKV_PRIVATE_DIR in wp-config.php can move the folder elsewhere. A web-server rule denying
-// /wp-content/uploads/zkv-vault/ is still recommended on hosts that serve static files directly.
-require_once ZKV_PLUGIN_DIR . 'includes/class-zkv-file-names.php';
+// In uploads/zkv-vault, so a host's uploads backup includes them, under random 32-character names (ZKV_File_Names):
+// a file can only be fetched by someone who already holds its name. ZKV_PRIVATE_DIR in wp-config.php can move the folder
+// elsewhere. A web-server rule denying /wp-content/uploads/zkv-vault/ is still recommended on hosts that serve static
+// files directly.
+zdz_app_file( ZKV_PLUGIN_DIR . 'includes/class-zkv-file-names.php' );
 define( 'ZKV_VAULT_DIR', ZKV_File_Names::vault_dir() );
 ZKV_File_Names::boot();
 define( 'ZKV_VAULT_URL', $zkv_upload_dir['baseurl'] . '/zkv-vault' ); // Reference only, NOT for serving
 
 /**
- * Resolve the site's login URL from settings, never a hardcoded slug.
+ * The page people sign in on: WordPress's own wp_login_url(), which the theme points at the business's sign-in page. The
+ * filter `zkv_login_url` has the last word.
  *
- * Order: an explicit `zkv_login_slug` option / `zkv_login_url` filter, else WP
- * core's wp_login_url() — which the Zorderz theme already filters to the tenant's
- * configured login page. This is why no route here types '/login/'.
- *
- * @param string $redirect Optional post-login redirect target.
+ * @param string $redirect Where to go after signing in ('' for nowhere in particular).
  * @return string
  */
 function zkv_login_url( $redirect = '' ) {
-	$slug = trim( (string) get_option( 'zkv_login_slug', '' ) );
-	if ( '' !== $slug ) {
-		$url = home_url( '/' . trim( $slug, '/' ) . '/' );
-		if ( '' !== $redirect ) {
-			$url = add_query_arg( 'redirect_to', rawurlencode( $redirect ), $url );
-		}
-	} else {
-		$url = wp_login_url( $redirect );
-	}
+	$url = wp_login_url( $redirect );
 	/**
-	 * Filter the vault's login URL. Lets the platform (or an Item/Identity pack)
-	 * override the login route without this module knowing the slug.
+	 * The address people sign in on, for the Knowledge app.
 	 */
 	return (string) apply_filters( 'zkv_login_url', $url, $redirect );
 }
 
 /**
- * The product / brand keyword list used to (a) recognise a pricing-lookup query
- * and (b) rescue product-line pricing tables from dense PDF grids.
+ * Words that say a question is about a price: these, and the business's own (its price words and its product names).
+ * A question with one of them reads the price sources first (ZKV_ZANA_Bridge::get_context()). Filter
+ * `zkv_pricing_keywords`.
  *
- * CORE SHIPS ONLY GENERIC, TRADE-NEUTRAL PRICING CUES. A business's own
- * product/brand tokens arrive as its data via the
- * `zkv_product_keywords` option, or from the future Item Engine through the
- * `zkv_product_keywords` filter — a documented seam with a graceful empty
- * default. The density-scoring mechanics that consume this list are unchanged.
- *
- * @return string[] lowercase keywords (generic base + tenant/custom tokens)
+ * @return string[] lower case
  */
 function zkv_pricing_keywords() {
-	$base = array( 'price', 'pricing', 'cost', 'charge', 'how much', 'msrp', 'retail', 'quote', 'rate', 'fee', 'product book' );
-	return array_values( array_unique( array_merge( $base, zkv_product_keywords() ) ) );
+	$base  = array( 'price', 'pricing', 'cost', 'charge', 'how much', 'msrp', 'retail', 'quote', 'rate', 'fee' );
+	$words = array_merge( $base, class_exists( 'ZKV_Pack' ) ? ZKV_Pack::words( 'price_words' ) : array(), zkv_product_keywords() );
+	$words = apply_filters( 'zkv_pricing_keywords', array_values( array_unique( $words ) ) );
+	return array_values( array_filter( array_map( 'strtolower', array_map( 'strval', is_array( $words ) ? $words : array() ) ) ) );
 }
 
 /**
- * The tenant's product / brand tokens only (no generic pricing words). These
- * drive the product-line coverage boost in the density scorer and OCR-spaced
- * matching. Core default is EMPTY — bind the Item Engine here when it lands.
+ * The business's own product and brand names, in lower case: none until its Identity Pack (knowledge.yml
+ * documents.product_words) or the filter `zkv_product_keywords` gives them. They find the pages of a price source that
+ * name a product.
  *
- * @return string[] lowercase tokens
+ * @return string[]
  */
 function zkv_product_keywords() {
 	$custom = get_option( 'zkv_product_keywords', array() );
@@ -271,14 +151,16 @@ function zkv_product_keywords() {
 	return array_values( array_unique( array_filter( $custom ) ) );
 }
 
+/** The paper a scan is laid out on, 'letter' or 'a4': the Business Profile's paper size, which follows the country until one is chosen. */
+function zkv_paper(): string {
+	return class_exists( 'ZDZ_Business_Profile_Paper' ) ? ZDZ_Business_Profile_Paper::size() : 'letter';
+}
+
 /**
- * A one-line business descriptor for AI prompts, assembled at runtime from the
- * Business Profile — never a typed company/industry/place. Used by the indexer
- * and classifier so a prompt reads e.g. "You are a document indexer for
- * {name}, a {industry} business." with no company baked into the code. Falls
- * back to a neutral phrase when the profile is empty (the shipped default).
+ * Who the document questions to the Ai are asked for, from the Business Profile: "Example Co, a garden care business",
+ * or "the business" while the profile is empty.
  *
- * @return string e.g. "Acme Co, a field-service business" or "the business"
+ * @return string
  */
 function zkv_business_descriptor() {
 	if ( ! class_exists( 'ZDZ_Business_Profile' ) ) {
@@ -293,16 +175,12 @@ function zkv_business_descriptor() {
 }
 
 /**
- * Does the given user have access to the vault?
- * Dual capability check — matches the platform app-access pattern.
+ * May this person use the Knowledge app?
  */
 function zkv_user_has_access( $user_id = null ) {
 	$uid = ( $user_id && (int) $user_id > 0 ) ? (int) $user_id : get_current_user_id();
 	if ( ! $uid ) { return false; }
-	// Gate on REAL app-access to 'knowledge-vault' rather than the blanket
-	// zdz_access_app cap (which every role, including the shared kiosk, holds).
-	// Delegates to the theme's canonical helper when present; legacy dual-cap
-	// fallback on an older theme.
+	// The platform's own answer: does this account hold the app? The capability test below is for a theme without it.
 	if ( is_callable( array( 'ZDZ_Plugin_API', 'user_can_access_app' ) ) ) {
 		return ZDZ_Plugin_API::user_can_access_app( $uid, 'knowledge-vault' );
 	}
@@ -310,9 +188,7 @@ function zkv_user_has_access( $user_id = null ) {
 }
 
 /**
- * Generate a pretty, authenticated URL for a vault document.
- * Format: {home_url}/vault/{slug} — derived from site config, never a hardcoded
- * host. Protected by the theme's template_redirect login gate + the serve ACL.
+ * The address of a document: {home_url}/vault/{slug}. The route asks for a sign-in and the right to open it.
  *
  * @param int    $document_id
  * @param string $slug Optional — if known, avoids a DB lookup.
@@ -334,7 +210,7 @@ function zkv_secure_url( $document_id, $slug = '' ) {
 
 /**
  * Generate a unique slug for a vault document.
- * Uses the AI-generated title, falls back to filename.
+ * Uses the Ai-generated title, falls back to filename.
  * Appends doc ID if there's a collision.
  */
 function zkv_generate_slug( $title, $document_id ) {
@@ -357,6 +233,20 @@ function zkv_generate_slug( $title, $document_id ) {
 		$slug .= '-' . $document_id;
 	}
 	return $slug;
+}
+
+/**
+ * Add a FULLTEXT index where the table has none by that name. Activation runs again on every update, and asking for an
+ * index that is there is an error. A server that cannot make one says so quietly.
+ */
+function zkv_ensure_fulltext( string $table, string $name, string $column ): void {
+	global $wpdb;
+	if ( $wpdb->get_results( $wpdb->prepare( "SHOW INDEX FROM {$table} WHERE Key_name = %s", $name ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is $wpdb->prefix plus a fixed name
+		return;
+	}
+	$quiet = $wpdb->suppress_errors( true );
+	$wpdb->query( "ALTER TABLE {$table} ADD FULLTEXT {$name} ({$column})" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- fixed names of this app's own table, index and column
+	$wpdb->suppress_errors( $quiet );
 }
 
 // ── Activation ─────────────────────────────────────────────────────
@@ -392,8 +282,9 @@ function zkv_activate() {
 		category_locked tinyint(1) NOT NULL DEFAULT 0,
 		is_pricing_authority tinyint(1) NOT NULL DEFAULT 0,
 		transcript_status varchar(24) NOT NULL DEFAULT '',
-		version int unsigned NOT NULL DEFAULT 1,
-		retry_count int unsigned NOT NULL DEFAULT 0,
+		letter varchar(40) NOT NULL DEFAULT '',
+		version int(10) unsigned NOT NULL DEFAULT 1,
+		retry_count int(10) unsigned NOT NULL DEFAULT 0,
 		indexed_at datetime DEFAULT NULL,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		updated_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -406,14 +297,15 @@ function zkv_activate() {
 		KEY idx_private (is_private),
 		KEY idx_visibility (visibility),
 		KEY idx_pricing_authority (is_pricing_authority),
-		KEY idx_transcript_status (transcript_status)
+		KEY idx_transcript_status (transcript_status),
+		KEY idx_letter (letter)
 	) {$charset};" );
 
 	$t_idx = $wpdb->prefix . 'zkv_index';
 	dbDelta( "CREATE TABLE {$t_idx} (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 		document_id bigint(20) unsigned NOT NULL,
-		version int unsigned NOT NULL DEFAULT 1,
+		version int(10) unsigned NOT NULL DEFAULT 1,
 		is_current tinyint(1) NOT NULL DEFAULT 1,
 		summary_json longtext NOT NULL,
 		synopsis text NOT NULL,
@@ -422,7 +314,7 @@ function zkv_activate() {
 		document_type varchar(50) NOT NULL DEFAULT 'general',
 		tags varchar(500) DEFAULT NULL,
 		search_text text NOT NULL,
-		tokens_used int unsigned DEFAULT 0,
+		tokens_used int(10) unsigned DEFAULT 0,
 		model_used varchar(50) DEFAULT NULL,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY  (id),
@@ -431,19 +323,16 @@ function zkv_activate() {
 		KEY idx_doc_type (document_type)
 	) {$charset};" );
 
-	// Add FULLTEXT separately — dbDelta doesn't handle it.
-	$wpdb->suppress_errors( true );
-	$wpdb->query( "ALTER TABLE {$t_idx} ADD FULLTEXT idx_search (search_text)" );
-	$wpdb->suppress_errors( false );
+	// FULLTEXT separately: dbDelta doesn't handle it.
+	zkv_ensure_fulltext( $t_idx, 'idx_search', 'search_text' );
 
-	// v1.3.0: Content chunks table — stores raw extracted text in searchable
-	// pieces so FULLTEXT search can hit actual document content, not just
-	// AI-generated summaries. Critical for specific lookups like pricing.
+	// The whole text of a document in searchable pieces, so that search reaches its words and not only the Ai's summary:
+	// a price, a dimension, a part number.
 	$t_chunks = $wpdb->prefix . 'zkv_chunks';
 	dbDelta( "CREATE TABLE {$t_chunks} (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 		document_id bigint(20) unsigned NOT NULL,
-		chunk_index int unsigned NOT NULL DEFAULT 0,
+		chunk_index int(10) unsigned NOT NULL DEFAULT 0,
 		chunk_text mediumtext NOT NULL,
 		search_text mediumtext NOT NULL,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -452,9 +341,7 @@ function zkv_activate() {
 		KEY idx_chunk_order (document_id, chunk_index)
 	) {$charset};" );
 
-	$wpdb->suppress_errors( true );
-	$wpdb->query( "ALTER TABLE {$t_chunks} ADD FULLTEXT idx_chunk_search (search_text)" );
-	$wpdb->suppress_errors( false );
+	zkv_ensure_fulltext( $t_chunks, 'idx_chunk_search', 'search_text' );
 
 	$t_cats = $wpdb->prefix . 'zkv_categories';
 	dbDelta( "CREATE TABLE {$t_cats} (
@@ -462,17 +349,15 @@ function zkv_activate() {
 		slug varchar(100) NOT NULL,
 		label varchar(200) NOT NULL,
 		description text DEFAULT NULL,
-		sort_order int NOT NULL DEFAULT 100,
+		sort_order int(11) NOT NULL DEFAULT 100,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY  (id),
 		UNIQUE KEY idx_slug (slug)
 	) {$charset};" );
 
-	// ── v1.5.0: Private-transcript tables ─────────────────────────
-	// wp_zkv_doc_parties — THE transcript ACL. One row per (document, party).
-	// Party identity is a WP user ID — never a name string. The access check is
-	// "does a row exist for (doc, uid)?" — nothing else. speaker_label and
-	// match_method are provenance/UI only and are never consulted by the gate.
+	// Private transcripts.
+	// zkv_doc_parties: who speaks in it, one row per document and person, by account id and never by name. The access rule
+	// asks only whether the row exists; speaker_label and match_method are for the screen and the log.
 	$t_parties = $wpdb->prefix . 'zkv_doc_parties';
 	dbDelta( "CREATE TABLE {$t_parties} (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -487,16 +372,10 @@ function zkv_activate() {
 		KEY idx_document (document_id)
 	) {$charset};" );
 
-	// wp_zkv_doc_shares — party-initiated, view-only grants. Two kinds:
-	// scope='whole' (recipient may open/read the full doc through the normal
-	// view surfaces) and scope='excerpt' (recipient is served ONLY the
-	// materialized excerpt_text stored on this row — the original file/chunks
-	// are never fetched into their request; redacted text is byte-absent).
-	// "Active" everywhere = revoked_at IS NULL AND (expires_at IS NULL OR
-	// expires_at > now). Re-checked on every read — nothing outlives a revoke.
-	// Shares are NEVER consulted by the chat predicate (a share lends a view,
-	// not a chat seat) and a recipient is not a party, so re-share is
-	// structurally impossible (only parties may create shares).
+	// zkv_doc_shares: what a speaker shared, for reading only. scope 'whole': the person may open the document. scope
+	// 'excerpt': they are sent ONLY the excerpt_text stored on this row; the document itself is never read for them.
+	// Active means not revoked and not past expires_at, checked on every read. The chat never looks here, and somebody a
+	// document was shared with cannot share it on (only a speaker can).
 	$t_shares = $wpdb->prefix . 'zkv_doc_shares';
 	dbDelta( "CREATE TABLE {$t_shares} (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -515,20 +394,16 @@ function zkv_activate() {
 		KEY idx_document (document_id),
 		KEY idx_live (shared_with, document_id)
 	) {$charset};" );
-	// NOTE (P3): excerpt_text has NO FULLTEXT index and never feeds
-	// search/context/chat — an excerpt is render-only to its recipient.
+	// excerpt_text has no FULLTEXT index and is never searched or given to the chat: it is shown to its reader only.
 
-	// wp_zkv_transcript_lines — the normalized line rendition of a transcript,
-	// materialized once at transcript ingest. This is the stable coordinate
-	// system for excerpt selection (chunks overlap at 2000/200 and are NOT
-	// selectable units) and the ±1-line context source for the admin queue.
-	// Deliberately NO FULLTEXT index — lines are never searchable; all search
-	// runs against the ACL-gated index/chunk tables.
+	// zkv_transcript_lines: the transcript line by line, made once when it is filed. Lines are what an excerpt is chosen
+	// from and what the queue shows around a label (the pieces in zkv_chunks overlap, so they cannot be chosen). Never
+	// searched: no FULLTEXT index.
 	$t_lines = $wpdb->prefix . 'zkv_transcript_lines';
 	dbDelta( "CREATE TABLE {$t_lines} (
 		id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 		document_id bigint(20) unsigned NOT NULL,
-		line_no int unsigned NOT NULL DEFAULT 0,
+		line_no int(10) unsigned NOT NULL DEFAULT 0,
 		speaker varchar(190) NOT NULL DEFAULT '',
 		line_text text,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -539,7 +414,7 @@ function zkv_activate() {
 
 	// Outside links (ZKV_Ext_Links) - token hash only.
 	if ( class_exists( 'ZKV_Ext_Links' ) || file_exists( ZKV_PLUGIN_DIR . 'includes/class-zkv-ext-links.php' ) ) {
-		require_once ZKV_PLUGIN_DIR . 'includes/class-zkv-ext-links.php';
+		zdz_app_file( ZKV_PLUGIN_DIR . 'includes/class-zkv-ext-links.php' );
 		dbDelta( ZKV_Ext_Links::schema( $charset ) );
 	}
 
@@ -550,7 +425,7 @@ function zkv_activate() {
 		action varchar(30) NOT NULL,
 		document_id bigint(20) unsigned DEFAULT NULL,
 		search_query varchar(500) DEFAULT NULL,
-		results_count int unsigned DEFAULT NULL,
+		results_count int(10) unsigned DEFAULT NULL,
 		context varchar(50) DEFAULT NULL,
 		created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY  (id),
@@ -558,20 +433,9 @@ function zkv_activate() {
 		KEY idx_created (created_at)
 	) {$charset};" );
 
-	// Categories: Core ships EMPTY (defaults/categories.json is []). seed_defaults()
-	// runs once on first activation and inserts whatever that file holds — for the
-	// public distribution, nothing. A tenant creates its own categories, or an
-	// Identity/knowledge pack imports them under consent. No trade-shaped defaults,
-	// and NO category is ever re-inserted on upgrade (see zkv_maybe_upgrade).
-	require_once ZKV_PLUGIN_DIR . 'includes/class-zkv-categories.php';
-	$cat_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}zkv_categories" );
-	if ( $cat_count === 0 ) {
-		ZKV_Categories::seed_defaults();
-	}
 
 	// ── Create secure vault storage directory ──
-	// The authenticated /vault/{slug} route is the primary access control. This
-	// writes deny-all web-server rules (.htaccess / web.config) as defence-in-depth.
+	// The /vault/{slug} route is what guards a file; the rules written here are a second layer.
 	zkv_create_secure_vault_dir();
 
 	// Flag for rewrite rules flush on next init (can't flush during activation).
@@ -581,20 +445,10 @@ function zkv_activate() {
 }
 
 /**
- * Create the vault storage directory and write DEFENCE-IN-DEPTH web-server rules.
- *
- * The PRIMARY control is the authenticated /vault/{slug} route (login + app
- * grant + per-document ACL). These files add a second layer for servers that
- * honour them:
- *   .htaccess   — Apache denies all direct HTTP requests.
- *   web.config  — IIS denies all direct HTTP requests.
- *   index.php   — prevents directory listing on misconfigured servers.
- *   index.html  — prevents listing on servers that ignore index.php.
- *
- * IMPORTANT: nginx (and other non-Apache servers) IGNORE .htaccess, so these
- * files are NOT the guarantee — the route auth is. zkv_vault_protection_report()
- * surfaces a loud admin warning when the server cannot honour a file-level rule.
- * Runs on every activation/upgrade to self-heal if files are deleted.
+ * Create the folder for the files and write the web-server rules that deny it: .htaccess (Apache), web.config (IIS), and
+ * an index.php and index.html against directory listings. A server that reads none of them (nginx) is covered by the
+ * /vault/{slug} route and the files' random names; zkv_vault_protection_report() says when a rule is missing. Runs on
+ * every activation and upgrade, so deleted files come back.
  */
 function zkv_create_secure_vault_dir() {
 	$dir = ZKV_VAULT_DIR;
@@ -633,9 +487,8 @@ function zkv_create_secure_vault_dir() {
 }
 
 /**
- * Report on the vault's layered protection so a misconfiguration is loud, not
- * silent. Route auth is always the primary control; this checks whether the
- * web server can ALSO honour the file-level deny rule.
+ * How well the files are guarded on this server: the route always guards them; this says whether the web server also
+ * honours the deny rule, and warns when that rule should be there and is not.
  *
  * @return array{route_auth:bool,htaccess_present:bool,file_rule_effective:bool,server:string,warn:bool,message:string}
  */
@@ -645,14 +498,10 @@ function zkv_vault_protection_report() {
 	$is_iis    = ( stripos( $server, 'microsoft-iis' ) !== false );
 	$htaccess_present = file_exists( ZKV_VAULT_DIR . '/.htaccess' );
 
-	// A file-level deny is effective only where the server reads .htaccess (Apache/
-	// LiteSpeed) or web.config (IIS). On nginx/unknown we cannot assume it applies.
+	// The deny rule works only where the server reads .htaccess (Apache, LiteSpeed) or web.config (IIS).
 	$file_rule_effective = $is_apache || $is_iis;
 
-	// v1.7.0: vault files are stored under unguessable per-file random subdirectories, so a raw
-	// file URL cannot be guessed even where the server ignores the .htaccess deny (e.g. nginx).
-	// That, plus the authenticated /vault route, is the guarantee — so a non-Apache server is no
-	// longer a security warning, only optional extra hardening.
+	// Without it the route and the random names still guard every file, so that alone is no warning.
 	$report = array(
 		'route_auth'          => true, // always — the serve handler enforces it
 		'htaccess_present'    => $htaccess_present,
@@ -671,8 +520,7 @@ function zkv_vault_protection_report() {
 }
 
 /**
- * Surface the vault-protection warning to admins (loud health check). Only
- * shown to users who can manage options, and only when there is something to fix.
+ * Tell administrators when the deny rule is missing and there is something to do about it.
  */
 add_action( 'admin_notices', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
@@ -696,7 +544,7 @@ register_deactivation_hook( __FILE__, 'zkv_deactivate' );
 
 function zkv_deactivate() {
 	// Don't drop tables — prevent accidental data loss.
-	// v1.4.0: stop the email-in poll (rescheduled automatically on reactivation).
+	// Stop the email-in poll (rescheduled automatically on reactivation).
 	wp_clear_scheduled_hook( 'zkv_mail_poll_event' );
 	wp_clear_scheduled_hook( 'zkv_private_sweep' );
 }
@@ -705,17 +553,10 @@ function zkv_deactivate() {
 add_action( 'plugins_loaded', 'zkv_maybe_upgrade', 5 );
 
 /**
- * Ensure the Knowledge Vault schema is present and current.
- *
- * Runs on every load, independent of the stored DB version, so schema drift
- * self-heals. A version-gated migration cannot fix a column that goes missing
- * while the DB version already equals the plugin version (for example after a
- * staging DB pull from an environment that never had these columns). A missing
- * column here previously fatalled the whole site (a failed query counted or
- * iterated under PHP 8), so this must stay resilient. It is cheap on a healthy
- * install: a short-lived transient plus one sentinel SHOW COLUMNS; it only does
- * real work (ALTER or rebuild) when something is actually missing. SCHEMA ONLY,
- * it never inserts a business row.
+ * Is the schema there and whole? Runs on every load, whatever version is stored: a column can be missing although the
+ * version is current (a database copied from another site), and a query that fails on it would take the page down. It is
+ * cheap on a healthy site (a short-lived transient and one SHOW COLUMNS) and only adds what is missing; it never writes
+ * a row.
  */
 function zkv_ensure_schema() {
 	global $wpdb;
@@ -723,24 +564,24 @@ function zkv_ensure_schema() {
 
 	// Fast path: recently verified and the sentinel column is still present.
 	if ( get_transient( 'zkv_schema_ok' ) ) {
-		$sentinel = $wpdb->get_results( "SHOW COLUMNS FROM {$docs} LIKE 'is_private'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix plus a fixed literal; no input.
-		if ( ! empty( $sentinel ) ) {
+		$sentinel = static function () use ( $wpdb, $docs ) {
+			return ! empty( $wpdb->get_results( "SHOW COLUMNS FROM {$docs} LIKE 'letter'" ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix plus a fixed literal; no input.
+		};
+		if ( function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'knowledge', ZKV_VERSION, $sentinel ) : $sentinel() ) {
 			return;
 		}
-		delete_transient( 'zkv_schema_ok' ); // drift detected; fall through and heal
+		delete_transient( 'zkv_schema_ok' ); // a column is missing: look at all of them
 	}
 
-	// Whole table missing (for example a staging DB refresh): rebuild every table.
+	// The whole table is missing: make every table.
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $docs ) ) !== $docs ) {
 		zkv_activate();
 		set_transient( 'zkv_schema_ok', 1, HOUR_IN_SECONDS );
 		return;
 	}
 
-	// Ensure the columns later versions added exist (self-heal a dropped column).
-	// transcript_status is a lifecycle column ('' normal; 'suggested', 'detected',
-	// 'active', 'latent', 'not_transcript'); the source of truth for "is this a
-	// transcript" stays visibility='transcript_private'.
+	// Add the columns that are missing. transcript_status is where a transcript stands ('' for none, 'suggested', 'detected',
+	// 'pending_confirm', 'active', 'latent', 'not_transcript'); whether a document IS one is visibility='transcript_private'.
 	$columns = array(
 		'is_pricing_authority' => 'ADD COLUMN is_pricing_authority TINYINT(1) NOT NULL DEFAULT 0 AFTER visibility',
 		'transcript_status'    => "ADD COLUMN transcript_status VARCHAR(24) NOT NULL DEFAULT '' AFTER visibility",
@@ -751,6 +592,8 @@ function zkv_ensure_schema() {
 		// A Private document (ZKV_Private) is never sent to an Ai service and its file is
 		// stored encrypted. Every existing document starts ordinary (0).
 		'is_private'           => 'ADD COLUMN is_private TINYINT(1) NOT NULL DEFAULT 0 AFTER visibility',
+		// Which email made a document, and as which of its files (ZKV_Email_Ingest::made_before()). No mark of its content.
+		'letter'               => "ADD COLUMN letter VARCHAR(40) NOT NULL DEFAULT '' AFTER visibility",
 	);
 	foreach ( $columns as $col => $add_sql ) {
 		if ( empty( $wpdb->get_results( "SHOW COLUMNS FROM {$docs} LIKE '{$col}'" ) ) ) {
@@ -764,6 +607,7 @@ function zkv_ensure_schema() {
 		'idx_transcript_status' => 'ADD KEY idx_transcript_status (transcript_status)',
 		'idx_visibility'        => 'ADD KEY idx_visibility (visibility)',
 		'idx_private'           => 'ADD KEY idx_private (is_private)',
+		'idx_letter'            => 'ADD KEY idx_letter (letter)',
 	);
 	foreach ( $indexes as $idx => $add_sql ) {
 		if ( empty( $wpdb->get_results( $wpdb->prepare( "SHOW INDEX FROM {$docs} WHERE Key_name = %s", $idx ) ) ) ) {
@@ -782,22 +626,12 @@ function zkv_maybe_upgrade() {
 		zkv_activate();
 	}
 
-	// Always self-heal the schema, independent of the stored version (see
-	// zkv_ensure_schema). This is the fix for the missing-column 502.
+	// Whatever version is stored (see zkv_ensure_schema).
 	zkv_ensure_schema();
 
 	if ( $needs ) {
-		// v1.3.0+ migration: backfill content chunks for existing indexed docs.
-		// The chunks table was created above by zkv_activate(). Schedule a
-		// background task to extract and store chunks for docs that lack them.
-		if ( version_compare( $db_ver, '1.3.0', '<' ) ) {
-			if ( ! wp_next_scheduled( 'zkv_backfill_chunks' ) ) {
-				wp_schedule_single_event( time() + 30, 'zkv_backfill_chunks' );
-			}
-		}
-		// The /vault/l/<token> route needs the rewrite rules flushed (on init, 99 — replacing
-		// the files never re-runs activation), and the chat's cached Vault blocks may carry titles of
-		// documents that are now Private: drop them once.
+		// The /vault/l/<token> route needs the rewrite rules flushed (replacing the files never runs activation), and the
+		// chat's cached lists may name documents that are Private now: drop them once.
 		if ( version_compare( $db_ver, '1.8.0', '<' ) ) {
 			set_transient( 'zkv_flush_rewrite', '1', 60 );
 			if ( class_exists( 'ZKV_ZANA_Bridge' ) && method_exists( 'ZKV_ZANA_Bridge', 'invalidate_cache' ) ) {
@@ -817,31 +651,37 @@ add_action( 'plugins_loaded', 'zkv_load_includes' );
 function zkv_load_includes() {
 	$dir = ZKV_PLUGIN_DIR . 'includes/';
 	foreach ( glob( $dir . '*.php' ) as $file ) {
-		require_once $file;
+		zdz_app_file( $file );
 	}
+	if ( class_exists( 'ZKV_Categories' ) ) { ZKV_Categories::boot(); }
 	if ( class_exists( 'ZKV_Files' ) ) { ZKV_Files::boot(); } // the access check other apps ask through
+	if ( class_exists( 'ZKV_Ext_Links' ) ) { add_filter( 'zdz_privacy_view_secret_links', array( 'ZKV_Ext_Links', 'secret_links' ) ); }
 }
 
-// Hourly - finish a "make Private" a dying request left, and remove the upload form's abandoned files.
+// The business's own categories and words, from its Identity Pack (knowledge.yml documents).
+add_filter( 'zdz_identity_pack_consumers', array( 'ZKV_Pack', 'register' ) );
+
+// Hourly: finish a "make Private" that a request did not, remove the upload form's abandoned files, and begin a reading
+// again that the server cut off.
 add_action( 'zkv_private_sweep', function () {
 	if ( class_exists( 'ZKV_Private' ) ) { ZKV_Private::sweep(); }
+	if ( class_exists( 'ZKV_Indexer' ) ) { ZKV_Indexer::sweep(); }
 } );
 add_action( 'init', function () {
 	if ( ! wp_next_scheduled( 'zkv_private_sweep' ) ) { wp_schedule_event( time() + 300, 'hourly', 'zkv_private_sweep' ); }
 } );
 
-// Outside links. Priority 1 - before the theme's sign-in gate (10) and the /vault/{slug} handler.
+// Outside links, at priority 1: before the theme's sign-in gate (10) and the /vault/{slug} handler.
 add_action( 'template_redirect', function () {
 	if ( class_exists( 'ZKV_Ext_Links' ) ) { ZKV_Ext_Links::maybe_serve(); }
 }, 1 );
 
-// Install state, not business data: the file-rename bookkeeping (paths on THIS server) and the
-// notes a dying "make Private" or an abandoned upload leave for the hourly sweep never travel
-// in a Company Data export or import. The wrapped Private key does travel: it opens nothing
-// without this site's secret keys or the recovery code, and the recovery code needs it.
+// What says how far this server is, and not what the business knows, never travels in a Company Data file: the record of
+// the files' new names (paths on THIS server) and the notes the hourly sweep works from. The wrapped Private key does
+// travel: it opens nothing without this site's secret keys or the recovery code, and the recovery code needs it.
 add_filter( 'zdz_export_non_portable_option_patterns', function ( $patterns ) {
 	$patterns   = is_array( $patterns ) ? $patterns : array();
-	$patterns[] = '/^zkv_(pend|tmpf)_/';
+	$patterns[] = '/^zkv_(pend|tmpf|parts)_/';
 	$patterns[] = '/^zkv_rename_/';
 	$patterns[] = '/^zkv_renamed_paths$/';
 	$patterns[] = '/^zkv_names_done$/';
@@ -856,68 +696,16 @@ add_filter( 'zdz_model_slots', function ( $slots ) {
 	return $slots;
 } );
 
-// ── Background Indexing (WP Cron) ──────────────────────────────────
-// Processes uploaded documents that need deep AI indexing.
-// Scheduled per-document by the upload handler.
+// ── Reading a new document (WP-Cron) ───────────────────────────────
+// Scheduled for each document by whatever filed it.
 add_action( 'zkv_process_pending_doc', 'zkv_cron_process_document' );
 
 function zkv_cron_process_document( $document_id ) {
 	if ( class_exists( 'ZKV_Indexer' ) ) {
-		ZKV_Indexer::process_document( (int) $document_id );
+		ZKV_Indexer::job( (int) $document_id );
 	}
 }
 
-// ── v1.3.0: Backfill content chunks for existing documents ───────
-// Runs once after upgrade. Extracts full text from each indexed
-// document and stores it in wp_zkv_chunks for FULLTEXT search.
-add_action( 'zkv_backfill_chunks', 'zkv_backfill_content_chunks' );
-
-function zkv_backfill_content_chunks() {
-	if ( ! class_exists( 'ZKV_Indexer' ) ) { return; }
-
-	global $wpdb;
-
-	// Find indexed documents that have no chunks yet.
-	$docs = $wpdb->get_results(
-		"SELECT d.*
-		 FROM {$wpdb->prefix}zkv_documents d
-		 WHERE d.status = 'indexed' AND d.is_private = 0
-		   AND d.id NOT IN (SELECT DISTINCT document_id FROM {$wpdb->prefix}zkv_chunks)
-		 ORDER BY d.id ASC
-		 LIMIT 50",
-		ARRAY_A
-	);
-
-	if ( empty( $docs ) ) {
-		error_log( 'ZKV v1.3.0: Chunk backfill complete — all documents processed.' );
-		return;
-	}
-
-	$count = 0;
-	foreach ( $docs as $doc ) {
-		$text = ZKV_Indexer::quick_extract(
-			ZKV_Indexer::resolve_file_path_public( $doc ),
-			$doc['mime_type'],
-			500000 // Allow up to 500K chars for chunk storage.
-		);
-		if ( ! empty( trim( $text ) ) && strlen( trim( $text ) ) > 50 ) {
-			ZKV_Indexer::store_content_chunks( (int) $doc['id'], $text, $doc );
-			$count++;
-		}
-	}
-
-	error_log( 'ZKV v1.3.0: Chunk backfill batch — processed ' . $count . ' of ' . count( $docs ) . ' documents.' );
-
-	// If there are more, schedule another batch.
-	$remaining = $wpdb->get_var(
-		"SELECT COUNT(*) FROM {$wpdb->prefix}zkv_documents d
-		 WHERE d.status = 'indexed' AND d.is_private = 0
-		   AND d.id NOT IN (SELECT DISTINCT document_id FROM {$wpdb->prefix}zkv_chunks)"
-	);
-	if ( (int) $remaining > 0 ) {
-		wp_schedule_single_event( time() + 10, 'zkv_backfill_chunks' );
-	}
-}
 
 // ── REST API ───────────────────────────────────────────────────────
 add_action( 'rest_api_init', function () {
@@ -926,20 +714,11 @@ add_action( 'rest_api_init', function () {
 	}
 } );
 
-// ── Chat bridge: feed vault knowledge into the analytics assistant ──
-// v1.7.1: The analytics/Chat app (ZANA_Chat) gathers each turn's data context
-// from the neutral `zdz_analytics_data_context` filter, which ships EMPTY. The
-// vault's retrieval path (ZKV_ZANA_Bridge) is the ACL-aware code that turns a
-// question into matched document content and a compact document inventory — but
-// nothing connected that producer to the consumer seam, so an uploaded document
-// could never reach the assistant. This wires them together.
-//
-// No new exposure: the bridge enforces visibility itself (party-only for private
-// transcripts; admin_only content only for admins; everything else all_employees),
-// so this only makes already-permitted, indexed documents answerable in chat. The
-// text is handed back as inert data (the chat fences it), and verified_figures is
-// left untouched, so any number the model repeats from a document is still held to
-// the outbound Answer-Authority gate rather than stated as a confirmed figure.
+// ── The chat ───────────────────────────────────────────────────────
+// The chat gathers what each question may draw on through the filter `zdz_analytics_data_context`. This adds the list of
+// documents and what they say about THIS question (ZKV_ZANA_Bridge), both already limited to what this person may read.
+// It is handed back as material: `verified_figures` is not touched, so a number the answer repeats from a document is
+// still checked like any other.
 add_filter(
 	'zdz_analytics_data_context',
 	function ( $data, $message, $user_id, $context ) {
@@ -953,13 +732,13 @@ add_filter(
 
 		$parts = array();
 
-		// Compact list of the documents the assistant may draw on.
+		// The documents there are, by title.
 		$inventory = ZKV_ZANA_Bridge::get_inventory( $uid );
 		if ( is_string( $inventory ) && '' !== trim( $inventory ) ) {
 			$parts[] = $inventory;
 		}
 
-		// Content matched to THIS question (ACL-scoped inside the bridge).
+		// What they say about this question.
 		$matched = ZKV_ZANA_Bridge::get_context( (string) $message, 8, $uid );
 		if ( is_string( $matched ) && '' !== trim( $matched ) ) {
 			$parts[] = $matched;
@@ -977,9 +756,8 @@ add_filter(
 	4
 );
 
-// ── Allow additional file type uploads ────────────────────────────
-// WordPress blocks unknown file types by default. This tells WP
-// these formats are safe for authenticated users to upload.
+// ── File types ─────────────────────────────────────────────────────
+// WordPress refuses types it does not know. These are text; whoever may upload may upload them.
 add_filter( 'upload_mimes', function ( $mimes ) {
 	// Markdown.
 	$mimes['md']   = 'text/markdown';
@@ -995,10 +773,8 @@ add_filter( 'upload_mimes', function ( $mimes ) {
 	return $mimes;
 } );
 
-// WP Engine / WordPress 5.x+ real MIME type verification can reject
-// text-based files with unusual extensions. Override for our formats.
-// (PHP's finfo detects .md as text/plain, not text/markdown, causing
-// a type mismatch that blocks the upload.)
+// WordPress compares a file's name with what PHP makes of its bytes, and PHP reads .md and the caption formats as plain
+// text: say which type the name means, so the upload is not refused for the difference.
 add_filter( 'wp_check_filetype_and_ext', function ( $data, $file, $filename, $mimes ) {
 	$ext = strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) );
 	$override_exts = array(
@@ -1020,12 +796,9 @@ add_filter( 'wp_check_filetype_and_ext', function ( $data, $file, $filename, $mi
 	return $data;
 }, 10, 4 );
 
-// ── v1.3.0: Override WordPress upload size for vault uploads ──────
-// WordPress may have a 2MB or 8MB default upload_max_filesize.
-// Knowledge Vault needs up to 50MB for supplier PDFs, pricing sheets, etc.
-// This filter raises the WP-side limit; the server's php.ini must also
-// allow it (upload_max_filesize ≥ 50M, post_max_size ≥ 55M).
-// Only applies during vault upload AJAX actions.
+// ── How big a file may be ──────────────────────────────────────────
+// WordPress's own limit is raised to ZKV_MAX_UPLOAD_BYTES (50 MB) for this app's uploads only. The server's php.ini has
+// to allow it too (upload_max_filesize, and post_max_size a little above it).
 add_filter( 'upload_size_limit', function ( $size ) {
 	if ( defined( 'DOING_AJAX' ) && DOING_AJAX ) {
 		$action = $_REQUEST['action'] ?? '';
@@ -1039,8 +812,8 @@ add_filter( 'upload_size_limit', function ( $size ) {
 // ── Admin Page ────────────────────────────────────────────────────
 add_action( 'admin_menu', function () {
 	add_menu_page(
-		'Knowledge Vault',
-		'Knowledge Vault',
+		__( 'Knowledge Vault', 'zorderz' ),
+		__( 'Knowledge Vault', 'zorderz' ),
 		'manage_options',
 		'zkv-settings',
 		'zkv_render_admin_page',
@@ -1051,12 +824,12 @@ add_action( 'admin_menu', function () {
 
 function zkv_render_admin_page() {
 	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_die( 'Access denied.' );
+		wp_die( esc_html__( 'Only an administrator can do that.', 'zorderz' ) );
 	}
 
 	// Handle form submission.
 	if ( isset( $_POST['zkv_save_settings'] ) && wp_verify_nonce( $_POST['_wpnonce'], 'zkv_admin_settings' ) ) {
-		$api_key = sanitize_text_field( $_POST['zkv_api_key'] ?? '' );
+		$api_key = sanitize_text_field( wp_unslash( $_POST['zkv_api_key'] ?? '' ) );
 		$model   = sanitize_text_field( wp_unslash( $_POST['zkv_ai_model'] ?? '' ) );
 		if ( class_exists( 'ZKV_Dashboard' ) ) {
 			$model = ZKV_Dashboard::approved_model( $model ); // only an approved model is stored
@@ -1073,18 +846,21 @@ function zkv_render_admin_page() {
 			}
 		}
 		update_option( 'zkv_ai_model', $model );
-		echo '<div class="notice notice-success"><p>Settings saved.</p></div>';
+		$link_days = absint( $_POST['zkv_link_days'] ?? 0 );
+		if ( $link_days >= 1 && $link_days <= ZKV_Ext_Links::MOST ) { // anything else leaves it as it is
+			update_option( ZKV_Ext_Links::OPTION, $link_days );
+		}
+		echo '<div class="notice notice-success"><p>' . esc_html__( 'Settings saved.', 'zorderz' ) . '</p></div>';
 	}
 
-	// v1.4.0 — Email-In (Microsoft 365) settings: Save / Save & Test / Check now.
+	// Email-In (Microsoft 365) settings: Save / Save & Test / Check now.
 	// All three buttons save the posted fields first (secret blank = keep existing).
 	if ( class_exists( 'ZKV_Mailbox' )
 		&& ( isset( $_POST['zkv_mail_save'] ) || isset( $_POST['zkv_mail_test'] ) || isset( $_POST['zkv_mail_poll_now'] ) )
 		&& wp_verify_nonce( $_POST['_wpnonce'] ?? '', 'zkv_mail_settings' ) ) {
 
-		// While the mail-in app is managed on Zorderz → Credentials
-		// (or the form said so), tenant / client id / secret are the theme's: not in the patch
-		// (update_config keeps the stored values) and the secret is never written.
+		// While the mail-in app is managed on Zorderz → Credentials (or the form said so), its directory id, client id,
+		// and secret are that screen's: update_config() keeps the stored values and the secret is not written.
 		$mail_app_locked = class_exists( 'ZKV_Dashboard' ) && ZKV_Dashboard::mail_app_locked();
 		$mail_patch = array(
 			'mailbox'   => sanitize_email( $_POST['zkv_mail_mailbox'] ?? '' ),
@@ -1100,7 +876,7 @@ function zkv_render_admin_page() {
 			ZKV_Mailbox::set_secret( $posted_secret );
 		}
 		ZKV_Mailbox::maybe_schedule();
-		echo '<div class="notice notice-success"><p>Email-in settings saved.</p></div>';
+		echo '<div class="notice notice-success"><p>' . esc_html__( 'Email-in settings saved.', 'zorderz' ) . '</p></div>';
 
 		if ( isset( $_POST['zkv_mail_test'] ) ) {
 			$t = ZKV_Mailbox::test_connection();
@@ -1109,14 +885,24 @@ function zkv_render_admin_page() {
 		if ( isset( $_POST['zkv_mail_poll_now'] ) ) {
 			$p = ZKV_Mailbox::poll( true );
 			if ( ! empty( $p['ran'] ) ) {
-				$msg = sprintf( 'Checked the mailbox: %d filed, %d duplicate, %d rejected, %d failed.',
-					$p['stored'], $p['duplicates'], $p['rejected'], $p['failed'] );
-				if ( ! empty( $p['errors'] ) ) { $msg .= ' Errors: ' . implode( ' · ', array_slice( $p['errors'], 0, 3 ) ); }
+				/* translators: %s: what the look came to */
+				$msg = sprintf( __( 'Checked the mailbox. %s', 'zorderz' ), $p['note'] );
+				if ( ! empty( $p['errors'] ) ) { $msg .= ' ' . __( 'Errors:', 'zorderz' ) . ' ' . implode( ' · ', array_slice( $p['errors'], 0, 3 ) ); }
 				echo '<div class="notice notice-' . ( $p['failed'] > 0 ? 'warning' : 'success' ) . '"><p>' . esc_html( $msg ) . '</p></div>';
 			} else {
-				echo '<div class="notice notice-error"><p>' . esc_html( 'Could not check the mailbox: ' . implode( ' · ', $p['errors'] ) ) . '</p></div>';
+				echo '<div class="notice notice-error"><p>' . esc_html( __( 'Could not check the mailbox:', 'zorderz' ) . ' ' . implode( ' · ', $p['errors'] ) ) . '</p></div>';
 			}
 		}
+	}
+
+	// The older emails in that mailbox: file them, or leave them there.
+	if ( class_exists( 'ZKV_Mailbox' )
+		&& ( isset( $_POST['zkv_mail_older_file'] ) || isset( $_POST['zkv_mail_older_leave'] ) )
+		&& current_user_can( 'manage_options' ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ?? '' ) ), 'zkv_mail_older' ) ) {
+		ZKV_Mailbox::answer_older( isset( $_POST['zkv_mail_older_file'] ) );
+		echo '<div class="notice notice-success"><p>' . esc_html( isset( $_POST['zkv_mail_older_file'] )
+			? __( 'The older emails are filed now, ten at each check, after the new ones.', 'zorderz' )
+			: __( 'The older emails stay in the mailbox as they are.', 'zorderz' ) ) . '</p></div>';
 	}
 
 	// Get current settings.
@@ -1152,58 +938,67 @@ function zkv_render_admin_page() {
 
 	?>
 	<div class="wrap">
-		<h1>Knowledge Vault</h1>
+		<h1><?php esc_html_e( 'Knowledge Vault', 'zorderz' ); ?></h1>
 
-		<div style="display:flex;gap:20px;margin:20px 0;">
-			<div class="card" style="flex:1;padding:15px;"><h3 style="margin:0 0 5px;"><?php echo $total; ?></h3><p style="margin:0;color:#666;">Total Documents</p></div>
-			<div class="card" style="flex:1;padding:15px;"><h3 style="margin:0 0 5px;color:#059669;"><?php echo $indexed; ?></h3><p style="margin:0;color:#666;">Indexed</p></div>
-			<div class="card" style="flex:1;padding:15px;"><h3 style="margin:0 0 5px;color:#D97706;"><?php echo $pending; ?></h3><p style="margin:0;color:#666;">Pending</p></div>
-			<div class="card" style="flex:1;padding:15px;"><h3 style="margin:0 0 5px;color:#DC2626;"><?php echo $failed; ?></h3><p style="margin:0;color:#666;">Failed</p></div>
+		<div style="display:flex;flex-wrap:wrap;gap:12px 20px;margin:20px 0;">
+			<div class="card" style="flex:1;min-width:8em;margin:0;padding:15px;"><h3 style="margin:0 0 5px;"><?php echo (int) $total; ?></h3><p style="margin:0;color:#50575e;"><?php esc_html_e( 'Total Documents', 'zorderz' ); ?></p></div>
+			<div class="card" style="flex:1;min-width:8em;margin:0;padding:15px;"><h3 style="margin:0 0 5px;color:#047857;"><?php echo (int) $indexed; ?></h3><p style="margin:0;color:#50575e;"><?php esc_html_e( 'Indexed', 'zorderz' ); ?></p></div>
+			<div class="card" style="flex:1;min-width:8em;margin:0;padding:15px;"><h3 style="margin:0 0 5px;color:#B45309;"><?php echo (int) $pending; ?></h3><p style="margin:0;color:#50575e;"><?php esc_html_e( 'Pending', 'zorderz' ); ?></p></div>
+			<div class="card" style="flex:1;min-width:8em;margin:0;padding:15px;"><h3 style="margin:0 0 5px;color:#DC2626;"><?php echo (int) $failed; ?></h3><p style="margin:0;color:#50575e;"><?php esc_html_e( 'Not read', 'zorderz' ); ?></p></div>
 		</div>
 
 		<div class="card" style="max-width:600px;padding:20px;margin-bottom:20px;">
-			<h2>Ai Settings</h2>
+			<h2><?php esc_html_e( 'Ai Settings', 'zorderz' ); ?></h2>
+			<p><?php echo class_exists( 'ZKV_Dashboard' ) ? esc_html( ZKV_Dashboard::ai_words() ) : ''; ?></p>
+			<p class="description"><?php esc_html_e( 'Customer details are coded in a document\'s words. A photo and a scan go to the Ai as pictures, as they are. So do the pages of a PDF whose words this server cannot take out. Of a document kept Private nothing goes.', 'zorderz' ); ?></p>
 			<form method="post">
 				<?php wp_nonce_field( 'zkv_admin_settings' ); ?>
 				<table class="form-table">
 					<tr>
-						<th>Poe API Key</th>
+						<th><?php esc_html_e( 'Poe API Key', 'zorderz' ); ?></th>
 						<td>
 							<?php if ( $poe_managed ) : // no key field, no part of the key ?>
 							<input type="hidden" name="zdz_cred_managed[poe]" value="1">
 							<p><?php echo ZKV_Dashboard::managed_note_html(); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped where built ?></p>
-							<p class="description">Poe: <?php echo $poe_set ? 'configured' : 'not set'; ?></p>
+							<p class="description"><?php echo esc_html( $poe_set ? __( 'Poe: configured', 'zorderz' ) : __( 'Poe: not set', 'zorderz' ) ); ?></p>
 							<?php else : ?>
 							<input type="password" name="zkv_api_key" class="regular-text" placeholder="sk-poe-..." autocomplete="new-password" />
 							<p class="description">
 								<?php if ( ! empty( $current_key ) ) : ?>
-									Current: <code><?php echo esc_html( $current_key ); ?></code>
+									<?php esc_html_e( 'Current:', 'zorderz' ); ?> <code><?php echo esc_html( $current_key ); ?></code>
 									(<?php echo esc_html( ZKV_Dashboard::key_source() ); ?>)
 								<?php else : ?>
-									No API key configured. Get one at <a href="https://poe.com/api/keys" target="_blank" rel="noopener">poe.com/api/keys</a>
+									<?php esc_html_e( 'No API key configured. Get one at', 'zorderz' ); ?> <a href="https://poe.com/api/keys" target="_blank" rel="noopener">poe.com/api/keys</a>
 								<?php endif; ?>
 							</p>
 							<?php endif; ?>
 						</td>
 					</tr>
 					<tr>
-						<th>Ai Model</th>
+						<th><?php esc_html_e( 'Gateway model', 'zorderz' ); ?></th>
 						<td>
 							<?php if ( $model_choices ) : // the models the business offers (Model Registry roster) ?>
 							<select name="zkv_ai_model">
-								<option value="" <?php selected( $model, '' ); ?>>Platform model</option>
+								<option value="" <?php selected( $model, '' ); ?>><?php esc_html_e( 'Platform model', 'zorderz' ); ?></option>
 								<?php foreach ( $model_choices as $handle => $label ) : ?>
 								<option value="<?php echo esc_attr( $handle ); ?>" <?php selected( $model, $handle ); ?>><?php echo esc_html( $label ); ?></option>
 								<?php endforeach; ?>
 							</select>
 							<?php else : // no roster: type the handle your gateway uses, or leave blank for the platform model ?>
-							<input type="text" name="zkv_ai_model" class="regular-text" value="<?php echo esc_attr( $model ); ?>" placeholder="Platform model" />
+							<input type="text" name="zkv_ai_model" class="regular-text" value="<?php echo esc_attr( $model ); ?>" placeholder="<?php esc_attr_e( 'Platform model', 'zorderz' ); ?>" />
 							<?php endif; ?>
-							<p class="description">In use: <code><?php echo esc_html( '' !== $model_used ? $model_used : 'none configured' ); ?></code></p>
+							<p class="description"><?php esc_html_e( 'In use:', 'zorderz' ); ?> <code><?php echo esc_html( '' !== $model_used ? $model_used : __( 'none configured', 'zorderz' ) ); ?></code></p>
+						</td>
+					</tr>
+					<tr>
+						<th><label for="zkv-link-days"><?php esc_html_e( 'A link to somebody outside lasts', 'zorderz' ); ?></label></th>
+						<td>
+							<input type="number" min="1" max="<?php echo (int) ZKV_Ext_Links::MOST; ?>" step="1" class="small-text" id="zkv-link-days" name="zkv_link_days" value="<?php echo (int) ZKV_Ext_Links::usual_days(); ?>" /> <?php esc_html_e( 'days', 'zorderz' ); ?>
+							<p class="description"><?php esc_html_e( 'What "Share outside" offers first, 1 to 90. Links that are out keep the days they were given.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 				</table>
-				<p><button type="submit" name="zkv_save_settings" class="button button-primary">Save Settings</button></p>
+				<p><button type="submit" name="zkv_save_settings" class="button button-primary"><?php esc_html_e( 'Save Settings', 'zorderz' ); ?></button></p>
 			</form>
 		</div>
 
@@ -1214,43 +1009,89 @@ function zkv_render_admin_page() {
 			$mail_app_managed = class_exists( 'ZKV_Dashboard' ) && ZKV_Dashboard::cred_managed( 'ms_vault_mail' );
 		?>
 		<div class="card" style="max-width:600px;padding:20px;margin-bottom:20px;">
-			<h2>Email-In: Forward Mail to the Vault (Microsoft 365)</h2>
+			<h2><?php esc_html_e( 'Email-In: Forward Mail to the Vault (Microsoft 365)', 'zorderz' ); ?></h2>
 			<p class="description" style="margin-bottom:10px;">
-				Staff forward an email to the address below and it is filed into the vault automatically:
-				the Ai picks a category, tags it "<?php echo esc_html( class_exists( 'ZKV_Email_Ingest' ) ? ZKV_Email_Ingest::TAG_LABEL : 'Email Correspondence' ); ?>", records who sent it,
-				and replies with a confirmation link. Only emails from active staff accounts are accepted.
-				Requires the Azure app permission <code>Mail.Read</code> (Application, admin-consented).
+				<?php
+				/* translators: %s: the tag such a document gets */
+				echo esc_html( sprintf( __( 'Staff forward an email to the address below and it is filed into the vault automatically: the Ai picks a category, tags it "%s", records who sent it, and replies with a confirmation link. Only emails from active staff accounts that may upload to Knowledge are accepted.', 'zorderz' ), class_exists( 'ZKV_Email_Ingest' ) ? ZKV_Email_Ingest::TAG_LABEL : 'Email Correspondence' ) );
+				?>
+				<?php echo wp_kses_post( __( 'Requires the Azure app permission <code>Mail.Read</code> (Application, admin-consented). That is enough: this site keeps its own list of the emails it has handled, whether somebody opened them or not. With <code>Mail.ReadWrite</code>, they are also marked as read and moved to the folders "Vault Processed", "Vault Rejected", and "Vault Failed".', 'zorderz' ) ); ?>
+				<?php esc_html_e( 'What a program wrote, such as an out-of-office message, is put aside and never answered. A person whose email is not filed, or not all of it, is told why.', 'zorderz' ); ?>
+				<?php esc_html_e( 'Photos in an email are filed like any other file, and the Ai looks at them. With [private] in the subject, everything in the email is kept Private; with [admin], only administrators see it.', 'zorderz' ); ?>
 			</p>
 			<p style="margin:0 0 10px;">
-				<strong>Status:</strong>
-				<?php if ( $mail_status['enabled'] && $mail_status['configured'] ) : ?>
-					<span style="color:#059669;font-weight:600;">Active</span>, polling every 5 minutes.
+				<strong><?php esc_html_e( 'Status:', 'zorderz' ); ?></strong>
+				<?php if ( $mail_status['enabled'] && $mail_status['configured'] && ! $mail_status['reading'] && '' !== (string) $mail_status['last_poll'] ) : ?>
+					<span style="color:#B45309;font-weight:600;"><?php esc_html_e( 'Switched on, but not read within the last hour', 'zorderz' ); ?></span>. <?php esc_html_e( 'The last check says why, or this site\'s background jobs do not run.', 'zorderz' ); ?>
+				<?php elseif ( $mail_status['enabled'] && $mail_status['configured'] ) : ?>
+					<span style="color:#047857;font-weight:600;"><?php esc_html_e( 'Active', 'zorderz' ); ?></span>. <?php esc_html_e( 'The mailbox is read every 5 minutes.', 'zorderz' ); ?>
 				<?php elseif ( $mail_status['configured'] ) : ?>
-					<span style="color:#D97706;font-weight:600;">Configured but disabled</span>
+					<span style="color:#B45309;font-weight:600;"><?php esc_html_e( 'Configured but disabled', 'zorderz' ); ?></span>
 				<?php else : ?>
-					<span style="color:#DC2626;font-weight:600;">Not configured</span>
+					<span style="color:#DC2626;font-weight:600;"><?php esc_html_e( 'Not configured', 'zorderz' ); ?></span>
 				<?php endif; ?>
 				<?php if ( 'scheduler' === $mail_creds['source'] ) : ?>
-					<br><em>Using the Scheduler's Microsoft connection: add <code>Mail.Read</code> to that same Azure app.</em>
+					<br><em><?php echo wp_kses_post( __( 'Using the Scheduler\'s Microsoft connection: add <code>Mail.Read</code> to that same Azure app.', 'zorderz' ) ); ?></em>
 				<?php endif; ?>
 				<?php if ( ! empty( $mail_status['last_poll'] ) ) : ?>
-					<br>Last check: <?php echo esc_html( $mail_status['last_poll'] ); ?> · <?php echo esc_html( $mail_status['last_result'] ); ?>
+					<br><?php esc_html_e( 'Last check:', 'zorderz' ); ?> <?php echo esc_html( $mail_status['last_poll'] ); ?> · <?php echo esc_html( $mail_status['last_result'] ); ?>
+				<?php endif; ?>
+				<?php if ( ! $mail_status['tidies'] ) : ?>
+					<br><?php esc_html_e( 'The Azure app may read mail, but not mark or move it, so the emails stay in the Inbox as they are. Nothing is filed twice.', 'zorderz' ); ?>
 				<?php endif; ?>
 			</p>
+			<?php
+			$mail_day   = static function ( $t ) { return wp_date( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y' ) : 'M j, Y', (int) $t ); };
+			$mail_older = ZKV_Mailbox::older();
+			if ( $mail_older['n'] > 0 ) : ?>
+			<form method="post" id="zkv-mail-older" style="border-left:4px solid #B45309;background:#FFFBEB;color:#1F2937;padding:10px 14px;margin:0 0 12px;">
+				<?php wp_nonce_field( 'zkv_mail_older' ); ?>
+				<p style="margin:0 0 8px;"><strong><?php
+					/* translators: %d: how many emails */
+					echo esc_html( sprintf( _n( '%d older unread email from your team', '%d older unread emails from your team', $mail_older['n'], 'zorderz' ), $mail_older['n'] ) . ( $mail_older['more'] ? ' ' . __( '(and more, not counted yet)', 'zorderz' ) : '' ) ); ?></strong>
+					<?php
+					/* translators: 1 and 2: dates */
+					echo esc_html( sprintf( __( '(%1$s to %2$s).', 'zorderz' ), $mail_day( $mail_older['first'] ), $mail_day( $mail_older['last'] ) ) . ' ' );
+					echo esc_html( $mail_older['filing'] ? __( 'They are being filed, ten at each check, after the new ones.', 'zorderz' )
+						: __( 'They came in before this site began to keep its list, so it asks first. Filed now, they go the way of any forwarded email, ten at each check, and their senders get the usual answer.', 'zorderz' ) ); ?></p>
+				<?php if ( ! $mail_older['filing'] ) : ?><button type="submit" name="zkv_mail_older_file" value="1" class="button"><?php esc_html_e( 'File them', 'zorderz' ); ?></button><?php endif; ?>
+				<button type="submit" name="zkv_mail_older_leave" value="1" class="button"><?php echo esc_html( $mail_older['filing'] ? __( 'Leave the rest', 'zorderz' ) : __( 'Leave them', 'zorderz' ) ); ?></button>
+			</form>
+			<?php elseif ( '' !== $mail_older['error'] ) : ?>
+			<p class="description"><?php
+				/* translators: %s: what Microsoft said */
+				echo esc_html( sprintf( __( 'Older emails in the mailbox could not be counted yet: %s', 'zorderz' ), $mail_older['error'] ) ); ?></p>
+			<?php endif; ?>
+			<?php if ( $mail_older['answers'] > 0 ) : ?>
+			<p class="description"><?php
+				/* translators: %d: how many */
+				echo esc_html( sprintf( _n( '%d old answer to a direct message lies unread in the mailbox. It is not put into its conversation now: there it would stand as if written today.', '%d old answers to direct messages lie unread in the mailbox. They are not put into their conversations now: there they would stand as if written today.', $mail_older['answers'], 'zorderz' ), $mail_older['answers'] ) ); ?></p>
+			<?php endif; ?>
+			<?php if ( $mail_status['troubles'] ) : ?>
+			<div id="zkv-mail-troubles" style="margin:0 0 12px;"><strong><?php esc_html_e( 'Not taken in, or not all of it (the last five of thirty days)', 'zorderz' ); ?></strong>
+				<ul style="margin:4px 0 0 18px;list-style:disc;">
+				<?php foreach ( $mail_status['troubles'] as $mail_t ) : ?>
+					<li><?php
+						/* translators: 1: a day and time, 2: why */
+						echo esc_html( sprintf( empty( $mail_t[1] ) ? __( 'An email received %1$s: %2$s', 'zorderz' ) : __( 'An answer to a direct message, received %1$s: %2$s', 'zorderz' ), $mail_day( $mail_t[2] ) . ' ' . wp_date( (string) get_option( 'time_format', 'g:i a' ), (int) $mail_t[2] ), (string) $mail_t[3] ) ); ?></li>
+				<?php endforeach; ?>
+				</ul>
+			</div>
+			<?php endif; ?>
 			<form method="post">
 				<?php wp_nonce_field( 'zkv_mail_settings' ); ?>
 				<table class="form-table">
 					<tr>
-						<th>Vault mailbox</th>
+						<th><?php esc_html_e( 'Vault mailbox', 'zorderz' ); ?></th>
 						<td>
-							<input type="email" name="zkv_mail_mailbox" class="regular-text" placeholder="documents@yourdomain.com"
+							<input type="email" name="zkv_mail_mailbox" class="regular-text" placeholder="documents@example.com"
 								value="<?php echo esc_attr( $mail_cfg['mailbox'] ); ?>" />
-							<p class="description">The dedicated address staff forward to (a free shared mailbox works).</p>
+							<p class="description"><?php esc_html_e( 'The dedicated address staff forward to (a free shared mailbox works).', 'zorderz' ); ?></p>
 						</td>
 					</tr>
-					<?php if ( $mail_app_managed ) : // no tenant / client id / secret fields ?>
+					<?php if ( $mail_app_managed ) : // managed elsewhere: no fields here ?>
 					<tr>
-						<th>Microsoft 365 app</th>
+						<th><?php esc_html_e( 'Microsoft 365 app', 'zorderz' ); ?></th>
 						<td>
 							<input type="hidden" name="zdz_cred_managed[ms_vault_mail]" value="1">
 							<p><?php echo ZKV_Dashboard::managed_app_note_html(); // phpcs:ignore -- built with esc_url ?></p>
@@ -1258,68 +1099,71 @@ function zkv_render_admin_page() {
 					</tr>
 					<?php else : ?>
 					<tr>
-						<th>Directory (tenant) ID</th>
+						<th><?php esc_html_e( 'Directory (tenant) ID', 'zorderz' ); ?></th>
 						<td><input type="text" name="zkv_mail_tenant" class="regular-text" value="<?php echo esc_attr( $mail_cfg['tenant_id'] ); ?>"
-							placeholder="<?php echo 'scheduler' === $mail_creds['source'] ? 'using Scheduler credentials' : ''; ?>" /></td>
+							placeholder="<?php echo 'scheduler' === $mail_creds['source'] ? esc_attr__( 'using Scheduler credentials', 'zorderz' ) : ''; ?>" /></td>
 					</tr>
 					<tr>
-						<th>Application (client) ID</th>
+						<th><?php esc_html_e( 'Application (client) ID', 'zorderz' ); ?></th>
 						<td><input type="text" name="zkv_mail_client" class="regular-text" value="<?php echo esc_attr( $mail_cfg['client_id'] ); ?>"
-							placeholder="<?php echo 'scheduler' === $mail_creds['source'] ? 'using Scheduler credentials' : ''; ?>" /></td>
+							placeholder="<?php echo 'scheduler' === $mail_creds['source'] ? esc_attr__( 'using Scheduler credentials', 'zorderz' ) : ''; ?>" /></td>
 					</tr>
 					<tr>
-						<th>Client secret</th>
+						<th><?php esc_html_e( 'Client secret', 'zorderz' ); ?></th>
 						<td>
 							<input type="password" name="zkv_mail_secret" class="regular-text" autocomplete="new-password"
-								placeholder="<?php echo ZKV_Mailbox::has_secret() ? '•••••• (saved; leave blank to keep)' : ''; ?>" />
-							<p class="description">Stored in its own isolated option; read only server-side. Leave blank to keep the saved value.</p>
+								placeholder="<?php echo ZKV_Mailbox::has_secret() ? esc_attr( '•••••• ' . __( '(saved; leave blank to keep)', 'zorderz' ) ) : ''; ?>" />
+							<p class="description"><?php esc_html_e( 'Stored in its own isolated option; read only server-side. Leave blank to keep the saved value.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 					<?php endif; ?>
 					<tr>
-						<th>Enable email-in</th>
+						<th><?php esc_html_e( 'Enable email-in', 'zorderz' ); ?></th>
 						<td><label><input type="checkbox" name="zkv_mail_enabled" value="1" <?php checked( ! empty( $mail_cfg['enabled'] ) ); ?> />
-							Poll the mailbox every 5 minutes</label></td>
+							<?php esc_html_e( 'Poll the mailbox every 5 minutes', 'zorderz' ); ?></label>
+							<p class="description"><?php esc_html_e( 'What somebody opens in the mailbox while this is off for a day or longer is not filed later.', 'zorderz' ); ?></p></td>
 					</tr>
 				</table>
 				<p>
-					<button type="submit" name="zkv_mail_save" class="button button-primary">Save</button>
-					<button type="submit" name="zkv_mail_test" class="button">Save &amp; Test Connection</button>
-					<button type="submit" name="zkv_mail_poll_now" class="button">Check Mailbox Now</button>
+					<button type="submit" name="zkv_mail_save" class="button button-primary"><?php esc_html_e( 'Save', 'zorderz' ); ?></button>
+					<button type="submit" name="zkv_mail_test" class="button"><?php esc_html_e( 'Save & Test Connection', 'zorderz' ); ?></button>
+					<button type="submit" name="zkv_mail_poll_now" class="button"><?php esc_html_e( 'Check Mailbox Now', 'zorderz' ); ?></button>
 				</p>
 			</form>
 		</div>
 		<?php endif; ?>
 
 		<div class="card" style="padding:20px;">
-			<h2>Documents</h2>
+			<h2><?php esc_html_e( 'Documents', 'zorderz' ); ?></h2>
 			<table class="wp-list-table widefat fixed striped">
 				<thead>
 					<tr>
-						<th style="width:30%;">Title</th>
-						<th>Category</th>
-						<th>Status</th>
-						<th>Uploaded By</th>
-						<th>Date</th>
-						<th>Size</th>
+						<th style="width:30%;"><?php esc_html_e( 'Title', 'zorderz' ); ?></th>
+						<th><?php esc_html_e( 'Category', 'zorderz' ); ?></th>
+						<th><?php esc_html_e( 'Status', 'zorderz' ); ?></th>
+						<th><?php esc_html_e( 'Uploaded By', 'zorderz' ); ?></th>
+						<th><?php esc_html_e( 'Date', 'zorderz' ); ?></th>
+						<th><?php esc_html_e( 'Size', 'zorderz' ); ?></th>
 					</tr>
 				</thead>
 				<tbody>
 					<?php if ( empty( $docs ) ) : ?>
-						<tr><td colspan="6">No documents uploaded yet.</td></tr>
+						<tr><td colspan="6"><?php esc_html_e( 'No documents uploaded yet.', 'zorderz' ); ?></td></tr>
 					<?php else : ?>
 						<?php foreach ( $docs as $doc ) : ?>
 						<tr>
-							<td><strong><?php echo esc_html( $doc['title'] ); ?></strong><br><small><?php echo esc_html( $doc['original_name'] ); ?></small><?php if ( ! empty( $doc['user_context'] ) ) : ?><br><small style="color:#5150D6;"><?php echo esc_html( substr( $doc['user_context'], 0, 80 ) ); ?><?php echo strlen( $doc['user_context'] ) > 80 ? '...' : ''; ?></small><?php endif; ?></td>
-							<td><?php echo esc_html( $doc['category_label'] ?? 'General' ); ?></td>
+							<td><strong><?php echo esc_html( $doc['title'] ); ?></strong><br><small><?php echo esc_html( $doc['original_name'] ); ?></small><?php if ( ! empty( $doc['user_context'] ) ) : ?><br><small style="color:#5150D6;"><?php echo esc_html( mb_substr( $doc['user_context'], 0, 80, 'UTF-8' ) . ( mb_strlen( $doc['user_context'], 'UTF-8' ) > 80 ? '…' : '' ) ); ?></small><?php endif; ?></td>
+							<td><?php echo esc_html( $doc['category_label'] ?? __( 'General', 'zorderz' ) ); ?></td>
 							<td>
 								<?php
-								$status_colors = array( 'indexed' => '#059669', 'pending' => '#D97706', 'processing' => '#2563EB', 'failed' => '#DC2626' );
+								$status_colors = array( 'indexed' => '#047857', 'pending' => '#B45309', 'processing' => '#2563EB', 'failed' => '#DC2626' );
+								$status_words  = array( 'indexed' => __( 'Indexed', 'zorderz' ), 'pending' => __( 'Waiting', 'zorderz' ), 'processing' => __( 'Being read', 'zorderz' ), 'failed' => __( 'Not read', 'zorderz' ) );
 								$color = $status_colors[ $doc['status'] ] ?? '#666';
-								echo '<span style="color:' . $color . ';font-weight:600;">' . ucfirst( esc_html( $doc['status'] ) ) . '</span>';
+								echo '<span style="color:' . esc_attr( $color ) . ';font-weight:600;">' . esc_html( $status_words[ $doc['status'] ] ?? ucfirst( (string) $doc['status'] ) ) . '</span>';
+								if ( ! empty( $doc['processing_error'] ) ) { echo '<br><small>' . esc_html( preg_replace( '/^Error:\s*/', '', (string) $doc['processing_error'] ) ) . '</small>'; }
 								?>
 							</td>
-							<td><?php echo esc_html( $doc['uploader_name'] ?? 'Unknown' ); ?></td>
+							<td><?php echo esc_html( $doc['uploader_name'] ?? __( 'Unknown', 'zorderz' ) ); ?></td>
 							<td><?php echo esc_html( date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y' ) : 'M j, Y' ), strtotime( $doc['created_at'] ) ) ); ?></td>
 							<td><?php echo size_format( (int) $doc['file_size'] ); ?></td>
 						</tr>
@@ -1332,14 +1176,11 @@ function zkv_render_admin_page() {
 	<?php
 }
 
-// ── Pretty URL Routing: /vault/{slug} ─────────────────────────────
-// Registers a rewrite rule so {home_url}/vault/{slug}
-// routes through WordPress (which means the theme's template_redirect
-// login gate protects it automatically — no non-logged-in access).
+// ── Addresses under /vault/ ────────────────────────────────────────
+// Through WordPress, so that the theme's sign-in gate stands before each of them (but /vault/l/, the outside links).
 
 add_action( 'init', function () {
-	// v1.5.0: excerpt route (two path segments — cannot collide with the
-	// single-segment slug rule below, whose char class excludes '/').
+	// Two segments, so it never meets the one-segment rule below (whose letters exclude "/").
 	add_rewrite_rule(
 		'^vault/excerpt/([0-9]+)/?$',
 		'index.php?zkv_excerpt_id=$matches[1]',
@@ -1353,25 +1194,18 @@ add_action( 'init', function () {
 	);
 	add_rewrite_tag( '%zkv_doc_slug%', '([a-z0-9-]+)' );
 
-	// v1.5.2 (KV1): "Shared with me" landing page. Registered LAST so it prepends
-	// ahead of the generic single-segment slug rule (which would otherwise capture
-	// 'shared' as a document slug). This page is reachable WITHOUT the coarse
-	// knowledge-vault app grant — it is how a shared-with recipient who does not
-	// have the vault app (e.g. a crew member without it) finds and opens what was shared with them.
+	// "Shared with me". Registered LAST, so it stands before the one-segment rule, which would take 'shared' for a document.
+	// It opens without the Knowledge app: that is how somebody who does not hold the app finds what was shared with them.
 	add_rewrite_rule( '^vault/shared/?$', 'index.php?zkv_shared=1', 'top' );
 	add_rewrite_tag( '%zkv_shared%', '([0-9]+)' );
 	// /vault/l/<token>[/file] - a link for someone outside, for 14 or 30 days.
 	if ( class_exists( 'ZKV_Ext_Links' ) ) { ZKV_Ext_Links::rewrite(); }
 } );
 
-// ── v1.5.0: Excerpt view — /vault/excerpt/{share_id} ──────────────
-// Serves ONLY the materialized excerpt_text stored on an ACTIVE excerpt
-// share addressed to the logged-in user. It never joins back to the
-// document's file, chunks, or index — the unshared text is not merely
-// hidden from this response, it is not present anywhere in it (P3).
-// Response hygiene borrows ZDZ_Share_Link (rate limit, private headers,
-// silent 404) but authorization is the live DB grant re-checked on every
-// request — never a token.
+// ── An excerpt: /vault/excerpt/{share_id} ──────────────────────────
+// Sends ONLY the excerpt_text stored on an ACTIVE share made for this person. The document's file, pieces, and index are
+// not read, so what was left out is nowhere in the answer. The share itself is the right to read it, checked on every
+// request; ZDZ_Share_Link brings the rate limit, the private headers, and the plain 404.
 add_action( 'template_redirect', function () {
 	$share_id = (int) get_query_var( 'zkv_excerpt_id', 0 );
 	if ( $share_id <= 0 ) {
@@ -1380,22 +1214,18 @@ add_action( 'template_redirect', function () {
 
 	$deny = function () {
 		if ( class_exists( 'ZDZ_Share_Link' ) ) {
-			ZDZ_Share_Link::not_found( false );
+			ZDZ_Share_Link::not_found();
 		}
 		status_header( 404 );
-		echo 'Not found.';
+		echo esc_html__( 'There is nothing to show at this address', 'zorderz' );
 		exit;
 	};
 
 	if ( ! is_user_logged_in() ) {
 		ZKV_Viewer::remember_and_login( '/vault/excerpt/' . $share_id ); // signing in comes back here
 	}
-	// v1.5.2 (KV1): NO coarse knowledge-vault app gate here. An excerpt recipient
-	// (e.g. a named party or a teammate who does NOT have the vault app) must be
-	// able to open the excerpt shared with them. Authorization is the live per-user
-	// excerpt-share grant re-checked below (active_excerpt_share), which serves ONLY
-	// the materialized excerpt_text and never the document/file/chunks — so this
-	// grants no other reach into the vault. Login is still required (above).
+	// No test for the Knowledge app: somebody who does not hold it must be able to open what was shared with them. What they
+	// may read is checked below (active_excerpt_share), and it is the stored excerpt and nothing else.
 	if ( class_exists( 'ZDZ_Share_Link' ) && ! ZDZ_Share_Link::rate_ok( 'zkv-excerpt' ) ) {
 		$deny(); // Blunt id enumeration; 404 not 429.
 	}
@@ -1427,7 +1257,7 @@ add_action( 'template_redirect', function () {
 	header( 'Content-Type: text/html; charset=utf-8' );
 
 	$title   = $doc ? $doc['title'] : 'Transcript excerpt';
-	$by      = $sharer ? $sharer->display_name : 'a colleague';
+	$by      = $sharer ? $sharer->display_name : __( 'a colleague', 'zorderz' );
 	$expires = ! empty( $share['expires_at'] )
 		? date_i18n( get_option( 'date_format', 'M j, Y' ), strtotime( $share['expires_at'] ) )
 		: '';
@@ -1436,7 +1266,9 @@ add_action( 'template_redirect', function () {
 <meta charset="utf-8">
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Excerpt: <?php echo esc_html( $title ); ?></title>
+<title><?php
+	/* translators: %s: a document's title */
+	echo esc_html( sprintf( __( 'Excerpt: %s', 'zorderz' ), $title ) ); ?></title>
 <style>
 	body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;background:#f4f5f7;color:#1f2937;}
 	.zkv-x-wrap{max-width:760px;margin:0 auto;padding:24px 16px 64px;}
@@ -1453,9 +1285,16 @@ add_action( 'template_redirect', function () {
 	}
 </style>
 </head><body><div class="zkv-x-wrap">
-	<div class="zkv-x-banner">Excerpt shared with you by <?php echo esc_html( $by ); ?> · view only<?php echo $expires ? ' · expires ' . esc_html( $expires ) : ''; ?>. This is the shared portion only: there is no full-document link.</div>
-	<h1 class="zkv-x-title">Excerpt from &ldquo;<?php echo esc_html( $title ); ?>&rdquo;</h1>
-	<div class="zkv-x-meta">Private transcript excerpt · shared <?php echo esc_html( date_i18n( get_option( 'date_format', 'M j, Y' ), strtotime( $share['created_at'] ) ) ); ?></div>
+	<div class="zkv-x-banner"><?php
+		/* translators: %s: a person's name */
+		echo esc_html( sprintf( __( 'Excerpt shared with you by %s', 'zorderz' ), $by ) . ' · ' . __( 'view only', 'zorderz' ) . ( $expires ? ' · ' . sprintf( /* translators: %s: a date */ __( 'expires %s', 'zorderz' ), $expires ) : '' ) . '. ' . __( 'This is the shared portion only: there is no full-document link.', 'zorderz' ) );
+	?></div>
+	<h1 class="zkv-x-title"><?php
+		/* translators: %s: a document's title */
+		echo esc_html( sprintf( __( 'Excerpt from “%s”', 'zorderz' ), $title ) ); ?></h1>
+	<div class="zkv-x-meta"><?php
+		/* translators: %s: a date */
+		echo esc_html( sprintf( __( 'Private transcript excerpt · shared %s', 'zorderz' ), date_i18n( get_option( 'date_format', 'M j, Y' ), strtotime( $share['created_at'] ) ) ) ); ?></div>
 	<div class="zkv-x-body"><?php
 		// The ONLY content source is the materialized excerpt_text.
 		$out = esc_html( (string) $share['excerpt_text'] );
@@ -1466,13 +1305,10 @@ add_action( 'template_redirect', function () {
 	exit;
 } );
 
-// ── v1.5.2 (KV1): "Shared with me" — /vault/shared ────────────────
-// A coarse-grant-free landing page: lists every transcript the logged-in user is a
-// party to or holds an active WHOLE-doc share on (each opens /vault/{slug}), plus
-// every active EXCERPT shared with them (each opens /vault/excerpt/{id}). This is how
-// a shared-with recipient who does NOT have the vault app (e.g. a crew member without it) finds and opens
-// what was shared. Authorization is entirely per-item — this page only ever lists
-// grants the user already holds (the same ACL the serve gates re-check on open).
+// ── "Shared with me": /vault/shared ────────────────────────────────
+// Every transcript this person speaks in or was given whole (each opens /vault/{slug}), and every excerpt shared with
+// them (each opens /vault/excerpt/{id}). It opens without the Knowledge app, and lists only what the person may open
+// already: the same rule is asked again when they open it.
 add_action( 'template_redirect', function () {
 	if ( (int) get_query_var( 'zkv_shared', 0 ) !== 1 ) {
 		return; // Not the /vault/shared URL.
@@ -1523,7 +1359,7 @@ add_action( 'template_redirect', function () {
 <meta charset="utf-8">
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shared with me · Knowledge Vault</title>
+<title><?php esc_html_e( 'Shared with me · Knowledge Vault', 'zorderz' ); ?></title>
 <style>
 	body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;background:#f4f5f7;color:#1f2937;}
 	.zkv-s-wrap{max-width:760px;margin:0 auto;padding:24px 16px 64px;}
@@ -1546,28 +1382,28 @@ add_action( 'template_redirect', function () {
 	}
 </style>
 </head><body><div class="zkv-s-wrap">
-	<h1 class="zkv-s-head">Shared with me</h1>
-	<p class="zkv-s-sub">Transcripts you're a named party to, or that a colleague has shared with you. View only.</p>
+	<h1 class="zkv-s-head"><?php esc_html_e( 'Shared with me', 'zorderz' ); ?></h1>
+	<p class="zkv-s-sub"><?php esc_html_e( 'Transcripts you\'re a named party to, or that a colleague has shared with you. View only.', 'zorderz' ); ?></p>
 	<?php if ( $total === 0 ) : ?>
-		<div class="zkv-s-empty">Nothing has been shared with you yet.</div>
+		<div class="zkv-s-empty"><?php esc_html_e( 'Nothing has been shared with you yet.', 'zorderz' ); ?></div>
 	<?php else : ?>
 		<?php foreach ( $whole_docs as $d ) :
 			$is_party = isset( $party_set[ (int) $d['id'] ] );
 			$url = home_url( '/vault/' . $d['slug'] ); ?>
 			<a class="zkv-s-item" href="<?php echo esc_url( $url ); ?>">
 				<div class="zkv-s-title"><?php echo esc_html( $d['title'] ); ?></div>
-				<span class="zkv-s-badge"><?php echo $is_party ? 'You&rsquo;re a party' : 'Shared with you'; ?></span>
-				<span class="zkv-s-meta">Full transcript</span>
+				<span class="zkv-s-badge"><?php echo esc_html( $is_party ? __( 'You’re a party', 'zorderz' ) : __( 'Shared with you', 'zorderz' ) ); ?></span>
+				<span class="zkv-s-meta"><?php esc_html_e( 'Full transcript', 'zorderz' ); ?></span>
 			</a>
 		<?php endforeach; ?>
 		<?php foreach ( $excerpts as $e ) :
-			$title = $ex_titles[ (int) $e['document_id'] ] ?? 'Transcript excerpt';
+			$title = $ex_titles[ (int) $e['document_id'] ] ?? __( 'Transcript excerpt', 'zorderz' );
 			$url   = home_url( '/vault/excerpt/' . (int) $e['id'] );
 			$exp   = ! empty( $e['expires_at'] ) ? date_i18n( get_option( 'date_format', 'M j, Y' ), strtotime( $e['expires_at'] ) ) : ''; ?>
 			<a class="zkv-s-item" href="<?php echo esc_url( $url ); ?>">
 				<div class="zkv-s-title"><?php echo esc_html( $title ); ?></div>
-				<span class="zkv-s-badge excerpt">Excerpt</span>
-				<span class="zkv-s-meta">Selected portion only<?php echo $exp ? ' · expires ' . esc_html( $exp ) : ''; ?></span>
+				<span class="zkv-s-badge excerpt"><?php esc_html_e( 'Excerpt', 'zorderz' ); ?></span>
+				<span class="zkv-s-meta"><?php echo esc_html( __( 'Selected portion only', 'zorderz' ) . ( $exp ? ' · ' . sprintf( /* translators: %s: a date */ __( 'expires %s', 'zorderz' ), $exp ) : '' ) ); ?></span>
 			</a>
 		<?php endforeach; ?>
 	<?php endif; ?>
@@ -1575,7 +1411,7 @@ add_action( 'template_redirect', function () {
 	exit;
 } );
 
-// Flush rewrite rules once after plugin activation (via transient flag).
+// Flush the rewrite rules once after an activation or an upgrade that added an address.
 add_action( 'init', function () {
 	if ( get_transient( 'zkv_flush_rewrite' ) ) {
 		flush_rewrite_rules();
@@ -1590,8 +1426,7 @@ add_action( 'template_redirect', function () {
 		return; // Not a vault URL — let WordPress handle normally.
 	}
 
-	// The theme's login gate fires at priority 10 on template_redirect
-	// and blocks non-logged-in users BEFORE we get here. But double-check.
+	// The theme's sign-in gate runs at priority 10, before this. Asked again here all the same.
 	if ( ! is_user_logged_in() ) {
 		// Remember the document so signing in comes back to it.
 		ZKV_Viewer::remember_and_login( '/vault/' . sanitize_title( $slug ) );
@@ -1604,22 +1439,15 @@ add_action( 'template_redirect', function () {
 		$slug
 	), ARRAY_A );
 
-	// v1.5.2 (KV1) — SCOPED transcript access. A named party or the holder of an
-	// active WHOLE-document share may open THEIR transcript even without the coarse
-	// knowledge-vault app grant. This is the ONLY bypass of that grant; it is limited
-	// to transcript rows the ACL admits and grants NO reach into the general vault
-	// (normal documents still require the app grant immediately below, and the
-	// dashboard/search endpoints stay coarse-gated). Excerpt sharees never reach this
-	// raw file — they get their materialized excerpt at /vault/excerpt/{id}.
+	// A transcript: whoever speaks in it, or was given ALL of it, may open it without holding the Knowledge app. That holds for
+	// transcripts the access rule admits and for nothing else: every other document needs the app (below), and so do the list
+	// and the search. Somebody with an excerpt never comes here; they have /vault/excerpt/{id}.
 	$is_transcript = $doc && class_exists( 'ZKV_ACL' )
 		&& ZKV_ACL::is_transcript_visibility( $doc['visibility'] );
 	$acl_transcript_ok = $is_transcript
 		&& ZKV_ACL::can_view_whole( get_current_user_id(), (int) $doc['id'] );
 
-	// Coarse app-access gate — required for everything EXCEPT an ACL-authorized
-	// transcript view. A user with neither the app grant nor an admitting ACL row
-	// gets the same 403 as before, for a normal OR an absent slug (no new existence
-	// disclosure).
+	// Everything else needs the app. The same 403 for a document that exists and one that does not.
 	if ( ! $acl_transcript_ok && ! zkv_user_has_access() ) {
 		status_header( 403 );
 		echo 'Access denied.';
@@ -1632,26 +1460,23 @@ add_action( 'template_redirect', function () {
 		exit;
 	}
 
-	// v1.5.0/1.5.2: Private-transcript scoping — MUST come before the admin_only
-	// branch and deliberately has NO admin bypass: the only keys are party membership
-	// or an active whole-document share (ZKV_ACL). A non-party/non-sharee (admins
-	// included) gets the same silent 404 as a nonexistent slug (P2 — denial is
-	// indistinguishable from "does not exist").
+	// A private transcript has no way in for administrators: only whoever speaks in it or was given all of it. Anyone else
+	// gets the 404 of a document that does not exist. It comes before the admin_only rule for that reason.
 	if ( $is_transcript ) {
 		if ( ! $acl_transcript_ok ) {
 			status_header( 404 );
-			echo 'Document not found.'; // Silent scoping — don't reveal it exists
+			echo 'Document not found.'; // never "it exists, but"
 			exit;
 		}
-		// Party or active whole-doc sharee → fall through and serve the file.
+		// They may: on to the file.
 	} elseif ( 'transcript_private' === $doc['visibility'] ) {
-		// ACL class somehow absent → fail CLOSED, never open.
+		// The access rule is not loaded: closed, never open.
 		status_header( 404 );
 		echo 'Document not found.';
 		exit;
 	}
 
-	// Visibility check (silent scoping).
+	// For administrators only.
 	if ( $doc['visibility'] === 'admin_only' ) {
 		$is_admin = false;
 		if ( class_exists( 'ZDZ_User_Roles' ) ) {
@@ -1664,7 +1489,7 @@ add_action( 'template_redirect', function () {
 		}
 		if ( ! $is_admin ) {
 			status_header( 404 );
-			echo 'Document not found.'; // Silent scoping — don't reveal it exists
+			echo 'Document not found.'; // never "it exists, but"
 			exit;
 		}
 	}
@@ -1683,7 +1508,7 @@ add_action( 'template_redirect', function () {
 		exit;
 	}
 
-	// Path traversal check — inside the vault folder or uploads, with the folder separator
+	// It must be inside the Vault folder or uploads, with the folder separator
 	// required after the root (ZKV_File_Names::is_allowed_path).
 	$real = realpath( $file_path );
 	if ( ! $real || ! ZKV_File_Names::is_allowed_path( $real ) ) {
@@ -1733,11 +1558,10 @@ add_action( 'template_redirect', function () {
 } );
 
 // ══════════════════════════════════════════════════════════════════
-// ZORDERZ THEME INTEGRATION
+// THE HOME-SCREEN CARD
 // ══════════════════════════════════════════════════════════════════
 add_action( 'after_setup_theme', function () {
 
-	// ── TIER 2: Inline widget (theme v2.0+) ──
 	if ( interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 
 		class ZKV_App implements \Zorderz\Widget_App_Interface {
@@ -1749,7 +1573,7 @@ add_action( 'after_setup_theme', function () {
 					'icon'        => 'library',
 					'cat'         => 'Admin',
 					'cc'          => '#0072B2',
-					'desc'        => 'Company document repository with Ai indexing.',
+					'desc'        => 'The business\'s documents, read by the Ai and searchable.',
 					'roles'       => [ 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech' ],
 					'bridge_type' => 'inline_widget',
 					'admin_url'   => admin_url( 'admin.php?page=zkv-settings' ),
@@ -1757,7 +1581,7 @@ add_action( 'after_setup_theme', function () {
 			}
 
 			public function render_mobile_view( int $user_id ): void {
-				echo '<p>Please use the main dashboard to access Knowledge.</p>';
+				echo '<p>' . esc_html__( 'Open Knowledge from the home page.', 'zorderz' ) . '</p>';
 			}
 
 			public function render_dashboard_widget( int $user_id ): ?string {
@@ -1800,9 +1624,11 @@ add_action( 'after_setup_theme', function () {
 					'isAdmin'   => $is_admin,
 					'wpAdmin'   => user_can( $user_id, 'manage_options' ) ? '1' : '0', // the recovery code is theirs
 					'maxUpload' => ZKV_MAX_UPLOAD_BYTES,
+					'mayUpload' => ZKV_ACL::may_upload( $user_id ) ? '1' : '',
 					'version'   => ZKV_VERSION,
-					// Vendored pdf.js shipped with the bundle (the Estimates app owns the copy).
-					// Previously loaded pdf.js 3.11.174 from a CDN at runtime.
+					'paper'     => zkv_paper(),
+					// The bundled pdf-lib writes a scan (the Jobs app owns the copy); pdf.js reads one (the Estimates app's).
+					'pdfMaker'  => plugins_url( 'jobs/assets/vendor/pdf-lib.min.js', dirname( __FILE__ ) ) . '?v=' . rawurlencode( ZKV_VERSION ),
 					'pdfLib'    => plugins_url( 'estimate/assets/js/vendor/pdfjs/pdf.min.js', dirname( __FILE__ ) ) . '?v=' . rawurlencode( ZKV_VERSION ),
 					'pdfWorker' => plugins_url( 'estimate/assets/js/vendor/pdfjs/pdf.worker.min.js', dirname( __FILE__ ) ) . '?v=' . rawurlencode( ZKV_VERSION ),
 				] );
@@ -1813,15 +1639,17 @@ add_action( 'after_setup_theme', function () {
 					<div class="zkv-header">
 						<div class="zkv-header-title">
 							<i data-lucide="library"></i>
-							<span>Knowledge Vault</span>
+							<span><?php esc_html_e( 'Knowledge Vault', 'zorderz' ); ?></span>
 						</div>
 						<div class="zkv-header-actions">
 							<?php if ( current_user_can( 'manage_options' ) ) : ?>
-							<button class="zkv-btn-icon" id="zkv-settings-btn" title="Settings"><i data-lucide="settings"></i></button>
+							<button class="zkv-btn-icon" id="zkv-settings-btn" title="<?php esc_attr_e( 'Settings', 'zorderz' ); ?>"><i data-lucide="settings"></i></button>
 							<?php endif; ?>
+							<?php if ( ZKV_ACL::may_upload( $user_id ) ) : ?>
 							<button class="zkv-btn zkv-btn-upload" id="zkv-upload-btn">
-								<i data-lucide="upload"></i> Upload
+								<i data-lucide="upload"><?php echo wp_kses_post( __( '</i> Upload', 'zorderz' ) ); ?>
 							</button>
+							<?php endif; ?>
 						</div>
 					</div>
 
@@ -1829,74 +1657,76 @@ add_action( 'after_setup_theme', function () {
 					<div class="zkv-modal-overlay" id="zkv-settings-modal" style="display:none;">
 						<div class="zkv-modal">
 							<div class="zkv-modal-header">
-								<span>Vault Settings</span>
+								<span><?php esc_html_e( 'Vault Settings', 'zorderz' ); ?></span>
 								<button class="zkv-modal-close" id="zkv-settings-close"><i data-lucide="x"></i></button>
 							</div>
 							<div class="zkv-modal-body">
 								<?php // The Private key and its recovery code (WordPress administrators only). ?>
 								<div class="zkv-form-group" id="zkv-private-admin">
-									<label>Private documents</label>
-									<span class="zkv-hint" id="zkv-private-state">Checking…</span>
+									<label><?php esc_html_e( 'Private documents', 'zorderz' ); ?></label>
+									<span class="zkv-hint" id="zkv-private-state"><?php esc_html_e( 'Checking…', 'zorderz' ); ?></span>
 									<div id="zkv-private-code-box" style="display:none;"><code id="zkv-private-code" class="zkv-private-code"></code>
-										<span class="zkv-hint">Write this down and keep it somewhere safe, off this computer. Whoever has it can open every Private document. If the site's security keys are ever reset, typing it below unlocks them again.</span>
-										<button type="button" class="zkv-btn zkv-btn-secondary" id="zkv-private-saved">I've written it down</button></div>
-									<div id="zkv-private-unlock-box" style="display:none;"><input type="text" id="zkv-private-unlock-code" placeholder="Recovery code" autocomplete="off" autocapitalize="characters" spellcheck="false" />
-										<button type="button" class="zkv-btn zkv-btn-primary" id="zkv-private-unlock">Unlock</button><span class="zkv-hint" id="zkv-private-unlock-msg"></span></div>
-									<button type="button" class="zkv-btn zkv-btn-secondary" id="zkv-private-show" style="display:none;">Show the recovery code</button>
+										<span class="zkv-hint"><?php esc_html_e( 'Write this down and keep it somewhere safe, off this computer. Whoever has it can open every Private document. If the site\'s security keys are ever reset, typing it below unlocks them again.', 'zorderz' ); ?></span>
+										<button type="button" class="zkv-btn zkv-btn-secondary" id="zkv-private-saved"><?php esc_html_e( 'I\'ve written it down', 'zorderz' ); ?></button></div>
+									<div id="zkv-private-unlock-box" style="display:none;"><input type="text" id="zkv-private-unlock-code" placeholder="<?php esc_attr_e( 'Recovery code', 'zorderz' ); ?>" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+										<button type="button" class="zkv-btn zkv-btn-primary" id="zkv-private-unlock"><?php esc_html_e( 'Unlock', 'zorderz' ); ?></button><span class="zkv-hint" id="zkv-private-unlock-msg"></span></div>
+									<button type="button" class="zkv-btn zkv-btn-secondary" id="zkv-private-show" style="display:none;"><?php esc_html_e( 'Show the recovery code', 'zorderz' ); ?></button>
 								</div>
 								<div class="zkv-form-group">
 									<?php if ( class_exists( 'ZKV_Dashboard' ) && ZKV_Dashboard::poe_managed() ) : ?>
-									<label>Poe API Key</label>
+									<label><?php esc_html_e( 'Poe API Key', 'zorderz' ); ?></label>
 									<input type="hidden" id="zkv-settings-managed-poe" name="zdz_cred_managed[poe]" value="1">
 									<span class="zkv-hint"><?php echo ZKV_Dashboard::managed_note_html(); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped where built ?></span>
 									<span class="zkv-hint" id="zkv-key-status"></span>
 									<?php else : ?>
-									<label for="zkv-settings-apikey">Poe API Key</label>
+									<label for="zkv-settings-apikey"><?php esc_html_e( 'Poe API Key', 'zorderz' ); ?></label>
 									<input type="password" id="zkv-settings-apikey" placeholder="sk-poe-..." autocomplete="new-password" />
 									<span class="zkv-hint" id="zkv-key-status"></span>
 									<?php endif; ?>
 								</div>
 								<div class="zkv-form-group">
-									<label for="zkv-settings-model">Ai Model</label>
+									<span class="zkv-hint" id="zkv-ai-words"></span>
+									<span class="zkv-hint"><?php esc_html_e( 'Customer details are coded in a document\'s words. Photos and scans go to the Ai as they are. Of a document kept Private nothing goes.', 'zorderz' ); ?></span>
+									<label for="zkv-settings-model"><?php esc_html_e( 'Gateway model', 'zorderz' ); ?></label>
 									<?php $zkv_models = class_exists( 'ZKV_Dashboard' ) ? ZKV_Dashboard::model_choices() : array(); ?>
 									<?php if ( $zkv_models ) : // the models the business offers (Model Registry roster) ?>
 									<select id="zkv-settings-model">
-										<option value="">Platform model</option>
+										<option value=""><?php esc_html_e( 'Platform model', 'zorderz' ); ?></option>
 										<?php foreach ( $zkv_models as $zkv_handle => $zkv_label ) : ?>
 										<option value="<?php echo esc_attr( $zkv_handle ); ?>"><?php echo esc_html( $zkv_label ); ?></option>
 										<?php endforeach; ?>
 									</select>
 									<?php else : ?>
-									<input type="text" id="zkv-settings-model" placeholder="Platform model" autocomplete="off" spellcheck="false" />
+									<input type="text" id="zkv-settings-model" placeholder="<?php esc_attr_e( 'Platform model', 'zorderz' ); ?>" autocomplete="off" spellcheck="false" />
 									<?php endif; ?>
 									<span class="zkv-hint" id="zkv-model-used"></span>
 								</div>
 								<div class="zkv-form-group">
 									<button class="zkv-btn zkv-btn-secondary" id="zkv-reindex-all-btn" style="width:100%">
-										<i data-lucide="refresh-cw"></i> Re-index All Documents
+										<i data-lucide="refresh-cw"><?php echo wp_kses_post( __( '</i> Re-index All Documents', 'zorderz' ) ); ?>
 									</button>
 								</div>
 							</div>
 							<div class="zkv-modal-footer">
-								<button class="zkv-btn zkv-btn-cancel" id="zkv-settings-cancel">Cancel</button>
-								<button class="zkv-btn zkv-btn-primary" id="zkv-settings-save">Save Settings</button>
+								<button class="zkv-btn zkv-btn-cancel" id="zkv-settings-cancel"><?php esc_html_e( 'Cancel', 'zorderz' ); ?></button>
+								<button class="zkv-btn zkv-btn-primary" id="zkv-settings-save"><?php esc_html_e( 'Save Settings', 'zorderz' ); ?></button>
 							</div>
 						</div>
 					</div>
 
 					<div class="zkv-search-bar">
 						<i data-lucide="search" class="zkv-search-icon"></i>
-						<input type="text" id="zkv-search-input" placeholder="Search documents..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+						<input type="text" id="zkv-search-input" placeholder="<?php esc_attr_e( 'Search documents…', 'zorderz' ); ?>" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
 					</div>
 
 					<div class="zkv-filters" id="zkv-filters">
-						<button class="zkv-filter-pill active" data-category="">All</button>
+						<button class="zkv-filter-pill active" data-category=""><?php esc_html_e( 'All', 'zorderz' ); ?></button>
 					</div>
 
 					<div class="zkv-doc-list" id="zkv-doc-list">
 						<div class="zkv-loading" id="zkv-loading">
 							<div class="zkv-spinner"></div>
-							<span>Loading documents...</span>
+							<span><?php esc_html_e( 'Loading documents…', 'zorderz' ); ?></span>
 						</div>
 					</div>
 
@@ -1906,26 +1736,28 @@ add_action( 'after_setup_theme', function () {
 					<div class="zkv-modal-overlay" id="zkv-upload-modal" style="display:none;">
 						<div class="zkv-modal">
 							<div class="zkv-modal-header">
-								<span id="zkv-modal-title">Upload Document</span>
+								<span id="zkv-modal-title"><?php esc_html_e( 'Upload Document', 'zorderz' ); ?></span>
 								<button class="zkv-modal-close" id="zkv-modal-close"><i data-lucide="x"></i></button>
 							</div>
 							<div class="zkv-modal-body">
 								<?php // Chosen FIRST, so nothing is read by the Ai before the person decides. ?>
 								<div class="zkv-private-pick" id="zkv-private-pick">
-									<label class="zkv-private-label"><input type="checkbox" id="zkv-private" /> <strong>Keep private</strong></label>
-									<span class="zkv-hint">Never sent to any Ai service, and stored encrypted. Only its title and the Context you type are searchable, so keep sensitive details out of those. Choose this before picking the file.</span>
-									<span class="zkv-hint zkv-private-warn" id="zkv-private-warn" style="display:none;">The Ai already read this file to suggest a title. Remove it and pick it again to keep it from the Ai completely.</span>
+									<label class="zkv-private-label"><input type="checkbox" id="zkv-private" /> <strong><?php esc_html_e( 'Keep private', 'zorderz' ); ?></strong></label>
+									<span class="zkv-hint"><?php esc_html_e( 'Never sent to any Ai service, and stored encrypted. Only its title and the Context you type are searchable, so keep sensitive details out of those. Choose this before picking the file.', 'zorderz' ); ?></span>
+									<span class="zkv-hint zkv-private-warn" id="zkv-private-warn" style="display:none;"><?php esc_html_e( 'The Ai already read this file to suggest a title. Remove it and pick it again to keep it from the Ai completely.', 'zorderz' ); ?></span>
 								</div>
 								<div class="zkv-input-toggle">
-									<button class="zkv-toggle-btn active" id="zkv-mode-file">Upload File</button>
-									<button class="zkv-toggle-btn" id="zkv-mode-scan">Scan</button>
-									<button class="zkv-toggle-btn" id="zkv-mode-paste">Paste Text</button>
+									<button class="zkv-toggle-btn active" id="zkv-mode-file"><?php esc_html_e( 'Upload File', 'zorderz' ); ?></button>
+									<button class="zkv-toggle-btn" id="zkv-mode-scan"><?php esc_html_e( 'Scan', 'zorderz' ); ?></button>
+									<button class="zkv-toggle-btn" id="zkv-mode-paste"><?php esc_html_e( 'Paste Text', 'zorderz' ); ?></button>
 								</div>
 								<div id="zkv-file-mode">
 									<div class="zkv-dropzone" id="zkv-dropzone">
 										<i data-lucide="upload-cloud"></i>
-										<p>Tap to select files or drag &amp; drop</p>
-										<span class="zkv-dropzone-hint">PDF, DOC, MD, TXT, SRT, VTT, images &amp; more, up to 50 MB each, 10 at a time</span>
+										<p><?php esc_html_e( 'Tap to select files or drag & drop', 'zorderz' ); ?></p>
+										<span class="zkv-dropzone-hint"><?php
+										/* translators: %s: a size, such as "25 MB" */
+										echo esc_html( sprintf( __( 'PDF, DOC, MD, TXT, SRT, VTT, images & more, up to %s each, 10 at a time', 'zorderz' ), size_format( ZKV_MAX_UPLOAD_BYTES ) ) ); ?></span>
 										<input type="file" id="zkv-file-input" multiple style="display:none;" />
 									</div>
 									<div class="zkv-file-preview" id="zkv-file-preview" style="display:none;">
@@ -1936,54 +1768,54 @@ add_action( 'after_setup_theme', function () {
 									<div class="zkv-batch-list" id="zkv-batch-list" style="display:none;">
 										<div class="zkv-batch-header">
 											<span id="zkv-batch-count"></span>
-											<button class="zkv-btn-text" id="zkv-batch-clear">Clear all</button>
+											<button class="zkv-btn-text" id="zkv-batch-clear"><?php esc_html_e( 'Clear all', 'zorderz' ); ?></button>
 										</div>
 										<div class="zkv-batch-items" id="zkv-batch-items"></div>
 									</div>
 								</div>
 								<div id="zkv-paste-mode" style="display:none;">
-									<textarea id="zkv-paste-input" rows="8" placeholder="Paste your text here: meeting transcripts, notes, copy from phone, etc. No length limit."></textarea>
+									<textarea id="zkv-paste-input" rows="8" placeholder="<?php esc_attr_e( 'Paste your text here: meeting transcripts, notes, copy from phone, etc. No length limit.', 'zorderz' ); ?>"></textarea>
 								</div>
 								<div id="zkv-duplicate-warning" class="zkv-duplicate-warning" style="display:none;">
 									<i data-lucide="alert-triangle"></i>
 									<span id="zkv-duplicate-msg"></span>
-									<button class="zkv-btn-text" id="zkv-duplicate-dismiss">Upload anyway</button>
+									<button class="zkv-btn-text" id="zkv-duplicate-dismiss"><?php esc_html_e( 'Upload anyway', 'zorderz' ); ?></button>
 								</div>
 								<div class="zkv-form-group">
-									<label for="zkv-title">Title</label>
-									<input type="text" id="zkv-title" placeholder="Auto-detected from filename" />
+									<label for="zkv-title"><?php esc_html_e( 'Title', 'zorderz' ); ?></label>
+									<input type="text" id="zkv-title" placeholder="<?php esc_attr_e( 'Auto-detected from filename', 'zorderz' ); ?>" />
 								</div>
 								<div class="zkv-form-group">
-									<label for="zkv-category">Category</label>
-									<select id="zkv-category"><option value="">General</option></select>
+									<label for="zkv-category"><?php esc_html_e( 'Category', 'zorderz' ); ?></label>
+									<select id="zkv-category"><option value=""><?php esc_html_e( 'General', 'zorderz' ); ?></option></select>
 								</div>
 								<div class="zkv-form-group">
-									<label for="zkv-description">Notes (optional)</label>
-									<textarea id="zkv-description" rows="2" placeholder="What is this document about?"></textarea>
+									<label for="zkv-description"><?php esc_html_e( 'Notes (optional)', 'zorderz' ); ?></label>
+									<textarea id="zkv-description" rows="2" placeholder="<?php esc_attr_e( 'What is this document about?', 'zorderz' ); ?>"></textarea>
 								</div>
 								<div class="zkv-form-group zkv-context-group">
-									<label for="zkv-user-context">Context <span class="zkv-label-hint">stored exactly as you type it, always searchable</span></label>
-									<textarea id="zkv-user-context" rows="3" placeholder="Anything you'd search by later: job number, invoice number, lead number, address, customer name..."></textarea>
+									<label for="zkv-user-context"><?php esc_html_e( 'Context', 'zorderz' ); ?> <span class="zkv-label-hint"><?php esc_html_e( 'stored exactly as you type it, always searchable', 'zorderz' ); ?></span></label>
+									<textarea id="zkv-user-context" rows="3" placeholder="<?php esc_attr_e( 'Anything you\'d search by later: a number, an address, a name…', 'zorderz' ); ?>"></textarea>
 								</div>
 								<div class="zkv-form-group">
-									<label>Visibility</label>
+									<label><?php esc_html_e( 'Visibility', 'zorderz' ); ?></label>
 									<div class="zkv-radio-group">
-										<label><input type="radio" name="zkv-visibility" value="all_employees" checked /> All employees</label>
-										<label><input type="radio" name="zkv-visibility" value="admin_only" /> Admin only</label>
-										<label><input type="radio" name="zkv-visibility" value="transcript_private" /> Private transcript</label>
+										<label><input type="radio" name="zkv-visibility" value="all_employees" checked /> <?php esc_html_e( 'All employees', 'zorderz' ); ?></label>
+										<label><input type="radio" name="zkv-visibility" value="admin_only" /> <?php esc_html_e( 'Admin only', 'zorderz' ); ?></label>
+										<label><input type="radio" name="zkv-visibility" value="transcript_private" /> <?php esc_html_e( 'Private transcript', 'zorderz' ); ?></label>
 									</div>
-									<span class="zkv-hint" id="zkv-transcript-hint" style="display:none;">Only the people named as speakers in this transcript will be able to see it. Not admins, not the uploader, unless they spoke in it. Speaker names are matched to staff accounts automatically; anyone we can't match waits for an admin to confirm.</span>
+									<span class="zkv-hint" id="zkv-transcript-hint" style="display:none;"><?php esc_html_e( 'Only you can see it at first. We look for its speakers among the staff accounts and ask you which of them may see it too. Administrators cannot, unless they speak in it.', 'zorderz' ); ?></span>
 								</div>
 							</div>
 							<div class="zkv-modal-footer">
-								<button class="zkv-btn zkv-btn-cancel" id="zkv-cancel-upload">Cancel</button>
+								<button class="zkv-btn zkv-btn-cancel" id="zkv-cancel-upload"><?php esc_html_e( 'Cancel', 'zorderz' ); ?></button>
 								<button class="zkv-btn zkv-btn-primary" id="zkv-submit-upload" disabled>
-									<i data-lucide="sparkles"></i> Upload &amp; Index
+									<i data-lucide="sparkles"><?php echo wp_kses_post( __( '</i> Upload &amp; Index', 'zorderz' ) ); ?>
 								</button>
 							</div>
 							<div class="zkv-processing" id="zkv-processing" style="display:none;">
 								<div class="zkv-spinner"></div>
-								<p id="zkv-processing-msg">Uploading document...</p>
+								<p id="zkv-processing-msg"><?php esc_html_e( 'Uploading document…', 'zorderz' ); ?></p>
 							</div>
 						</div>
 					</div>
@@ -1992,7 +1824,7 @@ add_action( 'after_setup_theme', function () {
 					<div class="zkv-modal-overlay" id="zkv-detail-modal" style="display:none;">
 						<div class="zkv-modal zkv-modal-detail">
 							<div class="zkv-modal-header">
-								<span id="zkv-detail-title">Document</span>
+								<span id="zkv-detail-title"><?php esc_html_e( 'Document', 'zorderz' ); ?></span>
 								<button class="zkv-modal-close" id="zkv-detail-close"><i data-lucide="x"></i></button>
 							</div>
 							<div class="zkv-modal-body" id="zkv-detail-body"></div>
@@ -2001,33 +1833,6 @@ add_action( 'after_setup_theme', function () {
 				</div>
 				<?php
 				return ob_get_clean();
-			}
-		}
-
-		add_filter( 'zdz_register_apps', function( $apps ) {
-			$apps['knowledge-vault'] = new ZKV_App();
-			return $apps;
-		} );
-
-	// ── TIER 1 FALLBACK ──
-	} elseif ( interface_exists( '\Zorderz\App_Interface' ) ) {
-
-		class ZKV_App implements \Zorderz\App_Interface {
-			public function get_config(): array {
-				return [
-					'id'          => 'knowledge-vault',
-					'nm'          => 'Knowledge',
-					'icon'        => 'library',
-					'cat'         => 'Admin',
-					'cc'          => '#0072B2',
-					'desc'        => 'Company document repository with Ai indexing.',
-					'roles'       => [ 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech' ],
-					'bridge_type' => 'iframe',
-					'admin_url'   => admin_url( 'admin.php?page=zkv-settings' ),
-				];
-			}
-			public function render_mobile_view( int $user_id ): void {
-				echo '<p>Knowledge requires theme v2.0+.</p>';
 			}
 		}
 

@@ -1,17 +1,16 @@
 <?php
 /**
- * Our own data first, for the canvassing app.
+ * The hub's own address and place data for the canvassing app, asked before any public website.
  *
- * The region's address points, its ZIP areas, census figures by ZIP and the fire history live
- * on the Charts hub (its region pack). The canvassing app asks through one filter and falls back
- * to public websites on null:
+ * The region's address points, its ZIP areas, census figures by ZIP, and whatever else the region
+ * pack holds of a place live on the Charts hub. The canvassing app asks through one filter and
+ * falls back to public websites on null:
  *
  *   apply_filters('zdh_local_lookup', null, 'address_points', $q, $uid)   one address-point question in a closed shape
  *        $q: name / like / num / zip / count_only / envelope [xmin, ymin, xmax, ymax] / limit
  *        -> ['features' => [{attributes:{…}, geometry:{x, y}}], 'exceeded' => bool] | ['count' => n] | null
- *        ('county_points' is accepted as another name for the same kind.)
  *   apply_filters('zdh_local_lookup', null, 'place', ['lat' => .., 'lng' => ..], $uid)
- *        -> ['zip', 'town', 'zip_facts' => [...], 'acs_year', 'fires', 'last_fire_year', 'miles_to_coast'] | null
+ *        -> ['zip', 'town', 'zip_facts' => [...], 'acs_year', 'past_events', 'hazard_year', 'miles_to_coast'] | null
  *
  * The hub answers from the region's layer kept in the layer's own words, so a question is passed
  * on exactly as the canvassing app wrote it, never "cleaned" into a different one (a name
@@ -19,8 +18,10 @@
  *
  * Public address and census data only (no customer, no store figure). As the person asking
  * (their Charts run_v2 access, else, for someone who holds the canvassing app without Charts,
- * the narrowest block there is: public data only); never the shared device; skipped for 5
- * minutes after the hub did not answer, so a slow import or plan never waits 20 s a question.
+ * the narrowest block there is: public data only); never the shared device; never an account in
+ * Privacy View, named or signed in (null, as for anyone this door does not answer, and the hub is
+ * not asked); skipped for 5 minutes after the hub did not answer, so a slow import or plan never
+ * waits 20 s a question.
  *
  * @package Zorderz\Charts
  */
@@ -37,16 +38,11 @@ class ZCH_Local {
 	/** The hub call for one spec; the reply's result when its status is $want, else null. */
 	private static function hub( array $spec, int $uid, string $want ) {
 		$uid = $uid ? $uid : get_current_user_id();
-		if ( $uid <= 0 ) {
+		if ( $uid <= 0 || ZCH_Door::privacy_view( $uid ) ) {
 			return null;
 		}
-		// Its own switch: a slow answer here never turns Charts' own prospecting off.
-		$last = (int) get_option( 'zch_local_fail', 0 );
-		if ( $last && time() - $last < self::SKIP_AFTER_FAIL ) {
-			return null;
-		}
-		$off = (int) get_option( 'zch_local_off', 0 );
-		if ( $off && time() - $off < self::OFF_FOR ) {
+		// Its own memory: a slow answer here never turns Charts' own prospecting off.
+		if ( ZCH_Door::resting( 'zch_local_fail', self::SKIP_AFTER_FAIL ) || ZCH_Door::resting( 'zch_local_off', self::OFF_FOR ) ) {
 			return null;
 		}
 		$client = ZCH_Hub_Client::from_config();
@@ -63,12 +59,12 @@ class ZCH_Local {
 		$reply = $client->call( 'run_v2', array( 'spec' => $spec, 'access' => $b ), 'wp_' . $uid, wp_date( 'Y-m-d' ) );
 		ZCH_Store::audit( 'run_v2', ! empty( $reply['ok'] ), $reply['error']['code'] ?? null, null, $client->last_ms, null, 'ui' );
 		if ( 'hub_unavailable' === ( $reply['error']['code'] ?? '' ) ) {
-			update_option( 'zch_local_fail', time(), false );
+			ZCH_Door::rest( 'zch_local_fail' );
 			return null;
 		}
 		$status = $reply['data']['status'] ?? '';
 		if ( ! empty( $reply['ok'] ) && ( 'invalid' === $status || 'no_copy' === ( $reply['data']['reason'] ?? '' ) ) ) {
-			update_option( 'zch_local_off', time(), false );   // a hub without this layer, or no copy yet.
+			ZCH_Door::rest( 'zch_local_off' );       // a hub without this layer, or no copy yet.
 			return null;
 		}
 		if ( empty( $reply['ok'] ) || $status !== $want ) {
@@ -140,7 +136,7 @@ class ZCH_Local {
 			$out['num'] = (int) $q['num'];
 		}
 		if ( isset( $q['zip'] ) ) {
-			if ( ! is_string( $q['zip'] ) || ! preg_match( '/^\d{5}$/D', $q['zip'] ) ) {
+			if ( ! is_string( $q['zip'] ) || ! ZDZ_Postcode::is_key( ZDZ_Postcode::squeeze( $q['zip'] ) ) ) {
 				return null;
 			}
 			$out['zip'] = $q['zip'];
@@ -176,7 +172,7 @@ class ZCH_Local {
 		$a = $f['attributes'];
 		$g = (array) ( $f['geometry'] ?? array() );
 		$s = function ( $k, $len ) use ( $a ) {
-			return is_scalar( $a[ $k ] ?? null ) ? substr( (string) $a[ $k ], 0, $len ) : '';
+			return is_scalar( $a[ $k ] ?? null ) ? mb_substr( (string) $a[ $k ], 0, $len ) : '';
 		};
 		return array(
 			'attributes' => array(
@@ -187,7 +183,7 @@ class ZCH_Local {
 				'suffix'    => $s( 'suffix', 8 ),
 				'postdir'   => $s( 'postdir', 4 ),
 				'unit'      => $s( 'unit', 16 ),
-				'zip'       => $s( 'zip', 5 ),
+				'zip'       => $s( 'zip', ZDZ_Postcode::zip() ? 5 : 10 ),
 				'community' => $s( 'community', 60 ),
 				'juris'     => $s( 'juris', 8 ),
 				'segment'   => is_numeric( $a['segment'] ?? null ) ? (int) $a['segment'] : null,
@@ -207,7 +203,7 @@ class ZCH_Local {
 			return $null;
 		}
 		$uid = (int) $uid;
-		if ( 'address_points' === $kind || 'county_points' === $kind ) {
+		if ( 'address_points' === $kind ) {
 			$q = self::clean_points_query( $args );
 			if ( ! $q ) {
 				return null;
@@ -246,12 +242,12 @@ class ZCH_Local {
 				}
 			}
 			return array(
-				'zip'            => substr( preg_replace( '/[^0-9]/', '', (string) ( $r['zip'] ?? '' ) ), 0, 5 ),
-				'town'           => is_scalar( $r['town'] ?? null ) ? substr( (string) $r['town'], 0, 60 ) : '',
+				'zip'            => ZDZ_Postcode::kept( $r['zip'] ?? '' ),
+				'town'           => is_scalar( $r['town'] ?? null ) ? mb_substr( (string) $r['town'], 0, 60 ) : '',
 				'zip_facts'      => $facts,
 				'acs_year'       => $num( $r['acs_year'] ?? null ),
-				'fires'          => $num( $r['fires'] ?? null ),
-				'last_fire_year' => $num( $r['last_fire_year'] ?? null ),
+				'past_events'    => $num( $r['past_events'] ?? null ),
+				'hazard_year'    => $num( $r['hazard_year'] ?? null ),
 				'miles_to_coast' => $num( $r['miles_to_coast'] ?? null ),
 			);
 		}

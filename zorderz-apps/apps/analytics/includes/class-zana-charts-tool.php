@@ -17,7 +17,7 @@
  *      spec — never a model's: any chip markup a model wrote is removed first (strip_chip_markup()).
  * A chart block left in the final answer is run and drawn as a small table (handle_markers()).
  *
- * Also through charts.run: who covers which ZIP codes ({territories: {who}}, Territories' own answers as the person
+ * Also through charts.run: who covers which postal codes ({territories: {who}}, Territories' own answers as the person
  * asking) and a canvassing recipe ({prospect: …}). A draft for someone else that names a zone only the admin tier may see
  * is taken out (guard_admin_only_zones()).
  *
@@ -65,9 +65,9 @@ class ZANA_Charts_Tool {
 
 	/* ------------------------------------------------------------------ availability */
 
-	/** May this turn use Charts? Not the shared device, and the person must have Charts. */
+	/** May this turn use Charts? Not the shared device, never an account at totals only, and the person must have Charts. */
 	public static function available( int $uid, bool $shared_device = false ): bool {
-		if ( $shared_device || $uid <= 0 ) {
+		if ( $shared_device || $uid <= 0 || self::closed( $uid ) ) {
 			return false;
 		}
 		if ( null !== self::$vocab_for ) {
@@ -83,8 +83,16 @@ class ZANA_Charts_Tool {
 		}
 	}
 
+	/** An account whose chat is totals only asks Charts through that level's own door (ZANA_Agg_Lane), never through this tool. */
+	private static function closed( int $uid ): bool {
+		return class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid );
+	}
+
 	/** The closed lists for this person (an empty array when Charts is off for them or the hub is away). */
 	public static function vocab( int $uid ): array {
+		if ( self::closed( $uid ) ) {
+			return array();
+		}
 		if ( null !== self::$vocab_for ) {
 			return (array) self::$vocab_for;
 		}
@@ -154,13 +162,13 @@ class ZANA_Charts_Tool {
 			. '- split: ' . ( $splits ? implode( ' | ', $splits ) : '(none)' ) . "\n"
 			. '- filters: { products:[…], work_types:[…], areas:[…], ' . ( $regions ? 'regions:[…], ' : '' ) . ( ! empty( $vocab['salespeople'] ) ? 'salespeople:[…], ' : '' )
 			. 'tags:[…], lead_sources:[…], ' . ( $extra ? implode( ':[…], ', $extra ) . ':[…], ' : '' ) . 'payment:"paid"|"unpaid", customer_type:"business"|"residential", repeat_customers_only:true, '
-			. ( $money ? 'job_min:<dollars>, job_max:<dollars>, ' : '' ) . "exclude_<list>:[…] } — values spelled EXACTLY as in the lists below\n"
+			. ( $money ? 'job_min:<amount>, job_max:<amount>, ' : '' ) . "exclude_<list>:[…] } — values spelled EXACTLY as in the lists below\n"
 			. "- agg: avg_per_period | per_job | jobs_per_customer | job_range ; rank: {\"dir\":\"top\"|\"bottom\",\"n\":1-15} ; top_n: 3-15 ; share: true\n"
 			. "- chart_type: auto | stacked_bar | grouped_bar | percent_bar | line | area | pie | donut | table | map\n"
 			. "RULES: (1) Only what these keys allow. (2) A concept with no key or list value is NOT invented: leave it out and say it was not available. "
 			. "(3) \"jobs\" are invoices. (4) To compare with a window from an earlier answer, ask for BOTH windows, so every figure quoted is a row of this turn. "
 			. "(5) A single customer, an email, a document or a look-up is not a chart: answer those as usual.\n"
-			. ( $compare ? '(6) THIS PERSON sees their own jobs' . ( $money ? ' with their own dollar figures' : '' ) . '. A chart split by or filtered to another salesperson is a COMPARISON: job counts only, never another person\'s dollars.' . "\n" : '' )
+			. ( $compare ? '(6) THIS PERSON sees their own jobs' . ( $money ? ' with their own money figures' : '' ) . '. A chart split by or filtered to another salesperson is a COMPARISON: job counts only, never another person\'s money.' . "\n" : '' )
 			. 'LISTS — products: ' . self::listed( $vocab, 'products' ) . "\n"
 			. 'work_types: ' . self::listed( $vocab, 'work_types' ) . "\n"
 			. 'areas: ' . self::listed( $vocab, 'areas' ) . "\n"
@@ -170,8 +178,8 @@ class ZANA_Charts_Tool {
 			. ( ! empty( $vocab['salespeople'] ) ? 'salespeople (initials): ' . self::listed( $vocab, 'salespeople' ) . "\n" : '' )
 			. 'EXAMPLE: "jobs by month this year vs last" → [' . self::MARKER . ']{"measure":"jobs","periods":["this_year"],"grain":"month","compare":"prior_year"}[/' . self::MARKER . ']';
 		if ( ! empty( $vocab['territories'] ) ) {
-			$out .= "\nTERRITORIES — who covers which ZIP codes, and where each kind of work is offered: a spec {\"territories\": {\"who\": \"me\"}} "
-				. '(or "all", "zones", "zone:<id>", "zip:NNNNN", "person:<initials or first name>"). It is not a sales figure. Never invent a territory, a ZIP code or a zone.';
+			$out .= "\nTERRITORIES — who covers which postal codes, and where each kind of work is offered: a spec {\"territories\": {\"who\": \"me\"}} "
+				. '(or "all", "zones", "zone:<id>", "zip:NNNNN", "person:<initials or first name>"). It is not a sales figure. Never invent a territory, a postal code or a zone.';
 		}
 		if ( ! empty( $vocab['prospect']['ingredients'] ) ) {
 			$out .= "\nWHERE TO CANVASS — a spec {\"prospect\": {recipe}} ranks neighborhoods (product, ingredients {name: 0..1}, exclude, how_many, near). "
@@ -207,7 +215,7 @@ class ZANA_Charts_Tool {
 	/**
 	 * Check a spec against the closed lists: array( spec-or-null, problems[] ). Unknown keys are dropped (a model adds
 	 * commentary keys); a wrong VALUE is a problem the model is told about. A list a person may not filter by (another
-	 * salesperson without by-person or compare, dollars without money) is refused, not quietly widened.
+	 * salesperson without by-person or compare, money without the right to it) is refused, not quietly widened.
 	 */
 	public static function validate( $spec, array $vocab ): array {
 		if ( is_string( $spec ) ) {
@@ -369,9 +377,9 @@ class ZANA_Charts_Tool {
 			}
 			if ( 'job_min' === $k || 'job_max' === $k ) {
 				if ( empty( $vocab['money'] ) ) {
-					$p[] = $k . ': job sizes in dollars are not available to this person';
+					$p[] = $k . ': job sizes in money are not available to this person';
 				} elseif ( ! is_numeric( $v ) || (float) $v < 0 ) {
-					$p[] = $k . ' must be a number of dollars, 0 or more';
+					$p[] = $k . ' must be an amount of money, 0 or more';
 				} else {
 					$f[ $k ] = round( (float) $v, 2 );
 				}
@@ -420,7 +428,7 @@ class ZANA_Charts_Tool {
 	/** Run specs (a list, or one), within the turn's four. Each result is kept for block() and chips_html(). */
 	public static function run_specs( $specs, int $uid, array $vocab, string $origin = 'plan' ): array {
 		$out = array();
-		if ( ! is_array( $specs ) ) {
+		if ( ! is_array( $specs ) || self::closed( $uid ) ) {
 			return $out;
 		}
 		if ( isset( $specs['measure'] ) || isset( $specs['periods'] ) || isset( $specs['prospect'] ) || isset( $specs['territories'] ) ) {
@@ -511,7 +519,7 @@ class ZANA_Charts_Tool {
 	/** One CHART n section of the results block. */
 	public static function describe_result( array $r, int $n ): string {
 		if ( empty( $r['ok'] ) && '' !== (string) ( $r['said'] ?? '' ) ) {
-			return "--- CHART {$n}: TERRITORIES — NOT ANSWERED ---\nsay exactly this, and nothing about anyone's ZIP codes: " . self::one_line( (string) $r['said'], 300 ) . "\n";
+			return "--- CHART {$n}: TERRITORIES — NOT ANSWERED ---\nsay exactly this, and nothing about anyone's postal codes: " . self::one_line( (string) $r['said'], 300 ) . "\n";
 		}
 		if ( empty( $r['ok'] ) ) {
 			$spec = is_array( $r['spec'] ?? null ) ? (string) json_encode( $r['spec'] ) : (string) ( $r['spec'] ?? '' );
@@ -525,7 +533,7 @@ class ZANA_Charts_Tool {
 					$zips    = array_values( array_filter( array_map( 'strval', (array) ( $p['zips'] ?? array() ) ), function ( $z ) { return (bool) preg_match( '/^\d{5}$/', $z ); } ) );
 					$lines[] = trim( self::one_line( (string) ( $p['initials'] ?? '' ), 4 ) . ' ' . self::one_line( (string) ( $p['name'] ?? '' ), 60 ) )
 						. ( ! empty( $p['admin_only'] ) ? ' (admin tier only)' : '' ) . ': '
-						. ( $zips ? implode( ', ', array_slice( $zips, 0, 30 ) ) . ( count( $zips ) > 30 ? ' and ' . ( count( $zips ) - 30 ) . ' more' : '' ) : 'no ZIP codes' );
+						. ( $zips ? implode( ', ', array_slice( $zips, 0, 30 ) ) . ( count( $zips ) > 30 ? ' and ' . ( count( $zips ) - 30 ) . ' more' : '' ) : 'no postal codes' );
 				}
 			}
 			foreach ( array_merge( array( (string) ( $res['message'] ?? '' ) ), array_map( 'strval', array_slice( (array) ( $res['notes'] ?? array() ), 0, 4 ) ) ) as $say ) {
@@ -538,7 +546,8 @@ class ZANA_Charts_Tool {
 		$unit  = (string) ( $res['unit'] ?? '' );
 		$cols  = array_values( array_map( 'strval', (array) ( $res['columns'] ?? array() ) ) );
 		$lines = array( "--- CHART {$n}: " . self::one_line( (string) ( $res['title'] ?? 'Chart' ), 160 ) . ' ---' );
-		$lines[] = 'measure: ' . (string) ( $res['measure'] ?? '' ) . ( '$' === $unit ? ' (dollars)' : '' );
+		$sign    = '$' === $unit && class_exists( 'ZDZ_Business_Profile' ) ? trim( ZDZ_Business_Profile::sign() ) : '$';
+		$lines[] = 'measure: ' . (string) ( $res['measure'] ?? '' ) . ( '$' !== $unit ? '' : ' (money, in ' . $sign . ')' );
 		if ( ! empty( $res['read_as'] ) ) {
 			$lines[] = 'read as: ' . implode( ' · ', array_map( 'strval', (array) $res['read_as'] ) );
 		}

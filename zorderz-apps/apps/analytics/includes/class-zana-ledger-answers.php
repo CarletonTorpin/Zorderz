@@ -20,7 +20,8 @@
  * home screen's ask bar (ZANA_Quick_Answers).
  *
  * Who: company rights (revenue and others' data; ZANA_Ledger_Access), never the shared device or Demo Mode; a money-owed
- * LIST names customers, so never a Privacy View account. Only while the billing copy is complete and synced in the last
+ * LIST names customers, so never a Privacy View account. A salesperson without them is answered about their own work
+ * only, in counts and never money (ZANA_My_Figures). Only while the billing copy is complete and synced in the last
  * three hours. A brand, product-line or date question waits while the stored labels are being re-derived.
  *
  * Contract: detect( $message ), resolve( $message, $uid ), answer( $f, $uid ), quick( $f, $uid ).
@@ -80,6 +81,9 @@ class ZANA_Ledger_Answers {
 		'/\bpaid(?:[- ]in[- ]full|[- ]off|[- ]up)?\b/',
 		'/\bpay(?:ing)?(?: up)?\b/',
 	);
+
+	/** A month, a town or a person with nothing in it (ZANA_Ledger_Figures's groups). */
+	const NO_GROUP = array( 'value' => 0.0, 'jobs' => 0, 'won' => 0, 'accepted' => 0, 'accepted_value' => 0.0, 'open' => 0, 'open_value' => 0.0, 'days' => array() );
 
 	/* ═══════════════════════════ the vocabulary (from the business's own data) ═══════════════════════════ */
 
@@ -179,7 +183,7 @@ class ZANA_Ledger_Answers {
 
 	/** Words that name things counted in units ("how many <things>"): the trade's words and a few generic ones. */
 	protected static function unit_words(): string {
-		$w = array( 'units?', 'pieces?', 'items?', 'panels?', 'rolls?', 'parts?' );
+		$w = array( 'units?', 'pieces?', 'items?', 'products?', 'parts?' );
 		if ( class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'trade_words' ) ) {
 			foreach ( ZDZ_Ask_Phrases::trade_words() as $t ) {
 				$w[] = preg_quote( (string) $t, '/' ) . '(?:s|es)?';
@@ -214,17 +218,6 @@ class ZANA_Ledger_Answers {
 		return $m;
 	}
 
-	/** "this quarter" / "last quarter" / "qtd" as the quarter they name. */
-	protected static function quarter_words( string $rest ): string {
-		$today = ZANA_Ledger_Periods::today();
-		$y     = (int) substr( $today, 0, 4 );
-		$q     = (int) ceil( (int) substr( $today, 5, 2 ) / 3 );
-		$pq    = $q > 1 ? $q - 1 : 4;
-		$py    = $q > 1 ? $y : $y - 1;
-		$rest  = (string) preg_replace( '/\b(?:this|the current|current) quarter\b|\bquarter to date\b|\bqtd\b/', ' q' . $q . ' ' . $y . ' ', $rest );
-		return (string) preg_replace( '/\b(?:last|previous|prior) quarter\b/', ' q' . $pq . ' ' . $py . ' ', $rest );
-	}
-
 	/** The family the question is about: sales | estimates | owed | paid | customers | '' | 'none'. */
 	public static function family_of( string $m ): string {
 		$owed = (bool) preg_match( '/\b(?:owed|owing|outstanding|receivables?|unpaid|a\/r|balances? due|money (?:still )?due|(?:open|pending|unpaid) invoices?|overdue|past[- ]due)\b|\bowes? us\b|\bstill owes?\b|\binvoices? (?:that are |are |is |still )*(?:open|unpaid|outstanding|pending|due)\b|\b(?:what|how much)(?:\'s| is)? (?:coming )?due\b/', $m );
@@ -246,7 +239,7 @@ class ZANA_Ledger_Answers {
 		}
 		if ( preg_match( '/\b(?:customers?|clients?)\b/', $m ) && ! preg_match( self::GROUP_WORDS['customer'], $m )
 			&& preg_match( '/\b(?:how many|number of|count|new|repeat|returning|unique|distinct|different|first[- ]time)\b/', $m ) ) {
-			if ( preg_match( '/\b(?:sales|sold|revenue|revenues|billed|income|spent|spend|money|dollars|worth|value)\b/', $m ) ) {
+			if ( preg_match( '/\b(?:sales|sold|revenue|revenues|billed|income|spent|spend|money|dollars|euros|worth|value)\b/', $m ) ) {
 				return 'none'; // the revenue of new customers is not this answer
 			}
 			return 'customers';
@@ -273,15 +266,19 @@ class ZANA_Ledger_Answers {
 		if ( preg_match( '/\b(?:average|avg|typical(?:ly)?)\b.*\bper (?:day|week|month|year)\b|\b(?:day|days) of the week\b|\bweekdays?\b|\b(?:best|worst|busiest|slowest|biggest|top) (?:day|week|month|year|season)s?\b/', $m ) ) {
 			return true;
 		}
-		return (bool) preg_match( '/\b(?:leads?|commissions?|profit|profits|margins?|costs?|cogs|markup|expenses?|labor|hours|paid|pay|payments?|collect(?:ed|ions?)?|deposits?|refunds?|credits?|tax|taxes|budget|goals?|targets?|quotas?|forecast|predict|projected|projection|pace|run[- ]?rate|on track|why|should|could|would|chart|graph|plot|map|email|e-mail|draft|drafts|text|call|create|add|update|delete|remove|assign|schedule|scheduled|tomorrow|install(?:ed|s|ation)?|crew|weather|rain|names?|details?|contact|phone|address|line items?|not|without|except|excluding|exclude|other than|besides)\b|\b(?:over|under|above|below|more than|less than|at least|at most|greater than|bigger than|smaller than)\s+\d|[<>$%#]|\b\d{1,3}(?:,\d{3})+\b|\b\d+k\b/', $m );
+		return (bool) preg_match( '/\b(?:leads?|commissions?|profit|profits|margins?|costs?|cogs|markup|expenses?|labor|hours|paid|pay|payments?|collect(?:ed|ions?)?|deposits?|refunds?|credits?|tax|taxes|budget|goals?|targets?|quotas?|forecast|predict|projected|projection|pace|run[- ]?rate|on track|why|should|could|would|chart|graph|plot|map|email|e-mail|draft|drafts|text|call|create|add|update|delete|remove|assign|schedule|scheduled|tomorrow|install(?:ed|s|ation)?|crew|weather|rain|names?|details?|contact|phone|address|line items?|not|without|except|excluding|exclude|other than|besides)\b|\b(?:over|under|above|below|more than|less than|at least|at most|greater than|bigger than|smaller than)\s+\d|[<>\p{Sc}%#]|\b\d{1,3}(?:,\d{3})+\b|\b\d+k\b/u', $m );
 	}
 
+	/** What a question compares its period with: { kind: year | month | quarter | week | period, same: "the same month last year" }. */
 	protected static function compare_cut( string &$m ): ?array {
-		if ( self::cut( $m, '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:same\s+(?:period|time|point|months?|month|quarter|week|dates?|stretch)\s+(?:in\s+|of\s+)?)?(?:last year|a year (?:ago|before|earlier)|the year before|previous year|prior year|year before)\b|\byear over year\b|\byoy\b|\bsame (?:period|time|point) (?:as )?last year\b/' ) ) {
-			return array( 'kind' => 'year' );
+		$rx = '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:same\s+(period|time|point|months?|quarter|week|dates?|stretch)\s+(?:in\s+|of\s+)?)?(?:last year|a year (?:ago|before|earlier)|the year before|previous year|prior year|year before)\b|\byear over year\b|\byoy\b|\bsame (?:period|time|point) (?:as )?last year\b/';
+		if ( preg_match( $rx, $m, $u ) ) {
+			self::cut( $m, $rx );
+			return array( 'kind' => 'year', 'same' => preg_match( '/^(month|quarter|week)/', $u[1] ?? '', $s ) ? $s[1] : '' );
 		}
-		if ( preg_match( '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:same (?:days|point) (?:of|in)\s+)?(?:last|previous|prior|the) (month|quarter|week)(?: before)?\b/', $m, $u ) ) {
-			self::cut( $m, '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:same (?:days|point) (?:of|in)\s+)?(?:last|previous|prior|the) (?:month|quarter|week)(?: before)?\b/' );
+		$rx = '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:same (?:days?|dates|time|period|point|stretch)\s+(?:(?:of|in)\s+)?)?(?:last|previous|prior|the) (month|quarter|week)(?: before)?\b/';
+		if ( preg_match( $rx, $m, $u ) ) {
+			self::cut( $m, $rx );
 			return array( 'kind' => $u[1] );
 		}
 		if ( self::cut( $m, '/\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+(?:the\s+)?(?:previous|prior|preceding|last)\s+(?:period|stretch|one)\b|\b(?:vs\.?|versus|compared?(?: to| with)?|against)\s+the\s+(?:period|stretch|one)\s+before\b/' ) ) {
@@ -306,7 +303,7 @@ class ZANA_Ledger_Answers {
 		$today = ZANA_Ledger_Periods::today();
 		$t     = strtotime( $today . ' 12:00:00 UTC' );
 		if ( self::cut( $rest, '/\b(?:for |in |during )?(?:the )?next week\b/' ) ) {
-			$mon = $t + ( 8 - (int) gmdate( 'N', $t ) ) * 86400;
+			$mon = strtotime( ZANA_Ledger_Periods::week_of( $today ) . ' 12:00:00 UTC' ) + 7 * 86400;
 			return array( gmdate( 'Y-m-d', $mon ), gmdate( 'Y-m-d', $mon + 6 * 86400 ), 'next week' );
 		}
 		if ( self::cut( $rest, '/\b(?:for |in |during )?(?:the )?next month\b/' ) ) {
@@ -345,7 +342,7 @@ class ZANA_Ledger_Answers {
 				if ( preg_match( '/\baccepted\b/', $m ) ) {
 					$ask[] = 'accepted';
 				}
-				if ( preg_match( '/\b(?:value|worth|dollars?|how much|amount|average|avg)\b/', $m ) ) {
+				if ( preg_match( '/\b(?:value|worth|dollars?|euros?|how much|amount|average|avg)\b/', $m ) ) {
 					$ask[] = preg_match( '/\b(?:average|avg)\b/', $m ) ? 'average' : 'value';
 				}
 				if ( $how_many || preg_match( '/\b(?:sent|send|wrote|written|quoted|issued)\b/', $m ) ) {
@@ -366,7 +363,7 @@ class ZANA_Ledger_Answers {
 			case 'paid':
 				if ( preg_match( self::PAY_DAYS, $m ) ) {
 					$ask[] = 'days';
-				} elseif ( $how_many && ! preg_match( '/\bhow much\b|\b(?:dollars?|money|worth|value|amount)\b/', $m ) ) {
+				} elseif ( $how_many && ! preg_match( '/\bhow much\b|\b(?:dollars?|euros?|money|worth|value|amount)\b/', $m ) ) {
 					$ask[] = 'count';
 				} elseif ( $how_many ) {
 					$ask = array( 'amount', 'count' );
@@ -387,7 +384,7 @@ class ZANA_Ledger_Answers {
 					$ask[] = 'per_customer';
 				} elseif ( preg_match( '/\b(?:average|avg|ticket|typical|deal size|job size)\b/', $m ) ) {
 					$ask[] = 'average';
-				} elseif ( $how_many && ! preg_match( '/\bhow much\b|\b(?:sales|revenue|dollars?|money|billed)\b/', $m ) ) {
+				} elseif ( $how_many && ! preg_match( '/\bhow much\b|\b(?:sales|revenue|dollars?|euros?|money|billed)\b/', $m ) ) {
 					$ask[] = 'count';
 				} elseif ( $how_many ) {
 					$ask = array( 'amount', 'count' );
@@ -461,9 +458,11 @@ class ZANA_Ledger_Answers {
 			'open_ask' => (bool) preg_match( '/\b(?:open|unsold|pending|awaiting|right now|currently|still)\b/', $m ),
 			'now_ask'  => (bool) preg_match( '/\b(?:so far|right now|now|currently|at the moment)\b/', $m ),
 			'due_ask'  => (bool) preg_match( '/(?<!past )(?<!past-)\bdue\b/', $m ),
+			'made_ask' => (bool) preg_match( '/\b(?:from|dated|issued|sent|billed|invoiced) (?:on )?(?:today|yesterday)\b|\b(?:today|yesterday)\'s\b/', $m ),   // the invoices made that day, not what is owed as of it
+			'year_said' => (bool) preg_match( '/\b20\d\d\b/', $m ),
 			'due_next' => null,
 			'due_ext'  => false,
-			'jobs_ask' => (bool) preg_match( '/\bjobs?\b/', $m ) && ! preg_match( '/\b(?:sales|sold|revenue|billed|invoiced|invoices?|worth|value|dollars|money)\b/', $m ),
+			'jobs_ask' => (bool) preg_match( '/\bjobs?\b/', $m ) && ! preg_match( '/\b(?:sales|sold|revenue|billed|invoiced|invoices?|worth|value|dollars|euros|money)\b/', $m ),
 		) );
 		$rest = ' ' . (string) preg_replace( '/\bbreak(?:ing)?\b(.{0,30}?)\bdown\b/', ' breakdown $1 ', $m ) . ' ';
 
@@ -483,6 +482,12 @@ class ZANA_Ledger_Answers {
 
 		// salespeople: names, then codes typed in capitals, then "my"
 		foreach ( self::rep_phrases() as $phrase => $codes ) {
+			if ( isset( ZANA_Ledger_Periods::MONTHS[ $phrase ] ) ) {
+				if ( preg_match( '/(?<!in |of |for |since |during |last |this )\b' . $phrase . '\b(?! 20\d\d)/', $rest ) ) {
+					return null; // a person called April, or the month
+				}
+				continue;
+			}
 			if ( self::cut( $rest, '/\b' . preg_quote( $phrase, '/' ) . '(?:\'s|s\')?(?=\s|$)/' ) ) {
 				$f['reps'] = array_values( array_unique( array_merge( $f['reps'], $codes ) ) );
 			}
@@ -581,7 +586,6 @@ class ZANA_Ledger_Answers {
 		if ( self::cut( $rest, '/\ball[- ]time\b|\bever\b|\bin total\b|\bsince (?:we )?(?:started|the beginning)\b/' ) ) {
 			$f['all'] = true;
 		}
-		$rest   = self::quarter_words( $rest );
 		$period = ZANA_Ledger_Periods::period_in( trim( $rest ) );
 		if ( false === $period ) {
 			return null;
@@ -641,8 +645,18 @@ class ZANA_Ledger_Answers {
 		if ( $f['due_ask'] && 'owed' !== $f['family'] ) {
 			return null;
 		}
-		if ( 'sales' === $f['family'] && $f['jobs_ask'] && is_array( $f['period'] ) && preg_match( '/^(?:today|yesterday|this week|last week)/', (string) $f['period'][2] ) ) {
-			return null; // "how many jobs today" is the schedule
+		if ( 'sales' === $f['family'] && $f['jobs_ask'] && is_array( $f['period'] ) && ( preg_match( '/^(?:today|yesterday|this week|last week)/', (string) $f['period'][2] )
+			|| ( ! preg_match( '/ so far$|^since |^the last /', (string) $f['period'][2] ) && strtotime( $f['period'][1] . ' 12:00:00 UTC' ) - strtotime( $f['period'][0] . ' 12:00:00 UTC' ) < 7 * 86400 ) ) ) {
+			return null; // "how many jobs today", "… on 5 june" is the schedule
+		}
+		if ( ! empty( $f['compare']['same'] ) && ! self::is_unit( $f['period'], $f['compare']['same'] ) ) {
+			return null; // "vs the same week last year": of which week?
+		}
+		if ( 'year' === $f['group'] && is_array( $f['period'] ) && empty( $f['each_year'] ) && substr( $f['period'][0], 0, 4 ) === substr( $f['period'][1], 0, 4 ) ) {
+			$f = self::of_every_year( $f );
+			if ( null === $f ) {
+				return null;
+			}
 		}
 		if ( $f['compare'] && is_array( $f['period'] ) ) {
 			$p     = $f['period'];
@@ -661,7 +675,7 @@ class ZANA_Ledger_Answers {
 					return null;
 				}
 			}
-			if ( 'week' === $unit && ! ( 1 === (int) gmdate( 'N', strtotime( $p[0] . ' 12:00:00 UTC' ) ) && ( 7 === $days || ( $p[1] === $today && $days <= 7 ) ) ) ) {
+			if ( 'week' === $unit && ! ( ZANA_Ledger_Periods::week_of( $p[0] ) === $p[0] && ( 7 === $days || ( $p[1] === $today && $days <= 7 ) ) ) ) {
 				return null;
 			}
 			if ( 'period' === $unit && $days > 400 ) {
@@ -681,12 +695,14 @@ class ZANA_Ledger_Answers {
 			return null;
 		}
 		if ( 'owed' === $f['family'] ) {
+			if ( is_array( $f['period'] ) && 'today' === (string) $f['period'][2] && ! $f['due_ask'] && ! $f['due_next'] && empty( $f['made_ask'] ) ) {
+				$f['period'] = null; // owed (or overdue) today = as things stand, never what was invoiced today
+			}
+			if ( is_array( $f['period'] ) && 'yesterday' === (string) $f['period'][2] && ! $f['due_ask'] && empty( $f['made_ask'] ) ) {
+				return null; // what was owed yesterday: the copy knows what is owed now
+			}
 			if ( null !== $f['period'] && in_array( 'overdue', $f['ask'], true ) ) {
-				if ( is_array( $f['period'] ) && 'today' === (string) $f['period'][2] && ! $f['due_ask'] && ! $f['due_next'] && ! $f['compare'] && ! $f['years'] ) {
-					$f['period'] = null; // overdue today = overdue
-				} else {
-					return null;
-				}
+				return null;
 			}
 			if ( $f['compare'] || $f['years'] || in_array( $f['group'], array( 'month', 'year', 'category', 'brand' ), true ) || '' !== $f['category'] || '' !== $f['brand'] ) {
 				return null;
@@ -710,8 +726,15 @@ class ZANA_Ledger_Answers {
 		if ( ( '' !== $f['brand'] || '' !== $f['category'] ) && in_array( $f['group'], array( 'category', 'brand' ), true ) ) {
 			return null;
 		}
-		if ( ( $f['compare'] || $f['years'] ) && ! in_array( $f['group'], array( '', 'month' ), true ) ) {
+		$two = $f['compare'] || $f['years'];
+		if ( $two && ( ! in_array( $f['group'], array( '', 'month' ), true ) || ( '' === $f['group'] && count( $f['reps'] ) > 1 ) ) ) {
 			return null;
+		}
+		if ( 'sales' === $f['family'] && '' !== $f['group'] && in_array( 'per_customer', $f['ask'], true ) ) {
+			return null; // no table holds the customers of each month, town or person
+		}
+		if ( in_array( 'share', $f['ask'], true ) && '' === $f['group'] && ! self::narrowed( $f ) ) {
+			return null; // the share of what?
 		}
 		if ( $f['top'] && '' === $f['group'] ) {
 			return null;
@@ -725,34 +748,58 @@ class ZANA_Ledger_Answers {
 		return $f;
 	}
 
-	protected static function strip_period_words( string $rest ): string {
-		$mrx   = implode( '|', array_keys( ZANA_Ledger_Periods::MONTHS ) );
-		$nums  = '\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|twelve|eighteen|thirty|ninety';
-		$strip = array(
-			'/\b20\d\d\s*(?:-|–|to|through|thru)\s*20\d\d\b/',
-			'/\b(?:since|from|after)\s+20\d\d(?:\s+(?:on|onwards?|forward|to (?:now|today|date)))?\b/',
-			'/\b(?:in |over |during |for |within )?(?:the )?(?:last|past|previous)\s+(?:' . $nums . ')\s+(?:days?|weeks?|months?|years?)\b/',
-			'/\b(?:in |over |during |for )?(?:the |this )?past (?:week|month|year)\b/',
-			'/\b(?:q[1-4]|(?:the )?(?:first|second|third|fourth) quarter)(?:\s+(?:of\s+)?20\d\d)?\b/',
-			'/\b(?:since\s+)?(?:' . $mrx . ')\b(?:\s+(?:of\s+)?20\d\d)?/',
-			'/\b(?:so far )?(?:this year|ytd|year to date)(?: so far)?\b/',
-			'/\b(?:last|previous) (?:year|month|week)\b|\bthis (?:month|week)\b|\bmonth to date\b|\bmtd\b|\btoday\b|\byesterday\b|\bso far\b/',
-			'/\b20\d\d\b/',
-		);
-		foreach ( $strip as $rx ) {
-			$rest = (string) preg_replace( $rx, ' ', $rest );
+	/** Is the question about a part of the sales (a brand, a product line, a person, a town, a lead source)? */
+	protected static function narrowed( array $f ): bool {
+		return '' !== $f['brand'] || '' !== $f['category'] || $f['reps'] || $f['mine'] || '' !== $f['city'] || '' !== $f['source'];
+	}
+
+	/**
+	 * "June sales by year" is the June of every year (a quarter too), sales and estimates only; "this week by year", a year
+	 * that is said, or a comparison is not read here (null).
+	 */
+	protected static function of_every_year( array $f ): ?array {
+		if ( ! in_array( $f['family'], array( 'sales', 'estimates' ), true ) || ! empty( $f['year_said'] ) || $f['compare'] || $f['years'] ) {
+			return null;
 		}
-		return $rest;
+		$mo = (int) substr( $f['period'][0], 5, 2 );
+		if ( self::is_unit( $f['period'], 'month' ) && ! preg_match( '/^since /', (string) $f['period'][2] ) ) {
+			$f['each_year'] = array( $mo, $mo, gmdate( 'F', strtotime( $f['period'][0] . ' 12:00:00 UTC' ) ) );
+		} elseif ( preg_match( '/^(Q[1-4]) 20\d\d/', (string) $f['period'][2], $q ) ) {
+			$f['each_year'] = array( $mo, $mo + 2, $q[1] );
+		} else {
+			return null;
+		}
+		$f['period'] = null;
+		return $f;
+	}
+
+	/** Is a period one whole week, month or quarter (or the one still running)? */
+	protected static function is_unit( $p, string $unit ): bool {
+		if ( ! is_array( $p ) ) {
+			return false;
+		}
+		if ( 'week' === $unit ) {
+			$end = gmdate( 'Y-m-d', strtotime( $p[0] . ' 12:00:00 UTC' ) + 6 * 86400 );
+			return ZANA_Ledger_Periods::week_of( $p[0] ) === $p[0] && ( $p[1] === $end || ( $p[1] === ZANA_Ledger_Periods::today() && $p[1] < $end ) );
+		}
+		$n   = 'month' === $unit ? 1 : 3;
+		$end = ZANA_Ledger_Periods::month_end( ZANA_Ledger_Periods::shift_months( substr( $p[0], 0, 8 ) . '01', $n - 1 ) );
+		return '01' === substr( $p[0], 8, 2 ) && 0 === ( (int) substr( $p[0], 5, 2 ) - 1 ) % $n && ( $p[1] === $end || ( $p[1] === ZANA_Ledger_Periods::today() && $p[1] < $end ) );
+	}
+
+	/** A question (norm()) without the words of its period; what was not understood stays, and is then a word nobody knows. */
+	public static function strip_period_words( string $rest ): string {
+		return ZANA_Ledger_Periods::without( $rest );
 	}
 
 	/** The words left after every reading is taken out that this reader does not know. */
 	public static function leftover( string $rest, string $family = '', string $group = '' ): array {
-		$ok  = '/^(?:how|much|many|number|numbers|of|count|counts|total|totals|tally|sum|what|what\'s|whats|was|were|is|are|be|been|our|we|us|you|did|do|does|done|have|has|had|the|a|an|in|for|from|on|at|to|by|with|and|or|all|overall|altogether|so|far|sales|sale|sold|sell|selling|revenue|revenues|billed|billing|bill|invoiced|invoice|invoices|job|jobs|average|avg|ticket|tickets|size|sizes|value|worth|gross|income|money|dollars|make|made|bring|brought|get|got|give|show|tell|can|please|it|there|this|that|those|these|estimate|estimates|quote|quotes|bid|bids|proposal|proposals|customer|customers|client|clients|account|accounts|each|every|per|breakdown|break|period|ago|across|me|i|know|need|want|see|look|looking|like|about|just|only|also|then|again|instead|same|ones|one|any|some|business|company|happened|during|over|within|throughout|through|we\'ve|weve|amount|figure|figures|report|summary|stats|out|invoicing|brand|brands|whole|entire|bought|buy|buying|spent|spend|spending|share|percent|percentage|portion|split|came|come|comes|coming|generated|generate|issue|dollar|deal|deals|trend|trends|trended|trending|together|combined|how\'s|hows|doing|ok|okay|but|now|hey|well|alright)$/';
+		$ok  = '/^(?:how|much|many|number|numbers|of|count|counts|total|totals|tally|sum|what|what\'s|whats|was|were|is|are|be|been|our|we|us|you|did|do|does|done|have|has|had|the|a|an|in|for|from|on|at|to|by|with|and|or|all|overall|altogether|so|far|sales|sale|sold|sell|selling|revenue|revenues|billed|billing|bill|invoiced|invoice|invoices|job|jobs|average|avg|ticket|tickets|size|sizes|value|worth|gross|income|money|dollars|euros|make|made|bring|brought|get|got|give|show|tell|can|please|it|there|this|that|those|these|estimate|estimates|quote|quotes|bid|bids|proposal|proposals|customer|customers|client|clients|account|accounts|each|every|per|breakdown|break|period|ago|across|me|i|know|need|want|see|look|looking|like|about|just|only|also|then|again|instead|same|ones|one|any|some|business|company|happened|during|over|within|throughout|through|we\'ve|weve|amount|figure|figures|report|summary|stats|out|invoicing|brand|brands|whole|entire|bought|buy|buying|spent|spend|spending|share|percent|percentage|portion|split|came|come|comes|coming|generated|generate|issue|dollar|deal|deals|trend|trends|trended|trending|together|combined|how\'s|hows|doing|ok|okay|but|now|hey|well|alright)$/';
 		$fam = array(
 			'owed'      => 'up|cash|tied|aging|aged|age|ages|late|overall|accounts?|open|pending|still|right|now|currently|due|owe|owed|owing|owes|outstanding|receivables?|unpaid|balances?|overdue|past|coming|falls?|fall|anything|any',
 			'paid'      => 'take|takes|took|taking|usually|typically|generally|normally|days|day|long|fast|quickly|soon|full|off|up|average|avg|median|mean|typical|customers?|clients?|people|they|them|us',
 			'estimates' => 'open|pending|still|right|now|currently|accepted|won|converted|conversions?|convert|rates?|close|closed|sent|send|written|wrote|quoted|unsold|unconverted|signed|turned|into',
-			'customers' => 'unique|distinct|different|first|time|first-time|new|repeat|returning',
+			'customers' => 'unique|distinct|different|first|time|first-time|new|repeat|returning' . ( preg_match( '/\b(?:new|first[- ]time)\b/', $rest ) ? '|who|which|list|show|me|names?|came|come|them|they' : '' ),
 			'sales'     => 'closed|close|issued|sent',
 		);
 		$x = $fam[ $family ] ?? '';
@@ -805,21 +852,29 @@ class ZANA_Ledger_Answers {
 
 	/**
 	 * Everything that makes a question answerable for this person now, or null (the chat's planner answers): who may,
-	 * the ledger's state, "my" resolved to the asker's codes.
+	 * the ledger's state, "my" resolved to the asker's codes. $old: the copy may be old; the caller has made sure that it
+	 * may answer, and says how old it is (ZANA_Copy_First).
 	 */
-	public static function resolve( string $message, int $uid ): ?array {
+	public static function resolve( string $message, int $uid, bool $old = false ): ?array {
 		$ctx = ZANA_Ledger_Access::context( $uid );
-		if ( ! ZANA_Ledger_Access::may( $ctx, 'company' ) ) {
+		$own = ! ZANA_Ledger_Access::may( $ctx, 'company' );   // then: their own work, as counts, or nothing
+		if ( $own && ! ( class_exists( 'ZANA_My_Figures' ) && ZANA_My_Figures::serves( $ctx ) ) ) {
 			return null;
 		}
 		$f = self::detect( $message );
-		if ( null === $f || ! self::ready() ) {
+		if ( null === $f || ! ( $old || self::ready() ) ) {
 			return null;
+		}
+		if ( $own ) {
+			$f = ZANA_My_Figures::own_filters( $f, $ctx );
+			if ( null === $f ) {
+				return null;
+			}
 		}
 		if ( ! empty( $f['list'] ) && ! ZANA_Ledger_Access::may( $ctx, 'list' ) ) {
 			return null; // a list names customers
 		}
-		if ( 'customer' === $f['group'] && ! ZANA_Ledger_Access::may( $ctx, 'list' ) ) {
+		if ( ! $own && 'customer' === $f['group'] && ! ZANA_Ledger_Access::may( $ctx, 'list' ) ) {
 			return null;
 		}
 		if ( $f['mine'] ) {
@@ -828,6 +883,7 @@ class ZANA_Ledger_Answers {
 			}
 			$f['reps'] = $ctx['codes'];
 		}
+		$f['names'] = ! $own && 'customers' === $f['family'] && in_array( 'new', $f['ask'], true ) && ZANA_Ledger_Access::may( $ctx, 'list' );   // new customers by name
 		$relabel    = self::relabelling();
 		$f['dates'] = ! $relabel;
 		if ( $relabel && ( '' !== $f['brand'] || '' !== $f['category'] || in_array( $f['group'], array( 'brand', 'category', 'source' ), true ) || '' !== $f['source'] ) ) {
@@ -843,7 +899,7 @@ class ZANA_Ledger_Answers {
 
 	/** A sum in the business's money (Business Profile → Locale). */
 	protected static function money( $v ): string {
-		return ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (float) $v, 2 ) : number_format( (float) $v, 2 ) );
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( (float) $v ) : ( $v < 0 ? '-$' : '$' ) . number_format( abs( (float) $v ), 2 );
 	}
 
 	protected static function round_money( $v ): string {
@@ -851,8 +907,9 @@ class ZANA_Ledger_Answers {
 		return ( $v < 0 ? '−' : '' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( abs( round( $v ) ) ) : number_format( abs( round( $v ) ) ) );
 	}
 
+	/** A count, grouped the way the business writes its numbers. */
 	protected static function n( $v ): string {
-		return number_format( (int) $v );
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (int) $v ) : number_format( (int) $v );
 	}
 
 	protected static function plural( $n, string $one, string $many ): string {
@@ -869,6 +926,33 @@ class ZANA_Ledger_Answers {
 		}
 		$d = round( 100 * ( $a - $b ) / $b );
 		return ( $d > 0 ? '+' : ( $d < 0 ? '−' : '±' ) ) . abs( $d ) . '%';
+	}
+
+	/** What $sum comes to for each of $n: null when there is nothing to divide it by (an average over nothing is no figure). */
+	protected static function each( $sum, $n ): ?float {
+		return $n > 0 ? $sum / $n : null;
+	}
+
+	/** Two such figures side by side: "**$250** vs **$2,000** (−88%)", "**$250** vs **none**". */
+	protected static function two( ?float $a, ?float $b ): string {
+		return '**' . ( null === $a ? 'none' : self::round_money( $a ) ) . '** vs **' . ( null === $b ? 'none' : self::round_money( $b ) ) . '**' . ( null === $a || null === $b ? '' : ' (' . self::change( $a, $b ) . ')' );
+	}
+
+	/** Month by month, two periods side by side: each month by its place in its own period. $fn: one month's group => its cell. */
+	protected static function month_compare( array $a, array $b, array $ps, callable $fn ): array {
+		$at    = function ( string $ymd ): int { return 12 * (int) substr( $ymd, 0, 4 ) + (int) substr( $ymd, 5, 2 ) - 1; };
+		$month = function ( int $i ): string { return sprintf( '%04d-%02d', intdiv( $i, 12 ), $i % 12 + 1 ); };
+		$name  = function ( string $ym ): string { return gmdate( 'M', strtotime( $ym . '-01 12:00:00 UTC' ) ); };
+		$from  = array( $at( $ps[0][0] ), $at( $ps[1][0] ) );
+		$n     = max( $at( $ps[0][1] ) - $from[0], $at( $ps[1][1] ) - $from[1] ) + 1;
+		$rows  = array( '', '| Month | ' . self::cell( self::when( $ps[0] ) ) . ' | ' . self::cell( self::when( $ps[1] ) ) . ' |', '|---|---:|---:|' );
+		for ( $i = 0; $i < min( $n, self::TABLE_ROWS + 1 ); $i++ ) {
+			$x      = $month( $from[0] + $i );
+			$y      = $month( $from[1] + $i );
+			$rows[] = '| ' . $name( $x ) . ( substr( $x, 5 ) === substr( $y, 5 ) ? '' : ' / ' . $name( $y ) ) . ' | ' . $fn( ( $a[ $x ] ?? array() ) + self::NO_GROUP ) . ' | ' . $fn( ( $b[ $y ] ?? array() ) + self::NO_GROUP ) . ' |';
+		}
+		$rows[] = '';
+		return $rows;
 	}
 
 	protected static function cell( $s ): string {
@@ -909,13 +993,16 @@ class ZANA_Ledger_Answers {
 					$q = (int) ceil( (int) substr( $today, 5, 2 ) / 3 );
 					$p = array( sprintf( '%04d-%02d-01', $y, 3 * $q - 2 ), $today, 'Q' . $q . ' ' . $y . ' so far' );
 				} elseif ( 'week' === $kind ) {
-					$dow = (int) gmdate( 'N', strtotime( $today . ' 12:00:00 UTC' ) );
-					$p   = array( gmdate( 'Y-m-d', strtotime( $today . ' 12:00:00 UTC -' . ( $dow - 1 ) . ' days' ) ), $today, 'this week (from Monday)' );
+					$p = ZANA_Ledger_Periods::week( $today );
 				} else {
 					$p = array( $y . '-01-01', $today, $y . ' so far' );
 				}
 			}
-			if ( 'year' === $kind ) {
+			if ( 'year' === $kind && ( 'week' === ( $f['compare']['same'] ?? '' ) || preg_match( '/^(?:this|last) week\b/', (string) $p[2] ) ) ) {
+				// a week against the same week: 52 weeks back, a Monday against a Monday (the same dates begin on another weekday)
+				$b = array( gmdate( 'Y-m-d', strtotime( $p[0] . ' 12:00:00 UTC -364 days' ) ), gmdate( 'Y-m-d', strtotime( $p[1] . ' 12:00:00 UTC -364 days' ) ), '' );
+				$b[2] = 'the same week of ' . substr( $b[0], 0, 4 );
+			} elseif ( 'year' === $kind ) {
 				$b = array( ZANA_Ledger_Periods::shift_year( $p[0], -1 ), ZANA_Ledger_Periods::shift_year( $p[1], -1 ), 'the same dates a year before' );
 			} elseif ( in_array( $kind, array( 'month', 'quarter' ), true ) ) {
 				$n     = 'month' === $kind ? 1 : 3;
@@ -933,6 +1020,34 @@ class ZANA_Ledger_Answers {
 			return array( $p, $b );
 		}
 		return array( $p );
+	}
+
+	/**
+	 * The periods a question names, whatever its other words are (ZANA_Ledger_Periods::named()): one, or two for a
+	 * comparison ("vs last year", "2024 and 2025"), the first asked about first. None named: array(). For data handed over
+	 * with its dates written on it; detect() is the reader an exact answer is given from. Null when the question says
+	 * something about time that was not understood: then no figures belong to it.
+	 */
+	public static function periods_named( string $message ): ?array {
+		$m   = self::norm( $message );
+		$cmp = self::compare_cut( $m );
+		if ( ZANA_Ledger_Periods::unclear( $m ) ) {
+			return null;
+		}
+		$ps = ZANA_Ledger_Periods::named( $m );
+		if ( $cmp && count( $ps ) < 2 ) {
+			if ( ! empty( $cmp['same'] ) && ! self::is_unit( $ps[0] ?? null, $cmp['same'] ) ) {
+				return null;
+			}
+			$ps = self::periods( array( 'period' => $ps ? $ps[0] : null, 'compare' => $cmp ) );
+		}
+		return array_values( array_filter( $ps ) );
+	}
+
+	/** Does a question say anything about time (a period, a comparison with one, or something not understood)? */
+	public static function says_when( string $message ): bool {
+		$m = self::norm( $message );
+		return null !== self::compare_cut( $m ) || ZANA_Ledger_Periods::says_when( $m );
 	}
 
 	/** What the answer is about: "Example brand sales · Alex (AB) · Riverton". */
@@ -959,9 +1074,16 @@ class ZANA_Ledger_Answers {
 		return null === $p ? __( 'all time', 'zorderz' ) : ZANA_Ledger_Periods::short( $p );
 	}
 
+	/** The period in the heading of an answer: "June of each year" too. */
+	protected static function when_of( array $f, $p ): string {
+		return ! empty( $f['each_year'] ) ? $f['each_year'][2] . ' of each year' : self::when( $p );
+	}
+
+	/** How far the copy reaches: the moment up to which every change is in it (never the time of a pass that ran and stopped part-way). */
 	protected static function synced_text(): string {
 		try {
-			$t = strtotime( (string) ( ZANA_Ledger::coverage()['invoices']['last_ok'] ?? '' ) . ' UTC' );
+			$c = ZANA_Ledger::coverage()['invoices'] ?? array();
+			$t = strtotime( (string) ( $c['caught_up_at'] ?? ( $c['last_ok'] ?? '' ) ) . ' UTC' );
 		} catch ( \Throwable $e ) {
 			$t = false;
 		}
@@ -990,8 +1112,8 @@ class ZANA_Ledger_Answers {
 		return implode( ' ', $bits ) . '_';
 	}
 
-	/** A table of groups (months and years in order, else largest first). $cols: header => fn( $g, $total ) => cell. */
-	protected static function table( array $f, array $groups, array $cols, int $max ): array {
+	/** A table of groups (months and years in order, else largest first, by $by( group ) when that is not their value). $cols: header => fn( $g, $total ) => cell. */
+	protected static function table( array $f, array $groups, array $cols, int $max, ?callable $by = null ): array {
 		if ( ! $groups || '' === (string) $f['group'] ) {
 			return array();
 		}
@@ -1005,7 +1127,7 @@ class ZANA_Ledger_Answers {
 			ksort( $groups );
 			$groups = array_slice( $groups, -$max, null, true );
 		} else {
-			uasort( $groups, function ( $a, $b ) { return $b['value'] <=> $a['value']; } );
+			uasort( $groups, function ( $a, $b ) use ( $by ) { return ( $by ? $by( $b ) <=> $by( $a ) : 0 ) ?: $b['value'] <=> $a['value']; } );
 			$limit  = $f['top'] ? (int) $f['top'] : ( count( $groups ) > $max ? $max - 1 : $max );
 			$more   = array_slice( $groups, $limit, null, true );
 			$groups = array_slice( $groups, 0, $limit, true );
@@ -1017,6 +1139,8 @@ class ZANA_Ledger_Answers {
 				$label = gmdate( 'M Y', strtotime( $label . '-01 00:00:00 UTC' ) );
 			} elseif ( 'customer' === $f['group'] ) {
 				$label = substr( $label, strpos( $label, '|' ) + 1 );
+			} elseif ( ! empty( $f['each_year'] ) && ZANA_Ledger_Periods::today() < ZANA_Ledger_Periods::month_end( sprintf( '%s-%02d-01', $label, $f['each_year'][1] ) ) ) {
+				$label .= ' so far';
 			}
 			$cells = array();
 			foreach ( $cols as $fn ) {
@@ -1025,12 +1149,11 @@ class ZANA_Ledger_Answers {
 			$rows[] = '| ' . self::cell( $label ) . ' | ' . implode( ' | ', $cells ) . ' |';
 		}
 		if ( $more && ! $f['top'] ) {
-			$sum = array( 'value' => 0.0, 'jobs' => 0, 'won' => 0, 'days' => array() );
+			$sum = self::NO_GROUP;
 			foreach ( $more as $g ) {
-				$sum['value'] += $g['value'];
-				$sum['jobs']  += $g['jobs'];
-				$sum['won']   += (int) ( $g['won'] ?? 0 );
-				$sum['days']   = array_merge( $sum['days'], (array) ( $g['days'] ?? array() ) );
+				foreach ( $g as $k => $v ) {
+					$sum[ $k ] = is_array( $v ) ? array_merge( (array) ( $sum[ $k ] ?? array() ), $v ) : ( $sum[ $k ] ?? 0 ) + $v;
+				}
 			}
 			$cells = array();
 			foreach ( $cols as $fn ) {
@@ -1057,6 +1180,9 @@ class ZANA_Ledger_Answers {
 
 	protected static function render( array $f, bool $quick ): string {
 		$f = ZANA_Ledger_Figures::filters( array_merge( array( 'period' => null, 'compare' => null, 'years' => null, 'mine' => false, 'all' => false ), $f ) );
+		if ( ! empty( $f['counts'] ) ) {
+			return ZANA_My_Figures::counts( $f, $quick );   // never a line below, which are written with money
+		}
 		switch ( $f['family'] ) {
 			case 'estimates':
 				$out = self::render_estimates( $f, $quick );
@@ -1084,84 +1210,140 @@ class ZANA_Ledger_Answers {
 		$ps   = self::periods( $f );
 		$ask  = $f['ask'] ? $f['ask'][0] : 'amount';
 		$max  = $quick ? 8 : self::TABLE_ROWS;
-		$head = '**' . self::subject( $f, 'sales' ) . ' · ' . self::when( $ps[0] ) . ( count( $ps ) > 1 ? ' vs ' . self::when( $ps[1] ) : '' ) . '**';
+		$head = '**' . self::subject( $f, 'sales' ) . ' · ' . self::when_of( $f, $ps[0] ) . ( count( $ps ) > 1 ? ' vs ' . self::when( $ps[1] ) : '' ) . '**';
 		$out  = array( $head, '' );
 		$a    = ZANA_Ledger_Figures::sales( $f, $ps[0] );
 		if ( count( $ps ) > 1 ) {
-			$b = ZANA_Ledger_Figures::sales( $f, $ps[1] );
+			$b   = ZANA_Ledger_Figures::sales( $f, $ps[1] );
+			$col = function ( $g ) { return self::round_money( $g['value'] ); };
 			if ( 'count' === $ask ) {
 				$out[] = '**' . self::n( $a['jobs'] ) . '** vs **' . self::n( $b['jobs'] ) . '** jobs (' . self::change( $a['jobs'], $b['jobs'] ) . ')';
+				$col   = function ( $g ) { return self::n( $g['jobs'] ); };
 			} elseif ( 'average' === $ask ) {
-				$av    = $a['jobs'] ? $a['value'] / $a['jobs'] : 0;
-				$bv    = $b['jobs'] ? $b['value'] / $b['jobs'] : 0;
-				$out[] = 'Average job **' . self::round_money( $av ) . '** vs **' . self::round_money( $bv ) . '** (' . self::change( $av, $bv ) . ')';
+				$out[] = 'Average job ' . self::two( self::each( $a['value'], $a['jobs'] ), self::each( $b['value'], $b['jobs'] ) ) . ' · ' . self::n( $a['jobs'] ) . ' vs ' . self::n( $b['jobs'] ) . ' jobs';
+				$col   = function ( $g ) { return $g['jobs'] ? self::round_money( $g['value'] / $g['jobs'] ) : 'none'; };
+			} elseif ( 'per_customer' === $ask ) {
+				$out[] = 'Per customer ' . self::two( self::each( $a['value'], $a['customers'] ), self::each( $b['value'], $b['customers'] ) ) . ' · ' . self::n( $a['customers'] ) . ' vs ' . self::n( $b['customers'] ) . ' customers';
+			} elseif ( 'share' === $ask && self::narrowed( $f ) ) {
+				$all   = array( ZANA_Ledger_Figures::sales( ZANA_Ledger_Figures::filters(), $ps[0] ), ZANA_Ledger_Figures::sales( ZANA_Ledger_Figures::filters(), $ps[1] ) );
+				$out[] = '**' . self::pct( $a['value'], $all[0]['value'] ) . '** vs **' . self::pct( $b['value'], $all[1]['value'] ) . '** of all sales · ' . self::round_money( $a['value'] ) . ' vs ' . self::round_money( $b['value'] );
 			} else {
 				$out[] = '**' . self::round_money( $a['value'] ) . '** vs **' . self::round_money( $b['value'] ) . '** (' . self::change( $a['value'], $b['value'] ) . ') · ' . self::n( $a['jobs'] ) . ' vs ' . self::n( $b['jobs'] ) . ' jobs';
 			}
 			if ( 'month' === $f['group'] ) {
-				$out = array_merge( $out, self::table( $f, $a['groups'], array( 'Sales' => function ( $g ) { return self::round_money( $g['value'] ); }, 'Jobs' => function ( $g ) { return self::n( $g['jobs'] ); } ), $max ) );
+				$out = array_merge( $out, self::month_compare( $a['groups'], $b['groups'], $ps, $col ) );
 			}
 			return $out;
 		}
 		if ( 'count' === $ask ) {
 			$out[] = '**' . self::plural( $a['jobs'], 'job', 'jobs' ) . '**' . ( $quick ? '' : ' · ' . self::money( $a['value'] ) );
 		} elseif ( 'average' === $ask ) {
-			$out[] = 'Average job **' . ( $a['jobs'] ? self::money( $a['value'] / $a['jobs'] ) : '$0.00' ) . '** over ' . self::plural( $a['jobs'], 'job', 'jobs' );
+			$out[] = $a['jobs'] ? 'Average job **' . self::money( $a['value'] / $a['jobs'] ) . '** over ' . self::plural( $a['jobs'], 'job', 'jobs' ) : '**No jobs**, so there is no average.';
 		} elseif ( 'per_customer' === $ask ) {
-			$out[] = 'Per customer **' . ( $a['customers'] ? self::money( $a['value'] / $a['customers'] ) : '$0.00' ) . '** (' . self::plural( $a['customers'], 'customer', 'customers' ) . ')';
-		} elseif ( 'share' === $ask && ( '' !== $f['brand'] || '' !== $f['category'] || $f['reps'] || '' !== $f['city'] || '' !== $f['source'] ) ) {
+			$out[] = $a['customers'] ? 'Per customer **' . self::money( $a['value'] / $a['customers'] ) . '** (' . self::plural( $a['customers'], 'customer', 'customers' ) . ')' : '**No customers**, so there is no figure for one.';
+		} elseif ( 'share' === $ask && self::narrowed( $f ) ) {
 			$all   = ZANA_Ledger_Figures::sales( ZANA_Ledger_Figures::filters(), $ps[0] );
 			$out[] = '**' . self::pct( $a['value'], $all['value'] ) . '** of all sales (' . self::money( $a['value'] ) . ' of ' . self::money( $all['value'] ) . ')';
 		} else {
 			$out[] = '**' . self::money( $a['value'] ) . '** from ' . self::plural( $a['jobs'], 'job', 'jobs' );
 		}
-		if ( ! $quick && '' === $f['group'] ) {
+		if ( ! $quick && '' === $f['group'] && ( $a['jobs'] || ! in_array( $ask, array( 'average', 'per_customer' ), true ) ) ) {
 			$out[] = '- ' . sprintf( 'Of those invoices, %s collected and %s still owed.', self::money( $a['paid'] ), self::money( $a['owed'] ) );
 			if ( $a['jobs'] ) {
 				$out[] = '- Average job ' . self::money( $a['value'] / $a['jobs'] ) . '; ' . self::plural( $a['customers'], 'customer', 'customers' ) . '.';
 			}
 		}
 		$share = ! in_array( $f['group'], array( 'month', 'year', 'brand' ), true );
+		$each  = function ( $g ) { return $g['jobs'] ? $g['value'] / $g['jobs'] : 0.0; };
 		return array_merge( $out, self::table( $f, $a['groups'], array(
 			'Sales' => function ( $g, $t ) use ( $share ) { return self::round_money( $g['value'] ) . ( $share && $t > 0 ? ' (' . self::pct( $g['value'], $t ) . ')' : '' ); },
 			'Jobs'  => function ( $g ) { return self::n( $g['jobs'] ); },
-		), $max ) );
+		) + ( 'average' === $ask ? array( 'Average job' => function ( $g ) use ( $each ) { return self::round_money( $each( $g ) ); } ) : array() ), $max, 'average' === $ask ? $each : null ) );
 	}
 
 	protected static function render_estimates( array $f, bool $quick ): array {
 		$ps  = self::periods( $f );
 		$max = $quick ? 8 : self::TABLE_ROWS;
-		$out = array( '**' . self::subject( $f, 'estimates' ) . ' · ' . self::when( $ps[0] ) . ( count( $ps ) > 1 ? ' vs ' . self::when( $ps[1] ) : '' ) . '**', '' );
+		$out = array( '**' . self::subject( $f, 'estimates' ) . ' · ' . self::when_of( $f, $ps[0] ) . ( count( $ps ) > 1 ? ' vs ' . self::when( $ps[1] ) : '' ) . '**', '' );
 		$a   = ZANA_Ledger_Figures::estimates( $f, $ps[0] );
-		$ask = $f['ask'] ? $f['ask'] : array( 'count' );
+		// each thing asked for gets its own line; "accepted" stands in the line of the conversion
+		$ask = array_values( array_intersect( array( 'conversion', 'open', 'accepted', 'average', 'value' ), $f['ask'] ) );
+		$ask = in_array( 'conversion', $ask, true ) ? array_diff( $ask, array( 'accepted' ) ) : $ask;
+		$ask = array( 'value' ) === array_values( $ask ) && in_array( 'count', $f['ask'], true ) ? array() : array_values( $ask );
+		// "the value of accepted estimates", "the average open estimate": of those, not of all of them
+		$of  = ! in_array( 'conversion', $ask, true ) ? array_values( array_intersect( array( 'open', 'accepted' ), $ask ) ) : array();
+		$how = $of && in_array( 'average', $ask, true ) ? 'average' : ( $of && in_array( 'value', $ask, true ) && ! in_array( 'count', $f['ask'], true ) ? 'value' : 'count' );
+		$ask = $of ? array_values( array_diff( $ask, array( 'average', 'value' ) ) ) : $ask;
+		$per = function ( array $g, string $x ) use ( $how ) { return 'count' === $how ? (float) $g[ $x ] : ( 'value' === $how ? (float) $g[ $x . '_value' ] : self::each( $g[ $x . '_value' ], $g[ $x ] ) ); };   // what a table shows, and is sorted by
+		$cell = function ( array $g, string $x ) use ( $how, $per ) { $v = $per( $g, $x ); return 'count' === $how ? self::n( $v ) : ( null === $v ? 'none' : self::round_money( $v ) ); };
 		if ( count( $ps ) > 1 ) {
-			$b     = ZANA_Ledger_Figures::estimates( $f, $ps[1] );
-			$out[] = '**' . self::n( $a['n'] ) . '** vs **' . self::n( $b['n'] ) . '** estimates (' . self::change( $a['n'], $b['n'] ) . ') · ' . self::round_money( $a['value'] ) . ' vs ' . self::round_money( $b['value'] )
-				. ' · turned into invoices ' . self::pct( $a['invoiced'], $a['n'] ) . ' vs ' . self::pct( $b['invoiced'], $b['n'] );
-			return $out;
+			$b   = ZANA_Ledger_Figures::estimates( $f, $ps[1] );
+			$col = function ( $g ) { return self::n( $g['jobs'] ) . ' (' . self::round_money( $g['value'] ) . ')'; };
+			foreach ( $ask as $x ) {
+				if ( 'conversion' === $x ) {
+					$out[] = '**' . self::pct( $a['invoiced'], $a['n'] ) . '** vs **' . self::pct( $b['invoiced'], $b['n'] ) . '** turned into invoices (' . self::n( $a['invoiced'] ) . ' of ' . self::n( $a['n'] ) . ' vs ' . self::n( $b['invoiced'] ) . ' of ' . self::n( $b['n'] ) . '); '
+						. self::n( $a['accepted'] ) . ' vs ' . self::n( $b['accepted'] ) . ' accepted.';
+					$col   = function ( $g ) { return self::pct( (int) $g['won'], $g['jobs'] ); };
+				} elseif ( in_array( $x, $of, true ) && 'count' !== $how ) {
+					$col   = count( $of ) > 1 ? $col : function ( $g ) use ( $cell, $x ) { return $cell( $g, $x ); };
+					$n     = self::n( $a[ $x ] ) . ' vs ' . self::n( $b[ $x ] );
+					$out[] = 'average' === $how
+						? 'Average ' . $x . ' estimate ' . self::two( $per( $a, $x ), $per( $b, $x ) ) . ' · ' . $n . ( 'open' === $x ? ' still open' : ' accepted' )
+						: self::two( $per( $a, $x ), $per( $b, $x ) ) . ' in ' . $x . ' estimates · ' . $n . ', of ' . self::n( $a['n'] ) . ' vs ' . self::n( $b['n'] ) . ' in all';
+				} elseif ( 'open' === $x || 'accepted' === $x ) {
+					$col   = count( $of ) > 1 ? function ( $g ) { return self::n( $g['accepted'] ) . ' accepted, ' . self::n( $g['open'] ) . ' open'; } : function ( $g ) use ( $cell, $x ) { return $cell( $g, $x ); };
+					$out[] = '**' . self::n( $a[ $x ] ) . '** vs **' . self::n( $b[ $x ] ) . '** ' . ( 'open' === $x ? 'still open' : 'accepted' ) . ' (' . self::change( $a[ $x ], $b[ $x ] ) . ') · ' . self::round_money( $a[ $x . '_value' ] ) . ' vs ' . self::round_money( $b[ $x . '_value' ] )
+						. ' · of ' . self::n( $a['n'] ) . ' vs ' . self::n( $b['n'] ) . ' estimates';
+				} elseif ( 'average' === $x ) {
+					$out[] = 'Average estimate ' . self::two( self::each( $a['value'], $a['n'] ), self::each( $b['value'], $b['n'] ) ) . ' · ' . self::n( $a['n'] ) . ' vs ' . self::n( $b['n'] ) . ' estimates';
+					$col   = function ( $g ) { return $g['jobs'] ? self::round_money( $g['value'] / $g['jobs'] ) : 'none'; };
+				} else {
+					$out[] = '**' . self::round_money( $a['value'] ) . '** vs **' . self::round_money( $b['value'] ) . '** (' . self::change( $a['value'], $b['value'] ) . ') · ' . self::n( $a['n'] ) . ' vs ' . self::n( $b['n'] ) . ' estimates';
+				}
+			}
+			if ( ! $ask ) {
+				$out[] = '**' . self::n( $a['n'] ) . '** vs **' . self::n( $b['n'] ) . '** estimates (' . self::change( $a['n'], $b['n'] ) . ') · ' . self::round_money( $a['value'] ) . ' vs ' . self::round_money( $b['value'] )
+					. ' · turned into invoices ' . self::pct( $a['invoiced'], $a['n'] ) . ' vs ' . self::pct( $b['invoiced'], $b['n'] );
+			}
+			return 'month' === $f['group'] ? array_merge( $out, self::month_compare( $a['groups'], $b['groups'], $ps, $col ) ) : $out;
 		}
-		if ( in_array( 'conversion', $ask, true ) ) {
-			$out[] = '**' . self::pct( $a['invoiced'], $a['n'] ) . '** turned into invoices (' . self::n( $a['invoiced'] ) . ' of ' . self::n( $a['n'] ) . '); ' . self::n( $a['accepted'] ) . ' accepted.';
-		} elseif ( in_array( 'open', $ask, true ) ) {
-			$out[] = '**' . self::plural( $a['open'], 'estimate', 'estimates' ) . ' still open** · ' . self::money( $a['open_value'] );
-		} elseif ( in_array( 'accepted', $ask, true ) ) {
-			$out[] = '**' . self::n( $a['accepted'] ) . ' accepted** of ' . self::plural( $a['n'], 'estimate', 'estimates' ) . ' · ' . self::money( $a['accepted_value'] );
-		} elseif ( in_array( 'average', $ask, true ) ) {
-			$out[] = 'Average estimate **' . ( $a['n'] ? self::money( $a['value'] / $a['n'] ) : '$0.00' ) . '** over ' . self::plural( $a['n'], 'estimate', 'estimates' );
-		} else {
+		foreach ( $ask as $x ) {
+			if ( 'conversion' === $x ) {
+				$out[] = '**' . self::pct( $a['invoiced'], $a['n'] ) . '** turned into invoices (' . self::n( $a['invoiced'] ) . ' of ' . self::n( $a['n'] ) . '); ' . self::n( $a['accepted'] ) . ' accepted.';
+			} elseif ( in_array( $x, $of, true ) && 'average' === $how ) {
+				$out[] = $a[ $x ] ? 'Average ' . $x . ' estimate **' . self::money( $a[ $x . '_value' ] / $a[ $x ] ) . '** over ' . self::n( $a[ $x ] ) . ' of ' . self::plural( $a['n'], 'estimate', 'estimates' ) : '**No ' . $x . ' estimates**, so there is no average.';
+			} elseif ( 'open' === $x ) {
+				$out[] = '**' . self::plural( $a['open'], 'estimate', 'estimates' ) . ' still open** · ' . self::money( $a['open_value'] );
+			} elseif ( 'accepted' === $x ) {
+				$out[] = '**' . self::n( $a['accepted'] ) . ' accepted** of ' . self::plural( $a['n'], 'estimate', 'estimates' ) . ' · ' . self::money( $a['accepted_value'] );
+			} elseif ( 'average' === $x ) {
+				$out[] = $a['n'] ? 'Average estimate **' . self::money( $a['value'] / $a['n'] ) . '** over ' . self::plural( $a['n'], 'estimate', 'estimates' ) : '**No estimates**, so there is no average.';
+			}
+		}
+		if ( ! array_diff( $ask, array( 'value' ) ) ) {
 			$out[] = '**' . self::plural( $a['n'], 'estimate', 'estimates' ) . '** · ' . self::money( $a['value'] );
 		}
-		if ( ! $quick && '' === $f['group'] ) {
+		if ( ! $quick && '' === $f['group'] && ( $a['n'] || ! in_array( 'average', $ask, true ) ) ) {
 			$out[] = '- ' . self::n( $a['accepted'] ) . ' accepted, ' . self::n( $a['invoiced'] ) . ' turned into invoices (' . self::pct( $a['invoiced'], $a['n'] ) . '), '
 				. self::n( $a['declined'] ) . ' declined, ' . self::n( $a['open'] ) . ' still open (' . self::money( $a['open_value'] ) . ').';
 			if ( $a['drafts'] ) {
 				$out[] = '- ' . self::plural( $a['drafts'], 'draft', 'drafts' ) . ' not counted.';
 			}
 		}
-		return array_merge( $out, self::table( $f, $a['groups'], array(
-			'Estimates' => function ( $g ) { return self::n( $g['jobs'] ) . ' (' . self::round_money( $g['value'] ) . ')'; },
-			'Invoiced'  => function ( $g ) { return self::pct( (int) ( $g['won'] ?? 0 ), $g['jobs'] ); },
-		), $max ) );
+		$cols = array( 'Estimates' => function ( $g ) { return self::n( $g['jobs'] ) . ' (' . self::round_money( $g['value'] ) . ')'; } );
+		$by   = null;
+		foreach ( array_reverse( $of ) as $x ) {
+			$cols[ ( 'accepted' === $x ? 'Accepted' : 'Still open' ) . ( 'average' === $how ? ', average' : '' ) ] = function ( $g ) use ( $x, $how, $cell ) { return $cell( $g, $x ) . ( 'count' === $how ? ' (' . self::pct( $g[ $x ], $g['jobs'] ) . ')' : '' ); };
+			$by = $by ?? function ( $g ) use ( $per, $x ) { return (float) $per( $g, $x ); };
+		}
+		if ( ! $of && in_array( 'average', $ask, true ) ) {
+			$by              = function ( $g ) { return (float) self::each( $g['value'], $g['jobs'] ); };
+			$cols['Average'] = function ( $g ) use ( $by ) { return self::round_money( $by( $g ) ); };
+		}
+		if ( ! $of ) {
+			$cols['Invoiced'] = function ( $g ) { return self::pct( (int) ( $g['won'] ?? 0 ), $g['jobs'] ); };
+		}
+		return array_merge( $out, self::table( $f, $a['groups'], $cols, $max, $by ) );
 	}
 
 	protected static function render_owed( array $f, bool $quick ): array {
@@ -1256,7 +1438,7 @@ class ZANA_Ledger_Answers {
 		$out[] = '|---|---|---:|---|---:|';
 		foreach ( array_slice( $rows, 0, $limit ) as $r ) {
 			$days  = null === $r['days'] ? '-' : ( $r['days'] > 0 ? self::n( $r['days'] ) : 'not yet due' );
-			$num   = preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $r['number'] ) ? '#' . $r['number'] : '-';
+			$num   = ZDZ_Doc_Number::ok( $r['number'] ) ? '#' . $r['number'] : '-';
 			$out[] = '| ' . $num . ' | ' . ( '' !== self::cell( $r['customer'] ) ? self::cell( $r['customer'] ) : '-' ) . ' | ' . self::money( $r['owed'] ) . ' | ' . ( '' !== $r['when'] ? gmdate( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y' ) : 'M j, Y' ), strtotime( $r['when'] . ' 12:00:00 UTC' ) ) : '-' ) . ' | ' . $days . ' |';
 		}
 		$more = array_slice( $rows, $limit );
@@ -1273,11 +1455,27 @@ class ZANA_Ledger_Answers {
 	protected static function render_paid( array $f, bool $quick ): array {
 		$ps  = self::periods( $f );
 		$p   = ZANA_Ledger_Figures::paid( $f, $ps[0] );
-		$out = array( '**' . self::subject( $f, 'invoices paid in full' ) . ' · ' . self::when( $ps[0] ) . '**', '' );
+		$out = array( '**' . self::subject( $f, 'invoices paid in full' ) . ' · ' . self::when( $ps[0] ) . ( count( $ps ) > 1 ? ' vs ' . self::when( $ps[1] ) : '' ) . '**', '' );
 		$day = function ( $v ) {
 			$d = (int) round( (float) $v );
 			return $d . ' ' . ( 1 === $d ? 'day' : 'days' );
 		};
+		if ( count( $ps ) > 1 ) {
+			$q    = ZANA_Ledger_Figures::paid( $f, $ps[1] );
+			$days = in_array( 'days', $f['ask'], true );
+			if ( $days ) {
+				$out[] = 'Customers took **' . ( null === $p['avg'] ? 'none' : $day( $p['avg'] ) ) . '** vs **' . ( null === $q['avg'] ? 'none' : $day( $q['avg'] ) ) . '** on average to pay in full'
+					. ( null === $p['avg'] || null === $q['avg'] ? '' : ' (median ' . $day( $p['median'] ) . ' vs ' . $day( $q['median'] ) . ')' ) . ', over ' . self::n( count( $p['days'] ) ) . ' vs ' . self::n( count( $q['days'] ) ) . ' invoices.';
+			} else {
+				$out[] = '**' . self::n( $p['n'] ) . '** vs **' . self::n( $q['n'] ) . '** invoices paid in full (' . self::change( $p['n'], $q['n'] ) . ') · ' . self::round_money( $p['value'] ) . ' vs ' . self::round_money( $q['value'] );
+			}
+			if ( ! $quick && ( $p['undated'] || $q['undated'] ) ) {
+				$out[] = '- ' . self::n( $p['undated'] ) . ' vs ' . self::n( $q['undated'] ) . ' invoices were settled with no payment date (a credit, say): not counted.';
+			}
+			return 'month' !== $f['group'] ? $out : array_merge( $out, self::month_compare( $p['groups'], $q['groups'], $ps, function ( $g ) use ( $days, $day ) {
+				return $days ? ( $g['days'] ? $day( ZANA_Ledger_Figures::avg( $g['days'] ) ) : 'none' ) : self::n( $g['jobs'] ) . ' (' . self::round_money( $g['value'] ) . ')';
+			} ) );
+		}
 		if ( in_array( 'days', $f['ask'], true ) ) {
 			$out[] = null === $p['avg'] ? 'No invoice was paid in full in that time.'
 				: 'Customers took **' . $day( $p['avg'] ) . '** on average to pay in full (median ' . $day( $p['median'] ) . ') over ' . self::plural( count( $p['days'] ), 'invoice', 'invoices' ) . '.';
@@ -1298,10 +1496,51 @@ class ZANA_Ledger_Answers {
 		$out = array( '**' . self::subject( $f, 'customers' ) . ' · ' . self::when( $ps[0] ) . '**', '' );
 		if ( in_array( 'new', $f['ask'], true ) && null !== $ps[0] ) {
 			$out[] = '**' . self::plural( $c['new'], 'new customer', 'new customers' ) . '** (first job ever) of ' . self::n( $c['customers'] ) . ' billed.';
+			$out   = array_merge( $out, self::new_customers( $f, $c['first'], $quick ) );
 		} elseif ( in_array( 'repeat', $f['ask'], true ) ) {
 			$out[] = '**' . self::plural( $c['repeat'], 'customer', 'customers' ) . ' with two or more jobs** of ' . self::n( $c['customers'] ) . ' billed' . ( null !== $ps[0] ? '; ' . self::n( $c['returning'] ) . ' had been customers before.' : '.' );
 		} else {
 			$out[] = '**' . self::plural( $c['customers'], 'customer', 'customers' ) . ' billed**' . ( null !== $ps[0] ? ' · ' . self::n( $c['new'] ) . ' new, ' . self::n( $c['returning'] ) . ' returning' : '' );
+		}
+		return $out;
+	}
+
+	/** Where a period's new customers came from (the lead source on their first invoice), and in the chat who they are. */
+	private static function new_customers( array $f, array $first, bool $quick ): array {
+		$out = array();
+		if ( ! $first ) {
+			return $out;
+		}
+		if ( ! empty( $f['dates'] ) && '' === $f['source'] ) {
+			$by = array();
+			foreach ( $first as $c ) {
+				$k        = ZANA_Lead_Sources::billing_label( $c['source'] );
+				$by[ $k ] = ( $by[ $k ] ?? 0 ) + 1;
+			}
+			arsort( $by );
+			$said = array();
+			foreach ( array_slice( $by, 0, $quick ? 4 : self::TABLE_ROWS, true ) as $k => $n ) {
+				$said[] = self::cell( (string) $k ) . ' ' . self::n( $n );
+			}
+			$rest = array_sum( $by ) - array_sum( array_slice( $by, 0, count( $said ) ) );
+			$out[] = '- They came by: ' . implode( ' · ', $said ) . ( $rest ? ' · others ' . self::n( $rest ) : '' ) . '.';
+		}
+		if ( $quick || empty( $f['names'] ) ) {
+			return $out;
+		}
+		$day   = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, Y' ) : 'M j, Y';
+		$out[] = '';
+		$out[] = '| New customer | First invoice | Date | Billed | Came by |';
+		$out[] = '|---|---|---|---:|---|';
+		foreach ( array_slice( $first, 0, self::LIST_ROWS ) as $c ) {
+			$num   = ZDZ_Doc_Number::ok( $c['number'] ) ? '#' . $c['number'] : '-';
+			$name  = self::cell( $c['name'] );
+			$out[] = '| ' . ( '' !== $name ? $name : '-' ) . ' | ' . $num . ' | ' . gmdate( $day, (int) strtotime( $c['date'] . ' 12:00:00 UTC' ) ) . ' | ' . self::money( $c['value'] ) . ' | ' . self::cell( ZANA_Lead_Sources::billing_label( $c['source'] ) ) . ' |';
+		}
+		$more = array_slice( $first, self::LIST_ROWS );
+		if ( $more ) {
+			$out[] = '';
+			$out[] = '- And ' . self::plural( count( $more ), 'more', 'more' ) . ', ' . self::money( array_sum( array_column( $more, 'value' ) ) ) . '.';
 		}
 		return $out;
 	}

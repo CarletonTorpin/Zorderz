@@ -8,7 +8,7 @@
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
 
 ai:
   # The Ai router's three models, exactly as the provider spells them.

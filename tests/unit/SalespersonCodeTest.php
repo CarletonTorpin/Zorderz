@@ -6,8 +6,6 @@
  *   - saving the profile field keeps the code as typed, at most ten characters, and an empty value clears it;
  *   - the theme's readers (ZDZ_Core_Settings, the contact bridge) ask this class.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

@@ -7,10 +7,10 @@
  *     its Identity Pack (org.yml messaging.channels) or a filter, cleaned: Core role slugs only, and a channel whose
  *     roles are all unknown is dropped, never opened to everyone ("everyone" must be said). The pack cannot change
  *     Core's channel; preview, apply and revert work on the stored list.
+ *   - Someone added after the installation joins the channels of their role, once; a channel's administrator stays one
+ *     when the channels are seeded again.
  *   - A shared-media card renders only for someone in its conversation (or who may see everyone's media).
  *   - messaging.unread_counts: counts only, never for the shared device or someone without Messages.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -95,6 +95,42 @@ final class MessagingMembershipTest extends TestCase {
 		$this->assertArrayNotHasKey( 'zim_default_channels', $GLOBALS['zdz_test_options'] ?? array() );
 		$c = ZIM_Channels::pack_consumer( array() );
 		$this->assertSame( array( 'org' ), $c['messaging-channels']['files'] );
+	}
+
+	public function test_someone_new_joins_the_channels_of_their_role(): void {
+		$GLOBALS['zdz_test_options']['zim_default_channels'] = array(
+			array( 'slug' => 'crew', 'roles' => array( 'zdz_tech' ) ),
+			array( 'slug' => 'sales', 'roles' => array( 'zdz_sales' ) ),
+		);
+		$ids = array( 'announcements' => 1, 'crew' => 2, 'sales' => 3 );
+		$GLOBALS['wpdb']->on_row = function ( $sql ) use ( $ids ) {
+			return preg_match( "/slug = '([a-z-]+)'/", $sql, $m ) ? (object) array( 'id' => $ids[ $m[1] ] ) : null;
+		};
+		ZIM_Channels::join_seeded( 52 );
+		$this->assertSame( array( 1, 2 ), array_map( function ( $i ) { return $i[1]['conversation_id']; }, $GLOBALS['wpdb']->inserted ), 'everyone\'s channel and the crew\'s, not the one of sales' );
+		$this->assertSame( array( 52, 52 ), array_map( function ( $i ) { return $i[1]['user_id']; }, $GLOBALS['wpdb']->inserted ) );
+
+		$GLOBALS['wpdb']->inserted = array();
+		ZIM_Channels::join_seeded( 54 );
+		$this->assertSame( array(), $GLOBALS['wpdb']->inserted, 'no Messages, no channel' );
+		$app = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/messaging/app.php' );
+		$this->assertStringContainsString( "add_action( 'zdz_person_apps_set', array( 'ZIM_Channels', 'join_seeded' )", $app );
+	}
+
+	public function test_whoever_is_in_a_channel_already_keeps_their_part_in_it(): void {
+		$GLOBALS['wpdb'] = new class() extends ZDZ_Test_Msg_DB {
+			public $changed = array();
+			public function update( ...$a ) { $this->changed[] = $a; return 1; }
+		};
+		$GLOBALS['wpdb']->on_var = function ( $sql ) { return false !== strpos( $sql, 'zim_members' ) ? '1' : null; };
+		$GLOBALS['wpdb']->on_row = function ( $sql ) {
+			return false !== strpos( $sql, 'zim_members' ) ? (object) array( 'id' => 9, 'role' => 'admin' ) : (object) array( 'id' => 1 );
+		};
+		ZIM_Channels::join_seeded( 51 );
+		$this->assertSame( array(), $GLOBALS['wpdb']->inserted );
+		$this->assertSame( array(), $GLOBALS['wpdb']->changed, 'the channel\'s administrator is not made a member' );
+		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/messaging/includes/class-zim-channels.php' );
+		$this->assertSame( 1, preg_match( '/function seed_defaults\(\).*?self::join\( \$conversation_id, \$user_id \)/s', $src ), 'seeding goes the same way' );
 	}
 
 	public function test_a_media_card_renders_only_inside_its_conversation(): void {

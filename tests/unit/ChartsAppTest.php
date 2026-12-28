@@ -22,6 +22,9 @@ if ( ! defined( 'ZDZ_REST_NS' ) ) {
 if ( ! function_exists( 'get_user_meta' ) ) {
 	function get_user_meta( $uid, $key, $single = false ) { return $GLOBALS['zdz_test_user_meta'][ (int) $uid ][ $key ] ?? ''; }
 }
+if ( ! function_exists( 'update_option' ) ) {
+	function update_option( $k, $v, $autoload = null ) { $GLOBALS['zdz_test_options'][ $k ] = $v; return true; }
+}
 if ( ! function_exists( 'get_transient' ) ) {
 	function get_transient( $k ) { return $GLOBALS['zdz_test_transients'][ $k ] ?? false; }
 }
@@ -33,7 +36,7 @@ if ( ! function_exists( 'wp_parse_url' ) ) {
 }
 
 $zdz_test_ch_dir = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/';
-foreach ( array( 'envelope', 'config', 'access', 'hub-client', 'store', 'counts', 'prospect', 'chat-bridge', 'survey-verb', 'local', 'territories' ) as $zdz_test_ch_f ) {
+foreach ( array( 'envelope', 'config', 'access', 'hub-client', 'store', 'counts', 'prospect', 'chat-bridge', 'survey-verb', 'local', 'territories', 'door' ) as $zdz_test_ch_f ) {
 	require_once $zdz_test_ch_dir . 'class-zch-' . $zdz_test_ch_f . '.php';
 }
 
@@ -88,6 +91,24 @@ final class ChartsAppTest extends TestCase {
 	}
 
 	/* ── the envelope ─────────────────────────────────────────────── */
+
+	/** The Charts settings page shows the two lines a hub needs to write this business's money; none for one that needs none. */
+	public function test_the_hub_s_money_settings_are_this_business_s_own(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/class-zch-admin.php';
+		$said = static function ( array $locale ): string {
+			$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => $locale );
+			ZDZ_Business_Profile::flush();
+			return ZCH_Admin::hub_money();
+		};
+		$this->assertSame( '', $said( array() ), 'dollars and 1,234.56: a hub that is told nothing writes just that' );
+		foreach ( array( array( '€', '1.234,56' ), array( 'kr', '1 234,56' ), array( 'CHF ', "1'234.56" ), array( '£', '1,234.56' ), array( '$', '1.234,56' ) ) as list( $sign, $pattern ) ) {
+			$this->assertSame( array( 'currency_sign' => $sign, 'number_format' => $pattern ), json_decode( '{' . $said( array( 'currency_sign' => $sign, 'number_format' => $pattern ) ) . '}', true ) );
+		}
+		$this->assertSame( '"currency_sign": "€", "number_format": "1.234,56"', $said( array( 'currency_sign' => '€', 'number_format' => '1.234,56' ) ) );
+		unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+		ZDZ_Business_Profile::flush();
+	}
 
 	public function test_envelope_round_trip_and_shape(): void {
 		list( $web, $hub ) = $this->pair();
@@ -222,6 +243,32 @@ final class ChartsAppTest extends TestCase {
 
 	/* ── what the browser and the chat may send ───────────────────── */
 
+	public function test_the_settings_page_says_what_the_hub_says_and_which_side_is_older(): void {
+		$hub = new class {
+			public $says = array();
+			public function call( $op ) {
+				return 'health' === $op ? $this->says : null;
+			}
+		};
+		$say = static function ( $data ) use ( $hub ) {
+			$hub->says = null === $data ? array( 'ok' => false, 'error' => array( 'code' => 'hub_unavailable' ) ) : array( 'ok' => true, 'data' => $data );
+			return ZCH_Admin::hub_answer_text( $hub, '2.2.1' );
+		};
+		ZCH_Config::$stored = array();
+		$this->assertSame( '', $say( array( 'hub_version' => '2.2.0' ) ), 'no hub is connected' );
+		list( $sk )         = ZCH_Envelope::keygen();
+		list( , $pk )       = ZCH_Envelope::keygen();
+		ZCH_Config::$stored = array( 'url' => 'https://hub.example.com/v1/rpc', 'site_secret' => $sk, 'hub_public' => $pk, 'live_hosts' => 'example.com' );
+		if ( 'connected' !== ZCH_Config::state() ) {
+			$this->markTestSkipped( 'Another test keeps this process on a staging copy.' );
+		}
+		$this->assertSame( 'It answers, and runs version 2.2.0.', $say( array( 'hub_version' => '2.2.0' ) ) );
+		$this->assertStringContainsString( 'This site runs 2.2.1: update the hub too.', $say( array( 'hub_version' => '2.1.0' ) ) );
+		$this->assertStringContainsString( 'update Zorderz on this site too', $say( array( 'hub_version' => '2.10.0' ) ) );
+		$this->assertSame( 'It answers.', $say( array( 'hub_version' => '<b>x</b>' ) ), 'another service need not say one' );
+		$this->assertStringStartsWith( 'It did not answer just now: the hub computer', $say( null ) );
+	}
+
 	public function test_store_cleaners(): void {
 		$spec = ZCH_Store::clean_spec(
 			array(
@@ -238,14 +285,37 @@ final class ChartsAppTest extends TestCase {
 		$this->assertSame( array( 'view' => 'rate', 'per' => 'homes' ), $spec['zipfacts'] );
 		$this->assertNull( ZCH_Store::clean_zipfacts( array( 'view' => 'shade' ) ), 'A shading needs a fact.' );
 		$this->assertNull( ZCH_Store::clean_zipfacts( array( 'view' => 'rate', 'per' => 'cats' ) ) );
-		$this->assertSame( 'shade', ZCH_Store::clean_zipfacts( array( 'view' => 'shade', 'fact' => 'vector_q8' ) )['view'] );
+		$this->assertSame( 'shade', ZCH_Store::clean_zipfacts( array( 'view' => 'shade', 'fact' => 'hazard_pct' ) )['view'] );
 		$this->assertNull( ZCH_Store::clean_compare( array( 'as' => 'period', 'windows' => array( array( 'label' => 'A', 'from' => '2025-01-01', 'to' => '2024-01-01' ), array( 'label' => 'B', 'from' => '2025-01-01', 'to' => '2025-02-01' ) ) ) ), 'A window that ends before it starts is refused.' );
 		$this->assertSame( 'zch_rl_9_202501020304', ZCH_Store::rate_key( 9, gmmktime( 3, 4, 5, 1, 2, 2025 ) ) );
 	}
+	/** Something that is no address or no key is said, and what was there before stays: a slip never takes the hub away. */
+	public function test_a_slip_on_the_settings_page_keeps_what_was_there(): void {
+		$key             = str_repeat( 'k', 43 );
+		$GLOBALS['zdz_test_options']['zch_hub'] = array( 'url' => 'https://hub.example.com/v1/rpc', 'hub_public' => $key, 'live_hosts' => 'example.com' );
+		ZCH_Config::$stored = null;
+		$bad = ZCH_Config::save( array( 'url' => 'hub.example.com', 'hub_public' => $key . 'x', 'site_secret' => 'short', 'headers' => 'X-Key: 1', 'live_hosts' => 'example.com', 'label' => '' ) );
+		$this->assertSame( array( 'url', 'hub_public', 'site_secret', 'headers' ), $bad );
+		$this->assertSame( array( 'https://hub.example.com/v1/rpc', $key ), array( ZCH_Config::stored()['url'], ZCH_Config::stored()['hub_public'] ) );
+		$this->assertSame( array(), ZCH_Config::save( array( 'url' => '', 'hub_public' => "$key, $key", 'live_hosts' => 'example.com' ) ) );
+		$this->assertSame( array( '', "$key,$key" ), array( ZCH_Config::stored()['url'], ZCH_Config::stored()['hub_public'] ), 'an empty address takes the hub away on purpose' );
+	}
+
+	/** The period's own words of a chart that ran to the end of the data stay with it: the hub reads them again when it is opened later. */
+	public function test_a_saved_chart_keeps_its_periods_words(): void {
+		$roll = array( 'spec' => array( 'periods' => array( 'ytd' ), 'compare' => 'prior_year' ), 'from' => '2025-01-01', 'to' => '2025-05-03' );
+		$this->assertSame( $roll, ZCH_Store::clean_spec( array( 'measure' => 'revenue', 'rolling' => $roll ) )['rolling'] );
+		$this->assertArrayNotHasKey( 'rolling', ZCH_Store::clean_spec( array( 'measure' => 'revenue' ) ) );
+		foreach ( array( 'ytd', array( 'spec' => array( 'periods' => array( '<b>' ) ) ), array( 'spec' => array( 'periods' => 'ytd' ) ), array( 'spec' => array( 'periods' => array_fill( 0, 13, '2025' ) ) ) ) as $bad ) {
+			$this->assertNull( ZCH_Store::clean_rolling( $bad ) );
+		}
+		$this->assertSame( array( 'spec' => array( 'periods' => array( '2024..now' ) ), 'from' => null, 'to' => null ), ZCH_Store::clean_rolling( array( 'spec' => array( 'periods' => array( '2024..now' ), 'measure' => 'jobs' ), 'from' => 'x' ) ), 'nothing rides along' );
+	}
+
 
 	public function test_counts_helpers(): void {
 		$this->assertSame( '1042', ZCH_Counts::norm_no( '0001042' ) );
-		$this->assertSame( '', ZCH_Counts::norm_no( '12 34' ) );
+		$this->assertSame( '', ZCH_Counts::norm_no( 'the 12 of June' ) );
 		$this->assertSame( 'Google Ads', ZCH_Counts::clean_label( '  Google   Ads ' ) );
 		$this->assertSame( 'Other', ZCH_Counts::clean_label( 'call 555-0101' ) );
 		$this->assertSame( 'Other', ZCH_Counts::clean_label( 'alex@example.com' ) );
@@ -263,23 +333,23 @@ final class ChartsAppTest extends TestCase {
 			array(
 				'measure' => 'revenue',
 				'series'  => array( array( 'filters' => array( 'accounts' => array( 'k1' ) ) ) ),
-				'filters' => array( 'products' => array( 'Shade sails' ), 'Accounts' => array( 'k1' ), 'nested' => array( 'customer' => 'x' ) ),
+				'filters' => array( 'products' => array( 'Benches' ), 'Accounts' => array( 'k1' ), 'nested' => array( 'customer' => 'x' ) ),
 				'bogus'   => 1,
 			)
 		);
 		$this->assertArrayNotHasKey( 'series', $v2 );
 		$this->assertArrayNotHasKey( 'bogus', $v2 );
-		$this->assertSame( array( 'products' => array( 'Shade sails' ), 'nested' => array() ), $v2['filters'] );
+		$this->assertSame( array( 'products' => array( 'Benches' ), 'nested' => array() ), $v2['filters'] );
 		$this->assertTrue( ZCH_Chat_Bridge::asks_money( array( 'measure' => 'jobs', 'agg' => 'per_job' ) ) );
 		$this->assertFalse( ZCH_Chat_Bridge::asks_money( array( 'measure' => 'jobs' ) ) );
 		$this->assertTrue( ZCH_Chat_Bridge::asks_person( array( 'filters' => array( 'exclude_salespeople' => array( 'AM' ) ) ) ) );
 	}
 
 	public function test_prospect_recipes_are_bounded(): void {
-		$r = ZCH_Prospect::clean_recipe( array( 'product' => 'Shade Sails!', 'ingredients' => array( 'inland' => 1, 'DROP TABLE' => 1, 'safety_area' => 0.5 ) ) );
-		$this->assertSame( 'shade_sails', $r['product'] );
+		$r = ZCH_Prospect::clean_recipe( array( 'product' => 'Garden lamps!', 'ingredients' => array( 'few_customers' => 1, 'DROP TABLE' => 1, 'in_community' => 0.5 ) ) );
+		$this->assertSame( 'garden_lamps', $r['product'] );
 		$this->assertArrayNotHasKey( 'DROP TABLE', $r['ingredients'] ?? array() );
-		$this->assertTrue( ZCH_Prospect::is_ingredient( 'safety_area' ) );
+		$this->assertTrue( ZCH_Prospect::is_ingredient( 'in_community' ) );
 		$this->assertFalse( ZCH_Prospect::is_ingredient( 'Bad-Key' ) );
 		$b = ZCH_Prospect::narrowed( array( 'money' => true, 'by_person' => true ), array( 'money' => false, 'by_person' => true ) );
 		$this->assertSame( array( 'money' => false, 'by_person' => true ), $b, 'Only ever narrowed.' );
@@ -354,5 +424,94 @@ final class ChartsAppTest extends TestCase {
 		$box = $web->seal( ZCH_HUB_PARTY, 'request', array( 'q' => 1 ) );
 		$this->assertIsString( $box['kid_to'], 'the key id travels as a string' );
 		$this->assertSame( array( 'q' => 1 ), $hub->open( json_decode( json_encode( $box ), true ), ZCH_WEB_PARTY, 'request' )['body'] );
+	}
+
+	/** The invoice drawn on Charts' page: its own currency, else the business's; another currency brings its own sign. */
+	public function test_an_invoice_says_its_own_currency() {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/class-zch-invoice-doc.php';
+		$said = static function ( $own, array $inv ) {
+			$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'currency' => $own ) );
+			ZDZ_Business_Profile::flush();
+			$doc = ZCH_Invoice_Doc::shape( $inv + array( 'invoice_number' => '1001', 'lines' => array() ), true );
+			return array( $doc['currency'], $doc['sign'] );
+		};
+		$pounds = array( 'amount' => array( 'amount' => '2469.00', 'code' => 'GBP' ) );
+		try {
+			$this->assertSame( array( 'GBP', '' ), $said( 'GBP', $pounds ) );
+			$this->assertSame( array( 'GBP', '£' ), $said( 'EUR', $pounds ) );
+			$this->assertSame( array( 'EUR', '' ), $said( 'EUR', array( 'amount' => array( 'amount' => '2469.00' ) ) ), 'an invoice that names none' );
+			$this->assertSame( array( 'EUR', '' ), $said( 'EUR', array( 'amount' => '2469.00' ) ) );
+			$this->assertSame( array( 'GBP', '£' ), $said( 'USD', array( 'amount' => '2469.00', 'currency_code' => 'gbp' ) ) );
+			$this->assertSame( array( 'USD', '' ), $said( 'USD', array( 'amount' => array( 'amount' => '2469.00', 'code' => 'USD' ) ) ) );
+		} finally {
+			unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+			ZDZ_Business_Profile::flush();
+		}
+	}
+
+	/** Set the Business Profile, run something with it, and put the profile back. */
+	private static function with_profile( array $profile, callable $do ) {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = $profile;
+		ZDZ_Business_Profile::flush();
+		try {
+			return $do();
+		} finally {
+			unset( $GLOBALS['zdz_test_options']['zdz_business_profile'] );
+			ZDZ_Business_Profile::flush();
+		}
+	}
+
+	/** "Billed to": the business's own country is not printed, a customer abroad reads theirs; state names shorten in the United States only. */
+	public function test_an_invoice_names_a_country_only_for_a_customer_abroad(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/class-zch-invoice-doc.php';
+		$billed = static function ( string $home, string $country, string $province ) {
+			return self::with_profile(
+				array( 'contact' => array( 'address' => array( 'country' => $home ) ) ),
+				static function () use ( $country, $province ) {
+					$inv = array( 'invoice_number' => '1001', 'lines' => array(), 'organization' => 'Example Co', 'city' => 'Springfield', 'province' => $province, 'code' => '00011', 'country' => $country );
+					return array_slice( ZCH_Invoice_Doc::shape( $inv, true )['billed_to'], 1 );
+				}
+			);
+		};
+		$this->assertSame( array( 'Springfield, OH  00011' ), $billed( 'US', 'United States', 'Ohio' ) );
+		$this->assertSame( array( 'Springfield, OH  00011' ), $billed( 'US', '', 'Ohio' ) );
+		$this->assertSame( array( 'Springfield, Ontario  00011', 'Canada' ), $billed( 'US', 'Canada', 'Ontario' ) );
+		$this->assertSame( array( 'Springfield, Ontario  00011' ), $billed( 'CA', 'Canada', 'Ontario' ) );
+		$this->assertSame( array( 'Springfield, OH  00011', 'USA' ), $billed( 'CA', 'USA', 'Ohio' ) );
+		$this->assertSame( array( 'Springfield, Georgia  00011', 'Atlantis' ), $billed( 'US', 'Atlantis', 'Georgia' ), 'a country nobody knows keeps its name' );
+	}
+
+	/** The job sizes of the page's filter are the site's; anything that is not one is left out. */
+	public function test_the_job_sizes_offered_are_the_site_s(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/class-zch-admin.php';
+		$this->assertSame( array( 'min:1000', 'min:2500', 'min:5000', 'min:10000', 'max:500', 'max:1000' ), ZCH_Admin::job_sizes() );
+		$GLOBALS['zdz_test_filters']['zch_job_sizes'] = static function () { return array( 'min:50', 'max:20', 'min:0', 'about 5', 'min:50' ); };
+		$this->assertSame( array( 'min:50', 'max:20' ), ZCH_Admin::job_sizes() );
+		$GLOBALS['zdz_test_filters']['zch_job_sizes'] = static function () { return 'nothing'; };
+		$this->assertCount( 6, ZCH_Admin::job_sizes() );
+		unset( $GLOBALS['zdz_test_filters']['zch_job_sizes'] );
+	}
+
+	/** A territory sentence says what the business calls a postal code. */
+	public function test_territory_sentences_use_the_business_s_own_word(): void {
+		$say = static function (): string {
+			return ZCH_Territories::caption( array( 'ok' => false, 'message' => 'Ask "who covers" a ZIP code. You have no ZIP codes in Territories yet.' ) );
+		};
+		$this->assertStringContainsString( 'a ZIP code. You have no ZIP codes', self::with_profile( array(), $say ) );
+		$this->assertStringContainsString( 'a postcode. You have no postcodes in', self::with_profile( array( 'locale' => array( 'postcode_label' => 'Postcode' ) ), $say ) );
+		$this->assertStringContainsString( 'an Eircode. You have no Eircodes in', self::with_profile( array( 'locale' => array( 'postcode_label' => 'Eircode' ) ), $say ) );
+	}
+
+	/** Money, telephone numbers and addresses never leave in a hub's free text, whatever the currency or the country. */
+	public function test_free_text_of_a_ranking_holds_no_money_and_no_numbers_to_call(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/charts/includes/class-zch-prospect-verb.php';
+		$this->assertSame( 'about [amount removed] a job', ZCH_Prospect_Verb::scrub( 'about $1,200 a job' ) );
+		$this->assertSame( 'about [amount removed] a job', ZCH_Prospect_Verb::scrub( 'about ₹1,200 a job' ) );
+		$this->assertSame( 'about [amount removed] a job', ZCH_Prospect_Verb::scrub( 'about 1200 € a job' ) );
+		$this->assertSame( 'about [amount removed] a job', ZCH_Prospect_Verb::scrub( 'about 1200 dollars a job' ) );
+		$this->assertSame( 'call [removed] or [removed]', ZCH_Prospect_Verb::scrub( 'call (555) 555-0100 or +44 20 7946 0000' ) );
+		$this->assertSame( '412 homes built 1960-1985, 38% owners', ZCH_Prospect_Verb::scrub( '412 homes built 1960-1985, 38% owners' ) );
 	}
 }

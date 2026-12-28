@@ -2,8 +2,7 @@
 
 The canvassing app's address lookups (a street's houses, a house number, a ZIP's count, the points in a small box)
 are sent here first, in a closed shape, and this module answers them from places' `points.sqlite`: the region's
-`points` layer read with its own values, unchanged (the name, suffix, directions, fraction, unit, road segment,
-community and address type exactly as the layer writes them), so what comes back is what the layer's own server
+`points` layer read with its own values, unchanged (every field exactly as the layer writes it), so what comes back is what the layer's own server
 would have sent -- the same rows, in the same order, cut at the same 2,000:
 
     {"name": "MAIN", "zip": "00011"}                  name = 'MAIN' AND zip = '00011'
@@ -13,20 +12,42 @@ would have sent -- the same rows, in the same order, cut at the same 2,000:
     {"zip": "00011", "count_only": true}              the connection check's count
     {"envelope": [xmin, ymin, xmax, ymax]}            every point in a box (lng/lat)
 
--> {"features": [{"attributes": {num, frac, predir, name, suffix, postdir, unit, zip, community, juris, segment,
-   parcel, kind}, "geometry": {"x": lng, "y": lat} | null}], "exceeded": bool}
+-> {"features": [{"attributes": {community, frac, juris, kind, name, num, parcel, postdir, predir, segment, suffix,
+   unit, zip}, "geometry": {"x": lng, "y": lat} | null}], "exceeded": bool}
    or {"count": n}; None when the copy isn't on this computer yet (the canvassing app then asks the layer itself).
 
 Public region data only; nothing here reads the store's customers. One read-only connection per thread.
 """
 import math
 import os
+import re
 import sqlite3
 import threading
 
 MAX_RECORDS = 2000
 TABLE = "cpts"
-COLS = "oid, num, frac, pdir, name, postd, sfx, unit, jur, zip, seg, apn, community, atype, lon, lat"
+COLS = "oid, community, frac, juris, kind, lat, lon, name, num, parcel, postdir, predir, segment, suffix, unit, zip"
+
+# Other names a file's columns may have. Such a file stands until the layer is read again (a month at most), and is read
+# under the names above (as_now()).
+EARLIER = {
+    "cpts": {"juris": "jur", "kind": "atype", "parcel": "apn", "postdir": "postd", "predir": "pdir", "segment": "seg",
+             "suffix": "sfx"},
+    "pts": {"parcel": "apn"},
+    "parcels": {"parcel": "apn"},
+}
+
+
+def as_now(con):
+    """The connection to an address or parcel file, its columns under the names above whoever made the file. A read-only
+    connection is enough: the names are a view of this connection's own, in front of the table."""
+    for table, was in EARLIER.items():
+        cols = [r[1] for r in con.execute(f"PRAGMA main.table_info({table})")]
+        old = {earlier: now for now, earlier in was.items() if earlier in cols and now not in cols}
+        if old:
+            what = ", ".join(f"{c} AS {old[c]}" if c in old else c for c in cols)
+            con.execute(f"CREATE TEMP VIEW IF NOT EXISTS {table} AS SELECT {what} FROM main.{table}")
+    return con
 
 
 def _num(v):
@@ -85,6 +106,7 @@ class Points:
             if c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone() is None:
                 c.close()
                 return None
+            as_now(c)
         except sqlite3.Error:
             return None
         self._local.con, self._local.sig = c, sig
@@ -97,15 +119,14 @@ class Points:
 
     @staticmethod
     def feature(r):
-        (oid, num, frac, pdir, name, postd, sfx, unit, jur, zip5, seg, apn, community, atype, lon, lat) = r
+        (oid, community, frac, juris, kind, lat, lon, name, num, parcel, postdir, predir, segment, suffix, unit, zip5) = r
         geo = None
         if lon is not None and lat is not None and not (math.isnan(lon) or math.isnan(lat)):
             geo = {"x": lon, "y": lat}
-        return {"attributes": {"num": _num(num), "frac": _s(frac), "predir": _s(pdir), "name": _s(name),
-                               "suffix": _s(sfx), "postdir": _s(postd), "unit": _s(unit), "zip": _s(zip5),
-                               "community": _s(community), "juris": _s(jur),
-                               "segment": int(seg) if seg is not None else None, "parcel": _s(apn),
-                               "kind": _s(atype)},
+        return {"attributes": {"community": _s(community), "frac": _s(frac), "juris": _s(juris), "kind": _s(kind),
+                               "name": _s(name), "num": _num(num), "parcel": _s(parcel), "postdir": _s(postdir),
+                               "predir": _s(predir), "segment": int(segment) if segment is not None else None,
+                               "suffix": _s(suffix), "unit": _s(unit), "zip": _s(zip5)},
                 "geometry": geo}
 
     def query(self, q):
@@ -131,10 +152,10 @@ class Points:
         if num is not None:
             where.append("num = ?")
             args.append(int(num))
-        zip5 = q.get("zip")
-        if zip5 is not None:
-            where.append("zip = ?")
-            args.append(str(zip5))
+        code = q.get("zip")
+        if code is not None:                            # "K1A 0B1": the region's file may leave the space out
+            where.append("zip IN (?, ?)")
+            args += [str(code), re.sub(r"[ -]", "", str(code))]
         if not where:
             return {"features": [], "exceeded": False}
         w = " AND ".join(where)

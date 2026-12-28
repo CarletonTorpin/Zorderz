@@ -20,7 +20,7 @@
  * a test depends on are named in ZDZ_Test_Signin_Doubles::$own, and such a test skips itself when another file's
  * stand-in is the one in force.
  *
- * Neutral data only (example.com, example.net, example.org).
+ * Made-up data (example.com, example.net, example.org).
  *
  * @package Zorderz\Tests
  */
@@ -209,6 +209,7 @@ if ( ! class_exists( 'ZDZ_Test_Signin_DB' ) ) {
 		public $released    = array();
 		public $waits       = array();
 		public $no_get_lock = false;     // a database with no named locks (SQLite, for one): GET_LOCK answers nothing
+		public $no_answer   = null;      // what "nothing" is: null, or an empty text from another database layer
 		public $rows        = array();   // the options-row locks: option_name => when it was made
 		public $rows_taken  = 0;
 		private $mine       = array();
@@ -220,7 +221,7 @@ if ( ! class_exists( 'ZDZ_Test_Signin_DB' ) ) {
 			if ( preg_match( "/GET_LOCK\('([^']+)', (\d+)\)/", (string) $sql, $m ) ) {
 				$this->waits[] = (int) $m[2];
 				if ( $this->no_get_lock ) {
-					return null;
+					return $this->no_answer;
 				}
 				if ( in_array( $m[1], $this->held, true ) || 0 === $this->allow ) {
 					return '0';

@@ -24,8 +24,7 @@ class ZIM_DMs {
 	/**
 	 * Get-or-create a DM conversation between two users.
 	 *
-	 * v1.0.23: Self-DMs ($user_a === $user_b) are now allowed.
-	 * Use case: "Notes to Self" and the assistant admin testing.
+	 * Self-DMs ($user_a === $user_b) are allowed: "Notes to Self".
 	 * The deterministic pair normalization still works for self-DMs:
 	 * min(12,12) = 12, max(12,12) = 12, and the UNIQUE KEY
 	 * idx_dm_pair(user_a, user_b) is satisfied.
@@ -41,12 +40,10 @@ class ZIM_DMs {
 			return 0;
 		}
 
-		// v1.0.24 — The initiator ($user_a, per the contract above) must have
-		// write access. The shared kiosk (`zdz_general`) is read-only: it cannot
-		// start a DM (or a self-DM "note") because doing so is a write. This
-		// also closes the DM half of the assistant's draft path for the kiosk —
-		// even if a [ZIM_DM_DRAFT] somehow reached confirmation, the
-		// conversation can't be created on this account.
+		// The initiator ($user_a, per the contract above) must have
+		// write access. The shared device's role (`zdz_general`) is read-only: it cannot
+		// start a DM (or a "note to self"), because doing so is a write. So a
+		// direct message drafted in the chat goes nowhere from that account either.
 		if ( function_exists( 'zim_user_can_write' ) && ! zim_user_can_write( $user_a ) ) {
 			return 0;
 		}
@@ -107,7 +104,7 @@ class ZIM_DMs {
 	/**
 	 * List DM conversations for a user, joined with the counterpart's name.
 	 *
-	 * v1.0.23: Self-DMs (user_a === user_b === $user_id) are labelled
+	 * Self-DMs (user_a === user_b === $user_id) are labelled
 	 * "Notes to Self" and include an `is_self` flag so the frontend
 	 * can style them differently.
 	 *
@@ -159,7 +156,7 @@ class ZIM_DMs {
 	 * Return the counterpart user_id in a DM, given the caller.
 	 * Returns 0 if the caller isn't a participant.
 	 *
-	 * v1.0.23: For self-DMs (user_a === user_b), this correctly returns
+	 * For self-DMs (user_a === user_b), this correctly returns
 	 * the user's own ID — the first branch matches and returns user_b
 	 * which equals user_a. No special-casing needed.
 	 */

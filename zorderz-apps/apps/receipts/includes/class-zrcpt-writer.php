@@ -1,29 +1,15 @@
 <?php
 /**
- * ZRCPT_Writer -- the receipt's words from the platform's one Ai router, and the page they go on.
+ * ZRCPT_Writer -- lays out and records every receipt.
  *
- * WHO WRITES WHAT
- *   The model     writes the words only, as JSON (schema()): the job site's street line, a headline, the unit count in
- *                 a few words and up to six short sections (what was done, materials and specifications the facts
- *                 state, notes for the customer). Its instructions are this app's own (system_prompt()), the same on
- *                 every site: use only the facts given, never a price, an amount, a payment state, a link, a phone or
- *                 an e-mail address.
- *   This class    builds the page around those words (page()): the business's letterhead (zrcpt_render_letterhead(),
- *                 from the Business Profile), the street and the work date, the words (escaped: the model's text is
- *                 never markup), the invoice links of a combined receipt, the photo gallery (the photos the generator
- *                 checked, in its order; the model never sees or places them) and the business's closing line
- *                 (document convention closing_line). ZRCPT_Finalize then adds the invoice panel and the full-size
- *                 photos, and sanitizes the whole page, as for every receipt.
+ * ZRCPT_Receipt_Builder makes the words (from the invoice, the photos and the business's own sentences); this class
+ * builds the page around them and the record the generator stores. page() puts together the business's letterhead
+ * (zrcpt_render_letterhead(), from the Business Profile), the street and the work date, the words, the material cards,
+ * the invoice links of a receipt that covers several invoices, the photos the generator checked (in its order), the
+ * business's closing line and how to reach it. ZRCPT_Finalize then adds the invoice panel and the full-size photos and
+ * sanitizes the whole page, as for every receipt.
  *
- * THE ROAD. Every model call goes through ZDZ_Core_LLM::ask( $role, … ) as the caller 'receipts' (its row in
- * ZDZ_Core_LLM::CALLERS lets it send a picture or a PDF on read_document). The router codes every customer detail with
- * ZDZ_Private before anything leaves the site (gate codes are cut), so this class hands it the PLAIN facts; the answer
- * comes back coded and is decoded here (ZDZ_Private::for( 'llm' )), because the receipt is the customer's own document
- * and carries their street. Which model writes, and what it may cost, is the business's (the router's model slots and
- * budgets); nothing here names a model or a provider. An uploaded invoice goes as a picture (JPEG, PNG, GIF, WebP) or a
- * PDF on read_document; a looked-up invoice goes as text on `write`.
- *
- * The caller checks every photo against the job's house BEFORE asking (ZRCPT_Houses::gate()); nothing here sends a photo.
+ * Every word is escaped here, whoever wrote it, and every link and photo address is checked to be a web address.
  *
  * @package Zorderz\Receipts
  */
@@ -34,389 +20,266 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZRCPT_Writer {
 
-	const CALLER       = 'receipts';   // this app's row in ZDZ_Core_LLM::CALLERS
-	const WAIT_S       = 170;          // one call waits at most this long (a long PDF can take a while)
-	const MAX_FACTS    = 24000;        // characters of facts sent
 	const MAX_SECTIONS = 6;
-	const MAX_ITEMS    = 10;
-	const MAX_LINE     = 600;          // characters of one sentence kept
-	const MAX_ADDRESS  = 160;
-
-	/** What the router takes as a picture. */
-	const ROUTER_IMAGES = array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp' );
-
-	/** Is the platform's Ai router here (with its customer-detail coder)? */
-	public static function router_ready(): bool {
-		return class_exists( 'ZDZ_Core_LLM' ) && method_exists( 'ZDZ_Core_LLM', 'ask' ) && class_exists( 'ZDZ_Private' );
-	}
-
-	/** Can a receipt be written: the router is here and the business has chosen a model for it. */
-	public static function ready(): bool {
-		if ( ! self::router_ready() ) {
-			return false;
-		}
-		if ( method_exists( 'ZDZ_Core_LLM', 'models' ) ) {
-			$m = (array) ZDZ_Core_LLM::models();
-			return '' !== (string) ( $m['primary'] ?? '' );
-		}
-		return true;
-	}
-
-	/** "ready", or what it needs, in plain words. Never a key. */
-	public static function ready_label(): string {
-		if ( ! self::router_ready() ) {
-			return __( 'not available: this site has no Ai router', 'zorderz' );
-		}
-		return self::ready() ? __( 'ready', 'zorderz' ) : __( 'needs an Ai model: an admin sets one on the Ai usage page', 'zorderz' );
-	}
-
-	/* ================================================================== the request */
-
-	/**
-	 * The invoice as a router part. Text (a looked-up invoice) -> a text part; a picture the router takes -> an image
-	 * part; a PDF -> a pdf part. A HEIC picture that was not turned into a JPEG is refused in words. Null when there is
-	 * no invoice.
-	 *
-	 * @param string|null $b64  the file, base64
-	 * @param string      $mime its type as read on the site
-	 * @return array|WP_Error|null
-	 */
-	public static function invoice_part( $b64, string $mime ) {
-		if ( null === $b64 || '' === (string) $b64 ) {
-			return null;
-		}
-		$mime = strtolower( trim( $mime ) );
-		$data = preg_replace( '/\s+/', '', (string) $b64 );
-		if ( 'text/plain' === $mime ) {
-			$text = base64_decode( (string) $data, true );
-			if ( false === $text || '' === trim( $text ) ) {
-				return null;
-			}
-			return array( 'type' => 'text', 'text' => "The job document:\n" . self::cut_text( $text, self::MAX_FACTS ) );
-		}
-		if ( 'application/pdf' === $mime ) {
-			return array( 'type' => 'pdf', 'data' => $data );
-		}
-		if ( 'image/jpg' === $mime ) {
-			$mime = 'image/jpeg';
-		}
-		if ( in_array( $mime, self::ROUTER_IMAGES, true ) ) {
-			return array( 'type' => 'image', 'media_type' => $mime, 'data' => $data );
-		}
-		if ( in_array( $mime, array( 'image/heic', 'image/heif' ), true ) ) {
-			return new WP_Error( 'zrcpt_invoice_format', __( 'That invoice photo is in a format the Ai cannot read on this site. Share it as a JPEG or a PDF, or find the job by lookup instead.', 'zorderz' ) );
-		}
-		return new WP_Error( 'zrcpt_invoice_format', __( 'That invoice file cannot be read. Upload a PDF, JPEG, PNG or WebP, or find the job by lookup instead.', 'zorderz' ) );
-	}
-
-	/**
-	 * The router request for one receipt: ['role' => …, 'request' => …]. $facts are the generator's plain words about the
-	 * job (customer block, lines, notes, materials); the instructions are this app's own text (system_company).
-	 */
-	public static function request( string $facts, $invoice_part, int $photo_count ): array {
-		$facts   = self::cut_text( $facts, self::MAX_FACTS );
-		$photos  = $photo_count > 0
-			/* translators: %d: photos */
-			? sprintf( _n( 'The page shows %d photo of the finished work.', 'The page shows %d photos of the finished work.', $photo_count, 'zorderz' ), $photo_count )
-			: __( 'The page shows no photos.', 'zorderz' );
-		$content = array( array( 'type' => 'text', 'text' => $facts . "\n\n" . $photos . "\nReturn the JSON object now." ) );
-		$role    = 'write';
-		if ( is_array( $invoice_part ) ) {
-			if ( 'text' === ( $invoice_part['type'] ?? '' ) ) {
-				$content[] = $invoice_part;
-			} else {
-				$content[] = $invoice_part;
-				$role      = 'read_document';
-			}
-		}
-		return array(
-			'role'    => $role,
-			'request' => array(
-				'system'         => self::system_prompt(),
-				// The instructions are the business's own text: the one-word name rules leave them alone. The facts are
-				// never marked: they carry the customer's details.
-				'system_company' => true,
-				'messages'       => array( array( 'role' => 'user', 'content' => $content ) ),
-				'json_schema'    => self::schema(),
-			),
-		);
-	}
-
-	/** This app's instructions to the model (the same on every site). */
-	public static function system_prompt(): string {
-		$marker = defined( 'ZRCPT_COUNT_MARKER' ) ? ZRCPT_COUNT_MARKER : 'ZDZ_RCPT_COUNT';
-		return implode( "\n", array(
-			'You write the words of a completed-work receipt: a short document a business gives its customer to show what was done at their property. The page around your words (letterhead, photos, invoice panel) is made elsewhere.',
-			'',
-			'Use only the facts in the message: the job document and its lines, the notes, the materials block and any line marked as authoritative. Never add a product, material, specification, count, date or claim the facts do not state. When the facts are thin, write less.',
-			'',
-			'Answer with one JSON object in the given shape:',
-			'- address_short: the street line of the job site (number and street), as the facts give it. Empty only when the facts give no street.',
-			'- headline: one sentence saying what was completed. When the facts state a count (a line "' . $marker . ': N", or a UNIT COUNT line), use exactly that number with its unit word.',
-			'- unit_summary: that count and its unit word in a few words, or an empty string when the facts state no count.',
-			'- sections: at most ' . self::MAX_SECTIONS . ' sections, each a short heading and at most ' . self::MAX_ITEMS . ' short items: what was done, the materials and specifications the facts state, and notes useful to the customer.',
-			'',
-			'Never write a price, an amount, a payment state, an invoice or document number, a link, a phone number, an e-mail address or a staff member\'s name: the page adds the invoice panel itself.',
-			'Customer details may appear as codes like ⟦c:12⟧ or ⟦e:abcd1⟧. Copy a code exactly where that detail belongs (for example in address_short); never invent, change or explain one.',
-			'Plain text only: no HTML, no Markdown. Write plain, friendly sentences in the language of the facts.',
-		) );
-	}
-
-	/** The answer's shape (field names only: nothing in it is a customer detail). */
-	public static function schema(): array {
-		return array(
-			'type'                 => 'object',
-			'properties'           => array(
-				'address_short' => array( 'type' => 'string' ),
-				'headline'      => array( 'type' => 'string' ),
-				'unit_summary'  => array( 'type' => 'string' ),
-				'sections'      => array(
-					'type'  => 'array',
-					'items' => array(
-						'type'                 => 'object',
-						'properties'           => array(
-							'heading' => array( 'type' => 'string' ),
-							'items'   => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
-						),
-						'required'             => array( 'heading', 'items' ),
-						'additionalProperties' => false,
-					),
-				),
-			),
-			'required'             => array( 'address_short', 'headline', 'unit_summary', 'sections' ),
-			'additionalProperties' => false,
-		);
-	}
-
-	/* ================================================================== the answer */
-
-	/**
-	 * The model's words, decoded and bounded: { address_short, headline, unit_summary, sections: [ {heading, items} ] }.
-	 * $decode turns the router's codes back into the customer's details. A street the model left empty is taken from
-	 * $fallback_address (the looked-up job's first address line); with neither the answer is refused.
-	 *
-	 * @param mixed    $json
-	 * @param callable $decode string => string
-	 * @return array|WP_Error
-	 */
-	public static function words( $json, callable $decode, string $fallback_address = '' ) {
-		if ( ! is_array( $json ) ) {
-			return new WP_Error( 'zrcpt_writer_shape', __( 'The receipt writer answered in the wrong shape. Try again.', 'zorderz' ) );
-		}
-		$line = static function ( $s, int $max ) use ( $decode ): string {
-			if ( ! is_string( $s ) ) {
-				return '';
-			}
-			$s = (string) call_user_func( $decode, $s );
-			$s = trim( (string) preg_replace( '/\s+/u', ' ', self::plain( $s ) ) );
-			return self::cut_text( $s, $max );
-		};
-		$address = $line( $json['address_short'] ?? '', self::MAX_ADDRESS );
-		if ( '' === $address ) {
-			$address = self::cut_text( trim( (string) strtok( $fallback_address, "\n," ) ), self::MAX_ADDRESS );
-		}
-		if ( '' === $address ) {
-			return new WP_Error( 'zrcpt_writer_address', __( 'The receipt writer found no street for this job. Check the job\'s address, then try again.', 'zorderz' ) );
-		}
-		$out = array(
-			'address_short' => $address,
-			'headline'      => $line( $json['headline'] ?? '', self::MAX_LINE ),
-			'unit_summary'  => $line( $json['unit_summary'] ?? '', 80 ),
-			'sections'      => array(),
-		);
-		foreach ( array_slice( is_array( $json['sections'] ?? null ) ? $json['sections'] : array(), 0, self::MAX_SECTIONS ) as $sec ) {
-			if ( ! is_array( $sec ) ) {
-				continue;
-			}
-			$items = array();
-			foreach ( array_slice( is_array( $sec['items'] ?? null ) ? $sec['items'] : array(), 0, self::MAX_ITEMS ) as $it ) {
-				$t = $line( $it, self::MAX_LINE );
-				if ( '' !== $t ) {
-					$items[] = $t;
-				}
-			}
-			$heading = $line( $sec['heading'] ?? '', 120 );
-			if ( $items || '' !== $heading ) {
-				$out['sections'][] = array( 'heading' => $heading, 'items' => $items );
-			}
-		}
-		if ( '' === $out['headline'] && ! $out['sections'] ) {
-			return new WP_Error( 'zrcpt_writer_empty', __( 'The receipt writer gave no words for this job. Try again.', 'zorderz' ) );
-		}
-		return $out;
-	}
+	const MAX_ITEMS    = 12;
 
 	/* ================================================================== the page */
 
 	/**
-	 * The receipt page around the words. $ctx: heading (the receipt mode's document heading), install_date (as the
-	 * generator formatted it), photo_urls (checked, in order), invoice_links (number => customer-facing link; drawn only
-	 * for a receipt covering several invoices: the invoice panel carries a single one), closing_line.
-	 * Every word is escaped; every link and photo address is checked as a web address.
+	 * The receipt page.
+	 *
+	 * $w, the words (ZRCPT_Receipt_Builder::words_for(); every key but address_short may be left out):
+	 *   address_short, headline, intro, colour, thanks, questions, footer_note, photos_head, photos_note    text
+	 *   unit_summary    the count in a few words (kept with the record, not printed)
+	 *   sections        [ { heading, items: string[] } ]
+	 *   cards           [ { title, subtitle, url, badge, documents, specifications, about, note } ], card_headings; a card
+	 *                   may have blocks { heading, note, list: [ { role, title, rows } ] }: the grades that were used
+	 *   photos_link     array( before, number, after ): the link down to the photos
+	 *   photos_none     what a receipt without a photo says instead
+	 *   warranty        array( heading, text )
+	 *
+	 * $ctx: heading (the document's), install_date (as printed), photo_urls (checked, in order), invoice_links (number =>
+	 * customer-facing link; listed only for a receipt covering several invoices: the invoice panel carries a single one),
+	 * closing_line, contact (phone, email, web), lang.
 	 */
 	public static function page( array $w, array $ctx ): string {
 		$heading = trim( (string) ( $ctx['heading'] ?? '' ) );
 		$heading = '' !== $heading ? $heading : __( 'Completed Work', 'zorderz' );
 		$address = (string) ( $w['address_short'] ?? '' );
 		$date    = trim( (string) ( $ctx['install_date'] ?? '' ) );
+		$photos  = array_values( array_filter( array_map( 'trim', array_map( 'strval', (array) ( $ctx['photo_urls'] ?? array() ) ) ), array( __CLASS__, 'web_address' ) ) );
 
 		$h   = array();
 		$h[] = '<!DOCTYPE html>';
 		$h[] = '<html lang="' . self::attr( (string) ( $ctx['lang'] ?? 'en' ) ) . '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
 		$h[] = '<title>' . self::html( $heading . ( '' !== $address ? ' · ' . $address : '' ) ) . '</title>';
-		$h[] = '<style>body{margin:0;background:#f4f5f7;color:#1d2327;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}'
-			. '.zrcpt-page{max-width:760px;margin:0 auto;background:#fff}.zrcpt-body{padding:20px 28px 28px}'
-			. '.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}'
-			. '.gallery-item img{width:100%;height:150px;object-fit:cover;border-radius:6px;display:block;cursor:zoom-in}'
-			. '.gallery-note{color:#50575e;font-size:13px;margin-top:6px}'
-			. '@media print{body{background:#fff}.zrcpt-print{display:none}}</style>';
+		$h[] = '<style>' . self::css() . '</style>';
 		$h[] = '</head><body><main class="zrcpt-page">';
 		$h[] = function_exists( 'zrcpt_render_letterhead' )
 			? (string) zrcpt_render_letterhead( array( 'heading' => $heading, 'subheading' => $address ) )
 			: '<header class="zrcpt-letterhead" style="padding:24px 28px;"><h1 style="margin:0;font-size:22px;">' . self::html( $heading ) . '</h1></header>';
 		$h[] = '<div class="zrcpt-body">';
-		$facts = array();
+
+		$facts = '';
 		if ( '' !== $address ) {
-			$facts[] = '<p class="zrcpt-address" style="margin:0;font-weight:600;">' . self::html( $address ) . '</p>';
+			$facts .= '<p class="zrcpt-address">' . self::html( $address ) . '</p>';
 		}
 		if ( '' !== $date ) {
 			/* translators: %s: the date the work was done */
-			$facts[] = '<p class="zrcpt-date" style="margin:0;color:#50575e;">' . self::html( sprintf( __( 'Work completed: %s', 'zorderz' ), $date ) ) . '</p>';
+			$facts .= '<p class="zrcpt-date">' . self::html( sprintf( __( 'Work completed: %s', 'zorderz' ), $date ) ) . '</p>';
 		}
-		if ( $facts ) {
-			$h[] = '<section class="zrcpt-facts" style="margin:0 0 16px;">' . implode( '', $facts ) . '</section>';
+		$h[] = '' !== $facts ? '<section class="zrcpt-facts">' . $facts . '</section>' : '';
+		$h[] = self::para( $w['headline'] ?? '', 'zrcpt-headline' );
+		$h[] = self::para( $w['intro'] ?? '', 'zrcpt-intro' );
+		$h[] = self::para( $w['colour'] ?? '', 'zrcpt-colour' );
+		if ( $photos ) {
+			$h[] = self::photos_link( (array) ( $w['photos_link'] ?? array() ), count( $photos ) );
 		}
-		if ( '' !== (string) ( $w['headline'] ?? '' ) ) {
-			$h[] = '<p class="zrcpt-headline" style="font-size:18px;margin:0 0 16px;">' . self::html( (string) $w['headline'] ) . '</p>';
+		foreach ( array_slice( (array) ( $w['sections'] ?? array() ), 0, self::MAX_SECTIONS ) as $sec ) {
+			$h[] = self::section( (array) $sec );
 		}
-		foreach ( (array) ( $w['sections'] ?? array() ) as $sec ) {
-			$part = '<section class="zrcpt-section" style="margin:0 0 16px;">';
-			if ( '' !== (string) ( $sec['heading'] ?? '' ) ) {
-				$part .= '<h2 style="font-size:17px;margin:0 0 6px;">' . self::html( (string) $sec['heading'] ) . '</h2>';
-			}
-			if ( ! empty( $sec['items'] ) ) {
-				$part .= '<ul style="margin:0;padding-left:20px;">';
-				foreach ( (array) $sec['items'] as $it ) {
-					$part .= '<li>' . self::html( (string) $it ) . '</li>';
-				}
-				$part .= '</ul>';
-			}
-			$h[] = $part . '</section>';
+		foreach ( (array) ( $w['cards'] ?? array() ) as $card ) {
+			$h[] = self::card( (array) $card, (array) ( $w['card_headings'] ?? array() ) );
 		}
+		$warranty = array_map( 'strval', array_values( (array) ( $w['warranty'] ?? array() ) ) );
+		if ( '' !== trim( $warranty[1] ?? '' ) ) {
+			$h[] = '<section class="zrcpt-section zrcpt-warranty"><h2>' . self::html( $warranty[0] ) . '</h2>' . self::para( $warranty[1] ) . '</section>';
+		}
+		$h[] = self::invoice_list( (array) ( $ctx['invoice_links'] ?? array() ) );
+		$h[] = $photos ? '' : self::para( $w['photos_none'] ?? '', 'zrcpt-photos-none' );
+		$h[] = self::gallery( $photos, (string) ( $w['photos_head'] ?? '' ), (string) ( $w['photos_note'] ?? '' ) );
+		$h[] = self::para( $ctx['closing_line'] ?? '', 'zrcpt-closing' );
+		$h[] = self::para( $w['thanks'] ?? '', 'zrcpt-thanks' );
+		$h[] = self::contact( (string) ( $w['questions'] ?? '' ), (array) ( $ctx['contact'] ?? array() ) );
+		$h[] = self::para( $w['footer_note'] ?? '', 'zrcpt-footer-note' );
+		$h[] = '<p class="zrcpt-print"><a href="#" data-zrcpt-print="1">' . self::html( __( 'Print this page', 'zorderz' ) ) . '</a></p>';
+		$h[] = '</div></main></body></html>';
+		return implode( "\n", array_filter( $h, 'strlen' ) );
+	}
 
-		$links = array();
-		foreach ( (array) ( $ctx['invoice_links'] ?? array() ) as $num => $url ) {
+	/** The page's own look. The one colour in it is the business's (Business Profile, Brand). */
+	private static function css(): string {
+		$brand = class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'brand.ramp.600', '#433FBD' ) : '#433FBD';
+		$brand = preg_match( '/^#[0-9A-Fa-f]{6}$/', $brand ) ? $brand : '#433FBD';
+		return 'body{margin:0;background:#f4f5f7;color:#1d2327;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}'
+			. 'a{color:' . $brand . '}h2{font-size:17px;margin:0 0 6px}h3{font-size:14px;margin:0 0 4px}ul{margin:0;padding-left:20px}'
+			. '.zrcpt-page{max-width:760px;margin:0 auto;background:#fff}.zrcpt-body{padding:20px 28px 28px}'
+			. '.zrcpt-paid-panel,.zrcpt-before-fs,.zrcpt-fs-gallery{max-width:760px;box-sizing:border-box;margin-left:auto;margin-right:auto}.zrcpt-paid-panel{background:#fff}' // ZRCPT_Finalize's, as wide as the page
+			. '.zrcpt-facts,.zrcpt-section,.zrcpt-photos,.zrcpt-card,.zrcpt-invoices{margin:0 0 16px}.zrcpt-facts p{margin:0}'
+			. '.zrcpt-address{font-weight:600}.zrcpt-date{color:#50575e}.zrcpt-headline{font-size:18px;margin:0 0 8px}.zrcpt-intro,.zrcpt-colour{margin:0 0 12px}'
+			. '.photo-cta{display:inline-block;margin:0 0 16px;font-weight:600}'
+			. '.zrcpt-card{border:1px solid #dcdcde;border-radius:8px;padding:14px 16px}.zrcpt-card-sub{margin:0 0 8px;color:#50575e}'
+			. '.zrcpt-badge{display:inline-block;margin:0 0 8px;padding:2px 10px;border:1px solid ' . $brand . ';border-radius:999px;font-size:13px;font-weight:600}'
+			. '.zrcpt-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}'
+			. '.zrcpt-rows{list-style:none;padding:0}.zrcpt-rows li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #f0f0f1;font-size:14px}'
+			. '.zrcpt-rows .label{color:#50575e}.zrcpt-rows .value{text-align:right;overflow-wrap:anywhere}.zrcpt-card p{font-size:14px;margin:0 0 6px}.zrcpt-card-note{color:#50575e}'
+			. '.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}'
+			. '.gallery-item img{width:100%;height:150px;object-fit:cover;border-radius:6px;display:block;cursor:zoom-in}'
+			. '.gallery-note{color:#50575e;font-size:13px;margin-top:6px}'
+			. '.zrcpt-closing,.zrcpt-thanks{margin:16px 0 0;font-weight:600}.zrcpt-contact{margin:20px 0 0;padding:14px 0 0;border-top:1px solid #dcdcde}.zrcpt-contact p{margin:0 0 4px}'
+			. '.zrcpt-footer-note{margin:12px 0 0;color:#50575e;font-size:13px}.zrcpt-print{margin:20px 0 0}'
+			. '@media print{body{background:#fff}.zrcpt-print,.photo-cta{display:none}.zrcpt-card,.gallery-item{break-inside:avoid;page-break-inside:avoid}}';
+	}
+
+	private static function para( $text, string $class = '' ): string {
+		$text = trim( (string) $text );
+		return '' === $text ? '' : '<p' . ( '' !== $class ? ' class="' . self::attr( $class ) . '"' : '' ) . '>' . self::html( $text ) . '</p>';
+	}
+
+	/** One heading and its items. */
+	private static function section( array $sec ): string {
+		$heading = trim( (string) ( $sec['heading'] ?? '' ) );
+		$items   = '';
+		foreach ( array_slice( (array) ( $sec['items'] ?? array() ), 0, self::MAX_ITEMS ) as $it ) {
+			$items .= '' !== trim( (string) $it ) ? '<li>' . self::html( (string) $it ) . '</li>' : '';
+		}
+		if ( '' === $heading && '' === $items ) {
+			return '';
+		}
+		return '<section class="zrcpt-section">' . ( '' !== $heading ? '<h2>' . self::html( $heading ) . '</h2>' : '' ) . ( '' !== $items ? '<ul>' . $items . '</ul>' : '' ) . '</section>';
+	}
+
+	/** One material: what it is, its papers, its specifications, and what the business says about it. */
+	private static function card( array $c, array $headings ): string {
+		$title = trim( (string) ( $c['title'] ?? '' ) );
+		if ( '' === $title ) {
+			return '';
+		}
+		$cols = array();
+		$list = '';
+		foreach ( (array) ( $c['documents'] ?? array() ) as $d ) {
+			$list .= '<li><span class="label">' . self::html( (string) ( $d['name'] ?? '' ) ) . '</span><span class="value">' . self::html( (string) ( $d['note'] ?? '' ) ) . '</span></li>';
+		}
+		if ( '' !== $list ) {
+			$cols[] = '<div><h3>' . self::html( (string) ( $headings['documents'] ?? '' ) ) . '</h3><ul class="zrcpt-rows">' . $list . '</ul></div>';
+		}
+		$list = '';
+		foreach ( (array) ( $c['specifications'] ?? array() ) as $r ) {
+			$list .= '<li><span class="label">' . self::html( (string) ( $r['label'] ?? '' ) ) . '</span><span class="value">' . self::linked( (string) ( $r['value'] ?? '' ), (string) ( $r['url'] ?? '' ) ) . '</span></li>';
+		}
+		if ( '' !== $list ) {
+			$cols[] = '<div><h3>' . self::html( (string) ( $headings['specifications'] ?? '' ) ) . '</h3><ul class="zrcpt-rows">' . $list . '</ul></div>';
+		}
+		if ( '' !== trim( (string) ( $c['about'] ?? '' ) ) ) {
+			$cols[] = '<div><h3>' . self::html( (string) ( $headings['about'] ?? '' ) ) . '</h3>' . self::para( $c['about'] ) . '</div>';
+		}
+		return '<section class="zrcpt-card"><h2>' . self::linked( $title, (string) ( $c['url'] ?? '' ) ) . '</h2>'
+			. self::para( $c['subtitle'] ?? '', 'zrcpt-card-sub' ) . self::para( $c['badge'] ?? '', 'zrcpt-badge' )
+			. ( $cols ? '<div class="zrcpt-card-grid">' . implode( '', $cols ) . '</div>' : '' )
+			. self::para( $c['note'] ?? '', 'zrcpt-card-note' ) . '</section>' . self::grades( (array) ( $c['blocks'] ?? array() ) );
+	}
+
+	/** The second card of a material that was used in more than one grade: each with its own rows. Its one style stands on it: every other page stays as it is, to the byte. */
+	private static function grades( array $b ): string {
+		$list = '';
+		foreach ( (array) ( $b['list'] ?? array() ) as $g ) {
+			$rows = '';
+			foreach ( (array) ( $g['rows'] ?? array() ) as $r ) {
+				$rows .= '<li><span class="label">' . self::html( (string) ( $r['label'] ?? '' ) ) . '</span><span class="value">' . self::linked( (string) ( $r['value'] ?? '' ), (string) ( $r['url'] ?? '' ) ) . '</span></li>';
+			}
+			$list .= '<div>' . self::para( $g['role'] ?? '', 'zrcpt-card-sub' ) . '<h3>' . self::html( (string) ( $g['title'] ?? '' ) ) . '</h3>' . ( '' !== $rows ? '<ul class="zrcpt-rows">' . $rows . '</ul>' : '' ) . '</div>';
+		}
+		return '' === $list ? '' : '<section class="zrcpt-card zrcpt-grades"><h2>' . self::html( (string) ( $b['heading'] ?? '' ) ) . '</h2>' . self::para( $b['note'] ?? '', 'zrcpt-card-sub' ) . '<div class="zrcpt-card-grid" style="gap:20px">' . $list . '</div></section>';
+	}
+
+	/** The link down to the photos. Its number stands in an element of its own: removing a photo rewrites it. */
+	private static function photos_link( array $parts, int $n ): string {
+		$parts = array_pad( array_map( 'strval', array_values( $parts ) ), 3, '' );
+		if ( '' === trim( $parts[0] . $parts[2] ) ) {
+			return '';
+		}
+		return '<a href="#gallery" class="photo-cta">' . self::html( $parts[0] ) . ( '' !== $parts[1] ? '<span class="photo-count">' . $n . '</span>' : '' ) . self::html( $parts[2] ) . '</a>';
+	}
+
+	/** One link per invoice, for a receipt that covers more than one. */
+	private static function invoice_list( array $by_number ): string {
+		$links = '';
+		$n     = 0;
+		foreach ( $by_number as $num => $url ) {
 			$url = trim( (string) $url );
 			if ( self::web_address( $url ) ) {
+				$n++;
 				/* translators: %s: invoice number */
-				$links[] = '<li><a href="' . self::attr( $url ) . '" target="_blank" rel="noopener nofollow">' . self::html( sprintf( __( 'View invoice #%s', 'zorderz' ), (string) $num ) ) . '</a></li>';
+				$links .= '<li><a href="' . self::attr( $url ) . '" target="_blank" rel="noopener nofollow">' . self::html( sprintf( __( 'View invoice #%s', 'zorderz' ), (string) $num ) ) . '</a></li>';
 			}
 		}
-		if ( count( $links ) > 1 ) {
-			$h[] = '<section class="zrcpt-invoices" style="margin:0 0 16px;"><h2 style="font-size:17px;margin:0 0 6px;">' . self::html( __( 'Invoices', 'zorderz' ) ) . '</h2><ul style="margin:0;padding-left:20px;">' . implode( '', $links ) . '</ul></section>';
-		}
-
-		$items = '';
-		$n     = 0;
-		foreach ( (array) ( $ctx['photo_urls'] ?? array() ) as $url ) {
-			$url = trim( (string) $url );
-			if ( ! self::web_address( $url ) ) {
-				continue;
-			}
-			$n++;
-			/* translators: %d: photo number */
-			$items .= "\n" . '            <div class="gallery-item"><img src="' . self::attr( $url ) . '" alt="' . self::attr( sprintf( __( 'Photo %d', 'zorderz' ), $n ) ) . '" loading="eager"></div>';
-		}
-		if ( $n > 0 ) {
-			$h[] = '<section class="zrcpt-photos" style="margin:0 0 16px;"><h2 style="font-size:17px;margin:0 0 8px;">' . self::html( __( 'Photos of the work', 'zorderz' ) ) . '</h2>';
-			$h[] = '<div class="gallery">' . $items . "\n" . '        </div>';
-			// The note's opening tag is exactly this: photo remove/reorder finds the gallery by it.
-			$h[] = '<div class="gallery-note">' . self::html( __( 'Tap a photo to see it larger.', 'zorderz' ) ) . '</div></section>';
-		}
-		$closing = trim( (string) ( $ctx['closing_line'] ?? '' ) );
-		if ( '' !== $closing ) {
-			$h[] = '<p class="zrcpt-closing" style="margin:16px 0 0;font-weight:600;">' . self::html( $closing ) . '</p>';
-		}
-		$h[] = '<p class="zrcpt-print" style="margin:20px 0 0;"><a href="#" data-zrcpt-print="1">' . self::html( __( 'Print this page', 'zorderz' ) ) . '</a></p>';
-		$h[] = '</div></main></body></html>';
-		return implode( "\n", $h );
+		return $n > 1 ? '<section class="zrcpt-invoices"><h2>' . self::html( __( 'Invoices', 'zorderz' ) ) . '</h2><ul>' . $links . '</ul></section>' : '';
 	}
 
 	/**
-	 * The receipt record the generator stores: address_short, vanity_slug, install_date, vent_summary (the unit
-	 * summary, under the key earlier receipts used), html_base64.
+	 * The photos. Photo removal and reordering find the gallery by the exact opening of its note, straight after it, and
+	 * the page's script opens any .gallery-item photo larger.
+	 */
+	private static function gallery( array $photos, string $heading, string $note ): string {
+		if ( ! $photos ) {
+			return '';
+		}
+		$items = '';
+		foreach ( $photos as $i => $url ) {
+			/* translators: %d: photo number */
+			$items .= "\n" . '            <div class="gallery-item"><img src="' . self::attr( $url ) . '" alt="' . self::attr( sprintf( __( 'Photo %d', 'zorderz' ), $i + 1 ) ) . '" loading="eager"></div>';
+		}
+		$heading = '' !== trim( $heading ) ? $heading : __( 'Photos of the work', 'zorderz' );
+		$note    = '' !== trim( $note ) ? $note : __( 'Tap a photo to see it larger.', 'zorderz' );
+		return '<section class="zrcpt-photos" id="gallery"><h2>' . self::html( $heading ) . '</h2>' . "\n"
+			. '<div class="gallery">' . $items . "\n" . '        </div>' . "\n"
+			. '<div class="gallery-note">' . self::html( $note ) . '</div></section>';
+	}
+
+	/** Whom to ask, and how: the business's phone, email address and web site, those it has set. */
+	private static function contact( string $question, array $c ): string {
+		$ways  = array();
+		$phone = trim( (string) ( $c['phone'] ?? '' ) );
+		$dial  = (string) preg_replace( '/[^0-9+]/', '', $phone );
+		if ( strlen( $dial ) >= 3 ) {
+			$ways[] = '<a href="tel:' . self::attr( $dial ) . '">' . self::html( $phone ) . '</a>';
+		}
+		$email = trim( (string) ( $c['email'] ?? '' ) );
+		if ( preg_match( '/^[^\s@<>"]+@[^\s@<>"]+$/', $email ) ) {
+			$ways[] = '<a href="mailto:' . self::attr( $email ) . '">' . self::html( $email ) . '</a>';
+		}
+		$web = trim( (string) ( $c['web'] ?? '' ) );
+		if ( self::web_address( $web ) ) {
+			$ways[] = self::linked( (string) preg_replace( '#^https?://(?:www\.)?|/$#i', '', $web ), $web );
+		}
+		if ( ! $ways && '' === trim( $question ) ) {
+			return '';
+		}
+		return '<section class="zrcpt-contact">' . self::para( $question ) . ( $ways ? '<p>' . implode( ' &middot; ', $ways ) . '</p>' : '' ) . '</section>';
+	}
+
+	/* ================================================================== the record */
+
+	/** The name of a receipt's page from its street line; '' when the street has nothing a name can be made of. */
+	public static function slug( string $street ): string {
+		$name = function_exists( 'sanitize_title' ) ? (string) sanitize_title( $street ) : strtolower( (string) preg_replace( '/[^A-Za-z0-9]+/', '-', $street ) );
+		return trim( $name, '-' );
+	}
+
+	/**
+	 * The receipt record the generator stores: address_short, vanity_slug, install_date, unit_summary, html_base64.
 	 */
 	public static function receipt( array $w, array $ctx ): array {
-		$slug = function_exists( 'sanitize_title' ) ? sanitize_title( (string) $w['address_short'] ) : strtolower( trim( (string) preg_replace( '/[^A-Za-z0-9]+/', '-', (string) $w['address_short'] ), '-' ) );
 		return array(
 			'address_short' => (string) $w['address_short'],
-			'vanity_slug'   => '' !== $slug ? $slug : 'receipt',
+			'vanity_slug'   => self::slug( (string) $w['address_short'] ),
 			'install_date'  => (string) ( $ctx['install_date'] ?? '' ),
-			'vent_summary'  => (string) ( $w['unit_summary'] ?? '' ),
+			'unit_summary'  => (string) ( $w['unit_summary'] ?? '' ),
 			'html_base64'   => base64_encode( self::page( $w, $ctx ) ),
 		);
 	}
 
-	/* ================================================================== the call */
-
-	/**
-	 * Ask the router for the words and build the receipt record. $ctx: as page(), plus fallback_address. Never sends a
-	 * photo. Returns the record or a WP_Error said in plain words.
-	 *
-	 * @return array|WP_Error
-	 */
-	public static function write( string $facts, $invoice_part, array $ctx ) {
-		if ( ! self::router_ready() ) {
-			return new WP_Error( 'zrcpt_writer_setup', __( 'Receipts cannot be written on this site: it has no Ai router.', 'zorderz' ) );
-		}
-		if ( is_wp_error( $invoice_part ) ) {
-			return $invoice_part;
-		}
-		$uid = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-		if ( class_exists( 'ZDZ_Privacy_View' ) && method_exists( 'ZDZ_Privacy_View', 'is_on' ) && ZDZ_Privacy_View::is_on( $uid ) ) {
-			// The receipt carries the customer's real details; an account in Privacy View may not see them.
-			return new WP_Error( 'zrcpt_writer_privacy', __( 'Receipts cannot be written from this account.', 'zorderz' ) );
-		}
-		$req = self::request( $facts, $invoice_part, count( (array) ( $ctx['photo_urls'] ?? array() ) ) );
-		try {
-			$r = ZDZ_Core_LLM::ask( $req['role'], $req['request'], array(
-				'caller'   => self::CALLER,
-				'user_id'  => $uid,
-				'deadline' => time() + self::WAIT_S,
-			) );
-		} catch ( \Throwable $e ) {
-			return new WP_Error( 'zrcpt_writer_failed', __( 'The Ai isn\'t reachable just now. Try again in a moment.', 'zorderz' ) );
-		}
-		if ( is_wp_error( $r ) ) {
-			return new WP_Error( 'zrcpt_writer_failed', (string) $r->get_error_message() );
-		}
-		$coder = ZDZ_Private::for( 'llm' );
-		$words = self::words( is_array( $r ) ? ( $r['json'] ?? null ) : null, static function ( $s ) use ( $coder ) {
-			return (string) $coder->decode( (string) $s, true ); // the customer's own receipt
-		}, (string) ( $ctx['fallback_address'] ?? '' ) );
-		if ( is_wp_error( $words ) ) {
-			return $words;
-		}
-		return self::receipt( $words, $ctx );
-	}
-
 	/* ================================================================== helpers */
 
-	private static function cut_text( string $s, int $max ): string {
-		if ( function_exists( 'mb_substr' ) ) {
-			return mb_strlen( $s ) > $max ? rtrim( mb_substr( $s, 0, $max - 1 ) ) . '…' : $s;
-		}
-		return strlen( $s ) > $max ? rtrim( substr( $s, 0, $max - 3 ) ) . '...' : $s;
+	/** Text, as a link when it has a web address. */
+	private static function linked( string $text, string $url ): string {
+		$url = trim( $url );
+		return self::web_address( $url ) ? '<a href="' . self::attr( $url ) . '" target="_blank" rel="noopener nofollow">' . self::html( $text ) . '</a>' : self::html( $text );
 	}
 
 	/** An https or http address (a page or a photo), nothing else. */
 	private static function web_address( string $url ): bool {
 		return '' !== $url && (bool) preg_match( '#^https?://[^\s"<>]+$#i', $url );
-	}
-
-	/** A model's sentence as plain text (it is told to write plain text; a tag is dropped, never shown as markup). */
-	private static function plain( string $s ): string {
-		return function_exists( 'wp_strip_all_tags' ) ? (string) wp_strip_all_tags( $s ) : trim( strip_tags( $s ) );
 	}
 
 	private static function html( string $s ): string {

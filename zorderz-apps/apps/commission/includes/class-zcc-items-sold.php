@@ -1,15 +1,17 @@
 <?php
 /**
- * ZCC_Items_Sold — the read verb `items.sold_counts`: this month's pieces sold, per catalog item, for the shop's home
+ * ZCC_Items_Sold — the read verb `items.sold_counts`: this month's pieces sold, per catalog item, for the home screen's
  * tiles. The Commission app reads the billing system's invoices and classifies their lines (ZCC_Classifier, the Item
  * Engine's catalog), so it answers; the home screen never reads the billing system.
  *
  * WHAT IT COUNTS
  * --------------
- * Every invoice DATED in the month (the site's time zone; the invoice's issue date, checked here again), paid or not;
- * drafts and deleted ones left out. Each line the classifier matches to a catalog item adds its effective quantity to
- * that item's count, keyed by the item's id. Lines that are not products (location markers, fees, discounts, deposits:
- * the ledger kinds) and lines with no catalog match are not counted. Which items a tile shows, and what it calls them,
+ * What was sold this month, as the count verb `commission.units` gives it for "sold this month": every invoice DATED from
+ * the first of the month to today (the site's time zone), paid or not; drafts (one that was made and never sent is a
+ * draft) and deleted ones left out. The pieces of a catalog item on an invoice are ZCC_Classifier::invoice_units()'s, the
+ * same rule as every other count and the pay per piece: options at quantity 0 left out, returns taken off, fractions kept.
+ * Lines that are not products (location markers, fees, discounts, deposits: the ledger kinds) and lines with no catalog
+ * match are not counted. Which items a tile shows, and what it calls them,
  * is the business's (the home screen's shop items, rules.yml home_tiles.shop_items).
  *
  * QUICK, AND HONEST ABOUT ITS AGE
@@ -20,7 +22,7 @@
  * STALE_SECONDS. No copy for this month yet: "still being counted" (counting), never zeros. A failed count keeps the
  * last good copy and records the failure.
  *
- * WHO: staff tier and up (the shop, the office, sales, admins); never the shared device. Counts only: no customer, no
+ * WHO: staff tier and up; never the shared device. Counts only: no customer, no
  * invoice number, no money.
  *
  * @package Zorderz\Commission
@@ -61,8 +63,8 @@ class ZCC_Items_Sold {
 				'kiosk_bounded' => false,
 				'side_effect'   => false,
 				'confirm'       => false,
-				'needs_app'     => false,   // the shop's home screen, not the Commission app
-				'summary'       => 'This month\'s pieces sold per catalog item (invoices dated in the month, the site\'s time zone, paid or not). Counts only, with when they were counted.',
+				'needs_app'     => false,   // for the home screen, not the Commission app
+				'summary'       => 'This month\'s pieces sold per catalog item (invoices dated in the month up to today, the site\'s time zone, paid or not). Counts only, with when they were counted.',
 			),
 		);
 		return $caps;
@@ -98,7 +100,7 @@ class ZCC_Items_Sold {
 		}
 		$counts = array();
 		foreach ( (array) $snap['counts'] as $k => $n ) {
-			$counts[ (string) $k ] = (int) $n;
+			$counts[ (string) $k ] = ZCC_Classifier::units_number( $n );
 		}
 		return array(
 			'success'     => true,
@@ -117,7 +119,7 @@ class ZCC_Items_Sold {
 
 	public static function definitions(): array {
 		return array(
-			'items' => __( 'Pieces on invoices dated this month (the site\'s time zone), paid or not; drafts and deleted invoices left out. Each line is read by the Commission app\'s line classifier and counted under the catalog item it matches.', 'zorderz' ),
+			'items' => __( 'Pieces on invoices dated this month up to today (the site\'s time zone), paid or not; drafts and deleted invoices left out. An invoice dated later this month counts from its day on. Each line is read by the Commission app\'s line classifier and counted under the catalog item it matches.', 'zorderz' ),
 		);
 	}
 
@@ -180,27 +182,16 @@ class ZCC_Items_Sold {
 		}
 	}
 
-	/** The month's invoices, normalized, drafts left out; null when they could not be read. */
+	/** The invoices sold in the window, normalized; null when they could not be read. */
 	private static function month_invoices( string $from, string $to ) {
 		if ( is_callable( self::$invoices ) ) {
 			return call_user_func( self::$invoices, $from, $to );
 		}
-		if ( ! class_exists( 'ZCC_FreshBooks' ) || ! ZCC_FreshBooks::is_connected() ) {
+		if ( ! class_exists( 'ZCC_FreshBooks' ) ) {
 			return null;
 		}
-		try {
-			$raw = ZCC_FreshBooks::fetch_raw( $from, $to );
-		} catch ( \Throwable $e ) {
-			return null;
-		}
-		$out = array();
-		foreach ( $raw as $r ) {
-			if ( ! is_array( $r ) || ( class_exists( 'ZCC_Invoice_View' ) && method_exists( 'ZCC_Invoice_View', 'is_draft' ) && ZCC_Invoice_View::is_draft( $r ) ) ) {
-				continue;
-			}
-			$out[] = ZCC_FreshBooks::normalize_invoice( $r );
-		}
-		return $out;
+		$sold = ZCC_FreshBooks::get_sold_invoices( $from, $to );
+		return '' === ZCC_FreshBooks::last_error() ? $sold : null;
 	}
 
 	/** Is this invoice dated inside the window? PURE. */
@@ -213,32 +204,29 @@ class ZCC_Items_Sold {
 	 * The pieces per catalog item over invoices dated in the window. $classify defaults to the app's line classifier
 	 * (lines => one result each, as ZCC_Classifier::classify_lines). PURE apart from the classifier.
 	 *
-	 * @return array<string,int> item id => pieces
+	 * @return array<string,int|float> item id => pieces
 	 */
 	public static function counts_from( array $invoices, string $from, string $to, $classify = null ): array {
-		$classify = is_callable( $classify ) ? $classify : array( 'ZCC_Classifier', 'classify_lines' );
+		$classify = is_callable( $classify ) ? $classify : null;
 		$out      = array();
 		foreach ( $invoices as $inv ) {
 			if ( ! self::in_window( $inv, $from, $to ) ) {
 				continue;   // the date is checked again here: never a line from outside the month
 			}
-			$lines = array_values( (array) ( $inv['lines'] ?? array() ) );
+			$lines = array_values( ZCC_Goods::lines( $inv, 'pieces', ZCC_FreshBooks::day_of( $inv, 'issued' ) ) );
 			if ( ! $lines ) {
 				continue;
 			}
-			foreach ( (array) call_user_func( $classify, $lines ) as $c ) {
-				$id = is_array( $c ) ? (string) ( $c['item_id'] ?? '' ) : '';
-				if ( '' === $id || '' !== (string) ( $c['ledger_kind'] ?? '' ) || ! empty( $c['is_location'] ) || 'positive' !== (string) ( $c['sign'] ?? 'positive' ) ) {
-					continue;
-				}
-				$out[ $id ] = ( $out[ $id ] ?? 0 ) + max( 0, (int) ( $c['quantity'] ?? 0 ) );
+			foreach ( ZCC_Classifier::invoice_units( $lines, $classify )['units'] as $id => $n ) {
+				$out[ $id ] = ( $out[ $id ] ?? 0 ) + $n;
 			}
 		}
+		$out = array_map( array( 'ZCC_Classifier', 'units_number' ), $out );
 		ksort( $out );
 		return $out;
 	}
 
-	/** This month in the site's time zone: 'Y-m', its first and last days. */
+	/** This month in the site's time zone: 'Y-m', its first day, and today. */
 	public static function month_window(): array {
 		$tz    = function_exists( 'wp_timezone' ) ? wp_timezone() : new DateTimeZone( 'UTC' );
 		$now   = ( new DateTimeImmutable( '@' . self::now() ) )->setTimezone( $tz );
@@ -246,7 +234,7 @@ class ZCC_Items_Sold {
 		return array(
 			'month' => $now->format( 'Y-m' ),
 			'from'  => $start->format( 'Y-m-d' ),
-			'to'    => $start->modify( 'last day of this month' )->format( 'Y-m-d' ),
+			'to'    => $now->format( 'Y-m-d' ),
 			'tz'    => $tz->getName(),
 		);
 	}

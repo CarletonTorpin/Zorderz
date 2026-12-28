@@ -1,6 +1,6 @@
 <?php
 /**
- * Zorderz Theme — Ai ledger tables
+ * Zorderz: the Ai ledger's tables
  *
  * Creates {prefix}zdz_llm_ledger (one row per Ai call, numbers and code words only) and {prefix}zdz_llm_holds (the
  * spend a call books before it is sent). Versioned by ZDZ_LLM_Ledger::DB_VERSION in the option zdz_llm_ledger_db, so

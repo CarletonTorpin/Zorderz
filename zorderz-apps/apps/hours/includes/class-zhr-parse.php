@@ -56,9 +56,9 @@ class ZHR_Parse {
 	/** "ready", or what it needs, in plain words for the admin page and the app's settings. Never a key. */
 	public static function ready_label() {
 		if ( ! self::router_ready() ) {
-			return __( 'not available: this site has no Ai router', 'zorderz' );
+			return __( 'not available: this site\'s Ai is not set up', 'zorderz' );
 		}
-		return self::ready() ? __( 'ready', 'zorderz' ) : __( 'needs an Ai model: an admin sets one on the Ai usage page', 'zorderz' );
+		return self::ready() ? __( 'ready', 'zorderz' ) : __( 'needs an Ai model: an administrator sets one (Zorderz → Ai usage)', 'zorderz' );
 	}
 
 	public static function heic_refused() {
@@ -246,10 +246,11 @@ Rules:
   the length in minutes (6.5 hours = 390). When a start and a length are given, give start and minutes, and end "".
 - "note" is what the work was, in a few words, taken from the words or the sheet, or "" when nothing says. Never put a
   customer's name, address or phone number in a note: write "customer job" instead.
-- Private details in the words have already been replaced with codes: a code between double square brackets (one
-  bracket character on each side), starting with c: or e:. They stand for a customer, an address or a phone number.
-  Copy such a code exactly, character for character, brackets included, where it belongs in a note ("work at" and then
-  the code). Never guess what a code stands for, change one, or write one that was not in the words.
+- Private details in the words have already been replaced with codes: a code starts with c: or e: and stands between two
+  special characters, Unicode U+27E6 before it and U+27E7 after it. They stand for a customer, an address or a phone number.
+  Copy such a code exactly, character for character, both special characters included, where it belongs in a note ("work
+  at" and then the code). Never write those two characters as ordinary square brackets, and never leave them out. Never
+  guess what a code stands for, change one, or write one that was not in the words.
 - A gap in the day ("7 to 11:30, lunch, 12 to 4") is a break: two entries, never one.
 - "name" is the name of the person whose hours the stretch is, copied exactly as it is written or said (initials stay
   initials), or "" when no name is written or said for that stretch. Words about the speaker's own hours ("I worked 7

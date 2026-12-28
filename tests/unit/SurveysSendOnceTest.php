@@ -4,7 +4,7 @@
  *
  * The real send path (ZSV_Dashboard::send_one) on stand-ins: an in-memory survey table with MySQL
  * named locks owned by a worker, a mail hand-off that records what left, and a CRM that keeps its
- * notes. Neutral data only; nothing is sent anywhere.
+ * notes. Nothing is sent anywhere.
  *
  * NOT PROVEN HERE: two real database connections racing (the lock is modelled: held by the other
  * worker means not granted), and a real mail service.
@@ -22,6 +22,9 @@ if ( ! function_exists( 'update_option' ) ) {
 }
 if ( ! function_exists( 'delete_option' ) ) {
 	function delete_option( $k ) { unset( $GLOBALS['zdz_test_options'][ $k ] ); return true; }
+}
+if ( ! function_exists( 'esc_attr' ) ) {
+	function esc_attr( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
 }
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	function wp_cache_delete( ...$a ) { return true; }
@@ -183,6 +186,7 @@ if ( ! class_exists( 'ZSV210_CRM' ) ) {
 	class ZSV210_CRM {
 		public $notes  = array();   // crm lead id => [ body, … ]
 		public $closed = array();
+		public $states = array();   // crm lead id => how it stands there, when that is not open (or won by this app)
 		public function resolve_won_outcome() { return array( 'id' => 5, 'name' => 'Won' ); }
 		public function close_lead_by_outcome( $lead_id, $outcome_id, $note = '' ) {
 			$this->closed[ (int) $lead_id ] = true;
@@ -193,7 +197,7 @@ if ( ! class_exists( 'ZSV210_CRM' ) ) {
 			return array( 'id' => 1 );
 		}
 		public function get_activities( $q ) { return array(); }
-		public function get_lead( $id, $rev = '0' ) { return array( 'status' => empty( $this->closed[ (int) $id ] ) ? 0 : 1 ); }
+		public function get_lead( $id, $rev = '0' ) { return array( 'status' => $this->states[ (int) $id ] ?? ( empty( $this->closed[ (int) $id ] ) ? 0 : 1 ) ); }
 	}
 }
 
@@ -521,6 +525,7 @@ final class SurveysSendOnceTest extends TestCase {
 		$this->send( 10 );
 		$this->assertSame( array(), $this->db->send_locks(), 'after an "already e-mailed" skip' );
 
+		$this->crm->states[ (int) $this->db->rows[11]['crm_lead_id'] ] = 11;
 		$b = $this->send( 11 );
 		$this->assertSame( 'crm_closed', $b['reason'], 'a lead closed as lost in the CRM is not e-mailed' );
 		$this->assertSame( array(), $this->db->send_locks() );

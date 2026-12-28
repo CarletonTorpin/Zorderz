@@ -4,7 +4,7 @@
  * repeating itself is one self-report, a checked disagreement always shows, a quote must be on the page the server
  * read, and the block under an answer is written by the server from the verdicts alone.
  *
- * Neutral data only: Example Co and sites under the reserved .example ending.
+ * Made-up data: Example Co and sites under the reserved .example ending.
  *
  * @package Zorderz\Tests
  */
@@ -170,16 +170,6 @@ final class ResearchVettingTest extends TestCase {
 		$this->assertCount( 3, ZANA_Web_Vetting::parse_claims( json_encode( $many ), 3 ) );
 		$GLOBALS['zdz_test_options'][ ZANA_Research_Settings::OPTION ] = array( 'max_claims' => 500 );
 		$this->assertSame( 12, ZANA_Web_Vetting::max_claims(), 'a setting past the limit is read as the limit' );
-	}
-
-	public function test_an_empty_list_is_nothing_to_check_and_a_wrong_shape_is_a_failed_listing(): void {
-		$V = 'ZANA_Web_Vetting';
-		$this->assertTrue( $V::is_empty_claim_list( '[]' ) );
-		$this->assertTrue( $V::is_empty_claim_list( "```json\n{\"claims\":[]}\n```" ) );
-		$this->assertFalse( $V::is_empty_claim_list( '{"facts":["a"]}' ) );
-		$this->assertFalse( $V::is_empty_claim_list( '{"claims":["a claim"]}' ) );
-		$this->assertFalse( $V::is_empty_claim_list( 'no json here' ) );
-		$this->assertFalse( $V::is_empty_claim_list( '{"claims":[],"note":"x"}' ) );
 	}
 
 	public function test_evidence_keeps_web_addresses_only_and_a_stance_it_knows(): void {

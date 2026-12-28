@@ -6,18 +6,13 @@
  * question: transcript participants, share targets, assignees, @-mentions.
  *
  * A person is SELECTABLE iff they are an ACTIVE registered user with a USABLE
- * email address — and NOTHING else gates them. In particular, selectability is
- * NOT filtered by whether the user happens to hold a given app's access grant.
- * That incidental-capability filter is exactly the bug this class exists to
- * kill: a real, registered, emailable user (the unlisted-recipient case) was invisible in
- * an app's share/participant picker because an admin had never granted them
- * that app — so a transcript shared with them silently reached no one.
+ * email address, and NOTHING else gates them. In particular the list is NOT
+ * filtered by whether the user holds a given app's access grant: a picker that
+ * left such a person out would let someone share a transcript with a colleague
+ * who never gets it, and nobody would be told.
  *
- * This is the Zorderz **Party** core service:
- * who counts as a selectable party must not depend on an incidental
- * grant. Consumers (a share picker, a Jobs assignee, a Surveys owner, future
- * @-mentions) READ this list instead of rolling their own get_users() /
- * capability filter.
+ * A share picker, an assignee list or an @-mention READS this list instead of a
+ * get_users() call or capability filter of its own.
  *
  * Exposure:
  *   - PHP  : ZDZ_Party::selectable_people( $args )   (canonical)
@@ -28,11 +23,10 @@
  * Privacy: the returned rows carry id / name / initials / role only. Raw email
  * is the eligibility signal and stays server-side; a caller that must actually
  * email a party resolves the address itself (it already holds the user id).
- * A search matches names only. Matching on e-mail is asked for with
+ * A search matches names only. Matching on email is asked for with
  * `search_email` and honoured for an administrator only: otherwise the list
- * answered "whose address contains this?" one character at a time.
+ * answers "whose address contains this?" one character at a time.
  *
- * @since   1.1.0
  * @package Zorderz
  */
 
@@ -43,15 +37,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZDZ_Party {
 
 	/**
-	 * Role slugs that are NEVER a selectable party — the shared-kiosk hard floor
-	 * (a kiosk is a device, not a person). Retained as the fail-closed FALLBACK
-	 * input for the shared-device check when ZDZ_User_Roles::is_shared_device() is
-	 * unavailable; the trait (capability-first, relabel-safe) is the primary gate.
+	 * The shared-device role, never a selectable party (a device, not a person). Read
+	 * only when ZDZ_User_Roles::is_shared_device() is unavailable; that check is the
+	 * gate.
 	 */
 	const NEVER_PARTY_ROLES = array( 'zdz_general' );
 
 	/** Per-request memo so repeated pickers on one page don't re-query. */
 	private static $memo = array();
+
+	/** After somebody came, left, or was renamed in this request: the list is read again when it is next asked for. */
+	public static function forget(): void {
+		self::$memo = array();
+	}
 
 	public static function init(): void {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
@@ -67,7 +65,9 @@ class ZDZ_Party {
 	 *     @type bool   $search_email Also match the e-mail address. Honoured for an administrator
 	 *                               (manage_options) only. Default false.
 	 * }
-	 * @return array[] List of rows: array{ id:int, name:string, initials:string, role:string }.
+	 * @return array[] List of rows: array{ id:int, name:string, initials:string, shown:string, role:string }.
+	 *                 `initials`: the first letters of the name, which Commission and Leads match a code against.
+	 *                 `shown`: what a list writes for the person, their own code when they have one.
 	 */
 	public static function selectable_people( array $args = array() ): array {
 		$args = wp_parse_args(
@@ -105,12 +105,10 @@ class ZDZ_Party {
 		}
 
 		/**
-		 * Filter the authoritative selectable-people list.
-		 *
-		 * Consumers should READ this list, not rebuild it. Use this filter only
-		 * to ADD people or adjust presentation — never to re-introduce an
-		 * app-grant / capability filter, which is the exact defect ZDZ_Party
-		 * fixes (a real user must not vanish from a picker for lack of a grant).
+		 * The selectable people. Consumers READ this list, never rebuild it. Use the
+		 * filter to ADD people or adjust how they are shown, never to filter by an app
+		 * grant or a capability: a real person must not vanish from a picker for lack of
+		 * a grant.
 		 *
 		 * @param array[] $out  The selectable people (id/name/initials/role).
 		 * @param array   $args The resolved query args.
@@ -196,6 +194,7 @@ class ZDZ_Party {
 				'id'       => (int) $user->ID,
 				'name'     => $name,
 				'initials' => self::initials( $name ),
+				'shown'    => class_exists( 'ZDZ_Salesperson_Code' ) ? ZDZ_Salesperson_Code::shown( (int) $user->ID, $name ) : self::initials( $name ),
 				'role'     => $roles ? (string) reset( $roles ) : '',
 				'_email'   => $email,
 			);
@@ -206,9 +205,9 @@ class ZDZ_Party {
 	}
 
 	/**
-	 * Is this a real, active account? Excludes multisite spam/deleted flags and
-	 * a theme convention meta `zdz_inactive` (a former employee hidden from every
-	 * picker without deleting their historical records).
+	 * Is this a real, active account? Leaves out multisite spam/deleted flags and
+	 * accounts marked `zdz_inactive` (somebody who has left: hidden from every
+	 * picker, their records kept).
 	 */
 	private static function is_active( WP_User $user ): bool {
 		if ( isset( $user->spam ) && 1 === (int) $user->spam ) {
@@ -280,6 +279,12 @@ class ZDZ_Party {
 				'exclude'      => $exclude,
 			)
 		);
+
+		foreach ( $people as &$p ) { // a browser gets one pair of letters for a person, the ones their lists show
+			$p['initials'] = (string) ( $p['shown'] ?? $p['initials'] ?? '' );
+			unset( $p['shown'] );
+		}
+		unset( $p );
 
 		return rest_ensure_response( array( 'people' => $people ) );
 	}

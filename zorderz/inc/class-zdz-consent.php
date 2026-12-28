@@ -5,7 +5,7 @@
  *   ZDZ_Consent::has( 'usage_records' [, $uid] )         may usage records be kept about this person?
  *   ZDZ_Consent::may_record( 'usage_records' [, $uid] )  what a recorder asks before each per-person row:
  *                                                        has() once the card is switched on; until then
- *                                                        records are kept as before.
+ *                                                        records are kept without asking.
  *   filter zdz_consent_scopes                             apps say what they record: [ scope => one line ].
  *
  *   The record   user meta zdz_consent = { version, accepted_at }. "Not now" is kept apart
@@ -94,7 +94,7 @@ class ZDZ_Consent {
 				<p class="description">
 					<?php esc_html_e( 'Off by default. Have your own notice read by your counsel before you switch this on; preview it first by opening the app with ?zdz-consent-preview=1.', 'zorderz' ); ?>
 					<?php if ( ! self::is_custom() ) : ?>
-						<br /><strong><?php esc_html_e( 'The notice is still the platform default. Set your own in the Business Profile (notices.usage_records).', 'zorderz' ); ?></strong>
+						<br /><strong><?php esc_html_e( 'The notice is still the one that comes with Zorderz. Your own comes with an Identity Pack (profile.yml, notices.usage_records).', 'zorderz' ); ?></strong>
 					<?php endif; ?>
 				</p>
 			</td>

@@ -10,7 +10,7 @@
  *   - the blank entries for legal entities and signers are labels only (operator level and above); a label left as it
  *     came is not a fact and is dropped at save; an entry with nothing typed is refused.
  *
- * Neutral data only (Example Co, Alex, Jordan).
+ * Made-up data (Example Co, Alex, Jordan).
  *
  * @package Zorderz\Tests
  */
@@ -119,27 +119,22 @@ final class AssistantAnswerRulesTest extends TestCase {
 	public function test_documents_that_state_facts_says_what_makes_a_paper_safe(): void {
 		$d = ZANA_Answer_Rules::rule( 'documents-that-state-facts' )['directive'];
 		foreach ( array(
-			'someone who will rely on it',                     // when the rule applies
+			'states facts someone will rely on',               // when the rule applies
 			'An ordinary email to a customer about their own job is not this',
 			'becomes a blank to fill',                         // nothing guessed
 			'never a confident guess',
-			'Never make a paper look older than it is',
-			'never put a past date on the line where it is signed',
-			'starts on the date it is signed',                 // a new procedure is not written as an old one
-			'Name only the people the evidence shows',
-			'never put another person\'s name in their place',
-			'A signer attests only to what they know themselves',
-			'takes no position in any legal proceeding',
+			'Date it the day it is written',
+			'Name people only in the role the records show',
 			'by document number, not by name',
-			'Check the paper against the business\'s own standing',
-			'say so first, plainly, before any wording',
+			'Check it against the business\'s own facts',
+			'say so first, before any wording',
 			'Never help write around a fact',
 			'End with what must be checked before anyone signs',
 			'you are not a lawyer',
 		) as $needle ) {
 			$this->assertStringContainsString( $needle, $d, $needle );
 		}
-		$this->assertSame( 8, preg_match_all( '/^\d\. /m', $d ), 'eight numbered points' );
+		$this->assertSame( 7, preg_match_all( '/^\d\. /m', $d ), 'seven numbered points' );
 	}
 
 	public function test_inference_is_quantified_qualified_and_cited(): void {
@@ -224,7 +219,7 @@ final class AssistantAnswerRulesTest extends TestCase {
 		$this->assertSame( 'business', $all['business-entities']['category'] );
 		$this->assertSame( 'people', $all['business-signatories']['category'] );
 		$this->assertStringContainsString( 'looked up live before it is stated', implode( "\n", $all['business-entities']['fields'] ), 'a status is never stated from a saved fact' );
-		$this->assertStringContainsString( 'Who reads a document before it leaves the business', implode( "\n", $all['business-signatories']['fields'] ) );
+		$this->assertStringContainsString( 'Who checks a document before it is sent', implode( "\n", $all['business-signatories']['fields'] ) );
 		$this->assertSame( '', ZANA_Fact_Starters::template( 'no-such-entry' ) );
 		$this->assertNull( ZANA_Fact_Starters::get( 'no-such-entry' ) );
 	}

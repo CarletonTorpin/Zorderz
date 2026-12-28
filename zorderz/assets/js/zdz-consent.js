@@ -50,7 +50,7 @@
 
   /**
    * "In short" first (three lines, each with its own mark), then "The full notice", each paragraph under its
-   * heading. A server without a summary gets the paragraphs alone, as before.
+   * heading. A server without a summary gets the paragraphs alone.
    */
   function cardBody(preview) {
     var paras = String(c.wording || '').split(/\n\s*\n/).map(function (p) { return p.trim(); }).filter(Boolean);

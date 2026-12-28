@@ -102,8 +102,25 @@ final class RoutePlannerStartupTest extends TestCase {
 		$src = self::script();
 		$this->assertSame( 1, substr_count( $src, 'patient: true' ), 'one read is marked patient' );
 		$this->assertStringContainsString( "api('boot', { patient: true", $src );
-		$this->assertStringContainsString( "opts.patient && (!opts.method || opts.method === 'GET') && busy(e) && !tooLong(e) && n < WAITS.length", $src );
+		$this->assertStringContainsString( "(opts.patient && (!opts.method || opts.method === 'GET') && busy(e))", $src );
+		$this->assertStringContainsString( ' && !tooLong(e) && n < WAITS.length', $src, 'a long wait asked for by the site is never waited out, and the tries end' );
 		$this->assertStringContainsString( 'id="zrp-again"', $src, 'a failed start has a Try again button' );
 		$this->assertStringContainsString( "window.addEventListener('online'", $src, 'coming back online tries again' );
+	}
+
+	/** A POST is asked again by itself only when it reads and changes nothing, and only when the host's edge turned it away. */
+	public function test_a_post_that_writes_is_never_asked_twice(): void {
+		$src = self::script();
+		$this->assertStringContainsString( '(opts.safe === true && edge(e))', $src );
+		preg_match_all( "/api\\(\\s*([^,]+),\\s*\\{[^{}]*?\\bsafe:/", $src, $m );
+		$this->assertSame( array( "'plan'", "'plan/area'", "front ? 'trailer/ask' : 'ask'" ), array_map( 'trim', $m[1] ), 'the reads that may be asked again' );
+		$this->assertStringContainsString( 'safe: !front', $src, 'the front keeps a search of its own: never asked twice' );
+		foreach ( array( 'plan/send', 'plan/create', 'plan/near', 'codes', 'codes/invoices', 'codes/invoices/leave', 'notes', 'audio', 'drives' ) as $path ) {
+			preg_match_all( "/api\\('" . preg_quote( $path, '/' ) . "',\\s*\\{ method: 'POST'(.{0,40})/", $src, $w );
+			$this->assertNotEmpty( $w[1], $path . ' is asked' );
+			foreach ( $w[1] as $rest ) {
+				$this->assertStringNotContainsString( 'safe', $rest, $path );
+			}
+		}
 	}
 }

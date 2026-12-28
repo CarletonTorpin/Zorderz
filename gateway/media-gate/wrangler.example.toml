@@ -1,0 +1,25 @@
+# Settings for Wrangler, Cloudflare's command-line tool. Copy this file to wrangler.toml beside it and put in the website's
+# address. The Worker's and the bucket's names are yours to choose; the "binding" name is the one the Worker looks for.
+name = "zdz-media-gate"
+main = "zdz-media-gate.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "zdz-media"
+
+[vars]
+# Whose pages may upload and play: the website's address, or several with commas between (a staging copy, say).
+ALLOW_ORIGINS = "https://app.example.com"
+
+# Opening the largest file (4 GB) takes some 20 seconds of processor time, and the ordinary limit is 30. A ceiling, not a cost.
+# Needs Workers Paid.
+[limits]
+cpu_ms = 300000
+
+# Cloudflare's own request log would keep the addresses people open, and a viewing address works for an hour.
+[observability]
+enabled = false
+
+# GATE_SECRET, MIRROR_SECRET and MEDIA_KEK are secrets, never written here:  npx wrangler secret bulk worker-secrets.json

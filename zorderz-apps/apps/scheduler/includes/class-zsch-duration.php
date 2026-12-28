@@ -33,7 +33,6 @@
  * something writes an end instant independently, the two columns can disagree,
  * and a pair of columns that can disagree eventually will.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -218,10 +217,12 @@ class ZSCH_Duration {
 
 			// Into the event's own zone, add there, come back. The order is the rule.
 			$start->setTimezone( $zone );
-			$start->add( new DateInterval( $iso ) );
-			$start->setTimezone( new DateTimeZone( 'UTC' ) );
-
-			return $start->format( 'Y-m-d H:i:s' );
+			$iv = new DateInterval( $iso );
+			if ( $iv->y || $iv->m || $iv->d ) {
+				$start->add( new DateInterval( sprintf( 'P%dY%dM%dD', $iv->y, $iv->m, $iv->d ) ) );   // days, on the wall clock
+			}
+			// Hours, minutes, and seconds as time that passes: PHP 8.0 adds them on the wall clock, an hour out over a clock change.
+			return gmdate( 'Y-m-d H:i:s', (int) $start->format( 'U' ) + $iv->h * 3600 + $iv->i * 60 + $iv->s );
 		} catch ( Exception $e ) {
 			return '';
 		}

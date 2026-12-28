@@ -1,0 +1,921 @@
+# Lines as people write them, for ContactReaderTest: what is somebody's phone number or address stands between « and » and has to go;
+# everything else has to stay, to the letter. "\n" is the end of a line, but in a line that begins with { or [ (JSON) it stays as written.
+# ~GB~    the business is in this country (two letters); without it, in the United States.
+# ~seal~  the number of a gate code is cut as well; ~list~  read with the customers' streets the test sets up.
+# A line that begins with "~ " holds a detail that is known to be left: whoever repairs one marks it, or the test says so.
+
+# Streets: written as names, with everything that belongs to them
+Lead: «1450 Oak Hollow St»
+«1450 Oak Hollow St», Springfield, IL 62704
+«12 N Mill Pond Ave»
+«1450 5th Ave»
+Went by «1450 Quarry Hollow Rd.» today
+«1450 Oak Hollow St, Apt 12»
+«1925 Mill Pond Rd Space 42»
+«1450 Oak Hollow St #4», side gate
+«1450 Oak Hollow St Unit B»
+«1450 Oak Hollow St, Ste 210» for the delivery
+«1450 Oak Hollow St Bldg 3 Apt B12»
+«1450 Oak Hollow St, Suite C3»
+«1450 Oak Hollow St Unit PH2»
+«1450 Oak Hollow Court Dr» is the back road
+«1450 Oak Hollow St S»
+«1450 Oak Hollow St NW», the corner lot
+«1450-B Oak Hollow St»
+«1450B Oak Hollow St»
+«1450 1/2 Oak Hollow St»
+«1450/1452 Oak Hollow St» are one house
+«1450 & 1452 Oak Hollow St»
+«1450 O’Example Dr»
+«1450 O'Example Dr»
+«1450 E St»
+«1450 Avenue B»
+«1450 Old Mill Pond Way»
+«1450 Birchwood Cir.», back porch
+Tue 8:30 «1450 Oak Hollow St»
+Tue 8:30 «12 Oak Hollow Ln»
+Address:«1450 Oak Hollow St»
+62704 «1450 Oak Hollow St»
+«1450 Highway 78»
+«1450 N Example Highway 101»
+«1450 State Route 9»
+«1450 County Road 12», past the barn
+«1450 Broadway»
+«210 W Broadway, Apt 5»
+«46 W. Oak Hollow Dr»
+Estimate for «1450 Center St»
+Lead: «1450 Spring Dr»
+at «12 French Dr»
+«12 Front Ct», Springfield
+Hung the lamp at «36 White Dr» on Monday
+«1450 French Dr»
+«4 Oak Hollow Pl», Northtown
+Cust at «1450 Copper Kettle Ln» wants a lamp
+PO Box? No: «1450 Tamarack Trl»
+he is at «99 Larkspur Loop»
+«1450 Juniper Bend Pkwy», blue house
+«1450 St. James Ct»
+«1450 Mt. Example Rd»
+«1450 Martin L. King Dr»
+«77 Post Row»
+
+# Streets with the kind in front, in any country
+«1452 Rue de l'Exemple»
+«12 Avenue de la Larkspur»
+«1454 Chemin Exemple»
+«1456 Impasse Exemple»
+«1458 Via Esempio», Springfield 62704
+«1460 Viale Esempio»
+«1462 Piazza Esempio»
+«1464 Vicolo Esempio»
+«1466 Rua do Exemplo»
+«1468 Travessa Exemplo»
+«1450 Praça Exemplo»
+«1452 Alameda do Exemplo»
+«1454 Calle Ejemplo»
+«1456 Avenida del Ejemplo, Unit 3»
+«1458 Paseo del Ejemplo»
+«1460 El Camino Ejemplo»
+go to «1450 via esempio», Northtown
+she lives at «1450 via esempio»
+«1450 rue exemple» side gate
+«1450 rua exemplo», northtown
+«1450 calle ejemplo»
+«1450 La Larkspur», Springfield
+at «1450 El Larkspur»
+«1450 VIA OAK HOLLOW», NORTHTOWN
+
+# Streets with the number behind, for any business
+in der «Beispielstraße 12a» um 9
+«Alte Straße 5»
+«Exemplarstrasse 14», 2. Stock
+aan de «Voorbeeldstraat 12» om 9
+«Oude Voorbeeldstraat 14a»
+«Calle Ejemplo #123»
+«Av. Ejemplo No. 45», Centro
+
+# Streets: capitals and small letters
+«1450 OAK HOLLOW ST»
+«1450 oak hollow st»
+«1450 oak hollow avenue»
+«1450 quarry hollow rd», gate on the left
+«1450 QUARRY HOLLOW ROAD»
+drop it at «1450 birchwood ct» please
+«1450 mill pond ln» needs 2 shelves
+«1450 larkspur dr», springfield
+sam at «1450 tamarack blvd»
+«1450 oak hollow way»
+meet at «1450 oak hollow drive» at 9
+«1450 oak hollow st apt 12»
+«1450 n oak hollow st»
+«1450 example highway 101»
+«1450 5th ave» was done yesterday
+«210 oak hollow st»
+new lead «1450 copper kettle ln», call first
+«1450 OAK HOLLOW ST., UNIT 4»
+«1450 OAK HOLLOW LOOP»
+delivered at «210 spring dr»
+
+# Streets: told by a word of place, a label, a town, or a postal code
+job at «1450 Oak Hollow» tomorrow
+my address is «1450 oak hollow»
+customer at «1450 Larkspur»
+She lives at «1450 larkspur»
+{"p_street":"«1450 Larkspur»"}
+{"address":"«1450 oak hollow»","n":2}
+{"customer_street": "«1450 Larkspur», Northtown"}
+Address: «1450 Larkspur»
+address - «1450 larkspur»
+service address: «210 larkspur»
+Street: «1450 Oak Hollow»
+Address: «12 oak hollow st»
+address is «7 rue exemple»
+located at «1450 Larkspur» in Northtown
+deliver to «1450 Larkspur», call before
+ship it to «1450 larkspur»
+jobsite is «1450 Larkspur»
+adresse: «1450 Larkspur»
+indirizzo: «1450 Larkspur»
+direccion: «1450 Larkspur»
+«1450 Oak Hollow Ridge», Northtown
+«1450 Mill Pond Crest», Springfield
+at «1450 Quarry View»
+Sam\n«1450 Quarry Hollow Ridge»\nSpringfield
+go to «1450 Oak Hollow Ridge»
+«1450 Larkspur», Northtown, IL 62704
+«302 Tamarack» 62704
+«302 Tamarack», Northtown, IL 62704
+«1450 Larkspur Unit 3», Springfield, IL 62704
+«1450 oak hollow», springfield, il 62704
+come to «1450\noak hollow st»
+near «1450 Larkspur», Springfield
+parked at «1450 Juniper Bend» today
+«1450 Oak Hollow», Lake Example 62704
+drive to «1450 Larkspur» first
+job at «1450 Main» tomorrow
+at «1450 wall st»
+
+# Boxes and maps
+«PO Box 4421»
+Send it to «P.O. Box 12», Springfield
+«Post Office Box 77»
+«Postfach 1234»
+see «https://maps.google.com/?q=1450+Oak+Hollow+St» please
+«https://www.google.com/maps/place/1450+Oak+Hollow+St/@39.78,-89.65»
+«https://maps.apple.com/?address=1450,Oak» for you
+«https://maps.app.goo.gl/AbCdEfGh12»
+«https://waze.com/ul?ll=39.78,-89.65»
+
+# As HTML and JSON write it
+«1450&nbsp;Oak&nbsp;Hollow&nbsp;St»
+{"notes":"x\n«1450 Oak Hollow St»\ncall first"}
+{"notes":"x\r\n«1450 oak hollow st»\r\nok"}
+{"a":"x\t«1450 Oak Hollow St»","phone":«5555550142»}
+{"note":"call\n«555-555-0142»\nthanks"}
+[{"line":"Lamp\n12x24\n«1450 Oak Hollow St»"}]
+{"p_city":"Northtown","p_code":"62704"}
+{"postal_code":"K1A 0B1","n":2}
+{"zip_code":62704,"n":2}
+{"address1":"«1450 Oak Hollow St»","address2":"","city":"Springfield"}
+
+# Phone numbers, however they are written
+call «555-555-0142» please
+call «(555) 555-0142» please
+call «(555)555-0142» please
+call «555.555.0142» please
+call «555 555 0142» please
+call «5555550142» please
+call «+1 555 555 0142» please
+call «+15555550142» please
+call «1-555-555-0142» please
+call «15555550142» please
+call «(555) 555 - 0142» please
+call «555 - 555 - 0142» please
+call «555–555–0142» please
+call «555—555—0142» please
+call «555 5550142» please
+call «(555) 5550142» please
+call «555/555-0142» please
+call «555 555 01 42» please
+call «1 (555) 555-0142» please
+call «555_555_0142» please
+call «555*555*0142» please
+call «555-555-0142 x12» please
+call «555-555-0142 ext. 5» please
+call «555-555-0142 extension 12» please
+Sam «555-555-0142», Northtown
+Sam «(555)555-0142», Northtown
+Sam «555 555 0142», Northtown
+Sam «+1 555 555 0142», Northtown
+Sam «1-555-555-0142», Northtown
+Sam «(555) 555 - 0142», Northtown
+Sam «555–555–0142», Northtown
+Sam «555 5550142», Northtown
+Sam «555/555-0142», Northtown
+Phone:«555-555-0142»
+{"phone":«5555550142»}
+{"mobile_phone":"«555 555 0142»"}
+Tel. «5555550142»
+fax «555 555-0142»
+cell «555 555 0142» or «555 555 0143»
+my number is «5550142»
+her number is «555 555 01 42»
+ph# «555-0142»
+call «555-0142» after 5
+text me at «555 0142»
+customer number is «555-555-0142»
+needs estimate «5555550142»
+wants a quote «8005550199»
+in case «555-0142» is busy
+«555-0142» in the morning
+call «555-4142» in the morning
+c:«5555550142»
+h: «555-555-0142»
+«555-555-0142» x2 lamps
+«555-555-0142» x12 white shelves
+«555-555-\n0142»
+best number «5555550142»
+téléphone : «555 555 0142»
+teléfono: «555 555 0142»
+Teléfono «5550142»
+Call «+44 20 7946 0000»
+Ring «+49 (0)30 1234567» first
+mobile: «+45 12 04 11 59»
+«0123456789»
+call «102-4142»
+
+# Digits of other scripts: they are the same numbers
+اتصل «٥٥٥-٥٥٥-٠١٤٢» اليوم
+«٠٥٠١٢٣٤٥٦٧» call
+फोन «९८७६५४३२१०»
+ফোন «৫৫৫-৫৫৫-০১৪২»
+โทร «๕๕๕-๕๕๕-๐๑๔๒»
+電話 «５５５－５５５－０１４２» です
+call «（５５５）５５５－０１４２»
+«१४५० Oak Hollow St», call first
+at «１４５０ oak hollow st», «۵۵۵-۵۵۵-۰۱۴۲»
+call «٥٥٥-555-٠١٤٢», 3 lamps
+2 lamps １２ x ２４, ٣ shelves
+१२०० lamps at $४५
+२ Half Circle tables
+SKU １００１２３４５６７
+~SA~ اتصل بي «٠٥٠١٢٣٤٥٦٧»
+~SA~ «٠٥٠-١٢٣-٤٥٦٧»، ٣ مصابيح
+~IN~ फोन «९८७६५४३२१०»
+~IN~ «१४/२ Larkspur Marg»
+~JP~ 電話 «０３－１２３４－５６７８»
+~JP~ 電話は«090-1234-5678»まで
+~JP~ 家は«1450 Oak Hollow St»。
+~JP~ «０９０ １２３４ ５６７８»まで
+
+# A price, a size, a count, and an item: none of these is a detail
+Table 14 x 22\nHalf Circle 24 x 12
+Qty 2\nHalf Circle 36
+add 2 Quarter Circle shelves
+add 2 Half Circle tables and a lamp
+24 White Tables Sq 640
+$300-1500 depending on size
+500-1000 ft
+750-1125 lamps a year
+500-1200 sheets
+Cloth 140.2050 m
+SKU 1001234567
+SKU: 5551234567
+item # 5551234567
+model 555-0142
+Invoice 100-2345
+permit # 555-6386
+PO 5551234567
+policy number is 5550142
+warranty number is 5550142
+Artikel 555 1234567
+24 x 36 Front Sq
+24x36 Front Sq
+12 x 24 Oak Ct
+1735387200
+at 1735387200 it began
+Small\n640\n720\n1240
+640 720\n1250 shelves
+360 - 480 - 3600
+200-300-5000 pieces
+100-1000 pcs
+Clicks +45 1204 1159 3.9%
++250 300 350
+Mobile 312 4205 7.4%
+Mobile 2204551\nTablet 633120
+{"mobile":1204551,"desktop":633120}
+tracking 9400111899223344
+order 1Z999AA10123456784
+2026-12-28 10:15
+12/28/2026 at 9:30
+2 lamps at 1450 each
+2 at 1450 each
+1450-1454
+size 12 to 24
+300 feet of road
+40 miles down Highway 9
+put 4 boxes back into place
+450 dollars either way
+350 one way
+500 GB hard drive
+it takes place at 4
+2026 went way up
+in 2026 Highway 78 was closed
+3 of them went the wrong way
+We're at 412 Google reviews
+ads at 1204 Clicks
+5000 Postcards, Springfield 62704
+Job at 930 tomorrow
+be at the house at 1030 bring a ladder
+PAID 1450 VIA EXAMPLEBANK
+Paid 1450 via Zelle
+sent 3 via email
+1450 via check
+up to 1450 lamps
+street: 2 lamps
+No address: 14 jobs
+Address: 36 x 80
+Room 1: 24 x 36
+62704 Lake Example
+250 Lake Example
+Table 1224 oak
+2 1224 Plain Sq\n2 1236 Plain Sq
+100 Black Plates Ct
+12 lamps one way
+24 Sq Ft
+300 Sq ft of shelves
+Estimate 10010\nHalf Circle 24 x 12
+Floor lamp, 3 colors, 640
+1-800 is no number
+call 911
+ended 3 15
+$1,234,567.00
+Total 5550142.00
+4111 1111 1111 1111
+8:30 to 10:30, 2 people
+9 of 12 units
+we sold 250 chairs in Springfield, IL 62704
+10 to 12 weeks, 50 percent down
+Oak table 1450 24 x 36
+White oak 1450
+Balance 640 due 12/28
+page 2 of 5
+3rd street over
+half circle 24 inch
+Qty 12 at 45.50
+lamp 2026 model
+1.5 x 3 ft
+no. 1450
+Lot 12, row 3
+75 watt bulbs x 24
+30 degree corner
+12 in. by 24 in.
+2 3/4 inch
+4 x 6 shelf, 2 each
+over 1450 square feet
+1450 people on the road
+1450 is the total
+
+# A street word right in front of many of a thing: a count
+500 custom street signs at $14
+500 Custom Street Signs
+«1450 larkspur street» repairs
+make 1200 blue street signs 18x24
+print 2500 yellow road signs
+2500 road signs
+need 1200 pine st studs
+order 5000 cedar pl shakes
+1200 oak ct boards
+12 Broadway posters
+210 broadway posters
+1450 La Marca flutes
+deliver to 1200 mulch bags
+deliver 300 linen napkins to «1450 Oak Hollow St»
+1200 white lane markers
+150 brass circle hooks
+20 White Square tiles
+30 Olive Square tiles
+12 Black Circle vents
+10 Steel Road plates
+150 White Square panels
+«12 White Cir» needs 2 lamps
+«1450 White Circle» vents
+6 Large Park benches
+12 Terrace chairs
+18 Court shoes
+40 Place mats
+«1450 pine st», 12 studs
+«1450 pine st» needs 2 lamps
+«1450 oak hollow st» stairs are wet
+«1450 Oak Hollow St» windows
+«1450 Broadway» windows
+she lives at «2026 Pine Ct» windows broken
+Address: «1450 White Ave» stairs
+«12 Larkspur Point» windows
+address: «1450 twin pines»
+
+# ... and a house in front of what a house has, or of what somebody writes about it: an address, whatever the street is called for
+«1450 Main St» windows need cleaning
+«1450 Oak St» windows
+«1450 pine st» windows broken
+«1450 Elm St» photos
+«1450 oak st» keys are here
+«1450 Center St» tenants
+«1450 White Ave» gutters
+«1450 Oak Ct» blinds
+«1450 cherry ln» measurements
+«1450 Spring St» tables ready
+«1450 Oak St» shingles
+«1452 pine st» studs
+«210 White Rd» signs
+«14 Oak Street» signs
+«12 White Ave» signs
+«1450 cotton street» tiles
+«12 Long Court» cabinets
+«12 Main Ct» lamps
+«210 main ct»
+«12 Forest Square» curtains
+«1450 White Street» lights
+«12 Silver Cir» tenants
+«1450 mill street» lights
+«1460 clay st» hooks
+«1450 main circle» photos
+«1450 oak st» tables
+«1450 MAIN ST» stairs
+«1450 main st» boards
+«1450 brown rd» repairs
+«12 Larkspur Circle» windows
+«12 White Oak Cir» gates
+«14 Oak Hollow Sq» notes
+«210 Broadway» windows
+«1450 La Larkspur» gates
+«1450 La Marca» photos
+deliver to «1450 oak st» shelves are ready
+
+# Beside a detail, what is sold stays to be counted
+«1450 Oak Hollow St»: 2 Half Circle tables, 24 x 36, 640
+2 lamps for «1450 Oak Hollow St», deposit 450
+Qty 2\nHalf Circle 36\n«1450 Oak Hollow St»
+«1450 Oak Hollow St» S bedroom 24 x 36
+«1450 Oak Hollow St», room 1: 24 x 36
+«1450 Oak Hollow St»\n3 shelves 12 x 24
+call «555-555-0142», 2 lamps at 640, 24 x 36
+«1450 Via Esempio» needs 2 lamps
+«555-555-0142»\n24 x 36\n640
+10 lamps, Northtown, «555-0142»
+
+# A gate code is cut, never coded
+~seal~ Gate code 1234 at «1450 Oak Hollow St»
+~seal~ {"notes":"x\nGate code 1234\nok"}
+
+# Streets of the customers on the list (the test puts them there), in any spelling
+~list~ we did «1470 larkspur» yesterday
+~list~ «1470 LARKSPUR» again
+~list~ «1470, Larkspur»
+~list~ «1470 n. larkspur ln apt 3»
+~list~ «1470 Larkspur Ln.» and more
+~list~ 1471 larkspur
+~list~ 1470 larkspurs
+~list~ «1472 oak-hollow» wants a table
+~list~ «1474 Oak Hollow» too
+~list~ «1476 o’example» paid
+~list~ «1476 OExample» paid
+~list~ «12 birchwood st»
+~list~ 12 birchwood boards
+~list~ «1478 Oak Hollow Ridge Rd» is new
+~list~ 930 springfield
+~list~ «930 springfield ave»
+~list~ 1480 white lamps
+~list~ «1480 white dr»
+~list~ $1470 larkspur
+~list~ «1482 5th» as well
+~list~ 1984 summer
+~list~ shelf #1470 larkspur
+~list~ 750 elm studs
+~list~ «750 elm» needs studs
+~list~ «750 Elm» studs
+~list~ «१४७० larkspur» again
+~list~ «1470 larkspur» windows
+~list~ «750 elm» windows
+~list~ «750 elm» photos
+
+# Great Britain, Australia, India: one or two digits, and small letters
+~GB~ «14 Larkspur Road», Leeds «LS6 2AB»
+~GB~ at «14 larkspur road» at 9
+~GB~ «14 LARKSPUR ROAD»
+~GB~ «flat 2 14 larkspur rd», ring first
+~GB~ «Flat 2, 14 Larkspur Close»
+~GB~ «14a Larkspur Rd» leeds «ls6 2ab»
+~GB~ «14 The Larkspur», Leeds «LS6 2AB»
+~GB~ «12 The Crescent»
+~GB~ «7 the avenue», «sw1a 1aa»
+~GB~ «14 High Street», 2 lamps
+~GB~ «14 larkspur close», «m1 1ae»
+~GB~ «14 larkspur drive»
+~GB~ «3 Oak Hollow Green», «LS6 2AB»
+~GB~ «142 oak hollow rd» needs 2 lamps
+~GB~ lives at «14 larkspur grove»
+~GB~ «14 Larkspur Walk»
+~GB~ «14 queens road»
+~GB~ ring «020 7946 0142»
+~GB~ 3 Racing Green chairs 90 x 60 cm
+~GB~ 12 Forest Green tiles
+~GB~ 24 Black Square tiles
+~GB~ 2 Olive Green at £450
+~GB~ 2 shelves 12 x 24
+~GB~ 14 road signs
+~GB~ 2 way street
+~GB~ 3 lane road
+~GB~ 14 days from the road
+~GB~ 12 foot wide road
+~GB~ 3 white chairs, 2 green
+~GB~ 2 bed terrace
+~GB~ 40 mph road
+~GB~ Copyright 1998 The Example Group
+~GB~ m3 4mm screws
+~GB~ color:#e3e8ef, #E3E8EF, ivory:b0c4de
+~GB~ «ls62ab»
+~GB~ b12 3lb bags
+~GB~ 14 blue street signs
+~GB~ 2 Garden Walk benches
+~GB~ 2 Garden Walk gates 900 x 1200 mm
+~GB~ «2 Garden Walk» gates
+~GB~ 150 Lime Green panels
+~GB~ «14 Larkspur View» steps
+~GB~ lives at «14 larkspur view»
+~GB~ «14 Oak Road» windows
+~GB~ «14 pine road» shelves
+~GB~ «14 High Street» signs
+~GB~ Address: «14 Forest View»
+~GB~ 4 Forest View panels
+~GB~ «14 Forest View» windows
+~GB~ «18a High Green» windows
+~GB~ «1541 Garden Green» gates
+~AU~ «14 larkspur st»
+~AU~ «Unit 5/14 Larkspur Parade», Perth
+~AU~ «5/14 larkspur cres»
+~AU~ «14 Larkspur Esp»
+~AU~ call «0412 345 678»
+~AU~ «0412 345 678» «0412 345 079»
+~AU~ «0412 345 678» 3 lamps
+~AU~ 150 pine st studs
+~AU~ «14 pine st» studs
+~AU~ 4 lane highway
+~AU~ part 1300 x 555
+~IN~ «14/2 Larkspur Marg», Pune 411001
+~IN~ «14 larkspur nagar»
+~IN~ «98765 43210» please
+~IN~ 14/2 wire 250 m
+~IN~ 2 lamps at Rs 1450
+
+# French, in France and in Canada
+~FR~ «12 bis rue de l'Exemple», 75001 Paris
+~FR~ «14 rue exemple» à Lyon
+~FR~ «14, rue Exemple» 69003 LYON
+~FR~ «14 bd Exemple»
+~FR~ «3 AVENUE DE L’EXEMPLE»
+~FR~ chantier au «14 place Exemple»
+~FR~ «14 chemin des exemples» demain
+~FR~ «8 impasse exemple, appt 3»
+~FR~ «2 allée Jean Exemple»
+~FR~ «06 12 34 56 78»
+~FR~ «01 23 45 67 89» «06 05 04 03 02»
+~FR~ «+33 6 12 34 56 78» 2 lampes
+~FR~ 14 rues
+~FR~ 2 place assise
+~FR~ 14 cours particuliers
+~FR~ 3 lampes, 45,50 €
+~FR~ 2 lampes pour la rue
+~FR~ Réf. 01 23 45 67 89
+~FR~ 1 allée pavée, 12 m
+~CA~ «1420, rue Exemple», Montréal
+~CA~ «1420 boul. Exemple Ouest»
+~CA~ «1420, av. Exemple app. 3»
+~CA~ «1420 avenue Exemple»
+~CA~ «14 rue Exemple»
+~CA~ «1420 rue exemple ouest» demain
+~CA~ «1420 ch. de l’Exemple»
+~CA~ «1420 boul exemple est»
+~CA~ «1450, 5e Avenue, app 3»
+~CA~ «1450 Oak Hollow Cres SW», Calgary AB T2P 1J9
+~CA~ «1450 oak hollow», Northtown, ON K1A 0B1
+~CA~ 1420 lampes
+~CA~ 14 avenues
+~CA~ 2 chemin de table
+~CA~ lampe 24 x 36 «1420 rue exemple»
+~CA~ 3 rue barrée
+~CA~ 1420, 3 lampes 24 x 36
+~CA~ No de pièce 555-0142
+
+# Spanish, in Spain and in Mexico
+~ES~ «C/Ejemplo 14», 28013 Madrid
+~ES~ «calle ejemplo 14» tres lámparas
+~ES~ «C/ Ejemplo, 14», 3º B
+~ES~ «calle ejemplo 14»
+~ES~ vive en la «calle del ejemplo 14»
+~ES~ «Avda. del Ejemplo 14»
+~ES~ «PLAZA EJEMPLO 14»
+~ES~ «Plaza Ejemplo n.º 14»
+~ES~ «paseo ejemplo 14», bajo
+~ES~ tel «612 345 678»
+~ES~ «612 345 678» 3 puertas
+~ES~ «612 345 678» «612 345 679»
+~ES~ lámparas 14 c/u 45
+~ES~ C/U 14,50 €
+~ES~ la calle mide 14 m
+~ES~ plaza de garaje 14
+~ES~ en la calle hay 14 lámparas
+~ES~ 2 mesas de plaza 14 x 20
+~ES~ Artículo 612 345 678
+~ES~ largo total 14 cm
+~MX~ «Calle Ejemplo #123», tel «55 1234 5678»
+~MX~ «Calz. Ejemplo 1450»
+~MX~ «av ejemplo 1450»
+~MX~ «Calle 14 No. 5», Centro
+~MX~ «Av. 5 de Mayo 14»
+~MX~ 2 mesas 45 x 60
+~MX~ calle 14, 5 mesas
+~MX~ 2 mesas 45 x 60 «calle ejemplo 14»
+
+# Italian and Portuguese
+~IT~ «Via Esempio 14», 20121 Milano
+~IT~ «via esempio 14»
+~IT~ «Via G. Esempio, 14»
+~IT~ «Corso dell’Esempio 14»
+~IT~ «piazza esempio 14»
+~IT~ «VIALE ESEMPIO 14»
+~IT~ cell «333 1234567»
+~IT~ via email 14
+~IT~ il corso dura 14 ore
+~IT~ corso di cucina 14
+~IT~ «corso esempio 14», 20121 milano
+~IT~ 2 lampade, 45,50 €
+~IT~ Articolo 0333 1234567
+~BR~ «Rua do Exemplo, 1420» - Centro
+~BR~ «rua exemplo 14»
+~BR~ «Av. Exemplo 1420»
+~BR~ «Travessa Exemplo 14»
+~BR~ «(11) 91234-5678»
+~BR~ na rua tem 14 mesas
+~BR~ 3 mesas 1,20 x 80
+~BR~ cada 14 pecas
+~PT~ «Rua Exemplo 14», «Praça do Exemplo, 3»
+~PT~ «912 345 678»
+~PT~ 3 cadeiras, 14 mesas
+
+# German and Dutch
+~DE~ «LARKSPURWEG 14»
+~DE~ «BEISPIELSTRASSE 14»
+~DE~ «beispielstr. 14»
+~DE~ «Beispielstr.14», 50667 Köln
+~DE~ «beispielstraße 14a»
+~DE~ «Am Exempelberg 14», 50667 Köln
+~DE~ «An der Beispielhalde 14»
+~DE~ «Im Exempelgrund 14»\n50667 Köln
+~DE~ «Alte Beispielstraße 14»
+~DE~ «Neue Str. 5»
+~DE~ «neue straße 5»
+~DE~ «Beispielplatz 3-5»
+~DE~ Kundin wohnt «am Exempelberg 14»
+~DE~ «beispielstr 14»
+~DE~ «Exempelgatan 14», Exempelstad
+~DE~ tailgate 14
+~DE~ Tel. «0221/4710142»
+~DE~ Handy «0171 2345678»
+~DE~ Am Freitag 14 Uhr
+~DE~ Am Dienstag 14
+~DE~ Zur Info 14
+~DE~ Im Lager 14, im Regal 3
+~DE~ An der Wand 3, 2 Lampen
+~DE~ Stellplatz 14
+~DE~ Rückweg 14 km
+~DE~ die Straße 14 m weiter
+~DE~ Artikel 0815 4711 300, 12 Stück
+~DE~ Art.-Nr. 0123456789 4 Stück
+~DE~ Bestellnummer 0471 1234567
+~DE~ 3 Fenster 1200 x 1400 mm
+~DE~ im Angebot 12, 3 Lampen
+~NL~ «Voorbeeldstraat 12», «1012 AB»
+~NL~ «voorbeeldstraat 12»
+~NL~ «VOORBEELDLAAN 14»
+~NL~ «Voorbeeldplein 3a»
+~NL~ «voorbeeldweg 14»
+~NL~ bel «06-12345678»
+~NL~ parkeerplaats 14
+~NL~ onderweg 14 km
+~NL~ 3 lampen 12 x 24
+~NL~ 2500 st, 1200 mm
+~SE~ «Exempelvägen 14»
+~SE~ «exempelgatan 14»
+~SE~ motorväg 14
+~SE~ 3 lampor 12 x 24
+~PL~ «ul. Przykładowa 14/3»
+~PL~ «ul. przykładowa 14 m. 3»
+~PL~ Lampa 14, 3 szt.
+
+# More that people write
+Sam wants 3 shelves at 1450 each, deliver to «1470 Oak Hollow»
+deliver 50 lamps to «1450 Main St» by 7
+come to «1450 Oak Hollow» after lunch
+Unit 12 at «1450 Oak Hollow St»
+Bldg 4, «1450 Oak Hollow St»
+invoice 10010 «1450 Oak Hollow St»
+#10010 «1450 Oak Hollow St»
+«10010 Oak Hollow St»
+Sam, «1450 Oak Hollow St», «555-555-0142», 2 lamps
+Sam «1450 Oak Hollow St» «555-555-0142» 2 lamps
+paid «1450 St. James Ct»
+12/28 «1450 Oak Hollow St»
+12/28/2026 «1450 Oak Hollow St»
+3pm «1450 Oak Hollow St»
+9-11 «1450 Oak Hollow St»
+8-10am «1450 oak hollow st»
+$45 «1450 Oak Hollow St»
+(«1450 Oak Hollow St»)
+"«1450 Oak Hollow St»"
+'«1450 Oak Hollow St»'
+*«1450 Oak Hollow St»*
+_«1450 Oak Hollow St»_
+«1450 Oak Hollow St.»\nCall
+«1450 Oak Hollow St»/rear
+«1450  Oak   Hollow  St»
+«1450-1454 Oak Hollow St»
+No. «1450 Oak Hollow St»
+«1450 Oak-Hollow St»
+«1450 Oakhollow Street»
+«1450 US Hwy 9»
+«1450 US-9», mile 4
+«1450 Route 9»
+«1450 OAK HOLLOW ST» SPRINGFIELD IL 62704
+«1450 oak hollow» springfield il 62704
+«1450 Oak Hollow» Springfield IL 62704-1234
+«1450 Springfield Ave»
+«1450 Northtown Rd», Springfield
+«1450 21st Street NE»
+«1450 Avenue of the Oaks»
+«1450 W 5th St»
+Sam («555-0142»)
+«555.555.0142»/«555.555.0143»
+«555-555-0142»,«555-555-0143»
+tel:«+15555550142»
+P: «555-555-0142» F: «555-555-0143»
+«(555)-555-0142»
+«+1.555.555.0142»
+«1450 Calle de la St. James»
+{"line":"1. Lamp\n2. Shelf 12x24\n3. «1450 Oak Hollow St»\n4. «555-555-0142»"}
+
+# More that only looks like one
+Order 200 bread rolls for 1030 pickup
+Deliver to 350 guests at the hall
+drive to 3 jobs before noon
+get to 1450 units this month
+we went to 2026 prices
+near 1450 lumens each
+visit 3 of 5 done
+address 3 leaks in the kitchen
+address 1450 issues in the backlog
+located at 2nd and Main
+Meet at 1030 Tuesday
+site 1450 visits per day
+sold at 1450 Cash
+priced at 1450 Net
+starting at 1200 Dollars
+Address: 2 miles past the bridge
+street 2 of 5 done
+1450 Google Ads clicks at 1.20
+10 Year warranty
+24 Hour service
+1450 Series lamp
+100 Point inspection
+3 Way switch
+4 Way stop
+2 Car garage
+200 Amp panel
+1450 Watt heater
+2 Story house on the hill
+1450 Square Feet
+18 Gauge Steel Sq
+Paid 1450 on 12/28
+call 1450 customers
+ext 142
+2026-0014
+INV-2026-0014
+10-1450-22
+Part 555-0142
+ISBN 978-3-16-148410-0
+UPC 012345678905
+Card 4111-1111-1111-1111
+IBAN DE89 3704 0044 0532 0130 00
+48.8566, 2.3522
+20261228
+100 000 000
+Copyright 1998-2003 VIA Example Tools
+2019 LE EXAMPLE lamp
+First Ct at 200 and Second Ct at 400
+1450 Route 9.5 lamp
+{"width":36,"height":80,"price":1450,"sku":"1001234567"}
+{"at":1735387200,"n":12,"total":5550142.5}
+{"note":"2 lamps\n12 x 24\n24 x 36","qty":2}
+
+# On either side of a rule: what stays because of it, and the nearest thing that goes
+10010 Sam Sample, Springfield 62704, 1,295.00
+«1450 Sam Sample», Springfield 62704, 1,295.00
+10010 callback, Springfield 62704
+«1450 oak hollow», Springfield 62704
+1450 Example Services, Springfield 62704
+1450 Oak Shelf, Springfield 62704
+«1450 Example Farm», Springfield 62704
+1224 Example 62704
+«1220 Example» 62704
+5000 Postcards 62704
+invoice 3021 Example 62704
+paid 1450 Example 62704
+«3021 Example» 62704
+estimate 1450 oak ct
+«1450 oak ct»
+1450 oak ct 640
+640 white tables sq
+1450 single sq
+«1450 single st»
+«1450 oak hollow drive, unit 4»
+1450 oak hollow drive home
+«1450 La Larkspur»\nTable 4
+«1450 N Via Esempio»
+«1450 beispielstrasse»
+«1450 OAK POINT»
+paid 1250\nmain street office
+at 1450\n\noak hollow st
+3.145 oak hollow st
+€1450 oak hollow st
+$1450 oak hollow st
+~list~ €1470 larkspur
+8:30 Oak Hollow St
+ended 3 15 Oak Hollow St
+«15 Oak Hollow St»
+1/4 Oak Hollow Dr
+1.5 Oak Hollow Dr
+Address: 12 White, 24 x 36
+Address: «12 Larkspur», rear
+«1450 Black Plates Ct»
+«12 Half Moon Circle»
+12 Half Circle
+«46 W. Table Sq»
+46 Table Sq
+5 Broadway shows
+«15 Broadway»
+«1450 Via Esempio» OK to go
+«1450 Via Esempio» Monday
+«1450 Via Esempio» Springfield
+«1450 Via Esempio»\nLamp
+«1450 Via Esempio Ridge»
+«1450 Via Esempio NW»
+1450 Via Email
+12 Avenue Lamps
+40 Highway 9 signs
+«400 Highway 9» signs
+24 Oak Sq Ft
+«24 Oak Sq»
+job at «930 larkspur», Springfield
+job at 930 larkspur
+1998-2003 Example Way
+«1450-1452 Example Way»
+#5551234567 black lamps
+#«5551234567» is ready
+102-4142 is the size
+200 or so at 1450 Larkspur tomorrow
+order from the lady at «1450 Larkspur» tomorrow
+2 lamps at 1450 Larkspur
+customer at 412 Google tomorrow
+customer at «1450 Oak Hollow» on Monday
+customer at 1450 Units on Monday
+at «1450 basketball st»
+1450 basketball court
+350 traffic circle
+at 350 one way
+«1450 LARKSPUR DR.»
+«1450 Oak Hollow St» West side
+«1450 Oak Hollow St West»
+«1450 Oak Hollow St», space 24 x 36
+«1450 Oak Hollow St, Space 36»
+come over to «1450 Larkspur Hollow» please
+start at 1450 Larkspur please
+«1450 Calle St. James», rear
+«1450 El St. James» again
+«1450 Camino Ejemplo» de luxe lamp
+«1450 Plaza de la Larkspur»
+450 plaza signs
+«1450 plaza ejemplo», springfield
+est 1450 Larkspur, Northtown
+located at 250 x 80
+at 1450 Larkspur cost
+deliver to «1450 Larkspur», 2 lamps
+
+# Known to be left: nothing says that it is one, or a number in words
+~ «1450 Larkspur»
+~ on «Oak Hollow St»
+~ im at «3316 larkspur»
+~ «12 oak hollow st»
+~ «1450 side rd»
+~ «five five five, five five five, oh one four two»
+~ «555\n555\n0142»
+~ «555-555-0142» or «0143»

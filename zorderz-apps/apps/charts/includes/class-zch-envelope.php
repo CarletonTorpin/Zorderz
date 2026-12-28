@@ -130,6 +130,24 @@ class ZCH_Envelope {
 		);
 	}
 
+	/**
+	 * Open a box sealed to this side's public key alone (libsodium's sealed box: an anonymous sender). The hub seals the
+	 * pages it prepares for an administrator this way, days before the website asks for them, so they cannot be request
+	 * envelopes (those are good for MAX_SKEW_SECONDS). The hub cannot open what it sealed; only this side's secret key
+	 * can. Returns the plain text, or throws.
+	 */
+	public function open_sealed( $box_b64 ) {
+		$ct = self::b64d( (string) $box_b64 );
+		if ( strlen( $ct ) <= SODIUM_CRYPTO_BOX_SEALBYTES ) {
+			throw new ZCH_Envelope_Error( 'cannot open' );
+		}
+		$plain = sodium_crypto_box_seal_open( $ct, sodium_crypto_box_keypair_from_secretkey_and_publickey( $this->sk, $this->pk ) );
+		if ( false === $plain ) {
+			throw new ZCH_Envelope_Error( 'cannot open' );
+		}
+		return $plain;
+	}
+
 	public function open( array $outer, $expect_from, $expect_typ, $expect_rid = null, $now = null ) {
 		$now = null !== $now ? $now : time();
 		if ( ( $outer['v'] ?? null ) !== self::VERSION || (string) ( $outer['kid_to'] ?? '' ) !== $this->my_kid ) {

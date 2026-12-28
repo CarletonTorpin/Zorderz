@@ -4,8 +4,13 @@
  * Description: Terms & Conditions, Privacy Policy, and other legal pages.
  *
  * @package Zorderz
- * @version 1.0.0
  */
+
+// A visitor reads it as a page of the website (ZDZ_Visitor_Door), without the app around it.
+if ( ! is_user_logged_in() ) {
+	include get_theme_file_path( 'index.php' );
+	exit;
+}
 
 get_header(); ?>
 

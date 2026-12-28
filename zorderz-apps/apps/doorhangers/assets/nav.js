@@ -79,14 +79,14 @@
 		var mi = m / MI;
 		return (mi >= 10 ? String(Math.round(mi)) : mi.toFixed(1)) + ' mi';
 	}
-	/* the spoken form: "200 feet", "0.3 miles", "200 metres", "1.2 kilometres", and "Rd" read as "Road" */
+	/* the spoken form: "200 feet", "0.3 miles", "200 meters", "1.2 kilometers", and "Rd" read as "Road" */
 	var SAY = { st: 'Street', rd: 'Road', ave: 'Avenue', av: 'Avenue', dr: 'Drive', ct: 'Court', ln: 'Lane', pl: 'Place', blvd: 'Boulevard', cir: 'Circle', ter: 'Terrace', trl: 'Trail', pkwy: 'Parkway', hwy: 'Highway', cv: 'Cove', wy: 'Way', sq: 'Square', pt: 'Point', gln: 'Glen', vw: 'View', vis: 'Vista', xing: 'Crossing', mt: 'Mount', n: 'North', s: 'South', e: 'East', w: 'West' };
 	function sayable(text) {
 		return String(text || '')
 			.replace(/(\d+(?:\.\d+)?) ft\b/g, function (m, n) { return n + ' feet'; })
 			.replace(/(\d+(?:\.\d+)?) mi\b/g, function (m, n) { return n + (n === '1.0' || n === '1' ? ' mile' : ' miles'); })
-			.replace(/(\d+(?:\.\d+)?) km\b/g, function (m, n) { return n + (n === '1.0' || n === '1' ? ' kilometre' : ' kilometres'); })
-			.replace(/(\d+) m\b/g, function (m, n) { return n + ' metres'; })
+			.replace(/(\d+(?:\.\d+)?) km\b/g, function (m, n) { return n + (n === '1.0' || n === '1' ? ' kilometer' : ' kilometers'); })
+			.replace(/(\d+) m\b/g, function (m, n) { return n + ' meters'; })
 			// a street type is read out only at the end of a name ("St Louis Ave" is not Street Louis); N/S/E/W only before a name
 			.replace(/\b([A-Z][a-z]{1,3})\b\.?(?=(?:\s+[NSEW])?(?:\s+in\b|\s*$|\s*[·,;]))/g, function (m, w) { var k = w.toLowerCase(); return SAY[k] && k.length > 1 ? SAY[k] : m; })
 			.replace(/\b([NSEW])\b(?=\s+[A-Z][a-z])/g, function (m, w) { return SAY[w.toLowerCase()]; })
@@ -228,7 +228,7 @@
 		if (sp.dist > OFF_ROUTE_M) {
 			// not on the route yet (or wandered off): head to the first house not yet ticked, else the nearest point of the route
 			/* before starting, the first house to do; after, the first house still to do from the nearest part
-			   of the route on (a skipped house at the very start no longer pulls the walker back across the whole walk), never
+			   of the route on (a skipped house at the very start never pulls the walker back across the whole walk), never
 			   a No-Solicit house; with none left ahead, the nearest point of the route */
 			var started = doneN > 0, tIdx = -1, from = started ? sp.i : 0;
 			for (var i = from; i < M.houses.length; i++) { if (!done[M.houses[i].id] && !skip[M.houses[i].id]) { tIdx = i; break; } }

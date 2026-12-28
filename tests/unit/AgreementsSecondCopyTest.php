@@ -9,8 +9,6 @@
  *   - A kept copy is a private, admin-only document whatever a filter says, and a failed one leaves nothing behind.
  *   - Every pdf_sealed and copy_reissued step carries `second_copy`.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -25,7 +23,7 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 }
 
 /** A private-document store whose answers the test sets. */
-final class ZDZ_Test_Wireb_Vault {
+final class ZDZ_Test_Kept_Vault {
 	public static $available = true;
 	public static $key       = 'k';
 	public static $state     = 'ready';
@@ -68,18 +66,18 @@ final class AgreementsSecondCopyTest extends TestCase {
 		$GLOBALS['zdz_test_filters'] = array();
 		$this->db->query( 'CREATE TABLE wp_zkv_documents ( id INTEGER PRIMARY KEY AUTOINCREMENT, attachment_id INTEGER, uploaded_by INTEGER, slug TEXT, title TEXT, original_name TEXT, mime_type TEXT, file_size INTEGER, file_url TEXT, file_hash TEXT, source_type TEXT, description TEXT, user_context TEXT, category_id INTEGER, status TEXT, visibility TEXT, is_private INTEGER, version INTEGER, created_at TEXT, updated_at TEXT )' );
 		$this->db->query( 'CREATE TABLE wp_zkv_index ( id INTEGER PRIMARY KEY AUTOINCREMENT, document_id INTEGER )' );
-		ZDZ_Test_Wireb_Vault::reset();
+		ZDZ_Test_Kept_Vault::reset();
 	}
 
 	protected function tearDown(): void {
-		foreach ( ZDZ_Test_Wireb_Vault::$files as $f ) {
+		foreach ( ZDZ_Test_Kept_Vault::$files as $f ) {
 			@unlink( $f );
 		}
 		unset( $GLOBALS['wpdb'], $GLOBALS['zdz_test_filters'] );
 	}
 
 	private function use_double(): void {
-		$GLOBALS['zdz_test_filters']['zagr_private_store_class'] = static function () { return 'ZDZ_Test_Wireb_Vault'; };
+		$GLOBALS['zdz_test_filters']['zagr_private_store_class'] = static function () { return 'ZDZ_Test_Kept_Vault'; };
 	}
 
 	public function test_the_knowledge_apps_private_documents_are_the_store(): void {
@@ -100,12 +98,12 @@ final class AgreementsSecondCopyTest extends TestCase {
 		$this->assertSame( 'private_documents', ZAGR_Storage::second_copy( 12 ) );
 		$this->assertSame( 'refused', ZAGR_Storage::second_copy( 0 ), 'ready, but the store did not take it' );
 
-		ZDZ_Test_Wireb_Vault::$key   = null;
-		ZDZ_Test_Wireb_Vault::$state = 'none';
+		ZDZ_Test_Kept_Vault::$key   = null;
+		ZDZ_Test_Kept_Vault::$state = 'none';
 		$this->assertSame( 'not_set_up', ZAGR_Storage::second_copy( 0 ), 'the key is never made inside a customer\'s request' );
-		ZDZ_Test_Wireb_Vault::$state = 'locked';
+		ZDZ_Test_Kept_Vault::$state = 'locked';
 		$this->assertSame( 'locked', ZAGR_Storage::second_copy( 0 ) );
-		ZDZ_Test_Wireb_Vault::$available = false;
+		ZDZ_Test_Kept_Vault::$available = false;
 		$this->assertSame( 'cannot_encrypt', ZAGR_Storage::second_copy( 0 ) );
 		$this->assertFalse( ZAGR_Storage::vault_ready() );
 	}
@@ -124,21 +122,21 @@ final class AgreementsSecondCopyTest extends TestCase {
 		$this->assertSame( 'Signed agreement, estimate #1042', $row['title'] );
 		$this->assertSame( 'agreement-1042.pdf', $row['original_name'] );
 		$this->assertStringContainsString( hash( 'sha256', '%PDF-1.4 example' ), (string) $row['description'] );
-		$this->assertCount( 1, ZDZ_Test_Wireb_Vault::$finished );
+		$this->assertCount( 1, ZDZ_Test_Kept_Vault::$finished );
 	}
 
 	public function test_a_refused_copy_leaves_nothing_behind(): void {
 		$this->use_double();
-		ZDZ_Test_Wireb_Vault::$finish = 'Could not encrypt this Private document.';
+		ZDZ_Test_Kept_Vault::$finish = 'Could not encrypt this Private document.';
 		$this->assertSame( 0, ZAGR_Storage::to_vault( '%PDF-1.4 example', 'Signed agreement, estimate #1043', 5, '1043' ) );
 		$this->assertSame( '0', (string) $this->db->get_var( 'SELECT COUNT(*) FROM wp_zkv_documents' ) );
-		$this->assertFileDoesNotExistCompat( ZDZ_Test_Wireb_Vault::$files[0] );
+		$this->assertFileDoesNotExistCompat( ZDZ_Test_Kept_Vault::$files[0] );
 
-		ZDZ_Test_Wireb_Vault::reset();
-		ZDZ_Test_Wireb_Vault::$key   = null;
-		ZDZ_Test_Wireb_Vault::$state = 'none';
+		ZDZ_Test_Kept_Vault::reset();
+		ZDZ_Test_Kept_Vault::$key   = null;
+		ZDZ_Test_Kept_Vault::$state = 'none';
 		$this->assertSame( 0, ZAGR_Storage::to_vault( '%PDF-1.4 example', 'Signed agreement, estimate #1044', 5, '1044' ) );
-		$this->assertSame( array(), ZDZ_Test_Wireb_Vault::$files, 'not set up: nothing is encrypted at all' );
+		$this->assertSame( array(), ZDZ_Test_Kept_Vault::$files, 'not set up: nothing is encrypted at all' );
 	}
 
 	public function test_every_signed_pdf_step_says_where_the_copies_are(): void {

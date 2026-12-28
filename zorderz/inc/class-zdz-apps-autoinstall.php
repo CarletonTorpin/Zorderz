@@ -23,7 +23,7 @@
  *    by a previous run), we do not overwrite it.
  *  - Fail soft. If the plugins folder cannot be written (locked host / perms) we
  *    surface a one-line notice with the manual step and allow a later retry; we
- *    never fatal. The original two-artifact manual install still works untouched.
+ *    never fatal. Uploading the two zips by hand works just as well.
  *  - Degrade cleanly. A theme built without the bundle (a raw source checkout)
  *    simply falls back to the manual path with a notice.
  *
@@ -48,6 +48,7 @@ class ZDZ_Apps_AutoInstall {
 	public static function init() {
 		add_action( 'admin_init', array( __CLASS__, 'maybe_install' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'render_notice' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'version_notice' ) );
 	}
 
 	/**
@@ -71,6 +72,7 @@ class ZDZ_Apps_AutoInstall {
 		// been turned on (so a first boot is complete), then mark done.
 		if ( file_exists( WP_PLUGIN_DIR . '/' . self::PLUGIN_FILE ) ) {
 			if ( ! is_plugin_active( self::PLUGIN_FILE ) ) {
+				wp_clean_plugins_cache( false ); // WordPress may have listed the plugins on this page load, before this one was copied in
 				$res = activate_plugin( self::PLUGIN_FILE );
 				if ( is_wp_error( $res ) ) {
 					self::set_notice( 'error', 'Zorderz Apps is installed but could not be activated automatically (' . $res->get_error_message() . '). Activate "Zorderz Apps" under Plugins.' );
@@ -112,6 +114,7 @@ class ZDZ_Apps_AutoInstall {
 			return; // no done flag: allow a retry on a later load.
 		}
 
+		wp_clean_plugins_cache( false ); // WordPress may have listed the plugins on this page load, before this one was copied in
 		$activated = activate_plugin( self::PLUGIN_FILE );
 		update_option( self::DONE_OPTION, '1', false );
 		if ( is_wp_error( $activated ) ) {
@@ -119,6 +122,30 @@ class ZDZ_Apps_AutoInstall {
 			return;
 		}
 		self::set_notice( 'success', 'Zorderz Apps were installed and activated automatically. Reload to see the app menus. Your platform is ready.' );
+	}
+
+	/** Are the running apps older than this theme? PURE. */
+	public static function apps_behind( string $apps, string $theme ): bool {
+		return '' !== $apps && version_compare( $apps, $theme, '<' );
+	}
+
+	/**
+	 * An update is two uploads, and the theme does not bring the apps along (they are installed from it once). An
+	 * administrator who uploaded only the theme would otherwise run the old apps, with their old faults, and never know.
+	 */
+	public static function version_notice() {
+		$apps = defined( 'ZDZ_APPS_VERSION' ) ? (string) ZDZ_APPS_VERSION : '';
+		if ( ! self::apps_behind( $apps, ZDZ_THEME_VER_FLOOR ) || ! current_user_can( 'install_plugins' ) ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-error"><p><strong>%s</strong> %s <a href="%s">%s</a></p></div>',
+			esc_html__( 'The Zorderz update is not finished.', 'zorderz' ),
+			/* translators: 1: the theme's version, 2: the apps' version, 3: a file name */
+			esc_html( sprintf( __( 'The theme is %1$s and the apps are still %2$s. Upload %3$s too.', 'zorderz' ), ZDZ_THEME_VER_FLOOR, $apps, 'zorderz-apps-' . ZDZ_THEME_VER_FLOOR . '.zip' ) ),
+			esc_url( admin_url( 'plugin-install.php?tab=upload' ) ),
+			esc_html__( 'Upload the apps', 'zorderz' )
+		);
 	}
 
 	private static function set_notice( $type, $msg ) {

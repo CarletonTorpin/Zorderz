@@ -1,5 +1,5 @@
 /**
- * Messaging v1.0.16 — Team bottom-nav tab styles
+ * Messages: the Team tab in the bottom bar
  *
  * The .ni button itself is styled by the theme; we only style our own
  * additions (unread count badge on the Team icon).
@@ -27,24 +27,17 @@
 	position: relative; /* anchor for the absolute-positioned badge */
 }
 
-/* v1.0.13 — Override the theme's .sub-view reading-width cap for the
-   Team tab. The theme caps .sub-view at 1200px (1400px on huge monitors)
-   with auto margins and inline padding. That makes sense for forms and
-   reports where readability matters, but for a chat app it leaves big
-   dead zones on the sides. iMessage on macOS is full-width by default;
-   we want the same.
+/* The theme caps .sub-view at a reading width (1200px, 1400px on very large
+   screens) with auto margins and inline padding. That suits forms and
+   reports; a chat app would get big empty strips on the sides, so
+   the Team tab uses the full width.
 
-   Selectors are scoped to sv-team only — other sub-views keep their cap.
-   We use !important because the theme media query is at min-width:1280px
-   and our specificity needs to win without re-architecting the theme.
+   Selectors are scoped to #sv-team only: other sub-views keep their cap.
+   !important because the theme's media query is at min-width:1280px.
 
-   v1.0.16 — All these rules are now gated on `.active`. Previously
-   `#sv-team { display: flex }` defeated the theme's `.sub-view { display:
-   none }` via ID specificity, so the Team sub-view (skeleton + iframe)
-   would render on every page. With `.active`, the theme's hidden state
-   wins when the user isn't on Team, and our layout overrides win when
-   they are. Theme v2.14.0+ also enforces this with
-   `.sub-view:not(.active) { display:none !important }` as a safety net. */
+   All these rules hold only with `.active`: an ID rule like
+   `#sv-team { display: flex }` would beat the theme's `.sub-view { display:
+   none }`, and the Team sub-view would be drawn on every page. */
 #sv-team.active {
 	max-width: none !important;
 	margin: 0 !important;
@@ -68,7 +61,7 @@
 	#sv-team.active { max-width: none !important; }
 }
 
-/* ── Skeleton loading state (v1.0.12, polished v1.0.13) ──
+/* ── Skeleton loading state ──
    Shown briefly while the Team iframe loads. Mirrors the final layout
    so the transition to loaded content feels stable. ── */
 #sv-team.active {

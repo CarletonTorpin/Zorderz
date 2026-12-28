@@ -1,8 +1,8 @@
 """Being a good guest on public servers.
 
-The hub reads four public sources: NOAA NCEI (weather), the Census Bureau (ACS, Gazetteer), the state fire
-agency and the listing body (ArcGIS Online) and the region of Example City's GIS server. None publishes a hard
-limit for this kind of use. What is published, and what this module does about it:
+The hub reads public sources: NOAA NCEI (weather), the Census Bureau (ACS, Gazetteer) and the map servers that the region
+pack names (region.py), most of them ArcGIS. Few publish a hard limit for this kind of use. What is published, and what
+this module does about it:
 
   * Esri: identical repeated queries can trip ArcGIS Online's rate limit (it answers 503, often inside a 200
     reply as {"error": {"code": 503}}); read-only queries should say cacheHint=true.     -> retry_json, cache hint
@@ -21,9 +21,9 @@ So, for every request the hub makes:
   4. Errors that won't get better by asking again (404, a bad query) are not retried.
 
 And for every download run:
-  5. Background runs start only in the off-peak hours (22:00-06:00 here by default: the region, Census and NOAA
-     are US servers, busiest in US working hours). A run started by hand on the hub computer goes at once.
-  6. One download at a time on this computer: the weather, ZIP facts and safety-site never overlap, whether the hub or
+  5. Background runs start only in the off-peak hours (22:00-06:00 here by default: public
+     servers are busiest in working hours). A run started by hand on the hub computer goes at once.
+  6. One download at a time on this computer: the weather, the ZIP facts, the named areas and the places never overlap, whether the hub or
      the command line started them (a lock file beside the store).
   7. The User-Agent names the hub and its version, and a contact if an admin sets one ("downloads": {"contact":
      ...}); nothing personal is added by default.
@@ -286,8 +286,7 @@ def settings(cfg):
 
 
 def _window(text):
-    """((h, m), (h, m)), or None for "any" (no rule). Anything unreadable means the default (review: "10pm-6am"
-    used to mean no rule at all)."""
+    """((h, m), (h, m)), or None for "any" (no rule). Anything unreadable ("10pm-6am") means the default."""
     if str(text or "").strip().lower() in ("any", "off", "none"):
         return None
     m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", str(text or ""))
@@ -313,10 +312,8 @@ class Agent(str):
     """The User-Agent text, carrying the business's contact separately (`.sender`), which is sent as the
     standard From: header.
 
-    the region of Example City's firewall holds, without answering, any request whose User-Agent has an e-mail
-    address or a web address in it ("contact: office@example.com", "office@example.com" and
-    "+https://example.com" all timed out; the same request without them answered in 0.4 s, and with the address
-    in From: in 0.2 s). So the address never goes in the User-Agent."""
+    Some firewalls hold, without answering, any request whose User-Agent has an email address or a web address in it,
+    so the address never goes there."""
     sender = None
 
 

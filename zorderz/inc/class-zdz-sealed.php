@@ -16,6 +16,7 @@
  *                               code); refusals are logged once per person, code and reason every 10 minutes.
  *   why_not( $id, $uid )        '' when $uid may open it now, else the reason. Never opens anything.
  *   info( $id, $uid )           kind, scope, date, may_open: what a screen shows beside "Show code". Never the code.
+ *   show_script()               puts the "Show code" script on the page of an app that lists codes.
  *   log( $id )                  the openings and refusals (who, when, basis). Admin screens only.
  *
  * Who may open: the admin tier always; the shared device and Demo Mode never; anyone else only when the app that keeps
@@ -39,13 +40,14 @@
  * (fail closed). A lock's last way out, accept_current_key(), is an administrator typing ACCEPT on Gate code key: it
  * records the check under today's key and changes no key.
  *
- * The reader. A code has at least 3 digits and at most 16 characters (so "gate 2 hung", "door 3 of 5" and "Code 4
- * Pools" stay words); a written code of 3 or more digits is taken alone ("gate code 4821 2 hours" seals 4821, never
+ * The reader. A code has at least 3 digits and at most 16 characters (so "gate 2 hung" and "door 3 of 5" stay
+ * words); a written code of 3 or more digits is taken alone ("gate code 4821 2 hours" seals 4821, never
  * 48212) unless a bare hyphen joins the next group ("555-0142"); "for" / "to" count as digits only beside spoken
- * numbers, so "code is 8 to 5" stays words; "zip code 12345", "building code 2022", "fire code 4904" are never codes;
+ * numbers, so "code is 8 to 5" stays words; "zip code 12345", "building code 2022", "dress code 1200" are never codes;
  * and "Gate 1450 Oak St" is a house number. Look-alike characters are read plainly first (a non-breaking space,
- * full-width digits, an en dash, curly quotes), a code word may be joined to "code" ("gatecode 1234", "codeis4821"), a
- * few words may stand between ("Gate code for the Smith house is 4821"), and every further code right after one is cut
+ * full-width digits, an en dash, curly quotes), a kind word with two letters swapped is read as the word (unswap()), a
+ * code word may be joined to "code" ("gatecode 1234", "codeis4821"), a few words may stand between ("Gate code for the
+ * Example house is 4821"), and every further code right after one is cut
  * too ("4821 or 4822", "4821/4822", "Gate codes: 4821, 9911", "1234 5678"), each as a code of its own. What it reads:
  *   - a kind and a code word, spoken digits, teens and tens ("the gate code is 4 5 6 7, pound", "code for the gate is
  *     2468", "the code is 4567 for the gate", "Gate code # 1984", "lockbox number 1972", "Lockbox: L1984", "buzz 112");
@@ -55,7 +57,7 @@
  *     weaker words only with a connector (BARE_WEAK: "pool is 4321") or a pressed mark (BARE_MARK: "Front entrance
  *     #5160"); "GC 4821", "LB: 5521" (6b); a kind or code word, any words, then "is" or ":" (6c): "code for 2214
  *     Maple is 4170", "lockbox for residence: 4821" -- unless the words are about the thing ("Gate repair is 450",
- *     "Pool enclosure is 4500"); "changed it from 6199 to 6250" (6d); Spanish (6e); a call box's directory number
+ *     "Gate hinges are 1450"); "changed it from 6199 to 6250" (6d); Spanish (6e); a call box's directory number
  *     (6f: "Directory 117", "call box #45"); a code with its pound key anywhere (6g: "then 2208#");
  *   - the code first (rule 7): "8034 is the gate", "two five oh one for the gate code", "4 3 9 9 -- side gate";
  *   - a verb (rule 8): "enter 4821 at the gate", "punch in 8361#", "got in with 6464", "Dial 0384" after a sentence
@@ -66,20 +68,20 @@
  *     a full stop, "the", "is", "to", "from";
  *   - the weighed reading (rule 9, WEIGH / THRESHOLD) for what no rule names: each remaining number is scored on the
  *     words around it, for (gate, lockbox, code, enter, "4-digit", "to get in", "didn't work", a # after it) and against
- *     (a door or product word, price, estimate) -- "Keypad on the left, 1006", "…the gate code on the invoice? It's 6011";
+ *     (one of the trade's words, price, estimate) -- "Keypad on the left, 1006", "…the gate code on the invoice? It's 6011";
  *   - the same code again in its sentence, or alone in a later line within 300 bytes ("yeah that's what she said, 0007");
- *   - never a code (not_a_code(), every rule): a door size ("patio door #3080", "French door no. 6080", "3068 LH"),
- *     a fraction ("46 1/4"), a unit or money after or before it ("1450 sq ft", "$1,240", "12x24", "220v"), a time
+ *   - never a code (not_a_code(), every rule): one of the business's own numbers that are sizes, beside a building word
+ *     ("shelf 1218": SIZE_NUMBERS_OPT), a fraction ("10 1/2"), a unit or money after or before it ("1450 sq ft", "$1,240", "12x24", "220v"), a time
  *     ("meet at the gate 0930", "what time…" / "1015"), "not a code", the unit's own number, and in the weaker readings
  *     a document, unit, model, phone, card, store, year, postcode, material or street ("estimate #6523", "model 1750",
- *     "304 stainless", "1450 balance due", "ending 4417", "for 2214 Maple", "Gate 1450 Elm Grove").
+ *     "1800 series", "1450 balance due", "ending 4417", "for 2214 Maple", "Gate 1450 Elm Grove").
  * The business adds what only its own region and catalog know: its region's code-book words (REGION_WORDS_OPT), its
  * product and model words (MODEL_WORDS_OPT), its trade's words for things (TRADE_WORDS_OPT, the catalog pack's
- * vocabulary.things, plus the zdz_sealed_trade_words filter), its postcode shape (POSTCODE_OPT) and the house-number-first
- * street words of its region (STREET_FIRST_OPT). Core ships only generic building words; without the business's lists
- * a number is cut a little more often, never less.
+ * vocabulary.things, plus the zdz_sealed_trade_words filter), the numbers its trade writes a size with (SIZE_NUMBERS_OPT),
+ * its postcode shape (POSTCODE_OPT) and the house-number-first street words of its region (STREET_FIRST_OPT). Core knows
+ * general building words; without the business's lists a number is cut a little more often.
  * Kinds: a door read without a code word is filed as a keypad, since an app drops a "door" span whose words lack code /
- * pin / combo / key (a door size). Spans never overlap. Text that is not UTF-8 is read as Windows-1252. Every look is
+ * pin / combo / key (it may be the door's number or size). Spans never overlap. Text that is not UTF-8 is read as Windows-1252. Every look is
  * bounded to a few hundred bytes around the number and taken spans are kept in one mask (50 KB with 5,000 codes:
  * about 120 ms; a 30 KB e-mail: about 35 ms).
  * might_have_code() is the quick check an app may run before find().
@@ -91,9 +93,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zdz-contact-text.php'; // the digits of other scripts
+
 class ZDZ_Sealed {
 
-	const SCHEMA     = 1;
+	const SCHEMA     = 2;
 	const SCHEMA_OPT = 'zdz_sealed_schema';
 
 	const KINDS  = array( 'gate', 'lockbox', 'alarm', 'door', 'keypad' );
@@ -109,7 +113,7 @@ class ZDZ_Sealed {
 		'keypad' => 'keypad', 'key pad' => 'keypad',
 		// more of what a code is called
 		'padlock' => 'lockbox', 'key safe' => 'lockbox', 'keysafe' => 'lockbox', 'supra' => 'lockbox', 'combination' => 'lockbox',
-		'security' => 'alarm', 'alarm panel' => 'alarm', 'intercom' => 'gate', 'gaet' => 'gate', 'passcode' => 'gate',
+		'security' => 'alarm', 'alarm panel' => 'alarm', 'intercom' => 'gate', 'passcode' => 'gate',
 		'pass code' => 'gate', 'door lock' => 'keypad', 'smart lock' => 'keypad', 'gated' => 'gate', 'gated comm' => 'gate', 'gated community' => 'gate', 'gated comm.' => 'gate', 'entrance' => 'gate', 'panel' => 'alarm', 'alm' => 'alarm', 'kpad' => 'keypad', 'k pad' => 'keypad',
 		'pin pad' => 'keypad', 'pinpad' => 'keypad', 'keyless' => 'keypad', 'keyless entry' => 'keypad', 'smart lock' => 'keypad', 'smartlock' => 'keypad',
 		'sm lock' => 'keypad', 'keycode' => 'keypad', 'key code' => 'keypad', 'master lock' => 'lockbox', 'masterlock' => 'lockbox', 'gate lock' => 'gate', 'side lock' => 'gate', 'back lock' => 'gate',
@@ -131,8 +135,13 @@ class ZDZ_Sealed {
 	/* ------------------------------------------------------------------ the tables (once, flagged) */
 
 	public static function maybe_install() {
-		if ( (int) get_option( self::SCHEMA_OPT, 0 ) >= self::SCHEMA ) {
+		$was = (int) get_option( self::SCHEMA_OPT, 0 );
+		if ( $was >= self::SCHEMA ) {
 			return;
+		}
+		if ( 1 === $was && false === get_option( self::SIZE_NUMBERS_OPT, false ) ) { // an updated site keeps its number patterns, in its settings, where it can change them
+			update_option( self::SIZE_NUMBERS_OPT, self::SIZE_NUMBERS_BEFORE, true );
+			self::flush_lists();
 		}
 		global $wpdb;
 		$c = $wpdb->get_charset_collate();
@@ -167,7 +176,7 @@ class ZDZ_Sealed {
 
 	/* ------------------------------------------------------------------ sealing */
 
-	const LOCKED_SAYS = 'Gate codes are locked: the site\'s keys changed. An administrator can unlock them with the printed recovery code (Zorderz -> Gate code key).';
+	const LOCKED_SAYS = 'Gate codes are locked: the site\'s keys changed. An administrator can unlock them with the printed recovery code (Zorderz → Gate code key).';
 	const CHECK_OPT   = 'zdz_sealed_key_check';    // HMAC( CHECK_LABEL, key ), never the key
 	const CHECK_LABEL = 'zdz-sealed key check v1';
 	const SAVED_OPT   = 'zdz_sealed_code_saved';   // "I've written it down": 'Y-m-d H:i:s|uid'
@@ -567,6 +576,34 @@ class ZDZ_Sealed {
 	}
 
 	/**
+	 * Puts "Show code" on the page (assets/js/zdz-sealed-show.js, window.ZDZSealed) for an app that lists what info() gave
+	 * it, once however many ask. Returns its handle, for the app's own script to wait for.
+	 */
+	public static function show_script() {
+		$handle = 'zdz-sealed-show-js';
+		if ( ! wp_script_is( $handle, 'registered' ) ) {
+			$rel   = '/assets/js/zdz-sealed-show.js';
+			$mtime = (int) @filemtime( get_template_directory() . $rel );
+			$ver   = ( defined( 'ZDZ_THEME_VER_FLOOR' ) ? ZDZ_THEME_VER_FLOOR : '1' ) . ( $mtime ? '.' . $mtime : '' );
+			wp_register_script( $handle, get_template_directory_uri() . $rel, wp_script_is( 'zdz-kit-js', 'registered' ) ? array( 'zdz-kit-js' ) : array(), $ver, true );
+			wp_localize_script( $handle, 'zdzSealedText', array(
+				'gate'    => __( 'Show gate code', 'zorderz' ),
+				'lockbox' => __( 'Show lockbox code', 'zorderz' ),
+				'alarm'   => __( 'Show alarm code', 'zorderz' ),
+				'door'    => __( 'Show door code', 'zorderz' ),
+				'keypad'  => __( 'Show keypad code', 'zorderz' ),
+				/* translators: %s: a date */
+				'added'   => __( 'added %s', 'zorderz' ),
+				'opening' => __( 'Opening…', 'zorderz' ),
+				'failed'  => __( 'This code could not be opened.', 'zorderz' ),
+				'reload'  => __( 'The app has not finished loading. Reload it and try again.', 'zorderz' ),
+			) );
+		}
+		wp_enqueue_script( $handle );
+		return $handle;
+	}
+
+	/**
 	 * The code, for an allowed person; null otherwise (refused, no such code, or the site's salts changed). Every
 	 * attempt is logged: an opening with its basis ("admin", or what the owning app said), a refusal as "refused: why".
 	 */
@@ -653,7 +690,7 @@ class ZDZ_Sealed {
 	 * Words that make "code" something other than an access code ("zip code 12345", "building code 2022"). The code
 	 * books of the business's own region are added by not_access_re() (option REGION_WORDS_OPT, filter zdz_sealed_region_words).
 	 */
-	const NOT_ACCESS = '(?:barrier|pool\s+barrier|stain|paint|finish|zip|postal|post|area|country|promo|promotion|promotional|discount|coupon|voucher|referral|invite|invitation|tax|error|status|product|item|sku|part|model|source|qr|bar|dress|color|colour|reference|ref|confirmation|verification|tracking|order|booking|building|fire|electrical|electric|plumbing|mechanical|energy|zoning|municipal|city|county|state|ibc|irc|ifc|nec|ul|ansi|uniform|penal|vehicle|civil|health|safety|labor|labour|morse|cheat|class|auth|authorization|pickup|pick-up|redemption|gift|card|billing|account|item|style|product|tax|ssn)';
+	const NOT_ACCESS = '(?:stain|paint|finish|zip|postal|post|area|country|promo|promotion|promotional|discount|coupon|voucher|referral|invite|invitation|tax|error|status|product|item|sku|part|model|source|qr|bar|dress|color|colour|reference|ref|confirmation|verification|tracking|order|booking|building|fire|electrical|electric|plumbing|mechanical|energy|zoning|municipal|city|county|state|ibc|irc|ifc|nec|ul|ansi|uniform|penal|vehicle|civil|health|safety|labor|labour|morse|cheat|class|auth|authorization|pickup|pick-up|redemption|gift|card|billing|account|item|style|product|tax|ssn)';
 
 	/* ------------------------------------------------------------------ what the business's region and catalog add */
 
@@ -664,7 +701,44 @@ class ZDZ_Sealed {
 	const MODEL_WORDS_OPT = 'zdz_sealed_model_words';
 
 	/**
-	 * Option: the trade's words for things ("gutter guard", "chimney cap"), shared with the ask bar (ZDZ_Ask_Phrases::TRADE_OPT,
+	 * Option: the numbers the business's trade writes a size with, a width and a height run together ("shelf 1218"), with
+	 * the zdz_sealed_size_numbers filter on top. Each row:
+	 *   digits  a pattern the whole number matches
+	 *   after   a word ("shelf"): only a number right after it, in a sentence without a code word. Without it, a number
+	 *           beside a building word or one of the trade's words for things (size_words())
+	 *   pair    a pattern for the second of two such numbers ("1218 and 1224"); none: two numbers say nothing
+	 * Written from the catalog pack's vocabulary.size_numbers. Core ships none: a size cut as a code only hides a size, a
+	 * code let off as a size would show the code.
+	 */
+	const SIZE_NUMBERS_OPT = 'zdz_sealed_size_numbers';
+	const SIZE_NUMBERS_MAX = 20;
+
+	/** Number patterns that versions before 2.2 had built in. An updated site finds them in its settings; a new one starts without. */
+	const SIZE_NUMBERS_BEFORE = array(
+		array( 'digits' => '(?:0[89]|1[0-8])(?:0[78]|10|12)', 'after' => 'garage', 'pair' => '' ),
+		array( 'digits' => '[2-9][0-9][6-9][0-9]', 'after' => '', 'pair' => '[23][0-9][6-9][0-9]' ),
+	);
+
+	/** Size numbers as stored: rows with a pattern that compiles, and with plain words. A row without a pattern is left out. Pure. */
+	public static function clean_size_numbers( $raw ) {
+		$out = array();
+		foreach ( is_array( $raw ) ? $raw : array() as $r ) {
+			$digits = self::safe_pattern( is_array( $r ) ? ( $r['digits'] ?? '' ) : '' );
+			$pair   = self::safe_pattern( is_array( $r ) ? ( $r['pair'] ?? '' ) : '' );
+			$after  = is_array( $r ) && isset( $r['after'] ) && '' !== $r['after'] ? self::clean_words( array( $r['after'] ) ) : array( '' );
+			if ( '' === $digits || ! $after || ( isset( $r['pair'] ) && '' !== $r['pair'] && '' === $pair ) || preg_match( '/' . self::whole( $digits ) . '/D', '' ) ) {
+				continue; // a word or a pattern that cannot be read would let off more than its row says
+			}
+			$out[] = array( 'digits' => $digits, 'after' => $after[0], 'pair' => $pair );
+			if ( count( $out ) >= self::SIZE_NUMBERS_MAX ) {
+				break;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Option: the trade's words for things ("bookshelf", "floor lamp"), shared with the ask bar (ZDZ_Ask_Phrases::TRADE_OPT,
 	 * written from the catalog pack's vocabulary.things), with the zdz_sealed_trade_words filter on top. A number beside
 	 * one of them is a size, a count or a price, as it is beside "door" or "window". Core: none.
 	 */
@@ -677,8 +751,8 @@ class ZDZ_Sealed {
 	 */
 	const STREET_FIRST_OPT = 'zdz_street_first_words';
 
-	/** Street words that come before the name and are common across the United States ("1450 Via Example"). */
-	const STREET_FIRST = array( 'via', 'vía', 'calle', 'camino', 'paseo', 'avenida', 'plaza' );
+	/** Street words many countries write before the street's name ("1450 Via Example", "12 Rue Example"). */
+	const STREET_FIRST = array( 'avenida', 'calle', 'camino', 'carrer', 'paseo', 'piazza', 'plaza', 'rua', 'rue', 'strada', 'via', 'vía', 'viale' );
 
 	/**
 	 * Option: the words a region's street names END with ("Close", "Crescent", "Mews"), on top of the common ones each
@@ -697,16 +771,31 @@ class ZDZ_Sealed {
 	 */
 	const POSTCODE_OPT = 'zdz_sealed_postcode';
 
-	/** @var array|null this request's lists: ['region' => '|a|b' or '', 'model' => pattern or '', 'postcode' => rule or null] */
+	/** @var array|null this request's lists: ['region' => '|a|b' or '', 'model' => pattern or '', 'postcode' => rule or null, 'sizes' => rows] */
 	private static $lists = null;
 
-	/** A list of words from an option and a filter, each made safe to stand in a pattern ('|' joins them). */
+	/** The most bytes of one word list in a pattern. PCRE takes 64 KB for a whole pattern; past that the rule would be off, and a code would show. */
+	const LIST_BYTES = 9000;
+
+	/** The most street words of a region: they stand in patterns too. */
+	const STREET_WORDS_MAX = 300;
+
+	/**
+	 * A list of words from an option and a filter, each made safe to stand in a pattern ('|' joins them), as many as fit: a word
+	 * less only cuts a number a little more often.
+	 */
 	private static function word_list( $opt, $filter ) {
 		$raw = function_exists( 'get_option' ) ? get_option( $opt, array() ) : array();
 		$raw = function_exists( 'apply_filters' ) ? apply_filters( $filter, is_array( $raw ) ? $raw : array() ) : $raw;
 		$out = array();
+		$n   = 0;
 		foreach ( self::clean_words( $raw ) as $w ) {
-			$out[] = str_replace( ' ', '\s+', preg_quote( $w, '/' ) );
+			$w  = str_replace( ' ', '\s+', preg_quote( $w, '/' ) );
+			$n += strlen( $w ) + 10;   // with its bar and its plural
+			if ( $n > self::LIST_BYTES ) {
+				break;
+			}
+			$out[] = $w;
 		}
 		return $out;
 	}
@@ -762,12 +851,14 @@ class ZDZ_Sealed {
 		if ( is_array( $pc ) && '' !== self::safe_pattern( $pc['digits'] ?? '' ) ) {
 			$rule = array( 'digits' => self::whole( self::safe_pattern( $pc['digits'] ) ), 'region' => self::safe_pattern( $pc['region'] ?? '' ) );
 		}
+		$sizes = function_exists( 'get_option' ) ? get_option( self::SIZE_NUMBERS_OPT, array() ) : array();
 		return self::$lists = array(
 			'region'   => $region ? '|' . implode( '|', $region ) : '',
 			'model'    => $model ? '/\b(?:' . implode( '|', $model ) . ')\b\.?\s*(?:#|no\.?|number)?\s*:?\s*$/i' : '',
 			'trade'    => $trade ? '|' . implode( '|', $trade ) : '',
 			'first'    => implode( '|', $first ),
 			'postcode' => $rule,
+			'sizes'    => self::clean_size_numbers( function_exists( 'apply_filters' ) ? apply_filters( 'zdz_sealed_size_numbers', $sizes ) : $sizes ),
 		);
 	}
 
@@ -788,7 +879,7 @@ class ZDZ_Sealed {
 				$out[ $w ] = true;
 			}
 		}
-		return array_map( 'strval', array_keys( $out ) );
+		return array_slice( array_map( 'strval', array_keys( $out ) ), 0, self::STREET_WORDS_MAX );
 	}
 
 	/**
@@ -812,7 +903,7 @@ class ZDZ_Sealed {
 				}
 			}
 		}
-		return array_values( $out );
+		return array_slice( array_values( $out ), 0, self::STREET_WORDS_MAX );
 	}
 
 	/** '' or "|word|word": the trade's words for things (each with its plural), joined onto an alternation. */
@@ -820,7 +911,7 @@ class ZDZ_Sealed {
 		return self::lists()['trade'];
 	}
 
-	/** Does one of the trade's words follow a number ("2 chimney caps", "1450 gutter guards")? Never with no trade words. */
+	/** Does one of the trade's words follow a number ("2 floor lamps", "1450 bookshelves")? Never with no trade words. */
 	private static function trade_after( $after ) {
 		$t = self::trade_alt();
 		return '' !== $t && (bool) preg_match( '/^\s*-?\s*(?:' . substr( $t, 1 ) . ')\b/i', (string) $after );
@@ -859,18 +950,18 @@ class ZDZ_Sealed {
 
 	/**
 	 * A kind word alone may name its code ("lockbox is 6712", "alarm: #5871", "keypad is now #8159",
-	 * "gate eight zero three six pound"). A door alone never does: "door #3080" and "French door no. 6080" are sizes.
+	 * "gate eight zero three six pound"). A door alone never does: the number may be its own, or its size.
 	 */
-	const BARE = '(gated\s+comm(?:unity|\.)?|(?:gate|door|side|back|front|combo|dial|pad)\s+lock|combo\s+lock|smart\s*-?\s*lock|sm\s+lock|keyless|pin\s*-?\s*pad|key\s*-?\s*code|master\s*lock|k\s*-?\s*pad|gate|lock\s*-?\s*bx|lck\s*box|disarm|lock\s*-?\s*box|key\s*-?\s*box|key\s*-?\s*safe|keysafe|key\s*-?\s*pad|combo|padlock|buzz(?:er)?|call\s*-?\s*box|intercom|alarm|supra|passcode|pass\s*code|pin|gaet)';
+	const BARE = '(gated\s+comm(?:unity|\.)?|(?:gate|door|side|back|front|combo|dial|pad)\s+lock|combo\s+lock|smart\s*-?\s*lock|sm\s+lock|keyless|pin\s*-?\s*pad|key\s*-?\s*code|master\s*lock|k\s*-?\s*pad|gate|lock\s*-?\s*bx|lck\s*box|disarm|lock\s*-?\s*box|key\s*-?\s*box|key\s*-?\s*safe|keysafe|key\s*-?\s*pad|combo|padlock|buzz(?:er)?|call\s*-?\s*box|intercom|alarm|supra|passcode|pass\s*code|pin)';
 
 	/** Weaker kind words: a code only with a connector ("pool is 4321", "garage: 2580", "security code"), never "pool 1500". */
 	const BARE_WEAK = '(pool|garage|community|access|gated|alm)';
 
-	/** Words a code may be named by only with a pressed mark ("Front entrance #5160", "entry 7720#"): "Entry: 3068" is a size. */
+	/** Words a code may be named by only with a pressed mark ("Front entrance #5160", "entry 7720#"), never by a colon alone. */
 	const BARE_MARK = '(entry|entrance|security|panel|keyless\s+entry)';
 
-	/** What a number is when it is not a code: units, money, times right after it. */
-	const UNIT_AFTER = '/^(?:\s*(?:x|×|by)\s*\d|\s*["\x{201D}\x{2033}](?![A-Za-z])|\s*\'(?![sd]\b)|\.\d|,\d{3}\b|\s*-?\s*(?:ft|feet|foot|in|inch|inches|mm|cm|sq|sqft|sf|lbs?|gal|gallons|mi|miles|yrs?|years?|am|pm|a\.m|p\.m|hrs?|hours?|mins?|minutes|dollars|bucks|each|ea|total|wide|tall|high|long|deep|watts?|volts?|psi|rpm|sq\.?\s*ft|car|cars|units|pcs|pieces|panels|doors|windows)\b)/iu';
+	/** What a number is when it is not a code: units, money (the sign may stand behind: "140 €", "140,00 kr"), times right after it. */
+	const UNIT_AFTER = '/^(?:\s*(?:x|×|by)\s*\d|(?:[.,]\d\d)?\s*(?:\p{Sc}|(?:kr|zł|kč|lei|chf|eur|usd|gbp)(?![\p{L}\d]))|\s*["\x{201D}\x{2033}](?![A-Za-z])|\s*\'(?![sd]\b)|\.\d|,\d{3}\b|\s*-?\s*(?:ft|feet|foot|in|inch|inches|mm|cm|sq|sqft|sf|lbs?|gal|gallons|mi|miles|yrs?|years?|am|pm|a\.m|p\.m|hrs?|hours?|mins?|minutes|dollars|bucks|each|ea|total|wide|tall|high|long|deep|watts?|volts?|psi|rpm|sq\.?\s*ft|car|cars|units|pcs|pieces|panels|doors|windows)\b)/iu';
 
 	/**
 	 * What a number is when the words just before it say so: money, a document, a unit, a product, a year, a phone.
@@ -879,7 +970,7 @@ class ZDZ_Sealed {
 	const NOT_BEFORE = '/(?:\$\s*|\b(?:estimate|est|invoice|inv|po|p\.o|order|job|lead|quote|quoted|ticket|acct|account|claim|permit|ref|case|unit|apt|apartment|suite|ste|space|lot|bldg|building|model|series|part|sku|item|liftmaster|genie|chamberlain|vista|honeywell|kwikset|schlage|qty|quantity|call|text|phone|cell|tel|ph|fax|mobile|ext|extension|room|rm|st|ave|rd|hwy|highway|route|exit|mile|zip|add|added|charge|charged|labor|labour|price|cost|total|deposit|paid|pay|balance|bid|fee|plus|extra|credit|refund|approved|budget|house|address|delivery|meet|met|store|class|auth|authorization|ending|card|visa|mc|amex|pass|tracking|confirmation|conf|policy|member)\b\.?\s*(?:#|no\.?|number)?\s*:?\s*)$/i';
 
 	/** In the weaker readings, what may follow a number that is not a code: materials, series, money due, a start. */
-	const UNIT_AFTER_WEAK = '/^(?:\s*-?\s*(?:stainless|series|grit|kit|screws?|bolts?|gauge|ga|alloy|aluminum|aluminium|steel|brass|nylon|vinyl|balance|due|paid|deposit|total|labor|labour|install|installed|installation|start|starts|delivery|job|jobs|season|sq|model|watt|amps?|lbs?)\b|\s+as\s+(?:the\s+)?(?:\w+\s+)?(?:width|height|size|length|qty|quantity|price|total)\b|\s*-\s*\d{3,4}\b)/i';
+	const UNIT_AFTER_WEAK = '/^(?:\s*-?\s*(?:series|kit|screws?|bolts?|gauge|ga|aluminum|aluminium|steel|brass|balance|due|paid|deposit|total|labor|labour|install|installed|installation|start|starts|delivery|job|jobs|season|sq|model|watt|amps?|lbs?)\b|\s+as\s+(?:the\s+)?(?:\w+\s+)?(?:width|height|size|length|qty|quantity|price|total)\b|\s*-\s*\d{3,4}\b)/i';
 
 	private static function kind_re() {
 		$w = array_keys( self::KIND_WORDS );
@@ -906,7 +997,7 @@ class ZDZ_Sealed {
 		$map = array();
 		$at  = 0;
 		foreach ( $chars as $ch ) {
-			$rep = self::LOOKALIKE[ $ch ] ?? $ch;
+			$rep = self::LOOKALIKE[ $ch ] ?? ( isset( $ch[1] ) ? ZDZ_Contact_Text::plain_digit( $ch ) : $ch );   // "١٢٣٤" is 1234
 			for ( $i = 0, $n = strlen( $rep ); $i < $n; $i++ ) {
 				$map[] = $at;
 			}
@@ -1022,7 +1113,7 @@ class ZDZ_Sealed {
 				$next = $toks[ $i + 1 ][0] ?? '';
 				if ( in_array( $w, array( 'oh', 'o' ), true ) && ! ( preg_match( '/^[0-9]+$/', $next ) || self::is_spoken( $next ) )
 					&& ! ( 'oh' === $w && self::is_spoken( $toks[ $i - 1 ][0] ?? '' ) && strlen( $out ) === 3 && ! preg_match( '/[^0-9]/', $out ) ) ) {
-					break; // "1234 oh and turf": 1234; but "four four one oh": 4410
+					break; // "1234 oh and the dog": 1234; but "four four one oh": 4410
 				}
 				$out .= (string) self::UNITS[ $w ];
 				$end  = $off + strlen( $raw );
@@ -1046,6 +1137,9 @@ class ZDZ_Sealed {
 	/** A code as typed in a code box: the same reading, from the start. Null when it is not a code. */
 	public static function normalize( $s ) {
 		list( $p ) = self::plain( ' ' . trim( (string) $s ) );
+		if ( preg_match( '/^ ([#*]?\d{1,6}[A-Za-z]\d{0,6}[#*]?)$/', $p, $m ) && preg_match_all( '/\d/', $m[1] ) >= 3 ) {
+			return strtoupper( $m[1] ); // a letter among the digits ("12A45"), as many European door codes have
+		}
 		$r = self::read_code( $p, 0 );
 		return $r ? $r[0] : null;
 	}
@@ -1066,7 +1160,7 @@ class ZDZ_Sealed {
 		if ( preg_match( '/^[ \t]+(?:[NSEW]\.?\s+)?(?:\d+(?:st|nd|rd|th)\b|(?:' . ( '' !== $first ? $first . '|' : '' ) . 'Del|El|La|Las|Los|Mount|Mt\.?)\s+(?:(?:de|del|de\s+la|de\s+las|de\s+los)\s+)?[A-Za-z]|(?:[A-Z][A-Za-z\'\-]*\s+){1,3}' . self::STREET . ')/', $tail ) ) {
 			return true; // "1357 Gate View Dr", "1450 Via Example"
 		}
-		return ! $street_only && (bool) preg_match( '/^[ \t]+(?:[NSEW]\.?\s+)?(?:(?!(?:Door|Gate|Alarm|Lock\w*|Key\w*|Pool|Garage|Codes?|Pin|PIN|Combo|Call|Then|And|Or|Thanks|Thx|Please|Pls|Pound|Star|Hash|OFF|ON|Enter|Press|Use|Front|Back|Side|Alm|GC|LB|Wifi|WiFi|Garage|Note|Also|Use|Just|If|The|For|At|On|In|To|Is|It|Its|Not|NOT|New|Old|Was|Thank|Text|Ring|Park|Turf|Re|Bring|Dog|Dogs|Beware|Leave|See|Ask|Customer|Cust|HOA|Gated|Gave|Got|I|We|She|He|They|Ok|OK|Okay|Yes|No|Lockbox|Keypad|Alarm|Gate)\b)[A-Z][A-Za-z\'\-]*\b(?!\s*[:=]))/', $tail );
+		return ! $street_only && (bool) preg_match( '/^[ \t]+(?:[NSEW]\.?\s+)?(?:(?!(?:Door|Gate|Alarm|Lock\w*|Key\w*|Pool|Garage|Codes?|Pin|PIN|Combo|Call|Then|And|Or|Thanks|Thx|Please|Pls|Pound|Star|Hash|OFF|ON|Enter|Press|Use|Front|Back|Side|Alm|GC|LB|Wifi|WiFi|Garage|Note|Also|Use|Just|If|The|For|At|On|In|To|Is|It|Its|Not|NOT|New|Old|Was|Thank|Text|Ring|Park|Yard|Lawn|Garden|Grass|Turf|Plants?|Trees?|Flowers?|Gravel|Fence|Steps|Re|Bring|Dog|Dogs|Beware|Leave|See|Ask|Customer|Cust|HOA|Gated|Gave|Got|I|We|She|He|They|Ok|OK|Okay|Yes|No|Lockbox|Keypad|Alarm|Gate)\b)[A-Z][A-Za-z\'\-]*\b(?!\s*[:=]))/', $tail );
 	}
 
 	/** The words a street name ends with. */
@@ -1145,7 +1239,7 @@ class ZDZ_Sealed {
 
 	/**
 	 * Is the number at [$start, $end) something other than a code? Money, a unit or a size after it, a
-	 * time, a document or unit number, a product, a phone number, a year, a door size. $weak: only for readings that did
+	 * time, a document or unit number, a product, a phone number, a year, a size. $weak: only for readings that did
 	 * not have a code word right before the number (a kind alone, reverse order, a verb, the weighed reading).
 	 */
 	private static function not_a_code( $text, $start, $end, $code, $weak ) {
@@ -1158,33 +1252,28 @@ class ZDZ_Sealed {
 		$quoted = (bool) preg_match( '/["\'\x{201C}\x{2018}]\s*$/u', $before ) // "4821" is quoted, not 48 inches
 			|| 1 === preg_match_all( '/(?<![\w\'])\'(?=\w)/', $sb ) % 2 || 1 === preg_match_all( '/(?<!\w)["\x{201C}](?=\w)/u', $sb ) % 2; // 'its 7 7 3 1'
 		if ( preg_match( '/\$\s*$/', $before ) || ( ! $quoted && ( preg_match( self::UNIT_AFTER, $after ) || self::trade_after( $after ) ) ) || preg_match( '/^\s*:\d\d/', $after ) ) {
-			return true; // "$1450", "1450 sq ft", "12x24", "96.5", "1,240", "1700 hours", "7:30", "2 chimney caps" (a trade word)
+			return true; // "$1450", "1450 sq ft", "12x24", "96.5", "1,240", "1700 hours", "7:30", "2 floor lamps" (a trade word)
 		}
 		if ( preg_match( '/^[A-Za-z]/', $after ) && preg_match( '/\d$/', substr( (string) $text, $start, $end - $start ) ) ) {
 			return true; // "220v", "4821abc": the number is part of a word
 		}
 		if ( preg_match( '/\(\s*$/', $before ) && preg_match( '/^\s*\)\s*\d{3}[-.\s]\d{4}/', $after ) ) {
-			return true; // "(555) 555-1234": an area code
+			return true; // "(555) 555-0123": an area code
 		}
-		if ( preg_match( '/\bgarage\s*(?:door\s*)?(?:size\s*)?[:#]?\s*$/i', $before ) && preg_match( '/^(?:0[89]|1[0-8])(?:0[78]|10|12)$/', $digits ) && ! preg_match( '/\b(?:code|pin|keypad|key\s*pad|combo)\b/i', self::sentence( $text, $start, $end ) ) ) {
-			return true; // "garage 1607": a garage door 16' x 7'
-		}
-		// a door's size: "patio door #3080", "French door no. 6080", "(1) 3068 patio door", "door 3068 LH" -- a width of
-		// 2'0"-9'11" then a height of 6'0"-9'11" -- unless a code word stands between the door and the number
-		if ( preg_match( '/^[2-9][0-9][6-9][0-9]$/', $digits ) && self::door_size_words( self::sent_before( $text, $start ), $after ) ) {
-			return true;
+		if ( self::is_a_size( $text, $start, $end, $digits, $before, $after ) ) {
+			return true; // one of the numbers the business writes a size with
 		}
 		if ( preg_match( '/^\s*\/\s*\d{1,2}(?!\d)/', $after ) && preg_match( '/(?:^|\D)\d{1,2}$/', substr( (string) $text, $start, $end - $start ) ) ) {
-			return true; // "46 1/4": a measurement
+			return true; // "10 1/2": a measurement
 		}
 		if ( preg_match( '/\b(?:sections?|sec\.?|chapter|table|\xC2\xA7|ibc|irc|ifc|nec|ul|astm|ansi|nfpa|title|r' . self::region_alt() . ')\s*$/i', $before ) || preg_match( '/^[A-Z]?\.\d/', $after ) ) {
-			return true; // "code section R337", "pool barrier code CBC 3109", "706A.2": a code book, not an access code
+			return true; // "section 12.3", "table 1200", "chapter 1100": a book of rules, not an access code
 		}
 		if ( preg_match( '/\b(?:gate|lock\s*box|pool|entry)\s+' . self::STREET . '\s*$/i', $before ) ) {
-			return true; // "Golden Gate Dr 1452": a street with Gate in its name
+			return true; // "Old Gate Dr 1452": a street with Gate in its name
 		}
-		if ( ! preg_match( '/\b(?:gate|lock\s*-?\s*box|keypad|key\s*pad|alarm|garage|pool|call\s*-?\s*box|combo|padlock|pin|passcode)\b/i', $before ) && preg_match( '/^\s+(?:walnut|bronze|white|black|almond|tan|sandstone|beige|gr[ae]y|brown|ivory|clay|adobe|desert|silver|champagne|cream)\b/i', $after ) ) {
-			return true; // "code 1440 walnut": a colour
+		if ( ! preg_match( '/\b(?:gate|lock\s*-?\s*box|keypad|key\s*pad|alarm|garage|pool|call\s*-?\s*box|combo|padlock|pin|passcode)\b/i', $before ) && preg_match( '/^\s+(?:white|black|gr[ae]y|brown|beige|cream|tan|silver)\b/i', $after ) ) {
+			return true; // "code 1440 white": a finish; never "code 1440, red box", so a bright colour stays out of the list
 		}
 		if ( preg_match( '/\bnot\s+(?:a|the|an?\s+access)\s+(?:gate\s+)?code\W*$/i', $before ) || preg_match( '/^[\s\-,]*(?:is\s+)?(?:not|isn\'?t)\s+(?:a|the)\s+(?:gate\s+)?code\b/i', $after ) ) {
 			return true; // "Gate 2490 - not a code, that's the total", "the address, not a code: 1250 Oak St"
@@ -1199,7 +1288,7 @@ class ZDZ_Sealed {
 			return false;
 		}
 		if ( ! $quoted && preg_match( self::UNIT_AFTER_WEAK, $after ) ) {
-			return true; // "304 stainless", "1800 series", "1450 balance due", "1430 start", "3080 as the door width"
+			return true; // "1800 series", "1800 kit", "1450 balance due", "1430 start", "1218 as the width"
 		}
 		if ( preg_match( '/^(?:19|20)\d\d$/', $digits ) && preg_match( '/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*$/i', $before ) ) {
 			return true; // "Oct 2026"
@@ -1234,27 +1323,49 @@ class ZDZ_Sealed {
 	}
 
 	/**
-	 * Door or opening words (or the trade's own words for things) beside a number, with no code word between the door
-	 * word and the number.
+	 * A width and a height written as one number: a number of the business's own list (SIZE_NUMBERS_OPT) where that list
+	 * says it is one. (In the weaker readings a number after "size is", "width:" or "height =" is never a code, list or no
+	 * list: not_a_code().)
 	 */
-	private static function door_size_words( $before, $after ) {
+	private static function is_a_size( $text, $start, $end, $digits, $before, $after ) {
+		foreach ( self::lists()['sizes'] as $s ) {
+			if ( ! preg_match( '/' . self::whole( $s['digits'] ) . '/D', $digits ) ) {
+				continue;
+			}
+			if ( '' === $s['after'] ) {
+				if ( self::size_words( self::sent_before( $text, $start ), $after, $s['pair'] ) ) {
+					return true;
+				}
+			} elseif ( preg_match( '/\b' . str_replace( ' ', '\s+', preg_quote( $s['after'], '/' ) ) . '\s*(?:door\s*)?(?:size\s*)?[:#]?\s*$/i', $before )
+				&& ! preg_match( '/\b(?:code|pin|keypad|key\s*pad|combo)\b/i', self::sentence( $text, $start, $end ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * A word for a part of a building (an entry, a panel, a door) or one of the trade's own words for things beside a number, with
+	 * no code word between the two. $pair: the pattern a second number after "and" matches ("1218 and 1224"), or ''.
+	 */
+	private static function size_words( $before, $after, $pair = '' ) {
 		$t  = self::trade_alt();
 		$tw = '' === $t ? '' : '(?:' . substr( $t, 1 ) . ')';
-		if ( preg_match( '/^\s*(?:-\s*)?(?:[LR]H\b|(?:french|sliding|patio|entry|security|storm' . $t . ')?\s*doors?\b|' . ( '' !== $tw ? $tw . '\b|' : '' ) . 'opening\b|and\s+#?[23][0-9][6-9][0-9]\b)/i', $after ) ) {
+		if ( preg_match( '/^\s*(?:-\s*)?(?:(?:entry' . $t . ')?\s*doors?\b|' . ( '' !== $tw ? $tw . '\b|' : '' ) . 'opening\b' . ( '' === $pair ? '' : '|and\s+#?(?:' . $pair . ')\b' ) . ')/i', $after ) ) {
 			return true;
 		}
 		$sent = preg_split( self::SPLIT, $before );
 		$sent = (string) end( $sent );
-		if ( ! preg_match_all( '/\b(?:doors?|french|sliding|patio|storm|opening|size|rough|entry|entrance|panels?|combination|security|trailer|corners?' . $t . ')\b/i', $sent, $m, PREG_OFFSET_CAPTURE ) ) {
+		if ( ! preg_match_all( '/\b(?:doors?|opening|size|entry|entrance|panels?' . $t . ')\b/i', $sent, $m, PREG_OFFSET_CAPTURE ) ) {
 			return false;
 		}
 		$last = end( $m[0] );
 		$tail = substr( $sent, $last[1] + strlen( $last[0] ) );
-		if ( preg_match( '/^(?:entry|entrance|panels?|combination|security)$/i', $last[0] ) && ( preg_match( '/^\s*#\s*$/', $tail ) || preg_match( '/\b(?:alarm|alm|disarm|arm|codes?|keypad|key\s*pad|gate|community|hoa|guard)\b/i', $sent . ' ' . $after ) ) ) {
-			return false; // "Front entrance #5160", "the panel: 2299 (alarm)": a code; "entry 3068" stays a size
+		if ( preg_match( '/^(?:entry|entrance|panels?)$/i', $last[0] ) && ( preg_match( '/^\s*#\s*$/', $tail ) || preg_match( '/\b(?:alarm|alm|disarm|arm|codes?|keypad|key\s*pad|gate|community|hoa|guard)\b/i', $sent . ' ' . $after ) ) ) {
+			return false; // "Front entrance #5160", "the panel: 2299 (alarm)": a code; "entry 1218" stays a size
 		}
 		$code = '\b(?:codes?|pin|combo|combination|key\s*-?\s*pad|keypad|lock\s*-?\s*box|lockbox|lock|alarm|gate|passcode|call\s*-?\s*box|garage)\b';
-		if ( preg_match( '/' . $code . '[^.;]*\b(?:at|on|by|near|for|of|to|beside|inside|outside)\s+(?:the\s+)?(?:\w+\s+){0,3}(?:doors?|patio' . $t . ')\b\s*(?:is|was|=|:|-|,)\s*$/i', $sent ) ) {
+		if ( preg_match( '/' . $code . '[^.;]*\b(?:at|on|by|near|for|of|to|beside|inside|outside)\s+(?:the\s+)?(?:\w+\s+){0,3}(?:doors?' . $t . ')\b\s*(?:is|was|=|:|-|,)\s*$/i', $sent ) ) {
 			return false; // "the lockbox code at the side door is 4089"
 		}
 		return strlen( $tail ) <= 14 && ! preg_match( '/' . $code . '|digit/i', $tail );
@@ -1269,7 +1380,7 @@ class ZDZ_Sealed {
 		$l = self::sent_before( $text, $at );
 		if ( preg_match_all( '/\b' . $K . '(?![a-z])/i', $l, $m ) ) {
 			$door = (bool) preg_match( '/door\s*-?\s*(?:code|pin|combo|key)/i', $l );
-			foreach ( array_reverse( $m[1] ) as $w ) { // the nearest that is no door ("Lockbox on the patio door 4821": a lockbox)
+			foreach ( array_reverse( $m[1] ) as $w ) { // the nearest that is no door ("Lockbox on the door 4821": a lockbox)
 				if ( 'door' !== self::kind( $w ) || $door ) {
 					return self::kind( $w );
 				}
@@ -1311,6 +1422,30 @@ class ZDZ_Sealed {
 		return $out;
 	}
 
+	/** Kind words read with two of their letters swapped ("gtae", "keyapd", "alram"): long enough that no other word is meant. */
+	const UNSWAP = array( 'gate', 'alarm', 'keypad', 'lockbox' );
+
+	/** $text with those slips written as the word they mean; the first letter is never one of the two. Same length. */
+	private static function unswap( $text ) {
+		static $map = null;
+		if ( null === $map ) {
+			$map = array();
+			foreach ( self::UNSWAP as $w ) {
+				for ( $i = 1, $n = strlen( $w ); $i < $n - 1; $i++ ) {
+					$s = $w;
+					$s[ $i ]     = $w[ $i + 1 ];
+					$s[ $i + 1 ] = $w[ $i ];
+					if ( $s !== $w ) {
+						$map[ $s ] = $w;
+					}
+				}
+			}
+		}
+		return (string) preg_replace_callback( '/\b(?:' . implode( '|', array_keys( $map ) ) . ')/i', static function ( $m ) use ( $map ) {
+			return $map[ strtolower( $m[0] ) ];
+		}, (string) $text );
+	}
+
 	/** Every code in $text: [[start, end, kind, code], ...] in order, never overlapping (offsets in $text). Holds codes. */
 	private static function scan( $text ) {
 		$orig = (string) $text;
@@ -1318,7 +1453,9 @@ class ZDZ_Sealed {
 			return array();
 		}
 		list( $text, $map ) = self::plain( $orig );
-		$text  = self::unscore( $text ); // "gate_code: 4821" (a record's field), same length
+		$text  = self::unswap( self::unscore( $text ) ); // "gate_code: 4821" (a record's field), "gtae 4821": same length
+		// a row of more digits than a code can have (16) is none, and reading it at every place costs its square: blanked, same length
+		$text  = (string) preg_replace_callback( '/[0-9#*]{33,}/', static function ( $m ) { return str_repeat( "\x02", strlen( $m[0] ) ); }, $text );
 		self::$public = self::public_numbers( $text );
 		if ( ! self::has_number( $text ) ) {
 			return array(); // the gate might_have_code() shares: no number, written or spoken, no code
@@ -1365,7 +1502,7 @@ class ZDZ_Sealed {
 				$take( $m[0][1], $m[0][1] + strlen( $m[0][0] ), $m[1][0] );
 			}
 		}
-		// 3. a kind and a code word, a few words, then the code: "Gate code for the Smith house is
+		// 3. a kind and a code word, a few words, then the code: "Gate code for the Example house is
 		//    4821", "the lockbox code at the side door is 5521"
 		if ( preg_match_all( '/\b' . $K . '\s*-?\s*' . $C . '((?:[ \t]+[A-Za-z][A-Za-z\'\-]*){1,6}?)[ \t]*(?:is|was|=|:)(?![a-z])' . $IS . '/i', $text, $mm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $mm as $m ) {
@@ -1412,7 +1549,7 @@ class ZDZ_Sealed {
 				$hash = $r && ( preg_match( '/[#*]$/', $r[0] ) || false !== strpos( $m[2][0], '#' ) );
 				$ctx = 'mark' === $pair[1] && $said && preg_match( '/\b(?:alarm|alm|disarm|arm|security\s+(?:panel|system)|gate|codes?|keypad|community|hoa|guard)\b/i', self::sentence( $text, $m[0][1], $from ) . ' ' . substr( $text, $from, 40 ) );
 				if ( ( 'mark' === $pair[1] && ! $hash && ! $ctx ) || ( true === $pair[1] && ! $said && ! $hash ) ) {
-					continue; // "pool 1500 gallons", "Entry: 3068" -- but "entry 7720#", "Front entrance #5160" are pressed
+					continue; // "pool 1500 gallons", "Entry: 1218" -- but "entry 7720#", "Front entrance #5160" are pressed
 				}
 				$dir = (bool) preg_match( '/^(?:call|intercom|buzz)/i', $m[1][0] );
 				if ( ! $r || self::looks_like_address( $text, $r[1], $dir ) || self::not_a_code( $text, $from, $r[1], $r[0], $dir ? false : true ) ) {
@@ -1434,7 +1571,7 @@ class ZDZ_Sealed {
 		}
 		// 6c. a kind word alone, a few words, then the code: "Lockbox for tomorrow is #6152", "keypad they gave us is 5770",
 		//     "PIN I think is 6510", "Gate as of today is one two one zero star". Not when the words are about the thing
-		//     itself ("gate opener model is 8500", "keypad size is 3068", "gate price was 1450").
+		//     itself ("gate opener model is 8500", "keypad size is 1218", "gate price was 1450").
 		if ( preg_match_all( '/\b(' . substr( self::BARE, 1, -1 ) . '|' . substr( self::BARE_WEAK, 1, -1 ) . '|codes?|combo|pin)(?:\'s|s)?((?:[ \t,()\-\'"]+(?!(?:codes?|combo|pin|passcode)\b)(?:[A-Za-z][A-Za-z\'\-]*\b|\d{1,2}\b|\d{3,6}(?=(?-i)\s+[A-Z][a-z]))){1,14}?)[ \t,)]*(?:(?<![A-Za-z])(?:is|was|' . self::NOW . ')(?![a-z])|[=:])' . $ISN . '/i', $text, $mm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
 			$tr = self::trade_alt();
 			foreach ( $mm as $m ) {
@@ -1442,8 +1579,8 @@ class ZDZ_Sealed {
 					continue; // the clause about the code ended, or the words are about something else
 				}
 				$box = (bool) preg_match( '/^(?:call|intercom|buzz)/i', $m[1][0] ); // "the callbox number for her unit is 214"
-				if ( ! $box && ! preg_match( '/^(?:codes?|combo|pin)$/i', $m[1][0] ) && preg_match( '/,\s*and\b|\b(?:fence|enclosure|latch|closer|panels?|house|address|street|unit|lot|apt|suite|trailer|corner|posts?|hinges?|motor|arm|track|wheel|roller|spring|post|sign|light|lights' . $tr . ')\b/i', $m[2][0] ) ) {
-					continue; // "Pool enclosure is 4500", "Gate hinges are 1450": the words are about the thing, not its code
+				if ( ! $box && ! preg_match( '/^(?:codes?|combo|pin)$/i', $m[1][0] ) && preg_match( '/,\s*and\b|\b(?:fence|cover|latch|closer|panels?|house|address|street|unit|lot|apt|suite|posts?|hinges?|motor|arm|track|wheel|roller|spring|post|sign|light|lights' . $tr . ')\b/i', $m[2][0] ) ) {
+					continue; // "Pool cover is 4500", "Gate hinges are 1450": the words are about the thing, not its code
 				}
 				if ( preg_match( '/\b(?:' . substr( self::BARE, 1, -1 ) . '|' . substr( self::BARE_WEAK, 1, -1 ) . '|door)\W*$/i', $m[2][0] ) && preg_match( '/^[ \t]*[:#=\-]/', substr( $text, $m[2][1] + strlen( $m[2][0] ), 4 ) ) ) {
 					continue; // "Codes - Gate: 3005": the gate names it (rule 6)
@@ -1460,7 +1597,7 @@ class ZDZ_Sealed {
 				$k  = preg_match( '/^(?:codes?|combo|pin)$/i', $m[1][0] ) ? self::near_kind( $text, $m[0][1] + strlen( $m[1][0] ), $from ) : $m[1][0];
 				$at = $m[0][1];
 				if ( preg_match( '/\b' . $K . '\s*-?\s*$/i', substr( $text, max( 0, $at - 30 ), min( 30, $at ) ), $km ) ) {
-					$at -= strlen( $km[0] ); // "Gate code for the Smith house ... is 4821": the whole phrase, from "Gate"
+					$at -= strlen( $km[0] ); // "Gate code for the Example house ... is 4821": the whole phrase, from "Gate"
 					$k   = $km[1];
 				}
 				$add( preg_match( '/\d/', $m[2][0] ) ? $from : $at, $r[1], $k, $r[0] );
@@ -1474,7 +1611,7 @@ class ZDZ_Sealed {
 				$a = $m[1][1];
 				$b = $a + strlen( $m[1][0] );
 				if ( preg_match( '/(?:\b(?:unit|apt|apartment|suite|ste)\s*#?\s*|#)' . $m[1][0] . '\b/i', substr( $text, 0, $m[0][1] ) . ' ' . substr( $text, $b ) ) ) {
-					continue; // "8836 Example Dr #305 - lobby call box 305": the unit number, on the label anyway
+					continue; // "1200 Example Dr #305 - lobby call box 305": the unit number, on the label anyway
 				}
 				if ( preg_match( '/^dir/i', $m[0][0] ) && ! preg_match( '/\b(?:call\s*-?\s*box|callbox|box|gate|buzz\w*|intercom|lobby|unit|apt|code|dial|ring|press|hit|then)\b/i', self::sentence( $text, $m[0][1], $b ) ) ) {
 					continue; // "Price list directory 2024 edition"
@@ -1501,7 +1638,7 @@ class ZDZ_Sealed {
 			}
 		}
 		// 6e. Spanish: "el código es 4821", "Código del portón: 4821", "clave de la puerta 4821", "el portón: 5 8 2 0",
-		//     "la del portón es 1358", "marque 1203 en el intercomunicador"
+		//     "la del portón es 1358", "marque 1358 en el intercomunicador"
 		if ( preg_match_all( '/\b(?:(?:la|el)\s+(?:del?\s+(?:la\s+)?)?)?(port(?:o|\xC3\xB3)n|caja|candado|alarma|intercomunicador)\s*(?:es|:|#|=)?\s*(?=\d)|\b(?:marque|marca|marcar|presione|presiona|ingrese|ingresa|teclee|teclea|pon|ponga)\s+(?:el\s+)?/i', $text, $mm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $mm as $m ) {
 				$from = $m[0][1] + strlen( $m[0][0] );
@@ -1551,7 +1688,7 @@ class ZDZ_Sealed {
 		}
 		// 7. the code first: "8034 is the gate", "2147 for the front gate", "1852# is the gate code", "7586# for the keypad",
 		//    "4821 is the code"; only the number is cut ("[gate code sealed] for the front gate"). Never "1450 for the gate
-		//    hinges" (a price), "3068 for the front door" (a size), nor a number before one of the trade's words.
+		//    hinges" (a price), "1218 for the shelf" (a size), nor a number before one of the trade's words.
 		$KR = '(?:gate|entrance|lock\s*-?\s*box|key\s*-?\s*box|key\s*-?\s*safe|key\s*-?\s*pad|keypad|alarm|call\s*-?\s*box|buzzer|intercom|padlock|combo|garage(?:\s+(?:code|keypad|door\s+code))?|door\s+(?:code|keypad|pin)|codes?|pin|passcode)';
 		$NUM = '(?<![\w$.,])((?:[A-Za-z]?\d{3,}[0-9#*]*)|(?:(?:\d{1,2}|' . self::SPOKEN_RE . ')(?:[\s.,\-]+(?:\d{1,2}|' . self::SPOKEN_RE . ')){2,15}(?![\s.,\-]+(?:\d|' . self::SPOKEN_RE . '))(?:[\s,]+(?:pound|star|hash))?))';
 		if ( preg_match_all( '/' . $NUM . '\s*(?:is\s+(?:the\s+|our\s+|their\s+|for\s+the\s+)?|=\s*(?:the\s+)?|-+\s*|for\s+(?:the\s+)?|at\s+(?:the\s+)?|on\s+(?:the\s+)?|to\s+(?:open\s+)?(?:the\s+)?|opens\s+(?:the\s+)?|works\s+(?:for|on|at)\s+(?:the\s+)?|gets\s+(?:you|us|them)\s+(?:in(?:to)?|through|thru)\s+(?:the\s+)?|then\s+(?:#|\*|pound|star)\s+(?:at|on|for)\s+(?:the\s+)?)(?:(?:front|back|side|main|rear|community|hoa|pool|outer|inner|walk|pedestrian|vehicle|car|new|old|first|second|other)\s+)*' . $KR . '(?:\s+code)?(?![a-z])(?!\s*(?:doors?|install|installation|repair|opener|motor|hardware|latch|hinges?|posts?|panels?|kit|price|quote|estimate|work|job|side' . self::trade_alt() . '))/i', $text, $mm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
@@ -1608,7 +1745,7 @@ class ZDZ_Sealed {
 						continue;
 					}
 					$seen++;
-					if ( preg_match( '/\b(?:cod|codes?|combo|combination|gate|gaet|lock\s*-?\s*b(?:o)?x|lockbx|lockbox|key\s*-?\s*box|keypad|key\s*pad|alarm|pin|passcode|padlock|clave|c(?:o|\xC3\xB3)digo|port(?:o|\xC3\xB3)n|to\s+what|which\s+one|cu(?:a|\xC3\xA1)l)\b/i', $lines[ $j ] ) ) {
+					if ( preg_match( '/\b(?:cod|codes?|combo|combination|gate|lock\s*-?\s*b(?:o)?x|lockbx|lockbox|key\s*-?\s*box|keypad|key\s*pad|alarm|pin|passcode|padlock|clave|c(?:o|\xC3\xB3)digo|port(?:o|\xC3\xB3)n|to\s+what|which\s+one|cu(?:a|\xC3\xA1)l)\b/i', $lines[ $j ] ) ) {
 						$asked = $lines[ $j ];
 						break;
 					}
@@ -1623,6 +1760,10 @@ class ZDZ_Sealed {
 				$k = preg_match_all( '/\b' . $K . '(?![a-z])/i', $asked, $km ) ? self::kind( end( $km[1] ) ) : 'gate';
 				$add( $from, $r[1], 'door' === $k ? 'keypad' : $k, $r[0] );
 			}
+		}
+		// 8b. other languages, and the business's own words (ZDZ_Access_Words)
+		foreach ( class_exists( 'ZDZ_Access_Words' ) ? ZDZ_Access_Words::find( $text ) : array() as $h ) {
+			$hits[] = array( $h[0], $h[1], self::kind( $h[2] ), $h[3] );
 		}
 		// earliest first, then the longest; drop anything overlapping a span already taken
 		usort( $hits, function ( $a, $b ) { return $a[0] === $b[0] ? ( $b[1] <=> $a[1] ) : ( $a[0] <=> $b[0] ); } );
@@ -1725,7 +1866,7 @@ class ZDZ_Sealed {
 			if ( 1 === substr_count( $span, '"' ) % 2 && '"' === substr( $text, $h[1], 1 ) ) {
 				$h[1]++;
 			}
-			// an app drops a "door" span whose words lack code / pin / combo / key (a door size): a code read
+			// an app drops a "door" span whose words lack code / pin / combo / key: a code read
 			// without those words ("Door: 3006", "garage is 4821") is filed as a keypad, so it is never dropped
 			if ( 'door' === $h[2] && ! preg_match( '/code|pin|combo|key/i', substr( $text, $h[0], $h[1] - $h[0] ) ) ) {
 				$h[2] = 'keypad';
@@ -1758,8 +1899,7 @@ class ZDZ_Sealed {
 	/**
 	 * The weights of the weighed reading. Each is [pattern, weight, side] where side is 'L' (the words
 	 * before the number, same sentence, nearer counts more), 'R' (after it, same sentence), or 'S' (anywhere in the
-	 * sentence). Tuned on a corpus of phrasings weighted by how often each occurs and what a mistake costs. A number
-	 * scoring THRESHOLD or more is a code. %T% stands where the trade's own words for things join a list (weigh()).
+	 * sentence). A number scoring THRESHOLD or more is a code. %T% stands where the trade's own words for things join a list (weigh()).
 	 */
 	const WEIGH = array(
 		array( '/\b(?:lock\s*-?\s*box|key\s*-?\s*(?:box|safe|pad)|keypad|k\s*-?\s*pad|pin\s*-?\s*pad|keyless|smart\s*-?\s*lock|padlock|combo|combination|passcode|supra)\b/i', 3.0, 'L' ),
@@ -1782,7 +1922,7 @@ class ZDZ_Sealed {
 		array( '/^\W{0,3}(?:to\s+get\s+in|gets?\s+(?:you|us)\s+(?:in|through)|to\s+open\s+(?:it|the))\b/i', 1.5, 'R' ),
 		array( '/^\W{0,3}(?:no\s+longer\s+works|doesn\'?t\s+work|does\s+not\s+work|didn\'?t\s+work|won\'?t\s+work|isn\'?t\s+working|not\s+working|stopped\s+working|is\s+(?:the\s+)?old\s+(?:one|code))\b/i', 3.0, 'R' ),
 		array( '/^[^.;]{0,20}\b(?:gate|lock\s*-?\s*box|keypad|key\s*pad|alarm|codes?|call\s*-?\s*box)\b/i', 1.0, 'R' ),
-		array( '/\b(?:french|sliding|patio|install(?:ed)?%T%)\b/i', -2.0, 'S' ),
+		array( '/\b(?:install(?:ed)?%T%)\b/i', -2.0, 'S' ),
 		array( '/\b(?:price|total|deposit|paid|balance|cost|estimate|invoice|qty|width|height|measure)\b/i', -2.0, 'S' ),
 	);
 	const THRESHOLD = 3.0;
@@ -1841,7 +1981,7 @@ class ZDZ_Sealed {
 			$near = (bool) preg_match( '/\b(?:lock\s*-?\s*box|key\s*-?\s*(?:box|safe)|keysafe|key\s*-?\s*pad|keypad|padlock|combo|pin\s*-?\s*pad|smart\s*-?\s*lock|alarm|call\s*-?\s*box)\b[^.;]{0,70}$/i', (string) $left );
 			foreach ( $weigh as $w ) {
 				if ( $w[1] < 0 && 'S' === $w[2] && $near && ! preg_match( '/price|total|deposit|paid|balance|cost|estimate|invoice|qty|width|height|measure/i', $w[0] ) ) {
-					continue; // "Lockbox on the patio door 4821": the door is where the box is
+					continue; // "Lockbox by the bookshelf 4821": the thing is where the box is
 				}
 				if ( 'L' === $w[2] ) {
 					if ( preg_match_all( $w[0], (string) $left, $hm, PREG_OFFSET_CAPTURE ) ) {
@@ -1892,6 +2032,9 @@ class ZDZ_Sealed {
 			return true; // a digit in the raw text is a digit in the plain text too
 		}
 		if ( preg_match( '/[\x80-\xff]/', $text ) ) {
+			if ( preg_match( '/\p{Nd}/u', $text ) ) {
+				return true;   // a digit of another script (plain())
+			}
 			$text = function_exists( 'mb_check_encoding' ) && mb_check_encoding( $text, 'UTF-8' ) ? strtr( $text, self::LOOKALIKE ) : self::plain( $text )[0];
 		}
 		return self::has_number( self::unscore( $text ) );

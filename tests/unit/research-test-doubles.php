@@ -4,7 +4,7 @@
  * and the Ai ledger's, and a fixture that sets up a site where research can run (the feature on, an Ai budget, a
  * model, a workspace, an administrator who may run it) with a scripted Ai and a clock the test moves.
  *
- * Neutral data only. Not a test file itself (no *Test.php suffix).
+ * Not a test file itself (no *Test.php suffix).
  *
  * @package Zorderz\Tests
  */
@@ -44,7 +44,7 @@ $zrs_root = dirname( __DIR__, 2 );
 foreach ( array( 'capabilities', 'ask-context', 'privacy-view', 'staging-guard', 'page-fetch', 'step-runner' ) as $zrs_f ) {
 	require_once $zrs_root . '/zorderz/inc/class-zdz-' . $zrs_f . '.php';
 }
-foreach ( array( 'markers', 'allowance', 'llm-client', 'pseudonym-route', 'db', 'mail-compose', 'email-turn', 'company-facts', 'prompt-builder',
+foreach ( array( 'markers', 'allowance', 'llm-client', 'pseudonym-route', 'db', 'mail-compose', 'identity', 'email-turn', 'company-facts', 'prompt-builder',
 	'web-vetting', 'research-settings', 'research-store', 'research-activity', 'research-gate', 'research-tools', 'research', 'research-rest' ) as $zrs_f ) {
 	require_once $zrs_root . '/zorderz-apps/apps/analytics/includes/class-zana-' . $zrs_f . '.php';
 }

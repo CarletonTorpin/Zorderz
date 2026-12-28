@@ -16,8 +16,6 @@
  *     by REST, or hands the account a sign-in route;
  *   - a refusal says one word from a fixed list, never anything the request wrote.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -40,7 +38,7 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 		'new_id', 'new_name', 'scheme', 'scheme_id', 'subtype', 'zdz_bp', 'zdz_bp_action', 'zdz_brand', 'zdz_bug_action', 'zdz_bug_id', 'zdz_new_status',
 		'zdz_cred_managed', 'zdz_docs', 'zdz_embed', 'zdz_ie_action', 'zdz_media', 'zdz_view_as', 'zdz_view_as_user', 'zest_doc', 'zest_inv', 'zib_oauth',
 		'zim_page', 'zjob_form_key', 'zjob_form_map', 'zjob_forms_action', 'zjob_photo', 'zjob_settings_save', 'zjob_solo_operator',
-		'zjob_workers_may_self_schedule', 'zrcpt_from_cutter', 'zsch_conncal_save', 'zsch_oauth', 'zsch_page', 'zsch_settings_save', 'client_id',
+		'zjob_time_rule', 'zsch_conncal_save', 'zsch_oauth', 'zsch_page', 'zsch_settings_save', 'client_id',
 		'client_secret', 'tenant_id', 'default_tz', 'sync_enabled', 'cc_conflict_policy', 'cc_enabled', 'cc_google_client_id', 'cc_google_secret',
 		'cc_ms_client_id', 'cc_ms_secret', 'cc_work_domains', 'magic-login', 'magic_login_token', 'token', 'user_id', 'log', 'pwd', 'key', 'login',
 		'redirect_to', 'plugin', 'slug', 'tab', 'mode', '_method', '_wpnonce', '_wp_http_referer', 'submit', 'rest_route', 'cb', 't', 's', 'doing_wp_cron',
@@ -93,8 +91,9 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 	/* ── the lists ───────────────────────────────────────────────────────────── */
 
 	public function test_every_action_has_a_row_and_the_rows_are_exactly_these(): void {
-		$all  = ZDZ_Test_Kpv_Request::all();
+		$all  = array_merge( ZDZ_Test_Kpv_Request::all(), ZDZ_Privacy_View::ASK_AJAX );
 		$rows = ZDZ_Privacy_View::AJAX_KEYS;
+		$GLOBALS['zdz_test_options'][ ZDZ_Privacy_Asks::SCHEMA_OPTION ] = 1;   // (the asks' table is there)
 		$this->assertSame( array(), array_values( array_diff( $all, array_keys( $rows ) ) ), 'every action the account may run has a row' );
 		$this->assertSame( array(), array_values( array_diff( array_keys( $rows ), $all ) ), 'and no row is for an action it may not run' );
 		foreach ( $all as $action ) {
@@ -108,15 +107,17 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 			'zana_list_memories'         => array(),
 			'zana_cancel_pending_action' => array( 'id', 'session_id' ),
 			'zana_refresh_nonce'         => array(),
-			'zdz_jobs_projects_list'     => array( 'view' ),
+			'zdz_jobs_projects_list'     => array( 'view', 'stage', 'kind', 'offset' ),
 			'zdz_jobs_project_detail'    => array( 'project_id' ),
 			'zdz_fresh_nonce'            => array(),
 			'zana_confirm_zim_dm'        => array( 'id', 'session_id' ),
 			'zim_sidebar'                => array(),
 			'zim_fetch_before'           => array( 'conversation_id', 'before' ),
-			'zim_poll'                   => array( 'conversation_id', 'since' ),
+			'zim_poll'                   => array( 'conversation_id', 'since', 'changed_since' ),
 			'zim_mark_read'              => array( 'conversation_id', 'message_id' ),
-			'zim_post'                   => array( 'conversation_id', 'body', 'attachment_ids', 'share_refs' ),
+			'zim_post'                   => array( 'conversation_id', 'body', 'attachment_ids', 'share_refs', 'since' ),
+			'zdz_pv_ask'                 => array( 'media_id', 'reason' ),
+			'zdz_pv_ask_state'           => array( 'media_id' ),
 		);
 		ksort( $want );
 		ksort( $rows );
@@ -125,7 +126,7 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 		$this->assertSame( array( 'zim_sidebar', 'zim_fetch_before', 'zim_poll' ), ZDZ_Privacy_View::AJAX_GET, 'the only GETs are the messaging app\'s three reads' );
 		$this->assertSame( array( 'rest_route', '_wpnonce' ), ZDZ_Privacy_View::REST_KEYS );
 		$this->assertSame( array( 'action', '_wpnonce', 'redirect_to', 'loggedout', 'reauth', 'interim-login', 'wp_lang' ), ZDZ_Privacy_View::WPLOGIN_KEYS, 'WordPress\'s own keys only' );
-		$this->assertSame( array( '' => array( 'cb' ), 'zdz_media' => array( 'zdz_media', 't', 's', 'v' ) ), ZDZ_Privacy_View::FRONT_KEYS );
+		$this->assertSame( array( '' => array( 'cb' ), 'zdz_media' => array( 'zdz_media', 't', 's', 'v', 'zdz_pva' ), 'zdz_file' => array( 'zdz_file' ), 'version' => array( 'cb' ) ), ZDZ_Privacy_View::FRONT_KEYS, 'a stored file\'s address gives the account only what every visitor gets (FileDoorTest)' );
 		$this->assertSame( array( 'profile.php' => array(), 'admin.php?page=zdz-llm-usage' => array( 'page' ) ), ZDZ_Privacy_View::ALLOWED_SCREENS );
 		$this->assertSame( array( 'sales-analytics', 'projects' ), ZDZ_Privacy_View::ALLOWED_APPS );
 	}
@@ -156,6 +157,9 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 			'zorderz-apps/apps/jobs/assets/js/projects.js',
 			'zorderz-apps/apps/messaging/assets/js/widget.js',
 		);
+		// Asked for by everybody else's page only: the search of the Projects list, which the account's page never sends (it is readOnly there).
+		$others = array( 'zdz_jobs_projects_list' => array( 'q' ) );
+		$this->assertStringContainsString( 'if (q.length < 2 || cfg().readOnly) { return; }', (string) file_get_contents( $root . '/zorderz-apps/apps/jobs/assets/js/projects.js' ) );
 		$seen = array();
 		$miss = array();
 		foreach ( $scripts as $rel ) {
@@ -168,7 +172,7 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 				foreach ( $calls[1] as $object ) {
 					preg_match_all( '/(?:^|[,{\s])([A-Za-z_][A-Za-z0-9_]*)\s*:/', $object, $names );
 					$seen[ $action ] = array_values( array_unique( array_merge( $seen[ $action ] ?? array(), $names[1] ) ) );
-					foreach ( array_diff( $names[1], ZDZ_Privacy_View::ajax_keys( $action ) ) as $extra ) {
+					foreach ( array_diff( $names[1], ZDZ_Privacy_View::ajax_keys( $action ), $others[ $action ] ?? array() ) as $extra ) {
 						$miss[] = $rel . ': ' . $action . ' sends "' . $extra . '", which is not in its row';
 					}
 				}
@@ -179,10 +183,10 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 		$this->assertSame( array( 'message', 'session_id' ), $seen['zana_send_message'] ?? null );
 		$this->assertSame( array( 'session_id' ), $seen['zana_load_session'] ?? null );
 		$this->assertSame( array( 'id', 'session_id' ), $seen['zana_confirm_zim_dm'] ?? null );
-		$this->assertSame( array( 'view' ), $seen['zdz_jobs_projects_list'] ?? null );
+		$this->assertSame( array( 'view', 'q' ), $seen['zdz_jobs_projects_list'] ?? null );
 		$this->assertSame( array( 'project_id' ), $seen['zdz_jobs_project_detail'] ?? null );
-		$this->assertSame( array( 'conversation_id', 'since' ), $seen['zim_poll'] ?? null );
-		$this->assertSame( array( 'conversation_id', 'body', 'attachment_ids', 'share_refs' ), $seen['zim_post'] ?? null );
+		$this->assertSame( array( 'conversation_id', 'since', 'changed_since' ), $seen['zim_poll'] ?? null );
+		$this->assertSame( array( 'conversation_id', 'body', 'attachment_ids', 'share_refs', 'since' ), $seen['zim_post'] ?? null );
 		// the keep-alive is sent with "action" alone
 		$app = (string) file_get_contents( $root . '/zorderz/assets/js/app.js' );
 		$this->assertSame( 1, preg_match( '/function zdzFreshNonce\(\) \{\s*var body = new URLSearchParams\(\);\s*body\.append\(\'action\', \'zdz_fresh_nonce\'\);\s*return fetch\(/', $app ) );
@@ -208,10 +212,12 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 		}
 		$this->assertSame( array(), $bad, 'as a form, alone, as a form with parts; by GET for the messaging app\'s three reads and for no other' );
 		$this->assertSame( '', self::hit( 'ajax', array( 'action' => 'zim_sidebar', 'nonce' => 'a1b2c3d4e5' ) ) );
-		$this->assertSame( '', self::hit( 'ajax', array( 'action' => 'zim_poll', 'nonce' => 'a1b2c3d4e5', 'conversation_id' => '4', 'since' => '120' ) ) );
+		$this->assertSame( '', self::hit( 'ajax', array( 'action' => 'zim_poll', 'nonce' => 'a1b2c3d4e5', 'conversation_id' => '4', 'since' => '120', 'changed_since' => '1798318800' ) ) );
 		$this->assertSame( '', self::hit( 'ajax', array( 'action' => 'zim_fetch_before', 'nonce' => 'a1b2c3d4e5', 'conversation_id' => '4', 'before' => '0' ) ) );
 		$this->assertSame( '', self::hit( 'ajax', array(), array( 'action' => 'zana_refresh_nonce' ) ), 'the chat\'s own keep-alive ("action" alone)' );
 		$this->assertSame( '', self::hit( 'ajax', array(), array( 'action' => 'zdz_jobs_projects_list', 'nonce' => 'n', 'view' => 'all' ) ), 'the Projects list as its script sends it' );
+		$this->assertSame( '', self::hit( 'ajax', array(), array( 'action' => 'zdz_jobs_projects_list', 'nonce' => 'n', 'view' => 'all', 'stage' => 'older', 'kind' => 'service', 'offset' => '20' ) ), 'and the next cards of one section' );
+		$this->assertNotSame( '', self::hit( 'ajax', array(), array( 'action' => 'zdz_jobs_projects_list', 'nonce' => 'n', 'view' => 'all', 'q' => 'Sample' ) ), 'never its search, which would spell out a name' );
 		$this->assertSame( '', self::hit( 'ajax', array(), array( 'action' => 'zana_send_message', 'nonce' => 'n', 'session_id' => '9', 'message' => "A question?\nline two & more = 100% [ok] {\"a\":1}" ) ),
 			'the chat\'s send with any text in the message (it is a value, in the body)' );
 		$this->assertSame( '', self::hit( 'ajax', array(), array( 'action' => 'zim_post', 'nonce' => 'n', 'conversation_id' => '4', 'body' => 'Hello', 'attachment_ids' => array( '3' ), 'share_refs' => array( 'p:1' ) ),
@@ -704,7 +710,7 @@ final class PrivacyViewWholeRequestTest extends TestCase {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-privacy-view.php' );
 		$this->assertSame( 1, substr_count( $src, "add_action( 'after_setup_theme', array( __CLASS__, 'gate' ), PHP_INT_MIN );" ), 'after_setup_theme, first of all: before any init or admin_init handler' );
 		$this->assertSame( 1, preg_match_all( "/add_(?:action|filter)\(\s*'[a-z_]+',\s*array\( __CLASS__, 'gate' \)/", $src ), 'hooked once' );
-		$this->assertSame( 1, substr_count( $src, "add_action( 'admin_init', array( __CLASS__, 'guard_admin' ), 0 );" ), 'the second net on admin_init, first' );
+		$this->assertSame( 1, substr_count( $src, "add_action( 'admin_init', array( __CLASS__, 'guard_admin' ), PHP_INT_MIN );" ), 'the second look on admin_init, before any app\'s own lock there, which may change the request' );
 		$this->assertSame( 1, substr_count( $src, "add_action( 'plugins_loaded', array( __CLASS__, 'early_confirm' ), PHP_INT_MIN );" ), 'the early gate\'s second look: plugins_loaded, first of all' );
 		// anyone else's request is not looked at: the gate returns at once
 		$GLOBALS['zdz_test_current_user'] = ZDZ_Test_Kpv_Request::MEMBER;

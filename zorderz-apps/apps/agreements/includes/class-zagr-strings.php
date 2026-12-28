@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Strings - every word the customer reads that is not in the agreement template, in one place. [CORE defaults]
+ * ZAGR_Strings - every word the customer reads that is not in the agreement template, in one place.
  *
  * The template carries the contract's own words and the legal pack its statutory notices; these are the page's and
  * the emails' words around them: steps, buttons, messages, status. Plain words, Oxford commas. t() returns plain text;
@@ -8,9 +8,11 @@
  * {company} is the business's legal name and {refund} the refund time the legal pack promises, filled in by t()
  * when the caller doesn't.
  *
- * A business may reword any of these (its own steps, its own tone) on the zagr_strings filter: key => words. Words
- * that state the law come from the legal pack instead, so a reworded string can't change what the buyer is told
- * about their rights.
+ * A business may reword any of these (its own steps, its own tone, its own language): option zagr_page_words { key:
+ * words, lang: "es" }, typed on Settings -> Agreements or given by an Identity Pack (document-conventions.yml,
+ * agreements.words); a site's own code still has the last word on the zagr_strings filter. A reworded sentence keeps the
+ * {name} tokens it had. Words that state the law come from the legal pack instead, so a reworded string can't change what
+ * the buyer is told about their rights.
  *
  * @package Zorderz\Agreements
  */
@@ -20,6 +22,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class ZAGR_Strings {
+
+	const OPTION  = 'zagr_page_words';
+	const LONGEST = 600;
 
 	/** @var array|null this request's words */
 	private static $words = null;
@@ -207,6 +212,7 @@ class ZAGR_Strings {
 			'pay_deposit'        => __( 'Deposit', 'zorderz' ),
 			'pay_deposit_due'    => __( 'When you sign your agreement', 'zorderz' ),
 			'pay_final'          => __( 'Final payment', 'zorderz' ),
+			'pay_part'           => __( 'Payment {number}', 'zorderz' ),
 			'pay_final_due'      => __( 'When the work is done', 'zorderz' ),
 			'pay_total'          => __( 'Total', 'zorderz' ),
 			'promise'            => __( 'You will never be asked to pay for work we haven\'t done.', 'zorderz' ),
@@ -307,7 +313,7 @@ class ZAGR_Strings {
 	/** The words, with a business's own wording applied. */
 	private static function words(): array {
 		if ( null === self::$words ) {
-			$w = self::all();
+			$w = array_intersect_key( self::mine(), self::all() ) + self::all();
 			if ( function_exists( 'apply_filters' ) ) {
 				$f = apply_filters( 'zagr_strings', array() );
 				foreach ( is_array( $f ) ? $f : array() as $k => $v ) {
@@ -321,7 +327,84 @@ class ZAGR_Strings {
 		return self::$words;
 	}
 
-	/** Forget the words (after a filter changes, and in the suites). */
+	/** The app's own words, by key (the settings screen lists them). */
+	public static function defaults(): array {
+		return self::all();
+	}
+
+	/** The {name} tokens of a sentence, sorted. */
+	private static function tokens( string $s ): array {
+		preg_match_all( '/\{([a-z_]+)\}/', $s, $m );
+		$t = array_values( array_unique( $m[1] ) );
+		sort( $t );
+		return $t;
+	}
+
+	/**
+	 * A business's own words as the form or a pack gives them, checked: { words, why }. Each sentence is plain text of at
+	 * most LONGEST characters with the tokens of the app's own one, no more and no fewer; `lang` is a language code. why: what
+	 * could not be kept, '' when all of it could.
+	 */
+	public static function check( $v ): array {
+		$all = self::all();
+		$out = array();
+		$why = '';
+		foreach ( is_array( $v ) ? $v : array() as $k => $w ) {
+			$k   = (string) $k;
+			$w   = is_scalar( $w ) && ! is_bool( $w ) ? trim( (string) preg_replace( '/[\p{Cc}\p{Cf}\s]+/u', ' ', (string) $w ) ) : '';
+			$bad = '';
+			if ( '' === $w || ( $all[ $k ] ?? null ) === $w ) {
+				continue;   // the app's own
+			}
+			if ( 'lang' === $k ) {
+				$w   = str_replace( '_', '-', $w );
+				$bad = 1 === preg_match( '/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\z/', $w ) ? '' : __( 'The language of the words is a code such as es or pt-BR.', 'zorderz' );
+			} elseif ( ! isset( $all[ $k ] ) ) {
+				/* translators: %s: a key of an Identity Pack */
+				$bad = sprintf( __( 'There are no words "%s" on the agreement page.', 'zorderz' ), $k );
+			} elseif ( ( function_exists( 'mb_strlen' ) ? mb_strlen( $w ) : strlen( $w ) ) > self::LONGEST ) {
+				/* translators: 1: a sentence, 2: a number of characters */
+				$bad = sprintf( __( 'What stands for "%1$s" has at most %2$d characters.', 'zorderz' ), $all[ $k ], self::LONGEST );
+			} elseif ( self::tokens( $w ) !== self::tokens( $all[ $k ] ) ) {
+				/* translators: %s: a sentence of the app */
+				$bad = sprintf( __( 'What stands for "%s" needs the same words in curly brackets as that sentence, and no others.', 'zorderz' ), $all[ $k ] );
+			}
+			if ( '' === $bad ) {
+				$out[ $k ] = $w;
+			} elseif ( '' === $why ) {
+				$why = $bad;
+			}
+		}
+		return array( 'words' => $out, 'why' => $why );
+	}
+
+	/** The business's own words: key => words (and lang); [] until it has some. */
+	public static function mine(): array {
+		return self::check( function_exists( 'get_option' ) ? get_option( self::OPTION, array() ) : array() )['words'];
+	}
+
+	/**
+	 * The language the page's words are in, as a browser reads it: with words of the business's own, the one they were said
+	 * to be in, else the Business Profile's; else the site's where the app's words are translated into it, else "en". The
+	 * agreement's own text is in its template's language, which the page marks where it is another.
+	 */
+	public static function lang(): string {
+		$mine = self::mine();
+		if ( isset( $mine['lang'] ) ) {
+			return $mine['lang'];
+		}
+		$site = str_replace( '_', '-', function_exists( 'get_locale' ) ? (string) get_locale() : 'en' );
+		$l    = 'en';
+		if ( $mine ) {
+			$own = class_exists( 'ZDZ_Business_Profile' ) ? str_replace( '_', '-', (string) ZDZ_Business_Profile::get( 'locale.locale', '' ) ) : '';
+			$l   = '' !== $own ? $own : $site;
+		} elseif ( 'Your Agreement' !== self::all()['h1'] ) {
+			$l = $site;
+		}
+		return 1 === preg_match( '/^([A-Za-z]{2,3})(?:-[A-Za-z0-9]{2,8})*\z/', $l, $m ) && 'en' !== strtolower( $m[1] ) ? $l : 'en';
+	}
+
+	/** Forget the words (after a filter changes, and in the tests). */
 	public static function forget(): void {
 		self::$words = null;
 	}
@@ -365,7 +448,7 @@ class ZAGR_Strings {
 		return isset( self::words()[ $key ] );
 	}
 
-	/** Every key, for the suites (no message may be missing). */
+	/** Every key, for the tests (no message may be missing). */
 	public static function keys(): array {
 		return array_keys( self::all() );
 	}

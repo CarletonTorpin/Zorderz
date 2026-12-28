@@ -209,6 +209,7 @@ class ZHR_Time {
 			'note_location' => false,  // while clocked in, note where the phone is when the app is used (only if already allowed)
 			'everyone'      => false,  // every staff role holds Hours (a per-person deny in User Management still wins)
 			'crew_leads'    => false,  // a crew lead may read their crew's hours (as the person sees them; never change them)
+			'home_hours'    => false,  // the home screen's work hours are these days, for people without their own
 			'remind_at'     => '',     // a clock still running at this time (site time) gets one notice; '' = no reminder
 			'meals'         => ZHR_Rules::clean_meals( array() ),
 			'overtime'      => ZHR_Rules::clean_overtime( array() ),
@@ -248,7 +249,7 @@ class ZHR_Time {
 				$out['days'][ $d ] = $cur;
 			}
 		}
-		foreach ( array( 'ask_location', 'note_location', 'everyone', 'crew_leads' ) as $k ) {
+		foreach ( array( 'ask_location', 'note_location', 'everyone', 'crew_leads', 'home_hours' ) as $k ) {
 			if ( array_key_exists( $k, $in ) ) {
 				$out[ $k ] = self::truthy( $in[ $k ] );
 			}
@@ -305,6 +306,29 @@ class ZHR_Time {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The standard week as the home screen's work hours, { days: ISO numbers, start, end }: its days, from the earliest start
+	 * to the latest end. null when the business has not ticked it, or has no standard hours. PURE.
+	 */
+	public static function home_hours( $settings ) {
+		if ( empty( $settings['home_hours'] ) ) {
+			return null;
+		}
+		$days = array();
+		$from = array();
+		$to   = array();
+		foreach ( (array) ( $settings['days'] ?? array() ) as $d => $row ) {
+			$s = self::hm_to_min( $row['start'] ?? '' );
+			$e = self::hm_to_min( $row['end'] ?? '' );
+			if ( ! empty( $row['on'] ) && null !== $s && null !== $e ) {
+				$days[] = (int) $d;
+				$from[] = $s;
+				$to[]   = $e;
+			}
+		}
+		return $days ? array( 'days' => $days, 'start' => self::min_to_hm( min( $from ) ), 'end' => self::min_to_hm( max( $to ) ) ) : null;
 	}
 
 	/** The standard day for $date: ['off' => bool, 'start' => 'HH:MM', 'end' => 'HH:MM', 'minutes' => paid minutes]. */
@@ -558,7 +582,7 @@ class ZHR_Time {
 			case 'ok':      return sprintf( __( 'Meal %1$d: %2$s, %3$d min', 'zorderz' ), $no, $at, (int) $m['minutes'] );
 			/* translators: %d: meal number */
 			case 'waived':  return sprintf( __( 'Meal %d: waived (signed waiver)', 'zorderz' ), $no );
-			/* translators: 1: meal number, 2: time, 3: an hour such as "the 5th hour" */
+			/* translators: 1: meal number, 2: time, 3: an hour such as "the 4th hour" */
 			case 'late':    return sprintf( __( 'Meal %1$d: late (%2$s, after %3$s)', 'zorderz' ), $no, $at, $aft );
 			/* translators: 1: meal number, 2: minutes, 3: time */
 			case 'short':   return sprintf( __( 'Meal %1$d: short (%2$d min at %3$s)', 'zorderz' ), $no, (int) $m['minutes'], $at );
@@ -603,7 +627,7 @@ class ZHR_Time {
 	 * Check one proposed entry. $in: ['date','start','end','note'] (end may be '' only when $ctx['allow_open']).
 	 * $ctx: now_ts, is_admin, edit_from, others (this person's other live entries: id, start_at, end_at), allow_open.
 	 * Returns ['ok' => bool, 'entry' => clean | null, 'problems' => [ [code, sentence], ... ]].
-	 * An end at or before the start runs past midnight into the next day (a night shift), up to 16 hours.
+	 * An end before the start runs past midnight into the next day (a night shift), up to 16 hours.
 	 */
 	public static function check_entry( array $in, array $ctx ) {
 		$problems = array();
@@ -630,6 +654,9 @@ class ZHR_Time {
 		$end_at   = null;
 		$minutes  = 0;
 		if ( null !== $e ) {
+			if ( $e === $s ) {
+				return self::bad( 'span', __( 'The start and the end are the same time. Set when it ended.', 'zorderz' ) );
+			}
 			$end_date = $e > $s ? $date : self::add_days( $date, 1 );
 			$end_at   = $end_date . ' ' . self::min_to_hm( $e ) . ':00';
 			$minutes  = self::minutes( $start_at, $end_at );
@@ -689,7 +716,7 @@ class ZHR_Time {
 
 	public static function clean_note( $s ) {
 		$s = preg_replace( '/[\x00-\x1F\x7F]+/u', ' ', (string) $s );
-		$s = trim( preg_replace( '/\s+/u', ' ', strip_tags( (string) $s ) ) );
+		$s = trim( preg_replace( '/\s+/u', ' ', strip_tags( sanitize_text_field( (string) $s ) ) ) );   // "<36 in" is no tag (ZDZ_Plain_Text)
 		return self::cut( $s, self::NOTE_MAX );
 	}
 
@@ -1078,22 +1105,14 @@ class ZHR_Time {
 			$loc( $e['start_lat'] ?? null, $e['start_lng'] ?? null ),
 			$loc( $e['end_lat'] ?? null, $e['end_lng'] ?? null ),
 			/* translators: 1: number of changes, 2: when the last one was made */
-			( is_array( $hist ) && $hist ? sprintf( __( '%1$d change(s), last %2$s', 'zorderz' ), count( $hist ), (string) ( end( $hist )['at'] ?? '' ) ) : '' )
+			( is_array( $hist ) && $hist ? sprintf( __( 'changes: %1$d, last %2$s', 'zorderz' ), count( $hist ), (string) ( end( $hist )['at'] ?? '' ) ) : '' )
 				. ( '' !== $set ? ( $hist ? '; ' : '' ) . $set : '' ),
 			(string) ( $e['created_at'] ?? '' ),
 		);
 	}
 
-	/** RFC 4180 with a guard against spreadsheet formulas (a cell starting = + - @ is prefixed with '). */
+	/** One row of a file for a spreadsheet, safe from formulas (ZDZ_Csv). */
 	public static function csv_line( array $cells ) {
-		$out = array();
-		foreach ( $cells as $c ) {
-			$c = (string) $c;
-			if ( '' !== $c && preg_match( '/^[=+\-@\t\r]/', $c ) && ! preg_match( '/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?)?$/', $c ) ) {
-				$c = "'" . $c;
-			}
-			$out[] = '"' . str_replace( '"', '""', $c ) . '"';
-		}
-		return implode( ',', $out ) . "\r\n";
+		return ZDZ_Csv::line( $cells );
 	}
 }

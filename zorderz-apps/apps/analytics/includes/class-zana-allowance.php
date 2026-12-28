@@ -142,9 +142,13 @@ class ZANA_Allowance {
 
 	/**
 	 * May this person's chat make another call today? null when yes; otherwise the sentence to show. Background work
-	 * (no person), owner-level accounts and a site with no daily line have no daily stop.
+	 * (no person), owner-level accounts and a site with no daily line have no daily stop. An account whose chat is totals
+	 * only makes no call at all, whatever its level (ZANA_Agg_Lane).
 	 */
 	public static function refusal( int $uid ): ?string {
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid ) ) {
+			return ZANA_Agg_Lane::REFUSAL;
+		}
 		if ( $uid <= 0 || self::is_owner( $uid ) ) {
 			return null;
 		}

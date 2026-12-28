@@ -42,6 +42,14 @@ class ZEST_Access_Requests {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_render' ), 1 );
 		add_action( 'wp_ajax_zest_request_access', array( __CLASS__, 'ajax_request' ) );
 		add_action( 'zdz_register_alert_types', array( __CLASS__, 'register_alert_type' ) );
+		add_filter( 'zdz_steady_form_keys', array( __CLASS__, 'form_keys' ) );
+	}
+
+	/** The page is opened from an email: its key does not depend on what a page cache does (ZDZ_Form_Keys). */
+	public static function form_keys( $names ) {
+		$names   = is_array( $names ) ? $names : array();
+		$names[] = 'zest_access_*';
+		return $names;
 	}
 
 	public static function register_alert_type( $router ): void {
@@ -181,7 +189,7 @@ class ZEST_Access_Requests {
 		if ( $row <= 0 ) {
 			return array( 'ok' => false, 'message' => __( 'That estimate could not be identified. Ask an administrator directly.', 'zorderz' ) );
 		}
-		$num  = substr( preg_replace( '/[^A-Za-z0-9\-]/', '', $num ), 0, 40 );
+		$num  = ZDZ_Doc_Number::clean( $num );
 		$note = trim( (string) preg_replace( '/\s+/', ' ', wp_strip_all_tags( $note ) ) );
 		if ( class_exists( 'ZDZ_Sealed' ) ) {
 			$note = ZDZ_Sealed::cut( $note );   // a code typed in a note is never sent on
@@ -352,12 +360,16 @@ class ZEST_Access_Requests {
 
 	/* ------------------------------------------------------------------ the ask, from the app */
 
-	/** zest_request_access { id, note }: the person asks for an estimate the app has as someone else's. */
+	/** zest_request_access { id | number, note }: the person asks for an estimate the app has as someone else's. */
 	public static function ajax_request(): void {
 		$uid = ZEST_Access::guard();
 		ZEST_Access::no_kiosk( $uid );
 		$id  = isset( $_POST['id'] ) ? absint( wp_unslash( $_POST['id'] ) ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::guard() above
-		$row = ZEST_Access::row( $id );
+		$num = isset( $_POST['number'] ) ? sanitize_text_field( wp_unslash( $_POST['number'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::guard() above
+		$row = $id > 0 ? ZEST_Access::row( $id, $uid ) : ZEST_Access::row_by_number( $num );   // a test estimate that is not theirs to see "was not found"
+		if ( ! $row && $id <= 0 ) {
+			wp_send_json_error( array( 'message' => __( 'This app has no estimate with that number, so an administrator cannot give you access to it here. Ask the person who wrote it.', 'zorderz' ) ), 404 );
+		}
 		if ( ! $row ) {
 			wp_send_json_error( array( 'message' => __( 'That estimate was not found.', 'zorderz' ) ), 404 );
 		}
@@ -374,6 +386,40 @@ class ZEST_Access_Requests {
 	}
 
 	/* ------------------------------------------------------------------ page */
+
+	/**
+	 * Does this person confirm an answer (and a batch of re-assigned estimates) a second time? An owner does: the first
+	 * press shows what the answer does, the second one gives it. Nothing is decided in between.
+	 */
+	public static function asks_twice( int $uid ): bool {
+		$u = $uid > 0 ? get_userdata( $uid ) : null;
+		/**
+		 * Whether this person is asked twice.
+		 *
+		 * @param bool $twice By default, true for an owner.
+		 * @param int  $uid   Who is answering.
+		 */
+		return (bool) apply_filters( 'zest_confirms_twice', $u && in_array( 'zdz_owner', (array) $u->roles, true ), $uid );
+	}
+
+	/** Would this answer still count, as the request stands now? (One that would not is refused at once, not explained.) */
+	private static function fits( string $id, string $decision ): bool {
+		$req = self::get( $id );
+		$st  = $req ? (string) ( $req['status'] ?? '' ) : '';
+		return ( 'pending' === $st && in_array( $decision, array( 'approve', 'decline' ), true ) ) || ( 'approved' === $st && 'revoke' === $decision );
+	}
+
+	/**
+	 * What a posted answer does: { ask: '' | the answer to explain first, message, kind }. $sure: it was given on the
+	 * explaining step. Public for the tests; the page checked the nonce.
+	 */
+	public static function answer( string $id, int $me, string $decision, bool $sure ): array {
+		if ( ! $sure && self::is_admin_tier( $me ) && ! self::is_kiosk( $me ) && self::asks_twice( $me ) && self::fits( $id, $decision ) ) {
+			return array( 'ask' => $decision, 'message' => '', 'kind' => 'info' );
+		}
+		$r = self::decide( $id, $me, $decision );
+		return array( 'ask' => '', 'message' => $r['message'], 'kind' => $r['ok'] ? 'ok' : 'error' );
+	}
 
 	/** /?zest_access=<id>: the request, and the administrator's answer. */
 	public static function maybe_render(): void {
@@ -393,23 +439,72 @@ class ZEST_Access_Requests {
 		$me      = get_current_user_id();
 		$message = '';
 		$kind    = 'info';
+		$ask     = '';
 		if ( 'POST' === strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) ) ) ) {
 			$decision = sanitize_key( (string) ( $_POST['decision'] ?? '' ) );
 			if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ?? '' ) ), 'zest_access_' . $id ) ) {
 				$message = __( 'This page was open too long. Reload it and try again.', 'zorderz' );
 				$kind    = 'error';
 			} else {
-				$r       = self::decide( $id, $me, $decision );
+				$r       = self::answer( $id, $me, $decision, isset( $_POST['sure'] ) && '1' === $_POST['sure'] );
+				$ask     = $r['ask'];
 				$message = $r['message'];
-				$kind    = $r['ok'] ? 'ok' : 'error';
+				$kind    = $r['kind'];
 			}
 		}
-		echo self::page_html( $id, $me, $message, $kind ); // phpcs:ignore WordPress.Security.EscapeOutput -- every value is escaped in page_html()
+		echo self::page_html( $id, $me, $message, $kind, $ask ); // phpcs:ignore WordPress.Security.EscapeOutput -- every value is escaped in page_html()
 		exit;
 	}
 
-	/** The page. Public for the tests. */
-	public static function page_html( string $id, int $me, string $message, string $kind ): string {
+	/** What an answer does, in plain words, for the step before it is given; [] when it does not fit how the request stands. */
+	private static function explain( string $st, string $ask, string $name, string $num ): array {
+		if ( 'pending' === $st && 'approve' === $ask ) {
+			return array(
+				'head'   => __( 'Before you approve: what this does', 'zorderz' ),
+				'yes'    => __( 'Yes, approve', 'zorderz' ),
+				'points' => array(
+					/* translators: 1: a person, 2: estimate number */
+					sprintf( __( '%1$s will be able to open estimate #%2$s in Estimates, add measurements to it, and update it.', 'zorderz' ), $name, $num ),
+					__( 'That lasts until an administrator removes it.', 'zorderz' ),
+					__( 'The estimate itself, its price and the initials on it stay as they are.', 'zorderz' ),
+					/* translators: %s: a person */
+					sprintf( __( '%s gets a message saying you approved.', 'zorderz' ), $name ),
+					/* translators: %s: a person */
+					sprintf( __( 'If you are not sure %s should be working on this estimate, press Not now and ask first.', 'zorderz' ), $name ),
+				),
+			);
+		}
+		if ( 'pending' === $st && 'decline' === $ask ) {
+			return array(
+				'head'   => __( 'Before you decline: what this does', 'zorderz' ),
+				'yes'    => __( 'Yes, decline', 'zorderz' ),
+				'points' => array(
+					/* translators: 1: a person, 2: estimate number */
+					sprintf( __( '%1$s stays unable to open estimate #%2$s in Estimates.', 'zorderz' ), $name, $num ),
+					/* translators: %s: a person */
+					sprintf( __( '%s gets a message saying you declined.', 'zorderz' ), $name ),
+					__( 'Nothing about the estimate itself changes.', 'zorderz' ),
+				),
+			);
+		}
+		if ( 'approved' === $st && 'revoke' === $ask ) {
+			return array(
+				'head'   => __( 'Before you remove access: what this does', 'zorderz' ),
+				'yes'    => __( 'Yes, remove access', 'zorderz' ),
+				'points' => array(
+					/* translators: 1: a person, 2: estimate number */
+					sprintf( __( '%1$s will no longer be able to open estimate #%2$s in Estimates, even if their initials are on it by then, until someone approves them again.', 'zorderz' ), $name, $num ),
+					/* translators: %s: a person */
+					sprintf( __( '%s gets a message saying access was removed.', 'zorderz' ), $name ),
+					__( 'If the estimate is theirs now, press Not now and leave this as it is.', 'zorderz' ),
+				),
+			);
+		}
+		return array();
+	}
+
+	/** The page. $ask: the answer pressed once, explained before it is given. Public for the tests. */
+	public static function page_html( string $id, int $me, string $message, string $kind, string $ask = '' ): string {
 		$req   = '' !== $id ? self::get( $id ) : null;
 		$admin = self::is_admin_tier( $me ) && ! self::is_kiosk( $me );
 		$e     = static function ( $s ) { return esc_html( (string) $s ); };
@@ -443,12 +538,21 @@ class ZEST_Access_Requests {
 				. ( $by && 'pending' !== $st ? ' ' . $e( __( 'by', 'zorderz' ) ) . ' ' . $e( $by->display_name ?? '' ) . ( ! empty( $req['decided_at'] ) ? ', ' . $e( $when( $req['decided_at'] ) ) : '' ) : '' ) . '</dd>';
 			$body .= '</dl>';
 			if ( $admin ) {
-				$form = static function ( $decision, $label, $cls ) use ( $id, $e ) {
-					return '<form method="post"><input type="hidden" name="decision" value="' . $e( $decision ) . '">'
+				$form = static function ( $decision, $label, $cls, $sure = false ) use ( $id, $e ) {
+					return '<form method="post"><input type="hidden" name="decision" value="' . $e( $decision ) . '">' . ( $sure ? '<input type="hidden" name="sure" value="1">' : '' )
 						. wp_nonce_field( 'zest_access_' . $id, '_wpnonce', false, false )
 						. '<button type="submit" class="' . $e( $cls ) . '">' . $e( $label ) . '</button></form>';
 				};
-				if ( 'pending' === $st ) {
+				$num  = (string) ( $req['num'] ?? '' );
+				$what = self::explain( $st, $ask, $name, $num );
+				if ( $what ) {
+					$body .= '<div class="sure" role="group" aria-labelledby="zest-acc-sure"><p id="zest-acc-sure"><strong>' . $e( $what['head'] ) . '</strong></p><ul>';
+					foreach ( $what['points'] as $p ) {
+						$body .= '<li>' . $e( $p ) . '</li>';
+					}
+					$body .= '</ul><div class="row">' . $form( $ask, $what['yes'], 'approve' === $ask ? 'go' : 'no', true )
+						. '<a class="back" href="' . esc_url( self::url( $id ) ) . '">' . $e( __( 'Not now', 'zorderz' ) ) . '</a></div></div>';
+				} elseif ( 'pending' === $st ) {
 					$body .= '<p class="why">' . $e( sprintf( __( 'Approving lets %1$s open, add measurements to and update estimate #%2$s in Estimates until you remove it. It does not change the initials on the estimate.', 'zorderz' ), $name, $req['num'] ?? '' ) ) . '</p>';
 					$body .= '<div class="row">' . $form( 'approve', __( 'Approve', 'zorderz' ), 'go' ) . $form( 'decline', __( 'Decline', 'zorderz' ), 'no' ) . '</div>';
 				} elseif ( 'approved' === $st ) {
@@ -478,6 +582,9 @@ class ZEST_Access_Requests {
 			. '.zest-acc .msg.ok{background:var(--sys-tint-success-bg,#DCFCE7);color:var(--sys-tint-success-fg,#166534)}'
 			. '.zest-acc .msg.error{background:var(--sys-tint-danger-bg,#FEE2E2);color:var(--sys-tint-danger-fg,#991B1B)}'
 			. '.zest-acc a{color:inherit}'
+			. '.zest-acc .sure{margin-top:16px;padding:12px 14px;border:2px solid var(--sys-tint-warning-fg,#92400E);border-radius:10px}'
+			. '.zest-acc .sure p{margin:0}.zest-acc .sure ul{margin:8px 0 0;padding-left:20px}.zest-acc .sure li{margin-top:4px}'
+			. '.zest-acc .back{flex:1;display:flex;align-items:center;justify-content:center;min-height:48px;border:1px solid var(--sys-border-strong,#94A3B8);border-radius:10px;font-weight:600;text-decoration:none}'
 			. '</style></head><body class="zest-acc"><main><div class="card"><h1>' . $e( __( 'Estimate access request', 'zorderz' ) ) . '</h1>' . $note . $body
 			. '<p><a href="' . esc_url( home_url( '/' ) ) . '">' . $e( __( 'Back to the app', 'zorderz' ) ) . '</a></p></div></main></body></html>';
 	}

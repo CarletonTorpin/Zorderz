@@ -25,7 +25,7 @@
  * NO-CACHE CONTRACT:
  *   Messages are returned directly from wp_zim_messages on every poll. We
  *   do NOT write message bodies to transients, wp_cache_set(), or any
- *   persistent cache. This is checked by the acceptance suite.
+ *   persistent cache.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -44,6 +44,12 @@ class ZIM_Messages {
 		return ( $row && empty( $row->deleted_at ) ) ? (string) $row->body : '';
 	}
 
+	/** The message that came from this letter (post()), also a deleted one, or 0. */
+	public static function of_letter( $letter ) {
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}zim_messages WHERE letter_hash = %s", (string) $letter ) );
+	}
+
 	/**
 	 * Post a new message.
 	 *
@@ -51,17 +57,19 @@ class ZIM_Messages {
 	 * @param int    $author_user_id
 	 * @param string $body
 	 * @param int[]  $attachment_ids  wp_zim_attachments.id list (already uploaded)
+	 * @param string $letter  the email it came from, hashed (ZIM_Email_Reply), or ''. The database holds a letter once, so
+	 *                        it is posted once: the second time the answer is the error zim_letter_known (data: the message)
 	 * @return array|WP_Error  on success: [ 'message_id', 'mentioned_user_ids' ]
 	 */
-	public static function post( $conversation_id, $author_user_id, $body, $attachment_ids = array() ) {
+	public static function post( $conversation_id, $author_user_id, $body, $attachment_ids = array(), $letter = '' ) {
 		global $wpdb;
 
 		$conversation_id = (int) $conversation_id;
 		$author_user_id  = (int) $author_user_id;
-		$body            = wp_unslash( (string) $body ); // Gotcha #6: undo magic quotes.
+		$body            = wp_unslash( (string) $body ); // WordPress adds slashes to request data.
 
 		// First of all, and before wp_kses_post() below: the same chokepoint for an author in Privacy View, whatever the
-		// caller (the composer, the chat's send, an e-mail reply, REST, another app): only its direct conversation with
+		// caller (the composer, the chat's send, an email reply, REST, another app): only its direct conversation with
 		// the administrator chosen for it, text only, starting with its prefix.
 		if ( class_exists( 'ZIM_Privacy_View' ) && ZIM_Privacy_View::on( $author_user_id ) ) {
 			if ( ! ZIM_Privacy_View::conversation_ok( $conversation_id, $author_user_id ) ) {
@@ -73,26 +81,23 @@ class ZIM_Messages {
 			$body = ZIM_Privacy_View::body( $body );
 		}
 
-		// v1.1.4 (Vimeo chapter embed): distill a TRUSTED-ORIGIN Vimeo player embed to a
-		// plain-text [zdz-video] token BEFORE sanitization. The seeking markup no longer
-		// depends on <iframe>/<script> surviving kses (they don't) — the token carries
-		// only the numeric video id + chapter list and passes wp_kses_post() untouched.
-		// Any non-Vimeo / arbitrary iframe is NOT recognized and falls through to the kses
-		// call below, which strips it. This runs AHEAD of kses and does not relax it.
+		// A player of a video site this business chose (ZIM_Videos) becomes a
+		// plain-text [zdz-video] token BEFORE sanitization: neither <iframe> nor <script>
+		// survives kses, and the token carries only the numeric video id + chapter list,
+		// which wp_kses_post() leaves alone. Any other iframe is NOT recognized and falls
+		// through to the kses call below, which strips it. This runs AHEAD of kses and does not relax it.
 		$body            = self::extract_video_embeds( $body );
-		// v1.0.27 (security): server-side sanitize at the single write chokepoint so the
-		// AJAX path matches the REST /post path (which already wp_kses_post's the body).
-		// Client-side DOMPurify (loaded from a CDN) is no longer the ONLY XSS guard —
-		// a stored body can never carry <script>/on*-handlers even if that CDN fails.
+		// Server-side sanitize at the single write chokepoint: a stored body can never carry
+		// <script>/on*-handlers, whatever the client-side DOMPurify (loaded from a CDN) does.
 		// Markdown chars (* _ # ` etc.) and safe formatting tags survive kses untouched.
-		$body            = wp_kses_post( $body );
+		$body            = wp_kses_post( self::keep_typed_brackets( $body ) );
 
 		// Membership check is the caller's job (AJAX gate).
 
 		// Read-only roles (the shared device `zdz_general`) can never post. This
 		// is the single model-layer chokepoint every write funnels through (AJAX
 		// zim_post, the REST /post route the assistant's "post to #channel"
-		// uses, e-mail replies, zim_dm_send and any future caller), so a
+		// uses, email replies, zim_dm_send and any future caller), so a
 		// forgotten gate at a higher layer cannot re-open a send path for the
 		// shared account: the capability is removed, not merely discouraged.
 		if ( function_exists( 'zim_user_can_write' ) && ! zim_user_can_write( $author_user_id ) ) {
@@ -123,16 +128,28 @@ class ZIM_Messages {
 
 		$now = current_time( 'mysql', true );
 
-		$ok = $wpdb->insert(
-			$wpdb->prefix . 'zim_messages',
-			array(
-				'conversation_id' => $conversation_id,
-				'author_user_id'  => $author_user_id,
-				'body'            => $body,
-				'created_at'      => $now,
-			),
-			array( '%d','%d','%s','%s' )
+		$row = array(
+			'conversation_id' => $conversation_id,
+			'author_user_id'  => $author_user_id,
+			'body'            => $body,
+			'created_at'      => $now,
 		);
+		if ( '' !== $letter ) {
+			$known = self::of_letter( $letter );
+			if ( $known > 0 ) {
+				return new WP_Error( 'zim_letter_known', 'This email is in the conversation already.', $known );
+			}
+			$row['letter_hash'] = $letter;
+			$loud               = $wpdb->suppress_errors( true ); // that another reader posts it in this moment is no fault to print
+		}
+		$ok = $wpdb->insert( $wpdb->prefix . 'zim_messages', $row, array( '%d','%d','%s','%s','%s' ) );
+		if ( '' !== $letter ) {
+			$wpdb->suppress_errors( $loud );
+			$known = false === $ok ? self::of_letter( $letter ) : 0;
+			if ( $known > 0 ) {
+				return new WP_Error( 'zim_letter_known', 'This email is in the conversation already.', $known );
+			}
+		}
 		if ( false === $ok ) {
 			return new WP_Error( 'zim_insert_failed', 'Failed to store message.' );
 		}
@@ -174,7 +191,7 @@ class ZIM_Messages {
 		// intent: not spammy).
 		ZIM_Notifications::maybe_queue_first_unread( $conversation_id, $message_id, $author_user_id );
 
-		// v1.0.11 — Action-only audit log for traceability.
+		// Action-only audit log for traceability.
 		// We log that a send happened (actor, conversation_id, message_id,
 		// byte-length, attachment-count, mention-count), but NEVER the
 		// message body itself. This gives compliance/HR-type traceability
@@ -222,13 +239,11 @@ class ZIM_Messages {
 		global $wpdb;
 
 		$new_body = wp_unslash( (string) $new_body );
-		// v1.1.4: the edit path is a write chokepoint too. Distil a trusted Vimeo embed
-		// to a token, then server-side sanitize — mirroring post(). This also closes a
-		// pre-existing gap: edited bodies were previously stored WITHOUT a server-side
-		// kses pass (client DOMPurify was the only guard on the edit path). Markdown and
+		// The edit path is a write chokepoint too: the video token, then the same
+		// server-side sanitize as post(). Markdown and
 		// safe formatting survive kses; injected <script>/on*-handlers do not.
 		$new_body = self::extract_video_embeds( $new_body );
-		$new_body = wp_kses_post( $new_body );
+		$new_body = wp_kses_post( self::keep_typed_brackets( $new_body ) );
 
 		$row = $wpdb->get_row( $wpdb->prepare(
 			"SELECT id, conversation_id, author_user_id, created_at, deleted_at
@@ -389,6 +404,45 @@ class ZIM_Messages {
 		return self::hydrate( $rows );
 	}
 
+	/** One message as the page draws it, or null. */
+	public static function one( $message_id ) {
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare(
+			"SELECT id, conversation_id, author_user_id, body,
+			        created_at, edited_at, deleted_at, deleted_by_user_id
+			   FROM {$wpdb->prefix}zim_messages WHERE id = %d",
+			(int) $message_id
+		), ARRAY_A );
+		return $row ? ( self::hydrate( array( $row ) )[0] ?? null ) : null;
+	}
+
+	/**
+	 * Messages the reader already has (id up to $up_to_id) that were edited or deleted since $since_ts: a correction
+	 * ("Thursday, not Friday") reaches a conversation that is open on somebody's screen. Looks at the newest 100.
+	 */
+	public static function fetch_changed( $conversation_id, $up_to_id, $since_ts ) {
+		global $wpdb;
+		$since_ts = (int) $since_ts;
+		if ( (int) $up_to_id <= 0 || $since_ts <= 0 ) {
+			return array();
+		}
+		$since = gmdate( 'Y-m-d H:i:s', $since_ts );
+		$rows  = $wpdb->get_results( $wpdb->prepare(
+			"SELECT id, conversation_id, author_user_id, body,
+			        created_at, edited_at, deleted_at, deleted_by_user_id
+			   FROM {$wpdb->prefix}zim_messages
+			  WHERE conversation_id = %d AND id <= %d
+			  ORDER BY id DESC
+			  LIMIT 100",
+			(int) $conversation_id,
+			(int) $up_to_id
+		), ARRAY_A );
+		$rows  = array_filter( (array) $rows, static function ( $r ) use ( $since ) {
+			return (string) $r['edited_at'] >= $since || (string) $r['deleted_at'] >= $since;
+		} );
+		return self::hydrate( array_reverse( array_values( $rows ) ) );
+	}
+
 	/**
 	 * Fetch a page of historical messages (scroll-back). Returns messages
 	 * older than $before_id, newest-first, most-recent-first in the returned
@@ -420,6 +474,38 @@ class ZIM_Messages {
 	}
 
 	/**
+	 * "<rosa@example.com>", "<customer>", "<https://…>": something a person typed or pasted between angle brackets, not
+	 * markup. The sanitizer would take it for an unknown tag and drop it, words and all; written as &lt; it stays what
+	 * was typed. Every name that IS an HTML element keeps going to the sanitizer as before. PURE.
+	 */
+	public static function keep_typed_brackets( $body ) {
+		$body = (string) $body;
+		if ( false === strpos( $body, '<' ) ) {
+			return $body;
+		}
+		static $elements = null;
+		if ( null === $elements ) {
+			$elements = array_flip( explode( ' ', 'a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br button canvas caption center cite code col colgroup command content data datalist dd del details dfn dialog dir div dl dt element em embed fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input ins isindex kbd keygen label legend li link listing main map mark marquee math menu menuitem meta meter multicol nav nextid nobr noembed noframes noscript object ol optgroup option output p param picture plaintext portal pre progress q rb rp rt rtc ruby s samp script search section select shadow slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var video wbr xmp xml' ) );
+		}
+		return (string) preg_replace_callback(
+			'#<(/?)([a-z][^\s<>/]*)#i',
+			static function ( $m ) use ( $elements ) {
+				$name = strtolower( $m[2] );
+				// A name with a dash or a namespace colon could be a custom or an SVG element: the sanitizer decides.
+				return isset( $elements[ $name ] ) || preg_match( '/^[a-z][a-z0-9]*[-:][a-z0-9:-]*$/', $name ) && ! preg_match( '#^(?:https?|mailto|tel):#', $name )
+					? $m[0]
+					: '&lt;' . $m[1] . $m[2];
+			},
+			$body
+		);
+	}
+
+	/** What the author typed, for the edit box: the stored text with its four entities read as characters. PURE. */
+	public static function typed( $stored ) {
+		return str_replace( array( '&lt;', '&gt;', '&quot;', '&amp;' ), array( '<', '>', '"', '&' ), (string) $stored );
+	}
+
+	/**
 	 * Hydrate raw message rows with author name, attachments, and mentions.
 	 * Also handles the [deleted by user at HH:MM] display-body rewrite.
 	 */
@@ -438,7 +524,7 @@ class ZIM_Messages {
 			$u = get_userdata( $uid );
 			$authors[ $uid ] = array(
 				'id'    => $uid,
-				'name'  => $u ? $u->display_name : 'Unknown',
+				'name'  => $u ? $u->display_name : __( 'Someone who left', 'zorderz' ),
 				'login' => $u ? $u->user_login   : '',
 			);
 		}
@@ -466,10 +552,10 @@ class ZIM_Messages {
 				'id'              => $mid,
 				'conversation_id' => (int) $r['conversation_id'],
 				'author'          => $authors[ (int) $r['author_user_id'] ] ?? array(
-					'id' => (int) $r['author_user_id'], 'name' => 'Unknown', 'login' => '',
+					'id' => (int) $r['author_user_id'], 'name' => __( 'Someone who left', 'zorderz' ), 'login' => '',
 				),
 				'body'            => $body_out,
-				'body_raw'        => $is_deleted ? '' : (string) $r['body'],
+				'body_raw'        => $is_deleted ? '' : self::typed( $r['body'] ),
 				'created_at'      => self::iso( $r['created_at'] ),
 				'edited_at'       => $r['edited_at'] ? self::iso( $r['edited_at'] ) : null,
 				'deleted'         => $is_deleted,
@@ -507,48 +593,45 @@ class ZIM_Messages {
 	}
 
 	/* ═════════════════════════════════════════════════════════════════════
-	 * Vimeo chapter embed — trusted-origin distillation.
+	 * Video embed — trusted-origin distillation.
 	 *
-	 * A first-party training-video embed (a Vimeo player + a clickable chapter
+	 * A video copied from a web page (a player + a clickable chapter
 	 * list, marked up with the classes embed_classes() names) cannot survive the write
 	 * chokepoint: wp_kses_post() strips <iframe>/<script>/<style> and the client
 	 * DOMPurify re-strips on render, so the seeking script never runs and the raw
 	 * chapter links fall through as blocked popups. Rather than WEAKEN either
-	 * sanitizer, we recognize ONLY a trusted-origin Vimeo player embed and distil
+	 * sanitizer, we recognize ONLY the player of a known video site and distil
 	 * it — BEFORE kses — to a plain-text token:
 	 *
 	 *     [zdz-video]<hex>[/zdz-video]
 	 *
-	 * where <hex> is bin2hex(JSON) carrying ONLY the numeric video id, an optional
-	 * alphanumeric privacy hash, and the chapter list (seconds + label). The token
-	 * is plain text: it passes wp_kses_post() untouched and is rebuilt on the
-	 * client by wireVideoEmbeds() with the iframe origin FIXED to player.vimeo.com.
+	 * where <hex> is bin2hex(JSON) carrying ONLY the video's id, the key of an
+	 * unlisted one, the site when it is not Vimeo, and the chapter list (seconds +
+	 * label). The token is plain text: it passes wp_kses_post() untouched and is
+	 * rebuilt on the client by wireVideoEmbeds() at that site's own fixed address.
 	 *
-	 * SECURITY POSTURE (preserved, not relaxed):
+	 * SECURITY:
 	 *   - Runs strictly AHEAD of wp_kses_post(); the kses call is unchanged.
-	 *   - An iframe whose origin is NOT on the trusted allow-list is left in place
+	 *   - An iframe whose origin is NOT on the list is left in place
 	 *     and stripped by kses. Never an arbitrary iframe src.
-	 *   - The video id is validated numeric; the hash alphanumeric. No customer,
-	 *     employee, price or place value is ever read — mechanism only.
-	 *   - The trusted-origin allow-list is a Core-safe constant (Vimeo) exposed via
-	 *     the `zim_video_embed_hosts` filter so a business on a different first-party
-	 *     video host can add one WITHOUT hardcoding an origin (default: Vimeo only).
+	 *   - The video id has to have the shape that site's ids have; the key is alphanumeric.
+	 *   - Which sites there are, and which play here: ZIM_Videos.
 	 * ═════════════════════════════════════════════════════════════════════ */
 
 	/**
-	 * Distil trusted-origin Vimeo embeds in a raw body to [zdz-video] tokens.
+	 * Distil the players of the chosen video sites in a raw body to [zdz-video] tokens.
 	 *
 	 * @param string $body  raw message body (pre-sanitization)
-	 * @return string       body with trusted Vimeo embeds replaced by tokens
+	 * @return string       body with those players replaced by tokens
 	 */
 	public static function extract_video_embeds( $body ) {
 		$body = (string) $body;
 		// Fast path: no iframe means nothing to distil; the body is unchanged and
-		// kses handles it exactly as before (posture preserved for normal messages).
+		// kses handles it as any other text.
 		if ( '' === $body || false === stripos( $body, '<iframe' ) ) {
 			return $body;
 		}
-		$hosts = self::trusted_video_hosts();
+		$hosts = ZIM_Videos::hosts();
 		if ( empty( $hosts ) ) {
 			return $body;
 		}
@@ -578,27 +661,6 @@ class ZIM_Messages {
 		}
 
 		return $body;
-	}
-
-	/**
-	 * Trusted first-party video embed origins. Core default: Vimeo only.
-	 *
-	 * A business on a different first-party host adds it via the filter (mechanism,
-	 * no origin buried in logic). The client rebuild is Vimeo-origin-fixed, so
-	 * adding a host also needs a client player adapter — the default stays safe.
-	 *
-	 * @return string[] lowercase hostnames
-	 */
-	private static function trusted_video_hosts() {
-		$hosts = apply_filters( 'zim_video_embed_hosts', array( 'player.vimeo.com' ) );
-		$out   = array();
-		foreach ( (array) $hosts as $h ) {
-			$h = strtolower( trim( (string) $h ) );
-			if ( '' !== $h ) {
-				$out[] = $h;
-			}
-		}
-		return array_values( array_unique( $out ) );
 	}
 
 	/** Option holding the class names the business's own video pages use (Identity Pack mappings.yml messaging.video_embed_classes). */
@@ -638,19 +700,20 @@ class ZIM_Messages {
 		return $d;
 	}
 
-	/** Registers mappings.yml messaging.video_embed_classes on the Identity Pack's consumer registry. */
+	/** Registers mappings.yml messaging.video_embed_classes and messaging.video_hosts on the Identity Pack's consumer registry. */
 	public static function pack_consumer( $consumers ) {
 		$consumers = is_array( $consumers ) ? $consumers : array();
 		if ( ! class_exists( 'ZDZ_Identity_Pack' ) || ! method_exists( 'ZDZ_Identity_Pack', 'option_consumer' ) ) {
 			return $consumers;
 		}
 		$consumers['messaging-video'] = ZDZ_Identity_Pack::option_consumer( __( 'Messaging', 'zorderz' ), 'mappings', array( 'messaging.video_embed_classes' ), array( __CLASS__, 'plan_video_classes' ) );
+		$consumers['messaging-video-sites'] = ZDZ_Identity_Pack::option_consumer( __( 'Messaging', 'zorderz' ), 'mappings', array( 'messaging.video_hosts' ), array( 'ZIM_Videos', 'plan' ) );
 		return $consumers;
 	}
 
 	/**
-	 * mappings.yml messaging.video_embed_classes { embed, chapter, heading, title } → the class names of the business's
-	 * own training-video pages, so a pasted page's chapter list is read. Any of the four may be given; the rest stay
+	 * mappings.yml messaging.video_embed_classes { embed, chapter, heading, title } → the class names the business's
+	 * own pages use around a video and its chapters, so a pasted chapter list is read. Any of the four may be given; the rest stay
 	 * Core's. Each is one class name: letters, digits, "-" and "_", starting with a letter.
 	 */
 	public static function plan_video_classes( array $data ) {
@@ -678,7 +741,7 @@ class ZIM_Messages {
 	}
 
 	/**
-	 * Tokenize the first trusted Vimeo embed found. Prefers a full embed
+	 * Tokenize the first player of a chosen site found. Prefers a full embed
 	 * container (player + chapters); otherwise a bare trusted iframe.
 	 *
 	 * @return array{0:string,1:bool}  [ new body, whether an embed was tokenized ]
@@ -711,14 +774,14 @@ class ZIM_Messages {
 			}
 		}
 
-		// 2) A bare trusted iframe (e.g. Vimeo's own share embed, no chapters).
+		// 2) A bare trusted iframe (the site's own share code, no chapters).
 		if ( preg_match_all( '/<iframe\b[^>]*>(?:.*?<\/iframe>)?/is', $body, $mm, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $mm[0] as $frame ) {
 				$frame_html = $frame[0];
 				$frame_off  = (int) $frame[1];
 				$parsed     = self::parse_video_iframe( $frame_html, $hosts );
 				if ( null !== $parsed ) {
-					$token = self::build_token( $parsed['id'], $parsed['hash'], self::collect_chapters( $body ) );
+					$token = self::build_token( $parsed, self::collect_chapters( $body ) );
 					$body  = substr( $body, 0, $frame_off ) . $token . substr( $body, $frame_off + strlen( $frame_html ) );
 					return array( $body, true );
 				}
@@ -760,45 +823,19 @@ class ZIM_Messages {
 		if ( null === $parsed ) {
 			return null;
 		}
-		return self::build_token( $parsed['id'], $parsed['hash'], self::collect_chapters( $html ) );
+		return self::build_token( $parsed, self::collect_chapters( $html ) );
 	}
 
 	/**
-	 * Validate an <iframe> tag's origin against the trusted allow-list and pull
-	 * the numeric video id + optional alphanumeric privacy hash. The origin check
-	 * is host-equality on a parsed URL — immune to `player.vimeo.com.evil.com` and
-	 * `evil.com/player.vimeo.com/...`. Returns null for anything untrusted.
+	 * The video an <iframe> tag plays, or null for anything that is not a player of a chosen site (ZIM_Videos::read()).
 	 *
-	 * @return array{id:string,hash:string}|null
+	 * @return array{site:string,id:string,hash:string}|null
 	 */
 	private static function parse_video_iframe( $iframe_tag, array $hosts ) {
 		if ( ! preg_match( '/\bsrc\s*=\s*("|\')(.*?)\1/i', $iframe_tag, $sm ) ) {
 			return null;
 		}
-		$src   = html_entity_decode( $sm[2], ENT_QUOTES );
-		$parts = wp_parse_url( $src );
-		if ( ! is_array( $parts ) ) {
-			return null;
-		}
-		$scheme = isset( $parts['scheme'] ) ? strtolower( (string) $parts['scheme'] ) : '';
-		$host   = isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
-		$path   = isset( $parts['path'] ) ? (string) $parts['path'] : '';
-		// Trusted origin only — never an arbitrary iframe src.
-		if ( 'https' !== $scheme || ! in_array( $host, $hosts, true ) ) {
-			return null;
-		}
-		if ( ! preg_match( '#^/video/(\d+)#', $path, $pm ) ) {
-			return null;
-		}
-		$hash = '';
-		if ( ! empty( $parts['query'] ) ) {
-			$q = array();
-			parse_str( (string) $parts['query'], $q );
-			if ( isset( $q['h'] ) && preg_match( '/^[0-9A-Za-z]+$/', (string) $q['h'] ) ) {
-				$hash = (string) $q['h'];
-			}
-		}
-		return array( 'id' => $pm[1], 'hash' => $hash );
+		return ZIM_Videos::read( html_entity_decode( $sm[2], ENT_QUOTES ), $hosts );
 	}
 
 	/**
@@ -841,15 +878,18 @@ class ZIM_Messages {
 	}
 
 	/**
-	 * Assemble the [zdz-video] token. Payload keys are terse (v/h/c) to keep the
-	 * hex small; the client mirrors them.
+	 * Assemble the [zdz-video] token. Payload keys are terse (v/h/c, and p for a site
+	 * other than Vimeo) to keep the hex small; the client mirrors them.
 	 */
-	private static function build_token( $id, $hash, array $chapters ) {
+	private static function build_token( array $video, array $chapters ) {
 		$payload = array(
-			'v' => (string) $id,
-			'h' => (string) $hash,
+			'v' => (string) $video['id'],
+			'h' => (string) $video['hash'],
 			'c' => array_values( $chapters ),
 		);
+		if ( 'vimeo' !== $video['site'] ) {
+			$payload['p'] = (string) $video['site'];
+		}
 		$json = wp_json_encode( $payload );
 		if ( ! is_string( $json ) ) {
 			return '';

@@ -6,7 +6,7 @@
  *   service that speaks the same contract will do). This site keeps only saved chart settings,
  *   and, if the business turns it on, dated aggregate snapshots. With no hub connected the app
  *   runs in local mode and says so.
- * Version:     1.1.1
+ * Version:     1.3.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -34,6 +34,15 @@
  *   includes/class-zch-local.php         the region's address and place data for the canvassing app
  *   includes/class-zch-survey-verb.php   the registry verb charts.survey (recorded drives)
  *   includes/class-zch-territories.php   the territory map, from the Territories app's read verbs
+ *   includes/class-zch-door.php          what the narrow doors below share: the sealed block, rests, the hub's health
+ *   includes/class-zch-notes.php         Notes' door: when does a note matter? (zdz_charts_note_read)
+ *   includes/class-zch-photos.php        Prep's door: a photo of handwritten measurements (zdz_charts_photo_read)
+ *   includes/class-zch-pv.php            Privacy View's door: a second look through free text (zdz_charts_pv_scrub)
+ *   includes/class-zch-see.php           Media's door: what one photo shows (zdz_see_read)
+ *   includes/class-zch-gates.php         private streets: the verb charts.gated_customers, and codes from the billing files
+ *   includes/class-zch-walk.php          the registry verb charts.walk_facts: what a street is like to walk
+ *   includes/class-zch-agg.php           totals only: the one door for an account in Privacy View (and assets/charts-agg.*)
+ *   includes/class-zch-agg-shape.php     what may cross that door, in either direction
  *   includes/class-zch-admin.php         screens, settings, the health monitor
  *   includes/class-zch-app.php           the dashboard tile (required after the theme)
  *
@@ -46,10 +55,11 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZCH_VERSION', '1.1.1' );
-define( 'ZCH_DB_VERSION', '1' );
+define( 'ZCH_VERSION', '1.3.0' );
+define( 'ZCH_DB_VERSION', '2' );
 define( 'ZCH_FILE', __FILE__ );
 define( 'ZCH_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZCH_URL', plugin_dir_url( __FILE__ ) );
@@ -79,31 +89,40 @@ function zch_asset_ver( $rel ) {
 }
 
 // ── Load the plumbing ──────────────────────────────────────────────
-require_once ZCH_DIR . 'includes/class-zch-envelope.php';
-require_once ZCH_DIR . 'includes/class-zch-config.php';
-require_once ZCH_DIR . 'includes/class-zch-hub-client.php';
-require_once ZCH_DIR . 'includes/class-zch-access.php';
-require_once ZCH_DIR . 'includes/class-zch-ledger.php';
-require_once ZCH_DIR . 'includes/class-zch-invoice-doc.php';
-require_once ZCH_DIR . 'includes/class-zch-store.php';
-require_once ZCH_DIR . 'includes/class-zch-rest.php';
-require_once ZCH_DIR . 'includes/class-zch-admin.php';
-require_once ZCH_DIR . 'includes/class-zch-counts.php';
-require_once ZCH_DIR . 'includes/class-zch-feed.php';
-require_once ZCH_DIR . 'includes/class-zch-chat-bridge.php';
-require_once ZCH_DIR . 'includes/class-zch-records-verb.php';
-require_once ZCH_DIR . 'includes/class-zch-prospect.php';
-require_once ZCH_DIR . 'includes/class-zch-local.php';
-require_once ZCH_DIR . 'includes/class-zch-prospect-verb.php';
-require_once ZCH_DIR . 'includes/class-zch-survey-verb.php';
-require_once ZCH_DIR . 'includes/class-zch-territories.php';
+zdz_app_file( ZCH_DIR . 'includes/class-zch-envelope.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-config.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-hub-client.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-access.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-ledger.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-invoice-doc.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-store.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-rest.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-admin.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-counts.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-feed.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-chat-bridge.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-records-verb.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-prospect.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-local.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-prospect-verb.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-survey-verb.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-territories.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-door.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-notes.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-photos.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-pv.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-see.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-gates.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-walk.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-agg-shape.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-agg.php' );
 
 // The tile for everyone Charts allows (the platform's ADD-only grant), and the hub's address and keys on
 // Zorderz → Credentials (read there first, Charts' own settings as the fallback).
 add_filter( 'zdz_extra_allowed_apps', array( 'ZCH_Access', 'extra_allowed' ), 10, 2 );
 add_filter( 'zdz_core_credentials_services', array( 'ZCH_Config', 'credentials_service' ) );
 
-/** Activation (called by the apps bundle's activator through the manifest entry). Never seeds business data. */
+/** Activation (called by the apps bundle's activator through the manifest entry). */
 function zch_activate() {
 	ZCH_Store::activate();
 }
@@ -134,7 +153,7 @@ add_action(
 		if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 			return; // a missing or older theme: degrade, never fatal.
 		}
-		require_once ZCH_DIR . 'includes/class-zch-app.php';
+		zdz_app_file( ZCH_DIR . 'includes/class-zch-app.php' );
 		ZCH_App::init();
 	},
 	20

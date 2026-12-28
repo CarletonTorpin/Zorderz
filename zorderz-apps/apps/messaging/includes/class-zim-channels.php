@@ -19,9 +19,8 @@
  *
  * Idempotent: re-running create_default() skips channels that already exist.
  *
- * AUDIT: creation and membership mutations flow through ZDZ_Admin_Dashboard
- * when present (see class_exists guard). Audit integration is optional so the
- * plugin works standalone on theme v1.x.
+ * AUDIT: creation and membership changes go to the theme's audit log
+ * (ZDZ_Admin_Dashboard) when it is there.
  *
  * MEMBERSHIP HELPER:
  *   ZIM_Membership — lightweight companion class, kept in this file so the
@@ -37,6 +36,9 @@ class ZIM_Channels {
 
 	/** The option an Identity Pack writes: the business's own channels (see sanitize_channel_specs()). */
 	const OPT_CHANNELS = 'zim_default_channels';
+
+	/** A person's meta: the channels an administrator took them out of. They stay out until somebody adds them again. */
+	const META_OUT_OF = 'zim_out_of_channels';
 
 	/** Roles a listed channel may name: Core's role slugs and WordPress's administrator. */
 	const ROLES = array( 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech', 'zdz_general' );
@@ -198,7 +200,7 @@ class ZIM_Channels {
 	/**
 	 * Seed the channels in default_seed_spec() and auto-join users by role.
 	 * Runs on activation, on a version change and when an Identity Pack lists
-	 * channels. Idempotent: an existing channel is never changed, only joined.
+	 * channels. Idempotent: an existing channel is never changed, only joined, and not by whoever was taken out of it.
 	 */
 	public static function seed_defaults() {
 		foreach ( self::default_seed_spec() as $spec ) {
@@ -222,9 +224,45 @@ class ZIM_Channels {
 			// Auto-join users matching role whitelist (or everyone for announcements).
 			$users = self::find_users_for_roles( $spec['roles'] );
 			foreach ( $users as $user_id ) {
-				self::add_member( $conversation_id, $user_id, 'member' );
+				self::join( $conversation_id, $user_id );
 			}
 		}
+	}
+
+	/**
+	 * Someone new to the team, or with a new role, joins the seeded channels of that role: "everyone reads" is true
+	 * for who came after the installation too. Hooked on zdz_person_apps_set, not on the sign-in, so that whoever an
+	 * administrator took out of a channel stays out of it. Nobody leaves a channel here.
+	 *
+	 * @param int $user_id
+	 */
+	public static function join_seeded( $user_id ) {
+		$user = get_userdata( (int) $user_id );
+		if ( ! $user || ! zim_user_has_access( (int) $user_id ) ) {
+			return;
+		}
+		foreach ( self::default_seed_spec() as $spec ) {
+			if ( $spec['roles'] && ! array_intersect( $spec['roles'], (array) $user->roles ) ) {
+				continue;
+			}
+			$channel = self::get_by_slug( $spec['slug'] );
+			if ( $channel ) {
+				self::join( (int) $channel->id, (int) $user_id );
+			}
+		}
+	}
+
+	/** A member, unless they are in it already (whoever may administer the channel keeps that) or were taken out of it. */
+	private static function join( $conversation_id, $user_id ) {
+		if ( ! ZIM_Membership::is_member( (int) $user_id, (int) $conversation_id ) && ! in_array( (int) $conversation_id, self::out_of( $user_id ), true ) ) {
+			self::add_member( (int) $conversation_id, (int) $user_id, 'member' );
+		}
+	}
+
+	/** The channels this person was taken out of. */
+	private static function out_of( $user_id ) {
+		$v = get_user_meta( (int) $user_id, self::META_OUT_OF, true );
+		return is_array( $v ) ? array_map( 'intval', $v ) : array();
 	}
 
 	/**
@@ -381,6 +419,11 @@ class ZIM_Channels {
 		$user_id         = (int) $user_id;
 		$role            = in_array( $role, array( 'member', 'admin' ), true ) ? $role : 'member';
 
+		$out = self::out_of( $user_id );
+		if ( in_array( $conversation_id, $out, true ) ) {
+			update_user_meta( $user_id, self::META_OUT_OF, array_values( array_diff( $out, array( $conversation_id ) ) ) );
+		}
+
 		$existing = $wpdb->get_row( $wpdb->prepare(
 			"SELECT id, role FROM {$wpdb->prefix}zim_members
 			  WHERE conversation_id = %d AND user_id = %d LIMIT 1",
@@ -429,6 +472,7 @@ class ZIM_Channels {
 			),
 			array( '%d', '%d' )
 		);
+		update_user_meta( (int) $user_id, self::META_OUT_OF, array_values( array_unique( array_merge( self::out_of( $user_id ), array( (int) $conversation_id ) ) ) ) );
 		self::audit( 'zim_channel_member_removed', array(
 			'conversation_id' => (int) $conversation_id,
 			'user_id'         => (int) $user_id,
@@ -465,7 +509,7 @@ class ZIM_Channels {
 
 	/**
 	 * Optional audit log hook (no-op when theme's admin dashboard class is
-	 * absent — keeps the plugin theme-version tolerant).
+	 * absent).
 	 *
 	 * Theme contract:
 	 *   ZDZ_Admin_Dashboard::log_action( $user_id, $action_type, $detail, $app_id, $meta )
@@ -494,17 +538,17 @@ class ZIM_Channels {
 	private static function describe_audit( $slug, $meta ) {
 		$meta = is_array( $meta ) ? $meta : array();
 		switch ( $slug ) {
-			case 'channel_created':
+			case 'zim_channel_created':
 				return sprintf( 'Created channel #%s (id %d)',
 					(string) ( $meta['slug'] ?? '' ),
 					(int)    ( $meta['conversation_id'] ?? 0 )
 				);
-			case 'channel_member_added':
+			case 'zim_channel_member_added':
 				return sprintf( 'Added user %d to conversation %d',
 					(int) ( $meta['user_id'] ?? 0 ),
 					(int) ( $meta['conversation_id'] ?? 0 )
 				);
-			case 'channel_member_removed':
+			case 'zim_channel_member_removed':
 				return sprintf( 'Removed user %d from conversation %d',
 					(int) ( $meta['user_id'] ?? 0 ),
 					(int) ( $meta['conversation_id'] ?? 0 )

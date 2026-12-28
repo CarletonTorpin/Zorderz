@@ -24,6 +24,8 @@ class ZKV_Ext_Links {
 
 	const DAYS    = array( 14, 30 );
 	const DEFAULT = 14;
+	const OPTION  = 'zkv_link_days';   // the days the business gives a link (Knowledge Vault's settings page); unset: DEFAULT
+	const MOST    = 90;
 	const RATE_NS = 'zkv-ext';
 
 	public static function table() {
@@ -44,8 +46,8 @@ class ZKV_Ext_Links {
 			expires_at datetime NOT NULL,
 			revoked_at datetime DEFAULT NULL,
 			revoked_by bigint(20) unsigned DEFAULT NULL,
-			visits int unsigned NOT NULL DEFAULT 0,
-			downloads int unsigned NOT NULL DEFAULT 0,
+			visits int(10) unsigned NOT NULL DEFAULT 0,
+			downloads int(10) unsigned NOT NULL DEFAULT 0,
 			last_open_at datetime DEFAULT NULL,
 			created_at datetime NOT NULL,
 			PRIMARY KEY  (id),
@@ -55,10 +57,21 @@ class ZKV_Ext_Links {
 		) {$charset};";
 	}
 
+	/** The days a link lasts when nobody chose others: the business's number, 1 to 90. */
+	public static function usual_days(): int {
+		$d = (int) get_option( self::OPTION, self::DEFAULT );
+		return $d >= 1 && $d <= self::MOST ? $d : self::DEFAULT;
+	}
+
+	/** The days the person who makes a link may choose, the usual ones first. Filter: zkv_ext_link_days. @return int[] */
+	public static function choices(): array {
+		$usual = self::usual_days();
+		return array_map( 'intval', (array) apply_filters( 'zkv_ext_link_days', self::DEFAULT === $usual ? self::DAYS : array_values( array_unique( array_merge( array( $usual ), self::DAYS ) ) ) ) );
+	}
+
 	public static function days( $d ) {
 		$d = (int) $d;
-		$allowed = array_map( 'intval', (array) apply_filters( 'zkv_ext_link_days', self::DAYS ) );
-		return in_array( $d, $allowed, true ) ? $d : self::DEFAULT;
+		return in_array( $d, self::choices(), true ) ? $d : self::usual_days();
 	}
 
 	private static function hash( $token ) {
@@ -79,12 +92,12 @@ class ZKV_Ext_Links {
 		$uid = (int) $uid;
 		if ( $uid <= 0 || ! function_exists( 'zkv_user_has_access' ) || ! zkv_user_has_access( $uid ) ) { return null; }
 		$u = get_userdata( $uid );
-		if ( ! $u || in_array( 'zdz_general', (array) $u->roles, true ) ) { return null; } // never the shared kiosk login
+		if ( ! $u || in_array( 'zdz_general', (array) $u->roles, true ) ) { return null; }
 		if ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) && ZDZ_User_Roles::is_shared_device( $uid ) ) {
-			return null; // nor any shared device
+			return null; // never the shared device
 		}
 		$vis = class_exists( 'ZKV_ACL' ) ? ZKV_ACL::sql_where_view( $uid, 'd' ) : " AND d.visibility = 'all_employees'";
-		// Phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $vis is the Vault's own fixed fragment.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $vis is the Vault's own fixed fragment.
 		$doc = $wpdb->get_row( $wpdb->prepare( "SELECT d.* FROM {$wpdb->prefix}zkv_documents d WHERE d.id = %d {$vis}", (int) $doc_id ), ARRAY_A );
 		if ( ! $doc ) { return null; }
 		if ( 'transcript_private' === (string) $doc['visibility'] ) { return null; }
@@ -101,15 +114,15 @@ class ZKV_Ext_Links {
 	// ──────────────────────────────────────────────────────────────
 
 	/**
-	 * Make a link. $args: days (14|30), recipient (a label: a name or an e-mail, shown only to staff), source.
+	 * Make a link. $args: days (one of choices()), recipient (a label: a name or an email, shown only to staff), source.
 	 * Returns array{id, url, expires_at, days} or WP_Error. The token is in the url only - never stored.
 	 */
 	public static function create( $doc_id, $uid, array $args = array() ) {
 		global $wpdb;
 		$doc = self::shareable_doc( $doc_id, $uid );
 		if ( ! $doc ) { return new WP_Error( 'zkv_not_shareable', 'You can\'t share that document outside.' ); }
-		$days      = self::days( $args['days'] ?? self::DEFAULT );
-		$recipient = substr( sanitize_text_field( (string) ( $args['recipient'] ?? '' ) ), 0, 190 );
+		$days      = self::days( $args['days'] ?? self::usual_days() );
+		$recipient = mb_substr( sanitize_text_field( (string) ( $args['recipient'] ?? '' ) ), 0, 190 );
 		$source    = preg_replace( '/[^a-z_]/', '', strtolower( (string) ( $args['source'] ?? 'vault' ) ) ) ?: 'vault';
 		$token     = rtrim( strtr( base64_encode( random_bytes( 32 ) ), '+/', '-_' ), '=' );
 		$expires   = gmdate( 'Y-m-d H:i:s', time() + $days * DAY_IN_SECONDS );
@@ -245,6 +258,13 @@ class ZKV_Ext_Links {
 		add_rewrite_tag( '%zkv_ext_file%', '(/file)?' );
 	}
 
+	/** The address opens the document for anyone who has it: an account in Privacy View is never sent one. */
+	public static function secret_links( $rows ) {
+		$rows   = is_array( $rows ) ? $rows : array();
+		$rows[] = array( 'path' => 'vault/l', 'query' => 'zkv_ext', 'key' => 'token', 'whole' => 43, 'dashes' => true );
+		return $rows;
+	}
+
 	private static function no_cache() {
 		if ( headers_sent() ) { return; }
 		if ( ! defined( 'DONOTCACHEPAGE' ) ) { define( 'DONOTCACHEPAGE', true ); }
@@ -257,13 +277,23 @@ class ZKV_Ext_Links {
 		header( 'X-Frame-Options: DENY', true );
 	}
 
+	/** Is this address /vault/l/... of this site? (A ?zkv_ext= on any other address is ignored, so a cache rule for the path covers it.) */
+	public static function is_ours(): bool {
+		$req = (string) parse_url( (string) wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the path is only compared with a fixed prefix; never stored or printed.
+		$req = function_exists( 'zdz_request_path' ) ? zdz_request_path( $req ) : $req; // below the site's home, also when WordPress is in a subfolder
+		return 0 === strpos( '/' . ltrim( $req, '/' ), '/vault/l/' );
+	}
+
+	/** A link that lost a letter or gained a ")" on its way is no route of ours; a stranger would meet the team's sign-in page. */
+	public static function is_cut(): bool {
+		return '' === (string) get_query_var( 'zkv_ext', '' ) && is_404() && self::is_ours();
+	}
+
 	/** template_redirect at priority 1: before the theme's sign-in gate and before /vault/{slug}. */
 	public static function maybe_serve() {
+		if ( self::is_cut() ) { self::gone(); }
 		$token = (string) get_query_var( 'zkv_ext', '' );
-		if ( '' === $token ) { return; }
-		// Only at /vault/l/... (a ?zkv_ext= on any other address is ignored, so a cache rule for the path covers it).
-		$req = (string) parse_url( (string) wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- the path is only compared with a fixed prefix; never stored or printed.
-		if ( 0 !== strpos( '/' . ltrim( $req, '/' ), '/vault/l/' ) ) { return; }
+		if ( '' === $token || ! self::is_ours() ) { return; }
 		$want_file = '' !== (string) get_query_var( 'zkv_ext_file', '' );
 		self::no_cache();
 		if ( class_exists( 'ZDZ_Share_Link' ) && ! ZDZ_Share_Link::rate_ok( self::RATE_NS, 60 ) ) {

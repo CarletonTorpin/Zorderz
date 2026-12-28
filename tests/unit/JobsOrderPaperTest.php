@@ -68,6 +68,30 @@ class JobsOrderPaperTest extends TestCase {
 		$this->assertFalse( ZJOB_Order_Paper::blank_ok( $changed, 'pdf' ) );
 	}
 
+	/** The blank is plain text inside, so its own lines are read: every box of the map is drawn there, and no line touches a heading. */
+	public function test_the_sample_pdf_is_drawn_where_its_map_says() {
+		$map = ZJOB_Order_Paper::sample_paper()['pdf'];
+		$raw = (string) file_get_contents( ZJOB_Order_Paper::blank_path( ZJOB_Order_Paper::sample_paper(), 'pdf' ) );
+		preg_match_all( '/w ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re S/', $raw, $r, PREG_SET_ORDER );
+		$boxes = array();
+		foreach ( $r as $b ) {
+			$boxes[] = array( (float) $b[1], $map['h'] - $b[2] - $b[4], $b[1] + $b[3], (float) ( $map['h'] - $b[2] ) );
+		}
+		foreach ( array_merge( array( $map['po'], $map['date'], $map['notes'] ), $map['ship'], $map['bill'] ) as $want ) {
+			$this->assertContains( array_map( 'floatval', $want ), $boxes );
+		}
+		$rows = $map['unit_rows'];
+		$this->assertContains( array( 36.0, (float) $rows[0][0], 576.0, (float) end( $rows )[1] ), $boxes );
+		preg_match_all( '/([\d.]+) Tf ([\d.]+) ([\d.]+) Td \((Item|Qty|Size|Color|Note)\) Tj/', $raw, $heads, PREG_SET_ORDER );
+		$this->assertCount( 5, $heads );
+		$above = end( $map['ship'] )[3];
+		foreach ( $heads as $h ) {
+			$base = $map['h'] - $h[3];
+			$this->assertGreaterThan( $above + 2, $base - $h[1], $h[4] . ' clears the boxes above' );
+			$this->assertLessThan( $rows[0][0] - 2, $base, $h[4] . ' clears the table below' );
+		}
+	}
+
 	public function test_the_core_form_prints_on_the_sample() {
 		$f = ZJOB_Project_Orders::form( 'materials' );
 		$this->assertNotEmpty( $f['paper']['pdf'] );
@@ -96,22 +120,22 @@ class JobsOrderPaperTest extends TestCase {
 	public function test_rows_layout_puts_each_value_in_its_box_and_cell() {
 		$form = ZJOB_Project_Orders::form( 'materials' );
 		$l    = ZJOB_Order_Paper::layout( $this->order( array(
-			array( 'k' => 'u1', 'item' => 'Panel', 'qty' => '3', 'size' => '24 x 36', 'colour' => '', 'note' => '' ),
-			array( 'k' => 'u2', 'item' => 'Trim', 'qty' => '10', 'size' => '', 'colour' => 'Grey', 'note' => 'cut long' ),
+			array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '3', 'size' => '12 x 24', 'colour' => '', 'note' => '' ),
+			array( 'k' => 'u2', 'item' => 'Bracket', 'qty' => '10', 'size' => '', 'colour' => 'Grey', 'note' => 'top row' ),
 		), array( 'body' => array( 'units' => array(
-			array( 'k' => 'u1', 'item' => 'Panel', 'qty' => '3', 'size' => '24 x 36' ),
-			array( 'k' => 'u2', 'item' => 'Trim', 'qty' => '10', 'colour' => 'Grey', 'note' => 'cut long' ),
+			array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '3', 'size' => '12 x 24' ),
+			array( 'k' => 'u2', 'item' => 'Bracket', 'qty' => '10', 'colour' => 'Grey', 'note' => 'top row' ),
 		), 'parts' => array(), 'notes' => 'Leave at the side gate' ) ) ), $form, $this->company(), '2026-02-03', false );
 		$page = $l['pages'][0];
 		$this->assertSame( array( 430.0, 30.0, 576.0, 46.0 ), $this->find( $page, 'PO-1001' )['box'] );
 		$this->assertSame( array( 430.0, 50.0, 576.0, 66.0 ), $this->find( $page, '2026-02-03' )['box'] );
 		$this->assertSame( array( 36.0, 98.0, 290.0, 112.0 ), $this->find( $page, 'Example Co' )['box'] );
 		$qty = $this->find( $page, '10' );
-		$this->assertSame( array( 250.0, 198.0, 300.0, 216.0 ), $qty['box'] );
+		$this->assertSame( array( 250.0, 208.0, 300.0, 226.0 ), $qty['box'] );
 		$this->assertSame( 'center', $qty['align'] );
 		$this->assertTrue( $this->find( $page, 'Leave at the side gate' )['wrap'] );
 		$this->assertNull( $this->find( $page, 'DRAFT - not confirmed by the operator' ) );
-		$this->assertSame( 'Panel', $l['cells']['A12'] );
+		$this->assertSame( 'Shelf', $l['cells']['A12'] );
 		$this->assertSame( 3, $l['cells']['B12'] );
 		$this->assertSame( 10, $l['cells']['B13'] );
 		$this->assertSame( 'PO-1001', $l['cells']['H1'] );
@@ -151,7 +175,7 @@ class JobsOrderPaperTest extends TestCase {
 			$this->markTestSkipped( 'the vault cannot run here (no libsodium)' );
 		}
 		$form = ZJOB_Project_Orders::form( 'materials' );
-		$o    = $this->order( array( array( 'k' => 'u1', 'item' => 'Panel', 'qty' => '1' ) ) );
+		$o    = $this->order( array( array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '1' ) ) );
 		$o['body']['notes'] = 'gate code 4821';
 		$l = ZJOB_Order_Paper::layout( $o, $form, $this->company(), '2026-02-03', false );
 		$this->assertStringNotContainsString( '4821', json_encode( $l ) );
@@ -195,30 +219,37 @@ class JobsOrderPaperTest extends TestCase {
 		$this->assertCount( 1, $l['problems'] );
 	}
 
+	public function test_half_a_roll_stays_half_a_roll_on_the_grid() {
+		$row = static function ( string $k, string $size, string $color, string $qty ): array { return array( 'k' => $k, 'size' => $size, 'color' => $color, 'qty' => $qty ); };
+		$l   = ZJOB_Order_Paper::layout( $this->order( array( $row( 'a', 'S', 'White', '2.5' ), $row( 'b', 'S', 'White', '0.1' ), $row( 'c', 'S', 'White', '0.2' ), $row( 'd', 'M', 'Black', '1.5' ), $row( 'e', 'M', 'Black', '1.5' ) ), array( 'form' => 'stock' ) ), $this->grid_form(), $this->company(), '2026-02-03', false );
+		$this->assertSame( array( 300.0, 100.0, 350.0, 120.0 ), $this->find( $l['pages'][0], '2.8' )['box'] );
+		$this->assertSame( array( 350.0, 120.0, 400.0, 140.0 ), $this->find( $l['pages'][0], '3' )['box'] );
+	}
+
 	public function test_sheet_per_unit_marks_the_chosen_option_on_its_own_page() {
 		$f = ZJOB_Project_Orders::clean_form( array(
 			'label'       => 'One sheet each',
 			'unit_fields' => array(
-				array( 'k' => 'handle', 'label' => 'Handle', 'type' => 'choice', 'options' => array( array( 'A', 'Type A' ), array( 'B', 'Type B' ) ), 'required' => true ),
+				array( 'k' => 'finish', 'label' => 'Finish', 'type' => 'choice', 'options' => array( array( 'A', 'Type A' ), array( 'B', 'Type B' ) ), 'required' => true ),
 				array( 'k' => 'width', 'label' => 'Width' ),
 				array( 'k' => 'tag', 'label' => 'Tag' ),
 			),
 			'paper' => array( 'pdf' => array(
 				'file' => 'each.pdf', 'sha256' => str_repeat( 'e', 64 ), 'w' => 792, 'h' => 612, 'layout' => 'sheet_per_unit',
 				'fields' => array( 'width' => array( 100, 100, 200, 120 ) ),
-				'marks'  => array( 'handle' => array( 'A' => array( 300, 100, 320, 120 ), 'B' => array( 300, 120, 320, 140 ) ) ),
+				'marks'  => array( 'finish' => array( 'A' => array( 300, 100, 320, 120 ), 'B' => array( 300, 120, 320, 140 ) ) ),
 				'page_note' => array( 20, 580, 700, 600 ), 'customer_field' => 'tag',
 			) ),
 		) );
 		$l = ZJOB_Order_Paper::layout( $this->order( array(
-			array( 'k' => 'a', 'handle' => 'B', 'width' => '35 1/2', 'tag' => 'Back door' ),
-			array( 'k' => 'b', 'handle' => '', 'width' => '30' ),
+			array( 'k' => 'a', 'finish' => 'B', 'width' => '10 1/2', 'tag' => 'Back room' ),
+			array( 'k' => 'b', 'finish' => '', 'width' => '20' ),
 		), array( 'form' => 'each' ) ), $f, $this->company(), '2026-02-03', false );
 		$this->assertCount( 2, $l['pages'] );
 		$this->assertSame( array( 300.0, 120.0, 320.0, 140.0 ), $this->find( $l['pages'][0], 'X' )['box'] );
-		$this->assertSame( 'Example Co   -   PO PO-1001   -   Back door   -   Unit 1 of 2', $this->find( $l['pages'][0], 'Example Co   -   PO PO-1001   -   Back door   -   Unit 1 of 2' )['text'] );
+		$this->assertSame( 'Example Co   -   PO PO-1001   -   Back room   -   Unit 1 of 2', $this->find( $l['pages'][0], 'Example Co   -   PO PO-1001   -   Back room   -   Unit 1 of 2' )['text'] );
 		$this->assertNull( $this->find( $l['pages'][1], 'X' ) );
-		$this->assertContains( 'Line 2 has no handle.', $l['problems'] );
+		$this->assertContains( 'Line 2 has no finish.', $l['problems'] );
 	}
 
 	public function test_write_cells_keeps_style_and_adds_in_order() {
@@ -237,7 +268,7 @@ class JobsOrderPaperTest extends TestCase {
 		if ( ! class_exists( 'ZipArchive' ) ) {
 			$this->markTestSkipped( 'no zip support' );
 		}
-		$bytes = ZJOB_Order_Paper::xlsx_bytes( array( 'A12' => 'Panel', 'B12' => 3, 'H1' => 'PO-1001' ), ZJOB_Order_Paper::sample_paper() );
+		$bytes = ZJOB_Order_Paper::xlsx_bytes( array( 'A12' => 'Shelf', 'B12' => 3, 'H1' => 'PO-1001' ), ZJOB_Order_Paper::sample_paper() );
 		$this->assertNotSame( '', $bytes );
 		$tmp = tempnam( sys_get_temp_dir(), 'zjobt' );
 		file_put_contents( $tmp, $bytes );
@@ -282,6 +313,44 @@ class JobsOrderPaperTest extends TestCase {
 		$this->assertSame( array(), ZJOB_Project_Orders::sides( 62, ZJOB_Project_Orders::stock_project() ) );
 		$this->assertFalse( ZJOB_Project_Orders::view( ZJOB_Project_Orders::stock_project(), array(), 62 )['can_start'] );
 		unset( $GLOBALS['zdz_test_options'][ ZJOB_Project_Orders::OPT_OPERATORS ] );
+	}
+
+	public function test_the_date_on_the_form() {
+		$form = ZJOB_Project_Orders::form( 'materials' );
+		$box  = ZJOB_Order_Paper::sample_paper()['pdf']['date'];
+		$day  = function ( array $over ) use ( $form, $box ) {
+			foreach ( ZJOB_Order_Paper::layout( $this->order( array( array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '1' ) ), $over ), $form, $this->company(), '2026-02-03', false )['pages'][0] as $t ) {
+				if ( preg_match( '/\d{4}|\d\/\d/', $t['text'] ) && false === strpos( $t['text'], 'PO' ) ) {
+					return $t['text'];
+				}
+			}
+			return '';
+		};
+		$as   = static function ( string $d ) {
+			return ZJOB_Order_Paper::day_as( $d, (string) ( ZJOB_Order_Paper::sample_paper()['date_format'] ?? '' ) );
+		};
+		$this->assertStringContainsString( '3', $day( array() ), 'today' );
+		$body = array( 'units' => array( array( 'k' => 'u1', 'item' => 'Shelf', 'qty' => '1' ) ), 'parts' => array(), 'notes' => '' );
+		$this->assertSame( $day( array( 'ordered_on' => '2026-01-05', 'ordered_at' => '2026-01-07 12:00:00' ) ), $day( array( 'body' => $body + array( 'date' => '2026-01-05' ) ) ), 'the day it was ordered' );
+		$this->assertNotSame( $day( array( 'ordered_on' => '2026-01-05', 'ordered_at' => '2026-01-07 12:00:00' ) ), $day( array( 'ordered_on' => null, 'ordered_at' => '2026-01-07 12:00:00' ) ) );
+		$this->assertSame( $day( array( 'body' => $body + array( 'date' => '2026-01-09' ) ) ), $day( array( 'ordered_on' => '2026-01-05', 'body' => $body + array( 'date' => '2026-01-09' ) ) ), 'the date somebody wrote on it comes first' );
+	}
+
+	public function test_the_email_to_the_supplier() {
+		$both = array( 'pdf' => array( 'x' ), 'xlsx' => array( 'x' ) );
+		$this->assertSame( array( 'xlsx', 'pdf', 'pdf', 'xlsx', '' ), array(
+			ZJOB_Order_Paper::email_file( array( 'paper' => $both ) ),
+			ZJOB_Order_Paper::email_file( array( 'paper' => $both, 'email_file' => 'pdf' ) ),
+			ZJOB_Order_Paper::email_file( array( 'paper' => array( 'pdf' => array( 'x' ) ) ) ),
+			ZJOB_Order_Paper::email_file( array( 'paper' => array( 'xlsx' => array( 'x' ) ), 'email_file' => 'pdf' ) ),
+			ZJOB_Order_Paper::email_file( array( 'paper' => null ) ),
+		), 'the file it names, while the form has it' );
+		$w = ZJOB_Order_Paper::email_words( array( 'po' => 'PO-1001' ), array( 'label' => 'Alpha lamps', 'short' => 'Alpha', 'email' => 'orders@example.com' ), $this->company(), 'xlsx' );
+		$this->assertSame( array( 'orders@example.com', 'PO-1001 - Order: Alpha - Example Co' ), array( $w['to'], $w['subject'] ) );
+		$this->assertSame( "PO: PO-1001\n\nOur order is attached as an Excel file.\n\nThank you,\nExample Co", $w['body'] );
+		$this->assertStringStartsWith( 'PO EX11001 - ', ZJOB_Order_Paper::email_words( array( 'po' => 'EX11001' ), array( 'label' => 'A' ), array(), 'pdf' )['subject'] );
+		$w = ZJOB_Order_Paper::email_words( array( 'po' => '' ), array( 'label' => 'Alpha lamps' ), array(), 'pdf' );
+		$this->assertSame( array( '', 'Order: Alpha lamps', "Our order is attached.\n\nThank you," ), array( $w['to'], $w['subject'], $w['body'] ) );
 	}
 
 	public function test_only_a_real_pdf_is_taken_as_a_blank() {

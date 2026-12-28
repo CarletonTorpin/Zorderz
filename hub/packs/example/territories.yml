@@ -23,7 +23,7 @@ charts:
     "00013": Eastvale
     "00014": Westvale
     "00015": Midvale
-  territory_splits: [safety_site, safety_council]
+  territory_splits: [community, district]
   place_splits: [tax_area, coast_band]
   prompt_examples: [Northtown, Southport, Midvale]
   prompt_rules: A town the list doesn't have is written as the person wrote it.

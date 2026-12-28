@@ -40,7 +40,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZCH_Prospect_Verb {
 	const VERB       = 'charts.prospect';
 	const KNOWN_APPS = array( 'route-planner', 'doorhangers' );
-	const BACKOFF_S  = 300;
+	const BACKOFF_S  = ZCH_Hub_Client::BACKOFF_S;
 
 	public static function get_capability_descriptor(): array {
 		return array(
@@ -74,9 +74,16 @@ class ZCH_Prospect_Verb {
 		}
 		$v = preg_replace( '/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '[removed]', $v );
 		$v = preg_replace( '/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b/', '[removed]', $v );
-		$v = preg_replace( '/(?:[$\x{20AC}\x{00A3}]\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars|USD)\b)/u', '[amount removed]', $v );
+		$v = preg_replace( '/(?<!\w)\+\d[\d\s().-]{6,16}\d(?!\w)/', '[removed]', $v );      // a number with its country code.
+		$v = preg_replace( '/(?:\p{Sc}\s?\d[\d,]*(?:\.\d+)?(?:\s?[kKmM]\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:\p{Sc}|' . self::money_words() . '))/u', '[amount removed]', $v );
 		$v = preg_replace( '/\b(?:invoice|inv\.?|estimate)\s*#?\s*\d+/i', '[removed]', $v );
 		return $v;
+	}
+
+	/** The words after an amount that make it money: "dollars", and the business's currency by its code. As pattern alternatives. */
+	private static function money_words(): string {
+		$code = class_exists( 'ZDZ_Business_Profile' ) ? strtoupper( trim( (string) ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) ) ) : 'USD';
+		return '(?:dollars|euros?|pounds|USD|EUR|GBP' . ( preg_match( '/^[A-Z]{3}$/', $code ) ? '|' . $code : '' ) . ')\b';
 	}
 
 	private static function no( string $why, string $msg, bool $denied = false ): array {
@@ -120,8 +127,7 @@ class ZCH_Prospect_Verb {
 		if ( ! ZCH_Hub_Client::from_config() ) {
 			return self::no( 'hub_unavailable', ZCH_Config::local_message() );
 		}
-		$last = (int) get_option( 'zch_last_fail', 0 );
-		if ( $last && time() - $last < self::BACKOFF_S ) {
+		if ( ZCH_Hub_Client::backed_off() ) {
 			return self::no( 'hub_unavailable', __( 'The Charts hub did not answer a moment ago; try again in a few minutes.', 'zorderz' ) );
 		}
 		if ( ! ZCH_Store::rate_ok( $uid ) ) {
@@ -151,7 +157,7 @@ class ZCH_Prospect_Verb {
 		if ( ! isset( $d['result']['rows'] ) || ! is_array( $d['result']['rows'] ) ) {
 			return self::no( 'hub_error', __( 'Charts answered without a list of neighborhoods.', 'zorderz' ) );
 		}
-		delete_option( 'zch_last_fail' );
+		ZCH_Hub_Client::answered();
 		return self::answer( $d, $recipe );
 	}
 

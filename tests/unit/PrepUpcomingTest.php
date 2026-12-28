@@ -8,6 +8,8 @@
  *   - plan(): each job's earliest prep-by day, late when it is before today, unbooked last; per day and sheet the
  *     count, flagged over the sheet's capacity;
  *   - the Core sheets (one per kind of work) when the business names none; a sheet is checked value by value;
+ *   - who a sheet is for: marked for one of its abilities and for prep work at all, Learning apart, and nobody without a mark;
+ *   - the settings form: a sheet keeps its key, a new one gets its own, one without a name goes;
  *   - who sees it: an unknown audience reads as administrators only; hidden roles are cleaned;
  *   - ZJOB_Upcoming: the window rule and amounts taken out of what a prep sheet carries; the verb is a read that the
  *     shared device and nobody signed in are refused.
@@ -18,6 +20,7 @@
 use PHPUnit\Framework\TestCase;
 
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/class-zprep-upcoming.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/class-zprep-upcoming-admin.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/class-zprep-pack.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-my-next.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-my-counts.php';
@@ -28,7 +31,7 @@ class PrepUpcomingTest extends TestCase {
 	private function sheets(): array {
 		return array_map( array( 'ZPREP_Upcoming', 'clean_sheet' ), array(
 			array( 'key' => 'frames', 'label' => 'Frames', 'kinds' => array( 'install' ), 'lead_days' => 2, 'capacity' => 1, 'steps' => array( 'Cut the frame', 'Check the corners' ) ),
-			array( 'key' => 'doors', 'label' => 'Doors', 'kinds' => array( 'install' ), 'words' => array( 'door' ), 'lead_days' => 1 ),
+			array( 'key' => 'lamps', 'label' => 'Lamps', 'kinds' => array( 'install' ), 'words' => array( 'lamp' ), 'lead_days' => 1 ),
 			array( 'key' => 'repair', 'label' => 'Repairs', 'kinds' => array( 'service' ) ),
 		) );
 	}
@@ -45,9 +48,9 @@ class PrepUpcomingTest extends TestCase {
 
 	public function test_sheets_for_narrows_by_words_and_falls_back_to_all() {
 		$s = $this->sheets();
-		$this->assertSame( array( 'frames', 'doors' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Front door', 'description' => '' ) ), $s ) );
-		$this->assertSame( array( 'frames' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Window frame', 'description' => '' ) ), $s ) );
-		$this->assertSame( array( 'frames' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Doorway trim' ) ), $s ) ); // a whole word only
+		$this->assertSame( array( 'frames', 'lamps' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Hall lamp', 'description' => '' ) ), $s ) );
+		$this->assertSame( array( 'frames' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Picture frame', 'description' => '' ) ), $s ) );
+		$this->assertSame( array( 'frames' ), ZPREP_Upcoming::sheets_for( array( 'install' ), array( array( 'name' => 'Lampshade trim' ) ), $s ) ); // a whole word only
 		$this->assertSame( array( 'repair' ), ZPREP_Upcoming::sheets_for( array( 'service', 'other' ), array(), $s ) );
 		$this->assertSame( array(), ZPREP_Upcoming::sheets_for( array( 'other' ), array(), $s ) );
 	}
@@ -55,7 +58,7 @@ class PrepUpcomingTest extends TestCase {
 	public function test_plan_orders_by_prep_day_flags_late_and_over_capacity() {
 		$items = array(
 			array( 'key' => 'project:B', 'kinds' => array( 'install' ), 'install_day' => '2026-03-12', 'lines' => array() ),
-			array( 'key' => 'project:A', 'kinds' => array( 'install' ), 'install_day' => '2026-03-12', 'lines' => array( array( 'name' => 'Back door' ) ) ),
+			array( 'key' => 'project:A', 'kinds' => array( 'install' ), 'install_day' => '2026-03-12', 'lines' => array( array( 'name' => 'Back lamp' ) ) ),
 			array( 'key' => 'project:C', 'kinds' => array( 'service' ), 'install_day' => '', 'lines' => array() ),
 			array( 'key' => 'project:D', 'kinds' => array( 'service' ), 'install_day' => '2026-03-08', 'lines' => array() ),
 		);
@@ -70,7 +73,7 @@ class PrepUpcomingTest extends TestCase {
 		$this->assertSame( 2, $tue['sheets']['frames']['count'] );
 		$this->assertTrue( $tue['sheets']['frames']['over'] );
 		$wed = array_values( array_filter( $p['days'], function ( $d ) { return '2026-03-11' === $d['day']; } ) )[0];
-		$this->assertFalse( $wed['sheets']['doors']['over'] ); // no capacity named: never over
+		$this->assertFalse( $wed['sheets']['lamps']['over'] ); // no capacity named: never over
 	}
 
 	public function test_core_sheets_are_one_per_kind_and_a_sheet_is_checked() {
@@ -89,6 +92,43 @@ class PrepUpcomingTest extends TestCase {
 		$plan = ZPREP_Pack::plan( array( 'rules' => array( 'prep' => array( 'sheets' => array( array( 'key' => 'k', 'label' => 'K' ), 'junk' ), 'working_days' => array( 1, 9, 2 ) ) ) ) );
 		$this->assertCount( 1, $plan[ ZPREP_Upcoming::SHEETS_OPT ] );
 		$this->assertSame( array( 1, 2 ), $plan[ ZPREP_Upcoming::DAYS_OPT ] );
+	}
+
+	public function test_who_can_prepare_a_sheet_comes_from_the_marks() {
+		$row    = function ( $id, $name, $level = 'can' ) { return array( 'user_id' => $id, 'name' => $name, 'level' => $level ); };
+		$sheet  = function ( $key, array $abilities ) { return ZPREP_Upcoming::clean_sheet( array( 'key' => $key, 'label' => $key, 'abilities' => $abilities ) ); };
+		$sheets = array( $sheet( 'frames', array( 'frames__install', 'frames__repair' ) ), $sheet( 'plain', array() ), $sheet( 'odd', array( 'gone' ) ) );
+		$marked = array( 'frames__install' => array( $row( 3, 'Sam', 'learning' ), $row( 2, 'Jordan' ), $row( 4, 'Riley' ) ), 'frames__repair' => array( $row( 3, 'Sam' ), $row( 5, 'Casey', 'learning' ) ), 'gone' => null );
+		$prep   = array( $row( 2, 'Jordan', 'learning' ), $row( 3, 'Sam' ), $row( 5, 'Casey' ) );
+		$p      = ZPREP_Upcoming::people_for( $sheets, $prep, $marked );
+		$this->assertSame( array( 'ok', array( 'Sam' ), array( 'Casey', 'Jordan' ) ), array( $p['frames']['state'], array_column( $p['frames']['can'], 'name' ), array_column( $p['frames']['learning'], 'name' ) ), 'Riley is not marked for prep; Jordan is learning it' );
+		$this->assertSame( array( 'Casey', 'Sam' ), array_column( $p['plain']['can'], 'name' ), 'a sheet that names nothing: whoever preps' );
+		$this->assertSame( 'missing', $p['odd']['state'] );
+		$free = ZPREP_Upcoming::people_for( $sheets, null, $marked );
+		$this->assertSame( array( array( 'Jordan', 'Riley', 'Sam' ), 'unset' ), array( array_column( $free['frames']['can'], 'name' ), $free['plain']['state'] ) );
+		$this->assertSame( 'none', ZPREP_Upcoming::people_for( array( $sheets[0] ), array(), $marked )['frames']['state'] );
+	}
+
+	public function test_the_settings_form_writes_what_the_reader_reads() {
+		$in  = array(
+			'audience' => 'admin', 'days' => array( '5', '1', '9', '1' ), 'hidden' => array( 'Shop_Role' ),
+			'sheets'   => array(
+				array( 'key' => 'frames', 'label' => 'Frames and more', 'kinds' => array( 'install' ), 'words' => 'door, gate', 'lead_days' => '2', 'capacity' => '', 'steps' => "Cut\n\n Check ", 'fields' => "Colour\nMount", 'unit' => 'frame', 'unit_fields' => 'Where, Width', 'abilities' => 'frames__install' ),
+				array( 'key' => 'old', 'label' => ' ' ),
+				array( 'key' => '', 'label' => 'Frames!', 'kinds' => 'service, other', 'capacity' => '3' ),
+				array( 'key' => '', 'label' => 'frames' ),
+			),
+		);
+		$out = ZPREP_Upcoming_Admin::read( $in );
+		$s   = $out[ ZPREP_Upcoming::SHEETS_OPT ];
+		$this->assertSame( array( 'frames', 'frames-2', 'frames-3' ), array_column( $s, 'key' ), 'a sheet keeps its key; a new one never takes one that is there; one without a name goes' );
+		$this->assertSame( array( array( 'door', 'gate' ), 2, null, array( 'Cut', 'Check' ), array( 'Colour', 'Mount' ), 'frame', array( 'Where', 'Width' ), array( 'frames__install' ) ), array( $s[0]['words'], $s[0]['lead_days'], $s[0]['capacity'], $s[0]['steps'], $s[0]['fields'], $s[0]['unit'], $s[0]['unit_fields'], $s[0]['abilities'] ) );
+		$this->assertSame( array( array( 'service', 'other' ), 3 ), array( $s[1]['kinds'], $s[1]['capacity'] ) );
+		$this->assertSame( array( array( 1, 5 ), 'admin', array( 'shop_role' ) ), array( $out[ ZPREP_Upcoming::DAYS_OPT ], $out[ ZPREP_Upcoming::AUDIENCE_OPT ], $out[ ZPREP_Upcoming::HIDDEN_OPT ] ) );
+		$this->assertSame( array(), ZPREP_Upcoming_Admin::read( array( 'days' => range( 1, 7 ) ) )[ ZPREP_Upcoming::DAYS_OPT ], 'every day is what it is without a setting' );
+		foreach ( $s as $one ) {
+			$this->assertSame( $one, ZPREP_Upcoming::clean_sheet( $one ), 'read back as it was written' );
+		}
 	}
 
 	public function test_who_sees_it_reads_narrow_when_unsure() {
@@ -115,14 +155,14 @@ class PrepUpcomingTest extends TestCase {
 	}
 
 	public function test_a_prep_sheet_never_carries_an_amount() {
-		$this->assertSame( 'Panel 36x60', ZJOB_Upcoming::strip_amounts( 'Panel 36x60 $45.00/ea' ) );
+		$this->assertSame( 'Shelf 12x24', ZJOB_Upcoming::strip_amounts( 'Shelf 12x24 $45.00/ea' ) );
 		$this->assertSame( 'Labour', ZJOB_Upcoming::strip_amounts( 'Labour @ 85/hr' ) );
 		$this->assertSame( 'Deposit', ZJOB_Upcoming::strip_amounts( 'Deposit 500.00' ) );
 		$this->assertSame( 'Total 6 pieces', ZJOB_Upcoming::strip_amounts( 'Total 6 pieces' ) );
-		$this->assertSame( 'Track 120.00 long', ZJOB_Upcoming::strip_amounts( 'Track 120.00 long' ) );
-		$this->assertSame( 'Trim', ZJOB_Upcoming::strip_amounts( "Trim \u{20AC}12" ) );
-		$l = ZJOB_Upcoming::strip_line( array( 'desc' => 'Frame $1,250', 'sub' => 'white', 'qty' => '2.0' ) );
-		$this->assertSame( array( 'name' => 'Frame', 'description' => 'white', 'qty' => 2 ), $l );
+		$this->assertSame( 'Rope 100.00 long', ZJOB_Upcoming::strip_amounts( 'Rope 100.00 long' ) );
+		$this->assertSame( 'Lamp', ZJOB_Upcoming::strip_amounts( "Lamp \u{20AC}12" ) );
+		$l = ZJOB_Upcoming::strip_line( array( 'desc' => 'Table $1,250', 'sub' => 'white', 'qty' => '2.0' ) );
+		$this->assertSame( array( 'name' => 'Table', 'description' => 'white', 'qty' => 2 ), $l );
 		$this->assertSame( '12 Example St', ZJOB_Upcoming::street( '12 Example St, Springfield' ) );
 		$this->assertSame( '', ZJOB_Upcoming::street( 'Springfield' ) );
 	}

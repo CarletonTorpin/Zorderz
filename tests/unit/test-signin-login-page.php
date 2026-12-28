@@ -14,8 +14,6 @@
  * Standalone (its own PHP process): the template is drawn over stand-ins for the theme functions it calls, and the
  * page that ends the request is drawn in a further process: php tests/unit/test-signin-login-page.php draw <which>.
  * Run: php tests/unit/test-signin-login-page.php
- *
- * Neutral data only.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );

@@ -44,7 +44,8 @@ class ZSTOCK_App implements \Zorderz\Widget_App_Interface {
 		wp_enqueue_style( 'zstock-widget-css', ZSTOCK_URL . 'assets/css/widget.css', array(), zstock_asset_ver( 'assets/css/widget.css' ) );
 		wp_enqueue_script( 'zstock-widget-js', ZSTOCK_URL . 'assets/js/widget.js', array(), zstock_asset_ver( 'assets/js/widget.js' ), true );
 
-		$user = get_userdata( $user_id );
+		$user  = get_userdata( $user_id );
+		$write = ! ZSTOCK_Orders::is_kiosk( $user_id );
 		wp_localize_script(
 			'zstock-widget-js',
 			'zstockWidgetData',
@@ -56,7 +57,7 @@ class ZSTOCK_App implements \Zorderz\Widget_App_Interface {
 				'version'  => ZSTOCK_VERSION,
 				'dashUrl'  => admin_url( 'admin.php?page=zstock-dashboard' ),
 				'appId'    => ZSTOCK_APP_ID,
-				'canWrite' => ! ZSTOCK_Orders::is_kiosk( $user_id ),
+				'canWrite' => $write,
 			)
 		);
 
@@ -74,6 +75,9 @@ class ZSTOCK_App implements \Zorderz\Widget_App_Interface {
 				<button class="zstock-w-btn" data-action="look-email" type="button" hidden><?php esc_html_e( 'Look in my email', 'zorderz' ); ?></button>
 				<button class="zstock-w-btn" data-action="upload" type="button"><?php esc_html_e( 'Upload Invoice', 'zorderz' ); ?></button>
 				<button class="zstock-w-btn" data-action="sync" type="button"><?php esc_html_e( 'Sync', 'zorderz' ); ?></button>
+				<?php if ( ZSTOCK_Access::keeps_suppliers( $user_id ) ) : // the door checks again ?>
+				<button class="zstock-w-btn" data-action="suppliers" type="button"><?php esc_html_e( 'Suppliers', 'zorderz' ); ?></button>
+				<?php endif; ?>
 			</div>
 			<div class="zstock-w-panel" hidden></div>
 			<div class="zstock-w-section zstock-w-matches" hidden>
@@ -82,9 +86,16 @@ class ZSTOCK_App implements \Zorderz\Widget_App_Interface {
 			</div>
 			<input type="file" class="zstock-w-upload-input" accept="image/jpeg,image/png,image/webp,application/pdf,image/gif" style="display:none" />
 			<div class="zstock-w-cycle" style="display:none">
-				<select class="zstock-w-cycle-item"></select>
-				<input class="zstock-w-cycle-count" type="number" min="0" step="1" placeholder="0" />
-				<button class="zstock-w-btn zstock-w-btn-primary" data-action="submit-cycle" type="button"><?php esc_html_e( 'Submit', 'zorderz' ); ?></button>
+				<select class="zstock-w-cycle-item" aria-label="<?php esc_attr_e( 'Which item', 'zorderz' ); ?>"></select>
+				<label class="zstock-w-cycle-box"><?php esc_html_e( 'How many are there', 'zorderz' ); ?>
+					<input class="zstock-w-cycle-count" type="number" min="0" step="any" inputmode="decimal" placeholder="0" /></label>
+				<?php if ( $write ) : ?>
+				<label class="zstock-w-cycle-box"><?php esc_html_e( 'Order when down to', 'zorderz' ); ?>
+					<input class="zstock-w-cycle-level" data-level="reorder_point" type="number" min="0" step="any" inputmode="decimal" /></label>
+				<label class="zstock-w-cycle-box"><?php esc_html_e( 'Fill up to', 'zorderz' ); ?>
+					<input class="zstock-w-cycle-level" data-level="par_level" type="number" min="0" step="any" inputmode="decimal" /></label>
+				<?php endif; ?>
+				<button class="zstock-w-btn zstock-w-btn-primary" data-action="submit-cycle" type="button"><?php esc_html_e( 'Save', 'zorderz' ); ?></button>
 				<button class="zstock-w-btn" data-action="cancel-cycle" type="button"><?php esc_html_e( 'Cancel', 'zorderz' ); ?></button>
 			</div>
 			<div class="zstock-w-section">

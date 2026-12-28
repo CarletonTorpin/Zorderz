@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Words - the six-word link, /agreement/<six words>/. [CORE]
+ * ZAGR_Words - the six-word link, /agreement/<six words>/.
  *
  * Six words from a curated list of 1,038 (about 60 bits), drawn from the operating system's random source. A link is
  * looked up by the SHA-256 of its words and the words themselves are kept only sealed under the agreements key, so a

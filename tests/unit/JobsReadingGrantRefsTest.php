@@ -9,8 +9,6 @@
  *     no-op; one record still belongs to one Project; the first recorded is the single-value answer.
  *   - The refs table is re-keyed by one ALTER that keeps every row, and only when it needs it.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -41,7 +39,7 @@ require_once $zdz_wb_jobs . 'class-zjob-tile-grant.php';
 unset( $zdz_wb_jobs );
 
 /** An in-memory refs table with the real keys: PRIMARY(item, system, entity, external_id) and UNIQUE(system, entity, external_id). */
-final class ZDZ_Test_Wireb_Refs_DB {
+final class ZDZ_Test_Kept_Refs_DB {
 	public $prefix     = 'wp_';
 	public $last_error = '';
 	public $rows       = array();
@@ -139,12 +137,12 @@ final class JobsReadingGrantRefsTest extends TestCase {
 	const P2 = '01HZZZZZZZZZZZZZZZZZZZZZZ2';
 
 	private $saved_db;
-	/** @var ZDZ_Test_Wireb_Refs_DB */
+	/** @var ZDZ_Test_Kept_Refs_DB */
 	private $db;
 
 	protected function setUp(): void {
 		$this->saved_db  = $GLOBALS['wpdb'] ?? null;
-		$this->db        = new ZDZ_Test_Wireb_Refs_DB();
+		$this->db        = new ZDZ_Test_Kept_Refs_DB();
 		$GLOBALS['wpdb'] = $this->db;
 		$GLOBALS['zdz_test_user_roles'] = array(
 			self::OWNER  => array( 'zdz_owner' ),
@@ -182,7 +180,7 @@ final class JobsReadingGrantRefsTest extends TestCase {
 		}
 		$orders = (string) file_get_contents( $dir . 'class-zjob-project-orders.php' );
 		$this->assertStringContainsString( 'Zjob_Project_Visibility::relationship( $uid, $project, false )', $orders );
-		$this->assertStringContainsString( 'Zjob_Project_Visibility::actor_may_use_project( $uid, $project )', $orders );
+		$this->assertStringContainsString( 'may_view_project( $uid, $project ) && array() !== self::sides( $uid, $project )', $orders, 'seeing it is not enough: a side of the order as well' );
 	}
 
 	/* ── the default tiles ─────────────────────────────────────────────────────────────── */
@@ -293,6 +291,6 @@ final class JobsReadingGrantRefsTest extends TestCase {
 		$this->assertStringContainsString( 'PRIMARY KEY  (work_item_id,`system`,entity,external_id)', $src );
 		$this->assertStringContainsString( 'UNIQUE KEY uq_ext (`system`,entity,external_id)', $src );
 		$link = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-appointment-link.php' );
-		$this->assertStringContainsString( 'self::forget( $project_id, $prev );', $link, 'moving the appointment drops the earlier link' );
+		$this->assertStringContainsString( 'self::forget( $project_id, $prev, $system );', $link, 'moving the appointment drops the earlier link' );
 	}
 }

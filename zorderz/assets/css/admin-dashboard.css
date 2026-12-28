@@ -1,18 +1,12 @@
 /**
- * Zorderz Admin Dashboard — User Management
+ * Zorderz Admin Dashboard: User Management
  *
- * Styles for the #zdz-admin-dashboard interface rendered by admin-dashboard.js.
- * Pure CSS, no external dependencies. Designed for the WordPress admin context.
+ * Styles for the #zdz-admin-dashboard interface rendered by admin-dashboard.js, for the WordPress admin.
  *
- * Color palette
- *   Brand colours are driven by the theme design tokens, so a white-label
- *   business re-skins this dashboard just by setting its Business Profile
- *   palette. The hexes below are only the SHIPPED FALLBACK (the default navy),
- *   never a hardcoded brand literal:
- *     Primary        : var(--sys-brand)        (fallback: the profile's --ref-brand-500, then Zorderz indigo)
- *     Primary hover  : var(--sys-brand-hover)  (fallback: --ref-brand-600)
- *     Primary active : var(--sys-brand-dark)   (fallback: --ref-brand-700)
- *   Neutral greys are context chrome (not brand) and stay literal:
+ * Colours
+ *   The brand's colours are the theme's design tokens, so a business re-skins this screen by setting its Business Profile
+ *   palette. After a token comes what stands in when it is not on the page: the profile's own ramp, then Zorderz indigo.
+ *   Neutral greys are plain values:
  *     Slate 900 : #1e293b   Slate 600 : #475569   Slate 400 : #94a3b8
  *     Slate 200 : #e2e8f0   Slate 100 : #f1f5f9   Slate 50  : #f8fafc
  *     White     : #ffffff
@@ -29,7 +23,7 @@
   line-height: 1.5;
   box-sizing: border-box;
   max-width: 1400px;
-  margin: 20px 0;
+  margin: 20px 20px 20px 0;
   padding: 0;
 }
 
@@ -51,42 +45,6 @@
   padding: 0;
 }
 
-.zdz-tab {
-  position: relative;
-  padding: 10px 20px;
-  font-size: 14px;
-  font-weight: 500;
-  color: #475569;
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -2px;
-  cursor: pointer;
-  transition: color 0.2s ease, border-color 0.2s ease;
-  white-space: nowrap;
-}
-
-.zdz-tab:hover {
-  color: var(--sys-brand, var(--ref-brand-500, #5150D6));
-}
-
-.zdz-tab.active {
-  color: var(--sys-brand, var(--ref-brand-500, #5150D6));
-  border-bottom-color: var(--sys-brand, var(--ref-brand-500, #5150D6));
-  font-weight: 600;
-}
-
-/* =========================================================================
-   2. TAB CONTENT
-   ========================================================================= */
-
-.zdz-tab-content {
-  display: none;
-}
-
-.zdz-tab-content.active {
-  display: block;
-}
 
 /* =========================================================================
    3. STATS ROW
@@ -115,14 +73,6 @@
   transform: translateY(-1px);
 }
 
-.zdz-stat-val {
-  display: block;
-  font-size: 28px;
-  font-weight: 700;
-  color: #1e293b;
-  line-height: 1.2;
-  margin-bottom: 4px;
-}
 
 .zdz-stat-label {
   display: block;
@@ -184,12 +134,6 @@
   padding-right: 32px;
 }
 
-.zdz-toolbar-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 
 /* =========================================================================
    5. BUTTONS
@@ -308,88 +252,6 @@
 }
 
 /* =========================================================================
-   7. BADGES
-   ========================================================================= */
-
-.zdz-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.6;
-  border-radius: 4px;
-  white-space: nowrap;
-  background: #f1f5f9;
-  color: #475569;
-}
-
-.zdz-badge-role {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-  border-radius: 4px;
-  color: #ffffff;
-  white-space: nowrap;
-  /* background-color set inline by JS */
-}
-
-.zdz-badge-action {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-  border-radius: 4px;
-  background: #e0f2fe;
-  color: #0369a1;
-  white-space: nowrap;
-}
-
-.zdz-badge-app {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.5;
-  border-radius: 4px;
-  background: #f1f5f9;
-  color: #475569;
-  white-space: nowrap;
-}
-
-.zdz-badge-safe {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-  border-radius: 4px;
-  background: #fef3c7;
-  color: #92400e;
-  white-space: nowrap;
-}
-
-.zdz-badge-denied {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.6;
-  border-radius: 4px;
-  background: #fee2e2;
-  color: #b91c1c;
-  white-space: nowrap;
-}
-
-/* =========================================================================
    8. SLIDE-IN PANEL
    ========================================================================= */
 
@@ -423,11 +285,13 @@
   flex-direction: column;
   transform: translateX(100%);
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.12);
 }
 
-.zdz-panel.show {
+/* the shadow only while it is open: closed, it would fall into the page from the right edge */
+.zdz-panel.show,
+.zdz-panel.open {
   transform: translateX(0);
+  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.12);
 }
 
 /* Panel Header */
@@ -440,8 +304,7 @@
   flex-shrink: 0;
 }
 
-.zdz-panel-header h3,
-.zdz-panel-header .zdz-panel-title {
+.zdz-panel-header h3 {
   font-size: 16px;
   font-weight: 600;
   color: #1e293b;
@@ -520,47 +383,6 @@
    9. PANEL — DETAILS (FIELDS / TOGGLES)
    ========================================================================= */
 
-.zdz-field-group {
-  margin-bottom: 20px;
-}
-
-.zdz-field-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin-bottom: 6px;
-}
-
-.zdz-field-group input,
-.zdz-field-group select,
-.zdz-field-group textarea {
-  width: 100%;
-  padding: 8px 12px;
-  font-family: inherit;
-  font-size: 14px;
-  color: #1e293b;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  outline: none;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.zdz-field-group input:focus,
-.zdz-field-group select:focus,
-.zdz-field-group textarea:focus {
-  border-color: var(--sys-brand, var(--ref-brand-500, #5150D6));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sys-brand, var(--ref-brand-500, #5150D6)) 12%, transparent);
-}
-
-.zdz-field-group input:read-only {
-  background: #f8fafc;
-  color: #94a3b8;
-  cursor: default;
-}
 
 /* Custom toggle switch */
 .zdz-toggle-track {
@@ -578,21 +400,6 @@
   background: var(--sys-brand, var(--ref-brand-500, #5150D6));
 }
 
-.zdz-toggle-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 20px;
-  height: 20px;
-  background: #ffffff;
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
-  transition: transform 0.2s ease;
-}
-
-.zdz-toggle-track.active .zdz-toggle-thumb {
-  transform: translateX(20px);
-}
 
 /* =========================================================================
    10. PANEL — PERMISSIONS
@@ -620,94 +427,14 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
 }
 
-.zdz-perm-card .zdz-perm-icon {
-  font-size: 20px;
-  line-height: 1;
-}
-
-.zdz-perm-card .zdz-perm-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1e293b;
-}
-
-.zdz-perm-card .zdz-perm-category {
-  font-size: 11px;
-  color: #94a3b8;
-  font-weight: 500;
-}
 
 /* 3-state toggle (Allow / Default / Deny) */
-.zdz-perm-controls {
-  display: flex;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  overflow: hidden;
-}
 
-.zdz-perm-btn {
-  flex: 1;
-  padding: 5px 0;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-  background: #ffffff;
-  border: none;
-  color: #94a3b8;
-  cursor: pointer;
-  transition: background 0.2s ease, color 0.2s ease;
-}
 
-.zdz-perm-btn + .zdz-perm-btn {
-  border-left: 1px solid #e2e8f0;
-}
 
-.zdz-perm-btn:hover {
-  background: #f1f5f9;
-  color: #475569;
-}
 
-/* Active states — color depends on which button is active */
-.zdz-perm-btn.active {
-  color: #ffffff;
-}
 
-/* Allow = green */
-.zdz-perm-btn[data-value="allow"].active,
-.zdz-perm-btn:first-child.active {
-  background: #16a34a;
-  color: #ffffff;
-}
 
-/* Default = blue/gray */
-.zdz-perm-btn[data-value="default"].active,
-.zdz-perm-btn:nth-child(2).active {
-  background: #475569;
-  color: #ffffff;
-}
-
-/* Deny = red */
-.zdz-perm-btn[data-value="deny"].active,
-.zdz-perm-btn:last-child.active {
-  background: #dc2626;
-  color: #ffffff;
-}
-
-/* Info banner for admin users */
-.zdz-perm-info {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 16px;
-  font-size: 13px;
-  color: #475569;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 8px;
-  margin-bottom: 16px;
-  line-height: 1.5;
-}
 
 /* =========================================================================
    11. PANEL — ACTIVITY TIMELINE
@@ -729,34 +456,6 @@
   border-radius: 1px;
 }
 
-.zdz-tl-item {
-  position: relative;
-  padding-bottom: 20px;
-}
-
-.zdz-tl-item:last-child {
-  padding-bottom: 0;
-}
-
-.zdz-tl-dot {
-  position: absolute;
-  left: -24px;
-  top: 4px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--sys-brand, var(--ref-brand-500, #5150D6));
-  border: 3px solid #ffffff;
-  box-shadow: 0 0 0 2px #e2e8f0;
-  z-index: 1;
-}
-
-.zdz-tl-content {
-  font-size: 13px;
-  color: #1e293b;
-  line-height: 1.5;
-  margin-bottom: 4px;
-}
 
 .zdz-tl-meta {
   font-size: 12px;
@@ -953,7 +652,8 @@
 
 @media (max-width: 600px) {
   #zdz-admin-dashboard {
-    margin: 10px 0;
+    margin: 10px 10px 10px 0;
+    max-width: calc(100vw - 20px);
   }
 
   /* Stats stack vertically */
@@ -976,10 +676,6 @@
     width: 100%;
   }
 
-  .zdz-toolbar-right {
-    margin-left: 0;
-    justify-content: flex-end;
-  }
 
   /* Table scrolls horizontally */
   .zdz-table {
@@ -1024,10 +720,6 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  .zdz-tab {
-    padding: 8px 14px;
-    font-size: 13px;
-  }
 
   /* Toast full-width on mobile */
   .zdz-toast {
@@ -1042,13 +734,11 @@
 .zdz-swatches { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
 .zdz-swatch-opt { display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; }
 .zdz-swatch { display:inline-block; width:22px; height:22px; border-radius:6px; border:1px solid rgba(0,0,0,.2); vertical-align:middle; }
-.zdz-person-chip { display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:24px; padding:0 6px;
-  border-radius:6px; font-weight:700; font-size:12px; letter-spacing:.02em; }
 
 /* The panel's own `.zdz-field input` / `.zdz-field label` rules would make each tone's radio a full-width text box and
    each option a block. */
 .zdz-field .zdz-swatches .zdz-swatch-opt { display:inline-flex; margin:0; font-weight:500; color:#374151; }
-.zdz-field .zdz-swatches input[type="radio"] { width:auto; padding:0; margin:0; border:0; box-shadow:none; accent-color:var(--sys-brand, #2563eb); }
+.zdz-field .zdz-swatches input[type="radio"] { width:auto; padding:0; margin:0; border:0; box-shadow:none; accent-color:var(--sys-brand, #5150D6); }
 
 /* Role badges: the role's shape and its name, in neutral gray (a role has no colour of its own). */
 .zdz-role-badge { display:inline-flex; align-items:center; gap:6px; padding:2px 10px 2px 4px; border-radius:9999px;

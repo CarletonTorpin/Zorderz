@@ -60,6 +60,7 @@ class ZDZ_App_Groups {
 		'internal-messaging'    => 'team',
 		'inbox'                 => 'team',
 		'hours'                 => 'team',
+		'zdz-notes'             => 'team',
 		'commission-calculator' => 'office',
 		'surveys'               => 'office',
 		'knowledge-vault'       => 'office',

@@ -1,19 +1,16 @@
 <?php
 /**
- * ZEST_Doc_Renderer — the shared, FreshBooks-parity document renderer.
+ * ZEST_Doc_Renderer: estimates and invoices as a page to print, and the staff page that lists them.
  *
- * One renderer for estimates and (later) invoices. It takes a NORMALIZED document
- * array and emits a printable HTML page whose layout mirrors the FreshBooks
- * estimate/invoice a migrating business already knows: logo + payment-method badges
- * top-left, company block top-right, steel-blue section labels, a
- * Description/Rate/Qty/Line-Total table with sub-descriptions, a totals stack
- * (Estimate Total (USD) for estimates; Total + Amount Paid + Amount Due (USD) for
- * invoices), Notes and Terms.
+ * One renderer for both. It takes a NORMALIZED document array and gives a printable HTML
+ * page: the logo and the ways to pay at the top left, the business at the top right, a
+ * Description/Rate/Qty/Line Total table with the text under each name, the totals
+ * ("Estimate Total (GBP)" on an estimate; Total, Amount Paid and "Amount Due (GBP)" on an
+ * invoice, in the business's currency and number format), Notes and Terms.
  *
- * The company header is driven entirely by ZDZ_Business_Profile, so it is tenant
- * neutral. render_html() itself is pure (no WordPress calls beyond an esc fallback)
- * so it can be unit-rendered off-platform. from_estimate_row()/import_estimate()
- * are the WordPress-side glue over the zest_estimates table.
+ * The header comes from ZDZ_Business_Profile. render_html() reads nothing from the site
+ * but that, so it can be tested alone; from_estimate_row(), import_estimate() and the
+ * invoice methods stand between it and the app's tables.
  *
  * @package Zorderz\Estimate
  */
@@ -22,7 +19,17 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zest-paper-words.php';
+require_once __DIR__ . '/class-zest-invoice-numbers.php';
+
 class ZEST_Doc_Renderer {
+
+	/** The ways to pay a printed document names at its top, as the business lists them. */
+	const PAY_NAMES_OPT = 'zest_paper_pay_names';
+	/** In how many days an invoice made from an estimate is due (0: at once); 30 until the business says. */
+	const DUE_DAYS_OPT = 'zest_invoice_due_days';
+	/** Which paper the usual terms (zest_default_terms) stand on: 'all' (the default) or 'desk', the Document desk's only. */
+	const TERMS_FOR_OPT = 'zest_usual_terms_for';
 
 	/* ────────────────────────────── helpers ─────────────────────────────── */
 
@@ -32,23 +39,57 @@ class ZEST_Doc_Renderer {
 			: htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' );
 	}
 
-	/** Money as billing paperwork prints it: "$1,080.00", "−$175.00", or (dollar=false) "1,080.00"; the business's sign. */
-	private static function money( $v, $dollar = true ) {
-		$v   = (float) $v;
-		$neg = $v < 0;
-		$s   = number_format( abs( $v ), 2 );
-		if ( $dollar ) {
-			$s = ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . $s;
+	/**
+	 * Money as billing paperwork prints it: "$1,080.00", "−$175.00", or ($signed false) "1,080.00"; the business's sign and
+	 * number format ("€1.080,00"), and no cents in a currency that has none.
+	 */
+	private static function money( $v, $signed = true ) {
+		$v     = (float) $v;
+		$minus = $v < 0 ? "\u{2212}" : ''; // U+2212 MINUS SIGN, as printed paperwork has it
+		if ( ! class_exists( 'ZDZ_Business_Profile' ) ) {
+			return $minus . ( $signed ? '$' : '' ) . number_format( abs( $v ), 2 );
 		}
-		if ( $neg ) {
-			$s = "\u{2212}" . $s; // U+2212 MINUS SIGN, matching the source docs
-		}
-		return $s;
+		$places = method_exists( 'ZDZ_Business_Profile', 'money_places' ) ? ZDZ_Business_Profile::money_places() : 2;
+		return $minus . ( $signed ? ZDZ_Business_Profile::sign() : '' ) . ZDZ_Business_Profile::number( abs( $v ), $places );
 	}
 
+	/** The currency beside a total: " (GBP)", as the Document desk's paper has it; '' when the business names none. */
+	private static function currency() {
+		$code = class_exists( 'ZDZ_Business_Profile' ) ? strtoupper( trim( (string) ZDZ_Business_Profile::get( 'locale.currency', '' ) ) ) : 'USD';
+		return '' !== $code ? ' (' . $code . ')' : '';
+	}
+
+	/** A plain number in the business's number format, with no more decimals than it has: "1.5", "1,5", "1,200". */
+	private static function plain( $n, $places ) {
+		$n    = round( (float) $n, $places );
+		$text = rtrim( rtrim( number_format( $n, $places, '.', '' ), '0' ), '.' );
+		$has  = false === strpos( $text, '.' ) ? 0 : strlen( $text ) - strpos( $text, '.' ) - 1;
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( $n, $has ) : number_format( $n, $has );
+	}
+
+	/** A quantity, with every decimal its line's amount was worked out with (four at most). */
 	private static function qty( $q ) {
-		$q = (float) $q;
-		return ( floor( $q ) === $q ) ? number_format( $q, 0 ) : rtrim( rtrim( number_format( $q, 2 ), '0' ), '.' );
+		return self::plain( $q, 4 );
+	}
+
+	/** An amount rounded as the business's currency is paid. */
+	private static function round_money( $v ) {
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'round_money' ) ? (float) ZDZ_Business_Profile::round_money( $v ) : round( (float) $v, 2 );
+	}
+
+	/**
+	 * One line's amount: price x quantity, rounded by itself, half up, as the Document desk and the billing system do it (with
+	 * the desk's own exact arithmetic where the figures are its kind), so a paper's total is the sum of the lines above it.
+	 */
+	public static function line_amount( $rate, $qty ) {
+		$cents = round( (float) $rate * 100 );
+		if ( class_exists( 'ZEST_Docs_Gate' ) && (float) $qty >= 0 && abs( (float) $rate * 100 - $cents ) < 0.000001 ) {
+			$exact = ZEST_Docs_Gate::line_cents( number_format( (float) $qty, 4, '.', '' ), (int) $cents );
+			if ( null !== $exact && abs( (float) $qty - round( (float) $qty, 4 ) ) < 0.0000001 ) {
+				return $exact / 100;
+			}
+		}
+		return self::round_money( (float) $rate * (float) $qty );
 	}
 
 	/** Infer a line's kind when the stored line does not carry one. */
@@ -62,8 +103,8 @@ class ZEST_Doc_Renderer {
 		if ( 'location' === $id || strpos( $desc, 'location' ) === 0 ) {
 			return 'context';
 		}
-		if ( strpos( $desc, 'tax and' ) === 0 || strpos( $desc, 'tax &' ) === 0 ) {
-			return 'context';
+		if ( abs( $price ) < 0.005 && ( preg_match( '/^tax(?:es)?\b/', $desc ) || ( class_exists( 'ZDZ_Doc_Conventions' ) && ZDZ_Doc_Conventions::is_metadata_line( $desc, $price ) ) ) ) {
+			return 'context';   // a line that only says something, "tax included" or one of the business's own
 		}
 		if ( strpos( $desc, 'discount' ) === 0 || $price < 0 ) {
 			return 'discount';
@@ -80,7 +121,7 @@ class ZEST_Doc_Renderer {
 			}
 			$rate = (float) ( $li['unit_price'] ?? $li['rate'] ?? 0 );
 			$q    = (float) ( $li['quantity'] ?? $li['qty'] ?? 1 );
-			$lt   = array_key_exists( 'line_total', $li ) ? (float) $li['line_total'] : ( $rate * $q );
+			$lt   = self::amount_of( $li );
 			$sub  = (string) ( $li['sub_description'] ?? $li['sub'] ?? '' );
 			if ( '' === $sub && ! empty( $li['attribution'] ) ) {
 				$sub = (string) $li['attribution'];
@@ -97,22 +138,30 @@ class ZEST_Doc_Renderer {
 		return $out;
 	}
 
-	/** The single totals engine — subtotal, header discount, tax/shipping, total. */
+	/** A raw line's amount: the one it states (an imported document's lot, say), else price x quantity; each rounded by itself. */
+	private static function amount_of( array $li ) {
+		return array_key_exists( 'line_total', $li )
+			? self::round_money( $li['line_total'] )
+			: self::line_amount( (float) ( $li['unit_price'] ?? $li['rate'] ?? 0 ), (float) ( $li['quantity'] ?? $li['qty'] ?? 1 ) );
+	}
+
+	/** The single totals engine: subtotal (the rounded lines added up), header discount, tax/shipping, total. */
 	public static function compute_totals( array $items, $discount_type = 'none', $discount_value = 0, $tax = 0, $shipping = 0 ) {
 		$subtotal = 0.0;
 		foreach ( $items as $li ) {
-			$subtotal += (float) $li['line_total'];
+			$subtotal += is_array( $li ) ? self::amount_of( $li ) : 0.0;
 		}
+		$subtotal = self::round_money( $subtotal );
 		$discount_amount = 0.0;
 		$discount_label  = '';
 		if ( 'percent' === $discount_type && (float) $discount_value > 0 ) {
-			$discount_amount = $subtotal * ( (float) $discount_value / 100 );
-			$discount_label  = rtrim( rtrim( number_format( (float) $discount_value, 2 ), '0' ), '.' ) . '% Discount';
+			$discount_amount = self::round_money( $subtotal * ( (float) $discount_value / 100 ) );
+			$discount_label  = self::plain( $discount_value, 2 ) . '% ' . ZEST_Paper_Words::say( 'discount' );
 		} elseif ( 'amount' === $discount_type && (float) $discount_value != 0 ) {
 			$discount_amount = (float) $discount_value;
-			$discount_label  = 'Discount';
+			$discount_label  = ZEST_Paper_Words::say( 'discount' );
 		}
-		$total = $subtotal - $discount_amount + (float) $tax + (float) $shipping;
+		$total = round( $subtotal - $discount_amount + (float) $tax + (float) $shipping, 2 );
 		return array(
 			'subtotal'        => $subtotal,
 			'discount_label'  => $discount_label,
@@ -123,15 +172,23 @@ class ZEST_Doc_Renderer {
 		);
 	}
 
+	/** What an estimate's own paper comes to: the total render_estimate() prints for this row. */
+	public static function row_total( array $r ): float {
+		$d = self::from_estimate_row( $r );
+		$t = self::compute_totals( self::normalize_items( $d['items'] ), $d['discount_type'], $d['discount_value'], $d['tax'], $d['shipping'] );
+		return round( (float) $t['total'], 2 );
+	}
+
 	/* ─────────────────────────── company header ─────────────────────────── */
 
-	/** Company header from the Business Profile. Tenant-neutral; empty fields drop out. */
+	/** The business as the head of a paper, from the Business Profile: `numbers` are the registration numbers its paper carries. What is empty is left out. */
 	public static function company_block() {
 		$name = 'Company';
 		$phone = '';
 		$addr_lines = array();
 		$tagline = '';
 		$logo_html = '';
+		$numbers = class_exists( 'ZDZ_Business_Profile_Paper' ) ? ZDZ_Business_Profile_Paper::registration_lines() : array();
 		if ( class_exists( 'ZDZ_Business_Profile' ) ) {
 			$name    = (string) ZDZ_Business_Profile::name();
 			$phone   = (string) ZDZ_Business_Profile::get( 'contact.phone', '' );
@@ -140,7 +197,7 @@ class ZEST_Doc_Renderer {
 			$street  = trim( (string) ( $addr['street'] ?? $addr['line1'] ?? '' ) );
 			$city    = trim( (string) ( $addr['city'] ?? $addr['locality'] ?? '' ) );
 			$state   = trim( (string) ( $addr['state'] ?? $addr['region'] ?? '' ) );
-			$zip     = trim( (string) ( $addr['zip'] ?? $addr['postcode'] ?? $addr['postal_code'] ?? '' ) );
+			$zip     = trim( (string) ( $addr['postal'] ?? $addr['zip'] ?? $addr['postcode'] ?? $addr['postal_code'] ?? '' ) );
 			if ( '' !== $street ) {
 				$addr_lines[] = $street;
 			}
@@ -159,11 +216,18 @@ class ZEST_Doc_Renderer {
 				$logo_html = (string) ZDZ_Business_Profile::logo_html( 'wide', 'light', 46 );
 			}
 		}
-		$pay = apply_filters( 'zdz_doc_payment_methods', array( 'PO', 'Check', 'ACH', 'Card' ) );
+		/**
+		 * The ways to pay named at the top of a printed document.
+		 *
+		 * @param string[] $labels The business's own list (pay_names()), else the names of its "How to pay" rows; none until
+		 *                         it has some.
+		 */
+		$pay = apply_filters( 'zdz_doc_payment_methods', self::pay_names() );
 		return array(
 			'name'       => $name,
 			'phone'      => $phone,
 			'addr_lines' => $addr_lines,
+			'numbers'    => $numbers,
 			'tagline'    => $tagline,
 			'logo_html'  => $logo_html,
 			'payment'    => is_array( $pay ) ? $pay : array(),
@@ -185,8 +249,7 @@ class ZEST_Doc_Renderer {
 		$items   = self::normalize_items( $doc['items'] ?? array() );
 		$t       = self::compute_totals( $items, $doc['discount_type'] ?? 'none', $doc['discount_value'] ?? 0, $doc['tax'] ?? 0, $doc['shipping'] ?? 0 );
 
-		$e = array( __CLASS__, 'e' );
-		$m = array( __CLASS__, 'money' );
+		$w = static function ( string $key ): string { return self::e( ZEST_Paper_Words::say( $key ) ); };
 
 		// ── company header ──
 		$logo = ! empty( $company['logo_html'] )
@@ -197,9 +260,9 @@ class ZEST_Doc_Renderer {
 		foreach ( (array) ( $company['payment'] ?? array() ) as $p ) {
 			$pills .= '<span class="pill">' . self::e( $p ) . '</span> ';
 		}
-		$pay_row = $pills ? '<div class="pay"><b>Preferred Payment Methods:</b> ' . $pills . '</div>' : '';
+		$pay_row = $pills ? '<div class="pay"><b>' . $w( 'ways_to_pay' ) . ':</b> ' . $pills . '</div>' : '';
 		$co_addr = '';
-		foreach ( (array) ( $company['addr_lines'] ?? array() ) as $l ) {
+		foreach ( array_merge( (array) ( $company['addr_lines'] ?? array() ), (array) ( $company['numbers'] ?? array() ) ) as $l ) {
 			$co_addr .= '<br>' . self::e( $l );
 		}
 		$co_phone = ! empty( $company['phone'] ) ? '<br>' . self::e( $company['phone'] ) : '';
@@ -213,22 +276,22 @@ class ZEST_Doc_Renderer {
 		}
 		$ref = (string) ( $doc['reference'] ?? '' );
 		if ( 'estimate' === $kind ) {
-			$col3 = self::lab( 'Estimate Number' ) . self::val( $doc['number'] ?? '' );
+			$col3 = self::lab( ZEST_Paper_Words::say( 'estimate_number' ) ) . self::val( $doc['number'] ?? '' );
 			if ( '' !== $ref ) {
-				$col3 .= '<div class="gap"></div>' . self::lab( 'Reference' ) . self::val( $ref );
+				$col3 .= '<div class="gap"></div>' . self::lab( ZEST_Paper_Words::say( 'reference' ) ) . self::val( $ref );
 			}
-			$meta = '<div class="col"><div class="lab">Prepared For</div><div class="val">' . $cust_lines . '</div></div>'
-				. '<div class="col">' . self::lab( 'Estimate Date' ) . self::val( $doc['date'] ?? '' ) . '</div>'
+			$meta = '<div class="col"><div class="lab">' . $w( 'prepared_for' ) . '</div><div class="val">' . $cust_lines . '</div></div>'
+				. '<div class="col">' . self::lab( ZEST_Paper_Words::say( 'estimate_date' ) ) . self::val( $doc['date'] ?? '' ) . '</div>'
 				. '<div class="col">' . $col3 . '</div>';
 		} else {
-			$col2 = self::lab( 'Date of Issue' ) . self::val( $doc['date'] ?? '' )
-				. '<div class="gap"></div>' . self::lab( 'Due Date' ) . self::val( $doc['due_date'] ?? '' );
-			$col3 = self::lab( 'Invoice Number' ) . self::val( $doc['number'] ?? '' )
-				. '<div class="gap"></div>' . self::lab( 'Reference' ) . self::val( '' !== $ref ? $ref : ' ' );
+			$col2 = self::lab( ZEST_Paper_Words::say( 'date_of_issue' ) ) . self::val( $doc['date'] ?? '' )
+				. '<div class="gap"></div>' . self::lab( ZEST_Paper_Words::say( 'due_date' ) ) . self::val( $doc['due_date'] ?? '' );
+			$col3 = self::lab( ZEST_Paper_Words::say( 'invoice_number' ) ) . self::val( $doc['number'] ?? '' )
+				. '<div class="gap"></div>' . self::lab( ZEST_Paper_Words::say( 'reference' ) ) . self::val( '' !== $ref ? $ref : ' ' );
 			$paid = (float) ( $doc['amount_paid'] ?? 0 );
 			$due  = max( 0, $t['total'] - $paid );
-			$col4 = '<div class="lab">Amount Due (USD)</div><div class="bigdue">' . self::money( $due ) . '</div>';
-			$meta = '<div class="col"><div class="lab">Billed To</div><div class="val">' . $cust_lines . '</div></div>'
+			$col4 = '<div class="lab">' . $w( 'amount_due' ) . self::currency() . '</div><div class="bigdue">' . self::money( $due ) . '</div>';
+			$meta = '<div class="col"><div class="lab">' . $w( 'billed_to' ) . '</div><div class="val">' . $cust_lines . '</div></div>'
 				. '<div class="col">' . $col2 . '</div>'
 				. '<div class="col">' . $col3 . '</div>'
 				. '<div class="col amt">' . $col4 . '</div>';
@@ -245,43 +308,155 @@ class ZEST_Doc_Renderer {
 		}
 
 		// ── totals ──
-		$tr = '<div class="row"><span class="l">Subtotal</span><span class="r">' . self::money( $t['subtotal'], false ) . '</span></div>';
+		$tr = '<div class="row"><span class="l">' . $w( 'subtotal' ) . '</span><span class="r">' . self::money( $t['subtotal'], false ) . '</span></div>';
 		if ( '' !== $t['discount_label'] ) {
 			$tr .= '<div class="row"><span class="l">' . self::e( $t['discount_label'] ) . '</span><span class="r">' . self::money( -abs( $t['discount_amount'] ), false ) . '</span></div>';
 		}
 		if ( (float) $t['shipping'] != 0 ) {
-			$tr .= '<div class="row"><span class="l">Shipping</span><span class="r">' . self::money( $t['shipping'], false ) . '</span></div>';
+			$tr .= '<div class="row"><span class="l">' . $w( 'shipping' ) . '</span><span class="r">' . self::money( $t['shipping'], false ) . '</span></div>';
 		}
-		$tr .= '<div class="row"><span class="l">Tax</span><span class="r">' . self::money( $t['tax'], false ) . '</span></div>';
+		$taxes = class_exists( 'ZEST_Tax' ) ? ZEST_Tax::rows( array_filter( (array) ( $doc['items'] ?? array() ), 'is_array' ), (string) ( $doc['discount_type'] ?? 'none' ), (float) ( $doc['discount_value'] ?? 0 ) ) : array( 'rows' => array(), 'added' => 0 );
+		if ( $taxes['rows'] && $taxes['added'] === (int) round( $t['tax'] * 100 ) ) {   // a line for each tax, where they are the tax of this document
+			foreach ( $taxes['rows'] as $r ) {
+				$tr .= '<div class="row"><span class="l">' . self::e( ZEST_Tax::label( $r, self::money( $r['net'] / 100, false ) ) ) . '</span><span class="r">' . self::money( $r['tax'] / 100, false ) . '</span></div>';
+			}
+		} else {
+			$tr .= '<div class="row"><span class="l">' . $w( 'tax' ) . '</span><span class="r">' . self::money( $t['tax'], false ) . '</span></div>';
+		}
 		if ( 'estimate' === $kind ) {
-			$tr .= '<div class="row grand"><span class="l">Estimate Total (USD)</span><span class="r">' . self::money( $t['total'] ) . '</span></div>';
+			$tr .= '<div class="row grand"><span class="l">' . $w( 'estimate_total' ) . self::currency() . '</span><span class="r">' . self::money( $t['total'] ) . '</span></div>';
 		} else {
 			$paid = (float) ( $doc['amount_paid'] ?? 0 );
-			$tr  .= '<div class="row grand"><span class="l">Total</span><span class="r">' . self::money( $t['total'], false ) . '</span></div>';
-			$tr  .= '<div class="row"><span class="l">Amount Paid</span><span class="r">' . self::money( $paid, false ) . '</span></div>';
-			$tr  .= '<div class="row grand"><span class="l">Amount Due (USD)</span><span class="r">' . self::money( max( 0, $t['total'] - $paid ) ) . '</span></div>';
+			$tr  .= '<div class="row grand"><span class="l">' . $w( 'total' ) . '</span><span class="r">' . self::money( $t['total'], false ) . '</span></div>';
+			$tr  .= '<div class="row"><span class="l">' . $w( 'amount_paid' ) . '</span><span class="r">' . self::money( $paid, false ) . '</span></div>';
+			$tr  .= '<div class="row grand"><span class="l">' . $w( 'amount_due' ) . self::currency() . '</span><span class="r">' . self::money( max( 0, $t['total'] - $paid ) ) . '</span></div>';
 		}
 
 		// ── notes / terms ──
 		$tail = '';
 		if ( ! empty( $doc['notes'] ) ) {
-			$tail .= '<div class="section"><div class="lab">Notes</div><p>' . self::e( $doc['notes'] ) . '</p></div>';
+			$tail .= '<div class="section"><div class="lab">' . $w( 'notes' ) . '</div><p>' . self::e( $doc['notes'] ) . '</p></div>';
 		}
 		if ( ! empty( $doc['terms'] ) ) {
-			$tail .= '<div class="section"><div class="lab">Terms</div><p>' . self::e( $doc['terms'] ) . '</p></div>';
+			$tail .= '<div class="section"><div class="lab">' . $w( 'terms' ) . '</div><p>' . self::e( $doc['terms'] ) . '</p></div>';
 		}
 
-		$title = ( 'estimate' === $kind ? 'Estimate' : 'Invoice' ) . ' ' . self::e( $doc['number'] ?? '' );
+		$title = $w( $kind ) . ' ' . self::e( $doc['number'] ?? '' );
 		$css   = self::css();
 
-		return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' . $title . '</title><style>' . $css . '</style></head><body>'
-			. '<button class="printbtn" onclick="window.print()">Print / Save as PDF</button>'
+		return '<!DOCTYPE html><html lang="' . self::e( ZEST_Paper_Words::lang() ) . '"><head><meta charset="utf-8"><title>' . $title . '</title><style>' . $css . '</style></head><body>'
+			. '<button class="printbtn" onclick="window.print()">' . $w( 'print' ) . '</button>'
 			. '<div class="page"><div class="top"><div><div class="logo-row">' . $logo . '</div>' . $tagline . $pay_row . '</div>'
 			. '<div class="co"><div class="cn">' . self::e( $company['name'] ?? '' ) . '</div>' . $co_phone . $co_addr . '</div></div>'
 			. '<div class="meta">' . $meta . '</div>'
-			. '<table class="items"><thead><tr><th class="desc">Description</th><th>Rate</th><th>Qty</th><th>Line Total</th></tr></thead><tbody>' . $rows . '</tbody></table>'
+			. '<table class="items"><thead><tr><th class="desc">' . $w( 'description' ) . '</th><th>' . $w( 'rate' ) . '</th><th>' . $w( 'qty' ) . '</th><th>' . $w( 'line_total' ) . '</th></tr></thead><tbody>' . $rows . '</tbody></table>'
 			. '<div class="totals">' . $tr . '</div>' . $tail
 			. '</div></body></html>';
+	}
+
+	/**
+	 * The same paper as plain words, each as it prints: what ZEST_Desk_Pdf::make() draws. $doc as render_html() takes it.
+	 */
+	public static function sheet( array $doc ): array {
+		$say     = array( 'ZEST_Paper_Words', 'say' );
+		$inv     = 'invoice' === ( $doc['kind'] ?? 'estimate' );
+		$company = $doc['company'] ?? self::company_block();
+		$items   = self::normalize_items( $doc['items'] ?? array() );
+		$t       = self::compute_totals( $items, $doc['discount_type'] ?? 'none', $doc['discount_value'] ?? 0, $doc['tax'] ?? 0, $doc['shipping'] ?? 0 );
+		$totals  = array( array( $say( 'subtotal' ), self::money( $t['subtotal'], false ), false ) );
+		if ( '' !== $t['discount_label'] ) {
+			$totals[] = array( $t['discount_label'], self::money( -abs( $t['discount_amount'] ), false ), false );
+		}
+		if ( (float) $t['shipping'] != 0 ) {
+			$totals[] = array( $say( 'shipping' ), self::money( $t['shipping'], false ), false );
+		}
+		$taxes = class_exists( 'ZEST_Tax' ) ? ZEST_Tax::rows( array_filter( (array) ( $doc['items'] ?? array() ), 'is_array' ), (string) ( $doc['discount_type'] ?? 'none' ), (float) ( $doc['discount_value'] ?? 0 ) ) : array( 'rows' => array(), 'added' => 0 );
+		if ( $taxes['rows'] && $taxes['added'] === (int) round( $t['tax'] * 100 ) ) {
+			foreach ( $taxes['rows'] as $r ) {
+				$totals[] = array( ZEST_Tax::label( $r, self::money( $r['net'] / 100, false ) ), self::money( $r['tax'] / 100, false ), false );
+			}
+		} else {
+			$totals[] = array( $say( 'tax' ), self::money( $t['tax'], false ), false );
+		}
+		$paid = (float) ( $doc['amount_paid'] ?? 0 );
+		$big  = array( $say( 'estimate_total' ) . self::currency(), self::money( $t['total'] ) );
+		if ( $inv ) {
+			$totals[] = array( $say( 'total' ), self::money( $t['total'], false ), true );
+			$totals[] = array( $say( 'amount_paid' ), self::money( $paid, false ), false );
+			$big      = array( $say( 'amount_due' ) . self::currency(), self::money( max( 0, $t['total'] - $paid ) ) );
+		}
+		$totals[] = array( $big[0], $big[1], true );
+		$dates    = array( array( $inv ? $say( 'date_of_issue' ) : $say( 'estimate_date' ), (string) ( $doc['date'] ?? '' ), false ) );
+		if ( $inv && '' !== (string) ( $doc['due_date'] ?? '' ) ) {
+			$dates[] = array( $say( 'due_date' ), (string) $doc['due_date'], false );
+		}
+		$refs = array( array( $inv ? $say( 'invoice_number' ) : $say( 'estimate_number' ), (string) ( $doc['number'] ?? '' ), true ) );
+		if ( '' !== (string) ( $doc['reference'] ?? '' ) ) {
+			$refs[] = array( $say( 'reference' ), (string) $doc['reference'], false );
+		}
+		$pay = array_filter( array_map( 'strval', (array) ( $company['payment'] ?? array() ) ), 'strlen' );
+		return array(
+			'title'       => $say( $inv ? 'invoice' : 'estimate' ) . ' ' . (string) ( $doc['number'] ?? '' ),
+			'noun'        => $say( $inv ? 'invoice' : 'estimate' ),
+			'number'      => (string) ( $doc['number'] ?? '' ),
+			'logo'        => class_exists( 'ZEST_Desk' ) ? ZEST_Desk::logo_file() : '',
+			'biz'         => array( 'name' => (string) ( $company['name'] ?? '' ), 'lines' => array_values( array_filter( array_merge( array( (string) ( $company['phone'] ?? '' ) ), (array) ( $company['addr_lines'] ?? array() ), (array) ( $company['numbers'] ?? array() ) ), 'strlen' ) ) ),
+			'to_label'    => $inv ? $say( 'billed_to' ) : $say( 'prepared_for' ),
+			'to'          => array_values( array_filter( array_map( 'strval', (array) ( $doc['customer']['lines'] ?? array() ) ), 'strlen' ) ),
+			'ship_label'  => '',
+			'ship'        => array(),
+			'dates'       => $dates,
+			'refs'        => $refs,
+			'big'         => $big,
+			'small'       => '',
+			'cols'        => array( $say( 'description' ), $say( 'rate' ), $say( 'qty' ), $say( 'line_total' ) ),
+			'lines'       => array_map( static function ( $li ) { return array( $li['description'], $li['sub'], self::money( $li['rate'] ), self::qty( $li['qty'] ), self::money( $li['line_total'] ) ); }, $items ),
+			'totals'      => $totals,
+			'totals_note' => '',
+			'approved'    => '',
+			'pays_label'  => '',
+			'pays'        => array(),
+			'balance'     => '',
+			'how_label'   => $say( 'ways_to_pay' ),
+			'how'         => array_map( static function ( $p ) { return array( $p, '' ); }, array_values( $pay ) ),
+			'how_note'    => '',
+			'notes_label' => $say( 'notes' ),
+			'notes'       => (string) ( $doc['notes'] ?? '' ),
+			'terms_label' => $say( 'terms' ),
+			'terms'       => (string) ( $doc['terms'] ?? '' ),
+			'lang'        => ZEST_Paper_Words::lang(),
+		);
+	}
+
+	/** "Tax number: 000000000", the customer's own under their address, or '' without one. */
+	public static function tax_no_line( $no ): string {
+		$no = self::clean_tax_no( $no );
+		if ( '' === $no ) {
+			return '';
+		}
+		$what = ZEST_Paper_Words::say( 'customer_tax_no' );
+		return class_exists( 'ZDZ_Business_Profile_Paper' ) ? ZDZ_Business_Profile_Paper::numbered( $what, $no ) : $what . ': ' . $no;
+	}
+
+	/** A customer's tax number as it is kept: one line of at most 60 characters. */
+	public static function clean_tax_no( $no ): string {
+		$no = is_scalar( $no ) && ! is_bool( $no ) ? trim( (string) preg_replace( '/[\p{Cc}\p{Cf}\s]+/u', ' ', (string) $no ) ) : '';
+		return function_exists( 'mb_substr' ) ? mb_substr( $no, 0, 60 ) : substr( $no, 0, 60 );
+	}
+
+	/** The terms of an estimate or invoice whose own are left empty: the business's usual ones, unless it keeps them for the Document desk. */
+	public static function usual_terms(): string {
+		$own = 'desk' === get_option( self::TERMS_FOR_OPT, 'all' ) ? '' : get_option( 'zest_default_terms', '' );
+		/** The terms of a paper that has none of its own; '' prints none. */
+		return (string) apply_filters( 'zdz_doc_terms', is_scalar( $own ) ? trim( (string) $own ) : '' );
+	}
+
+	/** In how many days an invoice made from an estimate is due, when nobody says: the business's number, else 30. */
+	public static function due_days(): int {
+		$own = get_option( self::DUE_DAYS_OPT, '' );
+		$own = is_scalar( $own ) && 1 === preg_match( '/^\d{1,3}\z/', (string) $own ) ? min( 365, (int) $own ) : 30;
+		/** In how many days an invoice made from an estimate is due, when nobody says. */
+		return max( 0, (int) apply_filters( 'zest_invoice_due_days', $own ) );
 	}
 
 	private static function lab( $s ) { return '<div class="lab">' . self::e( $s ) . '</div>'; }
@@ -323,7 +498,7 @@ table.items tbody td.desc{text-align:left}
 .section{margin-top:30px}
 .section .lab{margin-bottom:3px}
 .section p{margin:0;max-width:86%}
-@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;padding:0}.printbtn{display:none}@page{size:Letter;margin:16mm}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;padding:0}.printbtn{display:none}@page{size:' . ( class_exists( 'ZEST_Desk_Pdf' ) && ! ZEST_Desk_Pdf::on_letter() ? 'A4' : 'Letter' ) . ';margin:16mm}}
 ';
 	}
 
@@ -334,6 +509,9 @@ table.items tbody td.desc{text-align:left}
 		$items = json_decode( (string) ( $r['items_json'] ?? '[]' ), true );
 		if ( ! is_array( $items ) ) {
 			$items = array();
+		}
+		if ( '' === (string) ( $r['doc_number'] ?? '' ) ) {   // one that was brought in from a finished paper reads as that paper does
+			$items = ZEST_Sizes::printed( $items );
 		}
 		$lines = array();
 		$push  = function ( $v ) use ( &$lines ) { $v = trim( (string) $v ); if ( '' !== $v ) { $lines[] = $v; } };
@@ -346,6 +524,7 @@ table.items tbody td.desc{text-align:left}
 		$zip  = trim( (string) ( $r['customer_zip'] ?? '' ) );
 		$cl   = trim( $city . ( '' !== $st ? ', ' . $st : '' ) . ( '' !== $zip ? '  ' . $zip : '' ), ' ,' );
 		$push( $cl );
+		$push( self::tax_no_line( $r['customer_tax_no'] ?? '' ) );
 
 		$date = (string) ( $r['doc_date'] ?? '' );
 		if ( '' === $date || '0000-00-00' === $date ) {
@@ -355,7 +534,7 @@ table.items tbody td.desc{text-align:left}
 
 		$terms = (string) ( $r['terms'] ?? '' );
 		if ( '' === $terms ) {
-			$terms = (string) apply_filters( 'zdz_doc_terms', '' );
+			$terms = self::usual_terms();
 		}
 
 		return array(
@@ -374,11 +553,9 @@ table.items tbody td.desc{text-align:left}
 		);
 	}
 
-	/** Render an estimate by id, or '' if not found. */
+	/** Render an estimate by id for the person signed in, or '' if not found (a test estimate that is not theirs to see is not). */
 	public static function render_estimate( $id ) {
-		global $wpdb;
-		$table = ZEST_DB::estimates_table();
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", (int) $id ), ARRAY_A );
+		$row = ZEST_Access::row( (int) $id, (int) get_current_user_id() );
 		if ( ! $row ) {
 			return '';
 		}
@@ -387,9 +564,13 @@ table.items tbody td.desc{text-align:left}
 
 	/**
 	 * Import a normalized document as an estimate row. Returns the new id (0 on failure).
-	 * Generic on purpose: this is the seam a manual PDF-import pipeline would feed. Preserves the supplied number/date/totals verbatim.
+	 * Its number, date and totals stay as they are given.
+	 *
+	 * $as: what is known beside the document by whoever brings it in from the billing system, on the row's own columns:
+	 * its id, number, customer and status there (billing_*), who made it (created_by) and its status here. A request's
+	 * document never carries these.
 	 */
-	public static function import_estimate( array $doc ) {
+	public static function import_estimate( array $doc, array $as = array() ) {
 		global $wpdb;
 		$cust  = (array) ( $doc['customer'] ?? array() );
 		$items = (array) ( $doc['items'] ?? array() );
@@ -411,13 +592,14 @@ table.items tbody td.desc{text-align:left}
 			'customer_city'   => (string) ( $cust['city'] ?? '' ),
 			'customer_state'  => (string) ( $cust['state'] ?? '' ),
 			'customer_zip'    => (string) ( $cust['zip'] ?? '' ),
+			'customer_tax_no' => self::clean_tax_no( $cust['tax_no'] ?? '' ),
 			'salesperson'     => (string) ( $doc['salesperson'] ?? '' ),
 			'reference'       => (string) ( $doc['reference'] ?? '' ),
 			'notes'           => (string) ( $doc['notes'] ?? '' ),
 			'terms'           => (string) ( $doc['terms'] ?? '' ),
 			'doc_number'      => (string) ( $doc['number'] ?? '' ),
 			'doc_date'        => $mysql_date,
-			'discount_type'   => in_array( ( $doc['discount_type'] ?? 'none' ), array( 'none', 'percent', 'amount' ), true ) ? $doc['discount_type'] : 'none',
+			'discount_type'   => in_array( ( $doc['discount_type'] ?? 'none' ), array( 'none', 'percent', 'amount' ), true ) ? (string) ( $doc['discount_type'] ?? 'none' ) : 'none',
 			'discount_value'  => (float) ( $doc['discount_value'] ?? 0 ),
 			'tax_amount'      => (float) ( $doc['tax'] ?? 0 ),
 			'shipping_amount' => (float) ( $doc['shipping'] ?? 0 ),
@@ -428,11 +610,18 @@ table.items tbody td.desc{text-align:left}
 			'status'          => 'imported',
 			'created_by'      => get_current_user_id(),
 			'created_at'      => $mysql_date ? ( $mysql_date . ' 12:00:00' ) : current_time( 'mysql' ),
+			'seal_hold'       => '',
 		);
-		$ok  = $wpdb->insert( $table = ZEST_DB::estimates_table(), $data );
+		$data = array_merge( $data, array_intersect_key( $as, array_flip( array( 'status', 'created_by', 'billing_doc_id', 'billing_doc_num', 'billing_cust_id', 'billing_status' ) ) ) );
+		if ( class_exists( 'ZEST_Sealed' ) ) {
+			ZEST_Sealed::reset();   // codes cut from this row are kept under this row's own hold, never the one before it
+		}
+		/** This filter is documented in class-zest-dashboard.php: the row about to be stored (gate codes are cut here). */
+		$data = array_intersect_key( (array) apply_filters( 'zest_row_data', $data, (int) $data['created_by'] ), $data );
+		$ok   = $wpdb->insert( $table = ZEST_DB::estimates_table(), $data );
 		$eid = $ok ? (int) $wpdb->insert_id : 0;
 		if ( $eid > 0 && function_exists( 'do_action' ) ) {
-			// B4 seam — an imported estimate mints its Project too (see class-zest-dashboard.php).
+			// an imported estimate gets its Project too (see class-zest-dashboard.php)
 			do_action( 'zest_estimate_saved', $eid, array( 'source' => 'import', 'created_by' => (int) ( $data['created_by'] ?? 0 ) ) );
 		}
 		return $eid;
@@ -458,16 +647,15 @@ table.items tbody td.desc{text-align:left}
 			$zip  = trim( (string) ( $c['zip'] ?? '' ) );
 			$cl   = trim( $city . ( '' !== $st ? ', ' . $st : '' ) . ( '' !== $zip ? '  ' . $zip : '' ), ' ,' );
 			$push( $cl );
+			$push( self::tax_no_line( $c['tax_no'] ?? '' ) );
 			$doc['customer'] = array( 'lines' => $lines );
 		}
 		return self::render_html( $doc );
 	}
 
 	/* ───────────────────────── invoices ───────────────────────── */
-	// Deliberately scoped to the DOCUMENT + payment tracking — not a CRM, not a
-	// store. Customer details live on the document; products/prices come from the
-	// Item Engine; "payments" are a manual record of money received elsewhere
-	// (check/ACH/PO/etc.). No gateway, no inventory, no WooCommerce.
+	// The document, and a record of the money received for it. Customer details are on
+	// the document itself; a payment here is a note of money that came in elsewhere.
 
 	/** Build a normalized invoice $doc from a zest_invoices row. */
 	public static function from_invoice_row( array $r ) {
@@ -486,10 +674,11 @@ table.items tbody td.desc{text-align:left}
 		$zip  = trim( (string) ( $r['customer_zip'] ?? '' ) );
 		$cl   = trim( $city . ( '' !== $st ? ', ' . $st : '' ) . ( '' !== $zip ? '  ' . $zip : '' ), ' ,' );
 		$push( $cl );
+		$push( self::tax_no_line( $r['customer_tax_no'] ?? '' ) );
 		$fmt = function ( $d ) { $d = (string) $d; return ( $d && '0000-00-00' !== $d ) ? date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format( true ) : 'm/d/Y' ), strtotime( $d ) ) : ''; }; // the business's date format, as paper writes it
 		$terms = (string) ( $r['terms'] ?? '' );
 		if ( '' === $terms ) {
-			$terms = (string) apply_filters( 'zdz_doc_terms', '' );
+			$terms = self::usual_terms();
 		}
 		return array(
 			'kind'           => 'invoice',
@@ -520,15 +709,9 @@ table.items tbody td.desc{text-align:left}
 		return self::render_html( self::from_invoice_row( $row ) );
 	}
 
-	/** Next invoice number: max( configured cursor, db max + 1, 1001 ). Advances the cursor. */
+	/** The next invoice's number (ZEST_Invoice_Numbers), taken: nobody else gets it. */
 	public static function next_invoice_number() {
-		global $wpdb;
-		$t      = ZEST_DB::invoices_table();
-		$db_max = (int) $wpdb->get_var( "SELECT MAX(CAST(invoice_number AS UNSIGNED)) FROM {$t}" );
-		$cursor = (int) get_option( 'zest_invoice_next', 0 );
-		$n      = max( $cursor, $db_max + 1, 1001 );
-		update_option( 'zest_invoice_next', $n + 1, false );
-		return (string) $n;
+		return ZEST_Invoice_Numbers::take();
 	}
 
 	/** Insert an invoice row from a normalized $doc (preserves number/date/totals). Returns id. */
@@ -557,10 +740,11 @@ table.items tbody td.desc{text-align:left}
 			'customer_city'      => (string) ( $cust['city'] ?? '' ),
 			'customer_state'     => (string) ( $cust['state'] ?? '' ),
 			'customer_zip'       => (string) ( $cust['zip'] ?? '' ),
+			'customer_tax_no'    => self::clean_tax_no( $cust['tax_no'] ?? '' ),
 			'salesperson'        => (string) ( $doc['salesperson'] ?? '' ),
 			'reference'          => (string) ( $doc['reference'] ?? '' ),
 			'items_json'         => wp_json_encode( array_values( $items ) ),
-			'discount_type'      => in_array( ( $doc['discount_type'] ?? 'none' ), array( 'none', 'percent', 'amount' ), true ) ? $doc['discount_type'] : 'none',
+			'discount_type'      => in_array( ( $doc['discount_type'] ?? 'none' ), array( 'none', 'percent', 'amount' ), true ) ? (string) ( $doc['discount_type'] ?? 'none' ) : 'none',
 			'discount_value'     => (float) ( $doc['discount_value'] ?? 0 ),
 			'tax_amount'         => (float) ( $doc['tax'] ?? 0 ),
 			'shipping_amount'    => (float) ( $doc['shipping'] ?? 0 ),
@@ -597,20 +781,95 @@ table.items tbody td.desc{text-align:left}
 		return $id;
 	}
 
-	/** Convert an estimate into a trackable invoice. Returns the new invoice id (0 on failure). */
+	/**
+	 * A list of ways to pay to name on paper, cleaned: names of one line and at most 40 characters, each once, at most 10. A
+	 * text is taken apart at its commas and line ends.
+	 *
+	 * @param mixed $v a list, or one text.
+	 * @return string[]
+	 */
+	public static function clean_pay_names( $v ): array {
+		$out = array();
+		foreach ( is_array( $v ) ? $v : (array) preg_split( '/[,\r\n]+/', is_scalar( $v ) ? (string) $v : '' ) as $name ) {
+			$name = is_scalar( $name ) ? trim( (string) preg_replace( '/\s+/u', ' ', strip_tags( (string) $name ) ) ) : '';
+			if ( '' !== $name ) {
+				$out[ function_exists( 'mb_substr' ) ? mb_substr( $name, 0, 40 ) : substr( $name, 0, 40 ) ] = true;
+			}
+		}
+		return array_map( 'strval', array_slice( array_keys( $out ), 0, 10 ) );
+	}
+
+	/**
+	 * Notes a customer's own tax number on one estimate or invoice of this site ('' takes it off). false when there is no such
+	 * document, or it could not be kept.
+	 */
+	public static function set_customer_tax_no( string $kind, int $id, $no ): bool {
+		global $wpdb;
+		$t   = 'invoice' === $kind ? ZEST_DB::invoices_table() : ZEST_DB::estimates_table();
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $t is $wpdb->prefix plus one of two fixed names (ZEST_DB)
+		if ( ! $row || ( 'invoice' !== $kind && ZEST_Access::is_pv_test( $row ) ) ) {
+			return false;
+		}
+		return false !== $wpdb->update( $t, array( 'customer_tax_no' => self::clean_tax_no( $no ) ), array( 'id' => $id ) );
+	}
+
+	/** The staff page's button for it. */
+	private static function tax_no_button( string $kind, array $r ): string {
+		$no = self::clean_tax_no( $r['customer_tax_no'] ?? '' );
+		return ' <button class="btn ghost" data-act="taxno" data-kind="' . $kind . '" data-id="' . (int) $r['id'] . '" data-now="' . self::e( $no ) . '" title="' . self::e( '' !== $no ? $no : 'None yet' ) . '">Tax number</button>';
+	}
+
+	/** The ways to pay the Business Profile lists (On your paper, "Ways to pay"). */
+	public static function profile_pay_names(): array {
+		return class_exists( 'ZDZ_Business_Profile' ) ? self::clean_pay_names( ZDZ_Business_Profile::get( 'documents.payment_methods', array() ) ) : array();
+	}
+
+	/** The ways to pay named at the top of a printed document: the Business Profile's list, else the one of the Settings page, else the names of its "How to pay" rows. */
+	public static function pay_names(): array {
+		$own = self::profile_pay_names();
+		if ( $own ) {
+			return $own;
+		}
+		$own = function_exists( 'get_option' ) ? self::clean_pay_names( get_option( self::PAY_NAMES_OPT, array() ) ) : array();
+		return $own ? $own : ( class_exists( 'ZEST_Desk' ) ? ZEST_Desk::pay_line_labels() : array() );
+	}
+
+	/** The ways a payment can be recorded here: key => label. The Document desk's list, and "other". */
+	public static function pay_ways(): array {
+		$ways = class_exists( 'ZEST_Desk' ) ? array_map( static function ( $m ) { return (string) $m['label']; }, ZEST_Desk::pay_methods() ) : array();
+		return $ways + array( 'other' => __( 'Other', 'zorderz' ) );
+	}
+
+	/**
+	 * Convert an estimate into a trackable invoice. Returns the invoice's id (0 on failure, and for a test estimate). An
+	 * estimate becomes one invoice: pressed again, on another tab or by another person, it answers the one it has. One
+	 * conversion at a time, so two estimates never take the same number either.
+	 */
 	public static function convert_estimate_to_invoice( $estimate_id, array $opts = array() ) {
+		$make = static function () use ( $estimate_id, $opts ) { return self::make_invoice( (int) $estimate_id, $opts ); };
+		return class_exists( 'ZEST_Desk_Catchup' ) && function_exists( 'wp_cache_delete' ) ? (int) ZEST_Desk_Catchup::locked( 'zest_convert', $make, 30, 8.0 ) : $make();
+	}
+
+	private static function make_invoice( int $estimate_id, array $opts ): int {
 		global $wpdb;
 		$et = ZEST_DB::estimates_table();
 		$e  = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$et} WHERE id = %d", (int) $estimate_id ), ARRAY_A );
-		if ( ! $e ) {
+		if ( ! $e || ZEST_Access::is_pv_test( $e ) ) {
 			return 0;
+		}
+		$has = (int) ( $e['converted_invoice_id'] ?? 0 );
+		$it  = ZEST_DB::invoices_table();
+		if ( $has > 0 && $has === (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$it} WHERE id = %d", $has ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $it is $wpdb->prefix plus a fixed name (ZEST_DB::invoices_table())
+			return $has;
 		}
 		$doc      = self::from_estimate_row( $e );
 		$today    = current_time( 'Y-m-d' );
-		$due_days = isset( $opts['due_days'] ) ? (int) $opts['due_days'] : 30;
+		$due_days = isset( $opts['due_days'] ) ? (int) $opts['due_days'] : self::due_days();
 		$due      = date( 'Y-m-d', strtotime( $today . ' +' . $due_days . ' days' ) );
+		$given    = ! empty( $opts['number'] ) ? (string) $opts['number'] : '';
+		$number   = '' !== $given ? $given : self::next_invoice_number();
 		$inv_doc  = array(
-			'number'             => ! empty( $opts['number'] ) ? (string) $opts['number'] : self::next_invoice_number(),
+			'number'             => $number,
 			'source_estimate_id' => (int) $estimate_id,
 			'date'               => $today,
 			'due_date'           => $due,
@@ -625,6 +884,7 @@ table.items tbody td.desc{text-align:left}
 				'city'   => $e['customer_city'] ?? '',
 				'state'  => $e['customer_state'] ?? '',
 				'zip'    => $e['customer_zip'] ?? '',
+				'tax_no' => $e['customer_tax_no'] ?? '',
 			),
 			'items'              => $doc['items'],
 			'discount_type'      => $doc['discount_type'],
@@ -637,6 +897,9 @@ table.items tbody td.desc{text-align:left}
 			'status'             => 'sent',
 		);
 		$inv_id = self::import_invoice( $inv_doc );
+		if ( '' === $given ) {
+			ZEST_Invoice_Numbers::done( $number, (bool) $inv_id );
+		}
 		if ( ! $inv_id ) {
 			return 0;
 		}
@@ -644,7 +907,7 @@ table.items tbody td.desc{text-align:left}
 		return $inv_id;
 	}
 
-	/** Record a payment against an invoice and recompute paid/status/due. Returns a summary. */
+	/** Record a payment against an invoice and recompute paid/status/due (an amount below zero takes one back). Returns a summary; nothing is recorded, and that is said, when there is no amount. */
 	public static function record_payment( $invoice_id, $amount, $method = 'other', $note = '', $received_at = '' ) {
 		global $wpdb;
 		$it  = ZEST_DB::invoices_table();
@@ -653,16 +916,20 @@ table.items tbody td.desc{text-align:left}
 			return array( 'ok' => false, 'error' => 'not_found' );
 		}
 		$amount = round( (float) $amount, 2 );
-		if ( 0.0 !== $amount ) {
-			$wpdb->insert( ZEST_DB::payments_table(), array(
-				'invoice_id'  => (int) $invoice_id,
-				'method'      => in_array( $method, array( 'po', 'check', 'ach', 'card', 'cash', 'zelle', 'other' ), true ) ? $method : 'other',
-				'amount'      => $amount,
-				'note'        => (string) $note,
-				'received_at' => $received_at ? date( 'Y-m-d', strtotime( $received_at ) ) : current_time( 'Y-m-d' ),
-				'created_by'  => get_current_user_id(),
-				'created_at'  => current_time( 'mysql' ),
-			) );
+		if ( abs( $amount ) < 0.005 ) {
+			return array( 'ok' => false, 'error' => 'amount' );
+		}
+		$kept = $wpdb->insert( ZEST_DB::payments_table(), array(
+			'invoice_id'  => (int) $invoice_id,
+			'method'      => is_string( $method ) && preg_match( '/\A[a-z][a-z0-9_]{0,19}\z/', $method ) ? $method : 'other',
+			'amount'      => $amount,
+			'note'        => (string) $note,
+			'received_at' => $received_at ? date( 'Y-m-d', strtotime( $received_at ) ) : current_time( 'Y-m-d' ),
+			'created_by'  => get_current_user_id(),
+			'created_at'  => current_time( 'mysql' ),
+		) );
+		if ( ! $kept ) {
+			return array( 'ok' => false, 'error' => 'not_saved' );
 		}
 		$pt    = ZEST_DB::payments_table();
 		$paid  = round( (float) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(amount),0) FROM {$pt} WHERE invoice_id = %d", (int) $invoice_id ) ), 2 );
@@ -679,12 +946,12 @@ table.items tbody td.desc{text-align:left}
 
 	/* ─────────────────── management console ────────────────── */
 
-	/** Gather estimates + invoices and render the staff console page. */
+	/** Gather estimates + invoices (no test estimate) and render the staff console page. */
 	public static function render_console() {
 		global $wpdb;
 		$et   = ZEST_DB::estimates_table();
 		$it   = ZEST_DB::invoices_table();
-		$ests = $wpdb->get_results( "SELECT * FROM {$et} ORDER BY id DESC LIMIT 300", ARRAY_A ) ?: array();
+		$ests = $wpdb->get_results( "SELECT * FROM {$et} WHERE 1 = 1" . ZEST_Access::real_sql() . ' ORDER BY id DESC LIMIT 300', ARRAY_A ) ?: array(); // phpcs:ignore WordPress.DB.PreparedSQL -- $et is $wpdb->prefix plus a fixed name (ZEST_DB::estimates_table()); real_sql() one of two fixed texts
 		$invs = $wpdb->get_results( "SELECT * FROM {$it} ORDER BY id DESC LIMIT 300", ARRAY_A ) ?: array();
 		return self::render_console_html( $ests, $invs );
 	}
@@ -695,14 +962,14 @@ table.items tbody td.desc{text-align:left}
 		return '<span class="badge b-' . self::e( $s ) . '">' . self::e( $label ) . '</span>';
 	}
 
-	/** Pure-ish console renderer (WP context injected via $ctx for off-platform tests). */
+	/** The staff page's HTML; $ctx takes the site's own addresses and nonces in a test. */
 	public static function render_console_html( array $ests, array $invs, array $ctx = array() ) {
 		$company = $ctx['company'] ?? ( function_exists( 'add_filter' ) ? self::company_block() : array( 'name' => 'Company' ) );
 		$rest    = $ctx['rest_base'] ?? ( function_exists( 'rest_url' ) ? rest_url( ( defined( 'ZDZ_REST_NS' ) ? ZDZ_REST_NS : 'zorderz/v1' ) . '/' ) : '/wp-json/zorderz/v1/' );
 		$nonce   = $ctx['nonce'] ?? ( function_exists( 'wp_create_nonce' ) ? wp_create_nonce( 'wp_rest' ) : '' );
 		$home    = $ctx['home'] ?? ( function_exists( 'home_url' ) ? home_url( '/' ) : '/' );
-		// Manual PDF-import (milestone #54): the async parse queue uses admin-ajax with the
-		// ZEST nonce; the vendored pdf.js + import.js load by ZEST_URL. Injectable for tests.
+		// Importing a PDF: the parse queue uses admin-ajax with the ZEST nonce; pdf.js and import.js
+		// load from ZEST_URL.
 		$ajax   = $ctx['ajax_url'] ?? ( function_exists( 'admin_url' ) ? admin_url( 'admin-ajax.php' ) : '/wp-admin/admin-ajax.php' );
 		$znonce = $ctx['zest_nonce'] ?? ( function_exists( 'wp_create_nonce' ) ? wp_create_nonce( defined( 'ZEST_NONCE' ) ? ZEST_NONCE : 'zest_nonce' ) : '' );
 		$aurl   = $ctx['asset_base'] ?? ( defined( 'ZEST_URL' ) ? ZEST_URL : '' );
@@ -727,16 +994,20 @@ table.items tbody td.desc{text-align:left}
 			if ( $conv > 0 ) {
 				$actions .= ' <a class="lnk" href="' . self::e( $home ) . '?zest_inv=' . $conv . '" target="_blank" rel="noopener">→ Invoice</a>';
 			} else {
-				$actions .= ' <button class="btn" data-act="convert" data-id="' . (int) $e['id'] . '">Convert to invoice</button>';
+				$actions .= ' <button class="btn" data-act="convert" data-id="' . (int) $e['id'] . '">Convert to invoice</button>' . self::tax_no_button( 'estimate', $e );
 			}
 			$status = $conv > 0 ? 'converted' : ( (string) ( $e['status'] ?? 'created' ) );
-			$erows .= '<tr><td class="mono">' . self::e( $num ) . '</td><td>' . self::e( $date ) . '</td><td>' . $cust( $e ) . '</td><td class="r">' . self::money( $t['total'] ) . '</td><td>' . self::badge( $status ) . '</td><td class="act">' . $actions . '</td></tr>';
+			$erows .= '<tr><td class="mono" data-l="Number">' . self::e( $num ) . '</td><td data-l="Date">' . self::e( $date ) . '</td><td data-l="Customer">' . $cust( $e ) . '</td><td class="r" data-l="Total">' . self::money( $t['total'] ) . '</td><td data-l="Status">' . self::badge( $status ) . '</td><td class="act">' . $actions . '</td></tr>';
 		}
 		if ( '' === $erows ) {
 			$erows = '<tr><td colspan="6" class="empty">No estimates yet.</td></tr>';
 		}
 
 		// Invoices rows (+ inline payment form row).
+		$ways = '';
+		foreach ( self::pay_ways() as $key => $label ) {
+			$ways .= '<option value="' . self::e( $key ) . '">' . self::e( $label ) . '</option>';
+		}
 		$today = function_exists( 'current_time' ) ? current_time( 'Y-m-d' ) : date( 'Y-m-d' );
 		$irows = '';
 		foreach ( $invs as $v ) {
@@ -753,11 +1024,12 @@ table.items tbody td.desc{text-align:left}
 			if ( 'paid' !== (string) ( $v['status'] ?? '' ) && 'void' !== (string) ( $v['status'] ?? '' ) ) {
 				$actions .= ' <button class="btn" data-act="pay" data-id="' . (int) $v['id'] . '">Record payment</button>';
 			}
-			$irows .= '<tr><td class="mono">' . self::e( $num ) . '</td><td>' . self::e( $date ) . '</td><td>' . $cust( $v ) . '</td><td class="r">' . self::money( $total ) . '</td><td class="r">' . self::money( $paid ) . '</td><td class="r due">' . self::money( $due ) . '</td><td>' . self::badge( $status ) . '</td><td class="act">' . $actions . '</td></tr>';
+			$actions .= self::tax_no_button( 'invoice', $v );
+			$irows .= '<tr id="invoice-' . (int) $v['id'] . '"><td class="mono" data-l="Number">' . self::e( $num ) . '</td><td data-l="Date">' . self::e( $date ) . '</td><td data-l="Customer">' . $cust( $v ) . '</td><td class="r" data-l="Total">' . self::money( $total ) . '</td><td class="r" data-l="Paid">' . self::money( $paid ) . '</td><td class="r due" data-l="Due">' . self::money( $due ) . '</td><td data-l="Status">' . self::badge( $status ) . '</td><td class="act">' . $actions . '</td></tr>';
 			$irows .= '<tr class="payrow" data-for="' . (int) $v['id'] . '" style="display:none"><td colspan="8"><div class="payform">'
 				. '<span>Record a payment on ' . self::e( $num ) . ':</span> '
-				. '<input class="amt" type="number" step="0.01" min="0" placeholder="Amount" value="' . number_format( max( 0, $due ), 2, '.', '' ) . '"> '
-				. '<select class="method"><option value="check">Check</option><option value="ach">ACH</option><option value="po">PO</option><option value="card">Card</option><option value="cash">Cash</option><option value="zelle">Zelle</option><option value="other">Other</option></select> '
+				. '<input class="amt" type="number" aria-label="Amount" data-due="' . number_format( max( 0, $due ), 2, '.', '' ) . '" step="' . ( 0 === (int) self::money_marks()['places'] ? '1' : '0.01' ) . '" min="0" placeholder="Amount" value="' . number_format( max( 0, $due ), (int) self::money_marks()['places'], '.', '' ) . '"> '
+				. '<select class="method">' . $ways . '</select> '
 				. '<input class="note" type="text" placeholder="Note (optional)"> '
 				. '<button class="btn primary" data-act="savepay" data-id="' . (int) $v['id'] . '">Save payment</button>'
 				. '</div></td></tr>';
@@ -777,9 +1049,9 @@ table.items tbody td.desc{text-align:left}
 			. '<header class="bar"><div class="brand">' . $logo . '</div><div class="h1">Estimates &amp; Invoices</div></header>'
 			. '<main>'
 			. '<div id="msg" class="msg" hidden></div>'
+			. '<section class="card"><h2>Estimates</h2><table class="list"><thead><tr><th>Number</th><th>Date</th><th>Customer</th><th class="r">Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' . $erows . '</tbody></table></section>'
+			. '<section class="card"><h2>Invoices</h2><table class="list"><thead><tr><th>Number</th><th>Date</th><th>Customer</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' . $irows . '</tbody></table></section>'
 			. $import_card
-			. '<section class="card"><h2>Estimates</h2><table><thead><tr><th>Number</th><th>Date</th><th>Customer</th><th class="r">Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' . $erows . '</tbody></table></section>'
-			. '<section class="card"><h2>Invoices</h2><table><thead><tr><th>Number</th><th>Date</th><th>Customer</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' . $irows . '</tbody></table></section>'
 			. '</main><script>' . $js . '</script>' . $import_scripts . '</body></html>';
 	}
 
@@ -821,6 +1093,7 @@ table.items tbody td.desc{text-align:left}
 			'restNonce' => (string) $nonce,
 			'ajaxurl'   => (string) $ajax,
 			'nonce'     => (string) $znonce,
+			'money'     => self::money_marks(),
 			'pdfLib'    => (string) $aurl . 'assets/js/vendor/pdfjs/pdf.min.js?v=' . $v,
 			'pdfWorker' => (string) $aurl . 'assets/js/vendor/pdfjs/pdf.worker.min.js?v=' . $v,
 		);
@@ -828,6 +1101,12 @@ table.items tbody td.desc{text-align:left}
 		$importjs = self::e( $aurl . 'assets/js/import.js' ) . '?v=' . $v;
 		return '<script>window.zestImport=' . $cfg . ';</script>'
 			. '<script src="' . $importjs . '"></script>';
+	}
+
+	/** How this business writes money, for the console's own script (the page stands alone, without the theme's kit). */
+	private static function money_marks() {
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'money_marks' )
+			? ZDZ_Business_Profile::money_marks() : array( 'sign' => '$', 'point' => '.', 'group' => ',', 'places' => 2 );
 	}
 
 	private static function console_css() {
@@ -839,6 +1118,21 @@ body{margin:0;font-family:Helvetica,Arial,sans-serif;color:#232a2f;background:#f
 .bar .h1{font-size:15px;font-weight:700;color:#4f7d97}
 main{max-width:1040px;margin:22px auto;padding:0 18px}
 .card{background:#fff;border:1px solid #e6e9ee;border-radius:10px;padding:16px 18px;margin-bottom:20px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+@media (max-width:760px){
+.card{overflow-x:auto}td{padding:9px 8px}
+.bar{padding:12px 18px;flex-wrap:wrap;gap:2px 16px}
+.list,.list tbody,.list tr{display:block;width:100%}
+.list thead{position:absolute;left:-9999px}
+.list tr{padding:10px 0;border-bottom:1px solid #e6e9ee}
+.list tr:last-child{border-bottom:0}
+.list td,.list td.r{display:flex;justify-content:space-between;gap:14px;padding:3px 0;border:0;text-align:right}
+.list td[data-l]::before{content:attr(data-l);color:#5b6675;text-align:left}
+.list td.act{flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:8px;padding-top:8px;white-space:normal}
+.list td.empty{display:block;text-align:center}
+.list .btn{display:inline-flex;align-items:center;min-height:44px;padding:9px 14px;font-size:14px;text-decoration:none}
+.list .payform{width:100%}
+.list .payform input,.list .payform select{width:100%;min-height:44px;font-size:16px}
+}
 .card h2{margin:2px 0 12px;font-size:15px;color:#12233b}
 table{width:100%;border-collapse:collapse}
 th{text-align:left;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#7a8794;font-weight:700;padding:6px 10px;border-bottom:2px solid #eef1f5}
@@ -859,6 +1153,7 @@ td.due{font-weight:700}
 .btn.ghost{color:#4f7d97}
 .btn.primary{background:#2f6db0;border-color:#2f6db0;color:#fff}
 .btn:disabled{opacity:.6;cursor:default}
+.card tr:target td{background:#fff8e1}
 .lnk{color:#1f7a86;font-size:12.5px;text-decoration:none;font-weight:600}
 td.act{white-space:nowrap}
 .payform{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#f7f9fc;border:1px dashed #cfd8e2;border-radius:8px;padding:10px 12px}
@@ -911,14 +1206,29 @@ td.act{white-space:nowrap}
 	private static function console_js( $rest, $nonce ) {
 		$rest_js  = wp_json_encode( $rest );
 		$nonce_js = wp_json_encode( $nonce );
-		return 'const REST=' . $rest_js . ',NONCE=' . $nonce_js . ';'
-			. 'function msg(t,ok){var m=document.getElementById("msg");m.textContent=t;m.className="msg "+(ok?"ok":"err");m.hidden=false;}'
-			. 'async function api(p,b){try{const r=await fetch(REST+p,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-WP-Nonce":NONCE},body:JSON.stringify(b||{})});const j=await r.json().catch(function(){return null;});return {http:r.status,j:j};}catch(e){return {http:0,j:null};}}'
-			. 'document.addEventListener("click",async function(e){'
-			. 'var b=e.target.closest("[data-act]");if(!b)return;var act=b.dataset.act,id=b.dataset.id;'
-			. 'if(act==="convert"){b.disabled=true;b.textContent="Converting…";var r=await api("estimate/"+id+"/convert",{due_days:30});if(r.j&&r.j.ok){msg("Converted to invoice.",true);location.reload();}else{b.disabled=false;b.textContent="Convert to invoice";msg("Convert failed (HTTP "+r.http+").",false);}}'
-			. 'else if(act==="pay"){var row=document.querySelector(\'.payrow[data-for="\'+id+\'"]\');if(row)row.style.display=(row.style.display==="table-row"?"none":"table-row");}'
-			. 'else if(act==="savepay"){var row=b.closest(".payrow");var amt=parseFloat(row.querySelector(".amt").value||"0");var method=row.querySelector(".method").value;var note=row.querySelector(".note").value;b.disabled=true;var r=await api("invoice/"+id+"/payment",{amount:amt,method:method,note:note});if(r.j&&r.j.ok){msg("Payment recorded. Status: "+r.j.status+", due "+r.j.amount_due+".",true);location.reload();}else{b.disabled=false;msg("Payment failed (HTTP "+r.http+").",false);}}'
-			. '});';
+		$marks_js = wp_json_encode( self::money_marks() );
+		return 'const REST=' . $rest_js . ',NONCE=' . $nonce_js . ',MARKS=' . $marks_js . ';' . <<<'JS'
+
+function msg(t,ok){var m=document.getElementById("msg");m.textContent=t;m.className="msg "+(ok?"ok":"err");m.hidden=false;if(m.scrollIntoView)m.scrollIntoView({block:"nearest"});}
+function money(v){var p=Math.abs(v).toFixed(MARKS.places).split(".");return (v<0?"-":"")+MARKS.sign+p[0].replace(/\B(?=(\d{3})+$)/g,MARKS.group)+(p[1]?MARKS.point+p[1]:"");}
+/* What was done is said on the page that is loaded again after it. */
+function again(t){try{sessionStorage.setItem("zdz_docs_said",t);}catch(e){}location.reload();}
+(function(){var t="";try{t=sessionStorage.getItem("zdz_docs_said")||"";sessionStorage.removeItem("zdz_docs_said");}catch(e){}if(t)msg(t,true);})();
+async function api(p,b){try{const r=await fetch(REST+p,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-WP-Nonce":NONCE},body:JSON.stringify(b||{})});const j=await r.json().catch(function(){return null;});return {http:r.status,j:j};}catch(e){return {http:0,j:null};}}
+/* No answer: it may have been done all the same, so nothing offers the same press again unlooked. */
+function lost(r){return r.http===0||r.http>=500?" It may have gone through all the same: load this page again and look before you press again.":"";}
+document.addEventListener("click",async function(e){
+var b=e.target.closest("[data-act]");if(!b||b.disabled)return;var act=b.dataset.act,id=b.dataset.id,r;
+if(act==="convert"){b.disabled=true;b.textContent="Converting…";r=await api("estimate/"+id+"/convert",{});if(r.j&&r.j.ok){again("Converted to invoice.");}else{b.disabled=false;b.textContent="Convert to invoice";msg(r.http===409&&r.j&&r.j.message?r.j.message:"Convert failed (HTTP "+r.http+")."+lost(r),false);}}
+else if(act==="taxno"){var no=prompt("The customer's own tax number, for their paper. Leave it empty for none.",b.dataset.now);if(no===null)return;
+b.disabled=true;r=await api(b.dataset.kind+"/"+id+"/tax-number",{tax_no:no});if(r.j&&r.j.ok){again("Tax number saved.");}else{b.disabled=false;msg("It could not be saved (HTTP "+r.http+")."+lost(r),false);}}
+else if(act==="pay"){var row=document.querySelector('.payrow[data-for="'+id+'"]');if(row)row.style.display=(row.style.display==="none"?"":"none");}
+else if(act==="savepay"){var w=b.closest(".payrow"),box=w.querySelector(".amt"),amt=parseFloat(box.value||"0"),due=parseFloat(box.dataset.due||"0");
+if(!(amt>0)){msg("Type the amount that was paid.",false);box.focus();return;}
+if(amt>due+0.004&&!confirm("That is "+money(amt-due)+" more than the "+money(due)+" still due. Record it all the same?"))return;
+b.disabled=true;r=await api("invoice/"+id+"/payment",{amount:amt,method:w.querySelector(".method").value,note:w.querySelector(".note").value});
+if(r.j&&r.j.ok){again("Payment of "+money(amt)+" recorded. "+money(r.j.amount_due)+" still due.");}else{b.disabled=false;msg("Payment failed (HTTP "+r.http+")."+lost(r),false);}}
+});
+JS;
 	}
 }

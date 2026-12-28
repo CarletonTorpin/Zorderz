@@ -215,7 +215,7 @@ class ZDZ_Usage {
 			'card_on' => $on,
 			'rule'    => $on
 				? __( 'The usage-records card is on: records are kept only for people who agreed.', 'zorderz' )
-				: __( 'The usage-records card is off: records are kept as before for everyone. Once it is on, only for people who agreed.', 'zorderz' ),
+				: __( 'The usage-records card is off: records are kept for everyone. Once it is on, only for people who agreed.', 'zorderz' ),
 		);
 		return $out;
 	}

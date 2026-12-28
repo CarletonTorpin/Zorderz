@@ -9,7 +9,7 @@
  *    that is the buyer's own comes off either line, with its label only when the label is punctuated ("Cell:") or after
  *    a comma, and never from inside a number ("Apt 1 555-0177" keeps "Apt 1"; "#201" stays "#201").
  *  - The city. Where the place name the app stores for its location line is a neighbourhood, the contract prints the
- *    postal city instead: the business's map ZIP => [ stored name, postal city ] (option zest_postal_cities, from
+ *    postal city instead: the business's map postcode => [ stored name, postal city ] (option zest_postal_cities, from
  *    territories.yml `postal_cities`; filter of the same name). A city stored any other way prints as stored.
  *
  * Pure but for reading that one map. US-style phone numbers (10 digits, an optional +1).
@@ -104,7 +104,17 @@ final class ZEST_Contract_Address {
 		return trim( $s1 . ' ' . $s2 );
 	}
 
-	/** The business's map ZIP => [ stored name, postal city ]. */
+	/** A postcode as the map is keyed: capitals and digits, and a nine-digit ZIP as its first five; '' when it is none. */
+	public static function code( $v ): string {
+		$c = strtoupper( (string) preg_replace( '/[^A-Za-z0-9]/', '', is_scalar( $v ) ? (string) $v : '' ) );
+		$d = (string) preg_replace( '/\D/', '', $c );
+		if ( 5 === strlen( $d ) || 9 === strlen( $d ) ) {
+			return substr( $d, 0, 5 );
+		}
+		return '' !== $d && strlen( $c ) >= 3 && strlen( $c ) <= 10 ? $c : '';
+	}
+
+	/** The business's map postcode => [ stored name, postal city ]. */
 	public static function postal_map(): array {
 		if ( is_array( self::$postal ) ) {
 			return self::$postal;
@@ -115,8 +125,8 @@ final class ZEST_Contract_Address {
 		}
 		$out = array();
 		foreach ( is_array( $m ) ? $m : array() as $zip => $pair ) {
-			$zip = substr( (string) preg_replace( '/\D/', '', (string) $zip ), 0, 5 );
-			if ( 5 === strlen( $zip ) && is_array( $pair ) && 2 === count( $pair ) ) {
+			$zip = self::code( $zip );
+			if ( '' !== $zip && is_array( $pair ) && 2 === count( $pair ) ) {
 				$out[ $zip ] = array( (string) array_values( $pair )[0], (string) array_values( $pair )[1] );
 			}
 		}
@@ -126,7 +136,7 @@ final class ZEST_Contract_Address {
 	/** The city as a contract prints it: the postal city where the stored name is the business's neighbourhood name. */
 	public static function city( string $city, string $zip ): string {
 		$c   = self::one( $city );
-		$z   = substr( (string) preg_replace( '/\D/', '', $zip ), 0, 5 );
+		$z   = self::code( $zip );
 		$map = self::postal_map();
 		if ( isset( $map[ $z ] ) && 0 === strcasecmp( $c, $map[ $z ][0] ) ) {
 			return $map[ $z ][1];

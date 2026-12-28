@@ -1,56 +1,27 @@
 <?php
 /**
- * Zorderz Prep — install-date DISPLAY adapter (the Prep side of the install date).
+ * ZPREP_Install_Date: the install day a job shows in Prep (on its card, in the lead picker, on the cut sheet and in the
+ * note to the CRM).
  *
- * Prep prints an INSTALL date on the cut sheet, the Ready-to-Cut card, the lead picker and
- * the CRM completion note. Prep does NOT know how an install date is resolved: it consumes
- * the PUBLISHED cross-plugin resolver boundary exposed by the jobs app —
- * `ZJOB_Install_Date` — and nothing else. Two — and only two — resolver methods are called:
+ * WHERE IT COMES FROM. The Jobs app owns the install day, and Prep asks it through two methods and no table:
  *
- *   ZJOB_Install_Date::for_leads( array $lead_ids, int $viewer ) : array   // [lead_id => envelope]
- *   ZJOB_Install_Date::for_estimate_numbers( array $nums, int $viewer ) : array  // [num => envelope]
+ *   ZJOB_Install_Date::for_leads( array $lead_ids, int $viewer ) : array              // [ lead id => envelope ]
+ *   ZJOB_Install_Date::for_estimate_numbers( array $nums, int $viewer ) : array       // [ number => envelope ]
  *
- * THE PUBLISHED BOUNDARY: Prep touches NO jobs table directly. Every resolver call is guarded with
- * class_exists( 'ZJOB_Install_Date' ); when the resolver is absent Prep DEGRADES GRACEFULLY —
- * it bakes no install_fallback and the surfaces simply omit the install line (the
- * relabelled dates still show). Prep never queries `scheduled_appt_id` / `scheduled_start_utc`.
+ * Both are asked, because a job may be known by its estimate before its lead is; a known day from either wins
+ * (merge()). Without the Jobs app no line is shown at all.
  *
- * BOTH ARMS. An estimate-born card often carries only its estimate reference, not a
- * lead reference (the CRM lead syncs on a later clock). Prep therefore asks BOTH arms and
- * prefers a KNOWN (scheduled) answer from EITHER key; a non-known answer never downgrades a
- * known one (merge()).
+ * WHAT IS SHOWN is Jobs' own line of words (paper_line(): the day, or that it is not scheduled, or not known), never a
+ * date Prep wrote out itself and never a raw one, so an empty date can never be read as a day.
  *
- * FIRST-PAINT SERVER BAKE. annotate_jobs() resolves both arms ONCE for the whole
- * queue and writes `install_fallback` onto each card, so the chip paints on first render
- * against a stale cached widget — no second async round trip for the initial paint.
+ * WHAT IT CHANGES: nothing. annotate_jobs() adds one key to each card, for the whole list at once; it never drops, sorts
+ * or opens one. `status` and `state` are for the look of the chip.
  *
- * DISPLAY-ONLY — THE HARD INVARIANT. An install date is DISPLAY-ONLY. It is NEVER used as a
- * gate, a permission, or a sort that changes which cards show or their order. annotate_jobs()
- * only ADDS a key; it never reorders, filters or drops a card. `status`/`state` are for
- * presentation (a chip style) alone.
+ * A DAY FROM THE PAPERWORK. A card may also carry a day read from its billing documents (`billing_install`,
+ * ZPREP_Billing_Chain). It is shown only where Jobs knows no day, marked as a guess (state `estimated`), with the document
+ * it came from. precedence() is the one order, and install-merge.js uses the same one in the browser:
  *
- * ONE SOURCE OF WORDING. The three-state paper wording (scheduled date / "unscheduled" /
- * "unknown" / "not applicable") is owned by the resolver and produced by
- * ZJOB_Install_Date::paper_line() — a value that never returns empty and prints the non-scheduled
- * states distinctly. Prep REUSES paper_line() rather than writing those status strings again.
- *
- * 0000-00-00 GUARD. The resolver guards the zeroed MySQL sentinel at the source (a real date
- * rides ONLY state==='known'; every other state has date===null). Prep adds defence in depth:
- * it exposes a raw date to the client NEVER — the client renders only the resolver's paper_line
- * string — and a zeroed/blank date can never surface as a real date.
- *
- * PRECEDENCE: THE JOBS ANSWER WINS, THE BILLING GUESS FILLS ONLY BLANKS. A card may also carry
- * a date read from its billing paperwork (`billing_install`, ZPREP_Billing_Chain). That guess
- * is shown only when the jobs app has no known date for the card; it never replaces one.
- * precedence() is the one ordering, and the widget's install-merge.js applies the same ranks
- * when a later answer for the same job arrives in the browser:
- *
- *     jobs: known date   >   billing guess   >   jobs: unscheduled   >   jobs: unknown / n.a.
- *
- * A guess is shown as a guess (state `estimated`, never `known`) and names the document it
- * came from.
- *
- * Ships EMPTY: names no company / person / product / place / provider.
+ *     Jobs: a known day   >   a day from the paperwork   >   Jobs: not scheduled   >   Jobs: not known
  *
  * @package Zorderz\Prep
  */
@@ -61,36 +32,31 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZPREP_Install_Date {
 
-	/** The published resolver class — the ONLY jobs symbol Prep is permitted to call. */
+	/** The class of the Jobs app that answers: the only one asked here. */
 	const RESOLVER = 'ZJOB_Install_Date';
 
 	/**
-	 * Is the published install-date resolver available? Every public method fails soft to a
-	 * no-op / null when this is false, so Prep degrades gracefully on an older/absent jobs app.
+	 * Is the Jobs app there to answer? When it is not, every method here adds nothing.
 	 */
 	public static function available(): bool {
 		return class_exists( self::RESOLVER );
 	}
 
 	/* ================================================================
-	 * FIRST-PAINT SERVER BAKE — the whole queue, both arms, once.
+	 * THE WHOLE LIST
 	 * ================================================================ */
 
 	/**
-	 * Bake an `install_fallback` display payload onto every card in $jobs.
-	 *
-	 * Both arms are resolved ONCE for the whole batch (all lead ids, all estimate numbers),
-	 * then each card is merged from its own two keys. The returned array is the SAME cards in
-	 * the SAME order with one key added — install is never a gate or a sort (see class docblock).
+	 * Put `install_fallback` (what a card shows) on every card in $jobs. Each of the two questions
+	 * is asked once for the whole list, and each card takes the better of its two answers.
 	 *
 	 * @param array $jobs   card rows; each may carry 'lead_id' (int) and 'estimate_number' (string).
-	 * @param int   $viewer WP user id (the arms gate per row, fail-closed).
+	 * @param int   $viewer the person asking (Jobs says per row what they may know).
 	 * @return array the cards, order and membership unchanged, each with 'install_fallback' when available.
 	 */
 	public static function annotate_jobs( array $jobs, int $viewer, bool $with_ts = false ): array {
 		if ( ! self::available() || empty( $jobs ) ) {
-			// Graceful degrade: no install line at all (not even a billing guess), and the
-			// raw guess never leaves the server.
+			// No install line at all (not even a guess), and the raw guess never leaves the server.
 			foreach ( $jobs as &$job ) {
 				if ( is_array( $job ) ) {
 					unset( $job['billing_install'] );
@@ -100,7 +66,6 @@ class ZPREP_Install_Date {
 			return $jobs;
 		}
 
-		// Collect the distinct keys for a single call per arm.
 		$lead_ids = array();
 		$est_nums = array();
 		foreach ( $jobs as $job ) {
@@ -130,8 +95,9 @@ class ZPREP_Install_Date {
 			$jobs_payload            = self::fallback_for_envelope( $env );
 			$job['install_fallback'] = self::precedence( $jobs_payload, $guess );
 			if ( $with_ts ) {
-				// Server-side only (the queue counts): the time of the date the card shows.
-				$job['install_ts'] = self::shown_ts( $job['install_fallback'], $env, $raw );
+				// Server-side only (the order of the list, the queue counts): the time of the date the card shows, and its day here.
+				$job['install_ts']  = self::shown_ts( $job['install_fallback'], $env, $raw );
+				$job['install_day'] = self::shown_day( $job['install_fallback'], $env, (int) $job['install_ts'] );
 			}
 			unset( $job['billing_install'] ); // the raw guess (a UTC datetime) never leaves the server
 		}
@@ -141,8 +107,16 @@ class ZPREP_Install_Date {
 	}
 
 	/* ================================================================
-	 * PRECEDENCE — one order for the server bake and the browser merge.
+	 * PRECEDENCE — one order here and in the browser.
 	 * ================================================================ */
+
+	/** The day that date is on, as the site counts days (Y-m-d); '' when the card shows no date. */
+	private static function shown_day( ?array $shown, array $env, int $ts ): string {
+		if ( $ts <= 0 || ! is_array( $shown ) ) {
+			return '';
+		}
+		return 'billing' === (string) ( $shown['source'] ?? '' ) ? (string) wp_date( 'Y-m-d', $ts ) : substr( (string) ( $env['date'] ?? '' ), 0, 10 );
+	}
 
 	/** The unix time of the date a card shows (0 when it shows no date). */
 	private static function shown_ts( ?array $shown, array $env, ?array $raw ): int {
@@ -226,9 +200,7 @@ class ZPREP_Install_Date {
 	}
 
 	/**
-	 * Resolve one card's install_fallback from a single (lead_id, estimate_number) pair. Used by
-	 * the lookup / billing paths that resolve one job at a time. Returns null when the resolver is
-	 * absent (the caller omits the install line).
+	 * What one job shows, by its lead and its estimate number; null without the Jobs app.
 	 *
 	 * @param int|null $lead_id
 	 * @param string   $estimate_number
@@ -251,10 +223,10 @@ class ZPREP_Install_Date {
 	}
 
 	/* ================================================================
-	 * INTERNAL — the two published arms, guarded and fail-soft.
+	 * ASKING JOBS
 	 * ================================================================ */
 
-	/** Arm 1 — resolve a batch of lead ids. Never throws to the caller. */
+	/** The days of these leads; none when Jobs cannot answer. */
 	private static function resolve_leads( array $lead_ids, int $viewer ): array {
 		if ( empty( $lead_ids ) || ! self::available() || ! is_callable( array( self::RESOLVER, 'for_leads' ) ) ) {
 			return array();
@@ -263,11 +235,11 @@ class ZPREP_Install_Date {
 			$out = ZJOB_Install_Date::for_leads( $lead_ids, $viewer );
 			return is_array( $out ) ? $out : array();
 		} catch ( \Throwable $e ) {
-			return array(); // bookkeeping must not break the cut queue.
+			return array(); // the list of jobs must not fail for want of a date
 		}
 	}
 
-	/** Arm 2 — resolve a batch of estimate numbers. Never throws to the caller. */
+	/** The days of these estimates; none when Jobs cannot answer. */
 	private static function resolve_estimates( array $est_nums, int $viewer ): array {
 		if ( empty( $est_nums ) || ! self::available() || ! is_callable( array( self::RESOLVER, 'for_estimate_numbers' ) ) ) {
 			return array();
@@ -281,10 +253,8 @@ class ZPREP_Install_Date {
 	}
 
 	/**
-	 * Merge a card's two arms into one display payload. Prefer a KNOWN answer from either key;
-	 * a non-known answer never downgrades a known one. When neither is known, keep the more
-	 * informative status. When the card has no reference at all, an explicit unknown is shown
-	 * (the three-state contract is honest: "unknown" = nothing matched).
+	 * What one card shows, from its two answers (merge()). A card with neither a lead nor a number
+	 * says that its day is not known.
 	 */
 	private static function resolve_card( array $job, array $lead_map, array $est_map ): array {
 		return self::fallback_for_envelope( self::resolve_env( $job, $lead_map, $est_map ) );
@@ -315,10 +285,8 @@ class ZPREP_Install_Date {
 	}
 
 	/**
-	 * Cross-arm merge (the same rule as the client's mergeInstallMap, server side). A KNOWN answer wins; when
-	 * both are known they are the same confirmed booking (the lead arm is kept, deterministic);
-	 * when neither is known the more informative status is kept — a scheduled answer is NEVER
-	 * downgraded to unknown.
+	 * The better of two answers about one job. A known day wins; two known days are one booking (the
+	 * lead's answer is kept); with neither known, the answer that says more.
 	 */
 	private static function merge( array $a, array $b ): array {
 		if ( self::is_known( $a ) ) {
@@ -330,7 +298,7 @@ class ZPREP_Install_Date {
 		return ( self::rank( $a ) >= self::rank( $b ) ) ? $a : $b;
 	}
 
-	/** Known-ness via the PUBLISHED helper (state === 'known'); never re-derived locally. */
+	/** Is this a day Jobs knows? Its own word for it. */
 	private static function is_known( array $env ): bool {
 		if ( self::available() && is_callable( array( self::RESOLVER, 'is_scheduled' ) ) ) {
 			return (bool) ZJOB_Install_Date::is_scheduled( $env );
@@ -339,8 +307,7 @@ class ZPREP_Install_Date {
 	}
 
 	/**
-	 * Informativeness of a NON-known status for the merge tiebreak (a display-precedence
-	 * mechanism, not wording): scheduled > unscheduled > not_applicable > unknown.
+	 * How much an answer without a day says: scheduled > unscheduled > not_applicable > unknown.
 	 */
 	private static function rank( array $env ): int {
 		switch ( (string) ( $env['status'] ?? '' ) ) {
@@ -356,20 +323,15 @@ class ZPREP_Install_Date {
 	}
 
 	/* ================================================================
-	 * DISPLAY payload — {line,status,state}. The client renders `line` only.
+	 * WHAT IS SHOWN — {line,status,state}; the page draws `line` only.
 	 * ================================================================ */
 
 	/**
-	 * Build the client display payload from a resolver envelope.
+	 * An answer from Jobs as what a card shows:
 	 *
-	 *   line   : the paper string (ZJOB_Install_Date::paper_line — never empty, distinct per state,
-	 *            no fault token). This is the ONLY value the client renders.
-	 *   status : scheduled|unscheduled|unknown|not_applicable — presentation (chip style) only.
-	 *   state  : known|unknown|not_applicable — presentation only (is this a real date?).
-	 *
-	 * NO raw date leaves this method — the client cannot accidentally render 0000-00-00 or an
-	 * unformatted datetime, because it is never handed one. A real date rides only state==='known',
-	 * and even then the client prints the resolver's formatted paper_line, not the ISO field.
+	 *   line   : ZJOB_Install_Date::paper_line(), which is never empty and says each case in its own words
+	 *   status : scheduled|unscheduled|unknown|not_applicable
+	 *   state  : known|unknown|not_applicable (is there a day?)
 	 */
 	public static function fallback_for_envelope( array $env ): array {
 		$status = (string) ( $env['status'] ?? 'unknown' );
@@ -392,17 +354,18 @@ class ZPREP_Install_Date {
 		);
 	}
 
-	/** A well-formed "unknown" envelope for a card that carries no resolvable reference. */
+	/** The answer for a card with neither a lead nor a number. */
 	private static function unknown_envelope(): array {
 		return array( 'state' => 'unknown', 'status' => 'unknown', 'date' => null );
 	}
 
 	/**
-	 * The estimate number on a card, accepting either wire shape: 'estimate_number' (the
-	 * Ready-to-Cut card) or 'estimate_num' (the lead-picker row). One accessor so both surfaces
-	 * feed the same batch annotator.
+	 * The estimate number on a card: 'estimate_number' on the list, 'estimate_num' in the lead picker.
 	 */
 	private static function estimate_of( array $job ): string {
+		if ( 'invoice' === (string) ( $job['billing_source'] ?? '' ) ) {
+			return trim( (string) ( $job['estimate_behind'] ?? '' ) ); // its own number is an invoice's: an estimate of that number is another job
+		}
 		$num = trim( (string) ( $job['estimate_number'] ?? '' ) );
 		if ( '' === $num ) {
 			$num = trim( (string) ( $job['estimate_num'] ?? '' ) );

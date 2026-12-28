@@ -140,17 +140,15 @@ class ZANA_Research {
 
 	const RECORDS_RULE = 'A records question is about what is WRITTEN on the business\'s own invoices and job lists (the work done, a place, an item, one person\'s jobs). It must name the words to look for, in quotes, and the salesperson or customer when there is one. Never ask for "all invoices" or every line over several years: that returns totals, not what the lines say.';
 
-	const STAY_RULE = 'STAY ON WHAT WAS ASKED: draft a letter, record, agreement or statement only when the question asks for one, and do not plan next steps for the business unless the question asks for them.';
+	const STAY_RULE = 'STAY ON WHAT WAS ASKED: draft a document only when the question asks for one, and do not plan next steps for the business unless the question asks for them.';
 
 	const WRITE_RULES = "HOW TO WRITE IT. Put the findings together: where the business's own data and an outside source agree or disagree, say so (a disagreement is a finding). "
 		. "Give numbers: counts, dates, amounts, and how many records each one rests on. Say how each claim is known: on record (the business's own data), stated (someone said it), "
 		. 'inferred (say from what), or from an outside source (name it). An inference is never written as a record, and an estimate is marked as one. '
 		. "Refer to the business's documents by number and date, and to web facts as [n], matching the Sources list.\n"
-		. 'WHEN THE QUESTION ASKS FOR A LETTER, RECORD, STATEMENT OR FORM: test each factual sentence against the findings. A sentence no finding supports becomes a blank to fill in, '
-		. 'or a bracketed sentence to delete. A paper written now about past work says when it was written and what it rests on: it never looks older than it is, and a procedure that '
-		. 'starts now starts on the day it is signed. Name only the people the findings show, and have a signer attest only to what that person knows. If the business\'s own facts '
-		. 'contradict the paper, say that first. If no wording makes it safe, say so plainly. If it may be used in a legal proceeding, say once that a lawyer should read it first and '
-		. 'that you are not one.';
+		. "WHEN THE QUESTION ASKS FOR A DOCUMENT that states facts: each factual sentence rests on a finding, and one that does not becomes a blank to fill in. "
+		. "It carries the day it is written, and names people only in the role the findings show. If the business's own facts contradict it, say that first; if it cannot be written truthfully, say so. "
+		. 'For a legal matter, say once that a lawyer should read it first and that you are not one.';
 
 	/* ================================================================== set-up */
 
@@ -227,10 +225,18 @@ class ZANA_Research {
 	}
 
 	/**
+	 * A question that brings files, and asks for a run by name: a run reads no files, so the question is answered at once, and
+	 * that is said on top. null when nobody asked for one.
+	 */
+	public static function with_files( int $uid, string $typed ): ?array {
+		return ! self::closed( $uid ) && ZANA_Research_Gate::asked_by_name( $typed ) ? array( 'banner' => __( 'it cannot read the files you added', 'zorderz' ) ) : null;
+	}
+
+	/**
 	 * An answer is about to be kept. A token a model wrote is taken out; a run that was asked for by name and did not
 	 * start is said on top; and the "Go deeper" button is offered under an answer to someone who could start a run.
 	 *
-	 * @param array $ctx note (turn()'s result), email_task (bool), privacy_view (bool)
+	 * @param array $ctx note (turn()'s result), email_task (bool), privacy_view (bool), files (bool: it was answered from files, which a run cannot read)
 	 */
 	public static function after_answer( string $answer, int $uid, string $message, array $ctx = array() ): string {
 		$answer = self::strip_tokens( $answer );
@@ -241,7 +247,7 @@ class ZANA_Research {
 		if ( '' !== $banner ) {
 			return self::banner( $banner ) . ltrim( $answer );
 		}
-		if ( ZANA_Research_Gate::may_offer( $uid, $message, $ctx ) ) {
+		if ( empty( $ctx['files'] ) && ZANA_Research_Gate::may_offer( $uid, $message, $ctx ) ) {
 			$answer = rtrim( $answer ) . "\n\n[ZANA_RESEARCH_OFFER:" . ZANA_Research_Gate::tag( $message ) . ']';
 		}
 		return $answer;
@@ -258,6 +264,9 @@ class ZANA_Research {
 
 	/** A new run for a question: the plan is made, then it waits for Start. Returns the run's id, or 0. */
 	public static function start( int $uid, int $session_id, string $question ): int {
+		if ( self::closed( $uid ) ) {
+			return 0;
+		}
 		$s   = ZANA_Research_Settings::all();
 		$now = ZANA_Research_Store::now();
 		$id  = ZANA_Research_Store::create( array(
@@ -391,7 +400,7 @@ class ZANA_Research {
 	/** Another round of a finished run, for its owner, once. Returns the new run's id, or 0. */
 	public static function continue_from( int $parent_id, int $uid, int $session_id ): int {
 		$p = ZANA_Research_Store::get( $parent_id );
-		if ( ! $p || $p['user_id'] !== $uid ) {
+		if ( ! $p || $p['user_id'] !== $uid || self::closed( $uid ) ) {
 			return 0;   // its owner only: not someone pressing a button in another person's answer
 		}
 		$offer = self::more_offer( $p );
@@ -465,6 +474,11 @@ class ZANA_Research {
 		return '';
 	}
 
+	/** An account whose chat is totals only has no research: none started or continued, a live one closed (ZANA_Agg_Lane). */
+	private static function closed( int $uid ): bool {
+		return class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid );
+	}
+
 	/* ================================================================== one step */
 
 	/** The step runner's handler: one step of a run. */
@@ -481,6 +495,11 @@ class ZANA_Research {
 		}
 		// an event left open by a request that died is closed as lost before this one adds its own
 		ZANA_Research_Activity::close_running( $run['id'], 'lost' );
+
+		if ( self::closed( $run['user_id'] ) ) {
+			self::close( $run, 'stopped', ZANA_Agg_Lane::REFUSAL );   // its account's chat became totals only while the run was going
+			return 'done';
+		}
 
 		// the gates, again, as the person this step runs for: an account that lost its place since the run began ends it
 		$no = ZANA_Research_Gate::site_refusal();
@@ -716,6 +735,7 @@ class ZANA_Research {
 		}
 		ZANA_Research_Activity::add( $run['id'], 'plan', __( 'Plan ready: waiting for Start', 'zorderz' ), '', 'info' );
 		ZDZ_Step_Runner::set( (int) $job['id'], array( 'stage' => 'awaiting', 'deadline' => $now + self::PLAN_WAIT_S ) );
+		self::tell( $run, 'plan' );
 		return array( 'next' => 'wait', 'wait_s' => self::PLAN_WAIT_S );
 	}
 
@@ -1322,7 +1342,7 @@ class ZANA_Research {
 	/**
 	 * What a model wrote, passed through the platform's single outbound gate before anyone reads it, as every chat
 	 * answer is: money figures the business's own records did not show, and outcomes the records do not confirm, are
-	 * flagged (or the text refused) by the business's own policy. A fact the outside-fact check confirmed may be stated.
+	 * flagged by the business's own policy. A fact the outside-fact check confirmed may be stated.
 	 * Words the server writes itself (the check's block, the totals) are added after the gate, as in the chat.
 	 *
 	 * @return array { text, verdict }
@@ -1346,6 +1366,12 @@ class ZANA_Research {
 				'allowed_fallback_claims' => array_values( array_unique( $allowed ) ),
 				'sor_outcomes'            => array_values( (array) ( $state['outcomes'] ?? array() ) ),
 				'side_effect'             => false,
+				// a report is written from what its steps brought back: an amount that is not there is marked, and the report
+				// is not withheld for it (whether an outside fact was confirmed is said by the check's own block under it)
+				'evidence'                => array_values( array_filter( array( (string) ( $run['question'] ?? '' ), (string) ( $run['notes'] ?? '' ), ZANA_Research_Tools::tail( (string) ( $run['record'] ?? '' ), self::WRITE_TAIL ) ), 'strlen' ) ),
+				'own_words'               => (string) ( $run['question'] ?? '' ),
+				'records'                 => false,
+				'claims'                  => 'own',
 			),
 		);
 		if ( is_callable( self::$answer_gate ) ) {
@@ -1381,6 +1407,10 @@ class ZANA_Research {
 		if ( ! $run || ! ZANA_Research_Store::is_live( $run ) ) {
 			return;
 		}
+		if ( self::closed( $run['user_id'] ) ) {
+			// totals only: however the run ended, its chat gets the refusal and nothing the run had gathered
+			list( $as, $body, $final, $verdict, $tier ) = array( 'stopped', ZANA_Agg_Lane::REFUSAL, '', 'ok', 'unknown' );
+		}
 		$run            = ZANA_Research_Store::get( $run['id'] ) ?? $run;
 		$state          = (array) $run['state'];
 		$state['body']  = $body;
@@ -1398,6 +1428,39 @@ class ZANA_Research {
 		$state['settled'] = self::write_message( $run, $body, $state['verdict'], $state['tier'] ) ? 1 : 0;
 		ZANA_Research_Store::set( $run['id'], array( 'activity' => array(), 'state' => $state ) );   // the trail is what is kept
 		ZANA_Research_Tools::forget_pages( $run['id'] );
+		if ( 'stopped' !== $as ) {   // stopped: by its person, or never started
+			self::tell( $run, 'done' === $as ? 'research' : 'closed' );
+		}
+	}
+
+	/* ── a notice to somebody who is not looking ── */
+
+	/** Seconds after which a page that asked no more is taken for left. */
+	const LOOKING_S = 45;
+
+	/** @var callable|null in place of ZANA_Push::notify_answer() (tests) */
+	public static $notify = null;
+
+	/** The page with this run is in front of its person now. Written down at most every third of LOOKING_S. */
+	public static function seen( int $run_id ): void {
+		$k = 'zana_research_seen_' . $run_id;
+		if ( ZANA_Research_Store::now() - (int) get_transient( $k ) > self::LOOKING_S / 3 ) {
+			set_transient( $k, ZANA_Research_Store::now(), HOUR_IN_SECONDS );
+		}
+	}
+
+	/** A run takes minutes: the devices where the person has the chat's notices on are told, unless they are looking at it. */
+	private static function tell( array $run, string $what ): void {
+		if ( ( ! is_callable( self::$notify ) && ! class_exists( 'ZANA_Push' ) ) || self::closed( $run['user_id'] ) || ZANA_Research_Store::now() - (int) get_transient( 'zana_research_seen_' . $run['id'] ) <= self::LOOKING_S ) {
+			return;
+		}
+		try {
+			global $wpdb;
+			$title = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT title FROM ' . ZANA_DB::sessions_table() . ' WHERE id = %d AND user_id = %d', $run['session_id'], $run['user_id'] ) );   // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the chat's own table; the values are bound
+			call_user_func( self::$notify ?? array( 'ZANA_Push', 'notify_answer' ), $run['user_id'], $run['session_id'], $title, $what );
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Analytics: a notice about deep research was not sent (' . get_class( $e ) . ').' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the failure's class only; the run itself is done
+		}
 	}
 
 	/** The run's message in the chat becomes these words, with the token after them (the page draws the trail from it). */
@@ -1410,7 +1473,7 @@ class ZANA_Research {
 		$token = self::token( $run['id'] );
 		$n     = $wpdb->query( $wpdb->prepare(
 			"UPDATE {$t} SET body = %s, tier = %s, verdict = %s WHERE session_id = %d AND user_id = %d AND role = 'assistant' AND body LIKE %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $t is the chat's own table name with the site's prefix
-			trim( self::strip_tokens( $body ) ) . "\n\n" . $token,
+			trim( self::strip_tokens( $body ) ) . ( self::closed( $run['user_id'] ) ? '' : "\n\n" . $token ),   // totals only: no card, which would only be refused
 			substr( $tier, 0, 16 ),
 			substr( $verdict, 0, 16 ),
 			$run['session_id'],
@@ -1559,7 +1622,7 @@ class ZANA_Research {
 	 */
 	public static function status( int $run_id, int $viewer ): ?array {
 		$run = ZANA_Research_Store::get( $run_id );
-		if ( ! $run || $viewer <= 0 || $run['user_id'] !== $viewer ) {
+		if ( ! $run || $viewer <= 0 || $run['user_id'] !== $viewer || self::closed( $viewer ) ) {
 			return null;
 		}
 		$live = ZANA_Research_Store::is_live( $run );
@@ -1571,6 +1634,7 @@ class ZANA_Research {
 		$now = ZANA_Research_Store::now();
 		$out = array(
 			'id'        => $run['id'],
+			'session'   => $run['session_id'],
 			'phase'     => $run['phase'],
 			'live'      => $live,
 			'label'     => self::phase_words( $run['phase'] ),

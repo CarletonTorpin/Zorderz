@@ -167,15 +167,17 @@ final class JobsProjectsListReadableTest extends TestCase {
 		$this->assertSame( 'var(--zprj-lt-name)', $r['.zprj-list .zprj-card strong']['font-size'], 'the customer\'s name' );
 		$this->assertSame( 'var(--zprj-lt-name)', $r['.zprj-list .zprj-empty']['font-size'], 'the line that says nothing is here' );
 		$this->assertSame( 'var(--zprj-lt-sub)', $r['.zprj-bar .zprj-tab']['font-size'], 'which Projects' );
-		$meta = '.zprj-list :is(.zprj-status, .zprj-addr, .zprj-chip, .zprj-code, .zprj-meta)';
+		$this->assertSame( 'var(--zprj-lt-name)', $r['.zprj-list .zprj-group-h']['font-size'], 'the heading of a section' );
+		$this->assertSame( 'var(--zprj-lt-sub)', $r['.zprj-list .zprj-btn']['font-size'], 'show more' );
+		$meta = '.zprj-list :is(.zprj-status, .zprj-addr, .zprj-chip, .zprj-code, .zprj-meta, .zprj-kinds)';
 		$this->assertSame( 'var(--zprj-lt-meta)', $r[ $meta ]['font-size'], 'everything else on a card' );
-		$this->assertSame( 'max( 16px, var(--zprj-lt-meta) )', $r['.zprj-bar .zprj-search']['font-size'], 'never under 16px, and it follows Larger text' );
+		$this->assertSame( 'max( 16px, var(--zprj-lt-meta) )', $r['.zprj-bar :is(.zprj-search, .zprj-only)']['font-size'], 'never under 16px, and it follows Larger text' );
 		// Every class a card is drawn with has its size from that block: nothing on the list is left to a px size.
 		$js = (string) file_get_contents( self::root() . '/zorderz-apps/apps/jobs/assets/js/projects.js' );
-		$at = (int) strpos( $js, 'function renderList(' );
+		$at = (int) strpos( $js, 'function cardHtml(' );
 		preg_match_all( '/class="(zprj-[a-z-]+)/', substr( $js, $at, (int) strpos( $js, '/* ---- detail' ) - $at ), $used );
-		$sized = array( 'zprj-status', 'zprj-addr', 'zprj-chip', 'zprj-code', 'zprj-meta', 'zprj-empty' );
-		$boxes = array( 'zprj-card', 'zprj-card-top', 'zprj-card-foot' ); // they hold lines, they are not one
+		$sized = array( 'zprj-status', 'zprj-addr', 'zprj-chip', 'zprj-code', 'zprj-meta', 'zprj-kinds', 'zprj-empty', 'zprj-group-h', 'zprj-btn' );
+		$boxes = array( 'zprj-card', 'zprj-card-top', 'zprj-card-foot', 'zprj-group', 'zprj-group-n' ); // they hold lines, they are not one
 		foreach ( array_unique( $used[1] ) as $class ) {
 			$this->assertContains( $class, array_merge( $sized, $boxes ), $class . ' is drawn on the list: give it a role' );
 		}
@@ -208,7 +210,7 @@ final class JobsProjectsListReadableTest extends TestCase {
 			}
 			$this->assertNotContains( $ink, array( '--sys-warning', '--sys-error', '--sys-success', '--sys-on-brand', '--sys-warning-text' ), $sel . ' uses a status colour (or a token the theme does not have) as ink' );
 		}
-		$this->assertSame( 2, $on_brand, 'the selected button and the primary button' );
+		$this->assertSame( 4, $on_brand, 'the selected button, the side that is chosen, the primary button and the next step to press' );
 	}
 
 	public function test_a_chip_takes_a_tint_pair_background_and_ink_together(): void {
@@ -251,6 +253,23 @@ final class JobsProjectsListReadableTest extends TestCase {
 			'the order line'                  => array( '.zprj-ord-morebtn', self::SURFACE ),
 			'the estimate\'s notes'           => array( '.zprj-said p', self::SURFACE ),
 			'what the notes are'              => array( '.zprj-said-h', self::SURFACE ),
+			'where a quote stands'            => array( '.zprj-follow', '.zprj-card' ),
+			'a quote to follow up'            => array( '.zprj-follow.is-due', '.zprj-card' ),
+			'the next step, to press'         => array( 'button.zprj-step.is-main', 'button.zprj-step.is-main' ),
+			'the next step, only said'        => array( '.zprj-step', '.zprj-step.is-said' ),
+			'why, or when, under it'          => array( '.zprj-step em', '.zprj-step.is-said' ),
+			'move a visit'                    => array( '.zprj-step-move', '.zprj-step' ),
+			'what else can be opened'         => array( '.zprj-next.is-more .zprj-step.is-link:not(.is-said)', '.zprj-step' ),
+			'the side not chosen'             => array( '.zprj-side-b', '.zprj-side-b' ),
+			'marketing: planned'              => array( '.zprj-pill', '.zprj-pill' ),
+			'marketing: overdue'              => array( '.zprj-pill.is-need', '.zprj-pill.is-need' ),
+			'marketing: out'                  => array( '.zprj-pill.is-live', '.zprj-pill.is-live' ),
+			'marketing: done'                 => array( '.zprj-pill.is-done', '.zprj-pill.is-done' ),
+			'marketing: what is missing'      => array( '.zprj-mkt-miss', '.zprj-card' ),
+			'marketing: this week'            => array( '.zprj-mkt-week', self::SURFACE ),
+			'marketing: a part of the week'   => array( '.zprj-mkt-wk', self::SURFACE ),
+			'marketing: the part picked'      => array( '.zprj-mkt-wk.is-active', self::SURFACE ),
+			'the home card: out now'          => array( '.zjob-mc-line', self::SURFACE ),
 		);
 	}
 
@@ -289,7 +308,7 @@ final class JobsProjectsListReadableTest extends TestCase {
 		$r = self::rules();
 		$this->assertSame( 'wrap', $r['.zprj-list .zprj-card-top']['flex-wrap'], 'the status drops under a long name instead of leaving the card' );
 		$this->assertSame( '0', $r['.zprj-list .zprj-card strong']['min-width'] );
-		$this->assertSame( 'anywhere', $r['.zprj-list :is(.zprj-card strong, .zprj-addr, .zprj-code, .zprj-meta)']['overflow-wrap'] );
+		$this->assertSame( 'anywhere', $r['.zprj-list :is(.zprj-card strong, .zprj-addr, .zprj-code, .zprj-meta, .zprj-kinds)']['overflow-wrap'] );
 		$this->assertSame( 'wrap', $r['.zprj-card-foot']['flex-wrap'] );
 		$this->assertSame( 'wrap', $r['.zprj-bar']['flex-wrap'] );
 	}

@@ -12,15 +12,16 @@
  *     known prefixes (INV, SO, PO, ORD, WO, ACK); never a phone number or a year -- so a job or customer name, or
  *     the next ordinary word ("order OF 120"), can never ride along as a "number",
  *   - order lines read one text line at a time: a quantity (1-999), a unit, and a description made ONLY of
- *     allow-listed product and colour words, plus a size like 36"x50'. The product words are the business's own
- *     catalog words, supplied by Stock through the `zib_supplier_product_words` filter; the Core list holds only
+ *     allow-listed product and colour words, plus a size as it was written (12"x2', 120x80 cm). The product words are the
+ *     business's own catalog words, supplied by Stock through the `zib_supplier_product_words` filter; Core knows only
  *     colour words, so with no catalog a line keeps no label and the order says its lines are in the email.
  * Never the body, never the subject, never the sender's display name, never other mail.
  *
  * WHICH MAIL. Inbound; from a listed sender (never the business's own domains, never a whole free-mail domain --
- * this class enforces that itself and does not trust the list); not in Junk or Deleted Items; received in the last
+ * this class enforces that itself and does not trust the list); received in the last
  * 30 days (so the backfill when a mailbox first connects, a reconnect or an index rebuild does not pour a year of
- * long-delivered orders into Incoming); not internal mail.
+ * long-delivered orders into Incoming); not internal mail; not in Junk or Deleted Items, which are indexed once every
+ * folder is read (a made-up "supplier" lands there).
  *
  * TWO DOORS, BOTH OWNER-SCOPED (the mailbox owner, never another person), BOTH AUDITED:
  *   1. At ingest (store_message) -- new mail, for its own owner (path supplier_feed_ingest).
@@ -47,24 +48,35 @@ class ZIB_Supplier_Feed {
 	const SCAN_MAX    = 200;
 	const INGEST_DAYS = 30;
 
-	/** Colour words a line's description may keep (whole words). Product words come from the catalog. */
-	const COLOUR_WORDS = array( 'black', 'white', 'gray', 'grey', 'tan', 'beige', 'brown', 'bronze', 'charcoal', 'clear', 'silver' );
 	/** Unit nouns that are never a label on their own (the unit says it). Catalog unit nouns are added by filter. */
-	const UNIT_WORDS = array( 'roll', 'rolls', 'kit', 'kits', 'box', 'boxes', 'case', 'cases', 'piece', 'pieces', 'unit', 'units' );
+	const UNIT_WORDS = array( 'box', 'boxes', 'case', 'cases', 'kit', 'kits', 'piece', 'pieces', 'roll', 'rolls', 'unit', 'units' );
 	/** Measures that follow a quantity, never an order number. */
 	const MEASURES   = 'square\s+f(?:ee|oo)t|sq\.?\s*f(?:ee|oo)t|sq\.?\s*ft|sf|lf|ln\.?\s*ft|lbs?|pounds?|gal|gallons?|kg|meters?|inches';
 	/** Core unit words a quantity may be followed by; a business's own unit nouns are added (unit_pattern()). */
-	const UNITS      = 'rolls?|units?|yards?|yds?|feet|foot|ft|boxes|box|cases?|pieces?|pcs?|ea|each|sheets?|bundles?|pallets?|kits?|bags?|packs?|pairs?|sets?';
+	const UNITS      = 'units?|pieces?|pcs?|each|ea|boxes|box|cases?|packs?|bags?|bundles?|kits?|pairs?|sets?|pallets?|sheets?|rolls?|yards?|yds?|feet|foot|ft';
 
 	/** The only letters an order number may start with (so "OF120" or "SAMPLE-4410" is never a number). */
 	const REF_PREFIXES = 'INV|SO|PO|ORD|WO|ACK';
-	/** Folders that are never a source, by Graph wellKnownName (display names are localised). */
+	/** Folders that are never a source, by Microsoft's fixed name for them. */
 	const SKIP_WELLKNOWN = array( 'junkemail', 'deleteditems', 'recoverableitemsdeletions', 'recoverableitemsroot', 'recoverableitemspurges', 'conflicts', 'outbox' );
-	/** Free-mail families on any country domain, as the registrable name only ("yahoo.co.uk", not "mail.supplier.com"). */
+	/** Free-mail families on any country domain, as the registrable name only ("yahoo.co.uk", not "mail.supplier.example"). */
 	const FREE_FAMILY = array( 'yahoo', 'ymail', 'rocketmail', 'hotmail', 'outlook', 'live', 'msn', 'aol', 'gmx', 'web', 'mail', 'yandex', 'proton', 'protonmail', 'zoho', 'icloud' );
 
-	/** Whole domains that are never a supplier (exact addresses at them are fine); their subdomains neither. */
-	const FREE_MAIL = array( 'rr.com', 'pacbell.net', 'frontier.com', 'frontiernet.net', 'fastmail.com', 'fastmail.fm', 'hey.com', 'duck.com', 'btinternet.com', 'sky.com', 'optonline.net', 'windstream.net', 'centurylink.net', 'q.com', 'bellsouth.net', 'roadrunner.com', 'twc.com', 'spectrum.net', 'suddenlink.net', 'mediacombb.net', 'juno.com', 'netzero.net', 'tutanota.com', 'tuta.io', 'pm.me', 'hushmail.com', 'mailinator.com', 'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'comcast.net', 'att.net', 'sbcglobal.net', 'cox.net', 'verizon.net', 'charter.net', 'earthlink.net', 'ymail.com', 'gmx.com', 'mail.com', 'zoho.com' );
+	/** Free-mail and internet providers, whose whole domain is never a supplier (one address there may be); their subdomains neither. */
+	const FREE_MAIL = array(
+		'126.com', '163.com', 'ameritech.net', 'aol.com', 'att.net', 'bellsouth.net', 'bigpond.com', 'bluewin.ch',
+		'blueyonder.co.uk', 'btinternet.com', 'centurylink.net', 'charter.net', 'comcast.net', 'cox.net', 'duck.com',
+		'earthlink.net', 'eircom.net', 'fastmail.com', 'fastmail.fm', 'free.fr', 'freenet.de', 'frontier.com',
+		'frontiernet.net', 'gmail.com', 'gmx.com', 'googlemail.com', 'hey.com', 'hotmail.com', 'hushmail.com',
+		'icloud.com', 'iinet.net.au', 'juno.com', 'kpnmail.nl', 'laposte.net', 'libero.it', 'live.com', 'mac.com',
+		'mail.com', 'mailinator.com', 'me.com', 'mediacombb.net', 'msn.com', 'naver.com', 'netzero.net', 'ntlworld.com',
+		'optonline.net', 'optusnet.com.au', 'orange.fr', 'outlook.com', 'pacbell.net', 'plus.net', 'pm.me', 'prodigy.net',
+		'proton.me', 'protonmail.com', 'q.com', 'qq.com', 'rediffmail.com', 'roadrunner.com', 'rogers.com', 'rr.com',
+		'sbcglobal.net', 'sfr.fr', 'shaw.ca', 'sky.com', 'snet.net', 'spectrum.net', 'suddenlink.net', 'swbell.net',
+		'sympatico.ca', 't-online.de', 'talktalk.net', 'telefonica.net', 'telenet.be', 'telus.net', 'terra.com.br',
+		'tiscali.it', 'tuta.io', 'tutanota.com', 'twc.com', 'uol.com.br', 'verizon.net', 'videotron.ca',
+		'virginmedia.com', 'wanadoo.fr', 'windstream.net', 'xtra.co.nz', 'yahoo.com', 'ymail.com', 'ziggo.nl', 'zoho.com',
+	);
 
 	public static function boot(): void {
 		if ( class_exists( 'ZIB_Settings' ) && ! ZIB_Settings::feature_enabled() ) { return; }
@@ -94,24 +106,24 @@ class ZIB_Supplier_Feed {
 	/** Second labels that are part of a country-code suffix ("co.uk", "com.au"); a real list, not a length test. */
 	const CC_SLD = array( 'co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'ltd', 'plc', 'ne', 'or', 'go', 'mil', 'nhs', 'sch', 'gob', 'gv', 'nom', 'biz', 'info', 'k12' );
 
-	/** How many trailing labels are the public suffix: "com" 1, "co.uk" / "ca.us" 2, "k12.ca.us" 3. PURE. */
+	/** How many trailing labels are the public suffix: "com" 1, "co.uk" / "<state>.us" 2, "k12.<state>.us" 3. PURE. */
 	public static function suffix_len( array $labels ): int {
 		$n   = count( $labels );
 		$tld = $labels[ $n - 1 ];
 		$sld = $n >= 2 ? $labels[ $n - 2 ] : '';
 		$len = 1;
 		if ( 2 === strlen( $tld ) && $n >= 2 && ( in_array( $sld, self::CC_SLD, true ) || ( 'us' === $tld && 2 === strlen( $sld ) ) ) ) {
-			$len = 2; // "co.uk", "ca.us" (a US state)
+			$len = 2; // "co.uk", "<state>.us"
 		}
 		if ( 'us' === $tld && 2 === $len && $n >= 3 && in_array( $labels[ $n - 3 ], array( 'k12', 'lib', 'cc', 'tec', 'gen', 'state', 'ci', 'co', 'town', 'cog', 'mus', 'dst' ), true ) ) {
-			$len = 3; // "k12.ca.us"
+			$len = 3; // "k12.<state>.us"
 		}
 		return $len;
 	}
 
 	/**
-	 * A domain too wide to stand for one supplier: a public-suffix shape ("co.uk", "ca.us", "k12.ca.us"), a free-mail
-	 * provider or ISP (any of its subdomains too: "san.rr.com"), or a free-mail family on any country domain. PURE.
+	 * A domain too wide to stand for one supplier: a public-suffix shape ("co.uk", "<state>.us", "k12.<state>.us"), a free-mail
+	 * provider or ISP (any of its subdomains too: "any.gmail.com"), or a free-mail family on any country domain. PURE.
 	 */
 	public static function too_wide( string $domain ): bool {
 		$labels = explode( '.', $domain );
@@ -185,22 +197,6 @@ class ZIB_Supplier_Feed {
 		return false;
 	}
 
-	/**
-	 * Junk, Deleted Items: never a source (a spoofed "supplier" lands there). By the folder's wellKnownName when there
-	 * is one (a localised "Courrier indésirable" has no English name to match; a user folder
-	 * called "Bulk Orders" is not junk); else by the coarse label; else by an English name. PURE.
-	 */
-	public static function skip_folder( string $folder, string $folder_name, string $well_known = '' ): bool {
-		$wk = strtolower( trim( $well_known ) );
-		if ( '' !== $wk ) {
-			return in_array( $wk, self::SKIP_WELLKNOWN, true );
-		}
-		if ( in_array( strtolower( trim( $folder ) ), self::SKIP_WELLKNOWN, true ) ) {
-			return true;
-		}
-		return (bool) preg_match( '/^(junk|junk e-?mail|spam|deleted items|trash|quarantine)$/', strtolower( trim( $folder_name ) ) );
-	}
-
 	/* ------------------------------------------------------------------ PURE: the reader */
 
 	/**
@@ -214,11 +210,11 @@ class ZIB_Supplier_Feed {
 	public static function refs( string $text ): array {
 		$out  = array();
 		$seen = array();
-		// Words are case-blind; the short keywords only in capitals ("So 100 rolls are left" is not a sales order).
+		// Words are case-blind; the short keywords only in capitals ("So 1000 are left" is not a sales order).
 		$kw   = '(purchase\s+order|sales\s+order|order|confirmation|invoice|(?-i:PO|P\.O\.|SO|S\.O\.|INV\.?|Inv\.?))';
 		$tok  = '((?:(?:' . self::REF_PREFIXES . ')[\-#]?\s?)?[0-9][0-9\-]{3,18})';
 		$pats = array(
-			// Never a number followed by a unit ("Order 1000 rolls", "2500 sq ft": a quantity).
+			// Never a number followed by a unit ("Order 1000 boxes", "2000 sq ft": a quantity).
 			'/\b' . $kw . '\s*(?:number|num|no\.?|#)?\s*[:#]?\s*' . $tok . '\b(?!\s*(?:' . self::unit_pattern() . '|' . self::MEASURES . ')\b)/i',
 			'/\b(' . self::REF_PREFIXES . ')[\-#]\s?([0-9][0-9\-]{3,16})\b/', // "INV-7781", "SO#10422" standing alone
 		);
@@ -287,7 +283,7 @@ class ZIB_Supplier_Feed {
 			return false; // "31-SAMPLEJOB", "SAMPLE-4410", "OF120" are not numbers
 		}
 		if ( strlen( preg_replace( '/[^0-9]/', '', $ref ) ) < 4 ) {
-			return false; // "order 120 rolls": a quantity, not an order
+			return false; // "order 100 boxes": a quantity, not an order
 		}
 		$bare = preg_replace( '/^[A-Z]+-?/', '', $ref );
 		if ( preg_match( '/^[0-9]{3}-?[0-9]{3}-?[0-9]{4}$|^[0-9]{3}-[0-9]{4}$|^[0-9]{2,3}-[0-9]{2,3}-[0-9]{4}$/', $bare ) ) {
@@ -303,14 +299,14 @@ class ZIB_Supplier_Feed {
 	}
 
 	/**
-	 * The words a line's label may keep: Core colour words plus the business's own product words (Stock adds its
+	 * The words a line's label may keep: colour words (ZIB_Enrich::colour_words()) plus the business's own product words (Stock adds its
 	 * catalog's item-name and alias words through `zib_supplier_product_words`). Lowercase letters only, 2+ long.
 	 *
 	 * @return string[]
 	 */
 	public static function product_words(): array {
 		$extra = function_exists( 'apply_filters' ) ? apply_filters( 'zib_supplier_product_words', array() ) : array();
-		return self::clean_words( array_merge( self::COLOUR_WORDS, (array) $extra ) );
+		return self::clean_words( array_merge( ZIB_Enrich::colour_words(), (array) $extra ) );
 	}
 
 	/** Unit nouns that are never a label on their own: Core's plus the business's (`zib_supplier_unit_words`). */
@@ -360,12 +356,9 @@ class ZIB_Supplier_Feed {
 		return implode( ' ', $keep );
 	}
 
-	/** A size written like 36" x 50' or 36x50, normalised to 36"x50'. PURE. */
+	/** A size as it was written, in one spelling: `12" x 2'` as `12"x2'`, "120 x 80 cm" as "120x80 cm", "10x20" as itself. PURE. */
 	public static function size_of( string $s ): string {
-		if ( preg_match( '/\b([0-9]{1,3})\s*(?:"|\x{2033}|\x{201D}|in(?:ch(?:es)?)?)?\s*[x\x{00D7}]\s*([0-9]{1,3})\s*(?:\'|\x{2032}|\x{2019}|ft|feet|foot)?(?=[^0-9]|$)/iu', $s, $m ) ) {
-			return $m[1] . '"x' . $m[2] . "'";
-		}
-		return '';
+		return ZIB_Enrich::size_in( $s, 'x' );
 	}
 
 	/**
@@ -373,7 +366,7 @@ class ZIB_Supplier_Feed {
 	 * the line above). A line is read when it is one of:
 	 *   "<description> x 3" / "<description> × 3" (the quantity last),
 	 *   "3 x <description>" (the quantity first),
-	 *   "3 rolls of <description>" / "3 rolls <description>".
+	 *   "3 boxes of <description>" / "3 boxes <description>".
 	 * Quantities 1-999; a size is kept; the description keeps only allow-listed words, else becomes its unit, else
 	 * the line is not read. Anything else (tables of columns, prices) is not guessed at: the order then says its
 	 * lines are in the email, and the person adds them on Received. PURE.
@@ -406,10 +399,10 @@ class ZIB_Supplier_Feed {
 			$size  = self::size_of( $desc );
 			$words = self::product_words_only( preg_replace( '/[0-9]+/', ' ', $desc ), $allow, $units );
 			if ( '' === $unit && preg_match_all( '/\b(' . $u . ')\b/i', $desc, $um ) ) {
-				$unit = strtolower( end( $um[1] ) ); // the last one: "Fine Cloth Roll x 2" is in rolls
+				$unit = strtolower( end( $um[1] ) ); // the last one: "Desk Lamp Box x 2" is in boxes
 			}
 			if ( '' === $words ) {
-				$words = $unit; // "3 rolls of <nothing we can name>" -> "rolls"
+				$words = $unit; // "3 boxes of <nothing we can name>" -> "boxes"
 			}
 			if ( '' === $words && '' === $size ) {
 				continue; // nothing we can name: not a line we read
@@ -420,6 +413,19 @@ class ZIB_Supplier_Feed {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Is this folder Junk, Deleted Items, or the like? By the fixed name when there is one (a folder has another name in each
+	 * language, and somebody's own "Bulk Orders" is not junk), else by the English name. PURE.
+	 */
+	public static function skip_folder( string $folder, string $folder_name, string $well_known = '' ): bool {
+		$known = strtolower( trim( $well_known ) );
+		if ( '' !== $known ) {
+			return in_array( $known, self::SKIP_WELLKNOWN, true );
+		}
+		return in_array( strtolower( trim( $folder ) ), self::SKIP_WELLKNOWN, true )
+			|| (bool) preg_match( '/^(junk|junk e-?mail|spam|deleted items|trash|quarantine)$/', strtolower( trim( $folder_name ) ) );
 	}
 
 	/** What Stock may know of one message: its numbers and its lines. PURE. */
@@ -460,19 +466,6 @@ class ZIB_Supplier_Feed {
 		return $out;
 	}
 
-	/** The folder's wellKnownName, from the folder table ('' when unknown). */
-	public static function well_known( int $account_id, string $folder_hash ): string {
-		global $wpdb;
-		if ( '' === $folder_hash || ! isset( $wpdb ) ) {
-			return '';
-		}
-		return (string) $wpdb->get_var( $wpdb->prepare(
-			'SELECT well_known FROM ' . $wpdb->prefix . 'zib_folders WHERE account_id = %d AND folder_hash = %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-			$account_id,
-			$folder_hash
-		) );
-	}
-
 	/** Anyone listening? (Stock adds the filter.) */
 	public static function listening(): bool {
 		return function_exists( 'has_filter' ) && (bool) has_filter( 'zib_supplier_message' );
@@ -487,7 +480,7 @@ class ZIB_Supplier_Feed {
 			if ( 'in' !== ( $norm['direction'] ?? '' ) || $owner <= 0 || ! self::listening() ) {
 				return;
 			}
-			if ( 'internal' === $class || self::skip_folder( (string) ( $norm['folder'] ?? '' ), (string) ( $norm['folder_name'] ?? '' ) ) ) {
+			if ( 'internal' === $class || self::skip_folder( (string) ( $norm['folder'] ?? '' ), (string) ( $norm['folder_name'] ?? '' ), (string) ( $norm['folder_known'] ?? '' ) ) ) {
 				return;
 			}
 			if ( ! self::recent( (string) ( $norm['received_at'] ?? '' ), self::INGEST_DAYS ) ) {
@@ -496,9 +489,6 @@ class ZIB_Supplier_Feed {
 			$senders = self::senders();
 			if ( ! $senders || ! self::sender_matches( (string) ( $norm['from_addr'] ?? '' ), $senders ) ) {
 				return;
-			}
-			if ( self::skip_folder( (string) ( $norm['folder'] ?? '' ), (string) ( $norm['folder_name'] ?? '' ), self::well_known( $account_id, (string) ( $norm['folder_hash'] ?? '' ) ) ) ) {
-				return; // by wellKnownName (one query, only for a supplier's mail)
 			}
 			$clean = class_exists( 'ZIB_Enrich' ) ? ZIB_Enrich::clean_body( $body_content, $body_format ) : '';
 			$key   = self::message_key( $account_id, md5( (string) ( $norm['ms_message_id'] ?? '' ) ), (string) ( $norm['ms_internet_message_id'] ?? '' ) );

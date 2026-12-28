@@ -9,9 +9,9 @@
  *   - No-go zones: a person is never picked at a ZIP inside their no-go zone, and the trail line that
  *     says so is the admin tier's alone.
  *   - Rule history: an earlier version is put back as a new version, never turning a rule live.
+ *   - An area is a postal code as the business's country writes one, how some begin, or a place; in the
+ *     United States it is five digits.
  *   - The estimate and jobs hooks do nothing when Territories is absent.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -33,12 +33,16 @@ if ( ! defined( 'ZTER_APP_ID' ) ) {
 
 require_once __DIR__ . '/TeamRolesTest.php'; // its WordPress stubs and the Team Roles classes
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/functions-zter-people.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-postcode.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-area.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-db.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-project-types.php'; // the words for a repair
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-kinds.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-rules.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-zones.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-verbs.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-rest.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/territories/includes/class-zter-testdata.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/estimate/includes/class-zest-territories.php';
 
 final class TerritoriesTest extends TestCase {
@@ -105,6 +109,7 @@ final class TerritoriesTest extends TestCase {
 		ZDZ_Capabilities::flush();
 		zro_team( true );
 		zter_team( true );
+		ZDZ_Postcode::as_in( '' );
 		unset( $GLOBALS['zdz_test_options'], $GLOBALS['zdz_test_user_roles'], $GLOBALS['zdz_test_user_names'], $GLOBALS['zdz_test_user_meta'], $GLOBALS['zdz_test_filters'], $GLOBALS['zdz_test_users'] );
 	}
 
@@ -257,8 +262,92 @@ final class TerritoriesTest extends TestCase {
 		$this->assertSame( 'known', $k['state'] );
 		$g = ZTER_Kinds::classify( array( array( 'name' => 'Repair', 'desc' => '' ) ) );
 		$this->assertTrue( $g['generic'], 'a repair that names no item' );
+		// The list a business writes in Jobs is read here too, in place of Core's.
+		$this->assertFalse( ZTER_Kinds::says_repair( 'Gadget overhaul' ) );
+		$GLOBALS['zdz_test_options']['zjob_repair_words'] = array( 'overhaul' );
+		$this->assertTrue( ZTER_Kinds::says_repair( 'Gadget overhaul' ) );
+		$this->assertFalse( ZTER_Kinds::says_repair( 'Broken gadget' ) );
+		unset( $GLOBALS['zdz_test_options']['zjob_repair_words'] );
 		$this->assertSame( 'unknown', $g['state'] );
 		$this->assertSame( 'none', ZTER_Kinds::classify( array() )['state'] );
+	}
+
+	/* ── what an area is ──────────────────────────────────────────────────────────────────── */
+
+	private function territory_rule(): void {
+		$this->rules( 'stub', array( array( 'id' => 'terr', 'who' => 'territory', 'need_can' => true ), array( 'id' => 'fallback', 'fallback' => true ) ) );
+	}
+
+	public function test_in_the_united_states_an_area_is_five_digits(): void {
+		$this->assertTrue( ZTER_Area::zip() );
+		$this->assertSame( array( array( '10001', '10002' ), array( '1000', 'Northtown' ) ), ZTER_DB::parse_zips( "10002, 10001-0009\n1000 Northtown" ) );
+		$this->assertSame( '', ZTER_Area::clean( '00000' ) );
+		$this->assertSame( '10001', ZTER_Area::of_job( '10001-0009', 'Northtown' ) );
+		$this->assertSame( '10001', ZTER_Area::of_reference( '10001-Example' ) );
+		$this->assertSame( 'a job with no ZIP', ZTER_Area::words( 'a job with no ZIP' ) );
+		$this->assertFalse( ZTER_Area::in_list( '10001', array( '100', '10002' ) ) );
+		$z = ZTER_Zones::clean( array( 'label' => 'Away', 'kind' => 'nogo', 'people' => array( self::ALEX ), 'zips' => '100' ) );
+		$this->assertSame( array( '100' ), $z['prefixes'] );
+	}
+
+	public function test_a_territory_of_another_countrys_codes_and_of_how_they_begin(): void {
+		ZDZ_Postcode::as_in( 'CA' );
+		$this->territory_rule();
+		list( $ok, $bad ) = ZTER_DB::parse_zips( "k1a 0b1, K1B; K1A0B1\n!" );
+		$this->assertSame( array( 'K1A0B1', 'K1B' ), $ok );
+		$this->assertSame( array( '!' ), $bad );
+		ZTER_DB::set_zips( self::ALEX, array( 'K1A' ), self::CASEY );
+		ZTER_DB::set_zips( self::JORDAN, array( 'K1A0B1', 'K1B' ), self::CASEY );
+		list( , $begins ) = $this->ask( 'K1A 2C3', array( 'Gadget' ) );
+		$this->assertSame( self::ALEX, $begins['chosen_user_id'], 'the one whose codes begin so' );
+		list( , $exact ) = $this->ask( 'k1a0b1', array( 'Gadget' ) );
+		$this->assertSame( self::JORDAN, $exact['chosen_user_id'], 'the territory that says more of the code' );
+		$this->assertSame( 'K1A0B1', $exact['zip'] );
+		$this->assertSame( 'K1A 0B1', ZTER_Area::show( $exact['zip'] ) );
+		list( , $none ) = $this->ask( '', array( 'Gadget' ) );
+		$this->assertStringContainsString( 'the stub has no ' . ZTER_Area::names()[0], implode( ' ', $none['trail'] ), 'said in the business\'s word' );
+		$this->assertStringNotContainsString( 'ZIP', implode( ' ', $none['trail'] ) . ZTER_Rules::sentence( array( 'who' => 'territory', 'zips' => array( 'K1A0B1' ) ) ) );
+		$this->assertStringContainsString( 'K1A 0B1', ZTER_Rules::sentence( array( 'who' => 'territory', 'zips' => array( 'K1A0B1' ) ) ) );
+	}
+
+	public function test_a_territory_of_places(): void {
+		ZDZ_Postcode::as_in( 'HK' );   // no postal codes there
+		$this->assertTrue( ZTER_Area::by_place() );
+		$this->territory_rule();
+		list( $ok, $bad ) = ZTER_DB::parse_zips( "Northtown, Sample  Harbour\n123" );
+		$this->assertSame( array( array( 'northtown', 'sample harbour' ), array( '123' ) ), array( $ok, $bad ) );
+		ZTER_DB::set_zips( self::ALEX, $ok, self::CASEY );
+		list( , $rec ) = ZTER_Rules::route( array( 'zip' => '', 'city' => ' NORTHTOWN ', 'lines' => array( array( 'name' => 'Gadget', 'desc' => '' ) ), 'default_initials' => 'QQ', 'asker_id' => self::CASEY ) );
+		$this->assertSame( self::ALEX, $rec['chosen_user_id'] );
+		$this->assertSame( 'Sample Harbour', ZTER_Area::show( 'sample harbour' ) );
+		$this->assertSame( array( 'northtown' ), ZTER_Area::split( 'northtown' ) );
+		ZDZ_Postcode::as_in( '' );
+		$this->assertFalse( ZTER_Area::by_place() );
+		ZTER_DB::save_settings( array( 'areas_by' => 'place' ), self::CASEY );
+		$this->assertTrue( ZTER_Area::by_place(), 'the business may choose places where there are codes' );
+		ZTER_DB::save_settings( array( 'peers_visible' => true ), self::CASEY );
+		$this->assertSame( 'place', ZTER_DB::settings()['areas_by'], 'not sent, not changed' );
+	}
+
+	public function test_two_lists_of_areas_meet_under_a_beginning(): void {
+		ZDZ_Postcode::as_in( 'GB' );
+		$this->assertTrue( ZTER_Area::meet( array( 'SW1A1AA' ), array( 'SW1' ) ) );
+		$this->assertTrue( ZTER_Area::meet( array( 'SW1' ), array( 'SW1A1AA' ) ) );
+		$this->assertFalse( ZTER_Area::meet( array( 'SW1' ), array( 'SE1' ) ) );
+		$this->assertSame( array( 'SW1A 1AA', 'SE1' ), ZTER_Area::split( 'SW1A 1AA; SE1' ) );
+	}
+
+	public function test_whose_an_area_is_for_the_other_apps(): void {
+		$this->assertSame( array( 10001 => array( 'AA', 'JJ' ), 10002 => array( 'JJ' ), 10003 => array( 'AA' ) ), ( static function ( $m ) { ksort( $m ); return $m; } )( ZTER_DB::area_codes() ) );
+	}
+
+	public function test_a_code_nobody_covers_for_the_test_stubs(): void {
+		$this->assertSame( '10004', ZTER_TestData::uncovered_zip( array( '10001' => 1, '10002' => 1, '10003' => 1 ) ) );
+		ZDZ_Postcode::as_in( 'CA' );
+		$free = ZTER_TestData::uncovered_zip( array( 'K1A' => 1, 'K1B0B1' => 1 ) );
+		$this->assertNotSame( '', $free );
+		$this->assertFalse( ZTER_Area::in_list( $free, array( 'K1A', 'K1B0B1' ) ) );
+		$this->assertSame( '', ZTER_TestData::uncovered_zip( array() ) );
 	}
 
 	/* ── the hooks stay quiet without Territories ─────────────────────────────────────────── */
@@ -271,5 +360,12 @@ final class TerritoriesTest extends TestCase {
 		$this->assertSame( array( 'initials' => 'QQ', 'parenthetical' => '', 'user_id' => 9 ), ZEST_Territories::out_ctx( $r, array( 'initials' => 'QQ', 'parenthetical' => '', 'user_id' => 9 ) ) );
 		$this->assertNull( ZJOB_Project_People::ask_installer( 'p1', array( array( 'name' => 'Gadget' ) ), '10001' ) );
 		$this->assertSame( array( 'AB', 'CD' ), ZEST_Territories::split( '(AB & CD)' ) );
+	}
+
+	public function test_a_person_without_initials_is_written_by_name_never_by_number(): void {
+		$this->assertSame( 'AA', zter_short( self::ALEX ) );
+		$GLOBALS['zdz_test_user_meta'][ self::ALEX ] = array();
+		$this->assertSame( 'Alex', zter_short( self::ALEX ) );
+		$this->assertSame( '#999', zter_short( 999 ), 'only somebody who is gone is a number' );
 	}
 }

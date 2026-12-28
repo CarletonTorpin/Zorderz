@@ -1,29 +1,17 @@
 /**
- * Zorderz Knowledge Vault — Document Scanner
+ * The document scanner of the Knowledge app: photographs of paper become one PDF.
  *
- * Mobile-friendly document scanner that:
- * 1. Opens camera (rear, high-res) via getUserMedia
- * 2. User captures photos of document pages
- * 3. Client-side image enhancement (Color, B&W Document, Enhanced)
- * 4. Multi-page with thumbnails, reorder, delete
- * 5. Generates multi-page PDF via jsPDF
- * 6. Returns PDF blob for vault upload pipeline
+ *   window.ZKVScanner.open()   the camera (or pictures from the device), page by page, each made readable (document,
+ *                              color, or enhanced), turned, or taken again; resolves with the PDF, rejects when closed.
+ *   window.ZKVScanner.toPdf( canvases, paper )   the same pages as a PDF ('a4' or 'letter').
  *
- * Dependencies (lazy-loaded from CDN):
- * - jsPDF (multi-page PDF generation)
+ * Everything happens in the browser. The PDF is written with the bundled pdf-lib (zkvData.pdfMaker), loaded when the
+ * scanner opens.
  *
  * @package Zorderz
- * @since   1.2.0
  */
 (function () {
 	'use strict';
-
-	// ── CDN URLs for lazy-loaded deps (with fallbacks) ──
-	var JSPDF_CDNS = [
-		'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
-		'https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js',
-		'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
-	];
 
 	// ── State ──
 	var pages = [];          // Array of { original: canvas, processed: canvas, filter: string }
@@ -34,7 +22,7 @@
 	var resolvePromise = null;
 	var rejectPromise = null;
 
-	// ── Lazy dependency loader ──
+	// ── The PDF writer ──
 	function loadScript(url) {
 		return new Promise(function (resolve, reject) {
 			if (document.querySelector('script[src="' + url + '"]')) { resolve(); return; }
@@ -47,29 +35,15 @@
 	}
 
 	function ensureDeps() {
-		if (window.jspdf) return Promise.resolve();
-
-		// Try each CDN in order until one works.
-		function tryLoad(urls, idx) {
-			if (idx >= urls.length) return Promise.reject(new Error('Failed to load jsPDF from all CDNs'));
-			return loadScript(urls[idx]).then(function () {
-				// Verify it actually loaded the global.
-				if (window.jspdf) return Promise.resolve();
-				// Script loaded but no global — try next CDN.
-				return tryLoad(urls, idx + 1);
-			}).catch(function () {
-				return tryLoad(urls, idx + 1);
-			});
-		}
-
-		return tryLoad(JSPDF_CDNS, 0);
+		if (window.PDFLib) return Promise.resolve();
+		var url = window.zkvData && window.zkvData.pdfMaker;
+		if (!url) return Promise.reject(new Error('The PDF writer is not available.'));
+		return loadScript(url).then(function () {
+			if (!window.PDFLib) throw new Error('The PDF writer is still loading.');
+		});
 	}
 
 	// ── Camera helpers ──
-	function isMobile() {
-		return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-	}
-
 	function startCamera(video) {
 		var constraints = {
 			video: {
@@ -200,50 +174,29 @@
 		return out;
 	}
 
-	// ── PDF generation ──
-	function generatePDF() {
-		if (!window.jspdf) return Promise.reject(new Error('jsPDF not loaded'));
-		var jsPDF = window.jspdf.jsPDF;
+	// ── The PDF ──
+	var PAPER = { a4: [595.28, 841.89], letter: [612, 792] };   // in points
+	var MARGIN = 14;
 
-		return new Promise(function (resolve) {
-			var pdf = null;
+	// Each picture on a page of its own, as large as fits, in the middle. The PDF is written plainly (no object streams),
+	// so the server can count its pages.
+	function generatePDF(canvases, paper) {
+		var size = PAPER[paper] || PAPER.a4;
+		return window.PDFLib.PDFDocument.create().then(function (pdf) {
+			return canvases.reduce(function (before, canvas) {
+				return before.then(function () {
+					return pdf.embedJpg(canvas.toDataURL('image/jpeg', 0.85));
+				}).then(function (img) {
+					var fit = Math.min((size[0] - 2 * MARGIN) / img.width, (size[1] - 2 * MARGIN) / img.height);
+					var w = img.width * fit, h = img.height * fit;
+					pdf.addPage(size).drawImage(img, { x: (size[0] - w) / 2, y: (size[1] - h) / 2, width: w, height: h });
+				});
+			}, Promise.resolve()).then(function () { return pdf.save({ useObjectStreams: false }); });
+		}).then(function (bytes) { return new Blob([bytes], { type: 'application/pdf' }); });
+	}
 
-			pages.forEach(function (page, i) {
-				var canvas = page.processed;
-				var imgData = canvas.toDataURL('image/jpeg', 0.85);
-
-				// Calculate dimensions to fit A4 (210 x 297 mm) with margins
-				var margin = 5; // mm
-				var pageW = 210 - (margin * 2);
-				var pageH = 297 - (margin * 2);
-				var imgRatio = canvas.width / canvas.height;
-				var fitW, fitH;
-
-				if (imgRatio > (pageW / pageH)) {
-					// Wider than tall — fit to width
-					fitW = pageW;
-					fitH = pageW / imgRatio;
-				} else {
-					// Taller than wide — fit to height
-					fitH = pageH;
-					fitW = pageH * imgRatio;
-				}
-
-				// Center on page
-				var x = margin + (pageW - fitW) / 2;
-				var y = margin + (pageH - fitH) / 2;
-
-				if (i === 0) {
-					pdf = new jsPDF('p', 'mm', 'a4');
-				} else {
-					pdf.addPage();
-				}
-				pdf.addImage(imgData, 'JPEG', x, y, fitW, fitH, '', 'FAST');
-			});
-
-			var blob = pdf.output('blob');
-			resolve(blob);
-		});
+	function scanned() {
+		return generatePDF(pages.map(function (p) { return p.processed; }), window.zkvData && window.zkvData.paper);
 	}
 
 	// ── UI Builder ──
@@ -518,9 +471,9 @@
 
 			// Generate PDF immediately.
 			btn.disabled = true;
-			btn.textContent = 'Creating PDF...';
+			btn.textContent = 'Creating PDF…';
 			ensureDeps().then(function () {
-				return generatePDF();
+				return scanned();
 			}).then(function (blob) {
 				closeScanner(blob);
 			}).catch(function (err) {
@@ -548,17 +501,15 @@
 			if (pages.length === 0) return;
 			var btn = document.getElementById('zkv-scanner-save-btn');
 			btn.disabled = true;
-			btn.textContent = 'Loading PDF library...';
+			btn.textContent = 'Creating PDF…';
 
-			// Ensure jsPDF is loaded before generating.
 			ensureDeps().then(function () {
-				btn.textContent = 'Creating PDF...';
-				return generatePDF();
+				return scanned();
 			}).then(function (blob) {
 				closeScanner(blob);
 			}).catch(function (err) {
 				console.error('ZKV Scanner PDF error:', err);
-				alert('PDF generation failed: ' + err.message + '\n\nTry again; the library may still be loading.');
+				alert('PDF generation failed: ' + err.message + '\n\nTry again in a moment.');
 				btn.disabled = false;
 				btn.textContent = 'Create PDF';
 			});
@@ -638,6 +589,8 @@
 			});
 		},
 
-		isOpen: function () { return isOpen; }
+		isOpen: function () { return isOpen; },
+
+		toPdf: function (canvases, paper) { return ensureDeps().then(function () { return generatePDF(canvases, paper); }); }
 	};
 })();

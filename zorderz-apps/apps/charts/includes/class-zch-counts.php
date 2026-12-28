@@ -3,7 +3,7 @@
  * Measured counts: the real number of pieces on a job, sent to the hub.
  *
  * Invoices often bill a product as one priced line, so the invoice alone cannot say how many
- * pieces were installed. The true count is on the job's measurement note in the CRM, which
+ * pieces the job had. The true count is on the job's measurement note in the CRM, which
  * the Prep app already reads.
  *
  * What it does, on a schedule (hourly, a small batch each time), when the business has named
@@ -77,11 +77,10 @@ class ZCH_Counts {
 	/** Billing document numbers, compared without leading zeros ("0001234" = "1234"). */
 	public static function norm_no( $v ) {
 		$v = trim( (string) $v );
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/', $v ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $v ) ) {
 			return '';
 		}
-		$t = ltrim( $v, '0' );
-		return '' === $t ? '0' : $t;
+		return ZDZ_Doc_Number::plain( $v );
 	}
 
 	/** The product the counts are for (a hub product name), or '' when the business has not set one. */
@@ -171,7 +170,7 @@ class ZCH_Counts {
 			}
 		}
 		if ( null === $n ) {
-			$n = (int) ( $meta['cut_count'] ?? ( $meta['screen_count'] ?? 0 ) );
+			$n = (int) ( $meta['cut_count'] ?? 0 );
 		}
 		if ( (string) $est !== $named ) {
 			return array( 'error' => 'other_estimate' );
@@ -268,7 +267,7 @@ class ZCH_Counts {
 		}
 		$s['refused']   = $refused;
 		/* translators: %d: how many CRM leads were read */
-		$s['last_note'] = sprintf( __( 'Read %d lead(s) this run.', 'zorderz' ), $done );
+		$s['last_note'] = sprintf( __( 'Leads read in this run: %d.', 'zorderz' ), $done );
 
 		// Send the whole set when it changed, and at least daily.
 		ksort( $s['counts'] );
@@ -280,7 +279,7 @@ class ZCH_Counts {
 					'put_counts',
 					array(
 						'product'  => self::product(),
-						'counts'   => array_map( 'intval', $s['counts'] ),
+						'counts'   => array_map( 'intval', self::for_hub( $client, $s['counts'] ) ),
 						'complete' => true,
 						'access'   => array( 'caller' => 'cron', 'ops' => array( 'health', 'put_counts' ), 'scope' => null, 'kiosk' => false ),
 					),
@@ -400,7 +399,8 @@ class ZCH_Counts {
 			// The hub takes at most 64 KB per request: the set goes in parts of one batch, and the
 			// hub replaces its copy only when every part has arrived. The jobs' CRM lead sources go
 			// in parts of their own, after the invoice sources.
-			$chunks  = array_chunk( $src, self::SOURCES_PER_PART, true );
+			$chunks  = array_chunk( self::for_hub( $client, $src ), self::SOURCES_PER_PART, true );
+			$leads   = self::for_hub( $client, $leads );
 			$lchunks = $leads ? self::chunk_bytes( $leads, self::LEADS_PART_BYTES ) : array();
 			$nparts  = count( $chunks ) + count( $lchunks );
 			$batch   = bin2hex( random_bytes( 8 ) );
@@ -434,13 +434,18 @@ class ZCH_Counts {
 				$st['hash']    = $hash;
 				$st['sent_at'] = $now;
 				/* translators: 1: labels sent, 2: parts, 3: matched on the hub, 4: CRM source names, 5: jobs with a lead source */
-				$st['result'] = sprintf( __( '%1$d sent in %2$d part(s), %3$d matched an invoice on the hub; %4$d CRM source names; %5$d jobs with their lead\'s source', 'zorderz' ), (int) ( $reply['data']['stored'] ?? 0 ), $nparts, (int) ( $reply['data']['matched'] ?? 0 ), count( $names ), count( $leads ) );
+				$st['result'] = sprintf( __( '%1$d sent (parts: %2$d), %3$d matched an invoice on the hub; %4$d CRM source names; %5$d jobs with their lead\'s source', 'zorderz' ), (int) ( $reply['data']['stored'] ?? 0 ), $nparts, (int) ( $reply['data']['matched'] ?? 0 ), count( $names ), count( $leads ) );
 			} else {
 				$st['result'] = __( 'not sent:', 'zorderz' ) . ' ' . (string) ( $reply['error']['code'] ?? 'hub unavailable' );
 			}
 		}
 		update_option( self::SOURCES_STATE, $st, false );
 		return $st;
+	}
+
+	/** A map by invoice number, without what an older hub cannot read (ZCH_Feed::hub_takes()). */
+	private static function for_hub( $client, array $map ): array {
+		return class_exists( 'ZCH_Feed' ) ? array_intersect_key( $map, array_fill_keys( ZCH_Feed::hub_takes( $client, array_keys( $map ) ), true ) ) : $map;
 	}
 
 	/** Split a map into maps of at most $bytes of JSON each (keys kept). */
@@ -482,7 +487,7 @@ class ZCH_Counts {
 			. esc_html__( 'Checked so far:', 'zorderz' ) . ' ' . count( $s['checked'] ) . '.</p>'
 			. '<p>' . esc_html__( 'Last run:', 'zorderz' ) . ' ' . $when( $s['last_run'] ) . '. ' . esc_html( $s['last_note'] )
 			/* translators: %d: leads without a count */
-			. ( $s['refused'] ? ' ' . esc_html( sprintf( __( '%d lead(s) had no count or a note for a different estimate.', 'zorderz' ), (int) $s['refused'] ) ) : '' ) . '</p>'
+			. ( $s['refused'] ? ' ' . esc_html( sprintf( __( 'Leads with no count, or with a note for a different estimate: %d.', 'zorderz' ), (int) $s['refused'] ) ) : '' ) . '</p>'
 			. '<p>' . esc_html__( 'Last sent to the hub:', 'zorderz' ) . ' ' . $when( $s['sent_at'] ) . ( $s['sent_result'] ? ' (' . esc_html( $s['sent_result'] ) . ')' : '' ) . '.</p>';
 		$src  = get_option( self::SOURCES_STATE );
 		$src  = is_array( $src ) ? $src : array();

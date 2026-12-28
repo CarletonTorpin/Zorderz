@@ -5,16 +5,19 @@
  *
  * Who does what (data crosses apps only through read verbs; writes only through the seam and a press):
  *
- *   POST plan         the request (area, date, count, hours, start) -> a neighborhood ranker connected to the platform
- *                     ranks neighborhoods through its read verb (Charts' `charts.prospect` by default; filter
- *                     `zrp_rank_verb`),
- *                     with the re-hang window as exclude.hung_within_days, and the planner's own Open-Meteo call judges
- *                     the day for each neighborhood (ZRP_Weather). Without a ranker, routes are drawn on the map.
+ *   POST plan         the request (area, date, count, hours, start, product, wishes) -> a neighborhood ranker connected
+ *                     to the platform ranks neighborhoods through its read verb (Charts' `charts.prospect` by default;
+ *                     filter `zrp_rank_verb`), with the re-hang window as exclude.hung_within_days and what the routes are
+ *                     for as its weights (ZRP_Hang_Rank), and the planner's own Open-Meteo call judges the day for each
+ *                     neighborhood (ZRP_Weather). Without a ranker, routes are drawn on the map.
+ *   POST plan/near    the ZIP code the phone is in, for a sentence that named no place. The point is used for that answer only.
  *   POST plan/area    one neighborhood's material, each read as the person through the registry:
  *                       doorhangers.area_houses   the address map's houses (house keys, No-Solicit flags for holders)
  *                                                 and roads
  *                       routeplanner.street_tags  the survey's CONFIRMED tags on those streets (this app's own verb)
  *                       doorhangers.hung_streets  what was hung (or is planned) within the re-hang window
+ *                       routeplanner.gate_codes   for the private roads there: is a gate code on file, and since when
+ *                       charts.gated_customers    how many customers live on each: 'few', a number from 5, or none
  *                     The page cuts walks from it with Doorhangers' own planWalks (assets/walks.js) and scores them in
  *                     the planner (assets/plan.js): the planner owns the tags; the ranker's ingredient list stays its own.
  *   POST plan/send    a route the person picked, edited or drew -> Doorhangers' preview (filter zdh_plan_preview, source
@@ -23,11 +26,11 @@
  *                     at most, never a No-Solicit house, and holds the resolved route for 10 minutes under a token.
  *   POST plan/create  the press: Doorhangers writes the route (filter zdh_plan_create). Logged here: who pressed, when,
  *                     which route, its houses -- wp_zrp_sends.
- *   GET  plan/sends   this person's recent sends (the admin tier: everyone's).
+ *   GET  plan/sends   this person's recent sends (the admin tier: everyone's), and the routes planned in Doorhangers itself.
  *
  * The ranker's contract: args { recipe: { near, how_many, exclude: { hung_within_days }, spread }, app }; answer
- * { success, rows: [ { lat, lon, bounds: [4 numbers], streets: [...], ... } ], notes, ingredients, read_as,
- * data_as_of }. The area said is one of: a ZIP; a town, community or neighborhood name (the ranker's own `near`
+ * { success, rows: [ { lat, lon, bounds: [4 numbers], streets: [...], ... } ], notes, ingredients, read_as, recipe,
+ * data_as_of }. The recipe may also carry `product`, `ingredients` (figure => 0..1) and `replace_weights`. The area said is one of: a ZIP; a town, community or neighborhood name (the ranker's own `near`
  * words); or an address -- a past job's, say -- found on the address map through Doorhangers, whose ZIP the ranker
  * ranks and whose nearest neighborhoods are kept (`near` is a place, not an address).
  *
@@ -43,22 +46,38 @@ class ZRP_Plan {
 	const MAX_COUNT   = 5;
 	const MAX_HOURS   = 4.0;
 	const MAX_AHEAD   = 60;      // days: a plan further out than this has no forecast and no ranking worth keeping
+	/** The form's choices, in one place: the page draws its lists from them, and the sentence reader reads to them. */
+	const HOURS       = array( 1.0, 1.5, 2.0, 3.0, 4.0 );
+	const START_MIN   = 8;
+	const START_MAX   = 16;
 	const ADDRESS_MI  = 2.0;     // "near an address": the neighborhoods within this many miles, nearest first
 	const MAX_WX      = 4;       // forecast calls per plan (cells further apart share the nearest one)
 	const MAX_WALKS   = 10;      // as Doorhangers (ZDH_Plan::MAX_WALKS)
 	const MAX_HOUSES  = 400;     // as Doorhangers
 	const MAX_STREETS = 12;      // as Doorhangers
+	/** How long Doorhangers holds a checked route before the press, in seconds (ZDH_Plan::TOKEN_TTL). The page decides by it whether a check may have run out. */
+	const CHECK_SECS  = 600;
 	const BOX_DEG     = 0.012;   // a neighborhood's padded box is at most this (a ranker's patch is ~0.003 deg)
 	const DRAW_DEG    = 0.03;    // a drawn route's box (Doorhangers' own cap for a hand-drawn route is ~0.035 x 0.03)
 	const VERB_RANK   = 'charts.prospect';
 	const VERB_AREA   = 'doorhangers.area_houses';
 	const VERB_HUNG   = 'doorhangers.hung_streets';
 	const VERB_TAGS   = 'routeplanner.street_tags';
+	const VERB_GATED  = 'charts.gated_customers';
+	const VERB_ROUTES = 'doorhangers.list';
+	/** How far round the phone houses are read for its ZIP code: about 650 m, then about 1.3 km, round a point snapped to a grid. */
+	const NEAR_STEPS  = array( 0.006, 0.012 );
+	const NEAR_SNAP   = 0.005;
 
 	/** The ranker's read verb: Charts' `charts.prospect`, or the one a site names (filter `zrp_rank_verb`). */
 	public static function rank_verb() {
 		$v = function_exists( 'apply_filters' ) ? (string) apply_filters( 'zrp_rank_verb', self::VERB_RANK ) : self::VERB_RANK;
 		return preg_match( '/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/', $v ) ? $v : self::VERB_RANK;
+	}
+
+	/** What the business calls a postal code, inside a sentence. */
+	public static function postcode(): string {
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'postcode_word' ) ? (string) ZDZ_Business_Profile::postcode_word() : 'ZIP';
 	}
 
 	/** Is a neighborhood ranker registered? */
@@ -70,7 +89,7 @@ class ZRP_Plan {
 	public static function per_hour() {
 		if ( class_exists( 'ZDH_Plan' ) && method_exists( 'ZDH_Plan', 'min_per_house' ) ) {
 			$m = (float) ZDH_Plan::min_per_house();
-			return $m > 0 ? 60 / $m : 40.0;
+			return $m > 0 ? 60 / $m : 50.0;
 		}
 		return 40.0;
 	}
@@ -86,14 +105,14 @@ class ZRP_Plan {
 			created_at datetime NOT NULL,
 			drop_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			assigned_uid bigint(20) unsigned NOT NULL DEFAULT 0,
-			houses int NOT NULL DEFAULT 0,
-			walks int NOT NULL DEFAULT 1,
+			houses int(11) NOT NULL DEFAULT 0,
+			walks int(11) NOT NULL DEFAULT 1,
 			streets varchar(255) NOT NULL DEFAULT '',
-			zip varchar(5) NOT NULL DEFAULT '',
+			zip varchar(10) NOT NULL DEFAULT '',
 			plan_date date NULL,
 			hours varchar(20) NOT NULL DEFAULT '',
 			kind varchar(10) NOT NULL DEFAULT 'planned',
-			score int NULL,
+			score int(11) NULL,
 			weather varchar(10) NOT NULL DEFAULT '',
 			area varchar(80) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
@@ -105,6 +124,7 @@ class ZRP_Plan {
 	public static function routes( $may ) {
 		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_plan' ), 'permission_callback' => $may ) );
 		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan/area', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_area' ), 'permission_callback' => $may ) );
+		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan/near', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_near' ), 'permission_callback' => $may ) );
 		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan/send', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_send' ), 'permission_callback' => $may ) );
 		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan/create', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_create' ), 'permission_callback' => $may ) );
 		register_rest_route( ZRP_REST::ns(), ZRP_REST::BASE . '/plan/sends', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_sends' ), 'permission_callback' => $may ) );
@@ -117,6 +137,27 @@ class ZRP_Plan {
 	/** The site's today (its own clock, not UTC: at 6 pm "tomorrow" is tomorrow). */
 	public static function today() {
 		return function_exists( 'current_time' ) ? (string) current_time( 'Y-m-d' ) : gmdate( 'Y-m-d' );
+	}
+
+	/** The nearest walk length the form offers (HOURS); a tie goes to the shorter. */
+	public static function nearest_hours( $h ) {
+		$best = self::HOURS[0];
+		foreach ( self::HOURS as $x ) {
+			if ( abs( $x - (float) $h ) < abs( $best - (float) $h ) - 1e-9 ) {
+				$best = $x;
+			}
+		}
+		return (float) $best;
+	}
+
+	/**
+	 * How far into the site's day it is, in seconds (0 to 86399), by the site's own clock. Sent with `today` when the page loads,
+	 * so a page left open over midnight knows the day without asking (the device's clock only counts the time that has passed).
+	 */
+	public static function day_secs() {
+		$t = function_exists( 'current_time' ) ? (string) current_time( 'H:i:s' ) : gmdate( 'H:i:s' );
+		$p = array_map( 'intval', explode( ':', $t ) ) + array( 0, 0, 0 );
+		return max( 0, min( 86399, $p[0] * 3600 + $p[1] * 60 + $p[2] ) );
 	}
 
 	/** A plan date: Y-m-d, today to MAX_AHEAD days ahead; null otherwise. */
@@ -139,6 +180,9 @@ class ZRP_Plan {
 	public static function read_area( $raw ) {
 		$s = trim( preg_replace( '/\s+/', ' ', sanitize_text_field( (string) $raw ) ) );
 		$s = mb_substr( $s, 0, 80 );
+		if ( ! ZDZ_Postcode::zip() ) {
+			return self::read_area_abroad( $s );
+		}
 		if ( preg_match( '/^(\d{5})(?:[\s,]+[A-Za-z][A-Za-z .\'-]*)?$/', $s, $z ) ) {
 			return array( 'kind' => 'zip', 'text' => $z[1], 'zip' => $z[1] ); // "00001 Testville": the ZIP
 		}
@@ -148,6 +192,24 @@ class ZRP_Plan {
 		$state = $words ? '(?:(?:' . implode( '|', array_map( function ( $w ) { return preg_quote( $w, '/' ); }, $words ) ) . ')\.?\s*)?' : '';
 		if ( preg_match( '/^(\d{1,6})\s+([A-Za-z0-9 .\'-]+?)(?:\s*,\s*([A-Za-z .\'-]+?))?(?:[\s,]+' . $state . '(\d{5}))?$/i', $s, $m ) && preg_match( '/[A-Za-z]{2}/', $m[2] ) ) {
 			return array( 'kind' => 'address', 'text' => $s, 'number' => $m[1], 'street' => trim( $m[2] ), 'city' => trim( $m[3] ?? '' ), 'zip' => $m[4] ?? '' );
+		}
+		return array( 'kind' => 'place', 'text' => $s );
+	}
+
+	/** The same outside a ZIP country: a postal code with the town before or after it, a house number and a street with or without them, or a place. */
+	private static function read_area_abroad( $s ) {
+		list( $code, $rest ) = ZDZ_Postcode::at_start( $s );
+		if ( '' === $code ) {
+			list( $code, $rest ) = ZDZ_Postcode::at_end( $s );
+		}
+		$zip  = ZDZ_Postcode::show( $code );
+		$rest = trim( $rest, ' ,' );
+		if ( '' !== $zip && preg_match( '/^[\p{L} .\'-]*$/u', $rest ) ) {
+			return array( 'kind' => 'zip', 'text' => $zip, 'zip' => $zip );
+		}
+		$unit = trim( (string) preg_replace( '/\s*(?:#|\b(?:apt|unit|flat|suite)\.?\s*)\s*[A-Za-z0-9-]+\s*(?=,|$)/iu', '', $rest ), ' ,' ); // a unit is not part of the street
+		if ( preg_match( '/^(\d{1,6}[A-Za-z]?)\s+([\p{L}0-9 .\'-]+?)(?:\s*,\s*([\p{L} .\',-]+?))?$/u', $unit, $m ) && preg_match( '/\p{L}{2}/u', $m[2] ) ) {
+			return array( 'kind' => 'address', 'text' => trim( $unit . ' ' . $zip ), 'number' => $m[1], 'street' => trim( $m[2] ), 'city' => trim( $m[3] ?? '' ), 'zip' => $zip );
 		}
 		return array( 'kind' => 'place', 'text' => $s );
 	}
@@ -207,7 +269,7 @@ class ZRP_Plan {
 		$s     = zrp_get_settings();
 		$area  = self::read_area( $req->get_param( 'area' ) );
 		if ( '' === $area['text'] ) {
-			return self::err( 'no_area', 'Where? Give a ZIP, a neighborhood or town, or an address (a past job\'s, say).' );
+			return self::err( 'no_area', sprintf( /* translators: %s: what the business calls a postal code ("ZIP") */ __( 'Where? Give a %s, a neighborhood or town, or an address (a past job\'s, say).', 'zorderz' ), self::postcode() ) );
 		}
 		$date = self::clean_date( $req->get_param( 'date' ) );
 		if ( null === $date ) {
@@ -216,9 +278,9 @@ class ZRP_Plan {
 		$count = (int) ( $req->get_param( 'count' ) ?: 3 );
 		$count = max( 1, min( self::MAX_COUNT, $count ) );
 		$hours = is_numeric( $req->get_param( 'hours' ) ) ? (float) $req->get_param( 'hours' ) : 2.0;
-		$hours = max( 0.5, min( self::MAX_HOURS, round( $hours * 2 ) / 2 ) );
-		$start = is_numeric( $req->get_param( 'start' ) ) ? (int) $req->get_param( 'start' ) : 10;
-		$start = max( 6, min( 18, $start ) );
+		$hours = self::nearest_hours( $hours );
+		$start = is_numeric( $req->get_param( 'start' ) ) ? (int) round( (float) $req->get_param( 'start' ) ) : 10;
+		$start = max( self::START_MIN, min( self::START_MAX, $start ) );
 
 		// an address (a past job's): found on the address map, so the ranker can rank its ZIP and the planner keep the nearest
 		$point = null;
@@ -226,7 +288,7 @@ class ZRP_Plan {
 		if ( 'address' === $area['kind'] ) {
 			$a = self::ask( self::VERB_AREA, array( 'streets' => array( $area['street'] ), 'zip' => $area['zip'], 'city' => $area['city'] ) );
 			if ( null === $a ) {
-				return self::err( 'no_doorhangers', 'Finding an address needs Doorhangers on this site. Give the ZIP or the neighborhood instead.', 503 );
+				return self::err( 'no_doorhangers', sprintf( /* translators: %s: what the business calls a postal code ("ZIP") */ __( 'Finding an address needs Doorhangers on this site. Give the %s or the neighborhood instead.', 'zorderz' ), self::postcode() ), 503 );
 			}
 			if ( '' !== ( $why = self::failed( $a ) ) ) {
 				return self::err( 'address', 'That address could not be found: ' . $why );
@@ -249,32 +311,35 @@ class ZRP_Plan {
 			} ) );
 			$zips = array_unique( array_map( function ( $h ) { return (string) ( $h['zip'] ?? '' ); }, $hits ) );
 			if ( count( $zips ) > 1 ) {
-				return self::err( 'address', 'There is a ' . $area['number'] . ' ' . $area['street'] . ' in ' . implode( ' and ', $zips ) . '. Add the ZIP.' );
+				return self::err( 'address', 'There is a ' . $area['number'] . ' ' . $area['street'] . ' in ' . implode( ' and ', $zips ) . '. Add the ' . self::postcode() . '.' );
 			}
 			if ( $hits ) {
 				$h     = $hits[0];
 				$point = array( (float) $h['lat'], (float) $h['lng'], (string) ( $h['zip'] ?? '' ), trim( $h['number'] . ' ' . $h['street'] . ', ' . ( $h['city'] ?? '' ) . ' ' . ( $h['zip'] ?? '' ) ) );
 			} elseif ( $miss ) {
-				return self::err( 'address', 'The address map has ' . $area['number'] . ' ' . $area['street'] . ' in ' . implode( ', ', array_unique( $miss ) ) . ', not ' . trim( $area['city'] . ' ' . $area['zip'] ) . '. Check the town or ZIP.' );
+				return self::err( 'address', 'The address map has ' . $area['number'] . ' ' . $area['street'] . ' in ' . implode( ', ', array_unique( $miss ) ) . ', not ' . trim( $area['city'] . ' ' . $area['zip'] ) . '. Check the town or ' . self::postcode() . '.' );
 			}
 			if ( ! $point && empty( $a['holder'] ) ) {
-				return self::err( 'address', 'Finding a house by its number needs Doorhangers on your account. Give the ZIP or the neighborhood instead.', 403 );
+				return self::err( 'address', sprintf( /* translators: %s: what the business calls a postal code ("ZIP") */ __( 'Finding a house by its number needs Doorhangers on your account. Give the %s or the neighborhood instead.', 'zorderz' ), self::postcode() ), 403 );
 			}
 			if ( ! $point || '' === $point[2] ) {
-				return self::err( 'address', 'The address map has no ' . $area['number'] . ' ' . $area['street'] . ( $area['city'] || $area['zip'] ? ' in ' . trim( $area['city'] . ' ' . $area['zip'] ) : '' ) . '. Check the number and street, or give the ZIP.' );
+				return self::err( 'address', 'The address map has no ' . $area['number'] . ' ' . $area['street'] . ( $area['city'] || $area['zip'] ? ' in ' . trim( $area['city'] . ' ' . $area['zip'] ) : '' ) . '. Check the number and street, or give the ' . self::postcode() . '.' );
 			}
 			$near = $point[2];
 		}
 
-		$recipe = array(
+		// what the routes are for (a product line, and what to count most), as weights for the ranker's own figures
+		$product = ZRP_Hang_Rank::clean_product( $req->get_param( 'product' ) );
+		$wishes  = ZRP_Hang_Rank::clean_wishes( $req->get_param( 'wishes' ) );
+		$recipe  = array_merge( array(
 			'near'     => $near,
 			'how_many' => min( 20, 'address' === $area['kind'] ? 20 : $count * 2 + 2 ),
 			'exclude'  => array( 'hung_within_days' => (int) $s['rehang_days'] ),
 			'spread'   => true,
-		);
+		), ZRP_Hang_Rank::recipe_part( $product, $wishes ) );
 		$r = self::ask( self::rank_verb(), array( 'recipe' => $recipe, 'app' => ZRP_APP_ID ) );
 		if ( null === $r ) {
-			return self::err( 'no_ranker', __( 'Ranking neighborhoods needs a neighborhood ranker connected to the platform. You can still draw a route on the map.', 'zorderz' ), 503 );
+			return self::err( 'no_ranker', __( 'Ranking neighborhoods needs the Charts app with its hub connected. You can still draw a route on the map.', 'zorderz' ), 503 );
 		}
 		if ( '' !== ( $why = self::failed( $r ) ) ) {
 			$code = ! empty( $r['denied'] ) ? 'ranker_refused' : (string) ( $r['error'] ?? 'ranker' );
@@ -286,6 +351,7 @@ class ZRP_Plan {
 				continue;
 			}
 			$row['envelope'] = self::envelope_of( $row );
+			$row['mixed']    = ! empty( $recipe['ingredients'] );   // ranked by this plan's own mix: the page scores the neighborhood by that mix alone (assets/plan.js)
 			if ( $point ) {
 				$row['from_address_mi'] = round( self::miles( $point[0], $point[1], $row['lat'], $row['lon'] ), 2 );
 			}
@@ -321,7 +387,7 @@ class ZRP_Plan {
 		}
 		return rest_ensure_response( array(
 			'ok'          => true,
-			'request'     => array( 'area' => $area['text'], 'kind' => $area['kind'], 'date' => $date, 'count' => $count, 'hours' => $hours, 'start' => $start,
+			'request'     => array( 'area' => $area['text'], 'kind' => $area['kind'], 'date' => $date, 'count' => $count, 'hours' => $hours, 'start' => $start, 'product' => $product, 'wishes' => $wishes,
 				'window' => ZRP_Weather::window( $start, $hours ), 'point' => $point ? array( $point[0], $point[1] ) : null, 'place' => $point ? $point[3] : '' ),
 			'rows'        => $rows,
 			'forecasts'   => $cells,
@@ -329,11 +395,88 @@ class ZRP_Plan {
 			'ingredients' => $r['ingredients'] ?? array(),
 			'notes'       => array_values( (array) ( $r['notes'] ?? array() ) ),
 			'read_as'     => array_values( (array) ( $r['read_as'] ?? array() ) ),
+			'ranked'      => self::ranked( $r, $product, $wishes ),
 			'data_as_of'  => (string) ( $r['data_as_of'] ?? '' ),
 			'rehang_days' => (int) $s['rehang_days'],
 			'per_hour'    => (int) round( self::per_hour() ),
 			'limits'      => ZRP_Weather::limits(),
 		) );
+	}
+
+	/**
+	 * What the routes were ranked for, in the planner's words, then the ranker's own notes on the mix (a figure with no data here,
+	 * a product line it does not know), each once.
+	 */
+	private static function ranked( array $r, $product, array $wishes ) {
+		$recipe = is_array( $r['recipe'] ?? null ) ? $r['recipe'] : array();
+		$notes  = array_filter( array_map( function ( $n ) { return is_scalar( $n ) ? mb_substr( trim( (string) $n ), 0, 200 ) : ''; }, (array) ( $r['notes'] ?? array() ) ), 'strlen' );
+		return array_values( array_unique( array_merge( ZRP_Hang_Rank::ranked_words( $product, $wishes, is_array( $recipe['ingredients'] ?? null ) ? $recipe['ingredients'] : array() ), array_slice( array_values( $notes ), 0, 4 ) ) ) );
+	}
+
+	/* ------------------------------------------------------------------ POST plan/near */
+
+	/** A house's postal code, whole, or ''. */
+	private static function zip_of( $h ) {
+		return is_array( $h ) ? ZDZ_Postcode::show( ZDZ_Postcode::code( $h['zip'] ?? '' ) ) : '';
+	}
+
+	/** The houses in a box round a grid point, as the person; the street facts are not wanted. */
+	private static function round_point( $lat, $lng, $dy, $dx ) {
+		return self::ask( self::VERB_AREA, array( 'facts' => false, 'envelope' => array( 'xmin' => round( $lng - $dx, 4 ), 'ymin' => round( $lat - $dy, 4 ), 'xmax' => round( $lng + $dx, 4 ), 'ymax' => round( $lat + $dy, 4 ) ) ) );
+	}
+
+	/**
+	 * POST plan/near { lat, lng }: the ZIP code the phone is in, for a door-hanger sentence that named no place ("two door-hanger
+	 * routes today"). The houses round the point are read through Doorhangers' own verb, and the ZIP most of the nearest ones
+	 * carry is the answer. The box passed on is round a grid point, never the phone's own point: it goes on to the address map's
+	 * server. The nearest houses are measured from the phone's point here, in this request only: it is not stored, logged,
+	 * passed on or returned.
+	 */
+	public static function rest_near( WP_REST_Request $req ) {
+		$lat = $req->get_param( 'lat' );
+		$lng = $req->get_param( 'lng' );
+		if ( ! is_numeric( $lat ) || ! is_numeric( $lng ) || ! is_finite( (float) $lat ) || ! is_finite( (float) $lng ) || abs( (float) $lat ) > 90 || abs( (float) $lng ) > 180 || ( 0.0 === (float) $lat && 0.0 === (float) $lng ) ) {
+			return self::err( 'no_point', __( 'Your phone did not say where it is.', 'zorderz' ) );
+		}
+		$lat  = (float) $lat;
+		$lng  = (float) $lng;
+		$clat = round( $lat / self::NEAR_SNAP ) * self::NEAR_SNAP;
+		$clng = round( $lng / self::NEAR_SNAP ) * self::NEAR_SNAP;
+		foreach ( self::NEAR_STEPS as $d ) {
+			$a = self::round_point( $clat, $clng, $d, $d * 1.2 );
+			if ( null === $a ) {
+				return self::err( 'no_doorhangers', sprintf( /* translators: %s: what the business calls a postal code ("ZIP") */ __( 'Finding your %s needs Doorhangers on this site.', 'zorderz' ), self::postcode() ), 503 );
+			}
+			if ( '' !== ( $why = self::failed( $a ) ) ) {
+				/* translators: 1: what the business calls a postal code ("ZIP"), 2: why, in the address map's words */
+				return self::err( 'near', sprintf( __( 'Your %1$s could not be found (%2$s).', 'zorderz' ), self::postcode(), rtrim( $why, '.' ) ) );
+			}
+			if ( ! empty( $a['truncated'] ) && self::NEAR_STEPS[0] === $d ) {
+				// a dense town: the answer was cut short, so a smaller box round the same grid point, if it has a house with a ZIP
+				$b = self::round_point( $clat, $clng, 0.0035, 0.0042 );
+				if ( is_array( $b ) && '' === self::failed( $b ) && array_filter( (array) ( $b['houses'] ?? array() ), array( __CLASS__, 'zip_of' ) ) ) {
+					$a = $b;
+				}
+			}
+			$near = array();
+			foreach ( (array) ( $a['houses'] ?? array() ) as $h ) {
+				$z = self::zip_of( $h );
+				if ( '' !== $z && isset( $h['lat'], $h['lng'] ) && is_numeric( $h['lat'] ) && is_numeric( $h['lng'] ) ) {
+					$near[] = array( self::miles( $lat, $lng, (float) $h['lat'], (float) $h['lng'] ), $z );
+				}
+			}
+			if ( ! $near ) {
+				continue;
+			}
+			usort( $near, function ( $x, $y ) { return $x[0] <=> $y[0]; } );
+			$votes = array();
+			foreach ( array_slice( $near, 0, 25 ) as $i => $h ) {
+				$votes[ $h[1] ] = ( $votes[ $h[1] ] ?? 0 ) + 1.0 / ( 1 + $i );   // the nearest count most
+			}
+			arsort( $votes );
+			return rest_ensure_response( array( 'ok' => true, 'zip' => (string) array_key_first( $votes ) ) );
+		}
+		return self::err( 'no_houses', __( 'The address map has no houses near where your phone is.', 'zorderz' ) );
 	}
 
 	/* ------------------------------------------------------------------ POST plan/area */
@@ -356,6 +499,70 @@ class ZRP_Plan {
 		return $b;
 	}
 
+	/**
+	 * The private roads among these segments, each once: "<street key>|<ZIP>" => { street_key, zip }. A road is private by its kind.
+	 * The ZIP is the houses' on that road, else the one asked for; a private entrance road with no houses, asked for by map box,
+	 * is under any ZIP ("<key>|"), and the page finds it there.
+	 */
+	private static function private_roads( array $segments, array $houses, $zip ) {
+		$zip_of = array();
+		foreach ( $houses as $h ) {
+			if ( isset( $h['seg'] ) && '' !== (string) ( $h['zip'] ?? '' ) ) {
+				$zip_of[ (string) $h['seg'] ] = (string) $h['zip'];
+			}
+		}
+		$out = array();
+		foreach ( $segments as $sg ) {
+			if ( 'private' === (string) ( $sg['kind'] ?? '' ) && '' !== (string) ( $sg['key'] ?? '' ) ) {
+				$z = $zip_of[ (string) ( $sg['id'] ?? '' ) ] ?? (string) $zip;
+				$out[ (string) $sg['key'] . '|' . $z ] = array( 'street_key' => (string) $sg['key'], 'zip' => $z );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * What the page may say at a private road's gate: "<street key>|<ZIP>" => { on_file, from, old, customers? }. Is a gate code on
+	 * file and since when, never a code (ZRP_Gates), and how many customers live there (customers_inside). When the codes on file
+	 * could not be read there is nothing here, and the page says "Gate not known".
+	 */
+	private static function gates_of( array $segments, array $houses, $zip ) {
+		$roads = self::private_roads( $segments, $houses, $zip );
+		$gates = $roads ? (array) ZRP_Gates::known( array_values( $roads ) ) : array();
+		if ( $gates ) {
+			foreach ( self::customers_inside( array_values( $roads ) ) as $k => $n ) {
+				if ( isset( $gates[ $k ] ) ) {
+					$gates[ $k ]['customers'] = $n;
+				}
+			}
+		}
+		return $gates;
+	}
+
+	/**
+	 * How many customers live on each of these private streets, from Charts and as the person asking: "<street key>|<ZIP>" => 'few'
+	 * (1 to 4), a number from 5, or 0. At most 60 streets, two asks of 30. A street with no ZIP is not asked: its sum over all
+	 * ZIPs, less the ZIPs one by one, would give away a count under 5. Nothing when Charts is not here, refuses or does not
+	 * answer; the card then says nothing about customers.
+	 */
+	public static function customers_inside( array $streets ) {
+		$out     = array();
+		$streets = array_values( array_filter( $streets, function ( $s ) { return is_array( $s ) && ZDZ_Postcode::is_key( ZDZ_Postcode::squeeze( $s['zip'] ?? '' ) ); } ) );
+		foreach ( array_chunk( array_slice( $streets, 0, 60 ), 30 ) as $chunk ) {
+			$r = self::ask( self::VERB_GATED, array( 'streets' => array_values( $chunk ) ) );
+			if ( null === $r || '' !== self::failed( $r ) || empty( $r['ready'] ) ) {
+				break;   // not known: nothing is said, and a hub that is asleep is not asked twice
+			}
+			foreach ( (array) ( $r['streets'] ?? array() ) as $x ) {
+				$n = is_array( $x ) ? ( $x['customers'] ?? null ) : null;
+				if ( 'few' === $n || ( is_int( $n ) && ( 0 === $n || $n >= 5 ) ) ) {
+					$out[ (string) ( $x['street_key'] ?? '' ) . '|' . (string) ( $x['zip'] ?? '' ) ] = $n;
+				}
+			}
+		}
+		return $out;
+	}
+
 	public static function rest_area( WP_REST_Request $req ) {
 		$s   = zrp_get_settings();
 		$box = self::clean_box( $req->get_param( 'envelope' ) );
@@ -369,7 +576,7 @@ class ZRP_Plan {
 			}
 		}
 		$streets = array_slice( array_values( array_unique( $streets ) ), 0, self::MAX_STREETS );
-		$zip     = substr( preg_replace( '/[^0-9]/', '', (string) $req->get_param( 'zip' ) ), 0, 5 );
+		$zip     = ZDZ_Postcode::kept( $req->get_param( 'zip' ) );
 		if ( ! $box && ! $streets ) {
 			return self::err( 'no_area', 'Which area? A box or the streets.' );
 		}
@@ -459,6 +666,7 @@ class ZRP_Plan {
 			'holder'    => ! empty( $a['holder'] ),
 			'houses'    => $houses,
 			'segments'  => (array) ( $a['segments'] ?? array() ),
+			'gates'     => (object) self::gates_of( (array) ( $a['segments'] ?? array() ), $houses, $zip ),
 			'streets'   => (array) ( $a['streets'] ?? array() ),
 			'counts'    => (array) ( $a['counts'] ?? array() ),
 			'truncated' => ! empty( $a['truncated'] ),
@@ -505,18 +713,33 @@ class ZRP_Plan {
 			return self::err( 'too_many_streets', 'That route is on ' . count( $streets ) . ' streets, more than one route (' . self::MAX_STREETS . ' at most). Take some blocks out.' );
 		}
 		$date  = self::clean_date( $req->get_param( 'date' ) );
+		if ( null === $date && '' !== trim( (string) $req->get_param( 'date' ) ) ) {
+			// a page left open until its day went by: said, never a route made with no day on it
+			/* translators: %d: how many days ahead a plan may be */
+			return self::err( 'bad_date', sprintf( __( 'The day this route was planned for cannot be used any more (it has gone by, or is more than %d days ahead). Plan it again.', 'zorderz' ), self::MAX_AHEAD ) );
+		}
 		$hours = (string) $req->get_param( 'hours' );
 		$args  = array(
 			'source'  => 'routeplanner',
 			'walks'   => array_values( $walks ),
 			'streets' => array_values( $streets ),
-			'zip'     => substr( preg_replace( '/[^0-9]/', '', (string) $req->get_param( 'zip' ) ), 0, 5 ),
+			'zip'     => ZDZ_Postcode::kept( $req->get_param( 'zip' ) ),
 			'city'    => mb_substr( sanitize_text_field( (string) $req->get_param( 'city' ) ), 0, 60 ),
 			'for'     => mb_substr( sanitize_text_field( (string) $req->get_param( 'for' ) ), 0, 60 ),
 			'due_by'  => $date ?: '',
 			'hours'   => preg_match( '/^\d{1,2}-\d{1,2}$/', $hours ) ? $hours : '',
 			'notes'   => mb_substr( sanitize_textarea_field( (string) $req->get_param( 'notes' ) ), 0, 500 ),
 		);
+		// each walk's parking corner, length and private flag, and the road segments its loops walk: for drawing only, cleaned and
+		// checked against the map by Doorhangers
+		$meta = $req->get_param( 'walk_meta' );
+		if ( is_array( $meta ) ) {
+			$args['walk_meta'] = array_slice( array_values( $meta ), 0, self::MAX_WALKS );
+		}
+		$segs = $req->get_param( 'walk_segs' );
+		if ( is_array( $segs ) ) {
+			$args['walk_segs'] = array_slice( array_values( array_filter( $segs, 'is_numeric' ) ), 0, 400 );
+		}
 		$p = apply_filters( 'zdh_plan_preview', null, $uid, $args );
 		if ( ! is_array( $p ) ) {
 			return self::err( 'no_doorhangers', 'Doorhangers did not answer.', 502 );
@@ -535,7 +758,7 @@ class ZRP_Plan {
 			'walks'   => count( $walks ),
 			'date'    => $date,
 			'zip'     => $args['zip'],
-		), 600 );
+		), self::CHECK_SECS );
 		return rest_ensure_response( $p );
 	}
 
@@ -585,10 +808,44 @@ class ZRP_Plan {
 		foreach ( (array) $wpdb->get_results( $sql, ARRAY_A ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql is fixed SQL on self::t_sends() plus a prepare()d user_id clause
 			$u = get_userdata( (int) $r['user_id'] );
 			$a = (int) $r['assigned_uid'] ? get_userdata( (int) $r['assigned_uid'] ) : null;
-			$out[] = array( 'id' => (int) $r['id'], 'at' => (string) $r['created_at'], 'by' => $u ? (string) $u->display_name : '', 'for' => $a ? (string) $a->display_name : '',
+			$out[] = array( 'id' => (int) $r['id'], 'at' => (string) $r['created_at'], 'by' => $u ? (string) $u->display_name : '', 'by_id' => (int) $r['user_id'], 'for' => $a ? (string) $a->display_name : '',
 				'drop_id' => (int) $r['drop_id'], 'houses' => (int) $r['houses'], 'name' => (string) $r['streets'], 'date' => (string) ( $r['plan_date'] ?? '' ),
 				'hours' => (string) $r['hours'], 'kind' => (string) $r['kind'], 'weather' => (string) $r['weather'] );
 		}
-		return rest_ensure_response( array( 'sends' => $out ) );
+		return rest_ensure_response( array( 'sends' => $out, 'planned' => self::planned_there( $uid ) ) );
+	}
+
+	/**
+	 * The routes planned in Doorhangers itself (its Plan tab, the chat) and not walked yet, read through its own verb as this
+	 * person: theirs, or everyone's for the admin tier. Streets, houses, the day and who it is for, never a house. Null when
+	 * Doorhangers does not answer.
+	 */
+	public static function planned_there( $uid ) {
+		if ( ! function_exists( 'zdh_user_can_use' ) || ! zdh_user_can_use( $uid ) ) {
+			return null;
+		}
+		$r = self::ask( self::VERB_ROUTES, array( 'scope' => zrp_user_is_admin( $uid ) ? 'all' : 'mine' ) );
+		if ( null === $r || '' !== self::failed( $r ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( (array) ( $r['routes'] ?? array() ) as $rt ) {
+			if ( ! is_array( $rt ) || 'routeplanner' === (string) ( $rt['source'] ?? '' ) || 'planned' !== (string) ( $rt['status'] ?? '' ) ) {
+				continue;   // the Route Planner's own sends are listed above; a route under way is in Doorhangers already
+			}
+			$out[] = array(
+				'drop_id' => (int) ( $rt['id'] ?? 0 ),
+				'name'    => (string) ( ( $rt['name'] ?? '' ) ?: ( $rt['streets'] ?? '' ) ),
+				'houses'  => (int) ( $rt['houses'] ?? 0 ),
+				'date'    => (string) ( ( $rt['due_by'] ?? '' ) ?: ( $rt['planned_for'] ?? '' ) ),
+				'hours'   => (string) ( $rt['hours_text'] ?? '' ),
+				'for'     => (string) ( $rt['assigned_name'] ?? '' ),
+				'est_min' => (int) ( $rt['est_min'] ?? 0 ),
+			);
+			if ( count( $out ) >= 10 ) {
+				break;
+			}
+		}
+		return $out;
 	}
 }

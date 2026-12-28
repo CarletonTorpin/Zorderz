@@ -16,12 +16,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZSV_DB {
 
 	/** Schema version. Bump to trigger maybe_upgrade(). */
-	const DB_VERSION = '2.12.0';
+	const DB_VERSION = '2.17.0';
 
 	/** Table basenames (without $wpdb->prefix). */
 	const BATCHES_TABLE  = 'zdz_survey_batches';
 	const LEADS_TABLE    = 'zdz_survey_leads';
 	const MEMORY_TABLE   = 'zdz_survey_invoice_memory';
+	const FORWARDS_TABLE   = 'zdz_survey_forwards';
+	const EXCLUSIONS_TABLE = 'zdz_survey_exclusions';
 
 	/** @return string Fully-prefixed table name. */
 	public static function leads_table(): string {
@@ -41,6 +43,18 @@ class ZSV_DB {
 		return $wpdb->prefix . self::MEMORY_TABLE;
 	}
 
+	/** @return string Fully-prefixed table name: call notes and tasks passed on to a colleague (ZSV_Tasks). */
+	public static function forwards_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . self::FORWARDS_TABLE;
+	}
+
+	/** @return string Fully-prefixed table name: the people left out of surveys, and why (ZSV_Exclusions). */
+	public static function exclusions_table(): string {
+		global $wpdb;
+		return $wpdb->prefix . self::EXCLUSIONS_TABLE;
+	}
+
 	/**
 	 * Create the tables (idempotent via dbDelta). No data is ever seeded.
 	 *
@@ -49,7 +63,9 @@ class ZSV_DB {
 	 */
 	public static function install(): void {
 		global $wpdb;
-		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		if ( ! function_exists( 'dbDelta' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		}
 		$charset  = $wpdb->get_charset_collate();
 		$batches  = self::batches_table();
 		$leads    = self::leads_table();
@@ -72,6 +88,8 @@ class ZSV_DB {
 				eligible int(11) DEFAULT 0 NOT NULL,
 				leads_created int(11) DEFAULT 0 NOT NULL,
 				errors int(11) DEFAULT 0 NOT NULL,
+				lookup_failed int(11) DEFAULT 0 NOT NULL,
+				not_chosen int(11) DEFAULT 0 NOT NULL,
 				ai_review_notes text,
 				ai_summary text,
 				status varchar(50) DEFAULT 'completed' NOT NULL,
@@ -89,7 +107,7 @@ class ZSV_DB {
 				city varchar(255) DEFAULT '',
 				salesperson_name varchar(255) DEFAULT '',
 				salesperson_code varchar(16) DEFAULT '',
-				total_amount decimal(10,2) DEFAULT 0,
+				total_amount decimal(15,2) DEFAULT 0,
 				pipeline varchar(255) DEFAULT '',
 				lead_name varchar(500) DEFAULT '',
 				work_description text,
@@ -108,6 +126,12 @@ class ZSV_DB {
 				review_date datetime DEFAULT NULL,
 				review_snippet text DEFAULT NULL,
 				review_checked_at datetime DEFAULT NULL,
+				invoice_refs varchar(255) DEFAULT '' NOT NULL,
+				job_count int(11) DEFAULT 1 NOT NULL,
+				picked tinyint(1) DEFAULT 0 NOT NULL,
+				unscreened tinyint(1) DEFAULT 0 NOT NULL,
+				work_phrase varchar(190) DEFAULT '' NOT NULL,
+				escalated_at datetime DEFAULT NULL,
 				created_at datetime DEFAULT CURRENT_TIMESTAMP NOT NULL,
 				PRIMARY KEY  (id),
 				KEY batch_id (batch_id),
@@ -133,106 +157,75 @@ class ZSV_DB {
 			) {$charset};"
 		);
 
-		self::migrate_operator_columns();
+		// What was passed on to a colleague. `press` is the mark of one press of a button (or of one automatic task): a
+		// request that arrives twice finds its own row.
+		$forwards = self::forwards_table();
+		dbDelta(
+			"CREATE TABLE {$forwards} (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				lead_id bigint(20) unsigned NOT NULL,
+				sender_id bigint(20) unsigned DEFAULT 0 NOT NULL,
+				recipient_id bigint(20) unsigned NOT NULL,
+				message_text text NOT NULL,
+				is_full_note tinyint(1) DEFAULT 0 NOT NULL,
+				is_task tinyint(1) DEFAULT 0 NOT NULL,
+				is_auto tinyint(1) DEFAULT 0 NOT NULL,
+				task_status varchar(20) DEFAULT NULL,
+				press varchar(64) DEFAULT NULL,
+				created_at datetime DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				completed_at datetime DEFAULT NULL,
+				completed_by bigint(20) unsigned DEFAULT 0 NOT NULL,
+				completed_note text DEFAULT NULL,
+				PRIMARY KEY  (id),
+				UNIQUE KEY press (press),
+				KEY lead_id (lead_id),
+				KEY recipient_open (recipient_id, task_status)
+			) {$charset};"
+		);
+
+		// Who is left out of surveys, and why: also somebody who never had a follow-up.
+		$exclusions = self::exclusions_table();
+		dbDelta(
+			"CREATE TABLE {$exclusions} (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				email varchar(255) DEFAULT '' NOT NULL,
+				customer_name varchar(255) DEFAULT '' NOT NULL,
+				reason text NOT NULL,
+				permanent tinyint(1) DEFAULT 1 NOT NULL,
+				lead_id bigint(20) unsigned DEFAULT 0 NOT NULL,
+				user_id bigint(20) unsigned DEFAULT 0 NOT NULL,
+				created_at datetime DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				PRIMARY KEY  (id),
+				KEY email (email(100))
+			) {$charset};"
+		);
+
+		// "No e-mail" is remembered for good, and only on the billing system's own word. A site that had 2.1 or older
+		// remembered it on less, so what it kept is forgotten once.
+		if ( version_compare( (string) get_option( 'zsv_db_version', '' ), '2.15.0', '<' ) ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$memory} WHERE disposition = %s", 'no_email' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $memory is $wpdb->prefix plus a fixed table name.
+		}
+
 		update_option( 'zsv_db_version', self::DB_VERSION, false );
 	}
 
 	/**
-	 * Self-heal: run install()/migrations when the stored version is behind.
+	 * Self-heal: run install() when the stored version is behind.
 	 * Called on plugins_loaded so a folder-overwrite upgrade (which never fires
 	 * activation) still lands the schema.
 	 */
 	public static function maybe_upgrade(): void {
-		if ( get_option( 'zsv_db_version' ) === self::DB_VERSION ) {
-			// Even on a matching version, the column migration is cheap + idempotent
-			// and covers a table whose columns still carry older names.
-			self::migrate_operator_columns();
-			return;
+		if ( get_option( 'zsv_db_version' ) !== self::DB_VERSION ) {
+			self::install();
 		}
-		self::install();
 	}
 
-	/**
-	 * OPERATOR AND CRM COLUMN MIGRATION.
-	 *
-	 * An install whose `zdz_survey_leads` table came from an earlier schema can carry
-	 * older column names: the CRM columns listed below, and any operator columns an
-	 * add-on names on the `zsv_legacy_operator_column_renames` filter. This renames
-	 * them to `crm_*` and `operator_notes` / `operator_status`, preserving data.
-	 *
-	 * Guarded by the `zsv_operator_cols_migrated` option so it runs once. On a fresh
-	 * install, install() already created the current columns, so every branch no-ops.
-	 * On an upgrade it ALTERs in place (CHANGE COLUMN preserves data); where an older
-	 * and a current column somehow coexist it COPIES then DROPs the older one, so no
-	 * data is lost either way.
-	 */
-	public static function migrate_operator_columns(): void {
-		if ( get_option( 'zsv_operator_cols_migrated' ) === 'yes' ) {
-			return;
-		}
-		global $wpdb;
-		$leads = self::leads_table();
-
-		// Table not present yet (fresh install mid-boot) — nothing to migrate.
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $leads ) ) !== $leads ) {
-			return;
-		}
-
-		// Map of older column => current column + its definition. The operator_* columns
-		// are the migration target (install() already creates them); an add-on may name
-		// more older columns on the filter below, shaped exactly like these entries.
-		$renames = array(
-			'nutshell_lead_id'    => array( 'to' => 'crm_lead_id',    'def' => "VARCHAR(100) DEFAULT NULL" ),
-			'nutshell_contact_id' => array( 'to' => 'crm_contact_id', 'def' => "VARCHAR(100) DEFAULT NULL" ),
-			'nutshell_status'     => array( 'to' => 'crm_status',     'def' => "VARCHAR(100) DEFAULT NULL" ),
-			'nutshell_synced_at'  => array( 'to' => 'crm_synced_at',  'def' => 'DATETIME DEFAULT NULL' ),
-			// an older single-column form of the salesperson code.
-			'salesperson_initials' => array( 'to' => 'salesperson_code', 'def' => "VARCHAR(16) DEFAULT NULL" ),
-		);
-
-		/**
-		 * More older operator-column renames, supplied by an add-on. Every target is one of
-		 * the current operator_* columns. Core ships none.
-		 * Shape: array( 'older_col' => array( 'to' => 'current_col', 'def' => '<column def>' ) ).
-		 */
-		$more_renames = apply_filters( 'zsv_legacy_operator_column_renames', array() );
-		if ( is_array( $more_renames ) && ! empty( $more_renames ) ) {
-			$renames = array_merge( $renames, $more_renames );
-		}
-
-		foreach ( $renames as $old => $spec ) {
-			// Defence-in-depth: column names interpolate into DDL, so admit only valid
-			// identifiers and well-formed specs (a malformed filter entry is skipped, not run).
-			if ( ! is_array( $spec ) || empty( $spec['to'] ) || empty( $spec['def'] )
-				|| ! preg_match( '/^[A-Za-z0-9_]+$/', (string) $old )
-				|| ! preg_match( '/^[A-Za-z0-9_]+$/', (string) $spec['to'] ) ) {
-				continue;
-			}
-			$new     = $spec['to'];
-			$has_old = ! empty( $wpdb->get_results( "SHOW COLUMNS FROM {$leads} LIKE '{$old}'" ) );
-			$has_new = ! empty( $wpdb->get_results( "SHOW COLUMNS FROM {$leads} LIKE '{$new}'" ) );
-
-			if ( $has_old && ! $has_new ) {
-				// Clean rename, preserves data in place.
-				$wpdb->query( "ALTER TABLE {$leads} CHANGE COLUMN `{$old}` `{$new}` {$spec['def']}" );
-				error_log( "Zorderz Surveys: migrated column {$old} -> {$new}." );
-			} elseif ( $has_old && $has_new ) {
-				// Both exist — copy the older column's values into the current column where
-				// the current one is empty, then drop the older column.
-				$wpdb->query( "UPDATE {$leads} SET `{$new}` = `{$old}` WHERE (`{$new}` IS NULL OR `{$new}` = '') AND `{$old}` IS NOT NULL" );
-				$wpdb->query( "ALTER TABLE {$leads} DROP COLUMN `{$old}`" );
-				error_log( "Zorderz Surveys: copied {$old} into {$new} and dropped the older column." );
-			}
-			// has_new only, or neither: nothing to do.
-		}
-
-		update_option( 'zsv_operator_cols_migrated', 'yes', false );
-	}
+	/** Outcomes that belong to one batch and say nothing about the invoice: never remembered against it. */
+	const NOT_REMEMBERED = array( 'lookup_failed', 'duplicate_customer', 'capacity_cap', 'not_chosen' );
 
 	/**
 	 * Fire a disposition. NOTHING is silent: every drop/skip/close/refusal in this
-	 * module routes through here so the Core Flow service can consume the same event
-	 * (`zdz_flow_disposition`). Also persisted to invoice memory when an invoice id
+	 * module routes through here and fires one event (`zdz_flow_disposition`). Also persisted to invoice memory when an invoice id
 	 * is present, so "which customers did we decline to survey, and why" is a query.
 	 *
 	 * @param string $code    Disposition code (e.g. excluded_company, source_unavailable).
@@ -242,14 +235,34 @@ class ZSV_DB {
 		$context = array_merge( array( 'code' => $code, 'app' => 'surveys' ), $context );
 
 		/**
-		 * Fires for every Surveys disposition. The future Core Flow service subscribes
-		 * here to write the disposition ledger.
+		 * Fires for every Surveys disposition, for whoever keeps a ledger of them.
 		 */
 		do_action( 'zdz_flow_disposition', $code, $context, get_current_user_id() );
 
-		if ( ! empty( $context['invoice_id'] ) ) {
+		if ( ! empty( $context['invoice_id'] ) && ! in_array( $code, self::NOT_REMEMBERED, true ) ) {
 			self::remember_invoice( (int) $context['invoice_id'], $code, (string) ( $context['batch_tag'] ?? '' ) );
 		}
+	}
+
+	/**
+	 * What is remembered about these invoices: invoice id => disposition. An invoice nothing is remembered about is left
+	 * out; when the memory cannot be read nothing is, and each is looked at again.
+	 *
+	 * @param int[] $invoice_ids
+	 * @return array<int,string>
+	 */
+	public static function known_dispositions( array $invoice_ids ): array {
+		global $wpdb;
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $invoice_ids ), static function ( $id ) { return $id > 0; } ) ) );
+		$t   = self::memory_table();
+		$out = array();
+		foreach ( array_chunk( $ids, 500 ) as $some ) {
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT invoice_id, disposition FROM {$t} WHERE invoice_id IN (" . implode( ',', array_fill( 0, count( $some ), '%d' ) ) . ')', $some ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- $t is $wpdb->prefix plus a fixed table name; one %d for each id handed to prepare().
+			foreach ( (array) $rows as $r ) {
+				$out[ (int) $r['invoice_id'] ] = (string) $r['disposition'];
+			}
+		}
+		return $out;
 	}
 
 	/**

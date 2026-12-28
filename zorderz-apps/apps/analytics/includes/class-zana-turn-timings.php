@@ -4,11 +4,14 @@
  *
  * One row per turn in wp_zana_turn_timings: when it was asked, what KIND of turn it was (a route's name — hours, page,
  * mail_search, roles… — or the model's category), how it ended (ok, refused, failed), how it was answered (route,
- * model, model+charts), the total and model milliseconds, the model's name and what the call cost. Labels and timings
+ * model, model+charts; model+copy, +live or +mixed when it had a date range's figures from the site's copy of the billing
+ * system, read live, or both), the total and model milliseconds, the model's name and what the call cost. Labels and timings
  * only: never the question or the answer, never who asked. Rows older than RETAIN_DAYS are removed once a day.
  *
  * Zorderz → Settings shows the last seven days by kind (count, median and slowest-tenth time, failures, asked again
  * within five minutes) to an administrator; GET {ns}/analytics/timings returns the same, and ?format=csv the rows.
+ *
+ * plan+charts, plan+records and plan+both: the quick model named what to read first (ZANA_Turn_Planner).
  *
  * @package Zorderz\Analytics
  */
@@ -45,14 +48,14 @@ class ZANA_Turn_Timings {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		$t = self::table();
 		dbDelta( "CREATE TABLE {$t} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			session_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			session_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			asked_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
 			kind VARCHAR(40) NOT NULL DEFAULT '',
 			status VARCHAR(16) NOT NULL DEFAULT 'ok',
 			how VARCHAR(16) NOT NULL DEFAULT '',
-			total_ms INT UNSIGNED NULL,
-			model_ms INT UNSIGNED NULL,
+			total_ms INT(10) UNSIGNED NULL,
+			model_ms INT(10) UNSIGNED NULL,
 			model VARCHAR(80) NOT NULL DEFAULT '',
 			usd DECIMAL(10,4) NOT NULL DEFAULT 0,
 			cut_off TINYINT(1) NOT NULL DEFAULT 0,
@@ -209,10 +212,7 @@ class ZANA_Turn_Timings {
 				isset( $re[ (int) $r['id'] ] ) ? 1 : 0,
 			);
 			$out .= implode( ',', array_map( function ( $c ) {
-				$c = (string) $c;
-				if ( preg_match( '/^[=+\-@]/', $c ) ) {
-					$c = "'" . $c;   // never a formula in a spreadsheet
-				}
+				$c = ZDZ_Csv::cell( $c );   // never a formula in a spreadsheet
 				return preg_match( '/[",\n]/', $c ) ? '"' . str_replace( '"', '""', $c ) . '"' : $c;
 			}, $cells ) ) . "\n";
 		}

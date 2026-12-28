@@ -19,8 +19,10 @@ class Audit:
         if "question" in fields:
             q = fields.pop("question") or ""
             fields["q_len"] = len(q)
-            fields["q_hash"] = hashlib.sha256(q.encode()).hexdigest()[:12]
+            fields["q_hash"] = hashlib.sha256(q.encode("utf-8", "backslashreplace")).hexdigest()[:12]
         line = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        # text that is not valid (half a surrogate pair in an op or an id) is written as escapes, never left out
+        line = line.encode("utf-8", "backslashreplace").decode("utf-8")
         with self.lock:
             new = not self.path.exists()
             with open(self.path, "a", encoding="utf-8") as f:

@@ -1,13 +1,11 @@
 <?php
 /**
- * Zdz_Flow — the app-local, Flow-shaped work-item WRITER and reader.
+ * Zdz_Flow — the work-item WRITER and reader.
  *
- * The jobs app owns this substrate for now; it is shaped exactly like a Core Flow service
- * would be, so moving it to Core is a move, not a redesign. It is the SOLE writer of
- * a work item's `state` (INV-A): state is a materialized view of an append-only transition log,
+ * It is the SOLE writer of a work item's `state` (INV-A): state is a materialized view of an append-only transition log,
  * written only by create() (the genesis) and transition() (every step thereafter).
  *
- * Load-bearing guarantees (all preserved from the Flow design):
+ * Load-bearing guarantees:
  *   - INV-A  no state without a transition — enforced in code here (state is written only inside
  *            create() and transition(), each paired atomically with its log row).
  *   - INV-B  no exit without a disposition — disposition() writes the ledger row (idempotent).
@@ -17,15 +15,13 @@
  *   - events carry `visibility` (internal | staff | customer) on the envelope, and the outbox row
  *            is written IN the transition's transaction (no event without a committed transition).
  *
- * The substrate ships EMPTY: it registers no flow definition and no ref namespace. Apps supply
+ * It registers no flow definition and no ref namespace of its own. Apps supply
  * flow definitions (via the `zdz_flow_definitions` filter or the wp_zdz_flow_definitions table),
  * guards (via `zdz_flow_guards`), the human_code template (via `zdz_flow_human_code_template`), and
  * a derivation rule for derived-status work types (via `zdz_flow_derive_state`). With no definition
  * registered, transition() runs in a permissive, definition-less mode that still enforces INV-A,
  * optimistic concurrency, idempotency, the append-only log and the outbox — it simply does not
  * validate against a state machine there is none of.
- *
- * Promotion path: move this file (and its siblings) to `zorderz/inc/` unchanged.
  *
  * @package Zorderz\Jobs\Flow
  */
@@ -52,7 +48,7 @@ if ( ! class_exists( 'Zdz_Flow' ) ) {
 		 * =================================================================== */
 
 		/**
-		 * Create a work item. Idempotent on (tenant, work_type, natural_key): a second minter for
+		 * Create a work item. Idempotent on (tenant_id, work_type, natural_key): a second minter for
 		 * the same natural_key is a no-op that returns the EXISTING id, not an error.
 		 *
 		 * $args:
@@ -70,6 +66,7 @@ if ( ! class_exists( 'Zdz_Flow' ) ) {
 		 *   reason           (string)            genesis reason.
 		 *   refs             (array)             initial refs [ [system,entity,external_id,meta], … ].
 		 *   idempotency_key  (string)            genesis idempotency key (else derived).
+		 *   id               (string)            the id it gets, where the caller had to write it down first (else a new one).
 		 *
 		 * @return string the work_item_id (ULID), or '' on invalid input / write failure.
 		 *
@@ -106,7 +103,7 @@ if ( ! class_exists( 'Zdz_Flow' ) ) {
 			$initial      = ( '' !== $initial ) ? $initial : 'new';
 			$flow_version = $def ? (int) ( $def['version'] ?? 0 ) : (int) ( $args['flow_version'] ?? 0 );
 
-			$id        = Zdz_Ulid::generate();
+			$id        = Zdz_Ulid::is_valid( $args['id'] ?? '' ) ? (string) $args['id'] : Zdz_Ulid::generate();
 			$parent_id = ( isset( $args['parent_id'] ) && Zdz_Ulid::is_valid( $args['parent_id'] ) ) ? (string) $args['parent_id'] : null;
 			$root_id   = self::resolve_root( $id, $parent_id, $args['root_id'] ?? null );
 			$human     = self::resolve_human_code( $work_type, $args );
@@ -665,17 +662,17 @@ if ( ! class_exists( 'Zdz_Flow' ) ) {
 		}
 
 		/**
-		 * Render a display-only human code from a tenant template. NEVER parsed, NEVER a key.
+		 * Render a display-only human code from the business's template. NEVER parsed, NEVER a key.
 		 * Tokens: {YYYY} {YY} {MM} {DD} are built-in; every other {token} comes from $ctx (which
-		 * wins over the built-ins). Unknown tokens render as empty. Capped to 64 chars.
+		 * wins over the built-ins). Unknown tokens render as empty. Capped to 64 chars. The day is the site's own: a
+		 * number made on the evening of December 31 is not next year's.
 		 */
 		public static function human_code( string $template, array $ctx ): string {
-			$now     = current_time( 'timestamp', true );
 			$builtin = array(
-				'YYYY' => gmdate( 'Y', $now ),
-				'YY'   => gmdate( 'y', $now ),
-				'MM'   => gmdate( 'm', $now ),
-				'DD'   => gmdate( 'd', $now ),
+				'YYYY' => current_time( 'Y' ),
+				'YY'   => current_time( 'y' ),
+				'MM'   => current_time( 'm' ),
+				'DD'   => current_time( 'd' ),
 			);
 			$vars = $builtin;
 			foreach ( $ctx as $k => $v ) {
@@ -1013,7 +1010,7 @@ if ( ! class_exists( 'Zdz_Flow' ) ) {
 			return $id;
 		}
 
-		/** Resolve the display code: an explicit value wins; else render the tenant template. */
+		/** Resolve the display code: an explicit value wins; else render the business's template. */
 		private static function resolve_human_code( string $work_type, array $args ): string {
 			if ( isset( $args['human_code'] ) && '' !== (string) $args['human_code'] ) {
 				return substr( (string) $args['human_code'], 0, 64 );

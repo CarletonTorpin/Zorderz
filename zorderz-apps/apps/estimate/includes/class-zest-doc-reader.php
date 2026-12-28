@@ -35,6 +35,12 @@ class ZEST_Doc_Reader {
 
 	public static function init(): void {
 		add_filter( 'zdz_fb_document_for_viewer', array( __CLASS__, 'for_viewer' ), 10, 3 );
+		add_filter( 'zdz_fb_documents_readable', array( __CLASS__, 'readable' ) );
+	}
+
+	/** Is there a billing system to read a document from? Asked before a number is offered as something to open. */
+	public static function readable(): bool {
+		return ZEST_Billing_Doc::available();
 	}
 
 	public static function for_viewer( $result = null, $number = '', $args = array() ) {
@@ -42,8 +48,9 @@ class ZEST_Doc_Reader {
 			return $result;   // another provider answered first
 		}
 		$args   = is_array( $args ) ? $args : array();
-		$number = ltrim( (string) preg_replace( '/\D/', '', (string) $number ), '0' );
-		if ( '' === $number || strlen( $number ) > 12 ) {
+		$number = ZDZ_Doc_Number::bare( $number );
+		$number = ctype_digit( $number ) ? ltrim( $number, '0' ) : $number;
+		if ( '' === $number ) {
 			return array( 'ok' => false, 'why' => 'bad_number' );
 		}
 		$uid = (int) ( $args['as_user'] ?? 0 );
@@ -193,8 +200,8 @@ class ZEST_Doc_Reader {
 			);
 		}
 		$total    = self::money( $doc['amount'] ?? null );
-		$discount = self::money( $doc['discount_total'] ?? null );
-		$tax      = null !== $total ? round( $total - $sub + (float) $discount, 2 ) : null;
+		$discount = abs( (float) self::money( $doc['discount_total'] ?? null ) );   // said there as an amount below zero
+		$tax      = null !== $total ? round( $total - $sub + $discount, 2 ) : null;
 		$totals   = $money ? array( 'subtotal' => round( $sub, 2 ), 'discount' => $discount ?: null, 'tax' => ( null !== $tax && abs( $tax ) < 0.005 ) ? 0.0 : $tax, 'total' => $total ) : null;
 		if ( $money && 'invoice' === $kind ) {
 			$totals['paid'] = self::money( $doc['paid'] ?? null );

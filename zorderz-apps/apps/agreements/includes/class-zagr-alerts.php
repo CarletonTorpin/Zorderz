@@ -1,7 +1,7 @@
 <?php
 /**
- * ZAGR_Alerts - four notices to staff through the platform's alert router (ZDZ_Alert_Router). [CORE mechanism; the words
- * are in ZAGR_Strings]
+ * ZAGR_Alerts - four notices to staff through the platform's alert router (ZDZ_Alert_Router). The words are in
+ * ZAGR_Strings.
  *
  * The go sign to order is "agreement signed + cancellation period closed" (status_for's ok_to_order); these tell staff
  * when it moves:
@@ -229,15 +229,14 @@ class ZAGR_Alerts {
 				break;
 			}
 		}
-		$n = ltrim( trim( $n ), '#' );
-		return preg_match( '/^[A-Za-z0-9-]{1,20}$/', $n ) ? $n : '';
+		return ZDZ_Doc_Number::bare( $n );
 	}
 
-	/** The deposit the customer signed for, in cents (the last signed change order's, if any; else the agreement's). */
+	/** What the customer owes on signing, in cents: the deposit (the last signed change order's, if any; else the agreement's), or their first payments. */
 	public static function deposit_cents( array $row ): int {
 		$c = ZAGR_Store::last_signed_change( (int) $row['id'] );
 		$s = $c ? ( json_decode( (string) $c['schedule_json'], true ) ?: array() ) : ZAGR_Store::schedule( $row );
-		return max( 0, (int) ( $s['deposit_cents'] ?? 0 ) );
+		return ZAGR_Document::due_on_signing( is_array( $s ) ? $s : array() );
 	}
 
 	/** @return array{title:string,message:string} */

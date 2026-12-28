@@ -143,7 +143,7 @@ class ZTER_Rules {
 		$kinds = array_keys( $kinds );
 		list( $zips, $bad ) = ZTER_DB::parse_zips( is_array( $r['zips'] ?? null ) ? array_filter( $r['zips'], 'is_scalar' ) : ( is_scalar( $r['zips'] ?? '' ) ? (string) ( $r['zips'] ?? '' ) : '' ) );
 		if ( $strict && $bad ) {
-			return new WP_Error( 'zter_rule', sprintf( __( 'These are not ZIP codes: %s.', 'zorderz' ), implode( ', ', $bad ) ) );
+			return new WP_Error( 'zter_rule', sprintf( ZTER_Area::words( __( 'These are not ZIP codes: %s.', 'zorderz' ) ), implode( ', ', $bad ) ) );
 		}
 		$who_in       = is_scalar( $r['who'] ?? '' ) ? (string) ( $r['who'] ?? '' ) : '';
 		$who          = in_array( $who_in, self::WHO, true ) ? $who_in : 'default';
@@ -165,7 +165,7 @@ class ZTER_Rules {
 			$need_can = true; // "anyone who can" is the check itself
 		}
 		if ( 'install' === $stage ) {
-			// a named installer may hand the rest of the work on; the rest goes down the won-jobs rules below it (who
+			// a named person may hand the rest of the work on; the rest goes down the won-job rules below it (who
 			// can install it, in its service area)
 		} else {
 			$seller_first = false;
@@ -417,7 +417,7 @@ class ZTER_Rules {
 			return 'Everything else → ' . $target;
 		}
 		if ( 'refer' === $rule['who'] ) {
-			return 'If the ZIP is outside every service area of the work (Zones) → ' . $target;
+			return ZTER_Area::words( 'If the ZIP is outside every service area of the work (Zones) → ' ) . $target;
 		}
 		$verb = 'install' === $stage ? 'install or repair' : 'sell';
 		$c    = array();
@@ -432,14 +432,14 @@ class ZTER_Rules {
 			$c[] = 'the work is unknown or only says "repair"';
 		}
 		if ( $rule['zips'] ) {
-			$z   = $rule['zips'];
-			$c[] = 'the ZIP is ' . ( count( $z ) <= 6 ? self::join_or( $z ) : implode( ', ', array_slice( $z, 0, 5 ) ) . ' or ' . ( count( $z ) - 5 ) . ' more' );
+			$z   = array_map( array( 'ZTER_Area', 'show' ), $rule['zips'] );
+			$c[] = ZTER_Area::words( 'the ZIP is ' ) . ( count( $z ) <= 6 ? self::join_or( $z ) : implode( ', ', array_slice( $z, 0, 5 ) ) . ' or ' . ( count( $z ) - 5 ) . ' more' );
 		}
 		if ( $rule['in_area'] ) {
-			$c[] = 'the ZIP is inside the service area of the work';
+			$c[] = ZTER_Area::words( 'the ZIP is inside the service area of the work' );
 		}
 		if ( 'territory' === $rule['who'] ) {
-			$c[] = 'the ZIP is in someone\'s territory';
+			$c[] = ZTER_Area::words( 'the ZIP is in someone\'s territory' );
 		}
 		if ( 'anyone' === $rule['who'] ) {
 			$c[] = 'anyone can ' . $verb . ' every item on it (Team Roles)';
@@ -462,7 +462,7 @@ class ZTER_Rules {
 			return 'send for a referral (the referral list); ' . ( 'install' === self::stage( $stage ) ? 'no suggestion' : 'keep the asking app\'s own pick' );
 		}
 		if ( 'person' === $rule['who'] ) {
-			return self::person_words( $rule['person'] ) . ( $rule['with_rest'] ? ( 'install' === self::stage( $stage ) ? ', and a second installer for the rest of the work' : ', and the best person for the rest of the work too' ) : '' );
+			return self::person_words( $rule['person'] ) . ( $rule['with_rest'] ? ( 'install' === self::stage( $stage ) ? ', and a second person for the rest of the work' : ', and the best person for the rest of the work too' ) : '' );
 		}
 		return 'install' === self::stage( $stage ) ? 'no suggestion' : 'keep the asking app\'s own pick';
 	}
@@ -642,12 +642,12 @@ class ZTER_Rules {
 					$trail[] = $no . ': every line says what the work is.';
 					continue;
 				}
-				if ( $rule['zips'] && ! in_array( $zip, $rule['zips'], true ) ) {
+				if ( $rule['zips'] && ! ZTER_Area::in_list( $zip, $rule['zips'] ) ) {
 					$trail[] = $no . ': the ZIP ' . ( '' === $zip ? '(none)' : $zip ) . ' is not one of its ZIPs.';
 					continue;
 				}
 				// A rule hands the rest on only at the top (the rest's own evaluation never hands on
-				// again); at a won job its service area is that of its own items (the rest is the next installer's)
+				// again); at a won job its service area is that of its own items (the rest is the next person's)
 				$hands = $rule['with_rest'] && empty( $job['no_rest'] );
 				$area  = ( $hands && 'install' === $stage && $rule['kinds'] ) ? array_values( array_intersect( $kinds, $rule['kinds'] ) ) : $kinds;
 				if ( $rule['in_area'] && ! self::in_service_area( $zip, $area ) ) {
@@ -696,7 +696,7 @@ class ZTER_Rules {
 				if ( in_array( (int) $u, $skip, true ) ) {
 					continue;
 				}
-				// never a person at a ZIP inside one of their no-go zones (a job with no US ZIP too, when a zone says)
+				// never a person at a ZIP inside one of their no-go zones (a job with no ZIP too, when a zone says)
 				if ( ZTER_Zones::excluded( (int) $u, $zip ) ) {
 					$left[] = (int) $u;
 					continue;
@@ -709,7 +709,7 @@ class ZTER_Rules {
 			}
 			if ( $left ) {
 				// named for the admin tier; ZTER_REST::shape_row says only "an admin-only setting" to anyone else
-				$trail[] = $no . ': ' . self::who_list( $left ) . ' ' . ( 1 === count( $left ) ? 'is' : 'are' ) . ' not given work ' . ( '' === $zip ? 'without a US ZIP' : 'in ' . $zip ) . ' ' . self::NOGO_MARK . '.';
+				$trail[] = $no . ': ' . self::who_list( $left ) . ' ' . ( 1 === count( $left ) ? 'is' : 'are' ) . ' not given work ' . ( '' === $zip ? 'without a ZIP' : 'in ' . $zip ) . ' ' . self::NOGO_MARK . '.';
 			}
 			if ( ! $ok ) {
 				if ( 'anyone' === $rule['who'] && ! $left ) {
@@ -781,20 +781,20 @@ class ZTER_Rules {
 			if ( $rule['with_rest'] && empty( $job['no_rest'] ) ) {
 				$rest = array_values( array_diff( $kinds, $rule['kinds'] ) );
 				$res['own_kinds'] = array_values( array_intersect( $kinds, $rule['kinds'] ) );
-				// a won job hands on only work that is named: an unnamed line is no installer's to guess
+				// a won job hands on only work that is named: an unnamed line is nobody's to guess
 				if ( $rest || ( 'known' !== $state && 'install' !== $stage ) ) {
 					$sub  = array( 'kinds' => $rest, 'work' => array_intersect_key( $job['work'], array_flip( $rest ) ), 'kind_state' => $rest ? $state : ( 'known' === $state ? 'none' : $state ) ) + $job;
 					$sub['kinds'] = $rest;
 					if ( 'install' === $stage ) {
 						// the rest goes to someone else if anyone can take it (else the first person
-						// does it all: one installer), and its evaluation never hands on a second time
+						// does it all: one person), and its evaluation never hands on a second time
 						$sub['no_rest'] = true;
 						$sub['exclude'] = array( $pick );
 						$two = self::evaluate( $sub, $book, $rules, $stage, $i + 1 );
 						if ( (int) $two['chosen_user_id'] <= 0 ) {
 							$solo = self::evaluate( array( 'exclude' => array() ) + $sub, $book, $rules, $stage, $i + 1 );
 							if ( (int) $solo['chosen_user_id'] === $pick ) {
-								$two = $solo; // only the first person can do the rest too: one installer for the whole job
+								$two = $solo; // only the first person can do the rest too: one person for the whole job
 							}
 						}
 					} else {
@@ -803,7 +803,7 @@ class ZTER_Rules {
 					$res['trail'] = array_merge( $res['trail'], array( 'The rest of the work (' . ( $rest ? $labels( $rest ) : 'the lines that do not say' ) . '):' ), $two['trail'] );
 					$res['candidates'] = array_merge( $res['candidates'], $two['candidates'] );
 					$sid = (int) $two['chosen_user_id'];
-					// a won job's second installer is a person or nobody: "no suggestion" for the rest is not a second person;
+					// a won job's second name is a person or nobody: "no suggestion" for the rest is not a second person;
 					// named work nobody can take stays open (rest_open), never quietly folded into the first person's
 					if ( 'install' === $stage && $rest && $sid <= 0 ) {
 						$res['rest_open'] = $rest;
@@ -817,7 +817,7 @@ class ZTER_Rules {
 			return $res;
 		}
 		$trail[] = 'install' === $stage ? 'No rule decided; no suggestion.' : 'No rule decided; keep the asking app\'s own pick.';
-		return array( 'rule_id' => '', 'rule_version' => (int) $rules['version'], 'rule_no' => 0, 'live' => false, 'chosen_user_id' => 0, 'use_default' => true, 'candidates' => $cands, 'trail' => $trail, 'team_roles' => $tr, 'second' => null, 'able' => array(), 'refer' => false );
+		return array( 'rule_id' => '', 'rule_version' => (int) $rules['version'], 'rule_no' => 0, 'live' => false, 'chosen_user_id' => 0, 'use_default' => true, 'candidates' => $cands, 'trail' => array_map( array( 'ZTER_Area', 'words' ), $trail ), 'team_roles' => $tr, 'second' => null, 'able' => array(), 'refer' => false );
 	}
 
 	private static function result( $rules, $i, $uid, $use_default, $cands, $trail, $tr ) {
@@ -825,7 +825,7 @@ class ZTER_Rules {
 		$no   = isset( $rule['_no'] ) ? (int) $rule['_no'] : $i + 1;
 		return array(
 			'rule_id' => $rule['id'], 'rule_version' => (int) $rules['version'], 'rule_no' => $no, 'live' => ! empty( $rule['live'] ),
-			'chosen_user_id' => (int) $uid, 'use_default' => (bool) $use_default, 'candidates' => $cands, 'trail' => $trail, 'team_roles' => $tr,
+			'chosen_user_id' => (int) $uid, 'use_default' => (bool) $use_default, 'candidates' => $cands, 'trail' => array_map( array( 'ZTER_Area', 'words' ), $trail ), 'team_roles' => $tr,
 			'second' => null, 'able' => array(), 'refer' => false,
 		);
 	}
@@ -833,7 +833,7 @@ class ZTER_Rules {
 	private static function who_list( array $uids ) {
 		$ini = array();
 		foreach ( $uids as $u ) {
-			$ini[] = zter_initials( $u ) ?: '#' . (int) $u;
+			$ini[] = zter_short( $u );
 		}
 		return implode( ', ', $ini );
 	}
@@ -859,12 +859,13 @@ class ZTER_Rules {
 
 	/** The job as the rules read it, from what the asker sent. */
 	private static function job_from( array $in ) {
-		$zip  = ZTER_DB::clean_zip( is_scalar( $in['zip'] ?? '' ) ? (string) ( $in['zip'] ?? '' ) : '' );
+		$at   = static function ( $k ) use ( $in ) { return is_scalar( $in[ $k ] ?? '' ) ? (string) ( $in[ $k ] ?? '' ) : ''; };
+		$zip  = ZTER_Area::of_job( $at( 'zip' ), $at( 'city' ) );
 		$from = '' !== $zip ? 'customer' : '';
 		$ref  = substr( is_scalar( $in['reference'] ?? '' ) ? (string) ( $in['reference'] ?? '' ) : '', 0, 120 );
-		if ( '' === $zip && preg_match( '/^\s*(\d{5})(?!\d)/', $ref, $m ) && '00000' !== $m[1] ) {
-			$zip  = $m[1];
-			$from = 'reference';
+		if ( '' === $zip ) {
+			$zip  = ZTER_Area::of_reference( $ref );
+			$from = '' !== $zip ? 'reference' : '';
 		}
 		$lines = is_array( $in['lines'] ?? null ) ? array_slice( array_values( $in['lines'] ), 0, ZTER_Verbs::MAX_LINES ) : array();
 		$k     = ZTER_Kinds::classify( $lines );
@@ -887,8 +888,8 @@ class ZTER_Rules {
 	 * $in: zip, reference, lines[], default_initials, test, label, asker_id, dry, key (the caller's name for this job,
 	 * so the same job asked again gets the same decision), pairs (the asker can write two people: "AB & CD"),
 	 * seller_user_id (install: the job's salesperson, for "the salesperson first"), stage.
-	 * The ZIP comes from `zip`, or else the first five digits of `reference` ("10001-Example"), so the answer does not
-	 * depend on the order the asking app fills the customer's ZIP in.
+	 * The ZIP comes from `zip`, or else from the beginning of `reference` ("10001-Example"), so the answer does not depend on
+	 * the order the asking app fills the customer's ZIP in. Where areas are places it comes from `city`.
 	 *
 	 * The answer: initials, name, user_id, decision_id, mode, people[]. In shadow, `initials` is the default that was
 	 * passed in (or '' when none was): the caller keeps doing what it does today. A two-person answer goes only to an
@@ -904,7 +905,7 @@ class ZTER_Rules {
 		$dry     = ! empty( $in['dry'] );
 		$label   = substr( is_scalar( $in['label'] ?? '' ) ? (string) ( $in['label'] ?? '' ) : '', 0, 80 );
 		$test    = ! empty( $in['test'] );
-		$pairs   = ! empty( $in['pairs'] ); // the asker can show two people (a stub's two sellers, a won job's two installers)
+		$pairs   = ! empty( $in['pairs'] ); // the asker can show two people (a stub's two sellers, a won job's two people)
 		$stub    = substr( is_scalar( $in['key'] ?? '' ) ? (string) ( $in['key'] ?? '' ) : '', 0, 64 );
 		$rules   = self::get( $stage );
 		$text    = $job['text'];
@@ -927,7 +928,7 @@ class ZTER_Rules {
 					$lr = array_values( array_filter( $rules['rows'], function ( $r ) { return ! empty( $r['live'] ); } ) );
 					$lv = self::evaluate( $job, $test ? 'test' : 'live', array( 'version' => $rules['version'], 'rows' => $lr ), $stage );
 					$prev['live_able'] = array_values( array_diff( array_merge( (array) $lv['able'], array( (int) $lv['chosen_user_id'] ) ), array( (int) $prev['live_user_id'], 0 ) ) );
-					// the others who could do the rest (the second installer's "Another")
+					// the others who could do the rest (the second person's "Another")
 					$prev['rest_open'] = (array) ( $lv['rest_open'] ?? array() );
 					$p2 = (int) ( $prev['live_people'][1] ?? 0 );
 					if ( $p2 > 0 && ! empty( $lv['second'] ) ) {
@@ -966,7 +967,7 @@ class ZTER_Rules {
 				$open = 'install' === $stage && ! empty( $lv['rest_open'] );
 				if ( ( $two || $open ) && ! $pairs ) {
 					$ev['trail'][] = 'install' === $stage
-						? 'Live: rule ' . $lv['rule_no'] . ( $two ? ' names two installers (' . self::initials_of( $lv, '' ) . ')' : ' names an installer for part of the work, and nobody for the rest' ) . ', and the app asking shows one; no suggestion.'
+						? 'Live: rule ' . $lv['rule_no'] . ( $two ? ' names two people (' . self::initials_of( $lv, '' ) . ')' : ' names a person for part of the work, and nobody for the rest' ) . ', and the app asking shows one; no suggestion.'
 						: 'Live: rule ' . $lv['rule_no'] . ' names two people (' . self::initials_of( $lv, $default ) . '), and the app asking writes one; it keeps ' . ( '' !== $default ? $default : 'its own pick' ) . '.';
 				} else {
 					$mode      = 'live';

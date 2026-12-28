@@ -2,14 +2,12 @@
 /**
  * ZDZ_Integration_Tests — Admin-only health check panel.
  *
- * Validates all cross-plugin communication channels documented in
- * Zorderz-Ecosystem-Architecture-v7.md Section 3.5.
+ * Checks the places where the theme and the apps meet: sign-ins, app screens,
+ * the tables and classes one app reads of another, and the home tiles' verbs.
  *
- * Access: WP Admin → Zorderz → Integration Health
- * Runs ONLY when manually triggered — never on page load, never on cron.
- *
- * NOTE: Uses REST API (not wp_ajax_) per Coding Convention #3:
- * "No wp_ajax_ in theme — REST API only; AJAX is plugin-only"
+ * Access: WP Admin → Tools → Zorderz Integration Health
+ * Runs ONLY when an administrator presses the button — never on page load, never
+ * on cron. The button calls a REST route of the theme.
  *
  * @package Zorderz
  */
@@ -24,8 +22,7 @@ class ZDZ_Integration_Tests {
 	}
 
 	public function add_admin_page() {
-		// Register under Tools menu (reliable across all hosting/caching setups)
-		// Access: Tools → Zorderz Integration Health
+		// Under Tools.
 		add_management_page(
 			'Zorderz Integration Health',
 			'Zorderz Integration Health',
@@ -58,6 +55,39 @@ class ZDZ_Integration_Tests {
 			<div id="zdz-check-results" style="margin-top:20px"></div>
 		</div>
 		<script>
+		/* Does the host keep copies of the pages customers open? Only a browser can see that: under each kind of address it asks
+		   for a page of this check twice, as a visitor (ZDZ_Fresh_Page::probe()). It is another page each time, so the same one
+		   again is a copy. Nothing is stored. */
+		async function keptCopies() {
+			var paths = <?php echo wp_json_encode( class_exists( 'ZDZ_Fresh_Page' ) ? ZDZ_Fresh_Page::PATHS : [] ); ?>;
+			var home  = <?php echo wp_json_encode( home_url( '/' ) ); ?>;
+			var word  = <?php echo wp_json_encode( class_exists( 'ZDZ_Fresh_Page' ) ? ZDZ_Fresh_Page::PROBE : '' ); ?> + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+			var kept  = [], asked = 0;
+			for (var i = 0; i < paths.length; i++) {
+				var hit = false, first = '';
+				try {
+					for (var n = 0; n < 2; n++) {
+						/* As a visitor's browser asks: "no-store" in the request would have a cache make a new one. */
+						var r = await fetch(home + paths[i] + '/' + word + '/', { credentials: 'omit', redirect: 'manual' });
+						var said = r.status === 200 ? await r.text() : '';
+						if (said.indexOf('<p>') < 0) { throw new Error('not reached'); }
+						hit   = said === first || parseInt(r.headers.get('age') || '0', 10) > 0;
+						r.headers.forEach(function(v, k) { if (/cache/.test(k) && /\bhit\b/i.test(v)) { hit = true; } });
+						first = said;
+					}
+					asked++;
+				} catch (e) { /* not reached: said below */ }
+				if (hit) { kept.push('^/' + paths[i] + '/'); }
+			}
+			var none = asked < paths.length;
+			return {
+				name: 'Pages customers open (no kept copies)',
+				pass: !kept.length && !none,
+				detail: kept.length
+					? 'Your host keeps copies of pages that say they must not be kept. For some minutes a customer can read an estimate from before the approval, and a link you turned off still opens. Ask the host to leave these addresses out of its page cache: ' + kept.join(', ')
+					: (none ? 'Some of these pages could not be asked for from this browser' : 'Each is made anew every time it is opened')
+			};
+		}
 		document.getElementById('zdz-run-checks').addEventListener('click', async function() {
 			this.disabled = true;
 			this.textContent = 'Running…';
@@ -72,6 +102,7 @@ class ZDZ_Integration_Tests {
 				var data = await resp.json();
 
 				if (data.checks) {
+					data.checks.push(await keptCopies());
 					var passed = data.checks.filter(function(c) { return c.pass; }).length;
 					var total  = data.checks.length;
 					var html   = '<h3>' + passed + '/' + total + ' checks passed</h3>';
@@ -103,39 +134,19 @@ class ZDZ_Integration_Tests {
 	public function run_checks( $request ) {
 
 		$checks = [];
-
-		// ── Channel 1: Credential Cascade ──
 		$checks[] = $this->check_credential_cascade();
-
-		// ── Channel 2: Plugin Discovery ──
 		$checks[] = $this->check_plugin_discovery();
-
-		// ── Channel 3: Cross-Plugin DB Reads ──
 		$checks[] = $this->check_cross_db_reads();
-
-		// ── Channel 4: Bridge Navigate ──
 		$checks[] = $this->check_bridge_js();
-
-		// ── Channel 5: Game Embed API ──
 		$checks[] = $this->check_game_embed();
-
-		// ── Channel 6: Knowledge Vault Bridge ──
 		$checks[] = $this->check_vault_bridge();
-
-		// ── Channel 7: Prep → Receipts ──
-		$checks[] = $this->check_cutter_receipt();
-
-		// ── Channel 8: Messaging → Analytics Preview ──
+		$checks[] = $this->check_prep_receipts();
 		$checks[] = $this->check_messaging_preview();
-
-		// ── Channel 9: the home tiles' read verbs ──
 		$checks[] = $this->check_kpi_metrics();
-
-		// ── Channel 10: the permission system ──
 		$checks[] = $this->check_permissions();
-
-		// ── Channel 11: pricing from Knowledge Vault documents ──
-		$checks[] = $this->check_pricing_oracle();
+		$checks[] = $this->check_pricing_documents();
+		$checks[] = $this->check_clock();
+		$checks[] = $this->check_stored_files();
 
 		return rest_ensure_response( [ 'checks' => $checks ] );
 	}
@@ -223,7 +234,7 @@ class ZDZ_Integration_Tests {
 		];
 	}
 
-	private function check_cutter_receipt() {
+	private function check_prep_receipts() {
 		$prep     = class_exists( 'ZPREP_App' );
 		$receipts = class_exists( 'ZRCPT_App' );
 		return [
@@ -259,7 +270,7 @@ class ZDZ_Integration_Tests {
 	}
 
 	private function check_kpi_metrics() {
-		// The home tiles read their owners' verbs (ZDZ_KPI_Metrics); no metrics filter is applied any more.
+		// The home tiles read their owners' verbs (ZDZ_KPI_Metrics).
 		$verbs   = array( 'ledger.home_figures', 'survey.counts' );
 		$missing = array();
 		foreach ( $verbs as $v ) {
@@ -292,11 +303,43 @@ class ZDZ_Integration_Tests {
 		];
 	}
 
-	private function check_pricing_oracle() {
+	/** The Business Profile's time zone and WordPress's own are one: with two, "today" is another day in half of the apps. */
+	private function check_clock() {
+		$known = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'same_clock' );
+		$own   = $known ? (string) ZDZ_Business_Profile::get( 'locale.timezone', '' ) : '';
+		$pass  = ! $known || ZDZ_Business_Profile::same_clock();
+		if ( class_exists( 'ZDZ_Site_Clock' ) && ZDZ_Site_Clock::unset_yet() ) {
+			return [
+				'name'   => 'One clock (time zone)',
+				'pass'   => false,
+				'detail' => 'Nobody has set the time zone, so every app goes by UTC, where it is ' . esc_html( gmdate( 'H:i' ) ) . ' now: choose yours under WordPress → Settings → General → Timezone',
+			];
+		}
+		return [
+			'name'   => 'One clock (time zone)',
+			'pass'   => $pass,
+			'detail' => $pass
+				? 'Every app goes by ' . esc_html( function_exists( 'wp_timezone_string' ) ? wp_timezone_string() : 'UTC' )
+				: 'The Business Profile says ' . esc_html( $own ) . ' and WordPress says ' . esc_html( wp_timezone_string() ) . ': tick the box under Zorderz → Business Profile → Locale → Timezone and save',
+		];
+	}
+
+	/** Who opens a stored file: what the last "Check the rule" saw. Off is how WordPress comes, and no fault. */
+	private function check_stored_files() {
+		$known = class_exists( 'ZDZ_File_Rule' );
+		$says  = $known ? ZDZ_File_Rule::in_words( ZDZ_File_Rule::state() ) : array( '', true );
+		return [
+			'name'   => 'Stored files (who opens them)',
+			'pass'   => (bool) $says[1],
+			'detail' => esc_html( '' !== $says[0] ? $says[0] : 'Not looked at yet: a stored file opens for whoever has its address, unless your server has the rule' ) . ' (Zorderz → Settings, Who opens a stored file)',
+		];
+	}
+
+	private function check_pricing_documents() {
 		$has_bridge = class_exists( 'ZKV_Bridge' );
 		if ( ! $has_bridge ) {
 			return [
-				'name'   => 'Pricing Oracle (Knowledge Vault)',
+				'name'   => 'Pricing documents (Knowledge Vault)',
 				'pass'   => false,
 				'detail' => 'ZKV_Bridge class not found: is the Knowledge Vault app active?',
 			];
@@ -310,7 +353,7 @@ class ZDZ_Integration_Tests {
 		} else {
 			$detail .= count( $pricing['doc_ids'] ) . ' pricing authority docs';
 
-			// v1.3.3: Verify content chunks exist for each pricing doc.
+			// Verify content chunks exist for each pricing doc.
 			global $wpdb;
 			$chunk_warnings = array();
 			foreach ( $pricing['doc_ids'] as $doc_id ) {
@@ -326,21 +369,21 @@ class ZDZ_Integration_Tests {
 			}
 			if ( ! empty( $chunk_warnings ) ) {
 				return [
-					'name'   => 'Pricing Oracle (Knowledge Vault)',
+					'name'   => 'Pricing documents (Knowledge Vault)',
 					'pass'   => false,
 					'detail' => $detail . ' ⚠️ ' . implode( ', ', $chunk_warnings )
-						. '. Run chunk seeder or re-index. The assistant cannot read pricing tables without chunks.',
+						. '. Index these documents again: the assistant cannot read a price table that has no chunks.',
 				];
 			}
 		}
 
 		return [
-			'name'   => 'Pricing Oracle (Knowledge Vault)',
+			'name'   => 'Pricing documents (Knowledge Vault)',
 			'pass'   => true,
 			'detail' => $detail,
 		];
 	}
 }
 
-// Self-instantiate (matches ZDZ_Bug_Tracker pattern)
+// Starts itself.
 new ZDZ_Integration_Tests();

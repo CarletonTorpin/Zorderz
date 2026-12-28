@@ -20,7 +20,7 @@
 .zest-btn { appearance: none; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid transparent; font: inherit; cursor: pointer; }
 .zest-btn-primary { background: var(--sys-brand, #0E7C86); color: var(--sys-text-brand, #fff); }
 .zest-btn-primary[disabled] { opacity: .5; cursor: not-allowed; }
-.zest-btn-secondary { background: transparent; border-color: var(--sys-border, #dcdcde); }
+.zest-btn-secondary { background: transparent; border-color: var(--sys-border, #dcdcde); color: inherit; }
 
 .zest-status { margin-top: 10px; display: flex; align-items: center; gap: 8px; color: var(--sys-text-sec, #646970); }
 /* The status is toggled with the [hidden] attribute in JS. Its own display:flex above
@@ -28,14 +28,25 @@
    screen above the finished preview. Restore hide-on-clear. */
 .zest-status[hidden] { display: none; }
 .zest-preview { margin-top: 12px; }
+/* a customer's boxes (New estimate, and the customer on an estimate's sheet) */
+.zest-who { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.zest-who label { display: block; min-width: 0; }
+.zest-who .zest-who-name, .zest-who .zest-who-street { grid-column: 1 / -1; }
+@media (min-width: 640px) {
+	.zest-who { grid-template-columns: repeat(6, 1fr); }
+	.zest-who label { grid-column: span 3; }
+	.zest-who .zest-who-city, .zest-who .zest-who-state, .zest-who .zest-who-zip { grid-column: span 2; }
+}
 .zest-line { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sys-border, #f0f0f1); }
 .zest-line-meta { color: var(--sys-text-ter, #646970); font-size: .9em; }
-.zest-line-price { font-variant-numeric: tabular-nums; }
+.zest-line-price { font-variant-numeric: tabular-nums; text-align: right; }
 .zest-hint { color: var(--sys-tint-warning-fg, #a15c00); font-size: .9em; margin-top: 6px; }
 
 .zest-w-list { display: flex; flex-direction: column; gap: 8px; }
 .zest-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--sys-border, #f0f0f1); border-radius: 8px; min-height: 44px; cursor: pointer; }
 .zest-row:hover { border-color: var(--sys-brand, #0E7C86); }
+.zest-row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.zest-row-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .zest-row-name { font-weight: 600; }
 .zest-row-sub { color: var(--sys-text-ter, #646970); font-size: .9em; }
 .zest-badge { font-size: .75em; padding: 2px 8px; border-radius: 999px; background: var(--sys-tint-neutral-bg, #eef1f2); color: var(--sys-tint-neutral-fg, #646970); }
@@ -44,39 +55,53 @@
 
 /* ---- the estimate screens (dashboard.js) ---- */
 .zest-sheet-wrap { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 100000; display: flex; align-items: flex-end; justify-content: center; }
-.zest-sheet { background: var(--sys-surface, #fff); color: var(--sys-on-surface, #111); width: 100%; max-width: 760px; max-height: 92vh; overflow: auto; border-radius: 14px 14px 0 0; box-shadow: 0 -4px 24px rgba(0, 0, 0, .25); }
-.zest-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; position: sticky; top: 0; background: inherit; border-bottom: 1px solid var(--sys-outline-variant, #ddd); }
+.zest-sheet { background: var(--sys-surface, #fff); color: var(--sys-text, #111); width: 100%; max-width: 760px; max-height: 92vh; overflow: auto; border-radius: 14px 14px 0 0; box-shadow: 0 -4px 24px rgba(0, 0, 0, .25); }
+.zest-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; position: sticky; top: 0; z-index: 2; background: inherit; border-bottom: 1px solid var(--sys-border, #ddd); }
 .zest-sheet-title { font-weight: 600; }
 .zest-sheet-body { padding: 12px 14px 24px; display: flex; flex-direction: column; gap: 10px; }
 .zest-note { font-size: .9em; opacity: .9; }
-.zest-note.is-error { color: var(--sys-error, #b3261e); }
-.zest-confirm { border: 1px solid var(--sys-outline-variant, #ddd); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.zest-note.is-error { color: var(--sys-tint-error-fg, #991B1B); }
+.zest-confirm { border: 1px solid var(--sys-border, #ddd); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .zest-confirm-q { font-weight: 600; }
-.zest-input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--sys-outline, #bbb); border-radius: 8px; font: inherit; background: transparent; color: inherit; }
+.zest-input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--sys-border-strong, #bbb); border-radius: 8px; font: inherit; background: transparent; color: inherit; }
 .zest-label { font-size: .85em; opacity: .8; }
-.zest-doc-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sys-outline-variant, #eee); }
+.zest-doc-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sys-border, #eee); }
 .zest-doc-line.is-removed { opacity: .45; text-decoration: line-through; }
 .zest-doc-line-words { flex: 1 1 60%; min-width: 0; }
 .zest-doc-line-nums { text-align: right; }
 .zest-line-tools { flex-basis: 100%; }
-.zest-token { border-bottom: 2px dotted var(--sys-primary, #0e7c86); cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
-.zest-token.is-changed { background: var(--sys-primary-container, #d6f2f3); }
+.zest-token { border-bottom: 2px dotted var(--sys-brand, #0e7c86); cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.zest-token.is-changed { background: var(--sys-tint-info-bg, #d6f2f3); color: var(--sys-tint-info-fg, #111); }
 .zest-token.is-hint::after { content: " (press and hold)"; font-size: .8em; opacity: .7; }
-.zest-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; margin: 6px 0; border: 1px solid var(--sys-outline, #bbb); border-radius: 10px; }
+.zest-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; margin: 6px 0; border: 1px solid var(--sys-border-strong, #bbb); border-radius: 10px; }
 .zest-menu-title { flex-basis: 100%; font-weight: 600; }
 .zest-dep { border-radius: 10px; }
 .zest-dep.is-sure { border: 2px solid var(--sys-error, #b3261e); padding: 8px; }
-.zest-dep.is-possible { border: 1px dashed var(--sys-outline, #bbb); padding: 8px; }
+.zest-dep.is-possible { border: 1px dashed var(--sys-border-strong, #bbb); padding: 8px; }
 .zest-code-row { display: flex; gap: 8px; align-items: center; }
 .zest-pre { white-space: pre-wrap; font-size: .85em; margin: 0; }
+.zest-measure-leads { display: flex; flex-direction: column; }
+.zest-measure-lead { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--sys-border, #eee); overflow-wrap: anywhere; cursor: pointer; }
+.zest-measure-lead:last-child { border-bottom: 0; }
+.zest-measure-lead input { flex: none; width: 20px; height: 20px; margin: 0; }
+.zest-measure-shown { display: flex; flex-direction: column; gap: 8px; }
+.zest-measure .zest-pre { overflow-wrap: anywhere; }
 .zest-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.zest-w .zest-thumb, .zest-sheet .zest-thumb { width: 72px; height: 72px; }   /* above the theme's own rule for pictures */
 .zest-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 3px solid transparent; cursor: pointer; }
-.zest-thumb.is-picked { border-color: var(--sys-primary, #0e7c86); }
+.zest-thumb.is-picked { border-color: var(--sys-brand, #0e7c86); }
 .zest-team-only { font-size: .85em; font-style: italic; opacity: .85; }
 .zest-totals { text-align: right; }
-.zest-btn.is-active { outline: 2px solid var(--sys-primary, #0e7c86); }
+.zest-btn.is-active { outline: 2px solid var(--sys-brand, #0e7c86); }
 .zest-client-search { margin-bottom: 8px; }
 .zest-row[role="button"] { cursor: pointer; }
+
+/* ---- Documents and Tools ---- */
+.zest-docs-open { margin: 0 0 12px; }
+.zest-docs-open .zest-input { flex: 1 1 130px; width: auto; min-height: 44px; }
+.zest-days { flex: 0 1 130px; }
+.zest-days .zest-input { min-height: 44px; }
+.zest-part { margin: 20px 0 8px; }
 
 /* ---- typing on a phone ---- */
 /* A box whose text is under 16px makes a phone's browser zoom the whole page when it is tapped. */
@@ -85,8 +110,20 @@
 .zest-upload { gap: 8px; }
 .zest-upload-icon { flex: none; }
 
+/* ---- a row on a phone: the customer and the amount side by side, and a button another app adds under them ---- */
+@media (max-width: 600px) {
+	.zest-row { flex-wrap: wrap; align-items: flex-start; }
+	.zest-row > :first-child { flex: 1 1 55%; }
+	.zest-row > .zjobx-send { flex: none; margin-left: auto; }
+}
+
 /* ---- the customer lookup's match cards ---- */
 .zest-match { cursor: pointer; }
 .zest-match:focus { outline: 2px solid var(--sys-brand, #0E7C86); outline-offset: 2px; }
 .zest-match-use { flex: none; }
 .zest-match-more { align-self: flex-start; }
+
+/* ---- a document shown from this site's saved copy ---- */
+.zest-bv-saved { padding: 10px 12px; border-radius: 10px; background: var(--sys-tint-warning-bg, Canvas); color: var(--sys-tint-warning-fg, CanvasText); }
+.zest-bv-saved strong { display: block; }
+.zest-bv-saved .zest-btn { margin-top: 8px; color: inherit; border-color: currentColor; }

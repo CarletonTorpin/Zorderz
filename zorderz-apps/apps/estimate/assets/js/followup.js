@@ -9,7 +9,9 @@
  * An estimate and its follow-up are ONE box: widget.js draws each list row inside a .zest-fu-card with an empty
  * <div class="zest-fu-strip" data-fu-id="..."> under it, and calls ZESTFollowup.decorate( listEl, payload, reload )
  * after every draw. `payload` is the list's answer: { rows: [ { id, number, customer, followup, followup_history,
- * can_follow } ], followups: { can_send, outcomes, channels, max_note, read_only } }.
+ * can_follow, follow } ], followups: { can_send, outcomes, channels, max_note, read_only, reach } }. `follow` (where the
+ * estimate stands: one line in the server's words) and `reach` (Send an email, Send a text and Call them, which
+ * reach.js draws) are there only when the business has them switched on.
  *
  * Every sheet names the estimate and its customer at the top and on its save button, so nothing is recorded on the
  * wrong one; "Recorded by mistake?" and "Sent by mistake?" take the last thing back; the strip says what happened to
@@ -69,6 +71,19 @@
 
 	/* ------------------------------------------------------------------ the strip under a row */
 
+	/** Where the estimate stands in the business's follow-up rhythm, in the server's words. */
+	function clockHtml( e ) {
+		var c = e && e.follow;
+		return c && c.line ? '<p class="zest-fu-clock' + ( c.due ? ' is-due' : '' ) + '" data-fu-stage="' + esc( c.stage ) + '">' + esc( c.line ) + '</p>' : '';
+	}
+	/** May this person write to or call the customer from this row? The server says so by handing over `tap`. */
+	function reaches( e ) { return !! ( e && e.follow && e.follow.tap && S.meta.reach && window.ZESTReach && ! S.meta.read_only ); }
+	function wireReach( el, e ) {
+		if ( ! reaches( e ) ) { return; }
+		window.ZESTReach.wire( el, { tap: e.follow.tap, meta: S.meta.reach, name: 'estimate ' + numText( e ), post: post, done: function () { S.reload(); } } );
+		qsa( '[data-rc-kind]', el ).forEach( function ( b ) { b.setAttribute( 'aria-label', b.textContent + ', estimate ' + numText( e ) ); } );
+	}
+
 	/** What happened to the billing line, as a sentence (or nothing). */
 	function lineState( f, withRetry ) {
 		if ( f.doc_state === 'failed' ) {
@@ -85,7 +100,7 @@
 	}
 
 	function stripHtml( e ) {
-		var f = e.followup, can = !! S.meta.can_send, h = '';
+		var f = e.followup, can = !! S.meta.can_send, h = clockHtml( e );
 		var history = ( f || e.followup_history ) ? '<button type="button" class="zest-fu-link" data-fu-act="history">History</button>' : '';
 		// Look only (an account in Privacy View): what happened, in words, and History. No button that re-sends,
 		// answers, reopens, tries the billing system again or takes anything back.
@@ -114,7 +129,7 @@
 			} else if ( f && f.declined ) {
 				b.push( '<button type="button" class="zest-fu-link" data-fu-act="reopen">Reopen</button>' );
 			} else {
-				if ( can ) { b.push( '<button type="button" class="zest-fu-link" data-fu-act="send">' + ( f ? 'Send again' : 'Re-send to salesperson' ) + '</button>' ); }
+				if ( can && ! S.meta.alone ) { b.push( '<button type="button" class="zest-fu-link" data-fu-act="send">' + ( f ? 'Send again' : 'Re-send to salesperson' ) + '</button>' ); }
 				b.push( '<button type="button" class="zest-fu-link" data-fu-act="answer">' + ( f ? 'Record an answer' : 'Record a follow-up' ) + '</button>' );
 			}
 		} else if ( f && f.declined ) {
@@ -127,7 +142,7 @@
 		// History whenever the estimate has any follow-up row: also after its only one was taken back, where what was
 		// typed is kept for whoever typed it.
 		if ( history ) { b.push( history ); }
-		return h + ( b.length ? '<div class="zest-fu-acts">' + b.join( '' ) + '</div>' : '' );
+		return h + ( reaches( e ) ? window.ZESTReach.html( S.meta.reach ) : '' ) + ( b.length ? '<div class="zest-fu-acts">' + b.join( '' ) + '</div>' : '' );
 	}
 
 	function decorate( listEl, payload, reload ) {
@@ -144,6 +159,7 @@
 			el.setAttribute( 'role', 'group' );
 			el.setAttribute( 'aria-label', 'Follow-up for estimate ' + numText( e ) );
 			qsa( '[data-fu-act]', el ).forEach( function ( b ) { b.setAttribute( 'aria-label', b.textContent + ', estimate ' + numText( e ) ); } );
+			wireReach( el, e );
 			// Something asked of this person must not sit unseen inside a folded group.
 			if ( e.followup && e.followup.mine ) {
 				var fold = el.closest( 'details' );

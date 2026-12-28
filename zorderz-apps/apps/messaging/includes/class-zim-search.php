@@ -7,8 +7,7 @@
  * reject the migration's ALTER TABLE).
  *
  * SCOPE:
- *   - Per-conversation only. Cross-conversation search is explicitly in the
- *     "Not in this release" list — do not add it here without a plan of its own.
+ *   - Per-conversation only.
  *   - Soft-deleted messages are NEVER returned (a design rule).
  *
  * BOOLEAN-MODE HYGIENE:
@@ -19,8 +18,7 @@
  *   the last surviving token gets a trailing * for prefix matches.
  *
  * INDEX USE:
- *   Acceptance #15: EXPLAIN on a scroll query must show index use, not a
- *   full table scan. That query is covered by idx_conv_created. Search
+ *   The scroll query is covered by idx_conv_created; search
  *   adds FULLTEXT on body. Both declared at table creation (design rule 8).
  */
 
@@ -56,9 +54,12 @@ class ZIM_Search {
 			return array();
 		}
 
-		$ids = self::has_fulltext_index()
-			? self::search_fulltext( $conversation_id, $query, $limit )
-			: self::search_like( $conversation_id, $query, $limit );
+		// The index knows whole words of three letters and more, and leaves out words like "from" and "the": when it
+		// finds nothing, the text itself is looked through (one conversation, so never many rows).
+		$ids = self::has_fulltext_index() ? self::search_fulltext( $conversation_id, $query, $limit ) : array();
+		if ( ! $ids ) {
+			$ids = self::search_like( $conversation_id, $query, $limit );
+		}
 
 		if ( empty( $ids ) ) {
 			return array();
@@ -116,7 +117,8 @@ class ZIM_Search {
 	 */
 	private static function search_like( $conversation_id, $query, $limit ) {
 		global $wpdb;
-		$like = '%' . $wpdb->esc_like( $query ) . '%';
+		// A message is stored sanitized ("O'Brien &amp; Sons"), so what is looked for is written the same way.
+		$like = '%' . $wpdb->esc_like( wp_kses_post( ZIM_Messages::keep_typed_brackets( $query ) ) ) . '%';
 		return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare(
 			"SELECT id FROM {$wpdb->prefix}zim_messages
 			  WHERE conversation_id = %d
@@ -136,7 +138,7 @@ class ZIM_Search {
 	 * Returns '' if nothing usable remains.
 	 */
 	private static function to_boolean_mode( $query ) {
-		$clean  = preg_replace( '/[+\-><\(\)~*"@]+/u', ' ', $query );
+		$clean  = preg_replace( '/[^\p{L}\p{N}_]+/u', ' ', $query );   // the index splits words at every other sign too
 		$tokens = preg_split( '/\s+/u', (string) $clean, -1, PREG_SPLIT_NO_EMPTY );
 		$kept   = array();
 		foreach ( $tokens as $t ) {
@@ -199,7 +201,7 @@ class ZIM_Search {
 			$u = get_userdata( $uid );
 			$authors[ $uid ] = array(
 				'id'    => $uid,
-				'name'  => $u ? $u->display_name : 'Unknown',
+				'name'  => $u ? $u->display_name : __( 'Someone who left', 'zorderz' ),
 				'login' => $u ? $u->user_login   : '',
 			);
 		}
@@ -216,10 +218,10 @@ class ZIM_Search {
 				'id'              => $mid,
 				'conversation_id' => (int) $r['conversation_id'],
 				'author'          => $authors[ (int) $r['author_user_id'] ] ?? array(
-					'id' => (int) $r['author_user_id'], 'name' => 'Unknown', 'login' => '',
+					'id' => (int) $r['author_user_id'], 'name' => __( 'Someone who left', 'zorderz' ), 'login' => '',
 				),
 				'body'            => (string) $r['body'],
-				'body_raw'        => (string) $r['body'],
+				'body_raw'        => ZIM_Messages::typed( $r['body'] ),
 				'created_at'      => $created_ts ? gmdate( 'c', $created_ts ) : null,
 				'edited_at'       => $edited_ts  ? gmdate( 'c', $edited_ts )  : null,
 				'deleted'         => false, // excluded at query time

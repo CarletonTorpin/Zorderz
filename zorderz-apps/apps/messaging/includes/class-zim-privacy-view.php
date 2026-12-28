@@ -15,7 +15,7 @@
  *                deletes, channels, push)
  *   text only    a post carries no attachment or shared document; attachments in the thread are not sent to it
  *   one partner  zim_dm_send from such an account reaches only that administrator
- *   no notices   it is never pushed or e-mailed (ZIM_Notifications::queue, ZIM_Push::refused)
+ *   no notices   it is never pushed or emailed (ZIM_Notifications::queue, ZIM_Push::refused)
  *
  * With nobody chosen (dm_partner() is 0), every action is refused. Customer details in the messages are masked by the
  * theme on the way out, like everything else the account is sent.

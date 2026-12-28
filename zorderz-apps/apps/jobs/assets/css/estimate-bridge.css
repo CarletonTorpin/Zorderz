@@ -3,11 +3,10 @@
  *
  * The injected "Send as job(s)" button + the line-picker modal. Scoped to the
  * zjobx- prefix so nothing bleeds into the Estimates app. Built on the theme's
- * --sys-* / --ref-* design tokens (each with a hardcoded fallback, house style)
+ * --sys-* / --ref-* design tokens (each with a fallback of its own)
  * so light / dark / system / sunlight track automatically.
  *
  * @package Zorderz\Jobs
- * @since 1.7.0
  */
 
 /* Injected history-row button (inherits .zest-btn; add a teal accent). */
@@ -19,15 +18,6 @@
 }
 .zjobx-send:hover { background: var(--sys-brand-hover, #433FBD) !important; border-color: var(--sys-brand-hover, #433FBD) !important; }
 .zjobx-send-ic { font-weight: 700; }
-
-/* Review/edit view button (sits next to the estimate send control). */
-.zjobx-send-review {
-	margin-left: 8px;
-	color: var(--sys-text-brand, #FFFFFF) !important;
-	background: var(--sys-brand, #5150D6) !important;
-	border-color: var(--sys-brand, #5150D6) !important;
-}
-.zjobx-send-review:hover { background: var(--sys-brand-hover, #433FBD) !important; border-color: var(--sys-brand-hover, #433FBD) !important; }
 
 /* ==========================================================================
  * MODAL
@@ -111,7 +101,7 @@
 	background: var(--sys-tint-success-bg, #D1FAE5);
 	border-color: var(--sys-tint-border, transparent);
 }
-.zjobx-orphan { color: var(--sys-warning, #D97706); font-weight: 600; }
+.zjobx-orphan { color: var(--sys-tint-warning-fg, #92400E); font-weight: 600; }
 .zjobx-c-comp { width: 150px; }
 .zjobx-comp {
 	width: 100%; min-height: 38px; padding: 6px 8px; font-size: 15px; font-family: inherit;
@@ -140,9 +130,9 @@
 	padding: 12px 16px; border-top: 1px solid var(--sys-border, #E2E8F0);
 }
 .zjobx-status { flex: 1; font-size: var(--ref-font-sm, 13px); color: var(--sys-text-sec, #475569); }
-.zjobx-status.is-warn { color: var(--sys-warning, #D97706); }
-.zjobx-status.is-err  { color: var(--sys-error, #DC2626); }
-.zjobx-status.is-ok   { color: var(--sys-success, #16A34A); }
+.zjobx-status.is-warn { color: var(--sys-tint-warning-fg, #92400E); }
+.zjobx-status.is-err  { color: var(--sys-tint-error-fg, #991B1B); }
+.zjobx-status.is-ok   { color: var(--sys-tint-success-fg, #065F46); }
 .zjobx-status.is-busy { color: var(--sys-text-sec, #475569); }
 .zjobx-cancel, .zjobx-send-go {
 	appearance: none; cursor: pointer; font-family: inherit; font-size: 15px;

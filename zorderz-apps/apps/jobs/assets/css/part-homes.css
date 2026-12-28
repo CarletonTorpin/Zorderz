@@ -1,0 +1,17 @@
+/* The homeowner of an opened Project. Theme tokens only; inks and sizes as projects.css says. */
+.zprj-home-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+.zprj-home-tab { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; min-height: 44px; max-width: 240px; padding: 8px 12px; text-align: left; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg); color: var(--sys-text); font-size: var(--ref-font-sm, 14px); cursor: pointer; }
+.zprj-home-tab strong { overflow-wrap: anywhere; }
+.zprj-home-tab.is-on { border-color: var(--sys-brand); box-shadow: inset 0 0 0 1px var(--sys-brand); cursor: default; }
+.zprj-home-tab:focus-visible { outline: 2px solid var(--sys-brand); outline-offset: 2px; }
+.zprj-home-places, .zprj-home-admin { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.zprj-home :is(.zprj-home-places, .zprj-home-admin) .zprj-btn { min-height: 44px; }
+.zprj-home-bills summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: var(--ref-font-sm, 14px); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-home-bills p { margin: 0 0 6px; }
+.zprj-home-scroll { overflow-x: auto; }
+.zprj-home-scroll table { width: 100%; border-collapse: collapse; font-size: var(--ref-font-sm, 14px); }
+.zprj-home-scroll :is(th, td) { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--sys-border); text-align: left; white-space: nowrap; }
+.zprj-home-scroll th { color: var(--sys-text-sec); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-home-scroll .is-num { text-align: right; font-variant-numeric: tabular-nums; }
+.zprj-home-bills summary::before { content: "\25B8"; width: 1.1em; flex: none; }
+.zprj-home-bills[open] summary::before { content: "\25BE"; }

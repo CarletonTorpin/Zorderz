@@ -1,6 +1,6 @@
 """The import: source folder → adapter → clean store.
 
-An admin drops the invoicing exports and PDFs into the import folder. The watcher notices a changed fingerprint,
+An admin drops the billing system's exports into the import folder. The watcher notices a changed fingerprint,
 rebuilds the store atomically, clears the spec cache and moves data_as_of forward. Idempotent: the adapter
 counts each invoice number once and the newest file wins.
 """
@@ -13,13 +13,12 @@ import threading
 import time
 import traceback
 
-from . import store
+from . import names, store
 
-# the rebuild ran on a thread inside the hub, and its ~110 s of Python held the
-# interpreter, so answers asked meanwhile took 14-25 s instead of under 2. It now runs in its own process,
-# at a lower priority; the hub keeps answering from the old store and swaps when the new one is saved.
+# A rebuild is minutes of Python, and on a thread of the hub's own it would hold the interpreter and slow every answer. So
+# it runs in a process of its own, at a lower priority; the hub answers from the store it has until the new one is saved.
 CHILD_NICE = 10
-CHILD_TIMEOUT = 20 * 60          # a rebuild has never taken more than ~3 min
+CHILD_TIMEOUT = 20 * 60          # seconds: a rebuild takes a few minutes
 
 
 class ImportFailed(Exception):
@@ -30,7 +29,7 @@ POLL = 1.0                       # how often the hub checks that the rebuild is 
 
 
 def _orphan_guard(parent):
-    """if the hub dies mid-rebuild (a crash, launchd restarting it), the rebuild stops too instead of
+    """If the hub dies mid-rebuild (a crash, a restart of its service), the rebuild stops too instead of
     running on beside the new hub."""
     while True:
         time.sleep(2)
@@ -105,15 +104,15 @@ def adapter(module_name):
 
 
 def territory_stamp(cfg):
-    """"|fw:<when the safety-site territories were written>", or "" when there are none. Part of the import's
-    fingerprint, so new territories re-run the import (customers are matched to them only there). plus
-    "|pl:<the place sources' read dates>" (customers are placed only there too)."""
+    """"|areas:<when the named areas were written>", or "" when there are none. Part of the import's fingerprint, so
+    new territories re-run the import (customers are matched to them only there); and "|pl:<the place sources' read
+    dates>" (customers are placed only there too)."""
     out = ""
     try:
-        from . import safety
-        if safety.settings(cfg)["mode"] == "on":
-            st = safety.Store(cfg).stamp()
-            out += f"|fw:{st}" if st else ""
+        from . import areas
+        if areas.settings(cfg)["mode"] == "on":
+            st = areas.Store(cfg).stamp()
+            out += f"|areas:{st}" if st else ""
     except Exception:
         pass
     try:
@@ -126,9 +125,16 @@ def territory_stamp(cfg):
     return out
 
 
+def settings_stamp(cfg):
+    """"|csv:<the billing_csv setting>", or "" when it is not set: a changed setting reads the exports again."""
+    s = cfg.get("billing_csv")
+    s = {k: v for k, v in s.items() if v not in ("", None)} if isinstance(s, dict) else {}
+    return "|csv:" + "".join(f"{k}={s[k]};" for k in sorted(s)) if s else ""
+
+
 def _territory_kwargs(cfg, mod):
-    """The indexes an adapter's build() can take: territory_index, place_index. Neither
-    ever fails an import."""
+    """The indexes an adapter's build() can take: territory_index, place_index; and part_tables, the tables the hub's
+    parts make of the customers' points. None of them ever fails an import."""
     import inspect
     out = {}
     try:
@@ -137,9 +143,9 @@ def _territory_kwargs(cfg, mod):
         return out
     if "territory_index" in params:
         try:
-            from . import safety
-            if safety.settings(cfg)["mode"] == "on":
-                idx = safety.load_index(cfg)
+            from . import areas
+            if areas.settings(cfg)["mode"] == "on":
+                idx = areas.load_index(cfg)
                 if idx is not None:
                     out["territory_index"] = idx
         except Exception:
@@ -152,11 +158,14 @@ def _territory_kwargs(cfg, mod):
                 out["place_index"] = pidx
         except Exception:
             pass
+    if "part_tables" in params:                    # what the hub's parts make of the points (parts.py)
+        from . import parts
+        out["part_tables"] = lambda placed: parts.import_tables(cfg, placed)
     return out
 
 
 def key_fingerprint(key):
-    """the first 12 hex of the key's SHA-256 (as customers.key_fingerprint)."""
+    """The first 12 hex of the key's SHA-256."""
     import hashlib
     raw = key if isinstance(key, (bytes, bytearray)) else str(key).encode()
     return hashlib.sha256(bytes(raw)).hexdigest()[:12]
@@ -231,16 +240,19 @@ def _check_first_fingerprint(cfg, tables, fp):
 
 
 def run_import(cfg, on_done=None):
+    names.use_pack(cfg)
     mod = adapter(cfg["adapter"])
     with store.build_lock(cfg["store"]):     # one rebuild at a time, whichever process starts it
         started = time.time()
         key, key_fp = _key_for_import(cfg, mod)
-        stamp = territory_stamp(cfg)
+        stamp = territory_stamp(cfg) + settings_stamp(cfg)
         kwargs = _territory_kwargs(cfg, mod)
         if key is not None and _takes(mod.build, "key"):
             kwargs["key"] = key                   # the key that was checked is the key that is used
         if _takes(mod.build, "pack_dir"):
             kwargs["pack_dir"] = cfg.get("pack_dir")
+        if _takes(mod.build, "billing_csv"):
+            kwargs["billing_csv"] = cfg.get("billing_csv")
         tables, meta = mod.build(cfg["import_dir"], cfg.get("customer_list"), **kwargs)
         if key_fp:
             _check_first_fingerprint(cfg, tables, key_fp)
@@ -282,7 +294,7 @@ class Watcher(threading.Thread):
         """One look at the sources."""
         try:
             fp = mod.source_fingerprint(self.cfg["import_dir"], self.cfg.get("customer_list")) + \
-                territory_stamp(self.cfg)
+                territory_stamp(self.cfg) + settings_stamp(self.cfg)
             if fp != self.fp and self.key_hold is not None and self.key_hold == self._key_state(mod):
                 return "held"             # refused for the key; not again until the key itself changes
             self.key_hold = None
@@ -294,6 +306,8 @@ class Watcher(threading.Thread):
                 self.fp = meta.get("fingerprint", fp)
                 self.last_error = ""
                 _say(f"import: done in {time.time() - started:.0f} s")
+                for note in meta.get("import_notes") or []:
+                    _say(f"import: {note}")
                 return "rebuilt"
             return "same"
         except Exception as exc:          # keep serving the old store
@@ -314,14 +328,12 @@ def _say(text):
 
 
 def _what_changed(old, new):
-    """Which part of the fingerprint moved: the files, the safety-site areas, the places (or matching rules)."""
+    """Which part of the fingerprint moved: the files, the named areas, the places (or matching rules), a setting."""
+    said = {"files": "the import files", "areas": "the named areas", "pl": "the places data or matching rules",
+            "csv": "how the exports write amounts and dates"}
+
     def parts(fp):
-        out = {"files": fp.split("|fw:")[0].split("|pl:")[0]}
-        for tag in ("fw", "pl"):
-            if f"|{tag}:" in fp:
-                out[tag] = fp.split(f"|{tag}:")[1].split("|")[0]
-        return out
-    a, b = parts(old or ""), parts(new or "")
-    names = {"files": "the import files", "fw": "the safety areas", "pl": "the places data or matching rules"}
-    moved = [names[k] for k in names if a.get(k) != b.get(k)]
-    return ", ".join(moved) or "first run"
+        files, *rest = str(fp or "").split("|")
+        return {"files": files, **dict(x.partition(":")[::2] for x in rest)}
+    a, b = parts(old), parts(new)
+    return ", ".join(words for k, words in said.items() if a.get(k) != b.get(k)) or "first run"

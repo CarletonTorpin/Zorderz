@@ -1,10 +1,6 @@
 /**
- * Zorderz Internal Messaging — Widget (front-end)
- * v1.1.4
- *
- * v1.1.4: Vimeo chapter embed. A trusted-origin Vimeo player + clickable chapter
- * list, distilled server-side to a [zdz-video] token and rebuilt here with the
- * iframe origin fixed to player.vimeo.com (never an arbitrary iframe src).
+  * Zorderz Internal Messaging: the widget
+  *
  *
  * Single-file vanilla JS. No framework, no build step. All class names
  * prefixed zim-w-* to avoid collision.
@@ -44,11 +40,6 @@
 		try { new ZIMController(root); } catch (e) { console.error('[Messaging] boot failed', e); }
 	}
 	document.addEventListener('zdz_widgets_rendered', bootOnce);
-	if (document.readyState === 'loading') {
-		document.addEventListener('DOMContentLoaded', bootOnce);
-	} else {
-		bootOnce();
-	}
 
 	var data = window.zimData || {};
 
@@ -144,13 +135,6 @@
 		for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
 		return out;
 	}
-	function ab2b64url(buf) {
-		var bytes = new Uint8Array(buf);
-		var bin = '';
-		for (var i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
-		return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-	}
-
 	/** A phone or tablet: a coarse pointer and no fine one. */
 	function isTouchFirst() {
 		try { return window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches; }
@@ -188,22 +172,44 @@
 	}
 
 	/* ═══════════════════════════════════════════════════════════════════════
-	 * v1.1.4: Vimeo chapter embed (trusted-origin rebuild).
+	 * Video embed (trusted-origin rebuild).
 	 *
-	 * The server (ZIM_Messages::extract_video_embeds) distils a trusted Vimeo
-	 * embed to a plain-text [zdz-video]<hex>[/zdz-video] token carrying only a
-	 * numeric video id, optional privacy hash, and the chapter list. Here we
-	 * rebuild the player — with the iframe origin HARD-FIXED to player.vimeo.com
-	 * and the id re-validated numeric — so a forged token (the token is plain
-	 * text a user could type) can never point the iframe off Vimeo. Chapter
-	 * clicks preventDefault() and seek host-side via the Vimeo postMessage API,
-	 * with a #t= reload fallback. Labels go in via textContent — injection-proof.
+	 * The server (ZIM_Messages::extract_video_embeds) distils the player of a
+	 * video site this business chose to a plain-text [zdz-video]<hex>[/zdz-video]
+	 * token carrying only the video's id, the key of an unlisted one, the site
+	 * when it is not Vimeo, and the chapter list. Here we rebuild the player. Each
+	 * site's address is FIXED in VIDEO_SITES and the id has to have that site's
+	 * shape, so a forged token (the token is plain text a user could type) can
+	 * never point the iframe anywhere else; a site that is not chosen
+	 * (data.videoSites) gets no iframe, only a link to the video's page. Chapter
+	 * clicks preventDefault() and seek host-side: by message where the player
+	 * listens (Vimeo), else by loading it again at that second. Labels go in via
+	 * textContent — injection-proof.
 	 * ═══════════════════════════════════════════════════════════════════════ */
 	var VIDEO_PH_OPEN = 'zdzvideotokenopen';
 	var VIDEO_PH_CLOSE = 'zdzvideotokenclose';
 	var MSHARE_PH_OPEN = 'zdzmsharetokenopen';
 	var MSHARE_PH_CLOSE = 'zdzmsharetokenclose';
 	var VIMEO_ORIGIN = 'https://player.vimeo.com';
+	// The video sites a message can play. `src`: the player's address; `at`: the same player from a second on;
+	// `watch`: the video's own page. A new site needs its row here and in ZIM_Videos::SITES.
+	var VIDEO_SITES = {
+		vimeo: {
+			label: 'Vimeo', id: /^\d{1,20}$/,
+			src: function (id, hash, pid) { return VIMEO_ORIGIN + '/video/' + id + '?dnt=1&badge=0&autopause=0&api=1&player_id=' + pid + (hash ? '&h=' + encodeURIComponent(hash) : ''); },
+			at: function (src, sec) { return src + '#t=' + zimHms(sec); },
+			watch: function (id, hash, sec) { return 'https://vimeo.com/' + id + (hash ? '/' + hash : '') + (sec == null ? '' : '#t=' + zimHms(sec)); }
+		},
+		youtube: {
+			label: 'YouTube', id: /^[A-Za-z0-9_-]{11}$/,
+			src: function (id) { return 'https://www.youtube-nocookie.com/embed/' + id + '?rel=0&playsinline=1'; },
+			at: function (src, sec) { return src + '&autoplay=1&start=' + sec; },
+			watch: function (id, hash, sec) { return 'https://www.youtube.com/watch?v=' + id + (sec == null ? '' : '&t=' + sec + 's'); }
+		}
+	};
+	function zimVideoSiteOn(site) {
+		return (Array.isArray(data.videoSites) ? data.videoSites : ['vimeo']).indexOf(site) >= 0;
+	}
 
 	function zimHexToStr(hex) {
 		var bytes = [];
@@ -257,24 +263,34 @@
 		host.removeAttribute('data-zim-video-token');
 		if (!/^([0-9a-f]{2})+$/i.test(hex)) { host.remove(); return; }
 
-		var data;
-		try { data = JSON.parse(zimHexToStr(hex)); } catch (e) { host.remove(); return; }
-		if (!data || typeof data !== 'object') { host.remove(); return; }
+		var video;
+		try { video = JSON.parse(zimHexToStr(hex)); } catch (e) { host.remove(); return; }
+		if (!video || typeof video !== 'object') { host.remove(); return; }
 
-		var id = String(data.v == null ? '' : data.v);
-		if (!/^\d+$/.test(id)) { host.remove(); return; }          // id MUST be numeric
-		var hash = String(data.h == null ? '' : data.h);
+		var name = video.p == null ? 'vimeo' : String(video.p);
+		var site = Object.prototype.hasOwnProperty.call(VIDEO_SITES, name) ? VIDEO_SITES[name] : null;
+		var id = String(video.v == null ? '' : video.v);
+		if (!site || !site.id.test(id)) { host.remove(); return; }   // the id has to have that site's shape
+		var hash = String(video.h == null ? '' : video.h);
 		if (hash && !/^[0-9a-zA-Z]+$/.test(hash)) hash = '';        // drop a malformed hash
-		var chapters = Array.isArray(data.c) ? data.c : [];
-
-		// Origin is FIXED here. The token can never move the iframe off Vimeo.
-		var pid = 'zimvid_' + (++zimVideoSeq);
-		var params = 'dnt=1&badge=0&autopause=0&api=1&player_id=' + pid + (hash ? '&h=' + encodeURIComponent(hash) : '');
-		var srcBase = VIMEO_ORIGIN + '/video/' + id + '?' + params;
-		var watchBase = 'https://vimeo.com/' + id + (hash ? '/' + hash : '');
+		var chapters = Array.isArray(video.c) ? video.c : [];
 
 		host.className = 'zim-video-embed';
 		while (host.firstChild) host.removeChild(host.firstChild);
+		if (!zimVideoSiteOn(name)) {
+			// not one of the sites this business plays: the video's own page, in a new tab
+			var link = document.createElement('a');
+			link.href = site.watch(id, hash, null);
+			link.target = '_blank';
+			link.rel = 'noopener noreferrer';
+			link.textContent = 'Watch the video on ' + site.label;
+			host.appendChild(link);
+			return;
+		}
+
+		// The address is FIXED here. The token can never move the iframe off its site.
+		var pid = 'zimvid_' + (++zimVideoSeq);
+		var srcBase = site.src(id, hash, pid);
 
 		var frameWrap = document.createElement('div');
 		frameWrap.className = 'zim-video-embed__frame';
@@ -289,9 +305,11 @@
 		frameWrap.appendChild(iframe);
 		host.appendChild(frameWrap);
 
-		var record = { pid: pid, iframe: iframe, ready: false };
-		zimVideoFrames.push(record);
-		zimEnsureVimeoListener();
+		var record = { pid: pid, iframe: iframe, ready: false, site: site };
+		if (site === VIDEO_SITES.vimeo) {   // the one player that is told to seek by message
+			zimVideoFrames.push(record);
+			zimEnsureVimeoListener();
+		}
 
 		if (chapters.length) {
 			var nav = document.createElement('nav');
@@ -312,7 +330,7 @@
 				var li = document.createElement('li');
 				var a = document.createElement('a');
 				a.className = 'zim-video-embed__ch';
-				a.href = watchBase + '#t=' + zimHms(sec);            // fallback link (preventDefault below)
+				a.href = site.watch(id, hash, sec);                  // fallback link (preventDefault below)
 				a.target = '_blank';
 				a.rel = 'noopener noreferrer';
 				var num = document.createElement('span'); num.className = 'zim-video-embed__num'; num.textContent = String(c + 1);
@@ -322,7 +340,7 @@
 				(function (seconds) {
 					a.addEventListener('click', function (e) {
 						e.preventDefault();                          // never navigate
-						seekVimeoEmbed(record, srcBase, seconds);
+						seekVideoEmbed(record, srcBase, seconds);
 					});
 				})(sec);
 				li.appendChild(a);
@@ -333,7 +351,7 @@
 		}
 	}
 
-	function seekVimeoEmbed(record, srcBase, sec) {
+	function seekVideoEmbed(record, srcBase, sec) {
 		var iframe = record.iframe;
 		if (record.ready && iframe && iframe.contentWindow) {
 			try {
@@ -343,24 +361,20 @@
 				return;
 			} catch (e) { /* fall through to the reload fallback */ }
 		}
-		// #t= reload fallback — loads the player straight to the timestamp when the
-		// postMessage API hasn't handshaked (blocked, not yet ready, older player).
+		// Otherwise the player is loaded again, straight at that second: a site whose player is not spoken to, or
+		// Vimeo's before it has answered (blocked, not yet ready, older player).
 		if (iframe) {
-			iframe.src = srcBase + '#t=' + zimHms(sec);
+			iframe.src = record.site.at(srcBase, sec);
 			record.ready = false; // re-handshakes after the reload
 		}
 	}
 
-	// Markdown-lite with DOMPurify sanitization. Reuses marked.js if present.
-	// v1.0.21: Added italic support (_text_ and *text*), double-underscore bold,
-	// and friendly display text for this site URLs.
-	// v1.0.24: Analytics v1.18.1 sends pre-rendered HTML (bodyDiv.innerHTML instead of
-	// .textContent). Detect it and skip the markdown-lite pipeline — the regexes
-	// will mangle HTML (underscores in href URLs, nested <a> tags from the URL
-	// autolinker, asterisks in attribute values triggering italic). The DOMPurify
-	// pass still runs so there's no XSS risk.
-	// v1.1.4: renderBody wraps the markdown/DOMPurify pipeline with protection for
-	// trusted [zdz-video] tokens, then rebuilds them as origin-fixed Vimeo players.
+	// Markdown-lite with DOMPurify sanitization. Reuses marked.js if present: italic (_text_ and *text*),
+	// double-underscore bold, and a friendly text for this site's own addresses. A body that is HTML already (a post
+	// from the chat) skips the markdown-lite step, whose patterns would mangle it (underscores in href URLs, nested
+	// <a> tags, asterisks in attribute values); DOMPurify still runs.
+	// renderBody wraps the pipeline with protection for
+	// [zdz-video] tokens, then rebuilds them as players at their site's fixed address.
 	function renderBody(raw) {
 		var src = String(raw || '');
 		// Protect [zdz-video]<hex>[/zdz-video] tokens across the transform: swap each
@@ -402,15 +416,19 @@
 		return out;
 	}
 
-	// The markdown-lite + DOMPurify transform (unchanged behaviour; wrapped above).
+	/** The characters behind the four entities a stored message holds (&amp; &lt; &gt; &quot;). PURE. */
+	function zimPlainChars(s) {
+		return String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+	}
+
+	// The markdown-lite + DOMPurify transform, called by renderBody().
 	function renderBodyPipeline(raw) {
 		var src = String(raw || '');
 
-		// v1.0.24: If the message body already contains HTML tags, it was
-		// pre-rendered by Analytics v1.18.1+ or another plugin. Skip all text→HTML
-		// transforms (markdown, @mentions, #NNNNN chips, vault slug conversion)
-		// because those regexes assume plain text input and will produce broken
-		// output when run against existing HTML (nested <a> tags, matches inside
+		// A body that contains HTML tags came from another app: skip all text→HTML
+		// transforms (markdown, @mentions, #NNNNN chips, vault slug conversion),
+		// which assume plain text and would produce broken
+		// output (nested <a> tags, matches inside
 		// attribute values, etc.). Go straight to DOMPurify.
 		if (/<(a |a>|strong|em|ul|ol|li|br|p[ >\/])/i.test(src)) {
 			if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
@@ -426,7 +444,7 @@
 			try { html = window.marked.parse(src, { breaks: true, gfm: true }); }
 			catch (e) { html = esc(src).replace(/\n/g, '<br>'); }
 		} else {
-			html = esc(src)
+			html = esc(zimPlainChars(src))
 				.replace(/\n/g, '<br>')
 				.replace(/`([^`\n]+)`/g, function (_, m) { return '<code>' + m + '</code>'; })
 				// Bold: **text** and __text__
@@ -454,7 +472,8 @@
 		// #NNNNN → preview chip placeholder
 		// "invoice #1234" is the invoice; any other #1234 is the estimate (the two are separate number series in the
 		// billing system). The server reads the same words from the stored message (ZIM_Doc_Shares::kind_for_ref).
-		html = html.replace(/(^|[^\w#&])#(\d{3,8})(?!\d)/g,   // not "&#105;" (an entity)
+		// Where no document can be opened by its number, "#1234" stays what the person wrote.
+		if (data.docShares) html = html.replace(/(^|[^\w#&])#(\d{3,8})(?!\d|[./_-][0-9A-Za-z]|:\d)/g,   // not "&#105;" (an entity)
 			 function (m, pre, num, at, whole) {
 			var kind = kindBefore(String(whole).slice(0, at) + pre);
 			return pre + '<a href="#" class="zim-w-preview-chip is-loading" data-zim-ref="' + esc(num) + '" data-zim-kind="' + kind + '" data-zim-state="pending">' +
@@ -491,12 +510,18 @@
 		var h = String(hostname || '').toLowerCase().replace(/^www\./, '');
 		return zimAppHosts().some(function (x) { return x.replace(/^www\./, '') === h; });
 	}
+	/* "/team" where the site is in a subfolder of its address, else ''. */
+	function zimHomePath() {
+		var p = String(data.homePath || '');
+		return /^(?:\/[A-Za-z0-9._~-]+)+$/.test(p) ? p : '';
+	}
 	function zimEscapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 	function vaultSlugFromHref(href) {
 		try {
 			var u = new URL(String(href || ''), window.location.href);
 			if (u.origin !== window.location.origin && !zimIsAppHost(u.hostname)) return '';
-			var m = u.pathname.match(/^\/vault\/([a-z0-9][a-z0-9-]{0,198})\/?$/);
+			var home = zimHomePath(), path = home && u.pathname.indexOf(home + '/') === 0 ? u.pathname.slice(home.length) : u.pathname;
+			var m = path.match(/^\/vault\/([a-z0-9][a-z0-9-]{0,198})\/?$/);
 			if (!m || m[1] === 'shared' || m[1] === 'excerpt' || u.searchParams.has('raw')) return '';
 			return m[1];
 		} catch (e) { return ''; }
@@ -525,7 +550,8 @@
 		tpl.innerHTML = html;
 		var root = tpl.content;
 		var hostAlt = zimAppHosts().map(function (h) { return zimEscapeRe(h.replace(/^www\./, '')); }).join('|') || 'localhost';
-		var looksLikeAddress = new RegExp('^(https?:|www\\.|\\/vault\\/|(?:' + hostAlt + ')\\/)', 'i');
+		var homeAlt = zimHomePath() ? '(?:' + zimEscapeRe(zimHomePath()) + ')?' : '';
+		var looksLikeAddress = new RegExp('^(https?:|www\\.|' + homeAlt + '\\/vault\\/|(?:' + hostAlt + ')\\/)', 'i');
 		Array.prototype.slice.call(root.querySelectorAll('a[href]')).forEach(function (a) {
 			if (a.classList.contains('zim-w-preview-chip')) return;
 			var slug = vaultSlugFromHref(a.getAttribute('href'));
@@ -537,7 +563,7 @@
 		var walker = document.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */, null);
 		var texts = [];
 		while (walker.nextNode()) texts.push(walker.currentNode);
-		var re = new RegExp('\\[VAULT-(\\d{1,6})\\]|(?:https?:\\/\\/)?(?:www\\.)?(?:' + hostAlt + ')\\/vault\\/([a-z0-9][a-z0-9-]{0,198})|(^|[\\s(])\\/vault\\/([a-z0-9][a-z0-9-]{0,198})', 'gi');
+		var re = new RegExp('\\[VAULT-(\\d{1,6})\\]|(?:https?:\\/\\/)?(?:www\\.)?(?:' + hostAlt + ')' + homeAlt + '\\/vault\\/([a-z0-9][a-z0-9-]{0,198})|(^|[\\s(])' + homeAlt + '\\/vault\\/([a-z0-9][a-z0-9-]{0,198})', 'gi');
 		texts.forEach(function (node) {
 			var p = node.parentNode;
 			if (!p || (p.closest && p.closest('a, code, pre'))) return;
@@ -793,6 +819,7 @@
 		if (!a) return false;
 		var href = a.getAttribute('href') || '';
 		if (!href || href === '#') return false;
+		if (e.defaultPrevented) return true;   // the link has done its own thing already (a video's chapter: it plays from there)
 		if (isVaultDocHref(href)) {
 			e.preventDefault();
 			if (e.stopPropagation) { e.stopPropagation(); }
@@ -808,31 +835,21 @@
 		return true;
 	}
 
-	// ── Efficiency gates (v1.0.17) ──────────────────────────────
+	// ── Efficiency gates ──────────────────────────────
 	//
-	// The widget previously polled `zim_sidebar` and `zim_poll` every 3s
-	// for as long as the controller was alive — regardless of whether the
-	// browser tab was even in the foreground or the widget was on-screen.
-	// On the dashboard, the inline widget lives inside `#sv-dash`; when the
-	// user navigates to Settings, Chat, Team, etc., the theme hides
-	// `#sv-dash` via `display: none`, but the polling didn't notice. Same
-	// when the widget was simply scrolled past on the same view.
-	//
-	// Two cheap gates fix that without server-side surgery:
+	// Two cheap gates keep the polls to what somebody can see. The theme hides the dashboard
+	// (`#sv-dash`) with `display: none` when the person is in another view.
 	//
 	//   1. Page Visibility API. When `document.hidden` is true (background
-	//      tab, minimized window), `clearInterval` the timers entirely.
-	//      When the tab returns to foreground, fire one immediate
-	//      "catch-up" tick and resume the interval.
+	//      tab, minimized window), the timers are cleared entirely.
+	//      When the tab returns to foreground, one immediate
+	//      "catch-up" tick, and the interval goes on.
 	//
 	//   2. Per-tick on-screen check. Even with the tab in the foreground,
 	//      skip the network call if the widget root has zero bounding rect
 	//      (display:none ancestor) or sits entirely outside the viewport
-	//      (scrolled past). The setInterval keeps firing — `getBoundingClientRect`
-	//      costs microseconds — but no admin-ajax request goes out.
-	//
-	// True long-polling is the documented v1.2+ design and is a separate,
-	// bigger change; this pass is purely client-side.
+	//      (scrolled past). `getBoundingClientRect`
+	//      costs microseconds; no admin-ajax request goes out.
 
 	// The chat docks this page under an answer; the chat says when that dock is scrolled out of view or its view is
 	// hidden (an iframe cannot see that from inside -- its own viewport is the frame). While hidden, no poll goes out.
@@ -862,10 +879,9 @@
 	// replaced (e.g., switching active conversation creates a new main
 	// poller); `stop()` just pauses the timer but keeps the listener
 	// registered for future restarts.
-	// v1.1.1 — shared poll backoff. When the origin is struggling (HTTP 5xx or a
-	// network failure on a poll), keep BACKING OFF instead of hammering it every
-	// few seconds — the old fixed 3s cadence turned an overloaded origin into a
-	// feedback loop (more polls → more PHP worker pressure → more 502s). The
+	// Shared poll backoff. When the host is struggling (HTTP 5xx or a
+	// network failure on a poll), BACK OFF instead of asking again every
+	// few seconds, which would only add to its trouble. The
 	// factor is shared across BOTH pollers so the whole widget eases off together,
 	// then snaps back to the base cadence on the first success.
 	var zimPollFailures = 0;
@@ -886,7 +902,7 @@
 
 	// Wraps a tick as a pause/resumable, self-rescheduling poller with backoff.
 	// Uses setTimeout (not setInterval) so each interval can adapt to the current
-	// backoff factor. Same public interface as before: { start, stop, destroy }.
+	// backoff factor. Interface: { start, stop, destroy }.
 	function pollable(tick, intervalMs) {
 		var timer = null;
 		var destroyed = false;
@@ -983,8 +999,8 @@
 		this.pendingDeepLink = (data.deepLinkConvoId | 0) || 0;
 		this.pendingDeepLinkTries = 2; // a deep link waits up to two sidebar reads for its conversation to be listed
 		this.searchMode = false;
-		this.selectMode = false;   // v1.0.21: bulk-delete select mode
-		this.selectedIds = {};     // v1.0.21: { messageId: true }
+		this.selectMode = false;   // Bulk-delete select mode
+		this.selectedIds = {};     // { messageId: true }
 		this.embedMode = (data.embedMode || '') === 'analytics' || (data.embedMode || '') === 'theme';
 		// The one-thread view the chat docks under its answer. Messages draws it itself; the conversation comes from
 		// ?c= (the same deep link as ever, opened only when the sidebar lists it, i.e. a member).
@@ -996,14 +1012,14 @@
 		this.listenForParentMessages();
 		this.syncPushBtn(); // filled while this device is subscribed
 		this.loadDrafts();
-		this.initPullToRefresh(); // v1.0.21: Pull-down gesture to soft-refresh
-		this.initSwipeToDelete(); // v1.0.21: Swipe-left to delete messages
+		this.initPullToRefresh(); // Pull-down gesture to soft-refresh
+		this.initSwipeToDelete(); // Swipe-left to delete messages
 		// The docked one-thread view has no list to keep fresh: one sidebar read opens its conversation (membership),
 		// and only the thread is polled after that.
 		if (this.compact) this.openConversationById(this.pendingDeepLink);
 		else this.startSidebarPoll();
 
-		// Initial view: show the list (matches iMessage's opening screen).
+		// Initial view: show the list.
 		// Applies to both embed and standalone modes. At wide viewports the
 		// CSS ignores this class, so both panes render side-by-side.
 		// The docked one-thread view opens on its conversation.
@@ -1023,6 +1039,8 @@
 			// On a phone the return key makes a new line (as in the phone's own messaging app) and the Send button
 			// sends; on a computer Enter sends and Shift+Enter makes a new line.
 			if (isTouchFirst()) this.el.input.setAttribute('enterkeyhint', 'enter');
+			// The long hint wraps to four lines on a phone and takes the room of the conversation.
+			if (window.innerWidth <= 480) this.el.input.setAttribute('placeholder', 'Message…');
 			this.el.input.addEventListener('input', function () { self.onInput(); });
 			this.el.input.addEventListener('keydown', function (e) { self.onKeydown(e); });
 			this.el.input.addEventListener('blur', function () {
@@ -1076,7 +1094,7 @@
 		this.el.pushBtn && this.el.pushBtn.addEventListener('click', function () { self.promptPush(); });
 		this.el.previewClose && this.el.previewClose.addEventListener('click', function () { self.hideOverlay(self.el.previewPanel); });
 
-		// v1.0.21: Inject "Select" button into the main header actions
+		// Inject "Select" button into the main header actions
 		var mainActions = this.root.querySelector('.zim-w-main-actions');
 		if (mainActions) {
 			var selectBtn = document.createElement('button');
@@ -1088,9 +1106,23 @@
 			mainActions.insertBefore(selectBtn, mainActions.firstChild);
 			selectBtn.addEventListener('click', function () { self.toggleSelectMode(); });
 			this.el.selectBtn = selectBtn;
+			// An administrator brings people into a channel from the channel itself: a new one has only its maker.
+			if (data.isAdmin) {
+				var addBtn = document.createElement('button');
+				addBtn.className = 'zim-w-hdr-btn zim-w-select-btn zim-w-add-people';
+				addBtn.type = 'button';
+				// On a phone the picture stands alone (widget.css): the channel's name needs the room.
+				addBtn.title = 'Add people';
+				addBtn.setAttribute('aria-label', 'Add people');
+				addBtn.innerHTML = '<svg class="zim-w-ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg><span class="zim-w-word">Add people</span>';
+				addBtn.style.display = 'none';
+				mainActions.insertBefore(addBtn, selectBtn);
+				addBtn.addEventListener('click', function () { self.openAddPeople(); });
+				this.el.addPeopleBtn = addBtn;
+			}
 		}
 
-		// v1.0.21: Message tap in select mode toggles selection
+		// Message tap in select mode toggles selection
 		this.el.messages && this.el.messages.addEventListener('click', function (e) {
 			if (!self.selectMode) return;
 			var msg = e.target.closest('.zim-w-msg');
@@ -1110,7 +1142,7 @@
 
 			var chip = e.target.closest && e.target.closest('.zim-w-preview-chip');
 			if (chip) {
-				// v1.0.21: vault chips with a resolved URL navigate directly on
+				// Vault chips with a resolved URL navigate directly on
 				// title click. The ⓘ info icon opens the metadata panel instead.
 				// Estimate and invoice #NNNN chips open the document panel.
 				var vaultId   = chip.getAttribute('data-zim-vault');
@@ -1152,9 +1184,9 @@
 
 		// Scroll-to-load older history
 		this.el.messages && this.el.messages.addEventListener('scroll', function () {
-			// v1.0.18 — increased threshold from 60 to 150 for easier
-			// scroll-back triggering on iPad / touch devices where momentum
-			// scrolling makes precise positioning difficult.
+			self._atEnd = self.isNearBottom();
+			// 150px from the top: with momentum scrolling on a touch device,
+			// precise positioning is difficult.
 			if (self.el.messages.scrollTop < 150 && self.active && !self.mainFetching) {
 				self.loadOlder();
 			}
@@ -1166,16 +1198,16 @@
 			if (document.visibilityState === 'visible') self.markRead();
 		});
 
-		// v1.0.18 — iPad keyboard recovery.
-		// On iPad (especially in iframe context), the software keyboard can
+		// Keyboard recovery on iPad.
+		// Inside an iframe the software keyboard can
 		// dismiss when the user scrolls the message list or taps outside the
-		// textarea, and then refuses to reappear on subsequent taps. This is
-		// a longstanding iOS WebKit bug with focusable elements inside iframes.
+		// textarea, and then refuse to reappear on later taps (an iOS WebKit bug
+		// with focusable elements inside iframes).
 		//
-		// Fix: when the user taps anywhere in the composer area (not just the
-		// textarea itself), force-refocus the textarea. Also handle the case
-		// where the textarea has `document.activeElement` but iOS has pulled
-		// the keyboard away — a second programmatic focus() call forces it back.
+		// So a tap anywhere in the composer area (not just the
+		// textarea itself) focuses the textarea again, also
+		// where `document.activeElement` is the textarea but iOS has pulled
+		// the keyboard away: a second programmatic focus() call brings it back.
 		if (this.el.composer) {
 			this.el.composer.addEventListener('touchstart', function (e) {
 				// Don't steal focus from buttons (send, attach).
@@ -1212,12 +1244,12 @@
 	};
 
 	/* ═══════════════════════════════════════════════════════════════════
-	 * v1.0.21: PULL-TO-REFRESH
+	 * PULL-TO-REFRESH
 	 *
-	 * Consistent with Analytics v1.13.7/v1.13.8 implementation. On iOS the
+	 * On iOS the
 	 * browser chrome disappears when scrolling, leaving no way to trigger
-	 * a page refresh. This adds a pull-down gesture at the top of the
-	 * messages area that soft-refreshes the sidebar + active conversation.
+	 * a page refresh. A pull-down gesture at the top of the
+	 * messages area soft-refreshes the sidebar + active conversation.
 	 * ═══════════════════════════════════════════════════════════════════ */
 	ZIMController.prototype.initPullToRefresh = function () {
 		var self = this;
@@ -1227,7 +1259,7 @@
 		var startY = 0;
 		var pulling = false;
 		var indicator = null;
-		var threshold = 45; // matches Analytics v1.13.8 reduced threshold
+		var threshold = 45;
 
 		msgArea.addEventListener('touchstart', function (e) {
 			// Only activate when scrolled to top
@@ -1274,8 +1306,8 @@
 	};
 
 	/**
-	 * v1.0.21: Soft refresh — reload sidebar + active conversation data
-	 * in-place without navigating away. Matches Analytics v1.13.8 pattern.
+	 * Soft refresh — reload sidebar + active conversation data
+	 * in-place without navigating away.
 	 */
 	ZIMController.prototype.softRefresh = function () {
 		var self = this;
@@ -1290,17 +1322,45 @@
 		// If viewing a conversation, reload its messages
 		if (this.active) {
 			this.mainFetching = false; // Reset re-entry lock
-			ajax('zim_poll', { conversation_id: this.active.id, since: this.lastSeenId }).then(function (r) {
-				self.mainFetching = false;
-				if (!r.json || !r.json.success) return;
-				var msgs = r.json.data.messages || [];
-				if (!msgs.length) return;
-				msgs.forEach(function (m) { self.appendMessage(m); });
-				self.lastSeenId = r.json.data.latest_id || self.lastSeenId;
+			this.fetchNew().then(function (n) {
+				if (!n) return;
 				self.scrollToBottom();
 				self.markRead();
-			}).catch(function () { self.mainFetching = false; });
+			}, function () {});
 		}
+	};
+
+	/**
+	 * Is the conversation an answer was asked for still the one on screen? A slow answer can arrive after another
+	 * conversation was opened; it must never be drawn there.
+	 */
+	ZIMController.prototype.stillIn = function (seq) {
+		return !!this.active && this._convSeq === seq;
+	};
+
+	/**
+	 * Read what is new in the open conversation: messages after the last one drawn, and earlier ones that were edited
+	 * or deleted since the last answer. Resolves to the number of new messages.
+	 */
+	ZIMController.prototype.fetchNew = function () {
+		var self = this, seq = this._convSeq;
+		this.mainFetching = true;
+		return ajax('zim_poll', { conversation_id: this.active.id, since: this.lastSeenId, changed_since: Math.floor(Date.parse(this.serverTime || '') / 1000) || 0 }).then(function (r) {
+			if (!self.stillIn(seq)) return 0;
+			self.mainFetching = false;
+			zimNotePollResult(zimPollOkFromStatus(r.status)); // the backoff's signal
+			if (!r.json || !r.json.success || self.searchShown) return 0;
+			(r.json.data.changed || []).forEach(function (m) { if (self.renderedIds[m.id]) self.updateMessage(m); });
+			var msgs = r.json.data.messages || [];
+			msgs.forEach(function (m) { self.appendMessage(m); });
+			self.lastSeenId = Math.max(self.lastSeenId, r.json.data.latest_id | 0);
+			if (r.json.data.server_time) self.serverTime = r.json.data.server_time;
+			return msgs.length;
+		}, function (e) {
+			if (self.stillIn(seq)) self.mainFetching = false;
+			zimNotePollResult(false);
+			throw e;
+		});
 	};
 
 	ZIMController.prototype.showOverlay = function (el) {
@@ -1311,7 +1371,7 @@
 	};
 
 	/**
-	 * iMessage-style view state toggles.
+	 * One pane or two.
 	 *
 	 * Applies to BOTH embed mode and standalone dashboard-tile mode at
 	 * narrow viewport widths. At wide viewports, the CSS renders both
@@ -1336,19 +1396,19 @@
 		var self = this;
 		var tick = function () {
 			if (self.sidebarFetching) return;
-			// v1.0.17 — skip the network call when the widget is off-screen.
+			// Skip the network call when the widget is off-screen.
 			// Includes "user is on a different sub-view" (theme hides #sv-dash
 			// via display:none) and "user scrolled past the widget" cases.
 			if (!elementOnScreen(self.root)) return;
 			self.sidebarFetching = true;
 			ajax('zim_sidebar').then(function (r) {
 				self.sidebarFetching = false;
-				zimNotePollResult(zimPollOkFromStatus(r.status)); // v1.1.1 backoff signal
+				zimNotePollResult(zimPollOkFromStatus(r.status)); // the backoff's signal
 				if (r.status === 404) { self.hideAll(); return; }
 				if (r.json && r.json.success) self.renderSidebar(r.json.data);
 			}).catch(function () { self.sidebarFetching = false; zimNotePollResult(false); });
 		};
-		// v1.1.1 — base 10s (server-provided, filterable), hard floor 8s; backoff
+		// Base 10s (server-provided, filterable), hard floor 8s; backoff
 		// stretches this further while the origin is failing.
 		this.sidebarPoll = pollable(tick, Math.max(8000, data.pollIntervalMs || 10000));
 		this.sidebarPoll.start();
@@ -1379,7 +1439,7 @@
 	};
 
 	ZIMController.prototype.hideAll = function () {
-		// v1.0.17 — fully destroy the pollable wrappers (clears their
+		// Fully destroy the pollable wrappers (clears their
 		// internal timers AND removes the visibilitychange listeners they
 		// each registered). `stop()` would only do the former, leaving the
 		// listeners attached to a torn-down controller; on the next
@@ -1389,6 +1449,13 @@
 		if (this.sidebarSeen) { this.sidebarSeen.disconnect(); this.sidebarSeen = null; }
 		this.root.innerHTML = '';
 	};
+
+	function emptyRow(words) {
+		var li = document.createElement('li');
+		li.className = 'zim-w-none';
+		li.textContent = words;
+		return li;
+	}
 
 	ZIMController.prototype.renderSidebar = function (payload) {
 		var self = this;
@@ -1416,7 +1483,7 @@
 				li.appendChild(b);
 			}
 			li.addEventListener('click', function () {
-				self.selectConversation({ kind: 'channel', id: c.id, name: label.textContent });
+				self.selectConversation({ kind: 'channel', id: c.id, name: label.textContent, everyone: !!c.is_announcements });
 			});
 			self.el.channels.appendChild(li);
 		});
@@ -1427,7 +1494,7 @@
 			li.setAttribute('data-kind', 'dm');
 			li.setAttribute('data-id', String(d.id));
 			if (self.active && self.active.id === d.id) li.classList.add('zim-w-active');
-			// v1.0.23: self-DM entries get a distinct icon and CSS class
+			// Self-DM entries get a distinct icon and CSS class
 			if (d.is_self) li.classList.add('zim-w-self-dm');
 			var label = document.createElement('span');
 			label.className = 'zim-w-label';
@@ -1443,11 +1510,14 @@
 			});
 			self.el.dms.appendChild(li);
 		});
+		// An empty list says so, and how to begin (a sentence, not a row that can be pressed).
+		if (!dms.length) this.el.dms.appendChild(emptyRow($('zim-w-new-dm') ? 'Nobody yet. Press the button above to write to somebody.' : 'Nobody yet.'));
+		if (!channels.length) this.el.channels.appendChild(emptyRow('No channels yet.'));
 
 		if (this.pendingDeepLink > 0) {
 			var id = this.pendingDeepLink;
 			var match = null;
-			channels.forEach(function (c) { if (c.id === id) match = { kind: 'channel', id: c.id, name: c.name }; });
+			channels.forEach(function (c) { if (c.id === id) match = { kind: 'channel', id: c.id, name: c.name, everyone: !!c.is_announcements }; });
 			if (!match) dms.forEach(function (d) { if (d.id === id) match = { kind: 'dm', id: d.id, name: d.other_name, self: !!d.is_self }; });
 			// A poll already in flight with the older list (read before the chat's message made the conversation) must
 			// not use the link up: it waits for one more read, then is dropped.
@@ -1468,23 +1538,27 @@
 	};
 
 	// ── Conversation selection ──────────────────────────────────
-	ZIMController.prototype.selectConversation = function (conv) {
+	ZIMController.prototype.selectConversation = function (conv, again) {
 		var self = this;
-		// v1.0.18 — clear any pending loading timeout from a previous selection.
+		// Clear any pending loading timeout from a previous selection.
 		if (this._loadingTimeout) { clearTimeout(this._loadingTimeout); this._loadingTimeout = null; }
-		if (this.active && this.active.id === conv.id) {
+		if (!again && this.active && this.active.id === conv.id) {
 			this.root.classList.remove('zim-w-sidebar-open');
 			this.showConvoView();
 			return;
 		}
 		this.saveDraft();
 		this.active = conv;
+		this._convSeq = (this._convSeq | 0) + 1;
+		var seq = this._convSeq;
 		this.lastSeenId = 0;
+		this.serverTime = '';
+		this.mainFetching = false; // an answer still on its way belongs to the conversation before
 		this.renderedIds = {};
 		this._lastRenderedTs = 0;
 		this.el.mainTitle.textContent = conv.name;
-		// v1.0.24 — Reveal the composer for normal users. For read-only roles
-		// (the shared kiosk) the composer footer is not in the DOM at all; we
+		// Reveal the composer for normal users. For read-only roles
+		// (the shared device) the composer footer is not in the DOM at all; we
 		// reveal the read-only notice in its place instead. Guard both accesses
 		// so a missing element never throws and breaks conversation opening.
 		if (this.el.composer) {
@@ -1493,8 +1567,9 @@
 		if (this.el.readonlyNote) {
 			this.el.readonlyNote.hidden = false; this.el.readonlyNote.style.display = '';
 		}
-		// v1.0.21: Show select button, reset select mode
+		// Show select button, reset select mode
 		if (this.el.selectBtn) this.el.selectBtn.style.display = '';
+		if (this.el.addPeopleBtn) this.el.addPeopleBtn.style.display = conv.kind === 'channel' && !conv.everyone ? '' : 'none';
 		if (this.selectMode) this.toggleSelectMode();
 		this.el.messages.innerHTML =
 			'<div class="zim-w-loading">' +
@@ -1503,7 +1578,9 @@
 			'</div>';
 		this.root.classList.remove('zim-w-sidebar-open');
 		this.showConvoView();
-		if (this.el.searchBar) { this.el.searchBar.hidden = true; this.el.searchBar.style.display = 'none'; this.searchMode = false; }
+		if (this.el.searchBar) { this.el.searchBar.hidden = true; this.el.searchBar.style.display = 'none'; }
+		this.searchMode = false; this.searchShown = false;
+		this.composerError('');
 		this.pendingAttachments = [];
 		this.renderAttachChips();
 
@@ -1511,7 +1588,7 @@
 			li.classList.toggle('zim-w-active', parseInt(li.getAttribute('data-id'), 10) === conv.id);
 		});
 
-		// v1.0.17 — fully destroy the previous main poller before creating
+		// Fully destroy the previous main poller before creating
 		// a new one for the just-selected conversation. `destroy()` (vs
 		// `stop()`) also removes the visibilitychange listener; otherwise
 		// switching conversations N times would leak N listeners that all
@@ -1519,23 +1596,26 @@
 		if (this.mainPoll) { this.mainPoll.destroy(); this.mainPoll = null; }
 
 		ajax('zim_fetch_before', { conversation_id: conv.id, before: 0 }).then(function (r) {
+			if (!self.stillIn(seq)) return;
 			if (!r.json || !r.json.success) {
 				self.el.messages.innerHTML =
 					'<div class="zim-w-empty">Could not load messages. Tap to retry.</div>';
 				self.el.messages.querySelector('.zim-w-empty').style.cursor = 'pointer';
 				self.el.messages.querySelector('.zim-w-empty').addEventListener('click', function () {
-					self.selectConversation(conv);
+					self.selectConversation(conv, true);
 				});
 				return;
 			}
 			var msgs = r.json.data.messages || [];
 			self.el.messages.innerHTML = '';
+			if (!msgs.length) self.el.messages.innerHTML = '<div class="zim-w-empty">No messages here yet.</div>';
 			msgs.forEach(function (m) { self.appendMessage(m); });
 			self.lastSeenId = msgs.length ? msgs[msgs.length - 1].id : 0;
+			self.serverTime = r.json.data.server_time || '';
 			self.scrollToBottom();
 			self.markRead();
 			self.startMainPoll();
-			// v1.0.19: Skip restoreDraft when an embed auto-send is pending.
+			// Skip restoreDraft when an embed auto-send is pending.
 			// restoreDraft would overwrite the body that was just pre-filled
 			// by scheduleEmbedAutoSend, causing the @-mention text to vanish.
 			if (!self.pendingEmbedAutoSend) {
@@ -1543,24 +1623,25 @@
 			}
 			self.el.input && self.el.input.focus();
 		}).catch(function () {
+			if (!self.stillIn(seq)) return;
 			self.el.messages.innerHTML =
 				'<div class="zim-w-empty">Connection issue. Tap to retry.</div>';
 			self.el.messages.querySelector('.zim-w-empty').style.cursor = 'pointer';
 			self.el.messages.querySelector('.zim-w-empty').addEventListener('click', function () {
-				self.selectConversation(conv);
+				self.selectConversation(conv, true);
 			});
 		});
 
-		// v1.0.18 — loading timeout fallback. If the fetch takes > 12s (slow
+		// Loading timeout fallback. If the fetch takes > 12s (slow
 		// network, stalled connection), swap the spinner for a retry prompt so
 		// the user isn't left staring at "Loading messages..." forever.
 		this._loadingTimeout = setTimeout(function () {
-			if (self.el.messages && self.el.messages.querySelector('.zim-w-loading')) {
+			if (self.stillIn(seq) && self.el.messages && self.el.messages.querySelector('.zim-w-loading')) {
 				self.el.messages.innerHTML =
 					'<div class="zim-w-empty">Still loading; tap to retry.</div>';
 				self.el.messages.querySelector('.zim-w-empty').style.cursor = 'pointer';
 				self.el.messages.querySelector('.zim-w-empty').addEventListener('click', function () {
-					self.selectConversation(conv);
+					self.selectConversation(conv, true);
 				});
 			}
 		}, 12000);
@@ -1569,40 +1650,32 @@
 	ZIMController.prototype.startMainPoll = function () {
 		var self = this;
 		var tick = function () {
-			if (!self.active || self.mainFetching) return;
-			// v1.0.17 — same on-screen gate as the sidebar poll. If the
+			if (!self.active || self.mainFetching || self.searchShown) return;
+			// Same on-screen gate as the sidebar poll. If the
 			// widget isn't visible, no point fetching new messages for a
 			// conversation the user can't see right now; we'll catch up
 			// when they come back.
 			if (!elementOnScreen(self.root)) return;
-			self.mainFetching = true;
-			ajax('zim_poll', { conversation_id: self.active.id, since: self.lastSeenId }).then(function (r) {
-				self.mainFetching = false;
-				zimNotePollResult(zimPollOkFromStatus(r.status)); // v1.1.1 backoff signal
-				if (!r.json || !r.json.success) return;
-				var msgs = r.json.data.messages || [];
-				if (!msgs.length) return;
-				var wasAtBottom = self.isNearBottom();
-				msgs.forEach(function (m) { self.appendMessage(m); });
-				self.lastSeenId = r.json.data.latest_id || self.lastSeenId;
-				if (wasAtBottom) { self.scrollToBottom(); self.markRead(); }
-			}).catch(function () { self.mainFetching = false; zimNotePollResult(false); });
+			var wasAtBottom = self.isNearBottom();
+			self.fetchNew().then(function (n) {
+				if (n && wasAtBottom) { self.scrollToBottom(); self.markRead(); }
+			}, function () {});
 		};
-		// v1.1.1 — base 10s (server-provided, filterable), hard floor 8s; backoff
+		// Base 10s (server-provided, filterable), hard floor 8s; backoff
 		// stretches this further while the origin is failing.
 		this.mainPoll = pollable(tick, Math.max(8000, data.pollIntervalMs || 10000));
 		this.mainPoll.start();
 	};
 
 	ZIMController.prototype.loadOlder = function () {
-		var self = this;
-		if (!this.active) return;
+		var self = this, seq = this._convSeq;
+		if (!this.active || this.searchShown) return; // search results are not a piece of the conversation
 		var oldestEl = this.el.messages.querySelector('.zim-w-msg');
 		var oldestId = oldestEl ? parseInt(oldestEl.getAttribute('data-id'), 10) : 0;
 		if (!oldestId) return;
 		this.mainFetching = true;
 
-		// v1.0.18 — visual feedback while loading older messages.
+		// Visual feedback while loading older messages.
 		var loader = document.createElement('div');
 		loader.className = 'zim-w-scroll-loader';
 		loader.innerHTML = '<div class="zim-w-loading__spinner" aria-hidden="true"></div>';
@@ -1610,8 +1683,10 @@
 
 		var oldH = this.el.messages.scrollHeight;
 		ajax('zim_fetch_before', { conversation_id: this.active.id, before: oldestId }).then(function (r) {
-			self.mainFetching = false;
 			if (loader.parentNode) loader.remove();
+			if (!self.stillIn(seq)) return;
+			self.mainFetching = false;
+			if (self.searchShown) return;
 			if (!r.json || !r.json.success) return;
 			var msgs = r.json.data.messages || [];
 			if (!msgs.length) {
@@ -1628,7 +1703,7 @@
 			for (var i = msgs.length - 1; i >= 0; i--) self.prependMessage(msgs[i]);
 			self.el.messages.scrollTop = self.el.messages.scrollHeight - oldH;
 		}).catch(function () {
-			self.mainFetching = false;
+			if (self.stillIn(seq)) self.mainFetching = false;
 			if (loader.parentNode) loader.remove();
 		});
 	};
@@ -1638,6 +1713,7 @@
 		return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 	};
 	ZIMController.prototype.scrollToBottom = function () {
+		this._atEnd = true;
 		this.el.messages.scrollTop = this.el.messages.scrollHeight;
 	};
 
@@ -1649,9 +1725,8 @@
 	// ── Message render ──────────────────────────────────────────
 	/**
 	 * Inject a time-gap separator if the new message is more than 30 minutes
-	 * after the previously-rendered message. This gives visual "session"
-	 * definition, matching how iMessage groups messages by conversation
-	 * session rather than showing every timestamp.
+	 * after the previously-rendered message, so a conversation reads as sessions
+	 * instead of showing every timestamp.
 	 */
 	ZIMController.prototype.maybeInsertTimeSeparator = function (m, position) {
 		var gapMinutes = 30;
@@ -1675,6 +1750,8 @@
 	ZIMController.prototype.appendMessage = function (m) {
 		if (this.renderedIds[m.id]) { this.updateMessage(m); return; }
 		this.renderedIds[m.id] = true;
+		var none = this.el.messages.querySelector('.zim-w-empty');
+		if (none) none.parentNode.removeChild(none);
 		this.maybeInsertTimeSeparator(m, 'append');
 		var node = this.renderMessageNode(m);
 		this.el.messages.appendChild(node);
@@ -1698,11 +1775,13 @@
 	};
 
 ZIMController.prototype.renderMessageNode = function (m) {
+		var self = this;
 		var isMine = !!(m.author && parseInt(m.author.id, 10) === parseInt(data.userId, 10));
+		var isChannel = !!(this.active && this.active.kind === 'channel');
 		var node = document.createElement('div');
-		// v1.0.20: In channels, all messages look left-aligned (Slack-style) so
+		// In channels, all messages look left-aligned so
 		// everyone's messages are visually consistent with avatar + name.
-		// In DMs, keep iMessage-style (mine = right, theirs = left).
+		// In DMs, mine = right, theirs = left.
 		if (isChannel) {
 			node.className = 'zim-w-msg zim-w-msg--theirs zim-w-msg--channel' + (isMine ? ' zim-w-msg--channel-mine' : '');
 		} else {
@@ -1714,11 +1793,9 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		node._zimRaw = m.deleted ? '' : String(m.body_raw != null ? m.body_raw : (m.body || ''));
 
 		var authorName = (m.author && m.author.name) || 'Unknown';
-		var isChannel = !!(this.active && this.active.kind === 'channel');
 
-		// v1.0.20: In channels, show avatar + name on ALL messages (including yours).
-		// This ensures "we always know who said what" in group conversations.
-		// In DMs, keep iMessage-style (avatar/name only on other person's messages).
+		// In channels, avatar + name on ALL messages (including yours):
+		// "we always know who said what". In DMs, only on the other person's messages.
 		var showIdentity = isChannel ? true : !isMine;
 
 		// Avatar
@@ -1749,7 +1826,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 			text.textContent = m.deleted_placeholder || '[deleted]';
 		} else {
 			text.innerHTML = renderBody(m.body);
-			wireVideoEmbeds(text); // v1.1.4: rebuild any distilled Vimeo chapter embed
+			wireVideoEmbeds(text); // Rebuild any distilled video embed
 			wireMediaShares(text); // hydrate shared-media gallery cards
 		}
 		bubble.appendChild(text);
@@ -1763,7 +1840,10 @@ ZIMController.prototype.renderMessageNode = function (m) {
 					var wrap = document.createElement('div');
 					wrap.className = 'zim-w-att-image';
 					var img = document.createElement('img');
-					img.loading = 'lazy'; img.src = a.url; img.alt = a.name || '';
+					img.loading = 'lazy'; img.alt = a.name || '';
+					// A picture takes its room when it arrives: whoever was at the newest message stays there.
+					img.addEventListener('load', function () { if (self._atEnd) self.scrollToBottom(); });
+					img.src = a.url;
 					// Tap to view full-size in a lightbox overlay.
 					img.style.cursor = 'pointer';
 					img.addEventListener('click', function (e) {
@@ -1791,7 +1871,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		// Timestamp + actions — below the bubble, subtle
 		var meta = document.createElement('div');
 		meta.className = 'zim-w-msg-meta';
-		// v1.0.20: In channels, always show author name in meta line for clarity
+		// In channels, always show author name in meta line for clarity
 		var metaPrefix = (isChannel && !m.deleted) ? esc(authorName) + ' · ' : '';
 		meta.innerHTML = '<span>' + metaPrefix + esc(fmtTime(m.created_at)) + '</span>' +
 			(m.edited_at ? ' <span class="zim-w-edited">(edited)</span>' : '');
@@ -1814,7 +1894,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				var actions = document.createElement('span');
 				actions.className = 'zim-w-msg-actions';
 				if (canEdit)   actions.innerHTML += '<button type="button" data-zim-action="edit">edit</button>';
-				// v1.0.20: Show "admin delete" label when deleting someone else's message
+				// Show "admin delete" label when deleting someone else's message
 				if (canDelete) {
 					var deleteLabel = (isMine) ? 'delete' : 'admin delete';
 					actions.innerHTML += '<button type="button" data-zim-action="delete">' + deleteLabel + '</button>';
@@ -1841,7 +1921,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 	   estimate or invoice, for this occasion only, never to the customer's other documents. Untick it and nobody new
 	   can open the document from this message. The server shares only numbers that are in the message, only with the
 	   other people in this conversation, and only if the sender may see it. */
-	var SHARE_RE = /(^|[^\w#&])#(\d{3,8})(?!\d)/g;
+	var SHARE_RE = /(^|[^\w#&])#(\d{3,8})(?!\d|[./_-][0-9A-Za-z]|:\d)/g;
 	function refsIn(text) {
 		var out = [], m;
 		SHARE_RE.lastIndex = 0;
@@ -1911,6 +1991,12 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		// Room for a few paragraphs before it scrolls.
 		el.style.height = Math.min(Math.max(160, Math.round(window.innerHeight * 0.4)), el.scrollHeight) + 'px';
 	};
+	/** What is left in the box once `sent` has gone: '' normally, else what was typed after it. PURE. */
+	function zimAfterSent(now, sent) {
+		var t = String(now == null ? '' : now), lead = t.replace(/^\s+/, '');
+		if (sent && lead.slice(0, sent.length) !== sent) return t; // changed by hand meanwhile: leave it all
+		return lead.slice((sent || '').length).replace(/^\s+/, '');
+	}
 	ZIMController.prototype.updateSendEnabled = function () {
 		if (!this.el.sendBtn || !this.el.input) return;
 		var hasText = this.el.input.value.trim().length > 0;
@@ -1920,7 +2006,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		// in progress. This prevents the race condition where the user taps
 		// Send while a file is still uploading, which would send the message
 		// without the attachment.
-		this.el.sendBtn.disabled = uploading || !(hasText || hasAtt);
+		this.el.sendBtn.disabled = uploading || !!this._sending || !(hasText || hasAtt);
 	};
 	ZIMController.prototype.onKeydown = function (e) {
 		if (this.mention.open) {
@@ -1997,7 +2083,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 	ZIMController.prototype.sendMessage = function (opts) {
 		var self = this;
 		opts = opts || {};
-		// v1.0.24 — Read-only roles (the shared kiosk) can never send. The
+		// Read-only roles (the shared device) can never send. The
 		// composer isn't rendered for them, but guard here too in case any code
 		// path (e.g. an embed auto-send instruction) reaches this. The server
 		// refuses regardless; this avoids a pointless request and a null deref.
@@ -2006,6 +2092,14 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		var body = this.el.input ? this.el.input.value.trim() : '';
 		var atts = this.pendingAttachments.map(function (a) { return a.id; });
 		if (!body && !atts.length) return;
+		// One at a time: Enter pressed twice, or a tap while the last one is on its way, sends nothing twice.
+		if (this._sending) return;
+		if ((this._uploadsInFlight || 0) > 0) {
+			this.composerError('A file is still being added. Send it when it is there.');
+			return;
+		}
+		this._sending = true;
+		var seq = this._convSeq, convId = this.active.id;
 		this.el.sendBtn.disabled = true;
 		this.composerError('');
 		// The numbers to share, when the share line is showing and ticked.
@@ -2015,23 +2109,33 @@ ZIMController.prototype.renderMessageNode = function (m) {
 			body: body,
 			attachment_ids: atts,
 			share_refs: share,
+			since: this.lastSeenId, // the answer brings what others wrote in the meantime too, in order
 		}, { method: 'POST' }).then(function (r) {
+			self._sending = false;
 			if (r.json && r.json.success) {
-				self.el.input.value = '';
+				if (self.shareUntickedBy) delete self.shareUntickedBy[convId];
+				if (!self.stillIn(seq)) {
+					// Another conversation is open now: what was sent leaves this one's draft, nothing else changes.
+					self.dropDraft(convId, body);
+					self.updateSendEnabled();
+					return;
+				}
 				self.shareUnticked = false;
-				if (self.active && self.shareUntickedBy) delete self.shareUntickedBy[self.active.id];
+				self.el.input.value = zimAfterSent(self.el.input.value, body); // typed while it was on its way: kept
 				self.updateShareLine();
 				self.autoGrow();
-				self.pendingAttachments = [];
+				self.pendingAttachments = self.pendingAttachments.filter(function (a) { return atts.indexOf(a.id) < 0; });
 				self.renderAttachChips();
 				self.updateSendEnabled();
-				self.clearDraft();
-				// The poll tick will fetch it shortly; optimistic append for snappier UX.
+				self.saveDraft();
+				if (self.searchShown) { self.toggleSearch(); return; } // back to the conversation, the new message last
 				var msgs = r.json.data && r.json.data.messages ? r.json.data.messages : [];
 				msgs.forEach(function (m) { self.appendMessage(m); });
-				self.lastSeenId = (r.json.data && r.json.data.message_id) || self.lastSeenId;
+				if (msgs.length) self.lastSeenId = Math.max(self.lastSeenId, msgs[msgs.length - 1].id);
 				self.scrollToBottom();
 				self.markRead();
+			} else if (!self.stillIn(seq)) {
+				self.updateSendEnabled(); // it stays in that conversation's draft
 			} else if (r.json && r.json.data && r.json.data.message) {
 				// Said under the box, not in a browser dialog; the message stays in the box to try again.
 				self.composerError(r.json.data.message);
@@ -2040,7 +2144,11 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				self.composerError('It was not sent. Try again.');
 				self.updateSendEnabled();
 			}
-		}).catch(function () { self.composerError('No connection: it was not sent. Try again.'); self.updateSendEnabled(); });
+		}).catch(function () {
+			self._sending = false;
+			if (self.stillIn(seq)) self.composerError('No connection: it was not sent. Try again.');
+			self.updateSendEnabled();
+		});
 	};
 
 	// ── Edit / delete ──────────────────────────────────────────
@@ -2078,19 +2186,12 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		textEl.parentNode.insertBefore(box, textEl.nextSibling);
 
 		function grow() { ta.style.height = 'auto'; ta.style.height = Math.min(Math.round(window.innerHeight * 0.5), ta.scrollHeight + 2) + 'px'; }
-		function close(fresh) {
+		function close(fresh) { // the message as the server keeps it now, or null: as it was
 			if (box.parentNode) box.parentNode.removeChild(box);
 			textEl.style.display = '';
 			mEl.classList.remove('is-editing');
-			var pending = mEl._zimPending; mEl._zimPending = null;
-			if (fresh) {
-				mEl._zimRaw = fresh;
-				textEl.innerHTML = renderBody(fresh);
-				wireVideoEmbeds(textEl); wireMediaShares(textEl);
-				self.observePreviewsIn(mEl);
-			} else if (pending) {
-				self.updateMessage(pending);
-			}
+			var next = fresh || mEl._zimPending; mEl._zimPending = null;
+			if (next) self.updateMessage(next);
 		}
 		function doSave() {
 			var next = ta.value.replace(/\s+$/, '');
@@ -2105,8 +2206,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 					err.hidden = false;
 					return;
 				}
-				close(next);
-				self.lastSeenId = Math.max(0, mid - 1); // the next poll brings the "(edited)" mark
+				close(r.json.data && r.json.data.message);
 			}, function () {
 				save.disabled = false; cancel.disabled = false; save.textContent = 'Save';
 				err.textContent = 'The edit was not saved (no connection). Try again.';
@@ -2133,12 +2233,29 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				alert((r.json && r.json.data && r.json.data.message) || 'Delete failed.');
 				return;
 			}
-			self.lastSeenId = Math.max(0, mid - 1);
+			self.showDeleted([mid]);
+		}).catch(function () { alert('No connection: nothing was deleted. Try again.'); });
+	};
+
+	/** Messages that were just deleted here read "[deleted]" at once. */
+	ZIMController.prototype.showDeleted = function (ids) {
+		var self = this;
+		ids.forEach(function (id) {
+			var el = self.el.messages.querySelector('.zim-w-msg[data-id="' + (id | 0) + '"]');
+			if (!el) return;
+			el.classList.remove('zim-w-msg--selected');
+			el._zimRaw = '';
+			var text = el.querySelector('.zim-w-msg-text');
+			if (text) { text.className = 'zim-w-msg-text zim-w-msg-deleted'; text.textContent = '[deleted]'; }
+			['.zim-w-msg-actions', '.zim-w-from-chat', '.zim-w-atts', '.zim-w-edited', '.zim-w-msg-avatar', '.zim-w-msg-name'].forEach(function (sel) {
+				var gone = el.querySelector(sel);
+				if (gone && gone.parentNode) gone.parentNode.removeChild(gone);
+			});
 		});
 	};
 
 	/* ═══════════════════════════════════════════════════════════════════
-	 * v1.0.21: SELECT MODE — Bulk-delete multiple messages
+	 * SELECT MODE — Bulk-delete multiple messages
 	 *
 	 * On desktop: "Select" button in header → checkboxes appear on each
 	 * message → floating bar shows "Delete N selected".
@@ -2151,7 +2268,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		this.selectedIds = {};
 		this.root.classList.toggle('zim-w--select-mode', this.selectMode);
 		// Update button label
-		var btn = this.root.querySelector('.zim-w-select-btn');
+		var btn = this.el.selectBtn; // not "the first of its kind": "Add people" stands before it and looks the same
 		if (btn) btn.textContent = this.selectMode ? 'Cancel' : 'Select';
 		// Remove/add floating bar
 		this.updateBulkBar();
@@ -2159,6 +2276,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		this.root.querySelectorAll('.zim-w-msg').forEach(function (msg) {
 			var existing = msg.querySelector('.zim-w-select-cb');
 			if (existing) existing.remove();
+			msg.classList.remove('zim-w-msg--selected');
 		});
 	};
 
@@ -2203,22 +2321,18 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		var self = this;
 		ajax('zim_bulk_delete', { message_ids: ids.join(',') }, { method: 'POST' }).then(function (r) {
 			if (r.json && r.json.success) {
-				var count = (r.json.data && r.json.data.count) || ids.length;
 				self.toggleSelectMode();
-				// Force refresh to show [deleted] placeholders
-				if (self.active) {
-					self.lastSeenId = 0;
-					self.renderedIds = {};
-					self.selectConversation(self.active);
-				}
+				self.showDeleted((r.json.data && r.json.data.deleted) || []);
+				var not = ((r.json.data && r.json.data.errors) || []).length;
+				if (not) alert(not === 1 ? 'One message is not yours to delete, so it stays.' : not + ' messages are not yours to delete, so they stay.');
 			} else {
-				alert('Some messages could not be deleted.');
+				alert((r.json && r.json.data && r.json.data.message) || 'The messages could not be deleted. Try again.');
 			}
-		});
+		}).catch(function () { alert('No connection: nothing was deleted. Try again.'); });
 	};
 
 	/* ═══════════════════════════════════════════════════════════════════
-	 * v1.0.21: SWIPE-TO-DELETE (touch devices)
+	 * SWIPE-TO-DELETE (touch devices)
 	 *
 	 * Swipe a message left to reveal a red "Delete" action. Release past
 	 * the threshold to confirm-delete. Swipe back or tap elsewhere to cancel.
@@ -2337,8 +2451,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		}
 
 		// Create a "pending" placeholder chip immediately so the user
-		// sees feedback while the upload runs. This is what iMessage does
-		// when you pick a photo — it shows a thumbnail with a progress
+		// sees feedback while the upload runs: a thumbnail with a progress
 		// ring, not an empty composer.
 		var placeholderId = '_up_' + Date.now();
 		var isImage = f.type && f.type.indexOf('image/') === 0;
@@ -2433,7 +2546,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 			if (a._uploading) {
 				label.innerHTML = '<span class="zim-w-attach-chip__spinner"></span> Uploading…';
 			} else {
-				label.textContent = esc(a.name) + ' (' + esc(fmtBytes(a.size)) + ')';
+				label.textContent = String(a.name || '') + ' (' + fmtBytes(a.size) + ')';
 			}
 			chip.appendChild(label);
 
@@ -2470,9 +2583,9 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		this.shareUnticked = !!(this.shareUntickedBy && this.shareUntickedBy[this.active.id]);
 		this.updateShareLine();
 	};
-	ZIMController.prototype.clearDraft = function () {
-		if (!this.active) return;
-		delete this.drafts[this.active.id];
+	/** What was sent leaves that conversation's draft; anything typed after it stays. */
+	ZIMController.prototype.dropDraft = function (convId, sent) {
+		this.drafts[convId] = zimAfterSent(this.drafts[convId] || '', sent);
 		try { sessionStorage.setItem(this.draftsKey, JSON.stringify(this.drafts)); } catch (e) {}
 	};
 
@@ -2485,27 +2598,38 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		else { this.runSearch(); } // empty = reloads regular view
 	};
 	ZIMController.prototype.runSearch = function () {
-		var self = this;
+		var self = this, seq = this._convSeq;
 		if (!this.active) return;
+		var ask = this._searchSeq = (this._searchSeq | 0) + 1; // only the newest search is drawn
 		var q = this.el.searchInput.value.trim();
 		if (!this.searchMode || !q) {
 			// Reset to normal view
 			this.renderedIds = {};
 			this.el.messages.innerHTML = '';
 			this.lastSeenId = 0;
+			this.searchShown = false;
+			this._lastRenderedTs = 0;
+			this.mainFetching = true; // no poll until the page is back
 			ajax('zim_fetch_before', { conversation_id: this.active.id, before: 0 }).then(function (r) {
+				if (!self.stillIn(seq) || self._searchSeq !== ask) return;
+				self.mainFetching = false;
 				if (!r.json || !r.json.success) return;
 				var msgs = r.json.data.messages || [];
 				msgs.forEach(function (m) { self.appendMessage(m); });
 				self.lastSeenId = msgs.length ? msgs[msgs.length - 1].id : 0;
+				self.serverTime = r.json.data.server_time || '';
 				self.scrollToBottom();
-			});
+				self.markRead();
+			}, function () { if (self.stillIn(seq)) self.mainFetching = false; });
 			return;
 		}
+		this.searchShown = true;
 		ajax('zim_search', { conversation_id: this.active.id, q: q }).then(function (r) {
+			if (!self.stillIn(seq) || self._searchSeq !== ask) return;
 			if (!r.json || !r.json.success) return;
 			var hits = r.json.data.hits || [];
 			self.renderedIds = {};
+			self._lastRenderedTs = 0;
 			self.el.messages.innerHTML = '';
 			if (!hits.length) {
 				self.el.messages.innerHTML = '<div class="zim-w-empty">No results in this conversation.</div>';
@@ -2529,7 +2653,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				}
 				chip.setAttribute('data-zim-state', 'loading');
 				self.previewObserver.unobserve(chip);
-				// v1.0.20: Route vault chips to vault loader
+				// Route vault chips to vault loader
 				var vaultId   = chip.getAttribute('data-zim-vault');
 				var vaultSlug = chip.getAttribute('data-zim-vault-slug');
 				if (vaultId || vaultSlug) {
@@ -2668,10 +2792,10 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		} else if (card.state === 'unavailable') {
 			meta.textContent = 'tap to open';
 		} else {
-			meta.textContent = 'open';   // the plain preview card's answer (no document reader)
+			meta.textContent = 'open';   // an answer without a state
 		}
 	};
-	// Without the theme's paper (an older theme), the same facts as plain text.
+	// Without the theme's paper, the same facts as plain text.
 	function plainPaper(doc) {
 		var box = document.createElement('div');
 		box.className = 'zim-w-paper-plain';
@@ -2796,7 +2920,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				body.appendChild(button('Try again', 'zdz-btn--secondary', function () { load(); }));
 				return;
 			}
-			// The plain preview card's answer (no document reader): say so plainly.
+			// An answer without a state: say so plainly.
 			body.appendChild(line('zim-w-paper-msg', 'This document cannot be shown here yet.'));
 		};
 		var load = function () {
@@ -2820,7 +2944,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		load();
 	};
 
-	// ── v1.0.20: Knowledge Vault preview cards ─────────────────
+	// ── Knowledge Vault preview cards ─────────────────
 	ZIMController.prototype.loadVaultPreviewInto = function (chip, vaultId, vaultSlug) {
 		var self = this;
 		var cacheKey = 'vault-' + (vaultId || vaultSlug);
@@ -2862,14 +2986,14 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				meta.textContent = parts.join(' · ') || 'vault document';
 			}
 		}
-		// v1.0.21: Set href so clicking the chip title navigates directly to the
-		// vault page (opens in browser, no download). Reduced from 4 clicks to 1.
+		// Set href so clicking the chip title navigates directly to the
+		// vault page (opens in browser, no download).
 		if (card.url) {
 			chip.href = card.url;
 			chip.target = '_blank';
 			chip.rel = 'noopener noreferrer';
 		}
-		// v1.0.21: Append an info icon (ⓘ) for users who want the metadata
+		// Append an info icon (ⓘ) for users who want the metadata
 		// panel. The icon is a secondary action — clicking it opens the panel
 		// while clicking the title navigates directly.
 		if (!chip.querySelector('.zim-w-vault-info') && !card.unavailable) {
@@ -2893,7 +3017,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 					'<p>This vault document is unavailable or has been removed.</p>';
 				return;
 			}
-			self.el.previewTitle.textContent = '📄 ' + esc(card.title || 'Untitled');
+			self.el.previewTitle.textContent = '📄 ' + String(card.title || 'Untitled');
 			self.el.previewBody.innerHTML =
 				'<dl>' +
 				'<dt>Type</dt><dd>' + esc(card.document_type || 'general') + '</dd>' +
@@ -2927,7 +3051,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 		var slug = (this.el.channelSlug.value || '').trim();
 		var desc = (this.el.channelDesc.value || '').trim();
 		var isPrivate = this.el.channelPrivate.checked ? 1 : 0;
-		if (!slug) { alert('Slug is required.'); return; }
+		if (!slug) { alert('Give the channel a name.'); return; }
 		ajax('zim_channel_create', { slug: slug, description: desc, is_private: isPrivate }, { method: 'POST' }).then(function (r) {
 			if (!r.json || !r.json.success) {
 				alert((r.json && r.json.data && r.json.data.message) || 'Channel create failed.');
@@ -2942,19 +3066,44 @@ ZIMController.prototype.renderMessageNode = function (m) {
 			ajax('zim_sidebar').then(function (r2) {
 				if (r2.json && r2.json.success) {
 					self.renderSidebar(r2.json.data);
-					self.selectConversation({ kind: 'channel', id: r.json.data.conversation_id, name: '#' + slug });
+					var made = (r2.json.data.channels || []).filter(function (c) { return c.id === r.json.data.conversation_id; })[0];
+					self.selectConversation({ kind: 'channel', id: r.json.data.conversation_id, name: (made && made.name) || '#' + slug });
+					self.openAddPeople(); // nobody but its maker is in it yet
 				}
 			});
 		});
 	};
 	ZIMController.prototype.openNewDm = function () {
-		// v1.0.24 — Read-only roles cannot start DMs. The affordance is hidden
+		// Read-only roles cannot start DMs. The affordance is hidden
 		// for them; guard the method too so nothing can open the picker.
 		if (data.isReadOnly) return;
+		this.pickFor = null;
+		this.pickerSays('New direct message', '');
 		this.showOverlay(this.el.dmModal);
 		if (this.el.dmSearch) { this.el.dmSearch.value = ''; this.el.dmSearch.focus(); }
 		if (this.el.dmCandidates) this.el.dmCandidates.innerHTML = '';
 		this.searchDmCandidates();
+	};
+	ZIMController.prototype.pickerSays = function (title, said) {
+		var t = $('zim-w-dm-title'), p = $('zim-w-dm-said');
+		if (t && title) t.textContent = title;
+		if (p) p.textContent = said || '';
+	};
+	/** The same picker, for bringing people into the open channel: every tap adds one, the picker stays open. */
+	ZIMController.prototype.openAddPeople = function () {
+		if (!data.isAdmin || !this.active || this.active.kind !== 'channel') return;
+		this.openNewDm();
+		this.pickFor = { id: this.active.id, name: this.active.name };
+		this.pickerSays('Add people to ' + this.active.name, '');
+	};
+	ZIMController.prototype.addToChannel = function (channel, u) {
+		var self = this;
+		self.pickerSays('', 'Adding ' + u.name + '\u2026');
+		ajax('zim_member_add', { conversation_id: channel.id, user_id: u.user_id }, { method: 'POST' }).then(function (r) {
+			self.pickerSays('', r.json && r.json.success
+				? u.name + ' is in ' + channel.name + '.'
+				: ((r.json && r.json.data && r.json.data.message) || u.name + ' was not added. Try again.'));
+		}, function () { self.pickerSays('', 'No connection: ' + u.name + ' was not added. Try again.'); });
 	};
 	ZIMController.prototype.searchDmCandidates = function () {
 		var self = this;
@@ -2969,8 +3118,12 @@ ZIMController.prototype.renderMessageNode = function (m) {
 					'<span class="zim-w-label">' + esc(u.name) +
 					'<span class="zim-w-mention-login">@' + esc(u.login) + '</span></span>';
 				li.addEventListener('click', function () {
+					if (self.pickFor) { self.addToChannel(self.pickFor, u); return; }
 					ajax('zim_dm_open', { user_id: u.user_id }, { method: 'POST' }).then(function (r2) {
-						if (!r2.json || !r2.json.success) return;
+						if (!r2.json || !r2.json.success) {
+							self.pickerSays('', (r2.json && r2.json.data && r2.json.data.message) || 'The conversation could not be opened. Try again.');
+							return;
+						}
 						self.hideOverlay(self.el.dmModal);
 						self.sidebarFetching = false;
 						ajax('zim_sidebar').then(function (r3) {
@@ -2986,13 +3139,17 @@ ZIMController.prototype.renderMessageNode = function (m) {
 
 	// ── Settings: quiet hours ───────────────────────────────────
 	ZIMController.prototype.saveQuietHours = function () {
+		var self = this;
 		var start = this.el.quietStart.value;
 		var end = this.el.quietEnd.value;
+		var said = $('zim-w-quiet-said');
+		function say(t) { if (said) said.textContent = t; else if (t !== 'Saved.') alert(t); }
+		this.el.quietSave.disabled = true;
+		say('');
 		ajax('zim_set_quiet_hours', { start: start, end: end }, { method: 'POST' }).then(function (r) {
-			if (!r.json || !r.json.success) {
-				alert((r.json && r.json.data && r.json.data.message) || 'Could not save quiet hours.');
-			}
-		});
+			self.el.quietSave.disabled = false;
+			say(r.json && r.json.success ? 'Saved.' : ((r.json && r.json.data && r.json.data.message) || 'Could not save quiet hours.'));
+		}, function () { self.el.quietSave.disabled = false; say('No connection: not saved. Try again.'); });
 	};
 
 	// ── Push subscription ───────────────────────────────────────
@@ -3106,7 +3263,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 						if (r.json && r.json.success) {
 							self.renderSidebar(r.json.data);
 							var m = null;
-							(r.json.data.channels || []).forEach(function (c) { if (c.id === cid) m = { kind:'channel', id:c.id, name:c.name }; });
+							(r.json.data.channels || []).forEach(function (c) { if (c.id === cid) m = { kind:'channel', id:c.id, name:c.name, everyone: !!c.is_announcements }; });
 							(r.json.data.dms || []).forEach(function (d)     { if (d.id === cid) m = { kind:'dm',      id:d.id, name:d.other_name, self: !!d.is_self }; });
 							if (m) self.selectConversation(m);
 						}
@@ -3210,7 +3367,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 	 */
 	ZIMController.prototype.acceptDmRoute = function (msg) {
 		var self = this;
-		// v1.0.24 — On a read-only shared device, refuse the Analytics embed's
+		// On a read-only shared device, refuse the Analytics embed's
 		// DM-route / auto-send instruction outright. This is the client-side
 		// half of the messaging lockdown: even if an upstream assistant emitted
 		// a DM draft, this account cannot open a DM or auto-send. The server
@@ -3269,7 +3426,7 @@ ZIMController.prototype.renderMessageNode = function (m) {
 					// Give up — leave the body pre-filled so the user can send it.
 					if (self.el.input) { self.el.input.value = p.body; self.updateShareLine(); }
 					self.pendingEmbedAutoSend = null;
-					// v1.0.19: Acknowledge pre-fill to parent so it can clear the analytics input
+					// Acknowledge pre-fill to parent so it can clear the analytics input
 					ackEmbed('prefilled', p.body);
 				}
 				return;
@@ -3279,13 +3436,13 @@ ZIMController.prototype.renderMessageNode = function (m) {
 			// A message sent for someone by another app never shares a document by itself.
 			self.sendMessage({ noShare: true });
 			self.pendingEmbedAutoSend = null;
-			// v1.0.19: Acknowledge delivery to parent
+			// Acknowledge delivery to parent
 			ackEmbed('sent', p.body);
 		}, 100);
 	}
 
 	/**
-	 * v1.0.19: Send acknowledgment to parent window (Analytics embed).
+	 * Send acknowledgment to parent window (Analytics embed).
 	 * The parent holds the analytics input text until it receives this ack,
 	 * then clears it. If ack never arrives, the parent restores the text.
 	 */
@@ -3298,6 +3455,13 @@ ZIMController.prototype.renderMessageNode = function (m) {
 				body:   body || '',
 			}, window.location.origin);
 		} catch (e) { /* parent might not accept — harmless */ }
+	}
+
+	// Last, when everything above is defined: a script that arrives after the page (deferred, or added later) boots here.
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', bootOnce);
+	} else {
+		bootOnce();
 	}
 
 })();

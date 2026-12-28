@@ -1,30 +1,12 @@
 /*!
  * Zorderz Theme — Dashboard Personalization
  *
- * Narrow scope for this release:
- *   (1) Drag-to-reorder KPI cards — order persists via /user-prefs
- *   (2) Personal Records strip — injected below the grid, data from
- *       /user-records
+ *   (1) Drag-to-reorder number cards: the order is kept with the person (/user-prefs).
+ *   (2) The Personal Records strip below them (/user-records).
  *
- * Deliberately NOT in this release:
- *   - Scope toggles (Me/Team/Company) — the /kpi-metrics endpoint
- *     doesn't filter by scope yet, so toggling them would be
- *     visually broken.
- *   - Goal progress bars — same reason (need per-user metrics).
- *
- * Defensive architecture:
- *   - NO setInterval, NO MutationObserver (previous versions trapped
- *     in feedback loops).
- *   - Fixed schedule of setTimeouts at 0s, 2s, 5s, 10s; then we stop.
- *   - Every fetch has an 8s AbortController timeout.
- *   - Every entry point is wrapped in try/catch via safe() — any
- *     thrown error flips a sessionStorage kill switch so the next
- *     pageload is a no-op.
- *
- * Manual kill switch (open devtools console, paste, reload):
- *     sessionStorage.setItem('zdz_disable_personalization', '1'); location.reload();
- * Re-enable:
- *     sessionStorage.removeItem('zdz_disable_personalization'); location.reload();
+ * It can never hold the page up: a fixed number of tries (0, 2, 5, and 10 s after the preferences arrive), every
+ * request given up after 8 s, and an error anywhere here switches this script off for the rest of the session.
+ * By hand, in the browser's console: zdzDashboardPersonalization.disable() or .enable(), then reload.
  */
 ( function () {
 	'use strict';
@@ -110,7 +92,14 @@
 		} );
 	}
 
+	// Is this an account in Privacy View? The flag arrives as WordPress writes a true: the string "1".
+	function inPrivacyView() {
+		var v = window.zdzData ? window.zdzData.privacyView : null;
+		return v === true || v === 1 || ( typeof v === 'string' && v !== '' && v !== '0' && v.toLowerCase() !== 'false' );
+	}
+
 	function loadRecords() {
+		if ( inPrivacyView() ) { return Promise.resolve(); }   // its figures are never asked for
 		return restFetch( '/user-records' ).then( function ( res ) {
 			if ( res && res.success && res.data && res.data.records ) {
 				state.records = res.data.records;
@@ -142,7 +131,7 @@
 		handle.type = 'button';
 		handle.setAttribute( 'aria-label', 'Drag to reorder card' );
 		handle.innerHTML = '<span aria-hidden="true">⋮⋮</span>';
-		// Handle clicks shouldn't bubble into the card's click-to-analytics.
+		// a click on the handle never opens the card's sheet
 		handle.addEventListener( 'click', function ( e ) { e.stopPropagation(); } );
 		card.insertBefore( handle, card.firstChild );
 	}
@@ -254,46 +243,54 @@
 	}
 
 	function renderRecords() {
+		/** The day of a record (kept in UTC, "2026-12-06 01:14:00") on this device's clock. */
+		function recordDay( utc ) {
+			var d = new Date( String( utc ).replace( ' ', 'T' ) + 'Z' );
+			return isNaN( d.getTime() ) ? '' : d.getFullYear() + '-' + ( '0' + ( d.getMonth() + 1 ) ).slice( -2 ) + '-' + ( '0' + d.getDate() ).slice( -2 );
+		}
+
 		var el = document.querySelector( '[data-zdz-personal-records]' );
 		if ( ! el ) { return; }
-		// Work-achievement focused records (not financial)
+		// Counts of work done, no money. The two marked "only when kept" wait for an app that tells of finished jobs and
+		// answered surveys (zdz_job_completed, zdz_survey_completed): an empty tile nobody can fill is not shown.
 		var order = [
-			[ 'most_jobs_in_week',          'Most Jobs/Week',       function ( v ) { return Math.round( v ); } ],
+			[ 'most_jobs_in_week',          'Most Jobs/Week',       function ( v ) { return Math.round( v ); }, 'only when kept' ],
 			[ 'most_estimates_in_month',    'Most Estimates/Mo',    function ( v ) { return Math.round( v ); } ],
 			[ 'most_new_clients_in_month',  'New Clients/Mo',       function ( v ) { return Math.round( v ); } ],
 			[ 'longest_activity_streak',    'Longest Streak',       function ( v ) { return v + ' days'; } ],
-			[ 'most_surveys_in_month',      'Surveys/Mo',           function ( v ) { return Math.round( v ); } ]
+			[ 'most_surveys_in_month',      'Surveys/Mo',           function ( v ) { return Math.round( v ); }, 'only when kept' ]
 		];
 		var any  = false;
 		var html = '';
 		for ( var i = 0; i < order.length; i++ ) {
 			var p   = order[ i ];
 			var rec = state.records[ p[0] ];
-			if ( rec ) { any = true; }
+			if ( rec ) { any = true; } else if ( p[3] ) { continue; }
 			html += '<div class="zdz-record-tile">' +
 				'<div class="zdz-record-label">' + p[1] + '</div>' +
 				'<div class="zdz-record-value">' + ( rec ? p[2]( Number( rec.record_value ) ) : '–' ) + '</div>' +
-				( rec && rec.achieved_at ? '<div class="zdz-record-date">' + String( rec.achieved_at ).split( ' ' )[0] + '</div>' : '' ) +
+				( rec && rec.achieved_at ? '<div class="zdz-record-date">' + recordDay( rec.achieved_at ) + '</div>' : '' ) +
 			'</div>';
 		}
 		el.innerHTML = html;
 		var strip = document.querySelector( '.zdz-records-strip' );
+		// An account in Privacy View is shown the strip, never a figure in it.
+		if ( inPrivacyView() ) {
+			el.innerHTML = '<div class="personal-records-empty">Hidden in Privacy View</div>';
+			if ( strip ) { strip.classList.add( 'is-empty' ); }
+			return;
+		}
 		if ( strip ) {
 			strip.classList.toggle( 'is-empty', ! any );
-			// Show friendly message when no records exist yet
+			// no records yet
 			if ( ! any ) {
 				el.innerHTML = '<div class="personal-records-empty">' +
 					'<div class="personal-records-empty-icon">🏆</div>' +
 					'Your personal bests will appear here as you use Zorderz. ' +
-					'Complete jobs, create estimates, and build your streak!' +
+					'Create estimates, win new customers, and build your streak!' +
 				'</div>';
 			}
 		}
-	}
-
-	function fmtMoney( n ) {
-		try { return new Intl.NumberFormat( ( window.ZDZ && window.ZDZ.ui && window.ZDZ.ui.locale ) ? window.ZDZ.ui.locale() : 'en-US', { maximumFractionDigits: 0 } ).format( n ); }
-		catch ( _ ) { return String( Math.round( n ) ); }
 	}
 
 	/* ── Orchestration ────────────────────────────────────────── */
@@ -309,8 +306,7 @@
 		injectRecordsStrip( grid );
 	}
 
-	// Fixed, bounded attempt schedule. No intervals. After the last
-	// attempt we are done forever.
+	// A fixed number of tries; after the last one, nothing runs.
 	var attemptTimes = [ 0, 2000, 5000, 10000 ];
 
 	function tryAugment() {
@@ -337,7 +333,7 @@
 		init();
 	}
 
-	// Debugging surface only.
+	// for the browser's console
 	window.zdzDashboardPersonalization = {
 		getState: function () { return state; },
 		disable:  function () { try { sessionStorage.setItem( 'zdz_disable_personalization', '1' ); } catch ( _ ) {} },

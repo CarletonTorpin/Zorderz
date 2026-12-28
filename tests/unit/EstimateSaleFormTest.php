@@ -9,8 +9,6 @@
  *     another figure; the sheet's hash must match the estimate as it is now; the age question is required only where
  *     the job's legal packs ask it.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -117,13 +115,75 @@ final class EstimateSaleFormTest extends TestCase {
 		$this->assertTrue( ZEST_Sale_Form::check_print( $dp, $in, $today, false )['ok'] );
 	}
 
-	public function test_fill_puts_facts_in_the_business_form_fields(): void {
-		$f    = ZEST_Sale_Form::facts( self::doc(), array( 'signing' => '2026-01-05', 'down' => null ) );
-		$form = array( 'fields' => array( 'BuyerName' => 'prepared', 'Item1' => 'items.0.what', 'Price' => 'contract', 'Nothing' => 'no_such' ) );
-		$out  = ZEST_Sale_Form::fill( $f, $form );
-		$this->assertSame( 'Riley Example', $out['BuyerName'] );
-		$this->assertSame( 'Widget, large', $out['Item1'] );
-		$this->assertSame( '5,000.00', $out['Price'] );
-		$this->assertArrayNotHasKey( 'Nothing', $out );
+	private static function form( array $fields, array $more = array() ): ?array {
+		return ZEST_Sale_Paper::clean( $more + array( 'blank_url' => 'https://forms.example.com/form.pdf', 'sha256' => str_repeat( 'a', 64 ), 'fields' => $fields ) );
+	}
+
+	public function test_the_facts_go_in_the_boxes_the_business_chose(): void {
+		$f = ZEST_Sale_Form::facts( self::doc(), array( 'signing' => '2026-01-05', 'down' => null ) );
+		$w = ZEST_Sale_Paper::words( $f, self::form( array( 'BuyerName' => 'prepared', 'Item1' => 'items.0.what', 'Item2' => 'items.1.what', 'Item3' => 'items.2.what', 'Text1' => 'items.0.notes', 'Price' => 'contract', 'Day' => 'signing', 'By' => 'cancel_by', 'Nothing' => 'no_such' ) ) );
+		$this->assertSame( array( 'Riley Example', 'Widget, large', '5,000.00' ), array( $w['fields']['BuyerName'], $w['fields']['Item1'], $w['fields']['Price'] ) );
+		$this->assertStringContainsString( '2026', $w['fields']['Day'] );
+		$this->assertStringNotContainsString( '2026-01-05', $w['fields']['Day'], 'the day as the business writes one' );
+		$this->assertArrayNotHasKey( 'Nothing', $w['fields'], 'a fact there is none of is not kept' );
+		$this->assertArrayNotHasKey( 'By', $w['fields'], 'a day that cannot be said is left for the pen' );
+		$this->assertStringContainsString( 'last day to cancel', implode( ' ', $w['notes'] ) );
+	}
+
+	/** Facts with $n priced lines of 10.00 each, 1.60 tax and 5.00 off. */
+	private static function many( int $n ): array {
+		$items = array();
+		for ( $i = 1; $i <= $n; $i++ ) { $items[] = array( 'what' => "Lamp {$i}", 'notes' => 'Black', 'qty' => '1', 'price' => '10.00', 'cents' => 1000 ); }
+		return array( 'items' => $items, 'number' => '1001', 'tax_cents' => 160, 'discount_cents' => 500, 'adjust_cents' => 0, 'lines_cents' => 1000 * $n, 'contract' => ZEST_Sale_Form::money( 1000 * $n - 340 ) );
+	}
+
+	private static function rows( int $n, array $more = array() ): array {
+		$out = $more;
+		for ( $i = 0; $i < $n; $i++ ) { $out += array( "item_{$i}" => "items.{$i}.what", "amt_{$i}" => "items.{$i}.price" ); }
+		return $out;
+	}
+
+	public function test_the_rows_of_the_form_come_to_the_contract_price(): void {
+		$w = ZEST_Sale_Paper::words( self::many( 2 ), self::form( self::rows( 5 ) ) )['fields'];
+		$this->assertSame( array( 'Lamp 1 - Black', '10.00', 'Tax', '1.60', 'Discount', '(5.00)' ), array( $w['item_0'], $w['amt_0'], $w['item_2'], $w['amt_2'], $w['item_3'], $w['amt_3'] ) );
+		$this->assertArrayNotHasKey( 'item_4', $w );
+
+		$w = ZEST_Sale_Paper::words( self::many( 2 ), self::form( self::rows( 5, array( 't' => 'tax', 'd' => 'discount', 'l' => 'lines' ) ) ) )['fields'];
+		$this->assertSame( array( '1.60', '(5.00)', '20.00' ), array( $w['t'], $w['d'], $w['l'] ), 'a form with boxes of its own for them' );
+		$this->assertArrayNotHasKey( 'item_2', $w );
+	}
+
+	public function test_more_lines_than_rows_are_never_left_out_silently(): void {
+		$w = ZEST_Sale_Paper::words( self::many( 6 ), self::form( self::rows( 4 ) ) );
+		$this->assertSame( array( 'Lamp 3 - Black', 'And 5 more: see estimate #1001', '26.60' ), array( $w['fields']['item_2'], $w['fields']['item_3'], $w['fields']['amt_3'] ) );
+		$this->assertStringContainsString( 'Print the estimate too', implode( ' ', $w['notes'] ) );
+	}
+
+	public function test_letters_the_form_cannot_print_are_left_for_the_pen(): void {
+		$w = ZEST_Sale_Paper::words( array( 'prepared' => "Riley \u{4E2D}", 'phone' => '555-0100' ), self::form( array( 'a' => 'prepared', 'b' => 'phone' ) ) );
+		$this->assertSame( array( 'b' => '555-0100' ), $w['fields'] );
+		$this->assertStringContainsString( 'name', $w['notes'][0] );
+	}
+
+	public function test_a_buyer_of_65_or_older_gets_their_own_form_or_none(): void {
+		$own = self::form( array( 'a' => 'phone' ) );
+		$this->assertSame( $own, ZEST_Sale_Paper::for_buyer( $own, false ) );
+		$this->assertNull( ZEST_Sale_Paper::for_buyer( $own, true ), 'the usual one says too short a time' );
+		$both = self::form( array( 'a' => 'phone' ), array( 'older' => array( 'file' => 'sale-form-0123456789abcdef.pdf', 'sha256' => str_repeat( 'b', 64 ), 'name' => 'older.pdf' ) ) );
+		$it   = ZEST_Sale_Paper::for_buyer( $both, true );
+		$this->assertSame( array( 'sale-form-0123456789abcdef.pdf', str_repeat( 'b', 64 ), array( 'a' => 'phone' ) ), array( $it['file'], $it['sha256'], $it['fields'] ) );
+		$this->assertArrayNotHasKey( 'blank_url', $it );
+	}
+
+	public function test_only_a_form_that_can_be_checked_is_one(): void {
+		$this->assertNull( ZEST_Sale_Paper::clean( array( 'blank_url' => 'http://forms.example.com/form.pdf', 'sha256' => str_repeat( 'a', 64 ), 'fields' => array() ) ) );
+		$this->assertNull( ZEST_Sale_Paper::clean( array( 'blank_url' => 'https://forms.example.com/form.pdf', 'fields' => array( 'a' => 'phone' ) ) ), 'without its hash' );
+		$this->assertNull( ZEST_Sale_Paper::clean( array( 'file' => '../wp-config.php', 'sha256' => str_repeat( 'a', 64 ), 'fields' => array( 'a' => 'phone' ) ) ), 'a file of its own name only' );
+		$this->assertSame( array( 'a' => 'phone' ), self::form( array( 'a' => 'phone', 'b' => 'items.99.what', 'c' => 'password', '' => 'email' ) )['fields'] );
+		$p = ZEST_Pack::plan( array( 'document-conventions' => array( 'estimate' => array( 'sale_form' => array( 'blank_url' => 'https://forms.example.com/form.pdf', 'sha256' => str_repeat( 'a', 64 ), 'fields' => array( 'a' => 'phone' ), 'older' => array( 'blank_url' => 'https://forms.example.com/older.pdf', 'sha256' => str_repeat( 'b', 64 ) ) ) ) ) ) );
+		$this->assertSame( array(), $p['refused'] );
+		$this->assertSame( str_repeat( 'b', 64 ), $p['writes']['zest_sale_form']['older']['sha256'] );
+		$p = ZEST_Pack::plan( array( 'document-conventions' => array( 'estimate' => array( 'sale_form' => array( 'blank_url' => 'https://forms.example.com/form.pdf', 'sha256' => str_repeat( 'a', 64 ), 'fields' => array( 'a' => 'no such fact' ) ) ) ) ) );
+		$this->assertCount( 1, $p['refused'] );
 	}
 }

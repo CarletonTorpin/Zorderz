@@ -3,7 +3,7 @@
  * Shared stand-ins for the "answer ONE email" suites: the few WordPress functions the inbox app touches, the inbox
  * app's two access rules as its app file writes them, and an in-memory store that holds one person's mail (and the
  * chat's own sessions and messages) and answers exactly the statements sent for them. Every function is guarded; every
- * value is read from the globals the other suites use. Neutral data only. Not a test file itself.
+ * value is read from the globals the other suites use. Not a test file itself.
  *
  * @package Zorderz\Tests
  */

@@ -1,7 +1,7 @@
 <?php
 /**
  * ZAGR_Verbs - agreements.status_for, agreements.schedule_for and agreements.record_paper on the platform's verb
- * registry (zdz_register_capabilities, read by ZDZ_Capabilities). [CORE]
+ * registry (zdz_register_capabilities, read by ZDZ_Capabilities).
  *
  * status_for and schedule_for are reads (side_effect false), identity-stamped: ZDZ_Capabilities::invoke() overwrites
  * user_id, is_kiosk and tier with the signed-in person, and the callbacks check again, so the shared device and Demo

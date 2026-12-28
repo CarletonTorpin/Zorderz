@@ -10,7 +10,8 @@
  *   1. The job open on the camera (the photo's job_id). A job of this receipt's Project (or, with the Project unknown,
  *      at the same street address) is SURE. A job anywhere else never appears here, whatever its location says.
  *   2. A person's filing: every "this photo is of house X" is kept with who and when (table zrcpt_photo_house,
- *      append-only, newest wins).
+ *      append-only, newest wins). A photo whose tag, note, or title says another customer's whole name is "Which house?",
+ *      wherever it was taken: a place never outvotes a name.
  *   3. Geometry against EVERY house with work that day. A house is "in reach" of a photo when
  *      distance <= photo accuracy + house-point uncertainty + MARGIN_M. Only this house in reach: sure. This house and
  *      another: Which house? Another only: not this house (a person may still file it here). None in reach: off site;
@@ -20,7 +21,7 @@
  *
  * WHERE THE OTHER HOUSES COME FROM: the jobs named on that day's photos (each at its geocoded address, or better, the
  * centre of its own tight-fix photos), the receipts already made for that day (the centre of their photos), and the
- * filter `zrcpt_same_day_houses` (a scheduler or jobs app may publish its day's installs there). A source that cannot
+ * filter `zrcpt_same_day_houses` (a scheduler or jobs app may publish its day's work there). A source that cannot
  * answer makes the generate check refuse ("could not check" is never "nobody there").
  *
  * PRIVACY. Coordinates never reach the browser: the picker gets each photo's status, a short reason and a distance,
@@ -74,6 +75,11 @@ class ZRCPT_Houses {
 	/** Statuses a person must resolve. */
 	const NEEDS_PERSON = array( 'which_house', 'near_other', 'job_unverified' );
 
+	/** The list of photos to sort: how far back, of how many photos, and how many sets. */
+	const SORT_DAYS   = 21;
+	const SORT_PHOTOS = 300;
+	const SORT_SETS   = 12;
+
 	const TABLE      = 'zrcpt_photo_house';
 	const DB_VERSION = '1';
 	const DB_OPTION  = 'zrcpt_photo_house_db';
@@ -89,6 +95,7 @@ class ZRCPT_Houses {
 
 	public static function init(): void {
 		add_action( 'wp_ajax_zrcpt_file_photos', array( __CLASS__, 'ajax_file_photos' ) );
+		add_action( 'wp_ajax_zrcpt_photos_to_sort', array( __CLASS__, 'ajax_photos_to_sort' ) );
 		// No _nopriv variant.
 	}
 
@@ -224,8 +231,8 @@ class ZRCPT_Houses {
 	}
 
 	/**
-	 * Two addresses for the same house? Number, the whole street and the unit must agree (a duplex's other unit is the
-	 * neighbour case), and the postcode when both carry one, else the town when both name one. Never a distance test.
+	 * Two addresses for the same house? Number, the whole street and the unit must agree (the unit next door is another
+	 * house), and the postcode when both carry one, else the town when both name one. Never a distance test.
 	 * PURE.
 	 */
 	public static function same_address( string $a, string $b ): bool {
@@ -296,7 +303,7 @@ class ZRCPT_Houses {
 	/**
 	 * Place one photo against this receipt's house. PURE.
 	 *
-	 * @param array      $p        { media_id, job_id, gps_lat, gps_lng, gps_accuracy }
+	 * @param array      $p        { media_id, job_id, gps_lat, gps_lng, gps_accuracy, names_other (does it name another customer?) }
 	 * @param array|null $target   house() or null (a list with no house of its own)
 	 * @param array      $others   house()[]: every OTHER house with work that day
 	 * @param array      $verdicts job_id => 'this' | 'other' | 'unverified' | 'unknown'
@@ -326,6 +333,10 @@ class ZRCPT_Houses {
 			return null !== $target && self::decision_matches( $decision, $target )
 				? array( 'status' => self::FILED_THIS, 'why' => __( 'Filed to this house by a person.', 'zorderz' ) ) + $out
 				: array( 'status' => self::FILED_OTHER, 'why' => __( 'Filed to another house by a person.', 'zorderz' ) ) + $out;
+		}
+
+		if ( null !== $target && ! empty( $p['names_other'] ) ) {
+			return array( 'status' => self::WHICH, 'why' => __( 'Its tag or note names another customer.', 'zorderz' ) ) + $out;
 		}
 
 		$others = array_values( array_filter( $others, array( __CLASS__, 'has_point' ) ) );
@@ -395,7 +406,7 @@ class ZRCPT_Houses {
 			$out['why']    = __( 'Only this house is within the photo\'s location circle.', 'zorderz' );
 		} elseif ( $this_in ) {
 			$out['status'] = self::WHICH;
-			$out['why']    = __( 'This house and a neighbour with work that day are both within the photo\'s location circle.', 'zorderz' );
+			$out['why']    = __( 'This house and a neighbor with work that day are both within the photo\'s location circle.', 'zorderz' );
 		} elseif ( $other_in ) {
 			$out['status'] = self::NEAR_OTHER;
 			$out['why']    = __( 'Taken at another house with work that day.', 'zorderz' );
@@ -559,11 +570,57 @@ class ZRCPT_Houses {
 			'key'       => $h['key'],
 			'label'     => '' !== $h['label'] ? $h['label'] : __( 'Another house', 'zorderz' ),
 			'address'   => self::street_line( $h['address'] ),
-			'unc_m'     => (int) round( $h['unc_m'] ),
-			'precision' => $h['precision'],
+			'exact'     => self::exact_words( $h ),
 			'is_target' => $h['is_target'],
 			'letter'    => $letter,
 		);
+	}
+
+	/** A distance as the business reads it: feet and miles, or metres and kilometres (Business Profile). */
+	public static function distance_words( float $m ): string {
+		$metric = ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'metric' ) || ZDZ_Business_Profile::metric();
+		$near   = $metric ? $m : $m / 0.3048;
+		if ( $near < 1000 ) {
+			$near = $near >= 20 ? round( $near / 10 ) * 10 : max( 1, round( $near ) );
+			/* translators: %d: a distance in metres, or in feet */
+			return sprintf( $metric ? __( '%d m', 'zorderz' ) : __( '%d ft', 'zorderz' ), (int) $near );
+		}
+		$far = sprintf( '%.1F', $metric ? $m / 1000 : $m / 1609.344 );
+		$far = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'typed_number' ) ? ZDZ_Business_Profile::typed_number( $far ) : $far;
+		/* translators: %s: a distance in kilometres, or in miles */
+		return sprintf( $metric ? __( '%s km', 'zorderz' ) : __( '%s mi', 'zorderz' ), $far );
+	}
+
+	/** How exactly a house's place on the map is known, in words; '' for a house with no place. */
+	public static function exact_words( array $h ): string {
+		if ( ! self::has_point( $h ) ) {
+			return __( 'This address is not on the map', 'zorderz' );
+		}
+		$by = array(
+			'observed'     => __( 'Its place comes from the photos of its own job', 'zorderz' ),
+			'rooftop'      => __( 'Its place is the building itself', 'zorderz' ),
+			'interpolated' => __( 'Its place is worked out from the house number', 'zorderz' ),
+		);
+		$p = in_array( $h['precision'], array( 'exact', 'point' ), true ) ? 'rooftop' : $h['precision'];
+		/* translators: 1: how a place on the map is known, 2: a distance, for example "40 ft" */
+		return sprintf( __( '%1$s, give or take %2$s.', 'zorderz' ), $by[ $p ] ?? __( 'Its place is only roughly known', 'zorderz' ), self::distance_words( (float) $h['unc_m'] ) );
+	}
+
+	/** How far a set's photos are from each house: house key => the middle one of the distances, in words. PURE. */
+	public static function away( array $placements ): array {
+		$all = array();
+		foreach ( $placements as $pl ) {
+			foreach ( (array) ( $pl['reach'] ?? array() ) as $key => $r ) {
+				$all[ $key ][] = (float) $r['d'];
+			}
+		}
+		$out = array();
+		foreach ( $all as $key => $d ) {
+			sort( $d );
+			/* translators: %s: a distance, for example "40 ft" */
+			$out[ $key ] = sprintf( __( 'About %s from the photos', 'zorderz' ), self::distance_words( $d[ intdiv( count( $d ), 2 ) ] ) );
+		}
+		return $out;
 	}
 
 	/* =====================================================================
@@ -613,8 +670,8 @@ class ZRCPT_Houses {
 			if ( $mid > 0 && $wpdb->insert( self::table(), array(
 				'media_id'      => $mid,
 				'house_key'     => $key,
-				'house_address' => substr( (string) ( $house['address'] ?? '' ), 0, 255 ),
-				'house_label'   => substr( (string) ( $house['label'] ?? '' ), 0, 191 ),
+				'house_address' => mb_substr( (string) ( $house['address'] ?? '' ), 0, 255 ), // by letters: half a letter at the end and the row is refused
+				'house_label'   => mb_substr( (string) ( $house['label'] ?? '' ), 0, 191 ),
 				'status_before' => substr( (string) ( $status_before[ $mid ] ?? '' ), 0, 24 ),
 				'context'       => substr( sanitize_key( $context ), 0, 24 ),
 				'decided_by'    => $actor_id,
@@ -835,19 +892,16 @@ class ZRCPT_Houses {
 	public static function target( array $a ): array {
 		$keys = array();
 		$pids = array();
-		foreach ( (array) ( $a['invoice_numbers'] ?? array() ) as $n ) {
-			$d = preg_replace( '/[^0-9A-Za-z]/', '', (string) $n );
-			if ( '' !== $d ) {
-				$keys[] = 'inv:' . $d;
-				if ( class_exists( 'ZJOB_Project_Refs' ) ) {
-					try {
-						$p = (string) ZJOB_Project_Refs::project_for( 'invoice', $d );
-						if ( '' !== $p ) {
-							$pids[] = $p;
-						}
-					} catch ( \Throwable $e ) {
-						unset( $e );
+		foreach ( ZRCPT_Guards::doc_numbers( (array) ( $a['invoice_numbers'] ?? array() ) ) as $n ) {
+			$keys[] = 'inv:' . preg_replace( '/[^0-9A-Za-z]/', '', $n ); // the whole number: two that share their digits are two houses
+			if ( class_exists( 'ZJOB_Project_Refs' ) ) {
+				try {
+					$p = (string) ZJOB_Project_Refs::project_for( 'invoice', $n );
+					if ( '' !== $p ) {
+						$pids[] = $p;
 					}
+				} catch ( \Throwable $e ) {
+					unset( $e );
 				}
 			}
 		}
@@ -897,7 +951,10 @@ class ZRCPT_Houses {
 		) );
 	}
 
-	/** Receipts made for an install day, each placed at the centre of its own photos. */
+	/**
+	 * Receipts made for work of that day, each placed at the centre of its own photos. A receipt keeps its day as it was
+	 * printed: in the business's order of day and month, or month first (a receipt made before the business chose one).
+	 */
 	private static function receipt_houses_on( string $day ): array {
 		if ( ! function_exists( 'get_posts' ) || ! class_exists( 'ZRCPT_Receipt' ) ) {
 			return array();
@@ -906,15 +963,14 @@ class ZRCPT_Houses {
 		if ( ! $ts ) {
 			return array();
 		}
-		$d    = (int) gmdate( 'j', $ts );
-		$text = gmdate( 'F ', $ts ) . $d . gmdate( 'S', gmmktime( 0, 0, 0, 1, $d ) ) . gmdate( ', Y', $ts );
+		$text = array_values( array_unique( array( ZRCPT_Receipt::work_date_text( $ts ), gmdate( 'F jS, Y', $ts ) ) ) );
 		$ids  = array_map( 'intval', (array) get_posts( array(
 			'post_type'      => ZRCPT_Receipt::POST_TYPE,
 			'post_status'    => array( 'publish', 'private', 'draft' ),
 			'posts_per_page' => 40,
 			'fields'         => 'ids',
 			'no_found_rows'  => true,
-			'meta_query'     => array( array( 'key' => '_install_date', 'value' => $text, 'compare' => '=' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery
+			'meta_query'     => array( array( 'key' => '_install_date', 'value' => $text, 'compare' => 'IN' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery
 		) ) );
 		$att_of = array();
 		$all    = array();
@@ -998,6 +1054,24 @@ class ZRCPT_Houses {
 	}
 
 	/**
+	 * Which of these photos name another customer than this receipt's, as Jobs knows the customers: [ media id => true ].
+	 * None when this receipt's own customer is not known there. Throws when it could not be read.
+	 */
+	private static function named_after_others( array $mids, ?array $target ): array {
+		$pids = (array) ( $target['project_ids'] ?? array() );
+		if ( ! $mids || ! $pids || ! class_exists( 'Zjob_Project' ) || ! class_exists( 'ZJOB_Project_Photos' ) || ! method_exists( 'ZJOB_Project_Photos', 'named_after_others' ) ) {
+			return array();
+		}
+		$project = Zjob_Project::get( (string) $pids[0] );
+		$named   = is_array( $project ) && '' !== trim( (string) ( $project['customer_name'] ?? '' ) );
+		$got     = $named ? ZJOB_Project_Photos::named_after_others( $mids, array( 'lat' => $target['lat'] ?? null, 'lng' => $target['lng'] ?? null ) + $project ) : array();
+		if ( null === $got ) {
+			throw new \RuntimeException( 'the names on the photos could not be read' );
+		}
+		return array_fill_keys( $got, true );
+	}
+
+	/**
 	 * Place photos (any days) against a target; the same-day lookups run once per day.
 	 *
 	 * @return array{placements:array,houses:array,target:?array}
@@ -1012,6 +1086,7 @@ class ZRCPT_Houses {
 			}
 		}
 		$decisions  = self::decisions_for( $mids );
+		$named      = self::named_after_others( $mids, $target );
 		$placements = array();
 		$houses     = array();
 		$t_out      = $target;
@@ -1055,7 +1130,7 @@ class ZRCPT_Houses {
 			}
 			foreach ( $list as $p ) {
 				$mid       = (int) ( $p['media_id'] ?? 0 );
-				$pl        = self::place( $p, $t_day, $others, $verdicts, $decisions[ $mid ] ?? null );
+				$pl        = self::place( array( 'names_other' => isset( $named[ $mid ] ) ) + $p, $t_day, $others, $verdicts, $decisions[ $mid ] ?? null );
 				$pl['day'] = $day;
 				if ( isset( $decisions[ $mid ] ) ) {
 					$pl['filed'] = array( 'house_label' => (string) $decisions[ $mid ]['house_label'], 'by' => (int) $decisions[ $mid ]['decided_by'], 'at' => (string) $decisions[ $mid ]['decided_at'] );
@@ -1093,9 +1168,10 @@ class ZRCPT_Houses {
 				}
 			}
 		}
-		$out = array();
+		$out  = array();
+		$away = self::away( $placements );
 		foreach ( $list as $i => $h ) {
-			$out[] = self::house_public( $h, chr( 65 + min( 25, $i ) ) );
+			$out[] = self::house_public( $h, chr( 65 + min( 25, $i ) ) ) + array( 'away' => $away[ $h['key'] ] ?? '' );
 		}
 		return $out;
 	}
@@ -1135,7 +1211,7 @@ class ZRCPT_Houses {
 					continue; // another job's photo never appears here
 				}
 				if ( $pl ) {
-					$p['place'] = array( 'status' => $pl['status'], 'why' => $pl['why'], 'acc_m' => $pl['acc_m'], 'dist_m' => $pl['dist_m'], 'filed' => isset( $pl['filed'] ) );
+					$p['place'] = array( 'status' => $pl['status'], 'why' => $pl['why'], 'away' => null === $pl['dist_m'] ? '' : self::distance_words( (float) $pl['dist_m'] ), 'filed' => isset( $pl['filed'] ) ? self::filed_words( $pl['filed'] ) : '' );
 					$p['place_media_id'] = (int) $row['media_id'];
 					$pls[]               = $pl;
 				}
@@ -1154,6 +1230,16 @@ class ZRCPT_Houses {
 			$out[]             = $s;
 		}
 		return $out;
+	}
+
+	/** Who filed a photo, to which house, and when: "12 Example Lane, by Riley Example, Mar 20, 2026". */
+	private static function filed_words( array $filed ): string {
+		$user = (int) $filed['by'] > 0 ? get_userdata( (int) $filed['by'] ) : null;
+		$at   = strtotime( (string) $filed['at'] . ' UTC' );
+		$by   = $user && '' !== (string) $user->display_name
+			/* translators: %s: a person's name */
+			? sprintf( __( 'by %s', 'zorderz' ), $user->display_name ) : '';
+		return implode( ', ', array_filter( array( (string) $filed['house_label'], $by, $at ? (string) wp_date( (string) get_option( 'date_format', 'Y-m-d' ) ?: 'Y-m-d', $at ) : '' ), 'strlen' ) );
 	}
 
 	/**
@@ -1223,6 +1309,31 @@ class ZRCPT_Houses {
 		return array( 'ok' => ! $refused, 'refused' => $refused, 'counts' => $counts, 'log' => $log, 'message' => $refused ? self::refusal_message( $counts ) : '' );
 	}
 
+	/**
+	 * gate() for a receipt being made: the house is the billing system's address and the receipt's invoices. An address
+	 * from the request is not evidence, so without one from the billing system ($address '') the house has no point on
+	 * the map, and the photos are checked against the other houses with work that day only.
+	 *
+	 * @param int[] $att_ids  the photos' attachments
+	 * @param int   $unknown  photos with no record in the library: nothing can place them, so they are refused
+	 * @param int[] $vouched  media ids a person said "include anyway" for; on the shared device nobody did
+	 */
+	public static function check( array $att_ids, int $unknown, string $address, array $invoice_numbers, array $vouched, int $uid, string $customer_id ): array {
+		$r = self::gate( $att_ids, self::target( array( 'address' => $address, 'invoice_numbers' => $invoice_numbers ) ), self::is_shared_device( $uid ) ? array() : $vouched, 0, $uid, $customer_id );
+		if ( $unknown > 0 ) {
+			$r['ok']                  = false;
+			$r['counts']['unchecked'] = (int) ( $r['counts']['unchecked'] ?? 0 ) + $unknown;
+			$r['message']             = self::refusal_message( $r['counts'] );
+		}
+		return $r;
+	}
+
+	/** The shared device is not a person: it files no photo and answers for none. */
+	public static function is_shared_device( int $uid ): bool {
+		return ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $uid ) )
+			|| ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) && ZDZ_User_Roles::is_shared_device( $uid ) );
+	}
+
 	/** The refusal in words. PURE. */
 	public static function refusal_message( array $counts ): string {
 		$n     = static function ( string $k ) use ( $counts ): int {
@@ -1230,12 +1341,12 @@ class ZRCPT_Houses {
 		};
 		$parts = array();
 		$words = array(
-			'which_house' => __( '%d photo(s) still need "Which house?" answered', 'zorderz' ),
-			'other_house' => __( '%d photo(s) were taken at another house with work that day', 'zorderz' ),
-			'filed_other' => __( '%d photo(s) were filed to another house', 'zorderz' ),
-			'other_job'   => __( '%d photo(s) were taken from a different job in the camera', 'zorderz' ),
-			'off_site'    => __( '%d photo(s) are away from this address and were not confirmed with "Include anyway"', 'zorderz' ),
-			'unchecked'   => __( '%d photo(s) could not be checked against the house (no photo record): pick them from your photo sets or upload them here', 'zorderz' ),
+			'which_house' => _n( '%d photo still needs "Which house?" answered', '%d photos still need "Which house?" answered', $n( 'which_house' ), 'zorderz' ),
+			'other_house' => _n( '%d photo was taken at another house with work that day', '%d photos were taken at another house with work that day', $n( 'other_house' ), 'zorderz' ),
+			'filed_other' => _n( '%d photo was filed to another house', '%d photos were filed to another house', $n( 'filed_other' ), 'zorderz' ),
+			'other_job'   => _n( '%d photo was taken from a different job in the camera', '%d photos were taken from a different job in the camera', $n( 'other_job' ), 'zorderz' ),
+			'off_site'    => _n( '%d photo is away from this address and was not confirmed with "Include anyway"', '%d photos are away from this address and were not confirmed with "Include anyway"', $n( 'off_site' ), 'zorderz' ),
+			'unchecked'   => _n( '%d photo could not be checked against the house (no photo record): pick it from your photo sets or upload it here', '%d photos could not be checked against the house (no photo record): pick them from your photo sets or upload them here', $n( 'unchecked' ), 'zorderz' ),
 		);
 		foreach ( $words as $k => $w ) {
 			if ( $n( $k ) ) {
@@ -1245,13 +1356,63 @@ class ZRCPT_Houses {
 		return __( 'This receipt was not made: ', 'zorderz' ) . implode( '; ', $parts ) . '. ' . __( 'Open the photo sets, answer "Which house?" for each, and try again.', 'zorderz' );
 	}
 
+	/**
+	 * A person's own sets with photos that could be of more than one house with work that day, before any receipt is made:
+	 * the last SORT_DAYS days, at most SORT_SETS sets, each with its houses. One house is no question, so such a set is not
+	 * listed. Only a convenience: when something cannot be read the list is shorter, and the check at Generate still holds.
+	 */
+	public static function to_sort( int $uid ): array {
+		if ( ! class_exists( 'ZRCPT_Media' ) || ! ZRCPT_Media::is_available() ) {
+			return array();
+		}
+		$got  = ZRCPT_Media::get_sessions_for_user( $uid, array( 'lookback_days' => self::SORT_DAYS, 'max_photos' => self::SORT_PHOTOS ) );
+		$sets = array();
+		foreach ( (array) ( $got['sessions'] ?? array() ) as $s ) {
+			$photos = (array) ( $s['photos'] ?? array() );
+			try {
+				$by_att = self::photos_for_attachments( array_column( $photos, 'attachment_id' ) );
+				$pa     = $by_att ? self::place_all( array_values( $by_att ), null ) : null;
+			} catch ( \Throwable $e ) {
+				error_log( 'ZRCPT which house: the photos to sort could not be placed - ' . $e->getMessage() );
+				break;
+			}
+			$pls  = array();
+			$list = array();
+			foreach ( $pa ? $photos : array() as $p ) {
+				$row = $by_att[ (int) ( $p['attachment_id'] ?? 0 ) ] ?? null;
+				$pl  = $row ? ( $pa['placements'][ (int) $row['media_id'] ] ?? null ) : null;
+				if ( $pl ) {
+					$pls[] = $pl;
+					if ( self::WHICH === $pl['status'] ) {
+						$list[] = array( 'media_id' => (int) $row['media_id'], 'place_media_id' => (int) $row['media_id'], 'thumb' => (string) ( $p['thumb'] ?? '' ), 'url' => (string) ( $p['url'] ?? '' ), 'place' => array( 'status' => $pl['status'], 'why' => $pl['why'] ) );
+					}
+				}
+			}
+			$houses = $list ? self::houses_for_set( $pls, $pa['houses'], null ) : array();
+			if ( count( $houses ) < 2 ) {
+				continue;
+			}
+			$sets[] = array( 'id' => 'sort-' . $s['id'], 'date_display' => (string) $s['date_display'], 'needs_count' => count( $list ), 'house_status' => self::WHICH, 'houses' => $houses, 'photos' => $list );
+			if ( count( $sets ) >= self::SORT_SETS ) {
+				break;
+			}
+		}
+		return $sets;
+	}
+
+	/** The widget's list of photos to sort. Never the shared device's: it is not a person, and files nothing. */
+	public static function ajax_photos_to_sort(): void {
+		check_ajax_referer( ZRCPT_Receipt::NONCE_ACTION, 'nonce' );
+		$uid = (int) get_current_user_id();
+		$ok  = $uid > 0 && ! self::is_shared_device( $uid ) && ZRCPT_Receipt::user_can_access( $uid );
+		wp_send_json_success( array( 'sets' => $ok ? self::to_sort( $uid ) : array() ) );
+	}
+
 	/** One tap files a set to a house: the person's own photos (an administrator: any), every choice kept. */
 	public static function ajax_file_photos(): void {
 		check_ajax_referer( ZRCPT_Receipt::NONCE_ACTION, 'nonce' );
 		$uid = (int) get_current_user_id();
-		$kiosk = ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $uid ) )
-			|| ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) && ZDZ_User_Roles::is_shared_device( $uid ) );
-		if ( $uid <= 0 || $kiosk || ! ZRCPT_Receipt::user_can_access( $uid ) ) {
+		if ( $uid <= 0 || self::is_shared_device( $uid ) || ! ZRCPT_Receipt::user_can_access( $uid ) ) {
 			wp_send_json_error( array( 'message' => __( 'You are not allowed to do that.', 'zorderz' ) ), 403 );
 		}
 		$ids = json_decode( sanitize_text_field( wp_unslash( (string) ( $_POST['media_ids'] ?? '[]' ) ) ), true );
@@ -1260,7 +1421,7 @@ class ZRCPT_Houses {
 		if ( ! $ids || '' === $key || count( $ids ) > 500 ) {
 			wp_send_json_error( array( 'message' => __( 'Nothing to file.', 'zorderz' ) ) );
 		}
-		$admin   = current_user_can( 'manage_options' ) || ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_admin( $uid ) );
+		$admin   = ZRCPT_Media::sees_team( $uid );
 		$allowed = array();
 		foreach ( $ids as $mid ) {
 			$row = class_exists( 'ZDZ_User_Media' ) ? ZDZ_User_Media::get_by_id( $mid ) : null;
@@ -1284,6 +1445,7 @@ class ZRCPT_Houses {
 		if ( $n < count( $allowed ) ) {
 			wp_send_json_error( array( 'message' => __( 'That choice could not be saved. Try again.', 'zorderz' ) ) );
 		}
+		zrcpt_usage( 'photos_filed', (int) reset( $allowed ), array( 'uid' => $uid ) ); // once for each answer, by its first photo
 		wp_send_json_success( array( 'filed' => $n, 'skipped' => count( $ids ) - count( $allowed ) ) );
 	}
 }

@@ -14,8 +14,6 @@
  *   - the CRM note goes only to a lead that is shown to be this estimate's, and is tried again when it did not go;
  *   - what a person typed is shown in the history, but a note taken back only to those it concerns.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

@@ -26,7 +26,7 @@ class ZDZ_LLM_Fake implements ZDZ_LLM_Provider {
 	 * @param callable|null $advance called with each answer's 'secs' (tests move a fake clock with it)
 	 * @param array|null    $prices  model => [ in, w5m, w1h, read, out ]; null reads the router's configured prices
 	 */
-	public function __construct( array $script, array $caps = array(), $advance = null, array $prices = null ) {
+	public function __construct( array $script, array $caps = array(), $advance = null, ?array $prices = null ) {
 		$this->script  = $script;
 		$this->caps    = $caps + array( 'images' => true, 'pdf' => 'native', 'cache' => true, 'json_schema' => 'native', 'effort' => true, 'web' => true, 'zdr' => true );
 		$this->advance = $advance;

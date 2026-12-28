@@ -16,113 +16,28 @@ class ZDZ_Admin_UI {
 		add_action( 'edit_user_profile', [ $this, 'render_app_permissions' ] );
 		add_action( 'personal_options_update', [ $this, 'save_app_permissions' ] );
 		add_action( 'edit_user_profile_update', [ $this, 'save_app_permissions' ] );
-
-		// One-time migration - convert legacy numeric zdz_allowed_apps
-		// entries to stable string config IDs. Previous versions indexed apps by
-		// their numeric array position, which broke when plugins were
-		// activated/deactivated and also caused strict in_array() mismatches
-		// (integer keys vs. string-serialised form values).
-		add_action( 'admin_init', [ $this, 'migrate_legacy_allowed_apps' ] );
+		add_filter( 'rest_pre_insert_user', [ __CLASS__, 'own_address_is_confirmed' ], 10, 2 );
 	}
 
 	/**
-	 * One-time migration for zdz_allowed_apps user meta.
+	 * WordPress asks for a confirmation when somebody changes their own e-mail address on the profile page, but not when
+	 * the same change comes as a REST request. The address says whose mailbox and calendar the site reads for an account,
+	 * so without the right to edit people it is changed on the profile page only, where its owner has to confirm it.
 	 *
-	 * Detects users whose zdz_allowed_apps still contain numeric values
-	 * (legacy format) and converts them to string config IDs by mapping
-	 * the old numeric index to the current plugin registration order.
-	 *
-	 * Runs once, then sets an option flag so it doesn't repeat.
+	 * @param object|WP_Error  $user    The account as it is about to be saved (ID, user_email, …).
+	 * @param WP_REST_Request  $request The request.
+	 * @return object|WP_Error
 	 */
-	public function migrate_legacy_allowed_apps() {
-		if ( get_option( 'zdz_migrated_allowed_apps_v2143', false ) ) {
-			return;
+	public static function own_address_is_confirmed( $user, $request = null ) {
+		if ( ! is_object( $user ) || is_wp_error( $user ) || empty( $user->ID ) || ! isset( $user->user_email )
+			|| current_user_can( 'edit_users' ) || current_user_can( 'manage_options' ) ) {
+			return $user;
 		}
-		if ( ! class_exists( 'ZDZ_Plugin_API' ) ) {
-			return;
+		$now = get_userdata( (int) $user->ID );
+		if ( $now && 0 === strcasecmp( trim( (string) $now->user_email ), trim( (string) $user->user_email ) ) ) {
+			return $user;
 		}
-
-		// Build a numeric-index -> string-ID lookup from the current registration order.
-		// This matches the old behaviour where apps were indexed by their position
-		// in the apply_filters array (0, 1, 2, ...).
-		$raw_apps = apply_filters( 'zdz_register_apps', [] );
-		$index_map = [];
-		$i = 0;
-		foreach ( $raw_apps as $app ) {
-			if ( $app instanceof \Zorderz\App_Interface ) {
-				$config = $app->get_config();
-				if ( ! empty( $config['id'] ) ) {
-					$index_map[ $i ]             = $config['id'];
-					$index_map[ (string) $i ]    = $config['id'];
-				}
-				$i++;
-			}
-		}
-
-		if ( empty( $index_map ) ) {
-			update_option( 'zdz_migrated_allowed_apps_v2143', true );
-			return;
-		}
-
-		// Find all users who have zdz_allowed_apps set.
-		$users = get_users( [
-			'meta_key'  => 'zdz_allowed_apps',
-			'fields'    => 'ID',
-		] );
-
-		foreach ( $users as $uid ) {
-			$allowed = get_user_meta( $uid, 'zdz_allowed_apps', true );
-			if ( ! is_array( $allowed ) || empty( $allowed ) ) {
-				continue;
-			}
-
-			$needs_update = false;
-			$migrated     = [];
-			foreach ( $allowed as $entry ) {
-				if ( is_numeric( $entry ) && isset( $index_map[ $entry ] ) ) {
-					$migrated[]   = $index_map[ $entry ];
-					$needs_update = true;
-				} elseif ( is_string( $entry ) && ! is_numeric( $entry ) ) {
-					// Already a string ID - keep it.
-					$migrated[] = $entry;
-				} else {
-					// Unknown format - keep as-is for safety.
-					$migrated[]   = $entry;
-					$needs_update = true;
-				}
-			}
-
-			if ( $needs_update ) {
-				update_user_meta( $uid, 'zdz_allowed_apps', array_unique( $migrated ) );
-			}
-		}
-
-		// Also migrate zdz_denied_apps with the same logic.
-		$denied_users = get_users( [
-			'meta_key'  => 'zdz_denied_apps',
-			'fields'    => 'ID',
-		] );
-		foreach ( $denied_users as $uid ) {
-			$denied = get_user_meta( $uid, 'zdz_denied_apps', true );
-			if ( ! is_array( $denied ) || empty( $denied ) ) {
-				continue;
-			}
-			$needs_update = false;
-			$migrated     = [];
-			foreach ( $denied as $entry ) {
-				if ( is_numeric( $entry ) && isset( $index_map[ $entry ] ) ) {
-					$migrated[]   = $index_map[ $entry ];
-					$needs_update = true;
-				} else {
-					$migrated[] = $entry;
-				}
-			}
-			if ( $needs_update ) {
-				update_user_meta( $uid, 'zdz_denied_apps', array_unique( $migrated ) );
-			}
-		}
-
-		update_option( 'zdz_migrated_allowed_apps_v2143', true );
+		return new WP_Error( 'zdz_email_unconfirmed', __( 'Change your email address on your profile page: WordPress sends a confirmation to the new address first.', 'zorderz' ), array( 'status' => 403 ) );
 	}
 
 	public function render_app_permissions( $user ) {
@@ -168,17 +83,13 @@ class ZDZ_Admin_UI {
 		<?php // -- Data Permissions (per-user override of role defaults) -- ?>
 		<?php if ( class_exists( 'ZDZ_Data_Permissions' ) ) : ?>
 		<h3><?php esc_html_e( 'Zorderz Data Permissions', 'zorderz' ); ?></h3>
-		<p class="description"><?php esc_html_e( 'Override role-based defaults for data access across all plugins. "Default" uses the role\'s built-in setting.', 'zorderz' ); ?></p>
+		<p class="description"><?php esc_html_e( 'Override role-based defaults for data access across all apps. "Default" follows the person\'s role.', 'zorderz' ); ?></p>
 		<table class="form-table">
 		<?php
 			$dp_overrides = get_user_meta( $user->ID, 'zdz_data_permissions', true );
 			if ( ! is_array( $dp_overrides ) ) $dp_overrides = [];
 			$user_role = $user->roles[0] ?? 'subscriber';
-			$role_defaults = ZDZ_Data_Permissions::ROLE_DEFAULTS[ $user_role ]
-				?? ZDZ_Data_Permissions::ROLE_DEFAULTS['zdz_tech'];
-			if ( 'administrator' === $user_role ) {
-				$role_defaults = ZDZ_Data_Permissions::ROLE_DEFAULTS['zdz_admin'];
-			}
+			$role_defaults = ZDZ_Data_Permissions::role_defaults( (string) $user_role );
 			$dp_labels = [
 				'view_company_revenue'      => 'Company Revenue Figures',
 				'view_others_data'          => 'Other Employees\' Data',
@@ -191,7 +102,7 @@ class ZDZ_Admin_UI {
 				'access_deep_research'      => 'Deep Research Queries',
 				'upload_to_knowledge_vault' => 'Knowledge Vault Uploads',
 				'lead_crew'                 => 'Crew Lead - assign work to & oversee a crew',
-				'handoff_jobs'              => 'Hand off job components to another tech',
+				'handoff_jobs'              => 'Hand off job components to another person',
 				'view_team_projects'        => 'Every Project\'s basic info (customer, sizes, photos, notes; never amounts)',
 			];
 			foreach ( ZDZ_Data_Permissions::ALL_KEYS as $dp_key ) :
@@ -217,7 +128,7 @@ class ZDZ_Admin_UI {
 		</table>
 		<?php endif; ?>
 
-		<?php // -- Crew (hierarchy) - who this person leads ("ADD A SPECIFIC USER") -- ?>
+		<?php // -- Crew (hierarchy) - who this person leads -- ?>
 		<?php if ( class_exists( 'ZDZ_Hierarchy' ) ) :
 			// A user can be given a crew when they are (or can be) a Crew Lead.
 			// We show the picker whenever the resolved lead_crew cap is allow, OR
@@ -277,38 +188,11 @@ class ZDZ_Admin_UI {
 		endif; // ZDZ_Hierarchy exists
 		?>
 
-		<?php // -- additive fields (shown for all roles) -- ?>
-		<h3><?php esc_html_e( 'Zorderz Personalization', 'zorderz' ); ?></h3>
-		<table class="form-table">
-			<tr>
-				<th><label for="zdz_salesperson_initials"><?php esc_html_e( 'Salesperson Initials', 'zorderz' ); ?></label></th>
-				<td>
-					<input
-						type="text"
-						id="zdz_salesperson_initials"
-						name="zdz_salesperson_initials"
-						value="<?php echo esc_attr( get_user_meta( $user->ID, 'zdz_salesperson_initials', true ) ); ?>"
-						class="regular-text"
-						maxlength="8"
-					/>
-					<p class="description"><?php esc_html_e( 'Used by reporting tools to filter FreshBooks data by user. CASE-SENSITIVE - match exactly what appears on invoices (e.g. "AB", not "ab").', 'zorderz' ); ?></p>
-				</td>
-			</tr>
-		</table>
-
-		<?php // -- Extended profile fields for cross-app use -- ?>
+		<?php // -- Extended profile fields for cross-app use, shown for all roles -- ?>
 		<h3><?php esc_html_e( 'Zorderz Profile', 'zorderz' ); ?></h3>
-		<p class="description"><?php esc_html_e( 'These fields are used by the Lead Generator, Estimate Creator, and other plugins for personalization.', 'zorderz' ); ?></p>
+		<p class="description"><?php esc_html_e( 'Leads, Estimates, and the other apps read these.', 'zorderz' ); ?></p>
 		<table class="form-table">
-			<tr>
-				<th><label for="zdz_profile_salesperson_code"><?php esc_html_e( 'Salesperson Code', 'zorderz' ); ?></label></th>
-				<td>
-					<input type="text" id="zdz_profile_salesperson_code" name="zdz_profile_salesperson_code"
-						value="<?php echo esc_attr( class_exists( 'ZDZ_Salesperson_Code' ) ? ZDZ_Salesperson_Code::profile( (int) $user->ID ) : '' ); ?>"
-						class="regular-text" maxlength="10" placeholder="e.g. AB" />
-					<p class="description"><?php esc_html_e( 'Short code used to match this user to territories and lead batches (e.g. "AB" for a salesperson). Overrides username-based matching.', 'zorderz' ); ?></p>
-				</td>
-			</tr>
+			<?php self::code_fields( (int) $user->ID ); ?>
 			<tr>
 				<th><label for="zdz_user_phone"><?php esc_html_e( 'Phone Number', 'zorderz' ); ?></label></th>
 				<td>
@@ -333,7 +217,7 @@ class ZDZ_Admin_UI {
 					<input type="text" id="zdz_user_territories" name="zdz_user_territories"
 						value="<?php echo esc_attr( implode( ', ', (array) ( get_user_meta( $user->ID, 'zdz_user_territories', true ) ?: [] ) ) ); ?>"
 						class="regular-text" placeholder="e.g. NORTH, EAST, WEST" />
-					<p class="description"><?php esc_html_e( 'Comma-separated territory codes this person covers. Used by the Lead Generator to auto-filter lead batches.', 'zorderz' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Comma-separated territory codes this person covers. Leads shows them their own.', 'zorderz' ); ?></p>
 				</td>
 			</tr>
 			<?php
@@ -365,6 +249,41 @@ class ZDZ_Admin_UI {
 		<?php
 	}
 
+	/**
+	 * The two rows of a person's codes: their salesperson code, and one more for somebody whose invoices or jobs carry two.
+	 * Jobs, the chat, and Commission read both; Leads and what asks ZDZ_Salesperson_Code::get() read the first (Leads the
+	 * second one where the first is empty). Capital or small makes no difference. The code that is printed on estimates and
+	 * shown on the person's badge is a third one, with a field of its own.
+	 */
+	public static function code_fields( int $user_id ): void {
+		$first  = class_exists( 'ZDZ_Salesperson_Code' ) ? ZDZ_Salesperson_Code::profile( $user_id ) : '';
+		$second = (string) get_user_meta( $user_id, 'zdz_salesperson_initials', true );
+		?>
+			<tr>
+				<th><label for="zdz_profile_salesperson_code"><?php esc_html_e( 'Salesperson Code', 'zorderz' ); ?></label></th>
+				<td>
+					<input type="text" id="zdz_profile_salesperson_code" name="zdz_profile_salesperson_code"
+						value="<?php echo esc_attr( $first ); ?>"
+						class="regular-text" maxlength="10" placeholder="<?php esc_attr_e( 'e.g. AB', 'zorderz' ); ?>" />
+					<p class="description"><?php esc_html_e( 'The code this person\'s work carries. Jobs, Leads, and the chat tell by it which jobs, lead searches, and invoices are theirs, and Commission counts it on an invoice where its settings say so. Two to four letters work everywhere; capital or small makes no difference.', 'zorderz' ); ?></p>
+					<p class="description"><?php esc_html_e( 'The code printed on their estimates and shown on their badge is another one: "Initials" on Zorderz → User Management.', 'zorderz' ); ?></p>
+				</td>
+			</tr>
+			<tr>
+				<th><label for="zdz_salesperson_initials"><?php esc_html_e( 'Second salesperson code', 'zorderz' ); ?></label></th>
+				<td>
+					<input type="text" id="zdz_salesperson_initials" name="zdz_salesperson_initials"
+						value="<?php echo esc_attr( $second ); ?>"
+						class="regular-text" maxlength="8" />
+					<p class="description"><?php esc_html_e( 'Only for somebody whose invoices or jobs carry another code as well, an older one for example. Jobs, the chat, and Commission count it beside the one above; Leads uses it only when the one above is empty. Leave it empty otherwise.', 'zorderz' ); ?></p>
+					<?php if ( '' === $first && '' !== $second ) : ?>
+						<p class="description"><?php esc_html_e( 'The field above is empty, so this is the one that counts for this person.', 'zorderz' ); ?></p>
+					<?php endif; ?>
+				</td>
+			</tr>
+		<?php
+	}
+
 	public function save_app_permissions( $user_id ) {
 		// Mirror render_app_permissions(): these fields are only ever shown to someone who can
 		// edit OTHER users. WordPress grants 'edit_user' to everyone for their own profile, so
@@ -387,8 +306,7 @@ class ZDZ_Admin_UI {
 		// gate is ever loosened to let a person save their own phone, e-mail name or login aliases.
 		$can_manage = current_user_can( 'edit_users' ) || current_user_can( 'manage_options' );
 
-		// save salesperson initials for ALL roles (admins included).
-		// CASE-SENSITIVE on purpose - matches FreshBooks invoice data exactly.
+		// The second salesperson code, for every role. It is kept as typed; whoever reads it takes capital and small letters alike.
 		if ( $can_manage && isset( $_POST['zdz_salesperson_initials'] ) ) {
 			$raw   = wp_unslash( (string) $_POST['zdz_salesperson_initials'] );
 			$clean = preg_replace( '/[^\p{L}\p{N}]/u', '', $raw ) ?? '';

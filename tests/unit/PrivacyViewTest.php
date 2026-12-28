@@ -11,8 +11,6 @@
  *   - Pseudonyms carry a check character, change with every reply, and only the administrator's look-up reads them.
  *   - The Identity Pack's knowledge.yml `privacy_view` block previews, applies and reverts.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -250,7 +248,7 @@ final class PrivacyViewTest extends TestCase {
 			'status'         => 'open',
 			'url'            => 'https://example.com/projects',
 			'color'          => '#433FBD',
-			'timezone'       => 'America/Los_Angeles',
+			'timezone'       => 'America/Chicago',
 			'amount'         => 1250,
 		) ) ), true );
 		$this->assertMatchesRegularExpression( self::TAG_CODE, $out['customer'], 'a name field: always a pseudonym, known or not' );
@@ -263,7 +261,7 @@ final class PrivacyViewTest extends TestCase {
 		$this->assertSame( 'open', $out['status'] );
 		$this->assertSame( 'https://example.com/projects', $out['url'] );
 		$this->assertSame( '#433FBD', $out['color'] );
-		$this->assertSame( 'America/Los_Angeles', $out['timezone'] );
+		$this->assertSame( 'America/Chicago', $out['timezone'] );
 		$this->assertSame( 1250, $out['amount'], 'an amount stays a number' );
 	}
 
@@ -357,6 +355,9 @@ final class PrivacyViewTest extends TestCase {
 		$this->assertMatchesRegularExpression( self::starts( 'Invoice Bcdf·' ), ZDZ_Privacy_View::mask_prose( 'Invoice #4521 is due' ) );
 		$this->assertStringNotContainsString( '4521', ZDZ_Privacy_View::mask_prose( 'Invoice #4521 is due' ) );
 		$this->assertStringNotContainsString( '1450 Example St', ZDZ_Privacy_View::mask_prose( 'The job at 1450 Example St is done' ) );
+		foreach ( array( '1450 Via Example', '12 Rue de la Example', '88 Calle Example' ) as $street ) {
+			$this->assertStringNotContainsString( $street, ZDZ_Privacy_View::mask_prose( "The job at {$street} is done" ), 'a street word written before the name' );
+		}
 		$this->assertStringNotContainsString( 'alex@example.com', ZDZ_Privacy_View::mask_prose( 'Mail alex@example.com' ) );
 		$this->assertStringContainsString( '#1234', ZDZ_Privacy_View::mask_prose( 'License #1234' ), 'a licence number is not a document' );
 	}
@@ -384,6 +385,47 @@ final class PrivacyViewTest extends TestCase {
 		$t = ZDZ_Privacy_View::mask_prose( 'Ask jordan@example.org or see https://example.org/help' );
 		$this->assertStringNotContainsString( 'jordan', $t, 'the local part can name a team member' );
 		$this->assertStringContainsString( 'https://example.org/help', $t, 'the site itself is not hidden' );
+	}
+
+	/** A name coded inside an address leaves the rest of it readable, and the rest says whose it is too. */
+	public function test_an_address_with_a_name_in_it_goes_whole(): void {
+		$one = '/\AMail [BCDFGHJKLMNPQRSTVWXZ][a-z]{3}·[0-9A-Z]{4}[0-9A-Z_] today\z/u';
+		foreach ( array(
+			'alex.quinn@lamps.example', 'r.k@alex-quinn.example', "Jos\u{00E9}.R@lamps.example", "r.o'example@lamps.example", 'R.K+lamps@Alex.Quinn.example',
+			'r.k@' . ZDZ_Privacy_View::customer( 'Acme' ) . '.example',   // an app coded its customer's name first
+			'r.k@' . ZDZ_Privacy_View::customer( 'Acme' ), ZDZ_Privacy_View::customer( 'Acme' ) . '.k@lamps.example',
+		) as $a ) {
+			$this->assertMatchesRegularExpression( $one, ZDZ_Privacy_View::mask_prose( "Mail $a today" ), $a );
+			$this->assertMatchesRegularExpression( $one, ZDZ_Privacy_View::whole_addresses( "Mail $a today" ), $a );
+		}
+		$q = ZDZ_Privacy_View::mask_quiet( "x=Jos\u{00E9}.R@lamps.example" );
+		$this->assertStringNotContainsString( 'Jos', $q, 'in a value a script holds too' );
+		$this->assertStringStartsWith( 'x=', $q );
+	}
+
+	public function test_a_link_that_names_somebody_goes_whole_and_any_other_stays(): void {
+		$GLOBALS['zdz_test_users']     = array( (object) array( 'ID' => 7, 'display_name' => 'Jordan Example', 'user_login' => 'jexample' ) );
+		$GLOBALS['zdz_test_user_meta'] = array( 7 => array( 'first_name' => 'Jordan', 'last_name' => 'Example' ) );
+		foreach ( array(
+			'https://lamps.example/Alex-Quinn', 'https://lamps.example/alex-quinn/r-k', 'https://lamps.example/?q=Alex%20Quinn&page=2', 'https://lamps.example/?q=alex%2520quinn', 'www.alex-quinn.example/r-k',
+			'lamps.example/orders/alex_quinn.pdf', 'https://lamps.example/12-sample-lane', 'https://maps.example/?q=1450+Example+St', 'https://lamps.example/?to=r.k@lamps.example', 'https://lamps.example/?to=r.k%40lamps.example',
+			'https://jordan@lamps.example/x', 'https://lamps.example/team/jordan-example', 'https://pay.example/invoice/4521', 'https://lamps.example/(alex-quinn)/x',
+			'https://' . ZDZ_Privacy_View::customer( 'Acme' ) . '.example/r-k',
+		) as $u ) {
+			$this->assertSame( 'See [link], please.', ZDZ_Privacy_View::mask_prose( "See $u, please." ), $u );
+			$this->assertSame( 'See [link], please.', ZDZ_Privacy_View::whole_addresses( "See $u, please." ), $u );
+		}
+		foreach ( array( 'https://lamps.example/how-to-hang-a-lamp', 'https://lamps.example/lamps/12x24?colour=white&page=2#sizes', 'www.lamps.example' ) as $u ) {
+			$this->assertSame( "See $u, please.", ZDZ_Privacy_View::mask_prose( "See $u, please." ), $u );
+			$this->assertSame( 'See [link], please.', ZDZ_Privacy_View::whole_addresses( "See $u, please." ), 'in a note about one customer every link goes: ' . $u );
+		}
+		foreach ( array( 'Use 3.5in or 1/2 in, and/or v1.2.3', 'Paid 3.5/7 of it' ) as $t ) {
+			$this->assertSame( $t, ZDZ_Privacy_View::whole_addresses( $t ), 'not a link' );
+		}
+		$h = ZDZ_Privacy_View::mask_html( '<p>See <b>https://lamps.example/alex-quinn/r-k</b> or mail r.k@alex-quinn.example</p>', false );
+		$this->assertStringContainsString( '<b>[link]</b>', $h );
+		$this->assertStringNotContainsString( 'r.k', $h );
+		$this->assertTrue( ZDZ_Privacy_View::is_pseudonym( '[link]' ) );
 	}
 
 	public function test_a_made_up_record_mark_is_kept_only_when_a_business_names_it(): void {

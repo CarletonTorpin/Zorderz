@@ -43,6 +43,9 @@ final class PrepInternalWidgetTest extends TestCase {
 		$this->assertStringContainsString( '1" margin', $o['margins']['one'], 'a margin set to 1" is printed as 1"' );
 		$this->assertStringNotContainsString( 'margin', $o['margins']['zero'], 'a margin set to 0 stays 0: no band, no label' );
 		$this->assertSame( '¼" margin', $o['margins']['quarter'] );
+		$c = $o['colours'];
+		$this->assertSame( array( '#1a1a1a', '#ffffff', '#f0efe8', '#222222' ), array( $c['dark']['stock'], $c['dark']['label'], $c['light']['stock'], $c['light']['label'] ), 'labels that read on the stock' );
+		$this->assertSame( $c['none'], $c['unknown'], 'a colour with no plain name is drawn as a grey' );
 		$this->assertSame( 0.5, $o['margins']['unset'], 'a page with no margin of its own and no setting: ½"' );
 		$this->assertStringContainsString( '32" long', $o['svg']['sheet'] );
 		$this->assertStringNotContainsString( 'Cut 32', $o['svg']['sheet'], 'a sheet is not pulled to a length' );
@@ -105,5 +108,34 @@ final class PrepInternalWidgetTest extends TestCase {
 		$this->assertSame( '', $many['more'] );
 
 		$this->assertSame( array( array(), 'No approved jobs right now.' ), array( $o['list']['none']['shown'], $o['list']['none']['empty'] ) );
+	}
+
+	public function test_the_note_of_a_finished_job_adds_up_and_names_every_size(): void {
+		$note = $this->cases()['note'];
+		$this->assertStringContainsString( "72\" White: 8 ft\n48\" Black: 2.5 ft\nTotal: 58 sq ft", $note, 'feet from the sheets as they are after a hand edit, like the total' );
+		$this->assertStringContainsString( '• 5 × Panel [20" × 30" × 2, 10" × 12" × 3]', $note );
+		$this->assertStringContainsString( "• 1 × Cover [8\" × 8\"]\n", $note, 'one size: as before' );
+		$this->assertStringContainsString( '• 3 × Ready one [4" × 4" × 1, 5" × 5" × 2]', $note );
+	}
+
+	public function test_a_printed_sheet_and_its_signature_line_stay_on_one_page(): void {
+		$o = $this->cases();
+		// 7.9 in. of paper on its side, 4 in. of words and lines around the drawing, .31 in. a line of the cut list (two pieces a line).
+		$this->assertEqualsWithDelta( 3.59, $o['high'][0], 0.001 );
+		$this->assertEqualsWithDelta( 2.97, $o['high'][1], 0.001, 'one scale for the job: the longest list decides' );
+		$this->assertEqualsWithDelta( 2.43, $o['high'][2], 0.001, 'the last page also names what comes ready made' );
+		$this->assertEqualsWithDelta( 2.4, $o['high'][3], 0.001, 'a drawing stays readable: such a list may take a second page' );
+		$this->assertStringContainsString( 'max-height:3.2in', $o['printCss'] );
+	}
+
+	public function test_later_notes_are_called_applied_only_when_the_reader_saw_them_all(): void {
+		$o = $this->cases()['later'];
+		$this->assertStringContainsString( 'adjustment notes are applied', $o[0] );
+		$this->assertStringContainsString( 'adjustment notes are applied', $o[2] );
+		$this->assertStringNotContainsString( 'are applied', $o[1], 'a note the Ai was not shown is not applied' );
+		$this->assertStringContainsString( 'the Ai was not shown all of them', $o[1] );
+		foreach ( $o as $html ) {
+			$this->assertStringNotContainsString( 'edit any value', $html, 'nothing is edited on this screen' );
+		}
 	}
 }

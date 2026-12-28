@@ -10,7 +10,9 @@ Rules:
   6. captions see only the spec and the computed result, and a caption with a
      number that isn't in the result is dropped;
   7. one spec-writer request at a time, a queue of 5, the backup model after
-     20 s or if the main model is unloaded.
+     20 s or if the main model is unloaded;
+  8. every request takes a turn on its model (ModelTurns): shared for all but
+     the photo reader, which reads alone in the model.
 No cloud fallback exists in this code.
 """
 import hashlib
@@ -22,6 +24,7 @@ import urllib.error
 import urllib.request
 from collections import OrderedDict
 
+from . import amounts
 from .spec import normalize, validate
 
 SPEC_SAMPLING = dict(temperature=0.2, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=0.0,
@@ -63,6 +66,60 @@ class ModelUnavailable(Exception):
     pass
 
 
+class ModelTurns:
+    """Who may be in a model right now, one gate per model name.
+
+    Every request this hub sends a model takes a SHARED turn; as many as ever may be in a model at once. The photo
+    reader (see.py) takes an EXCLUSIVE one: a model server that works on two requests together can answer a near tie
+    differently, and the same photo should get the same reading every time, so nothing else this hub sends is in the
+    model while a photo is read.
+
+    People go first. An exclusive turn waits for a moment when no shared request is in the model and gives up when none
+    comes within its wait. A shared request never waits for a turn that is itself only waiting. While an exclusive turn
+    HOLDS the model a new shared one waits for it, at most SHARED_WAIT seconds, longer than the photo reader ever holds
+    a model (see.MODEL_HOLD, see.MATCH_HOLD); then it goes anyway, so nothing is held up for long.
+
+    The gate goes by the model's name as the settings write it and covers this process only: a command run by hand, or
+    the assistant's runner, is not in it."""
+    SHARED_WAIT = 9.0
+
+    def __init__(self):
+        self._c = threading.Condition()
+        self._in = {}            # model -> shared requests in it now
+        self._held = set()       # models an exclusive turn holds
+
+    def acquire_shared(self, model, wait=None):
+        """Returns the seconds it waited: the caller takes them off its own time limit."""
+        t0 = time.time()
+        end = t0 + max(0.0, self.SHARED_WAIT if wait is None else min(self.SHARED_WAIT, wait))
+        with self._c:
+            while model in self._held and time.time() < end:
+                self._c.wait(max(0.01, end - time.time()))
+            self._in[model] = self._in.get(model, 0) + 1
+        return time.time() - t0
+
+    def release_shared(self, model):
+        with self._c:
+            self._in[model] = max(0, self._in.get(model, 0) - 1)
+            self._c.notify_all()
+
+    def acquire_exclusive(self, model, wait):
+        """True when held; False when the model did not come free within `wait` seconds (nothing is held then)."""
+        end = time.time() + max(0.0, wait)
+        with self._c:
+            while (model in self._held or self._in.get(model, 0)) and time.time() < end:
+                self._c.wait(max(0.01, end - time.time()))
+            if model in self._held or self._in.get(model, 0):
+                return False
+            self._held.add(model)
+            return True
+
+    def release_exclusive(self, model):
+        with self._c:
+            self._held.discard(model)
+            self._c.notify_all()
+
+
 class Busy(Exception):
     pass
 
@@ -76,11 +133,11 @@ class InvalidSpec(Exception):
 def _local_only(url):
     host = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0]
     if host not in {"127.0.0.1", "localhost", "::1"}:
-        raise ValueError("LM Studio must be reached on this machine (127.0.0.1); the hub never sends data off it")
+        raise ValueError("the model server must be reached on this machine (127.0.0.1); the hub never sends data off it")
     return url.rstrip("/")
 
 
-class LMStudio:
+class ModelServer:
     def __init__(self, cfg, token=""):
         self.base = _local_only(cfg.get("url", "http://127.0.0.1:1234"))
         self.token = token
@@ -94,6 +151,7 @@ class LMStudio:
         self.waiting = 0
         self.queue_max = int(cfg.get("queue", 5))
         self.lock = threading.Lock()
+        self.turns = ModelTurns()
 
     # ------------------------------------------------------------ transport
     def _post(self, path, payload, timeout=None):
@@ -122,26 +180,35 @@ class LMStudio:
         r = self.chat_full(model, system, user, sampling, schema, timeout)
         return r["text"], r["ms"]
 
-    def chat_full(self, model, system, user, sampling, schema=None, timeout=None, tool_calls=False):
-        """the reply with why it ended: {text, ms, finish, tokens, thought}. `finish` is
-        LM Studio's finish_reason ("stop", or "length" when the token cap cut it off)."""
+    def chat_full(self, model, system, user, sampling, schema=None, timeout=None, tool_calls=False, turn_held=False):
+        """The reply with why it ended: {text, ms, finish, tokens, thought}. `finish` is
+        the server's finish_reason ("stop", or "length" when the token cap cut it off). `user` is a text, or a list of
+        text and image parts. `turn_held`: the caller holds this model's exclusive turn (the photo reader only)."""
         payload = {"model": model, "messages": [{"role": "system", "content": system},
                                                 {"role": "user", "content": user}], **sampling}
         if schema is not None:
             payload["response_format"] = {"type": "json_schema", "json_schema": schema}
+        limit = float(timeout or self.timeout)
+        if not turn_held:
+            # the wait for the turn comes off the caller's own limit, and never takes all of it
+            limit = max(1.0, limit - self.turns.acquire_shared(model, wait=max(0.0, limit - 2.0)))
         started = time.time()
-        out = self._post("/v1/chat/completions", payload, timeout=timeout)
+        try:
+            out = self._post("/v1/chat/completions", payload, timeout=limit)
+        finally:
+            if not turn_held:
+                self.turns.release_shared(model)
         try:
             choice = out["choices"][0]
             msg = choice["message"]
             raw = msg.get("content") or ""
         except (KeyError, IndexError, TypeError, AttributeError):
             raise ModelUnavailable("bad reply") from None
-        # the Qwen 9B wrote every second look as a tool call, and LM
-        # Studio moved it out of `content`. Its arguments are the answer: read them from there.
+        # some models write a schema-bound answer as a tool call, and the model server moves it out of `content`: its
+        # arguments are the answer, so they are read from there
         from_tool = False
         calls = msg.get("tool_calls") if isinstance(msg, dict) else None
-        # only for the second look, whose reply shape is known; a caption or a spec
+        # only for callers whose reply shape is known (tool_calls=True); a caption or a spec
         # written as a tool call stays empty rather than becoming text
         if tool_calls and not raw.strip() and isinstance(calls, list) and calls:
             parts = []
@@ -193,9 +260,8 @@ class SpecWriter:
         self.system = pack.spec_prompt()
         self.caption_system = pack.caption_prompt()
         self.schema = pack.schema()
-        # LM Studio's MLX engine refuses "uniqueItems" ("Unimplemented keys")
-        # and GGUF ignores nothing we need from it, so the model gets the schema
-        # without it. Duplicates are removed here before the full schema checks.
+        # some engines refuse a schema with "uniqueItems", so the model gets it without.
+        # Duplicates are removed here before the full schema checks.
         self.model_schema = _without(self.schema, {"uniqueItems"})
         # the one-customer filter is for invoice-card pivots only; the question
         # reader never sees it (and op_ask clears it whatever the model writes).
@@ -283,6 +349,8 @@ class SpecWriter:
         user = (f"SPEC: {json.dumps(brief, ensure_ascii=False)}\n"
                 f"RESULTS: {json.dumps(rows, ensure_ascii=False)}\n"
                 f"TOTALS: {json.dumps(totals, ensure_ascii=False)}")
+        if not amounts.standard():
+            user += f"\nNUMBERS: the same values, written like {amounts.exact(1234.5)} (an amount) and {amounts.num(1250)} (a count)"
         try:
             text, _ = self.lm.chat(self.lm.caption_model, self.caption_system, user, CAPTION_SAMPLING)
         except ModelUnavailable:
@@ -296,6 +364,9 @@ _NUM = re.compile(r"(?<![A-Za-z])\d[\d,]*(?:\.\d+)?")
 
 def _numbers(text):
     out = set()
+    own = amounts.figures(text)                # None: the business writes "$1,234.50", and the rule below reads that
+    if own is not None:
+        return {round(v, 2) for _m, v in own if v is not None}
     for m in _NUM.findall(str(text)):
         m = m.rstrip(",.")
         try:
@@ -307,7 +378,9 @@ def _numbers(text):
 
 def numbers_ok(caption, spec, result):
     """Every number in the caption must come from the result (or the spec's own
-    dates/title). Also accepts the chart's k/M shorthands of result values."""
+    dates/title), written as the business writes numbers. Also accepts the chart's k/M shorthands of result values."""
+    if amounts.strange(caption):
+        return False
     allowed = set()
     for r in result.get("rows", []):
         for v in r:

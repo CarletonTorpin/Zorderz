@@ -10,8 +10,6 @@
  *   - after a parse, a look-alike name is dropped when the note's own email or phone says the customer is someone else
  *     (a household with the same surname, and a matching contact, are kept).
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

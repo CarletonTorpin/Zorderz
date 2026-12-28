@@ -13,6 +13,9 @@
     failOnRisky="true"
     beStrictAboutOutputDuringTests="true"
     cacheResult="false">
+    <extensions>
+        <extension class="Zdz_Test_Request_Clock" file="tests/unit/support/request-clock.php"/>
+    </extensions>
     <testsuites>
         <testsuite name="unit">
             <directory>tests/unit</directory>

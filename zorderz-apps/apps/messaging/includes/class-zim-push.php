@@ -7,7 +7,7 @@
  *
  * DESIGN:
  *   - Self-contained. We do NOT depend on the Minishlink/WebPush library or
- *     any other vendor (design rule 2 — no reusing the ecosystem's external API
+ *     any other vendor (design rule 2 — no external API
  *     clients). WordPress core + openssl is enough.
  *   - RFC 8291 aes128gcm encryption scheme — the modern Web Push format.
  *     All modern browsers (Chrome, Firefox, Safari, Edge) support it.
@@ -387,7 +387,7 @@ class ZIM_Push {
 
 	/**
 	 * Never phone notifications for: the shared device (whatever other roles it holds), a messaging read-only role,
-	 * or an account in Privacy View (it reads its one thread in the app, masked; a push or an e-mail would not be).
+	 * or an account in Privacy View (it reads its one thread in the app, masked; a push or an email would not be).
 	 */
 	public static function refused( $uid ) {
 		$uid = (int) $uid;
@@ -746,7 +746,7 @@ class ZIM_Push {
 	 * uncompressed peer public key (65 bytes, 0x04 || X || Y).
 	 *
 	 * We use openssl_pkey_derive, available on PHP 7.3+ with OpenSSL 1.1.1+.
-	 * Falls back to a phpseclib-style manual derivation if not available.
+	 * Without it: a WP_Error.
 	 */
 	private static function ecdh_shared_secret( $local_private_key, $peer_pub_raw ) {
 		if ( ! function_exists( 'openssl_pkey_derive' ) ) {

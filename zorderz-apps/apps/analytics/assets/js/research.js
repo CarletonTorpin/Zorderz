@@ -8,8 +8,7 @@
  *   - an offer ([ZANA_RESEARCH_OFFER:<tag>]): the "Go deeper" button under a normal answer.
  * A token is only a reference: the server checks whose run it is on every request, and decides everything.
  *
- * Every word a run reports is written as text, never as HTML. Every label comes from zanaResearch.i18n. No business,
- * person or product is named here.
+ * Every word a run reports is written as text, never as HTML. Every label comes from zanaResearch.i18n.
  *
  * The first part is plain helpers with no page in them: the tests run them in Node.
  */
@@ -90,6 +89,13 @@
       if (!payload || !payload.live) { return 0; }
       if (hidden) { return 15000; }
       return payload.phase === 'awaiting' ? 6000 : 2500;
+    },
+
+    /** What to tell somebody who is elsewhere when a run has ended; '' for one its person stopped. */
+    endWords: function (phase, T) {
+      T = T || {};
+      if (phase === 'done') { return T.ready || 'Your deep research is ready.'; }
+      return phase === 'failed' ? (T.closedEarly || 'Your deep research stopped early.') : '';
     },
 
     /** The sentence a "Go deeper" button sends; '' unless the tag is exactly eight hex characters. */
@@ -291,8 +297,36 @@
     return body.textContent.replace(box.textContent, '').trim() === '';
   }
 
+  /* A run that goes on after its card is gone (another chat or another app is open on this page): asked about now and then, and
+     its person is told once when it is done, or when its plan waits for them. A page in the background says so (away), so that
+     the server sends its notice to the phone. */
+  var watched = {};
+  function path(id) { return '/research/' + id + (doc.hidden ? '?away=1' : ''); }
+  function shown(id) { return !!doc.querySelector('.zana-research[data-run="' + id + '"]'); }
+  function watch(id, phase) {
+    if (!id || watched[id]) { return; }
+    watched[id] = true;
+    (function again() {
+      root.setTimeout(function () {
+        if (shown(id)) { delete watched[id]; return; }   // its card is back and asks for itself
+        api(path(id), { retry: 0 }).then(function (p) {
+          var words = !p || !p.live ? Kit.endWords(p && p.phase, T) : (p.phase === 'awaiting' && phase !== 'awaiting' ? t('planReady', 'The plan of your deep research waits for you to press Start.') : '');
+          if (p && p.live) { phase = p.phase; again(); } else { delete watched[id]; }
+          var ui = root.ZDZ && root.ZDZ.ui;
+          if (words && !shown(id) && ui && ui.toast) {
+            ui.toast(words, { action: t('open', 'Open'), onAction: function () { var c = chat(); if (c && c.open) { c.open({ session: int(p.session) }); } }, duration: 20000 });
+          }
+        }).catch(function (e) {
+          if (e && (e.status === 404 || e.status === 403)) { delete watched[id]; return; }
+          again();
+        });
+      }, 15000);
+    })();
+  }
+
   function draw(box, p, ctx) {
-    if (!box.isConnected) { return; }
+    if (p && p.live && int(p.id)) { box.__phase = p.phase; }
+    if (!box.isConnected) { if (p && p.live) { watch(int(p.id), p.phase); } return; }
     if (box.__timer) { root.clearTimeout(box.__timer); box.__timer = 0; }
     if (!p || typeof p !== 'object' || !int(p.id)) { box.hidden = true; return; }
     var c = chat();
@@ -311,9 +345,9 @@
   }
 
   function load(box, ctx, problem) {
-    if (!box.isConnected) { return; }
     var id = int(box.getAttribute('data-run'));
-    api('/research/' + id, { retry: 0 }).then(function (p) {
+    if (!box.isConnected) { if (box.__phase) { watch(id, box.__phase); } return; }
+    api(path(id), { retry: 0 }).then(function (p) {
       draw(box, p, ctx);
       if (problem) { note(box, problem, true); }
     }).catch(function (e) {

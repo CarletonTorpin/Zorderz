@@ -2,37 +2,23 @@
 /**
  * Plugin Name: Zorderz Quick-ID
  * Description: A deliberate pull-in from the left edge of the homepage slides in a full-screen, photographable digital business card for the signed-in person. The card face is built from the Business Profile (logo, phone, licence, former-name line, promo banner) and the person's own account.
- * Version: 1.7.0
+ * Version: 1.8.0
  * Author: Zorderz
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: zorderz
- * Requires PHP: 7.4
+ * Requires PHP: 8.0
  *
- * ── What this is ──────────────────────────────────────────────────────
- * An OUTPUT-ONLY feature: no AJAX, no REST, no admin-post, no nonces in the
- * DOM. The card shows only the CURRENTLY SIGNED-IN person's own identity,
- * rendered server-side into the homepage footer (nothing here trusts the
- * client). The shared-device / kiosk tier never shows a personal card,
- * resolved through the theme's own kiosk predicate rather than a
- * hardcoded role slug.
+ * The card shows only the SIGNED-IN person's own identity, rendered on the server into the homepage's footer: no
+ * request, no nonce and nothing taken from the browser. The shared device never shows a card, because it is not a
+ * person.
  *
- * ── Why there is no springboard tile ──────────────────────────────────
- * Unlike the other bundled apps, Quick-ID is not a dashboard tile and does
- * NOT register through the `zdz_register_apps` filter. It is an ambient
- * homepage gesture available to EVERY signed-in, non-kiosk person with no
- * app grant required — turning it into a grant-gated tile would REDUCE who
- * can reach their own card, the opposite of its purpose. It still loads as a
- * bundle module (via the apps manifest) and defers all of its work to
- * `after_setup_theme`, matching the bundle's load-order discipline, and it
- * declines to run at all when the theme (ZDZ_Business_Profile) is absent.
+ * It is a gesture, not a dashboard tile, and it does not register with `zdz_register_apps`: everyone who signs in has
+ * a card without being given an app. It does its work from `after_setup_theme` and not at all without the theme.
  *
- * ── Where the identity comes from (Core services, never hardcoded) ─────
- *   ZDZ_Business_Profile : logo, company phone, licence line, former names,
- *                          the promo banner copy, the staff email pattern.
- *   ZDZ_Party / ZDZ_Hierarchy : who is a "person" vs the shared kiosk.
- *   The person's own WP account : name, first/last, account email.
- * Per-person card overrides (name / title / cell / email) live in user meta.
+ * What is on the card comes from the Business Profile (logo, phone, licence line, former name, the banner's two lines,
+ * the pattern of staff email addresses) and from the person's own account (name, email). A person's own card name,
+ * title, cell and email are kept in their user meta.
  *
  * @package Zorderz
  */
@@ -41,19 +27,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'ZQID_VERSION', '1.7.0' );
+define( 'ZQID_VERSION', '1.8.0' );
 define( 'ZQID_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZQID_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 
 /**
- * Boot on after_setup_theme.
- *
- * WordPress loads plugins before themes, so the theme's Core services do not
- * exist yet at file-load time. Every other bundled app defers its real work to
- * after_setup_theme for the same reason; this one gates on the Business Profile
- * service specifically, because without it there is no identity to render and a
- * hardcoded fallback is exactly what this port removes. No profile → no card,
- * quietly (the swipe simply does nothing) rather than a fatal.
+ * Starts on after_setup_theme: WordPress loads plugins before the theme, and without the theme's Business Profile there
+ * is nothing to put on a card.
  */
 add_action(
 	'after_setup_theme',
@@ -107,8 +87,7 @@ final class ZQID_Card {
 		if ( ! $user || ! $user->exists() ) {
 			return false;
 		}
-		// The shared device / kiosk is never a person and never shows a personal
-		// card. Resolved through the theme, not a role literal.
+		// The shared device is not a person and never shows a card.
 		if ( $this->is_shared_device( $user ) ) {
 			return false;
 		}
@@ -121,11 +100,7 @@ final class ZQID_Card {
 		return (bool) apply_filters( 'zqid_should_load', true, $user );
 	}
 
-	/**
-	 * Is this account the shared-device / kiosk tier? Delegated to the theme so
-	 * the privacy floor survives a role rename (a role slug is never matched as a
-	 * literal for this decision — see the Party model's NEVER_PARTY_ROLES).
-	 */
+	/** Is this account the shared device? The theme decides, whatever the role is called. */
 	private function is_shared_device( $user ) {
 		$uid = (int) $user->ID;
 		if ( class_exists( 'ZDZ_Hierarchy' ) && method_exists( 'ZDZ_Hierarchy', 'is_kiosk' ) ) {
@@ -149,12 +124,7 @@ final class ZQID_Card {
 	}
 
 	/**
-	 * Company-wide card values, read from the Business Profile.
-	 *
-	 * Phone, licence number, logo, a "formerly …" line, a promo banner and the
-	 * staff email domain each resolve from Core config and ship EMPTY, so a
-	 * fresh install renders a coherent blank-slate card and a business lights
-	 * the fields up by filling in its profile.
+	 * What the card says about the business, from the Business Profile. The card leaves out what is empty there.
 	 *
 	 * @return array
 	 */
@@ -164,8 +134,7 @@ final class ZQID_Card {
 		$phone   = (string) $bp::get( 'contact.phone', '' );
 		$licence = (string) $bp::get( 'identity.license', '' );
 
-		// The "Formerly ‘…’" line renders only when the business has a former
-		// name on file (BP-04); empty list ⇒ no line.
+		// The "Formerly ‘…’" line shows the first former name on file.
 		$former      = (array) $bp::get( 'identity.former_names', array() );
 		$former_name = '';
 		foreach ( $former as $fn ) {
@@ -176,15 +145,11 @@ final class ZQID_Card {
 			}
 		}
 
-		// Promotional banner across the wave (BP-15). Two optional copy slots;
-		// each renders only when set. Pack path: brand.taglines.card_banner_*.
+		// The banner across the wave: two lines, each shown only when it is set (brand.taglines.card_banner_*).
 		$banner_top = (string) $bp::get( 'brand.taglines.card_banner_top', '' );
 		$banner_big = (string) $bp::get( 'brand.taglines.card_banner_big', '' );
 
-		// Logo: the business's wide lockup for a light (white) card face; the
-		// method picks the correct ink and falls back across shapes. Empty URL
-		// ⇒ the card renders the business name as a text wordmark instead of a
-		// hardcoded image URL.
+		// The business's wide logo for a white card. With none on file the card shows the business's name in text.
 		$logo = $bp::logo( 'wide', 'light' );
 
 		return array(
@@ -202,8 +167,7 @@ final class ZQID_Card {
 	private function card_data( $user ) {
 		$company = $this->company_card();
 
-		// Card name: a per-person override, else the print-card "First L." form
-		// derived from the account, else the display name.
+		// The card's name: the person's own choice, else "First L." from the account, else the display name.
 		$name = $this->person_meta( $user->ID, 'zqid_name' );
 		if ( '' === $name ) {
 			$first = trim( (string) get_user_meta( $user->ID, 'first_name', true ) );
@@ -232,15 +196,11 @@ final class ZQID_Card {
 	}
 
 	/**
-	 * The card email address.
+	 * The email on the card: the person's own choice, else the business's pattern with their name in it when that gives a
+	 * real address, else their account's.
 	 *
-	 *   1. A per-person override, if set.
-	 *   2. Otherwise the business's staff email PATTERN (e.g. "{first}@example.com")
-	 *      with the person's name substituted. Used only if it fully resolves
-	 *      to a valid address.
-	 *   3. Otherwise the person's own account email.
-	 *
-	 * The pattern is a SUGGESTION derived from config.
+	 * In the pattern, {first}, {last}, {f} and {l} are written in small letters, and {First}, {Last}, {F} and {L} with a
+	 * capital: "{first}.{last}@example.com" gives alex.morgan@example.com.
 	 */
 	private function card_email( $user, $pattern ) {
 		$override = $this->person_meta( $user->ID, 'zqid_email' );
@@ -258,16 +218,22 @@ final class ZQID_Card {
 			$first = preg_replace( '/[^A-Za-z0-9.\-]/', '', $first );
 			$last  = preg_replace( '/[^A-Za-z0-9.\-]/', '', $last );
 			if ( '' !== $first ) {
-				$addr = strtr(
+				$given  = strtolower( $first );
+				$family = strtolower( $last );
+				$addr   = strtr(
 					$pattern,
 					array(
-						'{first}' => ucfirst( $first ),
-						'{last}'  => ucfirst( $last ),
-						'{f}'     => strtoupper( substr( $first, 0, 1 ) ),
-						'{l}'     => '' !== $last ? strtoupper( substr( $last, 0, 1 ) ) : '',
+						'{first}' => $given,
+						'{last}'  => $family,
+						'{f}'     => substr( $given, 0, 1 ),
+						'{l}'     => substr( $family, 0, 1 ),
+						'{First}' => ucfirst( $first ),
+						'{Last}'  => ucfirst( $last ),
+						'{F}'     => strtoupper( substr( $first, 0, 1 ) ),
+						'{L}'     => strtoupper( substr( $last, 0, 1 ) ),
 					)
 				);
-				// Use it only if the template fully resolved and is a real address.
+				// Used only when every mark was filled in and it is a real address.
 				if ( false === strpos( $addr, '{' ) && is_email( $addr ) ) {
 					return $addr;
 				}
@@ -278,18 +244,23 @@ final class ZQID_Card {
 	}
 
 	/**
-	 * Render a phone number as a tel: link (styled by CSS to keep the print
-	 * look) — falls back to plain text if it doesn't parse.
+	 * A phone number as a link that dials it. A number written with its country (+44 …) is dialled as it stands. In the
+	 * United States and Canada ten digits get the country's +1; anywhere else a number without its country is dialled as
+	 * a phone in that country dials it. Too few digits for a number: plain text.
 	 */
 	private function phone_html( $phone ) {
-		$digits = preg_replace( '/\D+/', '', (string) $phone );
-		if ( 10 === strlen( $digits ) ) {
-			$digits = '1' . $digits;
+		$digits = (string) preg_replace( '/\D+/', '', (string) $phone );
+		$plus   = 0 === strpos( ltrim( (string) $phone, " (\t" ), '+' );
+		if ( ! $plus && in_array( ZDZ_Business_Profile::country(), array( 'US', 'CA' ), true ) ) {
+			if ( 10 === strlen( $digits ) ) {
+				$digits = '1' . $digits;
+			}
+			$plus = 11 === strlen( $digits ) && '1' === $digits[0];
 		}
-		if ( strlen( $digits ) < 10 ) {
+		if ( strlen( $digits ) < 6 ) {
 			return esc_html( $phone );
 		}
-		return '<a href="' . esc_attr( 'tel:+' . $digits ) . '">' . esc_html( $phone ) . '</a>';
+		return '<a href="' . esc_attr( 'tel:' . ( $plus ? '+' : '' ) . $digits ) . '">' . esc_html( $phone ) . '</a>';
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -381,8 +352,10 @@ final class ZQID_Card {
         <?php if ( '' !== $d['banner_big'] ) : ?>
         <text x="500" y="432" text-anchor="middle" font-size="142" font-weight="900"
               letter-spacing="2" fill="var(--zqid-accent)" stroke="#000" stroke-width="16"
-              stroke-linejoin="round" paint-order="stroke fill"
-              textLength="884" lengthAdjust="spacingAndGlyphs"><?php echo esc_html( $d['banner_big'] ); ?></text>
+              stroke-linejoin="round" paint-order="stroke fill"<?php
+				// Longer words are squeezed to the card's width.
+				echo mb_strlen( $d['banner_big'] ) > 9 ? ' textLength="884" lengthAdjust="spacingAndGlyphs"' : '';
+				?>><?php echo esc_html( $d['banner_big'] ); ?></text>
         <?php endif; ?>
       </g>
       <?php endif; ?>

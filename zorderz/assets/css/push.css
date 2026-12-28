@@ -28,7 +28,7 @@
 .zdz-push-switch[aria-checked="false"] .zdz-push-knob{background:var(--sys-text-ter);box-shadow:none}
 .zdz-push-switch[aria-checked="true"]{background:var(--sys-brand);border-color:var(--sys-brand)}
 .zdz-push-switch[aria-checked="true"] .zdz-push-knob{transform:translateX(20px);background:var(--sys-text-brand,#FFFFFF)}
-.zdz-push-switch:focus-visible{outline:3px solid var(--sys-brand,#2563EB);outline-offset:3px}
+.zdz-push-switch:focus-visible{outline:3px solid var(--sys-brand, #5150D6);outline-offset:3px}
 .zdz-push-switch.is-busy{opacity:.6;cursor:progress}
 @media (prefers-reduced-motion:reduce){.zdz-push-switch,.zdz-push-knob{transition:none}}
 
@@ -53,12 +53,12 @@
 .zdz-push-actions .zdz-btn{flex:1 1 auto}
 .zdz-push-status{min-height:0;margin:0 0 var(--ref-space-2,8px);font-size:var(--ref-font-sm,15px);color:var(--sys-text-sec)}
 .zdz-push-status:empty{margin:0}
-.zdz-push-status.is-error{color:var(--sys-error,var(--sys-text))}
+.zdz-push-status.is-error{color:var(--sys-tint-error-fg,#991B1B)}
 
 /* the two links: rows like the shell's */
 .zdz-push-link{width:100%;text-align:left;font:inherit;color:var(--sys-text);cursor:pointer}
 .zdz-push-link:hover{border-color:var(--sys-brand)}
-.zdz-push-link:focus-visible{outline:3px solid var(--sys-brand,#2563EB);outline-offset:2px}
+.zdz-push-link:focus-visible{outline:3px solid var(--sys-brand, #5150D6);outline-offset:2px}
 .zdz-push-link .sr-right{display:flex;align-items:center;gap:var(--ref-space-2,8px)}
 .zdz-push-chev{color:var(--sys-text-ter);flex:0 0 auto}
 .zdz-push-link .sr-label{white-space:nowrap}

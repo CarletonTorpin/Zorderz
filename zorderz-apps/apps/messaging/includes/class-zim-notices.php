@@ -21,7 +21,7 @@
  *     sent;
  *   - one notice: its payload as given;
  *   - several released together (after quiet hours): one digest, "N new notices", that opens the app;
- *   - no e-mail fallback: the router's own e-mail channel decides e-mail.
+ *   - no email fallback: the router's own email channel decides email.
  *
  * @package Zorderz
  */

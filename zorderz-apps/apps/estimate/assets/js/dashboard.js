@@ -2,16 +2,22 @@
  * Zorderz Estimates - the estimate screens: one estimate opened from a list, the billing documents view, and the
  * admin tools.
  *
- *   ZESTDash.openEstimate(id)        one of this app's estimates: its lines (codes cut), the deposit check with its
- *                                    fix, Show code, Edit lines (wording, quantities, prices, press-and-hold choices),
- *                                    Approve (with the questions an agreement asks once), Send (asked twice), the sale
- *                                    form, Signed on paper, Add measurements; "Ask an admin" when it is not yours
- *   ZESTDash.openDocument(kind, ref)  a billing estimate or invoice that is yours (or any, for the admin tier), opened as
- *                                    the billing system has it, with the same editor
+ *   ZESTDash.openEstimate(id)        one of this app's estimates, drawn as the customer reads it: its lines (codes cut), the
+ *                                    deposit check with its fix, Show code, Edit lines (wording, quantities, prices,
+ *                                    press-and-hold choices, the reference and the notes), the sale form, Add
+ *                                    measurements; around the lines, sheet.js: where it stands with Approve, Send and Mark
+ *                                    accepted, the customer, Signed on paper. "Ask an admin" when it is not yours. A
+ *                                    Privacy View account's test estimate, for the account's administrator: its paper,
+ *                                    the customer's yes, and Remove, and nothing else
+ *   ZESTDash.openDocument(kind, ref, done)  a billing estimate or invoice that is yours (or any, for the admin tier),
+ *                                    opened as the billing system has it, with the same editor; when the billing system
+ *                                    does not answer, the copy this site keeps, to read only, and it says so. done(saved)
+ *                                    runs when it is closed. Also window.ZESTBillingView.open({ kind, id, number, onClose }).
  *   the Documents tab                your documents, and "Open #"
  *   the Tools tab (admin tier)       re-assigning stubs (preview, apply, finish, past batches, undo) and the deposit list
  *   the New tab                      a customer lookup as you type: at most two matches at once, the name searched
- *                                    for first, the rest behind "More matches (n)"
+ *                                    for first, the rest behind "More matches (n)"; whoever is picked is the estimate's
+ *                                    customer (new.js)
  *
  * Every decision is the server's: this file shows what the server sends and sends back what the person chose. Nothing
  * changes on a tap: a change starts with a deliberate press (or a press and hold on a word), and nothing is written
@@ -51,20 +57,49 @@
 		return ( n < 0 ? '-$' : '$' ) + Math.abs( n ).toLocaleString( 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 } );
 	}
 
+	// A figure in a box, in the business's own number format (Locale -> Number format), through the kit: what is typed becomes
+	// a plain number with a point (null: it could be read in two ways), and a plain number becomes what stands in the box.
+	// A business that writes "1,234.56" gets both back untouched.
+	function readTyped( v, price ) { var K = window.ZDZ && window.ZDZ.ui; return K && K.readNumber ? K.readNumber( v, price ? 2 : 4, price ) : v; }
+	function asTyped( v ) { var K = window.ZDZ && window.ZDZ.ui; return K && K.typedNumber ? K.typedNumber( v ) : String( v ); }
+	/** " Type it like 1.234,50." for a figure that cannot be read; '' where the business writes "1,234.56" and typed no comma. */
+	function typeItLike( price, typed ) {
+		var K = window.ZDZ && window.ZDZ.ui;
+		return K && K.numberExample && ( K.numberExample() !== '1,234.50' || /,/.test( typed ) ) ? 'Type it like ' + K.numberExample( price ) + '.' : '';
+	}
+	/**
+	 * A typed figure as it is sent: digits and a point, at most two decimals in a price and four in a quantity (an eighth, a third
+	 * of something); '' when it is not one. Commas are taken out only
+	 * where they stand between thousands ("1,234", "12,34,567"): "1234,50" is not 123450. No cents in a currency without.
+	 */
+	function plainFigure( typed, price ) {
+		var K = window.ZDZ && window.ZDZ.ui, plain = readTyped( typed, price ), mark = K && K.sign ? K.sign().trim() : '';
+		if ( plain === null ) { return ''; }
+		plain = ( mark ? plain.split( mark ).join( '' ) : plain ).replace( /[$\s]/g, '' );
+		if ( ! ( price ? /^-?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,2})?$/ : /^-?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,4})?$/ ).test( plain ) ) { return ''; }
+		plain = plain.replace( /,/g, '' );
+		return price && K && K.minorDigits && K.minorDigits() === 0 && /\.\d*[1-9]/.test( plain ) ? '' : plain;
+	}
+
 	function rand16() {
 		var a = new Uint8Array( 12 );
 		( window.crypto || window.msCrypto ).getRandomValues( a );
 		return Array.prototype.map.call( a, function ( b ) { return ( '0' + b.toString( 16 ) ).slice( -2 ); } ).join( '' );
 	}
 
-	/** admin-ajax POST. Arrays go as key[] (or key[name] for an object); `json` names fields sent as one JSON string. */
-	function post( action, data, json ) {
+	/**
+	 * admin-ajax POST. Arrays go as key[] (or key[name] for an object), a file as a file; `json` names fields sent as one JSON
+	 * string. ms: give up after so long. An answer with `lost` true never came: nobody knows whether the server did it.
+	 */
+	function post( action, data, json, ms ) {
 		var fd = new FormData();
 		fd.append( 'action', action );
 		fd.append( 'nonce', cfg().nonce || '' );
 		Object.keys( data || {} ).forEach( function ( k ) {
 			var v = data[ k ];
-			if ( json && json.indexOf( k ) !== -1 ) {
+			if ( window.Blob && v instanceof window.Blob ) {
+				fd.append( k, v, v.name || 'photo.jpg' );
+			} else if ( json && json.indexOf( k ) !== -1 ) {
 				fd.append( k, JSON.stringify( v ) );
 			} else if ( Array.isArray( v ) ) {
 				v.forEach( function ( x ) { fd.append( k + '[]', x ); } );
@@ -74,13 +109,15 @@
 				fd.append( k, v );
 			}
 		} );
-		return fetch( cfg().ajaxurl, { method: 'POST', credentials: 'same-origin', body: fd } )
+		var stop = ms && window.AbortController ? new window.AbortController() : null, late = stop ? setTimeout( function () { stop.abort(); }, ms ) : null;
+		return fetch( cfg().ajaxurl, Object.assign( { method: 'POST', credentials: 'same-origin', body: fd }, stop ? { signal: stop.signal } : {} ) )
 			.then( function ( r ) {
 				return r.text().then( function ( t ) {
-					try { return JSON.parse( t ); } catch ( e ) { return { success: false, data: { message: 'The server answered in a way the app could not read. Try again.' } }; }
+					clearTimeout( late );
+					try { return JSON.parse( t ); } catch ( e ) { return { success: false, lost: r.status >= 500, data: { message: 'The server answered in a way the app could not read. Try again.' } }; }
 				} );
 			} )
-			.catch( function () { return { success: false, data: { message: 'Request failed. Please try again.' } }; } );
+			.catch( function () { clearTimeout( late ); return { success: false, lost: true, data: { message: 'Request failed. Please try again.' } }; } );
 	}
 
 	function errText( res, fallback ) {
@@ -93,6 +130,18 @@
 
 	var sheet = null;
 
+	/** Close, Escape and a tap beside the sheet: asked first when changes would be lost. */
+	function leaveSheet() {
+		var s = sheet;
+		if ( ! s || ! s.busy || ! s.busy() ) { closeSheet(); return; }
+		if ( s.asking ) { return; }
+		s.asking = true;
+		var box = h( 'div', 'zest-sheet-leave' );
+		s.body.insertBefore( box, s.body.firstChild );
+		confirmBox( box, 'Close without saving your changes?', 'Close without saving', closeSheet, function () { s.asking = false; s.body.removeChild( box ); } );
+		if ( box.scrollIntoView ) { box.scrollIntoView( { block: 'nearest' } ); }
+	}
+
 	function openSheet( title, onClose ) {
 		closeSheet();
 		var wrap = h( 'div', 'zest-sheet-wrap' );
@@ -101,14 +150,14 @@
 		box.setAttribute( 'aria-modal', 'true' );
 		var head = h( 'div', 'zest-sheet-head' );
 		var t = h( 'div', 'zest-sheet-title', title );
-		var x = btn( 'Close', 'zest-btn-secondary zest-sheet-close', function () { closeSheet(); } );
+		var x = btn( 'Close', 'zest-btn-secondary zest-sheet-close', leaveSheet );
 		head.appendChild( t );
 		head.appendChild( x );
 		var body = h( 'div', 'zest-sheet-body' );
 		box.appendChild( head );
 		box.appendChild( body );
 		wrap.appendChild( box );
-		wrap.addEventListener( 'click', function ( e ) { if ( e.target === wrap ) { closeSheet(); } } );
+		wrap.addEventListener( 'click', function ( e ) { if ( e.target === wrap ) { leaveSheet(); } } );
 		document.body.appendChild( wrap );
 		sheet = { wrap: wrap, body: body, title: t, onClose: onClose };
 		return sheet;
@@ -128,11 +177,11 @@
 		return n;
 	}
 
-	function confirmBox( parent, question, yesLabel, onYes ) {
+	function confirmBox( parent, question, yesLabel, onYes, onNo ) {
 		var box = h( 'div', 'zest-confirm' );
 		box.appendChild( h( 'div', 'zest-confirm-q', question ) );
 		var row = h( 'div', 'zest-action-row' );
-		var no = btn( 'Cancel', 'zest-btn-secondary', function () { parent.removeChild( box ); } );
+		var no = btn( onNo ? 'Not now' : 'Cancel', 'zest-btn-secondary', function () { parent.removeChild( box ); if ( onNo ) { onNo(); } } );
 		var yes = btn( yesLabel, 'zest-btn-primary', function () { parent.removeChild( box ); onYes(); } );
 		row.appendChild( no );
 		row.appendChild( yes );
@@ -257,23 +306,42 @@
 
 	/* ------------------------------------------------------------ the line editor */
 
+	/** What stands around the editor (doc-changes.js): the sizes of extra pieces, and what was changed. */
+	function changesKit() { return { h: h, btn: btn, note: note, post: post, errText: errText }; }
+
+	/** The same save sent again (a double tap, a lost answer) carries the same batch, so the server gives its first answer back. */
+	function sameSave() {
+		var sent = '', batch = '';
+		return function ( what ) {
+			var now = JSON.stringify( what );
+			if ( now !== sent ) { sent = now; batch = rand16() + rand16(); }
+			return batch;
+		};
+	}
+
 	/**
-	 * Draws the lines with their rights and collects changes. adapter: { save(changes, reason) -> Promise<res>, onSaved(res) }.
-	 * State: changes by key; the base text is never edited in place, only shown struck through with the new words.
+	 * Draws the lines with their rights and collects changes. adapter: { save(changes, reason, sizes, words) -> Promise<res>, onSaved(res),
+	 * beside(bar): another button next to "Edit lines", now(lines, more): what they come to with the changes, null for none:
+	 * sheet.js foot() }. doc.closing: so many lines at the end are the business's own, and a new one stands above them.
+	 * State: changes by key; the base text is never edited in place, only shown struck through with the new words. doc.words
+	 * ({ reference, notes, may }) puts the reference and the notes beside them. Gives { count() }: changes not saved yet.
 	 */
 	function lineEditor( parent, doc, adapter ) {
 		var map = takeMap( doc );
 		var rights = doc.rights || {};
 		var changes = {};   // key -> change
 		var swaps = {};     // "i|field" -> [ swap ]
+		var words = {};     // reference | notes -> the new words
 		var editing = false;
+		var reviewing = null;   // the open review: it goes when the changes it shows do
+		var drawn = [];         // each line's place on the page
 		var box = h( 'div', 'zest-doc-lines' );
 		parent.appendChild( box );
 		if ( rights.note ) { note( parent, rights.note ); }
 		var bar = h( 'div', 'zest-action-row' );
 		parent.appendChild( bar );
 
-		function count() { return Object.keys( changes ).length + Object.keys( swaps ).reduce( function ( n, k ) { return n + swaps[ k ].length; }, 0 ); }
+		function count() { return Object.keys( words ).length + Object.keys( changes ).length + Object.keys( swaps ).reduce( function ( n, k ) { return n + swaps[ k ].length; }, 0 ); }
 
 		function wordsEl( text, i, field, fam ) {
 			var span = h( 'span', 'zest-words' );
@@ -319,10 +387,18 @@
 			anchor.parentNode.insertBefore( menu, anchor.nextSibling );
 		}
 
+		function closeReview() {
+			if ( reviewing && reviewing.parentNode ) { reviewing.parentNode.removeChild( reviewing ); }
+			reviewing = null;
+		}
+
 		function draw() {
+			closeReview();
 			box.innerHTML = '';
+			drawn = [];
+			var come = 0, blind = false;
 			( doc.lines || [] ).forEach( function ( l, i ) {
-				var row = h( 'div', 'zest-doc-line' + ( changes[ 'r' + i ] ? ' is-removed' : '' ) );
+				var row = drawn[ i ] = h( 'div', 'zest-doc-line' + ( changes[ 'r' + i ] ? ' is-removed' : '' ) );
 				var fam = map ? familyOf( l.name + ' - ' + l.description, map ) : null;
 				var left = h( 'div', 'zest-doc-line-words' );
 				var nm = h( 'div', 'zest-row-name' );
@@ -335,8 +411,13 @@
 				var right = h( 'div', 'zest-doc-line-nums' );
 				var q = changes[ 'q' + i ] ? changes[ 'q' + i ].to : l.qty;
 				var r = changes[ 'p' + i ] ? changes[ 'p' + i ].to : l.rate;
-				right.appendChild( h( 'div', '', 'x ' + q ) );
-				if ( l.rate !== null && l.rate !== undefined ) { right.appendChild( h( 'div', 'zest-line-price', money( r ) ) ); }
+				right.appendChild( h( 'div', '', 'x ' + asTyped( q ) ) );
+				blind = blind || l.rate === null || l.rate === undefined;
+				come += changes[ 'r' + i ] ? 0 : lineSum( q, r );
+				if ( l.rate !== null && l.rate !== undefined ) {
+					if ( Number( q ) !== 1 && Number( r ) ) { right.appendChild( h( 'div', 'zest-line-price', money( r ) ) ); }   // of one, or of nothing, the line's amount says it already
+					right.appendChild( h( 'div', 'zest-line-sum', money( lineSum( q, r ) ) ) );
+				}
 				row.appendChild( right );
 				if ( editing ) {
 					var tools = h( 'div', 'zest-action-row zest-line-tools' );
@@ -359,7 +440,54 @@
 				}
 				box.appendChild( row );
 			} );
+			Object.keys( changes ).forEach( function ( k ) {   // a line added and not saved yet stands with the others
+				var c = changes[ k ];
+				if ( c.type !== 'add' ) { return; }
+				var row = h( 'div', 'zest-doc-line is-added' ), left = h( 'div', 'zest-doc-line-words' ), right = h( 'div', 'zest-doc-line-nums' );
+				left.appendChild( h( 'div', 'zest-row-name', c.name ) );
+				left.appendChild( h( 'div', 'zest-line-meta', c.description ) );
+				right.appendChild( h( 'div', '', 'x ' + asTyped( c.qty ) ) );
+				right.appendChild( h( 'div', 'zest-line-price', money( c.rate ) ) );
+				right.appendChild( h( 'div', 'zest-line-sum', money( lineSum( c.qty, c.rate ) ) ) );
+				row.appendChild( left );
+				row.appendChild( right );
+				var tools = h( 'div', 'zest-action-row zest-line-tools' );
+				tools.appendChild( btn( 'Take it off again', 'zest-btn-secondary', function () { delete changes[ k ]; draw(); } ) );
+				row.appendChild( tools );
+				box.insertBefore( row, drawn[ drawn.length - ( Number( doc.closing ) || 0 ) ] || null );
+				come += lineSum( c.qty, c.rate );
+			} );
+			if ( adapter.now && ! blind ) { adapter.now( count() ? Math.round( come * 100 ) / 100 : null, count() > 0 && jobsSay().length > 0 ); }
 			drawBar();
+		}
+
+		/** Enter in a box of one line does what the blue button of its form does. In a text of several lines it stays a new line. */
+		function enterUses( f ) {
+			f.addEventListener( 'keydown', function ( e ) {
+				var go = e.key === 'Enter' && ! e.isComposing && e.target.tagName === 'INPUT' ? f.querySelector( '.zest-btn-primary' ) : null;
+				if ( go ) { e.preventDefault(); go.click(); }
+			} );
+		}
+
+		/** The reference or the notes, typed whole. */
+		function word( what ) {
+			var notes = what === 'notes', f = h( 'div', 'zest-confirm' );
+			var t = h( notes ? 'textarea' : 'input', notes ? 'zest-textarea' : 'zest-input' );
+			if ( notes ) { t.rows = 6; } else { t.maxLength = doc.words.max_reference || 100; }
+			t.value = what in words ? words[ what ] : doc.words[ what ];
+			t.setAttribute( 'aria-label', notes ? 'Notes' : 'Reference' );
+			f.appendChild( h( 'div', 'zest-confirm-q', notes ? 'The notes the customer reads' : 'The reference' ) );
+			f.appendChild( t );
+			var row = h( 'div', 'zest-action-row' );
+			row.appendChild( btn( 'Cancel', 'zest-btn-secondary', function () { box.removeChild( f ); } ) );
+			row.appendChild( btn( 'Use it', 'zest-btn-primary', function () {
+				if ( t.value.trim() === String( doc.words[ what ] ).trim() ) { delete words[ what ]; } else { words[ what ] = t.value; }
+				draw();
+			} ) );
+			f.appendChild( row );
+			enterUses( f );
+			box.appendChild( f );
+			t.focus();
 		}
 
 		function reword( i, l ) {
@@ -376,43 +504,64 @@
 				draw();
 			} ) );
 			f.appendChild( row );
-			box.insertBefore( f, box.children[ i + 1 ] || null );
+			enterUses( f );
+			box.insertBefore( f, drawn[ i ].nextSibling );
 			n.focus();
 		}
 
 		function number( i, kind, was ) {
-			var f = h( 'div', 'zest-confirm' );
-			var inp = h( 'input', 'zest-input' ); inp.inputMode = 'decimal'; inp.value = String( was );
+			var f = h( 'div', 'zest-confirm' ), told = false;
+			var inp = h( 'input', 'zest-input' ); inp.inputMode = 'decimal'; inp.value = asTyped( was );
 			f.appendChild( h( 'div', 'zest-confirm-q', 'Line ' + ( i + 1 ) + ': ' + ( kind === 'qty' ? 'the new quantity' : 'the new price' ) ) );
 			f.appendChild( inp );
 			var row = h( 'div', 'zest-action-row' );
 			row.appendChild( btn( 'Cancel', 'zest-btn-secondary', function () { box.removeChild( f ); } ) );
 			row.appendChild( btn( 'Use it', 'zest-btn-primary', function () {
-				var v = inp.value.replace( /[$,\s]/g, '' );
-				if ( ! /^-?\d+(\.\d{1,2})?$/.test( v ) ) { inp.focus(); return; }
+				var v = plainFigure( inp.value, kind === 'rate' ), like = v ? '' : typeItLike( kind === 'rate', inp.value );
+				if ( ! v ) {
+					inp.focus();
+					if ( like && ! told ) { note( f, like ); told = true; }   // said once
+					return;
+				}
 				changes[ ( kind === 'qty' ? 'q' : 'p' ) + i ] = { type: kind, line: i, to: v };
 				draw();
 			} ) );
 			f.appendChild( row );
-			box.insertBefore( f, box.children[ i + 1 ] || null );
+			enterUses( f );
+			box.insertBefore( f, drawn[ i ].nextSibling );
 			inp.focus();
 		}
 
 		function addLine() {
 			var f = h( 'div', 'zest-confirm' );
-			var n = h( 'input', 'zest-input' ); n.placeholder = 'Name';
-			var d = h( 'textarea', 'zest-textarea' ); d.placeholder = 'Description'; d.rows = 2;
-			var q = h( 'input', 'zest-input' ); q.placeholder = 'Quantity'; q.value = '1'; q.inputMode = 'decimal';
-			var r = h( 'input', 'zest-input' ); r.placeholder = 'Price'; r.value = '0'; r.inputMode = 'decimal';
-			[ n, d, q, r ].forEach( function ( x ) { f.appendChild( x ); } );
+			var n = h( 'input', 'zest-input' ), d = h( 'textarea', 'zest-textarea' ), q = h( 'input', 'zest-input' ), r = h( 'input', 'zest-input' );
+			d.rows = 2;
+			q.value = '1'; q.inputMode = 'decimal';
+			r.value = '0'; r.inputMode = 'decimal';
+			[ [ 'Name', n ], [ 'Description', d ], [ 'Quantity', q ], [ 'Price of one', r ] ].forEach( function ( x ) {
+				var l = h( 'label', '' );
+				l.appendChild( h( 'span', 'zest-label', x[ 0 ] ) );
+				l.appendChild( x[ 1 ] );
+				f.appendChild( l );
+			} );
 			var row = h( 'div', 'zest-action-row' );
 			row.appendChild( btn( 'Cancel', 'zest-btn-secondary', function () { box.removeChild( f ); } ) );
+			var told = null;
 			row.appendChild( btn( 'Add it', 'zest-btn-primary', function () {
 				if ( ! n.value.trim() ) { n.focus(); return; }
-				changes[ 'a' + rand16() ] = { type: 'add', name: n.value, description: d.value, qty: q.value, rate: r.value };
+				var qty = plainFigure( q.value, false ), rate = plainFigure( r.value, true ), bad = ! qty ? q : ( ! rate ? r : null );
+				if ( bad ) {
+					var like = typeItLike( bad === r, bad.value );
+					if ( ! told ) { told = note( f, '', 'is-error' ); }
+					told.textContent = ( bad === q ? 'The quantity does not look right.' : 'The price does not look right.' ) + ( like ? ' ' + like : '' );
+					bad.focus();
+					return;
+				}
+				changes[ 'a' + rand16() ] = { type: 'add', name: n.value, description: d.value, qty: qty, rate: rate };
 				draw();
 			} ) );
 			f.appendChild( row );
+			enterUses( f );
 			box.appendChild( f );
 			n.focus();
 		}
@@ -423,28 +572,41 @@
 			return list;
 		}
 
+		/** What the one price of a job becomes with these changes, a sentence each. */
+		function jobsSay() { return window.ZESTDocChanges ? window.ZESTDocChanges.jobs( doc, all(), money ) : []; }
+
 		function review() {
-			var f = h( 'div', 'zest-confirm' );
-			f.appendChild( h( 'div', 'zest-confirm-q', count() + ' change(s). Nothing is saved until you press Save.' ) );
+			closeReview();
+			var f = reviewing = h( 'div', 'zest-confirm' );
+			f.appendChild( h( 'div', 'zest-confirm-q', count() + ( count() === 1 ? ' change' : ' changes' ) + '. Nothing is saved until you press Save.' ) );
 			var ul = h( 'ul', 'zest-list' );
+			if ( 'reference' in words ) { ul.appendChild( h( 'li', '', words.reference.trim() ? 'Reference: "' + words.reference.trim() + '"' : 'Reference taken off' ) ); }
+			if ( 'notes' in words ) { ul.appendChild( h( 'li', '', words.notes.trim() ? 'Notes changed' : 'Notes taken off' ) ); }
 			all().forEach( function ( c ) {
-				var t = c.type === 'option' ? 'Line ' + ( c.line + 1 ) + ': "' + c.from + '" to "' + c.to + '"'
-					: c.type === 'text' ? 'Line ' + ( c.line + 1 ) + ': ' + c.field + ' reworded'
-					: c.type === 'qty' ? 'Line ' + ( c.line + 1 ) + ': quantity ' + c.to
-					: c.type === 'rate' ? 'Line ' + ( c.line + 1 ) + ': price ' + money( c.to )
-					: c.type === 'remove' ? 'Line ' + ( c.line + 1 ) + ' removed'
-					: 'New line: ' + c.name;
+				var l = ( doc.lines || [] )[ c.line ] || {}, at = 'Line ' + ( c.line + 1 ) + ( l.name ? ' (' + l.name + ')' : '' );
+				var t = c.type === 'option' ? at + ': "' + c.from + '" to "' + c.to + '"'
+					: c.type === 'text' ? at + ': ' + c.field + ' reworded'
+					: c.type === 'qty' ? at + ': quantity ' + asTyped( l.qty ) + ' to ' + asTyped( c.to )
+					: c.type === 'rate' ? at + ': price ' + money( l.rate ) + ' to ' + money( c.to )
+					: c.type === 'remove' ? at + ' removed'
+					: 'New line: ' + c.name + ', ' + asTyped( c.qty ) + ' x ' + money( c.rate );
 				ul.appendChild( h( 'li', '', t ) );
 			} );
+			jobsSay().forEach( function ( t ) { ul.appendChild( h( 'li', '', t ) ); } );
 			f.appendChild( ul );
+			var sizes = window.ZESTDocChanges ? window.ZESTDocChanges.sizes( f, doc, all(), changesKit() ) : null;
 			var why = h( 'input', 'zest-input' ); why.placeholder = 'Why (optional)'; why.maxLength = 300;
 			f.appendChild( why );
 			var row = h( 'div', 'zest-action-row' );
 			var save = btn( 'Save', 'zest-btn-primary', function () {
+				var given = sizes ? sizes() : { sizes: {} };
+				if ( given.error ) { return; }   // said beside the size: nothing is sent with one that cannot be read
 				save.disabled = true;
-				adapter.save( all(), why.value ).then( function ( res ) {
+				var said = {};
+				Object.keys( words ).forEach( function ( k ) { said[ k ] = { to: words[ k ], was: doc.words[ k ] }; } );
+				adapter.save( all(), why.value, given.sizes, said ).then( function ( res ) {
 					if ( res && res.success ) {
-						changes = {}; swaps = {}; editing = false;
+						changes = {}; swaps = {}; words = {}; editing = false;
 						adapter.onSaved( res.data || {} );
 					} else {
 						save.disabled = false;
@@ -455,93 +617,219 @@
 			} );
 			save.disabled = true;   // wakes after a beat, so a double tap never saves by accident
 			setTimeout( function () { save.disabled = false; }, 700 );
-			row.appendChild( btn( 'Back', 'zest-btn-secondary', function () { parent.removeChild( f ); } ) );
+			row.appendChild( btn( 'Back', 'zest-btn-secondary', closeReview ) );
 			row.appendChild( save );
 			f.appendChild( row );
-			parent.appendChild( f );
+			parent.insertBefore( f, bar.nextSibling );   // under the button that opened it, not under everything else on the sheet
+			if ( f.scrollIntoView ) { f.scrollIntoView( { block: 'nearest' } ); }
 		}
 
 		function drawBar() {
 			bar.innerHTML = '';
-			var can = rights.text || rights.qty || rights.price || rights.add_remove;
-			if ( ! can ) { return; }
+			var can = rights.text || rights.qty || rights.price || rights.add_remove, own = doc.words && doc.words.may;
 			if ( ! editing ) {
-				bar.appendChild( btn( 'Edit lines', 'zest-btn-secondary', function () { editing = true; draw(); } ) );
+				if ( can ) { bar.appendChild( btn( 'Edit lines', 'zest-btn-secondary', function () { editing = true; draw(); } ) ); }
+				if ( adapter.beside ) { adapter.beside( bar ); }
 				return;
 			}
 			if ( rights.add_remove ) { bar.appendChild( btn( 'Add a line', 'zest-btn-secondary', addLine ) ); }
-			bar.appendChild( btn( 'Stop editing', 'zest-btn-secondary', function () { editing = false; changes = {}; swaps = {}; draw(); } ) );
+			if ( own ) {
+				bar.appendChild( btn( 'Reference', 'zest-btn-secondary', function () { word( 'reference' ); } ) );
+				bar.appendChild( btn( 'Notes', 'zest-btn-secondary', function () { word( 'notes' ); } ) );
+			}
+			bar.appendChild( btn( 'Stop editing', 'zest-btn-secondary', function () { editing = false; changes = {}; swaps = {}; words = {}; draw(); } ) );
 			if ( count() ) { bar.appendChild( btn( 'Review & save (' + count() + ')', 'zest-btn-primary', review ) ); }
 			if ( map && rights.options ) { note( bar, 'Press and hold a highlighted word to pick another choice.' ); }
 		}
 
 		draw();
+		return { count: count };
+	}
+
+	/** A line's amount, rounded as it is billed: to the cent, or to the whole unit of a currency without cents. */
+	function lineSum( q, r ) {
+		var K = window.ZDZ && window.ZDZ.ui, v = ( Number( q ) || 0 ) * ( Number( r ) || 0 ), per = K && K.minorDigits && K.minorDigits() === 0 ? 1 : 100;
+		return ( v < 0 ? -1 : 1 ) * Math.round( Math.abs( v ) * per + 1e-7 ) / per;
 	}
 
 	/* ------------------------------------------------------------ one of this app's estimates */
 
-	function openEstimate( id, number ) {
+	var estimateSaved = false;   // a list that shows this estimate is read again when the sheet closes
+
+	/** What the other scripts of these screens work with (sheet.js, new.js, change.js, many.js, reading.js). */
+	var kit = { h: h, btn: btn, note: note, post: post, errText: errText, confirmBox: confirmBox, yesNo: yesNo, money: money, openSheet: openSheet, listsAgain: listsAgain, askAccess: askAccess, cleanEmail: cleanEmail,
+		figure: plainFigure, like: typeItLike, typed: asTyped, lineSum: lineSum, match: { key: matchKey, near: namesNearSame, draw: drawMatches } };
+
+	/** The button that opens the Document desk on this very estimate or invoice, in a layer over this window (ZEST_Desk_Door says when); null when there is no such way. again(): draw it as it is now. */
+	function deskButton( door, busy, again ) {
+		var L = window.ZESTDeskLayer;
+		return door && L && L.can() ? btn( door.label, 'zest-btn-secondary', function ( e ) {
+			if ( busy && busy() ) { note( e.target.parentNode, 'You have changes that are not saved. Save them, or stop editing first.', 'is-error' ); return; }
+			L.open( door.what, function ( info ) { if ( info.did ) { again(); } } );
+		} ) : null;
+	}
+
+	function listsAgain() {
+		var w = document.getElementById( 'zest-widget' );
+		if ( w ) { w.dispatchEvent( new Event( 'zest_open_changed' ) ); }
+		if ( window.ZESTBook ) { window.ZESTBook.reload(); }
+	}
+
+	/**
+	 * more: { said: words to show on it, bad: they say that something was not done, press: a button of "Where it stands" to
+	 * press, ready( est, out, done ): run once it is drawn, out the place under its lines, done( words ) draws it again,
+	 * closed(): run when it is closed }.
+	 */
+	function openEstimate( id, number, more ) {
 		var token = '';
 		var s = openSheet( number ? 'Estimate #' + number : 'Estimate', function () {
 			if ( token ) { post( 'zest_drop_edit_token', { token: token } ); }
+			if ( estimateSaved ) { estimateSaved = false; listsAgain(); }
+			if ( more && more.closed ) { more.closed(); }
 		} );
 		var body = s.body;
-		body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading...' ) );
+		body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading…' ) );
 		post( 'zest_line_edits_load', { id: id, have_map: haveMap() } ).then( function ( res ) {
+			if ( sheet !== s ) {   // closed meanwhile, or another one opened
+				if ( res && res.success && res.data.token ) { post( 'zest_drop_edit_token', { token: res.data.token } ); }
+				return;
+			}
 			body.innerHTML = '';
 			if ( ! res || ! res.success ) {
+				if ( res && res.data && res.data.code === 'pv_test' && res.data.test ) { drawTest( body, res.data.test ); return; }
 				note( body, errText( res, 'This estimate could not be opened.' ), 'is-error' );
-				if ( res && res.data && res.data.code === 'not_yours' ) { askAccess( body, id ); }
+				if ( res && res.data && res.data.code === 'not_yours' ) { askAccess( body, id, '', function () { openEstimate( id, number ); } ); }
 				return;
 			}
 			var d = res.data;
 			token = d.token || '';
-			drawEstimate( body, id, number, d );
+			if ( more && more.said ) { note( body, more.said, 'zest-said' + ( more.bad ? ' is-error' : '' ) ).setAttribute( 'role', 'status' ); }
+			if ( d.lost ) { note( body, d.lost, 'zest-said' ).setAttribute( 'role', 'status' ); }   // a change that got no answer, and is there
+			drawEstimate( s, id, number || ( d.paper && d.paper.number ) || '', d, more || {} );
 		} );
 	}
 
-	function askAccess( body, id ) {
-		var t = h( 'textarea', 'zest-textarea' ); t.rows = 2; t.placeholder = 'Why do you need it? (optional)';
-		body.appendChild( t );
-		body.appendChild( btn( 'Ask an admin', 'zest-btn-primary', function ( e ) {
-			e.target.disabled = true;
-			post( 'zest_request_access', { id: id, note: t.value } ).then( function ( res ) {
-				note( body, res && res.success ? ( ( res.data && res.data.message ) || 'Asked. You will be told the answer.' ) : errText( res ), res && res.success ? '' : 'is-error' );
-			} );
-		} ) );
+	/** A test estimate, for the administrator of the account that made it: { id, number, customer, state, paper, may_accept, may_remove }. */
+	function drawTest( body, t ) {
+		body.appendChild( h( 'div', 'zest-row-name', t.customer ) );
+		body.appendChild( h( 'div', 'zest-line-meta', [ t.number ? '#' + t.number : '', t.state ].filter( Boolean ).join( ', ' ) ) );
+		note( body, 'A test estimate. The Privacy View account you administer made it, and only the two of you see it. It is not changed, billed or followed up.' );
+		var acts = h( 'div', 'zest-action-row' );
+		var out = h( 'div', 'zest-est-out' );
+		acts.appendChild( btn( 'Open the paper', 'zest-btn-secondary', function () { window.open( t.paper, '_blank', 'noopener' ); } ) );
+		var ask = function ( label, cls, question, yes, action, then ) {
+			acts.appendChild( btn( label, cls, function () {
+				out.innerHTML = '';
+				confirmBox( out, question, yes, function () {
+					post( action, { estimate_id: t.id } ).then( function ( res ) {
+						if ( ! res || ! res.success ) { note( out, errText( res ), 'is-error' ); return; }
+						var w = document.getElementById( 'zest-widget' );
+						if ( w ) { w.dispatchEvent( new Event( 'zest_open_changed' ) ); }   // the group on Open is read again
+						then();
+					} );
+				} );
+			} ) );
+		};
+		if ( t.may_accept ) { ask( 'Accept as the customer', 'zest-btn-primary', 'Say yes to this test estimate, as its customer would?', 'Yes, accept it', 'zest_pv_accept', function () { openEstimate( t.id, t.number ); } ); }
+		if ( t.may_remove ) { ask( 'Remove', 'zest-btn-secondary', 'Remove this test estimate? It is then gone for both of you.', 'Yes, remove it', 'zest_pv_remove', closeSheet ); }
+		body.appendChild( acts );
+		body.appendChild( out );
 	}
 
-	function drawEstimate( body, id, number, d ) {
-		if ( d.from === 'local' ) { note( body, 'This is the app\'s own copy: the billing system could not be read just now, or it has none.' ); }
+	/** "Ask an admin" for somebody else's estimate, by the app's id or by its number; again(): look whether the answer came. */
+	function askAccess( body, id, number, again ) {
+		var t = h( 'textarea', 'zest-textarea' ); t.rows = 2; t.placeholder = 'Why do you need it? (optional)';
+		t.setAttribute( 'aria-label', 'Why do you need it?' );
+		body.appendChild( t );
+		var row = h( 'div', 'zest-action-row' ), out = h( 'div', '' );
+		row.appendChild( btn( 'Ask an admin', 'zest-btn-primary', function ( e ) {
+			e.target.disabled = true;
+			post( 'zest_request_access', Object.assign( { note: t.value }, id ? { id: id } : { number: number } ) ).then( function ( res ) {
+				var ok = res && res.success;
+				if ( ! ok ) { e.target.disabled = false; }
+				note( out, ok ? ( ( res.data && res.data.message ) || 'Asked. You will be told the answer.' ) : errText( res ), ok ? '' : 'is-error' );
+			} );
+		} ) );
+		if ( again ) { row.appendChild( btn( 'Check again', 'zest-btn-secondary', again ) ); }
+		body.appendChild( row );
+		body.appendChild( out );
+	}
+
+	function drawEstimate( s, id, number, d, more ) {
+		var press = more.press, body = s.body, head = d.head || {}, S = window.ZESTSheet, own = d.paper || {};
+		if ( d.from === 'local' && head.billing !== false ) { note( body, 'This is the app\'s own copy: the billing system could not be read just now, or it has none.' ); }
+		if ( S && d.paper ) {
+			S.head( body, { to: own.to, number: own.number || number, date: own.date, reference: ( d.words || {} ).reference }, kit );
+			if ( head.contact ) { body.appendChild( h( 'div', 'zest-line-meta', head.contact ) ); }
+		} else {
+			if ( head.customer ) { body.appendChild( h( 'div', 'zest-row-name', head.customer ) ); }
+			[ head.address, head.contact ].filter( Boolean ).forEach( function ( w ) { body.appendChild( h( 'div', 'zest-line-meta', w ) ); } );
+		}
+		var person = h( 'div', 'zest-person' );
+		body.appendChild( person );
 		var dep = h( 'div', 'zest-dep' );
 		body.appendChild( dep );
 		depositCheck( dep, id );
-		var lines = h( 'div', '' );
+		var lines = h( 'div', 'zest-lines-part' );
 		body.appendChild( lines );
-		lineEditor( lines, { lines: d.lines, rights: d.rights, map: d.map, map_fp: d.map_fp }, {
-			save: function ( changes, reason ) {
-				return post( 'zest_line_edits_save', { id: id, token: d.token, base: d.base, changes: changes, reason: reason }, [ 'changes' ] );
+		var said = h( 'div', '' );   // a change said in words, under the lines it is about
+		body.appendChild( said );
+		var sums = null, est = null, batch = sameSave(), done = function ( words ) { est.saved(); est.reopen( words ); };
+		var editor = lineEditor( lines, { lines: d.lines, closing: d.closing, jobs: d.jobs, rights: d.rights, words: d.words, map: d.map, map_fp: d.map_fp, size_limits: d.size_limits }, {
+			now: function ( come, more ) { if ( sums ) { sums( come, more ); } },
+			save: function ( changes, reason, sizes, words ) {
+				return post( 'zest_line_edits_save', { id: id, token: d.token, base: d.base, changes: changes, reason: reason, sizes: sizes, words: words, batch: batch( [ changes, reason, sizes, words ] ) }, [ 'changes', 'sizes', 'words' ] );
 			},
 			onSaved: function ( r ) {
 				if ( r.moved ) { return; }
-				openEstimate( id, number );
-				setTimeout( function () { if ( sheet ) { note( sheet.body, 'Saved. ' + ( r.summary || [] ).join( '; ' ) ); } }, 400 );
+				estimateSaved = true;
+				openEstimate( id, number, { said: savedWords( r ) } );
+			},
+			beside: function ( bar ) {
+				if ( window.ZESTChange && d.may_say ) { bar.appendChild( btn( 'Change it with words', 'zest-btn-secondary', function () { said.innerHTML = ''; window.ZESTChange.open( said, est, kit, done ); } ) ); }
 			}
 		} );
+		s.busy = function () { return editor.count() > 0; };
+		if ( S && d.paper ) {
+			var sum = ( d.lines || [] ).reduce( function ( n, l ) { return n + lineSum( l.qty, l.rate ); }, 0 ), all = typeof head.total === 'number' ? head.total : null;
+			var gap = all === null ? 0 : Math.round( ( all - sum ) * 100 ) / 100;
+			sums = S.foot( body, { totals: all === null ? null : { subtotal: Math.round( sum * 100 ) / 100, tax: gap > 0 ? gap : 0, gap: gap < 0 ? gap : 0, total: all }, notes: own.notes, terms: own.terms }, kit );
+		} else if ( typeof head.total === 'number' ) {
+			var t = h( 'div', 'zest-totals' );
+			t.appendChild( h( 'div', 'zest-row-name', 'Total ' + money( head.total ) ) );
+			body.appendChild( t );
+		}
 		( d.codes || [] ).forEach( function ( c ) { showCode( body, c ); } );
-		var acts = h( 'div', 'zest-action-row zest-est-actions' );
+		est = {
+			id: id, number: number, d: d, busy: s.busy,
+			here: function () { return sheet === s; },
+			saved: function () { estimateSaved = true; },
+			reopen: function ( said, bad ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
+		};
+		if ( S && d.state && d.customer ) { S.person( person, est, kit ); }
+		var bar = S && d.state ? S.stand( body, est, kit ) : null;
+		var acts = h( 'div', 'zest-action-row' );
 		var out = h( 'div', 'zest-est-out' );
-		acts.appendChild( btn( 'Approve', 'zest-btn-primary', function () { approve( out, id, {} ); } ) );
-		acts.appendChild( btn( 'Send', 'zest-btn-secondary', function () {
-			confirmBox( out, 'Send estimate' + ( number ? ' #' + number : '' ) + ' to the customer now?', 'Yes, send it', function () {
-				post( 'zest_send', { id: id } ).then( function ( res ) { note( out, res && res.success ? res.data.message : errText( res ), res && res.success ? '' : 'is-error' ); } );
-			} );
-		} ) );
-		acts.appendChild( btn( 'Sale form', 'zest-btn-secondary', function () { saleForm( out, id ); } ) );
-		acts.appendChild( btn( 'Signed on paper', 'zest-btn-secondary', function () { paper( out, id ); } ) );
-		acts.appendChild( btn( 'Add measurements', 'zest-btn-secondary', function () { measurements( out, id ); } ) );
+		if ( head.paper ) { acts.appendChild( btn( 'Print', 'zest-btn-secondary', function () { window.open( head.paper, '_blank', 'noopener' ); } ) ); }
+		if ( window.ZESTSaleForm ) { acts.appendChild( btn( 'Sale form', 'zest-btn-secondary', function () { window.ZESTSaleForm.open( out, id, kit ); } ) ); }
+		if ( S ) { acts.appendChild( btn( 'Signed on paper', 'zest-btn-secondary', function () { out.innerHTML = ''; S.paperSigning( out, id, kit, done ); } ) ); }
+		var desk = deskButton( d.desk, s.busy, function () { done( '' ); } );
+		if ( desk ) { acts.appendChild( desk ); }
+		if ( d.may_measure !== false ) { acts.appendChild( btn( 'Add measurements', 'zest-btn-secondary', function () { out.innerHTML = ''; measurements( out, id ); } ) ); }
 		body.appendChild( acts );
 		body.appendChild( out );
+		var beside = h( 'div', 'zest-action-row zest-beside' );   // what another app can do with it puts its button here ("Send as job")
+		beside.setAttribute( 'data-estimate', id );
+		body.appendChild( beside );
+		if ( more.ready ) { more.ready( est, said, done ); }
+		if ( S && d.state ) { S.more( body, est, kit, bar ); }
+		if ( d.changes && window.ZESTDocChanges ) { window.ZESTDocChanges.draw( body, d.changes, changesKit() ); }
+		if ( press && bar && ! bar.press( press ) && d.state.accepted ) { note( body, d.state.accepted + '.' ); }
+	}
+
+	/** What a save did, in one note: the changes, what became of the sizes, and whether the copy reads as it should. */
+	function savedWords( r ) {
+		return [ 'Saved. ' + ( r.summary || [] ).join( '; ' ), r.sizes, r.verify_note ].filter( Boolean ).join( ' ' );
 	}
 
 	function showCode( body, c ) {
@@ -597,208 +885,120 @@
 		} );
 	}
 
-	function approve( out, id, answers ) {
-		post( 'zest_approve', Object.assign( { id: id }, answers.language_ok ? { language_ok: answers.language_ok } : {}, { answers: answers.more || {} } ) ).then( function ( res ) {
-			if ( res && res.success ) { note( out, res.data.message ); return; }
-			var d = res && res.data;
-			if ( d && d.code === 'ask' && d.ask ) {
-				yesNo( out, d.message, function ( a ) {
-					var next = { language_ok: answers.language_ok, more: Object.assign( {}, answers.more || {} ) };
-					if ( d.ask === 'language' ) { next.language_ok = a; } else { next.more[ d.ask ] = a; }
-					approve( out, id, next );
-				} );
-				return;
-			}
-			note( out, errText( res, 'Not approved.' ), 'is-error' );
-		} );
-	}
-
-	function saleForm( out, id ) {
-		post( 'zest_sale_form', { id: id, step: 'check' } ).then( function ( res ) {
-			if ( ! res || ! res.success ) { note( out, errText( res ), 'is-error' ); return; }
-			var d = res.data;
-			var f = h( 'div', 'zest-confirm' );
-			f.appendChild( h( 'div', 'zest-confirm-q', 'Sale form: contract price ' + d.contract + ( d.cap ? '; the down payment may be at most ' + d.cap : '' ) ) );
-			var day = h( 'input', 'zest-input' ); day.type = 'date'; day.value = d.today || '';
-			var down = h( 'input', 'zest-input' ); down.inputMode = 'decimal'; down.value = d.fill || ''; down.disabled = !! d.locked; down.placeholder = 'Down payment';
-			f.appendChild( h( 'label', 'zest-label', 'Signing day' ) ); f.appendChild( day );
-			f.appendChild( h( 'label', 'zest-label', 'Down payment' ) ); f.appendChild( down );
-			( d.words || [] ).forEach( function ( w ) { f.appendChild( h( 'div', 'zest-hint', w.where + ': ' + w.text ) ); } );
-			var older = '';
-			if ( d.asks_age ) {
-				var ob = h( 'div', 'zest-action-row' );
-				[ 'yes', 'no' ].forEach( function ( v ) {
-					ob.appendChild( btn( v === 'yes' ? 'A buyer is 65 or older' : 'No buyer is 65 or older', 'zest-btn-secondary', function ( e ) {
-						older = v;
-						Array.prototype.forEach.call( ob.children, function ( c ) { c.classList.remove( 'is-active' ); } );
-						e.target.classList.add( 'is-active' );
-					} ) );
-				} );
-				f.appendChild( ob );
-			}
-			f.appendChild( btn( 'Print the sale form', 'zest-btn-primary', function () {
-				post( 'zest_sale_form', { id: id, signing: day.value, down: d.locked ? '' : down.value, seen: d.seen || '', older: older } ).then( function ( r ) {
-					if ( ! r || ! r.success ) { note( f, errText( r ), 'is-error' ); return; }
-					printFacts( r.data );
-				} );
-			} ) );
-			out.appendChild( f );
-		} );
-	}
-
-	function printFacts( d ) {
-		var w = window.open( '', '_blank' );
-		if ( ! w ) { return; }
-		var doc = w.document;
-		doc.title = 'Sale form';
-		var facts = d.facts || {};
-		var root = doc.createElement( 'div' );
-		root.style.font = '14px sans-serif';
-		var add = function ( k, v ) {
-			var p = doc.createElement( 'p' );
-			var b = doc.createElement( 'strong' ); b.textContent = k + ': ';
-			p.appendChild( b ); p.appendChild( doc.createTextNode( v === null || v === undefined ? '' : String( v ) ) );
-			root.appendChild( p );
-		};
-		Object.keys( facts ).forEach( function ( k ) {
-			if ( k === 'items' ) {
-				( facts.items || [] ).forEach( function ( it, i ) { add( 'Item ' + ( i + 1 ), [ it.name, it.description, it.qty, it.price ].filter( Boolean ).join( ' - ' ) ); } );
-			} else if ( typeof facts[ k ] !== 'object' ) {
-				add( k, facts[ k ] );
-			}
-		} );
-		if ( d.form && d.form.fields ) {
-			var hdr = doc.createElement( 'h3' ); hdr.textContent = 'Form fields'; root.appendChild( hdr );
-			Object.keys( d.form.fields ).forEach( function ( k ) { add( k, d.form.fields[ k ] ); } );
-		}
-		doc.body.appendChild( root );
-		w.focus();
-		w.print();
-	}
-
-	function paper( out, id ) {
-		post( 'zest_paper_view', { id: id } ).then( function ( res ) {
-			if ( ! res || ! res.success ) { note( out, errText( res ), 'is-error' ); return; }
-			var p = res.data.paper;
-			if ( ! p ) { note( out, 'Signed on paper needs the agreements app, and an agreement for this estimate.' ); return; }
-			if ( p.paper && p.line ) { note( out, p.line ); return; }
-			if ( ! p.can ) { note( out, 'A paper signing can\'t be recorded on this estimate now.' ); return; }
-			var f = h( 'div', 'zest-confirm' );
-			var day = h( 'input', 'zest-input' ); day.type = 'date'; day.value = p.today; day.min = p.first; day.max = p.today;
-			f.appendChild( h( 'label', 'zest-label', 'Signed on' ) ); f.appendChild( day );
-			var older = p.buyer_older ? 'yes' : '';
-			var lang = p.language_ok || '';
-			var picked = {};
-			var thumbs = h( 'div', 'zest-thumbs' );
-			if ( p.asks_age ) {
-				yesNo( f, 'Is any buyer 65 or older?', function ( a ) { older = a; } );
-			}
-			if ( ! lang ) {
-				yesNo( f, 'Was the sale made in the agreement\'s language?', function ( a ) { lang = a; } );
-			}
-			f.appendChild( btn( 'Choose from today\'s photos', 'zest-btn-secondary', function () {
-				post( 'zest_paper_photos', { id: id, today: 1 } ).then( function ( r ) {
-					thumbs.innerHTML = '';
-					( ( r && r.success && r.data.photos ) || [] ).forEach( function ( ph ) {
-						var im = h( 'img', 'zest-thumb' ); im.src = ph.thumb; im.alt = 'Photo ' + ( ph.when || '' );
-						im.addEventListener( 'click', function () {
-							if ( picked[ ph.id ] ) { delete picked[ ph.id ]; im.classList.remove( 'is-picked' ); } else { picked[ ph.id ] = true; im.classList.add( 'is-picked' ); }
-						} );
-						thumbs.appendChild( im );
-					} );
-					if ( ! thumbs.children.length ) { note( thumbs, 'No photos of yours from today. Take one with the camera app first.' ); }
-				} );
-			} ) );
-			f.appendChild( thumbs );
-			f.appendChild( btn( 'Record the paper signing', 'zest-btn-primary', function () {
-				var ids = Object.keys( picked );
-				if ( ! ids.length ) { note( f, 'Pick at least one photo of the signature page.', 'is-error' ); return; }
-				post( 'zest_paper_record', { id: id, date: day.value, older: older, language_ok: lang, photos: ids } ).then( function ( r ) {
-					note( f, r && r.success ? r.data.message : errText( r ), r && r.success ? '' : 'is-error' );
-				} );
-			} ) );
-			out.appendChild( f );
-		} );
-	}
-
-	function measurements( out, id ) {
-		var f = h( 'div', 'zest-confirm' );
-		var t = h( 'textarea', 'zest-textarea' ); t.rows = 4; t.placeholder = 'Type or say the measurements';
-		f.appendChild( t );
-		var pv = h( 'pre', 'zest-pre' );
-		f.appendChild( btn( 'Preview', 'zest-btn-secondary', function () {
-			post( 'zest_add_measurements', { id: id, text: t.value, step: 'preview' } ).then( function ( r ) {
-				if ( ! r || ! r.success ) { note( f, errText( r ), 'is-error' ); return; }
-				pv.textContent = r.data.note;
-				var add = btn( 'Add to the lead', 'zest-btn-primary', function () {
-					add.disabled = true;
-					post( 'zest_add_measurements', { id: id, text: t.value, step: 'apply', token: r.data.token } ).then( function ( a ) {
-						note( f, a && a.success ? a.data.message : errText( a ), a && a.success ? '' : 'is-error' );
-					} );
-				} );
-				f.appendChild( add );
-			} );
-		} ) );
-		f.appendChild( pv );
-		out.appendChild( f );
+	/** What was measured afterwards: { id } of this app's estimate, or { doc } of one that only the billing system has (measurements.js). */
+	function measurements( out, id, doc ) {
+		if ( window.ZESTMeasure ) { window.ZESTMeasure.open( out, doc ? { doc: doc } : { id: id }, { h: h, btn: btn, note: note, post: post, errText: errText } ); }
 	}
 
 	/* ------------------------------------------------------------ billing documents */
 
-	function openDocument( kind, ref ) {
-		var s = openSheet( ( kind === 'invoice' ? 'Invoice' : 'Estimate' ) + ( ref.number ? ' #' + ref.number : '' ) );
-		var body = s.body;
-		body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading...' ) );
-		post( 'zest_bv_load', { kind: kind, id: ref.id || '', number: ref.number || '', have_map: haveMap() } ).then( function ( res ) {
+	function openDocument( kind, ref, done ) {
+		var s = openSheet( ( kind === 'invoice' ? 'Invoice' : 'Estimate' ) + ( ref.number ? ' #' + ref.number : '' ), function () { if ( done ) { done( !! s.saved ); } } );
+		var body = s.body, asked = 0;
+		function read( live ) {
+			var turn = ++asked;
 			body.innerHTML = '';
-			if ( ! res || ! res.success ) { note( body, errText( res, 'It could not be opened.' ), 'is-error' ); return; }
-			drawDocument( body, res.data );
-		} );
+			body.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading…' ) );
+			post( 'zest_bv_load', { kind: kind, id: ref.id || '', number: ref.number || '', live: live ? '1' : '', have_map: haveMap() } ).then( function ( res ) {
+				if ( turn !== asked || sheet !== s ) { return; }   // closed, or asked again since: this answer is not the one wanted
+				body.innerHTML = '';
+				if ( ! res || ! res.success ) {
+					note( body, errText( res, 'It could not be opened.' ), 'is-error' );
+					if ( res && res.data && res.data.code === 'not_yours' && kind === 'estimate' && ref.number ) { askAccess( body, 0, ref.number, function () { read( true ); } ); }
+					return;
+				}
+				if ( res.data.lost ) { note( body, res.data.lost, 'zest-said' ).setAttribute( 'role', 'status' ); }
+				if ( res.data.saved ) { savedNote( body, res.data, function () { read( true ); }, function () { s.saved = true; read( false ); } ); }
+				var paper = h( 'div', 'zest-bv-paper' );
+				body.appendChild( paper );
+				drawDocument( paper, res.data, s );
+			} );
+		}
+		read( false );
 	}
 
-	function drawDocument( body, d ) {
+	/** The document is this site's saved copy: why, how old it is, what it does not hold, a way to ask again, and what the Document desk can do with it meanwhile (then after()). */
+	function savedNote( body, d, again, after ) {
+		var b = h( 'div', 'zest-bv-saved' );
+		b.setAttribute( 'role', 'status' );
+		b.appendChild( h( 'strong', '', d.saved.why ) );
+		b.appendChild( h( 'div', '', 'This is the copy saved on this site' + ( d.saved.at_text ? ', last updated ' + d.saved.at_text : '' ) + ', to read. Changes wait until the billing system is back.' ) );
+		if ( ! d.saved.lines ) { b.appendChild( h( 'div', '', 'The copy does not hold this document\'s lines.' ) ); }
+		var row = h( 'div', 'zest-action-row' ), desk = deskButton( d.desk, null, after );
+		if ( desk ) { row.appendChild( desk ); }
+		row.appendChild( btn( 'Try again', 'zest-btn-secondary', again ) );
+		b.appendChild( row );
+		body.appendChild( b );
+	}
+
+	function drawDocument( body, d, s ) {
 		body.innerHTML = '';
-		var c = d.customer || {};
-		body.appendChild( h( 'div', 'zest-row-name', c.org || c.name || '' ) );
-		body.appendChild( h( 'div', 'zest-line-meta', [ c.street, c.city, c.state, c.zip ].filter( Boolean ).join( ', ' ) ) );
-		if ( d.date ) { body.appendChild( h( 'div', 'zest-line-meta', 'Date of issue ' + d.date + ( d.reference ? ' - Reference ' + d.reference : '' ) ) ); }
-		lineEditor( body, d, {
-			save: function ( changes, reason ) {
-				return post( 'zest_bv_save', { kind: d.kind, id: d.id, base: d.base, changes: changes, reason: reason, batch: rand16() + rand16() }, [ 'changes' ] );
+		var c = d.customer || {}, S = window.ZESTSheet, place = [ c.city, [ c.state, c.zip ].filter( Boolean ).join( ' ' ) ].filter( Boolean ).join( ', ' );
+		var K = window.ZDZ && window.ZDZ.ui, day = function ( v ) { return v && K && K.ymd ? K.ymd( v ) : v; };
+		if ( S ) {
+			S.head( body, { to: [ c.org, c.name, c.street, place ].filter( function ( w, i, all ) { return w && all.indexOf( w ) === i; } ), number: d.number, date: day( d.date ), due: day( d.due ), word: d.word, reference: d.reference }, kit );
+		} else {
+			body.appendChild( h( 'div', 'zest-row-name', c.org || c.name || '' ) );
+			body.appendChild( h( 'div', 'zest-line-meta', [ c.street, c.city, c.state, c.zip ].filter( Boolean ).join( ', ' ) ) );
+			if ( d.date ) { body.appendChild( h( 'div', 'zest-line-meta', 'Date of issue ' + d.date + ( d.reference ? ' - Reference ' + d.reference : '' ) ) ); }
+		}
+		if ( d.saved ) { d.rights.note = ''; }   // the note above the copy says it
+		var batch = sameSave(), sums = null;
+		var editor = lineEditor( body, d, {
+			now: function ( come, more ) { if ( sums ) { sums( come, more ); } },
+			save: function ( changes, reason, sizes, words ) {
+				return post( 'zest_bv_save', { kind: d.kind, id: d.id, base: d.base, changes: changes, reason: reason, sizes: sizes, words: words, batch: batch( [ changes, reason, sizes, words ] ) }, [ 'changes', 'sizes', 'words' ] );
 			},
 			onSaved: function ( r ) {
-				if ( r.doc ) { drawDocument( body, r.doc ); }
-				if ( ! r.moved ) { note( body, 'Saved. ' + ( r.summary || [] ).join( '; ' ) + ( r.verify_note ? ' ' + r.verify_note : '' ) ); }
+				if ( s && ! r.moved ) { s.saved = true; }
+				if ( r.doc ) { drawDocument( body, r.doc, s ); }
+				if ( ! r.moved ) { note( body, savedWords( r ) ); }
 				else { note( body, 'It changed in the billing system since you opened it. Here it is now: make your change again.', 'is-error' ); }
 			}
 		} );
-		if ( d.totals ) {
+		if ( s ) { s.busy = function () { return editor.count() > 0; }; }
+		if ( S ) { sums = S.foot( body, { totals: d.totals, invoice: d.kind === 'invoice', notes: d.notes, terms: d.terms }, kit ); }
+		else if ( d.totals ) {
 			var t = h( 'div', 'zest-totals' );
 			t.appendChild( h( 'div', '', 'Subtotal ' + money( d.totals.subtotal ) ) );
 			if ( d.totals.tax ) { t.appendChild( h( 'div', '', 'Tax ' + money( d.totals.tax ) ) ); }
+			if ( d.totals.gap ) { t.appendChild( h( 'div', '', 'Not in the lines above ' + money( d.totals.gap ) ) ); }
 			t.appendChild( h( 'div', 'zest-row-name', 'Total ' + money( d.totals.total ) ) );
 			if ( d.kind === 'invoice' ) { t.appendChild( h( 'div', '', 'Paid ' + money( d.totals.paid ) + ' - Due ' + money( d.totals.outstanding ) ) ); }
 			body.appendChild( t );
 		}
-		if ( d.notes ) { var n = h( 'pre', 'zest-pre', d.notes ); body.appendChild( n ); }
+		if ( d.notes && ! S ) { body.appendChild( h( 'pre', 'zest-pre', d.notes ) ); }
 		if ( d.row_id ) { body.appendChild( btn( 'Open in Estimates', 'zest-btn-secondary', function () { openEstimate( d.row_id, d.number ); } ) ); }
-		if ( d.history && d.history.length ) {
-			body.appendChild( h( 'div', 'zest-row-name', 'Changes' ) );
-			d.history.forEach( function ( x ) { body.appendChild( h( 'div', 'zest-hint', x.when + ' - ' + x.who + ' - ' + x.what + ( x.reason ? ' (' + x.reason + ')' : '' ) ) ); } );
+		if ( d.kind === 'estimate' && ! d.row_id && ! d.saved && ! d.archived ) {
+			var late = h( 'div', 'zest-est-out' );
+			body.appendChild( btn( 'Add measurements', 'zest-btn-secondary', function () { measurements( late, 0, d.id ); } ) );
+			body.appendChild( late );
 		}
+		if ( window.ZESTDocChanges ) { window.ZESTDocChanges.draw( body, d, changesKit() ); }
 	}
 
 	function documentsPanel( panel ) {
 		panel.innerHTML = '';
-		var row = h( 'div', 'zest-action-row' );
+		var row = h( 'div', 'zest-action-row zest-docs-open' );
 		var kind = h( 'select', 'zest-input' );
+		kind.setAttribute( 'aria-label', 'Estimate or invoice' );
 		[ [ 'estimate', 'Estimate' ], [ 'invoice', 'Invoice' ] ].forEach( function ( o ) { var op = h( 'option', '', o[ 1 ] ); op.value = o[ 0 ]; kind.appendChild( op ); } );
-		var num = h( 'input', 'zest-input' ); num.placeholder = 'Number'; num.inputMode = 'numeric';
+		var num = h( 'input', 'zest-input' ); num.placeholder = 'Number'; num.setAttribute( 'aria-label', 'Number' );
+		num.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); row.querySelector( 'button' ).click(); } } );
 		row.appendChild( kind ); row.appendChild( num );
 		row.appendChild( btn( 'Open', 'zest-btn-primary', function () { if ( num.value.trim() ) { openDocument( kind.value, { number: num.value.trim() } ); } } ) );
+		if ( ! onOff( cfg().billing ) && cfg().billing !== undefined ) {   // no billing system: this site keeps the documents itself
+			if ( ! onOff( cfg().isAdminTier ) || ! cfg().consoleUrl ) {
+				note( panel, 'Your estimates are under Open and History. An administrator keeps the invoices.' );
+				return;
+			}
+			note( panel, 'Turn an estimate into an invoice, record a payment, and print either one. This site keeps them itself.' );
+			panel.appendChild( btn( 'Open estimates and invoices', 'zest-btn-primary', function () { window.open( cfg().consoleUrl, '_blank', 'noopener' ); } ) );
+			return;
+		}
 		panel.appendChild( row );
 		var list = h( 'div', 'zest-w-list' );
-		list.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading...' ) );
+		list.appendChild( h( 'div', 'zest-empty zest-loading', 'Loading…' ) );
 		panel.appendChild( list );
 		post( 'zest_bv_list', {} ).then( function ( res ) {
 			list.innerHTML = '';
@@ -808,9 +1008,9 @@
 				var el = h( 'div', 'zest-row' );
 				var l = h( 'div', '' );
 				l.appendChild( h( 'div', 'zest-row-name', r.customer || '' ) );
-				l.appendChild( h( 'div', 'zest-row-sub', ( r.kind === 'invoice' ? 'Invoice' : 'Estimate' ) + ' #' + r.number + ( r.date ? ' - ' + r.date : '' ) ) );
+				l.appendChild( h( 'div', 'zest-row-sub', ( r.kind === 'invoice' ? 'Invoice' : 'Estimate' ) + ' #' + r.number + ( r.when || r.date ? ' \u00b7 ' + ( r.when || r.date ) : '' ) ) );
 				el.appendChild( l );
-				el.appendChild( h( 'span', 'zest-badge', r.status || '' ) );
+				el.appendChild( h( 'span', 'zest-badge', r.word || r.status || '' ) );
 				el.addEventListener( 'click', function () { openDocument( r.kind, { id: r.id, number: r.number } ); } );
 				list.appendChild( el );
 			} );
@@ -819,49 +1019,101 @@
 
 	/* ------------------------------------------------------------ admin tools */
 
+	/** A setting of zestWidget that is on or off: WordPress sends true as "1" and false as nothing. */
+	function onOff( v ) { return v === true || v === 1 || v === '1'; }
+
 	function toolsPanel( panel ) {
 		panel.innerHTML = '';
+		if ( ! onOff( cfg().alone ) ) { reassign( panel ); }   // alone, there is nobody to give a stub to
+		panel.appendChild( h( 'div', 'zest-row-name' + ( panel.children.length ? ' zest-part' : '' ), 'Deposits over the limit' ) );
+		var dep = h( 'div', 'zest-w-list' );
+		panel.appendChild( btn( 'List them', 'zest-btn-secondary', function () { depScan( dep ); } ) );
+		panel.appendChild( dep );
+	}
+
+	function reassign( panel ) {
 		panel.appendChild( h( 'div', 'zest-row-name', 'Re-assign stubs' ) );
-		note( panel, 'Open stubs still waiting for a salesperson, given to the person Territories\' live rules pick. You see each one before anything is written, and a batch can be undone.' );
+		note( panel, 'A stub is an estimate without prices yet. Open stubs still waiting for a salesperson, given to the person Territories\' live rules pick. You see each one before anything is written, and a batch can be undone.' );
 		var row = h( 'div', 'zest-action-row' );
 		var scope = h( 'select', 'zest-input' );
 		[ [ 'test', 'Test customers' ], [ 'real', 'Real customers' ] ].forEach( function ( o ) { var op = h( 'option', '', o[ 1 ] ); op.value = o[ 0 ]; scope.appendChild( op ); } );
-		var days = h( 'input', 'zest-input' ); days.value = '90'; days.inputMode = 'numeric'; days.title = 'Days back';
-		row.appendChild( scope ); row.appendChild( days );
+		var days = h( 'input', 'zest-input' ); days.value = '90'; days.inputMode = 'numeric'; scope.setAttribute( 'aria-label', 'Whose stubs' );
+		var back = h( 'label', 'zest-days' );
+		back.appendChild( h( 'span', 'zest-label', 'Days back' ) );
+		back.appendChild( days );
+		row.appendChild( scope ); row.appendChild( back );
 		var out = h( 'div', 'zest-rsg' );
 		row.appendChild( btn( 'Preview', 'zest-btn-primary', function ( e ) { e.target.disabled = true; rsgStart( out, scope.value, days.value, function () { e.target.disabled = false; } ); } ) );
 		row.appendChild( btn( 'Past batches', 'zest-btn-secondary', function () { rsgBatches( out ); } ) );
 		panel.appendChild( row );
 		panel.appendChild( out );
-
-		panel.appendChild( h( 'div', 'zest-row-name', 'Deposits over the limit' ) );
-		var dep = h( 'div', 'zest-w-list' );
-		panel.appendChild( btn( 'List them', 'zest-btn-secondary', function () { depScan( dep, 0 ); } ) );
-		panel.appendChild( dep );
 	}
 
-	function depScan( list, page ) {
-		if ( page === 0 ) { list.innerHTML = ''; }
-		post( 'zest_dep_scan', { page: page } ).then( function ( res ) {
-			if ( ! res || ! res.success ) { note( list, errText( res ), 'is-error' ); return; }
-			res.data.rows.forEach( function ( r ) {
-				var el = h( 'div', 'zest-row' );
-				var l = h( 'div', '' );
-				l.appendChild( h( 'div', 'zest-row-name', r.customer + ' #' + r.number ) );
-				l.appendChild( h( 'div', 'zest-row-sub', r.first ) );
-				el.appendChild( l );
-				el.appendChild( h( 'span', 'zest-badge', r.sure ? 'over' : 'maybe' ) );
-				el.addEventListener( 'click', function () { openEstimate( r.id, r.number ); } );
-				list.appendChild( el );
-			} );
-			if ( res.data.more ) { list.appendChild( btn( 'More', 'zest-btn-secondary', function ( e ) { e.target.parentNode.removeChild( e.target ); depScan( list, page + 1 ); } ) ); }
-			else if ( ! list.children.length ) { list.appendChild( h( 'div', 'zest-empty', 'None ask a deposit over the limit.' ) ); }
+	/** The papers over the limit, sorted by what can be done about each: [ key, heading ]. One that may not ask at all is looked at first. */
+	var DEP_PARTS = [ [ 'maybe', 'May ask: look at these' ], [ 'invoice', 'Unpaid invoices' ], [ 'accepted', 'Accepted estimates' ], [ 'sent', 'Estimates the customer has' ], [ 'draft', 'Estimates not sent yet' ], [ 'other', 'Other estimates' ] ];
+
+	function depParts( host ) {
+		var at = {};
+		DEP_PARTS.forEach( function ( p ) {
+			var box = h( 'div', '' ), list = h( 'div', 'zest-w-list' ), head = h( 'div', 'zest-list-head' ), n = 0;
+			box.hidden = true;
+			list.appendChild( head );
+			box.appendChild( list );
+			host.appendChild( box );
+			at[ p[ 0 ] ] = function ( r ) { n++; head.textContent = p[ 1 ] + ' (' + n + ')'; box.hidden = false; list.appendChild( depRow( r ) ); };
 		} );
+		return function ( r ) { ( at[ ! r.sure ? 'maybe' : r.stage || ( r.kind === 'invoice' ? 'invoice' : 'other' ) ] || at.other )( r ); };
+	}
+
+	/**
+	 * Goes through this app's estimates, then the billing system's own estimates and its invoices with money owing, a
+	 * page at a time, and lists what it finds as it finds it. Stop ends it; a page that was not answered can be asked again.
+	 */
+	var depTurn = 0;
+	function depScan( list ) {
+		var turn = ++depTurn, found = 0, KINDS = { own: 'this app\'s estimates', estimate: 'the billing system\'s estimates', invoice: 'the billing system\'s invoices' };
+		list.innerHTML = '';
+		var rows = h( 'div', 'zest-w-list' ), foot = h( 'div', 'zest-action-row' );
+		foot.setAttribute( 'aria-live', 'polite' );
+		list.appendChild( rows );
+		list.appendChild( foot );
+		var put = depParts( rows );
+		( function read( kind, page ) {
+			foot.innerHTML = '';
+			note( foot, 'Reading ' + KINDS[ kind ] + ( page ? ', page ' + ( page + 1 ) : '' ) + '…' );
+			foot.appendChild( btn( 'Stop', 'zest-btn-secondary', function () { depTurn++; foot.innerHTML = ''; note( foot, 'Stopped. What is listed was found so far.' ); } ) );
+			post( 'zest_dep_scan', { kind: kind, page: page } ).then( function ( res ) {
+				if ( turn !== depTurn ) { return; }
+				if ( ! res || ! res.success ) {
+					foot.innerHTML = '';
+					note( foot, errText( res ), 'is-error' );
+					foot.appendChild( btn( 'Go on from here', 'zest-btn-secondary', function () { read( kind, page ); } ) );
+					return;
+				}
+				res.data.rows.forEach( function ( r ) { found++; put( r ); } );
+				if ( res.data.more ) { read( kind, page + 1 ); return; }
+				if ( res.data.next ) { read( res.data.next, 0 ); return; }
+				foot.innerHTML = '';
+				note( foot, found ? 'That is all of them.' : 'None ask a deposit over the limit.' );
+			} );
+		}( 'own', 0 ) );
+	}
+
+	function depRow( r ) {
+		var el = h( 'button', 'zest-row zest-which' );
+		el.type = 'button';
+		var l = h( 'span', '' );
+		l.appendChild( h( 'span', 'zest-row-name', r.customer + ( r.kind === 'invoice' ? ' invoice' : '' ) + ' #' + r.number ) );
+		l.appendChild( h( 'span', 'zest-row-sub', r.first ) );
+		el.appendChild( l );
+		el.appendChild( h( 'span', 'zest-badge', r.sure ? 'over' : 'maybe' ) );
+		el.addEventListener( 'click', function () { if ( r.kind === 'own' || ! r.kind ) { openEstimate( r.id, r.number ); } else { openDocument( r.kind, { id: r.id, number: r.number } ); } } );
+		return el;
 	}
 
 	function rsgStart( out, scope, days, done ) {
 		out.innerHTML = '';
-		var st = note( out, 'Looking...' );
+		var st = note( out, 'Looking…' );
 		post( 'zest_rsg_start', { scope: scope, days: days } ).then( function ( res ) {
 			if ( ! res || ! res.success ) { st.textContent = errText( res ); done(); return; }
 			if ( ! res.data.batch ) { st.textContent = res.data.message; done(); return; }
@@ -878,6 +1130,25 @@
 					} );
 				} );
 			}() );
+		} );
+	}
+
+	/**
+	 * A re-assign step that writes. The server may answer it with what the step does and ask once more (an owner): shown
+	 * in its own words, sent again on a plain yes, and not asked again for the same batch. "Not now" answers
+	 * { success: false, declined: true }.
+	 */
+	var rsgYes = {};
+	function rsgWrite( box, action, data, json ) {
+		var key = action + '|' + data.batch;
+		return post( action, Object.assign( {}, data, rsgYes[ key ] ? { owner_sure: '1' } : {} ), json ).then( function ( res ) {
+			if ( ! res || res.success || ! res.data || res.data.needs_confirm !== true || rsgYes[ key ] ) { return res; }
+			return new Promise( function ( resolve ) {
+				confirmBox( box, res.data.message, 'Yes, go ahead', function () {
+					rsgYes[ key ] = true;
+					rsgWrite( box, action, data, json ).then( resolve );
+				}, function () { resolve( { success: false, declined: true, data: { message: 'Nothing was changed.' } } ); } );
+			} );
 		} );
 	}
 
@@ -912,14 +1183,16 @@
 		out.appendChild( btn( 'Apply the ticked ones', 'zest-btn-primary', function ( e ) {
 			var keys = Object.keys( ticks );
 			if ( ! keys.length ) { note( res, 'Nothing is ticked.' ); return; }
-			e.target.disabled = true;
+			var go = e.target;
+			go.disabled = true;
 			( function next() {
 				var chunk = keys.splice( 0, 4 );
 				if ( ! chunk.length ) {
 					post( 'zest_rsg_finish', { batch: v.batch } ).then( function ( f ) { rsgResult( res, f && f.success ? f.data : null, errText( f ) ); } );
 					return;
 				}
-				post( 'zest_rsg_apply', { batch: v.batch, picks: chunk }, [ 'picks' ] ).then( function ( a ) {
+				rsgWrite( res, 'zest_rsg_apply', { batch: v.batch, picks: chunk }, [ 'picks' ] ).then( function ( a ) {
+					if ( a && a.declined ) { go.disabled = false; note( res, errText( a ) ); return; }   // nothing was written: the preview stays as it is
 					if ( ! a || ! a.success ) { note( res, errText( a ), 'is-error' ); post( 'zest_rsg_finish', { batch: v.batch } ); return; }
 					a.data.results.forEach( function ( x ) { note( res, '#' + ( x.num || x.key ) + ': ' + ( x.ok ? 'now ' + x.to : x.why ) ); } );
 					next();
@@ -950,7 +1223,8 @@
 							bt.disabled = true;
 							var run = rand16();
 							( function again() {
-								post( 'zest_rsg_undo', { batch: b.batch, run: run } ).then( function ( u ) {
+								rsgWrite( out, 'zest_rsg_undo', { batch: b.batch, run: run } ).then( function ( u ) {
+									if ( u && u.declined ) { bt.disabled = false; note( out, errText( u ) ); return; }
 									if ( ! u || ! u.success ) { note( out, errText( u ), 'is-error' ); return; }
 									if ( ! u.data.done ) { again(); return; }
 									note( out, 'Batch ' + b.batch + ': ' + u.data.state + '.' );
@@ -970,7 +1244,7 @@
 	/* ------------------------------------------------------------ the customer lookup in New */
 
 	/**
-	 * An e-mail address as typed, dictated or pasted, without its sentence's punctuation ("... alex@example.com." keeps
+	 * An email address as typed, dictated or pasted, without its sentence's punctuation ("... alex@example.com." keeps
 	 * no full stop), as the server's own cleaner does it: opening brackets and quotes go from the front, closing
 	 * punctuation, brackets and quotes from the end, and a mailto: prefix. "!", "?" and "{" are legal at the front of
 	 * an address, so they stay. '' when what is left is no address. The server decides; this keeps a search honest.
@@ -988,10 +1262,10 @@
 	/*
 	 * Which match cards show before "More matches (n)", and in what order.
 	 *
-	 * The server's order is a ranking, but not by name alone: a record with an e-mail and a phone on file outranks one
+	 * The server's order is a ranking, but not by name alone: a record with an email and a phone on file outranks one
 	 * without, and a nickname or a couple's record scores as high as the exact name. So its first is not always the name
 	 * that was searched for. The cards are drawn in this order, the server's order kept inside each step:
-	 *   1. a record the server marked as a contact match (auto_fill: the e-mail or phone searched for is its own);
+	 *   1. a record the server marked as a contact match (auto_fill: the email or phone searched for is its own);
 	 *   2. records under the name searched for (capitals, spaces and punctuation aside);
 	 *   3. records one letter from it (a letter added, dropped or changed);
 	 *   4. everything else.
@@ -1098,18 +1372,35 @@
 		var list = h( 'div', 'zest-w-list' );
 		list.setAttribute( 'aria-live', 'polite' );
 		box.appendChild( q ); box.appendChild( list );
-		panel.insertBefore( box, panel.firstChild );
+		input.parentNode.insertBefore( box, input );
 		var timer = null, seq = 0;
 		var state = { open: false };
 		function use( c, name ) {
 			seq++;                    // a late answer never draws the list again after a customer was picked
 			clearTimeout( timer );
 			state.open = false;       // the next list starts with "More matches" closed
-			var line = [ name, c.email, c.phone, c.street, c.city, c.state, c.zip ].filter( Boolean ).join( ', ' );
-			input.value = line + ( input.value ? '\n' + input.value : '' );
 			list.innerHTML = '';
 			q.value = '';
-			input.focus();
+			if ( window.ZESTNew ) { window.ZESTNew.pick( c, name ); }
+		}
+		/** Nobody in this site's copy of the customer list: said, with a look in the billing system itself (it may be a new one). */
+		function nobody( res, p, searched, my ) {
+			var on = cfg().billing, live = on === true || on === 1 || on === '1';
+			var own = 'Type the name and the email yourself, on the first line.';
+			if ( ! res || ! res.success ) { note( list, errText( res ), 'is-error' ); return; }
+			if ( ! live ) { note( list, 'Customers are looked up in the billing system, and none is connected. ' + own ); return; }
+			note( list, res.data.ready === false ? 'The customer list is still being copied.' : 'Nobody like this in the customer list.' );
+			list.appendChild( btn( 'Look in the billing system', 'zest-btn-secondary', function ( e ) {
+				e.target.disabled = true;
+				var ask = Object.assign( {}, p );
+				delete ask.quick;
+				post( 'zest_search_clients', ask ).then( function ( r ) {
+					if ( my !== seq ) { return; }
+					var found = ( r && r.success && r.data.results ) || [];
+					drawMatches( list, found, searched, state, use );
+					if ( ! found.length ) { note( list, r && r.success ? 'Nobody found. ' + own : errText( r ), r && r.success ? '' : 'is-error' ); }
+				} );
+			} ) );
 		}
 		q.addEventListener( 'input', function () {
 			clearTimeout( timer );
@@ -1129,7 +1420,9 @@
 				}
 				post( 'zest_search_clients', p ).then( function ( res ) {
 					if ( my !== seq ) { return; }
-					drawMatches( list, ( res && res.success && res.data.results ) || [], searched, state, use );
+					var found = ( res && res.success && res.data.results ) || [];
+					drawMatches( list, found, searched, state, use );
+					if ( ! found.length ) { nobody( res, p, searched, my ); }
 				} );
 			}, 300 );
 		} );
@@ -1166,11 +1459,19 @@
 		return true;
 	}
 
-	window.ZESTDash = { openEstimate: openEstimate, openDocument: openDocument, _match: { key: matchKey, near: namesNearSame, order: matchOrder, upFront: matchUpFront, draw: drawMatches }, _cleanEmail: cleanEmail };
+	/** The document view under the name other apps call: open({ kind, id, number, onClose({ saved }) }). */
+	window.ZESTBillingView = { open: function ( o ) { openDocument( o.kind === 'invoice' ? 'invoice' : 'estimate', { id: o.id || '', number: o.number || '' }, function ( saved ) { if ( o.onClose ) { o.onClose( { saved: saved } ); } } ); } };
+	window.ZESTDash = { openEstimate: openEstimate, openDocument: openDocument, kit: kit, _match: { key: matchKey, near: namesNearSame, order: matchOrder, upFront: matchUpFront, draw: drawMatches }, _cleanEmail: cleanEmail };
+	/** Another app opens one estimate: openApp( 'estimate-creator', { estimate_id: 7 } ). Its sheet comes up over this app's page. */
+	document.addEventListener( 'zdz_app_launch', function ( e ) {
+		var d = ( e && e.detail ) || {};
+		var id = parseInt( ( d.options || {} ).estimate_id, 10 ) || 0;
+		if ( d.appId === 'estimate-creator' && id > 0 ) { setTimeout( function () { openEstimate( id, '' ); }, 0 ); }
+	} );
 	if ( ! boot() ) {
 		var tries = 0;
 		document.addEventListener( 'zdz_widgets_rendered', boot );
 		var iv = setInterval( function () { if ( boot() || ++tries > 40 ) { clearInterval( iv ); } }, 250 );
 	}
-	document.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Escape' ) { closeSheet(); } } );
+	document.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Escape' ) { leaveSheet(); } } );
 }() );

@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Clock - the one place the agreements app reads the time, so the suites can stand on a fixed day. [CORE]
+ * ZAGR_Clock - the one place the agreements app reads the time, so the tests can stand on a fixed day.
  *
  * Stored times are UTC 'Y-m-d H:i:s'. The days a customer sees (signed on, cancel by) are local days in the site's
  * time zone (ZAGR_Calendar::tz()).

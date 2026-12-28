@@ -8,8 +8,6 @@
  * zdz_test_filters, zdz_test_user_meta, zdz_test_user_roles, zdz_test_user_caps, zdz_test_current_user). The database
  * is ZDZ_Test_Msg_DB: it records writes and answers reads from per-test callables, so nothing here needs MySQL.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -51,6 +49,9 @@ if ( ! function_exists( 'wp_create_nonce' ) ) {
 if ( ! function_exists( 'sanitize_email' ) ) {
 	function sanitize_email( $e ) { return filter_var( trim( (string) $e ), FILTER_VALIDATE_EMAIL ) ? trim( (string) $e ) : ''; }
 }
+if ( ! function_exists( 'wp_date' ) ) {
+	function wp_date( $f, $ts = null, $tz = null ) { return gmdate( (string) $f, null === $ts ? time() : (int) $ts ); }
+}
 if ( ! function_exists( 'wp_list_pluck' ) ) {
 	function wp_list_pluck( $list, $field ) { return array_map( function ( $r ) use ( $field ) { return is_object( $r ) ? $r->$field : $r[ $field ]; }, (array) $list ); }
 }
@@ -67,6 +68,7 @@ if ( ! function_exists( 'set_transient' ) ) {
 /** The database stand-in: writes are recorded; each read asks a per-test callable (sql => answer), else a default. */
 class ZDZ_Test_Msg_DB {
 	public $prefix     = 'wp_';
+	public $users      = 'wp_users';
 	public $last_error = '';
 	public $insert_id  = 0;
 	public $inserted   = array();   // [ table, row ]
@@ -75,6 +77,7 @@ class ZDZ_Test_Msg_DB {
 	public $on_results = null;
 	public $on_row     = null;
 	public $on_col     = null;
+	public $on_query   = null;   // rows changed by a write (0 when a test says nothing)
 
 	public function prepare( $q, ...$args ) {
 		if ( 1 === count( $args ) && is_array( $args[0] ) ) {
@@ -99,7 +102,7 @@ class ZDZ_Test_Msg_DB {
 		$this->insert_id  = count( $this->inserted );
 		return 1;
 	}
-	public function query( $sql ) { $this->queries[] = (string) $sql; return 0; }
+	public function query( $sql ) { return (int) $this->ask( $this->on_query, $sql, 0 ); }
 	public function update( ...$a ) { return 1; }
 	public function delete( ...$a ) { return 1; }
 }
@@ -109,8 +112,8 @@ require_once $zdz_msg_root . '/zorderz/inc/class-zdz-quiet-hours.php';
 require_once $zdz_msg_root . '/zorderz/inc/class-zdz-push-setup.php';
 require_once $zdz_msg_root . '/zorderz/inc/class-zdz-privacy-view.php';
 require_once $zdz_msg_root . '/zorderz-apps/apps/messaging/app.php';
-foreach ( array( 'channels', 'messages', 'notifications', 'notices', 'push', 'privacy-view', 'dm-send', 'doc-shares',
-	'preview-cards', 'email-reply', 'unread-counts', 'media-cards' ) as $zdz_msg_f ) {
+foreach ( array( 'channels', 'messages', 'videos', 'notifications', 'notices', 'push', 'privacy-view', 'dm-send', 'doc-shares',
+	'preview-cards', 'answer-text', 'email-reply', 'unread-counts', 'media-cards' ) as $zdz_msg_f ) {
 	require_once $zdz_msg_root . '/zorderz-apps/apps/messaging/includes/class-zim-' . $zdz_msg_f . '.php';
 }
 
@@ -128,6 +131,7 @@ function zdz_test_msg_reset() {
 	ZIM_Notices::$sender         = null;
 	ZIM_Doc_Shares::$reader      = null;
 	ZIM_Unread_Counts::$now      = null;
+	ZIM_Email_Reply::$reads      = null;
 	if ( class_exists( 'ZDZ_Privacy_View' ) ) {
 		ZDZ_Privacy_View::flush();
 	}

@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Zorderz Camera
- * Description: Camera and photo capture for Zorderz Field OS. Photos saved to ZDZ_User_Media for cross-app use.
- * Version: 1.13.16
+ * Description: Take photos and video from any phone. Everything is kept in Media, where the other apps find it.
+ * Version: 1.14.0
  * Author: Zorderz
  *
  * Behaviour, in short:
@@ -23,20 +23,33 @@
  *     + a local mirror), so a person who said no is not asked again and is shown where the switch is.
  *   - A photo or clip taken from a Job fires `zcam_photo_saved( $media_id, $job_id, $user_id )` on the server after
  *     the save, so Jobs can link it at once; a listener's failure never fails the save.
+ *   - Another app may open the camera for something of its own (options.for = { app, kind, ref }): the words stay with
+ *     each photo, through a reload or no signal, and after the save `zcam_photo_for` tells that app.
+ *   - Every photo is judged by Media's photo check when Media is there. A clear mark of Ai refuses it: the stored file
+ *     goes, the queue shows why, offers Discard, and never sends it again.
+ *   - A new photo is private (its taker and administrators) unless the business lets everyone who is signed in see it
+ *     (Zorderz → Settings, "Who sees new photos"); one taken on the shared device is always private.
+ *   - The last photo stays in the corner of the live camera: a tap looks at it, with the way to Media beside it. When
+ *     the live camera closes it says so on the page, once (`zcam_live_closed`), with the reason and its photos.
  *
  * @package Zorderz
  */
 
 if ( ! defined( 'ABSPATH' ) ) exit;
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZCAM_VERSION', '1.13.16' );
-//
+define( 'ZCAM_VERSION', '1.14.0' );
 define( 'ZCAM_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZCAM_NONCE', 'zcam_nonce_v1' );
 
 // Where a clip's streamed parts wait, who may stream them, the per-person limits and the hourly clean-up.
-require_once __DIR__ . '/includes/class-zcam-video-store.php';
+zdz_app_file( __DIR__ . '/includes/class-zcam-video-store.php' );
 ZCAM_Video_Store::boot();
+
+// Who sees a new photo, what it was taken for, the addresses its reply gives, and the photo reader's one line.
+require_once __DIR__ . '/includes/zcam-capture.php';
+zdz_app_file( __DIR__ . '/includes/class-zcam-settings.php' );
+ZCAM_Settings::init();
 
 /** Bundle deactivation: the clean-up event goes with the app. */
 function zcam_deactivate() {
@@ -60,15 +73,9 @@ add_action( 'after_setup_theme', function () {
 				'cc'          => '#CC79A7',
 				'desc'        => 'Take photos and manage your photo library',
 				'description' => 'Take photos and manage your photo library',
-				// Intended audience (real Zorderz role slugs — verified against
-				// the theme's ZDZ_User_Roles). NOTE: access is actually granted by
-				// each user's `zdz_allowed_apps` meta (seeded from the role's app
-				// defaults) and resolved in ZDZ_Plugin_API::get_user_app_configs();
-				// this list is declarative intent, not the live gate. It previously
-				// listed 'zdz_installer'/'zdz_office', which DO NOT EXIST as roles —
-				// so it both lied and omitted the roles that genuinely get the
-				// camera (admin/owner tier, the field roles, and the zdz_general
-				// kiosk, whose app default explicitly includes 'zdz-camera').
+				// The roles this app is meant for. Access itself is granted by each
+				// user's `zdz_allowed_apps` meta (seeded from the role's app defaults)
+				// and resolved in ZDZ_Plugin_API::get_user_app_configs().
 				'roles'       => [ 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech', 'zdz_general' ],
 				'bridge_type' => 'inline_widget',
 				'admin_url'   => '',
@@ -87,41 +94,33 @@ add_action( 'after_setup_theme', function () {
 			wp_enqueue_script( 'zcam-exifr', ZCAM_PLUGIN_URL . 'assets/js/vendor/exifr.umd.js', [], '7.1.3', true );
 			// Durable IndexedDB upload queue (source of truth for uploads).
 			wp_enqueue_script( 'zcam-queue', ZCAM_PLUGIN_URL . 'assets/js/zcam-queue.js', [], ZCAM_VERSION, true );
-			// Widget controller depends on both of the above — and on the
-			// theme's zdz-app-js, which localizes window.zdzData (the fresh wp_rest
-			// nonce the camera now authenticates with). Declaring the dependency is
-			// the theme's own documented pattern for "guarantees window.zdzData
-			// first" (see functions.php login-panel enqueue). zdz-app-js is always
-			// registered on the dashboard (it IS the SPA), so this can't 404 the
-			// widget; widget.js additionally re-reads zdzData live at send time.
+			// The widget depends on both of the above and on the theme's zdz-app-js, which localizes
+			// window.zdzData (the fresh wp_rest nonce the camera sends). zdz-app-js is always
+			// registered on the dashboard; widget.js also reads zdzData again at send time.
 			wp_enqueue_script( 'zcam-widget-js', ZCAM_PLUGIN_URL . 'assets/js/widget.js', [ 'zcam-exifr', 'zcam-queue', 'zdz-app-js' ], ZCAM_VERSION, true );
 			wp_localize_script( 'zcam-widget-js', 'zcamWidget', [
 				'ajaxurl'     => admin_url( 'admin-ajax.php' ),
 				'nonce'       => wp_create_nonce( ZCAM_NONCE ),
 				'version'     => ZCAM_VERSION,
-				// Capture the device's location at shutter time as a clearly-labeled
-				// fallback when a photo has no embedded GPS EXIF. ON by default
-				//: iOS strips embedded GPS from any photo taken *through*
-				// the browser, so for fresh field captures this is the ONLY source
-				// of coordinates for job-by-location matching. It never overwrites
-				// real EXIF GPS (e.g. from an imported library photo). Sites that
-				// don't want it can disable via the `zcam_geo_fallback` filter.
+				// Take the device's own location with a photo that has no GPS EXIF, labelled as
+				// such (geo_source 'device_fallback'). iOS strips the embedded GPS from every photo
+				// taken through the browser, so without this a new photo has no place at all. It
+				// never replaces real EXIF GPS. The filter `zcam_geo_fallback` turns it off.
 				'geoFallback' => (bool) apply_filters( 'zcam_geo_fallback', true ),
-				// the browser remembers its own permission grant, but the
-				// APP never did -- so it could not tell "declined" from "timed out",
-				// and it had no way to stop nagging someone who had said no. This
-				// is the server-side memory, which also follows a person across
-				// devices; localStorage is the fast local mirror.
+				// The camera starts with the widest view the phone has; false: at 1x.
+				'startWide'   => (bool) apply_filters( 'zcam_start_wide', true ),
+				// What this person answered to the location question, so the app does not go on asking
+				// someone who said no. Kept here so it follows the person across devices; the browser's
+				// localStorage has the fast copy.
 				'geoConsent'  => (string) ( get_user_meta( get_current_user_id(), 'zcam_geo_consent', true ) ?: 'unset' ),
-				// the same server-side memory for the CAMERA permission,
-				// so a grant/deny follows the person across devices and the app
-				// stops re-poking a decision iOS already remembers for the app.
 				'camConsent'  => (string) ( get_user_meta( get_current_user_id(), 'zcam_cam_consent', true ) ?: 'unset' ),
 				// The installed app's name as the phone's Settings list shows it, for the "allow the camera" help.
 				'appName'     => class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::name() : (string) get_bloginfo( 'name' ),
 				// Video mode only for someone the server takes clips from (never the shared device or Demo Mode).
 				'video'       => '' === ZCAM_Video_Store::may_record( (int) get_current_user_id() ),
-			] );
+				// Seen by the person when the photo check refuses a photo and the server's own words did not arrive.
+				'refused'     => __( 'This doesn\'t look like a real photo, so it wasn\'t added.', 'zorderz' ),
+			] + zcam_see_config( (int) get_current_user_id() ) );   // the photo reader's line, only while it is shown
 
 			ob_start(); ?>
 			<div class="zcam-w" id="zcam-widget">
@@ -131,25 +130,23 @@ add_action( 'after_setup_theme', function () {
 				</div>
 				<div class="zcam-w-panel" id="zcam-w-tab-capture">
 					<input type="file" accept="image/*" capture="environment" id="zcam-w-file" class="zcam-hidden-input" />
-					<!-- v1.8.0: shown ONLY when this person has denied location. Once a
-					     browser records a hard deny it never raises the prompt again --
-					     getCurrentPosition just fails instantly with no dialog -- so
-					     without this a single mis-tap silently removes a field tech from
-					     the geo system forever and nobody ever finds out. Empty and
-					     hidden by default; widget.js fills it. -->
+					<?php
+					/* Shown only when this person has denied location. Once a browser has recorded a denial it never raises the
+					   question again (getCurrentPosition fails at once, without a dialog), so one wrong tap would otherwise leave
+					   a person's photos without a place for good, and nobody would know. Empty and hidden; widget.js fills it. */
+					?>
 					<div id="zcam-w-geo-chip" class="zcam-w-geo-chip" hidden></div>
-					<!-- the "camera off" sibling of the geo chip; reuses
-					     the same .zcam-w-geo-chip styling. Hidden until denied. -->
+					<?php /* The same for the camera, in the same style. Hidden until denied. */ ?>
 					<div id="zcam-w-cam-chip" class="zcam-w-geo-chip" hidden></div>
 					<div class="zcam-w-actions">
 						<button id="zcam-w-capture" class="zcam-w-btn zcam-w-btn-primary zcam-w-btn-full">
 							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
 							Take Photo</button>
 					</div>
-					<!-- Optional per-photo note. Whatever's typed here is attached to the
-					     NEXT photo(s) taken, so an installer can record what they're
-					     shooting ("east window, torn screen") before tapping the shutter.
-					     Stored in ZDZ_User_Media.description — editable later in Media. -->
+					<?php
+					/* An optional note for the next photo ("back porch, loose step"), typed before the shutter. It is stored as the
+					   photo's description and can be changed later in Media. */
+					?>
 					<div class="zcam-w-note-wrap">
 						<input type="text" id="zcam-w-note" class="zcam-w-note" maxlength="2000"
 						       placeholder="Add a note for the next photo (optional)"
@@ -157,8 +154,7 @@ add_action( 'after_setup_theme', function () {
 						<button type="button" id="zcam-w-note-clear" class="zcam-w-note-clear" aria-label="Clear note" hidden>&times;</button>
 					</div>
 					<p class="zcam-w-hint">Photos upload automatically. Keep shooting, they save in the background. They're stored in your Media library.</p>
-					<!-- Async upload status (non-blocking). This region RESERVES its space
-					     so adding/removing items never shifts the dashboard (CLS fix). -->
+					<?php /* Upload status. This region keeps its space, so rows that come and go never move the dashboard. */ ?>
 					<div id="zcam-w-queue" class="zcam-w-queue" aria-live="polite"></div>
 				</div>
 				<div class="zcam-w-panel" id="zcam-w-tab-gallery" style="display:none;">
@@ -200,14 +196,12 @@ add_action( 'init', function () {
 function zcam_deny_nopriv() { wp_send_json_error( 'Authentication required.', 403 ); }
 
 /* ── Nonce verification ─────────────────────────────────────────
- * Dual-accept. PREFERRED: the theme's wp_rest nonce, sent as the standard
- * X-WP-Nonce header (or _wpnonce POST field). It is localized fresh onto
- * zdz-app-js (window.zdzData.nonce) on EVERY real page load — the exact
- * freshness property that makes the Media app's uploads work on this stack.
- * FALLBACK: the legacy ZCAM_NONCE 'nonce' POST field, kept so any in-flight
- * queue records / older clients keep working. The legacy nonce alone proved
- * unreliable because it is baked into widget HTML that the SPA re-injects
- * (and NitroPack can cache), so it can belong to a stale session/identity.
+ * Two nonces are accepted. First the theme's wp_rest nonce, sent as the
+ * standard X-WP-Nonce header (or the _wpnonce POST field): it is printed with
+ * zdz-app-js (window.zdzData.nonce) on every real page load, so it is fresh.
+ * Else the widget's own ZCAM_NONCE in the 'nonce' field. That one alone is not
+ * enough: it travels with the widget's HTML, which the app puts back on the
+ * page again and a page cache may keep, so it can belong to an ended session.
  */
 
 /** The wp_rest nonce on this request: X-WP-Nonce header, else _wpnonce field. */
@@ -218,7 +212,7 @@ function zcam_incoming_rest_nonce(): string {
 	return isset( $_POST['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ) : '';
 }
 
-/** True if EITHER the fresh wp_rest nonce OR the legacy ZCAM_NONCE verifies. */
+/** True if either the wp_rest nonce or the widget's own nonce verifies. */
 function zcam_verify_request_nonce(): bool {
 	$rest = zcam_incoming_rest_nonce();
 	if ( $rest !== '' && wp_verify_nonce( $rest, 'wp_rest' ) ) {
@@ -243,14 +237,12 @@ function zcam_posted_coord( string $key, float $bound ) {
 }
 
 /**
- * - record this person's location-permission decision.
+ * Record this person's answer to the location question.
  *
- * Purely a UX memory. It grants nothing and gates nothing: the browser is still
- * the only authority on whether geolocation is allowed, and a capture works the
- * same either way. What it buys is the ability to STOP ASKING someone who
- * declined, and to show them where the switch is -- because once a browser
- * records a hard deny it never raises the prompt again, so an app that keeps
- * calling getCurrentPosition just fails instantly, forever, in silence.
+ * Only a memory: it grants nothing and gates nothing. The browser alone decides
+ * whether location is allowed, and a photo can be taken either way. With it the
+ * app can stop asking someone who declined and show them where the switch is:
+ * once a browser has recorded a denial it never raises the question again.
  */
 function zcam_ajax_geo_consent() {
 	check_ajax_referer( ZCAM_NONCE, 'nonce' );
@@ -263,24 +255,14 @@ function zcam_ajax_geo_consent() {
 
 	$uid = get_current_user_id();
 	update_user_meta( $uid, 'zcam_geo_consent', $state );
-	update_user_meta( $uid, 'zcam_geo_consent_at', gmdate( 'Y-m-d H:i:s' ) );
-	if ( 'denied' === $state ) {
-		$n = (int) get_user_meta( $uid, 'zcam_geo_prompt_count', true );
-		update_user_meta( $uid, 'zcam_geo_prompt_count', $n + 1 );
-	}
 	error_log( 'ZCAM geo-consent: uid=' . $uid . ' state=' . $state );
 	wp_send_json_success( [ 'state' => $state ] );
 }
 
 /**
- * - record this person's CAMERA-permission decision.
- *
- * The exact sibling of zcam_ajax_geo_consent(). Purely a UX memory: it grants
- * nothing and gates nothing -- the browser remains the only authority on camera
- * access, and a capture works either way (the system camera is always the
- * fallback). What it buys is the ability to STOP re-poking a decision iOS
- * already remembers for the installed app, to explain the system-camera
- * fallback, and to carry the record across the person's devices.
+ * Record this person's answer to the camera question. As zcam_ajax_geo_consent():
+ * only a memory, so the app does not ask again and can say why the phone's own
+ * camera opened (the fallback, with which a photo can always be taken).
  */
 function zcam_ajax_cam_consent() {
 	check_ajax_referer( ZCAM_NONCE, 'nonce' );
@@ -293,13 +275,18 @@ function zcam_ajax_cam_consent() {
 
 	$uid = get_current_user_id();
 	update_user_meta( $uid, 'zcam_cam_consent', $state );
-	update_user_meta( $uid, 'zcam_cam_consent_at', gmdate( 'Y-m-d H:i:s' ) );
-	if ( 'denied' === $state ) {
-		$n = (int) get_user_meta( $uid, 'zcam_cam_prompt_count', true );
-		update_user_meta( $uid, 'zcam_cam_prompt_count', $n + 1 );
-	}
 	error_log( 'ZCAM cam-consent: uid=' . $uid . ' state=' . $state );
 	wp_send_json_success( [ 'state' => $state ] );
+}
+
+/**
+ * The name a picture gets by itself: "Photo · May 10, 3:45 PM", the moment it was taken as the phone said it (a wall clock,
+ * 'Y-m-d H:i:s'), so one that waited for a signal is not named after its upload. Without that, now on the business's clock.
+ */
+function zcam_auto_title( string $what, string $captured_at ): string {
+	$format = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, g:i A' ) : 'M j, g:i A';
+	$at     = preg_match( '/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)/', $captured_at, $m ) ? strtotime( $m[1] . ' ' . $m[2] . ' UTC' ) : false;
+	return $what . ' · ' . ( $at ? wp_date( $format, $at, new DateTimeZone( 'UTC' ) ) : wp_date( $format ) );
 }
 
 function zcam_ajax_save_photo() {
@@ -307,40 +294,18 @@ function zcam_ajax_save_photo() {
 	$debug = [];
 
 	// ── Entry log ───────────────────────────────────────────────────
-	// Records that a save request ARRIVED at PHP, BEFORE the nonce check. The
-	// nonce check (check_ajax_referer) calls wp_die() with no log of its own, so
-	// a stale/missing nonce previously produced a totally silent failure — which
-	// is exactly the "spinner stuck, nothing in the server log" symptom. With
-	// this line, the log distinguishes "request never arrived" (no ZCAM line at
-	// all → client/transport/proxy) from "arrived but nonce-rejected" (this line
-	// present, then a nonce-fail line). Cheap, safe, one line per upload attempt.
+	// One line per upload attempt, before the nonce check, so the log tells a
+	// request that never arrived (no line: the phone, the network or a proxy)
+	// from one that arrived and was refused (this line, then the refusal's).
 	$debug[] = 'entry uid=' . ( isset( $_POST['capture_uid'] ) ? substr( preg_replace( '/[^A-Za-z0-9\-]/', '', (string) $_POST['capture_uid'] ), 0, 40 ) : '-' )
 	         . ' files=' . ( isset( $_FILES['photo'] ) ? '1' : '0' )
 	         . ' bytes=' . ( isset( $_FILES['photo']['size'] ) ? (int) $_FILES['photo']['size'] : 0 );
 	error_log( 'ZCAM save: ' . implode( ' | ', $debug ) );
 
-	// ── Nonce-debug ─────────────────────────────
-	// One line per save attempt, logged BEFORE the gate: the uid this request
-	// resolved to, plus whether EACH nonce verifies for that uid. Reading it:
-	//   uid=0                      → request arrived logged OUT (cookie/session
-	//                                not sent or stripped) — no nonce can pass.
-	//   uid=<kiosk/General id>     → the kiosk/demo determine_current_user
-	//                                switch is in play.
-	//   zcam=false wprest_hdr=1   → legacy nonce stale, fresh wp_rest accepted
-	//                                — the v1.2.8 fix path working as designed.
-	//   both false, uid logged in  → deeper session-token mismatch.
-	// wp_verify_nonce returns 1|2 (valid, by age) or false. Remove this line
-	// once a release has been verified clean, if log noise matters.
-	$legacy_nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
-	error_log( 'ZCAM nonce-debug: uid=' . get_current_user_id()
-		. ' zcam=' . var_export( wp_verify_nonce( $legacy_nonce, ZCAM_NONCE ), true )
-		. ' wprest_hdr=' . var_export( wp_verify_nonce( zcam_incoming_rest_nonce(), 'wp_rest' ), true ) );
-
-	// Verify WITHOUT the silent wp_die, so a failure is logged and the client
-	// gets a clean JSON error it can surface (instead of a hung request).
-	// dual-accept — fresh wp_rest nonce (X-WP-Nonce) OR legacy nonce.
+	// Refused in words the page can show, never wp_die(), and logged with the account the request came as (0: it
+	// arrived signed out, so no nonce can pass).
 	if ( ! zcam_verify_request_nonce() ) {
-		error_log( 'ZCAM save: nonce check FAILED (stale/missing). ' . implode( ' | ', $debug ) );
+		error_log( 'ZCAM save: nonce refused for user ' . get_current_user_id() . '. ' . implode( ' | ', $debug ) );
 		wp_send_json_error( 'Your session expired. Please reload and try again.', 403 );
 	}
 	if ( ! is_user_logged_in() ) wp_send_json_error( 'Not logged in.' );
@@ -376,22 +341,17 @@ function zcam_ajax_save_photo() {
 	}
 
 	// ── Empty-body guard ────────────────────────────────────────
-	// A present-but-0-byte file part means the CLIENT streamed zero bytes —
-	// the iOS IndexedDB read-back bug (see widget.js 1.2.9), NOT a server
-	// upload config problem. Catch it before media_handle_upload so the log
-	// gets a truthful line instead of the misleading php.ini-flavored "File
-	// is empty" error. The client only marks an item failed-and-retryable on
-	// this response, and since 1.2.9 it won't send a body it knows is empty —
-	// so this line appearing means bytes were lost IN TRANSIT (new info).
+	// A file part of 0 bytes. The page never sends a body it knows is empty
+	// (see widget.js on iOS and IndexedDB), so the bytes were lost on the way.
+	// Caught before media_handle_upload, whose own message would blame the
+	// server's upload settings. The page keeps the photo and tries again.
 	if ( (int) ( $_FILES['photo']['error'] ?? 0 ) === UPLOAD_ERR_OK
 	     && (int) ( $_FILES['photo']['size'] ?? 0 ) === 0 ) {
-		error_log( 'ZCAM save: EMPTY file body (0 bytes) — client-side bytes lost. ' . implode( ' | ', $debug ) );
+		error_log( 'ZCAM save: empty file body (0 bytes), lost on the way here. ' . implode( ' | ', $debug ) );
 		wp_send_json_error( 'The photo data didn\'t arrive. It will retry automatically.' );
 	}
-	// server-side image-type guard (mirrors zdz-media-library). The save
-	// path widens upload_mimes for HEIC, so verify the file really is an image
-	// before handing it to media_handle_upload — a non-image (e.g. a PDF) gets a
-	// clear rejection and can never land in the photo store.
+	// Only an image comes in here (as in Media): this app widens upload_mimes for HEIC and video, so a PDF or a clip
+	// is refused before media_handle_upload.
 	$ftype = wp_check_filetype( (string) ( $_FILES['photo']['name'] ?? '' ) );
 	if ( empty( $ftype['type'] ) || strpos( (string) $ftype['type'], 'image/' ) !== 0 ) {
 		wp_send_json_error( 'That file isn\'t an image. Only photos can be added here.' );
@@ -406,18 +366,16 @@ function zcam_ajax_save_photo() {
 	// Stores the ORIGINAL uploaded file as the full-size attachment.
 	// get_attached_file() (used by ZDZ_User_Media for server-side EXIF) returns
 	// exactly this original — so JPEG/TIFF EXIF survives end-to-end.
-	$att_id = media_handle_upload( 'photo', 0, [], [ 'test_form' => false ] );
+	$att_id = media_handle_upload( 'photo', 0, zdz_team_file_post(), zdz_team_file_overrides() );
 	if ( is_wp_error( $att_id ) ) {
 		error_log( 'ZCAM save: upload_err ' . $att_id->get_error_message() . ' | ' . implode( ' | ', $debug ) );
-		wp_send_json_error( 'Upload failed. Please try again.' );
+		$is = wp_check_filetype_and_ext( (string) $_FILES['photo']['tmp_name'], (string) $_FILES['photo']['name'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.InputNotValidated -- the nonce is checked at the top of this handler; the file just refused, looked at again to say why: by what is in it, not by its name. Nothing is kept or shown.
+		wp_send_json_error( empty( $is['type'] ) ? 'This file is damaged, or it is not a photo. It cannot be added.' : 'Upload failed. Please try again.' );
 	}
 	$debug[] = 'attachment:' . $att_id;
 
 	$url   = wp_get_attachment_url( $att_id );
 	$thumb = wp_get_attachment_image_url( $att_id, 'medium' );
-
-	// Auto-title: "Photo — May 10, 3:45 PM"
-	$title = 'Photo · ' . date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, g:i A' ) : 'M j, g:i A' ) );
 
 	// ── Client-supplied provenance (HEIC safety net) ─────────────────────
 	// exifr reads EXIF — including HEIC, which PHP's exif_read_data() cannot —
@@ -425,6 +383,7 @@ function zcam_ajax_save_photo() {
 	// prefers them, then falls back to reading EXIF from the original (JPEG),
 	// and always logs the raw EXIF block to meta_json.
 	$captured_at = isset( $_POST['captured_at'] ) ? sanitize_text_field( wp_unslash( $_POST['captured_at'] ) ) : '';
+	$title       = zcam_auto_title( 'Photo', $captured_at );
 	$gps_lat     = zcam_posted_coord( 'gps_lat', 90.0 );
 	$gps_lng     = zcam_posted_coord( 'gps_lng', 180.0 );
 	$geo_source  = isset( $_POST['geo_source'] ) ? sanitize_key( $_POST['geo_source'] ) : '';
@@ -433,23 +392,16 @@ function zcam_ajax_save_photo() {
 	// the common iOS capture-through-browser case). Independent of geo_source.
 	$time_source = isset( $_POST['time_source'] ) ? sanitize_key( $_POST['time_source'] ) : '';
 
-	// - GPS accuracy, in metres, as reported by the device.
-	// Deliberately a meta_json value rather than a column: nothing queries on it
-	// yet, and adding a column to the zdz_user_media table means walking into
-	// ZDZ_User_Media::ensure_table()'s version fast-path. When the job-matching
-	// work needs to filter on accuracy it can add an indexed column and backfill
-	// from here, because the value will already be on every row by then.
-	// NOTE this only ever exists for the device_fallback path -- EXIF has no
-	// accuracy concept -- and it is client-supplied and unverifiable, so treat
-	// it as a hint. meta_json.geo_source stays the real discriminator.
+	// The fix's accuracy in metres, as the device reports it. Kept in meta_json, not a column: nothing queries on it.
+	// Only a device fix has one (EXIF has no such thing), and it is the phone's word, so a hint: meta_json.geo_source
+	// says what kind of place this is.
 	$gps_accuracy = '';
 	if ( isset( $_POST['gps_accuracy'] ) && is_numeric( $_POST['gps_accuracy'] ) ) {
 		$acc = (float) $_POST['gps_accuracy'];
 		if ( $acc >= 0 && $acc < 1000000 ) { $gps_accuracy = round( $acc, 2 ); }
 	}
 
-	// - job context. Set only when the camera was launched FROM a job,
-	// which makes it a deliberate assertion rather than an inference.
+	// The Job, only when the camera was opened from one: the person's own statement, not a guess.
 	$job_id = isset( $_POST['job_id'] ) ? absint( $_POST['job_id'] ) : 0;
 
 	// Optional per-photo note → description.
@@ -461,15 +413,8 @@ function zcam_ajax_save_photo() {
 		$note = substr( $note, 0, 2000 );
 	}
 
-	// Privacy: intentionally NOT set here, so ZDZ_User_Media::save() applies its
-	// 'private' default. On this platform 'private' already means "the UPLOADER
-	// and any ADMIN can view it" — the theme's gated serve() layer
-	// resolves private → owner + admin-tier (manage_options / view_others_data /
-	// zdz_owner|zdz_admin). So a field photo defaults to owner-visible-in-lists +
-	// admin-viewable, and admins DISCOVER it via the Media app's admin-only
-	// "All" scope (zdz-media-library >= 2.3.0). Non-admin staff and the shared
-	// kiosk do not see it. Do NOT add 'privacy' => 'public' here — that would
-	// expose every capture org-wide to everyone.
+	// Who sees it: the photo's taker and administrators, or everyone who is signed in, as the business chose; always
+	// private on the shared device (zcam_capture_privacy()). Never 'public'. Its taker can change it in Media.
 	$save_args = [
 		'user_id'          => get_current_user_id(),
 		'file_url'         => $url,
@@ -485,15 +430,45 @@ function zcam_ajax_save_photo() {
 		'title'            => $title,
 		'description'      => $note,            // photo purpose, set at capture (optional)
 		'wp_attachment_id' => $att_id,
-		'captured_at'      => $captured_at,   // Tier-1 arg (preferred when present)
+		'captured_at'      => $captured_at,
 		'gps_lat'          => $gps_lat,
 		'gps_lng'          => $gps_lng,
+		'privacy'          => zcam_capture_privacy( (int) get_current_user_id() ),
 	];
 	$meta = [];
 	if ( $geo_source !== '' )   { $meta['geo_source']   = $geo_source; }
 	if ( $time_source !== '' )  { $meta['time_source']  = $time_source; }
 	if ( $gps_accuracy !== '' ) { $meta['gps_accuracy'] = $gps_accuracy; }
 	if ( $job_id > 0 )          { $meta['job_id']       = $job_id; }
+	$for = zcam_for_context();   // what the photo is for, when another app opened the camera
+	if ( $for )                 { $meta['for']          = $for; }
+
+	// The photo check, asked of Media (without Media nothing is checked). A photo from this camera is judged by the
+	// app's own record, the location fix and its accuracy, and by marks of Ai, never by missing EXIF: the viewfinder and
+	// a phone's browser leave none. A clear mark refuses it like any upload: the stored file goes, and the page is told
+	// a code and the words, so the queue shows why, offers only Discard, and never sends it again.
+	$verdict = apply_filters( 'zdz_photo_provenance', null, $att_id, [
+		'source'       => 'camera',
+		'app'          => 'zdz-camera',
+		'user_id'      => get_current_user_id(),
+		'mime'         => (string) ( $ftype['type'] ?? '' ),
+		'captured_at'  => $captured_at,
+		'time_source'  => $time_source,
+		'gps_lat'      => $gps_lat,
+		'gps_lng'      => $gps_lng,
+		'geo_source'   => $geo_source,
+		'gps_accuracy' => $gps_accuracy,
+		'for'          => $for ? $for['app'] : '',   // the photo reader leaves a photo taken inside another app's own flow alone
+		'see_shown'    => zcam_see_shown(),          // and never acts on one whose line did not say it would
+	] );
+	if ( is_array( $verdict ) ) {
+		if ( class_exists( 'ZML_Provenance' ) && ZML_Provenance::refuse_upload( $verdict ) ) {
+			wp_delete_attachment( $att_id, true );
+			error_log( 'ZCAM save: refused by the photo check (' . implode( ',', (array) ( $verdict['clear'] ?? [] ) ) . ') | ' . implode( ' | ', $debug ) );
+			wp_send_json_error( [ 'code' => 'not_a_photo', 'message' => ZML_Provenance::refusal_words( $verdict ) ] );
+		}
+		$meta['provenance'] = $verdict;
+	}
 	if ( ! empty( $meta ) ) {
 		$save_args['meta'] = $meta;
 	}
@@ -505,15 +480,9 @@ function zcam_ajax_save_photo() {
 		wp_send_json_error( 'Could not save photo details. Please try again.' );
 	}
 
-	/* - SUCCESS LOG. There was not one before: the only 'ZCAM save:'
-	 * line on a good upload printed uid/files/bytes and every other line in this
-	 * file is an error path. That is why the 30-Jul field investigation
-	 * concluded "no gps/lat/lng appears in the save lines" and inferred the user
-	 * had declined -- the save line never printed GPS at all, so its absence was
-	 * never evidence of anything. Print what was actually stored, so real-world
-	 * geotag coverage can be measured instead of guessed. */
+	// One line for a good save, with what was stored: whether it has a place, and if not, why.
 	$geo_log = ( $gps_lat !== '' && $gps_lng !== '' )
-		? ( 'gps=' . $gps_lat . ',' . $gps_lng
+		? ( 'gps=yes'   // that there is a place, never where: it is somebody's house
 			. ' acc=' . ( $gps_accuracy !== '' ? $gps_accuracy . 'm' : '?' )
 			. ' geo_source=' . ( $geo_source !== '' ? $geo_source : '?' ) )
 		: ( 'gps=none reason=' . ( isset( $_POST['geo_reason'] ) ? sanitize_key( $_POST['geo_reason'] ) : 'not_sent' ) );
@@ -523,8 +492,9 @@ function zcam_ajax_save_photo() {
 		. ( $job_id > 0 ? ' job=' . $job_id : '' ) );
 
 	zcam_photo_saved( (int) $media['id'], $job_id, (int) get_current_user_id() );
+	zcam_photo_for( (int) $media['id'], $for, (int) get_current_user_id(), is_array( $verdict ) ? $verdict : null );
 
-	wp_send_json_success( [ 'media_id' => $media['id'], 'file_url' => $url, 'thumbnail_url' => $thumb ?: $url, 'title' => $media['title'] ] );
+	wp_send_json_success( [ 'media_id' => $media['id'], 'title' => $media['title'] ] + zcam_reply_addresses( (int) $media['id'], (string) $url, (string) $thumb ) );
 }
 
 /**
@@ -545,38 +515,15 @@ function zcam_photo_saved( int $media_id, int $job_id, int $user_id ) {
 }
 
 /**
- * Look up a previously-saved camera photo by its client capture_uid.
- * Used for Background-Sync idempotency. Scans this user's recent camera
- * photos for a source_ref of "photo:uid:<uid>".
+ * The photo this person already saved under a capture_uid (source_ref "photo:uid:<uid>"), or null: a retry of a save
+ * whose answer was lost gives back the row instead of making a second one.
  */
 function zcam_find_by_capture_uid( int $user_id, string $capture_uid ): ?array {
 	if ( $capture_uid === '' || ! class_exists( 'ZDZ_User_Media' ) ) return null;
-	$needle = 'photo:uid:' . $capture_uid;
-	// indexed single-row lookup (was a scan of only the 50 newest camera
-	// photos — a retried upload whose original was older than that window missed
-	// and thus inserted a DUPLICATE). Uses the theme's idx_source_ref getter when
-	// available; falls back to the bounded scan on an older
-	// theme so the plugin stays self-contained.
-	if ( method_exists( 'ZDZ_User_Media', 'get_by_source_ref' ) ) {
-		$hit = ZDZ_User_Media::get_by_source_ref( $user_id, $needle );
-		return $hit ?: null;
-	}
-	$items  = ZDZ_User_Media::get_user_media( $user_id, [
-		'media_type' => 'photo',
-		'source_app' => 'zdz-camera',
-		'limit'      => 50,
-	] );
-	foreach ( (array) $items as $it ) {
-		if ( isset( $it['source_ref'] ) && $it['source_ref'] === $needle ) {
-			return $it;
-		}
-	}
-	return null;
+	return ZDZ_User_Media::get_by_source_ref( $user_id, 'photo:uid:' . $capture_uid ) ?: null;
 }
 
 function zcam_ajax_list_photos() {
-	// dual-accept (fresh wp_rest via X-WP-Nonce, OR legacy nonce) and a
-	// clean JSON 403 instead of check_ajax_referer's silent wp_die('-1').
 	if ( ! zcam_verify_request_nonce() ) {
 		wp_send_json_error( 'Your session expired. Please reload and try again.', 403 );
 	}
@@ -604,8 +551,6 @@ function zcam_ajax_list_photos() {
 }
 
 function zcam_ajax_delete_photo() {
-	// dual-accept (fresh wp_rest via X-WP-Nonce, OR legacy nonce) and a
-	// clean JSON 403 instead of check_ajax_referer's silent wp_die('-1').
 	if ( ! zcam_verify_request_nonce() ) {
 		wp_send_json_error( 'Your session expired. Please reload and try again.', 403 );
 	}
@@ -628,8 +573,8 @@ function zcam_ajax_delete_photo() {
 add_filter( 'upload_mimes', function ( $mimes ) {
 	$mimes['heic'] = 'image/heic';
 	$mimes['heif'] = 'image/heif';
-	// video clips. MediaRecorder on iOS produces MP4 (H.264/HEVC+AAC);
-	// Chrome/Firefox produce WebM. MOV is allowed for any native-shell path later.
+	// Video clips. A phone's own recorder makes MP4 or MOV; the browser's makes MP4 (H.264/HEVC + AAC) on iOS and WebM
+	// elsewhere.
 	$mimes['mp4']  = 'video/mp4';
 	$mimes['m4v']  = 'video/mp4';
 	$mimes['mov']  = 'video/quicktime';
@@ -735,11 +680,9 @@ function zcam_ajax_video_finalize() {
 
 	// ── Idempotency: a re-delivered finalize returns the existing row ─────────
 	$source_ref = 'video:uid:' . $uid;
-	if ( method_exists( 'ZDZ_User_Media', 'get_by_source_ref' ) ) {
-		$existing = ZDZ_User_Media::get_by_source_ref( $user_id, $source_ref );
-		if ( $existing && ! empty( $existing['id'] ) ) {
-			wp_send_json_success( [ 'media_id' => (int) $existing['id'], 'file_url' => $existing['file_url'] ?? '', 'duplicate' => true ] );
-		}
+	$existing   = ZDZ_User_Media::get_by_source_ref( $user_id, $source_ref );
+	if ( $existing && ! empty( $existing['id'] ) ) {
+		wp_send_json_success( [ 'media_id' => (int) $existing['id'], 'file_url' => $existing['file_url'] ?? '', 'duplicate' => true ] );
 	}
 
 	$total = isset( $_POST['total_chunks'] ) ? absint( $_POST['total_chunks'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked by zcam_verify_request_nonce() at the top of this handler
@@ -774,8 +717,8 @@ function zcam_ajax_video_finalize() {
 
 	// Sideload the assembled clip as a video attachment (moves it into uploads).
 	$name = 'clip-' . gmdate( 'Ymd-His' ) . '-' . substr( $uid, 0, 8 ) . '.' . $ext;
-	$file_array = [ 'name' => $name, 'tmp_name' => $assembled ];
-	$att_id = media_handle_sideload( $file_array, 0, null, [ 'test_form' => false ] );
+	$file_array = [ 'name' => zdz_team_file_name( $name ), 'tmp_name' => $assembled ];
+	$att_id = media_handle_sideload( $file_array, 0, $name, zdz_team_file_post() );
 	if ( is_wp_error( $att_id ) ) {
 		@unlink( $assembled );
 		zcam_video_cleanup_dir( $dir );
@@ -791,7 +734,7 @@ function zcam_ajax_video_finalize() {
 	if ( '' !== $poster_tmp && is_uploaded_file( $poster_tmp ) ) {
 		$pft = wp_check_filetype( sanitize_file_name( isset( $poster['name'] ) && is_string( $poster['name'] ) ? $poster['name'] : 'poster.jpg' ) );
 		if ( ! empty( $pft['type'] ) && strpos( $pft['type'], 'image/' ) === 0 ) {
-			$poster_att = media_handle_upload( 'poster', 0, [], [ 'test_form' => false ] );
+			$poster_att = media_handle_upload( 'poster', 0, zdz_team_file_post(), zdz_team_file_overrides() );
 			if ( ! is_wp_error( $poster_att ) && $poster_att ) {
 				$thumb_url = wp_get_attachment_image_url( $poster_att, 'medium' ) ?: wp_get_attachment_url( $poster_att );
 			} else { $poster_att = 0; }
@@ -829,7 +772,6 @@ function zcam_ajax_video_finalize() {
 		'width'       => $width,
 		'height'      => $height,
 		'codec'       => $codec,       // e.g. "video/mp4;codecs=hvc1"
-		'has_hdr'     => false,        // PWA capture is SDR; true HDR = native tier
 	];
 	if ( $poster_att )         { $meta['poster_attachment_id'] = (int) $poster_att; }
 	if ( $geo_source !== '' )  { $meta['geo_source']   = $geo_source; }
@@ -837,10 +779,7 @@ function zcam_ajax_video_finalize() {
 	if ( $gps_accuracy !== '' ){ $meta['gps_accuracy'] = $gps_accuracy; }
 	if ( $job_id > 0 )         { $meta['job_id']       = $job_id; }
 
-	// privacy: intentionally NOT set → ZDZ_User_Media defaults to 'private', which
-	// on this platform means "uploader + admin-tier can view", discoverable via
-	// the Media app's admin "All" scope — the camera-photo model,
-	// so clips ride onto Projects/Receipts the way photos do.
+	// A clip follows the photo rule: who sees it is what the business chose for new photos (zcam_capture_privacy()).
 	$save_args = [
 		'user_id'          => $user_id,
 		'file_url'         => $file_url,
@@ -849,12 +788,13 @@ function zcam_ajax_video_finalize() {
 		'media_type'       => 'video',
 		'source_app'       => 'zdz-camera',
 		'source_ref'       => $source_ref,   // idempotency key
-		'title'            => 'Video · ' . date( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, g:i A' ) : 'M j, g:i A' ) ),
+		'title'            => zcam_auto_title( 'Video', (string) $captured_at ),
 		'description'      => $note,
 		'wp_attachment_id' => $att_id,
 		'captured_at'      => $captured_at,
 		'gps_lat'          => $gps_lat,
 		'gps_lng'          => $gps_lng,
+		'privacy'          => zcam_capture_privacy( (int) $user_id ),
 		'meta'             => $meta,
 	];
 	$media = ZDZ_User_Media::save( $save_args );
@@ -867,7 +807,7 @@ function zcam_ajax_video_finalize() {
 
 	error_log( 'ZCAM video: ok media=' . (int) $media['id'] . ' att=' . (int) $att_id
 		. ' reel=' . $reel_id . ' seq=' . $seq . ' chunks=' . $total
-		. ' dur=' . $duration_ms . 'ms ' . ( $gps_lat !== '' ? 'gps=' . $gps_lat . ',' . $gps_lng : 'gps=none' )
+		. ' dur=' . $duration_ms . 'ms ' . ( $gps_lat !== '' ? 'gps=yes' : 'gps=none' )
 		. ( $job_id ? ' job=' . $job_id : '' ) );
 
 	zcam_photo_saved( (int) $media['id'], $job_id, $user_id );

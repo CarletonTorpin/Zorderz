@@ -15,6 +15,15 @@
 if ( ! function_exists( 'get_user_meta' ) ) {
 	function get_user_meta( $uid, $key, $single = false ) { return $GLOBALS['zdz_test_user_meta'][ (int) $uid ][ $key ] ?? ''; }
 }
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+}
+if ( ! function_exists( 'wp_strip_all_tags' ) ) {
+	function wp_strip_all_tags( $s, $breaks = false ) {
+		$s = strip_tags( (string) preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', (string) $s ) );
+		return trim( $breaks ? (string) preg_replace( '/[\r\n\t ]+/', ' ', $s ) : $s );
+	}
+}
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id() { return (int) ( $GLOBALS['zdz_test_current_user'] ?? 0 ); }
 }
@@ -37,6 +46,7 @@ if ( ! function_exists( 'is_admin' ) ) {
 }
 
 require_once dirname( __DIR__, 3 ) . '/zorderz/inc/class-zdz-privacy-view.php';
+require_once dirname( __DIR__, 3 ) . '/zorderz/inc/class-zdz-privacy-asks.php';
 
 /** A screen that says whether the request is in wp-admin (what is_admin() asks). */
 final class ZDZ_Test_Kpv_Screen {
@@ -204,10 +214,17 @@ final class ZDZ_Test_Kpv_Request {
 		$_COOKIE  = array();
 		unset( $GLOBALS['current_screen'], $GLOBALS['pagenow'], $GLOBALS['zdz_test_filters'], $GLOBALS['zdz_test_options'], $GLOBALS['zdz_test_user_meta'],
 			$GLOBALS['zdz_test_current_user'], $GLOBALS['zdz_test_users'], $GLOBALS['zdz_test_user_caps'], $GLOBALS['zdz_test_user_roles'], $GLOBALS['zdz_test_home'] );
-		foreach ( array( 'input' => null, 'early' => false, 'early_login' => '', 'early_done' => false, 'defer_ready' => false, 'stripped' => array() ) as $name => $value ) {
+		foreach ( array( 'input' => null, 'early' => false, 'early_login' => '', 'early_done' => false, 'defer_ready' => false, 'stripped' => array(), 'signin_seen' => null, 'judge_uid' => null, 'in_link' => 0 ) as $name => $value ) {
 			self::set( $name, $value );
 		}
 		ZDZ_Privacy_View::$halt = null;
 		ZDZ_Privacy_View::flush();
+	}
+
+	/** The class that is asked for totals. A test that wants none names one that does not exist, and puts the real name back. */
+	public static function door( $class = 'ZCH_Agg' ) {
+		$p = new ReflectionProperty( 'ZDZ_Privacy_View_Figures', 'door' );
+		$p->setAccessible( true );
+		$p->setValue( null, $class );
 	}
 }

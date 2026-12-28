@@ -52,17 +52,31 @@ class ZDZ_Alert_Router {
 	const CHANNELS = [ 'in_app', 'email', 'push' ];
 
 	/**
-	 * Option an org pack writes: per role, extra channels for one category of alert, added to
-	 * what ROLE_CHANNEL_DEFAULTS allows. Shape: [ role => [ category => [ channel, ... ] ] ].
-	 * Example: [ 'zdz_tech' => [ 'jobs' => [ 'in_app', 'push' ] ] ] lets field staff get the bell
-	 * and push for job notices without opening every other kind to them.
-	 * Core ships none: a role gets exactly what its row below allows.
+	 * Option Zorderz → Settings and an org pack write: per role, extra channels for one kind of alert, added to
+	 * what ROLE_CHANNEL_DEFAULTS allows. Shape: [ role => [ kind => [ channel, ... ] ] ]. A kind is an alert
+	 * category, or GIVEN. Example: [ 'zdz_tech' => [ 'jobs' => [ 'in_app', 'push' ] ] ] lets field staff get the
+	 * bell and push for job notices without opening every other kind to them.
+	 * What is stored is the whole choice: with an empty list a role gets exactly what its row below allows.
 	 */
 	const OPT_ROLE_CATEGORY_GRANTS = 'zdz_alert_role_category_grants';
 
 	/**
+	 * The kind that crosses the categories: work given to this very person ("a job is now yours"). An app marks such a
+	 * notice with `given` when it registers it.
+	 */
+	const GIVEN = 'given_work';
+
+	/**
+	 * The grants of a site that has chosen nothing. Somebody who is handed a job has to hear of it, whatever their role;
+	 * every other kind waits for the business to open it.
+	 */
+	const START_GRANTS = [
+		'zdz_tech' => [ self::GIVEN => [ 'in_app', 'push' ] ],
+		'zdz_mfg'  => [ self::GIVEN => [ 'in_app', 'push' ] ],
+	];
+
+	/**
 	 * Role-based defaults: which channels are available per role.
-	 * Mirrors the ZDZ_Data_Permissions pattern.
 	 *
 	 * 'allow' = can receive via this channel | 'deny' = blocked
 	 * When per-user prefs are 'default' or missing, this resolves it.
@@ -100,17 +114,22 @@ class ZDZ_Alert_Router {
 		],
 	];
 
+	/** The business's own choice, cleaned: what is stored, or START_GRANTS where nothing is. */
+	public static function stored_grants(): array {
+		$raw = function_exists( 'get_option' ) ? get_option( self::OPT_ROLE_CATEGORY_GRANTS, null ) : null;
+		return self::clean_role_category_grants( is_array( $raw ) ? $raw : self::START_GRANTS );
+	}
+
 	/**
-	 * Per role, the extra channels each alert category opens (see OPT_ROLE_CATEGORY_GRANTS).
-	 * Read from the option, then the `zdz_alert_role_category_grants` filter, then cleaned:
-	 * only the platform's own role slugs, category keys, and known channels survive, and the
+	 * Per role, the extra channels each kind of alert opens (see OPT_ROLE_CATEGORY_GRANTS).
+	 * The business's choice, then the `zdz_alert_role_category_grants` filter, then cleaned:
+	 * only the platform's own role slugs, kinds, and known channels survive, and the
 	 * shared device's role never gets a grant.
 	 *
 	 * @return array<string,array<string,string[]>>
 	 */
 	public static function role_category_grants(): array {
-		$raw = function_exists( 'get_option' ) ? get_option( self::OPT_ROLE_CATEGORY_GRANTS, [] ) : [];
-		$raw = is_array( $raw ) ? $raw : [];
+		$raw = self::stored_grants();
 		if ( function_exists( 'apply_filters' ) ) {
 			$f   = apply_filters( 'zdz_alert_role_category_grants', $raw );
 			$raw = is_array( $f ) ? $f : $raw;
@@ -176,6 +195,7 @@ class ZDZ_Alert_Router {
 	 *     @type string[] $default_channels Channels enabled by default: 'in_app', 'email'.
 	 *     @type string   $source_plugin    Plugin identifier (e.g., 'zdz-satisfaction-surveys').
 	 *     @type string   $category         Grouping for admin UI: 'surveys', 'sales', 'system'.
+	 *     @type bool     $given            It tells somebody of work given to them (see GIVEN).
 	 * }
 	 */
 	public function register_type( string $key, array $config ): void {
@@ -185,6 +205,7 @@ class ZDZ_Alert_Router {
 			'default_channels' => [ 'in_app' ],
 			'source_plugin'    => '',
 			'category'         => 'general',
+			'given'            => false,
 		] );
 	}
 
@@ -236,7 +257,7 @@ class ZDZ_Alert_Router {
 	}
 
 	/**
-	 * The categories the registered alert types use, sorted; [] before the types are collected (they are, on init).
+	 * The kinds (categories, and GIVEN) the registered alert types use, sorted; [] before the types are collected (they are, on init).
 	 * A category grant naming none of these opens nothing, so a pack's preview names it (a likely typo).
 	 *
 	 * @return string[]
@@ -247,6 +268,9 @@ class ZDZ_Alert_Router {
 			$c = sanitize_key( (string) ( $t['category'] ?? '' ) );
 			if ( '' !== $c ) {
 				$out[ $c ] = true;
+			}
+			if ( ! empty( $t['given'] ) ) {
+				$out[ self::GIVEN ] = true;
 			}
 		}
 		$out = array_keys( $out );
@@ -312,8 +336,9 @@ class ZDZ_Alert_Router {
 			// role: an account with no platform role falls back to zdz_tech's row above and must
 			// not pick up that role's grants with it.
 			$category = (string) ( $type_config['category'] ?? '' );
-			$grants   = in_array( $role, (array) $user->roles, true ) ? ( self::role_category_grants()[ $role ][ $category ] ?? [] ) : [];
-			foreach ( (array) $grants as $granted ) {
+			$mine     = in_array( $role, (array) $user->roles, true ) ? ( self::role_category_grants()[ $role ] ?? [] ) : [];
+			$grants   = array_merge( $mine[ $category ] ?? [], empty( $type_config['given'] ) ? [] : ( $mine[ self::GIVEN ] ?? [] ) );
+			foreach ( $grants as $granted ) {
 				$role_channels[ $granted ] = 'allow';
 			}
 
@@ -521,7 +546,7 @@ class ZDZ_Alert_Router {
 
 	/**
 	 * Deliver an in-app notification.
-	 * Writes to wp_zdz_notifications table for SPA badge/inbox.
+	 * Writes to wp_zdz_notifications, for the bell's badge and list.
 	 */
 	private function deliver_in_app( int $user_id, string $type, string $title, string $message, array $source ): bool {
 		global $wpdb;
@@ -543,14 +568,14 @@ class ZDZ_Alert_Router {
 			return false;
 		}
 
-		// Bust the Redis-cached unread count for this user
+		// The cached unread count is out of date now
 		delete_transient( 'zdz_unread_alerts_' . $user_id );
 
 		return true;
 	}
 
 	/**
-	 * Get notifications for a user (for SPA inbox).
+	 * Get notifications for a user (the bell's list).
 	 *
 	 * @param int  $user_id    WordPress user ID.
 	 * @param bool $unread_only Only return unread notifications.
@@ -578,7 +603,7 @@ class ZDZ_Alert_Router {
 
 	/**
 	 * Get unread notification count for a user.
-	 * Redis-cached via transient for fast badge polling.
+	 * Kept in a transient, because the badge asks often.
 	 */
 	public static function get_unread_count( int $user_id ): int {
 		$cache_key = 'zdz_unread_alerts_' . $user_id;
@@ -674,18 +699,22 @@ class ZDZ_Alert_Router {
 		$body .= home_url( '/' ) . "\n";
 
 		$headers = [ 'Content-Type: text/plain; charset=UTF-8' ];
+		$from    = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sender( 'alerts' ) : [ 'name' => '', 'email' => '' ];
+		if ( ZDZ_Mail_Address::ok( $from['email'] ) ) {
+			$headers[] = 'From: ' . ZDZ_Mail_Address::name( $from['name'] ) . ' <' . $from['email'] . '>';
+		}
 
 		$sent = wp_mail( $user->user_email, $subject, $body, $headers );
 
 		if ( ! $sent ) {
-			error_log( sprintf( 'Zorderz Alert Router: deliver_email FAILED for user %d (%s)', $user_id, $user->user_email ) );
+			error_log( sprintf( 'Zorderz Alert Router: deliver_email FAILED for user %d', $user_id ) );
 		}
 
 		return $sent;
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
-	//  REST Endpoints (for SPA consumption)
+	//  REST Endpoints (the app's page asks these)
 	// ═══════════════════════════════════════════════════════════════════
 
 	/**

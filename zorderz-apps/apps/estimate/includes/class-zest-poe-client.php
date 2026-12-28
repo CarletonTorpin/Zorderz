@@ -3,12 +3,12 @@
  * ZEST_Poe_Client — the estimate module's AI provider, wrapping the theme's shared
  * ZDZ_Core_Poe connection (one registered gateway, not a private key).
  *
- * The old client hardcoded model names at every call site (a parse model, a classify
- * model, a fallback pair) and shipped model-forcing migrations. This client hardcodes
- * NONE: every call asks for a job ROLE ('parse' | 'classify' | 'fallback' | 'transcribe')
- * and resolves it through zest_ai_model() (the `zdz_ai_model_role` filter) with a safe
- * empty default, so an unset role falls through to the theme client's own default model.
- * The central model registry is owned by the analytics module; this binds to it by filter.
+ * A call names the ROLE it needs ('parse' | 'fallback'), and zest_ai_model() (the filter
+ * `zdz_ai_model_role`) says which model plays it; with no answer the theme client uses its
+ * own default model.
+ *
+ * It is the road while the site's Ai router has no model, or where an administrator chose the gateway
+ * (ZEST_Router_Client decides per call).
  *
  * @package Zorderz\Estimate
  */
@@ -51,47 +51,75 @@ class ZEST_Poe_Client implements ZEST_AI_Provider {
 			return false;
 		}
 		$key = class_exists( 'ZDZ_Core_Settings' ) ? ZDZ_Core_Settings::get_poe_api_key() : '';
-		return '' !== (string) $key;
+		if ( '' === (string) $key ) {
+			return false;
+		}
+		// A key without a model answers nothing: what is typed is then read by the catalog alone.
+		return ( function_exists( 'zest_ai_model' ) && '' !== (string) zest_ai_model( 'parse' ) ) || ! class_exists( 'ZDZ_Model_Registry' ) || '' !== ZDZ_Model_Registry::base_model();
 	}
 
 	/**
-	 * Complete a request. Resolves the model from opts['role'] via the platform filter;
-	 * an empty result defers to the theme client default. Supports vision by attaching
-	 * image urls as message parts. Every failure returns a typed error — never a
+	 * Complete a request through the model gateway. Resolves the model from opts['role'] via the
+	 * platform filter; an empty result defers to the platform's base model. Supports vision by
+	 * image addresses in opts['images']. Customer details are coded before anything leaves and put
+	 * back in the answer, and the call counts in the Ai ledger and the monthly budget
+	 * (ZDZ_LLM_Road), as on the router's road. Every failure returns a typed error, never a
 	 * silently-empty success.
 	 */
 	public function complete( array $messages, array $opts = array() ): array {
-		$out = array( 'ok' => false, 'text' => '', 'error' => '', 'raw' => array() );
+		$out  = array( 'ok' => false, 'text' => '', 'error' => '', 'raw' => array() );
 		$core = $this->core();
-		if ( ! $core ) {
-			$out['error'] = 'Ai gateway not available (theme Poe connection missing).';
+		if ( ! $core || ! class_exists( 'ZDZ_LLM_Road' ) ) {
+			$out['error'] = __( 'The Ai is not available on this site.', 'zorderz' );
 			return $out;
 		}
 
-		$role  = (string) ( $opts['role'] ?? 'parse' );
-		$model = function_exists( 'zest_ai_model' ) ? zest_ai_model( $role ) : '';
-
-		// Attach images (vision) to the last user message as content parts.
-		if ( ! empty( $opts['images'] ) && is_array( $opts['images'] ) ) {
-			$messages = self::attach_images( $messages, $opts['images'] );
+		$role   = (string) ( $opts['role'] ?? 'parse' );
+		$images = ! empty( $opts['images'] ) && is_array( $opts['images'] ) ? array_filter( array_map( 'strval', $opts['images'] ), 'strlen' ) : array();
+		$system = array();
+		$said   = array();
+		foreach ( $messages as $m ) {
+			$text = is_string( $m['content'] ?? '' ) ? (string) ( $m['content'] ?? '' ) : '';
+			if ( 'system' === ( $m['role'] ?? '' ) ) {
+				$system[] = $text;
+			} else {
+				$said[] = array( 'role' => (string) ( $m['role'] ?? 'user' ), 'content' => array( array( 'type' => 'text', 'text' => $text ) ) );
+			}
+		}
+		for ( $i = count( $said ) - 1; $i >= 0 && $images; $i-- ) {   // pictures go with the last thing the person said
+			if ( 'user' === $said[ $i ]['role'] ) {
+				foreach ( $images as $url ) {
+					$said[ $i ]['content'][] = array( 'type' => 'image', 'url' => $url );
+				}
+				break;
+			}
 		}
 
-		$temperature = isset( $opts['temperature'] ) ? (float) $opts['temperature'] : 0.0;
-		$extra       = (array) ( $opts['extra'] ?? array() );
-
-		try {
-			$text = $core->query( $messages, $temperature, $extra, $model );
-		} catch ( \Throwable $e ) {
-			$out['error'] = 'Ai request failed: ' . $e->getMessage();
-			return $out;
-		}
-
-		if ( is_string( $text ) && stripos( $text, 'Error' ) === 0 ) {
-			$out['error'] = $text;
+		$ans = ZDZ_LLM_Road::ask(
+			ZEST_Router_Client::role( $role, (bool) $images ),
+			array(
+				'system'      => implode( "\n\n", array_filter( $system, 'strlen' ) ),
+				'messages'    => $said,
+				'temperature' => isset( $opts['temperature'] ) ? (float) $opts['temperature'] : 0.0,
+				'knobs'       => (array) ( $opts['extra'] ?? array() ),
+				'json'        => 'auto',
+			),
+			array(
+				'caller'  => ZEST_Router_Client::CALLER,
+				'user_id' => (int) get_current_user_id(),
+				'road'    => 'gateway',
+				'client'  => $this->injected instanceof ZDZ_Core_Poe ? $this->injected : null,
+				'model'   => function_exists( 'zest_ai_model' ) ? zest_ai_model( $role ) : '',
+				'show'    => ZEST_Router_Client::shows(),
+			)
+		);
+		if ( is_wp_error( $ans ) ) {
+			$out['error'] = (string) $ans->get_error_message();
 			return $out;
 		}
 		$out['ok']   = true;
-		$out['text'] = (string) $text;
+		$out['text'] = (string) $ans['text'];
+		$out['raw']  = array( 'model' => (string) $ans['model'] );
 		return $out;
 	}
 
@@ -108,27 +136,5 @@ class ZEST_Poe_Client implements ZEST_AI_Provider {
 			return json_decode( $m[0], true );
 		}
 		return null;
-	}
-
-	/** Multimodal: turn the last user string into text + image content parts. */
-	private static function attach_images( array $messages, array $images ): array {
-		$parts = array();
-		for ( $i = count( $messages ) - 1; $i >= 0; $i-- ) {
-			if ( ( $messages[ $i ]['role'] ?? '' ) === 'user' ) {
-				$content = $messages[ $i ]['content'] ?? '';
-				if ( is_string( $content ) ) {
-					$parts[] = array( 'type' => 'text', 'text' => $content );
-				}
-				foreach ( $images as $url ) {
-					$url = (string) $url;
-					if ( '' !== $url ) {
-						$parts[] = array( 'type' => 'image_url', 'image_url' => array( 'url' => $url ) );
-					}
-				}
-				$messages[ $i ]['content'] = $parts;
-				break;
-			}
-		}
-		return $messages;
 	}
 }

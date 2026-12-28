@@ -1,6 +1,6 @@
 """What each ZIP is like, on a chart.
 
-The facts are the Census's and the state fire agency's (zipfacts.py); every sales number still comes from
+The facts are the Census's and the region's own layers' (zipfacts.py); every sales number still comes from
 compute.run, and is only divided here.
 
 The spec key:
@@ -19,6 +19,7 @@ three ZIPs (a tapped ZIP) carries their profile.
 """
 import numpy as np
 
+from .. import amounts, region
 from .. import zipfacts as Z
 from .weatherview import pearson, strength
 
@@ -27,8 +28,8 @@ RATE_MEASURES = ("revenue", "jobs", "customers", "units")
 MIN_DOTS = 8
 PROFILE_KEYS = ("population", "households", "homes", "owner_pct", "single_family_pct", "home_value", "income",
                 "year_built", "pre1980_pct", "built_1980s_90s_pct", "built_2000_pct", "age", "age65_pct", "density",
-                "fire_vh_pct", "fire_h_pct",
-                "coast_mi", "fire_count", "last_fire_year", "burned_pct", "vector_q8")   
+                "hazard_top_pct", "hazard_second_pct",
+                "coast_mi", "past_event_count", "hazard_year", "past_event_pct", "sightings_q8")
 MEASURE_WORD = {"revenue": "revenue", "jobs": "jobs", "customers": "customers", "units": "units",
                 "avg_job": "average job"}
 MAX_PROFILE = 4
@@ -122,12 +123,13 @@ def profile_of(facts, pack, z):
         items.append({"key": k, "label": Z.label_of(k), "text": Z.fmt(v, Z.unit_of(k))})
     # the place facts that are words, not numbers
     if _f(fz.get("tax_rate")) is not None:
-        items.append({"key": "tax_rate", "label": "Sales tax", "text": f"{_f(fz['tax_rate']):.2f}%"
+        items.append({"key": "tax_rate", "label": "Sales tax", "text": amounts.marks(f"{_f(fz['tax_rate']):.2f}%")
                       + (f" ({fz['tax_area']})" if fz.get("tax_area") else "")})
-    if fz.get("mosquito_zone"):
-        sp = fz.get("mosquito_species") or []
-        items.append({"key": "mosquito_zone", "label": "Mosquito zone", "text": str(fz["mosquito_zone"])
-                      + (": " + ", ".join(sp) + " found lately" if sp else ": no invasive mosquitoes lately")})
+    kinds = [str(k) for k in fz.get("sighting_kinds") or []]
+    if fz.get("sighting_area") or any(kinds):
+        items.append({"key": "sighting_area", "label": region.current().label("sighting_area"),
+                      "text": (f"{fz['sighting_area']}: " if fz.get("sighting_area") else "") +
+                              (", ".join(k for k in kinds if k) or ("seen" if kinds else "none")) + " lately"})
     if not items:
         return None
     pop = _f(fz.get("population"))
@@ -183,15 +185,15 @@ def apply(spec, result, pack, store):
             zf["fact_unit"] = Z.unit_of(z["fact"])
         if z.get("per"):
             zf["per"] = z["per"]
-            zf["per_words"] = Z.BASES[z["per"]][1]
+            zf["per_words"] = Z.base_words(z["per"])
     measure = spec.get("measure")
     if z and z["view"] in ("rate", "shade", "dots") and not on_map:
         notes.append("ZIP facts go with a chart by ZIP; this one isn't by ZIP, so they're left off. "
-                     "Ask \"by ZIP\" (\"revenue per 1,000 homes by ZIP\").")
+                     + amounts.shown("Ask \"by ZIP\" (\"revenue per 1,000 homes by ZIP\")."))
         zf["status"] = "not_this_chart"
     elif z and z["view"] == "rate":
         if measure not in RATE_MEASURES:
-            notes.append(f"A rate per {Z.BASES[z['per']][1]} needs a total ({', '.join(RATE_MEASURES)}); "
+            notes.append(f"A rate per {Z.base_words(z['per'])} needs a total ({', '.join(RATE_MEASURES)}); "
                          "the average job is shown as it is.")
             zf["status"] = "not_this_chart"
         else:
@@ -214,7 +216,7 @@ def apply(spec, result, pack, store):
     if on_map or z or zf.get("profile"):
         result["zipfacts"] = zf
     if any(p.get("small") for p in zf.get("profile") or []):
-        notes.append(f"Census figures for a ZIP under {Z.SMALL_PEOPLE:,} people are rough (wide margins of error).")
+        notes.append(f"Census figures for a ZIP under {amounts.num(Z.SMALL_PEOPLE)} people are rough (wide margins of error).")
     return notes
 
 
@@ -260,7 +262,7 @@ def _rate(result, facts, per, measure, zf, min_homes=None):
                         "by_period": {p: _round(v * 1000.0 / base_sum, money) for p, v in by_num.items()} if base_sum else {},
                         "jobs_by_period": by_jobs}
     result["additive"] = False
-    zf["rate"] = {"per": per, "words": Z.BASES[per][1], "area": area, "rated": len(gts),
+    zf["rate"] = {"per": per, "words": Z.base_words(per), "area": area, "rated": len(gts),
                   "raw": {g: raw_tot.get(g) for g in result["groups"]}}
     notes = []
     if dropped:
@@ -312,7 +314,7 @@ def _dots(result, facts, z, measure, zf):
         zf.pop("per", None)
         zf.pop("per_words", None)
         notes.append(f"The {MEASURE_WORD.get(measure, measure)} is shown as it is: only totals (revenue, jobs, "
-                     "customers, units) are put per 1,000 homes.")
+                     f"customers, units) are put per {Z.base_words('homes')}.")
     if len(pts) < MIN_DOTS:
         zf["reason"] = "few"
         notes.append(f"Only {len(pts)} ZIP{'s' if len(pts) != 1 else ''} to compare; a link needs at least "
@@ -364,7 +366,7 @@ def sentences(zf, measure, fmt_value):
         rt = zf["rate"]
         one, src = zf.get("one") or "ZIP", zf.get("base_source") or "Census"
         out.append(f"Each {one}'s {MEASURE_WORD.get(measure, measure)} divided by its {rt['words'][6:]} "
-                   f"({src}), times 1,000.")
+                   f"({src}), times {amounts.num(1000)}.")
         if rt.get("area") is not None:
             out.append(f"The {rt['rated']} rated {one}{'s' if rt['rated'] != 1 else ''} together: "
                        f"{fmt_value(rt['area'])} per {rt['words']}.")
@@ -385,10 +387,11 @@ def sentences(zf, measure, fmt_value):
         if zf.get("per_words"):
             word += f" per {zf['per_words']}"
         direction = "more" if r > 0 else "less"
-        out.append(f"Across {n} ZIPs, {strength(r)} between {lab} and {word} (r = {r:+.2f})" +
+        out.append(f"Across {n} ZIPs, {strength(r)} between {lab} and {word} (r = {amounts.marks(f'{r:+.2f}')})" +
                    (f": ZIPs with a higher {lab} had {direction} {word}." if abs(r) >= 0.2 else "."))
         if zf.get("r_per_homes") is not None:
-            out.append(f"Per 1,000 homes, which takes out each ZIP's size: r = {zf['r_per_homes']:+.2f}.")
+            out.append(f"Per {Z.base_words('homes')}, which takes out each ZIP's size: "
+                       f"r = {amounts.marks('%+.2f' % zf['r_per_homes'])}.")
         out.append("A link between ZIPs isn't a cause, and each ZIP counts once whatever its size.")
     if zf.get("profile") and view != "rate":
         p = zf["profile"][0]
@@ -424,8 +427,8 @@ def fmt_value(v, measure):
         return "—"
     v = float(v)
     if measure in ("revenue", "avg_job"):
-        return f"${v:,.0f}"
-    return f"{v:,.1f}" if abs(v) < 100 and v != int(v) else f"{v:,.0f}"
+        return amounts.whole(v)
+    return amounts.marks(f"{v:,.1f}" if abs(v) < 100 and v != int(v) else f"{v:,.0f}")
 
 
 def caption(zf, result, measure, template=""):
@@ -436,7 +439,7 @@ def caption(zf, result, measure, template=""):
     view = zf.get("view")
     if view == "rate" and zf.get("rate", {}).get("none_rated"):
         return ("Nothing to rate: none of these jobs' ZIPs has Census figures and at least "
-                f"{Z.MIN_HOMES} homes. Ask without \"per 1,000 homes\" for the totals.")
+                f"{Z.MIN_HOMES} homes. Ask without \"per {Z.base_words('homes')}\" for the totals.")
     if view == "rate" and zf.get("rate"):
         top = [t for t in result.get("group_totals") or [] if t.get("value") is not None][:3]
         lead = (f"Highest per {zf['rate']['words']}: " + ", ".join(f"{t['group']} ({fv(t['value'])})" for t in top)
@@ -458,7 +461,7 @@ MIN_TERRITORY_HOMES = 10
 
 
 def apply_territory(spec, result, homes, kind_label):
-    """A chart by safety-site site or safety council: "per 1,000 homes" uses each territory's own homes (the
+    """A chart by community or district: "per 1,000 homes" uses each territory's own homes (the
     region address points inside it). The Census facts are by ZIP and don't apply here. Returns notes."""
     z = spec.get("zipfacts") if isinstance(spec.get("zipfacts"), dict) else None
     if not z or not isinstance(result, dict):
@@ -467,12 +470,12 @@ def apply_territory(spec, result, homes, kind_label):
     result["zipfacts"] = zf
     if z["view"] != "rate" or z.get("per") != "homes":
         zf["status"] = "not_this_chart"
-        return [f"By {kind_label}, only \"per 1,000 homes\" is available (the region's address points); the "
+        return [f"By {kind_label}, only \"per {Z.base_words('homes')}\" is available (the region's address points); the "
                 "Census facts are by ZIP."]
     if spec.get("measure") not in RATE_MEASURES:
         zf["status"] = "not_this_chart"
-        return ["A rate per 1,000 homes needs a total (revenue, jobs, customers, units)."]
-    zf["per"], zf["per_words"] = "homes", Z.BASES["homes"][1]
+        return [f"A rate per {Z.base_words('homes')} needs a total (revenue, jobs, customers, units)."]
+    zf["per"], zf["per_words"] = "homes", Z.base_words("homes")
     zf.update(by=kind_label, one="area", base_source="the region's address points")
     facts = {n: {"homes": h} for n, h in (homes or {}).items() if h}
     if not result.get("zips"):

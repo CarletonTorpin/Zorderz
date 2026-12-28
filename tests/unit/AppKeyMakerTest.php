@@ -15,7 +15,7 @@
  *     ready and shows the same key id; the same file on another site locks instead of reading; and with the file
  *     gone the site still answers (the require is guarded) and says the key was not read.
  *
- * Made-up keys only, made by the script itself on every run. Neutral data only.
+ * Made-up keys only, made by the script itself on every run.
  *
  * @package Zorderz\Tests
  */

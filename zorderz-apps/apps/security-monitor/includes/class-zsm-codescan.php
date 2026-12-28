@@ -78,7 +78,7 @@ class ZSM_Codescan {
 	/** A request guard: a nonce check, or a timing-safe token compare (the loopback workers' signed tokens). */
 	const NONCE_FUNCS      = array( 'check_admin_referer', 'check_ajax_referer', 'wp_verify_nonce', 'verify_nonce', 'hash_equals' );
 	/** A handler that calls only these changes nothing (a hard deny, a fresh nonce, a cron nudge). */
-	const HARMLESS_CALLS   = array( 'status_header', 'wp_send_json_error', 'wp_send_json_success', 'wp_send_json', 'wp_die', 'spawn_cron', 'wp_create_nonce', 'nocache_headers', 'is_user_logged_in', 'current_user_can', 'get_current_user_id', 'array', 'isset', 'empty', 'esc_html__', '__', 'wp_safe_redirect', 'wp_redirect', 'admin_url', 'home_url', 'site_url', 'add_query_arg' );
+	const HARMLESS_CALLS   = array( 'status_header', 'wp_send_json_error', 'wp_send_json_success', 'wp_send_json', 'wp_die', 'spawn_cron', 'wp_create_nonce', 'nocache_headers', 'is_user_logged_in', 'current_user_can', 'get_current_user_id', 'array', 'isset', 'empty', 'esc_html__', '__', 'wp_safe_redirect', 'wp_redirect', 'admin_url', 'home_url', 'site_url', 'add_query_arg', 'function_exists', 'get_option', 'get_user_meta' );
 	const SITE_URL_FUNCS   = array( 'admin_url', 'site_url', 'home_url', 'rest_url', 'includes_url', 'content_url', 'plugins_url', 'get_rest_url', 'network_site_url' );
 	const REMOTE_FUNCS     = array( 'wp_remote_get', 'wp_remote_post', 'wp_remote_request', 'wp_remote_head', 'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_request', 'download_url' );
 
@@ -420,6 +420,8 @@ class ZSM_Codescan {
 			// Only an unguarded body needs its calls, and only those that could resolve to our
 			// own code: not "$obj->x()" and not a PHP or WordPress core function.
 			'calls'     => ( $nonce || $harmless ) ? array() : array_values( array_filter( $calls, array( __CLASS__, 'resolvable' ) ) ),
+			// Something it calls is neither known to be harmless nor our own to look into.
+			'stray'     => (bool) array_filter( array_diff( $calls, self::HARMLESS_CALLS ), static function ( $c ) { return ! self::resolvable( $c ); } ),
 			'line'      => (int) $t[ $at ][2],
 			'_end'      => $end,
 		);
@@ -447,6 +449,9 @@ class ZSM_Codescan {
 	private static function guard_in( array $t, int $a, int $b ): bool {
 		for ( $k = $a; $k <= $b && $k < count( $t ); $k++ ) {
 			$f = self::fname( $t[ $k ] );
+			if ( 'call_user_func' === $f && '$nonce' === ( $t[ $k + 4 ][1] ?? '' ) && T_DOUBLE_COLON === ( $t[ $k + 3 ][0] ?? 0 ) ) {
+				$f = 'verify_nonce';   // a check kept in a class's own $nonce ("call_user_func( self::$nonce, … )"), so a test can stand in for it
+			}
 			if ( '' === $f || ! in_array( $f, self::NONCE_FUNCS, true ) || ! ( 0 === ( $t[ $k + 1 ][0] ?? -1 ) && '(' === ( $t[ $k + 1 ][1] ?? '' ) ) ) { continue; }
 			if ( in_array( $f, array( 'check_admin_referer', 'check_ajax_referer' ), true ) ) { return true; } // these die on failure by themselves
 			$p     = $t[ $k - 1 ] ?? array( 0, ';', 0 );
@@ -494,7 +499,7 @@ class ZSM_Codescan {
 				$h['line'] = (int) $info['line'];
 				$h['file'] = (string) $info['file'];
 			}
-			if ( ! empty( $info['harmless'] ) || self::info_reaches_nonce( $info, $index, 3 ) ) {
+			if ( self::info_harmless( $info, $index, 3 ) || self::info_reaches_nonce( $info, $index, 3 ) ) {
 				continue;
 			}
 			if ( ! empty( $info['token_cmp'] ) ) {
@@ -526,14 +531,17 @@ class ZSM_Codescan {
 			);
 		}
 		foreach ( $public as $comp => $rows ) {
-			$routes = array_values( array_unique( array_map( function ( $r ) { return $r['message']; }, $rows ) ) );
+			$routes = array_values( array_unique( array_map( function ( $r ) {
+				// a namespace kept in a constant cannot be read here: say where the route is made
+				return 0 === strpos( $r['message'], '//' ) ? ( '//' === $r['message'] ? '' : '…' . substr( $r['message'], 1 ) . ' ' ) . '(' . basename( $r['file'] ) . ':' . $r['line'] . ')' : $r['message'];
+			}, $rows ) ) );
 			sort( $routes );
 			$out[] = array(
 				'rule'      => 'rest-public',
 				'severity'  => 'info',
 				'file'      => $rows[0]['file'],
 				'line'      => $rows[0]['line'],
-				'message'   => sprintf( /* translators: 1: number of routes, 2: list of routes */ __( '%1$d REST route(s) anyone may call: %2$s. Check each returns nothing private.', 'zorderz' ), count( $routes ), implode( ', ', array_slice( $routes, 0, 12 ) ) . ( count( $routes ) > 12 ? ', …' : '' ) ),
+				'message'   => sprintf( /* translators: 1: number of routes, 2: list of routes */ __( 'REST routes anyone may call (%1$d): %2$s. Check each returns nothing private.', 'zorderz' ), count( $routes ), implode( ', ', array_slice( $routes, 0, 12 ) ) . ( count( $routes ) > 12 ? ', …' : '' ) ),
 				'sig'       => 'rest-public|' . sha1( implode( ',', $routes ) ),
 				'component' => $comp,
 			);
@@ -572,6 +580,17 @@ class ZSM_Codescan {
 			}
 		}
 		return false;
+	}
+
+	/** Does it change nothing: it calls only what is known to be harmless, and our own functions of which the same is true? */
+	private static function info_harmless( array $info, array $index, int $depth ): bool {
+		if ( ! empty( $info['harmless'] ) ) { return true; }
+		if ( $depth <= 0 || ! isset( $info['stray'] ) || $info['stray'] ) { return false; }
+		foreach ( (array) ( $info['calls'] ?? array() ) as $c ) {
+			if ( in_array( $c, self::HARMLESS_CALLS, true ) ) { continue; }
+			if ( ! isset( $index[ $c ] ) || ! self::info_harmless( $index[ $c ], $index, $depth - 1 ) ) { return false; }
+		}
+		return true;
 	}
 
 	/** register_rest_route( ns, route, args ): public / missing permission_callback. */
@@ -1020,7 +1039,7 @@ class ZSM_Codescan {
 		delete_option( self::STATE_OPT );
 		$last = array( 'at' => time(), 'files' => $n, 'findings' => count( $rows ), 'seconds' => time() - (int) $state['started'], 'skipped' => $skipped );
 		update_option( self::LAST_OPT, $last, false );
-		return array( 'status' => 'done', 'progress' => 1.0, 'message' => sprintf( /* translators: 1: files, 2: findings, 3: optional skipped note */ __( 'Your code was read: %1$d files, %2$d finding(s)%3$s.', 'zorderz' ), $n, count( $rows ), $skipped ? ', ' . sprintf( /* translators: %d: number of files */ __( '%d file(s) skipped (too big or too slow)', 'zorderz' ), count( $skipped ) ) : '' ), 'findings' => count( $rows ) );
+		return array( 'status' => 'done', 'progress' => 1.0, 'message' => sprintf( /* translators: 1: files, 2: findings, 3: optional skipped note */ __( 'Your code was read: files %1$d, findings %2$d%3$s.', 'zorderz' ), $n, count( $rows ), $skipped ? ', ' . sprintf( /* translators: %d: number of files */ __( 'files skipped as too big or too slow: %d', 'zorderz' ), count( $skipped ) ) : '' ), 'findings' => count( $rows ) );
 	}
 
 	/** Run the whole walk (WP-CLI, tests). */

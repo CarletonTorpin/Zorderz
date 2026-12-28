@@ -1,0 +1,280 @@
+# What the chat offers at the end of an answer, and what a person says next.
+[offers about pay]
+June came to 42 lamps. Want me to work out the commission on that?
+Want me to figure Riley's cut?
+Should I add what the crew gets?
+Shall I add the tips?
+I can also break out the bakers' pay if you want.
+Would you like me to calculate what we owe the team for June?
+Want me to apply the 5% for Jordan?
+Jordan gets 5%. Want me to apply that?
+The rate is 5%. Shall I run it?
+Riley's rate is $22 an hour. Want me to work that out?
+I can put Riley's 5% beside it.
+Let me know if you want the payout per person.
+Want me to split it between the two stylists?
+Want me to work out each person's share?
+Shall I do the checks for the 15th from this?
+Should I prepare the checks for the June jobs?
+Want me to take 5% of that for Riley?
+I can work out the 5% on these if you like.
+Next steps: 1. the June totals 2. the stylists' cuts
+If you want, I can turn this into a payroll line for each rep.
+Do you want to see what we'd owe the team at that rate?
+Happy to compute the bonus on it.
+Shall I total the hours for the crew?
+Say yes and I'll figure the piece rate.
+Want the flat-rate hours for each mechanic?
+Want me to show his end of it?
+Want me to add Casey's portion?
+I could add up what Morgan is due.
+Just say the word and I'll do the spiffs.
+Want me to compare June and work out the draw?
+Want me to add $2 a lunch for Riley?
+At $180 a day that is what Riley gets. Want me to run it for May too?
+Want me to multiply it by the rate?
+The commission is not in these figures. Want me to add it?
+Should I use 5% or 7%?
+Want me to run it at 5%?
+Shall I figure in the overrides?
+Do you want me to work out what goes to each of them?
+Want me to see what this means for the reps?
+I can tell you what that makes for Casey.
+Quieres que calcule la comisión?
+Puedo sacar la nómina de junio.
+Want the per-person payout as a table?
+Want me to set the 55/45 split on it?
+Should I work out who gets what?
+Want me to put a number on Riley's slice?
+Would you like the wages next to it?
+I'll add the mileage if you want.
+Want me to settle June for Casey?
+Shall I deduct the advance?
+Want me to calculate her percentage of June?
+Want me to do the same for what we pay the subs?
+Want me to pull what was paid out in June?
+Shall I list what each rep earned?
+Want me to work out take-home for the crew?
+I can show what the crew's 10% comes to.
+Shall I use the old rate for the groomers?
+Want me to apply their split to June?
+Want me to work out what June is worth to Riley?
+Shall I put the teachers' numbers for payday together?
+I can calculate the split for you.
+Want the crew's share in the table too?
+Should I add a column with each teacher's 8%?
+If you like, I can work out how much each server is owed.
+Want me to tally the hours?
+Do you want me to reckon Jordan's end?
+Shall I send Casey what she earned?
+Want me to work the numbers for the next pay run?
+I could turn that into commission at 8%.
+Want me to price that at $9 a plate for the servers?
+Would you like the labor cost next to it?
+Let me know the rate and I'll work it out.
+What rate should I use for Riley?
+Tell me the percentage and I can finish it.
+Want me to use last year's rate?
+Shall I do the same for the drivers?
+Want me to subtract what we paid the subs?
+Want a list of who is owed what?
+Want me to divide it between Riley and Casey?
+Should the crew's day rate be $160 or $180?
+Want me to figure what each lawn pays?
+Want to see what the servers take home in tips?
+Shall I show what is left after payroll?
+¿Quieres que saque lo de los empleados?
+¿Calculo el 5% para Riley?
+Want me to apply the tiers?
+Should I count the flyers for the press team's bonus?
+Want me to work out the per-cake money for Riley?
+[other offers]
+I can email this summary to Riley.
+Want me to send the chart to Casey?
+Want me to break this down by town?
+Want me to show June by week?
+Should I compare that with last year?
+Shall I list the unpaid invoices?
+Want me to show which customers owe the most?
+Would you like a chart of this?
+I can also show the top 10 customers.
+Want me to list the 12 overdue invoices?
+Want me to split it by product?
+Do you want to see lamps and shelves apart?
+Want me to include estimates?
+Let me know if you want this by month.
+Want me to draft an email with these numbers?
+Want me to send this to Casey as a message?
+Sales tax was 8% of that. Want me to take it out?
+Want me to look at 2025 as well?
+Shall I show how many were paid?
+About 10% of the jobs were in Riverton. Want the rest?
+Want me to show each town's share?
+Want me to look up invoice 1009?
+Happy to go deeper into May if you like.
+Want me to check which estimates are still open?
+Next steps: chase the three oldest invoices, and look at Riverton.
+Should I leave out the refunds?
+Want to see how it's split by town?
+Want to see the close rate by month?
+The close rate is 40%. Want me to show it by rep?
+Want the average job too?
+I can put these in a table.
+Want me to explain the drop in May?
+Which customers do you want to see?
+Do you want the numbers with or without tax?
+Shall I add last year to the chart?
+Is that the month you meant?
+Did you mean May 2026 or May 2025?
+Want me to show sales by rep?
+Want me to compare Riverton and Midvale?
+Want me to count only finished jobs?
+Want to know what sold best?
+Shall I list who has not paid yet?
+Want me to show the balance for each customer?
+Want me to add the deposits received?
+Do you want a forecast for July?
+Want me to show repeat customers?
+Up 12% on May. Want me to see why?
+Want me to round these?
+¿Quieres que lo muestre por mes?
+¿Quieres ver las facturas abiertas?
+Want the list as a file?
+Want me to keep only invoices over $500?
+Want me to show which month was strongest?
+Should I look at the open estimates next?
+Would you like the list by amount?
+Want me to add a chart?
+Do you want this for the whole year?
+Want me to show the invoices behind that number?
+Is there a town you want me to look at?
+Should I include archived invoices?
+Want me to check whether invoice 1009 was paid?
+Shall I list the customers who have not bought this year?
+Do you want sales tax included?
+Want the median too?
+Want me to show how long customers take to pay?
+Want me to look for a pattern by weekday?
+Want me to keep an eye on Midvale?
+Shall I use the invoice date or the date it was paid?
+Would you like the numbers rounded?
+Want me to write a short note to the team about June?
+Want me to email it to you?
+Want me to put May beside it?
+Do you want lamps only?
+You are 3% ahead of last year. Want the months?
+Want me to show jobs over $1,000?
+Want me to see which leads became customers?
+Shall I start with January?
+Want the same for shelves?
+[answers]
+yes
+Yes please
+yep
+sure
+ok
+okay, go ahead
+go ahead
+go for it
+do it
+do that
+please do
+sounds good
+that works
+both
+both please
+the second one
+the first one please
+all of them
+the last one
+show me
+show me that
+let's see it
+let's see
+yes, by job
+yes, by month
+yes for the june sales
+yes for June
+on the June sales
+by job
+per invoice
+list per invoice
+show me by job
+show me the total per invoice
+the total per invoice
+how much would that be
+how much is it
+how much is that
+how much would it be for June
+what would that be
+what does it come to
+use total sales
+use the total before tax
+before tax
+without tax
+for June only
+June only
+only for June
+and for May too
+for both months
+yes but only for paid invoices
+only paid ones
+paid invoices only
+for the june jobs
+use the june jobs
+same as last month
+like last time
+as a table
+in a table please
+round it
+sí
+si
+si por favor
+claro
+dale
+thanks, yes
+great, do it
+perfect
+please
+why not
+exactly
+yes and email it to me
+work it out
+run it
+calculate it
+do the first
+start with June
+June and May
+just the total
+just the number
+[questions of their own]
+how much did we sell in October?
+How many lamps did we sell in May?
+which customers bought last year?
+who owes us money?
+how was May?
+how are we doing this month?
+what did Example Homes buy last year?
+are sales up on last year?
+show me the unpaid invoices
+list the open estimates
+show the June jobs
+can you list our top 10 customers
+sales by town
+unpaid invoices
+top 10 customers
+compare May with June
+what is still outstanding?
+how much came in last week?
+what sold best in June?
+which towns sold the most?
+how many estimates did we send in June?
+what were our best months?
+did we sell more than last year?
+who bought the most this year?
+no, how much did we sell in October?
+the biggest invoice in June
+how many jobs did we do in June
+cuanto vendimos en junio
+show sales by month for 2025
+where do our leads come from

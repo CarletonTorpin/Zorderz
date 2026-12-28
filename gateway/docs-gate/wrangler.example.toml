@@ -1,0 +1,25 @@
+# Settings for Wrangler, Cloudflare's command-line tool. Copy this file to wrangler.toml beside it, then put in the
+# database id that  npx wrangler d1 create zdz-docs  printed. The Worker's, the database's and the bucket's names are yours
+# to choose; the two "binding" names are the ones the Worker looks for and stay as they are.
+name = "zdz-docs-gate"
+main = "zdz-docs-gate.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zdz-docs"
+database_id = "put the id here"
+
+# Only for a business that keeps the history of its billing system: a second database (npx wrangler d1 create zdz-history), its
+# own id, and the three lines without their "#". Never the id of the database above.
+#[[d1_databases]]
+#binding = "HISTORY"
+#database_name = "zdz-history"
+#database_id = "put the id of the second database here"
+
+[[r2_buckets]]
+binding = "DOCS"
+bucket_name = "zdz-docs"
+
+# GATE_SECRET is a secret, never written here:  npx wrangler secret bulk worker-secrets.json

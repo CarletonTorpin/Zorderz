@@ -100,7 +100,7 @@ class ZCH_Invoice_Doc {
 		self::$why = '';
 		$found     = array();
 		$no        = (string) $no;
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $no ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $no ) ) {
 			self::$why = 'bad_number';
 			return array();
 		}
@@ -174,7 +174,7 @@ class ZCH_Invoice_Doc {
 									self::t( is_string( $phone ) ? $phone : '', 40 ),
 									self::t( $a['street'] ?? '', 120 ),
 									self::t( $a['street2'] ?? '', 120 ),
-									self::t( trim( ( $a['city'] ?? '' ) . ( ( $a['city'] ?? '' ) !== '' && ( $a['province'] ?? '' ) !== '' ? ', ' : '' ) . self::state( $a['province'] ?? '' ) . '  ' . ( $a['postal_code'] ?? '' ) ), 120 ),
+									self::t( trim( ( $a['city'] ?? '' ) . ( ( $a['city'] ?? '' ) !== '' && ( $a['province'] ?? '' ) !== '' ? ', ' : '' ) . self::state( $a['province'] ?? '', $a['country'] ?? '' ) . '  ' . ( $a['postal_code'] ?? '' ) ), 120 ),
 									self::t( $a['country'] ?? '', 60 ),
 								),
 								'strlen'
@@ -239,16 +239,36 @@ class ZCH_Invoice_Doc {
 		return function_exists( 'mb_substr' ) ? mb_substr( $s, 0, $max ) : substr( $s, 0, $max );
 	}
 
-	/** A US state's full name, as the invoice prints it: the two letters. */
-	private static function state( $p ) {
-		static $map = array( 'Alabama' => 'AL', 'Alaska' => 'AK', 'Arizona' => 'AZ', 'Arkansas' => 'AR', 'California' => 'CA', 'Colorado' => 'CO', 'Connecticut' => 'CT', 'Delaware' => 'DE', 'District of Columbia' => 'DC', 'Florida' => 'FL', 'Georgia' => 'GA', 'Hawaii' => 'HI', 'Idaho' => 'ID', 'Illinois' => 'IL', 'Indiana' => 'IN', 'Iowa' => 'IA', 'Kansas' => 'KS', 'Kentucky' => 'KY', 'Louisiana' => 'LA', 'Maine' => 'ME', 'Maryland' => 'MD', 'Massachusetts' => 'MA', 'Michigan' => 'MI', 'Minnesota' => 'MN', 'Mississippi' => 'MS', 'Missouri' => 'MO', 'Montana' => 'MT', 'Nebraska' => 'NE', 'Nevada' => 'NV', 'New Hampshire' => 'NH', 'New Jersey' => 'NJ', 'New Mexico' => 'NM', 'New York' => 'NY', 'North Carolina' => 'NC', 'North Dakota' => 'ND', 'Ohio' => 'OH', 'Oklahoma' => 'OK', 'Oregon' => 'OR', 'Pennsylvania' => 'PA', 'Rhode Island' => 'RI', 'South Carolina' => 'SC', 'South Dakota' => 'SD', 'Tennessee' => 'TN', 'Texas' => 'TX', 'Utah' => 'UT', 'Vermont' => 'VT', 'Virginia' => 'VA', 'Washington' => 'WA', 'West Virginia' => 'WV', 'Wisconsin' => 'WI', 'Wyoming' => 'WY' );
+	/** A state of the United States written out, as the invoice prints it: the two letters. $country: '' = the business's own. */
+	private static function state( $p, $country = '' ) {
 		$p = trim( (string) $p );
+		if ( 'US' !== self::country_code( $country ) ) {
+			return $p;
+		}
+		static $map = array( 'Alabama' => 'AL', 'Alaska' => 'AK', 'Arizona' => 'AZ', 'Arkansas' => 'AR', 'California' => 'CA', 'Colorado' => 'CO', 'Connecticut' => 'CT', 'Delaware' => 'DE', 'District of Columbia' => 'DC', 'Florida' => 'FL', 'Georgia' => 'GA', 'Hawaii' => 'HI', 'Idaho' => 'ID', 'Illinois' => 'IL', 'Indiana' => 'IN', 'Iowa' => 'IA', 'Kansas' => 'KS', 'Kentucky' => 'KY', 'Louisiana' => 'LA', 'Maine' => 'ME', 'Maryland' => 'MD', 'Massachusetts' => 'MA', 'Michigan' => 'MI', 'Minnesota' => 'MN', 'Mississippi' => 'MS', 'Missouri' => 'MO', 'Montana' => 'MT', 'Nebraska' => 'NE', 'Nevada' => 'NV', 'New Hampshire' => 'NH', 'New Jersey' => 'NJ', 'New Mexico' => 'NM', 'New York' => 'NY', 'North Carolina' => 'NC', 'North Dakota' => 'ND', 'Ohio' => 'OH', 'Oklahoma' => 'OK', 'Oregon' => 'OR', 'Pennsylvania' => 'PA', 'Rhode Island' => 'RI', 'South Carolina' => 'SC', 'South Dakota' => 'SD', 'Tennessee' => 'TN', 'Texas' => 'TX', 'Utah' => 'UT', 'Vermont' => 'VT', 'Virginia' => 'VA', 'Washington' => 'WA', 'West Virginia' => 'WV', 'Wisconsin' => 'WI', 'Wyoming' => 'WY' );
 		foreach ( $map as $name => $code ) {
 			if ( 0 === strcasecmp( $p, $name ) ) {
 				return $code;
 			}
 		}
 		return $p;
+	}
+
+	/** A country as its two letters; '' = the business's own. One nobody knows keeps its name, so it is never taken for another. */
+	private static function country_code( $c ): string {
+		$c  = strtoupper( trim( (string) preg_replace( '/[.\s]+/', ' ', is_scalar( $c ) ? (string) $c : '' ) ) );
+		$us = array( 'US', 'USA', 'U S', 'U S A', 'UNITED STATES', 'UNITED STATES OF AMERICA' );
+		if ( ! class_exists( 'ZDZ_Business_Profile' ) ) {
+			return '' === $c || in_array( $c, $us, true ) ? 'US' : $c;
+		}
+		if ( '' === $c ) {
+			return (string) ZDZ_Business_Profile::country();
+		}
+		if ( in_array( $c, $us, true ) ) {
+			return 'US';
+		}
+		$code = (string) ZDZ_Business_Profile::country_code_from( $c );
+		return 'US' === $code ? $c : $code;                        // country_code_from() answers "US" for a name it does not know.
 	}
 
 	private static function money( $v ) {
@@ -272,7 +292,7 @@ class ZCH_Invoice_Doc {
 		$person = self::t( trim( ( $inv['fname'] ?? '' ) . ' ' . ( $inv['lname'] ?? '' ) ), 200 );
 		// "City, ST  ZIP", as the billing system prints it (a comma, then two spaces before the ZIP).
 		$city    = self::t( $inv['city'] ?? '', 120 );
-		$st      = self::state( self::t( $inv['province'] ?? '', 60 ) );
+		$st      = self::state( self::t( $inv['province'] ?? '', 60 ), $inv['country'] ?? '' );
 		$place   = trim( $city . ( '' !== $city && '' !== $st ? ', ' : ' ' ) . $st );
 		$code    = self::t( $inv['code'] ?? '', 20 );
 		$billed  = array_values(
@@ -287,8 +307,8 @@ class ZCH_Invoice_Doc {
 			)
 		);
 		$country = self::t( $inv['country'] ?? '', 60 );
-		if ( '' !== $country && ! preg_match( '/^(united states|usa?|us)$/i', $country ) ) {
-			$billed[] = $country;
+		if ( '' !== $country && self::country_code( $country ) !== self::country_code( '' ) ) {
+			$billed[] = $country;                                  // a customer abroad: the business's own country is not printed.
 		}
 
 		$lines = array();
@@ -316,8 +336,8 @@ class ZCH_Invoice_Doc {
 			);
 		}
 		$total    = self::money( $inv['amount'] ?? null );
-		$discount = self::money( $inv['discount_total'] ?? null );
-		$tax      = null !== $total ? round( $total - $sub + (float) $discount, 2 ) : null;
+		$discount = abs( (float) self::money( $inv['discount_total'] ?? null ) );   // said there as an amount below zero
+		$tax      = null !== $total ? round( $total - $sub + $discount, 2 ) : null;
 		if ( null !== $tax && abs( $tax ) < 0.005 ) {
 			$tax = 0.0;
 		}
@@ -326,14 +346,18 @@ class ZCH_Invoice_Doc {
 		if ( '' === $due && '' !== $issued && is_numeric( $inv['due_offset_days'] ?? null ) ) {
 			$due = gmdate( 'Y-m-d', strtotime( $issued . ' +' . (int) $inv['due_offset_days'] . ' days' ) );
 		}
-		$currency = self::t( is_array( $inv['amount'] ?? null ) ? ( $inv['amount']['code'] ?? 'USD' ) : ( $inv['currency_code'] ?? 'USD' ), 8 );
+		// The invoice's own currency; one that names none is in the business's.
+		$own      = class_exists( 'ZDZ_Business_Profile' ) ? strtoupper( trim( (string) ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) ) ) : 'USD';
+		$currency = strtoupper( self::t( ( is_array( $inv['amount'] ?? null ) ? ( $inv['amount']['code'] ?? '' ) : '' ) ?: ( $inv['currency_code'] ?? '' ), 8 ) );
+		$currency = '' !== $currency ? $currency : $own;
 		return array(
 			'number'    => self::t( $inv['invoice_number'] ?? '', 40 ),
 			'issued'    => $issued,
 			'due'       => $due,
 			'reference' => self::t( $inv['po_number'] ?? '', 200 ),
 			'status'    => self::t( $inv['v3_status'] ?? ( $inv['display_status'] ?? '' ), 40 ),
-			'currency'  => '' !== $currency ? $currency : 'USD',
+			'currency'  => $currency,
+			'sign'      => $currency !== $own && class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign_for( $currency ) : '', // '' = the business's own sign
 			'billed_to' => $billed,
 			'lines'     => $lines,
 			'totals'    => $money ? array(

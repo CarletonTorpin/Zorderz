@@ -37,14 +37,14 @@ def invoice_png(path):
     d.rectangle((70, 320, 1030, 370), fill=(225, 229, 234))
     for x, t in ((85, "Description"), (640, "Qty"), (740, "Unit"), (900, "Amount")):
         d.text((x, 334), t, font=font(BOLD, 20), fill=(34, 34, 34))
-    rows = (("Shelf bracket, steel, pack of 4", "4", "12.50", "50.00"), ("Cabinet hinge kit, satin", "1", "189.00", "189.00"))
+    rows = (("Shelf bracket, steel, pack of 4", "4", "12.50", "50.00"), ("Table lamp, brass", "1", "150.00", "150.00"))
     y = 392
     for desc, qty, unit, amt in rows:
         for x, t in ((85, desc), (650, qty), (740, unit), (900, amt)):
             d.text((x, y), t, font=font(SANS, 20), fill=(34, 34, 34))
         y += 50
     d.line((70, 500, 1030, 500), fill=(150, 150, 150), width=2)
-    for i, (label, val, bold) in enumerate((("Subtotal", "$239.00", False), ("Tax", "$18.52", False), ("Total", "$257.52", True))):
+    for i, (label, val, bold) in enumerate((("Subtotal", "$200.00", False), ("Tax", "$20.00", False), ("Total", "$220.00", True))):
         f = font(BOLD if bold else SANS, 22)
         d.text((740, 532 + i * 44), label, font=f, fill=(34, 34, 34))
         d.text((900, 532 + i * 44), val, font=f, fill=(34, 34, 34))
@@ -105,7 +105,7 @@ def note_photo_jpg(path):
     def draw(d):
         for i in range(13):
             d.line((30, 90 + i * 50, 870, 90 + i * 50), fill=(185, 200, 225), width=2)
-        lines = ("Riley Example - measure", "3 shelving units", "   front door 36 x 80 white", "2 cabinets (garage side)", "call back Thurs")
+        lines = ("Riley Example - order", "3 floor lamps", "1 table top 24 x 48 white", "2 benches", "deliver Thurs")
         for i, t in enumerate(lines):
             d.text((50, 50 + i * 100), t, font=font(HAND, 34), fill=(25, 35, 95))
     paper_photo(900, 700, draw, -4.0, 11).convert("RGB").save(path, quality=88)
@@ -143,13 +143,13 @@ def pdf_text(lines):
 
 def invoice_pdf(path):
     lines = (
-        (18, "Example Glass Co."),
+        (18, "Example Paper Co."),
         (12, "INVOICE EX-2002"),
         (12, "Date: 2026-10-20"),
         (12, ""),
         (12, "Description                     Qty   Unit     Amount"),
-        (12, "Tempered glass panel 24x36       2    95.00    190.00"),
-        (12, "Display shelf kit                3    44.00    132.00"),
+        (12, "Printer paper, box               2    95.00    190.00"),
+        (12, "Desk lamp                        3    44.00    132.00"),
         (12, "Delivery                         1    90.00     90.00"),
         (12, ""),
         (14, "Total $412.00"),

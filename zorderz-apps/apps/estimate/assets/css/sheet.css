@@ -1,0 +1,66 @@
+/*
+ * Zorderz Estimates - around the lines of an opened estimate or document (assets/js/sheet.js): the paper it is drawn on,
+ * where it stands, the customer, the photos of a paper signing. The theme's tokens only; a tint only with its paired ink.
+ */
+.zest-paper-head { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--sys-border, GrayText); }
+.zest-paper-to { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.zest-paper-facts, .zest-paper-sum { display: grid; grid-template-columns: auto auto; gap: 2px 12px; margin: 0; align-content: start; }
+.zest-paper-facts dt { color: var(--sys-text-sec, GrayText); }
+.zest-paper-facts dd, .zest-paper-sum dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.zest-paper-sum { justify-content: end; }
+.zest-paper-sum dt { text-align: right; }
+.zest-line-sum { font-weight: 600; font-variant-numeric: tabular-nums; }
+.zest-doc-line-nums { min-width: 5.5em; }
+.zest-sheet-body > div:empty { display: none; }
+.zest-sheet-body .zest-action-row { margin-top: 0; }
+.zest-lines-part, .zest-person { display: flex; flex-direction: column; gap: 10px; }
+.zest-person > div:empty { display: none; }
+.zest-sheet .zest-confirm label:not([class]) { display: block; }
+
+.zest-stand { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--sys-border-strong, GrayText); border-radius: 12px; }
+.zest-stand-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.zest-stand-says .zest-line-meta { color: inherit; }
+.zest-tick { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.zest-tick input { width: 22px; height: 22px; flex: none; accent-color: var(--sys-brand, Highlight); }
+.zest-btn[disabled] { opacity: .5; cursor: not-allowed; }
+.zest-said { padding: 8px 12px; border-radius: 10px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); opacity: 1; }
+.zest-said.is-error { background: var(--sys-tint-warning-bg, Canvas); color: var(--sys-tint-warning-fg, CanvasText); }
+
+.zest-message { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--sys-brand, Highlight); }
+.zest-original > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+.zest-thumb-btn { padding: 0; min-width: 44px; border: 0; background: none; }
+.zest-thumb-with { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.zest-photo { position: fixed; inset: 0; z-index: 100001; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; background: var(--sys-surface, Canvas); }
+.zest-photo img { max-width: 100%; max-height: calc(100% - 60px); object-fit: contain; }
+.zest-btn-link { display: inline-flex; align-items: center; text-decoration: none; }
+.zest-sale, .zest-sale-done { display: flex; flex-direction: column; gap: 8px; }
+.zest-sale-done:empty { display: none; }
+.zest-choice { display: flex; flex-direction: column; gap: 4px; }
+.zest-hidden-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.zest-upload:focus-within { outline: 2px solid var(--sys-brand, Highlight); outline-offset: 2px; }
+.zest-which { width: 100%; text-align: left; font: inherit; color: inherit; background: none; }
+.zest-which .zest-row-name, .zest-which .zest-row-sub { display: block; }
+
+/* the lists */
+.zest-confirm .zest-list { margin: 0 0 8px; padding-left: 1.2em; }
+.zest-list-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.zest-list-tools select { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.zest-row-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.zest-badge.is-missing { background: var(--sys-tint-warning-bg, Canvas); color: var(--sys-tint-warning-fg, CanvasText); }
+.zest-list-head { margin: 8px 0 0; font-weight: 600; color: var(--sys-text-sec, GrayText); }
+
+/* Sync and totals */
+.zest-sync { margin-top: 12px; border-top: 1px solid var(--sys-border, GrayText); }
+.zest-sync > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; color: var(--sys-text-sec, GrayText); }
+.zest-sync-sums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 10px; text-align: center; }
+.zest-sync-sums div { display: flex; flex-direction: column; }
+.zest-sync-sums dd { margin: 0; font-size: 1.4em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.zest-sync-sums dt { font-size: .85em; color: var(--sys-text-sec, GrayText); }
+
+/* The site's own email, as it would go. */
+.zest-letter { display: grid; gap: 8px; margin: 0 0 10px; padding: 12px; border: 1px solid var(--sys-border, #E2E8F0); border-radius: var(--ref-radius-md, 10px); }
+.zest-letter-row { display: grid; gap: 0 8px; }
+@media (min-width: 600px) { .zest-letter-row { grid-template-columns: 120px minmax(0, 1fr); } }
+.zest-letter-row .zest-label { margin: 0; }
+.zest-letter-row span:last-child { overflow-wrap: anywhere; }
+.zest-letter .zest-btn { justify-self: start; }

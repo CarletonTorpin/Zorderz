@@ -19,18 +19,24 @@
  * regenerated, and a `sequence` that advances on a significant revision only
  * (ZSCH_Identity). Every write appends to wp_zsch_change_log with its source.
  *
+ * BOOKED VISITS: an appointment made with Book (ZSCH_Booking) carries `visit_kind`
+ * ('install' or 'visit'), and a Privacy View account's own test visit carries
+ * `pv_test` (ZSCH_PV_Test): busy time to everyone but the account and its admin.
+ * Both are written by the server only; no request field reaches either.
+ *
  * RECURRENCE: a series is ONE row carrying a rule (`rrule`, `rdate`, `exdate`),
  * expanded on read (ZSCH_Series). Moving or cancelling one occurrence writes an
  * OVERRIDE row keyed by (series_uid, recurrence_id); the scoped writes live in
  * ZSCH_Series_Write. Every read-modify-write of a series' shared columns holds
  * the series lock (ZSCH_Series_Write::acquire()).
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zsch-time-ask.php';
 
 class ZSCH_Appointments {
 
@@ -173,6 +179,9 @@ class ZSCH_Appointments {
 	 * rule, so it is loaded when it MIGHT reach the window (it began before the
 	 * window ends and has not already finished) and expansion decides what
 	 * actually lands inside. See query() for the bound on `series_until_utc`.
+	 * The span is a difference of UNIX_TIMESTAMP()s and not a TIMESTAMPDIFF(),
+	 * which a site on SQLite cannot read; a clock change is inside the spare day,
+	 * and MySQL refuses a difference below zero of the bare ones.
 	 *
 	 * @param string $alias table alias with its dot (e.g. 'a.'), or '' for none.
 	 * @return string SQL fragment.
@@ -182,7 +191,7 @@ class ZSCH_Appointments {
 		return "( ( {$a}start_utc < %s AND {$a}end_utc > %s )"
 			. " OR ( {$a}rrule <> '' AND {$a}start_utc < %s"
 			. " AND ( {$a}series_until_utc IS NULL"
-			. " OR DATE_ADD( {$a}series_until_utc, INTERVAL ( GREATEST( TIMESTAMPDIFF( SECOND, {$a}start_utc, {$a}end_utc ), 0 ) + 86400 ) SECOND ) > %s ) ) )";
+			. " OR DATE_ADD( {$a}series_until_utc, INTERVAL ( GREATEST( CAST( UNIX_TIMESTAMP( {$a}end_utc ) AS SIGNED ) - CAST( UNIX_TIMESTAMP( {$a}start_utc ) AS SIGNED ), 0 ) + 86400 ) SECOND ) > %s ) ) )";
 	}
 
 	/**
@@ -207,6 +216,76 @@ class ZSCH_Appointments {
 	}
 
 	/**
+	 * Every occurrence that makes one of these PEOPLE busy in a window: owned by
+	 * them or with them on it, in any scope.
+	 *
+	 * This is free/busy, not visibility: a colleague's personal appointment the
+	 * asker may not see still makes that colleague busy. The caller passes on
+	 * TIMES only, never a title or a place.
+	 *
+	 * Read the way the calendar reads (window_where() and expand_window()), so a
+	 * moved occurrence is busy at its new time only, and a cancelled one not at
+	 * all. An override has its own participant list: somebody taken off one
+	 * occurrence is free then. Cancelled and free rows are left out.
+	 *
+	 * @param int[]  $user_ids
+	 * @param string $start_utc 'Y-m-d H:i:s'
+	 * @param string $end_utc
+	 * @param int    $exclude_id an appointment not to count (the one being moved)
+	 * @return array[] raw rows, occurrences expanded
+	 */
+	public static function busy_rows_for( array $user_ids, $start_utc, $end_utc, $exclude_id = 0 ) {
+		global $wpdb;
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $user_ids ) ) ) );
+		if ( empty( $ids ) ) {
+			return array();
+		}
+		$exclude_id = (int) $exclude_id;
+		$t          = self::table();
+		$pt         = $wpdb->prefix . 'zsch_participants';
+		$ph         = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$sql        = "SELECT * FROM {$t} WHERE deleted_at IS NULL AND id <> %d AND " . self::window_where()
+			. " AND ( owner_user_id IN ({$ph}) OR id IN ( SELECT appointment_id FROM {$pt} WHERE removed_at IS NULL AND user_id IN ({$ph}) ) )"
+			. ' ORDER BY start_utc ASC LIMIT 1000';
+		$params     = array_merge( array( $exclude_id, $end_utc, $start_utc, $end_utc, $start_utc ), $ids, $ids );
+		$rows       = $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- $t and $pt are $wpdb->prefix plus fixed names, window_where() is fixed SQL and $ph is a list of %d; every value is a placeholder
+		$rows       = is_array( $rows ) ? $rows : array();
+
+		if ( $exclude_id > 0 && $rows ) {
+			// A moved occurrence of the excluded series is the same appointment.
+			$ex     = self::get_raw( $exclude_id );
+			$ex_uid = $ex ? trim( (string) ( $ex['uid'] ?? '' ) ) : '';
+			if ( '' !== $ex_uid ) {
+				$rows = array_values( array_filter( $rows, static function ( $r ) use ( $ex_uid ) {
+					return (string) ( $r['series_uid'] ?? '' ) !== $ex_uid;
+				} ) );
+			}
+		}
+
+		$rows   = self::expand_window( $rows, $start_utc, $end_utc );
+		$others = array();
+		foreach ( $rows as $r ) {
+			if ( ! in_array( (int) $r['owner_user_id'], $ids, true ) ) {
+				$others[ (int) $r['id'] ] = true;
+			}
+		}
+		$on = ( $others && class_exists( 'ZSCH_Participants' ) ) ? ZSCH_Participants::map_for( array_keys( $others ) ) : array();
+
+		$out = array();
+		foreach ( $rows as $r ) {
+			if ( 'cancelled' === (string) ( $r['status'] ?? '' ) || 'free' === (string) ( $r['busy_status'] ?? '' ) ) {
+				continue;
+			}
+			$id = (int) $r['id'];
+			if ( isset( $others[ $id ] ) && ! array_intersect( $ids, $on[ $id ] ?? array() ) ) {
+				continue;   // an occurrence none of them is on any more
+			}
+			$out[] = $r;
+		}
+		return $out;
+	}
+
+	/**
 	 * Fetch events visible to $viewer within a UTC window.
 	 *
 	 * Visibility:
@@ -217,10 +296,19 @@ class ZSCH_Appointments {
 	 *
 	 * Series are expanded into the occurrences that fall inside the window.
 	 *
+	 * A test visit (ZSCH_PV_Test) is busy time to everyone but the two it is for:
+	 * `busy_only` is true on such a row, and it says nothing of what or where.
+	 *
 	 * @param int    $viewer_id
 	 * @param string $start_utc 'Y-m-d H:i:s'
 	 * @param string $end_utc
-	 * @param array  $args { scope: 'all'|'personal'|'shared', owner_id?:int }
+	 * @param array  $args { scope: 'all'|'personal'|'shared', owner_id?:int,
+	 *                       shown_to?:int  who the answer is shown to, when one
+	 *                                      person's calendar is read for another
+	 *                                      (test visits only; default the viewer),
+	 *                       rights?:bool   also answer per row `can_edit`,
+	 *                                      `test_visit`, and what the viewer may
+	 *                                      ask about its time (ZSCH_Time_Ask::parts()) }
 	 * @return array[] normalised rows
 	 */
 	public static function query( $viewer_id, $start_utc, $end_utc, array $args = array() ) {
@@ -228,6 +316,7 @@ class ZSCH_Appointments {
 		$viewer_id = (int) $viewer_id;
 		$scope     = $args['scope'] ?? 'all';
 		$t         = self::table();
+		$shown_to  = array_key_exists( 'shown_to', $args ) ? (int) $args['shown_to'] : $viewer_id;
 
 		$where  = array( 'deleted_at IS NULL' );
 		$params = array();
@@ -305,11 +394,45 @@ class ZSCH_Appointments {
 			? ZSCH_Participants::map_for( $ids )
 			: array();
 
+		$rights = ! empty( $args['rights'] );
+		$asked  = array();
+		if ( $rights && $rows ) {
+			ZSCH_Time_Ask::ahead( $ids, array_column( $rows, null, 'id' ), $part_map );
+			$asked = ZSCH_Time_Ask::open_for_many( $ids );
+		}
 		$out = array();
 		foreach ( $rows as $r ) {
-			$out[] = self::shape_row( $r, $part_map[ (int) $r['id'] ] ?? array() );
+			/* A TEST VISIT IS BUSY TIME TO EVERYONE BUT THE TWO. Decided from the
+			 * row's own mark, here, so the month, the REST list, the board, the
+			 * assistant's reads and the counts all get the same answer. */
+			$hides = self::test_hidden( $shown_to, $r );
+			if ( $hides && ! class_exists( 'ZSCH_PV_Test' ) ) {
+				continue;   // nothing to shape it with: left out rather than shown
+			}
+			$shaped = self::shape_row( $r, $part_map[ (int) $r['id'] ] ?? array() );
+			if ( $hides ) {
+				$shaped = ZSCH_PV_Test::busy_shape( $shaped );
+			} else {
+				$shaped['busy_only'] = false;
+				if ( $rights ) {
+					$shaped['can_edit']   = self::can_modify( $viewer_id, $r );
+					$shaped['test_visit'] = ! empty( $r['pv_test'] );
+					$shaped['time']       = ZSCH_Time_Ask::parts( $viewer_id, $r, $asked[ (int) $r['id'] ] ?? null );
+				}
+			}
+			$out[] = $shaped;
+		}
+		if ( $rights ) {
+			ZSCH_Time_Ask::done();
 		}
 		return $out;
+	}
+
+	/** Is this row a test visit that $viewer_id may not see as it is? Without ZSCH_PV_Test a marked row is nobody's. */
+	private static function test_hidden( $viewer_id, array $row ) {
+		return class_exists( 'ZSCH_PV_Test' )
+			? ZSCH_PV_Test::hides( (int) $viewer_id, $row )
+			: ! empty( $row['pv_test'] );
 	}
 
 	/**
@@ -326,11 +449,21 @@ class ZSCH_Appointments {
 	 *                         rides ONLY the fired zsch_appointment_created payload
 	 *                         (so a contributor born-links the appointment); this
 	 *                         model never resolves or trusts it itself.
+	 * @param array $server    set by the calling CODE only, never from a request or
+	 *                         an assistant's payload: visit_kind ('install' or
+	 *                         'visit': a booked visit), participant_user_ids (int[],
+	 *                         added before the created action fires; each only when
+	 *                         ZSCH_Participants::add() lets this actor add them).
 	 * @return array|WP_Error { success, id?, appointment?, error?, graph? }
 	 */
-	public static function create( $actor_id, array $data, array $origin = array() ) {
+	public static function create( $actor_id, array $data, array $origin = array(), array $server = array() ) {
 		global $wpdb;
 		$actor_id = (int) $actor_id;
+
+		/* THE TEST MARK, taken first and once: ZSCH_PV_Test::create() hands it over
+		 * for the length of its own call and to its actor only, so a create a hook
+		 * makes inside this one gets none. No field of $data is read for it. */
+		$pv_mark = class_exists( 'ZSCH_PV_Test' ) ? ZSCH_PV_Test::take_mark( $actor_id ) : 0;
 
 		if ( ! zsch_user_can_write( $actor_id ) ) {
 			return array( 'success' => false, 'error' => 'Read-only account cannot create events.' );
@@ -353,10 +486,12 @@ class ZSCH_Appointments {
 		}
 
 		$scope = ( ( $data['calendar_scope'] ?? 'personal' ) === 'shared' ) ? 'shared' : 'personal';
-		// Owner: personal events belong to the actor; shared events can name an
-		// owner (defaults to actor). Non-admins can only own their own.
+		/* Owner: a personal event belongs to the actor; a shared one may name an
+		 * owner (default the actor) when the actor may book for that person. The
+		 * owner's mailbox gets the copy, so a visit booked by the office for an
+		 * installer has to be the installer's (may_set_owner()). */
 		$owner_id = $actor_id;
-		if ( ! empty( $data['owner_id'] ) && self::viewer_is_admin( $actor_id ) ) {
+		if ( ! empty( $data['owner_id'] ) && self::may_set_owner( $actor_id, (int) $data['owner_id'], $scope ) ) {
 			$owner_id = (int) $data['owner_id'];
 		}
 
@@ -397,11 +532,12 @@ class ZSCH_Appointments {
 		}
 
 		/* The unique key is (owner_user_id, client_request_id) and the owner is only
-		 * resolved above, so re-check against the RESOLVED owner — an admin
-		 * creating on somebody else's behalf keys to that owner. */
+		 * resolved above, so re-check against the RESOLVED owner: somebody
+		 * creating on another person's behalf keys to that owner. Answered only
+		 * with an appointment this actor may see. */
 		if ( '' !== $request_id && $owner_id !== $actor_id ) {
 			$prior = self::find_by_request_id( $owner_id, $request_id );
-			if ( $prior ) {
+			if ( $prior && self::can_view( $actor_id, $prior ) ) {
 				return self::replay_result( $prior );
 			}
 		}
@@ -454,16 +590,24 @@ class ZSCH_Appointments {
 			'created_at'        => $now,
 			'updated_at'        => $now,
 		);
+		$kind = self::sanitize_visit_kind( $server['visit_kind'] ?? '' );
+		if ( '' !== $kind ) {
+			$row['visit_kind'] = $kind;
+		}
+		if ( $pv_mark > 0 ) {
+			$row['pv_test'] = $pv_mark;   // in the same insert, so no hook ever sees the visit unmarked
+		}
 
 		$ok = $wpdb->insert( self::table(), $row ); // phpcs:ignore
 		if ( ! $ok ) {
+			$why = (string) $wpdb->last_error; // now: the look at the tables below asks the database again, which clears it
 			/* THE RACE, RESOLVED BY THE DATABASE. Two concurrent creates carrying
 			 * the same key both got past the read above; one inserted, this one
 			 * holds a duplicate-key error. The caller asked for one appointment
 			 * and there is exactly one: return it. */
-			if ( '' !== $request_id && self::is_duplicate_key_error( $wpdb->last_error ) ) {
+			if ( '' !== $request_id && self::is_duplicate_key_error( $why ) ) {
 				$prior = self::find_by_request_id( $owner_id, $request_id );
-				if ( $prior ) {
+				if ( $prior && self::can_view( $actor_id, $prior ) ) {
 					return self::replay_result( $prior );
 				}
 			}
@@ -471,18 +615,18 @@ class ZSCH_Appointments {
 			// Self-heal a missing table or column (file-overwrite update), then retry once.
 			if ( function_exists( 'zsch_tables_exist' ) && ! zsch_tables_exist() ) {
 				self::migrate_once();
-				$ok = $wpdb->insert( self::table(), $row ); // phpcs:ignore
+				$ok  = $wpdb->insert( self::table(), $row ); // phpcs:ignore
+				$why = (string) $wpdb->last_error;
 			}
 			if ( ! $ok ) {
-				if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-					error_log( 'ZSCH_Appointments insert failed: ' . $wpdb->last_error );
-				}
-				return array( 'success' => false, 'error' => 'Could not save appointment. ' . ( $wpdb->last_error ? $wpdb->last_error : 'Please try again.' ) );
+				// What the database says is for whoever looks after the site, never for the person who books.
+				error_log( 'Zorderz Scheduler: an appointment could not be saved: ' . $why ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the site's own log is where this belongs
+				return array( 'success' => false, 'error' => __( 'The appointment could not be saved. Try again in a minute.', 'zorderz' ) );
 			}
 		}
 		$id = (int) $wpdb->insert_id;
 
-		// Push to Graph (owner's mailbox). Non-fatal on failure — local row stands.
+		// Push to Graph. Non-fatal on failure — local row stands.
 		$graph_result = self::push_create( $owner_id, array_merge( $row, array( 'id' => $id ) ) );
 
 		// The change log's first row for this event. `source` answers "did a
@@ -499,10 +643,16 @@ class ZSCH_Appointments {
 			) );
 		}
 
+		// Helpers are on the visit before anyone is told about it.
+		$helpers = array_values( array_diff( array_filter( array_map( 'intval', (array) ( $server['participant_user_ids'] ?? array() ) ) ), array( $owner_id ) ) );
+		if ( $helpers && class_exists( 'ZSCH_Participants' ) ) {
+			ZSCH_Participants::add( $actor_id, $id, $helpers );
+		}
+
 		// LIFECYCLE: announce the created appointment so a contributor can
 		// born-link it to its origin (a Project). The origin comes from the signed
 		// intake token via the REST layer — NEVER the request body.
-		self::fire_lifecycle( 'created', $id, $actor_id, $origin );
+		self::fire_lifecycle( 'created', $id, $actor_id, $origin, array( 'kind' => $kind, 'pv_test' => $pv_mark ) );
 
 		return array(
 			'success'     => true,
@@ -539,8 +689,9 @@ class ZSCH_Appointments {
 			if ( function_exists( 'zsch_tables_exist' ) && zsch_tables_exist() ) {
 				return false;   // a waiter: the winner already fixed it
 			}
-			// EVERY migration that owns a column this class writes belongs here.
-			foreach ( array( '1.0.0', '1.6.0', '1.9.0', '1.10.0' ) as $v ) {
+			// EVERY migration that owns a column this class writes belongs here; 1.12.0, because the step before
+			// it may make a table whose ids it then sets to be compared letter by letter.
+			foreach ( array( '1.0.0', '1.6.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', '1.13.0' ) as $v ) {
 				$file = ZSCH_PLUGIN_DIR . 'db/migrate-' . $v . '.php';
 				if ( ! file_exists( $file ) ) {
 					continue;
@@ -577,6 +728,17 @@ class ZSCH_Appointments {
 			return null;
 		}
 		return preg_match( '/^[A-Za-z0-9._:\-]+$/', $raw ) ? $raw : null;
+	}
+
+	/**
+	 * The kind of a booked visit, or '' for anything else. PURE. Core's two kinds;
+	 * their on-screen words are the business's (ZSCH_Visits).
+	 *
+	 * @param mixed $raw
+	 * @return string 'install' | 'visit' | ''
+	 */
+	public static function sanitize_visit_kind( $raw ) {
+		return in_array( $raw, array( 'install', 'visit' ), true ) ? $raw : '';
 	}
 
 	/**
@@ -760,6 +922,36 @@ class ZSCH_Appointments {
 	}
 
 	/**
+	 * An edit of "every one" made from ONE day of a series: `recurrence_id` is that day's original start, and the start and
+	 * end in $data are that day's. The series keeps its own first day and moves by as much, so the days before the one the
+	 * form was opened on stay on the calendar. Without `recurrence_id` the times are the row's own, as ever. PURE.
+	 */
+	public static function day_to_series( array $data, array $existing ) {
+		$rid = trim( (string) ( $data['recurrence_id'] ?? '' ) );
+		unset( $data['recurrence_id'] );
+		if ( '' === $rid || '' === trim( (string) ( $existing['rrule'] ?? '' ) ) ) {
+			return $data;
+		}
+		$first = ZSCH_Series::utc_to_local( (string) $existing['start_utc'], (string) $existing['time_zone'] );
+		$noon  = static function ( $local ) {
+			return preg_match( '/^\d{4}-\d{2}-\d{2}/', (string) $local, $m ) ? DateTime::createFromFormat( '!Y-m-d H', $m[0] . ' 12', new DateTimeZone( 'UTC' ) ) : false;
+		};
+		$a = $noon( $rid );
+		$b = $noon( $first );
+		if ( ! $a || ! $b ) {
+			return $data;
+		}
+		$days = (int) round( ( $b->getTimestamp() - $a->getTimestamp() ) / 86400 );
+		foreach ( array( 'start_local', 'end_local' ) as $k ) {
+			$d = isset( $data[ $k ] ) ? $noon( $data[ $k ] ) : false;
+			if ( $d ) {
+				$data[ $k ] = $d->modify( sprintf( '%+d days', $days ) )->format( 'Y-m-d' ) . substr( (string) $data[ $k ], 10 );
+			}
+		}
+		return $data;
+	}
+
+	/**
 	 * The body of update(), running with the series lock held when one applies.
 	 * $existing was read INSIDE the lock and must not be re-read behind it.
 	 *
@@ -772,7 +964,8 @@ class ZSCH_Appointments {
 	private static function update_locked( $actor_id, $id, array $data, array $existing ) {
 		global $wpdb;
 
-		$tz = self::sanitize_tz( $data['time_zone'] ?? $existing['time_zone'] );
+		$data = self::day_to_series( $data, $existing );
+		$tz   = self::sanitize_tz( $data['time_zone'] ?? $existing['time_zone'] );
 
 		$update = array( 'updated_at' => current_time( 'mysql', true ) );
 		if ( isset( $data['title'] ) )       { $update['title']    = sanitize_text_field( $data['title'] ); }
@@ -812,6 +1005,15 @@ class ZSCH_Appointments {
 					self::pretty_local( $start_check, $tz, $all_day )
 				),
 			);
+		}
+
+		/* THE TIME OF A VISIT SOMEBODY ELSE SET. Whoever it is for sees it and asks for another one
+		 * (ZSCH_Time_Ask). Asked here, below every road that changes an appointment, and only when the
+		 * time or the repeating would change: any other edit is saved as before. */
+		if ( ( (string) $start_check !== (string) $existing['start_utc'] || (string) $end_check !== (string) $existing['end_utc']
+				|| (int) $all_day !== (int) ! empty( $existing['is_all_day'] ) || self::repeats_otherwise( $data, $existing ) )
+			&& ZSCH_Time_Ask::must_ask( $actor_id, $existing ) ) {
+			return ZSCH_Time_Ask::refusal( $existing, false, (int) $actor_id );
 		}
 
 		// Keep `duration` in step with the bounds this write produces, so the two
@@ -914,6 +1116,11 @@ class ZSCH_Appointments {
 
 		try {
 			$wrote = $wpdb->update( self::table(), $update, array( 'id' => $id ) ); // phpcs:ignore
+			if ( false === $wrote && ! $rows_work ) {
+				// Never told as saved: a "yes" to another time would have moved nothing.
+				error_log( 'Zorderz Scheduler: an appointment could not be changed: ' . (string) $wpdb->last_error ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+				return array( 'success' => false, 'error' => __( 'The appointment could not be saved. Try again in a minute.', 'zorderz' ) );
+			}
 
 			$rekey = array( 'overrides_rekeyed' => 0, 'overrides_detached' => 0, 'overrides_retired' => 0, 'overrides_retimed' => 0, 'buried_rekeyed' => 0, 'failed' => 0 );
 			if ( $rows_work ) {
@@ -1019,6 +1226,9 @@ class ZSCH_Appointments {
 		}
 		if ( ! self::can_modify( (int) $actor_id, $existing ) ) {
 			return array( 'success' => false, 'error' => 'Not allowed.' );
+		}
+		if ( ZSCH_Time_Ask::must_ask( (int) $actor_id, $existing ) ) {
+			return ZSCH_Time_Ask::refusal( $existing, true, (int) $actor_id );   // whoever it is for asks to have it taken off
 		}
 
 		$lock = self::series_lock_for( $existing );
@@ -1217,7 +1427,13 @@ class ZSCH_Appointments {
 		if ( ! ZSCH_Graph::is_available() ) {
 			return array( 'skipped' => true );
 		}
+		if ( self::test_push_refused( $owner_id, $row ) ) {
+			return array( 'skipped' => true, 'reason' => 'test_visit' );
+		}
 		$mailbox = ZSCH_Graph::mailbox_for_user( $owner_id );
+		if ( '' === $mailbox ) {
+			return array( 'skipped' => true, 'reason' => 'no_mailbox' );
+		}
 		$pending = self::claim_pending_map( (int) $row['id'], $mailbox );
 
 		$res = ZSCH_Graph::create_event( $owner_id, $row );
@@ -1227,6 +1443,21 @@ class ZSCH_Appointments {
 			self::release_pending_map( $pending );
 		}
 		return $res;
+	}
+
+	/**
+	 * A test visit's copy lives in its owner's mailbox only while that person is
+	 * one of the two it is for. When an administrator has since chosen another
+	 * admin for the account (or nobody), nothing more is written there: the copy
+	 * stays as it last was until the visit is cancelled, which takes it back.
+	 * Read off the row the caller holds, so an ordinary push makes no extra read.
+	 */
+	private static function test_push_refused( $owner_id, array $row ) {
+		$pv = max( 0, (int) ( $row['pv_test'] ?? 0 ) );
+		if ( $pv <= 0 ) {
+			return false;
+		}
+		return ! class_exists( 'ZSCH_PV_Test' ) || ! in_array( (int) $owner_id, ZSCH_PV_Test::two( $pv ), true );
 	}
 
 	/**
@@ -1312,7 +1543,13 @@ class ZSCH_Appointments {
 		}
 		$map     = self::get_map( (int) $row['id'] );
 		$mailbox = ZSCH_Graph::mailbox_for_user( $owner_id );
+		if ( '' === $mailbox ) {
+			return array( 'skipped' => true, 'reason' => 'no_mailbox' );
+		}
 		if ( $map && '' !== $map['graph_event_id'] && ! self::is_pending_graph_id( $map['graph_event_id'] ) ) {
+			if ( self::test_push_refused( $owner_id, $row ) ) {
+				return array( 'skipped' => true, 'reason' => 'test_visit' );
+			}
 			/* Do not hand Outlook back a preview of its own description. If the
 			 * local body still hashes to what a pull wrote, no person has edited
 			 * it here and it is not ours to send. */
@@ -1391,11 +1628,8 @@ class ZSCH_Appointments {
 			if ( '' === $graph_id ) {
 				continue;
 			}
-			// INV-Loop: never re-ingest our OWN write-back copy. The owner's own
-			// calendar is also their conflict feed, so an unguarded copy makes its
-			// owner look busy against itself within 5 minutes. Belt (the write-back
-			// map) + braces (our stamp) live in ZSCH_Writeback, so the guard holds
-			// even while the write-back engine is OFF (it simply never matches yet).
+			// Never read our OWN copy of an appointment back in as an appointment of its
+			// own: a person may have their copies in the very mailbox this pull reads.
 			if ( class_exists( 'ZSCH_Writeback' ) && ZSCH_Writeback::is_own_writeback( $ev ) ) {
 				continue;
 			}
@@ -1445,6 +1679,37 @@ class ZSCH_Appointments {
 				continue;
 			}
 
+			/* A TEST VISIT'S COPY IN THE MAILBOX OF SOMEONE WHO IS NO LONGER ONE OF
+			 * THE TWO. What that person does to it in Outlook is not written back:
+			 * the visit stays as stored, and the two move or cancel it from its
+			 * Project. Logged once a day per visit and mailbox, numbers only, and
+			 * only when the copy differs. */
+			if ( $existing_id ) {
+				$test_row = self::get_raw( $existing_id );
+				if ( $test_row && self::test_hidden( (int) $owner_id, $test_row ) ) {
+					$differs = $cancelled || (string) $test_row['start_utc'] !== (string) $start_utc || (string) $test_row['end_utc'] !== (string) $end_utc;
+					$once    = 'zsch_pv_pull_' . (int) $existing_id . '_' . (int) $owner_id;
+					if ( $differs && class_exists( 'ZSCH_PV_Test' ) && ! get_transient( $once ) ) {
+						set_transient( $once, 1, DAY_IN_SECONDS );
+						ZSCH_PV_Test::log( ( $cancelled ? 'cancel' : 'change' ) . ' of test visit ' . (int) $existing_id
+							. ' in the mailbox of user ' . (int) $owner_id . ' not applied (no longer one of the two)' );
+					}
+					continue;
+				}
+				/* THE OWNER'S COPY, MOVED OR CANCELLED IN THEIR OWN MAILBOX. Where they must ask for
+				 * another time here, that is asking, too: the visit keeps its time, and whoever is in
+				 * charge reads what they would like (ZSCH_Time_Ask). */
+				if ( $test_row && (int) $test_row['owner_user_id'] === (int) $owner_id && empty( $test_row['deleted_at'] ) && ! self::graph_is_stale( $test_row, $ev )
+					&& ZSCH_Time_Ask::from_mailbox( (int) $owner_id, $test_row, $start_utc, $end_utc, $cancelled ) ) {
+					if ( ! $cancelled ) {
+						// Their mailbox shows the time that counts, until somebody says yes. It is written onto the copy as they left it.
+						self::touch_map_synced( $existing_id, (string) ( $ev['@odata.etag'] ?? '' ) );
+						self::push_update( (int) $owner_id, $test_row );
+					}
+					continue;
+				}
+			}
+
 			if ( $cancelled ) {
 				if ( $existing_id ) {
 					$wpdb->update( self::table(), array( 'deleted_at' => current_time( 'mysql', true ) ), array( 'id' => $existing_id ) ); // phpcs:ignore
@@ -1485,12 +1750,29 @@ class ZSCH_Appointments {
 
 			if ( $existing_id ) {
 				$before = self::get_raw( $existing_id );
+				$team   = self::is_team_visit( $before );
+				$fields = self::fields_from_mailbox( $fields, $team );
+				if ( $before && class_exists( 'ZSCH_Duration' ) && ( (string) $before['start_utc'] !== (string) $start_utc || (string) $before['end_utc'] !== (string) $end_utc ) ) {
+					$fields['duration'] = ZSCH_Duration::between_exact( $start_utc, $end_utc );
+				}
+				/* What is remembered of the notes: what Outlook has, so that it is not
+				 * sent back (body_is_ours()); null, nothing, where they were not read. */
+				$seen_body = $team ? null : self::body_fingerprint( $pulled_body );
+				$whole     = $before && ! $team && self::length( (string) ( $ev['bodyPreview'] ?? '' ) ) >= self::PREVIEW_FULL
+					&& self::is_beginning_of( $pulled_body, (string) $before['body'] );
+				if ( $whole ) {
+					/* The notes that are here, cut off on the way: they stay whole. What
+					 * somebody added in Outlook after that point is not seen here, so ours
+					 * go back only once they are changed here. */
+					unset( $fields['body'] );
+					$seen_body = self::body_fingerprint( (string) $before['body'] );
+				}
 
 				/* DO NOT APPLY A SNAPSHOT OLDER THAN THE ROW. A sweep that started
 				 * before somebody dragged an appointment here and finished after
 				 * would write the pre-drag state back over their change. */
 				if ( self::graph_is_stale( $before, $ev ) ) {
-					self::touch_map_synced( $existing_id, $ev['@odata.etag'] ?? '', self::body_fingerprint( $pulled_body ) );
+					self::touch_map_synced( $existing_id, $ev['@odata.etag'] ?? '', $whole ? null : $seen_body );
 					continue;
 				}
 				// Attribute it: the change log's `source` says this was the sync.
@@ -1510,7 +1792,7 @@ class ZSCH_Appointments {
 				}
 
 				$wpdb->update( self::table(), $fields, array( 'id' => $existing_id ) ); // phpcs:ignore
-				self::touch_map_synced( $existing_id, $ev['@odata.etag'] ?? '', self::body_fingerprint( $pulled_body ) );
+				self::touch_map_synced( $existing_id, $ev['@odata.etag'] ?? '', $seen_body );
 
 				/* Drift: an Outlook-side move refreshes the cached job date. Only
 				 * when the window actually moved — this runs every five minutes for
@@ -1578,6 +1860,58 @@ class ZSCH_Appointments {
 			}
 		}
 		return array( 'success' => true, 'seen' => $seen, 'deferred' => $deferred );
+	}
+
+	/** Is this a visit the team made here (a booked one, or any shared appointment)? A row that came from Outlook has nobody as its creator. */
+	private static function is_team_visit( $row ): bool {
+		return is_array( $row ) && (int) ( $row['created_by'] ?? 0 ) > 0
+			&& ( 'shared' === (string) ( $row['calendar_scope'] ?? '' ) || '' !== self::sanitize_visit_kind( (string) ( $row['visit_kind'] ?? '' ) ) );
+	}
+
+	/**
+	 * What a mailbox may change of an appointment that is here already. PURE.
+	 *
+	 * NEVER WHOSE IT IS, NOR WHO SEES IT: read as the mailbox's own event, a team
+	 * visit would turn private with the first sweep and be gone from everybody
+	 * else's calendar.
+	 *
+	 * Of a visit the team made here, Outlook holds a copy. It says when and where,
+	 * and that it is cancelled; the title, the notes and the rest stay as they were
+	 * made. The place stays too when the copy names none: whoever goes there
+	 * drives by it. An appointment that came from Outlook stays Outlook's in all
+	 * of them, and so does a private one.
+	 *
+	 * @param array $fields what the sweep would write into a new row.
+	 * @param bool  $team   is_team_visit() of the row that is there.
+	 */
+	private static function fields_from_mailbox( array $fields, bool $team ): array {
+		unset( $fields['owner_user_id'], $fields['calendar_scope'] );
+		if ( $team ) {
+			unset( $fields['title'], $fields['body'], $fields['busy_status'], $fields['status'] );
+			if ( '' === trim( (string) $fields['location'] ) ) {
+				unset( $fields['location'] );
+			}
+		}
+		return $fields;
+	}
+
+	/** Outlook sends the first 255 characters of the notes. As many as this were cut off there; fewer are all there is. */
+	const PREVIEW_FULL = 250;
+
+	/**
+	 * Is what Outlook sent the beginning of the notes that are here, and not all of them? PURE. Compared without line breaks
+	 * and doubled spaces, which the preview changes. The same text at the same length is no beginning: that is what an event
+	 * from Outlook has here, and the fingerprint of it has to be kept.
+	 */
+	private static function is_beginning_of( string $preview, string $notes ): bool {
+		$flat    = static function ( string $t ): string { return trim( (string) preg_replace( '/\s+/u', ' ', $t ) ); };
+		$preview = $flat( $preview );
+		$notes   = $flat( $notes );
+		return '' !== $preview && strlen( $notes ) > strlen( $preview ) && 0 === strpos( $notes, $preview );
+	}
+
+	private static function length( string $s ): int {
+		return function_exists( 'mb_strlen' ) ? mb_strlen( $s, 'UTF-8' ) : strlen( $s );
 	}
 
 	// ── map-table helpers ──────────────────────────────────────────
@@ -1706,6 +2040,19 @@ class ZSCH_Appointments {
 	}
 
 	/**
+	 * get_raw() for a whole list, in one read.
+	 *
+	 * @param int[] $ids
+	 * @return array<int,array> id => row
+	 */
+	public static function get_raw_many( array $ids ) {
+		global $wpdb;
+		$ids  = array_values( array_unique( array_filter( array_map( 'intval', $ids ) ) ) );
+		$rows = $ids ? $wpdb->get_results( 'SELECT * FROM ' . self::table() . ' WHERE id IN (' . implode( ',', $ids ) . ')', ARRAY_A ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL -- a fixed table name; whole numbers only
+		return array_column( is_array( $rows ) ? $rows : array(), null, 'id' );
+	}
+
+	/**
 	 * Compact external-conflict list for booking warnings (busy-only; no titles).
 	 *
 	 * @param array $conflicts rows from ZSCH_Sync::conflicts_for()
@@ -1730,7 +2077,7 @@ class ZSCH_Appointments {
 	 *
 	 * The row-level twin of query()'s visibility clause: shared to everybody,
 	 * personal to its owner (or an admin), and "…or I am on it" — which the
-	 * kiosk never gets (INV-Kiosk: a shared device is not a person). Seeing is
+	 * kiosk never gets (a shared device is not a person). Seeing is
 	 * not editing, so this is deliberately NOT can_modify().
 	 *
 	 * @param int   $viewer_id
@@ -1744,6 +2091,9 @@ class ZSCH_Appointments {
 		}
 		if ( ! empty( $row['deleted_at'] ) ) {
 			return false;
+		}
+		if ( self::test_hidden( $viewer_id, $row ) ) {
+			return false;   // a test visit: the two only (to anyone else it is busy time)
 		}
 		if ( 'shared' === (string) ( $row['calendar_scope'] ?? '' ) ) {
 			return true;
@@ -1763,12 +2113,34 @@ class ZSCH_Appointments {
 		return false;
 	}
 
+	/** Would this change make the appointment repeat otherwise: another rule, a day added, left out, or brought back, another clock its days are counted by? */
+	private static function repeats_otherwise( array $data, array $existing ) {
+		foreach ( array( 'rrule', 'rdate', 'exdate' ) as $k ) {
+			$to = $data[ $k ] ?? null;
+			if ( null !== $to && ( is_array( $to ) && $to ? true : trim( is_array( $to ) ? '' : (string) $to ) !== trim( (string) ( $existing[ $k ] ?? '' ) ) ) ) {
+				return true;
+			}
+		}
+		return ( '' !== trim( (string) ( $existing['rrule'] ?? '' ) ) || ! empty( $existing['is_all_day'] ) ) && isset( $data['time_zone'] )
+			&& self::sanitize_tz( $data['time_zone'] ) !== self::sanitize_tz( $existing['time_zone'] ?? '' );
+	}
+
 	/**
 	 * May this actor MODIFY this appointment? Public so Zjob_Appointment_Link
 	 * and ZSCH_Participants can double-gate through it via is_callable — the
 	 * estimate # / address land on a SHARED calendar, so a link or a
 	 * participant-add (a disclosure) must clear the same edit gate as an edit.
-	 * Read-only (kiosk) never passes; admins always; else owner or creator.
+	 *
+	 * In this order: read-only (kiosk) never passes; a test visit, only the two it
+	 * is for (asked before the administrator rule, which every other administrator
+	 * would pass); admins; the owner or the creator; and, for a BOOKED visit on
+	 * the shared calendar, whoever may book for its owner, so the office can move
+	 * the visit a colleague booked. A booked visit is known by `visit_kind`: the
+	 * owner's own meetings and other shared rows stay their owner's and creator's.
+	 * Last, whoever is in charge of the job a shared visit is for.
+	 *
+	 * That somebody may change a visit does not say that they set its time: whoever
+	 * it is for asks about a time somebody else set (ZSCH_Time_Ask::must_ask()).
 	 *
 	 * @param int   $actor_id
 	 * @param array $row  a raw appointment row (from get_raw()).
@@ -1778,12 +2150,55 @@ class ZSCH_Appointments {
 		if ( ! zsch_user_can_write( $actor_id ) ) {
 			return false;
 		}
+		if ( self::test_hidden( $actor_id, $row ) ) {
+			return false;
+		}
 		if ( self::viewer_is_admin( $actor_id ) ) {
 			return true;
 		}
 		// Owner can modify their own; shared events can be edited by their creator.
-		return (int) ( $row['owner_user_id'] ?? 0 ) === (int) $actor_id
-			|| (int) ( $row['created_by'] ?? 0 ) === (int) $actor_id;
+		if ( (int) ( $row['owner_user_id'] ?? 0 ) === (int) $actor_id
+			|| (int) ( $row['created_by'] ?? 0 ) === (int) $actor_id ) {
+			return true;
+		}
+		if ( 'shared' !== (string) ( $row['calendar_scope'] ?? '' ) ) {
+			return false;
+		}
+		if ( '' !== self::sanitize_visit_kind( (string) ( $row['visit_kind'] ?? '' ) )
+			&& class_exists( 'ZSCH_Booking' )
+			&& ZSCH_Booking::may_book_for( (int) $actor_id, (int) ( $row['owner_user_id'] ?? 0 ) ) ) {
+			return true;
+		}
+		/**
+		 * Is this person in charge of the job the visit is for? Whoever made a job, and the crew lead of whoever
+		 * does it, set the job's time, so the visit behind it is theirs to change, too. The Jobs app answers, for
+		 * its own visits only: a meeting stays its owner's and its maker's. Asked last, so of few rows.
+		 *
+		 * @param bool  $ok
+		 * @param array $row      the raw appointment row
+		 * @param int   $actor_id
+		 */
+		return true === apply_filters( 'zsch_may_change_visit', false, $row, (int) $actor_id );
+	}
+
+	/**
+	 * May $actor_id create an appointment owned by $owner_id? An admin, in any
+	 * scope; and, for a SHARED appointment only, anyone ZSCH_Booking says may book
+	 * for that person. A personal appointment is somebody's own calendar, and a
+	 * colleague does not write on it.
+	 *
+	 * @param int    $actor_id
+	 * @param int    $owner_id
+	 * @param string $scope
+	 * @return bool
+	 */
+	public static function may_set_owner( $actor_id, $owner_id, $scope = 'shared' ) {
+		if ( self::viewer_is_admin( (int) $actor_id ) ) {
+			return true;
+		}
+		return 'shared' === (string) $scope
+			&& class_exists( 'ZSCH_Booking' )
+			&& ZSCH_Booking::may_book_for( (int) $actor_id, (int) $owner_id );
 	}
 
 	/**
@@ -1802,12 +2217,17 @@ class ZSCH_Appointments {
 	 * ID (int) — on_created casts it and passes it to attach() as the viewer, so it
 	 * must be the real id, never a structure. NO money ever rides a payload.
 	 *
+	 * A created payload also says what the appointment is: `kind` ('install' or
+	 * 'visit' for a booked visit, '' for any other) and `pv_test` (the account's id
+	 * on a test visit, else 0).
+	 *
 	 * @param string $event  'created' | 'updated' | 'deleted'
 	 * @param int    $id      appointment id.
 	 * @param int    $actor   acting user id.
 	 * @param array  $origin  {ns, ref_id} from the token; empty otherwise.
+	 * @param array  $more    created only: { kind, pv_test }.
 	 */
-	private static function fire_lifecycle( $event, $id, $actor, array $origin = array() ) {
+	private static function fire_lifecycle( $event, $id, $actor, array $origin = array(), array $more = array() ) {
 		$id = (int) $id;
 		if ( $id <= 0 || ! function_exists( 'do_action' ) ) {
 			return;
@@ -1822,6 +2242,8 @@ class ZSCH_Appointments {
 			),
 		);
 		if ( 'created' === $event ) {
+			$payload['kind']    = (string) ( $more['kind'] ?? '' );
+			$payload['pv_test'] = max( 0, (int) ( $more['pv_test'] ?? 0 ) );
 			do_action( 'zsch_appointment_created', $payload );
 		} elseif ( 'updated' === $event ) {
 			do_action( 'zsch_appointment_updated', $id, $payload );
@@ -1873,7 +2295,9 @@ class ZSCH_Appointments {
 			'status'          => $row['status'],
 			'color'           => $row['color'],
 			'attendees'       => json_decode( (string) ( $row['attendees'] ?? '' ), true ) ?: array(),
-			// Real accounts on the event (owner excluded — never a participant row).
+			// 'install' or 'visit' for an appointment made with Book, '' for any other.
+			'kind'            => self::sanitize_visit_kind( (string) ( $row['visit_kind'] ?? '' ) ),
+			// Real accounts on the event.
 			'participant_ids' => array_values( array_map( 'intval', (array) $participant_ids ) ),
 			/* RECURRENCE.
 			 *
@@ -1893,6 +2317,8 @@ class ZSCH_Appointments {
 			'rdate'           => (string) ( $row['rdate'] ?? '' ),
 			'recurrence_id'   => (string) ( $row['recurrence_id'] ?? '' ),
 			'series_uid'      => (string) ( $row['_series_uid'] ?? $row['series_uid'] ?? '' ),
+			// The row the whole series is kept in: a day that was moved has a row of its own. 0 when there is none (any more).
+			'series_id'       => self::series_id( $row ),
 			'instance_key'    => (string) ( $row['_instance_key'] ?? '' ),
 			'is_instance'     => ! empty( $row['_is_instance'] ),
 			'is_override'     => ! empty( $row['_is_override'] ),
@@ -1900,6 +2326,19 @@ class ZSCH_Appointments {
 			// A master whose rule cannot be expanded is shown as itself, and says so.
 			'rule_broken'     => ! empty( $row['_rule_broken'] ),
 		);
+	}
+
+	/** The id of the series this row is a day of, its own id when it is the series, 0 when it is neither. */
+	private static function series_id( array $row ) {
+		if ( '' !== trim( (string) ( $row['rrule'] ?? '' ) ) ) {
+			return (int) $row['id'];
+		}
+		$uid = trim( (string) ( $row['series_uid'] ?? '' ) );
+		if ( '' === $uid ) {
+			return 0;
+		}
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table() . " WHERE uid = %s AND deleted_at IS NULL AND rrule <> '' LIMIT 1", $uid ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the table name is $wpdb->prefix plus a fixed name; the value is a placeholder
 	}
 
 	private static function iso( $mysql_utc ) {

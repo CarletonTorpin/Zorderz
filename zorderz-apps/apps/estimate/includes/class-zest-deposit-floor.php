@@ -23,7 +23,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class ZEST_Deposit_Floor {
 
 
-	const TALK = 'a about advance after agreement all also amount an and any approval approve approved are as ask asked asks at balance be before begin book booked booking by can card cash cent check collect collected complete completed completion confirm contract credit deposit deposits do down downpayment due each estimate final first for from front full get getting going half hold in initial install installation installed installing invoice is it its job lock material materials may minimum must need needed needs non nonrefundable now of on once or order ordered ordering orders our paid pay payable paying payment payments pct per percent place placed placement placing please plus pre prepayment price prior project refundable remainder remaining request requested require required requires reserve rest retainer schedule scheduled scheduling second secure shall sign signature signed signing so spot standard start started starting such terms thank thanks that the them then this time to today total up upfront upon us via we when will with work you your zelle';
+	const TALK = 'a about advance after agreement all also amount an and any approval approve approved are as ask asked asks at balance be before begin book booked booking by can card cash cent check collect collected complete completed completion confirm contract credit deposit deposits do down downpayment due each estimate final first for from front full get getting going half hold in initial install installation installed installing invoice is it its job lock material materials may minimum must need needed needs non nonrefundable now of on once or order ordered ordering orders our paid pay payable paying payment payments pct per percent place placed placement placing please plus pre prepayment price prior project refundable remainder remaining request requested require required requires reserve rest retainer schedule scheduled scheduling second secure shall sign signature signed signing so spot standard start started starting such terms thank thanks that the them then this time to today total up upfront upon us via we when will with work you your ach bank cheque online paypal transfer venmo wire zelle';
 
 	const CORE = '/\b(?:due|paid|pay|payable|paying|payments?|deposits?|balance|remaining|remainder|rest|terms|down|upfront|advance|signing|completion|retainer|prepayment|downpayment)\b/';
 
@@ -45,7 +45,7 @@ final class ZEST_Deposit_Floor {
 
 	/** The patterns are built once per word list (a changed list builds them again). */
 	private static function words_sig(): string {
-		return md5( implode( ',', ZEST_Deposit_Limit::words( 'product' ) ) . '|' . implode( ',', ZEST_Deposit_Limit::words( 'rate' ) ) );
+		return md5( ZEST_Deposit_Limit::things() . '|' . implode( ',', ZEST_Deposit_Limit::words( 'rate' ) ) );
 	}
 
 	/** The most a deposit may be on this pre-tax price, in cents (see ZEST_Deposit_Limit). */
@@ -81,6 +81,7 @@ final class ZEST_Deposit_Floor {
 		self::$talk = null;
 		$goods  = ZEST_Deposit_Limit::alt( array(), 'product' );   // what the business sells, by name
 		$rate   = ZEST_Deposit_Limit::alt( array(), 'rate' );      // its products' attributes measured in percent
+		$things = ZEST_Deposit_Limit::things();                     // the same, and what the catalog calls its items
 		$pct  = '\d{1,3}(?:\.\d+)?%';
 		$usd  = '\$\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?![\d,])';
 		$bare = '(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d{1,2})?(?![\d\/%]|[.,]\d|-\d)(?!\s*(?:series|mm\b|cm\b|in\b|inch|ft\b|"|x\b|model|sq\b|lbs?\b))';
@@ -126,7 +127,7 @@ final class ZEST_Deposit_Floor {
 			'disc'    => '/\b(?:save|saves|saving|savings|get|gets|take|takes|extra|additional|rebate|discount(?:ed|s)?|off|up\s+to|promo|promotion|sale|special|coupon|bonus|earn|reduce[sd]?|reduction|lower(?:s|ed)?|cuts?|block(?:s|ed|ing)?|raise[sd]?)\s*(?::|\bof\b|-)?\s*(?:an?\s+)?(?:extra\s+|additional\s+)?$/',
 
 			'discby'  => '/\b(?:(?:reduce[sd]?|lower(?:s|ed)?|cuts?|drop(?:s|ped)?|raise[sd]?|increase[sd]?|discount(?:s|ed)?|mark(?:s|ed)?\s+down)(?:\s+[\w-]+){0,3}|save[sd]?(?:\s+on(?:\s+[\w-]+){0,3})?|off|up\s+to)\s+by\s*(?::|\bof\b|-)?\s*(?:an?\s+)?(?:extra\s+|additional\s+)?$/',
-			'notpct'  => '/^\s*(?:off|discount|fee|surcharge|processing|card|credit|tax|interest|apr|finance|open\b|block\b|uv|visibility|privacy|' . $rate . '|more|less|of\s+(?:the\s+)?(?:light|heat|sun|uv|glare|windows?|gates?|doors?|time|' . $goods . '))/',
+			'notpct'  => '/^\s*(?:off|discount|fee|surcharge|processing|card|credit|tax|interest|apr|finance|cotton|wool|silk|recycled|organic|natural|pure|efficien\w*|' . $rate . '|more|less|of\s+(?:the\s+)?(?:' . $rate . '|time|' . $things . '))/',
 			'notusd'  => '/\b(?:total|balance|remaining|remainder|final|price|subtotal|amount\s+due|estimate|invoice|value|cost|fee|tax|discount|off|save|saves|savings|retail|msrp|list)\s*(?:of|is|:|=|-)?\s*$/',
 
 			'record'  => '/\b(?:received|rec\'?d|credited|applied\s+to|on\s+file|thanks?(?:\s+you)?\s+for\s+(?:your\s+|the\s+)?(?:\$[\d,.]+\s+)?(?:deposit|payment)|(?:was|were|has\s+been|have\s+been|already)\s+paid|paid\s+in\s+full|check\s*(?:#|no\.?|number)\s*\d|cheque|ck\s*#\s*\d|refunded)\b'
@@ -138,6 +139,7 @@ final class ZEST_Deposit_Floor {
 	}
 
 	private static function norm( string $s ): string {
+		$s = ZEST_Deposit_Limit::readable( $s );   // before anything else: a sign in letters is told by its case
 		$s = str_replace(
 			array( "\xC2\xA0", "\xE2\x80\xAF", "\xE2\x80\x89", "\xEF\xBC\x85", "\xE2\x80\x93", "\xE2\x80\x94", "\xE2\x88\x92", "\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9C", "\xE2\x80\x9D" ),
 			array( ' ', ' ', ' ', '%', '-', '-', '-', "'", "'", '"', '"' ),
@@ -271,7 +273,7 @@ final class ZEST_Deposit_Floor {
 				}
 			}
 		}
-		if ( preg_match( '/\bhalf\b(?!\s*(?:-?\s*off|-?\s*price|the\s+(?:windows?|doors?|price|' . ZEST_Deposit_Limit::alt( array(), 'product' ) . ')))/', $n ) ) {
+		if ( preg_match( '/\bhalf\b(?!\s*(?:-?\s*off|-?\s*price|the\s+(?:price|' . ZEST_Deposit_Limit::things() . ')))/', $n ) ) {
 			$out[] = array( 50.0, 0 );
 		}
 		if ( preg_match_all( '/\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/', $n, $m, PREG_OFFSET_CAPTURE ) ) {
@@ -439,7 +441,7 @@ final class ZEST_Deposit_Floor {
 		$masked = $text;
 		if ( preg_match_all( ZEST_Deposit_Limit::own_re(), $text, $m, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $m[0] as $k => $hit ) {
-				list( $is, $why ) = self::over( 0.0, self::cents_of( $m[1][ $k ][0] ), $pretax_cents );
+				list( $is, $why ) = self::over( 0.0, ZEST_Deposit_Limit::figure_cents( $m[1][ $k ][0] ), $pretax_cents );
 				if ( $is ) {
 					$out[] = array( 'start' => $hit[1], 'length' => strlen( $hit[0] ), 'clause' => $hit[0], 'why' => $why,
 						'sure' => true, 'whole' => true, 'own' => true, 'cut' => null, 'taken' => $hit[0] );

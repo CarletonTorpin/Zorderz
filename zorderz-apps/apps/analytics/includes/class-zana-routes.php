@@ -4,6 +4,8 @@
  * answer before anyone reads it.
  *
  * before_model(): a narrow question one app answers is answered by that app, and the model is never asked:
+ *   first: "desk lamp price for 3"         ZANA_Price_Route (the published price book, the price and the math)
+ *          "how many … did we sell in …"   ZANA_Count_Route (the counting verb, the period kept, what it counts by said)
  *   0. "reply to #1"                       ZANA_Mail_Reply_Route: the one exception, where a model does read one email
  *                                           (the person's own, picked by them, handed over by the inbox app) to draft
  *                                           its answer; decided first, by rule
@@ -11,8 +13,16 @@
  *   2. "how many hours did I work…"        ZANA_Hours_Route (hours.lookup)
  *   3. "plan 3 routes near … for …"        ZANA_Plan_Routes (opens the Route Planner)
  *   4. "who can … ?"                       ZANA_App_Reads (roles.who_can)
+ *      "where does the job on … stand?"     ZANA_Project_Route (jobs.project_lookup)
  *   5. "what sizes of <item> have we measured?"  ZANA_Measurements (the measurement notes the ledger keeps)
- *   6. a question about the person's mail   ZANA_Mail_Route (the inbox app); when the inbox cannot answer, the person
+ *   6. sales, estimates, money owed, leads   ZANA_Copy_First (the site's own copy of the billing system and the CRM), when
+ *                                           one of the ledger's readers takes the whole question
+ *      "what did we say last week about …?" ZANA_Chat_List (the person's own earlier chats, with links that open them)
+ *      "what is on invoice 1001?"           ZANA_Doc_Route (one document by its number), then what the apps answer in the
+ *                                           ask bar ("my open estimates")
+ *      "what do we have on file for …?"     ZANA_Customer_Block, only to ask "Did you mean …?" or "Which one?"; what is on
+ *                                           file is the model's to tell, from the records it hands over
+ *   7. a question about the person's mail   ZANA_Mail_Route (the inbox app); when the inbox cannot answer, the person
  *                                           is told so — a mail question is never answered by a model.
  *
  * extras(): the turn's additional instructions — "About you", the business's facts, the website pages, Charts, direct
@@ -34,8 +44,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZANA_Routes {
 
 	/**
-	 * A rule answer for this turn, or null (the model answers). { answer, kind, plan }. plan is the mail decision, which
-	 * extras() reads (an email to write, a declined mailbox).
+	 * A rule answer for this turn, or null (the model answers). { answer, kind, plan, instant? }. plan is the mail decision,
+	 * which extras() reads (an email to write, a declined mailbox); instant: the page says the answer was worked out from
+	 * the business's records with no Ai step (a price or a count that was given, never a refusal).
 	 */
 	public static function before_model( int $uid, string $message, array $history, array $ctx = array() ): array {
 		$shared = ! empty( $ctx['shared_device'] );
@@ -45,13 +56,38 @@ class ZANA_Routes {
 		if ( class_exists( 'ZANA_Charts_Tool' ) ) {
 			ZANA_Charts_Tool::reset();
 		}
+		if ( class_exists( 'ZANA_Count_Route' ) ) {
+			ZANA_Count_Route::reset();
+		}
 		$out = array( 'answer' => null, 'kind' => '', 'plan' => array() );
 		if ( $shared || $uid <= 0 ) {
 			return $out;
 		}
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid ) ) {
+			return array( 'answer' => ZANA_Agg_Lane::REFUSAL, 'kind' => 'access_level', 'plan' => array() );   // totals only: no app, mail or stored data answers it
+		}
 		$fence = ZANA_Markers::data_start();
 		if ( '' !== $fence && false !== strpos( $message, $fence ) ) {
 			return $out;   // a widget block shared into the chat is the model's to read
+		}
+
+		if ( ! empty( $ctx['files'] ) ) {
+			return array( 'plan' => self::beside_a_file( $uid, $message, $history, $ctx ) ) + $out;
+		}
+
+		// A short price question is answered from the price book: ahead of every other route, and never by a model.
+		if ( class_exists( 'ZANA_Price_Route' ) ) {
+			$a = ZANA_Price_Route::route( $uid, $message, $history );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'price', 'plan' => array(), 'instant' => ZANA_Price_Route::is_answer( $a ) );
+			}
+		}
+		// How many pieces were sold is counted by the counting verb; a question that asks more gets the count as data.
+		if ( class_exists( 'ZANA_Count_Route' ) ) {
+			$a = ZANA_Count_Route::route( $uid, $message, $history );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'piece_count', 'plan' => array(), 'instant' => ZANA_Count_Route::is_answer( $a ) );
+			}
 		}
 
 		// "reply to #1": one email of the person's own, answered as a draft. Ahead of every other route (the mailbox
@@ -79,10 +115,38 @@ class ZANA_Routes {
 		if ( is_array( $ar ) ) {
 			return array( 'answer' => (string) $ar['markdown'], 'kind' => 'app_read', 'plan' => array() );
 		}
+		if ( class_exists( 'ZANA_Project_Route' ) ) {
+			$a = ZANA_Project_Route::route( $uid, $message );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'project', 'plan' => array() );
+			}
+		}
 		if ( class_exists( 'ZANA_Measurements' ) ) {
 			$a = ZANA_Measurements::route( $uid, $message );
 			if ( null !== $a ) {
 				return array( 'answer' => $a, 'kind' => 'measurements', 'plan' => array() );
+			}
+		}
+		$cf = class_exists( 'ZANA_Copy_First' ) ? ZANA_Copy_First::route( $uid, $message ) : null;
+		if ( null !== $cf ) {
+			return array( 'answer' => $cf['answer'], 'kind' => $cf['kind'], 'plan' => array() );
+		}
+		if ( class_exists( 'ZANA_Chat_List' ) && empty( $ctx['privacy_view'] ) ) {
+			$a = ZANA_Chat_List::recall( $uid, $message, (int) ( $ctx['session_id'] ?? 0 ) );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'earlier_chats', 'plan' => array() );
+			}
+		}
+		if ( class_exists( 'ZANA_Doc_Route' ) ) {
+			$a = ZANA_Doc_Route::route( $uid, $message ) ?? ZANA_Doc_Route::quick( $uid, $message );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'document', 'plan' => array() );
+			}
+		}
+		if ( class_exists( 'ZANA_Customer_Block' ) ) {
+			$a = ZANA_Customer_Block::route( $uid, $message, $history );
+			if ( null !== $a ) {
+				return array( 'answer' => $a, 'kind' => 'which_customer', 'plan' => array() );
 			}
 		}
 
@@ -90,7 +154,7 @@ class ZANA_Routes {
 		if ( '' !== (string) ( $plan['mail'] ?? '' ) ) {
 			$a = ZANA_Mail_Route::answer( $plan, $uid, $message );
 			return array(
-				'answer' => null !== $a ? $a : ZANA_Mail_Guard::refusal(),
+				'answer' => null !== $a ? $a : ZANA_Mail_Route::unread(),
 				'kind'   => 'mail_' . $plan['mail'],
 				'plan'   => $plan,
 				'failed' => null === $a,
@@ -98,6 +162,11 @@ class ZANA_Routes {
 		}
 		$out['plan'] = $plan;
 		return $out;
+	}
+
+	/** A question about a file is the model's: only whether it asks for an email, or for no look at the mailbox, is read here. */
+	private static function beside_a_file( int $uid, string $message, array $history, array $ctx ): array {
+		return array_intersect_key( ZANA_Mail_Route::plan( $uid, $message, $history, $ctx ), array( 'email_task' => 1, 'declined' => 1 ) );
 	}
 
 	/** The turn's additional instructions (each a separate block; empty ones are left out). */
@@ -109,7 +178,7 @@ class ZANA_Routes {
 			}
 		};
 		$add( ZANA_User_Memory::prompt_block( $uid ) );
-		$add( class_exists( 'ZANA_Style_Memory' ) ? ZANA_Style_Memory::prompt_block( $uid ) : '' );   // how this administrator writes, by audience
+		$add( class_exists( 'ZANA_Style_Memory' ) ? ZANA_Style_Memory::prompt_block( $uid ) : '' );   // how this person writes, by audience
 		$tier = class_exists( 'ZDZ_Capabilities' ) ? ZDZ_Capabilities::tier_of( $uid ) : 'viewer';
 		$add( ZANA_Company_Facts::block( $tier ) );
 		$add( ZANA_Page_Nav::prompt_block() );
@@ -124,6 +193,7 @@ class ZANA_Routes {
 		}
 		if ( ! empty( $plan['email_task'] ) && empty( $flags['privacy_view'] ) ) {
 			$add( ZANA_Compose::draft_rules() );
+			$add( class_exists( 'ZANA_Writing_Voice' ) ? ZANA_Writing_Voice::chat_block() : '' );   // how the business's e-mails sound, when it wrote that
 			$add( self::cooldown_block( $message, $history ) );
 			$add( self::style_block( $uid, $message, $history ) );
 		}
@@ -179,8 +249,11 @@ class ZANA_Routes {
 		$text = ZANA_Charts_Tool::guard_admin_only_zones( $text );
 		$text = self::email_drafts_only_when_asked( $text, ! empty( $flags['email_task'] ) && empty( $flags['privacy_view'] ) );
 		if ( ! empty( $flags['privacy_view'] ) ) {
-			$text = (string) preg_replace( '/\[ZANA_DM_DRAFT:[^\]]*\]([\s\S]*?)\[\/ZANA_DM_DRAFT\]/', '$1', $text );   // no button that writes
+			$text = (string) preg_replace( '/\[(ZANA_DM_DRAFT|ZANA_POST_DRAFT):[^\]]*\]([\s\S]*?)\[\/\1\]/', '$2', $text );   // no button that writes
 		} else {
+			if ( class_exists( 'ZANA_Copy_Age' ) ) {
+				$text = ZANA_Copy_Age::in_drafts( $text, (string) ( $flags['data_text'] ?? '' ) );   // figures from an old copy leave the chat with their age
+			}
 			$text = ZANA_DM_Card::hold( $text, $uid, $session_id );
 		}
 		return (string) ZANA_Sealed::cut( $text );

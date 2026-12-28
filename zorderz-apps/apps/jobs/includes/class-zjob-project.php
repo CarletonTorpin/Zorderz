@@ -13,7 +13,7 @@
  *     `zdz_flow_derive_state` callback and applied ONLY through Zdz_Flow::transition() (via
  *     refresh_status()). There is NO status setter anywhere in this class. Project status is
  *     work_items.state, and Zdz_Flow::transition() is its sole writer.
- *   - human_code (PRJ-YYYY-NNNN) is DISPLAY-ONLY, minted from a tenant template, never parsed, never
+ *   - human_code (PRJ-YYYY-NNNN) is DISPLAY-ONLY, made from the business's template, never parsed, never
  *     a key. The sayable sequence comes from an atomic per-year counter option; real uniqueness is
  *     the work item's natural_key + the ref UNIQUE(system,entity,external_id). human_code is NOT a
  *     UNIQUE column, so a display collision is harmless (and no code='' poison is possible).
@@ -22,13 +22,9 @@
  *   - bookkeeping does not break the work: the audit-seam subscriber swallows its own exceptions
  *     ("placing a Job in a container is bookkeeping, and bookkeeping does not get to break the work").
  *
- * Ships EMPTY: it names no company/person/product/place/provider. It registers the GENERIC ref
- * namespaces ([CORE]); the provider-named ones (a billing provider's estimate/invoice, a CRM's lead)
- * are [IDENTITY] the connections pack adds through the SAME `zdz_work_item_ref_namespaces` filter. The
- * `project` flow definition is a [CORE] default (tenants may narrow the derivation). Nothing seeds on
- * activation.
- *
- * Promotion path: when Flow is promoted to a Core service, this facade moves beside it unchanged.
+ * It registers the ref namespaces every business has; a connector adds its own (a billing provider's
+ * estimate or invoice, a CRM's lead) on the same `zdz_work_item_ref_namespaces` filter. The `project`
+ * flow definition is a default a site may replace. Nothing is written on activation.
  *
  * @package Zorderz\Jobs
  */
@@ -53,23 +49,25 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		const STATES = array( 'open', 'active', 'waiting', 'completed', 'cancelled' );
 
 		/**
-		 * The Core-default human_code prefix. `PRJ` is a generic project label, not a company/person/
-		 * product/place/provider name; the full shape is [IDENTITY→document-conventions] and a tenant
-		 * may override the template via the `zdz_flow_human_code_template` filter.
+		 * What a Project's code starts with. A business changes it on the `zdz_project_code_prefix` filter,
+		 * and the whole shape on `zdz_flow_human_code_template`.
 		 */
 		const CODE_PREFIX_DEFAULT = 'PRJ';
 
 		/**
 		 * The GENERIC ref namespaces this container registers, as system => entity. The `entity`
 		 * disambiguates document numbers across systems so estimate #12 and invoice #12 never
-		 * collide. `job/handoff` is the container's own internal child-linkage namespace. Provider-
-		 * named namespaces (a billing provider's estimate/invoice, a CRM's lead) are NOT here — the
-		 * connections pack adds them through the same filter ([IDENTITY]).
+		 * collide. `job/handoff` is the container's own internal child-linkage namespace. `appointment`
+		 * is the visit that does the work, and the only one an install date is read from; `visit` is a
+		 * look at the job before it is sold (Zjob_Appointment_Link). Provider-
+		 * named namespaces (a billing provider's estimate/invoice, a CRM's lead) are NOT here — their
+		 * connector adds them through the same filter.
 		 */
 		const NAMESPACES = array(
 			'estimate'     => 'document',
 			'invoice'      => 'document',
 			'appointment'  => 'event',
+			'visit'        => 'event',
 			'cut'          => 'sheet',
 			'receipt'      => 'document',
 			'survey'       => 'response',
@@ -77,6 +75,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			'lead'         => 'record',
 			'job'          => 'handoff',
 			'repair'       => 'record',
+			'billing'      => 'estimate', // the billing system's own id of an estimate that is not here yet (ZJOB_Billing_Offers)
 		);
 
 		/**
@@ -115,8 +114,8 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		}
 
 		/**
-		 * Register the generic ref namespaces ([CORE]). Merges, never replaces, so the connections
-		 * pack can add its provider-named ([IDENTITY]) namespaces through the same filter.
+		 * Register the ref namespaces every business has. Merges, never replaces, so a connector can
+		 * add its own through the same filter.
 		 *
 		 * @param mixed $list the accumulating namespace list.
 		 * @return array
@@ -130,7 +129,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		}
 
 		/**
-		 * Register the [CORE]-default `project` flow definition.
+		 * Register the `project` flow definition, unless the site has one.
 		 *
 		 * The five states are the derived-status set; the five `to_*` transitions each carry a fixed
 		 * target and NO `from` (legal from any state), because refresh_status() applies the derivation
@@ -145,7 +144,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		public static function register_definition( $registry ): array {
 			$registry = is_array( $registry ) ? $registry : array();
 			if ( isset( $registry[ self::WORK_TYPE ] ) ) {
-				return $registry; // already declared (a tenant override wins).
+				return $registry; // already declared: the site's own wins.
 			}
 			$emit = array( array( 'type' => 'project.status.v1', 'visibility' => 'internal' ) );
 			$registry[ self::WORK_TYPE ] = array(
@@ -276,6 +275,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 *   created_by    (int)               the user who originated it (recorded as the genesis actor,
 		 *                                      giving the quote author the same REL_RELATED tie a Job gives).
 		 *   customer      (array)             optional display block passed through to evidence.
+		 *   project_id    (string)            the id a new one gets (ZJOB_Project_PV_Test::make(), which marks it first).
 		 *
 		 * @return string the project work_item id (ULID), or '' on invalid input / write failure.
 		 */
@@ -316,6 +316,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 				'actor'          => $actor,
 				'refs'           => $refs,
 				'reason'         => 'project ensured for ' . $system,
+				'id'             => (string) ( $args['project_id'] ?? '' ),
 			);
 			if ( isset( $args['customer'] ) && is_array( $args['customer'] ) ) {
 				$create_args['evidence'] = array( 'customer' => $args['customer'] );
@@ -379,6 +380,11 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			$item['participants'] = self::participant_ids( $project_id );
 			$item['customer']     = self::customer_block( $project_id );
 			$item['counts']       = self::counts_for( $project_id );
+			// The same three facts as plain text, for the server's own use: escape them wherever they are printed.
+			$facts                     = self::customer_facts( $project_id );
+			$item['customer_name']     = $facts['name'];
+			$item['customer_business'] = $facts['business'];
+			$item['customer_address']  = $facts['address'];
 			return $item;
 		}
 
@@ -508,72 +514,23 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 * With `confirmed` set, the Projects the viewer is confirmed on (a live row in ZJOB_Project_People,
 		 * any step) are listed too, as the detail gate lets them read those. Only for a list people read.
 		 *
+		 * With `only` given (a list of Project ids, which may be empty), nothing else is listed. With `mine` set, only what is
+		 * the viewer's own: they made it, made or work one of its jobs, or are confirmed on it; or it is one of `steps` (the
+		 * Projects they own an open step of, ZJOB_My_Next::step_project_ids()). Both narrow what the rules above allow and open
+		 * nothing.
+		 *
 		 * @param int   $viewer WP user id.
-		 * @param array $args   { status?: one of self::STATES, limit?: int, reading?: bool, confirmed?: bool }.
+		 * @param array $args   { status?: one of self::STATES, limit?: int, reading?: bool, confirmed?: bool, only?: string[], mine?: bool, steps?: string[] }.
 		 * @return array<int,array> work_item rows.
 		 */
 		public static function list_for( int $viewer, array $args = array() ): array {
 			global $wpdb;
-			if ( $viewer <= 0 || ! class_exists( 'ZJOB_Scope' ) || ! class_exists( 'Zdz_Flow_DB' ) || ! isset( $wpdb ) ) {
+			$rule = self::list_where( $viewer, $args );
+			if ( null === $rule ) {
 				return array();
 			}
-			$scope = ZJOB_Scope::for_actor( $viewer );
-
-			// SEE-NONE is a deny — zero rows, deliberately. NEVER fall through to see-all.
-			if ( $scope->is_none() ) {
-				return array();
-			}
-
-			$wi     = Zdz_Flow_DB::work_items();
-			$tenant = Zdz_Flow_DB::tenant_id();
-			$where  = array( 'wi.work_type = %s', 'wi.tenant_id = %d' );
-			$params = array( self::WORK_TYPE, $tenant );
-
-			$status = isset( $args['status'] ) ? sanitize_key( (string) $args['status'] ) : '';
-			if ( '' !== $status && in_array( $status, self::STATES, true ) ) {
-				$where[]  = 'wi.state = %s';
-				$params[] = $status;
-			}
-
-			$reads_all = ! empty( $args['reading'] ) && class_exists( 'Zjob_Project_Visibility' )
-				&& Zjob_Project_Visibility::sees_all_basic( $viewer );
-			if ( $scope->is_all() || $reads_all ) {
-				// SEE-ALL: add no ownership clause (the predicate would be NULL — we emit nothing).
-				$noop = true;
-				unset( $noop );
-			} else {
-				// SEE-SOME: apply the scope predicate IN SQL over the child jobs, plus a creator arm.
-				$uids = $scope->visible_user_ids();
-				if ( empty( $uids ) ) {
-					return array(); // a subset that references no ids is a deny, not a see-all.
-				}
-				$pred = $scope->sql_predicate(
-					array( 'created_by' => 'j.created_by', 'assignee' => 'j.assigned_user_id' )
-				);
-				if ( null === $pred ) {
-					return array(); // impossible in a subset, but fail-closed rather than widen.
-				}
-				$refs     = Zdz_Flow_DB::refs();
-				$tr       = Zdz_Flow_DB::transitions();
-				$jobs     = ZJOB_DB::table();
-				$uid_ph   = implode( ',', array_fill( 0, count( $uids ), '%d' ) );
-				$job_link = '( ( r.system = \'job\' AND r.entity = \'handoff\' AND j.id = CAST(r.external_id AS UNSIGNED) )'
-					. ' OR ( r.system = \'estimate\' AND r.entity = \'document\' AND j.estimate_id = CAST(r.external_id AS UNSIGNED) ) )';
-
-				$by_jobs = "wi.id IN ( SELECT r.work_item_id FROM {$refs} r JOIN {$jobs} j ON {$job_link} WHERE {$pred} )";
-				// The scope predicate inlines integer ids only (ZJOB_Scope guarantees), so it carries
-				// no bound params — safe to concatenate. The creator arm binds the same id set.
-				$by_creator = "wi.id IN ( SELECT t.work_item_id FROM {$tr} t WHERE t.sequence = 1 AND t.actor_kind = 'user' AND t.actor_id IN ({$uid_ph}) )";
-				$params     = array_merge( $params, $uids );
-				// The Projects the viewer is confirmed on, for a list people read (the detail's read gate agrees).
-				$by_people  = '';
-				if ( ! empty( $args['confirmed'] ) && class_exists( 'ZJOB_Project_People' ) && ZJOB_Project_People::ready() ) {
-					$by_people = ' OR wi.id IN ( SELECT pp.project_id FROM ' . ZJOB_Project_People::table() . ' pp WHERE pp.ended_at IS NULL AND pp.user_id = %d )';
-					$params[]  = $viewer;
-				}
-				$where[] = "( {$by_jobs} OR {$by_creator}{$by_people} )";
-			}
-
+			list( $cond, $params ) = $rule;
+			$wi    = Zdz_Flow_DB::work_items();
 			$limit = isset( $args['limit'] ) ? max( 1, min( 500, (int) $args['limit'] ) ) : 200;
 			$sort  = isset( $args['sort'] ) ? sanitize_key( (string) $args['sort'] ) : 'recent';
 
@@ -583,13 +540,131 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			if ( 'signal' === $sort && class_exists( 'Zjob_Project_Signal' ) ) {
 				$sig = Zjob_Project_Signal::table();
 				$sql = "SELECT wi.* FROM {$wi} wi LEFT JOIN {$sig} sig ON sig.project_id = wi.id WHERE "
-					. implode( ' AND ', $where )
+					. $cond
 					. ' ORDER BY COALESCE(sig.`signal`, 0) DESC, wi.created_at DESC LIMIT ' . $limit;
 			} else {
-				$sql = "SELECT wi.* FROM {$wi} wi WHERE " . implode( ' AND ', $where ) . ' ORDER BY wi.created_at DESC LIMIT ' . $limit;
+				$sql = "SELECT wi.* FROM {$wi} wi WHERE " . $cond . ' ORDER BY wi.created_at DESC LIMIT ' . $limit;
 			}
 			$rows = $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
 			return $rows ?: array();
+		}
+
+		/** Only what looks like a Project id, each once. @return string[] */
+		private static function ids_in( $list ): array {
+			return array_values( array_unique( array_filter( (array) $list, static function ( $id ) {
+				return is_string( $id ) && 1 === preg_match( '/\A[A-Za-z0-9_-]{1,64}\z/', $id );
+			} ) ) );
+		}
+
+		/** ' IN ( … )' with a placeholder for each id. */
+		private static function among( array $ids ): string {
+			return ' IN (' . implode( ',', array_fill( 0, count( $ids ), '%s' ) ) . ')';
+		}
+
+		/**
+		 * The rule of who is listed what, as a WHERE over the work items (alias `wi`) and its values: list_for()'s, for every
+		 * other question about the same Projects (how many, which page, which match some words). Null: nothing is listed.
+		 *
+		 * @param array $args list_for()'s, without sort and limit
+		 * @return array{0:string,1:array}|null
+		 */
+		public static function list_where( int $viewer, array $args = array() ): ?array {
+			global $wpdb;
+			if ( $viewer <= 0 || ! class_exists( 'ZJOB_Scope' ) || ! class_exists( 'Zdz_Flow_DB' ) || ! isset( $wpdb ) ) {
+				return null;
+			}
+			$scope = ZJOB_Scope::for_actor( $viewer );
+
+			// SEE-NONE is a deny — zero rows, deliberately. NEVER fall through to see-all.
+			if ( $scope->is_none() ) {
+				return null;
+			}
+
+			$where  = array( 'wi.work_type = %s', 'wi.tenant_id = %d' );
+			$params = array( self::WORK_TYPE, Zdz_Flow_DB::tenant_id() );
+
+			$status = isset( $args['status'] ) ? sanitize_key( (string) $args['status'] ) : '';
+			if ( '' !== $status && in_array( $status, self::STATES, true ) ) {
+				$where[]  = 'wi.state = %s';
+				$params[] = $status;
+			}
+
+			if ( isset( $args['only'] ) ) {
+				$only = self::ids_in( $args['only'] );
+				if ( ! $only ) {
+					return null;
+				}
+				$where[] = 'wi.id' . self::among( $only );
+				$params  = array_merge( $params, $only );
+			}
+
+			$people = class_exists( 'ZJOB_Project_People' ) && ZJOB_Project_People::ready() ? ZJOB_Project_People::table() : '';
+			if ( ! empty( $args['mine'] ) ) {
+				$arms   = array( self::with_jobs( 'j.created_by = ' . $viewer . ' OR j.assigned_user_id = ' . $viewer ), self::made_by( 1 ) );
+				$values = array( $viewer );
+				if ( '' !== $people ) {
+					$arms[]   = "wi.id IN ( SELECT pp.project_id FROM {$people} pp WHERE pp.ended_at IS NULL AND pp.user_id = %d )";
+					$values[] = $viewer;
+				}
+				$steps = self::ids_in( $args['steps'] ?? array() );
+				if ( $steps ) {
+					$arms[] = 'wi.id' . self::among( $steps );
+					$values = array_merge( $values, $steps );
+				}
+				$where[] = '( ' . implode( ' OR ', $arms ) . ' )';
+				$params  = array_merge( $params, $values );
+			}
+
+			$reads_all = ! empty( $args['reading'] ) && class_exists( 'Zjob_Project_Visibility' )
+				&& Zjob_Project_Visibility::sees_all_basic( $viewer );
+			if ( ! $scope->is_all() && ! $reads_all ) { // SEE-ALL adds no ownership clause
+				// SEE-SOME: apply the scope predicate IN SQL over the child jobs, plus a creator arm.
+				$uids = $scope->visible_user_ids();
+				if ( empty( $uids ) ) {
+					return null; // a subset that references no ids is a deny, not a see-all.
+				}
+				$pred = $scope->sql_predicate(
+					array( 'created_by' => 'j.created_by', 'assignee' => 'j.assigned_user_id' )
+				);
+				if ( null === $pred ) {
+					return null; // impossible in a subset, but fail-closed rather than widen.
+				}
+				// The scope predicate inlines integer ids only (ZJOB_Scope guarantees), so it carries
+				// no bound params — safe to concatenate. The creator arm binds the same id set.
+				$arms   = array( self::with_jobs( $pred ), self::made_by( count( $uids ) ) );
+				$params = array_merge( $params, $uids );
+				// The Projects the viewer is confirmed on, for a list people read (the detail's read gate agrees).
+				if ( ! empty( $args['confirmed'] ) && '' !== $people ) {
+					$arms[]   = "wi.id IN ( SELECT pp.project_id FROM {$people} pp WHERE pp.ended_at IS NULL AND pp.user_id = %d )";
+					$params[] = $viewer;
+				}
+				// ... and the Projects of their teams, where the business lets a team open them all.
+				$of_teams = ! empty( $args['confirmed'] ) && class_exists( 'ZJOB_Part_Teams' ) ? self::ids_in( ZJOB_Part_Teams::seen_ids( $viewer ) ) : array();
+				if ( $of_teams ) {
+					$arms[] = 'wi.id' . self::among( $of_teams );
+					$params = array_merge( $params, $of_teams );
+				}
+				$where[] = '( ' . implode( ' OR ', $arms ) . ' )';
+			}
+			// A test Project of a Privacy View account is the two's alone, whatever the rules above allow ('' when there is none).
+			return array( implode( ' AND ', $where ) . ( class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::sql( $viewer ) : '' ), $params );
+		}
+
+		/**
+		 * "The Project has a job that …", $pred being about the job `j`. Each way a job hangs on a Project is a question of its
+		 * own, asked from the job's side by the index on what a reference points at: with both in one join a long history of
+		 * jobs would be compared with every reference there is.
+		 */
+		private static function with_jobs( string $pred ): string {
+			$refs = Zdz_Flow_DB::refs();
+			$jobs = ZJOB_DB::table();
+			return "wi.id IN ( SELECT r.work_item_id FROM {$jobs} j JOIN {$refs} r ON r.`system` = 'job' AND r.entity = 'handoff' AND r.external_id = CONCAT( j.id, '' ) WHERE {$pred} )"
+				. " OR wi.id IN ( SELECT r.work_item_id FROM {$jobs} j JOIN {$refs} r ON r.`system` = 'estimate' AND r.entity = 'document' AND r.external_id = CONCAT( j.estimate_id, '' ) WHERE j.estimate_id > 0 AND ( {$pred} ) )";
+		}
+
+		/** "Somebody of these made the Project", with a %d for each of $n people. */
+		private static function made_by( int $n ): string {
+			return 'wi.id IN ( SELECT t.work_item_id FROM ' . Zdz_Flow_DB::transitions() . " t WHERE t.sequence = 1 AND t.actor_kind = 'user' AND t.actor_id IN (" . implode( ',', array_fill( 0, $n, '%d' ) ) . ') )';
 		}
 
 		/* ===================================================================
@@ -637,7 +712,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 				}
 				$estimate_id = (int) ( $job['estimate_id'] ?? 0 );
 				if ( $estimate_id <= 0 ) {
-					return; // B2 attaches estimate-linked jobs; other origins land in later units.
+					return; // only a job of an estimate gets a Project here
 				}
 				// ONE mint door: estimate-keyed minting always routes through ensure_for_estimate
 				// (advisory lock over the DB-resolved retreat + created_by carry), never a bare ensure().
@@ -660,7 +735,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 * door, an advisory lock OVER the DB-resolved retreat (the ref UNIQUE is
 		 * the real guarantee), a converging floor drained by a budgeted sweep,
 		 * and a ranking signal cached on its OWN clock. No external/CRM call ever
-		 * touches this path — crm_linked is a deferred, always-0 term.
+		 * touches this path.
 		 * =================================================================== */
 
 		/** Option holding the estimate id floor (id >= floor is a mint candidate forever). */
@@ -677,12 +752,15 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 * yield one Project; the loser adopts the winner's id). No sp_code is carried — a 4-letter
 		 * first name is not an initials code (the "DAVE" false-match), so created_by only.
 		 *
+		 * A test estimate of a Privacy View account gets no ordinary Project, which every administrator and the shop would
+		 * see: ZJOB_Project_PV_Test makes its test Project, or says why there is none now (the sweep asks again).
+		 *
 		 * @param int $estimate_id
-		 * @return string project id, or '' on invalid input / write failure.
+		 * @return string project id, or '' on invalid input / write failure / a test estimate.
 		 */
 		public static function ensure_for_estimate( int $estimate_id ): string {
 			$estimate_id = (int) $estimate_id;
-			if ( $estimate_id <= 0 ) {
+			if ( $estimate_id <= 0 || self::leaves_out( $estimate_id ) ) {
 				return '';
 			}
 			$entity = self::entity_for( 'estimate' );
@@ -691,10 +769,15 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			if ( class_exists( 'Zdz_Flow_Refs' ) ) {
 				$existing = Zdz_Flow_Refs::get( 'estimate', $entity, (string) $estimate_id );
 				if ( null !== $existing ) {
-					return (string) $existing;
+					return self::holds( (string) $existing, $estimate_id ) ? (string) $existing : '';
 				}
 			}
-			$created_by = self::estimate_created_by( $estimate_id );
+			$test = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::for_new_project( $estimate_id, $why ) : 0;
+			if ( $test < 0 ) {
+				ZJOB_Project_PV_Test::say_once( 'new-' . $estimate_id . $why, sprintf( 'Zorderz Jobs: no Project is made of test estimate row %d: %s.', $estimate_id, $why ) );
+				return '';
+			}
+			$created_by = $test > 0 ? $test : self::estimate_created_by( $estimate_id );
 
 			// Advisory lock over the mint window — a courtesy that reduces wasted inserts; the ref
 			// UNIQUE is what actually prevents a duplicate. Proceed even if the lock is unavailable.
@@ -705,8 +788,16 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 				if ( $held && class_exists( 'Zdz_Flow_Refs' ) ) {
 					$again = Zdz_Flow_Refs::get( 'estimate', $entity, (string) $estimate_id );
 					if ( null !== $again ) {
-						return (string) $again;
+						return self::holds( (string) $again, $estimate_id ) ? (string) $again : '';
 					}
+				}
+				if ( $test > 0 ) {
+					return ZJOB_Project_PV_Test::make( $estimate_id, $test );
+				}
+				// One made from the billing system's copy before its estimate was here has waited for it.
+				$waiting = class_exists( 'ZJOB_Billing_Offers' ) ? ZJOB_Billing_Offers::waiting_for( $estimate_id ) : '';
+				if ( '' !== $waiting && ZJOB_Project_Refs::put( $waiting, 'estimate', (string) $estimate_id ) ) {
+					return $waiting;
 				}
 				return self::ensure(
 					array(
@@ -720,6 +811,25 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 					self::mint_unlock( $lock );
 				}
 			}
+		}
+
+		/** Do this Project and this estimate belong together (ZJOB_Project_PV_Test::pair_ok())? */
+		private static function holds( string $project_id, int $estimate_id ): bool {
+			return ! class_exists( 'ZJOB_Project_PV_Test' ) || ZJOB_Project_PV_Test::pair_ok( $project_id, $estimate_id );
+		}
+
+		/** Has this app no part for test Projects that says it is ready? Then the Estimates app's test estimates are left alone here. */
+		private static function leaves_tests_out(): bool {
+			$ready = is_callable( array( 'ZJOB_Project_PV_Test', 'ready' ) ) && ZJOB_Project_PV_Test::ready();
+			return ! $ready && is_callable( array( 'ZEST_Privacy_View', 'may_be_test' ) );
+		}
+
+		/**
+		 * Is this a test estimate that neither a Project nor a job is made of (leaves_tests_out())? Yes also while it cannot
+		 * be told.
+		 */
+		public static function leaves_out( int $estimate_id ): bool {
+			return $estimate_id > 0 && self::leaves_tests_out() && ZEST_Privacy_View::may_be_test( array( 'id' => $estimate_id ) );
 		}
 
 		/**
@@ -750,7 +860,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 
 		/**
 		 * Seed the estimate floor ONCE: the id of the Nth-most-recent estimate at seed time. Every
-		 * estimate with id >= floor is a mint candidate FOREVER (the sweep converges over it); older
+		 * estimate with id >= floor is a mint candidate FOREVER (the sweep works through them); older
 		 * estimates are intentionally out of scope (a FLOOR, not an unbounded backfill). Idempotent.
 		 *
 		 * @return int the floor.
@@ -791,8 +901,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		/**
 		 * The mint-candidate estimate ids: id >= floor AND no project ref yet. Uses NOT EXISTS so an
 		 * already-minted estimate LEAVES the candidate set — the batch limit bounds CANDIDATES, not
-		 * scanned rows, so the sweep never starves behind a page of already-done estimates (the exact
-		 * starvation bug that froze Projects for six releases).
+		 * scanned rows, so the sweep never starves behind a page of already-done estimates.
 		 *
 		 * @param int $limit
 		 * @return int[] estimate ids needing a project.
@@ -808,13 +917,14 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			$refs  = Zdz_Flow_DB::refs();
 			$floor = self::estimate_floor();
 			$ent   = self::entity_for( 'estimate' );
+			$real  = is_callable( array( 'ZEST_Privacy_View', 'real_sql' ) ) ? ZEST_Privacy_View::real_sql( 'e.' ) : ''; // tests have a window of their own (ZJOB_Project_PV_Test::unminted()): one that waits is never in an ordinary one's way.
 			$ids   = $wpdb->get_col(
 				$wpdb->prepare(
-					"SELECT e.id FROM {$est} e
-					 WHERE e.id >= %d
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $est is the Estimates app's own table name, $real one of its two fixed texts.
+					"SELECT e.id FROM {$est} e WHERE e.id >= %d{$real}
 					   AND NOT EXISTS (
 					       SELECT 1 FROM {$refs} r
-					       WHERE r.`system` = 'estimate' AND r.entity = %s AND r.external_id = CAST(e.id AS CHAR)
+					       WHERE r.`system` = 'estimate' AND r.entity = %s AND r.external_id = CONCAT( e.id, '' )
 					   )
 					 ORDER BY e.id ASC
 					 LIMIT %d",
@@ -878,11 +988,10 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 * ------------------------------------------------------------------ */
 
 		/**
-		 * The [CORE]-default ranking weights ([IDENTITY→flows] tunable via `zdz_project_signal_weights`).
-		 * Each term ships its LABEL — a term with no label is a rank with no explanation. `weight` is
-		 * per-unit; `cap` bounds a count term's contribution; a boolean term has cap = weight. All int
-		 * (no injection, no overflow). `crm_linked` is DEFERRED: its runtime count is always 0 until a
-		 * budgeted CRM mirror exists — a CRM call must NEVER touch a compute/render path.
+		 * What puts a Project high in the list, and how much each thing weighs (a business sets its own on
+		 * `zdz_project_signal_weights`). Each term has its LABEL — a term with no label is a rank with no
+		 * explanation. `weight` is per-unit; `cap` bounds a count term's contribution; a boolean term has
+		 * cap = weight. All int (no injection, no overflow).
 		 *
 		 * @return array<string,array{weight:int,cap:int,label:string}>
 		 */
@@ -897,7 +1006,6 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 				'invoiced'        => array( 'weight' => 12, 'cap' => 12, 'label' => 'Invoiced' ),
 				'recent_activity' => array( 'weight' => 10, 'cap' => 10, 'label' => 'Touched recently' ),
 				'open_work'       => array( 'weight' => 8,  'cap' => 24, 'label' => 'Open work items' ),
-				'crm_linked'      => array( 'weight' => 8,  'cap' => 8,  'label' => 'Linked to CRM' ),
 				'has_customer'    => array( 'weight' => 6,  'cap' => 6,  'label' => 'Customer on file' ),
 				'photos'          => array( 'weight' => 3,  'cap' => 30, 'label' => 'Field photos on file' ),
 				'notes'           => array( 'weight' => 2,  'cap' => 12, 'label' => 'Notes on file' ),
@@ -908,7 +1016,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 
 		/**
 		 * COMPUTE (never write) the ranking signal: a sum of capped integer terms, each labeled.
-		 * Pure internal reads only — no external/CRM call (crm_linked contributes 0 here). Fail-safe:
+		 * Pure internal reads only — no external/CRM call. Fail-safe:
 		 * a missing subsystem contributes 0, never an error. Photos/notes are only counted when the
 		 * project has jobs (the common quote-only project stays cheap).
 		 *
@@ -933,7 +1041,6 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 				'invoiced'        => ! empty( $bill['invoiced'] ) ? 1 : 0,
 				'recent_activity' => self::touched_recently( $project_id ) ? 1 : 0,
 				'open_work'       => (int) $counts['open'],
-				'crm_linked'      => 0, // DEFERRED — no CRM call on a compute path.
 				'has_customer'    => self::has_customer_block( $project_id ) ? 1 : 0,
 				'photos'          => $has_work ? self::count_project_photos( $project_id ) : 0,
 				'notes'           => $has_work ? self::count_project_notes( $project_id ) : 0,
@@ -1003,9 +1110,9 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		}
 
 		/**
-		 * Map the billing/estimate enum for a JOB-LESS project (0 = Quoted, the honest unknown …
-		 * 6 = Invoiced). [IDENTITY→mappings] via `zdz_project_quoted_status_map`; Core ships a
-		 * neutral default. Reads the estimate's own row (internal join) — never a payment provider.
+		 * How far the estimate of a Project WITHOUT JOBS got (0 = Quoted, also when it is not known …
+		 * 6 = Invoiced), in the business's words on `zdz_project_quoted_status_map`. Reads the
+		 * estimate's own row (internal join) — never a payment provider.
 		 *
 		 * @param string $project_id
 		 * @return array{code:int,label:string}
@@ -1071,14 +1178,18 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 
 		/** Total confirmed photos across the project's child jobs. */
 		private static function count_project_photos( string $project_id ): int {
-			if ( ! class_exists( 'ZJOB_Photos' ) || ! method_exists( 'ZJOB_Photos', 'counts_for' ) ) {
-				return 0;
-			}
 			$jobs = self::jobs_for( $project_id );
-			if ( empty( $jobs ) ) {
-				return 0;
-			}
-			return (int) array_sum( ZJOB_Photos::counts_for( $jobs ) );
+			return empty( $jobs ) ? 0 : self::photos_on( $jobs );
+		}
+
+		/**
+		 * How many photos are on these jobs: the kept links (ZJOB_Media) or, while older photos are still being listed
+		 * there, what the finish photos and uploads say themselves, whichever is more.
+		 */
+		private static function photos_on( array $jobs ): int {
+			$kept = class_exists( 'ZJOB_Media' ) ? (int) array_sum( array_column( ZJOB_Media::counts_for( array_column( $jobs, 'id' ) ), 'confirmed' ) ) : 0;
+			$told = class_exists( 'ZJOB_Photos' ) && method_exists( 'ZJOB_Photos', 'counts_for' ) ? (int) array_sum( ZJOB_Photos::counts_for( $jobs ) ) : 0;
+			return max( $kept, $told );
 		}
 
 		/** The project's child job ids (ints). */
@@ -1133,10 +1244,132 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			foreach ( (array) Zdz_Flow_Refs::for( $project_id, 'estimate' ) as $r ) {
 				$ext = (int) ( $r['external_id'] ?? 0 );
 				if ( $ext > 0 ) {
-					return $ext;
+					return self::holds( $project_id, $ext ) ? $ext : 0; // what is not its own test's estimate is not read for it
 				}
 			}
 			return 0;
+		}
+
+		/** The words an estimate's row carries once the customer has said yes. */
+		const ACCEPTED = array( 'accepted', 'won', 'converted', 'approved' );
+
+		/**
+		 * Which estimates each of these Projects holds: [ project id => estimate row ids, the first recorded first ].
+		 * Null when it could not be read.
+		 *
+		 * @param string[] $project_ids
+		 */
+		public static function estimates_of( array $project_ids ): ?array {
+			global $wpdb;
+			$ids = self::ids_in( array_map( 'strval', $project_ids ) );
+			if ( ! $ids || ! class_exists( 'Zdz_Flow_DB' ) || ! class_exists( 'Zdz_Flow_Refs' ) ) {
+				return array();
+			}
+			$out = array();
+			foreach ( array_chunk( $ids, 200 ) as $part ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table; one %s per id.
+				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . Zdz_Flow_DB::refs() . " WHERE `system` = 'estimate' AND entity = 'document' AND work_item_id" . self::among( $part ), $part ), ARRAY_A );
+				if ( ! is_array( $rows ) || '' !== (string) ( $wpdb->last_error ?? '' ) ) {
+					return null;
+				}
+				foreach ( Zdz_Flow_Refs::in_recorded_order( $rows ) as $r ) {
+					if ( (int) $r['external_id'] > 0 ) {
+						$out[ (string) $r['work_item_id'] ][] = (int) $r['external_id'];
+					}
+				}
+			}
+			return $out;
+		}
+
+		/**
+		 * The rows of the estimates each of these Projects holds, the first recorded first: [ project id => row[] ], whole rows of
+		 * the Estimates app's table. A Project with none is not in the answer. Null when they could not be read.
+		 *
+		 * @param string[] $project_ids
+		 * @param string   $cols        the columns wanted, `id` among them; names in code, never from a request
+		 */
+		public static function estimate_rows( array $project_ids, string $cols = '*' ): ?array {
+			global $wpdb;
+			$of = self::estimates_of( $project_ids );
+			if ( ! $of ) {
+				return $of;
+			}
+			if ( ! isset( $wpdb ) || ! class_exists( 'ZEST_DB' ) || ! method_exists( 'ZEST_DB', 'estimates_table' ) ) {
+				return null;
+			}
+			$got = array();
+			foreach ( array_chunk( array_values( array_unique( array_merge( ...array_values( $of ) ) ) ), 300 ) as $part ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the Estimates app's own table name, columns named in code, and whole numbers only.
+				$rows = $wpdb->get_results( "SELECT {$cols} FROM " . ZEST_DB::estimates_table() . ' WHERE id IN (' . implode( ',', array_map( 'intval', $part ) ) . ')', ARRAY_A );
+				if ( ! is_array( $rows ) || '' !== (string) ( $wpdb->last_error ?? '' ) ) {
+					return null;
+				}
+				$got += array_column( $rows, null, 'id' );
+			}
+			$out = array();
+			foreach ( $of as $pid => $ids ) {
+				foreach ( $ids as $id ) {
+					if ( isset( $got[ $id ] ) && self::holds( (string) $pid, (int) $id ) ) {
+						$out[ (string) $pid ][] = $got[ $id ];
+					}
+				}
+			}
+			return $out;
+		}
+
+		/**
+		 * Where some estimates stand, by the one that got furthest: 'quoted', 'accepted', 'invoiced', '' for none. PURE.
+		 *
+		 * @param array $rows   whole rows of the Estimates app
+		 * @param bool  $signed the customer signed the agreement, online or on paper: that is a yes, whatever the estimate says
+		 * @param bool  $billed the billing system has an invoice for them: that too
+		 */
+		public static function quote_of( array $rows, bool $signed = false, bool $billed = false ): string {
+			$best = $rows ? 'quoted' : '';
+			foreach ( $rows as $r ) {
+				if ( (int) ( $r['converted_invoice_id'] ?? 0 ) > 0 || $billed ) {
+					return 'invoiced';
+				}
+				if ( $signed || in_array( strtolower( (string) ( $r['status'] ?? '' ) ), self::ACCEPTED, true ) ) {
+					$best = 'accepted';
+				}
+			}
+			return $best;
+		}
+
+		/**
+		 * quote_of() for each of these Projects, with what the billing copy and the customer's agreement say: [ project id =>
+		 * word ], '' for one that holds no estimate. One whose estimates cannot be read counts as a quote.
+		 *
+		 * @param string[] $project_ids
+		 * @return array<string,string>
+		 */
+		public static function quote_states( array $project_ids ): array {
+			$ids  = array_values( array_unique( array_filter( array_map( 'strval', $project_ids ), 'strlen' ) ) );
+			$rows = $ids ? self::estimate_rows( $ids ) : array();
+			$held = null === $rows ? (array) self::estimates_of( $ids ) : array();
+			$said = class_exists( 'ZJOB_Project_Marks' ) ? (array) ZJOB_Project_Marks::rows( $ids ) : array();
+			$bill = self::billing_facts( $ids );
+			$out  = array();
+			foreach ( $ids as $pid ) {
+				$out[ $pid ] = null === $rows ? ( isset( $held[ $pid ] ) ? 'quoted' : '' )
+					: self::quote_of( $rows[ $pid ] ?? array(), 'signed' === ( $said[ $pid ]['agr_state'] ?? '' ), ! empty( $bill[ $pid ]['invoiced'] ) );
+			}
+			return $out;
+		}
+
+		/** What the site's own copy of the billing system says of each Project (ZJOB_Part_Billing::facts()); empty without one. */
+		public static function billing_facts( array $project_ids ): array {
+			try {
+				return $project_ids && class_exists( 'ZJOB_Part_Billing' ) && method_exists( 'ZJOB_Part_Billing', 'facts' ) ? (array) ZJOB_Part_Billing::facts( array_map( 'strval', $project_ids ) ) : array();
+			} catch ( \Throwable $e ) {
+				return array(); // the copy is not what a Project stands on
+			}
+		}
+
+		/** Where one Project's estimates stand (quote_states()). */
+		public static function quote_state( string $project_id ): string {
+			return '' === $project_id ? '' : ( self::quote_states( array( $project_id ) )[ $project_id ] ?? '' );
 		}
 
 		/** Cheap accepted/invoiced booleans from the estimate's OWN row (internal join; fail-safe). */
@@ -1157,7 +1390,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			}
 			$status          = strtolower( (string) ( $row['status'] ?? '' ) );
 			$out['invoiced'] = ( (int) ( $row['converted_invoice_id'] ?? 0 ) ) > 0;
-			$out['accepted'] = $out['invoiced'] || in_array( $status, array( 'accepted', 'won', 'converted', 'approved' ), true );
+			$out['accepted'] = $out['invoiced'] || in_array( $status, self::ACCEPTED, true );
 			return $out;
 		}
 
@@ -1204,8 +1437,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 			$ids    = self::child_job_ids( $project_id );
 			$jobs   = self::jobs_for( $project_id );
 
-			$photo_count = ( class_exists( 'ZJOB_Photos' ) && method_exists( 'ZJOB_Photos', 'counts_for' ) )
-				? (int) array_sum( ZJOB_Photos::counts_for( $jobs ) ) : 0;
+			$photo_count = self::photos_on( $jobs );
 			$note_count  = ( class_exists( 'ZJOB_Notes' ) && method_exists( 'ZJOB_Notes', 'counts_for' ) )
 				? (int) array_sum( ZJOB_Notes::counts_for( $ids ) ) : 0;
 
@@ -1361,36 +1593,342 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		}
 
 		/**
-		 * The escaped customer display block for a project (from its first child job). business /
-		 * address / name are escaped HERE (esc_html) because they are CRM/geo-PII values that a
-		 * downstream renderer may drop into innerHTML — the field that round-trips `<img onerror=…>`
-		 * is a real XSS vector. Returns an empty block when nothing is linked yet.
+		 * The escaped customer display block for a project (customer_facts(), each value through
+		 * esc_html). They are CRM/geo-PII values that a downstream renderer may drop into innerHTML —
+		 * the field that round-trips `<img onerror=…>` is a real XSS vector. Every value is empty when
+		 * nothing is linked yet.
 		 *
 		 * @param string $project_id
 		 * @return array{name:string,business:string,address:string}
 		 */
 		public static function customer_block( string $project_id ): array {
-			$empty = array( 'name' => '', 'business' => '', 'address' => '' );
-			$jobs  = self::jobs_for( $project_id );
-			if ( empty( $jobs ) ) {
-				return $empty;
-			}
-			$j = $jobs[0];
 			$e = function_exists( 'esc_html' ) ? 'esc_html' : 'htmlspecialchars';
-			return array(
-				'name'     => (string) call_user_func( $e, (string) ( $j['customer_name'] ?? '' ) ),
-				'business' => (string) call_user_func( $e, (string) ( $j['customer_business'] ?? '' ) ),
-				'address'  => (string) call_user_func( $e, (string) ( $j['customer_address'] ?? '' ) ),
+			return array_map(
+				static function ( $v ) use ( $e ) {
+					return (string) call_user_func( $e, (string) $v );
+				},
+				self::customer_facts( $project_id )
 			);
 		}
 
-		/** The Core-default human_code prefix (tenant-overridable via the human_code template filter). */
+		/**
+		 * Whose Project it is and where, as plain text: the first of its jobs that says each one, else its
+		 * estimate, else what was said when it was made. So a quote that has no job yet, and a logged repair
+		 * that has neither, still have a name and an address. For the server's own use (a search, a map
+		 * lookup): anything printed goes through customer_block() or is escaped there.
+		 *
+		 * @param string $project_id
+		 * @return array{name:string,business:string,address:string}
+		 */
+		public static function customer_facts( string $project_id ): array {
+			$out  = array( 'name' => '', 'business' => '', 'address' => '' );
+			$cols = array( 'name' => 'customer_name', 'business' => 'customer_business', 'address' => 'customer_address' );
+			foreach ( self::jobs_for( $project_id ) as $j ) {
+				foreach ( $cols as $k => $c ) {
+					if ( '' === $out[ $k ] ) {
+						$out[ $k ] = trim( (string) ( $j[ $c ] ?? '' ) );
+					}
+				}
+			}
+			foreach ( array( 'estimate', 'start' ) as $from ) {
+				if ( '' !== $out['name'] && '' !== $out['address'] ) {
+					break;
+				}
+				foreach ( 'estimate' === $from ? self::estimate_facts( self::origin_estimate_id( $project_id ) ) : self::start_facts( $project_id ) as $k => $v ) {
+					if ( '' === $out[ $k ] ) {
+						$out[ $k ] = $v;
+					}
+				}
+			}
+			return $out;
+		}
+
+		/** The customer and address named when the Project was made (ensure()'s `customer`), as plain text. */
+		private static function start_facts( string $project_id ): array {
+			global $wpdb;
+			if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) ) {
+				return self::facts_of_start( '' );
+			}
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table; the id is a placeholder.
+			return self::facts_of_start( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT evidence FROM ' . Zdz_Flow_DB::transitions() . ' WHERE work_item_id = %s AND sequence = 1', $project_id ) ) );
+		}
+
+		/** The same of a Project's first transition, by what it kept (`evidence`). PURE. */
+		public static function facts_of_start( string $evidence ): array {
+			$out  = array( 'name' => '', 'business' => '', 'address' => '' );
+			$said = json_decode( $evidence, true );
+			$said = is_array( $said ) && is_array( $said['customer'] ?? null ) ? $said['customer'] : array();
+			foreach ( array_keys( $out ) as $k ) {
+				$out[ $k ] = is_scalar( $said[ $k ] ?? null ) ? trim( (string) $said[ $k ] ) : '';
+			}
+			return $out;
+		}
+
+		/** When the estimate a Project was made from was written ('Y-m-d H:i:s'), or '' when it has none or it cannot be read. */
+		public static function estimate_date( string $project_id ): string {
+			global $wpdb;
+			$eid = self::origin_estimate_id( $project_id );
+			if ( $eid <= 0 || ! isset( $wpdb ) || ! class_exists( 'ZEST_DB' ) || ! method_exists( 'ZEST_DB', 'estimates_table' ) ) {
+				return '';
+			}
+			$table = ZEST_DB::estimates_table();
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is the Estimates app's own constant name.
+			return (string) $wpdb->get_var( $wpdb->prepare( "SELECT created_at FROM {$table} WHERE id = %d", $eid ) );
+		}
+
+		/**
+		 * The customer of an estimate as a job needs them, for somebody who may open that estimate: { name, business, address,
+		 * phone }, plain text. Every value is empty for anybody else, and when it cannot be read.
+		 */
+		public static function estimate_customer( int $estimate_id, int $viewer ): array {
+			$none = array( 'name' => '', 'business' => '', 'address' => '', 'phone' => '' );
+			global $wpdb;
+			if ( $estimate_id <= 0 || ! isset( $wpdb ) || ! class_exists( 'ZEST_Access' ) || ! class_exists( 'ZEST_DB' ) || ! method_exists( 'ZEST_DB', 'estimates_table' ) ) {
+				return $none;
+			}
+			$table = ZEST_DB::estimates_table();
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is the Estimates app's own constant name.
+			$r = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $estimate_id ), ARRAY_A );
+			if ( ! is_array( $r ) || ! ZEST_Access::may_open( $r, $viewer ) ) {
+				return $none;
+			}
+			return self::estimate_facts( $estimate_id ) + array( 'phone' => trim( (string) ( $r['customer_phone'] ?? '' ) ) );
+		}
+
+		/** An estimate's own customer and address, as plain text; every value empty when it cannot be read. */
+		private static function estimate_facts( int $estimate_id ): array {
+			global $wpdb;
+			if ( $estimate_id <= 0 || ! isset( $wpdb ) || ! class_exists( 'ZEST_DB' ) || ! method_exists( 'ZEST_DB', 'estimates_table' ) ) {
+				return self::facts_of_estimate( array() );
+			}
+			$table = ZEST_DB::estimates_table();
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is the Estimates app's own constant name.
+			$r = $wpdb->get_row( $wpdb->prepare( "SELECT customer_name, customer_org, customer_street, customer_city, customer_state, customer_zip FROM {$table} WHERE id = %d", $estimate_id ), ARRAY_A );
+			return self::facts_of_estimate( is_array( $r ) ? $r : array() );
+		}
+
+		/** The customer and address on an estimate's row: { name, business, address }, plain text. PURE. */
+		public static function facts_of_estimate( array $r ): array {
+			$tail = trim( trim( (string) ( $r['customer_state'] ?? '' ) ) . ' ' . trim( (string) ( $r['customer_zip'] ?? '' ) ) );
+			return array(
+				'name'     => trim( (string) ( $r['customer_name'] ?? '' ) ),
+				'business' => trim( (string) ( $r['customer_org'] ?? '' ) ),
+				// "street, city, state zip": the form the address lookup keeps its answers under.
+				'address'  => implode( ', ', array_filter( array( trim( (string) ( $r['customer_street'] ?? '' ) ), trim( (string) ( $r['customer_city'] ?? '' ) ), $tail ), 'strlen' ) ),
+			);
+		}
+
+		/**
+		 * The Project each of these jobs belongs to, in two reads: [ job id => project id, '' for a job in none ].
+		 * A job's own link (`job/handoff`) wins over its estimate's. Null when it could not be read, so a caller can
+		 * tell "in no Project" from "not known".
+		 *
+		 * @param int[] $job_ids
+		 * @return array<int,string>|null
+		 */
+		public static function of_jobs( array $job_ids ): ?array {
+			global $wpdb;
+			$ids = array_values( array_unique( array_filter( array_map( 'intval', $job_ids ), static function ( $i ) {
+				return $i > 0;
+			} ) ) );
+			if ( ! $ids ) {
+				return array();
+			}
+			if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) || ! class_exists( 'ZJOB_DB' ) ) {
+				return null;
+			}
+			$out = array_fill_keys( $ids, '' );
+			$est = array();
+			foreach ( array_chunk( $ids, 500 ) as $part ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- the table is the app's own; one %d per id.
+				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, estimate_id FROM ' . ZJOB_DB::table() . ' WHERE estimate_id > 0 AND id IN (' . implode( ',', array_fill( 0, count( $part ), '%d' ) ) . ')', $part ), ARRAY_A );
+				if ( ! is_array( $rows ) || '' !== (string) ( $wpdb->last_error ?? '' ) ) {
+					return null;
+				}
+				foreach ( $rows as $r ) {
+					$est[ (int) $r['id'] ] = (int) $r['estimate_id'];
+				}
+			}
+			$by_job = self::ref_owners( 'job', $ids );
+			$by_est = $est ? self::ref_owners( 'estimate', array_values( $est ) ) : array();
+			if ( null === $by_job || null === $by_est ) {
+				return null;
+			}
+			foreach ( $ids as $id ) {
+				$out[ $id ] = $by_job[ $id ] ?? ( $by_est[ $est[ $id ] ?? 0 ] ?? '' );
+			}
+			return $out;
+		}
+
+		/**
+		 * The facts that say whose Project each of these is, in five reads however many there are: { id, state, human_code,
+		 * created_at, created_by, sp_code, participants, confirmed, jobs }, as Zjob_Project_Visibility takes them. An id with
+		 * no Project is null; the whole answer is null when it could not be read. No customer, and no amount, unless a column
+		 * asked for beside them says one.
+		 *
+		 * @param string[] $project_ids
+		 * @param string[] $job_columns more columns of the jobs table wanted on each job; names in code, never from a request
+		 * @return array<string,array|null>|null
+		 */
+		public static function brief( array $project_ids, array $job_columns = array() ): ?array {
+			global $wpdb;
+			$ids = array_values( array_unique( array_filter( array_map( 'strval', $project_ids ), 'strlen' ) ) );
+			if ( ! $ids ) {
+				return array();
+			}
+			if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) || ! class_exists( 'ZJOB_DB' ) ) {
+				return null;
+			}
+			$out  = array_fill_keys( $ids, null );
+			$in   = implode( ',', array_fill( 0, count( $ids ), '%s' ) );
+			$read = static function ( string $sql, array $args ) use ( $wpdb ): ?array {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own tables and fixed SQL (below); every value is a placeholder.
+				$rows = $wpdb->get_results( $args ? $wpdb->prepare( $sql, $args ) : $sql, ARRAY_A );
+				return is_array( $rows ) && '' === (string) ( $wpdb->last_error ?? '' ) ? $rows : null;
+			};
+			$items = $read( 'SELECT id, state, human_code, created_at FROM ' . Zdz_Flow_DB::work_items() . " WHERE work_type = 'project' AND id IN ({$in})", $ids );
+			$first = $read( 'SELECT work_item_id, actor_id FROM ' . Zdz_Flow_DB::transitions() . " WHERE sequence = 1 AND actor_kind = 'user' AND work_item_id IN ({$in})", $ids );
+			$refs  = $read( 'SELECT work_item_id, `system`, external_id FROM ' . Zdz_Flow_DB::refs() . " WHERE ( ( `system` = 'job' AND entity = 'handoff' ) OR ( `system` = 'estimate' AND entity = 'document' ) ) AND work_item_id IN ({$in})", $ids );
+			if ( null === $items || null === $first || null === $refs ) {
+				return null;
+			}
+			foreach ( $items as $r ) {
+				$out[ (string) $r['id'] ] = array(
+					'id'           => (string) $r['id'],
+					'state'        => (string) $r['state'],
+					'human_code'   => (string) ( $r['human_code'] ?? '' ),
+					'created_at'   => (string) ( $r['created_at'] ?? '' ),
+					'created_by'   => 0,
+					'sp_code'      => (string) apply_filters( 'zdz_project_sp_code', '', $r ),
+					'participants' => array(),
+					'confirmed'    => array(),
+					'jobs'         => array(),
+				);
+			}
+			foreach ( $first as $r ) {
+				if ( isset( $out[ (string) $r['work_item_id'] ] ) && (int) $r['actor_id'] > 0 ) {
+					$out[ (string) $r['work_item_id'] ]['created_by']     = (int) $r['actor_id'];
+					$out[ (string) $r['work_item_id'] ]['participants'][] = (int) $r['actor_id'];
+				}
+			}
+			$by = array( 'job' => array(), 'estimate' => array() );
+			foreach ( $refs as $r ) {
+				if ( isset( $out[ (string) $r['work_item_id'] ] ) && (int) $r['external_id'] > 0 ) {
+					$by[ (string) $r['system'] ][ (int) $r['external_id'] ][] = (string) $r['work_item_id'];
+				}
+			}
+			$where = array();
+			foreach ( array( 'job' => 'id', 'estimate' => 'estimate_id' ) as $sys => $col ) {
+				if ( $by[ $sys ] ) {
+					$where[] = $col . ' IN (' . implode( ',', array_map( 'intval', array_keys( $by[ $sys ] ) ) ) . ')';
+				}
+			}
+			if ( $where ) {
+				$cols = array_unique( array_merge( array( 'id', 'estimate_id', 'created_by', 'assigned_user_id', 'sp_code', 'status', 'customer_address' ), preg_grep( '/\A[a-z_]+\z/', $job_columns ) ) );
+				$jobs = $read( 'SELECT ' . implode( ', ', $cols ) . ' FROM ' . ZJOB_DB::table() . ' WHERE ' . implode( ' OR ', $where ) . ' ORDER BY id ASC', array() );
+				if ( null === $jobs ) {
+					return null;
+				}
+				foreach ( $jobs as $j ) {
+					foreach ( array_unique( array_merge( $by['job'][ (int) $j['id'] ] ?? array(), $by['estimate'][ (int) $j['estimate_id'] ] ?? array() ) ) as $pid ) {
+						$out[ $pid ]['jobs'][] = $j;
+						foreach ( array( 'created_by', 'assigned_user_id' ) as $c ) {
+							if ( (int) $j[ $c ] > 0 ) {
+								$out[ $pid ]['participants'][] = (int) $j[ $c ];
+							}
+						}
+					}
+				}
+			}
+			if ( class_exists( 'ZJOB_Project_People' ) && ZJOB_Project_People::ready() ) {
+				$who = $read( 'SELECT project_id, role, user_id FROM ' . ZJOB_Project_People::table() . " WHERE ended_at IS NULL AND project_id IN ({$in}) ORDER BY id ASC", $ids );
+				if ( null === $who ) {
+					return null;
+				}
+				foreach ( $who as $r ) {
+					if ( isset( $out[ (string) $r['project_id'] ] ) ) {
+						$out[ (string) $r['project_id'] ]['confirmed'][ (string) $r['role'] ] = (int) $r['user_id'];
+					}
+				}
+			}
+			foreach ( $out as $pid => $p ) {
+				if ( $p ) {
+					$out[ $pid ]['participants'] = array_values( array_unique( $p['participants'] ) );
+				}
+			}
+			return $out;
+		}
+
+		/** The Project one job belongs to: its id, '' for none, null when it could not be read. */
+		public static function of_job( int $job_id ): ?string {
+			$all = self::of_jobs( array( $job_id ) );
+			return null === $all ? null : (string) ( $all[ $job_id ] ?? '' );
+		}
+
+		/**
+		 * The Project that owns each record of one kind: [ record id => project id ]. Null when it could not be read.
+		 *
+		 * @param string $system a namespace (`job`, `estimate`, …)
+		 * @param int[]  $external_ids
+		 */
+		public static function ref_owners( string $system, array $external_ids ): ?array {
+			global $wpdb;
+			$entity = self::entity_for( $system );
+			if ( '' === $entity || ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) ) {
+				return null;
+			}
+			$out = array();
+			foreach ( array_chunk( array_values( array_unique( array_map( 'intval', $external_ids ) ) ), 500 ) as $part ) {
+				$args = array_merge( array( $system, $entity ), array_map( 'strval', $part ) );
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- the table is the app's own; one %s per id.
+				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT external_id, work_item_id FROM ' . Zdz_Flow_DB::refs() . ' WHERE `system` = %s AND entity = %s AND external_id IN (' . implode( ',', array_fill( 0, count( $part ), '%s' ) ) . ')', $args ), ARRAY_A );
+				if ( ! is_array( $rows ) || '' !== (string) ( $wpdb->last_error ?? '' ) ) {
+					return null;
+				}
+				foreach ( $rows as $r ) {
+					$out[ (int) $r['external_id'] ] = (string) $r['work_item_id'];
+				}
+			}
+			return $out;
+		}
+
+		/**
+		 * Who made each of these Projects, as created_by() has it: [ project id => person, 0 for nobody ]. Null when it could not
+		 * be read.
+		 *
+		 * @param string[] $project_ids
+		 * @return array<string,int>|null
+		 */
+		public static function makers( array $project_ids ): ?array {
+			global $wpdb;
+			$ids = array_values( array_unique( array_filter( array_map( 'strval', $project_ids ), 'strlen' ) ) );
+			if ( ! $ids ) {
+				return array();
+			}
+			if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) ) {
+				return null;
+			}
+			$out = array_fill_keys( $ids, 0 );
+			foreach ( array_chunk( $ids, 500 ) as $part ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- the table is the app's own; one %s per id.
+				$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT work_item_id, actor_id FROM ' . Zdz_Flow_DB::transitions() . " WHERE sequence = 1 AND actor_kind = 'user' AND work_item_id IN (" . implode( ',', array_fill( 0, count( $part ), '%s' ) ) . ')', $part ), ARRAY_A );
+				if ( ! is_array( $rows ) || '' !== (string) ( $wpdb->last_error ?? '' ) ) {
+					return null;
+				}
+				foreach ( $rows as $r ) {
+					$out[ (string) $r['work_item_id'] ] = (int) $r['actor_id'];
+				}
+			}
+			return $out;
+		}
+
+		/** What a Project's code starts with (`zdz_project_code_prefix`). */
 		private static function code_prefix(): string {
 			return (string) apply_filters( 'zdz_project_code_prefix', self::CODE_PREFIX_DEFAULT );
 		}
 
 		/**
-		 * The next per-year project sequence, as a zero-padded string, from an atomic tenant counter
+		 * The next per-year project sequence, as a zero-padded string, from an atomic counter
 		 * option. human_code is DISPLAY-ONLY and NOT a unique column, so this never inserts an empty
 		 * placeholder into a unique column (the `code=''` poison) — a display collision is harmless.
 		 *
@@ -1398,7 +1936,7 @@ if ( ! class_exists( 'Zjob_Project' ) ) {
 		 */
 		private static function next_seq(): string {
 			global $wpdb;
-			$year = gmdate( 'Y' );
+			$year = function_exists( 'current_time' ) ? (string) current_time( 'Y' ) : gmdate( 'Y' ); // the site's year, as human_code() writes it
 			$name = 'zdz_project_code_seq_' . $year;
 
 			if ( ! function_exists( 'get_option' ) || ! isset( $wpdb ) ) {

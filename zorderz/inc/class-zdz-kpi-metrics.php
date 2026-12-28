@@ -38,8 +38,8 @@
  * cached CACHE_TTL seconds (the verbs are shaped by who asks, so the cache is per person); no cron (the registry
  * answers only for a signed-in person). flush_cache() starts a new generation.
  *
- * What is the business's: which of a set's tiles each role sees and in what order (chosen(), option zdz_kpi_tile_sets /
- * filter zdz_kpi_tile_sets, only from that set's own Core tiles), which item counts the shop's tiles show and what they
+ * What is the business's: which tiles each role sees and in what order (chosen(), option zdz_kpi_tile_sets /
+ * filter zdz_kpi_tile_sets, from the tiles that set may hold: tiles_of()), which item counts the shop's tiles show and what they
  * are called (shop_items(), option zdz_kpi_shop_items / filter zdz_kpi_shop_items), and how old a source may be before
  * it is amber (stale_after(), filter zdz_kpi_stale_after). An Identity Pack writes the first two (rules.yml
  * home_tiles.sets and home_tiles.shop_items, pack_consumer()). Which roles get which set, the tiles each set may hold,
@@ -54,7 +54,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_KPI_Metrics {
 
-	/** The answer's shape (the page reads `tiles` from 2; 1 was a flat key => {value} map). */
+	/** The answer's shape: the page reads `tiles` only from an answer of this number. */
 	const SHAPE = 2;
 
 	/** Each person's answer is kept this long (seconds). The sources are local tables, so short is cheap. */
@@ -110,8 +110,11 @@ class ZDZ_KPI_Metrics {
 		'tech'     => array( 'tech_hours', 'tech_jobs', 'tech_schedule', 'tech_media', 'tech_messages' ),
 	);
 
+	/** The sets that may also hold the person's own five (the `tech` set: hours, jobs, schedule, photos, messages). */
+	const OWN_DAY_SETS = array( 'sales', 'shop', 'operator' );
+
 	/**
-	 * The field tech's pool after My hours. Each tile asks its own app through a count verb that app publishes. `apps`
+	 * The field staff's pool after My hours. Each tile asks its own app through a count verb that app publishes. `apps`
 	 * are the app ids whose opens rank the tile: jobs are kept in Jobs, photos are taken in Camera and kept in Media.
 	 * Listed in the role's starting order, which breaks ties.
 	 */
@@ -122,7 +125,7 @@ class ZDZ_KPI_Metrics {
 		'tech_messages' => array( 'verb' => 'messaging.unread_counts', 'apps' => array( 'internal-messaging' ) ),
 	);
 
-	/** How many of TECH_POOL the tech gets after My hours (four tiles in all, as every set). */
+	/** How many of TECH_POOL a person gets after My hours (four tiles in all, as every set). */
 	const TECH_SLOTS = 3;
 
 	/** Prep's own count of its cut queue. */
@@ -148,9 +151,6 @@ class ZDZ_KPI_Metrics {
 
 	/** Injected in tests: "now" as a unix time. */
 	public static $now = null;
-
-	/** The shared 15-minute blob of the first endpoint shape. Deleted by flush_cache(); never read. */
-	const LEGACY_CACHE_KEY = 'zdz_kpi_metrics_v1';
 
 	private static $instance = null;
 
@@ -263,11 +263,10 @@ class ZDZ_KPI_Metrics {
 
 	/**
 	 * Flush the KPI cache. Call after major data changes. Starts a new generation, so every person's cached answer is
-	 * left behind at once (they are per person and cannot be listed), and deletes the first shape's shared blob.
+	 * left behind at once (they are per person and cannot be listed).
 	 */
 	public static function flush_cache(): void {
 		update_option( self::GEN_OPTION, (int) get_option( self::GEN_OPTION, 1 ) + 1, false );
-		delete_transient( self::LEGACY_CACHE_KEY );
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -280,7 +279,7 @@ class ZDZ_KPI_Metrics {
 	 * nobody remembered to gate it. Such a tile is replaced by a `not_shown` tile with no figure. Fails closed when the
 	 * permission layer is missing.
 	 *
-	 * @param array $tiles   key => tile (or key => {value} in the first shape).
+	 * @param array $tiles   key => tile (or key => {value}).
 	 * @param int   $user_id The person.
 	 * @return array
 	 */
@@ -355,7 +354,7 @@ class ZDZ_KPI_Metrics {
 	/**
 	 * Every tile for this person. Public for the tests; the REST handler adds the cache around it.
 	 * Shape: {success, shape, set, read_at, month, month_label, tz, tiles: {key => tile}} (and `day`, `order` for the
-	 * tech's set) — see tile().
+	 * field staff's set) — see tile().
 	 */
 	public static function build( int $uid ): array {
 		$now   = self::now();
@@ -384,7 +383,7 @@ class ZDZ_KPI_Metrics {
 
 		// `order`: the cards to draw, in order: the tiles the business chose for this set (chosen()), and for the tech's
 		// set My hours then the pool in the person's own order of use.
-		$want = self::chosen( $set );
+		$want = 'company' === $set ? self::of_kept_apps( self::chosen( $set ), $uid ) : self::chosen( $set );
 		if ( 'tech' === $set ) {
 			$tiles = self::tech_tiles( self::tech_ranked( $uid ), $local, $want );
 			return $head + array(
@@ -393,17 +392,40 @@ class ZDZ_KPI_Metrics {
 				'tiles' => self::with_last_good( $uid, $tiles, $month ),
 			);
 		}
-		if ( 'operator' === $set ) {
-			$tiles = self::pick( self::operator_tiles( $ctx ), $want );
-		} elseif ( 'shop' === $set ) {
-			// Prep's queue, then the item tiles the business configured, as far as the business chose them.
-			$tiles = self::pick( self::shop_tiles( $ctx ), $want );
-		} elseif ( 'sales' === $set ) {
-			$tiles = self::pick( self::sales_tiles( $ctx ), $want );
+		if ( 'company' === $set ) {
+			$tiles = self::company_tiles( $uid, $ctx, $want );
 		} else {
-			$tiles = self::pick( self::company_tiles( $uid, $ctx, $want ), $want );
+			$tiles = array();
+			if ( array_intersect( $want, self::SETS[ $set ] ) ) {
+				// the shop's: Prep's queue, then the item tiles the business named
+				$tiles = 'operator' === $set ? self::operator_tiles( $ctx ) : ( 'shop' === $set ? self::shop_tiles( $ctx ) : self::sales_tiles( $ctx ) );
+			}
+			$own = array_values( array_intersect( $want, self::SETS['tech'] ) );   // the person's own day, where the business chose it
+			if ( $own ) {
+				$tiles += self::tech_tiles( $own, $local, $own );
+				$head  += array( 'day' => $local->format( 'Y-m-d' ) );
+			}
 		}
+		$tiles = self::pick( $tiles, $want );
 		return $head + array( 'order' => array_keys( $tiles ), 'tiles' => self::with_last_good( $uid, $tiles, $month ) );
+	}
+
+	/** The app each of these tiles is about. Their figures come from the CRM. */
+	const OF_APP = array( 'surveys_month' => 'surveys', 'new_leads' => 'leads', 'leads_contacted' => 'leads', 'leads_won' => 'leads' );
+
+	/**
+	 * Without a CRM there is nothing these tiles could count: somebody who turned their app off (User Management, Permissions)
+	 * is not shown them either. With a CRM they stay, whoever turned what off.
+	 *
+	 * @param string[] $want
+	 * @return string[]
+	 */
+	public static function of_kept_apps( array $want, int $uid ): array {
+		$off = function_exists( 'get_user_meta' ) ? get_user_meta( $uid, 'zdz_denied_apps', true ) : array();
+		if ( ! is_array( $off ) || ! array_intersect( self::OF_APP, $off ) || ( class_exists( 'ZDZ_Core_Nutshell' ) && ( new ZDZ_Core_Nutshell() )->is_configured() ) ) {
+			return $want;
+		}
+		return array_values( array_filter( $want, static function ( $k ) use ( $off ) { return ! in_array( self::OF_APP[ $k ] ?? '', $off, true ); } ) );
 	}
 
 	/** The company's tiles. A source none of the chosen tiles reads is not asked. */
@@ -445,8 +467,8 @@ class ZDZ_KPI_Metrics {
 	/**
 	 * The tiles a set shows, in order: Core's set (SETS) unless the business chose otherwise in the option
 	 * zdz_kpi_tile_sets (an Identity Pack writes it: rules.yml home_tiles.sets), then the zdz_kpi_tile_sets filter. A
-	 * choice may only leave tiles out or put them in another order: only the set's own Core tiles are kept, so a role
-	 * never gains a tile from another role's set. For the tech's set the order of the pool is still the person's own
+	 * choice may leave tiles out, put them in another order, and add the person's own day (tiles_of()); a role never gains
+	 * another tile of another role's set. For the tech's set the order of the pool is still the person's own
 	 * use; the choice decides which of the pool may be drawn and whether My hours is. PURE apart from the option and
 	 * the filter.
 	 *
@@ -467,8 +489,19 @@ class ZDZ_KPI_Metrics {
 	}
 
 	/**
+	 * Every tile a set may hold: its own, and in OWN_DAY_SETS the person's own hours, jobs, schedule, photos, and
+	 * messages. Those are counts about the person who asks, each answered by its own app. PURE.
+	 *
+	 * @return string[]
+	 */
+	public static function tiles_of( string $set ): array {
+		$own = self::SETS[ $set ] ?? array();
+		return in_array( $set, self::OWN_DAY_SETS, true ) ? array_merge( $own, self::SETS['tech'] ) : $own;
+	}
+
+	/**
 	 * Validate a choice of tiles: set => [tile key, …]. A set that is not Core's is dropped; a list that is not a list
-	 * is dropped (the set keeps Core's tiles); a key that is not one of that set's Core tiles, or is repeated, is dropped.
+	 * is dropped (the set keeps Core's tiles); a key that is not one that set may hold, or is repeated, is dropped.
 	 * An empty list is kept: that role sees no tiles. PURE.
 	 *
 	 * @return array<string,string[]>
@@ -482,7 +515,7 @@ class ZDZ_KPI_Metrics {
 			}
 			$list = array();
 			foreach ( $keys as $k ) {
-				if ( is_string( $k ) && in_array( $k, self::SETS[ $set ], true ) && ! in_array( $k, $list, true ) ) {
+				if ( is_string( $k ) && in_array( $k, self::tiles_of( $set ), true ) && ! in_array( $k, $list, true ) ) {
 					$list[] = $k;
 				}
 			}
@@ -913,15 +946,19 @@ class ZDZ_KPI_Metrics {
 		$k     = (array) $r['counts'];
 		$defs  = (array) ( $r['definitions'] ?? array() );
 		$nums  = array();
+		$shown = array();
 		$parts = array();
 		$def   = array( (string) ( $defs['items'] ?? '' ) );
 		foreach ( $spec['counts'] as $i => $key ) {
 			$n = 0;
 			foreach ( (array) $key as $id ) {
-				$n += (int) ( $k[ (string) $id ] ?? 0 );   // a list of items is added together
+				$n += (float) ( $k[ (string) $id ] ?? 0 );   // a list of items is added together
 			}
+			$n       = round( $n, 2 );
+			$n       = floor( $n ) === $n ? (int) $n : $n;   // 2.5 stays 2.5
 			$nums[]  = $n;
-			$parts[] = array( 'label' => (string) $spec['words'][ $i ], 'display' => (string) $n );
+			$shown[] = is_int( $n ) || ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'typed_number' ) ? (string) $n : ZDZ_Business_Profile::typed_number( (string) $n );
+			$parts[] = array( 'label' => (string) $spec['words'][ $i ], 'display' => end( $shown ) );
 			if ( is_string( $key ) && isset( $defs[ $key ] ) ) {
 				$def[] = $spec['words'][ $i ] . ': ' . (string) $defs[ $key ];
 			}
@@ -930,7 +967,7 @@ class ZDZ_KPI_Metrics {
 		$base['definition'] = trim( implode( ' ', array_filter( $def ) ) );
 		return self::tile( $label, ! empty( $r['stale'] ) ? 'stale' : 'ok', $base + array(
 			'value'       => array_sum( $nums ),
-			'display'     => implode( ' / ', $nums ),
+			'display'     => implode( ' / ', $shown ),
 			'detail'      => (string) $spec['detail'],
 			'parts'       => $parts,
 			'as_of'       => isset( $r['counted_at'] ) ? (int) $r['counted_at'] : null,
@@ -1075,7 +1112,7 @@ class ZDZ_KPI_Metrics {
 	}
 
 	private static function op_reviews_tile( array $r ): array {
-		$label = __( 'Review e-mails this month', 'zorderz' );
+		$label = __( 'Review emails this month', 'zorderz' );
 		$base  = self::surveys_base();
 		$bad   = self::verb_problem( $r, 'Surveys', $label, $base );
 		if ( $bad ) {
@@ -1094,18 +1131,18 @@ class ZDZ_KPI_Metrics {
 			'display' => (string) $n,
 			'detail'  => $revs . ' ' . ( 1 === $revs ? __( 'review', 'zorderz' ) : __( 'reviews', 'zorderz' ) ),
 			'parts'   => array(
-				array( 'label' => __( 'Review e-mails sent', 'zorderz' ), 'display' => (string) $n ),
+				array( 'label' => __( 'Review emails sent', 'zorderz' ), 'display' => (string) $n ),
 				array( 'label' => __( 'Reviews recorded this month', 'zorderz' ), 'display' => (string) $revs ),
 				array( 'label' => __( 'Website reviews recorded, all time', 'zorderz' ), 'display' => (string) (int) ( $k['website_reviews_recorded'] ?? 0 ) ),
 			),
 		) );
 	}
 
-	/* ── The field tech's tiles. My hours (Hours' hours.lookup) first, then three of TECH_POOL in the tech's own order
+	/* ── The field staff's tiles. My hours (Hours' hours.lookup) first, then three of TECH_POOL in the person's own order
 	 *   of use. Each from its own app's count verb; counts only; no "Ask in chat". ── */
 
 	/**
-	 * The tiles after My hours, in the tech's order: the pool ranked by the apps they open most (ZDZ_For_You's "at
+	 * The tiles after My hours, in the person's order: the pool ranked by the apps they open most (ZDZ_For_You's "at
 	 * work" list for the person, when that service is installed), keeping first the tiles whose app this person may
 	 * use, then any whose app has no count yet (it says it may need updating), and only then any they may not use (not
 	 * shown). Public for the tests.
@@ -1152,7 +1189,7 @@ class ZDZ_KPI_Metrics {
 		return array_keys( $score );
 	}
 
-	/** The tech's week: the site's week (Settings → General, "Week starts on") holding today. PURE apart from the option. */
+	/** Field staff's week: the site's week (Settings → General, "Week starts on") holding today. PURE apart from the option. */
 	public static function tech_week( DateTimeImmutable $local ): array {
 		$sow  = (int) get_option( 'start_of_week', 1 );
 		$sow  = ( $sow >= 0 && $sow <= 6 ) ? $sow : 1;
@@ -1509,7 +1546,7 @@ class ZDZ_KPI_Metrics {
 	private static function surveys_tile( array $r, array $c ): array {
 		$label = __( 'Surveys this month', 'zorderz' );
 		$base  = self::surveys_base() + array(
-			'ask' => 'How many customers had their review e-mail go out in ' . $c['label'] . ' (' . $c['zone'] . '), counting each customer once, and of the customers put on that month\'s call list, how many did the follow-up call reach?',
+			'ask' => 'How many customers had their review email go out in ' . $c['label'] . ' (' . $c['zone'] . '), counting each customer once, and of the customers put on that month\'s call list, how many did the follow-up call reach?',
 		);
 		$bad = self::verb_problem( $r, 'Surveys', $label, $base );
 		if ( $bad ) {
@@ -1645,11 +1682,11 @@ class ZDZ_KPI_Metrics {
 	 *       sales: [my_leads, my_installed]
 	 *       tech: [tech_hours, tech_jobs, tech_schedule]
 	 *     shop_items:                 # at most three item tiles for the shop's set
-	 *       - label: Panels this month
+	 *       - label: Lamps and shelves
 	 *         counts:                     # the catalog's item ids; a list is added together
-	 *           - [panel-new, panel-new-wide]
-	 *           - panel-repair
-	 *         words: [New, Repaired]
+	 *           - [lamp-table, lamp-floor]
+	 *           - shelf
+	 *         words: [Lamps, Shelves]
 	 *
 	 * Written into the options zdz_kpi_tile_sets and zdz_kpi_shop_items, checked as their readers check them.
 	 */
@@ -1662,7 +1699,7 @@ class ZDZ_KPI_Metrics {
 	}
 
 	/**
-	 * The pack's home tiles, checked: a set that is not Core's, or a set naming a tile that is not its own, is refused
+	 * The pack's home tiles, checked: a set that is not Core's, or a set naming a tile it may not hold, is refused
 	 * whole (that set keeps what it has); a shop item the reader would drop is refused with its place in the list.
 	 * Nothing is half-applied.
 	 */
@@ -1682,12 +1719,12 @@ class ZDZ_KPI_Metrics {
 					continue;
 				}
 				$list = ZDZ_Identity_Pack::as_list( $keys );
-				$bad  = array_values( array_diff( array_map( 'strval', $list ), self::SETS[ $set ] ) );
+				$bad  = array_values( array_diff( array_map( 'strval', $list ), self::tiles_of( $set ) ) );
 				if ( $bad || count( $list ) !== count( array_unique( array_map( 'strval', $list ) ) ) ) {
 					$plan['refused'][] = array(
 						'path' => "$path.$set",
 						'why'  => $bad
-							? sprintf( 'Not one of this set\'s tiles: %s (its tiles are %s).', implode( ', ', $bad ), implode( ', ', self::SETS[ $set ] ) )
+							? sprintf( 'Not one of this set\'s tiles: %s (its tiles are %s).', implode( ', ', $bad ), implode( ', ', self::tiles_of( $set ) ) )
 							: 'A tile is named twice.',
 					);
 					continue;

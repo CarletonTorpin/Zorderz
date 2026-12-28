@@ -2,20 +2,14 @@
 /**
  * Zorderz — Item Engine
  *
- * The shared, admin-defined catalog of everything a business sells, and the
- * single authority for the cross-app COUNTS CONTRACT that every module speaks.
+ * The catalog of everything a business sells, shared by every app, and the
+ * single authority for the COUNTS CONTRACT (ITEM-ENGINE-CONTRACT-v1.md): an app
+ * that counts what was sold counts Items, so every app and every business speaks
+ * of its own goods.
  *
- * WHAT IT REPLACES
- * Before this service the product taxonomy lived hardcoded in eight different
- * places — a different copy of "what this business sells" in every module, each
- * drifting from the others. That taxonomy was also the *wire format* between
- * modules: one app counted units into a fixed enum of one trade's product words,
- * and every other app was taught that same fixed vocabulary. A business that did
- * not sell those specific things got empty numbers.
- *
- * THE MODEL (settled — see the Item Engine design doc)
+ * THE MODEL
  *   - TWO TYPES ONLY. Everything is an Item, and an Item is exactly one of
- *     'product' (tangible) or 'service' (intangible). Fixed forever.
+ *     'product' (tangible) or 'service' (intangible).
  *   - USER-NAMED SUBTYPES underneath, each 'global' (offered on future items)
  *     or 'one_off'. Subtypes are WordPress taxonomy terms — we use the platform's
  *     own taxonomy engine rather than a parallel store.
@@ -23,22 +17,15 @@
  *     per_area / per_visit / tiered / formula(cost x markup) / quote_only / grid
  *     (a price list of variants by SKU and size: the price book, ZDZ_Price_Book).
  *     Named schemes are reusable, cloneable, and editable globally or per item.
- *   - THE COUNTS CONTRACT is catalog-driven. Count categories are Items, not a
- *     fixed enum. count_categories() / classify() / kinds() / aliases() are the
- *     single authority; there are NO hardcoded product names anywhere here.
+ *   - COUNT CATEGORIES are the Items marked as counted: count_categories() /
+ *     classify() / kinds() / aliases() are the single authority.
  *
- * SHIP EMPTY
- * Activation creates schema only. No company's products, subtypes, prices or
- * SKUs are ever seeded. An empty catalog makes every resolver return neutral
- * ('' / null / []), so consumers fall back to their own neutral defaults
- * ('other' / 'service') and nothing breaks. An OPTIONAL, clearly-marked sample
- * set exists (sample_pack()) but is applied only by an explicit, confirmed admin
- * action — never automatically.
- *
- * DESCRIBE, NEVER PRESCRIBE
- * The engine mirrors how a business already prices and classifies. Discovery
- * proposes a catalog from connected data; the owner approves item by item;
- * nothing is applied without a yes. The engine never editorialises about prices.
+ * AN EMPTY CATALOG
+ * Activation creates the tables only. The business fills the catalog by hand,
+ * with its Identity Pack, or from what a connected system proposes (discover()),
+ * item by item and only with a yes. Until then every resolver answers '' / null /
+ * [], and an app uses its own general words ('other', 'service'). sample_pack()
+ * is a made-up set to try the screens with; an administrator loads it on purpose.
  *
  * USAGE (static, cross-module authority)
  *   ZDZ_Item_Engine::classify( $text )            // text -> item id (a "kind"), or null
@@ -49,7 +36,6 @@
  *   ZDZ_Item_Engine::resolve_price( $id, $ctx )   // a Pricing Scheme -> money
  *
  * @package Zorderz
- * @since   1.1.0
  * @license GPL-2.0-or-later
  */
 
@@ -59,11 +45,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_Item_Engine {
 
-	/** Custom tables (id-keyed, so ids can be meaningful slugs and old ids survive as aliases). */
+	/** Custom tables (id-keyed, so ids can be meaningful slugs). */
 	const ITEMS_TABLE   = 'zdz_items';
 	const SCHEMES_TABLE = 'zdz_pricing_schemes';
 
-	/** The subtype taxonomy. We register it against an object type that need not be a real CPT. */
+	/** The subtype taxonomy. Registered against an object type that need not be a post type. */
 	const SUBTYPE_TAX  = 'zdz_item_subtype';
 	const SUBTYPE_OBJ  = 'zdz_item';
 
@@ -72,7 +58,7 @@ class ZDZ_Item_Engine {
 	const VERSION_OPTION = 'zdz_item_engine_version';   // content version (cache-buster)
 	const SCHEMA_VERSION = 1;
 
-	/** The two types. Fixed forever. */
+	/** The two types. */
 	const TYPES = [ 'product', 'service' ];
 
 	/** Sellable modes. */
@@ -81,11 +67,7 @@ class ZDZ_Item_Engine {
 	/** Subtype scopes. */
 	const SCOPES = [ 'global', 'one_off' ];
 
-	/**
-	 * The pricing methods. This set is CORE — it exists whether or not a tenant
-	 * uses every member. 'per_hour' ships even though the demo trade has no hourly
-	 * rate, which is exactly the proof the method belongs to the platform.
-	 */
+	/** The pricing methods. A business uses the ones it needs. */
 	const PRICING_METHODS = [
 		'flat', 'per_unit', 'per_hour', 'per_area', 'per_visit', 'tiered', 'formula', 'quote_only', 'grid',
 	];
@@ -93,33 +75,30 @@ class ZDZ_Item_Engine {
 	/** The counts-contract shape discriminator. Consumers branch on this, never by probing for keys. */
 	const COUNTS_SHAPE = 'item_keyed_v2';
 
-	/** Request-level caches, keyed nowhere fancier than the content version. */
+	/** Request-level caches, kept until the content version moves. */
 	private static $cache_version = null;
 	private static $items_cache   = null;   // id => item (active + inactive)
 	private static $alias_index   = null;   // built lazily from active items
+	private static $item_count    = null;   // how many items, once asked
 
 	// ───────────────────────────────────────────────────────── wiring
 
 	public static function init() {
 		add_action( 'init', [ __CLASS__, 'register_subtype_taxonomy' ], 5 );
 
-		// Schema install: version-gated quick-exit, same discipline as the theme's
-		// other migrations. Creates tables only. NEVER seeds a row.
+		// Schema install: one option read once the tables are there. Creates tables, never a row.
 		add_action( 'after_switch_theme', [ __CLASS__, 'install' ] );
 		add_action( 'admin_init', [ __CLASS__, 'maybe_install' ] );
 		add_action( 'init', [ __CLASS__, 'maybe_install' ], 4 );
 
-		// Consumer adapters — the shipped Jobs module already binds these filters
-		// with neutral fallbacks. We make them resolve THROUGH the catalog, so an
-		// empty catalog leaves Jobs' own 'other'/'service' defaults untouched.
+		// Jobs asks these filters for its kinds of work; they answer from the catalog. An
+		// empty catalog leaves Jobs' own 'other' and 'service'.
 		add_filter( 'zdz_default_job_component', [ __CLASS__, 'adapter_job_default_component' ], 10, 1 );
 		add_filter( 'zdz_job_components', [ __CLASS__, 'adapter_job_components' ], 10, 1 );
 		add_filter( 'zdz_job_classify_component', [ __CLASS__, 'adapter_job_classify_component' ], 10, 2 );
 		add_filter( 'zdz_job_detect_brand', [ __CLASS__, 'adapter_job_detect_brand' ], 10, 2 );
 
-		// Canonical consumer contract — future consumers (estimate, commission,
-		// stock, the fabrication modules) bind to these filters when a hard dependency
-		// is undesirable. They mirror the static API and all degrade to neutral.
+		// The static API as filters, for an app that must also run without this class.
 		add_filter( 'zdz_item_classify', [ __CLASS__, 'filter_classify' ], 10, 2 );
 		add_filter( 'zdz_item_match', [ __CLASS__, 'filter_match' ], 10, 3 );
 		add_filter( 'zdz_item_aliases', [ __CLASS__, 'filter_aliases' ], 10, 1 );
@@ -136,9 +115,8 @@ class ZDZ_Item_Engine {
 	/**
 	 * Register the subtype taxonomy.
 	 *
-	 * Registering a taxonomy is schema/runtime, not data seeding — it inserts no
-	 * terms. Terms (subtypes) are created only when an owner defines one, or when
-	 * the optional sample set is explicitly applied.
+	 * This inserts no terms. A term (a subtype) is made when the business defines
+	 * one, or when an administrator loads the sample set.
 	 */
 	public static function register_subtype_taxonomy() {
 		if ( taxonomy_exists( self::SUBTYPE_TAX ) ) {
@@ -201,10 +179,10 @@ class ZDZ_Item_Engine {
 					`unit_noun_singular` varchar(64) NOT NULL DEFAULT '',
 					`unit_noun_plural` varchar(64) NOT NULL DEFAULT '',
 					`parent_item_id` varchar(80) NOT NULL DEFAULT '',
-					`match_priority` int NOT NULL DEFAULT 50,
+					`match_priority` int(11) NOT NULL DEFAULT 50,
 					`countable` tinyint(1) NOT NULL DEFAULT 0,
 					`active` tinyint(1) NOT NULL DEFAULT 1,
-					`sort_order` int NOT NULL DEFAULT 0,
+					`sort_order` int(11) NOT NULL DEFAULT 0,
 					`created_at` datetime NOT NULL,
 					`updated_at` datetime NOT NULL,
 					PRIMARY KEY (`id`),
@@ -263,7 +241,7 @@ class ZDZ_Item_Engine {
 	/**
 	 * The content version. A cache-buster that consumers fold into their own
 	 * classification-cache keys, so editing the catalog self-invalidates their
-	 * caches with zero backfill (the pattern the incumbent COGS catalog used).
+	 * caches by itself.
 	 */
 	public static function version() {
 		if ( null === self::$cache_version ) {
@@ -284,6 +262,7 @@ class ZDZ_Item_Engine {
 		self::$cache_version = null;
 		self::$items_cache   = null;
 		self::$alias_index   = null;
+		self::$item_count    = null;
 	}
 
 	// ───────────────────────────────────────────────────────── read: items
@@ -353,16 +332,20 @@ class ZDZ_Item_Engine {
 		return $out;
 	}
 
-	/** Count of items — the cheapest "is the catalog empty?" probe. */
+	/** How many items there are: what tells an empty catalog. Counted once a request; a change of the catalog counts again. */
 	public static function item_count() {
+		if ( null !== self::$item_count ) {
+			return self::$item_count;
+		}
 		global $wpdb;
 		$table = self::items_table();
-		// The table may not exist yet on a very fresh install; degrade to 0 (empty)
-		// rather than emitting a DB error, so adapters resolve to neutral safely.
+		// The table may not exist yet right after an install; answer 0 (empty)
+		// rather than raise a database error.
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
 			return 0;
 		}
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" );
+		self::$item_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is self::items_table(); the statement takes no value
+		return self::$item_count;
 	}
 
 	public static function is_empty() {
@@ -377,7 +360,7 @@ class ZDZ_Item_Engine {
 		self::$items_cache = [];
 		global $wpdb;
 		$table = self::items_table();
-		// Table may not exist yet on a very fresh install; guard.
+		// The table may not exist yet right after an install.
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
 			return self::$items_cache;
 		}
@@ -458,7 +441,7 @@ class ZDZ_Item_Engine {
 	/**
 	 * Classify free text to a "kind" — the item id, which IS the count category in
 	 * the item-keyed contract. Returns null when the catalog is empty or nothing
-	 * matches, so callers fall back to their own neutral value.
+	 * matches, and the caller keeps its own value.
 	 *
 	 * @return string|null
 	 */
@@ -478,13 +461,13 @@ class ZDZ_Item_Engine {
 	 * Proximity, not "both words present". The engine is the authority; a caller sets
 	 * needs_review and neutralises the reference on a hit.
 	 *
-	 * CORE MECHANISM, NAMES NOTHING. The trait pairs come from `zdz_item_conflict_pairs`
-	 * (ships EMPTY) — each pair `{ a:[token-prefix…], b:[token-prefix…], reason }`. A
+	 * The trait pairs are the business's: filter `zdz_item_conflict_pairs`, each pair
+	 * `{ a:[token-prefix…], b:[token-prefix…], reason }`; with none, nothing is flagged. A
 	 * token matches a prefix by str-starts-with (a trailing "*" is optional and stripped),
 	 * so "fold*" matches "foldable". The per-item stream also folds in the item's
 	 * declared trait tokens (the material-class attribute), so a contradiction can be
-	 * caught from the catalog's own attributes, not only from words — the ONE
-	 * implementation the estimate parser and the receipt builder both call.
+	 * caught from the catalog's own attributes, not only from words. The estimate parser
+	 * and the receipt builder both call this.
 	 *
 	 * @param string $text  the raw combined input (one stream).
 	 * @param array  $items line items (each scanned as its own stream).
@@ -494,7 +477,7 @@ class ZDZ_Item_Engine {
 		$out   = array( 'conflicts' => array(), 'needs_review' => false );
 		$pairs = apply_filters( 'zdz_item_conflict_pairs', array() );
 		if ( ! is_array( $pairs ) || empty( $pairs ) ) {
-			return $out; // ships EMPTY — a fresh install flags nothing, Core names no product.
+			return $out;
 		}
 
 		$window  = (int) apply_filters( 'zdz_item_conflict_window', 5 );
@@ -743,8 +726,7 @@ class ZDZ_Item_Engine {
 
 	/**
 	 * alias => item id, longest alias first. This is the single export consumed by
-	 * prompt builders and by JS (localized), so a tenant's vocabulary is defined
-	 * exactly once. Empty catalog => [].
+	 * prompt builders and by JS (localized), so the business's words are kept in one place. Empty catalog => [].
 	 *
 	 * @return array<string,string>
 	 */
@@ -760,16 +742,10 @@ class ZDZ_Item_Engine {
 		return $out;
 	}
 
-	/** Alias of aliases(), matching the rewire-map's target API name. */
-	public static function aliases_flat() {
-		return self::aliases();
-	}
-
 	// ───────────────────────────────────────────────────────── the COUNTS CONTRACT
 
 	/**
-	 * The count vocabulary: id => meta for every countable Item. This is the single
-	 * authority that replaces the fixed seven-bucket enum. Empty catalog => [].
+	 * The count vocabulary: id => meta for every countable Item. Empty catalog => [].
 	 *
 	 * @return array<string,array>
 	 */
@@ -787,8 +763,8 @@ class ZDZ_Item_Engine {
 	}
 
 	/**
-	 * The count meta for one item id: everything a prose builder needs so it never
-	 * hardcodes "screen"/"door"/"unit" again.
+	 * The count meta for one item id: everything a sentence about the count needs,
+	 * the item's own unit noun among it.
 	 *
 	 * @return array
 	 */
@@ -809,12 +785,11 @@ class ZDZ_Item_Engine {
 	}
 
 	/**
-	 * A fresh, empty counts envelope in the v2 shape.
-	 *
-	 * The shape is deliberate (see the counts contract in the doc):
-	 *   - 'shape' is a discriminator so consumers branch instead of probing keys.
-	 *   - 'counts' is SCALAR-ONLY at the top level: { item_id => int }. Brand and
-	 *     other splits live in counts_meta[id]['by_attribute'], never inside counts.
+	 * A new, empty counts envelope (ITEM-ENGINE-CONTRACT-v1.md):
+	 *   - 'shape' says which contract it follows, so a reader need not probe keys.
+	 *   - 'counts' is SCALAR-ONLY at the top level: { item_id => number }, whole or
+	 *     with a fraction (2.5 hours) of at most two decimals. Brand and other
+	 *     splits live in counts_meta[id]['by_attribute'], never inside counts.
 	 *   - 'requested_item_ids' preserves absent != zero ("we didn't ask" is not
 	 *     "we sold none").
 	 *
@@ -840,8 +815,8 @@ class ZDZ_Item_Engine {
 		if ( '' === $item_id ) {
 			return $envelope;
 		}
-		$current                          = isset( $envelope['counts'][ $item_id ] ) ? (int) $envelope['counts'][ $item_id ] : 0;
-		$envelope['counts'][ $item_id ]   = $current + (int) $n;
+		$sum                                 = round( (float) ( $envelope['counts'][ $item_id ] ?? 0 ) + (float) $n, 2 );
+		$envelope['counts'][ $item_id ]      = floor( $sum ) === $sum ? (int) $sum : $sum;
 		$envelope['counts_meta'][ $item_id ] = self::count_meta( $item_id );
 		return $envelope;
 	}
@@ -849,7 +824,7 @@ class ZDZ_Item_Engine {
 	/**
 	 * Validate a counts envelope against the contract. Returns true or a WP_Error
 	 * naming the first violation. The rule that matters most: counts must be scalar
-	 * at the top level (the old enum went heterogeneous once and broke a consumer).
+	 * at the top level, so a reader can add them without looking inside.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -881,26 +856,16 @@ class ZDZ_Item_Engine {
 	 */
 	public static function count_phrase( $item_id, $n ) {
 		$meta = self::count_meta( $item_id );
+		$n    = round( (float) $n, 2 );
+		$n    = floor( $n ) === $n ? (int) $n : ( method_exists( 'ZDZ_Business_Profile', 'typed_number' ) ? ZDZ_Business_Profile::typed_number( (string) $n ) : $n );
 		if ( ! $meta ) {
-			return (string) (int) $n;
+			return (string) $n;
 		}
-		$n    = (int) $n;
 		$noun = 1 === $n ? $meta['unit_noun_singular'] : $meta['unit_noun_plural'];
 		if ( '' === $noun ) {
 			$noun = $meta['display_name'];
 		}
 		return trim( $n . ' ' . $noun );
-	}
-
-	/**
-	 * A tenant-defined map from legacy count-bucket words to item ids, so a module
-	 * still speaking an old vocabulary resolves through the catalog. Empty by
-	 * default — the platform ships no legacy words. Populate via the filter.
-	 *
-	 * @return array<string,string> legacy_key => item_id
-	 */
-	public static function legacy_count_map() {
-		return (array) apply_filters( 'zdz_item_legacy_count_map', [] );
 	}
 
 	// ───────────────────────────────────────────────────────── pricing schemes
@@ -1023,6 +988,14 @@ class ZDZ_Item_Engine {
 		}
 	}
 
+	/** The area of a piece given in inches, in the unit a per-area price is for ("sq_ft", "sq_m", ...); null for a unit not known here. */
+	public static function area_in( $width_in, $height_in, $basis ) {
+		$u  = preg_replace( '/[^a-z0-9]/', '', strtolower( (string) $basis ) );
+		$by = [ 'sqft' => 144.0, 'ft2' => 144.0, 'squarefoot' => 144.0, 'squarefeet' => 144.0, 'sqin' => 1.0, 'in2' => 1.0, 'squareinch' => 1.0, 'sqyd' => 1296.0, 'yd2' => 1296.0,
+			'sqm' => 1550.0031, 'm2' => 1550.0031, 'squaremeter' => 1550.0031, 'squaremetre' => 1550.0031, 'sqcm' => 0.15500031, 'cm2' => 0.15500031 ];
+		return isset( $by[ $u ] ) ? (float) $width_in * (float) $height_in / $by[ $u ] : null;
+	}
+
 	private static function resolve_tiered( array $scheme, array $ctx ) {
 		$p     = $scheme['params'];
 		$tiers = isset( $p['tiers'] ) && is_array( $p['tiers'] ) ? $p['tiers'] : [];
@@ -1124,7 +1097,7 @@ class ZDZ_Item_Engine {
 	 * does not recognise yields 0 — the evaluator refuses rather than guessing.
 	 *
 	 * This is the CORE mechanism the whole Pricing Scheme model rests on; it is
-	 * intentionally small and closed. It is the one thing not to generalise loosely.
+	 * intentionally small and closed. Widen it with care.
 	 */
 	public static function eval_formula( $expr, array $vars = [] ) {
 		$expr = (string) $expr;
@@ -1426,7 +1399,7 @@ class ZDZ_Item_Engine {
 			}
 			$out[] = [
 				'slug'           => $t->slug,
-				'label'          => $t->name,
+				'label'          => html_entity_decode( (string) $t->name, ENT_QUOTES, 'UTF-8' ),   // WordPress keeps "Doors & windows" with an &amp;
 				'scope'          => $scope,
 				'type'           => (string) ( get_term_meta( $t->term_id, 'zdz_subtype_type', true ) ?: 'product' ),
 				'match_priority' => (int) ( get_term_meta( $t->term_id, 'zdz_subtype_priority', true ) ?: 50 ),
@@ -1504,13 +1477,10 @@ class ZDZ_Item_Engine {
 
 	/**
 	 * Ask connected systems to PROPOSE a catalog. Returns proposals only; nothing
-	 * is written. Connectors (CRM, invoicing, a price list) attach to the filter
-	 * and return items/schemes named verbatim from the tenant's own data with the
-	 * reasoning shown. The platform ships no connectors, so out of the box this is
-	 * empty — the hooks exist, tenant data never does.
-	 *
-	 * Guardrails baked into the mechanism: it never auto-applies (approval is a
-	 * separate call), and it never editorialises about the prices it finds.
+	 * is written. A connector (a CRM, invoicing, a price list) attaches to the
+	 * filter and returns items and schemes named as the business's own data names
+	 * them, with the reasoning shown. Nothing is applied here (approve_proposal() is
+	 * a separate call), and no opinion on a price is given.
 	 *
 	 * @return array{enabled:bool,items:array,schemes:array,notes:array,sources:array}
 	 */
@@ -1565,10 +1535,9 @@ class ZDZ_Item_Engine {
 	// ───────────────────────────────────────────────────────── consumer adapters: Jobs
 
 	/**
-	 * The shipped Jobs module binds four filters with neutral fallbacks. These
-	 * adapters route them through the catalog. When the catalog is empty every one
-	 * of them returns the incoming neutral value untouched, so Jobs keeps its own
-	 * 'other'/'service' defaults and nothing is invented.
+	 * The four filters Jobs asks for its kinds of work, answered from the catalog.
+	 * With an empty catalog each returns what came in, so Jobs keeps its own 'other'
+	 * and 'service'.
 	 */
 	public static function adapter_job_default_component( $fallback ) {
 		if ( self::is_empty() ) {
@@ -1668,11 +1637,11 @@ class ZDZ_Item_Engine {
 	// ───────────────────────────────────────────────────────── REST (publishes the vocabulary)
 
 	/** Attribute keys that hold what an item costs the business. */
-	const COST_ATTRS = [ 'cost', 'cost_type', 'cost_percent', 'cost_formula' ];
+	const COST_ATTRS = [ 'cost', 'cost_type', 'cost_percent', 'cost_formula', 'unit_cost' ];
 
 	/**
-	 * An item as the signed-in person may read it over REST: a cost an older catalog keeps in an
-	 * item's attributes is left out for anyone who may not see costs (ZDZ_Price_Book's rule:
+	 * An item as the signed-in person may read it over REST: a cost kept in an item's
+	 * attributes is left out for anyone who may not see costs (ZDZ_Price_Book's rule:
 	 * the admin tier, never Privacy View, never the shared device). Server-side readers
 	 * (get(), all()) are unchanged.
 	 */
@@ -1756,11 +1725,9 @@ class ZDZ_Item_Engine {
 	// ───────────────────────────────────────────────────────── OPTIONAL sample set
 
 	/**
-	 * A small, deliberately fictional demo catalog. It is NEVER auto-seeded — it is
-	 * returned here for an explicit, confirmed admin action to apply. It names no
-	 * real product, person, place or company: every entry is an obvious placeholder,
-	 * chosen only to exercise both types, the subtype scopes, the counts contract,
-	 * and every pricing method.
+	 * A small made-up catalog that uses both types, the subtype scopes, counted
+	 * items, and every pricing method. An administrator loads it on purpose and
+	 * empties it before going live.
 	 *
 	 * @return array{subtypes:array,schemes:array,items:array}
 	 */

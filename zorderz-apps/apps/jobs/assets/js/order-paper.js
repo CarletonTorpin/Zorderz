@@ -6,7 +6,14 @@
  * compared with the hash its map was measured on before anything is drawn. The spreadsheet is made on the server and
  * is a plain download link.
  *
- * window.ZJOBOrderPaper = { pdf( orderId ) -> Promise<{ url, name, problems }>, xlsxUrl( orderId ), fill( PDFLib, bytes, layout ) }
+ * window.ZJOBOrderPaper = {
+ *   pdf( orderId )          -> Promise<{ url, name, problems, blob }>
+ *   xlsxUrl( orderId )
+ *   email( orderId, kind )  -> Promise<{ ok, why, link, name, draft, mail, file, problems }>: a draft to the supplier in the
+ *                              person's own mailbox with the form on it (kind 'xlsx': made on the server; 'pdf': drawn here and
+ *                              sent along). Nothing is ever sent. Not ok: the words for their mail program, and the file
+ *   fill( PDFLib, bytes, layout )
+ * }
  *
  * @package Zorderz\Jobs
  */
@@ -136,11 +143,28 @@
 					: Promise.resolve();
 				return check.then(function () { return fill(lib, bytes, layout); });
 			}).then(function (out) {
-				var url = URL.createObjectURL(new Blob([out], { type: 'application/pdf' }));
-				return { url: url, name: (layout.name || 'order') + '.pdf', problems: layout.problems || [] };
+				var blob = new Blob([out], { type: 'application/pdf' });
+				return { url: URL.createObjectURL(blob), name: (layout.name || 'order') + '.pdf', problems: layout.problems || [], blob: blob };
 			});
 		});
 	}
 
-	window.ZJOBOrderPaper = { pdf: pdf, xlsxUrl: function (id) { return getUrl('xlsx', id); }, fill: fill };
+	function email(orderId, kind) {
+		return (kind === 'pdf' ? pdf(orderId) : Promise.resolve(null)).then(function (made) {
+			var body = new FormData();
+			body.append('action', 'zjob_order_paper');
+			body.append('nonce', cfg().nonce || '');
+			body.append('op', 'email');
+			body.append('order_id', orderId);
+			if (made) { body.append('pdf', made.blob, made.name); }
+			return fetch(cfg().ajaxurl, { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) { return r.json(); }).then(function (res) {
+				if (!res || !res.success) { throw new Error((res && res.data && res.data.message) || 'The draft could not be made.'); }
+				res.data.file = made ? made.url : getUrl('xlsx', orderId);
+				res.data.problems = made ? made.problems : [];
+				return res.data;
+			});
+		});
+	}
+
+	window.ZJOBOrderPaper = { pdf: pdf, xlsxUrl: function (id) { return getUrl('xlsx', id); }, email: email, fill: fill };
 })();

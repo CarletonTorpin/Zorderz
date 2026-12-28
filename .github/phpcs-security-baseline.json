@@ -1,5 +1,5 @@
 {
-  "_note": "Accepted phpcs security baseline for the Zorderz extraction. CI subtracts these signatures BEFORE the changed-lines gate so the one-time pre-WPCS import is grandfathered; new findings on changed code still fail. Signatures are line-number-independent hashes of (path, sniff, source-line text). Regenerate deliberately via a full-tree scan and review the diff; new code should be FIXED, not baselined.",
+  "_note": "Accepted phpcs security baseline: findings in code written before this ruleset, accepted as they stood. CI subtracts these signatures BEFORE the changed-lines gate; new findings on changed code still fail. Signatures are line-number-independent hashes of (path, sniff, source-line text). Regenerate deliberately via a full-tree scan and review the diff; new code should be FIXED, not baselined.",
   "count": 894,
   "signatures": [
     "000b9d92f746634fa1eb0aa4ca224186001031e8",

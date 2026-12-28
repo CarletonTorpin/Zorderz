@@ -12,9 +12,9 @@
  *                       empty participant set.
  *
  * "Internal" = the address is in a configured internal domain (or a subdomain
- * of one) OR it resolves to an active, registered, non-kiosk WP user (catches
- * the rare internal person on an outside address). The domain list is
- * [IDENTITY] config (ZIB_Settings::internal_domains), never hardcoded.
+ * of one) OR it resolves to an active, registered account other than the shared device's (catches
+ * the rare internal person on an outside address). The domains are
+ * ZIB_Settings::internal_domains().
  *
  * Mixed threads are classified PER MESSAGE, not per thread — a customer looped
  * into an internal chain flips only that one message to 'external'.
@@ -23,7 +23,6 @@
  * the whole rule is unit-testable without WordPress; classify_message() is the
  * thin WP-backed wrapper the ingest engine calls.
  *
- * @since 0.1.0 (P1 groundwork — built ahead, D4-independent)
  * @package Zorderz
  */
 
@@ -45,8 +44,8 @@ class ZIB_Classifier {
 
 	/**
 	 * Is one address internal? Domain-match (exact or subdomain) OR a positive
-	 * hit from the optional resolver. A lookalike domain (notexample.com)
-	 * must NOT match example.com — the subdomain test requires a literal
+	 * hit from the optional resolver. A lookalike domain (notours.example)
+	 * must NOT match ours.example — the subdomain test requires a literal
 	 * dot boundary.
 	 *
 	 * @param string        $addr
@@ -124,7 +123,7 @@ class ZIB_Classifier {
 		}
 	}
 
-	// ── WP-backed wrappers (used by the P1 ingest engine) ───────────
+	// ── WP-backed wrappers (used by ZIB_Ingest) ───────────
 
 	/** Classify using the configured internal domains + the WP user roster. */
 	public static function classify_message( array $participant_addrs ): string {
@@ -136,9 +135,9 @@ class ZIB_Classifier {
 	}
 
 	/**
-	 * Does this address belong to a registered, active, NON-kiosk WP user?
+	 * Does this address belong to a registered, active account other than the shared device's?
 	 * Former employees (zdz_inactive) still count as internal — they were staff
-	 * when the historical mail was sent. The shared kiosk is never a person.
+	 * when the historical mail was sent. The shared device is never a person.
 	 */
 	public static function wp_is_registered_internal( string $addr ): bool {
 		// Prefer the unified mailbox-identity resolver (covers aliases); falls through to the
@@ -154,7 +153,7 @@ class ZIB_Classifier {
 			return false;
 		}
 		if ( function_exists( 'zib_user_is_read_only' ) && zib_user_is_read_only( (int) $u->ID ) ) {
-			return false; // kiosk is a device, not a person
+			return false; // the shared device is not a person
 		}
 		return true;
 	}

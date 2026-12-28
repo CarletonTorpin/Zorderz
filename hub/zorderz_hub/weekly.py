@@ -1,7 +1,4 @@
-"""The weekly review: what Charts struggled with, turned into rule candidates.
-
-All three are great."): a weekly summary of the questions Charts struggled with, to feed new wording into its
-rules.
+"""The weekly review: what Charts struggled with, turned into candidates for new wording in its rules.
 
 The misses log already records everything needed, on this computer only and with names masked: words the rules
 couldn't place (`partly_read`), what the model's second look changed or was held back from, and the questions
@@ -25,7 +22,7 @@ import os
 import re
 from pathlib import Path
 
-from .misses import KINDS, MissLog, redact
+from .misses import KINDS, MissLog, redact, shown
 
 WEEKDAY = 0                   # Monday
 SKIP_USERS = {"selfcheck"}    # the hub's own questions
@@ -118,7 +115,7 @@ def build(log_path, pack_dir=None, days=7, hub_version="", today=None):
         lines += ["None this week.", ""]
 
     lines += ["## 2. What the second look wanted but wasn't allowed", "",
-              "Held by the word and shape gates (0.16.6–0.18.0). A field held often, with the same kind of wording, "
+              "Held by the word and shape gates. A field held often, with the same kind of wording, "
               "is a reading the rules should make themselves.", ""]
     if held:
         lines += ["| Field | Held | Example questions |", "|---|---|---|"]
@@ -147,7 +144,7 @@ def build(log_path, pack_dir=None, days=7, hub_version="", today=None):
                 extra = f" → then asked \"{_cell(redact(e['then_asked'], pack_dir))}\""
             if e.get("note"):
                 extra = f" — their note: \"{_cell(redact(e['note'], pack_dir))}\""
-            lines.append(f"- \"{_cell(redact(e.get('question', ''), pack_dir))}\"{extra}")
+            lines.append(f"- {_cell(shown(e, pack_dir))}{extra}")
         if len(mine) > 10:
             lines.append(f"- … and {len(mine) - 10} more (`zorderz_hub misses --since {days}d`)")
         lines.append("")

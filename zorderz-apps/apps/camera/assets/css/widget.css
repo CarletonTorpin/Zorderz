@@ -1,11 +1,7 @@
 /* Zorderz Camera — Widget Styles */
 
-/* Defensive surface lock. The camera widget is NOT resizable and must
-   not shift horizontally. The widget itself carries no `resize:` and no drag
-   handles — but lock it explicitly so it can never be dragged bigger/smaller or
-   pushed left/right, and so nothing inside can overflow the dashboard column.
-   (The pinch/drag of the live preview with the "black corners" is the iOS NATIVE
-   camera surface — an OS behavior outside the web layer — not this element.) */
+/* The widget has a fixed place in the dashboard column: it cannot be resized or
+   dragged sideways, and nothing inside may overflow the column. */
 .zcam-w { display:flex; flex-direction:column; gap:12px; font-family:var(--sys-font,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif); color:var(--sys-text,#0F172A);
   width:100%; max-width:100%; box-sizing:border-box; resize:none; overflow-x:hidden; }
 .zcam-w *, .zcam-w *::before, .zcam-w *::after { box-sizing:border-box; }
@@ -14,10 +10,9 @@
 .zcam-w-tabs { display:flex; border-bottom:1px solid var(--sys-border,#E2E8F0); }
 .zcam-w-tab { flex:1; padding:10px 12px; font-size:13px; font-weight:500; color:var(--sys-text-sec,#94A3B8); background:none; border:none; border-bottom:2px solid transparent; cursor:pointer; text-align:center; transition:color 150ms,border-color 150ms; -webkit-tap-highlight-color:transparent; }
 .zcam-w-tab:hover { color:var(--sys-text,#0F172A); }
-.zcam-w-tab-active,.zcam-w-tab-active:hover { color:var(--sys-brand,#0EA5E9); border-bottom-color:var(--sys-brand,#0EA5E9); }
+.zcam-w-tab-active,.zcam-w-tab-active:hover { color:var(--sys-brand,#5150D6); border-bottom-color:var(--sys-brand,#5150D6); }
 .zcam-w-panel { display:flex; flex-direction:column; gap:10px; }
 
-.zcam-hidden { display:none !important; }
 .zcam-hidden-input { position:absolute; width:0; height:0; opacity:0; pointer-events:none; }
 
 /* Capture hint */
@@ -27,46 +22,41 @@
 .zcam-w-note-wrap { position:relative; display:flex; align-items:center; }
 .zcam-w-note { width:100%; min-height:44px; padding:10px 36px 10px 12px; font-size:14px; font-family:inherit; color:var(--sys-text,#0F172A); background:var(--sys-bg-alt,#F8FAFC); border:1px solid var(--sys-border,#E2E8F0); border-radius:10px; -webkit-appearance:none; appearance:none; transition:border-color 150ms; box-sizing:border-box; }
 .zcam-w-note::placeholder { color:var(--sys-text-ter,#94A3B8); }
-.zcam-w-note:focus { outline:none; border-color:var(--sys-brand,#0EA5E9); }
+.zcam-w-note:focus { outline:none; border-color:var(--sys-brand,#5150D6); }
 .zcam-w-note-clear { position:absolute; right:6px; top:50%; transform:translateY(-50%); width:26px; height:26px; display:inline-flex; align-items:center; justify-content:center; font-size:20px; line-height:1; color:var(--sys-text-ter,#94A3B8); background:none; border:none; border-radius:50%; cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .zcam-w-note-clear:hover { color:var(--sys-text,#0F172A); }
 
-/* Sticky pre-label chip (orchestrator: "label all my photos as 'before'") */
-.zcam-w-sticky-chip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 8px; padding:8px 12px; min-height:40px; font-size:13px; line-height:1.4; color:var(--sys-text,#0F172A); background:var(--sys-brand-soft,#E0F2FE); border:1px solid var(--sys-brand,#0EA5E9); border-radius:10px; box-sizing:border-box; }
+/* The sticky label ("label all my photos as 'before'") */
+.zcam-w-sticky-chip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 8px; padding:8px 12px; min-height:40px; font-size:13px; line-height:1.4; color:var(--sys-text,#0F172A); background:var(--sys-brand-soft,#EAEDFE); border:1px solid var(--sys-brand,#5150D6); border-radius:10px; box-sizing:border-box; }
 .zcam-w-sticky-chip strong { font-weight:700; }
-.zcam-w-sticky-clear { margin-left:auto; min-height:32px; padding:4px 12px; font-size:12px; font-weight:600; color:var(--sys-brand,#0EA5E9); background:var(--sys-bg,#FFFFFF); border:1px solid var(--sys-brand,#0EA5E9); border-radius:8px; cursor:pointer; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
-.zcam-w-sticky-clear:hover { color:var(--sys-bg,#FFFFFF); background:var(--sys-brand,#0EA5E9); }
+.zcam-w-sticky-clear { margin-left:auto; min-height:32px; padding:4px 12px; font-size:12px; font-weight:600; color:var(--sys-brand,#5150D6); background:var(--sys-bg,#FFFFFF); border:1px solid var(--sys-brand,#5150D6); border-radius:8px; cursor:pointer; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+.zcam-w-sticky-clear:hover { color:var(--sys-bg,#FFFFFF); background:var(--sys-brand,#5150D6); }
 
 /* Buttons */
 .zcam-w-actions { display:flex; gap:8px; }
 .zcam-w-btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:52px; padding:12px 20px; font-size:16px; font-weight:600; border:none; border-radius:12px; cursor:pointer; transition:all 150ms; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
 .zcam-w-btn:disabled { opacity:0.5; cursor:not-allowed; }
 .zcam-w-btn-full { width:100%; }
-.zcam-w-btn-primary { background:#0EA5E9; color:#FFF; }
-.zcam-w-btn-primary:hover:not(:disabled) { background:#0284C7; }
+.zcam-w-btn-primary { background:var(--sys-brand,#5150D6); color:var(--sys-text-brand,#FFF); }
+.zcam-w-btn-primary:hover:not(:disabled) { background:var(--sys-brand-hover,#433FBD); }
 .zcam-w-btn-sm { min-height:32px; padding:4px 12px; font-size:11px; border-radius:6px; }
 
-/* Stray-line fix. The theme paints `button:focus-visible{box-shadow}`,
-   and after the native-camera round-trip the Take Photo button can keep focus,
-   leaving that ring drawn as a "line on the button." We blur it in JS on return;
-   this is the CSS belt: clear any box-shadow that lingers from plain :focus (NOT
-   :focus-visible, so real keyboard focus is preserved for accessibility). */
+/* The theme draws `button:focus-visible{box-shadow}`, and the Take Photo button can
+   still have focus when the phone's own camera closes, which leaves the ring as a
+   stray line. The script takes the focus off; this clears the ring of plain :focus
+   (not :focus-visible, so keyboard focus still shows). */
 .zcam-w-btn-primary:focus:not(:focus-visible) { box-shadow:none; outline:none; }
 
 /* Spinner */
-.zcam-w-spinner { display:inline-block; width:16px; height:16px; border:2px solid var(--sys-border,#E2E8F0); border-top-color:#0EA5E9; border-radius:50%; animation:zcam-spin 0.6s linear infinite; flex:none; }
+.zcam-w-spinner { display:inline-block; width:16px; height:16px; border:2px solid var(--sys-border,#E2E8F0); border-top-color:var(--sys-brand,#5150D6); border-radius:50%; animation:zcam-spin 0.6s linear infinite; flex:none; }
 @keyframes zcam-spin { to { transform:rotate(360deg); } }
 
-/* Async upload queue strip (non-blocking).
-   CLS fix: the strip ALWAYS occupies a reserved region rather than
-   appearing/growing. min-height keeps the widget's height constant whether the
-   queue is empty or full; max-height + overflow-y caps growth so a 15-photo
-   burst scrolls WITHIN the strip instead of pushing the dashboard down. This
-   nested scroll is self-contained (no sticky children), so it doesn't conflict
-   with the theme's `overflow: clip` widget-body contract. */
+/* The upload queue. It always keeps its space: min-height holds the widget's
+   height whether the queue is empty or not, and beyond max-height the rows scroll
+   inside the strip, so the dashboard never moves. This nested scroll has no sticky
+   children, so it agrees with the theme's `overflow: clip` widget body. */
 .zcam-w-queue { display:flex; flex-direction:column; gap:8px; min-height:56px; max-height:188px; overflow-y:auto; -webkit-overflow-scrolling:touch; }
-/* CSS-only caption while idle — makes the reserved region (CLS fix) read as
-   intentional rather than blank. No JS toggling, so nothing can shift layout. */
+/* A caption while the queue is empty, so its space does not look like a fault. */
 .zcam-w-queue:empty::before { content:"Photos upload here as you take them."; display:flex; align-items:center; justify-content:center; height:56px; font-size:12px; color:var(--sys-text-ter,#94A3B8); }
 .zcam-w-q-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--sys-border,#E2E8F0); border-radius:10px; background:var(--sys-bg-alt,#F8FAFC); transition:opacity 300ms; flex:none; }
 .zcam-w-q-thumb { width:40px; height:40px; flex:none; border-radius:8px; overflow:hidden; background:var(--sys-border,#E2E8F0); }
@@ -75,24 +65,24 @@
 .zcam-w-q-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .zcam-w-q-done { display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:50%; background:#16A34A; color:#FFF; font-size:11px; font-weight:700; flex:none; }
 .zcam-w-q-item-done { border-color:rgba(34,197,94,0.35); background:rgba(34,197,94,0.08); }
-.zcam-w-q-fail { color:#DC2626; font-weight:600; }
-.zcam-w-q-item-failed { border-color:rgba(220,38,38,0.35); background:rgba(220,38,38,0.06); }
-.zcam-w-q-retry { margin-left:auto; min-height:28px; padding:3px 12px; font-size:12px; font-weight:600; color:#FFF; background:#0EA5E9; border:none; border-radius:6px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
-.zcam-w-q-retry:hover { background:#0284C7; }
-/* discard control on failed items. Neutral by default; first tap arms
-   an explicit red "Discard?" confirm (two-tap — this deletes the only copy of
-   a never-uploaded photo), auto-disarms after 4s. */
+.zcam-w-q-fail { color:var(--sys-tint-error-fg,#991B1B); font-weight:600; }
+.zcam-w-q-item-failed, .zcam-w-q-item-refused { border-color:rgba(220,38,38,0.35); background:rgba(220,38,38,0.06); }
+/* a refused photo says why in full: its words wrap, and Discard stays beside them */
+.zcam-w-q-item-refused .zcam-w-q-label { white-space:normal; overflow:visible; line-height:1.35; }
+.zcam-w-q-retry { margin-left:auto; min-height:28px; padding:3px 12px; font-size:12px; font-weight:600; color:var(--sys-text-brand,#FFF); background:var(--sys-brand,#5150D6); border:none; border-radius:6px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.zcam-w-q-retry:hover { background:var(--sys-brand-hover,#433FBD); }
+/* Discard on a failed row. The first tap turns it into a red "Discard?" for 4
+   seconds; the second deletes, for a photo that never uploaded, its only copy. */
 .zcam-w-q-discard { min-height:28px; min-width:28px; padding:3px 8px; font-size:14px; font-weight:600; line-height:1; color:var(--sys-text-sec,#64748B); background:transparent; border:1px solid var(--sys-border,#CBD5E1); border-radius:6px; cursor:pointer; flex:none; -webkit-tap-highlight-color:transparent; }
-.zcam-w-q-discard:hover { color:#DC2626; border-color:#DC2626; }
+.zcam-w-q-discard:hover { color:var(--sys-tint-error-fg,#991B1B); border-color:#DC2626; }
 .zcam-w-q-discard-armed, .zcam-w-q-discard-armed:hover { color:#FFF; background:#DC2626; border-color:#DC2626; font-size:11px; white-space:nowrap; }
 
-/* Live in-page camera — the viewfinder STAYS on screen between shots.
-   Camera-app chrome: black surface, round shutter, translucent pills. Theme-
-   independent on purpose (photography context). Safe-area aware. */
+/* The live camera: the viewfinder stays on screen between shots. A camera's own
+   look (black surface, round shutter, translucent pills), the same in every
+   theme. Clear of the phone's safe areas. */
 .zcam-live { position:fixed; inset:0; z-index:2147483000; display:none; background:#000; overflow:hidden; touch-action:none; }
-/* the AE/AF press-and-hold was triggering iOS TEXT SELECTION (blue
-   tint over everything + magnifier loupe). Kill selection and the long-press
-   callout for the entire live view — nothing in it is selectable text. */
+/* No text selection and no long-press callout in the live view: on iOS the
+   press-and-hold for the AE/AF lock would start them. */
 .zcam-live, .zcam-live * { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
 .zcam-live-open { display:block; }
 .zcam-live video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#000; transform-origin:50% 50%; }
@@ -102,8 +92,8 @@
    the new lens is painting — hides the stream-swap gap completely. */
 #zcam-live-freeze { transition:opacity 140ms ease-out; }
 .zcam-live-freeze-on { opacity:1; transition:none; }
-/* Captured still: the photo just taken, full screen — holds, then shrinks
-   toward the corner thumbnail. Unmissable per-shot confirmation. */
+/* The photo just taken, full screen for a moment, then it shrinks toward the
+   corner photo. */
 #zcam-live-still { transform-origin:14% 86%; }
 .zcam-live-still-on { animation:zcamStill 700ms cubic-bezier(.3,.7,.35,1) forwards; }
 @keyframes zcamStill {
@@ -111,9 +101,7 @@
   55%  { opacity:1; transform:none; }
   100% { opacity:0; transform:scale(.14); }
 }
-/* v1.5.0/1.5.1: shutter blink — a hair longer so the cut to the still reads
-   as a real shutter, not a flicker. */
-/* a 70 ms WHITE flash, on and off by a timer in widget.js
+/* The shutter: a 70 ms WHITE flash, on and off by a timer in widget.js
    (no animation, so Reduce Motion cannot swallow it). */
 .zcam-live-blink { position:absolute; inset:0; background:#FFF; opacity:0; pointer-events:none; z-index:4; }
 .zcam-live-blink-on { opacity:.9; }
@@ -142,20 +130,17 @@
 .zcam-live-zoom { position:absolute; top:calc(72px + env(safe-area-inset-top,0px)); left:50%; transform:translateX(-50%); padding:5px 14px; border-radius:999px; background:rgba(0,0,0,.55); color:#FFD60A; font-size:15px; font-weight:700; opacity:0; pointer-events:none; transition:opacity 160ms; }
 .zcam-live-zoom-on { opacity:1; }
 
-/* ── v1.7.0: PERSISTENT zoom UI (discoverability) ─────────────────────────
-   Previously zoom was pinch-only with a 0.9s chip, so users never knew it
-   existed (an employee shot everything on the wide lens). Now there is an
-   always-visible iOS-style zoom pill (tap lens/step buttons) sitting just
-   above the shutter controls, plus a vertical fine-zoom slider, plus a
-   one-time hint. Theme-independent black/yellow camera chrome, safe-area
-   aware. All of it drives the existing setZoom()/zoomSt engine. */
+/* ── The zoom controls ────────────────────────────────────────────
+   Always on screen, because a pinch alone tells nobody that there is a zoom: a
+   pill of lens or step buttons above the shutter, a vertical fine slider, and a
+   hint shown once. */
 
 /* Zoom pill: a translucent capsule of tappable factor buttons, centered just
    above the controls bar. Buttons are built from the discovered lenses
    (e.g. .5 / 1× / 3×) or digital steps on single-lens devices. */
 .zcam-live-zoombar {
   position:absolute; left:50%; transform:translateX(-50%);
-  bottom:calc(176px + env(safe-area-inset-bottom,0px));   /* raised to clear the mode toggle (was 132) */
+  bottom:calc(176px + env(safe-area-inset-bottom,0px));   /* clear of the mode toggle */
   display:flex; align-items:center; gap:6px;
   padding:5px 6px; border-radius:999px;
   background:rgba(0,0,0,.45); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
@@ -209,25 +194,44 @@
 .zcam-live-zoomslider-cap-top { top:-4px; }
 .zcam-live-zoomslider-cap-bot { bottom:-4px; }
 
-/* One-time discoverability hint near the pill. */
+/* The hint shown once, above the pill. */
 .zcam-live-zoomhint {
   position:absolute; left:50%; transform:translateX(-50%);
-  bottom:calc(236px + env(safe-area-inset-bottom,0px));   /* follows the raised zoom bar (was 182) */
+  bottom:calc(236px + env(safe-area-inset-bottom,0px));
   padding:6px 14px; border-radius:999px;
   background:rgba(0,0,0,.6); color:#FFF; font-size:13px; font-weight:600;
   white-space:nowrap; z-index:4; pointer-events:none;
   opacity:0; transition:opacity 260ms;
 }
 .zcam-live-zoomhint-on { opacity:1; }
-/* captured-frame thumbnail pop (roll-style confirmation). */
+/* The last photo, in the corner. */
 .zcam-live-thumb { position:absolute; left:18px; bottom:calc(132px + env(safe-area-inset-bottom,0px)); width:62px; height:62px; border-radius:10px; border:2px solid rgba(255,255,255,.9); overflow:hidden; background:#000; opacity:0; transform:scale(.55); transition:opacity 160ms, transform 200ms cubic-bezier(.2,.9,.3,1.2); pointer-events:none; }
 .zcam-live-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
 .zcam-live-thumb-on { opacity:1; transform:scale(1); }
+/* The corner photo stays while the camera is open and is a button: it opens a look at the photo. */
+.zcam-live-thumb { padding:0; margin:0; appearance:none; -webkit-appearance:none; z-index:5; -webkit-tap-highlight-color:transparent; }
+.zcam-live-thumb-on { pointer-events:auto; cursor:pointer; }
+.zcam-live-thumb-pop { animation:zcam-thumb-pop 240ms cubic-bezier(.2,.9,.3,1.2); }
+@keyframes zcam-thumb-pop { from { transform:scale(.55); } to { transform:scale(1); } }
+@media (prefers-reduced-motion: reduce) { .zcam-live-thumb-pop { animation:none; } }
+.zcam-live-peek { position:absolute; inset:0; z-index:40; background:rgb(0,0,0); display:flex; align-items:center; justify-content:center; }
+.zcam-live-peek[hidden] { display:none; }
+.zcam-live-peek-img { max-width:100%; max-height:100%; object-fit:contain; display:block; }
+.zcam-live-peek-bar { position:absolute; left:0; right:0; bottom:calc(22px + env(safe-area-inset-bottom,0px)); display:flex; flex-wrap:wrap; gap:12px; justify-content:center; padding:0 16px; }
+.zcam-live-peek-bar .zcam-live-btn { font-size:18px; background:rgba(15,23,42,.78); }
 .zcam-live-top { position:absolute; top:0; left:0; right:0; padding:calc(14px + env(safe-area-inset-top,0px)) 16px 14px; display:flex; flex-direction:column; gap:6px; align-items:center; background:linear-gradient(rgba(0,0,0,.55),rgba(0,0,0,0)); pointer-events:none; }
 .zcam-live-status { font-size:15px; font-weight:600; color:#FFF; text-shadow:0 1px 2px rgba(0,0,0,.6); }
 .zcam-live-up { color:#7DD3FC; }
 .zcam-live-saved { color:#86EFAC; }
 .zcam-live-note { font-size:13px; color:#E2E8F0; background:rgba(0,0,0,.45); border-radius:8px; padding:3px 10px; max-width:90%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* The photo reader's one line: the last thing in the top bar, so it pushes nothing (the bar is absolutely placed and
+   nothing sits under it in its flow). Narrow enough to stay clear of the close button at the top left. Only its x takes
+   a tap; the words let a tap through to focus. */
+.zcam-live-see { display:flex; align-items:flex-start; gap:4px; max-width:min(340px, calc(100% - 96px)); box-sizing:border-box; padding:5px 2px 5px 10px; border-radius:10px; background:rgba(0,0,0,.5); color:#E2E8F0; font-size:12px; line-height:1.35; text-align:left; pointer-events:none; }
+.zcam-live-see[hidden] { display:none; }
+.zcam-live-see-txt { flex:1; min-width:0; }
+.zcam-live-see-x { pointer-events:auto; flex:none; width:36px; height:36px; margin:-5px 0; padding:0; border:0; border-radius:50%; background:transparent; color:#FFF; font-size:20px; line-height:1; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.zcam-live-see-x:active { background:rgba(255,255,255,.15); }
 .zcam-live-controls { position:absolute; left:0; right:0; bottom:0; padding:18px 22px calc(26px + env(safe-area-inset-bottom,0px)); display:flex; align-items:center; justify-content:space-between; gap:12px; background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.6)); }
 .zcam-live-shutter { width:84px; height:84px; flex:none; border-radius:50%; background:#FFF; border:5px solid rgba(255,255,255,.4); background-clip:padding-box; cursor:pointer; -webkit-tap-highlight-color:transparent; transition:transform 90ms; }
 .zcam-live-shutter:active { transform:scale(.92); }
@@ -247,8 +251,8 @@
 .zcam-live-modebar-lock { opacity:.35; }
 .zcam-live-modebar-lock .zcam-live-mode { pointer-events:none; }
 
-/* Shutter → record button. Idle video = white ring with a red dot; recording =
-   red rounded square (the native iOS video idiom). */
+/* The shutter in Video: a white ring with a red dot; while recording, a red
+   rounded square. */
 .zcam-live-shutter { position:relative; }
 .zcam-live-shutter-video::after { content:''; position:absolute; inset:0; margin:auto; width:58px; height:58px; border-radius:50%; background:#EF4444; transition:width .18s ease, height .18s ease, border-radius .18s ease; }
 .zcam-live-shutter-rec::after { width:32px; height:32px; border-radius:9px; }
@@ -268,50 +272,29 @@
 @keyframes zcam-warn-pulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.06); } }
 
 /* ── Orientation ───────────────────────────────────────
-   Only the SAVED photo/video is rotated upright (in JS, grabFrameCanvas). The
-   live preview is left alone. By design the controls DO NOT
-   move when the orientation changes — the shutter stays bottom/side-centered,
-   under the thumb — we only rotate the glyphs so text stays readable. Landscape
-   (90°/270°) is handled by iOS's own DOM reflow, so there's nothing to re-place. */
+   Only the SAVED photo or clip is turned upright (in the script,
+   grabFrameCanvas); the live preview is left alone. The controls keep to the
+   phone's physical bottom edge, under the thumb, with their text the right way
+   up. */
 
-/* Debug toggle lives on the top counter (triple-tap). */
+/* A triple-tap on the counter shows the orientation read-out. */
 .zcam-live-status { pointer-events:auto; }
 
-/* Orientation read-out: off by default (ORI_DEBUG_DEFAULT / oriDebugOn), a calibration
-   aid in the field so a screenshot carries the raw signals; ?zcamori=1 or a triple-tap
-   on the counter shows it, ?zcamori=0 hides it. */
+/* The orientation read-out: off until ?zcamori=1 or the triple-tap; ?zcamori=0
+   hides it. */
 .zcam-ori-dbg { position:absolute; left:calc(8px + env(safe-area-inset-left,0px));
   top:calc(78px + env(safe-area-inset-top,0px)); z-index:6;
   padding:6px 8px; border-radius:6px; background:rgba(0,0,0,.72); color:#4ADE80;
   font:11px/1.45 ui-monospace,Menlo,Consolas,monospace; white-space:pre;
   pointer-events:none; max-width:72%; }
 
-/* Build badge: brief, auto-fading version confirm shown on each
-   camera open. Fixed + centered so it reads the same in any orientation;
-   pointer-events:none so it never blocks a tap. Remove with showBuildBadge()
-   once the running build is confirmed in the field. */
-.zcam-build-badge { position:fixed; top:calc(12px + env(safe-area-inset-top,0px));
-  left:50%; transform:translateX(-50%) translateY(-6px); z-index:60;
-  pointer-events:none; white-space:nowrap;
-  padding:7px 13px; border-radius:999px;
-  background:rgba(0,0,0,.62); color:#fff;
-  -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
-  box-shadow:0 2px 10px rgba(0,0,0,.35);
-  font:600 13px/1 -apple-system,system-ui,Segoe UI,sans-serif; letter-spacing:.02em;
-  opacity:0; transition:opacity .28s ease, transform .28s ease; }
-.zcam-build-badge-in  { opacity:1; transform:translateX(-50%) translateY(0); }
-.zcam-build-badge-out { opacity:0; transform:translateX(-50%) translateY(-6px); }
-
 /* INVERTED PORTRAIT (180°): the phone is physically upside-down but iOS keeps the
    interface in portrait (it won't reflow to inverted portrait). Keep the shutter
    UNDER THE THUMB — the physical-bottom edge is now the device-frame TOP — so the
    controls move to the top, held clear of the Dynamic Island by
    env(safe-area-inset-top); the status/counter moves to the device-frame bottom.
-   Each cluster is rotated 180° so its text reads right-side up to the inverted
-   user (offsets mirror the portrait layout to the opposite edge). The live
-   preview is NOT rotated — the screen-flip already corrects it. This layout only
-   appears in the brief window where iOS holds portrait while the phone is past
-   vertical; once you pass ~180° iOS flips to landscape (handled above). */
+   Each cluster is rotated 180° so its text reads right-side up to the person
+   (offsets mirror the portrait layout to the opposite edge). */
 .zcam-live-ori180 .zcam-live-controls {
   bottom:auto; top:calc(env(safe-area-inset-top,0px) + 6px);
   padding:16px 22px; transform:rotate(180deg);
@@ -322,23 +305,21 @@
 .zcam-live-ori180 .zcam-live-modebar {
   bottom:auto; top:calc(env(safe-area-inset-top,0px) + 130px); transform:rotate(180deg); }
 .zcam-live-ori180 .zcam-live-zoombar {
-  bottom:auto; top:calc(env(safe-area-inset-top,0px) + 184px); transform:translateX(-50%) rotate(180deg); }  /* gap below the mode toggle (was 140) */
+  bottom:auto; top:calc(env(safe-area-inset-top,0px) + 184px); transform:translateX(-50%) rotate(180deg); }  /* below the mode toggle */
 .zcam-live-ori180 .zcam-live-zoomhint {
-  bottom:auto; top:calc(env(safe-area-inset-top,0px) + 238px); transform:translateX(-50%) rotate(180deg); }  /* follows the zoom bar (was 190) */
+  bottom:auto; top:calc(env(safe-area-inset-top,0px) + 238px); transform:translateX(-50%) rotate(180deg); }
 .zcam-live-ori180 .zcam-live-thumb {
   left:auto; right:18px; bottom:auto; top:calc(env(safe-area-inset-top,0px) + 130px); }
 .zcam-live-ori180 .zcam-live-zoomslider {
   right:auto; left:calc(14px + env(safe-area-inset-left,0px)); }
 
-/* LANDSCAPE:
-   move ONLY the big shutter to the device's physical-bottom SHORT edge (under the
-   thumb), vertically centered; Flip + Done stay in the bottom bar at the corners. The
+/* LANDSCAPE: only the big shutter moves, to the short edge at the phone's physical
+   bottom (under the thumb), vertically centered; Flip and Done stay in the bottom bar at the corners. The
    physical-bottom edge depends on the interface angle — screen=90 → RIGHT, screen=270 →
    LEFT (JS toggles .zcam-live-land90 / -land270 from screenAngle()). The shutter is
    position:fixed so it centers on the viewport edge instead of the bottom bar; the
    vertical zoom slider is sent to the OPPOSITE edge so it never sits under the shutter.
-   Rotation-locked landscape keeps the portrait interface (screen=0), so these never
-   apply there — its layout is unchanged. */
+   With rotation locked the page stays in portrait (screen=0), and so does this layout. */
 .zcam-live-land90 .zcam-live-shutter,
 .zcam-live-land270 .zcam-live-shutter {
   position:fixed; top:50%; bottom:auto; transform:translateY(-50%); z-index:5; margin:0; }
@@ -348,6 +329,10 @@
 .zcam-live-land270 .zcam-live-shutter { left:calc(24px + env(safe-area-inset-left,0px));  right:auto; }
 .zcam-live-land90  .zcam-live-zoomslider { right:auto; left:calc(14px + env(safe-area-inset-left,0px)); }
 .zcam-live-land270 .zcam-live-zoomslider { left:auto; right:calc(14px + env(safe-area-inset-right,0px)); }
+/* In landscape the corner photo sits beside Flip at the bottom, clear of the shutter (at the left edge when the phone is
+   turned one way) and of the zoom slider (at the left edge when it is turned the other way). */
+.zcam-live-land90 .zcam-live-thumb,
+.zcam-live-land270 .zcam-live-thumb { left:calc(112px + env(safe-area-inset-left,0px)); right:auto; top:auto; bottom:calc(14px + env(safe-area-inset-bottom,0px)); }
 
 /* Gallery */
 .zcam-w-gallery { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; }
@@ -358,7 +343,7 @@
 .zcam-w-gallery-note { font-size:11px; line-height:1.35; color:var(--sys-text-sec,#64748B); margin-top:2px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .zcam-w-gallery-meta { display:flex; justify-content:space-between; align-items:center; margin-top:3px; }
 .zcam-w-gallery-meta span { font-size:10px; color:var(--sys-text-ter,#64748B); }
-.zcam-w-badge { display:inline-flex; padding:1px 6px; border-radius:4px; font-size:9px; font-weight:600; background:rgba(14,165,233,0.1); color:#0284C7; }
+.zcam-w-badge { display:inline-flex; padding:1px 6px; border-radius:4px; font-size:9px; font-weight:600; background:var(--sys-tint-info-bg,#EAEDFE); color:var(--sys-tint-info-fg,#433FBD); }
 .zcam-w-gallery-actions { display:flex; gap:4px; padding:4px 10px 8px; }
 .zcam-w-gallery-empty { grid-column:1/-1; text-align:center; padding:32px 16px; color:var(--sys-text-ter,#64748B); font-size:14px; }
 .zcam-w-loading { grid-column:1/-1; text-align:center; padding:24px; color:var(--sys-text-ter,#64748B); }
@@ -389,9 +374,9 @@
    ========================================================================== */
 .zcam-w-geo-chip { display:flex; align-items:center; flex-wrap:wrap; gap:8px;
   margin:0 0 10px; padding:10px 12px; border-radius:10px;
-  background:var(--sys-tint-warn-bg,rgba(217,119,6,0.12));
-  color:var(--sys-tint-warn-fg,#92400E);
-  border:1px solid var(--sys-tint-warn-bg,rgba(217,119,6,0.28));
+  background:var(--sys-tint-warning-bg,rgba(217,119,6,0.12));
+  color:var(--sys-tint-warning-fg,#92400E);
+  border:1px solid var(--sys-tint-warning-bg,rgba(217,119,6,0.28));
   font-size:13px; line-height:1.4; }
 .zcam-w-geo-chip-txt { flex:1; min-width:170px; }
 .zcam-w-geo-chip-how { appearance:none; -webkit-appearance:none; cursor:pointer;
@@ -409,7 +394,7 @@
 
 /* one line for several failed uploads. */
 .zcam-w-q-summary { display:flex; align-items:center; gap:8px; padding:8px 10px; margin-bottom:8px; border:1px solid rgba(220,38,38,0.35); border-radius:var(--radius-sm,10px); background:rgba(220,38,38,0.06); font-size:13px; }
-.zcam-w-q-summary-text { color:#DC2626; font-weight:600; min-width:0; flex:1 1 auto; }
+.zcam-w-q-summary-text { color:var(--sys-tint-error-fg,#991B1B); font-weight:600; min-width:0; flex:1 1 auto; }
 .zcam-w-q-summary .zcam-w-q-retry { margin-left:0; }
 [data-theme="dark"] .zcam-w-q-summary { background:rgba(220,38,38,0.12); }
 [data-theme="sunlight"] .zcam-w-q-summary { border:2px solid #000; background:#FFF; }

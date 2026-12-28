@@ -4,14 +4,15 @@
  *
  * 1. codes_for_row(): the salesperson codes on this app's own row, upper case, in order: the `salesperson` column (what
  *    the app wrote: the creator's code, or the person Territories routed a stub to), the location line's codes and the
- *    provenance line's (ZDZ_Doc_Conventions: "Submitted by: XX" by default). Never the operator who typed the stub in:
+ *    provenance line's (ZDZ_Doc_Conventions: "Prepared by: XX" by default). Never the operator who typed the stub in:
  *    an operator's own code never comes from the provenance line, and a creator who is only an operator is never named.
  * 2. person_for_code(): a code names a person only when exactly one account holds it (user meta zdz_user_initials),
  *    and that account is not the shared device and not only an operator. Two people with one code is a question for an
  *    administrator, not a guess.
  * 3. for_row(): the people a row names ({ salesperson_uids, salesperson_initials }); what the acceptance notice and the
  *    agreements app's "who may record a paper signing" (filter zagr_estimate_salespeople) read.
- * 4. owned_state(): is this estimate this person's? The admin tier; else, unless an administrator removed their access
+ * 4. owned_state(): is this estimate this person's? A test estimate of a Privacy View account: the two it is for and
+ *    nobody else, whatever their role (ZEST_PV_Marks). Any other: the admin tier; else, unless an administrator removed their access
  *    to it (ZEST_Access_Requests::is_revoked): its creator, a person its codes name (so a stub Territories routed to
  *    someone is theirs), or an administrator's grant (ZEST_Access_Requests::has_grant). Never the shared device.
  * 5. contact_for(): the capability verb estimate.contact_for ("estimate:<id>"): the first name, email, phone and
@@ -84,7 +85,11 @@ class ZEST_Salesperson {
 		}
 		$map = array();
 		if ( function_exists( 'get_users' ) ) {
-			foreach ( (array) get_users( array( 'meta_key' => self::META, 'meta_compare' => 'EXISTS', 'fields' => 'ID', 'number' => 500 ) ) as $id ) {
+			$everybody = (array) get_users( array( 'meta_key' => self::META, 'meta_compare' => 'EXISTS', 'fields' => 'ID', 'number' => 500 ) );
+			if ( function_exists( 'zdz_people_ready' ) ) {
+				zdz_people_ready( $everybody );
+			}
+			foreach ( $everybody as $id ) {
 				$id = (int) ( is_object( $id ) ? ( $id->ID ?? 0 ) : $id );
 				$c  = self::initials_of( $id );
 				if ( $id > 0 && '' !== $c ) {
@@ -125,9 +130,11 @@ class ZEST_Salesperson {
 			}
 			$amt = $it['unit_cost']['amount'] ?? ( $it['unit_price'] ?? ( $it['rate'] ?? 0 ) );
 			$qty = $it['qty'] ?? ( $it['quantity'] ?? 1 );
-			$lines[] = array( 'name' => $name, 'description' => $desc, 'qty' => is_numeric( $qty ) ? (float) $qty : 1.0, 'unit_cost' => array( 'amount' => is_numeric( $amt ) ? (float) $amt : 0.0 ) );
+			$lines[] = array( 'name' => $name, 'description' => $desc, 'qty' => is_numeric( $qty ) ? (float) $qty : 1.0, 'unit_cost' => array( 'amount' => is_numeric( $amt ) ? (float) $amt : 0.0 ) )
+				+ ( class_exists( 'ZEST_Tax' ) ? ZEST_Tax::wire( $it ) + array_diff_key( ZEST_Tax::marks( $it ), array( 'tax' => 1 ) ) : array() );   // its tax, as the billing system has one; or that the price has it inside
 		}
-		return array( 'lines' => $lines, 'notes' => $str( $row['notes'] ?? '' ), 'terms' => $str( $row['terms'] ?? '' ) );
+		$marked = class_exists( 'ZEST_Tax' ) && array_filter( is_array( $items ) ? $items : array(), array( 'ZEST_Tax', 'marks' ) );
+		return array( 'lines' => $lines, 'notes' => $str( $row['notes'] ?? '' ), 'terms' => $str( $row['terms'] ?? '' ) ) + ( $marked ? array( 'tax_marked' => true ) : array() );
 	}
 
 	/** Codes in the location line (the first line whose words parse as one) of these billing-shape lines. */
@@ -198,6 +205,71 @@ class ZEST_Salesperson {
 		return array( 'salesperson_uids' => $uids, 'salesperson_initials' => $codes );
 	}
 
+	/**
+	 * Who made the estimates behind these invoices: a suggestion for whoever settles whose sale one is, never an attribution.
+	 * Nobody is named unless it is one person: the one the estimate names, else whoever made it here (not the shared device,
+	 * and not somebody who only types estimates in for others).
+	 *
+	 * @param array $asks invoice id in the billing system => { number, estimate_number }
+	 * @return array invoice id => { user_id, name, code, estimate }
+	 */
+	public static function who_sold( array $asks ): array {
+		global $wpdb;
+		$ids  = array();
+		$nums = array();
+		foreach ( array_slice( $asks, 0, 500, true ) as $id => $a ) {
+			$ids[] = (string) $id;
+			foreach ( array( 'number', 'estimate_number' ) as $k ) {
+				$n = trim( (string) ( $a[ $k ] ?? '' ) );
+				if ( '' !== $n ) {
+					$nums[ $k ][] = $n;
+				}
+			}
+		}
+		if ( ! $ids || ! class_exists( 'ZEST_DB' ) ) {
+			return array();
+		}
+		$t     = ZEST_DB::estimates_table();
+		$or    = array( 'billing_invoice_id IN (' . implode( ',', array_fill( 0, count( $ids ), '%s' ) ) . ')' );
+		$args  = $ids;
+		foreach ( array( 'number' => 'billing_invoice_num', 'estimate_number' => 'billing_doc_num' ) as $k => $col ) {
+			if ( ! empty( $nums[ $k ] ) ) {
+				$or[] = $col . ' IN (' . implode( ',', array_fill( 0, count( $nums[ $k ] ), '%s' ) ) . ')';
+				$args = array_merge( $args, $nums[ $k ] );
+			}
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$t} WHERE doc_type = 'estimate' AND pv_test = 0 AND ( " . implode( ' OR ', $or ) . ' ) ORDER BY id DESC LIMIT 2000', $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- fixed column names and placeholders only; $t is $wpdb->prefix plus a fixed name (ZEST_DB::estimates_table())
+		$out  = array();
+		foreach ( $asks as $id => $a ) {
+			$people = array();
+			$from   = '';
+			foreach ( (array) $rows as $r ) {
+				$is = ( '' !== (string) $r['billing_invoice_id'] && (string) $r['billing_invoice_id'] === (string) $id )
+					|| ( '' !== (string) ( $a['number'] ?? '' ) && (string) $r['billing_invoice_num'] === (string) $a['number'] )
+					|| ( '' !== (string) ( $a['estimate_number'] ?? '' ) && (string) $r['billing_doc_num'] === (string) $a['estimate_number'] );
+				if ( ! $is ) {
+					continue;
+				}
+				$by   = (int) $r['created_by'];
+				$said = self::for_row( $r );
+				if ( ! $said['salesperson_initials'] && $by > 0 && ! self::is_kiosk( $by ) && ! self::is_operator_only( $by ) ) {
+					$said['salesperson_uids'] = array( $by );
+				}
+				$people = array_unique( array_merge( $people, $said['salesperson_uids'] ) );
+				$from   = '' !== $from ? $from : (string) ( '' !== (string) $r['billing_doc_num'] ? $r['billing_doc_num'] : $r['doc_number'] );
+			}
+			if ( 1 !== count( $people ) ) {
+				continue;
+			}
+			$uid = (int) reset( $people );
+			$u   = get_userdata( $uid );
+			if ( $u ) {
+				$out[ $id ] = array( 'user_id' => $uid, 'name' => (string) $u->display_name, 'code' => strtoupper( self::initials_of( $uid ) ), 'estimate' => $from );
+			}
+		}
+		return $out;
+	}
+
 	/* ------------------------------------------------------------------ ownership */
 
 	public static function is_admin_tier( int $uid ): bool {
@@ -216,10 +288,10 @@ class ZEST_Salesperson {
 
 	/** 'yes' | 'no': is this estimate this person's (see the header)? */
 	public static function owned_state( array $row, int $uid ): string {
-		if ( $uid <= 0 || self::is_kiosk( $uid ) ) {
+		if ( $uid <= 0 || self::is_kiosk( $uid ) || ( class_exists( 'ZEST_Privacy_View' ) && ! ZEST_Privacy_View::sees_row( $row, $uid ) ) ) {
 			return 'no';
 		}
-		if ( self::is_admin_tier( $uid ) ) {
+		if ( self::is_admin_tier( $uid ) || ( class_exists( 'ZEST_Privacy_View' ) && ZEST_Privacy_View::row_test( $row ) > 0 ) ) {
 			return 'yes';
 		}
 		$rid = (int) ( $row['id'] ?? 0 );
@@ -244,7 +316,8 @@ class ZEST_Salesperson {
 
 	/**
 	 * The SQL a "my estimates" list adds for someone below the admin tier: their own rows, rows whose `salesperson`
-	 * column names their code (only when exactly they hold it), and rows granted to them. [ sql, args ].
+	 * column names their code (only when exactly they hold it), and rows granted to them; never a test estimate.
+	 * [ sql, args ].
 	 */
 	public static function mine_sql( int $uid ): array {
 		$sql  = 'created_by = %d';
@@ -263,7 +336,7 @@ class ZEST_Salesperson {
 		if ( $revoked ) {
 			$sql .= ' AND id NOT IN (' . implode( ',', array_map( 'intval', $revoked ) ) . ')';
 		}
-		return array( $sql, $args );
+		return array( $sql . ( class_exists( 'ZEST_Privacy_View' ) ? ZEST_Privacy_View::real_sql() : '' ), $args );
 	}
 
 	/* ------------------------------------------------------------------ the agreements app */
@@ -318,7 +391,7 @@ class ZEST_Salesperson {
 			return array( 'success' => false, 'error' => 'bad_ref', 'verb' => self::VERB );
 		}
 		$row = class_exists( 'ZEST_Access' ) ? ZEST_Access::row( (int) $m[1] ) : null;
-		if ( ! $row ) {
+		if ( ! $row || ZEST_Access::is_pv_test( $row ) ) {   // (a test estimate's customer is nobody to write to)
 			return array( 'success' => true, 'denied' => true, 'reason' => 'not_yours', 'verb' => self::VERB );
 		}
 		if ( ! self::owned_by( $row, $uid ) ) {

@@ -5,11 +5,11 @@
  * Leads records contact_status / contacted_at (stamped once, in UTC) and assigned_user_id on every outreach lead.
  * This verb answers from those columns only; it never calls the CRM.
  *
- * What these leads are: re-engagement leads the lead generator builds from past billing customers and hands to a
- * salesperson to call or e-mail — NOT the CRM's inbound leads (web forms, calls). Which "Contacted" a home tile
- * should mean is the business's call; the definitions below say exactly what each number counts.
+ * What these leads are: past customers a search picked for a salesperson to call or email again, not
+ * the CRM's inbound leads (web forms, calls). The definitions below say exactly
+ * what each number counts.
  *
- * The counts. Test batches are left out everywhere. Two kinds, kept apart so a past month's answer never carries
+ * The counts. Test searches are left out everywhere. Two kinds, kept apart so a past month's answer never carries
  * today's backlog under that month's label:
  *
  *   In the month asked for (the business's time zone):
@@ -20,7 +20,7 @@
  *     mine_now.new_today            of those, assigned to me since midnight today;
  *     company_now.to_contact        every pending lead;
  *     company_now.unassigned        pending leads assigned to nobody;
- *     company_now.contacted_undated leads marked contacted before contacted_at existed (they cannot be put in a month).
+ *     company_now.contacted_undated leads marked contacted with no time kept (they cannot be put in a month).
  *
  * Who asks, and what they get. "Lead admin" is the app's own rule, ZL_Lead_Assignment::is_lead_admin(), never
  * re-derived here:
@@ -31,7 +31,7 @@
  *   | + a lead admin                    | also `company` and `company_now`                                 |
  *   | the shared device                 | refused (no per-person view on the shared device)                |
  *   | signed out                        | refused by the registry                                          |
- *   | anyone                            | counts only: never a name, phone, e-mail, note or amount         |
+ *   | anyone                            | counts only: never a name, phone, email, note or amount          |
  *
  * Freshness: the app writes these columns as people act, so `read_at` (when the table was read) is the data's age.
  * A failed read is an error (`success: false`), never zeros.
@@ -74,7 +74,7 @@ class ZL_Counts {
 				'confirm'       => false,
 				// "My leads to call" belongs on the home screen of anyone leads are assigned to, Leads app or not.
 				'needs_app'     => false,
-				'summary'       => 'Leads outreach counts: contacted in one month, and right now my leads to contact and new today; lead admins also get the business\'s. Counts only, test batches left out; not the shared device.',
+				'summary'       => 'Leads outreach counts: contacted in one month, and right now my leads to contact and new today; lead admins also get the business\'s. Counts only, test searches left out; not the shared device.',
 			),
 		);
 		return $caps;
@@ -107,19 +107,21 @@ class ZL_Counts {
 		$l   = $wpdb->prefix . 'zl_leads';
 		$b   = $wpdb->prefix . 'zl_batches';
 		$in  = 'l.contacted_at >= %s AND l.contacted_at < %s';
+		// A search's candidates are not work until it is filed: an untouched lead of a search that knows who ran it.
+		$cand = 'COALESCE( l.assigned_user_id, 0 ) = 0 AND COALESCE( b.created_by, 0 ) > 0 AND b.filed_at IS NULL';
 		$sql = "SELECT COUNT(*) AS n,
 			SUM(CASE WHEN l.assigned_user_id = %d AND l.contact_status = 'pending' THEN 1 ELSE 0 END) AS mine_to_contact,
 			SUM(CASE WHEN l.assigned_user_id = %d AND l.contact_status = 'pending' AND l.assigned_at >= %s THEN 1 ELSE 0 END) AS mine_new_today,
 			SUM(CASE WHEN l.assigned_user_id = %d AND l.contact_status = 'contacted' AND {$in} THEN 1 ELSE 0 END) AS mine_contacted,
 			SUM(CASE WHEN l.contact_status = 'contacted' AND {$in} THEN 1 ELSE 0 END) AS company_contacted,
-			SUM(CASE WHEN l.contact_status = 'pending' THEN 1 ELSE 0 END) AS company_to_contact,
-			SUM(CASE WHEN l.contact_status = 'pending' AND ( l.assigned_user_id IS NULL OR l.assigned_user_id = 0 ) THEN 1 ELSE 0 END) AS company_unassigned,
+			SUM(CASE WHEN l.contact_status = 'pending' AND NOT ( {$cand} ) THEN 1 ELSE 0 END) AS company_to_contact,
+			SUM(CASE WHEN l.contact_status = 'pending' AND ( l.assigned_user_id IS NULL OR l.assigned_user_id = 0 ) AND NOT ( {$cand} ) THEN 1 ELSE 0 END) AS company_unassigned,
 			SUM(CASE WHEN l.contact_status = 'contacted' AND l.contacted_at IS NULL THEN 1 ELSE 0 END) AS company_contacted_undated
 			FROM {$l} l INNER JOIN {$b} b ON b.id = l.batch_id
 			WHERE b.is_test = 0";
-		$row = $wpdb->get_row( $wpdb->prepare( $sql, $uid, $uid, $win['today_utc'], $uid, $win['from_utc'], $win['to_utc'], $win['from_utc'], $win['to_utc'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql is the fixed statement above: {$l} and {$b} are $wpdb->prefix plus fixed names, {$in} a fixed fragment with placeholders
+		$row = $wpdb->get_row( $wpdb->prepare( $sql, $uid, $uid, $win['today_utc'], $uid, $win['from_utc'], $win['to_utc'], $win['from_utc'], $win['to_utc'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $sql is the fixed statement above: {$l} and {$b} are $wpdb->prefix plus fixed names, {$in} and {$cand} fixed fragments
 		if ( ! is_array( $row ) || ! isset( $row['n'] ) || '' !== (string) $wpdb->last_error ) {
-			error_log( 'ZL_Counts: lead.counts could not read the leads table.' );
+			error_log( 'Zorderz Leads: lead.counts could not read the leads table.' );
 			return array( 'success' => false, 'error' => 'The lead counts could not be read just now.', 'verb' => self::VERB );
 		}
 
@@ -156,16 +158,16 @@ class ZL_Counts {
 	/** One sentence per count, for a tile's "what this counts" line and the tap-through question. */
 	public static function definitions( bool $admin = false ): array {
 		$d = array(
-			'mine.contacted'      => 'Your assigned outreach leads marked Contacted in this month; test batches left out.',
+			'mine.contacted'      => 'Your assigned outreach leads marked Contacted in this month; test searches left out.',
 			'mine_now.to_contact' => 'Right now: outreach leads assigned to you that are not contacted or skipped yet.',
 			'mine_now.new_today'  => 'Right now: of those, leads assigned to you since midnight today.',
 		);
 		if ( $admin ) {
 			$d += array(
-				'company.contacted'             => 'Outreach leads marked Contacted in this month, by anyone. These are past customers the lead generator picked, not the CRM\'s inbound leads.',
-				'company_now.to_contact'        => 'Right now: outreach leads not contacted or skipped yet.',
+				'company.contacted'             => 'Outreach leads marked Contacted in this month, by anyone. These are past customers a search picked, not the CRM\'s inbound leads.',
+				'company_now.to_contact'        => 'Right now: outreach leads not contacted or skipped yet. A search\'s leads count once it is filed as a lead group.',
 				'company_now.unassigned'        => 'Right now: of those, leads assigned to nobody.',
-				'company_now.contacted_undated' => 'Leads marked Contacted before the contact time was recorded; they cannot be placed in a month.',
+				'company_now.contacted_undated' => 'Leads marked Contacted with no time kept; they cannot be placed in a month.',
 			);
 		}
 		return $d;

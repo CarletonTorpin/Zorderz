@@ -101,23 +101,17 @@ class ZDZ_Plugin_API {
 			$this->apps = [];
 			foreach ( $raw as $app ) {
 				if ( $app instanceof \Zorderz\App_Interface ) {
-					// Index by the app's config 'id' instead of the
-					// numeric array position. This ensures zdz_allowed_apps user
-					// meta stores stable string IDs ('estimate-creator',
-					// 'internal-messaging', etc.) rather than fragile numeric
-					// indices that shift when plugins are activated/deactivated
-					// or load in a different order.
+					// Indexed by the app's config 'id', not by its place in the list: a person's
+					// zdz_allowed_apps holds these ids, and a place changes when a plugin is
+					// switched on or off.
 					$config = $app->get_config();
 					$app_id = $config['id'] ?? null;
 					if ( ! $app_id ) {
 						continue;
 					}
-					// Boot fail-loud: an app that registered its tile but whose
-					// declared hot-path class never loaded (a partly uploaded zip) must
-					// NOT render — it would fatal on the first call at wp_head. Decline
-					// it gracefully: log a disposition + admin notice and skip, so no
-					// half-wired tile appears. A complete install is unaffected (no app
-					// declares a class it does not ship, so the miss list is empty).
+					// An app that registered its tile but whose declared classes never loaded (a
+					// partly uploaded zip) is skipped, with a log line and an admin notice: its
+					// tile would end the page at the first call.
 					$missing = self::missing_declared_classes( $app_id, $config );
 					if ( ! empty( $missing ) ) {
 						self::$unavailable[ $app_id ] = $missing;
@@ -172,10 +166,9 @@ class ZDZ_Plugin_API {
 	}
 
 	/**
-	 * Core-seeded hot-path class map (keyed by the app's config id). Declares the
-	 * classes that MUST exist once each app has registered, so a partial install is
-	 * caught here instead of fataling at wp_head. Purely declarative code metadata;
-	 * the build-time gate in build.sh mirrors it. Extend as apps declare more.
+	 * The classes that MUST exist once an app has registered, by the app's config id,
+	 * so a partial install is caught here instead of ending the page. The build's own
+	 * check in build.sh mirrors it.
 	 */
 	private static function default_required_classes(): array {
 		return [
@@ -283,6 +276,8 @@ class ZDZ_Plugin_API {
 		}
 		// An account in Privacy View sees only the apps made safe for it, whatever else it may do.
 		$privacy = class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $user_id );
+		// ... and an app takes itself away from an account it has nothing for: no tile that opens a refusal.
+		$denied_apps = array_merge( $denied_apps, self::withheld_apps( $extras_uid, (string) ( $emulated_role ?? '' ) ) );
 
 		$ids = [];
 		foreach ( $all_apps as $app_id => $app ) {
@@ -290,7 +285,7 @@ class ZDZ_Plugin_API {
 			if ( in_array( $app_id, $denied_apps, true ) ) {
 				continue;
 			}
-			if ( $privacy && ! ZDZ_Privacy_View::app_allowed( (string) $app_id ) ) {   // Core's list, and an app that declares itself safe for it
+			if ( $privacy && ! ZDZ_Privacy_View::app_allowed( (string) $app_id, $user_id ) ) {   // Core's list, and an app that declares itself safe for it
 				continue;
 			}
 			if ( $is_admin || in_array( $app_id, $allowed_apps, true ) ) {
@@ -298,6 +293,19 @@ class ZDZ_Plugin_API {
 			}
 		}
 		return $ids;
+	}
+
+	/**
+	 * The apps that have nothing for this account now, by their own word (`zdz_withheld_apps`, REMOVE-only: it can take an
+	 * app away, never grant one). The chat, for one, on the shared device while the business has not let it ask there.
+	 *
+	 * @param int    $user_id the account; 0 while an administrator looks at a role and not at a person
+	 * @param string $role    that role, else ''
+	 * @return string[]
+	 */
+	private static function withheld_apps( int $user_id, string $role = '' ): array {
+		$ids = apply_filters( 'zdz_withheld_apps', [], $user_id, $role );
+		return is_array( $ids ) ? array_values( array_filter( $ids, 'is_string' ) ) : [];
 	}
 
 	/**
@@ -327,15 +335,10 @@ class ZDZ_Plugin_API {
 			$config['desc'] = $config['description'];
 		}
 
-		// Display name overrides — shorter names for mobile dock/bar
+		// Shorter names for the launcher.
 		$name_overrides = [
 			'prep'                  => 'Prep',
 			'receipts'              => 'Receipts',
-			// "Commissions" wraps to two lines on phones at
-			// --ref-font-lg, inflating its dock tile. The shorter
-			// "Commission" reads cleanly on one line next to the
-			// calculator icon. (Plugin registers as 'commission-calculator',
-			// matching the no-zdz-prefix convention of the keys above.)
 			'commission-calculator' => 'Commission',
 		];
 		if ( isset( $name_overrides[ $app_id ] ) ) {
@@ -352,7 +355,13 @@ class ZDZ_Plugin_API {
 	 * For apps with bridge_type 'inline_widget' that implement
 	 * Widget_App_Interface, the widget HTML is pre-rendered and
 	 * included in the config array so the SPA can inject it
-	 * without an extra REST call.
+	 * without an extra REST call. One that has nothing to display
+	 * for this person (null) is left out: its tile would open nothing.
+	 *
+	 * An account in Privacy View cannot ASK for an app's page: its gate lets no such request by. A full-screen
+	 * (ajax_html) app that is on its list and names itself on zdz_privacy_view_page_apps, having read its own page for
+	 * what it carries, has the page drawn here and sent with the list as page_html, for that account alone;
+	 * Bridge.loadApp() paints it in place of the request.
 	 *
 	 * @param int $user_id
 	 * @return array
@@ -360,6 +369,7 @@ class ZDZ_Plugin_API {
 	public function get_user_app_configs( int $user_id ): array {
 		$all_apps = $this->get_all_apps();
 		$configs  = [];
+		$pages    = class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $user_id ) ? ZDZ_Privacy_View::page_apps() : [];
 		foreach ( $this->get_user_app_ids( $user_id ) as $app_id ) {
 			$app = $all_apps[ $app_id ] ?? null;
 			if ( ! $app ) {
@@ -374,6 +384,19 @@ class ZDZ_Plugin_API {
 				$app instanceof \Zorderz\Widget_App_Interface
 			) {
 				$config['widget_html'] = $app->render_dashboard_widget( $user_id );
+				if ( null === $config['widget_html'] ) {
+					continue; // nothing to display for this person: a tile would open nothing
+				}
+			}
+
+			if ( in_array( (string) $app_id, $pages, true ) && 'ajax_html' === ( $config['bridge_type'] ?? '' ) && method_exists( $app, 'render_mobile_view' ) ) {
+				ob_start();
+				try {
+					$app->render_mobile_view( $user_id );
+					$config['page_html'] = (string) ob_get_clean();
+				} catch ( \Throwable $e ) {
+					ob_end_clean();   // no page: the app then says it could not be loaded, as a refused request would
+				}
 			}
 
 			$configs[] = $config;
@@ -383,14 +406,12 @@ class ZDZ_Plugin_API {
 	}
 
 	/**
-	 * Canonical app-access check (theme pass, item #2).
-	 *
-	 * The single source of truth for "may this user reach app <app_id>?" — the
-	 * same permission ladder get_user_app_configs() uses to decide which tiles a
-	 * user sees, plus the role-default fallback the per-plugin gates carried:
+	 * May this user reach app <app_id>? The one ladder every gate asks: which tiles
+	 * a user sees (get_user_app_configs()), and each app's own handlers.
 	 *
 	 *   1. no user / logged out            → false
 	 *   1b. Privacy View account           → only ZDZ_Privacy_View::app_allowed()
+	 *   1c. the app has nothing for it     → false (zdz_withheld_apps; REMOVE-only)
 	 *   2. WP super-admin (manage_options) → true
 	 *   3. Safe Mode on                    → false (user sees NO apps)
 	 *   4. app in zdz_denied_apps           → false (ALWAYS blocked, even admins)
@@ -404,9 +425,7 @@ class ZDZ_Plugin_API {
 	 * gate on who is actually making the request, and the PIN kiosk (zdz_general)
 	 * is a genuine server-side identity switch, so it is correctly bounded here.
 	 *
-	 * Plugins should call this instead of hand-rolling the ladder; each keeps a
-	 * thin local user_can_access() that delegates here when the method exists and
-	 * falls back to its inline copy on an older theme, so gating stays identical.
+	 * An app keeps a thin user_can_access() of its own that calls this.
 	 *
 	 * @param int    $user_id
 	 * @param string $app_id   Stable string id, e.g. 'knowledge-vault'.
@@ -420,7 +439,12 @@ class ZDZ_Plugin_API {
 
 		// 1b. Privacy View reaches only the apps made safe for it, whatever else the account may do.
 		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $user_id ) ) {
-			return ZDZ_Privacy_View::app_allowed( $app_id );
+			return ZDZ_Privacy_View::app_allowed( $app_id, $user_id );
+		}
+
+		// 1c. The app itself says that it has nothing for this account: no grant below brings it back.
+		if ( in_array( $app_id, self::withheld_apps( $user_id ), true ) ) {
+			return false;
 		}
 
 		// 2. WP super-admins / manage-the-whole-site.

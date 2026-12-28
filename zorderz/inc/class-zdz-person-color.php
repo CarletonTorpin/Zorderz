@@ -2,26 +2,24 @@
 /**
  * ZDZ_Person_Color — one colour and one shape per person, the same on every screen.
  *
- * Initials are stored per person (`zdz_user_initials`), but nothing gave a person a
- * colour, so the same person could be blue in one chart and pink in the next. Every
- * person with initials now gets a tone from one quiet palette (two hues and a gray,
- * three steps of lightness each; vermilion is never handed out — it means "needs
- * you", see ZDZ_App_Groups). An admin can choose a person's tone (user meta
+ * Every person with initials (`zdz_user_initials`) gets a tone from one quiet palette (two
+ * hues and a gray, three steps of lightness each; vermilion is never handed out: it means
+ * "needs you", see ZDZ_App_Groups). An admin can choose a person's tone (user meta
  * `zdz_user_color`, Zorderz → User Management); everyone else gets the next free tone
  * in user-id order, so a new hire never changes an existing person's tone. Automatic
  * tones can shift when initials are given to an older account, when an account is
- * removed, or when an admin chooses a tone someone had automatically — an admin who
+ * removed, or when an admin chooses a tone someone had automatically; an admin who
  * wants a tone fixed chooses it. Nothing is written until an admin chooses.
  *
  * The SHAPE comes from the person's highest role, so it carries meaning everywhere:
  * the more sides, the more privileges.
- *   triangle — sales, field and shop roles · square — operator · pentagon — admin ·
- *   hexagon — owner · circle — WordPress administrator · no shape, plain gray — a
+ *   triangle: the sales, field and production roles · square: operator · pentagon: admin ·
+ *   hexagon: owner · circle: WordPress administrator · no shape, plain gray: a
  *   shared device.
  *
  * The palette can be replaced with the `zdz_person_tones` filter (tone => [ink, edge,
  * name]); every ink must keep 4.5:1 on its tone. Read by zdzData.people (initials,
- * tone and shape only — no names, no e-mails) for every app's badges.
+ * tone and shape only: no names, no emails) for every app's badges.
  *
  * @package Zorderz
  */
@@ -133,7 +131,7 @@ class ZDZ_Person_Color {
 			return (string) ( $labels[ $slug ] ?? $fallback );
 		};
 		return array(
-			'triangle' => implode( ', ', array( $l( 'zdz_sales', 'Sales' ), $l( 'zdz_tech', 'Field Tech' ), $l( 'zdz_mfg', 'Shop' ) ) ),
+			'triangle' => implode( ', ', array( $l( 'zdz_sales', 'Sales' ), $l( 'zdz_tech', 'Field staff' ), $l( 'zdz_mfg', 'Production' ) ) ),
 			'square'   => $l( 'zdz_operator', 'Operator' ),
 			'pentagon' => $l( 'zdz_admin', 'Administrator' ),
 			'hexagon'  => $l( 'zdz_owner', 'Owner' ),

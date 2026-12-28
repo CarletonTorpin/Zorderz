@@ -17,11 +17,12 @@
  *   2. a colleague's mailbox (ZANA_Mail_CrossUser), only for a mailbox reader and a name that is one of the team;
  *   3. a recall of what the person said or sent (ZANA_Mail_Recall), searched as sent mail when it names a recipient;
  *   4. the state of their threads (ZANA_Mail_Followup: who owes a reply, what was sent in a period);
- *   5. any other mailbox question (ZANA_Mail_Relevance), searched by the person / topic the turn names;
+ *   5. any other mailbox question (ZANA_Mail_Relevance), searched by the person / topic the turn names; "how many boxes
+ *      have we ordered" is added up (order_total), and when nothing can be added up the messages are listed;
  *   6. "yes / widen it" right after a mailbox answer (ZANA_Mail_Continuation).
  *
  * The inbox's API (zorderz-apps/apps/inbox): ZIB_ZANA_Bridge::is_available(), handle_marker() (search, "what did I
- * tell", "what did they send"), followups(), search(), and for a colleague's mailbox
+ * tell", "what did they send"), handle_analyze() (how many were ordered), followups(), search(), and for a colleague's mailbox
  * ZIB_Gatekeeper::resolve_reader_subject() + admin_search() (the consented, logged colleague read). Identity is always
  * the turn's signed-in person, never anything from the words.
  *
@@ -33,6 +34,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class ZANA_Mail_Route {
+
+	/** What the person is told when the inbox could not answer: a mail question never goes to a model instead. */
+	public static function unread(): string {
+		return __( 'I couldn\'t check your email just now, so I won\'t guess what is in it. Please ask again in a minute, or open the Email app.', 'zorderz' );
+	}
 
 	/** The envelope every mailbox answer starts with (ZANA_Mail_Continuation reads it on the next turn). */
 	const SIGN = "\u{1F4EC}";
@@ -111,6 +117,10 @@ class ZANA_Mail_Route {
 			if ( ! empty( $mr['fire'] ) ) {
 				$sp   = ZANA_Mail_Relevance::sent_plan( $msg );
 				$plan = array( 'mail' => 'search', 'reason' => (string) $mr['reason'] ) + ( $sp ? $sp : array( 'query' => ZANA_Mail_Relevance::extract_query( $msg ) ) );
+				$sum  = $sp ? array() : ZANA_Mail_Relevance::order_total( $msg, self::today() );
+				if ( $sum ) {
+					$plan['sum'] = $sum;
+				}
 			}
 		}
 		if ( ! $plan && $history ) {
@@ -153,6 +163,12 @@ class ZANA_Mail_Route {
 					$r = self::call( 'search', array( (string) $plan['query'], $uid, 'list', 'any' ) );
 					break;
 				default: // recall, search
+					if ( ! empty( $plan['sum'] ) ) {
+						$r = self::call( 'handle_analyze', array( $plan['sum'], $uid, $message ) );
+						if ( ! empty( $r['ok'] ) && (int) ( $r['count'] ?? 0 ) > 0 && '' !== trim( (string) ( $r['render'] ?? '' ) ) ) {
+							break;
+						}
+					}
 					$payload = array( 'query' => (string) ( $plan['query'] ?? '' ) );
 					if ( '' !== (string) ( $plan['topic'] ?? '' ) ) {
 						$payload['topic'] = (string) $plan['topic'];
@@ -264,7 +280,11 @@ class ZANA_Mail_Route {
 		if ( '' === $needle || ! function_exists( 'get_users' ) ) {
 			return false;
 		}
-		foreach ( (array) get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 500 ) ) as $u ) {
+		$everybody = (array) get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 500 ) );
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( $everybody );
+		}
+		foreach ( $everybody as $u ) {
 			$first = strtolower( trim( (string) get_user_meta( (int) $u->ID, 'first_name', true ) ) );
 			$last  = strtolower( trim( (string) get_user_meta( (int) $u->ID, 'last_name', true ) ) );
 			$disp  = strtolower( trim( (string) $u->display_name ) );

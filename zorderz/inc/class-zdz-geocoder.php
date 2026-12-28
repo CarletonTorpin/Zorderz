@@ -13,15 +13,19 @@
  *   - The COORDINATES this class returns are SERVER-SIDE ONLY. They feed
  *     ZDZ_Media_Location::classify() as an anchor and must NEVER be serialized to
  *     a client, a public receipt page, or any AJAX payload. Only a *categorical*
- *     location status may cross that boundary (see ZDZ_Media_Location).
+ *     location status may cross that boundary (see ZDZ_Media_Location). ONE
+ *     EXCEPTION: the point of a street address goes to the person who is shown that
+ *     address on a contact card, for its map links, when the match agrees with it
+ *     (ZDZ_Orchestrator::with_map_point(): never in Privacy View, never on the
+ *     shared device). It says nothing the address beside it does not.
  *   - OFFLINE / OFF BY DEFAULT. Forward-geocoding a typed address generally needs
  *     a network call — a privacy cost the platform deliberately avoids by default.
- *     Core ships NO API key and makes NO network call. With nothing configured,
- *     resolve_address() returns null.
- *   - IDENTITY-CONFIGURABLE. A business opts in to networked resolution and names a
- *     provider ENDPOINT + a `secret://` credential reference through the
- *     `connections` Identity pack (resolved via filters below). No provider name
- *     is compiled into Core.
+ *     Without a provider and a key of the business's own there is no network call
+ *     and resolve_address() returns null.
+ *   - CONFIGURED BY THE BUSINESS. A person on this site opts in to networked
+ *     resolution and names a provider ENDPOINT + a `secret://` credential
+ *     reference (resolved via filters below). An Identity Pack cannot: it would
+ *     decide where customers' addresses are sent.
  *   - RESOLVE ONCE, REMEMBER FOREVER. Buildings do not move. Results are
  *     memoized per-request and kept in the permanent wp_zdz_places table keyed
  *     off address_cache_key() (a transient when the table is not there yet), so
@@ -37,8 +41,9 @@
  *     that is nearby, and a phone fix vaguer than USABLE_ACCURACY_M is
  *     too_vague rather than a confident wrong answer.
  *
- * WHAT A BUSINESS CONFIGURES (never Core): which provider (endpoint template,
- * `secret://` key reference, the parse filter or one of the common response
+ * WHAT A BUSINESS CONFIGURES, on Zorderz → Settings, Addresses on the map
+ * (ZDZ_Geocoder_Settings) or by the filters it answers: which provider (endpoint
+ * template, `secret://` key reference, the parse filter or one of the common response
  * shapes parse_common() understands), the provider's label, and any address
  * abbreviations its region writes two ways ("Street"/"St") on the
  * `zdz_geocoder_address_abbreviations` filter. Core ships none of them, so the
@@ -48,7 +53,6 @@
  *   [ 'lat' => float, 'lng' => float, 'provider' => string,
  *     'resolved_at' => 'Y-m-d H:i:s' (UTC), 'precision' => string ]
  *
- * @since   1.7.0
  * @package Zorderz
  */
 
@@ -161,8 +165,7 @@ class ZDZ_Geocoder {
 		$pre    = self::filter( 'zdz_media_forward_geocode', null, $key, $opts );
 		$result = self::shape_result( $pre, 'filter' );
 
-		// Core networked provider — OFF by default; provider + secret are Identity
-		// config. Core ships the gate false AND no endpoint, so this stays dead.
+		// The provider the business chose, once it has switched networked lookups on.
 		$asked = false;
 		if ( null === $result && self::networked_enabled() ) {
 			$result = self::resolve_networked( $key, $opts, $asked );
@@ -299,8 +302,8 @@ class ZDZ_Geocoder {
 	/**
 	 * Normalize any address string to the canonical key form: lower-cased,
 	 * whitespace collapsed to single spaces, trimmed, and comma separators tidied
-	 * to ", ". Free-form "123 X St, Y, ZZ 00000" and a composed field array both
-	 * converge here.
+	 * to ", ". Free-form "123 X St, Y, ZZ 00000" and a composed field array give
+	 * the same key.
 	 */
 	public static function normalize_string( string $s ): string {
 		$s = trim( $s );
@@ -327,9 +330,9 @@ class ZDZ_Geocoder {
 	/**
 	 * Address words a region writes two ways, folded to one form so both hash to
 	 * one key: [ ' street ' => ' st ', ... ] built from the
-	 * `zdz_geocoder_address_abbreviations` filter ( [ 'street' => 'st' ] ). Core
-	 * ships none, which keeps every existing key byte-identical; a business that
-	 * turns this on changes its keys once, for every caller at the same time.
+	 * `zdz_geocoder_address_abbreviations` filter ( [ 'street' => 'st' ] ). None
+	 * unless a business sets it; setting it changes the keys once, for every
+	 * caller at the same time.
 	 *
 	 * @return array<string,string>
 	 */
@@ -422,6 +425,15 @@ class ZDZ_Geocoder {
 	/* ───────────────────────── Networked provider ───────────────────────── */
 
 	/**
+	 * Could a new address be placed at all: a provider is switched on and has an address to call, or a resolver is wired
+	 * in (`zdz_media_forward_geocode`)? Asked before spending a person's wait on resolve(). False as Core ships.
+	 */
+	public static function can_resolve(): bool {
+		return ( self::networked_enabled() && '' !== (string) self::filter( 'zdz_media_geocode_endpoint', '' ) )
+			|| ( function_exists( 'has_filter' ) && (bool) has_filter( 'zdz_media_forward_geocode' ) );
+	}
+
+	/**
 	 * Whether networked forward geocoding is permitted at all. Core default false.
 	 */
 	private static function networked_enabled(): bool {
@@ -430,9 +442,8 @@ class ZDZ_Geocoder {
 
 	/**
 	 * Provider-agnostic networked resolve. Reads a provider ENDPOINT template and a
-	 * `secret://` credential reference from Identity config (via filters an
-	 * Identity `connections` pack drives). Core ships BOTH empty, so this returns
-	 * null and makes NO network call. No provider name is compiled in.
+	 * `secret://` credential reference from the business's `connections` pack (via
+	 * filters). Without an endpoint it returns null and makes NO network call.
 	 */
 	private static function resolve_networked( string $key, array $opts, bool &$asked = false ): ?array {
 		$endpoint = (string) self::filter( 'zdz_media_geocode_endpoint', '' );
@@ -495,7 +506,7 @@ class ZDZ_Geocoder {
 	 *   { "result": { "addressMatches": [ { "coordinates": { "x": lng, "y": lat }, "matchedAddress": ".." } ] } }
 	 *                                                                    an address-range match (street-interpolated)
 	 *   [ { "lat": "..", "lon": "..", "display_name": ".." }, ... ]       a search list (first hit)
-	 *   { "features": [ { "geometry": { "coordinates": [ lng, lat ] } } ] }  GeoJSON (first feature)
+	 *   { "features": [ { "geometry": { "coordinates": [ lng, lat ] }, "properties": { "label": ".." } } ] }  GeoJSON (first feature)
 	 *
 	 * @param mixed $raw A JSON string or an already-decoded array.
 	 */
@@ -511,7 +522,15 @@ class ZDZ_Geocoder {
 		}
 		$f = $d['features'][0]['geometry']['coordinates'] ?? null;
 		if ( is_array( $f ) && isset( $f[0], $f[1] ) && is_numeric( $f[0] ) && is_numeric( $f[1] ) ) {
-			return array( 'lat' => (float) $f[1], 'lng' => (float) $f[0] );
+			$out = array( 'lat' => (float) $f[1], 'lng' => (float) $f[0] );
+			$p   = is_array( $d['features'][0]['properties'] ?? null ) ? $d['features'][0]['properties'] : array();
+			foreach ( array( $p['label'] ?? null, $p['display_name'] ?? null, $d['features'][0]['place_name'] ?? null ) as $words ) {
+				if ( is_string( $words ) && '' !== trim( $words ) ) {
+					$out['matched'] = $words;   // what it matched, so a caller can check it
+					break;
+				}
+			}
+			return $out;
 		}
 		if ( isset( $d[0] ) && is_array( $d[0] ) ) {
 			$d = $d[0];
@@ -713,6 +732,14 @@ class ZDZ_Geocoder {
 			'created_at'      => $now,
 			'updated_at'      => $now,
 		) );
+	}
+
+	/** Another service may know what the one before did not: every address that failed may be asked for again. */
+	public static function forget_failures(): void {
+		if ( self::table_ready() ) {
+			global $wpdb;
+			$wpdb->query( 'DELETE FROM `' . self::table() . "` WHERE status IN ( 'retry', 'unresolvable' )" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- self::table() is $wpdb->prefix plus the class constant TABLE
+		}
 	}
 
 	/** Has an address that failed before waited out its backoff? True when it never failed. */

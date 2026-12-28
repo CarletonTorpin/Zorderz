@@ -5,7 +5,7 @@
  * it. This test guards two things a refactor could quietly break:
  *
  *   1. secret_fields() stays PUBLIC (the exporter calls it from another class);
- *   2. review_bridge_key stays IN the list (removing it silently re-opens the export leak).
+ *   2. review_bridge_key stays IN the list (without it the key would go into the export file).
  *
  * It inspects the shipping source file rather than executing it, so it needs no WordPress.
  *
@@ -36,7 +36,7 @@ final class CoreSettingsCouplingTest extends TestCase {
 		$this->assertStringContainsString(
 			'review_bridge_key',
 			$src,
-			'review_bridge_key must remain declared as a secret field (its omission was the Aug 2026 export leak).'
+			'review_bridge_key must remain declared as a secret field (without it the key goes into the export file).'
 		);
 	}
 }

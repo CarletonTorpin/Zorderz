@@ -2,8 +2,8 @@
 /**
  * Zjob_Geo_Backfill — re-stamp GPS onto estimate media whose address is now cached.
  *
- * THE GAP THIS CLOSES
- * -------------------
+ * WHAT IT IS FOR
+ * --------------
  * When an estimate is finalized, the Estimates app forward-geocodes the customer
  * address (ZDZ_Geocoder::resolve_address) and stamps the resulting GPS onto each
  * uploaded photo + the measurement transcript, so the Project can surface them
@@ -29,10 +29,16 @@
  * owns the cache-key contract), which returns the point to stamp AND seeds the
  * exact cache entry the render path later reads.
  *
+ * THE NUMBER IN A REFERENCE
+ * -------------------------
+ * A row is filed as "est-<number>-p<ten letters>" (a photo) or "est-<number>-transcript". The number is all that stands
+ * between the first hyphen and the last, so one that has hyphens of its own ("A-1001") is read whole. Every query here
+ * reads it the same way, so what is counted, what is looked up and what is filled in are the same rows.
+ *
  * BUDGET
  * ------
- * resolve_address may hit a networked provider (Identity-configured; Core ships it
- * OFF), so the pass runs inside Zdz_Sweep (wall-clock budget + per-service breaker
+ * resolve_address may ask a geocoding service (the business's choice; none by default),
+ * so the pass runs inside Zdz_Sweep (wall-clock budget + per-service breaker
  * + lock). Cached addresses are read cache-only first and cost no budget, so a run
  * drains the cheap majority freely and only spends budget on genuinely-new ones. An
  * unfinished run resumes next tick from the same query.
@@ -105,7 +111,7 @@ class Zjob_Geo_Backfill {
 		$media = self::media_table();
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table from prefix; SOURCE_APP is a class constant literal.
 		$n = $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(DISTINCT SUBSTRING_INDEX(SUBSTRING_INDEX(source_ref, '-', 2), '-', -1))
+			"SELECT COUNT(DISTINCT SUBSTR(source_ref, 5, CHAR_LENGTH(source_ref) - 5 - CHAR_LENGTH(SUBSTRING_INDEX(source_ref, '-', -1))))
 			   FROM `{$media}`
 			  WHERE source_app = %s AND gps_lat IS NULL AND source_ref LIKE %s",
 			self::SOURCE_APP,
@@ -206,7 +212,7 @@ class Zjob_Geo_Backfill {
 		$fetch = (int) min( 500, $limit + count( $cool ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table from prefix; SOURCE_APP literal; $fetch clamped.
 		$rows = $wpdb->get_col( $wpdb->prepare(
-			"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING_INDEX(source_ref, '-', 2), '-', -1) AS est_num
+			"SELECT DISTINCT SUBSTR(source_ref, 5, CHAR_LENGTH(source_ref) - 5 - CHAR_LENGTH(SUBSTRING_INDEX(source_ref, '-', -1))) AS est_num
 			   FROM `{$media}`
 			  WHERE source_app = %s AND gps_lat IS NULL AND source_ref LIKE %s
 			  ORDER BY est_num ASC
@@ -276,7 +282,7 @@ class Zjob_Geo_Backfill {
 			  WHERE source_app = %s
 			    AND gps_lat IS NULL
 			    AND source_ref LIKE %s
-			    AND SUBSTRING_INDEX(SUBSTRING_INDEX(source_ref, '-', 2), '-', -1) = %s",
+			    AND SUBSTR(source_ref, 5, CHAR_LENGTH(source_ref) - 5 - CHAR_LENGTH(SUBSTRING_INDEX(source_ref, '-', -1))) = %s",
 			$lat, $lng, self::SOURCE_APP, 'est-%', $num
 		);
 		$n = $wpdb->query( $sql );
@@ -373,7 +379,7 @@ class Zjob_Geo_Backfill {
 		$limit = max( 1, min( 1000, $limit ) );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table from prefix; SOURCE_APP literal; $limit clamped.
 		$nums = $wpdb->get_col( $wpdb->prepare(
-			"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING_INDEX(source_ref, '-', 2), '-', -1) AS est_num
+			"SELECT DISTINCT SUBSTR(source_ref, 5, CHAR_LENGTH(source_ref) - 5 - CHAR_LENGTH(SUBSTRING_INDEX(source_ref, '-', -1))) AS est_num
 			   FROM `{$media}`
 			  WHERE source_app = %s AND gps_lat IS NULL AND source_ref LIKE %s
 			  ORDER BY est_num ASC

@@ -1,0 +1,14 @@
+# How this business writes its paperwork, as far as Charts has to read it.
+charts:
+  # A line of an invoice that says where the job was ("Job site: Northtown"): read by the gate-code scan (gates scan), to
+  # file a code under the street it belongs to. Every key is optional; without the file Core's own words are used
+  # (zorderz_hub/jobsites.py).
+  site_lines:
+    labels: [job site, site, address]                           # the words such a line starts with
+    elsewhere_labels: [second address]                          # ... and the ones that say it was not the customer's home
+    short_names: {nt: Northtown, sp: Southport}                 # short forms written for the areas of territories.yml
+    too_wide: [Example Region]                                  # names too wide to say where a job was
+    harmless_words: [courtyard, HOA, PED]                       # words that say nothing about where; short forms in capitals
+    elsewhere_words: [showroom]                                 # words in a line or a note that say the job is elsewhere
+  # the business's own words for a code, beside Core's (gate, code, lockbox, alarm ...): short forms, other languages
+  code_words: [side box]

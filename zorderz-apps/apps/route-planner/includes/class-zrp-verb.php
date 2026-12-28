@@ -18,6 +18,7 @@
  *     | + someone who holds the Route Planner | the notes as said (up to 20 a street, newest first): words, scope,    |
  *     |                                       | side, tags, day -- never who said them                                 |
  *     | the shared kiosk                      | nothing                                                                |
+ *     | an account in Privacy View            | nothing, not even counts                                               |
  *     | anyone                                | never a person, a plate, a phone; a house number never (the said text |
  *     |                                       | keeps one only for "this house" notes; only holders get the text, and |
  *     |                                       | its digits only if Doorhangers lets them see house numbers)           |
@@ -162,10 +163,13 @@ class ZRP_Verb {
 	public static function from_capability( array $args ): array {
 		$uid = (int) ( $args['user_id'] ?? 0 );
 		if ( ! empty( $args['is_kiosk'] ) || zrp_is_kiosk( $uid ) ) {
-			return self::no( 'kiosk', 'The Route Planner is not available on the shared device.', true );
+			return self::no( 'kiosk', __( 'The Route Planner is not available on the shared device.', 'zorderz' ), true );
 		}
 		if ( $uid <= 0 ) {
-			return self::no( 'signed_out', 'Sign in first.', true );
+			return self::no( 'signed_out', __( 'Sign in first.', 'zorderz' ), true );
+		}
+		if ( zrp_is_privacy_view( $uid ) ) {
+			return self::no( 'privacy_view', __( 'Not available in Privacy View.', 'zorderz' ), true );
 		}
 		$holder  = zrp_user_can_use( $uid );
 		$streets = array();
@@ -179,7 +183,7 @@ class ZRP_Verb {
 			$key = isset( $s['street_key'] ) && is_scalar( $s['street_key'] ) ? strtolower( trim( (string) $s['street_key'] ) )
 				: ( isset( $s['street'] ) && is_scalar( $s['street'] ) ? zrp_street_key( (string) $s['street'] ) : '' );
 			$key = mb_substr( $key, 0, 120 );
-			$zip = substr( preg_replace( '/[^0-9]/', '', (string) ( $s['zip'] ?? '' ) ), 0, 5 );
+			$zip = ZDZ_Postcode::kept( $s['zip'] ?? '' );
 			if ( '' !== $key ) {
 				$streets[ $key . '|' . $zip ] = array( $key, $zip );
 			}

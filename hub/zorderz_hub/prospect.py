@@ -1,12 +1,13 @@
 """Prospecting: where to hang door hangers this week. The product lines, their job families, their
 words and their default weights are the pack's (rules.yml charts.prospect).
 
-What makes a neighborhood "good" depends on the week and the product, so nothing here is a fixed score. The hub ships INGREDIENTS (numbers it can compute per neighborhood) and the ask brings a RECIPE
-(which ingredients, how much each matters, what to leave out, how many, where); every answer says its reasons,
-so "no, weight the lot size more" makes the next ask different.
+What makes a neighborhood "good" depends on the week and the product, so nothing here is a fixed score. The hub ships
+INGREDIENTS (numbers it can compute per neighborhood; the ones that come from a layer are offered only where the region
+pack names it) and the ask brings a RECIPE (which ingredients, how much each matters, what to leave out, how many,
+where); every answer says its reasons, so "no, weight the lot size more" makes the next ask different.
 
 The unit. A neighborhood here is a patch of the grid below (CELL degrees, a few hundred metres across): the
-size of a two-to-three-hour walk (Doorhangers' walk_size is 60 houses; most patches hold 60-200). Census block
+size of a walk of an afternoon (Doorhangers' walk_size is 50 houses; most patches hold 50-200). Census block
 groups would be the other choice; the hub holds no block-group outlines, and a block group (250-1,000+ homes)
 is several walks. Each patch is described from what this computer already holds:
 
@@ -15,18 +16,17 @@ is several walks. Each patch is described from what this computer already holds:
     lot_size       the share of the patch's parcels of half an acre or more (parcels.sqlite). Many layers fill
                    acreage only for the larger parcels, so a parcel with none on file is counted as under half an
                    acre, not as unknown
-    single_family  the share of those homes whose parcel has one address point (a proxy: the Assessor's use code
-                   and year built are not public)
-    burned_before  the share of homes inside a past fire's outline (1950 on), and the last such year (fires.json)
-    inland         miles from the ocean or a bay, straight line (coast.json)
-    safety       the share of homes in a safety site (safety/addresses.csv.gz)
-    fire_zone, owners, older_homes   the ZIP's highest hazard class share, owner-occupied share and share built before
-                   1980 (zipfacts) -- ZIP-wide, and said so
+    single_family  the share of those homes whose parcel has one address point (a proxy)
+    past_event     the share of homes inside one of the region's dated outlines, and the last such year (events.json)
+    near_coast, far_from_coast   miles from the coast, straight line (coast.json)
+    in_community   the share of homes in one of the region's communities (areas/addresses.csv.gz)
+    hazard_zone, owners, older_homes   the share of the ZIP in the region's first group of zones, owner-occupied share and
+                   share built before 1980 (zipfacts) -- ZIP-wide, and said so
     few_customers, product_nearby   customers and a product line's jobs, counted per patch at import time
                    (the source adapter -> prospect_cells_clean); no customer's place is kept, only the counts
     not_hung       days since a door-hanger route covered one of the patch's streets in its ZIP, from Doorhangers via
                    the website (the request's `hung` list); never = best
-    close          miles from the place in the ask, else from the pack's origin (the shop's street)
+    close          miles from the place in the ask, else from the pack's origin (the street the work starts from)
 
 What leaves this module: counts, shares, distances and the region's street names. Never a customer's name,
 address, invoice or amount.
@@ -46,20 +46,22 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import amounts
 from . import region as R
+from .points import as_now
 
 _log = logging.getLogger("zorderz_hub.prospect")
 
 CELL = 0.003                          # degrees: about 330 m north-south
 COLS = 4000                           # key = row * COLS + col (12 degrees of longitude at most)
 MIN_HOMES = 30                        # a patch with fewer homes is not described at all
-RANK_MIN_HOMES = 50                   # nor offered by default (Doorhangers' walk_size is 60; a recipe may lower it)
+RANK_MIN_HOMES = 50                   # nor offered by default (Doorhangers' walk_size; a recipe may lower it)
 BIG_LOT_ACRES = 0.5
 BIG_HOMES = 200                       # more than this: "about N walks"
-WALK_SIZE = 60                        # Doorhangers' walk_size
+WALK_SIZE = 50                        # Doorhangers' walk_size
 STREETS_KEPT = 12
 CACHE_NAME = "prospect_cells.json.gz"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 MAX_HOW_MANY = 20
 VOID_STATUSES = {"void", "voided", "deleted", "cancelled", "canceled"}
 BUILD_RETRY = 600                     # seconds before a failed build of the patches is tried again
@@ -108,8 +110,8 @@ _SFX = {"ave": "Ave", "st": "St", "rd": "Rd", "dr": "Dr", "ln": "Ln", "ct": "Ct"
         "blvd": "Blvd", "cir": "Cir", "ter": "Ter", "trl": "Trl", "pkwy": "Pkwy", "hwy": "Hwy", "sq": "Sq",
         "aly": "Aly", "row": "Row", "glen": "Glen", "pt": "Pt", "lp": "Loop", "loop": "Loop", "pass": "Pass",
         "path": "Path", "walk": "Walk", "run": "Run", "vw": "Vw", "xing": "Xing"}
-_SMALL = {"de", "la", "el", "del", "los", "las", "y"}
-# The region's street names abbreviate every suffix-like word wherever it falls ("gln oaks dr", "pt example ave"). Before
+_SMALL = {"da", "das", "de", "del", "des", "di", "do", "dos", "du", "el", "la", "las", "le", "les", "los", "y"}
+# The region's street names abbreviate every suffix-like word wherever it falls ("mt example rd", "pt example ave"). Before
 # the last word these are names, so they read in full; "st" and "dr" stay (Saint or Street, Doctor or Drive).
 _FULL = {"gln": "Glen", "pt": "Point", "crst": "Crest", "hts": "Heights", "cv": "Cove", "sq": "Square",
          "ter": "Terrace", "trl": "Trail", "cir": "Circle", "mt": "Mount", "pkwy": "Parkway", "hwy": "Highway",
@@ -119,24 +121,23 @@ _DIRWORDS = ("n", "s", "e", "w", "ne", "nw", "se", "sw")
 
 def street_key(name):
     """One key for a street name, however it was written: the region's ('lupine dr'), Doorhangers' ('Lupine
-    Drive'), a person's ('N. Lupine Dr.'). The same words as safety.street_key, so the import, safety-site
-    and here agree."""
-    from .safety import street_key as _fw
+    Drive'), a person's ('N. Lupine Dr.'). The same words as areas.street_key, so that the import, the named areas
+    and this one agree."""
+    from .areas import street_key as _key
     s = str(name or "").strip()
     if not s:
         return ""
-    return _fw("1 " + s)[1]
+    return _key("1 " + s)[1]
 
 
 def _town_case(s):
-    """safety-site writes some communities in capitals ("CEDAR HILLS"): those read as "Cedar Hills"; mixed case is
-    kept."""
+    """A community a layer writes in capitals ("CEDAR HILLS") reads as "Cedar Hills"; mixed case is kept."""
     s = str(s or "").strip()
     return street_title(s) if s and s == s.upper() else s
 
 
 def street_title(s):
-    """'calle example' -> 'Calle Example'; 'n park dr' -> 'N Park Dr'; 'gln oaks dr' -> 'Glen Oaks Dr'."""
+    """'rue example' -> 'Rue Example'; 'n park dr' -> 'N Park Dr'; 'mt example rd' -> 'Mount Example Rd'."""
     out = []
     words = str(s or "").split()
     last = max((i for i, w in enumerate(words) if w.lower() not in _DIRWORDS), default=len(words) - 1)
@@ -156,11 +157,11 @@ def street_title(s):
 
 
 # ------------------------------------------------------------------ the patches (built once, cached beside the store)
-def _sources(places_folder, safety_folder, zipfacts_folder):
+def _sources(places_folder, areas_folder, zipfacts_folder):
     out = {}
     for name, p in (("addresses", places_folder / "addresses.sqlite"), ("parcels", places_folder / "parcels.sqlite"),
-                    ("fires", places_folder / "fires.json"), ("coast", places_folder / "coast.json"),
-                    ("safety_area", safety_folder / "addresses.csv.gz" if safety_folder else None),
+                    ("events", places_folder / "events.json"), ("coast", places_folder / "coast.json"),
+                    ("areas", areas_folder / "addresses.csv.gz" if areas_folder else None),
                     ("zipfacts", zipfacts_folder / "facts.json" if zipfacts_folder else None)):
         try:
             st = p.stat() if p is not None else None
@@ -170,25 +171,23 @@ def _sources(places_folder, safety_folder, zipfacts_folder):
     return out
 
 
-def build_cells(places_folder, safety_folder=None, zipfacts_folder=None, lookup=None, say=None):
+def build_cells(places_folder, areas_folder=None, zipfacts_folder=None, lookup=None, say=None):
     """Describe every patch with at least MIN_HOMES homes. Returns {"version", "sources", "built", "cells": [...]}.
-    `lookup` is a places.Lookup (fires on the 100 m grid, miles to the coast); None leaves those ingredients out."""
+    `lookup` is a places.Lookup (past events on its grid, miles to the coast); None leaves those ingredients out."""
     say = say or (lambda *_: None)
     t0 = time.time()
     places_folder = Path(places_folder)
     con = sqlite3.connect(f"file:{places_folder / 'addresses.sqlite'}?mode=ro", uri=True)
     try:
-        pts = pd.read_sql_query("SELECT num, street, zip, unit, lon, lat, apn FROM pts", con)
+        pts = pd.read_sql_query("SELECT num, street, zip, unit, lon, lat, parcel FROM pts", as_now(con))
     finally:
         con.close()
     pts["unit"] = pts["unit"].fillna("").astype(str)
-    pts["apn"] = pts["apn"].fillna("").astype(str)
-    per_apn = pts[pts["apn"] != ""].groupby("apn").size()
+    pts["parcel"] = pts["parcel"].fillna("").astype(str)
+    per_parcel = pts[pts["parcel"] != ""].groupby("parcel").size()
     homes = pts[pts["unit"] == ""].copy()
-    # a home is one house number on one street. Timeshare resorts file every interval
-    # as its own address point with its own parcel and no unit (thousands of points on one number), so
-    # "homes" counted thousands of front doors that are one building, and they ranked as single-family. An address
-    # with several such points is one home, and not single-family.
+    # a home is one house number on one street. One building can be filed as many address points with a parcel each and no
+    # unit number (some apartments): an address with several such points is one home, and not single-family.
     has_num = homes["num"].notna()
     mult = homes[has_num].groupby(["num", "street", "zip"], dropna=False)["lon"].transform("size")
     homes["stacked"] = False
@@ -218,84 +217,84 @@ def build_cells(places_folder, safety_folder=None, zipfacts_folder=None, lookup=
             lst.append([street_title(s), int(c), None if pd.isna(lo) else int(lo), None if pd.isna(hi) else int(hi),
                         skeys[s]])
     # single-family proxy: the home's parcel has one address point
-    has_apn = homes["apn"] != ""
-    single = homes.loc[has_apn, "apn"].map(per_apn).eq(1) & ~homes.loc[has_apn, "stacked"]
-    cells["single_family"] = (single.groupby(homes.loc[has_apn, "key"]).mean() * 100).round(1)
+    has_parcel = homes["parcel"] != ""
+    single = homes.loc[has_parcel, "parcel"].map(per_parcel).eq(1) & ~homes.loc[has_parcel, "stacked"]
+    cells["single_family"] = (single.groupby(homes.loc[has_parcel, "key"]).mean() * 100).round(1)
     # lot size: the median acreage of the patch's parcels (each parcel once)
     par = places_folder / "parcels.sqlite"
     if par.exists():
         pc = sqlite3.connect(f"file:{par}?mode=ro", uri=True)
         try:
-            acres = pd.read_sql_query("SELECT apn, acres FROM parcels", pc).set_index("apn")["acres"]
+            acres = pd.read_sql_query("SELECT parcel, acres FROM parcels", as_now(pc)).set_index("parcel")["acres"]
         finally:
             pc.close()
-        hp = homes.loc[has_apn, ["key", "apn"]].drop_duplicates()
-        hp["big"] = hp["apn"].map(acres).fillna(0).ge(BIG_LOT_ACRES)
+        hp = homes.loc[has_parcel, ["key", "parcel"]].drop_duplicates()
+        hp["big"] = hp["parcel"].map(acres).fillna(0).ge(BIG_LOT_ACRES)
         cells["lot_size"] = (hp.groupby("key")["big"].mean() * 100).round(1)
-    # fires and the coast (places.Lookup)
+    # past events and the coast (places.Lookup)
     if lookup is not None:
         try:
             at = lookup.at(homes["lon"].values, homes["lat"].values)
-            homes["burned"] = (np.asarray(at["fires"]) > 0).astype(float)
-            homes["last_fire"] = np.asarray(at["last_fire"], dtype=float)
-            cells["burned_before"] = (homes.groupby("key")["burned"].mean() * 100).round(1)
-            lf = homes.groupby("key")["last_fire"].max()
-            cells["last_fire_year"] = lf.where(lf > 0)
+            homes["reached"] = (np.asarray(at["events"]) > 0).astype(float)
+            homes["last_event"] = np.asarray(at["last_event"], dtype=float)
+            cells["past_event"] = (homes.groupby("key")["reached"].mean() * 100).round(1)
+            last = homes.groupby("key")["last_event"].max()
+            cells["hazard_year"] = last.where(last > 0)
         except Exception as exc:
-            say(f"prospect: fire history left out ({type(exc).__name__})")
+            say(f"prospect: past events left out ({type(exc).__name__})")
         try:
             from .places import miles_to
             if getattr(lookup, "coast", None) is not None:
-                cells["inland"] = np.round(miles_to(cells["lon"].values, cells["lat"].values, lookup.coast), 1)
+                cells["coast_miles"] = np.round(miles_to(cells["lon"].values, cells["lat"].values, lookup.coast), 1)
         except Exception as exc:
             say(f"prospect: miles to the coast left out ({type(exc).__name__})")
-    # safety sites
-    community = {}
-    fw = Path(safety_folder) / "addresses.csv.gz" if safety_folder else None
-    if fw is not None and fw.exists():
+    # the region's communities, and what the address points call the place
+    place = {}
+    sa = Path(areas_folder) / "addresses.csv.gz" if areas_folder else None
+    if sa is not None and sa.exists():
         try:
             rows = []
-            with gzip.open(fw, "rt", encoding="utf-8", newline="") as f:
+            with gzip.open(sa, "rt", encoding="utf-8", newline="") as f:
                 for r in csv.DictReader(f):
                     if (r.get("unit") or "").strip():
                         continue                 # homes are the points without a unit, as above
                     rows.append((float(r.get("lon") or "nan"), float(r.get("lat") or "nan"),
-                                 bool((r.get("safety_sites") or "").strip()), (r.get("community") or "").strip()))
-            fwd = pd.DataFrame(rows, columns=["lon", "lat", "site", "community"])
-            fwd["key"] = key_of(fwd["lon"].values, fwd["lat"].values)
-            fwd = fwd[fwd["key"].isin(cells.index)]
-            in_site = fwd[fwd["site"]].groupby("key").size()
-            cells["safety_area"] = (in_site.reindex(cells.index).fillna(0) / cells["homes"] * 100).clip(upper=100).round(1)
-            cm = fwd[fwd["community"] != ""].groupby(["key", "community"]).size().reset_index(name="n")
-            cm = cm.sort_values(["key", "n"], ascending=[True, False]).drop_duplicates("key")
-            community = dict(zip(cm["key"].tolist(), cm["community"].tolist()))
+                                 bool((r.get("communities") or "").strip()), (r.get("place") or "").strip()))
+            points = pd.DataFrame(rows, columns=["lon", "lat", "inside", "place"])
+            points["key"] = key_of(points["lon"].values, points["lat"].values)
+            points = points[points["key"].isin(cells.index)]
+            inside = points[points["inside"]].groupby("key").size()
+            cells["in_community"] = (inside.reindex(cells.index).fillna(0) / cells["homes"] * 100).clip(upper=100).round(1)
+            named = points[points["place"] != ""].groupby(["key", "place"]).size().reset_index(name="n")
+            named = named.sort_values(["key", "n"], ascending=[True, False]).drop_duplicates("key")
+            place = dict(zip(named["key"].tolist(), named["place"].tolist()))
         except Exception as exc:
-            say(f"prospect: safety sites left out ({type(exc).__name__})")
+            say(f"prospect: communities left out ({type(exc).__name__})")
     out = []
     for k, row in cells.iterrows():
         d = {"key": int(k), "homes": int(row["homes"]), "lat": round(float(row["lat"]), 5),
              "lon": round(float(row["lon"]), 5), "zip": str(row["zip"] or ""),
-             "streets": streets.get(k, []), "community": _town_case(community.get(k, ""))}
-        for col in ("single_family", "lot_size", "burned_before", "last_fire_year", "inland", "safety_area"):
+             "streets": streets.get(k, []), "community": _town_case(place.get(k, ""))}
+        for col in ("single_family", "lot_size", "past_event", "hazard_year", "coast_miles", "in_community"):
             if col in cells and not pd.isna(row.get(col)):
                 v = row[col]
-                d[col] = int(v) if col == "last_fire_year" else float(v)
+                d[col] = int(v) if col == "hazard_year" else float(v)
         out.append(d)
     say(f"prospect: {len(out):,} neighborhoods of {MIN_HOMES}+ homes in {time.time() - t0:.0f} s")
     return {"version": CACHE_VERSION, "built": dt.datetime.now().isoformat(timespec="seconds"),
-            "sources": _sources(places_folder, Path(safety_folder) if safety_folder else None,
+            "sources": _sources(places_folder, Path(areas_folder) if areas_folder else None,
                                 Path(zipfacts_folder) if zipfacts_folder else None),
             "cells": out}
 
 
 class Cells:
     """The patches, built once and kept beside the store (<store>/places/prospect_cells.json.gz); rebuilt when
-    the address points, parcels, fire history, coast or safety-site files change. Thread-safe; a build in
+    the address points, parcels, past events, coast or named areas change. Thread-safe; a build in
     progress makes get() return None (the op says "being prepared" rather than waiting a minute)."""
 
-    def __init__(self, places_folder, safety_folder=None, zipfacts_folder=None, lookup_factory=None):
+    def __init__(self, places_folder, areas_folder=None, zipfacts_folder=None, lookup_factory=None):
         self.places_folder = Path(places_folder)
-        self.safety_folder = Path(safety_folder) if safety_folder else None
+        self.areas_folder = Path(areas_folder) if areas_folder else None
         self.zipfacts_folder = Path(zipfacts_folder) if zipfacts_folder else None
         self.lookup_factory = lookup_factory
         self._lock = threading.Lock()
@@ -317,9 +316,9 @@ class Cells:
     def _fresh(self, data):
         if not data or data.get("version") != CACHE_VERSION:
             return False
-        now = _sources(self.places_folder, self.safety_folder, self.zipfacts_folder)
+        now = _sources(self.places_folder, self.areas_folder, self.zipfacts_folder)
         old = data.get("sources") or {}
-        return all(now.get(k) == old.get(k) for k in ("addresses", "parcels", "fires", "coast", "safety_area"))
+        return all(now.get(k) == old.get(k) for k in ("addresses", "parcels", "events", "coast", "areas"))
 
     def _sig(self):
         try:
@@ -350,7 +349,7 @@ class Cells:
                 lookup = self.lookup_factory()
             except Exception as exc:
                 (say or _log.info)(f"prospect: no places lookup ({type(exc).__name__})")
-        data = build_cells(self.places_folder, self.safety_folder, self.zipfacts_folder, lookup, say=say)
+        data = build_cells(self.places_folder, self.areas_folder, self.zipfacts_folder, lookup, say=say)
         tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             with gzip.open(tmp, "wt", encoding="utf-8") as f:
@@ -466,13 +465,17 @@ def cust_index(frame):
 
 # ------------------------------------------------------------------ ingredients
 # name: (label, unit, direction (+1 more is better, -1 less is better), ZIP-wide?)
+# The direction is the same for every business; the pack's weights and the person's recipe say which of these count at all,
+# and how much (0 to 1). One that is no help to a trade has no weight there: an older home is worth a visit to a painter,
+# and says nothing to a caterer.
 INGREDIENTS = {
     "few_customers":  ("Few customers there yet", "customers per 100 homes", -1, False),
     "product_nearby": ("The product line's jobs nearby", "jobs in it and the patches around it (about 1 km square)", +1, False),
-    "fire_zone":      ("In the top hazard class", "% of the ZIP", +1, True),   # the region's words: ingredient_label()
-    "burned_before":  ("A past fire reached it", "% of homes", +1, False),
-    "safety_area":       ("In a safety site", "% of homes", +1, False),
-    "inland":         ("Farther from the coast", "miles from the coast", +1, False),
+    "hazard_zone":    ("In the top hazard class", "% of the ZIP", +1, True),   # the region's words: ingredient_label()
+    "past_event":     ("A past {event} reached it", "% of homes", +1, False),
+    "in_community":   ("In a community", "% of homes", +1, False),
+    "near_coast":     ("Near the coast", "miles from the coast", -1, False),
+    "far_from_coast": ("Away from the coast", "miles from the coast", +1, False),
     "lot_size":       ("Bigger lots", "% of lots half an acre or more", +1, False),
     "single_family":  ("Single-family homes", "% of homes", +1, False),
     "owners":         ("Owner-occupied", "% of the ZIP's homes", +1, True),
@@ -481,15 +484,39 @@ INGREDIENTS = {
     "close":          ("Close by", "miles", -1, False),
 }
 ORDER = list(INGREDIENTS)
+# the ingredients that come from the region pack's layers: with none of them named, the ingredient is not offered
+LAYERS = {"hazard_zone": ("hazard",), "past_event": ("past_events", "recent_events"), "in_community": ("communities",),
+          "near_coast": ("coast",), "far_from_coast": ("coast",), "lot_size": ("parcels",)}
+
+
+def offered():
+    """The ingredients this region has the data for, in ORDER."""
+    reg = R.current()
+    return [k for k in ORDER if k not in LAYERS or any(reg.has(x) for x in LAYERS[k])]
+
+
+def which_matters():
+    """The choices a question back to the person names: "few customers there yet, bigger lots, or close by"."""
+    said = {"few_customers": "few customers there yet", "hazard_zone": ingredient_label("hazard_zone"),
+            "near_coast": "near the coast", "far_from_coast": "away from the coast", "lot_size": "bigger lots",
+            "single_family": "single-family homes",
+            "close": "close by"}
+    words = [said[k][:1].lower() + said[k][1:] for k in offered() if k in said]
+    return ", ".join(words[:-1]) + ", or " + words[-1]
 
 
 def ingredient_label(name):
-    """An ingredient's label; the hazard one in the region's own words (region.json labels.hazard_vh)."""
-    if name == "fire_zone":
+    """An ingredient's label; those of the region's layers in its own words (region.json labels)."""
+    if name == "hazard_zone":
         from .zipfacts import label_of
-        return label_of("fire_vh_pct")
-    return INGREDIENTS[name][0]
-DEFAULT_WEIGHTS = {"few_customers": 0.6, "single_family": 0.5, "owners": 0.5, "not_hung": 0.4, "close": 0.4}
+        return label_of("hazard_top_pct")
+    if name == "in_community":
+        one = R.current().label("community").lower()
+        return f"In {'an' if one[:1] in 'aeiou' else 'a'} {one}"
+    return INGREDIENTS[name][0].replace("{event}", R.current().label("event"))
+
+
+DEFAULT_WEIGHTS = {"few_customers": 0.5, "single_family": 0.5, "owners": 0.5, "not_hung": 0.5, "close": 0.5}
 DEFAULT_HUNG_DAYS = 90
 NEVER_HUNG_DAYS = 3650                # "never" ranks as ten years
 
@@ -501,6 +528,14 @@ class RecipeError(Exception):
 def products(pack):
     p = (getattr(pack, "prospect", None) or {}).get("products") or {}
     return {str(k): v for k, v in p.items() if isinstance(v, dict)}
+
+
+def weight_problems(pack):
+    """The names under the pack's weights that are no ingredient here, one line each for a person to read."""
+    rows = {"default_weights": (getattr(pack, "prospect", None) or {}).get("default_weights"),
+            **{f"products.{k}.weights": v.get("weights") for k, v in products(pack).items()}}
+    return [f"rules.yml charts.prospect.{where}: no ingredient named {', '.join(bad)}; not counted" for where, w in rows.items()
+            for bad in [[str(k) for k in (w if isinstance(w, dict) else {}) if k not in INGREDIENTS]] if bad]
 
 
 def clean_recipe(raw, pack):
@@ -543,6 +578,11 @@ def clean_recipe(raw, pack):
                 continue
             if w > 0:
                 weights[k] = w
+    here = offered()
+    for k in [k for k in weights if k not in here]:
+        weights.pop(k)
+        if isinstance(given, dict) and k in given:
+            notes.append(f"{ingredient_label(k)}: no data here; left out.")
     ex = raw.get("exclude") if isinstance(raw.get("exclude"), dict) else {}
     pdefs = getattr(pack, "prospect", None) or {}
 
@@ -568,8 +608,7 @@ def clean_recipe(raw, pack):
     except (TypeError, ValueError):
         notes.append("The distance limit isn't a number; left out.")
     if not out["ingredients"]:
-        raise RecipeError("Which matters most for this walk: few customers there yet, fire risk, sunny inland, "
-                          "bigger lots, or close by?")
+        raise RecipeError(f"Which matters most for this walk: {which_matters()}?")
     return out, notes
 
 
@@ -642,7 +681,7 @@ def resolve_near(near, cells, pack, zip_names):
 
 
 def street_centre(addresses_path, street, zip5):
-    """(lat, lon) of a street's region address points in a ZIP (the pack's origin, e.g. the shop's street)."""
+    """(lat, lon) of a street's region address points in a ZIP (the pack's origin)."""
     try:
         con = sqlite3.connect(f"file:{addresses_path}?mode=ro", uri=True)
         try:
@@ -687,7 +726,7 @@ def _num_or_none(v):
 
 def hung_index(hung, today):
     """{(street key, zip): [(days since, low, high), ...]} from the website's list [{street|streets, zip, date,
-    low?, high?}]. A route with no ZIP is left out: "Main St" alone is every Main St in the county."""
+    low?, high?}]. A route with no ZIP is left out: "Main St" alone is every Main St of the region."""
     today = _as_date(today)
     out = {}
     for h in hung or ():
@@ -761,8 +800,8 @@ def _fmt(v, nd=0):
     if v is None:
         return "?"
     if nd == 0:
-        return f"{int(round(float(v))):,}"
-    return f"{float(v):,.{nd}f}"
+        return amounts.num(int(round(float(v))))
+    return amounts.marks(f"{float(v):,.{nd}f}")
 
 
 def _phrase(name, v, cell, product_label, near_label):
@@ -771,14 +810,14 @@ def _phrase(name, v, cell, product_label, near_label):
         return "no customers here yet" if not n else f"{n} customer{'s' if n != 1 else ''} among {cell['homes']} homes"
     if name == "product_nearby":
         return f"{_fmt(v)} {product_label} job{'s' if v != 1 else ''} nearby" if v else f"no {product_label} jobs nearby"
-    if name == "fire_zone":
-        return f"{_fmt(v)}% of the ZIP: {ingredient_label('fire_zone').lower()}"
-    if name == "burned_before":
-        y = cell.get("last_fire_year")
-        return f"a past fire reached {_fmt(v)}% of the homes" + (f" (last {y})" if y else "")
-    if name == "safety_area":
-        return f"{_fmt(v)}% of homes in a safety site"
-    if name == "inland":
+    if name == "hazard_zone":
+        return f"{_fmt(v)}% of the ZIP: {ingredient_label('hazard_zone').lower()}"
+    if name == "past_event":
+        y = cell.get("hazard_year")
+        return f"a past {R.current().label('event')} reached {_fmt(v)}% of the homes" + (f" (last {y})" if y else "")
+    if name == "in_community":
+        return f"{_fmt(v)}% of homes: {ingredient_label('in_community').lower()}"
+    if name in ("near_coast", "far_from_coast"):
         return f"{_fmt(v, 1)} miles from the coast"
     if name == "lot_size":
         return f"{_fmt(v)}% of lots are half an acre or more"
@@ -825,13 +864,12 @@ def rank(recipe, cells, cust, zipfacts, pack, zip_names, hung=None, today=None, 
         near_label = " or ".join(labels) or None
     # with no place in the ask, distance is from the pack's origin, which the op resolves to a point (street_centre)
     if not centres and origin:
-        centres, near_label = [(origin[0], origin[1])], (origin[2] if len(origin) > 2 else "the shop")
+        centres, near_label = [(origin[0], origin[1])], (origin[2] if len(origin) > 2 else "the starting point")
     if not centres and "close" in w:
         notes.append("Close by needs a place (\"near Cedar Hills\"); left out.")
         w.pop("close")
     if not w:
-        raise RecipeError("With those left out nothing is left to rank by. Which matters most: few customers, "
-                          "fire risk, sunny inland, bigger lots?")
+        raise RecipeError(f"With those left out nothing is left to rank by. Which matters most: {which_matters()}?")
     hidx = hung_index(hung, today)
     if hung is None:
         if "not_hung" in w or ex.get("hung_within_days"):
@@ -880,8 +918,10 @@ def rank(recipe, cells, cust, zipfacts, pack, zip_names, hung=None, today=None, 
                         continue                 # the same patches every other count uses
                     fam = (cust.get(nk) or {}).get("families") or {}
                     v += sum(int(n) for f, n in fam.items() if f in families)
-            elif k == "fire_zone":
-                v = z.get("fire_vh_pct")
+            elif k == "hazard_zone":
+                v = z.get("hazard_top_pct")
+            elif k in ("near_coast", "far_from_coast"):
+                v = c.get("coast_miles")
             elif k == "owners":
                 v = z.get("owner_pct")
             elif k == "older_homes":
@@ -902,8 +942,8 @@ def rank(recipe, cells, cust, zipfacts, pack, zip_names, hung=None, today=None, 
         raise RecipeError("None of those ingredients has data for this area.")
     tot = sum(w.values())
     for i, c in enumerate(cand):
-        # a patch with no number for an ingredient sits in the middle on it, neither helped nor hurt; leaving
-        # the ingredient out of its mix instead let a patch missing its worst number outrank complete ones
+        # a patch with no number for an ingredient sits in the middle on it, neither helped nor hurt: leaving the
+        # ingredient out of its mix would let a patch missing its worst number outrank complete ones
         mix = sum(wt * (0.5 if scores[k][i] is None else scores[k][i]) for k, wt in w.items()) / tot if tot else 0
         c["_mix"] = mix
         c["_parts"] = [(k, wt * (0.5 if scores[k][i] is None else scores[k][i]), raw[k][i], scores[k][i])
@@ -953,7 +993,7 @@ def rank(recipe, cells, cust, zipfacts, pack, zip_names, hung=None, today=None, 
     if ex.get("max_customers") is not None:
         exl.append(f"more than {ex['max_customers']} customers")
     if recipe.get("max_miles") and centres:
-        exl.append(f"farther than {recipe['max_miles']:g} miles from {near_label}")
+        exl.append("farther than " + amounts.marks(f"{recipe['max_miles']:g}") + f" miles from {near_label}")
     elif recipe.get("max_miles"):
         notes.append("The distance limit needs a place to measure from; left out.")
     if exl:
@@ -968,15 +1008,16 @@ def rank(recipe, cells, cust, zipfacts, pack, zip_names, hung=None, today=None, 
             "recipe": recipe, "candidates": len(cand), "left_out": {k: v for k, v in left.items() if v},
             "ingredients": {k: {"label": ingredient_label(k), "unit": INGREDIENTS[k][1],
                                 "better": "more" if INGREDIENTS[k][2] > 0 else "less", "zip_wide": INGREDIENTS[k][3]}
-                            for k in ORDER}}
+                            for k in offered()}}
 
 
 def vocab(pack):
     """What a caller may write in a recipe (the chat's closed lists; the page's sliders)."""
     prods = products(pack)
     return {"products": {k: str(v.get("label") or k) for k, v in prods.items()},
-            "ingredients": {k: {"label": v[0], "unit": v[1], "better": "more" if v[2] > 0 else "less",
-                                "zip_wide": v[3]} for k, v in INGREDIENTS.items()},
+            "ingredients": {k: {"label": ingredient_label(k), "unit": INGREDIENTS[k][1],
+                                "better": "more" if INGREDIENTS[k][2] > 0 else "less", "zip_wide": INGREDIENTS[k][3]}
+                            for k in offered()},
             "defaults": {k: dict(v.get("weights") or {}) for k, v in prods.items()},
             "default_weights": dict((getattr(pack, "prospect", None) or {}).get("default_weights") or DEFAULT_WEIGHTS),
             "exclude": {"hung_within_days": "number of days", "max_customers": "a count", "min_homes": "a count"},

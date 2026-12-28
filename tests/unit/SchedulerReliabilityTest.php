@@ -180,11 +180,14 @@ final class SchedulerReliabilityTest extends TestCase {
 	public function test_the_migration_is_single_flight_and_registered_everywhere(): void {
 		$dir = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/scheduler/';
 		$app = (string) file_get_contents( $dir . 'app.php' );
-		$this->assertSame( 2, substr_count( $app, 'ZSCH_Migrate_1_10_0::run();' ), 'activation and the self-heal both run it' );
+		foreach ( array( '1_10_0', '1_11_0', '1_12_0', '1_13_0' ) as $v ) {
+			$this->assertSame( 2, substr_count( $app, 'ZSCH_Migrate_' . $v . '::run();' ), $v . ': activation and the self-heal both run it' );
+		}
 		$this->assertStringContainsString( "SELECT GET_LOCK(%s, %d)', \$lock, 10", $app );
 		$this->assertStringContainsString( "SELECT RELEASE_LOCK(%s)', \$lock", $app );
 		$appt = (string) file_get_contents( $dir . 'includes/class-zsch-appointments.php' );
-		$this->assertStringContainsString( "array( '1.0.0', '1.6.0', '1.9.0', '1.10.0' )", $appt, 'the insert self-heal knows every migration' );
+		$this->assertStringContainsString( "array( '1.0.0', '1.6.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', '1.13.0' )", $appt, 'the insert self-heal knows every migration' );
 		$this->assertFileExists( $dir . 'db/migrate-1.10.0.php' );
+		$this->assertFileExists( $dir . 'db/migrate-1.11.0.php' );
 	}
 }

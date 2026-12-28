@@ -3,8 +3,10 @@
  * ZCC_Invoice_View — an invoice opens inside Commission, never on the billing system's site.
  *
  * An invoice number in Commission is a button. Tapping it reads that one invoice live from the
- * billing system (nothing about it is stored on the site) and draws it under its row: Billed To,
- * the dates and number, the lines, the totals. No link to the billing system reaches a page, a
+ * billing system (nothing about it is stored on the site) and draws it under its row: the
+ * business's own head, Billed To, the dates and number, the lines, the totals. Under the sheet of
+ * a sale stands what Commission holds of it (ZCC_Statement::strip()), also when the billing
+ * system does not answer. No link to the billing system reaches a page, a
  * REST answer or an export; the billing system's internal id never leaves the server.
  *
  * WHO SEES WHAT — no wider than Commission already shows them:
@@ -14,6 +16,7 @@
  *   commission    a pay admin; anyone else only an invoice their own     yes    yes   yes
  *                 commission ledger holds (their sale)
  *   review        pay admins only                                        yes    yes   yes
+ *   sales         whoever may see what the business sold                 yes    yes   yes
  *   installer     a pay admin; a piece worker only a job attributed to   no     yes   no
  *                 them (checked once the invoice is read)
  *
@@ -88,7 +91,9 @@ class ZCC_Invoice_View {
 				}
 				return [ 'ledger_uid' => $uid ] + $full;
 			case 'review':
-				return $pay_admin ? $full : $no;
+				return $pay_admin ? [ 'ledger_uid' => $target > 0 && ZCC_Ledger::get_entry_by_number( $target, $number ) ? $target : 0 ] + $full : $no;
+			case 'sales':
+				return ZCC_Visibility::may_see_sales( $uid ) ? $full : $no;
 			case 'installer':
 				if ( $pay_admin ) {
 					return $full;
@@ -102,7 +107,8 @@ class ZCC_Invoice_View {
 		return $no;
 	}
 
-	private static function read( string $number, int $invoice_id ): ?array {
+	/** One raw invoice, live. Null when there is none; throws when it cannot be read. */
+	public static function read( string $number, int $invoice_id ): ?array {
 		if ( is_callable( self::$read ) ) {
 			return call_user_func( self::$read, $number, $invoice_id );
 		}
@@ -112,19 +118,20 @@ class ZCC_Invoice_View {
 	/** What the page gets for one invoice. */
 	public static function answer( int $uid, string $number, string $where, int $target = 0 ): array {
 		$number = trim( $number );
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $number ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $number ) ) {
 			return self::deny( __( 'That isn’t an invoice number.', 'zorderz' ) );
 		}
 		$who = self::audience( $uid, $number, $where, $target );
 		if ( empty( $who['allowed'] ) ) {
 			return self::deny();
 		}
-		$le = $who['ledger_uid'] > 0 ? ZCC_Ledger::get_entry_by_number( (int) $who['ledger_uid'], $number ) : null;
+		$le    = $who['ledger_uid'] > 0 ? ZCC_Ledger::get_entry_by_number( (int) $who['ledger_uid'], $number ) : null;
+		$strip = $le ? ZCC_Statement::strip( (int) $who['ledger_uid'], $number, [ 'costs' => ZCC_Visibility::may_see_statement_costs( $uid, (int) $who['ledger_uid'] ), 'pay_admin' => ZCC_Visibility::is_pay_admin( $uid ), 'items' => ZCC_Visibility::may_see_costs( $uid ) ] ) : null;
 		try {
 			$raw = self::read( $number, (int) ( $le['invoice_id'] ?? 0 ) );
 		} catch ( \Throwable $e ) {
 			error_log( 'ZCC invoice view: unreadable' );
-			return [ 'ok' => false, 'why' => 'unreadable', 'message' => __( 'The invoice couldn’t be loaded right now.', 'zorderz' ) ];
+			return [ 'ok' => false, 'why' => 'unreadable', 'message' => __( 'The invoice couldn’t be loaded right now.', 'zorderz' ), 'strip' => $strip ];
 		}
 		if ( ! $raw ) {
 			return [ 'ok' => false, 'why' => 'not_found', 'message' => __( 'The billing system has no invoice with that number.', 'zorderz' ) ];
@@ -137,10 +144,16 @@ class ZCC_Invoice_View {
 		}
 		return [
 			'ok'        => true,
-			'doc'       => self::shape( $raw, (bool) $who['money'], (bool) $who['name'], (bool) $who['address'] ),
+			'doc'       => self::shape( $raw, (bool) $who['money'], (bool) $who['name'], (bool) $who['address'] ) + self::head(),
+			'strip'     => $strip,
 			'number'    => $number,
 			'can_share' => ! empty( $who['name'] ) && ! empty( $who['address'] ) && ! self::is_draft( $raw ),
 		];
+	}
+
+	/** The whole invoice as the page draws it, for a screen of the administrators who may see everything on it (ZCC_Errors). */
+	public static function sheet( array $raw ): array {
+		return self::shape( $raw, true ) + self::head();
 	}
 
 	/** The customer link to copy, for whoever sees this customer's name and address. */
@@ -165,6 +178,17 @@ class ZCC_Invoice_View {
 			return [ 'ok' => false, 'why' => 'no_link', 'message' => __( 'The billing system didn’t give a customer link for this invoice just now. Try again in a minute.', 'zorderz' ) ];
 		}
 		return [ 'ok' => true, 'link' => $link, 'number' => $number ];
+	}
+
+	/** The head of the sheet: the business's name, address, and phone number, and its logo when it has one. */
+	private static function head(): array {
+		$a     = (array) ZDZ_Business_Profile::get( 'contact.address', [] );
+		$said  = static function ( string $k ) use ( $a ): string { return self::t( $a[ $k ] ?? '', 120 ); };
+		$place = trim( $said( 'locality' ) . ( '' !== $said( 'locality' ) && '' !== $said( 'region' ) ? ', ' : ' ' ) . $said( 'region' ) . '  ' . $said( 'postal' ) );
+		return [
+			'business' => [ 'name' => (string) ZDZ_Business_Profile::name(), 'lines' => array_values( array_filter( [ $said( 'street' ), $place, self::t( ZDZ_Business_Profile::get( 'contact.phone', '' ), 40 ) ], 'strlen' ) ) ],
+			'logo'     => (string) ZDZ_Business_Profile::logo( 'wide', 'light' )['url'],
+		];
 	}
 
 	/** Is a raw invoice a draft? Read from its first status field that says something. */
@@ -224,8 +248,8 @@ class ZCC_Invoice_View {
 			];
 		}
 		$total    = self::money( $inv['amount'] ?? null );
-		$discount = self::money( $inv['discount_total'] ?? null );
-		$tax      = null !== $total ? round( $total - $sub + (float) $discount, 2 ) : null;
+		$discount = abs( (float) self::money( $inv['discount_total'] ?? null ) );   // said there as an amount below zero
+		$tax      = null !== $total ? round( $total - $sub + $discount, 2 ) : null;
 		$due      = self::money( $inv['outstanding'] ?? null );
 		$paid     = self::money( $inv['paid'] ?? null );
 		if ( null === $paid && null !== $total && null !== $due ) {

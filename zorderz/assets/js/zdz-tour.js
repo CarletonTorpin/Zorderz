@@ -133,10 +133,13 @@
 
   // Look for the step's target a few times while an app draws; the card shows straight away either way. A step
   // with `reach` names what brings its target on screen (a tab, a filter): it is clicked once if the target is not
-  // there after the app has had a moment to draw.
+  // there after the app has had a moment to draw. `clear` names the Close button of a window that an earlier step may
+  // have left open over the target.
   function look(step, tries) {
     var n = 0, reached = false;
     clearInterval(S.poll);
+    var over = find(step.clear);
+    if (over) { over.click(); }
     var once = function () {
       var t = find(step.target);
       if (!t && step.reach && !reached && n >= 2) {
@@ -676,7 +679,7 @@
       var b = el('button', 'cmd-item zdz-tour-cmd');
       b.type = 'button';
       var ic = el('div', 'ci-icon');
-      ic.style.background = 'var(--sys-brand, #433FBD)';
+      ic.style.background = 'var(--sys-brand, #5150D6)';
       ic.style.color = 'var(--sys-text-brand, #FFFFFF)';
       var i = el('i');
       i.setAttribute('data-lucide', 'map');

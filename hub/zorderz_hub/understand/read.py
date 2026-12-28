@@ -12,18 +12,23 @@ chart looks (lexicon.py). It returns a Reading:
 The spec is "version 2" (spec2.py): only what differs from the defaults, plus period tokens.
 The same question with the same data date always gives the same spec.
 """
+import datetime as dt
 import re
 from dataclasses import dataclass, field
 
+from .. import amounts, compute
+from ..lead_sources import EXISTING
 from . import lexicon as L
+from . import periods as P
+from .terms import joined as _joined, resolve as _resolve_senses, sense as _sense
 from .text import prepare
 from .when import read_dates
 
 NOT_A_PARTNER = "(no listed partner named)"
-# initials that are also everyday words or abbreviations ("ct" court, "sw" southwest, "tw" this week):
+# initials that are also everyday words or abbreviations ("ct" court, "sw" southwest):
 # only ever read when typed in capitals ("AM", not "am")
 INITIAL_WORDS = {"as", "do", "am", "in", "or", "it", "me", "us", "so", "no", "on", "to", "at", "be", "by", "go",
-                 "he", "if", "is", "my", "of", "up", "we", "an", "id", "ok", "tv", "pm", "ad", "ct", "tw", "sw"}
+                 "he", "if", "is", "my", "of", "up", "we", "an", "id", "ok", "tv", "pm", "ad", "ct", "dr", "ne", "nw", "rd", "se", "st", "sw"}
 FILTER_KEYS = ("products", "work_types", "salespeople", "areas", "lead_sources", "tags", "accounts",
                "partners", "original_sources", "regions")                                  # regions
 ENTITY_DIM = {"products": "product", "work_types": "work_type", "salespeople": "salesperson",
@@ -46,6 +51,15 @@ class Reading:
     reason: str = ""                              # for refuse / unsupported
     trace: list = field(default_factory=list)     # what each phrase was read as (for tests and the log)
     look_by: str = ""                             # words | rule | previous | "" (the shape chooses)
+    # what the reader did with each word, for a caller that answers only a question it can account for in full (agg.py)
+    grain_said: bool = False                      # the words gave the time split ("by month", "each year")
+    trend: bool = False                           # the words asked for a trend ("over time", "growth")
+    skipped: list = field(default_factory=list)   # every word no phrase took, stop words and bare numbers too, each as
+                                                  # [text, as typed, its place]
+    hits: list = field(default_factory=list)      # every phrase that WAS taken, whether or not it changed the spec:
+                                                  # {kind, phrase, start, end, value | products/tags/work_types}
+    tokens: list = field(default_factory=list)    # the question's words in order, each as [text, as typed]
+    time_tokens: list = field(default_factory=list)   # the places of the words the dates were read from
 
 
 @dataclass
@@ -55,7 +69,8 @@ class Context:
     today: object = None
     first: object = None                          # first day with data
     pack: object = None
-    territories: dict = None                      # {"safety_site": [names], "safety_council": [names]}
+    territories: dict = None                      # {"community": [names], "district": [names]}
+    day_first: bool = False                       # "3/10/2025" is 3 October
 
 
 def _has(text, words):
@@ -101,6 +116,14 @@ _ABOUT_PEOPLE = re.compile(r"\bwho(?:'s|’s|'re|\s+(?:is|are|was|were|has|have|
                            r"rep|reps)|reps?|staff|employees?|team members?)\b", re.I)
 
 
+def _twin_region(regions, name, text):
+    """The one region whose name differs from `name` in its last word alone, when the text says that word, or None."""
+    stem, _, last = str(name).casefold().rpartition(" ")
+    twins = [r for r in regions if stem and str(r).casefold().rpartition(" ")[0] == stem
+             and str(r).casefold().rpartition(" ")[2] != last and _has(text, [str(r).casefold().rpartition(" ")[2]])]
+    return twins[0] if len(twins) == 1 else None
+
+
 def best_seller_is_a_product(question, terms):
     q = str(question or "")
     m = _BEST_SELLER.search(q)
@@ -126,7 +149,7 @@ _MONEY = (r"(?:" + _WORDNUM + r"\s+(?:grand|thousand)\b|\$\s?" + _NUM + r"(?:\s*
           r"\s*(?:k|thousand|grand|million)(?![\w])|" + _NUM + r"\s*(?:dollars|bucks)\b)")
 # a bare number right after a comparator on the jobs ("jobs over 5000"), never a count, a share or a time
 _BARE = (_NUM + r"(?![\w%]|\s*(?:%|percent|years?|yrs?|months?|weeks?|days?|hours?|miles?|mi\b|units?|items?|"
-         r"pieces?|homes?|houses?|feet|ft\b|sq|square|panels?|windows?|jobs?|invoices?|customers?|times|people|per\b))")
+         r"pieces?|homes?|houses?|feet|ft\b|sq|square|jobs?|invoices?|customers?|times|people|per\b))")
 _AMT = r"(" + _MONEY + r"|" + _BARE + r")"
 _AMT_M = r"(" + _MONEY + r")"
 _JOBWORD = r"(?:jobs?|invoices?|orders?|tickets?|installs?|installations?|projects?)"
@@ -142,7 +165,7 @@ _GAP_STOP = (r"(?:brought|bring|brings|bringing|made|make|makes|making|earned|ea
              r"generates|came|come|comes|added|add|adds|totall?(?:ed|ing)?|totals?|summed|sum|sums|grossed|gross|"
              r"revenue|sales|sold\s+for|months?|weeks?|days?|quarters?|years|monthly|weekly|yearly|annually|per|by|"
              r"vs|versus|or|and|but|over|under|above|below|between|than|exceeding|beneath)")
-_GAP = (r"(?:(?:by\s+[a-z]+|(?!" + _GAP_STOP + r"\b)(?:[a-z'-]+|(?:19|20)\d\d|9\d{4}|q[1-4]))\s+){0,5}?")   # "by month", a ZIP
+_GAP = (r"(?:(?:by\s+[a-z]+|(?!" + _GAP_STOP + r"\b)(?:[a-z'-]+|(?:19|20)\d\d|\d{5}|q[1-4]))\s+){0,5}?")   # "by month", a ZIP
 # "with a total of", "that were", "worth", "of", "at", "valued at" just before the amount -- removed with it
 _LEAD = (r"(?:(?:with|having|that\s+have|that\s+had)\s+(?:an?\s+)?(?:invoice\s+)?(?:totals?|amounts?|values?|"
          r"prices?|sizes?|tickets?)\s+(?:of\s+)?|(?:valued|priced|billed)\s+(?:at\s+)?|sized\s+)?")
@@ -213,7 +236,21 @@ def _bounds(kind, amts):
     return None, round(vals[0] + 0.01, 2)                     # "at most $500": $500 counts
 
 
-def job_size(question):
+def _is_zip(number, text):
+    """Is a five-digit number a ZIP code: one of the region's (its zip_prefixes), or one said right after the word?"""
+    from .. import region as R
+    own = tuple(str(x) for x in R.current().data.get("zip_prefixes") or ())
+    return bool(own) and number.startswith(own) or bool(re.search(_ZIPWORD.pattern + r"\s+" + number, text))
+
+
+def _is_count(words, pack):
+    """Do these words start with one of the pack's own nouns for units ("lamps", "benches")?"""
+    from .terms import unit_words
+    things = unit_words(pack) if pack is not None else []
+    return bool(things) and bool(re.match(r"\s*(?:" + "|".join(map(re.escape, things)) + r")\b", words, re.I))
+
+
+def job_size(question, pack=None):
     """(job_min, job_max, spans) from the words, or None. Min inclusive, max exclusive ("at most $500" is a
     max a cent above, so $500 itself counts). `spans` are the (start, end) pieces to take out of the question --
     the comparator and the amount only; the job word and anything between stay."""
@@ -230,8 +267,10 @@ def job_size(question):
             amts = [x for x in m.groups()[1:] if x]
             if not any(_money_said(x) for x in amts) and not re.match(r"\s*(?:dollars|bucks)\b", q[m.end():], re.I):
                 # bare numbers ("jobs over 5000"): never small counts, never years ("jobs from 2020 to 2024")
+                # nor a ZIP on the pack's map ("jobs in 00011"), nor a count of the pack's units ("over 100 lamps")
                 if any((_dollars(x) or 0) < 50 for x in amts) or \
-                        any(re.fullmatch(r"(?:19|20)\d\d|9\d{4}", x.strip()) for x in amts):
+                        any(re.fullmatch(r"(?:19|20)\d\d", x.strip()) or x.strip() in (getattr(pack, "zips", None) or {})
+                            for x in amts) or _is_count(q[m.end():], pack):
                     continue
             if _TOTAL_AFTER.match(q, m.end()):
                 return None                                   # "jobs were over $100,000 total"
@@ -311,9 +350,9 @@ def _with_size(r, question, lo, hi):
 def _ask_how_big(question, why):
     m = _SIZE_ONLY.search(question or "")
     opts = []
-    for size in ("over $5,000", "over $10,000", "under $500"):
+    for size in map(amounts.shown, ("over $5,000", "over $10,000", "under $500")):
         if m:
-            o = question[:m.start()] + m.group(2) + m.group(3) + " " + size + question[m.end():]
+            o = amounts.shown(question[:m.start()]) + m.group(2) + m.group(3) + " " + size + amounts.shown(question[m.end():])
             o = re.sub(r"\s{2,}", " ", o).strip()
             opts.append(o[:1].upper() + o[1:])
         else:
@@ -329,7 +368,7 @@ def read(question, ctx, previous=None):
     "big jobs" with no amount asks how big; an amount it can't read asks too, rather than charting every job."""
     question = question or ""
     n_said = len(prepare(question, ctx.terms.known_words, ctx.terms.never_correct).tokens)
-    js = job_size(question)
+    js = job_size(question, ctx.pack)
     pf = (previous or {}).get("filters") or {}
     sized_now = any(pf.get(k) is not None for k in ("job_min", "job_max"))
     if js is None and previous and (sized_now or previous.get("measure") in (None, "jobs")):
@@ -344,14 +383,15 @@ def read(question, ctx, previous=None):
                 js = (b[0], b[1], [(m.end(1), m.end())])
     if js is None:
         if looks_sized(question):
-            return _ask_how_big(question, "I couldn't read that job size. Ask with one dollar amount right after "
-                                          "the jobs, for example \"jobs over $5,000 by month\" or \"jobs under $500\".")
+            return _ask_how_big(question, "I couldn't read that job size. " + amounts.shown(amounts.dollars(
+                "Ask with one dollar amount right after ", "Ask with one amount right after ") +
+                "the jobs, for example \"jobs over $5,000 by month\" or \"jobs under $500\"."))
         if _SIZE_ONLY.search(question):
-            return _ask_how_big(question, "How big is a big job? Ask with an amount, for example \"jobs over $5,000\" "
-                                          "or \"jobs under $500\".")
+            return _ask_how_big(question, amounts.shown("How big is a big job? Ask with an amount, for example "
+                                                        "\"jobs over $5,000\" or \"jobs under $500\"."))
         cm = _SIZE_CLEAR.search(question) if previous and sized_now else None
         if cm:
-            # "any size" leaves the question; "all jobs" stays in it ("what share of all jobs were chimney-cap")
+            # "any size" leaves the question; "all jobs" stays in it ("what share of all jobs were mailboxes")
             q = (_cut(question, [cm.span()]) or "same") if "size" in cm.group(0).lower() else question
             r = _read(q, ctx, previous, said_tokens=n_said)
             r.question = question
@@ -404,17 +444,26 @@ def _read(question, ctx, previous=None, said_tokens=None):
             "households" if b.startswith("household") else "people"
         rate_span = (m_rate.start(), m_rate.end())
         s_dates = s_dates[:m_rate.start()] + " " * (m_rate.end() - m_rate.start()) + s_dates[m_rate.end():]
-    # the region's fire-safe sites and councils ("by fire-safe site", "in councils", "jobs in the Oak Hills
-    # site"): read before dates and phrases, like the rate
+    # the region's communities and districts ("by park district", "jobs in the Oak Hills association"): read before
+    # dates and phrases, like the rate
     terr = _territory_reading(s, getattr(ctx, "territories", None))
-    _merge_place_reading(terr, _place_reading(s))                 # sales tax area, distance to the coast
-    _merge_place_reading(terr, _coast_reading(s, _region_phrase_spans(s, ctx)))   # coastal / inland
-    _merge_place_reading(terr, _payment_reading(s))               # paid or unpaid invoices
+    # which of these readings took which words, for Reading.hits
+    specials = [("territory", a_, b_, terr.get("split") or (terr.get("filters") or {})) for a_, b_ in terr.get("_spans") or []]
+    for name_, pl_ in (("place", _place_reading(s)),                          # sales tax area, distance to the coast
+                       ("coast", _coast_reading(s, _region_phrase_spans(s, ctx))),   # coastal / inland
+                       ("payment", _payment_reading(s))):                     # paid or unpaid invoices
+        specials += [(name_, a_, b_, pl_.get("split") or (pl_.get("filters") or {})) for a_, b_ in pl_.get("_spans") or []]
+        _merge_place_reading(terr, pl_)
     wx_look = _weather_look_reading(s)                            # colored by / written on each bar
+    specials += [("weather_look", a_, b_, None) for a_, b_ in wx_look.get("_spans") or []]
+    if lag_span:
+        specials.append(("weather_lag", lag_span[0], lag_span[1], None))
+    if rate_span:
+        specials.append(("rate", rate_span[0], rate_span[1], None))
     _merge_place_reading(terr, {"_spans": wx_look.pop("_spans"), "_said": []})
     for a_, b_ in terr.get("_spans", []):
         s_dates = s_dates[:a_] + " " * (b_ - a_) + s_dates[b_:]
-    when = read_dates(s_dates, ctx.anchor, ctx.today or ctx.anchor)
+    when = read_dates(s_dates, ctx.anchor, ctx.today or ctx.anchor, ctx.day_first)
     time_tok = set()
     for a, b in when.spans:
         time_tok.update(prep.span_tokens(a, b))
@@ -427,7 +476,9 @@ def _read(question, ctx, previous=None, said_tokens=None):
         lag_tok |= set(prep.span_tokens(a_, b_))
     hits = terms.match(prep, skip=time_tok | lag_tok)
     zip_context = bool(rate_span or re.search(L.ZIP_CONTEXT, s) or re.search(L.ZIP_LINK, s))   # not "vs"
-    weak = {h.phrase for h in hits if h.kind == "zipfact" and h.phrase in L.ZIP_FACT_WEAK
+    weak = {h.phrase for h in hits if h.kind == "zipfact" and
+            (h.phrase in L.ZIP_FACT_WEAK or h.value in L.WEAK_FACTS or
+             (h.value in L.HAZARD_FACTS and not re.search(L.NAMES_A_ZONE, h.phrase)))
             and not zip_context and not re.search(r"\bby (?:the )?(?:share of |percent(?:age)? of )?" + re.escape(h.phrase) + r"\b", s)}
     # a weak profile word ("profile", "tell me about") is a ZIP profile only beside a town or a ZIP on the map
     pzips = getattr(getattr(ctx, "pack", None), "zips", None) or {}
@@ -435,12 +486,16 @@ def _read(question, ctx, previous=None, said_tokens=None):
     if not has_place:
         weak |= {h.phrase for h in hits if h.kind == "zip_profile" and h.phrase in L.ZIP_PROFILE_WEAK}
     strong = bool(rate_span or _PLACE_STRONG.search(s))
-    weak |= {h.phrase for h in hits if h.kind == "zipfact" and h.phrase in L.ZIP_FACT_WEAK_0220
+    weak |= {h.phrase for h in hits if h.kind == "zipfact" and h.value in L.WEAK_FACTS
              and ((not strong and not re.search(r"\bby (?:the )?(?:share of |percent(?:age)? of )?" + re.escape(h.phrase)
                                                  + r"\b", s))
                   or re.search(r"\b" + re.escape(h.phrase) + _PRODUCT_AFTER, s))}
     if weak:
         hits = terms.match(prep, skip=time_tok | lag_tok, drop=frozenset(weak))
+    # a term is read from the words around it ("services" can be everything sold, or one kind of work: the pack's
+    # terms.yml says which words decide); one that was taken as a grouping is a grouping word from here on
+    hits = _resolve_senses(hits, prep)
+    toks_ = [t.text for t in prep.tokens]
     used = set(time_tok) | lag_tok
     spec = {}
     filters = {k: [] for k in FILTER_KEYS}
@@ -473,6 +528,8 @@ def _read(question, ctx, previous=None, said_tokens=None):
                 continue
             if context and not _has(s, context):
                 continue
+            if _sense(h, toks_, s) == "stop":
+                continue                          # the words beside it say it is not this entry
             mark(h)
             got = False
             for key in ("products", "tags", "work_types"):
@@ -513,14 +570,23 @@ def _read(question, ctx, previous=None, said_tokens=None):
             mark(h); regions.append(h.value)
         elif k == "measure":
             mark(h); measures.append(h)
+            _product_said(h, entity_hits, trace)              # "how many lamps": units, of that product
         elif k == "howmany":
             mark(h); flags["howmany"] = True
         elif k == "dim":
             mark(h); dims.append(h)
+            if h.meaning.get("sense_of") and not h.meaning.get("weak"):
+                trace.append(f"{h.phrase} → everything sold, by {h.value}")
         elif k == "typeword":
             mark(h); flags["typeword"] = True; dims.append(h)
         elif k == "split_intro":
             mark(h)
+        elif k == "not_only":                         # "not just repairs": read, and no filter
+            mark(h)
+            if h.meaning.get("kept"):                 # "not just repairs but installs too"
+                trace.append(f"{h.phrase} → read (what follows it is kept, and so is what comes later)")
+            else:
+                trace.append(f"{h.phrase} → no filter")
         elif k == "grain":
             mark(h); grains.append(h.value)
         elif k == "date_part":
@@ -544,6 +610,8 @@ def _read(question, ctx, previous=None, said_tokens=None):
         elif k in ("share", "avg_per_period", "units_per_job", "repeat", "new_customers", "jobs_per_customer",
                    "zip", "customer_names", "others", "to_date", "followup"):
             mark(h); flags[k] = True
+            if k == "units_per_job":
+                _product_said(h, entity_hits, trace)
         elif k == "unsupported":
             mark(h); unsupported.append(h)
         elif k == "weather":
@@ -627,7 +695,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
             spec.update(measure="revenue", periods=["last_24m"], grain="month")
         elif fb == "revenue_by_month":
             spec.update(measure="revenue", periods=["last_12m"], grain="month")
-        elif fb == "jobs_by_source":                          # realtors
+        elif fb == "jobs_by_source":
             spec.update(measure="jobs", split="lead_source", grain="none")
         else:
             spec.update(measure="revenue", grain="year")
@@ -690,21 +758,23 @@ def _read(question, ctx, previous=None, said_tokens=None):
     for h, key, vals in entity_hits:
         dims_by_key.setdefault(key, []).append((h, vals))
     comparing = bool(vs_hits) or flags["compare_lead"] or "grouped_bar" in charts_
+    known = getattr(ctx.pack, "existing_source", "") or EXISTING      # the pack's group of existing customers
     if comparing:
         # new vs existing customers: two series of the same chart
-        has_existing = "Existing Customer" in filters["lead_sources"]
+        has_existing = known in filters["lead_sources"]
         if flags["new_customers"] and has_existing and len(filters["lead_sources"]) == 1:
             filters["lead_sources"] = []
-            series = [{"label": "Existing customers", "filters": {"lead_sources": ["Existing Customer"]}},
-                      {"label": "New customers", "filters": {"exclude_lead_sources": ["Existing Customer"]}}]
+            series = [{"label": "Existing customers", "filters": {"lead_sources": [known]}},
+                      {"label": "New customers", "filters": {"exclude_lead_sources": [known]}}]
             trace.append("existing vs new customers → two series")
         elif flags["new_customers"] and filters["lead_sources"] and not has_existing:
+            src = filters["lead_sources"][0]
             return Reading(question, {"intent": "clarify",
-                                      "clarify_question": "Compare Google Ads jobs with all other new-customer jobs, "
-                                                          "or Google Ads customers who are new vs repeat?",
+                                      "clarify_question": f"Compare {src} jobs with all other new-customer jobs, "
+                                                          f"or {src} customers who are new vs repeat?",
                                       "clarify_options": [
-                                          f"{filters['lead_sources'][0]} jobs vs all other new-customer jobs by year",
-                                          f"{filters['lead_sources'][0]} customers, new vs repeat, by year"],
+                                          f"{src} jobs vs all other new-customer jobs by year",
+                                          f"{src} customers, new vs repeat, by year"],
                                       "measure": "jobs", "split": "lead_source"},
                            "complete", reason="two readings", trace=trace)
         else:
@@ -753,27 +823,53 @@ def _read(question, ctx, previous=None, said_tokens=None):
                             filters[key] = []
                         break
 
-    # "north side coastal vs inland" -- a region with a coast word in its name against the other
-    # side is the two sibling regions compared, not the 3-mile band inside one region.
+    # "lake side upper vs lower" -- the second of two regions whose names differ only in the last word, said by that word:
+    # the two regions compared (and no side of the coastline, when the word is a coast word too)
     tf = terr.get("filters") or {}
     pk = getattr(ctx, "pack", None)
-    if comparing and not split and len(filters["regions"]) == 1 and len(tf.get("coast_sides") or []) == 1 and pk:
-        regs, _towns = pk.regions_and_towns_of(filters["regions"])
-        if len(regs) == 1 and re.search(r"\s(?:coastal|inland)$", regs[0], re.I):
-            stem = re.sub(r"\s+(?:coastal|inland)$", "", regs[0], flags=re.I).casefold()
-            sibs = [r for r in pk.regions if re.fullmatch(re.escape(stem) + r"\s+(?:coastal|inland)", r.casefold())]
-            if len(sibs) == 2:
-                filters["regions"] = sibs
-                split = "region"
-                tf.pop("coast_sides", None)
-                assumptions.append(f"{sibs[0]} and {sibs[1]} compared (the regions, not the within-3-miles coast band)")
-                trace.append("region coastal vs inland → split region")
+    regs = pk.regions_and_towns_of(filters["regions"])[0] if comparing and not split and len(filters["regions"]) == 1 and pk \
+        else []
+    twin = _twin_region(pk.regions, regs[0], s) if len(regs) == 1 else None
+    if twin:
+        word = twin.casefold().split()[-1]
+        unread = [w for w in unread if w != word]
+        filters["regions"] = [r for r in pk.regions if r in (regs[0], twin)]
+        split = "region"
+        tf.pop("coast_sides", None)
+        assumptions.append(f"{regs[0]} and {twin} compared (the regions)")
+        trace.append(f"{regs[0]} vs {word} → split region")
     elif len(filters["regions"]) >= 1 and tf.get("coast_sides"):
         assumptions.append(f"{', '.join(tf['coast_sides'])} homes within {', '.join(filters['regions'])} only")
 
     # 6. Splits named in words ("by town", "which products", "who sold", "where did jobs come from").
+    # a term that stands alone and is then a grouping (terms.yml `alone: false`, "services") is everything sold, by
+    # product the way "products" is, but only when nothing else in the question groups it, narrows it to a product, a
+    # tag or a work type, makes two series, or asks about times of year: "revenue from services by town" is by town, of
+    # everything sold
+    weak_groups = not split and not series and not terr.get("split") and not flags["zip"] and not date_parts and \
+        not (flags["repeat"] and (flags["share"] or comparing)) and \
+        not any(filters[k] for k in ("products", "tags", "work_types")) and \
+        not any(h.kind == "dim" and not h.meaning.get("weak") for h in dims) and \
+        not any(rh.end < len(prep.tokens) and prep.tokens[rh.end].text in GRAIN_NOUNS for rh in rank_hits)
     explicit_dims = []
     for h in dims:
+        if h.meaning.get("sense_of"):
+            if h.meaning.get("weak") and not weak_groups:
+                # "garden lamps and services", "garden lamps vs services": it would be dropped for the very product or
+                # tag it was set beside, so it is not read, and the question is partly read, never complete
+                beside = [eh for eh, key, _v in entity_hits if key in ("products", "tags") and
+                          _joined(h, eh, prep, against=True)]
+                if beside:
+                    used.difference_update(range(h.start, h.end))
+                    unread = list(unread) + [h.phrase]
+                    trace.append(f"{h.phrase} → not read (set beside {beside[0].phrase})")
+                    continue
+                _add(notes_terms, [h.meaning.get("note")] if h.meaning.get("note") else [])
+                trace.append(f"{h.phrase} → everything sold (something else groups this question)")
+                continue
+            _add(notes_terms, [h.meaning.get("note")] if h.meaning.get("note") else [])
+            if h.meaning.get("weak"):
+                trace.append(f"{h.phrase} → everything sold, by {h.value} (nothing else groups this question)")
         if h.kind == "typeword":
             prods = filters["products"]
             if len(prods) == 1 and terms.product_detail_split.get(prods[0]):
@@ -796,6 +892,10 @@ def _read(question, ctx, previous=None, said_tokens=None):
         if d == "area" and h.phrase in ("area", "areas") and any(
                 key == "areas" and eh.end in (h.start, h.start - 1) for eh, key, _ in entity_hits):
             continue                      # "the Midvale area" is a place, not a split
+        if d == "area" and h.phrase in ("service area", "service areas") and re.search(
+                r"\b(?:in|within|inside|throughout)\s+(?:(?:our|the|my|all|all\s+of\s+our)\s+)?" +
+                re.escape(h.phrase) + r"\b", s):
+            continue                      # "in our service area" is every town together
         explicit_dims.append((h.start, d))
         if d == "lead_source" and "jobs" in h.phrase:
             flags["jobs_word"] = True
@@ -838,15 +938,12 @@ def _read(question, ctx, previous=None, said_tokens=None):
             not _has(s, ["total", "totals", "altogether", "overall", "combined", "in all"]):
         split = "product"
         flags["family_types"] = True          # drawn as stacked bars (see 9.)
-    # "sales category (service / new install)" names the two categories:
-    # show those two, not every work type (the pack's mappings name them: service_install)
-    wt_names = list(getattr(getattr(ctx, "pack", None), "work_types", []) or [])
+    # "service vs new install" names two kinds of work: show those two, not every one (the pack's mappings say which
+    # they are, and the words for them: service_install)
     si = ((getattr(getattr(ctx, "pack", None), "text", None) or {}).get("service_install") or {})
     si_new, si_service = str(si.get("install") or ""), str(si.get("service") or "")
     if (split == "work_type" or facet == "work_type") and not filters["work_types"] and \
-            si_new in wt_names and si_service in wt_names and \
-            any(h.value == "work_type" and re.search(r"\b(service|repair)\b", h.phrase) and "install" in h.phrase
-                for h in dims):
+            any(h.value == "work_type" and h.meaning.get("two_kinds") for h in dims):
         filters["work_types"] = [si_new, si_service]
         assumptions.append(str(si.get("note") or f"Service = {si_service}, new install = {si_new} "
                                                  "(other work types left out)"))
@@ -885,14 +982,15 @@ def _read(question, ctx, previous=None, said_tokens=None):
             trace.append("source + became repeat → original source, repeat customers only")
         elif flags["share"] or comparing or _has(s, ["came from returning", "from returning", "from repeat",
                                                       "from existing"]):
-            series = [{"label": "Existing customers", "filters": {"lead_sources": ["Existing Customer"]}},
-                      {"label": "New customers", "filters": {"exclude_lead_sources": ["Existing Customer"]}}]
+            series = [{"label": "Existing customers", "filters": {"lead_sources": [known]}},
+                      {"label": "New customers", "filters": {"exclude_lead_sources": [known]}}]
             trace.append("returning customers' share → existing vs new")
         else:
             spec.setdefault("filters", {})["repeat_customers_only"] = True
             measure = measure or "customers"
     elif flags["new_customers"] and not series and not filters["lead_sources"]:
-        excl["lead_sources"].append("Existing Customer")
+        excl["lead_sources"].append(known)
+        measure = measure or "customers"                      # "new customers by month" counts customers
     if not measure and (flags.get("jobs_word") or split == "referral_partner" or
                         _has(s, ["how many times", "times they", "referred us", "refer us", "sent us"])):
         measure = "jobs"
@@ -937,6 +1035,8 @@ def _read(question, ctx, previous=None, said_tokens=None):
         else:
             measure = "revenue"               # the usual reading: said in "How I read this", not as a note
     spec["measure"] = measure
+    if measure == "customers" and _has(s, ["both"]) and max(len(filters["products"]), len(filters["tags"])) >= 2 and not split:
+        assumptions.append("\"Both\" could not be used: a customer of any one of these counts")
 
     # 8. Time: periods, comparisons, grain, date parts, "to date".
     periods = list(when.periods)
@@ -1018,8 +1118,6 @@ def _read(question, ctx, previous=None, said_tokens=None):
         spec["to_date"] = True
     if when.compare:
         spec["compare"] = when.compare
-        if when.compare == "prior_year" and len(periods) > 1 and not when.vs_between_periods:
-            pass
     if date_parts:
         spec["date_part"] = date_parts[0]
         # "which months are slow" names a few months of the year, not one
@@ -1042,21 +1140,21 @@ def _read(question, ctx, previous=None, said_tokens=None):
         named_split = terr.get("split") or (split if split not in (None, "", "none") else None)
         if (grain in ("month", "quarter", "week") or spec.get("date_part")) and contiguous and named_split \
                 and not when.vs_between_periods and not spec.get("date_part"):
-            # "coastal vs inland by month across 2024, 2025 and 2026" -- the split is
+            # "products by month across 2024, 2025 and 2026" -- the split is
             # what is compared; the years run on as one range (a line per year would drop the split).
             # ANY split the words name wins the same way -- "revenue by product
             # by month across 2024 and 2025" draws the products across one run of months, not a line per year with
             # the products lost. The year overlay is a default look for an unsplit multi-year ask, never a request.
             periods = [f"{ys[0]}..{ys[-1]}"]
             assumptions.append(f"{', '.join(str(y) for y in ys[:-1])} and {ys[-1]} shown as one range, "
-                               f"by {_SPLIT_SAID.get(named_split, named_split.replace('_', ' '))}")
+                               f"by {_said_split(named_split)}")
         elif grain in ("month", "quarter", "week") or spec.get("date_part"):
             periods = [str(y) for y in ys]           # one line per year over the same calendar
             spec["overlay"] = True
             if named_split and when.vs_between_periods:
                 # the words compared the years outright ("compare 2024 and 2025 … by product"); the years
                 # win, and the split cannot ride along on a one-line-per-year chart. Say so instead of dropping it quietly.
-                said = _SPLIT_SAID.get(named_split, named_split.replace("_", " "))
+                said = _said_split(named_split)
                 assumptions.append(f"One line per year, so the {said} split is not shown; ask 'by {said} by month "
                                    f"across {ys[0]} and {ys[-1]}' to see the {said}s over both years instead")
         elif contiguous and not when.vs_between_periods:
@@ -1081,7 +1179,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
         elif spec.get("months") and len(periods) <= 1:
             grain = "year"
         else:
-            grain = _default_grain(periods, split, flags, s, series, dict(spec, facet=facet) if facet else spec)
+            grain = _default_grain(periods, split, flags, s, series, dict(spec, facet=facet) if facet else spec, ctx.anchor)
     if weather and spec.get("overlay") and all(re.fullmatch(r"\d{4}", p) for p in periods) and len(periods) > 1:
         ys = sorted(int(p) for p in periods)              # the weather goes on one run of months
         if ys == list(range(ys[0], ys[-1] + 1)):
@@ -1119,8 +1217,8 @@ def _read(question, ctx, previous=None, said_tokens=None):
         if split in _FACETS and not facet:
             facet, split = split, terr["split"]
         else:
-            assumptions.append(f"One split at a time: by {_SPLIT_SAID.get(split, split.replace('_', ' '))} "
-                               f"(by {_SPLIT_SAID.get(terr['split'], terr['split'].replace('_', ' '))} was left out)")
+            assumptions.append(f"One split at a time: by {_said_split(split)} "
+                               f"(by {_said_split(terr['split'])} was left out)")
     if split:
         spec["split"] = split
     if facet:
@@ -1162,7 +1260,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
         spec["labels"] = "percent" if flags["share"] else labels
         if flags["share"]:
             spec["share"] = True
-    # the window film split over time is "each year's bar split by film types"
+    # a family split over time is "each year's bar split by its kinds"
     if flags.get("family_types") and not spec.get("chart_type") and grain not in (None, "none") and not charts_:
         spec["chart_type"] = "stacked_bar"
         look_by = "rule"
@@ -1200,7 +1298,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
         intent = "chart"
         if zf["view"] in ("rate", "shade", "dots"):
             was = spec.get("split")
-            if was in ("safety_site", "safety_council") and zf["view"] == "rate":
+            if was in compute.TERRITORY_SPLITS and zf["view"] == "rate":
                 pass                                       # per 1,000 of the territory's own homes
             elif was and was != "area":
                 word = {"product": "product", "work_type": "work type", "salesperson": "salesperson",
@@ -1208,7 +1306,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
                 assumptions.append(f"The Census counts homes and people by ZIP, so this is by ZIP, not by {word}")
             elif re.search(r"\b(?:towns?|cit(?:y|ies)|neighbou?rhoods?)\b", s) and not flags["zip"]:
                 assumptions.append("The Census counts homes and people by ZIP, so this is by ZIP rather than by town")
-            if not (was in ("safety_site", "safety_council") and zf["view"] == "rate"):
+            if not (was in compute.TERRITORY_SPLITS and zf["view"] == "rate"):
                 spec["split"] = "area"
             if not charts_:
                 spec["chart_type"] = "map"
@@ -1227,8 +1325,8 @@ def _read(question, ctx, previous=None, said_tokens=None):
             trace.append(f"weather per {gs} → split {gs}")
         elif weather.get("by_group") and gs and spec.get("split") not in (None, "", "none", gs):
             # "jobs by product … with rainfall per region" -- the chart is by product, so one line
-            assumptions.append(f"Weather per {_SPLIT_SAID.get(gs, gs)} needs the chart split by "
-                               f"{_SPLIT_SAID.get(gs, gs)}; it is by {_SPLIT_SAID.get(spec['split'], spec['split'])}, so one weather line")
+            assumptions.append(f"Weather per {_said_split(gs)} needs the chart split by "
+                               f"{_said_split(gs)}; it is by {_said_split(spec['split'])}, so one weather line")
             weather.pop("by_group", None)
         spec["weather"] = weather
         intent = "chart"
@@ -1241,17 +1339,50 @@ def _read(question, ctx, previous=None, said_tokens=None):
     spec["intent"] = intent
 
     # 10. Follow-ups: start from the chart on screen and change what was asked.
-    # "tell me about 00011" or "zips by wildfire risk" after another chart is a new question,
+    # "tell me about 00011" or "zips by home value" after another chart is a new question,
     # not that chart changed (it kept the dots' jobs and split, then the next one kept 00011 as a filter). A bare
     # "per 1,000 homes" or "now by home value" still changes the chart on screen.
     fresh = bool(zf) and not flags["followup"] and (zf["view"] == "profile" or bool(zf.get("fact")))
     n_tok = len(prep.tokens) if said_tokens is None else said_tokens   # the words as asked, size and all
     if previous and not fresh and (flags["followup"] or n_tok <= 5):
         spec = _apply_followup(previous, spec, when, measures, dims, entity_hits, s, grain_said=grain_said)
+        # "revenue from repairs" then "what about services": everything sold now, so the filter the chart on screen had
+        # for the very thing "services" was not taken as goes, unless this question names it itself; and a split in
+        # time on screen stays ("service calls by month" then "and services")
+        svc = [h for h in dims if h.meaning.get("sense_of") and h.phrase not in unread]
+        if svc:
+            own = {(key, v) for _h, key, vals in entity_hits for v in vals}
+            f_ = spec.get("filters") or {}
+            for h in svc:
+                for key, vals in h.meaning.get("instead_of") or ():
+                    if f_.get(key) and set(f_[key]) <= set(vals) and not any((key, v) in own for v in f_[key]):
+                        f_.pop(key)
+            # a product, tag or work type the chart on screen was narrowed to goes too ("garden lamps revenue 2025" then
+            # "now all services"), unless this question names it
+            for key in ("products", "tags", "work_types"):
+                if f_.get(key):
+                    f_[key] = [v for v in f_[key] if (key, v) in own]
+                    if not f_[key]:
+                        f_.pop(key)
+            if "filters" in spec and not spec["filters"]:
+                spec.pop("filters")
+            if len(svc) == len(dims) and not grain_said and previous.get("grain") not in (None, "", "none"):
+                spec["grain"] = previous["grain"]
+                spec["intent"] = "chart"
+            # "revenue by town 2025" then "same for services": the only grouping word here is that bare one, so the
+            # chart on screen's grouping stays (by town, of everything sold)
+            if len(svc) == len(dims) and all(h.meaning.get("weak") for h in svc) and \
+                    previous.get("split") not in (None, "", "none", "product"):
+                spec["split"] = previous["split"]
+                trace[:] = [t for t in trace if not t.startswith(f"{svc[0].phrase} → everything sold, by product")]
+                trace.append(f"{svc[0].phrase} → everything sold, by {previous['split']} (the chart on screen's grouping)")
+            if spec.get("split") != previous.get("split") and spec.get("chart_type") == "map":
+                spec.pop("chart_type")              # a map of towns is no chart of products
         if not look_by and spec.get("chart_type") not in (None, "", "auto"):
             look_by = "previous"             # the chart on screen's type, a preference only
         assumptions = [a for a in assumptions if not a.startswith("Showing revenue (no measure")]
         trace.append("follow-up: changed the chart on screen")
+    _years_over_one_calendar(spec, ctx.anchor)
     # "revenue on a map" = revenue by town. Only when nothing else splits the chart: a
     # follow-up "show that on a map" of a chart by salesperson stays by salesperson (and is
     # drawn as bars, with compute's note saying why) rather than quietly becoming towns.
@@ -1261,7 +1392,7 @@ def _read(question, ctx, previous=None, said_tokens=None):
     said = sorted({z for z in re.findall(r"(?<!\d)(\d{5})(?!\d)", question) if z in pack_zips})
     if said:
         spec.setdefault("filters", {})["zips"] = said
-    other = sorted({z for z in re.findall(r"(?<!\d)(9\d{4})(?!\d)", question) if z not in pack_zips})
+    other = sorted({z for z in re.findall(r"(?<![\d$.,#])(\d{5})(?![\d,.]\d|\d)", question) if z not in pack_zips and _is_zip(z, s)})
     if other:
         unread = list(unread) + other                # a ZIP outside the map's list: partly read, said so
     if pack_zips and _has(s, ["zip", "zips", "zip code", "zip codes", "zipcode", "zipcodes", "postal code"]) \
@@ -1301,13 +1432,58 @@ def _read(question, ctx, previous=None, said_tokens=None):
     locked = _locked(spec, when, entity_hits, dims, measures)
     if names:
         unread = unread + names
+    # never the "everything sold" note under a chart that still filters by what the note says was not taken, or by
+    # other values of the same kind ("new install services")
+    f_ = spec.get("filters") or {}
+    for h in dims:
+        for key, vals in h.meaning.get("instead_of") or ():
+            if set(vals) & (set(f_.get(key) or []) | set(f_.get("exclude_" + key) or [])) or f_.get(key):
+                assumptions = [a for a in assumptions if a != h.meaning.get("note")]
     seen_a, final = set(), []
     for a in assumptions:
         if a not in seen_a:
             seen_a.add(a)
             final.append(a)
     return Reading(question, spec, status, unread=unread, locked=locked, assumptions=final[:4],
-                   corrections=prep.corrections, trace=trace, look_by=look_by)
+                   corrections=prep.corrections, trace=trace, look_by=look_by,
+                   grain_said=bool(grain_said or spec.get("date_part")), trend=bool(flags["trend"]),
+                   skipped=[[t.text, t.original, i] for i, t in enumerate(prep.tokens) if i not in used],
+                   hits=[_hit_fact(h) for h in hits] + _special_facts(specials, prep, s),
+                   tokens=[[t.text, t.original] for t in prep.tokens],
+                   time_tokens=sorted(time_tok))
+
+
+def _special_facts(specials, prep, s):
+    """The special readings (payment, coast, a place, a territory, a weather look or lag, a rate) as hits: their words
+    are taken without a phrase of the term list, and a caller that checks every phrase must see them too ("money in",
+    "unbilled" and "overdue" are read as paid / unpaid)."""
+    out = []
+    for kind, a, b, value in specials:
+        idx = prep.span_tokens(a, b)
+        if not idx:
+            continue
+        if isinstance(value, dict):
+            value = value.get("payment") if kind == "payment" else (sorted(str(v) for v in value.values()) or None)
+        out.append({"kind": "special_" + kind, "phrase": " ".join(s[a:b].split()), "start": min(idx), "end": max(idx) + 1,
+                    "value": None if value is None else (value if isinstance(value, (str, list)) else str(value))})
+    return out
+
+
+def _hit_fact(h):
+    """One phrase the reader took, as plain data: a phrase that was taken and then changed nothing can so be told from
+    one that was not said."""
+    out = {"kind": h.kind, "phrase": h.phrase, "start": h.start, "end": h.end}
+    if h.kind == "term":
+        for key in ("products", "tags", "work_types"):
+            vals = [str(v) for v in (h.meaning.get(key) or ())]
+            if vals:
+                out[key] = vals
+        if h.meaning.get("customer_type"):
+            out["customer_type"] = str(h.meaning.get("customer_type"))
+    else:
+        v = h.value
+        out["value"] = [str(x) for x in v] if isinstance(v, (list, tuple, set, frozenset)) else (None if v is None else str(v))
+    return out
 
 
 _PART = re.compile(r"^(\d{4})-(q[1-4]|h[12]|\d{2}|winter|spring|summer|fall)$", re.I)
@@ -1334,7 +1510,21 @@ def _align_periods(periods, s):
     return out, f"{', '.join(bare)} read as {word} {', '.join(bare)}, like the others"
 
 
-def _multi_year(p):
+def _fine_range(p, anchor):
+    """How many days a range with an end finer than a year covers ("since June 2025", "March 10 to April 5"), or None."""
+    if ".." not in p or not anchor or re.fullmatch(r"(?:\d{4}|start)?\.\.(?:\d{4}|now|today)?", p):
+        return None
+    try:
+        a, b, _ = P._natural(p, anchor, dt.date(anchor.year - 100, 1, 1))
+    except (P.PeriodError, ValueError):
+        return None
+    return (min(b, anchor) - a).days + 1
+
+
+def _multi_year(p, anchor=None):
+    days = _fine_range(p, anchor)
+    if days is not None:
+        return days > 24 * 31
     if p == "all":
         return True
     m = re.fullmatch(r"last_(\d+)([my])", p)
@@ -1352,8 +1542,8 @@ def _period_sort_key(p):
     return (int(m.group(1)) if m else 9999, p)
 
 
-def _default_grain(periods, split, flags, s, series, spec):
-    if spec.get("compare") == "prior_year" and len(periods) == 1 and _multi_year(periods[0]):
+def _default_grain(periods, split, flags, s, series, spec, anchor=None):
+    if spec.get("compare") == "prior_year" and len(periods) == 1 and _multi_year(periods[0], anchor):
         return "year"                     # "growth year over year since 2018"
     if spec.get("compare") or (len(periods) > 1 and not spec.get("overlay")):
         return "none"
@@ -1365,16 +1555,22 @@ def _default_grain(periods, split, flags, s, series, spec):
     multi_year = p == "all" or (".." in p) or re.fullmatch(r"last_\d+y", p) or \
         (re.fullmatch(r"last_(\d+)m", p) and int(re.fullmatch(r"last_(\d+)m", p).group(1)) > 24)
     counted = re.search(r"\b(?:last|past|previous|over)\s+(?:\d+|two|three|four|six|twelve|eighteen)\s+(?:weeks?|months?)\b", s)
-    if split and not flags["trend"] and not _multi_year(p) and not counted and \
+    if split and not flags["trend"] and not _multi_year(p, anchor) and not counted and \
             not _has(s, ["over time", "each", "every"]):
-        return "none"                     # "gutter guard types for the last year": the split is the answer
+        return "none"                     # "shelf types for the last year": the split is the answer
     m = re.fullmatch(r"last_(\d+)([dwmy])", p)
     if m and int(m.group(1)) >= 2 and m.group(2) in "wmy":
         return {"w": "week", "m": "month", "y": "year"}[m.group(2)]     # "last 24 months": by month
-    if split and (".." in p) and _multi_year(p) and not _has(s, ["total", "overall", "altogether"]):
+    if split and (".." in p) and _multi_year(p, anchor) and not _has(s, ["total", "overall", "altogether"]):
         return "year"                     # "since 2016, by type": a trend by year
     if split and not flags["trend"]:
         return "none"
+    days = _fine_range(p, anchor)
+    if days is not None:                  # "since June": by month; "March 10 to April 5": one number
+        multi_year = days > 24 * 31
+        if not multi_year:
+            asked_total = _has(s, ["total", "how many", "how much", "overall", "altogether"]) and not flags["trend"]
+            return "none" if asked_total or days <= 45 else "month"
     if _has(s, ["total", "how many", "how much", "overall", "altogether"]) and not flags["trend"] and not multi_year:
         return "none"
     if multi_year:
@@ -1390,6 +1586,32 @@ def _default_grain(periods, split, flags, s, series, spec):
     return "none"
 
 
+def _product_said(h, entity_hits, trace):
+    """A measure word that names a product too ("how many lamps", "benches per job") is a filter as well."""
+    for key in ("products", "tags", "work_types"):
+        vals = list(h.meaning.get(key) or ())
+        if vals:
+            entity_hits.append((h, key, vals))
+            trace.append(f"{h.phrase} → {key} {vals}")
+
+
+def _years_over_one_calendar(spec, anchor):
+    """ "This year compared to last year by month": the two years month beside month. (One bar for each year would leave out
+    the months that were asked for.) In place."""
+    periods, split = spec.get("periods") or [], spec.get("split")
+    if spec.get("compare") != "prior_year" or spec.get("grain") not in ("month", "quarter", "week") or len(periods) != 1 or \
+            split not in (None, "", "none") or spec.get("series") or spec.get("agg") or spec.get("weather"):
+        return
+    year = anchor.year if periods[0] == "ytd" else int(periods[0]) if re.fullmatch(r"\d{4}", periods[0]) else 0
+    if year:
+        spec.pop("compare")
+        spec.pop("to_date", None)
+        spec["periods"], spec["overlay"], spec["intent"] = [str(year - 1), str(year)], True, "chart"
+
+
+_ONE_CHART_PER = re.compile(r"\b(?:one|a|separate|small|single)?\s*(?:small )?charts?\s+(?:per|for each|for every|by)\b")
+
+
 def _apply_followup(prev, new, when, measures, dims, entity_hits, s, grain_said=True):
     out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in prev.items()}
     if when.periods:
@@ -1400,19 +1622,60 @@ def _apply_followup(prev, new, when, measures, dims, entity_hits, s, grain_said=
                 out[k] = new[k]
     if measures:
         out["measure"] = new["measure"]
+        if not new.get("agg"):
+            out.pop("agg", None)                         # "units per job", then "revenue by month"
     if new.get("split"):
-        out["split"] = new["split"]
+        if new["split"] not in _FACETS or not _ONE_CHART_PER.search(s) or prev.get("split") in (None, "", "none", new["split"]):
+            out["split"] = new["split"]
+            if out.get("facet") == out["split"]:
+                out.pop("facet")
+        else:
+            out["facet"] = new["split"]                  # "one chart per town"
     if new.get("chart_type"):
         out["chart_type"] = new["chart_type"]
+    # how it looks, what is ranked, and what each bar is, where the words said so
+    for k in ("orientation", "labels", "share", "top_n", "rank"):
+        if new.get(k):
+            out[k] = new[k]
+    if new.get("top_n"):
+        out.pop("rank", None)
+    if new.get("rank"):
+        out.pop("top_n", None)
+    if new.get("agg"):
+        out["agg"], out["measure"] = new["agg"], new["measure"] if new["agg"] != "avg_per_period" or measures else out.get("measure")
+        if new["agg"] == "avg_per_period":
+            out["grain"] = new["grain"]
+    if new.get("compare") and not when.periods:          # "vs last year"
+        out["compare"] = new["compare"]
+        for k in ("overlay", "to_date"):
+            out.pop(k, None)
+    if new.get("to_date") and not when.periods:
+        out["to_date"] = True
+    if new.get("months") and not when.periods:           # "only the summers"
+        out["months"] = new["months"]
+    if new.get("series"):                                # "new vs returning customers"
+        out["series"] = new["series"]
+        out.pop("split", None)
+    if new.get("date_part"):                             # "by weekday"
+        out["date_part"], out["grain"] = new["date_part"], "none"
+        out.pop("overlay", None)
+    elif grain_said and new.get("grain") not in (None, "none"):
+        out.pop("date_part", None)
     nf = new.get("filters") or {}
     if nf:
         of = out.setdefault("filters", {})
-        additive = _has(s, ["also", "add", "plus", "and also"])
+        additive = _has(s, ["also", "add", "plus", "and also", "too", "as well"])
         for k, v in nf.items():
             if isinstance(v, list) and additive:
-                _add(of.setdefault(k, []), v)
+                of[k] = list(of.get(k) or [])
+                _add(of[k], v)
             else:
                 of[k] = v
+            other = k[len("exclude_"):] if k.startswith("exclude_") else "exclude_" + k
+            if isinstance(v, list) and isinstance(of.get(other), list):     # "without repairs" of a chart of repairs
+                of[other] = [x for x in of[other] if x not in v]
+                if not of[other]:
+                    of.pop(other)
     # "show that on a map" / "as a pie" got the default grain (year) of an
     # undated question and turned the chart on screen into one by year. Only a grain that was said counts.
     if new.get("grain") and (dims or when.grain_hint or (grain_said and new["grain"] != "none")):
@@ -1563,24 +1826,29 @@ def _weather_reading(s, hits, measures, entity_hits, dims, flags, lag_pre=None):
         out["lag"] = lag
     # the weather of each group's own ZIPs.
     # "rainfall per region", "rain for each town", "each region's rainfall", "the weather in each" -- the kind of
-    # place named (region, town, coastal / inland, ZIP, site, council) also names the split when the words did not.
+    # place named (region, town, coastal / inland, ZIP) also names the split when the words did not.
     m = re.search(_WX_PER_GROUP, s)
     if m and view in ("overlay", "scatter"):
         out["by_group"] = True
         kind = (m.group("kind") or "").rstrip("s")
-        out["_group_split"] = _WX_GROUP_SPLIT.get(kind)
+        split = _WX_GROUP_SPLIT.get(kind)
+        out["_group_split"] = split if split not in ("coast", "coast_band") or _coast_known(split == "coast") else None
+    own = next((split for split in compute.TERRITORY_SPLITS                   # "rainfall per park district"
+                if re.search(r"\b(?:per|each|every)\s+" + _region_words(split).pattern, s)), None)
+    if own and view in ("overlay", "scatter"):
+        out["by_group"], out["_group_split"] = True, own
     return out
 
 
 _WX_PER_GROUP = re.compile(r"\b(?:per|for each|in each|of each|each|every|by each|across each|their own|respective)\s+"
                            r"(?:of\s+(?:the|these|those)\s+)?(?P<kind>regions?|towns?|cit(?:y|ies)|areas?|places?|groups?|sides?|"
-                           r"bands?|zips?(?:\s*codes?)?|zip\s*codes?|sites?|councils?|coasts?|neighbou?rhoods?|communit(?:y|ies))\b"
+                           r"bands?|zips?(?:\s*codes?)?|zip\s*codes?|coasts?|neighbou?rhoods?|communit(?:y|ies))\b"
                            r"|\b(?:each|every)\s+(?:one|of them|of these|of those)\b"
                            r"|\b(?:for|in|of)\s+each\s*(?:$|[,.;!?])")
 _WX_GROUP_SPLIT = {"region": "region", "town": "area", "city": "area", "citie": "area", "area": "area", "place": "area",
                    "neighborhood": "area", "neighbourhood": "area", "community": "area", "communitie": "area",
                    "side": "coast", "coast": "coast", "band": "coast_band", "zip": "area", "zip code": "area",
-                   "zipcode": "area", "site": "safety_site", "council": "safety_council"}
+                   "zipcode": "area"}
 
 
 def _weather_grain(periods, ctx, view="overlay"):
@@ -1642,7 +1910,7 @@ def _zip_reading(s, hits, profile, strong, rate_base, measures, filters, questio
             out.update(view="dots", fact=fact)
         if re.search(L.ZIP_PENETRATION, s) and not sales:
             out["_measure"] = "customers"
-            said.append("Read as customers per 1,000 households in each ZIP")
+            said.append(f"Read as customers per {Z.base_words('households')} in each ZIP")
     elif fact and (re.search(L.ZIP_DOTS, s) or sales) and not re.search(L.ZIP_SHADE, s):
         out.update(view="dots", fact=fact)
     elif fact:
@@ -1658,13 +1926,13 @@ def _zip_reading(s, hits, profile, strong, rate_base, measures, filters, questio
         m = re.search(L.ZIP_RATE, s)
         typed = re.search(r"\b(100|hundred|10 000|10000)\b", m.group(0)) if m else None
         if typed:
-            said.append(f"Rates are per 1,000 (asked per {typed.group(1).replace(' ', ',')})")
+            said.append(amounts.shown(f"Rates are per 1,000 (asked per {typed.group(1).replace(' ', ',')})"))
     return out
 
 
-# ---------------------------------------------------------------- the region's fire-safe sites and councils
-# The words that name them are the region pack's (region.json "words": {"safety_site": [...],
-# "safety_council": [...]}); a region that names none has none, and nothing here matches.
+# ---------------------------------------------------------------- the region's communities and districts
+# The words that name them are the region pack's (region.json "words": {"community": [...],
+# "district": [...]}); a region that names none has none, and nothing here matches.
 _NEVER = re.compile(r"(?!x)x")
 _WORD_RX = {}
 
@@ -1683,14 +1951,6 @@ def _region_words(kind):
     return _WORD_RX[key]
 
 
-def _site_words():
-    return _region_words("safety_site")
-
-
-def _council_words():
-    return _region_words("safety_council")
-
-
 _SPLIT_BEFORE = re.compile(r"\b(?:by|per|each|every|across|which|what|compare|compared|between)\s+(?:\w+\s+){0,2}$")
 _FILTER_BEFORE = re.compile(r"\b(?:in|inside|within|from|among|at|for)\s+(?:the\s+|a\s+|our\s+|any\s+)?$")
 _NOUN_AFTER = re.compile(r"\s+(?:jobs?|customers?|clients?|revenue|sales|work|invoices?|homes?)\b")
@@ -1701,14 +1961,14 @@ def _name_forms(name):
     n = re.sub(r"[^a-z0-9 ]+", " ", str(name).casefold())
     n = re.sub(r"\s+", " ", n).strip()
     short = re.sub(r"\s+", " ", _NAME_DROP.sub(" ", n)).strip()
-    for rx in (_site_words(), _council_words()):
+    for rx in (_region_words("community"), _region_words("district")):
         short = re.sub(r"\s+", " ", rx.sub(" ", short)).strip()
     group = re.sub(r"\s+(?:north|south|east|west)$", "", short).strip()     # "oak hills" = North and South
     return {x for x in (n, short, group) if x}
 
 
 # a customer's place (places.py): "by sales tax area", "by city for sales tax", "by distance to the coast",
-# "within 3 miles of the coast". A fact word alone ("sales tax rate", "distance to the coast") stays a ZIP fact.
+# "within 5 miles of the coast". A fact word alone ("sales tax rate", "distance to the coast") stays a ZIP fact.
 _TAX_SPLIT = re.compile(r"\b(?:by|per|each|across|which)\s+(?:the\s+)?(?:sales\s+)?tax\s+(?:areas?|city|cities|"
                         r"jurisdictions?|districts?|rates?|zones?)\b|\bby\s+(?:city|cities|jurisdiction)\s+for\s+"
                         r"(?:the\s+)?(?:sales\s+)?tax\b")
@@ -1719,22 +1979,30 @@ _COAST_WITHIN = re.compile(r"\b(?:within|under|less\s+than)\s+(a|one|\d+(?:\.\d+
 
 
 _FACETS = ("product", "work_type", "salesperson", "area", "account")           # spec2.FACETS, less "none"
-_SPLIT_SAID = {"tax_area": "sales tax area", "coast_band": "distance to the coast", "safety_site": "fire-safe site",
-               "coast": "coastal or inland", "payment": "paid or unpaid", "region": "region",
-               "safety_council": "fire-safe council", "area": "town", "work_type": "work type"}
+_SPLIT_SAID = {"tax_area": "sales tax area", "coast_band": "distance to the coast", "coast": "coastal or inland",
+               "payment": "paid or unpaid", "region": "region", "area": "town", "work_type": "work type"}
+
+
+def _said_split(split):
+    """A split's name in a note; what the communities and districts are called is the region pack's (labels in region.json)."""
+    if split in compute.TERRITORY_SPLITS:
+        from .. import region as R
+        return R.current().label(split).lower()
+    return _SPLIT_SAID.get(split, split.replace("_", " "))
+
+
 _PLACE_STRONG = re.compile(r"\b(?:zips?|zip codes?|zipcodes?|postal codes?)\b")
-_PRODUCT_AFTER = r"\s+(?:units?|items?|products?|seasons?)\b"   # "patio light units", "fire season"
+_PRODUCT_AFTER = r"\s+(?:units?|items?|products?|seasons?)\b"   # "bench units", "busy season"
 
 _ZIPWORD = re.compile(r"\b(?:zips?|zip codes?|zipcodes?|postal codes?)\b")
 
 
-def _coast_known():
-    """Does the region pack declare a coastline? Without one, coast words are not read as a place split."""
-    try:
-        from .. import region as R
-        return R.current().has("coast")
-    except Exception:
-        return False
+def _coast_known(sides=False):
+    """Does the region pack declare a coastline (and, `sides`, how wide the coast is)? Without one, coast words are not read
+    as a place split."""
+    from .. import region as R
+    reg = R.current()
+    return reg.has("coast") and (bool(reg.coast_side_miles) or not sides)
 
 
 def _place_reading(s):
@@ -1753,47 +2021,53 @@ def _place_reading(s):
         out["_spans"].append((m.start(), m.end()))
     m = _COAST_WITHIN.search(s) if _coast_known() else None
     if m:
-        from ..places import COAST_BANDS
+        from ..places import coast_bands
+        all_bands = coast_bands()
         n = 1.0 if m.group(1) in ("a", "one") else float(m.group(1))
-        # the band that holds N is kept ("within 5 miles" keeps 3–10 mi too), never cut below what was asked
+        # the band that holds N is kept ("within 7 miles" keeps 5–10 mi too), never cut below what was asked
         bands, low = [], 0.0
-        for top, label in COAST_BANDS:
+        for top, label in all_bands:
             if low < max(n, 0.01):
                 bands.append(label)
             low = top if top is not None else low
         if bands:
             out.setdefault("filters", {})["coast_bands"] = bands
             out["_spans"].append((m.start(), m.end()))
-            if n not in (1, 3, 10, 25):
-                edge = next((top for top, _l in COAST_BANDS if top is not None and top >= n), None)
-                out["_said"].append((f"Within {edge:g} mile{'s' if edge != 1 else ''} of the coast, the nearest band edge past {n:g}" if edge
+            if n not in [top for top, _l in all_bands]:
+                edge = next((top for top, _l in all_bands if top is not None and top >= n), None)
+                out["_said"].append((f"Within {edge:g} mile{'s' if edge != 1 else ''} of the coast, the nearest band edge past "
+                                     + amounts.marks(f"{n:g}") if edge
                                      else "Every distance from the coast") +
-                                    " (the distance bands are under 1, 1–3, 3–10 and 10–25 miles)")
+                                    f" (the distance bands: {', '.join(label.lower() for _t, label in all_bands)})")
     return out
 
 
-# "coastal" and "inland" are places, read from the same miles to the region's coastline
-# as the distance bands: coastal = within the region's coast_side_miles (3 unless it says), inland = the rest.
-# Only where the region pack declares a coastline. Both named, or "by
+# "coastal" and "inland" are places, read from the same miles to the region's coastline as the distance bands: coastal =
+# within the region's coast_side_miles, inland = the rest. Only where the region pack says how wide its coast is. Both named, or "by
 # coast", "coast vs inland", "coastal or inland" → a split; one named → a filter. "The coast" as a place
 # ("near/on/along the coast", "coastal towns") is coastal; "distance to the coast" stays the bands.
-_COAST_SIDE_WORD = {"coastal": "Coastal", "inland": "Inland", "coast": "Coastal", "beach": "Coastal",
-                    "seaside": "Coastal", "oceanside": None}       # "Oceanside" is a town's name in several states
+# A place name that holds one of these words is the packs' to say (_region_phrase_spans), never listed here.
+_COAST_SIDE_WORD = {"coastal": "Coastal", "inland": "Inland", "coast": "Coastal"}
 _COAST_BOTH = re.compile(r"\b(?:coastal|inland|coast)\b[^.?;]{0,24}?\b(?:vs\.?|versus|v\.?|against|and|or|/|compared\s+(?:to|with))"
                          r"\s*(?:the\s+)?\b(?:coastal|inland|coast)\b"
                          r"|\b(?:by|per|across|between|split\s+by|broken\s+down\s+by)\s+(?:the\s+)?(?:coast(?:al)?(?:\s*(?:(?:or|and|vs\.?|versus|/)\s*)?inland)?"
                          r"|inland(?:\s*(?:(?:or|and|vs\.?|versus|/)\s*)?coast(?:al)?)?)\b")   # "by coast inland": the "/" is normalised away
-_COAST_ONE = re.compile(r"\b(coastal|inland|coast)\b(?!\s+(?:empire|revenue\s+service|guard|highway|hwy))"
+_COAST_ONE = re.compile(r"\b(coastal|inland|coast)\b(?!\s+(?:revenue\s+service|guard|highway|hwy))"
                         r"|\b(?:near|on|along|at|by|beside|close\s+to)\s+the\s+(coast|beach|ocean|shore|water)\b")
 _COAST_BANDWORDS = re.compile(r"\b(?:distance|miles|how\s+far)\s+(?:to|from)\s+(?:the\s+)?(?:coast|ocean|beach|shore|water)\b"
                               r"|\bwithin\s+\S+\s+miles?\s+(?:of|from)\b")
 
 
 def _region_phrase_spans(s, ctx):
-    """the spans of drawn region words that carry a coast word ("north side coastal", "north coastal"),
-    so the coast reading leaves them alone -- they name a region, not the 3-mile band."""
+    """The spans of place names that hold a coast word ("north side coastal", a town called Harbor Coast), so the
+    coast reading leaves them alone: they name a place, not a side of the coastline. They are the identity pack's
+    regions, region words and towns (with their other spellings) and the region pack's `coast_names`."""
+    from .. import region as R
     pack = getattr(ctx, "pack", None)
-    words = list(getattr(pack, "region_words", None) or {}) + list(getattr(pack, "regions", None) or {})
+    words = list(getattr(pack, "region_words", None) or {}) + list(getattr(pack, "regions", None) or {}) + \
+        list(getattr(pack, "areas", None) or []) + list(R.current().coast_names)
+    for spellings in (getattr(pack, "aliases", None) or {}).values():
+        words.extend(spellings or [])
     out = []
     for w in words:
         w = str(w).casefold()
@@ -1805,7 +2079,7 @@ def _region_phrase_spans(s, ctx):
 
 def _coast_reading(s, skip=()):
     out = {"_spans": [], "_said": []}
-    if not _coast_known() or _ZIPWORD.search(s) or _COAST_BANDWORDS.search(s):
+    if not _coast_known(sides=True) or _ZIPWORD.search(s) or _COAST_BANDWORDS.search(s):
         return out                     # the ZIP fact / the distance bands keep their own words
     inside = lambda m: any(a <= m.start() < b for a, b in skip)
     m = _COAST_BOTH.search(s)
@@ -1833,8 +2107,7 @@ def _coast_reading(s, skip=()):
     return out
 
 
-# paid / unpaid are FreshBooks' own
-# statuses. "paid jobs", "collected", "money in" → paid only; "unpaid", "outstanding", "owed", "overdue",
+# Paid and unpaid are the billing system's own statuses. "paid jobs", "collected", "money in" → paid only; "unpaid", "outstanding", "owed", "overdue",
 # "open invoices", "part paid" → unpaid only; "paid vs unpaid", "by payment status", "paid or not" → a split.
 # "paid search / ads / social / leads / media / traffic" are lead sources, never a payment word.
 _PAY_NOT = r"(?!\s+(?:search|ads?|advertising|social|leads?|media|traffic|clicks?|campaigns?|placements?|listings?))"
@@ -1930,9 +2203,9 @@ def _weather_look_reading(s):
 def _merge_place_reading(terr, pl):
     if pl.get("split") and not terr.get("split"):
         terr["split"] = pl["split"]
-    elif pl.get("split"):                              # "by fire-safe site by distance to the coast"
-        terr.setdefault("_said", []).append(f"One split at a time: by {_SPLIT_SAID.get(terr['split'], terr['split'])} "
-                                            f"(by {_SPLIT_SAID.get(pl['split'], pl['split'])} was left out)")
+    elif pl.get("split"):                              # "by park district by distance to the coast"
+        terr.setdefault("_said", []).append(f"One split at a time: by {_said_split(terr['split'])} "
+                                            f"(by {_said_split(pl['split'])} was left out)")
     for k, v in (pl.get("filters") or {}).items():
         terr.setdefault("filters", {})[k] = v
     terr["_spans"] = list(terr.get("_spans") or []) + pl["_spans"]
@@ -1940,13 +2213,13 @@ def _merge_place_reading(terr, pl):
 
 
 def _territory_reading(s, names):
-    """{split, filters, _said, _spans} from the region's site and council words. A named site or council counts
-    only when the question also says the kind's own word (many town names are also site or council names, and
-    "jobs in <a town>" must never become the site named after the town). A one-word name needs its own kind's
+    """{split, filters, _said, _spans} from the region's words for its communities and districts. One of them named counts
+    only when the question also says the kind's own word (a community is often called after its town, and
+    "jobs in <a town>" must never become the community named after it). A one-word name needs its own kind's
     word; a longer name either kind's."""
     from .. import region as R
     out = {"_spans": [], "_said": []}
-    kinds = [("safety_site", "safety_sites", _site_words()), ("safety_council", "safety_councils", _council_words())]
+    kinds = [(split, fkey, _region_words(split)) for fkey, split in compute.TERRITORY_FILTERS.items()]
     found = {}
     for split, fkey, rx in kinds:
         for m in rx.finditer(s):
@@ -1954,7 +2227,7 @@ def _territory_reading(s, names):
     if not found:
         return out
     named = {}
-    order = kinds if "safety_council" not in found or "safety_site" in found else kinds[::-1]
+    order = kinds if "district" not in found or "community" in found else kinds[::-1]
     taken = []
     for split, fkey, _rx in order:
         for name in (names or {}).get(split) or []:
@@ -1974,7 +2247,7 @@ def _territory_reading(s, names):
     if named:
         out["filters"] = {k: sorted(set(v)) for k, v in named.items()}
         for fkey, v in out["filters"].items():
-            kind = R.current().label("safety_site" if fkey == "safety_sites" else "safety_council")
+            kind = R.current().label(compute.TERRITORY_FILTERS[fkey])
             out["_said"].append(f"{kind}{'s' if len(v) > 1 else ''}: {', '.join(v)}")
         for split, ms in found.items():
             out["_spans"] += [(m.start(), m.end()) for m in ms]
@@ -1985,7 +2258,7 @@ def _territory_reading(s, names):
             before = s[:m.start()]
             after = s[m.end():]
             if (_FILTER_BEFORE.search(before) and not _SPLIT_BEFORE.search(before)) or (
-                    _NOUN_AFTER.match(after) and not _SPLIT_BEFORE.search(before)):   # "<site word> jobs"
+                    _NOUN_AFTER.match(after) and not _SPLIT_BEFORE.search(before)):   # "<its word> jobs"
                 out.setdefault("filters", {})[fkey] = ["*"]
             else:
                 out["split"] = out.get("split") or split

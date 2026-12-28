@@ -7,7 +7,7 @@
  *   - meta_json.exif: the COMPLETE raw EXIF block (PHP exif_read_data with the
  *     sections flag), present for JPEG/TIFF; OFTEN ABSENT for iPhone HEIC,
  *     which exif_read_data can't parse. We degrade gracefully.
- *   - meta_json.geo_source: 'exif' | 'device_fallback' (from zdz-camera v1.2.0).
+ *   - meta_json.geo_source: 'exif' | 'device_fallback'.
  *   - meta_json.geo_place: CACHED reverse-geocode result (we write this once).
  *
  * Output (consumed by the REST endpoint / front-end panel):
@@ -170,8 +170,8 @@ class ZDZ_Media_Exif {
 
 	/**
 	 * Organize the raw EXIF into display sections, decoding rationals and
-	 * binary into readable strings. We keep EVERYTHING (the principle is "logs
-	 * are everything") but render it cleanly. Sections are ordered with the
+	 * binary into readable strings. We keep EVERYTHING
+	 * but render it cleanly. Sections are ordered with the
 	 * useful ones first; unknown sections are appended.
 	 *
 	 * @param array $exif
@@ -365,7 +365,7 @@ class ZDZ_Media_Exif {
 		if ( '' === $model ) {
 			return $make;
 		}
-		// "Apple" + "iPhone 15 Pro" → "Apple iPhone 15 Pro"; but if the model
+		// "Apple" + "iPhone 17" → "Apple iPhone 17"; but if the model
 		// already starts with the make, don't repeat it.
 		if ( '' !== $make && stripos( $model, $make ) === 0 ) {
 			return $model;

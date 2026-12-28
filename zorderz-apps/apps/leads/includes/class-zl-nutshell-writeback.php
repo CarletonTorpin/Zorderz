@@ -1,37 +1,17 @@
 <?php
 /**
- * ZL Nutshell Write-Back — durable "rep action → Nutshell" propagation.
+ * ZL_Nutshell_Writeback: what a salesperson does with a lead, written onto the lead in the CRM.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHAT THIS IS (and why it's its own file)
- * ─────────────────────────────────────────────────────────────────────────────
- * This is the concrete, reusable implementation of the platform-wide
- * "real-world propagation" thesis: when a rep does something on the app
- * (here: presses **Contacted** on a lead, with an optional note), that action is
- * mirrored onto the lead's Nutshell record — a posted activity/note plus a
- * status nudge — so the CRM stays truthful without the rep also hand-editing it.
+ * A contact ("Contacted by phone on ...", with the person's note) or a plain line about a group is posted on the lead, and
+ * a contact opens the lead again when it was cancelled. A lead someone marked won or lost is never touched, and a lead is
+ * never moved to another stage.
  *
- * It is deliberately a SELF-CONTAINED CLASS so the same pattern can be lifted
- * into the other Zorderz plugins (Surveys, Prep, the camera
- * apps, …). The ONLY thing it needs from its host is a Nutshell client object
- * that can post a note and edit a lead. See "PORTING" at the bottom.
+ * The person's own save always succeeds: what cannot be posted now (the CRM is down, the lead is not in it yet, no login is
+ * set) waits in a queue, and the five-minute cron posts it later, ever less often. A job has a fingerprint, so the same thing
+ * is never posted twice.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * DESIGN DECISIONS (locked with the product owner)
- * ─────────────────────────────────────────────────────────────────────────────
- *   1. On "Contacted": post a note/activity to the lead AND mark the lead
- *      Open/active in Nutshell. (Advancing the lead toward "Create Estimate" is
- *      a SEPARATE, later ask — intentionally NOT done here.)
- *   2. The rep's LOCAL save must always succeed. The Nutshell post is
- *      best-effort: if it fails (API down, throttled, missing lead id, creds
- *      not configured), we DURABLY ENQUEUE the job and a cron drains it later
- *      with backoff. The rep never sees a hard failure for a transient CRM hiccup.
- *   3. Idempotency: each queued job records the local lead id + a short
- *      fingerprint so a retry can't double-post the same activity.
- *
- * This class performs NO permission checks and reads NO $_POST — the caller
- * (the AJAX handler) owns auth + sanitization and hands us clean values. That
- * keeps the class portable and unit-testable.
+ * No permission is checked and no request is read here: the caller has done both and hands over clean values. Any client
+ * with new_note(), get_lead() and edit_lead() will do.
  *
  * @package Zorderz\Leads
  */
@@ -51,23 +31,28 @@ class ZL_Nutshell_Writeback {
 	/** Max delivery attempts before a job is parked as 'failed'. */
 	const MAX_ATTEMPTS = 6;
 
-	/**
-	 * Schema version for the queue table, so ensure_table() can evolve it.
-	 * Stored in the option 'zl_ns_writeback_schema'.
-	 */
+	/** What the platform's breaker and request budget call this CRM. */
+	const SERVICE = 'nutshell';
+
+	/** Background work against the CRM: its wall-clock budget, and how old a dead worker's lock is before it is taken over. */
+	const BUDGET_SECONDS = 20;
+	const LOCK_STALE     = 300;
+
+	/** Jobs one run of the drain takes at most. The clock is the real bound: what is left stays pending for the next run. */
+	const DRAIN_BATCH = 12;
+
+	/** The queue table's version, kept in the option 'zl_ns_writeback_schema'. */
 	const SCHEMA = 1;
 
 	/**
-	 * Register the cron drain + its interval. Called once from the plugin's
-	 * include bootstrap (see the require side-effect at the bottom of this file).
+	 * The cron drain and its interval. Called once, as this file loads.
 	 *
 	 * @return void
 	 */
 	public static function init(): void {
 		add_action( self::CRON_HOOK, array( __CLASS__, 'drain_queue' ) );
 		add_filter( 'cron_schedules', array( __CLASS__, 'register_interval' ) );
-		// Scheduled once WordPress has loaded: scheduling at include time ran every app's cron_schedules filter before
-		// translations may load, which WordPress 6.7 and newer log as a notice.
+		// Scheduled once WordPress has loaded: before that no translation may be asked for, and the interval's filter does.
 		add_action( 'init', array( __CLASS__, 'ensure_scheduled' ) );
 	}
 
@@ -88,14 +73,14 @@ class ZL_Nutshell_Writeback {
 		if ( ! isset( $schedules['zl_five_minutes'] ) ) {
 			$schedules['zl_five_minutes'] = array(
 				'interval' => 300,
-				'display'  => 'Every 5 Minutes (ZL Nutshell write-back)',
+				'display'  => 'Every five minutes (Leads, notes to the CRM)',
 			);
 		}
 		return $schedules;
 	}
 
 	/* ───────────────────────────────────────────────────────────────────────
-	 * PUBLIC API — the one method callers use.
+	 * WHAT CALLERS USE
 	 * ─────────────────────────────────────────────────────────────────────── */
 
 	/**
@@ -115,16 +100,16 @@ class ZL_Nutshell_Writeback {
 	 *     @type string $rep_name         Display name of the acting rep.
 	 *     @type string $occurred_at      MySQL-UTC time of the action.
 	 *                                    Defaults to now (UTC).
+	 *     @type bool   $queue_only       Queue it for the cron's drain; never post it inside this request.
 	 * }
 	 * @param object|null $client Nutshell client (must expose new_note + edit_lead
-	 *                            + get_lead). If null, we build the ZL one lazily.
+	 *                            + get_lead). null: the site's own.
 	 * @return array { posted:bool, queued:bool, reason:string }
 	 */
 	public static function record_contact( array $args, $client = null ): array {
 		$local_lead_id    = (int) ( $args['local_lead_id'] ?? 0 );
 		$nutshell_lead_id = (int) ( $args['nutshell_lead_id'] ?? 0 );
-		$channel          = in_array( ( $args['channel'] ?? 'phone' ), array( 'phone', 'email' ), true )
-			? $args['channel'] : 'phone';
+		$channel          = 'email' === ( $args['channel'] ?? '' ) ? 'email' : 'phone';
 		$note             = (string) ( $args['note'] ?? '' );
 		$rep_name         = (string) ( $args['rep_name'] ?? '' );
 		$occurred_at      = (string) ( $args['occurred_at'] ?? gmdate( 'Y-m-d H:i:s' ) );
@@ -142,8 +127,14 @@ class ZL_Nutshell_Writeback {
 			'occurred_at'      => $occurred_at,
 		);
 
-		// If the lead isn't in Nutshell yet, there's nothing to post against —
-		// park it so a later "Send to Nutshell" + drain can complete it.
+		// A call or an email logged from a lead's card is queued and posted by the drain, so the person's Save never waits
+		// on the CRM.
+		if ( ! empty( $args['queue_only'] ) ) {
+			self::enqueue( $job, 'queued' );
+			return array( 'posted' => false, 'queued' => true, 'reason' => 'queued' );
+		}
+
+		// A lead that is not in the CRM yet has nothing to post on: the job waits until it is.
 		if ( $nutshell_lead_id <= 0 ) {
 			self::enqueue( $job, 'no_nutshell_lead_id_yet' );
 			return array( 'posted' => false, 'queued' => true, 'reason' => 'no_nutshell_lead_id_yet' );
@@ -160,23 +151,219 @@ class ZL_Nutshell_Writeback {
 			return array( 'posted' => true, 'queued' => false, 'reason' => 'ok' );
 
 		} catch ( \Throwable $e ) {
-			error_log( 'ZL writeback: live post failed (lead #' . $local_lead_id . '), queuing — ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: live post failed (lead #' . $local_lead_id . '), it waits in the queue: ' . $e->getMessage() );
 			self::enqueue( $job, 'live_post_failed: ' . $e->getMessage() );
 			return array( 'posted' => false, 'queued' => true, 'reason' => 'live_post_failed' );
 		}
 	}
 
+	/**
+	 * Post one plain line on a lead ("Dec 5, 2026 9:14 am: Reassigned from Alex to Jordan by Sam"). ZL_Lead_Groups posts one
+	 * per event of a lead that is in the CRM.
+	 *
+	 * The same promise as record_contact(): the live post first; on any failure (or no CRM lead yet, or no CRM connected) the
+	 * job is queued and the cron retries it with backoff; it never throws. A job that carries an event_id is handed over once:
+	 * that event is never queued or posted a second time.
+	 *
+	 * @param int         $local_lead_id    Row id in {prefix}zl_leads.
+	 * @param int         $nutshell_lead_id The CRM's lead id (0: parked until the lead has one).
+	 * @param string      $text             The line.
+	 * @param array       $opts             { event_id?:int, nudge?:bool (mark the lead Open, as a contact does) }
+	 * @param object|null $client
+	 * @return array { posted:bool, queued:bool, reason:string }
+	 */
+	public static function record_note( int $local_lead_id, int $nutshell_lead_id, string $text, array $opts = array(), $client = null ): array {
+		$text = trim( $text );
+		if ( $local_lead_id <= 0 || '' === $text ) {
+			return array( 'posted' => false, 'queued' => false, 'reason' => 'missing_lead_or_text' );
+		}
+		$job = array(
+			'type'             => 'note',
+			'local_lead_id'    => $local_lead_id,
+			'nutshell_lead_id' => $nutshell_lead_id,
+			'text'             => mb_substr( $text, 0, 20000 ),   // a lead's whole brief fits
+			'event_id'         => (int) ( $opts['event_id'] ?? 0 ),
+			'nudge'            => ! empty( $opts['nudge'] ),
+			'occurred_at'      => gmdate( 'Y-m-d H:i:s' ),
+		);
+		if ( self::event_job_exists( $job['event_id'] ) ) {
+			return array( 'posted' => false, 'queued' => true, 'reason' => 'already_handed_over' );
+		}
+		if ( $nutshell_lead_id <= 0 ) {
+			self::enqueue( $job, 'no_nutshell_lead_id_yet' );
+			return array( 'posted' => false, 'queued' => true, 'reason' => 'no_nutshell_lead_id_yet' );
+		}
+		try {
+			$client = $client ?: self::default_client();
+			if ( ! $client ) {
+				self::enqueue( $job, 'nutshell_not_configured' );
+				return array( 'posted' => false, 'queued' => true, 'reason' => 'nutshell_not_configured' );
+			}
+			self::post_now( $client, $job );
+			self::remember_done( $job );
+			return array( 'posted' => true, 'queued' => false, 'reason' => 'ok' );
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Leads: live note failed (lead #' . $local_lead_id . '), queuing: ' . $e->getMessage() );
+			self::enqueue( $job, 'live_post_failed: ' . $e->getMessage() );
+			return array( 'posted' => false, 'queued' => true, 'reason' => 'live_post_failed' );
+		}
+	}
+
+	/** An event's note that was posted live is kept as a done job, so handing the event over again posts nothing. */
+	private static function remember_done( array $job ): void {
+		global $wpdb;
+		if ( empty( $job['event_id'] ) ) {
+			return;
+		}
+		self::ensure_table();
+		$now = gmdate( 'Y-m-d H:i:s' );
+		$wpdb->insert(
+			$wpdb->prefix . self::QUEUE_TABLE,
+			array(
+				'local_lead_id'    => (int) $job['local_lead_id'],
+				'nutshell_lead_id' => (int) $job['nutshell_lead_id'],
+				'fingerprint'      => self::fingerprint( $job ),
+				'payload_json'     => wp_json_encode( $job ),
+				'status'           => 'done',
+				'attempts'         => 1,
+				'last_error'       => '',
+				'next_attempt_at'  => $now,
+				'created_at'       => $now,
+				'updated_at'       => $now,
+			),
+			array( '%d', '%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s' )
+		);
+	}
+
+	/** Has this event's note been handed over (a pending job, or one already posted)? */
+	public static function event_job_exists( int $event_id ): bool {
+		global $wpdb;
+		if ( $event_id <= 0 ) {
+			return false;
+		}
+		self::ensure_table();
+		return (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT COUNT(*) FROM {$wpdb->prefix}zl_ns_writeback_queue WHERE fingerprint = %s AND status IN ('pending', 'done')",
+			self::fingerprint( array( 'type' => 'note', 'event_id' => $event_id ) )
+		) ) > 0;
+	}
+
+	/**
+	 * Cancel the contact jobs that were parked for a lead before it was in the CRM. ZL_Lead_Groups calls it once the lead's
+	 * brief is there with those contacts in its history, so they are not posted a second time. Note jobs are left alone.
+	 *
+	 * @return int jobs cancelled
+	 */
+	public static function cancel_contact_jobs( int $local_lead_id ): int {
+		global $wpdb;
+		if ( $local_lead_id <= 0 ) {
+			return 0;
+		}
+		self::ensure_table();
+		return (int) $wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->prefix}zl_ns_writeback_queue SET status = 'cancelled', last_error = %s, updated_at = %s
+			 WHERE local_lead_id = %d AND status = 'pending' AND payload_json NOT LIKE %s",
+			'in the history of the lead\'s brief', gmdate( 'Y-m-d H:i:s' ), $local_lead_id, '%' . $wpdb->esc_like( '"type":"note"' ) . '%'
+		) );
+	}
+
+	/**
+	 * Delete done and cancelled jobs older than $days (at most 500 a run): the queue keeps what is still owed, and a week of
+	 * what was done.
+	 *
+	 * @return int jobs deleted
+	 */
+	public static function prune_done( int $days = 7 ): int {
+		global $wpdb;
+		self::ensure_table();
+		$ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare(
+			"SELECT id FROM {$wpdb->prefix}zl_ns_writeback_queue WHERE status IN ('done', 'cancelled') AND updated_at < %s ORDER BY id ASC LIMIT 500",
+			gmdate( 'Y-m-d H:i:s', time() - max( 1, $days ) * DAY_IN_SECONDS )
+		) ) );
+		if ( ! $ids ) {
+			return 0;
+		}
+		return (int) $wpdb->query( $wpdb->prepare(
+			"DELETE FROM {$wpdb->prefix}zl_ns_writeback_queue WHERE id IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', ...$ids
+		) );
+	}
+
 	/* ───────────────────────────────────────────────────────────────────────
-	 * CORE — the actual Nutshell mutations. Single source of truth, used by
-	 * both the live path and the cron drain.
+	 * BACKGROUND WORK — one worker at a time, inside a budget, and never against a CRM that keeps failing.
 	 * ─────────────────────────────────────────────────────────────────────── */
 
 	/**
-	 * Perform the Nutshell side-effects for one job:
-	 *   (a) post the contact note/activity onto the lead,
-	 *   (b) mark the lead Open/active (status nudge).
+	 * Run $fn as the only worker of $name, inside a wall-clock budget. While the budget is open every request made is held to
+	 * the platform's short timeouts, so a CRM that hangs cannot hold a PHP worker.
 	 *
-	 * Throws on hard failure so the caller can decide to queue/retry.
+	 * @param string   $name    the lock (one worker per name, across the site)
+	 * @param callable $fn
+	 * @param float    $seconds the budget
+	 * @return mixed $fn's answer; null when another worker holds the lock, or $fn threw (it is logged)
+	 */
+	public static function guarded( string $name, callable $fn, float $seconds = self::BUDGET_SECONDS ) {
+		$run = function () use ( $name, $fn ) {
+			try {
+				return $fn();
+			} catch ( \Throwable $e ) {
+				error_log( 'Zorderz Leads: background work "' . $name . '" stopped: ' . $e->getMessage() );
+				return null;
+			}
+		};
+		if ( ! class_exists( 'Zdz_Request_Guard' ) ) {
+			return $run();
+		}
+		return Zdz_Request_Guard::guarded( 'zl_' . $name, function () use ( $name, $run, $seconds ) {
+			Zdz_Request_Guard::open( array( 'budget_seconds' => $seconds, 'label' => 'leads:' . $name, 'service' => self::SERVICE ) );
+			try {
+				return $run();
+			} finally {
+				Zdz_Request_Guard::close();
+			}
+		}, array( 'stale_seconds' => self::LOCK_STALE ) );
+	}
+
+	/** Has the CRM failed so often in a row that background work leaves it alone for now? */
+	public static function is_paused(): bool {
+		return class_exists( 'Zdz_Service_Breaker' ) && Zdz_Service_Breaker::is_open( self::SERVICE );
+	}
+
+	/** Is there room in the open budget for one more request (or for $seconds of work)? True when no budget is open. */
+	public static function can_afford( ?float $seconds = null ): bool {
+		return ! class_exists( 'Zdz_Request_Guard' ) || Zdz_Request_Guard::can_afford( $seconds );
+	}
+
+	/** The CRM answered: its failure count starts again. */
+	public static function count_success(): void {
+		if ( class_exists( 'Zdz_Service_Breaker' ) ) {
+			Zdz_Service_Breaker::record_success( self::SERVICE );
+		}
+	}
+
+	/**
+	 * A background request to the CRM failed. A refused login is a setting to fix, not a sick service, so it never pauses the
+	 * service; it only ends this run.
+	 *
+	 * @return bool true when this run should stop
+	 */
+	public static function count_failure( string $why = '' ): bool {
+		if ( ! class_exists( 'Zdz_Service_Breaker' ) ) {
+			return false;
+		}
+		if ( false !== stripos( $why, 'authentication failed' ) ) {
+			return Zdz_Service_Breaker::record_auth_failure( self::SERVICE );
+		}
+		Zdz_Service_Breaker::record_failure( self::SERVICE );
+		return Zdz_Service_Breaker::is_open( self::SERVICE );
+	}
+
+	/* ───────────────────────────────────────────────────────────────────────
+	 * WHAT IS SENT, now or by the drain
+	 * ─────────────────────────────────────────────────────────────────────── */
+
+	/**
+	 * One job: the note on the lead, then, for a contact, the lead opened again. Throws when it fails, so the caller can
+	 * queue it.
 	 *
 	 * @param object $client
 	 * @param array  $job
@@ -189,9 +376,9 @@ class ZL_Nutshell_Writeback {
 			throw new Exception( 'post_now called without a nutshell_lead_id' );
 		}
 
-		// (a) Note/activity. Matches the existing ZL convention: plain-string
-		// body + entity { entityType:'Leads', id }. (See create_nutshell_lead().)
-		$body = self::compose_note_body( $job );
+		// A 'note' job posts its own line as it is; a contact is put into words.
+		$is_note = 'note' === ( $job['type'] ?? '' );
+		$body    = $is_note ? (string) ( $job['text'] ?? '' ) : self::compose_note_body( $job );
 		if ( ! method_exists( $client, 'new_note' ) ) {
 			throw new Exception( 'Nutshell client has no new_note()' );
 		}
@@ -200,18 +387,14 @@ class ZL_Nutshell_Writeback {
 			$body
 		);
 
-		// (b) Status nudge → Open/active. Best-effort and SAFE: we read the
-		// current lead first, and only edit if it isn't already Open, so we
-		// never clobber a Won/Lost lead a human deliberately closed.
-		self::mark_lead_open( $client, $nutshell_lead_id );
+		if ( ! $is_note || ! empty( $job['nudge'] ) ) {
+			self::mark_lead_open( $client, $nutshell_lead_id );
+		}
 	}
 
 	/**
-	 * Nudge a lead to Open/active, without disturbing a deliberately-closed one.
-	 *
-	 * Nutshell lead status ids: 0=Open, 1=Won, 2=Lost, 3=Cancelled. We only act
-	 * when the lead is currently NOT Open (e.g. it had drifted to Cancelled) and
-	 * never downgrade Won/Lost — those represent human decisions.
+	 * Open a cancelled lead again. Nutshell's statuses: 0 open, 1 won, 2 lost, 3 cancelled. Won and lost are somebody's
+	 * decision and stay.
 	 *
 	 * @param object $client
 	 * @param int    $nutshell_lead_id
@@ -219,13 +402,13 @@ class ZL_Nutshell_Writeback {
 	 */
 	private static function mark_lead_open( $client, int $nutshell_lead_id ): void {
 		if ( ! method_exists( $client, 'get_lead' ) || ! method_exists( $client, 'edit_lead' ) ) {
-			return; // status nudge is optional; note already posted.
+			return; // the note, which matters, is posted
 		}
 
 		try {
 			$lead = $client->get_lead( $nutshell_lead_id );
 		} catch ( \Throwable $e ) {
-			return; // couldn't read; leave status as-is.
+			return;
 		}
 		if ( ! is_array( $lead ) || ! isset( $lead['rev'] ) ) {
 			return;
@@ -240,7 +423,6 @@ class ZL_Nutshell_Writeback {
 			}
 		}
 
-		// Already Open (0) → nothing to do. Won(1)/Lost(2) → never touch.
 		if ( 0 === $status_id || 1 === $status_id || 2 === $status_id ) {
 			return;
 		}
@@ -252,19 +434,16 @@ class ZL_Nutshell_Writeback {
 				array( 'status' => 0 )
 			);
 		} catch ( \Throwable $e ) {
-			// Non-fatal: the note (the important signal) is already posted.
-			error_log( 'ZL writeback: status nudge failed for lead #' . $nutshell_lead_id . ' (non-fatal): ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: CRM lead #' . $nutshell_lead_id . ' was not opened again: ' . $e->getMessage() );
 		}
 	}
 
 	/**
-	 * Build the human-readable activity body for a contact action, e.g.:
+	 * What a contact reads like on the lead:
 	 *
-	 *   Contacted by phone on May 31, 2026 at 1:17 PM PT by a salesperson
+	 *   Contacted by phone on May 31, 2026 at 1:17 pm by Alex
 	 *
 	 *   Left a voicemail; will try again Thursday.
-	 *
-	 * Mirrors Kathy's manual Nutshell note habit (a line of fact + her words).
 	 *
 	 * @param array $job
 	 * @return string
@@ -273,8 +452,7 @@ class ZL_Nutshell_Writeback {
 		$channel = ( 'email' === $job['channel'] ) ? 'email' : 'phone';
 		$verb    = ( 'email' === $channel ) ? 'Contacted via email' : 'Contacted by phone';
 
-		// occurred_at is stored UTC; present it in the site's timezone so the
-		// note reads naturally to whoever opens Nutshell.
+		// kept in UTC, read in the site's own time
 		$when = self::format_local( $job['occurred_at'] );
 
 		$line = $verb . ' on ' . $when;
@@ -309,7 +487,7 @@ class ZL_Nutshell_Writeback {
 	}
 
 	/* ───────────────────────────────────────────────────────────────────────
-	 * DURABLE QUEUE — survives a failed live post; cron drains it.
+	 * THE QUEUE
 	 * ─────────────────────────────────────────────────────────────────────── */
 
 	/**
@@ -327,10 +505,10 @@ class ZL_Nutshell_Writeback {
 
 		$fingerprint = self::fingerprint( $job );
 
-		// Skip if an identical pending job already exists.
+		// Skip if an identical pending job already exists; an event's note, also once it is done.
 		$exists = (int) $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(*) FROM {$table} WHERE fingerprint = %s AND status = 'pending'",
-			$fingerprint
+			"SELECT COUNT(*) FROM {$wpdb->prefix}zl_ns_writeback_queue WHERE fingerprint = %s AND ( status = 'pending' OR ( status = 'done' AND %d = 1 ) )",
+			$fingerprint, empty( $job['event_id'] ) ? 0 : 1
 		) );
 		if ( $exists > 0 ) {
 			return;
@@ -360,21 +538,36 @@ class ZL_Nutshell_Writeback {
 	 * once the lead finally has an id), posts, and on success marks 'done'.
 	 * On failure, backs off exponentially and parks as 'failed' past MAX_ATTEMPTS.
 	 *
+	 * One worker at a time, inside a wall-clock budget: the five-minute cron never overlaps itself when the CRM is slow.
+	 *
 	 * @return void
 	 */
 	public static function drain_queue(): void {
+		self::guarded( 'writeback', array( __CLASS__, 'drain_queue_locked' ) );
+	}
+
+	/**
+	 * The drain itself; called with the lock held. A row that does not fit in the budget is left as it is (still pending, no
+	 * attempt spent), so the next run takes it.
+	 *
+	 * @return void
+	 */
+	public static function drain_queue_locked(): void {
 		global $wpdb;
+		if ( self::is_paused() ) {
+			return;
+		}
 		self::ensure_table();
 		$table = $wpdb->prefix . self::QUEUE_TABLE;
 		$leads = $wpdb->prefix . 'zl_leads';
 
 		$now = gmdate( 'Y-m-d H:i:s' );
 		$due = $wpdb->get_results( $wpdb->prepare(
-			"SELECT * FROM {$table}
+			"SELECT * FROM {$wpdb->prefix}zl_ns_writeback_queue
 			 WHERE status = 'pending' AND next_attempt_at <= %s
 			 ORDER BY id ASC
-			 LIMIT 25",
-			$now
+			 LIMIT %d",
+			$now, self::DRAIN_BATCH
 		), ARRAY_A );
 
 		if ( empty( $due ) ) {
@@ -384,6 +577,9 @@ class ZL_Nutshell_Writeback {
 		$client = self::default_client();
 
 		foreach ( $due as $row ) {
+			if ( ! self::can_afford() ) {
+				break;
+			}
 			$id  = (int) $row['id'];
 			$job = json_decode( (string) $row['payload_json'], true );
 			if ( ! is_array( $job ) ) {
@@ -391,8 +587,7 @@ class ZL_Nutshell_Writeback {
 				continue;
 			}
 
-			// Re-resolve the Nutshell lead id from the local row — it may have
-			// been created since this job was queued.
+			// The lead may have reached the CRM since this job was queued.
 			$ns_id = (int) $row['nutshell_lead_id'];
 			if ( $ns_id <= 0 ) {
 				$ns_id = (int) $wpdb->get_var( $wpdb->prepare(
@@ -403,8 +598,7 @@ class ZL_Nutshell_Writeback {
 			}
 
 			if ( $ns_id <= 0 ) {
-				// Still not in Nutshell; defer with backoff (don't burn attempts
-				// indefinitely — count it so a never-sent lead eventually parks).
+				// Still not there. It counts as an attempt, so the job of a lead that is never sent ends some day.
 				self::reschedule( $id, (int) $row['attempts'] + 1, 'still_no_nutshell_lead_id' );
 				continue;
 			}
@@ -423,8 +617,12 @@ class ZL_Nutshell_Writeback {
 					array( '%s', '%s', '%s' ),
 					array( '%d' )
 				);
+				self::count_success();
 			} catch ( \Throwable $e ) {
 				self::reschedule( $id, (int) $row['attempts'] + 1, $e->getMessage() );
+				if ( self::count_failure( $e->getMessage() ) ) {
+					break;
+				}
 			}
 		}
 	}
@@ -478,7 +676,7 @@ class ZL_Nutshell_Writeback {
 			array( '%s', '%s', '%s' ),
 			array( '%d' )
 		);
-		error_log( "ZL writeback: job #{$id} parked as failed after retries — {$error}" );
+		error_log( "Zorderz Leads: job #{$id} given up after the last try: {$error}" );
 	}
 
 	/**
@@ -490,6 +688,13 @@ class ZL_Nutshell_Writeback {
 	 * @return string
 	 */
 	private static function fingerprint( array $job ): string {
+		if ( 'note' === ( $job['type'] ?? '' ) ) {
+			// A note for an event is that event; any other note is its text in its minute.
+			$raw = ! empty( $job['event_id'] )
+				? 'event|' . (int) $job['event_id']
+				: 'note|' . (int) $job['local_lead_id'] . '|' . substr( (string) $job['occurred_at'], 0, 16 ) . '|' . md5( (string) ( $job['text'] ?? '' ) );
+			return substr( hash( 'sha256', $raw ), 0, 40 );
+		}
 		$minute = substr( (string) $job['occurred_at'], 0, 16 ); // YYYY-MM-DD HH:MM
 		$raw    = implode( '|', array(
 			(int) $job['local_lead_id'],
@@ -501,8 +706,7 @@ class ZL_Nutshell_Writeback {
 	}
 
 	/**
-	 * Create the queue table on demand (first enqueue/drain). Idempotent;
-	 * mirrors the plugin's other self-bootstrapping schema code.
+	 * Make the queue's table the first time it is needed.
 	 *
 	 * @return void
 	 */
@@ -547,14 +751,11 @@ class ZL_Nutshell_Writeback {
 	}
 
 	/* ───────────────────────────────────────────────────────────────────────
-	 * DEFAULT CLIENT — ZL's own. The class works with ANY object exposing
-	 * new_note / get_lead / edit_lead, which is the whole portability story.
+	 * THE CLIENT
 	 * ─────────────────────────────────────────────────────────────────────── */
 
 	/**
-	 * Build the ZL Nutshell client using the shared credential cascade
-	 * (the same one init_nutshell_only() uses). Returns null if creds are
-	 * missing — callers treat that as "queue and retry later".
+	 * The CRM's client with the site's own login, or null without one: then a job waits in the queue.
 	 *
 	 * @return ZL_Nutshell|null
 	 */
@@ -562,8 +763,8 @@ class ZL_Nutshell_Writeback {
 		if ( ! class_exists( 'ZL_Nutshell' ) || ! class_exists( 'ZL_Admin' ) ) {
 			return null;
 		}
-		$email   = ZL_Admin::get_shared_option( 'zl_ns_email', 'zdz_surveys_ns_email' );
-		$api_key = ZL_Admin::decrypt_shared( 'zl_ns_api_key', 'zdz_surveys_ns_api_key' );
+		$email   = ZL_Admin::get_shared_option( 'zl_ns_email' );
+		$api_key = ZL_Admin::decrypt_shared( 'zl_ns_api_key' );
 		if ( empty( $email ) || empty( $api_key ) ) {
 			return null;
 		}
@@ -571,25 +772,4 @@ class ZL_Nutshell_Writeback {
 	}
 }
 
-/*
- * ─────────────────────────────────────────────────────────────────────────────
- * PORTING THIS PATTERN TO ANOTHER PLUGIN
- * ─────────────────────────────────────────────────────────────────────────────
- * 1. Copy this file into the other plugin's includes/ dir and rename the class
- *    + constants to that plugin's prefix (avoid two plugins sharing a class name
- *    or cron hook).
- * 2. Replace default_client() with that plugin's credential/client construction
- *    (or pass a client into record_contact() explicitly and delete it).
- * 3. The Nutshell client only needs three methods: new_note($entity, $body),
- *    get_lead($id), edit_lead($id, $rev, $fields). ZDZ_Core_Nutshell (theme) and
- *    ZL_Nutshell both already satisfy note posting; add_note vs new_note is the
- *    only name difference to bridge.
- * 4. Call ::init() once from the plugin's include bootstrap, and call
- *    ::record_contact() from wherever that plugin records a rep action.
- *
- * Everything else — the durable queue, backoff, idempotency, status-safety
- * (never clobbering Won/Lost) — is plugin-agnostic and comes along for free.
- */
-
-// Register cron wiring as a side effect of being loaded by zl_load_includes().
 ZL_Nutshell_Writeback::init();

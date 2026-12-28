@@ -67,7 +67,7 @@
 		}
 		var box = el('div', 'zaw-box');
 		box.appendChild(el('p', '', 'The Ai Workspace is off for your account. Turning it on gives it to you.'));
-		var b = el('button', 'button button-primary zaw-btn', 'Turn the Ai Workspace on for me');
+		var b = el('button', 'button button-primary zaw-btn zdz-btn zdz-btn--primary', 'Turn the Ai Workspace on for me');
 		b.type = 'button';
 		b.addEventListener('click', function () {
 			b.disabled = true;
@@ -91,7 +91,7 @@
 		convSel = el('select', 'zaw-conv');
 		convSel.setAttribute('aria-label', 'Conversation');
 		convSel.addEventListener('change', function () { setConv(convSel.value); });
-		var newBtn = el('button', 'button zaw-btn', 'New conversation');
+		var newBtn = el('button', 'button zaw-btn zdz-btn zdz-btn--secondary', 'New conversation');
 		newBtn.type = 'button';
 		newBtn.addEventListener('click', function () { setConv(''); });
 		bar.appendChild(convSel); bar.appendChild(newBtn);
@@ -103,9 +103,9 @@
 		input.rows = 3;
 		input.placeholder = 'Ask the assistant…';
 		input.setAttribute('aria-label', 'Message');
-		sendBtn = el('button', 'button button-primary zaw-btn', 'Send');
+		sendBtn = el('button', 'button button-primary zaw-btn zdz-btn zdz-btn--primary', 'Send');
 		sendBtn.type = 'submit';
-		stopBtn = el('button', 'button zaw-btn zaw-stop', 'Stop');
+		stopBtn = el('button', 'button zaw-btn zaw-stop zdz-btn zdz-btn--secondary', 'Stop');
 		stopBtn.type = 'button';
 		stopBtn.hidden = true;
 		stopBtn.addEventListener('click', stop);
@@ -223,7 +223,7 @@
 		var tick = function () {
 			api('turn/' + id).then(function (t) {
 				upsert(t);
-				if (!t.final) { state.timer = setTimeout(tick, 2500); } else { state.live = null; loadConvs(); }
+				if (!t.final) { state.timer = setTimeout(tick, 2500); } else { state.live = null; msgLine.textContent = ''; loadConvs(); }
 			}).catch(function (e) {
 				msgLine.textContent = e.message;
 				state.timer = setTimeout(tick, 8000);
@@ -245,6 +245,9 @@
 			loadConvs();
 		}).catch(function (e) {
 			msgLine.textContent = e.message;
+			// another turn is still running, in a conversation this page does not show: show it, with its Stop
+			var at = e.data && e.data.data && e.data.data.conv;
+			if (at && at !== state.conv) { state.conv = at; keep(at); loadConvs().then(loadThread).catch(function () { /* the message above stands */ }); }
 		}).then(function () { state.sending = false; draw(); });
 	}
 

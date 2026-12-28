@@ -5,8 +5,22 @@
 .zstock-d-tile-val { display: block; font-size: 24px; font-weight: 700; color: #1f2430; }
 .zstock-d-tile-label { display: block; font-size: 12px; color: #6b7280; margin-top: 2px; }
 .zstock-wrap table.widefat { margin-bottom: 24px; }
+.zstock-wrap [data-d] { overflow-x: auto; } /* a wide table scrolls by itself on a phone, not the page */
 .zstock-d-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; background: #9ca3af; }
 .zstock-d-dot--good { background: #16a34a; }
 .zstock-d-dot--low { background: #eab308; }
 .zstock-d-dot--critical { background: #dc2626; }
 .zstock-d-dot--out { background: #111827; }
+.zstock-d-dot--uncounted { background: #d1d5db; }
+/* One item: its levels, a change by hand, its log. */
+.zstock-d-link.button-link { overflow: visible; padding: 6px 0; text-align: left; }
+.zstock-d-item { background: var(--sys-surface, #fff); color: var(--sys-text, inherit); border: 1px solid var(--sys-border, #dcdcde); border-radius: 8px; padding: 12px 16px; margin: 0 0 20px; }
+.zstock-d-item[hidden] { display: none; }
+.zstock-d-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.zstock-d-item-head h2 { margin: 4px 0; outline: none; overflow-wrap: anywhere; }
+.zstock-d-item-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 12px 0 4px; }
+.zstock-d-item-form label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 140px; font-weight: 600; }
+.zstock-d-item-form .zstock-d-wide { flex: 2 1 280px; }
+.zstock-d-item-form input, .zstock-d-item-form select { width: 100%; max-width: 100%; min-height: 40px; font-weight: 400; }
+.zstock-d-item-form .button { min-height: 40px; }
+@media (pointer: coarse) { .zstock-d-item-form input, .zstock-d-item-form select { font-size: 16px; } }

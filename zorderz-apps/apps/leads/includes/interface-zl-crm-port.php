@@ -1,17 +1,9 @@
 <?php
 /**
- * Zorderz Leads — CRM Port (recover-a-failed-lead)
+ * ZL_Crm_Port: what sending a failed lead again may do in the CRM.
  *
- * The narrow set of CRM operations the duplicate-safe recovery flow is allowed to
- * perform. It is deliberately SMALL and, by construction, contains NO contact-mutating
- * verb: there is no `edit_contact` here, so a recovery can never blank a good phone or
- * address over the top of live CRM data. "Read-only contact resolve" is thus not a
- * discipline the caller must remember — it is a property of the type.
- *
- * Every method is a pure port: an adapter binds it to a concrete CRM client
- * (ZL_Nutshell → ZL_Nutshell_Crm_Port), and a fake binds it for the no-WP harness. The
- * recovery mechanism (ZL_Lead_Recovery) depends only on this interface, so its
- * duplicate-safety and read-only guarantees are provable without WordPress or a network.
+ * It is small on purpose: there is no way to edit a contact here, so trying again can never write an empty phone or address
+ * over what the CRM holds. ZL_Lead_Recovery knows only this interface; ZL_Nutshell_Crm_Port is it on Nutshell.
  *
  * @package Zorderz\Leads
  */

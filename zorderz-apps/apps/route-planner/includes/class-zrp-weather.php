@@ -16,7 +16,8 @@
  * climate average.
  * A forecast that did not answer says so; planning goes on.
  *
- * Nothing is stored but a 30-minute cache of the answer per ~2 km square (a transient).
+ * Nothing is stored but a 30-minute cache of the answer per ~2 km square, and the last good answer for 12 hours: while the
+ * service does not answer, that one is used, and it says when it was read ('stale').
  */
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -29,14 +30,15 @@ class ZRP_Weather {
 	const CACHE_S  = 1800;
 	const SUGGEST_DAYS = 7;   // look this far either side for a good day
 	const TIMEOUT_S = 6;
-	const DOWN_S    = 120;   // after a failed call, the forecast is "did not answer" for this long
+	const DOWN_S    = 45;    // after a failed call, the service is not asked again for this long
+	const LAST_S    = 43200; // the last answer per cell is kept this long, for while the service does not answer
 	const GUST_FLAG = 1.5;   // gusts over this many times their limit flag the day on their own (filter zrp_wx_gust_flag)
 	const GUSTY     = 'Gusty: hangers may blow off doors';
 
 	/** The weather limits from the settings. */
 	public static function limits() {
 		$s = zrp_get_settings();
-		return array( 'rain_pct' => (int) $s['wx_rain_pct'], 'rain_in' => (float) $s['wx_rain_in'], 'wind_mph' => (int) $s['wx_wind_mph'], 'gust_mph' => (int) $s['wx_gust_mph'], 'gust_flag' => self::gust_flag() );
+		return array( 'rain_pct' => (int) $s['wx_rain_pct'], 'rain_in' => (float) $s['wx_rain_in'], 'wind_mph' => $s['wx_wind_mph'] + 0, 'gust_mph' => $s['wx_gust_mph'] + 0, 'gust_flag' => self::gust_flag() );
 	}
 
 	/** how many times the gust limit flags a day on its own. */
@@ -47,14 +49,15 @@ class ZRP_Weather {
 
 	/** The cache cell for a point: ~2 km squares, so neighbours share one call. */
 	public static function cell( $lat, $lng ) {
-		return sprintf( '%.2f,%.2f', round( (float) $lat * 50 ) / 50, round( (float) $lng * 50 ) / 50 );
+		return sprintf( '%.2F,%.2F', round( (float) $lat * 50 ) / 50, round( (float) $lng * 50 ) / 50 );
 	}
 
 	/**
-	 * Open-Meteo's answer for a point (16 days, hourly and daily, in the place's own time zone), or null with $err.
-	 * Cached 30 minutes per cell.
+	 * Open-Meteo's answer for a point (16 days, hourly and daily, in the place's own time zone), cached 30 minutes per
+	 * cell. While the service does not answer: the last answer for the cell, marked 'stale' (last()), or null when there is
+	 * none; either way $err says what went wrong.
 	 */
-	public static function fetch( $lat, $lng, &$err = '' ) {
+	public static function forecast( $lat, $lng, &$err = '' ) {
 		$err = '';
 		$lat = (float) $lat;
 		$lng = (float) $lng;
@@ -72,7 +75,7 @@ class ZRP_Weather {
 		$down = get_transient( 'zrp_wx_down' );
 		if ( $down ) {
 			$err = (string) $down;
-			return null;
+			return self::last( $lat, $lng );
 		}
 		list( $clat, $clng ) = array_map( 'floatval', explode( ',', self::cell( $lat, $lng ) ) );
 		$url = self::URL . '?' . http_build_query( array(
@@ -89,14 +92,14 @@ class ZRP_Weather {
 		if ( is_wp_error( $r ) ) {
 			$err = 'unreachable';
 			set_transient( 'zrp_wx_down', $err, self::DOWN_S );
-			return null;
+			return self::last( $lat, $lng );
 		}
 		$code = (int) wp_remote_retrieve_response_code( $r );
 		$j    = json_decode( (string) wp_remote_retrieve_body( $r ), true );
 		if ( 200 !== $code || ! is_array( $j ) || empty( $j['hourly']['time'] ) || empty( $j['daily']['time'] ) ) {
 			$err = 'bad answer (HTTP ' . $code . ')';
 			set_transient( 'zrp_wx_down', $err, self::DOWN_S );
-			return null;
+			return self::last( $lat, $lng );
 		}
 		$keep = array(
 			'hourly' => array_intersect_key( (array) $j['hourly'], array_flip( array( 'time', 'precipitation_probability', 'precipitation', 'wind_speed_10m', 'wind_gusts_10m' ) ) ),
@@ -104,7 +107,19 @@ class ZRP_Weather {
 			'tz'     => (string) ( $j['timezone'] ?? '' ),
 		);
 		set_transient( $key, $keep, self::CACHE_S );
+		set_transient( 'zrp_wx_last_' . md5( self::cell( $lat, $lng ) ), $keep + array( 'at' => time() ), self::LAST_S );
 		return $keep;
+	}
+
+	/** The last answer for a point's cell, at most LAST_S old, with 'stale' => when it was read (unix time); null when there is none. */
+	public static function last( $lat, $lng ) {
+		$old = get_transient( 'zrp_wx_last_' . md5( self::cell( $lat, $lng ) ) );
+		if ( ! is_array( $old ) || ! isset( $old['hourly'], $old['daily'], $old['at'] ) || (int) $old['at'] < time() - self::LAST_S ) {
+			return null;
+		}
+		$old['stale'] = (int) $old['at'];
+		unset( $old['at'] );
+		return $old;
 	}
 
 	/** "10-12" for a walk starting at 10 that lasts up to two hours (Doorhangers' hours format, 24-hour). */
@@ -120,12 +135,12 @@ class ZRP_Weather {
 	}
 
 	/** True when the business reads km/h and millimetres (Business Profile → Locale → Units). Limits stay in mph and inches. */
-	private static function metric(): bool {
+	public static function metric(): bool {
 		return class_exists( 'ZDZ_Business_Profile' ) && ZDZ_Business_Profile::metric();
 	}
 
 	/** A wind speed given in mph, as the business reads it: "18 mph" or "29 km/h". */
-	private static function wind( $mph ): string {
+	public static function wind( $mph ): string {
 		return self::metric() ? (string) round( (float) $mph * 1.609344 ) . ' km/h' : self::mph( $mph ) . ' mph';
 	}
 
@@ -139,7 +154,7 @@ class ZRP_Weather {
 	}
 
 	/**
-	 * One day's walking window against the limits. $om: fetch()'s answer. Returns
+	 * One day's walking window against the limits. $om: forecast()'s answer. Returns
 	 *   {date, status ok | flagged | none, window, rain_pct, rain_in, wind_mph, gust_mph, gusty, reasons [], warnings [],
 	 *    range_end}
 	 * status 'none' when the date is not in the forecast (past its last day): no figures at all. wind_mph is the steady
@@ -256,7 +271,7 @@ class ZRP_Weather {
 	/** The forecast for a point and walk, or {status: 'error', message} when Open-Meteo did not answer. */
 	public static function for_walk( $lat, $lng, $date, $start, $hours ) {
 		$err = '';
-		$om  = self::fetch( $lat, $lng, $err );
+		$om  = self::forecast( $lat, $lng, $err );
 		if ( null === $om ) {
 			return array( 'date' => (string) $date, 'status' => 'error', 'window' => self::window( $start, $hours ), 'reasons' => array(), 'suggest' => null,
 				'message' => 'The forecast did not answer (' . $err . '). Check the weather before you go.' );
@@ -264,6 +279,9 @@ class ZRP_Weather {
 		$today = function_exists( 'current_time' ) ? (string) current_time( 'Y-m-d' ) : gmdate( 'Y-m-d' );
 		$hour  = function_exists( 'current_time' ) ? (int) current_time( 'G' ) : (int) gmdate( 'G' );
 		$j = self::judge( $om, $date, $start, $hours, self::limits(), $today, $hour );
+		if ( ! empty( $om['stale'] ) ) {
+			$j['stale'] = (int) $om['stale'];   // an older forecast, used while the service does not answer
+		}
 		if ( 'none' === $j['status'] ) {
 			$j['message'] = ! empty( $j['partial'] )
 				? 'The forecast for ' . $date . ' does not cover the whole walking window yet (no rain chance or wind for those hours). Check again closer to the day.'

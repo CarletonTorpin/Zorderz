@@ -106,7 +106,7 @@ class ZSV_Review_Checker {
 	/** The site-local "Y-m-d H:i:s" six hours ago: a lead checked since then is not checked again. Pure given now. */
 	public static function recheck_cutoff( ?int $now = null, ?DateTimeZone $tz = null ): string {
 		$tz = $tz ?? ( function_exists( 'wp_timezone' ) ? wp_timezone() : new DateTimeZone( 'UTC' ) );
-		return ( new DateTimeImmutable( '@' . ( null === $now ? time() : $now ) ) )->setTimezone( $tz )->modify( '-6 hours' )->format( 'Y-m-d H:i:s' );
+		return ( new DateTimeImmutable( '@' . ( ( null === $now ? time() : $now ) - 21600 ) ) )->setTimezone( $tz )->format( 'Y-m-d H:i:s' );
 	}
 
 	/**

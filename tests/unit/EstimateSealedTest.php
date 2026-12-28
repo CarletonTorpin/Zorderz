@@ -6,12 +6,10 @@
  *     with the preview; a hold is adopted only by the person who made it;
  *   - every write of the stored row is cut (notes, lines, the customer's street) and the row keeps the hold;
  *   - every write to the billing system is cut (notes, terms, lines) and sealed under that billing document;
- *   - before the billing system e-mails an estimate its copy is checked: a code there is taken out, and when the copy
+ *   - before the billing system emails an estimate its copy is checked: a code there is taken out, and when the copy
  *     can't be read nothing is sent;
  *   - every estimate verb's answer is cut before it reaches the chat;
  *   - opening a code on an estimate is denied by default: only its owner, and only on a day an app says is a visit.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -49,7 +47,7 @@ final class EstimateSealedTest extends TestCase {
 	const JORDAN = 72; // sales
 	const RILEY  = 74; // the shared device
 	const CODE   = '4821';
-	const TYPED  = 'Back yard, gate code is 4821, two screens on the patio';
+	const TYPED  = 'Side entry, gate code is 4821, two lamps and a shelf';
 
 	protected function setUp(): void {
 		$GLOBALS['wpdb']                  = new ZDZ_Test_Est_Seal_DB();
@@ -106,7 +104,7 @@ final class EstimateSealedTest extends TestCase {
 		$this->assertNoCode( $res );
 		$this->assertSame( $hold, $res['estimate']['seal_hold'] );
 
-		$this->assertSame( 'two screens on the patio', ZEST_Sealed::cut_in( 'two screens on the patio' ), 'words without a code are left alone' );
+		$this->assertSame( 'two lamps and a shelf', ZEST_Sealed::cut_in( 'two lamps and a shelf' ), 'words without a code are left alone' );
 	}
 
 	public function test_a_hold_is_adopted_only_by_the_person_who_made_it(): void {
@@ -146,7 +144,7 @@ final class EstimateSealedTest extends TestCase {
 
 		// nothing to seal: nothing is made
 		ZEST_Sealed::reset();
-		$plain = ZEST_Sealed::row_data( array( 'notes' => 'Two screens', 'seal_hold' => '' ), self::ALEX );
+		$plain = ZEST_Sealed::row_data( array( 'notes' => 'Two lamps', 'seal_hold' => '' ), self::ALEX );
 		$this->assertSame( '', $plain['seal_hold'] );
 		$this->assertSame( '', ZEST_Sealed::current_hold() );
 	}

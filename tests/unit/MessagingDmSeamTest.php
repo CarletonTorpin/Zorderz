@@ -9,8 +9,6 @@
  *   - The shared device and a person notifying themselves are still refused by the caller.
  *   - The widget turns [ZDZ-MEDIA-SHARE-<hex>] into a card and leaves any other marker as text.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -82,7 +80,7 @@ final class MessagingDmSeamTest extends TestCase {
 		$this->assertFalse( ZTER_Notify::dm( self::ALEX, self::JORDAN, 'A new estimate for you.' ) );
 		$this->assertFalse( ZJOB_Notify::can_send() );
 		$this->assertFalse( $this->jobs_dm( self::ALEX, self::JORDAN, 'A job is yours.' ) );
-		$this->assertNull( ZDZ_Test_Wireb_Sm_Probe::copy( self::ALEX ) );
+		$this->assertNull( ZDZ_Test_Kept_Sm_Probe::copy( self::ALEX ) );
 		$this->assertSame( array(), $this->sent );
 	}
 
@@ -115,7 +113,7 @@ final class MessagingDmSeamTest extends TestCase {
 
 	public function test_security_monitor_keeps_its_digest_copy_through_the_seam(): void {
 		$this->messages_installed();
-		$r = ZDZ_Test_Wireb_Sm_Probe::copy( self::ALEX );
+		$r = ZDZ_Test_Kept_Sm_Probe::copy( self::ALEX );
 		$this->assertSame( 1, $r['message_id'] ?? 0 );
 		$this->assertSame( array( array( self::ALEX, self::ALEX, "Digest\n\nAll clear." ) ), $this->sent, 'a note to self' );
 	}
@@ -132,7 +130,7 @@ final class MessagingDmSeamTest extends TestCase {
  * Reaches ZSM_Report::messages_copy() when the Security Monitor classes are loaded; otherwise
  * answers like the seam would (null when Messages is not there) using the same rule.
  */
-final class ZDZ_Test_Wireb_Sm_Probe {
+final class ZDZ_Test_Kept_Sm_Probe {
 	public static function copy( int $uid ) {
 		if ( ! class_exists( 'ZSM_Report' ) ) {
 			$inc = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/security-monitor/includes/';

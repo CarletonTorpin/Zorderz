@@ -2,7 +2,7 @@
 /**
  * Test doubles for the Ai router suites: the few WordPress functions the router touches, an in-memory $wpdb that
  * understands exactly the ledger's statements, a stand-in customer-detail coder, and a router whose clock, provider and
- * coder a test controls. Neutral data only. Not a test file itself (no *Test.php suffix).
+ * coder a test controls. Not a test file itself (no *Test.php suffix).
  *
  * @package Zorderz\Tests
  */
@@ -56,6 +56,10 @@ require_once dirname( __DIR__, 2 ) . '/zorderz/inc/llm/class-zdz-llm-poe.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/llm/class-zdz-llm-fake.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-llm-ledger.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-core-llm.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-core-poe.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/llm/class-zdz-llm-meter.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/llm/class-zdz-llm-cover.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/llm/class-zdz-llm-road.php';
 if ( file_exists( dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-llm-admin.php' ) ) {
 	require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-llm-admin.php';
 }

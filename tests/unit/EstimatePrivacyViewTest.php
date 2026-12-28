@@ -8,12 +8,10 @@
  *   - the app's part is hooked as its files load, before any app boots;
  *   - every write is refused for the account in the handler itself, whatever any list says;
  *   - a reply is built again from a list of fields: the customer, the number, the street and every team member are
- *     pseudonyms; no e-mail, phone, town, postal code or price; nothing a person typed or dictated;
+ *     pseudonyms; no email, phone, town, postal code or price; nothing a person typed or dictated;
  *   - a sentence about a follow-up is written again around pseudonyms from closed lists, never passed on;
  *   - the platform's own masking leaves such a reply as it is;
  *   - "not there" and "not yours" are one answer.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -21,6 +19,7 @@
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/support/estimate-followup-stubs.php';
+require_once __DIR__ . '/support/estimate-book-stubs.php';   // who a salesperson's code is, and what a row says of its document
 
 final class EstimatePrivacyViewTest extends TestCase {
 
@@ -145,7 +144,7 @@ final class EstimatePrivacyViewTest extends TestCase {
 		$at  = strpos( $app, 'ZEST_Privacy_View::boot();' );
 		$this->assertNotSame( false, $at );
 		$this->assertLessThan( strpos( $app, "add_action( 'plugins_loaded'" ), $at, 'before any app boots: the platform\'s gate runs first' );
-		$this->assertLessThan( $at, strpos( $app, "require_once ZEST_DIR . 'includes/class-zest-privacy-view.php';" ) );
+		$this->assertLessThan( $at, strpos( $app, "zdz_app_file( ZEST_DIR . 'includes/class-zest-privacy-view.php' );" ) );
 		$this->assertSame( "\n", $app[ $at - 1 ], 'at the top level of the file, not inside a callback' );
 		$pv = self::app_file( 'includes/class-zest-privacy-view.php' );
 		foreach ( array( 'zdz_privacy_view_allowed_ajax', 'zdz_privacy_view_ajax_keys', 'zdz_privacy_view_allowed_apps', 'zdz_privacy_view_allowed_rest' ) as $hook ) {
@@ -327,7 +326,7 @@ final class EstimatePrivacyViewTest extends TestCase {
 	private function full_estimate(): int {
 		return $this->db->estimate( array(
 			'customer_name' => 'Morgan Example', 'customer_org' => 'Example Co', 'customer_email' => 'morgan@example.com', 'customer_phone' => '555-0100',
-			'customer_street' => '12 Sample St', 'customer_city' => 'Sampletown', 'customer_state' => 'ca', 'customer_zip' => '00000', 'crm_lead_id' => '900', 'crm_contact_id' => '44',
+			'customer_street' => '12 Sample St', 'customer_city' => 'Sampletown', 'customer_state' => 'oh', 'customer_zip' => '00000', 'crm_lead_id' => '900', 'crm_contact_id' => '44',
 			'salesperson' => 'AA & ZZ', 'created_by' => self::CASEY, 'approved_by' => self::CASEY, 'approved_at' => '2026-01-05 12:00:00', 'sent_at' => '2026-01-05 13:00:00',
 			'items_json' => json_encode( array(
 				array( 'description' => 'Widget for Morgan', 'sub_description' => 'gate code 4321', 'unit_price' => 125.5, 'quantity' => 3 ),
@@ -349,7 +348,7 @@ final class EstimatePrivacyViewTest extends TestCase {
 		$this->assertMatchesRegularExpression( self::CODE, $e['street'] );
 		$this->assertMatchesRegularExpression( self::CODE, $e['approved_by'] );
 		$this->assertSame( ZEST_Privacy_View::staff( self::ALEX ) . ' & [name]', $e['salesperson'], 'a code that names nobody on the team is "[name]", never the code' );
-		$this->assertSame( 'CA', $e['state'] );
+		$this->assertSame( 'OH', $e['state'] );
 		$this->assertTrue( $e['has_email'] );
 		$this->assertTrue( $e['has_phone'] );
 		$this->assertTrue( $e['in_billing'] );
@@ -376,30 +375,34 @@ final class EstimatePrivacyViewTest extends TestCase {
 
 	public function test_the_lists_for_everyone_else_carry_each_estimates_follow_up(): void {
 		$GLOBALS['zdz_test_current_user'] = self::CASEY;
-		$draft = $this->db->estimate( array( 'status' => 'created', 'created_by' => self::ALEX, 'created_at' => '2026-01-01 10:00:00', 'billing_doc_num' => '1001' ) );
-		$sent  = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'CC', 'created_at' => '2026-01-02 10:00:00', 'billing_doc_num' => '1002' ) );
-		$asked = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'AA', 'created_at' => '2026-01-03 10:00:00', 'billing_doc_num' => '1003' ) );
-		$won   = $this->db->estimate( array( 'status' => 'accepted', 'accepted_at' => '2026-01-04 09:00:00', 'created_by' => self::CASEY, 'salesperson' => 'AA', 'created_at' => '2026-01-04 10:00:00', 'billing_doc_num' => '1004' ) );
-		$other = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'CC', 'created_at' => '2026-01-05 10:00:00', 'billing_doc_num' => '1005' ) );
+		$draft = $this->db->estimate( array( 'status' => 'created', 'created_by' => self::ALEX, 'created_at' => '2026-01-01 10:00:00', 'billing_doc_num' => '1001', 'billing_doc_id' => '501' ) );
+		$sent  = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'CC', 'created_at' => '2026-01-02 10:00:00', 'billing_doc_num' => '1002', 'billing_doc_id' => '502' ) );
+		$asked = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'AA', 'created_at' => '2026-01-03 10:00:00', 'billing_doc_num' => '1003', 'billing_doc_id' => '503' ) );
+		$won   = $this->db->estimate( array( 'status' => 'accepted', 'accepted_at' => '2026-01-04 09:00:00', 'created_by' => self::CASEY, 'salesperson' => 'AA', 'created_at' => '2026-01-04 10:00:00', 'billing_doc_num' => '1004', 'billing_doc_id' => '504' ) );
+		$other = $this->db->estimate( array( 'status' => 'sent', 'created_by' => self::CASEY, 'salesperson' => 'CC', 'created_at' => '2026-01-05 10:00:00', 'billing_doc_num' => '1005', 'billing_doc_id' => '505' ) );
 		ZEST_Followup::ask( array( 'estimate_id' => $asked, 'sent_by' => self::CASEY, 'sent_to' => self::ALEX ) );
 		ZEST_Followup::ask( array( 'estimate_id' => $won, 'sent_by' => self::CASEY, 'sent_to' => self::ALEX ) );
 		ZEST_Followup::ask( array( 'estimate_id' => $other, 'sent_by' => self::CASEY, 'sent_to' => self::ALEX ) );   // sent to Alex, who is not otherwise on it
 
 		$open = ZEST_Lists::reply( self::CASEY, 'open' );
-		$this->assertSame( array( $other, $asked, $draft ), array_column( $open['rows'], 'id' ), 'not yet sent, or sent and waiting on a follow-up; never an accepted one' );
+		$this->assertSame( array( $other, $asked, $sent, $draft ), array_column( $open['rows'], 'id' ), 'everything that waits for an answer, sent or not; never an accepted one' );
 		$this->assertTrue( $open['followups']['can_send'] );
 		$row = $open['rows'][1];
-		$this->assertSame( array( 'id', 'customer', 'number', 'status', 'created', 'items', 'followup', 'followup_history', 'can_follow', 'declined' ), array_keys( $row ) );
+		$fields = array( 'id', 'customer', 'number', 'status', 'created', 'items', 'when', 'word', 'needs_price', 'needs_email', 'total', 'followup', 'followup_history', 'can_follow', 'declined' );
+		$this->assertSame( array_merge( array_slice( $fields, 0, 11 ), array( 'sp_code', 'sp_entered', 'area', 'main_item', 'more_items', 'who' ), array_slice( $fields, 11 ) ), array_keys( $row ), 'the admin tier also reads who sold it, where, the main thing sold, and whose it is' );
+		$this->assertSame( array( array( 'User 61' ), array( 'User 61', 'User 65' ) ), array( $row['who'], $open['people'] ), 'and may narrow the list to one person' );
 		$this->assertSame( 'Morgan Example', $row['customer'] );
 		$this->assertSame( 'open', $row['followup']['state'] );
 		$this->assertTrue( $row['followup_history'] );
 		$this->assertTrue( $row['can_follow'] );
-		$this->assertNull( $open['rows'][2]['followup'] );
-		$this->assertTrue( $open['rows'][2]['can_follow'], 'anyone records a follow-up on an open estimate of their own' );
+		$this->assertNull( $open['rows'][3]['followup'] );
+		$this->assertTrue( $open['rows'][3]['can_follow'], 'anyone records a follow-up on an open estimate of their own' );
 
 		$mine = ZEST_Lists::reply( self::ALEX, 'open' );
 		$this->assertSame( array( $other, $asked, $draft ), array_column( $mine['rows'], 'id' ), 'the ask itself puts the estimate on the list of the person asked' );
 		$this->assertTrue( $mine['rows'][0]['followup']['mine'] );
+		$this->assertSame( $fields, array_keys( $mine['rows'][0] ), 'and nobody else does' );
+		$this->assertArrayNotHasKey( 'people', $mine );
 		$this->assertFalse( $mine['followups']['can_send'] );
 		$GLOBALS['zdz_test_user_meta'][ self::ALEX ][ ZEST_Access_Requests::REVOKED ] = array( 'row:' . $other => 1 );
 		$this->assertSame( array( $asked, $draft ), array_column( ZEST_Lists::reply( self::ALEX, 'open' )['rows'], 'id' ), 'unless an administrator removed their access to it' );

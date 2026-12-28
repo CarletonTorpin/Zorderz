@@ -147,6 +147,7 @@
 /* everyone */
 .zhr-team li { border-bottom: 1px solid var(--zhr-line); }
 .zhr-person { width: 100%; display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name n" "name d"; gap: 2px 10px; background: none; border: 0; padding: 10px 2px; min-height: 52px; text-align: left; color: var(--zhr-text); cursor: pointer; }
+.zhr-person.is-gone { cursor: default; } /* no account any more: read, not opened */
 .zhr-person-name { grid-area: name; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .zhr-person-n { grid-area: n; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .zhr-person-d { grid-area: d; text-align: right; font-size: .85rem; }
@@ -158,6 +159,9 @@
 /* sheets (mounted on <body>, so these are not under .zhr-app) */
 .zhr-add, .zhr-edit, .zhr-settings { font-size: 16px; }
 .zhr-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+/* A field looks like one: the page's reset takes every border away. */
+.zhr-add textarea, .zhr-add input[type=text], .zhr-add input[type=date], .zhr-add input[type=time], .zhr-edit input:not([type=checkbox]), .zhr-custom input, .zhr-waivers input:not([type=checkbox]),
+.zhr-settings input[type=time], .zhr-settings input[type=number], .zhr-settings input[type=date], .zhr-settings select { border: 1px solid var(--sys-border, #94a3b8); border-radius: 8px; padding: 6px 10px; background: var(--sys-surface, Canvas); color: var(--sys-text, CanvasText); }
 .zhr-add textarea, .zhr-add input[type=text], .zhr-add input[type=date], .zhr-add input[type=time],
 .zhr-edit input, .zhr-settings input[type=time], .zhr-settings input[type=number], .zhr-settings select { font-size: 16px; min-height: 40px; width: 100%; }
 .zhr-add textarea { min-height: 96px; }
@@ -177,6 +181,7 @@
 .zhr-stable { width: 100%; border-collapse: collapse; }
 .zhr-stable th, .zhr-stable td { padding: 4px; text-align: left; }
 .zhr-stable th[scope=row] { white-space: nowrap; font-weight: 600; }
+@media (max-width: 480px) { .zhr-settings .zhr-stable { table-layout: fixed; } .zhr-stable th:first-child { width: 34%; } .zhr-stable th, .zhr-stable td { padding: 4px 2px; } .zhr-settings .zhr-stable input[type=time] { min-width: 0; padding-inline: 4px; font-size: 16px; } .zhr-stable input[type=time]::-webkit-calendar-picker-indicator { margin-left: 0; } }
 .zhr-err { color: var(--sys-tint-error-fg, CanvasText); }
 
 /* meal breaks (the business's rules; nothing is ever deducted) */

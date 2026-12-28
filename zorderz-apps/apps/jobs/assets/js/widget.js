@@ -1,19 +1,22 @@
 /**
  * Zorderz Jobs - Inline Dashboard Widget JS
  *
- * Vanilla JS (no jQuery). Mirrors the platform widget contract used by
- * the platform apps:
+ * Vanilla JS (no jQuery), on the widget contract every app follows:
  *   - Idempotent init fired three ways: immediate (already in DOM),
  *     the SPA shell's `zdz_widgets_rendered` event, and DOMContentLoaded.
  *   - AJAX via fetch() + URLSearchParams against admin-ajax.php.
  *   - Server is authoritative: this UI only mirrors what the caller
  *     may do; every write is re-checked server-side and failures surface inline.
  *
+ * It opens on My next, with how many steps wait on its chip; when none does, on Present.
+ *
+ * ONE PROJECT'S JOBS. openApp('jobs', { project_id: id }) shows that Project's jobs alone, whatever their bucket, with a line
+ * that says so and "Show all jobs". The server decides which of them this person sees.
+ *
  * Globals via wp_localize_script (zjobWidget):
  *   ajaxurl, nonce, version, canHandoff (bool), isLead (bool)
  *
  * @package Zorderz\Jobs
- * @since 1.1.0
  */
 (function () {
 	'use strict';
@@ -37,6 +40,7 @@
 		bad_time:       'Pick a valid date and time.',
 		bad_request:    'Missing info for scheduling.',
 		schedule_failed:'Could not set the time.',
+		must_ask:       'Somebody else set this time. You can ask for another one.',
 		unschedule_failed:'Could not clear the time.',
 		scheduler_unavailable:'The Scheduler app is unavailable right now.',
 		photos_required:  'Add at least one finish photo first.',
@@ -57,6 +61,8 @@
 	};
 
 	function cfg() { return window.zjobWidget || {}; }
+	/* Photos a finish needs: 0 where the business lets a job be finished without one. */
+	function minPhotos() { var n = parseInt(cfg().minPhotos, 10); return n >= 0 ? n : 1; }
 
 	function esc(s) {
 		return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -66,19 +72,33 @@
 
 	function humanErr(code) { return ERRORS[code] || (code ? String(code) : 'Something went wrong.'); }
 
-	/* tel: needs digits (keep a leading +). "(555) 123-4567" -> "5551234567". */
+	/** A quantity as somebody of this business writes it: "1.5", or "1,5" where the decimal mark is a comma. */
+	function typed(n) { var K = window.ZDZ && window.ZDZ.ui; return K && K.typedNumber ? K.typedNumber(String(n)) : String(n); }
+
+	/* A word the server sent in the person's language (zjobWidget.words), else the plain English one. `value` takes the place of %s. */
+	function word(key, plain, value) {
+		var w = cfg().words || {};
+		var s = typeof w[key] === 'string' && w[key] !== '' ? w[key] : plain;
+		return value === undefined ? s : s.replace('%s', String(value));
+	}
+
+	/* The same for a sentence with two of them: %1$s and %2$s. */
+	function words(key, plain, a, b) { return word(key, plain).replace('%1$s', String(a)).replace('%2$s', String(b)); }
+
+	/* tel: needs digits (keep a leading +). "(555) 555-0123" -> "5555550123". */
 	function digits(s) { return String(s == null ? '' : s).replace(/[^\d+]/g, ''); }
 
 	/* Deep-link an address to the native maps app for turn-by-turn directions.
-	   v1.6.2: delegates to the ONE shared helper window.zdzMapsUrl() (theme
+	   Delegates to the ONE shared helper window.zdzMapsUrl() (theme
 	   app.js) so the Apple/Google map-URL rule can't drift across surfaces; the
 	   dossier wants DIRECTIONS (daddr / dir), so it passes { directions: true }.
 	   Falls back to the same rule inline when the shared helper is not on the page.
 	   Apple platforms (iPhone/iPad/Mac) -> Apple Maps daddr; everyone else ->
-	   Google Maps dir/?api=1&destination. Empty address -> ''. */
-	function mapsHref(addr) {
+	   Google Maps dir/?api=1&destination. Empty address -> ''.
+	   point: the address's own checked place ({ lat, lng }, r.map), so the route ends at the house. */
+	function mapsHref(addr, point) {
 		if (typeof window !== 'undefined' && typeof window.zdzMapsUrl === 'function') {
-			return window.zdzMapsUrl(addr, { directions: true });
+			return window.zdzMapsUrl(addr, { directions: true, point: point || null });
 		}
 		var q = encodeURIComponent(String(addr == null ? '' : addr).trim());
 		if (!q) { return ''; }
@@ -98,22 +118,34 @@
 		var d = new Date(s);
 		return isNaN(d.getTime()) ? null : d;
 	}
+	/* This device's own clock as the media library keeps a photo's time, like the time in a camera's file: "2026-07-16 11:00:00". */
+	function wallClock(d) {
+		function two(n) { return ('0' + n).slice(-2); }
+		return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+	}
+	/* The clock as the business writes it (the Locale settings, zdzData.l10n), where the page knows it. */
+	function clocked(o) {
+		var x = (window.zdzData && window.zdzData.l10n) || {};
+		if (typeof x.hour12 === 'boolean') { o.hour12 = x.hour12; }
+		return o;
+	}
 	/* Friendly wall-clock in the job's tz, e.g. "Thu Jul 16, 9:00 AM". */
 	function fmtWhen(utc, tz) {
 		var d = parseUtc(utc);
 		if (!d) { return ''; }
 		try {
-			var opts = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+			var opts = clocked({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 			if (tz) { opts.timeZone = tz; }
 			return new Intl.DateTimeFormat(undefined, opts).format(d);
 		} catch (e) { return d.toLocaleString(); }
 	}
 	/* Short local clock, e.g. "9:05 AM" (for the ETA chip). */
-	function fmtClock(utc) {
+	function fmtClock(utc, tz) {
 		var d = parseUtc(utc);
 		if (!d) { return ''; }
-		try { return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(d); }
-		catch (e) { return ''; }
+		var how = clocked({ hour: 'numeric', minute: '2-digit' });
+		try { return new Intl.DateTimeFormat(undefined, Object.assign({}, how, tz ? { timeZone: tz } : {})).format(d); }
+		catch (e) { return new Intl.DateTimeFormat(undefined, how).format(d); }
 	}
 	/* UTC -> a datetime-local input value ("YYYY-MM-DDTHH:mm") in the job's tz. */
 	function toLocalInput(utc, tz) {
@@ -139,7 +171,7 @@
 	}
 	/* Due-soon / overdue flag for an active scheduled job. */
 	function dueFlag(utc, status) {
-		if (status === 'done' || status === 'cancelled') { return null; }
+		if (status === 'done' || status === 'cancelled' || status === 'pending_close') { return null; }   // the work is done, or off
 		var d = parseUtc(utc);
 		if (!d) { return null; }
 		var diff = d.getTime() - Date.now();
@@ -197,7 +229,13 @@
 		if (createBtn) { createBtn.addEventListener('click', function () { doCreate(root); }); }
 
 		if (root.getAttribute('data-can-handoff') === '1') { loadAssignees(root); }
-		loadList(root, currentFilter(root));
+		if (wanted) { focusProject(root, wanted); }
+		else {
+			(window.zdzWhenShown || function (el, fn) { fn(); })(root, function () {
+				if (asked) { return; }   // a link opened the app on a list of its own
+				if (currentFilter(root) === 'next') { loadNext(root, true); } else { loadList(root, currentFilter(root)); }
+			});
+		}
 		drawIcons();
 
 		// A job changed on another device should not wait for a manual refresh: reload
@@ -209,28 +247,30 @@
 		setInterval(function () {
 			if (document.visibilityState === 'visible') { quietRefresh(root); }
 		}, 60000);
+		// A job's photos changed (the camera closed, or somebody said Yes or No): its card shows it now.
+		document.addEventListener('zjob_job_photos', function () { quietRefresh(root); });
 	}
 
-	/* Reload the list without the loading placeholder, unless someone is mid-edit. */
+	/* Reload the list without the loading placeholder, unless someone is mid-edit or reading a code. */
 	function quietRefresh(root) {
-		if (!root || !document.body.contains(root)) { return; }
-		var editing = root.querySelector('.zjob-sched-form:not([hidden]), .zjob-ext-form:not([hidden]), .zjob-att-form:not([hidden])');
-		if (editing) { return; }
+		if (!asked || !root || !document.body.contains(root)) { return; }   // not opened yet: there is nothing to bring up to date
+		var editing = root.querySelector('.zjob-sched-form:not([hidden]), .zjob-ask-no:not([hidden]), .zjob-ext-form:not([hidden]), .zjob-att-form:not([hidden])');
+		if (editing || root.querySelector('.zdz-sealed-code.is-open, .zdz-sealed-show[aria-busy="true"]')) { return; } // or a code is being read
 		var listEl = root.querySelector('#zjob-list');
 		if (!listEl) { return; }
-		if (currentFilter(root) === 'next') {
+		var turn = asked; // a list asked for meanwhile wins
+		if (currentFilter(root) === 'next' && !focused(root)) {
 			if (window.ZJOBMyNext) {
 				post('zjob_my_next', {}).then(function (res) {
-					if (res && res.success) { window.ZJOBMyNext.render(listEl, res.data); }
+					if (!res || !res.success || turn !== asked) { return; }
+					chipCount(root, 'next', window.ZJOBMyNext.count(res.data));
+					window.ZJOBMyNext.render(listEl, res.data);
 				}).catch(function () { /* quiet: the next refresh tries again */ });
 			}
 			return;
 		}
-		post('zjob_list', { bucket: currentFilter(root) }).then(function (res) {
-			if (res && res.success) {
-				renderList(root, (res.data && res.data.jobs) || []);
-				updatePendingBadge(root, res.data ? res.data.pending_close_count : 0);
-			}
+		post('zjob_list', wantedList(root, currentFilter(root))).then(function (res) {
+			if (res && res.success && turn === asked) { drawList(root, res.data); }
 		}).catch(function () { /* quiet: the next refresh tries again */ });
 	}
 
@@ -248,36 +288,21 @@
 		return a ? (a.getAttribute('data-bucket') || 'present') : 'present';
 	}
 
+	function hasChip(root, bucket) { return !!root.querySelector('.zjob-chip[data-bucket="' + bucket + '"]'); }
+
+	function pickChip(root, bucket) {
+		root.querySelectorAll('.zjob-chip').forEach(function (c) { c.classList.toggle('is-active', c.getAttribute('data-bucket') === bucket); });
+	}
+
 	function setFilter(root, chip) {
-		root.querySelectorAll('.zjob-chip').forEach(function (c) { c.classList.remove('is-active'); });
-		chip.classList.add('is-active');
-		loadList(root, chip.getAttribute('data-bucket') || 'present');
+		var bucket = chip.getAttribute('data-bucket') || 'present';
+		pickChip(root, bucket);
+		loadList(root, bucket);
 	}
 
-	/* ---- list ------------------------------------------------------------ */
-	function loadList(root, bucket) {
-		var listEl = root.querySelector('#zjob-list');
-		if (!listEl) { return; }
-		if (bucket === 'next') {
-			if (window.ZJOBMyNext) { window.ZJOBMyNext.load(listEl, post); }
-			return;
-		}
-		listEl.innerHTML = '<div class="zjob-empty zjob-loading">Loading&hellip;</div>';
-		post('zjob_list', { bucket: bucket || 'present' }).then(function (res) {
-			if (!res || !res.success) {
-				listEl.innerHTML = '<div class="zjob-empty">Could not load jobs.</div>';
-				return;
-			}
-			renderList(root, (res.data && res.data.jobs) || []);
-			updatePendingBadge(root, res.data ? res.data.pending_close_count : 0);
-		}).catch(function () {
-			listEl.innerHTML = '<div class="zjob-empty">Could not load jobs.</div>';
-		});
-	}
-
-	/* "Pending my close" count badge on the Present tab (server-authoritative). */
-	function updatePendingBadge(root, count) {
-		var chip = root.querySelector('.zjob-chip[data-bucket="present"]');
+	/* A number on a chip: the steps waiting (My next), the jobs waiting for this person to close them (Present). */
+	function chipCount(root, bucket, count) {
+		var chip = root.querySelector('.zjob-chip[data-bucket="' + bucket + '"]');
 		if (!chip) { return; }
 		count = parseInt(count, 10) || 0;
 		var b = chip.querySelector('.zjob-chip-count');
@@ -289,17 +314,116 @@
 		}
 	}
 
+	/* ---- one Project's jobs ----------------------------------------------- */
+	var wanted = ''; // a Project asked for before this widget was on the page
+
+	function focused(root) { return root.getAttribute('data-project') || ''; }
+
+	/* Show one Project's jobs ('' for all jobs again). Its id is text. */
+	function focusProject(root, id) {
+		wanted = '';
+		if (id) { root.setAttribute('data-project', id); } else { root.removeAttribute('data-project'); }
+		switchTab(root, 'list');
+		if (currentFilter(root) === 'next') { pickChip(root, 'present'); } // a Project's jobs are a list of jobs, and so is what comes after them
+		loadList(root, currentFilter(root));
+	}
+
+	/* The line over the list: which Project's jobs these are, or whose. The chips do nothing to one Project's jobs, so they are away. */
+	function drawAbove(root, data) {
+		var one = focused(root), box = root.querySelector('#zjob-focus'), whose = root.querySelector('#zjob-scope'), chips = root.querySelector('.zjob-w-filters');
+		if (chips) { chips.hidden = !!one; }
+		if (box) {
+			var p = (data && data.project) || null;
+			var name = p ? [p.code, p.name].filter(Boolean).join(' \u00b7 ') : '';
+			box.hidden = !one;
+			box.querySelector('.zjob-focus-txt').textContent = word('showing', 'Showing the jobs of %s', name || word('aProject', 'one project'));
+		}
+		if (whose) {
+			whose.textContent = (!one && data && data.scope) || '';
+			whose.hidden = !whose.textContent;
+		}
+	}
+
+	document.addEventListener('zdz_app_launch', function (e) {
+		var d = (e && e.detail) || {}, id = String((d.options || {}).project_id || '');
+		if (d.appId !== 'jobs' || !id) { return; }
+		var root = document.getElementById('zjob-widget');
+		if (root && !hasChip(root, 'present')) { return; } // My next alone (Privacy View): no list of jobs here
+		if (!root || !root.dataset.tsjInited) { wanted = id; initWidget(); return; } // shown as the widget starts
+		focusProject(root, id);
+	});
+
+	/* ---- list ------------------------------------------------------------ */
+	var asked = 0; // the list asked for last: an answer to an earlier one is not drawn over it
+
+	function wantedList(root, bucket) { return focused(root) ? { project_id: focused(root) } : { bucket: bucket || 'present' }; }
+
+	/* ready: the same list, asked for already. */
+	function loadList(root, bucket, ready) {
+		var listEl = root.querySelector('#zjob-list');
+		if (!listEl) { return; }
+		if (bucket === 'next' && !focused(root)) { loadNext(root, false); return; }
+		var turn = ++asked;
+		drawAbove(root, null);
+		listEl.innerHTML = '<div class="zjob-empty zjob-loading">Loading&hellip;</div>';
+		(ready || post('zjob_list', wantedList(root, bucket))).then(function (res) {
+			if (turn !== asked) { return; }
+			if (!res || !res.success) {
+				listEl.innerHTML = '<div class="zjob-empty">Could not load jobs.</div>';
+				return;
+			}
+			drawList(root, res.data);
+		}).catch(function () {
+			if (turn === asked) { listEl.innerHTML = '<div class="zjob-empty">Could not load jobs.</div>'; }
+		});
+	}
+
+	function drawList(root, data) {
+		drawAbove(root, data);
+		renderList(root, (data && data.jobs) || []);
+		chipCount(root, 'present', data ? data.pending_close_count : 0);
+	}
+
+	/* My next. `first`: the widget has just opened, so with nothing waiting it goes on to Present, asked for at the same
+	   time so that nobody waits for one answer after the other. */
+	function loadNext(root, first) {
+		var listEl = root.querySelector('#zjob-list');
+		if (!listEl || !window.ZJOBMyNext) { return; }
+		var turn = ++asked;
+		var present = first && hasChip(root, 'present') ? post('zjob_list', { bucket: 'present' }) : null;
+		if (present) {
+			present.then(function (res) { if (res && res.success && res.data) { chipCount(root, 'present', res.data.pending_close_count); } }).catch(function () { /* said when the list is drawn */ });
+		}
+		drawAbove(root, null);
+		window.ZJOBMyNext.load(listEl, post, function (data) {
+			var n = window.ZJOBMyNext.count(data);
+			chipCount(root, 'next', n);
+			if (turn !== asked) { return false; }
+			if (present && !n) { pickChip(root, 'present'); loadList(root, 'present', present); return false; }
+			return true;
+		});
+	}
+
+	/* The day of a moment, as a count of days, on the clock its hour is shown in (fmtWhen): the job's, else this phone's. */
+	function dayNo(d, tz) {
+		var p = { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
+		if (tz) {
+			try {
+				new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(d)
+					.forEach(function (x) { if (x.type in p) { p[x.type] = +x.value; } });
+			} catch (e) { /* a zone this browser does not know: the phone's day */ }
+		}
+		return Date.UTC(p.year, p.month - 1, p.day) / 86400000;
+	}
 	/* Worker inbox: which day-bucket a job belongs to. */
 	function jobDayGroup(r) {
-		if (r.status === 'done' || r.status === 'cancelled') { return { o: 9, key: 'done', label: 'Completed' }; }
+		if (r.status === 'cancelled') { return { o: 10, key: 'cancelled', label: word('cancelled', 'Cancelled') }; } // work that is off is not work that is done
+		if (r.status === 'done') { return { o: 9, key: 'done', label: 'Completed' }; }
 		if (r.status === 'pending_close') { return { o: 5, key: 'closeout', label: 'Awaiting close-out' }; }
 		var scheduled = parseInt(r.scheduled_appt_id || 0, 10) > 0 && r.scheduled_start_utc;
 		var d = scheduled ? parseUtc(r.scheduled_start_utc) : null;
 		if (!d) { return { o: 8, key: 'unsched', label: 'Not scheduled' }; }
-		var now = new Date();
-		var t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-		var jd = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-		var diff = Math.round((jd - t0) / 86400000);
+		var diff = dayNo(d, r.scheduled_tz) - dayNo(new Date(), r.scheduled_tz);
 		if (diff < 0) { return { o: 0, key: 'overdue', label: 'Overdue' }; }
 		if (diff === 0) { return { o: 1, key: 'today', label: 'Today' }; }
 		if (diff === 1) { return { o: 2, key: 'tomorrow', label: 'Tomorrow' }; }
@@ -315,7 +439,7 @@
 		var listEl = root.querySelector('#zjob-list');
 		if (!listEl) { return; }
 		if (!rows.length) {
-			listEl.innerHTML = '<div class="zjob-empty">Nothing here; you&rsquo;re all caught up</div>';
+			listEl.innerHTML = '<div class="zjob-empty">' + (focused(root) ? esc(word('noneHere', 'No jobs of this project that you can open.')) : 'Nothing here; you&rsquo;re all caught up') + '</div>';
 			return;
 		}
 		var isLead = root.getAttribute('data-is-lead') === '1';
@@ -378,7 +502,8 @@
 	/* The ETA chip a dispatcher/viewer sees on the card (on-the-way / running-late + when). */
 	function etaChipHtml(r) {
 		if (r.eta_status !== 'on_my_way' && r.eta_status !== 'running_late') { return ''; }
-		var when = fmtClock(r.eta_at);
+		if (r.status !== 'open' && r.status !== 'in_progress') { return ''; }   // they have been there
+		var when = fmtClock(r.eta_at, r.scheduled_tz || cfg().tz);
 		var late = (r.eta_status === 'running_late');
 		return '<div class="zjob-eta-chip ' + (late ? 'is-late' : 'is-otw') + '">' +
 			'<i data-lucide="' + (late ? 'clock' : 'navigation') + '"></i>' +
@@ -424,17 +549,17 @@
 	   never laundered into two_party. Shown only when the server says can_self_attest. */
 	function selfAttestBtn(id) {
 		return '<button class="zjob-mini zjob-mini-primary" data-act="attest" data-id="' + parseInt(id, 10) + '">' +
-			'<i data-lucide="user-check"></i><span>Close (solo attestation)</span></button>';
+			'<i data-lucide="user-check"></i><span>Close it myself</span></button>';
 	}
 
 	/* Inline attestation form: a REQUIRED written statement (the server rejects an
 	   empty reason). The copy makes clear this is a solo close, not a two-party sign-off. */
 	function attestForm(id) {
 		return '<div class="zjob-att-form" data-id="' + parseInt(id, 10) + '" hidden>' +
-				'<label class="zjob-att-label">No second person is available to sign off. Record that you completed this job. A written statement is required; this is logged as a solo (single-party) attestation, not a two-party close.</label>' +
-				'<textarea class="zjob-att-reason" rows="2" placeholder="I completed this job on site. (required)"></textarea>' +
+				'<label class="zjob-att-label">Nobody else is here to sign off. Write one line that says the work is done. It is kept with the job as your own word, not as a sign-off by two.</label>' +
+				'<textarea class="zjob-att-reason" rows="2" placeholder="For example: finished on site, the customer has seen it."></textarea>' +
 				'<div class="zjob-att-row">' +
-					'<button class="zjob-mini zjob-mini-primary" data-act="attest-save" data-id="' + parseInt(id, 10) + '"><i data-lucide="check"></i><span>Attest &amp; close</span></button>' +
+					'<button class="zjob-mini zjob-mini-primary" data-act="attest-save" data-id="' + parseInt(id, 10) + '"><i data-lucide="check"></i><span>Close the job</span></button>' +
 					'<button class="zjob-mini" data-act="attest-cancel" data-id="' + parseInt(id, 10) + '"><span>Cancel</span></button>' +
 				'</div>' +
 				'<span class="zjob-att-msg" aria-live="polite"></span>' +
@@ -457,8 +582,9 @@
 		var badge = '<span class="zjob-fp-badge ' + (verified ? 'is-ok' : 'is-warn') + '">' +
 			'<i data-lucide="' + (verified ? 'map-pin' : 'map-pin-off') + '"></i>' +
 			(verified ? 'Location verified' : 'Location unverified') + '</span>';
-		var label = (r.status === 'done') ? 'Finish photos' : ('Submitted' + (when ? ' &middot; ' + esc(when) : ''));
-		var head = '<div class="zjob-fp-head"><i data-lucide="camera"></i><span>' + label + '</span>' + badge + '</div>';
+		var none = r.no_photo ? '<span class="zjob-fp-badge is-warn"><i data-lucide="camera-off"></i>' + esc((cfg().words || {}).noPhoto || 'Finished without a photo') + '</span>' : '';
+		var label = (r.status === 'done') ? (r.no_photo ? 'Finish' : 'Finish photos') : ('Submitted' + (when ? ' &middot; ' + esc(when) : ''));
+		var head = '<div class="zjob-fp-head"><i data-lucide="camera"></i><span>' + label + '</span>' + none + badge + '</div>';
 		var strip = thumbs ? '<div class="zjob-fp-strip">' + thumbs + '</div>' : '';
 		var note = '';
 		if (r.status === 'pending_close') {
@@ -466,31 +592,75 @@
 			var flag = af ? ' <span class="zjob-sla-flag is-' + af.cls + '">' + esc(af.label) + '</span>' : '';
 			var extc = parseInt(r.close_extended_count, 10) || 0;
 			var ext = extc > 0 ? ' <span class="zjob-ext-badge">Extended ' + extc + '&times;</span>' : '';
-			note = '<div class="zjob-fp-note">Awaiting originator close-out.' + flag + ext + '</div>';
+			var alone = r.can_self_attest === true || r.can_self_attest === 1 || r.can_self_attest === '1'; // nobody else is there to close it
+			note = '<div class="zjob-fp-note">' + (alone ? 'Finished. Close it when nothing is left to do.' : 'Awaiting originator close-out.') + flag + ext + '</div>';
 		} else if (r.status === 'done' && r.closed_by_name) {
 			note = '<div class="zjob-fp-note">Closed out by ' + esc(r.closed_by_name) + '.</div>';
 		}
 		return '<div class="zjob-finish">' + head + strip + note + '</div>';
 	}
 
-	/* The (initially hidden) date/time editor for a job. isReschedule => a Clear
-	   button is offered. data-cur carries the current time as a datetime-local
+	/* The (initially hidden) date/time editor for a job. isReschedule and canClear =>
+	   a Clear button is offered (the visit booked for a whole project is taken off in
+	   the Schedule). data-cur carries the current time as a datetime-local
 	   value so the picker opens on it. */
-	function schedForm(id, curLocal, isReschedule) {
+	function schedForm(id, curLocal, isReschedule, canClear) {
 		return '<div class="zjob-sched-form" data-id="' + parseInt(id, 10) + '" data-cur="' + esc(curLocal || '') + '" hidden>' +
 				'<input type="datetime-local" class="zjob-sched-input" aria-label="Job date and time" />' +
 				'<div class="zjob-sched-factions">' +
 					'<button class="zjob-mini zjob-mini-primary" data-act="sched-save" data-id="' + parseInt(id, 10) + '">' +
 						'<i data-lucide="check"></i><span>' + (isReschedule ? 'Save time' : 'Schedule') + '</span></button>' +
 					'<button class="zjob-mini" data-act="sched-cancel" data-id="' + parseInt(id, 10) + '"><span>Cancel</span></button>' +
-					(isReschedule ? '<button class="zjob-mini zjob-mini-ghost" data-act="sched-clear" data-id="' + parseInt(id, 10) + '"><i data-lucide="x"></i><span>Clear</span></button>' : '') +
+					(isReschedule && canClear ? '<button class="zjob-mini zjob-mini-ghost" data-act="sched-clear" data-id="' + parseInt(id, 10) + '"><i data-lucide="x"></i><span>Clear</span></button>' : '') +
 				'</div>' +
 			'</div>';
 	}
 
-	/* The schedule block: a "when" chip once scheduled, plus (for managers) the
-	   set-time / reschedule control. Workers never receive unscheduled rows, so
-	   the unscheduled branch only ever shows to admins/supervisors. */
+	/* Somebody else set this job's time: whoever does the job asks for another one, with the time they would like and a word
+	   why. It stays until somebody in charge says yes (ZJOB_Set_Time; the Schedule keeps the ask and shows it, too). */
+	function askForm(id, curLocal) {
+		id = parseInt(id, 10);
+		return '<div class="zjob-sched-form zjob-ask-form" data-id="' + id + '" data-cur="' + esc(curLocal || '') + '" hidden>' +
+				'<input type="datetime-local" class="zjob-sched-input" aria-label="' + esc(word('askTime', 'The time you would like')) + '" />' +
+				'<input type="text" class="zjob-sched-input zjob-ask-why" maxlength="300" placeholder="' + esc(word('askWhy', 'Why (optional)')) + '" aria-label="' + esc(word('askWhy', 'Why (optional)')) + '" />' +
+				'<p class="zjob-ask-err" role="alert" hidden></p>' +
+				'<div class="zjob-sched-factions">' +
+					'<button class="zjob-mini zjob-mini-primary" data-act="ask-send" data-id="' + id + '"><i data-lucide="send"></i><span>' + esc(word('ask', 'Ask')) + '</span></button>' +
+					'<button class="zjob-mini" data-act="sched-cancel" data-id="' + id + '"><span>' + esc(word('cancel', 'Cancel')) + '</span></button>' +
+				'</div>' +
+			'</div>';
+	}
+
+	/* The open ask: their own, with "Take it back", or one this person may answer, with Yes and No. */
+	function askHtml(r) {
+		var a = r.ask && typeof r.ask === 'object' ? r.ask : null;
+		if (!a) { return ''; }
+		var off = a.kind === 'cancel', was = (a.was && a.was.label) || '', want = (a.wants && a.wants.label) || '', who = a.who || word('somebody', 'Somebody');
+		var data = ' data-id="' + parseInt(r.id, 10) + '" data-ask="' + parseInt(a.id, 10) + '"';
+		var why = esc(word('askNoWhy', 'Why not (optional)'));
+		var head = a.mine ? (off ? word('youAskOff', 'You asked to have this taken off the calendar') : word('youAsk', 'You asked for %s', want))
+			: (off ? word('asksOff', '%s asks to have this taken off the calendar', who) : words('asks', '%1$s asks for %2$s', who, want));
+		var sub = a.mine ? word('askStays', 'Until somebody says yes, it stays at %s.', was) : (off ? was : word('askInstead', 'Instead of %s', was));
+		return '<div class="zjob-ask' + (a.can_answer ? ' is-yours' : '') + '"' + data + '>' +
+				'<p class="zjob-ask-head">' + esc(head) + '</p>' +
+				'<p>' + esc(sub) + '</p>' +
+				(a.note && !a.mine ? '<p class="zjob-ask-word">\u201c' + esc(a.note) + '\u201d</p>' : '') +
+				'<p class="zjob-ask-err" role="alert" hidden></p>' +
+				(a.can_answer ? '<div class="zjob-sched-factions zjob-ask-yesno">' +
+						'<button class="zjob-mini zjob-mini-primary" data-act="ask-yes"' + data + '><i data-lucide="check"></i><span>' + esc(word('yes', 'Yes')) + '</span></button>' +
+						'<button class="zjob-mini" data-act="ask-no"' + data + '><i data-lucide="x"></i><span>' + esc(word('no', 'No')) + '</span></button>' +
+					'</div>' +
+					'<div class="zjob-ask-no" hidden>' +
+						'<input type="text" class="zjob-sched-input" maxlength="300" placeholder="' + why + '" aria-label="' + why + '" />' +
+						'<button class="zjob-mini zjob-mini-primary" data-act="ask-no-go"' + data + '><span>' + esc(word('sayNo', 'Say no')) + '</span></button>' +
+						'<button class="zjob-mini" data-act="ask-no-back"' + data + '><span>' + esc(word('back', 'Back')) + '</span></button>' +
+					'</div>' : '') +
+				(a.mine ? '<div class="zjob-sched-factions"><button class="zjob-mini" data-act="ask-back"' + data + '><i data-lucide="undo-2"></i><span>' + esc(word('askBack', 'Take it back')) + '</span></button></div>' : '') +
+			'</div>';
+	}
+
+	/* The schedule block: a "when" chip once scheduled, and whose the time is: Edit for whoever may set it, "Ask for another
+	   time" for whoever does the job when somebody else did. The server says which (can_schedule, asks). */
 	function schedHtml(r, canSchedule) {
 		var scheduled = parseInt(r.scheduled_appt_id || 0, 10) > 0 && r.scheduled_start_utc;
 		if (scheduled) {
@@ -503,7 +673,9 @@
 					(flag ? '<span class="zjob-sched-flag is-' + flag.cls + '">' + esc(flag.label) + '</span>' : '') +
 					(canSchedule ? '<button class="zjob-sched-edit" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="pencil"></i>Edit</button>' : '') +
 				'</div>';
-			return head + (canSchedule ? schedForm(r.id, cur, true) : '');
+			var theirs = !canSchedule && r.asks && !r.ask ? '<div class="zjob-sched-by"><span>' + esc(r.time_set || '') + '</span>' +
+				'<button class="zjob-sched-edit is-set-time" data-act="sched-edit" data-id="' + parseInt(r.id, 10) + '"><i data-lucide="calendar-clock"></i>' + esc(word('askTitle', 'Ask for another time')) + '</button></div>' : '';
+			return head + theirs + askHtml(r) + (canSchedule ? schedForm(r.id, cur, true, !r.time_of_project) : '') + (theirs ? askForm(r.id, cur) : '');
 		}
 		if (canSchedule) {
 			return '<div class="zjob-sched">' +
@@ -528,10 +700,16 @@
 			? '<div class="zjob-card-who">' + who.join('<span class="zjob-dot">&middot;</span>') + '</div>'
 			: '<div class="zjob-card-who"><span class="zjob-muted">No customer</span></div>';
 
+		// What the job heard before its visit: the shop is done, the stage its lead is in.
+		var heard = [r.ready ? ['package-check', r.ready, ''] : null, r.stage && r.stage.says ? ['signpost', r.stage.says, r.stage.stage] : null].filter(Boolean).map(function (x) {
+			return '<span class="zjob-heard-one"' + (x[2] && x[2] !== x[1] ? ' title="' + esc(x[2]) + '"' : '') + '><i data-lucide="' + x[0] + '"></i>' + esc(x[1]) + '</span>';
+		}).join('');
+		var heardRow = heard ? '<div class="zjob-heard">' + heard + '</div>' : '';
+
 		// Tappable address -> native maps (directions).
 		var addrRow = '';
 		if (r.customer_address) {
-			addrRow = '<a class="zjob-tap" href="' + esc(mapsHref(r.customer_address)) + '" target="_blank" rel="noopener" data-tap="map">' +
+			addrRow = '<a class="zjob-tap" href="' + esc(mapsHref(r.customer_address, r.map)) + '" target="_blank" rel="noopener" data-tap="map">' +
 				'<i data-lucide="map-pin"></i>' +
 				'<span class="zjob-tap-txt">' + esc(r.customer_address) + '</span>' +
 				'<i class="zjob-tap-go" data-lucide="corner-up-right"></i>' +
@@ -548,15 +726,17 @@
 				'</a>';
 		}
 
-		// Site / access notes callout (what the worker needs to get on site).
-		var accessRow = r.access_notes
-			? '<div class="zjob-access"><i data-lucide="key-round"></i><span>' + esc(r.access_notes) + '</span></div>'
+		// Site / access notes callout (what the worker needs to get on site). A code in them reads "[gate code sealed]"; the
+		// platform's Show code buttons open it for whoever may, on the day.
+		var codes = window.ZDZSealed ? window.ZDZSealed.buttons(r.sealed) : '';
+		var accessRow = r.access_notes || codes
+			? '<div class="zjob-access"><i data-lucide="key-round"></i><div>' + esc(r.access_notes || word('codeKept', 'A code for this job is kept sealed.')) + codes + '</div></div>'
 			: '';
 
 		// Component meta.
 		var meta = [];
 		if (r.brand) { meta.push(esc(r.brand)); }
-		if (r.qty)   { meta.push('&times;' + parseInt(r.qty, 10)); }
+		if (r.qty)   { meta.push('&times;' + esc(typed(r.qty))); }
 		if (r.source_ref) { meta.push(esc(r.source_ref)); }
 		var metaRow = meta.length
 			? '<div class="zjob-item-meta">' + meta.join('<span class="zjob-dot">&middot;</span>') + '</div>'
@@ -569,7 +749,7 @@
 			: '';
 		var people = '<div class="zjob-item-people">' +
 				'<span title="Doing it"><i data-lucide="user"></i>' + (mine ? 'You' : esc(r.assignee_name)) + '</span>' +
-				'<span title="Handed off by"><i data-lucide="user-plus"></i>' + esc(r.creator_name) + '</span>' +
+				(r.creator_name ? '<span title="Handed off by"><i data-lucide="user-plus"></i>' + esc(r.creator_name) + '</span>' : '') +
 				nut +
 			'</div>';
 
@@ -619,6 +799,7 @@
 				'</div>' +
 				whoLine +
 				schedHtml(r, canSchedule) +
+				heardRow +
 				etaChip +
 				addrRow +
 				phoneRow +
@@ -627,6 +808,7 @@
 				people +
 				notes +
 				finish +
+				(window.ZJOBPhotos ? window.ZJOBPhotos.jobButtons(r) : '') +
 				actionsRow +
 				extForm +
 				attForm +
@@ -638,6 +820,7 @@
 		var id  = el.getAttribute('data-id');
 		if (act === 'status')       { return doStatus(root, el, id); }
 		if (act === 'clear-tests')  { return clearTests(root, el); }
+		if (act === 'all-jobs')     { return focusProject(root, ''); }
 		if (act === 'complete')     { return openComplete(root, id); }
 		if (act === 'eta')          { return doEta(root, el, id); }
 		if (act === 'close')        { return doClose(root, el, id); }
@@ -651,6 +834,9 @@
 		if (act === 'sched-cancel') { return schedEdit(root, id, false); }
 		if (act === 'sched-save')   { return schedSave(root, el, id); }
 		if (act === 'sched-clear')  { return schedClear(root, el, id); }
+		if (act === 'ask-send')     { return askSend(root, el, id); }
+		if (act === 'ask-no' || act === 'ask-no-back') { return askNo(el, act === 'ask-no'); }
+		if (act === 'ask-back' || act === 'ask-yes' || act === 'ask-no-go') { return askSay(root, el, id, act); }
 	}
 
 	/* Worker inbox: post an ETA signal (on_my_way / running_late) then refresh. */
@@ -712,7 +898,7 @@
 		var reason = (form.querySelector('.zjob-att-reason') || {}).value || '';
 		var msg    = form.querySelector('.zjob-att-msg');
 		function say(t, kind) { if (msg) { msg.textContent = t; msg.className = 'zjob-att-msg' + (kind ? ' is-' + kind : ''); } }
-		if (!String(reason).trim()) { say('A written attestation is required.', 'err'); return; }
+		if (!String(reason).trim()) { say('Write one line first.', 'err'); return; }
 		el.disabled = true;
 		say('Recording…', '');
 		post('zjob_self_attest_close', { id: id, reason: reason }).then(function (res) {
@@ -786,7 +972,7 @@
 			var n = res && res.success && res.data ? parseInt(res.data.count, 10) || 0 : 0;
 			if (!n) { el.disabled = false; window.alert('No test jobs to clear.'); return; }
 			var names = (res.data.names || []).join(', ');
-			if (!window.confirm('Clear ' + n + ' test job(s)? ' + names + '\nThey are cancelled and hidden, never deleted.')) { el.disabled = false; return; }
+			if (!window.confirm('Clear these test jobs (' + n + ')? ' + names + '\nThey are cancelled and hidden, never deleted.')) { el.disabled = false; return; }
 			return post('zjob_clear_test_jobs', {}).then(function () {
 				el.disabled = false;
 				loadList(root, currentFilter(root));
@@ -808,7 +994,39 @@
 		}
 	}
 
-	/* Save a job's time (admin only, server-enforced). */
+	/* An ask goes out, is taken back, or gets its answer. The server decides; a refusal stands where the person pressed. */
+	function timeAsk(root, box, data, done) {
+		var err = box.querySelector('.zjob-ask-err'), all = box.querySelectorAll('button');
+		var hold = function (yes) { Array.prototype.forEach.call(all, function (b) { b.disabled = yes; }); };
+		var fail = function (why) { hold(false); err.textContent = why; err.hidden = false; };
+		err.hidden = true;
+		hold(true);
+		post('zjob_time_ask', data).then(function (res) {
+			if (!res || !res.success) { fail(humanErr(res && res.data && res.data.message)); return; }
+			var K = window.ZDZ && window.ZDZ.ui;
+			if (K && K.toast) { K.toast(done, { kind: 'success' }); }
+			scheduleChanged(data.id);
+			loadList(root, currentFilter(root));
+		}).catch(function () { fail(word('askFailed', 'That was not sent. Try again.')); });
+	}
+	function askSend(root, el, id) {
+		var form = el.closest('.zjob-ask-form'), when = String(form.querySelector('.zjob-sched-input').value).trim();
+		if (!when) { flashRow(root, id, 'bad_time'); return; }
+		timeAsk(root, form, { id: id, op: 'ask', start_local: when, note: String(form.querySelector('.zjob-ask-why').value).trim() }, word('askSent', 'Sent. Until somebody says yes, the time stays as it is.'));
+	}
+	function askNo(el, on) {   // a word why, if they like; then it goes. "Back" has Yes and No again
+		var box = el.closest('.zjob-ask'), no = box.querySelector('.zjob-ask-no'), both = box.querySelector('.zjob-ask-yesno');
+		both.hidden = on;
+		no.hidden = !on;
+		try { (on ? no.querySelector('input') : both.querySelector('[data-act="ask-no"]')).focus(); } catch (e) { /* non-fatal */ }
+	}
+	function askSay(root, el, id, act) {
+		var box = el.closest('.zjob-ask'), op = { 'ask-back': 'back', 'ask-yes': 'yes', 'ask-no-go': 'no' }[act];
+		timeAsk(root, box, { id: id, op: op, ask_id: el.getAttribute('data-ask'), note: op === 'no' ? String(box.querySelector('.zjob-ask-no input').value).trim() : '' },
+			op === 'yes' ? word('askYesDone', 'Done. Whoever asked is told.') : (op === 'no' ? word('askNoDone', 'The time stays as it is. Whoever asked is told.') : word('askBackDone', 'Taken back. The time stays as it is.')));
+	}
+
+	/* Save a job's time (whoever may set it: ZJOB_Set_Time, on the server). */
 	function schedSave(root, el, id) {
 		var form  = root.querySelector('.zjob-sched-form[data-id="' + parseInt(id, 10) + '"]');
 		var input = form ? form.querySelector('.zjob-sched-input') : null;
@@ -831,7 +1049,7 @@
 
 	/* A job's appointment was made, moved or removed: an open Schedule reads its events again (zdz:schedule-changed). */
 	function scheduleChanged(id) {
-		try { document.dispatchEvent(new CustomEvent('zdz:schedule-changed', { detail: { app: 'jobs', id: parseInt(id, 10) } })); } catch (e) { /* an old engine: Schedule catches up on its own */ }
+		try { document.dispatchEvent(new CustomEvent('zdz:schedule-changed', { detail: { app: 'jobs', id: parseInt(id, 10) } })); } catch (e) { /* a browser without CustomEvent: Schedule catches up on its own */ }
 	}
 
 	/* Clear a job's schedule (delete the linked appointment). */
@@ -873,6 +1091,8 @@
 			var list = (res.data && res.data.assignees) || [];
 			sel.innerHTML = '<option value="">Select a specialist&hellip;</option>' +
 				list.map(function (a) { return '<option value="' + parseInt(a.id, 10) + '">' + esc(a.name) + '</option>'; }).join('');
+			sel._only = list.length === 1 && list[0].me ? String(parseInt(list[0].id, 10)) : ''; // one person runs everything: nothing to choose
+			if (sel._only) { sel.value = sel._only; }
 		}).catch(function () { sel.innerHTML = '<option value="">(could not load)</option>'; });
 	}
 
@@ -907,7 +1127,7 @@
 
 		var btn = root.querySelector('#zjob-create');
 		if (btn) { btn.disabled = true; }
-		setStatus(statusEl, 'Saving...', 'busy');
+		setStatus(statusEl, 'Saving…', 'busy');
 
 		post('zjob_create', payload).then(function (res) {
 			if (btn) { btn.disabled = false; }
@@ -915,9 +1135,8 @@
 				var d = res.data || {};
 				setStatus(statusEl, d.message || 'Job created.', 'ok');
 				resetForm(root);
-				switchTab(root, 'list');
-				resetFilterToPresent(root);
-				loadList(root, 'present');
+				pickChip(root, 'present');
+				focusProject(root, '');
 			} else {
 				setStatus(statusEl, humanErr(res && res.data && res.data.message), 'err');
 			}
@@ -927,19 +1146,12 @@
 		});
 	}
 
-	function resetFilterToPresent(root) {
-		var p = root.querySelector('.zjob-chip[data-bucket="present"]');
-		if (!p) { return; }
-		root.querySelectorAll('.zjob-chip').forEach(function (c) { c.classList.remove('is-active'); });
-		p.classList.add('is-active');
-	}
-
 	function resetForm(root) {
 		['zjob-customer', 'zjob-business', 'zjob-address', 'zjob-phone', 'zjob-access', 'zjob-brand', 'zjob-source', 'zjob-parent', 'zjob-notes'].forEach(function (id) {
 			var el = root.querySelector('#' + id); if (el) { el.value = ''; }
 		});
 		var q = root.querySelector('#zjob-qty'); if (q) { q.value = '1'; }
-		var a = root.querySelector('#zjob-assignee'); if (a) { a.value = ''; }
+		var a = root.querySelector('#zjob-assignee'); if (a) { a.value = a._only || ''; }
 		var c = root.querySelector('#zjob-component'); if (c) { c.selectedIndex = 0; }
 	}
 
@@ -954,7 +1166,7 @@
 		closeComplete();
 		cState = { root: root, jobId: jobId, photos: [], bestGps: null, busy: false, ov: null };
 
-		var minP = parseInt(cfg().minPhotos, 10) || 1;
+		var minP = minPhotos();
 		var ov = document.createElement('div');
 		ov.className = 'zjobc-overlay';
 		ov.innerHTML =
@@ -963,8 +1175,9 @@
 					'<span class="zjobc-title">Finish photos</span>' +
 					'<button class="zjobc-x" type="button" aria-label="Close">&times;</button>' +
 				'</div>' +
-				'<div class="zjobc-sub">Add at least ' + minP + ' photo' + (minP === 1 ? '' : 's') +
-					' taken on site. Your location is recorded with each photo to confirm you were there.</div>' +
+				'<div class="zjobc-sub">' + (minP ? 'Add at least ' + minP + ' photo' + (minP === 1 ? '' : 's') +
+					' taken on site. Your location is recorded with each photo to confirm you were there.'
+					: esc((cfg().words || {}).photoIfYouCan || 'Add a photo if one may be taken here. Without one, the job is marked as finished without a photo.')) + '</div>' +
 				'<div class="zjobc-body">' +
 					'<div class="zjobc-grid" id="zjobc-grid"></div>' +
 					'<button class="zjobc-add" type="button" id="zjobc-add"><i data-lucide="camera"></i><span>Add photo</span></button>' +
@@ -993,6 +1206,7 @@
 			if (f) { addPhoto(f); }
 		});
 		ov.querySelector('#zjobc-go').addEventListener('click', submitComplete);
+		refreshGo();
 		drawIcons();
 	}
 
@@ -1011,7 +1225,7 @@
 
 	function refreshGo() {
 		if (!cState || !cState.ov) { return; }
-		var minP = parseInt(cfg().minPhotos, 10) || 1;
+		var minP = minPhotos();
 		var go = cState.ov.querySelector('#zjobc-go');
 		if (go) { go.disabled = cState.busy || cState.photos.length < minP; }
 		var add = cState.ov.querySelector('#zjobc-add');
@@ -1065,7 +1279,7 @@
 				fd.append('gps_lng', String(fix.lng));
 				fd.append('gps_accuracy', String(Math.round(fix.accuracy)));
 			}
-			try { fd.append('captured_at', new Date().toISOString()); } catch (e) { /* non-fatal */ }
+			fd.append('captured_at', wallClock(new Date()));
 			return fetch(cfg().ajaxurl, {
 				method: 'POST', credentials: 'same-origin',
 				headers: { 'X-Requested-With': 'XMLHttpRequest' },
@@ -1114,10 +1328,22 @@
 
 	function submitComplete() {
 		if (!cState || cState.busy) { return; }
-		var minP = parseInt(cfg().minPhotos, 10) || 1;
+		var minP = minPhotos();
 		if (cState.photos.length < minP) { cStatus('Add at least ' + minP + ' photo' + (minP === 1 ? '' : 's') + '.', 'warn'); return; }
 		cState.busy = true;
 		refreshGo();
+		if (cState.photos.length || cState.bestGps) { sendComplete(); return; }
+		// No photo carries where they are, so it is asked for by itself.
+		var mine = cState;
+		cStatus('Getting your location\u2026', 'busy');
+		getFix().then(function (fix) {
+			if (cState !== mine) { return; }
+			cState.bestGps = fix;
+			sendComplete();
+		});
+	}
+
+	function sendComplete() {
 		cStatus('Completing\u2026', 'busy');
 
 		var mids = cState.photos.map(function (p) { return parseInt(p.media_id, 10); });

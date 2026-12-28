@@ -38,7 +38,7 @@
 .zdz-consent-row .zdz-btn{min-height:44px;white-space:nowrap}
 .zdz-consent-status{margin:0 0 var(--ref-space-2,8px);font-size:var(--ref-font-sm,15px);color:var(--sys-text-sec)}
 .zdz-consent-status:empty{margin:0}
-.zdz-consent-status.is-error{color:var(--sys-error,var(--sys-text))}
+.zdz-consent-status.is-error{color:var(--sys-tint-error-fg,#991B1B)}
 
 /* Settings -> Your app use. The person's own last 30 days, a plain table in the kit's sheet. */
 .zdz-usage-table{width:100%;border-collapse:collapse;font-size:var(--ref-font-sm,15px);color:var(--sys-text)}

@@ -15,7 +15,7 @@
  *   4 apply   {batch, picks[]}            4 at a time, only rows the person ticked and Territories proposed: under the
  *                                        billing view's per-document lock, refused if the estimate changed since the
  *                                        preview or Territories' rules did; the location line's code -> the new
- *                                        person's, the provenance line ("Submitted by: FROM") -> theirs, an "Edited by"
+ *                                        person's, the provenance line ("Prepared by: FROM") -> theirs, an "Edited by"
  *                                        line for whoever re-assigned it; the history first (ZEST_Billing_View::log),
  *                                        then the billing system, read back; this app's row kept in step
  *   5 finish  {batch}                     one notice per person per batch (ZDZ_Alert_Router), and zest_reassign_applied
@@ -68,7 +68,7 @@ class ZEST_Reassign {
 		if ( is_object( $router ) && method_exists( $router, 'register_type' ) ) {
 			$router->register_type( self::ALERT, array(
 				'label'            => __( 'Estimates assigned to you', 'zorderz' ),
-				'description'      => __( 'An admin re-assigned existing estimate stubs to you (one notice per batch, with their numbers).', 'zorderz' ),
+				'description'      => __( 'An admin re-assigned existing estimate stubs (estimates without prices yet) to you (one notice per batch, with their numbers).', 'zorderz' ),
 				'default_channels' => array( 'in_app', 'push' ),
 				'source_plugin'    => 'estimate-creator',
 				'category'         => 'sales',
@@ -84,7 +84,7 @@ class ZEST_Reassign {
 		$opt = function_exists( 'get_option' ) ? get_option( self::OPT_CODES, array() ) : array();
 		foreach ( is_array( $opt ) ? $opt : array() as $c ) {
 			$c = strtoupper( trim( (string) $c ) );
-			if ( preg_match( '/^[A-Z]{2,3}$/', $c ) ) {
+			if ( preg_match( '/^[A-Z]{2,4}$/', $c ) ) {
 				$out[] = $c;
 			}
 		}
@@ -185,6 +185,7 @@ class ZEST_Reassign {
 		$it['at']    = $at;
 		$it['base']  = ZEST_Line_Edits::base_hash( ZEST_Line_Edits::lines_from_doc( $doc ), $notes );
 		$it['zip']   = '' !== trim( (string) ( $doc['code'] ?? '' ) ) ? trim( (string) $doc['code'] ) : (string) ( $it['zip'] ?? '' );
+		$it['city']  = trim( (string) ( $doc['city'] ?? '' ) );
 		$it['ref']   = mb_substr( (string) ( $doc['po_number'] ?? '' ), 0, 120 );
 		$it['work']  = array_slice( $work, 0, 60 );
 		unset( $it['why'] );
@@ -204,7 +205,7 @@ class ZEST_Reassign {
 		}
 		$to_id  = (int) ( $r['user_id'] ?? 0 );
 		$ini    = strtoupper( trim( (string) ( $r['initials'] ?? '' ) ) );
-		$change = ! empty( $r['change'] ) && 'live' === ( $r['mode'] ?? '' ) && $to_id > 0 && $ini !== $it['from'] && preg_match( '/^[A-Z]{2,3}$/', $ini );
+		$change = ! empty( $r['change'] ) && 'live' === ( $r['mode'] ?? '' ) && $to_id > 0 && $ini !== $it['from'] && preg_match( '/^[A-Z]{2,4}$/', $ini );
 		$why    = (string) ( $r['why'] ?? '' );
 		if ( $change && (int) $holder( $ini ) !== $to_id ) {
 			$change = false;
@@ -287,6 +288,12 @@ class ZEST_Reassign {
 	}
 
 	/* ================================================================ the batch record */
+
+	/** One estimate as the billing system has it, or as changed here; null when only a copy of it can be read just now: many are handed over at once, and none from a copy. */
+	private static function billed( string $id ): ?array {
+		$doc = ZEST_Billing_Doc::read( 'estimate', $id );
+		return is_array( $doc ) && 'copy' !== ( $doc['_away'] ?? '' ) ? $doc : null;
+	}
 
 	private static function load( int $id ): ?array {
 		global $wpdb;
@@ -442,7 +449,7 @@ class ZEST_Reassign {
 				if ( $n++ >= self::READ_N ) {
 					break;
 				}
-				$doc               = ZEST_Billing_Doc::read( 'estimate', (string) $it['bid'] );
+				$doc               = self::billed( (string) $it['bid'] );
 				$b['items'][ $k ]  = self::snapshot( $it, is_array( $doc ) ? $doc : null, (array) ( $it['from_codes'] ?? array() ), array( __CLASS__, 'is_test' ), array( __CLASS__, 'holder' ) );
 			}
 			$left = count( array_filter( $b['items'], static function ( $x ) { return 'unread' === $x['state']; } ) );
@@ -486,7 +493,7 @@ class ZEST_Reassign {
 			$stubs = array();
 			foreach ( $b['items'] as $k => $it ) {
 				if ( 'eligible' === $it['state'] ) {
-					$stubs[] = array( 'ref' => (string) $k, 'zip' => (string) $it['zip'], 'reference' => (string) $it['ref'], 'lines' => (array) $it['work'], 'default_initials' => (string) $it['from'], 'test' => ! empty( $it['test'] ) );
+					$stubs[] = array( 'ref' => (string) $k, 'zip' => (string) $it['zip'], 'city' => (string) ( $it['city'] ?? '' ), 'reference' => (string) $it['ref'], 'lines' => (array) $it['work'], 'default_initials' => (string) $it['from'], 'test' => ! empty( $it['test'] ) );
 				}
 			}
 			$a = self::ask_territories( $stubs );
@@ -536,14 +543,33 @@ class ZEST_Reassign {
 		return array(
 			'batch' => $b['id'], 'state' => $b['state'], 'scope' => (string) ( $b['params']['scope'] ?? 'test' ), 'live_rules' => $live,
 			'summary' => ( 0 === $live && 'preview' === $b['state'] ) ? __( 'No rule is live in Territories yet: every rule is in shadow, so every stub keeps its code. Turn rules live in Territories, then preview again.', 'zorderz' ) : '',
-			'rows' => $rows, 'skipped' => $skip, 'created' => (string) $b['created_at'],
+			'rows' => $rows, 'skipped' => $skip, 'created' => function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( (string) $b['created_at'] ) : (string) $b['created_at'],
 		);
 	}
 
 	/* ================================================================ 4. apply */
 
+	/**
+	 * What a step that writes answers first to someone who is asked twice (ZEST_Access_Requests::asks_twice()): what the
+	 * step does, with nothing written. The same request with owner_sure=1 goes ahead. [] = go ahead. Public for the tests.
+	 */
+	public static function confirm_first( int $uid, string $what, bool $sure ): array {
+		if ( $sure || ! ZEST_Access_Requests::asks_twice( $uid ) ) {
+			return array();
+		}
+		return array( 'needs_confirm' => true, 'confirm_with' => 'owner_sure', 'message' => $what . ' ' . __( 'Nothing was changed. If this is what you mean, confirm it once more.', 'zorderz' ) );
+	}
+
+	private static function owner_sure( int $uid, string $what ): void {
+		$ask = self::confirm_first( $uid, $what, isset( $_POST['owner_sure'] ) && '1' === $_POST['owner_sure'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in self::gate() (ZEST_Access::guard()) by the caller
+		if ( $ask ) {
+			wp_send_json_error( $ask );
+		}
+	}
+
 	public static function ajax_apply(): void {
-		$uid   = self::gate();
+		$uid = self::gate();
+		self::owner_sure( $uid, __( 'This re-assigns the ticked estimates to the people Territories names: it writes their initials on the estimates in the billing system and here, and tells each person once.', 'zorderz' ) );
 		$b     = self::batch_for( $uid );
 		$picks = isset( $_POST['picks'] ) ? json_decode( wp_unslash( (string) $_POST['picks'] ), true ) : null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- JSON of keys, each checked against the batch; nonce verified in self::gate() (ZEST_Access::guard()) above
 		if ( ! is_array( $picks ) || ! $picks ) {
@@ -621,7 +647,7 @@ class ZEST_Reassign {
 			$b['items'][ $k ]['note']  = $why;
 			return array( 'ok' => false, 'num' => $b['items'][ $k ]['num'], 'why' => $why );
 		};
-		$doc = ZEST_Billing_Doc::read( 'estimate', (string) $it['bid'] );
+		$doc = self::billed( (string) $it['bid'] );
 		if ( ! is_array( $doc ) ) {
 			return $fail( __( 'the billing system could not be read just now; nothing was written', 'zorderz' ) );
 		}
@@ -677,7 +703,7 @@ class ZEST_Reassign {
 			unset( $b['items'][ $k ]['before'], $b['items'][ $k ]['after'] );
 			return $fail( __( 'the billing system did not accept the change; nothing was written', 'zorderz' ) );
 		}
-		$saved = ZEST_Billing_Doc::read( 'estimate', (string) $it['bid'] );
+		$saved = self::billed( (string) $it['bid'] );
 		$saved = is_array( $saved ) ? $saved : array( 'lines' => $lines, 'notes' => $new_notes );
 		ZEST_Billing_View::mark( $hb, 'saved', true );
 		if ( $row ) {
@@ -739,7 +765,7 @@ class ZEST_Reassign {
 		if ( 'writing' !== ( $it['state'] ?? '' ) ) {
 			return $it;
 		}
-		$doc = ZEST_Billing_Doc::read( 'estimate', (string) $it['bid'] );
+		$doc = self::billed( (string) $it['bid'] );
 		if ( ! is_array( $doc ) ) {
 			return $it;
 		}
@@ -810,7 +836,7 @@ class ZEST_Reassign {
 		}
 		$u = get_userdata( (int) $b['created_by'] );
 		return array(
-			'batch' => $b['id'], 'state' => $b['state'], 'counts' => $count, 'rows' => $list, 'notices' => $b['notices'], 'created' => (string) $b['created_at'],
+			'batch' => $b['id'], 'state' => $b['state'], 'counts' => $count, 'rows' => $list, 'notices' => $b['notices'], 'created' => function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( (string) $b['created_at'] ) : (string) $b['created_at'],
 			'by' => $u ? (string) $u->display_name : '', 'stuck' => 'applying' === $b['state'] && self::quiet( $b ),
 		);
 	}
@@ -839,6 +865,7 @@ class ZEST_Reassign {
 	 */
 	public static function ajax_undo(): void {
 		$uid = self::gate();
+		self::owner_sure( $uid, __( 'This undoes a batch of re-assigned estimates: it writes the earlier salesperson back on each one, in the billing system and here.', 'zorderz' ) );
 		$b   = self::batch_for( $uid, false );
 		if ( ! in_array( $b['state'], array( 'applied', 'partly_undone' ), true ) ) {
 			wp_send_json_error( array( 'message' => 'applying' === $b['state'] ? __( 'This batch is still being written. Wait for it to finish.', 'zorderz' ) : __( 'There is nothing in this batch to undo.', 'zorderz' ) ) );
@@ -899,7 +926,7 @@ class ZEST_Reassign {
 			return array( 'ok' => false, 'num' => $it['num'], 'why' => __( 'someone is saving it right now; try Undo again in a moment', 'zorderz' ) );
 		}
 		try {
-			$doc = ZEST_Billing_Doc::read( 'estimate', (string) $it['bid'] );
+			$doc = self::billed( (string) $it['bid'] );
 			if ( ! is_array( $doc ) ) {
 				return array( 'ok' => false, 'num' => $it['num'], 'why' => __( 'the billing system could not be read just now; try Undo again', 'zorderz' ) );
 			}

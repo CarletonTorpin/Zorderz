@@ -1,5 +1,5 @@
 /**
- * Zorderz Scheduler — Connected Calendars card styles (v1.6.0).
+ * Zorderz Scheduler — Connected Calendars card styles.
  * Loaded only when the feature is enabled for a write-capable user.
  * Follows widget.css conventions: sys-* custom properties with fallbacks,
  * 44px+ touch targets, light/dark safe.
@@ -44,7 +44,7 @@
 	flex: none;
 }
 
-.zsch-conncal-provider--google { background: #ea4335; }
+.zsch-conncal-provider--google { background: #c5221f; }
 .zsch-conncal-provider--microsoft { background: #0078d4; }
 
 .zsch-conncal-label {
@@ -63,13 +63,13 @@
 }
 
 .zsch-conncal-chip.is-ok {
-	background: rgba(16, 185, 129, 0.15);
-	color: #059669;
+	background: var(--sys-tint-success-bg, rgba(16, 185, 129, 0.15));
+	color: var(--sys-tint-success-fg, #065f46);
 }
 
 .zsch-conncal-chip.is-warn {
-	background: rgba(245, 158, 11, 0.18);
-	color: #b45309;
+	background: var(--sys-tint-warning-bg, rgba(245, 158, 11, 0.18));
+	color: var(--sys-tint-warning-fg, #92400e);
 }
 
 .zsch-conncal-actions {
@@ -85,7 +85,7 @@
 }
 
 .zsch-conncal-mini.is-danger {
-	color: #b91c1c;
+	color: var(--sys-tint-error-fg, #991B1B);
 	border-color: rgba(185, 28, 28, 0.4);
 }
 
@@ -135,6 +135,50 @@
 .zsch-conncal-ftr {
 	flex-wrap: wrap;
 	gap: 8px;
+}
+
+/* My appointments in my own calendar. */
+.zsch-conncal-wb {
+	border: 1px solid var(--sys-border, rgba(100, 116, 139, 0.25));
+	border-radius: 10px;
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.zsch-conncal-wb-h {
+	margin: 0;
+	font-size: 14px;
+	color: var(--sys-text, inherit);
+}
+
+.zsch-conncal-wb-lab {
+	font-size: 12px;
+	font-weight: 600;
+	margin-top: 4px;
+	color: var(--sys-text-dim, #64748b);
+}
+
+.zsch-conncal-wb-sel {
+	width: 100%;
+	min-width: 0;
+	min-height: 44px; /* touch target */
+	padding: 8px 10px;
+	font-size: 16px; /* below this a phone zooms into the box */
+	border: 1px solid var(--sys-border, rgba(100, 116, 139, 0.25));
+	border-radius: 8px;
+	background: var(--sys-bg, transparent);
+	color: var(--sys-text, inherit);
+}
+
+.zsch-conncal-wb .zsch-conncal-mini {
+	align-self: flex-start;
+	max-width: 100%;
+	min-height: 44px;
+	white-space: normal;
+	text-align: left;
+	overflow-wrap: anywhere;
 }
 
 @media (max-width: 480px) {

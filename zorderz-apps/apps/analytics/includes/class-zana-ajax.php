@@ -16,6 +16,9 @@
  * (ZANA_Pseudonym_Route::swap). The chat is the one this request checked and answered from, never an id the request
  * merely sent.
  *
+ * An account whose chat is totals only (ZANA_Agg_Lane) is answered by Charts' door for that level, here and nowhere else.
+ * Its reply is masked by the kernel's output filter alone, in one pass that keeps the figures the lane names.
+ *
  * Anyone else gets the plain JSON.
  *
  * @package Zorderz\Analytics
@@ -64,8 +67,15 @@ class ZANA_Ajax {
 	public static function ajax_send_message(): void {
 		$uid     = self::gate();
 		$message = isset( $_POST['message'] ) && is_scalar( $_POST['message'] ) ? sanitize_textarea_field( wp_unslash( $_POST['message'] ) ) : '';   // phpcs:ignore WordPress.Security.NonceVerification
-		$r       = ZANA_Chat::send( $uid, self::post_int( 'session_id' ), (string) $message );
-		$sid     = (int) ( $r['session_id'] ?? 0 );
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::active( $uid ) ) {
+			$r = ZANA_Agg_Lane::send( $uid, self::post_int( 'session_id' ), (string) $message, ! empty( $_FILES ) );   // phpcs:ignore WordPress.Security.NonceVerification -- gate() checked it; a file is never opened, only refused
+		} else {
+			$r = ZANA_Chat::send( $uid, self::post_int( 'session_id' ), (string) $message );
+		}
+		if ( empty( $r['ok'] ) ) {
+			$r['message'] = (string) ( $r['error'] ?? '' );   // the reason, where the page reads it
+		}
+		$sid = (int) ( $r['session_id'] ?? 0 );
 		self::reply( array( 'success' => ! empty( $r['ok'] ), 'data' => $r ), ZANA_Chat::owns_session( $uid, $sid ) ? $sid : 0 );
 	}
 
@@ -75,12 +85,16 @@ class ZANA_Ajax {
 		if ( ! ZANA_Chat::owns_session( $uid, $sid ) ) {
 			self::reply( array( 'success' => false, 'data' => array( 'message' => __( 'No such conversation.', 'zorderz' ) ) ) );
 		}
-		self::reply( array( 'success' => true, 'data' => array( 'session_id' => $sid, 'messages' => ZANA_Chat::session_messages( $sid, $uid ) ) ), $sid );
+		$messages = ZANA_Chat::session_messages( $sid, $uid );
+		if ( class_exists( 'ZANA_Agg_Lane' ) ) {
+			ZANA_Agg_Lane::carry_session( $sid, $uid, $messages, 'zana_load_session' );   // its totals answers keep their figures (none for any other account)
+		}
+		self::reply( array( 'success' => true, 'data' => array( 'session_id' => $sid, 'messages' => $messages ) ), $sid );
 	}
 
 	public static function ajax_list_sessions(): void {
 		$uid = self::gate();
-		self::reply( array( 'success' => true, 'data' => array( 'sessions' => ZANA_Chat::sessions( $uid ) ) ) );
+		self::reply( array( 'success' => true, 'data' => ZANA_Chat_List::page( $uid ) ) );
 	}
 
 	public static function ajax_cancel_pending_action(): void {
@@ -108,6 +122,9 @@ class ZANA_Ajax {
 			return $json;
 		}
 		self::$session = $sid;
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::active( $uid ) && ZANA_Agg_Lane::kernel_masks() ) {
+			return $json;   // the kernel masks what is printed, once, and its tag is kept for this chat
+		}
 		try {
 			$m = ZDZ_Privacy_View::mask_json_text( $json );
 		} catch ( \Throwable $e ) {

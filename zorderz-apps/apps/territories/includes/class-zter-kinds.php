@@ -13,8 +13,8 @@
  *      it means. Core ships it empty: it is for what the catalog alone can't tell apart.
  *   3. Else the catalog: the item whose names and aliases the line mentions (ZDZ_Item_Engine::match),
  *      when Team Roles tracks it.
- *   4. The work: a repair when the line says so (repair, fix, broken, service … plus the business's
- *      own words, `zter_repair_words`); new when it says new or install.
+ *   4. The work: a repair when the line says so (repair, fix, broken, service …, or the business's
+ *      own list in Jobs or in its Identity Pack, jobs.repair_words); new when it says new or install.
  *   A repair that names no item ("Repair") is a GENERIC repair: the item is unknown and the rules
  *   can send it to whoever holds the ZIP.
  *
@@ -38,8 +38,8 @@ class ZTER_Kinds {
 	/** Words that say a line is new work. */
 	const NEW_WORDS = '/\bnew\b|\binstall(s|ed|ing|ation)?\b/i';
 
-	/** Core's words that make a line a repair; a business adds its own (zter_repair_words). */
-	const REPAIR_WORDS = '/\brepair(s|ed|ing)?\b|\bfix(ed|ing)?\b|\btorn\b|\bbroken\b|\bbent\b|\bpatch(ed|ing)?\b|\bservice\b/i';
+	/** Core's words that make a line a repair, until the business writes its own list (Jobs' settings). */
+	const REPAIR_WORDS = '/\b(?:bent|broken|fix(?:ed|ing)?|patch(?:ed|ing)?|repair(?:s|ed|ing)?|service|torn)\b/i';
 
 	/** Core's words that start a line that never says what the work is (notes, the location line). */
 	const ADMIN_LINES = array( 'location', 'property location', 'note', 'notes', 'memo', 'appointment summary' );
@@ -64,11 +64,10 @@ class ZTER_Kinds {
 		return $t;
 	}
 
-	/** The business's own repair words (rules.yml), as one regex, or ''. */
+	/** More words for a repair, from the `zter_repair_words` filter, as one regex, or ''. */
 	private static function extra_repair() {
 		if ( null === self::$extra_repair ) {
-			$w = get_option( 'zter_repair_words', array() );
-			$w = apply_filters( 'zter_repair_words', is_array( $w ) ? $w : array() );
+			$w = apply_filters( 'zter_repair_words', array() );
 			$q = array();
 			foreach ( is_array( $w ) ? $w : array() as $x ) {
 				$x = strtolower( trim( is_scalar( $x ) ? (string) $x : '' ) );
@@ -84,7 +83,8 @@ class ZTER_Kinds {
 	/** Does this text say the work is a repair? */
 	public static function says_repair( $text ) {
 		$text = (string) $text;
-		if ( preg_match( self::REPAIR_WORDS, $text ) ) {
+		$own  = class_exists( 'ZJOB_Project_Types' ) && method_exists( 'ZJOB_Project_Types', 'repair_words' ) ? ZJOB_Project_Types::repair_words() : array();
+		if ( $own ? ZJOB_Project_Types::names_one( $own, $text ) : preg_match( self::REPAIR_WORDS, $text ) ) {
 			return true;
 		}
 		$x = self::extra_repair();

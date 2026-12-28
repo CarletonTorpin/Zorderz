@@ -9,8 +9,6 @@
  *   - Unknown people, the shared device, people sharing initials, unknown items and bad ZIPs are skipped and listed.
  *   - Revert leaves alone what someone changed after the pack, and says so.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

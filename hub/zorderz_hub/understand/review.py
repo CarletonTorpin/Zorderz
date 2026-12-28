@@ -28,17 +28,13 @@ from . import spec2 as S
 LOOK_KEYS = ("chart_type", "orientation", "labels", "grain", "top_n")
 READING_KEYS = ("measure", "periods", "compare", "to_date", "overlay", "months", "date_part", "split", "facet",
                 "filters", "agg", "rank", "share", "series")
-# 900 tokens took ~10.3 s at 88 tokens/s, longer than the 10 s limit, so a rambling reply was
-# cut off by the clock and the person waited for nothing. 450 tokens
-# (~5 s on 8-bit) is far more than any useful reply (median 66, longest useful 643 incl. thinking).
+# Few enough that a local model finishes a rambling reply inside the time budget; a useful reply needs far fewer.
 REVIEW_MAX_TOKENS = 450
 SAMPLING = dict(temperature=0.0, top_p=1.0, top_k=1, min_p=0.0, repeat_penalty=1.0, max_tokens=REVIEW_MAX_TOKENS, seed=42)
 
-# the 6-bit Qwen 9B gave no usable reply to 34 of 95 looks (the 35B: 2 of 100),
-# most likely thinking past the token cap. LM Studio is told the reply's exact shape instead, so the model
-# writes only this object: every reply parses, and there's no free text beyond a short reason.
-# Only keywords LM Studio's engines accept: type, enum, properties,
-# required, additionalProperties.
+# The local model server is told the reply's exact shape, so the model writes only this object: every reply parses, and
+# there is no free text beyond a short reason. Only keywords every engine accepts: type, enum, properties, required,
+# additionalProperties.
 SCHEMA = {
     "name": "second_look",
     "strict": True,
@@ -78,9 +74,8 @@ def _strip(o):
 
 
 def schema_for(pack):
-    """SCHEMA with the reading's fields spelled out from the pack's own lists, so a
-    model picks a value instead of guessing its form (run 14: "periods": "2012..2026" as one text,
-    "agg": "revenue"). Only keywords every engine accepts."""
+    """SCHEMA with the reading's fields spelled out from the pack's own lists, so a model picks a value instead of
+    guessing its form ("periods": "2012..2026" as one text, "agg": "revenue"). Only keywords every engine accepts."""
     import copy
     try:
         props = S.schema(pack)["schema"]["properties"]
@@ -226,16 +221,15 @@ def clean(obj):
     verdict = obj.get("verdict") if obj.get("verdict") in ("keep", "change") else "keep"
     why = re.sub(r"\s+", " ", str(obj.get("why") or ""))[:200]
     if verdict == "keep" and (look or reading):
-        # "keep … the chart is already right" with a look attached
-        # changed the chart 18 times in 56. A keep keeps; what it wrote is only logged.
+        # "keep … the chart is already right" with a look attached: a keep keeps, and what it wrote is only logged
         return {"verdict": verdict, "look": {}, "reading": {}, "why": why, "said": {"look": look, "reading": reading}}
     return {"verdict": verdict, "look": look, "reading": reading, "why": why}
 
 
 def review(lm, model, system, user, seconds, slot=None, structured=True, max_tokens=None, no_think=False,
            info=None, schema=None):
-    """. Never waits past `seconds`. `structured` sends the reply's shape (SCHEMA); `max_tokens` overrides the
-    cap; `no_think` adds Qwen's "/no_think" switch; `info` (a dict) is filled with the reply's finish, tokens
+    """The model's look at one reading. Never waits past `seconds`. `structured` sends the reply's shape (SCHEMA); `max_tokens` overrides the
+    cap; `no_think` adds the "/no_think" switch some models read; `info` (a dict) is filled with the reply's finish, tokens
     and format. Reasons are short codes (no_json, cut_off, empty_reply, timeout, unreachable, model_error,
     model_busy, no_time), so the hub computer's log says why a look failed."""
     info = info if isinstance(info, dict) else {}
@@ -318,9 +312,9 @@ def merge_checked(spec, rev, reading, partial, answer, ok, terms=None):
     return out, applied, suggested + [d for d in dropped if d not in suggested], dropped
 
 
-# A reading field from the model now needs words in the question that call for it. Fields without an entry
-# here (periods inside the asked year, months, date_part, grain, inclusion filters) are what partly read words
-# usually mean ("holidays", "fire season"), so they pass as before.
+# A reading field from the model needs words in the question that call for it. Fields without an entry here (periods
+# inside the asked year, months, date_part, grain, inclusion filters) are what partly read words usually mean
+# ("holidays", "busy season"), so they pass.
 _W = r"(?<![\w])(?:{})(?![\w])"
 _ANCHOR = {
     "agg": {
@@ -338,7 +332,7 @@ _ANCHOR = {
     "measure": {
         "revenue": r"revenue|sales|sold|sell|made|make|bring|brought|billed|bill|money|earn|earned|income|dollars|worth|\$",
         "jobs": r"jobs?|installs?|installations?|visits?|orders?|how many|count|number of",
-        "units": r"units?|items?|panels?|pieces|how many|count|number of",
+        "units": r"units?|items?|pieces|how many|count|number of",
         "customers": r"customers?|clients?|households|homes|houses|people",
         "avg_job": r"average|avg|typical|job size|mean",
     },
@@ -470,8 +464,8 @@ def anchored_filters(filters, question, said=frozenset(), have=None):
     keep, held = {}, []
     for k, v in filters.items():
         if not str(k).startswith("exclude_"):
-            # an added value has to be something the question says. "big jobs over $5,000"
-            # became "New / install" only; the look may fill a gap the words leave, not invent a filter.
+            # an added value has to be something the question says: the look may fill a gap the words leave, not
+            # invent a filter
             if have and k in have:            # the rules' own filter: not the look's to answer for
                 keep[k] = v
                 continue
@@ -508,8 +502,8 @@ def anchored_filters(filters, question, said=frozenset(), have=None):
 
 
 def _vet_look(look, spec, answer):
-    """the 9B changed the hub's chart 21 times, sometimes against the hub's own rules ("Top 5 products" as a
-    stacked bar, rankings as upright columns)."""
+    """A look that goes against the hub's own rules ("Top 5 products" as a stacked bar, a ranking as upright columns)
+    is left out."""
     from . import looks as L
     look, refused = dict(look), []
     r = answer.result if isinstance(answer.result, dict) else {}
@@ -523,8 +517,8 @@ def _vet_look(look, spec, answer):
         if not ((len(groups) > 10 or "All other" in groups) and isinstance(n, int) and n < len(groups)):
             refused.append("top_n")
             look.pop("top_n")
-    # the 9B sends "grain": "none" with almost every look. Only a grain that differs from the
-    # one that ran changes the answer's shape; an unchanged one is dropped so it can't wave the type through.
+    # Only a grain that differs from the one that ran changes the answer's shape; an unchanged one ("grain": "none" with
+    # every look) is dropped so it can't wave the type through.
     if "grain" in look and look["grain"] == (spec.get("grain") or "none"):
         look.pop("grain")
     ct = look.get("chart_type")
@@ -581,9 +575,7 @@ def guard_look(look, spec, answer):
         look.pop("chart_type")
     named = spec.get("chart_type") not in (None, "", "auto")
     if named and look.get("chart_type") not in (None, spec.get("chart_type")):
-        # a map the person asked for stays a map (live: "by zip by year" became town bars).
-        # so does any chart they named (live Q51/Q52: "each neighbor is a section on the bar"
-        # was read as stacked, and the look made it side-by-side bars).
+        # a map the person asked for stays a map, and so does any chart they named
         refused.append("chart_type")
         look.pop("chart_type")
         if spec.get("chart_type") == "map":
@@ -593,7 +585,7 @@ def guard_look(look, spec, answer):
         look.pop("orientation")
     if spec.get("chart_type") in (None, "", "auto") and n_periods <= 1 and n_groups <= 1 and \
             look.get("chart_type") not in (None, "single_number", "table"):
-        refused.append("chart_type")            # one value stays one number (live: a one-bar chart)
+        refused.append("chart_type")            # one value stays one number
         look.pop("chart_type")
     if look.get("chart_type") == "map" and (spec.get("split") != "area" or spec.get("chart_type") != "map"):
         refused.append("chart_type")            # a map only for towns, and only when asked for
@@ -608,7 +600,7 @@ def guard_look(look, spec, answer):
 
 
 def merge(spec, rev, reading, partial, answer=None, terms=None):
-    """The spec with the review applied by the business's rule: look always (unless it would hide the answer);
+    """The spec with the review applied: look always (unless it would hide the answer);
     reading only for a partly read question, never over a field the rules were sure of. Returns (new spec,
     applied fields, suggested-only fields)."""
     out = dict(spec)
@@ -645,7 +637,9 @@ def merge(spec, rev, reading, partial, answer=None, terms=None):
             elif {fk: fv for fk, fv in v.items() if have.get(fk) != fv}:
                 suggested.append("filters")
             continue
-        if partial and k not in reading.locked and anchored(k, v, question):
+        said = k == "measure" and any(h.get("kind") == "measure" and h.get("value") == v     # in the pack's own words
+                                      for h in getattr(reading, "hits", None) or [])
+        if partial and k not in reading.locked and (said or anchored(k, v, question)):
             out[k] = v
             applied.append(k)
         else:
@@ -659,8 +653,8 @@ def merge(spec, rev, reading, partial, answer=None, terms=None):
 # keeps has to be something the question says (its own words, or a word the pack's terms map to it).
 _GENERIC = {"unit", "units", "item", "items", "type", "stated", "work", "other", "mixed", "item", "items",
             "jobs", "job", "new", "add", "and", "the", "with", "fees", "charges", "calls", "service", "parts",
-            "county", "north", "south", "east", "west", "central", "valley", "beach", "lake",
-            "san", "santa", "springs", "customer", "customers", "from", "history", "recorded", "unknown"}
+            "county", "north", "south", "east", "west", "central", "valley", "beach", "lake", "springs",
+            "saint", "santa", "fort", "mount", "port", "customer", "customers", "from", "history", "recorded", "unknown"}
 _GROUNDED_KEYS = ("products", "work_types", "tags", "areas", "regions", "lead_sources", "salespeople")
 _GROUNDED_SCALARS = {
     "customer_type": r"home|homes|homeowners?|residential|residents?|houses?|businesses|business customers|"
@@ -680,8 +674,8 @@ def _job_size_said(question):
 
 
 def said_values(question, terms):
-    """Every filter value the pack's terms find in the question (case-folded): "shade-sail" → shade-sail, "2nd story" →
-    the ladder tag, "google ads" → Google Ads, a town or region by any of its names."""
+    """Every filter value the pack's terms find in the question (case-folded): "lamps" → garden lamps, "2nd story" →
+    the tag it stands for, "google ads" → Google Ads, a town or region by any of its names."""
     out = set()
     if terms is None:
         return out
@@ -689,6 +683,10 @@ def said_values(question, terms):
     try:
         prep = prepare(question, terms.known_words, terms.never_correct)
         hits = terms.match(prep)
+        # each word as the reader takes it from the words around it: "our services" (everything sold) does not ground
+        # a model's filter on one kind of work; "service jobs" does
+        from .terms import resolve
+        hits = resolve(hits, prep)
     except Exception:                       # a guard never takes an answer down
         return out
     for h in hits:
@@ -709,7 +707,7 @@ def grounded(value, question, said=frozenset()):
         return True
     words = [w for w in re.findall(r"[a-z0-9]+", v.lower()) if len(w) >= 4 and w not in _GENERIC]
     if not words and not re.fullmatch(r"[A-Z]{2,4}", v):
-        return False                 # "Other", "Units (type not stated)": only the pack's words can name these
+        return False                 # "Other", "Other work": only the pack's words can name these
     tokens = _TOKEN.findall((question or "").lower())
     if _span(tokens, v)[0] >= 0:
         return True
@@ -717,7 +715,7 @@ def grounded(value, question, said=frozenset()):
     return bool(w) and any(t.startswith(w) or (len(t) >= 5 and w.startswith(t)) for t in tokens)
 
 
-# An exclusion the question implies without a negation: "new customers" leaves out Existing Customer.
+# An exclusion the question implies without a negation: "new customers" leaves out the existing ones.
 _EXCL_IMPLIED = {"exclude_lead_sources": r"new customers?|new clients?|first[- ]time|non[- ]repeat|never been"}
 
 

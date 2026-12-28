@@ -1,7 +1,7 @@
 /*
  * The Estimates screens' cases, run by EstimateViewTest.php in Node: node -e "<this file>" <path to the app's assets/js>.
  * The page's own scripts are loaded as they ship, over a small stand-in for the page (elements, FormData, fetch).
- * Prints one JSON object; the PHP test asserts on it. Neutral data only.
+ * Prints one JSON object; the PHP test asserts on it.
  */
 var fs = require('fs'), path = require('path');
 var dir = process.argv[1];
@@ -68,7 +68,7 @@ var t0 = Date.now();
 out.emailLong = clean(new Array(100001).join('.') + 'alex@example.com');
 out.emailLongFast = Date.now() - t0 < 500;
 
-function P(id, f, l, more) { var c = { id: String(id), fname: f, lname: l, city: 'Sampletown', state: 'CA', auto_fill: false, match_score: 0 }; Object.keys(more || {}).forEach(function (k) { c[k] = more[k]; }); return c; }
+function P(id, f, l, more) { var c = { id: String(id), fname: f, lname: l, city: 'Sampletown', state: 'OH', auto_fill: false, match_score: 0 }; Object.keys(more || {}).forEach(function (k) { c[k] = more[k]; }); return c; }
 var TEN = ['Robin', 'Casey', 'Riley', 'Sam', 'Devin', 'Jordan', 'Blake', 'Alex', 'Example', 'Sample'].map(function (f, i) { return P(i + 1, f, 'Examplewell'); });
 var LISTS = {
   one: [P(1, 'Morgan', 'Examplewell')],
@@ -171,7 +171,7 @@ out.history = {
 var pwin = { zestWidget: { nonce: 'n' } };
 load('privacy-view.js', pwin, page([]));
 var sheet = pwin.ZESTPrivacyView._html({ kind: 'estimate', number: 'Bcdf·AAAA1', customer: '<script>x</script>', test: true, salesperson: 'Bcdf·BBBB2 & [name]', status: 'sent', created: '2026-01-05 10:00:00',
-  street: 'Bcdf·CCCC3', state: 'CA', has_email: true, has_phone: false, in_billing: true, in_crm: false, lines: [{ words: true, qty: 3 }, { words: false, qty: 1.5 }], left_out: 1,
+  street: 'Bcdf·CCCC3', state: 'OH', has_email: true, has_phone: false, in_billing: true, in_crm: false, lines: [{ words: true, qty: 3 }, { words: false, qty: 1.5 }], left_out: 1,
   followup: { words: 'Bcdf·BBBB2 reached the customer: Still deciding', doc_state: 'skipped', doc_why: 'the billing system is not connected' }, followup_lines: ['Follow-up 6/1/2026: Customer will call back.'], notes_hidden: 2 });
 out.sheet = {
   escaped: sheet.indexOf('&lt;script&gt;x&lt;/script&gt;') !== -1 && sheet.indexOf('<script>') === -1,

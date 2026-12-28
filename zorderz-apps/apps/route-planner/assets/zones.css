@@ -1,0 +1,59 @@
+/* Route Planner: zones circled on a map (zones.js), and the same zones on another map.
+   What is drawn on the map has one colour in every theme, because the map's tiles are light in every theme; zones.js reads
+   those names (--zrp-zone-*) as it draws. Everything beside the map follows the theme, as the rest of the app does (app.css).
+   Focus here is green and Keep out red, and each says its kind in words as well, on its badge and on the map, so colour is never
+   the only cue. The team's zones are drawn solid, a person's own dashed. Every press is at least 44 px high. */
+.zrp-app {
+	--zrp-zone-focus: #0B7A4B; --zrp-zone-keepout: #B42318; --zrp-zone-draft: #C2410C;
+	--zrp-zone-sign: #0072B2; --zrp-zone-trailer: #1F2328; --zrp-zone-dot-edge: #FFFFFF;
+	--zrp-bad-bg: var(--sys-tint-error-bg, #FDECEA); --zrp-bad-fg: var(--sys-tint-error-fg, #8A1C12); --zrp-draw: var(--sys-warning, #B45309);
+}
+.zrp-zhead { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.zrp-app .zrp-zfront { margin-top: .6rem; }
+.zrp-app .zrp-zfront .zrp-help { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+
+/* the map, and the line above it. Any map of the app stays under the app's own bar as the page is scrolled. */
+.zrp-app .leaflet-container { isolation: isolate; }
+.zrp-zmap { height: min(58vh, 480px); border-radius: 12px; border: 1px solid var(--zrp-border); margin: 0 0 .8rem; background: var(--zrp-band); }
+.zrp-zmap.zrp-drawing { cursor: crosshair; border-color: var(--zrp-draw); }
+#zrp-z-bar > .zrp-row { margin: 0 0 .5rem; }
+.zrp-zdraw, .zrp-zundo { justify-content: space-between; margin: 0 0 .5rem; padding: .5rem .7rem; border-radius: 10px; border: 2px solid var(--zrp-border); background: var(--zrp-band); }
+.zrp-zdraw { border-color: var(--zrp-draw); background: var(--zrp-warn-bg); color: var(--zrp-warn-fg); }
+.zrp-app .zrp-zdraw span, .zrp-app .zrp-zdraw strong { color: var(--zrp-warn-fg); }
+.zrp-zdraw > span, .zrp-zundo > span { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+
+/* a zone's name on the map, which keeps its width under a theme's "max-width: 100%" */
+.zrp-app .leaflet-tooltip.zrp-ztip { max-width: none; padding: 1px 6px; border: 1px solid var(--zrp-ok-fg); background: var(--zrp-surface); color: var(--zrp-ok-fg); font-weight: 700; font-size: .78rem; box-shadow: none; white-space: nowrap; }
+.zrp-app .leaflet-tooltip.zrp-ztip-keepout { border-color: var(--zrp-bad-fg); color: var(--zrp-bad-fg); }
+.zrp-app .leaflet-tooltip.zrp-ztip::before { display: none; }
+
+/* the sheet */
+.zrp-zsheet { border: 2px solid var(--zrp-draw); border-radius: 12px; padding: .8rem .9rem; margin: 0 0 .8rem; background: var(--zrp-surface); }
+.zrp-app .zrp-zfield { display: flex; flex-direction: column; gap: .25rem; font-weight: 700; margin: 0 0 .6rem; }
+.zrp-app .zrp-zfield input, .zrp-app .zrp-zfield select { width: 100%; min-height: 44px; font-size: 16px; font-weight: 400; padding: .4rem .6rem; border: 2px solid var(--zrp-border); border-radius: 8px; background: var(--zrp-surface); color: var(--zrp-text); }
+.zrp-zkinds { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; margin: 0 0 .5rem; }
+.zrp-app .zrp-zkinds .zrp-btn { padding: .5rem .4rem !important; }
+.zrp-app .zrp-zkinds .zrp-btn[aria-pressed="true"] { border-color: var(--zrp-ok-fg) !important; background: var(--zrp-ok-bg) !important; color: var(--zrp-ok-fg) !important; }
+.zrp-app .zrp-zkinds .zrp-btn[data-zkind="keepout"][aria-pressed="true"] { border-color: var(--zrp-bad-fg) !important; background: var(--zrp-bad-bg) !important; color: var(--zrp-bad-fg) !important; }
+.zrp-app .zrp-zkinds .zrp-btn[aria-pressed="true"]::before { content: "\2713"; font-weight: 800; }
+.zrp-zgoal { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .6rem; }
+.zrp-zgoal > span { font-weight: 700; }
+.zrp-app .zrp-zgoal .zrp-btn { min-width: 48px; padding: .4rem .6rem !important; font-size: 1.2rem !important; }
+.zrp-zgoal output { min-width: 2ch; text-align: center; font-size: 1.2rem; font-weight: 800; }
+.zrp-zgoal small { flex: 1 1 100%; color: var(--zrp-muted); }
+.zrp-app .zrp-zteam { display: flex; align-items: center; gap: .5rem; min-height: 44px; margin: 0 0 .6rem; font-weight: 700; }
+.zrp-app .zrp-zteam input { flex: 0 0 auto; width: 22px; height: 22px; }
+
+/* the list */
+.zrp-zrow { border: 1px solid var(--zrp-border); border-left: 6px solid var(--zrp-ok-fg); border-radius: 12px; padding: .6rem .8rem; margin: 0 0 .6rem; background: var(--zrp-surface); }
+.zrp-zrow.is-keepout { border-left-color: var(--zrp-bad-fg); }
+.zrp-zrow.is-sel { box-shadow: 0 0 0 3px var(--zrp-draw); }
+.zrp-zrow header { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: 0 0 .2rem; }
+.zrp-app .zrp-zrow h3 { flex: 1 1 10rem; min-width: 0; margin: 0 !important; font-size: 1.05rem !important; line-height: 1.3 !important; font-weight: 700 !important; color: var(--zrp-text) !important; text-transform: none !important; letter-spacing: 0 !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-zrow .zrp-help, .zrp-app .zrp-zsheet .zrp-help { overflow-wrap: anywhere; }
+.zrp-zbadge { flex: 0 0 auto; padding: .1rem .5rem; border-radius: 8px; font-size: .8rem; font-weight: 800; background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); }
+.zrp-zrow.is-keepout .zrp-zbadge { background: var(--zrp-bad-bg); color: var(--zrp-bad-fg); }
+.zrp-app .zrp-zshort { color: var(--zrp-warn-fg) !important; font-weight: 700; }
+.zrp-zgone { margin: .75rem 0 0; padding: .5rem .7rem; border: 1px dashed var(--zrp-border); border-radius: 10px; }
+.zrp-zgone-row { justify-content: space-between; margin: 0 0 .3rem; }
+.zrp-zgone-row span { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }

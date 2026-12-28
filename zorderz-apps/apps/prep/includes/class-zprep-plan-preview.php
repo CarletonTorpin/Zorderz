@@ -16,8 +16,9 @@
  * count, so the two can never disagree about who a customer is.
  *
  * The record is display and provenance only: what is cut always comes from the job's own
- * measurements. The Receipts app reads the colour a job was cut in (cut_color_for()) as a
- * recorded fact, when every piece of the plan was one colour.
+ * measurements. The Receipts app reads what a job was cut in (cut_for()) as a
+ * recorded fact, when every piece of the plan was one colour. A colour a person picked for the
+ * job on the page is kept with it (picked_for()), so that it holds the next time the job is opened.
  *
  * Stored in one non-autoloaded option, pruned by age and size.
  *
@@ -70,7 +71,7 @@ class ZPREP_Plan_Preview {
 	}
 
 	/** Add one plan to the map (keyed per job), pruning old and excess rows. */
-	public static function put( array $map, string $name, string $cid, array $summary, string $card_ref, string $source_job, int $lead_id, int $now, string $cut_color = '' ): array {
+	public static function put( array $map, string $name, string $cid, array $summary, string $card_ref, string $source_job, int $lead_id, int $now, string $cut_color = '', string $picked = '', string $grade = '' ): array {
 		$name = trim( $name );
 		if ( '' === $name ) {
 			return $map;
@@ -93,6 +94,8 @@ class ZPREP_Plan_Preview {
 			'source_job'  => trim( $source_job ),
 			'lead_id'     => $lead_id,
 			'cut_color'   => strtolower( trim( $cut_color ) ),
+			'picked'      => strtolower( trim( $picked ) ),
+			'grade'       => strtolower( trim( $grade ) ),
 			'at'          => $now,
 		);
 		if ( $now > 0 ) {
@@ -153,7 +156,7 @@ class ZPREP_Plan_Preview {
 	public static function count_customer_jobs( array $jobs, string $name, string $cid, callable $same ): int {
 		$n = 0;
 		foreach ( $jobs as $j ) {
-			if ( is_array( $j ) && empty( $j['fb_possible'] ) && 'remake' !== (string) ( $j['kind'] ?? '' )
+			if ( is_array( $j ) && empty( $j['billing_possible'] ) && 'remake' !== (string) ( $j['kind'] ?? '' )
 				&& $same( $name, $cid, (string) ( $j['customer'] ?? '' ), (string) ( $j['customer_id'] ?? '' ) ) ) {
 				$n++;
 			}
@@ -174,14 +177,44 @@ class ZPREP_Plan_Preview {
 		return is_array( $m ) ? $m : array();
 	}
 
-	/** Remember a computed plan for one job. */
-	public static function remember( string $customer, string $cid, array $plan, string $card_ref, string $source_job, int $lead_id ): void {
+	/**
+	 * Remember a computed plan for one job.
+	 *
+	 * @param string $picked the colour a person picked for the whole job on the page, or ''.
+	 * @param string $grade  the grade of the material they picked for it, or ''.
+	 */
+	public static function remember( string $customer, string $cid, array $plan, string $card_ref, string $source_job, int $lead_id, string $picked = '', string $grade = '' ): void {
 		$summary = self::summarize( $plan );
 		if ( $summary['pieces'] <= 0 && empty( $summary['area'] ) ) {
 			return;
 		}
-		$map = self::put( self::map(), $customer, $cid, $summary, $card_ref, $source_job, $lead_id, time(), self::single_color( $summary ) );
+		$map = self::put( self::map(), $customer, $cid, $summary, $card_ref, $source_job, $lead_id, time(), self::single_color( $summary ), $picked, $grade );
 		update_option( self::OPTION, $map, false );
+	}
+
+	/**
+	 * The { color, grade } somebody picked for exactly this job when it was last planned, '' for none. Never another job's of the same
+	 * customer: it is this job's by its own number, else by its lead, else by the card it was opened from and its customer.
+	 */
+	public static function picked_for( string $name, string $cid, string $ref, string $source_job, int $lead_id ): array {
+		$ref = trim( $ref );
+		$own = null;
+		foreach ( self::map() as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$job = trim( (string) ( $row['source_job'] ?? '' ) );
+			if ( '' !== $source_job && '' !== $job ) {
+				$is = $job === $source_job;
+			} else {
+				$is = ( $lead_id > 0 && $lead_id === (int) ( $row['lead_id'] ?? 0 ) )
+					|| ( '' !== $ref && $ref === (string) ( $row['card_ref'] ?? '' ) && ZPREP_Dashboard::same_customer( $name, $cid, (string) ( $row['customer'] ?? '' ), (string) ( $row['customer_id'] ?? '' ) ) );
+			}
+			if ( $is && ( null === $own || (int) ( $row['at'] ?? 0 ) >= (int) ( $own['at'] ?? 0 ) ) ) {
+				$own = $row;
+			}
+		}
+		return array( 'color' => (string) ( $own['picked'] ?? '' ), 'grade' => (string) ( $own['grade'] ?? '' ) );
 	}
 
 	/** Add `plan_preview` ({pieces, area}) to each queue card that has its own remembered plan. */
@@ -209,14 +242,67 @@ class ZPREP_Plan_Preview {
 	}
 
 	/**
-	 * The colour a job was cut in, as recorded by Prep (every piece of its plan one colour),
-	 * or ''. Matched like a card (own reference first); a customer's latest plan otherwise.
+	 * The colour a job was cut in, as recorded by Prep (every piece of its plan one colour), or ''. As cut_for() finds it.
 	 */
-	public static function cut_color_for( string $name, string $cid, string $ref = '', int $lead_id = 0 ): string {
+	public static function cut_color_for( string $name, string $cid, string $ref = '', int $lead_id = 0, int $until = 0, array $also = array() ): string {
+		$is = self::cut_for( $name, $cid, $ref, $lead_id, $until, $also )['color'];
+		return 1 === count( $is ) ? $is[0] : '';
+	}
+
+	/** The grade of the material a job was cut in, found the same way: '' when all of it, or none, was the usual one, or it was cut in two. */
+	public static function cut_grade_for( string $name, string $cid, string $ref = '', int $lead_id = 0, int $until = 0 ): string {
+		$is = self::cut_for( $name, $cid, $ref, $lead_id, $until )['grade'];
+		return 1 === count( $is ) ? $is[0] : '';
+	}
+
+	/**
+	 * All of what a job was cut in: { color[], grade[]: the most of it first, '' is the usual grade; sure, doubt }.
+	 *
+	 * sure: the record carries this job's own number (its invoice's as "111" or "inv:111", or one of $also) or lead. Else it is the customer's, and can be another job's of theirs: it is
+	 * given only when all of their records up to $until say the same. doubt: they have records, and nothing says which is meant;
+	 * color and grade are empty then, as they are without a record.
+	 *
+	 * @param int      $until unix time after which a plan is not this job's (its work was done); 0: any
+	 * @param string[] $also  other keys of the same job, as Prep has them: its estimate's number
+	 */
+	public static function cut_for( string $name, string $cid, string $ref = '', int $lead_id = 0, int $until = 0, array $also = array() ): array {
+		$none = array( 'color' => array(), 'grade' => array(), 'sure' => false, 'doubt' => false );
 		if ( '' === trim( $name ) ) {
-			return '';
+			return $none;
 		}
-		$row = self::pick_row( self::map(), $name, $cid, $ref, $lead_id, 1, self::same() );
-		return $row ? (string) ( $row['cut_color'] ?? '' ) : '';
+		foreach ( array_merge( array( $ref ), '' !== trim( $ref ) ? array( 'inv:' . trim( $ref ) ) : array(), $also ) as $key ) {
+			$own = self::pick_row( self::map(), $name, $cid, (string) $key, $lead_id, 2, self::same() );
+			if ( $own ) {
+				return self::cut_in( $own ) + array( 'sure' => true ) + $none;
+			}
+		}
+		$said = array();
+		$any  = false;
+		foreach ( self::map() as $row ) {
+			if ( is_array( $row ) && call_user_func( self::same(), $name, $cid, (string) ( $row['customer'] ?? '' ), (string) ( $row['customer_id'] ?? '' ) ) ) {
+				$any = true;
+				if ( $until <= 0 || (int) ( $row['at'] ?? 0 ) <= $until ) {
+					$is  = self::cut_in( $row );
+					$key = $is;
+					sort( $key['color'] );
+					sort( $key['grade'] );
+					$said[ (string) wp_json_encode( $key ) ] = $is;
+				}
+			}
+		}
+		return 1 === count( $said ) ? reset( $said ) + $none : array( 'doubt' => $any ) + $none;
+	}
+
+	/** The colours and the grades in a remembered plan: { color[], grade[] }. A roll of a grade counts as its colour in that grade. */
+	private static function cut_in( ?array $row ): array {
+		$area = array_filter( (array) ( $row['summary']['area'] ?? array() ), static function ( $v ) { return (float) $v > 0; } );
+		arsort( $area );
+		$out  = array( 'color' => array(), 'grade' => array() );
+		foreach ( array_keys( $area ) as $roll ) {
+			$is                             = ZPREP_Grades::split( (string) $roll );
+			$out['color'][ $is['color'] ]   = $is['color'];
+			$out['grade'][ $is['grade'] ]   = $is['grade'];
+		}
+		return array( 'color' => array_values( $out['color'] ), 'grade' => array_values( $out['grade'] ) );
 	}
 }

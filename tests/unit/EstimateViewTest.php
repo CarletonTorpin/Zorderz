@@ -5,14 +5,12 @@
  *   - the customer lookup: one match alone; the same name, or one letter apart, together; never more than two before
  *     "More matches (n)"; the name searched for first, whatever order the server ranks them in; a contact match first
  *     of all; "More matches" opens every match, puts the focus on the first card added and never on a Use button;
- *   - an e-mail address typed into the lookup loses its sentence's punctuation, as the server's cleaner does it;
+ *   - an email address typed into the lookup loses its sentence's punctuation, as the server's cleaner does it;
  *   - each estimate on a list is one box with its follow-up; declined ones fold at the foot of Open; a server without
  *     follow-ups still gets its plain rows;
  *   - the follow-up strip offers only what the person may do, and for a look-only list nothing but History;
  *   - for an account in Privacy View the widget sends nothing but the list reads, and a row opens the look-only sheet,
  *     which holds no control and no price.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -183,7 +181,7 @@ final class EstimateViewTest extends TestCase {
 	public function test_the_new_estimate_screen_has_a_camera_and_no_box_a_phone_would_zoom(): void {
 		$root = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/estimate/';
 		$app  = (string) file_get_contents( $root . 'includes/class-zest-app.php' );
-		$this->assertMatchesRegularExpression( '/<label class="zest-upload" for="zest-file">\s*<input type="file" id="zest-file" accept="image\/\*" multiple hidden \/>\s*<svg class="zest-upload-icon" data-icon="camera" aria-hidden="true"/', $app,
+		$this->assertMatchesRegularExpression( '/<label class="zest-upload">\s*<input type="file" id="zest-file" class="zest-hidden-file" accept="image\/\*" multiple \/>\s*<svg class="zest-upload-icon" data-icon="camera" aria-hidden="true"/', $app,
 			'the camera is on the control that still opens the phone\'s own picker for several images' );
 		$css = (string) file_get_contents( $root . 'assets/css/widget.css' );
 		$this->assertMatchesRegularExpression( '/\.zest-w \.zest-textarea, \.zest-w \.zest-input, \.zest-w select,\s*\.zest-sheet \.zest-textarea, \.zest-sheet \.zest-input, \.zest-sheet select \{ font-size: max\(16px, 1em\); \}/', $css );

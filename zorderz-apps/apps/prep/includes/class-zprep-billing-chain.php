@@ -8,9 +8,12 @@
  *   - the install-date GUESS comes from the newest document that writes a scheduled date
  *     (an invoice wins a tie with its estimate); when two documents name different days the
  *     guess carries `spread`, so the card can say there is more than one date;
- *   - the card is DONE (dropped from the queue) when any document in the chain carries the
+ *   - the card is DONE (it leaves the list) when any document in the chain carries the
  *     installation-receipt link;
- *   - the card is PAID when every invoice status in the chain is paid.
+ *   - the COLOUR to cut is the one the newest invoice (else the estimate) that names a colour says, where it says it for
+ *     the whole job (ZPREP_Colors). A document that names none says nothing;
+ *   - the job is PAID when every invoice of the chain is, in full;
+ *   - how much material was SOLD is the newest document's that has a size.
  *
  * The guess is never the install date's authority: ZPREP_Install_Date::precedence() keeps a
  * date the jobs app knows and lets this guess fill only a card that has no known date.
@@ -25,19 +28,22 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZPREP_Billing_Chain {
 
-	/** Invoice statuses that mean money received in full. */
-	const PAID_STATUSES = array( 'paid', 'autopaid' );
+	/** Does this invoice status mean money received in full? The site's one rule: an invoice collected from a saved card is paid. */
+	public static function is_paid_word( string $status ): bool {
+		return method_exists( 'ZDZ_Compensation', 'is_paid_word' ) ? ZDZ_Compensation::is_paid_word( $status )
+			: in_array( strtolower( trim( $status ) ), array( 'paid', 'autopaid', 'auto-paid' ), true );
+	}
 
 	/**
 	 * Decide one chain.
 	 *
 	 * @param array $docs [ kind 'estimate'|'invoice', number, ts (int, newest issue/update),
 	 *                      sched (?array envelope from ZPREP_Install_Fallback::from_text()),
-	 *                      installed (bool) ]
-	 * @return array{env:?array,doc:string,installed:bool,newest:string}
+	 *                      installed (bool), says_color ({ color, all }), sold (ZPREP_Queue::sold_area()) ]
+	 * @return array{env:?array,doc:string,installed:bool,newest:string,color:?array,sold:?array} color: { color, doc }
 	 */
 	public static function decide( array $docs ): array {
-		$out  = array( 'env' => null, 'doc' => '', 'installed' => false, 'newest' => '' );
+		$out  = array( 'env' => null, 'doc' => '', 'installed' => false, 'newest' => '', 'color' => null, 'sold' => null );
 		$docs = array_values( array_filter( $docs, 'is_array' ) );
 		if ( ! $docs ) {
 			return $out;
@@ -49,6 +55,19 @@ class ZPREP_Billing_Chain {
 		}
 		usort( $docs, array( __CLASS__, 'invoices_then_newest' ) );
 		$out['newest'] = self::label( $docs[0] );
+		foreach ( $docs as $d ) {
+			$said = (array) ( $d['says_color'] ?? array() );
+			if ( '' !== (string) ( $said['color'] ?? '' ) ) { // the newest that names one decides, also when it is for a part of the job only
+				$out['color'] = empty( $said['all'] ) ? null : array( 'color' => (string) $said['color'], 'doc' => self::label( $d ) );
+				break;
+			}
+		}
+		foreach ( $docs as $d ) {
+			if ( (float) ( $d['sold']['area'] ?? 0 ) > 0 ) {
+				$out['sold'] = (array) $d['sold'];
+				break;
+			}
+		}
 
 		$dated = array();
 		foreach ( $docs as $d ) {
@@ -77,12 +96,12 @@ class ZPREP_Billing_Chain {
 	 * @param array $jobs     queue cards: 'estimate_number'; invoice-arm cards also carry
 	 *                        'billing_source' => 'invoice' and 'billing_estimateid'.
 	 * @param array $approved approved estimates: estimate_number, estimate_id, updated,
-	 *                        created_at, sched, invoice_statuses (string[]).
+	 *                        created_at, sched.
 	 * @param array $invoices recent invoices: invoice_number, estimateid, updated, created_at,
-	 *                        scheduled, installed, v3_status.
+	 *                        scheduled, installed.
 	 * @return array{jobs:array,trace:string[]} cards in their order; a card whose chain is
-	 *         done is removed, every other card gains 'billing_install' (?array), 'fb_paid'
-	 *         (bool) and 'billing_doc' (label of the document the guess came from).
+	 *         done is removed, every other card gains 'billing_install' (?array) and
+	 *         'billing_doc' (label of the document the guess came from).
 	 */
 	public static function apply( array $jobs, array $approved, array $invoices ): array {
 		$est_by_num = array();
@@ -132,13 +151,6 @@ class ZPREP_Billing_Chain {
 				continue;
 			}
 
-			$statuses = array();
-			if ( $est ) {
-				foreach ( (array) ( $est['invoice_statuses'] ?? array() ) as $st ) { $statuses[] = (string) $st; }
-			}
-			foreach ( $invs as $v ) { $statuses[] = (string) ( $v['v3_status'] ?? '' ); }
-			$job['fb_paid'] = self::paid_in_full( $statuses );
-
 			$docs = array();
 			if ( $est ) {
 				$docs[] = array(
@@ -147,7 +159,7 @@ class ZPREP_Billing_Chain {
 					'ts'        => self::ts( $est ),
 					'sched'     => $est['sched'] ?? null,
 					'installed' => false,
-				);
+				) + self::material( $est );
 			}
 			foreach ( $invs as $v ) {
 				$docs[] = array(
@@ -156,20 +168,27 @@ class ZPREP_Billing_Chain {
 					'ts'        => self::ts( $v ),
 					'sched'     => $v['scheduled'] ?? null,
 					'installed' => ! empty( $v['installed'] ),
-				);
+				) + self::material( $v );
 			}
 			$d   = self::decide( $docs );
 			$tag = ( '' !== $num ? '#' . $num : '?' ) . ' <- ' . implode( ', ', array_map( array( __CLASS__, 'label' ), $docs ) );
 			if ( $d['installed'] ) {
-				$trace[] = $tag . ': installation receipt on file, dropped';
+				$trace[] = $tag . ': receipt on file, dropped';
 				continue;
 			}
 			$job['billing_install'] = $d['env'];
 			$job['billing_doc']     = $d['doc'];
-			if ( $d['env'] && ! empty( $job['fb_possible'] ) ) {
+			$job['billing_paid']    = class_exists( 'ZPREP_Queue' ) && ZPREP_Queue::paid_in_full( array_merge( $est ? (array) ( $est['invoice_statuses'] ?? array() ) : array(), array_column( $invs, 'v3_status' ) ) );
+			if ( $d['color'] ) {
+				$job['paper_color'] = $d['color'];
+			}
+			if ( $d['sold'] ) {
+				$job['sold_area'] = $d['sold'];
+			}
+			if ( $d['env'] && ! empty( $job['billing_possible'] ) ) {
 				// A dated document means the job is booked, not merely possible.
-				$job['fb_possible'] = false;
-				$job['fb_note']     = __( 'Invoiced · not yet cut', 'zorderz' );
+				$job['billing_possible'] = false;
+				$job['billing_note']     = __( 'Invoiced · not yet cut', 'zorderz' );
 			}
 			$trace[] = $tag . ': ' . ( $d['env'] ? 'date guess from ' . $d['doc'] : 'no date on these' );
 			$out[]   = $job;
@@ -177,20 +196,9 @@ class ZPREP_Billing_Chain {
 		return array( 'jobs' => $out, 'trace' => $trace );
 	}
 
-	/** Paid in full: at least one invoice status, and every one of them paid. */
-	public static function paid_in_full( array $statuses ): bool {
-		$seen = 0;
-		foreach ( $statuses as $st ) {
-			$st = strtolower( trim( (string) $st ) );
-			if ( '' === $st ) {
-				continue;
-			}
-			if ( ! in_array( $st, self::PAID_STATUSES, true ) ) {
-				return false;
-			}
-			$seen++;
-		}
-		return $seen > 0;
+	/** What a document's row says of the material. */
+	private static function material( array $row ): array {
+		return array_intersect_key( $row, array( 'says_color' => 1, 'sold' => 1 ) );
 	}
 
 	/** Newest first; an invoice wins a tie with its estimate. */

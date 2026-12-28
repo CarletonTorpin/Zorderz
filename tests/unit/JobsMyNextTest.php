@@ -10,8 +10,6 @@
  *   - ZJOB_My_Counts::tally() (today / this week / passed / other / next day) and the verb's refusals.
  *   - ZJOB_Installed_Counts: whose a Project is, when its work finished, the month window.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -174,6 +172,12 @@ class JobsMyNextTest extends TestCase {
 		$this->assertFalse( ZJOB_My_Next::is_sold( array() ) );
 		$this->assertFalse( ZJOB_My_Next::is_sold( array( array( 'status' => 'cancelled' ) ) ) );
 		$this->assertTrue( ZJOB_My_Next::is_sold( array( array( 'status' => 'open' ) ) ) );
+		foreach ( array( 'accepted' => true, 'scheduled' => true, 'installed' => true, 'quote' => false, 'cancelled' => false, 'closed' => false, '' => false ) as $stage => $sold ) {
+			$this->assertSame( $sold, ZJOB_My_Next::is_sold( array(), $stage ), 'with no job: ' . $stage );
+		}
+		$this->assertFalse( ZJOB_My_Next::is_sold( array( array( 'status' => 'cancelled' ) ), 'accepted' ), 'whose jobs were all cancelled' );
+		$open = array( array( 'status' => 'open' ) );
+		$this->assertSame( array( true, true, false, false ), array( ZJOB_My_Next::is_installed( 'open', $open, '2026-10-02' ), ZJOB_My_Next::is_installed( 'open', array(), '', true ), ZJOB_My_Next::is_installed( 'open', $open, '', true ), ZJOB_My_Next::is_installed( 'open', array() ) ), 'a mark says it; a receipt once no job is open' );
 	}
 
 	public function test_prep_records_combine_least_across_leads_most_with_the_estimate() {
@@ -255,7 +259,7 @@ class JobsMyNextTest extends TestCase {
 		$this->assertTrue( ZJOB_Installed_Counts::is_yours( 5, 0, 0, array( ' ab ' ), array( 'AB' ) ) );
 		$this->assertFalse( ZJOB_Installed_Counts::is_yours( 5, 0, 7, array( 'CD' ), array( 'AB' ) ) );
 		// No "installed by hand" mark is kept, so none is described or sent (the tile never shows "marked 0").
-		$this->assertSame( array( 'installed', 'by_jobs' ), array_keys( ZJOB_Installed_Counts::definitions() ) );
+		$this->assertSame( array( 'installed', 'marked', 'by_jobs' ), array_keys( ZJOB_Installed_Counts::definitions() ) );
 	}
 
 	public function test_finished_at_is_the_last_done_job_and_nothing_while_one_is_live() {

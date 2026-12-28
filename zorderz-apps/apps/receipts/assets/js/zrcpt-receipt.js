@@ -1,9 +1,10 @@
 /**
- * Zorderz Receipts — behaviour for the public receipt page.
+ * Zorderz Receipts: what a receipt's own page does.
  *
  * Loaded from a file so the page can forbid inline script with its
  * Content-Security-Policy. It:
- *   - opens gallery photos in a lightbox (tap, arrow keys, Escape);
+ *   - opens gallery photos in a lightbox (tap, arrow keys, Escape), each as the whole photo where the page itself shows
+ *     a lighter copy ("?photo=<id>-page");
  *   - runs "Print this page" for [data-zrcpt-print] links.
  * Nothing here reads page text into HTML: photo URLs are set as img.src only.
  */
@@ -16,8 +17,8 @@
   var idx = 0;
   var lastFocus = null;
 
-  // A lightbox container the model wrote never opens (its script was removed).
-  function hideModelLightbox() {
+  // A page made on a site that had 2.1 or older can hold a photo viewer of its own, whose script was taken out: it stays shut.
+  function hideOldViewer() {
     var old = d.querySelectorAll('#lightbox, .lightbox');
     for (var i = 0; i < old.length; i++) old[i].style.display = 'none';
   }
@@ -30,6 +31,10 @@
       if (s && out.indexOf(s) < 0) out.push(s);
     }
     return out;
+  }
+
+  function whole(src) {
+    return src.replace(/([?&]photo=[a-f0-9]{16})-page$/, '$1');
   }
 
   function makeButton(cls, text, label, pos) {
@@ -79,7 +84,7 @@
     if (!list.length) return;
     build();
     idx = ((at % list.length) + list.length) % list.length;
-    img.setAttribute('src', list[idx]);
+    img.setAttribute('src', whole(list[idx]));
     lastFocus = d.activeElement;
     box.style.display = 'flex';
     box.setAttribute('aria-hidden', 'false');
@@ -90,7 +95,7 @@
   function step(delta) {
     if (!isOpen() || !list.length) return;
     idx = (idx + delta + list.length) % list.length;
-    img.setAttribute('src', list[idx]);
+    img.setAttribute('src', whole(list[idx]));
   }
 
   function hide() {
@@ -127,6 +132,6 @@
     else if (e.key === 'ArrowLeft') step(-1);
   });
 
-  if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', hideModelLightbox);
-  else hideModelLightbox();
+  if (d.readyState === 'loading') d.addEventListener('DOMContentLoaded', hideOldViewer);
+  else hideOldViewer();
 })();

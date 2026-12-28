@@ -35,7 +35,6 @@
  * SAFE NO-OP: every entry point is gated by ZSCH_OAuth::feature_enabled(); with
  * the flag down (or no feeds) nothing runs and no rows are written or read.
  *
- * @since 1.7.0 (Connected Calendars sync)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -204,8 +203,14 @@ class ZSCH_Sync {
 		$run_ts     = gmdate( 'Y-m-d H:i:s' );
 		$busy_only  = ( 'busy_only' === (string) $f->privacy );
 		$count      = 0;
+		/* A person's copies stand in the very calendar their busy times are read
+		 * from. Read back in, an appointment would be a clash with itself: its owner
+		 * busy, the time no longer offered. Known by the ids we were given, and by
+		 * the mark on the entry when the list of ids does not have it. */
+		$copies = class_exists( 'ZSCH_Writeback' ) ? ZSCH_Writeback::ids_in_feed( (int) $f->id ) : array();
 		foreach ( (array) $res['events'] as $ev ) {
-			if ( '' === (string) ( $ev['external_event_id'] ?? '' ) ) {
+			$ev_id = (string) ( $ev['external_event_id'] ?? '' );
+			if ( '' === $ev_id || isset( $copies[ $ev_id ] ) || ( class_exists( 'ZSCH_Writeback' ) && ZSCH_Writeback::has_our_mark( $ev ) ) ) {
 				continue;
 			}
 			$title = $busy_only ? '' : (string) ( $ev['title'] ?? '' );
@@ -277,8 +282,8 @@ class ZSCH_Sync {
 
 	/**
 	 * External busy blocks per user in a UTC window. BUSY-ONLY (no titles) — this
-	 * is coordination data for team/cross-user views. NEVER call for a kiosk
-	 * viewer: external calendars are personal.
+	 * is coordination data for team/cross-user views. Nothing for the shared
+	 * device: external calendars are personal.
 	 *
 	 * @param int[]  $user_ids
 	 * @param string $start_utc 'Y-m-d H:i:s'
@@ -288,6 +293,10 @@ class ZSCH_Sync {
 	public static function read_busy( array $user_ids, string $start_utc, string $end_utc ): array {
 		global $wpdb;
 		if ( ! class_exists( 'ZSCH_OAuth' ) || ! ZSCH_OAuth::feature_enabled() ) {
+			return array();
+		}
+		// A shared device is nobody: people's own calendars are not for it, whoever asks on its behalf.
+		if ( function_exists( 'zsch_user_is_read_only' ) && zsch_user_is_read_only() ) {
 			return array();
 		}
 		$ids = array_values( array_filter( array_map( 'intval', $user_ids ) ) );

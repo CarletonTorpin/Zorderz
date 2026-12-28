@@ -1,12 +1,10 @@
 <?php
 /**
- * Inbox schema migration — v1.4.0: composite indexes on the access log.
+ * Inbox tables, step 1.4.0: composite indexes on the access log.
  *
- * The dot-plot access sources (ZIB_Dotplot_Sources) read wp_zib_access_log grouped by
- * (actor|subject, local-day) over a date window. The v1.2.0 single-column indexes —
- * (actor), (subject), (ts) — don't serve that shape, so add (actor_user_id, ts) and
- * (subject_owner_user_id, ts). This keeps the grouped reads index-served AND keeps the
- * Dot Plot registry's missing-index check quiet (an unindexed source is a latent outage). Idempotent: each key is added only if absent. No data change.
+ * Who read whose mail in a period is asked by person and time, so (actor_user_id, ts) and
+ * (subject_owner_user_id, ts) go beside step 1.2.0's single-column indexes. Idempotent: each key is added only if
+ * absent. No data change.
  *
  * @package Zorderz
  */

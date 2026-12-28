@@ -2,7 +2,7 @@
 /**
  * Prep cut state: the partition of a job into shop (bench) and field work, the four job
  * states and the two field-only class states, who cut last, what a mark changes, and the
- * items a plan produces. Neutral data only.
+ * items a plan produces.
  *
  * @package Zorderz\Tests
  */
@@ -111,7 +111,7 @@ final class PrepCutStateTest extends TestCase {
 			'pages'   => array(
 				array( 'compressed' => true, 'run_key' => 'r1', 'piece_count' => 6, 'sheet_length' => 300 ),
 				array( 'compressed' => true, 'needs_sections' => true, 'run_length_in' => 500 ),
-				array( 'roll_width_in' => 36 ),
+				array( 'roll_width_in' => 40 ),
 			),
 		);
 		$items = ZPREP_Cut_State::items_from_plan( $plan );

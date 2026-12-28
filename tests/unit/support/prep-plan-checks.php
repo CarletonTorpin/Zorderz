@@ -26,7 +26,7 @@ if ( ! function_exists( 'zprepio_plan_off_stock' ) ) {
 			if ( ! empty( $pg['compressed'] ) ) {
 				continue;
 			}
-			$across = $pg['roll_width_in'] - $pg['grungy_margin'];
+			$across = $pg['roll_width_in'] - $pg['rough_edge'];
 			$along  = $pg['sheet_length'];
 			$ps     = $pg['pieces'];
 			foreach ( $ps as $a => $p ) {

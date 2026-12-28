@@ -5,7 +5,7 @@
  *
  * One small script (assets/js/chat-drafts.js) and its style sheet ride on the chat's own, on the same page and only
  * for someone they can do something for:
- *   style   an administrator the style rules are on for (ZANA_Style_Memory::enabled_for): Edit on an email, direct
+ *   style   a staff account the style rules are on for (ZANA_Style_Memory::enabled_for): Edit on an email, direct
  *           message or channel post draft, and the "How you write" list;
  *   ask     anyone signed in who is not the shared device or an account in Privacy View: a link of the form
  *           <home>/?zana_ask=<id> under a draft in a Messages reply opens the chat and sends the request it stands for
@@ -46,11 +46,17 @@ class ZANA_Drafts_Page {
 				'editLabel' => __( 'The draft\'s words', 'zorderz' ),
 				'save'      => __( 'Save', 'zorderz' ),
 				'cancel'    => __( 'Cancel', 'zorderz' ),
-				'saved'     => __( 'Saved your edit. The assistant will write more like this.', 'zorderz' ),
+				'saved'     => __( 'Saved your edit. The assistant learns from what you keep changing.', 'zorderz' ),
 				'notSaved'  => __( 'That change could not be saved.', 'zorderz' ),
 				'howTitle'  => __( 'How you write', 'zorderz' ),
 				'howIntro'  => __( 'Short style rules the assistant follows when it drafts for you, by who will read the draft. They come from your edits to its drafts and the corrections you type; your own rules come first.', 'zorderz' ),
-				'howEmpty'  => __( 'No rules yet. Edit a draft, or add a rule of your own.', 'zorderz' ),
+				'howEmpty'  => __( 'No rules yet. Change drafts before you send them, or add a rule of your own.', 'zorderz' ),
+				/* translators: %d: how many habits */
+				'watchingOne' => __( 'Watching %d habit.', 'zorderz' ),
+				/* translators: %d: how many habits */
+				'watching'  => __( 'Watching %d habits.', 'zorderz' ),
+				/* translators: 1: how many edits, 2: how many different days */
+				'earned'    => __( 'A habit becomes a rule once it shows in %1$d of your edits on %2$d different days.', 'zorderz' ),
 				/* translators: %d: a number of edits and corrections */
 				'howEdits'  => __( 'Edits and corrections kept: %d', 'zorderz' ),
 				'yours'     => __( 'yours', 'zorderz' ),
@@ -60,7 +66,7 @@ class ZANA_Drafts_Page {
 				'addFor'    => __( 'Who the rule is for', 'zorderz' ),
 				'addWords'  => __( 'A rule in one sentence, about style', 'zorderz' ),
 				'clear'     => __( 'Clear everything', 'zorderz' ),
-				'clearAsk'  => __( 'Delete every rule and every kept edit? This cannot be undone.', 'zorderz' ),
+				'clearAsk'  => __( 'Delete every rule, every kept edit and every habit being watched? This cannot be undone.', 'zorderz' ),
 				'loading'   => __( 'Loading…', 'zorderz' ),
 				'askGone'   => __( 'That link has expired or is not yours.', 'zorderz' ),
 			),

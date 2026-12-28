@@ -651,7 +651,7 @@ final class ZDZ_Step_Runner {
 			return;
 		}
 		global $wpdb;
-		$wpdb->update( self::table(), array( 'error' => substr( $error, 0, 1000 ) ), array( 'id' => $id ) );
+		$wpdb->update( self::table(), array( 'error' => mb_substr( $error, 0, 1000 ) ), array( 'id' => $id ) );
 		self::tell( $job, 'failed', $error );
 	}
 

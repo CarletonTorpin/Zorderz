@@ -23,6 +23,18 @@ if ( ! function_exists( 'rest_get_server' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { return parse_url( $url, $component ); }
+}
+if ( ! function_exists( 'wp_timezone_string' ) ) {
+	function wp_timezone_string() { return 'UTC'; }
+}
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+}
+
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-site-clock.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-integration-tests.php';
 
 final class IntegrationHealthChecksTest extends TestCase {
@@ -112,5 +124,20 @@ final class IntegrationHealthChecksTest extends TestCase {
 		$r = $this->check( 'check_messaging_preview' );
 		$this->assertFalse( $r['pass'] );
 		$this->assertStringContainsString( 'number only', $r['detail'] );
+	}
+
+	public function test_two_clocks_are_a_failure_that_says_where_to_mend_it(): void {
+		$GLOBALS['zdz_test_options']['timezone_string'] = 'UTC';
+		$this->assertTrue( $this->check( 'check_clock' )['pass'] );
+		$GLOBALS['zdz_test_options']['timezone_string'] = '';   // as a new WordPress comes
+		$r = $this->check( 'check_clock' );
+		$this->assertFalse( $r['pass'] );
+		$this->assertStringContainsString( 'Nobody has set the time zone', $r['detail'] );
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => array( 'timezone' => 'Pacific/Auckland' ) );
+		ZDZ_Business_Profile::flush();
+		$r = $this->check( 'check_clock' );
+		ZDZ_Business_Profile::flush();
+		$this->assertFalse( $r['pass'] );
+		$this->assertStringContainsString( 'says Pacific/Auckland and WordPress says UTC', $r['detail'] );
 	}
 }

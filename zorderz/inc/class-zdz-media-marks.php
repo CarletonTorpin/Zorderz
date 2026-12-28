@@ -16,9 +16,7 @@
  *        "history": [ { "at": "...", "add": 2, "rm": 0 } ] } ] }                       (the last 10 saves)
  * Points are whole-number fractions (0..10000) of the photo's width and height. c is a pen from PENS
  * (never a free color), s a width 1..3, k a line or an Arrow; an arrow's first point is its head (the
- * part it points at), its last point is where the Post-it sits. An older document (v 1: one set, a
- * `by` on each line) is read as one layer per drawer, shared with everyone who can see the photo, so
- * nobody loses what they saw; nothing is rewritten until someone saves.
+ * part it points at), its last point is where the Post-it sits.
  *
  * Who sees a layer (view()): only someone who may see the PHOTO (ZDZ_User_Media decides that, before
  * this class is asked), and then: its drawer; everyone, when shared with the team; the people it
@@ -43,6 +41,8 @@ class ZDZ_Media_Marks {
 	const PENS   = array( 'r', 'y', 'b', 'w', 'k' );
 	const KINDS  = array( 'l', 'a' );                         // a line, an arrow (which may carry a note)
 	const SHARES = array( 'private', 'team', 'people', 'project' );
+	/** What a drawing belongs to: a kind and an id. The id is text: a Project's id is not a number. */
+	const CONTEXT_RE = '/^[a-z]{2,20}:[A-Za-z0-9_-]{1,64}$/D';
 
 	// Per layer: these bound one person's drawing.
 	const MAX_STROKES      = 100;
@@ -183,56 +183,33 @@ class ZDZ_Media_Marks {
 		return $out;
 	}
 
-	/** The stored document as v2 (a v1 one is read as one layer per drawer); an empty one when there is none. */
+	/** The stored document; an empty one when there is none. */
 	public static function decode( $raw ): array {
 		$d = is_array( $raw ) ? $raw : json_decode( (string) $raw, true );
-		if ( ! is_array( $d ) ) {
+		if ( ! is_array( $d ) || 2 !== (int) ( $d['v'] ?? 0 ) ) {
 			return array( 'v' => 2, 'layers' => array() );
 		}
-		if ( 2 === (int) ( $d['v'] ?? 0 ) ) {
-			$layers = array();
-			foreach ( (array) ( $d['layers'] ?? array() ) as $l ) {
-				if ( ! is_array( $l ) || (int) ( $l['uid'] ?? 0 ) <= 0 ) {
-					continue;
-				}
-				$layers[] = self::norm_layer( $l );
-			}
-			// The last revision of a drawing its drawer cleared, so a device still holding that revision
-			// cannot pass the stale check against a new drawing that would otherwise start again at 1.
-			$gone = array();
-			foreach ( (array) ( $d['gone'] ?? array() ) as $u => $r ) {
-				if ( (int) $u > 0 && (int) $r > 0 ) {
-					$gone[ (int) $u ] = (int) $r;
-				}
-			}
-			return array( 'v' => 2, 'layers' => $layers, 'gone' => array_slice( $gone, -self::GONE_KEEP, null, true ) );
-		}
-		// v1: one set of lines, each with the person who drew it. One layer per drawer, shared with everyone who can
-		// see the photo (it was shown to all of them).
-		$by = array();
-		foreach ( (array) ( $d['strokes'] ?? array() ) as $s ) {
-			if ( ! is_array( $s ) ) {
+		$layers = array();
+		foreach ( (array) ( $d['layers'] ?? array() ) as $l ) {
+			if ( ! is_array( $l ) || (int) ( $l['uid'] ?? 0 ) <= 0 ) {
 				continue;
 			}
-			$u = (int) ( $s['by'] ?? ( $d['by'] ?? 0 ) );
-			if ( $u <= 0 ) {
-				continue;
-			}
-			$at = (string) ( $s['at'] ?? '' );
-			if ( ! isset( $by[ $u ] ) ) {
-				$by[ $u ] = array( 'uid' => $u, 'rev' => max( 1, (int) ( $d['rev'] ?? 1 ) ), 'at' => $at, 'share' => 'team', 'people' => array(), 'context' => '', 'strokes' => array(), 'history' => array() );
-			}
-			if ( $at > $by[ $u ]['at'] ) {
-				$by[ $u ]['at'] = $at;
-			}
-			$by[ $u ]['strokes'][] = array( 'id' => $s['id'] ?? '', 'c' => $s['c'] ?? '', 's' => $s['s'] ?? 0, 'p' => $s['p'] ?? array(), 'k' => 'l' );
+			$layers[] = self::norm_layer( $l );
 		}
-		return array( 'v' => 2, 'layers' => array_values( array_map( array( __CLASS__, 'norm_layer' ), $by ) ) );
+		// The last revision of a drawing its drawer cleared, so a device still holding that revision
+		// cannot pass the stale check against a new drawing that would otherwise start again at 1.
+		$gone = array();
+		foreach ( (array) ( $d['gone'] ?? array() ) as $u => $r ) {
+			if ( (int) $u > 0 && (int) $r > 0 ) {
+				$gone[ (int) $u ] = (int) $r;
+			}
+		}
+		return array( 'v' => 2, 'layers' => $layers, 'gone' => array_slice( $gone, -self::GONE_KEEP, null, true ) );
 	}
 
 	private static function norm_layer( array $l ): array {
 		$share = in_array( $l['share'] ?? '', self::SHARES, true ) ? (string) $l['share'] : 'private';
-		$ctx   = isset( $l['context'] ) && is_string( $l['context'] ) && preg_match( '/^[a-z]{2,20}:\d{1,12}$/', $l['context'] ) ? $l['context'] : '';
+		$ctx   = isset( $l['context'] ) && is_string( $l['context'] ) && preg_match( self::CONTEXT_RE, $l['context'] ) ? $l['context'] : '';
 		if ( 'project' === $share && '' === $ctx ) {
 			$share = 'private';
 		}
@@ -332,7 +309,7 @@ class ZDZ_Media_Marks {
 			if ( count( $doc['layers'] ) >= self::MAX_LAYERS ) {
 				return new WP_Error( 'zdz_media_marks_bad', sprintf( __( 'This photo already holds as many drawings as it can (%d).', 'zorderz' ), self::MAX_LAYERS ) );
 			}
-			$ctx = preg_match( '/^[a-z]{2,20}:\d{1,12}$/', $context ) ? $context : '';
+			$ctx = preg_match( self::CONTEXT_RE, $context ) ? $context : '';
 			$old = array( 'uid' => $uid, 'rev' => (int) ( $doc['gone'][ $uid ] ?? 0 ), 'at' => '', 'share' => '' !== $ctx ? 'project' : 'private', 'people' => array(), 'context' => $ctx, 'strokes' => array(), 'history' => array() );
 		}
 		$others = 0;
@@ -513,12 +490,11 @@ class ZDZ_Media_Marks {
 			$name = $u ? self::someone() : __( 'Someone who has left', 'zorderz' );
 		}
 		$ini = '';
-		foreach ( preg_split( '/\s+/', $name ) as $p ) {
-			if ( '' !== $p ) {
+		if ( class_exists( 'ZDZ_Salesperson_Code' ) ) {
+			$ini = ZDZ_Salesperson_Code::shown( $u ? $uid : 0, $name );
+		} else {
+			foreach ( array_slice( (array) preg_split( '/\s+/', $name, -1, PREG_SPLIT_NO_EMPTY ), 0, 2 ) as $p ) {
 				$ini .= strtoupper( function_exists( 'mb_substr' ) ? mb_substr( $p, 0, 1 ) : substr( $p, 0, 1 ) );
-			}
-			if ( strlen( $ini ) >= 2 ) {
-				break;
 			}
 		}
 		return $memo[ $uid ] = array( 'id' => $uid, 'name' => $name, 'initials' => '' !== $ini ? $ini : '?' );
@@ -618,7 +594,7 @@ class ZDZ_Media_Marks {
 				continue;
 			}
 			// counted the way view() draws it: a layer with at least one line that has the shape (usually the first),
-			// and the notes that have it (at most 20) - re-check, LOW
+			// and the notes that have it (at most 20)
 			$ok = false;
 			foreach ( $l['strokes'] as $s ) {
 				if ( self::stroke_out( $s ) ) {

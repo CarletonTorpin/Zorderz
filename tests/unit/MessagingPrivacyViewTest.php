@@ -9,8 +9,6 @@
  *   - The list holds that thread alone; it posts text only, with its label once; zim_dm_send reaches only the partner.
  *   - The theme's own gate opens the direct-message actions only with this class present and a partner chosen.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

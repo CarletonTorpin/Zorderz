@@ -1,25 +1,22 @@
-"""Lead-source groups: raw words → a short list of channels.
+"""Lead-source groups: how customers came to the business, as a short list of channels.
 
-The receptionist and installers type where a customer came from in their own words ("Referred by Acme Lawn",
-"Prev. cust.", "Internet", "Install Tuesday"). The Identity Pack's lead_sources.yml names the groups and their
-words; this module applies them. Raw labels are never kept: the hub stores the group only, so a referrer's
-personal name can't reach a table, a chart or a model.
+People type where a customer came from in their own words ("Referred by Acme Lawn", "past cust.", "Internet",
+"Install Tuesday"). The identity pack's lead_sources.yml names the groups and their words; this module applies them.
+A label as typed is never kept: the hub stores its group only, so a referrer's own name can't reach a table, a chart
+or a model.
 
-Blank stays blank (unknown), with one approved exception done in store: a job with no source whose household had
-an earlier job with us reads "Existing Customer - from history", a group of its own.
+    groups                {group: [words]}: a label goes to the first group one of whose words it holds
+    partners              {business: [spellings]}: businesses that send work, shown by name; the group is that of the name
+    not_a_source          words that make a label a note ("paid", "check", "install" ...): the source is then blank ...
+    strong                ... unless the label also names a partner or one of these words: "Google paid search" is a
+                          channel; "Paid online", "Installed by Sam" and "check #1234" stay notes
+    existing_customers    the group of people who bought before (Core: "Existing Customer")
+    referred_by_a_person  the group for "referred by <somebody>", in place of the group whose name starts with "Referral"
+                          (a pack without such a group reads the label by its words like any other)
 
-a note word ("paid", "check", "install" …) blanks a label unless a listed partner or a named platform/brand
-(lead_sources.yml `strong`) is also in it. "Paid", "paid in full", "Paid online", "Installed by Sam", "check
-#1234", "Install Tuesday 2 pm" are still notes (blank); "Google paid search" and "Yelp check-in" are read as
-their channel.
-
-
-Labels that name a channel loosely are read by the pack's words: a plain "google" is organic Google, an internet
-ad is Google Ads, a general "online" label is "Online organic - not Google". A household's FIRST job with no source
-reads "Organic - no source given" (a customer who names no source most likely found the business online). A
-household's LATER blank job still reads "Existing Customer - from history", and a later job that does name a source
-still decides the household's original source. Saved charts that filter on the older name still match
-(OLD_NEW_UNKNOWN, read in compute._with_history).
+Blank stays blank (not known), with two names of the hub's own, given by store.py: a job with no source whose
+household had an earlier job reads "<existing customers> - from history", and a household's first job with no source
+reads NEW_UNKNOWN. A later job that does name a source still decides the household's original source.
 """
 import re
 from pathlib import Path
@@ -29,10 +26,11 @@ import yaml
 from . import names
 
 OTHER = "Other"
-FROM_HISTORY = "Existing Customer - from history"
-EXISTING = "Existing Customer"
-NEW_UNKNOWN = "Organic - no source given"               # a first job, no source; counted as organic
-OLD_NEW_UNKNOWN = "New customer - source not recorded"
+EXISTING = "Existing Customer"                         # the group of people who bought before, unless the pack names it
+HISTORY = " - from history"
+NEW_UNKNOWN = "First job - no source given"
+SAVED_NEW_UNKNOWN = "Organic - no source given"        # its name in a chart that was saved with a hub of 2.0 or 2.1
+NAME_MOST = 40                                         # characters of a group's name
 
 
 def _word_re(words):
@@ -59,13 +57,13 @@ def _load(path):
 
 
 def rules(pack_dir=None):
-    path = Path(pack_dir or names.PACK_DIR) / "lead_sources.yml"
+    path = Path(pack_dir or names.pack_dir()) / "lead_sources.yml"
     key = str(path)
     if key in _CACHE:
         return _CACHE[key]
     raw = _load(path) or {}
-    groups = [(str(g)[:40], _word_re(ws or [])) for g, ws in (raw.get("groups") or {}).items()]
-    partners = [(str(n)[:40], _word_re(list(ws or []) + [n])) for n, ws in (raw.get("partners") or {}).items()]
+    groups = [(str(g)[:NAME_MOST], _word_re(ws or [])) for g, ws in (raw.get("groups") or {}).items()]
+    partners = [(str(n)[:NAME_MOST], _word_re(list(ws or []) + [n])) for n, ws in (raw.get("partners") or {}).items()]
     # only these rescue a label that holds a note word. A strong
     # word must also be one of some group's words: the list can't invent a channel.
     group_words = {str(w).strip().casefold() for ws in (raw.get("groups") or {}).values() for w in ws or []}
@@ -74,34 +72,41 @@ def rules(pack_dir=None):
              "groups": [(g, r) for g, r in groups if r is not None],
              "partners": [(n, r) for n, r in partners if r is not None],
              # the spellings as written, for masking partners from the models
-             "partner_words": [(str(n)[:40], [str(n)] + [str(w) for w in ws or [] if str(w).strip()])
+             "partner_words": [(str(n)[:NAME_MOST], [str(n)] + [str(w) for w in ws or [] if str(w).strip()])
                                for n, ws in (raw.get("partners") or {}).items()],
-             # the group for "referred by <a person we can't place>" is the
-             # pack's to name (lead_sources.yml referred_by_a_person); Core names no group.
-             "person_group": str(raw.get("referred_by_a_person") or "").strip()[:40]}
+             "existing": str(raw.get("existing_customers") or "").strip()[:NAME_MOST] or EXISTING,
+             "person_group": str(raw.get("referred_by_a_person") or "").strip()[:NAME_MOST]}
     if built["groups"]:
         _CACHE[key] = built
     return built
 
 
-# times, dates and numbers in a note ("2 pm", "10:30am", "#1234", "11/2").
-# Taken out before looking for a channel so "2 pm" never reads as "pm" (Property manager).
-# A lone "am"/"pm" in a note is a time too ("Install Tues pm"), never Property manager.
+def existing(pack_dir=None):
+    """The group of people who bought before, by the pack's own name for it."""
+    return rules(pack_dir)["existing"]
+
+
+def history_of(group):
+    """What a repeat customer's job with no source reads, from the name of the group of existing customers."""
+    return group[:NAME_MOST - len(HISTORY)].rstrip() + HISTORY
+
+
+def from_history(pack_dir=None):
+    return history_of(existing(pack_dir))
+
+
+# times, dates and numbers in a note ("2 pm", "10:30am", "#1234", "11/2"), a lone "am" or "pm" too ("Install Tues pm").
+# Taken out before a channel is looked for, so that a time never reads as a channel's short name ("PM").
 _NUMBERISH = re.compile(r"(?<![a-z0-9])(?:#?\d[\d/.,:\-]*(?:\s*[ap]\.?m\b\.?)?|[ap]\.?m\b\.?)(?![a-z0-9])")
 
 
-def _note(low, r, old_rule=False):
-    """(text to classify, is_a_note). any note word makes the
-    whole label a note. unless a STRONG channel term is also in it -- a listed
-    partner or a named platform/brand from the pack's `strong` list ("Google paid
-    search", "Yelp check-in", "Acme Lawn - paid"). Generic group words (team names,
-    online, sign, glass, lawn, family, HOA, repeat, ...) never override a note word
-    ("Installed by Sam", "Paid online", "thanks family" stay notes). Numbers and
-    times aside, the rescued label is then classified as usual."""
+def _note(low, r):
+    """(text to classify, is_a_note). Any note word makes the whole label a note, unless a listed partner or one of the
+    pack's `strong` words is also in it ("Google paid search", "Acme Lawn - paid"). A group's ordinary
+    words (online, sign, lawn, family ...) never do that ("Paid online", "thanks family" stay notes). Numbers and times
+    aside, the rescued label is then classified as usual."""
     if r["skip"] is None or not r["skip"].search(low):
         return low, False
-    if old_rule:
-        return low, True
     rest = " ".join(_NUMBERISH.sub(" ", low).split())
     strong = r.get("strong")
     if any(p.search(rest) for _, p in r["partners"]) or (strong is not None and strong.search(rest)):
@@ -109,13 +114,13 @@ def _note(low, r, old_rule=False):
     return low, True
 
 
-def partner_of(label, pack_dir=None, old_rule=False):
+def partner_of(label, pack_dir=None):
     """A named partner business from the business's list, or ''."""
     low = " ".join(str(label or "").split()).casefold()
     if not low:
         return ""
     r = rules(pack_dir)
-    low, note = _note(low, r, old_rule)
+    low, note = _note(low, r)
     if note:
         return ""
     for name, pat in r["partners"]:
@@ -124,21 +129,21 @@ def partner_of(label, pack_dir=None, old_rule=False):
     return ""
 
 
-def group_of(label, pack_dir=None, old_rule=False):
-    """One raw label → its group ('' = not a source / not recorded)."""
+def group_of(label, pack_dir=None):
+    """One label as typed → its group ('' = not a source / not recorded)."""
     text = " ".join(str(label or "").split())
     if not text:
         return ""
     r = rules(pack_dir)
     if not r["groups"]:
-        return OTHER                       # no usable pack file -> fail CLOSED, never the raw label
+        return OTHER                       # no usable pack file -> fail CLOSED, never the label as typed
     low = text.casefold()
-    names_ = {g for g, _ in r["groups"]} | {OTHER, FROM_HISTORY, NEW_UNKNOWN}
+    names_ = {g for g, _ in r["groups"]} | {OTHER, history_of(r["existing"]), NEW_UNKNOWN}
     if text in names_:
         return text                        # already a group
-    if text == OLD_NEW_UNKNOWN:
-        return NEW_UNKNOWN                 # the group's old name
-    low, note = _note(low, r, old_rule)
+    if text == SAVED_NEW_UNKNOWN:
+        return NEW_UNKNOWN
+    low, note = _note(low, r)
     if note:
         return ""
     for name, pat in r["partners"]:              # a listed partner decides the group
@@ -148,48 +153,16 @@ def group_of(label, pack_dir=None, old_rule=False):
                 return g
     for g, pat in r["groups"]:
         if g.startswith("Referral") and low.startswith("referred by "):
-            return r["person_group"] or g            # referred by a person we can't place
+            return r["person_group"] or g        # referred by somebody we can't place
         if pat.search(low):
             return g
     return OTHER
 
 
-def group_series(series, pack_dir=None, old_rule=False):
+def group_series(series, pack_dir=None):
     cache = {}
     def one(v):
         if v not in cache:
-            cache[v] = group_of(v, pack_dir, old_rule)
+            cache[v] = group_of(v, pack_dir)
         return cache[v]
     return series.fillna("").astype(str).map(one)
-
-
-_CONNECTORS = {"by", "to", "of", "the", "a", "and", "from", "via", "on", "in", "am", "pm"}
-_TOKEN = re.compile(r"\[[a-z]+\]|[^\W\d_][\w'’.]*", re.I)
-
-
-def label_shape(label, pack_dir=None):
-    """a source label as `sources-diff` may print it. A whitelist:
-    a listed partner becomes [partner]; emails, phones, addresses, links become their
-    tags (as in the misses log); every word that isn't a group name or word, a strong
-    word, a note word or a short connector becomes [word], whatever its case
-    ("paid by pat quillby" -> "paid by [word] [word]"). Numbers and punctuation stay."""
-    from .misses import _REDACT
-    from .partners import hide
-    text = " ".join(str(label or "").split())
-    for pat, rep in _REDACT:
-        text = pat.sub(rep, text)
-    text = hide(text, pack_dir)
-    path = Path(pack_dir or names.PACK_DIR) / "lead_sources.yml"
-    raw = _load(path) or {}
-    known = set(_CONNECTORS)
-    for phrase in (list((raw.get("groups") or {}).keys()) +
-                   [w for ws in (raw.get("groups") or {}).values() for w in ws or []] +
-                   list(raw.get("strong") or []) + list(raw.get("not_a_source") or [])):
-        known.update(t.casefold().strip(".") for t in _TOKEN.findall(str(phrase)))
-
-    def one(m):
-        w = m.group(0)
-        if w.startswith("["):
-            return w
-        return w if w.casefold().strip(".") in known else "[word]"
-    return _TOKEN.sub(one, text)[:80]

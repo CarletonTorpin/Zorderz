@@ -9,8 +9,6 @@
  *   - The shared device and an account in Privacy View are given none.
  *   - The field says what it is for, is greyed out for everyone who may not change it, and says where it is changed.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

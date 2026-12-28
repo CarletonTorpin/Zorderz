@@ -62,8 +62,8 @@ class ZANA_Mail_Reply {
 	/** The one marker a reply turn lets out: the email-draft card. */
 	const DRAFT = 'ZDZ_EMAIL_DRAFT';
 
-	/** Asking for an answer to be written (common misspellings included). */
-	const INTENT = '/\b(?:repl(?:y|ies|ying|ied)|rply|reploy|respond(?:ing|s)?|repond|respnd|rspnd|rspond|repsond|respons(?:e|es)|responce|answer(?:ing|s)?|anwser|write\s+(?:(?:him|her|them)\s+)?back|writing\s+back|get\s+back\s+to)\b/i';
+	/** Asking for an answer to be written. */
+	const INTENT = '/\b(?:repl(?:y|ies|ying|ied)|respond(?:ing|s)?|respons(?:e|es)|answer(?:ing|s)?|write\s+(?:(?:him|her|them)\s+)?back|writing\s+back|get\s+back\s+to)\b/i';
 
 	/** The words a list tells the person to say (never translated: this class reads English requests). */
 	const SAY = '“reply to #1”';
@@ -78,7 +78,7 @@ class ZANA_Mail_Reply {
 	const OTHER_ACTION = '/\b(?:create|make|build|write\s+up|draw\s+up|update|edit|revise|change|send|resend|re-send)\s+(?:[a-z@.\'’\-]+\s+){0,4}?(?:estimate|quote|bid|invoice|lead|stub|agreement|contract)s?\b|(?:^|[.;,!?]\s*|\b(?:and|then|also|please)\s+)e-?mail\s+(?:[a-z@.\'’\-]+\s+){0,4}?(?:estimate|quote|bid|invoice|agreement|contract)s?\b|\bassign\b|\bdm\s+@|\bpost\s+(?:this\s+|it\s+)?(?:to|in)\s+#|\bforward\b|\bfwd\b/i';
 
 	/** Words that end a name ("from Alex about the quote" → Alex; "reply to estimate #12" names nobody). */
-	const NAME_STOP = '/^(?:and|about|regarding|re|saying|say|says|that|asking|telling|tell|with|for|on|in|at|to|today|yesterday|tonight|this|last|latest|recent|recently|earlier|please|pls|thanks|thank|so|but|because|if|when|who|which|letting|let|asking|asked|today\'s|morning|afternoon|evening|week|month|again|instead|also|too|the|a|an|my|our|his|her|their|its|me|us|him|them|it|i|we|you|he|she|they|is|was|are|were|be|been|has|have|had|just|now|then|here|there|e-?mails?|emial|emal|eamil|messages?|msgs?|mail|notes?|letters?|repl(?:y|ies)|responses?|response|one|ones|first|second|third|top|newest|new|last|back|of|all|both|each|every|everyone|anyone|someone|estimates?|quotes?|invoices?|bids?|jobs?|orders?|leads?|number|num|no|items?|threads?|dms?|texts?|sms|chats?|slack|teams|respond(?:ing)?|answer(?:ing)?|write|writing|draft|drafting|compose)$/i';
+	const NAME_STOP = '/^(?:and|about|regarding|re|saying|say|says|that|asking|telling|tell|with|for|on|in|at|to|today|yesterday|tonight|this|last|latest|recent|recently|earlier|please|pls|thanks|thank|so|but|because|if|when|who|which|letting|let|asking|asked|today\'s|morning|afternoon|evening|week|month|again|instead|also|too|the|a|an|my|our|his|her|their|its|me|us|him|them|it|i|we|you|he|she|they|is|was|are|were|be|been|has|have|had|just|now|then|here|there|e-?mails?|messages?|msgs?|mail|notes?|letters?|repl(?:y|ies)|responses?|response|one|ones|first|second|third|top|newest|new|last|back|of|all|both|each|every|everyone|anyone|someone|estimates?|quotes?|invoices?|bids?|jobs?|orders?|leads?|number|num|no|items?|threads?|dms?|texts?|sms|chats?|slack|teams|respond(?:ing)?|answer(?:ing)?|write|writing|draft|drafting|compose)$/i';
 
 	/** A reply in another channel ("reply to Alex's DM", "respond to his text", "answer in the team chat"): not an email. */
 	const NOT_MAIL = '/\b(?:repl(?:y|ies|ying)|respond(?:ing)?|answer(?:ing)?|write\s+back)\s+(?:back\s+)?(?:(?:to|in|on|via|by)\s+)?(?:\S+\s+){0,2}?(?:dms?|d\.m\.|direct\s+messages?|texts?|sms|slack|teams|whats\s?app|imessages?)\b/i';
@@ -120,6 +120,7 @@ class ZANA_Mail_Reply {
 			|| count( array_filter( array_map( 'trim', preg_split( '/\r?\n/', $raw ) ) ) ) > 4 ) {
 			return $no;
 		}
+		$own    = self::spelled( $own );
 		$q      = strtolower( $own );
 		$intent = (bool) preg_match( self::INTENT, $q );
 		if ( self::is_question( $q ) || ( ! $intent && self::is_read( $q ) ) || preg_match( self::OTHER_ACTION, $q ) || preg_match( self::NOT_MAIL, $q )
@@ -175,6 +176,11 @@ class ZANA_Mail_Reply {
 			'ref'  => array( 'n' => $n, 'subject' => $subject, 'count' => (int) $list['count'] ),
 			'why'  => $why,
 		);
+	}
+
+	/** The person's words with a typing slip in a mail word put right (ZANA_Mail_Compose::spelled()). */
+	private static function spelled( string $s ): string {
+		return class_exists( 'ZANA_Mail_Compose' ) ? ZANA_Mail_Compose::spelled( $s ) : $s;
 	}
 
 	/** Does the text carry the platform's data fence (a widget block shared into the chat)? That is the model's to read. */
@@ -345,11 +351,11 @@ class ZANA_Mail_Reply {
 		if ( 1 === count( $found ) ) {
 			return array( 'n' => (int) key( $found ), 'kind' => $kind );
 		}
-		if ( preg_match( '/\bthe\s+last\s+(?:one|e-?mail|emial|message|msg|mail)\b|\bthe\s+last\s*[.!]?\s*$/', $q ) ) {
+		if ( preg_match( '/\bthe\s+last\s+(?:one|e-?mail|message|msg|mail)\b|\bthe\s+last\s*[.!]?\s*$/', $q ) ) {
 			return array( 'n' => 0, 'kind' => 'last' ); // under a newest-first list it could be the bottom one: ask
 		}
-		if ( preg_match( '/\b(?:the\s+)?(?:top|newest|latest|lastest|most\s+recent|recent|recwnt|recnet)\s+(?:one|e-?mail|emial|message|msg|mail)\b/', $q )
-			|| preg_match( '/\bthe\s+(?:top|newest|latest|lastest|most\s+recent)\s*[.!]?\s*$/', $q ) ) {
+		if ( preg_match( '/\b(?:the\s+)?(?:top|newest|latest|most\s+recent|recent)\s+(?:one|e-?mail|message|msg|mail)\b/', $q )
+			|| preg_match( '/\bthe\s+(?:top|newest|latest|most\s+recent)\s*[.!]?\s*$/', $q ) ) {
 			return array( 'n' => 1, 'kind' => 'recency' );
 		}
 		return array( 'n' => 0, 'kind' => '' );
@@ -386,7 +392,7 @@ class ZANA_Mail_Reply {
 
 	/** Does the turn say email ("reply to Alex's email"), as against a message that may be a direct message ("Alex's message")? */
 	public static function says_email( string $q ): bool {
-		return (bool) preg_match( '/\b(?:e-?mails?|emial|emal|eamil|mail|inbox)\b/i', $q );
+		return (bool) preg_match( '/\b(?:e-?mails?|mail|inbox)\b/i', self::spelled( $q ) );
 	}
 
 	/**
@@ -394,11 +400,11 @@ class ZANA_Mail_Reply {
 	 * Example" / "the latest email from Example Co" / "the email Alex sent me" / "Alex's email" / "reply to Alex".
 	 */
 	public static function sender( string $own ): string {
-		$s    = trim( (string) preg_replace( '/\s+/', ' ', $own ) );
-		$noun = '(?:e-?mails?|emial|emal|eamil|messages?|msgs?|mail|notes?|letters?)';
+		$s    = trim( (string) preg_replace( '/\s+/', ' ', self::spelled( $own ) ) );
+		$noun = '(?:e-?mails?|messages?|msgs?|mail|notes?|letters?)';
 		$name = "\\p{L}[\\p{L}.'’&\\-]*(?:\\s+\\p{L}[\\p{L}.'’&\\-]*){0,3}"; // accented letters too (é, ñ)
 		$tries = array();
-		if ( preg_match( '/\b' . $noun . '\s+(?:that\s+|which\s+)?(?:i|we)\s+(?:just\s+|recently\s+|finally\s+)?(?:got|gotten|received|recieved|recevied|had|have\s+gotten|got\s+back)\s+from\s+(.+)$/i', $s, $m ) ) {
+		if ( preg_match( '/\b' . $noun . '\s+(?:that\s+|which\s+)?(?:i|we)\s+(?:just\s+|recently\s+|finally\s+)?(?:got|gotten|received|had|have\s+gotten|got\s+back)\s+from\s+(.+)$/i', $s, $m ) ) {
 			$tries[] = self::name_head( $m[1] );
 		}
 		if ( preg_match( '/\b' . $noun . '\s+from\s+(.+)$/i', $s, $m ) ) {
@@ -407,7 +413,7 @@ class ZANA_Mail_Reply {
 		if ( preg_match( '/\b' . $noun . '\s+(' . $name . ')\s+(?:just\s+|recently\s+)?sent\b/iu', $s, $m ) ) {
 			$tries[] = self::clean_name( $m[1] );
 		}
-		if ( preg_match_all( "/(?:^|\\s)(" . $name . ")(?:'s|’s|s'|’)\\s+(?:(?:latest|last|newest|recent|most\\s+recent|new|first|lastest|recwnt)\\s+)?" . $noun . '\b/iu', $s, $mm ) ) {
+		if ( preg_match_all( "/(?:^|\\s)(" . $name . ")(?:'s|’s|s'|’)\\s+(?:(?:latest|last|newest|recent|most\\s+recent|new|first)\\s+)?" . $noun . '\b/iu', $s, $mm ) ) {
 			foreach ( $mm[1] as $cand ) {
 				// the name is the words right before the possessive: "respond to Robin's message" -> Robin
 				$w = preg_split( '/\s+/', trim( $cand ) );
@@ -420,7 +426,7 @@ class ZANA_Mail_Reply {
 				}
 			}
 		}
-		if ( preg_match( '/\b(?:repl(?:y|ying)|rply|respond(?:ing)?|respnd|rspnd|write\s+back|get\s+back|answer)\s+(?:back\s+)?to\s+(.+)$/i', $s, $m ) ) {
+		if ( preg_match( '/\b(?:repl(?:y|ying)|respond(?:ing)?|write\s+back|get\s+back|answer)\s+(?:back\s+)?to\s+(.+)$/i', $s, $m ) ) {
 			$tries[] = self::name_head( $m[1], true ); // "reply to Alex" -- never "reply to Alex's review" (that is not an email of theirs)
 		}
 		foreach ( $tries as $t ) {

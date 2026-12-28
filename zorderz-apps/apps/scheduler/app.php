@@ -2,12 +2,10 @@
 /**
  * Module: Zorderz - Scheduler
  * Description: Calendar scheduler for the Zorderz dashboard. Personal appointments,
- *   team availability, and a shared team calendar. Each user connects their OWN
- *   Google or Microsoft (Exchange) calendar (Connected Calendars) so the team
- *   scheduler knows when they are busy; an optional org-wide Microsoft 365 app
- *   ("Mode A") can additionally two-way sync every mailbox. Dashboard tile +
- *   dictation-friendly availability ("mark me open these dates").
- * Version:     1.10.1
+ *   team availability, booked visits, and a shared team calendar. Each user connects
+ *   their OWN Google or Microsoft calendar so the team schedule knows when they are
+ *   busy; one optional Microsoft 365 connection can sync every mailbox of a team both ways.
+ * Version:     1.13.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -18,114 +16,76 @@
  * plugin. It registers with the theme through the `zdz_register_apps` filter on
  * after_setup_theme and declines cleanly when the theme is absent.
  *
- * WHAT SHIPS (current behaviour, in brief):
- *   - The Graph sweep is BOUNDED: a per-tick budget plus a per-mailbox ceiling, at most
- *     MAX_USERS_PER_TICK mailboxes, oldest-swept first; every Graph pull holds one GET_LOCK.
- *   - A create is IDEMPOTENT on `client_request_id`; every appointment has an RFC 5545
- *     `uid` and `sequence`, a `duration`, and an append-only change log of each write's SOURCE.
- *   - REPEATING APPOINTMENTS: one row carries an RRULE (ZSCH_RRule, ZSCH_Recurrence),
- *     expanded on read (ZSCH_Series); one occurrence, this and following, or every one can
- *     be edited or deleted (ZSCH_Series_Write).
- *   - A WORK calendar may show WHAT a colleague is busy with; a personal one shows only
- *     WHEN (ZSCH_Settings::is_work_email(), fail-closed).
+ * WHAT PEOPLE DO WITH IT
+ *   - PERSONAL: add and edit their own appointments. SHARED: one team calendar everyone can
+ *     see, coloured by person, for jobs and shared resources.
+ *   - AVAILABILITY: paint the hours they are free or busy ("mark me open Mon to Wed"). One tap
+ *     per day, a long-press Day Editor and an overwrite guard.
+ *   - BOOK A VISIT (ZSCH_Booking): a short sheet, from a Project or from the week board, asks
+ *     who goes, which day, a start and an end. The visit belongs to the person going. The kinds
+ *     of visit, their usual length and the times offered are settings (ZSCH_Visits).
+ *   - THE WEEK BOARD: one row a person, with visits, busy time and work that needs a day.
+ *   - REPEATING APPOINTMENTS: one row carries an RRULE (ZSCH_RRule, ZSCH_Recurrence), expanded
+ *     on read (ZSCH_Series); one occurrence, this and following, or every one can be edited or
+ *     deleted (ZSCH_Series_Write).
+ *   - PARTICIPANTS: an event carries real ZDZ_Party people (the shared device is never a party);
+ *     a participant SEES the event and COUNTS AS BUSY.
  *   - HANDOFF: any surface adds `data-zdz-schedule data-ns data-ref`; one delegated listener
- *     POSTs {ns,ref_id} to zorderz/v1/scheduler/intake. The origin is kept SERVER-SIDE under
- *     a single-user, single-use, 2h-TTL token and never rides the URL/body.
- *   - PARTICIPANTS: an event carries real ZDZ_Party people (the shared device is never a
- *     party); a participant SEES the event and COUNTS AS BUSY.
- *   - CONNECTED CALENDARS: each person connects their own Google or Microsoft calendar;
- *     their chosen calendars' busy times fold into availability (the busy overlay).
- *   - WRITE-BACK of appointments to connected calendars SHIPS OFF
- *     (`zsch_writeback_enabled` default 'no'): its map table and guards exist; money never
- *     rides a copy and a delegated write never carries attendees.
- *   - Availability: one tap per day, a long-press Day Editor and an overwrite guard (no
- *     accidental multi-day painting); a cascade month calendar; per-user REST write limits.
+ *     opens the booking sheet, or the full editor for "More options". The origin is kept
+ *     SERVER-SIDE under a single-user, single-use token and never rides the URL or the body.
  *
- * ============================================================================
- * PROGRAMMER NOTES
- * ============================================================================
- * ROLE: Bootstrap. Constants, schema activation, class loading, theme hook,
- *       dock-tile registration, full-page route.
+ * OTHER CALENDARS. The app works on its own tables; both ways of connecting are optional, and
+ * until one is set up it runs on its own and never errors because of it.
+ *   - CONNECTED CALENDARS (the way a new site should use): each person connects their OWN Google
+ *     or Microsoft account and picks which of their calendars count as busy. No admin of the
+ *     organisation is needed. Per-account encrypted token vault; on once an administrator has
+ *     entered a Google or Microsoft client id and secret (option `zsch_connected_cals`). A WORK
+ *     calendar may show WHAT a colleague is busy with; a personal one shows only WHEN
+ *     (ZSCH_Settings::is_work_email(), fail-closed). See class-zsch-{vault,connections,oauth,
+ *     google,graph-delegated}.php and README.md, "Connected Calendars".
+ *   - ONE MICROSOFT 365 CONNECTION for a team that is all in one Microsoft 365 tenant: one Azure
+ *     app with the application permission `Calendars.ReadWrite` syncs every mailbox both ways
+ *     without each person connecting. The sweep is BOUNDED: a per-tick budget plus a per-mailbox
+ *     ceiling, at most MAX_USERS_PER_TICK mailboxes, oldest-swept first; every Graph pull holds
+ *     one GET_LOCK. See class-zsch-graph.php and README.md.
+ *   - COPIES INTO PEOPLE'S OWN CALENDARS (ZSCH_Writeback). Off until an administrator allows it
+ *     (`zsch_writeback_enabled`, 'no'), and then until a person picks one of their connected
+ *     calendars and how much a copy may say. Theirs alone: nobody is invited from a copy, money
+ *     never rides on one, and what a person deletes there is not made again.
  *
- * WHAT IT DOES:
- * A calendar surface on the Zorderz dashboard. It works entirely on its own WP
- * tables (LOCAL-FIRST) and lets people:
- *   1. PERSONAL  — add / edit their own appointments.
- *   2. AVAILABILITY — paint the dates/times they're open or booked, so the
- *      team can see who's free for a job ("mark me open Mon–Wed").
- *   3. SHARED — a single team calendar everyone can see, colour-coded by
- *      person, for jobs and shared resources.
+ * WHAT HOLDS FOR EVERY WRITE. A create is IDEMPOTENT on `client_request_id`; every appointment
+ * has an RFC 5545 `uid` and `sequence`, a `duration`, and an append-only change log of each
+ * write's SOURCE. Writes over REST are rate-limited per person.
  *
- * TWO CALENDAR-SYNC MODES (both OPTIONAL; nothing ships configured):
+ * WHO MAY SEE IT. An account in Privacy View may be let in to the board, and to book on test
+ * Projects (ZSCH_Privacy_View, off by default); its visits are busy time to everyone else. While
+ * the assistant's customer-facing mode is on for a person, the tile and the widget are not there
+ * at all (never a visible refusal).
  *
- *   • CONNECTED CALENDARS (the universal, primary mode). Each user connects
- *     their OWN Google and/or Microsoft (Exchange) account via per-user
- *     delegated OAuth and picks which of their calendars count as "busy". This
- *     is provider-agnostic and needs no org-wide admin — it is the mode a fresh
- *     tenant should use. Delegated (user) consent, encrypted per-account token
- *     vault; feature-flagged via option `zsch_connected_cals` (default 'no'),
- *     enabled once an admin pastes a Google and/or Microsoft delegated client
- *     id/secret. See includes/class-zsch-{vault,connections,oauth,google,
- *     graph-delegated}.php and README.md → "Connect your calendar".
+ * THE ASSISTANT asks through ZSCH_ZANA_Bridge: availability.lookup and schedule.lookup (reads),
+ * appointment.create (preview, then confirm). Tier and shared device are decided in the bridge,
+ * never by the model.
  *
- *   • MODE A — org-wide Microsoft 365 app (optional, single-tenant only). Where
- *     an entire team is in ONE Microsoft 365 tenant, an admin may register ONE
- *     Azure AD app with the *application* permission `Calendars.ReadWrite`
- *     (admin-consented once) so the platform can two-way sync every mailbox by
- *     its address WITHOUT each user connecting. This is a convenience for that
- *     specific topology, NOT an assumption the platform makes. The tenant id,
- *     client id, client secret and per-user mailbox all ship EMPTY and are read
- *     from settings / a Connections binding — never hardcoded. When a second app
- *     needs Graph, promote class-zsch-graph.php to a theme ZDZ_Core_Graph behind
- *     the same signatures. See README.md → "Mode A (org-wide Azure setup)".
- *
- * Until either mode is configured the Graph/OAuth surfaces are safe no-ops and
- * the calendar runs local-first — it never errors because sync is absent.
- *
- * INTEROP (orchestrator):
- * Ships ZSCH_ZANA_Bridge with
- * read verbs (availability.lookup, schedule.lookup) + an action verb
- * (appointment.create, preview-and-confirm) so the operator bot can answer
- * "is a teammate free Thursday?" and "book me 2pm Tuesday". Tier/kiosk enforced
- * in the bridge, never in the model. Reads contacts via the theme's shared
- * clients where needed; owns its own WP tables for schedule data.
- *
- * APPOINTMENT STATES: the appointment/availability state values
- * ('confirmed'/'tentative'/'cancelled', 'open'/'busy') are the app's OWN for
- * now. When the Core Flow service lands, these bind to a tenant-declared state
- * machine via a documented Flow hook; until then they stay in-app (no competing
- * taxonomy is invented).
- *
- * DB TABLES (see db/migrate-1.0.0.php and db/migrate-1.6.0.php):
- *   wp_zsch_appointments        — events (personal + shared), local source of truth
- *   wp_zsch_availability         — free/busy blocks a user paints
- *   wp_zsch_graph_map            — local appointment id ↔ Graph event id + etag
- *   wp_zsch_settings             — per-install Graph config + sync cursors (option-backed helper)
- *   wp_zsch_calendar_accounts    — per-user connected accounts (encrypted token vault)
- *   wp_zsch_calendar_feeds       — chosen conflict calendars per account
- *   wp_zsch_external_events      — normalized external busy mirror (the sync engine fills it)
- *
- * SELF-CONTAINED:
- * The Microsoft Graph client is the plugin's own (there is no shared
- * ZDZ_Core_Graph yet). It is the FIRST Graph consumer; when a second app needs
- * Graph, promote class-zsch-graph.php to a theme ZDZ_Core_Graph and migrate
- * behind these method signatures. Likewise the token vault is deliberately
- * scheduler-scoped; factor it up into a theme service only when a second
- * per-user-OAuth consumer appears.
- *
- * CUSTOMER-FACING MODE:
- * If the analytics app's customer-facing mode is active for the current user,
- * the tile and widget hide entirely (never a visible refusal) — same contract
- * as the other apps in the bundle.
- * ============================================================================
+ * DB TABLES (db/migrate-*.php):
+ *   wp_zsch_appointments       events (personal + shared), the source of truth
+ *   wp_zsch_availability       free/busy blocks a person paints
+ *   wp_zsch_participants       who else is on an appointment
+ *   wp_zsch_graph_map          appointment id ↔ Graph event id + etag
+ *   wp_zsch_calendar_accounts  connected accounts (encrypted token vault)
+ *   wp_zsch_calendar_feeds     the calendars of an account that count as busy
+ *   wp_zsch_external_events    busy time read from them
+ *   wp_zsch_writeback_map      copies written to connected calendars
+ *   wp_zsch_change_log         every write, with its source
+ *   wp_zsch_time_asks          who asked for another time, and what was answered
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZSCH_VERSION', '1.10.1' );
+define( 'ZSCH_VERSION', '1.13.0' );
 define( 'ZSCH_PLUGIN_FILE', __FILE__ );
 define( 'ZSCH_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZSCH_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -137,7 +97,7 @@ define( 'ZSCH_APP_ID', 'scheduler' );
 /**
  * Roles that may use the scheduler.
  *
- * Everyone with a real seat gets it (they all have an Outlook calendar). The
+ * Everyone with a real seat gets it. The
  * shared kiosk `zdz_general` is given READ-ONLY access (it can see the shared
  * team calendar and who's available, but cannot create/edit/delete or sync —
  * every write path refuses it, server-side, via zsch_user_can_write()).
@@ -227,15 +187,24 @@ register_activation_hook( __FILE__, 'zsch_activate' );
 function zsch_activate() {
 	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.0.0.php';
 	ZSCH_Migrate_1_0_0::run();
-	// v1.6.0 — Connected Calendars tables (additive, idempotent).
+	// Connected Calendars tables (additive, idempotent).
 	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.6.0.php';
 	ZSCH_Migrate_1_6_0::run();
-	// v1.9.0 — Participants + Write-back map (additive, idempotent).
+	// Participants + the map of copies in people's own calendars (idempotent).
 	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.9.0.php';
 	ZSCH_Migrate_1_9_0::run();
-	// v1.10.0 — identity, duration, idempotent create, recurrence, change log (additive, idempotent).
+	// identity, duration, idempotent create, recurrence, change log (additive, idempotent).
 	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.10.0.php';
 	ZSCH_Migrate_1_10_0::run();
+	// the kind of a booked visit, and the mark on a test visit (additive, idempotent).
+	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.11.0.php';
+	ZSCH_Migrate_1_11_0::run();
+	// ids of other calendars compare letter by letter
+	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.12.0.php';
+	ZSCH_Migrate_1_12_0::run();
+	// who asked for another time
+	require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.13.0.php';
+	ZSCH_Migrate_1_13_0::run();
 
 	// Make the tile visible to every eligible user on first install. The theme
 	// gates tile visibility behind per-user `zdz_allowed_apps` meta for
@@ -295,6 +264,19 @@ function zsch_grant_tile_to_user( $user_id ) {
 }
 
 // On login, top up the grant for any user who doesn't yet have it.
+add_action( 'zdz_person_apps_set', 'zsch_grant_tile_to_user' ); // a new account, or a new role
+
+/** For WordPress's "Delete Users" page (ZDZ_Leaving_Person): the visits this person leads that are still to come. */
+add_filter( 'zdz_person_open_work', function ( $lines, $user_id = 0 ) {
+	global $wpdb;
+	$n = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}zsch_appointments WHERE owner_user_id = %d AND calendar_scope = 'shared' AND end_utc > %s AND deleted_at IS NULL AND status <> 'cancelled'", (int) $user_id, gmdate( 'Y-m-d H:i:s' ) ) );
+	if ( $n > 0 ) {
+		/* translators: %d: how many */
+		$lines[] = sprintf( _n( '%d visit to come', '%d visits to come', $n, 'zorderz' ), $n );
+	}
+	return $lines;
+}, 10, 2 );
+
 add_action( 'wp_login', function ( $user_login, $user ) {
 	if ( $user instanceof WP_User ) {
 		zsch_grant_tile_to_user( $user->ID );
@@ -345,10 +327,19 @@ function zsch_maybe_upgrade() {
 
 	$db_ver       = get_option( 'zsch_db_version', '0' );
 	$needs_by_ver = version_compare( $db_ver, ZSCH_VERSION, '<' );
-	$needs_tables = ! zsch_tables_exist();
+	$needs_tables = ! ( function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'scheduler', ZSCH_VERSION, 'zsch_tables_exist' ) : zsch_tables_exist() );
 
 	if ( ! $needs_by_ver && ! $needs_tables ) {
-		return;                       // the common case: two cheap reads, done.
+		/* The schema is current but nobody has yet SEEN the test-visit column (the
+		 * DESCRIBE after the migration did not answer, or the option was lost).
+		 * Ask again: one DESCRIBE and nothing else. Until one answers, no test
+		 * visit can be made. A missing column never reaches here, because
+		 * zsch_tables_exist() looks for it. */
+		if ( 1 !== (int) get_option( 'zsch_pv_test_col', 0 ) && file_exists( ZSCH_PLUGIN_DIR . 'db/migrate-1.11.0.php' ) ) {
+			require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.11.0.php';
+			ZSCH_Migrate_1_11_0::record_column();
+		}
+		return;                       // the common case: two options WordPress has at hand, done.
 	}
 
 	/* SINGLE-FLIGHT. Several requests can arrive in the same second after an
@@ -384,15 +375,24 @@ function zsch_maybe_upgrade() {
 
 		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.0.0.php';
 		ZSCH_Migrate_1_0_0::run();
-		// v1.6.0 — Connected Calendars tables ride the same self-heal.
+		// Connected Calendars tables ride the same self-heal.
 		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.6.0.php';
 		ZSCH_Migrate_1_6_0::run();
-		// v1.9.0 — Participants + Write-back map ride the same self-heal.
+		// Participants + the map of copies ride the same self-heal.
 		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.9.0.php';
 		ZSCH_Migrate_1_9_0::run();
-		// v1.10.0 — identity, duration, idempotency, recurrence, change log.
+		// identity, duration, idempotency, recurrence, change log.
 		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.10.0.php';
 		ZSCH_Migrate_1_10_0::run();
+		// the kind of a booked visit, and the mark on a test visit.
+		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.11.0.php';
+		ZSCH_Migrate_1_11_0::run();
+		// ids of other calendars compare letter by letter
+		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.12.0.php';
+		ZSCH_Migrate_1_12_0::run();
+		// who asked for another time
+		require_once ZSCH_PLUGIN_DIR . 'db/migrate-1.13.0.php';
+		ZSCH_Migrate_1_13_0::run();
 		update_option( 'zsch_db_version', ZSCH_VERSION );
 
 		if ( $needs_tables && defined( 'WP_DEBUG' ) && WP_DEBUG ) {
@@ -415,15 +415,17 @@ function zsch_tables_exist() {
 		$wpdb->prefix . 'zsch_appointments',
 		$wpdb->prefix . 'zsch_availability',
 		$wpdb->prefix . 'zsch_graph_map',
-		// v1.6.0 — Connected Calendars.
+		// Connected Calendars.
 		$wpdb->prefix . 'zsch_calendar_accounts',
 		$wpdb->prefix . 'zsch_calendar_feeds',
 		$wpdb->prefix . 'zsch_external_events',
-		// v1.9.0 — Participants + Write-back map.
+		// Participants + the map of copies.
 		$wpdb->prefix . 'zsch_participants',
 		$wpdb->prefix . 'zsch_writeback_map',
-		// v1.10.0 — the append-only change log.
+		// the append-only change log.
 		$wpdb->prefix . 'zsch_change_log',
+		// who asked for another time.
+		$wpdb->prefix . 'zsch_time_asks',
 	);
 	foreach ( $need as $t ) {
 		// $wpdb->get_var with SHOW TABLES LIKE returns the table name if present.
@@ -437,11 +439,13 @@ function zsch_tables_exist() {
 	 * see. Without this a folder-overwrite update ships code whose every create()
 	 * and every Graph pull writes to a column that is not there. The value is a
 	 * LIST per table, so two migrations adding columns to one table cannot
-	 * silently replace each other's entry. Cheap: one SHOW COLUMNS per entry, and
-	 * only when every table is present. */
+	 * silently replace each other's entry. One SHOW COLUMNS per entry, so what was
+	 * found is remembered for an hour (zdz_tables_seen()). */
 	$columns = array(
-		$wpdb->prefix . 'zsch_graph_map'    => array( 'pulled_body_hash' ),
-		$wpdb->prefix . 'zsch_appointments' => array( 'client_request_id', 'duration', 'uid', 'sequence', 'rrule', 'recurrence_id', 'series_uid', 'related_to', 'series_until_utc', 'override_key' ),
+		$wpdb->prefix . 'zsch_graph_map'      => array( 'pulled_body_hash' ),
+		$wpdb->prefix . 'zsch_calendar_feeds' => array( 'writeback_detail' ),
+		$wpdb->prefix . 'zsch_writeback_map'  => array( 'occurrence' ),
+		$wpdb->prefix . 'zsch_appointments'   => array( 'client_request_id', 'duration', 'uid', 'sequence', 'rrule', 'recurrence_id', 'series_uid', 'related_to', 'series_until_utc', 'override_key', 'visit_kind', 'pv_test' ),
 	);
 	foreach ( $columns as $table => $cols ) {
 		foreach ( (array) $cols as $column ) {
@@ -465,7 +469,7 @@ function zsch_tables_exist() {
  * TTL, so a deploy is always visible in the log; an unchanged version still
  * beacons at most hourly.
  *
- * @param mixed  $stored   the transient: a version string, the legacy bare 1, or false.
+ * @param mixed  $stored   the transient: a version string, the bare 1 a site that had 1.x may hold, or false.
  * @param string $current  ZSCH_VERSION.
  * @return array{fire:bool,from:string}
  */
@@ -473,7 +477,7 @@ function zsch_beacon_decide( $stored, $current ) {
 	if ( (string) $current === (string) $stored ) {
 		return array( 'fire' => false, 'from' => '' );
 	}
-	// Only report a FROM version when the stored value looks like one (not the legacy bare 1).
+	// Only report a FROM version when the stored value looks like one (not the bare 1 of 1.x).
 	$from = ( is_string( $stored ) && preg_match( '/^\d+\.\d+/', $stored ) ) ? $stored : '';
 	return array( 'fire' => true, 'from' => $from );
 }
@@ -512,13 +516,17 @@ add_action( 'plugins_loaded', 'zsch_load_includes' );
 function zsch_load_includes() {
 	$dir = ZSCH_PLUGIN_DIR . 'includes/';
 	foreach ( glob( $dir . '*.php' ) as $file ) {
-		require_once $file;
+		zdz_app_file( $file );
 	}
+
+	// A test visit of a Privacy View account is not the company's data: no file carries one.
+	add_filter( 'zdz_export_table_rows', array( 'ZSCH_PV_Test', 'export_rows' ), 10, 2 );
+	add_filter( 'zdz_export_table_count', array( 'ZSCH_PV_Test', 'export_count' ), 10, 2 );
 
 	/* VERSION BEACON. Log the running version to this site's own PHP error log
 	 * (nothing leaves the server), so the live build can be confirmed from the
-	 * log — critical when a stale cache or install leaves an old version
-	 * running after an update. Throttled per VERSION (zsch_beacon_decide()): a
+	 * log when a cache or a half-finished copy keeps another version running
+	 * after an update. Throttled per VERSION (zsch_beacon_decide()): a
 	 * version change is reported on the very next load, an unchanged version at
 	 * most hourly. A deploy history is one grep:
 	 *
@@ -611,6 +619,9 @@ function zsch_load_includes() {
 		if ( class_exists( 'ZSCH_My_Counts' ) ) {
 			$caps = ZSCH_My_Counts::register( $caps );
 		}
+		if ( class_exists( 'ZSCH_Past_Visits' ) ) {
+			$caps = ZSCH_Past_Visits::register( $caps ); // schedule.visits_since: who was visited, for the chat's billing questions
+		}
 		return $caps;
 	} );
 
@@ -625,24 +636,7 @@ function zsch_load_includes() {
 		add_action( 'zsch_cron_sync', array( 'ZSCH_Backfill', 'cron_tick' ) );
 	}
 
-	// v1.9.0 — Write-back subscribes the appointment lifecycle so it is
-	// WIRED but OFF: every handler is a guarded no-op until `zsch_writeback_enabled`
-	// flips to 'yes' (default 'no'). `created` reads the ARRAY payload (arg 1);
-	// `updated`/`deleted` read the INT id (arg 1) + the payload (arg 2) — matching
-	// the two fired shapes exactly.
-	if ( class_exists( 'ZSCH_Writeback' ) ) {
-		add_action( 'zsch_appointment_created', array( 'ZSCH_Writeback', 'on_created' ), 20, 1 );
-		add_action( 'zsch_appointment_updated', array( 'ZSCH_Writeback', 'on_updated' ), 20, 2 );
-		add_action( 'zsch_appointment_deleted', array( 'ZSCH_Writeback', 'on_deleted' ), 20, 2 );
-	}
-
-	// v1.9.0 — the Schedule-Job launch listener. ONE document-level delegated
-	// listener powers the `data-zdz-schedule` attribute anywhere on the front end
-	// for a write-capable user (kiosk excluded). It carries context, never
-	// authority; the server re-derives the gate.
-	add_action( 'wp_enqueue_scripts', 'zsch_enqueue_schedule_button' );
-
-	// v1.7.0 — Connected Calendars sync: pull each user's external conflict
+	// Connected Calendars sync: pull each user's external conflict
 	// feeds into the busy mirror on the SAME 5-minute tick. Self-gated by
 	// ZSCH_OAuth::feature_enabled() (no-op with the flag down) and self-locking,
 	// so it can share the hook with the app-level Graph sync above safely.
@@ -650,12 +644,20 @@ function zsch_load_includes() {
 		add_action( 'zsch_cron_sync', array( 'ZSCH_Sync', 'cron_all' ) );
 	}
 
-	// v1.7.1 — SC1.1: register a per-user "Connected Calendars" card in the
+	// Copies of appointments in people's own calendars: told of every change, and what is left to
+	// do is done on the same tick, after the readers. Until an administrator allows it, each of
+	// these returns at once.
+	if ( class_exists( 'ZSCH_Writeback' ) ) {
+		ZSCH_Writeback::register();
+		add_action( 'zsch_cron_sync', array( 'ZSCH_Writeback', 'cron_drain' ) );
+	}
+
+	// SC1.1: register a per-user "Connected Calendars" card in the
 	// theme's Settings → App Authorizations section. The theme runs its
 	// app-authorizations payload through the `zdz_app_authorizations` filter;
 	// without it the filter never fires (clean no-op). Gated
 	// exactly like the widget card — feature ON and a write-capable (non-kiosk)
-	// user — so the read-only kiosk never gets an entry (INV-Kiosk).
+	// user — so the read-only kiosk never gets an entry.
 	add_filter( 'zdz_app_authorizations', function ( $data, $user_id ) {
 		if ( ! is_array( $data ) ) {
 			$data = array();
@@ -676,15 +678,22 @@ function zsch_load_includes() {
 		return $data;
 	}, 10, 2 );
 
-	// Boot the AJAX router + admin page.
-	if ( class_exists( 'ZSCH_Dashboard' ) ) {
-		new ZSCH_Dashboard();
+	/* Booking a visit, the week board, asking for another time, what a business calls its visits, the booking
+	 * sheet with the listener behind every `data-zdz-schedule` button (a launch
+	 * carries context, never authority: the server decides again), what an account in
+	 * Privacy View may do, and whose mailbox the company's connection opens. Each boots
+	 * under its own guard. */
+	foreach ( array( 'ZSCH_Visits', 'ZSCH_Booking', 'ZSCH_Time_Ask', 'ZSCH_Editor', 'ZSCH_Book_Assets', 'ZSCH_Privacy_View', 'ZSCH_Mailboxes' ) as $zsch_part ) {
+		if ( class_exists( $zsch_part ) ) {
+			call_user_func( array( $zsch_part, 'boot' ) );
+		}
 	}
+
 	if ( is_admin() && class_exists( 'ZSCH_Admin' ) ) {
 		new ZSCH_Admin();
 	}
 
-	// v1.6.0 — Connected Calendars OAuth routes (start/callback). The class
+	// Connected Calendars OAuth routes (start/callback). The class
 	// no-ops on every request unless the feature flag + provider config are
 	// live; registering the hook is free. Runtime-guarded (no theme symbols
 	// referenced at load time — the ZDZ_Share_Link dependency is checked inside
@@ -698,32 +707,23 @@ function zsch_load_includes() {
 	// still work, but it is NOT advertised anywhere in the nav.
 	add_action( 'template_redirect', 'zsch_maybe_render_full_page' );
 
-	// NOTE (v1.0.3): The bottom-nav tab injector is intentionally DISABLED.
-	// The Scheduler is a dashboard-WIDGET-only app — it must not add a tab to the
-	// bottom nav (nor a dock/sidebar tile; see springboard:false in the tile
-	// config). The injector function remains below but is no longer hooked.
-	// add_action( 'wp_enqueue_scripts', 'zsch_enqueue_nav_inject' );
-
-	// v1.0.5: keep page optimizers from deferring/combining our widget script.
+	// keep page optimizers from deferring/combining our widget script.
 	add_filter( 'script_loader_tag', 'zsch_mark_no_optimize', 10, 2 );
 }
 
 /**
  * Add no-defer / no-optimize attributes to the scheduler widget <script> tags.
  *
- * NitroPack, Autoptimize, WP Rocket, SG Optimizer and Cloudflare Rocket Loader
- * all transform or defer third-party scripts by default. When the dashboard
- * shell is served from a stale cache, a deferred/combined widget.js is a common
- * reason the calendar JS doesn't run (the grid then sits empty). These flags ask
- * every common optimizer to leave these scripts untouched.
+ * Page optimizers (Autoptimize, WP Rocket, NitroPack, SG Optimizer, Cloudflare
+ * Rocket Loader) defer or combine scripts by default, and the calendar then sits
+ * empty. These attributes ask them to leave its scripts as they are.
  *
  * @param string $tag    The full <script> HTML.
  * @param string $handle The script handle.
  * @return string
  */
 function zsch_mark_no_optimize( $tag, $handle ) {
-	// v1.6.0: the Connected Calendars bundle gets the same protection.
-	if ( ! in_array( $handle, array( 'zsch-widget-js', 'zsch-connections-js' ), true ) ) {
+	if ( ! in_array( $handle, array( 'zsch-widget-js', 'zsch-connections-js', 'zsch-visits-js', 'zsch-book-js', 'zsch-schedule-button', 'zsch-board-js' ), true ) ) {
 		return $tag;
 	}
 	// Insert the opt-out attributes right after "<script ".
@@ -732,66 +732,6 @@ function zsch_mark_no_optimize( $tag, $handle ) {
 		$tag = preg_replace( '/<script\s+/', '<script ' . $attrs, $tag, 1 );
 	}
 	return $tag;
-}
-
-/**
- * Enqueue the Schedule-Job launch listener (v1.9.0). Loaded for a logged-in,
- * write-capable user who has scheduler access (the kiosk is read-only → excluded,
- * INV-Kiosk), so any surface can host a `data-zdz-schedule` button. Localized with
- * the intake base URL + a REST nonce; degrades cleanly when the theme (owner of
- * ZDZ_REST_NS) is absent (empty base → the listener no-ops).
- */
-function zsch_enqueue_schedule_button() {
-	if ( is_admin() || ! is_user_logged_in() ) {
-		return;
-	}
-	if ( ! function_exists( 'zsch_user_has_access' ) || ! zsch_user_has_access() ) {
-		return;
-	}
-	if ( function_exists( 'zsch_user_is_read_only' ) && zsch_user_is_read_only() ) {
-		return; // a device is never a scheduler — and never launches a handoff.
-	}
-	wp_enqueue_script(
-		'zsch-schedule-button',
-		ZSCH_PLUGIN_URL . 'assets/js/schedule-button.js',
-		array(),
-		ZSCH_VERSION,
-		true
-	);
-	wp_localize_script( 'zsch-schedule-button', 'zschSchedule', array(
-		'base'  => class_exists( 'ZSCH_REST' ) ? ZSCH_REST::base_url() : '',
-		'nonce' => wp_create_nonce( 'wp_rest' ),
-	) );
-}
-
-function zsch_enqueue_nav_inject() {
-	if ( is_admin() || ! is_user_logged_in() ) {
-		return;
-	}
-	if ( ! empty( $_GET['zsch_page'] ) ) {
-		return; // don't inject into ourselves
-	}
-	if ( ! function_exists( 'zsch_user_has_access' ) || ! zsch_user_has_access() ) {
-		return;
-	}
-
-	wp_enqueue_style(
-		'zsch-nav-inject',
-		ZSCH_PLUGIN_URL . 'assets/css/nav-inject.css',
-		array(),
-		ZSCH_VERSION
-	);
-	wp_enqueue_script(
-		'zsch-nav-inject',
-		ZSCH_PLUGIN_URL . 'assets/js/nav-inject.js',
-		array(),
-		ZSCH_VERSION,
-		true
-	);
-	wp_localize_script( 'zsch-nav-inject', 'zschNavData', array(
-		'pageUrl' => home_url( '/?zsch_page=1' ),
-		'label'   => __( 'Schedule', 'zorderz' ),   // the bottom bar's word, in the site's language
-	) );
 }
 
 /**
@@ -834,6 +774,10 @@ function zsch_maybe_render_full_page() {
 	}
 
 	$is_embed = ! empty( $_GET['zdz_embed'] );
+	if ( $is_embed && class_exists( 'ZSCH_Book_Assets' ) ) {
+		ZSCH_Book_Assets::enqueue();   // a framed page prints its own files and never fires wp_enqueue_scripts
+		ZSCH_Book_Assets::enqueue_kit();
+	}
 
 	echo '<!doctype html><html data-theme="system"><head><meta charset="utf-8">';
 	echo '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">';
@@ -850,8 +794,15 @@ function zsch_maybe_render_full_page() {
 		if ( $theme_css_url ) {
 			echo '<link rel="stylesheet" href="' . esc_url( $theme_css_url ) . '">';
 		}
-		wp_print_styles( array( 'zsch-widget-css' ) );
-		wp_print_scripts( array( 'zsch-widget-js' ) );
+		$files = static function ( array $handles, callable $has ): array {
+			return array_values( array_filter( $handles, $has ) );
+		};
+		wp_print_styles( $files( array( 'zdz-kit-css', 'zsch-widget-css', 'zsch-book-css', 'zsch-board-css' ), static function ( $h ) {
+			return wp_style_is( $h, 'enqueued' );
+		} ) );
+		wp_print_scripts( $files( array( 'zdz-kit-js', 'zsch-visits-js', 'zsch-book-js', 'zsch-schedule-button', 'zsch-board-js', 'zsch-widget-js' ), static function ( $h ) {
+			return wp_script_is( $h, 'enqueued' );
+		} ) );
 	} else {
 		wp_head();
 	}
@@ -890,37 +841,20 @@ add_action( 'after_setup_theme', function () {
 		return; // classes load on plugins_loaded(5), before this — defensive.
 	}
 
-	// Shared tile config used by both interface tiers.
-	//
-	// springboard => false : the Scheduler is a DASHBOARD-WIDGET-ONLY app. It must
-	// NOT appear as its own dock tile, left-sidebar entry, recent chip, or search
-	// result — only the inline widget on the dashboard. The theme's app-list
-	// builders (getVisibleApps / dock / sticky bar / recents) all skip apps with
-	// springboard:false via isSecondarySurface(), while renderWidgets() still
-	// renders the inline widget (it keys only on bridge_type:'inline_widget' +
-	// widget_html). Same pattern the Media library uses for its full-screen
-	// surface. (Requires theme v2.21.0+; on older themes the key is simply
-	// ignored and the tile shows as before — harmless.)
 	$config = array(
 		'id'          => ZSCH_APP_ID,
 		'nm'          => 'Schedule',
 		'icon'        => 'calendar',
 		'cat'         => 'Team',
 		'cc'          => '#56B4E9',
-		'desc'        => 'Appointments, team availability & shared calendar, synced with Outlook.',
+		'desc'        => __( 'Appointments, booked visits, who is free, and the calendar the whole team shares.', 'zorderz' ),
 		'roles'       => zsch_roles(),
-		// v1.3.0: Scheduler now gets a real app ICON like every other app —
-		// 'springboard' => true means it appears in the top quick-link dock, the
-		// Apps grid, recents, and search. Because bridge_type is 'inline_widget'
-		// (set per tier below), TAPPING the icon JUMPS to the Schedule widget on
-		// the dashboard (it does NOT open a separate full-screen page) — exactly
-		// how the other inline apps behave. Previously this was springboard:false
-		// (widget-only, no icon), which the field found un-discoverable.
+		// An icon in the dock, the Apps grid, recents and search. The app is an inline
+		// widget, so tapping it goes to the Schedule on the dashboard, not to another page.
 		'springboard' => true,
 		'admin_url'   => home_url( '/?zsch_page=1' ),
 	);
 
-	// ── TIER 2 — inline dashboard widget (theme v2.0+) ──
 	if ( interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 
 		class ZSCH_App implements \Zorderz\Widget_App_Interface {
@@ -954,31 +888,6 @@ add_action( 'after_setup_theme', function () {
 			return $apps;
 		} );
 
-	// ── TIER 1 — standard iframe tile (theme v1.x) ──
-	} elseif ( interface_exists( '\Zorderz\App_Interface' ) ) {
-
-		class ZSCH_App implements \Zorderz\App_Interface {
-
-			private $cfg;
-
-			public function __construct( array $cfg ) {
-				$this->cfg = $cfg;
-				$this->cfg['bridge_type'] = 'iframe';
-			}
-
-			public function get_config(): array {
-				return $this->cfg;
-			}
-
-			public function render_mobile_view( int $user_id ): void {
-				echo '<iframe src="' . esc_url( home_url( '/?zsch_page=1&zdz_mobile=1' ) ) . '" style="width:100%;height:100%;border:none;" title="Schedule"></iframe>';
-			}
-		}
-
-		add_filter( 'zdz_register_apps', function ( $apps ) use ( $config ) {
-			$apps[ ZSCH_APP_ID ] = new ZSCH_App( $config );
-			return $apps;
-		} );
 	}
 } );
 

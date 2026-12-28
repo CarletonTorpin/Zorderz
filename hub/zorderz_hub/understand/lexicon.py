@@ -1,7 +1,7 @@
 """The question reader's own words: what every business's Charts questions share.
 
-A business's words (products, towns, people, brands, lead sources) come from the Identity Pack
-(terms.yml and the other pack files); nothing here names a business's facts.
+A business's words (products, towns, people, brands, lead sources, what several pieces are called) come from the
+identity pack (terms.yml and the other pack files), a region's (its hazard, its communities) from the region pack.
 
 Every table maps a phrase (lower case, words separated by single spaces) to what it sets.
 The reader always takes the LONGEST phrase that matches at a position, so "sales person"
@@ -13,13 +13,12 @@ MEASURE_WORDS = {
     "revenue": ["revenue", "revenues", "revnue", "sales", "sale", "dollars", "dollar", "money", "income",
                 "billed", "bill", "billing", "made", "make", "earn", "earned", "earnings", "brought in",
                 "brings in", "bring in", "gross", "how much", "turnover", "takings", "$"],
-    "jobs": ["jobs", "job", "invoices", "invoice", "orders", "order", "installs done", "how many times",
+    "jobs": ["jobs", "job", "invoices", "invoice", "orders", "order", "how many times",
              "times", "number of jobs", "job count", "count", "visits", "projects", "how many jobs"],
     "customers": ["customers", "customer", "clients", "client", "households", "household",
                   "how many customers", "number of customers"],
-    "units": ["units", "unit", "pieces", "piece", 
-              "units installed", "panels", "how many units",
-              "total units", "number of units"],
+    "units": ["units", "unit", "pieces", "piece", "units installed", "how many units", "total units",
+              "number of units"],
     "avg_job": ["average job", "average jobs", "avg job", "average ticket", "avg ticket", "average sale",
                 "average sales", "average job size", "job size", "typical job", "typical job size",
                 "average revenue per job", "revenue per job", "average invoice", "average order",
@@ -35,8 +34,10 @@ DIMENSION_WORDS = {
                 "item", "items", "line of business", "lines of business", "what we sell", "category",
                 "categories", "product category", "product categories"],
     "area": ["town", "towns", "city", "cities", "area", "areas", "neighborhood", "neighborhoods",
-             "neighbourhood", "neighbourhoods", "neighbor hood", "location", "locations", "place", "places",
-             "community", "communities", "region", "regions", "neighbor"],
+             "neighbourhood", "neighbourhoods", "location", "locations", "place", "places",
+             "community", "communities", "region", "regions",
+             # the places the business works, never a kind of work or a product
+             "service area", "service areas"],
     "salesperson": ["salesperson", "salespeople", "sales person", "sales persons", "sales people",
                     "salesman", "salesmen", "rep", "reps", "sales rep", "sales reps", "seller", "sellers",
                     "staff", "team member", "team members", "who sold", "who sells", "employee", "employees",
@@ -55,19 +56,20 @@ DIMENSION_WORDS = {
                          "who has referred us", "that refer us", "that referred us", "referring company",
                          "referring companies", "referrer", "referrers", "based on company that referred us"],
     "work_type": ["work type", "work types", "type of work", "types of work", "job type", "job types",
-                  "sales category", "sales categories", "service / new install", "service vs new install",
-                  "service and new install", "service or new install", "new install vs service",
-                  "new vs service", "install vs repair", "repair vs install", "service type"],
+                  "sales category", "sales categories", "service type"],
     "original_source": ["original source", "first source", "how the customer first found us",
                         "how they first found us", "first found us"],
     "account": ["account", "accounts", "named account", "named accounts"],
 }
-# Detail groups people name directly (tag_<key> splits): used only for a key the pack's catalog has;
-# a tag group's own `words` in the catalog add to these.
+# Two kinds of work named together, read as a split by kind of work where the pack says which two they are
+# (mappings.yml service_install, whose own `words` stand in place of these).
+SERVICE_INSTALL_WORDS = ["service / new install", "service vs new install", "service and new install",
+                         "service or new install", "new install vs service", "new vs service", "install vs repair",
+                         "repair vs install"]
+# Further words for a detail group (tag_<key> splits) whose key the pack's catalog has. Every group is also known by its
+# own name, one or several, and by its `words` in the catalog.
 DETAIL_SPLIT_WORDS = {
     "brand": ["brand", "brands", "manufacturer", "manufacturers", "model", "models"],
-    "service_style": ["service style", "service styles", "style of service"],
-    "purpose": ["purpose", "purposes"],
 }
 # "types"/"styles"/"kinds" of a named product: the pack's product_detail_split decides.
 TYPE_WORDS = ["type", "types", "style", "styles", "kind", "kinds", "variety", "varieties", "category",
@@ -115,6 +117,7 @@ COMPARE_LEAD = ["compare", "comparing", "comparison of", "comparison between", "
 PRIOR_YEAR = ["same point last year", "same time last year", "same period last year", "same point in time last year",
               "same date last year", "same dates last year", "same days last year", "the same point last year",
               "vs last year", "versus last year", "compared to last year", "compared with last year",
+              "compare to last year", "compare with last year", "compare it to last year", "compare that to last year",
               "against last year", "than last year", "over last year", "from last year", "year over year",
               "year-over-year", "yoy", "y/y", "prior year", "previous year same period",
               "last year's same period", "the year before"]
@@ -124,7 +127,7 @@ PRIOR_PERIOD = ["prior period", "previous period", "period over period", "month 
                 "prior quarter", "mom", "qoq"]
 TO_DATE_WORDS = ["to date", "so far", "year to date", "ytd", "normalize", "normalise", "normalized",
                  "normalised", "same window", "same date range", "same stretch", "same part of the year",
-                 "like for like", "like-for-like", "apples to apples", "zone"]
+                 "like for like", "like-for-like", "apples to apples"]
 
 # ---------------------------------------------------------------- ranking
 RANK_TOP = ["top", "best", "most", "biggest", "largest", "highest", "busiest", "strongest", "leading",
@@ -132,15 +135,15 @@ RANK_TOP = ["top", "best", "most", "biggest", "largest", "highest", "busiest", "
             "best selling", "best-selling", "sell most", "sells the most", "sold the most"]
 RANK_BOTTOM = ["worst", "least", "lowest", "smallest", "slowest", "weakest", "fewest", "bottom", "minimum",
                "min", "quietest",
-               # "slow" months are the bottom of the year ("slowest month" no longer eats "month", so
-               # "slowest month ever" keeps the month grain like "best month ever"). read.py keeps "slow"/"quiet"
-               # a ranking only beside a time word ("slow paying customers" is not a ranking)
+               # "slow" months are the bottom of the year. "month" is no part of the phrase, so that "slowest month
+               # ever" keeps the month grain, like "best month ever". read.py keeps "slow"/"quiet" a ranking only
+               # beside a time word ("slow paying customers" is not a ranking)
                "slow", "quiet"]
 
 # ---------------------------------------------------------------- chart looks
 CHART_WORDS = {
     "stacked_bar": ["stacked", "stack", "stacked bar", "stacked bars", "section on the bar", "sections on the bar",
-                    "a section on the bar", "each neighbor is a section", "segments", "segmented"],
+                    "a section on the bar", "segments", "segmented"],
     "grouped_bar": ["side by side", "side-by-side", "grouped", "next to each other", "clustered",
                     "within the same column", "in the same column"],
     "percent_bar": ["100%", "percent stacked", "share of each bar", "percentage of total in each bar",
@@ -196,18 +199,17 @@ UNSUPPORTED = [
      "Charts shows what happened; it doesn't forecast.", "recent_history"),
     (["estimates did we send", "estimates sent", "how many estimates", "estimate count", "number of estimates",
       "quotes did we send", "how many quotes", "close rate", "conversion rate", "win rate"],
-     "Charts holds only a few estimates so far, so estimate counts would be wrong.", "none"),
+     "Charts counts invoices, so it can't say how many estimates were sent or won.", "none"),
     (["owe us", "owes us", "who owes", "outstanding balance", "outstanding balances", "unpaid invoices by customer",
       "accounts receivable by customer", "overdue customers", "past due customers"],
-     "Charts doesn't show individual customers. The money-owed view in the app lists unpaid invoices.", "none"),
+     "Charts doesn't show individual customers. Your billing system lists what each of them owes.", "none"),
     (["cash collected", "collections", "cash flow", "deposits", "bank"],
      "Charts counts what was billed, not cash collected.", "revenue_by_month"),
     (["inventory", "stock level", "stock levels", "in stock", "warehouse"],
      "Charts has no inventory data.", "revenue_by_product"),
-    (["realtor", "realtors", "real estate", "real estate agent", "real estate agents", "realty", "realtor referrals"],
-     "No lead-source group names realtors, so Charts can't count realtor referrals; any typed in are counted "
-     "under the group their words fall in.", "jobs_by_source"),
 ]
+# what a refusal offers instead (UNSUPPORTED, and the pack's own in terms.yml not_in_charts)
+FALLBACKS = ("revenue_by_product", "revenue_by_month", "recent_history", "jobs_by_source", "none")
 
 # What each word reads as (weatherview.VARS). "Cold" is a cool day, read as the daily high; only
 # "lows"/"overnight" mean the low.
@@ -224,7 +226,7 @@ WEATHER_WORDS = {
              "stormy", "rainstorm", "rainstorms", "showers", "drizzle", "dry", "drier", "driest", "drought",
              "inches of rain"],
     "rain_days": ["rainy days", "days of rain", "days it rained", "days with rain", "rain days", "wet days"],
-    "hot_days": ["hot days", "days over 90", "days above 90", "90 degree days", "90-degree days", "scorching days",
+    "hot_days": ["hot days", "days over {hot}", "days above {hot}", "{hot} degree days", "scorching days",
                  "very hot days"],
 }
 WEATHER_VIEW_WORDS = ["dots", "dot", "scatter", "scatterplot", "scatter plot", "scatter chart", "as points",
@@ -287,29 +289,31 @@ ZIP_FACT_WORDS = {
     "age": ["median age", "age of residents", "older residents", "younger residents", "retirees", "retirement",
             "older people", "younger people", "older population"],
     "land_sqmi": ["land area", "square miles", "size of the zip", "size of each zip"],
-    "fire_pct": ["fire zone", "fire zones", "fire hazard", "fire hazards", "fire hazard zone", "fire hazard zones",
-                 "fire risk", "wildfire", "wildfires", "wildfire risk", "wildfire zone", "wildfire zones",
-                 "high fire", "fire severity", "fire hazard severity", "brush fire", "brush fires",
-                 "fire country", "fire prone", "fire-prone"],
-    "fire_vh_pct": ["very high fire", "very high fire zone", "very high fire zones", "very high fire hazard",
-                    "very high fire risk", "very high hazard"],
-    # 65 and older, and the place facts (places.py)
+    "hazard_pct": ["hazard zone", "hazard zones", "hazard area", "hazard areas", "hazard risk"],
+    "hazard_top_pct": ["top hazard class", "highest hazard class", "very high hazard"],
+    # 65 and older, and the place facts (places.py), each read only where the region pack names its layer (FACT_LAYERS)
     "age65_pct": ["65 and older", "65 or older", "over 65", "aged 65", "age 65", "65 plus", "seniors",
                   "senior citizens", "senior population", "elderly", "share of seniors"],
     "coast_mi": ["distance to the coast", "distance from the coast", "distance to the ocean", "distance from the ocean",
                  "miles to the coast", "miles from the coast", "miles to the ocean", "miles from the ocean",
-                 "close to the coast", "close to the ocean", "near the coast", "near the ocean", "salt air",
+                 "close to the coast", "close to the ocean", "near the coast", "near the ocean",
                  "how far from the coast", "how far from the ocean"],
-    "burned_pct": ["burned before", "burned areas", "burn area", "burn areas", "burn scar", "burn scars",
-                   "fire history", "wildfire history", "homes that burned", "past fires", "past wildfires"],
-    "fire_count": ["number of fires", "how many fires", "fires since 1950", "wildfires since 1950", "fire count",
-                   "historic fires", "fires on record"],
-    "last_fire_year": ["last fire", "last wildfire", "most recent fire", "most recent wildfire",
-                       "when it last burned", "years since the last fire"],
-    "vector_q8": ["mosquito", "mosquitoes", "mosquitos", "aedes", "aedes aegypti", "yellow fever mosquito",
-                 "yellow fever mosquitoes", "invasive mosquitoes", "mosquito season", "vector control"],
+    "past_event_pct": ["past {event}", "past {events}", "{event} history", "homes a past {event} reached"],
+    "past_event_count": ["number of {events}", "how many {events}", "{event} count", "{events} on record"],
+    "hazard_year": ["last {event}", "most recent {event}", "years since the last {event}"],
+    "sightings_q8": ["sighting", "sightings", "number of sightings"],
     "tax_rate": ["sales tax rate", "sales tax rates", "tax rate", "tax rates", "sales tax"],
 }
+# The facts that come from the region pack's layers, and the layers: with none of them named there is no such fact, and its
+# words are no words of Charts'.
+FACT_LAYERS = {"hazard_pct": ("hazard",), "hazard_top_pct": ("hazard",), "past_event_pct": ("past_events", "recent_events"),
+               "past_event_count": ("past_events", "recent_events"), "hazard_year": ("past_events", "recent_events"),
+               "coast_mi": ("coast",), "sightings_q8": ("sightings",), "tax_rate": ("tax",)}
+# What people call them is the region's to say: region.json `words` under these keys stand in place of the words above (a
+# region whose hazard is floods says so there); {event} and {events} above are its labels, and the kinds that count among the
+# sightings are words of theirs.
+FACT_REGION_WORDS = {"hazard_pct": "hazard", "hazard_top_pct": "hazard_top", "past_event_pct": "past_event", "coast_mi": "coast",
+                     "sightings_q8": "sightings"}
 # a profile: the facts of the ZIPs or towns named
 ZIP_PROFILE_WORDS = ["demographics", "demographic", "demographic info", "demographic information",
                      "census data", "census info", "census information", "census", "profile", "zip profile",
@@ -320,11 +324,13 @@ ZIP_PROFILE_LIKE = r"\bwhat(?:s| is| are)?\s+(?:\w+\s+){1,3}like\b"     # "what'
 # everyday words that are a ZIP fact only on a ZIP question (a ZIP, map, shading, dots or rate
 # word nearby, or "by <fact>"). Elsewhere they keep their old meaning: "jobs at older homes" is residential jobs,
 # "info on hot leads" is about leads, "what is revenue like this year" is revenue.
-# every place word, and the 65+ words, are weak too ("patio light", "sales tax collected", "seniors'
-# discount" are about sales; only a ZIP question, or "by <fact>", makes them a ZIP fact)
-ZIP_FACT_WEAK_0220 = {w for k in ("age65_pct", "coast_mi", "burned_pct", "fire_count", "last_fire_year", "vector_q8",
-                                  "tax_rate") for w in ZIP_FACT_WORDS[k]}
-ZIP_FACT_WEAK = ZIP_FACT_WEAK_0220 | {"wealth", "wealthy", "wealthier", "wealthiest", "affluent", "affluence", "affluent areas", "richer",
+# every word of these facts is weak too ("sales tax collected", "seniors' discount" are about sales; only a ZIP
+# question, or "by <fact>", makes them a ZIP fact)
+WEAK_FACTS = frozenset({"age65_pct", "coast_mi", "past_event_pct", "past_event_count", "hazard_year", "sightings_q8", "tax_rate"})
+# a word for the hazard that names no zone ("flood") can be about the work: weak as well
+HAZARD_FACTS = frozenset({"hazard_pct", "hazard_top_pct"})
+NAMES_A_ZONE = r"\b(?:zones?|areas?|class|hazards?)\b"
+ZIP_FACT_WEAK = {"wealth", "wealthy", "wealthier", "wealthiest", "affluent", "affluence", "affluent areas", "richer",
                  "richest", "rich neighborhoods", "rich areas", "expensive homes", "expensive neighborhoods",
                  "pricey neighborhoods", "residents", "populous", "number of people", "dense", "denser", "densest",
                  "crowded", "urban", "rural", "number of homes", "how many homes", "home count", "count of homes",
@@ -334,8 +340,7 @@ ZIP_FACT_WEAK = ZIP_FACT_WEAK_0220 | {"wealth", "wealthy", "wealthier", "wealthi
                  "apartments", "townhomes", "older homes", "old homes", "older houses", "old houses",
                  "older neighborhoods", "older housing", "newer homes", "newer houses", "newer neighborhoods",
                  "older residents", "younger residents", "retirees", "retirement", "older people", "younger people",
-                 "older population", "fire risk", "wildfire", "wildfires", "high fire", "fire severity", "brush fire",
-                 "brush fires", "fire country", "fire prone", "fire-prone", "square miles", "size of the zip",
+                 "older population", "square miles", "size of the zip",
                  "size of each zip", "number of households", "household count", "how many households",
                  "count of households"}
 ZIP_PROFILE_WEAK = {"profile", "tell me about", "what is it like", "what's it like", "whats it like",
@@ -356,19 +361,22 @@ ZIP_DOTS = r"\b(?:vs\.?|versus|against|compared (?:to|with)|correlat\w*|relation
            r"dots?|track(?:s|ed)? with|go(?:es)? with)\b"
 
 # Ordinary English words that are never "corrected" toward a product or town ("ratio" is not
-# "patio", "lead" is not "led"). Left unread, they make the reading partial: honest.
+# "radio", "lead" is not "led"). Left unread, they make the reading partial: honest.
 COMMON_WORDS = set("""
-safe council councils wise fire fires sites site neighborhoods neighbourhoods
-maps mapping ratio ratios rate rates state states store stores price prices order orders lead leads color colour colors
+neighborhoods neighbourhoods maps mapping ratio ratios rate rates state states store stores price prices order orders lead leads color colour colors
 weather whether rather other either never ever later water after under value values cause because house houses
-home homes door work worker workers team teams truck trucks phone calls call online office offices school
+home homes work worker workers team teams truck trucks phone calls call online office offices school
 schools church holiday holidays sunny rainy cold hot warm heat busy slow fast best worst most least high low
 peak trend trends growth drop rise fall spike dip normal median mean typical usual quite quality review
 reviews rating ratings margin profit cost tell list name names many much more less size sizes type types
 kind kinds style styles color model models brand brands part parts piece pieces item items line lines
 price paid unpaid owed bill billed billing check checks cash card cards visa mail email emails text texts
 word words page pages site sites town city cities county region area areas zone street road
+distinct unique different
+air wind storm flood fire snow ice smoke dust noise light dark safe loud
 """.split())
+# Known words that are never what a typo is corrected to: "district" is not "distinct", "differing" not "different".
+NOT_TYPO_TARGETS = frozenset({"distinct", "unique", "different"})
 ZIP_WORDS = ["zip", "zip code", "zip codes", "zipcode", "zipcodes", "postal code", "postal codes", "postcode"]
 CUSTOMER_NAME_WORDS = ["customer names", "customer name", "names of customers", "names of our customers",
                        "every customer", "list of customers", "list customers", "list every customer",
@@ -395,6 +403,7 @@ what which who whom whose when where why how much many show shows showing me giv
 charts graph graphs plot draw view look tell let please can could would like want need know find
 total totals all any some each every overall whole entire complete altogether combined together just only
 also too very really much more less number numbers amount amounts figure figures stats statistics data
+bought buy buys buying purchased
 did do does sold sell sells selling sale sales performance perform performed done doing go went
 up down out off back again ever still yet even both either neither other others another else
 our we've we're weve were ours ourselves company business
@@ -404,6 +413,7 @@ year years month months week weeks day days quarter quarters time times period p
 since until till through thru between during within around near close
 up to now today date dates so far yet
 something cool interesting anything nice fun neat
+distinct unique different
 ones house houses
 vs versus compare compared comparing comparison against
 by per split broken break breakdown down grouped group across

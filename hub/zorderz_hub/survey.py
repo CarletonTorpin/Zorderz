@@ -5,14 +5,14 @@ meant (a word, a clause, the last sentence or two): the local model decides from
 
 Two kinds of job, both started by `survey_submit` and read back by `survey_result` (paged):
 
-  transcribe   {audio: {url, mime, bytes}}. The worker downloads the recording from the website -- only from the
-               fetcher for anyone else -- converts it with ffmpeg to 16 kHz mono, transcribes it with Whisper
+  transcribe   {audio: {url, mime, bytes}}. The worker downloads the recording from the website -- only from
+               the address in `survey.site`, and only the route planner's own -- converts it with ffmpeg to 16 kHz mono, transcribes it with Whisper
                (mlx-whisper, word times) and cuts it into sentences: [{i, t, e, text}] in seconds from the start.
                ffprobe's creation_time of the file (a Voice Memos file carries one) comes back too. The recording is
                deleted the moment it is read (or fails).
   read         {of: <a transcribe job>, streets: [[i, street, zip], ...], vocab: [label, ...]}. The sentences go to
-               the local model a window at a time, with the street each was said on and
-               the words the survey listens for, and come back as notes, what a "scratch that" took out (the model
+               the local model a window at a time, with the street each was said on and the words the survey listens for,
+               and come back as notes, what a "scratch that" took out (the model
                decides how much: a word, a clause, the last sentence or two), and what was a command or chatter.
                Every word the model keeps must come from the driver's own sentences; a window the model fails is
                read by rules (rules_read) instead, and the result says which.
@@ -191,7 +191,7 @@ def rules_read(sents):
             continue
         parts = [p for p in RETRACT_INSIDE.split(s["text"])]
         if len(parts) > 1 and not _clean(parts[0]).strip(" ,.;"):
-            # "Scratch that, three caps ...": takes back the note before it, keeps what follows
+            # "Scratch that, three lamps ...": takes back the note before it, keeps what follows
             if notes and s["t"] - notes[-1]["e"] <= 45:
                 n = notes.pop()
                 removed.append({"ids": n["ids"], "t": n["t"], "text": n["text"], "why": "taken back by the next words"})

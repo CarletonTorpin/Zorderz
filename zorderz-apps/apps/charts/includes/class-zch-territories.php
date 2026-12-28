@@ -15,6 +15,7 @@
  * Territories shapes every answer by who asks (a salesperson sees their own unless an admin lets
  * them see each other; the shared device and field roles get nothing). Charts never re-derives
  * who may see what: it draws what the verb returned and says so when that is less than was asked.
+ * What an area is there, a ZIP code, another postal code or a place, it asks Territories' own reader (ZTER_Area).
  * It never reads Territories' tables or options, nor any other app's territory rules, and never
  * sends a territory to the Charts hub (the hub only reads the question's words). It works with no
  * hub at all.
@@ -52,13 +53,32 @@ class ZCH_Territories {
 		if ( preg_match( '/^zone:([a-z0-9_]{1,24})$/D', $w, $m ) ) {
 			return 'zone:' . $m[1];
 		}
-		if ( preg_match( '/^zip:(\d{5})(?:-\d{4})?$/D', $w, $m ) ) {
+		if ( preg_match( '/^zip:(\d{5})(?:-\d{4})?$/D', $w, $m ) && self::by_zip() ) {
 			return 'zip:' . $m[1];
+		}
+		if ( ! self::by_zip() && preg_match( '/^zip:(.{2,60})$/uD', $w, $m ) && '' !== self::area( $m[1] ) ) {
+			return 'zip:' . self::area( $m[1] );
 		}
 		if ( preg_match( '/^person:([a-z][a-z.\-]{1,19})$/D', $w, $m ) ) {
 			return 'person:' . trim( $m[1], '.-' );
 		}
 		return '';
+	}
+
+	/** Are areas five-digit ZIP codes here? Elsewhere they are other postal codes, how some begin, or places (Territories, ZTER_Area). */
+	private static function by_zip(): bool {
+		return class_exists( 'ZTER_Area' ) ? ZTER_Area::zip() : ( ! class_exists( 'ZDZ_Postcode' ) || ZDZ_Postcode::zip() );
+	}
+
+	/** One area of a verb's answer, as it is shown; '' when it is none. */
+	private static function area( $z ): string {
+		if ( ! is_scalar( $z ) ) {
+			return '';
+		}
+		if ( self::by_zip() ) {
+			return preg_match( '/^(\d{5})/', (string) $z, $m ) ? $m[1] : '';
+		}
+		return class_exists( 'ZTER_Area' ) ? ZTER_Area::show( ZTER_Area::clean( $z ) ) : ZDZ_Postcode::kept( $z );
 	}
 
 	/** May this person ask Territories at all? (the verb is registered and the registry lets them use it) */
@@ -82,7 +102,7 @@ class ZCH_Territories {
 			return array(
 				'success' => false,
 				'why'     => 'missing',
-				'message' => self::VERB_ZONES === $verb ? __( 'Zones need a newer Territories app.', 'zorderz' ) : __( "Territories isn't set up yet.", 'zorderz' ),
+				'message' => __( "Territories isn't set up yet.", 'zorderz' ),
 			);
 		}
 		$uid = (int) get_current_user_id();
@@ -147,8 +167,9 @@ class ZCH_Territories {
 		}
 		$zips = array();
 		foreach ( array_slice( (array) ( $p['zips'] ?? array() ), 0, self::MAX_ZIPS ) as $z ) {
-			if ( is_scalar( $z ) && preg_match( '/^(\d{5})/', (string) $z, $m ) ) {
-				$zips[ $m[1] ] = true;
+			$z = self::area( $z );
+			if ( '' !== $z ) {
+				$zips[ $z ] = true;
 			}
 		}
 		$zips = array_keys( $zips );
@@ -183,8 +204,9 @@ class ZCH_Territories {
 		}
 		$zips = array();
 		foreach ( array_slice( (array) ( $z['zips'] ?? array() ), 0, 800 ) as $x ) {
-			if ( is_scalar( $x ) && preg_match( '/^(\d{5})/', (string) $x, $m ) ) {
-				$zips[ $m[1] ] = true;
+			$x = self::area( $x );
+			if ( '' !== $x ) {
+				$zips[ $x ] = true;
 			}
 		}
 		$zips = array_keys( $zips );
@@ -287,7 +309,18 @@ class ZCH_Territories {
 		if ( empty( $out['ok'] ) ) {
 			$out['title'] = self::title_for( $who );
 		}
+		$out['message'] = self::own_word( $out['message'] );
 		return $out;
+	}
+
+	/** This class's sentences say "ZIP code". A business that calls it something else reads its own word (Business Profile, Locale). */
+	private static function own_word( string $s ): string {
+		$w = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'postcode_word' ) ? (string) ZDZ_Business_Profile::postcode_word() : 'ZIP';
+		if ( 'ZIP' === $w ) {
+			return $s;
+		}
+		$an = preg_match( '/^[aeiou]/i', $w ) ? 'n ' : ' ';
+		return str_replace( array( ' a ZIP code', 'ZIP codes', 'ZIP code' ), array( ' a' . $an . $w, 's' === substr( $w, -1 ) ? $w : $w . 's', $w ), $s );
 	}
 
 	private static function answer_as( string $who, string $title ): array {
@@ -502,6 +535,10 @@ class ZCH_Territories {
 
 	/** One plain sentence about the map, written from what the verb returned (never a model's words). */
 	public static function caption( array $t ): string {
+		return self::own_word( self::caption_of( $t ) );
+	}
+
+	private static function caption_of( array $t ): string {
 		if ( empty( $t['ok'] ) ) {
 			return (string) $t['message'];
 		}

@@ -86,7 +86,7 @@ class ZDZ_LLM_Ledger {
 	}
 
 	/**
-	 * Callers whose spend is not this site's apps': counted toward 'all' only. Code words; ships empty.
+	 * Callers whose spend is not this site's apps': counted toward 'all' only. Code words.
 	 *
 	 * @return string[]
 	 */
@@ -204,7 +204,7 @@ class ZDZ_LLM_Ledger {
 			self::$unwritten += $row['usd_milli'];
 			return false;
 		}
-		if ( is_array( self::$memo ) && 0 === strpos( $row['ts'], self::$memo['month'] ) ) {
+		if ( is_array( self::$memo ) && $row['ts'] >= self::$memo['start'] ) {
 			self::$memo['all'] += $row['usd_milli'];
 			if ( ! in_array( $row['caller'], self::external_callers(), true ) ) {
 				self::$memo['app'] += $row['usd_milli'];
@@ -213,8 +213,20 @@ class ZDZ_LLM_Ledger {
 		return $ok;
 	}
 
+	/** A moment on the business's own clock. */
+	private static function local( $now = null ): DateTimeImmutable {
+		$zone = function_exists( 'wp_timezone' ) ? wp_timezone() : new DateTimeZone( 'UTC' );
+		return ( new DateTimeImmutable( '@' . ( null === $now ? self::now() : (int) $now ) ) )->setTimezone( $zone );
+	}
+
+	/** The month now running, as the business's calendar has it ("2026-07"): the caps, the notices, and the page all go by it. */
+	public static function month( $now = null ) {
+		return self::local( $now )->format( 'Y-m' );
+	}
+
+	/** When that month began, in UTC as the rows are kept ('Y-m-d H:i:s'). */
 	public static function month_start( $now = null ) {
-		return gmdate( 'Y-m-01 00:00:00', null === $now ? self::now() : (int) $now );
+		return gmdate( 'Y-m-d H:i:s', self::local( $now )->modify( 'first day of this month' )->setTime( 0, 0 )->getTimestamp() );
 	}
 
 	/** The 'app' sum's WHERE tail: callers that are not external (prepared; empty list: every row). */
@@ -234,7 +246,7 @@ class ZDZ_LLM_Ledger {
 	 */
 	public static function month_to_date() {
 		$now = self::now();
-		if ( null === self::$memo || $now - self::$memo['at'] > self::MEMO_SECONDS || gmdate( 'Y-m', $now ) !== self::$memo['month'] ) {
+		if ( null === self::$memo || $now - self::$memo['at'] > self::MEMO_SECONDS || self::month( $now ) !== self::$memo['month'] ) {
 			global $wpdb;
 			$t     = self::table();
 			$start = self::month_start( $now );
@@ -246,7 +258,7 @@ class ZDZ_LLM_Ledger {
 			if ( null === $app || '' !== (string) $wpdb->last_error ) {
 				return null;
 			}
-			self::$memo = array( 'all' => (int) $all, 'app' => (int) $app, 'at' => $now, 'month' => gmdate( 'Y-m', $now ) );
+			self::$memo = array( 'all' => (int) $all, 'app' => (int) $app, 'at' => $now, 'month' => self::month( $now ), 'start' => $start );
 		}
 		return array(
 			'app' => ( self::$memo['app'] + self::$unwritten ) / 1000.0,

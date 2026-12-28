@@ -9,7 +9,7 @@
  *   - PROVIDER-AGNOSTIC. The single seam `zdz_media_reverse_geocode` lets an
  *     operator plug in any resolver they trust (self-hosted Nominatim, a keyed
  *     commercial API, etc.). If a filter returns a result, it wins; otherwise
- *     the offline resolver runs. See docs/GEOCODING.md for a Nominatim adapter.
+ *     the offline resolver runs. See GEOCODING.md for a Nominatim adapter.
  *   - RESOLVE ONCE. Callers cache the result (see ZDZ_Media_Exif), so this runs
  *     at most once per photo, lazily, only when a Details panel is opened.
  *
@@ -45,12 +45,11 @@ class ZDZ_Media_Geocoder {
 	/**
 	 * "Confident ZIP" threshold (km). The dataset stores one representative
 	 * centroid per place; a ZIP is only meaningful very close to that centroid.
-	 * Past this distance we keep the city/neighborhood but DROP the postcode,
-	 * per the product decision ("show the ZIP only when confident").
+	 * Past this distance we keep the city/neighborhood but DROP the postcode.
 	 */
 	const ZIP_CONFIDENT_KM = 4.0;
 
-	/** @var array<int,array>|null In-process cache of the parsed dataset. */
+	/** @var string[]|null In-process cache of the dataset, a place a line. */
 	private static $places = null;
 
 	/**
@@ -118,17 +117,28 @@ class ZDZ_Media_Geocoder {
 
 		$best = null;
 		$best_km = INF;
-		foreach ( $places as $p ) {
-			$km = self::haversine_km( $lat, $lng, $p['lat'], $p['lng'] );
+		foreach ( $places as $line ) {
+			list( , $plat, $plng ) = explode( "\t", $line, 4 );
+			$km = self::haversine_km( $lat, $lng, (float) $plat, (float) $plng );
 			if ( $km < $best_km ) {
 				$best_km = $km;
-				$best = $p;
+				$best = $line;
 			}
 		}
 
 		if ( null === $best || $best_km > self::MAX_PLACE_KM ) {
 			return null;
 		}
+
+		$c    = explode( "\t", $best );
+		$best = [
+			'name'    => $c[0],
+			'fcode'   => $c[3] ?? 'PPL',
+			'admin1'  => $c[4] ?? '',
+			'country' => $c[5] ?? '',
+			'zip'     => $c[6] ?? '',
+			'parent'  => $c[7] ?? '',
+		];
 
 		// Compose neighborhood + city. A PPLX/neighborhood carries a parent
 		// city; an incorporated city (PPLA2) or standalone community (PPL) is
@@ -181,14 +191,15 @@ class ZDZ_Media_Geocoder {
 	}
 
 	/**
-	 * Load + parse the bundled TSV once per request. Statically cached so a
-	 * page that inspects several photos only parses the file a single time.
+	 * Load the place list once per request, a line a place (a list of a whole
+	 * country stays small in memory that way). Statically cached so a page that
+	 * inspects several photos only reads the file a single time.
 	 * If nobody opens a Details panel, this is never called → zero overhead.
 	 *
 	 * TSV columns (GeoNames-compatible subset; tab-separated, no header):
 	 *   name  lat  lng  feature_code  admin1  country  zip  parent_city
 	 *
-	 * @return array<int,array>
+	 * @return string[]
 	 */
 	private static function load_places(): array {
 		if ( null !== self::$places ) {
@@ -200,10 +211,10 @@ class ZDZ_Media_Geocoder {
 		 * Filter: zdz_media_geocode_dataset_path
 		 * Core ships a small, region-agnostic SAMPLE place list (a national
 		 * spread — see data/sample-places.tsv) purely to demonstrate the format
-		 * and exercise the resolver. A business points this filter at its own
-		 * region's dataset (any GeoNames-compatible TSV — a county extract, or the
-		 * full US.txt) to get real coverage, with ZERO code changes. When no usable
-		 * dataset is present the resolver returns null and the UI shows raw coords.
+		 * and exercise the resolver. A business uploads its own region's list on
+		 * Zorderz → Settings (ZDZ_Place_Names answers this filter then); code can
+		 * name a file with the columns above. When no usable dataset is present the
+		 * resolver returns null and the UI shows raw coords.
 		 */
 		$path = apply_filters(
 			'zdz_media_geocode_dataset_path',
@@ -223,21 +234,12 @@ class ZDZ_Media_Geocoder {
 			if ( '' === $line ) {
 				continue;
 			}
-			$c = explode( "\t", $line );
 			// Need at least name, lat, lng.
+			$c = explode( "\t", $line, 4 );
 			if ( count( $c ) < 3 || ! is_numeric( $c[1] ) || ! is_numeric( $c[2] ) ) {
 				continue;
 			}
-			self::$places[] = [
-				'name'    => $c[0],
-				'lat'     => (float) $c[1],
-				'lng'     => (float) $c[2],
-				'fcode'   => $c[3] ?? 'PPL',
-				'admin1'  => $c[4] ?? '',
-				'country' => $c[5] ?? '',
-				'zip'     => $c[6] ?? '',
-				'parent'  => $c[7] ?? '',
-			];
+			self::$places[] = $line;
 		}
 		fclose( $fh );
 
@@ -261,7 +263,7 @@ class ZDZ_Media_Geocoder {
 			return false;
 		}
 		// Treat the exact null island (0,0) as invalid — almost always a bug,
-		// never a real field photo.
+		// never a real place.
 		if ( 0.0 === $lat && 0.0 === $lng ) {
 			return false;
 		}

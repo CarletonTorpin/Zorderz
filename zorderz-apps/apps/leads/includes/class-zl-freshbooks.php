@@ -1,26 +1,9 @@
 <?php
 /**
- * FILE: class-zl-freshbooks.php
- * MODULE: Zorderz Leads
- * 
- * ARCHITECTURE ROLE:
- * This class is the FreshBooks REST API client. It handles OAuth 2.0 authentication,
- * account discovery, and fetching the core data needed for the lead generation pipeline.
- * Specifically, it powers Step 2 (Fetch Invoices) and Step 3 (Enrich Chunks) of the 
- * 8-step AJAX generation flow.
- * 
- * BUSINESS CONTEXT:
- * the business uses FreshBooks for invoicing. We mine historical paid invoices to find
- * past customers who may need new work. 
- * - In Step 2, we fetch all paid invoices within a lookback period (extended in v1.2.0).
- * - In Step 3, we fetch the specific Client details (address) to determine the zip code
- *   for strict territory assignment (by territory code).
- * 
- * ITERATION NOTES:
- * - FreshBooks API requires an `account_id` for accounting endpoints. This is auto-discovered
- *   during the OAuth flow and saved in WP options.
- * - Pagination is handled automatically in `get_paid_invoices` (100 per page).
- * - If FreshBooks changes their OAuth callback requirements, update `get_auth_url` and `exchange_code`.
+ * ZL_FreshBooks: FreshBooks, as Leads uses it: the paid invoices of a period, a customer's address, and the sign-in.
+ *
+ * The sign-in is OAuth 2.0; which account the invoices are in is asked once, after it. An access token lasts about half a
+ * day: when one is refused, the platform's ZDZ_Token_Service gets the next one, for every app at once.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -39,14 +22,9 @@ class ZL_FreshBooks {
 	const API_BASE  = 'https://api.freshbooks.com';
 
 	/**
-	 * Constructor.
-	 * 
-	 * PURPOSE: Initializes the client with credentials.
-	 * CALLERS: `ZL_Admin` (for setup), `ZL_Lead_Generator` (for pipeline execution).
-	 *
 	 * @param string $client_id     FreshBooks Client ID.
 	 * @param string $client_secret FreshBooks Client Secret.
-	 * @param string $account_id    Optional. FreshBooks Account ID (discovered after auth).
+	 * @param string $account_id    FreshBooks Account ID ('' until discover_account_id()).
 	 */
 	public function __construct( $client_id, $client_secret, $account_id = '' ) {
 		$this->client_id     = $client_id;
@@ -55,19 +33,9 @@ class ZL_FreshBooks {
 		$this->access_token  = null;
 	}
 
-	/**
-	 * Get the OAuth2 authorization URL.
-	 * 
-	 * PURPOSE: Generates the URL to redirect the admin user to FreshBooks for login.
-	 * SIDE EFFECTS: None.
-	 *
-	 * @return string Authorization URL.
-	 */
+	/** Where the administrator is sent to sign in. $state comes back with them and is checked (ZL_OAuth_State). */
 	public function get_auth_url( $state = '' ) {
-		// v1.5.3 — Fixed: must match ZL_Admin::handle_oauth_callback() which listens on zl-callback.
-		// Pointing it at the Surveys callback would route to that app's handler instead, storing
-		// tokens in the surveys app's billing options rather than zl_fb_* options.
-		// NOTE: The redirect URI must also be registered in the FreshBooks Developer Portal.
+		// ZL_Admin::handle_oauth_callback() listens here; the address must also be registered with the FreshBooks app.
 		$redirect_uri = admin_url( 'admin.php?page=zl-callback' );
 		$params       = array(
 			'client_id'     => $this->client_id,
@@ -82,65 +50,9 @@ class ZL_FreshBooks {
 	}
 
 	/**
-	 * Exchange an authorization code for an access token.
-	 * 
-	 * PURPOSE: Completes the OAuth 2.0 flow.
-	 * CALLERS: `class-zl-admin.php` during the callback handler.
-	 * ERROR HANDLING: Throws Exception on network failure or non-200 response.
+	 * Which account this sign-in reaches, from the person's own FreshBooks profile. Asked once, right after the sign-in.
 	 *
-	 * @param string $code The authorization code.
-	 * @return array The token response data.
-	 * @throws Exception If the request fails.
-	 */
-	public function exchange_code( $code ) {
-		// v1.5.3 — Must match get_auth_url() and handle_oauth_callback()
-		$redirect_uri = admin_url( 'admin.php?page=zl-callback' );
-		$body         = array(
-			'grant_type'    => 'authorization_code',
-			'code'          => $code,
-			'client_id'     => $this->client_id,
-			'client_secret' => $this->client_secret,
-			'redirect_uri'  => $redirect_uri,
-		);
-
-		$response = wp_remote_post(
-			self::TOKEN_URL,
-			array(
-				'headers' => array( 'Content-Type' => 'application/json' ),
-				'body'    => wp_json_encode( $body ),
-				'timeout' => 30,
-			)
-		);
-
-		if ( is_wp_error( $response ) ) {
-			throw new Exception( 'FreshBooks auth request failed: ' . $response->get_error_message() );
-		}
-
-		$status_code = wp_remote_retrieve_response_code( $response );
-		$body_json   = wp_remote_retrieve_body( $response );
-
-		if ( 200 !== $status_code ) {
-			throw new Exception( "FreshBooks auth failed ({$status_code}): " . substr( $body_json, 0, 300 ) );
-		}
-
-		$data = json_decode( $body_json, true );
-		if ( ! isset( $data['access_token'] ) ) {
-			throw new Exception( 'Invalid token response from FreshBooks.' );
-		}
-
-		$this->access_token = $data['access_token'];
-		return $data;
-	}
-
-	/**
-	 * Auto-discover the Account ID from the authenticated user.
-	 * 
-	 * PURPOSE: FreshBooks API endpoints require an Account ID, which is distinct from the Client ID.
-	 * This hits the `/users/me` endpoint to find the business account associated with the token.
-	 * CALLERS: `class-zl-admin.php` immediately after `exchange_code`.
-	 *
-	 * @return string The Account ID.
-	 * @throws Exception If the account ID cannot be determined.
+	 * @throws Exception When there is none, or FreshBooks does not say.
 	 */
 	public function discover_account_id() {
 		if ( ! empty( $this->account_id ) ) {
@@ -192,89 +104,43 @@ class ZL_FreshBooks {
 		return $this->account_id;
 	}
 
-	/**
-	 * Fetch paid invoices from the last X days.
-	 * 
-	 * PURPOSE: Core data extraction for Step 2 of the pipeline.
-	 * BUSINESS LOGIC: Only fetches invoices with status=4 (Paid). 
-	 * In v1.2.0, lookback was extended (e.g., "All history").
-	 *
-	 * @param int $days Number of days to look back.
-	 * @return array Array of verified paid invoices.
-	 * @throws Exception If the API request fails.
-	 */
-	public function get_paid_invoices( $days = 30 ) {
-		$date_min = gmdate( 'Y-m-d', strtotime( "-{$days} days" ) );
-		$invoices = array();
-		$page     = 1;
-
-		// Pagination loop: fetches 100 invoices per request until all pages are consumed.
-		while ( true ) {
-			$url = self::API_BASE . "/accounting/account/{$this->account_id}/invoices/invoices";
-			$url = add_query_arg(
-				array(
-					'search[status]'   => 4,
-					'search[date_min]' => $date_min,
-					'include[]'        => 'lines',
-					'page'             => $page,
-					'per_page'         => 100,
-				),
-				$url
-			);
-
-			$response = wp_remote_get(
-				$url,
-				array(
-					'headers' => $this->_headers(),
-					'timeout' => 30,
-				)
-			);
-
-			if ( is_wp_error( $response ) ) {
-				throw new Exception( 'FreshBooks invoice fetch request failed: ' . $response->get_error_message() );
-			}
-
-			$status_code = wp_remote_retrieve_response_code( $response );
-			$body_json   = wp_remote_retrieve_body( $response );
-
-			if ( 200 !== $status_code ) {
-				throw new Exception( "FreshBooks invoice fetch failed ({$status_code}): " . substr( $body_json, 0, 300 ) );
-			}
-
-			$data   = json_decode( $body_json, true );
-			$result = isset( $data['response']['result'] ) ? $data['response']['result'] : array();
-
-			if ( ! empty( $result['invoices'] ) ) {
-				$invoices = array_merge( $invoices, $result['invoices'] );
-			}
-
-			$total_pages = isset( $result['pages'] ) ? (int) $result['pages'] : 1;
-			if ( $page >= $total_pages ) {
-				break;
-			}
-			$page++;
-		}
-
-		// Belt-and-suspenders: verify each invoice is truly paid.
-		// Sometimes status=4 invoices might have a tiny outstanding balance due to rounding/adjustments.
-		$verified = array();
-		foreach ( $invoices as $inv ) {
-			$outstanding = $this->safe_amount( isset( $inv['outstanding'] ) ? $inv['outstanding'] : array() );
-			if ( $outstanding > 0.01 ) {
-				continue; // Still has a balance — not fully paid.
-			}
-			$verified[] = $inv;
-		}
-
-		return $verified;
+	/** The billing system's numbers for a paid invoice: paid, and collected by itself from a saved card. */
+	public static function paid_codes() {
+		return defined( 'ZDZ_Compensation::PAID_STATUS_CODES' ) ? ZDZ_Compensation::PAID_STATUS_CODES : array( 4, 5 );
 	}
 
 	/**
-	 * Fetch a SINGLE PAGE of paid invoices from FreshBooks.
-	 *
-	 * Added in v1.2.3 — Used by the paginated AJAX fetch to retrieve one page
-	 * at a time, preventing web server proxy timeouts on long lookback periods.
-	 * Each call makes exactly ONE FreshBooks API request (~2-3s).
+	 * The rows of a list asked for by status. The first list is taken as it comes; of a further one only the rows
+	 * that carry the status asked for, so a filter the billing system did not apply can never let another invoice in.
+	 */
+	private static function of_status( array $rows, $status ) {
+		$codes = self::paid_codes();
+		if ( (int) $status === (int) $codes[0] ) {
+			return $rows;
+		}
+		return array_values( array_filter( $rows, function ( $inv ) use ( $status ) {
+			return is_array( $inv ) && ( (int) ( $inv['status'] ?? 0 ) === (int) $status
+				|| ( method_exists( 'ZDZ_Compensation', 'pay_word' ) && in_array( strtolower( trim( (string) ( $inv['v3_status'] ?? '' ) ) ), ZDZ_Compensation::AUTOPAID_WORDS, true ) ) );
+		} ) );
+	}
+
+	/** Each invoice once, by its id: one that came in both lists is not counted twice. */
+	private static function each_once( array $rows ) {
+		$seen = array();
+		$out  = array();
+		foreach ( $rows as $inv ) {
+			$id = is_array( $inv ) ? (int) ( $inv['invoiceid'] ?? $inv['id'] ?? 0 ) : 0;
+			if ( $id > 0 && isset( $seen[ $id ] ) ) {
+				continue;
+			}
+			$seen[ $id ] = true;
+			$out[]       = $inv;
+		}
+		return $out;
+	}
+
+	/**
+	 * One page of the paid invoices of a period: one request, so that a long period is read in many short ones.
 	 *
 	 * @param int $days     Number of days to look back.
 	 * @param int $page     Page number (1-based).
@@ -288,101 +154,87 @@ class ZL_FreshBooks {
 	 * @throws Exception If the API request fails.
 	 */
 	public function get_paid_invoices_page( $days = 30, $page = 1, $per_page = 100, $skip_lines = false ) {
-		$date_min      = gmdate( 'Y-m-d', strtotime( "-{$days} days" ) );
-		$fallback_used = false;
-		$diag_info     = array(); // v1.5.3 — Diagnostic breadcrumbs for the dashboard
+		$date_min  = ZL_Choices::since( $days );
+		$diag_info = array();
+		$result    = $this->_fetch_invoice_page_raw( $date_min, $page, $per_page, ! $skip_lines, $diag_info );
+		$without   = (bool) $skip_lines;
 
-		// v1.5.3 — If a previous page already determined include[]=lines fails,
-		// skip it entirely on this page (saves a wasted API call per page).
-		if ( $skip_lines ) {
-			$result        = $this->_fetch_invoice_page_raw( $date_min, $page, $per_page, false, $diag_info );
-			$fallback_used = true;
-			$result['_fallback_used'] = $fallback_used;
-			$result['_diag_info']     = $diag_info;
-			return $result;
-		}
-
-		// First attempt: include lines for product filtering.
-		$include_lines = true;
-		$result        = $this->_fetch_invoice_page_raw( $date_min, $page, $per_page, $include_lines, $diag_info );
-
-		// ── v1.5.3 — Smart fallback on page 1 zero-result ────────────────────
-		// If page 1 returns 0 total invoices WITH include[]=lines, the FreshBooks
-		// API may be rejecting the request due to OAuth scope restrictions, API
-		// changes, or URL encoding issues. We retry WITHOUT include[]=lines.
-		// If THAT succeeds, the pipeline continues (without line-item product
-		// filtering) — some leads are better than zero leads.
-		if ( 1 === (int) $page && 0 === (int) $result['total'] ) {
-			error_log( 'ZL FreshBooks v1.5.3: Page 1 returned 0 invoices WITH include[]=lines — retrying WITHOUT it...' );
-			$diag_info['fallback_reason'] = 'Zero invoices with include[]=lines, retrying without';
-
-			$fallback_result = $this->_fetch_invoice_page_raw( $date_min, $page, $per_page, false, $diag_info );
-
-			if ( $fallback_result['total'] > 0 ) {
-				error_log( 'ZL FreshBooks v1.5.3: ✓ Fallback succeeded! Found ' . $fallback_result['total'] . ' invoices WITHOUT include[]=lines.' );
-				error_log( 'ZL FreshBooks v1.5.3: ⚠ Line items will be missing — product filtering will be limited.' );
-				$diag_info['fallback_success'] = true;
-				$diag_info['fallback_total']   = $fallback_result['total'];
-				$result        = $fallback_result;
-				$fallback_used = true;
-			} else {
-				error_log( 'ZL FreshBooks v1.5.3: ✗ Fallback also returned 0 invoices. Issue is NOT include[]=lines.' );
-				$diag_info['fallback_success'] = false;
-
-				// v1.5.3 — Last-resort: try with per_page=1 (matches diagnostic test exactly)
-				error_log( 'ZL FreshBooks v1.5.3: Trying per_page=1 (diagnostic-mirror test)...' );
-				$mirror_result = $this->_fetch_invoice_page_raw( $date_min, 1, 1, false, $diag_info );
-				if ( $mirror_result['total'] > 0 ) {
-					error_log( 'ZL FreshBooks v1.5.3: ✓ per_page=1 found ' . $mirror_result['total'] . ' invoices! Issue is per_page parameter.' );
-					// Re-fetch with per_page=100 but no include[]=lines (shouldn't be needed but let's try)
-					$diag_info['mirror_success'] = true;
-					$diag_info['mirror_total']   = $mirror_result['total'];
-				} else {
-					error_log( 'ZL FreshBooks v1.5.3: ✗ per_page=1 also returned 0. Deep credential/account issue.' );
-					$diag_info['mirror_success'] = false;
-				}
+		// FreshBooks may answer "no invoices" to a request that asks for their lines, though it has some. So an empty first
+		// page is asked for once more without the lines: such a search finds customers, and cannot filter by product.
+		if ( ! $skip_lines && 1 === (int) $page && 0 === (int) $result['total'] ) {
+			$second = $this->_fetch_invoice_page_raw( $date_min, $page, $per_page, false, $diag_info );
+			if ( $second['total'] > 0 ) {
+				$result  = $second;
+				$without = true;
 			}
+			error_log( 'Zorderz Leads: no paid invoices since ' . $date_min . ' with their lines; without them ' . (int) $second['total'] . '. Account ' . ( $this->account_id ? $this->account_id : '(none)' ) . ', ' . wp_json_encode( $diag_info ) );
 		}
 
-		// v1.5.3 — Verbose diagnostic logging on page 1 when 0 invoices
-		if ( 0 === (int) $result['total'] && 1 === (int) $page ) {
-			error_log( '═══════════════════════════════════════════════════' );
-			error_log( 'ZL FreshBooks v1.5.3 DIAGNOSTIC — 0 INVOICES ON PAGE 1' );
-			error_log( '  account_id:   ' . ( ! empty( $this->account_id ) ? $this->account_id : '(EMPTY)' ) );
-			error_log( '  date_min:     ' . $date_min . ' (lookback: ' . $days . ' days)' );
-			error_log( '  per_page:     ' . $per_page );
-			error_log( '  token:        ' . ( ! empty( $this->access_token ) ? 'present (' . strlen( $this->access_token ) . ' chars)' : 'MISSING' ) );
-			error_log( '  client_id:    ' . ( ! empty( $this->client_id ) ? substr( $this->client_id, 0, 12 ) . '...' : '(EMPTY)' ) );
-			error_log( '  client_secret:' . ( ! empty( $this->client_secret ) ? 'set (' . strlen( $this->client_secret ) . ' chars)' : '(EMPTY/FALSE)' ) );
-			if ( ! empty( $diag_info ) ) {
-				error_log( '  diag_info:    ' . wp_json_encode( $diag_info ) );
-			}
-			error_log( '═══════════════════════════════════════════════════' );
-		}
-
-		$result['_fallback_used'] = $fallback_used;
+		$result['_without_lines'] = $without;
 		$result['_diag_info']     = $diag_info;
 		return $result;
 	}
 
+	/** Seconds the question for invoices paid by a saved card may take. It is asked once: a search goes on without its answer. */
+	const EXTRA_S = 10;
+
 	/**
-	 * Internal: Execute a single FreshBooks invoice page fetch with retry logic.
+	 * One page over every status that means paid.
 	 *
-	 * Extracted in v1.5.3 from get_paid_invoices_page() to support the smart
-	 * fallback mechanism (retry without include[]=lines when 0 results).
+	 * The first status is the list itself; without it the search stops. The others (invoices collected from a saved card)
+	 * are few and are an extra question: one try, EXTRA_S, and when it is not answered the page is what it is without them.
+	 * They stand in front of the page, because a large search looks up its first customers only.
 	 *
-	 * @since 1.5.3
 	 * @param string $date_min      Minimum date (Y-m-d).
 	 * @param int    $page          Page number.
 	 * @param int    $per_page      Results per page.
-	 * @param bool   $include_lines Whether to add include[]=lines.
-	 * @param array  &$diag_info    Diagnostic breadcrumbs (passed by reference).
+	 * @param bool   $include_lines Whether to ask for the invoices' lines too.
+	 * @param array  &$diag_info    What was answered, for the log and the dashboard.
 	 * @return array { invoices, page, total_pages, total }
-	 * @throws Exception On unrecoverable API failure.
+	 * @throws Exception When FreshBooks does not answer.
 	 */
 	private function _fetch_invoice_page_raw( $date_min, $page, $per_page, $include_lines, &$diag_info ) {
+		$codes = self::paid_codes();
+		$out   = $this->_fetch_status_page_raw( (int) array_shift( $codes ), $date_min, $page, $per_page, $include_lines, $diag_info );
+		foreach ( $codes as $status ) {
+			// The same page of the next list, unless page 1 already said that list is shorter.
+			$memo  = 'zl_paid_pages_' . md5( $this->account_id . '|' . $status . '|' . $date_min . '|' . $per_page );
+			$pages = (int) get_transient( $memo );
+			if ( $page > 1 && $pages > 0 && $page > $pages ) {
+				$out['total_pages'] = max( $out['total_pages'], $pages );
+				continue;
+			}
+			$aside = array();
+			try {
+				$more = $this->_fetch_status_page_raw( (int) $status, $date_min, $page, $per_page, $include_lines, $aside, 1, self::EXTRA_S );
+			} catch ( \Throwable $e ) {
+				error_log( 'Zorderz Leads: invoices paid by a saved card could not be asked for (page ' . (int) $page . '), so this search goes on without them: ' . $e->getMessage() );
+				set_transient( $memo, 1, HOUR_IN_SECONDS );   // nor for the pages after this one
+				continue;
+			}
+			if ( $more['total'] > 0 && $more['rows'] > 0 && $more['kept'] === 0 ) {
+				$more['total_pages'] = 1;   // the filter was not applied: this is the first list over again
+				$more['total']       = 0;
+			}
+			set_transient( $memo, max( 1, (int) $more['total_pages'] ), HOUR_IN_SECONDS );
+			$out['invoices']    = self::each_once( array_merge( $more['invoices'], $out['invoices'] ) );
+			$out['total_pages'] = max( $out['total_pages'], (int) $more['total_pages'] );
+			$out['total']      += (int) $more['total'];
+		}
+		unset( $out['rows'], $out['kept'] );
+		return $out;
+	}
+
+	/**
+	 * One page of one status's list, with the retries. Beside get_paid_invoices_page()'s shape: rows (as they came) and
+	 * kept (those that carry the status).
+	 *
+	 * @param int $max_retries Tries at most.
+	 * @param int $seconds     The longest one of them may take (a full page with its lines is large).
+	 */
+	private function _fetch_status_page_raw( $status, $date_min, $page, $per_page, $include_lines, &$diag_info, $max_retries = 3, $seconds = 45 ) {
 		$query_args = array(
-			'search[status]'   => 4,
+			'search[status]'   => $status,
 			'search[date_min]' => $date_min,
 			'page'             => $page,
 			'per_page'         => $per_page,
@@ -394,14 +246,9 @@ class ZL_FreshBooks {
 		$url = self::API_BASE . "/accounting/account/{$this->account_id}/invoices/invoices";
 		$url = add_query_arg( $query_args, $url );
 
-		// v1.5.3 — Log the exact URL on page 1 for debugging
-		$tag = $include_lines ? 'WITH-lines' : 'NO-lines';
-		if ( 1 === (int) $page ) {
-			error_log( "ZL FreshBooks [{$tag}]: URL = " . $url );
-		}
+		$tag = $include_lines ? 'with lines' : 'without lines';
 
-		// v1.3.0 — Retry with exponential backoff for transient server errors
-		$max_retries    = 3;
+		// Retry with exponential backoff for transient server errors
 		$delay          = 3; // Initial retry delay in seconds
 		$last_exception = null;
 
@@ -410,7 +257,7 @@ class ZL_FreshBooks {
 				$url,
 				array(
 					'headers' => $this->_headers(),
-					'timeout' => 45, // Increased from 30s for large result sets
+					'timeout' => $seconds,
 				)
 			);
 
@@ -418,7 +265,7 @@ class ZL_FreshBooks {
 			if ( is_wp_error( $response ) ) {
 				$last_exception = new Exception( 'FreshBooks invoice fetch request failed: ' . $response->get_error_message() );
 				if ( $attempt < $max_retries ) {
-					error_log( "ZL FreshBooks [{$tag}]: Connection error on page {$page} attempt {$attempt}, retrying in {$delay}s..." );
+					error_log( "Zorderz Leads: FreshBooks, {$tag}: Connection error on page {$page} attempt {$attempt}, retrying in {$delay}s..." );
 					sleep( $delay );
 					$delay *= 2;
 					continue;
@@ -429,39 +276,39 @@ class ZL_FreshBooks {
 			$status_code = wp_remote_retrieve_response_code( $response );
 			$body_json   = wp_remote_retrieve_body( $response );
 
-			// v1.5.3 — Log response status and body snippet on page 1
+			// Page 1: the status and the size of the answer, for the log and the dashboard. Never the answer itself:
+			// it holds customers' names.
 			if ( 1 === (int) $page && 1 === $attempt ) {
-				error_log( "ZL FreshBooks [{$tag}]: HTTP {$status_code}, body[0:300] = " . substr( $body_json, 0, 300 ) );
-				$diag_info["http_{$tag}"]      = (int) $status_code;
-				$diag_info["body_snip_{$tag}"]  = substr( $body_json, 0, 300 );
+				$diag_info[ $tag ] = array( 'http' => (int) $status_code, 'bytes' => strlen( (string) $body_json ) );
 			}
 
-			// Server errors (500, 502, 503, 504) — retry with backoff
-			if ( in_array( (int) $status_code, array( 500, 502, 503, 504 ), true ) && $attempt < $max_retries ) {
-				error_log( "ZL FreshBooks [{$tag}]: HTTP {$status_code} on page {$page} attempt {$attempt}/{$max_retries}, retrying in {$delay}s..." );
-				$last_exception = new Exception( "FreshBooks invoice fetch failed ({$status_code}): " . substr( $body_json, 0, 300 ) );
+			$data = json_decode( (string) $body_json, true );
+			$ours = is_array( $data['response']['result']['invoices'] ?? null );   // a web page with status 200, or half an answer, is not a list, and not "no invoices"
+
+			// Server errors (500, 502, 503, 504), and a page that is not FreshBooks' own: retry with backoff
+			if ( ( in_array( (int) $status_code, array( 500, 502, 503, 504 ), true ) || ( 200 === (int) $status_code && ! $ours ) ) && $attempt < $max_retries ) {
+				error_log( "Zorderz Leads: FreshBooks, {$tag}: HTTP {$status_code}" . ( 200 === (int) $status_code ? ' without a list' : '' ) . " on page {$page} attempt {$attempt}/{$max_retries}, retrying in {$delay}s..." );
+				$last_exception = new Exception( self::failed_words( (int) $status_code, $data, (string) $body_json ) );
 				sleep( $delay );
 				$delay *= 2;
 				continue;
 			}
 
-			// v1.5.1 — Auto-refresh on 401 Unauthorized (expired token)
+			// Auto-refresh on 401 Unauthorized (expired token)
 			if ( 401 === (int) $status_code ) {
-				error_log( "ZL FreshBooks [{$tag}]: 401 Unauthorized on page {$page} — attempting token refresh..." );
+				error_log( "Zorderz Leads: FreshBooks, {$tag}: 401 Unauthorized on page {$page}, the sign-in is renewed" );
 				if ( $this->refresh_access_token() ) {
-					error_log( "ZL FreshBooks [{$tag}]: Token refreshed, retrying page {$page}..." );
+					error_log( "Zorderz Leads: FreshBooks, {$tag}: Token refreshed, retrying page {$page}..." );
 					// Re-enter the loop with the fresh token. `continue` in this for-loop still
 					// counts the attempt, so a token that keeps 401ing stops at $max_retries.
 					continue;
 				}
-				throw new Exception(
-					'FreshBooks token expired and refresh failed. Please reconnect FreshBooks in Settings → Leads.'
-				);
+				throw new Exception( 'The FreshBooks sign-in has expired and could not be renewed. Connect FreshBooks again on the Leads settings page.' );
 			}
 
-			// Non-200, non-retryable error
-			if ( 200 !== (int) $status_code ) {
-				throw new Exception( "FreshBooks invoice fetch failed ({$status_code}): " . substr( $body_json, 0, 300 ) );
+			// Non-200, non-retryable error, or still no list
+			if ( 200 !== (int) $status_code || ! $ours ) {
+				throw new Exception( self::failed_words( (int) $status_code, $data, (string) $body_json ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- not output: numbers only, for the log and the search's own line, which the page shows as text.
 			}
 
 			// Success — break out of retry loop
@@ -473,15 +320,16 @@ class ZL_FreshBooks {
 			throw $last_exception ?: new Exception( 'FreshBooks API failed after ' . $max_retries . ' retries on page ' . $page );
 		}
 
-		$data   = json_decode( $body_json, true );
-		$result = isset( $data['response']['result'] ) ? $data['response']['result'] : array();
+		$result = $data['response']['result'];
 
 		$page_invoices = ! empty( $result['invoices'] ) ? $result['invoices'] : array();
 		$total_pages   = isset( $result['pages'] ) ? (int) $result['pages'] : 1;
 		$total         = isset( $result['total'] )  ? (int) $result['total']  : count( $page_invoices );
 
-		// Verify each invoice is truly paid (belt-and-suspenders for rounding issues)
-		$verified = array();
+		// A paid invoice may still owe a cent of rounding; more than that is not paid
+		$verified      = array();
+		$rows          = count( $page_invoices );
+		$page_invoices = self::of_status( $page_invoices, $status );
 		foreach ( $page_invoices as $inv ) {
 			$outstanding = $this->safe_amount( isset( $inv['outstanding'] ) ? $inv['outstanding'] : array() );
 			if ( $outstanding > 0.01 ) {
@@ -495,18 +343,22 @@ class ZL_FreshBooks {
 			'page'        => $page,
 			'total_pages' => $total_pages,
 			'total'       => $total,
+			'rows'        => $rows,
+			'kept'        => count( $page_invoices ),
 		);
 	}
 
 	/**
-	 * Fetch a single client's details.
-	 * 
-	 * PURPOSE: Used in Step 3 (Enrichment) to get the client's address/zip code.
-	 * BUSINESS LOGIC: The zip code is critical for strict territory assignment (by territory code).
-	 *
-	 * @param int|string $customerid The FreshBooks Customer ID.
-	 * @return array|null The client data, or null if not found.
+	 * What went wrong with the invoice list: the status, FreshBooks' number for the error, and how much came. Never the
+	 * answer itself: it is a customer's invoice, and this sentence goes to the log and to the page.
 	 */
+	private static function failed_words( int $status, $data, string $body ): string {
+		$errors = is_array( $data ) ? ( $data['response']['errors'] ?? null ) : null;
+		$n      = is_array( $errors ) && is_array( $errors[0] ?? null ) ? ( $errors[0]['errno'] ?? null ) : null;
+		return 'FreshBooks invoice fetch failed (HTTP ' . $status . ( is_numeric( $n ) ? ', error ' . (int) $n : '' ) . ( 200 === $status ? ', but no list' : '' ) . ', ' . strlen( $body ) . ' bytes)';
+	}
+
+	/** One customer: name, phones, email and billing address; null when there is none or FreshBooks does not answer. */
 	public function get_client( $customerid ) {
 		$url = self::API_BASE . "/accounting/account/{$this->account_id}/users/clients/{$customerid}";
 
@@ -526,13 +378,7 @@ class ZL_FreshBooks {
 		return isset( $data['response']['result']['client'] ) ? $data['response']['result']['client'] : null;
 	}
 
-	/**
-	 * Helper to generate API headers.
-	 * 
-	 * PURPOSE: Injects the OAuth Bearer token into requests.
-	 *
-	 * @return array Headers array.
-	 */
+	/** Every request's headers. */
 	private function _headers() {
 		return array(
 			'Authorization' => "Bearer {$this->access_token}",
@@ -540,15 +386,7 @@ class ZL_FreshBooks {
 		);
 	}
 
-	/**
-	 * Helper to safely extract an amount from a FreshBooks money object.
-	 * 
-	 * PURPOSE: FreshBooks API returns monetary values either as a float or an object 
-	 * containing 'amount' and 'code' (currency). This normalizes it.
-	 *
-	 * @param mixed $amount_obj The amount object or value.
-	 * @return float The numeric amount.
-	 */
+	/** An amount as FreshBooks sends one, a number or { amount, code }, as a number. */
 	private function safe_amount( $amount_obj ) {
 		if ( is_array( $amount_obj ) && isset( $amount_obj['amount'] ) ) {
 			return (float) $amount_obj['amount'];
@@ -556,102 +394,27 @@ class ZL_FreshBooks {
 		return (float) $amount_obj;
 	}
 
-	/**
-	 * Set the access token manually (e.g., from DB).
-	 * 
-	 * PURPOSE: Allows the lead generator engine to instantiate the client using 
-	 * credentials stored in the WordPress options table, bypassing the OAuth flow.
-	 *
-	 * @param string $token The access token.
-	 */
+	/** The token this client asks with. */
 	public function set_access_token( $token ) {
 		$this->access_token = $token;
 	}
 
 	/**
-	 * Refresh the OAuth access token using the stored refresh token.
-	 *
-	 * FreshBooks OAuth tokens expire after ~12 hours. This method uses the
-	 * refresh_token (stored during initial authorization) to obtain a new
-	 * access_token without requiring the user to re-authorize.
-	 *
-	 * Updates both the in-memory access_token and the persisted WP options
-	 * so subsequent requests (and future page loads) use the new token.
-	 *
-	 * @since 1.5.1
-	 * @return bool True if refresh succeeded and new token is active.
+	 * A new access token, from the platform's one refresher (ZDZ_Token_Service). A FreshBooks refresh token works once: an
+	 * app that used it on its own would cut every other one off, so Leads never asks for a token itself.
 	 */
 	public function refresh_access_token() {
-		// Try ZL's own refresh token first, fall back to Surveys plugin
-		$refresh_token = get_option( 'zl_fb_refresh_token', '' );
-		if ( empty( $refresh_token ) ) {
-			$refresh_token = get_option( 'zdz_surveys_fb_refresh_token', '' );
-		}
-
-		// ── One refresher for the whole platform ──
-		// FreshBooks refresh tokens are single-use: a refresh here would revoke the
-		// token every other app is holding, outside the ZDZ_Token_Service lock.
-		// When the service is present, it does the refresh (and owns the app's
-		// client id and secret); Leads never posts to the token endpoint itself,
-		// not even when the service says no. The old path below runs only on a
-		// site without the service.
-		if ( class_exists( 'ZDZ_Token_Service' ) ) {
-			$new_access = ZDZ_Token_Service::refresh( array(
-				'client_id'     => (string) $this->client_id,
-				'client_secret' => (string) $this->client_secret,
-				'refresh_token' => (string) $refresh_token,
-				'redirect_uris' => array( admin_url( 'admin.php?page=zl-callback' ) ),
-			) );
-			if ( '' === (string) $new_access ) {
-				error_log( 'ZL FreshBooks: token refresh via ZDZ_Token_Service failed — not retrying on our own.' );
-				return false;
-			}
-			$this->access_token = $new_access;
-			error_log( 'ZL FreshBooks: Token refreshed via ZDZ_Token_Service.' );
-			return true;
-		}
-
-		if ( empty( $refresh_token ) ) {
-			error_log( 'ZL FreshBooks: No refresh token available — re-authorization required.' );
+		$token = class_exists( 'ZDZ_Token_Service' ) ? (string) ZDZ_Token_Service::refresh( array(
+			'client_id'     => (string) $this->client_id,
+			'client_secret' => (string) $this->client_secret,
+			'refresh_token' => (string) get_option( 'zl_fb_refresh_token', '' ),
+			'redirect_uris' => array( admin_url( 'admin.php?page=zl-callback' ) ),
+		) ) : '';
+		if ( '' === $token ) {
+			error_log( 'Zorderz Leads: the FreshBooks sign-in could not be renewed.' );
 			return false;
 		}
-
-		error_log( 'ZL FreshBooks: Attempting token refresh...' );
-
-		$response = wp_remote_post( self::TOKEN_URL, array(
-			'headers' => array( 'Content-Type' => 'application/json' ),
-			'body'    => wp_json_encode( array(
-				'grant_type'    => 'refresh_token',
-				'refresh_token' => $refresh_token,
-				'client_id'     => $this->client_id,
-				'client_secret' => $this->client_secret,
-			) ),
-			'timeout' => 30,
-		) );
-
-		if ( is_wp_error( $response ) ) {
-			error_log( 'ZL FreshBooks: Token refresh request failed: ' . $response->get_error_message() );
-			return false;
-		}
-
-		$status_code = wp_remote_retrieve_response_code( $response );
-		$body        = json_decode( wp_remote_retrieve_body( $response ), true );
-
-		if ( 200 !== (int) $status_code || ! isset( $body['access_token'] ) ) {
-			error_log( 'ZL FreshBooks: Token refresh failed (HTTP ' . $status_code . '): ' . substr( wp_remote_retrieve_body( $response ), 0, 300 ) );
-			return false;
-		}
-
-		// Update in-memory token
-		$this->access_token = $body['access_token'];
-
-		// Persist new tokens to WP options for future page loads
-		update_option( 'zl_fb_access_token', $body['access_token'] );
-		if ( isset( $body['refresh_token'] ) ) {
-			update_option( 'zl_fb_refresh_token', $body['refresh_token'] );
-		}
-
-		error_log( 'ZL FreshBooks: Token refreshed successfully.' );
+		$this->access_token = $token;
 		return true;
 	}
 }

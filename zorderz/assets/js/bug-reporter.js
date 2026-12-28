@@ -78,7 +78,7 @@ const BugReporter = {
 
     // Close / Cancel.
     if (closeBtn) closeBtn.addEventListener('click', () => this.close());
-    if (cancelBtn) cancelBtn.addEventListener('click', () => this.close());
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { this._empty(); this.close(); });
 
     // Submit.
     if (submitBtn) submitBtn.addEventListener('click', () => this.submit());
@@ -113,16 +113,22 @@ const BugReporter = {
 
     // Detect active app via Bridge.
     if (window.Bridge && Bridge.currentApp) {
-      const appConfig = (window.zdzData?.apps || []).find(a => a.id === Bridge.currentApp);
-      currentApp = appConfig ? appConfig.nm : Bridge.currentApp;
+      const open = Bridge.currentApp; // the open app's row, or its id
+      const id = typeof open === 'object' ? open.id : open;
+      const appConfig = (window.zdzData?.apps || []).find(a => a.id === id);
+      currentApp = (appConfig && appConfig.nm) || (typeof open === 'object' && open.nm) || String(id || 'None');
       currentView = 'App: ' + currentApp;
-    } else if (typeof state !== 'undefined' && state.currentView) {
+    } else {
       const viewMap = {
         'sv-dash': 'Dashboard',
+        'sv-team': 'Team',
         'sv-settings': 'Settings',
         'sv-chat': 'Chat'
       };
-      currentView = viewMap[state.currentView] || state.currentView;
+      // What is on the screen: Chat shows itself, and state.currentView does not hear of it.
+      const shown = document.querySelector('.sub-view.active');
+      const id = (shown && shown.id) || (typeof state !== 'undefined' && state.currentView) || 'sv-dash';
+      currentView = viewMap[id] || id;
     }
 
     return {
@@ -163,19 +169,20 @@ const BugReporter = {
       contextRow.style.display = '';
     }
 
-    // Reset form.
+    // What was written and not sent is still there: a press beside the form closes it easily. Cancel and a sent report empty it.
     if (textarea) {
-      textarea.value = '';
       textarea.placeholder = ctx.currentApp !== 'None'
         ? `What went wrong in ${ctx.currentApp}?`
-        : 'Describe what happened and what you expected...';
+        : 'Describe what happened and what you expected…';
       textarea.classList.remove('zdz-bug-shake');
     }
 
-    // Reset category to "Bug".
-    document.querySelectorAll('.zdz-bug-cat-btn').forEach(b => b.classList.remove('active'));
-    const defaultCat = document.querySelector('.zdz-bug-cat-btn[data-cat="bug"]');
-    if (defaultCat) defaultCat.classList.add('active');
+    // The kind is "Bug" until another is chosen; with words still in the form, it stays as it was.
+    if (!textarea || !textarea.value.trim()) {
+      document.querySelectorAll('.zdz-bug-cat-btn').forEach(b => b.classList.remove('active'));
+      const defaultCat = document.querySelector('.zdz-bug-cat-btn[data-cat="bug"]');
+      if (defaultCat) defaultCat.classList.add('active');
+    }
 
     // Reset submit button.
     this._resetSubmitBtn();
@@ -250,6 +257,7 @@ const BugReporter = {
       const data = await res.json();
 
       if (data.success || data.post_id) {
+        this._empty();
         this.close();
         if (typeof showToast === 'function') showToast('Report submitted \u2714 Thank you!');
         if (typeof Haptics !== 'undefined') Haptics.success();
@@ -267,6 +275,11 @@ const BugReporter = {
   },
 
   /* ─── Helpers ─── */
+  _empty() {
+    const textarea = document.getElementById('zdz-bug-description');
+    if (textarea) textarea.value = '';
+  },
+
   _resetSubmitBtn() {
     const submitBtn = document.getElementById('zdz-bug-submit');
     if (submitBtn) {

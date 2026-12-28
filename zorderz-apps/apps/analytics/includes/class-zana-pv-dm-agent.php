@@ -194,6 +194,9 @@ class ZANA_PV_DM_Agent {
 		if ( $other <= 0 || $other === $partner || ! ZDZ_Privacy_View::is_on( $other ) ) {
 			return 0;
 		}
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $other ) ) {
+			return 0;   // its chat is totals only: no turn, and no answer in its name
+		}
 		return (int) ZIM_Privacy_View::conversation_id( $other ) === $conversation_id ? $other : 0;
 	}
 
@@ -298,10 +301,19 @@ class ZANA_PV_DM_Agent {
 		return mb_strlen( $s ) > $n ? rtrim( mb_substr( $s, 0, $n ) ) . ' …' : $s;
 	}
 
+	/** An answer cut to length: the line that says how old its figures are stays whole ($short: in its short form, for a model). */
+	private static function cut_answer( string $s, int $n, bool $short = false ): string {
+		$cut = static function ( string $t, int $max ): string { return self::cut( $t, $max ); };
+		return class_exists( 'ZANA_Copy_Age' ) ? ZANA_Copy_Age::keep_line( $s, $n, $cut, $short ) : self::cut( $s, $n );
+	}
+
 	/* ================================================================== one turn at a time */
 
 	/** Start a reply, or keep the message to be answered next when a turn for the thread is already under way. */
 	public static function dispatch( int $pv, int $conv, int $partner, int $message_id ): string {
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $pv ) ) {
+			return 'refused';
+		}
 		if ( ! self::lock( $conv ) ) {
 			set_transient( 'zana_pv_dm_again_' . $conv, $message_id, self::BUSY_TTL );
 			self::rekick( $conv );
@@ -758,7 +770,7 @@ class ZANA_PV_DM_Agent {
 				continue;
 			}
 			$n     = 0;
-			$out[] = 'Asked: ' . self::cut( self::plain( $q ), 400 ) . "\nAnswer: " . self::cut( self::words( $a, $n ), 1200 );
+			$out[] = 'Asked: ' . self::cut( self::plain( $q ), 400 ) . "\nAnswer: " . self::cut_answer( self::words( $a, $n ), 1200, true );
 		}
 		return implode( "\n\n", $out );
 	}
@@ -800,7 +812,7 @@ class ZANA_PV_DM_Agent {
 	 */
 	public static function for_dm( string $content, string $ask, int $partner = 0 ): string {
 		$drafts = 0;
-		$t      = self::cut( self::words( $content, $drafts ), self::BODY_MAX );
+		$t      = self::cut_answer( self::words( $content, $drafts ), self::BODY_MAX );
 		$todo   = $drafts > 0 || false !== strpos( $t, self::DRAFT_LINE );
 		if ( ! $todo && class_exists( 'ZANA_Actions' ) ) {
 			$todo = false !== strpos( $t, ZANA_Actions::refusal_words( 'privacy_view', '' ) );

@@ -1,16 +1,13 @@
 """Pivots: the questions an invoice card offers when a person taps something on it.
 
-So:
-  * CANDIDATES holds 100 drill-down templates (written from the hub's vocabulary and the
-    the business's two examples; `prior` is that judgement, 0-1).
-  * `rank()` scores them against this hub's own records, ON THE MAC (data rule: customer
-    data never leaves it): the misses log (questions Charts answered badly, with what it
-    understood), the audit log (which drills and pivots people really use), and the store
-    (on how many real invoices each template gives a usable answer). It keeps 40, with
-    every kind of thing on the card covered. `python -m zorderz_hub pivots rank` writes the
-    choice to ~/Charts Hub/pivots-selected.json; the hub reads it at start and on reload.
-  * DEFAULT_SELECTED is the shipped 40 (ranked on the anonymized samples and the priors),
-    used until the hub computer has ranked its own.
+  * CANDIDATES holds 100 drill-down templates, written from the hub's vocabulary. Each has a `prior`, 0 to 1: how often
+    somebody is expected to want it.
+  * rank() scores them against this hub's own records, on the hub computer only: the misses log (questions Charts
+    answered badly, with what it understood), the audit log (which drills and pivots people really use), and the store
+    (on how many invoices each template gives a usable answer). It keeps 40, with every kind of thing on the card
+    covered. `python -m zorderz_hub pivots rank` writes the choice to pivots-selected.json in the hub's folder; the hub
+    reads it at start and on reload.
+  * DEFAULT_SELECTED is the 40 used until this computer has ranked its own.
 
 A template is pure data: no model runs, so a pivot is as fast as a chart. Labels hold
 {customer}, which the WEBSITE fills with the name for people allowed to see it (the hub
@@ -35,7 +32,7 @@ PICK = 40
 MIN_PER_ENTITY = 4
 # The most of one kind kept: a card has many line items, one name, one town, one rep.
 MAX_PER_ENTITY = {"line": 10, "customer": 8, "area": 7, "rep": 6, "source": 6, "date": 5}
-# The business's own two examples and the first thing anyone asks of a name:
+# What anyone asks first of a line (every one this customer bought, this product in this town) and of a name (every job):
 # always kept, whatever the logs say.
 PINNED = ("l01", "l02", "c01")
 SELECTED_FILE = "pivots-selected.json"
@@ -48,11 +45,12 @@ def T(id, entity, kind, label, measure="jobs", split="none", grain="none", rng="
             "prior": prior, "chart_type": chart_type, "words": tuple(words)}
 
 
-C, P, W, G, A, R, S, PT, Y = ("customer", "product", "work", "tag", "area", "rep", "source", "partner", "year")
+C, P, W, G, A, R, S, PT = ("customer", "product", "work", "tag", "area", "rep", "source", "partner")
+EX = "existing"           # the pack's group of people who bought before (lead_sources.existing)
 CUST_WORDS = ("customer", "client", "bought", "history", "repeat", "again", "they", "household")
 AREA_WORDS = ("town", "area", "city", "neighborhood", "neighbourhood", "near", "nearby", "zip", "local")
 REP_WORDS = ("rep", "salesperson", "sales person", "sold by", "who sold", "commission")
-SRC_WORDS = ("source", "lead", "referral", "referred", "google", "yelp", "partner", "came from", "found us")
+SRC_WORDS = ("source", "lead", "referral", "referred", "partner", "came from", "found us")
 TIME_WORDS = ("month", "week", "day", "season", "quarter", "same time", "that year", "this year")
 
 # ---------------------------------------------------------------- the 100 candidates
@@ -207,7 +205,7 @@ CANDIDATES = [
     T("r11", "rep", "chart", "{rep} by work type, {range}", "jobs", "work_type", rng="last3",
       filters={"salespeople": R}, needs=("rep",), prior=0.4, words=REP_WORDS),
     T("r12", "rep", "chart", "{rep}'s repeat-customer jobs by year", "jobs", grain="year",
-      filters={"salespeople": R, "lead_sources": ["Existing Customer"]}, needs=("rep",), prior=0.4,
+      filters={"salespeople": R, "lead_sources": EX}, needs=("rep",), prior=0.4,
       words=REP_WORDS + CUST_WORDS),
     T("r13", "rep", "chart", "{rep}'s units by product, {range}", "units", "product", rng="last3",
       filters={"salespeople": R}, needs=("rep",), prior=0.5, words=REP_WORDS),
@@ -270,8 +268,8 @@ CANDIDATES = [
 ]
 BY_ID = {t["id"]: t for t in CANDIDATES}
 
-# The shipped 40: `rank()` on the anonymized samples with these priors, nothing from the
-# business's data. The computer's own ranking replaces it.
+# The 40 offered at first, in this order: high priors, every kind of thing on a card covered, no two asking the same.
+# This computer's own ranking replaces it.
 DEFAULT_SELECTED = [
     "c01", "l02", "l01", "a01", "a02", "c03", "l04", "l03", "l05", "l06",
     "a05", "l11", "t02", "c02", "s01", "r01", "t03", "p01", "a03", "a04",
@@ -322,7 +320,7 @@ def _known(v, *bad):
 
 def values(ctx, pack, line_id=None):
     """The context's values for one tap (a line narrows product/work/tag to that line)."""
-    from .lead_sources import FROM_HISTORY, NEW_UNKNOWN, OTHER
+    from .lead_sources import NEW_UNKNOWN, OTHER, existing, from_history
     from .pack import UNKNOWN
     line = (ctx.get("lines") or {}).get(line_id) if line_id else None
     product = (line or {}).get("product") or (ctx["products"][0] if ctx.get("products") else None)
@@ -331,11 +329,10 @@ def values(ctx, pack, line_id=None):
     issued = ctx.get("issued")
     issued = pd.Timestamp(issued) if issued is not None and not pd.isna(issued) else None
     source = ctx.get("source")
-    if source == FROM_HISTORY:
-        # "Existing Customer" already folds in the repeat jobs found from history (and the
+    if source == from_history():
+        # the group of existing customers already folds in the repeat jobs found from history (and the
         # panel says how many): the pivot asks the question people mean
-        from .lead_sources import EXISTING
-        source = EXISTING
+        source = existing()
     return {
         "customer": ctx.get("customer"),
         "product": product if product in pack.products else None,
@@ -348,7 +345,7 @@ def values(ctx, pack, line_id=None):
         "partner": ctx.get("partner") if ctx.get("partner") and re.fullmatch(
             r"[A-Za-z0-9 &'./()-]{1,40}", ctx["partner"]) else None,
         "original_source": ctx.get("original_source") if _known(ctx.get("original_source"), NEW_UNKNOWN, OTHER,
-                                                                  FROM_HISTORY) and re.fullmatch(
+                                                                  from_history()) and re.fullmatch(
             r"[A-Za-z0-9 &'./-]{1,40}", ctx.get("original_source") or "") else None,
         "issued": issued,
         "year": str(issued.year) if issued is not None else None,
@@ -357,6 +354,7 @@ def values(ctx, pack, line_id=None):
         "estimates": ctx.get("estimates") or 0,
         "job_index": ctx.get("job_index"),
         "own_rep": ctx.get("own_rep"),
+        "existing": existing(),
     }
 
 
@@ -468,7 +466,7 @@ def earlier_later(data, v):
     ck, issued = v.get("customer"), v.get("issued")
     if not ck or issued is None:
         return False, False
-    w = data.work
+    w = compute.sent_work(data)
     hit = w["customer_key"].astype(str) == str(ck)
     if v.get("own_rep"):                                             # their own jobs only
         inv = data.invoices
@@ -482,7 +480,7 @@ def earlier_later(data, v):
 def offer(data, pack, ctx, access, selected, line_id=None, entity=None, limit=None):
     """The pivots for one tap: [(template, spec, label)] in rank order, every one whose
     needs this card and this person meet (or `limit` at most). The first PER_ENTITY are
-    shown; the plugin puts the rest behind "More questions"."""
+    shown; the website puts the rest behind "More questions"."""
     v = values(ctx, pack, line_id)
     earlier, later = earlier_later(data, v)
     out = []
@@ -566,7 +564,7 @@ def usage(t, audit):
 
 
 def coverage(t, data, pack, ctxs, min_jobs):
-    """Share of sampled real invoices where the template answers usefully (0..1), or None
+    """Share of sampled invoices where the template answers usefully (0..1), or None
     when no sampled invoice even has what it needs (no partner named on any of them, no
     estimates in the store): untested here, which is not the same as useless."""
     if not ctxs:
@@ -598,9 +596,9 @@ def coverage(t, data, pack, ctxs, min_jobs):
 
 
 def sample_contexts(data, pack, n=40, seed=7):
-    """Up to n real invoices with work lines, spread over the years, newest weighted."""
+    """Up to n invoices with work lines, spread over the years, newest weighted."""
     inv = data.invoices.dropna(subset=["issued"])
-    have = set(data.work["invoice_no"].astype(str))
+    have = set(compute.sent_work(data)["invoice_no"].astype(str))
     inv = inv[inv["invoice_no"].astype(str).isin(have)]
     if not len(inv):
         return []

@@ -4,7 +4,7 @@
  * Content-Security-Policy, and a receipt link works for the public only once approved.
  *
  * Loads the real ZRCPT_Sanitize and ZRCPT_Finalize, and the pure deciders of ZRCPT_Receipt
- * (the class file is loaded without booting it). Neutral data only.
+ * (the class file is loaded without booting it).
  *
  * @package Zorderz\Tests
  */

@@ -4,14 +4,12 @@ phpcs security baseline — generate an accepted-findings baseline, or subtract 
 from a phpcs JSON report.
 
 The Zorderz security gate scopes findings to the lines a change touches
-(phpcs-changed-lines.py, see docs/SECURITY-REVIEW.md). That is ideal for ongoing
-PRs, but the one-time extraction from the pre-WPCS private app adds the whole
-codebase as "changed" in a single merge, which would light up hundreds of
-pre-existing findings (overwhelmingly WPCS false positives — the SQL is
-$wpdb->prepare()'d, nonces sit on REST/alias-map handlers, etc.). This baseline
-grandfathers that import: CI subtracts baselined findings BEFORE the changed-lines
-gate, so genuinely new risk on changed code still fails while inherited noise does
-not.
+(phpcs-changed-lines.py, see docs/SECURITY-REVIEW.md). Code written before the
+ruleset was adopted has findings of its own, accepted as they stood (overwhelmingly
+WPCS false positives: the SQL is $wpdb->prepare()'d, nonces sit on REST/alias-map
+handlers, etc.). This baseline holds them: CI subtracts baselined
+findings BEFORE the changed-lines gate, so a genuinely new risk on changed code
+still fails, while an accepted one does not come up again when its line is moved.
 
 A finding's signature is line-number-INDEPENDENT — sha1(relpath \\0 sniff \\0
 normalized source-line text) — so the baseline survives edits that shift lines.
@@ -77,9 +75,9 @@ def generate(report_path, out_path):
             sigs.add(_signature(rel, msg.get("source", ""), int(msg.get("line", 0))))
     payload = {
         "_note": (
-            "Accepted phpcs security baseline for the Zorderz extraction. CI subtracts these "
-            "signatures BEFORE the changed-lines gate so the one-time pre-WPCS import is "
-            "grandfathered; new findings on changed code still fail. Signatures are "
+            "Accepted phpcs security baseline: findings in code written before this ruleset, "
+            "accepted as they stood. CI subtracts these signatures BEFORE the changed-lines gate; "
+            "new findings on changed code still fail. Signatures are "
             "line-number-independent hashes of (path, sniff, source-line text). Regenerate "
             "deliberately via a full-tree scan and review the diff; new code should be FIXED, "
             "not baselined."

@@ -2,8 +2,7 @@
 /**
  * ZIB_Vault — per-account encrypted token store + single-flight refresh.
  *
- * A faithful clone of the Scheduler's ZSCH_Vault. The two hard
- * parts, unchanged because they were already right:
+ * Built as the Scheduler's ZSCH_Vault is. Its two hard parts:
  *
  *   1. ENCRYPTION AT REST. Tokens are sealed with libsodium secretbox
  *      (XSalsa20-Poly1305) when available, else OpenSSL AES-256-CTR + an
@@ -12,19 +11,17 @@
  *      alone can never yield a usable token. Values are prefixed
  *      ('v1s:' / 'v1o:') so both schemes decrypt side by side.
  *
- *   2. SINGLE-FLIGHT REFRESH (as the FreshBooks token service does). Microsoft ROTATES
+ *   2. SINGLE-FLIGHT REFRESH. Microsoft ROTATES
  *      the refresh token on every use, so a lost rotation strands the grant.
  *      One MySQL GET_LOCK per account serializes the refresh; the holder
  *      re-reads and ADOPTS a sibling's fresh token (token_version bump) rather
  *      than refreshing twice; waiters poll briefly and adopt.
  *
- * DIFFERENCES FROM THE SCHEDULER: one provider (microsoft) and one scope tier
- * (Mail.Read — read only), so there is no write-scope branch on refresh.
- * `invalid_grant` (revoked / password change / 90-day idle) → status
- * 'reauth_needed', tokens kept, quiet Reconnect chip. Token VALUES never
- * appear in a log — lengths and versions only.
+ * One provider (microsoft). A refresh asks again only for the scopes the account was granted
+ * (ZIB_Graph::refresh_scopes()). `invalid_grant` (revoked / password change / 90-day idle) sets status
+ * 'reauth_needed', keeps the tokens, and shows a quiet Reconnect chip. Token VALUES never
+ * appear in a log, only lengths and versions.
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -175,7 +172,7 @@ class ZIB_Vault {
 			self::table(),
 			array(
 				'status'     => 'reauth_needed',
-				'last_error' => substr( sanitize_text_field( $why ), 0, 250 ),
+				'last_error' => mb_substr( sanitize_text_field( $why ), 0, 250 ),
 				'updated_at' => gmdate( 'Y-m-d H:i:s' ),
 			),
 			array( 'id' => $account_id ),

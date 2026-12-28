@@ -15,7 +15,8 @@
  * listener runs at priority 30, after the project listener has minted or found the project.
  *
  * WHO IS TOLD, in order: the project's confirmed seller; else the people the estimate app names; else nobody — then the
- * fallback people (option zjob_accept_fallback = { codes: [initials…], admins: bool }; Core: no codes, administrators)
+ * fallback people (option zjob_accept_fallback = { codes: [initials…], admins: bool }; Core: no codes, administrators;
+ * set under Settings → Zorderz Jobs, or by an Identity Pack)
  * are told "No salesperson found on estimate #NNNN" as a review item. Never the shared device; never the person who
  * recorded a manual accept themselves (they know). Someone who cannot open the project is told without the link.
  *
@@ -66,13 +67,15 @@ class ZJOB_Accept_Notice {
 			'default_channels' => array( 'in_app' ),
 			'source_plugin'    => 'jobs',
 			'category'         => 'jobs',
+			'given'            => true,
 		) );
 		$router->register_type( self::TYPE_STEP, array(
 			'label'            => __( 'A project step is yours', 'zorderz' ),
-			'description'      => __( 'You were confirmed to install, order the materials for, or prepare a project.', 'zorderz' ),
+			'description'      => __( 'You were confirmed to do the work, order the materials, or prepare a project in the shop.', 'zorderz' ),
 			'default_channels' => array( 'in_app', 'push' ),
 			'source_plugin'    => 'jobs',
 			'category'         => 'jobs',
+			'given'            => true,
 		) );
 	}
 
@@ -198,14 +201,18 @@ class ZJOB_Accept_Notice {
 		}, $codes ) ) );
 		$out = array();
 		if ( $codes && function_exists( 'get_users' ) && class_exists( 'ZJOB_Scope' ) ) {
-			foreach ( (array) get_users( array( 'fields' => 'ID', 'number' => 500 ) ) as $id ) {
+			$everybody = (array) get_users( array( 'fields' => 'ID', 'number' => 500 ) );
+			if ( function_exists( 'zdz_people_ready' ) ) {
+				zdz_people_ready( $everybody );
+			}
+			foreach ( $everybody as $id ) {
 				$id = (int) ( is_object( $id ) ? ( $id->ID ?? 0 ) : $id );
 				if ( $id > 0 && array_intersect( ZJOB_Scope::sp_codes_for( $id ), $codes ) ) {
 					$out[] = $id;
 				}
 			}
 		}
-		if ( $admins && function_exists( 'get_users' ) ) {
+		if ( ( $admins || ! $out ) && function_exists( 'get_users' ) ) { // initials nobody has any more: never nobody at all
 			foreach ( (array) get_users( array( 'role__in' => array( 'administrator', 'zdz_owner', 'zdz_admin' ), 'fields' => 'ID', 'number' => 50 ) ) as $id ) {
 				$out[] = (int) ( is_object( $id ) ? ( $id->ID ?? 0 ) : $id );
 			}
@@ -331,6 +338,9 @@ class ZJOB_Accept_Notice {
 			if ( $estimate_id <= 0 ) {
 				return;
 			}
+			if ( is_callable( array( 'ZEST_Privacy_View', 'may_be_test' ) ) && ZEST_Privacy_View::may_be_test( $row ) ) {
+				return; // a Privacy View account's test: its administrator alone is told (tell_test(), from the sweep)
+			}
 			if ( ! class_exists( 'ZDZ_Alert_Router' ) || ! method_exists( 'ZDZ_Alert_Router', 'send' ) ) {
 				if ( ! self::$said_no_router ) {
 					self::$said_no_router = true;
@@ -405,12 +415,45 @@ class ZJOB_Accept_Notice {
 		}
 	}
 
+	/**
+	 * A Privacy View account's test estimate was accepted: its administrator alone is told, unless they accepted it
+	 * themselves. Never the account, never a salesperson, never the fallback people. Called by the pass that found it
+	 * (ZJOB_Project_PV_Test::accept_pass()), once for each.
+	 *
+	 * @param array $row the estimate's row
+	 * @return int how many were told: 0 or 1
+	 */
+	public static function tell_test( string $project_id, array $row ): int {
+		$to = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::admin_id() : 0;
+		if ( $to <= 0 || $to === (int) ( $row['accepted_by'] ?? 0 ) || self::is_kiosk( $to ) || ! class_exists( 'ZDZ_Alert_Router' ) ) {
+			return 0;
+		}
+		$num  = self::number( $row );
+		$open = self::can_open( $to, Zjob_Project::get( $project_id ) );
+		$used = (array) ZDZ_Alert_Router::send( self::TYPE, $to,
+			/* translators: %s: an estimate number such as #1042 */
+			'' !== $num ? sprintf( __( 'Test estimate %s was accepted', 'zorderz' ), $num ) : __( 'A test estimate was accepted', 'zorderz' ),
+			__( 'It is a test of the Privacy View account. Only that account and you see its project.', 'zorderz' ),
+			array(
+				'plugin'     => 'jobs',
+				'source_id'  => (int) ( $row['id'] ?? 0 ),
+				'project_id' => $project_id,
+				'url'        => $open ? self::link( $project_id ) : home_url( '/' ),
+				'push_body'  => __( 'Tap to open the project.', 'zorderz' ),
+				'sender_id'  => 0,
+			) );
+		return $used ? 1 : 0;
+	}
+
 	/* ------------------------------------------------------------------ bell rows for "yours" */
 
 	/** "A job is now yours" on the bell, beside the direct message. */
 	public static function job_assigned( array $job, int $actor ): void {
 		try {
 			$to = (int) ( $job['assigned_user_id'] ?? 0 );
+			if ( class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::hides_job( $to, $job ) ) {
+				return;
+			}
 			if ( $to <= 0 || $to === $actor || self::is_kiosk( $to ) || ! class_exists( 'ZDZ_Alert_Router' ) ) {
 				return;
 			}
@@ -435,9 +478,12 @@ class ZJOB_Accept_Notice {
 			if ( '' === $project_id || $to <= 0 || $to === $actor || 'seller' === $role || self::is_kiosk( $to ) || ! class_exists( 'ZDZ_Alert_Router' ) ) {
 				return;
 			}
+			if ( class_exists( 'ZJOB_Project_PV_Test' ) && ! ZJOB_Project_PV_Test::sees( $to, $project_id ) ) {
+				return;
+			}
 			$labels = array(
-				'installer'  => __( 'install', 'zorderz' ),
-				'installer2' => __( 'install the rest of the work on', 'zorderz' ),
+				'installer'  => __( 'do the work on', 'zorderz' ),
+				'installer2' => __( 'do the rest of the work on', 'zorderz' ),
 				'orderer'    => __( 'order the materials for', 'zorderz' ),
 				'preparer'   => __( 'prepare', 'zorderz' ),
 			);

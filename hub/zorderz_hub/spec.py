@@ -45,6 +45,25 @@ def _date(value):
     return dt.date.fromisoformat(value) if value else None
 
 
+def unknown_parts(raw, pack, schema):
+    """What a chart from outside names that this hub hasn't: a filter or a split of another hub, or of a layer the region pack
+    does not list, a band of miles that is not one here. An empty filter names nothing, and is taken out of `raw`."""
+    raw = raw if isinstance(raw, dict) else {}
+    known = schema["schema"]["properties"]["filters"]["properties"]
+    filters, out = raw.get("filters") if isinstance(raw.get("filters"), dict) else {}, []
+    for k in [k for k in filters if k not in known]:
+        if filters[k] in ([], {}, None, False, "", "any"):
+            del filters[k]
+        else:
+            out.append(str(k))
+    if filters.get("coast_bands"):
+        from .places import coast_bands
+        here = {label for _top, label in coast_bands()}
+        out += [b for b in filters["coast_bands"] if b not in here]
+    split = raw.get("split")
+    return out + ([split] if isinstance(split, str) and split and split not in pack.splits else [])
+
+
 def validate(spec, pack, schema=None):
     """Return a list of plain-words problems; [] means the spec is good."""
     schema = schema or pack.schema()

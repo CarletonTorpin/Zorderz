@@ -14,14 +14,15 @@ class RegionPackTest(unittest.TestCase):
         reg = self.reg
         self.assertTrue(reg.configured)
         self.assertEqual(reg.id, "example")
-        for layer in ("addresses", "points", "parcels", "fires", "tax", "coast", "hazard", "safety_sites",
-                      "safety_councils"):
+        for layer in ("addresses", "points", "parcels", "past_events", "tax", "coast", "hazard", "communities",
+                      "districts"):
             self.assertTrue(reg.has(layer), layer)
             self.assertTrue(reg.layer(layer).path().exists(), layer)
         self.assertTrue(reg.inside(40.09, -100.10))
         self.assertFalse(reg.inside(10.0, 10.0))
         self.assertIsNotNone(reg.file("zip_areas"))
-        self.assertEqual(reg.label("safety_site"), "Safety site")
+        self.assertEqual(reg.label("community"), "Neighborhood association")
+        self.assertFalse(set(reg.layers) - R.LAYERS)
 
     def test_canonical_fields_map_to_the_layers_own(self):
         lay = self.reg.layer("addresses")
@@ -51,14 +52,14 @@ class RegionPackTest(unittest.TestCase):
         self.assertEqual(inbox, 72)
         like = self._q("addresses", where="street_name LIKE '%APL%'", returnCountOnly="true")["count"]
         self.assertEqual(like, 60)
-        stats = self._q("fires", where="1=1", outStatistics=json.dumps(
-            [{"statisticType": "max", "onStatisticField": "fire_year", "outStatisticFieldName": "newest"}]))
-        self.assertEqual(stats["features"][0]["attributes"]["newest"], 2018)
+        stats = self._q("past_events", where="1=1", outStatistics=json.dumps(
+            [{"statisticType": "max", "onStatisticField": "flood_year", "outStatisticFieldName": "newest"}]))
+        self.assertEqual(stats["features"][0]["attributes"]["newest"], 2010)
 
     def test_describe_request(self):
         lay = self.reg.layer("hazard")
         meta = json.loads(R.local_open(lay.url + "?f=json"))
-        self.assertIn("hazard_class", [f["name"] for f in meta["fields"]])
+        self.assertIn("zone_class", [f["name"] for f in meta["fields"]])
 
     def test_a_missing_file_is_an_error_not_a_guess(self):
         with self.assertRaises(R.RegionError):

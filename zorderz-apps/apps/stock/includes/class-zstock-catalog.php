@@ -2,16 +2,12 @@
 /**
  * Zorderz Stock — Item Engine binding.
  *
- * This module owns NO product taxonomy. Everything about "what the business stocks" — the item
- * list, SKUs, unit nouns, subtype/category labels, par/reorder defaults and, critically, the
- * Bill-of-Materials (each item's `consumes[]`) — is read from ZDZ_Item_Engine. The old seed SKU
- * catalog and the hardcoded BOM keyword→SKU map are gone.
+ * What the business stocks is the Item Engine's to say: the items, their SKUs, unit nouns and
+ * groups, how many to keep and when to order, and what each is made of (its Bill of Materials,
+ * `consumes[]`). This class asks it, through ZDZ_Item_Engine or, where that class is not there,
+ * the `zdz_item_*` filters.
  *
- * Every method degrades to a NEUTRAL value on an empty catalog (or a missing engine), so nothing
- * here crashes before an admin has defined any items.
- *
- * Prefers the Item Engine static API; falls back to the mirrored `zdz_item_*` filters when class
- * load order makes the class unavailable — so binding is load-order-safe.
+ * With an empty catalog every answer is empty, and the app says so.
  *
  * @package Zorderz\Stock
  */
@@ -22,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZSTOCK_Catalog {
 
-	// ── Load-order-safe engine accessors ──────────────────────────────
+	// ── Asking the Item Engine ────────────────────────────────────────
 
 	/** Match free text → one Item (full array) or null. */
 	private static function match( $text ) {
@@ -63,7 +59,7 @@ class ZSTOCK_Catalog {
 		return $out;
 	}
 
-	/** Is the catalog empty (or absent)? Used to degrade the UI to a neutral empty state. */
+	/** Is the catalog empty (or absent)? */
 	public static function is_empty() {
 		if ( is_callable( array( 'ZDZ_Item_Engine', 'is_empty' ) ) ) {
 			return (bool) ZDZ_Item_Engine::is_empty();
@@ -99,11 +95,12 @@ class ZSTOCK_Catalog {
 
 	/**
 	 * A display-shaped view of one stock item, merging catalog metadata with any per-item policy
-	 * override. Costs are NOT baked in — `unit_cost` reads an admin-entered attribute only
-	 * (default 0), so nothing supplier-priced ships in code.
+	 * override. `unit_cost` is the item's own attribute (0 until somebody enters it).
+	 *
+	 * `counted` says whether somebody has ever counted it: until then Stock never calls it low (ZSTOCK_Engine::status_of()).
 	 *
 	 * @param string $item_id
-	 * @param array  $override  Row from wp_zstock_stock (current_stock, par_level, reorder_point).
+	 * @param array  $override  Row from wp_zstock_stock (current_stock, par_level, reorder_point, counted_at).
 	 * @return array|null
 	 */
 	public static function view( $item_id, array $override = array() ) {
@@ -111,8 +108,7 @@ class ZSTOCK_Catalog {
 		$labels = self::subtype_labels();
 
 		if ( ! $item ) {
-			// Item id present in stock state but absent from the catalog (e.g. a legacy id awaiting
-			// remap). Surface it neutrally rather than dropping it silently.
+			// An item with stock that the catalog does not have (it was deleted there): shown by its id.
 			if ( empty( $override ) ) {
 				return null;
 			}
@@ -122,10 +118,12 @@ class ZSTOCK_Catalog {
 				'sku'           => '',
 				'category'      => '',
 				'unit'          => 'each',
+				'units'         => 'each',
 				'current_stock' => (float) ( $override['current_stock'] ?? 0 ),
 				'par_level'     => (float) ( $override['par_level'] ?? 0 ),
 				'reorder_point' => (float) ( $override['reorder_point'] ?? 0 ),
 				'unit_cost'     => 0.0,
+				'counted'       => ! empty( $override['counted_at'] ),
 				'unresolved'    => true,
 			);
 		}
@@ -146,11 +144,12 @@ class ZSTOCK_Catalog {
 			'sku'           => (string) ( $attrs['sku'] ?? '' ),
 			'category'      => (string) ( $labels[ $item['subtype'] ] ?? $item['subtype'] ),
 			'unit'          => (string) ( $item['unit_noun_singular'] ?: 'each' ),
+			'units'         => (string) ( ( $item['unit_noun_plural'] ?? '' ) ?: ( $item['unit_noun_singular'] ?: 'each' ) ),   // more than one of them
 			'current_stock' => (float) ( $override['current_stock'] ?? 0 ),
 			'par_level'     => $par,
 			'reorder_point' => $reorder,
-			'lead_time_days' => (int) ( $stock['lead_time_days'] ?? 0 ),
 			'unit_cost'     => (float) ( $attrs['unit_cost'] ?? 0 ),
+			'counted'       => ! empty( $override['counted_at'] ),
 		);
 	}
 
@@ -190,10 +189,9 @@ class ZSTOCK_Catalog {
 	 * Materials consumed when `$qty` of a billed line named `$line_name` is fulfilled.
 	 *
 	 * The BOM is the matched Item's `consumes[]` in the Item Engine — a list of
-	 * { item_id, qty_per_unit, uom }. This replaces the old local BOM keyword→SKU table entirely.
-	 * A non-numeric `qty_per_unit` (e.g. a summary line whose quantity is computed at runtime) or a
-	 * subtype-target (`subtype:*`) is skipped with a logged disposition — never guessed. An empty catalog / no
-	 * match ⇒ [] (neutral), so a business without a BOM simply records no consumption.
+	 * { item_id, qty_per_unit, uom }. A `qty_per_unit` that is no number, or a target that is a whole
+	 * group (`subtype:*`), is left out and logged, never guessed. A line the catalog does not know, or
+	 * an item with nothing under `consumes`, uses nothing.
 	 *
 	 * @param string $line_name  Billed product line text.
 	 * @param float  $qty        Units sold on that line.

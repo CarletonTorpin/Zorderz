@@ -261,7 +261,7 @@
             "uniqueItems": true,
             "maxItems": 50
           },
-          "firewise_sites": {
+          "communities": {
             "type": "array",
             "items": {
               "type": "string",
@@ -271,7 +271,7 @@
             "uniqueItems": true,
             "maxItems": 60
           },
-          "fire_safe_councils": {
+          "districts": {
             "type": "array",
             "items": {
               "type": "string",

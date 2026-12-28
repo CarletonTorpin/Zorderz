@@ -13,8 +13,6 @@
  *   - the switch: off, test customers only (the default), on;
  *   - an Identity Pack sets the switch and the phrases, refusing what it cannot read.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -269,7 +267,7 @@ final class EstimateFollowupWordsTest extends TestCase {
 			return $m->invoke( ( new ReflectionClass( 'ZEST_Estimate_Engine' ) )->newInstanceWithoutConstructor() );
 		};
 		$builtin = $read();
-		$this->assertCount( 4, $builtin );
+		$this->assertCount( 3, $builtin );
 		$GLOBALS['zdz_test_options'][ ZEST_Pack::IMPORT_RULES_OPT ] = array( 'A line that starts with "Opt." is an optional extra: kind "note".' );
 		try {
 			$this->assertSame( array( '- A line that starts with "Opt." is an optional extra: kind "note".' ), $read() );

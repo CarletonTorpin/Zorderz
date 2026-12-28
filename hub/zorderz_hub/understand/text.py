@@ -1,6 +1,6 @@
 """Turning a typed question into words the reader can match.
 
-prepare() lower-cases, splits run-together words ("salesMirage"), standardises dashes and
+prepare() lower-cases, splits run-together words ("salesBrightline"), standardises dashes and
 quotes, and fixes typos ONLY toward words Charts knows (its own words, the pack's products,
 towns, people, brands and sources). A word Charts doesn't know and can't place within one or
 two letters is left as it is, and the reader reports it as unread. Capitalised words are never
@@ -8,6 +8,8 @@ two letters is left as it is, and the reader reports it as unread. Capitalised w
 """
 import re
 from dataclasses import dataclass, field
+
+from .lexicon import NOT_TYPO_TARGETS
 
 TOKEN = re.compile(r"[a-z0-9$%']+")
 # Mistyped word breaks people make, fixed before anything else.
@@ -34,6 +36,9 @@ class Prepared:
     tokens: list
     corrections: list = field(default_factory=list)     # [(typed, read_as)]
     shouting: bool = False           # mostly capitals: capitalisation means nothing
+    # the text typed between each token and the one before it ("" for the first): the "," or "+" of a list
+    # ("services, installs + repairs") that the normalised text drops
+    gaps: list = field(default_factory=list)
 
     def span_tokens(self, start, end):
         """Indexes of the tokens inside a character span."""
@@ -73,9 +78,19 @@ def nearest(word, known, protected=()):
         if k[0] != word[0] and (len(k) < 2 or k[1] != word[1]):
             continue                      # typos rarely change both first letters
         d = _osa(word, k, limit)
-        if d < best_d or (d == best_d and best is not None and k < best):
+        if d < best_d or (d == best_d and best is not None and _before(word, k, best)):
             best, best_d = k, d
     return best if best_d <= limit else None
+
+
+def _before(word, k, best):
+    """On a tie, which known word wins: the alphabetically first, except that a word typed ending in "s", or in "s"
+    and one more letter (the last two swapped), is the plural when the singular ties with it ("servics" and "servicse"
+    are "services", not "service"; "shown" is still "show")."""
+    for one, many in ((k, best), (best, k)):
+        if many == one + "s" and (word.endswith("s") or (len(word) == len(many) and word[-2] == "s")):
+            return k == many
+    return k < best
 
 
 def prepare(question, known_words=frozenset(), never_correct=frozenset()):
@@ -92,7 +107,7 @@ def prepare(question, known_words=frozenset(), never_correct=frozenset()):
     low = re.sub(r"\s+", " ", low).strip()
     # Original casing, aligned word by word where possible (for names and initials).
     orig_words = re.findall(r"[A-Za-z0-9$%']+", s)
-    toks, corrections, joiners = [], [], []
+    toks, corrections, joiners, gaps = [], [], [], []
     oi, last_end = 0, None
     for m in TOKEN.finditer(low):
         word = m.group(0).strip("'")
@@ -103,6 +118,7 @@ def prepare(question, known_words=frozenset(), never_correct=frozenset()):
         gap = low[last_end:m.start()] if last_end is not None else ""
         last_end = m.end()
         joiners.append(gap if gap in ("-", "/", ":", ".") else " ")
+        gaps.append(gap)
         original = word
         for k in range(oi, min(oi + 3, len(orig_words))):     # look a few words ahead only
             if orig_words[k].lower().strip("'") == word:
@@ -113,6 +129,8 @@ def prepare(question, known_words=frozenset(), never_correct=frozenset()):
         capitalised = (not shouting) and original[:1].isupper() and len(toks) > 0
         if known_words and word not in known_words and not capitalised and word not in never_correct:
             fix = nearest(word, known_words)
+            if fix in NOT_TYPO_TARGETS:      # known, but never what a typo becomes ("district" stays unread)
+                fix = nearest(word, known_words - NOT_TYPO_TARGETS)
             if fix:
                 corrections.append((word, fix))
                 t.corrected_from, t.text = word, fix
@@ -126,7 +144,7 @@ def prepare(question, known_words=frozenset(), never_correct=frozenset()):
         text += t.text
         out.append(Token(t.text, start, len(text), t.original, t.corrected_from))
     return Prepared(question=str(question or ""), text=text, tokens=out, corrections=corrections,
-                    shouting=shouting)
+                    shouting=shouting, gaps=gaps)
 
 
 def words_of(phrase):

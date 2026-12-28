@@ -43,7 +43,7 @@ class ZCH_Records_Verb {
 	const MAX_LINES = 50;             // the hub's own search limit.
 	const MAX_JOBS  = 100;
 	const MAX_TEXT  = 400;            // characters of one line's text.
-	const BACKOFF_S = 300;
+	const BACKOFF_S = ZCH_Hub_Client::BACKOFF_S;
 
 	/** The filters a records ask may carry (the hub checks each against its pack again). */
 	const FILTER_KEYS = array(
@@ -54,7 +54,7 @@ class ZCH_Records_Verb {
 	/**
 	 * The words a street's name ends with, after a house number ("120 Main St"). A region whose streets end otherwise
 	 * adds its own in its Identity Pack (knowledge.yml addresses.street_end_words, read by ZDZ_Sealed::street_end_words())
-	 * or with the zch_records_street_words filter; words that come BEFORE the name ("1450 Via Example") are the
+	 * or with the zch_records_street_words filter; words that come BEFORE the name ("100 Rue Example") are the
 	 * platform's region list (ZDZ_Sealed::street_first_words()).
 	 */
 	const STREET_WORDS = array(
@@ -221,9 +221,13 @@ class ZCH_Records_Verb {
 			}
 		}
 		if ( $first ) {
-			// the street word first ("1450 Via Example"): only after a house number of three digits or more, so a one- or
+			// the street word first ("100 Rue Example"): only after a house number of three digits or more, so a one- or
 			// two-digit count before such a word stays a count
 			$steps[] = array( '/\b\d{3,6}[ \t]+(?:(?i:El|La|Los|Las|Del|De)[ \t]+)?(?i:' . implode( '|', $first ) . ')\b(?:[ \t]+(?:\p{Lu}[\p{L}\'.\-]*|de|del|la|las|los)){0,5}/u', '[address]' );
+		}
+		if ( class_exists( 'ZDZ_Contact_Text' ) ) {   // phones and addresses as other countries write them
+			$t = ZDZ_Contact_Text::phones( $t, static function () { return '[phone]'; } );
+			$t = ZDZ_Contact_Text::addresses( $t, static function () { return '[address]'; } );
 		}
 		foreach ( $steps as $s ) {
 			$r = preg_replace( $s[0], $s[1], $t );
@@ -328,8 +332,7 @@ class ZCH_Records_Verb {
 		if ( ! $client ) {
 			return self::no( 'hub_unavailable', ZCH_Config::local_message() );
 		}
-		$last = (int) get_option( 'zch_last_fail', 0 );
-		if ( $last && time() - $last < self::BACKOFF_S ) {
+		if ( ZCH_Hub_Client::backed_off() ) {
 			return self::no( 'hub_unavailable', __( 'The Charts hub did not answer a moment ago; try again in a few minutes.', 'zorderz' ) );
 		}
 		if ( ! ZCH_Store::rate_ok( $uid ) ) {
@@ -346,7 +349,7 @@ class ZCH_Records_Verb {
 		if ( empty( $reply['ok'] ) ) {
 			$code = null !== $code && '' !== $code ? $code : 'hub_error';
 			if ( 'hub_unavailable' === $code ) {
-				update_option( 'zch_last_fail', time(), false );
+				ZCH_Hub_Client::failed();
 				return self::no( 'hub_unavailable', __( 'The Charts hub did not answer.', 'zorderz' ) );
 			}
 			if ( 'forbidden' === $code ) {
@@ -355,7 +358,7 @@ class ZCH_Records_Verb {
 			/* translators: %s: an error code */
 			return self::no( $code, sprintf( __( 'Charts did not answer (%s).', 'zorderz' ), preg_replace( '/[^a-z0-9_]/', '', strtolower( $code ) ) ) );
 		}
-		delete_option( 'zch_last_fail' );
+		ZCH_Hub_Client::answered();
 		$money = ! empty( $b['money'] );
 		$as_of = self::str( $d['meta']['data_as_of'] ?? '', 40 );
 		if ( 'search_lines' === $op ) {

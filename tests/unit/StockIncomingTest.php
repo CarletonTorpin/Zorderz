@@ -34,9 +34,9 @@ final class StockIncomingTest extends TestCase {
 
 	private static function catalog(): array {
 		return array(
-			array( 'id' => 'fine-cloth-black', 'name' => 'Fine Cloth Roll Black 36x100', 'category' => 'Cloth', 'sku' => 'FM-36', 'unit' => 'roll', 'current_stock' => 4, 'par_level' => 6, 'reorder_point' => 2, 'counted' => true ),
-			array( 'id' => 'fine-cloth-gray', 'name' => 'Fine Cloth Roll Gray 60x50', 'category' => 'Cloth', 'sku' => 'FM-60', 'unit' => 'roll', 'current_stock' => 0, 'par_level' => 2, 'reorder_point' => 1, 'counted' => false ),
-			array( 'id' => 'edge-strip', 'name' => 'Edge Strip', 'category' => 'Cloth', 'sku' => 'ES-1', 'unit' => 'roll', 'current_stock' => 3, 'par_level' => 1, 'reorder_point' => 0, 'counted' => true ),
+			array( 'id' => 'card-white', 'name' => 'Thick Card Pack White 10x20', 'category' => 'Card', 'sku' => 'TC-10', 'unit' => 'pack', 'current_stock' => 4, 'par_level' => 6, 'reorder_point' => 2, 'counted' => true ),
+			array( 'id' => 'card-blue', 'name' => 'Thick Card Pack Blue 20x30', 'category' => 'Card', 'sku' => 'TC-20', 'unit' => 'pack', 'current_stock' => 0, 'par_level' => 2, 'reorder_point' => 1, 'counted' => false ),
+			array( 'id' => 'envelope', 'name' => 'Long Envelope', 'category' => 'Card', 'sku' => 'LE-1', 'unit' => 'box', 'current_stock' => 3, 'par_level' => 1, 'reorder_point' => 0, 'counted' => true ),
 			array( 'id' => 'widget', 'name' => 'Widget', 'category' => 'Hardware', 'sku' => 'HW-WIDGETS', 'unit' => 'each', 'current_stock' => 12, 'par_level' => 10, 'reorder_point' => 5, 'counted' => true ),
 		);
 	}
@@ -49,12 +49,12 @@ final class StockIncomingTest extends TestCase {
 			array( 'name' => 'Example Hardware', 'match' => 'hardware.example' ),
 			array( 'name' => 'Us', 'match' => '@example.com' ),
 			array( 'name' => 'Free mail', 'match' => 'gmail.com' ),
-			array( 'name' => 'A person at free mail', 'match' => 'casey.sample@gmail.com' ),
+			array( 'name' => 'A person at free mail', 'match' => 'c.s@gmail.com' ),   // a real service, so that the rule of the line above is tested on it
 			array( 'name' => 'Suffix', 'match' => 'co.uk' ),
 			array( 'name' => '', 'match' => 'orders@nameless.example' ),
 			array( 'name' => 'Dup', 'match' => 'orders@supplier.example' ),
 		), array( 'example.com' ) );
-		$this->assertSame( array( 'orders@supplier.example', '@hardware.example', 'casey.sample@gmail.com' ), array_column( $rows, 'match' ) );
+		$this->assertSame( array( 'orders@supplier.example', '@hardware.example', 'c.s@gmail.com' ), array_column( $rows, 'match' ) );
 	}
 
 	public function test_supplier_for_prefers_exact_then_longest_domain(): void {
@@ -71,7 +71,7 @@ final class StockIncomingTest extends TestCase {
 
 	public function test_registrable_domain(): void {
 		$this->assertSame( 'supplier.example', ZSTOCK_Suppliers::registrable( '@billing.supplier.example' ) );
-		$this->assertSame( 'supplier.co.uk', ZSTOCK_Suppliers::registrable( 'x@mail.supplier.co.uk' ) );
+		$this->assertSame( 'example.co.uk', ZSTOCK_Suppliers::registrable( 'x@mail.example.co.uk' ) );
 	}
 
 	public function test_admin_supplier_lines_parse(): void {
@@ -120,49 +120,49 @@ final class StockIncomingTest extends TestCase {
 		$items   = self::catalog();
 		$units   = ZSTOCK_Suppliers::UNIT_WORD;
 		$colours = ZSTOCK_Suppliers::COLOURS;
-		$this->assertSame( 'fine-cloth-black', ZSTOCK_Suppliers::guess_item( 'fine cloth black 36"x100\'', $items, array(), $units, $colours ) );
-		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'fine cloth', $items, array(), $units, $colours ), 'two colours fit and the line says neither' );
-		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'fine cloth black 60x50', $items, array(), $units, $colours ), 'the size disagrees' );
+		$this->assertSame( 'card-white', ZSTOCK_Suppliers::guess_item( 'thick card white 10" x 20"', $items, array(), $units, $colours ) );
+		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'thick card', $items, array(), $units, $colours ), 'two colours fit and the line says neither' );
+		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'thick card white 20x30', $items, array(), $units, $colours ), 'the size disagrees' );
 		$this->assertSame( 'widget', ZSTOCK_Suppliers::guess_item( 'widgets', $items, array(), $units, $colours ) );
-		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'rolls', $items, array(), $units, $colours ), 'a unit alone names nothing' );
+		$this->assertSame( '', ZSTOCK_Suppliers::guess_item( 'packs', $items, array(), $units, $colours ), 'a unit alone names nothing' );
 	}
 
 	public function test_an_alias_expands_into_the_item_words(): void {
 		$items = self::catalog();
-		$this->assertSame( 'edge-strip', ZSTOCK_Suppliers::guess_item( 'es strip', $items, array( 'es' => array( 'edge' ) ), ZSTOCK_Suppliers::UNIT_WORD, ZSTOCK_Suppliers::COLOURS ) );
+		$this->assertSame( 'envelope', ZSTOCK_Suppliers::guess_item( 'lg envelopes', $items, array( 'lg' => array( 'long' ) ), ZSTOCK_Suppliers::UNIT_WORD, ZSTOCK_Suppliers::COLOURS ) );
 	}
 
 	/* ── the lookup ───────────────────────────────────────────────────── */
 
 	public function test_lookup_words(): void {
-		$this->assertSame( array( 'fine', 'cloth', 'roll' ), ZSTOCK_Lookup::words( 'How many fine cloth rolls do we have available?' ) );
+		$this->assertSame( array( 'thick', 'card', 'pack' ), ZSTOCK_Lookup::words( 'How many thick card packs do we have available?' ) );
 		$this->assertSame( array(), ZSTOCK_Lookup::words( 'is it on?' ) );
 	}
 
 	public function test_names_first_then_category(): void {
-		list( $named, $also ) = ZSTOCK_Lookup::rank( self::catalog(), ZSTOCK_Lookup::words( 'cloth' ) );
-		$this->assertSame( array( 'fine-cloth-black', 'fine-cloth-gray' ), array_column( $named, 'id' ) );
-		$this->assertSame( array( 'edge-strip' ), array_column( $also, 'id' ), 'found only through its category: listed after the names' );
+		list( $named, $also ) = ZSTOCK_Lookup::rank( self::catalog(), ZSTOCK_Lookup::words( 'card' ) );
+		$this->assertSame( array( 'card-white', 'card-blue' ), array_column( $named, 'id' ) );
+		$this->assertSame( array( 'envelope' ), array_column( $also, 'id' ), 'found only through its category: listed after the names' );
 		list( $named2, $also2 ) = ZSTOCK_Lookup::rank( self::catalog(), ZSTOCK_Lookup::words( 'hardware' ) );
 		$this->assertSame( array(), $named2 );
 		$this->assertSame( array( 'widget' ), array_column( $also2, 'id' ), 'no name fits: the category answers' );
 	}
 
 	public function test_whole_words_only(): void {
-		$this->assertFalse( ZSTOCK_Lookup::matches( array( 'name' => 'Bottom Rail' ), array( 'tom' ) ) );
+		$this->assertFalse( ZSTOCK_Lookup::matches( array( 'name' => 'Large Envelope' ), array( 'env' ) ) );
 		$this->assertTrue( ZSTOCK_Lookup::matches( array( 'name' => 'Widget', 'sku' => 'HW-WIDGETS' ), array( 'hw-widget' ) ), 'a SKU counts whole, singular' );
 	}
 
 	public function test_hit_is_quantities_only_and_says_not_counted_yet(): void {
 		$cat  = self::catalog();
-		$gray = ZSTOCK_Lookup::hit( $cat[1] );
-		$this->assertSame( 'not counted yet', $gray['on_hand'] );
-		$this->assertSame( 'uncounted', $gray['status'] );
-		$this->assertSame( '', $gray['unit'] );
-		$black = ZSTOCK_Lookup::hit( $cat[0] );
-		$this->assertSame( 4, $black['on_hand'] );
-		$this->assertSame( 'low', $black['status'] );
-		$this->assertSame( array( 'name', 'category', 'unit', 'on_hand', 'status', 'counted' ), array_keys( $black ), 'never a cost, a value, a supplier or an order' );
+		$blue = ZSTOCK_Lookup::hit( $cat[1] );
+		$this->assertSame( 'not counted yet', $blue['on_hand'] );
+		$this->assertSame( 'uncounted', $blue['status'] );
+		$this->assertSame( '', $blue['unit'] );
+		$white = ZSTOCK_Lookup::hit( $cat[0] );
+		$this->assertSame( 4, $white['on_hand'] );
+		$this->assertSame( 'low', $white['status'] );
+		$this->assertSame( array( 'name', 'category', 'unit', 'on_hand', 'status', 'counted' ), array_keys( $white ), 'never a cost, a value, a supplier or an order' );
 	}
 
 	public function test_lookup_descriptor_is_a_read(): void {
@@ -188,7 +188,7 @@ final class StockIncomingTest extends TestCase {
 			'id' => 3, 'supplier_name' => 'Example Supply', 'invoice_number' => 'SO-10422', 'invoice_date' => '2026-01-02',
 			'status' => 'draft', 'receipts' => 0, 'source' => 'email', 'created_by' => 7, 'created_at' => '2026-01-02 08:00:00',
 			'total_amount' => 999.0, 'file_url' => 'https://example.test/x.pdf', 'ai_raw_json' => '{}',
-			'lines' => array( array( 'id' => 9, 'supplier_description' => 'fine cloth', 'quantity' => 5, 'received_qty' => 3, 'unit' => 'roll', 'item_id' => 'fine-cloth-black', 'item_name' => 'Fine Cloth' ) ),
+			'lines' => array( array( 'id' => 9, 'supplier_description' => 'thick card', 'quantity' => 5, 'received_qty' => 3, 'unit' => 'pack', 'item_id' => 'card-white', 'item_name' => 'Thick Card' ) ),
 		) );
 		unset( $GLOBALS['zdz_test_user_roles'] );
 		$this->assertSame( 'incoming', $o['status'], 'a legacy draft reads as incoming' );

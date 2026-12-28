@@ -38,6 +38,7 @@ final class BusinessProfileLocaleTest extends TestCase {
 			self::profile( $stored );
 			$this->assertSame( 'US', ZDZ_Business_Profile::country() );
 			$this->assertSame( 'ZIP', ZDZ_Business_Profile::postcode_label() );
+			$this->assertSame( 'ZIP', ZDZ_Business_Profile::postcode_word(), 'a name stays as it is inside a sentence' );
 			$this->assertSame( 'State', ZDZ_Business_Profile::region_label() );
 			$this->assertSame( 'us', ZDZ_Business_Profile::units() );
 			$this->assertSame( 'g:i a', ZDZ_Business_Profile::time_format() );
@@ -58,6 +59,7 @@ final class BusinessProfileLocaleTest extends TestCase {
 		self::in( 'United Kingdom' );
 		$this->assertSame( 'GB', ZDZ_Business_Profile::country() );
 		$this->assertSame( 'Postcode', ZDZ_Business_Profile::postcode_label() );
+		$this->assertSame( 'postcode', ZDZ_Business_Profile::postcode_word(), 'inside a sentence' );
 		$this->assertSame( 'County', ZDZ_Business_Profile::region_label() );
 		$this->assertSame( 'metric', ZDZ_Business_Profile::units() );
 		$this->assertSame( 'H:i', ZDZ_Business_Profile::time_format() );
@@ -97,6 +99,7 @@ final class BusinessProfileLocaleTest extends TestCase {
 		self::in( 'United Kingdom', array( 'units' => 'us', 'postcode_label' => 'Post code', 'region_label' => '', 'time_format' => 'g:i A', 'number_format' => '1.234,56', 'currency' => 'USD', 'date_format' => 'n/j/Y' ) );
 		$this->assertSame( 'us', ZDZ_Business_Profile::units() );
 		$this->assertSame( 'Post code', ZDZ_Business_Profile::postcode_label() );
+		$this->assertSame( 'Post code', ZDZ_Business_Profile::postcode_word(), 'the business\'s own word stays as it was typed' );
 		$this->assertSame( 'County', ZDZ_Business_Profile::region_label() );
 		$this->assertSame( 'g:i A', ZDZ_Business_Profile::time_format() );
 		$this->assertSame( '$1.080,50', ZDZ_Business_Profile::money( 1080.5 ) );
@@ -123,13 +126,65 @@ final class BusinessProfileLocaleTest extends TestCase {
 		$this->assertSame( array( 'Postcode', 'State' ), array( ZDZ_Business_Profile::postcode_label(), ZDZ_Business_Profile::region_label() ) );
 	}
 
+	public function test_every_country_is_known_by_its_own_name_and_has_its_currency(): void {
+		$all = require dirname( __DIR__, 2 ) . '/zorderz/inc/data/countries.php';
+		$this->assertGreaterThan( 240, count( $all ) );
+		$seen = array();
+		foreach ( $all as $cc => $row ) {
+			$this->assertMatchesRegularExpression( '/^[A-Z]{2}$/', (string) $cc );
+			$this->assertMatchesRegularExpression( '/^[A-Z]{3}$/', $row[0], $cc );
+			foreach ( explode( '|', $row[1] ) as $name ) {
+				$this->assertArrayNotHasKey( $name, $seen, "one name, two countries: $name" );
+				$seen[ $name ] = $cc;
+				$this->assertSame( ZDZ_Business_Profile::COUNTRY_NAMES[ $name ] ?? $cc, ZDZ_Business_Profile::known_country( $name ), $name );
+			}
+		}
+		foreach ( array( 'Deutschland' => 'DE', "m\u{00E9}xico" => 'MX', 'Mexico' => 'MX', "Espa\u{00F1}a" => 'ES', 'Espana' => 'ES', ' Saudi  Arabia ' => 'SA', "C\u{00F4}te d\u{2019}Ivoire" => 'CI', "Cote d'Ivoire" => 'CI', "\u{65E5}\u{672C}" => 'JP', 'Turkey' => 'TR', 'uk' => 'GB', 'Atlantis' => '', '' => '' ) as $name => $cc ) {
+			$this->assertSame( $cc, ZDZ_Business_Profile::known_country( $name ), $name );
+		}
+		foreach ( array( 'US' => 'USD', 'EC' => 'USD', 'DE' => 'EUR', 'BG' => 'EUR', 'HR' => 'EUR', 'CH' => 'CHF', 'TR' => 'TRY', 'SA' => 'SAR', 'EG' => 'EGP', 'CZ' => 'CZK', 'GB' => 'GBP', 'zz' => 'USD', '' => 'USD' ) as $cc => $money ) {
+			$this->assertSame( $money, ZDZ_Business_Profile::currency_for( $cc ), $cc );
+		}
+	}
+
 	public function test_page_scripts_get_the_same_settings(): void {
 		self::in( 'Ireland' );
 		$this->assertSame(
-			array( 'country' => 'IE', 'units' => 'metric', 'postcodeLabel' => 'Eircode', 'regionLabel' => 'County', 'dateOrder' => 'j', 'hour12' => false, 'decimal' => '.', 'thousands' => ',' ),
+			array( 'country' => 'IE', 'units' => 'metric', 'postcodeLabel' => 'Eircode', 'postcodeWord' => 'Eircode', 'regionLabel' => 'County', 'dateOrder' => 'j', 'hour12' => false, 'decimal' => '.', 'thousands' => ',', 'currency' => 'EUR', 'minorDigits' => 2 ),
 			ZDZ_Business_Profile::l10n_for_js()
 		);
 		self::profile( array() );
 		$this->assertSame( array( 'n', true ), array( ZDZ_Business_Profile::l10n_for_js()['dateOrder'], ZDZ_Business_Profile::l10n_for_js()['hour12'] ) );
+	}
+
+	/** A currency has two digits after the mark, none or three; one without cents is never written with them. */
+	public function test_the_digits_of_a_currency(): void {
+		self::profile( array( 'locale' => array( 'currency' => 'USD' ) ) );
+		$this->assertSame( array( 2, 2, 0, 0, 0, 3, 2 ), array_map( array( 'ZDZ_Business_Profile', 'minor_digits' ), array( '', 'eur', 'JPY', 'KRW', 'VND', 'KWD', 'QQQ' ) ) );
+		$this->assertSame( array( '$1,234.50', '$1,234.50', '$1,235', '$0.0125' ), array( ZDZ_Business_Profile::money( 1234.5 ), ZDZ_Business_Profile::money( 1234.5, 2 ), ZDZ_Business_Profile::money( 1234.5, 0 ), ZDZ_Business_Profile::money( 0.0125, 4 ) ) );
+		self::profile( array( 'locale' => array( 'currency' => 'JPY' ) ) );
+		$this->assertSame( 0, ZDZ_Business_Profile::minor_digits() );
+		$this->assertSame( 0, ZDZ_Business_Profile::l10n_for_js()['minorDigits'] );
+		$this->assertSame( array( '¥1,234', '¥1,234', '-¥80', '¥0.0125' ), array( ZDZ_Business_Profile::money( 1234 ), ZDZ_Business_Profile::money( 1234, 2 ), ZDZ_Business_Profile::money( -80 ), ZDZ_Business_Profile::money( 0.0125, 4 ) ) );
+		self::profile( array( 'locale' => array( 'currency' => 'KWD' ) ) );
+		$this->assertSame( array( 'KWD 12.50', 'KWD 12.500' ), array( ZDZ_Business_Profile::money( 12.5 ), ZDZ_Business_Profile::money( 12.5, 3 ) ), 'three only where a caller keeps three' );
+	}
+
+	/** date_text() turns a month-first format into the business's: one that is written day first would stay so everywhere. */
+	public function test_every_caller_writes_the_month_first(): void {
+		$root = dirname( __DIR__, 2 );
+		$seen = 0;
+		foreach ( array( $root . '/zorderz', $root . '/zorderz-apps/apps' ) as $dir ) {
+			foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ) ) as $file ) {
+				if ( 'php' !== $file->getExtension() || ! preg_match_all( "/date_text\\(\s*'([^']+)'/", (string) file_get_contents( $file->getPathname() ), $m ) ) {
+					continue;
+				}
+				foreach ( $m[1] as $format ) {
+					++$seen;
+					$this->assertDoesNotMatchRegularExpression( '/^[^MF]*[jd][^MF]*[MF]/', $format, $file->getFilename() );
+				}
+			}
+		}
+		$this->assertGreaterThan( 5, $seen );
 	}
 }

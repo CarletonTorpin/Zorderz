@@ -1,6 +1,6 @@
 # Security Policy
 
-Zorderz runs real businesses, so we take security seriously and we would rather hear about a
+Businesses run on Zorderz, so we take security seriously and we would rather hear about a
 problem than read about it.
 
 ## Reporting a vulnerability
@@ -37,6 +37,6 @@ guard most closely (see `docs/SECURITY-REVIEW.md`):
 
 ## For contributors
 
-Every pull request runs an automated security gate (a hypocrite-commit sentinel, unit tests
+Every pull request runs an automated security gate (a scan for changes that weaken security, unit tests
 that pin security invariants, PHP lint, and coding-standards checks). Changes to the crown-jewel
 files require code-owner review. See `docs/SECURITY-REVIEW.md` for the patterns we look for.

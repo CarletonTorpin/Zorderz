@@ -3,9 +3,8 @@
  * ZEST_Sale_Form - the printed sale form, filled from an estimate, so the salesperson need not copy it out by hand.
  *
  * The server decides every word (facts()) and checks the print request (check_print()); where each word goes on the
- * business's own blank form is the business's: option zest_sale_form ({ blank_url, sha256, fields: { pdf field name =>
- * fact key } }, document-conventions.yml `estimate.sale_form`), and the browser puts the words on the blank. A business
- * with no blank still gets the facts (a summary sheet), never a guessed contract.
+ * business's own blank form is the business's (ZEST_Sale_Paper), and the browser puts the words on the blank
+ * (assets/js/sale-form.js). A business with no blank still gets the facts (a summary sheet), never a guessed contract.
  *
  * WHAT IS SAID, from the estimate (the billing system's copy when there is one), and nothing else: the salesperson's
  * name, the estimate number, the buyer's name, phone, email and the job's address in its parts (ZEST_Contract_Address);
@@ -91,8 +90,10 @@ class ZEST_Sale_Form {
 		if ( empty( $dp['locked'] ) ) {
 			$raw = trim( (string) $in['down'] );
 			if ( '' !== $raw ) {
-				if ( ! preg_match( '/^\$?\s*(\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.(\d{1,2}))?$/', $raw, $dm ) ) {
-					return $no( 'down', __( 'Write the downpayment in dollars, like 500 or 500.00, or leave it empty to write it by hand.', 'zorderz' ) );
+				$raw = self::plain_figure( $raw );
+				if ( ! preg_match( '/^\$?\s*(\d{1,3}(?:,\d{3}){1,4}|\d{1,13})(?:\.(\d{1,2}))?$/', $raw, $dm ) ) {
+					/* translators: %s: an amount as the business writes one, "500.00" */
+					return $no( 'down', sprintf( __( 'Write the downpayment as a figure, like %s, or leave it empty to write it by hand.', 'zorderz' ), self::money( 50000 ) ) );
 				}
 				$cents = (int) str_replace( ',', '', $dm[1] ) * 100 + (int) str_pad( (string) ( $dm[2] ?? '' ), 2, '0' );
 				if ( (int) $dp['cap'] <= 0 || $cents !== (int) $dp['cap'] ) {
@@ -111,31 +112,22 @@ class ZEST_Sale_Form {
 		return array( 'ok' => true, 'code' => 'ok', 'message' => '', 'extra' => array( 'signing' => $signing, 'down' => $down, 'older' => $asks_age ? $older : '' ) );
 	}
 
-	/** The business's form: { blank_url, sha256, fields: { field => fact key } }, or null. */
+	/** The business's own form (ZEST_Sale_Paper::clean()), or null. */
 	public static function form(): ?array {
 		$f = function_exists( 'get_option' ) ? get_option( self::OPT, null ) : null;
-		$f = function_exists( 'apply_filters' ) ? apply_filters( self::OPT, $f ) : $f;
-		if ( ! is_array( $f ) || ! is_array( $f['fields'] ?? null ) || ! preg_match( '#^https://#', (string) ( $f['blank_url'] ?? '' ) ) || ! preg_match( '/^[0-9a-f]{64}$/', (string) ( $f['sha256'] ?? '' ) ) ) {
-			return null;
-		}
-		return $f;
+		return ZEST_Sale_Paper::clean( function_exists( 'apply_filters' ) ? apply_filters( self::OPT, $f ) : $f );
 	}
 
-	/** The words for the business's form, by field name: each field gets its fact (items by "items.<n>.<key>"). */
-	public static function fill( array $facts, array $form ): array {
-		$out = array();
-		foreach ( (array) $form['fields'] as $field => $key ) {
-			$key = (string) $key;
-			if ( preg_match( '/^items\.(\d+)\.(what|notes|qty|price)$/', $key, $m ) ) {
-				$v = (string) ( $facts['items'][ (int) $m[1] ][ $m[2] ] ?? '' );
-			} else {
-				$v = isset( $facts[ $key ] ) && is_scalar( $facts[ $key ] ) ? (string) $facts[ $key ] : '';
-			}
-			if ( '' !== $v && self::printable( $v ) ) {
-				$out[ (string) $field ] = $v;
-			}
+	/** The last day to cancel a contract signed on $signing, by the business's law pack; '' when there is none, or it cannot be said yet. */
+	private static function cancel_by( array $row, string $signing, string $older ): string {
+		if ( '' === $signing || ! class_exists( 'ZAGR_Pack' ) || ! method_exists( 'ZAGR_Pack', 'deadline' ) ) {
+			return '';
 		}
-		return $out;
+		try {
+			return (string) ZAGR_Pack::deadline( ZAGR_Pack::stack_for( ZEST_Deposit_Check::region( $row ) ), $signing, '' !== $older ? array( 'senior' => $older ) : array() );
+		} catch ( \Throwable $e ) {
+			return '';
+		}
 	}
 
 	/* ------------------------------------------------------------------ the facts, from the estimate */
@@ -147,15 +139,25 @@ class ZEST_Sale_Form {
 		return is_numeric( $v ) ? (int) round( (float) $v * 100 ) : 0;
 	}
 
-	/** Cents as money words: "$1,000" or "$12.50". */
+	/** Cents as a figure on the form, which prints no sign: "1,000.00", "1.000,00" where the business writes that. */
 	public static function money( int $cents ): string {
-		return number_format( $cents / 100, 2, '.', ',' );
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'money_places' )
+			? ZDZ_Business_Profile::number( $cents / 100, ZDZ_Business_Profile::money_places() ) : number_format( $cents / 100, 2, '.', ',' );
 	}
 
-	/** A quantity as the billing system prints it: "1", "2.5". */
+	/** A quantity as the billing system prints it: "1", "2.5" ("2,5" with a decimal comma). */
 	public static function qty( float $q ): string {
 		$s = rtrim( rtrim( number_format( $q, 2, '.', '' ), '0' ), '.' );
-		return '' === $s ? '0' : $s;
+		$s = '' === $s ? '0' : $s;
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'typed_number' ) ? ZDZ_Business_Profile::typed_number( $s ) : $s;
+	}
+
+	/** What a person typed as an amount, with a decimal point and without the business's sign; '' when it could be read in two ways. */
+	private static function plain_figure( string $typed ): string {
+		if ( ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'read_number' ) ) {
+			return $typed;
+		}
+		return trim( str_replace( trim( (string) ZDZ_Business_Profile::sign() ), '', (string) ZDZ_Business_Profile::read_number( $typed, 2, true ) ) );
 	}
 
 	private static function oneline( string $s ): string {
@@ -201,6 +203,7 @@ class ZEST_Sale_Form {
 					'notes'    => self::oneline( (string) ( $l['description'] ?? '' ) ),
 					'qty'      => self::qty( $q ),
 					'price'    => self::money( $amt ),
+					'cents'    => $amt,
 					'includes' => array(),
 					'li'       => $li,
 				);
@@ -330,7 +333,7 @@ class ZEST_Sale_Form {
 			$tn = trim( (string) ( $l[ 'taxName' . $k ] ?? '' ) );
 			$tr = $l[ 'taxAmount' . $k ] ?? null;
 			if ( '' !== $tn && is_numeric( $tr ) && (float) $tr > 0 ) {
-				$out[] = array( $tn, (int) round( (float) $tr * 100 ) );
+				$out[] = array( $tn, (int) round( (float) $tr * 1000 ) );   // in thousandths of a percent: 8.875 is a rate
 			}
 		}
 		return $out;
@@ -339,31 +342,15 @@ class ZEST_Sale_Form {
 	private static function tax_cents( array $doc, array $rates, int $sub ): int {
 		$dv = is_numeric( $doc['discount_value'] ?? null ) ? (int) round( (float) $doc['discount_value'] * 100 ) : 0;
 		$dt = ZEST_Deposit_Rule::doc_discount_cents( $doc );
-		$discount = $dt > 0 ? $dt : ( ( $dv > 0 && $sub > 0 ) ? intdiv( $sub * $dv + 5000, 10000 ) : 0 );
-		$acc = array();
-		foreach ( $rates as $r ) {
-			foreach ( $r[1] as $tx ) {
-				$key = strtolower( $tx[0] ) . '|' . $tx[1];
-				if ( $dv > 0 ) {
-					$acc[ $key ] = ( $acc[ $key ] ?? 0 ) + $r[0] * $tx[1] * ( 10000 - $dv );
-				} else {
-					$share       = ( $discount > 0 && $sub > 0 ) ? ( $sub - $discount ) / $sub : 1.0;
-					$acc[ $key ] = ( $acc[ $key ] ?? 0 ) + (int) round( $r[0] * $tx[1] * 10000 * $share );
-				}
-			}
-		}
-		$tax = 0;
-		foreach ( $acc as $n ) {
-			$tax += intdiv( (int) $n + 50000000, 100000000 );
-		}
-		return $tax;
+		$discount = $dt > 0 ? $dt : ( ( $dv > 0 && $sub > 0 ) ? ZEST_Exact::round( $sub, $dv, 10000 ) : 0 );
+		return (int) array_sum( array_column( ZEST_Payment_Plan::tax_rows( $rates, $sub, $discount, max( 0, $dv ) ), 3 ) );   // added up in one place, and rounded once
 	}
 
 	/** Is this line goods or work the form lists (not a location, note, deposit, tax or code line)? */
 	public static function part_line( array $l, float $q ): bool {
 		$name = self::oneline( (string) ( $l['name'] ?? '' ) );
 		$meta = class_exists( 'ZDZ_Doc_Conventions' ) && ZDZ_Doc_Conventions::is_metadata_line( $name, 0 );
-		if ( '' === $name || $q < 0.005 || $meta || preg_match( self::NOT_PART, $name ) || ZEST_Deposit_Rule::tax_line( $l ) ) {
+		if ( '' === $name || $q < 0.005 || $meta || preg_match( self::NOT_PART, ZEST_Deposit_Limit::readable( $name ) ) || ZEST_Deposit_Rule::tax_line( $l ) ) {
 			return false;
 		}
 		return ! self::asks_up_front( $name . ' ' . self::oneline( (string) ( $l['description'] ?? '' ) ) );
@@ -376,9 +363,9 @@ class ZEST_Sale_Form {
 		return ZEST_Deposit_Rule::tax_line( $l ) && ! preg_match( '/\b(?:install\w*|labou?r|permits?|delivery|freight|shipping|trip|haul\w*|removal|disposal|fees?|parts?|' . ZEST_Deposit_Limit::alt( array(), 'product' ) . ')\b/i', (string) ( $l['name'] ?? '' ) );
 	}
 
-	const STRONG = '/\bdeposits?\b|\bdown\s*-?\s*payments?\b|\bdownpayments?\b|\bmoney\s+down\b|(?:\$\s*[\d,]+(?:\.\d{2})?|\b\d[\d,]*(?:\.\d+)?\s*%?)\s+down\b|^\s*(?:amount\s+)?down\b\s*(?:[:\x{2013}\x{2014}-]|\$|\d)|\bretainers?\b(?!\s+(?:bars?|strips?|clips?|channels?|rails?))|\bpre-?pay(?:s|ing|ments?)?\b|\bpre-?paid\b(?!\s+freight)|\b\d{1,3}\s*%?\s*[\/-]\s*\d{1,3}\s*%?\s*split\b|\bsplit\s+(?:payments?|\d)|^\s*\d{1,3}\s*%?\s*\/\s*\d{1,3}\s*%?\s*[.!]?\s*$|\b(?:booking|reservation|mobili[sz]ation)\s+fees?\b|^\s*mobili[sz]ation\b|\b(?:initial|first|progress|partial)\s+payments?\b|\bpayment\s+(?:schedule|plan)\b|\binstal{1,2}ments?\b|\b(?:remaining|other|second|final|last)\s+(?:\d{1,3}\s*%|half)|\bfinal\s+payment\s+of\s+\d/iu';
+	const STRONG = '/\bdeposits?\b|\bdown\s*-?\s*payments?\b|\bdownpayments?\b|\bmoney\s+down\b|(?:\$\s*[\d,]+(?:\.\d{2})?|\b\d[\d,]*(?:\.\d+)?\s*%?)\s+down\b|^\s*(?:amount\s+)?down\b\s*(?:[:\x{2013}\x{2014}-]|\$|\d)|\bretainers?\b(?!\s+(?:clips?|rings?|screws?|plates?|walls?))|\bpre-?pay(?:s|ing|ments?)?\b|\bpre-?paid\b(?!\s+freight)|\b\d{1,3}\s*%?\s*[\/-]\s*\d{1,3}\s*%?\s*split\b|\bsplit\s+(?:payments?|\d)|^\s*\d{1,3}\s*%?\s*\/\s*\d{1,3}\s*%?\s*[.!]?\s*$|\b(?:booking|reservation|mobili[sz]ation)\s+fees?\b|^\s*mobili[sz]ation\b|\b(?:initial|first|progress|partial)\s+payments?\b|\bpayment\s+(?:schedule|plan)\b|\binstal{1,2}ments?\b|\b(?:remaining|other|second|final|last)\s+(?:\d{1,3}\s*%|half)|\bfinal\s+payment\s+of\s+\d/iu';
 
-	const NOT_ASK = '/(?:\$\s*[\d,]+(?:\.\d{2})?|\b\d+(?:\.\d+)?\s*(?:%|percent\b))\s*(?:[\w-]+\s+){0,2}?(?:fees?|surcharges?|charges?|interest|off|savings?|rebates?|discounts?|value|back|increase|tax|gift\s+cards?|guarantee|quieter|weatherproof|each|per\s+(?:hour|month|year|foot|ft|sq|square|panel|window|door|unit|item)|an?\s+hour|monthly|APR)\b|\b(?:fees?|surcharges?|charges?|interest|savings?|rebates?|discounts?|save|saves|value|refund(?:ed|s)?|within|up)\b[\s:]+(?:(?:of|by|an?|the|extra|additional|over|up\s+to|about)\s+)*(?:\$\s*[\d,]+(?:\.\d{2})?|\d+(?:\.\d+)?\s*(?:%|percent\b))/i';
+	const NOT_ASK = '/(?:\$\s*[\d,]+(?:\.\d{2})?|\b\d+(?:\.\d+)?\s*(?:%|percent\b))\s*(?:[\w-]+\s+){0,2}?(?:fees?|surcharges?|charges?|interest|off|savings?|rebates?|discounts?|value|back|increase|tax|gift\s+cards?|guarantee|bigger|smaller|larger|faster|quieter|lighter|stronger|cheaper|warmer|cooler|waterproof|each|per\s+(?:hour|day|week|month|year|foot|ft|met(?:er|re)|sq|square|room|piece|set|unit|item)|an?\s+hour|monthly|APR)\b|\b(?:fees?|surcharges?|charges?|interest|savings?|rebates?|discounts?|save|saves|value|refund(?:ed|s)?|within|up)\b[\s:]+(?:(?:of|by|an?|the|extra|additional|over|up\s+to|about)\s+)*(?:\$\s*[\d,]+(?:\.\d{2})?|\d+(?:\.\d+)?\s*(?:%|percent\b))/i';
 
 	const WHEN = '/\bsign(?:s|ed|ing|ature)?\b|\bexecut\w*|\border(?:ed|ing)?\b|\bapprov\w*|\baccept\w*|\bbefore(?:hand)?\b|\bprior\s+to\b|\bstart\w*|\bbegin\w*|\bmeasur\w*|\bmaterials?\b|\bproduction\b|\bmanufactur\w*|\bfabricat\w*|\bbook(?:s|ed|ing)?\b|\breserv\w*|\bsecur\w*|\bhold(?:s|ing)?\b|\bproceed\w*|\bmove\s+forward\b|\bget\s+(?:going|started|on)\b|\bgo\s+ahead\b|\bnow\b|\btoday\b|\bimmediately\b|\bthis\s+(?:week|month)\b|\brequired\b|\bneeded\b|\bnecessary\b|\bin\s+advance\b|\bup\s*-?\s*front\b|\bscheduling\b|\bdeliver\w*|\btime\s+of\s+(?:contract|agreement|purchase|sale)\b|\b(?:with|upon|on|at)\s+(?:the\s+|a\s+)?(?:signed\s+)?(?:contract|agreement)\b/i';
 
@@ -388,6 +375,7 @@ class ZEST_Sale_Form {
 
 	/** Does this wording ask for money before the work (a deposit, a down payment, a split, a payment on order)? */
 	public static function asks_up_front( string $u ): bool {
+		$u = ZEST_Deposit_Limit::readable( $u );
 		if ( preg_match( self::STRONG, $u ) ) {
 			return true;
 		}
@@ -427,7 +415,7 @@ class ZEST_Sale_Form {
 			}
 			if ( preg_match_all( ZEST_Deposit_Limit::own_re() . 'i', $text, $m ) ) {
 				foreach ( $m[1] as $k => $f ) {
-					$figures[] = array( (int) round( (float) str_replace( ',', '', $f ) * 100 ), $where, self::oneline( $m[0][ $k ] ) );
+					$figures[] = array( ZEST_Deposit_Limit::figure_cents( $f ), $where, self::oneline( $m[0][ $k ] ) );
 				}
 				$text = (string) preg_replace( ZEST_Deposit_Limit::own_re() . 'i', "\n", $text );
 			}
@@ -497,7 +485,7 @@ class ZEST_Sale_Form {
 			}
 		}
 		$contract = self::cents( $doc['amount'] ?? 0 );
-		$own      = ZEST_Payment_Plan::deposit_for( ZEST_Deposit_Rule::base( $doc ) );   // the business's deposit rule, never over the limit
+		$own      = ZEST_Payment_Plan::deposit_for( ZEST_Deposit_Rule::base( $doc ), $contract > 0 ? $contract : null );   // the business's deposit rule, never over the limit
 		$cap      = ( $contract > 0 && null !== $own ) ? min( $contract, $own ) : 0;
 		$pw       = self::payment_words( $doc );
 		$words    = $pw['words'];
@@ -516,9 +504,54 @@ class ZEST_Sale_Form {
 			. '\x{2013}\x{2014}\x{2018}-\x{201A}\x{201C}-\x{201E}\x{2020}-\x{2022}\x{2026}\x{2030}\x{2039}\x{203A}\x{20AC}\x{2122}\x{2032}\x{2033}\x{2212}\x{D7}]*$/u', $s );
 	}
 
+	/**
+	 * An estimate this app keeps itself (no billing system has it), as the form reads one: with what its own paper comes to,
+	 * its discount, and its customer from the row.
+	 */
+	public static function own_doc( array $doc, array $row ): array {
+		$s       = static function ( string $k ) use ( $row ): string {
+			return is_scalar( $row[ $k ] ?? null ) ? trim( (string) $row[ $k ] ) : '';
+		};
+		$percent = 'percent' === $s( 'discount_type' ) && (float) $s( 'discount_value' ) > 0;
+		$off     = $percent || 'amount' === $s( 'discount_type' ) ? ZEST_Doc_Renderer::row_total( array_merge( $row, array( 'discount_type' => 'none' ) ) ) - ZEST_Doc_Renderer::row_total( $row ) : 0.0;
+		return array_merge( $doc, array(
+			'id'             => $s( 'id' ),
+			'amount'         => number_format( ZEST_Doc_Renderer::row_total( $row ), 2, '.', '' ),
+			'discount_value' => $percent ? $s( 'discount_value' ) : '0',
+			'discount_total' => number_format( -$off, 2, '.', '' ),
+			'fname'          => $s( 'customer_name' ),
+			'lname'          => '',
+			'organization'   => $s( 'customer_org' ),
+			'street'         => $s( 'customer_street' ),
+			'street2'        => '',
+			'city'           => $s( 'customer_city' ),
+			'province'       => $s( 'customer_state' ),
+			'code'           => $s( 'customer_zip' ),
+		) );
+	}
+
 	/* ------------------------------------------------------------------ the request */
 
-	/** zest_sale_form {id, step: check} | {id, signing, down, seen, older}. */
+	/**
+	 * The billing system has this estimate and could not be read just now, so the form would be filled from what this app
+	 * last knew: since when that stands (a unix time), and the words that say so. [ 0, '' ] otherwise. A price that changed is
+	 * seen by nobody then, so the person is asked to check it.
+	 */
+	private static function as_of( array $row, array $doc, string $from ): array {
+		$copy = 'copy' === (string) ( $doc['_away'] ?? '' );
+		if ( ! $copy && ( 'local' !== $from || '' === (string) ( $row['billing_doc_id'] ?? '' ) ) ) {
+			return array( 0, '' );
+		}
+		$t = $copy ? ZEST_Away::heard_at( (int) $row['id'] ) : 0;
+		if ( $t <= 0 ) {
+			$t = (int) strtotime( ( '' !== (string) ( $row['updated_at'] ?? '' ) ? (string) $row['updated_at'] : (string) get_gmt_from_date( (string) ( $row['created_at'] ?? '' ) ) ) . ' UTC' );
+		}
+		$t = max( 1, $t );
+		/* translators: %s: a day and time */
+		return array( $t, sprintf( __( 'This is the estimate as it stood on %s: the billing system could not be read just now. Check the price, the items, the name and the address with the customer before anyone signs.', 'zorderz' ), (string) wp_date( 'M j, g:i A', $t ) ) );
+	}
+
+	/** zest_sale_form {id, step: check} | {id, signing, down, seen, older, as_of}. */
 	public static function ajax_sale_form(): void {
 		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
 		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $uid ) ) {
@@ -531,12 +564,13 @@ class ZEST_Sale_Form {
 		if ( class_exists( 'ZDZ_Sealed' ) && ! ZDZ_Sealed::ready() ) {
 			wp_send_json_error( array( 'message' => __( 'Gate and lockbox codes can\'t be checked just now, so the sale form was not filled in. Try again later, or tell an admin.', 'zorderz' ) ) );
 		}
-		list( $doc ) = ZEST_Deposit_Check::doc_for( $row );
-		$contract    = isset( $doc['amount'] ) ? self::cents( $doc['amount'] ) : ZEST_Payment_Plan::build( $doc )['total_cents'];
+		list( $doc, $from ) = ZEST_Deposit_Check::doc_for( $row );
+		$old                = self::as_of( $row, $doc, $from );
+		$doc                = 'local' === $from ? self::own_doc( $doc, $row ) : $doc;
+		$contract           = self::cents( $doc['amount'] ?? 0 );
 		if ( $contract <= 0 ) {
 			wp_send_json_error( array( 'message' => __( 'This estimate has no price yet, so there is nothing to put on the sale form.', 'zorderz' ) ) );
 		}
-		$doc['amount'] = $doc['amount'] ?? number_format( $contract / 100, 2, '.', '' );
 		$no = ZEST_Deposit_Check::refusal( $row, $doc, 'filled in', $uid );
 		if ( $no ) {
 			wp_send_json_error( array( 'code' => $no['code'], 'message' => str_replace( 'so it was not filled in', 'so the sale form was not filled in', $no['message'] ) ) );
@@ -567,9 +601,11 @@ class ZEST_Sale_Form {
 		}
 		if ( 'check' === ( isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : '' ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 			wp_send_json_success( array(
-				'cap'      => self::money( $dp['cap'] ),
+				'cap'      => $dp['cap'] > 0 ? self::money( $dp['cap'] ) : '',   // no rule of the business's or the law's: nothing is said
 				'fill'     => ( $dp['locked'] || $dp['cap'] <= 0 ) ? '' : self::money( $dp['cap'] ),
 				'contract' => self::money( $dp['contract'] ),
+				'price'    => class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( $dp['contract'] / 100 ) : self::money( $dp['contract'] ),   // on the screen it has its sign; the paper form prints none
+				'down'     => ( $dp['locked'] || $dp['cap'] <= 0 || ! class_exists( 'ZDZ_Business_Profile' ) ) ? '' : ZDZ_Business_Profile::money( $dp['cap'] / 100 ),   // the same as fill, with its sign
 				'locked'   => $dp['locked'],
 				'words'    => array_map( static function ( $w ) use ( $cut ) {
 					return array( 'where' => (string) $w['where'], 'text' => $cut( (string) $w['text'] ) );
@@ -577,7 +613,12 @@ class ZEST_Sale_Form {
 				'seen'     => $dp['seen'],
 				'asks_age' => $asks_age,
 				'today'    => self::today(),
+				'as_of'    => $old[0],
+				'old'      => $old[1],
 			) );
+		}
+		if ( $old[0] > 0 && (string) $old[0] !== ( isset( $_POST['as_of'] ) ? sanitize_text_field( wp_unslash( $_POST['as_of'] ) ) : '' ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+			wp_send_json_error( array( 'code' => 'as_of', 'message' => __( 'The billing system could not be read any more, so nothing was filled in. Close this and open the sale form again: it says then how old the estimate on it is.', 'zorderz' ) ) );
 		}
 		$in = array(
 			'signing' => isset( $_POST['signing'] ) ? sanitize_text_field( wp_unslash( $_POST['signing'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
@@ -603,12 +644,26 @@ class ZEST_Sale_Form {
 		foreach ( array( 'salesperson', 'prepared', 'phone', 'email', 'street', 'city', 'zip', 'state', 'country', 'number' ) as $k ) {
 			$facts[ $k ] = $cut( (string) ( $facts[ $k ] ?? '' ) );
 		}
-		$form = self::form();
+		$facts['cancel_by'] = self::cancel_by( $row, $ok['extra']['signing'], $ok['extra']['older'] );
+		$own                = self::form();
+		$form               = ZEST_Sale_Paper::for_buyer( $own, 'yes' === $ok['extra']['older'] );
+		$blank              = $form ? ZEST_Sale_Paper::bytes( $form ) : '';
+		$words              = '' !== $blank ? ZEST_Sale_Paper::words( $facts, $form ) : array( 'fields' => array(), 'notes' => array() );
+		$why                = '';
+		if ( $own && '' === $blank ) {
+			$why = $form ? __( 'Your blank sale form could not be read, or it is not the one that was set up. An administrator can choose it again on Zorderz → Settings. This is the plain sheet.', 'zorderz' )
+				: __( 'Your form for a buyer of 65 or older is not set up (Zorderz → Settings), and the usual one gives too short a time to cancel. This is the plain sheet.', 'zorderz' );
+		}
 		error_log( 'Zorderz Estimates: sale form filled for estimate id ' . (int) $row['id'] . ' (' . count( (array) $facts['items'] ) . ' item(s)).' );
 		wp_send_json_success( array(
 			'facts'  => $facts,
 			'older'  => $ok['extra']['older'],
-			'form'   => $form ? array( 'blank_url' => esc_url_raw( (string) $form['blank_url'] ), 'sha256' => (string) $form['sha256'], 'fields' => self::fill( $facts, $form ) ) : null,
+			'form'   => '' !== $blank ? array(
+				'pdf'    => base64_encode( $blank ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- a PDF inside a JSON answer
+				'name'   => sanitize_file_name( 'sale-form-' . ( '' !== $facts['number'] ? $facts['number'] : (string) (int) $row['id'] ) . '.pdf' ),
+				'fields' => (object) $words['fields'],
+			) : null,
+			'say'    => array_values( array_merge( array_filter( array( $why ) ), '' !== $blank ? array_merge( (array) $facts['notes'], $words['notes'] ) : array() ) ),
 		) );
 	}
 }

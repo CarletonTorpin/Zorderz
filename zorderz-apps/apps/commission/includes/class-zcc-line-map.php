@@ -50,12 +50,6 @@ class ZCC_Line_Map {
 		return is_array( $row ) ? sanitize_key( (string) ( $row['item_id'] ?? '' ) ) : '';
 	}
 
-	/** The confirmed item id stored under a key, '' when none. */
-	public static function get_by_key( string $key ): string {
-		$row = self::all()[ $key ] ?? null;
-		return is_array( $row ) ? sanitize_key( (string) ( $row['item_id'] ?? '' ) ) : '';
-	}
-
 	/**
 	 * A person confirms a line (by its key) as an item. The item must exist in the catalog.
 	 *
