@@ -243,3 +243,40 @@ CI supply chain: the workflow runs with `permissions: contents: read` and checks
 this repo takes wider outside contributions, pin the third-party actions (`actions/checkout`,
 `shivammathur/setup-php`) to a full commit SHA rather than a moving tag, so a hijacked action tag
 cannot run in CI.
+
+## Where many of these ideas come from
+
+Zorderz' maintainer follows [IBM Technology](https://www.youtube.com/@IBMTechnology) on YouTube, where one idea at a time is
+explained on a glass board. When an idea was worth having, he took it to the Ai he builds with, and it was worked into Zorderz.
+This table names the parts where that shows most, with videos that explain the idea behind each. It is worth a look before you
+change one of these parts: a rule is easier to keep when you know what it is for.
+
+"Since" is the version in which the part came to Zorderz.
+
+| The idea | Where Zorderz does it | Since | Explained in |
+|---|---|---|---|
+| Text from outside is something to read, never an order. | What a person hands to the chat travels inside a data fence (`class-zdz-ask-context.php`). A drafted answer to an email goes only to the address the message came from, and holds no picture and no HTML (`class-zana-mail-reply.php`). | 2.0.0, 2.1.0 | [OWASP's Top 10 Ways to Attack LLMs](https://www.youtube.com/watch?v=gUNXZMcd2jU), [The Promptware Kill Chain](https://www.youtube.com/watch?v=K68sqG18270), [Zero-Click Attacks](https://www.youtube.com/watch?v=CMHL1bPtQdI) |
+| An agent has no more rights than the person who asks. | Each action an app offers the chat has a least level, and a level nobody knows counts as the highest. Who is asking is always the signed-in person, whatever the request says (`class-zdz-capabilities.php`). | 2.0.0 | [IAM for AI](https://www.youtube.com/watch?v=e8ela6puxig), [Kagenti's Approach to Multi-Agent Security](https://www.youtube.com/watch?v=4vfvvzzwcwI), [Securing AI Agents with Zero Trust](https://www.youtube.com/watch?v=d8d9EZHU7fw), [Are AI Agent Identities Really Unique?](https://www.youtube.com/watch?v=D9fp2OVeAIo), [When Should AI Systems Use Super Agents?](https://www.youtube.com/watch?v=jRMbbRdju7Q) |
+| A person decides. | An action that changes something waits for a Confirm card, and the press is recorded with who pressed it (`class-zana-actions.php`). | 2.0.0 | [Securing & Governing Autonomous AI Agents](https://www.youtube.com/watch?v=E_yPUsCpoC8) |
+| What an Ai did can be seen. | Each Ai call leaves one row of numbers: who called, which model, what it cost, how it ended. Never a word of the question (`class-zdz-llm-ledger.php`). | 2.0.0 | [Rogue AI Agents: How AI Observability Builds Autonomous Trust](https://www.youtube.com/watch?v=UjQBgwTcvng) |
+| Work that repeats has to end by itself. | Background work has a time limit, and stops asking a service that keeps failing (`class-zdz-request-guard.php`, `class-zdz-service-breaker.php`). The most an Ai call may cost is set aside before it is sent. | 1.7.0, 2.0.0 | [Why Agentic AI Fails](https://www.youtube.com/watch?v=D37Ijn2o5U0) |
+| An answer says how it knows. | A figure carries how sure it is, and a sum is no surer than its weakest part (`class-zdz-answer-authority.php`). Each figure of an answer is looked up in what the answer was made from (`class-zdz-figure-check.php`). | 1.1.0, 2.2.0 | [Explainable AI](https://www.youtube.com/watch?v=yJkCuEu3K68), [Decode Black Boxes with Explainable AI](https://www.youtube.com/watch?v=4_LIxSjc3H0) |
+| Where one answer is right, a rule decides, not a model. | What a person types in the ask bar is matched against one table of rules (`class-zdz-ask-actions.php`). | 2.0.0 | [AI Agents vs Business Rules](https://www.youtube.com/watch?v=i1ZmNUbRGD4) |
+| Private details are covered before anything leaves. | Customer details are coded before a question goes to a model (`class-zdz-private.php`), and a request that the provider would keep is refused (`class-zdz-llm-guard.php`). Privacy View has levels (`class-zdz-privacy-view-level.php`). | 2.0.0, 2.2.0 | [Five AI Risks That Can Get You Fired](https://www.youtube.com/watch?v=1m55T8xST9s), [Can Your AI Use Sensitive Data Safely?](https://www.youtube.com/watch?v=jnP9AgtX0qo) |
+| Be ready to change the lock. | A sealed value names its format and its key, so a new key takes over while the old one still opens what it sealed. The keys are 256 bits, and the site does the sealing itself, whatever its host's database offers (`class-zdz-keys.php`). | 2.1.0 | [The Rise of Crypto Agility](https://www.youtube.com/watch?v=ZrHKwxasXS4), [Q-Day Explained](https://www.youtube.com/watch?v=rTM95-gZtOs) |
+| Keep one more copy, somewhere else. | The sealed history is a second, locked copy of the business's estimates and invoices, in a store of its own (`class-zest-history-copy.php`). | 2.2.0 | [3-2-1 Backup Rule Explained](https://www.youtube.com/watch?v=WJzsX32qMJY) |
+| People can be fooled, so do not lean on a code alone. | An account in Privacy View can be asked for a passkey, which proves that a person is at the computer and works only at the site's own address (`class-zdz-passkey.php`). | 2.2.0 | [How Phishing Leads to Data Breaches](https://www.youtube.com/watch?v=97DmVYRxiN0), [Biometrics & Security](https://www.youtube.com/watch?v=fetX12f3Z-I) |
+| Closed until opened, and no part reaches into another. | A part of the hub answers one caller with its own operations and nothing of the store's, and it is off until the hub's settings say `on` (`parts.py`). | 2.2.0 | [OpenClaw Security Risks](https://www.youtube.com/watch?v=7qZH3D7u-z8) |
+| Know whose code you run. | The library that checks passkeys is held to a SHA-256 for each of its files (`inc/vendor/webauthn/`). | 2.2.0 | [Open Source Security in the Age of AI](https://www.youtube.com/watch?v=5WlmyncEcNM) |
+| Code is read again after it is written. | The Security Monitor app reads the site's own code once a day for the common mistakes (`class-zsm-codescan.php`). | 2.0.0 | [How AI Is Changing Code Reviews](https://www.youtube.com/watch?v=c57vAe-mMLo) |
+| Some questions never have to leave the building. | The hub can ask a model on the business's own computer (`hub/README.md`). | 2.0.0 | [Build a Local LLM App in Python](https://www.youtube.com/watch?v=_1uFtDfqapo) |
+
+Two things to keep in mind:
+
+- **The table was put together afterwards**, by subject and by date, because nobody kept a list at the time. A video says why
+  an idea is a good one. What the code has to do is in the rest of this guide.
+- **IBM has no part in Zorderz.** It has not reviewed, approved, or sponsored it, and these checks are not a standard of IBM's.
+  A mistake in how an idea was put to work is Zorderz' own.
+
+The check for the "bug fix that is really an exploit", at the top of this guide, has another source: a review of Zorderz' own
+code in August 2026, with the attack on xz-utils as its example. The coding rules in the gate are the WordPress community's.

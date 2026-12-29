@@ -28,6 +28,8 @@ small services a business runs in its own Cloudflare account.
 - **Setting it up with the person** (step 8): one question, what the site is for, and then a walk from the business's name
   to a first estimate.
 - **`docs/HUB-FOR-AI.md`:** the Charts hub on a Mac or a Linux computer, from nothing to the first chart.
+- **`docs/SECURITY-REVIEW.md`** says where many of the ideas behind the checks come from: which part of Zorderz puts each one
+  to work, since which version, and a video of IBM Technology's that explains it. IBM has no part in Zorderz.
 
 ## [2.2.0] - 2026-12-28
 
