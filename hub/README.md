@@ -50,9 +50,10 @@ Folders (each can be moved with an environment variable):
 Three keys, each made once and never by the running hub:
 
 ```sh
-python -m zorderz_hub keys hub            # the hub's key pair; prints the public key for the website, once: write it down
+python -m zorderz_hub keys hub            # the hub's key pair; prints the public key for the website
+python -m zorderz_hub keys hub-public     # shows that public key again
 python -m zorderz_hub keys init           # the analytics key customer code names are made with
-python -m zorderz_hub keys site <KEY>     # the website's public key (Charts settings, "Make a new key pair")
+python -m zorderz_hub keys site -- <KEY>  # the website's public key (Charts settings, "Make a new key pair")
 python -m zorderz_hub keys status         # states and fingerprints only, never a key
 ```
 

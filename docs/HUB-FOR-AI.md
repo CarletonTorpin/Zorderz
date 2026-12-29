@@ -55,7 +55,7 @@ hub keys init                              # -> Analytics key made (...)
 hub keys status                            # -> analytics_key: ok, hub secret: ok
 ```
 
-**Write the public key down now;** the website needs it in step 4. It is no secret. To see it again: `( cd ~/zorderz-hub-app/hub && ../venv/bin/python -c 'from zorderz_hub.envelope import load_secret, public_of; print(public_of(load_secret()))' )`.
+**Write the public key down now;** the website needs it in step 4. It is no secret. To see it again: `hub keys hub-public`.
 
 **The person saves copies** of `~/.config/zorderz-hub/hub.secret` and `~/.config/zorderz-hub/analytics_key` somewhere safe. Do not read them out, print them, or send them anywhere. The analytics key cannot be made again: with another one every customer gets a new code name, and the hub refuses to import.
 
@@ -86,11 +86,11 @@ For the real thing the person exports their invoices and puts the files there; t
 2. On the hub's computer, with that public key:
 
    ```bash
-   hub keys site THE_SITES_PUBLIC_KEY       # -> The hub now accepts 1 website key(s); restart the hub service.
+   hub keys site -- THE_SITES_PUBLIC_KEY    # -> The hub now accepts 1 website key(s); restart the hub service.
    hub serve                                # -> Charts hub VER on 127.0.0.1:8787 (sealed only)
    ```
 
-   Leave it running. Without a website's key the hub refuses to start.
+   Leave it running. Without a website's key the hub refuses to start. (Keep the two dashes before the key: a key may begin with a dash itself.)
 
 ## 5. The way in: a tunnel
 
@@ -159,7 +159,7 @@ A named tunnel has a service of its own (`cloudflared service install`); the per
 | "It did not answer just now", or "Charts hub unavailable", and `https://THE-ADDRESS/` does not say 404 | The hub or the tunnel is not running, the computer sleeps, or a trial tunnel has got a new address | Start both; put the new address into Charts -> Settings |
 | The same, and `https://THE-ADDRESS/` does say 404 | The address in Charts -> Settings lacks `/v1/rpc`, one of the two public keys is not the other side's, or the hub was not restarted after `hub keys site` | Compare the address and both keys, restart the hub |
 | "no analytics key at ...", or the import says that the key is another one | The key file was moved or made anew | Put the saved copy back. Never make a new one on a hub that has data |
-| `hub keys hub` "refused: ... already exists" | The hub has its key | That is as it should be. Step 2 says how to see the public half again |
+| `hub keys hub` "refused: ... already exists" | The hub has its key | That is as it should be. `hub keys hub-public` shows the public half again |
 | Charts answers, and shows nothing | The export's words are not the pack's | `hub import` says what it could not read; `hub/README.md`, "The business's data" |
 
 **Updating:** when the site is updated, take the hub's zip of the same version, unzip it over the old folder (`unzip -oq`), run the `pip install` line again, and restart the hub. The keys, the config, and the data are in other folders and stay.
