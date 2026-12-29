@@ -69,11 +69,11 @@ To try it without the business's numbers, make this small file. Its products are
 mkdir -p ~/zorderz-hub/import
 cat > ~/zorderz-hub/import/made-up-invoices.csv <<'CSV'
 Invoice #,Date Issued,Status,Client Name,Email,Address,City,Zip Code,Description,Quantity,Rate,Line Total
-1001,2026-07-06,paid,Customer A,a@example.test,101 Example Street,Springfield,62704,Garden lamp,4,89.00,356.00
-1002,2026-08-11,paid,Customer B,b@example.test,102 Example Street,Riverton,62561,"Bench, oak finish",1,349.00,349.00
-1003,2026-09-02,paid,Customer C,c@example.test,103 Example Street,Chatham,62629,Garden lamp,2,89.00,178.00
-1004,2026-10-20,sent,Customer D,d@example.test,104 Example Street,Springfield,62704,Wood planter,3,85.00,255.00
-1005,2026-11-13,paid,Customer E,e@example.test,105 Example Street,Riverton,62561,Garden lamp,6,89.00,534.00
+1001,2026-07-06,paid,Customer A,a@example.test,101 Example Street,Northtown,00011,Garden lamp,4,89.00,356.00
+1002,2026-08-11,paid,Customer B,b@example.test,102 Example Street,Southport,00012,"Bench, oak finish",1,349.00,349.00
+1003,2026-09-02,paid,Customer C,c@example.test,103 Example Street,Midvale,00015,Garden lamp,2,89.00,178.00
+1004,2026-10-20,sent,Customer D,d@example.test,104 Example Street,Eastvale,00013,Wood planter,3,85.00,255.00
+1005,2026-11-13,paid,Customer E,e@example.test,105 Example Street,Southport,00012,Garden lamp,6,89.00,534.00
 CSV
 hub import                                 # -> Store rebuilt: ... 'invoices_clean': 5 ...
 ```
