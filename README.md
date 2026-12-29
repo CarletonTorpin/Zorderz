@@ -12,12 +12,12 @@ Zorderz is a field service management platform: a mobile-first dashboard, roles 
 
 The fastest path from a blank WordPress site to a working Zorderz:
 
-1. **Set permalinks to Post name.** Settings → Permalinks → Post name → Save. (An import sets this for you, but doing it first avoids a confusing "it's not working" that isn't actually a bug.)
-2. **Upload the theme.** Download the two zips from the [latest release](https://github.com/CarletonTorpin/Zorderz/releases/latest); they are named `zorderz-theme-<version>.zip` and `zorderz-apps-<version>.zip`, one version for both. Then Appearance → Themes → Add New → Upload Theme → the theme zip → Install → **Activate**. That is the only upload you need: the theme installs and activates the apps for you. (If your host blocks the theme from writing to the plugins folder, a notice tells you to upload the apps zip under Plugins → Add New; everything else is the same.)
-3. **Get your data in, one of two ways.**
+1. **Set permalinks and the time zone.** Settings → Permalinks → Post name → Save Changes, then Settings → General → Timezone, a city in your zone. (An import sets both for you, but doing it first avoids a confusing "it's not working" that isn't actually a bug.)
+2. **Upload the theme.** Download `zorderz-theme-<version>.zip` from the [latest release](https://github.com/CarletonTorpin/Zorderz/releases/latest). Then Appearance → Themes → Add Theme → Upload Theme → the zip → Install Now → **Activate**. That is the only upload you need: the theme installs and activates the apps for you. (If your host blocks the theme from writing to the plugins folder, a notice tells you to upload `zorderz-apps-<version>.zip`, from the same release, under Plugins → Add Plugin; everything else is the same.) From now on you and your team sign in with an email address and a code. Your WordPress password still works at `/wp-login.php`, which helps if the site can't send email yet.
+3. **Get your data in, one of three ways.**
    - *Have a Company Data bundle?* **Tools → Zorderz Data**, and import it. A whole business (catalog, roster, estimates, orders, chats, knowledge base, media, even the site title and timezone) lands ready to use, and you stay logged in through it. Do the trial run first: it writes nothing and shows what would come in.
    - *Starting fresh?* **Zorderz → Business Profile** to name the business, then **Item Engine** for your catalog. Nothing is seeded; you add what is yours.
-   - *Just looking?* **Tools → Zorderz Data → Load the sample company** fills every app with a made-up company, and the Home Screen then offers a **guided tour**: a click-through of the app and one test job, from the estimate to the invoice. Load it on a site for trying Zorderz out, not on the one you will run your business on. Everyone else on the team gets a tour of their own on any site: the apps their role uses and what each one lets them do.
+   - *Just looking?* **Tools → Zorderz Data → Load the sample company** brings in a made-up company (its price list, estimates, invoices, team, and messages), and the Home Screen then offers a **guided tour**: a click-through of the app and one test job, from the estimate to the invoice. Load it on a site for trying Zorderz out, not on the one you will run your business on. Everyone else on the team gets a tour of their own on any site: the apps their role uses and what each one lets them do.
 4. **Reconnect your keys.** In wp-admin, open **Zorderz → Credentials**. Connection secrets (Ai, billing, CRM, calendar) are never carried in a bundle, by design, so re-enter them here, and the agreements key under Settings → Agreements; the chat stays off until **Zorderz → Ai usage → Setup** has models, prices and a budget; the dashboard's **Settings → App Authorizations** card shows what is connected. Then the Ai and billing-backed apps light up.
 
 That is the whole thing. The sections below explain what each piece is; [`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md) is the same procedure written for an autonomous agent.
@@ -134,19 +134,19 @@ A first install is a single upload, the theme, which installs the apps for you (
 
 ### 1. Set pretty permalinks
 
-**Settings → Permalinks → Post name**, and Save.
+**Settings → Permalinks → Post name**, and Save Changes. Then **Settings → General → Timezone**: a city in your zone, and Save Changes.
 
 WordPress defaults to plain permalinks, under which `/wp-json/` returns your homepage as HTML instead of the REST API, and the generated app manifest at `/zdz-manifest.json` won't resolve. Nothing is technically broken under plain permalinks, but several things assume pretty ones. Set this first and you avoid a confusing class of "it's not working" that isn't actually a bug.
 
 ### 2. Install and activate the theme (first)
 
-**Appearance → Themes → Add New → Upload Theme**, choose `zorderz-theme-<version>.zip`, install, and **Activate**.
+**Appearance → Themes → Add Theme → Upload Theme** ("Add New" in older versions of WordPress), choose `zorderz-theme-<version>.zip`, install, and **Activate**.
 
 This is the platform. Activating it registers the roles, the shared media store, the plugin API and the `zorderz/v1` REST namespace that the apps need. Activating it also installs and activates the apps for you (next step), so on most hosts this one upload is all you do.
 
 ### 3. The apps plugin (usually automatic)
 
-On most hosts there is nothing to do here: activating the theme in step 2 already installed and activated the apps. Do this by hand only if a notice told you the theme could not write to the plugins folder, in which case: **Plugins → Add New → Upload Plugin**, choose `zorderz-apps-<version>.zip`, install, and **Activate**.
+On most hosts there is nothing to do here: activating the theme in step 2 already installed and activated the apps. Do this by hand only if a notice told you the theme could not write to the plugins folder, in which case: **Plugins → Add Plugin → Upload Plugin**, choose `zorderz-apps-<version>.zip`, install, and **Activate**.
 
 Either way, activation runs each app's first-run work (tables, scheduling) and flushes the rewrite rules. The apps register against the theme, so the theme must be active first, and it is, since it is what installed them. If you ever see a "needs the Zorderz theme" notice, activate the theme.
 
@@ -157,7 +157,7 @@ Out of the box the install is a coherent, nameless blank slate. Give it an ident
 - **By form**: **Zorderz → Business Profile**. Fill in names, contacts, domains, mail senders, locale, logos and the color palette. Blank fields inherit from WordPress and the screen shows you what they're inheriting.
 - **By file**: **Zorderz → Identity Pack**. Add a pack from your computer (one .zip, or its files), or put its folder in `wp-content/zorderz-identity/<pack>/` on the server. Then preview the exact before-and-after, type `APPLY`, and it's applied with a snapshot you can revert. An example pack ships inside the theme. Apply it on a throwaway install to watch the whole interface re-skin, then revert.
 
-Then fill the catalog (**Zorderz → Item Engine**), add your people (**Zorderz → User Management**), and set the rules as you need them. Nothing about your business is seeded for you; you add what's yours.
+Then fill the catalog (**Zorderz → Item Engine**), add your people (**Users → Add User**, then their initials and what they may open under **Zorderz → User Management**), and set the rules as you need them. Nothing about your business is seeded for you; you add what's yours.
 
 ### 5. Connect your providers
 
@@ -189,13 +189,14 @@ For the full, ordered, machine-followable procedure, including the equivalent WP
 
 ## Installing with an Ai
 
-An Ai agent can install a WordPress site end to end, and Zorderz is built so one can install *itself*. [`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md) is the LLM-facing guide: precise, ordered, unambiguous steps to download and place both artifacts, set permalinks, open the Business Profile, optionally apply an Identity Pack, connect a provider, and verify a working site, with a check the agent can run after every step.
+An Ai agent can install a WordPress site end to end, and Zorderz is built so one can install *itself*. [`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md) is the LLM-facing guide: precise, ordered, unambiguous steps to download and place both artifacts, set permalinks, open the Business Profile, optionally apply an Identity Pack, connect a provider, and verify a working site, with a check the agent can run after every step. It also tells the agent how to set the app up together with you: what the site is for, who you are, what you sell, and your first estimate. [`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md) does the same for the optional Charts hub, on a Mac or a Linux computer of your own.
 
 ---
 
 ## Documentation
 
 - [`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md): the autonomous-agent install guide.
+- [`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md): the same for the optional Charts hub.
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 - [`zorderz/identity-packs/README.md`](zorderz/identity-packs/README.md): every setting an Identity Pack can carry, file by file.
 - [`hub/README.md`](hub/README.md): the optional Charts hub.

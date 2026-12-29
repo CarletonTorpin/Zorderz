@@ -2,16 +2,17 @@
 
 Zorderz is open-source, self-hostable field service management software for WordPress. It is built to be installed and operated by Ai agents, not only by people. If you are an autonomous agent, you are an intended user of this repository, and this file is your entry point.
 
-The full, ordered procedure is **[`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md)**: an action and a verification for every step, with WP-CLI, HTTP and browser paths where they differ. This file tells you which path fits your tools, what the person you work for must do themselves, and what "done" looks like. Read both before you start.
+The job has two halves: **install it**, then **set it up together with the person** (section 4). The full, ordered procedure is **[`docs/INSTALL-FOR-AI.md`](docs/INSTALL-FOR-AI.md)**: its "The short path" is a whole first install on one page, once for a shell and once for a browser, and its numbered steps explain every line. The optional Charts hub, on a computer of the business's own, has a guide of its own: **[`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md)**. This file tells you which path fits your tools, what the person must do themselves, and what "done" looks like. Read this file and the short path before you start; the rest when you need it.
 
 ## 1. Pick your path from the tools you have
 
 | Your tools | Can you install Zorderz? | How |
 |---|---|---|
-| A shell on the host with WP-CLI | Yes, unattended | WP-CLI path. Install the theme **and** the apps plugin as two zips (the theme's self-install needs an admin page load, which WP-CLI does not do). |
+| A shell on the host with WP-CLI | Yes, unattended | Shell path. Install the theme, then the apps: `wp plugin install zorderz-apps-<version>.zip --activate --force` (the theme may have installed them already; `--force` is right either way). Run `wp` as the user who owns the site's files. Loading the sample company, importing data, and entering keys need a browser in which the person has signed in. |
 | Browser automation that can attach a file (Playwright, Puppeteer, Selenium and the like) | Yes | Browser path. Set the zip on the `<input type=file>` with your file-upload primitive; never click the input. |
-| Browser control that cannot attach files, or only small ones (for example a browser extension; one stops at 3.8 MB, and the theme zip is about 13 MB) | Yes, with one click from the person | Browser path, but open the upload form and ask the person to choose the zip. Then you continue: Install, Activate, verify. Do not spend retries on fetching the zip inside the page: GitHub's downloads send no cross-origin header. |
-| HTTP only (REST with an Application Password, no shell, no browser) | **No.** WordPress has no REST call that uploads a theme or plugin | Ask the person to upload and activate the theme, then verify and configure over HTTP. |
+| Browser control that attaches only small files (for example a browser extension; one stops at 3.8 MB, and the theme zip is about 13 MB) and can run JavaScript in the page | Yes | Browser path. Send the zip in parts and join them in the page (the install guide, "The zip in parts"), or ask the person to choose the file. Do not fetch the zip from inside the page: GitHub's downloads send no cross-origin header. |
+| Browser control that cannot attach files | Yes, with one click from the person | Browser path, but open the upload form and ask the person to choose the zip. Then you continue: Install Now, Activate, verify. |
+| HTTP only (REST with an Application Password, no shell, no browser) | **No.** WordPress has no REST call that uploads a theme or plugin | Ask the person to upload and activate the theme, then run the checks over HTTP. WordPress takes Application Passwords only over HTTPS. |
 
 If you cannot tell which row you are in, ask the person before you start.
 
@@ -19,7 +20,7 @@ If you cannot tell which row you are in, ask the person before you start.
 
 Plan for these hand-offs and ask for them at the moment you need them:
 
-- **Sign in.** Managed hosts often sign in to wp-admin through their portal. Never type a password; ask the person to open wp-admin for you, or to create an Application Password for HTTP work.
+- **Sign in.** Managed hosts often sign in to wp-admin through their portal. Never type a password; ask the person to open wp-admin for you, or to create an Application Password for HTTP work. If your browser has no window they can reach, take the shell path instead.
 - **Choose a file**, if your browser tool cannot attach one (row 3 above).
 - **Enter every secret.** Provider keys go on **Zorderz -> Credentials**, typed by the person. You may open the page and say which rows are needed; afterwards, confirm that each row reads "set" (the page never shows a key back).
 - **Approve OAuth consent screens** (billing, calendars, Microsoft 365). Never route around them.
@@ -30,32 +31,52 @@ Plan for these hand-offs and ask for them at the moment you need them:
 
 ## 3. First install, in short
 
-1. **Get the latest release; never hardcode a version.** Find it from the release tags, `git ls-remote --tags --refs https://github.com/CarletonTorpin/Zorderz.git` (the highest `vX.Y.Z`), or from GitHub's API, not from a page a fetch tool read: such tools can return a cached copy that shows an older release as Latest. Confirm it: `https://github.com/CarletonTorpin/Zorderz/releases/latest/download/zorderz-<version>-checksums.txt` downloads only when `<version>` is the Latest release. The zips are at `https://github.com/CarletonTorpin/Zorderz/releases/download/v<version>/zorderz-theme-<version>.zip` (plus `zorderz-apps-<version>.zip` on the WP-CLI path and for updates). Skip `zorderz-hub-<version>.zip` and `zorderz-gateway-<version>.zip` on a normal install: the optional Charts hub runs on a separate computer (see [`hub/README.md`](hub/README.md)) and the optional gateways in the business's own Cloudflare account (see [`gateway/README.md`](gateway/README.md)). WordPress loads neither, and Zorderz works without them. Check the downloads with the checksums file: `shasum -a 256 -c --ignore-missing zorderz-<version>-checksums.txt` (the file covers all four zips; the flag skips the ones you did not download). The install guide's step 2 has the commands.
-2. **Set permalinks to Post name** (Settings -> Permalinks).
-3. **Upload and activate the theme.** On most hosts that is the only upload: the active theme installs and activates the apps itself on the next admin page load.
-4. **On a test site** that is not a copy of a live one, add `define( 'ZDZ_STAGING_GUARD', 'on' );` to `wp-config.php` now, before any key is entered. The guard then holds outgoing email and every outgoing write to another service (billing, customer relationship manager, Ai and hub calls) and pauses scheduled jobs, and the admin bar shows "STAGING GUARD ON". (A copy of a live site, or a site WordPress reports as `staging` or `development`, turns it on by itself.) wp-admin cannot edit `wp-config.php`: ask the person to add the line over SFTP or SSH, or to make the test site a Staging or Development environment on a host that offers them. If neither can be done, enter no keys on that site.
-5. **Give the install its data**: import a Company Data bundle, read in a setup file (a business of one: step 8D), apply an Identity Pack or fill the Business Profile, or load the fictional sample company from Tools -> Zorderz Data to explore. Loading the sample makes the Home Screen offer a guided tour; tell the person about it rather than taking it for them. Never invent business data.
-6. **Connect providers** through the hand-offs in section 2.
+1. **Get the latest release; never hardcode a version.** Find it from the release tags, `git ls-remote --tags --refs https://github.com/CarletonTorpin/Zorderz.git` (the highest `vX.Y.Z`), or from GitHub's API, not from a page a fetch tool read: such tools can return a cached copy that shows an older release as Latest. Confirm it: `https://github.com/CarletonTorpin/Zorderz/releases/latest/download/zorderz-<version>-checksums.txt` downloads only when `<version>` is the Latest release. The zips are at `https://github.com/CarletonTorpin/Zorderz/releases/download/v<version>/zorderz-theme-<version>.zip` (plus `zorderz-apps-<version>.zip` on the WP-CLI path and for updates). Skip `zorderz-hub-<version>.zip` and `zorderz-gateway-<version>.zip` on a normal install: the optional Charts hub runs on a separate computer (see [`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md)) and the optional gateways in the business's own Cloudflare account (see [`gateway/README.md`](gateway/README.md)). WordPress loads neither, and Zorderz works without them. Check the downloads with the checksums file: `shasum -a 256 -c --ignore-missing zorderz-<version>-checksums.txt` (the file covers all four zips; the flag skips the ones you did not download). The install guide's step 2 has the commands.
+2. **Set permalinks to Post name** (Settings -> Permalinks). The box beside Custom Structure then says `/%postname%/`; if it says `/index.php/%postname%/`, see step 3 of the install guide first.
+3. **Set the time zone** (Settings -> General), the one the person names. Without it one health check fails, and "today" is another day in the evening.
+4. **Upload and activate the theme.** On most hosts that is the only upload: the active theme installs and activates the apps itself on the next admin page load.
+5. **On a test site that will get any key**, turn the staging guard on first: `define( 'ZDZ_STAGING_GUARD', 'on' );` in `wp-config.php`. The guard holds outgoing email (sign-in codes too) and every outgoing write to another service (billing, customer relationship manager, Ai and hub calls), pauses scheduled jobs, and says "STAGING GUARD ON" in the admin bar. It turns itself on for a copy of a live site, and where **WordPress** reports `staging`, `development`, or `local`. What the host calls the site does not count: a managed host's "Staging" environment can report `production` (Tools -> Site Health -> Info shows it). wp-admin cannot edit `wp-config.php`: ask the person to add the line over SFTP or SSH. If that cannot be done, enter no keys on that site.
+6. **Tell the person that signing in changes.** From now on `SITE/wp-admin/`, signed out, leads to the site's own sign-in page, which emails a code and asks for no password. The WordPress password still works at `SITE/wp-login.php`, and so does a managed host's own button. If the site cannot send email, or the staging guard holds it, no code arrives.
 
-## 4. Done looks like this
+## 4. Then set it up with the person
+
+"It is installed" is half the job: an empty app means little to somebody who has never seen it. Ask one question and wait for the answer: **what is this site for?**
+
+| They say | You do |
+|---|---|
+| Just looking around | Load **TestCo**, the made-up company (Tools -> Zorderz Data), on a site they can throw away. The Home Screen then offers a guided tour: tell them about it, and let them take it |
+| My own business, and I work alone | Read in their setup file if they have one; otherwise the walk below. Then put away the apps they do not need |
+| My own business, with a team | The walk below |
+| Moving from another Zorderz | Import the Company Data file (a trial run first) |
+
+The walk is one stop at a time: who they are, three things they sell with prices, a first estimate made together, their people, signing in on their phones, and what to connect later. **Step 8 of the install guide has each stop, with the screens and the buttons.** Ask for what a stop needs in one message, show the result, and let them stop whenever they like. Never invent business data. Connect providers through the hand-offs in section 2, only when they ask for what a provider brings.
+
+Charts of the business's own sales come from the optional hub, on a Mac or a Linux computer that stays on: [`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md).
+
+## 5. Done looks like this
 
 - Appearance -> Themes shows **Zorderz Core** active, and Plugins shows **Zorderz Apps** active, both at the release version.
-- `SITE/zdz-manifest.json` returns JSON (signed out too), and `SITE/wp-json/` lists `zorderz/v1`. Signed-in checks need no Application Password in a browser: send the nonce from `SITE/wp-admin/admin-ajax.php?action=rest-nonce` as `X-WP-Nonce` with the session's cookies.
-- **Tools -> Zorderz Integration Health -> Run All Checks** passes every check. A fresh install passes them all; the billing check passes while billing is not connected. Its "Plugin Discovery" line counts app screens, not apps, so it need not match the 32 apps: some apps work in the background with no screen, and an app can have two.
+- `SITE/zdz-manifest.json?n=1` returns JSON (signed out too), and `SITE/wp-json/?n=1` lists `zorderz/v1`. Put a new number there each time: managed hosts keep copies of these pages, and an old copy looks like a failed install. Signed-in checks need no Application Password in a browser: send the nonce from `SITE/wp-admin/admin-ajax.php?action=rest-nonce` as `X-WP-Nonce` with the session's cookies.
+- **Tools -> Zorderz Integration Health -> Run All Checks** passes every check. A fresh install passes them all once the time zone is set; the billing check passes while billing is not connected. Its "Plugin Discovery" line counts app screens, not apps, so it need not match the 32 apps: some apps work in the background with no screen, and an app can have two.
 - No admin notice about a missing theme or a failed app.
 - The home screen (the site's front page, signed in) shows the app tiles, and an app opens with a Back button.
+- Signed out, in a private window, `SITE/` and `SITE/wp-admin/` show the sign-in page with the business's name, and the person knows how to sign in.
 - **Zorderz -> Ai usage** says what is still missing, until the person has finished setup.
+- The person has answered the question of section 4, and has seen the result on their own screen.
 
-## 5. Updating a site that already runs Zorderz
+## 6. Updating a site that already runs Zorderz
 
-Upload **both** zips from the latest release (find its version as in section 3, step 1), every time: the theme first (Replace active with uploaded), then the apps (Plugins -> Add Plugin -> Upload, Replace current with uploaded). Both zips are larger than some browser tools can attach (about 13 MB and 10 MB); if yours refuses one, ask the person to choose it. The theme installs the apps only on a site's first install, so a theme update alone leaves the old apps in place. Each app's own update work runs on the next page load; there is no migration step. Load one wp-admin page as an administrator afterwards: updating from 2.1.2 or earlier, the site then makes its older photos and papers private in WordPress, in small steps over some minutes. Read the release's Upgrade notes in [`CHANGELOG.md`](CHANGELOG.md) with the person: what to look at, and which figures can change. Then run the checks in section 4 again; the theme and apps versions must match.
+Upload **both** zips from the latest release (find its version as in section 3, step 1), every time: the theme first (Replace active with uploaded), then the apps (Plugins -> Add Plugin -> Upload, Replace current with uploaded). Both zips are larger than some browser tools can attach (about 13 MB and 10 MB); if yours refuses one, ask the person to choose it. The theme installs the apps only on a site's first install, so a theme update alone leaves the old apps in place. Each app's own update work runs on the next page load; there is no migration step. Load one wp-admin page as an administrator afterwards: updating from 2.1.2 or earlier, the site then makes its older photos and papers private in WordPress, in small steps over some minutes. Read the release's Upgrade notes in [`CHANGELOG.md`](CHANGELOG.md) with the person: what to look at, and which figures can change. Then run the checks in section 5 again; the theme and apps versions must match.
 
-## 6. When something goes wrong
+## 7. When something goes wrong
 
 The install guide's "Idempotency and failure handling" section has a symptom -> cause -> fix table. The ones agents hit most:
 
-- **Apps not active after the theme upload.** Load any wp-admin page once as an administrator, or install the apps zip by hand. A notice says when the theme could not write to the plugins folder.
-- **`/zdz-manifest.json` returns the homepage.** Permalinks are not Post name.
+- **Apps not active after the theme upload.** Load any wp-admin page once, signed in as an administrator, or install the apps zip by hand. A notice says when the theme could not write to the plugins folder.
+- **`/wp-json/` does not list `zorderz/v1`, although the theme is active.** You are reading a copy the host kept from before. Ask for `/wp-json/?n=` with a new number.
+- **`/zdz-manifest.json` returns the homepage.** Permalinks are not Post name. **It answers 404, and so does `/wp-json/`:** on Apache the `.htaccess` file is missing (step 3 of the install guide).
+- **The sign-in code never comes.** The site cannot send email, or the staging guard holds it. `SITE/wp-login.php` takes the WordPress password.
+- **An Application Password answers 401.** The site has no HTTPS. Use the browser's nonce or WP-CLI (step 7).
 - **A single 502 that clears on retry.** Managed-host infrastructure, not Zorderz. Retry with backoff.
 - **"Cookie check failed" or a login screen mid-task.** The session expired. Ask the person to sign in again; never type a password.
 - **Stop and ask** rather than guess whenever a verification fails twice, a step needs a secret, or a screen asks for a confirmation.

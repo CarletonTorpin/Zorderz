@@ -22,6 +22,8 @@ local mode and says so.
 
 ## Install
 
+**Step by step, on a Mac or on Linux, from nothing to the first chart: [`docs/HUB-FOR-AI.md`](https://github.com/CarletonTorpin/Zorderz/blob/main/docs/HUB-FOR-AI.md).** What follows is the reference.
+
 Run the hub as its own user, so its keys and store are readable by nobody else.
 
 ```sh
@@ -49,8 +51,9 @@ Three keys, each made once and never by the running hub:
 
 ```sh
 python -m zorderz_hub keys hub            # the hub's key pair; prints the public key for the website
+python -m zorderz_hub keys hub-public     # shows that public key again
 python -m zorderz_hub keys init           # the analytics key customer code names are made with
-python -m zorderz_hub keys site <KEY>     # the website's public key (Charts settings, "Make a new key pair")
+python -m zorderz_hub keys site -- <KEY>  # the website's public key (Charts settings, "Make a new key pair")
 python -m zorderz_hub keys status         # states and fingerprints only, never a key
 ```
 

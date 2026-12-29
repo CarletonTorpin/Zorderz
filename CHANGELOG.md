@@ -15,6 +15,20 @@ small services a business runs in its own Cloudflare account.
 
 ---
 
+## [Unreleased]
+
+### Documentation
+
+- **The install guides, tried again from the start** on a managed host, on Apache, and with WP-CLI, and corrected where
+  they sent somebody the wrong way. A first install now stands on one page ("The short path"), once for a shell and once
+  for a browser. New in them: how signing in changes after the install; that a host's "Staging" environment can still
+  report `production` to WordPress, so that the staging guard stays off; that a host's kept copy of `/wp-json/` looks
+  like a failed install; the `.htaccess` file on Apache; Application Passwords only over HTTPS; and how to send a zip in
+  parts.
+- **Setting it up with the person** (step 8): one question, what the site is for, and then a walk from the business's name
+  to a first estimate.
+- **`docs/HUB-FOR-AI.md`:** the Charts hub on a Mac or a Linux computer, from nothing to the first chart.
+
 ## [2.2.0] - 2026-12-28
 
 Two new apps, **Notes** and **Lessons**, bring Zorderz to 32, and Estimates gains the **Document desk**, where a team
