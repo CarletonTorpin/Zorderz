@@ -76,9 +76,12 @@ Invoice #,Date Issued,Status,Client Name,Email,Address,City,Zip Code,Description
 1005,2026-11-13,paid,Customer E,e@example.test,105 Example Street,Southport,00012,Garden lamp,6,89.00,534.00
 CSV
 hub import                                 # -> Store rebuilt: ... 'invoices_clean': 5 ...
+hub selfcheck --accept                     # -> Self-check OK (...)
 ```
 
-For the real thing the person exports their invoices and puts the files there; take the made-up file out first. The hub notices a changed folder within a minute. The names of their own products go into a copy of the example pack: `hub/README.md`, "The business's data".
+**Do not leave the last line out.** The hub checks itself three minutes after it starts and every night: past years must not change. `--accept` writes down the numbers it compares with (`~/zorderz-hub/golden_numbers.json`). Without that file the website tells the administrator "The accepted numbers file (golden_numbers.json) wasn't found", although Charts works. Look at the totals with the person before you accept them.
+
+For the real thing the person exports their invoices and puts the files there. Take the made-up file out first, delete `~/zorderz-hub/golden_numbers.json`, and run the last two lines again: the accepted numbers were those of the made-up invoices. The hub notices a changed folder within a minute. The names of their own products go into a copy of the example pack: `hub/README.md`, "The business's data".
 
 ## 4. Introduce the website and the hub to each other
 
@@ -158,6 +161,8 @@ A named tunnel has a service of its own (`cloudflared service install`); the per
 | "No website public key in the hub config" | `hub keys site` was not run | Step 4 |
 | "It did not answer just now", or "Charts hub unavailable", and `https://THE-ADDRESS/` does not say 404 | The hub or the tunnel is not running, the computer sleeps, or a trial tunnel has got a new address | Start both; put the new address into Charts -> Settings |
 | The same, and `https://THE-ADDRESS/` does say 404 | The address in Charts -> Settings lacks `/v1/rpc`, one of the two public keys is not the other side's, or the hub was not restarted after `hub keys site` | Compare the address and both keys, restart the hub |
+| "The accepted numbers file (golden_numbers.json) wasn't found" | A new hub: nobody has accepted its numbers yet. Charts works | `hub selfcheck --accept`, beside the running hub; no restart |
+| "A past year's totals no longer match the accepted numbers" | The exports of past years changed: a correction, or another set of files | Look at what changed with the person. If it is right, delete `~/zorderz-hub/golden_numbers.json` and run `hub selfcheck --accept` |
 | "no analytics key at ...", or the import says that the key is another one | The key file was moved or made anew | Put the saved copy back. Never make a new one on a hub that has data |
 | `hub keys hub` "refused: ... already exists" | The hub has its key | That is as it should be. `hub keys hub-public` shows the public half again |
 | Charts answers, and shows nothing | The export's words are not the pack's | `hub import` says what it could not read; `hub/README.md`, "The business's data" |
