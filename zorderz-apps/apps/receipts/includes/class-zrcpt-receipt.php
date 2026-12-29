@@ -3501,7 +3501,7 @@ final class ZRCPT_Receipt {
                 $im->writeImage( $out );
                 $im->destroy();
                 return [ 'path' => $out, 'name' => pathinfo( $orig_name, PATHINFO_FILENAME ) . '-hires.png' ];
-            } catch ( \Exception $e ) { return null; }
+            } catch ( \Exception $e ) { unset( $im ); }   // Imagick draws a PDF only where Ghostscript is: the file is kept as it came
         }
         if ( in_array( $ext, [ 'heic', 'heif' ], true ) && class_exists( 'Imagick' ) ) {
             try {
@@ -3514,7 +3514,7 @@ final class ZRCPT_Receipt {
                 $im->writeImage( $out );
                 $im->destroy();
                 return [ 'path' => $out, 'name' => pathinfo( $orig_name, PATHINFO_FILENAME ) . '-hires.jpg' ];
-            } catch ( \Exception $e ) { return null; }
+            } catch ( \Exception $e ) { unset( $im ); }   // as above
         }
         return [ 'path' => $path, 'name' => $orig_name ];
     }

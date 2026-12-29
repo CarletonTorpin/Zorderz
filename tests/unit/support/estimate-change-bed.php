@@ -14,7 +14,7 @@ require __DIR__ . '/../../bootstrap-unit.php';
 $zdz_log = tempnam( sys_get_temp_dir(), 'bill' );
 ini_set( 'log_errors', '1' );
 ini_set( 'error_log', $zdz_log );
-class_alias( 'stdClass', 'PHPUnit\Framework\TestCase' );   // the shared set-up is written as a test's
+require __DIR__ . '/test-case-stand-in.php';
 require __DIR__ . '/estimate-book-stubs.php';
 require __DIR__ . '/desk-lead-stubs.php';
 $zdz_root = dirname( __DIR__, 3 );

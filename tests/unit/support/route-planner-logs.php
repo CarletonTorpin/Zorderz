@@ -104,6 +104,7 @@ class ZDZ_Test_Rpl_DB {
 	public $last_error    = '';
 	public $last_query    = '';
 	public $last_result   = array();
+	public $is_mysql      = null;
 	public $log           = array();
 	public $fail          = '';
 	public $race          = null;

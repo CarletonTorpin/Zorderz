@@ -2993,7 +2993,7 @@ class ZDZ_Privacy_View {
 		// grow each masked word over its neighbours that can be part of a name (and initials)
 		do {
 			$grew = false;
-			for ( $i = 0; $i < $n; $i++ ) {
+			foreach ( array_keys( $m ) as $i ) {   // no counted loop: PHP's JIT (8.2, 8.3) ran one here past its end, without a stop
 				if ( ! $m[ $i ] ) {
 					continue;
 				}

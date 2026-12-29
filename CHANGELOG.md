@@ -1169,6 +1169,10 @@ the apps.
   not put down to the house next door.
 - **Receipts:** of several invoices none is ticked in advance; all were, so one tap made a receipt of all the others. A
   link that opens nothing yet says so.
+- **Receipts:** an invoice uploaded as a PDF stays with its receipt on a server that can't turn a PDF into a picture
+  (Imagick without Ghostscript). It was left out there.
+- **Privacy View:** with PHP's JIT switched on, on PHP 8.2 and 8.3, a page for such an account could go on loading
+  without an end. PHP ships with the JIT off.
 - **Receipts:** after "New link" the PDF went on printing the old one for up to a day. Putting the link on an invoice
   keeps the invoice's date and tax details. Photos show on a site that has no https yet.
 - **Agreements:** one approval puts the agreement's link on the estimate; it took two. An agreement can be made without

@@ -70,7 +70,7 @@ ini_set( 'log_errors', '1' );
 ini_set( 'error_log', $zdz_log );
 register_shutdown_function( static function () use ( $zdz_log ) { @unlink( $zdz_log ); } );
 
-class_alias( 'stdClass', 'PHPUnit\Framework\TestCase' );   // the shared set-up is written as a test's
+require __DIR__ . '/test-case-stand-in.php';
 require __DIR__ . '/desk-old-stubs.php';
 $zdz_app = dirname( __DIR__, 3 ) . '/zorderz-apps/apps/invoice/';
 require $zdz_app . 'app.php';   // the app itself, with its own hooks: a payment that comes in is mailed by them
