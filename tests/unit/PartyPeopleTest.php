@@ -4,7 +4,7 @@
  * the REST list is refused to the shared device and to a device in Demo Mode. Before, the e-mail was searched even
  * though it was stripped from the answer, so any account could learn a colleague's address one character at a time.
  *
- * Neutral data only (example.com).
+ * Made-up data (example.com).
  *
  * @package Zorderz\Tests
  */

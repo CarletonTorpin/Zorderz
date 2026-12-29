@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Store - reading and writing the agreements, change orders and sessions. [CORE]
+ * ZAGR_Store - reading and writing the agreements, change orders and sessions.
  *
  * State changes that matter are conditional UPDATEs (WHERE state = …), so two requests can never both sign, both
  * cancel, or sign a draft that just changed. The window closes lazily (the first read after local midnight on
@@ -253,7 +253,7 @@ class ZAGR_Store {
 	public static function sweep_windows(): void {
 		global $wpdb;
 		if ( ! ZAGR_Install::ready() ) {
-			return;   // never a pre-release build's tables
+			return;   // never tables of another shape
 		}
 		$t    = ZAGR_Install::t( 'agreements' );
 		$e    = ZAGR_Install::t( 'events' );

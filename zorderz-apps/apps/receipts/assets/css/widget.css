@@ -1,22 +1,7 @@
 /**
- * Zorderz Receipts — Inline Dashboard Widget CSS
- *
- * v3.6.2: adds the upload-first primary uploader, the secondary captured-photo
-   "library" block + divider, and the "these are the photos I want" confirm.
- *
- * Scoped to .zrcpt-w (and zrcpt-w- prefix) to prevent CSS bleed into
- * the Zorderz SPA host environment.
- *
- * Uses Zorderz theme tokens (--sys-*, --ref-*) for automatic
- * Light / Dark / System / Sunlight mode adaptation.  Every token
- * has a hard-coded fallback so the widget renders correctly even
- * when loaded outside the Zorderz theme shell.
- *
- * Mobile-first: 44 px minimum touch targets, responsive layouts.
- * No jQuery or WP Admin class dependencies.
- *
- * @since  1.0.0
- * @updated 1.1.0  — Complete rewrite covering all dashboard functionality.
+ * Zorderz Receipts: the look of the dashboard widget. Everything is under .zrcpt-w or a
+ * zrcpt-w- name, so it touches nothing else on the dashboard. The colours, sizes, and
+ * spaces are the theme's (--sys-*, --ref-*), for its light, dark, and sunlight looks.
  */
 
 
@@ -53,6 +38,20 @@
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* This sheet's names for the theme's colours: every state then reads in the light, dark and sunlight themes. */
+.zrcpt-w,
+.zrcpt-w-modal {
+  --zrcpt-text-primary: var(--sys-text, #0F172A);
+  --zrcpt-text-secondary: var(--sys-text-sec, #475569);
+  --zrcpt-text-muted: var(--sys-text-ter, #475569);
+  --zrcpt-border: var(--sys-border, #E2E8F0);
+  --zrcpt-surface: var(--sys-surface, #FFFFFF);
+  --zrcpt-surface-alt: var(--sys-surface-raised, #F8FAFC);
+  --zrcpt-accent: var(--sys-brand, #5150D6);
+  --zrcpt-accent-hover: var(--sys-brand-hover, #433FBD);
+  --zrcpt-on-accent: var(--sys-text-brand, #FFFFFF);
 }
 
 .zrcpt-w *,
@@ -331,16 +330,17 @@
   outline: none;
 }
 
+/* The grade and colour of a material */
+.zrcpt-w-material { border: 0; margin: var(--ref-space-3, 12px) 0 0; padding: 0; min-width: 0; }
+.zrcpt-w-material legend { padding: 0; }
+.zrcpt-w-material .zrcpt-material-row { display: flex; flex-wrap: wrap; gap: var(--ref-space-2, 8px); margin-top: var(--ref-space-1, 4px); }
+.zrcpt-w-material .zrcpt-material-row label { flex: 1 1 180px; min-width: 0; font-size: var(--ref-font-xs, 11px); color: var(--sys-text-sec, #475569); }
+.zrcpt-w-material select { margin-top: 4px; }
+
 .zrcpt-w-input-error {
   border-color: #DC2626 !important;
   box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.15) !important;
   background: #FEF2F2 !important;
-}
-
-.zrcpt-w-input-filled {
-  border-color: #16A34A !important;
-  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.15) !important;
-  background: #F0FDF4 !important;
 }
 
 
@@ -381,8 +381,7 @@
 }
 
 /* Dragover / active state (applied via JS on dragenter/dragover) */
-.zrcpt-w-dropzone.over,
-.zrcpt-w-dropzone.zrcpt-w-dropzone-over {
+.zrcpt-w-dropzone.over {
   border-color: var(--sys-brand, #5150D6);
   background: rgba(81, 80, 214, 0.06);
   box-shadow: 0 0 0 3px rgba(81, 80, 214, 0.12);
@@ -399,8 +398,7 @@
 }
 
 .zrcpt-w-dropzone:hover svg,
-.zrcpt-w-dropzone.over svg,
-.zrcpt-w-dropzone.zrcpt-w-dropzone-over svg {
+.zrcpt-w-dropzone.over svg {
   color: var(--sys-brand, #5150D6);
 }
 
@@ -593,8 +591,9 @@
  * ========================================================================= */
 
 .zrcpt-w-success-panel {
-  background: #F0FDF4;
-  border: 1px solid #BBF7D0;
+  background: var(--sys-surface-raised, #F8FAFC);
+  border: 1px solid var(--sys-border, #E2E8F0);
+  border-left: 4px solid var(--sys-success, #16A34A);
   border-radius: var(--ref-radius-md, 12px);
   padding: var(--ref-space-4, 16px);
   animation: zrcpt-w-fade-in 200ms ease;
@@ -609,7 +608,7 @@
   margin: 0;
   font-size: var(--ref-font-sm, 13px);
   font-weight: var(--sys-font-wt-b, 700);
-  color: #16A34A;
+  color: var(--sys-tint-success-fg, #166534);
   display: flex;
   align-items: center;
   gap: var(--ref-space-2, 8px);
@@ -650,8 +649,9 @@
  * ========================================================================= */
 
 .zrcpt-w-error-panel {
-  background: #FEF2F2;
-  border: 1px solid #FECACA;
+  background: var(--sys-tint-error-bg, #FEF2F2);
+  color: var(--sys-tint-error-fg, #991B1B);
+  border: 1px solid currentColor;
   border-radius: var(--ref-radius-md, 12px);
   padding: var(--ref-space-4, 16px);
   animation: zrcpt-w-fade-in 200ms ease;
@@ -663,7 +663,7 @@
 .zrcpt-w-error-text {
   margin: 0;
   font-size: var(--ref-font-sm, 13px);
-  color: #991B1B;
+  color: inherit;
   line-height: 1.5;
   display: flex;
   align-items: flex-start;
@@ -676,12 +676,12 @@
   align-items: flex-start;
   gap: var(--ref-space-3, 12px);
   padding: var(--ref-space-3, 12px) var(--ref-space-4, 16px);
-  background: #FEF2F2;
-  border: 1px solid #FECACA;
-  border-left: 4px solid #DC2626;
+  background: var(--sys-tint-error-bg, #FEF2F2);
+  border: 1px solid currentColor;
+  border-left-width: 4px;
   border-radius: var(--ref-radius-md, 12px);
   font-size: var(--ref-font-sm, 13px);
-  color: #991B1B;
+  color: var(--sys-tint-error-fg, #991B1B);
   line-height: 1.5;
   animation: zrcpt-w-fade-in 200ms ease;
 }
@@ -787,32 +787,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* -- 12e. Item Badge ---------------------------------------------------- */
-
-.zrcpt-w-item-badge {
-  font-size: var(--ref-font-xs, 11px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  padding: 2px 8px;
-  border-radius: 9999px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.zrcpt-w-item-badge.created {
-  background: rgba(22, 163, 74, 0.1);
-  color: #16A34A;
-}
-
-.zrcpt-w-item-badge.synced {
-  background: rgba(59, 130, 246, 0.1);
-  color: #3B82F6;
-}
-
-.zrcpt-w-item-badge.failed {
-  background: rgba(220, 38, 38, 0.1);
-  color: #DC2626;
 }
 
 /* -- 12f. Item Actions (view/delete links) ------------------------------ */
@@ -935,9 +909,7 @@
  * 15. SUNLIGHT MODE OVERRIDES
  * =========================================================================
  *
- * Sunlight mode uses high-contrast black/white with no color.
- * The [data-theme="sunlight"] attribute is set on a parent element
- * by the Zorderz theme.
+ * The theme's sunlight look: black on white, no colour.
  */
 
 /* -- Container & text --------------------------------------------------- */
@@ -1041,12 +1013,6 @@
   text-decoration: underline wavy;
 }
 
-[data-theme="sunlight"] .zrcpt-w-input-filled {
-  border-color: #000 !important;
-  box-shadow: none !important;
-  background: #E8E8E8 !important;
-}
-
 /* -- Dropzone ----------------------------------------------------------- */
 [data-theme="sunlight"] .zrcpt-w-dropzone {
   border: 2px dashed #000;
@@ -1058,8 +1024,7 @@
   border-color: #000;
 }
 
-[data-theme="sunlight"] .zrcpt-w-dropzone.over,
-[data-theme="sunlight"] .zrcpt-w-dropzone.zrcpt-w-dropzone-over {
+[data-theme="sunlight"] .zrcpt-w-dropzone.over {
   background: #E0E0E0;
   border-color: #000;
   box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.2);
@@ -1198,13 +1163,6 @@
   color: #333;
 }
 
-[data-theme="sunlight"] .zrcpt-w-item-badge.created,
-[data-theme="sunlight"] .zrcpt-w-item-badge.synced,
-[data-theme="sunlight"] .zrcpt-w-item-badge.failed {
-  background: #E0E0E0;
-  color: #000;
-}
-
 [data-theme="sunlight"] .zrcpt-w-item-actions a,
 [data-theme="sunlight"] .zrcpt-w-item-actions button {
   color: #000;
@@ -1290,10 +1248,7 @@
 }
 
 /* ================================================================
-   v3.0.0 — Smart Lookup Styles (SPA Widget Context)
-   ================================================================
-   These styles work within the Zorderz dark/light/sunlight themes.
-   Uses CSS variables where available, with fallbacks.
+   The lookup
    ================================================================ */
 
 /* Lookup Section */
@@ -1303,7 +1258,7 @@
 
 .zrcpt-w-hint {
   font-size: 0.78rem;
-  color: var(--zrcpt-text-muted, #8899aa);
+  color: var(--zrcpt-text-muted);
   margin: 2px 0 8px;
 }
 
@@ -1323,8 +1278,8 @@
   align-items: center;
   gap: 4px;
   padding: 8px 14px;
-  background: var(--zrcpt-accent, #3b82f6);
-  color: #fff;
+  background: var(--zrcpt-accent);
+  color: var(--zrcpt-on-accent);
   font-size: 0.85rem;
   font-weight: 600;
   border: none;
@@ -1334,7 +1289,7 @@
   transition: background 0.15s;
 }
 .zrcpt-w-btn-sm:hover {
-  background: var(--zrcpt-accent-hover, #2563eb);
+  background: var(--zrcpt-accent-hover);
 }
 .zrcpt-w-btn-sm:active {
   transform: scale(0.97);
@@ -1344,15 +1299,15 @@
 .zrcpt-w-lookup-status {
   margin-top: 8px;
   font-size: 0.82rem;
-  color: var(--zrcpt-text-muted, #8899aa);
+  color: var(--zrcpt-text-muted);
 }
 
 .zrcpt-w-lookup-error {
   margin-top: 8px;
   padding: 8px 12px;
-  background: rgba(220, 38, 38, 0.12);
-  border-left: 3px solid #dc2626;
-  color: #fca5a5;
+  background: var(--sys-tint-error-bg, #FEF2F2);
+  border-left: 3px solid currentColor;
+  color: var(--sys-tint-error-fg, #991B1B);
   font-size: 0.82rem;
   border-radius: 4px;
 }
@@ -1360,9 +1315,9 @@
 .zrcpt-w-lookup-warn {
   margin: 8px 0;
   padding: 8px 12px;
-  background: rgba(234, 179, 8, 0.12);
-  border-left: 3px solid #eab308;
-  color: #fde68a;
+  background: var(--sys-tint-warning-bg, #FFFBEB);
+  border-left: 3px solid currentColor;
+  color: var(--sys-tint-warning-fg, #78350F);
   font-size: 0.82rem;
   border-radius: 4px;
 }
@@ -1377,13 +1332,13 @@
 
 .zrcpt-w-lookup-card {
   padding: 10px 12px;
-  background: var(--zrcpt-surface-alt, rgba(255,255,255,0.06));
-  border: 1px solid var(--zrcpt-border, rgba(255,255,255,0.1));
+  background: var(--zrcpt-surface-alt);
+  border: 1px solid var(--zrcpt-border);
   border-radius: 8px;
   transition: border-color 0.15s;
 }
 .zrcpt-w-lookup-card:hover {
-  border-color: var(--zrcpt-accent, #3b82f6);
+  border-color: var(--zrcpt-accent);
 }
 
 .zrcpt-w-lookup-card-top {
@@ -1394,7 +1349,7 @@
   margin-bottom: 4px;
 }
 .zrcpt-w-lookup-card-top strong {
-  color: var(--zrcpt-text-primary, #e2e8f0);
+  color: var(--zrcpt-text-primary);
   font-size: 0.9rem;
 }
 
@@ -1418,12 +1373,12 @@
 
 .zrcpt-w-lookup-addr {
   font-size: 0.8rem;
-  color: var(--zrcpt-text-secondary, #94a3b8);
+  color: var(--zrcpt-text-secondary);
   margin-bottom: 4px;
 }
 .zrcpt-w-lookup-ref {
   font-size: 0.78rem;
-  color: var(--zrcpt-text-muted, #64748b);
+  color: var(--zrcpt-text-secondary);
   margin-bottom: 6px;
 }
 
@@ -1431,8 +1386,8 @@
   display: inline-flex;
   align-items: center;
   padding: 5px 14px;
-  background: var(--zrcpt-accent, #3b82f6);
-  color: #fff;
+  background: var(--zrcpt-accent);
+  color: var(--zrcpt-on-accent);
   font-size: 0.8rem;
   font-weight: 600;
   border: none;
@@ -1441,7 +1396,7 @@
   transition: background 0.15s;
 }
 .zrcpt-w-lookup-use:hover {
-  background: var(--zrcpt-accent-hover, #2563eb);
+  background: var(--zrcpt-accent-hover);
 }
 
 /* Confirmed Selection */
@@ -1454,20 +1409,20 @@
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  background: rgba(34, 197, 94, 0.12);
-  border-left: 3px solid #22c55e;
-  color: #86efac;
+  background: var(--sys-tint-success-bg, #F0FDF4);
+  border-left: 3px solid currentColor;
+  color: var(--sys-tint-success-fg, #166534);
   font-size: 0.85rem;
   border-radius: 4px;
 }
 .zrcpt-w-lookup-ok strong {
-  color: #86efac;
+  color: inherit;
 }
 
 .zrcpt-w-lookup-link {
   background: none;
   border: none;
-  color: var(--zrcpt-accent, #3b82f6);
+  color: inherit;
   cursor: pointer;
   text-decoration: underline;
   font-size: 0.8rem;
@@ -1475,63 +1430,14 @@
   margin-left: auto;
 }
 
-/* Nutshell hint */
+/* The CRM's notes */
 .zrcpt-w-lookup-nutshell {
   margin-top: 6px;
   font-size: 0.8rem;
 }
 .zrcpt-w-ns-ok {
-  color: #22c55e;
+  color: var(--sys-tint-success-fg, #166534);
   font-weight: 500;
-}
-
-/* Divider */
-.zrcpt-w-divider {
-  text-align: center;
-  position: relative;
-  margin: 12px 0 8px;
-  font-size: 0.72rem;
-  color: var(--zrcpt-text-muted, #64748b);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.zrcpt-w-divider::before,
-.zrcpt-w-divider::after {
-  content: '';
-  display: inline-block;
-  width: 25%;
-  border-top: 1px solid var(--zrcpt-border, rgba(255,255,255,0.1));
-  vertical-align: middle;
-  margin: 0 8px;
-}
-
-/* ── Light / Sunlight theme overrides ── */
-@media (prefers-color-scheme: light) {
-  .zrcpt-w-lookup-error {
-    background: #fef2f2;
-    color: #991b1b;
-  }
-  .zrcpt-w-lookup-warn {
-    background: #fffbeb;
-    color: #78350f;
-  }
-  .zrcpt-w-lookup-ok {
-    background: #f0fdf4;
-    color: #166534;
-  }
-  .zrcpt-w-lookup-ok strong {
-    color: #166534;
-  }
-  .zrcpt-w-lookup-card {
-    background: #f8fafc;
-    border-color: #e2e8f0;
-  }
-  .zrcpt-w-lookup-card-top strong {
-    color: #1e293b;
-  }
-  .zrcpt-w-lookup-addr {
-    color: #475569;
-  }
 }
 
 /* Failed photo upload indicator */
@@ -1558,7 +1464,7 @@
   line-height: 1;
 }
 
-/* v3.0.0: Status overlay — stays on top of dimmed form to prevent height collapse */
+/* "Working", over the dimmed form, which keeps its height */
 #zrcpt-w-tab-input {
   position: relative;
 }
@@ -1568,7 +1474,7 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 10;
-  background: var(--zrcpt-surface, rgba(30, 30, 40, 0.95));
+  background: var(--zrcpt-surface);
   border-radius: 12px;
   padding: 2rem 1.5rem;
   min-width: 220px;
@@ -1576,7 +1482,7 @@
   box-shadow: 0 8px 32px rgba(0,0,0,0.4);
 }
 
-/* v3.0.0: Animated photo upload progress */
+/* Animated photo upload progress */
 .zrcpt-w-thumb.loading {
   position: relative;
   overflow: hidden;
@@ -1603,7 +1509,7 @@
   height: 22px;
   margin: -11px 0 0 -11px;
   border: 2.5px solid rgba(255,255,255,0.2);
-  border-top-color: var(--zrcpt-accent, #3b82f6);
+  border-top-color: var(--zrcpt-accent);
   border-radius: 50%;
   animation: zrcpt-spin 0.8s linear infinite;
   z-index: 3;
@@ -1619,7 +1525,7 @@
 /* Upload count pulse when actively uploading */
 .zrcpt-w-muted.uploading {
   animation: zrcpt-pulse 1.2s ease-in-out infinite;
-  color: var(--zrcpt-accent, #3b82f6) !important;
+  color: var(--zrcpt-accent) !important;
   font-weight: 600;
 }
 @keyframes zrcpt-pulse {
@@ -1629,10 +1535,7 @@
 
 
 /* =========================================================================
- * 14. PHOTO-FIRST FLOW (v3.1.0)
- * Auto-pulled capture "sets", manual-upload fallback, and the lookup-ok
- * address line. Uses the same --sys-*/--ref-* tokens (with fallbacks) as the
- * rest of the widget so it adapts to Light / Dark / System / Sunlight.
+ * 14. THE JOB AND ITS PHOTOS
  * ========================================================================= */
 
 /* ── Confirmed job: stacked text + address under the summary ── */
@@ -1646,8 +1549,15 @@
 .zrcpt-w-lookup-ok-addr {
   font-size: var(--ref-font-xs, 11px);
   font-weight: var(--sys-font-wt-n, 400);
-  color: var(--sys-text-sec, #475569);
+  color: inherit;
   line-height: 1.35;
+}
+
+/* ── The steps of a new receipt, one under the other ── */
+#zrcpt-w-input {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ref-space-4, 16px);
 }
 
 /* ── Photo-set section ── */
@@ -1694,23 +1604,6 @@
   gap: var(--ref-space-2, 8px);
 }
 
-/* Faux radio that fills when the set is active. */
-.zrcpt-w-sess-radio {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  border-radius: 50%;
-  border: 2px solid var(--sys-border, #CBD5E1);
-  background: transparent;
-  transition: border-color var(--ref-dur-fast, 150ms) var(--ref-ease, ease),
-              box-shadow var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-}
-.zrcpt-w-sess-active .zrcpt-w-sess-radio {
-  border-color: var(--sys-brand, #5150D6);
-  box-shadow: inset 0 0 0 4px var(--sys-brand, #5150D6);
-}
-
 .zrcpt-w-sess-meta {
   display: flex;
   flex-direction: column;
@@ -1718,7 +1611,7 @@
   min-width: 0;
 }
 
-/* Role chip: install / before / older. */
+/* Which set it is: the newest, the one before it, or an older one. */
 .zrcpt-w-sess-role {
   display: inline-block;
   align-self: flex-start;
@@ -1728,13 +1621,13 @@
   font-weight: var(--sys-font-wt-sb, 600);
   line-height: 1.4;
 }
-.zrcpt-w-sess-role-install {
-  color: #0a7a3a;
-  background: rgba(16, 185, 129, 0.14);
+.zrcpt-w-sess-role-newest {
+  color: var(--sys-tint-success-fg, #166534);
+  background: var(--sys-tint-success-bg, #DCFCE7);
 }
-.zrcpt-w-sess-role-before {
-  color: var(--sys-brand, #5150D6);
-  background: rgba(81, 80, 214, 0.12);
+.zrcpt-w-sess-role-previous {
+  color: var(--sys-tint-info-fg, #433FBD);
+  background: var(--sys-tint-info-bg, #E8E8FC);
 }
 .zrcpt-w-sess-role-older {
   color: var(--sys-text-sec, #475569);
@@ -1787,14 +1680,12 @@
   line-height: 1.5;
 }
 
-/* v3.6.2 — Upload-first photo step. The uploader is the primary action; the
-   captured-photo "sets" (when the tech has their own) are a secondary block. */
+/* The photos: upload them, or use one's own sets below. */
 .zrcpt-w-upload-primary {
   display: flex;
   flex-direction: column;
   gap: var(--ref-space-2, 8px);
 }
-/* Make the primary uploader read as THE step: a touch larger and brand-tinted. */
 .zrcpt-w-dropzone-primary {
   min-height: 132px;
   border-color: var(--sys-brand, #5150D6);
@@ -1802,7 +1693,7 @@
 }
 .zrcpt-w-dropzone-primary svg { color: var(--sys-brand, #5150D6); }
 
-/* Secondary "or use photos you already captured" block. */
+/* "or use photos you already captured" */
 .zrcpt-w-library {
   display: flex;
   flex-direction: column;
@@ -1855,25 +1746,7 @@
   cursor: pointer;
 }
 
-/* "Need to upload photos instead?" toggle. */
-.zrcpt-w-upload-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: var(--ref-space-2, 8px);
-  padding: 0;
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: var(--ref-font-xs, 11px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-brand, #5150D6);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.zrcpt-w-upload-toggle:hover { opacity: 0.8; }
-
-/* ── Manual-upload fallback (collapsed by default) ── */
+/* ── An invoice file instead of a lookup ── */
 .zrcpt-w-manual {
   display: flex;
   flex-direction: column;
@@ -1884,23 +1757,12 @@
   background: var(--sys-bg-alt, #F1F5F9);
   animation: zrcpt-w-fade-in var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
 }
-.zrcpt-w-manual-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--ref-font-xs, 11px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--sys-text-sec, #475569);
-}
 
 /* ════════════════════════════════════════════════════════════════════════
-   v3.4.0 — PHOTO SETS: batch-tag chip + per-photo include/exclude toggles
+   PHOTO SETS: batch-tag chip + per-photo include/exclude toggles
    ════════════════════════════════════════════════════════════════════════ */
 
-/* "Tagged set" chip — shown when the set comes from one Media-app upload
-   batch (a human grouped these photos), not from the time heuristic. */
+/* The chip of a set that was uploaded together in the Media app. */
 .zrcpt-w-sess-tag {
   display: inline-block;
   align-self: flex-start;
@@ -1917,14 +1779,14 @@
   color: var(--sys-text-sec, #475569);
 }
 
-/* The ACTIVE set's full photo grid (replaces the 5-thumb preview). */
+/* All the photos of the open set. */
 .zrcpt-w-sess-photos {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
   gap: var(--ref-space-2, 8px);
 }
 
-/* One toggleable photo. Tap to exclude (dim + empty check) / include. */
+/* One photo of it. */
 .zrcpt-w-ph {
   position: relative;
   appearance: none;
@@ -1949,32 +1811,8 @@
   outline-offset: 2px;
 }
 
-/* The check badge (filled = included). */
-.zrcpt-w-ph-check {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
-  width: 20px;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--sys-text-brand, #FFFFFF);
-  background: var(--sys-brand, #5150D6);
-  border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transition: background var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-}
-
-/* Excluded: dimmed photo, hollow check. */
+/* Left out. */
 .zrcpt-w-ph-off img { opacity: 0.35; }
-.zrcpt-w-ph-off .zrcpt-w-ph-check {
-  background: rgba(148, 163, 184, 0.55);
-}
 
 /* The live "N of M will be used" line under the active set's grid. */
 .zrcpt-w-sess-count {
@@ -1984,10 +1822,8 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   v3.6.0 — APPROVE & SEND
-   Status badges in History, per-row action buttons, and the review/approve
-   modal. Uses the same --sys-*/--ref-* tokens (with hard fallbacks) as the
-   rest of the widget so it themes automatically.
+   APPROVE & SEND
+   The badges and buttons of History, and the review.
    ═══════════════════════════════════════════════════════════════════ */
 
 /* ── History status badge ── */
@@ -2016,7 +1852,7 @@
 }
 
 /* ── Per-row action button ── */
-.zrcpt-w-item-action {
+.zrcpt-w-item-actions .zrcpt-w-item-action {
   display: inline-flex;
   align-items: center;
   padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
@@ -2030,26 +1866,34 @@
               border-color var(--ref-dur-fast, 150ms) var(--ref-ease, ease),
               color var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
 }
-.zrcpt-w-item-action-approve {
+.zrcpt-w-item-actions .zrcpt-w-item-action-approve {
   color: var(--sys-text-brand, #FFFFFF);
   background: var(--sys-brand, #5150D6);
 }
-.zrcpt-w-item-action-approve:hover {
+.zrcpt-w-item-actions .zrcpt-w-item-action-approve:hover {
   filter: brightness(1.08);
 }
-.zrcpt-w-item-action-send {
-  color: #fff;
-  background: #4EAAA0;
+.zrcpt-w-item-actions .zrcpt-w-item-action-send {
+  color: var(--sys-text-brand, #FFFFFF);
+  background: var(--sys-brand, #5150D6);
 }
-.zrcpt-w-item-action-send:hover {
+.zrcpt-w-item-actions .zrcpt-w-item-action-send:hover {
   filter: brightness(1.06);
 }
-.zrcpt-w-item-action-ghost {
+[data-theme="sunlight"] .zrcpt-w-item-actions .zrcpt-w-item-action-approve,
+[data-theme="sunlight"] .zrcpt-w-item-actions .zrcpt-w-item-action-approve:hover,
+[data-theme="sunlight"] .zrcpt-w-item-actions .zrcpt-w-item-action-send,
+[data-theme="sunlight"] .zrcpt-w-item-actions .zrcpt-w-item-action-send:hover {
+  color: var(--sys-text-brand, #FFFFFF);
+  background: var(--sys-brand, #000000);
+  text-decoration: none;
+}
+.zrcpt-w-item-actions .zrcpt-w-item-action-ghost {
   color: var(--sys-text-sec, #475569);
   background: transparent;
   border-color: var(--sys-border, #E2E8F0);
 }
-.zrcpt-w-item-action-ghost:hover {
+.zrcpt-w-item-actions .zrcpt-w-item-action-ghost:hover {
   background: var(--sys-bg-alt, #F1F5F9);
   color: var(--sys-text, #0F172A);
 }
@@ -2079,12 +1923,9 @@ body.zrcpt-w-modal-open {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 860px; /* v3.9.2 — wider on desktop so more of the receipt shows */
-  /* v3.9.2 — HONEST height cap. 90vh lies on phones (vh ignores the browser
-     chrome), so the card ran past the visible screen and, with overflow:
-     hidden, everything below the preview — checkbox, Approve, Send, the send
-     confirm — was clipped into the void. dvh tracks the real visible
-     viewport; vh stays as the fallback for old engines. */
+  max-width: 860px; /* Wider on desktop so more of the receipt shows */
+  /* As high as the part of the screen that is really there (dvh): vh counts a phone browser's own
+     bars in, and the buttons at the bottom would be cut off. */
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   background: var(--sys-bg, #ffffff);
@@ -2095,7 +1936,7 @@ body.zrcpt-w-modal-open {
   overflow: hidden;
 }
 .zrcpt-w-modal-head {
-  flex: 0 0 auto; /* v3.9.2 */
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -2131,14 +1972,24 @@ body.zrcpt-w-modal-open {
   color: var(--sys-text, #0F172A);
 }
 .zrcpt-w-modal-instruct {
-  flex: 0 0 auto; /* v3.9.2 */
+  flex: 0 0 auto;
   margin: 0;
   padding: var(--ref-space-3, 12px) var(--ref-space-4, 16px) 0;
   font-size: var(--ref-font-sm, 13px);
   color: var(--sys-text-sec, #475569);
 }
+/* On the white paper of the preview, in every look. */
+.zrcpt-w-modal-check {
+  padding: var(--ref-space-3, 12px) var(--ref-space-4, 16px);
+  font-size: var(--ref-font-sm, 13px);
+  font-weight: var(--sys-font-wt-sb, 600);
+  line-height: 1.45;
+  color: #78350F;
+  background: #FFFBEB;
+  border-bottom: 1px solid #FCD34D;
+}
 .zrcpt-w-approved-banner {
-  flex: 0 0 auto; /* v3.9.2 */
+  flex: 0 0 auto;
   margin: var(--ref-space-3, 12px) var(--ref-space-4, 16px) 0;
   padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
   font-size: var(--ref-font-sm, 13px);
@@ -2149,13 +2000,8 @@ body.zrcpt-w-modal-open {
 }
 
 
-/* v3.6.5 — Photo removal is now done on the photos INSIDE the receipt preview:
-   a corner × is injected onto each .gallery-item within the same-origin preview
-   iframe (its styles live in injectPhotoRemovers() so they apply inside the
-   iframe document, not here). Tapping a × opens the centered dialog below. */
-
-/* Centered "Delete this photo?" dialog — overlays the whole review modal so it
-   can never be clipped by a photo cell or the grid edge (the v3.6.4 problem). */
+/* "Delete this photo?", over the middle of the review. The × on each photo is in the preview's own
+   page: injectPhotoRemovers() styles it there. */
 .zrcpt-w-delconfirm {
   position: absolute;
   inset: 0;
@@ -2225,23 +2071,17 @@ body.zrcpt-w-modal-open {
 .zrcpt-w-btn-danger:hover { background: #B91C1C; border-color: #B91C1C; }
 
 
-/* The scrollable receipt preview. THIS container is the scroller — the iframe
-   inside is sized to its content height by JS, so this overflows and scrolls.
-   We force the scrollbar to always show so users immediately understand there
-   is more to read below. */
+/* The receipt in the review. This scrolls: the frame in it is as high as its page. The scrollbar always
+   shows, to say that there is more to read. */
 .zrcpt-w-preview {
   position: relative;
-  /* v3.9.2 — the preview is the ONLY flexible region: it takes whatever
-     height is left after the header, instruction, checkbox and footer are
-     laid out, so those controls are ALWAYS on screen. min-height keeps a
-     usable sliver of receipt visible on tiny screens; the old fixed
-     min-height:240px + max-height:56vh pair is what starved phones. */
+  /* It takes the height that the heading, the checkbox, and the buttons leave: those are always on screen. */
   flex: 1 1 240px;
   margin: var(--ref-space-3, 12px) var(--ref-space-4, 16px) 0;
   min-height: 120px;
   overflow-y: scroll;          /* always reserve + show the vertical scrollbar */
   overflow-x: hidden;
-  overscroll-behavior: contain; /* v3.9.2 — never chain scroll to the page */
+  overscroll-behavior: contain; /* Never chain scroll to the page */
   background: #fff;
   border: 1px solid var(--sys-border, #E2E8F0);
   border-radius: var(--ref-radius-sm, 8px);
@@ -2282,10 +2122,10 @@ body.zrcpt-w-modal-open {
   font-weight: var(--sys-font-wt-sb, 600);
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--sys-text-sec, #94A3B8);
+  color: #475569; /* on the receipt's own white paper, in every theme */
 }
 .zrcpt-w-preview-end-reached {
-  color: #16A34A;
+  color: #166534;
 }
 .zrcpt-w-preview-loading {
   padding: var(--ref-space-5, 24px);
@@ -2294,7 +2134,7 @@ body.zrcpt-w-modal-open {
   color: var(--sys-text-sec, #475569);
 }
 .zrcpt-w-scroll-hint {
-  flex: 0 0 auto; /* v3.9.2 */
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2307,7 +2147,7 @@ body.zrcpt-w-modal-open {
 
 /* Affirmative consent checkbox — the "signature" */
 .zrcpt-w-approve-check {
-  flex: 0 0 auto; /* v3.9.2 — always on screen, never crushed by the preview */
+  flex: 0 0 auto; /* Always on screen, never crushed by the preview */
   display: flex;
   align-items: flex-start;
   gap: var(--ref-space-3, 12px);
@@ -2339,7 +2179,7 @@ body.zrcpt-w-modal-open {
 }
 
 .zrcpt-w-modal-actions {
-  flex: 0 0 auto; /* v3.9.2 — the footer is always on screen */
+  flex: 0 0 auto; /* The footer is always on screen */
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -2362,8 +2202,8 @@ body.zrcpt-w-modal-open {
   padding: var(--ref-space-3, 12px) var(--ref-space-4, 16px);
   font-size: var(--ref-font-sm, 13px);
   font-weight: var(--sys-font-wt-sb, 600);
-  color: #fff;
-  background: #4EAAA0;
+  color: var(--sys-text-brand, #FFFFFF);
+  background: var(--sys-brand, #5150D6);
   border: none;
   border-radius: var(--ref-radius-md, 12px);
   cursor: pointer;
@@ -2380,8 +2220,8 @@ body.zrcpt-w-modal-open {
   font-size: var(--ref-font-sm, 13px);
   font-weight: var(--sys-font-wt-sb, 600);
 }
-.zrcpt-w-modal-msg-ok { color: #065F46; }
-.zrcpt-w-modal-msg-err { color: #B91C1C; }
+.zrcpt-w-modal-msg-ok { color: var(--sys-tint-success-fg, #065F46); }
+.zrcpt-w-modal-msg-err { color: var(--sys-tint-error-fg, #991B1B); }
 
 @media (max-width: 480px) {
   .zrcpt-w-modal-card { max-height: 94vh; }
@@ -2389,7 +2229,7 @@ body.zrcpt-w-modal-open {
   .zrcpt-w-item-actions { flex: 0 0 auto; }
 }
 
-/* ── v3.6.1 — Send button grouped right + send confirmation step ── */
+/* ── Send button grouped right + send confirmation step ── */
 .zrcpt-w-modal-actions {
   justify-content: space-between; /* Cancel left, action group right */
 }
@@ -2400,9 +2240,7 @@ body.zrcpt-w-modal-open {
 }
 
 /* The confirm-send panel that appears when "Send via email" is clicked. */
-/* v3.9.2 — CENTERED overlay (was an in-flow panel BELOW the footer, which on
-   phones sat past the clipped card edge — unreachable). Same pattern as the
-   delete-photo confirm: overlays the modal card, can never be clipped. */
+/* Over the middle of the review, like "Delete this photo?". */
 .zrcpt-w-sendconfirm {
   position: absolute;
   inset: 0;
@@ -2452,6 +2290,7 @@ body.zrcpt-w-modal-open {
 }
 .zrcpt-w-sendconfirm-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--ref-space-2, 8px);
   margin-top: var(--ref-space-3, 12px);
@@ -2461,7 +2300,7 @@ body.zrcpt-w-modal-open {
   flex: 0 0 auto;
 }
 
-/* ── v3.6.1 — Copyable receipt link in each History row ── */
+/* ── Copyable receipt link in each History row ── */
 .zrcpt-w-item-link {
   display: flex;
   align-items: center;
@@ -2529,11 +2368,9 @@ body.zrcpt-w-modal-open {
 }
 
 /* ════════════════════════════════════════════════════════════════════════
-   v3.8.0 — REDO FLOW: real touch targets on the invoice picker.
-   The v3.3.0 multi-select shipped with NO styling — a bare native checkbox
-   and a naked "Use anyway" text button nobody could find. These rules make
-   the checkbox big and obviously a checkbox, the whole card a tap target,
-   and replace "will be reused" with an explicit, labelled REDO state.
+   THE INVOICES THE LOOKUP FOUND
+   A large checkbox, the whole card to tap, and "Redo receipt" on an invoice
+   that has one.
    ════════════════════════════════════════════════════════════════════════ */
 
 /* The invoice card is a <label>: the whole card is the checkbox's tap target. */
@@ -2545,9 +2382,9 @@ body.zrcpt-w-modal-open {
   -webkit-tap-highlight-color: transparent;
   position: relative;
 }
-.zrcpt-w-inv:hover { border-color: var(--zrcpt-accent, #3b82f6); }
+.zrcpt-w-inv:hover { border-color: var(--zrcpt-accent); }
 
-/* Big, unmissable checkbox (44px hit area, 26px control). */
+/* The checkbox: 26px, 44px to tap. */
 .zrcpt-w-inv-check {
   flex: 0 0 auto;
   display: flex;
@@ -2563,15 +2400,15 @@ body.zrcpt-w-modal-open {
   height: 26px;
   margin: 0;
   flex-shrink: 0;
-  accent-color: var(--zrcpt-accent, #3b82f6);
+  accent-color: var(--zrcpt-accent);
   cursor: pointer;
 }
 .zrcpt-w-inv-cb:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* Checked card reads selected at a glance. */
 .zrcpt-w-inv:has(.zrcpt-w-inv-cb:checked) {
-  border-color: var(--zrcpt-accent, #3b82f6);
-  box-shadow: inset 0 0 0 1px var(--zrcpt-accent, #3b82f6);
+  border-color: var(--zrcpt-accent);
+  box-shadow: inset 0 0 0 1px var(--zrcpt-accent);
 }
 
 .zrcpt-w-inv-body {
@@ -2583,8 +2420,7 @@ body.zrcpt-w-modal-open {
 
 /* "Already has a receipt" block. */
 .zrcpt-w-inv-receipted { opacity: 0.92; }
-/* v3.9.2 — no dead controls: the disabled checkbox is hidden until "Redo"
-   arms it (arming strips the -receipted class, revealing it checked). */
+/* Its checkbox shows once "Redo receipt" was tapped. */
 .zrcpt-w-inv-receipted .zrcpt-w-inv-check { display: none; }
 .zrcpt-w-inv-flag {
   display: flex;
@@ -2596,17 +2432,16 @@ body.zrcpt-w-modal-open {
   border: 1px solid rgba(234, 179, 8, 0.35);
   border-radius: 8px;
   font-size: 0.8rem;
-  color: var(--zrcpt-text-secondary, #cbd5e1);
+  color: var(--zrcpt-text-secondary);
 }
 .zrcpt-w-inv-flag-line { line-height: 1.45; }
 .zrcpt-w-inv-flag a {
-  color: var(--zrcpt-accent, #60a5fa);
+  color: inherit; font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-/* v3.9.2 — the Redo button is COMPACT now: auto width, 40px tall, quieter
-   outline style. (The v3.8.0 full-width orange bar read as aggressive.) */
+/* "Redo receipt": a quiet outline. */
 .zrcpt-w-inv-flag-row {
   display: flex;
   align-items: center;
@@ -2622,10 +2457,10 @@ body.zrcpt-w-modal-open {
   min-height: 40px;
   padding: 8px 14px;
   background: transparent;
-  color: #E8A23D;
+  color: var(--sys-tint-warning-fg, #92400E);
   font-size: 0.82rem;
   font-weight: 700;
-  border: 1.5px solid #B45309;
+  border: 1.5px solid currentColor;
   border-radius: 10px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s, transform 0.1s;
@@ -2638,11 +2473,11 @@ body.zrcpt-w-modal-open {
 .zrcpt-w-inv-override-why {
   font-size: 0.75rem;
   line-height: 1.4;
-  color: var(--zrcpt-text-muted, #94a3b8);
+  color: var(--zrcpt-text-secondary);
   flex: 1 1 180px;
   min-width: 150px;
 }
-.zrcpt-w-inv-override-why strong { color: var(--zrcpt-text-secondary, #cbd5e1); }
+.zrcpt-w-inv-override-why strong { color: var(--zrcpt-text-secondary); }
 
 /* Armed REDO state (after tapping the button). */
 .zrcpt-w-inv-redo {
@@ -2671,7 +2506,7 @@ body.zrcpt-w-modal-open {
   align-self: flex-start;
   padding: 4px 10px;
   border-radius: 999px;
-  background: #D97706;
+  background: #B45309;
   color: #fff;
   font-size: 0.74rem;
   font-weight: 700;
@@ -2681,10 +2516,10 @@ body.zrcpt-w-modal-open {
 .zrcpt-w-inv-redo-note {
   font-size: 0.78rem;
   line-height: 1.5;
-  color: var(--zrcpt-text-secondary, #cbd5e1);
+  color: var(--zrcpt-text-secondary);
 }
 .zrcpt-w-inv-redo-note a {
-  color: var(--zrcpt-accent, #60a5fa);
+  color: inherit; font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -2693,20 +2528,20 @@ body.zrcpt-w-modal-open {
   min-height: 34px;
   padding: 6px 12px;
   background: transparent;
-  color: var(--zrcpt-text-secondary, #cbd5e1);
+  color: var(--zrcpt-text-secondary);
   font-size: 0.8rem;
   font-weight: 600;
-  border: 1px solid var(--zrcpt-border, rgba(255,255,255,0.2));
+  border: 1px solid var(--zrcpt-border);
   border-radius: 8px;
   cursor: pointer;
 }
-.zrcpt-w-inv-redo-undo:hover { border-color: var(--zrcpt-text-secondary, #cbd5e1); }
+.zrcpt-w-inv-redo-undo:hover { border-color: var(--zrcpt-text-secondary); }
 
 /* Non-invoice (estimate) info cards: clearly not interactive. */
 .zrcpt-w-noninv { opacity: 0.6; cursor: default; }
 .zrcpt-w-noninv-reason {
   font-size: 0.75rem;
-  color: var(--zrcpt-text-muted, #94a3b8);
+  color: var(--zrcpt-text-secondary);
   margin-top: 2px;
 }
 
@@ -2722,19 +2557,18 @@ body.zrcpt-w-modal-open {
   border-radius: 4px;
   font-size: 0.8rem;
   line-height: 1.5;
-  color: var(--zrcpt-text-secondary, #cbd5e1);
+  color: var(--zrcpt-text-secondary);
 }
 .zrcpt-w-redo-note .zrcpt-w-inv-redo-chip { margin-bottom: 2px; }
-.zrcpt-w-redo-note a { color: var(--zrcpt-accent, #60a5fa); text-decoration: underline; }
+.zrcpt-w-redo-note a { color: inherit; font-weight: 600; text-decoration: underline; }
 
 /* Redo styling for the Generate button. */
 .zrcpt-w-btn-redo { background: #B45309 !important; }
 .zrcpt-w-btn-redo:hover:not(:disabled) { background: #92400E !important; }
 
 /* ════════════════════════════════════════════════════════════════════════
-   v3.8.0 — BATCH REVIEW at selection: big photos, obvious toggles, drag
-   order, and a full-screen viewer. Mobile-first: two-up portrait so each
-   photo is as large as the screen allows without losing the grid.
+   THE OPEN SET: large photos, two in a row on a phone, to leave out, put in
+   order, or see full screen.
    ════════════════════════════════════════════════════════════════════════ */
 
 /* Inactive set cards: hint that they open. */
@@ -2745,7 +2579,7 @@ body.zrcpt-w-modal-open {
 }
 .zrcpt-w-sess-open-hint::after { content: ' ›'; }
 
-/* The ACTIVE set's large review grid. */
+/* Its photos. */
 .zrcpt-w-sess-photos-lg {
   display: grid;
   grid-template-columns: repeat(2, 1fr);   /* mobile-first: 2-up portrait */
@@ -2767,7 +2601,7 @@ body.zrcpt-w-modal-open {
 }
 .zrcpt-w-ph-lg img { pointer-events: none; }
 
-/* Order number chip (top-left) — makes the drag order legible. */
+/* The photo's number in the order. */
 .zrcpt-w-ph-num {
   position: absolute;
   top: 6px;
@@ -2785,13 +2619,13 @@ body.zrcpt-w-modal-open {
   font-weight: 700;
 }
 
-/* The include/leave-out toggle: a REAL 34px button, top-right. */
+/* The button that leaves a photo out: 34px. */
 .zrcpt-w-ph-toggle {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 34px;
   height: 34px;
+  aspect-ratio: 1; /* round, also where the theme makes every button taller for a thumb */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2812,7 +2646,7 @@ body.zrcpt-w-modal-open {
 .zrcpt-w-ph-toggle:active { transform: scale(0.92); }
 .zrcpt-w-ph-toggle-off { background: rgba(100, 116, 139, 0.85); }
 
-/* Excluded state: dimmed + labelled, but keeps its place in the order. */
+/* Left out: dimmed, with a word, in its place. */
 .zrcpt-w-ph-lg.zrcpt-w-ph-off img { opacity: 0.3; }
 .zrcpt-w-ph-offlabel {
   position: absolute;
@@ -2825,18 +2659,20 @@ body.zrcpt-w-modal-open {
   color: #fff;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
   pointer-events: none;
 }
 
-/* Drag states — same orange edge language as the Review & Approve preview. */
+/* While a photo is dragged: a bar where it will go. */
 .zrcpt-w-ph-dragging {
   opacity: 0.45;
   transform: scale(0.96);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   z-index: 3;
 }
-.zrcpt-w-drop-before { box-shadow: -4px 0 0 0 #e87722 !important; }
-.zrcpt-w-drop-after  { box-shadow:  4px 0 0 0 #e87722 !important; }
+.zrcpt-w-drop-before { box-shadow: -4px 0 0 0 var(--sys-brand, #5150D6) !important; }
+.zrcpt-w-drop-after  { box-shadow:  4px 0 0 0 var(--sys-brand, #5150D6) !important; }
 
 /* Broken-photo placeholder cell. */
 .zrcpt-w-ph-broken { background: var(--sys-bg-alt, #F1F5F9); }
@@ -2887,7 +2723,7 @@ body.zrcpt-w-modal-open {
   user-select: none;
   -webkit-user-select: none;
 }
-/* v3.9.2 — the close control must be unmissable: solid white circle, dark ✕. */
+/* Close: a white circle, a dark ✕. */
 .zrcpt-w-lb-close {
   position: absolute;
   top: max(10px, env(safe-area-inset-top));
@@ -2962,7 +2798,7 @@ body.zrcpt-w-modal-open {
 }
 .zrcpt-w-lb-toggle-off { background: rgba(100, 116, 139, 0.9); }
 
-/* ── Success view: the "what happens next" truth block ── */
+/* ── After a receipt is made: what comes next ── */
 .zrcpt-w-res-next {
   display: flex;
   flex-direction: column;
@@ -2982,13 +2818,12 @@ body.zrcpt-w-modal-open {
 
 /* ── History: the "Redone" badge ── */
 .zrcpt-w-badge-redone {
-  background: #D97706;
+  background: #B45309;
   color: #FFF7ED;
 }
 
 /* ════════════════════════════════════════════════════════════════════════
-   v3.8.1 — collapsed set picker: once a set is chosen, the other collections
-   tuck behind this one row so Generate is right below the chosen photos.
+   With a set open, the others are folded behind this row.
    ════════════════════════════════════════════════════════════════════════ */
 .zrcpt-w-sess-expand {
   display: flex;
@@ -3018,7 +2853,7 @@ body.zrcpt-w-modal-open {
 }
 
 /* ════════════════════════════════════════════════════════════════════════
-   v3.9.0 — deletion controls in the History list.
+   Deletion controls in the History list.
    ════════════════════════════════════════════════════════════════════════ */
 
 /* Badge: a deletion request is pending on this receipt. */
@@ -3075,10 +2910,10 @@ body.zrcpt-w-modal-open {
   -webkit-tap-highlight-color: transparent;
   transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
-.zrcpt-w-item-actions .zrcpt-w-item-del { color: #B32D2E; border-color: rgba(179, 45, 46, 0.5); background: transparent; }
-.zrcpt-w-item-actions .zrcpt-w-item-del:hover:not(:disabled) { background: rgba(179, 45, 46, 0.08); border-color: #B32D2E; color: #B32D2E; }
+.zrcpt-w-item-actions .zrcpt-w-item-del { color: var(--sys-tint-error-fg, #991B1B); border-color: currentColor; background: transparent; }
+.zrcpt-w-item-actions .zrcpt-w-item-del:hover:not(:disabled) { background: var(--sys-tint-error-bg, #FEE2E2); }
 .zrcpt-w-item-actions .zrcpt-w-item-reqdel { color: var(--sys-text-sec, #475569); background: transparent; }
-.zrcpt-w-item-actions .zrcpt-w-item-reqdel:hover:not(:disabled) { border-color: #B32D2E; color: #B32D2E; background: transparent; }
+.zrcpt-w-item-actions .zrcpt-w-item-reqdel:hover:not(:disabled) { border-color: currentColor; color: var(--sys-tint-error-fg, #991B1B); background: var(--sys-tint-error-bg, #FEE2E2); }
 .zrcpt-w-item-actions .zrcpt-w-item-del:disabled,
 .zrcpt-w-item-actions .zrcpt-w-item-reqdel:disabled { opacity: 0.6; cursor: default; }
 
@@ -3146,7 +2981,7 @@ body.zrcpt-w-modal-open {
   line-height: 1.45;
   color: var(--sys-text-sec, #475569);
 }
-.zrcpt-w-item-note-err { color: #B32D2E; font-weight: 600; }
+.zrcpt-w-item-note-err { color: var(--sys-tint-error-fg, #991B1B); font-weight: 600; }
 
 /* Stack the actions column so the secondary delete button sits under the
    primary action, keeping rows tidy on phones. */
@@ -3167,12 +3002,12 @@ body.zrcpt-w-modal-open {
 }
 .zrcpt-w-sess-cb:disabled { cursor: not-allowed; opacity: .5; }
 
-/* An included set gets the same brand emphasis the old active radio implied. */
+/* A set that goes on the receipt. */
 .zrcpt-w-sess-included {
   border-color: var(--sys-brand, #5150D6);
 }
 
-/* A blocked (off-site) or fully-used set is dimmed and non-combinable. */
+/* A set that cannot go on it. */
 .zrcpt-w-sess-blocked-card {
   opacity: .62;
   background: var(--sys-bg-alt, #F1F5F9);
@@ -3183,4 +3018,213 @@ body.zrcpt-w-modal-open {
   font-size: 12px;
   line-height: 1.35;
   color: var(--sys-text-muted, #64748B);
+}
+
+/* ── What to check before approving; the invoice itself instead of a lookup ── */
+.zrcpt-w-res-warn { font-weight: var(--sys-font-wt-sb, 600); }
+.zrcpt-w-upload-instead {
+  display: block;
+  min-height: 44px;
+  margin: 4px 0 0;
+  color: var(--sys-brand, #5150D6);
+}
+
+/* ── Test receipts (test-receipts.js): the form of an account in Privacy View, and its administrator's list ── */
+.zrcpt-w-pv-project {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 var(--ref-space-2, 8px);
+  padding: var(--ref-space-3, 12px);
+  text-align: left;
+  font: inherit;
+  color: var(--sys-text, #0F172A);
+  background: var(--sys-surface, #FFFFFF);
+  border: 1px solid var(--sys-border, #E2E8F0);
+  border-radius: var(--ref-radius-md, 12px);
+  cursor: pointer;
+}
+.zrcpt-w-pv-project strong { margin: 0 6px; }
+.zrcpt-w-pv .zrcpt-w-muted { font-style: normal; }
+.zrcpt-w-pv .zrcpt-w-badge { margin-left: 0; }
+.zrcpt-w-pv-back { min-height: 44px; }
+.zrcpt-w-pv-project:hover,
+.zrcpt-w-pv-photo:hover { border-color: var(--sys-brand, #5150D6); }
+.zrcpt-w-pv-project:focus-visible,
+.zrcpt-w-pv-photo:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zrcpt-w-pv-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ref-space-2, 8px);
+  margin: var(--ref-space-2, 8px) 0 var(--ref-space-3, 12px);
+}
+.zrcpt-w-pv-photo {
+  display: flex;
+  flex-direction: column;
+  width: 84px;
+  min-height: 92px;
+  padding: 0;
+  overflow: hidden;
+  font: inherit;
+  color: var(--sys-text-sec, #475569);
+  background: var(--sys-bg-alt, #F1F5F9);
+  border: 1px solid var(--sys-border, #E2E8F0);
+  border-radius: var(--ref-radius-sm, 8px);
+  cursor: pointer;
+}
+.zrcpt-w-pv-photo img,
+.zrcpt-w-pv-num { display: block; width: 100%; height: 66px; object-fit: cover; line-height: 66px; text-align: center; }
+.zrcpt-w-pv-photo .zrcpt-w-muted { font-size: var(--ref-font-xs, 11px); line-height: 1.8; text-align: center; }
+.zrcpt-w-pv-out { opacity: 0.35; border-style: dashed; }
+.zrcpt-w-pv .zrcpt-w-label { display: block; margin-top: var(--ref-space-3, 12px); }
+.zrcpt-w-pv #zrcpt-w-pv-go { margin-top: var(--ref-space-4, 16px); }
+.zrcpt-w-pv-admin { margin-top: var(--ref-space-3, 12px); border-top: 1px solid var(--sys-border, #E2E8F0); }
+/* a test receipt's row says what it is in full: its badges and its reason wrap instead of being cut */
+.zrcpt-w-pv-row .zrcpt-w-item-title,
+.zrcpt-w-pv-row .zrcpt-w-item-meta { white-space: normal; overflow: visible; line-height: 1.6; }
+
+/* ── "Which house?": the question under a photo set, one button per house ── */
+.zrcpt-wh {
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--sys-tint-warning-bg, #FFFBEB);
+  color: var(--sys-tint-warning-fg, #78350F);
+  border-left: 3px solid currentColor;
+  border-radius: 8px;
+  font-size: var(--ref-font-sm, 13px);
+  line-height: 1.45;
+  cursor: default;
+}
+.zrcpt-wh-note {
+  background: var(--sys-tint-neutral-bg, #E2E8F0);
+  color: var(--sys-tint-neutral-fg, #334155);
+}
+.zrcpt-wh-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.zrcpt-wh-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  color: var(--sys-text, #0F172A);
+  background: var(--sys-surface, #FFFFFF);
+  border: 1px solid var(--sys-border-strong, #CBD5E1);
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.zrcpt-wh-btn:hover { border-color: var(--sys-brand, #5150D6); }
+.zrcpt-wh-btn:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zrcpt-wh-btn:disabled { opacity: 0.6; cursor: default; }
+.zrcpt-wh label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+
+/* ── What the lookup found: one customer's invoices under the name, and the receipts on file ── */
+.zrcpt-w-lookup-customer {
+  margin: 14px 0 6px;
+  font-weight: 700;
+  color: var(--sys-text, #0F172A);
+}
+.zrcpt-w-onfile {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  background: var(--sys-tint-neutral-bg, #E2E8F0);
+  color: var(--sys-tint-neutral-fg, #334155);
+  border-radius: 8px;
+  line-height: 1.45;
+}
+.zrcpt-w-onfile-many { background: var(--sys-tint-warning-bg, #FFFBEB); color: var(--sys-tint-warning-fg, #78350F); }
+.zrcpt-w-onfile-head { font-weight: 700; }
+.zrcpt-w-onfile-warn { margin-top: 4px; }
+.zrcpt-w-onfile-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 6px; }
+.zrcpt-w-onfile-row > span { min-width: 0; overflow-wrap: anywhere; }
+.zrcpt-w-onfile-row a { flex: none; padding: 6px 0; color: inherit; font-weight: 600; text-decoration: underline; }
+.zrcpt-w-onfile .zrcpt-w-muted { color: inherit; }
+
+/* ── A set of photos: who took it, and its place on the receipt ── */
+.zrcpt-w-sess-by { display: block; color: var(--sys-text-sec, #475569); }
+.zrcpt-w-sess-order { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; color: var(--sys-text-sec, #475569); }
+.zrcpt-w-sess-move {
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--sys-text, #0F172A);
+  background: var(--sys-surface, #FFFFFF);
+  border: 1px solid var(--sys-border-strong, #CBD5E1);
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.zrcpt-w-sess-move:hover { border-color: var(--sys-brand, #5150D6); }
+.zrcpt-w-sess-move:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zrcpt-w-sess-move:disabled { opacity: 0.5; cursor: default; }
+
+/* ── "Which house?": the photos an answer is about, the houses, and the list of photos to sort (houses.js) ── */
+.zrcpt-wh-pics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.zrcpt-wh-pic { padding: 0; width: 64px; height: 64px; border: 3px solid var(--sys-brand, #5150D6); border-radius: 10px; background: var(--sys-bg-alt, #F1F5F9); overflow: hidden; cursor: pointer; }
+.zrcpt-wh-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.zrcpt-wh-pic[aria-pressed="false"] { border-color: var(--sys-border-strong, #CBD5E1); }
+.zrcpt-wh-pic[aria-pressed="false"] img { opacity: 0.35; }
+.zrcpt-wh-pic:focus-visible,
+.zrcpt-w-sort-head:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zrcpt-wh-btn span { display: block; }
+.zrcpt-wh-btn small { display: block; margin-top: 2px; font-weight: 400; color: var(--sys-text-sec, #475569); }
+.zrcpt-wh-err:empty { display: none; }
+.zrcpt-wh-err { margin: 8px 0 0; font-weight: 700; }
+.zrcpt-w-sort-head { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 44px; padding: 10px 12px; text-align: left; font: inherit; color: var(--sys-text, #0F172A); background: var(--sys-surface, #FFFFFF); border: 1px solid var(--sys-border-strong, #CBD5E1); border-radius: 10px; cursor: pointer; }
+.zrcpt-w-sort-head span { font-size: var(--ref-font-xs, 13px); color: var(--sys-text-sec, #475569); }
+.zrcpt-wh p { margin: 8px 0 0; }
+.zrcpt-w-sort-set { margin-top: 12px; }
+
+/* ── Photos of how it looked before the work (before.js) ── */
+.zrcpt-w-before { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--sys-border, #E2E8F0); }
+.zrcpt-w-before-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.zrcpt-w-before-set {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  color: var(--sys-text, #0F172A);
+  background: var(--sys-surface, #FFFFFF);
+  border: 1px solid var(--sys-border-strong, #CBD5E1);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.zrcpt-w-before-set[aria-pressed="true"] { border-color: var(--sys-brand, #5150D6); box-shadow: inset 0 0 0 1px var(--sys-brand, #5150D6); }
+.zrcpt-w-before-set:focus-visible,
+.zrcpt-w-to-b:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zrcpt-w-before-mark { flex: 0 0 24px; height: 24px; line-height: 24px; text-align: center; font-weight: 700; border-radius: 50%; background: var(--sys-bg-alt, #F1F5F9); }
+.zrcpt-w-before-set[aria-pressed="true"] .zrcpt-w-before-mark { color: var(--sys-text-brand, #FFFFFF); background: var(--sys-brand, #5150D6); }
+.zrcpt-w-before-what { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.zrcpt-w-before-what > span { color: var(--sys-text-sec, #475569); }
+.zrcpt-w-before-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.zrcpt-w-before-strip img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
+.zrcpt-w-before-grid { margin-top: 12px; }
+.zrcpt-w-before-sum { margin: 10px 0 0; font-weight: 600; color: var(--sys-text, #0F172A); }
+
+/* After, Before, Out: along the foot of a photo, and in the viewer. */
+.zrcpt-w-to { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--sys-surface, #FFFFFF); border: 1px solid var(--sys-border-strong, #CBD5E1); }
+.zrcpt-w-ph .zrcpt-w-to { position: absolute; left: 4px; right: 4px; bottom: 4px; }
+.zrcpt-w-to-b { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 0 2px; font: inherit; font-size: 12px; font-weight: 700; color: var(--sys-text, #0F172A); background: transparent; border: 0; border-radius: 8px; cursor: pointer; }
+.zrcpt-w-to-b[aria-pressed="true"] { color: var(--sys-text-brand, #FFFFFF); background: var(--sys-brand, #5150D6); }
+.zrcpt-w-to-out[aria-pressed="true"] { color: var(--sys-surface, #FFFFFF); background: var(--sys-text-sec, #475569); }
+#zrcpt-w-lb-to .zrcpt-w-to { min-width: 230px; }
+
+/* ── The browser's own calendar button, light on a dark page ── */
+[data-theme="dark"] .zrcpt-w-input { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .zrcpt-w-input { color-scheme: dark; }
+}
+
+/* ── Phones: a row of History says all of what it is, with its buttons side by side under it ── */
+@media (max-width: 480px) {
+  .zrcpt-w-item { flex-wrap: wrap; align-items: flex-start; }
+  .zrcpt-w-item-title,
+  .zrcpt-w-item-meta { white-space: normal; }
+  .zrcpt-w-item-title .zrcpt-w-badge { margin-left: 0; }
+  .zrcpt-w-item-actions { flex: 1 0 100%; flex-flow: row wrap; }
+  .zrcpt-w-item-actions button { flex: 1 1 auto; justify-content: center; }
 }

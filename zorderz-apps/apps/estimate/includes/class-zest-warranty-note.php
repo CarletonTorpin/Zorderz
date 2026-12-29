@@ -24,16 +24,20 @@ final class ZEST_Warranty_Note {
 		return function_exists( 'apply_filters' ) ? (bool) apply_filters( 'zest_warranty_note', true ) : true;
 	}
 
+	/** A family's warranty page (https), or '' when its pack names none. */
+	public static function url_for( string $family ): string {
+		$f   = class_exists( 'ZDZ_Price_Book' ) ? ZDZ_Price_Book::family( $family ) : null; // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- ZDZ_Price_Book::family() is a method, not the removed fam extension
+		$url = is_array( $f ) ? trim( (string) ( $f['warranty_url'] ?? ( $f['match']['warranty_url'] ?? '' ) ) ) : '';
+		return preg_match( '#^https://[A-Za-z0-9.\-]+/[A-Za-z0-9/_\-.%]*$#', $url ) ? $url : '';
+	}
+
 	/** The warranty line for one family, or '' when its pack names no warranty page. */
 	public static function line_for( string $family ): string {
-		if ( ! class_exists( 'ZDZ_Price_Book' ) ) {
+		$url = self::url_for( $family );
+		if ( '' === $url ) {
 			return '';
 		}
-		$f   = ZDZ_Price_Book::family( $family ); // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- ZDZ_Price_Book::family() is a method, not the removed fam extension
-		$url = is_array( $f ) ? trim( (string) ( $f['warranty_url'] ?? ( $f['match']['warranty_url'] ?? '' ) ) ) : '';
-		if ( ! preg_match( '#^https://[A-Za-z0-9.\-]+/[A-Za-z0-9/_\-.%]*$#', $url ) ) {
-			return '';
-		}
+		$f     = ZDZ_Price_Book::family( $family ); // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- ZDZ_Price_Book::family() is a method, not the removed fam extension
 		$words = is_array( $f ) ? trim( (string) ( $f['warranty_line'] ?? ( $f['match']['warranty_line'] ?? '' ) ) ) : '';
 		if ( '' !== $words && false !== strpos( $words, '{url}' ) ) {
 			return str_replace( '{url}', $url, $words );

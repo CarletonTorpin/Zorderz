@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_PDF_Paper - the agreement, the change order and the signature page in the card layout. [CORE]
+ * ZAGR_PDF_Paper - the agreement, the change order and the signature page in the card layout.
  *
  * For a template whose manifest says "layout": "paper", drawn with ZAGR_PDF in its paper mode, in the PDF's own
  * Helvetica (nothing embedded but the logo, one small JPEG shared by every page), in the business's brand colours (the
@@ -136,8 +136,8 @@ class ZAGR_PDF_Paper {
 		ob_start();
 		imagejpeg( $out, null, 88 );
 		$jpg = (string) ob_get_clean();
-		imagedestroy( $im );
-		imagedestroy( $out );
+		unset( $im );
+		unset( $out );
 		return $jpg;
 	}
 
@@ -145,7 +145,7 @@ class ZAGR_PDF_Paper {
 		return new ZAGR_PDF( (string) ( $opts['title'] ?? '' ), (string) ( $opts['footer'] ?? '' ), array( 'logo' => self::logo(), 'running' => $running ) );
 	}
 
-	/** The agreement. $render from ZAGR_Document::agreement(); $opts: title, footer, preview, test, sign (as 1.0's). */
+	/** The agreement. $render from ZAGR_Document::agreement(); $opts: title, footer, preview, test, sign (as the classic layout's). */
 	public static function agreement( array $render, array $opts ): string {
 		$pdf  = self::pdf( $opts, ZAGR_Strings::t( 'band_title' ) );
 		$sign = $opts['sign'] ?? null;
@@ -488,7 +488,7 @@ class ZAGR_PDF_Paper {
 		return $out;
 	}
 
-	/** Inline runs: text, <strong> bold, <br> a line break (as 1.0's renderer). */
+	/** Inline runs: text, <strong> bold, <br> a line break (as the classic layout's). */
 	private static function inline( DOMNode $node, string $face ): array {
 		$out = array();
 		foreach ( $node->childNodes as $c ) {
@@ -970,7 +970,7 @@ class ZAGR_PDF_Paper {
 	/* ---------------------------------------------------------------- the signature page */
 
 	/**
-	 * The last page (as 1.0's ZAGR_PDF_Render::signature_page(), in this layout, every word at 10 points or more): both
+	 * The last page (as ZAGR_PDF_Render::signature_page(), in this layout, every word at 10 points or more): both
 	 * signatures, the business's, the record of the signing and its steps. $s as the classic layout's, with one_name (true when
 	 * the record says one typed name was applied to both).
 	 */

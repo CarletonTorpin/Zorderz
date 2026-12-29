@@ -16,10 +16,13 @@
 .zest-fu-card > .zest-row:focus-visible { outline: 2px solid var(--sys-brand, Highlight); outline-offset: -2px; }
 .zest-fu-strip { margin: 0; padding: 6px 12px 4px; border-top: 1px solid var(--sys-border, GrayText); font-size: .9rem; line-height: 1.4; color: var(--sys-text, CanvasText); }
 .zest-fu-strip:empty { display: none; }
-.zest-fu-declined { margin-top: 4px; }
-.zest-fu-declined > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; color: var(--sys-text-sec, GrayText); }
-.zest-fu-declined[open] > summary { margin-bottom: 8px; }
-.zest-fu-declined .zest-fu-card { margin-bottom: 8px; }
+.zest-fu-declined, .zest-fu-resting, .zest-fu-apart, .zest-fu-tests { margin-top: 4px; }
+.zest-fu-declined > summary, .zest-fu-resting > summary, .zest-fu-apart > summary, .zest-fu-tests > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; color: var(--sys-text-sec, GrayText); }
+.zest-fu-declined[open] > summary, .zest-fu-resting[open] > summary, .zest-fu-apart[open] > summary, .zest-fu-tests[open] > summary { margin-bottom: 8px; }
+.zest-fu-declined .zest-fu-card, .zest-fu-resting .zest-fu-card, .zest-fu-apart .zest-fu-card, .zest-fu-tests .zest-row { margin-bottom: 8px; }
+/* Where the estimate stands. One that is due has a bar and bold words, so it reads the same without color. */
+.zest-fu-clock { margin: 0 0 4px; padding-left: 8px; border-left: 3px solid transparent; overflow-wrap: anywhere; color: var(--sys-text-muted, GrayText); }
+.zest-fu-clock.is-due { border-left-color: var(--sys-tint-warning-fg, CanvasText); color: inherit; font-weight: 600; }
 .zest-fu-est { font-weight: 700; overflow-wrap: anywhere; }
 .zest-fu-est span { font-weight: 400; }
 .zest-fu-undone { color: var(--sys-text-muted, GrayText); }

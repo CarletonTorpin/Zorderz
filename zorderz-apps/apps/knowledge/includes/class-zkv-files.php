@@ -12,7 +12,7 @@
  *   apply_filters( 'zdz_vault_outside_link',   null, int $doc_id, int $uid, array $args )  → array | WP_Error
  *
  * Finding by words runs here, in the database (title and the person's Context), so a Private document's title is
- * matched on the site and never handed to an AI service to choose from.
+ * matched on the site and never handed to an Ai service to choose from.
  */
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
@@ -70,7 +70,7 @@ class ZKV_Files {
 	}
 
 	/**
-	 * Documents this person may open whose title or Context match $words (no AI involved), best first. Each:
+	 * Documents this person may open whose title or Context match $words (no Ai involved), best first. Each:
 	 * {id, title, name, mime, size, is_private}. Transcripts are never offered.
 	 */
 	public static function find( $words, $uid, $limit = 5 ) {
@@ -133,7 +133,7 @@ class ZKV_Files {
 		$uid = (int) $uid;
 		if ( $uid <= 0 || ! function_exists( 'zkv_user_has_access' ) || ! zkv_user_has_access( $uid ) ) { return null; }
 		$vis = class_exists( 'ZKV_ACL' ) ? ZKV_ACL::sql_where_view( $uid, 'd' ) : " AND d.visibility = 'all_employees'";
-		// Phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $vis is the Vault's own fixed fragment.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $vis is the Vault's own fixed fragment.
 		$doc = $wpdb->get_row( $wpdb->prepare( "SELECT d.* FROM {$wpdb->prefix}zkv_documents d WHERE d.id = %d {$vis}", (int) $doc_id ), ARRAY_A );
 		if ( ! $doc || 'transcript_private' === (string) $doc['visibility'] ) { return null; }
 		return $doc;

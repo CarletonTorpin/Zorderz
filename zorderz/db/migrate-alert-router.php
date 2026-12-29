@@ -1,9 +1,8 @@
 <?php
 /**
- * Zorderz Theme — Alert Router Database Migration
+ * Zorderz: the table of in-app alerts, {prefix}zdz_notifications (ZDZ_Alert_Router, the bell)
  *
- * Creates the wp_zdz_notifications table for in-app alert delivery.
- * Cached via option so it only runs ONCE, not on every request.
+ * Made once; the option zdz_notifications_schema says it is there. A failed create is tried again on the next request.
  *
  * @package Zorderz
  */
@@ -13,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 function zdz_theme_migrate_alert_router() {
-	// Quick exit: if schema version is current, skip entirely (no DB queries)
+	// Up to date: leave after one option read.
 	if ( get_option( 'zdz_notifications_schema', 0 ) >= 1 ) {
 		return;
 	}
@@ -46,16 +45,13 @@ function zdz_theme_migrate_alert_router() {
 		);
 		if ( $wpdb->last_error ) {
 			error_log( 'Zorderz: FAILED to create zdz_notifications: ' . $wpdb->last_error );
-			return; // Don't set the flag — retry next time
+			return; // no flag, so the next request tries again
 		}
 	}
 
-	// Mark schema as complete — never run again
 	update_option( 'zdz_notifications_schema', 1, true );
-	error_log( 'Zorderz: zdz_notifications schema v1 complete.' );
 }
 
 add_action( 'admin_init', 'zdz_theme_migrate_alert_router' );
 add_action( 'after_switch_theme', 'zdz_theme_migrate_alert_router' );
-// Runs on init ONCE — the option check exits immediately on subsequent requests
 add_action( 'init', 'zdz_theme_migrate_alert_router' );

@@ -55,7 +55,7 @@ class ZSM_DB {
 		//   findings.severity critical | high | medium | low | info
 		//   findings.status   open | acknowledged | resolved
 		dbDelta( "CREATE TABLE {$vulns} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			advisory_id VARCHAR(191) NOT NULL,
 			comp_type VARCHAR(20) NOT NULL,
 			slug VARCHAR(191) NOT NULL,
@@ -78,7 +78,7 @@ class ZSM_DB {
 		) {$charset};" );
 
 		dbDelta( "CREATE TABLE {$findings} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			finding_key CHAR(40) NOT NULL,
 			kind VARCHAR(20) NOT NULL,
 			plane VARCHAR(12) NOT NULL,
@@ -103,7 +103,7 @@ class ZSM_DB {
 		) {$charset};" );
 
 		dbDelta( "CREATE TABLE {$aliases} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			local_slug VARCHAR(191) NOT NULL,
 			feed_slug VARCHAR(191) NOT NULL,
 			PRIMARY KEY  (id),

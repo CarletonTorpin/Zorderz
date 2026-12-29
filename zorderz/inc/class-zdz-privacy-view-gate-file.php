@@ -17,11 +17,10 @@
  *   - where the folder cannot be written from here (or the site forbids file changes), says so and names the one file
  *     to copy by hand;
  *   - adds a Site Health test.
- * Without the file everything works as before: the theme's own gate, the same lists. The file only makes the same
+ * Without the file the theme's own gate checks the same lists. The file only makes the same
  * gate run earlier.
  *
  * @package Zorderz
- * @since   2.1.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

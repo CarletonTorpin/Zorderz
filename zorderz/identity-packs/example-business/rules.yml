@@ -6,7 +6,7 @@
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
 
 notifications:
   # Phone notifications that arrive in these hours wait until they end. Each
@@ -42,3 +42,9 @@ security_monitor:
   # ("closed" lowers how serious flaws that need a login are reported, so it
   # is chosen on Zorderz → Security Monitor, not in a pack.)
   public_registration: follow
+
+lessons:
+  # Where a person's own training page may be, besides this site and the
+  # business's own domains (profile.yml). Pages must be https. Whose page is
+  # where is set on Zorderz → Lessons pages, not in a pack.
+  allowed_hosts: [videos.example.com]

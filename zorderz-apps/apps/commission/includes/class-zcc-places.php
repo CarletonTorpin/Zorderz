@@ -2,23 +2,22 @@
 /**
  * ZCC_Places — the places a business works in, so a place name is never read as a product.
  *
- * A billing line often names the job's town ("Exampleton - (AB) repair") and some product names
- * are also town names. Read naively, the town becomes the product and the job carries that
- * product's cost. So before a line is classified, place names are taken out of its text:
+ * A billing line can name the job's town ("Exampleton (AB) repair"). So that a town is never
+ * costed as an item, place names are taken out of a line's text before it is classified:
  *
  *   - a place of two or more words is always removed (its words are a place, whatever they are);
  *   - a one-word place is removed where a place sits — right after a location label
  *     ("Location —", "Location:"), or right before an attribution code ("- (AB)", "(AB)") — or
- *     when nothing else on the line says it is a product: no size ("36 x 80") and none of the
+ *     when nothing else on the line says it is a product: no size ("12 x 24") and none of the
  *     business's product-context words;
  *   - the billing ITEM name is never changed: an item named after a place-like product is that
  *     product.
  *
  * The list is the business's service area: option `zcc_places` (a list of names), the
  * multi-word places ZDZ_Private already knows, and the `zcc_places` filter. Product-context
- * words come from option `zcc_product_context_words` and the filter of the same name. Core
- * ships both empty, so this is a no-op until a business fills them (an Identity Pack's
- * territories or rules file, or the settings screen).
+ * words come from option `zcc_product_context_words` and the filter of the same name. Until
+ * a business fills them (ZCC_Reading: the settings screen or an Identity Pack) nothing is
+ * taken out.
  *
  * Pure string work: no I/O beyond reading the two lists, no model.
  *
@@ -93,17 +92,6 @@ class ZCC_Places {
 		return trim( (string) preg_replace( '/\s+/', ' ', $s ) );
 	}
 
-	/** Does this text name any of the business's places? */
-	public static function mentions_place( string $text ): bool {
-		$lower = strtolower( $text );
-		foreach ( self::places() as $p ) {
-			if ( preg_match( self::word_re( $p ), $lower ) ) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	/** Does the line say it is a product: a size, or one of the business's context words? */
 	public static function has_product_context( string $lower ): bool {
 		if ( preg_match( '/\d\s*(?:"|in\b|inch\w*|\')?\s*(?:x|×|by)\s*\d/u', $lower ) ) {
@@ -119,9 +107,9 @@ class ZCC_Places {
 
 	/**
 	 * The text with place names taken out by the rules above. Case is kept for everything
-	 * else (a later coder finds names and addresses by their capitals).
+	 * else (a later coder finds names and addresses by their capitals). $keep: names, as norm() gives them, that stay.
 	 */
-	public static function neutralize( string $text ): string {
+	public static function neutralize( string $text, array $keep = [] ): string {
 		$places = self::places();
 		if ( ! $places || '' === trim( $text ) ) {
 			return $text;
@@ -129,6 +117,9 @@ class ZCC_Places {
 		$lower   = strtolower( $text );
 		$context = self::has_product_context( $lower );
 		foreach ( $places as $p ) {
+			if ( in_array( $p, $keep, true ) ) {
+				continue;   // a longer place that holds it was taken out before
+			}
 			$re = self::word_re( $p );
 			if ( false !== strpos( $p, ' ' ) ) {
 				$text = (string) preg_replace( $re, ' ', $text );

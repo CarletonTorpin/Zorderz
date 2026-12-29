@@ -101,8 +101,8 @@ class ZAW_Turns {
 			'ZDZ_Private'      => __( 'the platform\'s customer-detail coder', 'zorderz' ),
 			'ZDZ_Sealed'       => __( 'the platform\'s gate-code lock', 'zorderz' ),
 			'ZDZ_Capabilities' => __( 'the platform\'s capability registry', 'zorderz' ),
-			'ZDZ_LLM_Ledger'   => __( 'the platform\'s Ai ledger', 'zorderz' ),
-			'ZDZ_Core_LLM'     => __( 'the platform\'s Ai router', 'zorderz' ),
+			'ZDZ_LLM_Ledger'   => __( 'the ledger of the site\'s Ai', 'zorderz' ),
+			'ZDZ_Core_LLM'     => __( 'the site\'s Ai', 'zorderz' ),
 			'ZCH_Hub_Client'   => __( 'the Charts app (the sealed link to the hub)', 'zorderz' ),
 			'ZCH_Envelope'     => __( 'the Charts app (the sealed envelope)', 'zorderz' ),
 		);
@@ -112,7 +112,7 @@ class ZAW_Turns {
 			}
 		}
 		if ( ! method_exists( 'ZDZ_LLM_Ledger', 'reserve' ) ) {
-			return __( 'the platform\'s Ai spend holds', 'zorderz' );
+			return __( 'the spend holds of the site\'s Ai', 'zorderz' );
 		}
 		if ( ZAW_Hub::staging() ) {
 			return __( 'the live site (this is a staging copy)', 'zorderz' );
@@ -153,7 +153,7 @@ class ZAW_Turns {
 			return self::err( 'no_workspace', __( 'There is no Anthropic workspace ID in the Zorderz credentials, so nothing can be sent.', 'zorderz' ), 503 );
 		}
 		if ( null === self::plan() ) {
-			return self::err( 'no_model', __( 'The Ai router has no primary model with prices set, so nothing can be sent.', 'zorderz' ), 503 );
+			return self::err( 'no_model', __( 'The site\'s Ai has no primary model with prices set, so nothing can be sent. An administrator sets one (Zorderz → Ai usage).', 'zorderz' ), 503 );
 		}
 		$coder = ZDZ_Private::for( 'assistant' );
 		if ( ! is_object( $coder ) || ! method_exists( $coder, 'encode' ) || ! method_exists( $coder, 'from_reader' ) ) {
@@ -169,6 +169,21 @@ class ZAW_Turns {
 
 	/* ------------------------------------------------------------------ start */
 
+	/** A turn of this person that is still being answered; null when there is none. */
+	public static function busy( $uid ) {
+		global $wpdb;
+		$live = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . ZAW_DB::turns() . " WHERE user_id = %d AND state IN ('sending','queued','pulled','running','cancelling') AND created > %s", (int) $uid, gmdate( 'Y-m-d H:i:s', time() - self::LOST_S ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is ours
+		foreach ( is_array( $live ) ? $live : array() as $t ) {
+			// its page may have been closed and the answer be ready since: the hub is asked before the person is
+			$t = self::advance( $t );
+			if ( is_array( $t ) && ! in_array( $t['state'], self::FINAL, true ) ) {
+				// where it is, so the page can show it
+				return new WP_Error( 'busy', __( 'One turn at a time: wait for the answer, or stop it.', 'zorderz' ), array( 'status' => 409, 'conv' => (string) $t['conv_key'] ) );
+			}
+		}
+		return null;
+	}
+
 	public static function start( $uid, $text, $conv_key = '' ) {
 		global $wpdb;
 		$uid  = (int) $uid;
@@ -176,9 +191,9 @@ class ZAW_Turns {
 		if ( is_wp_error( $text ) ) {
 			return $text;
 		}
-		$live = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . ZAW_DB::turns() . " WHERE user_id = %d AND state IN ('sending','queued','pulled','running','cancelling') AND created > %s", $uid, gmdate( 'Y-m-d H:i:s', time() - self::LOST_S ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is ours
-		if ( (int) $live > 0 ) {
-			return self::err( 'busy', __( 'One turn at a time: wait for the answer, or stop it.', 'zorderz' ), 409 );
+		$busy = self::busy( $uid );
+		if ( $busy ) {
+			return $busy;
 		}
 		$conv = '' !== (string) $conv_key ? ZAW_DB::conv( (string) $conv_key ) : null;
 		if ( '' !== (string) $conv_key && ( ! $conv || (int) $conv['user_id'] !== $uid ) ) {

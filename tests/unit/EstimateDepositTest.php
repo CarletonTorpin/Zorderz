@@ -10,8 +10,6 @@
  *     asks; the app's own sentence; Fix rewrites only what it understands.
  *   - The payment schedule's deposit is the business's rule, never over the limit.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -161,6 +159,21 @@ final class EstimateDepositTest extends TestCase {
 		ZEST_Deposit_Limit::reset();
 		$this->state_limit();
 		$this->assertNotEmpty( ZEST_Deposit_Rule::blocking( ZEST_Deposit_Rule::find( 'Half when your widgets arrive.', 500000 ) ) );
+	}
+
+	public function test_a_share_of_the_things_sold_is_no_share_of_the_price(): void {
+		$this->state_limit();
+		$sure = static function ( string $t ): bool { return array() !== ZEST_Deposit_Rule::blocking( ZEST_Deposit_Rule::find( $t, 500000 ) ); };
+		foreach ( array( 'Half the units', 'half of the pieces are white, payment due on delivery' ) as $t ) {
+			$this->assertFalse( $sure( $t ), $t );
+		}
+		$this->assertSame( 0, preg_match( '/^(?:' . ZEST_Deposit_Limit::things() . ')$/', 'cabinets' ) );
+		$GLOBALS['zdz_test_options']['zest_deposit_product_words'] = array( 'cabinet' );
+		ZEST_Deposit_Limit::reset();
+		$this->state_limit();
+		$this->assertSame( 1, preg_match( '/^(?:' . ZEST_Deposit_Limit::things() . ')$/', 'cabinets' ) );
+		$this->assertTrue( $sure( '50% deposit for the cabinets' ), 'an ask stays one' );
+		$this->assertTrue( $sure( 'Payment split 50/50' ), 'and so does a split of the payment' );
 	}
 
 	public function test_refusal_words_name_the_limit_not_a_place(): void {

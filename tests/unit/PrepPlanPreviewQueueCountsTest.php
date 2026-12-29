@@ -2,7 +2,7 @@
 /**
  * Prep: a queue card shows its own last plan (one customer, two jobs never share a preview),
  * the colour the shop cut in is recorded, and `prep.queue_counts` counts the queue without
- * naming anyone and refuses the shared device. Neutral data only.
+ * naming anyone and refuses the shared device.
  *
  * @package Zorderz\Tests
  */
@@ -61,13 +61,13 @@ final class PrepPlanPreviewQueueCountsTest extends TestCase {
 		$plan = array(
 			'summary' => array( 'total_pieces' => 4 ),
 			'pages'   => array(
-				array( 'color' => 'Dark', 'roll_width_in' => 36, 'sheet_length' => 48 ),
-				array( 'color' => 'dark', 'roll_width_in' => 36, 'sheet_length' => 24 ),
+				array( 'color' => 'Dark', 'roll_width_in' => 40, 'sheet_length' => 48 ),
+				array( 'color' => 'dark', 'roll_width_in' => 40, 'sheet_length' => 24 ),
 			),
 		);
 		$s = ZPREP_Plan_Preview::summarize( $plan );
 		$this->assertSame( 4, $s['pieces'] );
-		$this->assertSame( array( 'dark' => 18.0 ), $s['area'] );
+		$this->assertSame( array( 'dark' => 20.0 ), $s['area'] );
 		$this->assertSame( 'dark', ZPREP_Plan_Preview::single_color( $s ) );
 		$this->assertSame( '', ZPREP_Plan_Preview::single_color( array( 'area' => array( 'dark' => 1, 'light' => 2 ) ) ), 'mixed colours record none' );
 	}
@@ -82,7 +82,7 @@ final class PrepPlanPreviewQueueCountsTest extends TestCase {
 		$jobs = array(
 			array( 'customer' => 'Alex Rivera', 'customer_id' => '7' ),
 			array( 'customer' => 'alex rivera', 'customer_id' => '' ),
-			array( 'customer' => 'Alex Rivera', 'customer_id' => '7', 'fb_possible' => true ),
+			array( 'customer' => 'Alex Rivera', 'customer_id' => '7', 'billing_possible' => true ),
 			array( 'customer' => 'Alex Rivera', 'kind' => 'remake' ),
 		);
 		$this->assertSame( 2, ZPREP_Plan_Preview::count_customer_jobs( $jobs, 'Alex Rivera', '7', self::same() ) );
@@ -94,7 +94,7 @@ final class PrepPlanPreviewQueueCountsTest extends TestCase {
 			array( 'install_ts' => $now + 3600 ),
 			array( 'install_ts' => $now + 30 * 86400 ),
 			array( 'install_ts' => 0 ),
-			array( 'fb_possible' => true, 'install_ts' => $now ),
+			array( 'billing_possible' => true, 'install_ts' => $now ),
 			array( 'kind' => 'remake' ),
 		);
 		$this->assertSame( array( 'to_cut' => 3, 'this_week' => 1, 'possible' => 1 ), ZPREP_Queue_Counts::counts_from( array( 'configured' => true, 'jobs' => $jobs ), $now ) );

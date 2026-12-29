@@ -68,6 +68,45 @@
 	color: var(--sys-tint-info-fg, inherit);
 	font-size: var(--zdz-type-secondary, 15px);
 }
+/* "Show this screen to a customer", under the starter questions of a new chat */
+.zana-customer {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: var(--zdz-kit-tap, 44px);
+	margin: 12px auto 0;
+	padding: 0 12px;
+	border: 0;
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: transparent;
+	color: var(--sys-text-sec, #555);
+	font: inherit;
+	font-size: var(--zdz-type-secondary, 15px);
+	cursor: pointer;
+}
+.zana-customer:hover { background: var(--sys-surface-subtle, rgba(127, 127, 127, 0.12)); color: var(--sys-text, inherit); }
+.zana-customer:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 1px; }
+.zana-customer svg, .zana-customer i { width: 20px; height: 20px; pointer-events: none; }
+.zana-customer-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.zana-customer-note > span { flex: 1 1 200px; }
+.zana-customer-off {
+	min-height: var(--zdz-kit-tap, 44px);
+	padding: 0 16px;
+	border: 1px solid currentColor;
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-weight: var(--sys-font-wt-b, 700);
+	cursor: pointer;
+}
+.zana-customer-off:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 1px; }
+
+/* who looks on: the customers a name could mean */
+.zana-mem-add.zana-who-form { flex-wrap: nowrap; gap: 8px; align-items: stretch; }
+.zana-who-form .zana-chats-find { flex: 1 1 0; width: auto; min-width: 0; margin: 0; }
+.zana-who-list { display: flex; flex-direction: column; gap: 8px; }
+.zana-who-one { justify-content: flex-start; text-align: left; width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 /* ── messages ─────────────────────────────────────────────────────────────────────────────────────── */
 .zana-messages {
@@ -103,6 +142,11 @@
 .zana-starter:hover { border-color: var(--sys-brand, currentColor); }
 .zana-starter:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 2px; }
 
+/* "While you wait": questions under an answer that is being written */
+.zana-while { display: flex; flex-direction: column; gap: 8px; width: min(88%, 560px); }
+.zana-while-line { margin: 0; color: var(--sys-text-sec, #555); font-size: var(--zdz-type-secondary, 15px); }
+.zana-while-one { min-height: var(--zdz-kit-tap, 44px); padding: 8px 14px; }
+
 .zana-msg {
 	max-width: min(88%, 780px);
 	padding: 10px 16px;
@@ -126,7 +170,8 @@
 	border-radius: var(--zana-bubble-radius) var(--zana-bubble-radius) var(--zana-bubble-radius) var(--zana-bubble-tail);
 }
 .zana-pending { color: var(--sys-text-sec, #555); font-style: italic; }
-.zana-streaming { font-style: normal; }
+.zana-streaming { font-style: normal; color: var(--sys-text, inherit); }
+.zana-writing { margin-top: 0.4em; color: var(--sys-text-sec, #555); font-size: var(--zdz-type-secondary, 15px); font-style: italic; }
 
 /* inside an answer */
 .zana-msg-body > :first-child { margin-top: 0; }
@@ -146,6 +191,8 @@
 .zana-msg-body table { border-collapse: collapse; font-size: var(--zdz-type-secondary, 15px); }
 .zana-msg-body th, .zana-msg-body td { padding: 6px 10px; border-bottom: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3)); text-align: left; vertical-align: top; }
 .zana-msg-body th { font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text-sec, #555); white-space: nowrap; }
+.zana-msg-body td { overflow-wrap: break-word; }
+.zana-td-short { white-space: nowrap; }
 .zana-chg { font-weight: var(--sys-font-wt-sb, 600); white-space: nowrap; }
 .zana-chg-up { color: var(--sys-tint-success-fg, inherit); }
 .zana-chg-down { color: var(--sys-tint-error-fg, inherit); }
@@ -160,6 +207,11 @@
 	color: var(--sys-tint-warning-fg, inherit);
 }
 .zana-verdict-refuse { background: var(--sys-tint-error-bg, rgba(127, 127, 127, 0.15)); color: var(--sys-tint-error-fg, inherit); }
+
+/* what an app's card shared with the person's question */
+.zana-shared { margin-top: 8px; font-size: var(--zdz-type-meta, 14px); }
+.zana-shared summary { cursor: pointer; }
+.zana-shared > div { margin-top: 6px; max-height: 40vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* an answer worked out by code from the business's own records */
 .zana-instant { margin-top: 8px; font-size: var(--zdz-type-meta, 14px); line-height: 1.3; color: var(--sys-text-sec, #555); }
@@ -177,6 +229,66 @@
 	border-radius: 0 0 var(--zana-bubble-radius, 18px) var(--zana-bubble-tail, 6px);
 }
 .zana-msg-actions .zdz-btn { color: var(--sys-text-sec, #555); }
+
+/* the time under a message, the star on a question, and the line with the day */
+.zana-time { align-self: center; margin-left: auto; padding: 0 4px; font-size: var(--zdz-type-meta, 14px); line-height: 1.3; color: var(--sys-text-sec, #555); white-space: nowrap; }
+.zana-msg-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin: 2px -8px -6px 0; }
+.zana-msg-foot .zana-time { margin-left: 0; color: inherit; }
+.zana-star {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--zdz-kit-tap, 44px);
+	height: var(--zdz-kit-tap, 44px);
+	border: 0;
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: none;
+	color: inherit;
+	cursor: pointer;
+}
+.zana-star svg { width: 18px; height: 18px; }
+.zana-star[aria-pressed="true"] svg { fill: currentColor; }
+.zana-star:focus-visible { outline: 3px solid currentColor; outline-offset: -4px; }
+.zana-star:disabled { opacity: 0.6; }
+.zana-day { display: flex; align-items: center; gap: 12px; margin: 4px 0; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
+.zana-day::before, .zana-day::after { content: ""; flex: 1 1 0; border-top: 1px solid var(--sys-border, rgba(127, 127, 127, 0.25)); }
+
+/* Stop, under the thinking bubble; a message that waits for the answer above it */
+.zana-stop-row { display: flex; margin-top: 8px; font-style: normal; }
+.zana-waiting { background: transparent; color: var(--sys-text, inherit); border: 1px dashed var(--sys-border-strong, rgba(127, 127, 127, 0.45)); }
+.zana-waiting-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
+
+/* files with a question: over the box until it goes, then under its words */
+.zana-files { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 8px 0 0; padding: 0; white-space: normal; }
+.zana-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 4px 10px; border: 1px solid currentColor; border-radius: 999px; font-size: var(--zdz-type-meta, 14px); line-height: 1.3; }
+.zana-file svg { flex: 0 0 auto; width: 16px; height: 16px; }
+.zana-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zana-picked { margin: 0; padding: 8px 12px 0; flex-shrink: 0; color: var(--sys-text, inherit); }
+.zana-picked[hidden] { display: none; }
+.zana-picked .zana-file { padding: 0 0 0 12px; border-color: var(--sys-border-strong, rgba(127, 127, 127, 0.45)); background: var(--sys-surface, transparent); }
+.zana-file-state { flex: 0 0 auto; color: var(--sys-text-sec, #555); font-style: italic; }
+.zana-file-x, .zana-attach {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--zdz-kit-tap, 44px);
+	height: var(--zdz-kit-tap, 44px);
+	border: 0;
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: none;
+	color: var(--sys-text-sec, #555);
+	cursor: pointer;
+}
+.zana-attach svg { width: 22px; height: 22px; }
+.zana-file-x:focus-visible, .zana-attach:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: -2px; }
+.zana-attach:hover { background: var(--sys-surface-subtle, rgba(127, 127, 127, 0.08)); }
+
+/* favorite questions over an empty chat */
+.zana-favs { margin-bottom: 16px; }
+.zana-favs:empty { display: none; }
+.zana-fav { overflow-wrap: anywhere; }
+.zana-fav-list > .zdz-btn { align-self: center; }
 
 /* ── the composer ─────────────────────────────────────────────────────────────────────────────────── */
 .zana-form {
@@ -242,6 +354,10 @@
 .zana-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .zana-card-note { margin: 6px 0 0; font-size: var(--zdz-type-secondary, 15px); color: var(--sys-text-sec, #555); }
 .zana-card-note:empty { display: none; }
+.zana-card-ask { margin-top: 10px; padding: 10px 12px; border-radius: var(--ref-radius-md, 10px); background: var(--sys-tint-warning-bg, rgba(127, 127, 127, 0.12)); color: var(--sys-tint-warning-fg, inherit); }
+.zana-card-ask .zana-card-note { margin: 0 0 8px; color: inherit; }
+.zana-card-ask-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.zana-card-ask .zdz-btn--quiet { color: inherit; }
 .zana-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .zana-card-kicker { font-size: var(--zdz-type-secondary, 15px); font-weight: var(--sys-font-wt-sb, 600); }
 .zana-card-app { flex-shrink: 0; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
@@ -251,6 +367,7 @@
 	font-size: var(--zdz-type-secondary, 15px);
 	font-weight: var(--sys-font-wt-sb, 600);
 }
+.zana-card-done + .zana-open-app { margin-top: 8px; }
 .zana-card-done.is-ok { background: var(--sys-tint-success-bg, rgba(127, 127, 127, 0.12)); color: var(--sys-tint-success-fg, inherit); }
 .zana-card-done.is-bad { background: var(--sys-tint-error-bg, rgba(127, 127, 127, 0.12)); color: var(--sys-tint-error-fg, inherit); }
 .zana-card-error {
@@ -285,6 +402,28 @@
 	border: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3));
 }
 .zana-email-line { margin-bottom: 4px; font-size: var(--zdz-type-secondary, 15px); color: var(--sys-text-sec, #555); overflow-wrap: anywhere; }
+
+/* messages out of the person's own mailbox: one line each, opened in place */
+.zana-mail-card { padding: 0; overflow: hidden; }
+.zana-mail-item { padding: 0 14px; }
+.zana-mail-item + .zana-mail-item { border-top: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3)); }
+.zana-mail-sum { display: block; min-height: var(--zdz-kit-tap, 44px); padding: 10px 0; cursor: pointer; list-style: none; }
+.zana-mail-sum::-webkit-details-marker { display: none; }
+.zana-mail-sum:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: -3px; }
+.zana-mail-subject { display: block; font-weight: var(--sys-font-wt-sb, 600); overflow-wrap: anywhere; }
+.zana-mail-meta, .zana-mail-first { display: block; font-size: var(--zdz-type-secondary, 15px); color: var(--sys-text-sec, #555); overflow-wrap: anywhere; }
+.zana-mail-item[open] .zana-mail-first { display: none; }
+.zana-mail-body { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.zana-mail-body.is-full { max-height: 60vh; overflow-y: auto; }
+.zana-mail-item > .zana-card-actions { margin-bottom: 12px; }
+.zana-mail-err { flex-basis: 100%; margin: 0; font-size: var(--zdz-type-secondary, 15px); color: var(--sys-tint-error-fg, inherit); }
+.zana-mail-files { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.zana-mail-files:empty { display: none; }
+.zana-mail-files .zana-card-note { flex-basis: 100%; margin: 0; }
+.zana-mail-pic { min-width: var(--zdz-kit-tap, 44px); min-height: var(--zdz-kit-tap, 44px); padding: 0; border: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3)); border-radius: var(--ref-radius-sm, 8px); background: none; overflow: hidden; cursor: pointer; }
+.zana-mail-pic:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 2px; }
+.zana-mail-pic img { display: block; max-width: 100%; max-height: 180px; }
+.zana-mail-large { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; }
 
 /* the sent message, docked: a line saying where it went, then Messages' own thread */
 .zana-dm-dock { padding: 0; overflow: hidden; background: var(--sys-bg, transparent); }
@@ -367,6 +506,28 @@
 }
 .zana-doc-wrap > .zana-doc-close { position: absolute; top: 0; right: 0; z-index: 1; }
 
+/* what the person may do on an opened estimate, under its paper */
+.zana-est { margin: 8px 0 4px; padding: 12px 14px; border: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3)); border-radius: var(--zdz-kit-radius, 12px); background: var(--sys-bg-alt, rgba(127, 127, 127, 0.08)); }
+.zana-est > .zana-card-note { margin: 0 0 8px; }
+.zana-est-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; padding: 8px 0; border-bottom: 1px solid var(--sys-border, rgba(127, 127, 127, 0.3)); }
+.zana-est-name { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.zana-est-box { display: flex; flex-direction: column; gap: 2px; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
+.zana-est-box input {
+	width: 112px;
+	min-height: 44px;
+	padding: 6px 10px;
+	font: inherit;
+	font-size: 16px;
+	text-align: right;
+	color: var(--sys-text, inherit);
+	background: var(--sys-surface, transparent);
+	border: 1px solid var(--sys-border, rgba(127, 127, 127, 0.5));
+	border-radius: var(--ref-radius-sm, 8px);
+}
+.zana-est-box input:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 1px; }
+.zana-est-edit .zana-card-actions { margin-top: 12px; }
+.zana-est-held:not(:empty) { margin-top: 12px; }
+
 /* ── About you and Chats (inside the kit's sheet) ─────────────────────────────────────────────────── */
 .zana-mem-intro { margin: 0 0 12px; color: var(--sys-text-sec, #555); font-size: var(--zdz-type-secondary, 15px); }
 .zana-mem-list, .zana-chat-list { list-style: none; margin: 0 0 12px; padding: 0; }
@@ -395,6 +556,67 @@
 .zana-chat-row:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: -3px; }
 .zana-chat-row-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .zana-chat-row-meta { margin-top: 2px; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
+.zana-chat-row-said { display: -webkit-box; margin-top: 2px; font-size: var(--zdz-type-secondary, 15px); line-height: 1.35; color: var(--sys-text-sec, #555); -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.zana-chat-pin { display: inline-block; width: 16px; height: 16px; margin-right: 6px; vertical-align: -2px; color: var(--sys-brand, currentColor); }
+.zana-chats-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.zana-chats-find, .zana-chat-name input, .zana-mem-add textarea {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: var(--zdz-kit-tap, 44px);
+	padding: 8px 12px;
+	border: 1px solid var(--sys-border-strong, rgba(127, 127, 127, 0.45));
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: var(--sys-surface, transparent);
+	color: var(--sys-text, inherit);
+	font: inherit;
+	font-size: max(16px, var(--zdz-type-body, 17px)); /* 16px or more: a phone does not zoom into the field */
+}
+.zana-chats-find:focus-visible, .zana-chat-name input:focus-visible, .zana-mem-add textarea:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: 1px; }
+.zana-chat-item, .zana-fav-row { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--sys-border, rgba(127, 127, 127, 0.25)); }
+.zana-chat-item .zana-chat-row, .zana-fav-row .zana-chat-row { flex: 1 1 0; width: auto; min-width: 0; border-bottom: 0; }
+.zana-chat-menu {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--zdz-kit-tap, 44px);
+	height: var(--zdz-kit-tap, 44px);
+	border: 0;
+	border-radius: var(--zdz-kit-radius, 12px);
+	background: none;
+	color: var(--sys-text-sec, #555);
+	cursor: pointer;
+}
+.zana-chat-menu svg { width: 20px; height: 20px; }
+.zana-chat-menu:hover { background: var(--sys-surface-subtle, rgba(127, 127, 127, 0.08)); }
+.zana-chat-menu:focus-visible { outline: 3px solid var(--sys-focus, var(--sys-brand, currentColor)); outline-offset: -3px; }
+.zana-chat-acts { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; padding: 0 0 8px; }
+.zana-chat-name { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+.zana-chat-name input { flex: 1 1 100%; }
+.zana-chat-row[role="checkbox"] { position: relative; padding-left: 40px; }
+.zana-chat-row[role="checkbox"]::before { content: ""; position: absolute; left: 6px; top: 16px; width: 20px; height: 20px; border: 2px solid var(--sys-border-strong, currentColor); border-radius: 6px; box-sizing: border-box; }
+.zana-chat-row[role="checkbox"][aria-checked="true"]::before { border-color: var(--sys-brand, currentColor); background: var(--sys-brand, currentColor); box-shadow: inset 0 0 0 3px var(--sys-surface, #fff); }
+.zana-chats-more { width: 100%; margin-bottom: 8px; }
+/* sharing with the administrators: the row over the list, the band over a shared chat, and a chat somebody shared */
+.zana-share-bar { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.zana-share-note { margin: 6px 16px 0; flex-shrink: 0; }
+.zana-share-opened { display: block; font-size: var(--zdz-type-meta, 14px); }
+.zana-share-mark { color: var(--sys-brand, currentColor); }
+.zana-share-h { margin: 12px 0 4px; font-size: var(--zdz-type-body, 17px); }
+.zana-share-back { margin: 0 0 4px; }
+.zana-share-read .zana-chats-find { width: 100%; }
+.zana-share-said { padding: 12px 0; border-bottom: 1px solid var(--sys-border, rgba(127, 127, 127, 0.25)); }
+.zana-share-said.is-person { padding-left: 12px; border-left: 3px solid var(--sys-brand, currentColor); }
+.zana-share-who { margin: 0 0 4px; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec, #555); }
+.zana-share-said .is-typed { white-space: pre-wrap; overflow-wrap: anywhere; }
+.zana-chats-more[hidden], .zana-chats-many[hidden], .zana-mem-all[hidden] { display: none; }
+.zana-chats-foot { position: sticky; bottom: calc(-1 * var(--ref-space-4, 16px)); background: var(--sys-surface, transparent); } /* down to the sheet's own edge: no row shows under it */
+.zana-chats-foot .zana-mem-status { min-height: 0; margin: 0; }
+.zana-chats-foot .zana-mem-status:not(:empty) { padding: 8px 0; }
+.zana-chats-many { padding: 0 0 8px; }
+.zana-chats-many .zdz-btn { width: 100%; }
+.zana-mem-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 0 12px; }
+.zana-mem-add textarea { flex: 1 1 240px; resize: vertical; }
 
 /* ── Needs a referral: the button in the chat's header and its panel ─────────────────────────────── */
 .zana-ref-open {
@@ -420,6 +642,7 @@
 	font-size: 0.85em;
 	text-align: center;
 }
+.zana-ref-count[hidden], .zana-ref-open[hidden] { display: none; }
 .zana-ref-panel {
 	position: fixed;
 	inset: 0 0 0 auto;

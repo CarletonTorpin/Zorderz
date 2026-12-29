@@ -129,9 +129,9 @@ final class PrepInternalYearEndTest extends ZPrepIo_Case {
 		$this->two_orders();
 		$rows = ZPREP_Internal_Report::csv_rows( ZPREP_Internal_Report::rows( $this->this_year() ) );
 		$this->assertCount( 3, $rows );
-		$this->assertCount( 23, $rows[0] );
+		$this->assertCount( 24, $rows[0] );
 		foreach ( $rows as $r ) {
-			$this->assertCount( 23, $r );
+			$this->assertCount( 24, $r );
 		}
 		$full = array_combine( $rows[0], $rows[2] );
 		$this->assertSame( 'Jig covers', $full['Order'] );
@@ -141,9 +141,10 @@ final class PrepInternalYearEndTest extends ZPrepIo_Case {
 	}
 
 	public function test_a_typed_cell_never_reaches_a_spreadsheet_as_a_formula(): void {
-		foreach ( array( '=1+1', '+1', '-1', '@sum' ) as $typed ) {
+		foreach ( array( '=1+1', '+1 lamp', '-1 lamp', '@sum' ) as $typed ) {
 			$this->assertSame( "'" . $typed, ZPREP_Internal_Report::csv_text( $typed ) );
 		}
+		$this->assertSame( '-1', ZPREP_Internal_Report::csv_text( '-1' ), 'a number stays a number' );
 		$this->assertSame( "'=1+1", ZPREP_Internal_Report::csv_text( "  =1+1 " ), 'leading space does not hide it' );
 		$this->assertSame( 'one two three', ZPREP_Internal_Report::csv_text( "one\r\ntwo\tthree" ), 'one cell, one line' );
 		$this->assertSame( 'Jig covers', ZPREP_Internal_Report::csv_text( 'Jig covers' ) );

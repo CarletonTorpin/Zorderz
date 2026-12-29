@@ -50,7 +50,9 @@
 @keyframes zkv-spin { to{transform:rotate(360deg);} }
 
 .zkv-modal-overlay { position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; z-index:9999; padding:16px; }
-.zkv-modal { position:relative; background:var(--sys-surface,#FFF); border-radius:var(--ref-radius-lg,12px); width:100%; max-width:480px; max-height:90vh; overflow-y:auto; box-shadow:0 20px 60px rgba(0,0,0,.2); }
+/* The title and the buttons stay in sight; what is between them scrolls. */
+.zkv-modal { position:relative; display:flex; flex-direction:column; background:var(--sys-surface,#FFF); border-radius:var(--ref-radius-lg,12px); width:100%; max-width:480px; max-height:90vh; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.2); }
+.zkv-modal-body { flex:1 1 auto; min-height:0; overflow-y:auto; }
 .zkv-modal-detail { max-width:560px; }
 .zkv-modal-header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--sys-border,#E2E8F0); font-weight:600; font-size:var(--ref-font-lg,17px); color:var(--sys-text,#0F172A); }
 .zkv-modal-close { background:none; border:none; cursor:pointer; color:var(--sys-text-sec,#475569); padding:4px; }
@@ -483,7 +485,8 @@
   .zkv-vault { max-height:none; }
   .zkv-header { padding:12px 14px; gap:6px; }
   .zkv-search-bar { padding:0 14px 8px; }
-  .zkv-search-bar input { font-size:14px; padding:8px 10px; }
+  .zkv-search-bar input { font-size:14px; padding:8px 10px 8px 34px; }
+  .zkv-search-icon { left:24px; top:calc(50% - 4px); }
   .zkv-filters { padding:0 14px 8px; gap:6px; overflow-x:auto; flex-wrap:nowrap; -webkit-overflow-scrolling:touch; }
   .zkv-filter-pill { font-size:12px; padding:4px 10px; white-space:nowrap; flex-shrink:0; }
   .zkv-doc-list { padding:0 10px 8px; }
@@ -494,38 +497,17 @@
   .zkv-doc-icon { display:none; }
 }
 
-/* ── Rotate buttons in scanner ── */
-.zkv-scanner-rotate-btn {
-  background:none; border:1px solid rgba(255,255,255,.2); border-radius:6px;
-  color:rgba(255,255,255,.7); width:36px; height:36px; cursor:pointer;
-  display:flex; align-items:center; justify-content:center; flex-shrink:0;
-}
-.zkv-scanner-rotate-btn:active { background:rgba(255,255,255,.1); color:#FFF; }
-
 /* ── Scanner rotate buttons ── */
 .zkv-scanner-rotate-btn {
-  background:rgba(255,255,255,.1); border:1px solid rgba(255,255,255,.2);
-  border-radius:8px; color:#FFF; width:36px; height:36px; flex-shrink:0;
-  cursor:pointer; display:flex; align-items:center; justify-content:center;
+  background:none; border:none; border-radius:8px; color:rgba(255,255,255,.7);
+  width:36px; height:36px; padding:8px; flex-shrink:0; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
 }
-.zkv-scanner-rotate-btn:active { background:rgba(255,255,255,.2); }
+.zkv-scanner-rotate-btn:active { background:rgba(255,255,255,.2); color:#FFF; }
 
-/* ── Scanner rotate buttons ── */
-.zkv-scanner-rotate-btn {
-  background:none; border:none; color:rgba(255,255,255,.7);
-  cursor:pointer; padding:8px; display:flex; align-items:center;
-}
-.zkv-scanner-rotate-btn:active { color:#FFF; }
-.zkv-scanner-rotate-bar {
-  display:flex; justify-content:center; gap:24px; padding:4px 0;
-}
-
-/* ── Scroll containment — prevent vault from bleeding over other widgets ── */
-.zkv-vault {
-  position:relative;
-  isolation:isolate;
-  contain:layout style;
-}
+/* No contain or isolation here: they would hold the forms and the scanner, which cover the screen, inside the list's own
+   box, with their title and buttons out of reach. */
+.zkv-vault { position:relative; }
 .zkv-doc-list {
   max-height:500px;
   overflow-y:auto;
@@ -560,12 +542,12 @@
 .zkv-transcript-banner { display:flex; gap:10px; align-items:flex-start; padding:12px 14px; border-radius:var(--ref-radius-md,8px); margin-bottom:14px; font-size:13px; line-height:1.45; border:1px solid var(--sys-border,#E2E8F0); background:var(--sys-surface-raised,#F8FAFC); color:var(--sys-text,#0F172A); }
 .zkv-transcript-banner i, .zkv-transcript-banner svg { flex:0 0 auto; width:16px; height:16px; margin-top:2px; color:var(--sys-text-sec,#475569); }
 .zkv-tb-parties { color:var(--sys-text-sec,#475569); font-size:12px; }
-/* v1.5.2 (KV2): uploader's "who may see it?" confirmation panel (amber, token-based so it adapts in dark/sunlight; falls back to a legible amber if the tint token is absent). */
+/* Uploader's "who may see it?" confirmation panel (amber, token-based so it adapts in dark/sunlight; falls back to a legible amber if the tint token is absent). */
 .zkv-tb-confirm { background:var(--sys-tint-warning-bg,#FFFBEB); border-color:var(--sys-tint-warning-fg,#D97706); }
 .zkv-tb-confirm strong { color:var(--sys-text,#0F172A); }
 .zkv-share-section h4 { margin:0 0 8px; }
 .zkv-share-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px dashed var(--sys-border,#E2E8F0); font-size:13px; color:var(--sys-text,#0F172A); }
-.zkv-share-row .zkv-share-revoke { color:var(--sys-danger,#DC2626); font-size:12px; }
+.zkv-share-row .zkv-share-revoke { color:var(--sys-tint-error-fg,#991B1B); font-size:12px; }
 .zkv-share-empty { font-size:12px; color:var(--sys-text-sec,#475569); padding:6px 0; }
 .zkv-share-lines { max-height:220px; overflow:auto; border:1px solid var(--sys-border,#E2E8F0); border-radius:var(--ref-radius-sm,6px); background:var(--sys-surface,#FFF); padding:8px 10px; margin-top:8px; font-size:12px; line-height:1.5; color:var(--sys-text,#0F172A); }
 .zkv-line { padding:1px 0; }

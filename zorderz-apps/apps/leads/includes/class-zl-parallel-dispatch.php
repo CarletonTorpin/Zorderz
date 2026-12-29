@@ -1,40 +1,12 @@
 <?php
 /**
- * Zorderz Leads — Parallel Dispatch
+ * ZL_Parallel_Dispatch: many requests side by side, never more than the caller allows (curl_multi; one after the other
+ * where PHP has no curl, or where the site answers or refuses outside requests itself).
  *
- * Bounded-concurrency HTTP dispatcher using curl_multi. Provides the
- * primitive behind:
- *   • Bulk Nutshell dedup pre-fetch (Improvement A)
- *   • Parallel AI classification (Improvement C)
- *
- * ──────────────────────────────────────────────────────────────────────────
- * TRAP 1 — BOUNDED CONCURRENCY
- * ──────────────────────────────────────────────────────────────────────────
- * Concurrency is hard-capped by caller via the $max_concurrent argument.
- * The dispatcher NEVER fires more than N requests in flight. Callers set:
- *
- *   POE           cap=4  (halved on 429 — see the zlg_poe_parallel filter)
- *   NUTSHELL      cap=8
- *   FRESHBOOKS    cap=4
- *
- * ──────────────────────────────────────────────────────────────────────────
- * TRAP 3 — HEARTBEAT PROMISE
- * ──────────────────────────────────────────────────────────────────────────
- * The dispatcher accepts an optional `on_progress` callable invoked after
- * every completed request (not every N). Callers wrap this to update the
- * progress transient so the frontend never goes >30s without a heartbeat.
- *
- * Design notes:
- *   • No per-request dependency on WordPress HTTP API — we need raw
- *     curl_multi for true parallelism. wp_remote_post internally uses
- *     Requests, which is synchronous.
- *   • Each request passes through the same headers/body the caller would
- *     have used with wp_remote_post; auth is the caller's responsibility.
- *   • Rate-limit (HTTP 429) detection is surfaced as a separate flag so
- *     the caller can halve its cap for the remainder of the batch.
+ * WordPress's own HTTP functions wait for each answer before the next request, which is too slow for hundreds of lookups.
+ * The caller puts the login in the headers.
  *
  * @package Zorderz\Leads
- * @since   1.8.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -71,25 +43,21 @@ class ZL_Parallel_Dispatch {
 	 *
 	 * @param array         $requests       List of requests (see above).
 	 * @param int           $max_concurrent Hard concurrency cap.
-	 * @param callable|null $on_progress    Optional fn(id, result, done, total).
 	 * @return array Results map keyed by id.
 	 */
-	public static function run( array $requests, $max_concurrent = 4, $on_progress = null ) {
+	public static function run( array $requests, $max_concurrent = 4 ) {
 		if ( empty( $requests ) ) {
 			return array();
 		}
 		$max_concurrent = max( 1, min( 16, (int) $max_concurrent ) );
 
-		// ── Preconditions: curl_multi must be available ─────────────
-		if ( ! function_exists( 'curl_multi_init' ) ) {
-			// Graceful fallback — execute serially via wp_remote_request.
-			return self::run_serial_fallback( $requests, $on_progress );
+		if ( ! function_exists( 'curl_multi_init' ) || ! function_exists( 'curl_multi_exec' ) || ! self::may_go_direct( $requests ) ) { // some hosts switch the second off
+			return self::run_serial_fallback( $requests );
 		}
 
 		$total   = count( $requests );
 		$results = array();
 		$pending = array_values( $requests ); // fresh queue
-		$done    = 0;
 
 		$mh      = curl_multi_init();
 		$handles = array();               // handle_id → { ch, req, started_at }
@@ -120,7 +88,7 @@ class ZL_Parallel_Dispatch {
 				$meta = $handles[ $hid ] ?? null;
 				if ( ! $meta ) {
 					curl_multi_remove_handle( $mh, $ch );
-					curl_close( $ch );
+					unset( $ch );
 					continue;
 				}
 
@@ -144,19 +112,9 @@ class ZL_Parallel_Dispatch {
 					'elapsed_ms' => $elapsed,
 				);
 				$results[ $req_id ] = $result;
-				$done++;
-
-				if ( is_callable( $on_progress ) ) {
-					try {
-						call_user_func( $on_progress, $req_id, $result, $done, $total );
-					} catch ( \Throwable $e ) {
-						// Progress-callback failures must never stop the batch.
-						error_log( 'ZL parallel-dispatch progress callback error: ' . $e->getMessage() );
-					}
-				}
 
 				curl_multi_remove_handle( $mh, $ch );
-				curl_close( $ch );
+				unset( $ch );
 				unset( $handles[ $hid ] );
 
 				// Schedule the next request if any are still queued.
@@ -170,6 +128,31 @@ class ZL_Parallel_Dispatch {
 
 		curl_multi_close( $mh );
 		return $results;
+	}
+
+	/**
+	 * May these go out side by side, past WordPress's own HTTP call? Not where the site blocks outside requests, nor where
+	 * something on it answers or refuses them itself (the staging guard on a copy of the site, a plugin's stand-in): those act
+	 * on WordPress's own call, so one after the other through it, they keep their say. Asked once for each host.
+	 */
+	private static function may_go_direct( array $requests ): bool {
+		if ( defined( 'WP_HTTP_BLOCK_EXTERNAL' ) && WP_HTTP_BLOCK_EXTERNAL ) {
+			return false;
+		}
+		$asked = array();
+		foreach ( $requests as $r ) {
+			$url    = (string) ( $r['url'] ?? '' );
+			$method = strtoupper( (string) ( $r['method'] ?? 'POST' ) );
+			$host   = $method . ' ' . strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+			if ( isset( $asked[ $host ] ) ) {
+				continue;
+			}
+			$asked[ $host ] = true;
+			if ( false !== apply_filters( 'pre_http_request', false, array( 'method' => $method, 'headers' => (array) ( $r['headers'] ?? array() ), 'body' => $r['body'] ?? null ), $url ) ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own hook, asked as wp_remote_request() asks it
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -198,7 +181,7 @@ class ZL_Parallel_Dispatch {
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_MAXREDIRS      => 3,
 			// Reasonable defaults — callers can override via headers[] if needed.
-			CURLOPT_USERAGENT      => 'Zorderz-Leads/1.8.0 (curl_multi)',
+			CURLOPT_USERAGENT      => 'Zorderz-Leads/' . ( defined( 'ZL_VERSION' ) ? ZL_VERSION : '' ),
 			CURLOPT_SSL_VERIFYPEER => true,
 			CURLOPT_SSL_VERIFYHOST => 2,
 		);
@@ -241,22 +224,19 @@ class ZL_Parallel_Dispatch {
 	}
 
 	/**
-	 * Fallback for environments where curl_multi is unavailable. Executes
-	 * requests serially via wp_remote_request. Used ONLY when curl_multi
-	 * is missing — a warning should be surfaced to ops.
+	 * The same requests one after the other, where PHP has no curl or WordPress's own call must see them.
 	 *
 	 * @param array         $requests     Same shape as run().
-	 * @param callable|null $on_progress  Same callable signature.
 	 * @return array                      Results map keyed by id.
 	 */
-	private static function run_serial_fallback( array $requests, $on_progress = null ) {
-		trigger_error(
-			'ZL_Parallel_Dispatch: curl_multi_* not available — falling back to serial wp_remote_request. Install php-curl for proper parallelism.',
-			E_USER_WARNING
-		);
+	private static function run_serial_fallback( array $requests ) {
+		if ( ! function_exists( 'curl_multi_init' ) || ! function_exists( 'curl_multi_exec' ) ) {
+			trigger_error(
+				'Zorderz Leads: PHP has no curl here, so requests are made one after the other. Searches will be slow.',
+				E_USER_WARNING
+			);
+		}
 
-		$total = count( $requests );
-		$done  = 0;
 		$results = array();
 
 		foreach ( $requests as $req ) {
@@ -289,33 +269,8 @@ class ZL_Parallel_Dispatch {
 
 			$id = $req['id'] ?? count( $results );
 			$results[ $id ] = $result;
-			$done++;
-
-			if ( is_callable( $on_progress ) ) {
-				try {
-					call_user_func( $on_progress, $id, $result, $done, $total );
-				} catch ( \Throwable $e ) {
-					error_log( 'ZL serial fallback progress error: ' . $e->getMessage() );
-				}
-			}
 		}
 		return $results;
 	}
 
-	/**
-	 * Convenience: detect whether any result in a batch indicates a 429.
-	 * Callers use this to halve their concurrency cap for the remainder
-	 * of the current generation run (not forever).
-	 *
-	 * @param array $results Results from run().
-	 * @return bool
-	 */
-	public static function any_rate_limited( array $results ) {
-		foreach ( $results as $r ) {
-			if ( (int) ( $r['status'] ?? 0 ) === 429 ) {
-				return true;
-			}
-		}
-		return false;
-	}
 }

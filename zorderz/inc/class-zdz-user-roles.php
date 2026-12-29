@@ -3,8 +3,9 @@
  * Custom Roles and Capabilities
  *
  * Zorderz ships a default role shape suited to a small operating business. A
- * business renames the labels and adjusts the permission matrix; the slugs are
- * the platform's own and should not be renamed per-install.
+ * business renames the roles (its Identity Pack's org.yml `roles[].label`) and
+ * adjusts what each may do; the slugs are the platform's own and are the same on
+ * every install.
  *
  *   OWNER     (zdz_owner)    — Full access: all apps, all data, analytics.
  *   ADMIN     (zdz_admin)    — Full access, plus platform administration.
@@ -14,13 +15,10 @@
  *   TECH      (zdz_tech)     — Field staff: field-only tools.
  *   GENERAL   (zdz_general)  — Shared device. Least privilege by design.
  *
- * NOTE: several slugs are matched as literal strings elsewhere in the platform.
- * The most sensitive of those — the shared-device (kiosk) privacy check — now
- * resolves through the ZDZ_User_Roles::is_shared_device() TRAIT (a capability
- * first, with the slug consulted only as one back-compat input), so a role
- * RELABEL no longer disables it. Any remaining direct slug match still relies on
- * the slug being stable: change labels freely; change slugs only via the
- * migration (ZDZ_Rename_Migration), which also carries the trait capability.
+ * The shared-device check is is_shared_device(): a capability first, the slug as
+ * well, so a new label never switches it off. Other checks match a slug as a
+ * literal string: change labels freely, and a slug only through
+ * ZDZ_Rename_Migration, which moves the people who hold it.
  *
  * @package Zorderz
  */
@@ -49,37 +47,30 @@ class ZDZ_User_Roles {
 		'zdz_sales' => [
 			'label' => 'Salesperson',
 			'caps'  => [ 'read' => true ],
-			'apps'  => [ 'estimate-creator', 'sales-analytics', 'leads', 'commission-calculator' ],
+			'apps'  => [ 'estimate-creator', 'sales-analytics', 'leads', 'commission-calculator', 'zdz-notes' ],
 		],
 		'zdz_operator' => [
 			'label' => 'Operator',
 			'caps'  => [ 'read' => true ],
-			'apps'  => [ 'estimate-creator', 'surveys' ],
+			'apps'  => [ 'estimate-creator', 'surveys', 'zdz-notes' ],
 		],
 		'zdz_mfg' => [
-			'label' => 'Shop Foreman',
+			'label' => 'Production Lead',
 			'caps'  => [ 'read' => true ],
-			'apps'  => [ 'estimate-creator' ],
+			'apps'  => [ 'estimate-creator', 'zdz-notes' ],
 		],
 		'zdz_tech' => [
-			'label' => 'Field Tech',
+			'label' => 'Field Staff',
 			'caps'  => [ 'read' => true ],
-			'apps'  => [],
+			'apps'  => [ 'zdz-notes' ],
 		],
-		// ── zdz_general (Shared Kiosk) ──────────────────────────────────────
-		// The shared account used on an unattended device such as a workshop
-		// tablet. It is the MOST-shared identity on the platform, so by
-		// design it carries the FEWEST privileges. Minimal read-only surface:
-		// Analytics chat + Camera + Receipts + (read-only) Internal
-		// Messaging. Deliberately NO estimate-creator / leads /
-		// commission-calculator / surveys — nothing that creates
-		// records or exposes financials. App IDs below are the real registered
-		// slugs (verified against each plugin's get_config()):
-		//   'sales-analytics'    — analytics chat (optional app)
-		//   'zdz-camera'         — photo capture into ZDZ_User_Media
-		//   'receipts'           — receipt generator (optional app)
-		//   'internal-messaging' — team messaging (announcements; the
-		//                          messaging plugin enforces read-only for this
+		// ── zdz_general, the shared device ──────────────────────────────────
+		// The account of a device everybody uses, such as a shared tablet. It is
+		// the MOST-shared identity on the platform, so it carries the FEWEST
+		// privileges: the chat, the camera, the receipts, and the team's messages to
+		// read (the messaging app enforces read-only for this role itself). Nothing
+		// that makes a record or shows a figure: no estimates, leads, commission or
+		// surveys.
 		//                          role at its own capability layer)
 		'zdz_general' => [
 			'label' => 'General (Shared Kiosk)',
@@ -92,9 +83,7 @@ class ZDZ_User_Roles {
 	 * Human-readable role labels (used by View-As, admin dashboard, etc.)
 	 */
 	public static function get_role_labels(): array {
-		// An applied Identity Pack may relabel roles (a spa calls its production
-		// lead something other than "Shop Foreman"). Slugs stay ours; labels are
-		// the business's to name.
+		// The business names its roles (org.yml roles[].label); the slugs stay the platform's.
 		$overrides = (array) get_option( 'zdz_role_labels', [] );
 		$labels = [
 			'administrator' => 'WP Administrator',
@@ -102,8 +91,8 @@ class ZDZ_User_Roles {
 			'zdz_admin'      => 'Administrator',
 			'zdz_sales'      => 'Salesperson',
 			'zdz_operator'   => 'Operator',
-			'zdz_mfg'        => 'Shop Foreman',
-			'zdz_tech'       => 'Field Tech',
+			'zdz_mfg'        => 'Production Lead',
+			'zdz_tech'       => 'Field Staff',
 			'zdz_general'    => 'General (Shared Kiosk)',
 			'subscriber'    => 'Subscriber',
 		];
@@ -146,29 +135,27 @@ class ZDZ_User_Roles {
 	}
 
 	/**
-	 * The platform's shared-device (kiosk) role slug. Kept as ONE input to the
-	 * shared-device trait for back-compat; never the sole security test.
+	 * The platform's shared-device role. One of the two things is_shared_device()
+	 * reads; never the sole security test.
 	 */
 	const SHARED_DEVICE_ROLE = 'zdz_general';
 
 	/**
-	 * The first-class shared-device capability/trait. Granted on the shared-device
-	 * role at activation, so the kiosk privacy check survives a role RELABEL (the
-	 * label is the business's to name; this trait and the slug are the platform's).
+	 * The capability that marks a shared device. Granted on the shared-device role
+	 * at activation, so the check holds whatever the business calls the role.
 	 */
 	const SHARED_DEVICE_CAP = 'zdz_is_shared_device';
 
+	/** User meta: the role a person had when it was taken away and no other was given (follow_role()). */
+	const ROLE_BEFORE = 'zdz_role_before';
+
 	/**
-	 * Is this user a shared-device (kiosk) identity?
+	 * Is this user a shared device?
 	 *
-	 * Security by TRAIT, not by role-slug string match: the capability is the
-	 * primary signal; the platform's shared-device role slug is consulted as ONE
-	 * additional back-compat input. The shared-device profile is the platform's
-	 * most-restrictive identity, so every consumer treats a `true` return as the
-	 * MORE-restrictive path — this predicate is therefore fail-closed by design:
-	 * a genuine "has neither the trait nor the slug" resolves false (matching the
-	 * prior behaviour exactly), while callers themselves fall back to the raw slug
-	 * (still restrictive) when this class/method is unavailable.
+	 * The capability is the primary signal; the platform's shared-device role slug
+	 * is read as well. The shared-device profile is the most restrictive one there
+	 * is, so every consumer takes `true` as the MORE restrictive path. A caller
+	 * without this class falls back to the slug.
 	 *
 	 * @param int $uid
 	 * @return bool
@@ -177,12 +164,14 @@ class ZDZ_User_Roles {
 		if ( $uid <= 0 ) {
 			return false;
 		}
-		// Primary signal: the capability/trait (survives a role relabel).
-		if ( user_can( $uid, self::SHARED_DEVICE_CAP ) ) {
+		$user = get_userdata( $uid );
+		// Primary signal: the capability/trait (survives a role relabel). On a network, WordPress answers yes to every
+		// capability for a network administrator, this one too: for them only what their own roles hold counts.
+		$network_admin = function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_super_admin' ) && is_super_admin( $uid );
+		if ( $network_admin ? ( $user && ! empty( $user->allcaps[ self::SHARED_DEVICE_CAP ] ) ) : user_can( $uid, self::SHARED_DEVICE_CAP ) ) {
 			return true;
 		}
-		// Back-compat input: the shared-device role slug (one input, not the sole test).
-		$user = get_userdata( $uid );
+		// The role slug counts too.
 		if ( $user && in_array( self::SHARED_DEVICE_ROLE, (array) $user->roles, true ) ) {
 			return true;
 		}
@@ -191,6 +180,38 @@ class ZDZ_User_Roles {
 
 	public static function init() {
 		add_action( 'user_register', [ __CLASS__, 'set_default_apps' ] );
+		add_action( 'set_user_role', [ __CLASS__, 'follow_role' ], 10, 3 );
+		add_action( 'init', [ __CLASS__, 'name_wp_roles' ], 1 );
+		add_filter( 'editable_roles', [ __CLASS__, 'tell_apart' ] );
+	}
+
+	/**
+	 * WordPress' own screens (Users, Add New User) show a role under the name it was first stored with. For this
+	 * request they show the platform's roles under the names the business uses. Nothing is written.
+	 */
+	public static function name_wp_roles(): void {
+		if ( ! function_exists( 'wp_roles' ) ) {
+			return;
+		}
+		$wp     = wp_roles();
+		$labels = self::get_role_labels();
+		foreach ( array_keys( self::$role_defs ) as $slug ) {
+			if ( isset( $wp->roles[ $slug ], $wp->role_names[ $slug ] ) ) {
+				$wp->roles[ $slug ]['name'] = $labels[ $slug ];
+				$wp->role_names[ $slug ]    = $labels[ $slug ];
+			}
+		}
+	}
+
+	/**
+	 * The roles to choose from when a person is added or changed on WordPress's own forms. Two of one name cannot be told
+	 * apart, so WordPress's administrator is then called as in User Management ("WP Administrator").
+	 */
+	public static function tell_apart( $roles ) {
+		if ( is_array( $roles ) && isset( $roles['administrator']['name'], $roles['zdz_admin']['name'] ) && $roles['administrator']['name'] === $roles['zdz_admin']['name'] ) {
+			$roles['administrator']['name'] = self::get_role_labels()['administrator'];
+		}
+		return $roles;
 	}
 
 	/**
@@ -233,11 +254,9 @@ class ZDZ_User_Roles {
 			}
 		}
 
-		// Grant the shared-device TRAIT as a capability on the shared-device role,
-		// so the kiosk / privacy checks that consult is_shared_device() keep working
-		// after a role RELABEL. Re-applied every activation (same pattern as
-		// zdz_access_app above), so the def-sync remove loop can never strip it for
-		// good. The slug stays one input to the trait; this capability is the other.
+		// The shared-device capability goes on the shared-device role at every activation
+		// (as zdz_access_app does above), so the loop that brings a role's capabilities
+		// in line can never strip it for good.
 		$shared = get_role( self::SHARED_DEVICE_ROLE );
 		if ( $shared ) {
 			$shared->add_cap( self::SHARED_DEVICE_CAP );
@@ -251,6 +270,43 @@ class ZDZ_User_Roles {
 		foreach ( array_keys( self::$role_defs ) as $slug ) {
 			remove_role( $slug );
 		}
+	}
+
+	/**
+	 * A person who gets another role gets that role's starting apps in place of the old one's. An app they were given
+	 * beyond those of the old role stays; an app they were denied stays denied. A new account has no list yet: that is
+	 * set_default_apps(). A role taken away and none given ('') changes nothing: nobody without a role sees an app. It is
+	 * remembered, so that the next role they get takes its apps away.
+	 *
+	 * @param int      $user_id
+	 * @param string   $role      The new role.
+	 * @param string[] $old_roles
+	 */
+	public static function follow_role( $user_id, $role, $old_roles = [] ) {
+		$old = (string) ( array_values( (array) $old_roles )[0] ?? '' );
+		if ( '' === (string) $role ) {
+			if ( '' !== $old ) {
+				update_user_meta( (int) $user_id, self::ROLE_BEFORE, $old );
+			}
+			return;
+		}
+		if ( '' === $old ) {
+			$old = (string) get_user_meta( (int) $user_id, self::ROLE_BEFORE, true );
+		}
+		delete_user_meta( (int) $user_id, self::ROLE_BEFORE );
+		$list = get_user_meta( (int) $user_id, 'zdz_allowed_apps', true );
+		if ( '' === $old || $old === $role || ! is_array( $list ) ) {
+			return;
+		}
+		$was = self::get_default_apps_for_role( $old );
+		$now = self::get_default_apps_for_role( (string) $role );
+		if ( null === $now ) {
+			self::set_default_apps( (int) $user_id ); // every app
+			return;
+		}
+		$own = null === $was ? [] : array_diff( $list, $was ); // whoever held every app by role was given none by hand
+		update_user_meta( (int) $user_id, 'zdz_allowed_apps', array_values( array_unique( array_merge( $now, $own ) ) ) );
+		do_action( 'zdz_person_apps_set', (int) $user_id );
 	}
 
 	/**
@@ -276,6 +332,8 @@ class ZDZ_User_Roles {
 		}
 
 		update_user_meta( $user_id, 'zdz_allowed_apps', $apps );
+		// An app that everybody on the team has gives itself here, as it does when the person signs in.
+		do_action( 'zdz_person_apps_set', (int) $user_id );
 	}
 }
 

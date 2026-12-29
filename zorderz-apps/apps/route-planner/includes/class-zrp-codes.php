@@ -17,8 +17,15 @@
  *              what the vault's wider reader would have found is cut by Doorhangers' fallback reader instead.
  *   Captured   from what a driver says ("the gate code is 4 5 6 7, pound") before the note's words are kept: the code
  *              is sealed and the note keeps "[gate code sealed]". Or typed on the Review list.
+ *   Brought    from the business's own invoices, for homes on private streets, after a review (ZRP_Invoice_Codes). Charts
+ *   in         seals each into the vault itself and hands this app only the vault id, so the code never crosses to here;
+ *              add_sealed() files that id with source 'invoice', its fingerprint (`fp`, so the same code is not filed twice)
+ *              and the invoice's date, so "may have changed" counts from when it was written down.
  *   Area       the street segment it was said on (street key + ZIP) and its point; a route through that street that
  *              day is what lets its walker open it.
+ *   Listed     everyone who holds the app sees which codes are on file, never one. A code from an invoice is a customer's
+ *              house: the administrators see that row, and a gate's code its walker too, on the day it opens for them. Their
+ *              alarm, lockbox, door and keypad codes open for the administrators only.
  *   Opened     only by POST route-planner/codes/<id>/reveal, one at a time, each opening logged (who, when, on what basis).
  *              Never in a list, a note, a verb, an export or a print.
  * Codes kept in this app's own box move into the vault from Zorderz -> Route Planner (Gate codes): the screen counts
@@ -46,19 +53,21 @@ class ZRP_Codes {
 			kind varchar(20) NOT NULL DEFAULT 'gate',
 			street varchar(120) NOT NULL DEFAULT '',
 			street_key varchar(120) NOT NULL DEFAULT '',
-			zip varchar(5) NOT NULL DEFAULT '',
+			zip varchar(10) NOT NULL DEFAULT '',
 			lat decimal(10,7) NULL,
 			lng decimal(10,7) NULL,
 			sealed text NOT NULL,
-			digits tinyint unsigned NOT NULL DEFAULT 0,
+			digits tinyint(3) unsigned NOT NULL DEFAULT 0,
 			source varchar(10) NOT NULL DEFAULT 'typed',
 			note_id bigint(20) unsigned NULL,
 			vault_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			created_by bigint(20) unsigned NOT NULL DEFAULT 0,
 			created_at datetime NOT NULL,
 			updated_at datetime NULL,
+			fp varchar(24) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
-			KEY street (street_key, zip)
+			KEY street (street_key, zip),
+			KEY fp (fp)
 		) $c;" );
 		dbDelta( 'CREATE TABLE ' . self::t_views() . " (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -230,7 +239,7 @@ class ZRP_Codes {
 	/** A digit, a spoken digit or a full-width digit: without one there is no code to find. */
 	const DIGITS = '/\d|\xEF\xBC[\x90-\x99]|\b(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b/i';
 
-	/** The old quick check (WORDS, zero-width marks read through). */
+	/** Is a listed word there (WORDS, zero-width marks read through)? */
 	private static function words( string $text ): bool {
 		$plain = preg_replace( self::INVISIBLE, '', $text );
 		return (bool) preg_match( self::WORDS, null === $plain ? $text : $plain );
@@ -238,10 +247,9 @@ class ZRP_Codes {
 
 	/**
 	 * Could $text hold a code? The word list, OR the vault's own quick check (ZDZ_Sealed::might_have_code()) for text
-	 * with a digit in it. Either is enough: nothing the old list reached is skipped ("Pinpad 4821",
-	 * "Pins: 4821"), and the theme adds the words its newer rules read ("GC 4821", "el porton: 5820",
-	 * "then 2208#", "disarm is 1158"). The theme's check runs only on text with a digit and none of the old words, so
-	 * long text without one costs what it did. find() still decides what is a code.
+	 * with a digit in it. Either is enough ("Pinpad 4821", "GC 4821", "then 2208#", "disarm is 1158"). The theme's check
+	 * runs only on text with a digit and none of the listed words, so long text without one costs little. find() still
+	 * decides what is a code.
 	 */
 	private static function quick( string $text ): bool {
 		if ( self::words( $text ) ) {
@@ -255,8 +263,8 @@ class ZRP_Codes {
 	}
 
 	/**
-	 * The codes the theme's reader finds, less door sizes ("storm door #3080", "French door no. 6080" are a door's size,
-	 * not a code): a "door" match counts only when its words say code, pin, combo or key.
+	 * The codes the theme's reader finds, less a door's own number or size ("door no. 1001"): a "door" match counts only
+	 * when its words say code, pin, combo or key.
 	 * Zero-width marks are read through before the quick word check, as the theme's reader does. [[start, len, kind, words]]
 	 */
 	public static function spans( $text ) {
@@ -310,8 +318,8 @@ class ZRP_Codes {
 	/** The vault scope of a code's place: its street and ZIP, or 'nowhere' (only administrators open those). */
 	public static function vault_scope( $street_key, $zip ) {
 		$street_key = (string) $street_key;
-		$zip        = preg_replace( '/[^0-9]/', '', (string) $zip );
-		return ( '' !== $street_key && 5 === strlen( $zip ) && strlen( $street_key ) <= 110 ) ? array( 'street', $street_key . '|' . $zip ) : array( 'street', 'nowhere' );
+		$zip        = ZDZ_Postcode::squeeze( $zip );
+		return ( '' !== $street_key && ZDZ_Postcode::is_key( $zip ) && strlen( $street_key ) <= 110 ) ? array( 'street', $street_key . '|' . $zip ) : array( 'street', 'nowhere' );
 	}
 
 	/** The vault kind for one of this app's kind words ("community", "key box"). */
@@ -320,18 +328,36 @@ class ZRP_Codes {
 	}
 
 	/**
-	 * zdz_sealed_may_open for a street's code: the walker of a Doorhangers route through that street today. The admin
-	 * tier and the kiosk are decided by the theme first.
+	 * zdz_sealed_may_open for a street's code: the walker of a Doorhangers route through that street today, for a code this
+	 * app still lists and a walker may need (for_walkers()). Any other, one deleted on the Codes tab or sealed and never filed here
+	 * among them, opens for the administrators only. The admin tier and the kiosk are decided by the theme first.
 	 */
 	public static function may_open( $ok, $row, $uid ) {
 		if ( true === $ok || ( is_string( $ok ) && '' !== trim( $ok ) ) ) {
 			return $ok;
 		}
-		if ( ! is_array( $row ) || 'street' !== (string) ( $row['scope_type'] ?? '' ) || ! preg_match( '/^(.+)\|(\d{5})$/', (string) ( $row['scope_id'] ?? '' ), $m ) ) {
+		if ( ! is_array( $row ) || 'street' !== (string) ( $row['scope_type'] ?? '' ) || ! preg_match( '/^(.+)\|([A-Z\d]+)$/', (string) ( $row['scope_id'] ?? '' ), $m ) || ! ZDZ_Postcode::is_key( $m[2] ) ) {
 			return $ok;
 		}
-		$b = self::assigned_route( array( 'street_key' => $m[1], 'zip' => $m[2] ), (int) $uid );
+		if ( ! self::for_walkers( (int) ( $row['id'] ?? 0 ) ) ) {
+			return $ok;
+		}
+		$b = self::assigned_route( array( 'street_key' => $m[1], 'zip' => ZDZ_Postcode::show( $m[2] ) ), (int) $uid );
 		return '' !== $b ? $b : $ok;
+	}
+
+	/**
+	 * Is vault code $vid on this app's list, and one that a walker may need? A code from an invoice opens for a walker only when it
+	 * is a gate's: an alarm, lockbox, door or keypad code written there is that customer's own house. False when the list cannot be
+	 * read.
+	 */
+	public static function for_walkers( $vid ) {
+		global $wpdb;
+		if ( $vid <= 0 || ! self::has_vault_column() ) {
+			return false;
+		}
+		$n = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::t_codes() . " WHERE vault_id = %d AND (source <> 'invoice' OR kind = 'gate')", (int) $vid ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_codes() ($wpdb->prefix and a fixed name); the value is a placeholder
+		return null !== $n && (int) $n > 0;
 	}
 
 	/** Codes sealed in this app's own box that are not in the vault yet. */
@@ -562,7 +588,7 @@ class ZRP_Codes {
 			'kind'       => substr( preg_replace( '/[^a-z ]/', '', strtolower( (string) ( $a['kind'] ?? 'gate' ) ) ), 0, 20 ) ?: 'gate',
 			'street'     => mb_substr( (string) ( $a['street'] ?? '' ), 0, 120 ),
 			'street_key' => mb_substr( (string) ( $a['street_key'] ?? '' ), 0, 120 ),
-			'zip'        => substr( preg_replace( '/[^0-9]/', '', (string) ( $a['zip'] ?? '' ) ), 0, 5 ),
+			'zip'        => ZDZ_Postcode::kept( $a['zip'] ?? '' ),
 			'lat'        => isset( $a['lat'] ) && is_numeric( $a['lat'] ) ? round( (float) $a['lat'], 7 ) : null,
 			'lng'        => isset( $a['lng'] ) && is_numeric( $a['lng'] ) ? round( (float) $a['lng'], 7 ) : null,
 			'sealed'     => $sealed,
@@ -578,6 +604,77 @@ class ZRP_Codes {
 		}
 		$ok = $wpdb->insert( self::t_codes(), $row );
 		return $ok ? (int) $wpdb->insert_id : 0;
+	}
+
+	/* ------------------------------------------------------------------ codes from the business's own invoices */
+
+	const DELETED_FPS = 'zrp_inv_deleted_fps';   // option: fingerprints of codes from invoices that somebody deleted
+
+	/** Has the table its fingerprint column yet? Read once a request. */
+	public static function has_fp_column() {
+		static $has = null;
+		if ( null === $has ) {
+			global $wpdb;
+			$has = in_array( 'fp', (array) $wpdb->get_col( $wpdb->prepare( 'SHOW COLUMNS FROM ' . self::t_codes() . ' LIKE %s', 'fp' ) ), true ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_codes() ($wpdb->prefix and a fixed name); the value is a placeholder
+		}
+		return $has;
+	}
+
+	/**
+	 * File one code that Charts already sealed into the vault: its vault id, kind, street, ZIP, the invoice's date, how many
+	 * digits and the fingerprint. Never a code. The row id, or 0.
+	 */
+	public static function add_sealed( array $a ) {
+		global $wpdb;
+		$vid = (int) ( $a['vault_id'] ?? 0 );
+		$fp  = (string) ( $a['fp'] ?? '' );
+		$zip = ZDZ_Postcode::squeeze( $a['zip'] ?? '' );
+		$key = (string) ( $a['street_key'] ?? '' );
+		$day = (string) ( $a['date'] ?? '' );
+		if ( $vid <= 0 || ! preg_match( '/^[a-f0-9]{24}$/', $fp ) || ! ZDZ_Postcode::is_key( $zip ) || '' === $key || strlen( $key ) > 120 || ! self::has_fp_column() ) {
+			return 0;
+		}
+		$ok = $wpdb->insert( self::t_codes(), array(
+			'label'      => __( 'From an invoice', 'zorderz' ),
+			'kind'       => ZRP_Invoice_Codes::kind( $a['kind'] ?? '' ),
+			'street'     => mb_substr( sanitize_text_field( (string) ( $a['street'] ?? '' ) ), 0, 120 ),
+			'street_key' => $key,
+			'zip'        => ZDZ_Postcode::show( $zip ),
+			'lat'        => null,
+			'lng'        => null,
+			'sealed'     => '',
+			'digits'     => max( 0, min( 99, (int) ( $a['digits'] ?? 0 ) ) ),
+			'source'     => 'invoice',
+			'note_id'    => null,
+			'vault_id'   => $vid,
+			'created_by' => (int) ( $a['created_by'] ?? 0 ),
+			'created_at' => preg_match( '/^\d{4}-\d{2}-\d{2}$/', $day ) && $day <= gmdate( 'Y-m-d' ) ? $day . ' 12:00:00' : gmdate( 'Y-m-d H:i:s' ),
+			'fp'         => $fp,
+		) );
+		return $ok ? (int) $wpdb->insert_id : 0;
+	}
+
+	/** Remember a deleted code's fingerprint, so the next time codes are brought in it does not come back (the newest 5,000). Nothing for a code that was typed or said. */
+	public static function forget_fp( $fp ) {
+		if ( ! preg_match( '/^[a-f0-9]{24}$/', (string) $fp ) ) {
+			return;
+		}
+		$l   = array_values( array_diff( (array) get_option( self::DELETED_FPS, array() ), array( (string) $fp ) ) );
+		$l[] = (string) $fp;
+		update_option( self::DELETED_FPS, array_slice( $l, -5000 ), false );
+	}
+
+	/** The fingerprints of the codes brought in from invoices and of those deleted since, so none is filed twice; null when they could not be read. */
+	public static function known_fps() {
+		global $wpdb;
+		if ( ! self::has_fp_column() ) {
+			return array();
+		}
+		$col = $wpdb->get_col( 'SELECT fp FROM ' . self::t_codes() . " WHERE fp <> '' LIMIT 50000" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_codes() ($wpdb->prefix and a fixed name); the query takes no values
+		if ( ! is_array( $col ) || '' !== (string) $wpdb->last_error ) {
+			return null;   // the caller brings nothing in: it could not tell what is already filed
+		}
+		return array_values( array_unique( array_merge( array_map( 'strval', $col ), array_map( 'strval', (array) get_option( self::DELETED_FPS, array() ) ) ) ) );
 	}
 
 	public static function get( $id ) {
@@ -676,6 +773,7 @@ class ZRP_Codes {
 		$o = array(
 			'id' => (int) $c['id'], 'label' => (string) $c['label'], 'kind' => (string) $c['kind'], 'street' => (string) $c['street'], 'zip' => (string) $c['zip'],
 			'digits' => $admin ? (int) $c['digits'] : null, 'added' => substr( (string) $c['created_at'], 0, 10 ), 'by' => $who ? (string) $who->display_name : '',
+			'source' => (string) ( $c['source'] ?? '' ),   // 'invoice': "added" is then the invoice's date
 			'may_open' => '' === self::why_not( $c, $uid ),
 		);
 		if ( $admin ) {
@@ -688,8 +786,21 @@ class ZRP_Codes {
 		return $o;
 	}
 
+	/** The codes on file, newest first: the 500 newest that were said or typed, and the 2,000 newest from invoices, read apart so a big import never pushes the others off the list. */
 	public static function all() {
 		global $wpdb;
-		return (array) $wpdb->get_results( 'SELECT * FROM ' . self::t_codes() . ' ORDER BY id DESC LIMIT 500', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_codes() ($wpdb->prefix and a fixed name); the query takes no values
+		$t = self::t_codes();
+		return array_merge(
+			(array) $wpdb->get_results( "SELECT * FROM {$t} WHERE source <> 'invoice' ORDER BY id DESC LIMIT 500", ARRAY_A ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from self::t_codes() ($wpdb->prefix and a fixed name); the query takes no values
+			(array) $wpdb->get_results( "SELECT * FROM {$t} WHERE source = 'invoice' ORDER BY id DESC LIMIT 2000", ARRAY_A ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- as above
+		);
+	}
+
+	/**
+	 * May $uid see this row on the Codes tab? Everyone who holds the app sees the codes said or typed. A code from an invoice is a
+	 * customer's house, dated by their invoice: the administrators see it, and anyone else only on the day it opens for them.
+	 */
+	public static function listed_for( array $c, $uid ) {
+		return 'invoice' !== (string) ( $c['source'] ?? '' ) || zrp_user_is_admin( $uid ) || '' === self::why_not( $c, $uid );
 	}
 }

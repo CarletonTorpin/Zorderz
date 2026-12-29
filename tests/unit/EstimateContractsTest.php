@@ -12,8 +12,6 @@
  *     prices; codes cut from every word;
  *   - the jobs app: an acceptance carries the salespeople it names and says when it is old news.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

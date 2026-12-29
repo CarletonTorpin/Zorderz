@@ -16,7 +16,7 @@
  *                route of this app is open to it.
  *   pseudonyms   each reply is built again from a list of fields (a field added to a handler later is not sent until
  *                it is added here): the customer, the number, every team member and the street as the platform's
- *                pseudonyms. No e-mail, phone, town, postal code, CRM id, photo, reference or dictated text is sent
+ *                pseudonyms. No email, phone, town, postal code, CRM id, photo, reference or dictated text is sent
  *                at all, and no price (the account sees none anywhere in Estimates).
  *   no words     NOTHING A PERSON TYPED OR DICTATED IS SENT. A follow-up's notes read "[not shown in Privacy View]".
  *                Of an estimate's notes only this app's own fixed follow-up lines are given, with how many other lines
@@ -24,6 +24,12 @@
  *                any), because words can hold a name, initials or a number in a shape no rule knows.
  *   look only    every may-do flag is false, the follow-up token is empty, nothing is written on view (the follow-up
  *                table is not made for this account), and the screen draws no control that writes.
+ *   test ones    with a second switch (zest_privacy_view_tests, off by default) the account may also make estimates of
+ *                its own that are tests: five requests more, each with its own fields and nothing else (ZEST_PV_Test).
+ *                What marks such an estimate, and who may see one, is ZEST_PV_Marks.
+ *
+ * Nothing this app writes to the billing system or the CRM is written in a request of such an account, whatever asks
+ * for it (writes_nothing_outside()).
  *
  * Without the platform's class on() is false and nothing here runs.
  *
@@ -34,9 +40,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/trait-zest-pv-marks.php';
+require_once __DIR__ . '/class-zest-pv-test.php';
+
 class ZEST_Privacy_View {
 
-	/** The only requests of this app an account in Privacy View may make, each with the only fields it may carry. */
+	use ZEST_PV_Marks;
+
+	/** The reads of this app an account in Privacy View may make, each with the only fields it may carry. */
 	const READS = array(
 		'zest_list_open'   => array(),
 		'zest_history'     => array(),
@@ -76,9 +87,17 @@ class ZEST_Privacy_View {
 		add_filter( 'zdz_privacy_view_ajax_keys', array( __CLASS__, 'ajax_keys' ) );
 		add_filter( 'zdz_privacy_view_allowed_apps', array( __CLASS__, 'allowed_apps' ) );
 		add_filter( 'zdz_privacy_view_allowed_rest', array( __CLASS__, 'allowed_rest' ), PHP_INT_MAX );
+		add_filter( 'zdz_privacy_view_app_only', array( __CLASS__, 'allowed_apps' ) );   // the chat's estimate verbs stay closed to it
+		add_filter( 'zdz_privacy_view_net_actions', array( __CLASS__, 'allowed_ajax' ) );   // every reply open to it goes to the platform's second reader too, where one is switched on
+		add_filter( 'zdz_privacy_view_app_phrases', array( __CLASS__, 'app_phrases' ) );
+		// the company's data file (Zorderz, Company Data): any administrator can make one
+		add_filter( 'zdz_export_table_rows', array( __CLASS__, 'export_rows' ), 10, 2 );
+		add_filter( 'zdz_export_table_count', array( __CLASS__, 'export_count' ), 10, 2 );
+		add_filter( 'zdz_export_non_portable_option_patterns', array( __CLASS__, 'stays_here' ) );
 		// admin-ajax.php runs admin_init before it runs the request's own handler
 		add_action( 'admin_init', array( __CLASS__, 'guard' ), 0 );
 		add_action( 'wp_ajax_zest_pv_estimate', array( __CLASS__, 'ajax_estimate' ) );
+		ZEST_PV_Test::boot();
 	}
 
 	/* ================================================================== the switch and the lists */
@@ -107,9 +126,14 @@ class ZEST_Privacy_View {
 		return true;   // no platform to ask
 	}
 
+	/** Every request open to the account now, with its fields: the reads, and the test estimates' own when switched on. */
+	private static function requests(): array {
+		return ! self::open() ? array() : self::READS + ( ZEST_PV_Test::on() ? ZEST_PV_Test::FIELDS : array() );
+	}
+
 	/** May an account in Privacy View make this request? Exact names, and only once Estimates is opened to it. */
 	public static function may( string $action ): bool {
-		return self::open() && isset( self::READS[ $action ] );
+		return isset( self::requests()[ $action ] );
 	}
 
 	/** Is this one of this app's requests (every one of them starts "zest")? */
@@ -117,21 +141,22 @@ class ZEST_Privacy_View {
 		return 0 === strpos( strtolower( $action ), 'zest' );
 	}
 
-	/** zdz_privacy_view_allowed_ajax: the four reads, when Estimates is opened to the account. */
+	/** zdz_privacy_view_allowed_ajax: the requests open to the account, when Estimates is opened to it. */
 	public static function allowed_ajax( $actions ) {
 		$actions = is_array( $actions ) ? $actions : array();
-		return self::open() ? array_values( array_unique( array_merge( $actions, array_keys( self::READS ) ) ) ) : $actions;
+		$open    = array_keys( self::requests() );
+		return $open ? array_values( array_unique( array_merge( $actions, $open ) ) ) : $actions;
 	}
 
-	/** zdz_privacy_view_ajax_keys: the only fields each read may carry (besides the action and the nonce). */
+	/** zdz_privacy_view_ajax_keys: the only fields each request may carry (besides the action and the nonce). */
 	public static function ajax_keys( $rows ) {
-		$rows = is_array( $rows ) ? $rows : array();
-		if ( self::open() ) {
-			foreach ( self::READS as $action => $keys ) {
-				$rows[ $action ] = $keys;
-			}
-		}
-		return $rows;
+		return self::requests() + ( is_array( $rows ) ? $rows : array() );
+	}
+
+	/** zdz_privacy_view_app_phrases: whole sentences this app writes itself, so the platform leaves them as they are. */
+	public static function app_phrases( $phrases ) {
+		$phrases = is_array( $phrases ) ? $phrases : array();
+		return ZEST_PV_Test::on() ? array_values( array_unique( array_merge( $phrases, ZEST_PV_Test::phrases() ) ) ) : $phrases;
 	}
 
 	/** zdz_privacy_view_allowed_apps: Estimates on the account's app list, when opened to it. */
@@ -160,9 +185,11 @@ class ZEST_Privacy_View {
 	}
 
 	/**
-	 * The second lock, inside the app: for an account in Privacy View, any request of this app that is not one of the
-	 * four reads (or any at all while Estimates is closed to it) ends here, with the platform's own refusal. The
-	 * platform's gate has already refused it; this holds if that list is ever widened.
+	 * The second lock, inside the app: for an account in Privacy View, any request of this app that is not open to it (or
+	 * any at all while Estimates is closed to it) ends here, with the platform's own refusal; and so does a test
+	 * estimate's request that carries a field not its own, in the address or the body, or a file. The account's role is an
+	 * administrator's, so nothing after this may rely on a role. The platform's gate has already refused it; this holds if
+	 * that list is ever widened.
 	 */
 	public static function guard(): void {
 		if ( ! self::on() ) {
@@ -173,7 +200,7 @@ class ZEST_Privacy_View {
 			return;   // a screen: the platform refuses every wp-admin screen of this app for the account
 		}
 		$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? (string) preg_replace( '/[^a-z0-9_\-]/i', '', wp_unslash( $_REQUEST['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- read only to refuse the request, never to act on it; reduced to letters, digits, "_" and "-" here
-		if ( self::ours( $action ) && ! self::may( $action ) ) {
+		if ( self::ours( $action ) && ( ! self::may( $action ) || ZEST_PV_Test::odd_field( $action ) ) ) {
 			wp_send_json_error( self::refusal(), 403 );
 		}
 	}
@@ -183,6 +210,15 @@ class ZEST_Privacy_View {
 		if ( self::on() ) {
 			wp_send_json_error( self::refusal(), 403 );
 		}
+	}
+
+	/**
+	 * Is this a request of an account in Privacy View? Then nothing goes out to the billing system or the CRM, whatever
+	 * path asked for it: the two adapters ask here before they write. Background work that happens to run inside its
+	 * request (WordPress's own cron) is not the account's.
+	 */
+	public static function writes_nothing_outside(): bool {
+		return self::on() && ! ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() );
 	}
 
 	/* ================================================================== pseudonyms */
@@ -267,6 +303,12 @@ class ZEST_Privacy_View {
 	public static function when( $s ): string {
 		$s = is_scalar( $s ) ? trim( (string) $s ) : '';
 		return preg_match( '/\A\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\z/', $s ) ? $s : '';
+	}
+
+	/** A time that is kept in UTC, in the site's own time, as created_at is: the page prints them side by side. */
+	private static function when_here( $s ): string {
+		$s = self::when( $s );
+		return '' !== $s && function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( $s ) : $s;
 	}
 
 	/** One of a closed list of words, or nothing. */
@@ -411,8 +453,10 @@ class ZEST_Privacy_View {
 
 	/* ================================================================== the lists */
 
+	/** Is this made up: a test estimate, or an estimate of a customer whose name carries the business's test mark? */
 	private static function is_test( array $row ): bool {
-		return class_exists( 'ZEST_Terms_Note' ) && ZEST_Terms_Note::is_test( self::text( $row['customer_name'] ?? '' ), self::text( $row['customer_org'] ?? '' ) );
+		return self::row_test( $row ) > 0
+			|| ( class_exists( 'ZEST_Terms_Note' ) && ZEST_Terms_Note::is_test( self::text( $row['customer_name'] ?? '' ), self::text( $row['customer_org'] ?? '' ) ) );
 	}
 
 	/** What the lists' controls read: nothing may be sent, answered or taken back. */
@@ -504,10 +548,10 @@ class ZEST_Privacy_View {
 			'in_billing'     => '' !== trim( self::text( $row['billing_doc_id'] ?? '' ) ),
 			'in_crm'         => '' !== trim( self::text( $row['crm_lead_id'] ?? '' ) ),
 			'created'        => self::when( $row['created_at'] ?? '' ),
-			'sent_at'        => self::when( $row['sent_at'] ?? '' ),
-			'approved_at'    => self::when( $row['approved_at'] ?? '' ),
+			'sent_at'        => self::when_here( $row['sent_at'] ?? '' ),
+			'approved_at'    => self::when_here( $row['approved_at'] ?? '' ),
 			'approved_by'    => self::staff( (int) ( $row['approved_by'] ?? 0 ) ),
-			'accepted_at'    => self::when( $row['accepted_at'] ?? '' ),
+			'accepted_at'    => self::when_here( $row['accepted_at'] ?? '' ),
 			'lines'          => $lines,
 			'left_out'       => is_array( $rejected ) ? count( $rejected ) : (int) ( $row['rejected_count'] ?? 0 ),
 			'followup_lines' => $ours,
@@ -545,7 +589,10 @@ class ZEST_Privacy_View {
 		wp_send_json_success( $r );
 	}
 
-	/** The reply for one estimate, or null when it is not there or not this account's to see. */
+	/**
+	 * The reply for one estimate, or null when it is not there or not this account's to see. A test estimate of its own
+	 * also says what was made, as the account was shown it before (`review`).
+	 */
 	public static function look( int $id, int $uid ): ?array {
 		$row = ZEST_Access::row( $id );
 		if ( ! $row || ! ZEST_Access::may_open( $row, $uid ) ) {
@@ -558,7 +605,8 @@ class ZEST_Privacy_View {
 			}, array() );
 			$fu = isset( $latest[ $id ] ) ? ZEST_Followup_Ajax::view( $latest[ $id ], $uid ) : null;
 		}
-		return array( 'estimate' => self::estimate( $row, $fu ), 'privacy_view' => true );
+		$own = self::row_test( $row ) > 0 ? array( 'review' => ZEST_PV_Test::review_row( $row ) ) : array();
+		return array( 'estimate' => self::estimate( $row, $fu ) + $own, 'privacy_view' => true );
 	}
 
 	/* ================================================================== the screen */
@@ -567,6 +615,10 @@ class ZEST_Privacy_View {
 	 * The widget for this account: the open list and past estimates. No New estimate panel, no documents, no tools:
 	 * none of it is in the page. The widget's own script runs in its look-only mode (zestWidget.privacyView); the
 	 * editor's script is not loaded.
+	 *
+	 * Where it may make test estimates, the note above the lists and the panel for them are sent as two empty holders, and
+	 * assets/js/privacy-view.js writes every word in them. The platform reads this page's HTML for names, and a fixed word
+	 * that is also a customer's name would be coded; a script file of the app's own is not read.
 	 */
 	public static function render_widget( int $user_id ): string {
 		wp_enqueue_style( 'zest-widget', ZEST_URL . 'assets/css/widget.css', array(), zest_asset_ver( 'assets/css/widget.css' ) );
@@ -590,10 +642,16 @@ class ZEST_Privacy_View {
 			'isOperator'  => false,
 			'permissions' => array(),
 		) );
+		$tests = ZEST_PV_Test::on();
 		ob_start();
 		?>
 		<div class="zest-w zest-w--pv" id="zest-widget" data-admin="0" data-zest-pv="1">
-			<p class="zest-w-pv-note" role="note"><?php esc_html_e( 'Privacy View: you can look, not change. Customers and team members are shown as codes; e-mails, phones, prices and anything people typed or dictated are not shown.', 'zorderz' ); ?></p>
+			<?php if ( $tests ) : ?>
+			<p class="zest-w-pv-note" role="note" data-zest-pv-note hidden></p>
+			<section class="zest-pvt" id="zest-pvt" hidden></section>
+			<?php else : ?>
+			<p class="zest-w-pv-note" role="note"><?php esc_html_e( 'Privacy View: you can look, not change. Customers and team members are shown as codes; emails, phones, prices and anything people typed or dictated are not shown.', 'zorderz' ); ?></p>
+			<?php endif; ?>
 			<div class="zest-w-tabs" role="tablist">
 				<button class="zest-w-tab is-active" data-tab="open" role="tab"><?php esc_html_e( 'Open', 'zorderz' ); ?></button>
 				<button class="zest-w-tab" data-tab="history" role="tab"><?php esc_html_e( 'History', 'zorderz' ); ?></button>

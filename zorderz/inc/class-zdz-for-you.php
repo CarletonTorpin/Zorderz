@@ -7,8 +7,9 @@
  *
  *   1. Work hours: user meta `zdz_work_hours` = { days: [1..7] (ISO, 1 = Monday), start: 'HH:MM', end: 'HH:MM' },
  *      set by an administrator on the person's profile, read in the site's time zone. Unset = the business's usual
- *      hours (option `zdz_work_hours_default`, which an org pack writes, then the filter of the same name), else Core's
- *      Monday to Friday, 09:00 to 17:00.
+ *      hours (option `zdz_work_hours_default`: Zorderz, Settings, "When we work", or an org pack; then the filter of the
+ *      same name), else Core's Monday to Friday, 09:00 to 17:00. The business's hours may carry a `week` with a day's own
+ *      stretches (ZDZ_Work_Week).
  *   2. A starting list per role and mode (filter `zdz_for_you_defaults`): what someone in that job opens first.
  *   3. What the person actually opens: the platform's own usage records (`app_open`, last 60 days, only for people whose
  *      usage may be recorded at all), each open counted for the mode it happened in, newer opens weighing more
@@ -113,11 +114,20 @@ class ZDZ_For_You {
 
 	/**
 	 * A clean hours array, or null when the input is not one. Days are ISO numbers 1..7, unique and sorted;
-	 * times are 24-hour 'HH:MM'. An end at or before the start means the hours run past midnight.
+	 * times are 24-hour 'HH:MM'. An end at or before the start means the hours run past midnight. Hours with a `week`
+	 * (ZDZ_Work_Week) keep it, and the three follow from it; when somebody changed one of the three beside it (a filter
+	 * that only knows them), the three count and the week goes.
 	 */
 	public static function sanitize_hours( $in ) {
 		if ( ! is_array( $in ) ) {
 			return null;
+		}
+		$week = isset( $in['week'] ) && class_exists( 'ZDZ_Work_Week' ) ? ZDZ_Work_Week::clean( $in['week'] ) : null;
+		if ( $week ) {
+			$from_week = ZDZ_Work_Week::envelope( $week );
+			if ( array_intersect_key( $in, $from_week ) === array() || array_intersect_key( $in, $from_week ) == $from_week ) { // phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual -- the same keys and values, in any order
+				return $from_week + array( 'week' => $week );
+			}
 		}
 		$days = array();
 		foreach ( (array) ( $in['days'] ?? array() ) as $d ) {
@@ -169,6 +179,9 @@ class ZDZ_For_You {
 	 * time zone. Hours that run past midnight belong to the day they start on.
 	 */
 	public static function mode_at( array $hours, $dow, $minute ) {
+		if ( ! empty( $hours['week'] ) ) {
+			return ZDZ_Work_Week::is_open( $hours, (int) $dow, (int) $minute ) ? 'work' : 'off';
+		}
 		$s    = self::mins( $hours['start'] );
 		$e    = self::mins( $hours['end'] );
 		$days = array_map( 'intval', (array) $hours['days'] );
@@ -520,7 +533,7 @@ class ZDZ_For_You {
 		}
 		return array(
 			'tz'    => wp_timezone_string(),
-			'hours' => array( 'days' => $hours['days'], 'start' => $hours['start'], 'end' => $hours['end'], 'set' => (bool) $hours['set'] ),
+			'hours' => array( 'days' => $hours['days'], 'start' => $hours['start'], 'end' => $hours['end'], 'set' => (bool) $hours['set'] ) + ( empty( $hours['week'] ) ? array() : array( 'week' => $hours['week'] ) ),
 			'work'  => array_values( $rank['work'] ),
 			'off'   => array_values( $rank['off'] ),
 			'size'  => max( 1, min( 16, (int) apply_filters( 'zdz_for_you_size', self::SIZE ) ) ),

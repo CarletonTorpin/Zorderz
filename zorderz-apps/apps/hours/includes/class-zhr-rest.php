@@ -532,7 +532,7 @@ class ZHR_REST {
 		$now     = time();
 		$out     = array();
 		$answers = ZHR_DB::meal_answers( 0, $from, $to );
-		foreach ( zhr_people() as $p ) {
+		foreach ( zhr_people_in( $from, $to ) as $p ) {
 			$w      = self::waivers_of( $p['id'] );
 			$list   = $by_user[ $p['id'] ] ?? array();
 			$by_day = array();
@@ -562,6 +562,7 @@ class ZHR_REST {
 				'id'       => $p['id'],
 				'name'     => $p['name'],
 				'initials' => $p['initials'],
+				'gone'     => ! empty( $p['gone'] ), // no account: a line to read, not to open
 				'totals'   => $totals,
 				'running'  => $run ? array( 'since' => $run['start_at'], 'source' => $run['source'], 'open' => ZHR_Clock::asks_finish( $run, $now ) ) : null,
 				'flags'    => $flags,

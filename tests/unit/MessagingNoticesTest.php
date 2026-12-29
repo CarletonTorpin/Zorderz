@@ -10,8 +10,6 @@
  *   - messaging.push_setup: answers the person with Messages in a shape Settings -> Notifications accepts
  *     (ZDZ_Push_Setup::clean), and refuses the shared device.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

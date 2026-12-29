@@ -2,21 +2,14 @@
 /**
  * ZIB_Settings — option-backed config for per-user M365 mail connect (Zorderz Inbox).
  *
- * SECURITY: the delegated-app client secret is the one genuinely sensitive
- * value. It lives in its own isolated, NON-autoloaded option, is read only
- * server-side by ZIB_Graph, is NEVER localized to JS, never returned by REST,
- * and the admin screen shows only whether it is set (not the value) — exactly
- * the posture ZSCH_Settings uses for `zsch_ms_delegated_secret`.
+ * The delegated app's client secret is the one sensitive value. It has an option of its own, not autoloaded, is read
+ * only on the server by ZIB_Graph, and is never given to a script or returned by REST; the settings screen says only
+ * whether one is stored (as ZSCH_Settings does for `zsch_ms_delegated_secret`).
  *
- * Single-tenant by configuration: only the configured tenant's mailboxes
- * complete the flow. `tenant_id` is [IDENTITY] Connection config — it
- * lives in an option, never in code.
+ * One Microsoft tenant: only mailboxes of the tenant in the settings can finish the sign-in.
  *
- * Feature flag `zib_enabled` is default 'no': with it down every surface
- * (routes, card, REST, cron) no-ops. Nothing reads a mailbox until an admin
- * turns this on AND a user connects.
- *
- * @since 0.1.0 (P0 — Connect)
+ * `zib_enabled` is 'no' until an administrator turns it on: until then no route, card, REST call, or cron job does
+ * anything, and nothing reads a mailbox until a person connects one.
  * @package Zorderz
  */
 
@@ -29,10 +22,14 @@ class ZIB_Settings {
 	const OPT_CONFIG  = 'zib_config';           // tenant_id, client_id
 	const OPT_SECRET  = 'zib_ms_secret';        // delegated-app client secret (isolated, non-autoload)
 	const OPT_FLAG    = 'zib_enabled';          // 'yes' | 'no' (default no) — connect feature
-	const OPT_INGEST  = 'zib_ingest_enabled';   // 'yes' | 'no' (default no) — the dark ingestion switch
-	const OPT_ENRICH  = 'zib_enrich_enabled';   // 'yes' | 'no' (default no) — the dark enrichment switch (P6a)
-	const OPT_DOMAINS = 'zib_internal_domains'; // comma/space list; [IDENTITY]
+	const OPT_INGEST  = 'zib_ingest_enabled';   // 'yes' | 'no' (default no) — whether connected mailboxes are indexed
+	const OPT_ENRICH  = 'zib_enrich_enabled';   // 'yes' | 'no' (default no) — whether messages are enriched
+	const OPT_DOMAINS = 'zib_internal_domains'; // comma/space list; empty: the Business Profile's domain
 	const OPT_WRITE   = 'zib_write_enabled';    // 'yes' | 'no' (default no) — allow human-confirmed send + triage
+	const OPT_MONTHS  = 'zib_history_months';   // months of mail read when a mailbox is connected; unset: 12
+
+	const MOST_MONTHS = 120;
+	const PACK_MONTHS = 'email.history_months';
 
 	/**
 	 * Config array (secret excluded).
@@ -95,11 +92,8 @@ class ZIB_Settings {
 	}
 
 	/**
-	 * The internal ("employee") email domains — [IDENTITY]. Read from
-	 * an option, never hardcoded. Ships EMPTY: when the option is unset, this
-	 * falls through to Identity config / the Business Profile (the tenant's
-	 * primary email domain, else its app domain) instead of any built-in
-	 * default.
+	 * The business's own mail domains (its "internal" side): those in the settings, else the Business Profile's
+	 * `email.primary_domain`, else its `domains.app`. Empty when none of them is set.
 	 *
 	 * @return string[] lowercase bare domains
 	 */
@@ -145,11 +139,6 @@ class ZIB_Settings {
 	}
 
 	/**
-	 * The ingestion switch. Default OFF. Even with the feature live and mailboxes
-	 * connected, NO mail is read/indexed until this is turned on, so a site can be
-	 * set up and checked before any real inbox is touched.
-	 */
-	/**
 	 * May users send (compose / reply / forward) and triage (mark read, move) from the
 	 * in-app client? Off by default. When on, connecting a mailbox also asks Microsoft for
 	 * Mail.Send and Mail.ReadWrite; every send is still a human confirming the composer
@@ -159,17 +148,49 @@ class ZIB_Settings {
 		return self::feature_enabled() && 'yes' === get_option( self::OPT_WRITE, 'no' );
 	}
 
+	/** Whether connected mailboxes are read and indexed. Off by default, so a site can be set up before any mail is touched. */
 	public static function ingest_enabled(): bool {
 		return self::feature_enabled() && 'yes' === get_option( self::OPT_INGEST, 'no' );
 	}
 
 	/**
-	 * The DARK enrichment switch (P6a). Default OFF. With it off, no index card / extract /
-	 * tag is derived or stored — deploying P6a changes nothing until the owner turns it on.
-	 * Independent of ingest_enabled so already-indexed mail can be enriched even with
-	 * forward ingestion paused.
+	 * Whether messages are enriched (ZIB_Enrich). Off by default: nothing is derived or stored until an administrator
+	 * turns it on. Separate from ingest_enabled(), so mail already indexed can be enriched while indexing is paused.
 	 */
 	public static function enrich_enabled(): bool {
 		return self::feature_enabled() && 'yes' === get_option( self::OPT_ENRICH, 'no' );
 	}
+
+	/** How many months back a newly connected mailbox is indexed, 1 to 120: the settings page, 12 to begin with; then the filter `zib_history_months`. */
+	public static function history_months(): int {
+		return max( 1, min( self::MOST_MONTHS, (int) apply_filters( 'zib_history_months', self::months_or_none( get_option( self::OPT_MONTHS, 0 ) ) ?: 12 ) ) );
+	}
+
+	/** A number of months somebody gave, or 0 when it is none. */
+	public static function months_or_none( $v ): int {
+		$n = is_int( $v ) || ( is_string( $v ) && ctype_digit( trim( $v ) ) ) ? (int) $v : 0;
+		return $n >= 1 && $n <= self::MOST_MONTHS ? $n : 0;
+	}
+
+	/** On `zdz_identity_pack_consumers`: rules.yml `email.history_months`. */
+	public static function register_pack( $consumers ) {
+		$consumers = is_array( $consumers ) ? $consumers : array();
+		if ( class_exists( 'ZDZ_Identity_Pack' ) && method_exists( 'ZDZ_Identity_Pack', 'option_consumer' ) ) {
+			$consumers['inbox-email'] = ZDZ_Identity_Pack::option_consumer( __( 'Email', 'zorderz' ), 'rules', array( self::PACK_MONTHS ), array( __CLASS__, 'pack_plan' ) );
+		}
+		return $consumers;
+	}
+
+	public static function pack_plan( array $data ): array {
+		$plan = ZDZ_Identity_Pack::plan();
+		$n    = self::months_or_none( $data[ self::PACK_MONTHS ] ?? null );
+		if ( $n ) {
+			ZDZ_Identity_Pack::plan_option( $plan, self::PACK_MONTHS, self::OPT_MONTHS, $n );
+		} else {
+			$plan['refused'][] = array( 'path' => self::PACK_MONTHS, 'why' => __( 'A whole number of months, 1 to 120.', 'zorderz' ) );
+		}
+		return $plan;
+	}
 }
+
+add_filter( 'zdz_identity_pack_consumers', array( 'ZIB_Settings', 'register_pack' ) );

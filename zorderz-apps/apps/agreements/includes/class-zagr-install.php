@@ -1,7 +1,7 @@
 <?php
 /**
  * ZAGR_Install - the tables (dbDelta on activation and on a schema change), the rewrite rule's flush, the hourly
- * window sweep. [CORE]
+ * window sweep.
  *
  * Tables (prefix wp_):
  *   zagr_agreements     one row per estimate: the link (hash + sealed words), the state, the frozen document (sealed)

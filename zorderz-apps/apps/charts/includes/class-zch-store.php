@@ -12,15 +12,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZCH_Store {
 
-	/** Facts about a ZIP a chart may show. The census facts are Core; the place facts exist when the hub's region pack has them. */
-	const ZIPFACT_KEYS = array(
-		'population', 'households', 'homes', 'owner_pct', 'single_family_pct', 'home_value',
-		'year_built', 'pre1980_pct', 'built_1980s_90s_pct', 'built_2000_pct', 'income', 'age', 'land_sqmi',
-		'density', 'age65_pct',
-		'fire_vh_pct', 'fire_h_pct', 'fire_pct', 'coast_mi', 'burned_pct', 'fire_count', 'last_fire_year',
-		'vector_q8', 'tax_rate', 'lot_acres',
-	);
-
 	const GRAIN_DETAILS = array( 'week', 'day', 'month_of_year', 'quarter_of_year', 'week_of_year', 'day_of_week', 'season' );
 
 	/** Injected in tests: replaces the stored settings option. */
@@ -69,14 +60,14 @@ class ZCH_Store {
 		$audit = self::table( ZCH_TABLE_AUDIT );
 		dbDelta(
 			"CREATE TABLE $saved (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			owner_user_id BIGINT UNSIGNED NOT NULL,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			owner_user_id BIGINT(20) UNSIGNED NOT NULL,
 			title VARCHAR(190) NOT NULL DEFAULT '',
 			spec_json LONGTEXT NOT NULL,
 			chart_type VARCHAR(20) NOT NULL DEFAULT 'auto',
 			pinned TINYINT(1) NOT NULL DEFAULT 0,
 			shared_with TEXT NULL,
-			sort_order INT NOT NULL DEFAULT 0,
+			sort_order INT(11) NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL,
 			PRIMARY KEY  (id),
@@ -85,7 +76,7 @@ class ZCH_Store {
 		);
 		dbDelta(
 			"CREATE TABLE $snap (
-			saved_id BIGINT UNSIGNED NOT NULL,
+			saved_id BIGINT(20) UNSIGNED NOT NULL,
 			result_json LONGTEXT NOT NULL,
 			as_of DATE NULL,
 			refreshed_at DATETIME NOT NULL,
@@ -94,15 +85,15 @@ class ZCH_Store {
 		);
 		dbDelta(
 			"CREATE TABLE $audit (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			user_id BIGINT UNSIGNED NOT NULL,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
 			op VARCHAR(20) NOT NULL,
 			question VARCHAR(500) NULL,
 			caller VARCHAR(40) NULL,
 			ok TINYINT(1) NOT NULL DEFAULT 0,
 			code VARCHAR(30) NULL,
-			rows_out INT NULL,
-			ms INT NULL,
+			rows_out INT(11) NULL,
+			ms INT(11) NULL,
 			created_at DATETIME NOT NULL,
 			PRIMARY KEY  (id),
 			KEY created (created_at)
@@ -114,6 +105,12 @@ class ZCH_Store {
 			$feed = ZCH_Feed::table();
 			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $feed ) ) !== $feed ) {
 				return;                          // not stamped: the next load tries again.
+			}
+			// Version 1 made this one column ASCII. WordPress then takes the whole table for ASCII, and refuses an invoice
+			// whose number has another letter ("Nº 12"), without a word.
+			$hash = $wpdb->get_row( "SHOW FULL COLUMNS FROM `{$feed}` LIKE 'row_hash'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- ZCH_Feed::table(): $wpdb->prefix plus a fixed name
+			if ( 0 === strpos( strtolower( (string) ( $hash->Collation ?? '' ) ), 'ascii' ) ) {
+				$wpdb->query( "ALTER TABLE `{$feed}` MODIFY row_hash CHAR(40) " . ( preg_match( '/CHARACTER SET (\w+)(?: COLLATE (\w+))?/', $c, $m ) ? "CHARACTER SET {$m[1]}" . ( ! empty( $m[2] ) ? " COLLATE {$m[2]}" : '' ) . ' ' : '' ) . "NOT NULL DEFAULT ''" ); // phpcs:ignore WordPress.DB.PreparedSQL -- the same table name; the rest is WordPress's own charset and fixed words
 			}
 		}
 		update_option( 'zch_db_version', ZCH_DB_VERSION, false );
@@ -149,6 +146,7 @@ class ZCH_Store {
 			'bot_totals'        => false,               // let the assistant receive Charts totals.
 			'bot_records'       => false,               // let the assistant read invoice lines and job lists (charts.records).
 			'records_common'    => array(),             // words on most invoice lines, never searched alone by the assistant.
+			'pv_totals'         => false,               // let an account in Privacy View see totals (ZCH_Agg), and nothing else of Charts.
 			'counts_product'    => '',                  // the hub product measured counts are for ('' = off).
 			'counts_match'      => '',                  // a word an estimate's items carry for that product.
 			'map_shapes'        => '',                  // an https URL to the ZIP-area outlines (GeoJSON).
@@ -206,13 +204,6 @@ class ZCH_Store {
 			$out[] = $r;
 		}
 		return $out;
-	}
-
-	/** Does a spec chart one customer (an invoice card's pivot)? */
-	public static function uses_customers( $spec ) {
-		$spec = (array) $spec;
-		$f    = isset( $spec['filters'] ) ? (array) $spec['filters'] : array();
-		return ! empty( $f['customers'] );
 	}
 
 	/** Does a saved spec chart a named account (filter or split)? */
@@ -288,6 +279,10 @@ class ZCH_Store {
 		if ( $cw ) {
 			$out['compare_windows'] = $cw;      // "2024 vs 2025" stays a comparison through chip edits.
 		}
+		$roll = self::clean_rolling( $spec['rolling'] ?? null );
+		if ( $roll ) {
+			$out['rolling'] = $roll;            // "this year", saved in May, is this year to June in June.
+		}
 		return $out;
 	}
 
@@ -327,20 +322,45 @@ class ZCH_Store {
 		return array( 'as' => $cw['as'], 'windows' => $out, 'date_from' => $dates['date_from'], 'date_to' => $dates['date_to'] );
 	}
 
-	/** The fact keys a chart may name: the Core list plus any a site adds (filter `zch_zipfact_keys`). */
-	public static function zipfact_keys() {
-		$keys = self::ZIPFACT_KEYS;
-		$f    = function_exists( 'apply_filters' ) ? apply_filters( 'zch_zipfact_keys', $keys ) : $keys;
-		$out  = array();
-		foreach ( is_array( $f ) ? $f : $keys as $k ) {
-			if ( is_string( $k ) && preg_match( '/^[a-z][a-z0-9_]{0,29}$/', $k ) ) {
-				$out[] = $k;
+	/**
+	 * The period's own words of a chart that ran to the end of the data ("this year", "last 30 days"), as the hub sent them,
+	 * and the chart's dates they go with. The hub reads them again when the chart is run later, and checks them again.
+	 */
+	public static function clean_rolling( $r ) {
+		$spec = is_array( $r ) && is_array( $r['spec'] ?? null ) ? $r['spec'] : null;
+		$said = $spec && is_array( $spec['periods'] ?? null ) ? array_values( $spec['periods'] ) : array();
+		if ( ! $said || count( $said ) > 12 ) {
+			return null;
+		}
+		foreach ( $said as $p ) {
+			if ( ! is_string( $p ) || ! preg_match( '/^[a-z0-9_.-]{2,40}$/iD', $p ) ) {
+				return null;
 			}
 		}
-		return $out;
+		$out = array( 'periods' => $said );
+		if ( isset( $spec['compare'] ) && is_string( $spec['compare'] ) && preg_match( '/^[a-z_]{1,20}$/D', $spec['compare'] ) ) {
+			$out['compare'] = $spec['compare'];
+		}
+		foreach ( array( 'to_date', 'overlay' ) as $k ) {
+			if ( ! empty( $spec[ $k ] ) ) {
+				$out[ $k ] = true;
+			}
+		}
+		if ( is_array( $spec['to_date_cut'] ?? null ) && 2 === count( $spec['to_date_cut'] ) ) {
+			$out['to_date_cut'] = array_map( 'intval', array_values( $spec['to_date_cut'] ) );
+		}
+		$dates = array();
+		foreach ( array( 'from', 'to' ) as $k ) {
+			$v           = $r[ $k ] ?? null;
+			$dates[ $k ] = is_string( $v ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/D', $v ) ? $v : null;
+		}
+		return array( 'spec' => $out, 'from' => $dates['from'], 'to' => $dates['to'] );
 	}
 
-	/** What each ZIP is like on a chart, from closed lists only (the hub checks it again). */
+	/**
+	 * What each ZIP is like on a chart. Which facts there are is the hub's to say (the census figures and whatever the
+	 * region's own data adds): here a fact is only a key of the right shape, and the hub refuses one it does not have.
+	 */
 	public static function clean_zipfacts( $z ) {
 		if ( ! is_array( $z ) ) {
 			return null;
@@ -352,7 +372,7 @@ class ZCH_Store {
 			return null;
 		}
 		$out = array( 'view' => $view );
-		if ( isset( $z['fact'] ) && in_array( $z['fact'], self::zipfact_keys(), true ) ) {
+		if ( is_string( $z['fact'] ?? null ) && preg_match( '/^[a-z][a-z0-9_]{0,29}$/D', $z['fact'] ) ) {
 			$out['fact'] = $z['fact'];
 		}
 		if ( isset( $z['per'] ) && in_array( $z['per'], $pers, true ) ) {

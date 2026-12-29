@@ -62,8 +62,8 @@ class ZANA_Push {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		$t = self::table();
 		dbDelta( "CREATE TABLE {$t} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			user_id BIGINT UNSIGNED NOT NULL,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
 			endpoint TEXT NOT NULL,
 			endpoint_hash CHAR(64) NOT NULL DEFAULT '',
 			p256dh VARCHAR(255) NOT NULL DEFAULT '',
@@ -387,8 +387,34 @@ class ZANA_Push {
 
 	/* ─────────────────────────── sending ─────────────────────── */
 
-	/** "Your answer is ready" to every device of this person (never the shared device). Returns { sent, failed }. */
-	public static function notify_answer( int $uid, int $session_id, string $title = '' ): array {
+	/** What such a notice says ($what as in notify_answer()). */
+	public static function answer_words( int $uid, int $session_id, string $title, string $what ): string {
+		$title = mb_substr( trim( $title ), 0, 60 );
+		if ( class_exists( 'ZANA_Customer_View' ) && ! ZANA_Customer_View::may_open( $uid, $session_id ) ) {
+			$title = '';   // a customer looks at this screen, and the chat is from before: its name can hold another customer's
+		}
+		$words = array(
+			/* translators: %s: the conversation's title */
+			'answer'   => array( __( 'Your answer is ready.', 'zorderz' ), __( 'Your answer for "%s" is ready.', 'zorderz' ) ),
+			/* translators: %s: the conversation's title */
+			'research' => array( __( 'Your deep research is ready.', 'zorderz' ), __( 'Your deep research for "%s" is ready.', 'zorderz' ) ),
+			/* translators: %s: the conversation's title */
+			'plan'     => array( __( 'The plan of your deep research waits for you to press Start.', 'zorderz' ), __( 'The plan of your deep research for "%s" waits for you to press Start.', 'zorderz' ) ),
+			/* translators: %s: the conversation's title */
+			'closed'   => array( __( 'Your deep research stopped early. The chat says why.', 'zorderz' ), __( 'Your deep research for "%s" stopped early. The chat says why.', 'zorderz' ) ),
+		);
+		$words = $words[ $what ] ?? $words['answer'];
+		return '' !== $title ? sprintf( $words[1], $title ) : $words[0];
+	}
+
+	/**
+	 * "Your answer is ready" to every device of this person (never the shared device). Returns { sent, failed }. Without the
+	 * chat's name while the person's screen is shown to a customer.
+	 *
+	 * @param string $what 'answer'; of a deep research run 'research' (it is done), 'plan' (it waits for Start), or 'closed'
+	 *                     (it hit a problem and ended).
+	 */
+	public static function notify_answer( int $uid, int $session_id, string $title = '', string $what = 'answer' ): array {
 		if ( self::refused( $uid ) ) {
 			return array( 'sent' => 0, 'failed' => 0 );
 		}
@@ -396,10 +422,7 @@ class ZANA_Push {
 		if ( ! $subs ) {
 			return array( 'sent' => 0, 'failed' => 0 );
 		}
-		$body = '' !== trim( $title )
-			/* translators: %s: the conversation's title */
-			? sprintf( __( 'Your answer for "%s" is ready.', 'zorderz' ), mb_substr( trim( $title ), 0, 60 ) )
-			: __( 'Your answer is ready.', 'zorderz' );
+		$body  = self::answer_words( $uid, $session_id, $title, $what );
 		$sent = 0;
 		$failed = 0;
 		foreach ( $subs as $sub ) {

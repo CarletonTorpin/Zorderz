@@ -7,7 +7,7 @@
  *                  model's. What the book assumed, could not price, or changed from the price in the notes rides on the
  *                  line as `pb` (internal) and comes back as a review flag, never on the customer's words. A line the book
  *                  cannot price keeps its price. Metadata lines, discounts, credits and the tax line are never priced.
- *                  An opening the book priced as a pair gets the family's pair word in front (match.pair.words, so
+ *                  A line the book priced as a pair gets the family's pair word in front (match.pair.words, so
  *                  nobody orders one); a pair the book prices one at a time becomes a quantity of two.
  *   options        a line naming two choices of a split selector (match_line both_choices) becomes two optional lines,
  *                  each with the choice's price and the option wording (document conventions estimate.option_tail, a
@@ -24,10 +24,15 @@
  *                  use for THIS estimate; otherwise it goes back to the book price, or the rule's fallback_sku price, or
  *                  stays unpriced with a flag (a $0 line among priced ones is then refused at create, never sent).
  *                  Anything uncertain leaves the normal price on.
- *   prompt_block() each family's prices for the parse model (prices only, never a cost).
+ *   packages       a job sold at one price (ZDZ_Price_Book_Packages): one line carries the price, worked out from the count
+ *                  and the price of each part, and the parts stand under it with their count and no price. Also for a
+ *                  change, which works it out again when what is in the job changed. in_the_price(): which lines at no
+ *                  price those are, so that nobody is asked for a price that was not forgotten. customer_alone(): the
+ *                  customer takes the parts and does the work alone, at the price the business has for that.
+ *   prompt_block() each family's prices for the parse model (prices only, never a cost), and how a job at one price is written.
  *
- * No product, SKU, rule id or price in this file: every one comes from the published book. Without a book, nothing here
- * changes a line.
+ * No product, SKU, rule id or price in this file: every one comes from the published book. Without a book and without a
+ * job at one price, nothing here changes a line.
  *
  * @package Zorderz\Estimate
  */
@@ -181,11 +186,73 @@ class ZEST_Price_Book_Lines {
 		return $out;
 	}
 
+	/** Jobs sold at one price worked out on these lines: { items, flags }. $was, $by_size: ZDZ_Price_Book_Packages::apply(). */
+	public static function packages( array $items, ?array $was = null, bool $by_size = true ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::apply( $items, $was, $by_size ) : array( 'items' => $items, 'flags' => array() );
+	}
+
 	/**
-	 * Price every family line from the published book. Returns { items, flags } (flags: one plain sentence per line the
-	 * book changed or could not price, for the review).
+	 * An estimate changed in words that say the customer does the work of a job alone, or a part of it: its lines parted, where
+	 * they do not say it yet ({ items, flags }); packages() then works out both prices. $was: the lines before the change.
+	 */
+	public static function customer_alone( array $items, string $words, array $was = array() ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::part_by_words( $items, $words, $was ) : array( 'items' => $items, 'flags' => array() );
+	}
+
+	/** What somebody should be told of words that say so, while no line of a new estimate does. */
+	public static function alone_unsaid( array $items, string $words ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::unsaid( $items, $words ) : array();
+	}
+
+	/** Lines about to be saved: a job's one price follows a count that was changed after it was worked out. */
+	public static function still_right( array $items ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::still_right( $items ) : $items;
+	}
+
+	/**
+	 * A document's jobs at one price for the screen where its lines are changed, so that it says what the price becomes before
+	 * anybody saves; nothing for a document without one. $prices false: which lines, and no figure.
+	 *
+	 * @param array $lines { name, description, qty, rate }
+	 * @return array{jobs?:array[]}
+	 */
+	public static function jobs_for_screen( array $lines, bool $prices ): array {
+		$jobs = class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::jobs( $lines ) : array();
+		foreach ( $prices ? array() : $jobs as $k => $j ) {
+			$jobs[ $k ]['total'] = null;
+			$jobs[ $k ]['parts'] = array_fill_keys( array_keys( $j['parts'] ), null );
+		}
+		return $jobs ? array( 'jobs' => array_map( static function ( $j ) { return array( 'parts' => (object) $j['parts'] ) + $j; }, $jobs ) ) : array();
+	}
+
+	/** Changed lines whose job's price follows: [ line => its new price ] (ZDZ_Price_Book_Packages::again()). */
+	public static function again( array $was, array $now ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::again( $was, $now ) : array();
+	}
+
+	/** The keys of the lines at no price that are in the price of another line of the same estimate. */
+	public static function in_the_price( array $items ): array {
+		return class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::covered( $items ) : array();
+	}
+
+	/** What the team is told about a line that carries the price of a job: what an extra takes, what comes off. '' for any other. */
+	public static function team_words( array $li ): string {
+		$t = is_array( $li['pb'] ?? null ) && 'package' === ( $li['pb']['kind'] ?? '' ) ? (array) ( $li['pb']['team'] ?? array() ) : array();
+		return implode( '. ', array_map( static function ( $s ) { return rtrim( trim( (string) $s ), '.' ); }, array_filter( $t, 'is_scalar' ) ) );
+	}
+
+	/**
+	 * Every line the price book knows, priced: its families' lines, then the jobs sold at one price. Returns { items, flags }
+	 * (flags: one plain sentence per line the book changed or could not price, for the review).
 	 */
 	public static function price( array $items ): array {
+		$r = self::price_families( $items );
+		$p = self::packages( $r['items'] );
+		return array( 'items' => $p['items'], 'flags' => array_merge( $r['flags'], $p['flags'] ) );
+	}
+
+	/** Every family line priced from the published book: { items, flags }. */
+	public static function price_families( array $items ): array {
 		if ( ! self::families() ) { // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- self::families() is a method of this class, not the removed fam extension
 			return array( 'items' => $items, 'flags' => array() );
 		}
@@ -213,7 +280,7 @@ class ZEST_Price_Book_Lines {
 			if ( empty( $m['matched'] ) ) {
 				continue;
 			}
-			// an opening priced as a pair says so on the line, so nobody orders one
+			// a line priced as a pair says so, so nobody orders one
 			if ( ! empty( $m['forced_pair'] ) ) {
 				$li['description'] = self::pair_named( $f, (string) ( $li['description'] ?? '' ) );
 			}
@@ -225,8 +292,8 @@ class ZEST_Price_Book_Lines {
 				$old = (float) ( $li['unit_price'] ?? 0 );
 				$new = round( (float) $m['price'], 2 );
 				if ( $old > 0 && abs( $old - $new ) >= 1.0 ) {
-					/* translators: 1: the book's price, 2: the line's price */
-					$lf[] = sprintf( __( 'Priced $%1$s from the price book (the line had $%2$s). Use a discount line for a negotiated price.', 'zorderz' ), number_format( $new, 2 ), number_format( $old, 2 ) );
+					/* translators: 1: the book's price, 2: the line's price, each with the business's money sign */
+					$lf[] = sprintf( __( 'Priced %1$s from the price book (the line had %2$s). Use a discount line for a negotiated price.', 'zorderz' ), ZEST_Line_Edits::money( $new ), ZEST_Line_Edits::money( $old ) );
 				}
 				$li['unit_price'] = $new;
 				if ( self::pair_of_singles( $m ) && (float) ( $li['quantity'] ?? 1 ) <= 1 ) {
@@ -281,7 +348,8 @@ class ZEST_Price_Book_Lines {
 		foreach ( self::families() as $f ) { // phpcs:ignore PHPCompatibility.Extensions.RemovedExtensions.famRemoved -- self::families() is a method of this class, not the removed fam extension
 			$out .= (string) ZDZ_Price_Book::prompt_block( $f );
 		}
-		return $out;
+		$jobs = class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::prompt_block() : '';
+		return '' === $jobs ? $out : rtrim( $out ) . "\n\n" . $jobs;
 	}
 
 	/* ------------------------------------------------------------------ entitlements */
@@ -425,20 +493,20 @@ class ZEST_Price_Book_Lines {
 				continue;
 			}
 			$li   = $items[ $idx ];
-			$qty  = max( 1, (int) round( (float) ( $li['quantity'] ?? 1 ) ) );
+			$qty  = is_numeric( $li['quantity'] ?? null ) && $li['quantity'] > 0 ? round( (float) $li['quantity'], 4 ) : 1.0;
 			$when = '' !== $found['date'] ? gmdate( 'M Y', (int) strtotime( $found['date'] . ' 12:00:00 UTC' ) ) : '';
 			/* translators: 1: the rule's words, 2: month and year, 3: invoice number */
 			$why  = sprintf( __( '%1$s - earlier purchase (%2$sinvoice #%3$s)', 'zorderz' ), $text, '' !== $when ? $when . ', ' : '', $found['invoice'] );
 			$base = trim( (string) preg_replace( $mark, '', (string) ( $li['sub_description'] ?? '' ) ), " -\t" );
 			$free = $li;
-			$free['quantity']        = 1;
+			$free['quantity']        = $qty < 1 ? $qty : 1;   // half a one was asked for: that half
 			$free['unit_price']      = $price;
 			$free['sub_description'] = '' !== $base ? $base . ' - ' . $why : $why;
 			$free['pb']              = array_merge( (array) ( $li['pb'] ?? array() ), array( 'entitlement' => $rid, 'qualifying_invoice' => $found['invoice'] ) );
 			$replacement             = array( $free );
 			if ( $qty > 1 ) {
 				$rest             = $li;
-				$rest['quantity'] = $qty - 1;
+				$rest['quantity'] = 0.0 === fmod( $qty, 1.0 ) ? (int) $qty - 1 : round( $qty - 1, 4 );
 				$replacement[]    = $rest;
 			}
 			array_splice( $items, (int) array_search( $idx, array_keys( $items ), true ), 1, $replacement );

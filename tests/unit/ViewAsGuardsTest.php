@@ -3,8 +3,6 @@
  * ZDZ_View_As guards: only an administrator previews, only as one of the platform's own role slugs, and never an
  * account in Privacy View (whose gate also refuses the switch's query keys).
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

@@ -10,8 +10,6 @@
  *     removal wins over everything (even being its creator) until an administrator approves again; the shared device
  *     can neither ask nor be granted.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

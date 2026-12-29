@@ -13,7 +13,7 @@
  *
  * Everything is checked as the page checks it (ZTER_Zones::clean, ZTER_Rules::check_rows, ZTER_DB::parse_zips).
  * A person the pack names who is not on the team, has no initials or shares them, an unknown item, a bad ZIP:
- * that zone, rule or territory is skipped and listed with the reason, never guessed. A ZIP is five digits; write
+ * that zone, rule or territory is skipped and listed with the reason, never guessed. A ZIP is what ZTER_Area reads as one; write
  * it in quotes so a leading zero survives.
  *
  * Revert puts back what the pack replaced, as new versions (the History keeps both), and only where nothing
@@ -43,7 +43,7 @@ class ZTER_Pack {
 		$consumers['territories'] = array(
 			'label'    => __( 'Territories', 'zorderz' ),
 			'files'    => array( 'territories' ),
-			'paths'    => array( 'territories' => array( 'zones', 'rules', 'territories' ) ),
+			'paths'    => array( 'territories' => array( 'zones', 'rules', 'territories', 'settings.areas_by' ) ),
 			'preview'  => array( __CLASS__, 'preview' ),
 			'apply'    => array( __CLASS__, 'apply' ),
 			'snapshot' => array( __CLASS__, 'snapshot' ),
@@ -74,15 +74,26 @@ class ZTER_Pack {
 
 	/**
 	 * What the pack's territories file would write, checked:
-	 * { zones: rows|null, rules: [ stage => rows ], zips: [ uid => zips ], names: [ uid => initials ],
+	 * { areas_by: ''|'postcode'|'place', zones: rows|null, rules: [ stage => rows ], zips: [ uid => zips ], names: [ uid => initials ],
 	 *   refused: [ {path, why} ], unconsumed: [ path ] }. Null when the file says nothing Territories reads.
 	 */
 	public static function plan( array $files ) {
-		$t = $files['territories'] ?? null;
-		if ( ! is_array( $t ) || ( ! isset( $t['zones'] ) && ! isset( $t['rules'] ) && ! isset( $t['territories'] ) ) ) {
+		$t  = is_array( $files['territories'] ?? null ) ? $files['territories'] : array();
+		$by = is_array( $t['settings'] ?? null ) ? ( $t['settings']['areas_by'] ?? null ) : null;
+		if ( ! isset( $t['zones'] ) && ! isset( $t['rules'] ) && ! isset( $t['territories'] ) && null === $by ) {
 			return null;
 		}
-		$out = array( 'zones' => null, 'rules' => array(), 'zips' => array(), 'names' => array(), 'refused' => array(), 'unconsumed' => array() );
+		$known = in_array( $by, ZTER_Area::CHOICES, true );
+		$was   = ZTER_Area::planned( $known ? $by : '' );   // the lists of this file are read as the file says an area is
+		try {
+			return self::read( $t, $known ? $by : '', null === $by || $known ? array() : array( array( 'path' => 'settings.areas_by', 'why' => __( '"postcode" or "place".', 'zorderz' ) ) ) );
+		} finally {
+			ZTER_Area::planned( $was );
+		}
+	}
+
+	private static function read( array $t, $by, array $refused ) {
+		$out = array( 'areas_by' => $by, 'zones' => null, 'rules' => array(), 'zips' => array(), 'names' => array(), 'refused' => $refused, 'unconsumed' => array() );
 
 		if ( isset( $t['zones'] ) ) {
 			$rows = array();
@@ -197,7 +208,7 @@ class ZTER_Pack {
 				$ref  = is_array( $e ) ? ( $e['person'] ?? '' ) : '';
 				$path = 'territories.' . ( is_scalar( $ref ) && '' !== (string) $ref ? (string) $ref : ( $i + 1 ) );
 				if ( ! is_array( $e ) ) {
-					$out['refused'][] = array( 'path' => $path, 'why' => __( 'Write each territory as a person and their ZIP codes.', 'zorderz' ) );
+					$out['refused'][] = array( 'path' => $path, 'why' => ZTER_Area::words( __( 'Write each territory as a person and their ZIP codes.', 'zorderz' ) ) );
 					continue;
 				}
 				foreach ( array_diff( array_map( 'strval', array_keys( $e ) ), array( 'person', 'zips' ) ) as $k ) {
@@ -210,11 +221,11 @@ class ZTER_Pack {
 				}
 				list( $ok, $bad ) = ZTER_DB::parse_zips( is_array( $e['zips'] ?? null ) ? array_filter( $e['zips'], 'is_scalar' ) : (string) ( $e['zips'] ?? '' ) );
 				if ( $bad ) {
-					$out['refused'][] = array( 'path' => $path, 'why' => sprintf( __( 'These are not five-digit ZIP codes: %s. This territory is left as it is.', 'zorderz' ), implode( ', ', array_slice( $bad, 0, 8 ) ) ) );
+					$out['refused'][] = array( 'path' => $path, 'why' => sprintf( ZTER_Area::words( __( 'These are not five-digit ZIP codes: %s. This territory is left as it is.', 'zorderz' ) ), implode( ', ', array_slice( $bad, 0, 8 ) ) ) );
 					continue;
 				}
 				if ( count( $ok ) > ZTER_DB::MAX_ZIPS_PER_PERSON ) {
-					$out['refused'][] = array( 'path' => $path, 'why' => sprintf( __( 'At most %d ZIP codes per person.', 'zorderz' ), ZTER_DB::MAX_ZIPS_PER_PERSON ) );
+					$out['refused'][] = array( 'path' => $path, 'why' => sprintf( ZTER_Area::words( __( 'At most %d ZIP codes per person.', 'zorderz' ) ), ZTER_DB::MAX_ZIPS_PER_PERSON ) );
 					continue;
 				}
 				$out['zips'][ $p['id'] ]  = $ok;
@@ -225,7 +236,7 @@ class ZTER_Pack {
 	}
 
 	private static function zone_words( array $z ) {
-		$n = ! empty( $z['everywhere'] ) ? __( 'everywhere', 'zorderz' ) : sprintf( _n( '%d ZIP', '%d ZIPs', count( (array) ( $z['zips'] ?? array() ) ) + count( (array) ( $z['prefixes'] ?? array() ) ), 'zorderz' ), count( (array) ( $z['zips'] ?? array() ) ) + count( (array) ( $z['prefixes'] ?? array() ) ) );
+		$n = ! empty( $z['everywhere'] ) ? __( 'everywhere', 'zorderz' ) : ZTER_Area::words( sprintf( _n( '%d ZIP', '%d ZIPs', count( (array) ( $z['zips'] ?? array() ) ) + count( (array) ( $z['prefixes'] ?? array() ) ), 'zorderz' ), count( (array) ( $z['zips'] ?? array() ) ) + count( (array) ( $z['prefixes'] ?? array() ) ) ) );
 		return sprintf( '%s (%s, %s)', (string) $z['label'], (string) $z['kind'], $n );
 	}
 
@@ -236,6 +247,10 @@ class ZTER_Pack {
 			return array();
 		}
 		$rows = array();
+		$set  = ZTER_DB::settings()['areas_by'];
+		if ( '' !== $plan['areas_by'] && $plan['areas_by'] !== $set ) {
+			$rows[] = array( 'file' => 'territories', 'path' => 'settings.areas_by', 'from' => '' === $set ? __( '(by the country)', 'zorderz' ) : $set, 'to' => $plan['areas_by'] );
+		}
 		if ( null !== $plan['zones'] ) {
 			$now = array();
 			foreach ( ZTER_Zones::all()['rows'] as $z ) {
@@ -269,7 +284,7 @@ class ZTER_Pack {
 			);
 			if ( $live ) {
 				/* translators: 1: number of live rules, 2: stage */
-				$rows[] = array( 'file' => 'territories', 'kind' => 'note', 'note' => sprintf( __( '%1$d live %2$s rule(s) go back to shadow: the asking apps keep their own picks until a person turns rules live again from the go-live checklist.', 'zorderz' ), $live, $stage ) );
+				$rows[] = array( 'file' => 'territories', 'kind' => 'note', 'note' => sprintf( __( 'Live %2$s rules that go back to shadow: %1$d. The asking apps keep their own picks until a person turns rules live again from the go-live checklist.', 'zorderz' ), $live, $stage ) );
 			}
 		}
 		$changed = false;
@@ -289,7 +304,7 @@ class ZTER_Pack {
 			}
 			if ( $live_territory ) {
 				/* translators: %d: number of live rules */
-				$rows[] = array( 'file' => 'territories', 'kind' => 'note', 'note' => sprintf( __( '%d live rule(s) pick by territory: the new ZIP codes count for them as soon as the pack is applied.', 'zorderz' ), $live_territory ) );
+				$rows[] = array( 'file' => 'territories', 'kind' => 'note', 'note' => sprintf( __( 'Live rules that pick by territory: %d. The new ZIP codes count for them as soon as the pack is applied.', 'zorderz' ), $live_territory ) );
 			}
 		}
 		foreach ( $plan['refused'] as $r ) {
@@ -307,7 +322,7 @@ class ZTER_Pack {
 		if ( null === $plan ) {
 			return null;
 		}
-		$keep = array( 'zones' => null, 'rules' => array(), 'zips' => array() );
+		$keep = array( 'areas_by' => '' === $plan['areas_by'] ? null : ZTER_DB::settings()['areas_by'], 'zones' => null, 'rules' => array(), 'zips' => array() );
 		if ( null !== $plan['zones'] ) {
 			$o             = get_option( ZTER_Zones::OPTION, null );
 			$keep['zones'] = array( 'rows' => is_array( $o ) ? array_values( (array) ( $o['rows'] ?? array() ) ) : array() );
@@ -331,7 +346,11 @@ class ZTER_Pack {
 		}
 		$by   = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
 		$msgs = array();
-		$did  = array( 'zones' => null, 'rules' => array(), 'zips' => array() );
+		$did  = array( 'areas_by' => $plan['areas_by'], 'zones' => null, 'rules' => array(), 'zips' => array() );
+		if ( '' !== $plan['areas_by'] && ZTER_DB::settings()['areas_by'] !== $plan['areas_by'] ) {
+			ZTER_DB::save_settings( array( 'areas_by' => $plan['areas_by'] ) + ZTER_DB::settings(), $by );   // first: the lists below are read by it
+			$msgs[] = __( 'Territories: what an area is, applied.', 'zorderz' );
+		}
 		if ( null !== $plan['zones'] ) {
 			$r = ZTER_Zones::save( $plan['zones'], $by );
 			if ( is_wp_error( $r ) ) {
@@ -339,7 +358,7 @@ class ZTER_Pack {
 			} else {
 				$did['zones'] = (int) $r['version'];
 				/* translators: %d: zones */
-				$msgs[] = sprintf( __( 'Territories: %d zone(s) applied.', 'zorderz' ), count( $r['rows'] ) );
+				$msgs[] = sprintf( __( 'Territories: zones applied: %d.', 'zorderz' ), count( $r['rows'] ) );
 			}
 		}
 		foreach ( $plan['rules'] as $stage => $rows ) {
@@ -357,7 +376,7 @@ class ZTER_Pack {
 			} else {
 				$did['rules'][ $stage ] = (int) $r['version'];
 				/* translators: 1: rules, 2: stage */
-				$msgs[] = sprintf( __( 'Territories: %1$d %2$s rule(s) applied, every one in shadow.', 'zorderz' ), count( $r['rows'] ), $stage );
+				$msgs[] = sprintf( __( 'Territories: %2$s rules applied: %1$d, every one in shadow.', 'zorderz' ), count( $r['rows'] ), $stage );
 			}
 		}
 		foreach ( $plan['zips'] as $uid => $zips ) {
@@ -389,6 +408,11 @@ class ZTER_Pack {
 		}
 		$by   = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
 		$msgs = array();
+		$now  = ZTER_DB::settings();
+		if ( isset( $kept['areas_by'] ) && ( $did['areas_by'] ?? '' ) === $now['areas_by'] && $kept['areas_by'] !== $now['areas_by'] ) {
+			ZTER_DB::save_settings( array( 'areas_by' => $kept['areas_by'] ) + $now, $by );
+			$msgs[] = __( 'what an area is, is back as it was.', 'zorderz' );
+		}
 
 		if ( is_array( $kept['zones'] ?? null ) && null !== $did['zones'] ) {
 			$cur = ZTER_Zones::all();

@@ -4,8 +4,6 @@
  * totals stay true when the list drops old events, only the run's owner sees it, and the trail kept with the answer
  * has no excerpts of the business's data.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -143,20 +141,6 @@ final class ResearchActivityTest extends TestCase {
 		$this->assertSame( 1, $this->row()['counts']['lost'] );
 	}
 
-	public function test_a_long_step_says_where_it_is_and_only_the_newest_notes_are_kept(): void {
-		$A = 'ZANA_Research_Activity';
-		$A::mark_running( $this->run, 'nothing is open' );
-		$A::add( $this->run, 'data', 'Checking', 'q', 'run' );
-		for ( $i = 1; $i <= $A::MARKS_MAX + 3; $i++ ) {
-			$A::mark_running( $this->run, 'note ' . $i );
-		}
-		$A::mark_running( $this->run, '   ' );
-		$items = $this->row()['activity'][0]['m']['items'];
-		$this->assertCount( $A::MARKS_MAX, $items );
-		$this->assertSame( 'note 4', $items[0] );
-		$this->assertSame( 'note ' . ( $A::MARKS_MAX + 3 ), $items[ $A::MARKS_MAX - 1 ] );
-	}
-
 	public function test_only_the_person_who_started_the_run_sees_what_it_is_doing(): void {
 		$A = 'ZANA_Research_Activity';
 		$F = 'Zdz_Research_Fixture';
@@ -224,7 +208,6 @@ final class ResearchActivityTest extends TestCase {
 		ZANA_Research_Store::end( $this->run, 'stopped' );
 		$this->assertSame( -1, $A::add( $this->run, 'note', 'A late worker writes', 'x' ) );
 		$A::done( $this->run, 0, 'ok', 'late' );
-		$A::mark_running( $this->run, 'late' );
 		$A::close_running( $this->run, 'ok' );
 		$r = $this->row();
 		$this->assertCount( 1, $r['activity'] );

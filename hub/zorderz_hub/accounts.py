@@ -14,7 +14,7 @@ Zero-trust shape:
     accounts: true. Everyone else, the chat and other apps included, sees
     "Named account" or nothing.
 
-This module holds no business data. The file format:
+The file format:
 
     accounts:
       - name: Example Property Management      # as written in the invoicing system
@@ -85,7 +85,7 @@ NEVER_NICKNAMES = NOT_ACRONYMS | {
     "vs", "v", "ga", "ad", "ads", "or", "us", "we", "me", "my", "it", "in", "on", "at", "to", "by",
     "of", "is", "as", "an", "am", "pm", "up", "no", "so", "do", "go", "ok", "tv", "ac",
     "ytd", "all", "total", "sales", "revenue", "leads", "lead", "customers", "customer",
-    "existing", "repeat", "google", "online", "referral", "yelp", "units", "items",
+    "existing", "repeat", "google", "online", "referral", "units", "items",
 }
 SHORT_NICKNAME = 3          # this long or shorter: case-sensitive, whole word
 

@@ -7,8 +7,9 @@
  *   - A receipt created and last changed before that moment, and never reviewed, keeps
  *     its public link (grandfathered).
  *   - A receipt created after it needs an approval (or a send) before its link opens.
+ *   - A receipt that came from another site is judged by what it brought along, never by this site's moment.
  *
- * Loads the real ZRCPT_Receipt without booting it. Neutral data only.
+ * Loads the real ZRCPT_Receipt without booting it.
  *
  * @package Zorderz\Tests
  */
@@ -120,6 +121,36 @@ final class ReceiptsApprovalCutoffTest extends TestCase {
 
 		$this->receipt( 23, '2026-03-02 10:00:00', '2026-03-02 10:00:00', array( '_sent_at' => '2026-03-02 11:00:00' ) );
 		$this->assertTrue( $this->receipts->public_view_allowed( 23 ) );
+	}
+
+	public function test_what_a_receipt_takes_along_to_another_site(): void {
+		$GLOBALS['zdz_test_options'][ self::KEY ] = '2026-03-01 08:00:00';
+		$this->receipt( 41, '2026-02-10 15:00:00', '2026-02-11 09:00:00' );
+		$this->receipt( 42, '2026-02-10 15:00:00', '2026-03-05 09:00:00' );
+		$this->receipt( 43, '2026-03-02 10:00:00', '2026-03-02 10:00:00', array( '_approved_at' => '2026-03-02 11:00:00' ) );
+		$this->receipt( 44, '2026-02-10 15:00:00', '2026-02-11 09:00:00', array( '_approval_log' => array( array( 'event' => 'opened' ) ) ) );
+		$this->assertSame( '2026-03-01 08:00:00', ZRCPT_Receipt::approval_mark( 41 ), 'open already: since when' );
+		foreach ( array( 42, 43, 44, 999 ) as $id ) {
+			$this->assertSame( ZRCPT_Receipt::RULE_HOLDS, ZRCPT_Receipt::approval_mark( $id ), "receipt $id" );
+		}
+		$list = include dirname( __DIR__, 2 ) . '/zorderz-apps/apps/receipts/company-data.php';
+		$this->assertSame( array( ZRCPT_Receipt::RULE_SINCE => array( array( 'ZRCPT_Receipt', 'approval_mark' ), ZRCPT_Receipt::RULE_HOLDS ) ), $list['takes'][ ZRCPT_Receipt::POST_TYPE ] );
+		$this->assertArrayHasKey( ZRCPT_Receipt::TEST_POST_TYPE, $list['posts'] );
+	}
+
+	public function test_a_receipt_from_another_site_is_judged_by_what_it_brought(): void {
+		$GLOBALS['zdz_test_options'][ self::KEY ] = '2026-12-01 08:00:00'; // here the rule began long after all of them were made
+		$this->receipt( 51, '2026-02-10 15:00:00', '2026-02-11 09:00:00', array( ZRCPT_Receipt::RULE_SINCE => ZRCPT_Receipt::RULE_HOLDS ) );
+		$this->assertFalse( $this->receipts->public_view_allowed( 51 ), 'nobody approved it there: closed here' );
+		$this->receipt( 52, '2026-02-10 15:00:00', '2026-02-11 09:00:00', array( ZRCPT_Receipt::RULE_SINCE => '2026-03-01 08:00:00' ) );
+		$this->assertTrue( $this->receipts->public_view_allowed( 52 ), 'open there: open here' );
+		$this->assertSame( '2026-03-01 08:00:00', ZRCPT_Receipt::approval_mark( 52 ), 'and it takes the same along to the next site' );
+		$this->receipt( 53, '2026-02-10 15:00:00', '2026-12-05 09:00:00', array( ZRCPT_Receipt::RULE_SINCE => '2026-03-01 08:00:00' ) );
+		$this->assertFalse( $this->receipts->public_view_allowed( 53 ), 'made again here: it needs an approval' );
+		$this->receipt( 54, '2026-02-10 15:00:00', '2026-02-11 09:00:00', array( ZRCPT_Receipt::RULE_SINCE => 'anything else' ) );
+		$this->assertFalse( $this->receipts->public_view_allowed( 54 ), 'a mark that cannot be read opens nothing' );
+		$GLOBALS['zdz_test_options'][ self::KEY ] = '';
+		$this->assertFalse( $this->receipts->public_view_allowed( 52 ), 'an administrator here wants an approval for every receipt' );
 	}
 
 	public function test_an_empty_cutoff_grandfathers_nothing(): void {

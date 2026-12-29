@@ -3,7 +3,7 @@
  * The Ai Workspace's own rules, without WordPress: who may use it (the shared device and Privacy View never), the
  * money booked BEFORE a turn is sent and its one ledger row after, the person's consent for their usage record, a
  * staging copy that never calls the hub, the relay's one caller id (the same as the hub's), the tool endpoint's bare
- * refusals, and the coding of a tool's answer. Neutral data only; throwaway keys made here.
+ * refusals, and the coding of a tool's answer. Its keys are made here.
  *
  * @package Zorderz\Tests
  */
@@ -82,9 +82,15 @@ final class ZDZ_Test_Aw_DB {
 		}
 		return null;
 	}
+	public $changes = 1;
 	public function query( $q ) {
 		$this->queries[] = $q;
-		return 1;
+		return $this->changes;
+	}
+	public function get_results( $q, $out = null ) {
+		return preg_match( '/zaw_turns WHERE user_id = (\d+) AND state IN/', $q, $m ) ? array_values( array_filter( $this->turns, static function ( $t ) use ( $m ) {
+			return (int) $t['user_id'] === (int) $m[1] && in_array( $t['state'], ZAW_Turns::LIVE, true );
+		} ) ) : array();
 	}
 }
 
@@ -361,6 +367,32 @@ final class AiWorkspaceTest extends TestCase {
 		$site = new ZCH_Envelope( ZCH_WEB_PARTY, $web_sk, array( ZCH_HUB_PARTY => array( $hub_pk ) ), $replay );
 		$hub  = new ZCH_Envelope( ZCH_HUB_PARTY, $hub_sk, array( ZCH_WEB_PARTY => array( $web_pk ) ), $replay );
 		return array( $site, $hub );
+	}
+
+	public function test_a_turn_whose_page_was_closed_blocks_the_next_only_while_it_runs(): void {
+		$db              = new ZDZ_Test_Aw_DB();
+		$GLOBALS['wpdb'] = $db;
+		$id              = str_repeat( 'ab', 16 );
+		$db->turns[ $id ] = array( 'id' => 1, 'turn_id' => $id, 'user_id' => self::OWNER, 'conv_key' => 'c0c0c0c0c0c0c0c0', 'state' => 'pulled', 'events' => '[]', 'answer' => '', 'next_offset' => 0, 'rev' => 1, 'est' => 0, 'created' => gmdate( 'Y-m-d H:i:s' ) );
+		$hub             = new ZDZ_Test_Aw_Client();
+		ZAW_Hub::$client = $hub;
+		$hub->reply      = array( 'ok' => true, 'data' => array( 'turn' => array( 'state' => 'running' ), 'events' => array(), 'next' => 0 ) );
+		$busy            = ZAW_Turns::busy( self::OWNER );
+		$this->assertSame( 'busy', $busy->get_error_code() );
+		$this->assertSame( array( 'status' => 409, 'conv' => 'c0c0c0c0c0c0c0c0' ), $busy->get_error_data(), 'where it is, so the page can show it' );
+		$this->assertNull( ZAW_Turns::busy( self::OWNER2 ), 'another person\'s turn is no matter' );
+
+		ZAW_Hub::$client = new class( $db, $id ) {   // it ended on the hub while nobody looked, and is written down now
+			private $db;
+			private $id;
+			public function __construct( $db, $id ) { $this->db = $db; $this->id = $id; }
+			public function call() {
+				$this->db->changes                    = 0;
+				$this->db->turns[ $this->id ]['state'] = 'done';
+				return array( 'ok' => true, 'data' => array( 'turn' => array( 'state' => 'done' ), 'events' => array( array( 'k' => 'answer', 't' => 'Yes.' ) ), 'next' => null ) );
+			}
+		};
+		$this->assertNull( ZAW_Turns::busy( self::OWNER ), 'an answer that is ready blocks nothing' );
 	}
 
 	public function test_the_tool_endpoint_answers_only_a_live_turn_with_its_token(): void {

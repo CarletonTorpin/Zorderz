@@ -2,34 +2,22 @@
 /**
  * ZDZ_Model_Registry — one place that owns which model runs which task.
  *
- * The analytics/chat engine hardcoded ~12 model names across nine clients: the
- * analyst model, a planner model, a self-check auditor (deliberately a different
- * family), a memory extractor, a transcription bot, a vision pass, a dedup pass —
- * each typed in as a literal, with three override branches routing around a retired
- * bot and NO allow-list validation, so an install still holding a decommissioned
- * model name failed silently every turn once that model was gone.
- *
- * This service centralises all of it:
- *
  *   - PER-TASK SLOTS. Each kind of call resolves its model through a named slot
- *     (chat, planner, auditor, memory, transcription, vision, dedup, kiosk) rather
- *     than a literal. A slot resolves from an option, then a filter, then the
- *     platform's base model — so there is exactly one place to change a model.
- *   - A CAPABILITY TIER MAP + CROSS-VENDOR FALLBACK. A slot can declare the tier it
+ *     (chat, planner, auditor, memory, transcription, vision, dedup, kiosk). A
+ *     slot resolves from an option, then a filter, then the platform's base model
+ *     — so there is exactly one place to change a model.
+ *   - A CAPABILITY TIER MAP + CROSS-VENDOR FALLBACK. A slot declares the tier it
  *     needs (frontier / fast / audio / vision); if the configured model is
- *     unavailable the registry falls back within, then across, vendors — never to a
- *     wrong answer, always to a working model or an explicit failure.
- *   - AN IDEMPOTENT RETIRED-VALUE REMAP. A model id that has been decommissioned is
- *     remapped to its successor on read, so a stale stored value cannot break a
- *     turn silently. The remap is idempotent: applying it twice is applying it once.
+ *     unavailable the registry falls back within, then across, vendors — to a
+ *     working model or an explicit failure, never to a wrong answer.
+ *   - A SUCCESSOR MAP. The id of a model a vendor has withdrawn is read as its
+ *     successor, so a stored value that has gone stale cannot fail a turn without
+ *     a word. Applying it twice is applying it once.
  *
- * Poe stays the v1 gateway (ZDZ_Core_Poe), but every knob it needs — API key,
- * model/bot name per task — comes from config, not a literal. NO vendor, product or
- * model name is hardcoded in this file: the base default is read from
- * ZDZ_Core_Settings, and the capability, fallback and retired maps ship EMPTY,
- * populated only by a business's filter or an upgrade migration. Ships neutral.
+ * The base model comes from Zorderz → Settings (ZDZ_Core_Settings); which models
+ * exist, what each can do and what succeeds it are facts about vendors, given on
+ * the filters below by a business's connections pack or an add-on.
  *
- * @since   1.1.0
  * @package Zorderz
  */
 
@@ -44,8 +32,7 @@ class ZDZ_Model_Registry {
 
 	/**
 	 * The task slots the platform knows about, each with the capability tier it
-	 * wants and a one-line purpose. A slot is CONFIG: which model fills it is not
-	 * decided here. Ships with no model literals.
+	 * wants and a one-line purpose. Which model fills a slot is configuration.
 	 *
 	 * A slot marked 'inherit_base' => false never falls back to the platform base model:
 	 * the Ai router's slots name models on its native provider, and the base model is a
@@ -64,9 +51,9 @@ class ZDZ_Model_Registry {
 			'dedup'         => array( 'tier' => 'fast',     'purpose' => 'proposes duplicate-record merges' ),
 			'kiosk'         => array( 'tier' => 'fast',     'purpose' => 'the terse shared-device answerer' ),
 			// The Ai router (ZDZ_Core_LLM): every kind of call, a call with little time left, after the primary fails.
-			'llm_primary'   => array( 'tier' => 'frontier', 'purpose' => 'the Ai router\'s model for every kind of call', 'inherit_base' => false ),
-			'llm_quick'     => array( 'tier' => 'fast',     'purpose' => 'the Ai router\'s model when a call has little time left', 'inherit_base' => false ),
-			'llm_fallback'  => array( 'tier' => 'frontier', 'purpose' => 'the Ai router\'s model after the primary fails', 'inherit_base' => false ),
+			'llm_primary'   => array( 'tier' => 'frontier', 'purpose' => 'the site\'s Ai: its model for every kind of call', 'inherit_base' => false ),
+			'llm_quick'     => array( 'tier' => 'fast',     'purpose' => 'the site\'s Ai: its model when a call has little time left', 'inherit_base' => false ),
+			'llm_fallback'  => array( 'tier' => 'frontier', 'purpose' => 'the site\'s Ai: its model after the primary fails', 'inherit_base' => false ),
 			// The gateway: a model with web search, asked for findings first when the chosen model has none.
 			'web'           => array( 'tier' => 'fast',     'purpose' => 'searches the web for findings when the model asked has no web search', 'inherit_base' => false ),
 		);
@@ -77,7 +64,7 @@ class ZDZ_Model_Registry {
 		return $slots;
 	}
 
-	/** The platform base model — read from Core settings, never hardcoded here. */
+	/** The platform base model (Zorderz → Settings). */
 	public static function base_model(): string {
 		if ( class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_ai_model' ) ) {
 			$m = (string) ZDZ_Core_Settings::get_ai_model();
@@ -85,18 +72,16 @@ class ZDZ_Model_Registry {
 				return self::remap( $m );
 			}
 		}
-		// Last-resort neutral default is supplied by the gateway, not this registry,
-		// so no vendor/model literal lives in this file.
+		// Nothing set: an add-on's own default, else '' (the caller says that no model is set up).
 		return self::remap( (string) apply_filters( 'zdz_model_base_default', '' ) );
 	}
 
 	/**
-	 * The model handles offered in the Settings AI-model chooser. Ships EMPTY — Core
-	 * names no model; the business's connections pack supplies the roster via the
-	 * `zdz_model_choices` filter, either as a flat list of handles
-	 * (array( 'Handle-A', 'Handle-B' )) or as handle => label pairs. When this is
-	 * empty the Settings UI renders a free-text field so an operator on any gateway
-	 * can type the handle their connections pack resolves. No literal here.
+	 * The model handles offered in the Settings AI-model chooser. The business's
+	 * connections pack supplies them via the `zdz_model_choices` filter, either as a
+	 * flat list of handles (array( 'Handle-A', 'Handle-B' )) or as handle => label
+	 * pairs. When there are none the Settings screen shows a free-text field, so a
+	 * handle of any gateway can be typed.
 	 *
 	 * @return array
 	 */
@@ -108,9 +93,9 @@ class ZDZ_Model_Registry {
 	/**
 	 * Resolve the model for a task slot. Order:
 	 *   1. per-slot option  (zdz_model_slot_<slot>)
-	 *   2. the `zdz_model_for` filter (a tenant/plugin override)
+	 *   2. the `zdz_model_for` filter
 	 *   3. the platform base model (not for a slot marked 'inherit_base' => false)
-	 * then the retired-value remap (idempotent) and an availability check with
+	 * then the successor map (idempotent) and an availability check with
 	 * cross-vendor fallback.
 	 *
 	 * @param string $slot
@@ -148,8 +133,7 @@ class ZDZ_Model_Registry {
 	}
 
 	/**
-	 * The capability tier map: model id => tier. Ships EMPTY — the platform makes no
-	 * claim about a specific vendor's line-up; a tenant/upgrade populates it.
+	 * The capability tier map: model id => tier, from `zdz_model_capabilities`.
 	 *
 	 * @return array<string,string>
 	 */
@@ -159,9 +143,9 @@ class ZDZ_Model_Registry {
 	}
 
 	/**
-	 * A model is available unless a capability/health map says otherwise. Ships
-	 * permissive (unknown ⇒ available) so a fresh install never blocks a turn; a
-	 * tenant that tracks availability tightens it via `zdz_model_available`.
+	 * A model is available unless something says otherwise (unknown ⇒ available),
+	 * so a turn is never held up for want of a map; whoever tracks availability
+	 * answers on `zdz_model_available`.
 	 */
 	public static function is_available( string $model ): bool {
 		if ( '' === $model ) {
@@ -171,9 +155,8 @@ class ZDZ_Model_Registry {
 	}
 
 	/**
-	 * Cross-vendor fallback for an unavailable model. Ships EMPTY (no vendor pairs
-	 * baked in); a tenant/upgrade supplies `zdz_model_fallback` as model => successor,
-	 * or a tier-keyed default via `zdz_model_fallback_by_tier`.
+	 * The model to use in place of an unavailable one: `zdz_model_fallback` as
+	 * model => successor, or a default per tier via `zdz_model_fallback_by_tier`.
 	 *
 	 * @return string successor model, or '' if none configured
 	 */
@@ -190,17 +173,15 @@ class ZDZ_Model_Registry {
 	}
 
 	/**
-	 * Idempotent remap of a retired/decommissioned model id to its successor. Ships
-	 * EMPTY — no vendor model names appear here; an upgrade migration or a tenant
-	 * supplies `zdz_model_retired_map` (old => new). Idempotent because the result
-	 * is looked up again once and a value that maps to itself (or is absent) is
-	 * returned unchanged.
+	 * A withdrawn model's successor, from `zdz_model_retired_map` (old => new).
+	 * Idempotent: the result is looked up again once, and a value that maps to
+	 * itself (or is absent) is returned unchanged.
 	 */
 	public static function remap( string $model ): string {
 		$map = apply_filters( 'zdz_model_retired_map', array() );
 		if ( is_array( $map ) && isset( $map[ $model ] ) && (string) $map[ $model ] !== $model ) {
 			$next = (string) $map[ $model ];
-			// One more hop covers a two-step retirement chain; then stop (idempotent).
+			// One more hop covers a successor that was itself withdrawn; then stop.
 			if ( isset( $map[ $next ] ) && (string) $map[ $next ] !== $next ) {
 				$next = (string) $map[ $next ];
 			}
@@ -248,7 +229,7 @@ class ZDZ_Model_Registry {
 
 	/**
 	 * Can this model search the web? The `zdz_model_web_capable` filter answers with a map, model id => bool (a
-	 * connections pack knows which of its models search). A model the map does not name is taken as able, as before;
+	 * connections pack knows which of its models search). A model the map does not name is taken as able;
 	 * only one marked false is never sent a web search.
 	 */
 	public static function web_capable( string $model ): bool {
@@ -276,6 +257,9 @@ class ZDZ_Model_Registry {
 	 * the endpoint and reads the API key from Core settings; this registry supplies
 	 * only the model. Returns null if the gateway class is unavailable.
 	 *
+	 * The client sends the words it is given: an app asks with ZDZ_LLM_Road::ask(), which codes
+	 * customer details first and takes the site's own Ai where it is set up.
+	 *
 	 * @return ZDZ_Core_Poe|null
 	 */
 	public static function gateway( string $slot = 'chat' ): ?ZDZ_Core_Poe {
@@ -284,10 +268,4 @@ class ZDZ_Model_Registry {
 		}
 		return new ZDZ_Core_Poe( '', self::model_for( $slot ) );
 	}
-
-	public static function init(): void {
-		/* Stateless resolver — nothing to hook. init() kept for the self-boot convention. */
-	}
 }
-
-ZDZ_Model_Registry::init();

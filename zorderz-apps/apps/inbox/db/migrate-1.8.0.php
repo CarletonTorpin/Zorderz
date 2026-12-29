@@ -1,23 +1,17 @@
 <?php
 /**
- * Inbox schema migration — v1.8.0 (immutable-message-id readiness).
+ * Inbox tables, step 1.8.0: a hash of the message id.
  *
- * Adds a message-id HASH to both id-bearing tables so dedup no longer depends on the raw id fitting
- * a column or an index:
+ * On both tables that hold a message id, so finding a message does not depend on the raw id fitting an index:
  *   wp_zib_messages.ms_message_hash char(32)  = md5(ms_message_id)
  *   wp_zib_seen.ms_message_hash     char(32)  = md5(ms_message_id)
  *   + non-unique KEY (account_id, ms_message_hash) on each (dedup lookups are index-served).
  *
- * WHY: 0.2c turns on the per-folder loop, which writes IMMUTABLE message ids — longer than the raw
- * ids, with no documented ceiling. A char(32) md5 is fixed-width, so the unique/dedup key can move
- * off the variable-length id (varchar → TEXT) without prefix-index pain. This migration is the SAFE,
- * ADDITIVE half: it only ADDS the hash column + a NON-unique index + backfills existing rows. It does
- * NOT widen ms_message_id and does NOT touch the existing UNIQUE keys — that half (drop old key, widen
- * to TEXT, add the hash UNIQUE key) runs in the "Rebuild index" handler on the EMPTIED tables, where a
- * key swap can't collide on duplicate ''-hashes. So a normal upgrade is non-destructive and the legacy
- * inbox/sent path keeps working; only a deliberate Rebuild flips to immutable ids.
+ * Microsoft's immutable ids are longer than the usual ones and have no documented ceiling; an md5 is always 32
+ * characters. Only additive: the column, a NON-unique index (until step 1.11.0 has made the unique one), and the hash of
+ * the rows there already.
  *
- * Idempotent, guarded ALTERs (information_schema) — the house idiom (mirrors 1.6.0 / 1.7.0).
+ * Idempotent, guarded ALTERs (information_schema), as in 1.7.0.
  *
  * @package Zorderz
  */
@@ -38,7 +32,9 @@ class ZIB_Migrate_1_8_0 {
 			self::add_column( $t, 'ms_message_hash', "char(32) NOT NULL DEFAULT '' AFTER ms_message_id" );
 			// Backfill existing rows once (cheap after: the WHERE matches nothing on later runs).
 			$wpdb->query( "UPDATE {$t} SET ms_message_hash = MD5(ms_message_id) WHERE ms_message_hash = '' AND ms_message_id <> ''" ); // phpcs:ignore WordPress.DB
-			self::add_key( $t, 'idx_msg_hash', '(account_id, ms_message_hash)' );
+			if ( ! self::has_index( $t, 'zib_messages' === $suffix ? 'uq_msg_hash' : 'uq_seen_hash' ) ) {
+				self::add_key( $t, 'idx_msg_hash', '(account_id, ms_message_hash)' );
+			}
 		}
 	}
 
@@ -55,7 +51,7 @@ class ZIB_Migrate_1_8_0 {
 			return;
 		}
 		// suppress_errors: a slipped race / stale information_schema would log a harmless "Duplicate
-		// column" (the column exists). Silence it — the guard handles the normal case (see 0.9.22 note).
+		// column" (the column exists). Silence it: the guard handles the normal case.
 		$prev = $wpdb->suppress_errors( true );
 		$wpdb->query( "ALTER TABLE {$table} ADD COLUMN {$col} {$def}" ); // phpcs:ignore WordPress.DB
 		$wpdb->suppress_errors( $prev );
@@ -64,17 +60,21 @@ class ZIB_Migrate_1_8_0 {
 	/** ADD KEY once. */
 	private static function add_key( string $table, string $name, string $cols ): void {
 		global $wpdb;
-		$have = $wpdb->get_var( $wpdb->prepare(
-			'SELECT COUNT(1) FROM information_schema.STATISTICS
-			 WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s',
-			$table,
-			$name
-		) ); // phpcs:ignore WordPress.DB
-		if ( (int) $have > 0 ) {
+		if ( self::has_index( $table, $name ) ) {
 			return;
 		}
 		$prev = $wpdb->suppress_errors( true );
 		$wpdb->query( "ALTER TABLE {$table} ADD KEY {$name} {$cols}" ); // phpcs:ignore WordPress.DB
 		$wpdb->suppress_errors( $prev );
+	}
+
+	private static function has_index( string $table, string $name ): bool {
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare(
+			'SELECT COUNT(1) FROM information_schema.STATISTICS
+			 WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s',
+			$table,
+			$name
+		) ) > 0; // phpcs:ignore WordPress.DB
 	}
 }

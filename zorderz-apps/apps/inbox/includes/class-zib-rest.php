@@ -1,16 +1,13 @@
 <?php
 /**
- * ZIB_REST — the owner's own door to manage their mailbox connection.
+ * ZIB_REST — the Email app's own routes: the connection, a person's own mail, sending and filing it, and the reading of
+ * a staff mailbox its gate is open for.
  *
- * Route base '/inbox' within the theme's single REST namespace (ZDZ_REST_NS,
- * = 'zorderz/v1') — the namespace literal is never typed here, mirroring the
- * Scheduler's own ZSCH_REST. Every route is OWNER-SCOPED to the live session
- * user (get_current_user_id) — there is no account_id path that lets one user
- * touch another's connection. The shared kiosk is denied at the permission
- * callback (zib_user_can_write). These routes manage the CONNECTION only;
- * none of them reads a byte of mail (that is the Gatekeeper's job, in P2+).
+ * Route base '/inbox' within the theme's single REST namespace (ZDZ_REST_NS). Every route is OWNER-SCOPED to the
+ * signed-in person (get_current_user_id()): no account id lets one person touch another's connection or mail. The
+ * shared device is refused at the permission callback (zib_user_can_write). Mail is read, sent, and filed only through
+ * ZIB_Gatekeeper, which checks again and logs.
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -45,7 +42,7 @@ class ZIB_REST {
 		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
 	}
 
-	/** Logged-in, non-kiosk, has-access, feature-on. */
+	/** Signed in, not the shared device, holds the app, and the feature is on. */
 	public static function can(): bool {
 		return is_user_logged_in()
 			&& zib_user_has_access()
@@ -97,7 +94,7 @@ class ZIB_REST {
 			),
 		) );
 
-		// P2 — owner search (Gatekeeper, owner==current user, forced server-side).
+		// Owner search (Gatekeeper, owner==current user, forced server-side).
 		register_rest_route( $ns, '/search', array(
 			'methods'             => 'GET',
 			'callback'            => array( __CLASS__, 'search' ),
@@ -108,13 +105,13 @@ class ZIB_REST {
 				'offset' => array( 'sanitize_callback' => 'absint' ),
 			),
 		) );
-		// Mail view — folder nav (degrades to empty until the all-folder sync populates folders).
+		// The person's own folders, while every folder is read; else empty.
 		register_rest_route( $ns, '/folders', array(
 			'methods'             => 'GET',
 			'callback'            => array( __CLASS__, 'folders' ),
 			'permission_callback' => $perm,
 		) );
-		// Mail-list browse (by folder hash / coarse bucket / all). Owner-scoped in the Gatekeeper.
+		// Mail-list browse (one folder, or all). Owner-scoped in the Gatekeeper.
 		register_rest_route( $ns, '/browse', array(
 			'methods'             => 'GET',
 			'callback'            => array( __CLASS__, 'browse' ),
@@ -233,7 +230,7 @@ class ZIB_REST {
 			),
 		) );
 
-		// P4 — admin read of a STAFF mailbox. Route guarded by can_admin (reader);
+		// Admin read of a STAFF mailbox. Route guarded by can_admin (reader);
 		// the per-mailbox gate is still enforced inside the Gatekeeper.
 		register_rest_route( $ns, '/admin/search', array(
 			'methods'             => 'GET',
@@ -332,6 +329,9 @@ class ZIB_REST {
 		return rest_ensure_response( array(
 			'connection' => ZIB_Connections::get_for_user( get_current_user_id() ),
 			'modes'      => ZIB_Connections::MODES,
+			'write'      => ZIB_Settings::write_enabled(),   // what connecting will ask for, so the card can say it
+			'reading'    => ZIB_Settings::ingest_enabled(),  // off: connected mailboxes are not read yet
+			'folders'    => ZIB_Folders::on(),               // every folder is read: the page lists them, and "Move to…" is there
 		) );
 	}
 
@@ -377,7 +377,7 @@ class ZIB_REST {
 		) );
 	}
 
-	public static function folders( WP_REST_Request $req ): WP_REST_Response {
+	public static function folders(): WP_REST_Response {
 		return rest_ensure_response( ZIB_Gatekeeper::owner_folders( get_current_user_id() ) );
 	}
 
@@ -607,7 +607,8 @@ class ZIB_REST {
 		if ( ! empty( $r['ok'] ) ) {
 			return rest_ensure_response( array( 'ok' => true ) );
 		}
-		$reason = (string) ( $r['reason'] ?? 'error' );
+		// An email that may have gone is never "try again": that is how somebody gets it twice.
+		$reason = ! empty( $r['unsure'] ) ? 'unsure' : (string) ( $r['reason'] ?? 'error' );
 		if ( 'denied' === $reason ) {
 			$status = 403;
 		} elseif ( 'not-found' === $reason ) {

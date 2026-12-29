@@ -4,8 +4,7 @@
  *
  * The canonical, platform-wide implementation of name-recall. Every consumer that HEARS or
  * LOOKS UP a person/customer name (the estimate app, the assistant, Prep, Surveys, Receipt)
- * calls these statics instead of carrying its own copy, so a spelling learned once reaches
- * every app the same way.
+ * calls these statics, so a spelling learned once reaches every app the same way.
  *
  * Two layers behind sounds_like(): Layer 1 = metaphone key (name_sound_key), which folds most
  * soundalikes onto one key for free (Casey/Kacie); Layer 2 = the curated map, which repairs the
@@ -14,29 +13,22 @@
  * SUGGESTION; it never auto-fills and never merges two distinct-but-confusable records
  * (honest output) — that stays with each app's strict email/phone gate.
  *
- * THE CURATED MAP IS PRIVATE DATA. A business's soundalike groups are learned from its own
- * customers' surnames, and surnames identify people far more than first names do, so no name
- * list ships with the code. The map lives in the site option `zdz_name_homophones` (never
- * autoloaded, never a file a browser can fetch), and an Identity Pack or a plugin may extend it
- * at runtime through the `zdz_name_homophones_map` filter. Core ships the generic layers only:
- * the metaphone key, the typo tolerance and the nickname table. With nothing stored, recall
- * narrows to those layers; nothing breaks.
- *
- * An older build kept the list in `name-homophones.json` beside this file. migrate_legacy_file()
- * merges such a file into the option and deletes it (run on `init` only while the file is there).
- * To restore or replace the list by hand:
+ * THE CURATED MAP BELONGS TO THE SITE. A business may add sound-alike groups of its own, and a group
+ * may hold customers' surnames, which identify a person. So the map lives in the site option `zdz_name_homophones` (never autoloaded, never a file a browser can
+ * fetch). An Identity Pack writes it, and a plugin may extend it at runtime through the
+ * `zdz_name_homophones_map` filter. The other layers are in this class: the metaphone key, the typo
+ * tolerance, and the nickname table. With no map stored, recall narrows to those three.
+ * To write the list by hand:
  *   wp option update zdz_name_homophones --format=json --autoload=no < list.json
  *
- * PARITY: the pure helpers below are the single source of truth for the logic. An app that
- * keeps an inline fallback (the estimate app does) must keep it byte-identical — fix the logic
- * HERE and let the fallback follow, or back-port; the two must not drift.
+ * The pure helpers below are the one source of truth for the logic. An app that keeps an inline
+ * fallback (Estimates does) keeps it byte-identical: a fix is made here first, and the fallback follows.
  *
  * Zero hard WordPress dependencies (every WP call — get_option, add_option, update_option,
  * get_transient, set_transient, apply_filters — is function_exists-guarded), so the class loads
  * and its suite runs standalone under CLI.
  *
  * @package ZorderzTheme
- * @since   theme v1.10.0
  */
 if ( ! defined( 'ABSPATH' ) ) exit;
 
@@ -44,19 +36,13 @@ if ( ! class_exists( 'ZDZ_Name_Match' ) ) :
 
 class ZDZ_Name_Match {
 
-	const VERSION = '1.2.0';
+	const VERSION = '1.3.0';
 
 	/** Where the curated map lives: a site option, never autoloaded, never in a file that ships. */
 	const OPTION = 'zdz_name_homophones';
 
-	/** The file an older build read; only ever read to move it into OPTION, then deleted. */
-	const LEGACY_FILE = 'name-homophones.json';
-
 	/** The buckets of the map. */
 	const BUCKETS = array( 'surnames', 'given_names', 'distinct_but_confusable', 'not_soundalike_flags' );
-
-	/** While a move could not finish, it is tried at most once an hour, not on every request. */
-	const WAIT_KEY = 'zdz_name_homophones_move_wait';
 
 	/**
 	 * Load the curated homophone/soundalike name map from the site's private option, memoised.
@@ -129,65 +115,6 @@ class ZDZ_Name_Match {
 	}
 
 	/**
-	 * Move an older build's name-homophones.json (beside this file, or in $dir) into the private
-	 * option, then delete the file. The file's groups are MERGED into whatever the option already
-	 * holds (a smaller list already stored never costs the file's groups), written with autoload
-	 * off, and read back; the file is deleted only once the option holds every group of it. Logs
-	 * counts, never a name.
-	 *
-	 * @param string|null $dir Folder holding the old file (default: this file's folder).
-	 * @return string What happened: 'none' | 'imported' | 'merged' | 'kept' | 'invalid' | 'failed' | 'wait'
-	 */
-	public static function migrate_legacy_file( $dir = null ) {
-		$file = rtrim( (string) ( $dir !== null ? $dir : __DIR__ ), '/' ) . '/' . self::LEGACY_FILE;
-		if ( ! is_file( $file ) || ! function_exists( 'get_option' ) ) return 'none';
-		if ( function_exists( 'get_transient' ) && get_transient( self::WAIT_KEY ) ) return 'wait';
-		$raw  = @file_get_contents( $file );
-		$data = ( $raw !== false && $raw !== '' ) ? json_decode( $raw, true ) : null;
-		if ( ! self::is_map( $data ) ) {
-			if ( ! is_file( $file ) ) return 'none';   // another request finished the move a moment ago
-			self::wait_and_log( 'Zorderz Name Match: the old sound-alike file is not a valid list; left in place for a person to check.' );
-			return 'invalid';
-		}
-		$existing = get_option( self::OPTION, null );
-		if ( is_string( $existing ) && $existing !== '' ) $existing = json_decode( $existing, true );
-		$base   = self::is_map( $existing ) ? $existing : array();
-		$merged = self::merge_maps( $base, $data );
-		if ( $base && self::group_count( $merged ) === self::group_count( $base ) ) {
-			$result = 'kept';                                     // the option already holds every group
-		} else {
-			if ( false === get_option( self::OPTION, false ) ) {
-				add_option( self::OPTION, $merged, '', 'no' );
-			} else {
-				update_option( self::OPTION, $merged, false );
-			}
-			$back = get_option( self::OPTION, null );
-			if ( ! self::is_map( $back ) || self::group_count( self::merge_maps( $back, $data ) ) !== self::group_count( $back ) ) {
-				self::wait_and_log( 'Zorderz Name Match: could not store the sound-alike list privately; the old file was kept.' );
-				return 'failed';
-			}
-			$result = $base ? 'merged' : 'imported';
-		}
-		$gone = @unlink( $file ) || ! is_file( $file );
-		if ( ! $gone ) {
-			self::wait_and_log( 'Zorderz Name Match: the sound-alike list is private now, but the public file could NOT be deleted - delete '
-				. basename( dirname( $file ) ) . '/' . self::LEGACY_FILE . ' by hand.' );
-			return $result;
-		}
-		if ( function_exists( 'error_log' ) ) {
-			$now = get_option( self::OPTION, null );
-			error_log( sprintf( 'Zorderz Name Match: sound-alike list %s (%d groups); the public file was deleted.',
-				'kept' === $result ? 'already private' : 'moved into a private setting', self::group_count( $now ) ) );
-		}
-		return $result;
-	}
-
-	private static function wait_and_log( $msg ) {
-		if ( function_exists( 'set_transient' ) ) set_transient( self::WAIT_KEY, 1, 3600 );
-		if ( function_exists( 'error_log' ) ) error_log( $msg );
-	}
-
-	/**
 	 * The canonical "names sound alike" instruction for a parse/transcription LLM prompt.
 	 * Apps that HEAR a name (dictation, transcribed calls) inject this so every parser
 	 * chooses a spelling the same way. Apps that only LOOK UP a name use the matcher below.
@@ -254,8 +181,8 @@ class ZDZ_Name_Match {
 		$b = strtolower( trim( (string) $b ) );
 		if ( $a === '' || $b === '' ) return false;
 		if ( $a === $b ) return true;
-		// Anchored prefix only ("jo" ~ "joseph", "don" ~ "donald"). A plain substring test also
-		// matched "don" ~ "brandon", "ed" ~ "fred" and "ann" ~ "joanne", i.e. different people;
+		// Anchored prefix only ("jo" ~ "joseph", "don" ~ "donald"). A plain substring test would also
+		// match "don" ~ "brandon", "ed" ~ "fred" and "ann" ~ "joanne", which are different people;
 		// nicknames that are not prefixes ("bob" ~ "robert") come from the nickname map below.
 		if ( strpos( $a, $b ) === 0 || strpos( $b, $a ) === 0 ) return true;
 		if ( self::nickname_root( $a ) === self::nickname_root( $b ) ) return true;

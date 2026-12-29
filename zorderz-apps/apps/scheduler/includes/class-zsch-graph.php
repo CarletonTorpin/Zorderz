@@ -2,8 +2,8 @@
 /**
  * ZSCH_Graph — Microsoft Graph (Microsoft 365 / Exchange Online) client.
  *
- * THE "EXCHANGE" INTEGRATION. Every team member's mailbox lives in the SAME
- * Microsoft 365 tenant, so we authenticate ONCE as the application (client
+ * THE "EXCHANGE" INTEGRATION, for a team whose mailboxes are all in one
+ * Microsoft 365 tenant: it authenticates ONCE as the application (client
  * credentials grant) using an Azure AD app registration that has been granted
  * the *application* permission `Calendars.ReadWrite` with org admin consent.
  * That single app-only token can read/write ANY user's calendar addressed by
@@ -15,10 +15,8 @@
  *   DELETE /users/{mailbox}/events/{id}             delete
  *   GET  /users/{mailbox}/calendarView?startDateTime&endDateTime   pull range
  *
- * SELF-CONTAINED (contract section 2.1.2): reconstructs its own credentials from
- * ZSCH_Settings; the orchestrator/caller never passes them. is_available()
- * guards "configured + switched on". When a SECOND app needs Graph, promote
- * this to a theme ZDZ_Core_Graph and migrate behind these signatures.
+ * It takes its credentials from ZSCH_Settings; a caller never passes them.
+ * is_available() guards "configured + switched on".
  *
  * GRACEFUL DEGRADATION: if sync isn't configured, every method is a safe
  * no-op that returns a structured "skipped" result — the rest of the plugin
@@ -26,7 +24,6 @@
  *
  * NB: All HTTP goes through wp_remote_* (WordPress HTTP API) — never raw cURL.
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -58,44 +55,11 @@ class ZSCH_Graph {
 	const SYNC_CURSOR_META   = 'zsch_graph_last_sweep';
 
 	/**
-	 * Shared theme client, when present AND configured.
-	 *
-	 * Once the theme ships a shared
-	 * `ZDZ_Core_Graph` we read/write Microsoft 365 through it (one token cache,
-	 * one client on the org's single Azure app registration) rather than a
-	 * private duplicate. We keep this plugin's own client as the fallback so the
-	 * plugin still works if it's installed on a theme that predates ZDZ_Core_Graph.
-	 *
-	 * Returns the shared client instance if it exists and is configured, else null.
-	 *
-	 * @return \ZDZ_Core_Graph|null
-	 */
-	private static function shared() {
-		static $checked = false, $client = null;
-		if ( ! $checked ) {
-			$checked = true;
-			if ( class_exists( 'ZDZ_Core_Graph' ) ) {
-				$c = new ZDZ_Core_Graph();
-				if ( $c->is_configured() ) {
-					$client = $c;
-				}
-			}
-		}
-		return $client;
-	}
-
-	/**
 	 * Is two-way sync configured and enabled?
-	 *
-	 * True if EITHER the theme's shared client is configured, OR the plugin's
-	 * own settings have sync active (standalone fallback).
 	 *
 	 * @return bool
 	 */
 	public static function is_available() {
-		if ( self::shared() ) {
-			return true;
-		}
 		return class_exists( 'ZSCH_Settings' ) && ZSCH_Settings::sync_active();
 	}
 
@@ -144,26 +108,15 @@ class ZSCH_Graph {
 	}
 
 	/**
-	 * Resolve a WP user to their Microsoft mailbox address.
-	 *
-	 * Convention: the WP account email IS the Microsoft 365 UPN (the whole team
-	 * is provisioned from Microsoft). A `zsch_mailbox` user-meta override is
-	 * honoured first for the rare case where they differ.
+	 * A person's Microsoft mailbox: the address an administrator confirmed
+	 * (ZSCH_Mailboxes), or none. The one question every caller asks before it uses
+	 * the company's key: never the account's own email, which its owner may change.
 	 *
 	 * @param int $user_id
 	 * @return string  mailbox (email/UPN) or '' if none.
 	 */
 	public static function mailbox_for_user( $user_id ) {
-		$user_id = (int) $user_id;
-		if ( $user_id <= 0 ) {
-			return '';
-		}
-		$override = get_user_meta( $user_id, 'zsch_mailbox', true );
-		if ( is_string( $override ) && is_email( $override ) ) {
-			return $override;
-		}
-		$u = get_userdata( $user_id );
-		return ( $u && is_email( $u->user_email ) ) ? $u->user_email : '';
+		return class_exists( 'ZSCH_Mailboxes' ) ? ZSCH_Mailboxes::of( (int) $user_id ) : '';
 	}
 
 	// ── Write operations ───────────────────────────────────────────
@@ -185,10 +138,6 @@ class ZSCH_Graph {
 		}
 
 		// Prefer the theme's shared client.
-		$shared = self::shared();
-		if ( $shared ) {
-			return self::normalize_shared( $shared->create_event( $mailbox, self::appt_to_graph( $appt ) ) );
-		}
 
 		$token = self::get_token();
 		if ( is_wp_error( $token ) ) {
@@ -209,27 +158,6 @@ class ZSCH_Graph {
 	}
 
 	/**
-	 * Map a ZDZ_Core_Graph write result ({ id, iCalUId, etag }) into this class's
-	 * shape ({ graph_event_id, ical_uid, etag }) so callers are unchanged.
-	 *
-	 * @param array $r
-	 * @return array
-	 */
-	private static function normalize_shared( array $r ) {
-		if ( empty( $r['success'] ) ) {
-			return $r; // already { success:false, error, … } or { skipped:true }
-		}
-		return array(
-			'success'        => true,
-			'skipped'        => ! empty( $r['skipped'] ),
-			'error'          => '',
-			'graph_event_id' => $r['id'] ?? '',
-			'ical_uid'       => $r['iCalUId'] ?? '',
-			'etag'           => $r['etag'] ?? '',
-		);
-	}
-
-	/**
 	 * Update an existing event (conflict-safe via If-Match etag).
 	 *
 	 * @param string $mailbox
@@ -246,10 +174,6 @@ class ZSCH_Graph {
 			return self::fail( 'bad_args', 'Missing mailbox or event id.' );
 		}
 
-		$shared = self::shared();
-		if ( $shared ) {
-			return self::normalize_shared( $shared->update_event( $mailbox, $graph_event_id, self::appt_to_graph( $appt, $omit ), $etag ) );
-		}
 
 		$token = self::get_token();
 		if ( is_wp_error( $token ) ) {
@@ -289,10 +213,6 @@ class ZSCH_Graph {
 			return self::fail( 'bad_args', 'Missing mailbox or event id.' );
 		}
 
-		$shared = self::shared();
-		if ( $shared ) {
-			return $shared->delete_event( $mailbox, $graph_event_id );
-		}
 
 		$token = self::get_token();
 		if ( is_wp_error( $token ) ) {
@@ -334,10 +254,6 @@ class ZSCH_Graph {
 			return self::fail( 'no_mailbox', 'No Microsoft mailbox for this user.', array( 'events' => array() ) );
 		}
 
-		$shared = self::shared();
-		if ( $shared ) {
-			return $shared->calendar_view( $mailbox, $start_utc, $end_utc );
-		}
 
 		$token = self::get_token();
 		if ( is_wp_error( $token ) ) {
@@ -351,8 +267,9 @@ class ZSCH_Graph {
 			/* `type` and `seriesMasterId`: /calendarView EXPANDS a recurring
 			 * event, and every occurrence it returns carries the SAME iCalUId.
 			 * These two fields are how the reconciler tells an occurrence from a
-			 * standalone event. */
-			'$select'       => 'id,iCalUId,subject,bodyPreview,location,start,end,isAllDay,showAs,isCancelled,lastModifiedDateTime,organizer,type,seriesMasterId',
+			 * standalone event. `categories` carries the mark on a copy a person
+			 * has the app write into this mailbox (ZSCH_Writeback). */
+			'$select'       => 'id,iCalUId,subject,bodyPreview,location,start,end,isAllDay,showAs,isCancelled,lastModifiedDateTime,organizer,type,seriesMasterId,categories',
 			'$top'          => 100,
 			'$orderby'      => 'start/dateTime',
 		), self::GRAPH_BASE . '/users/' . rawurlencode( $mailbox ) . '/calendarView' );
@@ -408,14 +325,6 @@ class ZSCH_Graph {
 	}
 
 	/**
-	 * Cron entry — pull recent changes for every connected user and reconcile
-	 * them into wp_zsch_appointments. Delegates the reconcile to
-	 * ZSCH_Appointments so the table logic stays in one place.
-	 *
-	 * Windowed pull: yesterday → +60 days. Keeps the per-tick cost bounded;
-	 * far-future and deep-past edits are rare and caught on the next user view.
-	 */
-	/**
 	 * ONE lock for every Graph pull.
 	 *
 	 * Two concurrent pulls of one mailbox (the cron sweep and a "Sync now" click, or
@@ -451,6 +360,14 @@ class ZSCH_Graph {
 		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::sync_lock_name() ) );
 	}
 
+	/**
+	 * Cron entry — pull recent changes for every connected user and reconcile
+	 * them into wp_zsch_appointments. Delegates the reconcile to
+	 * ZSCH_Appointments so the table logic stays in one place.
+	 *
+	 * Windowed pull: yesterday → +60 days. Keeps the per-tick cost bounded;
+	 * far-future and deep-past edits are rare and caught on the next user view.
+	 */
 	public static function cron_sync_all() {
 		if ( ! self::is_available() || ! class_exists( 'ZSCH_Appointments' ) ) {
 			return;
@@ -621,7 +538,19 @@ class ZSCH_Graph {
 	 * @return array
 	 */
 	public static function appt_to_graph( array $appt, array $omit = array() ) {
-		$tz = $appt['time_zone'] ?? ZSCH_Settings::default_tz();
+		$tz      = $appt['time_zone'] ?? ZSCH_Settings::default_tz();
+		$all_day = ! empty( $appt['is_all_day'] );
+		$start   = self::utc_to_graph_local( $appt['start_utc'] ?? '', $tz );
+		$end     = self::utc_to_graph_local( $appt['end_utc'] ?? '', $tz );
+
+		/* A whole day, to Graph, runs from midnight to the NEXT midnight (the end
+		 * is exclusive), and it refuses anything else. Here it runs from 00:00:00
+		 * to 23:59:59, so both ends are turned on the way out; reconcile turns
+		 * them back on the way in. */
+		if ( $all_day && '' !== $start && '' !== $end ) {
+			$start = substr( $start, 0, 10 ) . 'T00:00:00';
+			$end   = gmdate( 'Y-m-d', strtotime( substr( $end, 0, 10 ) . ' 00:00:00 UTC' ) + DAY_IN_SECONDS ) . 'T00:00:00';
+		}
 
 		$body = array(
 			'subject' => (string) ( $appt['title'] ?? '' ),
@@ -630,14 +559,14 @@ class ZSCH_Graph {
 				'content'     => (string) ( $appt['body'] ?? '' ),
 			),
 			'start'   => array(
-				'dateTime' => self::utc_to_graph_local( $appt['start_utc'] ?? '', $tz ),
+				'dateTime' => $start,
 				'timeZone' => $tz,
 			),
 			'end'     => array(
-				'dateTime' => self::utc_to_graph_local( $appt['end_utc'] ?? '', $tz ),
+				'dateTime' => $end,
 				'timeZone' => $tz,
 			),
-			'isAllDay' => ! empty( $appt['is_all_day'] ),
+			'isAllDay' => $all_day,
 			'showAs'   => self::map_show_as( $appt['busy_status'] ?? 'busy' ),
 		);
 

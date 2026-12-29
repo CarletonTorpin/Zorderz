@@ -2,9 +2,8 @@
 /**
  * Zorderz Jobs — the Job Dossier: threaded notes (wp_zdz_job_notes).
  *
- * Notes are where the bluntest customer PII lives — "the dog", "the hoarding", "what
- * the customer said on the phone". A leak here is the exact disclosure the whole
- * Dossier subsystem is built to prevent. The design therefore hard-wires one rule:
+ * A note may say things about a customer that no other screen should repeat, so the
+ * design hard-wires one rule:
  *
  *   NOTES ARE INTERNAL BY DEFAULT, AND THERE IS EXACTLY ONE TEAM-ONLY CROSS-PLUGIN
  *   DOOR — for_harvest() — WHICH RETURNS ONLY team-VISIBLE ROWS, IN SQL.
@@ -20,8 +19,8 @@
  *     - for_jobs()             -> the jobs app's OWN Record-panel reader. Returns full
  *       / top_level_for_jobs()    threads INCLUDING internal bodies, for a staff viewer
  *                                 who has ALREADY been gated per-component (the caller
- *                                 must pass only ids the viewer may open — see the B5
- *                                 Record panel's openable_job_ids()). These are NOT
+ *                                 must pass only ids the viewer may open: the Record
+ *                                 panel's openable_job_ids()). These are NOT
  *                                 cross-plugin doors.
  *     - counts_for()           -> integer counts only (a count discloses nothing), so
  *                                 it may span every note regardless of tier.
@@ -39,7 +38,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZJOB_Notes {
 
 	/** Visibility tiers. internal is the default and the most restricted. */
-	const VIS_INTERNAL = 'internal'; // team-internal; the bluntest PII; never harvested
+	const VIS_INTERNAL = 'internal'; // team-internal; never harvested
 	const VIS_TEAM     = 'team';     // team-shareable; the ONLY tier for_harvest() emits
 
 	/* =======================================================================
@@ -124,6 +123,7 @@ class ZJOB_Notes {
 		// Best-effort narrative crumb (the body never enters the event; only the fact).
 		if ( class_exists( 'ZJOB_Events' ) ) {
 			ZJOB_Events::record( $job_id, 'note_added', [
+				'summary'    => __( 'Wrote a note.', 'zorderz' ),
 				'actor_id'   => (int) $author_id,
 				'visibility' => ZJOB_Events::VIS_STAFF,
 				'context'    => [ 'note_id' => $note_id, 'tier' => $visibility ],
@@ -151,6 +151,23 @@ class ZJOB_Notes {
 			[ '%s', '%s', '%d' ],
 			[ '%d' ]
 		);
+	}
+
+	/** One note that is still there, or null. For the opened job, which asks who may remove it. */
+	public static function one( int $note_id ): ?array {
+		if ( $note_id <= 0 ) {
+			return null;
+		}
+		self::ensure_schema();
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE id = %d AND deleted_at IS NULL', $note_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table; the id is a placeholder.
+		return is_array( $row ) ? $row : null;
+	}
+
+	/** A note was copied to the CRM. */
+	public static function copied( int $note_id ): void {
+		global $wpdb;
+		$wpdb->update( self::table(), [ 'crm_copied_at' => current_time( 'mysql' ) ], [ 'id' => $note_id ], [ '%s' ], [ '%d' ] );
 	}
 
 	/* =======================================================================

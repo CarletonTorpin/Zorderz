@@ -105,7 +105,7 @@ class ZDZ_Cred_Expiry {
 
 	public static function pretty( $date ) {
 		$ts = strtotime( $date . ' 12:00:00 UTC' );
-		return function_exists( 'wp_date' ) ? wp_date( 'j M Y', $ts ) : gmdate( 'j M Y', $ts );
+		return function_exists( 'wp_date' ) ? wp_date( 'j M Y', $ts, new DateTimeZone( 'UTC' ) ) : gmdate( 'j M Y', $ts );
 	}
 
 	/** The short line under a service's heading. */

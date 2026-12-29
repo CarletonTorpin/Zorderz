@@ -24,9 +24,12 @@
  * The reader's word lists that depend on what a business sells (the goods that "ship" or "arrive" before an install,
  * the product words beside which "50/50" is a product's split, the product attributes measured in percent) come from
  * zest_deposit_product_words / zest_deposit_rate_words (options written by rules.yml
- * `estimates.deposit.product_words` / `rate_words`, and filters of the same names). Core ships generic words only.
+ * `estimates.deposit.product_words` / `rate_words`, and filters of the same names). Where a word only has to name
+ * something that is sold ("half the cabinets", "50/50 shelf"), the catalog's own names count too (things()).
  *
- * Money is integer cents, US dollars (the deposit reader reads "$" figures).
+ * A pack is the law of its own country: a business in another one is held to none of it, only to its own limit.
+ *
+ * Money is integer cents of the business's currency (the deposit reader reads its amounts as the business writes them).
  *
  * @package Zorderz\Estimate
  */
@@ -34,6 +37,8 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zest-exact.php';
 
 final class ZEST_Deposit_Limit {
 
@@ -131,9 +136,10 @@ final class ZEST_Deposit_Limit {
 				}
 			}
 			$rules = array();
+			$here  = self::country();
 			foreach ( $stacks as $stack ) {
 				foreach ( (array) ZAGR_Pack::packs( (array) $stack ) as $p ) {
-					if ( is_array( $p['rules']['deposit_cap'] ?? null ) ) {
+					if ( is_array( $p['rules']['deposit_cap'] ?? null ) && in_array( strtoupper( (string) ( $p['meta']['country'] ?? '' ) ), array( '', $here ), true ) ) {
 						$rules[] = $p['rules']['deposit_cap'];
 					}
 				}
@@ -142,6 +148,12 @@ final class ZEST_Deposit_Limit {
 		} catch ( \Throwable $e ) {
 			return array();
 		}
+	}
+
+	/** The country whose law the business works under, as the packs name it (Puerto Rico and the territories: the United States). */
+	private static function country(): string {
+		$cc = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'country' ) ? strtoupper( ZDZ_Business_Profile::country() ) : 'US';
+		return in_array( $cc, array( '', 'PR', 'VI', 'GU', 'AS', 'MP' ), true ) ? 'US' : $cc;
 	}
 
 	/** The limit for a job in $region: law (when the agreements app is there) and the business's own. */
@@ -178,7 +190,7 @@ final class ZEST_Deposit_Limit {
 		$l   = self::get();
 		$lim = null;
 		if ( null !== $l['rate_bp'] && $pretax > 0 ) {
-			$lim = intdiv( $pretax * $l['rate_bp'], 10000 );
+			$lim = ZEST_Exact::floor( $pretax, (int) $l['rate_bp'], 10000 );
 		}
 		if ( null !== $l['cap_cents'] ) {
 			$lim = null === $lim ? $l['cap_cents'] : min( $lim, $l['cap_cents'] );
@@ -196,11 +208,17 @@ final class ZEST_Deposit_Limit {
 		if ( null !== $l['rate_bp'] && $pretax <= 0 ) {
 			return 0;
 		}
-		return $l['whole'] ? intdiv( $lim, 100 ) * 100 : $lim;
+		return $l['whole'] || self::no_cents() ? intdiv( $lim, 100 ) * 100 : $lim;
+	}
+
+	/** Has the business's currency no cents (yen, won)? Then every amount the app states is a whole one. */
+	public static function no_cents(): bool {
+		return class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'minor_digits' ) && 0 === ZDZ_Business_Profile::minor_digits();
 	}
 
 	public static function money( int $cents ): string {
-		return ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( $cents / 100, ( $cents % 100 ) ? 2 : 0 ) : number_format( $cents / 100, ( $cents % 100 ) ? 2 : 0 ) );
+		$places = ( $cents % 100 ) ? 2 : 0;
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( $cents / 100, $places ) : '$' . number_format( $cents / 100, $places );
 	}
 
 	private static function pct_text( int $bp ): string {
@@ -285,11 +303,25 @@ final class ZEST_Deposit_Limit {
 		return self::short_sentence( $pretax ) . ' ' . self::balance();
 	}
 
-	/** The app's own sentence as a pattern: group 1 is its figure. */
+	/** The app's own sentence as a pattern: group 1 is its amount, for figure_cents(). */
 	public static function own_re(): string {
 		$parts = explode( '{amount}', self::template(), 2 );
-		$fig   = '\$((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)';
+		$fig   = '(\$(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?' . ( class_exists( 'ZDZ_Money_Text' ) ? '|' . ZDZ_Money_Text::written() : '' ) . ')';
 		return '/' . preg_quote( $parts[0], '/' ) . $fig . preg_quote( $parts[1] ?? '', '/' ) . '(?:[ \t]+' . preg_quote( self::balance(), '/' ) . ')?/';
+	}
+
+	/** An amount as the app's own sentence states it ("$1,234.50", "€1.234,50"), in cents. */
+	public static function figure_cents( string $amount ): int {
+		if ( class_exists( 'ZDZ_Money_Text' ) ) {
+			return ZDZ_Money_Text::cents( $amount );
+		}
+		$v = preg_replace( '/[^\d.]/', '', $amount );
+		return is_numeric( $v ) ? (int) round( (float) $v * 100 ) : 0;
+	}
+
+	/** Some wording with the business's amounts written "$1,234.50", the one form the reader's patterns know; for reading only. */
+	public static function readable( string $s ): string {
+		return class_exists( 'ZDZ_Money_Text' ) ? ZDZ_Money_Text::as_dollars( $s ) : $s;
 	}
 
 	/* ------------------------------------------------------------------ the business's words */
@@ -324,5 +356,34 @@ final class ZEST_Deposit_Limit {
 			$alts[] = str_replace( array( ' ', '\\-' ), array( '\s+', '\s*-?\s*' ), preg_quote( $w, '/' ) ) . '(?:e?s)?';
 		}
 		return $alts ? implode( '|', $alts ) : '(?!)';
+	}
+	/**
+	 * The same for anything that is sold: $core, the business's product words, and what its catalog calls its items and
+	 * their units. For readings where a word beside a percent says that it is a share of things, not of the price.
+	 */
+	public static function things( array $core = array() ): string {
+		return self::alt( array_merge( $core, array( 'units?', 'pieces?', 'items?', 'sets?', 'pairs?' ), self::catalog_names() ), 'product' );
+	}
+
+	/** The catalog's names for its items and units, as pattern fragments: whole words, none of them a word of payment. */
+	private static function catalog_names(): array {
+		if ( isset( self::$words['catalog'] ) ) {
+			return self::$words['catalog'];
+		}
+		$out = array();
+		try {
+			$all = class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'all' ) ? (array) ZDZ_Item_Engine::all() : array();
+		} catch ( \Throwable $e ) {
+			$all = array();
+		}
+		foreach ( $all as $item ) {
+			foreach ( is_array( $item ) ? array( 'unit_noun_singular', 'unit_noun_plural', 'display_name', 'name' ) : array() as $k ) {
+				$w = strtolower( trim( (string) ( $item[ $k ] ?? '' ) ) );
+				if ( count( $out ) < 200 && preg_match( '/^[a-z][a-z \-]{2,39}$/', $w ) && ! preg_match( ZEST_Deposit_Rule::CORE, $w ) && ! preg_match( '/\b(?:total|price|job|contract|amount|estimate|invoice|project|order|cost|work|sale|materials?)\b/', $w ) ) {
+					$out[ $w ] = str_replace( array( ' ', '\\-' ), array( '\s+', '\s*-?\s*' ), preg_quote( $w, '/' ) ) . '(?:e?s)?';
+				}
+			}
+		}
+		return self::$words['catalog'] = array_values( $out );
 	}
 }

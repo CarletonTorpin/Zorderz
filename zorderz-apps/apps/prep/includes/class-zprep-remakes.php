@@ -29,7 +29,13 @@
  *     typed them;
  *   - what each piece would sell for, typed by a person;
  *   - what the material cost per square inch when the order was made
- *     (ZPREP_Settings::material_cost_rate()), kept on the order.
+ *     (ZPREP_Settings::material_cost_rate()), kept on the order;
+ *   - where it came from: typed on the form, or read from a photo of a handwritten page and checked by a person.
+ * A manager's own order is open as soon as it is saved. One the shop sends (ZPREP_Photo_Order says who may) WAITS:
+ * its status is 'asked', it is in nobody's cutting list, and it leaves that status only by being taken (accept()),
+ * taken back by whoever sent it (take_back()) or removed. A row the page marks as already cut is kept and counted, and
+ * is not planned again. A TEST order (the Privacy View account's, ZPREP_Privacy_View) waits like the shop's, is
+ * counted nowhere, numbers among its own kind, and is shown to nobody but that account and its administrator.
  * MONEY NEVER RIDES ON A CARD: card() goes to whoever is assigned the cut, so the rate, the
  * cost and the sell prices are read only by figures(), for the administrator's year-end page.
  *
@@ -49,15 +55,21 @@ class ZPREP_Remakes {
 	const KIND_REMAKE   = 'remake';
 	const KIND_INTERNAL = 'internal';
 
+	/** An order the shop sent that nobody has taken yet. Never in a cutting list. */
+	const STATUS_ASKED = 'asked';
+	/** Where an order came from: '' typed on the form, or read from a photo and checked by a person. */
+	const SOURCE_PHOTO = 'photo';
+
 	/** The table's shape. Raised when migrate() changes; maybe_upgrade() brings an older table up to it. */
-	const DB_SCHEMA  = 2;
+	const DB_SCHEMA  = 3;
 	const SCHEMA_OPT = 'zprep_remakes_schema';
 
-	/** How an internal order's reference code begins. */
-	const REF_PREFIX = 'INT';
+	/** How an internal order's reference code begins, and a test order's. */
+	const REF_PREFIX      = 'INT';
+	const REF_PREFIX_TEST = 'TEST';
 	/** Hours on one order: 0 to this. */
 	const LABOR_MAX_HOURS = 1000;
-	/** What one piece would sell for: 0 to this. */
+	/** What one piece would sell for: 0 to this, in dollars; times ZDZ_Business_Profile::money_scale() in a currency with smaller units. */
 	const SELL_MAX = 100000;
 
 	/** Injected in tests: what makes or widens the table from schema_sql() (on a site, dbDelta()). */
@@ -113,9 +125,9 @@ class ZPREP_Remakes {
 		$table   = self::table_name();
 		$charset = $wpdb->get_charset_collate();
 		return "CREATE TABLE {$table} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			created_at DATETIME NOT NULL,
-			created_by BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			parent_job_key VARCHAR(80) NOT NULL DEFAULT '',
 			parent_label VARCHAR(191) NOT NULL DEFAULT '',
 			customer_label VARCHAR(191) NOT NULL DEFAULT '',
@@ -123,7 +135,7 @@ class ZPREP_Remakes {
 			reason_text VARCHAR(255) NOT NULL DEFAULT '',
 			standard_note TEXT NULL,
 			color VARCHAR(32) NOT NULL DEFAULT '',
-			force_roll SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+			force_roll SMALLINT(5) UNSIGNED NOT NULL DEFAULT 0,
 			install_date VARCHAR(32) NOT NULL DEFAULT '',
 			measurements LONGTEXT NULL,
 			status VARCHAR(16) NOT NULL DEFAULT 'open',
@@ -133,11 +145,12 @@ class ZPREP_Remakes {
 			ref_code VARCHAR(40) NOT NULL DEFAULT '',
 			sheet_w DECIMAL(6,2) NOT NULL DEFAULT 0,
 			sheet_l DECIMAL(6,2) NOT NULL DEFAULT 0,
-			sheets_used SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-			labor_minutes INT UNSIGNED NOT NULL DEFAULT 0,
-			labor_by BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			sheets_used SMALLINT(5) UNSIGNED NOT NULL DEFAULT 0,
+			labor_minutes INT(10) UNSIGNED NOT NULL DEFAULT 0,
+			labor_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			labor_at DATETIME NULL,
 			cost_rate DECIMAL(10,6) NOT NULL DEFAULT 0,
+			source VARCHAR(16) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
 			KEY idx_created (created_at),
 			KEY idx_parent (parent_job_key),
@@ -147,8 +160,8 @@ class ZPREP_Remakes {
 	}
 
 	/**
-	 * Bring a table made before internal orders up to date (dbDelta adds the columns and the index; every
-	 * existing row reads kind = 'remake'). Runs once per schema, on the first request after an update.
+	 * Bring an older table up to date (dbDelta adds the columns and the index it lacks; a row from before internal
+	 * orders reads kind = 'remake'). Runs once per schema, on the first request after an update.
 	 */
 	public static function maybe_upgrade(): void {
 		if ( (int) get_option( self::SCHEMA_OPT, 0 ) >= self::DB_SCHEMA ) {
@@ -161,15 +174,38 @@ class ZPREP_Remakes {
 		return is_array( $row ) && self::KIND_INTERNAL === (string) ( $row['kind'] ?? '' );
 	}
 
-	/** What an internal order may be for: key => { label, code }. */
+	/** What an internal order may be for: key => { label, code }. A test order's purpose is not among them. */
 	public static function purposes(): array {
 		return ZPREP_Settings::internal_purposes();
+	}
+
+	/** Is this row a test order, made by the Privacy View account? */
+	public static function is_test( ?array $row ): bool {
+		return self::is_internal( $row ) && ZPREP_Settings::TEST_PURPOSE === (string) ( $row['purpose_code'] ?? '' );
+	}
+
+	/** Is this row an order the shop sent that nobody has taken yet? */
+	public static function is_asked( ?array $row ): bool {
+		return self::is_internal( $row ) && self::STATUS_ASKED === (string) ( $row['status'] ?? '' );
+	}
+
+	/** Does an order for this purpose count as the shop's own use on the year-end page? */
+	public static function purpose_counted( string $key ): bool {
+		return ZPREP_Settings::TEST_PURPOSE !== $key && false !== ( self::purposes()[ $key ]['counted'] ?? true );
+	}
+
+	/** Is an order for this purpose a customer's job, its paperwork to follow? */
+	public static function purpose_is_customers( string $key ): bool {
+		return ! empty( self::purposes()[ $key ]['customer'] );
 	}
 
 	/** A purpose's label. A purpose no longer offered keeps a readable name, from its key. */
 	public static function purpose_label( string $key ): string {
 		if ( '' === $key ) {
 			return '';
+		}
+		if ( ZPREP_Settings::TEST_PURPOSE === $key ) {
+			return __( 'Test (Privacy View)', 'zorderz' );
 		}
 		$all = self::purposes();
 		return isset( $all[ $key ] ) ? (string) $all[ $key ]['label'] : ucwords( str_replace( array( '_', '-' ), ' ', $key ) );
@@ -247,7 +283,7 @@ class ZPREP_Remakes {
 			$roll = 0;
 		}
 		$parent = trim( (string) ( $args['parent_job_key'] ?? '' ) );
-		if ( '' !== $parent && ! preg_match( '/^(est|lead):[A-Za-z0-9._-]{1,60}$/', $parent ) ) {
+		if ( '' !== $parent && ! preg_match( '/^(?:est:' . ZDZ_Doc_Number::PART . '|lead:[A-Za-z0-9._-]{1,60})$/uD', $parent ) ) {
 			$parent = '';
 		}
 		return array(
@@ -280,7 +316,7 @@ class ZPREP_Remakes {
 			if ( $qty <= 0 ) {
 				continue;
 			}
-			$kind = preg_replace( '/[^a-z0-9_]/', '', strtolower( (string) ( $v['kind'] ?? $v['type'] ?? 'custom' ) ) );
+			$kind = substr( (string) preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) ( $v['kind'] ?? $v['type'] ?? 'custom' ) ) ), 0, 80 );
 			$c    = strtolower( trim( (string) ( $v['color'] ?? '' ) ) );
 			$out[] = array(
 				'kind'   => '' !== $kind ? $kind : 'custom',
@@ -295,16 +331,26 @@ class ZPREP_Remakes {
 		return $out;
 	}
 
-	/** Engine measurements for a remake row: each piece gets the row's colour when it has none. */
+	/** Are the sizes typed on this row what was measured, not the pieces themselves? Only an internal order for a purpose that says so. */
+	private static function sizes_are_measured( array $row ): bool {
+		return self::is_internal( $row ) && 'measured' === ( self::purposes()[ (string) ( $row['purpose_code'] ?? '' ) ]['sizes'] ?? '' );
+	}
+
+	/**
+	 * Engine measurements for a remake row: each piece gets the row's colour when it has none. A size somebody typed here
+	 * is the piece itself, so a kind that is otherwise cut from a blank is cut as typed ('as_typed'). A row cut before the
+	 * order was entered is not planned again (figures() still counts it).
+	 */
 	public static function measurements( array $row, string $fallback_color ): array {
 		$pieces = json_decode( (string) ( $row['measurements'] ?? '[]' ), true );
 		if ( ! is_array( $pieces ) ) {
 			return array();
 		}
 		$job_color = strtolower( (string) ( $row['color'] ?? '' ) );
+		$as_typed  = class_exists( 'ZPREP_Kinds' ) && ZPREP_Kinds::all() && ! self::sizes_are_measured( $row );
 		$out       = array();
 		foreach ( $pieces as $p ) {
-			if ( ! is_array( $p ) ) {
+			if ( ! is_array( $p ) || ! empty( $p['cut_before'] ) ) {
 				continue;
 			}
 			$color = strtolower( (string) ( $p['color'] ?? '' ) );
@@ -319,7 +365,7 @@ class ZPREP_Remakes {
 				'shape'     => (string) ( $p['shape'] ?? 'rectangle' ),
 				'color'     => $color,
 				'notes'     => (string) ( $p['notes'] ?? '' ),
-			);
+			) + ( $as_typed && ZPREP_Kinds::from_blank( (string) ( $p['kind'] ?? '' ) ) ? array( 'as_typed' => true ) : array() );
 		}
 		return $out;
 	}
@@ -327,10 +373,12 @@ class ZPREP_Remakes {
 	/**
 	 * Rows of an internal order: a positive quantity, a kind slug, sizes as numbers or '', the shape (anything that
 	 * is not a rectangle is refused later, by name), a roll colour or '', and what one piece would sell for: a number
-	 * a person typed, or '' (a blank stays blank, never a guessed price). PURE.
+	 * a person typed, or '' (a blank stays blank, never a guessed price). cut_before is there, true, only on a row that
+	 * was cut before the order was entered. PURE.
 	 */
 	public static function normalize_internal_pieces( $rows, array $colors ): array {
-		$out = array();
+		$out   = array();
+		$scale = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'money_scale' ) ? (int) ZDZ_Business_Profile::money_scale() : 1;
 		foreach ( is_array( $rows ) ? $rows : array() as $v ) {
 			if ( ! is_array( $v ) ) {
 				continue;
@@ -351,8 +399,8 @@ class ZPREP_Remakes {
 				'shape'     => ( '' === $shape || 'rectangle' === $shape ) ? 'rectangle' : 'circle',
 				'color'     => in_array( $c, $colors, true ) ? $c : '',
 				'notes'     => mb_substr( trim( (string) ( $v['notes'] ?? '' ) ), 0, 191 ),
-				'sell_each' => ( is_numeric( $sell ) && (float) $sell >= 0 && (float) $sell <= self::SELL_MAX ) ? round( (float) $sell, 2 ) : '',
-			);
+				'sell_each' => ( is_numeric( $sell ) && (float) $sell >= 0 && (float) $sell <= self::SELL_MAX * $scale ) ? round( (float) $sell, 2 ) : '',
+			) + ( in_array( $v['cut_before'] ?? false, array( true, 1, '1', 'true' ), true ) ? array( 'cut_before' => true ) : array() );
 		}
 		return $out;
 	}
@@ -471,12 +519,14 @@ class ZPREP_Remakes {
 			return trim( sprintf( __( '%1$s cannot be laid out. %2$s', 'zorderz' ), '' !== $label ? $label : __( 'A piece', 'zorderz' ), (string) ( $d['message'] ?? '' ) ) );
 		}
 		if ( ! empty( $plan['runs'] ) ) {
-			return __( 'A piece is too long to cut as one piece. Internal orders hold cut pieces only.', 'zorderz' );
+			$r = (array) reset( $plan['runs'] );
+			return self::too_long( (float) ( $r['width_in'] ?? 0 ), (float) ( $r['height_in'] ?? 0 ), (string) ( $r['color'] ?? '' ), (int) $options['force_roll'] );
 		}
 		$placed = 0;
 		foreach ( (array) ( $plan['pages'] ?? array() ) as $pg ) {
 			if ( ! empty( $pg['compressed'] ) ) {
-				return __( 'A piece is too long to cut at the bench. Internal orders hold bench pieces only.', 'zorderz' );
+				$p = (array) reset( $pg['pieces'] );
+				return self::too_long( (float) ( $p['w'] ?? 0 ), (float) ( $p['h'] ?? 0 ), (string) ( $pg['color'] ?? '' ), (int) $options['force_roll'] );
 			}
 			$placed += count( (array) ( $pg['pieces'] ?? array() ) );
 		}
@@ -485,6 +535,15 @@ class ZPREP_Remakes {
 			return sprintf( __( 'The cut plan lays out %1$d of the %2$d pieces. Check the sizes.', 'zorderz' ), $placed, $pieces );
 		}
 		return null;
+	}
+
+	/** Which piece is too long to cut as one, and the longest there is: an order has many rows, and the limit is on another screen. */
+	private static function too_long( float $w, float $h, string $color, int $force_roll ): string {
+		$widths = $force_roll > 0 ? array( $force_roll ) : ZPREP_Settings::roll_widths_for_color( $color );
+		$wide   = array_filter( $widths, static function ( $r ) use ( $w, $h ) { return (float) $r > min( $w, $h ); } );
+		$most   = $wide ? max( array_map( array( 'ZPREP_Settings', 'max_page_length_in' ), array_map( 'intval', $wide ) ) ) : ZPREP_Settings::max_sheet_length_in();
+		/* translators: 1: piece width, 2: piece height, 3: the longest side a cut piece can have (inches). */
+		return sprintf( __( '%1$s x %2$s in. is too long to cut as one piece: the longest is %3$s in. Internal orders hold cut pieces only.', 'zorderz' ), self::num( $w ), self::num( $h ), self::num( $most ) );
 	}
 
 	/**
@@ -496,7 +555,7 @@ class ZPREP_Remakes {
 		return array(
 			'use_leftovers' => false,
 			'source_job'    => self::job_key( (int) ( $row['id'] ?? 0 ) ),
-			'workspace'     => 'flat',
+			'workspace'     => ZPREP_Engine::TABLE_SMALL,
 			'force_roll'    => max( 0, (int) ( $row['force_roll'] ?? 0 ) ),
 			'stock_sheet'   => self::is_internal( $row ) ? self::stock_sheet( $row ) : null,
 		);
@@ -506,14 +565,32 @@ class ZPREP_Remakes {
 	 * STORAGE
 	 * ================================================================ */
 
-	/** @return array|WP_Error the stored row. */
+	/**
+	 * Save a remake or an internal order. A manager makes either. Nobody else makes anything here, except an internal
+	 * order sent by the shop ($args['from_shop']): by someone ZPREP_Photo_Order lets send one, or by the Privacy View
+	 * account, whose orders are test orders whatever was posted. A sent order waits (STATUS_ASKED) until it is taken.
+	 *
+	 * @return array|WP_Error the stored row.
+	 */
 	public static function create( array $args, int $actor ) {
 		$internal = ( self::KIND_INTERNAL === (string) ( $args['kind'] ?? '' ) );
-		if ( ! ZPREP_Dashboard::is_manager( $actor ) ) {
+		$sent     = $internal && ! empty( $args['from_shop'] );
+		if ( class_exists( 'ZPREP_Privacy_View' ) && ZPREP_Privacy_View::on( $actor ) ) { // asked first: whatever its role is, it makes test orders only
+			if ( ! $sent || ! ZPREP_Photo_Order::sends_to_router( $actor ) ) {
+				return new WP_Error( 'zprep_remake_forbidden', __( 'In Privacy View, only a test order can be sent.', 'zorderz' ) );
+			}
+			if ( ! ZPREP_Privacy_View::count_today( $actor ) ) {
+				return new WP_Error( 'zprep_remake_forbidden', __( 'That is as many test orders as can be made in a day. Try again tomorrow.', 'zorderz' ) );
+			}
+			$args['purpose_code']   = ZPREP_Settings::TEST_PURPOSE;
+			$args['customer_label'] = ZPREP_Privacy_View::test_name( (string) ( $args['customer_label'] ?? '' ) );
+		} elseif ( ZPREP_Dashboard::is_manager( $actor ) ) {
+			$sent = false; // a manager's order is approved as they save it, whichever form it came from
+		} elseif ( ! $sent || ! class_exists( 'ZPREP_Photo_Order' ) || ! ZPREP_Photo_Order::sends_to_router( $actor ) ) {
 			return new WP_Error( 'zprep_remake_forbidden', $internal ? __( 'Only a manager can add an internal order.', 'zorderz' ) : __( 'Only a manager can add a remake.', 'zorderz' ) );
 		}
 		if ( $internal ) {
-			return self::create_internal( $args, $actor );
+			return self::create_internal( $args, $actor, $sent );
 		}
 		$n = self::normalize(
 			$args,
@@ -555,35 +632,52 @@ class ZPREP_Remakes {
 	}
 
 	/**
-	 * Save an internal order: checked, then laid out by the engine (saved only when every piece lands on a
+	 * Save an internal order: checked, then laid out by the engine (saved only when every piece still to cut lands on a
 	 * sheet), then given its reference code. It has no original job, so no note is posted anywhere.
 	 *
+	 * NUMBERS READ FROM A PHOTO are only ever a filled-in form: they are checked here again like typed ones, and an order
+	 * that came from a photo is refused until the person says each row was compared with the photo ('photo_checked').
+	 *
+	 * @param bool $sent the shop sends it: it waits for whoever takes shop orders, and carries no prices.
 	 * @return array|WP_Error the stored row.
 	 */
-	private static function create_internal( array $args, int $actor ) {
+	private static function create_internal( array $args, int $actor, bool $sent = false ) {
 		self::maybe_upgrade();
-		$colors = ZPREP_Settings::roll_colors();
-		$widths = array_map( static function ( $r ) { return (int) $r['width_in']; }, ZPREP_Settings::rolls() );
-		$n      = self::normalize_internal( $args, array_keys( self::purposes() ), array_keys( ZPREP_Settings::internal_kinds() ), $colors, $widths );
+		$colors   = ZPREP_Settings::roll_colors();
+		$widths   = array_map( static function ( $r ) { return (int) $r['width_in']; }, ZPREP_Settings::rolls() );
+		$purposes = ZPREP_Settings::TEST_PURPOSE === ( $args['purpose_code'] ?? '' ) && class_exists( 'ZPREP_Privacy_View' ) && ZPREP_Privacy_View::on( $actor )
+			? array( ZPREP_Settings::TEST_PURPOSE ) // the Privacy View account's, and nobody else's
+			: array_keys( self::purposes() );
+		$n        = self::normalize_internal( $args, $purposes, array_keys( ZPREP_Settings::internal_kinds() ), $colors, $widths );
 		if ( isset( $n['error'] ) ) {
 			return new WP_Error( 'zprep_internal_' . $n['error'], self::internal_error_message( $n ) );
 		}
+		$from_photo = self::SOURCE_PHOTO === (string) ( $args['source'] ?? '' );
+		if ( $from_photo && ! in_array( $args['photo_checked'] ?? false, array( true, 1, '1' ), true ) ) {
+			return new WP_Error( 'zprep_internal_unchecked', __( 'Compare each row with the photo, then tick that you have. Nothing is saved before that.', 'zorderz' ) );
+		}
 		$r      = $n['row'];
 		$sheet  = $r['sheet'];
-		$pieces = 0;
-		foreach ( $r['pieces'] as $v ) {
-			$pieces += (int) $v['qty'];
+		$pieces = 0; // still to cut
+		foreach ( $r['pieces'] as $i => $v ) {
+			$pieces += empty( $v['cut_before'] ) ? (int) $v['qty'] : 0;
+			if ( $sent ) {
+				$r['pieces'][ $i ]['sell_each'] = ''; // a price is the office's to give: one posted with a sent order is dropped
+			}
 		}
+		// Every piece cut before the order was entered: nothing is left to cut.
+		$status = $sent ? self::STATUS_ASKED : ( 0 === $pieces ? 'cut' : 'open' );
 		$as_row  = array(
 			'id'           => 0,
 			'kind'         => self::KIND_INTERNAL,
+			'purpose_code' => $r['purpose_code'], // it says whether the sizes are measured ones, so the order is laid out as it will be cut
 			'color'        => $r['color'],
 			'force_roll'   => $r['force_roll'],
 			'sheet_w'      => $sheet ? $sheet['w'] : 0,
 			'sheet_l'      => $sheet ? $sheet['l'] : 0,
 			'measurements' => wp_json_encode( $r['pieces'] ),
 		);
-		$problem = self::plan_problem( self::measurements( $as_row, ZPREP_Settings::default_color() ), self::plan_options( $as_row ), $pieces );
+		$problem = $pieces > 0 ? self::plan_problem( self::measurements( $as_row, ZPREP_Settings::default_color() ), self::plan_options( $as_row ), $pieces ) : null;
 		if ( null !== $problem ) {
 			return new WP_Error( 'zprep_internal_no_plan', $problem );
 		}
@@ -603,14 +697,15 @@ class ZPREP_Remakes {
 			'force_roll'     => $r['force_roll'],
 			'install_date'   => '',
 			'measurements'   => wp_json_encode( $r['pieces'] ),
-			'status'         => 'open',
+			'status'         => $status,
 			'kind'           => self::KIND_INTERNAL,
 			'purpose_code'   => $r['purpose_code'],
 			'for_whom'       => sanitize_text_field( $r['for_whom'] ),
 			'sheet_w'        => $sheet ? (float) $sheet['w'] : 0.0,
 			'sheet_l'        => $sheet ? (float) $sheet['l'] : 0.0,
-			'cost_rate'      => self::current_cost_rate( '' !== $r['color'] ? $r['color'] : ZPREP_Settings::default_color() ),
-		), array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%f', '%f' ) );
+			'cost_rate'      => self::cost_rate_for( $r ),
+			'source'         => $from_photo ? self::SOURCE_PHOTO : '',
+		), array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%f', '%f', '%s' ) );
 		if ( ! $ok ) {
 			return new WP_Error( 'zprep_internal_db', __( 'Could not save the order.', 'zorderz' ) );
 		}
@@ -619,13 +714,16 @@ class ZPREP_Remakes {
 		// share one. A removed order keeps its number; codes are not used again.
 		$wpdb->update( self::table_name(), array( 'ref_code' => self::ref_code_for( $id, $r['purpose_code'], $now ) ), array( 'id' => $id ), array( '%s' ), array( '%d' ) );
 		$row = self::get( $id );
-		ZPREP_Settings::disposition( 'internal_order_created', array( 'remake_id' => $id, 'job_key' => self::job_key( $id ), 'purpose' => $r['purpose_code'], 'sheet' => $sheet ? ( $sheet['w'] . 'x' . $sheet['l'] ) : '' ) );
+		if ( ! self::is_test( $row ) ) { // a test order is nobody's work: it is on no ledger
+			ZPREP_Settings::disposition( 'internal_order_created', array( 'remake_id' => $id, 'job_key' => self::job_key( $id ), 'purpose' => $r['purpose_code'], 'sheet' => $sheet ? ( $sheet['w'] . 'x' . $sheet['l'] ) : '', 'source' => $from_photo ? self::SOURCE_PHOTO : '', 'status' => $status ) );
+		}
 		return $row;
 	}
 
 	/**
 	 * INT-<purpose code>-<yy>-<nnn>: nnn counts that year's internal orders up to and including this one, so it can
-	 * be worked out again from the table at any time (a count, not a stored counter). Remakes are not counted.
+	 * be worked out again from the table at any time (a count, not a stored counter). Remakes are not counted. A test
+	 * order is TEST-<yy>-<nnn>, counted among the test orders, so the shop's own numbers never skip for one.
 	 */
 	public static function ref_code_for( int $id, string $purpose, string $created_at ): string {
 		global $wpdb;
@@ -633,13 +731,18 @@ class ZPREP_Remakes {
 		if ( $year < 2000 ) {
 			$year = (int) gmdate( 'Y' );
 		}
-		$n = (int) $wpdb->get_var( $wpdb->prepare(
-			'SELECT COUNT(*) FROM `' . self::table_name() . '` WHERE kind = %s AND id <= %d AND created_at >= %s AND created_at < %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+		$test = ZPREP_Settings::TEST_PURPOSE === $purpose;
+		$n    = (int) $wpdb->get_var( $wpdb->prepare(
+			'SELECT COUNT(*) FROM `' . self::table_name() . '` WHERE kind = %s AND id <= %d AND created_at >= %s AND created_at < %s AND purpose_code ' . ( $test ? '=' : '<>' ) . ' %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant, and the last comparison is one of two literals; values are placeholders.
 			self::KIND_INTERNAL,
 			$id,
 			sprintf( '%04d-01-01 00:00:00', $year ),
-			sprintf( '%04d-01-01 00:00:00', $year + 1 )
+			sprintf( '%04d-01-01 00:00:00', $year + 1 ),
+			ZPREP_Settings::TEST_PURPOSE
 		) );
+		if ( $test ) {
+			return sprintf( '%s-%02d-%03d', self::REF_PREFIX_TEST, $year % 100, max( 1, $n ) );
+		}
 		$all  = self::purposes();
 		$core = ZPREP_Settings::default_internal_purposes();
 		$code = (string) ( $all[ $purpose ]['code'] ?? reset( $core )['code'] );
@@ -653,6 +756,12 @@ class ZPREP_Remakes {
 	 */
 	public static function current_cost_rate( string $color ): float {
 		return ZPREP_Settings::material_cost_rate( $color );
+	}
+
+	/** Today's rate for an order's own colour (or the one it is cut in when it names none). */
+	private static function cost_rate_for( array $row ): float {
+		$color = strtolower( trim( (string) ( $row['color'] ?? '' ) ) );
+		return self::current_cost_rate( '' !== $color ? $color : ZPREP_Settings::default_color() );
 	}
 
 	/**
@@ -702,13 +811,26 @@ class ZPREP_Remakes {
 		return $rows ?: array();
 	}
 
-	/** One calendar year's internal orders (by the day they were made), oldest first. Removed ones are left out. */
+	/** Orders the shop sent that nobody has taken yet, oldest first: they are handled in turn. */
+	public static function list_asked_internal(): array {
+		self::maybe_upgrade();
+		global $wpdb;
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			'SELECT * FROM `' . self::table_name() . '` WHERE kind = %s AND status = %s ORDER BY id ASC LIMIT 200', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+			self::KIND_INTERNAL,
+			self::STATUS_ASKED
+		), ARRAY_A );
+		return $rows ?: array();
+	}
+
+	/** One calendar year's internal orders (by the day they were made), oldest first. Removed ones and test orders are left out. */
 	public static function list_internal( int $year ): array {
 		self::maybe_upgrade();
 		global $wpdb;
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			'SELECT * FROM `' . self::table_name() . "` WHERE kind = %s AND status <> 'void' AND created_at >= %s AND created_at < %s ORDER BY id ASC LIMIT 2000", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+			'SELECT * FROM `' . self::table_name() . "` WHERE kind = %s AND purpose_code <> %s AND status <> 'void' AND created_at >= %s AND created_at < %s ORDER BY id ASC LIMIT 2000", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
 			self::KIND_INTERNAL,
+			ZPREP_Settings::TEST_PURPOSE,
 			sprintf( '%04d-01-01 00:00:00', $year ),
 			sprintf( '%04d-01-01 00:00:00', $year + 1 )
 		), ARRAY_A );
@@ -720,8 +842,9 @@ class ZPREP_Remakes {
 		self::maybe_upgrade();
 		global $wpdb;
 		$rows  = $wpdb->get_col( $wpdb->prepare(
-			'SELECT DISTINCT SUBSTR(created_at, 1, 4) FROM `' . self::table_name() . "` WHERE kind = %s AND status <> 'void'", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; the value is a placeholder.
-			self::KIND_INTERNAL
+			'SELECT DISTINCT SUBSTR(created_at, 1, 4) FROM `' . self::table_name() . "` WHERE kind = %s AND purpose_code <> %s AND status <> 'void'", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+			self::KIND_INTERNAL,
+			ZPREP_Settings::TEST_PURPOSE
 		) );
 		$years = array_values( array_unique( array_filter( array_map( 'intval', (array) $rows ), static function ( $y ) { return $y >= 2000; } ) ) );
 		rsort( $years );
@@ -733,6 +856,7 @@ class ZPREP_Remakes {
 	 * MONEY: for the administrator's year-end page only; never put on a card (a card goes to whoever cuts).
 	 *
 	 *   pieces, sq_in    every row has a size (create() refuses one without)
+	 *   pieces_cut_before  how many of them were cut before the order was entered (counted like the rest)
 	 *   sheet_sq_in      sheets used x the sheet's area; 0 for a roll, or before the order is marked cut
 	 *   material_cost    sq_in x the rate kept on the order; null when no rate was on file
 	 *   sell_total       qty x "would sell for" on the rows that have one; rows_unpriced says how many do not
@@ -745,12 +869,14 @@ class ZPREP_Remakes {
 		$sell     = 0.0;
 		$priced   = 0;
 		$unpriced = 0;
+		$before   = 0;
 		foreach ( $rows as $v ) {
 			$qty = is_array( $v ) ? max( 0, (int) ( $v['qty'] ?? 0 ) ) : 0;
 			if ( $qty <= 0 ) {
 				continue;
 			}
 			$pieces += $qty;
+			$before += empty( $v['cut_before'] ) ? 0 : $qty;
 			$w       = ( isset( $v['width'] ) && is_numeric( $v['width'] ) ) ? (float) $v['width'] : 0.0;
 			$h       = ( isset( $v['height'] ) && is_numeric( $v['height'] ) ) ? (float) $v['height'] : 0.0;
 			$sq_in  += $qty * $w * $h;
@@ -766,6 +892,7 @@ class ZPREP_Remakes {
 		$used  = max( 0, (int) ( $row['sheets_used'] ?? 0 ) );
 		return array(
 			'pieces'        => $pieces,
+			'pieces_cut_before' => $before,
 			'sq_in'         => round( $sq_in, 2 ),
 			'sheets_used'   => $sheet ? $used : 0,
 			'sheet_sq_in'   => $sheet ? round( $used * $sheet['w'] * $sheet['l'], 2 ) : 0.0,
@@ -785,12 +912,87 @@ class ZPREP_Remakes {
 		return $row ?: null;
 	}
 
+	/**
+	 * Move an order on. An order still waiting leaves 'asked' only by being taken (accept()), taken back (take_back()) or
+	 * removed ('void' here): each of those clears the notice about it, and nothing else may.
+	 */
 	public static function set_status( int $id, string $status ): bool {
-		if ( $id <= 0 || ! in_array( $status, self::STATUSES, true ) ) {
+		if ( $id <= 0 || ! in_array( $status, self::STATUSES, true ) || ( 'void' !== $status && self::is_asked( self::get( $id ) ) ) ) {
 			return false;
 		}
 		global $wpdb;
 		return false !== $wpdb->update( self::table_name(), array( 'status' => $status ), array( 'id' => $id ), array( '%s' ), array( '%d' ) );
+	}
+
+	/**
+	 * Someone takes a waiting order: 'asked' becomes 'open'. The status the screen showed is checked inside the UPDATE,
+	 * so two people pressing at once cannot both take it, and a removed order cannot come back. Who may take it, and
+	 * giving it to somebody, are the caller's (ZPREP_Shop_Desk).
+	 *
+	 * @return array|WP_Error the row.
+	 */
+	public static function accept( int $id ) {
+		global $wpdb;
+		$n = $id > 0 ? $wpdb->query( $wpdb->prepare(
+			'UPDATE `' . self::table_name() . "` SET status = 'open' WHERE id = %d AND kind = %s AND status = %s", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+			$id,
+			self::KIND_INTERNAL,
+			self::STATUS_ASKED
+		) ) : 0;
+		$row = $id > 0 ? self::get( $id ) : null;
+		if ( 1 !== (int) $n ) {
+			return self::is_internal( $row ) && 'void' !== (string) $row['status']
+				? new WP_Error( 'zprep_internal_taken', __( 'Someone has already taken this order. It is in their list now.', 'zorderz' ) )
+				: new WP_Error( 'zprep_internal_missing', __( 'That order was not found.', 'zorderz' ) );
+		}
+		$set = array();
+		$fmt = array();
+		if ( self::nothing_left( $row ) ) { // every piece was cut before it was sent: cut, not an empty card in a list
+			$set['status'] = 'cut';
+			$fmt[]         = '%s';
+		}
+		if ( (float) ( $row['cost_rate'] ?? 0 ) <= 0 && self::cost_rate_for( $row ) > 0 ) { // no rate was on file when it was sent
+			$set['cost_rate'] = self::cost_rate_for( $row );
+			$fmt[]            = '%f';
+		}
+		if ( $set ) {
+			$wpdb->update( self::table_name(), $set, array( 'id' => $id ), $fmt, array( '%d' ) );
+			$row = self::get( $id );
+		}
+		return $row;
+	}
+
+	/**
+	 * Whoever sent an order takes it back while it still waits: 'asked' becomes 'void', only if it is still asked and only
+	 * if they sent it, both checked inside the UPDATE (so not once it is taken, and not by anyone else).
+	 *
+	 * @return array|WP_Error the row.
+	 */
+	public static function take_back( int $id, int $uid ) {
+		global $wpdb;
+		$n = ( $id > 0 && $uid > 0 ) ? $wpdb->query( $wpdb->prepare(
+			'UPDATE `' . self::table_name() . "` SET status = 'void' WHERE id = %d AND kind = %s AND status = %s AND created_by = %d", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
+			$id,
+			self::KIND_INTERNAL,
+			self::STATUS_ASKED,
+			$uid
+		) ) : 0;
+		$row = ( $id > 0 && $uid > 0 ) ? self::get( $id ) : null;
+		if ( 1 === (int) $n ) {
+			return $row;
+		}
+		return self::is_internal( $row ) && $uid === (int) $row['created_by'] && 'void' !== (string) $row['status']
+			? new WP_Error( 'zprep_internal_taken', __( 'It has already been taken, so it cannot be taken back. Ask them to remove it if it is not needed.', 'zorderz' ) )
+			: new WP_Error( 'zprep_internal_missing', __( 'That order was not found.', 'zorderz' ) );
+	}
+
+	/** Is there nothing left to plan, because every piece was cut before the order was entered? */
+	public static function nothing_left( ?array $row ): bool {
+		if ( ! self::is_internal( $row ) ) {
+			return false;
+		}
+		$fig = self::figures( $row );
+		return $fig['pieces'] > 0 && $fig['pieces_cut_before'] >= $fig['pieces'];
 	}
 
 	/** Every remake that is not void, newest first. */
@@ -861,7 +1063,7 @@ class ZPREP_Remakes {
 			'status'         => (string) ( $row['status'] ?? 'open' ),
 			'assignee_id'    => $a,
 			'assignee_name'  => $a > 0 ? ZPREP_Assignments::display_name( $a ) : '',
-			'measurements'   => self::measurements( $row, ZPREP_Settings::default_color() ),
+			'measurements'   => ZPREP_Engine::with_cut_sizes( self::measurements( $row, ZPREP_Settings::default_color() ) ),
 		), self::internal_card_fields( $row ) );
 	}
 
@@ -873,9 +1075,11 @@ class ZPREP_Remakes {
 		if ( ! self::is_internal( $row ) ) {
 			return array();
 		}
-		$fig = self::figures( $row );
-		$by  = (int) ( $row['labor_by'] ?? 0 );
-		$u   = $by > 0 ? get_userdata( $by ) : null;
+		$fig   = self::figures( $row );
+		$by    = (int) ( $row['labor_by'] ?? 0 );
+		$u     = $by > 0 ? get_userdata( $by ) : null;
+		$asked = self::is_asked( $row );
+		$from  = $asked ? get_userdata( (int) ( $row['created_by'] ?? 0 ) ) : null;
 		return array(
 			'kind'          => self::KIND_INTERNAL,
 			'ref_code'      => (string) ( $row['ref_code'] ?? '' ),
@@ -885,7 +1089,14 @@ class ZPREP_Remakes {
 			'sheet'         => self::stock_sheet( $row ), // { w, l } or null (cut from a roll)
 			'sheets_used'   => (int) $fig['sheets_used'],
 			'pieces'        => (int) $fig['pieces'],
+			'pieces_cut_before' => (int) $fig['pieces_cut_before'],
 			'sq_in'         => (float) $fig['sq_in'],
+			'source'        => (string) ( $row['source'] ?? '' ),
+			'counted'       => self::purpose_counted( (string) ( $row['purpose_code'] ?? '' ) ),
+			// An order the shop sent that nobody has taken: who sent it, and who it waits for.
+			'asked'         => $asked,
+			'sent_by_name'  => $from ? (string) $from->display_name : '',
+			'sent_to_name'  => $asked && class_exists( 'ZPREP_Photo_Order' ) ? ZPREP_Photo_Order::router_name() : '',
 			'labor_hours'   => round( $fig['labor_minutes'] / 60, 2 ),
 			'labor_set'     => $by > 0,
 			'labor_by_name' => $u ? (string) $u->display_name : '',

@@ -20,8 +20,8 @@ function lift(name) {
   throw new Error('function ' + name + ' never closes');
 }
 
-var names = ['zdzAskStock', 'zdzDetectCommissionInline', 'zdzDetectCommissionInlineLocal', 'zdzAskActionNormalize', 'zdzAskRe',
-  'zdzAskActionName', 'zdzAskActionNumber', 'zdzAskAction', 'zdzDetectAppLaunch', 'zdzDetectAppLaunchLocal', 'zdzHhmm', 'zdzWorkMode',
+var names = ['zdzAskStock', 'zdzDetectCommissionInline', 'zdzAskActionNormalize', 'zdzAskRe',
+  'zdzAskActionName', 'zdzAskActionNumber', 'zdzAskAction', 'zdzDetectAppLaunch', 'zdzHhmm', 'zdzWorkWeek', 'zdzWorkMode',
   'zdzGroupColor', 'zdzAppPlate', 'zdzInkOn'];
 // the rows' plate colours read the app groups; the parity checks compare words, so an empty group list is enough
 var body = 'var _zdzAskReCache = {};\nvar ZDZ_GROUPS = [];\n' + names.map(lift).join('\n') + '\nreturn {' + names.map(function (n) { return n + ':' + n; }).join(',') + '};';

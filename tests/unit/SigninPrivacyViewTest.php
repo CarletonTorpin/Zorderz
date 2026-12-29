@@ -10,8 +10,6 @@
  *   - It is never given a backup address or a one-time code. Signed out, it still signs in with a code emailed to
  *     its own address, like anyone.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

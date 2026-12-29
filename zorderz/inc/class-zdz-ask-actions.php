@@ -25,7 +25,7 @@
  * What belongs to the business, not to Core:
  *   - its own name, as a spoken greeting ("hey <name>, ..."): wake_words(), from ZDZ_Business_Profile;
  *   - its trade's words for things ("boiler", "radiator"): ZDZ_Ask_Phrases::trade_words(), from a catalog pack. Core's rows
- *     use only words every trade shares (materials, parts, supplies, hardware, pieces, panels).
+ *     use only words every trade shares (materials, parts, supplies, hardware, pieces).
  *
  * Patterns use the subset PCRE and JavaScript share (no lookbehind, possessive quantifiers, named groups or \A / \z);
  * negative lookahead is fine. Apps may add or change rows with the filter `zdz_ask_actions`.
@@ -174,7 +174,7 @@ class ZDZ_Ask_Actions {
 			// Words that are never a customer's name: errands, places, people in general, the work itself, times, and the
 			// trade's own words.
 			'stop'   => '^(?:lunch|breakfast|dinner|coffee|gas|break|pick|pick up|picking|grab|grabbing|get|getting|go|going|from|to|for|with|about|up|back|home|store|depot|supplier|warehouse|bank|yard|follow up|follow|followup|follow-up|callback|call back|task|tasks|revised|updated|corrected|fixed|final|latest|current|original|signed|approved|whole|entire|big|small|front|back|side|second|third|another|any|some|more|lead|prospect|prospects|me|him|her|them|us|it|its|this|that|these|those|there|here|today|tomorrow|tonight|now|team|the team|everyone|everybody|someone|somebody|anyone|customer|customers|client|clients|homeowner|homeowners|crew|crews|chat|channel|office|shop|printer|my|our|their|his|your|a|an|the|job|jobs|estimate|estimates|quote|quotes|project|projects|house|place|install|lead|leads|order|orders|receipt|receipts|survey|surveys|review|reviews|message|messages|photo|photos|pics|work|way|my way|the way|site|address|morning|afternoon|evening|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|google|facebook|yelp|again|later|soon|time|sale|deal|him and her|all|both|each|every|next|last|first|new|old|same|other|one|two|done|ready|it all' . $T . ')$',
-			'number' => '\b(?:estimate|quote|invoice|job|bid|number|no|num|#)\s*(?:number\s*|no\s*|num\s*)?#?\s*(\d{3,7})\b|#(\d{3,7})\b',
+			'number' => '\b(?:estimate|quote|invoice|job|bid|number|no|num|#)\s*(?:number\s*|no\s*|num\s*)?#?\s*' . ZDZ_Doc_Number::TYPED . '|#' . ZDZ_Doc_Number::TYPED,
 		);
 	}
 
@@ -369,8 +369,8 @@ class ZDZ_Ask_Actions {
 			array(
 				'id' => 'cut_completed', 'apps' => array( 'prep' ), 'label' => 'Mark a cut complete',
 				'verbs' => array_merge( $DONE, array( 'mark' ) ),
-				'objects' => array( 'cuts?', 'cutting', 'cut list', '(?:panels?|pieces?' . $T . ') (?:are |is )?cut' ),
-				'phrases' => array( '\b(?:done|finished|through) cutting\b', '\b(?:cuts?|cutting|panels?|pieces?' . $T . ') (?:is |are |was |were |got )?(?:all )?(?:done|cut|finished|complete|completed)\b', '\bcut (?:is|are) (?:done|complete|finished)\b', '\b(?:i|we) (?:just )?cut (?:the |all |them|those|everything|it)\b' ),
+				'objects' => array( 'cuts?', 'cutting', 'cut list', '(?:pieces?' . $T . ') (?:are |is )?cut' ),
+				'phrases' => array( '\b(?:done|finished|through) cutting\b', '\b(?:cuts?|cutting|pieces?' . $T . ') (?:is |are |was |were |got )?(?:all )?(?:done|cut|finished|complete|completed)\b', '\bcut (?:is|are) (?:done|complete|finished)\b', '\b(?:i|we) (?:just )?cut (?:the |all |them|those|everything|it)\b' ),
 				'not' => '\b(?:need|needs|have to|got to|should|plan|compute|print)\b',
 				'ctx' => 'both', 'key' => 'customer',
 			),
@@ -383,8 +383,8 @@ class ZDZ_Ask_Actions {
 			array(
 				'id' => 'section_saved', 'apps' => array( 'prep' ), 'label' => 'Save field measurements',
 				'verbs' => array( 'save', 'saving', 'enter', 'entering', 'log', 'record', 'put in', 'add', 'type in', 'input', 'jot down', 'write down', 'take', 'took', 'punch in', 'plug in', 'key in' ),
-				'objects' => array( 'measurements?', 'measures', 'sizes', 'dimensions', 'field measure(?:ment)?s?', 'sections?', 'panels?', 'openings?' ),
-				'phrases' => array( '\b(?:(?:i|we) )?(?:just )?measured (?:the |a |an |their |his |her )?(?:\w+ )?(?:house|job|opening|openings|section|sections' . $T . ')\b', '\bmeasure(?:ments)? (?:are |is )?(?:done|in|taken)\b' ),
+				'objects' => array( 'measurements?', 'measures', 'sizes', 'dimensions', 'field measure(?:ment)?s?', '(?:sections?' . $T . ')' ),
+				'phrases' => array( '\b(?:(?:i|we) )?(?:just )?measured (?:the |a |an |their |his |her )?(?:\w+ )?(?:house|job|section|sections' . $T . ')\b', '\bmeasure(?:ments)? (?:are |is )?(?:done|in|taken)\b' ),
 				'ctx' => 'both', 'key' => 'customer',
 			),
 			array(
@@ -569,7 +569,7 @@ class ZDZ_Ask_Actions {
 		// ask; it also kept the long rules inside PCRE's limits, which the page has not got).
 		$s = strtolower( $s );
 		$s = (string) preg_replace( '/[^\x00-\x7f]+/', ' ', $s );
-		$s = substr( trim( (string) preg_replace( '/\s+/', ' ', $s ) ), 0, 300 );
+		$s = mb_substr( trim( (string) preg_replace( '/\s+/', ' ', $s ) ), 0, 300 );
 		$rules = self::normalize_rules();
 		for ( $pass = 0; $pass < 2; $pass++ ) {
 			foreach ( $rules as $r ) {
@@ -604,7 +604,7 @@ class ZDZ_Ask_Actions {
 	/** An estimate number in the ask, or ''. */
 	public static function number_in( string $s ): string {
 		if ( preg_match( self::re( self::ctx()['number'] ), $s, $m ) ) {
-			return (string) ( '' !== ( $m[1] ?? '' ) ? $m[1] : ( $m[2] ?? '' ) );
+			return (string) end( $m );   // the number is the last group of either half
 		}
 		return '';
 	}

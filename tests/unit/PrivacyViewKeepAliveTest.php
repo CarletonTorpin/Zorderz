@@ -13,7 +13,7 @@
  *   - the page's script reads "nonce" first, then "rest", and never keeps a value with a character a nonce does not
  *     have (a masked value has a "·" or brackets).
  *
- * The handler's own reply is pinned by tests/unit/test-privacy-view-keepalive.php. Neutral data only.
+ * The handler's own reply is pinned by tests/unit/test-privacy-view-keepalive.php.
  *
  * @package Zorderz\Tests
  */

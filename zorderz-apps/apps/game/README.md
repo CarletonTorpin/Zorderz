@@ -1,20 +1,17 @@
 # Game: Block Breaker (Zorderz apps bundle)
 
-A casual, self-contained block-breaker rendered on an HTML canvas. It ships as
-an **optional "extras" tile** in the Zorderz apps bundle: no external API calls,
-no cron, and no business data. High scores are kept in one small table (one row
-per user, their personal best) and shown as a leaderboard.
+A casual block-breaker drawn on an HTML canvas, offered as an **optional tile**: no external
+API calls, no cron, and no business data. High scores are kept in one small table (one row per
+user, their personal best) and shown as a leaderboard.
 
-This is a self-contained block-breaker with no baked-in branding: the first
-level shows a neutral block wall, there is no initial-letter easter egg, and it
-makes no analytics/chat embed. Identifiers use the short `zg` prefix.
+Identifiers use the short `zg` prefix.
 
 ## At a glance
 
 | Item | Detail |
 |------|--------|
 | Prefix | `zg` |
-| Classes | `ZG_App` (widget), `ZG_Scores` (persistence) |
+| Class | `ZG_Scores` (persistence); the tile is registered in `app.php` |
 | DB table | `wp_zg_game_scores` (single row per user, personal best) |
 | Option | `zg_db_version` |
 | REST namespace | `ZDZ_REST_NS` (`zorderz/v1`) |
@@ -36,15 +33,13 @@ All endpoints require the `read` capability and an `X-WP-Nonce: wp_rest` header.
 
 ## Data discipline
 
-The scores table ships **empty**: activation creates the schema only, nothing
-is seeded. Deactivation preserves the table.
+Activation creates an empty scores table. Deactivation keeps it.
 
 ## Configuration
 
-- **First-game pattern**: the first game shows a neutral block wall. A site may
-  substitute its own welcome pattern with the `zg_first_pattern` filter, which
-  returns a grid of row strings (8 columns each, e.g. `['88bb88bb', ...]`). No
-  company letters are baked in.
+- **First-game pattern**: a person's first game shows a block wall. A site can
+  greet people with its own pattern through the `zg_first_pattern` filter, which
+  returns a grid of row strings (8 columns each, e.g. `['88bb88bb', ...]`).
 - **Scale-to-fit**: on wide / landscape screens the engine letterbox-scales the
   canvas to the height budget the theme publishes as the `--zdz-game-max-h` CSS
   custom property (on `.dash-widget-container[data-app-id="game"]`). The game
@@ -53,8 +48,8 @@ is seeded. Deactivation preserves the table.
 
 ## Themes
 
-The engine reads `data-theme` from `<html>` and supports dark, light and a
-"sunlight" Game Boy DMG dot-matrix mode, falling back to
+The engine reads `data-theme` from `<html>` and supports dark, light, and
+"sunlight" (a four-shade dot-matrix screen), falling back to
 `prefers-color-scheme`.
 
 ## Files

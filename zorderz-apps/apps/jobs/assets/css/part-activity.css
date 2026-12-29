@@ -1,0 +1,11 @@
+/* "Recent activity". Theme tokens only; inks and sizes as projects.css says. */
+.zprj-act { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.zprj-act-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--sys-border); }
+.zprj-act-pic { flex: 0 0 64px; width: 64px; height: 64px; overflow: hidden; border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg-alt); color: var(--sys-text-sec); display: flex; align-items: center; justify-content: center; }
+.zprj-act-pic img { width: 100%; height: 100%; object-fit: cover; }
+.zprj-act-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; font-size: var(--ref-font-sm, 14px); }
+.zprj-act-main strong { overflow-wrap: anywhere; }
+.zprj-act-main .zprj-btn { min-height: 44px; padding: 6px 8px; text-align: left; font-size: var(--ref-font-xs, 14px); }
+.zprj-act-who { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--ref-font-sm, 14px); }
+.zprj-act-who .zprj-kind { min-height: 44px; }
+.zprj-act-sheet p { margin: 0; }

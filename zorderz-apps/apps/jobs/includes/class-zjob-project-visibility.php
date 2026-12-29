@@ -16,7 +16,9 @@
  *        REL_OVERSIGHT sees the work only            — a crew lead over someone on it (NOT money);
  *                                                     for READING only, also anyone holding
  *                                                     `view_team_projects` (every Project's basic info)
- *                                                     and anyone confirmed on another of its steps.
+ *                                                     and anyone confirmed on another of its steps; and,
+ *                                                     where the business switched it on, whoever is on
+ *                                                     a team the Project belongs to (ZJOB_Part_Teams).
  *        REL_NONE      sees nothing                  — everyone else, AND the kiosk ALWAYS.
  *      (REL_RELATED outranks REL_OVERSIGHT deliberately: for THIS project a personal tie carries
  *      own-work money that oversight does not, so a viewer who is both keeps their own-work money.)
@@ -24,9 +26,9 @@
  *   2. decide_money( viewer, project ) -> a SECOND, fail-closed boolean layered on the first, reading
  *      EXACTLY `view_company_revenue` and `view_own_commission` and defining none. Company-revenue
  *      sees money everywhere; own-commission sees money only on the viewer's OWN work (REL_RELATED).
- *      Oversight does NOT grant money (a crew lead gets the work view, not the totals). One tenant
- *      seam: the `zdz_project_may_see_money` filter (per-trade policy; e.g. a firm paying techs on
- *      completed work flips it).
+ *      Oversight does NOT grant money (a crew lead gets the work view, not the totals). A business
+ *      with another policy (one that pays people on finished work, say) decides on the
+ *      `zdz_project_may_see_money` filter.
  *
  * READING vs ACTING: `view_team_projects` (a data permission; Core allows it for the owner, admin and sales
  * roles, switchable per person) lets a person SEE every Project's work, never its amounts and never act on it.
@@ -41,8 +43,6 @@
  * REFUSE, DO NOT GUESS: if ZDZ_Data_Permissions is absent, relationship() returns REL_NONE and
  * decide_money() returns false. The kiosk is refused via the shared-device TRAIT (ZDZ_Hierarchy::
  * is_kiosk), never a role-slug literal.
- *
- * Ships EMPTY: names no company/person/product/place/provider; seeds nothing.
  *
  * @package Zorderz\Jobs
  */
@@ -93,6 +93,12 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 				return self::REL_NONE;
 			}
 
+			// #2: a test Project of a Privacy View account is that account's and its administrator's. Nobody else knows of it,
+			// whatever they may see otherwise.
+			if ( self::is_hidden( $viewer, $project ) ) {
+				return self::REL_NONE;
+			}
+
 			// REFUSE, DO NOT GUESS: without the permission engine we cannot resolve REL_ALL, so we
 			// fail closed to REL_NONE rather than inventing an answer.
 			if ( ! class_exists( 'ZDZ_Data_Permissions' ) ) {
@@ -140,7 +146,57 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 				return self::REL_OVERSIGHT;
 			}
 
+			// REL_OVERSIGHT, for reading only: on a team whose Project this is, where the business lets a team open them all
+			// (ZJOB_Part_Teams, off until it says so): the work, never the amounts.
+			if ( $for_reading && class_exists( 'ZJOB_Part_Teams' ) && ZJOB_Part_Teams::shows( $viewer, (string) ( $project['id'] ?? '' ) ) ) {
+				return self::REL_OVERSIGHT;
+			}
+
+			// The Privacy View account an administrator marked this Project as a test for: it may act on it, never the amounts.
+			if ( class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::is_for( $project, $viewer ) ) {
+				return self::REL_OVERSIGHT;
+			}
+
 			return self::REL_NONE;
+		}
+
+		/** Is this a test Project of a Privacy View account this person is not to know of? Yes also while it cannot be told. */
+		private static function is_hidden( int $viewer, array $project ): bool {
+			return class_exists( 'ZJOB_Project_PV_Test' ) && ! ZJOB_Project_PV_Test::sees( $viewer, $project );
+		}
+
+		/**
+		 * Why this Project is this person's own, never by how far a permission reaches:
+		 *   'related'  they made it, made or work one of its jobs, or its salesperson code is theirs;
+		 *   'seller'   its confirmed salesperson;
+		 *   'step'     confirmed on another of its steps;
+		 *   'lead'     the crew lead of someone on it;
+		 *   ''         none of these: someone who sees it only through a grant, or not at all.
+		 * The strongest wins, by the same facts relationship() reads. Never the shared device. It opens nothing by
+		 * itself: relationship() says who may open a Project, and decide_money() who sees its amounts.
+		 *
+		 * @param int   $viewer
+		 * @param array $project as relationship() takes it
+		 * @return string
+		 */
+		public static function personal_tie( int $viewer, array $project ): string {
+			if ( $viewer <= 0 || ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $viewer ) ) || self::is_hidden( $viewer, $project ) ) {
+				return '';
+			}
+			$people = self::people_on( $viewer, $project );
+			if ( self::is_related( $viewer, $project, $people ) ) {
+				return 'related';
+			}
+			$confirmed = self::confirmed_tie( $viewer, $project );
+			if ( '' !== $confirmed ) {
+				return 'seller' === $confirmed ? 'seller' : 'step';
+			}
+			foreach ( $people as $uid ) {
+				if ( $uid > 0 && $uid !== $viewer && class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::can_oversee( $viewer, $uid ) ) {
+					return 'lead';
+				}
+			}
+			return '';
 		}
 
 		/**
@@ -256,7 +312,7 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 		 *   - `view_own_commission` AND relationship RELATED -> true  (money on their OWN work only).
 		 *   - otherwise                                      -> false.
 		 *
-		 * The single tenant seam is the `zdz_project_may_see_money` filter (per-trade policy).
+		 * The `zdz_project_may_see_money` filter is where a business's own policy goes.
 		 *
 		 * @param int   $viewer
 		 * @param array $project
@@ -274,6 +330,9 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 			if ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $viewer ) ) {
 				return false;
 			}
+			if ( self::is_hidden( $viewer, $project ) ) {
+				return false;
+			}
 
 			$base = false;
 			if ( ZDZ_Data_Permissions::can( $viewer, self::KEY_REVENUE ) ) {
@@ -284,9 +343,8 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 			}
 
 			/**
-			 * Per-trade money policy. The default equals the baseline role defaults (no new permission
-			 * is defined here). A firm with a different policy (e.g. techs paid on completed work) flips
-			 * this filter; it can only ever be consulted with $base already computed fail-closed.
+			 * The business's own rule for who sees a Project's money, where the two permissions do not say it.
+			 * Asked only for somebody who may see the Project at all.
 			 *
 			 * @param bool  $base    the fail-closed decision from the two keys.
 			 * @param int   $viewer
@@ -304,7 +362,7 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 		 * pre-computed `participants`/`created_by` on an enriched project; falls back to the container
 		 * when only an id is present.
 		 *
-		 * @param int   $viewer  (unused here; kept for signature symmetry / future per-viewer scoping).
+		 * @param int   $viewer  (not used here).
 		 * @param array $project
 		 * @return int[]
 		 */
@@ -339,8 +397,8 @@ if ( ! class_exists( 'Zjob_Project_Visibility' ) ) {
 			if ( in_array( $viewer, $people, true ) ) {
 				return true; // creator or assignee of one of its jobs.
 			}
-			// sp_code arm: estimate-minted projects carry none (created_by is the tie); when a tenant
-			// populates it (via the zdz_project_sp_code filter on get()), a matching viewer sp_code is
+			// sp_code arm: estimate-minted projects carry none (created_by is the tie); when a site
+			// fills it (via the zdz_project_sp_code filter on get()), a matching viewer sp_code is
 			// a relation. Resolved through a filter so this class defines no attribution of its own.
 			$sp = (string) ( $project['sp_code'] ?? '' );
 			if ( '' !== $sp ) {

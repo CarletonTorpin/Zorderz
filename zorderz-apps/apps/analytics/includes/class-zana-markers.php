@@ -32,8 +32,12 @@ class ZANA_Markers {
 	const ACTION_OPEN  = '[ZDZ_ACTION]';
 	const ACTION_CLOSE = '[/ZDZ_ACTION]';
 
-	/** A held write in an answer, drawn as a Confirm card: [ZDZ_CONFIRM:<32 hex>]. Written by this app only. */
-	const CONFIRM = '[ZDZ_CONFIRM:%s]';
+	/**
+	 * A held write in an answer, drawn as a Confirm card: [ZDZ_CONFIRM:<32 hex>], or [ZDZ_CONFIRM:<32 hex>|inbox] when it
+	 * can also be finished in that app. Written by this app only.
+	 */
+	const CONFIRM    = '[ZDZ_CONFIRM:%s]';
+	const CONFIRM_RE = '\[ZDZ_CONFIRM:[a-f0-9]{32}(?:\|[a-z0-9-]{2,40})?\]';
 
 	/** The bracketed fence an earlier version wrote: recognised on read only. */
 	const OLD_FENCE = array( '⟦ZDZ-DATA-START⟧', '⟦ZDZ-DATA-END⟧' );
@@ -113,9 +117,9 @@ class ZANA_Markers {
 		return array_values( $out );
 	}
 
-	/** A confirm card's token for a held action id. */
-	public static function confirm( string $id ): string {
-		return sprintf( self::CONFIRM, preg_replace( '/[^a-f0-9]/', '', strtolower( $id ) ) );
+	/** A confirm card's token for a held action id, and the app it can be finished in ('' for none). */
+	public static function confirm( string $id, string $opens_in = '' ): string {
+		return sprintf( self::CONFIRM, preg_replace( '/[^a-f0-9]/', '', strtolower( $id ) ) . ( preg_match( '/^[a-z0-9-]{2,40}$/', $opens_in ) ? '|' . $opens_in : '' ) );
 	}
 
 	/**
@@ -156,6 +160,8 @@ class ZANA_Markers {
 		}
 		usort( $tokens, function ( $a, $b ) { return strlen( $b ) - strlen( $a ); } );   // a bracketed token before the bare one inside it
 		$text = str_replace( $tokens, '', $text );
+		// The messages of a mail answer are drawn from what the Email app wrote; a model that repeats the block writes a copy.
+		$text = (string) preg_replace( '/\[ZIB_MAIL\][\s\S]*?(?:\[\/ZIB_MAIL\]|$)/', '', $text );
 		// A stray action block or tag the model left is never shown as a request.
 		$text = (string) preg_replace( '/\[ZDZ_ACTION\].*?\[\/ZDZ_ACTION\]/s', '', $text );
 		$text = str_replace( array( self::ACTION_OPEN, self::ACTION_CLOSE ), '', $text );

@@ -1,10 +1,10 @@
 <?php
 /**
  * ZJOB_My_Counts — "how many installs are mine this week?", published as the read verb `jobs.my_next_counts` for the
- * field tech's home tile.
+ * home tile of somebody in the field.
  *
- * WHAT COUNTS. Exactly what My next shows this person (ZJOB_My_Next::for_viewer, lean: no walks, no money steps), so
- * the tile and the list never disagree. Of those steps:
+ * WHAT COUNTS. The Project steps My next shows this person (ZJOB_My_Next::for_viewer, lean: no walks, no quotes to
+ * follow up, no money steps and no step of another app), so the tile and the list never disagree about an install. Of those steps:
  *   install   an install visit on the calendar for a sold Project not yet finished, where this person is on the visit
  *             or is its confirmed installer. Its day is the visit's start in the business time zone:
  *               today      the day is today;
@@ -48,7 +48,7 @@ class ZJOB_My_Counts {
 			'verb'          => self::VERB,
 			'provider'      => 'zjob',
 			'app'           => defined( 'ZJOB_APP_ID' ) ? ZJOB_APP_ID : 'jobs',
-			'tier'          => 'viewer', // a tech and up: each person's own steps
+			'tier'          => 'viewer', // the field and up: each person's own steps
 			'needs_app'     => true,     // My next lives in the Jobs app
 			'callback'      => array( __CLASS__, 'from_capability' ),
 			'kiosk'         => false,

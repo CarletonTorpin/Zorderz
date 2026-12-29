@@ -12,6 +12,7 @@
  *       remind_at: ""                    # a clock still running at this time gets one notice; "" = none
  *       everyone_on_staff: false         # every staff role holds Hours (a per-person deny still wins)
  *       crew_leads_see_crew: false       # a crew lead reads their crew's hours (never changes them)
+ *       home_work_hours: false           # the home screen's work hours are the standard hours, for people without their own
  *       location: { ask_on_clock: false, note_while_on_clock: false }
  *       meal_periods:                    # at most two; none = no meal is required or asked about
  *         - { after_minutes: 0, length_minutes: 0, waivable_up_to_minutes: null }
@@ -38,7 +39,7 @@ class ZHR_Pack {
 
 	const DAYS = array( 'monday' => 1, 'tuesday' => 2, 'wednesday' => 3, 'thursday' => 4, 'friday' => 5, 'saturday' => 6, 'sunday' => 7 );
 
-	const RULES_KEYS = array( 'week_start', 'standard_hours', 'edit_weeks', 'remind_at', 'everyone_on_staff', 'crew_leads_see_crew', 'location', 'meal_periods' );
+	const RULES_KEYS = array( 'week_start', 'standard_hours', 'edit_weeks', 'remind_at', 'everyone_on_staff', 'crew_leads_see_crew', 'home_work_hours', 'location', 'meal_periods' );
 	const PAY_KEYS   = array( 'meal_premium_minutes', 'overtime', 'pay_period' );
 
 	public static function register( $consumers ) {
@@ -148,7 +149,7 @@ class ZHR_Pack {
 				$no( 'hours.remind_at', __( 'A time, 24-hour HH:MM, or "" for no reminder.', 'zorderz' ) );
 			}
 		}
-		foreach ( array( 'everyone_on_staff' => 'everyone', 'crew_leads_see_crew' => 'crew_leads' ) as $k => $to ) {
+		foreach ( array( 'everyone_on_staff' => 'everyone', 'crew_leads_see_crew' => 'crew_leads', 'home_work_hours' => 'home_hours' ) as $k => $to ) {
 			if ( array_key_exists( $k, $rules ) ) {
 				$v = self::flag( $rules[ $k ], $ok );
 				if ( $ok ) {

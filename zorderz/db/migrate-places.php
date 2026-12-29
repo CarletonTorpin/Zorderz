@@ -11,10 +11,9 @@
  * the option is stamped only once the table is really there, so a failed create is
  * tried again on the next request.
  *
- * Rows carried over from an older cache under a different key (the rename migration
- * copies them across) are re-keyed once from their stored address, so they are hit
- * again instead of sitting unused. A row whose new key is already taken is left as it
- * was.
+ * Rows that a Company Data file brought in are keyed again from their stored address,
+ * because this site may fold address words its own way (`zdz_geocoder_address_abbreviations`).
+ * A row whose key is already taken is left as it was.
  *
  * @package Zorderz
  */
@@ -65,7 +64,7 @@ function zdz_migrate_places() {
 		update_option( ZDZ_Geocoder::SCHEMA_OPTION, ZDZ_Geocoder::SCHEMA_VERSION, true );
 	}
 
-	// Re-key rows carried over under another key, once, a bounded batch per request.
+	// Key every row from its address once (again after an import), a bounded batch per request.
 	if ( get_option( 'zdz_places_rekeyed', false ) ) {
 		return;
 	}
@@ -79,7 +78,7 @@ function zdz_migrate_places() {
 		}
 		$taken = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM `{$table}` WHERE addr_hash = %s", $want ) ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( 0 === $taken ) {
-			$wpdb->update( $table, array( 'addr_hash' => $want, 'address_norm' => substr( ZDZ_Geocoder::normalize_string( (string) $r['address_raw'] ), 0, 255 ) ), array( 'id' => (int) $r['id'] ) );
+			$wpdb->update( $table, array( 'addr_hash' => $want, 'address_norm' => mb_substr( ZDZ_Geocoder::normalize_string( (string) $r['address_raw'] ), 0, 255 ) ), array( 'id' => (int) $r['id'] ) );
 		}
 	}
 	update_option( 'zdz_places_rekey_cursor', $from, false );

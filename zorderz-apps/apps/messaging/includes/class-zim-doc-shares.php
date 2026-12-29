@@ -45,9 +45,6 @@ class ZIM_Doc_Shares {
 	/** At most this many numbers are shared from one message. */
 	const MAX_REFS = 5;
 
-	/** The words a person sees when the document is not theirs and nobody shared it. */
-	const NOT_YOURS = 'This document belongs to someone else. Ask the sender to share it.';
-
 	/** Test seam: a callable( $number, $args ) standing in for the filter. */
 	public static $reader = null;
 
@@ -63,6 +60,15 @@ class ZIM_Doc_Shares {
 	/** Is a document provider (the Estimates app's reader) present? */
 	public static function provider_present() {
 		return is_callable( self::$reader ) || ( function_exists( 'has_filter' ) && has_filter( 'zdz_fb_document_for_viewer' ) );
+	}
+
+	/**
+	 * Can a document be opened by its number here? The reader has to be there, and what it reads from has to be
+	 * connected: a business that writes its estimates in the app, with no billing system, has none to open, and its
+	 * messages then neither offer "#number" nor turn "locker #1204" into a document that cannot be found.
+	 */
+	public static function ready() {
+		return self::provider_present() && ( ! function_exists( 'apply_filters' ) || (bool) apply_filters( 'zdz_fb_documents_readable', true ) );
 	}
 
 	/**
@@ -148,7 +154,7 @@ class ZIM_Doc_Shares {
 		if ( '' === $number ) {
 			return array( 'estimate' );
 		}
-		if ( ! preg_match_all( '/(?<![\w#])#0*' . preg_quote( $number, '/' ) . '(?!\d)/', $text, $m, PREG_OFFSET_CAPTURE ) ) {
+		if ( ! preg_match_all( '/(?<![\w#])#0*' . preg_quote( $number, '/' ) . '(?!\d|[.\/_-][0-9A-Za-z]|:\d)/', $text, $m, PREG_OFFSET_CAPTURE ) ) {
 			// The number is in the message but cannot be placed in its words: name no kind, so nothing is shared
 			// and an unsettled share opens nothing (never a guess at the estimate).
 			return array();
@@ -276,7 +282,7 @@ class ZIM_Doc_Shares {
 	}
 
 	/**
-	 * "Share with this conversation" on a message sent without the share ticked (or before shares existed).
+	 * "Share with this conversation" on a message sent without the share ticked.
 	 * Only its author; only a message that is not deleted. Returns the share status, or WP_Error.
 	 */
 	public static function share_message( $message_id, $actor, $number = '' ) {

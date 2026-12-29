@@ -25,8 +25,12 @@ Rules (least privilege; anything missing or malformed means deny):
   * `survey_only` (an app caller only): survey_submit / survey_result and health, nothing of the store's --
     the Route Planner's recorded drives, for a salesperson who may have no Charts access; survey ops never ride an
     ordinary block;
-  * `app:ai-workspace` (the website's AI workspace, an assistant's relay) gets assistant_turn, assistant_status,
+  * `app:ai-workspace` (the website's Ai workspace, an assistant's relay) gets assistant_turn, assistant_status,
     assistant_cancel and health, and nothing of the store's; no other caller ever gets an assistant op;
+  * a PART of the hub (parts.py: the totals-only level, notes, photos, the mail archive ...) has a block of its own,
+    `<word>_only`, for its own caller: its own ops and health, nothing of the store's rights, whatever else the block
+    asks for. Its ops never ride any other block. A part's flag with another caller, a caller bound to its flag
+    without it, two flags at once and a flag this hub does not know are all denied;
   * cron may only hand data over (put_counts, put_sources, put_invoices) and read health;
   * a scope forces the salesperson filter to that list, whatever was asked;
   * without money, revenue and average-job become jobs, and every dollar in the
@@ -46,6 +50,8 @@ viewer sees what was withheld.
 """
 import copy
 import re
+
+from . import amounts, parts
 
 ALL_OPS = {"health", "vocab", "ask", "run_spec", "run_v2", "search_lines", "data_status", "put_counts", "put_sources",
            "put_invoices", "flag",
@@ -83,6 +89,11 @@ def parse(raw):
     kind = "app" if re.fullmatch(r"app:[a-z0-9_-]{1,40}", caller) else caller
     if kind not in FLOORS:
         return dict(DENY)
+    part = parts.block_of(raw, caller)
+    if part is False:
+        return dict(DENY)
+    if part is not None:
+        return _part_block(part, raw, kind)
     if caller == ASSISTANT_CALLER:
         # the Assistant's relay. Its three ops and health; nothing of the store's (no figures, names or
         # jobs), whatever else the block asks for. The runner it feeds knows a turn, never a person.
@@ -91,9 +102,8 @@ def parse(raw):
                 "line_items": "none", "kiosk": False, "accounts": False, "assistant_only": True}
     ops = ({o for o in raw.get("ops") or [] if o in ALL_OPS} & FLOORS[kind]) - ASSISTANT_OPS   # the assistant caller's alone
     if raw.get("survey_only") is True:
-        # the Route Planner's recorded drives, for a
-        # salesperson who may have no Charts at all -- transcribe and read a drive, nothing of the store's. Only an app
-        # caller; the website sends no scope (survey_only never reaches the scope == [] rule below).
+        # the Route Planner's recorded drives, for a salesperson who may have no Charts at all -- transcribe and read a
+        # drive, nothing of the store's. Only an app caller; the website sends no scope (survey_only never reaches the scope == [] rule below).
         if kind != "app":
             return dict(DENY)
         return {"caller": caller, "kind": kind, "ops": ops & SURVEY_OPS, "scope": [], "invoices": "none",
@@ -101,7 +111,7 @@ def parse(raw):
                 "kiosk": False, "accounts": False, "survey_only": True}
     if raw.get("public_only") is True:
         # the region's address points and the Census figures by ZIP, for a Doorhangers walker without Charts:
-        # run_v2 on the county / place specs only (ops.op_run_v2 refuses every other spec), nothing of the store's
+        # run_v2 on the ZIP / place specs only (ops.op_run_v2 refuses every other spec), nothing of the store's
         return {"caller": caller, "kind": kind, "ops": ops & {"health", "run_v2"}, "scope": [], "invoices": "none",
                 "me": None, "money": False, "by_person": False, "compare": False, "line_items": "none",
                 "kiosk": False, "accounts": False, "public_only": True}
@@ -148,6 +158,26 @@ def parse(raw):
             "accounts": raw.get("accounts") is True and kind == "ui"}
 
 
+def _part_block(part, raw, kind):
+    """The parsed block of one of the hub's parts: its own ops (those the website listed) and health. Nothing of the
+    ordinary block survives: no scope, no figure, no salesperson, no account, no line item, no invoice card."""
+    asked = raw.get("ops") if isinstance(raw.get("ops"), (list, tuple)) else []
+    block = {"caller": part.caller, "kind": kind,
+             "ops": {o for o in asked if isinstance(o, str) and (o == "health" or o in part.ops)},
+             "scope": [], "invoices": "none", "me": None, "money": False, "by_person": False, "compare": False,
+             "line_items": "none", "kiosk": False, "accounts": False, part.flag: True, "part": part.name}
+    for k, v in parts.extra_of(part, raw).items():
+        block.setdefault(k, v)                 # a part adds keys of its own; it never changes one of these
+    return block
+
+
+def _never_part(access):
+    """A part's block is answered by the part alone (ops.Hub.dispatch). Its scope is [] like every narrow block's, and
+    the helpers below read [] as "no salesperson filter": if one of them is ever handed such a block, it stops."""
+    if isinstance(access, dict) and access.get("part"):
+        raise Forbidden("part")
+
+
 def require(access, op):
     if op not in access["ops"]:
         raise Forbidden(op)
@@ -183,11 +213,13 @@ def is_comparison(spec, access):
         any(s not in scope for s in (f.get("salespeople") or []))
 
 
-COMPARE_NOTE = "Comparing salespeople shows job counts only; dollar figures are for your own jobs."
+COMPARE_NOTE = ("Comparing salespeople shows job counts only; dollar figures are for your own jobs.",
+                "Comparing salespeople shows job counts only; amounts are for your own jobs.")
 
 
 def restrict_spec(spec, access, not_recorded):
     """Apply scope, money and by_person to a spec. Returns (spec, notes)."""
+    _never_part(access)
     spec = copy.deepcopy(spec)
     notes = []
     f = spec["filters"]
@@ -197,7 +229,7 @@ def restrict_spec(spec, access, not_recorded):
         # counts only -- units (× a price book ≈ revenue) and customers become jobs too
         if spec.get("measure") in {"revenue", "avg_job", "units", "customers"}:
             spec["measure"] = "jobs"
-        _note(spec, notes, COMPARE_NOTE)
+        _note(spec, notes, amounts.dollars(*COMPARE_NOTE))
         f["accounts"] = []
         f["customers"] = []                   # one customer's jobs are reached only through the person's own
     elif scope is not None:
@@ -249,13 +281,15 @@ def restrict_spec(spec, access, not_recorded):
         _note(spec, notes, "Job sizes aren't available here; showing jobs of every size.")
     if not access["money"] and spec.get("measure") in {"revenue", "avg_job"}:
         spec["measure"] = "jobs"
-        _note(spec, notes, "Dollar figures aren't available to you; showing jobs instead.")
+        _note(spec, notes, amounts.dollars("Dollar figures aren't available to you; showing jobs instead.",
+                                           "Amounts aren't available to you; showing jobs instead."))
     return spec, notes
 
 
 def restrict_result(result, access, spec=None):
     """Remove every dollar figure when money isn't allowed -- or, when the spec that ran is a
     comparison across salespeople by a scoped person (counts only)."""
+    _never_part(access)
     if not result or (access["money"] and not is_comparison(spec, access)):
         return result
     r = copy.deepcopy(result)
@@ -265,7 +299,7 @@ def restrict_result(result, access, spec=None):
 
 def _strip_money(r):
     """Every dollar out of one result -- and out of the small charts nested in it
-    (`facets`, one full result per group), which the top-level pass used to miss."""
+    (`facets`, one full result per group)."""
     if not isinstance(r, dict):
         return
     cols = r.get("columns", [])
@@ -282,6 +316,7 @@ def _strip_money(r):
 
 
 def restrict_vocab(vocab, access):
+    _never_part(access)
     v = copy.deepcopy(vocab)
     if not access.get("accounts"):
         v["splits"] = [x for x in v.get("splits", []) if x != "account"]
@@ -301,6 +336,6 @@ def restrict_vocab(vocab, access):
         v.pop("lead_sources", None)
     v["access"] = {"ops": sorted(access["ops"]), "scoped_to": access["scope"],
                    "money": access["money"], "by_person": access["by_person"],
-                   "compare": bool(access.get("compare")),           
+                   "compare": bool(access.get("compare")),
                    "line_items": access["line_items"], "invoices": access.get("invoices", "none")}
     return v

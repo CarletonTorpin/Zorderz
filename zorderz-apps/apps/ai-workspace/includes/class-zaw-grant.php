@@ -3,8 +3,8 @@
  * ZAW_Grant -- who may use the Ai Workspace.
  *
  *   The grant   option zaw_grants = { user id: { at: time } }. An OWNER-LEVEL account (the zdz_owner or WordPress
- *               administrator role, as the platform's other owner-only pages; an office admin's zdz_admin alone is
- *               not) turns the workspace on FOR THEMSELVES, while fewer than max_grants people hold it (Core default
+ *               administrator role, as on the platform's other owner-only pages; zdz_admin alone is
+ *               not enough) turns the workspace on FOR THEMSELVES, while fewer than max_grants people hold it (Core default
  *               one; ZAW_Settings). Whoever holds it can turn it off for themselves.
  *   Never       the shared device (its role, the hierarchy's word for it, or the kiosk tier), an account in Privacy
  *               View (it shows coded data to someone who must not see the real words), anyone signed out, anyone not
@@ -84,7 +84,7 @@ class ZAW_Grant {
 		return max( 1, min( $set, $f > 0 ? $f : $set ) );
 	}
 
-	/** An owner-level account: the zdz_owner or WordPress administrator role (an office admin's zdz_admin is not). */
+	/** An owner-level account: the zdz_owner or WordPress administrator role (zdz_admin alone is not enough). */
 	public static function owner_level( $uid ) {
 		$u = get_userdata( (int) $uid );
 		return $u && (bool) array_intersect( array( 'zdz_owner', 'administrator' ), (array) $u->roles );

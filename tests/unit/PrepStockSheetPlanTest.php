@@ -3,7 +3,7 @@
  * Prep's cut engine planning from stock sheets of a stated size (the `stock_sheet` plan option), and planning
  * everything else exactly as it did without the option.
  *
- *   - one page is one sheet: as wide and as long as the sheet, no grungy edge, no roll price, no offcut logged;
+ *   - one page is one sheet: as wide and as long as the sheet, no rough edge, no roll price, no offcut logged;
  *   - a sheet's shorter side is its width, whichever way round it was given; a part inch of width is dropped;
  *   - a piece that does not come out of the sheet is named as dropped: never laid past the edge, never turned into
  *     a continuous pull or an area waiting for a field measurement;
@@ -27,6 +27,7 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 defined( 'HOUR_IN_SECONDS' ) || define( 'HOUR_IN_SECONDS', 3600 );
 
 $zprep_sheet_inc = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/';
+defined( 'ARRAY_A' ) || define( 'ARRAY_A', 'ARRAY_A' );
 require_once $zprep_sheet_inc . 'class-zprep-settings.php';
 require_once $zprep_sheet_inc . 'class-zprep-nesting.php';
 require_once $zprep_sheet_inc . 'class-zprep-engine.php';
@@ -63,11 +64,11 @@ final class PrepStockSheetPlanTest extends TestCase {
 	protected function setUp(): void {
 		$GLOBALS['zdz_test_options']['zprep_settings'] = array(
 			'rolls' => array(
-				array( 'width_in' => 36, 'color' => 'grey', 'available' => true ),
+				array( 'width_in' => 40, 'color' => 'grey', 'available' => true ),
 				array( 'width_in' => 60, 'color' => 'grey', 'available' => true ),
-				array( 'width_in' => 36, 'color' => 'sand', 'available' => true ),
+				array( 'width_in' => 48, 'color' => 'sand', 'available' => true ),
 			),
-		);
+		) + ZPREP_Settings::CUT_BEFORE;
 		$this->db        = new ZPrepIo_Recording_DB();
 		$GLOBALS['wpdb'] = $this->db;
 		if ( class_exists( 'ZDZ_Item_Engine' ) ) {
@@ -112,7 +113,7 @@ final class PrepStockSheetPlanTest extends TestCase {
 		$this->assertSame( 32.0, (float) $pg['sheet_length'] );
 		$this->assertSame( array( 'w' => 24, 'l' => 32.0 ), $pg['stock_sheet'], 'the page is named as a sheet' );
 		$this->assertSame( 0.0, (float) $pg['cost'], 'no roll price' );
-		$this->assertSame( 0.0, (float) $pg['grungy_margin'], 'no grungy edge' );
+		$this->assertSame( 0.0, (float) $pg['rough_edge'], 'no rough edge' );
 		$this->assertFalse( $pg['leftover_saveable'], 'no offcut for the roll-strip library' );
 		$this->assertSame( '', zprepio_plan_off_stock( $p ) );
 		$this->assertSame( array( 'w' => 24, 'l' => 32.0 ), $p['stock_sheet'], 'the plan says it is a sheet plan' );
@@ -133,7 +134,7 @@ final class PrepStockSheetPlanTest extends TestCase {
 
 	public function test_a_piece_the_size_of_the_sheet_fits_it(): void {
 		$p = self::plan( self::rect( 1, 24, 32 ), self::SHEET );
-		$this->assertCount( 1, $p['pages'], 'a roll would lose its grungy half inch; a sheet does not' );
+		$this->assertCount( 1, $p['pages'], 'a roll would lose its rough half inch; a sheet does not' );
 		$this->assertSame( array(), $p['dropped'] );
 	}
 
@@ -173,8 +174,8 @@ final class PrepStockSheetPlanTest extends TestCase {
 	}
 
 	public function test_a_sheet_as_wide_as_a_stocked_roll_is_still_a_sheet(): void {
-		// Sand is stocked 36 wide only. A 36 x 20 sheet must not borrow that roll's rules.
-		$p = self::plan( self::rect( 2, 30, 10, 'sand' ), array( 'stock_sheet' => array( 'w' => 36, 'l' => 20 ) ) );
+		// Sand is stocked 48 wide only. A 48 x 20 sheet must not borrow that roll's rules.
+		$p = self::plan( self::rect( 2, 30, 10, 'sand' ), array( 'stock_sheet' => array( 'w' => 48, 'l' => 20 ) ) );
 		$this->assertSame( 2, self::placed( $p ) );
 		$this->assertSame( array(), $p['runs'] );
 		$this->assertSame( array(), $p['dropped'] );
@@ -183,7 +184,7 @@ final class PrepStockSheetPlanTest extends TestCase {
 	}
 
 	public function test_a_colour_with_no_roll_still_plans_on_a_sheet(): void {
-		$GLOBALS['zdz_test_options']['zprep_settings']['rolls'] = array( array( 'width_in' => 36, 'color' => 'grey', 'available' => true ) );
+		$GLOBALS['zdz_test_options']['zprep_settings']['rolls'] = array( array( 'width_in' => 40, 'color' => 'grey', 'available' => true ) );
 		$p = self::plan( self::rect( 3, 12, 20 ), self::SHEET );
 		$this->assertSame( 3, self::placed( $p ) );
 		$this->assertSame( 24, $p['pages'][0]['roll_width_in'], 'the sheet is the only stock a sheet plan has' );
@@ -229,8 +230,8 @@ final class PrepStockSheetPlanTest extends TestCase {
 		foreach ( array( null, array(), 'a sheet', array( 'w' => 0, 'l' => 32 ), array( 'w' => 24 ), array( 'w' => 'wide', 'l' => 32 ), array( 'w' => 24, 'l' => 121 ) ) as $i => $bad ) {
 			$p = self::plan( self::rect( 6, 20, 15 ), array( 'stock_sheet' => $bad ) );
 			$this->assertArrayNotHasKey( 'stock_sheet', $p, "#{$i}" );
-			$this->assertSame( 36, $p['pages'][0]['roll_width_in'], "#{$i}" );
-			$this->assertSame( 0.5, (float) $p['pages'][0]['grungy_margin'], "#{$i}" );
+			$this->assertSame( 40, $p['pages'][0]['roll_width_in'], "#{$i}" );
+			$this->assertSame( 0.5, (float) $p['pages'][0]['rough_edge'], "#{$i}" );
 		}
 	}
 
@@ -245,9 +246,8 @@ final class PrepStockSheetPlanTest extends TestCase {
 	}
 
 	/**
-	 * Three jobs under three sets of options, held to the SHA-256 of their plans. Every number in them is what the engine
-	 * made before it knew what a stock sheet was; the hashes were last moved when the sheet labels' punctuation changed
-	 * (words only, checked line by line). A roll plan that moves by one character fails here.
+	 * Three jobs under three sets of options, held to the SHA-256 of their plans: a roll plan that moves by one character
+	 * fails here. When a hash has to move, compare the two plans line by line first.
 	 */
 	public function test_roll_plans_are_what_they_were_to_the_byte(): void {
 		$jobs = array(
@@ -265,9 +265,9 @@ final class PrepStockSheetPlanTest extends TestCase {
 			),
 		);
 		$held = array(
-			'default' => array( array(), '7b1045c2a4665cb41fa803924b77871adc62173cb8f7bb809aed605a467a310d' ),
-			'roller'  => array( array( 'workspace' => 'roller' ), '1262ecde932cebe1e41f1abdf4abce035d564a4bb2564adfe605ef59f0a707cb' ),
-			'wide'    => array( array( 'force_roll' => 60, 'debug' => false ), '9042eae7ff6f0c996d085df7afe3ebb5c4954ecf4436de0272d497dcc19c98ff' ),
+			'default' => array( array(), '0641d8ffea2e7c7e6283aa88ce8e4c24ff42b45ad3e14645bec44a43e764b15d' ),
+			'large'   => array( array( 'workspace' => 'large' ), 'f790e05000cca1fb720a108e44dc41cab5b4f506f4b67589fd602a510de27500' ),
+			'wide'    => array( array( 'force_roll' => 60, 'debug' => false ), '2482b6f4ea5debf179a90692123a593175b861d68a1799c2db5cf70e459219b2' ),
 		);
 		$was = ini_set( 'serialize_precision', '-1' );
 		try {

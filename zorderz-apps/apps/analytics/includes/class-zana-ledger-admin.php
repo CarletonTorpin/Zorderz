@@ -3,13 +3,14 @@
  * ZANA_Ledger_Admin — the ledger's panel on Zorderz → Settings, its "Sync now" button, and its REST routes.
  *
  * The panel shows what the copy holds (counts, the year loaded back to, the last good sync, whether a part is failing,
- * whether the stored labels are being re-derived, the shadow check's tally) and never a customer's name, a document
+ * whether the stored labels are being re-derived) and never a customer's name, a document
  * number or an error's text. "Sync now" runs one pass for an administrator (never on a staging copy).
  *
  * REST (under ZDZ_REST_NS):
  *   GET  /analytics/ledger/status          administrators: ZANA_Ledger::coverage()
  *   POST /analytics/ledger/sync            administrators: one pass now
- *   GET  /analytics/invoice-doc            signed in: one invoice or estimate as the customer got it (ZANA_Invoice_Doc::open)
+ *   GET  /analytics/invoice-doc            signed in: one invoice or estimate as the customer got it (ZANA_Invoice_Doc::open); an
+ *                                          estimate of the Estimates app comes with its card: what the person may change (estimate.card)
  *   POST /analytics/invoice-link           signed in: the customer's link for one invoice (ZANA_Invoice_Doc::link)
  * Every route's permission check runs on the real user; the document routes also gate inside ZANA_Invoice_Doc.
  *
@@ -70,21 +71,6 @@ class ZANA_Ledger_Admin {
 			. esc_html( ! empty( $n['complete'] ) ? __( 'complete', 'zorderz' ) : sprintf( /* translators: %d: leads read */ __( '%d leads read', 'zorderz' ), (int) ( $n['leads_read'] ?? 0 ) ) ) . '</td><td>'
 			. esc_html( self::when( $n['last_ok'] ?? '' ) ) . '</td><td>' . esc_html( ! empty( $n['last_error'] ) ? __( 'the last pass failed', 'zorderz' ) : ( empty( $n['ready'] ) ? __( 'not set up', 'zorderz' ) : __( 'ok', 'zorderz' ) ) ) . '</td></tr>';
 		echo '</tbody></table>';
-		$tally = get_option( ZANA_Ledger_Shadow::TALLY_OPTION, array() );
-		if ( is_array( $tally ) && $tally ) {
-			$sum = array();
-			foreach ( $tally as $day ) {
-				foreach ( (array) $day as $k => $v ) {
-					$sum[ $k ] = ( $sum[ $k ] ?? 0 ) + (int) $v;
-				}
-			}
-			arsort( $sum );
-			$bits = array();
-			foreach ( $sum as $k => $v ) {
-				$bits[] = $k . ': ' . (int) $v;
-			}
-			echo '<p class="description">' . esc_html( __( 'Shadow check over the last 30 days', 'zorderz' ) . ': ' . implode( ', ', $bits ) ) . '</p>';
-		}
 		if ( empty( $cov['staging'] ) ) {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 			wp_nonce_field( self::ACTION );
@@ -138,8 +124,26 @@ class ZANA_Ledger_Admin {
 	}
 
 	public static function rest_doc( WP_REST_Request $r ) {
-		$out = ZANA_Invoice_Doc::open( (int) get_current_user_id(), (string) $r->get_param( 'kind' ), (string) $r->get_param( 'number' ) );
+		$uid    = (int) get_current_user_id();
+		$kind   = (string) $r->get_param( 'kind' );
+		$number = (string) $r->get_param( 'number' );
+		$out    = 'estimate' === $kind ? self::estimate( $uid, $number ) : null;
+		$out    = $out ?? ZANA_Invoice_Doc::open( $uid, $kind, $number );
 		return new WP_REST_Response( $out, ! empty( $out['ok'] ) ? 200 : ( 'rate' === ( $out['code'] ?? '' ) ? 429 : 200 ) );
+	}
+
+	/** An estimate as the Estimates app shows it to this person, or null: then the billing system's copy is asked by the ledger's rule. */
+	public static function estimate( int $uid, string $number ): ?array {
+		if ( ! class_exists( 'ZDZ_Capabilities' ) || '' !== ZDZ_Capabilities::why_not( 'estimate.card', $uid ) || ! ZDZ_Doc_Number::ok( $number ) ) {
+			return null;
+		}
+		$c = ZDZ_Capabilities::invoke( 'estimate.card', array( 'estimate_number' => $number ) );
+		if ( empty( $c['ok'] ) || ! is_array( $c['doc'] ?? null ) || ! is_array( $c['card'] ?? null ) ) {
+			return null;
+		}
+		return ZANA_Invoice_Doc::rate_ok( $uid )
+			? array( 'ok' => true, 'doc' => $c['doc'], 'card' => $c['card'] )
+			: array( 'ok' => false, 'code' => 'rate', 'message' => __( 'That\'s a lot of documents in a few minutes; try again shortly.', 'zorderz' ) );
 	}
 
 	public static function rest_link( WP_REST_Request $r ) {

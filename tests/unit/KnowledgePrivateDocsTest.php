@@ -3,7 +3,7 @@
  * Knowledge app: Private documents, outside links, file names, the chat rule, mail-in routing
  * and the model / key rules — the pure decisions and the deny-by-default gates.
  *
- * Neutral data only. The crypto runs the real libsodium code against a temporary folder.
+ * The crypto runs the real libsodium code against a temporary folder.
  *
  * @package Zorderz\Tests
  */
@@ -234,6 +234,16 @@ final class KnowledgePrivateDocsTest extends TestCase {
 		$this->assertSame( 7, ZKV_Ext_Links::days( 7 ) );
 	}
 
+	public function test_the_days_of_a_link_are_the_businesss_own_number(): void {
+		$this->assertSame( array( 14, 30 ), ZKV_Ext_Links::choices(), 'until it gives one' );
+		$GLOBALS['zdz_test_options'][ ZKV_Ext_Links::OPTION ] = 21;
+		$this->assertSame( array( 21, 14, 30 ), ZKV_Ext_Links::choices(), 'its own first' );
+		$this->assertSame( array( 21, 30, 21 ), array( ZKV_Ext_Links::days( 0 ), ZKV_Ext_Links::days( 30 ), ZKV_Ext_Links::days( 365 ) ) );
+		$GLOBALS['zdz_test_options'][ ZKV_Ext_Links::OPTION ] = 5000;
+		$this->assertSame( ZKV_Ext_Links::DEFAULT, ZKV_Ext_Links::usual_days() );
+		unset( $GLOBALS['zdz_test_options'][ ZKV_Ext_Links::OPTION ] );
+	}
+
 	public function test_a_malformed_token_is_refused_before_any_lookup(): void {
 		$this->assertNull( ZKV_Ext_Links::live( 'short' ) );
 		$this->assertNull( ZKV_Ext_Links::live( str_repeat( 'a', 42 ) . '!' ) );
@@ -356,5 +366,19 @@ final class KnowledgePrivateDocsTest extends TestCase {
 		$GLOBALS['zdz_test_filters']['zkv_pdftotext_paths'] = static function () { return array( 'pdftotext', '../bin/pdftotext', '' ); };
 		$this->assertSame( '', ZKV_Indexer::pdftotext_bin(), 'a relative or bare name is never taken from the filter' );
 		unset( $GLOBALS['zdz_test_filters']['zkv_pdftotext_paths'] );
+	}
+
+	/* ── the files that guard the folder keep their names ───────────────────────────────── */
+
+	public function test_every_file_that_guards_the_folder_keeps_its_name(): void {
+		$guard = new ReflectionMethod( 'ZKV_File_Names', 'is_guard_file' );
+		$guard->setAccessible( true );
+		$code = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/knowledge/app.php' );
+		preg_match_all( "/\\\$dir \\. '\\/((?:web|index|\\.ht)[a-z.]+)'/", $code, $m );
+		$this->assertSame( array( '.htaccess', 'web.config', 'index.php', 'index.html' ), array_values( array_unique( $m[1] ) ), 'what zkv_create_secure_vault_dir() writes' );
+		foreach ( $m[1] as $name ) {
+			$this->assertTrue( $guard->invoke( null, '/x/zkv-vault/' . $name ), $name );
+		}
+		$this->assertFalse( $guard->invoke( null, '/x/zkv-vault/price-list.xlsx' ) );
 	}
 }

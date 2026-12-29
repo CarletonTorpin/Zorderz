@@ -5,8 +5,8 @@
  *   turn_usd     the most one answer may cost, in USD. Core default 1.00 (the platform router's per-call default);
  *                at most the router's own per-call ceiling. The business's monthly Ai budget still bounds every
  *                answer: with no budget set, nothing is sent at all.
- *   max_grants   how many people may hold the workspace at once. Core default 1: it starts as one person's tool and
- *                an owner-level account widens it on purpose. The filter zaw_max_grants may only narrow it further.
+ *   max_grants   how many people may hold the workspace at once. Core default 1: every holder spends from the same
+ *                Ai budget, so an owner-level account widens it on purpose. The filter zaw_max_grants may only narrow it further.
  *   effort       how hard the model thinks: low | medium | high. Core default medium (the router's chat default).
  *   web          whether a conversation may use web search. Core default off; when on, it is offered only until the
  *                conversation holds business data (once any app has answered in it), never after.

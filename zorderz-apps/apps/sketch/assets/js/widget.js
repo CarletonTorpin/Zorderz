@@ -1,36 +1,31 @@
 /**
- * Zorderz Sketch Pad — SPA Dashboard Widget v1.0.4
+ * Zorderz Sketch Pad: the dashboard widget.
  *
- * v1.0.4: One-tap finish + intuitive flow.
- *   - "Done" in the fullscreen overlay is now SAVE: it commits the sketch and
- *     returns to the dashboard, then auto-scrolls the Sketch widget into view
- *     and opens "My Sketches" so the saved result is visible (no manual scroll,
- *     no separate "Save Sketch" tap). A small Close (X) exits without saving.
- *   - Loaded sketches open in VIEW mode (drawing disabled) so an accidental
- *     touch can't draw on them; an explicit "Add to this sketch" confirmation
- *     switches to edit mode.
- *   - Launch-to-canvas and back-button/history parity unchanged.
- * v1.0.2: Landscape safe-area insets — canvas sizes to content area,
- *   excluding env(safe-area-inset-*) padding on Dynamic Island devices.
- * v1.0.1: Scale-to-fit in widget after fullscreen drawing.
- *   Theme-aware ink: MutationObserver redraws on theme switch.
- *   Yellow notebook paper in light mode, visible lines in dark mode.
- *   Auto-title (no title input). Lucide icon in fullscreen header.
+ *   - Save, in the full-screen overlay, keeps the sketch, returns to the
+ *     dashboard, scrolls the Sketch widget into view and opens "My Sketches",
+ *     so the saved result is on the screen. The small Close (X) leaves without
+ *     saving.
+ *   - A saved sketch opens in VIEW mode (drawing disabled), so an accidental
+ *     touch can't draw on it; "Add to this sketch" asks, then switches to edit
+ *     mode.
+ *   - The full-screen canvas fits inside the safe area of a phone on its side.
+ *     A drawing larger than the widget's canvas is scaled to fit there.
+ *   - The ink follows the theme (redrawn when it changes): dark on yellow ruled
+ *     paper in light mode, light on dark ruled paper in dark mode.
+ *   - A sketch gets its title from the date and time.
  */
 (function () {
   'use strict';
 
   var SW = 2.5, PAD = 20, SK = 'zsp_draft_strokes';
   var st = {
-    strokes: [], redo: [], drawing: false, cur: [],
+    strokes: [], redo: [], cleared: null, drawing: false, cur: [],
     canvas: null, ctx: null, dpr: 1, saveT: null,
     fsOv: null, fsC: null, fsX: null,
     busy: false, galLoaded: false,
-    // v1.0.4: when a saved sketch is opened, it starts read-only. Drawing is
-    // disabled until the user confirms "Add to this sketch". `loadedId` tracks
-    // which saved sketch is on the canvas (so a future "update in place" could
-    // use it; today every save is a new sketch, matching prior behavior).
-    viewMode: false, loadedId: null, _justSaved: false
+    // A saved sketch opens read-only: drawing is disabled until the user
+    // confirms "Add to this sketch". Every save makes a new sketch.
+    viewMode: false, _justSaved: false
   };
 
   function el(id) { return document.getElementById(id); }
@@ -45,14 +40,21 @@
     return window.matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light';
   }
   function sCol() { return getTheme() === 'dark' ? 'rgba(230,240,255,0.92)' : '#1a1a2e'; }
-  function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+  function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+  // The time stored with a sketch is the site's own, without a zone, so "now" is the site's clock too (zdzData.siteOffsetMin,
+  // minutes from UTC): a person in another zone reads the same "5m ago". Without it, this device's clock.
+  function siteNow() {
+    var n = new Date(), off = window.zdzData && window.zdzData.siteOffsetMin;
+    return isFinite(parseInt(off, 10)) ? new Date(n.getTime() + (parseInt(off, 10) + n.getTimezoneOffset()) * 60000) : n;
+  }
 
   function timeAgo(ds) {
     if (!ds) return '';
-    // MySQL datetime uses space: "2026-05-10 15:58:00" — replace with T for JS parsing
+    // the database writes a space between date and time, a browser reads a T
     var d = new Date(ds.replace(' ', 'T'));
     if (isNaN(d.getTime())) return '';
-    var s = Math.floor((new Date() - d) / 1000);
+    var s = Math.floor((siteNow() - d) / 1000);
     if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 86400) return Math.floor(s / 3600) + 'h ago';
     if (s < 604800) return Math.floor(s / 86400) + 'd ago';
@@ -74,6 +76,16 @@
     var x = c.getContext('2d'); x.scale(dpr, dpr);
     x.lineCap = 'round'; x.lineJoin = 'round'; x.lineWidth = SW; x.strokeStyle = sCol();
     return x;
+  }
+
+  /** One stroke. A tap is a stroke of one point: the dot of an i, or the point in 12.5. A line of no length is not drawn, so it gets a little. */
+  function trace(x, pts, scale, ox, oy) {
+    if (!pts.length) return;
+    x.beginPath();
+    x.moveTo(pts[0].x * scale + ox, pts[0].y * scale + oy);
+    if (pts.length === 1) x.lineTo(pts[0].x * scale + ox + 0.1, pts[0].y * scale + oy);
+    for (var i = 1; i < pts.length; i++) x.lineTo(pts[i].x * scale + ox, pts[i].y * scale + oy);
+    x.stroke();
   }
 
   /**
@@ -113,13 +125,7 @@
     x.strokeStyle = sCol();
     x.lineWidth = SW * (scaleToFit ? scale : 1);
     for (var s2 = 0; s2 < st.strokes.length; s2++) {
-      var pts = st.strokes[s2]; if (pts.length < 2) continue;
-      x.beginPath();
-      x.moveTo(pts[0].x * scale + ox, pts[0].y * scale + oy);
-      for (var i = 1; i < pts.length; i++) {
-        x.lineTo(pts[i].x * scale + ox, pts[i].y * scale + oy);
-      }
-      x.stroke();
+      trace(x, st.strokes[s2], scale, ox, oy);
     }
     x.restore();
   }
@@ -129,7 +135,7 @@
   function bindC(c, x) {
     c.addEventListener('pointerdown', function (e) {
       if (e.button && e.button !== 0) return;
-      // v1.0.4: In view mode (a saved sketch was opened), a touch must NOT
+      // In view mode (a saved sketch was opened), a touch must NOT
       // draw. Instead, offer to start editing. This prevents an accidental
       // stray mark on someone's saved sketch.
       if (st.viewMode) {
@@ -151,6 +157,7 @@
     function up() {
       if (!st.drawing) return; st.drawing = false;
       if (st.cur.length > 0) {
+        if (st.cur.length === 1) trace(x, st.cur, 1, 0, 0);
         st.strokes.push(st.cur); st.redo = []; st.cur = [];
         updCtrl(); schedSave();
         // Sync between widget and fullscreen canvases
@@ -166,9 +173,9 @@
   /* ── Controls ──────────────────────────────────────────── */
 
   function updCtrl() {
-    var u = el('zsp-w-undo'), r = el('zsp-w-redo'), c = el('zsp-w-clear'), s = el('zsp-w-save');
-    if (u) u.disabled = !st.strokes.length; if (r) r.disabled = !st.redo.length;
-    if (c) c.disabled = !st.strokes.length; if (s) s.disabled = !st.strokes.length;
+    var u = el('zsp-w-undo'), r = el('zsp-w-redo'), c = el('zsp-w-clear');
+    if (u) u.disabled = !st.strokes.length && !st.cleared; if (r) r.disabled = !st.redo.length;
+    if (c) c.disabled = !st.strokes.length;
     updPH();
   }
 
@@ -176,14 +183,17 @@
     var p = el('zsp-w-placeholder');
     var hasContent = st.strokes.length > 0 || st.drawing;
     if (p) p.classList.toggle('zsp-hidden', hasContent);
-    // v1.0.4: the corner "Tap to draw" hint hides once there's a drawing so it
+    // The corner "Tap to draw" hint hides once there's a drawing so it
     // doesn't sit on top of strokes.
     var hint = el('zsp-w-canvas-hint');
     if (hint) hint.classList.toggle('zsp-hidden', hasContent);
   }
 
   function undo() {
-    if (!st.strokes.length) return; st.redo.push(st.strokes.pop());
+    if (!st.strokes.length) {
+      if (!st.cleared) return;
+      st.strokes = st.cleared; st.cleared = null; st.redo = [];   // what the bin took away comes back whole
+    } else { st.redo.push(st.strokes.pop()); }
     if (st.ctx) redraw(st.ctx, st.canvas, true);
     if (st.fsX) redraw(st.fsX, st.fsC, false);
     updCtrl(); schedSave();
@@ -196,8 +206,17 @@
     updCtrl(); schedSave();
   }
 
+  /* The bin: the drawing goes, and Undo brings it back. */
+  function wipe() {
+    if (!st.strokes.length) return;
+    var was = st.strokes;
+    clr();
+    st.cleared = was;
+    updCtrl();
+  }
+
   function clr() {
-    st.strokes = []; st.redo = []; st.cur = []; sessionStorage.removeItem(SK);
+    st.strokes = []; st.redo = []; st.cur = []; st.cleared = null; clearTimeout(st.saveT); keepDraft();
     if (st.ctx) redraw(st.ctx, st.canvas, false);
     if (st.fsX) redraw(st.fsX, st.fsC, false);
     updCtrl();
@@ -205,14 +224,34 @@
 
   /* ── Draft Persistence ─────────────────────────────────── */
 
+  /* The draft lasts as long as the tab, as the platform's other drafts do: a shared device keeps nobody's. */
+  function keepDraft() {
+    try {
+      if (st.strokes.length) { sessionStorage.setItem(SK, JSON.stringify(st.strokes)); } else { sessionStorage.removeItem(SK); }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /** The site's own sentence, where its answer holds one: text, or { message } (so Privacy View answers). -1 is a page whose permission has run out. */
+  function siteSays(resp, otherwise) {
+    var d = resp && resp.data;
+    return (typeof d === 'string' ? d : (d && typeof d.message === 'string' ? d.message : '')) ||
+      (resp === -1 ? 'This page has been open too long. Please reload it.' : otherwise);
+  }
+
+  /** A sketch that was not saved: why, and whether it is safe. "It is kept" is said only of a draft that was written and read back just now: a very large one does not fit. */
+  function sayNotSaved(why) {
+    var kept = false;
+    try { kept = keepDraft() && sessionStorage.getItem(SK) === JSON.stringify(st.strokes); } catch (e) { /* refused */ }
+    alert(why + (kept ? ' Your sketch is kept as long as this window stays open.' :
+      ' Take a screenshot before you leave or reload this page: this sketch could not be kept.'));
+  }
+
   function schedSave() {
     if (st.saveT) clearTimeout(st.saveT);
     st.saveT = setTimeout(function () {
-      try {
-        sessionStorage.setItem(SK, JSON.stringify(st.strokes));
-        var s = el('zsp-w-status');
-        if (s) { s.textContent = 'Draft saved'; setTimeout(function () { if (s) s.textContent = ''; }, 1500); }
-      } catch (e) { /* silent */ }
+      var s = el('zsp-w-status');
+      if (keepDraft() && s) { s.textContent = 'Draft saved'; setTimeout(function () { if (s) s.textContent = ''; }, 1500); }
     }, 500);
   }
 
@@ -248,10 +287,7 @@
     x.fillStyle = '#FFF'; x.fillRect(0, 0, w, h);
     x.lineCap = 'round'; x.lineJoin = 'round'; x.lineWidth = SW; x.strokeStyle = '#1a1a2e';
     for (var s2 = 0; s2 < st.strokes.length; s2++) {
-      var pts = st.strokes[s2]; if (pts.length < 2) continue;
-      x.beginPath(); x.moveTo(pts[0].x - mX + PAD, pts[0].y - mY + PAD);
-      for (var p2 = 1; p2 < pts.length; p2++) x.lineTo(pts[p2].x - mX + PAD, pts[p2].y - mY + PAD);
-      x.stroke();
+      trace(x, st.strokes[s2], 1, PAD - mX, PAD - mY);
     }
     var d = c.toDataURL('image/jpeg', 0.92), parts = d.split(',');
     var b = atob(parts[1]), buf = new ArrayBuffer(b.length), v = new Uint8Array(buf);
@@ -261,12 +297,12 @@
 
   /* ── Save ──────────────────────────────────────────────── */
 
-  // v1.0.4: Save is now driven by the fullscreen "Done" (primary) button.
-  // On success we close the overlay and land the user back on the Sketch
-  // widget — auto-scrolled into view, with "My Sketches" open — so the saved
-  // result is visible without any manual scrolling or a second tap.
+  // The full-screen Save button. On success we close the overlay and land the
+  // user back on the Sketch widget, scrolled into view with "My Sketches"
+  // open, so the saved result is visible without scrolling or a second tap.
   function handleSave() {
-    if (st.busy || !st.strokes.length) return;
+    if (st.busy) return;
+    if (!st.strokes.length) { var none = el('zsp-fs-status'); if (none) none.textContent = 'Nothing drawn yet.'; return; }
     st.busy = true;
 
     // Drive the primary fullscreen button into a busy state if present.
@@ -274,9 +310,6 @@
     if (fsSave) { fsSave.disabled = true; fsSave.classList.add('zsp-w-fs-saving'); }
     var fsStatus = el('zsp-fs-status');
     if (fsStatus) fsStatus.textContent = 'Saving…';
-    // Legacy widget save button (kept for safety if ever rendered).
-    var saveBtn = el('zsp-w-save');
-    if (saveBtn) saveBtn.disabled = true;
 
     var blob = exportBlob();
     if (!blob) {
@@ -307,8 +340,8 @@
           // Clear the working canvas/draft and force the gallery to refresh.
           clr();
           st.galLoaded = false;
-          st.loadedId = null;
           st._justSaved = true;
+          document.dispatchEvent(new CustomEvent('zsp_sketch_saved'));   // Media's list is out of date
           // Close the fullscreen overlay (via history so back-button stays
           // symmetric) and land on the widget gallery. The landing happens in
           // closeFS() when it sees _justSaved.
@@ -317,25 +350,22 @@
         } else {
           if (fsSave) { fsSave.disabled = false; fsSave.classList.remove('zsp-w-fs-saving'); }
           if (fsStatus) fsStatus.textContent = '';
-          if (saveBtn) saveBtn.disabled = !st.strokes.length;
-          // Show full debug trace — the server returns step-by-step diagnostics.
-          var errMsg = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
-          console.error('Sketch Pad save debug:', errMsg);
-          alert('Save failed: ' + errMsg);
+          sayNotSaved(resp === -1 ? 'This page has been open too long to save. Reload it and save again.' :
+            siteSays(resp, 'The sketch could not be saved. Please try again in a minute.'));
         }
       })
       .catch(function (err) {
         st.busy = false;
         if (fsSave) { fsSave.disabled = false; fsSave.classList.remove('zsp-w-fs-saving'); }
         if (fsStatus) fsStatus.textContent = '';
-        if (saveBtn) saveBtn.disabled = false;
-        alert('Save error: ' + (err.message || 'Network error'));
+        sayNotSaved(err && err.name === 'SyntaxError' ? 'The sketch could not be saved. Please try again in a minute.' :   // the server answered, with a page of its own
+          'The sketch could not be sent: no connection. Tap Save again when there is signal.');
       });
   }
 
-  // v1.0.4: After saving (or any "Done"), bring the user back to the Sketch
-  // widget instead of leaving them on a blank dashboard. Scroll it into view
-  // and open "My Sketches" so the just-saved sketch is right there.
+  // After saving, bring the user back to the Sketch widget rather than
+  // leaving them somewhere on the dashboard: scroll it into view and open
+  // "My Sketches" so the sketch just saved is right there.
   function landOnWidget() {
     var widget = document.querySelector('.dash-widget-container[data-app-id="zdz-sketch-pad"]')
       || document.querySelector('.zsp-w');
@@ -383,7 +413,7 @@
     ajaxPost('zsp_load_sketch', { media_id: id })
       .then(function (resp) {
         st.busy = false;
-        if (!resp.success || !resp.data) { alert('Could not load sketch.'); return; }
+        if (!resp.success || !resp.data) { alert(siteSays(resp, 'That sketch could not be opened. Please try again in a minute.')); return; }
         var d = resp.data;
         var strokes = null;
         if (d.canvas_data) {
@@ -391,20 +421,19 @@
         }
         if (strokes && Array.isArray(strokes) && strokes.length) {
           st.strokes = strokes; st.redo = []; st.cur = [];
-          st.loadedId = d.id || null;
           if (st.ctx) redraw(st.ctx, st.canvas, true);
           updCtrl();
-          // v1.0.4: open the loaded sketch READ-ONLY (view mode). A stray touch
+          // Open the loaded sketch READ-ONLY (view mode). A stray touch
           // won't draw; the user must explicitly choose "Add to this sketch".
           openFS({ view: true, title: d.title });
         } else if (d.file_url) {
           // No stroke data — open the image in a fullscreen viewer
           viewImage(d.file_url, d.title);
         } else {
-          alert('This sketch has no editable data.');
+          alert('That sketch has no picture and no drawing left to show.');
         }
       })
-      .catch(function () { st.busy = false; alert('Network error loading sketch.'); });
+      .catch(function () { st.busy = false; alert('That sketch could not be opened. Please try again in a minute.'); });
   }
 
   function viewImage(url, title) {
@@ -427,7 +456,7 @@
     gal.innerHTML = '<div class="zsp-w-loading">Loading sketches\u2026</div>';
     ajaxPost('zsp_list_sketches', {})
       .then(function (resp) {
-        if (!resp.success) { gal.innerHTML = '<div class="zsp-w-gallery-empty">Failed to load.</div>'; return; }
+        if (!resp.success) { gal.innerHTML = '<div class="zsp-w-gallery-empty">' + esc(siteSays(resp, 'Your sketches could not be loaded. Please try again in a minute.')) + '</div>'; return; }
         var sketches = resp.data.sketches || [];
         if (!sketches.length) {
           gal.innerHTML = '<div class="zsp-w-gallery-empty">No sketches yet. Draw something and save it!</div>';
@@ -444,7 +473,7 @@
             '<div class="zsp-w-gallery-info"><div class="zsp-w-gallery-title">' + esc(s.title) + '</div>' +
             '<div class="zsp-w-gallery-date">' + timeAgo(s.created_at) + '</div></div>' +
             '<div class="zsp-w-gallery-actions">' +
-            '<button class="zsp-w-btn zsp-w-btn-sm zsp-w-gal-del" data-id="' + s.id + '" style="color:#DC2626;">Delete</button></div>';
+            '<button class="zsp-w-btn zsp-w-btn-sm zsp-w-gal-del" data-id="' + s.id + '" style="color:var(--sys-tint-error-fg,#991B1B);">Delete</button></div>';
           gal.appendChild(item);
         });
         // Tap thumbnail → load sketch
@@ -455,14 +484,16 @@
           btn.addEventListener('click', function (e) {
             e.stopPropagation();
             var id = this.dataset.id, row = this.closest('.zsp-w-gallery-item');
+            if (!confirm('Delete this sketch? It cannot be brought back.')) return;
             ajaxPost('zsp_delete_sketch', { media_id: id }).then(function (resp) {
-              if (resp.success && row) { row.style.opacity = '0'; setTimeout(function () { if (row.parentNode) row.parentNode.removeChild(row); }, 200); }
-            });
+              if (!resp.success) { alert(siteSays(resp, 'That sketch could not be deleted. Please try again in a minute.')); return; }
+              if (row) { row.style.opacity = '0'; setTimeout(function () { if (row.parentNode) row.parentNode.removeChild(row); }, 200); }
+            }).catch(function () { alert('That sketch could not be deleted. Please try again in a minute.'); });
           });
         });
         st.galLoaded = true;
       })
-      .catch(function () { gal.innerHTML = '<div class="zsp-w-gallery-empty">Error loading sketches.</div>'; });
+      .catch(function () { gal.innerHTML = '<div class="zsp-w-gallery-empty">Your sketches could not be loaded. Please try again in a minute.</div>'; });
   }
 
   /* ── Fullscreen ────────────────────────────────────────── */
@@ -478,11 +509,10 @@
     var checkSVG  = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
     var editSVG   = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 
-    // v1.0.6: Save moved OFF the top-right (a long thumb-stretch on a phone) and
-    // INTO the bottom action bar, right-aligned next to the draw tools — where
-    // the thumb naturally rests for one-handed use. The header keeps only the
-    // small Close (X) for "exit without saving". In view mode the bottom-right
-    // shows a "Viewing" badge instead of Save.
+    // Save sits in the bottom action bar, at the right end of the draw tools,
+    // where the thumb rests when a phone is held in one hand. The header has
+    // only the small Close (X) for "leave without saving". In view mode the
+    // bottom right shows a "Viewing" badge instead of Save.
     var bottomRight = st.viewMode
       ? '<span class="zsp-w-fs-viewbadge" id="zsp-fs-viewbadge">Viewing</span>'
       : '<button type="button" class="zsp-w-fs-save" id="zsp-fs-save">' + checkSVG + ' <span>Save</span></button>';
@@ -502,13 +532,12 @@
             '<button type="button" class="zsp-w-btn zsp-w-btn-primary zsp-w-fs-editbtn" id="zsp-fs-edit">' + editSVG + ' Add to this sketch</button>' +
           '</div>'
         : '') +
-      // Bottom action bar — draw tools on the LEFT, primary Save on the RIGHT,
-      // all within easy thumb reach. (v1.0.6: Save relocated here from the header.)
+      // Bottom action bar: draw tools on the left, Save on the right.
       '<div class="zsp-w-fs-toolbar" id="zsp-fs-toolbar"' + (st.viewMode ? ' style="display:none;"' : '') + '>' +
-        '<button type="button" class="zsp-w-tool" id="zsp-fs-undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg></button>' +
-        '<button type="button" class="zsp-w-tool" id="zsp-fs-redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg></button>' +
+        '<button type="button" class="zsp-w-tool" id="zsp-fs-undo" aria-label="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg></button>' +
+        '<button type="button" class="zsp-w-tool" id="zsp-fs-redo" aria-label="Redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg></button>' +
         '<div class="zsp-w-sep"></div>' +
-        '<button type="button" class="zsp-w-tool" id="zsp-fs-clear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>' +
+        '<button type="button" class="zsp-w-tool" id="zsp-fs-clear" aria-label="Clear the drawing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>' +
         // .zsp-w-status is flex:1, so it absorbs the slack and pushes Save to
         // the far right of the bar (no extra spacer needed).
         '<span class="zsp-w-status" id="zsp-fs-status"></span>' +
@@ -516,8 +545,8 @@
       '</div>';
     document.body.appendChild(ov); st.fsOv = ov; document.body.style.overflow = 'hidden';
 
-    // History parity with full-screen apps: push an entry so the phone /
-    // browser back button (and Android hardware back) closes the overlay.
+    // Push a history entry, as full-screen apps do, so the browser's back
+    // button (and Android's hardware back) closes the overlay.
     try { history.pushState({ zspFS: 1 }, ''); st._fsHist = true; } catch (e) { st._fsHist = false; }
 
     requestAnimationFrame(function () {
@@ -550,7 +579,7 @@
 
       document.getElementById('zsp-fs-undo').addEventListener('click', undo);
       document.getElementById('zsp-fs-redo').addEventListener('click', redo2);
-      document.getElementById('zsp-fs-clear').addEventListener('click', function () { if (st.strokes.length) clr(); });
+      document.getElementById('zsp-fs-clear').addEventListener('click', wipe);
 
       // Resize canvas on orientation change or window resize (landscape support)
       function resizeFS() {
@@ -570,7 +599,7 @@
     });
   }
 
-  // v1.0.4: Confirm before turning a read-only loaded sketch into an editable
+  // Confirm before turning a read-only loaded sketch into an editable
   // one. On "yes", reveal the draw toolbar + Save button and enable drawing.
   function promptEnterEdit() {
     if (!st.viewMode) return;
@@ -588,8 +617,7 @@
     // Hide the view banner.
     var viewbar = document.getElementById('zsp-fs-viewbar');
     if (viewbar) viewbar.parentNode && viewbar.parentNode.removeChild(viewbar);
-    // Swap the bottom-bar "Viewing" badge for a real Save button (in place, so
-    // it stays in the thumb-reachable toolbar — v1.0.6).
+    // Swap the bottom bar's "Viewing" badge for the Save button, in place.
     var badge = document.getElementById('zsp-fs-viewbadge');
     if (badge && badge.parentNode) {
       var checkSVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -623,7 +651,7 @@
     st._fsHist = false;
     st.viewMode = false;
     document.body.style.overflow = '';
-    // v1.0.4: after a save, land the user on the Sketch widget (scrolled into
+    // After a save, land the user on the Sketch widget (scrolled into
     // view, gallery open) instead of a blank dashboard.
     if (st._justSaved) { landOnWidget(); }
   }
@@ -667,21 +695,18 @@
     var c = el('zsp-w-canvas');
     if (c) {
       st.canvas = c; st.ctx = initC(c); restoreDraft(); updCtrl();
-      // v1.0.5: The in-widget canvas is now a LIVE drawing surface, consistent
-      // with every other app (tap the icon → land on the dashboard widget and
-      // start working right there — no app takeover). bindC() wires pointer
-      // drawing and already keeps the widget and fullscreen canvases in sync,
-      // so strokes made here appear if/when the user expands. The Expand (⤢)
-      // button still opens the fullscreen canvas for detailed work.
+      // The widget's canvas is live: a tap on the app's icon lands here and
+      // the person can draw at once. bindC() wires pointer drawing and keeps
+      // the widget and full-screen canvases in step, so strokes made here are
+      // there after Expand (⤢), which opens the large canvas for detailed work.
       bindC(c, st.ctx);
       c.style.cursor = 'crosshair';
       c.style.touchAction = 'none'; // let pointer events drive drawing on touch
     }
     if (el('zsp-w-undo')) el('zsp-w-undo').addEventListener('click', undo);
     if (el('zsp-w-redo')) el('zsp-w-redo').addEventListener('click', redo2);
-    if (el('zsp-w-clear')) el('zsp-w-clear').addEventListener('click', function () { if (st.strokes.length) clr(); });
-    if (el('zsp-w-expand')) el('zsp-w-expand').addEventListener('click', openFS);
-    if (el('zsp-w-save')) el('zsp-w-save').addEventListener('click', handleSave);
+    if (el('zsp-w-clear')) el('zsp-w-clear').addEventListener('click', wipe);
+    if (el('zsp-w-expand')) el('zsp-w-expand').addEventListener('click', function () { openFS(); });   // not openFS itself: a click has a `view` of its own, which reads as "open read-only"
 
     // Watch for theme changes to update ink color
     if (typeof MutationObserver !== 'undefined') {
@@ -696,7 +721,7 @@
       }, 250);
     });
     window.addEventListener('beforeunload', function () {
-      if (st.strokes.length) try { sessionStorage.setItem(SK, JSON.stringify(st.strokes)); } catch (e) { /* */ }
+      if (st.strokes.length) keepDraft();
     });
   }
 
@@ -706,17 +731,13 @@
     setTimeout(function () { if (!document.querySelector('.zsp-w[data-init="1"]')) init(); }, 300);
   });
 
-  // ── Launch intent (theme Bridge v3.2) ───────────────────────────
-  // v1.0.5: Sketch now behaves like every other dashboard app — tapping the
-  // Sketch icon JUMPS to the in-dashboard Sketch widget (where the user can
-  // start drawing immediately), rather than taking over the screen. We do NOT
-  // call preventDefault(): by letting the event pass, the theme Bridge runs
-  // its standard scroll-the-widget-into-view behavior. We only make sure the
-  // widget is initialized so the canvas is ready the moment it scrolls in.
-  // The Expand (⤢) button inside the widget remains the path to fullscreen.
+  // ── Launch intent (the theme's Bridge) ──────────────────────────
+  // A tap on the Sketch icon goes to the Sketch widget on the dashboard, as
+  // with every other dashboard app. We do NOT call preventDefault(): the
+  // Bridge then does its ordinary scroll of the widget into view. We only make
+  // sure the widget is initialized, so the canvas is ready when it arrives.
   document.addEventListener('zdz_app_launch', function (e) {
     if (!e.detail || e.detail.appId !== 'zdz-sketch-pad') return;
     if (!document.querySelector('.zsp-w[data-init="1"]')) init();
-    // No preventDefault() — the Bridge scrolls the widget into view for us.
   });
 })();

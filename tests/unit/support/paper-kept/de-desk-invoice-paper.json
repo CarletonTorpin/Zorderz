@@ -1,0 +1,52 @@
+{
+    "kind": "invoice",
+    "number": "DESK-I-1217-ABCD",
+    "status": "",
+    "issued": "2026-12-17",
+    "due": "2027-01-05",
+    "reference": "REF-1001",
+    "currency": "EUR",
+    "billed_to": [
+        "Alex Rivera",
+        "1 Sample Street",
+        "Northtown, ST 00001"
+    ],
+    "ship_to": [],
+    "lines": [
+        {
+            "name": "Widget",
+            "description": "Plain, 12x24",
+            "qty": "2",
+            "rate": "125.00",
+            "amount": "250.00"
+        },
+        {
+            "name": "Gadget",
+            "description": "",
+            "qty": "1.5",
+            "rate": "19.99",
+            "amount": "29.99"
+        }
+    ],
+    "totals": {
+        "subtotal": "279.99",
+        "discount": null,
+        "tax": "0.00",
+        "total": "279.99",
+        "paid": "100.00",
+        "due": "179.99"
+    },
+    "notes": "Call first",
+    "terms": "Due upon completion",
+    "money": true,
+    "business": {
+        "name": "Example Co",
+        "lines": [
+            "100 Example Way",
+            "Springfield, ST  00000",
+            "555-0142"
+        ]
+    },
+    "logo": "",
+    "draft": true
+}

@@ -19,7 +19,7 @@
  *   charts_ask          the ask bar (the hub's question reader and model)
  *   charts_company      whole-company figures; without it a person sees only their own jobs
  *   charts_by_person    split or filter by other salespeople
- *   charts_money        dollar figures (their own, or the company's with charts_company)
+ *   charts_money        money figures (their own, or the company's with charts_company)
  *   charts_line_items   individual line items (their own, or all with charts_company)
  *   charts_admin        data status (the import log) and the model list
  *   charts_accounts     named business accounts
@@ -29,6 +29,15 @@
  *                       whole-company figures; follows the platform's "others' data" switch
  *                       unless overridden here. The hub turns such a chart's dollars into counts
  *                       and keeps job lists to the person's own.
+ *
+ * AN ACCOUNT IN PRIVACY VIEW (ZDZ_Privacy_View) HAS NO ACCESS HERE AT ALL, whatever its role:
+ * resolve() answers all deny for it, so every door that asks this class is closed to it (the
+ * page and its REST routes, charts.run and its word lists, charts.records, charts.prospect,
+ * invoice cards, saved charts), and one that nobody remembered is closed by default. Its one
+ * door is ZCH_Agg: totals only, at the platform's "aggregate" level, off until an administrator
+ * opens it. That door reads the role's own settings through by_role(): Open Charts, Ask
+ * questions, and for money both Money figures and Whole-company figures (its figures are the
+ * whole company's, and the profile screen says so).
  *
  * @package Zorderz\Charts
  */
@@ -153,12 +162,48 @@ class ZCH_Access {
 		return $u && in_array( 'zdz_general', (array) $u->roles, true );
 	}
 
-	/** Resolve every key to 'allow' or 'deny' for a user. */
+	/**
+	 * Is this an account in Privacy View? The platform says (ZDZ_Privacy_View::is_on()). When it cannot say, or fails,
+	 * the account's own mark decides or the answer is yes: never a quiet no.
+	 */
+	public static function privacy_view( $uid ): bool {
+		$uid = (int) $uid;
+		if ( $uid <= 0 ) {
+			return false;
+		}
+		if ( class_exists( 'ZDZ_Privacy_View' ) && method_exists( 'ZDZ_Privacy_View', 'is_on' ) ) {
+			try {
+				return (bool) ZDZ_Privacy_View::is_on( $uid );
+			} catch ( \Throwable $e ) {
+				return true;
+			}
+		}
+		return function_exists( 'get_user_meta' ) && '1' === (string) get_user_meta( $uid, 'zdz_privacy_view', true );
+	}
+
+	/** Resolve every key to 'allow' or 'deny' for a user: all deny for an account in Privacy View (see the top). */
 	public static function resolve( $uid ) {
 		$uid = (int) $uid;
 		if ( isset( self::$cache[ $uid ] ) ) {
 			return self::$cache[ $uid ];
 		}
+		if ( self::privacy_view( $uid ) ) {
+			self::$cache[ $uid ] = array_fill_keys( self::KEYS, 'deny' );
+			return self::$cache[ $uid ];
+		}
+		$out = self::by_role( $uid );
+		if ( $uid && get_userdata( $uid ) ) {      // somebody who does not exist is not remembered.
+			self::$cache[ $uid ] = $out;
+		}
+		return $out;
+	}
+
+	/**
+	 * What the role and the per-person settings say, Privacy View aside: resolve()'s answer for everyone else, and what
+	 * the totals door (ZCH_Agg) reads for an account in Privacy View. Not remembered here.
+	 */
+	public static function by_role( $uid ) {
+		$uid  = (int) $uid;
 		$deny = array_fill_keys( self::KEYS, 'deny' );
 		$user = $uid ? get_userdata( $uid ) : false;
 		if ( ! $user ) {
@@ -166,7 +211,6 @@ class ZCH_Access {
 		}
 		$role = self::governing_role( $user );
 		if ( null === $role || 'zdz_general' === $role || self::is_kiosk( $uid ) ) {   // an unknown role, or the shared device.
-			self::$cache[ $uid ] = $deny;
 			return $deny;
 		}
 		$defs     = self::role_defaults();
@@ -186,11 +230,7 @@ class ZCH_Access {
 			$out[ $k ] = 'allow' === $v ? 'allow' : 'deny';
 		}
 		// Everything hangs off charts_access.
-		if ( 'allow' !== $out['charts_access'] ) {
-			$out = $deny;
-		}
-		self::$cache[ $uid ] = $out;
-		return $out;
+		return 'allow' === $out['charts_access'] ? $out : $deny;
 	}
 
 	public static function can( $uid, $key ) {
@@ -318,15 +358,21 @@ class ZCH_Access {
 	/**
 	 * The Charts tile for each person Charts allows, through the platform's ADD-only per-person grant
 	 * (zdz_extra_allowed_apps). The platform checks Safe Mode and the person's denied apps before it, so neither can
-	 * be overridden here, and the shared device never holds Charts (allowed() refuses it).
+	 * be overridden here, and the shared device never holds Charts (allowed() refuses it). An account in Privacy View
+	 * gets the tile only while its own door is open (the tile then holds the totals card and nothing else).
 	 */
 	public static function extra_allowed( $apps, $user_id = 0 ) {
 		$apps = is_array( $apps ) ? $apps : array();
 		$uid  = (int) $user_id;
-		if ( $uid > 0 && ! in_array( ZCH_APP_ID, $apps, true ) && self::allowed( $uid ) ) {
+		if ( $uid > 0 && ! in_array( ZCH_APP_ID, $apps, true ) && ( self::allowed( $uid ) || self::totals_open( $uid ) ) ) {
 			$apps[] = ZCH_APP_ID;
 		}
 		return $apps;
+	}
+
+	/** Is the totals door open to this account in Privacy View? No for everyone else, who has Charts itself. */
+	public static function totals_open( $uid ): bool {
+		return class_exists( 'ZCH_Agg' ) && self::privacy_view( $uid ) && ZCH_Agg::pv_open( (int) $uid );
 	}
 
 	/** May this user open Charts at all (menu, shortcode, REST permission)? */
@@ -335,8 +381,16 @@ class ZCH_Access {
 		if ( ! $uid || ! self::can( $uid, 'charts_access' ) ) {
 			return false;
 		}
-		// A two-factor plugin returns false here for a person who has not set it up.
-		return (bool) apply_filters( 'zch_user_has_2fa', true, $uid );
+		return self::second_factor( $uid );
+	}
+
+	/**
+	 * Has this person set up a second factor? A two-factor plugin answers false on zch_user_has_2fa for somebody who has
+	 * not; the platform's own sign-in check answers on zdz_charts_user_has_2fa. A no from either stands: neither filter
+	 * can take back the other's.
+	 */
+	public static function second_factor( $uid ): bool {
+		return (bool) apply_filters( 'zch_user_has_2fa', true, (int) $uid ) && (bool) apply_filters( 'zdz_charts_user_has_2fa', true, (int) $uid );
 	}
 
 	/* ── The user screen ─────────────────────────────────────────────────── */
@@ -354,12 +408,12 @@ class ZCH_Access {
 			'charts_ask'        => __( 'Ask questions', 'zorderz' ),
 			'charts_company'    => __( 'Whole-company figures (otherwise only their own jobs)', 'zorderz' ),
 			'charts_by_person'  => __( 'Figures for other salespeople', 'zorderz' ),
-			'charts_money'      => __( 'Dollar figures', 'zorderz' ),
+			'charts_money'      => __( 'Money figures', 'zorderz' ),
 			'charts_line_items' => __( 'Individual line items', 'zorderz' ),
 			'charts_admin'      => __( 'Data status and import log', 'zorderz' ),
 			'charts_accounts'   => __( 'Named business accounts (charts by account name)', 'zorderz' ),
 			'charts_invoices'   => __( 'Invoice cards (owner and admins: every job; others: their own jobs only). Off when "Individual line items" is set to Deny here.', 'zorderz' ),
-			'charts_compare'    => __( 'Comparisons across salespeople as job counts (never dollars), for someone without whole-company figures. Follows the "Others\' data" permission unless set here.', 'zorderz' ),
+			'charts_compare'    => __( 'Comparisons across salespeople as job counts (never money), for someone without whole-company figures. Follows the "Others\' data" permission unless set here.', 'zorderz' ),
 		);
 	}
 
@@ -373,11 +427,15 @@ class ZCH_Access {
 		if ( ! is_array( $over ) ) {
 			$over = array();
 		}
-		$eff = self::resolve( $user->ID );
+		$pv  = self::privacy_view( $user->ID );
+		$eff = $pv ? self::by_role( $user->ID ) : self::resolve( $user->ID );
 		echo '<h2>' . esc_html__( 'Charts access', 'zorderz' ) . '</h2><table class="form-table" role="presentation">';
 		if ( 'zdz_general' === self::governing_role( $user ) || self::is_kiosk( $user->ID ) ) {
 			echo '<tr><td colspan="2">' . esc_html__( 'The shared device never has Charts access.', 'zorderz' ) . '</td></tr></table>';
 			return;
+		}
+		if ( $pv ) {
+			echo '<tr><td colspan="2">' . esc_html__( 'This account is in Privacy View. It gets nothing from Charts but totals of groups of 5 or more customers, and those only while "Privacy View account: totals" is on in Charts → Settings, the account is at Aggregate figures (Zorderz → Privacy View), and its session has passed its passkey. Of the settings below, only Open Charts, Ask questions, Money figures, and Whole-company figures apply to it. It gets money only with both of the last two allowed, because the figures it sees are the whole company\'s.', 'zorderz' ) . '</td></tr>';
 		}
 		wp_nonce_field( 'zch_perm_' . $user->ID, 'zch_perm_nonce' );
 		foreach ( self::labels() as $k => $label ) {
@@ -397,6 +455,11 @@ class ZCH_Access {
 
 	public static function save_profile( $uid ) {
 		if ( ! current_user_can( 'manage_options' ) || ! isset( $_POST['zch_perm'] ) ) {
+			return;
+		}
+		// An account in Privacy View changes nobody's Charts settings, its own least of all. The platform refuses it this
+		// form first; this is Charts' own lock.
+		if ( self::privacy_view( get_current_user_id() ) ) {
 			return;
 		}
 		check_admin_referer( 'zch_perm_' . $uid, 'zch_perm_nonce' );

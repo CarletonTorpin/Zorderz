@@ -16,8 +16,7 @@
  *     otherwise a folder beside the WordPress install when that is outside the web root and the host lets the site
  *     write there; otherwise a folder under uploads with an unguessable name. The choice is remembered (option
  *     zcam_video_tmp_root) so every request and the clean-up find the same place. The root gets deny-all rules
- *     (.htaccess, which also covers every folder below it) and an empty index.php. A clip that began under the earlier fixed uploads/zcam-video-tmp folder
- *     finishes there.
+ *     (.htaccess, which also covers every folder below it) and an empty index.php.
  *   - Clean-up (purge(), hourly on the zcam_video_tmp_purge event): a clip none of whose parts has been written for
  *     TTL seconds (24 hours) is abandoned; its folder is removed. Finalize removes a finished clip's parts itself.
  *
@@ -37,7 +36,6 @@ final class ZCAM_Video_Store {
 	const PURGE_BUDGET = 500;          // clip folders looked at per clean-up run
 	const CRON_HOOK    = 'zcam_video_tmp_purge';
 	const ROOT_OPTION  = 'zcam_video_tmp_root';
-	const LEGACY_DIR   = 'zcam-video-tmp';
 
 	public static function boot(): void {
 		add_action( self::CRON_HOOK, array( __CLASS__, 'purge' ) );
@@ -115,7 +113,7 @@ final class ZCAM_Video_Store {
 	/**
 	 * What a person has waiting, read from their folders: { bytes, open, captures[] }.
 	 *
-	 * @param string[] $user_dirs this person's folder under each root
+	 * @param string[] $user_dirs this person's folders (user_dirs())
 	 */
 	public static function usage( array $user_dirs ): array {
 		$bytes    = 0;
@@ -200,39 +198,23 @@ final class ZCAM_Video_Store {
 		return $dir;
 	}
 
-	/** The fixed folder earlier versions used; read for clips that began there, and cleaned up. */
-	public static function legacy_root(): string {
-		$up = wp_get_upload_dir();
-		return '' !== (string) ( $up['basedir'] ?? '' ) ? rtrim( (string) $up['basedir'], '/\\' ) . '/' . self::LEGACY_DIR : '';
-	}
-
 	/** A short name derived from the site's own salt, so the folder under uploads cannot be guessed. */
 	public static function tag(): string {
 		$seed = ( defined( 'AUTH_SALT' ) ? AUTH_SALT : '' ) . ( defined( 'ABSPATH' ) ? ABSPATH : '' ) . 'zcam-video-tmp';
 		return substr( hash( 'sha256', $seed ), 0, 16 );
 	}
 
-	/** This person's folder under each root that may hold their parts. */
+	/** This person's folder, in a list (none when there is no place to keep parts). */
 	public static function user_dirs( int $user_id ): array {
-		$out = array();
-		foreach ( array( self::root(), self::legacy_root() ) as $r ) {
-			if ( '' !== $r ) {
-				$out[] = $r . '/' . $user_id;
-			}
-		}
-		return array_values( array_unique( $out ) );
+		$root = self::root();
+		return '' !== $root ? array( $root . '/' . $user_id ) : array();
 	}
 
-	/** A clip's folder ('' for a bad id). A clip that began in the earlier folder stays there until it is finished. */
+	/** A clip's folder ('' for a bad id). */
 	public static function parts_dir( int $user_id, string $capture_uid, bool $create = false ): string {
 		$safe = (string) preg_replace( '/[^A-Za-z0-9\-]/', '', $capture_uid );
 		if ( '' === $safe || $user_id <= 0 ) {
 			return '';
-		}
-		$legacy = self::legacy_root();
-		if ( '' !== $legacy && is_dir( $legacy . '/' . $user_id . '/' . $safe ) ) {
-			self::guard( $legacy );
-			return $legacy . '/' . $user_id . '/' . $safe;
 		}
 		$root = self::root();
 		if ( '' === $root ) {
@@ -261,14 +243,14 @@ final class ZCAM_Video_Store {
 
 	/* ── clean-up ─────────────────────────────────────────────────────────── */
 
-	/** The hourly run: every root, abandoned clips removed. Returns how many clip folders went. */
+	/** The hourly run: abandoned clips removed. Returns how many clip folders went. */
 	public static function purge( $now = null ): int {
-		$now  = is_int( $now ) ? $now : time();
-		$gone = 0;
-		foreach ( array_unique( array_filter( array( self::root(), self::legacy_root() ) ) ) as $r ) {
-			$gone += self::purge_root( $r, $now, self::TTL, self::PURGE_BUDGET );
-			self::guard( $r );
+		$root = self::root();
+		if ( '' === $root ) {
+			return 0;
 		}
+		$gone = self::purge_root( $root, is_int( $now ) ? $now : time(), self::TTL, self::PURGE_BUDGET );
+		self::guard( $root );
 		return $gone;
 	}
 

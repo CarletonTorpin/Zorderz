@@ -3,23 +3,12 @@
  * Zorderz — Business Profile
  *
  * The single place a Zorderz install describes the business it serves: names,
- * contact details, brand palette, senders, locale. Out of the box every value
- * is neutral or derived from WordPress itself, so a fresh install is genuinely
- * a blank slate. A business fills this in — by hand, by importing an Identity
- * Pack, or eventually by letting an Ai read its connected systems and propose
- * the answers.
+ * contact details, brand palette, senders, locale. A business fills it in by hand
+ * or with an Identity Pack; a value nobody set comes from WordPress (the site's
+ * name, the administrator's email, the time zone) or is a plain default.
  *
- * WHY THIS EXISTS
- * Before this class, the company's identity was ~150 hardcoded strings spread
- * across the theme and every plugin: a name in a page title, a colour in a
- * stylesheet, an address in an email footer, a phone number in a placeholder.
- * Removing them without somewhere to put them would only have produced a
- * nameless app. This is that somewhere.
- *
- * THE LAYER RULE
- * Core reads from this profile. Core never contains a company's values. If you
- * find yourself typing a business's name, colour, phone number or address into
- * a PHP file, it belongs here instead.
+ * Every page, email, and document that names the business reads it here, so a
+ * name, a colour, a phone number, or an address is never typed into a PHP file.
  *
  * USAGE
  *   ZDZ_Business_Profile::get( 'identity.trading_name' )      // one value
@@ -30,12 +19,12 @@
  *   ZDZ_Business_Profile::set( [ 'identity' => [ ... ] ] )    // merge + save
  *
  * @package Zorderz
- * @since   1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once __DIR__ . '/class-zdz-money-text.php';   // the amounts that stand in a line of words
 
 class ZDZ_Business_Profile {
 
@@ -45,12 +34,9 @@ class ZDZ_Business_Profile {
 	private static $resolved = null;
 
 	/**
-	 * Neutral defaults — the blank slate.
-	 *
-	 * Anything that can reasonably come from WordPress does (site name, admin
-	 * email, timezone), so a fresh install is coherent rather than empty. The
-	 * brand ramp ships with the platform's default palette; a business overrides
-	 * it wholesale, which is what re-skins the entire app (see css_variables()).
+	 * The defaults. What can come from WordPress does (site name, admin email,
+	 * time zone). The brand ramp is the platform's own palette; a business's own
+	 * replaces it and recolours the whole app (see css_variables()).
 	 */
 	public static function defaults() {
 		return [
@@ -59,9 +45,10 @@ class ZDZ_Business_Profile {
 				'trading_name'  => '',                        // falls back to site name
 				'short_name'    => '',                        // falls back to trading name
 				'former_names'  => [],                        // shown as "formerly …" where relevant
-				'industry'      => '',                        // e.g. "field service"
+				'industry'      => '',                        // e.g. "furniture repair"
 				'tagline'       => '',                        // falls back to site tagline
 				'license'       => '',                        // e.g. a contractor licence line
+				'registrations' => [],                        // [ { label, number, on_paper } ]: ZDZ_Business_Profile_Paper
 				'founded'       => '',
 				/*
 				 * A short internal token for the business — the thing that appears on
@@ -88,14 +75,19 @@ class ZDZ_Business_Profile {
 			'web' => [
 				'app_domain'       => '',                     // falls back to this site's host
 				'marketing_domain' => '',
+				'public_pages'     => '',                     // "yes": visitors may read this site's published pages (ZDZ_Visitor_Door)
 				'review_google'    => '',
 				'review_page'      => '',
 				'asset_cdn_host'   => '',                     // optional; unset ⇒ local URLs
 			],
+			// What the business charges tax at: ZDZ_Business_Profile_Paper::rates(). No rates: nothing is worked out.
+			'tax' => [
+				'rates'          => [],                       // [ { name, percent, usual } ]
+				'prices_include' => '',                       // "yes": the prices have the tax inside
+			],
 			/*
 			 * Sending identities, by purpose. Any purpose left blank inherits
-			 * 'default'; 'default' itself falls back to WordPress, so no app names
-			 * a sender of its own.
+			 * 'default', and 'default' itself falls back to WordPress.
 			 */
 			'senders' => [
 				'default'   => [ 'name' => '', 'email' => '' ],
@@ -110,13 +102,9 @@ class ZDZ_Business_Profile {
 				 * these eleven values through the --sys-* layer, so replacing the
 				 * ramp re-skins the whole interface in all four theme modes.
 				 *
-				 * NOTE for v1.1: these defaults are the palette the platform was
-				 * built and contrast-tested against. They are deliberately left
-				 * as the default rather than swapped for something more neutral,
-				 * because the four-mode WCAG tint-pair contract is tuned to these
-				 * values and re-deriving it needs verification in a real browser.
-				 * Overriding the ramp works today; changing the shipped default
-				 * is a v1.1 task with a contrast pass attached.
+				 * The contrast of every pair of colours in the four modes was
+				 * checked against these values; change one here only with a
+				 * new check.
 				 */
 				'ramp' => [
 					'50'  => '#F5F6FE', '100' => '#EAEDFE', '200' => '#D3DAFF',
@@ -155,7 +143,7 @@ class ZDZ_Business_Profile {
 				 * That inversion trips everyone up, so nothing in this class asks
 				 * callers to think about it: logo() takes the BACKGROUND you are
 				 * drawing on and picks the ink itself. Most brands need both,
-				 * because a navy wordmark disappears on a navy topbar.
+				 * because a dark wordmark disappears on a dark bar.
 				 *
 				 * Supplying only one of anything is fine. logo() falls back in a
 				 * declared order and tells the caller what it actually got, so a
@@ -189,6 +177,11 @@ class ZDZ_Business_Profile {
 				'region_label'   => '',                       // "State", "County", "Province", "Region"
 				'time_format'    => '',                       // a PHP time format: "g:i a" or "H:i"
 				'number_format'  => '',                       // "1,234.56", "1.234,56", "1 234,56" or "1'234.56"
+				'paper_size'     => '',                       // "letter" or "a4": ZDZ_Business_Profile_Paper::size()
+			],
+			// Estimates and invoices.
+			'documents' => [
+				'payment_methods' => [],                      // [ "Check", "Card" ]: the ways to pay named at the top of the paper
 			],
 			'people' => [
 				// e.g. "{first}@example.com" — used to suggest, never to assume.
@@ -197,10 +190,11 @@ class ZDZ_Business_Profile {
 			'legal' => [
 				/*
 				 * The legal pack customer agreements follow (the agreements app's packs/<id>/). A pack is public
-				 * law, not identity: the United States' national standard is the neutral default, and the job
-				 * address's state adds its own layer. '' or "none" means no agreements are made.
+				 * law, not identity. Blank follows the business's country (agreement_pack_for()): the United
+				 * States' national standard there, and the job address's state adds its own layer; "none", which
+				 * makes no agreements, in a country no pack here is the law of. A choice made always wins.
 				 */
-				'agreement_pack' => 'us-federal',
+				'agreement_pack' => '',
 			],
 			'_meta' => [
 				'source'     => 'defaults',
@@ -269,6 +263,9 @@ class ZDZ_Business_Profile {
 		if ( $unset( 'number_format' ) || ! isset( self::NUMBER_FORMATS[ $profile['locale']['number_format'] ] ) ) {
 			$profile['locale']['number_format'] = self::number_format_for( self::language_for_country( $lang, $cc ) );
 		}
+		if ( '' === trim( (string) $profile['legal']['agreement_pack'] ) ) {
+			$profile['legal']['agreement_pack'] = self::agreement_pack_for( '' === trim( (string) ( $profile['contact']['address']['country'] ?? '' ) ) ? '' : $cc );
+		}
 		if ( '' === $profile['brand']['pwa']['name'] )     $profile['brand']['pwa']['name']       = $profile['identity']['trading_name'];
 		if ( '' === $profile['brand']['pwa']['short_name'] ) $profile['brand']['pwa']['short_name'] = $profile['identity']['short_name'];
 		if ( '' === $profile['brand']['pwa']['theme_color'] ) $profile['brand']['pwa']['theme_color'] = $profile['brand']['ramp']['600'];
@@ -298,13 +295,71 @@ class ZDZ_Business_Profile {
 		return '' !== $s ? $s : '$';
 	}
 
+	/** The currencies that have not two digits after the decimal mark (ISO 4217). */
+	const CURRENCY_DIGITS = [
+		'BIF' => 0, 'CLP' => 0, 'DJF' => 0, 'GNF' => 0, 'ISK' => 0, 'JPY' => 0, 'KMF' => 0, 'KRW' => 0, 'PYG' => 0,
+		'RWF' => 0, 'UGX' => 0, 'UYI' => 0, 'VND' => 0, 'VUV' => 0, 'XAF' => 0, 'XOF' => 0, 'XPF' => 0,
+		'BHD' => 3, 'IQD' => 3, 'JOD' => 3, 'KWD' => 3, 'LYD' => 3, 'OMR' => 3, 'TND' => 3,
+	];
+
+	/**
+	 * How many digits a currency has after the decimal mark: 2, 0 ("JPY", "KRW") or 3 ("KWD"). '' asks for the business's
+	 * own currency. Filter: zdz_currency_minor_digits ( $digits, $code ).
+	 */
+	public static function minor_digits( $code = '' ) {
+		$code   = strtoupper( trim( (string) $code ) );
+		$code   = '' !== $code ? $code : strtoupper( trim( (string) self::get( 'locale.currency', 'USD' ) ) );
+		$digits = self::CURRENCY_DIGITS[ $code ] ?? 2;
+		return function_exists( 'apply_filters' ) ? max( 0, min( 4, (int) apply_filters( 'zdz_currency_minor_digits', $digits, $code ) ) ) : $digits;
+	}
+
+	/**
+	 * How many of a currency's units do what one US dollar does, to the nearest power of ten: for a bound that is there to
+	 * catch a slip of the keyboard. A price of 100,000 dollars and one of 10,000,000 yen are the same slip.
+	 */
+	const CURRENCY_SCALE = [
+		10    => [ 'SEK', 'NOK', 'DKK', 'CZK', 'MXN', 'ZAR', 'THB', 'TRY', 'TWD', 'HKD', 'CNY', 'UAH', 'MDL', 'EGP', 'MAD', 'NIO', 'UYU', 'HNL', 'GTQ', 'BOB', 'NAD', 'MUR', 'DOP', 'ZMW', 'MOP' ],
+		100   => [ 'JPY', 'INR', 'PHP', 'RUB', 'HUF', 'ISK', 'KES', 'PKR', 'LKR', 'BDT', 'NPR', 'RSD', 'ALL', 'AMD', 'DZD', 'JMD', 'DJF', 'MKD', 'XPF', 'VUV', 'AFN', 'ETB', 'GMD' ],
+		1000  => [ 'KRW', 'CLP', 'NGN', 'COP', 'ARS', 'CRC', 'KZT', 'TZS', 'XAF', 'XOF', 'KMF', 'IQD', 'RWF', 'MNT', 'MMK', 'YER', 'MWK', 'BIF', 'AOA' ],
+		10000 => [ 'VND', 'IDR', 'LAK', 'UZS', 'GNF', 'PYG', 'UGX', 'KHR', 'MGA', 'IRR', 'LBP', 'SLL' ],
+	];
+
+	/** That number for a currency ('' = the business's own): 1, 10, 100, 1,000 or 10,000. Filter: zdz_currency_scale ( $scale, $code ). */
+	public static function money_scale( $code = '' ) {
+		$code  = strtoupper( trim( (string) $code ) );
+		$code  = '' !== $code ? $code : strtoupper( trim( (string) self::get( 'locale.currency', 'USD' ) ) );
+		$scale = 1;
+		foreach ( self::CURRENCY_SCALE as $n => $codes ) {
+			$scale = in_array( $code, $codes, true ) ? $n : $scale;
+		}
+		return function_exists( 'apply_filters' ) ? max( 1, (int) apply_filters( 'zdz_currency_scale', $scale, $code ) ) : $scale;
+	}
+
+	/** An amount rounded as the business's currency is paid: to the cent, or to the whole unit where there are none. */
+	public static function round_money( $amount ) {
+		return round( (float) $amount, 0 === self::minor_digits() ? 0 : 2 );
+	}
+
 	/**
 	 * A sum in the business's money: money(1080) "$1,080.00", money(-175, 0) "-$175". $minus is the sign written
-	 * before a negative sum ("-", or U+2212 as some paperwork prints it).
+	 * before a negative sum ("-", or U+2212 as some paperwork prints it). A currency without cents is written without
+	 * them, whether two places were asked for or none was said ("¥1,080"); more than two are a unit price's, and stay.
 	 */
-	public static function money( $amount, $places = 2, $minus = '-' ) {
+	public static function money( $amount, $places = null, $minus = '-' ) {
 		$v = (float) $amount;
-		return ( $v < 0 ? $minus : '' ) . self::sign() . self::number( abs( $v ), (int) $places );
+		return ( $v < 0 ? $minus : '' ) . self::sign() . self::number( abs( $v ), self::money_places( $places ) );
+	}
+
+	/** How an amount is written, for the script of a page that stands without the kit: { sign, point, group, places }. */
+	public static function money_marks() {
+		$marks = self::NUMBER_FORMATS[ self::number_pattern() ];
+		return [ 'sign' => self::sign(), 'point' => $marks[0], 'group' => $marks[1], 'places' => self::money_places() ];
+	}
+
+	/** The decimals an amount is written with: $places (null: two), none of the first two in a currency without cents. */
+	public static function money_places( $places = null ) {
+		$p = null === $places ? 2 : max( 0, (int) $places );
+		return $p <= 2 && 0 === self::minor_digits() ? 0 : $p;
 	}
 
 	/**
@@ -371,9 +426,129 @@ class ZDZ_Business_Profile {
 			: 'en-US';
 	}
 
+	// ─────────────────────────────────────────────── what a value may be
+
+	/**
+	 * Why a value cannot be kept at a path, in words; '' when it can, or when it is empty. Asked by the form and for an
+	 * Identity Pack alike.
+	 *
+	 * @param string $path A dot path of the profile, "contact.email".
+	 * @param mixed  $raw  What was typed, or what the pack says.
+	 */
+	public static function refusal( $path, $raw ) {
+		if ( is_array( $raw ) ) {
+			return in_array( $path, [ 'identity.former_names', 'identity.registrations', 'tax.rates' ], true ) ? '' : __( 'One value belongs here, not a list.', 'zorderz' );
+		}
+		$v = is_scalar( $raw ) ? trim( (string) $raw ) : '';
+		if ( '' === $v ) {
+			return '';
+		}
+		$is_not = static function ( $say ) use ( $v ) { return sprintf( $say, '"' . ( function_exists( 'mb_substr' ) ? mb_substr( $v, 0, 80 ) : substr( $v, 0, 80 ) ) . '"' ); };
+		if ( ( 'contact.email' === $path || preg_match( '/^senders\.\w+\.email$/', $path ) ) && ( ! is_email( $v ) || ! ZDZ_Mail_Address::ok( $v ) ) ) {
+			/* translators: %s: what was typed. */
+			return $is_not( __( '%s is not an email address.', 'zorderz' ) );
+		}
+		if ( ( in_array( $path, [ 'web.review_google', 'web.review_page' ], true ) || str_starts_with( $path, 'brand.logo.' ) )
+			&& ! preg_match( '#^(?:https?://)?(?:[^\s/.]+\.[^\s/]+|localhost|\[[0-9a-f:]+\])(?::\d+)?(?:[/?\#]\S*)?$|^/[^\s/]\S*$#i', $v ) ) {
+			/* translators: %s: what was typed. */
+			return $is_not( __( '%s is not a web address.', 'zorderz' ) );
+		}
+		if ( ( preg_match( '/^brand\.(?:ramp|categories)\./', $path ) || in_array( $path, [ 'brand.pwa.theme_color', 'brand.pwa.background_color' ], true ) ) && ! preg_match( '/^#([A-Fa-f0-9]{3}){1,2}$/', $v ) ) {
+			/* translators: %s: what was typed. */
+			return $is_not( __( '%s is not a color. Write one like #0F766E.', 'zorderz' ) );
+		}
+		switch ( $path ) {
+			case 'locale.timezone':
+				/* translators: %s: what was typed. */
+				return '' === self::known_timezone( $v ) ? $is_not( __( '%s is not a time zone. Type one like Europe/Berlin.', 'zorderz' ) ) : '';
+			case 'locale.currency':
+				/* translators: %s: what was typed. */
+				return ! preg_match( '/^[A-Za-z]{3}$/', $v ) ? $is_not( __( '%s is not a currency code. Type three letters, such as EUR.', 'zorderz' ) ) : '';
+			case 'locale.date_format':
+				/* translators: %s: what was typed. */
+				return ! ( preg_match( '/[dj]/', $v ) && preg_match( '/[mnMF]/', $v ) && preg_match( '/[yY]/', $v ) ) ? $is_not( __( '%s is not a date format with a day, a month, and a year. Type one like j/n/Y.', 'zorderz' ) ) : '';
+			case 'locale.locale':
+				/* translators: %s: what was typed. */
+				return ! preg_match( '/^[A-Za-z]{2,3}(?:[_-][A-Za-z0-9]+)*$/', $v ) ? $is_not( __( '%s is not a language code. Type one like en_GB.', 'zorderz' ) ) : '';
+			case 'locale.units':
+				/* translators: %s: what was typed. */
+				return ! in_array( $v, [ 'us', 'metric' ], true ) ? $is_not( __( '%s is not a system of units: us or metric.', 'zorderz' ) ) : '';
+			case 'locale.paper_size':
+				/* translators: %s: what was typed. */
+				return ! in_array( $v, [ 'letter', 'a4' ], true ) ? $is_not( __( '%s is not a paper size: letter or a4.', 'zorderz' ) ) : '';
+			case 'tax.rates':
+				return __( 'A list of { name, percent, usual }.', 'zorderz' );
+			case 'tax.prices_include':
+				if ( ! in_array( strtolower( $v ), [ '1', 'yes', 'true', 'on', 'no', 'false', 'off', '0' ], true ) ) {
+					/* translators: %s: what was typed. */
+					return $is_not( __( '%s is not an answer to whether your prices have the tax inside: yes or no.', 'zorderz' ) );
+				}
+				/**
+				 * Why this business's prices cannot have the tax inside just now, in words; '' when they can.
+				 *
+				 * @param string $why ''.
+				 */
+				return in_array( strtolower( $v ), [ '1', 'yes', 'true', 'on' ], true ) ? (string) apply_filters( 'zdz_prices_include_refusal', '' ) : '';
+			case 'web.public_pages':
+				/* translators: %s: what was typed. */
+				return ! in_array( strtolower( $v ), [ '1', 'yes', 'true', 'on', 'no', 'false', 'off', '0' ], true ) ? $is_not( __( '%s is not an answer to whether visitors may read your pages: yes or no.', 'zorderz' ) ) : '';
+			case 'locale.number_format':
+				/* translators: %s: what was typed. */
+				return ! isset( self::NUMBER_FORMATS[ $v ] ) ? $is_not( __( '%s is not a way to write numbers.', 'zorderz' ) ) . ' ' . implode( '   ', array_keys( self::NUMBER_FORMATS ) ) : '';
+			case 'locale.time_format':
+				/* translators: %s: what was typed. */
+				return ! preg_match( '/^[gGhH]:i(?: ?[aA])?$/', $v ) ? $is_not( __( '%s is not a time format. Write g:i a or H:i.', 'zorderz' ) ) : '';
+		}
+		return '';
+	}
+
+	// ─────────────────────────────────────────────── the clock
+
+	/** A time zone as PHP writes it ("europe/berlin" → "Europe/Berlin"), or an offset ("+05:30"); '' for any other text. Pure. */
+	public static function known_timezone( $typed ) {
+		$t = str_replace( ' ', '_', trim( (string) $typed ) );
+		if ( preg_match( '/^[+-](?:0\d|1[0-4]):(?:00|30|45)$/', $t ) ) {
+			return $t;
+		}
+		foreach ( timezone_identifiers_list( DateTimeZone::ALL_WITH_BC ) as $z ) {
+			if ( 0 === strcasecmp( $z, $t ) ) {
+				return $z;
+			}
+		}
+		return '';
+	}
+
+	/** Does WordPress go by the business's time zone? True as well when the business named none, or one that is none. */
+	public static function same_clock() {
+		$own = self::known_timezone( (string) self::get( 'locale.timezone', '' ) );
+		if ( '' === $own || ! function_exists( 'wp_timezone_string' ) ) {
+			return true;
+		}
+		$site = (string) wp_timezone_string();
+		return $site === $own || ( in_array( $own, [ 'UTC', '+00:00' ], true ) && in_array( $site, [ 'UTC', '+00:00' ], true ) );
+	}
+
+	/**
+	 * Give WordPress the business's time zone, so that every app has the same day and hour. For the moment a person sets
+	 * it (the Business Profile screen, an Identity Pack). True when WordPress's setting changed.
+	 */
+	public static function share_timezone( $zone ) {
+		$zone = self::known_timezone( $zone );
+		if ( '' === $zone || ! function_exists( 'wp_timezone_string' ) || $zone === (string) wp_timezone_string() ) {
+			return false;
+		}
+		if ( preg_match( '/^([+-])(\d\d):(\d\d)$/', $zone, $m ) ) {
+			update_option( 'timezone_string', '' );
+			update_option( 'gmt_offset', ( '-' === $m[1] ? -1 : 1 ) * ( (int) $m[2] + (int) $m[3] / 60 ) );
+		} else {
+			update_option( 'timezone_string', $zone );
+		}
+		return true;
+	}
+
 	// ─────────────────────────────────────────────── country, units, labels, numbers and textual dates
 
-	/** Country names a business is likely to write in its address, by their two-letter codes. */
+	/** Other ways a country is written in an address. Every country's own names stand in inc/data/countries.php. */
 	const COUNTRY_NAMES = [
 		'UNITED STATES' => 'US', 'UNITED STATES OF AMERICA' => 'US', 'USA' => 'US', 'U.S.' => 'US', 'U.S.A.' => 'US',
 		'AMERICA' => 'US', 'UNITED KINGDOM' => 'GB', 'UK' => 'GB', 'U.K.' => 'GB', 'GREAT BRITAIN' => 'GB',
@@ -387,22 +562,52 @@ class ZDZ_Business_Profile {
 		'NIGERIA' => 'NG', 'KENYA' => 'KE', 'MALAYSIA' => 'MY', 'PUERTO RICO' => 'PR', 'LIBERIA' => 'LR', 'MYANMAR' => 'MM',
 	];
 
+	/** Every country: code => [ currency, names in capitals parted by | ] (inc/data/countries.php). */
+	private static function countries(): array {
+		static $all = null;
+		if ( null === $all ) {
+			$all = (array) require __DIR__ . '/data/countries.php';
+		}
+		return $all;
+	}
+
 	/**
-	 * The two-letter country the locale follows: the address's country (a name from COUNTRY_NAMES or a two-letter
-	 * code), else the language's region ("en_GB" → GB), else US. Pure.
+	 * The two-letter country the locale follows: the address's country (see known_country()), else the language's
+	 * region ("en_GB" → GB), else US. Pure.
 	 */
 	public static function country_code_from( $country, $language = '' ) {
-		$c = strtoupper( trim( preg_replace( '/\s+/', ' ', (string) $country ) ) );
+		$c = self::known_country( $country );
+		if ( '' !== $c ) {
+			return $c;
+		}
+		if ( preg_match( '/^[a-z]{2,3}[_-]([A-Za-z]{2})(?:[_-]|$)/', trim( (string) $language ), $m ) ) {
+			return strtoupper( $m[1] );
+		}
+		return 'US';
+	}
+
+	/**
+	 * The two-letter code of a country as an address names it: a two-letter code, or its name in English or in a language
+	 * spoken there, with its accents or without ("Mexico", "México", "Deutschland"); '' for any other text. Pure.
+	 */
+	public static function known_country( $country ) {
+		$c = str_replace( "\u{2019}", "'", trim( (string) preg_replace( '/\s+/u', ' ', (string) $country ) ) );
+		$c = function_exists( 'mb_strtoupper' ) ? mb_strtoupper( $c, 'UTF-8' ) : strtoupper( $c );
+		if ( '' === $c ) {
+			return '';
+		}
 		if ( isset( self::COUNTRY_NAMES[ $c ] ) ) {
 			return self::COUNTRY_NAMES[ $c ];
 		}
 		if ( preg_match( '/^[A-Z]{2}$/', $c ) ) {
 			return 'UK' === $c ? 'GB' : $c;
 		}
-		if ( preg_match( '/^[a-z]{2,3}[_-]([A-Za-z]{2})(?:[_-]|$)/', trim( (string) $language ), $m ) ) {
-			return strtoupper( $m[1] );
+		foreach ( self::countries() as $code => $row ) {
+			if ( in_array( $c, explode( '|', (string) $row[1] ), true ) ) {
+				return (string) $code;
+			}
 		}
-		return 'US';
+		return '';
 	}
 
 	/** The business's country, as a two-letter code (see country_code_from()). */
@@ -425,13 +630,27 @@ class ZDZ_Business_Profile {
 
 	/** The currency a country bills in, for a business that names none. Pure. */
 	public static function currency_for( $country ) {
-		$euro = [ 'AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK' ];
-		$own  = [ 'GB' => 'GBP', 'CA' => 'CAD', 'AU' => 'AUD', 'NZ' => 'NZD', 'IN' => 'INR', 'ZA' => 'ZAR', 'SG' => 'SGD',
-			'PH' => 'PHP', 'MX' => 'MXN', 'BR' => 'BRL', 'CH' => 'CHF', 'SE' => 'SEK', 'NO' => 'NOK', 'DK' => 'DKK',
-			'PL' => 'PLN', 'JP' => 'JPY', 'CN' => 'CNY', 'KR' => 'KRW', 'IL' => 'ILS', 'AE' => 'AED', 'NG' => 'NGN',
-			'KE' => 'KES', 'MY' => 'MYR', 'HK' => 'HKD' ];
-		$cc = strtoupper( (string) $country );
-		return in_array( $cc, $euro, true ) ? 'EUR' : ( $own[ $cc ] ?? 'USD' );
+		return (string) ( self::countries()[ strtoupper( trim( (string) $country ) ) ][0] ?? 'USD' );
+	}
+
+	/**
+	 * The country whose law a business in this country works under: itself, and the United States for its territories
+	 * and where no country is set. Pure.
+	 */
+	public static function law_country( $country ) {
+		$cc = strtoupper( trim( (string) $country ) );
+		return in_array( $cc, [ '', 'PR', 'VI', 'GU', 'AS', 'MP' ], true ) ? 'US' : $cc;
+	}
+
+	/** The legal pack agreements follow while nobody has chosen one: the national standard of the United States there, else none. Pure. */
+	public static function agreement_pack_for( $country ) {
+		return 'US' === self::law_country( $country ) ? 'us-federal' : 'none';
+	}
+
+	/** Has somebody chosen the legal pack (on this screen or by an Identity Pack)? */
+	public static function agreement_pack_chosen() {
+		$stored = get_option( self::OPTION, [] );
+		return is_array( $stored ) && '' !== trim( is_scalar( $stored['legal']['agreement_pack'] ?? null ) ? (string) $stored['legal']['agreement_pack'] : '' );
 	}
 
 	/** "us" where inches, °F and inches of rain are the custom (the United States and a few others), else "metric". Pure. */
@@ -513,6 +732,93 @@ class ZDZ_Business_Profile {
 		return number_format( (float) $value, max( 0, (int) $places ), $sep[0], $sep[1] );
 	}
 
+	/** The business's number format (Business Profile → Locale → Number format): one of the patterns of NUMBER_FORMATS. */
+	public static function number_pattern() {
+		$p = (string) self::get( 'locale.number_format', '1,234.56' );
+		return isset( self::NUMBER_FORMATS[ $p ] ) ? $p : '1,234.56';
+	}
+
+	/**
+	 * What a person typed as a number, in the form the code reads: digits and a decimal point. (The page's twin is
+	 * ZDZ.ui.readNumber(); one table of cases, tests/js/support/typed-numbers.json, holds both to these rules.)
+	 *
+	 *   "1,234.56"   The text comes back exactly as typed: every reader takes a decimal point already, by its own rules.
+	 *
+	 *   "1.234,56" and "1 234,56"   The plain number, or null when the text cannot be read in one way only:
+	 *                "1234,50", "1.234,50", "1 234,50" (any kind of space), "€ 1.234,50" and "1.234,50 €" are "1234.50";
+	 *                "12.50" is "12.50" and "12.5" is "12.5" (one or two last digits after a point are never thousands);
+	 *                "1.234" is "1234" (three are, in an amount); "1,234" is null (three digits after the comma are neither
+	 *                thousands nor cents), and so are two decimal marks, letters, and a money sign inside the figure.
+	 *
+	 *   "1'234.56"   As typed, without the apostrophes (' or ’) that stand between thousands; null when one stands elsewhere.
+	 *
+	 * What comes back still goes through the caller's own check: an empty box, a minus or a figure left unfinished ("12,")
+	 * is handed on for it to judge. An int or a float is no typed text, and is handed on as it is.
+	 *
+	 * @param mixed $typed   The text of the box.
+	 * @param int   $places  The most digits after the decimal mark.
+	 * @param bool  $grouped True for an amount: thousands marks and the money sign may stand in it. False for a quantity or
+	 *                       a measure, which takes neither ("1.234" is null, for it can be 1234 or 1.234; "1,234" is "1.234").
+	 * @return string|null
+	 */
+	public static function read_number( $typed, $places = 2, $grouped = true ) {
+		$text  = is_scalar( $typed ) ? (string) $typed : '';
+		$marks = self::NUMBER_FORMATS[ self::number_pattern() ];
+		if ( [ '.', ',' ] === $marks || is_int( $typed ) || is_float( $typed ) ) {
+			return $text;
+		}
+		$p     = max( 0, (int) $places );
+		$signs = array_unique( array_filter( [ (string) preg_replace( '/^\s+|\s+$/u', '', self::sign() ), '$' ], 'strlen' ) );
+		if ( '.' === $marks[0] ) {
+			if ( 1 !== preg_match( "/['\u{2019}]/u", $text ) ) {
+				return $text;
+			}
+			$s = (string) preg_replace( '/\s/u', '', str_replace( $signs, '', $text ) );
+			return $grouped && 1 === preg_match( "/^-?[1-9][0-9]{0,2}(?:['\u{2019}][0-9]{3}){1,4}(?:\\.[0-9]{0,$p})?\\z/u", $s ) ? str_replace( [ "'", "\u{2019}" ], '', $s ) : null;
+		}
+		if ( 1 !== preg_match( '//u', $text ) ) {
+			return null;   // no text at all: it is not UTF-8
+		}
+		$s = trim( (string) preg_replace( '/\s+/u', ' ', $text ), ' ' );
+		if ( $grouped ) {   // one money sign, before the figure or after it
+			$sign = implode( '|', array_map( static function ( $x ) { return preg_quote( $x, '/' ); }, $signs ) );
+			$s    = (string) preg_replace( "/^(-?) ?(?:$sign) ?(?=[-0-9.,])|(?<=[0-9.,]) ?(?:$sign)\\z/u", '$1', $s, 1 );
+		}
+		$few   = min( 2, $p );
+		$forms = [ "[0-9]{0,13}(?:,[0-9]{0,$p})?", "[0-9]{0,13}\\.[0-9]{0,$few}" ];
+		if ( $grouped ) {
+			$forms[] = "[1-9][0-9]{0,2}(?:\\.[0-9]{3}){1,4}(?:,[0-9]{0,$p})?";
+			$forms[] = "[1-9][0-9]{0,2}(?: [0-9]{3}){1,4}(?:,[0-9]{0,$p}|\\.[0-9]{0,$few})?";
+		}
+		if ( 1 !== preg_match( '/^-?(?:' . implode( '|', $forms ) . ')\z/', $s ) || ( $grouped && 1 === preg_match( '/,[0-9]{3}\z/', $s ) ) ) {
+			return null;
+		}
+		if ( false !== strpos( $s, ',' ) || 1 === preg_match( '/\.[0-9]{3}/', $s ) ) {
+			$s = strtr( $s, [ '.' => '', ',' => '.' ] );   // the points stand between thousands
+		}
+		return str_replace( ' ', '', $s );
+	}
+
+	/** A plain number ("1234.50") as this business types it: "1234,50" with a decimal comma. Any other text stays as it is. */
+	public static function typed_number( $plain ) {
+		$s = is_scalar( $plain ) ? (string) $plain : '';
+		return ',' === self::NUMBER_FORMATS[ self::number_pattern() ][0] && 1 === preg_match( '/^-?[0-9]*\.[0-9]+\z/', $s ) ? str_replace( '.', ',', $s ) : $s;
+	}
+
+	/**
+	 * The end of a sentence that turns away a number: " Type it like 1.234,50." for an amount ("1,234" in a currency without
+	 * cents), "1,5" for a quantity. '' for a business that writes "1,234.56": the sentences themselves are written for it,
+	 * unless $always asks for the example all the same.
+	 */
+	public static function type_it_like( $grouped = true, $always = false ) {
+		$whole = $grouped && 0 === self::minor_digits();
+		if ( '1,234.56' === self::number_pattern() && ! $whole && ! $always ) {
+			return '';
+		}
+		/* translators: %s: a number as the business writes it, "1.234,50" */
+		return ' ' . sprintf( __( 'Type it like %s.', 'zorderz' ), $grouped ? self::number( $whole ? 1234 : 1234.5, $whole ? 0 : 2 ) : self::number( 1.5, 1 ) );
+	}
+
 	/** "us" or "metric" (Business Profile → Locale → Units). */
 	public static function units() {
 		return 'metric' === self::get( 'locale.units', 'us' ) ? 'metric' : 'us';
@@ -527,6 +833,16 @@ class ZDZ_Business_Profile {
 	public static function postcode_label() {
 		$v = trim( (string) self::get( 'locale.postcode_label', '' ) );
 		return '' !== $v ? $v : self::postcode_label_for( self::country() );
+	}
+
+	/** The same word inside a sentence: "postal code", "postcode"; a name such as "ZIP" and the business's own word stay as they are. */
+	public static function postcode_word() {
+		$t = function_exists( '__' ) ? '__' : static function ( $s ) { return $s; };
+		$v = (string) self::postcode_label();
+		if ( $t( 'Postal code', 'zorderz' ) === $v ) {
+			return $t( 'postal code', 'zorderz' );
+		}
+		return $t( 'Postcode', 'zorderz' ) === $v ? $t( 'postcode', 'zorderz' ) : $v;
 	}
 
 	/** What the business calls the region an address names ("State", "County"). */
@@ -678,11 +994,14 @@ class ZDZ_Business_Profile {
 			'country'       => self::country(),
 			'units'         => self::units(),
 			'postcodeLabel' => self::postcode_label(),
+			'postcodeWord'  => self::postcode_word(),
 			'regionLabel'   => self::region_label(),
 			'dateOrder'     => self::date_order(),
 			'hour12'        => false !== strpbrk( self::time_format(), 'gh' ),
 			'decimal'       => $sep[0],
 			'thousands'     => $sep[1],
+			'currency'      => strtoupper( trim( (string) self::get( 'locale.currency', 'USD' ) ) ),
+			'minorDigits'   => self::minor_digits(),
 		];
 	}
 
@@ -749,9 +1068,7 @@ class ZDZ_Business_Profile {
 	 * A short monogram for the business — its initials.
 	 *
 	 * Used where there is room for two or three characters and no logo has been
-	 * supplied: the nav button, an avatar placeholder. Derived from the profile so
-	 * no install ever shows a fixed two-letter code before its own artwork is
-	 * uploaded.
+	 * supplied: the nav button, an avatar placeholder. Derived from the profile so it is the business's own before any artwork is uploaded.
 	 */
 	public static function initials( $max = 3 ) {
 		$name  = (string) self::get( 'identity.short_name', self::name() );
@@ -962,7 +1279,6 @@ class ZDZ_Business_Profile {
 		add_action( 'login_head', [ __CLASS__, 'print_css_variables' ], 20 );
 		add_filter( 'wp_mail_from', [ __CLASS__, 'filter_mail_from' ], 5 );
 		add_filter( 'wp_mail_from_name', [ __CLASS__, 'filter_mail_from_name' ], 5 );
-		add_action( 'init', [ __CLASS__, 'absorb_legacy_options' ], 5 );
 		add_filter( 'zdz_business_profile_choices', [ __CLASS__, 'locale_choices' ] );
 	}
 
@@ -974,7 +1290,7 @@ class ZDZ_Business_Profile {
 			/* translators: %s: the value the country gives. */
 			return sprintf( __( 'Follow the country (%s)', 'zorderz' ), $now );
 		};
-		$units = [ 'us' => __( 'US: inches, °F, inches of rain', 'zorderz' ), 'metric' => __( 'Metric: centimetres, °C, millimetres of rain', 'zorderz' ) ];
+		$units = [ 'us' => __( 'US: inches, °F, inches of rain', 'zorderz' ), 'metric' => __( 'Metric: centimeters, °C, millimeters of rain', 'zorderz' ) ];
 		$choices['locale.units'] = [ '' => $follow( $units[ self::units_for( $cc ) ] ) ] + $units;
 		$nums = [];
 		foreach ( array_keys( self::NUMBER_FORMATS ) as $pattern ) {
@@ -990,11 +1306,11 @@ class ZDZ_Business_Profile {
 	/**
 	 * Build the brand override CSS, or '' when the business has changed nothing.
 	 *
-	 * This is the whole aesthetic-parity mechanism. The stylesheet defines the
+	 * The stylesheet defines the
 	 * --ref-brand-* ramp and derives every --sys-* colour from it, so replacing
 	 * those eleven values re-skins the entire interface in all four theme modes
-	 * without touching CSS. The --cat-* tokens are the same trick for the
-	 * per-category colours that custom styles and add-ons use.
+	 * without touching CSS. The --cat-* tokens do the same for the
+	 * colours of the app categories.
 	 *
 	 * Only values that actually differ from the shipped default are emitted, so
 	 * an install that has not set a palette pays nothing and the stylesheet stays
@@ -1049,44 +1365,30 @@ class ZDZ_Business_Profile {
 		printf( "<style id=\"zdz-business-profile-brand\">%s</style>\n", esc_html( $css ) );
 	}
 
+	/** Every email of the site goes from the default sender, except one that already names another sender of the profile. */
 	public static function filter_mail_from( $email ) {
 		$s = self::sender( 'default' );
-		return $s['email'] ?: $email;
+		return self::is_a_sender( 'email', $email ) ? $email : ( $s['email'] ?: $email );
 	}
 
 	public static function filter_mail_from_name( $name ) {
 		$s = self::sender( 'default' );
-		return $s['name'] ?: $name;
+		return self::is_a_sender( 'name', $name ) ? $name : ( $s['name'] ?: $name );
 	}
 
-	/**
-	 * Fold the two pre-profile standalone options into the profile.
-	 *
-	 * `zdz_company_phone` and `zdz_receptionist_hours` predate this class. They
-	 * are copied in once, and the originals are left alone so anything still
-	 * reading them keeps working during the transition.
-	 */
-	public static function absorb_legacy_options() {
-		if ( get_option( 'zdz_business_profile_absorbed' ) ) {
-			return;
+	/** Is this the name or the address of one of the profile's senders (surveys, messaging, documents, ...)? */
+	private static function is_a_sender( $what, $value ) {
+		$value = strtolower( trim( (string) $value ) );
+		foreach ( '' !== $value ? (array) self::get( 'senders', [] ) : [] as $s ) {
+			if ( $value === strtolower( trim( (string) ( is_array( $s ) ? ( $s[ $what ] ?? '' ) : '' ) ) ) ) {
+				return true;
+			}
 		}
-		$phone = (string) get_option( 'zdz_company_phone', '' );
-		$hours = (string) get_option( 'zdz_receptionist_hours', '' );
-		$patch = [];
-		if ( '' !== $phone && '' === self::get( 'contact.phone', '' ) ) $patch['contact']['phone'] = $phone;
-		if ( '' !== $hours && '' === self::get( 'contact.hours', '' ) ) $patch['contact']['hours'] = $hours;
-		if ( $patch ) {
-			self::set( $patch, 'legacy-options' );
-		}
-		update_option( 'zdz_business_profile_absorbed', 1, false );
+		return false;
 	}
 
 	/**
 	 * The PWA manifest, built from the profile.
-	 *
-	 * Replaces a static manifest.json, whose fixed name and colours could not
-	 * follow the profile and whose icons pointed at a theme folder that no
-	 * longer existed.
 	 */
 	public static function manifest() {
 		$pwa  = (array) self::get( 'brand.pwa', [] );
@@ -1097,8 +1399,8 @@ class ZDZ_Business_Profile {
 		 * it wants the full-colour mark — the dark-ink one, same as on a light
 		 * surface. Accept it ONLY if a square actually came back: the wide lockup
 		 * falling through as a substitute would be squashed into the launcher tile
-		 * on every phone on the crew. Better the platform's own icon than a
-		 * mangled wordmark.
+		 * on every phone. Better the platform's own icon than a mangled
+		 * wordmark.
 		 */
 		$found = self::logo( 'square', 'light' );
 		$icon  = 'square' === $found['shape'] ? $found['url'] : '';
@@ -1134,3 +1436,4 @@ class ZDZ_Business_Profile {
 }
 
 ZDZ_Business_Profile::init();
+require_once __DIR__ . '/class-zdz-business-profile-paper.php';   // the business's own numbers, and the paper it prints on

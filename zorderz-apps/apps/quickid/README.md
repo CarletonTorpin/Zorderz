@@ -4,34 +4,39 @@ A full-screen, photographable digital business card for the signed-in person.
 Pull it in from the left edge of the homepage; another person photographs the
 screen to keep the card.
 
-This is an **output-only** module: no AJAX, no REST, no admin-post, no nonces in
-the DOM. The card is rendered server-side and shows only the **current person's
-own** identity. The shared-device / kiosk tier never shows a personal
-card, because a shared device is not a person.
+It only shows things: there is no request, no form, and no nonce in the page. The
+card is rendered on the server and shows only the **signed-in person's own**
+identity. The shared device never shows a card, because it is not a person.
 
 ## Where the card gets its content
 
-Nothing on the card is hardcoded. Everything company-wide comes from the theme's
-Business Profile; the person's lines come from their own account plus optional
-per-person overrides.
+What is on the card about the business comes from the theme's Business Profile;
+the person's lines come from their own account, and from what is typed for them
+on their profile.
 
 | Card element | Source |
 |---|---|
 | Logo (or a text wordmark fallback) | `ZDZ_Business_Profile::logo('wide','light')` / `::name()` |
 | Main phone | `contact.phone` |
-| Licence line | `identity.license` (rendered only when set) |
+| License line | `identity.license` (rendered only when set) |
 | "Formerly '…'" line | `identity.former_names` (rendered only when set) |
 | Promo banner (two lines) | `brand.taglines.card_banner_top` / `.card_banner_big` |
-| Card email | per-person override → `people.staff_email_pattern` (`{first}` etc.) → account email |
-| Name | per-person override → "First L." from the account → display name |
-| Title / cell | per-person overrides |
-| Wave + accent colours | derived from the brand ramp (`--ref-brand-*`) |
+| Card email | the person's own choice → `people.staff_email_pattern` → account email |
+| Name | the person's own choice → "First L." from the account → display name |
+| Title / cell | the person's profile |
+| Wave + accent colors | derived from the brand ramp (`--ref-brand-*`) |
 
-Every business field ships **empty**; an element is simply omitted until the
-business fills it in, so a fresh install renders a coherent blank-slate card
-with no placeholder identity.
+Every business field ships **empty**, and the card leaves out what is empty.
 
-## Behaviour
+The email pattern may hold `{first}`, `{last}`, `{f}` and `{l}` (small letters)
+or `{First}`, `{Last}`, `{F}` and `{L}` (a capital first letter):
+`{first}.{last}@example.com` gives `alex.morgan@example.com`.
+
+A phone number is a link that dials it. Written with its country (`+44 …`) it is
+dialed as it stands; ten digits get `+1` for a business in the United States or
+Canada.
+
+## Behavior
 
 - **Open:** a long, deliberate pull-in from the left edge of the homepage. The
   card previews as you pull but only commits to open once the pull crosses
@@ -49,8 +54,9 @@ with no placeholder identity.
 
 ## Who sees it
 
-Any signed-in, non-kiosk person on the homepage. Narrow or widen with the
-`zqid_should_load` filter; adjust final card fields with `zqid_card_data`.
+Anyone signed in, on the homepage, except the shared device. Narrow or widen
+with the `zqid_should_load` filter; adjust the final fields with
+`zqid_card_data`.
 
 ## Per-person card fields
 

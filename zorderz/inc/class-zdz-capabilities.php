@@ -193,6 +193,10 @@ class ZDZ_Capabilities {
 			'self_gated'    => (bool) ( $a['self_gated'] ?? false ),
 			'summary'       => (string) ( $row['summary'] ?? '' ),
 			'callback'      => $cb,
+			// What a write would do, worked out before anyone is asked to confirm it (ZANA_Actions says the shape); it writes nothing.
+			'preview'       => $side && is_callable( $row['preview'] ?? null ) ? $row['preview'] : null,
+			// The same thing finished by the person in the app itself, in place of a press of Confirm (ZANA_Actions::open_instead()).
+			'instead'       => $side && is_callable( $row['instead'] ?? null ) ? $row['instead'] : null,
 		);
 	}
 
@@ -305,6 +309,10 @@ class ZDZ_Capabilities {
 		if ( ! $c['self_gated'] && self::RANK[ $t ] < self::RANK[ $c['tier'] ] ) {
 			return 'tier';
 		}
+		if ( $c['needs_app'] && class_exists( 'ZDZ_Privacy_View' ) && method_exists( 'ZDZ_Privacy_View', 'verb_app_closed' )
+			&& ZDZ_Privacy_View::verb_app_closed( (string) $c['app'], $uid ) ) {
+			return 'app';   // an app the Privacy View account uses only inside the app itself: its verbs stay closed
+		}
 		if ( $c['needs_app'] && '' !== $c['app'] && class_exists( 'ZDZ_Plugin_API' ) && method_exists( 'ZDZ_Plugin_API', 'user_can_access_app' )
 			&& ! ZDZ_Plugin_API::user_can_access_app( $uid, $c['app'] ) ) {
 			return 'app';
@@ -371,7 +379,7 @@ class ZDZ_Capabilities {
 		$uid = (int) get_current_user_id();
 		$out = array();
 		foreach ( self::all() as $verb => $c ) {
-			unset( $c['callback'] );
+			unset( $c['callback'], $c['preview'], $c['instead'] );
 			$c['you'] = self::why_not( $verb, $uid ) ?: 'yes';
 			$out[]    = $c;
 		}

@@ -1,8 +1,8 @@
-"""What a place is like: the region's address points, parcels, fire history, sales tax areas,
-vector surveillance zones and coastline, kept on the hub and read from the region pack's layers.
+"""What a place is like: the region's address points, parcels, past events, sales tax areas, sightings
+and coastline, kept on the hub and read from the region pack's layers.
 
-Every source is named by the region pack (region.py), so another county's public layers are used as
-they are published, and a layer the region does not name is simply not read. The sources:
+Every source is named by the region pack (region.py), so any region's public layers are used as they
+are published, and a layer the region does not name is simply not read. The sources:
 
   addresses  the region's address points, every one, by OBJECTID range. Kept here so a customer's (or a
              home's) street address is placed without ever being sent anywhere. Re-read only when the
@@ -10,21 +10,21 @@ they are published, and a layer the region does not name is simply not read. The
   points     the same address points as the layer publishes them, every field in its own words, for the
              canvassing app's lookups (points.py).
   parcels    public parcels: parcel number, acreage, building class and jurisdiction. Public fields only.
-  fires      the region's fire history (perimeters with a name, year and acres), plus the years after it
-             from the national wildfire perimeters (kind "wfigs"), when the region names that layer.
+  events     the region's past events (outlines with a name, a year and a size: floods, storms), and those of
+             the years after them from a second source, when the region names one.
   tax        sales and use tax areas, with each area's rate.
-  vector     vector surveillance zones, and for each quarter whether each invasive species was found.
-  coast      the coastline (the ocean and the bays), for straight-line miles to the coast.
+  sightings  what people in the region watch for, by place and quarter of the year.
+  coast      the coastline, for straight-line miles to the coast.
 
 What leaves the hub: the queries for those public layers only. Customers are placed here, by the
 import, and only what describes the place is kept with them (tax area and rate, miles to the coast,
-vector zone, fire history, building class), never coordinates or the address.
+past events, building class), never coordinates or the address.
 
 Kept beside the store (an import never wipes it):
     <store folder>/places/addresses.sqlite   the address points (number, street, ZIP, unit, point, parcel)
     <store folder>/places/points.sqlite      the canvassing app's copy, in the layer's own words
     <store folder>/places/parcels.sqlite     parcel -> acres, building class, jurisdiction
-    <store folder>/places/{fires,tax,vector,coast}.json
+    <store folder>/places/{events,tax,sightings,coast}.json
     <store folder>/places/zip_facts.json     what each service-area ZIP is like (merged into the ZIP facts)
     <store folder>/places/meta.json, status.json
 """
@@ -47,15 +47,16 @@ from pathlib import Path
 
 import numpy as np
 
-from . import safety as SA
+from . import areas as SA
 from . import polite as P
 from . import region as R
+from . import streets as S
 from . import zipfacts as Z
+from .points import as_now
 
 _log = logging.getLogger("zorderz_hub.places")
 
-COAST_BASE = "https://www2.census.gov/geo/tiger"       # the Census coastline (kind "tiger_coastline")
-RECENT_FIELDS = "attr_IncidentName,poly_IncidentName,poly_GISAcres,attr_FireDiscoveryDateTime,attr_IrwinID"
+COAST_BASE = "https://www2.census.gov/geo/tiger"       # the Census coastline (kind "census_coastline")
 PAUSE = 1.0
 BUDGET = 3200                          # requests a run at most (address points, parcels, the canvassing copy, the light ones)
 MAX_RUN_HOURS = 3
@@ -71,50 +72,43 @@ PROGRESS_EVERY = 30
 SOURCES = {
     "addresses": (30, 90, True),
     "parcels": (90, 180, True),
-    "fires": (7, 90, False),
+    "events": (7, 90, False),
     "tax": (30, 30, False),
-    "vector": (7, 7, False),
+    "sightings": (7, 7, False),
     "coast": (365, 365, False),
     "points": (7, 90, True),
 }
 # the region layer each source reads
-LAYER_OF = {"addresses": "addresses", "parcels": "parcels", "fires": "fires", "tax": "tax",
-            "vector": "vector_zones", "coast": "coast", "points": "points"}
-# how far from the coast a customer is, in bands (charts split by these)
-COAST_BANDS = ((1, "Under 1 mi"), (3, "1–3 mi"), (10, "3–10 mi"), (25, "10–25 mi"), (None, "25 mi or more"))
+LAYER_OF = {"addresses": "addresses", "parcels": "parcels", "events": "past_events", "tax": "tax",
+            "sightings": "sightings", "coast": "coast", "points": "points"}
 COAST_BAND_NONE = "(not placed)"
 COAST_SIDES = ("Coastal", "Inland")
 
 
+def coast_bands():
+    """((up to miles, label), ...): how far from the coast a customer is, in bands (charts split by these). Where they
+    end is the region pack's coast_bands; the last has no end."""
+    cuts = R.current().coast_bands
+    out = [(cuts[0], f"Under {cuts[0]:g} mi")] + [(b, f"{a:g}\u2013{b:g} mi") for a, b in zip(cuts, cuts[1:])]
+    return tuple(out) + ((None, f"{cuts[-1]:g} mi or more"),)
+
+
 def coast_side_miles():
-    """Coastal means within this many miles of the coast (the region pack's coast_side_miles, default 3)."""
+    """Coastal means within this many miles of the coast: the region pack's coast_side_miles, or None (no such split)."""
     return R.current().coast_side_miles
 
 
 def coast_side(mi):
     """"Coastal" within coast_side_miles() of the coast, "Inland" otherwise, "(not placed)" with no distance."""
-    if mi is None or (isinstance(mi, float) and math.isnan(mi)):
+    edge = coast_side_miles()
+    if edge is None or mi is None or (isinstance(mi, float) and math.isnan(mi)):
         return COAST_BAND_NONE
-    return COAST_SIDES[0] if float(mi) < coast_side_miles() else COAST_SIDES[1]
-
-
-TAX_NONE = "(not placed)"
+    return COAST_SIDES[0] if float(mi) < edge else COAST_SIDES[1]
 
 
 def build_classes():
     """The region's building classes by the first letter of a parcel's class code ({} when it names none)."""
     return dict(R.current().data.get("building_classes") or {})
-
-
-def invasive_species():
-    """The species the region's vector layer counts as invasive (the region pack's vector.species)."""
-    return tuple((R.current().data.get("vector") or {}).get("species") or ())
-
-
-def quarter0():
-    """The vector feed's quarter 0, as (year, quarter)."""
-    q = (R.current().data.get("vector") or {}).get("quarter0") or [2010, 1]
-    return int(q[0]), int(q[1])
 
 
 class PlacesError(Exception):
@@ -137,7 +131,6 @@ def settings(cfg):
     return {
         "mode": str(p.get("mode", "on")).lower(),
         "fetch": str(p.get("fetch", "auto")).lower(),
-        "county": reg.county_name,
         "region": reg,
         "coast_base": str(p.get("coast_base") or COAST_BASE).rstrip("/"),
         "sources": [s for s in want if s in SOURCES and reg.has(LAYER_OF[s])],
@@ -154,7 +147,7 @@ def _layer(s, name):
 
 # ---------------------------------------------------------------- geometry
 def decode_polyline(text, precision=5):
-    """An encoded polyline -> [[lon, lat], ...] (a vector feed's zones)."""
+    """An encoded polyline -> [[lon, lat], ...] (an outline written as one text)."""
     out, lat, lon, i, n = [], 0, 0, 0, len(text)
     f = 10 ** precision
     while i < n:
@@ -226,7 +219,7 @@ def bbox_of(rings):
 
 def miles_to(points_lon, points_lat, coast):
     """Straight-line miles from each point to the nearest coast sample (equirectangular at the region's
-    latitude; well under 1% error across a county)."""
+    latitude; well under 1% error across a region)."""
     if coast is None or not len(coast):
         return np.full(len(points_lon), np.nan)
     k = R.cos_lat()
@@ -246,10 +239,7 @@ def miles_to(points_lon, points_lat, coast):
 def coast_band(mi):
     if mi is None or (isinstance(mi, float) and math.isnan(mi)):
         return COAST_BAND_NONE
-    for top, label in COAST_BANDS:
-        if top is None or mi < top:
-            return label
-    return COAST_BANDS[-1][1]
+    return next(label for top, label in coast_bands() if top is None or mi < top)
 
 
 def densify(line, step_mi=0.06):
@@ -291,7 +281,7 @@ def read_shp_lines(data, box=None):
 
 # ---------------------------------------------------------------- reading the sources
 class Fetcher(SA.Fetcher):
-    """safety.Fetcher (polite; POST for long queries), with this module's User-Agent and budget."""
+    """areas.Fetcher (polite; POST for long queries), with this module's User-Agent and budget."""
     UA_TEXT = "zorderz-hub/{v} (places: the region's public layers; monthly)"
 
     def __init__(self, mode="auto", version="", pause=PAUSE, opener=None, cfg=None, budget=BUDGET, say=None):
@@ -301,7 +291,7 @@ class Fetcher(SA.Fetcher):
     def q(self, url, params):
         try:
             return self.query(url, params)
-        except SA.SafetyError as e:
+        except SA.AreasError as e:
             raise PlacesError(str(e)) from None
 
 
@@ -345,8 +335,8 @@ def addr_row(ft, lay):
     num = a.get("NUM")
     if not isinstance(num, (int, float)) or g.get("x") is None:
         return None
-    line = SA.county_line({"num": int(num), "pdir": a.get("PREDIR"), "name": a.get("NAME"),
-                           "sfx": a.get("SUFFIX"), "postd": a.get("POSTDIR")})
+    line = SA.point_line({"num": int(num), "predir": a.get("PREDIR"), "name": a.get("NAME"),
+                           "suffix": a.get("SUFFIX"), "postdir": a.get("POSTDIR")})
     _, st = SA.street_key(line)
     if not st:
         return None
@@ -356,7 +346,7 @@ def addr_row(ft, lay):
 
 
 def points_row(ft, lay):
-    """One address point as the layer wrote every field (points.py)."""
+    """One address point as the layer wrote every field, in the order of POINTS_SCHEMA (points.py)."""
     a = {str(k).upper(): v for k, v in lay.attrs(ft).items()}
     g = ft.get("geometry") or {}
     oid = a.get("OBJECTID")
@@ -370,10 +360,10 @@ def points_row(ft, lay):
     seg = a.get("SEGMENT")
     x, y = g.get("x"), g.get("y")
     ok = isinstance(x, (int, float)) and isinstance(y, (int, float)) and x == x and y == y
-    return (int(oid), float(num) if isinstance(num, (int, float)) else None, t("FRAC", 8), t("PREDIR", 4),
-            t("NAME", 80), t("POSTDIR", 4), t("SUFFIX", 8), t("UNIT", 16), t("JURIS", 8), t("ZIP", 10),
-            int(seg) if isinstance(seg, (int, float)) else None, t("PARCEL", 20), t("COMMUNITY", 60),
-            t("KIND", 30), float(x) if ok else None, float(y) if ok else None)
+    return (int(oid), t("COMMUNITY", 60), t("FRAC", 8), t("JURIS", 8), t("KIND", 30), float(y) if ok else None,
+            float(x) if ok else None, t("NAME", 80), float(num) if isinstance(num, (int, float)) else None,
+            t("PARCEL", 20), t("POSTDIR", 4), t("PREDIR", 4), int(seg) if isinstance(seg, (int, float)) else None,
+            t("SUFFIX", 8), t("UNIT", 16), t("ZIP", 10))
 
 
 def read_by_ids(f, lay, params, label, batch=500):
@@ -434,10 +424,11 @@ def _epoch_day(v, tz=None):
         return None
 
 
-def fetch_fires(f, s):
-    lay = _layer(s, "fires")
+def fetch_events(f, s):
+    """The region's past events: outlines, each with a year."""
+    lay = _layer(s, "past_events")
     ids, feats = read_by_ids(f, lay, {"outFields": lay.out_fields(), "returnGeometry": "true", "outSR": "4326",
-                                      "maxAllowableOffset": "0.0003", "geometryPrecision": "5"}, "fire history")
+                                      "maxAllowableOffset": "0.0003", "geometryPrecision": "5"}, "past events")
     out = []
     for ft in feats:
         a = lay.attrs(ft)
@@ -448,12 +439,12 @@ def fetch_fires(f, s):
             year = int(a.get("YEAR"))
         except (TypeError, ValueError):
             continue
-        alarm = _epoch_day(a.get("ALARM"))
+        start = _epoch_day(a.get("START"))
         out.append({"name": str(a.get("NAME") or "").strip().title() or "(unnamed)", "year": year,
-                    "acres": round(float(a.get("ACRES") or 0), 1), "cause": a.get("CAUSE"),
-                    "alarm": alarm.isoformat() if alarm else None, "rings": rings})
+                    "size": round(float(a.get("SIZE") or 0), 1), "started": start.isoformat() if start else None,
+                    "rings": rings})
     if not out:
-        raise PlacesError(f"none of the {len(ids)} fire perimeters had an outline and a year")
+        raise PlacesError(f"none of the {len(ids)} past events had an outline and a year")
     return out
 
 
@@ -465,48 +456,49 @@ def _local_tz():
         return dt.timezone.utc
 
 
-def fetch_recent_fires(f, s, after_year, region_fires=()):
-    """Wildfires discovered after `after_year` whose perimeter reaches the region's box (the national perimeters,
-    kind "wfigs"), in the same shape as fetch_fires, marked "national". One request. Dates are local; a fire the
-    region's own history also lists (same name and year) is the region's."""
+def fetch_recent_events(f, s, after_year, own=()):
+    """The events after `after_year` whose outline reaches the region's box, from the region's second source (its
+    "recent_events" layer), in the shape of fetch_events, marked "recent". One request. Dates are local; an event that the
+    region's own list also has (same name and year) is the region's."""
     reg = s.get("region") or R.current()
-    lay = reg.layer("recent_fires")
+    lay = reg.layer("recent_events")
     if lay is None:
         return []
+    if "START" not in lay.fields:
+        raise PlacesError("the region pack's recent_events layer names no START field")
     lat0, lat1, lon0, lon1 = reg.box
     tz = _local_tz()
-    start = dt.datetime(int(after_year) + 1, 1, 1, tzinfo=tz).astimezone(dt.timezone.utc)
+    start = dt.datetime(int(after_year) + 1, 1, 1, tzinfo=tz).astimezone(dt.timezone.utc)      # local midnight, in UTC
+    since = f"START >= TIMESTAMP '{start.strftime('%Y-%m-%d %H:%M:%S')}'" if lay.kind != "file" else "1=1"
     got = f.q(lay.url, {
-        "where": f"attr_IncidentTypeCategory = 'WF' AND attr_FireDiscoveryDateTime >= "
-                 f"TIMESTAMP '{start.strftime('%Y-%m-%d %H:%M:%S')}'",               # local midnight, in UTC
+        "where": lay.with_filter(since),
         "geometry": json.dumps({"xmin": lon0, "ymin": lat0, "xmax": lon1, "ymax": lat1, "spatialReference": {"wkid": 4326}},
                                separators=(",", ":")),
         "geometryType": "esriGeometryEnvelope", "inSR": "4326", "spatialRel": "esriSpatialRelIntersects",
-        "outFields": RECENT_FIELDS, "returnGeometry": "true", "outSR": "4326", "maxAllowableOffset": "0.0003",
-        "geometryPrecision": "5"})
+        "outFields": lay.out_fields([c for c in R.CANON["recent_events"] if c in lay.fields]),
+        "returnGeometry": "true", "outSR": "4326", "maxAllowableOffset": "0.0003", "geometryPrecision": "5"})
     if got.get("exceededTransferLimit"):
-        raise PlacesError("the national fire perimeters cut their list short; kept the recent fires on file")
+        raise PlacesError("the recent events' source cut its list short; kept the ones on file")
     out, seen = [], set()
-    known = {(str(x.get("name") or "").casefold(), x.get("year")) for x in region_fires}
+    known = {(str(x.get("name") or "").casefold(), x.get("year")) for x in own}
     for ft in got.get("features") or []:
-        a = ft.get("attributes") or {}
+        a = lay.attrs(ft)
         rings = [r for r in ((ft.get("geometry") or {}).get("rings") or []) if len(r) >= 4]
-        found = a.get("attr_FireDiscoveryDateTime")
-        key = a.get("attr_IrwinID") or (a.get("attr_IncidentName"), found)
-        if not rings or not isinstance(found, (int, float)) or key in seen:
+        day = _epoch_day(a.get("START"), tz)
+        key = a.get("ID") or (a.get("NAME"), a.get("START"))
+        if not rings or day is None or key in seen:
             continue
         seen.add(key)
         try:
-            day = dt.datetime.fromtimestamp(found / 1000, tz).date()
-            acres = round(float(a.get("poly_GISAcres") or 0), 1)
-        except (ValueError, OverflowError, OSError, TypeError):
+            size = round(float(a.get("SIZE") or 0), 1)
+        except (ValueError, TypeError):
             continue                                   # one bad record is skipped, not the list
-        name = str(a.get("attr_IncidentName") or a.get("poly_IncidentName") or "").strip().title() or "(unnamed)"
+        name = str(a.get("NAME") or "").strip().title() or "(unnamed)"
         if day.year <= int(after_year) or (name.casefold(), day.year) in known:
             continue
-        out.append({"name": name, "year": day.year, "acres": acres, "cause": None, "alarm": day.isoformat(),
-                    "rings": rings, "source": "national"})
-    return sorted(out, key=lambda x: (x["alarm"], x["name"]))
+        out.append({"name": name, "year": day.year, "size": size, "started": day.isoformat(), "rings": rings,
+                    "source": "recent"})
+    return sorted(out, key=lambda x: (x["started"], x["name"]))
 
 
 def fetch_tax(f, s):
@@ -534,72 +526,151 @@ def fetch_tax(f, s):
     return sorted(areas, key=lambda x: x["name"])
 
 
-def fetch_vector(f, s, today):
-    """The region's vector surveillance zones: kind "vectorsurv" (the feed's own JSON, polyline outlines and a
-    quarterly timeline per species), or a GeoJSON file layer whose features carry name, agency and species
-    {species: [0/1 per quarter]}."""
-    lay = _layer(s, "vector_zones")
-    reg = s.get("region") or R.current()
-    data, _ = f.get(lay.url, limit=60 * 1024 * 1024)
-    try:
-        got = json.loads(data.decode("utf-8"))
-    except ValueError:
-        raise PlacesError("the vector feed answered something that isn't JSON") from None
-    county = (lay.spec.get("county") or reg.county_name or "").casefold()
-    zones = []
-    for ft in got.get("features") or []:
-        p = ft.get("properties") or {}
-        if lay.kind == "vectorsurv":
-            if county and str(p.get("county") or "").casefold() != county:
-                continue
-            rings = []
-            for part in (ft.get("geometry") or {}).get("coordinates") or []:
-                for seg in part:
-                    pts = decode_polyline(str((seg or {}).get("point") or ""))
-                    if len(pts) >= 3:
-                        if pts[0] != pts[-1]:
-                            pts.append(pts[0])
-                        rings.append(pts)
-            tl = p.get("timeline_data") or {}
-            name, agency = str(p.get("subcounty") or "?"), str(p.get("agency") or "")
+# ---------------------------------------------------------------- sightings: what the region watches for
+SIGHTING_QUARTERS = 8                  # how far back a sighting counts
+
+
+def _quarter(day):
+    """A quarter of a year as a running number."""
+    return day.year * 4 + (day.month - 1) // 3
+
+
+def quarter_name(q):
+    return f"Q{q % 4 + 1} {q // 4}"
+
+
+def _part(item, path):
+    """What stands at a path ("details.place") in a JSON value, or None."""
+    for k in str(path).split("."):
+        if isinstance(item, dict):
+            item = item[k] if k in item else next((v for n, v in item.items() if str(n).casefold() == k.casefold()), None)
+        elif isinstance(item, list) and k.isdigit() and int(k) < len(item):
+            item = item[int(k)]
         else:
-            g = ft.get("geometry") or {}
-            c = g.get("coordinates") or []
-            rings = [r for r in (c if g.get("type") == "Polygon" else [r for poly in c for r in poly]) if len(r) >= 4]
-            tl = p.get("species") or {}
-            name, agency = str(p.get("name") or "?"), str(p.get("agency") or "")
-        species = {k: [int(bool(x)) for x in v] for k, v in tl.items() if isinstance(v, list) and k != "non-invasive"}
-        if rings:
-            zones.append({"name": name, "agency": agency, "rings": rings, "bbox": bbox_of(rings), "species": species})
-    if not zones:
-        raise PlacesError("the vector layer listed no zones in the region")
-    # A feed may list an area twice (a neighbouring district's view): the region's own program's zones are drawn
-    # last, so where two overlap the region's answer wins.
-    zones.sort(key=lambda z: (bool(county) and county in z["agency"].casefold(), z["name"]))
-    notices = []
-    nl = reg.layer("vector_notices")
-    if nl is not None:
+            return None
+    return item
+
+
+def _texts(v, key="", here=True):
+    """Every text inside a JSON value; with a key, only those that stand under it."""
+    if isinstance(v, str):
+        return [v] if here else []
+    if isinstance(v, dict):
+        return [t for k, x in v.items() for t in _texts(x, key, not key or k == key)]
+    return [t for x in v for t in _texts(x, key, here)] if isinstance(v, list) else []
+
+
+def _where_is(ft, outline):
+    """(point, rings) of a feature: GeoJSON or ArcGIS JSON; `outline` "encoded": each text in its geometry is one ring."""
+    how, _, key = str(outline or "").partition(":")
+    if how == "encoded":
+        g, rings = ft.get("geometry") or {}, []
+        for text in _texts(g.get("coordinates", g) if isinstance(g, dict) else g, key, not key):
+            try:
+                ring = decode_polyline(text)
+            except (IndexError, TypeError):
+                continue
+            if len(ring) >= 3:
+                rings.append(ring if ring[0] == ring[-1] else ring + [ring[0]])
+        return None, rings
+    g = R._to_esri(ft).get("geometry") or {}
+    if isinstance(g.get("x"), (int, float)) and isinstance(g.get("y"), (int, float)):
+        return (round(float(g["x"]), 6), round(float(g["y"]), 6)), []
+    return None, [r for r in g.get("rings") or [] if len(r) >= 4]
+
+
+def _sighting_features(f, lay):
+    if lay.kind not in ("file", "json"):
+        fields = lay.out_fields([c for c in R.CANON["sightings"] if c in lay.fields])
+        return read_by_ids(f, lay, {"outFields": fields, "returnGeometry": "true", "outSR": "4326",
+                                    "maxAllowableOffset": "0.0003", "geometryPrecision": "5"}, "sightings")[1]
+    try:
+        text = lay.path().read_bytes() if lay.kind == "file" else f.get(lay.url, limit=60 * 1024 * 1024)[0]
+        got = _part(json.loads(text.decode("utf-8")), lay.spec.get("items") or "features")
+    except (OSError, ValueError):
+        raise PlacesError("the sightings layer can't be read, or it isn't JSON") from None
+    if not isinstance(got, list):
+        raise PlacesError("the sightings layer holds no list of features where the region pack says it is")
+    return [x for x in got if isinstance(x, dict) and
+            (not lay.where or R._match_where(lay.where, x.get("properties") or x.get("attributes") or x))]
+
+
+def fetch_sightings(f, s, today):
+    """What people in the region watch for, by place and quarter (region.py describes the layer): {"areas": [{name, rings,
+    bbox, seen: {kind: [quarter, ...]}}], "points": [[lon, lat, quarter, kind], ...], "by_points", "last", ...}. A
+    quarter is a running number (_quarter); "last" is the newest one the layer knows of."""
+    lay = _layer(s, "sightings")
+    spec = lay.spec
+    wanted = {str(k).casefold(): str(k) for k in spec.get("kinds") or []}
+    prefer = {str(k): str(v).casefold() for k, v in (spec.get("prefer") or {}).items()}
+    now, tz = _quarter(today), _local_tz()
+    history = "SERIES" in lay.fields
+    if history:
         try:
-            treat = f.q(nl.url, {"where": nl.with_filter("1=1"), "outFields": nl.out_fields(), "returnGeometry": "false"})
-            notices = [{k.lower(): v for k, v in nl.attrs(x).items() if k in R.CANON["vector_notices"] and k != "OBJECTID"}
-                       for x in treat.get("features") or []]
-        except PlacesError:
-            notices = []
-    notices = [n for n in notices if n.get("treatment") or n.get("reason")]
-    q0 = quarter0()
-    return {"zones": zones, "quarter0": list(q0), "quarters": max((len(v) for z in zones
-                                                                   for v in z["species"].values()), default=0),
-            "notices": notices, "read": today.isoformat()}
+            first = int(spec["since"][0]) * 4 + int(spec["since"][1]) - 1
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise PlacesError("the sightings layer has a SERIES and no `since`: the year and quarter it starts with") from None
+        last = first - 1
+    elif "DATE" in lay.fields:
+        first, last = now - SIGHTING_QUARTERS + 1, now
+    else:
+        raise PlacesError("the region pack's sightings layer names no DATE and no SERIES field")
 
+    def kind_of(v):
+        k = str(v or "").strip()
+        return wanted.get(k.casefold()) if wanted else k
 
-def quarter_label(i):
-    q0 = quarter0()
-    y, q = q0[0] + (q0[1] - 1 + i) // 4, (q0[1] - 1 + i) % 4 + 1
-    return f"Q{q} {y}"
+    def counted(v):
+        return isinstance(v, (int, float)) and v > 0
+
+    areas, points, by_points, dated = {}, [], False, history
+    feats = _sighting_features(f, lay)
+    for ft in feats:
+        own = ft.get("properties") or ft.get("attributes") or ft
+
+        def val(canon):
+            path = lay.fields.get(canon)
+            return None if path is None else _part(own, path) if _part(own, path) is not None else _part(ft, path)
+        point, rings = _where_is(ft, spec.get("outline"))
+        if point is None and not rings:
+            continue
+        by_points = by_points or point is not None
+        seen = {}
+        if history:
+            got = val("SERIES")
+            for k, v in (got if isinstance(got, dict) else {val("KIND"): got}).items():
+                if isinstance(v, list):
+                    last = max(last, first + len(v) - 1)
+                    if kind_of(k) is not None:
+                        seen.setdefault(kind_of(k), set()).update(first + i for i, x in enumerate(v) if counted(x))
+        else:
+            day, k, n = _epoch_day(val("DATE"), tz), kind_of(val("KIND")), val("COUNT")
+            dated = dated or day is not None
+            if day is not None and k is not None and first <= _quarter(day) <= now and counted(1 if n is None else n):
+                seen[k] = {_quarter(day)}
+        if point is not None:
+            points += [[*point, q, k] for k, qs in seen.items() for q in sorted(qs)]
+            continue
+        name = str(val("AREA") or "").strip()
+        area = areas.setdefault((name, _hash(rings)), {"name": name, "rings": rings, "bbox": bbox_of(rings), "seen": {},
+                                                       "_last": all(p in str(_part(own, k) or "").casefold()
+                                                                    for k, p in prefer.items())})
+        for k, qs in seen.items():
+            area["seen"].setdefault(k, set()).update(qs)
+    if not areas and not by_points:
+        raise PlacesError("the sightings layer listed no place in the region")
+    if not dated:
+        raise PlacesError("no sighting has a day the hub can read (2026-10-21, or milliseconds)")
+    # the outlines drawn last win where two overlap: the ones the region prefers
+    out = sorted(areas.values(), key=lambda a: (a.pop("_last"), a["name"]))
+    for a in out:
+        a["seen"] = {k: sorted(qs) for k, qs in a["seen"].items()}
+    return {"areas": out, "points": points, "by_points": by_points, "history": history, "features": len(feats),
+            "last": last, "read": today.isoformat()}
 
 
 def fetch_coast(f, s, today):
-    """The coastline near the region: the Census coastline (kind "tiger_coastline"), or a file layer of lines."""
+    """The coastline near the region: the Census coastline (kind "census_coastline"), or a file layer of lines."""
     lay = _layer(s, "coast")
     if lay.kind == "file":
         try:
@@ -687,18 +758,14 @@ class Store:
     def write_status(self, st):
         self._write_json("status.json", st)
 
-    def fires(self):
-        return (self._json("fires.json") or {}).get("fires") or []
+    def events(self):
+        return (self._json("events.json") or {}).get("events") or []
 
     def tax(self):
-        areas = (self._json("tax.json") or {}).get("areas") or []
-        for a in areas:                      # a file written before the area's code was called "code"
-            if isinstance(a, dict) and "code" not in a and "tac" in a:
-                a["code"] = a.pop("tac")
-        return areas
+        return (self._json("tax.json") or {}).get("areas") or []
 
-    def vector(self):
-        return self._json("vector.json") or {}
+    def sightings(self):
+        return self._json("sightings.json") or {}
 
     def coast(self):
         pts = (self._json("coast.json") or {}).get("points") or []
@@ -715,16 +782,16 @@ class Store:
         def src(layer, fallback):
             lay = reg.layer(layer)
             return (lay.source if lay is not None and lay.source else fallback)
-        if (m.get("fires") or {}).get("built"):
-            fm = m["fires"]
-            name = src("fires", f"{reg.name} fire history".strip())
-            out.append(f"{name} (to {fm['newest_region']})" if fm.get("newest_region") else name)
-            if fm.get("recent"):
-                out.append(f"{src('recent_fires', 'national wildfire perimeters')} ({fm['newest_region'] + 1} on)")
+        if (m.get("events") or {}).get("built"):
+            em = m["events"]
+            name = src("past_events", f"{reg.name} past events".strip())
+            out.append(f"{name} (to {em['newest_own']})" if em.get("newest_own") else name)
+            if em.get("recent"):
+                out.append(f"{src('recent_events', 'recent events')} ({em['newest_own'] + 1} on)")
         if (m.get("tax") or {}).get("built"):
             out.append(src("tax", "sales tax rates"))
-        if (m.get("vector") or {}).get("built"):
-            out.append(src("vector_zones", "vector surveillance"))
+        if (m.get("sightings") or {}).get("built"):
+            out.append(src("sightings", "sightings"))
         if (m.get("coast") or {}).get("built"):
             out.append(src("coast", "Census coastline"))
         if (m.get("parcels") or {}).get("built"):
@@ -734,9 +801,8 @@ class Store:
     def stamp(self):
         """Changes when a source the customers' place details come from is read again (the import's fingerprint),
         not when a nightly check finds it unchanged (that would re-run the import every night for nothing)."""
-        # from what the customers' details come from ("cust": tax and vector outlines, the points' and parcels'
-        # content), so a new vector detection or a 90-day re-read of the same points doesn't re-run the import,
-        # and a moved tax boundary does
+        # "cust": the tax areas' and the sightings' outlines, the points' and parcels' content. A new sighting or a 90-day
+        # re-read of the same points doesn't re-run the import, and a moved tax boundary does
         m = self.meta()
         built = [(name, (m.get(name) or {}).get("cust") or (m.get(name) or {}).get("built")) for name in ORDER
                  if name != "points"]           # the canvassing app's copy; the customers never read it
@@ -752,11 +818,14 @@ class Store:
             return None
         # as a URI, so a "#", "?" or "%" in the folder's name can't cut the path short
         con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
-        return con
+        try:
+            return as_now(con)
+        except sqlite3.Error:                                  # a broken file: db_ok() says so
+            return con
 
     def db_ok(self, name):
-        """True when the database on file opens and is whole (a crash right after a swap could leave a
-        broken file that the "unchanged" check would have kept for 90 days)."""
+        """True when the database on file opens and is whole (a crash right after a swap can leave a
+        broken one, which the "unchanged" check would keep)."""
         try:
             con = self.db(name)
             if con is None:
@@ -807,71 +876,70 @@ class Store:
 ADDR_SCHEMA = """
 PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
 CREATE TABLE pts (oid INTEGER, num INTEGER, street TEXT, nodir TEXT, zip TEXT, unit TEXT, lon REAL, lat REAL,
-                  apn TEXT);
+                  parcel TEXT);
 """
-ADDR_INDEX = "CREATE INDEX ix_pts ON pts (zip, num); CREATE INDEX ix_apn ON pts (apn);"
+ADDR_INDEX = "CREATE INDEX ix_pts ON pts (zip, num); CREATE INDEX ix_parcel ON pts (parcel);"
 # a number and street looked up anywhere in the region (a customer's ZIP missing or wrong)
 ADDR_INDEX_NUM = ("CREATE INDEX IF NOT EXISTS ix_num_street ON pts (num, street); "
                   "CREATE INDEX IF NOT EXISTS ix_num_nodir ON pts (num, nodir);")
 POINTS_SCHEMA = """
 PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-CREATE TABLE cpts (oid INTEGER PRIMARY KEY, num REAL, frac TEXT, pdir TEXT, name TEXT, postd TEXT, sfx TEXT, unit TEXT,
-                   jur TEXT, zip TEXT, seg INTEGER, apn TEXT, community TEXT, atype TEXT, lon REAL, lat REAL);
+CREATE TABLE cpts (oid INTEGER PRIMARY KEY, community TEXT, frac TEXT, juris TEXT, kind TEXT, lat REAL, lon REAL, name TEXT,
+                   num REAL, parcel TEXT, postdir TEXT, predir TEXT, segment INTEGER, suffix TEXT, unit TEXT, zip TEXT);
 """
 POINTS_INDEX = ("CREATE INDEX ix_c_name ON cpts (name, zip); CREATE INDEX ix_c_zip ON cpts (zip, num); "
                 "CREATE INDEX ix_c_num ON cpts (num); CREATE INDEX ix_c_lat ON cpts (lat);")
 PARCEL_SCHEMA = """
 PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-CREATE TABLE parcels (apn TEXT PRIMARY KEY, acres REAL, cls TEXT, juris TEXT);
+CREATE TABLE parcels (parcel TEXT PRIMARY KEY, acres REAL, cls TEXT, juris TEXT);
 """
 
 
 # ---------------------------------------------------------------- what a place is like
 class Lookup:
-    """The sources on file, ready for points: tax area, vector zone, fire history, miles to the coast."""
+    """The sources on file, ready for points: tax area, past events, sightings, miles to the coast."""
 
     def __init__(self, store):
         self.store = store
         self.g = g = grid()
         self.tax = store.tax()
         self.tax_grid = label_grid([a["rings"] for a in self.tax], g) if self.tax else None
-        mz = store.vector()
-        self.zones = mz.get("zones") or []
-        self.zone_grid = label_grid([z["rings"] for z in self.zones], g) if self.zones else None
-        self.quarters = int(mz.get("quarters") or 0)
-        self.fires = store.fires()
-        self.fire_n = np.zeros((g.h, g.w), dtype=np.int16)
-        self.fire_last = np.zeros((g.h, g.w), dtype=np.int16)
-        for fire in self.fires:
-            _f, r, c0, c1 = Z.spans([fire["rings"]], g)
-            y = int(fire["year"])
+        got = store.sightings()
+        self.areas = got.get("areas") or []
+        self.area_grid = label_grid([a["rings"] for a in self.areas], g) if self.areas else None
+        self.by_points, self.last_quarter = bool(got.get("by_points")), got.get("last")
+        self.spots = got.get("points") or []
+        self.spot_cells = cells([p[0] for p in self.spots], [p[1] for p in self.spots], g)
+        self.events = store.events()
+        self.event_n = np.zeros((g.h, g.w), dtype=np.int16)
+        self.event_last = np.zeros((g.h, g.w), dtype=np.int16)
+        for event in self.events:
+            _f, r, c0, c1 = Z.spans([event["rings"]], g)
+            y = int(event["year"])
             for rr, a, b in zip(r.tolist(), c0.tolist(), c1.tolist()):
-                self.fire_n[rr, a:b] += 1
-                np.maximum(self.fire_last[rr, a:b], y, out=self.fire_last[rr, a:b])
+                self.event_n[rr, a:b] += 1
+                np.maximum(self.event_last[rr, a:b], y, out=self.event_last[rr, a:b])
         self.coast = store.coast()
 
-    def invasive_quarters(self, zone_idx, last=8):
-        """Of the last `last` quarters, how many found an invasive species in the zone (None: unknown)."""
-        if zone_idx is None or zone_idx < 0 or zone_idx >= len(self.zones):
-            return None
-        sp = self.zones[zone_idx]["species"]
-        n = self.quarters
-        if not n:
-            return None
-        hit = 0
-        for q in range(max(0, n - last), n):
-            if any((sp.get(s) or [0] * n)[q] if q < len(sp.get(s) or []) else 0 for s in invasive_species()):
-                hit += 1
-        return hit
-
-    def species_found(self, zone_idx, last=8):
-        if zone_idx is None or zone_idx < 0 or zone_idx >= len(self.zones):
-            return []
-        sp, n = self.zones[zone_idx]["species"], self.quarters
-        return [s for s in invasive_species() if any((sp.get(s) or [])[max(0, n - last):n])]
+    def seen(self, area=None, spans_=()):
+        """(how many of the last SIGHTING_QUARTERS quarters had a sighting, the kinds seen then) for a place: the area its
+        homes are in (an index, or None) and the points inside its outline (rows of grid cells). (None, []) when the layer says
+        nothing of it."""
+        if self.last_quarter is None or (area is None and not (self.by_points and spans_)):
+            return None, []
+        hits = {}
+        for k, qs in (self.areas[area]["seen"] if area is not None else {}).items():
+            hits.setdefault(k, set()).update(qs)
+        if self.spots and spans_:
+            r0, c0, want = _mask(spans_)
+            for (_x, _y, q, k), r, c, ok in zip(self.spots, *(v.tolist() for v in self.spot_cells)):
+                if ok and 0 <= r - r0 < want.shape[0] and 0 <= c - c0 < want.shape[1] and want[r - r0, c - c0]:
+                    hits.setdefault(k, set()).add(q)
+        hits = {k: {q for q in qs if q > self.last_quarter - SIGHTING_QUARTERS} for k, qs in hits.items()}
+        return len(set().union(*hits.values())), sorted(k for k, qs in hits.items() if qs)
 
     def at(self, lon, lat, exact=False):
-        """Arrays for points: tax area index, vector zone index, fires (count, last year), miles to the coast.
+        """Arrays for points: tax area index, sightings' area index, past events (count, last year), miles to the coast.
         exact: tax areas by the outline itself (customers), not the 100 m grid (ZIP facts)."""
         lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
         r, c, ok = cells(lon, lat, self.g)
@@ -887,10 +955,10 @@ class Lookup:
                         idx = np.nonzero(near)[0]
                         t[idx[inside(lon[idx], lat[idx], a["rings"])]] = k
             out["tax"] = t
-        if self.zone_grid is not None:
-            out["zone"] = np.where(ok, self.zone_grid[r, c], -1)
-        out["fires"] = np.where(ok, self.fire_n[r, c], 0)
-        out["last_fire"] = np.where(ok, self.fire_last[r, c], 0)
+        if self.area_grid is not None:
+            out["area"] = np.where(ok, self.area_grid[r, c], -1)
+        out["events"] = np.where(ok, self.event_n[r, c], 0)
+        out["last_event"] = np.where(ok, self.event_last[r, c], 0)
         out["coast"] = miles_to(lon, lat, self.coast) if self.coast is not None else np.full(len(lon), np.nan)
         return out
 
@@ -916,7 +984,7 @@ def derive(store, zip_areas, today=None):
     if con is not None:
         try:
             for z in zs:
-                rows = con.execute("SELECT lon, lat, apn FROM pts WHERE zip = ? ORDER BY oid", (z,)).fetchall()
+                rows = con.execute("SELECT lon, lat, parcel FROM pts WHERE zip = ? ORDER BY oid", (z,)).fetchall()
                 if len(rows) > ZIP_SAMPLE:
                     step = len(rows) / ZIP_SAMPLE
                     rows = [rows[int(i * step)] for i in range(ZIP_SAMPLE)]
@@ -924,7 +992,7 @@ def derive(store, zip_areas, today=None):
                     pts[z] = rows
         finally:
             con.close()
-    # the ZIPs' outlines on the grid: which fires reached each ZIP, and cell centres where no homes are on file
+    # the ZIPs' outlines on the grid: which events reached each ZIP, and cell centres where no homes are on file
     feats = [[ring for poly in zip_areas[z] for ring in poly] for z in zs]
     zf, zr, zc0, zc1 = Z.spans(feats, g)
     zip_cells = {}
@@ -935,11 +1003,11 @@ def derive(store, zip_areas, today=None):
     try:
         for k, z in enumerate(zs):
             spans_ = zip_cells.get(k) or []
-            fires_here, last = 0, 0
-            if spans_ and lk.fires:
-                ids = _fires_in_cells(lk, spans_)                  # fires whose outline reached the ZIP
-                fires_here = len(ids)
-                last = max((lk.fires[i]["year"] for i in ids), default=0)
+            events_here, last = 0, 0
+            if spans_ and lk.events:
+                ids = _events_in_cells(lk, spans_)                 # events whose outline reached the ZIP
+                events_here = len(ids)
+                last = max((lk.events[i]["year"] for i in ids), default=0)
             rows = pts.get(z)
             basis = "homes"
             if not rows:
@@ -966,22 +1034,22 @@ def derive(store, zip_areas, today=None):
             f = {"places_basis": basis}
             if lk.coast is not None:
                 f["coast_mi"] = round(_median(at["coast"].tolist()), 1)
-            # the region's layers cover the region only: a ZIP mostly outside it has no fire history here,
-            # which is unknown, not "no fires" (the tax areas together are the region)
-            in_county = bool("tax" not in at or float((at["tax"] >= 0).mean()) >= 0.5)
-            if lk.fires and in_county:
-                f["burned_pct"] = round(100.0 * float((at["fires"] > 0).mean()), 1) if basis == "homes" else None
-                f["fire_count"] = fires_here
-                f["last_fire_year"] = last or None
+            # the region's layers cover the region only: a ZIP mostly outside it has no past events here,
+            # which is unknown, not "none" (the tax areas together are the region)
+            in_region = bool("tax" not in at or float((at["tax"] >= 0).mean()) >= 0.5)
+            if lk.events and in_region:
+                f["past_event_pct"] = round(100.0 * float((at["events"] > 0).mean()), 1) if basis == "homes" else None
+                f["past_event_count"] = events_here
+                f["hazard_year"] = last or None
             if "tax" in at:
                 t = _mode(at["tax"].tolist())
                 f["tax_rate"] = lk.tax[t]["rate"] if t is not None else None
                 f["tax_area"] = lk.tax[t]["name"] if t is not None else None
-            if "zone" in at:
-                zi = _mode(at["zone"].tolist())
-                f["vector_q8"] = lk.invasive_quarters(zi)
-                f["vector_zone"] = lk.zones[zi]["name"] if zi is not None else None
-                f["vector_species"] = lk.species_found(zi)
+            area = _mode(at["area"].tolist()) if "area" in at else None
+            quarters, kinds = lk.seen(area, spans_ if in_region else ())
+            if quarters is not None:
+                f["sightings_q8"], f["sighting_kinds"] = quarters, kinds
+                f["sighting_area"] = lk.areas[area]["name"] if area is not None else ""
             out[z] = f
     finally:
         if parcels is not None:
@@ -989,27 +1057,30 @@ def derive(store, zip_areas, today=None):
     return out
 
 
-def _fires_in_cells(lk, spans_):
-    """Indexes of the fires whose outline covers any of these grid spans (rows of cells)."""
-    if not lk.fires:
-        return set()
-    rows = sorted({rr for rr, _a, _b in spans_})
-    r0, r1 = rows[0], rows[-1]
-    c0 = min(a for _r, a, _b in spans_)
-    c1 = max(b for _r, _a, b in spans_)
-    lat0, lat1 = lk.g.lat0 + r0 * lk.g.d, lk.g.lat0 + (r1 + 1) * lk.g.d
-    lon0, lon1 = lk.g.lon0 + c0 * lk.g.d, lk.g.lon0 + c1 * lk.g.d
+def _mask(spans_):
+    """(first row, first column, a boolean grid) of rows of cells."""
+    r0, r1 = min(r for r, _a, _b in spans_), max(r for r, _a, _b in spans_)
+    c0, c1 = min(a for _r, a, _b in spans_), max(b for _r, _a, b in spans_)
     want = np.zeros((r1 - r0 + 1, c1 - c0), dtype=bool)
     for rr, a, b in spans_:
         want[rr - r0, a - c0:b - c0] = True
+    return r0, c0, want
+
+
+def _events_in_cells(lk, spans_):
+    """Indexes of the events whose outline covers any of these grid spans (rows of cells)."""
+    r0, c0, want = _mask(spans_)
+    r1, c1 = r0 + want.shape[0] - 1, c0 + want.shape[1]
+    lat0, lat1 = lk.g.lat0 + r0 * lk.g.d, lk.g.lat0 + (r1 + 1) * lk.g.d
+    lon0, lon1 = lk.g.lon0 + c0 * lk.g.d, lk.g.lon0 + c1 * lk.g.d
     hit = set()
-    for i, fire in enumerate(lk.fires):
-        if "bbox" not in fire:
-            fire["bbox"] = bbox_of(fire["rings"])
-        x0, y0, x1, y1 = fire["bbox"]
+    for i, event in enumerate(lk.events):
+        if "bbox" not in event:
+            event["bbox"] = bbox_of(event["rings"])
+        x0, y0, x1, y1 = event["bbox"]
         if x1 < lon0 or x0 > lon1 or y1 < lat0 or y0 > lat1:
             continue
-        _f, r, a_, b_ = Z.spans([fire["rings"]], lk.g)
+        _f, r, a_, b_ = Z.spans([event["rings"]], lk.g)
         for rr, a, b in zip(r.tolist(), a_.tolist(), b_.tolist()):
             if r0 <= rr <= r1:
                 lo, hi = max(a, c0), min(b, c1)
@@ -1054,7 +1125,7 @@ class PlaceIndex:
         key = (z, num)
         if key not in self._cand:
             self._cand[key] = self.con.execute(
-                "SELECT street, nodir, lon, lat, apn FROM pts WHERE zip = ? AND num = ?", key).fetchall()
+                "SELECT street, nodir, lon, lat, parcel FROM pts WHERE zip = ? AND num = ?", key).fetchall()
         return self._cand[key]
 
     def locate(self, line, zip5, second=True):
@@ -1076,14 +1147,14 @@ class PlaceIndex:
         return self._second_look(line, str(zip5 or "")[:5])
 
     def _locate(self, line, zip5):
-        """(lon, lat, apn) for a street address and ZIP, or None. self.how counts which rule placed it.
+        """(lon, lat, parcel) for a street address and ZIP, or None. self.how counts which rule placed it.
 
         1. exact: the street as written (then without a direction when only one place fits, then without trailing
            words) at the house number; also the other number of a range ("1200-02 3rd Ave" -> 1202) and the
            layer's own names for a highway ("Highway 12" -> "state route 12" / "hwy 12");
         2. nearby number: the customer's street IS in their ZIP but the layer has no point at their
-           number (new homes, ADUs, a lot renumbered): the nearest number on that same street, same side of the
-           street within NEARBY_SAME_SIDE, either side within NEARBY_ANY; the tax area, coast, vector zone are
+           number (new homes, a lot renumbered): the nearest number on that same street, same side of the
+           street within NEARBY_SAME_SIDE, either side within NEARBY_ANY; the tax area and the coast are
            the block's (and "1200 2nd Ave" is never chosen for "1200-02 3rd Ave": the street must be theirs);
         3. near spelling: their street isn't in their ZIP: the one street of the ZIP their spelling can
            only mean, at their number;
@@ -1195,14 +1266,14 @@ class PlaceIndex:
         return None, False
 
     def _second_look(self, line, z):
-        """the ways customers write a street that the layer writes otherwise, tried only after every rule
+        """The ways customers write a street that the layer writes otherwise, tried only after every rule
         above (and the known places) found nothing, all at the customer's own house number:
           1. other forms of their street, exactly (_more_forms): the layer's "06th st" for "6th St" and "Sixth
              St", its "rdg", "trls", "pky", "pte" for Ridge, Trails, Parkway, Pointe, "centre" for Center, "olde
              hwy 1", "sample mountain rd" for Sample Mt. Rd., "example dr" for "Example Ddrive", "hwy 2" for
              "Hyw 2"; in their ZIP, else (no ZIP, or not found in one of the region's ZIPs) anywhere in the region
              when it is one place;
-          2. the same letters spaced otherwise: "Sunview Ave" -> sun view ave, "SampleAve." -> sample ave,
+          2. the same letters spaced otherwise: "Lakeview Ave" -> lake view ave, "SampleAve." -> sample ave,
              "Hillwest Ave" -> hill w ave;
           3. a suffix left out, when the streets of that name differ only in their suffix and one has the number
              ("1500 Old Sample" -> old sample dr, not old sample spur or old sample trl; "2400 Elmwood" -> elmwood rd),
@@ -1284,7 +1355,7 @@ class PlaceIndex:
         return self._zip_parts[z]
 
     def _whole_street(self, line, z):
-        """an address with no house number ("Willow Run", ZIP 00011) on a street of the ZIP that is one
+        """An address with no house number ("Willow Run", ZIP 00011) on a street of the ZIP that is one
         place: at least WHOLE_STREET_MIN address points, all within ONE_PLACE (a cul-de-sac, a short lane). Its
         middle point, with no parcel (which house is unknown)."""
         if len(z) != 5:
@@ -1317,7 +1388,7 @@ class PlaceIndex:
         the one the spelling can only mean ("1600 Quiet Valley" -> quiet valley ln; "680 Kingfisher Dr" ->
         kingfishers dr), when its rows are one place."""
         try:
-            rows = self.con.execute("SELECT street, nodir, lon, lat, apn FROM pts WHERE num = ?", (num,)).fetchall()
+            rows = self.con.execute("SELECT street, nodir, lon, lat, parcel FROM pts WHERE num = ?", (num,)).fetchall()
         except sqlite3.Error:
             return None
         hit = _pick(_spelled(st, {r[0] for r in rows}, {r[0] for r in rows}), rows)
@@ -1335,7 +1406,7 @@ class PlaceIndex:
         for k in self.known:
             if ((z in k["zips"]) or (not z and k["no_zip"])) and any(f" {w} " in low for w in k["words"]):
                 self.how["known place"] += 1
-                return k["lon"], k["lat"], k.get("apn")
+                return k["lon"], k["lat"], k.get("parcel")
         return None
 
     def _zip_street_names(self, z, words):
@@ -1353,26 +1424,26 @@ class PlaceIndex:
         return []
 
     def _nearby(self, z, num, names):
-        """(lon, lat, apn) at the nearest house number on the same side of the customer's own street (within
+        """(lon, lat, parcel) at the nearest house number on the same side of the customer's own street (within
         NEARBY_SAME_SIDE), else on either side (within NEARBY_ANY), or None."""
         if len(names) != 1:
             return None
         best = None
-        for n, lon, lat, apn in self._nums_of(z).get(names[0], ()):
+        for n, lon, lat, parcel in self._nums_of(z).get(names[0], ()):
             d = abs(n - num)
             ok = d <= NEARBY_ANY or (d <= NEARBY_SAME_SIDE and n % 2 == num % 2)
             rank = (n % 2 != num % 2, d, n)              # the same side first, then the nearest, then the lower
             if ok and (best is None or rank < best[0]):
-                best = (rank, (lon, lat, apn))
+                best = (rank, (lon, lat, parcel))
         return best[1] if best else None
 
     def _nums_of(self, z):
-        """{street: [(num, lon, lat, apn)]} of a ZIP."""
+        """{street: [(num, lon, lat, parcel)]} of a ZIP."""
         if z not in self._street_nums:
             by = {}
-            for street, n, lon, lat, apn in self.con.execute(
-                    "SELECT street, num, lon, lat, apn FROM pts WHERE zip = ?", (z,)):
-                by.setdefault(street, []).append((n, lon, lat, apn))
+            for street, n, lon, lat, parcel in self.con.execute(
+                    "SELECT street, num, lon, lat, parcel FROM pts WHERE zip = ?", (z,)):
+                by.setdefault(street, []).append((n, lon, lat, parcel))
             self._street_nums[z] = by
         return self._street_nums[z]
 
@@ -1401,10 +1472,10 @@ class PlaceIndex:
         """The rows with this number and street anywhere in the region, when they are one place (a building's
         units share it; within `near`); None when the street is in two places or nowhere."""
         try:
-            rows = self.con.execute("SELECT street, nodir, lon, lat, apn FROM pts WHERE num = ? AND street = ?",
+            rows = self.con.execute("SELECT street, nodir, lon, lat, parcel FROM pts WHERE num = ? AND street = ?",
                                     (num, st)).fetchall()
             if not rows:
-                rows = self.con.execute("SELECT street, nodir, lon, lat, apn FROM pts WHERE num = ? AND nodir = ?",
+                rows = self.con.execute("SELECT street, nodir, lon, lat, parcel FROM pts WHERE num = ? AND nodir = ?",
                                         (num, SA._undirected(st))).fetchall()
         except sqlite3.Error:
             return None
@@ -1417,7 +1488,7 @@ class PlaceIndex:
         return rows
 
     def describe(self, located):
-        """[{tax_area, tax_rate, coast_mi, mosquito_zone, fires_here, last_fire_year, build_class}] for
+        """[{tax_area, tax_rate, coast_mi, sighting_area, events_here, hazard_year, build_class}] for
         a list of locate() results (None stays None)."""
         idx = [i for i, x in enumerate(located) if x is not None]
         out = [None] * len(located)
@@ -1429,16 +1500,16 @@ class PlaceIndex:
         lk = self.lookup
         for j, i in enumerate(idx):
             t = int(at["tax"][j]) if "tax" in at else -1
-            zi = int(at["zone"][j]) if "zone" in at else -1
+            area = int(at["area"][j]) if "area" in at else -1
             coast = float(at["coast"][j])
             d = {"tax_area": lk.tax[t]["name"] if t >= 0 else None, "tax_rate": lk.tax[t]["rate"] if t >= 0 else None,
                  "coast_mi": round(coast, 1) if not math.isnan(coast) else None,
-                 "vector_zone": lk.zones[zi]["name"] if zi >= 0 else None,
-                 "fires_here": int(at["fires"][j]), "last_fire_year": int(at["last_fire"][j]) or None,
+                 "sighting_area": lk.areas[area]["name"] if area >= 0 else None,
+                 "events_here": int(at["events"][j]), "hazard_year": int(at["last_event"][j]) or None,
                  "build_class": None}
-            apn = located[i][2]
-            if apn and self.parcels is not None:
-                row = self.parcels.execute("SELECT cls FROM parcels WHERE apn = ?", (apn,)).fetchone()
+            parcel = located[i][2]
+            if parcel and self.parcels is not None:
+                row = self.parcels.execute("SELECT cls FROM parcels WHERE parcel = ?", (parcel,)).fetchone()
                 if row:
                     d["build_class"] = build_classes().get((row[0] or " ")[:1].upper())
             out[i] = d
@@ -1451,12 +1522,10 @@ ONE_COMPLEX = 0.006          # the second look only: one number on one street th
 _UNIT = re.compile(r"(?:#|\b(?:unit|apt|spc|space|ste|suite|no)\b\.?)\s*[\w-]+", re.I)    # "#20", "Unit B"
 WHOLE_STREET_MIN = 3         # address points a street with no house number needs to be placed as one place
 SAME_SPOT = 0.0005           # degrees (about 50 m): two street names at one house number this close are one place
-# words that don't tell one street from another (suffixes, directions, and the Spanish and descriptive words that
-# start whole families of streets: Camino Uno / Camino Dos, Old Sample Rd / Old Ridge Rd). Core keeps the ones common
-# across the United States; a region adds its own (region pack: generic_street_words)
-_GENERIC = set(SA._SUFFIX.values()) | set(SA._SUFFIX) | set(SA._DIRS) | {
-    "de", "la", "el", "los", "las", "del", "the", "via", "calle", "camino", "paseo", "avenida", "plaza",
-    "old", "mount", "mt", "point", "pt", "lake", "park", "hill", "hills", "valley", "view"}
+# words that don't tell one street from another: suffixes, directions, and the words that start whole families of streets
+# (Rue Un / Rue Deux, Old Sample Rd / Old Ridge Rd). A region adds its own (region pack: generic_street_words)
+_GENERIC = set(SA._SUFFIX.values()) | set(SA._SUFFIX) | set(SA._DIRS) | set(S.FIRST_WORDS) | {
+    "de", "the", "old", "mount", "mt", "point", "pt", "lake", "park", "hill", "hills", "valley", "view"}
 
 
 def _generic():
@@ -1510,18 +1579,17 @@ def _near_spelling(st, rows, zip_streets):
 def _spelled(st, zip_streets, with_number=()):
     """Among the streets of the customer's ZIP (only asked when the customer's own street isn't in it), the one
     street their spelling can only mean, as [street], else []:
-      1. theirs is the start of it ("12 Elm Hills" -> "elm hills rd"), with a word of its own (not "100 Via");
+      1. theirs is the start of it ("12 Elm Hills" -> "elm hills rd"), with a word of its own (not "100 Rue");
       2. the same name with another or no suffix ("12 Oak St" when only "oak ct" has 12);
       3. the name one letter off, or only spaced differently, five
          letters or more and no digits ("12 Sycamorre Rd"; never 5th -> 4th, E -> F, Elm -> Ely), the suffix and
          direction the same or left out;
-      4. every distinctive word of theirs in it ("12 Old Ridge Hwy" -> "ridge rd"; never Camino Uno ->
-         Camino Dos).
+      4. every distinctive word of theirs in it ("12 Old Ridge Hwy" -> "ridge rd"; never Rue Un ->
+         Rue Deux).
     Each rule is tried on every street of the ZIP and must point to exactly one; two streets fitting is never a
-    guess. The one exception: the
-    streets that fit are one name, spaced alike or not, and differ only in a suffix or direction the customer
-    left out ("350 region Club": country club rd, country club dr); they are all returned and _pick chooses by
-    the house number."""
+    guess. The one exception: the streets that fit are one name, spaced alike or not, and differ only in a suffix or
+    direction the customer left out ("350 Country Club": country club rd, country club dr); they are all returned and
+    _pick chooses by the house number."""
     streets = sorted(zip_streets)
     dirs, name, sfx = _parts(st)
     own = [w for w in st.split() if w not in _generic()]
@@ -1563,7 +1631,7 @@ def _spelled(st, zip_streets, with_number=()):
 
 def _one_name(fit, dirs, sfx):
     """The streets that fit are one name (spaces aside) and differ only in what the customer left out: the
-    suffix ("country club rd" / "country club dr" for "region Club") or the direction. A suffix or direction
+    suffix ("country club rd" / "country club dr" for "Country Club") or the direction. A suffix or direction
     the customer wrote is never overruled ("5 Oak Ln" with Oak St and Oak Ct); different names (Pine St, Pine
     Hills Rd) never pass."""
     parts = [_parts(c) for c in fit]
@@ -1611,7 +1679,7 @@ def _exact(rows, words):
 
 
 def _one_spot(rows):
-    """the rows are all at one spot (within SAME_SPOT), so the streets they are on are one place: a
+    """The rows are all at one spot (within SAME_SPOT), so the streets they are on are one place: a
     complex a layer files under "elm cir e" and "e elm cir" alike ("300 Elm Circle #9")."""
     if not rows:
         return False
@@ -1887,7 +1955,7 @@ def _twin_diff(key, street):
 
 
 def _best(rows):
-    """(lon, lat, apn) of a matched place: a row with a parcel number when there is one."""
+    """(lon, lat, parcel) of a matched place: a row with a parcel number when there is one."""
     r = next((x for x in rows if x[4]), rows[0])
     return r[2], r[3], r[4]
 
@@ -1931,7 +1999,7 @@ def _known_places(reg):
         if reg.inside(lat, lon) and [w for w in words if w] and zips:
             parcel = re.sub(r"\D", "", str(r.get("parcel") or "")) or None     # its building class
             out.append({"name": str(r.get("name") or ""), "words": [w for w in words if w], "zips": zips,
-                        "lon": lon, "lat": lat, "apn": parcel,
+                        "lon": lon, "lat": lat, "parcel": parcel,
                         "no_zip": r.get("no_zip", True) is not False})   # false = its ZIP is required
     return out
 
@@ -1948,7 +2016,7 @@ def load_index(cfg):
 
 
 # ---------------------------------------------------------------- one run
-ORDER = ("tax", "fires", "vector", "coast", "addresses", "parcels", "points")
+ORDER = ("tax", "events", "sightings", "coast", "addresses", "parcels", "points")
 
 
 class Updater:
@@ -2035,7 +2103,7 @@ class Updater:
                     try:
                         read = getattr(self, "_" + name)(say, force, now)
                     except Exception as e:                       # noqa: BLE001 — one source, never the run
-                        msg = str(e) if isinstance(e, (PlacesError, Z.FactsError, SA.SafetyError)) else \
+                        msg = str(e) if isinstance(e, (PlacesError, Z.FactsError, SA.AreasError)) else \
                             P.unexpected(e, f"places {name}")
                         st["errors"][name] = msg[:200]
                         say(f"{name}: {msg}")
@@ -2076,57 +2144,58 @@ class Updater:
         say(f"Sales tax: {len(areas)} areas ({rates} …)")
         return not same
 
-    def _fires(self, say, force, now):
+    def _events(self, say, force, now):
         f, s = self.fetcher, self.set
-        lay = _layer(s, "fires")
-        fp = layer_stats(f, lay, [("n", "count", "YEAR"), ("hi", "max", "YEAR"), ("a", "sum", "ACRES")])
-        old = self.store.meta().get("fires") or {}
-        age = _age(old.get("region_read") or old.get("built"), now)   # the region's own read
-        on_file = self.store.fires()
-        own = [x for x in on_file if x.get("source", "region") == "region"]
-        recent_before = [x for x in on_file if x.get("source") == "national"]
-        if not force and old.get("fingerprint") == fp and own and age is not None and age < SOURCES["fires"][1]:
-            say(f"Fire history: the region's unchanged ({fp['n']:,} fires, newest {int(fp['hi'])})")
-            region_read = old.get("region_read") or old.get("built")
+        lay = _layer(s, "past_events")
+        stats = [("n", "count", "YEAR"), ("hi", "max", "YEAR"), ("a", "sum", "SIZE")]
+        fp = layer_stats(f, lay, [x for x in stats if not lay.lacks(x[2])])
+        old = self.store.meta().get("events") or {}
+        age = _age(old.get("own_read") or old.get("built"), now)          # the read of the region's own list
+        on_file = self.store.events()
+        own = [x for x in on_file if x.get("source") != "recent"]
+        recent_before = [x for x in on_file if x.get("source") == "recent"]
+        if not force and old.get("fingerprint") == fp and own and age is not None and age < SOURCES["events"][1]:
+            say(f"Past events: unchanged ({fp['n']:,}, newest {int(fp['hi'])})")
+            own_read = old.get("own_read") or old.get("built")
         else:
-            own = fetch_fires(f, s)
-            region_read = now.isoformat(timespec="seconds")
-            _not_fewer("fires", "fire perimeters", len(own), old, force)
-            say(f"Fire history: {len(own):,} fires (newest {max(x['year'] for x in own)})")
+            own = fetch_events(f, s)
+            own_read = now.isoformat(timespec="seconds")
+            _not_fewer("events", "past events", len(own), old, force)
+            say(f"Past events: {len(own):,} (newest {max(x['year'] for x in own)})")
         newest = max(x["year"] for x in own)
         try:
-            recent = fetch_recent_fires(f, s, newest, own)      # the years after the region's own history
-            if recent or s["region"].has("recent_fires"):
-                say(f"Recent fires (national perimeters, {newest + 1} on): {len(recent)}"
-                    + (f", newest {recent[-1]['name']} ({recent[-1]['alarm']})" if recent else ""))
-        except Exception as e:                                  # noqa: BLE001 — never the region's read too
-            msg = str(e) if isinstance(e, (PlacesError, Z.FactsError, SA.SafetyError)) else \
-                P.unexpected(e, "places recent fires")
+            recent = fetch_recent_events(f, s, newest, own)      # the years after the region's own list
+            if recent or s["region"].has("recent_events"):
+                say(f"Recent events ({newest + 1} on): {len(recent)}"
+                    + (f", newest {recent[-1]['name']} ({recent[-1]['started']})" if recent else ""))
+        except Exception as e:                                  # noqa: BLE001, never the region's own read too
+            msg = str(e) if isinstance(e, (PlacesError, Z.FactsError, SA.AreasError)) else \
+                P.unexpected(e, "places recent events")
             recent = [x for x in recent_before if x["year"] > newest]
-            say(f"Recent fires: {msg}; kept the {len(recent)} on file")
-        fires = own + recent
-        cust = _hash([(x["name"], x["year"], x["rings"]) for x in fires])
+            say(f"Recent events: {msg}; kept the {len(recent)} on file")
+        events = own + recent
+        cust = _hash([(x["name"], x["year"], x["rings"]) for x in events])
         changed = cust != old.get("cust") or not on_file
         if changed:
-            self.store._write_json("fires.json", {"fires": fires})
+            self.store._write_json("events.json", {"events": events})
         stamp = now.isoformat(timespec="seconds")
-        self.store.set_meta("fires", built=stamp if changed else old.get("built") or stamp, checked=stamp,
-                            region_read=region_read, fingerprint=fp, cust=cust, rows=len(own), recent=len(recent),
-                            newest_region=newest, method=1)
+        self.store.set_meta("events", built=stamp if changed else old.get("built") or stamp, checked=stamp,
+                            own_read=own_read, fingerprint=fp, cust=cust, rows=len(own), recent=len(recent),
+                            newest_own=newest, method=1)
         return changed
 
-    def _vector(self, say, force, now):
-        got = fetch_vector(self.fetcher, self.set, now.date())
-        old = self.store.meta().get("vector") or {}
-        _not_fewer("vector", "vector zones", len(got["zones"]), old, force)
-        fp = _hash([(z["name"], z["agency"], z["species"]) for z in got["zones"]])
-        self.store._write_json("vector.json", got)
+    def _sightings(self, say, force, now):
+        got = fetch_sightings(self.fetcher, self.set, now.date())
+        old = self.store.meta().get("sightings") or {}
+        if got["history"]:                         # a list of days may hold only the newest ones
+            _not_fewer("sightings", "places with sightings", got["features"], old, force)
+        fp = _hash([got["areas"], got["points"], got["last"]])
+        self.store._write_json("sightings.json", got)
         same = old.get("fingerprint") == fp
-        self.store.set_meta("vector", built=old.get("built") if same and old.get("built") else now.isoformat(timespec="seconds"),
-                            checked=now.isoformat(timespec="seconds"), fingerprint=fp, rows=len(got["zones"]), method=1,
-                            cust=_hash([(z["name"], z["rings"]) for z in got["zones"]]))   # customers get the zone only
-        say(f"Vector zones: {len(got['zones'])}, quarters to {quarter_label(got['quarters'] - 1)}; "
-            f"{len(got['notices'])} treatment notice(s)")
+        self.store.set_meta("sightings", built=old.get("built") if same and old.get("built") else now.isoformat(timespec="seconds"),
+                            checked=now.isoformat(timespec="seconds"), fingerprint=fp, rows=got["features"], method=1,
+                            cust=_hash([(a["name"], a["rings"]) for a in got["areas"]]))   # customers get the area only
+        say(f"Sightings: {len(got['areas'])} area(s) and {len(got['points'])} point(s), to {quarter_name(got['last'])}")
         return not same
 
     def _coast(self, say, force, now):
@@ -2134,7 +2203,7 @@ class Updater:
         self.store._write_json("coast.json", got)
         self.store.set_meta("coast", built=now.isoformat(timespec="seconds"), checked=now.isoformat(timespec="seconds"),
                             rows=len(got["points"]), year=got["year"], method=1, cust=_hash(got["points"]))
-        say(f"Coastline ({got['year']}): {len(got['points']):,} points along the region's coast and bays")
+        say(f"Coastline ({got['year']}): {len(got['points']):,} points along the region's coast")
         return True
 
     def _addresses(self, say, force, now):
@@ -2204,7 +2273,7 @@ class Updater:
             for feats in by_id_ranges(f, lay, fp["hi"], SA.PAGE, params, "Address points for canvassing", say, fp["n"]):
                 rows = [r for r in (points_row(x, lay) for x in feats) if r]
                 seen += len(rows)
-                named += sum(1 for r in rows if r[4])
+                named += sum(1 for r in rows if r[7])
                 con.executemany("INSERT OR REPLACE INTO cpts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             # every point, not 99.9% of them: a street short by a few houses would be taken as whole
             if seen != int(fp["n"]):
@@ -2306,8 +2375,8 @@ def _hash(x):
 
 
 def _not_fewer(name, what, n, old, force):
-    """A reply that lost part of a small source used to replace a good one (and stayed, while the layer's
-    summary didn't change). Fewer than on file is taken only by hand with --force."""
+    """A reply that lost part of a small source must not replace a good one (it would stay while the layer's summary
+    doesn't change). Fewer than on file is taken only by hand with --force."""
     had = int(old.get("rows") or 0)
     if not force and had and n < had:
         raise PlacesError(f"{n:,} {what} came back, fewer than the {had:,} on file; kept those "

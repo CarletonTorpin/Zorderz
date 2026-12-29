@@ -53,7 +53,7 @@
  *     "Order #1001 - 50% deposit" is not) is replaced WHOLE, by the app's sentence the first time (when the price is
  *     known and the document has no sentence yet), by nothing after that; a balance clause right after it goes too;
  *   - a clause that also says something else loses only its payment parts, cut at commas, dashes, semicolons and
- *     brackets ("Motor: Model 4, 50% deposit, white housing" -> "Motor: Model 4, white housing"), never inside a
+ *     brackets ("Lamp: Model 4, 50% deposit, white shade" -> "Lamp: Model 4, white shade"), never inside a
  *     bracket or a quote; the sentence then goes at the end;
  *   - anything else is left for a person ("change by hand"). Words are never cut from inside a phrase, and spacing is
  *     touched only where something was taken out. Fixing twice changes nothing; words with no sure ask come back byte
@@ -69,8 +69,7 @@
  *   against the estimate it was made from.
  *
  * WORDS. What a business sells changes a few readings (the goods that ship or arrive, the product words beside which
- *   "50/50" is a split of the product, the attributes measured in percent): ZEST_Deposit_Limit::words(). Core reads
- *   generic words only.
+ *   "50/50" is a split of the product, the attributes measured in percent): ZEST_Deposit_Limit::words() and things().
  *
  * @package Zorderz\Estimate
  */
@@ -85,7 +84,7 @@ final class ZEST_Deposit_Rule {
 
 	const UNREAD = "this part couldn't be read; check it by hand";
 
-	const TALK = 'a about advance after agreement all also amount an and any approval approve approved are as ask asked asks at balance be before begin book booked booking by can card cash cent check collect collected complete completed completion confirm contract credit deposit deposits do down downpayment due each estimate final first for from front full get getting going half hold in initial install installation installed installing invoice is it its job lock material materials may minimum must need needed needs non nonrefundable now of on once or order ordered ordering orders our paid pay payable paying payment payments pct per percent place placed placement placing please plus pre prepayment price prior project refundable remainder remaining request requested require required requires reserve rest retainer schedule scheduled scheduling second secure shall sign signature signed signing so spot standard start started starting such terms thank thanks that the them then this time to today total up upfront upon us via we when will with work you your zelle';
+	const TALK = 'a about advance after agreement all also amount an and any approval approve approved are as ask asked asks at balance be before begin book booked booking by can card cash cent check collect collected complete completed completion confirm contract credit deposit deposits do down downpayment due each estimate final first for from front full get getting going half hold in initial install installation installed installing invoice is it its job lock material materials may minimum must need needed needs non nonrefundable now of on once or order ordered ordering orders our paid pay payable paying payment payments pct per percent place placed placement placing please plus pre prepayment price prior project refundable remainder remaining request requested require required requires reserve rest retainer schedule scheduled scheduling second secure shall sign signature signed signing so spot standard start started starting such terms thank thanks that the them then this time to today total up upfront upon us via we when will with work you your ach bank cheque online paypal transfer venmo wire zelle';
 
 	const CORE = '/\b(?:due|paid|pay|payable|paying|payments?|deposits?|balance|remaining|remainder|rest|terms|down|upfront|advance|signing|completion|retainer|prepayment|downpayment)\b/';
 
@@ -107,7 +106,7 @@ final class ZEST_Deposit_Rule {
 
 	/** The patterns are built once per word list (a changed list builds them again). */
 	private static function words_sig(): string {
-		return md5( implode( ',', ZEST_Deposit_Limit::words( 'product' ) ) . '|' . implode( ',', ZEST_Deposit_Limit::words( 'rate' ) ) );
+		return md5( ZEST_Deposit_Limit::things() . '|' . implode( ',', ZEST_Deposit_Limit::words( 'rate' ) ) );
 	}
 
 	/** The most a deposit may be on this pre-tax price, in cents (see ZEST_Deposit_Limit). */
@@ -143,6 +142,7 @@ final class ZEST_Deposit_Rule {
 		self::$talk = null;
 		$goods  = ZEST_Deposit_Limit::alt( array(), 'product' );   // what the business sells, by name
 		$rate   = ZEST_Deposit_Limit::alt( array(), 'rate' );      // its products' attributes measured in percent
+		$things = ZEST_Deposit_Limit::things();                     // the same, and what the catalog calls its items
 		$pct  = '\d{1,3}(?:\.\d+)?%';
 		$usd  = '\$\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d|,\d)';
 		$bare = '(?:\d{1,3}(?:,\d{3})+|\d{3,6})(?:\.\d{1,2})?(?![\d\/%]|[.,]\d|-\d)(?!\s*(?:series|mm\b|cm\b|in\b|inch|ft\b|"|x\b|model|sq\b|lbs?\b))';
@@ -286,7 +286,7 @@ final class ZEST_Deposit_Rule {
 
 			'deniedp1' => '/\b(?:no|without|zero|waive[sd]?|free)\s+(?:the\s+|an?\s+|our\s+|your\s+|of\s+)?$/',
 
-			'product' => '/\b(?:doors?|panels?|fixed|left|right|rails?|windows?|configuration|config|blocks?|model|part|double|single|bars?|white|bronze|black|brown|beige|gr[ae]y|charcoal|ivory|tan|sand|almond|' . $goods . ')\b/',
+			'product' => '/\b(?:fixed|left|right|configuration|config|model|part|double|single|white|black|brown|beige|gr[ae]y|red|blue|green|silver|gold|' . $things . ')\b/',
 
 			'implied' => '/\b(?:(?:remaining|final|last|second|2nd|other)\s+(?:(?:payment|installment)\s*(?:of\s+|[:=-]\s*)?)?|balance\s*(?:of\s+|[:=-]\s*|due\s*[:=-]?\s*))(\d{1,3}(?:\.\d+)?)%/',
 
@@ -297,13 +297,13 @@ final class ZEST_Deposit_Rule {
 			'split'   => '/(?<![\d.\/$#])(\d{1,3})\s*%?\s*\/\s*(\d{1,3})\s*%?(?:\s*\/\s*(\d{1,3})\s*%?)?(?:\s*\/\s*(\d{1,3})\s*%?)?(?![\d\/])/',
 			'halves'  => '/\bhalf\s+(?:and|&|\/)\s+half\b/',
 			'dash'    => '/(?<![\d.\/$#-])(\d{1,3})\s*%?\s*-\s*(\d{1,3})\s*%?(?![\d\/-])/',
-			'payword' => '/\b(?:pay|pays|paid|payment|payments|payable|deposits?|balance|terms|installments?|retainer(?!\s+(?:bars?|strips?|clips?|channels?|rails?|' . $goods . '))|down\s*-?\s*payment|downpayment|billing|billed)\b|\bdue\b(?!\s+to\b)/',
+			'payword' => '/\b(?:pay|pays|paid|payment|payments|payable|deposits?|balance|terms|installments?|retainer(?!\s+(?:clips?|rings?|screws?|plates?|walls?|' . $things . '))|down\s*-?\s*payment|downpayment|billing|billed)\b|\bdue\b(?!\s+to\b)/',
 			'advany'  => '/\b(?:deposits?|down\s*-?\s*payments?|downpayments?|retainers?|pre-?\s*pay\w*|up\s*-?\s*front|upfront|in\s+advance|advance\s+payment|initial\s+payment|first\s+payment|at\s+(?:the\s+time\s+of\s+)?signing|upon\s+signing|at\s+order|on\s+order|upon\s+order\w*|when\s+ordered|before\s+we\s+(?:order|start)|to\s+get\s+started|to\s+start)\b/',
 
 			'disc'    => '/\b(?:save|saves|saving|savings|get|gets|take|takes|extra|additional|rebate|discount(?:ed|s)?|off|up\s+to|promo|promotion|sale|special|coupon|bonus|earn|reduce[sd]?|reduction|lower(?:s|ed)?|cuts?|block(?:s|ed|ing)?|raise[sd]?)\s*(?::|\bof\b|-)?\s*(?:an?\s+)?(?:extra\s+|additional\s+)?$/',
 
 			'discby'  => '/\b(?:(?:reduce[sd]?|lower(?:s|ed)?|cuts?|drop(?:s|ped)?|raise[sd]?|increase[sd]?|discount(?:s|ed)?|mark(?:s|ed)?\s+down)(?:\s+[\w-]+){0,3}|save[sd]?(?:\s+on(?:\s+[\w-]+){0,3})?|off|up\s+to)\s+by\s*(?::|\bof\b|-)?\s*(?:an?\s+)?(?:extra\s+|additional\s+)?$/',
-			'notpct'  => '/^\s*(?:off|discount|fee|surcharge|processing|card|credit|tax|interest|apr|finance|open\b|block\b|uv|visibility|privacy|' . $rate . '|more|less|of\s+(?:the\s+)?(?:light|heat|sun|uv|glare|windows?|gates?|doors?|time|' . $goods . '))/',
+			'notpct'  => '/^\s*(?:off|discount|fee|surcharge|processing|card|credit|tax|interest|apr|finance|cotton|wool|silk|recycled|organic|natural|pure|efficien\w*|' . $rate . '|more|less|of\s+(?:the\s+)?(?:' . $rate . '|time|' . $things . '))/',
 			'notusd'  => '/\b(?:total|balance|remaining|remainder|final|price|subtotal|amount\s+due|estimate|estimated|invoice|value|cost|fee|tax|discount|off|save|saves|savings|retail|msrp|list|quote|quoted|over|under|above|shipping|freight)\s*(?:of|is|:|=|-)?\s*$/',
 
 			'record'  => '/\b(?:received|rec\'?d|credited|(?:was|were|has\s+been|have\s+been|been|already|and)\s+applied\s+to|applied\s+to\s+(?:invoice|inv\.?|bill|statement)\s*(?:#|no\.?|number)?\s*\d+|on\s+file|thanks?(?:\s+you)?\s+for\s+(?:your\s+|the\s+)?(?:\$[\d,.]+\s+)?(?:deposit|payment)|(?:was|were|has\s+been|have\s+been|already)\s+paid|check\s*(?:#|no\.?|number)\s*\d|cheque|ck\s*#\s*\d|refunded)\b'
@@ -317,6 +317,7 @@ final class ZEST_Deposit_Rule {
 	}
 
 	private static function norm( string $s ): string {
+		$s = ZEST_Deposit_Limit::readable( $s );   // before anything else: a sign in letters is told by its case
 		$s = str_replace(
 			array( "\xC2\xA0", "\xE2\x80\xAF", "\xE2\x80\x89", "\xEF\xBC\x85", "\xE2\x80\x93", "\xE2\x80\x94", "\xE2\x88\x92", "\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9C", "\xE2\x80\x9D",
 
@@ -695,7 +696,7 @@ final class ZEST_Deposit_Rule {
 				}
 			}
 		}
-		if ( self::pm( '/\bhalf\b(?!\s*(?:-?\s*off|-?\s*price|the\s+(?:windows?|doors?|price|' . ZEST_Deposit_Limit::alt( array(), 'product' ) . ')))/', $n ) ) {
+		if ( self::pm( '/\bhalf\b(?!\s*(?:-?\s*off|-?\s*price|the\s+(?:price|' . ZEST_Deposit_Limit::things() . ')))/', $n ) ) {
 			$out[] = array( 50.0, 0 );
 		}
 		if ( self::pma( '/\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/', $n, $m, PREG_OFFSET_CAPTURE ) ) {
@@ -869,7 +870,7 @@ final class ZEST_Deposit_Rule {
 			return false;
 		}
 		$k = strcspn( $text, "\r\n", $j );
-		$next = trim( substr( $text, $j, $k ), " \t\0" );
+		$next = ZEST_Deposit_Limit::readable( trim( substr( $text, $j, $k ), " \t\0" ) );
 		if ( '' === $next ) {
 			return false;
 		}
@@ -960,7 +961,7 @@ final class ZEST_Deposit_Rule {
 		$masked = $text;
 		if ( self::pma( ZEST_Deposit_Limit::own_re(), $text, $m, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $m[0] as $k => $hit ) {
-				list( $is, $why ) = self::over( 0.0, self::cents_of( $m[1][ $k ][0] ), $pretax_cents );
+				list( $is, $why ) = self::over( 0.0, ZEST_Deposit_Limit::figure_cents( $m[1][ $k ][0] ), $pretax_cents );
 				if ( $is ) {
 					$out[] = array( 'start' => $hit[1], 'length' => strlen( $hit[0] ), 'clause' => $hit[0], 'why' => $why,
 						'sure' => true, 'whole' => true, 'own' => true, 'cut' => null, 'taken' => $hit[0] );
@@ -1586,9 +1587,10 @@ final class ZEST_Deposit_Rule {
 
 	/**
 	 * What a person is told when a document was not sent or saved because it asks for too much up front (the words
-	 * quoted, at most three).
+	 * quoted, at most three). $ending: what to do about it, for a caller whose screen has its own buttons; '' uses this
+	 * app's own (Fix, or by hand).
 	 */
-	public static function refusal_text( array $found, string $kind, string $number, string $doing = 'sent' ): string {
+	public static function refusal_text( array $found, string $kind, string $number, string $doing = 'sent', string $ending = '' ): string {
 		$found = self::blocking( $found );
 		$what  = ( 'invoice' === $kind ? 'Invoice' : 'Estimate' ) . ( '' !== $number ? ' #' . $number : '' );
 		$list  = array();
@@ -1599,7 +1601,7 @@ final class ZEST_Deposit_Rule {
 		$fixable = (bool) array_filter( $found, static function ( $f ) { return ! empty( $f['fixable'] ); } );
 		return $what . ' asks for a deposit over the limit (' . ZEST_Deposit_Limit::describe() . '), so it was not ' . $doing . '. '
 			. implode( '; ', $list ) . ( count( $found ) > 3 ? '; and ' . ( count( $found ) - 3 ) . ' more' : '' ) . '. '
-			. ( $fixable ? 'Open it and press "Fix the deposit wording", then check it' . ( 'estimate' === $kind ? ' and approve it again.' : '.' ) : 'Change it by hand: the app does not change a priced line, the billing system\'s own deposit request, or words it cannot separate from the rest.' );
+			. ( '' !== $ending ? $ending : ( $fixable ? 'Open it and press "Fix the deposit wording", then check it' . ( 'estimate' === $kind ? ' and approve it again.' : '.' ) : 'Change it by hand: the app does not change a priced line, the billing system\'s own deposit request, or words it cannot separate from the rest.' ) );
 	}
 
 	private static function clip( string $s, int $bytes ): string {

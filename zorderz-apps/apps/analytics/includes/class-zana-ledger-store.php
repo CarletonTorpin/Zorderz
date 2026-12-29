@@ -25,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZANA_Ledger_Store {
 
-	const DB_VERSION = '1';
+	const DB_VERSION = '3';
 	const DB_OPTION  = 'zana_ledger_db';
 	const LOCK       = 'zana_ledger_lock';
 
@@ -67,6 +67,7 @@ class ZANA_Ledger_Store {
 		dbDelta( 'CREATE TABLE ' . self::table( 'invoices' ) . " (
 			invoice_id bigint(20) unsigned NOT NULL,
 			invoice_number varchar(40) NOT NULL DEFAULT '',
+			estimate_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			customer_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			customer_name varchar(255) NOT NULL DEFAULT '',
 			city varchar(120) NOT NULL DEFAULT '',
@@ -74,9 +75,9 @@ class ZANA_Ledger_Store {
 			inv_date date DEFAULT NULL,
 			due_date date DEFAULT NULL,
 			paid_date date DEFAULT NULL,
-			amount decimal(12,2) NOT NULL DEFAULT 0,
-			paid decimal(12,2) NOT NULL DEFAULT 0,
-			outstanding decimal(12,2) NOT NULL DEFAULT 0,
+			amount decimal(15,2) NOT NULL DEFAULT 0,
+			paid decimal(15,2) NOT NULL DEFAULT 0,
+			outstanding decimal(15,2) NOT NULL DEFAULT 0,
 			status smallint(6) NOT NULL DEFAULT 0,
 			pay_status varchar(30) NOT NULL DEFAULT '',
 			lead_source varchar(80) NOT NULL DEFAULT '',
@@ -89,6 +90,7 @@ class ZANA_Ledger_Store {
 			synced_at datetime NOT NULL,
 			PRIMARY KEY  (invoice_id),
 			KEY customer_id (customer_id),
+			KEY estimate_id (estimate_id),
 			KEY inv_date (inv_date),
 			KEY invoice_number (invoice_number)
 		) {$c};" );
@@ -99,7 +101,8 @@ class ZANA_Ledger_Store {
 			customer_name varchar(255) NOT NULL DEFAULT '',
 			city varchar(120) NOT NULL DEFAULT '',
 			est_date date DEFAULT NULL,
-			amount decimal(12,2) NOT NULL DEFAULT 0,
+			accepted_date date DEFAULT NULL,
+			amount decimal(15,2) NOT NULL DEFAULT 0,
 			status_label varchar(30) NOT NULL DEFAULT '',
 			accepted tinyint(1) NOT NULL DEFAULT 0,
 			invoiced tinyint(1) NOT NULL DEFAULT 0,
@@ -119,7 +122,7 @@ class ZANA_Ledger_Store {
 			payment_id bigint(20) unsigned NOT NULL,
 			invoice_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			pay_date date DEFAULT NULL,
-			amount decimal(12,2) NOT NULL DEFAULT 0,
+			amount decimal(15,2) NOT NULL DEFAULT 0,
 			pay_type varchar(40) NOT NULL DEFAULT '',
 			vis_state tinyint(4) NOT NULL DEFAULT 0,
 			fb_updated datetime DEFAULT NULL,
@@ -138,7 +141,7 @@ class ZANA_Ledger_Store {
 			source varchar(120) NOT NULL DEFAULT '',
 			channel varchar(120) NOT NULL DEFAULT '',
 			assignee varchar(120) NOT NULL DEFAULT '',
-			value decimal(12,2) NOT NULL DEFAULT 0,
+			value decimal(15,2) NOT NULL DEFAULT 0,
 			account_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			synced_at datetime NOT NULL,
 			PRIMARY KEY  (lead_id),
@@ -176,7 +179,7 @@ class ZANA_Ledger_Store {
 			return false;
 		}
 		if ( false === $wpdb->replace( $t, $row ) ) {
-			error_log( 'Zorderz Analytics ledger: a ' . $kind . ' row could not be written (' . (string) $wpdb->last_error . ').' );
+			error_log( 'Zorderz Analytics ledger: a ' . $kind . ' row could not be written (' . ZANA_Log_Words::why( $wpdb->last_error ) . ').' );
 			return false;
 		}
 		return true;
@@ -214,7 +217,7 @@ class ZANA_Ledger_Store {
 		if ( '' === $t || ! $ids || ! in_array( $kind, array( 'invoices', 'estimates' ), true ) ) {
 			return array();
 		}
-		$cols = 'lead_source, brands, rep_code, city, mix' . ( 'invoices' === $kind ? ', zip, due_date, paid_date' : '' );
+		$cols = 'lead_source, brands, rep_code, city, mix' . ( 'invoices' === $kind ? ', zip, due_date, paid_date, estimate_id' : ', accepted_date' );
 		$out  = array();
 		foreach ( (array) $wpdb->get_results( "SELECT {$key} AS id, {$cols} FROM {$t} WHERE {$key} IN (" . implode( ',', $ids ) . ')', ARRAY_A ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL -- ids are integers, names fixed.
 			$id = (int) $r['id'];
@@ -227,7 +230,7 @@ class ZANA_Ledger_Store {
 	/** Rewrite only the derived columns of one row. */
 	public function update_derived( string $kind, int $id, array $fields ): bool {
 		global $wpdb;
-		$allowed = array( 'lead_source', 'brands', 'rep_code', 'city', 'mix', 'zip', 'due_date', 'paid_date' );
+		$allowed = array( 'lead_source', 'brands', 'rep_code', 'city', 'mix', 'zip', 'due_date', 'paid_date', 'estimate_id', 'accepted_date' );
 		$fields  = array_intersect_key( $fields, array_flip( $allowed ) );
 		$key     = self::TABLES[ $kind ][1] ?? '';
 		if ( ! $fields || '' === $key || $id <= 0 ) {
@@ -321,7 +324,7 @@ class ZANA_Ledger_Store {
 			}
 			$keep[ $r['note_key'] ] = true;
 			if ( false === $wpdb->replace( $t, $r + array( 'lead_id' => $lead_id, 'synced_at' => $now_utc ) ) ) {
-				error_log( 'Zorderz Analytics ledger: a lead note could not be written (' . (string) $wpdb->last_error . ').' );
+				error_log( 'Zorderz Analytics ledger: a lead note could not be written (' . ZANA_Log_Words::why( $wpdb->last_error ) . ').' );
 			}
 		}
 		if ( $may_delete && $keep ) {

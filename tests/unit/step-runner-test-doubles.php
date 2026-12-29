@@ -3,7 +3,7 @@
  * Test doubles for the step runner suites: an in-memory $wpdb that understands the small set of statements the
  * runner and the apps built on it write (insert / update / delete by column values; UPDATE … SET … WHERE … and
  * DELETE FROM … WHERE … with AND, OR, parentheses, IN, IS NULL and comparisons; SELECT with COUNT / SUM / MAX,
- * ORDER BY and LIMIT). Neutral data only. Not a test file itself (no *Test.php suffix).
+ * ORDER BY and LIMIT). Not a test file itself (no *Test.php suffix).
  *
  * @package Zorderz\Tests
  */

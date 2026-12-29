@@ -15,8 +15,6 @@
  * Standalone (its own PHP process): it loads the role and Demo Mode classes. The line is a constant, so each case of
  * it runs in a further process of its own: php tests/unit/test-signin-routes-standalone.php pin <user id>.
  * Run: php tests/unit/test-signin-routes-standalone.php
- *
- * Neutral data only.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );
@@ -155,6 +153,17 @@ $GLOBALS['wpdb']->held = array( zdz_test_signin_lock( 12 ) );
 ok( ! $r::put_code( 12, '135792', 'mail', 300, array( 'to' => 'jordan@example.com' ) ) && 4 === $drops(), 'while another request holds the lock nothing is dropped, and nothing is kept' );
 $GLOBALS['wpdb']->held = array();
 ok( array() === $GLOBALS['wpdb']->open_locks(), 'every lock was given back' );
+
+echo "\nA database with no named locks\n";
+foreach ( array( 'nothing' => null, 'an empty text' => '' ) as $what => $answer ) {
+	fresh();
+	$GLOBALS['wpdb']->no_get_lock = true;
+	$GLOBALS['wpdb']->no_answer   = $answer;
+	ok( $r::put_code( 12, '135790', 'mail', 300, array( 'to' => 'jordan@example.com' ) ) && 12 === who( 'jordan@example.com', '135790' ), "GET_LOCK answers $what: a code is kept, and signs its account in" );
+	ok( $GLOBALS['wpdb']->rows_taken >= 2 && array() === $GLOBALS['wpdb']->open_locks(), '... under the options-row lock, given back each time' );
+}
+$GLOBALS['wpdb']->no_get_lock = false;
+$GLOBALS['wpdb']->no_answer   = null;
 
 echo "\nA WordPress network\n";
 fresh();

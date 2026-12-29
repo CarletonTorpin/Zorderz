@@ -7,7 +7,8 @@ the fallback whenever a model's caption fails a check.
 
 A model may phrase the caption instead (caption_mode "model"): it gets the short fact list
 (not the rows), and its caption is kept only if
-  * every number in it is one of the facts' numbers,
+  * every number in it is one of the facts' numbers, written as the business writes numbers,
+  * its amounts have no other currency's sign,
   * it says "average" only when the chart is an average,
   * it says grew/fell/up/down only when the facts include a change, and never about a
     partial period on its own,
@@ -16,7 +17,7 @@ Otherwise the template caption is shown, and the reason is returned for the log.
 """
 import re
 
-from .. import compute
+from .. import amounts, compute
 from . import describe
 
 TREND = re.compile(r"\b(?:grew|grow(?:s|ing|th)?|rose|rise|rising|increas\w*|decreas\w*|declin\w*|drop\w*|fell|"
@@ -42,8 +43,8 @@ def money(v):
     v = float(v)
     if abs(v) >= 100 or v.is_integer():
         d = Decimal(str(v)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-        return f"${int(d):,}"
-    return f"${v:,.2f}"
+        return amounts.sign() + amounts.num(int(d))
+    return amounts.exact(v)
 
 
 def fmt(value, measure, noun="units"):
@@ -57,7 +58,7 @@ def fmt(value, measure, noun="units"):
 def pct(v):
     if v is None:
         return None
-    return f"{abs(v):.0f}%" if abs(v) >= 10 else f"{abs(v):.1f}%"
+    return amounts.marks(f"{abs(v):.0f}%" if abs(v) >= 10 else f"{abs(v):.1f}%")
 
 
 def _say(key, answer):
@@ -83,9 +84,9 @@ def facts(answer, pack):
     ex = a.extra
     if a.kind == "jobs_per_customer" and ex.get("jobs_per_customer"):
         j = ex["jobs_per_customer"]
-        out.append(("total", f"{j['customers']:,} customers"))
+        out.append(("total", compute.total_text(j["customers"], "customers")))
         out.append(("one_job", f"{pct(j['one_job_pct'])} had one job"))
-        out.append(("average", f"{j['average']:.1f} jobs each on average"))
+        out.append(("average", amounts.marks(f"{j['average']:.1f}") + " jobs each on average"))
         return out, measure
     if a.kind == "job_range" and ex.get("job_range"):
         top = ex["job_range"][0]
@@ -95,8 +96,8 @@ def facts(answer, pack):
         return out, measure
     if a.kind == "per_job" and ex.get("per_job") and ex["per_job"].get("average") is not None:
         p = ex["per_job"]
-        out.append(("average", f"{p['average']:.1f} {noun if noun != 'units' else 'units'} per job on average"))
-        out.append(("jobs", f"{p['jobs_with_count']:,} jobs with a count"))
+        out.append(("average", amounts.marks(f"{p['average']:.1f}") + f" {noun if noun != 'units' else 'units'} per job on average"))
+        out.append(("jobs", f"{compute.total_text(p['jobs_with_count'], 'jobs')} with a count"))
         if p.get("most") is not None:
             out.append(("range", f"{p['fewest']:.0f} to {p['most']:.0f} per job"))
         return out, measure
@@ -143,10 +144,10 @@ def facts(answer, pack):
     if tot.get("value") is not None and measure != "avg_job":
         t = f"total {fmt(tot['value'], measure, noun)}"
         if measure == "revenue" and tot.get("jobs"):
-            t += f" from {tot['jobs']:,} jobs"
+            t += f" from {compute.total_text(tot['jobs'], 'jobs')}"
         out.append(("total", t))
     elif measure == "avg_job" and tot.get("value") is not None:
-        out.append(("total", f"average job {money(tot['value'])} across {tot.get('jobs', 0):,} jobs"))
+        out.append(("total", f"average job {money(tot['value'])} across {compute.total_text(tot.get('jobs') or 0, 'jobs')}"))
     if ex.get("rank", {}).get("items"):
         rk = ex["rank"]
         it = rk["items"][0]
@@ -158,7 +159,9 @@ def facts(answer, pack):
                                       f"({fmt(g['value'], measure, noun)})"))
     elif len(groups) >= 2:
         g = groups[0]
-        share = f", {g['pct']:.0f}% of the total" if g.get("pct") is not None else ""
+        # a job with two products is in both groups: they add up to more than the total, and no share of it can be said
+        whole = tot.get("value") is None or sum(x["value"] or 0 for x in groups) <= tot["value"] * 1.0001 + 0.01
+        share = f", {g['pct']:.0f}% of the total" if g.get("pct") is not None and whole else ""
         out.append(("top_group", f"largest: {g['group']} ({fmt(g['value'], measure, noun)}{share})"))
         if len(groups) >= 3 and groups[1]["group"] != "All other":
             out.append(("second", f"then {groups[1]['group']} ({fmt(groups[1]['value'], measure, noun)})"))
@@ -207,12 +210,16 @@ def template(answer, pack):
     return " ".join(out)
 
 
+def _numbers(text):
+    """[(as written, its value)] of every figure in a text, read in the business's own number format."""
+    own = amounts.figures(text)                # None: the business writes "$1,234.50", and the rule below reads that
+    if own is None:
+        return [(m, _norm(m)) for m in NUM.findall(text or "")]
+    return [(m, None if v is None else round(v, 1)) for m, v in own]
+
+
 def fact_numbers(fs):
-    out = set()
-    for _, t in fs:
-        for m in NUM.findall(t):
-            out.add(_norm(m))
-    return out
+    return {n for _, t in fs for _m, n in _numbers(t)}
 
 
 def _norm(m):
@@ -229,8 +236,10 @@ def check(text, answer, pack):
     allowed = fact_numbers(fs)
     for y in range(2000, 2100):
         allowed.add(float(y))
-    for m in NUM.findall(text or ""):
-        n = _norm(m)
+    odd = amounts.strange(text)
+    if odd:
+        return odd + " is not how the business writes it"
+    for m, n in _numbers(text):
         if n not in allowed:
             return f"number {m} is not in the facts"
     fact_text = " ".join(t for _, t in fs)

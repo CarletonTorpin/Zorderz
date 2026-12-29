@@ -3,20 +3,18 @@
  * Zorderz Jobs — Nutshell CRM adapter (the default ZJOB_CRM_Provider backend).
  *
  * Creates a SEPARATE CHILD LEAD for the specialist, owned by them, linked back to
- * the parent customer lead, optionally moved into a pipeline stage (bound by the
- * `zdz_job_child_stage_name` filter — NO pipeline name is hardcoded), with notes on
- * both leads. Every step is independently failure-tolerant: any single call may fail
+ * the parent customer lead, moved into a pipeline stage when the business names one for
+ * that kind of job, with notes on both leads. Every step is independently failure-tolerant: any single call may fail
  * without losing the app-side record (the app owns assignment; the CRM is the
  * mirror). This class writes ONLY to the CRM; it NEVER touches the customer's
  * billing document (the internal work split must not appear on the invoice).
  *
  * All wire calls go through the theme's shared ZDZ_Core_Nutshell client (one
- * credential authority — no private key copies here). This is a concrete adapter;
- * the provider-agnostic seam is ZJOB_CRM / ZJOB_CRM_Provider.
+ * credential authority — no private key copies here). The app itself calls ZJOB_CRM.
  *
- * FUTURE (Flow service): the customer-facing/internal split of these notes is a
- * `visibility` concern on the Flow event envelope. Until Flow lands, parent-lead
- * notes are kept deliberately neutral and internal-labelled.
+ * THE NAMES IN THE BUSINESS'S CRM ACCOUNT are its own (ZJOB_Rules::crm(); the Jobs settings,
+ * or an Identity Pack's mappings.yml `jobs.crm`): the tag put on a child lead when it is
+ * closed, the outcome it is closed with, and the stage each kind of job starts in.
  *
  * @package Zorderz\Jobs
  */
@@ -25,17 +23,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zjob-rules.php';
+
 class ZJOB_Nutshell {
 
 	/**
 	 * A child lead is INTERNAL WORK, never a sale, so it is closed via a NOT-WON
-	 * outcome. The tag makes it filterable out of sales reports; the outcome name is
-	 * the (cancelled-type) reason attached IF the account defines it. Both are neutral
-	 * defaults and filterable. CRM lead status ints: 0 open, 1 won, 2 lost, 3 cancelled.
+	 * outcome. CRM lead status ints: 0 open, 1 won, 2 lost, 3 cancelled.
 	 */
-	const INTERNAL_TAG          = 'Internal Job';
-	const INTERNAL_OUTCOME_NAME = 'Internal-complete';
-	const NS_STATUS_CANCELLED   = 3;
+	const NS_STATUS_CANCELLED = 3;
 
 	/** Is the shared CRM client available and configured? */
 	public static function available(): bool {
@@ -43,24 +39,20 @@ class ZJOB_Nutshell {
 	}
 
 	/**
-	 * The internal-work tag (filterable). Empty disables tagging.
+	 * The tag that keeps internal work out of sales reports. Empty: no tag.
 	 */
 	private static function internal_tag(): string {
-		return (string) apply_filters( 'zdz_job_internal_tag', self::INTERNAL_TAG );
+		return (string) apply_filters( 'zdz_job_internal_tag', ZJOB_Rules::crm()['tag'] );
 	}
 
 	/**
-	 * The pipeline/stage a component's child lead should enter.
-	 *
-	 * Pipeline names are the business's data. The mapping is
-	 * supplied entirely by the `zdz_job_child_stage_name` filter — a site (or the
-	 * future Item Engine / Flow service) maps a component to a pipeline or stage name.
-	 * The neutral default is '' (empty), which means "do not move the stage": the
-	 * child lead is still created, assigned and noted.
+	 * The pipeline stage a child lead of this kind of job starts in: the business's own
+	 * name for it, or '' to leave the stage alone (the lead is still created, assigned
+	 * and noted).
 	 */
 	private static function pipeline_for_component( string $component ): string {
-		/** Filterable: (string $pipeline_or_stage_name = '', string $component). */
-		return (string) apply_filters( 'zdz_job_child_stage_name', '', $component );
+		/** Filterable: (string $stage_name, string $component). */
+		return (string) apply_filters( 'zdz_job_child_stage_name', (string) ( ZJOB_Rules::crm()['stages'][ $component ] ?? '' ), $component );
 	}
 
 	/**
@@ -83,7 +75,7 @@ class ZJOB_Nutshell {
 		$parent_lead = (int) ( $job['parent_lead_id'] ?? 0 );
 		$component   = (string) ( $job['component'] ?? '' );
 		$brand       = trim( (string) ( $job['brand'] ?? '' ) );
-		$qty         = (int) ( $job['qty'] ?? 0 );
+		$qty         = ZJOB_Jobs::count_of( $job['qty'] ?? 0 );
 		$notes       = trim( (string) ( $job['notes'] ?? '' ) );
 		$customer    = trim( (string) ( $job['customer_name'] ?? '' ) );
 		$comp_label  = function_exists( 'zjob_component_label' ) ? zjob_component_label( $component ) : ucfirst( $component );
@@ -111,9 +103,9 @@ class ZJOB_Nutshell {
 		if ( $child_lead_id <= 0 ) {
 			$result['error'] = 'newlead_failed';
 			error_log( sprintf(
-				'Zorderz Jobs: newLead failed (desc_len=%d). Response: %s',
+				'Zorderz Jobs: newLead failed (desc_len=%d). The answer held no lead number (%s).',
 				strlen( $description ),
-				is_scalar( $created ) ? (string) $created : wp_json_encode( $created )
+				is_wp_error( $created ) ? $created->get_error_code() : gettype( $created )
 			) );
 			return $result;
 		}
@@ -132,8 +124,7 @@ class ZJOB_Nutshell {
 			$result['steps']['assign'] = ( null !== $owned );
 		}
 
-		// 3b) Stage -> the target milestone, IF a mapping is supplied by the filter.
-		//     No pipeline is hardcoded; an empty mapping simply skips the stage move.
+		// 3b) Stage -> the one the business names for this kind of job; none, and the lead stays where it is.
 		$stage_name = self::pipeline_for_component( $component );
 		if ( '' !== $stage_name ) {
 			$milestone_id = self::milestone_id_by_name( $ns, $stage_name );
@@ -222,7 +213,7 @@ class ZJOB_Nutshell {
 			if ( $customer !== '' ) {
 				$lines[] = 'Customer: ' . $customer;
 			}
-			$lines[] = sprintf( '%d finish photo%s attached (%s).', $n, ( 1 === $n ? '' : 's' ), $loc );
+			$lines[] = $n ? sprintf( '%d finish photo%s attached (%s).', $n, ( 1 === $n ? '' : 's' ), $loc ) : sprintf( 'Finished without a photo (%s).', $loc );
 			$lines   = array_merge( $lines, $links );
 			$lines[] = 'Awaiting originator close-out (internal; not billed separately).';
 			$noted   = $ns->add_note( [
@@ -255,7 +246,7 @@ class ZJOB_Nutshell {
 	}
 
 	/**
-	 * Note the tech's ETA signal on the CUSTOMER's lead (falls back to the child
+	 * Note the worker's ETA signal on the CUSTOMER's lead (falls back to the child
 	 * lead). Best-effort; never blocks the app-side signal.
 	 *
 	 * @return array{ok:bool,error:string}
@@ -390,10 +381,185 @@ class ZJOB_Nutshell {
 		return $result;
 	}
 
+	/* =======================================================================
+	 * THE CUSTOMER'S LEAD: where it came from, the stage it is in; a team note on the job's own lead
+	 * ======================================================================= */
+
+	const CALL_SECONDS = 8;
+	const SOURCES_KEY  = 'zjob_crm_sources';
+
+	/** A lead as the CRM has it now: [ lead or null, why not ('' when it was read) ]. */
+	private static function read( int $lead_id ): array {
+		if ( $lead_id <= 0 ) {
+			return [ null, 'no_lead' ];
+		}
+		if ( ! self::available() ) {
+			return [ null, 'crm_unconfigured' ];
+		}
+		$r = ( new ZDZ_Core_Nutshell() )->rpc_outcome( 'getLead', [ 'leadId' => $lead_id, 'rev' => 'REV_NEWEST' ], self::CALL_SECONDS );
+		if ( $r['ok'] && is_array( $r['result'] ) ) {
+			return [ $r['result'], '' ];
+		}
+		return [ null, '' !== $r['error'] && $r['code'] >= 200 && $r['code'] < 500 ? 'not_found' : 'read_failed' ];
+	}
+
 	/**
-	 * Resolve a usable CRM lead outcome (best-effort). Prefers the configured
-	 * not-won outcome by name (filterable, neutral default); else a Cancelled-type
-	 * reason; else the first defined outcome. Any non-won outcome closes the lead as
+	 * The names of the sources in a lead, each once, the first one first. The CRM gives them in several shapes: a text, one
+	 * object, or a list of either. PURE.
+	 */
+	public static function source_names( array $lead ): array {
+		$name = static function ( $v ): string {
+			if ( is_scalar( $v ) && ! is_bool( $v ) ) {
+				return trim( (string) $v );
+			}
+			foreach ( [ 'name', 'description', 'label', 'title' ] as $k ) {
+				if ( is_array( $v ) && isset( $v[ $k ] ) && is_string( $v[ $k ] ) && '' !== trim( $v[ $k ] ) ) {
+					return trim( $v[ $k ] );
+				}
+			}
+			return '';
+		};
+		$out = [];
+		foreach ( [ 'sources', 'source', 'sourceName', 'source_name', 'leadSource', 'channels', 'channel' ] as $key ) {
+			$v = $lead[ $key ] ?? null;
+			foreach ( is_array( $v ) && '' === $name( $v ) ? $v : [ $v ] as $one ) {
+				$n = $name( $one );
+				if ( '' !== $n && ! isset( $out[ strtolower( $n ) ] ) ) {
+					$out[ strtolower( $n ) ] = $n;
+				}
+			}
+		}
+		return array_values( $out );
+	}
+
+	/** Where the customer came from, as their lead says it (ZJOB_CRM_Lead_Provider::lead_source()). */
+	public static function lead_source( int $lead_id ): array {
+		list( $lead, $why ) = self::read( $lead_id );
+		if ( null === $lead ) {
+			return [ 'ok' => false, 'source' => '', 'more' => '', 'error' => $why ];
+		}
+		/** The names found on a lead, for an account that keeps them somewhere else: (string[] $names, array $lead, int $lead_id). */
+		$names = array_values( array_filter( array_map( 'strval', (array) apply_filters( 'zjob_lead_source_names', self::source_names( $lead ), $lead, $lead_id ) ), 'strlen' ) );
+		return [ 'ok' => true, 'source' => (string) ( $names[0] ?? '' ), 'more' => implode( ', ', array_slice( $names, 1, 4 ) ), 'error' => '' ];
+	}
+
+	/** The account's own list of sources, by name: { id, name }[]. Kept for six hours; an empty answer for five minutes. */
+	public static function sources(): array {
+		$kept = get_transient( self::SOURCES_KEY );
+		if ( is_array( $kept ) ) {
+			return $kept;
+		}
+		if ( ! self::available() ) {
+			return [];
+		}
+		$out = [];
+		$r   = ( new ZDZ_Core_Nutshell() )->rpc_outcome( 'findSources', [], self::CALL_SECONDS );
+		foreach ( is_array( $r['result'] ) ? $r['result'] : [] as $s ) {
+			$id   = is_array( $s ) ? (int) ( $s['id'] ?? 0 ) : 0;
+			$name = is_array( $s ) && is_scalar( $s['name'] ?? null ) ? trim( (string) $s['name'] ) : '';
+			if ( $id > 0 && '' !== $name ) {
+				$out[] = [ 'id' => $id, 'name' => $name ];
+			}
+		}
+		usort( $out, static function ( $a, $b ) {
+			return strcasecmp( $a['name'], $b['name'] );
+		} );
+		set_transient( self::SOURCES_KEY, $out, $out ? 6 * HOUR_IN_SECONDS : 5 * MINUTE_IN_SECONDS );
+		return $out;
+	}
+
+	/**
+	 * Write a source on the customer's lead. Only a name the account has, letter for letter but for its case. The CRM takes a
+	 * write it does not apply without a word, so each way of writing it is tried and the lead read again: it is saved when it
+	 * stands there, and only then.
+	 */
+	public static function set_lead_source( int $lead_id, string $name ): array {
+		$out = [ 'ok' => false, 'source' => '', 'error' => '' ];
+		if ( $lead_id <= 0 ) {
+			return [ 'error' => 'no_lead' ] + $out;
+		}
+		$id = 0;
+		foreach ( self::sources() as $s ) {
+			if ( 0 === strcasecmp( $s['name'], trim( $name ) ) ) {
+				$id   = $s['id'];
+				$name = $s['name'];
+				break;
+			}
+		}
+		if ( ! $id ) {
+			return [ 'error' => self::available() ? 'unknown_source' : 'crm_unconfigured' ] + $out;
+		}
+		$ns    = new ZDZ_Core_Nutshell();
+		$until = microtime( true ) + 25; // somebody is waiting
+		foreach ( [ [ [ 'id' => $id ] ], [ [ 'entityType' => 'Sources', 'id' => $id ] ], [ $id ], [ [ 'name' => $name ] ] ] as $as ) {
+			if ( microtime( true ) > $until ) {
+				return [ 'error' => 'read_failed' ] + $out;
+			}
+			list( $lead, $why ) = self::read( $lead_id );
+			if ( null === $lead ) {
+				return [ 'error' => $why ] + $out;
+			}
+			$ns->rpc_outcome( 'editLead', [ 'leadId' => $lead_id, 'rev' => (string) ( $lead['rev'] ?? 'REV_NEWEST' ), 'lead' => [ 'sources' => $as ] ], self::CALL_SECONDS );
+			list( $now ) = self::read( $lead_id );
+			if ( is_array( $now ) && in_array( strtolower( $name ), array_map( 'strtolower', self::source_names( $now ) ), true ) ) {
+				return [ 'ok' => true, 'source' => $name, 'error' => '' ];
+			}
+		}
+		return [ 'error' => 'not_applied' ] + $out;
+	}
+
+	/** The stage a lead is in now (ZJOB_CRM_Lead_Provider::lead_stage()). */
+	public static function lead_stage( int $lead_id ): array {
+		list( $lead, $why ) = self::read( $lead_id );
+		$m                  = is_array( $lead ) ? ( $lead['milestone'] ?? null ) : null;
+		return [ 'ok' => null !== $lead, 'stage' => is_array( $m ) && is_scalar( $m['name'] ?? null ) ? trim( (string) $m['name'] ) : '', 'error' => $why ];
+	}
+
+	/** A note the team may read, on the specialist's own lead: never the customer's, whose notes others may read. */
+	public static function post_job_note( array $job, string $note, int $actor_id ): array {
+		$lead = (int) ( $job['crm_child_lead_id'] ?? 0 );
+		if ( $lead <= 0 ) {
+			return [ 'ok' => false, 'error' => 'no_lead' ];
+		}
+		if ( ! self::available() ) {
+			return [ 'ok' => false, 'error' => 'crm_unconfigured' ];
+		}
+		$r = ( new ZDZ_Core_Nutshell() )->rpc_outcome( 'newNote', [ 'entity' => [ 'entityType' => 'Leads', 'id' => $lead ], 'note' => '* ' . self::user_label( $actor_id ) . ': ' . $note ], self::CALL_SECONDS );
+		return [ 'ok' => (bool) $r['ok'], 'error' => $r['ok'] ? '' : 'note_failed' ];
+	}
+
+	/** An outcome that says internal work is done: what a job's lead is closed with where the CRM has one and the business names none. */
+	const OUTCOME_DONE = '/^internal\b.*\b(?:complete|completed|done|finished)$/i';
+
+	/**
+	 * From the CRM's list: the outcome of this name, else a cancelled one, else the first. Without a name, one that says internal
+	 * work is done goes before the cancelled one.
+	 *
+	 * @return array{id?:int,name?:string}
+	 */
+	public static function pick_outcome( array $list, string $prefer ): array {
+		$prefer = strtolower( trim( $prefer ) );
+		$cancel = [];
+		$first  = [];
+		foreach ( $list as $o ) {
+			$id = is_array( $o ) ? (int) ( $o['id'] ?? 0 ) : 0;
+			if ( $id <= 0 ) {
+				continue;
+			}
+			$desc = (string) ( $o['description'] ?? ( $o['name'] ?? '' ) );
+			$pick = [ 'id' => $id, 'name' => $desc ];
+			if ( '' !== $prefer ? strtolower( $desc ) === $prefer : preg_match( self::OUTCOME_DONE, trim( $desc ) ) ) {
+				return $pick;
+			}
+			$first  = $first ? $first : $pick;
+			$cancel = ! $cancel && false !== stripos( $desc, 'cancel' ) ? $pick : $cancel;
+		}
+		return $cancel ? $cancel : $first;
+	}
+
+	/**
+	 * Resolve a usable CRM lead outcome (best-effort). Prefers the not-won outcome the
+	 * business names; else a Cancelled-type reason; else the first defined outcome. Any non-won outcome closes the lead as
 	 * NOT Won, which is all we require. Returns [] if none defined. Cached per-request.
 	 *
 	 * @return array{id?:int,name?:string}
@@ -403,38 +569,12 @@ class ZJOB_Nutshell {
 		if ( null !== $cache ) {
 			return $cache;
 		}
-		$prefer = strtolower( (string) apply_filters( 'zdz_job_internal_outcome_name', self::INTERNAL_OUTCOME_NAME ) );
+		$prefer = (string) apply_filters( 'zdz_job_internal_outcome_name', ZJOB_Rules::crm()['outcome'] );
 		$list   = $ns->rpc_call( 'findLead_Outcomes', [] );
 		if ( ! is_array( $list ) || empty( $list ) ) {
 			$list = $ns->rpc_call( 'findLead_Outcomes', [ 'limit' => 250 ] );
 		}
-		$named  = [];
-		$cancel = [];
-		$first  = [];
-		if ( is_array( $list ) ) {
-			foreach ( $list as $o ) {
-				if ( ! is_array( $o ) ) {
-					continue;
-				}
-				$id = (int) ( $o['id'] ?? 0 );
-				if ( $id <= 0 ) {
-					continue;
-				}
-				$desc = (string) ( $o['description'] ?? ( $o['name'] ?? '' ) );
-				$pick = [ 'id' => $id, 'name' => $desc ];
-				if ( empty( $first ) ) {
-					$first = $pick;
-				}
-				if ( empty( $cancel ) && false !== stripos( $desc, 'cancel' ) ) {
-					$cancel = $pick;
-				}
-				if ( '' !== $prefer && strtolower( $desc ) === $prefer ) {
-					$named = $pick;
-					break;
-				}
-			}
-		}
-		$out   = ! empty( $named ) ? $named : ( ! empty( $cancel ) ? $cancel : $first );
+		$out   = self::pick_outcome( is_array( $list ) ? $list : [], $prefer );
 		$cache = $out;
 		return $out;
 	}

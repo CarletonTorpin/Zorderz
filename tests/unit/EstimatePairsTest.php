@@ -8,8 +8,6 @@
  *   - this app tells only its own pick, once per decision, never the operator who made it, and nobody when what was
  *     written is not the pair that was answered.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -50,7 +48,7 @@ final class EstimatePairsTest extends TestCase {
 		$this->assertSame( array( 'QP' ), ZEST_Pairs::split( 'QP' ) );
 		$this->assertSame( array(), ZEST_Pairs::split( 'AB & CD & EF' ) );
 		$this->assertSame( array(), ZEST_Pairs::split( 'AB & AB' ) );
-		$this->assertSame( array(), ZEST_Pairs::split( 'ABCD' ) );
+		$this->assertSame( array(), ZEST_Pairs::split( 'ABCDE' ), 'a code has two to four letters' );
 		$this->assertSame( 'AB & CD', ZEST_Pairs::join( array( 'AB', 'CD' ) ) );
 		$this->assertTrue( ZEST_Pairs::same( '(AB&CD)', 'ab & cd' ) );
 		$this->assertFalse( ZEST_Pairs::same( 'CD & AB', 'AB & CD' ), 'the first is the rule\'s person' );

@@ -176,9 +176,43 @@ final class SurveysWidgetTest extends TestCase {
 	}
 
 	public function test_who_the_send_button_offers(): void {
-		$got = $this->logic( array( array( 'ids', 'sendable', array( self::rows() ) ), array( 'none', 'sendable', array( null ) ) ) );
-		$this->assertSame( array( 2, 8 ), array_column( $got['ids'], 'id' ), 'satisfied or no primary account, never one already e-mailed or reviewed' );
+		$rows   = self::rows();
+		$rows[] = self::row( 10, 'Quinn Example', 'satisfied', array( 'elsewhere_at' => '2026-02-20 09:15:00', 'elsewhere_id' => 3 ) );
+		$got    = $this->logic( array( array( 'ids', 'sendable', array( $rows ) ), array( 'none', 'sendable', array( null ) ), array( 'uncalled', 'sendable', array( $rows, true ) ) ) );
+		$this->assertSame( array( 2, 8 ), array_column( $got['ids'], 'id' ), 'satisfied or no primary account, never one already e-mailed (on any follow-up) or reviewed' );
 		$this->assertSame( array(), $got['none'] );
+		$more = array_diff( array_column( $got['uncalled'], 'id' ), array( 2, 8 ) );
+		$this->assertNotEmpty( $more, 'a business that does not call is offered the customers nobody has called' );
+		foreach ( $rows as $r ) {
+			if ( in_array( $r['id'], $more, true ) ) {
+				$this->assertSame( 'not_contacted', $r['status'] );
+			}
+		}
+	}
+
+	public function test_a_customer_whose_address_was_emailed_on_another_follow_up(): void {
+		$there = array( 'elsewhere_at' => '2026-02-20 09:15:00', 'elsewhere_day' => 'Feb 20, 2026', 'elsewhere_id' => 3 );
+		$held  = self::row( 10, 'Quinn Example', 'satisfied', $there + array( 'city' => 'Springfield', 'notes' => 'Happy, send link' ) );
+		$own   = self::row( 11, 'Robin Example', 'satisfied', $there + array( 'invited' => true, 'emailed_at' => '2026-02-01 08:00:00' ) );
+		$got   = $this->logic( array(
+			array( 'words', 'elsewhereText', array( $held ) ),
+			array( 'own', 'elsewhereText', array( $own ) ),
+			array( 'nobody', 'elsewhereText', array( self::row( 12, 'Devin Example', 'satisfied' ) ) ),
+			array( 'none', 'elsewhereText', array( null ) ),
+			array( 'handled', 'isHandled', array( $held ) ),
+			array( 'notes', 'notesFirst', array( $held ) ),
+		) );
+		$this->assertSame( 'emailed before, on another follow-up (Feb 20, 2026)', $got['words'], 'the day as the business writes it' );
+		$this->assertSame( '', $got['own'], 'e-mailed itself: it says invited' );
+		$this->assertSame( '', $got['nobody'] );
+		$this->assertSame( '', $got['none'] );
+		$this->assertTrue( $got['handled'], 'somebody did write to this person' );
+		$this->assertFalse( $got['notes'], 'so its notes do not open by themselves' );
+
+		$seen = $this->page( array( 'p' => array( 'rows' => array( $held, $own ) ) ) )['p']['loaded'];
+		$this->assertStringContainsString( "Springfield \u{00B7} emailed before, on another follow-up (Feb 20, 2026)", self::row_html( $seen['list'], 10 ) );
+		$this->assertStringContainsString( '>invited<', self::row_html( $seen['list'], 11 ) );
+		$this->assertNull( $seen['send'], 'nobody is offered' );
 	}
 
 	public function test_the_send_line(): void {
@@ -199,20 +233,24 @@ final class SurveysWidgetTest extends TestCase {
 			array( 'two_failed', 'sendSummary', array( array( $failed, $failed ), 2 ) ),
 			array( 'held', 'sendSummary', array( array( $held, $held, $sent ), 3 ) ),
 			array( 'lock', 'sendSummary', array( array( $skip( 'lock_unavailable' ) ), 1 ) ),
+			array( 'others', 'sendSummary', array( array( $skip( 'others_unreadable' ) ), 1 ) ),
+			array( 'elsewhere', 'sendSummary', array( array( array( 'id' => 9, 'result' => 'skipped', 'reason' => 'already_elsewhere', 'already_emailed' => true, 'emailed_at' => '2026-02-20 09:15:00' ), $sent ), 2 ) ),
 			array( 'unreadable', 'sendSummary', array( array( $skip( 'row_unreadable' ) ), 1 ) ),
 			array( 'closed', 'sendSummary', array( array( $skip( 'crm_closed' ), $skip( 'no_email' ) ), 2 ) ),
 			array( 'nothing', 'sendSummary', array( array(), 0 ) ),
 		) );
 		$this->assertSame( 'Sent 2 of 2.', $got['all'] );
-		$this->assertSame( 'Sent 1 of 2. 1 was already e-mailed and was not sent again.', $got['one_already'] );
-		$this->assertSame( 'Sent 0 of 2. 2 were already e-mailed and were not sent again.', $got['two_already'] );
+		$this->assertSame( 'Sent 1 of 2. 1 was already emailed and was not sent again.', $got['one_already'] );
+		$this->assertSame( 'Sent 0 of 2. 2 were already emailed and were not sent again.', $got['two_already'] );
 		$this->assertSame( 'Sent 1 of 2. A send to 1 of them was already running: not sent again.', $got['running'] );
 		$this->assertSame( 'Sent 1 of 2. 1 could not be sent: check that one before sending again.', $got['failed'] );
 		$this->assertSame( 'Sent 0 of 2. 2 could not be sent: check those before sending again.', $got['two_failed'] );
 		$this->assertSame( 'Sent 1 of 3. 2 were held back; see the list.', $got['held'] );
-		$this->assertSame( 'Sent 0 of 1. Could not make sure a customer is e-mailed only once just now: not sent. Try again in a minute.', $got['lock'] );
+		$this->assertSame( 'Sent 0 of 1. Could not make sure a customer is emailed only once just now: not sent. Try again in a minute.', $got['lock'] );
+		$this->assertSame( $got['lock'], $got['others'], 'the other follow-ups could not be read: the same words' );
+		$this->assertSame( 'Sent 1 of 2. 1 was already emailed and was not sent again.', $got['elsewhere'], 'on this follow-up or another' );
 		$this->assertSame( 'Sent 0 of 1. Could not read a customer\'s record just now: not sent.', $got['unreadable'] );
-		$this->assertSame( 'Sent 0 of 2. A lead closed as lost or cancelled in the CRM was not e-mailed.', $got['closed'], 'one reason is said, the first' );
+		$this->assertSame( 'Sent 0 of 2. A lead closed as lost or cancelled in the CRM was not emailed.', $got['closed'], 'one reason is said, the first' );
 		$this->assertSame( 'Sent 0 of 0.', $got['nothing'] );
 	}
 
@@ -367,7 +405,74 @@ final class SurveysWidgetTest extends TestCase {
 		$this->assertSame( array( 'classes' => array(), 'label' => 'Tap for call notes', 'expanded' => 'false' ), $seen['steps'][3]['tap'] );
 
 		$this->assertSame( array( 'zsv_stats', 'zsv_recent', 'zsv_greviews_list' ), array_column( $seen['requests'], 'action' ), 'showing the notes asks the site for nothing more' );
-		$this->assertSame( 'Send 2 review e-mails', $seen['loaded']['send'] );
+		$this->assertSame( 'Send 2 review emails', $seen['loaded']['send'] );
+	}
+
+	public function test_a_customer_nobody_called_is_offered_only_where_the_business_says_so(): void {
+		$sync = static function ( int $synced, int $missed ): array { return array( 'rows' => self::rows(), 'queue' => array( 'zsv_sync' => array( array( 'success' => true, 'data' => array( 'synced' => $synced, 'missed' => $missed ) ) ) ), 'steps' => array( array( 'press' => 'zsv-sync' ) ) ); };
+		$seen = $this->page( array( 'off' => array( 'rows' => self::rows(), 'no_call' => '0' ), 'on' => array( 'rows' => self::rows(), 'no_call' => '1' ), 'some' => $sync( 5, 3 ), 'none' => $sync( 0, 8 ) ) );
+		$this->assertSame( 'Send 2 review emails', $seen['off']['loaded']['send'], 'the setting arrives as the text "0", which is true in JavaScript' );
+		$this->assertSame( 'Send 4 review emails', $seen['on']['loaded']['send'] );
+		$this->assertStringContainsString( 'no answer for 3 of them: those are as they were', $seen['some']['steps'][0]['progress'] );
+		$this->assertStringContainsString( 'Nothing was changed', $seen['none']['steps'][0]['progress'] );
+	}
+
+	public function test_it_starts_when_its_markup_is_there_and_once(): void {
+		$seen  = $this->page( array(
+			'there' => array( 'rows' => self::rows() ),
+			'late'  => array( 'rows' => self::rows(), 'late' => true, 'steps' => array( array( 'press' => 'zsv-sync' ) ) ),
+		) );
+		$count = static function ( array $s ): array {
+			return array_count_values( array_column( $s['requests'], 'action' ) );
+		};
+		$this->assertSame( array( 'zsv_stats' => 1, 'zsv_recent' => 1, 'zsv_greviews_list' => 1 ), $count( $seen['there'] ), 'told three times that the page is ready, it starts once' );
+		$this->assertSame( 0, $seen['late']['before_markup'] );
+		$this->assertStringContainsString( 'zsv-row-name', $seen['late']['loaded']['list'], 'the theme draws the markup after the script has run' );
+		$this->assertSame( 'Call notes synced.', $seen['late']['steps'][0]['progress'], 'and the buttons work' );
+	}
+
+	public function test_one_press_of_run_batch_goes_step_by_step_to_the_end(): void {
+		$at   = static function ( int $processed, array $more = array() ): array {
+			return array( 'success' => true, 'data' => $more + array( 'batch' => 'b1', 'done' => false, 'processed' => $processed, 'total' => 30, 'created' => 0, 'source' => 'billing', 'stats' => array() ) );
+		};
+		$down = array( 'success' => false, 'data' => 'The billing system is not answering. Run batch goes on from there.' );
+		$once = array( array( 'press' => 'zsv-run-batch' ) );
+		$seen = $this->page( array(
+			'done'    => array( 'rows' => self::rows(), 'queue' => array( 'zsv_run_batch' => array( $at( 0 ), $at( 12, array( 'created' => 1 ) ), $at( 30, array( 'done' => true, 'created' => 3 ) ) ) ), 'steps' => $once ),
+			'stopped' => array( 'rows' => self::rows(), 'queue' => array( 'zsv_run_batch' => array( $at( 12, array( 'created' => 1 ) ), $down ) ), 'steps' => $once ),
+			'stuck'   => array( 'rows' => self::rows(), 'queue' => array( 'zsv_run_batch' => array( $at( 4 ) ) ), 'steps' => $once ),
+			'lost'    => array( 'rows' => self::rows(), 'queue' => array( 'zsv_run_batch' => array( '502' ) ), 'steps' => $once ),
+			'again'   => array( 'rows' => self::rows(), 'queue' => array( 'zsv_run_batch' => array( $down, $at( 30, array( 'done' => true ) ) ) ), 'steps' => array( $once[0], $once[0] ) ),
+		) );
+		$asked = static function ( array $s ): array {
+			return array_values( array_map( static function ( $r ) { return $r['batch'] ?? ''; }, array_filter( $s['requests'], static function ( $r ) { return 'zsv_run_batch' === $r['action']; } ) ) );
+		};
+		$reads = static function ( array $s, string $action ): int {
+			return count( array_filter( $s['requests'], static function ( $r ) use ( $action ) { return $action === $r['action']; } ) );
+		};
+
+		$this->assertSame( array( '', 'b1', 'b1' ), $asked( $seen['done'] ), 'the press starts or goes on; each further step names the batch' );
+		$this->assertSame( array( "Reading paid invoices\u{2026}", "Looking up customers: 0 of 30\u{2026}", "Looking up customers: 12 of 30, 1 follow-up opened\u{2026}" ), array_column( $seen['done']['during_batch'], 'progress' ) );
+		$this->assertSame( array( true, true, true ), array_column( $seen['done']['during_batch'], 'sync' ), 'the other buttons are held for as long as it runs' );
+		$this->assertSame( array( true, true, true ), array_column( $seen['done']['during_batch'], 'check' ) );
+		$this->assertSame( array( true, true, true ), array_column( $seen['done']['during_batch'], 'send' ) );
+		$this->assertSame( array( 'true', 'true', 'true' ), array_column( $seen['done']['during_batch'], 'busy' ) );
+		$end = $seen['done']['steps'][0];
+		$this->assertSame( 'Batch done: 3 follow-ups opened.', $end['progress'] );
+		$this->assertSame( array( 'run' => false, 'sync' => false, 'check' => false, 'send' => false ), $end['disabled'] );
+		$this->assertSame( 2, $reads( $seen['done'], 'zsv_recent' ), 'the list is read again once, at the end' );
+
+		$end = $seen['stopped']['steps'][0];
+		$this->assertSame( 'The billing system is not answering. Run batch goes on from there.', $end['progress'], 'the site says why it stopped and what a press does' );
+		$this->assertSame( array( '', 'b1' ), $asked( $seen['stopped'] ) );
+		$this->assertSame( array( 'run' => false, 'sync' => false, 'check' => false, 'send' => false ), $end['disabled'] );
+		$this->assertSame( 2, $reads( $seen['stopped'], 'zsv_recent' ), 'what was opened before it stopped is shown' );
+
+		$this->assertCount( 4, $asked( $seen['stuck'] ), 'a press always ends' );
+		$this->assertStringStartsWith( 'The batch is not getting any further just now (4 of 30).', $seen['stuck']['steps'][0]['progress'] );
+		$this->assertSame( 'The server did not answer properly. Try again in a minute.', $seen['lost']['steps'][0]['progress'] );
+		$this->assertSame( array( '', '' ), $asked( $seen['again'] ), 'a new press names no batch: the site goes on with the one that is waiting' );
+		$this->assertSame( 'Batch done: no new follow-ups.', $seen['again']['steps'][1]['progress'] );
 	}
 
 	public function test_one_press_of_check_reviews_goes_to_the_end(): void {
@@ -427,12 +532,12 @@ final class SurveysWidgetTest extends TestCase {
 					$ok( array( 'id' => 2, 'result' => 'sent', 'reason' => '', 'crm' => 'won', 'send_no' => 1 ) ),
 					$ok( array( 'id' => 8, 'result' => 'skipped', 'reason' => 'already_invited', 'crm' => 'none', 'already_emailed' => true, 'emailed_at' => '2026-03-08 10:00:00' ) ),
 				) ),
-				'steps' => array( array( 'press' => 'zsv-send' ) ),
+				'steps' => array( array( 'press' => 'zsv-send' ), array( 'ask' => 'zsv-ask-go' ) ),
 			),
 			'lost' => array(
 				'rows'  => self::rows(),
 				'queue' => array( 'zsv_send_invite' => array( 'offline', $ok( array( 'id' => 8, 'result' => 'skipped', 'reason' => 'send_in_progress', 'crm' => 'none', 'in_progress' => true ) ) ) ),
-				'steps' => array( array( 'press' => 'zsv-send' ) ),
+				'steps' => array( array( 'press' => 'zsv-send' ), array( 'ask' => 'zsv-ask-go' ) ),
 			),
 		) );
 		$sends = array_values( array_filter( $seen['p']['requests'], static function ( $f ) { return 'zsv_send_invite' === $f['action']; } ) );
@@ -440,7 +545,7 @@ final class SurveysWidgetTest extends TestCase {
 		foreach ( $sends as $f ) {
 			$this->assertSame( array( 'nonce', 'lead_id', 'action' ), array_keys( $f ), 'the request names the customer and nothing else: no send_again' );
 		}
-		$this->assertSame( 'Sent 1 of 2. 1 was already e-mailed and was not sent again.', $seen['p']['steps'][0]['progress'] );
+		$this->assertSame( 'Sent 1 of 2. 1 was already emailed and was not sent again.', $seen['p']['steps'][1]['progress'] );
 		$logs = array_values( array_filter( $seen['p']['requests'], static function ( $f ) { return 'zsv_send_log' === $f['action']; } ) );
 		$this->assertCount( 1, $logs, 'one summary of the press goes back for the log' );
 		$this->assertSame( array( 'sent', 'skipped' ), array_column( json_decode( $logs[0]['results'], true ), 'result' ) );
@@ -448,7 +553,7 @@ final class SurveysWidgetTest extends TestCase {
 		// A request that got no answer may have been sent: it is not repeated, and the next customer still goes.
 		$sends = array_values( array_filter( $seen['lost']['requests'], static function ( $f ) { return 'zsv_send_invite' === $f['action']; } ) );
 		$this->assertSame( array( '2', '8' ), array_column( $sends, 'lead_id' ) );
-		$this->assertSame( 'Sent 0 of 2. A send to 1 of them was already running: not sent again. 1 could not be sent: check that one before sending again.', $seen['lost']['steps'][0]['progress'] );
+		$this->assertSame( 'Sent 0 of 2. A send to 1 of them was already running: not sent again. 1 could not be sent: check that one before sending again.', $seen['lost']['steps'][1]['progress'] );
 
 		// And in the file: the words appear in its comments only.
 		foreach ( explode( "\n", (string) file_get_contents( self::asset( 'js/widget.js' ) ) ) as $n => $line ) {
@@ -457,6 +562,37 @@ final class SurveysWidgetTest extends TestCase {
 			}
 			$this->assertMatchesRegularExpression( '#^\s*(//|\*|/\*)#', $line, 'widget.js line ' . ( $n + 1 ) . ' names send_again in code' );
 		}
+	}
+
+	public function test_the_question_comes_first_and_one_can_pick(): void {
+		$sent = static function ( array $s ): array {
+			return array_values( array_map( static function ( $f ) { return (int) $f['lead_id']; }, array_filter( $s['requests'], static function ( $f ) { return 'zsv_send_invite' === $f['action']; } ) ) );
+		};
+		$at   = static function ( array ...$then ): array {
+			return array( 'rows' => self::rows(), 'steps' => array_merge( array( array( 'press' => 'zsv-send' ) ), $then ) );
+		};
+		$go   = array( 'ask' => 'zsv-ask-go' );
+		$seen = $this->page( array(
+			'asked'  => $at(),
+			'cancel' => $at( array( 'ask' => 'zsv-ask-cancel' ), $go ),
+			'again'  => $at( array( 'press' => 'zsv-send' ), $go ),
+			'one'    => $at( array( 'tick' => 2, 'on' => false ), $go ),
+			'back'   => $at( array( 'ask' => 'zsv-ask-none' ), array( 'tick' => 8, 'on' => true ), $go, $go ),
+			'none'   => $at( array( 'ask' => 'zsv-ask-none' ), $go ),
+			'all'    => $at( array( 'ask' => 'zsv-ask-none' ), array( 'ask' => 'zsv-ask-every' ), $go ),
+		) );
+		$this->assertSame( array(), $sent( $seen['asked'] ), 'a press alone sends nothing' );
+		$html = $seen['asked']['steps'][0]['ask'];
+		$this->assertStringContainsString( 'Send survey emails to 2 customers?', $html );
+		$this->assertStringContainsString( 'Alex &lt;b&gt;Example&lt;/b&gt;', $html, 'a name is text' );
+		$this->assertSame( 2, substr_count( $html, ' checked>' ) );
+		$this->assertSame( array(), $sent( $seen['cancel'] ) );
+		$this->assertNull( $seen['cancel']['steps'][1]['ask'], 'the question is gone' );
+		$this->assertSame( array(), $sent( $seen['again'] ), 'a second press folds it away' );
+		$this->assertSame( array( 8 ), $sent( $seen['one'] ), 'only who is ticked' );
+		$this->assertSame( array( 8 ), $sent( $seen['back'] ), 'pressed twice, sent once' );
+		$this->assertSame( array(), $sent( $seen['none'] ) );
+		$this->assertSame( array( 2, 8 ), $sent( $seen['all'] ) );
 	}
 
 	private static function panel(): array {
@@ -584,6 +720,9 @@ final class SurveysWidgetTest extends TestCase {
 			'running'     => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'send_in_progress', 'in_progress' => true ) ) ),
 			'lock'        => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'lock_unavailable' ) ) ),
 			'unreadable'  => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'row_unreadable' ) ) ),
+			'others'      => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'others_unreadable' ) ) ),
+			'since'       => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'emailed_since', 'already_emailed' => true, 'emailed_at' => '2026-03-09 11:12:13', 'emailed_text' => 'Mar 9, 2026 11:12 AM' ) ) ),
+			'first'       => array( 'answer_ok' => true, 'reply' => array( 'success' => true, 'data' => array( 'id' => 7, 'result' => 'sent', 'send_no' => 1 ) ) ),
 			'crm_closed'  => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'crm_closed' ) ) ),
 			'held'        => array( 'answer_ok' => true, 'reply' => $skip( array( 'reason' => 'status_needs_attention' ) ) ),
 			'mail_failed' => array( 'answer_ok' => true, 'reply' => array( 'success' => true, 'data' => array( 'id' => 7, 'result' => 'failed', 'reason' => 'send_failed' ) ) ),
@@ -602,7 +741,7 @@ final class SurveysWidgetTest extends TestCase {
 		$this->assertCount( 1, $seen['ok']['questions'] );
 		$this->assertCount( 1, $seen['ok']['requests'] );
 		$this->assertSame( 'POST', $seen['ok']['requests'][0]['method'] );
-		$this->assertSame( array( 'action' => 'zsv_send_invite', 'nonce' => 'n-1', 'lead_id' => '7', 'send_again' => '7' ), $seen['ok']['requests'][0]['fields'] );
+		$this->assertSame( array( 'action' => 'zsv_send_invite', 'nonce' => 'n-1', 'lead_id' => '7', 'send_again' => '7', 'send_again_seen' => '2026-03-02 10:00:41' ), $seen['ok']['requests'][0]['fields'], 'and the time the row showed, whole' );
 		$this->assertSame( 'Sent again (send #2).', $seen['ok']['said'] );
 		$this->assertSame( '2', $seen['ok']['sends'], 'the row shows which send it was' );
 		$this->assertTrue( $seen['ok']['disabled'], 'a request that went stays pressed' );
@@ -611,10 +750,11 @@ final class SurveysWidgetTest extends TestCase {
 		$this->assertCount( 1, $seen['twice']['questions'] );
 		$this->assertCount( 1, $seen['twice']['requests'] );
 
+		$this->assertSame( 'Sent.', $seen['first']['said'], 'a follow-up held back only by its address: this was its first send' );
 		$this->assertSame( 'Sent again, time not saved.', $seen['unrecorded']['said'] );
 		$this->assertTrue( $seen['unrecorded']['disabled'] );
 
-		$said = array( 'refused' => 'Not sent again.', 'running' => 'Another send is running.', 'lock' => 'Could not make sure.', 'unreadable' => 'Could not read.', 'crm_closed' => 'Closed in the CRM.', 'held' => 'Held back.', 'mail_failed' => 'The mail service did not take it.' );
+		$said = array( 'refused' => 'Not sent again.', 'running' => 'Another send is running.', 'lock' => 'Could not make sure.', 'others' => 'Could not make sure.', 'since' => 'E-mailed Mar 9, 2026 11:12 AM since: not sent again.', 'unreadable' => 'Could not read.', 'crm_closed' => 'Closed in the CRM.', 'held' => 'Held back.', 'mail_failed' => 'The mail service did not take it.' );
 		foreach ( $said as $name => $words ) {
 			$this->assertSame( $words, $seen[ $name ]['said'], $name );
 			$this->assertFalse( $seen[ $name ]['disabled'], "$name: nothing went, so it may be tried again" );
@@ -647,6 +787,7 @@ final class SurveysWidgetTest extends TestCase {
 		$this->assertStringContainsString( '%1$s', $words['ask'] );
 		$this->assertStringContainsString( '%2$s', $words['ask'] );
 		$this->assertStringContainsString( '%3$s', $words['sent'] );
+		$this->assertStringContainsString( '%2$s', $words['since'] );
 		foreach ( $words as $k => $w ) {
 			$this->assertNotSame( '', trim( $w ), $k );
 		}
@@ -688,12 +829,13 @@ final class SurveysWidgetTest extends TestCase {
 			$GLOBALS['wpdb'] = $prev;
 			unset( $GLOBALS['zdz_test_options'] );
 		}
+		$alone = array( 'other_at' => '', 'other_id' => 0 );
 		$this->assertSame(
 			array(
-				array( 'id' => 4, 'name' => 'Blake Example', 'at' => '2026-03-09 08:00', 'sends' => 1 ),   // e-mailed, though the record would not take the time
-				array( 'id' => 2, 'name' => 'Sam Example', 'at' => '2026-03-07 14:00', 'sends' => 2 ),
-				array( 'id' => 1, 'name' => 'Riley Example', 'at' => '2026-03-05 09:30', 'sends' => 1 ),
-				array( 'id' => 5, 'name' => 'Example', 'at' => '2026-03-02 10:00', 'sends' => 1 ),
+				array( 'id' => 4, 'name' => 'Blake Example', 'at' => 'Mar 9, 2026 8:00 AM', 'sends' => 1 ) + $alone + array( 'seen' => '2026-03-09 08:00:00' ),   // e-mailed, though the record would not take the time
+				array( 'id' => 2, 'name' => 'Sam Example', 'at' => 'Mar 7, 2026 2:00 PM', 'sends' => 2 ) + $alone + array( 'seen' => '2026-03-07 14:00:00' ),
+				array( 'id' => 1, 'name' => 'Riley Example', 'at' => 'Mar 5, 2026 9:30 AM', 'sends' => 1 ) + $alone + array( 'seen' => '2026-03-05 09:30:12' ),
+				array( 'id' => 5, 'name' => 'Example', 'at' => 'Mar 2, 2026 10:00 AM', 'sends' => 1 ) + $alone + array( 'seen' => '2026-03-02 10:00:00' ),
 			),
 			$rows,
 			'everybody e-mailed, the remembered ones first; a customer never e-mailed is not in it'

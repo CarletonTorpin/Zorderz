@@ -21,11 +21,12 @@
  *   any other agreement                            -> the server refuses the order, in plain words by state
  * A Project with several estimates waits while any of its agreements does (a cancellation said first) — except that
  * once the customer has signed one estimate's agreement, the unsigned option estimates beside it (made before the
- * newest signature) do not hold; one made after is a second sale and holds. Shop stock has no agreement. A warranty or
- * service order skips the gate only when it names its original job, another Project.
+ * newest signature) do not hold; one made after is a second sale and holds. Shop stock has no agreement. An
+ * order for earlier work skips the gate only when it names that job.
  *
  * THE ALERT'S LINK: the agreements app asks `zagr_alert_link` for a page to send with its staff alerts; this answers
- * the Project's link for a person who may open it, and nothing otherwise.
+ * the Project's link for a person who may open it, and nothing otherwise. What is asked about a cancellation also marks the
+ * Project as cancelled (ZJOB_Part_Agreement).
  *
  * @package Zorderz\Jobs
  */
@@ -33,6 +34,8 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/parts/class-zjob-part-agreement.php';
 
 class ZJOB_Order_Gate {
 
@@ -184,6 +187,8 @@ class ZJOB_Order_Gate {
 					'signed_at'      => (string) ( $s['signed_at'] ?? '' ),
 					'made_at'        => (string) ( $s['made_at'] ?? '' ),
 					'signed_via'     => (string) ( $s['signed_via'] ?? '' ),
+					'cancelled_on'   => (string) ( $s['cancelled_on'] ?? '' ),
+					'refund_by'      => (string) ( $s['refund_by'] ?? '' ),
 				);
 			}
 		}
@@ -206,7 +211,7 @@ class ZJOB_Order_Gate {
 		}
 		list( $out, $failed, $denied )               = self::decode( $s );
 		self::$memo[ 'failed:' . $estimate_id ]      = $failed;
-		self::$memo[ 'denied:' . $estimate_id ]      = $denied;
+		self::$memo[ 'denied:' . $estimate_id ]      = $denied || ! empty( $s['denied'] ); // no such verb here, or not for this person: nothing was learned
 		return self::$memo[ $k ] = $out;
 	}
 
@@ -285,23 +290,28 @@ class ZJOB_Order_Gate {
 	public static function for_project( array $project, array $jobs = array() ): ?array {
 		$reads  = array();
 		$failed = 0;
-		foreach ( self::estimate_ids( $project, $jobs ) as $id ) {
+		$denied = 0;
+		$asked  = self::estimate_ids( $project, $jobs );
+		foreach ( $asked as $id ) {
 			$r = self::read( $id );
 			if ( null !== $r ) {
 				$reads[] = $r;
 			} elseif ( ! empty( self::$memo[ 'failed:' . $id ] ) ) {
 				$failed++;
+			} elseif ( ! empty( self::$memo[ 'denied:' . $id ] ) ) {
+				$denied++;
 			}
 		}
 		if ( $failed ) {
 			self::note_failure( (string) ( $project['id'] ?? '' ), $failed );
 		}
-		if ( ! $reads ) {
-			return null;
+		$out = $reads ? self::decide( $reads ) : null;
+		// What this read saw places the Project on the list (ZJOB_Part_Agreement): every estimate answered, or at least one has
+		// an agreement and none failed. With no agreement at all, one kept before no longer stands.
+		if ( class_exists( 'ZJOB_Part_Agreement' ) && ! $failed && ( $reads || ( $asked && ! $denied ) ) ) {
+			ZJOB_Part_Agreement::remember( (string) ( $project['id'] ?? '' ), ZJOB_Part_Agreement::summarize( $reads, $out ) );
 		}
-		$out          = self::decide( $reads );
-		$out['reads'] = $reads;
-		return $out;
+		return null === $out ? null : $out + array( 'reads' => $reads );
 	}
 
 	/** '' when an order for this Project may be placed now; else the refusal. */
@@ -316,16 +326,7 @@ class ZJOB_Order_Gate {
 		if ( null === $g ) {
 			return null;
 		}
-		$signed    = false;
-		$cancelled = false;
-		$via       = '';
-		foreach ( (array) $g['reads'] as $r ) {
-			$cancelled = $cancelled || 'cancelled' === $r['state'];
-			if ( self::is_signed( $r ) ) {
-				$signed = true;
-				$via    = (string) $r['signed_via'];
-			}
-		}
+		$sum = ZJOB_Part_Agreement::summarize( (array) $g['reads'], $g );
 		return array(
 			'ok_to_order' => (bool) $g['ok_to_order'],
 			'state'       => (string) $g['state'],
@@ -333,9 +334,10 @@ class ZJOB_Order_Gate {
 			'short'       => (string) $g['short'],
 			'chip'        => $g['ok_to_order'] ? self::ok_chip() : '',
 			'warranty'    => $g['ok_to_order'] ? '' : self::warranty_words( (string) $g['message'] ),
-			'signed'      => $signed || $cancelled,
-			'signed_via'  => $via,
-			'cancelled'   => $cancelled,
+			'signed'      => '' !== $sum['state'],
+			'signed_via'  => $sum['via'],
+			'cancelled'   => ZJOB_Part_Agreement::CANCELLED === $sum['state'],
+			'refund_by'   => $sum['refund_by'],
 		);
 	}
 
@@ -352,6 +354,9 @@ class ZJOB_Order_Gate {
 			$pid = ZJOB_Project_Refs::project_for( 'estimate', (string) $eid );
 			if ( '' === $pid ) {
 				return $url;
+			}
+			if ( 'cancelled' === (string) $event ) { // its staff are being told now, whether or not anybody opens the Project
+				ZJOB_Part_Agreement::remember( $pid, array( 'state' => ZJOB_Part_Agreement::CANCELLED ) );
 			}
 			$project = Zjob_Project::get( $pid );
 			if ( ! $project || ! ZJOB_Accept_Notice::can_open( $uid, $project ) ) {

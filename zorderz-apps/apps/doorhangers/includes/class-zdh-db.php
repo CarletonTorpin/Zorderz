@@ -44,9 +44,9 @@ class ZDH_DB {
 			source_app varchar(40) NOT NULL DEFAULT 'doorhangers',
 			hanger_type varchar(100) NOT NULL DEFAULT '',
 			service varchar(150) NOT NULL DEFAULT '',
-			quantity int NULL,
+			quantity int(11) NULL,
 			city varchar(100) NOT NULL DEFAULT '',
-			state varchar(10) NOT NULL DEFAULT '',
+			state varchar(60) NOT NULL DEFAULT '',
 			zip varchar(10) NOT NULL DEFAULT '',
 			county varchar(100) NOT NULL DEFAULT '',
 			streets_summary varchar(255) NOT NULL DEFAULT '',
@@ -54,23 +54,23 @@ class ZDH_DB {
 			notes text NULL,
 			lat decimal(10,7) NULL,
 			lng decimal(10,7) NULL,
-			address_count int NOT NULL DEFAULT 0,
+			address_count int(11) NOT NULL DEFAULT 0,
 			marker_color varchar(9) NOT NULL DEFAULT '#e74c3c',
-			responses int NULL,
-			converted int NULL,
+			responses int(11) NULL,
+			converted int(11) NULL,
 			attachment_ids text NULL,
 			geometry_json longtext NULL,
 			analysis_json longtext NULL,
 			enrichment_json longtext NULL,
 			status varchar(12) NOT NULL DEFAULT 'done',
 			hanger_side varchar(10) NOT NULL DEFAULT '',
-			revisit_days int NULL,
+			revisit_days int(11) NULL,
 			method varchar(12) NOT NULL DEFAULT 'screenshot',
 			name varchar(150) NOT NULL DEFAULT '',
 			started_at datetime NULL,
 			finished_at datetime NULL,
 			track_json longtext NULL,
-			walks_json text NULL,
+			walks_json mediumtext NULL,
 			assigned_uid bigint(20) unsigned NOT NULL DEFAULT 0,
 			due_by date NULL,
 			hours varchar(40) NOT NULL DEFAULT '',
@@ -89,7 +89,7 @@ class ZDH_DB {
 			unit varchar(20) NOT NULL DEFAULT '',
 			street varchar(120) NOT NULL DEFAULT '',
 			city varchar(100) NOT NULL DEFAULT '',
-			state varchar(10) NOT NULL DEFAULT '',
+			state varchar(60) NOT NULL DEFAULT '',
 			zip varchar(10) NOT NULL DEFAULT '',
 			full_address varchar(255) NOT NULL DEFAULT '',
 			match_key varchar(191) NOT NULL DEFAULT '',
@@ -98,12 +98,12 @@ class ZDH_DB {
 			lng decimal(10,7) NULL,
 			source varchar(20) NOT NULL DEFAULT 'region',
 			confidence varchar(20) NOT NULL DEFAULT 'verified',
-			road_seg_id int NULL,
-			apn varchar(20) NOT NULL DEFAULT '',
+			road_seg_id bigint(20) NULL,
+			parcel varchar(20) NOT NULL DEFAULT '',
 			delivered tinyint(1) NOT NULL DEFAULT 1,
 			delivered_at datetime NULL,
-			walk tinyint unsigned NOT NULL DEFAULT 1,
-			walk_order int NOT NULL DEFAULT 0,
+			walk tinyint(3) unsigned NOT NULL DEFAULT 1,
+			walk_order int(11) NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			KEY drop_id (drop_id),
 			KEY match_key (match_key),
@@ -118,14 +118,28 @@ class ZDH_DB {
 			city varchar(100) NOT NULL DEFAULT '',
 			zip varchar(10) NOT NULL DEFAULT '',
 			coverage varchar(10) NOT NULL DEFAULT 'full',
-			low_number int NULL,
-			high_number int NULL,
-			address_count int NOT NULL DEFAULT 0,
+			low_number int(11) NULL,
+			high_number int(11) NULL,
+			address_count int(11) NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			KEY drop_id (drop_id),
 			KEY street_zip (street_key, zip)
 		) $charset;" );
+		self::keep_parcels( $addr );
 		if ( class_exists( 'ZDH_NoSolicit' ) ) { ZDH_NoSolicit::create_table(); }
+		if ( class_exists( 'ZDH_Gates' ) ) { ZDH_Gates::create_table(); }
+	}
+
+	/** The parcel column's other name, in a table that was there before an update: copied over once, after dbDelta added the column. */
+	const PARCEL_BEFORE = 'apn';
+
+	public static function keep_parcels( $table ) {
+		global $wpdb;
+		$was  = self::PARCEL_BEFORE;
+		$cols = array_map( 'strtolower', (array) $wpdb->get_col( "SHOW COLUMNS FROM {$table}" ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is $wpdb->prefix plus a fixed name.
+		if ( in_array( $was, $cols, true ) && in_array( 'parcel', $cols, true ) ) {
+			$wpdb->query( "UPDATE {$table} SET parcel = {$was} WHERE parcel = '' AND {$was} <> ''" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table as above; $was is a constant of this class.
+		}
 	}
 
 	/* ----------------------------------------------------- normalization */
@@ -248,10 +262,14 @@ class ZDH_DB {
 		$line = trim( $line, " ,;" );
 		// country on the end
 		$line = preg_replace( '/[\s,]+(?:u\.?s\.?a?\.?|united states(?: of america)?)\s*$/i', '', $line );
-		$zip  = '';
-		if ( preg_match( '/[\s,]*\b(\d{5})(?:-\d{4})?\s*$/', $line, $m ) ) {
-			$zip  = $m[1];
-			$line = trim( substr( $line, 0, -strlen( $m[0] ) ) );
+		if ( ! ZDZ_Postcode::zip() ) {
+			$names = array_map( function ( $n ) { return preg_quote( $n, '/' ); }, array_map( 'strval', array_keys( ZDZ_Business_Profile::COUNTRY_NAMES, ZDZ_Postcode::country(), true ) ) );
+			$line  = $names ? (string) preg_replace( '/[\s,]+(?:' . implode( '|', $names ) . ')\s*$/iu', '', $line ) : $line;
+		}
+		list( $code, $rest ) = ZDZ_Postcode::at_end( $line );
+		$zip = ZDZ_Postcode::show( $code );
+		if ( '' !== $zip ) {
+			$line = trim( $rest );
 		}
 		// state on the end (with or without a comma): the business's own state words
 		$states = $state_words ? $state_words : self::state_words();
@@ -259,9 +277,12 @@ class ZDH_DB {
 			$alt  = implode( '|', array_map( function ( $w ) { return preg_quote( $w, '/' ); }, $states ) );
 			$line = trim( preg_replace( '/[\s,]+(?:' . $alt . ')\.?\s*$/i', '', $line ), " ," );
 		}
-		if ( $zip === '' && preg_match( '/[\s,]*\b(\d{5})(?:-\d{4})?\s*$/', $line, $m ) && preg_match( '/^\d+\s+\S/', $line ) && substr_count( $line, ' ' ) > 2 ) {
-			$zip  = $m[1]; // "…, 00000 ST"
-			$line = trim( substr( $line, 0, -strlen( $m[0] ) ), " ," );
+		if ( $zip === '' && preg_match( '/^\d+\s+\S/', $line ) && substr_count( $line, ' ' ) > 2 ) {
+			list( $code, $rest ) = ZDZ_Postcode::at_end( $line ); // "…, 00000 ST"
+			if ( '' !== $code ) {
+				$zip  = ZDZ_Postcode::show( $code );
+				$line = trim( $rest, " ," );
+			}
 		}
 		// keep only the part before the first comma (the street part)
 		$parts  = array_map( 'trim', explode( ',', $line ) );
@@ -281,7 +302,7 @@ class ZDH_DB {
 				$re = '/\s+' . preg_quote( $c, '/' ) . '\s*$/i';
 				if ( preg_match( $re, $street ) ) {
 					$rest = preg_replace( $re, '', $street );
-					if ( preg_match( '/^\d+[a-z]?\s+\S/i', $rest ) ) { // never eat the whole street ("123 Vista")
+					if ( preg_match( '/^\d+[a-z]?\s+\S/i', $rest ) ) { // never eat the whole street ("123 Lake")
 						$street = $rest;
 						break;
 					}
@@ -323,7 +344,7 @@ class ZDH_DB {
 					$i++; // "Example Place Dr" — the last street-type word of a run is the suffix
 				}
 				if ( isset( $w[ $i + 1 ] ) && preg_match( '/^\d/', $w[ $i + 1 ] ) ) {
-					return $street; // "Old Highway 80"
+					return $street; // "Old Highway 10"
 				}
 				$keep = $i + 1;
 				if ( isset( $w[ $keep ] ) && preg_match( '/^#\S+$/', $w[ $keep ] ) ) {
@@ -398,6 +419,9 @@ class ZDH_DB {
 		if ( ! empty( $data['finished_at'] ) ) { $row['finished_at'] = $data['finished_at']; }
 		if ( ! empty( $data['track'] ) ) { $row['track_json'] = wp_json_encode( $data['track'] ); }
 		if ( ! empty( $data['walks'] ) ) { $row['walks_json'] = wp_json_encode( $data['walks'] ); }
+		// a route planned here is somebody's to walk, on its day
+		if ( ! empty( $data['assigned_uid'] ) ) { $row['assigned_uid'] = (int) $data['assigned_uid']; }
+		if ( ! empty( $data['due_by'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $data['due_by'] ) ) { $row['due_by'] = (string) $data['due_by']; }
 		$wpdb->insert( self::t_drops(), $row );
 		$drop_id = (int) $wpdb->insert_id;
 		if ( ! $drop_id ) {
@@ -443,7 +467,7 @@ class ZDH_DB {
 				'source'       => $a['source'],
 				'confidence'   => $a['confidence'],
 				'road_seg_id'  => $a['seg'],
-				'apn'          => $a['apn'],
+				'parcel'       => $a['parcel'] ?? '',
 				'delivered'    => $delivered,
 				'delivered_at' => $delivered ? current_time( 'mysql' ) : null,
 				'walk'         => isset( $a['walk'] ) ? max( 1, min( 250, (int) $a['walk'] ) ) : 1,
@@ -481,7 +505,7 @@ class ZDH_DB {
 
 	/* ------------------------------------------------------------- walks */
 
-	/** The walks of a cluster: the stored list, or one walk covering everything for clusters planned before 1.6. */
+	/** The walks of a cluster: the stored list, or one walk covering everything for one stored without a list. */
 	public static function walks_of( $d ) {
 		$w = ( isset( $d['walks'] ) && is_array( $d['walks'] ) && ! empty( $d['walks']['list'] ) ) ? $d['walks'] : null;
 		if ( ! $w ) {
@@ -769,9 +793,60 @@ class ZDH_DB {
 		return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( 'SELECT id FROM ' . self::t_drops() . " WHERE method = 'quick' AND status = 'in_progress' AND started_at = %s", $started_at ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_drops() ($wpdb->prefix and a fixed name); values are placeholders
 	}
 
+	/** Where the length of each walk is kept: id => [ how long its track is as text, metres ]. */
+	const WALKED = 'zdh_walked_m';
+
+	/** How far a walk went. Same rule as the phone: driving points and jumps (> 150 m or > 5 min between fixes) are not walking. */
+	public static function walked_m( $track ) {
+		if ( ! is_array( $track ) || count( $track ) < 2 ) {
+			return null;
+		}
+		$wm = 0; $prev = null;
+		foreach ( $track as $pt ) {
+			if ( ! is_array( $pt ) || count( $pt ) < 3 ) { continue; }
+			if ( $prev && ( ! isset( $pt[4] ) || 'd' !== $pt[4] ) ) {
+				$dd = ZDH_Geo::distance_m( $prev[0], $prev[1], $pt[0], $pt[1] );
+				if ( $dd <= 150 && abs( $pt[2] - $prev[2] ) <= 300000 ) { $wm += $dd; }
+			}
+			$prev = $pt;
+		}
+		return (int) round( $wm );
+	}
+
+	/** How far each of these walks went: id => metres. Worked out once for a track; one that grew is worked out again. */
+	private static function walked( array $rows ): array {
+		global $wpdb;
+		$kept = get_option( self::WALKED, array() );
+		$kept = is_array( $kept ) ? $kept : array();
+		$now  = array();
+		$ask  = array();
+		foreach ( $rows as $r ) {
+			$id  = (int) $r['id'];
+			$len = (int) $r['track_len'];
+			if ( $len > 2 && isset( $kept[ $id ] ) && (int) $kept[ $id ][0] === $len ) {
+				$now[ $id ] = $kept[ $id ];
+			} elseif ( $len > 2 ) {
+				$ask[ $id ] = $len;
+			}
+		}
+		foreach ( array_chunk( array_keys( $ask ), 50 ) as $some ) { // fifty tracks in memory, not all of them
+			$got = $wpdb->get_results( $wpdb->prepare( 'SELECT id, track_json FROM ' . self::t_drops() . ' WHERE id IN (' . implode( ',', array_fill( 0, count( $some ), '%d' ) ) . ')', $some ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from self::t_drops() ($wpdb->prefix and a fixed name); one %d per id
+			foreach ( (array) $got as $g ) {
+				$now[ (int) $g['id'] ] = array( $ask[ (int) $g['id'] ], self::walked_m( json_decode( (string) $g['track_json'], true ) ) );
+			}
+		}
+		if ( $ask || count( $now ) !== count( $kept ) ) {
+			update_option( self::WALKED, $now, false );
+		}
+		return array_map( static function ( $v ) { return $v[1]; }, $now );
+	}
+
 	public static function list_drops() {
 		global $wpdb;
-		$rows = $wpdb->get_results( 'SELECT * FROM ' . self::t_drops() . ' ORDER BY drop_date DESC, id DESC', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_drops() ($wpdb->prefix and a fixed name); the query takes no values
+		// Everything but the GPS tracks: a walk's track is some fifty times the rest of its row, and the list only says how far it went.
+		$cols = array_diff( (array) $wpdb->get_col( 'SHOW COLUMNS FROM ' . self::t_drops() ), array( 'track_json' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- as below
+		$rows = (array) $wpdb->get_results( 'SELECT `' . implode( '`, `', $cols ) . '`, LENGTH( track_json ) AS track_len FROM ' . self::t_drops() . ' ORDER BY drop_date DESC, id DESC', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the table's own columns, and its name from self::t_drops() ($wpdb->prefix and a fixed name); the query takes no values
+		$went = self::walked( $rows );
 		$cnt  = $wpdb->get_results( 'SELECT drop_id, walk, SUM(delivered) AS delivered, COUNT(*) AS total FROM ' . self::t_addr() . ' GROUP BY drop_id, walk', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_addr() ($wpdb->prefix and a fixed name); the query takes no values
 		$byd  = array(); $byw = array();
 		foreach ( $cnt as $c ) {
@@ -782,6 +857,9 @@ class ZDH_DB {
 		}
 		$out  = array();
 		foreach ( $rows as $r ) {
+			$live            = 'quick' === $r['method'] && 'in_progress' === $r['status'] && (int) $r['track_len'] > 2;
+			$r['track_json'] = $live ? (string) $wpdb->get_var( $wpdb->prepare( 'SELECT track_json FROM ' . self::t_drops() . ' WHERE id = %d', (int) $r['id'] ) ) : ''; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- as above
+			unset( $r['track_len'] );
 			$d = self::decode_drop( $r, true );
 			if ( 'quick' === $d['method'] && 'in_progress' === $d['status'] && is_array( $d['track'] ) && $d['track'] ) {
 				// a live Quick Start walk: what the server has of it, so any device can count or discard it
@@ -789,21 +867,7 @@ class ZDH_DB {
 				foreach ( $t as $pt ) { if ( $prev && ( ! isset( $pt[4] ) || 'd' !== $pt[4] ) ) { $m += ZDH_Geo::distance_m( $prev[0], $prev[1], $pt[0], $pt[1] ); } $prev = $pt; }
 				$d['track_points'] = count( $t ); $d['track_first'] = (int) $t[0][2]; $d['track_last'] = (int) $t[ count( $t ) - 1 ][2]; $d['track_m'] = (int) round( $m );
 			}
-			// how far the walk went (every drop with a track) — for the card, the stats and the shared summary.
-			// Same rule as the phone: driving points and jumps (> 150 m or > 5 min between fixes) are not walking.
-			$d['walked_m'] = null;
-			if ( is_array( $d['track'] ) && count( $d['track'] ) > 1 ) {
-				$wm = 0; $prev = null;
-				foreach ( $d['track'] as $pt ) {
-					if ( ! is_array( $pt ) || count( $pt ) < 3 ) { continue; }
-					if ( $prev && ( ! isset( $pt[4] ) || 'd' !== $pt[4] ) ) {
-						$dd = ZDH_Geo::distance_m( $prev[0], $prev[1], $pt[0], $pt[1] );
-						if ( $dd <= 150 && abs( $pt[2] - $prev[2] ) <= 300000 ) { $wm += $dd; }
-					}
-					$prev = $pt;
-				}
-				$d['walked_m'] = (int) round( $wm );
-			}
+			$d['walked_m'] = $went[ $d['id'] ] ?? null; // for the card, the stats and the shared summary
 			unset( $d['track'] ); // keep the list light
 			if ( class_exists( 'ZDH_Sealed' ) ) { $d['sealed'] = ZDH_Sealed::for_drop( $d, get_current_user_id() ); } // Show code
 			$d['delivered_count'] = isset( $byd[ $d['id'] ] ) ? $byd[ $d['id'] ][0] : $d['address_count'];
@@ -821,7 +885,7 @@ class ZDH_DB {
 		}
 		$d              = self::decode_drop( $r, true );
 		if ( class_exists( 'ZDH_Sealed' ) ) { $d['sealed'] = ZDH_Sealed::for_drop( $d, get_current_user_id() ); } // Show code
-		$d['addresses'] = $wpdb->get_results( $wpdb->prepare( 'SELECT id, house_number, unit, street, street_key, city, state, zip, full_address, lat, lng, source, confidence, road_seg_id, apn, delivered, delivered_at, walk, walk_order FROM ' . self::t_addr() . ' WHERE drop_id = %d ORDER BY street, CAST(house_number AS UNSIGNED)', (int) $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_addr() ($wpdb->prefix and a fixed name); values are placeholders
+		$d['addresses'] = $wpdb->get_results( $wpdb->prepare( 'SELECT id, house_number, unit, street, street_key, city, state, zip, full_address, lat, lng, source, confidence, road_seg_id, parcel, delivered, delivered_at, walk, walk_order FROM ' . self::t_addr() . ' WHERE drop_id = %d ORDER BY street, CAST(house_number AS UNSIGNED)', (int) $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::t_addr() ($wpdb->prefix and a fixed name); values are placeholders
 		$wc = array();
 		foreach ( $d['addresses'] as &$a ) { $a['id'] = (int) $a['id']; $a['delivered'] = (int) $a['delivered']; $a['lat'] = null === $a['lat'] ? null : (float) $a['lat']; $a['lng'] = null === $a['lng'] ? null : (float) $a['lng']; $a['walk'] = max( 1, (int) $a['walk'] ); $a['walk_order'] = (int) $a['walk_order']; if ( ! isset( $wc[ $a['walk'] ] ) ) { $wc[ $a['walk'] ] = array( 0, 0 ); } $wc[ $a['walk'] ][1]++; if ( $a['delivered'] ) { $wc[ $a['walk'] ][0]++; } }
 		unset( $a );
@@ -937,7 +1001,7 @@ class ZDH_DB {
 			return null;
 		}
 		if ( $da !== '' && $db !== '' && $da !== $db ) {
-			return null; // Camino del Rio N and Camino del Rio S are different streets
+			return null; // Example St N and Example St S are different streets
 		}
 		if ( $ta !== '' && $tb !== '' && $ta !== $tb ) {
 			return null; // Example Ave and Example Ct are different streets — never swap the type
@@ -1119,9 +1183,13 @@ class ZDH_DB {
 		$result['streets'] = $streets;
 		if ( 'none' === $result['status'] && $streets ) {
 			// 'likely': the house number sits inside a recorded covered range (or the street was covered end to end and no range is known)
-			// 'street_partial': the street is on file but this number falls outside every recorded range
+			// 'street_partial': the street is on file but this number falls outside every recorded range, or is not among the houses of the part that was walked
 			$likely = false;
 			foreach ( $streets as $s ) {
+				// a part of a street, house by house: a number that is not among those houses did not get one
+				if ( 'partial' === $s['coverage'] && (int) $s['address_count'] > 0 && $num_i > 0 ) {
+					continue;
+				}
 				if ( true === $s['number_in_range'] || ( null === $s['number_in_range'] && 'full' === $s['coverage'] ) ) {
 					$likely = true;
 				}
@@ -1308,7 +1376,7 @@ class ZDH_DB {
 				'lng'           => $r['lng'],
 				'source'        => $r['source'],
 				'confidence'    => $r['confidence'],
-				'apn'           => $r['apn'],
+				'parcel'        => $r['parcel'],
 				'road_seg_id'   => $r['road_seg_id'],
 				'delivered'     => $r['delivered'],
 				'delivered_at'  => $r['delivered_at'],
@@ -1336,18 +1404,6 @@ class ZDH_DB {
 		return $u ? $u->display_name : '';
 	}
 
-	/** Neutralize spreadsheet formula injection ("=HYPERLINK(...)" etc.) in exported cells. */
-	public static function csv_safe( $v ) {
-		if ( is_null( $v ) ) {
-			return '';
-		}
-		$v = (string) $v;
-		if ( $v !== '' && strpbrk( $v[0], "=+-@\t\r" ) !== false && ! is_numeric( $v ) ) {
-			$v = "'" . $v;
-		}
-		return $v;
-	}
-
 	private static function attachment_urls( $json ) {
 		$ids  = $json ? (array) json_decode( $json, true ) : array();
 		$urls = array();
@@ -1366,7 +1422,6 @@ class ZDH_DB {
 		$w = isset( $e['weather'] ) && is_array( $e['weather'] ) ? $e['weather'] : array();
 		$c = isset( $e['census'] ) && is_array( $e['census'] ) ? $e['census'] : array();
 		$s = isset( $e['screenshot'] ) && is_array( $e['screenshot'] ) ? $e['screenshot'] : array();
-		$f = isset( $e['fire_history'] ) && is_array( $e['fire_history'] ) ? $e['fire_history'] : array();
 		return array(
 			'temp_f'                => $w['temp_f'] ?? '',
 			'heat_index_f'          => $w['heat_index_f'] ?? '',
@@ -1378,7 +1433,7 @@ class ZDH_DB {
 			'wind_direction'        => $w['wind_direction'] ?? '',
 			'screenshot_temp_f'     => $s['temperature_f'] ?? '',
 			'screenshot_aqi'        => $s['aqi'] ?? '',
-			'fire_hazard_zone'      => $e['fire_hazard_zone'] ?? '',
+			'hazard_zone'           => $e['hazard_zone'] ?? '',
 			'elevation_ft'          => $e['elevation_ft'] ?? '',
 			'census_tract'          => $c['tract'] ?? '',
 			'median_household_income' => $c['median_household_income'] ?? '',
@@ -1387,8 +1442,8 @@ class ZDH_DB {
 			'owner_occupied_pct'    => $c['owner_occupied_pct'] ?? '',
 			// added at the end so older column positions hold
 			'census_level'          => $c['acs_level'] ?? '',
-			'past_fires'            => $f['fires'] ?? '',
-			'last_fire_year'        => $f['last_fire_year'] ?? '',
+			'past_events'           => $e['past_events'] ?? '',
+			'hazard_year'           => $e['hazard_year'] ?? '',
 			'miles_to_coast'        => $e['miles_to_coast'] ?? '',
 		);
 	}

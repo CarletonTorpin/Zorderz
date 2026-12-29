@@ -12,6 +12,10 @@
  *
  *   apply_filters( 'zdz_person_can_do', null, $user_id, $item_id, 'install' )   the same, in two parts
  *
+ *   apply_filters( 'zdz_person_can', null, $user_id, 'vehicle:<key>' )   may this person take that company vehicle
+ *       (ZRO_Vehicles::may_take, which writes the rule down); 'drive_company_vehicle' asks the ability the business chose
+ *       for driving its vehicles, whatever it is called (an ability kept under exactly that key answers for itself).
+ *
  *   apply_filters( 'zdz_people_who_can', null, $key, array( 'learning' => bool ) )
  *       -> list of array( 'user_id', 'name', 'initials', 'level', 'since', 'note' ): the team members
  *       marked Can (and, with 'learning' => true, Learning after them), by name. An unknown or
@@ -26,8 +30,8 @@
  *       that has Team Roles but has not marked anyone, every answer above is Can't.
  *
  * A kind of work merged into items still answers by its key: Can when the person may Sell, Install
- * or Repair what it covered (what the older mark meant: "works with it"), so older callers keep
- * getting a true answer.
+ * or Repair what it covered (what the mark meant: "works with it"), so whoever asks by that key
+ * still gets a true answer.
  *
  * These run inside the site for a caller that has already decided its viewer may see the answer.
  * Nothing here writes. The chat verb (roles.who_can) is gated by the capability registry.
@@ -88,6 +92,15 @@ class ZRO_Roles {
 	public static function person_can( $user_id, $ability_key ) {
 		$uid    = is_numeric( $user_id ) ? (int) $user_id : 0;
 		$key    = is_string( $ability_key ) ? trim( $ability_key ) : '';
+		if ( class_exists( 'ZRO_Vehicles' ) ) {
+			$vehicle = ZRO_Vehicles::key_of( $key );
+			if ( null !== $vehicle ) {
+				return ZRO_Vehicles::may_take( $uid, $vehicle );
+			}
+			if ( ZRO_Vehicles::GENERAL === $key && ! ZRO_Abilities::get( $key ) ) {
+				return ZRO_Vehicles::general_can( $uid );
+			}
+		}
 		$cell   = '' !== $key ? ZRO_Abilities::parse_cell( $key ) : null;
 		$a      = $cell ? $cell[0] : ( '' !== $key ? ZRO_Abilities::get( $key ) : null );
 		$labels = ZRO_Abilities::role_labels();
@@ -217,8 +230,8 @@ class ZRO_Roles {
 			}
 		}
 		$under = implode( ', ', array_unique( array_map( function ( $c ) { return $c[0]['label']; }, $cells ) ) );
-		/* translators: 1: kind of work, 2: items */
-		$moved = ' ' . sprintf( __( '("%1$s" is now Sell, Install and Repair under %2$s)', 'zorderz' ), $a['label'], '' !== $under ? $under : __( 'items', 'zorderz' ) );
+		/* translators: 1: kind of work, 2: items, 3: what someone may do with an item, such as Sell, Install and Repair */
+		$moved = ' ' . sprintf( __( '("%1$s" is now %3$s under %2$s)', 'zorderz' ), $a['label'], '' !== $under ? $under : __( 'items', 'zorderz' ), ZRO_Abilities::role_words() );
 		if ( ! $best ) {
 			/* translators: 1: person, 2: kind of work */
 			return self::no( sprintf( __( '%1$s is not marked to sell, install or repair what "%2$s" covered yet; the default is Can\'t', 'zorderz' ), $name, $a['label'] ) . $moved . '.' );

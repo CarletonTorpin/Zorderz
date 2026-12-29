@@ -19,6 +19,9 @@ if ( ! is_user_logged_in() ) {
 	exit;
 }
 
+// What the app is called on a home screen: the Business Profile's, as in the web app manifest.
+$zdz_app_name = class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'brand.pwa.short_name', ZDZ_Business_Profile::name() ) : (string) get_bloginfo( 'name' );
+
 get_header(); ?>
 
 <!-- ============================================================
@@ -33,8 +36,7 @@ get_header(); ?>
 			<!-- Greeting + Refresh -->
 			<div class="greeting-row" id="greeting-row"></div>
 
-			<!-- Inline ask field — type directly here; results drop down
-			     beneath it (no pop-up overlay). -->
+			<!-- The ask field: type here, and results drop down beneath it. -->
 			<div class="dash-ask" id="dash-ask">
 				<div class="dash-ask-field">
 					<i data-lucide="search" style="width:18px;height:18px"></i>
@@ -82,8 +84,7 @@ get_header(); ?>
 		<!-- Hidden App Bridge Container -->
 		<div id="app-container" style="display:none;"></div>
 
-		<!-- tiny build stamp so the running theme build is verifiable at a
-		     glance (stale-PWA-shell diagnosis). Populated by JS from zdzData.themeVersion. -->
+		<!-- The theme's version, written by app.js from zdzData.themeVersion: tells a page a phone kept from before an update. -->
 		<div class="zdz-build-stamp" id="zdz-build-stamp" aria-hidden="true"></div>
 	</div>
 
@@ -109,9 +110,7 @@ get_header(); ?>
 
 	<!-- Bottom Nav -->
 	<?php
-	// Logo for the nav. The Business Profile is authoritative; the pre-profile
-	// theme mods stay as a fallback so an existing install does not lose its
-	// artwork the day it upgrades.
+	// Logo for the nav: the Business Profile's, else one set in the Customizer.
 	//
 	// The nav is a DARK surface, so it asks for a dark background and gets the
 	// light-ink artwork back. The slot is small and roughly square, hence 'square'.
@@ -184,9 +183,6 @@ get_header(); ?>
 	<div class="app-body" id="app-body"></div>
 </div>
 
-<!-- command-palette overlay removed — the ask field is now inline in
-     #dash-top (#dash-ask) and its results drop down beneath it. -->
-
 <!-- ============================================================
      BUG REPORT OVERLAY
      ============================================================ -->
@@ -234,7 +230,7 @@ get_header(); ?>
 			<div class="zdz-bug-fg">
 				<textarea id="zdz-bug-description"
 					rows="4"
-					placeholder="<?php esc_attr_e( 'Describe what happened and what you expected...', 'zorderz' ); ?>"
+					placeholder="<?php esc_attr_e( 'Describe what happened and what you expected…', 'zorderz' ); ?>"
 					aria-label="<?php esc_attr_e( 'Issue description', 'zorderz' ); ?>"></textarea>
 			</div>
 
@@ -275,7 +271,9 @@ get_header(); ?>
 	<div class="zdz-ios-guide-backdrop"></div>
 	<div class="zdz-ios-guide-card">
 		<button class="zdz-ios-guide-close" id="zdz-ios-guide-close" aria-label="Close">✕</button>
-		<h3 class="zdz-ios-guide-title">Install Zorderz</h3>
+		<h3 class="zdz-ios-guide-title"><?php
+			/* translators: %s: the app's name on a home screen, from the Business Profile */
+			echo esc_html( sprintf( __( 'Install %s', 'zorderz' ), $zdz_app_name ) ); ?></h3>
 		<!-- iPhone steps (default) -->
 		<div id="zdz-guide-iphone">
 			<p class="zdz-ios-guide-sub">Get the full-screen app in 4 taps:</p>
@@ -379,7 +377,9 @@ get_header(); ?>
 	<div class="zdz-ios-guide-card">
 		<button class="zdz-ios-guide-close" id="zdz-nonsafari-close" aria-label="Close">✕</button>
 		<h3 class="zdz-ios-guide-title">Open in Safari to install</h3>
-		<p class="zdz-ios-guide-sub">On iPhone, only Safari can install Zorderz as a full-screen app. It takes 30 seconds:</p>
+		<p class="zdz-ios-guide-sub"><?php
+			/* translators: %s: the app's name on a home screen, from the Business Profile */
+			echo esc_html( sprintf( __( 'On iPhone, only Safari can install %s as a full-screen app. It takes 30 seconds:', 'zorderz' ), $zdz_app_name ) ); ?></p>
 		<div class="zdz-ios-guide-steps">
 			<div class="zdz-ios-guide-step">
 				<span class="zdz-ios-guide-num">1</span>

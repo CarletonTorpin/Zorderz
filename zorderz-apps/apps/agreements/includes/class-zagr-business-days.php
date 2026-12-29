@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Business_Days - business-day arithmetic for one legal pack's definition. [CORE]
+ * ZAGR_Business_Days - business-day arithmetic for one legal pack's definition.
  *
  * A pack's rules.json describes what a "business day" is under its law:
  *
@@ -145,7 +145,7 @@ class ZAGR_Business_Days {
 		return $count === $n ? $d->format( 'Y-m-d' ) : '';
 	}
 
-	/** Forget cached holiday lists (the suites load more than one definition). */
+	/** Forget cached holiday lists (the tests load more than one definition). */
 	public static function forget(): void {
 		self::$cache = array();
 	}

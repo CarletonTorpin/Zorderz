@@ -1,8 +1,8 @@
 <?php
 /**
  * Module: Zorderz — Inbox
- * Description: Per-user mailbox connect + assistant for the Zorderz dashboard; dark by default.
- * Version:     0.24.0
+ * Description: Per-user mailbox connect + assistant for the Zorderz dashboard; off until an administrator turns it on.
+ * Version:     0.27.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -13,42 +13,37 @@
  * plugin. It registers with the theme through the `zdz_register_apps` filter
  * and declines cleanly when the theme is absent.
  *
- * NOTE: the mailbox-connect flow is per-user and Identity-configurable.
- * Identifiers follow the Zorderz scheme, and business-owned values
- * (branding, the default internal mail domain) are neutral by default,
- * filled from Identity when configured.
+ * Each person connects their OWN Microsoft 365 mailbox (delegated sign-in, one mailbox each). Reading asks Microsoft
+ * for Mail.Read only; sending and filing mail from the app is a switch of its own, and asks for Mail.Send and
+ * Mail.ReadWrite when an administrator has turned it on. Mail is classified internal / external and indexed as its
+ * owner chose (none / internal / external / all). Everything read back goes through ZIB_Gatekeeper, which answers
+ * searches, the chat, and sums over that person's own indexed mail, and logs every read.
  *
- * WHAT IT DOES: each user connects their own Microsoft 365 mailbox (delegated,
- * read-only Mail.Read — nothing is ever sent or changed); mail is classified
- * internal/external and selectively indexed per the user's own chosen mode
- * (none / employee-employee / customer-employee / all); an owner-scoped,
- * audited Gatekeeper answers search / chat / compute questions over that
- * user's OWN indexed mail only. A mailbox is PERSONAL: unlike some other apps
- * in this bundle, the shared kiosk role is denied here everywhere — there is
- * no read-only seat for mail (see zib_user_has_access() below). Ingestion,
- * search and enrichment are each gated behind their own dark-by-default flag,
- * so installing this module changes nothing until an admin turns it on.
+ * A mailbox is personal, so the shared device is refused everywhere: there is no read-only seat for mail (see
+ * zib_user_has_access() below). Connecting, indexing, enriching, and sending are four switches, all off until an
+ * administrator turns them on. The business's own mail domains come from the settings, else from its Business Profile.
  *
- * DB TABLES (see db/migrate-1.0.0.php .. migrate-1.3.0.php):
- *   wp_zib_accounts       — one row per user's connected mailbox (encrypted token vault)
- *   wp_zib_messages       — indexed messages (body ciphertext; subject/snippet/parties plaintext + FULLTEXT)
- *   wp_zib_participants   — from/to/cc parties per message
- *   wp_zib_seen           — dedupe ledger, incl. excluded (out-of-scope) messages
- *   wp_zib_access_log     — immutable audit trail of every Gatekeeper read
- *   wp_zib_extracts       — enrichment: SUM-able facts (product+qty, money, order refs)
- *   wp_zib_tags           — enrichment: the tag registry (global + per-user, PII-screened)
- *   wp_zib_message_tags   — enrichment: owner-scoped tag assignments
- *
- * @since 0.1.0 (P0 — Connect)
+ * TABLES (db/migrate-*.php):
+ *   wp_zib_accounts       one row per connected mailbox (encrypted tokens)
+ *   wp_zib_folders        one row per folder of a mailbox, and how far it was read (used once every folder is read)
+ *   wp_zib_messages       indexed messages (body encrypted; subject, snippet, parties, and cleaned text searchable)
+ *   wp_zib_participants   from / to / cc of each message
+ *   wp_zib_seen           which messages were read in already, those left out (no content) included
+ *   wp_zib_access_log     every read through the Gatekeeper; rows are only added
+ *   wp_zib_extracts       facts read out of a message: product and quantity, money, order numbers
+ *   wp_zib_tags           the tags (those everybody has, and a person's own)
+ *   wp_zib_message_tags   which message has which tag
  * @package Zorderz
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZIB_VERSION', '0.24.0' );
+define( 'ZIB_VERSION', '0.27.0' );
+define( 'ZIB_DB_VERSION', '1.13.0' ); // the tables' own number: that of the newest step in db/
 define( 'ZIB_PLUGIN_FILE', __FILE__ );
 define( 'ZIB_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZIB_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -57,26 +52,24 @@ define( 'ZIB_NONCE', 'zib_nonce' );
 // The dock-tile / app id used by the theme's springboard + role grants.
 define( 'ZIB_APP_ID', 'inbox' );
 
-// ── Access / kiosk helpers (STRICT mail posture) ───────────────────
+// ── Access ──────────────────────────────────────────
 //
-// Unlike the Scheduler — which admits the read-only kiosk for busy-only reads —
-// Inbox admits NOBODY who cannot write. A mailbox is personal; the shared
-// kiosk (zdz_general) is a device, not a person. So zib_user_has_access
-// itself excludes the kiosk, and there is no read-only path anywhere.
+// Nobody who cannot write is let in, not even to read: a mailbox is personal, and the shared device (zdz_general) is
+// a device, not a person. zib_user_has_access() refuses it itself.
 
-/** Roles that may see the Email tile (non-kiosk). Filterable. */
+/** Roles that may see the Email tile (never the shared device's). Filterable. */
 function zib_roles() {
 	return (array) apply_filters( 'zib_roles', array(
 		'zdz_owner', 'zdz_admin', 'zdz_sales', 'zdz_operator', 'zdz_mfg', 'zdz_tech',
 	) );
 }
 
-/** The read-only (kiosk) roles. */
+/** The shared device's roles: they read nothing here. */
 function zib_read_only_roles() {
 	return (array) apply_filters( 'zib_read_only_roles', array( 'zdz_general' ) );
 }
 
-/** Is this user a read-only (kiosk) role? */
+/** Has this user one of the shared device's roles? */
 function zib_user_is_read_only( $user_id = null ) {
 	$user_id = ( $user_id && (int) $user_id > 0 ) ? (int) $user_id : get_current_user_id();
 	if ( $user_id <= 0 ) {
@@ -104,18 +97,25 @@ function zib_user_can_write( $user_id = null ) {
 }
 
 /**
- * Does the user have access to Inbox? STRICT: the kiosk is denied outright
+ * Does the user have access to Inbox? STRICT: the shared device is denied outright
  * (no read-only seat for mail). Otherwise WP admin OR the Zorderz custom cap.
  */
 function zib_user_has_access( $user_id = null ) {
 	if ( zib_user_is_read_only( $user_id ) ) {
-		return false; // kiosk never touches mail
+		return false; // the shared device never touches mail
 	}
 	if ( $user_id && (int) $user_id > 0 ) {
 		return user_can( (int) $user_id, 'manage_options' ) || user_can( (int) $user_id, 'zdz_access_app' );
 	}
 	return current_user_can( 'manage_options' ) || current_user_can( 'zdz_access_app' );
 }
+
+/** In an Identity Pack: rules.yml `inbox.folders_left_out`. A new list of these names is heeded at the next look. */
+add_filter( 'zdz_identity_pack_consumers', array( 'ZIB_Folders', 'register_pack' ) );
+foreach ( array( 'add_option_', 'update_option_', 'delete_option_' ) as $zib_when ) {
+	add_action( $zib_when . 'zib_folders_left_out', array( 'ZIB_Folders', 'look_soon' ), 10, 0 );
+}
+unset( $zib_when );
 
 // ── Activation ─────────────────────────────────────────────────────
 register_activation_hook( __FILE__, 'zib_activate' );
@@ -131,10 +131,6 @@ function zib_activate() {
 	ZIB_Migrate_1_3_0::run();
 	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.4.0.php';
 	ZIB_Migrate_1_4_0::run();
-	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.5.0.php';
-	ZIB_Migrate_1_5_0::run();
-	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.6.0.php';
-	ZIB_Migrate_1_6_0::run();
 	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.7.0.php';
 	ZIB_Migrate_1_7_0::run();
 	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.8.0.php';
@@ -143,14 +139,20 @@ function zib_activate() {
 	ZIB_Migrate_1_9_0::run();
 	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.10.0.php';
 	ZIB_Migrate_1_10_0::run();
+	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.11.0.php';
+	ZIB_Migrate_1_11_0::run();
+	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.12.0.php';
+	ZIB_Migrate_1_12_0::run();
+	require_once ZIB_PLUGIN_DIR . 'db/migrate-1.13.0.php';
+	ZIB_Migrate_1_13_0::run();
 	zib_grant_tile_to_all_eligible_users();
 	if ( ! wp_next_scheduled( 'zib_cron_sync' ) ) {
 		wp_schedule_event( time() + 120, 'zib_every_ten_minutes', 'zib_cron_sync' );
 	}
-	update_option( 'zib_db_version', ZIB_VERSION );
+	update_option( 'zib_db_version', ZIB_DB_VERSION );
 }
 
-/** Grant the Email tile to every eligible (non-kiosk) user. Idempotent. */
+/** Grant the Email tile to every eligible user (never the shared device). Idempotent. */
 function zib_grant_tile_to_all_eligible_users() {
 	$users = get_users( array( 'fields' => array( 'ID' ), 'capability' => 'zdz_access_app', 'number' => -1 ) );
 	foreach ( $users as $u ) {
@@ -177,6 +179,7 @@ function zib_grant_tile_to_user( $user_id ) {
 	}
 }
 
+add_action( 'zdz_person_apps_set', 'zib_grant_tile_to_user' ); // a new account, or a new role
 add_action( 'wp_login', function ( $user_login, $user ) {
 	if ( $user instanceof WP_User ) {
 		zib_grant_tile_to_user( $user->ID );
@@ -203,9 +206,9 @@ add_filter( 'cron_schedules', function ( $schedules ) {
 	return $schedules;
 } );
 
-// The ingestion tick. Self-gates on the feature flag AND the dark ingest switch.
+// The ingestion tick. Self-gates on the feature flag AND the indexing switch.
 add_action( 'zib_cron_sync', array( 'ZIB_Ingest', 'cron_all' ) );
-add_action( 'zib_prime_sync', array( 'ZIB_Ingest', 'prime_all' ) ); // v0.9.4: fast priming bursts
+add_action( 'zib_prime_sync', array( 'ZIB_Ingest', 'prime_all' ) ); // Fast priming bursts
 
 // ── DB self-heal on load (folder-overwrite installs skip activation) ─
 add_action( 'plugins_loaded', 'zib_maybe_upgrade', 5 );
@@ -213,19 +216,18 @@ add_action( 'plugins_loaded', 'zib_maybe_upgrade', 5 );
 function zib_maybe_upgrade() {
 	global $wpdb;
 	$db_ver       = get_option( 'zib_db_version', '0' );
-	$needs_by_ver = version_compare( $db_ver, ZIB_VERSION, '<' );
-	// NOTE: mirrors the source exactly — wp_zib_participants is not in this
-	// existence check (only accounts/messages/seen/access_log/extracts/tags/
-	// message_tags are), so a missing participants table alone will not
-	// trigger this self-heal. Preserved as-is rather than "fixed".
-	$need         = array( $wpdb->prefix . 'zib_accounts', $wpdb->prefix . 'zib_messages', $wpdb->prefix . 'zib_seen', $wpdb->prefix . 'zib_access_log', $wpdb->prefix . 'zib_extracts', $wpdb->prefix . 'zib_tags', $wpdb->prefix . 'zib_message_tags' );
-	$needs_tables = false;
-	foreach ( $need as $t ) {
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $t ) ) !== $t ) {
-			$needs_tables = true;
-			break;
+	$needs_by_ver = version_compare( $db_ver, ZIB_DB_VERSION, '<' );
+	// zib_participants is not looked for here: missing by itself, it does not start this self-heal.
+	$need         = array( $wpdb->prefix . 'zib_accounts', $wpdb->prefix . 'zib_messages', $wpdb->prefix . 'zib_seen', $wpdb->prefix . 'zib_access_log', $wpdb->prefix . 'zib_extracts', $wpdb->prefix . 'zib_tags', $wpdb->prefix . 'zib_message_tags', $wpdb->prefix . 'zib_folders' );
+	$look         = static function () use ( $wpdb, $need ) {
+		foreach ( $need as $t ) {
+			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $t ) ) !== $t ) {
+				return false;
+			}
 		}
-	}
+		return true;
+	};
+	$needs_tables = ! ( function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'inbox', ZIB_DB_VERSION, $look ) : $look() );
 
 	if ( $needs_by_ver || $needs_tables ) {
 		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.0.0.php';
@@ -238,10 +240,6 @@ function zib_maybe_upgrade() {
 		ZIB_Migrate_1_3_0::run();
 		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.4.0.php';
 		ZIB_Migrate_1_4_0::run();
-		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.5.0.php';
-		ZIB_Migrate_1_5_0::run();
-		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.6.0.php';
-		ZIB_Migrate_1_6_0::run();
 		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.7.0.php';
 		ZIB_Migrate_1_7_0::run();
 		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.8.0.php';
@@ -250,7 +248,13 @@ function zib_maybe_upgrade() {
 		ZIB_Migrate_1_9_0::run();
 		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.10.0.php';
 		ZIB_Migrate_1_10_0::run();
-		update_option( 'zib_db_version', ZIB_VERSION );
+		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.11.0.php';
+		ZIB_Migrate_1_11_0::run();
+		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.12.0.php';
+		ZIB_Migrate_1_12_0::run();
+		require_once ZIB_PLUGIN_DIR . 'db/migrate-1.13.0.php';
+		ZIB_Migrate_1_13_0::run();
+		update_option( 'zib_db_version', ZIB_DB_VERSION );
 		if ( ! wp_next_scheduled( 'zib_cron_sync' ) ) {
 			wp_schedule_event( time() + 120, 'zib_every_ten_minutes', 'zib_cron_sync' );
 		}
@@ -262,7 +266,7 @@ function zib_maybe_upgrade() {
 
 // ── Load all class files ───────────────────────────────────────────
 //
-// Glob-loaded, mirroring the house pattern (zsch_load_includes) — EXCEPT
+// Every file in includes/, EXCEPT
 // class-zib-app.php, which is deliberately skipped here and required lazily
 // instead (see ZIB_Widget::register_app()). That file `implements
 // \Zorderz\Widget_App_Interface`, which does not exist yet this early
@@ -286,7 +290,7 @@ function zib_load_includes() {
 		if ( 'class-zib-app.php' === $base || 'class-zib-connector-microsoft.php' === $base ) {
 			continue;
 		}
-		require_once $file;
+		zdz_app_file( $file );
 	}
 }
 
@@ -304,6 +308,9 @@ function zib_boot() {
 	}
 	if ( class_exists( 'ZIB_Compose' ) ) {
 		ZIB_Compose::boot(); // the chat's send / plan / handoff filters for an email with Vault documents
+	}
+	if ( class_exists( 'ZIB_Chat_Document' ) ) {
+		ZIB_Chat_Document::boot(); // "email the care sheet to …" in the chat: shown, confirmed, sent from the person's mailbox
 	}
 	if ( class_exists( 'ZIB_Supplier_Feed' ) ) {
 		ZIB_Supplier_Feed::boot(); // Stock's "Look in my email", and the internal domains Stock refuses
@@ -324,7 +331,7 @@ function zib_boot() {
 		if ( ! interface_exists( '\\Zorderz\\Mailbox_Connector' ) ) {
 			return;
 		}
-		require_once ZIB_PLUGIN_DIR . 'includes/class-zib-connector-microsoft.php';
+		zdz_app_file( ZIB_PLUGIN_DIR . 'includes/class-zib-connector-microsoft.php' );
 		add_filter( 'zdz_mailbox_connectors', function ( $connectors ) {
 			if ( ! is_array( $connectors ) ) {
 				$connectors = array();
@@ -339,7 +346,7 @@ function zib_boot() {
 	// Per-user "Connected Email" card in the theme's App Authorizations section
 	// (mirrors the Scheduler's own `zdz_app_authorizations` card; on a theme
 	// that never fires the filter this is a clean no-op). Feature-gated and
-	// kiosk-excluded, exactly like the widget.
+	// without the shared device, exactly like the widget.
 	add_filter( 'zdz_app_authorizations', function ( $data, $user_id ) {
 		if ( ! is_array( $data ) ) {
 			$data = array();
@@ -356,15 +363,10 @@ function zib_boot() {
 		return $data;
 	}, 10, 2 );
 
-	// Throttled "ACTIVE — vX" beacon in debug.log (house pattern).
+	// Which version is running, once an hour in debug.log.
 	if ( defined( 'WP_DEBUG' ) && WP_DEBUG && ! get_transient( 'zib_active_logged' ) ) {
 		error_log( 'Zorderz Inbox: ACTIVE — v' . ZIB_VERSION );
 		set_transient( 'zib_active_logged', 1, HOUR_IN_SECONDS );
 	}
-
-	// NOTE: if the theme exposes a hardcoded component-version beacon (a plain
-	// array with no app filter), add
-	//   'inbox' => 'ZIB_VERSION'
-	// to it. ZIB_VERSION is defined above.
 }
 

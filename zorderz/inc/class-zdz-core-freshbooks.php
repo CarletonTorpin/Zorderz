@@ -1,6 +1,6 @@
 <?php
 /**
- * Shared FreshBooks OAuth 2.0 Client
+ * The shared FreshBooks client: every app that reads or writes the billing system goes through it.
  *
  * @package Zorderz
  */
@@ -17,6 +17,9 @@ class ZDZ_Core_FreshBooks {
 	private string $refresh_token;
 	private string $account_id;
 	private string $api_base = 'https://api.freshbooks.com';
+
+	/** reader(): this connection only reads, and leaves the sign-in as it is. */
+	private bool $only_reads = false;
 
 	public function __construct() {
 		if ( class_exists( 'ZDZ_Core_Settings' ) ) {
@@ -39,23 +42,19 @@ class ZDZ_Core_FreshBooks {
 	/**
 	 * Refresh the FreshBooks access token.
 	 *
-	 * (Token-race fix — authoritative service): when the ZDZ_Token_Service
-	 * mu-plugin is present, delegate the refresh to it. The service takes a REAL
-	 * MySQL advisory lock (GET_LOCK) and guarantees AT MOST ONE network refresh
-	 * per token rotation across every concurrent worker (theme + all plugin
-	 * refreshers), which the previous per-client refreshers could not — FreshBooks
-	 * refresh tokens are single-use, so two simultaneous refreshers revoke each
-	 * other. The service also projects the new token to
-	 * every legacy option-key family, so the fan-out below is preserved centrally.
-	 *
-	 * When the service is absent (older platform / standalone), this falls back to
-	 * the original self-contained refresh + fan-out, so behavior is unchanged on a
-	 * host without the mu-plugin. Public signature is identical.
+	 * ZDZ_Token_Service does it: a refresh token is good for one use, so two workers
+	 * refreshing at once would revoke each other's. The service takes a database lock,
+	 * makes at most one refresh per rotation, and hands the new pair to every app that
+	 * shares this billing app. Without the service (this class used by itself) the
+	 * token is refreshed here.
 	 *
 	 * @return bool True if a fresh access token is now in effect.
 	 */
 	public function refresh_token(): bool {
-		// Preferred path: the authoritative, lock-protected service.
+		if ( $this->only_reads ) {
+			return false;
+		}
+		// The service, under its lock.
 		if ( class_exists( 'ZDZ_Token_Service' ) ) {
 			$new_access = ZDZ_Token_Service::refresh( [
 				'client_id'     => $this->client_id,
@@ -79,7 +78,7 @@ class ZDZ_Core_FreshBooks {
 			return false;
 		}
 
-		// Fallback path: original self-contained refresh (pre-2.26.0).
+		// No service: refresh here.
 		$response = wp_remote_post( $this->api_base . '/auth/oauth/token', [
 			'body' => wp_json_encode([
 				'grant_type'    => 'refresh_token',
@@ -113,14 +112,8 @@ class ZDZ_Core_FreshBooks {
 	}
 
 	public function api_request( string $method, string $endpoint, array $data = [] ) {
-		// Bulletproof base/endpoint join. Exactly ONE slash between
-		// the (slash-trimmed) base and the (slash-trimmed) endpoint, regardless
-		// of whether either side carries one. This permanently closes the old
-		// "https://api.freshbooks.comaccounting/..." concatenation bug (a pre-2.14
-		// build joined as `$api_base . ltrim($endpoint,'/')` with a slashless
-		// base, dropping the separator). Some sibling apps still ship
-		// private FreshBooks clients citing that bug — it is fixed here; they can
-		// now safely delegate to this method. Absolute URLs are passed through.
+		// Exactly one slash between the base and the endpoint, whether or not either side
+		// carries one. An absolute URL is used as it is.
 		if ( preg_match( '#^https?://#i', $endpoint ) ) {
 			$url = $endpoint;
 		} else {
@@ -166,12 +159,200 @@ class ZDZ_Core_FreshBooks {
 		return json_decode( wp_remote_retrieve_body( $response ), true );
 	}
 
+	/* ─────────────────────────── one request, with what became of it ─────────────────────────── */
+
+	/**
+	 * This connection for work that must never disturb anything (a safety copy being filled): a sign-in that was refused stays
+	 * refused, because a refresh token is good for one use and renewing it is the token service's alone; and exchange()
+	 * sends nothing but a GET.
+	 */
+	public function reader(): self {
+		$c             = clone $this;
+		$c->only_reads = true;
+		return $c;
+	}
+
+	/** Tests: callable( string $url, array $args ) in place of the site's HTTP request (an answer, or a WP_Error). */
+	public static $transport = null;
+
+	/**
+	 * One request with everything its answer says, for a caller that must know whether a write can have reached the
+	 * billing system (the document desk's line): api_request() answers null both for "never sent" and for "sent, no
+	 * answer", and only the first of the two may ever be sent again.
+	 *
+	 * stage: no_sign_in       there is no access token or no account here: nothing was sent
+	 *        no_answer        the request failed; reason holds WordPress' own words ("cURL error 28: ...")
+	 *        sign_in_refused  it answered 401 and the sign-in could not be renewed: it refused before doing anything
+	 *        answered         code and body are its answer, whatever the code
+	 *
+	 * Never throws; the body is the caller's to read and is never logged here.
+	 *
+	 * @param array      $query       Bracketed keys are kept as they are ("search[email]", "include[]").
+	 * @param array|null $data        The JSON body of a POST or PUT.
+	 * @param int        $timeout     Seconds, 1 to 30.
+	 * @param bool       $api_version Send the Api-Version header (a few writes are tried once more without it).
+	 * @return array{stage:string, code:int, body:string, reason:string}
+	 */
+	public function exchange( string $method, string $path, array $query = array(), ?array $data = null, int $timeout = 30, bool $api_version = true ): array {
+		$out = array( 'stage' => 'no_sign_in', 'code' => 0, 'body' => '', 'reason' => '' );
+		if ( '' === (string) ( $this->access_token ?? '' ) || '' === $this->account() ) {
+			return $out;
+		}
+		$url = rtrim( $this->api_base, '/' ) . '/' . ltrim( $path, '/' );
+		$qs  = self::query_string( $query );
+		if ( '' !== $qs ) {
+			$url .= ( false === strpos( $url, '?' ) ? '?' : '&' ) . $qs;
+		}
+		$verb = strtoupper( $method );
+		if ( $this->only_reads && ( 'GET' !== $verb || null !== $data ) ) {
+			$out['stage']  = 'no_answer';
+			$out['reason'] = 'not sent: this connection only reads';
+			return $out;
+		}
+		// A write never follows a redirect: a followed one can be sent a second time.
+		$args = array( 'method' => $verb, 'timeout' => max( 1, min( 30, $timeout ) ), 'redirection' => 'GET' === $verb ? 3 : 0 );
+		if ( null !== $data ) {
+			$args['body'] = wp_json_encode( $data );
+			if ( ! is_string( $args['body'] ) ) {
+				$out['stage']  = 'no_answer';
+				$out['reason'] = 'not sent: the request could not be written';
+				return $out;
+			}
+		}
+		$send = function () use ( $url, &$args, $api_version ) {
+			$args['headers'] = $this->get_auth_headers();
+			if ( ! $api_version ) {
+				unset( $args['headers']['Api-Version'] );
+			}
+			return is_callable( self::$transport ) ? call_user_func( self::$transport, $url, $args ) : wp_remote_request( $url, $args );
+		};
+		$answer = $send();
+		if ( ! is_wp_error( $answer ) && 401 === (int) wp_remote_retrieve_response_code( $answer ) ) {
+			if ( ! $this->refresh_token() ) {
+				$out['stage'] = 'sign_in_refused';
+				$out['code']  = 401;
+				return $out;
+			}
+			$answer = $send();
+		}
+		if ( is_wp_error( $answer ) ) {
+			$out['stage']  = 'no_answer';
+			$out['reason'] = (string) $answer->get_error_message();
+			if ( 'zdz_staging_guard' === (string) $answer->get_error_code() ) {
+				$out['reason'] = 'not sent: this is a copy of the site';
+			}
+			return $out;
+		}
+		$out['stage'] = 'answered';
+		$out['code']  = (int) wp_remote_retrieve_response_code( $answer );
+		$out['body']  = is_array( $answer ) && is_scalar( $answer['body'] ?? null ) ? (string) $answer['body'] : '';
+		return $out;
+	}
+
+	/**
+	 * One estimate or invoice by its billing id, whole, as it is now: { state: found | none (the billing system itself says there
+	 * is no such document) | failed (it could not say), doc, code: the HTTP status, 0 for no answer }.
+	 */
+	public function document( string $kind, string $id, int $timeout = 15 ): array {
+		$out = array( 'state' => 'failed', 'doc' => array(), 'code' => 0 );
+		if ( ! in_array( $kind, array( 'estimate', 'invoice' ), true ) || 1 !== preg_match( '/\A[1-9]\d{0,17}\z/', $id ) ) {
+			return $out;
+		}
+		$r           = $this->exchange( 'GET', '/accounting/account/' . rawurlencode( $this->account() ) . "/{$kind}s/{$kind}s/{$id}", array( 'include[]' => 'lines' ), null, $timeout );
+		$json        = json_decode( $r['body'], true );
+		$out['code'] = (int) $r['code'];
+		if ( 404 === $out['code'] ) {
+			$own          = is_array( $json['response']['errors'] ?? null );   // a proxy's own "not found" page says nothing about the document
+			$out['state'] = $own ? 'none' : 'failed';
+			return $out;
+		}
+		$doc = 200 === $out['code'] && is_array( $json['response']['result'][ $kind ] ?? null ) ? $json['response']['result'][ $kind ] : array();
+		if ( $id === (string) ( $doc[ $kind . 'id' ] ?? ( $doc['id'] ?? '' ) ) ) {
+			$out['state'] = 'found';
+			$out['doc']   = $doc;
+		}
+		return $out;
+	}
+
+	/**
+	 * Which estimate or invoice one of this site's own requests has just changed, for whoever keeps a copy of them. Give it what
+	 * WordPress' action http_api_debug tells after every request. The billing system does not move a document's `updated`
+	 * time when a program changes it, so a copy that asks for what was "updated since" is never told of such a change. A payment
+	 * recorded, changed or deleted is a change of its invoice, of which the answer says nothing.
+	 *
+	 * @param mixed $url      The address.
+	 * @param mixed $args     The request.
+	 * @param mixed $response Its answer.
+	 * @param int   $max      An answer longer than this many bytes is not taken apart.
+	 * @return array|null null: no change of a document, or one that was refused. Else { kind: estimate | invoice, id: '' when it is
+	 *                    said nowhere, doc: the billing system's answer as it holds the document now, null when it did not say or
+	 *                    was too long, sent: the lines the request carried, or null }.
+	 */
+	public static function change_of( $url, $args, $response, int $max = 262144 ): ?array {
+		if ( ! is_string( $url ) || 0 !== strpos( $url, 'https://api.freshbooks.com/accounting/account/' ) || is_wp_error( $response )
+			|| ! in_array( strtoupper( (string) ( is_array( $args ) && is_string( $args['method'] ?? null ) ? $args['method'] : 'GET' ) ), array( 'POST', 'PUT' ), true )
+			|| 1 !== preg_match( '#^https://[^/]+/accounting/account/[^/?\#]+/(estimate|invoice|payment)s/\1s(?:/([1-9]\d{0,17}))?/?(?:\?[^\#]*)?\z#', $url, $p ) ) {
+			return null;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $code < 200 || $code >= 300 ) {
+			return null;
+		}
+		$kind = $p[1];
+		$body = (string) wp_remote_retrieve_body( $response );
+		if ( 'payment' === $kind ) {
+			$id = strlen( $body ) <= $max && 1 === preg_match( '/"invoiceid"\s*:\s*"?([1-9]\d{0,17})\b/', $body, $m ) ? $m[1] : '';
+			return '' === $id ? null : array( 'kind' => 'invoice', 'id' => $id, 'doc' => null, 'sent' => null );
+		}
+		$out  = array( 'kind' => $kind, 'id' => $p[2] ?? '', 'doc' => null, 'sent' => null );
+		if ( strlen( $body ) > $max ) {
+			if ( '' === $out['id'] && 1 === preg_match( '/"' . $kind . 'id"\s*:\s*"?([1-9]\d{0,17})\b/', $body, $m ) ) {
+				$out['id'] = $m[1];
+			}
+			return $out;
+		}
+		$json = json_decode( $body, true );
+		$doc  = is_array( $json ) && is_array( $json['response']['result'][ $kind ] ?? null ) ? $json['response']['result'][ $kind ] : null;
+		$id   = null === $doc ? '' : ( is_scalar( $doc[ $kind . 'id' ] ?? ( $doc['id'] ?? '' ) ) ? (string) ( $doc[ $kind . 'id' ] ?? ( $doc['id'] ?? '' ) ) : '' );
+		if ( 1 === preg_match( '/\A[1-9]\d{0,17}\z/', $id ) && in_array( $out['id'], array( '', $id ), true ) ) {   // another document's answer says nothing of this one
+			$out['id']  = $id;
+			$out['doc'] = $doc;
+		}
+		$sent        = is_string( $args['body'] ?? null ) ? json_decode( $args['body'], true ) : ( $args['body'] ?? null );
+		$lines       = is_array( $sent ) && is_array( $sent[ $kind ] ?? null ) ? ( $sent[ $kind ]['lines'] ?? null ) : null;
+		$out['sent'] = is_array( $lines ) && $lines ? $lines : null;
+		return $out;
+	}
+
+	/**
+	 * May a list be asked for with these parameters? The billing system passes over a parameter it does not know without a
+	 * word and gives the whole list, which then looks like an answer. So only the kinds of parameters it has go out: paging,
+	 * order, "include[]", and "search[field]". Anything else is no question, and gets no answer.
+	 */
+	public static function may_ask( array $params ): bool {
+		foreach ( $params as $k => $v ) {
+			$k = (string) $k;
+			if ( in_array( $k, array( 'page', 'per_page', 'sort' ), true ) || ( in_array( $k, array( 'search', 'include' ), true ) && is_array( $v ) ) || preg_match( '/\A(?:search\[[a-z][a-z0-9_]*\]|include\[\d*\])\z/', $k ) ) {
+				continue;
+			}
+			error_log( 'ZDZ_Core_FreshBooks: a list was asked for with a parameter that does not exist there; nothing was asked.' );
+			return false;
+		}
+		return true;
+	}
+
 	public function get_invoices( array $params = [] ) {
+		if ( ! self::may_ask( $params ) ) {
+			return null;
+		}
 		$query = http_build_query( $params );
 		return $this->api_request( 'GET', "/accounting/account/{$this->account_id}/invoices/invoices?{$query}" );
 	}
 
 	public function get_clients( array $params = [] ) {
+		if ( ! self::may_ask( $params ) ) {
+			return null;
+		}
 		$query = http_build_query( $params );
 		return $this->api_request( 'GET', "/accounting/account/{$this->account_id}/users/clients?{$query}" );
 	}
@@ -191,6 +372,9 @@ class ZDZ_Core_FreshBooks {
 	 * @return array|null API response or null on error.
 	 */
 	public function get_estimates( array $params = [] ) {
+		if ( ! self::may_ask( $params ) ) {
+			return null;
+		}
 		$query = http_build_query( $params );
 		return $this->api_request( 'GET', "/accounting/account/{$this->account_id}/estimates/estimates?{$query}" );
 	}
@@ -207,17 +391,12 @@ class ZDZ_Core_FreshBooks {
 	/**
 	 * Fetch a single client's invoices within a recent date window.
 	 *
-	 * Shared convenience used by the cross-app orchestrator (the assistant
-	 * customer-document lookup, e.g. "estimate for Sam Rivera" — the invoice
-	 * half of that lookup). Centralizing it here means every consumer reads
-	 * invoices through ONE implementation rather than each plugin shipping its
-	 * own pager. Returns raw FreshBooks invoice objects (with lines), already
+	 * For a customer-document lookup ("estimate for Sam Example": its invoice half).
+	 * Returns raw FreshBooks invoice objects (with lines), already
 	 * paginated and date-filtered.
 	 *
-	 * NOTE: This does NOT decide what is "open" or apply any redaction — it is a
-	 * neutral data read. Status interpretation ("not paid yet") and any kiosk
-	 * redaction are the caller's responsibility (Estimates bridge), so this method
-	 * stays a pure source accessor with no policy baked in.
+	 * NOTE: This does NOT decide what is "open" or apply any redaction — it only reads. What a status means and what the
+	 * shared device may see are the caller's to decide.
 	 *
 	 * @param int|string $client_id     FreshBooks client (customer) id.
 	 * @param int        $lookback_days Days back from today (default 90).
@@ -335,6 +514,15 @@ class ZDZ_Core_FreshBooks {
 		return implode( '&', $out );
 	}
 
+	/**
+	 * Does an answer leave open whether a part of the list is missing? It names no number of pages, and it is a full page, or
+	 * an empty one behind others: half an answer, which read as the end of the list would leave invoices out without a word.
+	 */
+	public static function cut_short( array $result, string $list_key, int $page, int $per_page ): bool {
+		$n = is_array( $result[ $list_key ] ?? null ) ? count( $result[ $list_key ] ) : 0;
+		return ! is_numeric( $result['pages'] ?? null ) && ( $n >= max( 1, $per_page ) || ( 0 === $n && $page > 1 ) );
+	}
+
 	/** One page of a list answer: { items, pages, total }, read from the billing system's result envelope. */
 	public static function page_of( $data, string $list_key ): array {
 		$result = is_array( $data ) ? ( $data['response']['result'] ?? array() ) : array();
@@ -392,10 +580,13 @@ class ZDZ_Core_FreshBooks {
 	 *
 	 * @param string $resource 'invoices' | 'estimates' | 'payments'
 	 * @param array  $search   any of date_min, date_max, updated_min (Y-m-d), vis_state (1 = deleted only, 2 = archived only;
-	 *                         absent = the billing system's default list)
+	 *                         absent = the billing system's default list), customerid (one customer's; the billing system does
+	 *                         not always keep to it, so the reader looks at each)
 	 * @param int    $page     1-based
 	 * @param int    $timeout  seconds for this request
 	 * @return array { items, pages, total }
+	 * @throws RuntimeException When the read fails, or when the answer holds no list at all: a reader that syncs page by
+	 *                          page would otherwise take that for an empty page and move on.
 	 */
 	public function list_page( string $resource, array $search, int $page = 1, int $timeout = 30 ): array {
 		$paths = array(
@@ -416,10 +607,19 @@ class ZDZ_Core_FreshBooks {
 		if ( isset( $search['vis_state'] ) && in_array( (int) $search['vis_state'], array( 1, 2 ), true ) ) {
 			$q['search[vis_state]'] = (int) $search['vis_state'];
 		}
+		if ( ! empty( $search['customerid'] ) && ctype_digit( (string) $search['customerid'] ) ) {
+			$q['search[customerid]'] = (string) $search['customerid'];
+		}
 		if ( 'payments' !== $resource ) {
 			$q['include[]'] = 'lines';
 		}
 		$data = $this->read_strict( '/accounting/account/' . rawurlencode( $this->account() ) . '/' . $paths[ $resource ], $q, $timeout );
+		if ( ! is_array( $data['response']['result'][ $resource ] ?? null ) ) {
+			throw new RuntimeException( 'Billing read failed: the answer held no list.' );
+		}
+		if ( self::cut_short( $data['response']['result'], $resource, $q['page'], $q['per_page'] ) ) {
+			throw new RuntimeException( 'Billing read failed: the answer does not say whether the list goes on.' );
+		}
 		return self::page_of( $data, $resource );
 	}
 
@@ -462,7 +662,7 @@ class ZDZ_Core_FreshBooks {
 	public function get_document_by_number( string $kind, string $number, int $timeout = 8, bool $all = false ) {
 		$kind   = 'estimate' === $kind ? 'estimate' : 'invoice';
 		$number = trim( $number );
-		if ( '' === $number || ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $number ) || '' === $this->account() ) {
+		if ( ! ZDZ_Doc_Number::ok( $number ) || '' === $this->account() ) {
 			return $all ? array() : null;
 		}
 		$res      = 'estimate' === $kind ? 'estimates/estimates' : 'invoices/invoices';
@@ -473,7 +673,6 @@ class ZDZ_Core_FreshBooks {
 		if ( ctype_digit( $number ) && strlen( $number ) < 7 ) {
 			$variants[] = str_pad( $number, 7, '0', STR_PAD_LEFT );
 		}
-		$want  = ltrim( $number, '0' );
 		$found = array();
 		foreach ( array_unique( $variants ) as $v ) {
 			$data = $this->read_strict(
@@ -481,11 +680,14 @@ class ZDZ_Core_FreshBooks {
 				array( 'per_page' => 5, 'search[' . $field . ']' => $v, 'include[]' => 'lines' ),
 				$timeout
 			);
+			if ( ! is_array( $data['response']['result'][ $list ] ?? null ) ) {
+				throw new RuntimeException( 'Billing read failed: the answer held no list.' );   // never "no such document"
+			}
 			foreach ( self::page_of( $data, $list )['items'] as $doc ) {
 				if ( ! is_array( $doc ) || 1 === (int) ( $doc['vis_state'] ?? 0 ) ) {
 					continue;
 				}
-				if ( ltrim( (string) ( $doc[ $field ] ?? '' ), '0' ) === $want ) {
+				if ( ZDZ_Doc_Number::same( $doc[ $field ] ?? '', $number ) ) {
 					if ( ! $all ) {
 						return $doc;
 					}
@@ -521,5 +723,62 @@ class ZDZ_Core_FreshBooks {
 	 */
 	public function get_me( int $timeout = 8 ): array {
 		return $this->read_strict( '/auth/api/v1/users/me', array(), $timeout );
+	}
+
+	/**
+	 * One GET and what came back, whole, for a reader that has to tell apart what the reads above fold together: a
+	 * refusal (401, 403), an outage (no answer, a 5xx, a page something else sent), and "there is no such record" said by
+	 * the billing system itself. Never throws. A 401 is asked once more after the sign-in was renewed, as every read
+	 * here does, within the same $timeout; nothing else is asked again: that is the caller's to decide, on its own clock.
+	 *
+	 * @param string $path    The path on the billing system, its query included.
+	 * @param float  $timeout Seconds this read may take.
+	 * @return array {
+	 *     code:        int, the HTTP status; 0 = no answer (or no account is connected)
+	 *     data:        array|null, the decoded body; null = it was not a JSON object
+	 *     error:       string, the transport's own words when there was no answer
+	 *     retry_after: int, the seconds the answer asks to wait, 0 when it does not say
+	 * }
+	 */
+	public function read_answer( string $path, float $timeout = 30.0 ): array {
+		if ( '' === $this->account() ) {
+			return array( 'code' => 0, 'data' => null, 'error' => 'not connected', 'retry_after' => 0 );
+		}
+		$url      = rtrim( $this->api_base, '/' ) . '/' . ltrim( $path, '/' );
+		$t0       = microtime( true );
+		$args     = array(
+			'method'  => 'GET',
+			'headers' => $this->get_auth_headers(),
+			'timeout' => max( 1.0, $timeout ),
+		);
+		$response = wp_remote_request( $url, $args );
+		if ( ! is_wp_error( $response ) && 401 === (int) wp_remote_retrieve_response_code( $response ) && $this->refresh_token() ) {
+			$args['headers'] = $this->get_auth_headers();
+			$args['timeout'] = max( 1.0, round( $timeout - ( microtime( true ) - $t0 ), 1 ) );
+			$response        = wp_remote_request( $url, $args );
+		}
+		if ( is_wp_error( $response ) ) {
+			return array( 'code' => 0, 'data' => null, 'error' => (string) $response->get_error_message(), 'retry_after' => 0 );
+		}
+		$data = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		return array(
+			'code'        => (int) wp_remote_retrieve_response_code( $response ),
+			'data'        => is_array( $data ) ? $data : null,
+			'error'       => '',
+			'retry_after' => max( 0, (int) wp_remote_retrieve_header( $response, 'retry-after' ) ),
+		);
+	}
+
+	/** One page of the invoice list, the whole answer (read_answer()). $params as get_invoices() takes them. */
+	public function invoices_answer( array $params, float $timeout = 30.0 ): array {
+		if ( ! self::may_ask( $params ) ) {
+			return array( 'code' => 0, 'data' => null, 'error' => 'no such question', 'retry_after' => 0 );
+		}
+		return $this->read_answer( '/accounting/account/' . rawurlencode( $this->account() ) . '/invoices/invoices?' . http_build_query( $params ), $timeout );
+	}
+
+	/** One customer by their billing id, the whole answer (read_answer()). */
+	public function client_answer( int $client_id, float $timeout = 15.0 ): array {
+		return $this->read_answer( '/accounting/account/' . rawurlencode( $this->account() ) . '/users/clients/' . max( 0, $client_id ), $timeout );
 	}
 }

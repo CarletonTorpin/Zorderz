@@ -1,0 +1,81 @@
+/* Route Planner: the front, and Park the trailer (trailer.js).
+   Colours come from the app's own --zrp-* names (app.css), which follow the theme. A numbered pin carries its own ink and the
+   class .zdz-pair, so the sunlight theme leaves the pair alone; a waiting spot is grey and says why, never by colour alone.
+   Every press is at least 44 px high. */
+
+/* the front */
+.zrp-say-row { display: flex; gap: .5rem; margin: 0 0 .8rem; }
+.zrp-app .zrp-say-row input { flex: 1 1 auto; min-width: 0; min-height: 48px; padding: .55rem .75rem; font-size: 16px; border: 2px solid var(--zrp-border); border-radius: 10px; background: var(--zrp-surface); color: var(--zrp-text); }
+.zrp-app .zrp-mic { flex: 0 0 auto; }
+.zrp-app .zrp-mic[aria-pressed="true"] { background: var(--zrp-ok-bg) !important; color: var(--zrp-ok-fg) !important; border-color: var(--zrp-ok-fg) !important; }
+.zrp-app .zrp-park { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; width: 100%; min-height: 96px; padding: .9rem 1rem !important; margin: 0 0 .7rem; border-radius: 16px !important; border: 2px solid var(--zrp-brand) !important; background: var(--zrp-brand) !important; color: var(--zrp-on-brand) !important; text-align: left; cursor: pointer; box-shadow: none !important; }
+.zrp-app .zrp-park strong { font-size: 1.3rem; font-weight: 800; color: var(--zrp-on-brand) !important; }
+.zrp-app .zrp-park span { font-size: .95rem; color: var(--zrp-on-brand) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-park.zrp-place { background: var(--zrp-surface) !important; }
+.zrp-app .zrp-park.zrp-place strong, .zrp-app .zrp-park.zrp-place span { color: var(--zrp-brand) !important; }
+.zrp-app .zrp-park:disabled { opacity: .55; cursor: default; }
+.zrp-app .zrp-zline { display: flex; align-items: center; justify-content: space-between; gap: .6rem; width: 100%; min-height: 56px; margin: 0 0 .7rem; padding: .6rem .9rem !important; border-radius: 12px !important; border: 2px solid var(--zrp-border) !important; background: var(--zrp-surface) !important; color: var(--zrp-text) !important; text-align: left; cursor: pointer; box-shadow: none !important; }
+.zrp-zline-t { display: flex; flex-direction: column; min-width: 0; }
+.zrp-app .zrp-zline strong { font-size: 1rem; font-weight: 800; color: var(--zrp-text) !important; }
+.zrp-app .zrp-zline-t span { font-size: .9rem; color: var(--zrp-muted) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-zline-go { flex: 0 0 auto; font-weight: 700; color: var(--zrp-brand) !important; }
+
+/* what was read, as chips */
+.zrp-tr-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.zrp-app .zrp-tr .zrp-chips { gap: .35rem; }
+.zrp-app .zrp-tr .zrp-chip { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; }
+.zrp-app .zrp-chip-sign { max-width: 15em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zrp-app .zrp-chip-sign:disabled { opacity: 1; cursor: default; }
+.zrp-where-edit { display: inline-flex; gap: .3rem; align-items: center; max-width: 100%; }
+.zrp-app .zrp-where-edit input { min-width: 0; min-height: 44px; width: 13em; padding: .3rem .6rem; border: 2px solid var(--zrp-border); border-radius: 10px; font-size: 16px; background: var(--zrp-surface); color: var(--zrp-text); }
+
+/* the map and its pins, which keep their size under a theme's "max-width: 100%" */
+.zrp-tmap { height: 190px; border-radius: 12px; border: 1px solid var(--zrp-border); margin: 0 0 .8rem; }
+.zrp-app .leaflet-marker-icon.zrp-tpin, .zrp-app .zrp-tpin span { max-width: none; max-height: none; }
+.zrp-tpin span, .zrp-pin { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 30px; height: 30px; border-radius: 50%; background: var(--zrp-brand); color: var(--zrp-on-brand); font-weight: 800; font-size: 15px; }
+.zrp-tpin span { display: flex; border: 2px solid var(--zrp-surface); box-shadow: 0 1px 4px rgba(0, 0, 0, .45); }
+.zrp-pin { flex: 0 0 auto; }
+.zrp-tpin.is-grey span, .zrp-spot.is-grey .zrp-pin { background: var(--zrp-muted); color: var(--zrp-surface); }
+
+/* a spot */
+.zrp-spot { border: 1px solid var(--zrp-border); border-radius: 12px; padding: .8rem .9rem; margin: 0 0 .8rem; background: var(--zrp-surface); }
+.zrp-spot-head { display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 .35rem; }
+.zrp-app .zrp-spot-head h3 { flex: 1 1 auto; min-width: 0; margin: 0 !important; font-size: 1.05rem !important; line-height: 1.3 !important; color: var(--zrp-text) !important; font-weight: 700 !important; text-transform: none !important; letter-spacing: 0 !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-spot-head h3 small { display: block; font-weight: 400; color: var(--zrp-muted); font-size: .88rem; line-height: 1.3; }
+.zrp-tscore { flex: 0 0 auto; min-width: 2.6em; text-align: center; padding: .1rem .4rem; border-radius: 8px; background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); font-weight: 800; }
+.zrp-spot.is-grey .zrp-tscore { background: var(--zrp-band); color: var(--zrp-muted); }
+.zrp-app .zrp-lead { font-weight: 700; }
+.zrp-app .zrp-rule { font-size: .92rem !important; color: var(--zrp-muted) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-rule.is-warn { color: var(--zrp-warn-fg) !important; }
+.zrp-app .zrp-rule a, .zrp-app .zrp-rules a { color: var(--zrp-brand) !important; text-decoration: underline !important; }
+.zrp-app .zrp-zon { margin: 0 0 .3rem !important; font-size: .9rem !important; font-weight: 700; color: var(--zrp-ok-fg) !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-when { margin: .1rem 0 .3rem !important; font-size: 1.05rem !important; font-weight: 700; }
+.zrp-app .zrp-doit { width: 100%; margin: .1rem 0 .3rem; }
+.zrp-app .zrp-under { font-size: .92rem !important; margin: 0 0 .3rem !important; overflow-wrap: anywhere; }
+.zrp-app .zrp-off { margin: 0 0 .4rem !important; }
+.zrp-app .zrp-why { margin: .4rem 0 0; }
+.zrp-app .zrp-why > summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; gap: .4rem; list-style: none; font-weight: 700; color: var(--zrp-text); }
+.zrp-app .zrp-why > summary::-webkit-details-marker { display: none; }
+.zrp-app .zrp-why > summary::after { content: "\25B8"; font-size: .9em; }
+.zrp-app .zrp-why[open] > summary::after { content: "\25BE"; }
+.zrp-why ul { margin: 0 0 .6rem 1.1rem; padding: 0; }
+.zrp-why li { margin: 0 0 .3rem; overflow-wrap: anywhere; }
+.zrp-app .zrp-from { color: var(--zrp-muted); font-size: .8rem; overflow-wrap: anywhere; }
+
+/* booking, on the card where it stands */
+.zrp-app .zrp-booked { margin: .1rem 0 .4rem; padding: .5rem .65rem; border-radius: 10px; background: var(--zrp-ok-bg); color: var(--zrp-ok-fg); font-size: .95rem; }
+.zrp-app .zrp-booked .zrp-row { margin-top: .35rem; }
+.zrp-app .zrp-book-change { margin: 0 0 .4rem; display: flex; flex-direction: column; gap: .35rem; }
+.zrp-app .zrp-book-who select { margin-left: .4rem; min-height: 44px; border: 1px solid var(--zrp-border); border-radius: 8px; background: var(--zrp-surface); color: var(--zrp-text); font-size: 16px; }
+.zrp-app .zrp-book-err { margin: 0 0 .4rem; padding: .45rem .6rem; border-radius: 10px; background: var(--zrp-warn-bg); color: var(--zrp-warn-fg); }
+.zrp-app .zrp-under .zrp-link { font-size: inherit; }
+
+/* what each place's rules were read to say, and what else the search has to say */
+.zrp-rules { margin: .2rem 0 .8rem; padding: .7rem .9rem; border-radius: 10px; background: var(--zrp-band); }
+.zrp-rules ul { margin: 0 0 .5rem 1.1rem; padding: 0; }
+.zrp-app .zrp-rules li { margin: 0 0 .25rem; font-size: .92rem; overflow-wrap: anywhere; }
+.zrp-app .zrp-rules li.is-warn { color: var(--zrp-warn-fg); }
+.zrp-app .zrp-rules p:last-child { margin: 0 !important; }
+.zrp-tr-notes { margin: .4rem 0 0 1.1rem; padding: 0; color: var(--zrp-muted); font-size: .92rem; overflow-wrap: anywhere; }
+
+@media (max-width: 420px) { .zrp-app .zrp-say-row .zrp-mic { padding: .7rem .8rem !important; } }

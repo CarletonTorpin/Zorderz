@@ -22,6 +22,12 @@ class ZDZ_Core_Nutshell {
 		}
 	}
 
+	/**
+	 * One call: its result, or null for whatever went wrong. Who has to know what went wrong uses rpc_outcome().
+	 *
+	 * A failure is logged by the call's name and a code, never by its words: a refusal can repeat what was sent, a customer's
+	 * name and address included.
+	 */
 	public function rpc_call( string $method, array $params = [] ) {
 		$payload = [
 			'jsonrpc' => '2.0',
@@ -40,17 +46,24 @@ class ZDZ_Core_Nutshell {
 		]);
 
 		if ( is_wp_error( $response ) ) {
-			error_log( 'Nutshell RPC Error: ' . $response->get_error_message() );
+			error_log( 'Nutshell RPC Error: ' . self::word( $method ) . ' got no answer (' . self::word( $response->get_error_code() ) . ')' );
 			return null;
 		}
 
 		$body = json_decode( wp_remote_retrieve_body( $response ), true );
 		if ( isset( $body['error'] ) ) {
-			error_log( 'Nutshell API Error: ' . wp_json_encode( $body['error'] ) );
+			$code = is_array( $body['error'] ) ? ( $body['error']['code'] ?? null ) : null;
+			error_log( 'Nutshell API Error: ' . self::word( $method ) . ' was refused (code ' . ( is_numeric( $code ) ? (int) $code : 'none' ) . ', HTTP ' . (int) wp_remote_retrieve_response_code( $response ) . ')' );
 			return null;
 		}
 
 		return $body['result'] ?? null;
+	}
+
+	/** The name of a call, or WordPress' own code for a failed request, as a log line may hold it: one word, or "unknown". */
+	private static function word( $v ): string {
+		$v = is_scalar( $v ) ? (string) $v : '';
+		return 1 === preg_match( '/\A[A-Za-z0-9_.-]{1,40}\z/', $v ) ? $v : 'unknown';
 	}
 
 	public function find_contacts( array $query ) {
@@ -149,7 +162,7 @@ class ZDZ_Core_Nutshell {
 	 * an arbitrary outcome could mark them Lost, and a lead left open is recoverable
 	 * while a wrong disposition is not. Resolution order:
 	 *   1. a pinned name via the `zsv_won_outcome_name` / `zdz_won_outcome_name` filter
-	 *      (Identity mapping — Core ships neither);
+	 *      (the business's own word for a sale);
 	 *   2. an outcome whose TYPE is 'won';
 	 *   3. an outcome whose label reads like a sale (won|sold|complete|satisfied) AND
 	 *      NOT like a loss (lost|cancel|no sale|dead) — the negative guard rejects a
@@ -355,5 +368,60 @@ class ZDZ_Core_Nutshell {
 		}
 		$res = $this->rpc_strict( 'getLead', array( 'leadId' => $lead_id ) );
 		return is_array( $res ) ? $res : null;
+	}
+
+	/* ─────────────────────────── a call that keeps its outcome ───────────────────────────
+	 *
+	 * Whoever must never do the same thing twice (one lead for one estimate) has to know whether the CRM may have done what
+	 * it was asked. rpc_call() answers null for a refusal, a server error and a lost answer alike.
+	 */
+
+	/**
+	 * One call, a read or a write, that says how it ended. Nothing is logged here: a refusal can repeat what was sent, a
+	 * customer's address included.
+	 *
+	 * @return array{ok:bool, result:mixed, code:int, error:string}
+	 *   ok      the CRM answered with a result
+	 *   result  that result, else null
+	 *   code    the HTTP status of its answer; 0 when none was read (not connected, no connection, a timeout)
+	 *   error   the CRM's own words when it refused; '' when it gave none, and then only the status says anything
+	 */
+	public function rpc_outcome( string $method, array $params = array(), int $timeout = 30 ): array {
+		$out = array( 'ok' => false, 'result' => null, 'code' => 0, 'error' => '' );
+		if ( ! $this->is_configured() ) {
+			return $out;
+		}
+		$response = $this->post( array(
+			'jsonrpc' => '2.0',
+			'method'  => $method,
+			'params'  => empty( $params ) ? new \stdClass() : $params,
+			'id'      => uniqid( 'ns_', true ),
+		), max( 3, $timeout ) );
+		if ( is_wp_error( $response ) || ! is_array( $response ) ) {
+			return $out;
+		}
+		$out['code'] = (int) wp_remote_retrieve_response_code( $response );
+		$body        = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$body        = is_array( $body ) ? $body : array();
+		if ( isset( $body['error'] ) ) {
+			$said         = is_array( $body['error'] ) ? ( $body['error']['message'] ?? '' ) : $body['error'];
+			$out['error'] = is_scalar( $said ) ? trim( (string) $said ) : '';
+			return $out;
+		}
+		$out['result'] = $body['result'] ?? null;
+		$out['ok']     = $out['code'] >= 200 && $out['code'] < 300 && null !== $out['result'];
+		return $out;
+	}
+
+	/** The request itself: WordPress's answer, or a WP_Error. */
+	protected function post( array $payload, int $timeout ) {
+		return wp_remote_post( $this->endpoint, array(
+			'headers' => array(
+				'Authorization' => 'Basic ' . base64_encode( $this->email . ':' . $this->api_key ),
+				'Content-Type'  => 'application/json',
+			),
+			'body'    => wp_json_encode( $payload ),
+			'timeout' => $timeout,
+		) );
 	}
 }

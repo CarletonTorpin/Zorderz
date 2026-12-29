@@ -1,31 +1,15 @@
 <?php
 /**
- * Zorderz Leads — Recover a failed lead
+ * ZL_Lead_Recovery: a lead that never reached the CRM is made there by hand, with one press on its card.
  *
- * One-click, duplicate-safe, CRM-ONLY retry for a lead that generated locally but
- * never reached the CRM (its create threw, or the id write-back was lost). It does
- * NOT re-run the pipeline — no FreshBooks, no scoring, no AI. It rebuilds the CRM
- * push from the saved lead row and nothing else.
+ * From the saved lead alone: nothing is asked of the billing system or the Ai, so neither can stand in the way.
  *
- * Three safety properties, each structural rather than remembered:
+ *   never twice          a lead with a CRM number is done already. When an earlier attempt made the lead and its answer was
+ *                        lost, that lead is found again and taken over (find_existing_lead_for_contact()).
+ *   contacts are safe    the CRM is reached through ZL_Crm_Port, which has no way to change a contact: one that is there is used
+ *                        as it is, and only a missing one is made.
  *
- *   1. DUPLICATE-SAFE. A retry never creates a second CRM lead. It short-circuits when
- *      the row already carries a `nutshell_lead_id` (idempotent on that stable key), and
- *      when a prior attempt created the lead but lost the local write-back it ADOPTS the
- *      existing CRM lead (adopt-not-twin) via a bounded duplicate guard.
- *
- *   2. READ-ONLY CONTACT RESOLVE. Resolution goes through {@see ZL_Crm_Port}, which has
- *      no contact-mutating verb at all — so a retry cannot blank a good phone/address
- *      over live CRM data. Creating a brand-new contact (when none exists) is allowed;
- *      overwriting an existing one is impossible by type.
- *
- *   3. CRM-ONLY. The manager is built from the CRM client alone (never the FreshBooks
- *      path), so a lapsed billing-provider token cannot block recovery.
- *
- * The core — {@see recover()}, {@see classify_error()}, {@see is_in_crm()},
- * {@see is_recoverable()}, {@see stable_key()} — is pure PHP (no WordPress, no network),
- * so its invariants are provable in a no-WP harness. The WordPress-facing glue (the
- * AJAX endpoint, the lock, the persistence, the CRM-client build) lives below it.
+ * is_in_crm(), is_recoverable(), classify_error() and recover() need no WordPress, and are tested with a CRM of their own.
  *
  * @package Zorderz\Leads
  */
@@ -36,32 +20,27 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZL_Lead_Recovery {
 
-	/** Under-lock TTL for a single retry (seconds). Bounds a stuck retry, not the work. */
+	/** How long, in seconds, one attempt keeps a second one of the same lead away. */
 	const LOCK_TTL_SECONDS = 90;
 
-	/** Bounded duplicate-guard scan: never inspect more than this many CRM leads. */
+	/** How many of a contact's leads are looked at for one that an earlier attempt made. */
 	const DUP_SCAN_LIMIT = 15;
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// PURE MECHANISM (no WordPress, no network — harness-provable)
+	// WHAT DECIDES
 	// ─────────────────────────────────────────────────────────────────────────
 
-	/**
-	 * Is this lead already in the CRM? True iff it carries a non-empty lead id.
-	 * This is the stable idempotency key the retry short-circuits on.
-	 *
-	 * @param array $lead
-	 * @return bool
-	 */
+	/** Is this lead in the CRM already? */
 	public static function is_in_crm( array $lead ): bool {
 		return trim( (string) ( $lead['nutshell_lead_id'] ?? '' ) ) !== '';
 	}
 
 	/**
-	 * Is this lead a candidate for recovery — i.e. it failed to reach the CRM and can
-	 * be retried? A lead is recoverable when the batch is a real (non-test) batch that
-	 * has stopped running, the lead has no CRM lead id, and it is not a placeholder.
-	 * This predicate drives whether the UI offers the "Create Now" button.
+	 * May this lead be made in the CRM by hand ("Create now" on its card)? When it is not there, its search has ended and was
+	 * no test, and it names somebody.
+	 *
+	 * A lead whose group's queue still has it (queued, being created) is not one to create by hand, nor one that was kept out
+	 * of the CRM on purpose (skipped, not picked), nor a candidate of a search that nobody has filed yet.
 	 *
 	 * @param array $lead
 	 * @param array $batch
@@ -69,19 +48,23 @@ class ZL_Lead_Recovery {
 	 */
 	public static function is_recoverable( array $lead, array $batch ): bool {
 		if ( self::is_in_crm( $lead ) ) {
-			return false; // already there — nothing to recover
+			return false;
 		}
 		if ( (int) ( $batch['is_test'] ?? 0 ) === 1 ) {
-			return false; // test batches never push to the CRM
+			return false;
 		}
-		// Only offer recovery once the batch has stopped generating (terminal state):
-		// complete, no_matches, or failed. A still-running batch may yet create it.
+		$state = (string) ( $lead['ns_state'] ?? '' );
+		if ( 'dropped' === (string) ( $lead['contact_status'] ?? '' ) || in_array( $state, array( 'queued', 'creating', 'skipped', 'done' ), true ) ) {
+			return false;
+		}
+		if ( 'failed' !== $state && (int) ( $batch['created_by'] ?? 0 ) > 0 && empty( $batch['filed_at'] ) ) {
+			return false; // a search that waits to be picked and filed
+		}
 		$status   = (string) ( $batch['status'] ?? '' );
 		$terminal = array( 'complete', 'completed', 'finalized', 'failed', 'no_matches' );
 		if ( $status !== '' && ! in_array( $status, $terminal, true ) ) {
 			return false;
 		}
-		// A lead with neither a name nor an email/phone is not a real, pushable lead.
 		$has_name    = trim( (string) ( $lead['first_name'] ?? '' ) . ( $lead['last_name'] ?? '' ) ) !== '';
 		$has_contact = trim( (string) ( $lead['email'] ?? '' ) ) !== ''
 			|| trim( (string) ( $lead['phone'] ?? '' ) ) !== '';
@@ -89,32 +72,8 @@ class ZL_Lead_Recovery {
 	}
 
 	/**
-	 * A deterministic, stable idempotency key for a lead. Same row → same key, so a
-	 * retry (or a double-submit) targets exactly one unit of work. Prefers the DB row
-	 * id (globally unique); falls back to batch + billing-client + lowered email.
-	 *
-	 * @param array $lead
-	 * @return string
-	 */
-	public static function stable_key( array $lead ): string {
-		$id = (int) ( $lead['id'] ?? 0 );
-		if ( $id > 0 ) {
-			return 'zl_lead:' . $id;
-		}
-		$parts = array(
-			(string) ( $lead['batch_id'] ?? '' ),
-			(string) ( $lead['freshbooks_client_id'] ?? '' ),
-			strtolower( trim( (string) ( $lead['email'] ?? '' ) ) ),
-		);
-		return 'zl_lead:' . md5( implode( '|', $parts ) );
-	}
-
-	/**
-	 * Split a raw error message into { retryable, label }. A retryable error is a
-	 * transient upstream condition (timeout, 5xx, rate limit, connection) that a later
-	 * retry may clear; a non-retryable error is our own configuration (auth / 401 /
-	 * bad key) or a permanent validation reject, where hammering retry only wastes
-	 * calls. The label is a short, human sentence for the operator.
+	 * An error of the CRM as { retryable, label }: whether trying again can help, and a sentence for the person. A wrong key
+	 * cannot be tried away; a slow or busy service can.
 	 *
 	 * @param string $message
 	 * @return array{retryable:bool,label:string}
@@ -122,15 +81,13 @@ class ZL_Lead_Recovery {
 	public static function classify_error( $message ): array {
 		$m = strtolower( (string) $message );
 
-		// Configuration / auth — NOT retryable. Recovery cannot fix a bad credential.
 		$auth_markers = array( '401', 'authentication failed', 'unauthorized', 'invalid api key', 'api key', 'forbidden', '403' );
 		foreach ( $auth_markers as $marker ) {
 			if ( $marker !== '' && strpos( $m, $marker ) !== false ) {
-				return array( 'retryable' => false, 'label' => 'CRM authentication problem: check the CRM credentials in Settings.' );
+				return array( 'retryable' => false, 'label' => 'The CRM did not accept the sign-in. An administrator can check it in the settings.' );
 			}
 		}
 
-		// Transient transport / upstream — retryable.
 		$transient_markers = array( 'timeout', 'timed out', 'temporarily', 'rate limit', '429', '500', '502', '503', '504', 'gateway', 'connection', 'could not resolve host', 'http error', 'network' );
 		foreach ( $transient_markers as $marker ) {
 			if ( $marker !== '' && strpos( $m, $marker ) !== false ) {
@@ -138,17 +95,12 @@ class ZL_Lead_Recovery {
 			}
 		}
 
-		// Unknown → treat as retryable but say so plainly (an unclassified error is more
-		// often a blip than a permanent reject, and a retry is cheap and duplicate-safe).
+		// Anything else: more often a short trouble than a refusal, and trying again never makes a second lead.
 		return array( 'retryable' => true, 'label' => 'Could not reach the CRM. You can try again.' );
 	}
 
 	/**
-	 * The recovery itself. Never throws — always returns a persistable result array so
-	 * the caller can record the outcome. Depends only on the {@see ZL_Crm_Port}, so the
-	 * whole flow is exercised in the harness against a fake CRM.
-	 *
-	 * Result shape:
+	 * Make the lead in the CRM, or find it there. Never throws; what it returns is written down by the caller:
 	 *   {
 	 *     ok                  bool
 	 *     action              'already' | 'adopted' | 'created' | 'created_with_contact' | 'error'
@@ -177,7 +129,6 @@ class ZL_Lead_Recovery {
 			'label'               => '',
 		);
 
-		// 1. Idempotency short-circuit — already in the CRM. No CRM calls, no twin.
 		if ( self::is_in_crm( $lead ) ) {
 			$result['ok']               = true;
 			$result['action']           = 'already';
@@ -190,13 +141,11 @@ class ZL_Lead_Recovery {
 		$email     = trim( (string) ( $lead['email'] ?? '' ) );
 
 		try {
-			// 2. Resolve the contact READ-ONLY. Never mutate an existing contact.
 			$contact_id = null;
 
 			$existing_cid = (int) ( $lead['nutshell_contact_id'] ?? 0 );
 			if ( $existing_cid > 0 ) {
-				// Verify the pinned contact still exists (read-only). If it's gone,
-				// fall through to re-resolve rather than trusting a stale id.
+				// Is the contact it was joined to still there? If not, it is looked for by email.
 				$existing = $crm->get_contact( $existing_cid );
 				if ( is_array( $existing ) ) {
 					$contact_id = $existing_cid;
@@ -209,7 +158,6 @@ class ZL_Lead_Recovery {
 
 			$contact_created = false;
 			if ( $contact_id === null ) {
-				// No existing contact — creating a NEW one is not a mutation of live data.
 				$contact_id      = $crm->create_contact( $lead );
 				$contact_created = ( $contact_id !== null );
 			}
@@ -224,17 +172,16 @@ class ZL_Lead_Recovery {
 			$result['nutshell_contact_id'] = (string) $contact_id;
 			$result['contact_created']     = $contact_created;
 
-			// 3. Adopt-not-twin: did a prior attempt already create this lead? (bounded scan)
+			// Did an earlier attempt make it?
 			$adopted = $crm->find_existing_lead_for_contact( (int) $contact_id, $batch_tag, self::DUP_SCAN_LIMIT );
 			if ( $adopted !== null ) {
 				$result['ok']               = true;
 				$result['action']           = 'adopted';
 				$result['nutshell_lead_id'] = (string) $adopted;
-				$result['label']            = 'Re-linked an existing CRM lead (no duplicate created).';
+				$result['label']            = 'It was in the CRM already, and is joined to this lead again.';
 				return $result;
 			}
 
-			// 4. Create the lead.
 			$lead_id = $crm->create_lead( $lead, (int) $contact_id, $batch_tag );
 			if ( $lead_id === null ) {
 				$result['error']     = 'The CRM did not return a lead id.';
@@ -260,21 +207,14 @@ class ZL_Lead_Recovery {
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// WORDPRESS GLUE (AJAX endpoint, lock, persistence, CRM-only client build)
+	// THE PRESS
 	// ─────────────────────────────────────────────────────────────────────────
 
-	/**
-	 * Register the recovery AJAX endpoint. Called once from zl_load_includes().
-	 */
 	public static function init(): void {
 		add_action( 'wp_ajax_zl_retry_lead', array( __CLASS__, 'ajax_retry_lead' ) );
 	}
 
-	/**
-	 * AJAX: one-click retry for a single failed lead. Nonce + capability + ownership
-	 * gated; idempotency-short-circuited; guarded by a 90s transient lock with an
-	 * under-lock re-read so a double-click cannot double-push.
-	 */
+	/** "Create now" on a lead's card: for whoever may work the lead, one attempt at a time. */
 	public static function ajax_retry_lead(): void {
 		@set_time_limit( 120 );
 		check_ajax_referer( 'zl_nonce', 'nonce' );
@@ -288,16 +228,12 @@ class ZL_Lead_Recovery {
 			wp_send_json_error( array( 'label' => 'Missing lead id.' ) );
 		}
 
-		// Ownership gate — a salesperson may only recover a lead assigned to them
-		// (admins/operators may recover any; the shared device may recover none).
 		if ( class_exists( 'ZL_Lead_Assignment' )
 			&& method_exists( 'ZL_Lead_Assignment', 'current_user_can_act_on_lead' )
 			&& ! ZL_Lead_Assignment::current_user_can_act_on_lead( $lead_id ) ) {
 			wp_send_json_error( array( 'label' => 'You can only recover leads assigned to you.' ) );
 		}
 
-		// 90s transient lock (best-effort; the true duplicate-safety is the idempotency
-		// key + adopt-not-twin guard below). If a retry is already in flight, say so.
 		$lock_key = 'zl_retry_lock_' . $lead_id;
 		if ( get_transient( $lock_key ) ) {
 			wp_send_json_error( array( 'label' => 'A retry for this lead is already in progress.', 'in_progress' => true ) );
@@ -305,9 +241,10 @@ class ZL_Lead_Recovery {
 		set_transient( $lock_key, 1, self::LOCK_TTL_SECONDS );
 
 		global $wpdb;
+		$claimed = false;
+		$from    = '';
 		try {
-			// Under-lock re-read: fetch the freshest lead + batch so the idempotency
-			// check sees any id a concurrent request may have just written back.
+			// Read after the lock, so that a number another request has just written is seen.
 			$lead = $wpdb->get_row( $wpdb->prepare(
 				"SELECT * FROM {$wpdb->prefix}zl_leads WHERE id = %d",
 				$lead_id
@@ -326,7 +263,6 @@ class ZL_Lead_Recovery {
 				$batch = array();
 			}
 
-			// Idempotency short-circuit before we even build a client.
 			if ( self::is_in_crm( $lead ) ) {
 				delete_transient( $lock_key );
 				wp_send_json_success( array(
@@ -338,35 +274,34 @@ class ZL_Lead_Recovery {
 				) );
 			}
 
-			// Build the CRM-ONLY manager (never the FreshBooks path).
 			$port = self::build_crm_port();
 			if ( ! $port instanceof ZL_Crm_Port ) {
 				delete_transient( $lock_key );
-				wp_send_json_error( array( 'label' => 'The CRM is not configured: add credentials in Settings.' ) );
+				wp_send_json_error( array( 'label' => 'No CRM is set up. An administrator can connect one in the settings.' ) );
 			}
+
+			// The same claim every other way of creating a lead takes, so two of them never create it at once.
+			$from = self::is_recoverable( $lead, $batch ) ? ZL_Lead_Groups::claim_by_hand( $lead_id ) : null;
+			if ( null === $from ) {
+				delete_transient( $lock_key );
+				wp_send_json_error( array( 'label' => __( 'This lead is not waiting to be created in the CRM.', 'zorderz' ) ) );
+			}
+			$claimed = true;
 
 			$res = self::recover( $lead, $batch, $port );
 
-			// Persist a successful outcome. Only WRITE-BACK ids; never touch counts.
-			if ( ! empty( $res['ok'] ) && $res['nutshell_lead_id'] !== '' ) {
-				$update = array(
-					'nutshell_lead_id' => (string) $res['nutshell_lead_id'],
-					'status'           => 'Lead Created',
-				);
-				$fmt = array( '%s', '%s' );
-				if ( $res['nutshell_contact_id'] !== ''
-					&& (string) ( $lead['nutshell_contact_id'] ?? '' ) === '' ) {
-					$update['nutshell_contact_id'] = (string) $res['nutshell_contact_id'];
-					$fmt[] = '%s';
-				}
-				$wpdb->update( $wpdb->prefix . 'zl_leads', $update, array( 'id' => $lead_id ), $fmt, array( '%d' ) );
+			// Persist the outcome. Only WRITE-BACK ids; never touch counts. A lead of a group gets its brief and its event too.
+			$ns_lead_id = ! empty( $res['ok'] ) ? (string) $res['nutshell_lead_id'] : '';
+			if ( '' !== (string) $res['nutshell_contact_id'] && '' === (string) ( $lead['nutshell_contact_id'] ?? '' ) ) {
+				$wpdb->update( $wpdb->prefix . 'zl_leads', array( 'nutshell_contact_id' => (string) $res['nutshell_contact_id'] ), array( 'id' => $lead_id ), array( '%s' ), array( '%d' ) );
+			}
+			ZL_Lead_Groups::by_hand_done( $lead, $batch, $ns_lead_id, $from );
+			$claimed = false;
+			if ( '' !== $ns_lead_id ) {
 
-				if ( class_exists( 'ZDZ_Admin_Dashboard' ) && method_exists( 'ZDZ_Admin_Dashboard', 'log_action' ) ) {
-					ZDZ_Admin_Dashboard::log_action( 'lead_generator', "Recovered lead #{$lead_id} → CRM lead {$res['nutshell_lead_id']} ({$res['action']})" );
-				}
+				ZL_Dashboard::audit( "Recovered lead #{$lead_id} → CRM lead {$res['nutshell_lead_id']} ({$res['action']})", 0, array( 'lead_id' => (int) $lead_id ) );
 			}
 
-			// Structured breadcrumb so a recovery is never silent.
 			if ( function_exists( 'zl_log_disposition' ) ) {
 				zl_log_disposition( 'lead_recovery_' . ( ! empty( $res['ok'] ) ? $res['action'] : 'error' ), array(
 					'batch_id'  => (int) ( $lead['batch_id'] ?? 0 ),
@@ -382,12 +317,13 @@ class ZL_Lead_Recovery {
 			if ( ! empty( $res['ok'] ) ) {
 				wp_send_json_success( $res );
 			}
-			// A failed retry is a real response (with a retryable flag + human label),
-			// not a thrown error — the button can decide whether to offer another try.
 			wp_send_json_error( $res );
 
 		} catch ( \Throwable $e ) {
 			delete_transient( $lock_key );
+			if ( $claimed ) {
+				ZL_Lead_Groups::by_hand_done( $lead, $batch, '', (string) $from );
+			}
 			$class = self::classify_error( $e->getMessage() );
 			wp_send_json_error( array(
 				'ok'        => false,
@@ -400,22 +336,11 @@ class ZL_Lead_Recovery {
 		}
 	}
 
-	/**
-	 * Build the CRM-ONLY port. Constructs the CRM client alone (self-resolving its
-	 * credential from the shared Core settings) — deliberately NOT init_clients(), so a
-	 * lapsed FreshBooks token cannot block recovery. Returns null when the CRM client
-	 * class is unavailable.
-	 *
-	 * @return ZL_Crm_Port|null
-	 */
+	/** The CRM alone, with the platform's own sign-in: a billing system that cannot be reached is not in the way. */
 	private static function build_crm_port(): ?ZL_Crm_Port {
 		if ( ! class_exists( 'ZL_Nutshell' ) || ! class_exists( 'ZL_Nutshell_Crm_Port' ) ) {
 			return null;
 		}
-		// No-arg construction resolves the shared CRM credential (ZDZ_Core_Settings) —
-		// the same single source the rest of the app uses. No private client, no
-		// hardcoded key.
-		$ns = new ZL_Nutshell();
-		return new ZL_Nutshell_Crm_Port( $ns );
+		return new ZL_Nutshell_Crm_Port( new ZL_Nutshell() );
 	}
 }

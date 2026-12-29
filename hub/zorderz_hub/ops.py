@@ -1,8 +1,11 @@
-"""The six operations.
+"""The hub's operations.
 
 dispatch() takes the opened request body and returns the response body. It
 never raises: every failure becomes {"ok": false, "error": {code, message}}
 with a safe, plain message: no stack traces, paths or data.
+
+The ops here are Charts' own. A module that adds a door of its own (the totals-only level, notes, photos, the mail
+archive ...) declares it as a part (parts.py); its block is answered by that part alone.
 """
 import collections
 import copy
@@ -14,16 +17,18 @@ import threading
 import time
 from pathlib import Path
 
-from . import HUB_VERSION, access as acc, compute, names, store
+from . import HUB_VERSION, access as acc, amounts, compute, docnumber, names, store
 from . import feed as feed_mod
 from . import line_options as line_options_mod
 from . import misses as misses_mod
 from . import partners as partners_mod
+from . import parts
 from . import polite as P
 from . import pivots as pivots_mod
 from . import region as R
 from .llm import Busy, InvalidSpec, ModelUnavailable, SpecWriter
-from .spec import normalize, validate
+from .parts import OpError
+from .spec import normalize, unknown_parts, validate
 
 _log = logging.getLogger("zorderz_hub.ops")
 GRAIN_DETAILS = ("week", "day", "month_of_year", "quarter_of_year", "week_of_year", "day_of_week", "season")
@@ -32,6 +37,8 @@ SC_WAKE_SECONDS = 30 * 60      # a break this long in the website's scheduled ca
 
 MESSAGES = {
     "bad_request": "That request wasn't understood.",
+    "unknown_part": "This chart was made with a place, a split or a fact that Charts here doesn't know. Ask the question again, "
+                    "then save the new chart.",
     "invalid_spec": "I couldn't turn that into a chart. Try rewording it, or use the chips.",
     "unsupported": "Charts can't answer that.",
     "not_configured": "Charts isn't set up yet on the hub.",
@@ -102,14 +109,19 @@ def whole_words_pattern(text):
     return re.compile(rf"(?<![^\W_]){body}(?:{endings})?(?![^\W_])")
 
 
-class OpError(Exception):
-    def __init__(self, code):
-        super().__init__(code)
-        self.code = code
+def message(code):
+    """The plain sentence of an error code: the hub's own, or a part's; "internal" for a code nobody declared."""
+    return MESSAGES.get(code) or parts.message(code) or MESSAGES["internal"]
+
+
+def _utf8(text):
+    """`text` with what UTF-8 cannot hold (half a surrogate pair) written as escapes: a user id or an op like that
+    must not stop the audit line or the miss log."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _say_prospect(text):
-    """the neighborhoods' build, in the hub's log (as the import says its rebuilds)."""
+    """A line of the hub's log, for the neighborhoods' build."""
     import sys
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
 
@@ -130,6 +142,9 @@ class RateLimiter:
     def allow(self, user):
         now = time.time()
         with self.lock:
+            if len(self.hits) > 5000:          # forget the people with nothing in the last minute
+                for k in [k for k, d in self.hits.items() if not d or now - d[-1] > 60]:
+                    del self.hits[k]
             q = self.hits[user]
             while q and now - q[0] > 60:
                 q.popleft()
@@ -153,6 +168,8 @@ def _assistant_module():
 class Hub:
     def __init__(self, cfg, pack, lm, audit, accounts_loader=None):
         self.cfg, self.pack, self.lm, self.audit = cfg, pack, lm, audit
+        names.use_pack(cfg)                                   # the pack's own files, for every module that reads one
+        self.amount_problems = amounts.set_current(cfg)       # how the business writes money, in every sentence from here on
         from .accounts import Directory
         self.accounts_loader = accounts_loader or Directory
         self.accounts = Directory()
@@ -160,6 +177,7 @@ class Hub:
         self.limiter = RateLimiter(cfg["limits"]["ask_per_minute_per_user"])
         self.data = None
         self.data_lock = threading.Lock()
+        self._once, self._once_lock = {}, threading.RLock()     # the parts' own objects (once, allow)
         self.feed_lock = threading.Lock()                # one feed write at a time
         self.pivots, self.pivots_source = list(pivots_mod.DEFAULT_SELECTED), "default"
         self.line_options = line_options_mod.Cache()     
@@ -167,18 +185,17 @@ class Hub:
         from . import weather as weather_mod
         self.weather = weather_mod.Store(cfg) if weather_mod.settings(cfg)["mode"] == "on" else None
         self.weather_updater = None
-        # what each ZIP is like (Census ACS, Gazetteer, the state fire agency), kept beside the store
-        # (zipfacts.py)
+        # what each ZIP is like (Census ACS, Gazetteer, the region's hazard zones), kept beside the store (zipfacts.py)
         from . import zipfacts as zipfacts_mod
         self.zipfacts = zipfacts_mod.Store(cfg, cfg.get("pack_dir") or getattr(pack, "source", None)) \
             if zipfacts_mod.settings(cfg)["mode"] == "on" else None
         self.zipfacts_updater = None
-        # safety sites and safety councils (safety.py), kept beside the store
-        from . import safety as safety_mod
-        self.safety = safety_mod.Store(cfg, cfg.get("pack_dir") or getattr(pack, "source", None)) \
-            if safety_mod.settings(cfg)["mode"] == "on" else None
-        self.safety_updater = None
-        # Example City places (places.py): address points, parcels, fire history, tax areas, mosquitoes, coast
+        # the region's communities and districts (areas.py), kept beside the store
+        from . import areas as areas_mod
+        self.areas = areas_mod.Store(cfg, cfg.get("pack_dir") or getattr(pack, "source", None)) \
+            if areas_mod.settings(cfg)["mode"] == "on" else None
+        self.areas_updater = None
+        # the region's places (places.py): address points, parcels, past events, tax areas, sightings, coast
         from . import places as places_mod
         self.places = places_mod.Store(cfg, cfg.get("pack_dir") or getattr(pack, "source", None)) \
             if places_mod.settings(cfg)["mode"] == "on" else None
@@ -190,9 +207,9 @@ class Hub:
         if self.places is not None:
             try:
                 from . import prospect as prospect_mod
-                fw_folder = safety_mod.folder_of(cfg) if self.safety is not None else None
+                sa_folder = areas_mod.folder_of(cfg) if self.areas is not None else None
                 zf_folder = zipfacts_mod.folder_of(cfg) if self.zipfacts is not None else None
-                self.prospect_cells = prospect_mod.Cells(self.places.folder, fw_folder, zf_folder,
+                self.prospect_cells = prospect_mod.Cells(self.places.folder, sa_folder, zf_folder,
                                                          lookup_factory=lambda: places_mod.Lookup(self.places))
             except Exception:              # prospecting must never take Charts down
                 self.prospect_cells = None
@@ -227,7 +244,7 @@ class Hub:
         self._review_system = None
         # the reply's shape is sent
         # (review_format "schema" | "text"); the look runs only where it can still change the chart
-        # (review_scope "useful" | "all"); optional reply cap and Qwen's /no_think switch.
+        # (review_scope "useful" | "all"); optional reply cap and the /no_think switch some models read.
         self.review_format = str(cfg.get("review_format", "schema")).lower()
         self.review_scope = str(cfg.get("review_scope", "useful")).lower()
         self.review_no_think = bool(cfg.get("review_no_think", False))
@@ -240,6 +257,7 @@ class Hub:
         self.terms = None
         if self.reader_mode in ("on", "shadow"):
             try:
+                R.load(cfg)               # the region's words are part of the phrase book
                 from .understand import terms as terms_mod
                 self.terms = terms_mod.build(pack, cfg.get("pack_dir") or getattr(pack, "source", None))
             except Exception:             # a broken terms file must not take Charts down
@@ -271,21 +289,55 @@ class Hub:
             self.pivots, self.pivots_source = chosen
         self.writer.clear_cache()
 
+    def word_problems(self):
+        """What the question reader could not use of the identity pack's own words, a layer or a prospecting weight no hub knows,
+        and a sign or number format of the settings that can't be used, one line each for a person to read. Nothing is guessed,
+        so a mistyped entry would otherwise only be missing."""
+        from . import prospect as prospect_mod
+        said = self.amount_problems + R.current().problems() + prospect_mod.weight_problems(self.pack)
+        if self.terms is not None:
+            return said + list(self.terms.problems)
+        return said + (["the question reader is off: the identity pack's words could not be read"]
+                       if self.reader_mode in ("on", "shadow") else [])
+
     def _data(self):
         data = self.data
         if data is None:
             raise OpError("no_data")
         return data
 
+    # ------------------------------------------------------------ what a part's handler can use (parts.py)
+    def once(self, key, make):
+        """One object per hub under `key`, made the first time it is asked for (a reader, an archive)."""
+        with self._once_lock:
+            if key not in self._once:
+                self._once[key] = make()
+            return self._once[key]
+
+    def allow(self, key, user, per_minute):
+        """A part's own rate limit: is `user` still under `per_minute` requests of `key` in the last minute?"""
+        limiter = self.once(("limit", key), lambda: RateLimiter(max(1, int(per_minute))))
+        return limiter.allow(str(user or "")[:40])
+
     # ------------------------------------------------------------ dispatch
     def dispatch(self, body):
         started = time.time()
+        part = None
         op = body.get("op") if isinstance(body, dict) else None
-        user = str(body.get("user", ""))[:40] if isinstance(body, dict) else ""
+        user = _utf8(str(body.get("user", ""))[:40]) if isinstance(body, dict) else ""
+        if isinstance(body, dict) and isinstance(body.get("user"), str) and _utf8(body["user"]) != body["user"]:
+            body = {**body, "user": _utf8(body["user"])}       # only then: every valid id reaches the handlers as sent
         audit = {"op": op, "user": user}
         try:
             access = acc.parse(body.get("access") if isinstance(body, dict) else None)
             audit["caller"] = access["caller"]
+            part = parts.get(access.get("part"))
+            if access.get("part"):
+                data = self._part_op(part, op, body, access, audit)
+                audit.update(ok=True)
+                return {"ok": True, "op": op, "data": data}
+            if op in parts.own_ops():
+                raise OpError("forbidden")          # a part's op: only in the part's own block
             if op in acc.ALL_OPS:
                 try:
                     acc.require(access, op)
@@ -322,13 +374,36 @@ class Hub:
             return {"ok": True, "op": op, "data": data}
         except OpError as e:
             audit.update(ok=False, error=e.code)
-            return {"ok": False, "op": op, "error": {"code": e.code, "message": MESSAGES[e.code]}}
+            return {"ok": False, "op": op, "error": {"code": e.code, "message": message(e.code)}}
         except Exception as e:                       # never leak details
             audit.update(ok=False, error="internal", exc=type(e).__name__)
             return {"ok": False, "op": op, "error": {"code": "internal", "message": MESSAGES["internal"]}}
         finally:
-            audit["ms"] = int((time.time() - started) * 1000)
-            self.audit.write(**audit)
+            try:
+                audit["ms"] = int((time.time() - started) * 1000)
+                self.audit.write(**audit)
+            finally:
+                if part is not None and part.finish is not None:
+                    part.finish(started, op)        # after the reply and its line, whatever became of either
+
+    def _part_op(self, part, op, body, access, audit):
+        """One request in a part's block: the part's own op or its health, and never a handler of the hub's."""
+        if part is None or not isinstance(op, str) or op not in access["ops"]:
+            raise OpError("forbidden")
+        if op == "health":
+            # the version and what the part says of itself, nothing of the store's
+            out = {"status": "ok", "hub_version": HUB_VERSION}
+            if part.health is not None:
+                try:
+                    out.update(part.health(self) or {})
+                except Exception as e:              # noqa: BLE001
+                    out[part.name] = {"mode": "error"}
+                    audit["exc"] = type(e).__name__
+            return out
+        fn = part.ops.get(op)
+        if fn is None:
+            raise OpError("forbidden")
+        return fn(self, {**body, "_access": access}, audit)
 
     # ------------------------------------------------------------ ops
     def op_health(self, body, audit):
@@ -375,12 +450,12 @@ class Hub:
                     out["weather"]["updating"] = up.progress or True
             except Exception:
                 pass
-        if self.safety is not None and ("ask" in body["_access"]["ops"] or "data_status" in body["_access"]["ops"]):
+        if self.areas is not None and ("ask" in body["_access"]["ops"] or "data_status" in body["_access"]["ops"]):
             try:                                 # counts and dates only
-                from . import safety as safety_mod
-                out["safety"] = safety_mod.summary(self.safety)
-                if self.safety_updater is not None and self.safety_updater.running:
-                    out["safety"]["updating"] = True
+                from . import areas as areas_mod
+                out["areas"] = areas_mod.summary(self.areas)
+                if self.areas_updater is not None and self.areas_updater.running:
+                    out["areas"]["updating"] = True
             except Exception:
                 pass
         if self.places is not None and ("ask" in body["_access"]["ops"] or "data_status" in body["_access"]["ops"]):
@@ -505,10 +580,10 @@ class Hub:
                                            "YYYY-winter|spring|summer|fall", "A..B (2021..now, 2019..2023)"]}
         except Exception:
             pass
-        if self.safety is not None:
+        if self.areas is not None:
             try:
-                for kind, key in (("safety_site", "safety_sites"), ("safety_council", "safety_councils")):
-                    names_ = self.safety.names(kind)
+                for kind, key in (("community", "communities"), ("district", "districts")):
+                    names_ = self.areas.names(kind)
                     if names_:
                         v[key] = ["*"] + names_
             except Exception:
@@ -520,15 +595,16 @@ class Hub:
                 if areas:
                     v["tax_areas"] = [compute.tax_label(a["name"], a["rate"]) for a in areas]
                 if R.current().has("coast"):     # distance bands only where the region declares a coastline
-                    v["coast_bands"] = [label for _top, label in places_mod.COAST_BANDS]
-                    v["coast_sides"] = list(places_mod.COAST_SIDES)
-                    v["coast_side_miles"] = places_mod.coast_side_miles()
+                    v["coast_bands"] = [label for _top, label in places_mod.coast_bands()]
+                    if places_mod.coast_side_miles():     # and its two sides only where it says how wide the coast is
+                        v["coast_sides"] = list(places_mod.COAST_SIDES)
+                        v["coast_side_miles"] = places_mod.coast_side_miles()
             except Exception:
                 pass
         # the region's own place filters, for the website's filter chips: [{key, label, values}]
         reg = R.current()
         pf = []
-        for key, split in (("safety_sites", "safety_site"), ("safety_councils", "safety_council"),
+        for key, split in (("communities", "community"), ("districts", "district"),
                            ("tax_areas", "tax_area"), ("coast_bands", "coast_band"), ("coast_sides", "coast")):
             vals = [x for x in (v.get(key) or []) if x != "*"]
             if vals:
@@ -559,6 +635,8 @@ class Hub:
     def op_run_spec(self, body, audit):
         if not self.pack.configured:
             raise OpError("not_configured")
+        if unknown_parts(body.get("spec"), self.pack, self.writer.schema):     # never drawn without it: the figures would mislead
+            raise OpError("unknown_part")
         spec = normalize(body.get("spec"), self.pack)
         if validate(spec, self.pack, self.writer.schema):
             raise OpError("bad_request")
@@ -574,6 +652,19 @@ class Hub:
         # a comparison ("2024 vs 2025") comes back from the page as compare_windows and is counted again
         from .understand import spec2 as S2
         raw_spec = body.get("spec") if isinstance(body.get("spec"), dict) else {}
+        # a chart that ran to the end of the data, opened again later, runs to where the data ends now
+        from .understand import rolling
+        try:
+            ctx_ = self._reader_context(self._data(), _today(body))
+        except OpError:
+            ctx_ = self._reader_context(self._data(), dt.date.today().isoformat())
+        roll = rolling.again(raw_spec, spec, ctx_.anchor, ctx_.first or ctx_.anchor)
+        moved = bool(roll) and (roll["from"], roll["to"]) != (spec.get("date_from"), spec.get("date_to"))
+        if roll:
+            spec["date_from"], spec["date_to"] = roll["from"], roll["to"]
+            if roll["windows"]:
+                raw_spec = dict(raw_spec, compare_windows=dict(raw_spec["compare_windows"], windows=roll["windows"],
+                                                               date_from=roll["from"], date_to=roll["to"]))
         cw = S2.compare_from_public(raw_spec.get("compare_windows"), spec)
         plan, why = S2.compare_plan(cw, spec) if cw else (None, None)
         cmp_notes = []
@@ -594,7 +685,7 @@ class Hub:
         spec, result, ms, as_of = self._compute(spec, audit, body["_access"])
         if cmp_notes:
             result["notes"] = cmp_notes + [n for n in result.get("notes") or [] if n not in cmp_notes]
-        for_title = copy.deepcopy(spec) if body.get("retitle") else None    # what was counted, as counted
+        for_title = copy.deepcopy(spec) if body.get("retitle") or moved else None    # what was counted, as counted
         if spec.get("windows"):                             # the page keeps the comparison, not the windows
             ws_ = spec.pop("windows")
             as_ = "group" if spec.pop("window_as", "period") == "group" else "period"
@@ -638,6 +729,9 @@ class Hub:
             z = zipview.clean(raw_z)
             if z:
                 spec["zipfacts"] = z
+            elif isinstance(raw_z, dict) and raw_z.get("fact") and raw_z["fact"] not in zipview.Z.FACTS:
+                result.setdefault("notes", []).append("This chart asks for a fact about ZIP codes that Charts here doesn't know, so "
+                                                      "it is drawn without it. Ask again to choose another.")
         caption = None
         if body.get("caption") and "ask" in body["_access"]["ops"]:
             caption = self._caption(spec, result, {}, body["_access"])
@@ -646,7 +740,7 @@ class Hub:
         if for_title is not None:
             # Not for saved charts, a named account, or a weather-only chart.
             from .understand import describe
-            full = self._retitle(for_title, raw, body)
+            full = self._retitle(for_title, raw, body, roll["rolling"]["spec"] if roll else None)
             if full:
                 zf = result.get("zipfacts")
                 if isinstance(zf, dict) and zf.get("view"):     # a ZIP-fact map says what was divided
@@ -662,6 +756,8 @@ class Hub:
         result["look"] = self._look(spec, result, kind_, v2 if isinstance(v2, dict) else None, "spec")
         if result["look"] and spec.get("chart_type") in (None, "", "auto") and result["look"].get("type"):
             result["chart_type"] = result["look"]["type"]     # "auto" from the page: the shape's choice
+        if roll and (spec.get("date_from"), spec.get("date_to")) == (roll["from"], roll["to"]):
+            spec["rolling"] = roll["rolling"]
         out = {"spec": spec, "result": result, "floor_key": compute.floor_key(spec),
                "meta": {"compute_ms": ms, "data_as_of": as_of, "cached": False}}
         if caption is not None:
@@ -670,7 +766,7 @@ class Hub:
         return out
 
     # ------------------------------------------------------------ run a v2 spec
-    def _retitle(self, v1, raw, body):
+    def _retitle(self, v1, raw, body, period=None):
         """the title a version-1 spec would get had it been asked: read back as v2 (with its weather and its
         customer kept out of the reading, as _previous_v2 does) and described the way an answer is. None when it
         can't be said safely: a named account, a Venn chart, a weather-only view, a range from_v1 can't place, any
@@ -714,6 +810,9 @@ class Hub:
                 pass
             if not s2.get("periods"):
                 s2["periods"] = ["all"]
+            if period:                                   # its own words: "Last 30 days", not its two dates
+                s2 = {k: v for k, v in s2.items() if k not in ("compare", "to_date", "to_date_cut", "overlay")}
+                s2.update(copy.deepcopy(period))
             if w and self.weather is not None:           # the weather beside the chart is in its title
                 from .understand import weatherview
                 if not weatherview.check(w):
@@ -747,7 +846,7 @@ class Hub:
         floors as run_spec (`bot` callers never get names or line items). A spec that fails
         the checks is answered, not guessed: `status: "invalid"` and the plain-words problems,
         so the chat can fix its spec and ask again."""
-        from .understand import caption as cap_mod, charttype, describe, execute
+        from .understand import caption as cap_mod, charttype, describe, execute, rolling
         from .understand import spec2 as S
         if not self.pack.configured:
             raise OpError("not_configured")
@@ -764,7 +863,7 @@ class Hub:
             return self._streets(raw, body, audit)
         if "points" in raw:  # the canvassing app's address-point queries, answered here
             return self._address_points_query(raw, body, audit)
-        if "place" in raw:                       # what a drop's place is like (ZIP facts, fire history, coast)
+        if "place" in raw:                       # what a drop's place is like (ZIP facts, past events, coast)
             return self._place(raw, body, audit)
         started = time.time()
         data = self._data()
@@ -818,6 +917,9 @@ class Hub:
         if answer.kind == "windows" and answer.windows:
             last = answer.windows[-1]
             pub["date_from"], pub["date_to"] = last.start.isoformat(), last.end.isoformat()
+        roll = rolling.of(answer, pub, anchor)
+        if roll:                                           # saved now and opened next week, it goes on with the data
+            pub["rolling"] = roll
         cmp_ = S.public_compare(answer.kind, answer.windows, pub.get("date_from"), pub.get("date_to"))
         if cmp_:                                           # the page keeps the comparison through chip edits
             pub["compare_windows"] = cmp_
@@ -881,7 +983,7 @@ class Hub:
         return names
 
     def _origin(self):
-        """(lat, lon, label) of the pack's origin (the shop's street); None when the pack has none. A miss (the
+        """(lat, lon, label) of the pack's origin (where the work starts from); None when the pack has none. A miss (the
         address points not read yet) is tried again after ten minutes, not kept for the hub's life."""
         if self._prospect_origin is not None:
             if self._prospect_origin or time.time() - getattr(self, "_prospect_origin_at", 0) < 600:
@@ -893,7 +995,7 @@ class Hub:
             from . import prospect as prospect_mod
             c = prospect_mod.street_centre(self.places.folder / "addresses.sqlite", o["street"], o["zip"])
             if c:
-                got = (c[0], c[1], o.get("label") or "the shop")
+                got = (c[0], c[1], o.get("label") or "the starting point")
         self._prospect_origin = got
         return got or None
 
@@ -1025,13 +1127,13 @@ class Hub:
         if env is not None:
             if not (isinstance(env, list) and len(env) == 4 and all(isinstance(v, (int, float)) for v in env)):
                 raise OpError("bad_request")
-            if env[2] - env[0] > 0.2 or env[3] - env[1] > 0.2:      # ~20 km: never the whole county in one answer
+            if env[2] - env[0] > 0.2 or env[3] - env[1] > 0.2:      # ~20 km: never the whole region in one answer
                 raise OpError("bad_request")
         name = q.get("name")
         if name is not None and (not isinstance(name, str) or not name.strip() or len(name) > 80):
             raise OpError("bad_request")
-        zip5 = q.get("zip")
-        if zip5 is not None and not (isinstance(zip5, str) and len(zip5) == 5 and zip5.isdigit()):
+        code = q.get("zip")                             # a ZIP, or another country's postal code
+        if code is not None and not (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9 -]{0,8}[A-Za-z0-9])", code)):
             raise OpError("bad_request")
         num = q.get("num")
         if num is not None and not (isinstance(num, int) and not isinstance(num, bool) and num > 0):
@@ -1039,9 +1141,9 @@ class Hub:
         lim = q.get("limit")
         if lim is not None and not (isinstance(lim, int) and not isinstance(lim, bool)):
             raise OpError("bad_request")
-        if env is None and not name and not zip5:
+        if env is None and not name and not code:
             raise OpError("bad_request")
-        out = pts.query({"name": name, "like": bool(q.get("like")), "num": num, "zip": zip5, "envelope": env,
+        out = pts.query({"name": name, "like": bool(q.get("like")), "num": num, "zip": code, "envelope": env,
                          "count_only": bool(q.get("count_only")), "limit": lim})
         if out is None:
             return {"status": "unsupported", "reason": "no_copy", "clarify_question": "The region's copy isn't readable."}
@@ -1050,7 +1152,7 @@ class Hub:
 
     def _place(self, raw, body, audit):
         """what a drop's place is like, from this computer: its ZIP and town, the ZIP's Census figures
-        (zipfacts), whether a past fire reached the spot and the last year, miles from the coast. For
+        (zipfacts), how many past events reached the spot and the last year, miles from the coast. For
         Doorhangers' walk log, in place of the Census website (which wants a key) -- ZIP-wide figures, said
         so."""
         audit["reader"] = "place"
@@ -1070,28 +1172,28 @@ class Hub:
         f = ((zf or {}).get("zips") or {}).get(zip5 or "") if zip5 else None
         if f:
             keep = ("income", "home_value", "year_built", "owner_pct", "population", "households", "homes",
-                    "single_family_pct", "pre1980_pct", "fire_vh_pct", "age")
+                    "single_family_pct", "pre1980_pct", "hazard_top_pct", "age")
             out["zip_facts"] = {k: f.get(k) for k in keep if f.get(k) is not None}
             out["acs_year"] = zf.get("acs_year")
         if self.places is not None:
             try:
                 from . import places as places_mod
                 m = self.places.meta() if hasattr(self.places, "meta") else {}
-                key = tuple((m.get(n) or {}).get("built") for n in ("fires", "coast"))   # new fires reach it
+                key = tuple((m.get(n) or {}).get("built") for n in ("events", "coast"))   # new ones reach it
                 if self._place_lookup is None or getattr(self, "_place_lookup_key", None) != key:
                     self._place_lookup = places_mod.Lookup(self.places)
                     self._place_lookup_key = key
                 at = self._place_lookup.at([lng], [lat])
                 if at["ok"][0]:
-                    out["fires"] = int(at["fires"][0])
-                    out["last_fire_year"] = int(at["last_fire"][0]) or None
+                    out["past_events"] = int(at["events"][0])
+                    out["hazard_year"] = int(at["last_event"][0]) or None
                 c = float(at["coast"][0])
                 out["miles_to_coast"] = None if c != c else round(c, 1)
             except Exception:
                 pass
         audit.update(model="spec", rows=1)
         return {"status": "place", "result": out,
-                "source": "the hub computer (Census ACS by ZIP, the region's fire history, the coastline)"}
+                "source": "the hub computer (Census ACS by ZIP, the region's past events, the coastline)"}
 
     # ------------------------------------------------------------ drill-down
     def _group_arg(self, body):
@@ -1140,6 +1242,7 @@ class Hub:
         return {**spec, "date_from": lo.isoformat(), "date_to": hi.isoformat()}
 
     DRILL_WORD = {"referral_partner": "company"}
+    # "$" is the mark for "an amount" between the hub and the website, whatever the business's own sign is (amounts.py)
     UNIT_WORD = {"jobs": "jobs", "customers": "customers", "revenue": "$", "avg_job": "$"}
 
     def _min_jobs(self):
@@ -1148,7 +1251,7 @@ class Hub:
     def op_drill(self, body, audit):
         """A clicked bar or slice, one level down: that group only, as 100% bars. with `period`, that period
         only (the bar that was tapped); without it, the chart's whole range. Each bar is labelled with its
-        own range and totals and, where "Existing Customer" folds in from-history jobs, how many."""
+        own range and totals and, where the existing customers fold in the jobs read so from history, how many."""
         import copy
         started = time.time()                     # every step counts
         if not self.pack.configured:
@@ -1239,7 +1342,7 @@ class Hub:
             n = bars[0]["jobs"]
             if n < need:
                 thin = {"jobs": n, "min_jobs": need,
-                        "text": f"{where}: " + ("no jobs" if n == 0 else f"only {n:,} job" + ("" if n == 1 else "s"))}
+                        "text": f"{where}: " + ("no jobs" if n == 0 else f"only {amounts.num(n)} job" + ("" if n == 1 else "s"))}
                 keys = compute.period_keys(span[0], span[1], grain) if span else []
                 if period in keys:
                     count = compute.window_counter(data, self.pack, spec, group, keys, grain)
@@ -1268,7 +1371,7 @@ class Hub:
                          "data_as_of": data.meta.get("data_as_of")}}
 
     def _zip_profile(self, spec, group):
-        """the Census and fire-zone facts of a tapped ZIP on a ZIP map (public figures only)."""
+        """the Census and hazard-zone facts of a tapped ZIP on a ZIP map (public figures only)."""
         if self.zipfacts is None or spec.get("split") != "area" or not compute.map_by_zip(spec, self.pack):
             return None
         z = str(group)[:5]
@@ -1453,8 +1556,6 @@ class Hub:
         audit["rows"] = len(card["lines"])
         return {"card": card, "meta": {"data_as_of": data.meta.get("data_as_of")}}
 
-    LINE_ID = re.compile(r"^[A-Za-z0-9:_-]{1,40}$")
-
     def op_pivot(self, body, audit):
         """One pivot from a card: the template (one of the 40 in use), rebuilt here from
         the card's own context. The browser names the template; it never sends the spec."""
@@ -1464,7 +1565,7 @@ class Hub:
         if t is None or tid not in self.pivots:
             raise OpError("bad_request")
         line_id = body.get("line_id")
-        if line_id is not None and not (isinstance(line_id, str) and self.LINE_ID.match(line_id)):
+        if line_id is not None and not docnumber.line_ok(line_id):
             raise OpError("bad_request")
         card, ctx = self._card(body, access)
         audit["template"] = tid
@@ -1508,21 +1609,22 @@ class Hub:
     def op_ask(self, body, audit):
         if not self.pack.configured:
             raise OpError("not_configured")
-        question = str(body.get("question", "")).strip()
-        if not question or len(question) > 500:
+        asked = str(body.get("question", "")).strip()
+        if not asked or len(asked) > 500:
             raise OpError("bad_request")
-        audit["question"] = question
+        audit["question"] = asked
+        question = amounts.question(asked)       # its amounts as the readers know them ("over €5.000" -> "over $5,000")
         today = _today(body)
         user = str(body.get("user", ""))
         if not self.limiter.allow(user):
             raise OpError("rate_limited")
-        if self.prospect_cells is not None:      # "where should I hang chimney-cap hangers near Cedar Hills?"
+        if self.prospect_cells is not None:      # "where should I hang door hangers near Cedar Hills?"
             out = self._ask_prospect(body, audit, question)
             if out is not None:
-                return out
+                return {**out, "question": asked}
         out = self._ask_territories(body, audit, question)   # "what are my territories?"
         if out is not None:
-            return out
+            return {**out, "question": asked}
         if self.terms is not None and self.reader_mode == "on":
             out = self._ask_reader(body, audit, question, today, user)
             if out is not None:
@@ -1578,7 +1680,7 @@ class Hub:
         spec = self._apply_names(masked, spec)
         spec = self._resolve_accounts(spec, mapping)
         spec = partners_mod.resolve(spec, pmap)
-        # the filters a written chart keeps must be ones the question asks for (runs 20-21)
+        # the filters a written chart keeps must be ones the question asks for
         from .understand import review as review_mod
         spec, vet_dropped = review_mod.vet_written(spec, masked, self.terms, prev,
                                                    compute.base_spec(self.pack).get("filters"))
@@ -1632,13 +1734,14 @@ class Hub:
         issued = data.work["issued"].dropna() if "issued" in data.work else None
         first = issued.min().date() if issued is not None and len(issued) else None
         terr = None
-        if self.safety is not None:  # the sites' and councils' names, for "in Westvale council"
+        if self.areas is not None:  # the communities' and districts' names, for "in Westvale Ridge"
             try:
-                terr = {k: self.safety.names(k) for k in ("safety_site", "safety_council")}
+                terr = {k: self.areas.names(k) for k in ("community", "district")}
             except Exception:
                 terr = None
         return read_mod.Context(self.terms, anchor=anchor, today=dt.date.fromisoformat(today), first=first,
-                                pack=self.pack, territories=terr)
+                                pack=self.pack, territories=terr,
+                                day_first=(self.cfg.get("billing_csv") or {}).get("day_first") is True)
 
     def _previous_v2(self, raw, ctx=None):
         """The chart on screen as a v2 spec: its own v2 copy, or read back from version 1.
@@ -1679,9 +1782,51 @@ class Hub:
                 out["zipfacts"] = z
         return out, customers
 
+    @staticmethod
+    def _kept(read_mod, question, ctx, reading, access):
+        """What a short question took over from the chart on screen, in words, where it could have been asked by itself: it
+        names what to count ("jobs in March 2025"), and nothing in it says that it goes on ("now by month"). A customer and an
+        account are never named."""
+        if FOLLOWUP_START.search(question) or reading.spec.get("intent") not in ("chart", "number"):
+            return []
+        alone = read_mod.read(question, ctx)
+        if alone.status != "complete" or "measure" not in alone.locked:
+            return []
+        own, out = alone.spec.get("filters") or {}, []
+        for k, v in (reading.spec.get("filters") or {}).items():
+            if k in own or k in ("accounts", "exclude_accounts", "customers"):
+                continue
+            if k == "salespeople" and access.get("scope") and set(v) <= set(access["scope"]):
+                continue                                   # their own jobs, whatever they ask
+            if isinstance(v, list):
+                out += [("without " if k.startswith("exclude_") else "") + str(x) for x in v]
+            elif k in ("payment", "customer_type"):
+                out.append(str(v) + (" invoices" if k == "payment" else " customers"))
+            elif k in ("job_min", "job_max"):
+                out.append("the size of the job")
+            elif v:
+                out.append("repeat customers")
+        if not (alone.spec.get("periods") or alone.spec.get("months")) and reading.spec.get("periods") not in (None, [], ["all"]):
+            out.append("its dates")
+        return list(dict.fromkeys(out))[:5]
+
+    @staticmethod
+    def _no_data_then(spec, anchor, first):
+        """One sentence when a period of this spec has no data (it ends before the first invoice, or starts after the last)."""
+        from .understand import periods as P
+        for t in spec.get("periods") or []:
+            try:
+                P.resolve(t, anchor, first)
+            except P.PeriodError as e:
+                text = str(e)
+                return text[:1].upper() + text[1:] + "." if "ends before" not in text else ""
+            except ValueError:
+                return ""
+        return ""
+
     def _ask_reader(self, body, audit, question, today, user):
         """Answer by rule. None = hand the question to the model path unchanged."""
-        from .understand import caption as cap_mod, charttype, describe, execute, read as read_mod
+        from .understand import caption as cap_mod, charttype, describe, execute, read as read_mod, rolling
         from .understand import spec2 as S
         data = self._data()
         access = body["_access"]
@@ -1709,7 +1854,14 @@ class Hub:
             spec2_ = {"intent": "unsupported", "clarify_question": reading.reason}
         if spec2_.get("intent") == "unsupported" and reading.reason and not spec2_.get("clarify_question"):
             spec2_["clarify_question"] = reading.reason
+        kept = self._kept(read_mod, masked, ctx, reading, access) if prev2 is not None else []
         problems = S.check(spec2_, self.pack, anchor, first)
+        no_data = self._no_data_then(spec2_, anchor, first) if problems else ""
+        if no_data and spec2_.get("intent", "chart") in ("chart", "number"):       # nothing to guess: say what there is
+            reading.reason = no_data
+            spec2_ = {"intent": "unsupported", "clarify_question": no_data, "measure": spec2_.get("measure") or "revenue",
+                      "periods": ["last_24m"], "grain": "month"}
+            problems = S.check(spec2_, self.pack, anchor, first)
         if problems:
             self._miss("reader_check", user, logged_q, None, problems[:4])
             if source == "reader" and reading.status == "complete":
@@ -1781,6 +1933,9 @@ class Hub:
         if answer.kind == "windows" and answer.windows:
             last = answer.windows[-1]
             pub["date_from"], pub["date_to"] = last.start.isoformat(), last.end.isoformat()
+        roll = rolling.of(answer, pub, anchor)
+        if roll:                                           # saved now and opened next week, it goes on with the data
+            pub["rolling"] = roll
         cmp_ = S.public_compare(answer.kind, answer.windows, pub.get("date_from"), pub.get("date_to"))
         if cmp_:                                           # the page keeps the comparison through chip edits
             pub["compare_windows"] = cmp_
@@ -1838,6 +1993,8 @@ class Hub:
                                     charttype.choose(answer)[0] if not result.get("empty") else "table")
         if result["look"]:
             result["look"]["followup"] = prev2 is not None     # the page's "previous chart" boost
+        if kept:
+            result["kept"] = kept                              # the page offers to ask the question without them
         caption = ""
         caption_model = None
         if status in {"chart", "number"} and not result.get("empty"):
@@ -1959,7 +2116,7 @@ class Hub:
         new_spec, applied, suggested = rv.merge(answer.spec, rev, reading, partial, answer)
         dropped = []
         if applied and S.check(new_spec, self.pack, anchor, first):
-            # keep what checks, drop only the field that doesn't (was: lose the whole look)
+            # keep what checks, drop only the field that doesn't
             new_spec, applied, suggested, dropped = rv.merge_checked(
                 answer.spec, rev, reading, partial, answer,
                 lambda sp: not S.check(sp, self.pack, anchor, first), self.terms)
@@ -2114,8 +2271,7 @@ class Hub:
         masked, pmap = partners_mod.mask(masked)                 
         note_m, pmap = partners_mod.mask(note_m, pmap)
         spec = body.get("spec")
-        # a malformed spec ({"filters": "x"}) raised inside the
-        # masking and came back as an internal error; the report is still noted, without it.
+        # a malformed spec ({"filters": "x"}) is left out; the report is noted all the same
         try:
             spec = self._miss_spec(spec, mapping, pmap) if isinstance(spec, dict) else None
             if spec is not None:
@@ -2217,9 +2373,8 @@ class Hub:
                 from .understand import zipview
                 self._add_territories(spec, result)
                 kind = spec["split"]
-                homes = self.safety.homes(kind) if self.safety is not None else {}
-                zn = zipview.apply_territory(spec, result, homes, "safety site" if kind == "safety_site"
-                                             else "safety council")
+                homes = self.areas.homes(kind) if self.areas is not None else {}
+                zn = zipview.apply_territory(spec, result, homes, R.current().label(kind).lower())
                 if zn:
                     result["notes"] = list(result.get("notes") or []) + [n for n in zn if n not in (result.get("notes") or [])]
             except Exception as e:
@@ -2253,23 +2408,22 @@ class Hub:
             return None
 
     def _add_territories(self, spec, result):
-        """a map by safety-site site / safety council carries the territories' outlines (public data: the
-        listing body points, region polygons, outlines traced from the pack). The page draws them like ZIP
-        areas."""
-        if self.safety is None or result.get("chart_type") != "map" or result.get("empty"):
+        """A map by community or district carries the territories' outlines (public data: the layers' own points and
+        polygons, and outlines traced from the region pack). The page draws them like ZIP areas."""
+        if self.areas is None or result.get("chart_type") != "map" or result.get("empty"):
             return
         kind = spec.get("split")
-        fc = self.safety.shapes(kind)
+        fc = self.areas.shapes(kind)
         if not fc.get("features"):
             result.setdefault("notes", []).append(
-                "The safety areas haven't been read yet; the hub reads them "
-                f"{P.when_text(self.cfg)} (on the hub computer now: zorderz_hub safety update). Shown as bars meanwhile.")
+                "The named areas haven't been read yet; the hub reads them "
+                f"{P.when_text(self.cfg)} (on the hub computer now: zorderz_hub areas update). Shown as bars meanwhile.")
             result["chart_type"] = "grouped_bar"
             return
         have = {ft["properties"]["z"] for ft in fc["features"]}
         result["zips"] = {g: g for g in result.get("groups") or [] if g in have}
         result["shapes"] = fc
-        result["area_word"] = "safety site" if kind == "safety_site" else "safety council"
+        result["area_word"] = R.current().label(kind).lower()
 
     def _add_tax_areas(self, spec, result):
         """a map by sales tax area carries the areas' outlines (the state tax agency's public boundaries), drawn
@@ -2283,7 +2437,7 @@ class Hub:
                 f"{P.when_text(self.cfg)} (on the hub computer now: zorderz_hub places update). Shown as bars meanwhile.")
             result["chart_type"] = "grouped_bar"
             return
-        from .safety import simplify
+        from .areas import simplify
         feats = [{"type": "Feature", "properties": {"z": compute.tax_label(a["name"], a["rate"]), "n": ""},
                   "geometry": {"type": "Polygon", "coordinates": simplify(a["rings"], 0.0004)}} for a in areas]
         have = {ft["properties"]["z"] for ft in feats}
@@ -2416,10 +2570,7 @@ class Hub:
             counts = store.save_measured(self.cfg["store"], product, body.get("counts"), received)
         except store.StoreError:
             raise OpError("bad_request") from None
-        # the website's set used to REPLACE the measured counts in memory,
-        # dropping the ones the import reads from measurement notes and invoice unit lists (a product's
-        # units fell until the next restart). Load again: the import's counts, then the
-        # website's on top, exactly as at start-up.
+        # load again, exactly as at start-up: the import's own counts, then the website's on top
         self.reload()
         with self.data_lock:
             data = self.data
@@ -2433,7 +2584,7 @@ class Hub:
         whole set each time). A malformed payload is refused whole."""
         received = _today(body)
         try:
-            if body.get("source_names") is not None:   # Nutshell source numbers → names
+            if body.get("source_names") is not None:   # the CRM's source numbers → names
                 store.save_source_names(self.cfg["store"], body.get("source_names"), received)
             if body.get("batch") is not None:            # a big set comes in parts
                 sources = store.stage_sources(self.cfg["store"], body.get("batch"), body.get("part"),
@@ -2459,11 +2610,9 @@ class Hub:
         return {"stored": len(sources), "matched": matched}
 
     def op_put_invoices(self, body, audit):
-        """the website's hourly invoice feed (new or changed FreshBooks
-        invoices with their lines), in parts of one batch. Folded into the feed once
-        the last part is in; in "live" mode the feed is then written beside the
-        customer list as an export the importer reads (see feed.py). A malformed
-        part is refused whole. Nothing is read back."""
+        """The website's hourly invoice feed (new or changed invoices with their lines), in parts of one batch. Folded
+        into the feed once the last part is in; in "live" mode the feed is then written beside the exports, as one the
+        importer reads (feed.py). A malformed part is refused whole. Nothing is read back."""
         if body.get("heartbeat") is not None and not body.get("invoices") and body.get("batch") is None:
             # the website's hourly job checking in, invoices or not
             try:
@@ -2508,6 +2657,5 @@ class Hub:
             "unplaced": data.unplaced.head(50).fillna("").to_dict("records"),
             "watcher_error": getattr(self.watcher, "last_error", "") if self.watcher else "",
             "measured_counts": {p: len(c) for p, c in (data.measured or {}).items()},
-            "measured_import": m.get("measured"),
             "live_feed": feed_mod.status(self.cfg["store"]),     
         }

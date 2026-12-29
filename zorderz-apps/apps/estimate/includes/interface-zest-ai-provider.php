@@ -3,9 +3,8 @@
  * ZEST_AI_Provider — the estimate module's provider seam.
  *
  * The estimate flow talks to an AI gateway through this interface so the concrete
- * client (the theme's Poe gateway today; a direct API or a local model tomorrow) is
- * swappable without touching the engine. The shipped implementation wraps the theme's
- * ZDZ_Core_Poe connection — one registered provider, not a private key.
+ * client can be swapped without touching the engine: the platform's Ai router
+ * (ZEST_Router_Client) or the theme's chat gateway (ZEST_Poe_Client).
  *
  * @package Zorderz\Estimate
  */

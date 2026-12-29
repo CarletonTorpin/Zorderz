@@ -1,7 +1,7 @@
 <?php
 /**
- * The Ai layer's safety floors can only rise. These pin the three places 1.10.1 let a filter
- * (a tenant pack or another plugin) or a loose name match quietly lower them:
+ * The Ai layer's safety floors can only rise. Three places where a filter (a pack's or a plugin's) or a loose name
+ * match could lower one, and may not:
  *
  *   - Answer Authority thresholds: a filter may tighten, never loosen;
  *   - Rule Governance: a fragment may add trigger scope to a safety-floor rule, nothing else;

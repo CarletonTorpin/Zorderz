@@ -14,11 +14,8 @@
  *     cannot store its ref, and put() resolves the DB winner and throws Zdz_Flow_Ref_Conflict
  *     carrying that winner's id — the retreat a mint-lock relies on.
  *
- * Namespaces are APP-REGISTERED, never hardcoded here. An app declares its {system, entity} pairs
- * via the `zdz_work_item_ref_namespaces` filter; put() refuses an unregistered namespace fail-loud.
- * The substrate ships EMPTY — it registers no namespace and names no provider.
- *
- * Promotion path: move this file to `zorderz/inc/` unchanged.
+ * Namespaces are APP-REGISTERED. An app declares its {system, entity} pairs via the
+ * `zdz_work_item_ref_namespaces` filter; put() refuses an unregistered namespace fail-loud.
  *
  * @package Zorderz\Jobs\Flow
  */
@@ -263,7 +260,7 @@ if ( ! class_exists( 'Zdz_Flow_Refs' ) ) {
 		 * Reverse lookup: which work item owns (system, entity, external_id)?
 		 *
 		 * @return string|null work_item_id, or null. Deterministic (the UNIQUE index means at most
-		 *                     one row; ORDER BY is defensive against a pre-UNIQUE legacy duplicate).
+		 *                     one row).
 		 */
 		public static function get( string $system, string $entity, string $external_id ): ?string {
 			global $wpdb;

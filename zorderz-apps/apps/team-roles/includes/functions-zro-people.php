@@ -41,10 +41,29 @@ function zro_is_team_member( $uid ) {
 	return $u && (bool) array_intersect( (array) $u->roles, zro_team_roles() );
 }
 
-/** May this person open the app? The platform's app access; never the shared device. */
+/**
+ * Is this an account in Privacy View? When the check itself fails, yes: the account is never taken for a person.
+ *
+ * Opening Team Roles to such an account (ZRO_Privacy_View, off until an administrator turns it on) puts the app on its
+ * list, so the platform's "may use the app" says yes for it. This app's own doors (its REST routes, the chat's
+ * roles.who_can, the admin tier) must still say no: only its read-only card is for it.
+ */
+function zro_is_privacy_view( $uid ) {
+	$uid = (int) $uid;
+	if ( $uid <= 0 || ! class_exists( 'ZDZ_Privacy_View' ) || ! method_exists( 'ZDZ_Privacy_View', 'is_on' ) ) {
+		return false;
+	}
+	try {
+		return (bool) ZDZ_Privacy_View::is_on( $uid );
+	} catch ( \Throwable $e ) {
+		return true;
+	}
+}
+
+/** May this person use the app? The platform's app access; never the shared device, never an account in Privacy View. */
 function zro_user_can_use( $uid ) {
 	$uid = (int) $uid;
-	if ( $uid <= 0 || zro_is_kiosk( $uid ) ) {
+	if ( $uid <= 0 || zro_is_kiosk( $uid ) || zro_is_privacy_view( $uid ) ) {
 		return false;
 	}
 	if ( class_exists( 'ZDZ_Plugin_API' ) && method_exists( 'ZDZ_Plugin_API', 'user_can_access_app' ) ) {
@@ -53,10 +72,10 @@ function zro_user_can_use( $uid ) {
 	return zro_is_team_member( $uid );
 }
 
-/** The admin tier edits the grid and the list of abilities. */
+/** The admin tier edits the grid, the abilities and the vehicles. Never an account in Privacy View, whatever its role. */
 function zro_user_is_admin( $uid ) {
 	$uid = (int) $uid;
-	if ( $uid <= 0 || zro_is_kiosk( $uid ) ) {
+	if ( $uid <= 0 || zro_is_kiosk( $uid ) || zro_is_privacy_view( $uid ) ) {
 		return false;
 	}
 	if ( class_exists( 'ZDZ_Capabilities' ) && method_exists( 'ZDZ_Capabilities', 'tier_of' ) ) {
@@ -68,7 +87,7 @@ function zro_user_is_admin( $uid ) {
 /**
  * May $viewer see $target's row (notes and dates included)? Yourself; the admin tier, everyone;
  * a crew lead, their crew (ZDZ_Hierarchy::can_oversee, the platform's one oversight gate). The
- * shared device, never.
+ * shared device, never; an account in Privacy View, nobody's but its own, whatever its role.
  */
 function zro_can_view( $viewer, $target ) {
 	$viewer = (int) $viewer;
@@ -78,6 +97,9 @@ function zro_can_view( $viewer, $target ) {
 	}
 	if ( $viewer === $target ) {
 		return true;
+	}
+	if ( zro_is_privacy_view( $viewer ) ) {
+		return false;
 	}
 	if ( zro_user_is_admin( $viewer ) ) {
 		return true;
@@ -101,6 +123,9 @@ function zro_team( $flush = false ) {
 	$users = function_exists( 'get_users' )
 		? get_users( array( 'role__in' => zro_team_roles(), 'fields' => array( 'ID', 'display_name' ), 'orderby' => 'display_name', 'number' => 500 ) )
 		: array();
+	if ( function_exists( 'zdz_people_ready' ) ) {
+		zdz_people_ready( $users );
+	}
 	foreach ( (array) $users as $u ) {
 		$uid = (int) $u->ID;
 		if ( ! zro_is_team_member( $uid ) ) {
@@ -154,7 +179,8 @@ if ( ! function_exists( 'zdz_person_can' ) ) {
 	 * Can this person do this? The one question other apps ask.
 	 *
 	 * @param int    $user_id A WordPress user id.
-	 * @param string $key     An ability key, or a cell key "<item-id>__sell" | "__install" | "__repair".
+	 * @param string $key     An ability key, a cell key "<item-id>__sell" | "__install" | "__repair", or
+	 *                        "vehicle:<key>" (may this person take that company vehicle).
 	 * @param string $role    Optional: the role apart ("sell", "install", "repair"), with $key the item id.
 	 * @return array{can:bool, level:string, why:string} Always these three keys; can is true only for Can.
 	 */

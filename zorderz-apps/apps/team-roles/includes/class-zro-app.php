@@ -3,7 +3,9 @@
  * ZRO_App — the Team Roles dashboard app (implements the theme's Widget_App_Interface).
  *
  * A thin shell: the card's root and a loading state. Everything is drawn by assets/app.js from
- * the team-roles REST routes, which decide what each viewer may see. Never on the shared device.
+ * the team-roles REST routes, which decide what each viewer may see. Never on the shared device. An
+ * account in Privacy View gets the same shell over three requests of its own, once an administrator
+ * opened Team Roles to it (ZRO_Privacy_View::may_open()).
  * Required only from inside after_setup_theme.
  *
  * @package Zorderz\TeamRoles
@@ -24,11 +26,11 @@ if ( ! class_exists( 'ZRO_App' ) ) {
 				'icon'        => 'users',
 				'cat'         => 'team',
 				'cc'          => '#56B4E9', // the Team group's colour; the group decides what is drawn
-				'desc'        => __( 'What each person can and can\'t do: what they sell, install and repair, site conditions and tasks.', 'zorderz' ),
+				'desc'        => __( 'What each person can and can\'t do: what they sell, install and repair, site conditions, tasks and company vehicles.', 'zorderz' ),
 				'roles'       => zro_team_roles(), // never the shared device
 				'bridge_type' => 'inline_widget',
 				'admin_url'   => admin_url( 'admin.php?page=zro-settings' ),
-				'classes'     => array( 'ZRO_App', 'ZRO_REST', 'ZRO_Roles', 'ZRO_Abilities', 'ZRO_DB' ),
+				'classes'     => array( 'ZRO_App', 'ZRO_REST', 'ZRO_Roles', 'ZRO_Abilities', 'ZRO_Vehicles', 'ZRO_DB' ),
 			);
 		}
 
@@ -37,7 +39,7 @@ if ( ! class_exists( 'ZRO_App' ) ) {
 		}
 
 		public function render_dashboard_widget( int $user_id ): ?string {
-			if ( ! zro_user_can_use( $user_id ) ) {
+			if ( zro_is_privacy_view( $user_id ) ? ! ZRO_Privacy_View::may_open( $user_id ) : ! zro_user_can_use( $user_id ) ) {
 				return null;
 			}
 			zro_enqueue_app( $user_id );

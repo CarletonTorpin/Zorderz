@@ -1,11 +1,8 @@
 /**
- * Zorderz Media EXIF — Details panel styles.
+ * Zorderz photo details panel.
  *
- * Cohesive with the Zorderz design system: reuses the same --sys-* tokens
- * the rest of the app uses (with sensible fallbacks so the panel still looks
- * right if dropped somewhere the tokens aren't defined). Restrained on purpose
- * — this is an embedded detail panel, not a hero. Collapsed by default; the
- * body only renders once expanded.
+ * Drawn with the theme's --sys-* tokens, each with a fallback for a page where they are not defined. It sits inside other
+ * screens, so it is kept quiet: collapsed at first, its body drawn only once it is opened.
  */
 
 .zdz-exif {
@@ -77,7 +74,7 @@
 	background: var(--sys-surface, #FFFFFF);
 }
 .zdz-exif-loc-line { display: flex; align-items: flex-start; gap: 8px; }
-.zdz-exif-loc-pin { color: var(--sys-brand, #0EA5E9); flex: none; margin-top: 2px; }
+.zdz-exif-loc-pin { color: var(--sys-brand, #5150D6); flex: none; margin-top: 2px; }
 .zdz-exif-loc-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .zdz-exif-loc-text strong { font-weight: 600; font-size: 14px; }
 .zdz-exif-loc-coords { font-size: 12px; color: var(--sys-text-ter, #94A3B8); font-variant-numeric: tabular-nums; }
@@ -105,7 +102,7 @@
 	align-self: flex-start;
 	font-size: 13px;
 	font-weight: 600;
-	color: var(--sys-brand, #0EA5E9);
+	color: var(--sys-brand, #5150D6);
 	text-decoration: none;
 }
 .zdz-exif-maps:hover { text-decoration: underline; }
@@ -192,7 +189,7 @@
 	display: inline-block;
 	width: 14px; height: 14px;
 	border: 2px solid var(--sys-border, #E2E8F0);
-	border-top-color: var(--sys-brand, #0EA5E9);
+	border-top-color: var(--sys-brand, #5150D6);
 	border-radius: 50%;
 	animation: zdz-exif-spin 0.6s linear infinite;
 	flex: none;

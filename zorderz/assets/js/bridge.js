@@ -1,40 +1,18 @@
 'use strict';
 
 /**
- * Bridge v3.2 — Full-Screen App Viewport
+ * Bridge — opens an app from anywhere on the page: Bridge.loadApp(appId, { prompt }).
  *
- * Replaces the old bottom-sheet pattern with an immersive full-screen
- * page transition. When a user opens an app, the viewport slides up
- * to cover the entire screen, the bottom nav hides, and a compact
- * app header provides a back button.
+ *   redirect       a new tab.
+ *   inline_widget  first the cancelable `zdz_app_launch` event (detail { appId, app, container, selector, options }): a
+ *                  tool that opens a surface of its own (Camera, Sketch) takes it with preventDefault(). Otherwise the
+ *                  app's card becomes its own page (THE FOCUS VIEW below), with Back and Pin to Home in its header. For
+ *                  a person who turned that off in Settings (zdzData.focusView), the dashboard scrolls to the card.
+ *   iframe,        a full-screen page over the dashboard with a header and Back.
+ *   ajax_html
  *
- * v3.1: Added `options.prompt` support — KPI cards can deep-link into
- *       apps (e.g. Sales Analytics) with a pre-filled prompt.
- *       The prompt is passed to iframe apps via a `zdz_prompt` URL param
- *       and stored in sessionStorage as a fallback for apps that read it.
- *
- * v3.2: Inline-widget launch intent. Before the legacy scroll-into-view,
- *       the Bridge dispatches a cancelable `zdz_app_launch` event. Tool-style
- *       widgets (Camera, Sketch) listen for it and open their own focused
- *       surface immediately (calling preventDefault()), so the icon tap goes
- *       straight to capture/creation instead of scrolling the dashboard.
- *       Apps that don't handle it keep the original scroll behavior.
- *       v3.2 ALSO revives inline <script> tags inside #app-body for
- *       `ajax_html` apps (innerHTML drops scripts), mirroring the
- *       .dash-widget-body revival in app.js — this is what lets a
- *       self-bootstrapping ajax_html app (the Media library) ship inline JS.
- *
- * build-patched-8: zdz_app_launch detail enriched to the documented
- *       contract — fires for every inline_widget app uniformly (no app-id
- *       allow-list, so Prep is covered), { cancelable:true,
- *       bubbles:true }, detail = { appId, app, container, selector, options }.
- *       Purely additive; honors preventDefault; legacy scroll-into-view
- *       unchanged. (Camera/Sketch behavior preserved.)
- *
- * the focus view. An inline widget opens as its own page: its card is fixed
- *       over the screen where it stands (focusWidget / _unfocus; nothing is moved), with Back and Pin to Home in
- *       its header, `zdz_app_focus` / `zdz_app_blur`, and [data-zdz-fill]. Contract: FOCUS-VIEW-CONTRACT-v1.md. Off for anyone who turns it off
- *       in Settings (zdzData.focusView === false), and then everything above behaves as before.
+ * `prompt` lets a number tile or a link open an app with a question filled in: a `zdz_prompt` URL param for an iframe
+ * app, and sessionStorage for an app that reads it there. The contract for apps is KIT-OF-PARTS-v1.md, "Focus view".
  */
 const Bridge = {
   currentApp: null,
@@ -58,22 +36,10 @@ const Bridge = {
       return;
     }
 
-    // ---- Inline widgets: let the app claim the launch, else scroll ----
+    // ---- Inline widgets: the app may take the launch, else its page, else a scroll ----
     if (app.bridge_type === 'inline_widget') {
-      // v3.2: Give the plugin a chance to open its own focused surface
-      // (e.g. Camera opens the native camera, Sketch opens its fullscreen
-      // canvas) so the icon tap goes straight to the tool — one tap to
-      // create, no dashboard scroll. If a plugin handles it and calls
-      // preventDefault(), we stop here. Otherwise we fall back to the legacy
-      // scroll-into-view, so genuine dashboard widgets behave exactly as before.
-      //
-      // the event fires for EVERY inline_widget app
-      // uniformly (keyed only on bridge_type — no app-id allow-list), so
-      // Prep receives it identically to Camera/Sketch. The detail
-      // payload carries the registered app record (`app`) and a resolved
-      // `container` (plus a `selector` fallback) so a plugin listener can find
-      // its widget without re-deriving it. Adding these keys is purely additive
-      // — existing listeners that only read detail.appId are unaffected.
+      // The event is fired for EVERY inline widget the same way, with its registered record (`app`) and its card
+      // (`container`, and a `selector` for one not on the page yet), so a listener need not look for them.
       var launchContainer = document.querySelector('.dash-widget-container[data-app-id="' + appId + '"]');
       // a parked card is made visible (still far above the page) for the launch, so a plugin that opens
       // its own overlay from its card (Camera, Dot Plot) or focuses a field in its handler sees a live card.
@@ -102,7 +68,7 @@ const Bridge = {
           bubbles: true
         });
       } catch (e) {
-        // Legacy CustomEvent construction fallback (canBubble, cancelable, detail).
+        // a browser without the CustomEvent constructor
         launchEvt = document.createEvent('CustomEvent');
         launchEvt.initCustomEvent('zdz_app_launch', true, true, launchDetail);
       }
@@ -122,43 +88,21 @@ const Bridge = {
       }
       if (wasParked && launchContainer && !launchContainer.dataset.zdzLive) launchContainer.classList.remove('zdz-parked-live');
 
-      // the app opens as its own page. The card the plugin
-      // already rendered on the dashboard becomes that page where it stands (fixed over the screen; not moved,
-      // not re-rendered), so its scripts, frames and state carry on, and Back makes it a card again. A widget
-      // that lives anywhere other than the dashboard's widget zone (the Analytics app keeps its own in the chat view)
-      // keeps the old behavior below.
+      // The app opens as its own page: its card, already drawn on the dashboard, becomes the page where it stands (fixed
+      // over the screen; not moved, not drawn again), so its scripts, frames and state carry on, and Back makes it a
+      // card again. A widget that lives outside the dashboard's widget zone (the Analytics app keeps its own in the
+      // chat view) is scrolled to instead.
       if (this.focusOn() && this.focusWidget(appId, app)) return;
 
-      // an app page that is open closes first, or the dashboard would scroll behind it (the Analytics app keeps
-      // its widget in the chat view, so opening it from inside another app came here).
+      // An app page that is open closes first, or the dashboard would scroll behind it.
       if (this.currentApp) this.closeApp();
 
-      // Legacy default: switch to the dashboard and scroll the widget in.
+      // Go to the dashboard and scroll to the card.
       if (typeof switchView === 'function') switchView('sv-dash');
 
-      // BLACK-SCREEN-UNTIL-SCROLL FIX.
-      //
-      // Symptom: tapping an app icon showed a totally black screen until the
-      // user manually scrolled, then the widget appeared. TWO compounding
-      // causes, both fixed:
-      //
-      //  (1) The view fade. `.sub-view.active{animation:viewFadeIn}` plays an
-      //      opacity 0→1 fade every time `.active` is added. Re-entering the
-      //      dashboard restarted that fade from opacity:0 → the whole view went
-      //      black for a frame. switchView() now skips the class churn on a
-      //      same-view re-entry, and we additionally do an INSTANT (not smooth)
-      //      scroll so we never park mid-fade on an unpainted region.
-      //
-      //  (2) Smooth scroll getting dropped. A programmatic behavior:'smooth'
-      //      scroll on #sv-dash is unreliable (overscroll-behavior + sticky
-      //      chrome re-measure), so the landing was missed and the user sat in
-      //      empty space (which paints as the near-black page bg in dark mode)
-      //      until a real scroll forced a repaint. We now scroll INSTANTLY and
-      //      VERIFY arrival across a few frames, so the widget is on screen and
-      //      painted before control returns.
-      //
-      // The target is rect-based (offsetParent-independent — the
-      // offsetTop math was wrong once widget containers became positioned).
+      // The jump is INSTANT and then checked over a few frames: a smooth scroll on #sv-dash can be dropped halfway
+      // (overscroll-behavior, the bars measuring themselves again), which would leave the person in empty space. The
+      // target is worked out from rectangles, so a positioned card is measured right.
       var ZDZ_launchToken = (Bridge._launchToken = (Bridge._launchToken || 0) + 1);
       var ZDZ_landAttempts = 0;
       var ZDZ_doLaunchScroll = function () {
@@ -168,10 +112,8 @@ const Bridge = {
           || widget.closest('.sub-view')
           || document.querySelector('.sub-view.active');
 
-        // If the widget hasn't laid out yet (height ~0) or the scroller isn't
-        // measurable, wait a frame and retry (up to ~10 frames). This is what
-        // makes the landing reliable on a fresh render instead of measuring a
-        // collapsed element and computing target≈0.
+        // If the card hasn't laid out yet (height ~0) or the scroller isn't measurable, wait a frame and try again
+        // (up to 10 frames), so a collapsed card is never the target.
         var notReady = !scroller
           || scroller.clientHeight < 2
           || widget.getBoundingClientRect().height < 2;
@@ -182,17 +124,10 @@ const Bridge = {
         }
 
         if (scroller && scroller.scrollHeight > scroller.clientHeight + 4) {
-          // Launch clip: computeTarget now
-          // re-reads the chrome height on EVERY call and RESERVES the sticky
-          // app bar's height even while it is still hidden. The bar is
-          // position:fixed + translated/opacity-0 (NOT display:none), so it has
-          // a real, measurable height right now; it reveals a frame or two after
-          // we land (once the dock scrolls off) and — before this fix — then
-          // overlapped and clipped the widget's first control. Reserving
-          // its measured height up front lands the widget already clear of where
-          // the bar will appear, and because the reserve equals the bar's
-          // eventual height the target does not change across the reveal (no
-          // re-scroll, no oscillation near the reveal threshold).
+          // The bars' height is read again on EVERY call, and the sticky app bar's is counted even while it is hidden
+          // (it is position:fixed and translated away, NOT display:none, so it has a real height): it comes in a frame
+          // or two after the jump, and would otherwise cover the card's first control. Because it is counted from the
+          // start, the target does not change when it appears.
           var stickyEl = document.getElementById('dash-sticky');
           var computeTarget = function () {
             var rootCS = getComputedStyle(document.documentElement);
@@ -206,10 +141,10 @@ const Bridge = {
             // puts the widget top at the scroller top; subtract chrome + 8px gap.
             return Math.max(0, scroller.scrollTop + (wRect.top - sRect.top) - chrome - 8);
           };
-          // INSTANT landing (no 'smooth' — that's what got dropped before).
+          // at once, not smooth
           scroller.scrollTop = computeTarget();
-          // re-anchor on the tapped widget now (app.js initDashScrollAnchor),
-          // so any widget above it that grows from here on is absorbed before paint.
+          // The card is now the anchor (app.js initDashScrollAnchor): a widget above it that grows from here on moves
+          // nothing.
           if (typeof window.zdzDashAnchorRepick === 'function') window.zdzDashAnchorRepick();
           // Re-verify over the next few frames in case layout shifted (fonts,
           // images, the fade completing) and nudge again if we drifted.
@@ -220,16 +155,9 @@ const Bridge = {
           };
           requestAnimationFrame(function () { verify(3); });
 
-          // - PIN THE TARGET AGAINST LATE ASYNC GROWTH (iPad CLS fix).
-          // iPad Safari has NO CSS scroll-anchoring, so a heavier widget ABOVE
-          // the target (e.g. Commission's live-FreshBooks card) that finishes
-          // loading a few hundred ms after we land GROWS and shoves the target
-          // down out of view -- a different widget then appears to "slide over"
-          // the one you tapped. The 3-frame verify above ends long before that
-          // async content arrives. Keep the target pinned while the page height
-          // is still changing (stop 500ms after it settles; 4s hard cap), and
-          // CANCEL the instant the user scrolls/taps so we never fight a real
-          // scroll. A newer tap invalidates this pin via the launch token.
+          // Without scroll anchoring (a browser with no ResizeObserver), a card above that finishes loading would push
+          // this one out of view. So it is held in place while the page's height still changes: until 500 ms after it
+          // settles, 4 s at most, and only until the person scrolls or taps. A newer launch ends this one (the token).
           var ZDZ_pinDone = false;
           var ZDZ_pinDeadline = Date.now() + 4000;
           var ZDZ_lastH = -1, ZDZ_stableSince = 0;
@@ -259,8 +187,8 @@ const Bridge = {
         } else {
           widget.scrollIntoView({ block: 'start' });
         }
-        // Highlight pulse (unchanged).
-        var hc = app.cc || '#3B82F6';
+        // a brief outline in the app's color
+        var hc = app.cc || '#5150D6';
         widget.style.boxShadow = 'inset 0 0 0 2px ' + hc + ', 0 0 12px ' + hc + '33';
         widget.style.borderRadius = '12px';
         setTimeout(function () { widget.style.boxShadow = ''; }, 1500);
@@ -279,7 +207,7 @@ const Bridge = {
 
     if (!viewport || !body) return;
 
-    // a widget in focus goes home first, so this page never takes it with it.
+    // A widget that is open as a page becomes a card again first.
     const wasOpen = !!this.currentApp;
     this._unfocus();
     this.currentApp = app;
@@ -292,10 +220,8 @@ const Bridge = {
     }
     if (titleEl) titleEl.textContent = app.nm;
 
-    // tag the viewport + body with the active app id so the theme can
-    // apply per-app CSS in the full-screen surface (e.g. let Knowledge Base use
-    // the full horizontal width; guarantee Commission-calculator text contrast).
-    // Cleared again in close(). Purely additive — no behavior depends on it.
+    // The app's id on the viewport and its body, for per-app CSS on this full-screen page (Knowledge uses the whole
+    // width). Taken off again when it closes.
     viewport.setAttribute('data-app-id', appId);
     body.setAttribute('data-app-id', appId);
 
@@ -313,7 +239,7 @@ const Bridge = {
     viewport.setAttribute('aria-hidden', 'false');
     if (typeof refreshIcons === 'function') refreshIcons();
 
-    // ---- Store prompt for cross-frame access (v3.1) ----
+    // ---- Store prompt for cross-frame access ----
     if (opts.prompt) {
       try { sessionStorage.setItem('zdz_kpi_prompt', opts.prompt); } catch(e) {}
     } else {
@@ -336,24 +262,13 @@ const Bridge = {
       body.innerHTML = '';
       body.appendChild(iframe);
     } else if (app.bridge_type === 'ajax_html') {
-      fetch(`${zdzData.apiUrl}load-app`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': zdzData.nonce },
-        body: JSON.stringify({ app_id: appId })
-      })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) {
-          body.innerHTML = data.data.html;
-          // v3.2: Revive inline <script> tags in #app-body for ajax_html apps.
-          // innerHTML injection silently discards <script> elements (browser
-          // security), so an ajax_html app that self-bootstraps its CSS/JS
-          // inline (e.g. the Media library) would never run. Re-create each
-          // dead script as a live element. Mirrors the .dash-widget-body
-          // revival in app.js, including copying ALL attributes (type, async,
-          // defer, crossorigin, nonce, data-*) so module/deferred scripts work.
-          // No XSS vector — the HTML is server-rendered under WordPress auth,
-          // the same trust boundary as the inline-widget path.
+      // The page is put in place by one function, whether it was asked for or came with the app list.
+      const showPage = (html) => {
+          body.innerHTML = html;
+          // innerHTML drops <script> elements, so an app that carries its own CSS and JS (the Media library) would never
+          // start: each one is made again as a live element with ALL its attributes (type, async, defer, crossorigin,
+          // nonce, data-*), as app.js does for the cards. No XSS vector: the HTML is drawn by the server for a
+          // signed-in person, like the cards.
           try {
             body.querySelectorAll('script').forEach(dead => {
               const live = document.createElement('script');
@@ -363,6 +278,23 @@ const Bridge = {
             });
           } catch (e) { /* never let script revival break the app load */ }
           if (typeof refreshIcons === 'function') refreshIcons();
+      };
+      // An account in Privacy View may not ask the server for an app's page (its gate refuses the request), so for it the
+      // server sends the page with the app list (page_html), and that is painted here with no request at all. Everyone
+      // else's app list has no page_html, and asks.
+      if (typeof app.page_html === 'string' && app.page_html !== '') {
+        showPage(app.page_html);
+        return;
+      }
+      fetch(`${zdzData.apiUrl}load-app`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': zdzData.nonce },
+        body: JSON.stringify({ app_id: appId })
+      })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          showPage(data.data.html);
         } else {
           body.innerHTML = `<div class="app-error">Failed to load: ${data.data?.message || 'Unknown error'}</div>`;
         }
@@ -393,8 +325,7 @@ const Bridge = {
         viewport.setAttribute('aria-hidden', 'true');
         viewport.removeAttribute('data-app-id'); // clear per-app theming tag
       }
-      // Clean up DOM after close animation finishes, only if nothing opened since — an app opened within
-      // these 380 ms used to be wiped by this timer.
+      // Empty the page after the closing animation, only if nothing opened since.
       setTimeout(() => {
         if (body && !(Bridge.currentApp && !Bridge._focused)) {
           body.innerHTML = '';
@@ -429,11 +360,11 @@ const Bridge = {
   /* ---------------------------------------------------------------------------------------------------------
    * THE FOCUS VIEW.
    *
-   * Less scrolling, more like pages: tapping an app opens it as its own page with a Back arrow; home is the ask bar, the launcher and Today. FOCUS-VIEW-CONTRACT-v1.md has the plugin contract.
+   * Less scrolling, more like pages: tapping an app opens it as its own page with a Back arrow; home is the ask bar, the launcher and Today. KIT-OF-PARTS-v1.md, "Focus view", is the contract for apps.
    *
    * The widget's card BECOMES the page where it stands: it is not moved. Moving a node reloads every iframe it
-   * holds (an open email, a messenger frame), resets inner scroll positions and drops what was typed in a frame
-   *, so the card stays in the dashboard's widget zone and, while open, is fixed over the whole
+   * holds (an open email, a messenger frame), resets inner scroll positions and drops what was typed in a frame, so
+   * the card stays in the dashboard's widget zone and, while open, is fixed over the whole
    * screen (.zdz-focused). Its own header becomes the page header: the theme adds a Back arrow and Pin to Home to
    * it; "Ask chat about this" and anything else a plugin put there stay. Its body is the one scroll.
    *   - document events `zdz_app_focus` / `zdz_app_blur` ({appId, container, host}) and one window `resize`;
@@ -452,10 +383,18 @@ const Bridge = {
     return !(v === false || v === 0 || v === '' || v === '0' || v === 'false');
   },
 
-  /** One history entry per open page: replace it when one page follows another, else push. */
+  /**
+   * One history entry per open page: replace it when one page follows another, else push. Each opening has its own number
+   * (_entry): after a reload the entry of the same app is still there, and Back that lands on it must close the app opened
+   * since. Such an entry, left by the page as it was before the reload, is taken over.
+   */
   _history(stateObj, replace) {
+    const load = this._load = this._load || Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    stateObj.zdzEntry = this._entry = load + '-' + (this._opened = (this._opened || 0) + 1);
+    const st = history.state;
+    const left = st && st.zdzApp && String(st.zdzEntry || '').indexOf(load + '-') !== 0;
     try {
-      if (replace && history.state && history.state.zdzApp) { history.replaceState(stateObj, ''); }
+      if ((replace || left) && st && st.zdzApp) { history.replaceState(stateObj, ''); }
       else { history.pushState(stateObj, ''); }
     } catch (e) { /* history is a convenience; the page still opens */ }
   },
@@ -555,11 +494,9 @@ const Bridge = {
   /**
    * A page's body is its one scroll, and nothing an app writes on the card can take that away (an app that sets
    * the card's overflow inline could otherwise leave its page unable to scroll).
-   * Every widget starts while it is parked on home, and some set the card's or its body's overflow inline with
-   * !important there (Commission's Sales ledger un-clips them so its column header can pin on the dashboard). An
-   * inline !important beats this theme's own !important, so the page opened with overflow:visible and could not
-   * scroll. While the page is open, those inline overflow values are put aside (and any the app writes later), and
-   * when it closes they go back exactly as the app left them, so the dashboard card behaves as before.
+   * An inline !important (Commission's Sales ledger un-clips its card so its column header can pin on the dashboard)
+   * beats this theme's own !important. So while the page is open, those inline overflow values are put aside (and any
+   * the app writes later), and when it closes they go back exactly as the app left them.
    */
   _SCROLL_PROPS: ['overflow', 'overflow-x', 'overflow-y'],
   _holdScroll(f) {
@@ -676,9 +613,8 @@ const Bridge = {
     // What the content needs, measured with each fill element at its own height and the body at its content's
     // height (offsetHeight, so a transition's scale is not counted). Both sides include the body's padding,
     // which holds the bottom safe area, so the fill never runs under the home indicator.
-    // the content's height is read from the body's children (their offsets, so a transition's scale is not
-    // counted), plus the body's padding. (Letting the body grow to its content and reading its height comes back
-    // capped at the screen, which would leave a few pixels of scroll.)
+    // The content's height is read from the body's children (their offsets), plus the body's padding: the body's own
+    // height is capped at the screen.
     const cs = getComputedStyle(body);
     let top = Infinity, bottom = -Infinity;
     Array.prototype.forEach.call(body.children, k => {
@@ -735,13 +671,12 @@ const Bridge = {
   },
 
   /**
-   * open a SAME-SITE document page in a layer ABOVE
-   * whatever is on screen (the dashboard or an open app), with its own Back.
+   * Open a SAME-SITE document page in a layer ABOVE whatever is on screen (the dashboard or an open app), with its own
+   * Back.
    *
-   * Why a layer, not the app viewport: the viewport replaces the open app (Back would land on the dashboard, not
-   * the list you came from), and opening the page in the browser would, on an iPhone Home Screen app, open Safari,
-   * where the app's sign-in does not exist. A same-site page loaded in a frame here runs
-   * with the app's own session, so a Vault document simply opens.
+   * Why a layer, not the app viewport: the viewport replaces the open app (Back would land on the dashboard, not the
+   * list the person came from), and the browser would, for an app on an iPhone's Home Screen, be Safari, where the
+   * app's sign-in does not exist. A same-site page in a frame here runs with the app's own session, so it simply opens.
    *
    * Back: the layer pushes one history entry; the phone's back gesture, the
    * header arrow and Escape all close the layer only (app.js's popstate handler

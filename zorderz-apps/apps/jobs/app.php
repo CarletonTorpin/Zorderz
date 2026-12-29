@@ -8,7 +8,7 @@
  *   photo-gated completion, with a recorded single-party attestation path for a solo
  *   operator. Consumes the theme's crew-lead hierarchy (ZDZ_Hierarchy), party roster
  *   (ZDZ_Party), media store (ZDZ_User_Media) and geocoder (ZDZ_Media_Geocoder).
- * Version:     1.20.1
+ * Version:     1.23.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -19,18 +19,18 @@
  * It registers with the theme through the `zdz_register_apps` filter on
  * after_setup_theme and declines cleanly when the theme is absent.
  *
- * CORE-SERVICE BINDINGS (services that do not exist yet are bound via a documented
- * filter with a graceful fallback — no competing taxonomy is invented):
- *   - Item Engine : `zdz_default_job_component` (default job kind, fallback 'other'),
- *                   `zdz_job_components` (kind list), `zdz_job_classify_component`,
+ * CORE-SERVICE BINDINGS
+ *   - Item Engine : the business's catalog names the kinds of job, through
+ *                   `zdz_default_job_component` (the default kind, else 'other'),
+ *                   `zdz_job_components` (the list), `zdz_job_classify_component` and
  *                   `zdz_job_detect_brand`.
- *   - Flow        : states stay in-app for now; every disposition is fired on
- *                   `zdz_flow_disposition`. The 60-day auto-close is a configurable
- *                   rule (`zdz_job_close_max_days`, default 60).
- *   - Service Area: `zdz_job_location_verified` (proximity/geofence gate), with a
- *                   graceful fallback to the accuracy gate; the theme geocoder
- *                   reverse-geocodes the finish fix for provenance.
- *   - Party       : worker roster + code resolution via ZDZ_Party (never a local roster).
+ *   - Flow        : every disposition is fired on `zdz_flow_disposition`.
+ *   - On site     : `zdz_job_location_verified` decides whether a finish was at the
+ *                   address; without it the phone's stated accuracy does. The theme
+ *                   geocoder names the place.
+ *   - Party       : worker roster + code resolution via ZDZ_Party.
+ *   - Rules       : how long a finished job waits for its sign-off, how many finish photos
+ *                   it needs and the like are settings (ZJOB_Rules).
  *
  * PUBLISHED FOR OTHER APPS (behind class_exists, so a missing jobs app degrades, never errors):
  *   ZJOB_Install_Date  for_leads, for_estimate_numbers, for_lead, for_project, pick, paper_line, is_scheduled,
@@ -55,9 +55,10 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZJOB_VERSION', '1.20.1' );
+define( 'ZJOB_VERSION', '1.23.0' );
 define( 'ZJOB_FILE', __FILE__ );
 define( 'ZJOB_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZJOB_URL', plugin_dir_url( __FILE__ ) );
@@ -83,11 +84,7 @@ function zjob_asset_ver( $rel ) {
 }
 
 /**
- * The default job component/kind.
- *
- * Item Engine binding: the Item Engine's first kind is supplied via the
- * `zdz_default_job_component` filter. Until the Item Engine exists, the graceful
- * fallback is the neutral 'other' — NO product name is hardcoded.
+ * The default kind of job: the catalog's first kind (`zdz_default_job_component`), else 'other'.
  */
 function zjob_default_component(): string {
 	$c = sanitize_key( (string) apply_filters( 'zdz_default_job_component', 'other' ) );
@@ -95,10 +92,7 @@ function zjob_default_component(): string {
 }
 
 /**
- * The job component/kind list (key => label).
- *
- * Item Engine binding: the kinds come from `zdz_job_components`. The neutral fallback
- * carries only generic work-types (service / other) — NO product name is hardcoded.
+ * The kinds of job (key => label): the catalog's (`zdz_job_components`), else service and other.
  *
  * @return array<string,string>
  */
@@ -137,68 +131,90 @@ function zjob_component_label( $key ): string {
 // ── Load the classes that carry no theme-interface dependency ──────
 // The dashboard-app class (class-zjob-app.php) implements the theme interface, so it
 // is required later, inside after_setup_theme, once the theme has defined it.
-require_once ZJOB_DIR . 'includes/class-zjob-db.php';
-require_once ZJOB_DIR . 'includes/class-zjob-jobs.php';
-require_once ZJOB_DIR . 'includes/class-zjob-nutshell.php';
-require_once ZJOB_DIR . 'includes/class-zjob-crm.php';
-require_once ZJOB_DIR . 'includes/class-zjob-notify.php';
-require_once ZJOB_DIR . 'includes/class-zjob-scheduler.php';
-require_once ZJOB_DIR . 'includes/class-zjob-user-log.php';
-require_once ZJOB_DIR . 'includes/class-zjob-photos.php';
-require_once ZJOB_DIR . 'includes/class-zjob-ajax.php';
-require_once ZJOB_DIR . 'includes/class-zjob-chat-bridge.php';
-require_once ZJOB_DIR . 'includes/class-zjob-admin.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-db.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-jobs.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-nutshell.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-crm.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-notify.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-scheduler.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-user-log.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-photos.php' );
+// Who sets a job's time, and who asks for another one.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-set-time.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-ajax.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-chat-bridge.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-admin.php' );
 // The published faces other apps use, the vault consumer and the notices.
-require_once ZJOB_DIR . 'includes/class-zjob-handoff.php';
-require_once ZJOB_DIR . 'includes/class-zjob-sealed.php';
-require_once ZJOB_DIR . 'includes/class-zjob-accept-notice.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-handoff.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-sealed.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-accept-notice.php' );
 
-// The Flow substrate (app-local but Flow-shaped; promotable to a Core class-zdz-flow.php).
-require_once ZJOB_DIR . 'includes/flow/class-zdz-ulid.php';
-require_once ZJOB_DIR . 'includes/flow/class-zdz-flow-db.php';
-require_once ZJOB_DIR . 'includes/flow/class-zdz-flow-refs.php';
-require_once ZJOB_DIR . 'includes/flow/class-zdz-flow.php';
+// Test Projects of a Privacy View account, and who they are for: every list and gate below asks it.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-pv-test.php' );
+ZJOB_Project_PV_Test::init();
+
+// The Flow substrate: work items, their log and their references.
+zdz_app_file( ZJOB_DIR . 'includes/flow/class-zdz-ulid.php' );
+zdz_app_file( ZJOB_DIR . 'includes/flow/class-zdz-flow-db.php' );
+zdz_app_file( ZJOB_DIR . 'includes/flow/class-zdz-flow-refs.php' );
+zdz_app_file( ZJOB_DIR . 'includes/flow/class-zdz-flow.php' );
 // The job history substrate (events, notes, scope; self-booting schema).
-require_once ZJOB_DIR . 'includes/class-zjob-scope.php';
-require_once ZJOB_DIR . 'includes/class-zjob-events.php';
-require_once ZJOB_DIR . 'includes/class-zjob-notes.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-scope.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-events.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-notes.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-job-history.php' );
+// What a job hears before its visit (the shop is done, the customer said yes, the stage in the CRM), and the opened job.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-job-stage.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-lead-source.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-job-sheet.php' );
+ZJOB_Job_Stage::init();
+ZJOB_Lead_Source::init();
+ZJOB_Job_Sheet::init();
 
 // Projects (the estimate-shaped container over the Flow substrate; app-local).
 // init() only registers filters/subscribers (guarded); it seeds nothing and is safe to
 // call at load, before after_setup_theme, so the flow definition/namespaces/derive-state
 // filters and the audit-seam subscriber are in place before any request touches Flow.
-require_once ZJOB_DIR . 'includes/class-zjob-project-signal.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-visibility.php';
-require_once ZJOB_DIR . 'includes/class-zjob-tile-grant.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-resolver.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-sweep.php';
-require_once ZJOB_DIR . 'includes/class-zjob-geo-backfill.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-signal.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-visibility.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-tile-grant.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-resolver.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-sweep.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-geo-backfill.php' );
 // Kinds of project (the business's own list) and the people on a project, by step.
-require_once ZJOB_DIR . 'includes/class-zjob-project-types.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-people.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-types.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-people.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-installer-suggest.php' );
 if ( class_exists( 'ZJOB_Project_People' ) ) {
 	ZJOB_Project_People::init();
 }
 // What a Project points at; material orders and their go sign; supplier invoices; logged repairs; the Projects hub.
-require_once ZJOB_DIR . 'includes/class-zjob-project-refs.php';
-require_once ZJOB_DIR . 'includes/class-zjob-order-gate.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-orders.php';
-require_once ZJOB_DIR . 'includes/class-zjob-order-paper.php';
-require_once ZJOB_DIR . 'includes/class-zjob-pack.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-refs.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-order-gate.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-orders.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-order-paper.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-pack.php' );
 add_filter( 'zdz_identity_pack_consumers', array( 'ZJOB_Pack', 'register' ) );
-require_once ZJOB_DIR . 'includes/class-zjob-supplier-invoices.php';
-require_once ZJOB_DIR . 'includes/class-zjob-materials-desk.php';
-require_once ZJOB_DIR . 'includes/class-zjob-repair-log.php';
-require_once ZJOB_DIR . 'includes/class-zjob-privacy-view.php';
-require_once ZJOB_DIR . 'includes/class-zjob-projects-ajax.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-supplier-invoices.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-materials-desk.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-repair-log.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-privacy-view.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-projects-ajax.php' );
+// Where a quote stands with its customer (asked of Estimates).
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-follow.php' );
 // My next (each person's open steps) and the home tiles' counts read from it.
-require_once ZJOB_DIR . 'includes/class-zjob-my-next.php';
-require_once ZJOB_DIR . 'includes/class-zjob-my-counts.php';
-require_once ZJOB_DIR . 'includes/class-zjob-installed-counts.php';
-require_once ZJOB_DIR . 'includes/class-zjob-upcoming.php';
-require_once ZJOB_DIR . 'includes/class-zjob-project-homes.php';
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-my-next.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-next.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-my-counts.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-installed-counts.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-upcoming.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-homes.php' );
+// The parts of an opened Project and of its card, each with a class and a script of its own.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-parts.php' );
+ZJOB_Privacy_View::boot();
 ZJOB_Sealed::boot();
+ZJOB_Set_Time::boot();
 ZJOB_Accept_Notice::init();
 ZJOB_Order_Gate::init();
 ZJOB_Project_Orders::init();
@@ -208,15 +224,50 @@ ZJOB_Materials_Desk::init();
 ZJOB_Repair_Log::init();
 ZJOB_Projects_Ajax::init();
 ZJOB_My_Next::init();
+ZJOB_Admin_People::init();
 ZJOB_My_Counts::init();
 ZJOB_Installed_Counts::init();
 ZJOB_Upcoming::init();
 ZJOB_Project_Homes::init();
 // The install-date resolver (the published boundary Prep and the Scheduler read), the appointment
-// link and the scheduling context handed to the Scheduler.
-require_once ZJOB_DIR . 'includes/class-zjob-install-date.php';
-require_once ZJOB_DIR . 'includes/class-zjob-appointment-link.php';
-require_once ZJOB_DIR . 'includes/class-zjob-schedule-context.php';
+// links, the visits behind them and the scheduling context handed to the Scheduler.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-install-date.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-appointment-link.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-visits.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-paperwork.php' ); // the day of the work, read out of the estimates and invoices kept here
+ZJOB_Paperwork::init();
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-schedule-context.php' );
+// What the Schedule's week board and booking sheet ask about Projects.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-board.php' );
+ZJOB_Board::init();
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-dotplot-source.php' );   // what Dot Plot may show of jobs
+// Photos on jobs and Projects: whose they are, which house each is of, who may see it; notes; the point a map link
+// opens on; the houses worked at.
+foreach ( array( 'project-locate', 'project-mine', 'photo-relevance', 'project-photos', 'project-media', 'media', 'photo-match', 'parcels', 'photo-places', 'installs', 'map-point', 'notes-anchor', 'marketing-photos' ) as $zjob_file ) {
+	zdz_app_file( ZJOB_DIR . 'includes/class-zjob-' . $zjob_file . '.php' );
+}
+unset( $zjob_file );
+ZJOB_Project_Locate::init();
+ZJOB_Project_Photos::init();
+ZJOB_Project_Media::init();
+ZJOB_Media::init();
+ZJOB_Parcels::init();
+ZJOB_Photo_Places::init();
+ZJOB_Installs::init();
+ZJOB_Notes_Anchor::init();
+ZJOB_Marketing_Photos::init();
+// The Marketing side of Projects, and who gets the small Marketing card on the home screen.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-marketing.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-marketing-rules.php' );
+ZJOB_Marketing::init();
+ZJOB_Marketing_Rules::init();
+// Homes where finished work could carry a yard sign, for the app that places the signs.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-sign-homes.php' );
+ZJOB_Sign_Homes::init();
+// "Service finished?", asked once after Done in the camera.
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-ask-finished.php' );
+ZJOB_Project_Parts::boot();
+ZJOB_Ask_Finished::init();
 if ( class_exists( 'Zjob_Project' ) && method_exists( 'Zjob_Project', 'init' ) ) {
 	Zjob_Project::init();
 }
@@ -240,6 +291,8 @@ function zjob_activate() {
 		ZJOB_Project_People::install();
 	}
 	zjob_install_project_tables();
+	zjob_install_photo_tables();
+	ZJOB_Project_PV_Test::install();
 	if ( class_exists( 'ZJOB_User_Log' ) && method_exists( 'ZJOB_User_Log', 'install' ) ) {
 		ZJOB_User_Log::install();
 	}
@@ -255,11 +308,24 @@ function zjob_activate() {
 	update_option( 'zjob_db_version', ZJOB_DB::DB_VERSION );
 }
 
-/** The tables of material orders, supplier invoices and logged repairs (dbDelta: safe to run again). */
+/** The tables of material orders, supplier invoices, logged repairs, people's marks, where each Project stands, Projects kept apart from their home, and what happened to their invoices (dbDelta: safe to run again). */
 function zjob_install_project_tables() {
 	ZJOB_Project_Orders::install();
 	ZJOB_Supplier_Invoices::install();
 	ZJOB_Repair_Log::install();
+	ZJOB_Project_Marks::install();
+	ZJOB_Part_Stage::install();
+	ZJOB_Part_Homes::install();
+	ZJOB_Billing_History::install();
+}
+
+/** The tables of photos on jobs and Projects, of where Projects are and of property lots (dbDelta: safe to run again). */
+function zjob_install_photo_tables() {
+	ZJOB_Project_Locate::install();
+	ZJOB_Project_Media::install();
+	ZJOB_Media::install();
+	ZJOB_Parcels::install();
+	ZJOB_Photo_Places::install();
 }
 
 /** Deactivation — clear our scheduled events (data is preserved; tables are NOT dropped). */
@@ -267,6 +333,11 @@ function zjob_deactivate() {
 	wp_clear_scheduled_hook( 'zjob_heartbeat' );
 	wp_clear_scheduled_hook( 'zjob_close_sweep' );
 	wp_clear_scheduled_hook( 'zjob_project_sweep' );
+	wp_unschedule_hook( ZJOB_Job_Stage::HOOK );
+	wp_clear_scheduled_hook( ZJOB_Project_Locate::HOOK );
+	wp_clear_scheduled_hook( ZJOB_Photo_Places::HOOK );
+	wp_clear_scheduled_hook( ZJOB_Billing_History::HOOK );
+	wp_unschedule_hook( ZJOB_Ask_Finished::HOOK );
 }
 
 /**
@@ -289,6 +360,21 @@ function zjob_grant_tile_to_user( $user_id ) {
 	ZJOB_Tile_Grant::grant( (int) $user_id );
 }
 
+add_action( 'zdz_person_apps_set', 'zjob_grant_tile_to_user' ); // a new account, or a new role
+
+/** For WordPress's "Delete Users" page (ZDZ_Leaving_Person): the jobs still open on this person. */
+add_filter( 'zdz_person_open_work', function ( $lines, $user_id = 0 ) {
+	global $wpdb;
+	if ( class_exists( 'ZJOB_DB' ) ) {
+		$n = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . ZJOB_DB::table() . " WHERE assigned_user_id = %d AND status IN ('open','in_progress','pending_close')", (int) $user_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the table's name is ours
+		if ( $n > 0 ) {
+			/* translators: %d: how many */
+			$lines[] = sprintf( _n( '%d open job', '%d open jobs', $n, 'zorderz' ), $n );
+		}
+	}
+	return $lines;
+}, 10, 2 );
+
 add_action( 'wp_login', function ( $user_login, $user ) {
 	if ( $user instanceof WP_User ) {
 		zjob_grant_tile_to_user( $user->ID );
@@ -306,8 +392,17 @@ add_action( 'admin_menu', function () {
 add_action( 'plugins_loaded', function () {
 	// Self-heal the schema on any file-overwrite / fresh copy that skipped activation.
 	ZJOB_DB::maybe_upgrade();
-	if ( ! ZJOB_Project_Orders::ready() || ! ZJOB_Supplier_Invoices::ready() || ! ZJOB_Repair_Log::ready() ) {
+	if ( ! ZJOB_Project_Orders::up_to_date() || ! ZJOB_Supplier_Invoices::ready() || ! ZJOB_Repair_Log::current() || ! ZJOB_Part_Homes::ready() || ! ZJOB_Project_Marks::ready() || ! ZJOB_Part_Stage::ready() || ! ZJOB_Billing_History::ready() ) {
 		zjob_install_project_tables();
+	}
+	if ( ! ZJOB_Project_Locate::ready() || ! ZJOB_Project_Media::ready() || ! ZJOB_Media::ready() || ! ZJOB_Parcels::ready() || ! ZJOB_Photo_Places::ready() ) {
+		zjob_install_photo_tables();
+	}
+	if ( ! ZJOB_Project_PV_Test::ready() ) {
+		ZJOB_Project_PV_Test::install();
+	}
+	if ( ! ZJOB_Project_People::ready() ) {
+		ZJOB_Project_People::install();
 	}
 	if ( class_exists( 'ZJOB_User_Log' ) && method_exists( 'ZJOB_User_Log', 'maybe_install' ) ) {
 		ZJOB_User_Log::maybe_install();
@@ -328,18 +423,24 @@ add_action( 'plugins_loaded', function () {
 	// Admin requests only; hooks admin_menu/admin_init so it must register before those fire.
 	if ( is_admin() && class_exists( 'ZJOB_Admin' ) ) {
 		new ZJOB_Admin();
-		require_once ZJOB_DIR . 'includes/class-zjob-order-forms-admin.php';
+		zdz_app_file( ZJOB_DIR . 'includes/class-zjob-order-forms-admin.php' );
 		ZJOB_Order_Forms_Admin::init();
+		zdz_app_file( ZJOB_DIR . 'includes/class-zjob-parcels-admin.php' );
+		ZJOB_Parcels_Admin::init();
+		zdz_app_file( ZJOB_DIR . 'includes/class-zjob-practice.php' );
+		ZJOB_Practice::init();
 	}
 
-	// Publish the jobs.handoff capability to the orchestrator registry so the chat
-	// verb is discoverable like the other bridges. Until the central resolver exists
-	// this just adds a row nobody reads.
+	// Publish the chat's verbs to the registry: handing a part of a job to somebody, and where a Project stands.
 	add_filter( 'zdz_register_capabilities', function ( $caps ) {
 		if ( class_exists( 'ZJOB_Chat_Bridge' ) ) {
 			$caps['jobs.handoff'] = array(
 				'callable'   => array( 'ZJOB_Chat_Bridge', 'handoff_from_chat' ),
 				'descriptor' => ZJOB_Chat_Bridge::get_capability_descriptor(),
+			);
+			$caps['jobs.project_lookup'] = array(
+				'callable'   => array( 'ZJOB_Chat_Bridge', 'project_lookup' ),
+				'descriptor' => ZJOB_Chat_Bridge::project_lookup_descriptor(),
 			);
 		}
 		return $caps;
@@ -381,7 +482,7 @@ add_action( 'wp_enqueue_scripts', function () {
 	$uid      = get_current_user_id();
 	$is_kiosk = class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $uid );
 	wp_localize_script( 'zjob-nav', 'zjobNav', array(
-		'canSeeJobs' => ! $is_kiosk,
+		'canSeeJobs' => ! $is_kiosk && ( ! ZJOB_Privacy_View::on() || ZJOB_Privacy_View::open() ),
 		'appId'      => ZJOB_APP_ID,
 		'label'      => __( 'Jobs', 'zorderz' ),   // the bottom bar's word, in the site's language
 	) );
@@ -389,8 +490,9 @@ add_action( 'wp_enqueue_scripts', function () {
 	wp_localize_script( 'zjob-nav', 'zjob', array(
 		'ajaxurl'    => admin_url( 'admin-ajax.php' ),
 		'nonce'      => wp_create_nonce( ZJOB_NONCE ),
-		'canHandoff' => class_exists( 'ZJOB_Jobs' ) ? ZJOB_Jobs::user_can_hand_off( $uid ) : false,
+		'canHandoff' => class_exists( 'ZJOB_Jobs' ) && ! ZJOB_Privacy_View::on() && ZJOB_Jobs::user_can_hand_off( $uid ),
 		'components' => function_exists( 'zjob_components' ) ? zjob_components() : array( 'other' => 'Other' ),
+		'bookkeeping' => ZJOB_AJAX::bookkeeping_lines(),
 	) );
 	wp_enqueue_style(
 		'zjob-estimate-bridge',
@@ -405,6 +507,7 @@ add_action( 'wp_enqueue_scripts', function () {
 		zjob_asset_ver( 'assets/js/estimate-bridge.js' ),
 		true
 	);
+	ZJOB_Ask_Finished::assets( $uid );
 }, 20 );
 
 // ── Dashboard app registration (theme interface — after_setup_theme) ──
@@ -414,14 +517,18 @@ add_action( 'after_setup_theme', function () {
 	if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 		return;
 	}
-	require_once ZJOB_DIR . 'includes/class-zjob-app.php';
-	require_once ZJOB_DIR . 'includes/class-zjob-projects-app.php';
+	zdz_app_file( ZJOB_DIR . 'includes/class-zjob-app.php' );
+	zdz_app_file( ZJOB_DIR . 'includes/class-zjob-projects-app.php' );
+	zdz_app_file( ZJOB_DIR . 'includes/class-zjob-marketing-card.php' );
 	add_filter( 'zdz_register_apps', function ( $apps ) {
 		if ( class_exists( 'ZJOB_App' ) ) {
 			$apps[ ZJOB_APP_ID ] = new ZJOB_App();
 		}
 		if ( class_exists( 'ZJOB_Projects_App' ) ) {
 			$apps[ ZJOB_Projects_App::APP_ID ] = new ZJOB_Projects_App();
+		}
+		if ( class_exists( 'ZJOB_Marketing_Card' ) ) {
+			$apps[ ZJOB_Marketing_Card::APP_ID ] = new ZJOB_Marketing_Card();
 		}
 		return $apps;
 	} );
@@ -472,6 +579,8 @@ add_filter( 'zdz_register_usage_actions', function ( $a ) {
 		'order_started' => __( 'Started a material order', 'zorderz' ),
 		'order_placed'  => __( 'Marked a material order ordered', 'zorderz' ),
 		'repair_logged' => __( 'Logged a repair', 'zorderz' ),
+		'project_marked_installed' => __( 'Marked a project\'s work finished', 'zorderz' ),
+		'project_closed_out'       => __( 'Closed out a project', 'zorderz' ),
 	) );
 	return $a;
 } );

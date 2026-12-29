@@ -9,7 +9,8 @@
  *                   tier's alone (visible is always 'admin'); it is left out of territories.zones and
  *                   territories.for_zip, so a staff asker learns nothing of it: asked for, a hidden zone and
  *                   a missing zone answer the same (an empty list). Only a no-go zone may also hold:
- *                     prefixes  three-digit ZIP prefixes: every ZIP that starts with one
+ *                     prefixes  three-digit ZIP prefixes: every ZIP that starts with one (elsewhere the list itself may
+ *                               hold how codes begin, ZTER_Area)
  *                     outside   true: every ZIP EXCEPT the ones listed (and the prefixes)
  *                     nozip     true: a job with no five-digit ZIP at all is in the zone too
  *
@@ -20,7 +21,7 @@
  * brings a colour of its own. No zone, ZIP or person is written in this file: zones are entered in the app
  * (or through the zones route by the admin tier).
  *
- * The install rules read the service zones (a rule's "only where we offer that work"); the stub rules don't:
+ * The won-job rules read the service zones (a rule's "only where we offer that work"); the stub rules don't:
  * a stub is sold wherever it comes from. contains() reads a zone; excluded() says whether a person is in a
  * no-go zone at a ZIP, and the rules drop that person from every pool, at both stages.
  *
@@ -40,10 +41,10 @@ class ZTER_Zones {
 	const MAX_PEOPLE = 10;
 	const VISIBLE   = array( 'staff', 'admin' );
 
-	/** Every zone, cleaned. */
 	/** The cleaned list once per stored value per request; the rules ask for it on every person. */
 	private static $memo = array( '', null );
 
+	/** Every zone, cleaned. */
 	public static function all() {
 		$o = get_option( self::OPTION, array() );
 		$ab = ZTER_Kinds::abilities();   // a zone is cleaned against Team Roles and the theme's tones: both in the key
@@ -109,7 +110,7 @@ class ZTER_Zones {
 	}
 
 	/**
-	 * is this ZIP in the zone? '' (no US ZIP) is in a zone only when it says so (`nozip`); a service or area zone
+	 * is this ZIP in the zone? '' (no ZIP) is in a zone only when it says so (`nozip`); a service or area zone
 	 * never holds it. Everywhere, the ZIP list, the prefixes, and `outside` (every ZIP except those).
 	 */
 	public static function contains( array $z, $zip ) {
@@ -120,7 +121,7 @@ class ZTER_Zones {
 		if ( ! empty( $z['everywhere'] ) ) {
 			return true;
 		}
-		$in = in_array( $zip, (array) ( $z['zips'] ?? array() ), true );
+		$in = ZTER_Area::in_list( $zip, (array) ( $z['zips'] ?? array() ) );
 		foreach ( (array) ( $z['prefixes'] ?? array() ) as $p ) {
 			$in = $in || 0 === strpos( $zip, (string) $p );
 		}
@@ -218,13 +219,13 @@ class ZTER_Zones {
 		$pre = array();
 		$raw = $every ? array() : self::zip_items( $r['zips'] ?? array() );
 		if ( $nogo ) {
-			// three digits are a prefix ("919": every ZIP starting 919), in the same box as the ZIPs
-			$items = is_array( $raw ) ? $raw : preg_split( '/[\s,;]+/', (string) $raw );
+			// three digits are a prefix ("100": every ZIP starting 100), in the same box as the ZIPs
+			$items = ZTER_Area::split( $raw );
 			$items = array_merge( (array) $items, is_array( $r['prefixes'] ?? null ) ? array_values( array_filter( $r['prefixes'], 'is_scalar' ) ) : array() );
 			$raw   = array();
 			foreach ( $items as $it ) {
 				$it = trim( (string) $it );
-				if ( preg_match( '/^\d{3}$/', $it ) ) {
+				if ( ZTER_Area::zip() && preg_match( '/^\d{3}$/', $it ) ) {
 					$pre[ $it ] = true;
 				} elseif ( '' !== $it ) {
 					$raw[] = $it;
@@ -235,20 +236,20 @@ class ZTER_Zones {
 		}
 		list( $ok, $bad ) = $every ? array( array(), array() ) : ZTER_DB::parse_zips( $raw );
 		if ( $bad ) {
-			return new WP_Error( 'zter_zone', sprintf( __( '%s: these are not %s: %s.', 'zorderz' ), $label, $nogo ? 'five-digit ZIP codes or three-digit ZIP prefixes' : 'five-digit ZIP codes', implode( ', ', array_slice( $bad, 0, 8 ) ) ) );
+			return new WP_Error( 'zter_zone', sprintf( __( '%s: these are not %s: %s.', 'zorderz' ), $label, ZTER_Area::words( $nogo ? 'five-digit ZIP codes or three-digit ZIP prefixes' : 'five-digit ZIP codes' ), implode( ', ', array_slice( $bad, 0, 8 ) ) ) );
 		}
 		if ( count( $ok ) + count( $pre ) > self::MAX_ZIPS ) {
-			return new WP_Error( 'zter_zone', sprintf( __( '%s: at most %d ZIP codes.', 'zorderz' ), $label, self::MAX_ZIPS ) );
+			return new WP_Error( 'zter_zone', sprintf( ZTER_Area::words( __( '%s: at most %d ZIP codes.', 'zorderz' ) ), $label, self::MAX_ZIPS ) );
 		}
 		if ( $nogo ) {
 			if ( $out_ && ! $ok && ! $pre ) {
-				return new WP_Error( 'zter_zone', sprintf( __( '%s: "every ZIP except these" needs the ZIP codes (or prefixes) that stay in.', 'zorderz' ), $label ) );
+				return new WP_Error( 'zter_zone', sprintf( ZTER_Area::words( __( '%s: "every ZIP except these" needs the ZIP codes (or prefixes) that stay in.', 'zorderz' ) ), $label ) );
 			}
 			if ( ! $ok && ! $pre && ! $nozip ) {
-				return new WP_Error( 'zter_zone', sprintf( __( '%s: give it ZIP codes or prefixes, or tick "a job with no ZIP".', 'zorderz' ), $label ) );
+				return new WP_Error( 'zter_zone', sprintf( ZTER_Area::words( __( '%s: give it ZIP codes or prefixes, or tick "a job with no ZIP".', 'zorderz' ) ), $label ) );
 			}
 		} elseif ( ! $every && ! $ok ) {
-			return new WP_Error( 'zter_zone', sprintf( __( '%s: give it ZIP codes, or mark it "everywhere".', 'zorderz' ), $label ) );
+			return new WP_Error( 'zter_zone', sprintf( ZTER_Area::words( __( '%s: give it ZIP codes, or mark it "everywhere".', 'zorderz' ) ), $label ) );
 		}
 		$people = array();
 		if ( $nogo ) {

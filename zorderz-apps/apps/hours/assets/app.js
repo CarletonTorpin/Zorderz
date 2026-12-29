@@ -41,9 +41,13 @@
 		if (!h) { return m + ' min'; }
 		return h + ' h' + (m ? ' ' + m + ' min' : '');
 	}
-	function t12(hm) {
+	/** What the business's Locale says (zdzData.l10n): the clock it reads, and whether the month or the day comes first. */
+	function l10n() { var x = (window.zdzData || {}).l10n; return x && typeof x === 'object' ? x : {}; }
+	/** '16:05' as the business reads a clock: '4:05 PM', or '16:05'. */
+	function clockText(hm) {
 		if (!hm) { return ''; }
 		var p = String(hm).split(':'), h = +p[0], m = p[1];
+		if (l10n().hour12 === false) { return (h < 10 ? '0' : '') + h + ':' + m; }
 		var ap = h >= 12 ? 'PM' : 'AM';
 		h = h % 12; if (h === 0) { h = 12; }
 		return h + ':' + m + ' ' + ap;
@@ -52,7 +56,8 @@
 	function isoOf(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 	function dayLabel(iso) {
 		var d = parseDate(iso);
-		return DAY_NAMES[d.getDay()] + ' ' + MONTHS[d.getMonth()] + ' ' + d.getDate();
+		var month = MONTHS[d.getMonth()], day = d.getDate(), dayFirst = l10n().dateOrder && l10n().dateOrder !== 'n';
+		return DAY_NAMES[d.getDay()] + ' ' + (dayFirst ? day + ' ' + month : month + ' ' + day);
 	}
 	function addDays(iso, n) { var d = parseDate(iso); d.setDate(d.getDate() + n); return isoOf(d); }
 	function mapsLink(p) {
@@ -274,7 +279,6 @@
 			S.data = r; S.team = null; S.loadedAt = Date.now();
 			if (viewingSelf()) { S.myRun = r.running; }
 			draw();
-			noteToday(r);
 		}).catch(function (e) {
 			if (seq !== S.seq) { return; }
 			body.innerHTML = '<p class="zhr-err">' + esc(e.message) + '</p><p><button type="button" class="zdz-btn zdz-btn--secondary" id="zhr-retry">Try again</button></p>';
@@ -300,7 +304,7 @@
 			// an earlier day's shift (or one past 16 hours) is answered before anything else; Clock in waits
 			var q = run.date === d.today ? 'Your clock has been running more than 16 hours.' : shiftOf(run.date) + ' is still open.';
 			html += '<div class="zhr-clock-row is-ask" role="group" aria-labelledby="zhr-ask-q"><div class="zhr-clock-text"><strong id="zhr-ask-q">' + (own ? esc(q) + ' When did you finish?' : esc(q)) + '</strong>'
-				+ '<span class="zhr-sub">' + (own ? 'You clocked in at ' : 'Clocked in at ') + t12(run.start) + (run.date !== d.today ? ' on ' + dayLabel(run.date) : '') + '. Hours never fills in a finish time: ' + (own ? 'you set it, or the office does.' : 'the person sets it, or the office does.') + '</span>'
+				+ '<span class="zhr-sub">' + (own ? 'You clocked in at ' : 'Clocked in at ') + clockText(run.start) + (run.date !== d.today ? ' on ' + dayLabel(run.date) : '') + '. Hours never fills in a finish time: ' + (own ? 'you set it, or the office does.' : 'the person sets it, or the office does.') + '</span>'
 				+ (run.running ? '' : '<span class="zhr-sub">Until then it counts no hours.</span>')
 				+ '</div></div>'
 				+ (own ? '<div class="zhr-clock-btns zhr-ask-btns">'
@@ -311,7 +315,7 @@
 		} else if (run) {
 			var walk = run.source === 'doorhangers';
 			html += '<div class="zhr-clock-row is-on"><div class="zhr-clock-text"><strong>' + (walk ? 'Door hanging' : 'On the clock') + '</strong>'
-				+ ' since ' + t12(run.start) + (run.date !== d.today ? ' (' + dayLabel(run.date) + ')' : '')
+				+ ' since ' + clockText(run.start) + (run.date !== d.today ? ' (' + dayLabel(run.date) + ')' : '')
 				+ ' · <span class="zhr-live" data-live="1">' + fmt(liveMin(run)) + '</span>'
 				+ (walk && own ? '<span class="zhr-sub">Started by your door-hanger walk; it stops when you finish the walk. Driving between blocks counts as work time.</span>' : '')
 				+ (own ? mealReminder(d, walk) : '')
@@ -324,9 +328,9 @@
 				+ '</div>';
 		} else if (own && d.on_meal) {
 			var minLen = mealMin();
-			html += '<div class="zhr-clock-row is-meal"><div class="zhr-clock-text"><strong>On meal break</strong> since ' + t12(String(d.on_meal.since).slice(11, 16))
+			html += '<div class="zhr-clock-row is-meal"><div class="zhr-clock-text"><strong>On meal break</strong> since ' + clockText(String(d.on_meal.since).slice(11, 16))
 				+ ' · <span data-live-meal="1">' + fmt(d.on_meal.minutes + Math.floor((Date.now() - S.loadedAt) / 60000)) + '</span>'
-				+ '<span class="zhr-sub">You are off the clock and off duty.' + (minLen ? ' A meal break here is at least ' + minLen + ' minutes' + (d.on_meal.minutes < minLen ? ', so back at ' + t12(addMin(String(d.on_meal.since).slice(11, 16), minLen)) + ' or later' : '') + '.' : '') + '</span>'
+				+ '<span class="zhr-sub">You are off the clock and off duty.' + (minLen ? ' A meal break here is at least ' + minLen + ' minutes' + (d.on_meal.minutes < minLen ? ', so back at ' + clockText(addMin(String(d.on_meal.since).slice(11, 16), minLen)) + ' or later' : '') + '.' : '') + '</span>'
 				+ '</div><button type="button" class="zdz-btn zdz-btn--primary" id="zhr-in"' + off + '>Clock back in</button></div>';
 		} else if (own) {
 			html += '<div class="zhr-clock-row"><div class="zhr-clock-text"><strong>Not on the clock</strong>'
@@ -338,11 +342,11 @@
 		// shifts the person left with the office, said plainly under the card
 		if (own && d.waiting && d.waiting.length) {
 			html += '<ul class="zhr-waiting">' + d.waiting.map(function (w) {
-				return '<li>' + esc(shiftOf(w.date)) + ' (from ' + t12(w.start) + ') is with the office: they will set when you finished. Until then it counts no hours.</li>';
+				return '<li>' + esc(shiftOf(w.date)) + ' (from ' + clockText(w.start) + ') is with the office: they will set when you finished. Until then it counts no hours.</li>';
 			}).join('') + '</ul>';
 		}
 		if (!workerView()) { // the admin's full view keeps its button; everyone else gets the composer below the card
-			html += '<div class="zhr-add-row"><button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--block" id="zhr-add">' + (self ? 'Add hours: say it, type it, or snap a photo' : 'Add hours for ' + esc(firstName(d.person.name))) + '</button></div>';
+			html += '<div class="zhr-add-row"><button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--block" id="zhr-add">' + (self ? (C.reader ? 'Add hours: say it, type it, or snap a photo' : 'Add hours') : 'Add hours for ' + esc(firstName(d.person.name))) + '</button></div>';
 		}
 		box.innerHTML = html;
 		var bi = box.querySelector('#zhr-in'), bo = box.querySelector('#zhr-out'), bm = box.querySelector('#zhr-meal');
@@ -411,7 +415,7 @@
 		var mine = !who;
 		var wrap = document.createElement('div');
 		wrap.className = 'zhr-finish';
-		wrap.innerHTML = '<p>' + (who ? esc(who) + ' clocked in at ' : 'You clocked in at ') + '<strong>' + t12(e.start) + '</strong>' + (e.date !== ((S.data && S.data.today) || C.today) ? ', ' + esc(dayLabel(e.date)) : ' today') + '.</p>'
+		wrap.innerHTML = '<p>' + (who ? esc(who) + ' clocked in at ' : 'You clocked in at ') + '<strong>' + clockText(e.start) + '</strong>' + (e.date !== ((S.data && S.data.today) || C.today) ? ', ' + esc(dayLabel(e.date)) : ' today') + '.</p>'
 			+ '<label class="zhr-lab" for="zhr-fin-t">' + (mine ? 'I finished at' : 'They finished at') + '</label>'
 			+ '<input type="time" id="zhr-fin-t" class="zhr-fin-t" required>'
 			+ '<p class="zhr-sub">' + (mine ? 'Hours never fills this in for you. The time you set is kept on the entry with your initials and when you set it.' : 'Kept on the entry as the office\'s correction, with your initials and when you set it. They see it.') + ' A time before the clock-in means the next morning (a night shift), up to 16 hours.</p>';
@@ -422,7 +426,7 @@
 				var t = wrap.querySelector('#zhr-fin-t').value;
 				if (!t) { sh.status('Type the time you finished.', 'error'); return Promise.resolve(false); }
 				return api('finish', { method: 'POST', body: { id: e.id, time: t } }).then(function () {
-					say('Saved: finished at ' + t12(t) + '.', 'success'); reloadSoon(); return true;
+					say('Saved: finished at ' + clockText(t) + '.', 'success'); reloadSoon(); return true;
 				}).catch(function (er) { sh.status(er.message, 'error'); return false; });
 			} }]
 		});
@@ -453,7 +457,7 @@
 		var list = (S.data && theirOwn() ? (S.data.open_shifts || []) : []).filter(function (o) { return all || (o.state !== 'parked' && +o.id !== run); });
 		if (!list.length) { return ''; }
 		return '<div class="zhr-openlist" role="note"><strong>No finish time yet</strong><ul>' + list.map(function (o) {
-			return '<li><span>' + esc(dayLabel(o.date)) + ', from ' + t12(o.start) + (o.state === 'parked' ? ': with the office' : '') + '</span>'
+			return '<li><span>' + esc(dayLabel(o.date)) + ', from ' + clockText(o.start) + (o.state === 'parked' ? ': with the office' : '') + '</span>'
 				+ (o.state === 'parked' || asThem() ? '' : ' <button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-finish="' + o.id + '">Set the time</button>') + '</li>';
 		}).join('') + '</ul></div>';
 	}
@@ -510,7 +514,7 @@
 		if (!x || !x.meals || !x.meals.progress || !x.meals.progress.meals) { return ''; }
 		var extra = Math.floor((Date.now() - S.loadedAt) / 60000);
 		var how = walk ? ' For it, finish the walk, then Clock in when you are back.' : ' Press Meal break when you start it.';
-		var at = function (left) { var t = new Date(Date.now() + left * 60000); return t12(String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0')); };
+		var at = function (left) { var t = new Date(Date.now() + left * 60000); return clockText(String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0')); };
 		var m = null;
 		x.meals.progress.meals.forEach(function (p) { if (!m && !p.done) { m = p; } });
 		if (!m) { return ''; }
@@ -637,8 +641,8 @@
 				+ e.history.map(function (h) {
 					var b = h.before || {};
 					var was = [];
-					if (b.start_at) { was.push('start ' + t12(String(b.start_at).slice(11, 16))); }
-					if (b.end_at !== undefined) { was.push('end ' + (b.end_at ? t12(String(b.end_at).slice(11, 16)) : 'running')); }
+					if (b.start_at) { was.push('start ' + clockText(String(b.start_at).slice(11, 16))); }
+					if (b.end_at !== undefined) { was.push('end ' + (b.end_at ? clockText(String(b.end_at).slice(11, 16)) : 'running')); }
 					if (b.minutes !== undefined && !b.start_at && b.end_at === undefined) { was.push(fmt(b.minutes)); }
 					if (b.note !== undefined) { was.push('note "' + esc(b.note) + '"'); }
 					return '<li>' + esc(h.at) + ' · ' + esc(h.by) + ' · ' + esc(WHY[h.why] || h.why) + (was.length ? ' · was ' + was.join(', ') : '') + '</li>';
@@ -648,14 +652,14 @@
 		}
 		// a shift with no finish shows that, counts nothing, and offers the way to set it
 		var open = !!e.unfinished;
-		var endWords = e.running ? 'now' : (open ? (e.unfinished === 'parked' ? 'with the office' : 'no finish yet') : t12(e.end) + (e.next_day ? ' (next day)' : ''));
-		var set = e.finish_set ? '<span class="zhr-set">Finish set by ' + esc(e.finish_set.by) + (e.finish_set.office ? ' (the office)' : '') + (e.finish_set.at ? ', ' + esc(dayLabel(String(e.finish_set.at).slice(0, 10))) + ' ' + t12(String(e.finish_set.at).slice(11, 16)) : '') + '</span>' : '';
+		var endWords = e.running ? 'now' : (open ? (e.unfinished === 'parked' ? 'with the office' : 'no finish yet') : clockText(e.end) + (e.next_day ? ' (next day)' : ''));
+		var set = e.finish_set ? '<span class="zhr-set">Finish set by ' + esc(e.finish_set.by) + (e.finish_set.office ? ' (the office)' : '') + (e.finish_set.at ? ', ' + esc(dayLabel(String(e.finish_set.at).slice(0, 10))) + ' ' + clockText(String(e.finish_set.at).slice(11, 16)) : '') + '</span>' : '';
 		var hints = full && e.hints ? hintsHtml(e.hints) : '';
 		var canFinish = open && e.can_edit && (full || e.unfinished !== 'parked');
 		var tools = !asThem() && (e.can_edit || canFinish);
 		return '<li class="zhr-entry' + (e.running ? ' is-running' : '') + (open ? ' is-open' : '') + '" data-id="' + e.id + '">'
-			+ '<div class="zhr-entry-main"><span class="zhr-span">' + t12(e.start) + ' – ' + endWords + '</span>'
-			+ '<span class="zhr-mins">' + (open ? '–' : fmt(liveMin(e))) + '</span></div>'
+			+ '<div class="zhr-entry-main"><span class="zhr-span">' + clockText(e.start) + ' to ' + endWords + '</span>'
+			+ '<span class="zhr-mins">' + (open ? '' : fmt(liveMin(e))) + '</span></div>'
 			+ (set || hints ? '<div class="zhr-entry-meta">' + set + hints + '</div>' : '')
 			+ '<div class="zhr-entry-meta"><span class="zhr-src">' + src + '</span>' + (full ? evidenceChip(e) : '') + flags
 			+ (places.length ? '<span class="zhr-places">' + places.join(' · ') + '</span>' : '') + '</div>'
@@ -671,7 +675,7 @@
 	/** The office's hints for a finish (what the app saw that day). Hints only: the office decides. */
 	function hintsHtml(h) {
 		var bits = [];
-		var t = function (v) { return v ? t12(String(v).slice(0, 5)) + (/\+1$/.test(v) ? ' (next day)' : '') : ''; };
+		var t = function (v) { return v ? clockText(String(v).slice(0, 5)) + (/\+1$/.test(v) ? ' (next day)' : '') : ''; };
 		if (h.last_app) { bits.push('last app use ' + t(h.last_app)); }
 		if (h.last_photo) { bits.push('last photo ' + t(h.last_photo)); }
 		if (h.last_job) { bits.push('last Jobs step ' + t(h.last_job)); }
@@ -689,7 +693,7 @@
 		d.days.forEach(function (x) { max = Math.max(max, x.worked + (x.running ? 30 : 0), x.standard || 0); });
 		max = Math.max(max, 60);
 		var html;
-		var range = '<p class="zhr-range">' + dayLabel(d.from) + (d.from !== d.to ? ' – ' + dayLabel(d.to) : '') + (d.edit_from && !asThem() ? ' · You can change your hours from ' + dayLabel(d.edit_from) + ' on; for older ones, ask an admin.' : '') + '</p>';
+		var range = '<p class="zhr-range">' + dayLabel(d.from) + (d.from !== d.to ? ' to ' + dayLabel(d.to) : '') + (d.edit_from && !asThem() ? ' · You can change your hours from ' + dayLabel(d.edit_from) + ' on; for older ones, ask an admin.' : '') + '</p>';
 		if (workerView()) {
 			// the person's total: what they worked, and nothing to measure it against
 			html = '<div class="zhr-total"><span class="zhr-total-n" data-live-total="1">' + fmt(t.worked + runningExtra()) + '</span>'
@@ -777,7 +781,7 @@
 			+ '<button type="button" class="zhr-day-head" data-date="' + x.date + '" aria-expanded="' + open + '">'
 			+ '<span class="zhr-day-name">' + (x.date === S.data.today ? 'Today' : dayLabel(x.date)) + '</span>'
 			+ '<span class="zhr-bar" aria-hidden="true"><span class="zhr-bar-fill" style="width:' + w + '%"></span>' + (std ? '<span class="zhr-bar-std" style="left:' + std + '%"></span>' : '') + '</span>'
-			+ '<span class="zhr-day-n">' + (x.raw || x.running ? fmt(x.worked + (x.running ? Math.floor((Date.now() - S.loadedAt) / 60000) : 0)) : (x.off_day ? '–' : '0')) + '</span>'
+			+ '<span class="zhr-day-n">' + (x.raw || x.running ? fmt(x.worked + (x.running ? Math.floor((Date.now() - S.loadedAt) / 60000) : 0)) : (x.off_day ? 'off' : '0')) + '</span>'
 			+ '<span class="zhr-tags">' + tags + '</span>'
 			+ '</button>'
 			+ '<div class="zhr-day-body" id="zhr-day-' + x.date + '"' + (open ? '' : ' hidden') + '>' + (open ? dayBody(x) : '') + '</div>'
@@ -789,12 +793,12 @@
 		var html = '';
 		html += x.entries.length ? '<ul class="zhr-entries">' + x.entries.map(entryHtml).join('') + '</ul>' : '<p class="zhr-sub">No hours logged.' + (x.off_day ? ' A day off.' : '') + '</p>';
 		if (!workerView() && S.data.has_standard) {
-			html += '<p class="zhr-sub">Standard: ' + (x.off_day ? 'day off' : t12(x.std_start) + ' – ' + t12(x.std_end) + ' (' + fmt(x.standard) + ' paid' + (C.mealRules ? ', with a meal break' : '') + ')') + '.</p>';
+			html += '<p class="zhr-sub">Standard: ' + (x.off_day ? 'day off' : clockText(x.std_start) + ' to ' + clockText(x.std_end) + ' (' + fmt(x.standard) + ' paid' + (C.mealRules ? ', with a meal break' : '') + ')') + '.</p>';
 		}
 		html += mealsHtml(x);
 		if (x.scheduled && x.scheduled.length) {
 			html += '<div class="zhr-sched"><strong>On the schedule</strong><ul>' + x.scheduled.map(function (s) {
-				return '<li>' + (s.all_day ? 'All day' : t12(s.start) + ' – ' + t12(s.end)) + ' · ' + esc(s.title) + '</li>';
+				return '<li>' + (s.all_day ? 'All day' : clockText(s.start) + ' to ' + clockText(s.end)) + ' · ' + esc(s.title) + '</li>';
 			}).join('') + '</ul></div>';
 		}
 		if (workerView()) {
@@ -811,7 +815,7 @@
 	function timelineHtml(tl) {
 		if (!tl || !tl.length) { return '<div class="zhr-tl"><strong>What the app saw</strong><p class="zhr-sub">Nothing recorded in the app on this day.</p></div>'; }
 		return '<details class="zhr-tl" open><summary><strong>What the app saw</strong> (' + tl.length + ')</summary><ol>' + tl.map(function (r) {
-			return '<li><span class="zhr-tl-t">' + t12(r.time) + (r.until ? ' – ' + t12(r.until) : '') + '</span> ' + esc(r.what) + (r.app && r.what.indexOf(r.app) === -1 ? ' ' + esc(r.app) : '') + (r.place ? ' · ' + mapsLink(r.place) : '') + '</li>';
+			return '<li><span class="zhr-tl-t">' + clockText(r.time) + (r.until ? ' to ' + clockText(r.until) : '') + '</span> ' + esc(r.what) + (r.app && r.what.indexOf(r.app) === -1 ? ' ' + esc(r.app) : '') + (r.place ? ' · ' + mapsLink(r.place) : '') + '</li>';
 		}).join('') + '</ol></details>';
 	}
 
@@ -895,23 +899,24 @@
 		// shifts waiting for a finish come first, whatever the period: the ones people asked about, then the rest
 		if (t.review && t.review.length) {
 			html += '<section class="zhr-review" aria-labelledby="zhr-review-h"><h3 id="zhr-review-h">Waiting for a finish time (' + t.review.length + ')</h3><ul>' + t.review.map(function (r) {
-				return '<li><div class="zhr-review-who">' + chip(r.person.id) + '<strong>' + esc(r.person.name) + '</strong> · ' + esc(dayLabel(r.date)) + ', clocked in ' + t12(r.start) + (r.source === 'doorhangers' ? ' (door-hanger walk)' : '') + '</div>'
-					+ '<div class="zhr-sub">' + (r.asked ? 'Asked the office' + (r.asked_at ? ' ' + esc(dayLabel(String(r.asked_at).slice(0, 10))) + ' ' + t12(String(r.asked_at).slice(11, 16)) : '') : 'Not answered yet') + '</div>'
+				return '<li><div class="zhr-review-who">' + chip(r.person.id) + '<strong>' + esc(r.person.name) + '</strong> · ' + esc(dayLabel(r.date)) + ', clocked in ' + clockText(r.start) + (r.source === 'doorhangers' ? ' (door-hanger walk)' : '') + '</div>'
+					+ '<div class="zhr-sub">' + (r.asked ? 'Asked the office' + (r.asked_at ? ' ' + esc(dayLabel(String(r.asked_at).slice(0, 10))) + ' ' + clockText(String(r.asked_at).slice(11, 16)) : '') : 'Not answered yet') + '</div>'
 					+ '<div>' + hintsHtml(r.hints || {}) + '</div>'
 					+ '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-review="' + r.id + '">Set the finish</button></li>';
 			}).join('') + '</ul></section>';
 		}
-		html += '<p class="zhr-range">' + esc(t.label) + ': ' + dayLabel(t.from) + (t.from !== t.to ? ' – ' + dayLabel(t.to) : '') + '</p>';
+		html += '<p class="zhr-range">' + esc(t.label) + ': ' + dayLabel(t.from) + (t.from !== t.to ? ' to ' + dayLabel(t.to) : '') + '</p>';
 		if (!t.people.length) { html += '<p class="zhr-sub">No one holds Hours yet. Give it to people in User Management, or turn on "Everyone on staff has Hours" in Settings.</p>'; }
 		html += '<ul class="zhr-team">' + t.people.map(function (p) {
 			var x = p.totals;
 			var diff = t.has_standard ? (x.over ? '<span class="zhr-over">+' + fmt(x.over) + '</span>' : (x.under ? '<span class="zhr-under">−' + fmt(x.under) + '</span>' : '')) + ' <span class="zhr-sub">of ' + fmt(x.standard_to_date) + '</span>' : '';
 			if (x.overtime) { diff += ' <span class="zhr-sub">' + fmt(x.overtime) + ' overtime</span>'; }
-			return '<li><button type="button" class="zhr-person" data-person="' + p.id + '">'
+			var tag = p.gone ? 'div' : 'button';
+			return '<li><' + tag + (p.gone ? ' class="zhr-person is-gone">' : ' type="button" class="zhr-person" data-person="' + p.id + '">')
 				+ '<span class="zhr-person-name">' + chip(p.id) + esc(p.name) + (p.running ? (p.running.open ? ' <span class="zhr-tag is-look">no finish time</span>' : ' <span class="zhr-tag is-on">' + (p.running.source === 'doorhangers' ? 'door hanging' : 'on the clock') + '</span>') : '') + (p.flags ? ' <span class="zhr-tag is-look">' + p.flags + ' to look at</span>' : '') + '</span>'
 				+ '<span class="zhr-person-n">' + fmt(x.worked) + '</span>'
 				+ '<span class="zhr-person-d">' + diff + '</span>'
-				+ '</button></li>';
+				+ '</' + tag + '></li>';
 		}).join('') + '</ul>';
 		body.innerHTML = html;
 		Array.prototype.forEach.call(body.querySelectorAll('[data-review]'), function (b) {
@@ -924,7 +929,14 @@
 		Array.prototype.forEach.call(body.querySelectorAll('[data-person]'), function (b) {
 			b.addEventListener('click', function () {
 				S.who = b.getAttribute('data-person');
-				var sel = root.querySelector('#zhr-who'); if (sel) { sel.value = S.who; }
+				var sel = root.querySelector('#zhr-who');
+				if (sel) {
+					sel.value = S.who;
+					if (sel.value !== S.who) { // worked in this period and holds Hours no more: not in the list
+						var o = document.createElement('option'), who = t.people.filter(function (p) { return String(p.id) === S.who; })[0];
+						o.value = S.who; o.textContent = who ? who.name : ''; sel.appendChild(o); sel.value = S.who;
+					}
+				}
 				S.open = {}; S.dayCache = {};
 				load();
 			});
@@ -954,7 +966,7 @@
 				}
 			}
 			var whose = p.person && (other || !mine) ? ' · <em>for ' + esc(p.person.name) + '</em>' : '';
-			var when = p.needs_start ? 'a length only' : t12(p.start) + ' – ' + t12(p.end) + (p.next_day ? ' (next day)' : '');
+			var when = p.needs_start ? 'a length only' : clockText(p.start) + ' to ' + clockText(p.end) + (p.next_day ? ' (next day)' : '');
 			return '<li class="' + (p.ok && !p.review ? '' : 'is-bad') + (p.review ? ' is-review' : '') + '"><label><input type="checkbox" data-i="' + i + '"' + (addable ? ' checked' : ' disabled') + '> '
 				+ '<span><strong>' + dayLabel(p.date) + '</strong> ' + when + (p.minutes ? ' · ' + fmt(p.minutes) : '')
 				+ (p.kind === 'finish' ? ' · <em>the finish of the shift clocked in for</em>' : '')
@@ -1026,7 +1038,7 @@
 
 	function sayAdded(r) {
 		if (r.skipped && r.skipped.length) {
-			say('Added ' + r.added + '. Not added: ' + r.skipped.map(function (s) { return (s.date ? dayLabel(s.date) + ' ' : '') + (s.start ? t12(s.start) + ' – ' : '') + t12(s.end) + ' (' + s.why + ')'; }).join('; '));
+			say('Added ' + r.added + '. Not added: ' + r.skipped.map(function (s) { return (s.date ? dayLabel(s.date) + ' ' : '') + (s.start ? clockText(s.start) + ' to ' : '') + clockText(s.end) + ' (' + s.why + ')'; }).join('; '));
 		} else {
 			say('Added ' + r.added + (r.added === 1 ? ' entry.' : ' entries.'), 'success');
 		}
@@ -1236,6 +1248,7 @@
 					for (var i = ev.resultIndex; i < ev.results.length; i++) {
 						if (ev.results[i].isFinal) { box.value = (box.value ? box.value.replace(/\s*$/, ' ') : '') + ev.results[i][0].transcript.trim(); }
 					}
+					box.dispatchEvent(new Event('input', { bubbles: true }));   // said is typed, for the sheet too: it asks before the words go
 					if (st.proposals) { resetProps(); }
 				};
 				rec.onend = function () { rec = null; mic.textContent = 'Speak'; };
@@ -1264,7 +1277,7 @@
 				var body = { date: q('#zhr-x-date').value, start: q('#zhr-x-start').value, end: q('#zhr-x-end').value, note: q('#zhr-x-note').value };
 				if (!self) { body.user = S.who; }
 				if (!body.date || !body.start || !body.end) { sh.status('Fill in the day, the start, and the end.', 'error'); return Promise.resolve(false); }
-				return api('entries', { method: 'POST', body: body }).then(function () { say('Added ' + t12(body.start) + ' – ' + t12(body.end) + '.', 'success'); reloadSoon(); return true; });
+				return api('entries', { method: 'POST', body: body }).then(function () { say('Added ' + clockText(body.start) + ' to ' + clockText(body.end) + '.', 'success'); reloadSoon(); return true; });
 			}
 			if (st.proposals) { return addFromSheet(sh); }
 			var req = { text: '' };
@@ -1350,7 +1363,7 @@
 			+ '<p class="zhr-sub">Every change is kept with who made it and what it was before.</p>';
 		var armed = false;
 		k.sheet({
-			title: e.running ? 'The running clock' : 'Change ' + dayLabel(e.date) + ', ' + t12(e.start) + ' – ' + t12(e.end),
+			title: e.running ? 'The running clock' : 'Change ' + dayLabel(e.date) + ', ' + clockText(e.start) + ' to ' + clockText(e.end),
 			body: wrap,
 			actions: [
 				{ label: 'Delete', kind: 'danger', onClick: function (sh) {
@@ -1406,6 +1419,7 @@
 						note_location: q('#zhr-s-note').checked,
 						everyone: q('#zhr-s-all').checked,
 						crew_leads: q('#zhr-s-crew').checked,
+						home_hours: q('#zhr-s-home').checked,
 						remind_at: q('#zhr-s-remind').value, // '' = no reminder
 						meals: { periods: periods, premium_minutes: parseInt(q('#zhr-s-prem').value, 10) || 0 },
 						overtime: { daily_after: mins(q('#zhr-s-otd').value), weekly_after: mins(q('#zhr-s-otw').value) },
@@ -1441,8 +1455,9 @@
 			wrap.innerHTML = '<h3 class="zhr-s-h">Standard hours</h3><p class="zhr-sub">For everyone. A day without a tick is a day off. With none set, Hours does not compare hours with a standard.</p>'
 				+ '<table class="zhr-stable"><thead><tr><th>Day</th><th>Start</th><th>End</th></tr></thead><tbody>' + rows + '</tbody></table>'
 				+ '<label class="zhr-lab">Weeks start on <select id="zhr-s-ws">' + [1, 2, 3, 4, 5, 6, 7].map(function (n) { return '<option value="' + n + '"' + (cur.week_start === n ? ' selected' : '') + '>' + names[n] + '</option>'; }).join('') + '</select></label>'
+				+ '<label class="zhr-check"><input type="checkbox" id="zhr-s-home"' + (cur.home_hours ? ' checked' : '') + '> Use these as the home screen\'s work hours, for everyone without hours of their own</label>'
 				+ '<h3 class="zhr-s-h">Pay period</h3>'
-				+ '<div class="zhr-grid"><label>Pay period <select id="zhr-s-pp">' + [['', 'None'], ['weekly', 'Weekly'], ['biweekly', 'Every two weeks'], ['semimonthly', 'Twice a month (1–15, 16–end)'], ['monthly', 'Monthly']].map(function (o) { return '<option value="' + o[0] + '"' + (pp.kind === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>'
+				+ '<div class="zhr-grid"><label>Pay period <select id="zhr-s-pp">' + [['', 'None'], ['weekly', 'Weekly'], ['biweekly', 'Every two weeks'], ['semimonthly', 'Twice a month (1 to 15, 16 to the end)'], ['monthly', 'Monthly']].map(function (o) { return '<option value="' + o[0] + '"' + (pp.kind === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>'
 				+ '<label>First day of any one two-week period <input type="date" id="zhr-s-ppa" value="' + esc(pp.anchor || '') + '"></label></div>'
 				+ '<h3 class="zhr-s-h">Meal breaks</h3>'
 				+ '<p class="zhr-sub">The business\'s rules, if it has any (they depend on where it works). Leave them empty for none. Meal breaks are never deducted: people clock out for them. A missed, late, or short one asks the person what happened.</p>'
@@ -1482,33 +1497,7 @@
 		}).catch(function () {});
 	}
 
-	/**
-	 * The home screen's "Hours Today" tile, when the theme draws it: this person's own hours today, and a tap opens
-	 * Hours. Does nothing when the tile is not on the page.
-	 */
-	var todayMin = null;
-	function fillTodayTile() {
-		if (todayMin === null) { return; }
-		Array.prototype.forEach.call(document.querySelectorAll('.stat-pill .stat-label'), function (l) {
-			if (String(l.textContent).trim() !== 'Hours Today') { return; }
-			var pill = l.closest('.stat-pill'), val = pill && pill.querySelector('.stat-val');
-			if (val) { val.textContent = fmt(todayMin + (S.myRun ? Math.floor((Date.now() - S.loadedAt) / 60000) : 0)); }
-			if (pill && !pill.getAttribute('data-zhr')) {
-				pill.setAttribute('data-zhr', '1');
-				pill.addEventListener('click', function (ev) {
-					if (window.Bridge && typeof window.Bridge.loadApp === 'function') { ev.preventDefault(); ev.stopImmediatePropagation(); window.Bridge.loadApp('hours'); }
-				}, true);
-			}
-		});
-	}
-	function noteToday(d) {
-		if (!d || !viewingSelf()) { return; }
-		d.days.forEach(function (x) { if (x.date === d.today) { todayMin = x.worked; } });
-		fillTodayTile();
-	}
-
 	function tick() {
-		fillTodayTile();
 		if (!root || !S.data) { return; }
 		Array.prototype.forEach.call(root.querySelectorAll('[data-live]'), function (n) { n.textContent = fmt(liveMin(S.data.running)); });
 		Array.prototype.forEach.call(root.querySelectorAll('[data-live-meal]'), function (n) { if (S.data.on_meal) { n.textContent = fmt(S.data.on_meal.minutes + Math.floor((Date.now() - S.loadedAt) / 60000)); } });
@@ -1551,6 +1540,6 @@
 	}
 
 	if (document.getElementById('zhr-app')) { start(); }
-	document.addEventListener('zdz_widgets_rendered', function () { start(); fillTodayTile(); });
+	document.addEventListener('zdz_widgets_rendered', start);
 	document.addEventListener('DOMContentLoaded', start);
 })();

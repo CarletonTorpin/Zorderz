@@ -32,6 +32,26 @@ class ZHR_Forgot {
 	public static function init() {
 		add_action( 'zdz_register_alert_types', array( __CLASS__, 'register_type' ) );
 		add_action( 'zhr_collect', array( __CLASS__, 'remind' ), 20 ); // the 15-minute cron, after the collector
+		add_filter( 'zdz_alert_role_category_grants', array( __CLASS__, 'grants' ) );
+	}
+
+	/**
+	 * A reminder time is the business's word that whoever is still clocked in is to be told: by default a role in the field
+	 * or on the floor gets no notice at all. While a time is set, every staff role gets the bell and push for CATEGORY, which
+	 * holds this notice and no other, and it is only ever sent to somebody whose own clock is running. What the business
+	 * granted a role for this category itself stays as it is, and the site's own switches and each person's choices stand
+	 * over this as over any notice.
+	 */
+	public static function grants( $grants ) {
+		$grants = is_array( $grants ) ? $grants : array();
+		if ( '' === (string) ( zhr_get_settings()['remind_at'] ?? '' ) ) {
+			return $grants;
+		}
+		foreach ( zhr_staff_roles() as $role ) {
+			$had             = $grants[ $role ] ?? array();
+			$grants[ $role ] = ( is_array( $had ) ? $had : array() ) + array( self::CATEGORY => array( 'in_app', 'push' ) );
+		}
+		return $grants;
 	}
 
 	/** The notice's type. The business decides which roles get it on which channel (the alert router's settings). */

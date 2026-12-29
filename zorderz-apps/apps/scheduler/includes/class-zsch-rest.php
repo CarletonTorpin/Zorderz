@@ -20,17 +20,22 @@
  *   GET    /team                               team roster (id, name, color)
  *   GET    /sync/status                        is Graph sync active?
  *   POST   /sync/now                           pull my Outlook events now
+ *   (/book…, /board… and /projects/search belong to ZSCH_Booking)
  *
- * v1.6.0 — Connected Calendars (all owner-scoped, kiosk can never reach them
+ * A TEST VISIT (ZSCH_PV_Test) is made, moved and cancelled from its Project's
+ * booking sheet: the event routes here refuse it, to everyone, before anything is
+ * read from the request.
+ *
+ * Connected Calendars (all owner-scoped, kiosk can never reach them
  * because every gate includes zsch_user_can_write; responses carry
  * Cache-Control: no-store):
  *   GET    /connections                        my connected accounts + feeds
  *   DELETE /connections/{id}                   disconnect an account
  *   GET    /connections/{id}/calendars         live calendar list (picker)
  *   POST   /connections/{id}/feeds             toggle a conflict calendar
- *   POST   /connections/sync                   pull my connected calendars now (v1.7.0)
+ *   POST   /connections/sync                   pull my connected calendars now
+ *   POST   /connections/writeback              which calendar takes copies of my appointments
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -40,7 +45,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZSCH_REST {
 
 	/**
-	 * G3 (v1.5.1) — best-effort per-user write-rate gate (fixed window,
+	 * Best-effort per-user write-rate gate (fixed window,
 	 * transient counter; fail-open on object-cache eviction). Blast-radius
 	 * control for runaway clients — not a lock.
 	 *
@@ -66,15 +71,14 @@ class ZSCH_REST {
 	 * Route base WITHIN the theme's single REST namespace.
 	 *
 	 * Every route lives under ZDZ_REST_NS (= 'zorderz/v1'), the one constant the
-	 * theme owns — the namespace literal is never typed here (the v1.0.1 404 was
-	 * four call sites hand-typing a stale namespace). Routes resolve as
+	 * theme owns. Routes resolve as
 	 * `zorderz/v1/scheduler/…` so they never collide with sibling apps.
 	 */
 	const ROUTE_BASE = '/scheduler';
 
 	/**
 	 * Full REST base URL the widget/connections JS prefixes onto route paths
-	 * (e.g. base_url() . '/events'). Empty when the theme (which defines
+	 * (e.g. base_url(). '/events'). Empty when the theme (which defines
 	 * ZDZ_REST_NS) is absent — callers degrade rather than build a bad URL.
 	 */
 	public static function base_url(): string {
@@ -85,7 +89,7 @@ class ZSCH_REST {
 	}
 
 	public static function register_routes() {
-		// Decline cleanly if the theme (owner of ZDZ_REST_NS) isn't present.
+		// Decline cleanly if the theme isn't present.
 		if ( ! defined( 'ZDZ_REST_NS' ) ) {
 			return;
 		}
@@ -118,7 +122,7 @@ class ZSCH_REST {
 			),
 		) );
 
-		// ── v1.9.0 Schedule-Job handoff (intake) ───────────────────────
+		// ── Schedule-Job handoff (intake) ───────────────────────
 		// A launch carries context, never authority: POST {ns, ref_id}; the server
 		// composes a prefill + free-slot suggestions and returns an OPAQUE token.
 		// The origin never travels back to the client.
@@ -149,7 +153,7 @@ class ZSCH_REST {
 			'permission_callback' => array( __CLASS__, 'can_write' ),
 		) );
 
-		// ── v1.9.0 Participants (real ZDZ_Party on an event) ───────────
+		// ── Participants (real ZDZ_Party on an event) ───────────
 		// GET current participants; POST {user_ids:[…]} to add (gated as an edit);
 		// DELETE a participant. Its own rate bucket on the write paths.
 		register_rest_route( ZDZ_REST_NS . self::ROUTE_BASE, '/events/(?P<id>\d+)/participants', array(
@@ -220,7 +224,7 @@ class ZSCH_REST {
 			'permission_callback' => array( __CLASS__, 'can_write' ),
 		) );
 
-		// ── v1.6.0 Connected Calendars ─────────────────────────────
+		// ── Connected Calendars ─────────────────────────────
 		register_rest_route( ZDZ_REST_NS . self::ROUTE_BASE, '/connections', array(
 			'methods'             => $read,
 			'callback'            => array( __CLASS__, 'list_connections' ),
@@ -245,10 +249,17 @@ class ZSCH_REST {
 			'permission_callback' => array( __CLASS__, 'can_connect' ),
 		) );
 
-		// v1.7.0 — pull MY connected calendars into the busy mirror now.
+		// pull MY connected calendars into the busy mirror now.
 		register_rest_route( ZDZ_REST_NS . self::ROUTE_BASE, '/connections/sync', array(
 			'methods'             => $write,
 			'callback'            => array( __CLASS__, 'sync_connections_now' ),
+			'permission_callback' => array( __CLASS__, 'can_connect' ),
+		) );
+
+		// My appointments in my own calendar: which one, how much a copy says, and my own ones or not.
+		register_rest_route( ZDZ_REST_NS . self::ROUTE_BASE, '/connections/writeback', array(
+			'methods'             => $write,
+			'callback'            => array( __CLASS__, 'set_writeback' ),
 			'permission_callback' => array( __CLASS__, 'can_connect' ),
 		) );
 	}
@@ -269,8 +280,8 @@ class ZSCH_REST {
 	}
 
 	/**
-	 * v1.6.0 — Connected Calendars gate: a write-capable user (kiosk is
-	 * read-only → denied at this line, INV-Kiosk) AND the feature flag +
+	 * Connected Calendars gate: a write-capable user (kiosk is
+	 * read-only → denied at this line) AND the feature flag +
 	 * provider config present. With the flag down these routes 404 like they
 	 * don't exist.
 	 */
@@ -308,43 +319,78 @@ class ZSCH_REST {
 		if ( $owner > 0 ) { $args['owner_id'] = $owner; }
 
 		$rows = ZSCH_Appointments::query( get_current_user_id(), $start_utc, $end_utc, $args );
-		return rest_ensure_response( array( 'events' => $rows ) );
+		return rest_ensure_response( array( 'events' => ZSCH_Time_Ask::mark( $rows, get_current_user_id() ) ) );
 	}
 
 	public static function create_event( WP_REST_Request $req ) {
-		$rl = self::rate_gate( 'ev', 60, 3600 ); // G3 (v1.5.1)
+		$rl = self::rate_gate( 'ev', 60, 3600 );
 		if ( $rl > 0 ) {
 			return self::rate_limited( $rl );
 		}
 		if ( self::hidden() ) { return self::not_available(); }
 		$uid = (int) get_current_user_id();
 		// The handoff ORIGIN rides ONLY the signed intake token — never the request
-		// body. Claim it here (single-use, single-user); a body-supplied
-		// origin is ignored by construction (event_input() reads no ns/ref/origin).
-		// The receiver still re-derives its own gate: the born-linked write re-runs
-		// Jobs' two fail-closed gates (on_created → attach()).
+		// body. Read here (single-user); a body-supplied origin is ignored by
+		// construction (event_input() reads no ns/ref/origin). The token is spent
+		// only once the save has succeeded, so a refused time can be corrected and
+		// saved again with its link. The receiver still re-derives its own gate: the
+		// born-linked write re-runs Jobs' two fail-closed gates (on_created → attach()).
 		$origin = array();
 		$token  = (string) $req->get_param( 'intake_token' );
 		if ( '' !== $token && class_exists( 'Zsch_Intake' ) ) {
-			$origin = Zsch_Intake::claim( $token, $uid );
+			$held = Zsch_Intake::peek( $token, $uid );
+			if ( (int) ( $held['sheet']['pv_test'] ?? 0 ) > 0 ) {
+				return self::respond( self::test_refusal( 'book' ) );   // nothing written, the token left as it is
+			}
+			$origin = $held['origin'] ?? array();
 		}
-		$res = ZSCH_Appointments::create( $uid, self::event_input( $req ), $origin );
+		// The people picked in the form are on it from the start. Each is asked about as anybody added later is.
+		$people = class_exists( 'ZSCH_Editor' ) ? ZSCH_Editor::ids( $req->get_param( 'people' ) ) : array();
+		$res    = ZSCH_Appointments::create( $uid, self::event_input( $req ), $origin, $people ? array( 'participant_user_ids' => $people ) : array() );
+		if ( $origin && is_array( $res ) && ! empty( $res['success'] ) ) {
+			Zsch_Intake::release( $token, $uid );
+		}
 		return self::respond( $res );
 	}
 
 	public static function update_event( WP_REST_Request $req ) {
 		if ( self::hidden() ) { return self::not_available(); }
-		$res = ZSCH_Appointments::update( get_current_user_id(), (int) $req['id'], self::event_input( $req ) );
-		return self::respond( $res );
+		if ( self::is_test_visit( (int) $req['id'] ) ) {
+			return self::respond( self::test_refusal( 'change' ) );
+		}
+		// `recurrence_id`: the times are those of ONE day of a series, and the whole series is to move by as much.
+		$in = self::event_input( $req ) + array( 'recurrence_id' => (string) $req->get_param( 'recurrence_id' ) );
+		return self::respond( ZSCH_Appointments::update( get_current_user_id(), (int) $req['id'], $in ) );
 	}
 
 	public static function delete_event( WP_REST_Request $req ) {
 		if ( self::hidden() ) { return self::not_available(); }
+		if ( self::is_test_visit( (int) $req['id'] ) ) {
+			return self::respond( self::test_refusal( 'change' ) );
+		}
 		$res = ZSCH_Appointments::delete( get_current_user_id(), (int) $req['id'] );
 		return self::respond( $res );
 	}
 
-	// ── Schedule-Job handoff (v1.9.0) ──────────────────────────────
+	/** Does this appointment carry a Privacy View account's test mark? */
+	private static function is_test_visit( int $id ): bool {
+		$row = is_callable( array( 'ZSCH_Appointments', 'get_raw' ) ) ? ZSCH_Appointments::get_raw( $id ) : null;
+		if ( ! is_array( $row ) ) {
+			return false;
+		}
+		return class_exists( 'ZSCH_PV_Test' ) ? ZSCH_PV_Test::of( $row ) > 0 : ! empty( $row['pv_test'] );
+	}
+
+	/** The refusal for a test visit ('change') or a test Project's bundle ('book'), in fixed words. */
+	private static function test_refusal( string $what ): array {
+		$words = __( 'That could not be done from here.', 'zorderz' );
+		if ( class_exists( 'ZSCH_PV_Test' ) ) {
+			$words = 'change' === $what ? ZSCH_PV_Test::w_change() : ZSCH_PV_Test::w_book_only();
+		}
+		return array( 'success' => false, 'error' => $words, 'code' => 'change' === $what ? 'zsch_pv_change' : 'zsch_pv_book_only' );
+	}
+
+	// ── Schedule-Job handoff ──────────────────────────────
 
 	/**
 	 * POST /scheduler/intake { ns, ref_id } — compose a prefill + free-slot
@@ -363,7 +409,7 @@ class ZSCH_REST {
 		return rest_ensure_response( Zsch_Intake::rest_intake( $req ) );
 	}
 
-	// ── Participants (v1.9.0) ──────────────────────────────────────
+	// ── Participants ──────────────────────────────────────
 
 	/**
 	 * GET /scheduler/events/{id}/participants — the current participants for an
@@ -383,6 +429,8 @@ class ZSCH_REST {
 		}
 		return rest_ensure_response( array(
 			'participants' => ZSCH_Participants::list_for( $appt_id ),
+			// how the copy in the calendar of the one it belongs to stands; the others carry theirs (writeback)
+			'owner_writeback' => ZSCH_Participants::owner_state( $appt_id ),
 			'me'           => (int) get_current_user_id(),
 		) );
 	}
@@ -436,6 +484,10 @@ class ZSCH_REST {
 		}
 		$raw = ZSCH_Appointments::get_raw( $appt_id );
 		if ( ! is_array( $raw ) || ! empty( $raw['deleted_at'] ) ) {
+			return false;
+		}
+		// Who is on a test visit is said to the two it is for only.
+		if ( class_exists( 'ZSCH_PV_Test' ) ? ZSCH_PV_Test::hides( $viewer, $raw ) : ! empty( $raw['pv_test'] ) ) {
 			return false;
 		}
 		if ( 'shared' === ( $raw['calendar_scope'] ?? '' ) ) {
@@ -494,7 +546,7 @@ class ZSCH_REST {
 	 * `text` for server-side parsing of simple date phrases as a fallback.
 	 */
 	public static function dictate_availability( WP_REST_Request $req ) {
-		$rl = self::rate_gate( 'dict', 30, 3600 ); // G3 (v1.5.1)
+		$rl = self::rate_gate( 'dict', 30, 3600 );
 		if ( $rl > 0 ) {
 			return self::rate_limited( $rl );
 		}
@@ -567,7 +619,7 @@ class ZSCH_REST {
 		$uid     = get_current_user_id();
 		$mailbox = ZSCH_Graph::mailbox_for_user( $uid );
 		if ( '' === $mailbox ) {
-			return rest_ensure_response( array( 'success' => false, 'error' => 'No Microsoft mailbox on file for your account.' ) );
+			return rest_ensure_response( array( 'success' => false, 'error' => __( 'Your Microsoft mailbox is not confirmed yet. An administrator does that under Settings → Zorderz Scheduler → Mailboxes.', 'zorderz' ) ) );
 		}
 		/* The same lock as the cron sweep, so a click can never reconcile a
 		 * mailbox at the same moment as the sweep (a duplicate appointment with
@@ -598,7 +650,8 @@ class ZSCH_REST {
 				'deferred' => $deferred,
 			);
 			if ( $deferred > 0 ) {
-				$out['message'] = sprintf( '%d event(s) will be picked up on the next sync: a change you just saved is still being sent to Outlook.', $deferred );
+				/* translators: %d: a number of events */
+				$out['message'] = sprintf( _n( '%d event will be picked up on the next sync: a change you just saved is still being sent to Outlook.', '%d events will be picked up on the next sync: a change you just saved is still being sent to Outlook.', $deferred, 'zorderz' ), $deferred );
 			}
 			return rest_ensure_response( $out );
 		} finally {
@@ -606,7 +659,7 @@ class ZSCH_REST {
 		}
 	}
 
-	// ── Connected Calendars (v1.6.0) ───────────────────────────────
+	// ── Connected Calendars ───────────────────────────────
 
 	/** Wrap a connections payload with no-store (these are personal). */
 	private static function no_store( $payload ) {
@@ -623,7 +676,59 @@ class ZSCH_REST {
 		return self::no_store( array(
 			'accounts'  => ZSCH_Connections::list_for_user( get_current_user_id() ),
 			'providers' => ZSCH_OAuth::providers_available(),
+			'writeback' => self::writeback_card( get_current_user_id() ),
 		) );
+	}
+
+	/** What the card says about copies of my appointments, with its sentences and the doors that ask for more than reading. */
+	private static function writeback_card( int $uid ): array {
+		if ( ! class_exists( 'ZSCH_Writeback' ) ) {
+			return array( 'enabled' => false, 'there' => 0 );
+		}
+		$card = ZSCH_Writeback::status_for_user( $uid );
+		if ( $card['enabled'] || $card['there'] > 0 ) {
+			$card['words'] = ZSCH_Writeback::words();
+			$card['start'] = array( 'google' => ZSCH_OAuth::start_url( 'google', true ), 'microsoft' => ZSCH_OAuth::start_url( 'microsoft', true ) );
+		}
+		return $card;
+	}
+
+	/**
+	 * My choices about copies: { feed_id, on } picks a calendar or says no more to it, { feed_id, detail } how much a copy
+	 * says, { own } whether the appointments I own go there too. Only what is sent is changed, and only of mine:
+	 * ZSCH_Writeback asks whose the calendar is before it touches anything in it.
+	 *
+	 * Each value is read as WordPress reads one: "false" from a form is no, not a word that counts as yes.
+	 */
+	public static function set_writeback( WP_REST_Request $req ) {
+		$rl = self::rate_gate( 'conn_wb', 60, 3600 );
+		if ( $rl > 0 ) {
+			return self::rate_limited( $rl );
+		}
+		if ( self::hidden() || ! class_exists( 'ZSCH_Writeback' ) ) { return self::not_available(); }
+		$uid     = (int) get_current_user_id();
+		$feed_id = (int) $req->get_param( 'feed_id' );
+		$out     = array( 'success' => true );
+		$no      = static function ( string $why, bool $reconnect = false ) use ( $uid ) {
+			return self::no_store( array( 'success' => false, 'error' => $why, 'reconnect' => $reconnect, 'writeback' => ZSCH_Writeback::status_for_user( $uid ) ) );
+		};
+		if ( null !== $req->get_param( 'detail' ) && ! ZSCH_Writeback::set_detail( $uid, $feed_id, (string) $req->get_param( 'detail' ) ) ) {
+			return $no( __( 'That calendar is not one of yours any more. Close this and open it again.', 'zorderz' ) );
+		}
+		if ( null !== $req->get_param( 'on' ) ) {
+			$r = ZSCH_Writeback::choose( $uid, $feed_id, rest_sanitize_boolean( $req->get_param( 'on' ) ) );
+			if ( empty( $r['ok'] ) ) {
+				return $no( (string) $r['error'], ! empty( $r['reconnect'] ) );
+			}
+			unset( $r['ok'] );
+			$out += $r;
+		}
+		if ( null !== $req->get_param( 'own' ) ) {
+			$out = array_merge( $out, ZSCH_Writeback::set_own( $uid, rest_sanitize_boolean( $req->get_param( 'own' ) ) ) );
+		}
+		$out['writeback'] = ZSCH_Writeback::status_for_user( $uid );
+		$out['accounts']  = ZSCH_Connections::list_for_user( $uid );
+		return self::no_store( $out );
 	}
 
 	/** Disconnect one of MY accounts (revoke best-effort + delete + purge). */
@@ -637,7 +742,7 @@ class ZSCH_REST {
 		if ( ! $ok ) {
 			return self::not_available(); // Not yours / gone — same 404 either way.
 		}
-		return self::no_store( array( 'success' => true ) );
+		return self::no_store( array( 'success' => true, 'left' => self::left_behind() ) );
 	}
 
 	/** Live calendar list for the picker — owner-scoped via the account row. */
@@ -696,12 +801,17 @@ class ZSCH_REST {
 
 		$feed_id = (int) $req->get_param( 'feed_id' );
 		$ok      = $feed_id > 0 && ZSCH_Connections::disable_feed( $uid, $feed_id );
-		return self::no_store( array( 'success' => (bool) $ok ) );
+		return self::no_store( array( 'success' => (bool) $ok, 'left' => self::left_behind() ) );
+	}
+
+	/** Copies this request could not take out of a calendar that is now forgotten: the person is told, so they can. */
+	private static function left_behind(): int {
+		return class_exists( 'ZSCH_Writeback' ) ? ZSCH_Writeback::left_behind() : 0;
 	}
 
 	/**
-	 * v1.7.0 — pull the caller's OWN connected calendars into the busy mirror
-	 * immediately (owner-scoped inside ZSCH_Sync::sync_user). Rate-gated; safe
+	 * pull the caller's OWN connected calendars into the busy mirror
+	 * immediately. Rate-gated; safe
 	 * no-op when the feature is off. Lets the connect flow feel instant instead
 	 * of waiting up to 5 minutes for the cron.
 	 */
@@ -772,19 +882,19 @@ class ZSCH_REST {
 	}
 
 	/**
-	 * Best-effort server-side parse of simple availability phrases. The widget
-	 * does the heavy lifting client-side; this just rescues a few patterns:
-	 *   "open June 16 to June 18", "busy 6/20", "open next monday".
+	 * A simple availability phrase, for what the page's own reader did not take:
+	 *   "open June 16 to June 18", "busy 6/20" (20/6 where the business writes the day first), "open next monday".
 	 */
 	private static function parse_phrase( $text, $tz ) {
 		$text = strtolower( trim( (string) $text ) );
 		if ( '' === $text ) {
 			return array();
 		}
-		$kind = ( false !== strpos( $text, 'busy' ) || false !== strpos( $text, 'book' ) || false !== strpos( $text, 'block' ) ) ? 'busy' : 'open';
+		$away = '/\b(?:busy|book(?:ed)?|block(?:ed)?|unavailable|out|off|away|gone|holidays?|vacation|leave|sick|cannot|not (?:available|free|open|working|in|there)|(?:can|won|don|isn|aren)[\'’]?t)\b/u';
+		$kind = preg_match( $away, $text ) && ! preg_match( '/\bnot (?:busy|booked|out|off|away)\b/', $text ) ? 'busy' : 'open';
 
 		// "<date> to <date>" or "<date> - <date>"
-		if ( preg_match( '/(.+?)\s*(?:to|through|thru|until|-|–)\s*(.+)/', $text, $m ) ) {
+		if ( preg_match( '/(.+?)\s*(?:\b(?:to|through|thru|until)\b|\s[-–]\s)\s*(.+)/u', $text, $m ) ) {
 			$start = self::soft_date( $m[1], $tz );
 			$end   = self::soft_date( $m[2], $tz );
 			if ( $start && $end ) {
@@ -800,10 +910,13 @@ class ZSCH_REST {
 	}
 
 	private static function soft_date( $frag, $tz ) {
-		$frag = preg_replace( '/\b(open|busy|book(ed)?|block(ed)?|mark me|i am|im|i\'m|available|free)\b/', '', (string) $frag );
+		$frag = preg_replace( '/\b(open|busy|book(ed)?|block(ed)?|mark me|i am|im|i\'m|unavailable|available|free|out|off|away|gone|holidays?|vacation|leave|sick|cannot|not|working|on|the)\b/', '', (string) $frag );
 		$frag = trim( $frag );
 		if ( '' === $frag ) {
 			return '';
+		}
+		if ( class_exists( 'ZDZ_Business_Profile' ) && 'j' === ZDZ_Business_Profile::date_order() ) {
+			$frag = preg_replace( '~\b(\d{1,2})[/.](\d{1,2})\b(?![/.]\d)~', '$2/$1', $frag ); // read below with the month first
 		}
 		try {
 			$zone      = new DateTimeZone( $tz );
@@ -813,8 +926,7 @@ class ZSCH_REST {
 			$dt = new DateTime( $frag, $zone );
 			$y  = (int) $dt->format( 'Y' );
 
-			// Guard against an implausible parsed year (mirrors the JS fix): keep
-			// only this year ± 1; otherwise pin the parsed month/day to this year.
+			// A year further off than next to this one was not meant: the month and day, this year.
 			if ( $y < $this_year - 1 || $y > $this_year + 1 ) {
 				$dt = new DateTime( $this_year . '-' . $dt->format( 'm-d' ), $zone );
 			}
@@ -837,8 +949,8 @@ class ZSCH_REST {
 	/**
 	 * Refusals that answer with their own HTTP status rather than the app's
 	 * "200 with success:false" convention. Only these codes: every other refusal
-	 * keeps the 200 it has always had, because clients (the widget's toast, the
-	 * assistant) read those as 200s.
+	 * stays a 200, which is what clients (the widget's toast, the assistant)
+	 * read.
 	 */
 	const HTTP_STATUS_CODES = array( 'zsch_series_edit_ambiguous' );
 
@@ -902,7 +1014,19 @@ class ZSCH_REST {
 			}
 			$r = ZSCH_Series_Write::move_instance( $actor, $id, $rid, $changes );
 		}
-		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+		return self::series_answer( $id, $r );
+	}
+
+	/**
+	 * The answer to a change of some of a series' days, and word of it: these writes change rows the ordinary create,
+	 * update, and delete do not see. zsch_series_changed( int $id of the series ).
+	 */
+	private static function series_answer( int $id, $r ) {
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		do_action( 'zsch_series_changed', $id );
+		return rest_ensure_response( $r );
 	}
 
 	/**
@@ -927,11 +1051,10 @@ class ZSCH_REST {
 		}
 		$actor   = get_current_user_id();   // permission checked in ZSCH_Series_Write
 		$changes = array();
-		foreach ( array( 'title', 'body', 'location', 'start_local' ) as $f ) {
+		foreach ( array( 'title', 'body', 'location', 'start_local', 'end_local', 'rrule' ) as $f ) {
 			if ( $req->has_param( $f ) ) { $changes[ $f ] = (string) $req->get_param( $f ); }
 		}
-		$r = ZSCH_Series_Write::split_following( $actor, $id, $rid, $changes );
-		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+		return self::series_answer( $id, ZSCH_Series_Write::split_following( $actor, $id, $rid, $changes ) );
 	}
 
 	/**
@@ -956,7 +1079,6 @@ class ZSCH_REST {
 				array( 'status' => 400 )
 			);
 		}
-		$r = ZSCH_Series_Write::truncate_following( get_current_user_id(), $id, $rid );
-		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+		return self::series_answer( $id, ZSCH_Series_Write::truncate_following( get_current_user_id(), $id, $rid ) );
 	}
 }

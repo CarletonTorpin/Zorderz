@@ -6,16 +6,14 @@
  * order handed to a specialist as a separate tracked sub-job. This class owns the
  * app-side record; ZJOB_Nutshell mirrors it into the CRM (when configured).
  *
- * CORE-SERVICE BINDINGS (services that do not exist yet bind through a documented
- * filter with a graceful fallback — no competing taxonomy is invented):
- *   - Item Engine : the job `component` kind. Default via `zdz_default_job_component`
- *                   (fallback 'other'); see zjob_default_component() in app.php.
- *   - Flow        : the state machine + dispositions. States stay in-app for now;
- *                   every drop/attestation is logged as a disposition and also fired
- *                   on `zdz_flow_disposition` so the Flow service can consume it.
- *   - Service Area: the finish-location gate binds `zdz_job_location_verified` with
- *                   a graceful fallback to the accuracy gate; the theme geocoder
- *                   (ZDZ_Media_Geocoder) reverse-geocodes the fix for provenance.
+ * CORE-SERVICE BINDINGS
+ *   - Item Engine : the job `component` kind (zjob_default_component() in app.php).
+ *   - Flow        : every drop/attestation is logged as a disposition and also fired
+ *                   on `zdz_flow_disposition`.
+ *   - On site     : `zdz_job_location_verified` decides whether a finish was at the
+ *                   address, else the phone's stated accuracy does; the theme geocoder
+ *                   (ZDZ_Media_Geocoder) names the place.
+ *   - Rules       : ZJOB_Rules (settings, or an Identity Pack).
  *
  * @package Zorderz\Jobs
  */
@@ -24,6 +22,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zjob-rules.php';
+
+require_once __DIR__ . '/class-zjob-set-time.php';
+
 class ZJOB_Jobs {
 
 	// pending_close = the worker marked THEIR part complete (with finish photos);
@@ -31,12 +33,6 @@ class ZJOB_Jobs {
 	// recorded single-party attestation) -> done.
 	const STATUSES = [ 'open', 'in_progress', 'pending_close', 'done', 'cancelled' ];
 
-	/** Defaults (each is filterable — see the getters below). */
-	const MIN_FINISH_PHOTOS_DEFAULT   = 1;
-	const GPS_ACCURACY_MAX_M_DEFAULT  = 100;
-	const CLOSE_MAX_DAYS_DEFAULT      = 60;
-	const CLOSE_EXTEND_DEFAULT_DAYS   = 60;
-	const CLOSE_SOON_DAYS_DEFAULT     = 7;
 	const CLOSE_EXTEND_CEILING_DAYS   = 3650; // a sane ~10-year hard ceiling on any single extension
 
 	/** How a job reached `done`. Never laundered: a solo attestation is distinct. */
@@ -51,26 +47,37 @@ class ZJOB_Jobs {
 	const ETA_STATUSES = [ 'on_my_way', 'running_late' ];
 
 	/* =======================================================================
-	 * CONFIGURABLE RULE GETTERS (Rule Governance: parameterised, tenant-tunable)
+	 * THE BUSINESS'S RULES (ZJOB_Rules; each also on a filter)
 	 * ======================================================================= */
 
 	public static function min_finish_photos(): int {
-		return max( 1, (int) apply_filters( 'zdz_job_min_finish_photos', self::MIN_FINISH_PHOTOS_DEFAULT ) );
+		return max( 0, (int) apply_filters( 'zdz_job_min_finish_photos', ZJOB_Rules::get( 'finish_photos' ) ) );
+	}
+
+	/** Was the work finished without a photo? Only where the business lets a job be. PURE. */
+	public static function without_photo( array $row ): bool {
+		return '' !== (string) ( $row['worker_done_at'] ?? '' ) && ! array_filter( (array) json_decode( (string) ( $row['finish_media_ids'] ?? '' ), true ) );
+	}
+
+	/**
+	 * How sure a close is. Work that was finished without a photo has a grade of its own beside each of the others, so it
+	 * never passes for work somebody could see. PURE.
+	 */
+	public static function assurance( string $level, array $row ): string {
+		return self::without_photo( $row ) ? $level . '_no_photo' : $level;
 	}
 	public static function gps_accuracy_max_m(): int {
-		return max( 1, (int) apply_filters( 'zdz_job_gps_accuracy_max_m', self::GPS_ACCURACY_MAX_M_DEFAULT ) );
+		return max( 1, (int) apply_filters( 'zdz_job_gps_accuracy_max_m', ZJOB_Rules::get( 'gps_m' ) ) );
 	}
-	/** The auto-close window (days). Configurable rule; default 60. */
+	/** Days a finished job waits for its sign-off before it closes by itself. */
 	public static function close_max_days(): int {
-		$opt = (int) get_option( 'zjob_close_max_days', 0 );
-		$val = $opt > 0 ? $opt : self::CLOSE_MAX_DAYS_DEFAULT;
-		return max( 1, (int) apply_filters( 'zdz_job_close_max_days', $val ) );
+		return max( 1, (int) apply_filters( 'zdz_job_close_max_days', ZJOB_Rules::get( 'close_days' ) ) );
 	}
 	public static function close_extend_default_days(): int {
-		return max( 1, (int) apply_filters( 'zdz_job_close_extend_default_days', self::CLOSE_EXTEND_DEFAULT_DAYS ) );
+		return max( 1, (int) apply_filters( 'zdz_job_close_extend_default_days', ZJOB_Rules::get( 'extend_days' ) ) );
 	}
 	public static function close_soon_days(): int {
-		return max( 1, (int) apply_filters( 'zdz_job_close_soon_days', self::CLOSE_SOON_DAYS_DEFAULT ) );
+		return max( 1, (int) apply_filters( 'zdz_job_close_soon_days', ZJOB_Rules::get( 'soon_days' ) ) );
 	}
 
 	/* =======================================================================
@@ -80,6 +87,14 @@ class ZJOB_Jobs {
 	/** The data-permission slug that authorises creating job handoffs (filterable). */
 	public static function handoff_permission(): string {
 		return (string) apply_filters( 'zdz_job_handoff_permission', 'handoff_jobs' );
+	}
+
+	/**
+	 * Is this a test job of a Privacy View account this person is not to know of (ZJOB_Project_PV_Test)? Asked before every
+	 * rule about roles. Yes also while it cannot be told.
+	 */
+	private static function is_hidden( int $actor_id, array $row ): bool {
+		return class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::hides_job( $actor_id, $row );
 	}
 
 	/** May $user_id create job handoffs at all? Needs the data permission; kiosk never. */
@@ -108,6 +123,9 @@ class ZJOB_Jobs {
 		if ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $actor_id ) ) {
 			return false;
 		}
+		if ( self::is_hidden( $actor_id, $row ) ) {
+			return false;
+		}
 		$assignee = (int) ( $row['assigned_user_id'] ?? 0 );
 		$creator  = (int) ( $row['created_by'] ?? 0 );
 
@@ -127,16 +145,21 @@ class ZJOB_Jobs {
 	}
 
 	/**
-	 * May $actor SCHEDULE (set/move/clear the time of) job $row? Stricter than
-	 * manage: the plain ASSIGNEE (the worker doing it) may manage their own status
-	 * but must NOT choose their own time. Allowed: admin, the originator, or an
-	 * overseeing crew lead. Kiosk never.
+	 * Is $actor IN CHARGE of job $row? Stricter than manage: the plain ASSIGNEE (the
+	 * worker doing it) manages their own status and is not. Yes for an admin, the
+	 * originator, and an overseeing crew lead. Kiosk never.
+	 *
+	 * Whoever is in charge sets the job's time and signs it off. Whether the person
+	 * doing it sets its time, too, is ZJOB_Set_Time's to say.
 	 */
 	public static function actor_can_schedule( int $actor_id, array $row ): bool {
 		if ( $actor_id <= 0 || empty( $row ) ) {
 			return false;
 		}
 		if ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $actor_id ) ) {
+			return false;
+		}
+		if ( self::is_hidden( $actor_id, $row ) ) {
 			return false;
 		}
 		if ( $actor_id === (int) ( $row['created_by'] ?? 0 ) ) {
@@ -147,7 +170,8 @@ class ZJOB_Jobs {
 				return true;
 			}
 			$assignee = (int) ( $row['assigned_user_id'] ?? 0 );
-			if ( $assignee && ZDZ_Hierarchy::can_oversee( $actor_id, $assignee ) ) {
+			// (can_oversee() says yes to everybody about themselves: that is no reason here.)
+			if ( $assignee && $assignee !== $actor_id && ZDZ_Hierarchy::can_oversee( $actor_id, $assignee ) ) {
 				return true;
 			}
 		}
@@ -155,38 +179,13 @@ class ZJOB_Jobs {
 	}
 
 	/**
-	 * May $actor SCHEDULE this job, INCLUDING the single-operator relaxation? This is
-	 * the gate the scheduling OPERATIONS use (set_schedule / clear_schedule, the "when"
-	 * control, and the bucket that decides "act now vs. wait on a dispatcher").
+	 * May $actor set this job's time, move it, or clear it (ZJOB_Set_Time::may_set())? The gate of set_schedule() and
+	 * clear_schedule(), of the "when" control on a card, and of the bucket that says whose move it is.
 	 *
-	 * It is a strict SUPERSET of actor_can_schedule(): every dispatcher who already
-	 * qualifies still qualifies, and — ONLY when the org has turned on single-operator
-	 * mode / self-scheduling (see workers_may_self_schedule()) — the plain ASSIGNEE may
-	 * also schedule their OWN job. With the mode off (the default) this collapses to
-	 * exactly actor_can_schedule(), so the dispatcher-only rule is unchanged.
-	 *
-	 * Deliberately NOT wired into actor_can_close() or the set_status() 'done' gate:
-	 * the two-party close and the photo-gated completion floor stay bound to the strict
-	 * actor_can_schedule(), so a solo operator may set their own time yet still cannot
-	 * jump straight to `done` or launder a two-party close on their own job.
+	 * Never asked by actor_can_close() or the 'done' status: whoever sets their own time still cannot sign their own job off.
 	 */
 	public static function actor_can_self_schedule( int $actor_id, array $row ): bool {
-		if ( self::actor_can_schedule( $actor_id, $row ) ) {
-			return true; // the dispatcher-only rule already grants it
-		}
-		if ( $actor_id <= 0 || empty( $row ) ) {
-			return false;
-		}
-		if ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $actor_id ) ) {
-			return false; // a shared device is not a person
-		}
-		// Single-operator relaxation: the assignee may set their OWN time when the org
-		// has enabled it. Off by default -> this branch never fires and the strict
-		// dispatcher rule above stands.
-		if ( $actor_id === (int) ( $row['assigned_user_id'] ?? 0 ) && self::workers_may_self_schedule() ) {
-			return true;
-		}
-		return false;
+		return ZJOB_Set_Time::may_set( $actor_id, $row );
 	}
 
 	/**
@@ -240,23 +239,45 @@ class ZJOB_Jobs {
 	 * stands (safety floor).
 	 */
 	public static function self_attest_allowed( array $row, int $actor_id ): bool {
-		$default = self::is_genuine_solo( $row, $actor_id ) || (bool) get_option( 'zjob_solo_operator', false );
+		$default = self::is_genuine_solo( $row, $actor_id ) || self::solo();
 		return (bool) apply_filters( 'zdz_job_allow_self_attest', $default, $row, $actor_id );
 	}
 
+	/** Does one person run everything here (Settings, Zorderz Jobs, or an Identity Pack)? */
+	public static function solo(): bool {
+		return (bool) get_option( 'zjob_solo_operator', false );
+	}
+
 	/**
-	 * Is worker self-scheduling permitted org-wide (the `workers_may_self_schedule`
-	 * capability)? Default: single-operator mode is on (option zjob_solo_operator), OR
-	 * the dedicated option (zjob_workers_may_self_schedule) is set. Filterable via
-	 * `zdz_job_workers_may_self_schedule` so a business can set its own policy.
+	 * The people $actor_id may give a job to, for every list "Assign to": [ { id, name, me? } ].
 	 *
-	 * OFF by default -> the dispatcher-only schedule rule stands (see
-	 * actor_can_self_schedule(), which is the per-row gate that consumes this).
+	 * The register of people (ZDZ_Party) without the person asking: a job is handed to somebody else, so that somebody is
+	 * left to sign it off. Where nobody else is there, or in single-operator mode, the person stands first, as "Me (name)",
+	 * whoever else is in the list. The shared device is never in it.
+	 *
+	 * @return array<int,array{id:int,name:string,me?:bool}>
 	 */
+	public static function assignable_people( int $actor_id ): array {
+		$out  = [];
+		$rows = class_exists( 'ZDZ_Party' ) && method_exists( 'ZDZ_Party', 'selectable_people' )
+			? array_map( static function ( $p ) { return [ (int) ( $p['id'] ?? 0 ), (string) ( $p['name'] ?? '' ) ]; }, (array) ZDZ_Party::selectable_people( [ 'exclude' => [ $actor_id ], 'include_self' => false ] ) )
+			: array_map( static function ( $u ) { return [ (int) $u->ID, (string) $u->display_name ]; }, (array) get_users( [ 'fields' => [ 'ID', 'display_name' ], 'number' => 500, 'orderby' => 'display_name', 'order' => 'ASC' ] ) );
+		foreach ( $rows as $r ) {
+			if ( $r[0] > 0 && $r[0] !== $actor_id && ! ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $r[0] ) ) ) {
+				$out[] = [ 'id' => $r[0], 'name' => $r[1] ];
+			}
+		}
+		$me = ( self::solo() || ! $out ) && $actor_id > 0 && ! ( class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_kiosk( $actor_id ) ) ? get_userdata( $actor_id ) : null;
+		if ( $me ) {
+			/* translators: %s: the name of the person who is signed in */
+			array_unshift( $out, [ 'id' => $actor_id, 'name' => sprintf( __( 'Me (%s)', 'zorderz' ), (string) $me->display_name ), 'me' => true ] );
+		}
+		return $out;
+	}
+
+	/** Does whoever does a job always set its time here, whoever set it before (ZJOB_Set_Time::rule())? */
 	public static function workers_may_self_schedule(): bool {
-		$default = (bool) get_option( 'zjob_solo_operator', false )
-			|| (bool) get_option( 'zjob_workers_may_self_schedule', false );
-		return (bool) apply_filters( 'zdz_job_workers_may_self_schedule', $default );
+		return ZJOB_Set_Time::OWN === ZJOB_Set_Time::rule();
 	}
 
 	/* =======================================================================
@@ -284,9 +305,10 @@ class ZJOB_Jobs {
 	 * Optionally filter by status. Test jobs an administrator cleared stay out. Live
 	 * work is ordered first so the row cap bites the archive, never today's work.
 	 *
+	 * @param int[]|null $only only these jobs; it narrows the list, never widens it.
 	 * @return array<int, array>
 	 */
-	public static function list_for( int $actor_id, string $status_filter = '' ): array {
+	public static function list_for( int $actor_id, string $status_filter = '', ?array $only = null ): array {
 		global $wpdb;
 		if ( $actor_id <= 0 ) {
 			return [];
@@ -323,14 +345,28 @@ class ZJOB_Jobs {
 			$args[]  = $status_filter;
 		}
 
+		if ( null !== $only ) {
+			$only = array_values( array_unique( array_filter( array_map( 'intval', $only ) ) ) );
+			if ( ! $only ) {
+				return [];
+			}
+			$where[] = 'id IN (' . implode( ',', $only ) . ')';
+		}
+
 		$cleared = self::cleared_ids();
 		if ( $cleared ) {
 			$where[] = 'id NOT IN (' . implode( ',', array_map( 'intval', $cleared ) ) . ')';
 		}
 
+		// The test jobs of a Privacy View account are only that account's and its administrator's ('' when there is none).
+		$tests = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::jobs_sql( $actor_id ) : '';
+		if ( '' !== $tests && ! $where ) {
+			$where[] = '1 = 1';
+		}
+
 		$sql = "SELECT * FROM {$table}";
 		if ( $where ) {
-			$sql .= ' WHERE ' . implode( ' AND ', $where );
+			$sql .= ' WHERE ' . implode( ' AND ', $where ) . $tests;
 		}
 		$sql .= " ORDER BY ( status IN ('done','cancelled') ) ASC, created_at DESC LIMIT 500";
 
@@ -348,13 +384,24 @@ class ZJOB_Jobs {
 
 	/**
 	 * A stable signature for an estimate line item — used to dedup the picker and
-	 * detect orphans. MUST match the JS `lineSig()` in estimate-bridge.js exactly.
+	 * detect orphans. MUST match the JS `lineSig()` in estimate-bridge.js exactly:
+	 * letters are lowered and counted as letters, accented ones too, and a space that does not break is a space.
+	 *
+	 * @param mixed $qty the line's quantity; 1.5 hours are 1.5.
 	 */
-	public static function line_sig( string $desc, string $sub, string $dims, int $qty ): string {
+	public static function line_sig( string $desc, string $sub, string $dims, $qty ): string {
 		$norm = static function ( $s ) {
-			return preg_replace( '/\s+/', ' ', strtolower( trim( (string) $s ) ) );
+			$s = mb_strtolower( (string) $s, 'UTF-8' );
+			return trim( (string) preg_replace( '/[\s\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]+/u', ' ', $s ) );   // what a script calls a space
 		};
-		return substr( $norm( $desc . ' ' . $sub ) . '||' . $norm( $dims ) . '||q' . $qty, 0, 191 );
+		return mb_substr( $norm( $desc . ' ' . $sub ) . '||' . $norm( $dims ) . '||q' . self::count_of( $qty ), 0, 191 );
+	}
+
+	/** How many, as a job keeps it: a whole number where it is one (int), else with at most two decimals (1.5 hours); 0 for none. */
+	public static function count_of( $v ) {
+		$n = is_numeric( $v ) ? round( (float) $v, 2 ) : 0.0;
+		$n = max( 0.0, min( 99999999.0, $n ) );
+		return floor( $n ) === $n ? (int) $n : $n;
 	}
 
 	/** All jobs created from a given estimate (compact fields for the rollup). */
@@ -375,10 +422,10 @@ class ZJOB_Jobs {
 	/**
 	 * Rollup of an estimate's jobs: per-status counts, an "all active jobs done"
 	 * flag, and the per-job list (with the line pointer so the picker can mark
-	 * already-sent lines + flag orphans).
+	 * already-sent lines + flag orphans). $viewer: for whom; a test estimate's jobs are told only to the two of it.
 	 */
-	public static function rollup_for_estimate( int $estimate_id ): array {
-		$jobs   = self::jobs_for_estimate( $estimate_id );
+	public static function rollup_for_estimate( int $estimate_id, int $viewer = 0 ): array {
+		$jobs   = self::is_hidden( $viewer, [ 'estimate_id' => $estimate_id ] ) ? [] : self::jobs_for_estimate( $estimate_id );
 		$counts = [ 'open' => 0, 'in_progress' => 0, 'done' => 0, 'cancelled' => 0 ];
 		foreach ( $jobs as $j ) {
 			$s = (string) $j['status'];
@@ -394,9 +441,9 @@ class ZJOB_Jobs {
 				'id'         => (int) $j['id'],
 				'component'  => (string) $j['component'],
 				'status'     => (string) $j['status'],
-				'assignee'   => $u ? $u->display_name : ( '#' . (int) $j['assigned_user_id'] ),
+				'assignee'   => $u ? $u->display_name : __( 'Someone who left', 'zorderz' ),
 				'line_index' => (int) $j['estimate_line_index'],
-				'line_sig'   => (string) $j['estimate_line_sig'],
+				'line_sig'   => mb_strtolower( (string) $j['estimate_line_sig'], 'UTF-8' ),   // (one written before accented capitals were lowered)
 				'child_lead' => (int) $j['crm_child_lead_id'],
 			];
 		}, $jobs );
@@ -420,16 +467,25 @@ class ZJOB_Jobs {
 	 * @param array $data component, customer_name, source_ref, parent_lead_id,
 	 *                    crm_contact_id, assigned_user_id, brand, qty, notes, …
 	 * @param int   $actor_id  The person creating the job.
-	 * @return int New row id, or 0.
+	 * @return int New row id, or 0 (also for a job of a test estimate that is not between the two of it, or cannot be made
+	 *             now: Zjob_Project::leaves_out(), ZJOB_Project_PV_Test::may_make_job()).
 	 */
 	public static function create( array $data, int $actor_id ): int {
 		global $wpdb;
 		$now = current_time( 'mysql', true );
 
+		if ( class_exists( 'Zjob_Project' ) && Zjob_Project::leaves_out( (int) ( $data['estimate_id'] ?? 0 ) ) ) {
+			return 0;
+		}
+
 		$assignee = (int) ( $data['assigned_user_id'] ?? 0 );
 		if ( $assignee <= 0 || ! get_userdata( $assignee ) ) {
 			return 0;
 		}
+		if ( class_exists( 'ZJOB_Project_PV_Test' ) && ! ZJOB_Project_PV_Test::may_make_job( (int) ( $data['estimate_id'] ?? 0 ), $actor_id, $assignee ) ) {
+			return 0;
+		}
+		$data = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::job_data( $data ) : $data;
 
 		$component = sanitize_key( (string) ( $data['component'] ?? '' ) );
 		if ( $component === '' ) {
@@ -437,8 +493,7 @@ class ZJOB_Jobs {
 			$component = function_exists( 'zjob_default_component' ) ? zjob_default_component() : 'other';
 		}
 
-		// Accept both the neutral crm_contact_id and the legacy nutshell_contact_id.
-		$contact_id = (int) ( $data['crm_contact_id'] ?? ( $data['nutshell_contact_id'] ?? 0 ) );
+		$contact_id = (int) ( $data['crm_contact_id'] ?? 0 );
 
 		// The salesperson initials the work carries: the estimate's salesperson, else the
 		// creator's own code. Visibility only (ZJOB_Scope); never a permission.
@@ -472,7 +527,7 @@ class ZJOB_Jobs {
 				'created_by'        => $actor_id,
 				'sp_code'           => $sp_code,
 				'brand'             => sanitize_text_field( (string) ( $data['brand'] ?? '' ) ),
-				'qty'               => max( 0, (int) ( $data['qty'] ?? 0 ) ),
+				'qty'               => self::count_of( $data['qty'] ?? 0 ),
 				'notes'             => $kept['notes'],
 				'customer_business' => sanitize_text_field( (string) ( $data['customer_business'] ?? '' ) ),
 				'customer_address'  => sanitize_text_field( (string) ( $data['customer_address'] ?? '' ) ),
@@ -480,12 +535,12 @@ class ZJOB_Jobs {
 				'access_notes'      => $kept['access_notes'],
 				'estimate_id'       => (int) ( $data['estimate_id'] ?? 0 ),
 				'estimate_line_index' => isset( $data['estimate_line_index'] ) ? (int) $data['estimate_line_index'] : -1,
-				'estimate_line_sig' => substr( sanitize_text_field( (string) ( $data['estimate_line_sig'] ?? '' ) ), 0, 191 ),
+				'estimate_line_sig' => mb_substr( sanitize_text_field( (string) ( $data['estimate_line_sig'] ?? '' ) ), 0, 191 ),
 				'status'            => 'open',
 				'created_at'        => $now,
 				'updated_at'        => $now,
 			],
-			[ '%s','%s','%s','%d','%d','%d','%d','%d','%s','%s','%d','%s','%s','%s','%s','%s','%d','%d','%s','%s','%s','%s' ]
+			[ '%s','%s','%s','%d','%d','%d','%d','%d','%s','%s','%f','%s','%s','%s','%s','%s','%d','%d','%s','%s','%s','%s' ]
 		);
 		if ( ! $ok ) {
 			return 0;
@@ -506,8 +561,43 @@ class ZJOB_Jobs {
 		self::audit( $actor_id, 'job_created',
 			sprintf( 'Created %s for %s, assigned to user #%d', $component, (string) ( $data['customer_name'] ?? '' ), $assignee ),
 			[ 'job_id' => $id, 'assignee' => $assignee ] );
+		self::join_visit( $id, $assignee, (int) ( $data['estimate_id'] ?? 0 ) );
 
 		return $id;
+	}
+
+	/**
+	 * A job handed to somebody whose visit to that customer is on the calendar already (booked from the Project, before there
+	 * was a job) is done on that visit: it takes its time, and moves with it. Else the crew's list would say "Not scheduled"
+	 * on the morning of the work, and "Set time" would book the same people a second time. Any trouble leaves the job
+	 * without a time, as it was made.
+	 */
+	private static function join_visit( int $id, int $assignee, int $estimate_id ): void {
+		if ( $estimate_id <= 0 || ! class_exists( 'Zjob_Project' ) || ! class_exists( 'Zdz_Flow_Refs' ) || ! class_exists( 'ZJOB_Visits' ) ) {
+			return;
+		}
+		try {
+			$pid   = (string) Zdz_Flow_Refs::get( 'estimate', Zjob_Project::entity_for( 'estimate' ), (string) $estimate_id );
+			$visit = '' !== $pid ? ZJOB_Visits::of( $pid, 'install' ) : null;
+			$now   = current_time( 'mysql', true );
+			if ( ! $visit || (string) $visit['end_utc'] <= $now || ! in_array( $assignee, ZJOB_Visits::people( $visit ), true ) ) {
+				return;
+			}
+			if ( class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::may_be_test_job( (array) self::get( $id ) ) ) {
+				return; // a test job's time is given by the account that tests
+			}
+			global $wpdb;
+			$wpdb->update(
+				ZJOB_DB::table(),
+				[ 'scheduled_appt_id' => (int) $visit['id'], 'scheduled_start_utc' => (string) $visit['start_utc'], 'scheduled_end_utc' => (string) $visit['end_utc'], 'scheduled_at' => $now ],
+				[ 'id' => $id ],
+				[ '%d', '%s', '%s', '%s' ],
+				[ '%d' ]
+			);
+			Zjob_Install_Date::on_appointment_changed( (int) $visit['id'] ); // the time zone, by the one hand that writes it
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Jobs: job ' . $id . ' could not be put on its Project\'s visit (' . get_class( $e ) . ').' );
+		}
 	}
 
 	/** Store the CRM child-lead id after the CRM write succeeds. */
@@ -529,7 +619,7 @@ class ZJOB_Jobs {
 		if ( ! $row || ! self::actor_can_manage( $actor_id, $row ) ) {
 			return false;
 		}
-		if ( $new_assignee <= 0 || ! get_userdata( $new_assignee ) ) {
+		if ( $new_assignee <= 0 || ! get_userdata( $new_assignee ) || self::is_hidden( $new_assignee, $row ) ) {
 			return false;
 		}
 		$wpdb->update(
@@ -539,6 +629,7 @@ class ZJOB_Jobs {
 			[ '%d', '%s' ],
 			[ '%d' ]
 		);
+		ZJOB_Set_Time::handed_over( $row, (int) ( $row['assigned_user_id'] ?? 0 ), $new_assignee );
 		self::audit( $actor_id, 'job_reassigned',
 			sprintf( 'Reassigned job #%d to user #%d', $id, $new_assignee ),
 			[ 'job_id' => $id, 'new_assignee' => $new_assignee ] );
@@ -663,7 +754,7 @@ class ZJOB_Jobs {
 	public static function test_jobs_summary(): array {
 		global $wpdb;
 		$table = ZJOB_DB::table();
-		$rows  = $wpdb->get_results( "SELECT id, customer_name FROM {$table} WHERE customer_name LIKE '%test%'", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix plus a fixed name; the LIKE pattern is a literal; no input.
+		$rows  = $wpdb->get_results( "SELECT id, customer_name FROM {$table} WHERE customer_name LIKE '%test%'" . self::not_pv_tests(), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a fixed name; the LIKE pattern is a literal; not_pv_tests() is fixed SQL; no input.
 		$done  = self::cleared_ids();
 		$names = [];
 		$n     = 0;
@@ -677,6 +768,11 @@ class ZJOB_Jobs {
 			}
 		}
 		return [ 'count' => $n, 'names' => array_values( array_unique( $names ) ) ];
+	}
+
+	/** A Privacy View account's test jobs are no part of "Clear test jobs": the account and its administrator end those. */
+	private static function not_pv_tests(): string {
+		return class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::jobs_sql( 0 ) : '';
 	}
 
 	/** Ids hidden by "Clear test jobs" (ints, newest 2000). */
@@ -696,7 +792,7 @@ class ZJOB_Jobs {
 			return [ 'ok' => false, 'error' => 'not_permitted', 'count' => 0 ];
 		}
 		$table = ZJOB_DB::table();
-		$rows  = $wpdb->get_results( "SELECT id, status, customer_name FROM {$table} WHERE customer_name LIKE '%test%'", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix plus a fixed name; the LIKE pattern is a literal; no input.
+		$rows  = $wpdb->get_results( "SELECT id, status, customer_name FROM {$table} WHERE customer_name LIKE '%test%'" . self::not_pv_tests(), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a fixed name; the LIKE pattern is a literal; not_pv_tests() is fixed SQL; no input.
 		$done  = self::cleared_ids();
 		$ids   = [];
 		$now   = current_time( 'mysql', true );
@@ -714,7 +810,7 @@ class ZJOB_Jobs {
 			$all = array_slice( array_values( array_unique( array_merge( $done, $ids ) ) ), -2000 );
 			update_option( self::CLEARED_OPT, $all, false );
 			self::audit( $actor_id, 'jobs_test_cleared',
-				sprintf( 'Cleared %d test job(s): #%s', count( $ids ), implode( ', #', $ids ) ),
+				sprintf( 1 === count( $ids ) ? 'Cleared %d test job: #%s' : 'Cleared %d test jobs: #%s', count( $ids ), implode( ', #', $ids ) ),
 				[ 'job_ids' => $ids ] );
 		}
 		return [ 'ok' => true, 'error' => '', 'count' => count( $ids ) ];
@@ -737,7 +833,7 @@ class ZJOB_Jobs {
 			return $out;
 		}
 		$row = self::get( $id );
-		if ( ! $row ) {
+		if ( ! $row || self::is_hidden( $actor_id, $row ) ) {
 			$out['error'] = 'not_found';
 			return $out;
 		}
@@ -789,11 +885,10 @@ class ZJOB_Jobs {
 	}
 
 	/**
-	 * Set (or move) a job's time. Only someone who can dispatch may schedule it —
-	 * never the plain assignee — UNLESS single-operator mode / self-scheduling is on,
-	 * in which case the assignee may set their own time (actor_can_self_schedule()).
-	 * Creates/updates a native Scheduler appointment.
+	 * Set (or move) a job's time: whoever is in charge of it, and whoever does it as
+	 * the business has it (ZJOB_Set_Time). Creates/updates a native Scheduler appointment.
 	 *
+	 * @param int $duration_min 0: as long as it was planned for, else the usual length
 	 * @return array{ok:bool,error:string,appt_id:int,scheduled_start_utc:string,scheduled_tz:string}
 	 */
 	public static function set_schedule( int $id, string $start_local, int $duration_min, int $actor_id ): array {
@@ -802,14 +897,19 @@ class ZJOB_Jobs {
 
 		$row = self::get( $id );
 		if ( ! $row || ! self::actor_can_self_schedule( $actor_id, $row ) ) {
-			$out['error'] = 'not_permitted';
+			$out['error'] = $row && ZJOB_Set_Time::may_ask( $actor_id, $row ) ? 'must_ask' : 'not_permitted';
 			return $out;
 		}
 		if ( ! class_exists( 'ZJOB_Scheduler' ) ) {
 			$out['error'] = 'scheduler_unavailable';
 			return $out;
 		}
+		if ( class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::may_be_test_job( $row ) && ! ZJOB_Project_PV_Test::calendar_open_for_job( $actor_id, $row ) ) {
+			$out['error'] = ZJOB_Project_PV_Test::w_not_yet();
+			return $out;
+		}
 
+		$row = ZJOB_Set_Time::seen( $actor_id, $row );   // the install its Project is booked for is the job's time: it is moved, and no second one made beside it
 		$res = ZJOB_Scheduler::schedule_job( $row, $start_local, $duration_min, $actor_id );
 		if ( empty( $res['ok'] ) ) {
 			$out['error'] = $res['error'] !== '' ? $res['error'] : 'schedule_failed';
@@ -845,8 +945,7 @@ class ZJOB_Jobs {
 	}
 
 	/**
-	 * Clear a job's schedule (delete the linked appointment). Dispatch-gated, with the
-	 * same single-operator relaxation as set_schedule() (actor_can_self_schedule()).
+	 * Clear a job's schedule (delete the linked appointment). Gated as setting it is.
 	 *
 	 * @return array{ok:bool,error:string}
 	 */
@@ -856,7 +955,12 @@ class ZJOB_Jobs {
 
 		$row = self::get( $id );
 		if ( ! $row || ! self::actor_can_self_schedule( $actor_id, $row ) ) {
-			$out['error'] = 'not_permitted';
+			$out['error'] = $row && ZJOB_Set_Time::may_ask( $actor_id, $row ) ? 'must_ask' : 'not_permitted';
+			return $out;
+		}
+
+		if ( ZJOB_Set_Time::is_of_project( $actor_id, $row ) ) {
+			$out['error'] = __( 'This is the visit booked for the whole project. Take it off in the Schedule.', 'zorderz' );
 			return $out;
 		}
 
@@ -895,7 +999,7 @@ class ZJOB_Jobs {
 	 * ======================================================================= */
 
 	/**
-	 * The worker marks THEIR part complete: mandatory finish photos + the location
+	 * The worker marks THEIR part complete: the finish photos the business asks for + the location
 	 * fix taken at capture. Moves the job to `pending_close` (awaiting close-out).
 	 * Only the assignee or an admin may call this.
 	 *
@@ -908,7 +1012,7 @@ class ZJOB_Jobs {
 		$out = [ 'ok' => false, 'error' => '' ];
 
 		$row = self::get( $id );
-		if ( ! $row ) {
+		if ( ! $row || self::is_hidden( $actor_id, $row ) ) {
 			$out['error'] = 'not_found';
 			return $out;
 		}
@@ -931,9 +1035,9 @@ class ZJOB_Jobs {
 			array_map( 'intval', $media_ids ),
 			static function ( $n ) { return $n > 0; }
 		) ) );
-		// Only photos actually uploaded for THIS job count toward the gate. Any positive
-		// integers used to pass, so the gate could be met with no photo at all, or with
-		// another job's or another app's media.
+		$sent = count( $media_ids );
+		// Only photos actually uploaded for THIS job count toward the gate: never a bare
+		// number, another job's photo or another app's.
 		if ( $media_ids && class_exists( 'ZDZ_User_Media' ) && class_exists( 'ZJOB_Photos' ) ) {
 			$media_table  = $wpdb->prefix . ZDZ_User_Media::TABLE;
 			$placeholders = implode( ',', array_fill( 0, count( $media_ids ), '%d' ) );
@@ -941,11 +1045,15 @@ class ZJOB_Jobs {
 				"SELECT id FROM {$media_table} WHERE source_app = %s AND source_ref = %s AND id IN ({$placeholders})", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- prefixed table name and a %d placeholder list
 				array_merge( [ ZJOB_Photos::SOURCE_APP, 'jobphoto:' . $id ], $media_ids )
 			) );
-			$media_ids = array_values( array_intersect( $media_ids, array_map( 'intval', (array) $found ) ) );
+			$found     = array_map( 'intval', (array) $found );
+			// So does one the worker took today with the app's camera and put on this job themselves.
+			$found     = class_exists( 'ZJOB_Media' ) ? array_merge( $found, ZJOB_Media::own_on_job( $id, $assignee, $media_ids ) ) : $found;
+			$media_ids = array_values( array_intersect( $media_ids, $found ) );
 		} elseif ( $media_ids ) {
 			$media_ids = []; // cannot verify ownership without the media store: fail closed
 		}
-		if ( count( $media_ids ) < self::min_finish_photos() ) {
+		// Photos that were sent and are none of this job's are missing photos too, never "without a photo".
+		if ( count( $media_ids ) < self::min_finish_photos() || ( $sent && ! $media_ids ) ) {
 			$out['error'] = 'photos_required';
 			return $out;
 		}
@@ -979,8 +1087,8 @@ class ZJOB_Jobs {
 		);
 
 		self::audit( $actor_id, 'job_worker_complete',
-			sprintf( 'Marked own part complete on job #%d (%d photo(s), location %s via %s)',
-				$id, count( $media_ids ), $verified ? 'verified' : 'unverified', (string) ( $loc['method'] ?? 'none' ) ),
+			sprintf( 'Marked own part complete on job #%d (%s, location %s via %s)',
+				$id, $media_ids ? count( $media_ids ) . ( 1 === count( $media_ids ) ? ' photo' : ' photos' ) : 'without a photo', $verified ? 'verified' : 'unverified', (string) ( $loc['method'] ?? 'none' ) ),
 			[ 'job_id' => $id, 'media_ids' => $media_ids, 'verified' => (bool) $verified, 'location_method' => (string) ( $loc['method'] ?? 'none' ) ] );
 
 		$out['ok']        = true;
@@ -989,6 +1097,31 @@ class ZJOB_Jobs {
 		$out['media_ids'] = $media_ids;
 		$out['location']  = (string) ( $loc['place'] ?? '' );
 		return $out;
+	}
+
+	/**
+	 * Take back a finish that was a slip (ZJOB_Ask_Finished): the job is what it was, if nobody has touched it since. Only by
+	 * the person who made it, and only that very one ($done: { status, at }, as it left the job).
+	 */
+	public static function undo_finish( int $id, int $actor_id, string $to, array $done ): bool {
+		global $wpdb;
+		$row  = self::get( $id );
+		$was  = (string) ( $done['status'] ?? '' );
+		$at   = (string) ( $done['at'] ?? '' );
+		$part = 'pending_close' === $was; // the worker's own part, else a job marked done for somebody else
+		if ( ! $row || '' === $at || self::is_hidden( $actor_id, $row ) || ! in_array( $to, [ 'open', 'in_progress' ], true ) || ( ! $part && 'done' !== $was )
+			|| $actor_id !== (int) $row[ $part ? 'assigned_user_id' : 'closed_by' ] ) {
+			return false;
+		}
+		$set = [ 'status' => $to, 'close_deadline' => null, 'updated_at' => current_time( 'mysql', true ) ] + ( $part
+			? [ 'worker_done_at' => null, 'finish_media_ids' => null, 'finish_gps_lat' => null, 'finish_gps_lng' => null, 'finish_gps_accuracy' => null, 'finish_verified' => 0 ]
+			: [ 'closed_at' => null, 'closed_by' => 0, 'assurance_level' => '' ] );
+		// In the statement itself, so somebody signing it off at this moment is not undone.
+		if ( 1 !== (int) $wpdb->update( ZJOB_DB::table(), $set, [ 'id' => $id, 'status' => $was, $part ? 'worker_done_at' : 'closed_at' => $at ] ) ) {
+			return false;
+		}
+		self::audit( $actor_id, 'job_finish_undone', sprintf( 'Took back "finished" on job #%d', $id ), [ 'job_id' => $id, 'status' => $to ] );
+		return true;
 	}
 
 	/**
@@ -1004,7 +1137,7 @@ class ZJOB_Jobs {
 		$out = [ 'ok' => false, 'error' => '' ];
 
 		$row = self::get( $id );
-		if ( ! $row ) {
+		if ( ! $row || ( ! $is_auto && self::is_hidden( $actor_id, $row ) ) ) {
 			$out['error'] = 'not_found';
 			return $out;
 		}
@@ -1025,7 +1158,7 @@ class ZJOB_Jobs {
 
 		$now       = current_time( 'mysql', true );
 		$closed_by = $is_auto ? 0 : $actor_id;
-		$assurance = $is_auto ? self::ASSURANCE_SYSTEM_AUTO : self::ASSURANCE_TWO_PARTY;
+		$assurance = self::assurance( $is_auto ? self::ASSURANCE_SYSTEM_AUTO : self::ASSURANCE_TWO_PARTY, $row );
 		$wpdb->update(
 			ZJOB_DB::table(),
 			[ 'status' => 'done', 'closed_at' => $now, 'closed_by' => $closed_by, 'assurance_level' => $assurance, 'close_deadline' => null, 'updated_at' => $now ],
@@ -1077,7 +1210,7 @@ class ZJOB_Jobs {
 			return $out;
 		}
 		$row = self::get( $id );
-		if ( ! $row ) {
+		if ( ! $row || self::is_hidden( $actor_id, $row ) ) {
 			$out['error'] = 'not_found';
 			return $out;
 		}
@@ -1100,14 +1233,15 @@ class ZJOB_Jobs {
 			return $out;
 		}
 
-		$now = current_time( 'mysql', true );
+		$now       = current_time( 'mysql', true );
+		$assurance = self::assurance( self::ASSURANCE_SINGLE, $row );
 		$wpdb->update(
 			ZJOB_DB::table(),
 			[
 				'status'             => 'done',
 				'closed_at'          => $now,
 				'closed_by'          => $actor_id,
-				'assurance_level'    => self::ASSURANCE_SINGLE,
+				'assurance_level'    => $assurance,
 				'attestation_reason' => $reason,
 				'attested_by'        => $actor_id,
 				'attested_at'        => $now,
@@ -1121,15 +1255,15 @@ class ZJOB_Jobs {
 
 		self::audit( $actor_id, 'job_self_attested',
 			sprintf( 'Solo single-party attestation closed job #%d. Reason: %s', $id, $reason ),
-			[ 'job_id' => $id, 'assurance' => self::ASSURANCE_SINGLE, 'reason' => $reason ] );
+			[ 'job_id' => $id, 'assurance' => $assurance, 'reason' => $reason ] );
 		// Safety floor: the attestation is logged as a disposition.
 		self::disposition( 'single_party_attestation', $actor_id,
 			sprintf( 'Job #%d closed by a solo operator with a recorded single-party attestation (not two-party).', $id ),
-			[ 'job_id' => $id, 'assurance' => self::ASSURANCE_SINGLE, 'reason' => $reason ] );
+			[ 'job_id' => $id, 'assurance' => $assurance, 'reason' => $reason ] );
 
 		$out['ok']        = true;
 		$out['status']    = 'done';
-		$out['assurance'] = self::ASSURANCE_SINGLE;
+		$out['assurance'] = $assurance;
 		return $out;
 	}
 
@@ -1150,7 +1284,7 @@ class ZJOB_Jobs {
 			return $out;
 		}
 		$row = self::get( $id );
-		if ( ! $row ) {
+		if ( ! $row || self::is_hidden( $actor_id, $row ) ) {
 			$out['error'] = 'not_found';
 			return $out;
 		}
@@ -1196,7 +1330,7 @@ class ZJOB_Jobs {
 		);
 
 		self::audit( $actor_id, 'job_close_extended',
-			sprintf( 'Extended close deadline of job #%d by %d day(s) to %s UTC. Reason: %s', $id, $days, $deadline, $reason ),
+			sprintf( 1 === (int) $days ? 'Extended close deadline of job #%d by %d day to %s UTC. Reason: %s' : 'Extended close deadline of job #%d by %d days to %s UTC. Reason: %s', $id, $days, $deadline, $reason ),
 			[ 'job_id' => $id, 'days' => $days, 'deadline' => $deadline, 'reason' => $reason ] );
 
 		$out['ok']             = true;
@@ -1239,8 +1373,14 @@ class ZJOB_Jobs {
 	 * Role-relative inbox bucket for $row from $viewer's perspective:
 	 *   present = the viewer's move, now; future = waiting on someone else;
 	 *   past    = terminal, or the baton has already passed the viewer.
+	 *
+	 * An open job goes by its visit: without one it is for whoever may give it a day, with one for whoever does it. Two things
+	 * come before that (ZJOB_Job_Stage): the stage of its lead in the CRM, where the business said whose move it is in it; and
+	 * the shop, for a job it has finished its part of is for whoever does it, also before it has a day.
+	 *
+	 * @param bool|null $may_set May this person set the job's time (actor_can_self_schedule()), where a list has asked already.
 	 */
-	public static function bucket_for( array $row, int $viewer ): string {
+	public static function bucket_for( array $row, int $viewer, ?bool $may_set = null ): string {
 		$status = (string) ( $row['status'] ?? '' );
 		if ( 'done' === $status || 'cancelled' === $status ) {
 			return 'past';
@@ -1256,10 +1396,19 @@ class ZJOB_Jobs {
 			}
 			return $is_mine ? 'past' : 'future';
 		}
+		if ( class_exists( 'ZJOB_Job_Stage' ) ) {
+			$move = ZJOB_Job_Stage::is_move_of( $row, $viewer );
+			if ( null !== $move ) {
+				return $move ? 'present' : ( ZJOB_Job_Stage::is_behind( $row, $viewer ) ? 'past' : 'future' );
+			}
+			if ( $is_mine && ZJOB_Job_Stage::is_ready( $row ) ) {
+				return 'present';
+			}
+		}
 		$scheduled = ( (int) ( $row['scheduled_appt_id'] ?? 0 ) > 0 );
 		if ( ! $scheduled ) {
-			// Self-schedule aware: a solo operator's own unscheduled job is their move now.
-			return self::actor_can_self_schedule( $viewer, $row ) ? 'present' : 'future';
+			// Whoever may give it a time has the next move: whoever is in charge, and as the business has it whoever does it.
+			return ( $may_set ?? self::actor_can_self_schedule( $viewer, $row ) ) ? 'present' : 'future';
 		}
 		return $is_mine ? 'present' : 'future';
 	}
@@ -1271,14 +1420,11 @@ class ZJOB_Jobs {
 	/**
 	 * Decide whether a finish was on-site.
 	 *
-	 * Service Area binding: a real proximity/geofence check (haversine of the fix
-	 * against the geocoded site address) belongs to the Service Area / Flow service,
-	 * which does not exist yet. We bind it via the `zdz_job_location_verified` filter
-	 * (return a bool to decide authoritatively) and, absent that, fall back to the
-	 * browser's accuracy gate. The theme geocoder (ZDZ_Media_Geocoder) reverse-
-	 * geocodes the fix for provenance/display. NOTE: the accuracy gate is a
-	 * confidence-radius check, not a geofence — a clean fix far from the site still
-	 * passes it; wire `zdz_job_location_verified` to a proximity check to close that.
+	 * The `zdz_job_location_verified` filter decides (return a bool), for a site that
+	 * compares the fix with the address. Without it the phone's stated accuracy does
+	 * (ZJOB_Rules::gps_accuracy_max_m()). NOTE: that is a check of how good the fix is, not
+	 * of where it is: a clean fix far from the site passes it. The theme geocoder
+	 * (ZDZ_Media_Geocoder) names the place for display.
 	 *
 	 * @return array{verified:bool,method:string,place:string}
 	 */
@@ -1300,13 +1446,18 @@ class ZJOB_Jobs {
 		return [ 'verified' => $verified, 'method' => 'accuracy', 'place' => $place ];
 	}
 
-	/** Best-effort audit into the platform's shared admin-dashboard log + the activity log. */
+	/** Best-effort audit: the job's own history, then the platform's shared admin-dashboard log + the activity log. */
 	private static function audit( int $actor_id, string $action, string $message, array $context = [] ): void {
-		if ( class_exists( '\Zorderz\ZDZ_Admin_Dashboard' )
+		if ( class_exists( 'ZJOB_Job_History' ) ) {
+			ZJOB_Job_History::write( $actor_id, $action, $context );
+		}
+		// A Privacy View account's test job is written in neither log: every administrator reads those. Its own history has it.
+		$told = ! ( class_exists( 'ZJOB_Project_PV_Test' ) && isset( $context['job_id'] ) && ZJOB_Project_PV_Test::may_be_test_job( [ 'id' => (int) $context['job_id'] ] ) );
+		if ( $told && class_exists( '\Zorderz\ZDZ_Admin_Dashboard' )
 			&& method_exists( '\Zorderz\ZDZ_Admin_Dashboard', 'log_action' ) ) {
 			\Zorderz\ZDZ_Admin_Dashboard::log_action( $actor_id, $action, $message, 'jobs', $context );
 		}
-		if ( class_exists( 'ZJOB_User_Log' ) && method_exists( 'ZJOB_User_Log', 'log' ) ) {
+		if ( $told && class_exists( 'ZJOB_User_Log' ) && method_exists( 'ZJOB_User_Log', 'log' ) ) {
 			ZJOB_User_Log::log( $actor_id, $action, $message, 'jobs', $context );
 		}
 		/**
@@ -1323,15 +1474,12 @@ class ZJOB_Jobs {
 
 	/**
 	 * Record a disposition (a drop / refusal / fallback / attestation). Nothing is
-	 * silent: the disposition is audited AND fired on `zdz_flow_disposition` so the
-	 * Core Flow service (when it lands) can consume the same event. This is the
-	 * binding point for the Flow disposition ledger.
+	 * silent: the disposition is audited AND fired on `zdz_flow_disposition`.
 	 */
 	private static function disposition( string $code, int $actor_id, string $message, array $context = [] ): void {
 		$context = array_merge( [ 'code' => $code, 'app' => 'jobs' ], $context );
 		/**
-		 * Fires for every Jobs disposition. The future Core Flow service subscribes
-		 * here to write the disposition ledger; until then it is audited below.
+		 * Fires for every Jobs disposition, for whoever keeps a ledger of them. It is audited below.
 		 */
 		do_action( 'zdz_flow_disposition', $code, $context, $actor_id );
 		self::audit( $actor_id, 'disposition_' . $code, $message, $context );

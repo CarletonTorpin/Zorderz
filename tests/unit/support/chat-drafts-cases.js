@@ -1,6 +1,6 @@
 /*
  * The draft helpers' cases, run by AssistantStyleMemoryTest.php in Node: node -e "<this file>" <path to chat-drafts.js>.
- * Prints one JSON object; the PHP test asserts on it. Neutral data only.
+ * Prints one JSON object; the PHP test asserts on it.
  */
 var D = require(process.argv[1]);
 var id = '0123456789abcdef01234567';
@@ -38,7 +38,7 @@ out.editable = [
   D.editable({ k: 'email', body: 'Hello Riley,' }, on),
   D.editable({ k: 'dm', body: 'See you at eight.' }, on),
   D.editable({ k: 'post', body: 'The depot opens late on Friday.' }, on),
-  D.editable({ k: 'email', body: 'Hello Riley,' }, { style: false }),   // not an administrator the rules are on for
+  D.editable({ k: 'email', body: 'Hello Riley,' }, { style: false }),   // not a person the rules are on for
   D.editable({ k: 'email', body: 'Hello Riley,' }, {}),
   D.editable({ k: 'email', body: 'Hello Riley,' }, null),
   D.editable({ k: 'email', body: '   ' }, on),                          // nothing to edit
@@ -74,5 +74,14 @@ var rules = [
 ];
 out.groups = D.groupRules(rules, audiences).map(function (g) { return { id: g.id, label: g.label, ids: g.rules.map(function (r) { return r.id; }) }; });
 out.noGroups = [D.groupRules([], audiences), D.groupRules(rules, []), D.groupRules(null, null)];
+
+var words = { watchingOne: 'Watching %d habit.', watching: 'Watching %d habits.', earned: 'A rule after %1$d edits on %2$d days.' };
+out.watchLine = [
+  D.watchLine({ watching: 2, min_times: 3, min_days: 3 }, words),
+  D.watchLine({ watching: 1, min_times: 3, min_days: 3 }, words),
+  D.watchLine({ watching: 0, min_times: 3, min_days: 3 }, words),
+  D.watchLine({ watching: 2 }, words),                                   // the server did not say what it takes
+  D.watchLine(null, null)
+];
 
 process.stdout.write(JSON.stringify(out));

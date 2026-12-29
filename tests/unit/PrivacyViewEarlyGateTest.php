@@ -13,7 +13,6 @@
  *   - $pagenow is worked out the way WordPress does before WordPress has set it.
  *
  * tests/unit/test-privacy-view-early-gate.php runs the must-use file itself, in WordPress's loading order.
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -31,6 +30,7 @@ final class PrivacyViewEarlyGateTest extends TestCase {
 	protected function setUp(): void {
 		ZDZ_Test_Kpv_Request::reset();
 		ZDZ_Test_Kpv_Request::people();
+		ZDZ_Test_Kpv_Request::door( 'ZDZ_Test_Kpv_No_Such_Door' );   // (Charts' real one may be loaded by another test)
 		$GLOBALS['zdz_test_options'][ ZDZ_Privacy_View::DM_OPTION ] = ZDZ_Test_Kpv_Request::ADMIN;
 		$this->halted           = null;
 		ZDZ_Privacy_View::$halt = function ( $why, $json, $body ) {
@@ -43,6 +43,7 @@ final class PrivacyViewEarlyGateTest extends TestCase {
 			'HTTP_X_FORWARDED_FOR', 'HTTP_SEC_FETCH_DEST', 'HTTP_REFERER', 'HTTP_USER_AGENT', 'http_x_rewrite_url' ) as $h ) {
 			unset( $_SERVER[ $h ] );
 		}
+		ZDZ_Test_Kpv_Request::door();
 		ZDZ_Test_Kpv_Request::reset();
 	}
 
@@ -199,7 +200,7 @@ final class PrivacyViewEarlyGateTest extends TestCase {
 		}
 		$this->assertTrue( ZDZ_Privacy_View::remember_declared( true ), 'an administrator\'s request, the file being installed: kept' );
 		$this->assertFalse( ZDZ_Privacy_View::remember_declared( true ), 'nothing changed: not written again' );
-		$this->assertSame( array( 'ajax' => array( 'example_list' => array(), 'example_one' => array( 'example_id' ) ), 'rest' => array( '/zorderz/v1/example-read' ), 'signin' => array(), 'headers' => array(), 'login' => array() ),
+		$this->assertSame( array( 'ajax' => array( 'example_list' => array(), 'example_one' => array( 'example_id' ) ), 'rest' => array( '/zorderz/v1/example-read' ), 'signin' => array(), 'headers' => array(), 'login' => array(), 'figures' => array(), 'pages' => array() ),
 			$GLOBALS['zdz_test_options'][ ZDZ_Privacy_View::DECLARED_OPT ] );
 		// the next request from the account: no app has loaded yet (no filter), the note answers
 		unset( $GLOBALS['zdz_test_filters'] );
@@ -265,7 +266,7 @@ final class PrivacyViewEarlyGateTest extends TestCase {
 		ZDZ_Test_Kpv_Request::set( 'early', false );
 		$this->assertSame( array( 'action', 'nonce', 'ok_field' ), $keys, 'only plain field names are taken' );
 		$this->assertSame( array( 'action', 'nonce' ), $core, 'a row of Core\'s cannot be replaced from the note' );
-		$this->assertSame( array( 'action', 'nonce', 'conversation_id', 'body', 'attachment_ids', 'share_refs' ), $dm );
+		$this->assertSame( array( 'action', 'nonce', 'conversation_id', 'body', 'attachment_ids', 'share_refs', 'since' ), $dm );
 		$this->assertSame( array( 'HTTP_X_METHOD_OVERRIDE', 'HTTP_X_ORIGINAL_URL', 'HTTP_X_REWRITE_URL', 'HTTP_X_EXAMPLE_CACHE' ), $headers, 'a header every browser sends is never a trigger' );
 		$this->assertSame( array( 'action', '_wpnonce', 'redirect_to', 'loggedout', 'reauth', 'interim-login', 'wp_lang', 'example-host-login' ), $login );
 		$this->assertContains( '/zorderz/v1/example-sign-in', $signin );
@@ -274,7 +275,7 @@ final class PrivacyViewEarlyGateTest extends TestCase {
 		$this->assertFalse( $claim, 'a sign-in route is never the account\'s to read' );
 		$this->assertTrue( $example );
 		$this->assertFalse( $traverse );
-		$this->assertSame( array( 'ajax' => array(), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array() ), ZDZ_Privacy_View::clean_declared( 'nonsense' ) );
+		$this->assertSame( array( 'ajax' => array(), 'rest' => array(), 'signin' => array(), 'headers' => array(), 'login' => array(), 'figures' => array(), 'pages' => array() ), ZDZ_Privacy_View::clean_declared( 'nonsense' ) );
 	}
 
 	/* ── before the plugins, one thing more is refused ───────────────────────── */

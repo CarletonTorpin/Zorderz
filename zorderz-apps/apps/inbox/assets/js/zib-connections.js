@@ -1,17 +1,16 @@
 /**
- * Inbox — connection card (P0), hardened for NitroPack + late-injected DOM.
- *
- * Each #zib-card reads its own config from data-attributes (rest/nonce/start),
- * falling back to window.zibCfg. The card is initialized on load, on
- * DOMContentLoaded, and via a MutationObserver — so it works whether the
- * dashboard renders the widget server-side or injects it after this script has
- * already run. Talks only to zorderz/v1, owner-scoped server-side; no mail fetched.
- *
- * Built on the theme's kit of parts (window.ZDZ.ui). Every request goes through
- * ZDZ.ui.rest, so a lost signal, a timeout or a 502 page becomes a sentence a
- * person can read, shown where the "Couldn't …" text is; loaders are the kit's
- * breathing dots; the triage Undo is the kit's toast; Disconnect asks in a kit
- * sheet instead of window.confirm.
+  * The Email app's card: the connection, then the mail itself (folder, list, reader), writing, and filing.
+  *
+  * Each #zib-card reads its own config from data-attributes (rest/nonce/start),
+  * falling back to window.zibCfg. The card is initialized on load, on
+  * DOMContentLoaded, and via a MutationObserver, so it works whether the
+  * dashboard renders the widget server-side or adds it after this script has
+  * run, and when a page optimizer moves scripts about. Talks only to zorderz/v1, owner-scoped on the server.
+  *
+  * Built on the theme's kit of parts (window.ZDZ.ui). Every request goes through
+  * ZDZ.ui.rest, so a lost signal, a timeout or a 502 page becomes a sentence a
+  * person can read, shown where the "Couldn't …" text is; loaders are the kit's
+  * breathing dots; the triage Undo is the kit's toast; Disconnect asks in a kit sheet.
  */
 (function () {
 	'use strict';
@@ -65,12 +64,13 @@
 			return;
 		}
 		card.setAttribute('data-zib-inited', '1');
-		var connCanSend = false; // v0.10.0: set from /connection.can_send — Send UI shows only when granted
-		var connCanTriage = false; // v0.11.0: set from /connection.can_triage — triage UI shows only when granted
+		var connCanSend = false; // Set from /connection.can_send — Send UI shows only when granted
+		var connCanTriage = false; // Set from /connection.can_triage — triage UI shows only when granted
+		var everyFolder = false; // Set from /connection.folders — the site reads every folder, not only Inbox and Sent
 
 		/* through the kit: resolves with the JSON of a 2xx answer, rejects with a
 		   ZDZ.ui.RequestError (readable .message; .body keeps the server's {code, data:{reason}}). The card's
-		   own nonce is sent, as before. A GET is retried once after a lost signal or a 502-504; a POST never. */
+		   own nonce is sent. A GET is retried once after a lost signal or a 502-504; a POST never. */
 		function api(path, method, body, opts) {
 			var o = {
 				method: method || 'GET',
@@ -103,18 +103,20 @@
 			if (!conn) {
 				card.innerHTML =
 					'<div class="zib-head"><span class="zib-title">Connected Email</span></div>' +
-					'<p class="zib-sub">Connect your Microsoft 365 mailbox so you can read and reply to it here, ' +
-					'privately. It can’t move or delete mail, and it only sends what you write and click Send on.</p>' +
+					'<p class="zib-sub">' + (state && state.write
+						? 'Connect your Microsoft 365 mailbox so you can read it here, privately, answer, and file or delete what you choose. It only sends what you write and click Send on.'
+						: 'Connect your Microsoft 365 mailbox so you can read it here, privately. It can’t send, move, or delete anything.') + '</p>' +
 					'<button type="button" class="zib-btn zib-primary" id="zib-connect">Connect Microsoft 365</button>';
 				var c = card.querySelector('#zib-connect');
 				if (c) { c.addEventListener('click', goConnect); }
 				return;
 			}
 
-			// v0.9.35: connected → the MAIL VIEW. A compact top bar (mailbox + a ⚙ that reveals the
+			// Connected → the MAIL VIEW. A compact top bar (mailbox + a ⚙ that reveals the
 			// connection settings), then a drill-down mail surface: folders → message list → reader.
-			connCanSend = !!conn.can_send; // v0.10.0: gate the compose/send UI on the granted scope
-			connCanTriage = !!conn.can_triage; // v0.11.0: gate the triage UI on the granted scope
+			connCanSend = !!conn.can_send; // Gate the compose/send UI on the granted scope
+			connCanTriage = !!conn.can_triage; // Gate the triage UI on the granted scope
+			everyFolder = !!state.folders;
 			var modeOpts = card.getAttribute('data-zib-modeopts') || '';
 			card.innerHTML =
 				'<div class="zib-mailtop">' +
@@ -134,20 +136,31 @@
 					'your questions to the assistant, an admin search you allow, an email you attach to a job, or a reply/message ' +
 					'you compose and click Send on.</p>' +
 				'</div>' +
+				(conn.status === 'reauth_needed'
+					? '<div class="zib-again" role="alert"><span>Microsoft signed this mailbox out, so no new mail comes in and nothing can be sent.</span> <button type="button" class="zib-btn zib-primary" id="zib-again">Reconnect</button></div>' : '') +
 				'<div class="zib-mailview" id="zib-mailview">' + ZDZ.ui.loadingHtml('Loading your mail…') + '</div>';
+			var again = card.querySelector('#zib-again');
+			if (again) { again.addEventListener('click', goConnect); }
 
 			var sel = card.querySelector('#zib-mode');
 			if (sel) { sel.value = conn.index_mode || 'none'; }
 			var gear = card.querySelector('#zib-gear');
 			var settings = card.querySelector('#zib-settings');
 			if (gear && settings) { gear.addEventListener('click', function () { settings.classList.toggle('zib-hide'); }); }
+			// A new mailbox reads nothing until its owner chooses, so the choice is on screen from the start.
+			if (settings && (conn.index_mode || 'none') === 'none') { settings.classList.remove('zib-hide'); }
 
 			card.querySelector('#zib-reconnect').addEventListener('click', goConnect);
 			if (sel) {
 				// fire-and-forget: changing the index mode must NOT blow away the open mail view.
-				// a failed save is no longer silent - the kit's toast says why, with Try again.
+				// a failed save: the kit's toast says why, with Try again.
 				var saveMode = function () {
 					api('/connection/mode', 'POST', { account_id: conn.id, mode: sel.value })
+						.then(function (r) {
+							// Another choice starts the index afresh: what the list shows now is not what will be there.
+							if (r && r.connection) { conn = r.connection; }
+							if (typeof card.__zibRelist === 'function') { card.__zibRelist(); }
+						})
 						.catch(function (err) { ZDZ.ui.toastError(err, saveMode); });
 				};
 				sel.addEventListener('change', saveMode);
@@ -158,8 +171,8 @@
 					.catch(function (err) { ZDZ.ui.toastError(err, saveAdmin); });
 			};
 			adminBox.addEventListener('change', saveAdmin);
-			/* Disconnect asks in the kit's sheet (Back closes it) instead of
-			   window.confirm; the button shows busy while it works, and a failure is written in the sheet. */
+			/* Disconnect asks in the kit's sheet (Back closes it);
+			   the button shows busy while it works, and a failure is written in the sheet. */
 			card.querySelector('#zib-disconnect').addEventListener('click', function () {
 				ZDZ.ui.sheet({
 					title: 'Disconnect your mailbox?',
@@ -174,16 +187,24 @@
 			});
 
 			mountMail();
+
+			/** Why the list is empty, in words that are true: nothing chosen, not read yet, or really no mail. */
+			card.__zibWhyEmpty = function () {
+				if ((conn.index_mode || 'none') === 'none') { return 'Nothing from your mailbox is read yet. Choose above, under “What to index”, what to read here.'; }
+				if (state && state.reading === false) { return 'Reading mailboxes is not turned on for this site yet. An administrator turns it on.'; }
+				if (conn.backfill_status !== 'done') { return 'Your mail is being read. The first messages show in a few minutes: open Email again then.'; }
+				return '';
+			};
 		}
 
-		// ── Mail view (v0.9.35): folders → message list → reader ────
+		// ── Mail view: folders → message list → reader ────
 		function mountMail() {
 			var view = card.querySelector('#zib-mailview');
 			if (!view) { return; }
 			var state = { folder: null, offset: 0, folders: [], density: loadDensity() };
 			var LIM = 30;
 			var readThisSession = {}; // ids auto-marked read on open (once per message per session)
-			var movedThisSession = {}; // ids moved out of a folder — hidden despite index lag
+			var movedThisSession = {}; // id -> the folder it was moved out of: not shown there again, however late the index is
 			card.classList.add('zib-wide'); // two-pane width on desktop
 			card.setAttribute('data-zib-density', state.density);
 			var READ_EMPTY = '<div class="zib-read-empty"><span>Select a message to read</span>' +
@@ -210,7 +231,7 @@
 			function avatarColor(seed) {
 				var h = 0; seed = String(seed || '?');
 				for (var i = 0; i < seed.length; i++) { h = (h * 31 + seed.charCodeAt(i)) >>> 0; }
-				var PAL = ['#7D87FB', '#2CA6BD', '#2FA36B', '#D98A2B', '#E0655F', '#3E92E0', '#5FB39A', '#C9803A'];
+				var PAL = ['#5B63D6', '#0E7490', '#1F7A4D', '#9A5B0B', '#B4413B', '#1D6FB8', '#2F7566', '#8A5522'] /* white initials read on each */;
 				return PAL[h % PAL.length];
 			}
 			function fmtDateTime(s) {
@@ -237,7 +258,7 @@
 
 			var panes, nav, read, folSel, qInput;
 
-			// v0.13.0: flip unread bolding on one list row in place (nav persists across open/back).
+			// Flip unread bolding on one list row in place (nav persists across open/back).
 			function markRowUnread(id, unread) {
 				var row = nav ? nav.querySelector('.zib-hit[data-id="' + (id | 0) + '"]') : null;
 				if (row) { row.classList.toggle('zib-unread', !!unread); }
@@ -254,7 +275,7 @@
 						'<label class="zib-tb-fold"><span class="zib-tb-lbl">Folder</span>' +
 							'<select class="zib-folsel" id="zib-folsel" aria-label="Folder"><option>Loading…</option></select></label>' +
 						'<div class="zib-tb-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.2-4.2"/></svg>' +
-							'<input type="search" class="zib-q" id="zib-q" placeholder="Search all mail…" autocomplete="off" aria-label="Search all mail"></div>' +
+							'<input type="search" class="zib-q" id="zib-q" placeholder="Search mail" autocomplete="off" aria-label="Search all mail"></div>' +
 						'<div class="zib-seg zib-densityseg" role="group" aria-label="List density">' +
 							'<button type="button" data-d="comfortable" title="Comfortable">≡</button>' +
 							'<button type="button" data-d="cozy" title="Cozy">☰</button>' +
@@ -292,9 +313,7 @@
 					if (t) { clearTimeout(t); }
 					t = setTimeout(function () {
 						if (v) { openSearch(v); }
-						// v0.17.1: clearing a search returns to the folder you were browsing. (Was broken:
-						// openSearch had overwritten state.folder with a hash-less search state, so the old
-						// `state.folder.hash != null` guard was false and the list got stuck on empty.)
+						// Clearing a search returns to the folder you were browsing (openSearch() writes over state.folder).
 						else if (state.baseFolder) { openFolder(state.baseFolder.hash, state.baseFolder.name); }
 					}, 350);
 				});
@@ -306,46 +325,29 @@
 				});
 			}
 
-			// ---- folders → populate the toolbar switcher, open Inbox by default ----
+			// ---- the folders → the toolbar switcher, Inbox open first ----
 			function loadFolders() {
-				ZDZ.ui.loading(nav, 'Loading your mail…');
+				folSel.innerHTML = '<option value="inbox" data-name="Inbox">Inbox</option><option value="sent" data-name="Sent">Sent</option>';
+				openFolder('inbox', 'Inbox');
+				if (everyFolder) { fillFolders(); }
+			}
+			/* Every folder is read: the switcher lists those with mail in them, as soon as the answer is there. Inbox and Sent are
+			   asked for by these names, whatever the mailbox calls them, so the list need not wait for it, and nothing that is
+			   open changes when it comes. */
+			function folderValue(f) { return f.known === 'inbox' ? 'inbox' : (f.known === 'sentitems' ? 'sent' : String(f.hash || '')); }
+			function fillFolders() {
 				api('/folders', 'GET').then(function (res) {
-					var fs = (res && res.folders) ? res.folders : [];
-					// No per-folder index yet (the all-folder sync is not on): fall back to the coarse
-					// buckets ingest always fills, so the mail list is reachable from day one.
-					if (!fs.length) {
-						fs = [
-							{ hash: 'inbox', name: 'Inbox', well_known: 'inbox', count: 0, coarse: true },
-							{ hash: 'sent', name: 'Sent', well_known: 'sentitems', count: 0, coarse: true }
-						];
-					}
-					state.folders = fs;
-					// order: inbox, sent, then the rest (as returned)
-					var order = { inbox: 0, sentitems: 1, drafts: 2, archive: 3, junkemail: 4, deleteditems: 5 };
-					var sorted = fs.slice().sort(function (a, b) {
-						var ao = (a.well_known && order[a.well_known] != null) ? order[a.well_known] : 50;
-						var bo = (b.well_known && order[b.well_known] != null) ? order[b.well_known] : 50;
-						return ao - bo;
-					});
-					var opts = '';
-					for (var i = 0; i < sorted.length; i++) {
-						var f = sorted[i];
-						opts += '<option value="' + esc(f.hash) + '" data-name="' + esc(f.name) + '">' + esc(f.name) + (f.coarse ? '' : ' (' + (f.count | 0) + ')') + '</option>';
-					}
-					folSel.innerHTML = opts || '<option value="">No folders</option>';
-					if (!sorted.length) { nav.innerHTML = '<p class="zib-empty">No indexed folders yet.</p>'; return; }
-					var inbox = null;
-					for (var j = 0; j < sorted.length; j++) { if (sorted[j].well_known === 'inbox') { inbox = sorted[j]; break; } }
-					if (!inbox) { inbox = sorted[0]; }
-					folSel.value = inbox.hash;
-					openFolder(inbox.hash, inbox.name);
-				}).catch(function (err) {
-					// the kit's sentence says why (no signal, signed out, server trouble), with Try again.
-					nav.innerHTML = '<p class="zib-empty zib-err" role="alert">' + esc('Couldn’t load folders.' + why(err)) + retryBtn('zib-fol-retry') + '</p>';
-					var rb = nav.querySelector('#zib-fol-retry'); if (rb) { rb.addEventListener('click', loadFolders); }
-				});
+					var fs = ((res && res.folders) || []).filter(function (f) { return f.read && (f.count > 0 || f.known === 'inbox' || f.known === 'sentitems'); });
+					if (!fs.length) { return; } // not looked for yet: Inbox and Sent stay
+					var now = folSel.value;
+					folSel.innerHTML = fs.map(function (f) {
+						return '<option value="' + esc(folderValue(f)) + '" data-name="' + esc(f.name) + '">' + esc(f.name) + (f.count > 0 ? ' (' + (f.count | 0) + ')' : '') + '</option>';
+					}).join('');
+					if (fs.some(function (f) { return folderValue(f) === now; })) { folSel.value = now; }
+				}).catch(function (err) { ZDZ.ui.toastError({ message: 'Couldn’t load your folders.' + why(err) }, fillFolders); });
 			}
 
+			card.__zibRelist = function () { if (state.baseFolder) { openFolder(state.baseFolder.hash, state.baseFolder.name); } };
 			function openFolder(hash, name) { state.folder = { hash: hash, name: name, search: null }; state.baseFolder = { hash: hash, name: name }; state.offset = 0; showList(); }
 			function openSearch(q) { state.folder = { hash: null, name: 'Search: ' + q, search: q }; state.offset = 0; showList(); }
 
@@ -355,7 +357,7 @@
 				return '/browse?folder=' + encodeURIComponent(state.folder.hash || '') + '&limit=' + LIM + '&offset=' + state.offset;
 			}
 			/* On a phone the page is the only scroll (CSS) — nested scroll areas made accidental
-			   endless scrolling easy — so the list keeps its place the way Messages does:
+			   endless scrolling easy — so the list keeps its place as a phone's own messages app does:
 			   opening a message brings the reader to the top, and Back returns to the same spot
 			   in the same list instead of reloading it from the first message. */
 			var PHONE_Q = '(max-width: 880px)';
@@ -387,40 +389,47 @@
 				showList();
 			}
 			function showList() {
+				leaveDraft();
 				state.offset = 0;
+				state.listSeq = (state.listSeq | 0) + 1; // answers still on their way belong to the list before
+				state.openSeq = (state.openSeq | 0) + 1;
 				state.openId = null; state.openMsg = null;
 				if (panes) { panes.classList.remove('zib-reading'); }
 				read.innerHTML = READ_EMPTY;
 				nav.innerHTML = '<div class="zib-results" role="listbox" aria-label="Messages"></div><div class="zib-more"></div>';
 				loadMore();
 			}
-			/* "Load more" stays where it is and shows busy (ZDZ.ui.busy) instead of being swapped
-			   for a loading line; the first page shows the kit's loader. A failure says why, with Try again. */
+			/* "Load more" stays where it is and shows busy (ZDZ.ui.busy); the first page
+			   shows the kit's loader. A failure says why, with Try again. */
 			function loadMore(btn) {
 				var results = nav.querySelector('.zib-results');
 				var more = nav.querySelector('.zib-more');
 				var useBtn = btn && btn.nodeType === 1 ? btn : null;
 				if (useBtn && useBtn.getAttribute('aria-busy') === 'true') { return; } // a double tap adds the page once
 				if (more && !useBtn) { ZDZ.ui.loading(more, 'Loading…'); }
-				var url = listUrl();
+				var url = listUrl(), seq = state.listSeq | 0;
 				var req = useBtn ? ZDZ.ui.busy(useBtn, function () { return api(url, 'GET'); }) : api(url, 'GET');
 				return req.then(function (res) {
+					if (seq !== (state.listSeq | 0)) { return; } // another folder or search is on screen by now
 					var list = (res && res.results) ? res.results : [];
-					if (state.offset === 0 && !list.length) { results.innerHTML = '<p class="zib-empty">No mail here.</p>'; if (more) { more.innerHTML = ''; } return; }
+					if (state.offset === 0 && !list.length) {
+						var none = state.folder.search ? 'Nothing found for “' + state.folder.search + '”.' : ((card.__zibWhyEmpty && card.__zibWhyEmpty()) || 'No mail here.');
+						results.innerHTML = '<p class="zib-empty">' + esc(none) + '</p>'; if (more) { more.innerHTML = ''; } return;
+					}
 					var html = '';
 					for (var i = 0; i < list.length; i++) {
 						var r = list[i];
-						if (movedThisSession[r.id]) { continue; } // it left this folder — don't show the stale index row
-						var sender = parseSender(r.from);
+						if (movedThisSession[r.id] && (!everyFolder || movedThisSession[r.id] === state.folder.hash)) { continue; } // it left this folder — don't show the stale index row
+						var sender = parseSender(r.to || r.from); // in Sent, whom it went to
 						var unread = r.unread && !readThisSession[r.id];
 						html += '<button type="button" role="option" class="zib-hit' + (unread ? ' zib-unread' : '') + '" data-id="' + (r.id | 0) + '">' +
 							'<span class="zib-udot" aria-hidden="true"></span>' +
 							avatarHtml(sender, 'zib-hit-av') +
 							'<span class="zib-hit-main">' +
-								'<span class="zib-hit-top"><span class="zib-hit-from">' + esc(sender.name) + '</span>' +
+								'<span class="zib-hit-top"><span class="zib-hit-from">' + (r.to ? 'To: ' : '') + esc(sender.name) + '</span>' +
 								'<span class="zib-hit-date">' + esc(relTime(r.received_at)) + '</span></span>' +
 								'<span class="zib-hit-subj">' + esc(r.subject || '(no subject)') + (r.has_attachments ? ' <span class="zib-clip" title="Has attachments">📎</span>' : '') + '</span>' +
-								'<span class="zib-hit-snip">' + esc(r.snippet || '') + '</span>' +
+								'<span class="zib-hit-snip">' + (state.folder.search && r.folder === 'other' && r.folder_name ? '<span class="zib-hit-in">' + esc(r.folder_name) + '</span> ' : '') + esc(r.snippet || '') + '</span>' +
 							'</span></button>';
 					}
 					results.insertAdjacentHTML('beforeend', html);
@@ -436,7 +445,7 @@
 						if (lm) { lm.addEventListener('click', function () { loadMore(lm); }); }
 					}
 				}).catch(function (err) {
-					if (!more) { return; }
+					if (!more || seq !== (state.listSeq | 0)) { return; }
 					var lead = state.offset === 0 ? 'Couldn’t load your mail.' : 'Couldn’t load more mail.';
 					more.innerHTML = '<p class="zib-empty zib-err" role="alert">' + esc(lead + why(err)) + retryBtn('zib-more-retry') + '</p>';
 					var rb = more.querySelector('#zib-more-retry');
@@ -449,7 +458,7 @@
 				if (el) { el.setAttribute('aria-selected', 'true'); }
 			}
 
-			// ══ v0.17.0: keyboard-driven, reversible triage (research: fast + undo, not confirm) ══
+			// ══ Keyboard-driven, reversible triage ══
 			// "engaged" gates shortcuts to when the user is actually working in THIS widget (it's one of
 			// many on the app shell's page): entering by click/focus arms them; a click outside disarms.
 			var engaged = false, pendingTriage = null;
@@ -465,8 +474,8 @@
 				var cur = selectedRow(); var idx = cur ? rows.indexOf(cur) : -1;
 				idx = (idx < 0) ? (dir > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, idx + dir));
 				selectRow(rows[idx]);
-				// v0.17.1: move DOM focus with the selection so the focus ring and the selection ring land on
-				// the SAME row (previously the clicked row kept focus while selection moved → two rings).
+				// Move DOM focus with the selection so the focus ring and the selection ring land on
+				// the SAME row (else there are two rings).
 				try { rows[idx].focus({ preventScroll: true }); } catch (e) { rows[idx].focus(); }
 				rows[idx].scrollIntoView({ block: 'nearest' });
 			}
@@ -484,6 +493,7 @@
 			var snack = null;
 			function hideSnack() { if (snack) { snack.close(); snack = null; } }
 			function flushPending() { if (pendingTriage) { var p = pendingTriage; pendingTriage = null; clearTimeout(p.timer); p.commit(); hideSnack(); } }
+			document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flushPending(); } });
 			function showSnack(label, secs, onUndo) {
 				hideSnack();
 				snack = ZDZ.ui.toast(label, { action: 'Undo', onAction: onUndo, duration: secs * 1000 });
@@ -494,6 +504,7 @@
 			function triageWithUndo(curId, dest, verbPast) {
 				if (!connCanTriage) { return; }
 				flushPending();
+				var from = state.folder && state.folder.hash;
 				var row = nav && nav.querySelector('.zib-hit[data-id="' + (curId | 0) + '"]');
 				var nId = nextRowId(curId);
 				if (row) { row.style.display = 'none'; }
@@ -502,7 +513,7 @@
 				function commit() {
 					if (committed) { return; } committed = true;
 					api('/message/' + (curId | 0) + '/move', 'POST', { to: dest }).then(function (r) {
-						if (r && r.ok) { movedThisSession[curId] = true; if (row) { row.remove(); } }
+						if (r && r.ok) { movedThisSession[curId] = from || 'search'; if (row) { row.remove(); } if (everyFolder) { fillFolders(); } }
 						else if (row) { row.style.display = ''; }
 					}).catch(function (err) {
 						// the message comes back to the list, and the kit's toast says why.
@@ -526,7 +537,7 @@
 				}).catch(function (err) { ZDZ.ui.toastError({ message: 'Couldn’t mark it unread.' + why(err) }); });
 			}
 
-			// ── keyboard shortcuts (Gmail/Superhuman muscle memory), gated by "engaged" ──
+			// ── keyboard shortcuts, gated by "engaged" ──
 			function kbHelp() {
 				var existing = view.querySelector('#zib-kbhelp'); if (existing) { existing.remove(); return; }
 				var rows = [['J / K', 'Next / previous'], ['Enter / O', 'Open message'], ['R / A / F', 'Reply / reply-all / forward'],
@@ -581,17 +592,17 @@
 					'font:15px/1.55 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;' +
 					'word-break:break-word;overflow-wrap:anywhere;}' +
 					'img{max-width:100%!important;height:auto!important;}a{color:#2563eb;}' +
-					/* v0.20.0: labelled placeholder for an embedded image we couldn't resolve (e.g. HEIC on a host without a decoder) */
+					/* Labelled placeholder for an embedded image we couldn't resolve (e.g. HEIC on a host without a decoder) */
 					'.zib-img-x{display:inline-block;max-width:100%;padding:6px 10px;margin:2px 0;border:1px dashed #c7ccd6;border-radius:8px;color:#8a93a3;font-size:13px;background:#f6f7f9;}' +
-					/* v0.18.0: set quoted reply history apart in HTML mail (Gmail/Outlook quote containers) */
+					/* Set quoted reply history apart in HTML mail (Gmail/Outlook quote containers) */
 					'blockquote,.gmail_quote,.gmail_quote_container{margin:0 0 12px;padding:2px 0 2px 14px;border-left:3px solid #c7ccd6;color:#5b6675;}' +
-					/* v0.18.1: collapse the quoted reply history by default (parent re-renders to reveal). Target
+					/* Collapse the quoted reply history by default (parent re-renders to reveal). Target
 					   only known quote containers so a blockquote in the NEW message is never hidden. */
 					(hideQuote ? 'blockquote,.gmail_quote,.gmail_quote_container,.yahoo_quoted,.protonmail_quote,#divRplyFwdMsg,#appendonsend{display:none!important;}' : '') +
 					'table{max-width:100%!important;width:auto!important;table-layout:auto!important;}' +
 					'td,th{max-width:100%!important;}[width]{max-width:100%!important;}' +
 					'*{max-width:100%!important;box-sizing:border-box;}' +
-					/* v0.16.0: a thin, space-reserving scrollbar on the white sheet instead of a macOS overlay
+					/* A thin, space-reserving scrollbar on the white sheet instead of a macOS overlay
 					   bar floating over the email content (a fresh iframe document always reserves the width). */
 					'html{scrollbar-width:thin;scrollbar-color:#c2c8d0 transparent;}' +
 					'::-webkit-scrollbar{width:12px;height:12px;}' +
@@ -646,11 +657,11 @@
 			function renderBody(m) {
 				var wrap = view.querySelector('.zib-r-bodywrap');
 				if (m.body_html && m.body_html.length) {
-					// v0.20.0: "Load images" is for REMOTE images only; embedded (cid:) images show without opt-in.
+					// "Load images" is for REMOTE images only; embedded (cid:) images show without opt-in.
 					var bar = m.has_remote_images
 						? '<div class="zib-imgbar"><span>🚫 Images hidden for privacy</span> <button type="button" class="zib-btn zib-loadimg" id="zib-loadimg">Load images</button></div>'
 						: '';
-					// v0.18.1: does this HTML carry a quoted reply thread we can fold? (known client markers only)
+					// Does this HTML carry a quoted reply thread we can fold? (known client markers only)
 					// A top-level <blockquote> in email is (almost) always the quoted reply — fold it too, not
 					// just the named client containers. The "•••" toggle reveals it, so a rare new-message
 					// blockquote is only a tap away.
@@ -697,7 +708,7 @@
 				}
 			}
 
-			// v0.18.0: readable plain-text body — paragraphs (blank-line separated), clickable links, and the
+			// Readable plain-text body — paragraphs (blank-line separated), clickable links, and the
 			// quoted reply history folded behind a "•••" toggle so the new message reads first. All built with
 			// DOM text nodes + createElement, so the plain text stays plain (no HTML injection).
 			function zibLinkify(text, into) {
@@ -761,7 +772,7 @@
 				box.innerHTML = '<button type="button" class="zib-btn zib-attbtn" id="zib-attbtn">📎 View attachments</button>';
 				var btn = box.querySelector('#zib-attbtn');
 				// the button shows busy (ZDZ.ui.busy keeps its size; a second tap is not a second
-				// request) instead of being disabled and relabeled; a failure is the kit's toast, with Try again.
+				// request); a failure is the kit's toast, with Try again.
 				function loadAtts() {
 					if (btn.getAttribute('aria-busy') === 'true') { return; }
 					ZDZ.ui.busy(btn, function () { return api('/message/' + (id | 0) + '/attachments', 'GET'); }).then(function (res) {
@@ -809,6 +820,8 @@
 			}
 
 			function openMsg(id) {
+				leaveDraft();
+				var seq = state.openSeq = (state.openSeq | 0) + 1; // what opens next takes the reader: a late answer never does
 				if (panes && !panes.classList.contains('zib-reading')) { rememberListScroll(); }
 				if (panes) { panes.classList.add('zib-reading'); }
 				readerToTop();
@@ -816,15 +829,17 @@
 				/* a message that will not open says why (the kit's sentence), offers Try again, and
 				   keeps the way back to the list - on a phone the list is hidden while the reader shows. */
 				function openFailed(err) {
+					if (seq !== state.openSeq) { return; }
 					read.innerHTML = '<div class="zib-rd">' + backToList() +
 						'<p class="zib-empty zib-err" role="alert">' + esc('Couldn’t open that message.' + why(err)) + retryBtn('zib-open-retry') + '</p></div>';
 					var bk = read.querySelector('#zib-tolist'); if (bk) { bk.addEventListener('click', returnToList); }
 					var rb = read.querySelector('#zib-open-retry'); if (rb) { rb.addEventListener('click', function () { openMsg(id); }); }
 				}
 				api('/message/' + (id | 0), 'GET').then(function (res) {
+					if (seq !== state.openSeq) { return; }
 					var m = res && res.message;
 					if (!m) { openFailed(null); return; }
-					state.openId = (id | 0); state.openMsg = m;   // v0.17.0: for keyboard reader-actions
+					state.openId = (id | 0); state.openMsg = m;   // For keyboard reader-actions
 					var sender = parseSender(m.from);
 					var actions = '';
 					if (connCanSend) {
@@ -855,6 +870,7 @@
 					var back = read.querySelector('#zib-tolist'); if (back) { back.addEventListener('click', returnToList); }
 					read.querySelector('.zib-r-subj').textContent = m.subject || '(no subject)';
 					read.querySelector('.zib-rd-name').textContent = sender.name;
+					if (m.direction === 'out' || m.direction === 'draft') { read.querySelector('.zib-rd-to').textContent = ' → ' + ((m.to || []).map(function (t) { return parseSender(t).name; }).join(', ') || '?'); }
 					read.querySelector('.zib-rd-when').textContent = m.received_at ? fmtDateTime(m.received_at) : '';
 					var meta = 'From: ' + m.from + '\n' + (m.to && m.to.length ? 'To: ' + m.to.join(', ') + '\n' : '') +
 						(m.cc && m.cc.length ? 'Cc: ' + m.cc.join(', ') + '\n' : '') + (m.received_at ? fmtDateTime(m.received_at) : '');
@@ -874,7 +890,7 @@
 				}).catch(openFailed);
 			}
 
-			// ---- triage (INV-WRITE: owner-explicit) — now in an overflow menu ----
+			// ---- triage (INV-WRITE: owner-explicit), in an overflow menu ----
 			function setupTriage(id) {
 				// auto-mark-read on open, once per message per session (the owner’s own act of opening)
 				if (!readThisSession[id]) { readThisSession[id] = true; markRowUnread(id, false); api('/message/' + (id | 0) + '/mark-read', 'POST', { read: true }).catch(function () {}); }
@@ -887,10 +903,10 @@
 					'<button type="button" class="zib-ovf-item" data-tri="unread">✉ Mark unread</button>' +
 					'<button type="button" class="zib-ovf-item" data-tri="archive">🗄 Archive</button>' +
 					'<button type="button" class="zib-ovf-item" data-tri="junkemail">⚑ Spam</button>' +
-					'<button type="button" class="zib-ovf-item" data-tri="move">📁 Move to…</button>' +
+					(everyFolder ? '<button type="button" class="zib-ovf-item" data-tri="move">📁 Move to…</button>' : '') +
 					'<div class="zib-ovf-sep"></div>' +
 					'<button type="button" class="zib-ovf-item zib-ovf-danger" data-tri="deleteditems">🗑 Delete</button>';
-				// v0.16.0: the menu sits above the app shell's sticky bars (z-index in CSS) and flips up
+				// The menu sits above the app shell's sticky bars (z-index in CSS) and flips up
 				// when the ⋯ is low in the viewport so it never opens off the bottom. Dismissers are attached
 				// only while open and removed on close (no listener leak); scroll/resize are captured so a
 				// scroll on ANY ancestor (the app shell's own scroller) closes the menu instead of letting it
@@ -925,24 +941,31 @@
 					e.stopPropagation();
 					if (menu.classList.contains('zib-hide')) { openMenu(); } else { closeMenu(); }
 				});
-				// v0.17.0: archive / spam / delete / move now go through triageWithUndo (optimistic remove +
-				// auto-advance + a salient Undo window) instead of an immediate, irreversible move.
+				/* Move to…: a box with every folder of the mailbox, empty ones too, but not the one on screen. The move itself is
+				   held behind Undo like the others. */
 				function pickFolder() {
-					closeMenu(); pick.classList.remove('zib-hide');
+					pick.classList.remove('zib-hide');
 					ZDZ.ui.loading(pick, 'Loading folders…');
+					function close() { pick.classList.add('zib-hide'); pick.innerHTML = ''; }
 					api('/folders', 'GET').then(function (res) {
-						var fs = (res && res.folders) ? res.folders : [];
+						var here = state.folder && state.folder.hash;
+						var fs = ((res && res.folders) || []).filter(function (f) { return f.hash && folderValue(f) !== here; });
 						if (!fs.length) { pick.innerHTML = '<div class="zib-empty">No folders to move to.</div>'; return; }
-						var opts = '';
-						for (var i = 0; i < fs.length; i++) { opts += '<option value="' + esc(fs[i].hash) + '">' + esc(fs[i].name) + '</option>'; }
-						pick.innerHTML = '<select class="zib-move-sel" aria-label="Move to folder">' + opts + '</select> <button type="button" class="zib-btn zib-tbtn" id="zib-move-go">Move here</button> <button type="button" class="zib-btn zib-linkbtn" id="zib-move-cancel">Cancel</button>';
+						pick.innerHTML = '<select class="zib-move-sel" aria-label="Move to folder"><option value="">Choose a folder…</option>' + fs.map(function (f) {
+							return '<option value="' + esc(f.hash) + '" data-name="' + esc(f.name) + '">' + esc(f.name) + (f.read ? '' : ' (not shown here)') + '</option>';
+						}).join('') + '</select> <button type="button" class="zib-btn zib-tbtn" id="zib-move-go">Move here</button> <button type="button" class="zib-btn" id="zib-move-cancel">Cancel</button>';
 						pick.querySelector('#zib-move-go').addEventListener('click', function () {
 							var h = pick.querySelector('.zib-move-sel').value;
-							if (h) { pick.classList.add('zib-hide'); triageWithUndo(id, h, 'Moved'); }
+							var to = fs.filter(function (f) { return f.hash === h; })[0];
+							if (to) { close(); triageWithUndo(id, h, 'Moved to ' + to.name); }
 						});
-						pick.querySelector('#zib-move-cancel').addEventListener('click', function () { pick.classList.add('zib-hide'); });
-					}).catch(function (err) { pick.innerHTML = '<div class="zib-empty zib-err" role="alert">' + esc('Couldn’t load folders.' + why(err)) + '</div>'; });
+						pick.querySelector('#zib-move-cancel').addEventListener('click', close);
+					}).catch(function (err) {
+						pick.innerHTML = '<div class="zib-empty zib-err" role="alert">' + esc('Couldn’t load folders.' + why(err)) + retryBtn('zib-move-retry') + '</div>';
+						pick.querySelector('#zib-move-retry').addEventListener('click', pickFolder);
+					});
 				}
+				// Archive / spam / delete / move: triageWithUndo (optimistic remove, auto-advance, and an Undo window).
 				var items = menu.querySelectorAll('.zib-ovf-item');
 				for (var i = 0; i < items.length; i++) {
 					items[i].addEventListener('click', function () {
@@ -957,7 +980,7 @@
 				}
 			}
 
-			// v0.19.0: turn a .zib-chips container (with a .zib-chip-input) into a recipient chip field.
+			// Turn a .zib-chips container (with a .zib-chip-input) into a recipient chip field.
 			// Tokenizes on Enter / , / ; / blur / paste; each chip is format-validated (bad ones flagged);
 			// Backspace on an empty input removes the last chip. value() re-assembles the comma-separated
 			// string the send API already expects; invalid() counts malformed chips.
@@ -993,10 +1016,49 @@
 				};
 			}
 
+			// ---- a draft that is left without Send or Cancel is kept, on this device, until it is finished ----
+			var DRAFTS = 'zibDrafts', KEPT = 5;
+			var composing = null; // the form on screen: { key, read(): what stands in it, was: how it opened }
+			function drafts() { try { return JSON.parse(sessionStorage.getItem(DRAFTS) || '[]') || []; } catch (e) { return []; } }
+			/** Keep this draft (the newest first), or with null forget the one with this key. */
+			function keepDraft(key, d) {
+				var list = drafts().filter(function (x) { return x.key !== key; });
+				if (d) { d.key = key; list.unshift(d); }
+				try { sessionStorage.setItem(DRAFTS, JSON.stringify(list.slice(0, KEPT))); } catch (e) { /* no storage: nothing to keep it in */ }
+				paintDrafts();
+			}
+			/** Something else is about to take the reader: what was written so far is kept. */
+			function leaveDraft() {
+				var c = composing; composing = null;
+				if (c && read && read.querySelector('.zib-c-body')) {
+					var d = c.read();
+					if (JSON.stringify(d.f) !== c.was) { keepDraft(c.key, d); return; }
+				}
+				if (c) { paintDrafts(); }
+			}
+			/** One line for each unfinished email, above the list; not the one being written now. */
+			function paintDrafts() {
+				var old = view.querySelectorAll('.zib-draftbar');
+				for (var i = 0; i < old.length; i++) { old[i].remove(); }
+				if (!panes) { return; }
+				drafts().forEach(function (d) {
+					if (composing && composing.key === d.key) { return; }
+					var f = d.f || {}, bar = document.createElement('div');
+					bar.className = 'zib-draftbar';
+					bar.innerHTML = '<span class="zib-draftbar-t"></span> <button type="button" class="zib-btn zib-primary" data-d="on">Continue</button> <button type="button" class="zib-btn" data-d="off">Discard</button>';
+					bar.querySelector('.zib-draftbar-t').textContent = 'Unfinished: ' + (f.subj || (d.m && d.m.subject) || f.to || (f.body || '').slice(0, 60) || 'an email');
+					bar.querySelector('[data-d="on"]').addEventListener('click', function () { openCompose({ mode: d.mode, id: d.id, m: d.m, prefill: f, key: d.key }); });
+					bar.querySelector('[data-d="off"]').addEventListener('click', function () { keepDraft(d.key, null); });
+					panes.parentNode.insertBefore(bar, panes);
+				});
+			}
+
 			// ---- compose (reply / reply-all / forward / new) — INV-SEND: owner clicks Send ----
 			function openCompose(opts) {
+				leaveDraft();
+				state.openSeq = (state.openSeq | 0) + 1; // a message still loading must not draw over what is written here
 				// on a phone, compose is a page of its own like a message - the list
-				// remembers its place and Cancel on a new email returns there (Messages' pattern).
+				// remembers its place and Cancel on a new email returns there (as in a phone's messages app).
 				if (panes && !panes.classList.contains('zib-reading')) { rememberListScroll(); }
 				if (panes) { panes.classList.add('zib-reading'); }
 				readerToTop();
@@ -1011,13 +1073,13 @@
 				var ctx = '';
 				if (isReply) {
 					ctx = '<div class="zib-c-ctx">To: ' + esc(mode === 'replyall' ? (parseSender(m.from).name + ' + all recipients') : parseSender(m.from).name) +
-						(function(){ var s=String(m.subject||''); if(!s) return ''; /* v0.18.0: don't stack Re: */ return '<br>' + esc(/^\s*re\s*:/i.test(s) ? s : 'Re: ' + s); })() + '</div>';
+						(function(){ var s=String(m.subject||''); if(!s) return ''; /* Don't stack Re: */ return '<br>' + esc(/^\s*re\s*:/i.test(s) ? s : 'Re: ' + s); })() + '</div>';
 				} else if (isForward) {
 					ctx = '<div class="zib-c-ctx">Forwarding: ' + esc(m.subject || '(no subject)') + '</div>';
 				}
 
 				var fields = '';
-				if (isNew || isForward) { fields += '<div class="zib-c-row"><span>To</span><div class="zib-chips" id="zib-to-chips"><input type="text" class="zib-chip-input" placeholder="name@example.com, …" autocomplete="off" aria-label="To recipients"></div></div>'; }  /* v0.19.0: recipient chips */
+				if (isNew || isForward) { fields += '<div class="zib-c-row"><span>To</span><div class="zib-chips" id="zib-to-chips"><input type="text" class="zib-chip-input" placeholder="name@example.com, …" autocomplete="off" aria-label="To recipients"></div></div>'; }  /* Recipient chips */
 				if (isNew) {
 					fields += '<div class="zib-c-row"><span>Cc</span><div class="zib-chips" id="zib-cc-chips"><input type="text" class="zib-chip-input" placeholder="optional" autocomplete="off" aria-label="Cc recipients"></div></div>';
 					fields += '<label class="zib-c-row"><span>Subject</span><input type="text" class="zib-c-subj" placeholder="Subject"></label>';
@@ -1040,7 +1102,7 @@
 					'</div>';
 
 				// restore any prefilled values (used by Undo / a failed send)
-				var toChips = null, ccChips = null;   // v0.19.0: recipient chips (seed from prefill)
+				var toChips = null, ccChips = null;   // Recipient chips (seed from prefill)
 					var toHost = read.querySelector('#zib-to-chips'); if (toHost) { toChips = makeChips(toHost, pf.to); }
 					var ccHost = read.querySelector('#zib-cc-chips'); if (ccHost) { ccChips = makeChips(ccHost, pf.cc); }
 				if (pf.subj && read.querySelector('.zib-c-subj')) { read.querySelector('.zib-c-subj').value = pf.subj; }
@@ -1100,6 +1162,20 @@
 					});
 				}
 				renderDocs();
+				var form = { key: opts.key || String(Date.now()) + Math.random().toString(16).slice(2, 6), was: '', read: function () {
+					var v = function (q) { var e = read.querySelector(q); return e ? e.value : ''; };
+					return { mode: mode, id: opts.id, m: opts.m ? { id: m.id, from: m.from, subject: m.subject } : null,
+						f: { to: toChips ? toChips.value() : '', cc: ccChips ? ccChips.value() : '', subj: v('.zib-c-subj'), body: v('.zib-c-body'), docs: docs.slice() } };
+				} };
+				// Opened empty: only what is typed counts. Opened with something in it (a kept draft, Undo, a failed send): that counts.
+				if (!opts.prefill) { form.was = JSON.stringify(form.read().f); }
+				composing = form;
+				paintDrafts();
+				// Reloaded, or closed by the phone: what is written so far is kept as it is written.
+				read.querySelector('.zib-compose').addEventListener('input', function () {
+					clearTimeout(form.t);
+					form.t = setTimeout(function () { if (composing === form) { keepDraft(form.key, form.read()); } }, 600);
+				});
 				var vBtn = read.querySelector('#zib-c-vault'), vPick = read.querySelector('#zib-vpick');
 				var vQ = vPick ? vPick.querySelector('.zib-vp-q') : null, vRes = vPick ? vPick.querySelector('.zib-vp-res') : null;
 				var vTimer = null, vSeq = 0, vItems = [];
@@ -1149,7 +1225,7 @@
 
 				var status = read.querySelector('.zib-c-status');
 				readerToTop(); // again now the form is in place (see openMsg)
-				read.querySelector('#zib-c-cancel').addEventListener('click', function () { if (isNew) { returnToList(); } else { openMsg(opts.id); } });
+				read.querySelector('#zib-c-cancel').addEventListener('click', function () { composing = null; keepDraft(form.key, null); if (isNew) { returnToList(); } else { openMsg(opts.id); } });
 
 				status = read.querySelector('.zib-c-status');
 				if (opts.error) { status.textContent = opts.error; status.className = 'zib-c-status zib-c-err'; }
@@ -1164,19 +1240,26 @@
 					if (isReply && !body.trim() && !docs.length) { status.textContent = 'Write a message first.'; status.className = 'zib-c-status zib-c-err'; return; }
 					var sentDocs = docs.map(function (d) { return { id: d.id, how: d.how, days: d.days }; });
 					var keptDocs = docs.slice();
-					// INV-SEND stays explicit — but via a non-blocking Undo window, not a modal confirm.
-					sendWithUndo({ mode: mode, id: opts.id, all: (mode === 'replyall'), to: to, cc: cc, subj: subj, body: body, docs: sentDocs },
-						function restore(err) { openCompose({ mode: mode, id: opts.id, m: m, prefill: { to: to, cc: cc, subj: subj, body: body, docs: keptDocs }, error: err }); });
+					// Kept until it is sent: a page that closes in the next seconds takes nothing with it.
+					composing = null;
+					keepDraft(form.key, form.read());
+					// INV-SEND stays explicit: an Undo window, with no question before it.
+					sendWithUndo({ key: form.key, mode: mode, id: opts.id, all: (mode === 'replyall'), to: to, cc: cc, subj: subj, body: body, docs: sentDocs },
+						function restore(err) { openCompose({ mode: mode, id: opts.id, m: m, key: form.key, prefill: { to: to, cc: cc, subj: subj, body: body, docs: keptDocs }, error: err }); });
 				});
 			}
 
 			// Optimistic send: collapse to a "Sending… / Undo" panel, fire after a short window.
 			/* the panel's working sign is the kit's loader (its label counts
-			   down), not a private spinner. A failed send goes back to the draft with the reason: a reason
+			   down). A failed send goes back to the draft with the reason: a reason
 			   the server names keeps its own words; anything else is "Couldn’t send." plus the kit's
 			   sentence (no signal, signed out, server trouble). */
 			function sendWithUndo(p, restore) {
 				var SECS = 5, undone = false, fired = false, remain = SECS, tick = null, timer = null;
+				state.openSeq = (state.openSeq | 0) + 1;
+				var mine = state.openSeq;
+				/** Is the reader still this email's? Another message, or the next email, may be open by the time it has gone. */
+				function here() { return mine === state.openSeq; }
 				read.innerHTML =
 					'<div class="zib-rd"><div class="zib-sendpending">' +
 						'<div class="zib-sp-load"></div>' +
@@ -1191,6 +1274,7 @@
 					if (undone || fired) { return; }
 					fired = true;
 					cleanup();
+					if (navigator.onLine === false) { failed('Couldn’t send. There is no signal right now.'); return; } // nothing left this device
 					var pend = read.querySelector('.zib-sendpending');
 					if (pend) { pend.innerHTML = '<div class="zib-sp-load"></div>'; ZDZ.ui.loading(pend.querySelector('.zib-sp-load'), 'Sending…'); }
 					var req;
@@ -1203,19 +1287,27 @@
 					else { req = api('/send', 'POST', withDocs({ to: p.to, cc: p.cc, subject: p.subj, body: p.body }), longOpt); }
 					req.then(function (res) {
 						if (res && res.ok) {
+							keepDraft(p.key, null);
+							if (!here()) { ZDZ.ui.toast('Sent.'); return; }
 							read.innerHTML = '<div class="zib-rd"><div class="zib-sent">✓ Sent</div>' +
 								'<button type="button" class="zib-btn zib-back" id="zib-s-done">← Back to mail</button></div>';
 							read.querySelector('#zib-s-done').addEventListener('click', showList);
 						} else {
-							restore(sendError(res && (res.reason || (res.data && res.data.reason)), null));
+							failed(sendError(res && (res.reason || (res.data && res.data.reason)), null));
 						}
 					}).catch(function (err) {
-						// With documents, a server error with no reason (a gateway's 504 page, the server running
-						// out of time) or a signal lost after the request left may follow a delivery.
+						// A server error with no reason (a gateway's 504 page, the server running out of time) or a signal
+						// lost after the request left may follow a delivery.
 						var rs = reasonOf(err);
-						if (hasDocs && !rs && err && (err.kind === 'server' || err.kind === 'offline' || err.kind === 'response' || err.kind === 'timeout')) { rs = 'unsure'; }
-						restore(sendError(rs, err));
+						if (!rs && err && (err.kind === 'server' || err.kind === 'offline' || err.kind === 'response' || err.kind === 'timeout')) { rs = 'unsure'; }
+						failed(sendError(rs, err));
 					});
+				}
+				/** Back to the draft with the reason; when something else is open, the draft waits above the list and a notice says so. */
+				function failed(why2) {
+					if (here()) { restore(why2); return; }
+					ZDZ.ui.toastError({ message: 'An email was not sent. ' + why2 + ' It waits above the list.' });
+					paintDrafts();
 				}
 				timer = setTimeout(fire, SECS * 1000);
 				read.querySelector('#zib-undo').addEventListener('click', function () { if (fired) { return; } undone = true; cleanup(); restore(''); });
@@ -1226,7 +1318,8 @@
 				// gone. Never "try again" here: that is how a customer gets the email twice.
 				if (reason === 'unsure' || (err && err.kind === 'timeout')) { return 'It may have gone. Check Sent before sending again.'; }
 				if (reason === 'too-slow') { return 'That took too long to prepare, so nothing was sent. Send fewer documents, or send big ones as links.'; }
-				if (reason === 'reconnect' || reason === 'auth') { return 'Sending isn’t enabled yet. Open ⚙ and reconnect to grant send permission.'; }
+				if (reason === 'auth') { return 'Microsoft no longer accepts this sign-in. Open ⚙ and press Reconnect, then send again.'; }
+				if (reason === 'reconnect') { return 'Sending isn’t enabled yet. Open ⚙ and reconnect to grant send permission.'; }
 				if (reason === 'no-recipients') { return 'No valid recipients.'; }
 				if (reason === 'empty') { return 'Nothing to send.'; }
 				if (reason === 'busy') { return 'Mail server is busy. Try again in a moment.'; }
@@ -1250,6 +1343,7 @@
 
 			renderShell();
 			loadFolders();
+			paintDrafts();
 			if (card.__zibPendingHandoff) { var pendTok = card.__zibPendingHandoff; card.__zibPendingHandoff = ''; card.__zibHandoff(pendTok); }
 		}
 
@@ -1296,21 +1390,39 @@
 		mo.observe(document.documentElement || document.body, { childList: true, subtree: true });
 	} catch (e) {}
 
-	// "Open in Email" from the chat. The shell's launch event names this app and carries the token;
-	// a card that is not ready yet keeps it until its mail view is up.
+	// "Open in Email" from the chat (its `handoff`), or from another app (`zibHandoff`). The shell's launch event names this
+	// app and carries the token; a card that is not ready yet keeps it until its mail view is up.
 	document.addEventListener('zdz_app_launch', function (ev) {
 		var d = ev && ev.detail;
 		if (!d || d.appId !== 'inbox' || !d.options) { return; }
-		var tok = String(d.options.zibHandoff || '');
+		var tok = String(d.options.zibHandoff || d.options.handoff || '');
 		if (!/^[a-f0-9]{32}$/.test(tok)) { return; }
 		var c = document.querySelector('#zib-card, .zib-card');
 		if (!c) { return; }
 		if (typeof c.__zibHandoff === 'function') { c.__zibHandoff(tok); } else { c.__zibPendingHandoff = tok; }
 	});
 
+	/** Back from Microsoft: say how it went, and open Email where the person was. Waits for the page to be there. */
+	function landed(how, words) {
+		var tries = 0;
+		(function say() {
+			var ui = window.ZDZ && window.ZDZ.ui, open = window.openApp;
+			if ((!ui || !ui.toast || typeof open !== 'function' || document.readyState !== 'complete') && tries++ < 40) { setTimeout(say, 250); return; }
+			try { if (typeof open === 'function') { open('inbox'); } } catch (e) { /* the notice still says it */ }
+			if (ui && ui.toast) { ui.toast(words, { kind: how === 'ok' ? 'success' : 'error', duration: 6000 }); }
+		})();
+	}
 	// Clean the ?zib_connected=… flag the OAuth round-trip lands on (once).
 	try {
 		var q = new URLSearchParams(window.location.search);
+		var LANDED = {
+			ok: 'Your mailbox is connected.',
+			cancel: 'The sign-in at Microsoft was cancelled, so nothing was connected.',
+			rate: 'Too many tries. Wait an hour, then connect your mailbox again.',
+			login: 'Your sign-in here ran out while you were at Microsoft. Connect your mailbox again.',
+			err: 'Your mailbox was not connected. Try again, or ask an administrator to look at the connection.'
+		};
+		if (LANDED[q.get('zib_connected')]) { landed(q.get('zib_connected'), LANDED[q.get('zib_connected')]); }
 		if (q.has('zib_connected') && window.history.replaceState) {
 			q.delete('zib_connected');
 			var s = q.toString();

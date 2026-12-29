@@ -1,20 +1,23 @@
 """run_spec: turn a validated chart spec into a result table.
 
-  * a job is a distinct invoice with a work line (price > 0, qty > 0),
+  * a job is a distinct invoice with a work line; a draft was never sent, so it is no
+    job, no revenue and no units, except where the drafts themselves are asked for
+    (the split by payment, wants_drafts()),
   * revenue is gross work-line totals, split across products with the lot
     components so product revenue adds up exactly (allocate()),
   * a job covering two products counts under each; the period totals are the
     true, de-duplicated totals,
-  * units may include estimates and are labelled; blank means unknown, never 0,
+  * units may include estimates and are labelled; blank means unknown, never 0;
+    fractions are kept, and rounded as the website rounds them (round_units()),
   * a job whose count was measured on the job (the website sends it, numbers
     only) counts that measured number for that product (apply_measured()).
-with the reference functions on the samples.
 """
 import math
 
 import numpy as np
 import pandas as pd
 
+from . import amounts, docnumber
 from .pack import UNKNOWN
 
 ALL_OTHER = "All other"
@@ -51,13 +54,17 @@ def apply_switches(lines, pack, spec):
     return lines
 
 
-def allocate(work, lot_parts, bundle="Mixed products"):
+def allocate(work, lot_parts, bundle=""):
     """One row per (line, product) with cents that add up exactly: a bundled line (the pack's bundle product) is
-    replaced by its estimated components."""
+    replaced by its estimated components, and a line that lists several products with a number each ("2 lamps, 3 benches")
+    has a row for each of the others beside its own (`stated`): their pieces, and no money, because nobody knows what one
+    of several costs. `look`: the line counts no units until a person looks."""
     cols = ["line_id", "invoice_no", "customer_key", "issued", "family", "action",
             "salesperson", "area", "line_cents", "tags"]
     if "town_basis" in work:
         cols.append("town_basis")               # "zip" when the town came from the customer's ZIP
+    if "look" in work:
+        cols.append("look")
     base = work[cols].copy()
     base["units"] = work["est_units"]
     base["estimated"] = work["est_basis"].fillna("").ne("") | \
@@ -65,6 +72,20 @@ def allocate(work, lot_parts, bundle="Mixed products"):
     base = base.rename(columns={"line_cents": "cents", "family": "product"})
     if lot_parts is None or not len(lot_parts):
         return base
+    if "stated" in lot_parts:
+        stated = pd.to_numeric(lot_parts["stated"], errors="coerce").fillna(0).ne(0)
+        beside = lot_parts[stated & lot_parts["line_id"].isin(base["line_id"])]
+        lot_parts = lot_parts[~stated]
+        if len(beside):
+            beside = beside[["line_id", "family", "est_units"]].merge(
+                base.drop(columns=["product", "units", "estimated"]), on="line_id")
+            beside = beside.rename(columns={"family": "product", "est_units": "units"})
+            beside["units"] = pd.to_numeric(beside["units"], errors="coerce").astype(float)
+            beside["cents"], beside["estimated"] = 0, False
+            beside = beside.astype({"cents": base["cents"].dtype})
+            if "look" in beside:
+                beside["look"] = 0
+            base = pd.concat([base, beside[base.columns]], ignore_index=True)
     mixed = base["product"].eq(bundle) & base["line_id"].isin(lot_parts["line_id"])
     if not mixed.any():
         return base
@@ -140,6 +161,17 @@ def _period(issued, grain):
     return pd.Series("All", index=issued.index)
 
 
+UNIT_PLACES = 2
+
+
+def round_units(units, estimated=None):
+    """Units as they are shown: at most two decimals, halves away from zero, the way the website rounds its own counts, so
+    the two never differ by the rounding. An estimate is a whole number: its decimals would claim to know."""
+    v = np.asarray(units, dtype="float64")
+    out = np.sign(v) * np.floor(np.abs(v) * 10 ** UNIT_PLACES + 0.5 + 1e-7) / 10 ** UNIT_PLACES
+    return np.where(np.asarray(estimated, dtype=bool), np.round(v), out) if estimated is not None else out
+
+
 def _aggregate(frame, by):
     if by:
         g = frame.groupby(by, sort=False)
@@ -147,8 +179,9 @@ def _aggregate(frame, by):
             "revenue": g["cents"].sum().astype(float) / 100,
             "jobs": g["invoice_no"].nunique(),
             "customers": g["customer_key"].nunique(),
-            "units": g["units"].sum(min_count=1).round(),
+            "units": g["units"].sum(min_count=1),
         })
+        out["units"] = round_units(out["units"], g["estimated"].any() if "estimated" in frame else None)
         out["avg_job"] = _avg_dollars(g["cents"].sum().to_numpy(), out["jobs"].to_numpy())
         return out.reset_index()
     cents = pd.to_numeric(frame["cents"]).sum()
@@ -157,7 +190,8 @@ def _aggregate(frame, by):
     units = frame["units"].sum(min_count=1)
     return {"revenue": revenue, "jobs": jobs,
             "customers": int(frame["customer_key"].nunique()),
-            "units": None if pd.isna(units) else float(round(units)),
+            "units": None if pd.isna(units) else
+            float(round_units(units, bool(frame["estimated"].any()) if "estimated" in frame else None)),
             "avg_job": float(_avg_dollars(np.array([cents]), np.array([jobs]))[0]) if jobs else None}
 
 
@@ -189,9 +223,6 @@ def _clean_number(v, money=False):
 
 # ---------------------------------------------------------------- selection
 NOT_A_PARTNER = "(no listed partner named)"
-# A saved chart or an open panel may still send it as a filter; it means exactly
-# the same thing.
-OLD_NOT_A_PARTNER = "(not a listed partner)"
 
 # ---------------------------------------------------------------- drill-down
 # Drilling down: a clicked bar (a referral category, say) expands into a new bar
@@ -200,14 +231,14 @@ OLD_NOT_A_PARTNER = "(not a listed partner)"
 # becomes a filter; the child chart splits it one level down.
 GROUP_FILTER = {"product": "products", "work_type": "work_types", "salesperson": "salespeople",
                 "area": "areas", "lead_source": "lead_sources", "original_source": "original_sources",
-                "referral_partner": "partners", "safety_site": "safety_sites",
-                "safety_council": "safety_councils",   
+                "referral_partner": "partners", "community": "communities",
+                "district": "districts",
                 "tax_area": "tax_areas", "coast_band": "coast_bands",   
                 "coast": "coast_sides", "payment": "payments",          
                 "region": "regions"}                                    
 DRILL_TO = {"lead_source": "referral_partner", "original_source": "referral_partner",
             "product": "work_type", "work_type": "product", "salesperson": "product", "area": "product",
-            "safety_site": "product", "safety_council": "product", "tax_area": "product", "coast_band": "product",
+            "community": "product", "district": "product", "tax_area": "product", "coast_band": "product",
             "coast": "product", "payment": "product", "region": "area"}   # a region drills to its towns
 NOT_FILTERABLE = {"All other", "(unknown)", "Other"}
 
@@ -244,7 +275,7 @@ def drill_spec(data, pack, spec, group):
     the spec's date range as one 100% bar. None when there's nowhere to go.
     ops.op_drill narrows the spec to the tapped bar's period first
     (narrow_to_period), so "the spec's date range" is that period; without one it
-    is the chart's whole range, as before. op_drill writes the final title."""
+    is the chart's whole range. op_drill writes the final title."""
     narrowed = with_group(spec, group, pack)
     if narrowed is None:
         return None
@@ -264,7 +295,7 @@ def drill_spec(data, pack, spec, group):
     return narrowed
 
 
-# A tapped period's bar now opens THAT period only; the plugin sends the period key
+# A tapped period's bar opens THAT period only: the website sends the period key
 # exactly as _period() wrote it, and the hub turns it back into a date window with
 # the same calendar _period() uses.
 PERIOD_FORMAT = {"year": r"[0-9]{4}", "quarter": r"[0-9]{4}Q[1-4]", "month": r"[0-9]{4}-(?:0[1-9]|1[0-2])"}
@@ -407,9 +438,9 @@ def window_dates(keys, a, b, grain, span):
 
 
 def history_jobs(data, pack, spec):
-    """How many of this chart's jobs are there only because "Existing Customer" also
-    means "Existing Customer - from history" (_with_history): the untagged repeat jobs.
-    0 when the spec doesn't fold them in (no Existing Customer filter, or it asks for
+    """How many of this chart's jobs are there only because the group of existing customers
+    also means the repeat jobs found from history (_with_history), which nobody tagged.
+    0 when the spec doesn't fold them in (it doesn't filter by that group, or it asks for
     the from-history group by name). Exact: distinct invoices, same rows as the chart."""
     return history_part(data, pack, spec)[0]
 
@@ -419,16 +450,17 @@ def history_part(data, pack, spec):
     own measure for units and revenue: the bar's total minus what the same
     rows come to without those jobs, each aggregated exactly as the chart does, so
     bar - amount == the chart's typed bar to the unit shown. None for other measures."""
-    from .lead_sources import EXISTING, FROM_HISTORY
+    from .lead_sources import existing, from_history
     want = {str(x).casefold() for x in (spec.get("filters") or {}).get("lead_sources") or []}
-    if EXISTING.casefold() not in want or FROM_HISTORY.casefold() in want:
+    history = from_history().casefold()
+    if existing().casefold() not in want or history in want:
         return 0, None
     rows = select(data, pack, spec)
     if rows.empty:
         return 0, None
     src = data.invoices.drop_duplicates("invoice_no").set_index("invoice_no")["lead_source"]
     got = src.reindex(pd.Index(rows["invoice_no"].unique())).fillna("").astype(str)
-    hist = set(got.index[got.str.casefold().eq(FROM_HISTORY.casefold())])
+    hist = set(got.index[got.str.casefold().eq(history)])
     n = len(hist)
     measure = spec.get("measure")
     if not n or measure not in {"units", "revenue"}:
@@ -443,11 +475,11 @@ def history_part(data, pack, spec):
 
 
 def history_text(n, amount=None, measure=None, noun="units"):
-    """"includes 9 repeat jobs (39 doors) found from history"; jobs only when the chart
+    """"includes 9 repeat jobs (39 panels) found from history"; jobs only when the chart
     counts jobs, customers or an average (those don't subtract)."""
     if not n:
         return None
-    jobs = f"{n:,} repeat job{'' if n == 1 else 's'}"
+    jobs = f"{amounts.num(n)} repeat job{'' if n == 1 else 's'}"
     if amount is not None and measure in {"units", "revenue"}:
         jobs += f" ({total_text(amount, measure, noun)})"
     return f"includes {jobs} found from history"
@@ -455,7 +487,7 @@ def history_text(n, amount=None, measure=None, noun="units"):
 
 def unit_noun(spec, pack):
     """The word for `units` in this chart: the one noun every product in it shares
-    ("doors" for window film and patio lights), when the pack's own words for units
+    ("lamps" for garden lamps and floor lamps), when the pack's own words for units
     list it; otherwise "units"."""
     import re
     from .pack import CORE_MEASURE_WORDS
@@ -471,17 +503,18 @@ def unit_noun(spec, pack):
 
 
 def total_text(value, measure, noun="units"):
-    """The panel's total the way the chart says it: 74 doors, 12 jobs, $4,210."""
+    """The panel's total the way the chart says it: 74 panels, 12 jobs, $4,210."""
     if value is None:
         return "no matching jobs" if measure != "units" else "no unit count"
     v = float(value)
     if measure in {"revenue", "avg_job"}:
-        money = f"${v:,.0f}" if v.is_integer() or abs(v) >= 1000 else f"${v:,.2f}"
-        return money + (" average job" if measure == "avg_job" else "")
+        amount = amounts.whole(v) if v.is_integer() or abs(v) >= 1000 else amounts.exact(v)
+        return amount + (" average job" if measure == "avg_job" else "")
     word = {"jobs": "jobs", "customers": "customers", "units": noun}.get(measure, "units")
     if v == 1 and word.endswith("s"):
         word = word[:-1]
-    n = f"{int(v):,}" if v.is_integer() else f"{v:,.1f}"
+    n = amounts.num(int(v)) if v.is_integer() else \
+        amounts.marks(f"{v:,.2f}".rstrip("0") if measure == "units" else f"{v:,.1f}")
     return f"{n} {word}"
 
 
@@ -522,12 +555,12 @@ def list_jobs(data, pack, spec, money=True, by_person=True, limit=100):
 
 
 def _with_history(labels):
-    """"Existing Customer" also means the untagged jobs we know are repeat ones.
-    the no-source group's old name (a saved chart) means its new one."""
-    from .lead_sources import EXISTING, FROM_HISTORY, NEW_UNKNOWN, OLD_NEW_UNKNOWN
-    if EXISTING.casefold() in labels:
-        labels = labels | {FROM_HISTORY.casefold()}
-    if OLD_NEW_UNKNOWN.casefold() in labels:
+    """The group of existing customers also means the untagged jobs the hub knows are repeat ones. A chart saved by a hub
+    of 2.0 or 2.1 may carry the name the no-source group had there: it means today's."""
+    from .lead_sources import NEW_UNKNOWN, SAVED_NEW_UNKNOWN, existing, from_history
+    if existing().casefold() in labels:
+        labels = labels | {from_history().casefold()}
+    if SAVED_NEW_UNKNOWN.casefold() in labels:
         labels = labels | {NEW_UNKNOWN.casefold()}
     return labels
 
@@ -616,17 +649,17 @@ def estimated_zip_keys(data):
 
 NO_ZIP = "(no ZIP)"
 
-# safety sites and safety councils. The import matches each customer's address to the region's
+# The region's communities and districts. The import matches each customer's address to the region's
 # address points on this computer and keeps only the territory names (customers_clean columns).
-TERRITORY_SPLITS = {"safety_site": "(not in a safety site)", "safety_council": "(no safety council)"}
-TERRITORY_FILTERS = {"safety_sites": "safety_site", "safety_councils": "safety_council"}
+TERRITORY_SPLITS = {"community": "(in no community)", "district": "(in no district)"}
+TERRITORY_FILTERS = {"communities": "community", "districts": "district"}
 TERRITORY_ANY = "*"
 
 
 # what a customer's place is like (places.py; the import places each customer on the region's address points on this
 # computer and keeps only these descriptions). The sales tax area (with its rate) and the straight-line distance to
 # the coast, in bands.
-PLACE_SPLITS = {"tax_area": "(not placed)", "coast_band": "(not placed)", "coast": "(not placed)"}   # coast
+PLACE_SPLITS = {"tax_area": "(not placed)", "coast_band": "(not placed)", "coast": "(not placed)"}
 PLACE_FILTERS = {"tax_areas": "tax_area", "coast_bands": "coast_band", "coast_sides": "coast"}
 SHAPE_SPLITS = set(TERRITORY_SPLITS) | {"tax_area"}            # splits whose groups have outlines on the map
 
@@ -639,12 +672,14 @@ def tax_label(name, rate):
         return str(name)
 
 
-# every invoice carries FreshBooks' status.
-# "Paid" is status paid; "Unpaid" is sent, viewed, overdue or part paid (money still owed); a draft was never
+# Every invoice carries its status in the billing system. "Paid" is status paid, collected from a saved card too
+# ("autopaid" or "auto-paid", as billing systems write it: the website reads both words so,
+# ZDZ_Compensation::is_paid_word()); "Unpaid" is sent, viewed, overdue or part paid (money still owed); a draft was never
 # sent, so it is "Draft", not unpaid. Payment is a filter (`payment`: paid | unpaid) and a split (`payment`).
 PAYMENT_STATES = ("paid", "unpaid")
 PAYMENT_LABEL = {"paid": "Paid", "unpaid": "Unpaid", "draft": "Draft"}
 PAYMENT_ORDER = ("Paid", "Unpaid", "Draft")
+PAID_WORDS = frozenset({"paid", "autopaid", "auto-paid"})
 
 
 def payment_of_invoice(data):
@@ -653,14 +688,30 @@ def payment_of_invoice(data):
     held = getattr(data, "_payment_of", None)
     if held is not None and held[0] is inv:
         return held[1]
-    status = inv["status"].fillna("").astype(str).str.lower() if "status" in inv else pd.Series("", index=inv.index)
-    labels = ["Paid" if s == "paid" else "Draft" if s == "draft" else "Unpaid" for s in status]
+    status = inv["status"].fillna("").astype(str).str.strip().str.lower() if "status" in inv else pd.Series("", index=inv.index)
+    labels = ["Paid" if s in PAID_WORDS else "Draft" if s == "draft" else "Unpaid" for s in status]
     out = dict(zip(inv["invoice_no"].astype(str), labels))
     try:
         data._payment_of = (inv, out)
     except Exception:
         pass
     return out
+
+
+def is_draft(data, invoice_nos):
+    """A mask: which of these invoice numbers are drafts."""
+    state = payment_of_invoice(data)
+    return invoice_nos.astype(str).map(lambda n: state.get(n) == "Draft").astype(bool)
+
+
+def wants_drafts(spec):
+    """Are the drafts themselves asked for? The split by payment shows them as a group of their own."""
+    return spec.get("split") == "payment"
+
+
+def sent_work(data):
+    """The work lines of every invoice that was sent."""
+    return data.work[~is_draft(data, data.work["invoice_no"])]
 
 
 def job_total_of_invoice(data):
@@ -716,7 +767,7 @@ def place_of_customer(data, split):
             from .places import coast_band
             labels = [coast_band(float(v)) if pd.notna(v) else none
                       for v in pd.to_numeric(cust["coast_mi"], errors="coerce")]
-        elif split == "coast" and "coast_mi" in cust:                 # coastal (within 3 mi) or inland
+        elif split == "coast" and "coast_mi" in cust:                 # coastal or inland
             from .places import coast_side
             labels = [coast_side(float(v)) if pd.notna(v) else none
                       for v in pd.to_numeric(cust["coast_mi"], errors="coerce")]
@@ -759,17 +810,18 @@ def map_by_zip(spec, pack):
     return spec.get("chart_type") == "map" and spec.get("split") == "area" and bool(getattr(pack, "zips", None))
 
 
-def select(data, pack, spec):
-    """The allocated rows the spec asks about, plus flags for the notes."""
+def select(data, pack, spec, left_out=None):
+    """The allocated rows the spec asks about, plus flags for the notes. Drafts are left out unless wants_drafts(); a list
+    given as `left_out` gets their rows, for the note that says so."""
     f = spec["filters"]
     lines = apply_switches(data.work, pack, spec)
     if not spec.get("include_unpaid", True):
-        paid = set(data.invoices.loc[data.invoices["status"].eq("paid"), "invoice_no"])
-        lines = lines[lines["invoice_no"].isin(paid)]
+        state = payment_of_invoice(data)
+        lines = lines[lines["invoice_no"].astype(str).map(lambda n: state.get(n) == "Paid").astype(bool)]
     pay = f.get("payment", "any")                                  # paid / unpaid
     if pay in PAYMENT_STATES:
         state = payment_of_invoice(data)
-        lines = lines[lines["invoice_no"].astype(str).map(lambda n: state.get(n) == PAYMENT_LABEL[pay])]
+        lines = lines[lines["invoice_no"].astype(str).map(lambda n: state.get(n) == PAYMENT_LABEL[pay]).astype(bool)]
     jmin, jmax = job_size_of(f)                                    # a job's size (its whole invoice)
     if jmin is not None or jmax is not None:
         tot = job_total_of_invoice(data)
@@ -791,26 +843,28 @@ def select(data, pack, spec):
             keep &= cust["jobs"].ge(2)
         lines = lines[lines["customer_key"].isin(set(cust.loc[keep, "customer_key"]))]
     for fk, col in TERRITORY_FILTERS.items():
-        # jobs whose customer's address is in a safety site / safety council ("*" = any of them)
+        # jobs whose customer's address is in a community / a district ("*" = any of them)
         want = f.get(fk)
         if want:
             tmap = territory_of_customer(data, col)
             anyone = TERRITORY_ANY in want
             wanted = set(want)
             lines = lines[lines["customer_key"].astype(str).map(
-                lambda k: bool(tmap.get(k)) and (anyone or bool(wanted & set(tmap.get(k) or ()))))]
+                lambda k: bool(tmap.get(k)) and (anyone or bool(wanted & set(tmap.get(k) or ())))).astype(bool)]
     for fk, split in PLACE_FILTERS.items():
         # jobs whose customer is in one of these sales tax areas / distance bands
         want = f.get(fk)
         if want:
             pmap = place_of_customer(data, split)
             wanted = set(want)
-            lines = lines[lines["customer_key"].astype(str).map(lambda k: pmap.get(k) in wanted)]
+            lines = lines[lines["customer_key"].astype(str).map(lambda k: pmap.get(k) in wanted).astype(bool)]
     if f.get("zips"):
         # a tapped ZIP on the map (the customer's ZIP)
         want = {str(z)[:5] for z in f["zips"]}
         zmap = zip_of_customer(data)
-        lines = lines[lines["customer_key"].astype(str).map(lambda k: zmap.get(k, "") in want)]
+        # .astype(bool) in every mask of this kind: with nothing left to filter (a job size or dates no job has), the
+        # mask of an empty selection is no true/false mask by itself, and the table would lose its columns.
+        lines = lines[lines["customer_key"].astype(str).map(lambda k: zmap.get(k, "") in want).astype(bool)]
     if f.get("customers"):
         # one customer, by its de-identified key (an invoice card's pivots).
         lines = lines[lines["customer_key"].isin(set(f["customers"]))]
@@ -830,7 +884,7 @@ def select(data, pack, spec):
     people = _people_of(data)
     if f.get("salespeople"):
         if people is not None:
-            # anyone on the job (salesperson or installer) counts for its filter
+            # anyone on the job counts for its filter
             want = set(f["salespeople"])
             on = people.map(lambda ps: bool(want & set(ps)))
             lines = lines[lines["invoice_no"].isin(set(on.index[on]))]
@@ -844,7 +898,7 @@ def select(data, pack, spec):
         keep = set(src[src.str.casefold().isin(want)].index)
         lines = lines[lines["invoice_no"].isin(keep)]
     if f.get("original_sources") and "original_source" in data.invoices:
-        # customers who first came to us through these sources, every job of theirs
+        # customers who first came through these sources, every job of theirs
         want = {str(x).casefold() for x in f["original_sources"]}
         src = data.invoices.set_index("invoice_no")["original_source"].fillna("")
         keep = set(src[src.str.casefold().isin(want)].index)
@@ -852,12 +906,11 @@ def select(data, pack, spec):
     if f.get("partners") and "partner" in data.invoices:
         # jobs a named partner sent us; "(no listed partner named)" = none named
         from .lead_sources import partner_of
-        # "Acme" finds "Acme Lawn": the business's spellings list
-        # decides
+        # "Acme" finds "Acme Lawn": the business's list of spellings decides
         want = {(partner_of(x) or str(x)).casefold() for x in f["partners"]}
         src = data.invoices.set_index("invoice_no")["partner"].fillna("")
         hit = src.str.casefold().isin(want)
-        if NOT_A_PARTNER.casefold() in want or OLD_NOT_A_PARTNER.casefold() in want:
+        if NOT_A_PARTNER.casefold() in want:
             hit = hit | src.eq("")
         lines = lines[lines["invoice_no"].isin(set(src[hit].index))]
     if f.get("exclude_partners") and "partner" in data.invoices:
@@ -866,12 +919,12 @@ def select(data, pack, spec):
         drop = {(partner_of(x) or str(x)).casefold() for x in f["exclude_partners"]}
         src = data.invoices.set_index("invoice_no")["partner"].fillna("")
         hit = src.str.casefold().isin(drop)
-        if NOT_A_PARTNER.casefold() in drop or OLD_NOT_A_PARTNER.casefold() in drop:
+        if NOT_A_PARTNER.casefold() in drop:
             hit = hit | src.eq("")
         lines = lines[~lines["invoice_no"].isin(set(src[hit].index))]
     if f.get("exclude_lead_sources"):
-        # "non-repeat" = every job except those tagged
-        # Existing Customer. Jobs with no lead source recorded stay in; run() says how many.
+        # "non-repeat" = every job except those of existing customers. Jobs with no lead source recorded stay in; run()
+        # says how many.
         drop = _with_history({str(x).casefold() for x in f["exclude_lead_sources"]})
         src = data.invoices.set_index("invoice_no")["lead_source"].fillna("")
         gone = set(src[src.str.casefold().isin(drop)].index)
@@ -907,6 +960,11 @@ def select(data, pack, spec):
         rows = rows[rows["product"].isin(f["products"])]
     if f.get("exclude_products"):
         rows = rows[~rows["product"].isin(f["exclude_products"])]
+    if not wants_drafts(spec) and len(rows):
+        drafts = is_draft(data, rows["invoice_no"])
+        if left_out is not None:
+            left_out.append(rows[drafts])
+        rows = rows[~drafts]
     rows = apply_measured(rows, getattr(data, "measured", None))
     if people is not None and (f.get("salespeople") or spec.get("split") == "salesperson") and len(rows):
         rows = credit_people(rows, people, f.get("salespeople"))
@@ -931,9 +989,9 @@ def _people_of(data):
 
 
 def credit_people(rows, people, wanted=None):
-    """a job with two people on it (a salesperson and an
-    installer) counts for each of them, with an equal share of its revenue and units, so
-    the people's revenue adds up to the job's and no figure is counted twice. Rows gain
+    """A job with more than one person on it (the one who sold it and the one who did it, say)
+    counts for each of them, with an equal share of its revenue and units, so the people's
+    revenue adds up to the job's and no figure is counted twice. Rows gain
     `person`, `share` and `full_cents` (the job line's whole amount, for job lists).
     With `wanted`, only those people's shares are kept."""
     rows = rows.copy()
@@ -1090,16 +1148,16 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
             n_est = rows.loc[rows["customer_key"].astype(str).isin(est), "invoice_no"].nunique()
             n_all = rows["invoice_no"].nunique()
             if n_est:
-                notes.append(f"{n_est:,} of {n_all:,} jobs are placed by an estimated ZIP: the customer's record "
+                notes.append(f"{amounts.num(n_est)} of {amounts.num(n_all)} jobs are placed by an estimated ZIP: the customer's record "
                              "has no ZIP, so it was taken from the street or town.")
     elif split == "area":
         if "town_basis" in rows:
             n_zip = rows.loc[rows["town_basis"].eq("zip"), "invoice_no"].nunique()
             if n_zip:
-                notes.append(f"{n_zip:,} job{'s' if n_zip != 1 else ''} named no town the invoice could be read for; "
+                notes.append(f"{amounts.num(n_zip)} job{'s' if n_zip != 1 else ''} named no town the invoice could be read for; "
                              "they are counted in their customer's ZIP town.")
-        # the store keeps towns as typed, so "Ntown", "W Brook", "Westbrok" were bars
-        # (and map rows) of their own. The pack's aliases already fold them for filters; fold them here too.
+        # the store keeps towns as typed ("Ntown", "W Brook", "Westbrok"): the pack's aliases fold them, here as in the
+        # filters, so that none is a bar (or a place on the map) of its own
         canon = {v.casefold(): a for a in pack.areas for v in pack.area_variants(a)}
         rows["group"] = rows["area"].fillna("").map(lambda a: canon.get(str(a).casefold(), a) if a else "(unknown)")
     elif split == "region":
@@ -1108,13 +1166,13 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
         if not getattr(pack, "regions", None):
             notes.append("This pack draws no regions yet (territories.yml: regions), so every job is \"(other)\".")
     elif split in TERRITORY_SPLITS:
-        # each job in its customer's safety-site site / safety council (the first, if two overlap)
-        tmap = territory_of_customer(data, "safety_site" if split == "safety_site" else "safety_council")
+        # each job in its customer's community / district (the first, if two overlap)
+        tmap = territory_of_customer(data, split)
         none = TERRITORY_SPLITS[split]
         rows["group"] = rows["customer_key"].astype(str).map(lambda k: (tmap.get(k) or [none])[0])
         if not any(tmap.values()):                                 # every customer is a key
             notes.append("No customer has been matched to these areas yet: the next import does it (the areas "
-                         "are read first; see zorderz_hub safety status).")
+                         "are read first; see zorderz_hub areas status).")
     elif split in PLACE_SPLITS:
         # each job in its customer's sales tax area / distance band from the coast
         pmap = place_of_customer(data, split)
@@ -1125,9 +1183,9 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
                          "on the hub computer (see zorderz_hub places status).")
         elif split == "coast":                                     # say the rule once
             from .places import coast_side_miles
-            mi = coast_side_miles()
-            notes.append(f"Coastal = the customer's home within {mi:g} miles of the coast "
-                         f"(straight line, the region's coastline); inland = {mi:g} miles or more.")
+            mi = amounts.marks(f"{coast_side_miles():g}")
+            notes.append(f"Coastal = the customer's home within {mi} miles of the coast "
+                         f"(straight line, the region's coastline); inland = {mi} miles or more.")
     elif split == "payment":                                       # each job by its invoice's payment state
         state = payment_of_invoice(data)
         rows["group"] = rows["invoice_no"].astype(str).map(lambda n: state.get(n, "Unpaid"))
@@ -1171,7 +1229,7 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
                 n_both = int(rows.index[twice].nunique())
                 rows = rows[~twice]
                 both = " and ".join(sorted(asked & set(rows["group"].dropna())))
-                notes.append(f"{n_both:,} line{'' if n_both == 1 else 's'} named both {both}: "
+                notes.append(f"{amounts.num(n_both)} line{'' if n_both == 1 else 's'} named both {both}: "
                              f"{'it is' if n_both == 1 else 'each is'} counted once, under the one named first.")
         overlap = True
         if rows.empty:
@@ -1194,6 +1252,24 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
     return rows, overlap, None
 
 
+def _drafts_note(left_out, windows, measure):
+    """What was left out as a draft, in a sentence; "" when nothing was."""
+    rows = left_out[0] if left_out else None
+    if rows is None or not len(rows):
+        return ""
+    if windows:
+        inside = pd.Series(False, index=rows.index)
+        for w in windows:
+            inside |= (rows["issued"] >= pd.Timestamp(w["from"])) & \
+                (rows["issued"] < pd.Timestamp(w["to"]) + pd.Timedelta(days=1))
+        rows = rows[inside]
+    n = int(rows["invoice_no"].nunique())
+    if not n:
+        return ""
+    worth = f" ({amounts.exact(round(float(pd.to_numeric(rows['cents']).sum()) / 100, 2))})" if measure in ("revenue", "avg_job") else ""
+    return f"{amounts.num(n)} draft invoice{'' if n == 1 else 's'}{worth} {'is' if n == 1 else 'are'} not counted: never sent, so not sold."
+
+
 def _run_one(data, pack, spec, top_n=None):
     """Compute one chart for a normalized spec. top_n=None uses the spec's."""
     if spec.get("chart_type") == "venn":
@@ -1204,7 +1280,8 @@ def _run_one(data, pack, spec, top_n=None):
         top_n = 25          # every channel group gets its own bar, not "All other"
     if spec.get("chart_type") == "map" and (split == "area" or split in SHAPE_SPLITS):
         top_n = 0           # a map shows every town, whatever Top says; "All other" has no place
-    rows = select(data, pack, spec)
+    left_out = []
+    rows = select(data, pack, spec, left_out)
     notes, overlap = [], False
     if (spec.get("filters") or {}).get("regions"):            # a region nothing is drawn for
         _r, _t = pack.regions_and_towns_of(spec["filters"]["regions"])
@@ -1213,6 +1290,7 @@ def _run_one(data, pack, spec, top_n=None):
                          " is drawn (territories.yml: regions), so nothing matched.")
     money = measure in {"revenue", "avg_job"}
     windows = spec.get("windows") or []
+    drafts = _drafts_note(left_out, windows, measure)
     if windows and not rows.empty:
         # periods compared side by side.
         # Each window takes its own rows (a row in two windows counts in both), labelled;
@@ -1224,7 +1302,14 @@ def _run_one(data, pack, spec, top_n=None):
         rows = pd.concat(parts, ignore_index=True)
 
     if rows.empty:
-        return _empty(notes[0] if notes else "No matching jobs for these filters.")
+        return _empty(notes[0] if notes else "No matching jobs for these filters." + (" " + drafts if drafts else ""))
+    if drafts:
+        notes.append(drafts)
+    if split == "payment" and wants_drafts(spec):
+        n_drafts = int(rows.loc[is_draft(data, rows["invoice_no"]), "invoice_no"].nunique())
+        if n_drafts:
+            notes.append(f"The total here includes {amounts.num(n_drafts)} draft{'' if n_drafts == 1 else 's'}, never sent. No other "
+                         "chart counts them.")
 
     rows, overlap, empty = group_rows(data, pack, spec, rows, notes, windows)
     if empty is not None:
@@ -1236,8 +1321,8 @@ def _run_one(data, pack, spec, top_n=None):
     if window_as == "group":
         keep = [w["label"] for w in windows if w["label"] in set(ranking["group"])]
     if split == "coast_band":
-        from .places import COAST_BANDS
-        band_at = {label: i for i, (_top, label) in enumerate(COAST_BANDS)}
+        from .places import coast_bands
+        band_at = {label: i for i, (_top, label) in enumerate(coast_bands())}
         keep = sorted(keep, key=lambda g: band_at.get(g, len(band_at)))
     elif split == "coast":                          # coastal, then inland, then the unplaced
         from .places import COAST_SIDES
@@ -1273,15 +1358,12 @@ def _run_one(data, pack, spec, top_n=None):
     whole = float(per_group[measure].sum()) if additive else 0.0
     group_totals = [{"group": g, "value": _clean_number(per_group.loc[g, measure], money),
                      "jobs": int(per_group.loc[g, "jobs"]),
-                     # NaN here is not JSON the site can read, and it used to drop the whole
-                     # answer.
+                     # never NaN: it is not JSON the website can read, and the whole answer would be lost
                      "pct": (round(float(per_group.loc[g, measure]) / whole * 100, 1)
                              if additive and whole > 0 and pd.notna(per_group.loc[g, measure]) else None)}
                     for g in order]
-    # A period with NO jobs sold none: 0 revenue, jobs, customers AND units
-    # (units there were shown blank, which read as "unknown" for the years before a
-    # product was sold). Blank stays for jobs whose count is unknown, and
-    # for an average of nothing.
+    # A period with NO jobs sold none: 0 revenue, jobs, customers AND units. Blank means "not known": it stays for jobs
+    # whose count is unknown, and for an average of nothing.
     zero_ok = measure in {"revenue", "jobs", "customers", "units"}
 
     def per(p, col, money_col=False):
@@ -1296,20 +1378,26 @@ def _run_one(data, pack, spec, top_n=None):
     }
     estimated = bool(measure == "units" and rows["estimated"].any())
     if measure == "units":
-        blank = rows.loc[rows["units"].isna(), "invoice_no"].nunique()
+        waits = pd.to_numeric(rows["look"], errors="coerce").eq(1) & ~rows.get("measured", pd.Series(False, index=rows.index)) \
+            if "look" in rows else pd.Series(False, index=rows.index)
+        blank = rows.loc[rows["units"].isna() & ~waits, "invoice_no"].nunique()
         measured_jobs = rows.loc[rows["measured"], "invoice_no"].nunique() \
             if "measured" in rows else 0
         if measured_jobs:
-            notes.append(f"{measured_jobs} job{'' if measured_jobs == 1 else 's'} use{'s' if measured_jobs == 1 else ''} a unit count from the job's measurement note "
-                         "or the units listed on its invoice.")
+            notes.append(f"{measured_jobs} job{'' if measured_jobs == 1 else 's'} use{'s' if measured_jobs == 1 else ''} a unit count that was measured on the "
+                         "job.")
         if estimated:
-            notes.append("Units include estimates for lot bids and bundled lines.")
+            notes.append("Units include estimates where a line has one price for a whole lot.")
         if blank:
             notes.append(f"{blank} jobs have no unit count; they are left blank, not zero.")
+        n_waits = int(rows.loc[waits, "line_id"].nunique())
+        if n_waits:
+            notes.append(f"{amounts.num(n_waits)} line{' is' if n_waits == 1 else 's are'} not counted until a person looks: how many "
+                         f"{'it sells' if n_waits == 1 else 'they sell'} can be read two ways.")
     if (spec.get("filters") or {}).get("exclude_lead_sources"):
         src = data.invoices.set_index("invoice_no")["lead_source"].fillna("").astype(str).str.strip()
         jobs = set(rows["invoice_no"].unique())
-        from .lead_sources import NEW_UNKNOWN                     # one name, from lead_sources
+        from .lead_sources import NEW_UNKNOWN
         unknown = int(src[src.index.isin(jobs)].isin(["", NEW_UNKNOWN]).sum())
         left = ", ".join((spec.get("filters") or {})["exclude_lead_sources"])
         notes.append(f"Leaves out jobs tagged {left}. {unknown} of the {len(jobs)} jobs shown "
@@ -1317,7 +1405,7 @@ def _run_one(data, pack, spec, top_n=None):
                      + left + ".")
     if "share" in rows and (rows["share"] < 1).any():
         n_shared = int(rows.loc[rows["share"] < 1, "invoice_no"].nunique())
-        notes.append(f"{n_shared:,} job{'' if n_shared == 1 else 's'} had two people on {'it' if n_shared == 1 else 'them'} (a salesperson and an installer): each gets "
+        notes.append(f"{amounts.num(n_shared)} job{'' if n_shared == 1 else 's'} had more than one person on {'it' if n_shared == 1 else 'them'}: each gets "
                      "credit for the job and an equal share of its revenue, so the totals are not "
                      "counted twice.")
     rest = [g for g in ranking["group"].tolist() if g not in keep]
@@ -1331,7 +1419,7 @@ def _run_one(data, pack, spec, top_n=None):
         shown = pd.Index(rows["invoice_no"].unique())
         n_default = int(basis.reindex(shown).fillna("").eq("default").sum())
         if n_default:
-            notes.append(f"{n_default:,} of the {len(shown):,} jobs shown had no salesperson's initials on the "
+            notes.append(f"{amounts.num(n_default)} of the {amounts.num(len(shown))} jobs shown had no salesperson's initials on the "
                          "invoice; they are counted under the default salesperson set at import.")
     if overlap:
         notes.append("A job can carry several details, so groups overlap.")
@@ -1551,17 +1639,10 @@ def floor_key(spec, view="chart"):
     return "f_" + hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
-# Names and contact details are never here; the website adds them from its own FreshBooks
+# Names and contact details are never here; the website adds them from its own billing
 # ledger for the people allowed to see them.
-INVOICE_NO = r"^[A-Za-z0-9-]{1,20}$"
-
-
 def norm_no(no):
-    import re
-    s = str(no or "").strip()
-    if not re.fullmatch(INVOICE_NO, s, flags=re.ASCII):
-        return None
-    return s.lstrip("0") or "0"
+    return docnumber.key(no)
 
 
 def _day(v):
@@ -1609,7 +1690,7 @@ def customer_history(data, customer_key, issued=None, invoice_no=None, rep=None)
     """(jobs_total, job_index, first, last) of one customer, by its key."""
     if customer_key is None:
         return 0, None, None, None
-    w = data.work
+    w = sent_work(data)                                  # a draft was never sent: it is no job, here as in every chart
     mine = w[w["customer_key"].astype(str) == str(customer_key)]
     if rep is not None:
         # the invoice's own salesperson, the one the card's access check reads
@@ -1629,7 +1710,8 @@ def invoice_card(data, pack, invoice_no, money=True, by_person=True, rep=None):
     """(card, ctx) for one invoice, or (None, None). ctx is the hub's own context for the
     pivots (never sent as is: it holds the customer key). With `rep` (a salesperson's own
     card), everything about the customer's other jobs is that rep's jobs only."""
-    from .lead_sources import FROM_HISTORY
+    from .lead_sources import from_history
+    history = from_history()
     row = invoice_row(data, invoice_no)
     if row is None:
         return None, None
@@ -1693,7 +1775,7 @@ def invoice_card(data, pack, invoice_no, money=True, by_person=True, rep=None):
         # "found from history" and "first found us" are read off the customer's OTHER jobs,
         # which may be another rep's: not on a salesperson's card
         original = None
-        if source == FROM_HISTORY:
+        if source == history:
             source = ""
     rep_of = _str(row.get("salesperson")) or UNKNOWN
     card = {
@@ -1704,7 +1786,7 @@ def invoice_card(data, pack, invoice_no, money=True, by_person=True, rep=None):
         "town": _str(row.get("area")) or None,
         "lead_source": source or None, "partner": _str(row.get("partner")) or None,
         "original_source": original,
-        "from_history": source == FROM_HISTORY,
+        "from_history": source == history,
         "history": {"is_business": is_business, "jobs_total": total, "job_index": index,
                     "first_job": first, "last_job": last, "estimates": est_n},
         "lines": out_lines,

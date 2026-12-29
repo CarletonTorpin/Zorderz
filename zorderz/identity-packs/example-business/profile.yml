@@ -3,7 +3,7 @@
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
 
 identity:
   display_name: "Blue Harbor Pool Care"
@@ -13,8 +13,6 @@ identity:
   short_code: "BHP"
   industry_descriptor: "Pool maintenance, repair & equipment installation"
   publisher_display_name: "Blue Harbor Pool Care"
-  former_names:
-    - "Harbor Pools"          # appears on paperwork older than the 2023 rename
 
 domains:
   app: "app.example.com"
@@ -22,10 +20,10 @@ domains:
 
 contact:
   address:
-    street: "1200 Marina Way, Suite 4"
+    street: "100 Example Street"
     locality: "Springfield"
-    region: "OR"
-    postcode: "97477"
+    region: "IL"
+    postcode: "62701"
     country: "US"
   phones:
     - label: "Main"
@@ -51,7 +49,7 @@ hours:
   display_override: "Mon–Fri 8am–4:30pm"
 
 locale:
-  timezone: "America/Los_Angeles"
+  timezone: "America/Chicago"
   currency: "USD"
   currency_sign: "$"      # optional: left out, it follows the currency ("GBP" reads "£")
   date_format: "n/j/Y"    # how dates read on screens and paperwork (PHP date format: "j/n/Y", "Y-m-d" ...)

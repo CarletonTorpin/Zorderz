@@ -54,17 +54,17 @@ class ZPREP_Assignments {
 		$table   = self::table_name();
 		$charset = $wpdb->get_charset_collate();
 		return "CREATE TABLE {$table} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			created_at DATETIME NOT NULL,
-			assigned_by BIGINT UNSIGNED NOT NULL DEFAULT 0,
-			assignee_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			assigned_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			assignee_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			job_key VARCHAR(80) NOT NULL DEFAULT '',
 			job_label VARCHAR(191) NOT NULL DEFAULT '',
 			reason VARCHAR(191) NOT NULL DEFAULT '',
 			visibility VARCHAR(16) NOT NULL DEFAULT 'hidden',
 			expires_at DATETIME NULL DEFAULT NULL,
 			revoked_at DATETIME NULL DEFAULT NULL,
-			revoked_by BIGINT UNSIGNED NULL DEFAULT NULL,
+			revoked_by BIGINT(20) UNSIGNED NULL DEFAULT NULL,
 			PRIMARY KEY  (id),
 			KEY idx_assignee (assignee_id, revoked_at),
 			KEY idx_job (job_key, revoked_at)
@@ -151,7 +151,7 @@ class ZPREP_Assignments {
 		return $actor_is_manager || $actor === $assigned_by;
 	}
 
-	/** The job keys a queue card answers to (an estimate number and/or a CRM lead). */
+	/** The job keys a queue card answers to: an estimate number, an invoice's, and/or a CRM lead. */
 	public static function card_keys( array $job ): array {
 		$keys = array();
 		if ( ! empty( $job['job_key'] ) ) {
@@ -159,7 +159,13 @@ class ZPREP_Assignments {
 		}
 		$en = trim( (string) ( $job['estimate_number'] ?? '' ) );
 		if ( '' !== $en ) {
-			$keys[] = 'est:' . $en;
+			if ( 'invoice' === (string) ( $job['billing_source'] ?? '' ) ) {
+				$keys[] = 'inv:' . $en;
+			}
+			$keys[] = 'est:' . $en; // an invoice's card too: it was given under this key before invoices had one of their own
+		}
+		if ( '' !== (string) ( $job['estimate_behind'] ?? '' ) ) {
+			$keys[] = 'est:' . $job['estimate_behind'];
 		}
 		$lid = (int) ( $job['lead_id'] ?? 0 );
 		if ( $lid > 0 ) {
@@ -172,7 +178,7 @@ class ZPREP_Assignments {
 	public static function job_key_for( int $lead_id, string $source_job ): string {
 		$sj = trim( $source_job );
 		if ( '' !== $sj ) {
-			return preg_match( '/^(remake|est|lead):/', $sj ) ? $sj : 'est:' . $sj;
+			return preg_match( '/^(remake|est|lead|inv|project):/', $sj ) ? $sj : 'est:' . $sj;
 		}
 		return $lead_id > 0 ? 'lead:' . $lead_id : '';
 	}
@@ -181,17 +187,19 @@ class ZPREP_Assignments {
 	 * QUEUE
 	 * ================================================================ */
 
-	/** Keep the cards $me may see; each kept card gains assignee_id / assignee_name. */
+	/** Keep the cards $me may see; each kept card gains assignee_id / assignee_name, and the key it was given under. */
 	public static function filter_cards( array $jobs, int $me, string $mode ): array {
 		$out = array();
 		foreach ( $jobs as $job ) {
 			if ( ! is_array( $job ) ) {
 				continue;
 			}
-			$a = 0;
+			$a     = 0;
+			$under = '';
 			foreach ( self::card_keys( $job ) as $k ) {
 				$a = self::assignee_of( $k );
 				if ( $a > 0 ) {
+					$under = $k;
 					break;
 				}
 			}
@@ -200,7 +208,10 @@ class ZPREP_Assignments {
 			}
 			$job['assignee_id']   = $a;
 			$job['assignee_name'] = $a > 0 ? self::display_name( $a ) : '';
-			$out[]                = $job;
+			if ( '' !== $under ) {
+				$job['assign_key'] = $under; // it is given to somebody else, or taken back, under this one
+			}
+			$out[] = $job;
 		}
 		return $out;
 	}
@@ -218,6 +229,17 @@ class ZPREP_Assignments {
 			return self::$memo[ $mk ];
 		}
 		global $wpdb;
+		if ( ! isset( self::$memo['holders'] ) && 2 < ( self::$memo['asked'] = ( self::$memo['asked'] ?? 0 ) + 1 ) ) {
+			// A third person in one request: somebody goes through the whole team. Read who holds a grant once.
+			$ids                   = $wpdb->get_col( $wpdb->prepare(
+				'SELECT DISTINCT assignee_id FROM `' . self::table_name() . '` WHERE revoked_at IS NULL AND ( expires_at IS NULL OR expires_at > %s )', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; the value is a placeholder.
+				current_time( 'mysql' )
+			) );
+			self::$memo['holders'] = array_fill_keys( array_map( 'intval', (array) $ids ), true );
+		}
+		if ( isset( self::$memo['holders'] ) ) {
+			return self::$memo[ $mk ] = isset( self::$memo['holders'][ $user_id ] );
+		}
 		$hit = $wpdb->get_var( $wpdb->prepare(
 			'SELECT 1 FROM `' . self::table_name() . '` WHERE assignee_id = %d AND revoked_at IS NULL AND ( expires_at IS NULL OR expires_at > %s ) LIMIT 1', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a class constant; values are placeholders.
 			$user_id,
@@ -270,16 +292,60 @@ class ZPREP_Assignments {
 	 * WRITES
 	 * ================================================================ */
 
+	/** What a refused assignment is told; '' for a verdict that is not a refusal. */
+	private static function refusal( string $verdict ): string {
+		$words = array(
+			'forbidden'     => __( 'Only a manager can assign jobs.', 'zorderz' ),
+			'no_job'        => __( 'No job to assign.', 'zorderz' ),
+			'no_user'       => __( 'Pick a person to assign to.', 'zorderz' ),
+			'shared_device' => __( 'The shared device cannot be assigned a job.', 'zorderz' ),
+			'not_able'      => __( 'That person is not marked as able to do this work.', 'zorderz' ),
+		);
+		return $words[ $verdict ] ?? '';
+	}
+
+	/** Why this job cannot be given to $uid; '' when it can. */
+	public static function why_not( int $uid, string $job_key ): string {
+		if ( ! self::may_hold( $job_key, $uid ) ) {
+			return self::is_test( $job_key ) ? ZPREP_Privacy_View::test_assign() : __( 'That account is in Privacy View: it can be given test orders only.', 'zorderz' );
+		}
+		return self::refusal( self::decide_create( true, $job_key, $uid > 0 && (bool) get_userdata( $uid ), self::is_shared_device( $uid ), self::is_able( $uid ), 0, $uid ) );
+	}
+
 	/**
-	 * Assign a job. Reassigning revokes the earlier grant first.
+	 * May $uid hold this job? A test (a test order, or a job Jobs names a test) is only for the two who may see it, and an
+	 * account in Privacy View holds nothing else.
+	 */
+	public static function may_hold( string $job_key, int $uid ): bool {
+		return ZPREP_Privacy_View::may_take( $job_key, $uid ) && ZPREP_Test_Jobs::open_to( $uid, 0, $job_key ) && ( ! ZPREP_Privacy_View::on( $uid ) || self::is_test( $job_key ) );
+	}
+
+	/** Is this job a test? Its assignments are on nobody's ledger. */
+	private static function is_test( string $job_key ): bool {
+		return ZPREP_Privacy_View::is_test_job( $job_key ) || ZPREP_Test_Jobs::of_job( 0, $job_key ) > 0;
+	}
+
+	/**
+	 * Assign a job. Reassigning revokes the earlier grant first. An order the shop sent that nobody has taken is not
+	 * assigned: it is taken first (ZPREP_Shop_Desk), which clears the notice about it.
 	 *
+	 * @param bool $taken the caller has just taken this shop order for $actor, who may take one: that is the permission.
 	 * @return array|WP_Error the live grant row.
 	 */
-	public static function create( int $actor, int $assignee, string $job_key, string $job_label = '', string $reason = '' ) {
+	public static function create( int $actor, int $assignee, string $job_key, string $job_label = '', string $reason = '', bool $taken = false ) {
 		$job_key = trim( $job_key );
+		foreach ( array( $assignee, $actor ) as $who ) {
+			if ( ! self::may_hold( $job_key, $who ) ) {
+				return new WP_Error( 'zprep_assign_test', self::why_not( $who, $job_key ) );
+			}
+		}
+		$shop_id = ZPREP_Remakes::id_from_job_key( $job_key );
+		if ( $shop_id > 0 && ZPREP_Remakes::is_asked( ZPREP_Remakes::get( $shop_id ) ) ) {
+			return new WP_Error( 'zprep_assign_waiting', __( 'This order is waiting to be taken. Open it from the top of the list and take it, or give it to someone there.', 'zorderz' ) );
+		}
 		$current = self::active_for_job( $job_key );
 		$verdict = self::decide_create(
-			ZPREP_Dashboard::is_manager( $actor ),
+			$taken || ZPREP_Dashboard::is_manager( $actor ),
 			$job_key,
 			$assignee > 0 && (bool) get_userdata( $assignee ),
 			self::is_shared_device( $assignee ),
@@ -287,21 +353,15 @@ class ZPREP_Assignments {
 			$current ? (int) $current['assignee_id'] : 0,
 			$assignee
 		);
-		$errors = array(
-			'forbidden'     => __( 'Only a manager can assign jobs.', 'zorderz' ),
-			'no_job'        => __( 'No job to assign.', 'zorderz' ),
-			'no_user'       => __( 'Pick a person to assign to.', 'zorderz' ),
-			'shared_device' => __( 'The shared device cannot be assigned a job.', 'zorderz' ),
-			'not_able'      => __( 'That person is not marked as able to do this work.', 'zorderz' ),
-		);
-		if ( isset( $errors[ $verdict ] ) ) {
-			return new WP_Error( 'zprep_assign_' . $verdict, $errors[ $verdict ] );
+		$refusal = self::refusal( $verdict );
+		if ( '' !== $refusal ) {
+			return new WP_Error( 'zprep_assign_' . $verdict, $refusal );
 		}
 		if ( 'unchanged' === $verdict ) {
 			return $current;
 		}
 		if ( 'reassign' === $verdict ) {
-			self::revoke( $actor, (int) $current['id'] );
+			self::revoke( $actor, (int) $current['id'], $taken );
 		}
 		global $wpdb;
 		$ok = $wpdb->insert( self::table_name(), array(
@@ -309,8 +369,8 @@ class ZPREP_Assignments {
 			'assigned_by' => $actor,
 			'assignee_id' => $assignee,
 			'job_key'     => substr( $job_key, 0, 80 ),
-			'job_label'   => substr( sanitize_text_field( $job_label ), 0, 191 ),
-			'reason'      => substr( sanitize_text_field( $reason ), 0, 191 ),
+			'job_label'   => mb_substr( sanitize_text_field( $job_label ), 0, 191 ),
+			'reason'      => mb_substr( sanitize_text_field( $reason ), 0, 191 ),
 			'visibility'  => self::VIS_HIDDEN,
 		), array( '%s', '%d', '%d', '%s', '%s', '%s', '%s' ) );
 		if ( ! $ok ) {
@@ -318,20 +378,22 @@ class ZPREP_Assignments {
 		}
 		self::$memo = array();
 		$id         = (int) $wpdb->insert_id;
-		ZPREP_Settings::disposition( 'job_assigned', array( 'assignment_id' => $id, 'job_key' => $job_key, 'assignee' => $assignee, 'reassigned' => 'reassign' === $verdict ) );
+		if ( ! self::is_test( $job_key ) ) {
+			ZPREP_Settings::disposition( 'job_assigned', array( 'assignment_id' => $id, 'job_key' => $job_key, 'assignee' => $assignee, 'reassigned' => 'reassign' === $verdict ) );
+		}
 		return self::get( $id );
 	}
 
-	/** Revoke the live grant on a job. */
-	public static function revoke_job( int $actor, string $job_key ): bool {
+	/** Revoke the live grant on a job. $allowed: the caller has already said that $actor may (the job was removed). */
+	public static function revoke_job( int $actor, string $job_key, bool $allowed = false ): bool {
 		$row = self::active_for_job( $job_key );
-		return $row ? self::revoke( $actor, (int) $row['id'] ) : false;
+		return $row ? self::revoke( $actor, (int) $row['id'], $allowed ) : false;
 	}
 
-	public static function revoke( int $actor, int $assignment_id ): bool {
+	public static function revoke( int $actor, int $assignment_id, bool $allowed = false ): bool {
 		global $wpdb;
 		$row = self::get( $assignment_id );
-		if ( ! $row || ! self::revoke_allowed( $actor, (int) $row['assigned_by'], ZPREP_Dashboard::is_manager( $actor ), null !== $row['revoked_at'] ) ) {
+		if ( ! $row || ! self::revoke_allowed( $actor, (int) $row['assigned_by'], $allowed || ZPREP_Dashboard::is_manager( $actor ), null !== $row['revoked_at'] ) ) {
 			return false;
 		}
 		$wpdb->update(
@@ -342,7 +404,9 @@ class ZPREP_Assignments {
 			array( '%d' )
 		);
 		self::$memo = array();
-		ZPREP_Settings::disposition( 'job_unassigned', array( 'assignment_id' => $assignment_id, 'job_key' => (string) $row['job_key'] ) );
+		if ( ! self::is_test( (string) $row['job_key'] ) ) {
+			ZPREP_Settings::disposition( 'job_unassigned', array( 'assignment_id' => $assignment_id, 'job_key' => (string) $row['job_key'] ) );
+		}
 		return true;
 	}
 

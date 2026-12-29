@@ -110,7 +110,7 @@ class ZANA_Mail_Continuation {
 		}
 		// Leading affirmative (exact, or word-boundary head so a clause may follow: "yes, widen it").
 		$affirm = array(
-			// yes + its common truncations/typos (a fumbled "yE"/"ya" is still a yes)
+			// yes, and its short forms
 			'yes please', 'yes', 'yea', 'yeah', 'yep', 'yup', 'ya', 'ye', 'ys', 'y',
 			'sure', 'sure thing', 'ok', 'okay', 'k', 'kk',
 			'please do', 'please', 'go ahead', 'go for it', 'do it', 'do that', 'do so',
@@ -133,7 +133,7 @@ class ZANA_Mail_Continuation {
 		return (bool) (
 			preg_match( '/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|q[1-4]|quarter|ytd|mtd|last\s+month|this\s+month|last\s+year|this\s+year|today|yesterday)\b/i', $msg )
 			|| preg_match( '/\b(vs|versus|compared?\s+to|compare)\b/i', $msg )
-			|| preg_match( '/[#$]\s?\d/', $msg )
+			|| preg_match( '/[#\p{Sc}]\s?\d/u', $msg )
 			|| preg_match( '/\b\d{5}\b/', $msg )
 			|| preg_match( '/\b(revenue|profit|margin|invoice|estimate|billing|accounting|crm|unpaid|overdue|receivable|commission|sold|sales)\b/i', $msg )
 		);
@@ -172,7 +172,7 @@ class ZANA_Mail_Continuation {
 		// Aggregate / transaction verbs.
 		$t = preg_replace( '/\b(order(?:ed|s|ing)?|bought|buy(?:ing)?|purchas(?:e|ed|es|ing)|re-?order(?:ed)?|restock(?:ed)?|received?|receiving|spent|spend|paid|pay|invoiced?|billed?|sold|sell|got|have|has|had|were|was|are|is|been)\b/', ' ', $t );
 		// Units + very common function words (keep product/entity words).
-		$t = preg_replace( '/\b(rolls?|feet|ft|foot|yards?|yds?|units?|pieces?|pcs?|boxes|box|cases?|pallets?|spools?|pounds?|lbs?|sq\.?\s?ft|square\s+feet|of|the|a|an|our|my|your|for|from|to|in|on|with|any|some|we|us|i|me)\b/', ' ', $t );
+		$t = preg_replace( '/\b(units?|pieces?|pcs?|boxes|box|cases?|packs?|bags?|rolls?|pallets?|pounds?|lbs?|kilos?|kg|lit(?:er|re)s?|gallons?|feet|ft|foot|yards?|yds?|met(?:er|re)s?|of|the|a|an|our|my|your|for|from|to|in|on|with|any|some|we|us|i|me)\b/', ' ', $t );
 		$t = trim( preg_replace( '/\s+/', ' ', preg_replace( '/[?.!,]+/', ' ', $t ) ) );
 
 		// Fall back to the original (de-punctuated) if stripping over-ate the phrase.

@@ -20,6 +20,7 @@
  */
 error_reporting( E_ALL & ~E_DEPRECATED );
 if ( ! defined( 'ABSPATH' ) ) { define( 'ABSPATH', __DIR__ . '/' ); }
+require_once dirname( __DIR__, 4 ) . '/zorderz/inc/class-zdz-doc-number.php';
 if ( ! defined( 'ARRAY_A' ) ) { define( 'ARRAY_A', 'ARRAY_A' ); }
 if ( ! defined( 'ZJOB_NONCE' ) ) { define( 'ZJOB_NONCE', 'zjob_nonce' ); }
 
@@ -194,7 +195,7 @@ Zjob_Project_Visibility::$may = array(
 /* What was written, with what an opened Project must not carry mixed in. */
 $dictation = '';
 for ( $i = 1; chars( $dictation ) < 9000; $i++ ) {
-	$dictation .= sprintf( "Opening %d is 12 by 9 on the north wall, cut to fit, painted white.\n", $i );
+	$dictation .= sprintf( "Shelf %d is 12 by 24 on the north wall, on two brackets, painted white.\n", $i );
 }
 $dictation .= 'LAST-WORD';
 $notes      = "Riley Casey asked for the back wall first.\nMaterials \$1,111.00 and labor 222.00, total 2,222.\nGate code is 4821. Two pieces, 48 in wide.";
@@ -259,7 +260,7 @@ $forbidden = array( $ok, $d, $st );
 ok( false === $ok && 404 === $st && Zjob_Project_Visibility::$asked === $asked + 1, 'a person who may not open the Project is refused' );
 ok( ! preg_grep( '/zest_estimates|work_item_refs/', $q ), 'and no estimate is read for them' );
 ok( $forbidden === array_slice( open_project( STRANGER, P_GONE ), 0, 3 ), 'with the answer a Project that does not exist gets' );
-ok( false === strpos( json_encode( $forbidden ), 'Opening' ) && false === strpos( json_encode( $forbidden ), 'Riley' ), 'which holds none of its words' );
+ok( false === strpos( json_encode( $forbidden ), 'Shelf' ) && false === strpos( json_encode( $forbidden ), 'Riley' ), 'which holds none of its words' );
 $GLOBALS['nonce_ok'] = false;
 list( $ok, $d, $st, $q ) = open_project( MEMBER, P_ONE );
 ok( false === $ok && 403 === $st && array() === $q, 'a request without its nonce reads nothing' );

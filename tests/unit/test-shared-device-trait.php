@@ -13,8 +13,6 @@
  *
  * Standalone (its own PHP process): it loads the role, permission and Demo Mode classes, which the in-process unit
  * tests run without. Run: php tests/unit/test-shared-device-trait.php
- *
- * Neutral data only.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );
@@ -24,6 +22,13 @@ if ( ! function_exists( 'current_user_can' ) ) {
 	function current_user_can( $cap ) { return user_can( get_current_user_id(), $cap ); }
 }
 $root = dirname( __DIR__, 2 );
+// A WordPress network, for the cases that need one: a single site unless a case lists the network's administrators.
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite() { return is_array( $GLOBALS['zdz_test_network'] ?? null ); }
+}
+if ( ! function_exists( 'is_super_admin' ) ) {
+	function is_super_admin( $uid = 0 ) { return in_array( (int) $uid, (array) ( $GLOBALS['zdz_test_network'] ?? array() ), true ); }
+}
 require $root . '/zorderz/inc/class-zdz-user-roles.php';
 require_once $root . '/zorderz/inc/class-zdz-hierarchy.php';
 require_once $root . '/zorderz/inc/class-zdz-capabilities.php';
@@ -128,6 +133,20 @@ ok( ZKV_ACL::is_shared_device( (object) array( 'ID' => RELABELLED, 'roles' => ar
 ok( ZKV_ACL::is_shared_device( SHARED ), 'Knowledge: the shared-device role' );
 ok( ! ZKV_ACL::is_shared_device( PERSON ), 'Knowledge: a person' );
 ok( ! ZKV_ACL::is_shared_device( 0 ), 'Knowledge: nobody' );
+
+// ── A WordPress network ────────────────────────────────────────────────────
+// WordPress answers yes to every capability for a network administrator, the trait included. They are still a person.
+fresh();
+$GLOBALS['zdz_test_network'] = array( OWNER );
+$GLOBALS['zdz_test_user_caps'][ OWNER ]['zdz_is_shared_device'] = true;   // what user_can() says of them there
+ok( ! ZDZ_User_Roles::is_shared_device( OWNER ), 'a network administrator is not the shared device' );
+ok( ! ZDZ_Hierarchy::is_kiosk( OWNER ), '... nor for the apps' );
+ok( ZDZ_User_Roles::is_shared_device( RELABELLED ), 'the trait still tells on a network' );
+ok( ZDZ_User_Roles::is_shared_device( SHARED ), 'so does the shared-device role' );
+$GLOBALS['zdz_test_network'] = array( SHARED );
+ok( ZDZ_User_Roles::is_shared_device( SHARED ), 'the shared-device role tells for a network administrator too' );
+unset( $GLOBALS['zdz_test_network'] );
+ok( ZDZ_User_Roles::is_shared_device( OWNER ), 'on a single site the capability is believed as it is' );
 
 echo "\n$pass passed, $fail failed\n";
 exit( $fail ? 1 : 0 );

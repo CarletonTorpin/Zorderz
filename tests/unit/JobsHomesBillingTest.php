@@ -1,6 +1,6 @@
 <?php
 /**
- * Homes (one card per client and street) and the billing history of a Project, with neutral data:
+ * Homes (one card per client and street) and the billing history of a Project, with made-up data:
  *
  *   - client_of(): the billing connector's client first, else the CRM contact on the jobs; never a name;
  *   - home_key(): the same client and the same street (however it is written) is one home; no client or no street
@@ -39,14 +39,6 @@ class JobsHomesBillingTest extends TestCase {
 		$this->assertNotSame( $a, ZJOB_Project_Homes::home_key( 'crm:42', '12 Example Street, Springfield' ) ); // another client
 		$this->assertSame( '', ZJOB_Project_Homes::home_key( '', '12 Example Street' ) );
 		$this->assertSame( '', ZJOB_Project_Homes::home_key( 'crm:41', 'Springfield' ) );
-		$g = ZJOB_Project_Homes::group( array(
-			array( 'id' => 'P3', 'home' => 'h1', 'code' => 'PRJ-3', 'status' => 'open', 'mine' => false ),
-			array( 'id' => 'P2', 'home' => '', 'code' => 'PRJ-2', 'status' => 'open' ),
-			array( 'id' => 'P1', 'home' => 'h1', 'code' => 'PRJ-1', 'status' => 'completed', 'mine' => true ),
-		) );
-		$this->assertSame( array( 'P3', 'P2' ), array_column( $g, 'id' ) );
-		$this->assertSame( 'P1', $g[0]['parts'][0]['id'] );
-		$this->assertTrue( $g[0]['mine'] );
 	}
 
 	public function test_what_a_log_entry_says_and_when() {

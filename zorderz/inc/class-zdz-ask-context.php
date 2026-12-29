@@ -269,13 +269,21 @@ class ZDZ_Ask_Context {
 			'/\b((?i:customer|client|homeowner|home owner|tenant|resident|contact|bill to|ship to|attn|name))([ \t]*[:\-–][ \t]*)(?!Customer[ \t]+\d)(' . $name_run . ')/u',
 			$labelled, $t );
 
-		// Anywhere in the text.
+		// Anywhere in the text: first by the coder's own rules ("(555) 555 - 0142", "1450 oak st", "at 1450 Oak tomorrow"),
+		// then by this class's, which hide more.
+		if ( class_exists( 'ZDZ_Contact_Reader' ) ) {
+			$t = ZDZ_Contact_Reader::contacts( (string) $t, static function () use ( $count ) { $count( 'phone numbers', 1 ); return '[phone]'; }, static function () use ( $count ) { $count( 'addresses', 1 ); return '[address]'; } );
+		}
 		$ext = '(?:[ \t]*(?:x|ext\.?)[ \t]*\d{1,5})?';
 		$t = preg_replace( '/(?<![\w$])(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}' . $ext . '(?![\w])/i', '[phone]', $t, -1, $n ); $count( 'phone numbers', $n );
 		$t = preg_replace_callback( '/(?<![\w$])\+\d{1,3}(?:[ \t.\-]?\(?\d{1,4}\)?){2,5}(?![\w])/', function ( $m ) use ( $count ) {
 			if ( preg_match_all( '/\d/', $m[0] ) < 8 ) { return $m[0]; }
 			$count( 'phone numbers', 1 ); return '[phone]';
 		}, $t );
+		if ( class_exists( 'ZDZ_Contact_Text' ) ) {   // phones and addresses as other countries write them
+			$t = ZDZ_Contact_Text::phones( (string) $t, static function () use ( $count ) { $count( 'phone numbers', 1 ); return '[phone]'; } );
+			$t = ZDZ_Contact_Text::addresses( $t, static function () use ( $count ) { $count( 'addresses', 1 ); return '[address]'; } );
+		}
 		// A 7-digit local number, but not "Invoice 100-2345" or "800-1200 sqft".
 		$t = preg_replace( '/(?<![\w$.,\/#:])(?<!Invoice )(?<!invoice )(?<!Est )(?<!No\. )[2-9]\d{2}-\d{4}(?![\w\/.])(?![ \t]*(?i:sq|ft|sqft|lbs?|units?|pcs|pieces?|items?|in\b|mm|cm|%))/', '[phone]', $t, -1, $n ); $count( 'phone numbers', $n );
 		$t = preg_replace( '/\b(?i:cell|phone|mobile|tel)\b[ \t]*[:#]?[ \t]*\d{7,11}\b/', '[phone]', $t, -1, $n ); $count( 'phone numbers', $n );
@@ -291,15 +299,15 @@ class ZDZ_Ask_Context {
 		// Any case ("48210 EXAMPLE CT"), numbered streets ("1450 5th Ave"); at least one word before the street word,
 		// so "5 Point Example jobs" stays a count of jobs.
 		$t = preg_replace( '/\b\d{1,6}[ \t]+(?:[NSEWnsew]\.?[ \t]+)?(?:[\p{L}\d][\p{L}\d\'.\-]*[ \t]+){1,4}' . $street . '\b\.?' . $unit . '/u', '[address]', $t, -1, $n ); $count( 'addresses', $n );
-		// Streets named in Spanish (or French, Italian ...) word order put the street word FIRST: Core's few common words
-		// and the region's own (ZDZ_Sealed::street_first_words(), from the knowledge pack and a filter). A house number
+		// Where the street word comes FIRST ("100 Rue Example"): Core's list and the region's own words
+		// (ZDZ_Sealed::street_first_words(), from the knowledge pack and a filter). A house number
 		// (3+ digits), so "3 Plaza Example leads" stays a count.
 		$first = array();
 		foreach ( ZDZ_Sealed::street_first_words() as $w ) {
 			$first[] = str_replace( ' ', '[ \t]+', preg_quote( $w, '/' ) );
 		}
 		if ( $first ) {
-			$t = preg_replace( '/\b\d{3,6}[ \t]+(?:(?i:El|La|Los|Las|Del|De)[ \t]+)?(?i:' . implode( '|', $first ) . ')\b(?:[ \t]+(?:[\p{Lu}][\p{L}\'.\-]*|de|del|la|las|los)){0,5}' . $unit . '/u', '[address]', $t, -1, $n ); $count( 'addresses', $n );
+			$t = preg_replace( '/\b\d{3,6}[ \t]+(?:(?i:El|La|Le|Les|Los|Las|Del|De|Du|Des|Da|Do|Di)[ \t]+)?(?i:' . implode( '|', $first ) . ')\b(?:[ \t]+(?:[\p{Lu}][\p{L}\'.\-]*|(?:de|del|du|des|da|do|di|la|las|le|les|los)\b)){0,5}' . $unit . '/u', '[address]', $t, -1, $n ); $count( 'addresses', $n );
 		}
 		$t = preg_replace( '/\bP\.?[ \t]*O\.?[ \t]*Box[ \t]*#?\d+/i', '[address]', $t, -1, $n ); $count( 'addresses', $n );
 		// A house number and a street with no street word, then ", City": "881 Example Gorge, Springfield".
@@ -349,7 +357,7 @@ class ZDZ_Ask_Context {
 
 	/**
 	 * Roles whose analytics tier is admin or operator, i.e. "can see all territories": owner, admin, the WordPress
-	 * administrator, operator and shop roles. Sales, field techs and the shared device are not.
+	 * administrator, operator and shop roles. Sales, field staff, and the shared device are not.
 	 */
 	const ALL_TERRITORY_ROLES = array( 'zdz_owner', 'zdz_admin', 'administrator', 'zdz_operator', 'zdz_mfg' );
 
@@ -407,7 +415,7 @@ class ZDZ_Ask_Context {
 	 * says nothing about the business's records. The business's own plain words (ZDZ_Private::PLAIN_WORDS_OPT, its
 	 * catalog pack's vocabulary.plain_words: its trade's words for things, say) are added by not_name_words().
 	 */
-	const NOT_NAME_WORDS = 'customer customers client clients contact contacts name names service services support survey surveys satisfaction portal review reviews feedback count required info details notes note list us form page card method type status stage source sources amount amounts total totals subtotal date dates price prices balance value phone email address unassigned none unknown pending new since account accounts owner invoice invoices estimate estimates job jobs lead leads sale sales sold paid unpaid due open closed done today tomorrow yesterday week weeks month months year years ytd quarter day days monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec install installs installed installation measure measures measurement measurements repair repairs quote quotes appointment appointments schedule scheduled team crew tech techs rep reps report reports chart charts widget widgets dashboard analytics ask chat the a an of for in on at to by with from and or not no yes all my our your this that these top city cities area areas region territory territories location locations revenue profit margin cost costs average avg per more less view show hide edit add delete save send cancel back next previous prev home settings help search filter sort tax deposit payment payments received overdue draft drafts sent viewed accepted declined won lost follow up call calls called text message messages inbox mail calendar task tasks complete completed progress hours minutes north south east west county inc llc co corp company group data start end version ref time google ads facebook yelp nextdoor angi thumbtack houzz depot lowes referral referrals web website online organic direct other misc ok';
+	const NOT_NAME_WORDS = 'customer customers client clients contact contacts name names service services support survey surveys satisfaction portal review reviews feedback count required info details notes note list us form page card method type status stage source sources amount amounts total totals subtotal date dates price prices balance value phone email address unassigned none unknown pending new since account accounts owner invoice invoices estimate estimates job jobs lead leads sale sales sold paid unpaid due open closed done today tomorrow yesterday week weeks month months year years ytd quarter day days monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec install installs installed installation measure measures measurement measurements repair repairs quote quotes appointment appointments schedule scheduled team crew tech techs rep reps report reports chart charts widget widgets dashboard analytics ask chat the a an of for in on at to by with from and or not no yes all my our your this that these top city cities area areas region territory territories location locations revenue profit margin cost costs average avg per more less view show hide edit add delete save send cancel back next previous prev home settings help search filter sort tax deposit payment payments received overdue draft drafts sent viewed accepted declined won lost follow up call calls called text message messages inbox mail calendar task tasks complete completed progress hours minutes north south east west county inc llc co corp company group data start end version ref time google ads facebook yelp referral referrals web website online organic direct other misc ok';
 
 	/** NOT_NAME_WORDS and the business's own plain words: [ word => true ]. */
 	public static function not_name_words(): array {
@@ -671,7 +679,7 @@ class ZDZ_Ask_Context {
 	const INBOX_TABLE = 'zib_messages';
 
 	/** Words that make an inbox sender a vendor or a platform, not a person. The business's own name words are added. */
-	const SENDER_NOT_PERSON = 'ads|google|facebook|meta|yelp|angi|thumbtack|houzz|nextdoor|depot|lowes|team|support|noreply|no reply|notification|notifications|newsletter|billing|service|services|inc|llc|corp|co|company|group|solutions|freshbooks|nutshell|quickbooks|intuit|amazon|paypal|stripe|bank|insurance';
+	const SENDER_NOT_PERSON = 'ads|google|facebook|meta|yelp|team|support|noreply|no reply|notification|notifications|newsletter|billing|service|services|inc|llc|corp|co|company|group|solutions|freshbooks|nutshell|quickbooks|intuit|amazon|paypal|stripe|bank|insurance';
 
 	/** SENDER_NOT_PERSON with the business's own names and plain words (each word), as one alternation. */
 	private static function sender_not_person(): string {

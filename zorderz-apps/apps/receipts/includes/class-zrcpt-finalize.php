@@ -1,41 +1,17 @@
 <?php
 /**
- * ZRCPT_Finalize — the idempotent, sentinel-based finalize pipeline for the
- * customer-facing receipt HTML, plus the receipt-scoped wp_kses allowlist.
+ * ZRCPT_Finalize: what is added to a receipt's page after its words, and the last look before it is stored.
  *
- * A receipt is an Ai-authored standalone HTML page stored in `_receipt_html` and
- * served RAW on a public token URL. This class owns three concerns that all touch
- * that stored HTML, kept together and (deliberately) free of hard WordPress deps
- * so each can be exercised by a no-WP harness:
+ *   1. finalize_html() adds its sections at the end: the invoice panel, the photos of how it looked before the work when
+ *      the receipt has some, and the photos in full size, for paper and email. Each stands between two marks (HTML
+ *      comments), so doing it again takes the old ones out first and gives the same page.
+ *   2. The invoice panel says "Payment in Full" only when the billing system says that every invoice is paid
+ *      (resolve_payment()) and the platform's own check agrees (ZDZ_Answer_Authority::payment_claimed()). In any doubt
+ *      it says "Your Invoice" and claims nothing.
+ *   3. sanitize() cleans the page (ZRCPT_Sanitize) every time it is written.
  *
- *   1. FINALIZE. A single idempotent transform that STRIPS any
- *      prior sentinel-wrapped appended sections and RE-APPENDS fresh ones, so a
- *      re-generate / photo-remove / reorder converges to the same bytes. Two
- *      sections ship: a full-size print/email-durable photo gallery, and a
- *      proof-of-payment panel.
- *
- *   2. THE PAYMENT-CLAIM GATE (honesty-critical). The panel reads
- *      "Payment in Full" ONLY when the system of record backs it — resolved
- *      through a conservative per-source matrix (every resolved source must be
- *      paid; a void reads unpaid) AND ratified by ZDZ_Answer_Authority::
- *      payment_claimed(). Fail-safe: with no authority, or any doubt, the panel
- *      renders a neutral "Your Invoice" with NO claim. A false "paid" is a lie.
- *
- *   3. SANITIZE AT EVERY WRITE. sanitize() runs ZRCPT_Sanitize (a browser-rule
- *      tokenizer, the wp_kses receipt allowlist, then an unconditional floor) on
- *      every write of the stored HTML — generate, photo edits, approve — so a
- *      compromised or prompt-injected model output cannot store active content on
- *      a public URL even if a reviewer clicks through. A legitimate gallery/paid-
- *      panel receipt round-trips unchanged; script, handlers and script URLs go.
- *
- * Mechanism only. Sentinels, ordering, escaping, the QR-free
- * link+number panel, the kses allowlist, and the "every source must confirm"
- * matrix are [CORE]. Section wording and styling resolve through a neutral
- * document-conventions filter ([IDENTITY->document-conventions], Core default).
- * The provider paid/void status STRINGS are provider mapping
- * ([IDENTITY->connections+mappings]); the mechanism "a payment claim is server-
- * verified and every source must confirm" is Core. No company / person / product
- * / provider / amount is named or baked here.
+ * The labels are the business's where it wrote its own (filter zrcpt_receipt_section_text). Nothing here needs
+ * WordPress, so each part has a unit test.
  *
  * @package Zorderz\Receipts
  */
@@ -46,35 +22,52 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZRCPT_Finalize {
 
-	/* ── Idempotency sentinels (HTML comments; inert, preserved across kses) ── */
+	/* ── The marks around each section ── */
 	const FS_GALLERY_START = '<!--ZRCPT:FS_GALLERY:START-->';
 	const FS_GALLERY_END   = '<!--ZRCPT:FS_GALLERY:END-->';
+	const BEFORE_START     = '<!--ZRCPT:BEFORE:START-->';
+	const BEFORE_END       = '<!--ZRCPT:BEFORE:END-->';
 	const PAID_INV_START   = '<!--ZRCPT:PAID_INV:START-->';
 	const PAID_INV_END     = '<!--ZRCPT:PAID_INV:END-->';
 
+	/** What its sections are called, and their background, until the business writes its own. */
+	const LABELS = array(
+		'after_heading'          => 'After the work',
+		'fullsize_gallery_label' => 'Photos (full size)',
+		'before_heading'         => 'Before the work',
+		'before_note'            => 'These photos show how it looked before the work.',
+		'fullsize_gallery_bg'    => '#f4f4f4',
+		'paid_invoice_heading'   => 'Paid Invoice · Payment in Full',
+		'unpaid_invoice_heading' => 'Your Invoice',
+		'invoice_numbers_label'  => 'Invoice numbers',
+		'invoice_number_label'   => 'Invoice number',
+		'open_invoice_label'     => 'Open invoice online',
+		'scan_invoice_label'     => 'Scan to open your invoice',
+	);
+
 	/**
-	 * THE idempotent finalize. Strip every prior appended section, then re-append
-	 * the paid panel and the full-size gallery (in that order, before </body> when
-	 * present). Running it twice yields identical bytes.
+	 * Put the invoice panel and the full-size photos at the end of the page, in place of any that are there.
 	 *
-	 * @param string $html The receipt HTML (a freshly written page, or stored HTML).
+	 * @param string $html The page.
 	 * @param array  $ctx  {
-	 *   @type string[] $photo_urls       Ordered install-photo URLs for the gallery.
-	 *   @type string   $invoice_url      Customer-facing invoice link (may carry a
-	 *                                     #/link/ fragment — escaped with esc_attr).
-	 *   @type string[] $invoice_numbers  Source invoice number(s) to show.
-	 *   @type array    $payment_sources  Per-source SoR facts (see resolve_payment()).
+	 *   @type string[] $photo_urls       The photos, in order.
+	 *   @type string[] $before_urls      Photos of how it looked before the work, in order. Usually none.
+	 *   @type string   $invoice_url      The invoice's customer link (it can have a #/link/ part).
+	 *   @type string[] $invoice_numbers  The invoice numbers to show.
+	 *   @type array    $payment_sources  What the billing system says of each invoice (see resolve_payment()).
 	 * }
-	 * @return string Finalized HTML.
+	 * @return string
 	 */
 	public static function finalize_html( string $html, array $ctx ): string {
 		$html = self::strip_section( $html, self::FS_GALLERY_START, self::FS_GALLERY_END );
+		$html = self::strip_section( $html, self::BEFORE_START, self::BEFORE_END );
 		$html = self::strip_section( $html, self::PAID_INV_START, self::PAID_INV_END );
 
 		$paid    = self::build_paid_panel( $ctx );
-		$gallery = self::build_fullsize_gallery( (array) ( $ctx['photo_urls'] ?? array() ), $ctx );
+		$before  = self::build_before_gallery( (array) ( $ctx['before_urls'] ?? array() ), $ctx );
+		$gallery = self::build_fullsize_gallery( (array) ( $ctx['photo_urls'] ?? array() ), $ctx, '' !== $before );
 
-		$append = $paid . $gallery;
+		$append = $paid . $before . $gallery;
 		if ( '' === $append ) {
 			return $html;
 		}
@@ -82,17 +75,15 @@ class ZRCPT_Finalize {
 	}
 
 	/**
-	 * Refresh ONLY the full-size gallery (strip + re-append) with a new URL set,
-	 * leaving the paid panel and everything else intact. Used by photo remove /
-	 * reorder, which change the photo set but not the payment facts.
+	 * The page with other full-size photos, everything else as it is: after a photo was removed or moved.
 	 *
-	 * @param string   $html       Stored receipt HTML.
-	 * @param string[] $photo_urls The kept/reordered photo URLs, in order.
+	 * @param string   $html       The stored page.
+	 * @param string[] $photo_urls The photos, in order.
 	 * @return string
 	 */
 	public static function refresh_fullsize_gallery( string $html, array $photo_urls ): string {
 		$html    = self::strip_section( $html, self::FS_GALLERY_START, self::FS_GALLERY_END );
-		$gallery = self::build_fullsize_gallery( $photo_urls, array() );
+		$gallery = self::build_fullsize_gallery( $photo_urls, array(), false !== strpos( $html, self::BEFORE_START ) );
 		if ( '' === $gallery ) {
 			return $html;
 		}
@@ -102,42 +93,55 @@ class ZRCPT_Finalize {
 	/* ───────────────────────────── Sections ──────────────────────────────── */
 
 	/**
-	 * The full-size gallery: one full-width photo per row, in the given
-	 * order, every URL esc_url()-escaped. Empty in => ''. Wrapped in sentinels.
+	 * The full-size photos, one a row. '' without photos. On a receipt with photos of before the work they are headed as
+	 * those of after it.
 	 */
-	public static function build_fullsize_gallery( array $photo_urls, array $ctx = array() ): string {
+	public static function build_fullsize_gallery( array $photo_urls, array $ctx = array(), bool $after = false ): string {
+		$label = $after ? self::section_text( 'after_heading', $ctx ) : self::section_text( 'fullsize_gallery_label', $ctx );
+		$body  = self::gallery( $photo_urls, $label, '', 'zrcpt-fs-gallery', 'zrcpt-fs-item', 'width:100%;height:auto;display:block;margin:0 auto;', $ctx );
+		return '' === $body ? '' : self::FS_GALLERY_START . $body . self::FS_GALLERY_END;
+	}
+
+	/** The photos of how it looked before the work, one a row, each with a frame that sets it apart. '' without photos. */
+	public static function build_before_gallery( array $photo_urls, array $ctx = array() ): string {
+		$body = self::gallery(
+			$photo_urls,
+			self::section_text( 'before_heading', $ctx ),
+			self::section_text( 'before_note', $ctx ),
+			'zrcpt-before-fs',
+			'zrcpt-before-fs-item',
+			'width:100%;height:auto;display:block;margin:0 auto;box-sizing:border-box;border:3px solid #9a6700;',
+			$ctx
+		);
+		return '' === $body ? '' : self::BEFORE_START . $body . self::BEFORE_END;
+	}
+
+	private static function gallery( array $photo_urls, string $label, string $note, string $class, string $item, string $style, array $ctx ): string {
 		$items = '';
 		foreach ( $photo_urls as $u ) {
 			$eu = self::esc_url( (string) $u );
 			if ( '' === $eu ) {
-				continue; // a URL esc_url refuses (non-http, javascript:) is dropped, never emitted
+				continue; // no web address
 			}
-			$items .= '<div class="zrcpt-fs-item" style="margin:0 0 12px;">'
-				. '<img src="' . $eu . '" alt="" loading="lazy" style="width:100%;height:auto;display:block;margin:0 auto;" />'
+			$items .= '<div class="' . $item . '" style="margin:0 0 12px;">'
+				. '<img src="' . $eu . '" alt="" loading="lazy" style="' . $style . '" />'
 				. '</div>';
 		}
 		if ( '' === $items ) {
 			return '';
 		}
-		$label = self::section_text( 'fullsize_gallery_label', 'Photos (full size)', $ctx );
-		$bg    = self::section_text( 'fullsize_gallery_bg', '#f4f4f4', $ctx );
+		$bg = self::section_text( 'fullsize_gallery_bg', $ctx );
 
-		return self::FS_GALLERY_START
-			. '<section class="zrcpt-fs-gallery" style="background:' . self::esc_attr( $bg ) . ';padding:20px;margin-top:24px;">'
+		return '<section class="' . $class . '" style="background:' . self::esc_attr( $bg ) . ';padding:20px;margin-top:24px;">'
 			. '<h2 style="font-size:15px;margin:0 0 12px;text-align:center;">' . self::esc_html( $label ) . '</h2>'
+			. ( '' !== $note ? '<p style="font-size:13px;margin:0 0 12px;text-align:center;">' . self::esc_html( $note ) . '</p>' : '' )
 			. $items
-			. '</section>'
-			. self::FS_GALLERY_END;
+			. '</section>';
 	}
 
 	/**
-	 * The proof-of-payment panel. The heading asserts "Payment in Full"
-	 * ONLY when the payment-claim gate confirms it; otherwise a neutral heading
-	 * with NO claim. Renders the invoice link as selectable plaintext plus an
-	 * "open online" button (href escaped with esc_ATTR — NOT esc_url — so a
-	 * #/link/ fragment survives) and the invoice number(s). No QR script (a
-	 * bundled client script cannot survive the kses allowlist and would break the
-	 * self-contained public page); the link + number are the durable proof.
+	 * The invoice panel: its heading (paid or not, claim_paid()), the invoice's number, and its link as text, as a
+	 * button, and as a QR code, so a printed receipt still leads to the invoice.
 	 */
 	public static function build_paid_panel( array $ctx ): string {
 		$link    = trim( (string) ( $ctx['invoice_url'] ?? '' ) );
@@ -150,10 +154,8 @@ class ZRCPT_Finalize {
 		}
 		$numbers = array_values( array_unique( $numbers ) );
 
-		// The panel exists to make payment proof reachable from paper. With no
-		// link AND no number there is nothing to show — omit it (the receipt
-		// still stands). An internal staff-only #/invoice/ URL is not customer-
-		// facing, so it is not treated as a usable link.
+		// Nothing to show without a link or a number. An address of the billing system's staff view (#/invoice/) opens
+		// for no customer: it is no link.
 		$has_link = ( '' !== $link && false === stripos( $link, '#/invoice/' ) );
 		if ( ! $has_link && empty( $numbers ) ) {
 			return '';
@@ -162,30 +164,31 @@ class ZRCPT_Finalize {
 		$claim_paid = self::claim_paid( $ctx );
 
 		$heading = $claim_paid
-			? self::section_text( 'paid_invoice_heading', 'Paid Invoice · Payment in Full', $ctx )
-			: self::section_text( 'unpaid_invoice_heading', 'Your Invoice', $ctx );
+			? self::section_text( 'paid_invoice_heading', $ctx )
+			: self::section_text( 'unpaid_invoice_heading', $ctx );
 
 		$body = '<h2 style="font-size:16px;margin:0 0 10px;">' . self::esc_html( $heading ) . '</h2>';
 
 		if ( ! empty( $numbers ) ) {
 			$label = ( count( $numbers ) > 1 )
-				? self::section_text( 'invoice_numbers_label', 'Invoice numbers', $ctx )
-				: self::section_text( 'invoice_number_label', 'Invoice number', $ctx );
+				? self::section_text( 'invoice_numbers_label', $ctx )
+				: self::section_text( 'invoice_number_label', $ctx );
 			$body .= '<p style="margin:0 0 8px;">' . self::esc_html( $label ) . ': '
 				. self::esc_html( implode( ', ', $numbers ) ) . '</p>';
 		}
 
 		if ( $has_link ) {
-			// Selectable plaintext link + an "open online" button. The href uses
-			// esc_attr (NOT esc_url) so the FreshBooks share fragment (#/link/…)
-			// is preserved verbatim — an esc_url pass would strip it and the
-			// button would 404 for the homeowner.
+			// Through esc_attr(), not esc_url(): the customer link works only with its #/link/ part.
 			$href = self::esc_attr( $link );
-			$open = self::section_text( 'open_invoice_label', 'Open invoice online', $ctx );
+			$open = self::section_text( 'open_invoice_label', $ctx );
 			$body .= '<p style="margin:0 0 6px;word-break:break-all;font-size:12px;color:#555;">' . self::esc_html( $link ) . '</p>';
 			$body .= '<p style="margin:0;"><a href="' . $href . '" target="_blank" rel="noopener nofollow" '
 				. 'style="display:inline-block;padding:8px 14px;background:' . self::brand_hex() . ';color:#fff;text-decoration:none;border-radius:4px;">'
 				. self::esc_html( $open ) . '</a></p>';
+			// The same link as a code to scan, for paper. An address too long for a code has none.
+			$scan = self::section_text( 'scan_invoice_label', $ctx );
+			$code = class_exists( 'ZRCPT_QR' ) ? ZRCPT_QR::svg( $link, 132, $scan ) : '';
+			$body .= '' !== $code ? '<div class="zrcpt-invoice-code" style="margin:14px 0 0;">' . $code . '<p style="margin:4px 0 0;font-size:12px;color:#555;">' . self::esc_html( $scan ) . '</p></div>' : '';
 		}
 
 		return self::PAID_INV_START
@@ -198,25 +201,16 @@ class ZRCPT_Finalize {
 	/* ─────────────────────── Payment-claim resolution ────────────────────── */
 
 	/**
-	 * The HONEST paid decision. Two gates in series, both fail-safe to "not paid":
-	 *
-	 *   (1) The conservative per-source matrix (resolve_payment): paid iff at least
-	 *       one source resolved AND every resolved source is paid (a void reads
-	 *       unpaid, never "zero outstanding => paid").
-	 *   (2) ZDZ_Answer_Authority::payment_claimed() ratifies the CLAIM against the
-	 *       system-of-record facts. Without the authority present, we NEVER assert
-	 *       paid (honest output for money) — the panel falls back to "Your Invoice".
-	 *
-	 * @return bool True only when a "Payment in Full" statement is backed.
+	 * May the panel say that the invoices are paid? Only when resolve_payment() says so and the platform's check of money
+	 * claims (ZDZ_Answer_Authority::payment_claimed()) agrees with the amounts. Without that check: no.
 	 */
 	public static function claim_paid( array $ctx ): bool {
 		$sources = (array) ( $ctx['payment_sources'] ?? array() );
 		if ( empty( $sources ) ) {
-			return false; // no SoR facts => no claim
+			return false;
 		}
 		$pay = self::resolve_payment( $sources );
 
-		// Build the amount facts (SoR-backed) for the authority's amount check.
 		$amount_due  = 0.0;
 		$amount_paid = 0.0;
 		$have_amounts = false;
@@ -231,8 +225,6 @@ class ZRCPT_Finalize {
 		}
 
 		$claim_ctx = array(
-			// Only offer the 'paid' outcome to the authority when our matrix
-			// already concluded paid; otherwise the authority sees no paid claim.
 			'sor_outcomes' => $pay['paid'] ? array( 'paid' ) : array(),
 			'sor_backed'   => ( $pay['paid'] && $have_amounts ),
 		);
@@ -244,17 +236,12 @@ class ZRCPT_Finalize {
 		if ( class_exists( 'ZDZ_Answer_Authority' ) && method_exists( 'ZDZ_Answer_Authority', 'payment_claimed' ) ) {
 			return (bool) ZDZ_Answer_Authority::payment_claimed( $claim_ctx );
 		}
-		// Fail-safe: the receipt paid panel NEVER asserts payment without the gate.
 		return false;
 	}
 
 	/**
-	 * Normalize a set of billing sources to a single {resolved, paid} verdict.
-	 *
-	 * Rule: paid iff >= 1 source resolved AND every resolved source is
-	 * paid. An UNRESOLVED source (provider unreachable / no status) blocks the
-	 * claim. A VOID ($0 outstanding on a non-zero amount) reads UNPAID — the old
-	 * "zero outstanding => paid" heuristic is deliberately dropped.
+	 * What the billing system's answers come to: paid only when there is at least one and every one is paid. An invoice
+	 * without a status is not, and neither is a void one, though nothing is owed on it.
 	 *
 	 * @param array $sources Each: ['status'=>string, 'amount'=>?float,
 	 *                        'outstanding'=>?float, 'paid'=>?float, 'number'=>?string].
@@ -270,14 +257,13 @@ class ZRCPT_Finalize {
 		foreach ( $sources as $s ) {
 			$status = strtolower( trim( (string) ( $s['status'] ?? '' ) ) );
 			if ( '' === $status ) {
-				$all_paid = false; // unresolved source can't confirm payment
+				$all_paid = false;
 				continue;
 			}
 			$any_resolved = true;
 
 			$is_void = in_array( $status, $void_states, true );
-			// Defensive void detection: $0 outstanding on a non-zero total that is
-			// NOT explicitly a paid status also reads void/unpaid.
+			// Nothing owed on an amount, and no word for "paid": taken for a void one.
 			if ( ! $is_void
 				&& isset( $s['outstanding'], $s['amount'] )
 				&& is_numeric( $s['outstanding'] ) && is_numeric( $s['amount'] )
@@ -301,12 +287,11 @@ class ZRCPT_Finalize {
 	}
 
 	/**
-	 * The provider statuses that mean "paid". [IDENTITY->connections/mappings]:
-	 * the STRINGS are provider vocabulary, so they resolve through a filter with a
-	 * conservative Core default; the "every source must confirm" MECHANISM is Core.
+	 * The billing system's words for "paid": the site's one list of them (ZDZ_Compensation::paid_words()), which the
+	 * filter `zrcpt_payment_paid_statuses` can change.
 	 */
 	public static function paid_status_set(): array {
-		$default = array( 'paid', 'autopaid' );
+		$default = method_exists( 'ZDZ_Compensation', 'paid_words' ) ? ZDZ_Compensation::paid_words() : array( 'paid', 'autopaid', 'auto-paid' );
 		if ( function_exists( 'apply_filters' ) ) {
 			$v = apply_filters( 'zrcpt_payment_paid_statuses', $default );
 			if ( is_array( $v ) && ! empty( $v ) ) {
@@ -318,7 +303,7 @@ class ZRCPT_Finalize {
 		return $default;
 	}
 
-	/** The provider statuses that mean "void" (explicitly unpaid). Mapping. */
+	/** The billing system's words for a void invoice (filter `zrcpt_payment_void_statuses`). */
 	public static function void_status_set(): array {
 		$default = array( 'void', 'voided' );
 		if ( function_exists( 'apply_filters' ) ) {
@@ -335,22 +320,8 @@ class ZRCPT_Finalize {
 	/* ─────────────────────────── Sanitizing ─────────────────────────── */
 
 	/**
-	 * The receipt allowlist for wp_kses (structural, text, table, list, gallery/panel and
-	 * inline-SVG markup with inline `style`). Owned by ZRCPT_Sanitize; kept here so older
-	 * callers keep working. Filterable through `zrcpt_receipt_kses_allowed`.
-	 */
-	public static function kses_allowed(): array {
-		return ZRCPT_Sanitize::allowed_html();
-	}
-
-	/**
-	 * Sanitize model-authored receipt HTML for safe storing and public serving. The
-	 * finalize sentinels (HTML comments, which the sanitizer removes) are carried through
-	 * as inert text so the finalize strip keeps working; everything else goes through
-	 * ZRCPT_Sanitize::clean(). Idempotent: a clean receipt round-trips unchanged.
-	 *
-	 * @param string $html Receipt HTML.
-	 * @return string
+	 * Clean a page before it is stored (ZRCPT_Sanitize::clean()). The marks around its sections are comments, which
+	 * the sanitizer takes out: they are carried through as text. A clean page does not change.
 	 */
 	public static function sanitize( string $html ): string {
 		if ( '' === $html ) {
@@ -359,6 +330,8 @@ class ZRCPT_Finalize {
 		$sent = array(
 			'%%ZRCPT_FSG_S%%' => self::FS_GALLERY_START,
 			'%%ZRCPT_FSG_E%%' => self::FS_GALLERY_END,
+			'%%ZRCPT_BEF_S%%' => self::BEFORE_START,
+			'%%ZRCPT_BEF_E%%' => self::BEFORE_END,
 			'%%ZRCPT_PIV_S%%' => self::PAID_INV_START,
 			'%%ZRCPT_PIV_E%%' => self::PAID_INV_END,
 		);
@@ -371,14 +344,14 @@ class ZRCPT_Finalize {
 
 	/* ────────────────────────────── Internals ────────────────────────────── */
 
-	/** Remove every $start..$end block (idempotent; tolerant of repeats). */
+	/** The page without anything between these two marks, and without the marks. */
 	private static function strip_section( string $html, string $start, string $end ): string {
 		$pattern = '/' . preg_quote( $start, '/' ) . '.*?' . preg_quote( $end, '/' ) . '/s';
 		$out = preg_replace( $pattern, '', $html );
 		return is_string( $out ) ? $out : $html;
 	}
 
-	/** Insert $append immediately before the first </body>, else at the end. */
+	/** The page with $append before its first </body>, else at the end. */
 	private static function insert_before_body_close( string $html, string $append ): string {
 		$pos = stripos( $html, '</body>' );
 		if ( false !== $pos ) {
@@ -387,8 +360,9 @@ class ZRCPT_Finalize {
 		return $html . $append;
 	}
 
-	/** Resolve a section label/style through a neutral filter; Core default given. */
-	private static function section_text( string $key, string $default, array $ctx = array() ): string {
+	/** One label or colour of a section, through the filter `zrcpt_receipt_section_text`. */
+	private static function section_text( string $key, array $ctx = array() ): string {
+		$default = self::LABELS[ $key ];
 		if ( function_exists( 'apply_filters' ) ) {
 			$v = apply_filters( 'zrcpt_receipt_section_text', $default, $key, $ctx );
 			if ( is_string( $v ) && '' !== $v ) {
@@ -406,7 +380,7 @@ class ZRCPT_Finalize {
 		if ( function_exists( 'esc_url' ) ) {
 			return (string) esc_url( $u );
 		}
-		// No-WP fallback: http(s) only; encode the few chars that break an attr.
+		// Without WordPress (unit tests): a web address, with what would end an attribute encoded.
 		if ( ! preg_match( '#^https?://#i', $u ) ) {
 			return '';
 		}

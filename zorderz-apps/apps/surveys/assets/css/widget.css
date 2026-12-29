@@ -26,6 +26,7 @@
 .zsv-btn[disabled] { opacity: 0.6; cursor: default; }
 
 .zsv-w-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+.zdz-focused .zsv-w-list { max-height: none; overflow: visible; } /* open as a page: it comes page by page, and the page itself scrolls */
 .zsv-row {
 	padding: 10px 12px; border-radius: 8px;
 	background: var(--sys-surface-raised, #f4f6f9);
@@ -79,11 +80,12 @@
 .zsv-progress { min-height: 2.6em; font-size: 13px; line-height: 1.3; color: var(--sys-text, #1a1a1a); }
 @media (min-width: 640px) { .zsv-progress { min-height: 1.3em; } }
 .zsv-send { align-self: flex-start; }
-.zsv-more summary { cursor: pointer; font-size: 13px; padding: 6px 0; color: var(--sys-text, #1a1a1a); }
+.zsv-more summary, .zsv-prep summary { cursor: pointer; font-size: 13px; padding: 6px 0; color: var(--sys-text, #1a1a1a); }
 .zsv-more[open] summary { margin-bottom: 6px; }
 @media (max-width: 480px) {
 	.zsv-row { padding: 10px 0; background: none; border-radius: 0; } /* a phone row reads top to bottom with no inner box */
 	.zsv-row-main { flex-direction: column; align-items: flex-start; }
+	.zsv-w-list { max-height: none; overflow: visible; } /* it comes page by page: the page itself scrolls, not a box inside it */
 }
 
 .zsv-empty { padding: 16px; text-align: center; font-size: 13px; opacity: 0.7; }
@@ -126,3 +128,84 @@
 .zsv-gr-done { color: var(--sys-tint-success-fg, #166534); font-weight: 600; }
 .zsv-gr-none { color: var(--sys-text-sec, #475569); font-size: 13px; margin: 0; }
 .zsv-gr-admin { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* A question with ticks: who gets an e-mail, whose follow-up is opened. A whole line is the tick's target. */
+.zsv-ask { padding: 12px; border: 1px solid var(--sys-border, #E2E8F0); border-radius: 10px; background: var(--sys-surface, #fff); color: var(--sys-text, #1a1a1a); display: flex; flex-direction: column; gap: 8px; }
+.zsv-ask[hidden] { display: none; }
+.zsv-ask-q { margin: 0; font-size: 15px; font-weight: 700; }
+.zsv-ask-q:focus { outline: none; }
+.zsv-ask-note { margin: 0; font-size: 13px; color: var(--sys-text-sec, #475569); }
+.zsv-ask-list { display: flex; flex-direction: column; max-height: min(60vh, 560px); overflow-y: auto; }
+.zsv-ask-list > .zsv-tick { flex: none; } /* its min-height would let it shrink under its own words */
+.zsv-ask-do { display: flex; flex-wrap: wrap; gap: 8px; }
+.zsv-tick { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px 0; box-sizing: border-box; font-size: 14px; cursor: pointer; border-top: 1px solid var(--sys-border, #E2E8F0); }
+.zsv-tick:first-child { border-top: 0; }
+.zsv-tick input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; }
+.zsv-tick > span { min-width: 0; overflow-wrap: anywhere; }
+.zsv-tick-more { font-size: 12px; color: var(--sys-text-sec, #475569); }
+.zsv-link-btn { appearance: none; background: none; border: 0; padding: 6px 8px 6px 0; min-height: 36px; font: inherit; font-size: 13px; color: var(--sys-brand, #5150D6); cursor: pointer; }
+
+/* The line above the list, the earlier batches, and a person's own tasks. */
+.zsv-views-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; font-size: 14px; color: var(--sys-text, #1a1a1a); }
+.zsv-views[hidden], .zsv-tasks[hidden] { display: none; }
+.zsv-batches { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; border-top: 1px solid var(--sys-border, #E2E8F0); }
+.zsv-batch {
+	appearance: none; background: none; border: 0; border-bottom: 1px solid var(--sys-border, #E2E8F0); margin: 0; padding: 10px 0; min-height: 44px; flex: none;
+	display: flex; flex-direction: column; gap: 2px; text-align: left; cursor: pointer; font: inherit; font-size: 13px; color: var(--sys-text, #1a1a1a);
+}
+.zsv-batch strong { font-size: 14px; }
+.zsv-batch[aria-current] { background: var(--sys-bg-alt, #e7ebf0); }
+.zsv-batch:focus-visible, .zsv-link-btn:focus-visible { outline: 2px solid var(--sys-focus, #5150D6); outline-offset: -2px; }
+.zsv-tasks { padding: 12px; border: 1px solid var(--sys-border, #E2E8F0); border-radius: 10px; background: var(--sys-surface, #fff); }
+.zsv-card-h { margin: 0 0 6px; font-size: 14px; font-weight: 700; color: var(--sys-text, #1a1a1a); }
+.zsv-w-list > .zsv-btn { flex: none; }
+
+/* An opened customer: the steps, the buttons with one form at a time, the facts, what was passed on. */
+.zsv-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.zsv-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 6px 0; padding: 0; font-size: 12px; }
+.zsv-steps li { position: relative; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--sys-border, #E2E8F0); color: var(--sys-text-sec, #475569); }
+.zsv-steps .zsv-step-done { background: var(--sys-tint-success-bg, #DCFCE7); color: var(--sys-tint-success-fg, #166534); border-color: transparent; font-weight: 600; }
+.zsv-why { margin: 6px 0; overflow-wrap: anywhere; }
+.zsv-card-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 8px; }
+.zsv-card-form { display: flex; flex-direction: column; gap: 8px; }
+.zsv-card-form:empty { display: none; }
+.zsv-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.zsv-field select, .zsv-field textarea, .zsv-field input {
+	width: 100%; box-sizing: border-box; min-height: 44px; padding: 10px; border-radius: 8px; border: 1px solid var(--sys-border, #CBD5E1);
+	background: var(--sys-surface, #fff); color: var(--sys-text, #1a1a1a); font: inherit; font-size: 16px; /* under 16px a phone zooms the page in */
+}
+.zsv-field textarea { resize: vertical; }
+.zsv-form-note { margin: 0; font-size: 12px; color: var(--sys-text-sec, #475569); }
+.zsv-form-say { margin: 0; font-size: 13px; color: var(--sys-text, #1a1a1a); font-weight: 600; }
+.zsv-form-say:empty { display: none; }
+.zsv-facts { margin: 10px 0 0; font-size: 13px; }
+.zsv-facts > div { display: flex; gap: 10px; padding: 4px 0; border-top: 1px solid var(--sys-border, #E2E8F0); }
+.zsv-facts dt { flex: 0 0 5.9em; color: var(--sys-text-sec, #475569); }
+.zsv-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.zsv-facts ul { margin: 0; padding-left: 16px; }
+.zsv-facts a { color: var(--sys-brand, #5150D6); }
+.zsv-fact-more { color: var(--sys-text-sec, #475569); }
+.zsv-card-history:not(:empty) { margin-top: 12px; }
+.zsv-passed { padding: 8px 0; border-top: 1px solid var(--sys-border, #E2E8F0); font-size: 13px; color: var(--sys-text, #1a1a1a); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.zsv-passed .zsv-field { width: 100%; }
+.zsv-passed-head span { color: var(--sys-text-sec, #475569); font-size: 12px; }
+.zsv-passed-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.zsv-passed-done { color: var(--sys-tint-success-fg, #166534); font-weight: 600; overflow-wrap: anywhere; }
+.zsv-passed-open { color: var(--sys-tint-warning-fg, #92400E); font-weight: 600; }
+
+/* Before a batch: how many, who first, and a search for somebody to add. */
+.zsv-prep-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 8px; }
+.zsv-prep-two { display: flex; flex-wrap: wrap; gap: 10px; }
+.zsv-prep-two > .zsv-field { flex: 1 1 200px; }
+.zsv-prep-two > .zsv-field > input[type="number"] { max-width: 150px; }
+.zsv-prep-search { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+/* The label has a line to itself; the box and the button share the next. */
+.zsv-prep-search > .zsv-field { display: contents; }
+.zsv-prep-search > .zsv-field > span { flex: 1 0 100%; color: var(--sys-text, #1a1a1a); }
+.zsv-prep-search > .zsv-field > input { flex: 1 1 160px; width: auto; min-width: 0; }
+.zsv-found { padding: 10px 0; border-top: 1px solid var(--sys-border, #E2E8F0); font-size: 14px; color: var(--sys-text, #1a1a1a); overflow-wrap: anywhere; }
+.zsv-pin { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.zsv-pin > button { flex: none; min-height: 44px; }
+.zsv-tick-line { display: block; font-size: 13px; line-height: 1.35; color: var(--sys-text-sec, #475569); }
+.zsv-tick-mark { font-size: 12px; font-weight: 600; color: var(--sys-text-sec, #475569); }
+.zsv-tick-warn { display: block; font-size: 13px; font-weight: 600; color: var(--sys-tint-warning-fg, #92400E); }

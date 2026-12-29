@@ -9,14 +9,20 @@
  *
  * should_render() mirrors Messaging: hide entirely under Analytics customer-facing mode.
  *
- * v1.6.0 adds the CONNECTED CALENDARS card (flag-gated): a ⚙ header button +
- * modal where a user connects their own Google / Microsoft calendars as
- * conflict calendars. Rendered only for write-capable users (the kiosk never
- * sees it) and only when the feature flag + provider config are live. The
- * card's logic ships as its own small assets (connections.js / .css) so the
- * core calendar bundle is untouched.
+ * THE CONNECTED CALENDARS CARD: a ⚙ header button + modal where a user connects
+ * their own Google / Microsoft calendars as conflict calendars. Rendered only for
+ * write-capable users (the kiosk never sees it) and only when the feature is on and
+ * a provider is set up. It has its own small files (connections.js / .css).
  *
- * @since 1.0.0
+ * THE TABS. It opens on the Week (ZSCH_Booking::board(), drawn by board.js): one
+ * row a person, booked visits by street and town, everything else as busy time.
+ * Month is the calendar with its editor; Days off is where a person paints the
+ * hours they are free or busy. The Week shows everyone's busy time, so the Team
+ * tab is only there for a site that asks for it (`zsch_team_tab`).
+ *
+ * An account in Privacy View sees the Week alone: the other tabs, Sync and the
+ * connected calendars read routes that are closed to it.
+ *
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -57,11 +63,8 @@ class ZSCH_Widget {
 			return null;
 		}
 
-		// Cache-busting version = plugin version + the asset's file-modification
-		// time. The ?ver= changes the instant a file's CONTENT changes, which
-		// defeats NitroPack / CDN / PWA service-worker staleness without relying
-		// on a manual version bump or the user clearing caches. (Same technique
-		// the theme uses on its own app.js/app.css — see theme changelog v2.21.7.)
+		// Cache-busting version = the app's version + the file's modification time, so
+		// a cache or a service worker never serves an older file after an update.
 		$css_path = ZSCH_PLUGIN_DIR . 'assets/css/widget.css';
 		$js_path  = ZSCH_PLUGIN_DIR . 'assets/js/widget.js';
 		$css_ver  = ZSCH_VERSION . ( file_exists( $css_path ) ? '.' . filemtime( $css_path ) : '' );
@@ -73,6 +76,10 @@ class ZSCH_Widget {
 			array(),
 			$css_ver
 		);
+		// The week board first: the calendar script mounts it on the Week tab, and opens on the Month without it.
+		if ( class_exists( 'ZSCH_Book_Assets' ) ) {
+			ZSCH_Book_Assets::enqueue_board();
+		}
 		wp_enqueue_script(
 			'zsch-widget-js',
 			ZSCH_PLUGIN_URL . 'assets/js/widget.js',
@@ -80,20 +87,17 @@ class ZSCH_Widget {
 			$js_ver,
 			true
 		);
-		// Ask page optimizers (NitroPack, Autoptimize, WP Rocket, Cloudflare
-		// Rocket Loader) NOT to defer, combine, or lazy-load our script — those
-		// transformations are a common cause of the widget JS silently not
-		// running on a cached shell. Honored via the script_loader_tag filter
-		// registered in this plugin's bootstrap.
-		// (The flag is read off the handle; see zsch_mark_no_optimize().)
-
+		// Decided before anything is enqueued or handed to the page.
+		$pv        = class_exists( 'ZSCH_Privacy_View' ) && ZSCH_Privacy_View::is_on( (int) $user_id );
 		$can_write = zsch_user_can_write( $user_id );
 		$is_admin  = ZSCH_Appointments::viewer_is_admin( $user_id );
-		$sync_on   = class_exists( 'ZSCH_Graph' ) && ZSCH_Graph::is_available();
+		$sync_on   = ! $pv && class_exists( 'ZSCH_Graph' ) && ZSCH_Graph::is_available();
 
-		// v1.6.0 — Connected Calendars card: flag + config + write-capable user
+		// Connected Calendars card: flag + config + write-capable user
 		// (the read-only kiosk never sees the button, the modal, or the URLs).
+		$invites    = ! class_exists( 'ZSCH_Editor' ) || ZSCH_Editor::invites();
 		$conncal_on = $can_write
+			&& ! $pv
 			&& class_exists( 'ZSCH_OAuth' )
 			&& ZSCH_OAuth::feature_enabled();
 
@@ -123,12 +127,24 @@ class ZSCH_Widget {
 			'canWrite'  => (bool) $can_write,
 			'isAdmin'   => (bool) $is_admin,
 			'isReadOnly'=> zsch_user_is_read_only( $user_id ),
-			'syncOn'    => (bool) $sync_on,
+			// Is the company's Outlook sync on, and does this person's own calendar go there? Only the second promises them anything.
+			'syncCompany' => (bool) $sync_on,
+			'syncOn'    => $sync_on && '' !== ZSCH_Graph::mailbox_for_user( $user_id ),
 			'tz'        => ZSCH_Settings::default_tz(),
 			'context'   => $context,
-			// D2 cascade calendar (v1.5.0). Flag: update_option('zsch_views_v2','no') restores the classic month grid.
+			'appId'     => ZSCH_APP_ID,
+			'pv'        => (bool) $pv,
+			// Is there a Jobs app whose Projects an appointment can be attached to?
+			'projects'  => ! $pv && class_exists( 'ZSCH_Editor' ) && ZSCH_Editor::has_projects(),
+			// Do appointments go into people's own calendars here? Then the editor says for each person whether this one is there.
+			'calendars' => ! $pv && class_exists( 'ZSCH_Writeback' ) && ZSCH_Writeback::is_enabled(),
+			'words'     => self::words(),
+			// The Month: a strip of weeks, a week and a day. A site that would rather have a plain month grid sets the
+			// option zsch_views_v2 to 'no'.
 			'viewsV2'   => ( get_option( 'zsch_views_v2', 'yes' ) !== 'no' ),
-			// v1.6.0 — Connected Calendars (absent/false when flag is down; the
+			'weekStart' => ZSCH_Booking::week_start(),
+			'paint'     => ZSCH_Visits::paint_hours(),
+			// Connected Calendars (absent/false when flag is down; the
 			// start URLs are nonce-armed per session and carry NO secrets).
 			'conncal'   => $conncal_on ? array(
 				'enabled'        => true,
@@ -140,6 +156,7 @@ class ZSCH_Widget {
 
 		$embed_class = ! empty( $_GET['zdz_embed'] ) ? ' zsch-w--embed' : '';
 
+		$paint = ZSCH_Visits::paint_hours();
 		ob_start();
 		?>
 		<div class="zsch-w zsch-w--<?php echo esc_attr( $context ); ?><?php echo esc_attr( $embed_class ); ?>" id="zsch-widget" data-user-id="<?php echo (int) $user_id; ?>">
@@ -154,14 +171,19 @@ class ZSCH_Widget {
 						<button type="button" class="zsch-w-navbtn" id="zsch-prev" aria-label="Previous"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
 						<button type="button" class="zsch-w-today" id="zsch-today">Today</button>
 						<button type="button" class="zsch-w-navbtn" id="zsch-next" aria-label="Next"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></button>
-						<span class="zsch-w-period" id="zsch-period">–</span>
+						<span class="zsch-w-period" id="zsch-period"></span>
 					</div>
 				</div>
 				<div class="zsch-w-hdr-right">
 					<div class="zsch-w-tabs" role="tablist">
-						<button type="button" class="zsch-w-tab is-active" data-view="month" role="tab">Calendar</button>
-						<button type="button" class="zsch-w-tab" data-view="availability" role="tab">Availability</button>
-						<button type="button" class="zsch-w-tab" data-view="team" role="tab">Team</button>
+						<button type="button" class="zsch-w-tab is-active" data-view="board" role="tab"><?php esc_html_e( 'Week', 'zorderz' ); ?></button>
+						<?php if ( ! $pv ) : ?>
+						<button type="button" class="zsch-w-tab" data-view="month" role="tab"><?php esc_html_e( 'Month', 'zorderz' ); ?></button>
+						<button type="button" class="zsch-w-tab" data-view="availability" role="tab"><?php esc_html_e( 'Days off', 'zorderz' ); ?></button>
+						<?php endif; ?>
+						<?php if ( ! $pv && apply_filters( 'zsch_team_tab', false, (int) $user_id ) ) : ?>
+						<button type="button" class="zsch-w-tab" data-view="team" role="tab"><?php esc_html_e( 'Team', 'zorderz' ); ?></button>
+						<?php endif; ?>
 					</div>
 					<?php if ( $conncal_on ) : ?>
 						<button type="button" class="zsch-w-icon-btn" id="zsch-conncal-btn" title="Connected calendars" aria-label="Connected calendars">
@@ -173,7 +195,7 @@ class ZSCH_Widget {
 							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
 						</button>
 					<?php endif; ?>
-					<?php if ( $can_write ) : ?>
+					<?php if ( $can_write && ! $pv ) : ?>
 						<button type="button" class="zsch-w-add" id="zsch-add">+ New</button>
 					<?php endif; ?>
 				</div>
@@ -186,6 +208,9 @@ class ZSCH_Widget {
 				</div>
 			<?php endif; ?>
 
+			<?php /* Who asks for another time, and what became of what this person asked for (book.js draws it). */ ?>
+			<div class="zsch-w-asks" id="zsch-asks" role="region" aria-label="<?php esc_attr_e( 'Another time', 'zorderz' ); ?>" hidden></div>
+
 			<!-- Filter chips (scope) -->
 			<div class="zsch-w-filters" id="zsch-filters">
 				<button type="button" class="zsch-w-chip is-active" data-scope="all">All</button>
@@ -196,10 +221,14 @@ class ZSCH_Widget {
 
 			<!-- Main panes -->
 			<main class="zsch-w-body">
-				<section class="zsch-w-pane is-active" id="zsch-pane-month" role="tabpanel" aria-label="Calendar">
-					<!-- D2 cascade (v1.5.0): month strip → week row → day drill-down.
-					     Hidden until JS confirms viewsV2; the classic grid below stays
-					     as the flag-off fallback. All navigation is TAP-driven with
+				<section class="zsch-w-pane is-active" id="zsch-pane-board" role="tabpanel" aria-label="<?php esc_attr_e( 'Week', 'zorderz' ); ?>">
+					<div id="zsch-board"></div>
+				</section>
+
+				<section class="zsch-w-pane" id="zsch-pane-month" role="tabpanel" aria-label="<?php esc_attr_e( 'Month', 'zorderz' ); ?>" hidden>
+					<!-- Month strip → week row → day drill-down.
+					     Hidden until JS confirms viewsV2; the plain grid below is for a
+					     site that turned it off. All navigation is TAP-driven with
 					     visible chevrons (WCAG 2.5.1/F105); swipe is enhancement-only. -->
 					<div class="zsch-casc" id="zsch-casc" hidden>
 						<div class="zsch-casc-line zsch-casc-line--strip">
@@ -209,7 +238,7 @@ class ZSCH_Widget {
 						</div>
 						<div class="zsch-casc-line zsch-casc-line--wklabel">
 							<button type="button" class="zsch-casc-chev zsch-casc-chev--wk" id="zsch-casc-wprev" aria-label="Previous week"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
-							<span class="zsch-casc-wklabel" id="zsch-casc-wklabel" aria-live="polite">&ndash;</span>
+							<span class="zsch-casc-wklabel" id="zsch-casc-wklabel" aria-live="polite"></span>
 							<button type="button" class="zsch-casc-chev zsch-casc-chev--wk" id="zsch-casc-wnext" aria-label="Next week"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
 						</div>
 						<div class="zsch-casc-week" id="zsch-casc-week" role="group" aria-label="Days of the selected week"></div>
@@ -221,7 +250,7 @@ class ZSCH_Widget {
 
 				<section class="zsch-w-pane" id="zsch-pane-availability" role="tabpanel" aria-label="My availability" hidden>
 					<div class="zsch-w-avail-toolbar">
-						<p class="zsch-w-hint">Pick <strong>Free</strong>, <strong>Busy</strong>, or <strong>Clear</strong>, then <strong>drag down a day</strong> to paint your hours (8am&ndash;8pm). Drag across days to paint several at once. Or tap <strong>Dictate</strong> to say it, e.g. &ldquo;free Monday to Wednesday.&rdquo;</p>
+						<p class="zsch-w-hint">Pick <strong>Free</strong>, <strong>Busy</strong>, or <strong>Clear</strong>, then <strong>drag down a day</strong> to paint your hours (<?php echo esc_html( ZSCH_Visits::range_label( sprintf( '%02d:00', $paint['first'] ), sprintf( '%02d:00', $paint['last'] ) ) ); ?>). One day at a time; hold a day to edit it larger. Or tap <strong>Dictate</strong> to say it, e.g. &ldquo;free Monday to Wednesday.&rdquo;</p>
 						<div class="zsch-w-avail-actions" role="group" aria-label="Paint mode">
 							<button type="button" class="zsch-w-pill is-active" id="zsch-paint-open" data-kind="open" aria-pressed="true">Free</button>
 							<button type="button" class="zsch-w-pill" id="zsch-paint-busy" data-kind="busy" aria-pressed="false">Busy</button>
@@ -230,9 +259,9 @@ class ZSCH_Widget {
 						</div>
 					</div>
 					<div class="zsch-w-avail-statusrow">
-						<span class="zsch-w-avail-mode" id="zsch-avail-mode">Painting: Available</span>
+						<span class="zsch-w-avail-mode" id="zsch-avail-mode">Painting: Free</span>
 						<span class="zsch-w-avail-legend">
-							<span class="zsch-w-legend-item"><span class="zsch-w-legend-sw zsch-w-legend-sw--free"></span>Available</span>
+							<span class="zsch-w-legend-item"><span class="zsch-w-legend-sw zsch-w-legend-sw--free"></span>Free</span>
 							<span class="zsch-w-legend-item"><span class="zsch-w-legend-sw zsch-w-legend-sw--busy"></span>Busy</span>
 							<span class="zsch-w-legend-item"><span class="zsch-w-legend-sw zsch-w-legend-sw--none"></span>Not set</span>
 						</span>
@@ -257,10 +286,20 @@ class ZSCH_Widget {
 						<button type="button" class="zsch-w-icon-btn" id="zsch-modal-close" aria-label="Close">✕</button>
 					</header>
 					<div class="zsch-w-modal-body">
+						<?php /* Opened from a job: what it was filled in from, and times its person is free. */ ?>
+						<div class="zsch-w-from" id="zsch-from" hidden>
+							<p class="zsch-w-hint" id="zsch-from-line"></p>
+							<div class="zsch-w-slots" id="zsch-from-slots" role="group" aria-label="<?php esc_attr_e( 'Free times', 'zorderz' ); ?>"></div>
+						</div>
 						<label class="zsch-w-field">
 							<span>Title</span>
 							<input type="text" id="zsch-f-title" autocomplete="off" placeholder="e.g. Install, Job #4821">
 						</label>
+						<?php /* A time somebody else set is seen here, and asked about. */ ?>
+						<div class="zsch-w-from" id="zsch-ask-time" hidden>
+							<p class="zsch-w-hint" id="zsch-ask-time-line"></p>
+							<button type="button" class="zsch-w-btn" id="zsch-ask-time-go"><?php esc_html_e( 'Ask for another time', 'zorderz' ); ?></button>
+						</div>
 						<div class="zsch-w-field-row">
 							<label class="zsch-w-field">
 								<span>Starts</span>
@@ -276,6 +315,8 @@ class ZSCH_Widget {
 							<span>Location</span>
 							<input type="text" id="zsch-f-location" autocomplete="off" placeholder="Address or place">
 						</label>
+						<?php /* Which Project it is for: drawn by the script once it has asked (ZSCH_Editor). */ ?>
+						<div class="zsch-w-field" id="zsch-project" role="group" aria-label="<?php esc_attr_e( 'Project', 'zorderz' ); ?>" hidden></div>
 						<div class="zsch-w-field-row">
 							<label class="zsch-w-field">
 								<span>Calendar</span>
@@ -309,10 +350,25 @@ class ZSCH_Widget {
 							<span>Notes</span>
 							<textarea id="zsch-f-body" rows="2" placeholder="Optional details"></textarea>
 						</label>
+						<?php /* The people with an account who are on it. Adding one shows them the whole appointment, a private one too,
+						  * and the hint says so before the press. */ ?>
+						<div class="zsch-w-field" id="zsch-people" role="group" aria-labelledby="zsch-people-h">
+							<span id="zsch-people-h"><?php esc_html_e( 'People', 'zorderz' ); ?></span>
+							<div class="zsch-w-people" id="zsch-people-on"></div>
+							<?php if ( $can_write ) : ?>
+							<button type="button" class="zsch-w-btn zsch-w-btn--ghost zsch-w-people-add" id="zsch-people-add" aria-expanded="false" aria-controls="zsch-people-list"><?php esc_html_e( '+ Add someone', 'zorderz' ); ?></button>
+							<div class="zsch-w-people" id="zsch-people-list" hidden></div>
+							<p class="zsch-w-hint" id="zsch-people-hint" hidden><?php esc_html_e( 'Whoever you add sees this appointment, with its notes and place, and counts as busy then.', 'zorderz' ); ?></p>
+							<?php endif; ?>
+							<p class="zsch-w-hint" id="zsch-people-note" role="status" aria-live="polite"></p>
+							<p class="zsch-w-hint" id="zsch-invited" hidden></p>
+						</div>
+						<?php if ( $invites ) : ?>
 						<label class="zsch-w-field">
 							<span>Invite (emails, comma-separated)</span>
-							<input type="text" id="zsch-f-attendees" autocomplete="off" placeholder="name@company.com, …">
+							<input type="text" id="zsch-f-attendees" autocomplete="off" placeholder="name@example.com, …">
 						</label>
+						<?php endif; ?>
 						<p class="zsch-w-sync-note" id="zsch-sync-note"></p>
 					</div>
 					<footer class="zsch-w-modal-ftr">
@@ -364,7 +420,7 @@ class ZSCH_Widget {
 			</div>
 
 			<?php if ( $conncal_on ) : ?>
-			<!-- v1.6.0 — Connected Calendars card -->
+			<!-- Connected Calendars card -->
 			<div class="zsch-w-modal" id="zsch-conncal-modal" hidden>
 				<div class="zsch-w-modal-card" role="dialog" aria-modal="true" aria-labelledby="zsch-conncal-title">
 					<header class="zsch-w-modal-hdr">
@@ -390,7 +446,7 @@ class ZSCH_Widget {
 			<div class="zsch-w-toast" id="zsch-toast" role="status" aria-live="polite" hidden></div>
 		</div>
 		<?php
-		// ── Inline boot guarantee (v1.0.5) ──────────────────────────────────
+		// ── Inline boot guarantee ──────────────────────────────────
 		// This inline script ships INSIDE the widget HTML, so the theme's
 		// renderWidgets() re-executes it even when the page shell is cached. Its
 		// job: make sure widget.js actually loaded and initialized. If, a moment
@@ -406,9 +462,10 @@ class ZSCH_Widget {
 		(function () {
 			var SRC = <?php echo wp_json_encode( $boot_js_src ); ?>;
 			var VER = <?php echo wp_json_encode( $boot_ver ); ?>;
+			// It opens on the Week, so the month grid stays empty until somebody goes there: a drawn week counts too.
 			function gridReady() {
 				var g = document.getElementById('zsch-grid');
-				return g && g.children && g.children.length > 0;
+				return (g && g.children && g.children.length > 0) || !!document.querySelector('#zsch-board .zsch-bd');
 			}
 			function alreadyLoading() {
 				return !!document.querySelector('script[data-zsch-fallback]');
@@ -439,5 +496,58 @@ class ZSCH_Widget {
 		</script>
 		<?php
 		return ob_get_clean();
+	}
+
+	/** The words the calendar script writes in the editor: opened from a job, who is on it, and which Project it is for. */
+	private static function words(): array {
+		return array(
+			/* translators: %s: the Project's code */
+			'from'      => __( 'Filled in from %s.', 'zorderz' ),
+			'from_job'  => __( 'Filled in from the job.', 'zorderz' ),
+			/* translators: %s: a person's name */
+			'for_owner' => __( 'It goes on %s\'s calendar.', 'zorderz' ),
+			'free'      => __( 'Free times:', 'zorderz' ),
+			'gone'      => __( 'That appointment is not there any more.', 'zorderz' ),
+			// who is on it
+			/* translators: %s: a person's name */
+			'you'       => __( '%s (you)', 'zorderz' ),
+			/* translators: %s: a person's name */
+			'remove'    => __( 'Remove %s', 'zorderz' ),
+			'checking'  => __( 'Seeing who is free…', 'zorderz' ),
+			'free_word' => __( 'Free', 'zorderz' ),
+			'busy_word' => __( 'Busy', 'zorderz' ),
+			/* translators: %s: times ("9 to 10 AM") */
+			'busy_at'   => __( 'Busy %s', 'zorderz' ),
+			'day_off'   => __( 'Day off', 'zorderz' ),
+			'all_on'    => __( 'Everybody is on it already.', 'zorderz' ),
+			'no_people' => __( 'The team could not be read. Try again.', 'zorderz' ),
+			'time_stays' => __( 'Until somebody says yes to another one, it stays.', 'zorderz' ),
+			'every_day' => __( 'It repeats: whoever is added or removed here is so on every day of it.', 'zorderz' ),
+			/* translators: %s: a person's name */
+			'not_added' => __( '%s could not be added.', 'zorderz' ),
+			/* translators: %s: a person's name */
+			'not_removed' => __( '%s could not be removed. Try again.', 'zorderz' ),
+			'not_yours' => __( 'Only whoever made this appointment, the person it belongs to, or an administrator can change who is on it.', 'zorderz' ),
+			'test_two'  => __( 'Only the two people this test visit is for can be on it.', 'zorderz' ),
+			// whether it is in each person's own calendar (Google, Outlook)
+			'cal_synced'  => __( 'Own calendar: added', 'zorderz' ),
+			'cal_pending' => __( 'Own calendar: on its way', 'zorderz' ),
+			'cal_error'   => __( 'Own calendar: failed, not added', 'zorderz' ),
+			'cal_orphan'  => __( 'Own calendar: removed there', 'zorderz' ),
+			'cal_off'     => __( 'No own calendar connected', 'zorderz' ),
+			/* translators: %s: email addresses */
+			'invited'   => __( 'Also invited by email: %s', 'zorderz' ),
+			// which Project it is for
+			'project'   => __( 'Project', 'zorderz' ),
+			'save_first' => __( 'Save this appointment first, then attach it to a project.', 'zorderz' ),
+			'take_off'  => __( 'Take off', 'zorderz' ),
+			'held'      => __( 'This appointment is on a project you cannot open.', 'zorderz' ),
+			'find'      => __( 'Find a project', 'zorderz' ),
+			'find_hint' => __( 'Customer, street, or project code', 'zorderz' ),
+			'one_of'    => __( 'Is this one of these?', 'zorderz' ),
+			'no_match'  => __( 'No projects match that.', 'zorderz' ),
+			'has_visit' => __( 'already on the calendar', 'zorderz' ),
+			'not_saved' => __( 'That was not saved. Try again.', 'zorderz' ),
+		);
 	}
 }

@@ -12,7 +12,7 @@
 	'use strict';
 
 	function $(id) { return document.getElementById(id); }
-	function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : String(s)); return d.innerHTML; }
+	function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : String(s)); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 	function fmtIn(n) { n = Number(n) || 0; if (Math.abs(n - Math.round(n)) < 0.001) return String(Math.round(n)); return String(Number(n.toFixed(2))).replace(/\.?0+$/, ''); }
 
 	function getFilters() {
@@ -52,6 +52,12 @@
 		});
 	}
 
+	/** A stored time (UTC, "2026-12-06 01:14:00") on this device's clock. */
+	function madeAt(utc) {
+		var d = new Date(String(utc || '').replace(' ', 'T') + 'Z');
+		return isNaN(d.getTime()) ? String(utc || '') : d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+	}
+
 	function renderRows(rows) {
 		var tbody = $('zprep-lo-table').querySelector('tbody');
 		if (!rows.length) {
@@ -63,7 +69,7 @@
 			var canSelect = r.status === 'available';
 			html += '<tr data-id="' + r.id + '" data-status="' + esc(r.status) + '">';
 			html += '<td>' + (canSelect ? '<input type="checkbox" class="zprep-lo-cb" data-id="' + r.id + '">' : '') + '</td>';
-			html += '<td>' + esc(r.created_at) + '</td>';
+			html += '<td>' + esc(madeAt(r.created_at)) + '</td>';
 			html += '<td><code>' + esc(r.source_job || '–') + '</code></td>';
 			html += '<td>' + esc(r.material) + '</td>';
 			html += '<td>' + esc(r.roll_width_in) + '"</td>';
@@ -116,7 +122,7 @@
 	function discardSelected() {
 		var ids = getSelectedIds();
 		if (!ids.length) return;
-		if (!confirm('Mark ' + ids.length + ' piece(s) as discarded? They will not appear in future leftover-first passes.')) return;
+		if (!confirm('Mark the chosen pieces (' + ids.length + ') as discarded? They will not appear in future leftover-first passes.')) return;
 		post('zprep_leftovers_discard', { ids: ids }).then(function (res) {
 			if (res && res.success) reload();
 			else alert('Discard failed: ' + ((res && res.data && res.data.message) || 'unknown error'));

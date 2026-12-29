@@ -1,30 +1,23 @@
 <?php
 /**
- * ZIB_Enrich — ingest-time enrichment: the per-message "index card" + SUM-able extracts.
+ * ZIB_Enrich — what is read out of a message as it is indexed: cleaned text, a one-line summary, and facts that can be
+ * added up.
  *
- * WHY (P6): the P1 index stored subject / 255-char snippet / parties + an ENCRYPTED,
- * unsearchable body — so body content past the preview was unfindable and there was
- * nothing to COUNT. This class reads each in-scope body ONCE, at ingest (the safest
- * place — no user query, no other mailbox in context), and derives a bounded, sanitized
- * card so the live chat model can query structured fields and NEVER re-read a raw body.
+ * The body of an indexed message is stored encrypted, so by itself it can be neither searched nor counted. This class
+ * reads each indexed body ONCE, at ingest (no question, and no other mailbox, is in play there), and stores beside it
+ * the cleaned text for search, a one-line summary, the facts (product and quantity, money, order numbers), and the
+ * message's tags. No model is asked: everything here is a pattern, and a question later reads these fields, never the
+ * raw body again.
  *
- * P6a (this drop) is the DETERMINISTIC half — a pure body cleaner + regex extractors +
- * seed-taxonomy tagging. P6b adds the quarantined LLM synthesizer for gist / entities /
- * commitments and open-vocabulary tags; ENRICH_VER bumps then and the backfill re-runs.
+ * The parse methods (clean_body, extract_facts, deterministic_tags, is_automated_sender) are PURE (no WP / DB / Graph).
+ * enrich_message() / backfill_batch() are the WP/DB seam; both fail SOFT: a bad parse or a DB hiccup logs and returns,
+ * never breaking ingestion.
  *
- * The parse methods (clean_body, extract_facts, deterministic_tags, is_automated_sender)
- * are PURE (no WP / DB / Graph), so they are unit-tested directly (zib-enrich-test.php).
- * enrich_message() / backfill_batch() are the WP/DB seam; both fail SOFT — a bad parse or
- * DB hiccup logs and returns, never breaking ingestion.
- *
- * PRODUCT TAXONOMY is Identity, not Core (v1.8). The mechanism —
- * canonicalise a supplier's many phrasings for one product to a single family label so
- * counts aggregate — lives here; the specific families a business sells are supplied via
- * the `zib_product_families` / `zib_product_hint_terms` filters (an Identity Pack fills
- * them from its catalog). Core ships NONE, so an unconfigured install simply falls back to
- * the generic last-words label and names no product.
- *
- * @since 0.6.0 (P6a — enrichment foundation)
+ * WHAT A BUSINESS CALLS ITS THINGS. Quantities, units, colours, and sizes are read the same way for everybody. The count
+ * nouns of its catalog (Item Engine) are added by themselves. Four filters add the rest, each empty by default:
+ * `zib_enrich_count_nouns` (more count nouns), `zib_product_families` (several phrasings of one product, as one label),
+ * `zib_product_hint_terms` (product words to look for near a quantity), and `zib_colour_words` (more colours). With none
+ * of them a line is labelled by its own last words.
  * @package Zorderz
  */
 
@@ -34,13 +27,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZIB_Enrich {
 
-	/** Enrichment version. Bumped when the derivation changes so backfill re-runs.
-	 *  v2 (P6c.1): "Roll × N" line-item extraction + canonical product family + variant (color/size)
-	 *  + nearest order-ref for de-dup. Re-enriches existing mail so item counts become computable. */
-	const ENRICH_VER      = 2;
+	/** What is read out of a message, as a version: raised when that changes, so mail read before is read again. */
+	const ENRICH_VER      = 3;
+
+	/** Colours read in a line: the everyday ones. A business adds its own with `zib_colour_words` (colour_words()). */
+	const COLOUR_WORDS     = array( 'black', 'white', 'gray', 'grey', 'silver', 'red', 'orange', 'yellow', 'green', 'blue', 'navy', 'purple', 'pink', 'brown', 'tan', 'beige', 'bronze', 'charcoal', 'clear' );
+	/** The units a size is written in. */
+	const SIZE_UNITS       = '"|\x{2033}|\x{201D}|\'|\x{2032}|\x{2019}|inch(?:es)?|in|feet|foot|ft|mm|cm|m';
 
 	const MAX_CLEAN_CH     = 20000; // stored cleaned-body cap (retrieval + storage sanity)
-	const MAX_EXTRACTS     = 40;    // per-message cap ("within data constraints")
+	const MAX_EXTRACTS     = 40;    // per-message cap
 	const GIST_CH          = 200;
 	const BACKFILL_PER_TICK = 40;   // bounded re-enrich batch per cron tick
 
@@ -49,7 +45,7 @@ class ZIB_Enrich {
 	private static function t_ext(): string { global $wpdb; return $wpdb->prefix . 'zib_extracts'; }
 
 	// ════════════════════════════════════════════════════════════════
-	//  PURE parse layer (no WP / DB — unit-tested directly)
+	//  PURE parse layer (no WP / DB)
 	// ════════════════════════════════════════════════════════════════
 
 	/** HTML → plain text: drop script/style/comments, block tags → newlines, decode entities. PURE. */
@@ -113,7 +109,7 @@ class ZIB_Enrich {
 		return $s;
 	}
 
-	/** One-line deterministic gist (P6a): first meaningful line, else the subject. PURE. */
+	/** One-line deterministic gist : first meaningful line, else the subject. PURE. */
 	public static function first_line_gist( string $clean, string $subject ): string {
 		foreach ( preg_split( '/\n+/', $clean ) as $line ) {
 			$line = trim( $line );
@@ -133,7 +129,7 @@ class ZIB_Enrich {
 		list( $local, $domain ) = array_pad( explode( '@', $addr, 2 ), 2, '' );
 		$tokens = '(?:no-?reply|do-?not-?reply|donotreply|noreply|notifications?|notify|mailer(?:-daemon)?|bounce[sd]?|postmaster|newsletter|updates?|alerts?|automated|system|mailer|marketing|news|info)';
 		// whole-component match anywhere in the local part (so "analytics-noreply" is caught,
-		// but "noreplyman" is NOT — the review's earlier false-positive guard).
+		// but "noreplyman" is NOT).
 		if ( preg_match( '/(?:^|[._+-])' . $tokens . '(?:$|[._+-])/', $local ) ) {
 			return true;
 		}
@@ -154,11 +150,13 @@ class ZIB_Enrich {
 		$hay = $subject . "\n" . $clean;
 		$out = array();
 
-		// (1) money — $1,234.56 / $75
-		if ( preg_match_all( '/\$\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)/', $hay, $mm, PREG_OFFSET_CAPTURE ) ) {
+		// (1) money, in the business's own currency: $1,234.56 / $75
+		$sign = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$';
+		$cur  = class_exists( 'ZDZ_Business_Profile' ) ? strtoupper( trim( (string) ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) ) ) : 'USD';
+		if ( preg_match_all( '/' . preg_quote( $sign, '/' ) . '\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)/u', $hay, $mm, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $mm[1] as $i => $cap ) {
 				$amt = (float) str_replace( ',', '', $cap[0] );
-				$out[] = self::row( 'money', '', null, '', $amt, 'USD', '', self::span( $hay, (int) $mm[0][ $i ][1] ), 0.90 );
+				$out[] = self::row( 'money', '', null, '', $amt, $cur, '', self::span( $hay, (int) $mm[0][ $i ][1] ), 0.90 );
 			}
 		}
 
@@ -172,8 +170,8 @@ class ZIB_Enrich {
 			}
 		}
 
-		// (3) product + quantity — "3 rolls (of material)", "16 panels", "5 yards of fabric"
-		$units = 'rolls?|units?|yards?|yds?|feet|foot|ft|boxes?|cases?|pieces?|pcs?|sheets?|bundles?|pallets?|sq\.?\s?ft|sqft' . self::extra_nouns();
+		// (3) product + quantity — "3 boxes (of lamps)", "10 pieces", "2 bags of sand"
+		$units = 'units?|pieces?|pcs?|box(?:es)?|cases?|bundles?|pallets?|sheets?|rolls?|yards?|yds?|feet|foot|ft|sq\.?\s?ft|sqft' . self::extra_nouns();
 		if ( preg_match_all( '/\b([0-9]+(?:\.[0-9]+)?)\s+(' . $units . ')\b(?:\s+of\s+([a-z][a-z0-9\-\' ]{2,40}?))?(?=[\s.,;:!?)]|$)/i', $hay, $pm, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $pm[1] as $i => $cap ) {
 				$qty   = (float) $cap[0];
@@ -186,21 +184,18 @@ class ZIB_Enrich {
 			}
 		}
 
-		// (4) e-commerce line-item quantity — "<Product> Roll in Black × 1", "White Roll × 2".
-		// Suppliers write the qty AFTER the noun ("Roll × N"), which pattern (3) ("N rolls") misses.
-		// Anchored on a unit noun + "× N": canonicalise the product FAMILY from the text before the
-		// noun (so a business's several phrasings for one product fold to one label the aggregate can
-		// match — the family map is Identity-supplied; see canon_product), capture color + size as a
-		// variant descriptor (stored in raw_span), and attach the message's NEAREST order # as ref so
-		// the redundant confirmation / shipment / delivery emails for the SAME order are de-duplicated
-		// at aggregation time (owner_aggregate groups by ref). ×  = U+00D7; plain "x"/"X" also accepted.
+		// (4) a shop's line item, the quantity AFTER the noun: "Desk Lamp Box in Black × 1", "Shelf Case × 2", which
+		// pattern (3) ("2 boxes") misses. Anchored on a unit noun + "× N": the product is named from the text before the
+		// noun (canon_product()), colour + size are kept as a variant descriptor (stored in raw_span), and the message's
+		// NEAREST order # goes along as ref, so the several confirmation / shipment / delivery emails about ONE order are
+		// counted once (owner_aggregate groups by ref). × = U+00D7; plain "x"/"X" also accepted.
 		$order_refs = array();
 		if ( preg_match_all( '/\border\s*#?\s*([0-9]{3,})\b/i', $hay, $om, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $om[1] as $oc ) {
 				$order_refs[] = array( 'ref' => (string) $oc[0], 'off' => (int) $oc[1] );
 			}
 		}
-		if ( preg_match_all( '/\b(rolls?|panels?|sheets?|units?|pieces?|boxes?|cases?|bundles?' . self::extra_nouns() . ')\b\s*(?:in\s+([a-z]+)\b\s*)?[\x{00D7}xX]\s*([0-9]{1,4})\b/iu', $hay, $em, PREG_OFFSET_CAPTURE ) ) {
+		if ( preg_match_all( '/\b(units?|pieces?|box(?:es)?|cases?|bundles?|sheets?|panels?|rolls?' . self::extra_nouns() . ')\b\s*(?:in\s+([a-z]+)\b\s*)?[\x{00D7}xX]\s*([0-9]{1,4})\b/iu', $hay, $em, PREG_OFFSET_CAPTURE ) ) {
 			foreach ( $em[3] as $i => $qcap ) {
 				$noun_off = (int) $em[1][ $i ][1];
 				$before   = substr( $hay, max( 0, $noun_off - 64 ), min( 64, $noun_off ) );
@@ -225,8 +220,7 @@ class ZIB_Enrich {
 	}
 
 	/**
-	 * Deterministic seed-taxonomy tags. Returns tag_keys (subset of the global seed set).
-	 * PURE. (P6b adds open-vocabulary tags via the quarantined synthesizer.)
+	 * The message's tags: a subset of the global seed set (tag_keys). PURE.
 	 *
 	 * @return string[]
 	 */
@@ -306,10 +300,10 @@ class ZIB_Enrich {
 	public static function canon_unit( string $u ): string {
 		$u = strtolower( trim( $u ) );
 		$map = array(
-			'roll' => 'rolls', 'unit' => 'units', 'yard' => 'yards', 'yd' => 'yards', 'yds' => 'yards',
-			'foot' => 'feet', 'ft' => 'feet', 'box' => 'boxes', 'case' => 'cases', 'piece' => 'pieces',
-			'pc' => 'pieces', 'pcs' => 'pieces',
-			'sheet' => 'sheets', 'bundle' => 'bundles', 'pallet' => 'pallets', 'sqft' => 'sqft', 'sq ft' => 'sqft', 'sq.ft' => 'sqft',
+			'unit' => 'units', 'piece' => 'pieces', 'pc' => 'pieces', 'pcs' => 'pieces', 'box' => 'boxes', 'case' => 'cases',
+			'bundle' => 'bundles', 'pallet' => 'pallets', 'sheet' => 'sheets', 'roll' => 'rolls',
+			'yard' => 'yards', 'yd' => 'yards', 'yds' => 'yards', 'foot' => 'feet', 'ft' => 'feet',
+			'sqft' => 'sqft', 'sq ft' => 'sqft', 'sq.ft' => 'sqft',
 		);
 		$u = preg_replace( '/\s+/', ' ', $u );
 		if ( isset( $map[ $u ] ) ) { return $map[ $u ]; }
@@ -326,12 +320,10 @@ class ZIB_Enrich {
 	}
 
 	/**
-	 * Map a product phrase to a canonical FAMILY label so a supplier's many phrasings for
-	 * one product aggregate as one. The families are IDENTITY, not Core: a business's own
-	 * catalog supplies them via the `zib_product_families` filter as
-	 *   [ [ 'pattern' => <regex, no delimiters>, 'label' => <family> ], ... ]
-	 * (an Identity Pack fills this from its catalog). Core ships NONE — so an unconfigured
-	 * install names no product and just uses the generic fallback: the last few words before
+	 * Name the product in a phrase. A business that writes one product several ways gives the
+	 * `zib_product_families` filter a list of
+	 *   [ [ 'pattern' => <regex, no delimiters>, 'label' => <one name for it> ], ... ]
+	 * so they count as one. Without a match: the last few words before
 	 * the unit noun, normalised. PURE.
 	 */
 	public static function canon_product( string $s ): string {
@@ -340,7 +332,7 @@ class ZIB_Enrich {
 		foreach ( (array) $families as $fam ) {
 			$pat = is_array( $fam ) && isset( $fam['pattern'] ) ? (string) $fam['pattern'] : '';
 			$lab = is_array( $fam ) && isset( $fam['label'] ) ? (string) $fam['label'] : '';
-			// Identity-authored patterns are trusted config; a malformed one is skipped
+			// A site's own patterns; a malformed one is skipped
 			// (@preg_match returns false), never fatal.
 			if ( '' !== $pat && '' !== $lab && @preg_match( '/' . $pat . '/', $t ) === 1 ) {
 				return $lab;
@@ -351,21 +343,59 @@ class ZIB_Enrich {
 		return self::norm_label( implode( ' ', array_slice( $w, -4 ) ) );
 	}
 
+	/** The colours a line may name: the everyday ones, and the business's own (`zib_colour_words`: single words). @return string[] */
+	public static function colour_words(): array {
+		$own = array();
+		foreach ( function_exists( 'apply_filters' ) ? (array) apply_filters( 'zib_colour_words', array() ) : array() as $w ) {
+			$w = strtolower( trim( (string) $w ) );
+			if ( preg_match( '/^[a-z]{2,30}$/', $w ) ) {
+				$own[] = $w;
+			}
+		}
+		return array_values( array_unique( array_merge( self::COLOUR_WORDS, $own ) ) );
+	}
+
 	private static function norm_color( string $c ): string {
 		$c = strtolower( trim( $c ) );
-		return in_array( $c, array( 'black', 'white', 'gray', 'grey', 'tan', 'beige', 'bronze', 'charcoal', 'almond', 'clear', 'mill' ), true ) ? $c : '';
+		return in_array( $c, self::colour_words(), true ) ? $c : '';
 	}
 
 	private static function near_color( string $win ): string {
-		return preg_match( '/\b(black|white|gray|grey|tan|beige|bronze|charcoal|almond|clear)\b/i', $win, $m ) ? strtolower( $m[1] ) : '';
+		return preg_match( '/\b(' . implode( '|', self::colour_words() ) . ')\b/i', $win, $m ) ? strtolower( $m[1] ) : '';
 	}
 
-	/** A dimension near the item — 36" x 50' → 36"×50'. PURE. */
+	/** A size near the item. PURE. */
 	private static function near_size( string $win ): string {
-		if ( preg_match( '/\b([0-9]{1,3})\s*(?:\x{2033}|\x{201D}|"|in|inch(?:es)?)?\s*[\x{00D7}xX]\s*([0-9]{1,3})\s*(?:\x{2032}|\x{2019}|\'|ft|feet|foot|"|\x{2033})?/u', $win, $m ) ) {
-			return $m[1] . '"' . "\u{00D7}" . $m[2] . "'";
+		return self::size_in( $win, "\u{00D7}" );
+	}
+
+	/**
+	 * The first size in a text, with the units it was written with and no other: `12" x 2'` is `12"×2'`, "120 x 80 cm" is
+	 * "120×80 cm", and "10x20" stays "10×20". '' when there is none. $by is what stands between the two numbers. PURE.
+	 */
+	public static function size_in( string $s, string $by ): string {
+		$n = '([0-9]{1,4}(?:\.[0-9]{1,2})?)';
+		if ( ! preg_match( '/\b' . $n . '\s*(' . self::SIZE_UNITS . ')?\s*[x\x{00D7}]\s*' . $n . '(?:\s*(' . self::SIZE_UNITS . ')(?![a-z]))?(?![0-9])/iu', $s, $m ) ) {
+			return '';
 		}
-		return '';
+		$a = self::size_unit( (string) ( $m[2] ?? '' ) );
+		$b = self::size_unit( (string) ( $m[4] ?? '' ) );
+		if ( strlen( $a ) > 1 || strlen( $b ) > 1 ) { // metric: said once, at the end
+			return $m[1] . ( '' !== $b && '' !== $a && $a !== $b ? $a : '' ) . $by . $m[3] . ( '' !== $b ? $b : $a );
+		}
+		return $m[1] . $a . $by . $m[3] . $b;
+	}
+
+	/** A unit of a size in one spelling: `"`, `'`, " mm", " cm", " m", or '' for none. PURE. */
+	private static function size_unit( string $u ): string {
+		$u = strtolower( trim( $u ) );
+		if ( in_array( $u, array( 'mm', 'cm', 'm' ), true ) ) {
+			return ' ' . $u;
+		}
+		if ( in_array( $u, array( '"', "\u{2033}", "\u{201D}", 'in', 'inch', 'inches' ), true ) ) {
+			return '"';
+		}
+		return '' === $u ? '' : "'";
 	}
 
 	/** The order # nearest (by offset) to a product span, for de-dup at aggregation time. PURE. */
@@ -379,10 +409,8 @@ class ZIB_Enrich {
 	}
 
 	/**
-	 * Best-effort product hint near a qty span when no explicit "of <product>". The hint
-	 * terms are IDENTITY (a business's catalog keywords), supplied via the
-	 * `zib_product_hint_terms` filter as a flat list of strings. Core ships NONE, so an
-	 * unconfigured install returns '' (no product named). PURE.
+	 * A product word near a quantity when the line says no "of <product>". The words come from the
+	 * `zib_product_hint_terms` filter, a flat list; without it, '' (no product is named). PURE.
 	 */
 	private static function product_hint( string $hay, int $offset ): string {
 		$terms = apply_filters( 'zib_product_hint_terms', array() );
@@ -445,8 +473,7 @@ class ZIB_Enrich {
 	}
 
 	private static function clip( string $s, int $len ): string {
-		// char-safe — the old byte substr() could split a multi-byte character, leaving an invalid
-		// UTF-8 tail that broke wp_json_encode() and the DB write. Delegate to the safe clamp.
+		// Never cut inside a multi-byte character: an invalid UTF-8 tail breaks wp_json_encode() and the DB write.
 		return self::clip_utf8( $s, $len );
 	}
 
@@ -483,8 +510,7 @@ class ZIB_Enrich {
 				! empty( $ctx['has_attachments'] ), $facts
 			);
 
-			// card_enc: the structured card JSON, ENCRYPTED at rest (P6a: gist + fact summary;
-			// P6b's synthesizer adds people/companies/commitments prose).
+			// card_enc: the summary and the facts as JSON, ENCRYPTED at rest.
 			$card = wp_json_encode( array(
 				'v'         => self::ENRICH_VER,
 				'gist'      => $gist,

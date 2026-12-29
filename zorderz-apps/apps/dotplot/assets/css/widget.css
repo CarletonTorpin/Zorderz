@@ -1,26 +1,84 @@
-/* Zorderz Dot Plot widget. Uses the theme's --sys-* design tokens with neutral fallbacks so it
-   re-skins with the brand ramp and never hardcodes a company colour. */
-.zdp-w { display: flex; flex-direction: column; gap: 10px; font: inherit; color: var(--sys-text, #1f2937); }
-.zdp-w-bar, .zdp-w-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.zdp-input { flex: 1 1 220px; min-width: 160px; padding: 8px 10px; border: 1px solid var(--sys-border, #d1d5db); border-radius: 8px; background: var(--sys-surface, #fff); color: inherit; }
-.zdp-select, .zdp-date { padding: 7px 9px; border: 1px solid var(--sys-border, #d1d5db); border-radius: 8px; background: var(--sys-surface, #fff); color: inherit; }
-.zdp-btn { padding: 8px 14px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; }
-.zdp-btn-primary { background: var(--sys-accent, #0f766e); color: var(--sys-on-accent, #fff); }
-.zdp-btn-secondary { background: var(--sys-surface-2, #eef2f7); color: var(--sys-text, #1f2937); }
-.zdp-btn:focus-visible { outline: 2px solid var(--sys-accent, #0f766e); outline-offset: 2px; }
+/*
+ * Dot Plot: the shelf, the form, and a plot. Every colour is the theme's, so the four display modes need no rule of their
+ * own; marks differ in shape as well as in colour, and in black and white (Sunlight) by shape alone.
+ *
+ * No height and no overflow on the card itself: its body is the page's one scroll. Only a plot scrolls, sideways.
+ */
+.zdp-w { font: inherit; color: var(--sys-text); min-width: 0; }
+.zdp-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
+.zdp-title { margin: 0; flex: 1 1 auto; min-width: 0; font-size: var(--ref-font-base); font-weight: var(--sys-font-wt-sb); overflow-wrap: anywhere; }
+.zdp-quiet, .zdp-foot, .zdp-tell { margin: 8px 0; font-size: var(--ref-font-sm); color: var(--sys-text-sec); }
+.zdp-foot { font-size: var(--ref-font-xs); }
+.zdp-tell { min-height: 1.5em; }
+.zdp-note { margin: 8px 0; padding: 8px 12px; font-size: var(--ref-font-sm); border-radius: var(--ref-radius-md); background: var(--sys-surface-subtle); border: 1px solid var(--sys-tint-border); }
+.zdp-note.is-warn { background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); }
+.zdp-note.is-info { background: var(--sys-tint-info-bg); color: var(--sys-tint-info-fg); }
+.zdp-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 
-.zdp-msg { min-height: 1.2em; font-size: 13px; color: var(--sys-text-muted, #6b7280); }
-.zdp-msg-error { color: var(--sys-danger, #b91c1c); }
-.zdp-msg-ok { color: var(--sys-accent, #0f766e); }
-.zdp-msg-muted { color: var(--sys-text-muted, #6b7280); }
+/* the shelf */
+.zdp-row { display: block; width: 100%; min-height: 44px; padding: 10px 2px; text-align: left; font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--sys-border); cursor: pointer; }
+.zdp-row b, .zdp-row span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zdp-row b { font-weight: var(--sys-font-wt-sb); }
+.zdp-row span { font-size: var(--ref-font-xs); color: var(--sys-text-ter); }
 
-.zdp-grid-wrap { overflow-x: auto; border: 1px solid var(--sys-border, #e5e7eb); border-radius: 10px; padding: 6px; background: var(--sys-surface, #fff); }
-.zdp-empty { padding: 20px; text-align: center; color: var(--sys-text-muted, #6b7280); }
+/* the form */
+.zdp-f { display: block; margin: 0 0 12px; padding: 0; border: 0; min-width: 0; }
+.zdp-f > span, .zdp-f > legend { display: block; margin-bottom: 4px; padding: 0; font-size: var(--ref-font-sm); color: var(--sys-text-sec); }
+.zdp-f select, .zdp-f input, .zdp-f textarea { box-sizing: border-box; width: 100%; max-width: 420px; min-height: 44px; padding: 8px 10px; font: inherit; font-size: 16px; color: var(--sys-text); background: var(--sys-surface); border: 1px solid var(--sys-border-strong); border-radius: var(--ref-radius-md); }
+.zdp-two { display: flex; gap: 12px; max-width: 420px; }
+.zdp-two .zdp-f { flex: 1 1 0; }
+.zdp-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.zdp-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px; font: inherit; font-size: var(--ref-font-sm); color: var(--sys-text); background: var(--sys-surface); border: 1px solid var(--sys-border-strong); border-radius: 12px; cursor: pointer; }
+.zdp-chip[aria-pressed="true"] { border-color: var(--sys-brand); box-shadow: inset 0 0 0 1px var(--sys-brand); font-weight: var(--sys-font-wt-sb); }
+.zdp-say { margin-bottom: 12px; padding-bottom: 4px; border-bottom: 1px solid var(--sys-border); }
+.zdp-row:focus-visible, .zdp-chip:focus-visible, .zdp-c:focus-visible, .zdp-wait:focus-visible, .zdp-scroll:focus-visible { outline: 2px solid var(--sys-brand); outline-offset: 1px; }
 
-table.zdp-grid { border-collapse: collapse; font-size: 12px; }
-table.zdp-grid th, table.zdp-grid td { padding: 0; }
-.zdp-rowhead { position: sticky; left: 0; z-index: 1; background: var(--sys-surface, #fff); text-align: right; padding: 2px 8px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.zdp-dayhead { width: 22px; }
-.zdp-dayhead span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); color: var(--sys-text-muted, #6b7280); font-weight: 500; padding: 4px 0; }
-.zdp-cell { width: 22px; height: 22px; text-align: center; vertical-align: middle; border-top: 1px solid var(--sys-border-faint, #f1f5f9); }
-.zdp-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: var(--sys-accent, #0f766e); }
+/* one mark: three shapes for three things, or one that fills up for the steps of one thing */
+.zdp-d { display: inline-block; box-sizing: border-box; flex: 0 0 auto; width: 12px; height: 12px; --c: var(--sys-brand); background: var(--c); }
+.zdp-d.is-m0 { border-radius: 50%; }
+.zdp-d.is-m1 { --c: var(--sys-warning); }
+.zdp-d.is-m2 { --c: var(--sys-success); transform: rotate(45deg) scale(.8); }
+.zdp-d.is-step { border: 1.5px solid var(--c); border-radius: 2px; background: linear-gradient(to top, var(--c) var(--fill), transparent var(--fill)); }
+/* a time that is written over: a ring says "as it stands now" */
+.zdp-d.is-now:not(.is-step) { background: transparent; border: 3px solid var(--c); }
+.zdp-d.s1 { opacity: .3; } .zdp-d.s2 { opacity: .55; } .zdp-d.s3 { opacity: .78; }
+
+.zdp-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 8px; padding: 0; list-style: none; font-size: var(--ref-font-xs); color: var(--sys-text-sec); }
+.zdp-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.zdp-legend .is-off { opacity: .6; }
+.zdp-key { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; }
+.zdp-key.is-first { border: 2px solid var(--sys-text); border-radius: 4px; }
+.zdp-key.is-wait { width: 22px; height: 6px; border-radius: 3px; }
+
+/* a plot: a row's name stays in sight while its days scroll by */
+.zdp-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-md); background: var(--sys-surface); }
+.zdp-grid { --name: 116px; width: calc(var(--name) + var(--w) * var(--n)); }
+@media (min-width: 820px) { .zdp-grid { --name: 180px; } }
+@media (max-width: 819px) { .zdp-lab span { display: none; } }   /* room for the name; what a press says has the rest */
+/* the app frame holds everything in it to its own width; a plot is wider, and a name stays in sight only inside a line as wide as its days */
+.zdp-scroll .zdp-grid, .zdp-scroll .zdp-line, .zdp-scroll .zdp-track, .zdp-scroll .zdp-wait { max-width: none; }
+/* ... and gives every button on a phone the height of a finger (by the frame's id, so only this outdoes it); a dot stays in its line */
+.zdp-scroll .zdp-c, .zdp-scroll .zdp-wait { min-height: 0 !important; }
+.zdp-line { display: flex; align-items: stretch; height: 26px; border-top: 1px solid var(--sys-border); }
+.zdp-top { height: 34px; border-top: 0; }
+.zdp-band { position: sticky; left: 0; width: max-content; padding: 10px 8px 4px; font-size: var(--ref-font-xs); color: var(--sys-text-sec); }
+.zdp-lab { position: sticky; left: 0; z-index: 2; box-sizing: border-box; flex: 0 0 var(--name); display: flex; align-items: center; gap: 6px; padding: 0 8px; overflow: hidden; white-space: nowrap; background: var(--sys-surface); border-right: 1px solid var(--sys-border); font-size: var(--ref-font-xs); }
+.zdp-lab b { overflow: hidden; text-overflow: ellipsis; font-weight: var(--sys-font-wt-md); }
+.zdp-lab span { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; color: var(--sys-text-ter); }
+.is-nobody .zdp-lab b { font-style: italic; }
+/* Saturdays and Sundays a shade darker; --sat is the column of the first Saturday */
+.zdp-track { position: relative; flex: 0 0 calc(var(--w) * var(--n)); background: repeating-linear-gradient(to right, var(--sys-surface-subtle) 0 calc(var(--w) * 2), transparent calc(var(--w) * 2) calc(var(--w) * 7)) calc(var(--w) * (var(--sat) - 7)) 0 / calc(var(--w) * 7) 100% repeat-x; }
+.zdp-top .zdp-track { background: none; font-size: 11px; color: var(--sys-text-ter); }
+.zdp-top b, .zdp-top span { position: absolute; left: calc(var(--w) * var(--i)); white-space: nowrap; }
+.zdp-top b { top: 2px; font-weight: var(--sys-font-wt-sb); color: var(--sys-text-sec); }
+.zdp-top span { bottom: 2px; }
+.zdp-c { position: absolute; top: 0; left: calc(var(--w) * var(--i)); width: var(--w); height: 100%; display: flex; flex-wrap: wrap; align-items: center; align-content: center; justify-content: center; gap: 1px; padding: 0; background: none; border: 0; cursor: pointer; }
+.zdp-c .zdp-d { width: min(12px, calc(var(--w) - 3px)); height: min(12px, calc(var(--w) - 3px)); }
+.zdp-c.n2 .zdp-d, .zdp-c.n3 .zdp-d, .zdp-c.n4 .zdp-d { width: calc(var(--w) / 2 - 1.5px); height: calc(var(--w) / 2 - 1.5px); }
+.zdp-c.n2 .is-now:not(.is-step), .zdp-c.n3 .is-now:not(.is-step) { border-width: 2px; }
+.zdp-c.is-first { box-shadow: inset 0 0 0 2px var(--sys-text); border-radius: 4px; }
+.zdp-c.is-told { background: var(--sys-brand-light); }
+.zdp-wait { position: absolute; top: 9px; left: calc(var(--w) * (var(--i) + .5)); width: calc(var(--w) * var(--l)); height: 7px; padding: 0; border: 0; border-radius: 3px; cursor: pointer; }
+.zdp-wait, .zdp-key.is-wait { background: var(--sys-brand); opacity: .55; }
+.zdp-wait.is-open, .zdp-key.is-wait.is-open { opacity: 1; background: repeating-linear-gradient(135deg, var(--sys-brand) 0 3px, transparent 3px 7px); }
+.zdp-wait.is-told { opacity: 1; }

@@ -1,19 +1,14 @@
 <?php
 /**
- * ZEST_Catalog — the estimate module's ONLY view of "what this business sells".
+ * ZEST_Catalog: what this business sells, as Estimates sees it.
  *
- * The old estimate creator hardcoded the catalog three-and-a-half ways: a VALID_PRODUCTS
- * table (names, aliases/brand tokens, min/max sizes), an OUT_OF_SCOPE pattern list, a
- * DEFAULT_PRICES book, a second "pricing guide" baked into the parse prompt, and a
- * get_default_pricing() fallback — and the three price books disagreed. All of that is
- * IDENTITY. It now lives in the Item Engine (catalog + pricing schemes) and ships EMPTY.
+ * A thin adapter over the Item Engine: the names of the items, the other words people use
+ * for them, their sizes and their pricing schemes. It asks the static class when that is
+ * loaded, else the `zdz_item_*` filters, so the app does not depend on it to load.
  *
- * This class is a thin, cache-light adapter over the Item Engine's canonical resolver
- * API — the static class when it is loaded, else the mirrored `zdz_item_*` filters, so
- * there is no hard class dependency. With an EMPTY catalog every method degrades to a
- * neutral value (null / '' / [] / passthrough), so a fresh install parses estimates with
- * no prices and no scope-rejection rather than a baked-in guess. No product name, alias,
- * brand token, size or price literal appears anywhere in this module.
+ * With an empty catalog every method answers "nothing" (null, '', []): an estimate is then
+ * read with the prices the salesperson gave, no line is refused, and a person fills in the
+ * rest.
  *
  * @package Zorderz\Estimate
  */
@@ -24,8 +19,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZEST_Catalog {
 
-	/** Confidence floor below which an AI-parsed item is flagged, not auto-accepted. */
+	/** Below this confidence (percent) a line the Ai read is marked for a look. */
 	const CONFIDENCE_THRESHOLD = 60;
+
+	/** The same, as a site may set it with the filter `zest_confidence_threshold` (0: no line is marked). */
+	public static function confidence_threshold(): int {
+		return max( 0, min( 100, (int) apply_filters( 'zest_confidence_threshold', self::CONFIDENCE_THRESHOLD ) ) );
+	}
 
 	/** Catalog content version (folds into cache keys so an edit self-invalidates). */
 	public static function version(): int {
@@ -35,7 +35,7 @@ class ZEST_Catalog {
 		return (int) apply_filters( 'zdz_item_engine_version', 0 );
 	}
 
-	/** True when the tenant has defined a catalog. Empty catalog => neutral behaviour. */
+	/** Has the business put anything in its catalog? */
 	public static function has_catalog(): bool {
 		return ! empty( self::kinds() );
 	}
@@ -70,9 +70,8 @@ class ZEST_Catalog {
 
 	/**
 	 * Detect mutually-exclusive trait pairs in the input (create/update/vision paths).
-	 * Thin adapter over ZDZ_Item_Engine::detect_conflicts — the static class when loaded,
-	 * else the `zdz_item_detect_conflicts` mirror, so the app has no hard class dependency.
-	 * Empty conflict-pairs config (Core default) => no conflicts, output unchanged.
+	 * Asks ZDZ_Item_Engine::detect_conflicts(), else the `zdz_item_detect_conflicts` filter.
+	 * Until the business names such pairs there are no conflicts.
 	 *
 	 * @return array{ conflicts:array, needs_review:bool }
 	 */
@@ -84,6 +83,32 @@ class ZEST_Catalog {
 		}
 		$r = apply_filters( 'zdz_item_detect_conflicts', null, $text, $items );
 		return is_array( $r ) ? array_merge( $neutral, $r ) : $neutral;
+	}
+
+	/** The conflicts detect_conflicts() found, one sentence each, with both words and the business's reason where it gave one. */
+	public static function conflict_words( array $found ): array {
+		$out = array();
+		foreach ( (array) ( $found['conflicts'] ?? array() ) as $c ) {
+			$a = trim( (string) ( $c['trait_a'] ?? '' ) );
+			$b = trim( (string) ( $c['trait_b'] ?? '' ) );
+			if ( '' === $a || '' === $b ) {
+				continue;
+			}
+			/* translators: 1 and 2: two words from the notes that contradict each other */
+			$out[] = trim( sprintf( __( 'Check what is meant: "%1$s" and "%2$s" do not go together on one item.', 'zorderz' ), $a, $b ) . ' ' . trim( (string) ( $c['reason'] ?? '' ) ) );
+		}
+		return $out ? array_values( array_unique( $out ) ) : array( __( 'Check what is meant: two things the notes say about one item do not go together.', 'zorderz' ) );
+	}
+
+	/**
+	 * The words the item these words name is counted in: its unit ("hour", "hours"), and its name where that says it
+	 * ("Ribbon, per foot"). None for words that name no item.
+	 *
+	 * @return string[]
+	 */
+	public static function units_of( string $text ): array {
+		$item = self::match( $text );
+		return $item ? array_values( array_filter( array( (string) ( $item['unit_noun_singular'] ?? '' ), (string) ( $item['unit_noun_plural'] ?? '' ), preg_match( '/\b(?:per|by the)\s+\pL/iu', (string) ( $item['display_name'] ?? '' ) ) ? (string) $item['display_name'] : '' ), 'strlen' ) ) : array();
 	}
 
 	/** One item by id, or null. */
@@ -107,14 +132,6 @@ class ZEST_Catalog {
 		return (array) apply_filters( 'zdz_item_kinds', array() );
 	}
 
-	/** Count categories (id => meta) — the count vocabulary. */
-	public static function count_categories(): array {
-		if ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'count_categories' ) ) {
-			return (array) ZDZ_Item_Engine::count_categories();
-		}
-		return (array) apply_filters( 'zdz_item_count_categories', array() );
-	}
-
 	/**
 	 * Resolve a price for an item in a context. Returns the engine's shape
 	 * { amount, method, quote_only, explain } or a neutral no-price result when the
@@ -134,11 +151,11 @@ class ZEST_Catalog {
 			return $neutral;
 		}
 
-		// The Item Engine resolves by pricing-SCHEME id, not item id. Passing $item_id
-		// here (the bug fixed in 1.3.3) meant it never resolved, so every Ai-parsed line
-		// came back $0.00 while the no-Ai fallback — which uses the scheme id directly —
-		// priced correctly. Resolve from the scheme id in both paths now.
+		// The Item Engine prices by the pricing SCHEME's id, not the item's: an item's id finds no price.
 		if ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'resolve_price' ) ) {
+			if ( ! isset( $ctx['hours'] ) && method_exists( 'ZDZ_Item_Engine', 'pricing_scheme' ) && 'per_hour' === ( ZDZ_Item_Engine::pricing_scheme( $scheme )['method'] ?? '' ) ) {
+				$ctx['hours'] = 1;   // the price of one hour: the hours are the line's quantity
+			}
 			$r = ZDZ_Item_Engine::resolve_price( $scheme, $ctx );
 			return is_array( $r ) ? array_merge( $neutral, $r ) : $neutral;
 		}
@@ -150,22 +167,43 @@ class ZEST_Catalog {
 	}
 
 	/**
-	 * Best-effort price for a free-text line: classify → resolve. Returns null when
-	 * the catalog cannot price it (a fresh install always returns null — the engine
-	 * then leaves the line at $0 for a human, rather than guessing).
+	 * What a line's own size (its field, not its words) gives a price that goes by size or area: { width_in, height_in, area }.
+	 * Nothing for a line without one, nor where the scheme's area is in a unit nobody can convert to: a price is never guessed.
 	 */
-	public static function price_for_text( string $text, array $ctx = array() ): ?float {
+	public static function size_ctx( array $li, string $item_id ): array {
+		$size = is_scalar( $li['dimensions'] ?? null ) ? (string) $li['dimensions'] : '';
+		if ( '' === $size || ! class_exists( 'ZDZ_Price_Book' ) || ! class_exists( 'ZDZ_Item_Engine' ) || ! method_exists( 'ZDZ_Item_Engine', 'area_in' ) ) {
+			return array();
+		}
+		list( $w, $h ) = ZDZ_Price_Book::parse_wh( $size );
+		if ( null === $w || null === $h ) {
+			return array();
+		}
+		$scheme = ZDZ_Item_Engine::pricing_scheme( (string) ( self::get( $item_id )['pricing_scheme_id'] ?? '' ) );
+		$area   = is_array( $scheme ) ? ZDZ_Item_Engine::area_in( $w, $h, (string) ( $scheme['params']['area_basis'] ?? '' ) ) : null;
+		if ( null === $area && 'per_area' === ( $scheme['method'] ?? '' ) ) {
+			return array();
+		}
+		return array( 'width_in' => $w, 'height_in' => $h ) + ( null !== $area ? array( 'area' => $area ) : array() );
+	}
+
+	/**
+	 * Best-effort price for a free-text line: classify → resolve. Returns null when
+	 * the catalog cannot price it: the line then waits for a person, never for a guess.
+	 * $line: the line itself, where sizes are kept apart from the words (ZEST_Sizes): a price that goes by size uses it.
+	 */
+	public static function price_for_text( string $text, array $ctx = array(), array $line = array() ): ?float {
 		$id = self::classify( $text );
 		if ( null === $id ) {
 			return null;
 		}
-		$r = self::resolve_price( $id, $ctx );
+		$r = self::resolve_price( $id, $ctx + ( $line && ZEST_Sizes::team_only() ? self::size_ctx( $line, $id ) : array() ) );
 		return isset( $r['amount'] ) && null !== $r['amount'] ? (float) $r['amount'] : null;
 	}
 
 	/**
 	 * Size bounds for an item, from its measurement attributes. Returns null when the
-	 * item declares none (no CORE min/max is baked — a size limit is tenant data).
+	 * item declares none: then any size is taken.
 	 *
 	 * @return array{min_w:?float,max_w:?float,min_h:?float,max_h:?float}|null
 	 */
@@ -187,10 +225,8 @@ class ZEST_Catalog {
 	}
 
 	/**
-	 * Scope decision for a free-text line. Returns a rejection message when the tenant
-	 * has declared this text out of scope (a negative-alias / out-of-scope catalog
-	 * entry), or '' to accept. Empty catalog => '' (accept everything — no baked
-	 * "we don't do glass/roofing/…" list, which was pure identity).
+	 * Is this line something the business does not do? The reason to give, or '' to take
+	 * it. Everything is taken until something answers the filter.
 	 */
 	public static function out_of_scope_reason( string $text ): string {
 		$text = trim( $text );
@@ -198,8 +234,7 @@ class ZEST_Catalog {
 			return '';
 		}
 		/**
-		 * Filter: a tenant's Item Engine (or a rule) may declare an out-of-scope match.
-		 * Ships with no listener, so a fresh install rejects nothing.
+		 * Says that a line is out of scope, for a business that wants such lines refused.
 		 *
 		 * @param string $reason '' = in scope; non-empty = customer-safe rejection text.
 		 * @param string $text
@@ -209,10 +244,8 @@ class ZEST_Catalog {
 
 	/**
 	 * A compact, catalog-derived summary for prompt assembly: the accepted item names,
-	 * their aliases and any declared size bounds — generated from the tenant's own
-	 * catalog, never a typed list. Empty catalog => '' (the prompt then simply omits a
-	 * catalog section). Examples for the model come from here or obvious placeholders,
-	 * never from a hardcoded roster of products.
+	 * their aliases and any declared size bounds. '' for an empty catalog: the prompt
+	 * then has no such section.
 	 */
 	public static function prompt_block(): string {
 		$kinds = self::kinds();

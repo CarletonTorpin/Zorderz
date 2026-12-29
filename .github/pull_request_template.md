@@ -1,6 +1,6 @@
 <!--
   Thanks for contributing to Zorderz. Fill this in honestly. The security checklist is not a
-  formality: Zorderz runs businesses, and a change that quietly loosens a check is exactly the
+  formality: businesses run on Zorderz, and a change that quietly loosens a check is exactly the
   thing this template exists to surface. See docs/SECURITY-REVIEW.md for what each item means.
 -->
 

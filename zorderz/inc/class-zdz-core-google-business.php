@@ -284,7 +284,7 @@ class ZDZ_Core_Google_Business {
 		if ( $cur['state'] === $state && $cur['why'] === $why && self::now() - $cur['at'] < 300 ) {
 			return; // unchanged inside five minutes: no write
 		}
-		update_option( self::OPT_STATUS, array( 'state' => $state, 'at' => self::now(), 'why' => substr( $why, 0, 160 ) ), false );
+		update_option( self::OPT_STATUS, array( 'state' => $state, 'at' => self::now(), 'why' => mb_substr( $why, 0, 160 ) ), false );
 	}
 
 	/**
@@ -819,7 +819,7 @@ class ZDZ_Core_Google_Business {
 		if ( ! self::valid_account( $a ) || ! self::valid_location( $l ) ) {
 			self::back( __( 'That location could not be read. Press "Find my location" again.', 'zorderz' ), false );
 		}
-		update_option( self::OPT_LOCATION, array( 'account' => $a, 'location' => $l, 'title' => substr( (string) ( $f['title'] ?? '' ), 0, 200 ) ), false );
+		update_option( self::OPT_LOCATION, array( 'account' => $a, 'location' => $l, 'title' => mb_substr( (string) ( $f['title'] ?? '' ), 0, 200 ) ), false );
 		delete_transient( self::T_SUMMARY );
 		delete_transient( self::T_SUMMARY_BAD );
 	}

@@ -173,10 +173,13 @@ class ZANA_Records {
 	 *   on        the tool may be offered;
 	 *   no_hub    they would have it, but no Charts hub is connected to this site (local mode);
 	 *   hub_away  they would have it, but the hub did not hand over its lists just now (begin_turn() decides this);
-	 *   off       not for them: the shared device, nobody signed in, no Charts app, records not shared with the
-	 *             assistant, or the Charts page does not let them search lines.
+	 *   off       not for them: the shared device, nobody signed in, an account at totals only, no Charts app, records not
+	 *             shared with the assistant, or the Charts page does not let them search lines.
 	 */
 	public static function state( int $uid ): string {
+		if ( self::closed( $uid ) ) {
+			return 'off';
+		}
 		if ( $uid <= 0 || ( class_exists( 'ZANA_LLM_Client' ) && ZANA_LLM_Client::is_shared_device( $uid ) ) ) {
 			return 'off';
 		}
@@ -198,6 +201,11 @@ class ZANA_Records {
 		} catch ( \Throwable $e ) {
 			return 'off';
 		}
+	}
+
+	/** An account whose chat is totals only reads no record (ZANA_Agg_Lane). */
+	private static function closed( int $uid ): bool {
+		return class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid );
 	}
 
 	/** May this person's turn use records? */
@@ -542,7 +550,7 @@ class ZANA_Records {
 	 */
 	public static function run( $lookups, array $vocab, int $uid ): array {
 		$out = array();
-		if ( ! is_array( $lookups ) ) {
+		if ( ! is_array( $lookups ) || self::closed( $uid ) ) {
 			return $out;
 		}
 		if ( isset( $lookups['op'] ) ) {
@@ -614,8 +622,13 @@ class ZANA_Records {
 					$found          = array_values( array_filter( (array) ( $res['lines'] ?? array() ), 'is_array' ) );
 					$total          = (int) ( $res['total_matches'] ?? count( $found ) );
 					$per_word[ $w ] = $total . ' line(s)' . ( $total > count( $found ) ? ', newest ' . count( $found ) . ' read' : '' );
+					$again          = array();
 					foreach ( $found as $line ) {
-						$key = ( is_scalar( $line['invoice_no'] ?? null ) ? (string) $line['invoice_no'] : '' ) . '|' . ( is_scalar( $line['text'] ?? null ) ? (string) $line['text'] : '' );
+						$key = ( is_scalar( $line['invoice_no'] ?? null ) ? (string) $line['invoice_no'] : '' ) . '|' . ( is_scalar( $line['text'] ?? null ) ? (string) $line['text'] : '' )
+							. '|' . ( is_scalar( $line['dollars'] ?? null ) ? (string) $line['dollars'] : '' );
+						// an invoice may say the same thing on two lines: one search never finds a line twice, so the second is a line of its own
+						$again[ $key ] = ( $again[ $key ] ?? 0 ) + 1;
+						$key          .= '|' . $again[ $key ];
 						if ( isset( $seen[ $key ] ) ) {
 							$lines[ $seen[ $key ] ]['matched'][] = $w;
 							continue;

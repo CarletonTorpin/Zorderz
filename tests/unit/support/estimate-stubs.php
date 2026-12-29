@@ -51,8 +51,8 @@ if ( ! class_exists( 'ZDZ_Test_Est_DB' ) ) {
 			if ( preg_match( '/WHERE id = (\d+)/', $q, $m ) ) {
 				return $this->rows[ (int) $m[1] ] ?? null;
 			}
-			if ( preg_match( "/WHERE TRIM\(LEADING '0' FROM billing_doc_num\) = '([^']*)'/", $q, $m ) || preg_match( "/WHERE billing_doc_num = '([^']*)'/", $q, $m ) ) {
-				$trim = false !== strpos( $q, 'TRIM(' );
+			if ( preg_match( "/WHERE billing_doc_num IN \('([^']*)'/", $q, $m ) || preg_match( "/WHERE billing_doc_num = '([^']*)'/", $q, $m ) ) {   // a list is the number with noughts before it
+				$trim = false !== strpos( $q, 'billing_doc_num IN' );
 				foreach ( array_reverse( $this->rows, true ) as $r ) {
 					$n = (string) ( $r['billing_doc_num'] ?? '' );
 					if ( ( $trim ? ltrim( $n, '0' ) : $n ) === $m[1] ) {
@@ -110,9 +110,9 @@ $zest_inc = dirname( __DIR__, 3 ) . '/zorderz-apps/apps/estimate/includes/';
 require_once dirname( __DIR__, 3 ) . '/zorderz/inc/class-zdz-name-match.php';
 require_once dirname( __DIR__, 3 ) . '/zorderz/inc/class-zdz-sealed.php';
 foreach ( array( 'db', 'freshbooks', 'deposit-limit', 'deposit-floor', 'deposit-rule', 'access', 'salesperson', 'access-requests', 'billing-doc',
-	'contract-address', 'payment-plan', 'terms-note', 'deposit-check', 'price-book-lines', 'warranty-note', 'sale-form',
+	'contract-address', 'payment-plan', 'terms-note', 'deposit-check', 'price-book-lines', 'warranty-note', 'sale-form', 'sale-paper',
 	'paper-signing', 'approve', 'sealed', 'edit-token', 'line-edits', 'client-index', 'territories', 'accept-watch',
-	'line-options', 'pairs', 'door-handle', 'added-measurements', 'billing-view', 'reassign', 'zana-bridge' ) as $zest_f ) {
+	'line-options', 'pairs', 'side-notes', 'added-measurements', 'billing-view', 'reassign', 'zana-bridge', 'rights', 'doc-words', 'accept-record', 'sheet', 'sheet-customer' ) as $zest_f ) {
 	require_once $zest_inc . 'class-zest-' . $zest_f . '.php';
 }
 unset( $zest_inc, $zest_f );

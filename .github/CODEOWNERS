@@ -30,8 +30,59 @@ zorderz/inc/class-zdz-rule-governance.php           @CarletonTorpin
 
 # --- Data movement and code that writes/executes files (supply chain) ---
 zorderz/inc/class-zdz-data-portability.php          @CarletonTorpin
+zorderz/inc/class-zdz-company-data.php              @CarletonTorpin
+zorderz-apps/apps/*/company-data.php                @CarletonTorpin
 zorderz/inc/class-zdz-apps-autoinstall.php          @CarletonTorpin
 build.sh                                            @CarletonTorpin
+
+# --- Who a session is: passkeys, sign-in routes, credentials and what seals them ---
+zorderz/inc/class-zdz-passkey.php                   @CarletonTorpin
+zorderz/inc/vendor/webauthn/                        @CarletonTorpin
+zorderz/inc/class-zdz-signin-routes.php             @CarletonTorpin
+zorderz/inc/class-zdz-login-next.php                @CarletonTorpin
+zorderz/inc/class-zdz-keys*.php                     @CarletonTorpin
+zorderz/inc/class-zdz-core-credentials.php          @CarletonTorpin
+zorderz/inc/class-zdz-core-crypto.php               @CarletonTorpin
+zorderz/inc/class-zdz-sealed*.php                   @CarletonTorpin
+zorderz/inc/class-zdz-client-ip.php                 @CarletonTorpin
+
+# --- What an account in Privacy View may ask for, and what it is sent ---
+zorderz/inc/class-zdz-privacy-*.php                 @CarletonTorpin
+zorderz/inc/class-zdz-private.php                   @CarletonTorpin
+zorderz/mu-plugin/                                  @CarletonTorpin
+zorderz-apps/apps/*/includes/class-*-privacy-view.php @CarletonTorpin
+zorderz-apps/apps/media/inc/class-zml-privacy-view.php @CarletonTorpin
+
+# --- What a visitor without an account is given: the team's files, customers' own pages, photo links ---
+zorderz/inc/class-zdz-team-files.php                @CarletonTorpin
+zorderz/inc/class-zdz-visitor-door.php              @CarletonTorpin
+zorderz/inc/class-zdz-file-door.php                 @CarletonTorpin
+zorderz/inc/class-zdz-file-rule.php                 @CarletonTorpin
+zorderz/inc/class-zdz-form-keys.php                 @CarletonTorpin
+zorderz/inc/request-path.php                        @CarletonTorpin
+zorderz-apps/team-files.php                         @CarletonTorpin
+zorderz-apps/apps/estimate/includes/class-zest-desk-view.php @CarletonTorpin
+zorderz-apps/apps/receipts/includes/class-zrcpt-photo-route.php @CarletonTorpin
+zorderz-apps/apps/receipts/includes/class-zrcpt-own-files.php @CarletonTorpin
+
+# --- Outside the site: the gateways, the doors to them, what the site may ask of others, and exports ---
+gateway/                                            @CarletonTorpin
+zorderz-apps/apps/estimate/includes/class-zest-docs-gate.php @CarletonTorpin
+zorderz-apps/apps/media/inc/class-zml-3d.php        @CarletonTorpin
+zorderz/inc/class-zdz-outbound.php                  @CarletonTorpin
+zorderz/inc/class-zdz-csv.php                       @CarletonTorpin
+hub/zorderz_hub/parts.py                            @CarletonTorpin
+hub/zorderz_hub/access.py                           @CarletonTorpin
+hub/zorderz_hub/agg.py                              @CarletonTorpin
+hub/zorderz_hub/mail/                               @CarletonTorpin
+
+# --- What sends money or a customer's words, and the photo check ---
+zorderz-apps/apps/estimate/includes/class-zest-desk-catchup.php @CarletonTorpin
+zorderz-apps/apps/estimate/includes/class-zest-history-*.php @CarletonTorpin
+zorderz-apps/apps/estimate/includes/trait-zest-history-*.php @CarletonTorpin
+zorderz-apps/apps/media/inc/class-zml-provenance.php @CarletonTorpin
+zorderz-apps/apps/prep/includes/class-zprep-ai.php  @CarletonTorpin
+zorderz-apps/apps/prep/includes/class-zprep-reader-line.php @CarletonTorpin
 
 # --- The guardrails themselves ---
 .github/                                            @CarletonTorpin

@@ -2,9 +2,12 @@
 /**
  * Theme-level data permissions - cross-plugin access control.
  *
- * Resolves effective data permissions for any user by merging:
- *   1. Role-based defaults (hardcoded)
- *   2. Per-user overrides (zdz_data_permissions user meta)
+ * What a person may see and do with the business's data, from the most specific answer:
+ *   1. the person's own setting (user meta zdz_data_permissions, on their profile screen);
+ *   2. the business's setting for their role (org.yml roles[].data_permissions, option
+ *      zdz_role_data_permissions, or the filter of that name);
+ *   3. the platform's default for the role (ROLE_DEFAULTS).
+ * A role nobody described gets nothing, and the shared device's role is never widened.
  *
  * All plugins consume this via:
  *   ZDZ_Data_Permissions::can( $user_id, 'view_company_revenue' )
@@ -21,10 +24,11 @@ class ZDZ_Data_Permissions {
 	/** @var array Static request cache - prevents redundant DB queries during a single request. */
 	private static $resolved_cache = [];
 
+	/** What the business set per role: [ role => [ permission => 'allow'|'deny' ] ]. */
+	const OPT_ROLES = 'zdz_role_data_permissions';
+
 	/**
-	 * Role-based defaults.
-	 * 'allow' = permitted | 'deny' = blocked
-	 * When zdz_data_permissions meta is 'default' or missing, this resolves it.
+	 * The platform's defaults per role. Read them through role_defaults(), which puts the business's own over them.
 	 */
 	const ROLE_DEFAULTS = [
 		'zdz_owner' => [
@@ -32,14 +36,14 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'allow',
 			'view_own_commission'       => 'allow',
 			'view_others_commissions'   => 'allow',
-			'run_commission_calculation' => 'allow',  // Commissions
-			'edit_cogs_catalog'         => 'allow',  // Commissions
-			'view_commission_audit_trail'=> 'allow',  // Commissions
+			'run_commission_calculation' => 'allow',
+			'edit_cogs_catalog'         => 'allow',
+			'view_commission_audit_trail'=> 'allow',
 			'access_web_research'       => 'allow',
 			'access_deep_research'      => 'allow',
 			'upload_to_knowledge_vault' => 'allow',
-			'lead_crew'                 => 'allow',  // Crew Lead hierarchy
-			'handoff_jobs'              => 'allow',  // job component handoff
+			'lead_crew'                 => 'allow',
+			'handoff_jobs'              => 'allow',
 			'view_team_projects'        => 'allow',
 		],
 		'zdz_admin' => [
@@ -47,14 +51,14 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'allow',
 			'view_own_commission'       => 'allow',
 			'view_others_commissions'   => 'allow',
-			'run_commission_calculation' => 'allow',  // Commissions
-			'edit_cogs_catalog'         => 'allow',  // Commissions
-			'view_commission_audit_trail'=> 'allow',  // Commissions
+			'run_commission_calculation' => 'allow',
+			'edit_cogs_catalog'         => 'allow',
+			'view_commission_audit_trail'=> 'allow',
 			'access_web_research'       => 'allow',
 			'access_deep_research'      => 'allow',
 			'upload_to_knowledge_vault' => 'allow',
-			'lead_crew'                 => 'allow',  //
-			'handoff_jobs'              => 'allow',  //
+			'lead_crew'                 => 'allow',
+			'handoff_jobs'              => 'allow',
 			'view_team_projects'        => 'allow',
 		],
 		'zdz_sales' => [
@@ -62,15 +66,13 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'deny',
 			'view_own_commission'       => 'allow',
 			'view_others_commissions'   => 'deny',
-			'run_commission_calculation' => 'allow',  // Commissions
-			'edit_cogs_catalog'         => 'deny',   // Commissions
-			'view_commission_audit_trail'=> 'deny',   // Commissions
+			'run_commission_calculation' => 'allow',
+			'edit_cogs_catalog'         => 'deny',
+			'view_commission_audit_trail'=> 'deny',
 			'access_web_research'       => 'allow',
 			'access_deep_research'      => 'deny',
 			'upload_to_knowledge_vault' => 'deny',
-			// A salesperson closes the sale, so they may hand a job component to a
-			// specialist. They are not a
-			// Crew Lead by default - flip lead_crew per-user for anyone who leads.
+			// Whoever closes the sale may hand a job component to a specialist.
 			'lead_crew'                 => 'deny',
 			'handoff_jobs'              => 'allow',
 			'view_team_projects'        => 'allow',  // every Project's basic info (no amounts); switch off per person
@@ -80,13 +82,13 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'allow',
 			'view_own_commission'       => 'deny',
 			'view_others_commissions'   => 'deny',
-			'run_commission_calculation' => 'allow',  // Commissions
-			'edit_cogs_catalog'         => 'deny',   // Commissions
-			'view_commission_audit_trail'=> 'allow',  // Commissions
+			'run_commission_calculation' => 'allow',
+			'edit_cogs_catalog'         => 'deny',
+			'view_commission_audit_trail'=> 'allow',
 			'access_web_research'       => 'deny',
 			'access_deep_research'      => 'deny',
 			'upload_to_knowledge_vault' => 'deny',
-			// operators coordinate work, so they can lead a crew and hand off.
+			// Coordinating work includes leading a crew and handing off.
 			'lead_crew'                 => 'allow',
 			'handoff_jobs'              => 'allow',
 			'view_team_projects'        => 'deny',
@@ -96,13 +98,13 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'deny',
 			'view_own_commission'       => 'deny',
 			'view_others_commissions'   => 'deny',
-			'run_commission_calculation' => 'deny',   // Commissions
-			'edit_cogs_catalog'         => 'deny',   // Commissions
-			'view_commission_audit_trail'=> 'deny',   // Commissions
+			'run_commission_calculation' => 'deny',
+			'edit_cogs_catalog'         => 'deny',
+			'view_commission_audit_trail'=> 'deny',
 			'access_web_research'       => 'deny',
 			'access_deep_research'      => 'deny',
 			'upload_to_knowledge_vault' => 'deny',
-			// the shop foreman naturally leads a crew.
+			// The production lead leads a crew.
 			'lead_crew'                 => 'allow',
 			'handoff_jobs'              => 'deny',
 			'view_team_projects'        => 'deny',
@@ -112,27 +114,20 @@ class ZDZ_Data_Permissions {
 			'view_others_data'          => 'allow',
 			'view_own_commission'       => 'deny',
 			'view_others_commissions'   => 'deny',
-			'run_commission_calculation' => 'deny',   // Commissions
-			'edit_cogs_catalog'         => 'deny',   // Commissions
-			'view_commission_audit_trail'=> 'deny',   // Commissions
+			'run_commission_calculation' => 'deny',
+			'edit_cogs_catalog'         => 'deny',
+			'view_commission_audit_trail'=> 'deny',
 			'access_web_research'       => 'allow',
 			'access_deep_research'      => 'allow',
 			'upload_to_knowledge_vault' => 'allow',
-			// a field tech is not a Crew Lead by default, but an individual
-			// specialist can be made one per-user (the "ADD A SPECIFIC USER" case).
 			'lead_crew'                 => 'deny',
 			'handoff_jobs'              => 'deny',
 			'view_team_projects'        => 'deny',
 		],
-		// -- zdz_general (Shared Kiosk): ALL-DENY ----------------------------
-		// The most-shared, least-privileged account. Every data permission is
-		// denied: no revenue, no other-user data, no commission anything, no
-		// COGS editing, no web/deep research (no open web from a shared
-		// device), and no Knowledge Vault uploads. This all-deny profile is the
-		// single source of truth that the assistant redaction, the dashboard
-		// KPI gate (class-zdz-kpi-metrics.php), and the analytics kiosk tier all
-		// read through the bridge - so least privilege cascades from
-		// here without scattered per-account checks.
+		// -- zdz_general, the shared device: ALL-DENY ------------------------
+		// The assistant, the home figures (class-zdz-kpi-metrics.php) and the
+		// chat's tier for a shared device all read this row, so least privilege
+		// is decided in one place.
 		'zdz_general' => [
 			'view_company_revenue'       => 'deny',
 			'view_others_data'           => 'deny',
@@ -145,7 +140,7 @@ class ZDZ_Data_Permissions {
 			'access_deep_research'       => 'deny',
 			'upload_to_knowledge_vault'  => 'deny',
 			'lead_crew'                  => 'deny',  // a kiosk is never a lead
-			'handoff_jobs'               => 'deny',  //
+			'handoff_jobs'               => 'deny',
 			'view_team_projects'        => 'deny',
 		],
 	];
@@ -156,15 +151,15 @@ class ZDZ_Data_Permissions {
 		'view_others_data',
 		'view_own_commission',
 		'view_others_commissions',
-		'run_commission_calculation',     // Commissions
-		'edit_cogs_catalog',             // Commissions
-		'view_commission_audit_trail',   // Commissions
+		'run_commission_calculation',
+		'edit_cogs_catalog',
+		'view_commission_audit_trail',
 		'access_web_research',
 		'access_deep_research',
 		'upload_to_knowledge_vault',
-		'lead_crew',                     // Crew Lead hierarchy
-		'handoff_jobs',                  // job component handoff
-		'view_team_projects',            // every Project's basic info
+		'lead_crew',
+		'handoff_jobs',
+		'view_team_projects',
 	];
 
 	public static function get_instance() {
@@ -195,8 +190,8 @@ class ZDZ_Data_Permissions {
 	 *
 	 * Resolution order:
 	 *   1. Per-user override (zdz_data_permissions meta) - if 'allow' or 'deny'
-	 *   2. Role-based default (ROLE_DEFAULTS) - if meta is 'default' or missing
-	 *   3. Hard deny - if role not in ROLE_DEFAULTS
+	 *   2. The role's defaults (role_defaults()) - if meta is 'default' or missing
+	 *   3. Hard deny - if the role is not one of the platform's
 	 *
 	 * @param int $user_id WordPress user ID.
 	 * @return array<string, string> Map of permission key => 'allow'|'deny'.
@@ -212,15 +207,10 @@ class ZDZ_Data_Permissions {
 			return self::all_deny();
 		}
 
-		// Resolve primary role.
-		//
-		// An unrecognised role must NOT receive a permissive default. This
-		// previously fell back to the Field Tech profile, which ALLOWS
-		// view_others_data, web/deep research and vault uploads — so a
-		// subscriber, a WooCommerce customer, or any account whose role was
-		// momentarily unregistered silently acquired those rights. Roles are
-		// unregistered routinely: activation used to remove and re-add every
-		// role, and a rename does the same. Deny is the only safe base.
+		// The first of the person's roles the platform knows. A subscriber, a
+		// WooCommerce customer or an account whose role is not registered at the
+		// moment has none, and starts from all-deny: a permissive default would
+		// hand them other people's data without anybody deciding it.
 		$role = null;
 		foreach ( $user->roles as $r ) {
 			if ( isset( self::ROLE_DEFAULTS[ $r ] ) || 'administrator' === $r ) {
@@ -236,16 +226,8 @@ class ZDZ_Data_Permissions {
 			$role = ZDZ_User_Roles::SHARED_DEVICE_ROLE;
 		}
 
-		if ( null === $role ) {
-			// Unknown role: start from all-deny. Explicit per-user overrides
-			// below can still grant, so an administrator retains the ability to
-			// authorise an individual deliberately.
-			$role_defaults = self::all_deny();
-		} elseif ( 'administrator' === $role ) {
-			$role_defaults = self::ROLE_DEFAULTS['zdz_admin'];
-		} else {
-			$role_defaults = self::ROLE_DEFAULTS[ $role ];
-		}
+		// An unknown role starts from all-deny; the person's own setting below can still grant.
+		$role_defaults = self::role_defaults( (string) $role );
 
 		// Fetch per-user overrides
 		$overrides = get_user_meta( $user_id, 'zdz_data_permissions', true );
@@ -266,6 +248,30 @@ class ZDZ_Data_Permissions {
 		// Cache for this request lifecycle
 		self::$resolved_cache[ $user_id ] = $resolved;
 		return $resolved;
+	}
+
+	/**
+	 * What a role may do before anybody's own setting: the platform's default with the business's own over it. All-deny
+	 * for a role the platform does not know. The shared device's row is a floor: a business cannot widen it.
+	 *
+	 * @return array<string,string> permission => 'allow' | 'deny', every key of ALL_KEYS
+	 */
+	public static function role_defaults( string $role ): array {
+		$base = self::ROLE_DEFAULTS[ 'administrator' === $role ? 'zdz_admin' : $role ] ?? null;
+		if ( null === $base ) {
+			return self::all_deny();
+		}
+		$base += self::all_deny();
+		if ( 'zdz_general' === $role ) {
+			return $base;
+		}
+		$set = apply_filters( 'zdz_role_data_permissions', (array) get_option( self::OPT_ROLES, [] ) );
+		foreach ( (array) ( is_array( $set ) ? ( $set[ $role ] ?? [] ) : [] ) as $key => $val ) {
+			if ( isset( $base[ $key ] ) && in_array( $val, [ 'allow', 'deny' ], true ) ) {
+				$base[ $key ] = $val;
+			}
+		}
+		return $base;
 	}
 
 	/**

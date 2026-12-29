@@ -9,9 +9,8 @@
  *
  * Ships inside Jobs but is a general facility: any code may call ZJOB_User_Log::log()
  * while Jobs is active. Self-contained: it owns its table (wp_zjob_user_log), its
- * logger, and its admin view (Tools -> Activity Log). Guarded with class_exists so a
- * future theme-level owner can take the name over without a fatal; call sites also
- * guard, so logging is always best-effort.
+ * logger, and its admin view (Tools -> Activity Log). Call sites guard with
+ * class_exists, so logging is always best-effort.
  *
  * @package Zorderz\Jobs
  */
@@ -68,7 +67,10 @@ class ZJOB_User_Log {
 	public static function maybe_install(): void {
 		global $wpdb;
 		$table   = self::table();
-		$present = ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table );
+		$look    = static function () use ( $wpdb, $table ) {
+			return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table;
+		};
+		$present = function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'jobs_user_log', self::DB_VERSION, $look ) : $look();
 		if ( ! $present || get_option( self::VERSION_OPTION ) !== self::DB_VERSION ) {
 			self::install();
 		}
@@ -91,7 +93,7 @@ class ZJOB_User_Log {
 			'user_id'    => (int) $user_id,
 			'action'     => $action,
 			'app_id'     => substr( sanitize_key( (string) $app_id ), 0, 64 ),
-			'detail'     => substr( sanitize_text_field( (string) $detail ), 0, 255 ),
+			'detail'     => mb_substr( sanitize_text_field( (string) $detail ), 0, 255 ),
 			'meta'       => ! empty( $meta ) ? wp_json_encode( $meta ) : null,
 			'ip'         => self::client_ip(),
 			'created_at' => current_time( 'mysql', true ),

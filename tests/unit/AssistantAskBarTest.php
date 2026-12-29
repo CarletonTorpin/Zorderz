@@ -12,7 +12,7 @@
  *     ranking keeps the role's list until opens outweigh it, opens before a reset or in the future never count, and the
  *     shared device gets nothing.
  *
- * Neutral data only (Alex, Jordan, Example Co).
+ * Made-up data (Alex, Jordan, Example Co).
  *
  * @package Zorderz\Tests
  */
@@ -110,7 +110,7 @@ final class AssistantAskBarTest extends TestCase {
 
 	public function test_stock_frames_name_an_item_and_refuse_people_and_times(): void {
 		$this->assertSame( 'tape', ZDZ_Ask_Phrases::match_stock( 'how much tape do we have' ) );
-		$this->assertSame( 'hinges', ZDZ_Ask_Phrases::match_stock( 'do we have any hinges in stock?' ) );
+		$this->assertSame( 'lamps', ZDZ_Ask_Phrases::match_stock( 'do we have any lamps in stock?' ) );
 		$this->assertSame( '', ZDZ_Ask_Phrases::match_stock( 'how many leads do we have' ) );
 		$this->assertSame( '', ZDZ_Ask_Phrases::match_stock( "what's available tomorrow" ) );
 		$this->assertSame( '', ZDZ_Ask_Phrases::match_stock( 'how many are left on the Example job right now please tell me' ) );

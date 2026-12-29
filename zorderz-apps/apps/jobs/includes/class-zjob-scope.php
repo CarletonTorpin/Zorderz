@@ -2,11 +2,10 @@
 /**
  * Zorderz Jobs — the visibility Scope (a reusable, role-relative SQL predicate).
  *
- * The scope rule that was inlined inside ZJOB_Jobs::list_for() — "admins see all;
- * a crew lead sees their crew's (+ their own); everyone else sees only what they
- * created or are assigned" — extracted into a small value object so the Projects
- * container, the resolver, and any future reader express the SAME rule the SAME way
- * instead of re-deriving it per call site.
+ * One rule: admins see all; a crew lead sees their crew's (+ their own); everyone
+ * else sees only what they created or are assigned. It is a small value object so the
+ * job list, the Projects container and the resolver all ask it instead of working it
+ * out for themselves.
  *
  * THE HARD INVARIANT (do not "simplify" this away):
  *   sql_predicate() distinguishes THREE outcomes and they are NEVER interchangeable:
@@ -346,6 +345,10 @@ class ZJOB_Scope {
 	public static function can_see( int $user_id, array $row ): bool {
 		$scope = self::for_user( $user_id );
 		if ( self::TIER_NONE === $scope['tier'] ) {
+			return false;
+		}
+		// A test job of a Privacy View account, asked before "sees all": only the account and its administrator know of it.
+		if ( class_exists( 'ZJOB_Project_PV_Test' ) && ZJOB_Project_PV_Test::hides_job( $user_id, $row ) ) {
 			return false;
 		}
 		if ( ! empty( $scope['sees_all'] ) ) {

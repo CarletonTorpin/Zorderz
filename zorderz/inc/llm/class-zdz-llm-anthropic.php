@@ -11,11 +11,18 @@
  *   on the latest block for a conversation, longest first, at most 4. Web search only as the basic tool, called directly.
  *   Every body passes ZDZ_LLM_Guard before it is sent; a refusal is never "fixed" here.
  *
- * THE WORKSPACE. A key belongs to one workspace on the provider account, and zero data retention is arranged per
- * account. The business names the workspace its key must come from (the credentials row anthropic_workspace_id, or
- * the filter zdz_anthropic_workspace_id). Every answer must carry that anthropic-workspace-id header or it is not used;
- * a missing header is refused too. With no workspace configured nothing is sent at all: an answer from an unknown
- * workspace could not be told from the right one, and refusing after the call would still have sent the data.
+ * THE WORKSPACE. A key belongs to one workspace of a provider account, and an account's terms go with it. The business
+ * names the workspace its key must come from (the credentials row anthropic_workspace_id, or the filter
+ * zdz_anthropic_workspace_id). An answer without that anthropic-workspace-id header is not used, and with no workspace
+ * named nothing is sent.
+ *
+ * AN ANSWER READ AS IT IS WRITTEN. send_stream() is the same try with "stream": true, read as server-sent events: the
+ * same body, the same guard, the same key and workspace rules (the workspace is checked before one piece of text is
+ * passed on). The events are put back together into exactly the answer send() returns, so the router prices, books and
+ * checks it the same way. $on_text gets the answer's text so far (thinking never), at most every $emit_every seconds;
+ * returning false from it stops the read. Bounded by the call's own deadline and by MAX_STREAM_BYTES. A site that cannot
+ * read this way (no cURL, outside requests blocked, or something on the site that answers or refuses them itself, such as
+ * the staging guard) gets the whole read, send(), and $on_text is never called.
  *
  * Prices come from the router's configuration (ZDZ_Core_LLM::prices_for()), never from a table in this file.
  *
@@ -32,10 +39,14 @@ class ZDZ_LLM_Anthropic implements ZDZ_LLM_Provider {
 	const VERSION   = '2023-06-01';
 	const MAX_MARKS = 4;
 	const WEB_USES  = 3;                                // searches one web call may make (priced by the router)
+	const MAX_STREAM_BYTES = 16777216;                  // the most one streamed read may send back (the longest answer is well under it)
 
 	private $key_fn;
 	private $clock;
 	private $ws_fn;
+
+	/** The least real time, in seconds, between two $on_text calls of one streamed read (a suite sets 0). */
+	public $emit_every = 0.25;
 
 	/**
 	 * @param callable|null $key_fn returns the key (default: the credentials row anthropic_api_key); read per call, kept nowhere
@@ -228,17 +239,25 @@ class ZDZ_LLM_Anthropic implements ZDZ_LLM_Provider {
 
 	/* ------------------------------------------------------------------ one try */
 
-	public function send( array $neutral, $deadline ) {
+	/**
+	 * Everything that is settled before a request leaves, for both ways of reading the answer: the key, the workspace the
+	 * answer must name, the body past the guard, and the seconds left.
+	 *
+	 * @return array{want_ws:string,left:int,args:array}|WP_Error args are wp_remote_post()'s
+	 */
+	private function prepare( array $neutral, $deadline, $stream = false ) {
 		$key = $this->key();
 		if ( '' === $key ) {
 			return new WP_Error( 'zdz_llm_no_key', __( 'The Ai is not set up yet: an admin enters the Anthropic key in the Zorderz credentials.', 'zorderz' ), array( 'status' => 0, 'kind' => 'auth', 'billed' => false ) );
 		}
 		$want_ws = $this->want_workspace();
 		if ( '' === $want_ws ) {
-			unset( $key );
 			return new WP_Error( 'zdz_llm_no_workspace', __( 'The Ai is not set up yet: an admin enters the workspace ID the Anthropic key belongs to in the Zorderz credentials.', 'zorderz' ), array( 'status' => 0, 'kind' => 'auth', 'billed' => false ) );
 		}
-		$body    = self::body( $neutral );
+		$body = self::body( $neutral );
+		if ( $stream ) {
+			$body['stream'] = true;
+		}
 		$headers = self::headers( $key );
 		$refused = ZDZ_LLM_Guard::check( self::URL, $headers, $body, ! empty( $neutral['web'] ) );
 		if ( $refused ) {
@@ -248,13 +267,26 @@ class ZDZ_LLM_Anthropic implements ZDZ_LLM_Provider {
 		if ( $left < 1 ) {
 			return ZDZ_LLM_Wire::error( 'network', 0, false );
 		}
-		$r = wp_remote_post( self::URL, array(
-			'timeout'     => $left,
-			'redirection' => 0,
-			'headers'     => $headers,
-			'body'        => wp_json_encode( $body ),
-		) );
-		unset( $key, $headers );
+		return array(
+			'want_ws' => $want_ws,
+			'left'    => $left,
+			'args'    => array(
+				'timeout'     => $left,
+				'redirection' => 0,
+				'headers'     => $headers,
+				'body'        => wp_json_encode( $body ),
+			),
+		);
+	}
+
+	public function send( array $neutral, $deadline ) {
+		$ready = $this->prepare( $neutral, $deadline );
+		if ( is_wp_error( $ready ) ) {
+			return $ready;
+		}
+		$want_ws = $ready['want_ws'];
+		$r       = wp_remote_post( self::URL, $ready['args'] );
+		unset( $ready );
 		if ( is_wp_error( $r ) ) {
 			return ZDZ_LLM_Wire::transport_error( $r );
 		}
@@ -294,4 +326,314 @@ class ZDZ_LLM_Anthropic implements ZDZ_LLM_Provider {
 			'usd'       => null,
 		);
 	}
+
+	/* ------------------------------------------------------------------ one try, read as it is written */
+
+	/**
+	 * One try, read as it arrives. The same answer as send(), or the same kinds of failure, plus 'cancelled' when $on_text
+	 * returned false (the read stopped; the call ran, so it is billed).
+	 *
+	 * @param callable $on_text fn( string $text_so_far ): bool|null -- false stops the read
+	 */
+	public function send_stream( array $neutral, $deadline, callable $on_text ) {
+		$ready = $this->prepare( $neutral, $deadline, true );
+		if ( is_wp_error( $ready ) ) {
+			return $ready;
+		}
+		if ( ! $this->can_stream( $ready['args'] ) ) {
+			unset( $ready );
+			return $this->send( $neutral, $deadline );
+		}
+
+		$st = array(
+			'status' => 0, 'head' => array(), 'ws_ok' => null, 'buf' => '', 'bytes' => 0, 'err_body' => '', 'blocks' => array(),
+			'model' => '', 'u_start' => array(), 'u_delta' => array(), 'written' => 0, 'stop' => '', 'done' => false,
+			'error_type' => '', 'cancelled' => false, 'last_emit' => 0.0, 'emitted' => '',
+		);
+		$self      = $this;
+		$want_ws   = $ready['want_ws'];
+		$on_header = function ( $line ) use ( &$st ) {
+			$line = rtrim( (string) $line, "\r\n" );
+			if ( preg_match( '#^HTTP/\S+\s+(\d{3})#', $line, $m ) ) {
+				$st['status'] = (int) $m[1];   // an interim status (100 Continue) is replaced by the final one
+				$st['head']   = array();
+			} elseif ( false !== strpos( $line, ':' ) ) {
+				list( $k, $v ) = explode( ':', $line, 2 );
+				$st['head'][ strtolower( trim( $k ) ) ] = trim( $v );
+			}
+		};
+		$on_data = function ( $chunk ) use ( &$st, $self, $want_ws, $on_text ) {
+			$chunk        = (string) $chunk;
+			$st['bytes'] += strlen( $chunk );
+			if ( $st['bytes'] > self::MAX_STREAM_BYTES ) {
+				return false;                  // no answer is this long: stop, and call it cut off
+			}
+			if ( 200 !== $st['status'] ) {
+				if ( strlen( $st['err_body'] ) < 65536 ) {
+					$st['err_body'] .= $chunk;
+				}
+				return true;
+			}
+			if ( null === $st['ws_ok'] ) {
+				// the workspace is known before the first byte of the answer: nothing is passed on from another account
+				$st['ws_ok'] = self::from_workspace( $st['head'], $want_ws );
+				if ( ! $st['ws_ok'] ) {
+					return false;
+				}
+			}
+			$st['buf'] .= $chunk;
+			$grew = false;
+			while ( false !== ( $p = self::event_end( $st['buf'] ) ) ) {
+				$event     = substr( $st['buf'], 0, $p[0] );
+				$st['buf'] = (string) substr( $st['buf'], $p[1] );
+				if ( self::apply_event( $st, $event ) ) {
+					$grew = true;
+				}
+			}
+			$now = microtime( true );
+			if ( $grew && $now - $st['last_emit'] >= (float) $self->emit_every ) {
+				$text = self::answer( $st['blocks'] )[0];
+				if ( $text !== $st['emitted'] ) {
+					$st['last_emit'] = $now;
+					$st['emitted']   = $text;
+					if ( false === call_user_func( $on_text, $text ) ) {
+						$st['cancelled'] = true;
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+
+		$net = $this->stream_post( self::URL, $ready['args'], $on_header, $on_data );
+		unset( $ready );
+
+		if ( $st['cancelled'] ) {
+			return ZDZ_LLM_Wire::error( 'cancelled', 200, true, self::stream_usage( $st ) );
+		}
+		if ( 0 === $st['status'] ) {
+			// never got an answer: a time-out probably ran on the model (billed), a refused connection did not
+			return ZDZ_LLM_Wire::error( 'network', 0, 28 === (int) ( $net['errno'] ?? 0 ) );
+		}
+		if ( 200 !== $st['status'] ) {
+			$data  = json_decode( $st['err_body'], true );
+			$type  = is_array( $data ) ? (string) ( $data['error']['type'] ?? '' ) : '';
+			$retry = (float) ( $st['head']['retry-after'] ?? 0 );
+			return ZDZ_LLM_Wire::error( ZDZ_LLM_Wire::classify( $st['status'], $type ), $st['status'], false, null, $retry );
+		}
+		if ( null === $st['ws_ok'] ) {
+			$st['ws_ok'] = self::from_workspace( $st['head'], $want_ws );   // a 200 with no body at all
+		}
+		if ( ! $st['ws_ok'] ) {
+			return ZDZ_LLM_Wire::error( 'wrong_workspace', 200, true );
+		}
+		if ( '' !== $st['error_type'] ) {
+			// an error event part-way through (overloaded, api_error): the call ran, so it is billed
+			return ZDZ_LLM_Wire::error( ZDZ_LLM_Wire::classify( 0, $st['error_type'] ), 200, true, self::stream_usage( $st ) );
+		}
+		if ( ! $st['done'] ) {
+			return ZDZ_LLM_Wire::error( 'network', 200, true, self::stream_usage( $st ) );   // cut off before the end: it ran
+		}
+		$usage = self::usage( self::stream_counts( $st ) );
+		if ( 'refusal' === $st['stop'] ) {
+			return ZDZ_LLM_Wire::error( 'refused', 200, true, $usage );
+		}
+		list( $text, $cites ) = self::answer( $st['blocks'] );
+		$json = null;
+		if ( ! empty( $neutral['json_schema'] ) ) {
+			$j    = json_decode( $text, true );
+			$json = is_array( $j ) ? $j : null;
+		}
+		return array(
+			'text'      => $text,
+			'json'      => $json,
+			'citations' => $cites,
+			'usage'     => $usage,
+			'model'     => '' !== $st['model'] ? $st['model'] : (string) $neutral['model'],
+			'http'      => 200,
+			'stop'      => $st['stop'],
+			'usd'       => null,
+		);
+	}
+
+	/** Did this answer come from the workspace the key must belong to? */
+	private static function from_workspace( array $head, $want_ws ) {
+		$ws = trim( (string) ( $head['anthropic-workspace-id'] ?? '' ) );
+		return '' !== $ws && hash_equals( (string) $want_ws, $ws );
+	}
+
+	/** The usage a streamed read has reported so far: its start, then its latest counts. */
+	private static function stream_counts( array $st ) {
+		return array_merge( $st['u_start'], array_filter( $st['u_delta'], function ( $v ) { return null !== $v; } ) );
+	}
+
+	/**
+	 * What a read that did not finish used, or null when it never said (the router then counts the try at its most).
+	 * The counts sent at the start hold almost none of the output, and the final count never came, so the output written
+	 * so far is counted the router's cautious way: a token per 3 bytes, thinking included.
+	 */
+	private static function stream_usage( array $st ) {
+		if ( ! $st['u_start'] && ! $st['u_delta'] ) {
+			return null;
+		}
+		$u = self::usage( self::stream_counts( $st ) );
+		if ( ! $st['u_delta'] ) {
+			$u['out'] = max( $u['out'], (int) ceil( $st['written'] / 3 ) );
+		}
+		return $u;
+	}
+
+	/** Where the next whole server-sent event ends in $buf: [ end of the event, start of the next ], or false. */
+	private static function event_end( $buf ) {
+		$a = strpos( $buf, "\n\n" );
+		$b = strpos( $buf, "\r\n\r\n" );
+		if ( false === $a && false === $b ) {
+			return false;
+		}
+		if ( false !== $b && ( false === $a || $b < $a ) ) {
+			return array( $b, $b + 4 );
+		}
+		return array( $a, $a + 2 );
+	}
+
+	/**
+	 * One server-sent event into the read's state. True when the answer's text grew. Thinking is never kept: its blocks are
+	 * recorded by type only, so answer() still separates the text around them as it does for send(); only its size counts,
+	 * toward what an unfinished read used.
+	 */
+	private static function apply_event( array &$st, $event ) {
+		$data = '';
+		foreach ( preg_split( '/\r?\n/', (string) $event ) as $line ) {
+			if ( 0 === strpos( $line, 'data:' ) ) {
+				$data .= ltrim( substr( $line, 5 ), ' ' );
+			}
+		}
+		$e = '' === $data ? null : json_decode( $data, true );
+		if ( ! is_array( $e ) ) {
+			return false;
+		}
+		switch ( (string) ( $e['type'] ?? '' ) ) {
+			case 'message_start':
+				$st['model']   = (string) ( $e['message']['model'] ?? '' );
+				$st['u_start'] = is_array( $e['message']['usage'] ?? null ) ? $e['message']['usage'] : array();
+				return false;
+			case 'content_block_start':
+				$i = (int) ( $e['index'] ?? count( $st['blocks'] ) );
+				$b = is_array( $e['content_block'] ?? null ) ? $e['content_block'] : array();
+				$t = (string) ( $b['type'] ?? '' );
+				$st['blocks'][ $i ] = 'text' === $t
+					? array( 'type' => 'text', 'text' => (string) ( $b['text'] ?? '' ), 'citations' => is_array( $b['citations'] ?? null ) ? $b['citations'] : array() )
+					: array( 'type' => $t );
+				ksort( $st['blocks'] );
+				return 'text' === $t && '' !== (string) ( $b['text'] ?? '' );
+			case 'content_block_delta':
+				$i = (int) ( $e['index'] ?? -1 );
+				$d = is_array( $e['delta'] ?? null ) ? $e['delta'] : array();
+				$st['written'] += strlen( (string) ( $d['text'] ?? '' ) ) + strlen( (string) ( $d['thinking'] ?? '' ) );
+				if ( ! isset( $st['blocks'][ $i ] ) || 'text' !== $st['blocks'][ $i ]['type'] ) {
+					return false;   // thinking, signatures, a tool's input: never text
+				}
+				if ( 'text_delta' === ( $d['type'] ?? '' ) ) {
+					$st['blocks'][ $i ]['text'] .= (string) ( $d['text'] ?? '' );
+					return true;
+				}
+				if ( 'citations_delta' === ( $d['type'] ?? '' ) && is_array( $d['citation'] ?? null ) ) {
+					$st['blocks'][ $i ]['citations'][] = $d['citation'];
+				}
+				return false;
+			case 'message_delta':
+				if ( isset( $e['delta']['stop_reason'] ) ) {
+					$st['stop'] = (string) $e['delta']['stop_reason'];
+				}
+				if ( is_array( $e['usage'] ?? null ) ) {
+					$st['u_delta'] = array_merge( $st['u_delta'], $e['usage'] );
+				}
+				return false;
+			case 'message_stop':
+				$st['done'] = true;
+				return false;
+			case 'error':
+				$st['error_type'] = (string) ( $e['error']['type'] ?? 'api_error' );
+				return false;
+		}
+		return false;   // ping, and anything new
+	}
+
+	/**
+	 * May this request be read as it is written from this site? Not without cURL. Not where the site blocks outside
+	 * requests (WordPress knows which hosts stay open), nor where something on it answers or refuses them itself (the
+	 * staging guard on a copy of the site, a plugin's stand-in): all of those act on WordPress's own HTTP call, so the
+	 * whole read is used and they keep their say.
+	 */
+	protected function can_stream( array $args ) {
+		if ( ! function_exists( 'curl_init' ) || ! function_exists( 'curl_exec' ) || ! function_exists( 'curl_setopt_array' ) ) {
+			return false;
+		}
+		if ( defined( 'WP_HTTP_BLOCK_EXTERNAL' ) && WP_HTTP_BLOCK_EXTERNAL ) {
+			return false;
+		}
+		return ! function_exists( 'apply_filters' ) || false === apply_filters( 'pre_http_request', false, array( 'method' => 'POST' ) + $args, self::URL );
+	}
+
+	/**
+	 * The network part of send_stream(): POST $args['body'] to $url and hand each header line and each piece of the body
+	 * over as it arrives. $on_data returning false stops the transfer. Returns [ 'errno' => cURL's error number ].
+	 *
+	 * cURL directly, because WordPress's HTTP call hands the body over only when it is whole, and asks a second time when
+	 * a transfer is stopped part-way (which would pay for the answer twice). The proxy, the certificates and the
+	 * http_api_curl hook are WordPress's own, as wp_remote_post() would use them.
+	 */
+	// phpcs:disable WordPress.WP.AlternativeFunctions -- WordPress's HTTP functions cannot read an answer as it arrives; see above
+	protected function stream_post( $url, array $args, callable $on_header, callable $on_data ) {
+		$timeout = max( 1, (int) ( $args['timeout'] ?? 1 ) );
+		$lines   = array( 'accept: text/event-stream', 'expect:' );   // no wait for a go-ahead before the body
+		foreach ( (array) ( $args['headers'] ?? array() ) as $k => $v ) {
+			$lines[] = $k . ': ' . $v;
+		}
+		$ch   = curl_init( $url );
+		$opts = array(
+			CURLOPT_POST           => true,
+			CURLOPT_POSTFIELDS     => (string) ( $args['body'] ?? '' ),
+			CURLOPT_HTTPHEADER     => $lines,
+			CURLOPT_RETURNTRANSFER => false,
+			CURLOPT_FOLLOWLOCATION => false,
+			CURLOPT_CONNECTTIMEOUT => min( 10, $timeout ),
+			CURLOPT_TIMEOUT        => $timeout,
+			CURLOPT_SSL_VERIFYPEER => true,
+			CURLOPT_SSL_VERIFYHOST => 2,
+		);
+		if ( defined( 'CURLPROTO_HTTPS' ) ) {
+			$opts[ CURLOPT_PROTOCOLS ] = CURLPROTO_HTTPS;
+		}
+		if ( defined( 'CURLOPT_SUPPRESS_CONNECT_HEADERS' ) ) {
+			$opts[ CURLOPT_SUPPRESS_CONNECT_HEADERS ] = true;   // a proxy's own answer is never read as the provider's
+		}
+		if ( defined( 'ABSPATH' ) && defined( 'WPINC' ) && is_readable( ABSPATH . WPINC . '/certificates/ca-bundle.crt' ) ) {
+			$opts[ CURLOPT_CAINFO ] = ABSPATH . WPINC . '/certificates/ca-bundle.crt';
+		}
+		$proxy = class_exists( 'WP_HTTP_Proxy' ) ? new WP_HTTP_Proxy() : null;
+		if ( $proxy && $proxy->is_enabled() && $proxy->send_through_proxy( $url ) ) {
+			$opts[ CURLOPT_PROXYTYPE ] = CURLPROXY_HTTP;
+			$opts[ CURLOPT_PROXY ]     = $proxy->host();
+			$opts[ CURLOPT_PROXYPORT ] = (int) $proxy->port();
+			if ( $proxy->use_authentication() ) {
+				$opts[ CURLOPT_PROXYAUTH ]    = CURLAUTH_ANY;
+				$opts[ CURLOPT_PROXYUSERPWD ] = $proxy->authentication();
+			}
+		}
+		curl_setopt_array( $ch, $opts );
+		if ( function_exists( 'do_action_ref_array' ) ) {
+			do_action_ref_array( 'http_api_curl', array( &$ch, $args, $url ) );   // the site's own limits on a request apply here too
+		}
+		curl_setopt( $ch, CURLOPT_HEADERFUNCTION, function ( $c, $line ) use ( $on_header ) {
+			call_user_func( $on_header, $line );
+			return strlen( $line );
+		} );
+		curl_setopt( $ch, CURLOPT_WRITEFUNCTION, function ( $c, $data ) use ( $on_data ) {
+			return false === call_user_func( $on_data, $data ) ? 0 : strlen( $data );   // fewer bytes than given: cURL stops
+		} );
+		curl_exec( $ch );
+		return array( 'errno' => (int) curl_errno( $ch ) );
+	}
+	// phpcs:enable WordPress.WP.AlternativeFunctions
 }

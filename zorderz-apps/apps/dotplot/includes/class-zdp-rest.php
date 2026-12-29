@@ -1,15 +1,17 @@
 <?php
 /**
- * ZDP_Rest — the dot-plot REST surface under zorderz/v1 (ZDZ_REST_NS).
+ * ZDP_Rest: Dot Plot's routes under zorderz/v1 (ZDZ_REST_NS). Every one asks ZDP_Access first, for the signed-in person;
+ * whose rows are drawn is never read from a request.
  *
- * Three routes, all gated on ZDZ_Plugin_API::user_can_access_app( ..., 'dotplot' ):
- *   GET  /dotplot/sources   the sources this viewer may plot (money sources hidden if unentitled)
- *   POST /dotplot/plot      validate an untrusted spec through ZDZ_Report_Sources and return the grid
- *   POST /dotplot/dictate   turn an utterance into a PROPOSED spec (still validated by /plot)
+ *   GET  /dotplot/plots                 the saved plots this person may open (shelf: the first four, and how many there are)
+ *   POST /dotplot/plots                 save one (an administrator)
+ *   POST /dotplot/plots/<code>/archive  put one away (its owner or an administrator)
+ *   GET  /dotplot/options               what this person may put on a plot: rows, marks, groups, orders, and the Ai's state
+ *   POST /dotplot/draw                  a plot, by its code or as a description; the description is checked, never trusted
+ *   POST /dotplot/dictate               a sentence turned into a description; nothing is drawn or saved by it
+ *   POST /dotplot/retry                 end the Ai's pause (an administrator)
  *
- * The spec on /plot is HOSTILE input: it is passed verbatim to ZDZ_Report_Sources::read(), which
- * re-validates it (unknown source / un-allow-listed entity / filter / window, or an unentitled
- * money source => refusal, nothing gathered). This class never queries anything itself.
+ * A refusal is a sentence: { ok: false, message }.
  *
  * @package Zorderz\DotPlot
  */
@@ -22,141 +24,111 @@ if ( ! class_exists( 'ZDP_Rest' ) ) {
 
 	class ZDP_Rest {
 
-		public static function init(): void {
-			/* Routes are registered on rest_api_init (wired in app.php). */
-		}
-
-		private static function ns(): string {
-			return defined( 'ZDZ_REST_NS' ) ? ZDZ_REST_NS : 'zorderz/v1';
-		}
-
 		public static function register_routes(): void {
-			$ns = self::ns();
-
-			register_rest_route(
-				$ns,
-				'/dotplot/sources',
-				array(
-					'methods'             => 'GET',
-					'callback'            => array( __CLASS__, 'route_sources' ),
-					'permission_callback' => array( __CLASS__, 'gate' ),
-				)
-			);
-
-			register_rest_route(
-				$ns,
-				'/dotplot/plot',
-				array(
-					'methods'             => 'POST',
-					'callback'            => array( __CLASS__, 'route_plot' ),
-					'permission_callback' => array( __CLASS__, 'gate' ),
-				)
-			);
-
-			register_rest_route(
-				$ns,
-				'/dotplot/dictate',
-				array(
-					'methods'             => 'POST',
-					'callback'            => array( __CLASS__, 'route_dictate' ),
-					'permission_callback' => array( __CLASS__, 'gate' ),
-				)
-			);
+			$ns  = defined( 'ZDZ_REST_NS' ) ? ZDZ_REST_NS : 'zorderz/v1';
+			$add = static function ( string $path, string $method, string $does ) use ( $ns ) {
+				register_rest_route( $ns, '/dotplot/' . $path, array( 'methods' => $method, 'callback' => array( __CLASS__, $does ), 'permission_callback' => array( __CLASS__, 'gate' ) ) );
+			};
+			$add( 'plots', 'GET', 'plots' );
+			$add( 'plots', 'POST', 'save' );
+			$add( 'plots/(?P<code>DP-\d{4}-\d{4,8})/archive', 'POST', 'archive' );
+			$add( 'options', 'GET', 'options' );
+			$add( 'draw', 'POST', 'draw' );
+			$add( 'dictate', 'POST', 'dictate' );
+			$add( 'retry', 'POST', 'retry' );
 		}
 
-		/** App-access gate: a logged-in user who may access the dot-plot app. */
-		public static function gate(): bool {
-			$uid = get_current_user_id();
-			if ( ! $uid ) {
-				return false;
-			}
-			if ( class_exists( 'ZDZ_Plugin_API' ) && method_exists( 'ZDZ_Plugin_API', 'user_can_access_app' ) ) {
-				return (bool) ZDZ_Plugin_API::user_can_access_app( $uid, ZDP_APP_ID );
-			}
-			return current_user_can( 'manage_options' );
+		/** @return bool|WP_Error */
+		public static function gate() {
+			$why = ZDP_Access::why_not( (int) get_current_user_id() );
+			return '' === $why ? true : new WP_Error( 'zdp_closed', $why, array( 'status' => is_user_logged_in() ? 403 : 401 ) );
 		}
 
-		/**
-		 * The sources this viewer may pick. A money source is omitted entirely when the viewer
-		 * lacks view_company_revenue (the same drop-the-whole-metric discipline the KPI filter
-		 * uses), so an unentitled reader never even sees a money option to try.
-		 */
-		public static function route_sources( $request ) {
-			if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
-				return new WP_REST_Response( array( 'ok' => false, 'error' => 'reporting_unavailable', 'sources' => array() ), 200 );
-			}
-			$uid          = get_current_user_id();
-			$can_revenue  = class_exists( 'ZDZ_Data_Permissions' )
-				? (bool) ZDZ_Data_Permissions::can( $uid, 'view_company_revenue' )
-				: false;
+		private static function body( $request ): array {
+			$b = $request->get_json_params();
+			return is_array( $b ) ? $b : (array) $request->get_body_params();
+		}
 
-			$out = array();
-			foreach ( ZDZ_Report_Sources::sources() as $key => $s ) {
-				if ( ! empty( $s['money_class'] ) && ! $can_revenue ) {
-					continue; // never advertise a money source to a viewer who cannot see money.
+		private static function text( $v ): string {
+			return is_scalar( $v ) ? trim( (string) $v ) : '';
+		}
+
+		/** An answer, or an error as the page reads one. */
+		private static function say( $r, string $as = '' ) {
+			if ( is_wp_error( $r ) ) {
+				$d = (array) $r->get_error_data();
+				return new WP_REST_Response( array( 'ok' => false, 'message' => $r->get_error_message() ), (int) ( $d['status'] ?? 200 ) );
+			}
+			return new WP_REST_Response( array( 'ok' => true ) + ( '' !== $as ? array( $as => $r ) : (array) $r ), 200 );
+		}
+
+		public static function plots( $request ) {
+			$uid  = (int) get_current_user_id();
+			$all  = '1' === self::text( $request->get_param( 'all' ) );
+			$list = array_map( static function ( $p ) use ( $uid ) { return ZDP_Plots::card( $p, $uid ); }, ZDP_Plots::all_for( $uid, $all ? 0 : ZDP_Plots::SHELF ) );
+			return self::say( array( 'plots' => $list, 'total' => ZDP_Plots::count_for( $uid ), 'can_save' => ZDP_Access::is_admin( $uid ) ) );
+		}
+
+		public static function save( $request ) {
+			$b    = self::body( $request );
+			$uid  = (int) get_current_user_id();
+			$plot = ZDP_Plots::save( $b['spec'] ?? null, $uid, 'private' === self::text( $b['visibility'] ?? '' ) ? 'private' : 'team' );
+			return self::say( is_wp_error( $plot ) ? $plot : ZDP_Plots::card( $plot, $uid ), 'plot' );
+		}
+
+		public static function archive( $request ) {
+			return ZDP_Plots::archive( self::text( $request->get_param( 'code' ) ), (int) get_current_user_id() )
+				? self::say( array() )
+				: self::say( new WP_Error( 'zdp_none', __( 'There is no such plot.', 'zorderz' ), array( 'status' => 404 ) ) );
+		}
+
+		public static function draw( $request ) {
+			$b    = self::body( $request );
+			$uid  = (int) get_current_user_id();
+			$code = self::text( $b['code'] ?? '' );
+			if ( '' === $code ) {
+				return self::say( ZDP_Grid::draw( $b['spec'] ?? null, $uid ), 'plot' );
+			}
+			$plot = ZDP_Plots::get( $code, $uid );
+			if ( ! $plot ) {
+				return self::say( new WP_Error( 'zdp_none', __( 'There is no such plot.', 'zorderz' ), array( 'status' => 404 ) ) );
+			}
+			ZDP_Plots::opened( $plot['id'] );
+			$grid = ZDP_Grid::draw( $plot['spec'], $uid, $code );
+			return self::say( is_wp_error( $grid ) ? $grid : $grid + array( 'saved' => ZDP_Plots::card( $plot, $uid ) ), 'plot' );
+		}
+
+		public static function options( $request ) {
+			$uid  = (int) get_current_user_id();
+			$rows = array();
+			foreach ( ZDP_Ai::menu( $uid ) as $key => $m ) {
+				$marks = array();
+				foreach ( $m['marks'] as $mk => $mark ) {
+					$marks[] = array( 'key' => $mk, 'label' => $mark['label'], 'family' => $mark['family'], 'money' => $mark['money'] );
 				}
-				$out[] = array(
-					'key'         => $key,
-					'label'       => (string) $s['label'],
-					'entities'    => array_values( $s['entities'] ),
-					'money_class' => ! empty( $s['money_class'] ),
-					'has_amount'  => '' !== (string) $s['amount_path'],
-					'filterable'  => array_values( $s['filterable'] ),
-				);
+				$rows[] = array( 'key' => $key, 'label' => $m['kind']['label'], 'marks' => $marks, 'groups' => (object) $m['kind']['groups'], 'sorts' => (object) ( $m['kind']['sorts'] + ZDP_Rows::dot_sorts() ) );
 			}
-
-			return new WP_REST_Response( array( 'ok' => true, 'sources' => $out, 'can_revenue' => $can_revenue ), 200 );
+			$admin = ZDP_Access::is_admin( $uid );
+			return self::say( array( 'rows' => $rows, 'most' => array( 'marks' => ZDP_Spec::MARKS, 'steps' => ZDP_Spec::STEPS ), 'can_save' => $admin, 'ai' => ZDP_Ai::availability( $uid ) + array( 'can_retry' => $admin ) ) );
 		}
 
-		/**
-		 * Validate an untrusted spec and return the grid. The server sets __viewer from the
-		 * authenticated user — the client cannot choose whose entitlement is checked.
-		 */
-		public static function route_plot( $request ) {
-			if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
-				return new WP_REST_Response( array( 'ok' => false, 'error' => 'reporting_unavailable' ), 200 );
+		public static function dictate( $request ) {
+			$b    = self::body( $request );
+			$uid  = (int) get_current_user_id();
+			$spec = ZDP_Ai::plan( wp_strip_all_tags( self::text( $b['say'] ?? '' ) ), $uid );
+			if ( is_wp_error( $spec ) ) {
+				return new WP_REST_Response( array( 'ok' => false, 'message' => $spec->get_error_message(), 'ai' => ZDP_Ai::availability( $uid ) + array( 'can_retry' => ZDP_Access::is_admin( $uid ) ) ), 200 );
 			}
-
-			$body = $request->get_json_params();
-			if ( ! is_array( $body ) ) {
-				$body = (array) $request->get_params();
-			}
-
-			$spec = array(
-				'source'  => isset( $body['source'] ) ? (string) $body['source'] : '',
-				'entity'  => isset( $body['entity'] ) ? (string) $body['entity'] : '',
-				'axis'    => isset( $body['axis'] ) ? (string) $body['axis'] : 'count',
-				'bucket'  => isset( $body['bucket'] ) ? (string) $body['bucket'] : 'day',
-				'window'  => is_array( $body['window'] ?? null ) ? $body['window'] : array(),
-				'filters' => is_array( $body['filters'] ?? null ) ? $body['filters'] : array(),
-				// Server-authoritative — the model / client never sets whose money entitlement counts.
-				'__viewer' => get_current_user_id(),
-			);
-
-			$grid   = ZDZ_Report_Sources::read( $spec );
-			$status = ! empty( $grid['ok'] ) ? 200 : ( ( ( $grid['error'] ?? '' ) === 'zdz_report_forbidden_money' ) ? 403 : 400 );
-
-			return new WP_REST_Response( $grid, $status );
+			return self::say( $spec, 'spec' );
 		}
 
-		/**
-		 * Turn a natural-language utterance into a PROPOSED spec. The proposal is NOT trusted — the
-		 * client submits it to /plot, which re-validates it. Degrades cleanly when the AI gateway
-		 * is unavailable.
-		 */
-		public static function route_dictate( $request ) {
-			$body      = $request->get_json_params();
-			$utterance = is_array( $body ) && isset( $body['utterance'] ) ? (string) $body['utterance'] : '';
-			$utterance = trim( wp_strip_all_tags( $utterance ) );
-			if ( '' === $utterance ) {
-				return new WP_REST_Response( array( 'ok' => false, 'error' => 'empty_utterance' ), 400 );
+		public static function retry( $request ) {
+			$uid = (int) get_current_user_id();
+			if ( ! ZDP_Access::is_admin( $uid ) ) {
+				return self::say( new WP_Error( 'zdp_admin', __( 'Only an administrator can do that.', 'zorderz' ), array( 'status' => 403 ) ) );
 			}
-			if ( ! class_exists( 'ZDP_Ai' ) ) {
-				return new WP_REST_Response( array( 'ok' => false, 'error' => 'ai_unavailable' ), 200 );
-			}
-			// A dictation miss is not an HTTP error — the UI degrades to manual field selection.
-			$result = ZDP_Ai::plan_spec( $utterance, get_current_user_id() );
-			return new WP_REST_Response( $result, 200 );
+			ZDP_Ai::retry();
+			return self::say( ZDP_Ai::availability( $uid ) + array( 'can_retry' => true ), 'ai' );
 		}
 	}
 }

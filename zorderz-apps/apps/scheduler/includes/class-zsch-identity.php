@@ -28,7 +28,6 @@
  * automated caller write to the calendar: a machine write that is attributed,
  * reviewable and reversible is defensible, and one that is not, is not.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

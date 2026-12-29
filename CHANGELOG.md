@@ -9,7 +9,1571 @@ Zorderz ships as two artifacts that upgrade together: the theme
 apps bundle (`zorderz-apps-<version>.zip`). **Install or upgrade the theme first,
 then the apps**: the ordering matters and is not enforced by WordPress. From 2.0
 there is a third, optional download: the reference Charts hub
-(`zorderz-hub-<version>.zip`), a Python service for a separate computer.
+(`zorderz-hub-<version>.zip`), a Python service for a separate computer. From 2.2
+there is a fourth, optional too: the gateways (`zorderz-gateway-<version>.zip`),
+small services a business runs in its own Cloudflare account.
+
+---
+
+## [2.2.0] - 2026-12-28
+
+Two new apps, **Notes** and **Lessons**, bring Zorderz to 32, and Estimates gains the **Document desk**, where a team
+makes, emails, and tracks estimates and invoices on the business's own store, with or without a billing system. The
+Route Planner finds places for a sign trailer, for yard signs, and for door hangers from one sentence. The Schedule
+books a visit straight from a job, a lead can be emailed in words written for that one customer, Prep can check a job
+against its bill, and receipts are built on your own site. Much of this stays off until an administrator turns it on.
+
+**This release also closes faults that were open in 2.1.2**, among them a list of the team's photos that a visitor
+without an account could read. "Security" below says what was open. Please update soon: install the theme first, then
+the apps.
+
+### Upgrade notes
+
+**Do this**
+- Upload both zips, the theme first, then the apps, and reload open Zorderz pages once. The next page load makes the
+  new tables and columns by itself, and puts some older column definitions right once; on a large site it can take a
+  moment. WordPress 6.5 and PHP 8.0 are still enough. The Charts hub and the gateways are optional and never installed
+  in WordPress.
+- **Open wp-admin once as an administrator after the update.** The photos, sketches, signature pages, and receipt
+  pictures stored before are then made private in WordPress, in small steps over some minutes. If the early Privacy
+  View gate is installed (Zorderz → Privacy View says so), the same page load tells it what this version opens. Until
+  then, an account in Privacy View cannot open what is new in this version.
+- **If you sent receipts from this site,** look in the web server's log for requests to `/wp-trackback.php`. Up to
+  2.1.2 WordPress gave whoever counted through its numbers the private links of receipts. Links that were given out
+  still open: give such a receipt a new link.
+- **A file keeps its address, and your server opens it by itself for whoever has that address.** Somebody who copied
+  the address of an older photo can still open that one photo. To close that, use the rule under Zorderz → Settings,
+  "Who opens a stored file". It is off until you put it on your server.
+- **If your invoices carry FreshBooks' own discount on the whole invoice,** read "Figures that can change" before the
+  next pay run: up to 2.1.2 Commission added such a discount instead of taking it off.
+- **Two clocks:** if the time zone in the Business Profile and the one in WordPress's General settings differ, some
+  apps went by one and some by the other. Tools → Zorderz Integration Health says so now, and a box in the Business
+  Profile makes them one.
+- **Behind a proxy or CDN,** return the visitor's address on two filters: `zdz_client_ip` (customers' pages, receipts,
+  Knowledge links, registration) and `zdz_magic_link_rate_limit_ip` (sign-in). Without them all visitors share one
+  limit.
+- **Invoices with a pay link on a FreshBooks invoice:** look at them in FreshBooks. Up to 2.1.2 the link took the
+  place of the invoice's own lines.
+- **New Invoice** takes the number printed on the FreshBooks invoice now, not FreshBooks' own id for it.
+- **Invoices in a currency without cents, or with three decimals** (yen, won, dinars): look at the list in Invoices. A
+  payment that shows "received" with another amount than its invoice was charged wrongly, and Refund stands beside it.
+  Pay links not paid yet now charge what their page says.
+- **Stock with "Auto-deduct from billed jobs" on:** it takes things off the shelf for the first time, starting with
+  invoices dated from the day of the update, also where an invoice was paid or changed through Zorderz. Count your
+  shelf once.
+- **If your Identity Pack lists each role's apps**, add `zdz-notes` to the roles that should have Notes.
+- **Prep:** open one job as an administrator and read "Details" above its rows. It lists the lines that were not shown
+  to the Ai, because Prep did not know a word in them. Type your team's words on Prep's settings page, and the list
+  gets shorter.
+- **If this site was moved here with Company Data by 2.1.2 or earlier:** the receipt links customers held before the
+  move are dead, and a receipt nobody approved opens to whoever has its new link. Approve it or make it again.
+- **Address links:** set your country under Business Profile → Contact → Country, so that a map link names it.
+- **Knowledge, Email-In:** some minutes after the update open Knowledge's settings page in wp-admin. If emails to its
+  mailbox had stopped being filed, it says how many older ones from your team lie there unread, and asks: "File them"
+  or "Leave them". Nothing old is filed without that word, and an old answer to a direct message never is.
+- **Business Profile, senders:** alerts, surveys, messages, and documents go from the address you set for each. Until
+  now they all went from the default one. If you filled them in, check that your mail service may send from them.
+- **Knowledge:** the permission "Knowledge Vault Uploads" now holds however a document comes in: by the form, as
+  pasted text, from the chat, or by email. Salespeople, the office, and the shop do not have it unless you gave it to
+  them. If they file documents by email, give it to them first.
+- **Receipts made before this version** went out with a link that does not open. Press "Fix invoice link" beside each
+  in Manage Receipts, and its invoice carries one that does. If the invoice's number has letters or dashes, make the
+  receipt again instead.
+- **Prep, "How you cut":** look at it once after the update. The rolls you cut from and the numbers you cut by are
+  settings of your own now. Prep asks when one is missing, and makes no cut plan until a roll is listed.
+- **If your Ai is the model gateway** or another service without zero retention, open Zorderz → Ai usage and look at
+  "What an outside Ai may be told". Products that are not in your catalog, and towns that are not among your places,
+  are held back until you add them. A provider of your own that has a zero-retention contract needs `zero_retention`
+  in its entry.
+- **Fees you collect for somebody else** (a permit, for example): tell Commission which words such lines use, before
+  the next pay run (`compensation.yml ledger_words`, or the filter `zdz_compensation_ledger_kinds`). Until then they
+  earn commission like any other line.
+- **Left and right on the team's copy of an estimate:** list the items that need it again in your Identity Pack
+  (`rules.yml estimates.side_notes`). On estimates saved before, that line is not shown.
+- **Office hours** are empty unless you typed them. Look under Zorderz → Settings.
+- **A Charts hub with a region pack of your own:** update the hub and the site together, and compare the pack and
+  `hub.json` with `hub/README.md`. Unknown keys are ignored. Run `python -m zorderz_hub region check` to list the
+  layers the hub does not know. The first start takes longer, because the hub reads the region's layers and its
+  imports once more. A saved chart that uses one of the old places says so: ask the question again and save the new
+  chart.
+- **Stock:** people who are not the owner or an administrator no longer see what things cost. To keep it as it was:
+  Stock, Settings, "Who sees what things cost".
+- **Field and shop roles get two more notices,** when a job or a project step is given to them. Turn them off under
+  Zorderz, Settings, "Notices for the field and the shop".
+- **Short codes that are also words on your paperwork** (EA, NA, PO): estimates that carry one now belong to the person
+  who has it, older ones too. Check it once.
+- **Commission: a sale with something in question waits now,** and earns nothing until somebody has looked at it. So
+  after the update open the months you have not locked yet, for each person: what waits stands at the top of the
+  statement, with the reason, and an administrator settles each one there or under Settings → Commission, Review. Two
+  things settle many at once: where a line is work or a fee (a permit, a rush fee), say once that lines with that name
+  cost you nothing, with the button under it; and give every item you sell a cost under Settings → Commission, Costs,
+  0 if it has none. To have such sales paid as they are worked out, as before, choose so under Settings → Commission,
+  Pay rules. More under "Figures that can change".
+- **Commission: look at Settings → Commission, "Errors and omissions" once.** It finds what earlier versions may have
+  counted wrong in the months you have paid already, such as a discount that was added or a sale in two months, as far
+  as the app kept those calculations. Some of it can only be said with the invoice copy on (the tab "Invoice copy").
+- **Commission:** drafts of open months can change; read "Figures that can change". The checkbox about card fees is
+  gone: it had no effect.
+- **Agreements outside the United States:** where no legal pack was ever chosen, new agreements stop until you choose
+  one. Agreements that are made keep theirs.
+- **Usual terms of the Document desk** now also stand on estimates made in the app. Empty the box if you do not want
+  that.
+- **Surveys:** look at the new settings. Tasks from call notes and the notice about late follow-ups are on.
+- **Safe Mode:** a site that had the hidden option `zest_blind_pricing` on hides prices from everybody but owners and
+  administrators now; it only stopped price changes before.
+- **Reading every folder of the mailboxes** (off) empties the email index and reads the mailboxes again, which can take
+  hours. Nothing in the mailboxes changes.
+- **Copies in a person's own calendar** (off) need the permission Calendars.ReadWrite at Microsoft, or the scope
+  calendar.events at Google.
+- **The company's Outlook sync,** if it is on, goes on with the mailbox each person had. Open Settings → Zorderz
+  Scheduler → Mailboxes once, look at the list, and press Save mailboxes. A mailbox that is somebody else's address is
+  not opened any more, and people added later need theirs entered there.
+- **Sealing old gate codes** changes stored notes and lines: make a backup first.
+
+**What changes by itself**
+- **Photos:** Camera and Media refuse a picture whose own details say an Ai model made it, and say why. To only record
+  such pictures, choose "Only record it" under Zorderz → Photo check.
+- **Notes** appears for sales, operator, shop, and field roles and for administrators; the shared device has none.
+- **Schedule** opens on the Week. Calendar is now called Month, Availability is Days off, and the Team tab is gone,
+  because the Week shows everyone.
+- **Who sets a job's time:** whoever does a job sets its time while nobody else has. A time somebody else set they no
+  longer move: they see who set it and ask for another one, and it stays until somebody in charge says yes. To let
+  everybody move their own as before, choose so under Settings → Zorderz Jobs, "Who sets the time". Single-operator
+  mode is as it was.
+- **Media** opens on Everyone, the team's photos by the day they were taken. New photos stay private to the person who
+  took them until they are shared, unless you choose otherwise ("Who sees new photos", Zorderz → Settings).
+- **One road to the Ai:** Leads, Knowledge, Stock, and Dot Plot use the site's own Ai as soon as it is set up, else
+  the model gateway. Calls to the gateway count in the monthly Ai budget too, and a used-up budget stops them. Type
+  the gateway models' prices under Zorderz → Ai usage → Setup; until then they are counted at your primary model's
+  prices. A site with no budget set works as before.
+- **Prep** reads a job's notes with the site's own Ai first where that is set up. "The model gateway only", on Prep's
+  settings page, keeps the reader you have.
+- **Estimates:** an estimate made before a billing system was connected is sent to it when you approve it.
+- **Estimates:** the lines you put on every estimate (a delivery, a closing sentence) stand on it from the start now,
+  also without a billing system. One that was made before gets them when you approve it: they are named with the new
+  total, and you look again. One that a customer has seen goes as it was seen.
+- **Leads** asks the customer relationship manager whether a contact has the tag "Do Not Email" before it drafts or
+  sends an email. Change the tag, or leave it blank, in the app's settings. A new search counts in the figures only
+  once it is filed; searches from before count as they did. A search for a salesperson whose code is on nobody's
+  account is not filed; a lead admin files it.
+- **Visitors** who are not signed in are told nothing of the site any more: no page's name or title, feed, sitemap,
+  list, or embed. If you also run your website in the same WordPress, or other programs read its posts, choose "Your
+  published pages and posts" under Business Profile → Web → "Pages for visitors". Files and people stay closed there,
+  too; a gallery opens them on the filter `zdz_visitors_may_see`. The sign-in page asks page caches to keep no copy.
+- **Contact cards:** a customer's street address is looked up only when a geocoder is set, once per address. With
+  none, nothing is sent.
+- **Surveys:** customers remembered as having no email address are looked at once more, so the first batch may open
+  more follow-ups than usual, never more than the batch size. Check the tag in "Do-not-survey CRM tag": it works now.
+- **Chat:** answers appear while they are written, and the Ai router's quick model, if one is set, picks the figures a
+  question needs. Both can be turned off under Zorderz → Chat.
+- **Commission** counts every kind of line on an invoice as a sale, except money: a refund, a discount, a card fee, a
+  tip, and what a business only passes on. The words for that last kind are the business's own
+  (`compensation.yml ledger_words`, or the filter `zdz_compensation_ledger_kinds`).
+- **Names of roles:** two roles without a name of your own have new ones, also on WordPress's Users screen: Production
+  Lead (was Shop Foreman) and Field Staff (was Field Tech). The sign-in page greets with your business's name.
+- **Printed estimates** use the paper of your country. The ways to pay at the top are a list of your own ("Ways to pay
+  on your paper", Zorderz → Settings); a site that printed them before keeps the same ones.
+- **Walks of door hangers** start at 50 houses, and their time is reckoned at 50 houses an hour, where you never saved
+  other numbers. The hub plans with the same size.
+- **Surveys:** a follow-up is looked at again after a week, where you never saved other hours; before, it was four or
+  five days.
+- **Jobs and Schedule:** the Month begins on the day set in WordPress ("Week Starts On"). Sold work without a date
+  stays in the coming-work list for 60 days instead of 45. A lead of the customer relationship manager closes with the
+  outcome you name in Jobs' settings.
+- **Leads:** a site that already used Leads keeps its spend steps, its list of companies left out, and its territory
+  field; all three are on the settings page now. On a new site, a customer's spend is compared with the other
+  customers of the same search.
+- **Knowledge, Email-In** files an email also when somebody has opened it in that mailbox first. Photos inside an
+  email's text are filed like attached ones, and the Ai looks at them; `[private]` in the subject keeps everything in
+  the email Private, `[admin]` shows it to administrators only.
+- **Knowledge** reads a long document to its end, in up to 25 parts, and up to 10 pages of a scan, so a long document
+  uses more Ai than before. The filters `zkv_summary_max_chars` and `zkv_vision_max_pages` set the limits.
+- **Receipts** offers photos of the last 180 days, and takes photos more than 100 meters apart for two places.
+- **Names, addresses, and codes** are hidden a little more often: a number beside a color, for example, and a word of
+  your trade inside a firm's name, unless your Identity Pack lists the word as an ordinary one.
+- **Charts hub:** the nightly check skips the days you list as closed (`rules.yml closed_days`), weather is loaded
+  from the date of your first invoice, and streets are ranked with equal weights until you set your own.
+
+- **During an update,** one request does the work, and everybody else sees "Zorderz is being updated" for a moment.
+  wp-admin says so when only one of the two zips was uploaded. Upload the theme first, or the apps first: beside a
+  theme that is too old for them the apps wait. You can still sign in and upload the theme, a customer who opens a
+  link is told to try again in a few minutes, and no background work is lost. **Beside another theme** the apps wait
+  in the same way until Zorderz is active again; before, the home page stopped with an error for everybody who was
+  signed in.
+- **People follow their role:** a new role brings its apps and takes the old role's away. What was given or denied by
+  hand stays.
+- **Inbox** goes through each mailbox once more, because some emails were passed over before (see "Fixed"). Mail you
+  left out or removed stays out.
+- **Stock:** "low" works for the first time since 2.0.0, for every item somebody has counted, so alerts can appear.
+
+**Off until an administrator turns it on**
+- In Estimates: the Document desk, where open estimates stand, notes on a changed estimate, changes made in the
+  billing system itself, and leads in the customer relationship manager (one switch for the desk's estimates, one for
+  the app's own).
+- In the Route Planner: letting the Ai read each place's rules, one switch for trailers and one for yard signs. In
+  Jobs: asking whether the work is finished.
+- In Prep: checking each job against its bill. Only managers can send an order from the shop until you name people. In
+  Commission: the copy of the billing system's invoices, reading priced lines with care, pay by the more careful
+  count, and an invoice without a code as the sale of whoever its estimate names.
+- In Jobs: the stage of a job's lead in the CRM, amounts on an opened job, and keeping test projects out of the lists.
+  In the chat: a second look at answers by a quick model.
+- The sealed history of the billing system, sending an estimate again that was made in the billing system itself, and
+  going on with estimates while the billing system does not answer.
+- In Media: 3D uploads and the photo reader. In Notes: whether the hub may read a photographed note.
+- For Privacy View: every app's switch (Media, Notes, Schedule, Receipts, Team Roles, Leads, Prep, Jobs, the Route
+  Planner, and test estimates are new), "Aggregate figures", the second reader, and requiring a passkey.
+- On the Charts hub: every new part.
+
+**Before you use them**
+- **The Document desk** needs the documents gateway and three values on Zorderz → Credentials. Keep a copy of the
+  sealing key off the site: without it the stored documents can never be read again. If the site's salts change, type
+  the desk's two keys again. Permalinks must not be Plain. If a page cache serves your site, exclude `/estimate/*` and
+  `/invoice/*` from it.
+- **The sealed history** needs version 1.1.0 of the documents gateway with a second database (`gateway/README.md`),
+  and the check code of your own copy of the sealing key (`make_keys.py check-code`). For invoices, Commission's copy
+  has to be kept; "Keep it, compare only" is enough.
+- **Mailbox Identity:** look through "Backup sign-in addresses" on your people's profiles once. An earlier version could
+  copy an address of a mailbox there, and whoever reads that mailbox can then sign in as that person.
+- **Trailers and yard signs:** name your places under Zorderz → Route Planner first. A spot is offered only where the
+  place's rules are known, read by the Ai or written in by you. Reading needs a model that can search the web and a
+  monthly Ai budget. It is a reading, not legal advice.
+- **Schools:** near-school searches skip the holidays only when days without school are set in Doorhangers.
+- **A passkey** needs https and PHP's OpenSSL extension, and works only at the address it was added at. After moving a
+  site, turn the requirement off, add the passkey again, and turn it back on. There are no recovery codes: an
+  administrator removes a lost passkey and adds another.
+- **Doorhangers with a regional map:** say what its road codes mean (`road_kinds`, Zorderz → Doorhangers), or no road
+  counts as large or private.
+- **Uploaded invoices in Receipts:** if the Ai's documents role uses another provider than your primary model, tick
+  "Use whichever Ai provider is set for documents" in the Receipts settings.
+- **Moving a site with Company Data:** the page says what stays behind and why. Among it are every key and connection,
+  notes kept for "Just you", people's mail, passkeys, test records, the Document desk's switch, and what is open in
+  Privacy View. Files made by 2.1.2 can still be read in, but they lack the jobs and the receipts' links; if the other
+  site still runs, update it and make a new file.
+- **The Charts hub** of an earlier release keeps working. Update it to use the new parts, then turn on the ones you
+  want in its settings file. If you do not write amounts as "$1,234.50", copy the two lines that Charts' settings show
+  you.
+
+### Figures that can change
+- **Commission: items marked not commissionable earn nothing.** They were paid like any other line. A cost that goes by
+  a size now counts where the line names the size; it was 0 without a word. Both change open months only: a locked
+  month keeps its figure.
+- **Commission: work done again on something** ("Rekey 3 locks") counts as before on a site that is already running,
+  and so does a Charts hub. A new site sends it to a person, as it does "Repair", until the business lists such work
+  that it sells ("Reading invoices", below).
+- **An item counts by the number that stands with it** in two more cases, everywhere pieces are counted: a service of
+  your catalog ("Lamp rewiring 4 lamps on site"), and an item with its unit ("Glass panel 5 panels for the shop"). At
+  quantity 1 both counted 1. An item that is no service waits for a person on the line of a service call. Piece-rate
+  pay and the cost in Commission follow.
+- **A price in brackets is money:** "Table lamp (240)" at 240.00 was read as 240 pieces, in pay by the piece, the
+  tiles, and Charts. It is one lamp now.
+- **Commission for more than one month** is the sum of its months: a locked month is in it as it was paid, and tiers
+  begin again on the first of each. Before, the whole period went through the tiers once, without what was locked. Base
+  pay is only given for days inside one month.
+- **A salesperson's code that is also a word** (EA, NA, PO): estimates and invoices that carry it count for that person
+  in Estimates, in the chat, and on the home tiles, older ones too. Of a sale two people share, the other one's part
+  gets smaller. Pay does not change, because Commission read such codes already.
+- **My next and the home tiles** count sold work without a job, invoices to send, and payments to wait for. "Jobs
+  installed this month" also counts projects somebody marked installed.
+- **Projects:** estimates of one customer at one house share a card, so a list can show fewer cards.
+- **Estimates: what is open.** Sent estimates wait in Open for an answer, so the list can be longer. Each estimate
+  counts once, with the price it has now, wherever it was changed. Those the billing system has as accepted, invoiced,
+  deleted, or archived are no longer on it, and one the billing system never took stands apart, in no figure; the line
+  under the figure says what is left out. One counts as accepted on the day its agreement is signed, not when its
+  invoice is made. Without a billing system nothing leaves the list.
+- **Records:** "most estimates in a month" counts estimates, not how often one was saved. A record that stands already
+  stays.
+- **What this site itself changes in the billing system** (an invoice edited here, a payment recorded at the Document
+  desk) reaches the chat's sales figures, the home tiles, Charts, and Commission's copy with the next hourly reading.
+  They kept the older amount, because the billing system does not mark such a change.
+- **Invoices:** "Refunded" of an invoice that was paid twice is what went back of the payment it is paid by, not of
+  both. An old invoice whose one payment was smaller than asked reads "paid, please check".
+- **The payments of an estimate from another program** come to what its paper says, with the discount, the tax, and the
+  shipping it came with. They were worked out from its lines alone. If its payments change, approve it once more before
+  you send it. A tax with three decimals (8.875) is read whole on the sale form and in a payment schedule.
+- **Surveys:** "Great work, no problems" is satisfied, and "Great, but the door is stuck" is a follow-up; both were read
+  the other way round. The call list gets shorter by customers whose lead was closed, reviews recorded by hand count,
+  and a batch takes customers of different salespeople, towns, and kinds of work when more have paid than fit.
+- **Prep's tile** counts every open job, not only the 25 newest, and leaves out jobs that are cut. A job is cut in the
+  color its invoice names, so the feet of each color can change.
+- **A business abroad that named no currency** sees the sign of its own country's money.
+- **The Ai's month** begins at your business's midnight, not at the server's.
+- **Commission on an invoice with a discount goes down.** FreshBooks sends a discount on the whole invoice as an
+  amount below zero, and Commission took that away from what was billed, so the discount was added. With 1,000.00
+  billed and 100.00 off, 10% was paid on 1,100.00; now it is paid on 900.00. Only open months change; a locked month
+  keeps its figure. A discount written as a line of its own was always right. The tax shown on such an invoice in
+  Commission, Charts, the chat, and Estimates is right now, too.
+- **Commission:** "60 x 35 cm" on a line is centimeters for both numbers; the first was read as inches, so a cost by
+  the size falls.
+- **Days, months, and years turn at your business's midnight.** Estimates, surveys, leads, goals, personal records,
+  Project numbers, receipts of the month, and the invoice CSV went by the server's clock in places. An estimate made
+  in the evening could carry tomorrow's date, on the customer's paper too. Records made before keep their date.
+- **Hours:** "Everyone" and the accountant's files hold the hours of people who have left or no longer have Hours.
+  They were missing.
+- **Stock:** "Low Stock" rises from zero to the counted items at or under their level.
+- **Leads:** a search for one salesperson finds leads where no service area is set. It found none.
+- **Charts:** a question that names a product counts that product, "since May" and "3/10/2025" are read as written,
+  "last month" goes by today and not by the last invoice, and a saved or pinned chart of a period that is still
+  running goes on with new invoices. Charts' own copy of an invoice takes its discount off.
+- **Chat:** two equal lines on one invoice are both listed. One of them was lost, with its amount.
+- **Commission: more lines are sales.** A product line whose text only held "tip", "credit", "refund", or "reduction"
+  inside a longer word was read as a tip or a discount, and nobody was paid for it. It is a sale again. Where such a
+  line was read as a discount, its cost now comes off as well, so a figure can also go down.
+- **Pieces sold are counted by one rule** in Commission, piece-rate pay, the chat, the home tiles, and Charts: returns
+  come off, options left at quantity 0 and lines that only describe the work are left out, and fractions are kept.
+  Piece-rate pay can go up or down.
+- **A number written in a line's words is read,** in Commission, piece-rate pay, the chat, the home tiles, and Charts:
+  "6 x table lamps", "set of 3 lamps", or "7 table lamps, installed" at quantity 1 count 6, 3, and 7. A heading at no
+  price that says 17 above one priced line is 17, once. "2 floor lamps, 3 desk lamps" on one line are two items where
+  your catalog knows both. Sizes and dates are never counts. Piece-rate pay goes up where more pieces are read;
+  commission can go down, because each piece's cost comes off.
+- **A line that may not be a sale waits for a person** and counts nothing until then: a part of a bill ("50% deposit",
+  "balance due", "payment 1 of 2"), a delivery, a repair, a removal, an installation that does not say it supplies the
+  items or that stands beside the line that sells them, and a line that can be read two ways. It stands on the pay
+  card, in the commission answer, and in Charts' notes. Look at that list after the first month.
+- **An invoice collected from a saved card counts as paid** in every app and in the hub.
+- **Price rounding,** where you turned it on: the screen shows each price and the total as they will be made, before
+  you save. When one line changes, the others keep their price to the cent. An older estimate is approved at the price
+  on the screen. Until now the billing system got rounded prices, and nothing said so.
+- **A week in the chat** is compared with the same weekdays of the year before, not the same dates, and begins on the
+  day under "Week starts on" in WordPress.
+- **Locked months of commission do not change.** Piece-rate pay has no lock: a past month opened again shows today's
+  rule, not what was paid.
+- **Commission: a period too long to read whole is an error, not a short count.** Up to 2.1.2 only the newest 5,000
+  invoices of a period were counted, without a word. Now up to 20,000 are read, and a longer period says so. When the
+  billing system does not answer, unit counts, the pay card, coverage, and the material report say so instead of
+  showing a zero.
+- **Commission: what is in question is not paid by itself.** Up to 2.1.2 the statement listed what to look at and paid
+  the sale all the same, or paid it without a word. Now such a sale is in no figure, in no tier, and in no locked
+  month until the question is gone or an administrator has decided: paid as it was worked out, or nothing on it. It
+  waits when a line matches nothing in your catalog and you have not said that it costs you nothing, when a cost is
+  not known or is higher than the price, when the words of a line and its quantity say two numbers, when the price
+  book could only guess, when an item came back or was given at no price, when a refund names an item, when a line
+  that names an item was read as a fee or a tip and is more than a small part of what the item is sold for there, and
+  when the shares of a shared sale do not add up. Where no costs are kept, or a plan earns on what was billed,
+  questions about costs hold nothing. The figure of an open month can be lower until you have settled them.
+- **Commission: whose sale it is has to be clear.** These always wait, credits too: a sale that a month is locked with
+  for somebody else, or for other shares than the invoice says now; one that was given to somebody else by hand; an
+  invoice with a code that two people have, that was not only theirs when it was made, or that somebody who has left
+  had last; one that names a code nobody has beside somebody's ("AB/ZZ"), or somebody of the team who has no pay plan;
+  and one that another record of who sold it gives to more people than the invoice does. Up to 2.1.2 such a sale was
+  paid to both, or to whoever the invoice names now, a shared code to the first of the two, and the whole sale to the
+  one code that is known.
+- **Commission: an invoice paid before its date** counts in the month it was paid, also when it is dated in the next
+  one. Up to 2.1.2 such an invoice was in no month, without a word. A month that you locked stays as it is.
+- **Pay by the piece:** pieces of a line of which it is not sure what it sold, or how many, wait as well, such as "3 x
+  Lamp" with a quantity of 12. Up to 2.1.2 they were paid as they were counted.
+- **Commission: an invoice paid long after it was made** (more than 75 days, or the days you set) was in nobody's
+  figure. Its payment names it now, so it counts in the month it was paid, and in a month that is locked it stands as
+  not locked yet. This needs the permission to read payments at the billing system; without it the statement says so.
+  One that is half paid and past its day is listed under the figure until it is paid off.
+- **Pay by the piece: a job is on one paycheck,** the one with the day it was paid off, however long ago it was made. A
+  job paid in part counted with its first payment and again with its last; one paid after 75 days, or dated later than
+  it was paid, was on none. Until it is paid off it stands under the pay sheet with its pieces.
+- **Commission: a salesperson code that two people share** is reported, and invoices that carry it wait until an
+  administrator says whose they are. A code of their own for one of them is for the next invoices: those from before
+  go on waiting, whoever keeps the old code.
+- **Charts:** draft invoices are not in units, jobs, or revenue. The split by payment still shows them.
+- **Charts hub:** decimal commas, day-first dates, and credits in parentheses in the files it reads count as they are
+  meant. It reads its import folder again after the update.
+- **Home:** the items sold this month count up to today and leave out invoices that were never sent.
+- **Home:** revenue, received, and estimates this month and this year count up to today. The count of your photos goes
+  by the day each was taken.
+- **Chat:** comparing two periods gives both figures of what was asked, "how much are we owed today" counts everything
+  owed, a question about one day is no longer answered for the month, and there is no average of nothing. "How many
+  did we sell" goes by the invoice's date, with the count by the date paid beside it. Figures by town keep the whole
+  name of a town whose last word has two letters.
+- **Estimates:** a total is the sum of its lines, each rounded to the cent, as a billing system adds them. It can
+  differ by a cent from an earlier paper.
+- **Receipts:** the count on a new receipt leaves out options nobody took and takes returns off. Receipts already made
+  keep their text.
+- **Doorhangers:** at the finish, houses you did not pass are no longer marked delivered unless you say so, and houses
+  with a No Soliciting sign are left out of the count.
+- **Projects:** a Project's count of photos is what its reader may see.
+- **Ai usage:** calls to the model gateway are in the month's sum.
+- **Commission: money passed through.** The only word Core knows for it is "reimbursable". Lines a business names by
+  other words earn commission until it lists them.
+- **Charts:** first jobs without a source are called "First job - no source given". They are the same jobs. Bands of
+  weather run in steps of ten degrees, and bands of miles to the coast are 1, 5, 10, and 25, unless your region pack
+  sets others.
+- **Chat:** lead sources such as "5 Star" keep their whole name, so a few customers leave "no source". Stored names
+  are worked out once more after the update.
+- **Estimates typed without an Ai:** something sold by the hour has its rate times the hours ("1.5 hours labor" at
+  75.00 was 0, and is 112.50), "65 inch TV mount" is one and not 65, and a price typed after a thing is the price of
+  each ("2 shelves $90" is 180.00). Saved estimates keep their figures. With an Ai nothing changes.
+- **Surveys:** a batch leaves out somebody who got a survey email within the last 365 days on an older follow-up, so
+  it can be shorter than before, and a follow-up can name another job of the same customer, the newest one.
+
+### Security
+- **A file read in under Tools → Zorderz Data** no longer names who may hand out sign-in codes on a site that already
+  has a word of its own on it, or more than one account. The accounts in such a file belong to another site, so its
+  numbers would name other people here.
+- **What an Ai is told:** a customer's street is hidden however it is written (small letters, "Via" or "Rue" in front,
+  without "St" behind "at", with its apartment, a P.O. box, a map link), and a phone number in any layout. The streets
+  of your own customers are known by name; that list stays on your server. Sizes, counts, prices, and item numbers are
+  no longer mistaken for either.
+- **Messages:** somebody whose access was taken away could still write into a conversation by answering an old email.
+  **Estimates:** the Ai reads only photos that the person added, and only an administrator can put another person's
+  code behind somebody's own.
+
+**Open in 2.1.2, closed now**
+- **Photos and papers:** a visitor without an account could get WordPress's list of the team's files and open them:
+  photos kept private, sketches, receipt pictures, and signature pages, often with a customer's name in the file name.
+  They are private in WordPress now, new ones get a name nobody can guess, and a visitor gets no list. The logo and
+  pictures on your published pages stay public.
+- **People and pages:** a visitor could also read who has written on the site, the text of its pages, and, with
+  `/.well-known/` anywhere in an address, get past the sign-in page. Lists, feeds, link previews, and searches no
+  longer answer a visitor, and strangers can no longer leave comments.
+- **Printable estimates and invoices:** anybody with the Estimates app could open every document and the list of all
+  of them, prices included. A page now opens only for the people who may open that document in the app, and the list
+  only for administrators.
+- **Short codes (initials):** a person could type somebody else's short code into their own profile and be shown that
+  person's estimates, jobs, and figures. Only an administrator sets it now.
+- **Quote marks:** a quote mark in a name, a note, or a title could become part of the page on somebody else's screen,
+  and so carry code into it. It is always shown as text now, on every screen.
+- **One's own email address** decides whose mailbox and calendar the site reads for an account. It could be changed
+  without a confirmation. It is changed on the profile page now, where WordPress sends one first.
+- **Leads:** a lead's notes and forwards opened for anybody with the app. They open only for the people who may see
+  that lead, and a person without a salesperson code no longer sees everybody's searches.
+- **The Ai at the model gateway:** Leads, Knowledge, Stock, Dot Plot, and Prep sent customers' names and details as
+  they were written, and so did Estimates without a router. An outside service that is not under zero retention now
+  hears only words that are known to be harmless, whichever app asks: every other word is held on your site and put
+  back into the answer. Leads and Surveys ask about customers by number. Without a readable list of your customers'
+  names nothing is sent. Prep also holds back a line that may name a person, a place, or a price, and shows it to the
+  office.
+- **Moving a site:** after a move with Company Data, a receipt opened by the customer's street, approved or not. Only
+  a receipt's own link opens it now, and that link goes on working after a move.
+- **Receipts:** WordPress' own page for trackbacks gave the private link of a receipt to whoever asked for its number.
+  It is closed. A receipt's link is told only to people who have the app, and a receipt saved now has no link in its
+  record at all.
+- **The pay page** could be kept by a page cache and listed by a search engine. It cannot now, and the card service's
+  own words no longer reach the customer.
+- **Knowledge:** whoever uploaded a file that was there already read the title of that document, also one for
+  administrators only. Now only people who may open it do.
+- **Exports:** a name or a note that a spreadsheet would run as a formula is written as text, in every export.
+- **Gate codes:** a code deleted in the Route Planner still opened for the person walking that street.
+- **Knowledge:** whoever may not add documents could still add them from the chat or by email, and by email also
+  somebody who has left. A stranger's file, forwarded by one of the team, could call itself a web page and run in the
+  browser of the colleague who opened it as a Private document. What a file is, the ending of its name says now, and
+  what could run is only downloaded.
+- **An answer by email to a direct message** became a document for the whole team while Messages was off, or when the
+  line that says where it belongs arrived damaged. It never is one now: it waits for Messages, or its writer is told.
+- **Backup sign-in addresses:** Mailbox Identity could add an address that somebody signs in with, or take one away,
+  when a profile was only opened. It changes none now; they are kept on the profile alone.
+- **The server's log** no longer gets receipt links, the text of an Ai service's errors, the names and email addresses
+  that Leads wrote beside its own steps, the place of a photo, who asked for a receipt to be deleted and why, or the
+  text of what the billing system and the customer relationship manager answered to Leads, Receipts, Jobs, and
+  Doorhangers.
+- **Charts hub:** a caller that announces a request and never sends it is let go after 30 seconds.
+
+**Also stricter**
+- **Receipts:** a receipt never carries an address that only your staff can open, and its link opens only its own
+  photos.
+- **Estimates:** a document's change history no longer shows prices to people who may not see them.
+- **Inbox:** the chat's document emails follow the administrator's switch for sending from the app, as the Inbox app
+  itself does.
+- **Chat:** a business fact with a spelling mistake in "who sees it" is refused; it could be saved for everyone. Text
+  pasted into the chat no longer opens a website page.
+- **Privacy View:** the Route Planner, Charts' survey and canvassing lookups, and Team Roles refuse such an account
+  themselves, not only through the theme. An email address, or a link that names somebody, is hidden whole. Links
+  that open a customer's receipt, agreement, payment page, or shared document are taken out of everything the account
+  is sent. A "no" from either second-factor check in Charts stands.
+- **Sign-in:** log-outs are recorded in the activity log, and a sign-in with a code is recorded once. On a WordPress
+  network, a network administrator is no longer taken for the shared device.
+- **The calendar:** a customer's phone number is no longer written into the entry of a visit.
+
+### Added
+- **Projects list:** the list is sorted into Sold and in progress, Open quotes, Finished lately, and Older, each with
+  its number. The search finds every project you may open, by name, address, code, or number, however old it is, and
+  estimates that only your billing system has, with one tap to make the project. A card says where the project stands,
+  its kinds of work, the jobs done, who sold it, and its last activity.
+- **An opened project** shows its progress with days, its people (each step says who is suggested and why; confirm,
+  change, or message them), what was sold with the sizes first, its invoices and what is still due for those who may
+  see money, gate codes for the people the vault opens them for, the notes on its photos, its homes and repairs, and
+  the latest photos and documents. "Mark installed" and closing out, each with a history, are there too, and so are an
+  email or a call to a customer who said yes.
+- **An opened job:** one sheet with who and where, what was sold, its photos, its notes, and its history. It says when
+  the shop has finished its part, where the customer came from (saved on the CRM lead, too), and, if you want it,
+  which stage its lead is in and who has the next move. A note shared on a job can be copied to the CRM. An
+  administrator can make a practice job to try things on.
+- **Projects: teams, "Log a repair", and the day of the work read out of your own estimates and invoices** ("Scheduled
+  1/6, 10 am"). Each is off until you switch it on under Settings, Zorderz Jobs. Nothing is booked without you.
+- **Material orders:** the form fills itself from the estimate and says which lines it used, which it left out, and
+  why. "Check before you confirm" lists what to ask. People are told when an order waits for them. The PO shows in
+  large type for the counter, and an email to the supplier with the form on it is left as a draft in your own mailbox.
+  What the supplier charges shows for those who may see costs. Order forms have a page with a field for every setting.
+- **Schedule:** add people to an appointment and see who is free, or remove them, without leaving the editor. Attach
+  an appointment to its project. Each person can have their appointments copied into their own Google or Microsoft
+  calendar, off until an administrator allows it.
+- **Estimates, opened:** an estimate reads as the customer gets it and says where it stands: approved, changed since,
+  sent, accepted. Record that a customer said yes in person, by phone, or by text, also from the home bar. Add a
+  missing email address, correct the customer, change the reference and the notes, see what the customer wrote, take
+  an estimate off the lists, photograph a signed paper right there, or ask an administrator for somebody else's
+  estimate by its number.
+- **Estimates, made:** change the lines of a new estimate before you save it: words, quantity, price, size, one more,
+  one less. What was read waits for you when the app is closed, a long text or photos are read in the background, and
+  up to ten estimates in one text are read one after the other. When they come with photos, tap which photo belongs to
+  which. What was left out is named and can be put on. Name an estimate's number to give it prices or to change it
+  with words; the app asks when one of the same customer has no price yet. Pick a customer you know, and their address
+  and phone come along.
+- **Estimates, their paper and rules:** sizes can be the team's alone: they stay off the customer's paper and go on
+  the lead and to the shop. The Price Book sells a job at one price, with its parts listed by count, and can have a
+  price for the customer who does some or all of the work alone. Measurements can be added from photos. The Leads tab
+  lists your leads and starts an estimate from one with a tap. Your own blank PDF sale form can be filled in, to print
+  or save. Settings say what each role and each person may see and change, who may make estimates, what an estimate
+  needs, and whether the shared device may look up a customer's papers.
+- **Estimates, returning customers:** a setting brings a returning customer's name, phone, and address in the billing
+  system up to date from a new estimate. It is off until you turn it on.
+- **A business of one, without any outside service:** an estimate can be typed without an Ai (sizes, fractions,
+  prices, and things that are not on the price list), emailed as a PDF from the site itself after you have seen the
+  whole letter, given to yourself as a job, and made into an invoice with one press. An earlier customer's address,
+  email, and phone are offered for the next estimate. A small setup file fills in the business details and the prices.
+- **Who opens a stored file.** The apps look who asks before they show a photo; the web server gives a stored file to
+  whoever has its exact address. One rule on your own server closes that. Zorderz → Settings shows it for Apache,
+  LiteSpeed, nginx, and hosts with a panel of their own, tries it, and says beforehand whether a customer would miss a
+  picture on a receipt or a published page. On Apache and LiteSpeed one press writes it and one takes it out. With it
+  on, your logos, published pages, and receipts go on for everybody, and an old link to a photo opens after signing
+  in. Off as it ships. Take the rule out before you switch to another theme; lines written from the page go by
+  themselves.
+- **What is still switched off:** one page under Zorderz, "Turned off as it ships", lists every feature that waits for a
+  switch or a value, says whether it is on here, and leads to the place where it is set.
+- **Taxes:** list the taxes you charge in the Business Profile, on top of your prices or inside them, with a tax of
+  its own for any catalog item. Estimates, invoices, and the Document desk show a line for each, and the billing
+  system gets them. Without any, nothing changes.
+- **Your paper:** your registration numbers, a customer's own tax number, invoice numbers in your own pattern (such as
+  2026-0001), payment schedules of two to six payments, your own words in your own language on estimates, invoices,
+  and the agreement page, the days until an invoice is due, and US Letter or A4.
+- **Ways to pay:** the Business Profile holds them, and every printed estimate and invoice names them. A new site
+  prints none until you fill them in.
+- **Commission:** choose a person, a month, any days, and the kind of invoice, and read the whole statement, invoice
+  by invoice. The pay sheet for people paid by the piece shows the jobs behind it. An invoice opens as a full sheet
+  you can print. Pay rules on the settings page: what a part-paid invoice earns, how a shared sale is divided, what a
+  plan earns on, least amounts, who sold it, and who sees costs. "What was sold" lists every paid invoice by kind of
+  goods and by brand, with a CSV, and "Find sales without a salesperson" gives them to somebody.
+- **Commission: sales in question.** An administrator reads on the statement which line it is about, what the sale
+  would earn, and two buttons, with an Undo: pay it as it was worked out, or pay nothing on it. The Review tab has the
+  same, says for each month what is waiting, and lets you say whose sale it is, over the code on the invoice too. The
+  menu of the dashboard says how many wait. When the invoice asks something else later, the sale waits again; one you
+  refused stays refused until you take that back. What is settled after its month was locked stays on the list until
+  that month is locked again, and a month is locked only at the sum the page showed you. A salesperson reads that
+  their sale is being looked at, or that nothing is paid on it, without costs or other people's names. The chat and
+  the home bar say how many sales are not in the figure.
+- **Commission: errors and omissions.** A tab of the settings page lists where a commission may have been counted
+  wrong: a sale counted in two months, a discount added instead of taken off, a sale counted and never paid, one that
+  is paid and on nobody's page, one of which only a part was counted, one counted for the wrong person or locked in
+  another month, one that is part-paid now, and what the app was not sure about. Each opens underneath: the person,
+  the sale, what the app said beside what the invoice says, line by line, and the invoice itself. Any invoice number
+  can be looked up the same way. You mark a problem as looked at, written off, or settled by hand, with a note; when
+  its sum or its reason changes later, it is open again. It says whose months nobody has opened yet, because what is
+  missing there cannot be told, and it knows pay periods that are no calendar months. Only administrators who may see
+  costs and other people's commission see it. It reads, and changes nobody's pay. The number on the tab is counted
+  once a day.
+- **Commission: other people's figures.** An administrator who was denied "Others' Commission Details" does not see
+  the tabs Review and Calculations either, and settles nobody's sales.
+- **Commission: what things cost.** A page for the cost of each item, for each piece, as a share, or by formula, with
+  its history and a CSV out and in. A cost can begin with a month, so the months before keep the one they had, and
+  after a change you read which open months it moves, and by how much.
+- **Commission: priced lines read with care.** From a month you choose, the price of a line helps to tell new goods
+  from work on goods that are there already, a pair from a single piece, and a finish or an extra with a cost of its
+  own. The page shows what would change before anything does. The pay sheet shows whoever pays a second, more careful
+  count beside the one that is paid. The Charts hub reads the same facts from its pack.
+- **Commission: work at the customer's place.** Pieces you do there can be left out of the pay by the piece: you say
+  which words tell so, for which kinds of piece, and from which month. They still count as sold.
+- **Commission: an estimate by the piece.** Where nobody is paid by the piece, a checkbox under "Piece rates" says so:
+  the sheet then calls its sum an estimate, for the person and for you, and promises no pay. The sums are the same.
+- **Commission: shared sales.** A month you lock keeps who had which share, and its statement shows it later too; for
+  a month locked earlier it says that this was not kept. When a name in a question to the chat fits nobody, the chat
+  asks which person you mean.
+- **Surveys:** a batch shows whom it chose, with a tick for each customer, before anything is made. Search for a paid
+  job and add its customer, or leave somebody out with a reason. Adding a customer by hand says when they were
+  surveyed before, and asks when that was within the year. See earlier batches, follow-ups that wait too long, and a
+  card with everything known of a customer. Pass a call note on to a colleague as a task. Record a review by hand,
+  leave companies out, and send a test email to yourself.
+- **Receipts:** a PDF file of a receipt with its photos in full size, a QR code, before photos, "Photos to sort" while
+  you still remember which house a photo is of, a check for photos that may be of another house, and a page for every
+  sentence. A material that comes in more than one grade or color: pick it, or let Zorderz read it from the job; two
+  grades on one job get a second card. Where the invoice, the shop, and the notes of the job do not name the same
+  grade, the receipt prints each grade they name, and says that your records name them, not that both were used. Older
+  notes about the customer are told to whoever reviews the receipt, and are not printed. An administrator reads which
+  record says what; everybody else reads what their account may open. Pick one, and the receipt states that one.
+- **Projects:** what happened to each invoice, by day: sent, opened, reminded, for those who may see the Project's
+  money. It is read from the billing system once an hour at most; older invoices come in over some hours. Where a team
+  sees its Projects, a search offers the team's estimates too.
+- **Schedule:** an opened appointment says for each person whether it is in their own calendar.
+- **Prep:** choose the color to cut, or let the newest invoice or estimate decide. A material kept in more than one
+  grade has the grade beside its color. Type or photograph the sizes of a job that has no CRM note. The settings page
+  has the list, the words of the material, the shapes you buy ready-made, and upcoming production, which has
+  "Refresh".
+- **Route Planner:** the tags a survey listens for, with their marks and choices, come with an Identity Pack or are
+  typed on its page, which names a line it cannot use.
+- **Stock:** an item's own sheet with its last 100 changes, a list of what to order, and a question before received
+  goods are added. The Item Engine has rows and boxes where it had JSON.
+- **Chat:** add files to a question (text on your own server; pictures and PDFs only when an administrator switches
+  them on), stop an answer, type the next message while one is being written, and search, rename, pin, and delete your
+  chats. Ask what is on file for a customer, where a project stands, what is on an invoice by its number, how people
+  paid, how long it takes from estimate to payment, who the new customers are and what brought them, or what you
+  talked about last week. A salesperson can ask about their own work.
+- **Chat: things it can do for you,** each after a card that shows exactly what will be written: give a lead to
+  somebody or add one (the card shows the open leads that customer has already), email a document from Knowledge, post
+  in a team channel, change the lines and prices of an estimate in words, or send it to the customer. An estimate
+  opens in the chat as its paper.
+- **Chat, "Show this screen to a customer"** turns company figures, records, earlier chats, and changes off for up to
+  four hours. If you allow it, it shows that customer's own estimates and invoices and your list prices; you say who
+  looks on before it begins.
+- **Chat: advertising and website visitors.** Connect Google Ads and Google Analytics under Zorderz, Credentials.
+  Both are off until you do.
+- **Chat on the shared device:** it may ask questions there, if you allow it under Zorderz, Chat (off). It gets
+  counts, prices from the price book, and how things are done, never a customer, other money, or a person's figures; a
+  town with only one customer is not named. Its one chat is deleted every day. You choose which model answers there:
+  the same as everybody's, or the quick one, which costs less.
+- **Chat: share a chat** with the administrators, or all of them, if you allow it under Zorderz, Chat (off). The
+  person stops it at any time and sees who opened what, and each reading is in the activity log.
+- **Chat, longer answers:** a few questions that go with yours are offered while one is written, a notice says when a
+  deep research report is ready or its plan waits for you, and the file of estimates says when each was accepted, with
+  its first invoice and the day that was paid (five columns at its end).
+- **Chat:** "Which finished jobs have no invoice?" also lists accepted estimates whose customer was visited and never
+  invoiced. The Scheduler's settings list the words that mark a visit as a look and not the work.
+- **Dot Plot** has something to plot: estimates, photos, projects, invoices, surveys, reviews, leads, commissions,
+  hours, and appointments, by person or by project. Save a plot for the team.
+- **Email** can read every folder of a mailbox and move an email to any of them. Off until an administrator presses
+  "Read every folder" under Settings, Zorderz Inbox.
+- **Leads:** what you sell, taken from your catalog or typed, your season, which pipeline a lead goes to, and who works
+  where, from Territories or a list.
+- **Notes:** "Tell the people on it" sends the people of a job a message about your note.
+- **Settings:** "When we work" with up to two stretches a day; "Notices for the field and the shop"; "Addresses on the
+  map", with the United States Census Bureau's free service or one of your own, off until you choose it; earlier price
+  lists, what changed, and a way back; a list of place names for your region; YouTube videos in Messages.
+- **Identity Pack:** add a pack from your computer, look at every change, and take its files away again. Many new keys;
+  `identity-packs/README.md` names them all.
+- **Invoices:** type the number printed on a FreshBooks invoice to put a pay link on it. It has to be the same
+  customer's, the invoice keeps every line, and when it has a pay link already, you are asked first. "Paid twice"
+  shows a second payment and gives it back, and "Check with the card service" puts the page right after a refund made
+  elsewhere. The receipt email and the thank-you page can have your own words.
+- **Gate code key:** count and seal codes that were typed before codes were sealed, see who opened one lately, and add
+  your own words for a code.
+- **wp-admin:** when a form is refused, Zorderz offers to put back what you typed.
+- **Ai usage:** "What an outside Ai may be told" says what such a service hears, takes your own product words and
+  towns, and shows what a line would become.
+- **Countries:** postal codes of any country in Territories, Doorhangers, Route Planner, Leads, and Charts. Weather
+  limits, distances, and walking speeds in metric where the business is metric.
+- **Set your clock:** a new WordPress goes by world time (UTC) until somebody chooses a time zone, so hours, visits,
+  "today", and quiet hours were hours away from your day. Home now shows an administrator both clocks, with one button
+  to take this device's time zone. The health check says so too, and the install guide has a step for it.
+
+**Privacy View and sign-in**
+- **Ask to see:** an account in Privacy View can ask to see one photo, with a reason. The administrator it may message
+  gets one notice, sees the photo, and allows it for an hour, denies it, or takes it back. The photo is redrawn, with
+  no place, camera details, or file name.
+- **Aggregate figures:** a level that lets such an account ask Charts and the chat for totals over groups of five or
+  more customers, never a name or a list. It needs a passkey, Charts' own switch, and the hub's.
+- **A second reader:** a model on your own hub can check free text for names the rules missed, and hide them.
+- **A passkey** can be required of an account in Privacy View. After its sign-in link or code, each new sign-in waits
+  on one page until a person confirms it at the computer. Only an administrator adds or removes one, in their own
+  browser, and every administrator is told by email.
+- **Test records:** such an account can try the work without changing anything of a real customer's: test estimates,
+  the Project, job, and visit that come of them, searches for leads with made-up names, orders in Prep, receipts, and
+  trailer and sign logs. Only the account and its administrator see them. They are in no count, and never go to the
+  billing system, the customer relationship manager, or a Company Data file. Each app has its own switch, and you
+  choose the words a made-up customer's name begins with.
+- **A Project marked as a test:** an administrator can mark an ordinary Project for such an account. It may then write
+  notes, book a visit, and make a receipt there, and sees its photos as they are. Everybody else goes on seeing the
+  Project, but Prep hides its jobs from the shop until the mark is taken off.
+
+**Ask bar and contact cards**
+- Words a phone's dictation gets wrong ("open massages") are read as what was meant.
+  Add your own words in an Identity Pack.
+- "Remind me to ..." saves a reminder in Notes, and "three door-hanger routes in Northtown on Saturday" plans them.
+- With a geocoder set, address links on Apple devices pin the house itself.
+
+**Camera and Media**
+- **Photo check:** every photo added is judged from its own details, in milliseconds and without a model. Softer signs
+  (no place, an old date, an Ai edit) are only recorded. Other apps can ask whether a photo may stand as proof.
+- **Add 3D:** spatial photos and videos and 3D scans go whole from the phone to your own store through the media
+  gateway; WordPress keeps a small preview. A file that has lost its 3D on the way is left out. "Add anyway" keeps it,
+  and it is then called flat.
+- **Photo reader:** the Charts hub looks at a small copy of each new photo and says whether it shows one of your yard
+  signs, one of your trailers, or handwritten notes. "Watch only" keeps the readings for an administrator to mark
+  Right or Wrong; "On" also hands a photo of your sign or trailer to the Route Planner, once.
+- **Photo reader, your own kinds:** where your Identity Pack says what your photos can show, the readings say which
+  kind it is, with a question mark while it is the reader's draft, and the list goes by kind. A kind can have the
+  sizes it comes in: "about 10 x 20" when it was measured in the photo, "usually" when only the kind says so, in
+  inches, centimeters, or millimeters. Bring a list (a CSV) that names photos already in Media: one press puts the
+  names on as labels and tags, a later list corrects what it has a column for, another press takes them off, and a
+  label a person set is never changed.
+- **Product look:** describe what you work on in your Identity Pack, and the reader drafts the kind and count it sees.
+  An administrator confirms, and the photo is tagged.
+- One-tap filters in Media: a person, Notes, For me, Today, Week, Here, Private, a keyword, or one day, and a chip for
+  videos.
+- A note or drawing on a photo tells the people it is for with one notice that opens the photo, never with the note's
+  words in an email. One press shows your drawing to the team.
+- Camera: tap the last photo to look at it without closing the camera.
+
+**Notes** (new)
+- Short notes and reminders, "Just you" by default or "Everyone on the job". A note finds the job where you are
+  standing; "Not this job" takes it off.
+- A reminder comes up on your Today list on a day, on the install day, or the next time you are at the job, with Done
+  and Undo. Nobody is sent a notice.
+- From the ask bar: "Remind me Friday to ...", "Remind the crew on the Rivera job to ...", "Note to self ...".
+- A reminder that names a job which is not found asks "Which job?" and offers the one where you are. Nothing is saved
+  until you choose, and so it is with a word that may be a name or only a word ("the green house"), and with a house
+  number and a street ("we start at 1450 Quarry").
+- What you tell with "that" stays as you said it ("that the install moved to Friday"), "tomorrow" is written as its
+  day, and an hour or a part of the day stays in the note's words.
+- Notes written beside a yard sign, a trailer, or a door-hanger walk are kept with it.
+
+**Schedule**
+- **Book a visit** from a job in one short sheet: who goes, a day, a start, and an end. It shows who is busy, offers a
+  free time, and has an Undo. Move it, change its helpers, or cancel it the same way.
+- **The Week:** a row for each person, with visits by street and town and everything else as busy time. It lists sold
+  work that still needs a day. On a phone, one day at a time with a swipe.
+- "Which job?" finds a job by customer, street, or code and books it.
+- **Ask for another time** when somebody else set yours: on the job's card, on the visit in the Week, or in the
+  calendar, with a word why, or ask to have it taken off. Whoever set it, the crew lead of whoever does the job, and
+  the administrators are told and answer with one tap; a yes moves the visit and its job, and whoever asked is told
+  either way. Moving the copy in one's own Outlook calendar asks, too. A business may also let everybody move their own,
+  or have only whoever is in charge set times and book the visits.
+- What your visits are called, how long they take, and which times and days are offered are settings.
+
+**Jobs and Projects**
+- **The next step:** an opened Project says what comes next and whose move it is, with the visit on the calendar to
+  book or move, and a quote to follow up with an email, a text, or a call. A "Follow up" filter finds those quotes.
+- **Marketing,** beside Customers: the door-hanger walks, trailers, and yard signs your apps log, now, coming up, and
+  done, and a small card for them on the home screen.
+- **My next** also lists quotes to follow up, groups of leads, and signs and trailers to pick up, with Coming up
+  below.
+- **Is it finished?** After Done in the camera at a customer's house, Jobs can ask once whether the work is finished.
+  One tap marks it, with an undo the same day. It asks only when there is no doubt which job it is.
+- Take photos from a job's card, and they are filed with that job. A Photos sheet suggests others to confirm; a No is
+  remembered.
+- An opened Project shows its photos: added by hand, of its jobs, taken near it, or naming its customer. A neighbor's
+  photos show only to people who work on that Project too.
+- Notes and reminders on a Project, and an address that opens the map on the house.
+- Photos of two neighboring houses can be told apart by the property lots a region publishes, once you set that up.
+
+**Surveys**
+- One review email to an address in 365 days, whichever follow-up it is on (the number is yours, never under 180).
+  "Send again" still sends, after a question.
+- A batch works in short steps and keeps its place: if the page is closed or the billing system stops answering, the
+  next press goes on from there, on any device.
+- Batches run while the billing system is down, from the copies Commission and Estimates keep, and say how old they
+  are.
+- The review email in your own words.
+- A business that does not call its customers may send the review email first (off by default).
+
+**Leads**
+- **Email on a lead's card:** a draft for that one customer, from what they bought and when, in your business's voice
+  and the sender's own style, never too like the others in the group. Send it from your own mailbox with five seconds
+  to undo, or open it in your mail app and mark it as sent. What you change teaches your later drafts, with the
+  customer's details taken out.
+- **Asked not to be emailed:** mark it on the card, or with a tag in the customer relationship manager, and Leads
+  writes them no email.
+- **Lead groups:** pick the leads of a search, name the group, give it to someone, and work it one press at a time. A
+  group shows what is left and how it went, and closes itself when nobody is left to contact.
+- Every lead keeps a trail (assigned, called, contacted, skipped, given to someone else), and each step is one line in
+  the customer relationship manager.
+- **Log call:** how it went, a note, and a day to call back. Pressing Call asks, too.
+- A search with a town, a postal code, or a spend range asks the site's own copy of the billing system first, so it is
+  faster and says at once when nobody matches.
+- You choose which invoice lines are no purchase, which companies are never leads, and which field of the customer
+  relationship manager holds the territory.
+
+**Prep**
+- Each job can be checked against its newest invoice, or its estimate, before it is made. What does not match waits
+  for the office, with the reason in plain words, and can be released. Where the bill is newer and the piece was
+  measured in one size, the count is brought to the bill. A line that gives something back is read by its words and
+  its price: a piece plainly taken off is not made, money given back takes no piece off, and where it can be read
+  either way the office is shown the line and asked.
+- **An order from a photo:** photograph a handwritten page, and an internal order is filled in, or the panels of a
+  long run. Prep checks each number, asks about any it is not sure of, and saves nothing until you say you compared
+  the rows with the photo. The photo is not kept.
+- **Orders from the shop:** people you name can send one. It waits outside the cutting list until the person it goes
+  to cuts it or gives it to someone.
+- A row can be marked as already cut, and an order as a customer's job, which the year-end page lists apart.
+- The kinds of piece you make, their standard sizes, a blank with a margin, a spare sheet, and the roll tried first
+  are settings. With none of these set, the plan is made as before, from the rolls you list.
+- A second reader stands behind the first, inside one time limit you can set (52 seconds). When neither can read, the
+  screen says why.
+- The edge you leave, the longest sheets, the smallest offcut you keep, and the roll that wins a tie are settings, and
+  an Identity Pack can fill them.
+
+**Receipts**
+- A receipt is built from the invoice and your photos, with the count, what was done, your materials, and your closing
+  words. A looked-up invoice needs no Ai.
+- When the lookup finds no invoice, upload a picture or a PDF of it, and the Ai reads it. Before you approve, Receipts
+  says what to check.
+- Photos load through the receipt's own link, so they show even when your host refuses direct photo addresses, and
+  close with it.
+- Your own sentences and material cards from an Identity Pack, and your license line from the Business Profile.
+
+**Estimates**
+- **The Document desk:** make an estimate or an invoice from a phone or a computer, email it, record payments, make
+  an invoice from an estimate, void it, and download a PDF made on your own site. Customers' details are locked before
+  they leave the site. The desk's own numbers begin with DESK (DESK-E-0105-R4HW).
+- **A page for the customer** of each document: read it, approve an estimate with one press, see what an invoice still
+  owes and how to pay it, and download the PDF. A link works for 90 days after the last email (choose 7 to 365) and
+  can be turned off. The desk shows whether it was opened.
+- **Earlier documents:** open the estimates and invoices your billing system made from this site's copies, send one
+  again, or take a payment on it. What an invoice still owes is told, and a payment taken, only while that copy is
+  less than a day old.
+- **A sealed history:** a second, locked copy of every estimate and invoice of your billing system in a database of
+  your own, kept in step by itself. If the website's database were lost, it would still be there. Administrators look
+  a document up by its number. Making a second invoice from one estimate asks first.
+- **Sending to the billing system,** every five minutes, without an email to the customer. Nothing uncertain is sent
+  twice: it waits under "Check by hand".
+- **When the billing system does not answer,** Estimates goes on: make, change, price, send, and accept estimates as
+  on any day, under one number, and they get to the billing system by themselves once it answers. What somebody
+  changed there meanwhile stays, and an administrator is asked where it cannot be known. Turn it on under Document
+  desk, Admin; try it first in "practice", for half an hour and test customers only. Salespeople need the Document
+  desk among their apps for it to cover them.
+- **From an opened estimate or invoice to the Document desk:** while the billing system does not answer, or where only
+  the desk has the document, the desk opens in the same window to send it, make its invoice, record a payment, and
+  save its PDF. The desk also makes an invoice from an earlier estimate and saves earlier documents as PDF.
+- **Without a billing system,** the Document desk can make your estimates for good: New Estimate makes one you can
+  email and your customer can approve.
+- Administrators get an alert when sending to the billing system needs a person, and the desk's Admin page says in one
+  place how it stands. The paper sale form can be printed while the billing system does not answer, and says how old
+  the estimate on it is.
+- **Where open estimates stand:** a line under each open estimate (not opened, quiet, resting, one last check,
+  replied) in your own number of days, with an email, a text, or a call beside it. The Ai drafts the words, you send
+  them from your own mailbox (with five seconds to undo) or your phone, and one press records it.
+- **A lead for an estimate,** made once and in the background: the customer, the lines, the total, and the
+  salesperson. Follow-ups, saved changes, and added measurements then find it.
+- For owners and administrators, History opens on what is open, with counts, a find box, and each estimate's place and
+  main item, and an Invoices tab shows what is paid, owed, and overdue, the Document desk's own invoices included.
+  When the billing system does not answer, a document opens from this site's copy.
+- A saved change can be noted on the estimate's lead, and lines changed in the billing system itself are noticed and
+  shown.
+- Raising the count of a piece Prep makes asks the size of each extra one and adds it to the measurements on the lead.
+- **Side notes:** name anything that has a side, up to five kinds, and the team sees which side while the customer
+  does not.
+- You may allow lines without a price beside priced ones.
+
+**Commission**
+- An optional copy of the billing system's invoices makes long periods quick and answers while the billing system is
+  down. "Keep it, compare only" checks it against live counts first. Access codes are taken out before anything is
+  stored.
+- The page of the copy says why a check differed: missed by the copy, changed a minute ago, overdue by the date.
+
+**Chat**
+- Questions about sales, estimates, money owed, and customers are answered from the site's own hourly copy of the
+  billing system, exactly and with no Ai call where a rule can answer. The answer says how far the copy reaches. Dates
+  are read the way your business writes them, and a date that could mean two days gets no figure.
+- Short price questions ("3 of an item, 24x36") are answered from the price book, with the math. The shared device can
+  ask them once an administrator allows it.
+- "How many ... did we sell last month?" is counted by Commission, not by the Ai.
+- **While your billing system cannot be read,** the chat answers sales questions from the site's own copy, up to two
+  weeks old, and the server prints under the answer how old the figures are. A later answer that repeats one of them
+  says so again. Only a question whose every word is plainly about sales is answered. Whatever could be about pay,
+  commission, or what somebody is owed waits, and so does a "yes" to the chat's own offer to work it out.
+- A message or an email drafted from the site's copy says how far its figures go. You see the sentence on the card and
+  can take it out. Deep Research gives no billing figures while the billing system cannot be read, and says so.
+- "How many did we sell by month this year?", "Which month did we sell the most?", and "Did we sell more in November
+  than in October?" are answered from each month's own count.
+- "June sales by year" shows that month, or a quarter, for every year on file. The list of accepted estimates never
+  invoiced reads "since the 5th", "June 5 to 12", or "no older than 30 days", in the order your business writes dates,
+  and says so first when it cannot read one ("early June").
+- Your business's email voice (`voice.yml`, `email.voice`) for every app that drafts an email.
+- The business's facts can be exported and imported as a CSV file, with the reason for each row that could not be
+  read.
+
+**Team Roles**
+- The company's trucks, vans, cars, and trailers: assign one, take one off the list, and mark Can or Can't on a
+  person's page. Everyone sees which vehicles they may take, and why. You choose which ability decides when nobody was
+  marked.
+
+**Lessons** (new)
+- An administrator gives a person the address of their own training page (Zorderz → Lessons pages), and that person
+  gets one button that opens it.
+
+**Doorhangers**
+- A walk is a loop: park at a corner, walk one side of the streets, and come back along the other. Large roads are not
+  crossed in the middle of a walk, and the map shows where to park and how long it takes.
+- A walk through a private street says what is known about its gate, and you can report the gate from the walk
+  (locked, open, got in with the code, turned away), with or without signal.
+- A No Soliciting press can be taken back until the walk is finished.
+- With the hub's street facts, hills change how many houses a walk gets and which way it goes.
+
+**Route Planner**
+- **Say it once:** "Three door-hanger routes in Northtown on Saturday from 9", typed or dictated, is planned and
+  checked, and one press makes the routes. What was not understood is said, and nothing starts on a guess. Choose what
+  counts most: homeowners, big lots, near your customers, and more. Routes run from a corner back to the car and keep
+  away from schools and places of worship at their busy hours.
+- **Park the trailer:** one tap gives three spots on a map, with the reasons for each (the way out of a neighborhood,
+  homes that pass, schools, what the survey noted for a whole block or more, the forecast) and when it must be back. Book one ahead, move it, or call it
+  off; a trailer is never in two places.
+- **Place yard signs:** corners spaced apart and scored, booked for a day, and placed pin by pin with a photo at each.
+  Up to three customers' homes nearby are offered to ask. The homeowner's answer is kept on the Project, and a home
+  that said no is never offered again.
+- **What each place's own rules say** about signs and trailers: the section, a link, and the date, read by the Ai from
+  official pages. An administrator can confirm a reading, correct it, or write the rules in. "Not clear" and "not
+  read" are said as they are.
+- **Zones:** circle an area with one finger and say Focus here or Keep out. Owners and administrators draw the team's.
+- **Log the trailer** and **Log yard signs:** one tap makes the log and opens the camera, and the photo proves where
+  and when. A log counts once its photo passes the photo check. With the photo reader on, a plain photo of your sign
+  or trailer becomes your log, "not confirmed yet"; when the app cannot be sure, it asks you one question.
+- Pick-ups with a photo, due dates, signs ticked off one by one, and a count of each design: owned, out, missing, and
+  free. Owners and administrators see who logged, changed, picked up, or undid what.
+- **Gate codes from your invoices:** the Charts hub finds and seals them, and an administrator brings them into the
+  vault street by street, without seeing one.
+
+**Charts**
+- Doors to your own hub, each for one thing: reading a note, a photo of a handwritten order, or what a photo shows;
+  checking the text an account in Privacy View is sent; how many customers live on a private street; what a street is
+  like to walk; and gate codes, sealed so that only your site can open them.
+
+**Inbox**
+- Estimates, Leads, and the Document desk can send one email from a person's own mailbox, only when that person
+  presses Send there.
+
+**Your own words and rules**
+- An Identity Pack can name far more: the kinds of a document in Knowledge and the words of a price list, the kinds of
+  a project and how a job is closed, how purchase orders are numbered, the words for a repair, what a role may see,
+  the words people near you use for a place, hazard zones and past events, and the words that are safe beside a
+  customer's name. `zorderz/identity-packs/README.md` lists every key.
+- **Commission, "Reading invoices":** a settings page for your places, your product words, remarks that are no sale,
+  the work done again that you sell ("rekey"), and how far back to look for payments. A Charts hub reads the same words
+  from its pack (`counting: work_again`).
+- **Charts hub:** a region pack names its own hazard, past events, sightings, communities, districts, and seasons, and
+  says what people call them.
+- **Commission, "Calculations":** administrators see the newest 50 calculations. **Inbox:** administrators see who
+  read whose mailbox, on the settings page.
+
+### Changed
+- **Less to read for each request:** the apps read a class file when it is first needed, not at the start. A server
+  without PHP's code cache (OPcache) answers sooner for it and needs less memory; one with the cache notices nothing.
+- **The home screen asks for less:** an app asks the server for its data when it is opened, or when its card on Home
+  comes near, not when Home opens. Opening Home took about 47 requests and takes about 13, so the first app you tap
+  answers sooner on a small server. Notes still counts what is due today for its icon, and a delivery, a half-made
+  plan, or anything waiting on a phone to be sent goes on at once.
+- **Changed screens arrive at once:** the address of every script and style carries the time the file last changed.
+  Some apps' addresses carried only a version number, so a browser could go on using an old script after an update.
+- **My next:** sold work has its steps as soon as the customer says yes, before a job is made. The office gets "Send the
+  invoice" and "Waiting for payment".
+- **Estimates:** Open shows the amount, the day, the status, and what is missing, and a sent estimate stays there until
+  the customer answers. An estimate counts as accepted when its agreement is signed, also on paper. Approve and Send
+  wait for unsaved changes. Your usual terms also stand on estimates made in the app.
+- **Prep:** the list runs by install day, soonest first, and says "25 of 41 jobs". Paid jobs whose sheets were printed
+  leave it. Pieces that come to more than was sold wait for "Go ahead anyway". A new site starts with plain cutting
+  numbers and names its places in its own words; a site that already cuts keeps its numbers.
+- **Stock:** what things cost, order totals, and the value of the stock are shown to the owner and administrators only.
+- **Stock:** counts are said in the item's own words, with what the shelf should hold.
+- **Receipts:** the owner and administrators choose from the whole team's photos.
+- **Receipts:** a receipt's link hands out only the files that were put on the receipt, and only while they are the
+  same files.
+- **Commission** opens on your own figure for this month. A period longer than a month is the sum of its months. What
+  waits for a person says why in plain words, and the form for a cost suggests this month as its beginning; empty it,
+  and the cost counts for every month that is not locked.
+- **Chat:** an answer's figures are checked against everything it was written from. Sums, averages, and prices from
+  your documents are no longer held back. An answer says when a total does not match its rows, or when a document is
+  given to a customer its record does not show. With a rest period set, a second email to a customer inside it is
+  asked about before it opens.
+- **Invoices:** Refund asks the card service first what went back already. A payment that is not what was asked is
+  told to the office, and the customer gets no receipt for it.
+- **Notices:** a person in the field or the shop is told when a job or a project step is given to them.
+- **Projects:** the list's buttons take less room on a phone, and an opened project is shorter. The settings of Jobs
+  have headings and links to them.
+- **Projects:** while the billing system does not answer, an estimate can still be made a Project. Its lines and
+  street follow by themselves.
+- **In wp-admin,** wide tables are lists on a phone, with the name of the column beside each value, and the first line
+  of the Zorderz menu is called Settings.
+- **Without a billing system, a CRM, or an Ai,** screens leave out words and buttons about them, and the chat says
+  what it needs.
+- **Short codes:** a code that is also a word on paperwork (EA, NA, PO) means the person who has it. The profile says so
+  while you type it.
+- **Jobs:** a job can be given to yourself when nobody else is there, without a setting. Each line of an estimate
+  starts on its own kind of work, and 1.5 hours stay 1.5.
+- **A person's profile:** "Salesperson Initials" is "Second salesperson code" now, stands under "Salesperson Code",
+  and says when it is needed. What you saved stays.
+- **Surveys:** before review emails go, the page asks how many and lets you pick. The CRM lead names the customer and
+  carries every job.
+- **After an update** the app reloads itself once, if you have not started anything. If a script does not arrive, a
+  Reload button shows.
+- **Doorhangers and the Charts hub:** a parcel's number is called `parcel` everywhere. Older files and exports still
+  work.
+- **Agreements:** a business outside the United States that chose no legal pack has none, and the page says so.
+- **Company Data takes every app along:** all records and settings, the documents and signed papers in the apps' own
+  folders, and the marks on photos. The page says before what goes, what stays, and why, and lists every area with its
+  count afterwards. A site of any size fits, because rows are written a page at a time. Every value is looked at: a
+  key somebody pasted into a message is taken out, and you are told to change it.
+- **Amounts abroad:** the Document desk, Estimates, Prep's settings, and Commission's tax areas take and show amounts
+  in your own number format ("1.234,50"). One that could be read in two ways is refused with an example: "Edit lines"
+  no longer takes "12,50" for 1,250 where you write a decimal point. The papers of Estimates, payment schedules, the
+  invoice in Charts, and Stock's order totals carry your currency's sign and code, and leave cents out where the
+  currency has none. The chat writes numbers and dates your way.
+- **Words on screen:** one name for each thing: email, the CRM, the site's Ai, and your own word for a postal code.
+  The tile and the screen of the Document desk carry its name, and Leads' "Full Batch" button is "Full Search".
+- **Address links** say the business's country after the address, so a device without GPS no longer opens a street of
+  the same name abroad.
+- **Ask bar:** plurals and near forms open their app ("schedules", "drawings").
+- **Camera:** a photo the server refuses says why, offers only Discard, and is not sent again and again.
+- **Media:** a photo is "Visible only to You" or "Visible to the Team". Photos that were public stay open to the team.
+  After you add older photos, Media says under which month they went.
+- **Schedule:** people who may hand out jobs can put a visit on a colleague's calendar and move or cancel a booked
+  visit. Free times are looked for in the business's usual hours when those are set.
+- **Jobs:** a look at a job before the sale is a visit of its own and no longer counts as the install; visits booked
+  before stay as they were. Photos you took with the app's camera and filed to a job count as its finish photos.
+- **Jobs:** a finished lead gets the outcome whose name says that the work is done, without a setting.
+- **Surveys:** a batch looks each customer up itself, reads the whole list of paid invoices instead of its first page,
+  and leaves out only the customer it could not look up. A billing system that hiccups is asked again; one that does
+  not answer is left alone for a few minutes, and the screen says so.
+- **Surveys:** a batch counts a customer's year from their last survey email too, not only from the day the follow-up
+  was opened, and asks about the newest of several paid jobs.
+- **Leads:** leads can be worked while a search runs. A second email to one customer within a day goes only when you
+  say so, and one that may have gone is never sent again by itself. When the Ai cannot widen a product filter in time,
+  the search goes on with your own words and says so. A search silent for ten minutes is closed out.
+- **Leads:** invoices collected from a saved card are looked up first, and a search goes on without them when the
+  billing system does not answer in ten seconds.
+- **Prep:** prices are taken out of the notes in your own currency too. "Auto" names the roll it tries first when you
+  set one. With a decimal comma, a semicolon stands between the parts of a line in the roll and cost lists
+  ("36;white;1,25;1"), and a line that cannot be read is named after saving. Remove always asks first.
+- **Receipts:** a receipt with no count on its invoice says none and tells the reviewer. The same street in another
+  town, or another unit at one address, gets a page of its own.
+- **Estimates:** an estimate is saved in the app before it goes to the billing system. If that does not take it, it
+  stays under a number of the app's own (EST-0001), you are told why, and approving it tries again. Saving no longer
+  waits for the customer relationship manager. The review of a save opens under its button and says what each line was
+  and becomes. An estimate that became an invoice stays invoiced when its approval comes later.
+- **Invoices:** Refund stands beside each payment. An invoice paid less than it asks, or in another currency, reads
+  "paid, please check". In the CSV file, `amount_usd` and `refunded_usd` are now `amount` and `refunded`, beside the
+  currency.
+- **Commission:** staff who may see other people's data can ask the chat for the company's unit counts; before, only
+  administrators could.
+- **Chat:** learns every staff member's writing style, not only administrators'. A habit becomes a rule after the same
+  change on three different days, and you can see the habits it is watching.
+- **Doorhangers:** the GPS ticks a house only from its own side of the street. A tap always ticks, and finds a house
+  it just missed. A route planned in the app is in your own next steps on its day.
+- **Route Planner:** its trailers are Team Roles' vehicles where Team Roles is on, lengths and hours are in your own
+  units and clock, and school days are one list with Doorhangers. Of the codes found in invoices, only a gate's opens
+  for the person walking that street that day.
+- **Plainer defaults:** sizes, amounts, dates, clock times, phone numbers, postal codes, and paper follow the
+  business's country and settings in every app.
+- **Papers of a new site:** the line that says where the job is reads "Springfield (AB)", the line that says who made
+  it "Prepared by: AB", and a document has a reference only where your products have a code or somebody types one. An
+  updated site goes on writing all three as before, also when it moves with Company Data.
+- **A new lead without a visit** is called a stub on some screens. They say now what that is: an estimate without
+  prices yet.
+- **Sample company:** its saved chats answer from its own data.
+- **Chat:** "How many boxes have we ordered from ... this year?" is added up from your own email, an order counted
+  once.
+- **Doorhangers:** the export's columns for hazard zones and past events stay empty for walks recorded before until
+  their facts are read again.
+- **Prep** reads the day in a billing document in your own order of day and month, and a cut plan's square feet use
+  the roll each sheet is cut from.
+- **Quick-ID:** the email pattern decides about capitals: `{first}` or `{First}`.
+- **Media** is given to people like any other app.
+- **Passkeys and registering:** with some page caches both failed with "out of date" on every press. Their pages keep
+  a clock of their own now.
+
+### Fixed
+- **Privacy: the Ai gets no phone numbers, addresses, or access codes from other countries.** Phones and streets were
+  hidden only when written the North American way, and access codes only when named in English. Now "+49 30 1234567",
+  "612 345 678", "Beispielstraße 12a", "Calle Ejemplo, 5", and "Türcode 4821" are hidden as well, by the country of
+  your Business Profile, and codes in eleven languages everywhere.
+- **Privacy:** when the Ai writes a customer's code back in other brackets, or in none, the name is still put back, in
+  every app. A code that was not sent is never a name, and no estimate is saved with one.
+- **Projects:** a material order could never be confirmed, because it got no PO. A size from the estimate did not reach
+  the order. A business with more than 60 projects could not find the older ones.
+- **Jobs:** in single-operator mode you can give a job to yourself. An opened project shows the customer's other
+  estimates, and a repair stands under the kind of what was repaired.
+- **Chat:** ordinary answers were replaced by "I can't state that with confidence". Answers about emails showed code in
+  place of the messages. Planning a door-hanger route always failed after Confirm, and leaving a customer out of
+  surveys said it had failed when it had not.
+- **Chat:** "Open in Email" opened an empty Email app. The draft now stands in the composer, and the rest period
+  between emails knows of it. Tables on a phone no longer split dates and names in the middle.
+- **Surveys:** a customer whose lead was closed as lost or cancelled in the CRM could still be emailed. Leaving out
+  somebody who had no follow-up recorded nothing.
+- **Surveys:** the customers of a batch can be read before you open their follow-ups, and a firm without a person's
+  name is on the list by its name.
+- **Prep:** a slow answer for the last job could land on the job now open. A job that is cut leaves the list, also when
+  it came from an invoice.
+- **Prep:** a line that somebody typed into the measurements with a plain x ("x 2") is counted. A problem report whose
+  email could not be sent says so.
+- **Estimates:** measurements added to a lead are what you were shown, and go there once. An estimate made from a lead
+  belongs to that lead, also when two leads have the same name. The first look for accepted estimates no longer
+  announces old ones.
+- **Estimates:** an estimate that was deleted in the billing system is not marked accepted there, and nobody is told
+  to follow up one that was deleted or accepted there.
+- **Estimates:** a change that waited for you is not written over a newer one somebody saved meanwhile, also without a
+  billing system, and a reading pressed in two windows makes one estimate.
+- **Estimates:** an estimate is emailed only to the address you were shown. When no answer comes to a press on Send,
+  you are told that it may have gone.
+- **Estimates:** one estimate gets one invoice, on this site or on the Document desk, also when a billing system is
+  connected later, and none while two options of one line stand on it.
+- **Estimates:** people who see no prices are sent no totals or amounts with a reading.
+- **Estimates:** "Changes" lists every change, also those made in words, in the chat, or without a billing system.
+  When the billing system refuses a change, that is said, with what to do. The same change can be made again after it
+  was changed back, and a line that gets another name keeps the team's size and note.
+- **Estimates:** taxes, discounts, and payments are exact at any sum, also in a currency whose sums have ten digits. A
+  tax could come out below zero there.
+- **Estimates:** what is approved, and sent, is what stands on the screen, also for an estimate that waited here since
+  before this version. A line of yours that was taken off stays off, and an estimate keeps the closing sentence it has
+  when you word it anew.
+- **Document desk:** a document without an email address no longer holds up those behind it, and when you correct an
+  address, the link sent to the old one stops working.
+- **Commission:** "last quarter" or "May 2026" asked for in words is answered for those days, or refused; it was
+  answered for this month. An item marked not commissionable earns nothing. A cost that goes by a size takes the size
+  from the line.
+- **Commission:** the invoice sheet can be read in the dark look, a customer without a company has a name, and the
+  settings fit a phone.
+- **Videos** play and can be wound forward on phones that ask for them in parts, and show a cover in the grid.
+- **Nothing you typed is lost by a slip.** A window you wrote in asks "Close without saving?" before it goes, whether you
+  tap beside it, press × or Escape, or go back. Back on a photo opened from a job closes the photo and not the job, and
+  the first Back after a page was loaded again closes the app; it did nothing.
+- **Sizes and names as you typed them:** what stood behind "<36" in a note, a question to the chat, a problem report, or
+  Hours was cut off, "50%deposit" lost its "%de", and "&" in the words of an estimate came out as "&amp;" in the
+  customer's name and lines.
+- **Chat in German:** nouns ("Ihr Umsatz") were taken for made-up customers and cut out of an answer with an amount.
+- **Chat:** an amount written before the word "in" ("$48,700 in commission") was not looked up in your records. It is.
+- **Chat, with files:** what is worked out from a file is shown, with a note, instead of being held back; anything the
+  answer says of your business is looked up in your records as before. A long file says when only its first part was read, a question about a file can search the web, a follow-up
+  knows that the files are no longer there, and what the reading cost counts toward the budget. A PDF that holds only
+  pictures is refused when your model cannot look at it, instead of being answered from nothing.
+- **Audit Log:** a change of somebody's role or apps names who made it and whom it was for; it named the person it was
+  done to. It stands on both people's lists. Its filter by kind of action works.
+- **Roles:** somebody whose role was taken away first and who got another one later kept the apps of the old one.
+- **Links that are over or were cut on their way** say so in words, on a page of their own: a pay link, a shared part of
+  a document, and a shared document.
+- **Privacy:** a street without its kind ("4 Sampleton near the school") is hidden from the Ai also before near, behind,
+  past, around, across, and beside.
+- **Goals:** the pace of a quarter goes by its own 90 to 92 days.
+- **Home:** a later word of an app's name opens it too: "planner" and Enter opens Route Planner.
+- **Schedule:** whole-day appointments reach Outlook through the company's Microsoft 365 connection.
+- **Jobs:** a new time keeps the length a job was planned for; it became the usual two hours each time. A job whose
+  visit was taken off the calendar gets a new one. The card shows the visit that was booked for its project instead of
+  "Not scheduled", and a new time moves that visit; a second one was made beside it. Nobody ties an appointment of their
+  own to a project in the place of a colleague's visit any more. Whoever did a job could move or clear a time the office had set, though the settings said otherwise.
+- **Jobs:** a photo's note that says "Ann Sample's gate" names Ann Sample. An estimate line with accented capitals is
+  known as sent. A text that is cut to fit no longer ends in half a letter, which a database refuses with all the rest.
+- **Hours:** the reminder "You're still clocked in" reaches the crew once a time is set.
+- **Stock:** words typed as a count are no longer a count of 0.
+- **Home:** Personal Records count estimates and new customers. "Authorize FreshBooks" opens the sign-in and comes
+  back. The contact card asks which customer you mean when several have the same name.
+- **Estimates:** whoever may open an estimate and is on its visit today can open its gate code, as the rule there says.
+- **Schedule:** a visit opened on a phone in another time zone moved by the difference when it was saved. Changing
+  every day of a repeating visit no longer removes the days before it, and a day that was moved can be moved again or
+  cancelled. Every message is shown, not only the first. "Off Friday" is a day off; it marked the person as free. Two
+  people who move one visit are told of each other. Lengths and free times are right on the nights the clocks change.
+- **Estimates:** a typed estimate lost its customer, and "1,200" became 200 and "2.5" became 2. Both are kept, the
+  preview says the total and what it left out, "Upload photos" sends the photos, and "Convert" makes one invoice
+  however often it is pressed. An opened estimate says whose it is, what it comes to, and prints.
+- **Estimates:** when your price rounding changes a price that somebody asked for, both prices are named. Under "Edit
+  lines" the total moves before you save, and quantities such as 1.125 are taken. New estimate keeps every line of a
+  long estimate.
+- **Estimates:** a line without a price no longer stops the whole estimate: type the price, or save without that line.
+  What a typed estimate leaves out is named, with the way to add it.
+- **Commission:** a pay plan that cannot pay says what it lacks, and an administrator can say whose sale an invoice is
+  on the Review tab.
+- **Commission:** a statement says when something a line holds has no cost to take off.
+- **Commission:** a calculation with very many remarks was not kept under "Calculations". It is.
+- **Projects and Estimates:** a name with an apostrophe is found however it is typed. A phone writes the curly one, and
+  O'Brien typed there found nobody.
+- **Projects:** a photo whose note names a couple as the Project does ("Nora & Owen Baker") is found as theirs, and is
+  not put down to the house next door.
+- **Receipts:** of several invoices none is ticked in advance; all were, so one tap made a receipt of all the others. A
+  link that opens nothing yet says so.
+- **Receipts:** an invoice uploaded as a PDF stays with its receipt on a server that can't turn a PDF into a picture
+  (Imagick without Ghostscript). It was left out there.
+- **Privacy View:** with PHP's JIT switched on, on PHP 8.2 and 8.3, a page for such an account could go on loading
+  without an end. PHP ships with the JIT off.
+- **Receipts:** after "New link" the PDF went on printing the old one for up to a day. Putting the link on an invoice
+  keeps the invoice's date and tax details. Photos show on a site that has no https yet.
+- **Agreements:** one approval puts the agreement's link on the estimate; it took two. An agreement can be made without
+  lead times.
+- **Invoices:** the office's email about a card payment says when it still has to be recorded in the billing system.
+- **Invoices:** a payment whose message found the site busy or down was not written down. A short fault at the card
+  service could close a pay page for a day, and a customer who pressed Cancel at the bank could be thanked. A webhook
+  secret can be changed without losing messages.
+- **Stock:** an item somebody has counted is counted, so low stock is told. An order can be tied to a stock item however
+  fast it is opened.
+- **Messages:** a message somebody else writes in the same moment is no longer passed over. Nothing is sent twice,
+  without its picture, or drawn in the wrong conversation on a slow line, and what you type meanwhile stays. Words in
+  angle brackets, such as an email address, stay. Corrections reach an open conversation. An administrator adds people
+  to a channel from the channel, and somebody added after the installation is in #announcements.
+- **Messages, for administrators:** the audit log's file has its rows; it was always empty. Whoever you take out of a
+  channel stays out of it, also after an update.
+- **Messages by email:** an email about a direct message could be refused by the mail service, because its reply
+  address was longer than an address may be. It is short now, "Reply to this email" is offered only when an answer
+  would arrive, and an email that was not taken is tried again. An answer is posted once, keeps its lines, and leaves
+  the quoted email out, in several languages. An out-of-office message is no answer, one that the mail service calls
+  forged is not posted, and whoever's answer could not be put in, or only in part, is told.
+- **Messages, Media, Schedule, Home:** "Select" no longer changes the button "Add people", a channel's name has room
+  on a phone, photos fill their tiles, the days of the week board are equally wide, and the top bar has the page's
+  color.
+- **Settings of Leads, Prep, the Route Planner, the chat, Jobs, and Estimates:** a typed line that cannot be read is
+  named after saving, with an example, and the others stay. It was dropped without a word, and in Estimates one wrong
+  location name emptied the list.
+- **Inbox:** an email whose subject or preview was cut inside a letter, as in Japanese or with an emoji, never showed,
+  and two emails whose ids at Microsoft differ only in a capital letter were taken for one. Both kinds show now, and
+  events of connected calendars are told apart the same way. New mail looks unread, an unfinished email survives
+  opening another one, Sent says whom each email went to, and an email that may have gone says "check Sent" and not
+  "try again".
+- **Inbox:** an email that the mail service did not hand over once was missing until much later, or for good. It is
+  asked for again with the next look.
+- **Knowledge:** the upload form shows its title and buttons, a document the Ai could not read stays in the list, says
+  why, and can be read again, the search finds parts of words and the document's own text, older documents can be
+  reached, scans, pictures, and workbooks are read properly, and the "Price source" switch says what is so. A price
+  list read again is never answered from the old one, and keeps its rows and prices. A reading that fails or is cut
+  off no longer loses what was known, nor writes over what a person changed meanwhile, and a long document is read in
+  several steps.
+- **Leads:** a salesperson sees every lead that is theirs, and a search that got stuck frees only its own lock.
+- **Surveys:** a customer relationship manager that does not answer no longer turns "Satisfied" back into "Not
+  contacted".
+- **Surveys:** a name is found whichever apostrophe it is written with.
+- **Jobs:** a job made from an estimate brings the customer's address and phone. Photos taken during a visit are found,
+  and Today and Tomorrow are the job's own days.
+- **Jobs:** My next and "On the way" go by the clock of the place of work, also on a phone in another time zone.
+- **Prep:** a lead that the customer relationship manager did not move is no longer called moved. A piece that is too
+  long is named, a cut sheet prints on one page, and the note on a lead names every size.
+- **Doorhangers:** a state that is written out is kept whole in addresses, an address that a walk left out is no longer
+  called likely, and the list of walks no longer sends every GPS track.
+- **Route Planner:** times are the phone's, not UTC.
+- **Camera and Media:** a HEIC photo that was cut short froze the page for good. It is refused, with a reason, and the
+  others go on. A photo is named after the time it was taken.
+- **Sketch:** full screen opened every new drawing read-only, without Save. The bin can be undone, a tap leaves a dot,
+  and Delete asks first. A sketch that could not be saved says what to do, and whether it is kept.
+- **Back** on a photo in Media, a full-screen sketch, or a full-screen chart returns to the app, not to Home.
+- **Dot Plot** starts. It looked for its screen before Home had drawn it, so no button did anything.
+- **Charts:** only the newest answer is drawn on a slow line, dates typed by hand wait for the whole year, deleting a
+  chart asks first, and a follow-up question changes everything its words say, or says what it kept.
+- **Chat:** schedule, availability, stock, territories, and the month's counts are answered in words; most answered "I
+  couldn't check". "When is Priya busy?" is answered for Priya, not for whoever asks. Confirm says line by line what
+  would be done, and does just that: prices and quantities written as text ("$1,250.00", "-$50.00", "2 1/2") are read
+  in your own number format, and one that cannot be read, or stands there twice, is asked about. New chat works while
+  an answer is being written, and an answer that ran out of room says so.
+- **Ai Workspace:** a closed page no longer blocks the next question for minutes.
+- **Security Monitor:** no false alarms about Zorderz's own code on a new site.
+- **Business Profile and settings:** a mistyped email, web address, or time zone no longer wipes the one that was
+  stored. Settings pages say that they saved, or which line they did not keep and why.
+- **Audit Log** (User Management): it names the action, its detail, the app, and the person again, and "to" includes
+  that day.
+- **Identity Packs:** a postal code keeps its leading zero, lists and maps may go over several lines, and a value the
+  Business Profile's form would refuse is named and not stored.
+- **Deleting a person:** WordPress's page said "no content" even with open jobs. It lists what is still open on them,
+  and screens then say "Someone who left".
+- **The shared device** shows no tile and no button that opens nothing.
+- **Typed words:** a "<" in a note no longer turns the rest of it into HTML codes, and an apostrophe gets no
+  backslash. A bug report that was not sent waits. What you tell the Ai about your own way of writing lost its line
+  breaks, and a quote mark in it lost everything; a bug report lost its details in the same way.
+- **Speed:** a page asks the database far less: 5 statements before the first app starts, where it was 85, and a third
+  as many for Home. Jobs, Territories, Team Roles, the Inbox's search, and Company Data no longer slow down with the
+  number of people, photos, and jobs. An update that was stopped in the middle can always be finished.
+- **Object caches:** WordPress mixes up two ways of asking for a site's accounts, so on a host with an object cache a
+  background job could see one account, or none. Zorderz keeps them apart.
+- **More servers:** Zorderz runs where PHP lacks mbstring, ctype, DOM, or GD, where the host switched set_time_limit()
+  off, on Alpine Linux, and without warnings on PHP 8.5. With WordPress in a sub-folder, shared documents open for
+  customers, and the update notice, the sign-in's return, and Demo Mode work. With "Plain" permalinks, wp-admin says
+  that customers' links do not open.
+- **A staging copy:** Leads' lookups of many people at once went to the customer relationship manager past the guard
+  that keeps a copy of the site silent. They stay in now.
+- **IIS servers:** Knowledge renamed the file that closes its documents folder. The file keeps its name, and one that
+  was renamed is written again.
+- **Messages on screen** ("Saved", Undo, errors) are visible with Reduce Motion on. Pressing Enter on an empty ask bar
+  no longer repeats the last action.
+- **Light mode:** Prep's warnings can be read.
+- **Light and dark mode:** words for "went well", "went wrong", and "waiting" can be read in every app.
+- **Dark mode:** the columns of Team Roles, the Ask button of Dot Plot, the empty bars in Hours, and the tiles and
+  buttons of Stock could not be read, or stood out white; Doorhangers and Territories kept light patches. Every app's
+  text was measured against what is behind it in the light, dark, and sunlight modes.
+- **Updates:** an update no longer changes table columns that are right already, and no longer builds the search
+  indexes of the mailbox and Knowledge again, so a large site updates faster.
+- **Long names** with accents or in other scripts are shortened between two letters, so property lots, filed photos,
+  and Prep's purposes are saved.
+- **Contact cards:** directions open in the business's own map service.
+- **Privacy View:** the band at the foot of the page no longer covers a sheet's last button, the navigation, or the
+  end of an app, and it can be read in every theme. The business's own logo is drawn whatever its file is called.
+- **Photos** sent after the app was closed keep their job, their place's accuracy, and what they were taken for. A
+  server with no upload limit takes photos again.
+- **Media:** the selected type chip can be read in dark mode, and "Load more" no longer stops early. A photo that was
+  not added says why, under its name.
+- **Schedule:** a team visit no longer turns private after the next sync with its owner's mailbox: a change made in
+  Outlook moves it, and its title, notes, and people stay. Long notes are no longer cut off, and a colleague's visits
+  no longer take up your free time. A job opened in the calendar's editor is filled in and linked. The calendar can be
+  read in the light theme.
+- **Jobs:** a visit deleted in the calendar no longer keeps its Project from being booked again. A quote with no job
+  yet shows its customer and address in Projects. Lines of an estimate that only say where the work is are not sent as
+  jobs. Opening a Project from another app works while Projects is open.
+- **Surveys:** the screen starts when it is opened from the home screen; its counts stayed empty and its buttons did
+  nothing. The do-not-survey tag works, and a customer excluded by hand stays out for good. A list that could not be
+  read is no longer reported as "Batch done".
+- **Surveys:** a customer with very long details no longer gets a new lead with every batch, and an older date column
+  is removed only after its values were copied.
+- **Leads:** background searches find leads, leads can be assigned from the app, and a lead is made in the customer
+  relationship manager once and linked to the right customer. The page in wp-admin follows a running search again, and
+  a refusal says why instead of a number. Amounts and dates follow the business's currency and locale.
+- **Leads:** when the customer relationship manager answered with a web page, with nothing, or with an empty lead,
+  reading its status marked every lead as deleted and offered the customers again. Leads now stay as they were, and
+  notes that could not be read do not empty the ones kept here. If that ever happened to you, read the status once
+  more: it sets each lead right.
+- **Leads:** the audit log says who ran, deleted, or sent a search, and leaves out a filter that was typed. A page
+  from the billing system that is not its list is no longer read as "no invoices".
+- **Schedule:** a visit that was booked or moved but could not be read back no longer looks like a failure. It asks
+  you to look at the week first, so nobody books twice, and a message says what became of a visit whose sheet was
+  closed too soon. A visit of somebody who has left stays on the week. On a phone, Back closes the open editor or
+  question, not the Schedule. Small text can be read in light and dark mode.
+- **Leads:** when a search stops, the reason is said in plain words, with what to do.
+- **Leads** no longer waits forever for a list that a person may not see, and the shared device says why it shows no
+  leads. **Surveys** shows people who may not see its customers their own tasks.
+- **Stock:** "Auto-deduct from billed jobs" never took anything off the shelf with FreshBooks connected. It reads
+  every page of the paid, partly paid, and auto-paid invoices now, says when it could not, and puts the shelf right
+  when an invoice is changed or deleted.
+- **Prep:** when measurements were added to a lead more than once, the newest now counts; a job was cut from the
+  earliest. A piece taken off the order is not planned. A line with a price no longer runs into the next. "Debug" no
+  longer starts the cut plan. When the server gives up on a long read, the screen says so.
+- **Receipts:** get their private link again. An invoice number with letters or dashes is found, and two invoices that
+  share their digits never share a page. A receipt is made only from an invoice the billing system confirms at that
+  moment. "Which house?" has a button for each house and can be answered again. The screen can be read in every theme
+  and fits a phone.
+- **Estimates and FreshBooks:** a new estimate went out without its customer, date, lines, and prices. It is sent
+  whole now, to the customer with that email address or a new one. A change made in the app no longer takes off
+  taxes, lines, or notes the office added there, and is not written over a change made there meanwhile.
+- **Estimates:** two people who saved at the same moment could get the same number, and a priced estimate could be
+  changed to nothing by mistake. A business outside the United States is no longer held to a limit on
+  deposits that is not its own, and its own limit reads its own currency. A size keeps all its figures when prices are taken out of a
+  note. The company's postal code is on its papers, and the document sheet can be read in dark mode.
+- **Estimates:** a save whose request ended half way is finished whole, with its CRM lead, its photos, and its
+  Project.
+- **Invoices:** a pay link on a FreshBooks invoice no longer removes its lines, total, and date. Cards are charged the
+  amount on the page in every currency; yen and won were charged 100 times over, dinars a tenth. A customer with the
+  pay page open twice pays once, and you are told by email if a second payment comes in all the same. Pressing Refund
+  twice gives the money back once.
+- **Charts:** an invoice opened from a chart names the business's own currency.
+- **When the billing system is down for maintenance,** its notice page is a failed read everywhere, never "no
+  invoices", "$0", or "no such invoice", and the hourly copy no longer calls itself up to date after one. A list that
+  breaks off half way is a failed read too, so nobody's pay is short by a page.
+- **Commission:** a date that is not a date is refused, not answered for this month. "N units across M jobs" counts
+  only jobs with a unit.
+- **Chat:** "May" is read as the month. The stored copy no longer claims to be complete up to a later time than it is,
+  and right figures from it are not marked as unverified. An answer in which the Ai broke a code names the customer
+  again. An account in Privacy View sees why a message was refused.
+- **The copies of the billing system:** one invoice that cannot be read no longer holds up the others that this site
+  changed. The copy, Commission's, and Charts stayed old for up to three days.
+- **Team Roles** reads its page again each time it is opened.
+- **Doorhangers** no longer sends people to the wrong page for the CRM login and the Ai key: both are typed on Zorderz
+  → Credentials.
+- **Doorhangers:** without a regional map, walks are planned corner to corner on the open street map too. A house
+  under your own position can be tapped, and two quick taps no longer zoom the map.
+- **Route Planner:** pressing twice, or losing the signal, no longer makes a route twice, and a route whose day has
+  gone by is refused. The page can be read in dark mode.
+- **Company Data:** jobs were missing from the file, and so were the papers in the apps' own folders and the marks on
+  photos.
+- **Company Data:** a photo or a receipt whose number a page of the new site already had was left out without a word.
+  The trial run and the import say so now, and an empty draft, which WordPress makes each time somebody opens "Add
+  Post", makes way.
+- **Guided tour:** it names the buttons of Estimates as they are called now, and closes the new estimate before it
+  points at "Send as job", which stood behind it.
+- **Identity Packs:** one-line lists and maps are read as written, with commas in quotes and lists inside, and a list
+  item in quotes may hold a colon.
+- **Messages:** old shares of documents are cleaned up daily.
+- **Messages:** a program that posts a message gets its number back, not always 1, and a backslash in the text is
+  kept. The words of Messages can be translated; none could be. So can more words of Knowledge, Inbox, Team Goals, and
+  an opened Project.
+- **Charts:** a saved chart that uses a place or a fact Charts does not know says so in plain words. Charts' invoices
+  print the country only for a customer abroad.
+- **Document desk:** a second invoice of an estimate that has one on the desk already was saved without a question.
+  Back of the browser or the phone closes the desk over an estimate, not the app. Whether an older estimate may be sent
+  again goes by the latest word of the billing system on its price: one that was changed there is not sent at the old
+  price, and one that you changed in the app is no longer called out of date.
+- **Chat, "Find a provider":** a list that was made without a look on the web is thrown away and does not count. A
+  budget that is used up is said as that, not as "try again in a minute", and the search counts toward the person's
+  daily Ai allowance.
+- **Messages:** where no billing system is connected, the message box no longer offers "#number for an estimate", and
+  a number such as "locker #1204" stays text. It became a document that could not be found.
+- **Knowledge:** a document no Ai has read (none is set up, or it did not answer) is found by the words in its own
+  text too; only its title and what you wrote about it were looked through. For a document uploaded before, press
+  Re-index once.
+- **Knowledge, Email-In:** the mailbox stood still after ten unread emails when the Azure app may only read mail, and
+  said nothing. The site keeps its own list of what it has handled now, the permission to read is enough, and the last
+  check always says something. The settings page lists what could not be taken in, and why.
+- **After a customer presses Approve or signs,** the page is asked for under an address of its own, so that the answer
+  is the page as it is now. Some hosts keep pages for visitors for some minutes, whatever the page says, and showed the
+  one from before the press. Tools → Zorderz Integration Health looks for such copies, from your browser, and names the
+  addresses to ask your host about.
+- **Knowledge, Email-In: whatever of an email is not filed, its sender hears of it:** a file of a kind that is not
+  taken, more than ten files, an email inside the email, a link, or words behind the 300,000th character. So does
+  somebody whose file could not be read (an old .xls or .doc), whose `[private]` file lies in Knowledge already for
+  everybody or for administrators only, or whose email is Private, which had no answer at all.
+- **Knowledge, Email-In:** a PDF that a mail program calls "octet-stream" was filed and never read, and a photo or a
+  PDF that it marks as inside the text was left out. An email that Microsoft does not give whole waits for a day and
+  holds up no other one, and its files are filed together with it. The same email sent again an hour later was a
+  second document; one that the Ai could not read is read once more instead. If somebody's mailbox forwards
+  everything, the site's own answers were filed and answered in a circle.
+- **Media:** a photo you just took, or a sketch you just saved, is in the list when you open Media. It was missing
+  until the page was loaded again.
+- **First install:** the one upload could end with "The plugin does not have a valid header" and the apps turned off,
+  when WordPress had read its list of plugins earlier in the same page load.
+- **Sites on SQLite:** the Schedule showed no visits and got no new tables with an update, Hours could not start a
+  clock, Media's "Shared with me" was always empty, and a lead search that died never ended. The questions behind them
+  are now worded so that MySQL, MariaDB, and SQLite all read them, and SQLite has the named locks that the others have.
+- **Estimates typed without an Ai:** "hang 2 shelves $45 each" was one shelf at $45, and nothing said so. The estimate
+  now says that the number was not used, and how to type it ("2 shelves hung $45 each").
+- **Invoice and estimate numbers in your own pattern:** the desk can number invoices "2026/0001" or "RE 2026.14", and
+  a billing system lets you type any number, but most apps and the Charts hub took only letters, digits, and hyphens,
+  or only the digits. Such invoices were left out of the charts, could not be opened from Estimates or the chat, and
+  "INV-1042" could open document 1042. One rule for all of them now (`ZDZ_Doc_Number`): letters and digits of any
+  language, with spaces, dots, slashes, underscores, and the like between them, up to 40 characters. A typed "open
+  estimate 2026-0042" no longer opens estimate 2026. A Charts hub before 2.2.0 cannot read such numbers: those
+  invoices wait on the site until the hub is updated, and the settings page says how many.
+- **A site that was moved to another host,** or whose database server was updated, can have tables of one collation
+  and connections of another. The database then refused to compare the two, and the Projects list was empty for
+  everybody but managers. New tables now get the collation of the Zorderz tables that are there, and no statement
+  depends on the connection's any more.
+- **Estimates, when one is changed:** a tax set in the billing system stays on its line, also when the line gets
+  another name, and whoever saves is told when nobody can tell which line it belongs to. A tax the office took off
+  stays off after an outage. The team's notes and sizes stay on their lines, and the lines you put on every estimate
+  stay as they stand on it. A line without a name, or with a price alone, stays, and a new price without words is
+  refused. Two people at one estimate no longer write over each other. When the billing system gives no answer,
+  Estimates looks for the change before it says anything, and makes nothing twice. The look at the billing system
+  twice a day reads each estimate; until now it read a list in its place and changed nothing.
+- **Half pieces** stay half pieces in Leads, on receipts read from a picture, on supplier orders, and under "Add
+  measurements".
+
+### Charts hub
+Optional, and separate from the site. Every new part is off until the hub's settings file turns it on.
+- **Totals only,** for the level "Aggregate figures": jobs, customers, units, revenue, and average job over whole
+  months. A group of fewer than five customers never has a figure, and every refusal is the same sentence.
+- **Reading for the apps,** with the local model on your own computer: when a note matters, the numbers on a photo of
+  handwritten measurements, names and streets in free text, and what a photo shows. Nothing that is read is kept.
+- **A second opinion from your own photos:** sort photos of your products into a folder for each kind and run `python
+  -m zorderz_hub see learn` on a Mac. The hub then turns a photo that stands on its side, compares it with yours, and
+  lets the model look again where the two disagree. It is used only when it names at least as many of your own photos
+  right as the model alone. It can also count slats, boards, or rungs to suggest a size from your list. It keeps
+  numbers, labels, and a small copy of each photo, on that computer only.
+- **Private streets:** how many customers live on one ("few" under five), and gate codes from your own invoices,
+  sealed for the website.
+- **What a street is like to walk:** hills each way, schools, places of worship, shopping, and sidewalks, from the
+  region's public layers.
+- **A mail archive:** one person's exported mailbox, kept, searched, and answered from on the hub computer only.
+- **Your own way of writing:** `currency_sign` and `number_format` for the hub's sentences and the questions typed to
+  it, and `billing_csv` for a file that does not show how it writes amounts and dates. What cannot be read is counted
+  and said.
+- **Counting as the website counts:** numbers in a line's words, headings, and lists of several items are read by the
+  same rule, and a chart of units says how many lines wait for a person. Your own number words and describing words go
+  in the pack (`charts:`, `counting:`).
+- **Questions:** a word can mean different things by the words beside it, as your pack's `terms.yml` says. "Unique
+  customers" and "in our service area" are read as asked. A filter with nothing left to filter no longer fails.
+- The hub names an entry of `terms.yml` it cannot use in its log, and answers a request that is too large.
+
+### Gateways
+Optional, new, and never part of the theme or apps zips: `zorderz-gateway-<version>.zip`, with a guide in
+`gateway/README.md`. Both run in the business's own Cloudflare account.
+- **The documents gateway** keeps the Document desk's estimates, invoices, and payments. It never has the key that
+  opens a customer's details.
+- **The media gateway** takes 3D photos, videos, and scans up to 4 GB straight from the phone and seals each under its
+  own key.
+- **The media mirror** keeps a copy on a computer you own and opens it without the cloud. A key maker is included.
+- Before you ever put the documents database back to an earlier time, read `gateway/docs-gate/RESTORE.md`.
+
+### Known limits
+- **Databases:** installed and used on one real site before this release (WordPress 7.2, PHP 8.4, nginx, MySQL 8.4).
+  The automatic tests of the tables and statements, with an update from 2.1.2, ran on MySQL 8.0, MariaDB 10.11, and
+  SQLite. Update a staging site first.
+- **Outside services** (billing, cards, customer relationship manager, mail, Ai) were stand-ins in every test, and no
+  phone was used.
+- **Receipts and Commission** read sold work from the billing system. A business that makes its estimates and invoices
+  in the Document desk alone cannot make a receipt or work out commission yet.
+- **The rule for stored files** was tried against a small server that applies the printed lines, and its check on a
+  real nginx with the rule off. It was not switched on on a real Apache, LiteSpeed, or nginx, nor behind a CDN. Try it
+  on a staging site first.
+- **Languages:** the words of several page scripts (the Route Planner's, Leads', and Media's among them), the
+  totals-only answers in Charts and the chat, and the hub's own sentences are in English only and cannot be translated
+  yet.
+- **Two invoices for one order:** where nothing on the second one says so ("7 table lamps" on both), or where both
+  carry the quantity 7 or "(7)" with a deposit and a balance beside it, the pieces count twice, as before.
+- **Chat during an outage:** the reader that tells questions about pay from questions about sales knows English and
+  Spanish. In another language, most sales questions wait too.
+- **The mail archive** on the hub has no screen on the website.
+- **Drawings on a photo** can be kept to yourself, shared with people you pick, or shown to the team, but not to a
+  Project's people as a group.
+- **Currencies without cents** still show them in a few places of Leads and the chat. Dinars and other currencies with
+  three decimals are written with two.
+- **"Last 3 months"** is counted back from today in the chat and in whole months in Charts. Both print the dates they
+  used.
+- **Who sold it:** on a site where nothing is set, Estimates writes no salesperson's code on what it sends to the
+  billing system (the Document desk does), so Commission lists the sale under Review until somebody says whose it is.
+  Give the line that says where the job is a name under Zorderz → Settings, and it carries the code; or let an invoice
+  without a code count for the salesperson of its estimate, under Settings → Commission.
+- **Hours:** somebody who clocks in during the second 1:00 to 2:00 of the night the clocks go back gets an hour too
+  many. Correct it by hand.
+- **Jobs** lists at most 500 jobs under Past.
+- **Pictures** cannot be coded. A photo of an order or an uploaded invoice goes to the Ai as it is.
+- **Messages:** "#1234" opens and shares a document only when its number is three to eight digits. "#2026/0014" stays
+  text.
+
+### For developers and Ai agents
+- **New read verbs:** `clients.contacts` (contact details of up to 500 customers, for the office),
+  `invoices.paid_recent`, `ledger.lead_customers`, `writing.voice_for`, `doorhangers.area_roads`, `jobs.sign_homes`,
+  `routeplanner.gate_codes`, `charts.gated_customers`, `charts.walk_facts`. `commission.units` takes `kinds`,
+  `date_basis`, and `also_paid`.
+- **Class files of the apps:** load one with `zdz_app_file()` (`zorderz-apps/class-loader.php`), and run `php
+  bin/class-files.php` after you add, rename, or remove one. A file that holds nothing but classes is then read when
+  one of them is first used; any other is read at once. Ask `class_exists( 'A_Class' )`, not `class_exists( 'A_Class',
+  false )`, which says "not used yet".
+- `window.zdzWhenShown( element, load )`, from the theme, runs `load` once when the app's card is opened or comes near
+  on Home, and at once where there is no card. A widget's first request belongs in it.
+- **`ZDZ.ui.sheet()`** asks before typed words are thrown away. Call `saved()` when you kept them and leave their field
+  standing, pass `saves: true` when all of it is kept anyway, and mark a look-up with `data-zdz-typed="no"`.
+- **Asking an Ai:** use `ZDZ_LLM_Road::ask()`, which takes the router or the gateway and codes customer details on
+  both, or `ZDZ_Core_LLM`. A service that is not under zero retention gets only words known to be harmless
+  (`ZDZ_Plain_Words`); `system_company`, `checked`, `drop`, `sums`, and `plain` say what a call may add, and the
+  filters `zdz_outside_ai_products` and `zdz_outside_ai_towns` name an app's own words. Do not call the gateway
+  yourself: `ZDZ_Core_Poe` is the one place that does.
+- **A visitor:** `zdz_visitors_may_see( false, 'pages' | 'files' | 'people', $item )` opens what a closed site keeps
+  shut; it cannot close anything. A form that a person without an account fills in names its key on
+  `zdz_steady_form_keys`.
+- **Invoices:** `zic_payment_succeeded` fires only for a payment that is what was asked; any other fires
+  `zic_payment_check`. `ZDZ_Invoice_Lines` writes a line onto a billing invoice and compares the rest.
+- **The opened project:** a class `includes/parts/class-zjob-part-<name>.php` and a script `assets/js/part-<name>.js`
+  add a part to it. Both are found by their names. A write the chat may do is a verb with a `preview`
+  (`ZDZ_Capabilities`).
+- **Whose time it is:** `ZSCH_Time_Ask` keeps the asks; a change that has to be asked for is refused with the code
+  `zsch_must_ask`. `zsch_time_rule` ('ask', 'free', or 'office'), `zsch_visit_is_theirs`, `zsch_visit_is_for`,
+  `zsch_visit_is_work`, `zsch_may_change_visit`, and `zsch_may_book_work` say what another app knows of a visit, and
+  `zsch_visits_ahead` tells it which visits a list is about to ask about.
+- **Company Data:** an app's own list, `apps/<app>/company-data.php` (filter `zdz_export_app_data`), says what stays;
+  everything else under its names goes. A test fails until a new table, setting, or post type has been decided.
+  `zdz_export_table_rows` and `zdz_export_table_count` still work.
+- **Storing a photo or a paper:** `zdz_team_file_post()` makes a private item. A test fails when an upload does not,
+  and `zdz_team_file_ids` names the files an app stored before.
+- **Money:** `ZDZ_Business_Profile::read_number()` and `ZDZ.ui.readNumber()` read a typed amount, `minor_digits()` and
+  `money_scale()` know each currency, and `ZDZ_Money_Text` finds amounts in a line of words. CSV files are written
+  with `ZDZ_Csv`.
+- **Privacy View:** an app opens itself with `zdz_privacy_view_net_actions`, `zdz_privacy_view_app_only`,
+  `zdz_privacy_view_app_phrases`, `zdz_privacy_view_front_pages`, `zdz_privacy_view_page_apps`, and
+  `zdz_privacy_view_askable`, and names links that open something on `zdz_privacy_view_secret_links`.
+- **Photos:** ask `zdz_photo_provenance` and `zdz_photo_as_proof`. Open the camera for something of your own with `for
+  { app, kind, ref }`, and hear about it on `zcam_photo_for`.
+- **Other hooks:** `zdz_company_vehicles` and `zdz_person_can` for `vehicle:<key>`; six `zdz_prep_*` questions;
+  `zdz_estimate_followups` and `zdz_estimate_followups_due`; `zdz_marketing_items` puts an app's own marketing beside
+  the Projects; `data-zdz-schedule` on any button opens the booking sheet; `zest_desk_billing` connects another
+  billing system; `zic_payment_repeated` tells of a second payment.
+- **A dialog an app draws itself** takes Back with `ZDZ.ui.layer( onClose )` (`KIT-OF-PARTS-v1.md`).
+- **Streaming:** a caller of `ZDZ_Core_LLM` may read an answer as it is written; ask `ZDZ_Core_LLM::STREAM_ROLES`.
+- **Changed for code:** the page function `zdzDirectionsUrl()` is gone, use `zdzMapsUrl( address, { directions: true }
+  )`. `zdz_survey_enrich_invoice` runs after the customer was looked up. `zic_payment_succeeded` has a third argument,
+  what was paid. The option `zana_copy_first` set to `off` keeps the chat reading the billing system live, and
+  `ZCC_INVOICE_COPY` set to `false` in wp-config.php keeps Commission's copy off.
+- **Gone:** `ZEST_Nutshell::create_lead()` and the filter `zest_estimate_crm_lead` (`ZEST_Crm_Lead` does the work),
+  `ZIC_DB::platform_fee_total_since()` and `get_payment_for_invoice()` (`platform_fees_since()`, `payments_for()`),
+  and the way to a receipt by its street.
+- **Filters that nothing used are gone:** `zdz_item_legacy_count_map`, `zdz_preview_proxy_available`,
+  `zdz_ai_model_registry`, `zdz_compensation_card_fee_rate`, `zdz_compensation_pay_calendar`, and
+  `zrcpt_enabled_modes`, and so are style classes that no page used (`.zdz-stepper`, `.zdz-status-chip`,
+  `.zdz-label-secondary`, `.zdz-hscroll`, `.stat-pill`, `.bottom-sheet`, `.app-tile`, `.widget-card`).
+  `zdz_street_grammar` takes the words written before a street's name under `first`.
+- **Identity Packs:** all fifteen files are read, each in part. `zorderz/identity-packs/README.md` lists every key
+  with a sample for each app.
+- **Tests:** the page scripts, the hub, and the gateways have tests of their own, which CI runs too. The integration
+  suite updates a 2.1.2 site in place and runs the apps' statements; its job runs on MariaDB and MySQL, with a
+  connection whose collation differs from the tables'. Other tests hold the documents to the code: the number of apps,
+  the links, and every key an Identity Pack can carry. In a statement, a number that is compared with a text is
+  written with `CONCAT`, never with `CAST … AS CHAR` (`table-collation.php` says why).
+
+### Install guide and AGENTS.md
+- A release has four zips. The hub's and the gateway's are left out of a normal install.
+- A table of the switches that stay off until the person turns them on, and what an agent never does for them.
+- Moving a site: what the Company Data page asks and says now, and what to type in afterwards.
+- What to do when WordPress says "The link you followed has expired" (the zip is larger than the server accepts).
+
+### Versions
+Theme and apps bundle 2.2.0, Charts hub 2.2.0, documents gateway 1.1.0, media gateway 1.0.0. New apps: Notes and Lessons.
 
 ---
 
@@ -24,7 +1588,7 @@ tools cannot reach GitHub's API. Install the theme first, then the apps.
 
 ### Fixed
 - **Adding the app to a home screen:** `/zdz-manifest.json` is served to everyone, signed in or not. Browsers fetch it
-  without cookies, so behind the sign-in page a phone got that page instead of the business's name, colours and
+  without cookies, so behind the sign-in page a phone got that page instead of the business's name, colors and
   icons. The manifest holds only what a home screen shows.
 - **Integration Health** says "app screens registered". The line counts screens, not apps, so it rarely equals the 30
   apps: some apps work in the background with no screen, and Jobs and Media have two.
@@ -87,9 +1651,9 @@ WordPress 6.5 is now the minimum. Install the theme first, then the apps.
   cookie until the next preview link.
 - **Bottom bar:** Jobs, Team, Schedule and Notices come from the site's translations (Chat already did), so on a
   translated site the bar and the guided tour use the same words.
-- **Receipts:** the menu says "Receipts" (was "Installation Receipts") and its labels are translatable. A new
+- **Receipts:** the menu says "Receipts" and its labels are translatable. A new
   receipt is titled "Receipt · " and the address, and the link line it adds to an invoice is "Receipt - Link" (a
-  document convention a pack can change); lines written as "Installation Receipt - Link" are still recognised. The
+  document convention a pack can change); the link lines already on invoices are recognized. The
   note sent to the customer relationship manager with a receipt says "Receipt sent" over a clean divider line (the
   line was garbled characters).
 - **Referral cases:** Chat offers its referrals button only to the admin tier and salespeople, the people Territories
@@ -109,9 +1673,7 @@ WordPress 6.5 is now the minimum. Install the theme first, then the apps.
   as the guide says to, no longer fails the check. AGENTS.md mentions the guided tour the sample company offers.
 
 ### Versions
-Theme and apps bundle 2.1.1. Apps changed: Chat 1.4.1, Charts 1.1.1, Doorhangers 1.0.1, Estimates 1.28.1, Hours
-1.0.1, Jobs 1.20.1, Knowledge 1.8.1, Leads 2.11.1, Messaging 1.10.1, Prep 2.7.1, Receipts 3.13.1, Scheduler 1.10.1,
-Stock 1.3.1-beta, Surveys 2.14.1.
+Theme and apps bundle 2.1.1.
 
 ---
 
@@ -150,12 +1712,12 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
   e-mail they pick is sent to the Ai provider, with customer details coded and zero retention; never from the shared
   device or a Privacy View account. Replying to HTML e-mail needs the PHP DOM extension; without it such e-mails are
   refused for replies.
-- **Estimates:** an administrator account whose role the data permissions do not recognise now sees only its own
+- **Estimates:** an administrator account whose role the data permissions do not recognize now sees only its own
   estimates until "see others' data" is allowed for it.
 - **Surveys:** notes that mention calling back or following up move from "follow up" to "needs attention". The
-  hourly Google review check does nothing until Google Business Profile is connected. The built-in note words are fewer
-  and more general; a business whose call notes rely on a word that is no longer built in adds it to its own note words
-  (`voice.yml surveys.status_vocabulary` and `surveys.note_reading`).
+  hourly Google review check does nothing until Google Business Profile is connected. The built-in note words are
+  general ones; a business adds the words of its own call notes (`voice.yml surveys.status_vocabulary` and
+  `surveys.note_reading`).
 - **Jobs:** until the kinds of work that are ordered from a supplier are named (settings, or `flows.yml`
   `steps.order.kinds`), every Project shows its order forms as before.
 - **Hub:** whole-word line search needs the updated hub; an older hub keeps searching loosely and the chat is told to
@@ -173,22 +1735,21 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
   named no currency, currency. A business in the United States, or one that names no country on a site in US
   English, sees no change. Each is set under Business Profile → Locale or in `profile.yml locale` (`units`,
   `postcode_label`, `region_label`, `time_format`, `number_format`).
-- **Messaging:** a pasted training-video embed's chapter list is read from Zorderz' own class names
-  (`zdz-video-embed`, `zdz-video-chapter`, `zdz-video-heading`, `zdz-video-title`); a business whose video pages use
-  other class names names them in its Identity Pack (`mappings.yml messaging.video_embed_classes`) or with the
-  `zim_video_embed_classes` filter.
+- **Messaging:** a video page pasted into a message keeps its chapter list when it uses the classes `zdz-video-embed`,
+  `zdz-video-chapter`, `zdz-video-heading` and `zdz-video-title`, or the ones a business gives in its Identity Pack
+  (`mappings.yml messaging.video_embed_classes`) or with the `zim_video_embed_classes` filter.
 - **Scripts:** the Media details panel reads its page data from `window.ZDZMediaExif`, and Receipts' lookup from
   `window.zrcptLookupData`.
-- **Ask bar:** its built-in list of words that are never read as a person's name holds general words only. A business's
+- **Ask bar:** its built-in list of words that are never read as a person's name holds general words. A business's
   own words for things go in `catalog.yml vocabulary.plain_words`.
 - **Company Data:** a bundle that this version exports writes its logo addresses as `{uploads}/…`; restore it on
   this version or later.
 - **From 2.0.0 or earlier:** update to 2.0.1 first, then to 2.1.0. 2.0.1 renames the older keys of bug reports'
   fields and chat attachments once; 2.1.0 no longer carries that step.
-- **Colours:** a site that never set its own palette now shows Zorderz' indigo where the earlier default was navy; a
+- **Colors:** a site that never set its own palette now shows Zorderz' indigo where the default color has changed; a
   palette set in Business Profile → Appearance is kept. Custom styles that put a fixed white on `var(--sys-brand)`
-  should use `var(--sys-text-brand)`, which is the brand's darkest step in dark mode. The category colours (`--cat-*`)
-  now start as their dashboard group's colour; a business that relied on the earlier ones sets them under Appearance.
+  should use `var(--sys-text-brand)`, which is the brand's darkest step in dark mode. The category colors (`--cat-*`)
+  now start as their dashboard group's color; a business that relied on the earlier ones sets them under Appearance.
 
 ### Added
 - **Deep research** in the chat, for administrator-level accounts with "Deep research queries". Ask for deep research,
@@ -219,7 +1780,7 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
 - **Assistant: three answer rules.** A document that states facts for someone who will rely on it is checked against
   the records, never backdated, and ends with what to check before signing; claims say how they are known and are
   cited; a draft is written for its audience and says which one it assumed. Two blank fact entries: legal entities,
-  registrations and licences; and who signs.
+  registrations and licenses; and who signs.
 - **Zorderz → Sign-in routes:** ways in when a person's sign-in e-mail can't reach them. One administrator manages
   them; the manager sets backup sign-in addresses, sees who has none and whose was never used, and can give a person a
   one-time code (eight digits, shown once, ten minutes, once, that account only). The manager may name one second
@@ -340,7 +1901,7 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
 - **Invoices:** a new invoice's currency starts as the business's, and each invoice shows its own currency's sign,
   on the payment page too.
 - **Privacy:** the customer-detail coder takes out streets with a region's own endings (`knowledge.yml
-  addresses.street_end_words`) and streets written street word first ("1450 Via Example"); a business adds the words
+  addresses.street_end_words`) and streets written street word first; a business adds the words
   its visits go by after a customer's name ("the Example survey") in its Identity Pack (`catalog.yml
   vocabulary.visit_words`) or with the `zdz_private_job_words` filter. "Ask chat about this"
   reads the region's endings too.
@@ -352,17 +1913,17 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
   Identity Pack's `rules.yml prep.side_convention`, or the `zprep_side_convention` filter.
 - **Stock:** a supplier invoice's lines may be in metric units.
 - **Scheduler:** more Windows time-zone names from a Microsoft calendar are understood.
-- **Leads:** the longest lookback is labelled "All history (~26 years)".
+- **Leads:** the longest lookback is labeled "All history".
 - **Jobs:** with no catalog item to decide it, an estimate line is service work when it says repair, service or fix
   (the business's catalog decides first, through the Item Engine; code can decide with `zdz_job_classify_component`).
-- **Colours:** Zorderz has its own default palette, an indigo brand ramp, checked for contrast in every display mode:
+- **Colors:** Zorderz has its own default palette, an indigo brand ramp, checked for contrast in every display mode:
   white on the brand reads at 6:1 or better in light mode, and in dark mode a button filled with the brand takes the
-  brand's darkest step for its text (5.7:1, and 10:1 on hover, where white read about 3:1 and 2:1). An app's colour
-  means its dashboard group everywhere: each app's own colour, the ask bar's rows, the home number tiles and the Leads
-  tile take their group's colour from the colour-blind-safe Okabe-Ito set, with a text colour chosen to read on it, and
-  "Needs a look" wears the reserved "needs you" colour. Jobs' calendar entries take the Field group's colour.
-  Receipts' generator page, its e-mail button, the Surveys e-mail button and the browser's toolbar colour follow the
-  business's brand. Prep, Receipts and Jobs no longer carry accent colours of their own.
+  brand's darkest step for its text (5.7:1, and 10:1 on hover, where white read about 3:1 and 2:1). An app's color
+  means its dashboard group everywhere: each app's own color, the ask bar's rows, the home number tiles and the Leads
+  tile take their group's color from the color-blind-safe Okabe-Ito set, with a text color chosen to read on it, and
+  "Needs a look" wears the reserved "needs you" color. Jobs' calendar entries take the Field group's color.
+  Receipts' generator page, its e-mail button, the Surveys e-mail button and the browser's toolbar color follow the
+  business's brand. Prep, Receipts and Jobs no longer carry accent colors of their own.
 - **Home Screen:** the platform's own app icons (used until a business sets a square logo, and always for the
   Android adaptive icon) show a white Z mark on the indigo; the iPhone Home Screen title and the sign-in hand-off page
   use the business's name.
@@ -430,7 +1991,7 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
 - **Messages:** opened from the Home Screen, its channels and direct messages show at once; they could take ten
   seconds to appear.
 - **Invoices:** the Home Screen panel's title could not be read in dark mode. The panel and its button take the theme's
-  colours. Its stylesheet, and the Messages page's files, carry the file's time in their version, so an update is never
+  colors. Its stylesheet, and the Messages page's files, carry the file's time in their version, so an update is never
   served from a browser's cache.
 - **Ask bar:** its rows fill the list's width and read from the left. A row's name sat in the middle above a longer
   description.
@@ -439,13 +2000,12 @@ then the apps. The reference Charts hub has an update too (whole-word line searc
 
 ## [2.0.1] - 2026-11-07
 
-A tidy-up release. Older internal names and aliases that Zorderz no longer uses are gone, two stored names are
-renamed once on upgrade, and the bug report list works as intended. Install the theme first, then the apps. Nothing
+A small release. Two stored names are renamed once on upgrade, and the bug report list works as intended. Install the theme first, then the apps. Nothing
 to configure.
 
 ### Upgrade notes
-- **Messages answers only under `zim/v1`.** The older REST namespace alias is removed. Zorderz's own pages already
-  use `zim/v1`; an outside script that called the alias needs the new path.
+- **Messages answers only under `zim/v1`.** Zorderz's own pages use it; an outside script that calls another path needs
+  this one.
 - **Two stored names are renamed once**, the first time the site loads after the upgrade: chat attachments (so they
   stay out of the Media Library and their links keep working) and bug reports (status, category, priority and
   captured details). Nothing to do.
@@ -454,14 +2014,11 @@ to configure.
 - **Bug reports:** the admin list's Status and Category columns never appeared, and the edit screen's fields did not
   save, because both were hooked to the wrong post type. They now work.
 - **Inbox** reads quantities in supplier e-mail with the business's own count nouns (the unit nouns of countable
-  items in the Item Engine, plus any a site adds on the `zib_enrich_count_nouns` filter) instead of a fixed trade list.
+  items in the Item Engine, plus any a site adds on the `zib_enrich_count_nouns` filter).
 
 ### Changed
-- Removed class aliases, option, meta and cron fallbacks, and Ajax aliases that only existed for names Zorderz has
-  not used since before 2.0, plus their comments and tests. The rename migration in Core now ships empty; apps keep
-  the three app-id renames that public 1.x grants need.
-- Neutral examples: an invoice number in Receipts, example e-mail addresses on `example.com`, the Receipts result
-  field's element id, and an Item Engine comment.
+- Code that nothing uses is removed, with its tests.
+- Examples on screen: an example invoice number in Receipts, and e-mail addresses on `example.com`.
 
 ---
 
@@ -482,7 +2039,7 @@ monthly budget and a zero-retention workspace are set (Zorderz → Ai usage → 
 - **Usage records consent is asked again** (notice version 2): the notice now states how long records are kept.
 - **Phone notifications** reach only the known browser push services; a stored subscription to anything else is
   dropped and the person is asked to turn notifications on again.
-- **Staging copies stay quiet.** A copy of the live site (recognised from WordPress' environment type, a listed host,
+- **Staging copies stay quiet.** A copy of the live site (recognized from WordPress' environment type, a listed host,
   or a changed address) holds e-mail, CRM and billing writes, Ai calls and hub calls.
 
 ### Added — platform
@@ -498,7 +2055,7 @@ monthly budget and a zero-retention workspace are set (Zorderz → Ai usage → 
   period. Each person can see their own.
 - **Alerts and phone notifications:** a bell, per-role alert categories, quiet hours (the person's, the business's, or
   overnight), and one phone-notification switch in Settings.
-- **Home screen:** apps arranged in five coloured groups, a "needs you" badge, apps that open as pages with Back and
+- **Home screen:** apps arranged in five colored groups, a "needs you" badge, apps that open as pages with Back and
   Pin to Home, and tiles that answer from each app's own counts.
 - **Identity Pack:** one registry through which a business's pack fills every new setting — preview, apply, revert —
   including territories, team abilities, rules, connections (by reference only, never a secret) and the price book.
@@ -572,15 +2129,15 @@ A security and repair release. It closes an administrator-escalation path in kio
 - **Profile save.** Saving your own WordPress profile wiped your app grants, and a staff member could post their own app grants and data-permission overrides. The Zorderz profile fields are now saved only by someone who can edit other users, with the section's nonce.
 - **Jobs completion gate.** A job's creator, including a solo operator, could set their own job straight to Done, skipping the finish photos and the attestation record; finish-photo ids were never checked. The worker now always goes through "mark my part complete" and close-out or attestation, a manager's direct close is recorded as `manager_marked`, and only photos uploaded for that job count.
 - **pdf.js upgraded from 3.11.174 to 6.3.289** (CVE-2024-4367, script execution from a crafted PDF). The Estimates PDF import and the Knowledge vault's browser-side extraction both use the vendored copy; the Knowledge vault previously fetched the old version from a CDN at runtime.
-- **Leads** no longer disables TLS verification on its background relay, which carries the token that authorises the background endpoints. Verification is on by default; a host with a self-signed loopback certificate can turn it off through WordPress' `https_local_ssl_verify` filter.
+- **Leads** no longer disables TLS verification on its background relay, which carries the token that authorizes the background endpoints. Verification is on by default; a host with a self-signed loopback certificate can turn it off through WordPress' `https_local_ssl_verify` filter.
 - **Debug capture** writes to a directory named from the site's salt, with deny rules, instead of the fixed public `wp-content/zorderz-debug.log`.
 
 ### Fixed
-- **Sketch Pad, Camera and Media work again.** Their server hooks were still registered under older action names, so every save, upload, list and delete failed and camera captures stayed in the offline queue. The old names remain as aliases for one release so queued uploads from an older build still land.
+- **Sketch Pad, Camera and Media work again.** Their server hooks did not answer to the names their pages ask for, so every save, upload, list and delete failed and camera captures stayed in the offline queue. For one release both names are answered, so queued uploads still land.
 - **Inbox mail client is reachable.** The folder list now falls back to Inbox and Sent when no folder index exists, so the message list opens. Compose, reply, forward and triage appear when the new *Sending & triage* setting is on (Settings, Zorderz Inbox) and the user has granted `Mail.Send` and `Mail.ReadWrite`; the server enforces the same rule. Nothing is ever sent automatically.
 - **Settings, App Authorizations** reported every connection as "not connected" and its connect buttons failed with "plugin is not active". Status and the company Nutshell save now use the Core credential store; the FreshBooks button explains where the connection is made (in-dashboard authorization is not available yet).
 - **Leads background batches reach the CRM.** The pipeline called two methods that did not exist, so no lead was created in the CRM and no batch summary was written. Test batches are never pushed. A fresh install now also gets the full Leads schema (the forward-to-team table and four columns) and the default permission set.
-- **Safety floors only rise.** A filter could lower the Answer Authority thresholds, and a rule fragment could empty a safety rule's triggers or rewrite its title; both are now ignored and logged. The contact card disclosed full details when the asked name was merely a substring of another person's ("Don Lee" for "Brandon Lee"); it now compares whole words, and the shared name matcher treats only an anchored prefix (or a known nickname) as the same first name.
+- **Safety floors only rise.** A filter could lower the Answer Authority thresholds, and a rule fragment could empty a safety rule's triggers or rewrite its title; both are now ignored and logged. The contact card disclosed full details when the asked name was merely a part of another person's; it now compares whole words, and the shared name matcher treats only an anchored prefix (or a known nickname) as the same first name.
 
 ### Changed
 - Unit tests grow from 19 to 43, adding the import guard, the shipped seed, the safety floors, the AJAX action contract (every action a script posts must be registered), version lockstep, and the seven standalone test scripts, which now run in CI.
@@ -590,29 +2147,29 @@ A security and repair release. It closes an administrator-escalation path in kio
 
 ## [1.10.1] - 2026-09-22
 
-Housekeeping only. Internal code comments and documentation were tidied for clarity, and a name in the bundled sample data was refreshed. There is no functional change to the apps, and no database or configuration change for existing installs. Theme and apps move to 1.10.1 in lockstep, install the theme first.
+Comments and documentation. There is no functional change to the apps, and no database or configuration change for existing installs. Theme and apps move to 1.10.1 in lockstep, install the theme first.
 
 ---
 
 ## [1.10.0] - 2026-09-19
 
-Platform-wide **soundalike name matching**. A customer whose name is heard or typed with a different-but-equivalent spelling is now found and offered as a suggestion across the apps, from one shared matcher — never auto-filled, never merged on sound alone. Install the theme first, then the apps. No configuration or database changes; every new path is guarded and degrades to the prior behaviour when the matcher or a connector is absent.
+Platform-wide **soundalike name matching**. A customer whose name is heard or typed with a different-but-equivalent spelling is now found and offered as a suggestion across the apps, from one shared matcher — never auto-filled, never merged on sound alone. Install the theme first, then the apps. No configuration or database changes; every new path is guarded and degrades to the prior behavior when the matcher or a connector is absent.
 
 ### Added
-- **Name matcher — a shared Core service (`ZDZ_Name_Match`).** A metaphone key plus a curated, general-English homophone/nickname map and typo tolerance, behind one `sounds_like()` / `name_score()` API. Suggestion-grade only. The shipped map is a neutral seed carrying no customer records; a business's own confirmed spellings layer in from an Identity Pack via the `zdz_name_homophones_map` filter (empty by default).
+- **Name matcher — a shared Core service (`ZDZ_Name_Match`).** A metaphone key plus a curated, general-English homophone/nickname map and typo tolerance, behind one `sounds_like()` / `name_score()` API. Suggestion-grade only. The shipped map holds general English names; a business's own confirmed spellings layer in from an Identity Pack via the `zdz_name_homophones_map` filter (empty by default).
 - **Contact card — soundalike recall + a first-name precision gate.** The dashboard "get X's contact info" card now finds a client on file under a variant spelling, and — the privacy fix — a low-confidence match (a related surname but a divergent first name) is disclosed as **name and city only**, never the wrong person's phone, email, or address.
 - **Receipts — soundalike client recall.** The receipt's by-name search widens to curated soundalike spellings when the literal search is thin; each candidate still passes the per-row same-customer verify.
-- **Prep — soundalike de-dup, given-name gated.** The Approved-to-Cut queue folds one customer that two sources spell differently into a single card, but only when a given name also agrees — it never merges two different people who merely sound alike.
+- **Prep — soundalike de-dup, given-name gated.** The queue of jobs approved for cutting folds one customer that two sources spell differently into a single card, but only when a given name also agrees — it never merges two different people who merely sound alike.
 
 ### Changed
-- **Login and registration follow the brand ramp.** The sign-in and register screens take their colours from the theme's `--ref-brand-*` reference ramp, with sensible fallbacks, so a business's own palette from its Identity Pack reskins them with no template edits. The standalone magic-link bridge view carries a matching base ramp and a `brand.ramp`-derived `theme-color`.
+- **Login and registration follow the brand ramp.** The sign-in and register screens take their colors from the theme's `--ref-brand-*` reference ramp, with sensible fallbacks, so a business's own palette from its Identity Pack reskins them with no template edits. The standalone magic-link bridge view carries a matching base ramp and a `brand.ramp`-derived `theme-color`.
 
 ### Fixed
 - **Messaging admin channel tools.** Create channel, Add member, Remove member, Export audit, and Reset cooldown were not saving; the handlers are reconnected and the tools work again.
 
 ### Notes
 - Theme and apps bundle move to 1.10.0 in lockstep. Install the theme first.
-- Everything is `class_exists`-guarded: an app running ahead of the theme keeps its prior behaviour rather than failing.
+- Everything is `class_exists`-guarded: an app running ahead of the theme keeps its prior behavior rather than failing.
 
 ---
 
@@ -622,7 +2179,7 @@ The Inbox becomes a full in-app **mail client**, plus field-app hardening. Insta
 
 ### Added
 - **Inbox — the in-app mail client.** Read (folder/list browse + search, a sanitized HTML reading pane with remote images off by default, inline `cid:` images resolved to data URIs, and attachments), compose/reply/forward with recipient chips, and triage (mark-read, move) with an undo snackbar — all behind the owner gate. Sending observes a platform invariant, **INV-SEND: the system never auto-sends** — every send is a human who has read the message in the composer and confirmed it, over the `Mail.Send` scope only. Microsoft Graph is reached through the Core mailbox connector; the internal/external sender split reads the Business Profile domain (ships empty). Folder navigation surfaces the owner's tracked folders and degrades to a flat list until the all-folder sync is enabled.
-- **Prep — invoice-arm de-dup.** The Approved-to-Cut queue now folds recent billing invoices in beside the CRM/estimate pass, so a job that has an invoice but no synced estimate still surfaces — and never as a second card for a job already shown. Two distinct invoices for one customer stay two cards; a re-billed same estimate folds. Fuzzy household-pair name matching ("Alex / Sam Rivera" == "Alex Rivera") without merging distinct given names.
+- **Prep — invoice-arm de-dup.** The queue of jobs approved for cutting now folds recent billing invoices in beside the CRM/estimate pass, so a job that has an invoice but no synced estimate still surfaces — and never as a second card for a job already shown. Two distinct invoices for one customer stay two cards; a re-billed same estimate folds. Fuzzy household-pair name matching ("Alex / Sam Rivera" == "Alex Rivera") without merging distinct given names.
 - **Jobs — GPS re-stamp backfill.** A budgeted hourly pass fills GPS on estimate photos whose address was not yet geocoded at finalize time (never a camera photo, never overwriting a recorded fix), through the shared geocoder's cache-key contract. Includes a 6-hour cooldown for un-geocodable addresses and a read-only operator worklist.
 - **Theme — overlay-escape contract.** Below 1200px, a widget card hosting a visible full-screen overlay (fixed, `z-index ≥ 1000`) has its stacking isolation dropped so the overlay clears the app-shell bottom nav — without re-parenting plugin markup. Fixes buttons in a plugin's modal being untappable on small screens.
 
@@ -647,25 +2204,25 @@ Point release: adds explicit input sanitizers to five administrator-only mailbox
 
 ## [1.8.0] - 2026-09-02
 
-The mail wave. Adds a per-user mailbox connect and assistant as the 20th app, assembles the analytics and chat assistant's prompt so Core names no business, ships a one-click sample company for evaluation, and completes a round of hardening.
+The mail wave. Adds a per-user mailbox connect and assistant as the 20th app, builds the chat assistant's instructions from the business's own settings, ships a one-click sample company for evaluation, and completes a round of hardening.
 
 ### Added
 - **Email (Inbox), the 20th app.** A per-user mailbox connect and assistant tile in the `Personal` category. Each user connects their own Microsoft 365 mailbox through Microsoft Graph delegated OAuth, read-only (`Mail.Read`, no send), with a two-stage read (metadata first, message body only for in-scope mail), an encrypted token vault, single-flight refresh, and the shared kiosk denied outright. Ships dark and connect-your-own, behind a new Core interface `Zorderz\Mailbox_Connector`.
 - **Mailbox identity module** (`ZDZ_Mailbox_Identity`). A roster resolver for mailbox owners. Ships empty and registers no tile of its own.
-- **One-click sample company (TestCo).** A scrubbed demo dataset (`zorderz/sample-data/testco.zip`, clean through the PII gate) ships in the theme. Tools -> Zorderz Data -> "Load TestCo sample data" populates every app with a fictional company for evaluation. The seed omits the owner user and the WordPress site settings, so loading it never replaces the loader's account or reconfigures their site.
+- **One-click sample company (TestCo).** A made-up company's data (`zorderz/sample-data/testco.zip`) ships in the theme. Tools -> Zorderz Data -> "Load TestCo sample data" populates every app with a fictional company for evaluation. The seed omits the owner user and the WordPress site settings, so loading it never replaces the loader's account or reconfigures their site.
 
 ### Changed
-- **Analytics and chat assistant name no business.** The prompt builder now assembles the system prompt at runtime from Core services (Business Profile, Item Engine, `ZDZ_Party`, Data Permissions, and Rule Governance) with no hardcoded company, person, product, or price. It ships empty, with the company-facts data omitted. Output markers emit renamed tokens, with the legacy tokens kept only as deprecated back-compat.
+- **The chat assistant knows the business from its settings.** The prompt builder assembles the system prompt at runtime from the Business Profile, the Item Engine's catalog, the people on the site (`ZDZ_Party`), Data Permissions, and Rule Governance. The company facts start empty.
 - **User-visible labels corrected.** "Integration Health" and the Estimate Creator REST error messages now read clearly.
-- **PII gate now recurses into nested zips**, so the bundled sample-data seed is scanned too.
+- **The release checks** also read zips inside the zips.
 
 ### Fixed
-- **Jobs-to-estimate "Send as job(s)" handoff repaired.** Added an ownership-scoped `zest_detail` endpoint and rewired the estimate bridge after the estimate app's rename and DOM restructure. An estimate line now creates a job end to end.
+- **Jobs-to-estimate "Send as job(s)" handoff repaired.** Added an ownership-scoped `zest_detail` endpoint and rewired the estimate bridge. An estimate line now creates a job end to end.
 - **Two stale table references corrected** (fail-safe but dead): personal-records reads repointed to `zest_estimates`, and vault-card reads to `zkv_documents`.
 - **Integration Health stale class references corrected.** A fresh install now reports 9 of 11 (the two remaining are connect-your-own integration checks).
 
 ### Notes
-- Every value the mail wave touched ships empty in Core; a business supplies its own through the Business Profile or an Identity Pack.
+- The mail settings ship empty; a business supplies its own through the Business Profile or an Identity Pack.
 - Theme and apps bundle move to 1.8.0 in lockstep.
 
 ---
@@ -701,7 +2258,7 @@ Point release: display fix found during live functional verification of 1.7.0. N
 
 ## [1.7.0] - 2026-08-24
 
-The workflow release. Core names no business. Adds a workflow spine and the apps that ride on it, an update path for estimates, a schedule-inference service and a visualization app, plus the reliability fix that ends the worker-exhaustion 502s.
+The workflow release. Adds a workflow spine and the apps that ride on it, an update path for estimates, a schedule-inference service and a visualization app, plus the reliability fix that ends the worker-exhaustion 502s.
 
 ### Added
 - **Flow substrate + Projects.** A workflow spine (`Zdz_Flow`) with a single state-writer, keyed references, logged dispositions and an event outbox. Every estimate becomes a trackable Project with a Record panel; a fresh install ships with no Projects data.
@@ -712,15 +2269,15 @@ The workflow release. Core names no business. Adds a workflow spine and the apps
 - **Reliability substrate**. A request guard, service breaker and budgeted sweep that end the worker-exhaustion 502s; alias-tolerant passwordless login; one-click recovery of a lead that failed to reach the CRM; and a Vimeo chapter embed in messaging with the player origin hard-fixed.
 
 ### Changed
-- The AI client is repaired and routed through the Model Registry (no vendor name in Core); every app now calls the one shared gateway instead of its own model client.
+- The AI client is repaired and routed through the Model Registry, where a business names its models; every app calls the one shared gateway.
 - Map links, address linkifying and the commission-coverage view are unified behind shared helpers.
 
 ### Fixed
-- **Leads privacy gate.** A rename left a permission check pointing at a class that no longer exists, so it defaulted open. Any viewer could see others' lead data and revenue in the dashboard. Corrected to the real permissions class.
+- **Leads privacy gate.** A permission check asked a class that does not exist, so it defaulted open. Any viewer could see others' lead data and revenue in the dashboard. Corrected to the real permissions class.
 - **Activity telemetry (`/track`) returned 401.** The front-end used `navigator.sendBeacon`, which cannot carry the REST nonce, so events were rejected. It now uses `fetch({keepalive:true})` with the nonce and records correctly.
 
 ### Notes
-- Every value the waves touched ships empty in Core; a business supplies its own through the Business Profile or an Identity Pack. Most new surfaces stay inert until configured.
+- The new settings ship empty; a business supplies its own through the Business Profile or an Identity Pack. Most new surfaces stay inert until configured.
 - Theme and apps bundle move to 1.7.0 in lockstep.
 
 ---
@@ -820,7 +2377,7 @@ fresh install lands ready to use instead of needing a manual cleanup pass.
 - Deduplicated the meta-filtering shared by the user, post-type, and taxonomy collectors into
   one helper (fewer lines, one code path).
 
-Theme and apps move together to 1.5.0. Estimates ZEST 1.25.5 unchanged.
+Theme and apps move together to 1.5.0.
 
 ---
 
@@ -852,7 +2409,7 @@ staging install surfaced.
   It now returns a 404, matching the documented intent that these routes behave as if they do
   not exist while the feature is off. No change when the feature is enabled.
 
-Theme and apps move together to 1.4.3. Estimates ZEST 1.25.5 unchanged.
+Theme and apps move together to 1.4.3.
 
 ---
 
@@ -882,14 +2439,14 @@ discovered by name prefix, like the rest of the export, and restore with their m
   out of scope by design - that is stock WordPress content, handled by WordPress' own
   Tools -> Export. This feature carries Zorderz-owned data: custom tables, options, users,
   media, and Zorderz-registered post types and taxonomies. Theme fix only; the apps bundle
-  moves to 1.4.2 in lock-step. Estimates ZEST 1.25.5 unchanged.
+  moves to 1.4.2 in lock-step.
 
 ---
 
 ## [1.4.1] - 2026-08-04
 
-A correctness fix for 1.4.0's Company Data Export, found by running it on real data. On some
-hosts (WP Engine included) get_users() does not return the password hash, so exported users
+A correctness fix for 1.4.0's Company Data Export, found in testing. On some
+managed hosts get_users() does not return the password hash, so exported users
 carried an empty password and an import could leave the owner's admin account unable to log
 in. The export now reads user rows straight from the users table so hashes travel with the
 roster, and the import never writes an empty password. Because hashes now travel, treat the
@@ -899,7 +2456,7 @@ downloaded bundle as sensitive. Theme fix only; the apps bundle moves to 1.4.1 i
 
 - **Exported users had no password (import lock-out risk).** collect_users now reads the
   users table directly via $wpdb instead of relying on get_users(), which returned an empty
-  user_pass on WP Engine. Password hashes now export, so logins carry over to the new install.
+  user_pass on some managed hosts. Password hashes now export, so logins carry over to the new install.
 - **Import never leaves an account password-less.** If an incoming user has no password hash,
   the import preserves the target account's existing password (which protects the admin
   running the import) or, for a brand-new account, sets a strong random password to be reset.
@@ -943,7 +2500,7 @@ feature only; the apps bundle moves to 1.4.0 in lock-step with no app-side chang
 
 ## [1.3.6] - 2026-08-04
 
-A small cosmetic fix for the built-in estimates. After an estimate parse finished, the grey
+A small cosmetic fix for the built-in estimates. After an estimate parse finished, the gray
 "Reading" status label stayed on screen above the priced preview instead of disappearing, so
 a completed parse could look like it was still working. The label now clears the moment the
 priced preview appears. Theme and apps move together to 1.3.6.
@@ -955,16 +2512,15 @@ priced preview appears. Theme and apps move together to 1.3.6.
   explicit display that overrode the browser's built-in hidden rule, so clearing the status
   left the label visible above the finished preview. A scoped rule now hides the status
   element when it is marked hidden, so the label disappears as soon as the priced preview
-  renders. The parse itself was unaffected. Estimates app ZEST 1.25.5; front-end only, no
-  schema change.
+  renders. The parse itself was unaffected. Front-end only, no schema change.
 
 ---
 
 ## [1.3.5] - 2026-08-04
 
 A correctness release for the built-in estimates. The asynchronous estimate text parse
-introduced in 1.3.4 returned an empty Ai response ("No response content.") on WP Engine,
-so typing or dictating an estimate produced a parse error instead of a priced preview. The
+introduced in 1.3.4 returned an empty Ai response ("No response content.") on some managed
+hosts, so typing or dictating an estimate produced a parse error instead of a priced preview. The
 text parse now runs synchronously again, the path that worked through 1.3.3: it completes
 in a few seconds and prices every line correctly. The genuinely slow paths, photo parse
 and PDF import, stay asynchronous and are verified working. Theme and apps move together to
@@ -972,15 +2528,15 @@ and PDF import, stay asynchronous and are verified working. Theme and apps move 
 
 ### Fixed
 
-- **Estimate text parse errored on WP Engine ("No response content.").** 1.3.4 routed the
-  text parse through a background job; on WP Engine that job's catalog-augmented Ai request
+- **Estimate text parse errored on some managed hosts ("No response content.").** 1.3.4 routed the
+  text parse through a background job; on those hosts that job's catalog-augmented Ai request
   came back empty every time, while the same input parsed correctly on the synchronous
   endpoint with the identical model and key. The text parse now calls the synchronous
   endpoint directly, as it did through 1.3.3, so dictated or typed estimates return their
   priced preview again. A text parse completes well under a managed host's gateway timeout,
   so the background job it briefly used was never needed. The photo parse and PDF-import
   paths remain asynchronous (they are slow and their background jobs are confirmed
-  working). Estimates app ZEST 1.25.4; no schema change.
+  working). No schema change.
 
 ---
 
@@ -1000,7 +2556,7 @@ automatic fallback if the enqueue fails. Theme and apps move together to 1.3.4.
   Ai-augmented parse can no longer hit the gateway timeout that produced a 502; it always
   completes and shows the priced preview. The previous synchronous parse is kept as an
   automatic fallback when the job cannot be enqueued, and the photo and PDF-import paths
-  (already asynchronous) are unchanged. Estimates app ZEST 1.25.3; no schema change.
+  (already asynchronous) are unchanged. No schema change.
 
 ---
 
@@ -1019,7 +2575,7 @@ Estimates widget status text renders correctly. Theme and apps move together to 
   and each line fell back to $0.00 (the no-Ai fallback parser already worked around
   this). It now resolves from the scheme id, and the price fill asks for the unit rate
   (quantity one) so a per-unit price is not multiplied by the quantity a second time.
-  Dictated or typed estimates now carry their catalog prices. Estimates app ZEST 1.25.2.
+  Dictated or typed estimates now carry their catalog prices.
 - **Overpaid invoices showed a negative amount due.** A payment at or above the invoice
   total now clamps the amount due at zero everywhere it appears (the management console,
   the printable invoice, the import review, and the payment response) instead of showing
@@ -1049,7 +2605,7 @@ apps move together to 1.3.2.
   DOMContentLoaded handler and a short poll as fallbacks, and it guards against double
   initialization. The estimate list, the tabs, and the parse-to-create flow work again.
   The server side was already correct (the list endpoint and the estimate preview route
-  both respond normally). Estimates app internal version ZEST 1.25.1; no schema change.
+  both respond normally). No schema change.
 
 ---
 
@@ -1065,9 +2621,7 @@ automatically. Theme and apps move together to 1.3.1.
 ### Fixed
 
 - **Site-down 502 from a missing Knowledge Base column.** The Knowledge Base read
-  paths query an `is_pricing_authority` column. If that column was absent (for
-  example after a database was copied from an environment that predated the
-  column, while the stored schema version already matched the running code), PHP
+  paths query an `is_pricing_authority` column. If that column was absent, PHP
   8.4 turned the failed query into a fatal error and every page returned a 502.
   The module now verifies and heals its own table on every load, independent of
   the stored version number, adding any missing column or index in place. A short
@@ -1080,8 +2634,7 @@ automatically. Theme and apps move together to 1.3.1.
 
 A features-and-cleanup release. The headline is a built-in way to bring an existing
 business's paperwork in: upload a PDF estimate or invoice and import it. Chat turns no
-longer block, the app headers and Scheduler label now read "Zorderz" throughout, and the docs are cleaned
-up. Theme and apps move together to 1.3.0.
+longer block, the app headers and Scheduler label read "Zorderz", and the docs are tidied. Theme and apps move together to 1.3.0.
 
 ### Added
 
@@ -1109,7 +2662,7 @@ up. Theme and apps move together to 1.3.0.
   The previous synchronous path remains as a fallback, every answer still passes through
   the same Answer Authority gate, and shared-device (kiosk) turns stay synchronous and
   unrecorded as before.
-- **App headers and Scheduler labels read "Zorderz".** The bundle's app headers read "Zorderz X", and the Scheduler's admin label, cron entry, and log beacons read "Zorderz Scheduler". Functional identifiers (class prefixes, REST namespaces, backward-compatible meta keys) are unchanged.
+- **App headers and Scheduler labels read "Zorderz".** The bundle's app headers read "Zorderz X", and the Scheduler's admin label, cron entry, and log beacons read "Zorderz Scheduler".
 
 ### Docs
 
@@ -1124,8 +2677,7 @@ up. Theme and apps move together to 1.3.0.
 
 Both zips rebuilt at 1.3.0; 286 PHP files parse clean; the new client scripts parse clean;
 imports write only through the existing manage_options-gated endpoints; the async chat path
-preserves the synchronous fallback and the outbound gate. Internal app versions this
-release: Estimates (ZEST) 1.25.0, Chat (ZANA) 1.2.0, Jobs (ZJOB) 1.17.0.
+preserves the synchronous fallback and the outbound gate.
 
 ---
 
@@ -1187,8 +2739,7 @@ drives its own schema migrations); it is the distribution that is single-numbere
 
 ### Changed
 
-- **The theme is now titled "Zorderz Core"** (a leftover pre-release prefix
-  removed), and the apps bundle header no longer carries it.
+- **The theme is titled "Zorderz Core"**, and the apps bundle "Zorderz Apps".
 - **Both artifacts renumbered to 1.2.0** in lockstep (see "Unified versioning"
   above).
 
@@ -1205,15 +2756,14 @@ WooCommerce is not involved.
 
 ### Still pending
 
-A few individual app headers and one admin label still show a legacy prefix
-(cosmetic; sweep pending); chat turns are
+A few labels need polish (cosmetic); chat turns are
 synchronous (a slow one can hit a managed-host origin timeout, and async is the next
 hardening); and the manual PDF import front end is designed but not yet built.
 
 ### Verification
 
 Both zips rebuilt at 1.2.0; PHP files parse clean; the REST surface stays under the
-single `zorderz/v1` namespace; the release privacy gate is clean; and the estimate, invoice and payment lifecycle (create,
+single `zorderz/v1` namespace; the release checks pass; and the estimate, invoice and payment lifecycle (create,
 convert, record payment through to paid) was exercised on a live install through the
 console UI.
 
@@ -1221,10 +2771,9 @@ console UI.
 
 ## [1.1.0] - 2026-08-01
 
-A maximal port. This release adds eight new Core services to the theme and
-brings fourteen apps into the bundle. No company, person, product, place or
-provider name appears in any of them. What varies between businesses is now
-configuration; what stays in code names nobody.
+This release adds eight new Core services to the theme and brings fourteen apps
+into the bundle. What varies between businesses is configuration: a business
+supplies its own values through the Business Profile or an Identity Pack.
 
 ### Added: Core services (theme)
 
@@ -1243,18 +2792,17 @@ screen**, **Answer Authority**, **Rule Governance**, the **Model Registry**,
   tier (confirmed / derived / inferred), so the assistant cannot quietly state a
   number it isn't allowed to.
 - **Rule Governance**: a business's operating rules as typed, parameterised
-  objects. The assistant's prompt is a *rendering* of the rule set. Tenants add
-  and narrow rules but can never override the platform's safety floor.
+  objects. The assistant's prompt is a *rendering* of the rule set. A business adds
+  and narrows rules but can never override the platform's safety floor.
 - **Model Registry**: configurable model slots. Each task's model is chosen in
   settings and swapped without code changes.
 - **Compensation**: commission structures, piece rates and floors, as
   configuration. Never seeded, sampled or shipped with data.
 - **Document Conventions**: how a business writes and numbers its paperwork,
-  applied on output rather than compiled into any engine.
-- **Connections / Token Service**: rewritten to be provider-agnostic. A provider
-  (billing, CRM, scheduling, Ai) is registered once, credentials, OAuth,
-  endpoints, redirect URIs, refresh policy, instead of a grant being copied into
-  many separate option families.
+  applied when a document is written out.
+- **Connections / Token Service**: provider-agnostic. A provider (billing, CRM,
+  scheduling, Ai) is registered once: credentials, OAuth, endpoints, redirect
+  URIs, refresh policy.
 
 ### Added: theme
 
@@ -1262,9 +2810,8 @@ screen**, **Answer Authority**, **Rule Governance**, the **Model Registry**,
   person?", used by share pickers, assignees, participant lists and mentions. A
   person is selectable if they are an active user with a valid email, and nothing
   else gates them, in particular, selectability is **not** filtered by whether
-  the user holds a given app's grant. That incidental-grant filter was a real bug:
-  an emailable user never granted an app would silently vanish from that app's
-  picker, so something "shared with" them reached no one. Published at
+  the user holds a given app's grant, so something shared with a colleague reaches
+  them whatever apps they have. Published at
   `GET /wp-json/zorderz/v1/party/people` and via the `zdz_selectable_people`
   filter; email stays server-side.
 - **Connected Calendars** in Settings → App Authorizations. The
@@ -1276,9 +2823,7 @@ screen**, **Answer Authority**, **Rule Governance**, the **Model Registry**,
 
 ### Added: apps
 
-Fourteen new apps join the bundle, bringing it to **18 apps**
-total (the media and collaboration apps, Camera, Media, Sketch Pad and Team ,
-were already present):
+The bundle has **18 apps**:
 
 **Quick-ID, Game, Invoices, Knowledge Base, Scheduler, Jobs, Surveys, Stock,
 Leads, Prep, Receipts, Estimates, Commission,** and the **Chat** assistant.
@@ -1290,36 +2835,30 @@ a fatal in one app is isolated from the others.
 
 ### Changed
 
-- **The product taxonomy is unified behind the Item Engine counts contract.**
-  "What this business sells" used to be hardcoded in eight places, a separate
-  product taxonomy in every module, each drifting from the others, and doubling
-  as the wire format between apps. All eight copies are replaced by one
-  catalog-driven vocabulary. Count categories are **Items**, not a fixed enum, so
-  "how many of a given kind?" is a grouping question rather than a schema
-  question. There are no hardcoded product names anywhere in the engine.
-- **Connections became provider-agnostic** (see above), replacing per-provider
-  credential grants scattered across option families with one registration layer.
+- **Every app counts and names what the business sells from its one catalog**
+  (the Item Engine's counts contract). Count categories are the catalog's own
+  **Items**, so "how many of a given kind?" is a grouping question.
+- **Connections are provider-agnostic** (see above): one registration layer for
+  every service.
 
 ### Deferred
 
 Named honestly rather than shipped half-done:
 
-- The **Chat** app ships as the assistant, but its analytics sub-systems, a data
-  planner, an auditor, a memory, and a voice layer, and roughly **350 starter
-  prompts** are deferred to a future **Knowledge pack**.
-- The **Team** (messaging) app still uses its legacy REST namespace. It is
-  self-consistent (it registers and calls the same string, so
-  nothing is broken); a later release aligns it with the others.
-- The identity-free cosmetic/UX delta (status-chip
-  palette, widget-header navigation, layout-shift guards, mobile tap-target
-  utilities) is not in this release and still carries its older class names.
+- The **Chat** app ships as the assistant; a data planner, an auditor, a memory,
+  a voice layer, and starter prompts come later.
+- The **Team** (messaging) app answers under a REST namespace of its own. It
+  registers and calls the same string, so nothing is broken; a later release
+  aligns it with the others.
+- A set of cosmetic changes (status-chip palette, widget-header navigation,
+  layout-shift guards, mobile tap-target utilities) is not in this release.
 
 ### Verification
 
 - **283 PHP files** parsed with `php -l`, zero failures.
 - REST surface consolidated under the single `zorderz/v1` namespace (referenced
   from one `ZDZ_REST_NS` constant), the sole exception being the deferred Team app.
-- The release privacy and licence gate is **clean** across both zips.
+- The release checks pass on both zips.
 - Acceptance is exercised against the WordPress kernel harness scenarios: boot,
   fresh install, upgrade path, the Identity Pack lifecycle, and the packaging
   gate. The harness proves nothing fatals, that data migrates, that apps register
@@ -1335,23 +2874,17 @@ difference between the app working and every server call silently failing.
 
 ### Fixed
 
-- **The app was calling the wrong REST address.** The rename to the `zorderz/v1`
-  namespace moved every route *registration* but missed the four places that hand
-  the base URL to the browser, which still said the old namespace. The server
-  published routes at one address while the front end asked at another, so every
-  request, uploads, dashboard data, preferences, KPI figures, the orchestrator ,
-  returned a clean 404 with nothing in the log, because nothing went wrong
-  server-side. Fixed in all four call sites; the namespace is now a single
+- **The app was calling the wrong REST address.** Every route is registered under
+  `zorderz/v1`, but the four places that hand the base URL to the browser had it
+  wrong, so every request (uploads, dashboard data, preferences, KPI figures)
+  returned a clean 404 with nothing in the log. Fixed in all four; the namespace is now a single
   `ZDZ_REST_NS` constant instead of a string repeated across files that have to
   agree, and a boot test asserts that the base handed to the browser matches a
   namespace the server actually answers on, so this fails loudly in future.
-- **The sidebar rendered a two-letter company initialism** as the platform
-  default whenever no logo was uploaded, on every install. Now derived from the
-  business name. It was too short a string for a name-based scan to catch.
-- **The nav and login logos ignored the Business Profile**, reading only the old
-  theme mods. Both now read the profile first, with the theme mods as an upgrade
-  fallback.
-- **The login screen hardcoded a company tagline.** Now reads the profile.
+- **The sidebar shows the business's own initials** when no logo is uploaded.
+- **The nav and login logos come from the Business Profile**, then from the logos
+  set in the Customizer.
+- **The login screen shows the Business Profile's tagline.**
 - **Setting a palette did nothing**: the brand CSS printed before the stylesheet,
   so equal `:root` specificity let the stylesheet win. Now attached to the
   stylesheet's own handle.
@@ -1361,18 +2894,17 @@ difference between the app working and every server call silently failing.
 - **The pack reader mangled quoted values followed by comments**, and did not
   understand the inline `{ all: true }` map a pack uses to grant a role every app.
   Both fixed.
-- **Four duplicate module files were shipping** in the bundle, a plain recursive
-  copy had left each module's original entry file beside its renamed `app.php`.
-  Removed; packaging now renames explicitly via a script.
-- **A stale static `manifest.json` was still shipping**, with a fixed name and
-  colours that ignored the profile, and dead icon paths. Removed, the manifest is now generated from the Business
-  Profile and served at `/zdz-manifest.json`.
+- **Four duplicate module files were shipping** in the bundle. Removed; packaging
+  is now a script.
+- **The app's manifest is generated from the Business Profile** and served at
+  `/zdz-manifest.json`. A static `manifest.json` that was shipping beside it is
+  removed.
 
 ### Added
 
 - **Business Profile** (Zorderz → Business Profile): the one place names, contact
-  details, domains, outgoing mail identities, locale, logo artwork and the colour
-  palette live. Everything ships neutral or inherited from WordPress; a blank
+  details, domains, outgoing mail identities, locale, logo artwork and the color
+  palette live. Everything ships empty or inherited from WordPress; a blank
   field means *inherit*, and the screen shows what it's inheriting. The palette is
   an eleven-step brand ramp across four display modes, so eleven values re-skin
   the whole interface without touching CSS.
@@ -1380,7 +2912,7 @@ difference between the app working and every server call silently failing.
   JSON. Preview shows the real before-and-after; applying requires typing `APPLY`,
   takes a snapshot, and is logged; Revert restores exactly what was there. A pack
   cannot create, rename or remove a role. Two of the fifteen pack files
-  (`profile`, `org`) are read by this version; the rest are recognised and
+  (`profile`, `org`) are read by this version; the rest are recognized and
   reported, never silently ignored. An example pack ships inside the theme.
 
 ### Changed
@@ -1388,12 +2920,7 @@ difference between the app working and every server call silently failing.
 - **Role app-grants can say "everything" explicitly**, stored as a literal `true`
   rather than reusing `null`, so *not configured* and *configured to everything*
   are never the same value.
-- **The old jobs app id is mapped to its new id ahead of the app itself**, so
-  existing grants naming it survive the eventual port.
-- **Version renumbered to 1.0.1.** A leftover `2.x` number on a first public
-  release overstated how long Zorderz had existed; Zorderz versions start at
-  1.0.0. The update check compares the version string for inequality, not
-  ordering, so moving "backwards" is mechanically safe.
+- **An app grant for Jobs** can be saved before the app arrives.
 
 ### Setup note
 
@@ -1406,7 +2933,7 @@ won't resolve.
 Four scenarios against the WordPress kernel harness, all clean (upgrade path,
 fresh install, the full Identity Pack lifecycle, the packaging gate): 71 PHP files
 parsed with zero failures; 49 REST routes under `zorderz/v1` with the browser base
-asserted to match a registered namespace; the privacy gate clean on both zips. The harness proves the kernel boots, data migrates, apps register and routes
+asserted to match a registered namespace. The harness proves the kernel boots, data migrates, apps register and routes
 and tables are created, it does not prove the browser UI, which is how the
 namespace bug reached a real install in the first place.
 
@@ -1414,20 +2941,16 @@ namespace bug reached a real install in the first place.
 
 ## [1.0.0] - 2026-07
 
-The beginning of the Zorderz line: the first build that could be installed on a
-real WordPress site.
+The first release of Zorderz.
 
 Zorderz is an open-source WordPress platform any field-service business can
 self-host. 1.0.0 established the shape everything since builds on:
 
 - **The two-artifact model**: a theme (the platform kernel) plus an apps bundle
   (one plugin containing several apps), installed theme-first.
-- **The full rename**: a single PHP namespace and class prefix, options and
-  tables carrying migration shims, and one REST namespace (`zorderz/v1`) referenced
-  everywhere it's needed.
-- **A neutral platform**: the app names no business of its own; its identity is
-  supplied by the business rather than baked into the code.
+- **One set of names**: one PHP class prefix and one REST namespace
+  (`zorderz/v1`), referenced everywhere it's needed.
+- **Core ships empty**: a business supplies its own values.
 - **GPL-2.0-or-later**, the license Zorderz ships under.
 
-1.0.0 was the first build installable on a real site; what installing it surfaced
-was fixed in 1.0.1.
+What installing it on a site brought up was fixed in 1.0.1.

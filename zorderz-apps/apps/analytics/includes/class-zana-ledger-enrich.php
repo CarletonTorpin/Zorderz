@@ -5,12 +5,14 @@
  * What a document's fields mean is the business's own (ZANA_Ledger_Rules); how they are read is Core:
  *
  *   reference   split by the document conventions' separators (ZDZ_Doc_Conventions, the platform's one reader). A
- *               leading all-digits token is the postal code; every other token is a code the rules list (a lead
- *               source, a product, the business itself), a salesperson code (never a source), or the product.
+ *               leading number is the postal code when the conventions' own template starts with {postal} or there is
+ *               none, and nothing otherwise; every other token is a code the rules list (a lead source, a product, the
+ *               business itself), a salesperson code (never a source), or the product.
  *   notes       a note tag the rules list sets the source even over a reference code; else, with no reference code,
  *               a keyword the rules list; else (when the rules say so) a short note is itself the source.
- *   location    the line the rules name ("location") holds "<town> - (<codes>)": read with
- *               ZDZ_Doc_Conventions::parse_location_line(), so pay and analytics never read it two ways.
+ *   location    the line the rules name holds the town and the salesperson's code, as the business's document
+ *               conventions write them: read with ZDZ_Doc_Conventions::parse_location_line(), so pay and
+ *               analytics never read it two ways.
  *   salesperson the location line's code; else a person's recorded back-assignment (the commission app's rep
  *               overrides, invoices only). Never inferred: an uncoded document has no salesperson.
  *   labels      a source or a town is a GROUPING label, so access codes, phone numbers, street numbers, dates and
@@ -35,7 +37,7 @@ class ZANA_Ledger_Enrich {
 	public static $category_fn = null;
 	public static $brands_fn   = null;
 
-	/** Every column derived from one document. $ctx: rep_codes (the codes people hold), override (callable id => code). */
+	/** Every column derived from one document. $ctx: rep_codes (the codes people hold), override (callable( id, document ) => code). */
 	public static function document( array $doc, array $rules, array $ctx = array() ): array {
 		$reference = (string) ( $doc['po_number'] ?? ( $doc['reference'] ?? '' ) );
 		$notes     = (string) ( $doc['notes'] ?? '' );
@@ -59,7 +61,11 @@ class ZANA_Ledger_Enrich {
 		$loc = self::location( (array) ( $doc['lines'] ?? array() ), $rules );
 		$rep = $loc['rep'];
 		if ( '' === $rep && isset( $ctx['override'] ) && is_callable( $ctx['override'] ) && isset( $doc['invoiceid'] ) ) {
-			$rep = self::codes( array( (string) call_user_func( $ctx['override'], (int) $doc['invoiceid'] ) ) );
+			$rep = self::codes( explode( '/', (string) call_user_func( $ctx['override'], (int) $doc['invoiceid'], $doc ) ) );
+		}
+		// A document from the Document desk that has no location line: the code stands behind the desk's own number in the notes.
+		if ( '' === $rep && preg_match( '/DESK-[EI]-\d{4}-[A-Z0-9]{4}\s*\(\s*([A-Z]{2,4})\s*\)/', $notes, $m ) ) {
+			$rep = self::codes( array( $m[1] ) );
 		}
 		return array(
 			'lead_source'     => $source,
@@ -77,6 +83,17 @@ class ZANA_Ledger_Enrich {
 		$s = class_exists( 'ZDZ_Doc_Conventions' ) ? (array) ZDZ_Doc_Conventions::get( 'reference_code.split_on', array( '-', '/' ) ) : array( '-', '/' );
 		$s = array_values( array_filter( array_map( 'strval', $s ), 'strlen' ) );
 		return $s ? $s : array( '-', '/' );
+	}
+
+	/** Does a reference start with the postal code here? As the business's own template for writing one says; without one it does. */
+	protected static function postal_first(): bool {
+		$t = class_exists( 'ZDZ_Doc_Conventions' ) ? ZDZ_Doc_Conventions::get( 'reference_code.write_template' ) : null;
+		return null === $t || 0 === strpos( ltrim( is_string( $t ) ? $t : '' ), '{postal}' );
+	}
+
+	/** What the document conventions say about reading a reference (a part of ZANA_Ledger_Rules::signature()). */
+	public static function conventions(): array {
+		return array( self::separators(), self::postal_first() );
 	}
 
 	/**
@@ -98,8 +115,10 @@ class ZANA_Ledger_Enrich {
 		if ( ! $parts ) {
 			return $out;
 		}
+		$postal = self::postal_first();
 		if ( preg_match( '/^\d{3,10}$/', $parts[0] ) ) {
-			$out['zip'] = array_shift( $parts );
+			$n          = array_shift( $parts );
+			$out['zip'] = $postal ? $n : '';
 		}
 		$codes   = (array) $rules['lead_sources']['codes'];
 		$self    = (array) $rules['reference']['self_codes'];
@@ -142,7 +161,7 @@ class ZANA_Ledger_Enrich {
 				if ( '' !== $out['product'] && preg_match( '/^(.*?)(?:\s+|(?<=\d))' . preg_quote( $sc, '/' ) . '\s*$/i', $out['product'], $pm ) ) {
 					$out['product'] = trim( $pm[1] );
 					if ( '' === $out['zip'] && preg_match( '/^\d{3,10}$/', $out['product'] ) ) {
-						$out['zip']     = $out['product'];
+						$out['zip']     = $postal ? $out['product'] : '';
 						$out['product'] = '';
 					}
 				}
@@ -234,16 +253,16 @@ class ZANA_Ledger_Enrich {
 		return $out;
 	}
 
-	/** Salesperson codes as one stored value: 2-4 capital letters each, joined with "/", at most 20 characters. */
+	/** Salesperson codes as one stored value: each as ZANA_Ledger_Access::one_code() has it, joined with "/", at most 20 characters. */
 	public static function codes( array $codes ): string {
 		$keep = array();
 		foreach ( $codes as $c ) {
-			$c = strtoupper( trim( (string) $c ) );
-			if ( preg_match( '/^[A-Z]{2,4}$/', $c ) ) {
+			$c = ZANA_Ledger_Access::one_code( (string) $c );
+			if ( '' !== $c ) {
 				$keep[ $c ] = true;
 			}
 		}
-		return substr( implode( '/', array_keys( $keep ) ), 0, 20 );
+		return mb_substr( implode( '/', array_keys( $keep ) ), 0, 20 );
 	}
 
 	/* ─────────────────────────── grouping labels ─────────────────────────── */
@@ -257,16 +276,19 @@ class ZANA_Ledger_Enrich {
 		. '|\b(?:unit|apt|apartment|suite|ste)\.?\s*#?\s*[A-Za-z]?\d';
 
 	/** Always a note, never part of a name. */
-	const NOTE_STRONG = '\b(?:ok(?:ay)?\s+to\s+(?:charge|bill|run|text|call|email|leave)|call\s+(?:first|before|ahead)|text\s+(?:first|before|ahead)|met\s+w(?:ith\b|\/)|no\s+answer|left\s+(?:vm|voicemail|message))';
+	const NOTE_STRONG = '\b(?:ok(?:ay)?\s+to\s+(?:charge|bill|run|text|call|email|leave)|call\s+(?:first|before|ahead)|text\s+(?:first|before|ahead)|met\s+w(?:ith\b|\/)|no\s+answer|left\s+(?:an?\s+)?(?:voice\s*mail|message|vm))';
 
 	/** A note only when it is not the first word (a business's name may start with one of these words). */
-	const NOTE_WEAK = '\b(?:scheduled|schedule|sched|appt|appointment|install(?:ed|ing)?\s+on|tenative|tentative|measured?|completed|pending)\b';
+	const NOTE_WEAK = '\b(?:scheduled|schedule|sched|appt|appointment|install(?:ed|ing)?\s+on|ten\p{L}{1,4}tive|measured?|completed|pending)\b';   // tentative, however it is spelled
 
 	/** A date, weekday or clock time. */
 	const WHEN = '/\b(?:\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|tomorrow|today|\d{1,2}\s*(?:am|pm))\b/i';
 
-	/** Words that may follow a number inside a business's name or a count, so the label keeps them. */
-	const NUMBER_WORDS = array( 'builders', 'construction', 'painting', 'landscaping', 'roofing', 'design', 'co', 'inc', 'llc', 'items', 'item', 'units', 'unit', 'jobs', 'job', 'x' );
+	/** Words that may follow a number inside a business's name ("5 Star", "3 Brothers") or a count, so the label keeps them. */
+	const NUMBER_WORDS = array(
+		'brothers', 'sisters', 'partners', 'star', 'stars', 'seasons', 'corners', 'group', 'services', 'studio', 'studios', 'design', 'cleaning', 'catering',
+		'builders', 'construction', 'painting', 'landscaping', 'roofing', 'co', 'inc', 'llc', 'ltd', 'items', 'item', 'units', 'unit', 'jobs', 'job', 'x',
+	);
 
 	/** A grouping label from free text: a source ($city false) or a town ($city true). '' when nothing name-like is left. */
 	public static function label( $s, bool $city, array $rules = array() ): string {

@@ -270,9 +270,9 @@ final class PrepInternalCutListTest extends ZPrepIo_Case {
 	}
 
 	public function test_a_plan_that_leaves_a_piece_off_is_not_recorded_as_cut(): void {
-		// Two 40 x 38 pieces come out of the wide roll only. The shop then stops stocking it.
-		$row = $this->saved( array( 'stock' => 'roll', 'sheet_w' => '', 'sheet_l' => '', 'force_roll' => 60, 'pieces' => array( self::piece( 2, 40, 38 ) ) ) );
-		$GLOBALS['zdz_test_options']['zprep_settings']['rolls'] = array( array( 'width_in' => 36, 'color' => 'grey', 'available' => true ) );
+		// Two 42 x 41 pieces come out of the wide roll only. The shop then stops stocking it.
+		$row = $this->saved( array( 'stock' => 'roll', 'sheet_w' => '', 'sheet_l' => '', 'force_roll' => 60, 'pieces' => array( self::piece( 2, 42, 41 ) ) ) );
+		$GLOBALS['zdz_test_options']['zprep_settings']['rolls'] = array( array( 'width_in' => 40, 'color' => 'grey', 'available' => true ) );
 		$out = ZPREP_Dashboard::mark_remake_cut( $row, self::ALEX );
 		$this->assertSame( array( 0, false, false ), array( $out['changed'], $out['complete'], $out['nothing'] ) );
 		$this->assertStringContainsString( 'leaves 2 pieces off its sheets', $out['refused'] );
@@ -290,9 +290,9 @@ final class PrepInternalCutListTest extends ZPrepIo_Case {
 
 	public function test_the_plan_of_an_order_is_the_orders_own(): void {
 		$row = $this->saved();
-		$this->assertSame( array( 'w' => 24, 'l' => 32.0 ), ZPREP_Dashboard::stock_sheet_for_job( self::job( $row ) ) );
-		$this->assertNull( ZPREP_Dashboard::stock_sheet_for_job( self::job( $this->remake() ) ), 'a remake has no sheet' );
-		$this->assertNull( ZPREP_Dashboard::stock_sheet_for_job( '1001' ), 'nor has a customer job' );
+		$this->assertSame( array( 'w' => 24, 'l' => 32.0 ), ZPREP_Remakes::stock_sheet( ZPREP_Dashboard::internal_row_for_job( self::job( $row ) ) ) );
+		$this->assertNull( ZPREP_Dashboard::internal_row_for_job( self::job( $this->remake() ) ), 'a remake is no internal order' );
+		$this->assertNull( ZPREP_Dashboard::internal_row_for_job( '1001' ), 'nor has a customer job' );
 		ZPREP_Remakes::set_status( (int) $row['id'], 'void' );
 		$this->assertNull( ZPREP_Dashboard::internal_row_for_job( self::job( $row ) ), 'a removed order is not planned' );
 
@@ -304,7 +304,7 @@ final class PrepInternalCutListTest extends ZPrepIo_Case {
 			'lead_id'       => 0,
 			'use_leftovers' => '1',
 			'force_roll'    => 60,
-			'workspace'     => 'roller',
+			'workspace'     => 'large',
 			'customer_name' => 'Example Co',
 		) );
 		$this->assertTrue( $sent[0] );
@@ -367,6 +367,19 @@ final class PrepInternalCutListTest extends ZPrepIo_Case {
 		};
 		$this->assertSame( array( false, 403, array( 'message' => 'You can only work the jobs assigned to you.' ) ), $this->ask( 'ajax_compute_cuts', self::SAM, $open( $jordans ) ) );
 		$this->assertTrue( $this->ask( 'ajax_compute_cuts', self::JORDAN, $open( $jordans ) )[0] );
+	}
+
+	public function test_with_no_roll_listed_a_plan_is_answered_in_words_and_nothing_is_stored(): void {
+		$ask = array( 'measurements' => json_encode( array( array( 'kind' => 'custom', 'qty' => 2, 'width_in' => 12, 'height_in' => 20, 'shape' => 'rectangle', 'color' => 'black' ) ) ), 'source_job' => '1001', 'lead_id' => 0 );
+		$had = $GLOBALS['zdz_test_options']['zprep_settings'] ?? null;
+		$GLOBALS['zdz_test_options']['zprep_settings'] = array();
+		$r = $this->ask( 'ajax_compute_cuts', self::ALEX, $ask );
+		$this->assertFalse( $r[0] );
+		$this->assertStringContainsString( 'No roll is set up yet', $r[2]['message'] );
+		$this->assertSame( array(), ZPREP_Cut_State::rows_for_job( '1001' ), 'the job has no plan' );
+		// An order cut from sheets of a stated size needs none.
+		$this->assertTrue( $this->ask( 'ajax_compute_cuts', self::ALEX, array( 'measurements' => '[]', 'source_job' => self::job( $this->saved() ), 'lead_id' => 0 ) )[0] );
+		$GLOBALS['zdz_test_options']['zprep_settings'] = $had;
 	}
 
 	public function test_hours_are_taken_from_whoever_may_work_the_order(): void {

@@ -273,6 +273,9 @@ class ZANA_Research_Tools {
 	 * model). Counted against the run's own page budget.
 	 */
 	public static function page_text( array $run, string $url, int $deadline ): ?string {
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( (int) ( $run['user_id'] ?? 0 ) ) ) {
+			return null;   // totals only: no web
+		}
 		$ctx = array( 'run' => 'zana-research:' . (int) ( $run['id'] ?? 0 ), 'deadline' => $deadline );
 		if ( is_callable( self::$page_reader ) ) {
 			$r = call_user_func( self::$page_reader, $url, $ctx );
@@ -334,9 +337,19 @@ class ZANA_Research_Tools {
 				return __( 'The records could not be read: no Charts hub is connected to this site.', 'zorderz' );
 			case 'hub_away':
 				return __( 'The records could not be read just now: the Charts hub did not answer.', 'zorderz' );
+			case 'gone':
+				return __( 'The records are not available: the billing system is not connected to this site, and the site\'s own copy of it is not current.', 'zorderz' );
+			case 'down':
+				return __( 'The records could not be read just now: the billing system cannot be read, and the site\'s own copy of it is not current.', 'zorderz' );
 			default:
 				return __( 'The business\'s records are not available to this account.', 'zorderz' );
 		}
+	}
+
+	/** What a run's question is told about the business's figures while they have to wait. */
+	private static function outage_words( string $outage ): string {
+		return 'THE BILLING SYSTEM ' . ( 'gone' === $outage ? 'IS NOT CONNECTED TO THIS SITE' : 'CANNOT BE READ JUST NOW' ) . ', and the site\'s own copy of it is not current. So there are no figures here for sales, revenue, jobs, invoices, estimates, payments, '
+			. 'counts of what was sold, pay or commission, and Charts and the records are not available. If the question needs one of them, say in one line that ' . ( 'gone' === $outage ? 'the billing system is not connected, and that the chat can give what the site\'s own copy has, with its date' : 'the billing system could not be read, and that the answer has to wait for it' ) . '. Never give a figure from memory, and never an estimate.';
 	}
 
 	/* ================================================================== the business's own data */
@@ -366,6 +379,9 @@ class ZANA_Research_Tools {
 		$out      = function ( bool $ok, string $text, string $how, string $error = '', string $kind = '' ) use ( &$verified, &$outcomes ) {
 			return array( 'ok' => $ok, 'text' => $text, 'error' => $error, 'kind' => $kind, 'how' => $how, 'verified' => array_values( array_unique( $verified ) ), 'outcomes' => array_values( array_unique( $outcomes ) ) );
 		};
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( $uid ) ) {
+			return $out( false, '', 'none', ZANA_Agg_Lane::REFUSAL, 'refused' );   // totals only: none of the business's data
+		}
 		if ( is_callable( self::$own ) ) {
 			return (array) call_user_func( self::$own, $run, $question, $records ) + $out( false, '', 'none' );
 		}
@@ -373,6 +389,9 @@ class ZANA_Research_Tools {
 			return $out( false, '', 'none', __( 'there was no question to ask', 'zorderz' ), 'empty' );
 		}
 		$rec_state = self::records_state( $uid );
+		// While the billing system cannot be read or is not connected, Charts and the records are as old as the site's copy of it, and nobody would say so here
+		$outage    = class_exists( 'ZANA_Copy_First' ) ? ZANA_Copy_First::outage() : '';
+		$rec_state = '' !== $outage && 'on' === $rec_state ? $outage : $rec_state;
 		if ( $records && 'on' !== $rec_state ) {
 			// said as it is, and no call is made for it
 			return $out( false, self::records_words( $rec_state ), 'none', self::records_words( $rec_state ), 'records' );
@@ -388,11 +407,11 @@ class ZANA_Research_Tools {
 		}
 
 		// 2. one read-only Ai turn over what the chat reads for this person
-		$vocab = ( class_exists( 'ZANA_Charts_Tool' ) && ZANA_Charts_Tool::available( $uid ) ) ? (array) ZANA_Charts_Tool::vocab( $uid ) : array();
+		$vocab = ( '' === $outage && class_exists( 'ZANA_Charts_Tool' ) && ZANA_Charts_Tool::available( $uid ) ) ? (array) ZANA_Charts_Tool::vocab( $uid ) : array();
 		if ( class_exists( 'ZANA_Charts_Tool' ) ) {
 			ZANA_Charts_Tool::reset();
 		}
-		$system = self::own_system( $uid, $vocab, $rec_state );
+		$system = self::own_system( $uid, $vocab, $rec_state ) . ( '' === $outage ? '' : "\n\n" . self::outage_words( $outage ) );
 		$ctx    = class_exists( 'ZANA_Chat' ) ? ZANA_Chat::classify( $question ) : array( 'category' => 'general', 'signals' => array() );
 		$ctx['is_kiosk']     = false;
 		$ctx['privacy_view'] = false;
@@ -447,6 +466,9 @@ class ZANA_Research_Tools {
 			$raw = (string) $r2['text'];
 		}
 		$text = self::clean_answer( $raw );
+		if ( '' === $text && '' !== $outage ) {
+			return $out( false, '', $how, 'gone' === $outage ? __( 'the billing system is not connected to this site', 'zorderz' ) : __( 'the billing system cannot be read just now, so this has to wait', 'zorderz' ), 'outage' );   // it asked for nothing but a chart
+		}
 		return '' === $text
 			? $out( false, '', $how, __( 'the Ai gave back an empty answer', 'zorderz' ), 'empty' )
 			: $out( true, $text, $how );
@@ -524,7 +546,7 @@ class ZANA_Research_Tools {
 			$text = (string) preg_replace( '/' . preg_quote( ZANA_Markers::ACTION_OPEN, '/' ) . '[\s\S]*?(?:' . preg_quote( ZANA_Markers::ACTION_CLOSE, '/' ) . '|$)/', '', $text );
 			$text = ZANA_Markers::strip( $text );
 		}
-		$text = (string) preg_replace( '/\[ZDZ_CONFIRM:[a-f0-9]{0,64}\]/', '', $text );
+		$text = (string) preg_replace( '/\[ZDZ_CONFIRM:[a-f0-9]{0,64}(?:\|[^\]\n]{0,60})?\]/', '', $text );
 		$text = (string) preg_replace( '/\[\/?ZDZ_EMAIL_DRAFT(?::[^\]\n]{0,80})?\]\n?/', '', $text );
 		$text = (string) preg_replace( '/\[\/?ZANA_(?:DM|POST)_DRAFT(?::[^\]\n]{0,200})?\]/', '', $text );
 		$text = (string) preg_replace( '/<!--[\s\S]*?-->/', '', $text );

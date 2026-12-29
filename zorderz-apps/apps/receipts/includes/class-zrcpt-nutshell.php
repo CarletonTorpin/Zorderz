@@ -1,15 +1,9 @@
 <?php
 /**
- * ZRCPT Nutshell — CRM client for the Receipts app.
+ * ZRCPT Nutshell: finds a customer's lead in Nutshell for Receipts, and the notes on it about the work done.
  *
- * Credentials come from Zorderz Core (Zorderz → Credentials / Settings, read through
- * ZDZ_Core_Settings and ZDZ_Core_Nutshell); this app stores none of its own. The lead lookup
- * uses Prep's CRM adapter (ZPREP_Crm) when the Prep app is loaded, so both apps read a lead
- * the same way.
- *
- * Adds one Receipts-specific behaviour: find_install_notes_for_lead(). Prep reads the
- * pre-work measurement note; Receipts reads post-work install content (notes that mention
- * the install).
+ * The credentials are Core's (Zorderz → Credentials). A lead is looked up through Prep's CRM adapter (ZPREP_Crm), so
+ * both apps read a lead the same way; without the Prep app there is no lookup.
  */
 
 if ( ! defined( 'ABSPATH' ) ) exit;
@@ -43,11 +37,6 @@ class ZRCPT_Nutshell {
 		return null !== self::core_client();
 	}
 
-	/** Where the CRM credentials are read from: Core's store, or '' when none is configured. */
-	public function get_active_prefix(): string {
-		return null !== self::core_client() ? 'zdz_core_' : '';
-	}
-
 	public function get_last_trace(): array {
 		if ( $this->delegate && method_exists( $this->delegate, 'get_last_trace' ) ) {
 			return array_merge( $this->last_trace, (array) $this->delegate->get_last_trace() );
@@ -64,71 +53,16 @@ class ZRCPT_Nutshell {
 	}
 
 	/**
-	 * Find install-related notes + activities for a Nutshell lead.
+	 * The notes on a lead that speak of the work done, the newest first: those that hold one of a few words (filter
+	 * `zrcpt_work_note_words`). None is no fault: a receipt is made from the invoice and the photos.
 	 *
-	 * Three places to look:
-	 *   1. Activity feed — findActivities({leadId: N}), filter type="On-Site Installation"
-	 *   2. Notes on the lead with install-keyword matches
-	 *   3. Activity-attached notes (getActivity)
-	 *
-	 * Returns a combined, de-duplicated array of { source, content, timestamp }.
-	 * Empty array if lead has no install content — that's not an error; the
-	 * receipt can still be generated from invoice + photos alone.
+	 * @param array $lead what find_lead_for_customer() found, with its notes[]
+	 * @return array[] { source, content, timestamp }
 	 */
-	/**
-	 * @param int|array $lead Either the Nutshell lead id (legacy callers) OR the
-	 *                        full lead array returned by find_lead_for_customer()
-	 *                        (preferred — it already carries notes[], so we avoid
-	 *                        a redundant API round-trip and the missing-method
-	 *                        fatal below).
-	 */
-	public function find_install_notes_for_lead( $lead ): array {
-		$out = [];
-
-		// Resolve the notes list WITHOUT assuming any particular delegate method
-		// exists. Preference order:
-		//   1. If the caller passed the lead array, use its notes[] directly —
-		//      find_lead_for_customer() already populated it (each entry is a
-		//      note body string). This is the normal path and needs no API call.
-		//   2. Else, only if the delegate actually exposes get_notes_for_lead(),
-		//      call it (guarded with method_exists(): a Prep build without the
-		//      accessor must not fatal the receipt).
-		//   3. Otherwise degrade gracefully to empty — per the contract below,
-		//      "zero install content" is not an error; the receipt still builds.
-		$notes   = [];
-		$lead_id = 0;
-
-		if ( is_array( $lead ) ) {
-			$lead_id = (int) ( $lead['id'] ?? 0 );
-			if ( isset( $lead['notes'] ) && is_array( $lead['notes'] ) ) {
-				$notes = $lead['notes'];
-			}
-		} else {
-			$lead_id = (int) $lead;
-		}
-
-		if ( empty( $notes ) ) {
-			if ( $this->delegate && method_exists( $this->delegate, 'get_notes_for_lead' ) && $lead_id > 0 ) {
-				try {
-					$fetched = $this->delegate->get_notes_for_lead( $lead_id );
-					if ( is_array( $fetched ) ) {
-						$notes = $fetched;
-					}
-				} catch ( \Throwable $e ) {
-					$this->last_trace[] = 'get_notes_for_lead failed: ' . $e->getMessage();
-				}
-			} elseif ( ! $this->delegate ) {
-				$this->last_trace[] = 'CRM client unavailable: configure the CRM connection in Zorderz settings.';
-				return $out;
-			} else {
-				// Delegate present but no notes accessor and none supplied on the
-				// lead — nothing to scan. Not an error (see contract).
-				$this->last_trace[] = 'No notes available for lead (no inline notes; delegate has no get_notes_for_lead).';
-			}
-		}
-
-		$install_keywords = [ 'install', 'installed', 'install date', 'install photos', 'photos', 'completed', 'on-site' ];
-		foreach ( (array) $notes as $note ) {
+	public function find_install_notes_for_lead( array $lead ): array {
+		$out   = [];
+		$words = array_filter( array_map( 'strtolower', array_map( 'strval', (array) apply_filters( 'zrcpt_work_note_words', [ 'install', 'photos', 'completed', 'on-site' ] ) ) ), 'strlen' );
+		foreach ( (array) ( $lead['notes'] ?? [] ) as $note ) {
 			$body = '';
 			if ( is_array( $note ) ) {
 				$body = (string) ( $note['note'] ?? $note['body'] ?? $note['content'] ?? '' );
@@ -138,7 +72,7 @@ class ZRCPT_Nutshell {
 			if ( $body === '' ) continue;
 
 			$body_lower = strtolower( $body );
-			foreach ( $install_keywords as $kw ) {
+			foreach ( $words as $kw ) {
 				if ( strpos( $body_lower, $kw ) !== false ) {
 					$out[] = [
 						'source'    => 'note',
@@ -150,13 +84,6 @@ class ZRCPT_Nutshell {
 			}
 		}
 
-		// (2) and (3) — activity feed + activity-attached notes — would require
-		// extending the CRM adapter with findActivities + getActivity wrappers.
-		// For now the note-keyword path is used; activity-based discovery
-		// is a documented follow-up. The spec is explicit that "zero install
-		// content found" is not a blocker — receipt still generates.
-
-		// Sort most-recent first; empty timestamps fall to the end.
 		usort( $out, function ( $a, $b ) {
 			return strcmp( $b['timestamp'] ?? '', $a['timestamp'] ?? '' );
 		} );

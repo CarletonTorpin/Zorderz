@@ -15,19 +15,15 @@
  * lock so that never happens, and converts contended on-demand refreshes into
  * lone scheduled work.
  *
- * PROVIDER-AGNOSTIC BY DESIGN
- * The core knows nothing about any specific provider. A provider registers
- * itself — its token endpoint, a credential resolver, its OAuth redirect URIs,
- * and the legacy option families to keep in sync — through the
- * `zdz_token_providers` filter. A refresh() call with no explicit provider
- * resolves the default provider. The bundled FreshBooks registration at the
- * foot of this file is the reference example and may be replaced or extended by
- * any tenant. This is the first shape of the Connections core service; the
- * eventual Connections layer replaces back-compat projection with one encrypted
- * row per connection instance, at which point providers keep this same
- * registration contract and only their credential store changes.
+ * PROVIDERS
+ * A provider registers itself — its token endpoint, a credential resolver, its
+ * OAuth redirect URIs, and the option families of the apps that keep a copy of
+ * its tokens — through the `zdz_token_providers` filter. A refresh() call with
+ * no explicit provider resolves the default provider. The bundled FreshBooks
+ * registration at the foot of this file is the reference example; an add-on may
+ * replace or extend it.
  *
- * PUBLIC CONTRACT (stable; existing consumers need no changes)
+ * PUBLIC CONTRACT
  *   ZDZ_Token_Service::refresh( array $args ): string
  *       $args: client_id, client_secret (ALREADY-DECRYPTED), refresh_token,
  *              redirect_uris (array, optional), force (bool, optional),
@@ -44,7 +40,7 @@
  *   (monotonic rotation counter) · _expires_at · _reauth_needed ·
  *   _cooldown_until · _last_refresh
  *
- * MECHANISM (preserved verbatim from the proven single-flight refresher)
+ * MECHANISM
  *  1. LOCK — MySQL advisory lock GET_LOCK (session-scoped, auto-released if the
  *     worker dies). Fallback when GET_LOCK is unavailable: an atomic options-row
  *     lock (INSERT IGNORE on the UNIQUE option_name index; stale-break). Never a
@@ -60,10 +56,9 @@
  *     all attempts short-circuit to '', killing request storms. Stored tokens
  *     are NEVER blanked; the flag clears on the next successful store.
  *  5. PROACTIVE CRON — every 15 minutes, refresh ahead of expiry (uncontended).
- *  6. BACK-COMPAT PROJECTION — after a successful refresh the new pair is
- *     mirrored into each of the provider's registered legacy option families
- *     that ALREADY exist on this install, so un-migrated readers keep working.
- *     Families are provider-registered, not hard-coded in the core. A family
+ *  6. PROJECTION — after a successful refresh the new pair is mirrored into each
+ *     of the provider's registered option families that ALREADY exist on this
+ *     install, so an app that reads its own rows keeps working. A family
  *     whose own client_id names a DIFFERENT app is never written (logged once a
  *     day), and a family the provider declares `separate_families` counts as
  *     ours only when it names the platform app explicitly.
@@ -93,9 +88,6 @@
  * Family values are read decoded (ZDZ_Core_Crypto): the platform's own family
  * keeps its tokens sealed at rest, and a sealed value is never sent, compared or
  * adopted as if it were a token.
- *
- * ROLLBACK: no destructive migration. Legacy option families stay populated; a
- * consumer that stops calling this service reverts to its own refresher.
  *
  * @package Zorderz
  * @license GPL-2.0-or-later
@@ -148,7 +140,8 @@ class ZDZ_Token_Service {
 	 * A provider descriptor may declare:
 	 *   id, label, default (bool), store_key, token_url, grant,
 	 *   body_format ('json'|'form'), request_headers[], body_extra[],
-	 *   default_ttl, plaintext_secret_max, option_families[], legacy_options[],
+	 *   default_ttl, plaintext_secret_max, option_families[],
+	 *   separate_families[], reconnect_families[],
 	 *   redirect_uris (array|callable), credentials (array|callable resolver
 	 *   returning client_id/client_secret/refresh_token).
 	 *
@@ -190,10 +183,6 @@ class ZDZ_Token_Service {
 			$p['plaintext_secret_max'] = isset( $p['plaintext_secret_max'] ) ? (int) $p['plaintext_secret_max'] : 0;
 			$p['option_families']      = ( isset( $p['option_families'] ) && is_array( $p['option_families'] ) )
 				? array_values( array_unique( array_map( 'strval', $p['option_families'] ) ) ) : array();
-			$p['legacy_options']       = ( isset( $p['legacy_options'] ) && is_array( $p['legacy_options'] ) )
-				? array_values( array_unique( array_map( 'strval', $p['legacy_options'] ) ) ) : array();
-			$p['legacy_cron']          = ( isset( $p['legacy_cron'] ) && is_array( $p['legacy_cron'] ) )
-				? array_values( array_unique( array_map( 'strval', $p['legacy_cron'] ) ) ) : array();
 			// Families that are a separate app registration unless they name the platform app.
 			$p['separate_families']    = ( isset( $p['separate_families'] ) && is_array( $p['separate_families'] ) )
 				? array_values( array_unique( array_map( 'strval', $p['separate_families'] ) ) ) : array();
@@ -253,8 +242,7 @@ class ZDZ_Token_Service {
 	 * Get a fresh access token, refreshing (single-flight) if needed.
 	 *
 	 * @param array $args See the file docblock. `provider` selects the instance;
-	 *                    omitted → the default provider (contract-compatible with
-	 *                    the earlier single-provider service).
+	 *                    omitted → the default provider.
 	 * @return string New/valid access token, or '' on failure (caller falls back).
 	 */
 	public static function refresh( array $args = array() ) {
@@ -559,7 +547,7 @@ class ZDZ_Token_Service {
 		delete_option( self::opt( $provider, 'reauth_needed' ) );
 		delete_option( self::opt( $provider, 'cooldown_until' ) );
 
-		// Back-compat projection — only families already in use on this install, and
+		// Projection — only families already in use on this install, and
 		// never into a family that names a different app registration.
 		$projected = array();
 		$skipped   = array();
@@ -901,9 +889,8 @@ class ZDZ_Token_Service {
 	}
 
 	/**
-	 * First-call self-seed of a provider's canonical store from whichever of its
-	 * legacy families already holds tokens (an in-place upgrade adoption; a
-	 * no-op on a fresh install, where no legacy family exists).
+	 * A provider's canonical store that holds nothing yet takes the tokens of the
+	 * first of its app families that has some (an app that signed in on its own).
 	 */
 	private static function seed_if_empty( array $provider ) {
 		if ( '' !== (string) get_option( self::opt( $provider, 'refresh_token' ), '' ) ) {
@@ -992,7 +979,7 @@ class ZDZ_Token_Service {
 	}
 
 	// ─────────────────────────────────────────────────────────────────
-	// BOOT: cron + admin notice + rename map + boot beacon
+	// BOOT: cron + admin notice + boot beacon
 	// ─────────────────────────────────────────────────────────────────
 
 	public static function boot() {
@@ -1009,15 +996,7 @@ class ZDZ_Token_Service {
 		} );
 
 		add_action( 'init', static function () {
-			// Retire any earlier cron hooks a provider declares, then ensure
-			// our single 15-minute maintenance tick is scheduled.
-			foreach ( self::providers() as $provider ) {
-				foreach ( $provider['legacy_cron'] as $legacy_hook ) {
-					if ( '' !== $legacy_hook && wp_next_scheduled( $legacy_hook ) ) {
-						wp_clear_scheduled_hook( $legacy_hook );
-					}
-				}
-			}
+			// One 15-minute maintenance tick, whatever the number of providers.
 			if ( ! wp_next_scheduled( 'zdz_tok_cron' ) ) {
 				wp_schedule_event( time() + 120, 'zdz_tok_15min', 'zdz_tok_cron' );
 			}
@@ -1029,10 +1008,6 @@ class ZDZ_Token_Service {
 		// each option is watched once.
 		add_action( 'after_setup_theme', array( __CLASS__, 'watch_families' ), 1 );
 		add_action( 'init', array( __CLASS__, 'watch_families' ), PHP_INT_MAX );
-
-		// Publish each provider's earlier option keys (if it declares any) → the
-		// zdz_tok_<key>_* store, applied (copy-not-move) by the theme's rename migration.
-		add_filter( 'zdz_rename_map', array( __CLASS__, 'rename_map' ) );
 
 		add_action( 'admin_notices', array( __CLASS__, 'admin_notice' ) );
 	}
@@ -1072,41 +1047,9 @@ class ZDZ_Token_Service {
 			echo '<div class="notice notice-error"><p><strong>'
 				. esc_html( sprintf( __( '%s needs to be reconnected.', 'zorderz' ), $provider['label'] ) )
 				. '</strong> '
-				. esc_html__( 'The shared refresh token is no longer valid (Zorderz Token Service). Reconnect from the connected app\'s settings. Field users are not being prompted.', 'zorderz' )
+				. esc_html__( 'The shared refresh token is no longer valid (Zorderz Token Service). Reconnect from the connected app\'s settings. Nobody else is asked.', 'zorderz' )
 				. '</p></div>';
 		}
-	}
-
-	/**
-	 * Contribute each provider's canonical-store option renames to the theme's
-	 * rename map.
-	 *
-	 * @param array $map The rename map.
-	 * @return array
-	 */
-	public static function rename_map( $map ) {
-		if ( ! is_array( $map ) ) {
-			return $map;
-		}
-		if ( ! isset( $map['options'] ) || ! is_array( $map['options'] ) ) {
-			$map['options'] = array();
-		}
-		foreach ( self::providers() as $provider ) {
-			foreach ( $provider['legacy_options'] as $legacy_prefix ) {
-				$legacy_prefix = (string) $legacy_prefix;
-				if ( '' === $legacy_prefix ) {
-					continue;
-				}
-				foreach ( self::$store_suffixes as $suffix ) {
-					$old = $legacy_prefix . $suffix;
-					$new = self::opt( $provider, $suffix );
-					if ( $old !== $new ) {
-						$map['options'][ $old ] = $new;
-					}
-				}
-			}
-		}
-		return $map;
 	}
 
 	// ─────────────────────────────────────────────────────────────────
@@ -1156,10 +1099,9 @@ ZDZ_Token_Service::boot();
 
 /*
  * ── Bundled provider: FreshBooks ──────────────────────────────────────────
- * The reference registration. FreshBooks is ONE registered provider, not a core
- * assumption — everything specific to it lives in this descriptor. Any tenant
- * can replace or extend it through the same public `zdz_token_providers` filter.
- * (api.freshbooks.com is a third-party API host, not the platform's own domain.)
+ * The reference registration: everything specific to the provider lives in this
+ * descriptor, and an add-on can replace or extend it through the same public
+ * `zdz_token_providers` filter.
  */
 if ( ! function_exists( 'zdz_register_freshbooks_token_provider' ) ) {
 	function zdz_register_freshbooks_token_provider( $providers ) {
@@ -1176,10 +1118,9 @@ if ( ! function_exists( 'zdz_register_freshbooks_token_provider' ) ) {
 			'request_headers'      => array( 'Api-Version' => 'alpha' ),
 			'default_ttl'          => 43200,      // access tokens ~12h; used only if the response omits expires_in
 			'plaintext_secret_max' => 100,        // a stored blob longer than this is encrypted, not the plaintext secret
-			// Per-app families kept in sync so each app's reader keeps working
-			// until the Connections layer replaces projection with one encrypted
-			// row. Projection only writes to families ALREADY present on the
-			// install, so listing extras never seeds data.
+			// The families of the apps that read rows of their own. Projection only
+			// writes to families ALREADY present on the install, so listing one never
+			// seeds data.
 			'option_families' => array(
 				'zdz_core_fb_', 'zdz_surveys_fb_', 'zl_fb_', 'zic_fb_',
 			),
@@ -1188,11 +1129,7 @@ if ( ! function_exists( 'zdz_register_freshbooks_token_provider' ) ) {
 			'separate_families'  => array( 'zic_fb_' ),
 			// Where a "Connect FreshBooks" sign-in writes: Core's family, and Leads'.
 			'reconnect_families' => array( 'zdz_core_fb_', 'zl_fb_' ),
-			// Earlier store prefixes and cron hooks to retire (none for FreshBooks).
-			'legacy_options'  => array(),
-			'legacy_cron'     => array(),
-			// The kernel resolves credentials from the platform's OWN store, never
-			// by reaching into a plugin's admin class.
+			// The credentials come from the platform's own store.
 			'credentials'     => 'zdz_freshbooks_token_credentials',
 			// A neutral base redirect, plus the callback of a bundled app that signs in
 			// to this app (FreshBooks rejects a refresh whose redirect_uri differs from

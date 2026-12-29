@@ -70,7 +70,7 @@ class ZAW_Hub {
 			return array( 'ok' => false, 'error' => array( 'code' => 'not_configured' ) );
 		}
 		$body['access'] = self::block();
-		$r = $client->call( $op, $body, self::USER, gmdate( 'Y-m-d' ) );
+		$r = $client->call( $op, $body, self::USER, current_time( 'Y-m-d' ) );
 		if ( ! is_array( $r ) || ! array_key_exists( 'ok', $r ) ) {
 			return array( 'ok' => false, 'error' => array( 'code' => 'hub_unavailable' ) );
 		}

@@ -6,7 +6,7 @@
  *   node surveys-send-again.js <path to admin.js> <path to a JSON file: { name => scenario }>
  *
  * A scenario: { answer_ok: true|false (what the person answers), reply: what the site answers,
- * or "fails" (no answer), customer: { id, name, at }, table: false (the screen has no list) }.
+ * or "fails" (no answer), customer: { id, name, at, seen }, table: false (the screen has no list) }.
  * Prints one JSON object: name => { questions, requests, said, sends, disabled }.
  */
 var fs = require('fs');
@@ -17,10 +17,12 @@ var WORDS = {
   ask: '%1$s was ALREADY E-MAILED (%2$s). Send AGAIN?',
   sending: 'Sending',
   sent: 'Sent again (send #%3$s).',
+  sent_first: 'Sent.',
   unrecorded: 'Sent again, time not saved.',
   in_progress: 'Another send is running.',
   lock: 'Could not make sure.',
   unreadable: 'Could not read.',
+  since: 'E-mailed %2$s since: not sent again.',
   crm_closed: 'Closed in the CRM.',
   held: 'Held back.',
   failed: 'The mail service did not take it.',
@@ -32,10 +34,10 @@ function play(s) {
   var seen = { questions: [], requests: [], said: '', sends: '1', disabled: false, bound: false };
   var out = { textContent: '' }, sendsCell = { textContent: '1' };
   var row = { querySelector: function (sel) { return sel === '.zsv-send-again-result' ? out : (sel === '.zsv-sends' ? sendsCell : null); } };
-  var c = s.customer || { id: 7, name: 'Riley Example', at: '2026-03-02 10:00' };
+  var c = s.customer || { id: 7, name: 'Riley Example', at: '2026-03-02 10:00', seen: '2026-03-02 10:00:41' };
   var btn = {
     disabled: false,
-    getAttribute: function (n) { return { 'data-id': String(c.id), 'data-name': c.name, 'data-at': c.at }[n] || null; },
+    getAttribute: function (n) { return { 'data-id': String(c.id), 'data-name': c.name, 'data-at': c.at, 'data-seen': c.seen }[n] || null; },
     closest: function (sel) { return sel === '.zsv-send-again' ? btn : (sel === 'tr' ? row : null); }
   };
   var click = null;

@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"OBJECTID":1,"NAME":"Example Lake Park District","SIZE":9000,"WEBSITE":"https://example.com"},"geometry":{"type":"Polygon","coordinates":[[[-100.2,40.06],[-100.13,40.06],[-100.13,40.12],[-100.2,40.12],[-100.2,40.06]]]}}]}

@@ -2,11 +2,13 @@
 /**
  * Runs the repository's standalone test scripts under PHPUnit, so CI executes them.
  *
- * Several security-relevant tests are plain PHP scripts with their own small harness
- * (the contact-card disclosure gate, the shared name matcher, the Prep de-dup gates, the
- * Ai core services, the Dot Plot report sources, the Jobs geo worklist). PHPUnit only
- * discovers *Test.php classes, so before 1.10.2 none of them ran in CI. Each script runs in
- * its own PHP process (they define global stubs) and must exit 0.
+ * Many tests are plain PHP scripts with their own small harness: they need their own stand-ins for WordPress, or a
+ * request of their own. PHPUnit only discovers *Test.php classes, so this class finds the scripts by their names
+ * (test-*.php here; test-*.php and harness-*.php in an app's own tests folder), runs each in a PHP process of its own
+ * and shows its last lines when it fails. A script that a test of its own runs already is left to that test.
+ *
+ * A script passes when it exits 0 AND says what it checked. The second half matters: a class file that stops at
+ * "if ( ! defined( 'ABSPATH' ) ) exit;" ends the whole script with 0 before anything was checked.
  *
  * @package Zorderz\Tests
  */
@@ -15,18 +17,42 @@ use PHPUnit\Framework\TestCase;
 
 final class StandaloneScriptsTest extends TestCase {
 
-	public function scripts(): array {
-		$root  = dirname( __DIR__, 2 );
-		$paths = array_merge(
-			glob( $root . '/tests/unit/test-*.php' ),
-			glob( $root . '/zorderz-apps/apps/*/tests/*.php' )
-		);
-		sort( $paths );
+	private static function root(): string {
+		return dirname( __DIR__, 2 );
+	}
+
+	/** Every script, by its path from the repository's root. */
+	private static function found(): array {
 		$out = array();
-		foreach ( $paths as $p ) {
-			$out[ substr( $p, strlen( $root ) + 1 ) ] = array( $p );
+		foreach ( array( '/tests/unit/test-*.php', '/zorderz-apps/apps/*/tests/test-*.php', '/zorderz-apps/apps/*/tests/harness-*.php' ) as $where ) {
+			foreach ( glob( self::root() . $where ) as $path ) {
+				$out[ substr( $path, strlen( self::root() ) + 1 ) ] = $path;
+			}
+		}
+		ksort( $out );
+		return $out;
+	}
+
+	/** The scripts another test class starts itself: script => class. */
+	private static function run_elsewhere(): array {
+		$out = array();
+		foreach ( glob( __DIR__ . '/*Test.php' ) as $class ) {
+			if ( __FILE__ !== $class && preg_match_all( "~PHP_BINARY[^;\\n]*'/(test-[a-z0-9-]+\\.php)'~", (string) file_get_contents( $class ), $m ) ) {
+				foreach ( $m[1] as $script ) {
+					$out[ 'tests/unit/' . $script ] = basename( $class, '.php' );
+				}
+			}
 		}
 		return $out;
+	}
+
+	public function scripts(): array {
+		return array_map( function ( $path ) { return array( $path ); }, array_diff_key( self::found(), self::run_elsewhere() ) );
+	}
+
+	/** Does the end of a script's output say what was checked ("12 passed, 0 failed", "All 40 checks passed.", "ALL GREEN")? */
+	private static function says_what_it_checked( string $end ): bool {
+		return 1 === preg_match( '/[1-9]\d*[^\d\n]{0,60}\b(?:pass|check|ok\b|assert|green)|\b(?:pass|check|ok\b|assert)[a-z]*[^\d\n]{0,20}[1-9]|all green/i', $end );
 	}
 
 	/**
@@ -37,10 +63,29 @@ final class StandaloneScriptsTest extends TestCase {
 		$out = array();
 		$rc  = 0;
 		exec( $cmd, $out, $rc ); // sentinel:allow every argument is escapeshellarg()'d; runs repo test scripts only
-		$this->assertSame( 0, $rc, basename( $path ) . " failed:\n" . implode( "\n", array_slice( $out, -25 ) ) );
+		$end = implode( "\n", array_slice( $out, -25 ) );
+		$this->assertSame( 0, $rc, basename( $path ) . " failed:\n" . $end );
+		if ( preg_match( '/^(?:SKIPPED|Nothing to check)\b.*/m', $end, $m ) ) {
+			$this->markTestSkipped( basename( $path ) . ': ' . $m[0] );
+		}
+		$this->assertTrue( self::says_what_it_checked( substr( $end, -400 ) ), basename( $path ) . " ended with 0 but does not say what it checked, so it may have stopped before its first check. Its last lines:\n" . $end );
 	}
 
-	public function test_scripts_are_found(): void {
-		$this->assertGreaterThanOrEqual( 7, count( $this->scripts() ) );
+	public function test_every_place_has_scripts_and_none_is_left_out(): void {
+		$found = self::found();
+		$this->assertNotEmpty( preg_grep( '~^tests/unit/~', array_keys( $found ) ) );
+		$this->assertNotEmpty( preg_grep( '~^zorderz-apps/~', array_keys( $found ) ) );
+		foreach ( self::run_elsewhere() as $script => $class ) {
+			$this->assertArrayHasKey( $script, $found, $class . ' runs a script that is not there' );
+		}
+	}
+
+	public function test_a_script_that_stopped_early_is_noticed(): void {
+		foreach ( array( '12 passed, 0 failed', 'RESULT: 68 passed, 0 failed', 'All 15 checks of a served chat passed.', '173 checks passed', '242 checks, 0 failed: lead groups', 'PASS=18  FAIL=0', '115 of 115 checks passed', '100 ok, 0 failed', "ok   the last one\n  ALL GREEN", 'All tests passed. (68 assertions)' ) as $said ) {
+			$this->assertTrue( self::says_what_it_checked( $said ), $said );
+		}
+		foreach ( array( '', "\n", '0 passed, 0 failed', 'PHP Notice: something in file.php on line 12', 'checking the first page' ) as $said ) {
+			$this->assertFalse( self::says_what_it_checked( $said ), $said );
+		}
 	}
 }

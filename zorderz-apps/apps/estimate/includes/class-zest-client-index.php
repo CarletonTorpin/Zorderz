@@ -75,28 +75,28 @@ class ZEST_Client_Index {
 
 	public static function schema( string $prefix, string $charset ): string {
 		return "CREATE TABLE {$prefix}zest_client_index (
-		client_id    BIGINT UNSIGNED NOT NULL,
-		fname        VARCHAR(120) NOT NULL DEFAULT '',
-		lname        VARCHAR(120) NOT NULL DEFAULT '',
+		client_id BIGINT(20) UNSIGNED NOT NULL,
+		fname VARCHAR(120) NOT NULL DEFAULT '',
+		lname VARCHAR(120) NOT NULL DEFAULT '',
 		organization VARCHAR(200) NOT NULL DEFAULT '',
-		fkey         VARCHAR(80)  NOT NULL DEFAULT '',
-		lkey         VARCHAR(80)  NOT NULL DEFAULT '',
-		lsound       VARCHAR(20)  NOT NULL DEFAULT '',
-		okey         VARCHAR(200) NOT NULL DEFAULT '',
-		email        VARCHAR(190) NOT NULL DEFAULT '',
-		phones       VARCHAR(120) NOT NULL DEFAULT '',
-		mob_phone    VARCHAR(60)  NOT NULL DEFAULT '',
-		home_phone   VARCHAR(60)  NOT NULL DEFAULT '',
-		bus_phone    VARCHAR(60)  NOT NULL DEFAULT '',
-		p_street     VARCHAR(200) NOT NULL DEFAULT '',
-		p_street2    VARCHAR(200) NOT NULL DEFAULT '',
-		p_city       VARCHAR(120) NOT NULL DEFAULT '',
-		p_province   VARCHAR(60)  NOT NULL DEFAULT '',
-		p_code       VARCHAR(20)  NOT NULL DEFAULT '',
-		vis_state    TINYINT      NOT NULL DEFAULT 0,
-		fb_updated   VARCHAR(25)  NOT NULL DEFAULT '',
-		sweep        INT UNSIGNED NOT NULL DEFAULT 0,
-		synced_at    DATETIME     NOT NULL,
+		fkey VARCHAR(80) NOT NULL DEFAULT '',
+		lkey VARCHAR(80) NOT NULL DEFAULT '',
+		lsound VARCHAR(20) NOT NULL DEFAULT '',
+		okey VARCHAR(200) NOT NULL DEFAULT '',
+		email VARCHAR(190) NOT NULL DEFAULT '',
+		phones VARCHAR(120) NOT NULL DEFAULT '',
+		mob_phone VARCHAR(60) NOT NULL DEFAULT '',
+		home_phone VARCHAR(60) NOT NULL DEFAULT '',
+		bus_phone VARCHAR(60) NOT NULL DEFAULT '',
+		p_street VARCHAR(200) NOT NULL DEFAULT '',
+		p_street2 VARCHAR(200) NOT NULL DEFAULT '',
+		p_city VARCHAR(120) NOT NULL DEFAULT '',
+		p_province VARCHAR(60) NOT NULL DEFAULT '',
+		p_code VARCHAR(20) NOT NULL DEFAULT '',
+		vis_state TINYINT(4) NOT NULL DEFAULT 0,
+		fb_updated VARCHAR(25) NOT NULL DEFAULT '',
+		sweep INT(10) UNSIGNED NOT NULL DEFAULT 0,
+		synced_at DATETIME NOT NULL,
 		PRIMARY KEY  (client_id),
 		KEY lkey (lkey),
 		KEY lsound (lsound),
@@ -418,6 +418,16 @@ class ZEST_Client_Index {
 		return self::rank( $clients, $params );
 	}
 
+	/** One client of this site's copy by id, in the shape the billing system gives one; [] when the copy has none. */
+	public static function kept( string $id ): array {
+		if ( ! self::ready() || ! preg_match( '/^[1-9][0-9]{0,18}$/', $id ) ) {
+			return array();
+		}
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE client_id = %d AND vis_state = 0', $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the table name is the app's own
+		return is_array( $row ) ? self::client_from_row( $row ) : array();
+	}
+
 	/** Every row a lookup could rank, at most MAX_CANDIDATES; a row with the email or phone searched for sorts first. */
 	public static function candidates( array $params ): ?array {
 		global $wpdb;
@@ -690,7 +700,7 @@ class ZEST_Client_Index {
 	}
 
 	/** Does $uid own an estimate of this app's for this billing client? */
-	private static function owns_for_client( int $uid, string $cid ): bool {
+	public static function owns_for_client( int $uid, string $cid ): bool {
 		if ( '' === $cid || ! class_exists( 'ZEST_DB' ) ) {
 			return false;
 		}
@@ -739,6 +749,7 @@ class ZEST_Client_Index {
 		$res = self::withhold( (array) $res, $params, ZEST_Access::is_admin_tier( $uid ), static function ( string $cid ) use ( $uid ) {
 			return self::owns_for_client( $uid, $cid );
 		} );
+		ZEST_Picked::remember( $uid, $res );   // only a customer they were shown can be named on an estimate
 		wp_send_json_success( array( 'results' => $res, 'source' => $source, 'ready' => self::ready() ) );
 	}
 }

@@ -44,7 +44,7 @@ final class ChatNameVariantsTest extends TestCase {
 	}
 
 	public function test_a_name_written_two_ways_is_found_by_its_letters(): void {
-		$msg = 'Paint work for the Morgan job at the house. Also the Mogran gutter job is a good example. Today we meet in Northtown.';
+		$msg = 'Paint work for the Morgan job at the house. Also the Mogran carpet job is a good example. Today we meet in Northtown.';
 		$this->assertSame( array( array( 'Morgan', 'Mogran' ) ), ZANA_Name_Variants::find( $msg ), 'two letters moved' );
 		$this->assertSame( array( array( 'Jordan', 'Jordon' ) ), ZANA_Name_Variants::find( 'The Jordan job, the Jordon invoice' ), 'one letter changed' );
 		$this->assertSame( array( array( 'Morgann', 'Morgan' ) ), ZANA_Name_Variants::find( 'Call Morgann. Then Morgan again.' ), 'a letter missing' );
@@ -57,7 +57,7 @@ final class ChatNameVariantsTest extends TestCase {
 		$this->assertSame( array(), ZANA_Name_Variants::find( 'Jordan and Morgan' ), 'two changes that are not letters moved: different names' );
 		$this->assertSame( array(), ZANA_Name_Variants::find( 'today the invoice for monday' ), 'lower-case words are not names' );
 		$this->assertSame( array(), ZANA_Name_Variants::find( 'Invoice Invoices Estimate Estimates Customer Customers' ), 'the words of paperwork are not names' );
-		$this->assertSame( array(), ZANA_Name_Variants::find( 'Ladder and Ladders, Bucket and Buckets' ), 'a word and its plural are one word' );
+		$this->assertSame( array(), ZANA_Name_Variants::find( 'Table and Tables, Bucket and Buckets' ), 'a word and its plural are one word' );
 		$this->assertSame( array(), ZANA_Name_Variants::find( 'Invoice for the job. Invocie again.' ), 'a typo of a paperwork word is not a name' );
 		$this->assertSame( array(), ZANA_Name_Variants::find( '' ) );
 		$this->assertSame( array(), ZANA_Name_Variants::find( array( 'Morgan', 'Mogran' ) ) );
@@ -78,10 +78,10 @@ final class ChatNameVariantsTest extends TestCase {
 
 	public function test_the_business_s_own_words_and_names_decide(): void {
 		// the words for what it sells are not names (its catalog writes them; Core ships none)
-		$this->assertSame( array( array( 'Gutter', 'Guttre' ) ), ZANA_Name_Variants::find( 'Gutter for Sample. Guttre again.' ) );
-		$GLOBALS['zdz_test_options']['zdz_ask_trade_words'] = array( 'gutter', 'chimney cap' );
-		$this->assertSame( array(), ZANA_Name_Variants::find( 'Gutter for Sample. Guttre again.' ) );
-		$this->assertArrayHasKey( 'gutters', ZANA_Name_Variants::not_names() );
+		$this->assertSame( array( array( 'Carpet', 'Carpte' ) ), ZANA_Name_Variants::find( 'Carpet for Sample. Carpte again.' ) );
+		$GLOBALS['zdz_test_options']['zdz_ask_trade_words'] = array( 'carpet', 'floor lamp' );
+		$this->assertSame( array(), ZANA_Name_Variants::find( 'Carpet for Sample. Carpte again.' ) );
+		$this->assertArrayHasKey( 'carpets', ZANA_Name_Variants::not_names() );
 		$GLOBALS['zdz_test_filters']['zana_name_variants_not_names'] = function ( $w ) {
 			return array( 'Morgan' );
 		};
@@ -114,12 +114,12 @@ final class ChatNameVariantsTest extends TestCase {
 		// with them: an ordinary word that is nobody's name is left out; a misspelled name still pairs with a name
 		ZANA_Name_Variants::$word_class = null;
 		$this->assertSame( array(), ZANA_Name_Variants::find( 'Painted trim. Painter came.' ) );
-		$this->assertSame( array(), ZANA_Name_Variants::find( 'Shutter on the left. Shuttre on the right.' ), 'a typo of an ordinary word is not a name' );
+		$this->assertSame( array(), ZANA_Name_Variants::find( 'Carpet on the left. Carpte on the right.' ), 'a typo of an ordinary word is not a name' );
 		$this->assertSame( array( array( 'Morgan', 'Mogran' ) ), ZANA_Name_Variants::find( 'The Morgan job and the Mogran job' ) );
 		$this->assertSame( array( array( 'Jordan', 'Jodran' ) ), ZANA_Name_Variants::find( 'Jordan then Jodran' ) );
 		// a surname with and without its s is the commonest slip: a plural is one word only when neither is a known name
 		$this->assertSame( array( array( 'Garland', 'Garlands' ) ), ZANA_Name_Variants::find( 'The Garland job. The Garlands called.' ) );
-		$this->assertSame( array(), ZANA_Name_Variants::find( 'Ladder on the left. Ladders on the right.' ) );
+		$this->assertSame( array(), ZANA_Name_Variants::find( 'Table on the left. Tables on the right.' ) );
 		$seen                           = array();
 		ZANA_Name_Variants::$word_class = function ( $w ) use ( &$seen ) {
 			$seen[] = $w;

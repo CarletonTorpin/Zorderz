@@ -3,18 +3,20 @@ charts:
   data_coverage: Invoices from the example exports, up to TODAY.
   include_unpaid_default: true
   drill_min_jobs: 3
+  # days nothing is billed, beside New Year's Day and Christmas Day: a month and a day, or a weekday of a month
+  closed_days: {Founders Day: 6-15, Harvest Monday: 2nd monday of october}
   prospect:
     products:
-      chimney_caps:
-        label: chimney caps
-        families: [Chimney caps]
-        words: [chimney caps, chimney cap, spark guards]
-        weights: {fire_zone: 0.8, burned_before: 0.5}
-      shade_sails:
-        label: shade sails
-        families: [Shade sails]
-        words: [shade sails, shade sail, sails]
-        weights: {inland: 0.8, lot_size: 0.5}
-    default_weights: {few_customers: 0.6, single_family: 0.5, owners: 0.5, not_hung: 0.4, close: 0.4}
+      mailboxes:
+        label: mailboxes
+        families: [Mailboxes]
+        words: [mailboxes, mailbox]
+        weights: {single_family: 0.7, older_homes: 0.3}
+      benches:
+        label: benches
+        families: [Benches]
+        words: [benches, bench]
+        weights: {lot_size: 0.6, owners: 0.4}
+    default_weights: {few_customers: 0.5, single_family: 0.5, owners: 0.5, not_hung: 0.5, close: 0.5}
     hung_within_days: 90
-    origin: {street: 100 Main St, zip: "00015", label: the shop}
+    origin: {street: 100 Main St, zip: "00015", label: the workshop}

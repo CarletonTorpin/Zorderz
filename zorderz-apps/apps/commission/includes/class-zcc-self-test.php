@@ -1,21 +1,20 @@
 <?php
 /**
- * ZCC_Self_Test — the counts × rates PARITY self-test.
+ * ZCC_Self_Test: do counts and rates still meet?
  *
- * The most dangerous failure mode in this app is the counts/rates join drifting
- * apart: a kind present in the count table but absent from the rate table would,
- * under the old "?? 0" fallback, zero a paycheck IN SILENCE. This test replays a
- * small SYNTHETIC ledger (no DB, no FreshBooks, no real data) and asserts:
+ * Pay per piece joins two lists, what was counted and what each item pays. If an
+ * item stood in the first and not in the second and were paid as 0, somebody's pay
+ * would be short and nobody would know. This replays a small made-up count (no
+ * database, no billing system) and checks:
  *
- *   1. When BOTH counts and rates are configured, pay is NON-ZERO and CORRECT.
- *   2. When a counted kind has NO rate, the result is a LOUD disposition — the
- *      line is `unresolved`, `resolved` is false, and `missing_rates` names it —
- *      NEVER a silent $0. The rated kinds on the same run still pay correctly.
- *   3. A rate with no count is harmless (pays $0 for that item, run stays
- *      resolved) — so adding a rate never breaks a run.
+ *   1. With both set, the pay is right and not zero.
+ *   2. A counted item with NO rate is said: the line is `unresolved`, `resolved` is
+ *      false, and `missing_rates` names it. The other items are still paid.
+ *   3. A rate for something nobody counted pays 0 and changes nothing else.
+ *   4. The counts carry the shape other apps read (item_keyed_v2).
  *
- * Runnable on demand: ZCC_Self_Test::run(), the admin "Run self-test" action, or
- * GET {ZDZ_REST_NS}/commission/self-test (admin only).
+ * Run by the Piece rates tab, by ZCC_Self_Test::run(), and by
+ * GET {ZDZ_REST_NS}/commission/self-test (administrators only).
  *
  * @package Zorderz\Commission
  */
@@ -27,7 +26,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZCC_Self_Test {
 
 	/**
-	 * Run the parity self-test.
+	 * Run the four checks.
 	 *
 	 * @return array { passed:bool, results:array<int,array{name:string,ok:bool,detail:string}> }
 	 */
@@ -43,15 +42,14 @@ class ZCC_Self_Test {
 	}
 
 	/**
-	 * The four parity checks.
+	 * The checks themselves.
 	 *
 	 * @return array { passed:bool, results:array }
 	 */
 	private static function checks(): array {
 		$results = [];
 
-		// Synthetic catalog identities + rates (never touches the real Item Engine
-		// or Compensation store — this proves the JOIN in isolation).
+		// Made-up items and rates: neither the catalog nor the business's rates are read.
 		$rates_full = [
 			'kind-a' => [ 'rate' => 10.00, 'unit' => 'per_item' ],
 			'kind-b' => [ 'rate' => 5.00,  'unit' => 'per_item' ],
@@ -65,7 +63,7 @@ class ZCC_Self_Test {
 			&& ! empty( $pay['resolved'] )
 			&& empty( $pay['missing_rates'] );
 		$results[] = [
-			'name'   => 'both configured ⇒ correct non-zero pay',
+			'name'   => 'counts and rates: the right pay, not zero',
 			'ok'     => $ok1,
 			'detail' => sprintf( 'total_pay=%.2f (expected %.2f), resolved=%s, missing=%d', $pay['total_pay'], $expected, ! empty( $pay['resolved'] ) ? 'true' : 'false', count( $pay['missing_rates'] ) ),
 		];
@@ -83,7 +81,7 @@ class ZCC_Self_Test {
 			&& $kind_b_line['pay'] === null                                // …with pay NULL, NOT a silent $0
 			&& abs( ( $kind_a_line['pay'] ?? 0 ) - 30.00 ) < 0.005;        // the rated kind still pays
 		$results[] = [
-			'name'   => 'missing rate ⇒ loud disposition, never a silent zero',
+			'name'   => 'a missing rate is said, never paid as zero',
 			'ok'     => $ok2,
 			'detail' => sprintf( 'missing=%s, resolved=%s, dispositions=%d, kind-b.pay=%s, kind-a.pay=%.2f',
 				implode( ',', $pay2['missing_rates'] ), ! empty( $pay2['resolved'] ) ? 'true' : 'false',
@@ -98,7 +96,7 @@ class ZCC_Self_Test {
 			&& abs( ( $kb3['pay'] ?? -1 ) - 0.00 ) < 0.005
 			&& abs( $pay3['total_pay'] - 10.00 ) < 0.005;
 		$results[] = [
-			'name'   => 'rate with no count ⇒ harmless zero, run resolved',
+			'name'   => 'a rate for something not counted pays nothing and changes nothing',
 			'ok'     => $ok3,
 			'detail' => sprintf( 'total_pay=%.2f, resolved=%s, missing=%d', $pay3['total_pay'], ! empty( $pay3['resolved'] ) ? 'true' : 'false', count( $pay3['missing_rates'] ) ),
 		];
@@ -109,7 +107,7 @@ class ZCC_Self_Test {
 			&& is_array( $env['counts'] ?? null )
 			&& ( (int) ( $env['counts']['kind-a'] ?? 0 ) === 3 );
 		$results[] = [
-			'name'   => 'counts payload is item_keyed_v2 (scalar-only)',
+			'name'   => 'the counts have the shape other apps read',
 			'ok'     => $ok4,
 			'detail' => 'shape=' . ( $env['shape'] ?? '(none)' ),
 		];
@@ -119,7 +117,7 @@ class ZCC_Self_Test {
 			$passed = $passed && $r['ok'];
 		}
 		if ( ! $passed ) {
-			error_log( 'ZCC_Self_Test: PARITY SELF-TEST FAILED — ' . wp_json_encode( $results ) );
+			error_log( 'ZCC_Self_Test: counts and rates do not meet: ' . wp_json_encode( $results ) );
 		}
 		return [ 'passed' => $passed, 'results' => $results ];
 	}

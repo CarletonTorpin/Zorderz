@@ -10,7 +10,7 @@
  *     shapes; starter questions weighted; a Confirm card past its hold is expired; a turn carried into a fresh request
  *     earns more time; the docked thread's address.
  *
- * Neutral data only (Alex, Jordan, Example Co, example.com).
+ * Made-up data (Alex, Jordan, Example Co, example.com).
  *
  * @package Zorderz\Tests
  */
@@ -22,15 +22,20 @@ if ( ! function_exists( 'mb_substr' ) ) {
 }
 
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-surface.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-email-cooldown.php';
 
 final class ChatSurfaceTest extends TestCase {
 
 	private static $kit = null;
 
-	const ALL = array( 'memory', 'memoryDelete', 'dm', 'compose', 'notify', 'docs', 'docLink' );
+	const ALL = array( 'memory', 'memoryDelete', 'memoryAdd', 'chatList', 'favorites', 'files', 'dm', 'compose', 'emailSent', 'emailRest', 'notify', 'mail', 'docs', 'docLink' );
+
+	protected function setUp(): void {
+		$GLOBALS['zdz_test_options']['zana_email_cooldown_days'] = 90;   // a business that waits between two emails to a customer
+	}
 
 	protected function tearDown(): void {
-		unset( $GLOBALS['zdz_test_filters'] );
+		unset( $GLOBALS['zdz_test_filters'], $GLOBALS['zdz_test_options']['zana_email_cooldown_days'] );
 		ZANA_Surface::$probe = null;
 	}
 
@@ -56,6 +61,14 @@ final class ChatSurfaceTest extends TestCase {
 		$this->assertSame( array_fill_keys( self::ALL, true ), ZANA_Surface::config( 7, false, false )['features'] );
 	}
 
+	public function test_a_draft_asks_the_server_first_only_where_the_business_waits_between_emails(): void {
+		$this->answering();
+		$GLOBALS['zdz_test_options']['zana_email_cooldown_days'] = 0;
+		$f = ZANA_Surface::config( 7, false, false )['features'];
+		$this->assertFalse( $f['emailRest'] );
+		$this->assertTrue( $f['emailSent'], 'what was opened is kept all the same' );
+	}
+
 	public function test_privacy_view_reads_its_list_through_admin_ajax_only(): void {
 		$this->answering( array( 'ZANA_REST_More::memory_list' ) );
 		$this->assertFalse( ZANA_Surface::config( 7, false, true )['features']['memory'], 'its only road is admin-ajax' );
@@ -71,7 +84,7 @@ final class ChatSurfaceTest extends TestCase {
 		$pv = ZANA_Surface::config( 7, false, true )['features'];
 		$this->assertTrue( $pv['memory'], 'its own sentences, read only' );
 		$this->assertTrue( $pv['dm'], 'its one direct-message partner' );
-		foreach ( array( 'memoryDelete', 'compose', 'notify', 'docs', 'docLink' ) as $k ) {
+		foreach ( array( 'memoryDelete', 'memoryAdd', 'chatList', 'favorites', 'files', 'compose', 'emailSent', 'emailRest', 'notify', 'mail', 'docs', 'docLink' ) as $k ) {
 			$this->assertFalse( $pv[ $k ], $k );
 		}
 	}
@@ -203,10 +216,11 @@ final class ChatSurfaceTest extends TestCase {
 		$this->assertSame( array( 'project' => 12, 'source' => 'chat' ), $apps[1]['options'] );
 		$this->assertSame( str_repeat( 'a', 32 ), $x['cards'][7]['id'] );
 		$this->assertSame( array( 'invoice', '', 'estimate', 'invoice', 'invoice', '' ), $this->r( 'docColumns' ), 'columns headed Invoice or Estimate' );
-		$this->assertSame( array( array( 'kind' => 'invoice', 'number' => '1001', 'text' => '#1001' ) ), $x['docs'] );
+		$this->assertSame( array( array( 'kind' => 'invoice', 'number' => '1001', 'text' => '#1001', 'open' => false ) ), $x['docs'] );
 		$this->assertStringContainsString( '```' . "\n[ZDZ_CONFIRM:" . str_repeat( 'b', 32 ) . ']', $x['text'], 'a marker inside a code block stays as written' );
 		$this->assertStringContainsString( '<b>kept as text</b>', $x['text'], 'any other markup stays visible as text' );
 		$this->assertStringNotContainsString( 'evil.example', $x['text'], 'a page of another site is dropped' );
+		$this->assertSame( array( array( 'https://www.example.org/prices/' ), array(), array(), array(), array() ), $this->r( 'website' ), 'of the business\'s website, only an address on the list, whole and secure' );
 		$this->assertStringNotContainsString( 'hidden note', $x['text'], 'comments never show' );
 	}
 
@@ -253,5 +267,6 @@ final class ChatSurfaceTest extends TestCase {
 		$this->assertSame( 'mailto:?subject=Hi', $mt['none']['url'], 'offered with no address too' );
 		$this->assertFalse( $mt['none']['hasAddress'] );
 		$this->assertSame( array( array( 'kind' => 'invoice', 'number' => '1001' ), array( 'kind' => 'estimate', 'number' => '2002' ), null, null ), $this->r( 'docRef' ) );
+		$this->assertSame( array( '2026/0014', 'INV_7', 'Ž-12', '2026.14', '1001' ), $this->r( 'docRefOwn' ), 'a business numbers its paper its own way' );
 	}
 }

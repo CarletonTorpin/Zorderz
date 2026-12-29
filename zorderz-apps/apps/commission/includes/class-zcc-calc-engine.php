@@ -1,12 +1,12 @@
 <?php
 /**
- * ZCC_Calc_Engine — deterministic commission calculation.
+ * ZCC_Calc_Engine: the commission arithmetic, all of it.
  *
- * The math core. Every dollar flows through here. ZERO LLM. ZERO randomness.
- * Same inputs always produce the same outputs, to the penny.
+ * No Ai and nothing random: the same invoices and the same plan give the same
+ * figure, to the smallest unit of the currency.
  *
- * Everything it needs is read from services, not hardcoded:
- *   - the plan (structure, rate, tiers, split policy, card-fee handling) from
+ * What it reads, and where from:
+ *   - the plan (structure, rate, tiers, what it earns on, split policy) from
  *     ZDZ_Compensation::get_plan();
  *   - line classification from ZCC_Classifier (Item Engine + ledger kinds);
  *   - COGS from ZCC_Cost_Book (Item Engine);
@@ -19,10 +19,25 @@
  * zero-and-flags. A locked (finalized) row is never recomputed or rewritten: its
  * month is closed, and an invoice locked under another month is left out of
  * this one (a partly paid invoice can show in two months; it is paid once).
- * A location line and a line billed $0 carry no cost.
+ * A location line and a line billed $0 carry no cost. A line of an item marked not
+ * commissionable is listed and earns nothing: neither its price nor a cost is counted.
+ * Whether a line sold new goods, how many, and what it holds on top, is read by the price as well from the month the
+ * business names (ZCC_Goods). The day an invoice was paid says which costs of the cost book count for it.
+ *
+ * AN INVOICE PAID IN PART earns what the business chose (ZDZ_Compensation::PART_PAID):
+ * all of its commission at once, the share that was paid, or nothing until it is paid.
+ * With the share, what is paid after a month was locked follows as a line of its own in
+ * a month that is still open. Each row of the ledger says from which share of the
+ * invoice to which it goes (ZCC_Ledger), and the amount of a row is the commission of
+ * the whole invoice up to the one, less the commission up to the other, each rounded:
+ * so the rows of an invoice come to its commission, to the cent, whatever the shares.
+ *
+ * A SALE WITH SOMETHING IN QUESTION IS HELD (ZCC_Held): it is worked out, and then left out of the figure, the tiers, and the
+ * ledger until the question is gone or a person has decided. A flag that is such a question carries its word in `ask`.
  *
  * The caller passes only the invoices attributed to this party
- * (ZCC_Attribution::partition); this engine does not decide who sold what.
+ * (ZCC_Attribution::partition); this engine does not decide who sold what. A month at
+ * a time: a longer period is asked of ZCC_Statement, which puts the months together.
  *
  * @package Zorderz\Commission
  */
@@ -31,18 +46,38 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zcc-reading.php';     // the business's words
+require_once __DIR__ . '/class-zcc-line-size.php';   // the size a line says
+require_once __DIR__ . '/class-zcc-goods.php';       // new goods, or work on goods that are there
+require_once __DIR__ . '/class-zcc-material-cost.php';
+require_once __DIR__ . '/class-zcc-split.php';
+require_once __DIR__ . '/class-zcc-ledger.php';
+require_once __DIR__ . '/class-zcc-month-lock.php';
+require_once __DIR__ . '/class-zcc-held.php';        // sales that wait for a person
+require_once __DIR__ . '/class-zcc-shared-code.php'; // codes that are, or were, those of two people
+
 class ZCC_Calc_Engine {
+
+	/** Up to this part of what else sells an item, a line read as a fee or a tip that names it is as small as one. */
+	const A_FEE = 0.2;
 
 	/**
 	 * A what-if run (ZCC_Material_Cost::report_row) must not touch the ledger: no locked
-	 * rows read (so the comparison covers the whole month) and no draft rows written.
+	 * rows read (so the comparison covers the whole month), no draft rows written, and no sale held.
 	 */
 	public static $no_ledger = false;
 
 	/**
-	 * Calculate commissions for a set of invoices for one party.
+	 * Calculate one month's commission for one party.
 	 *
-	 * @return array { invoices, summary, plan, flags, ledger_stats, period_key }
+	 * @param array  $invoices   Normalised invoices attributed to the party: all of the month, because tiers run through it.
+	 * @param string $period_key The month, "YYYY-MM"; '' is this one.
+	 * @return array { invoices, summary, plan, flags, ledger_stats, period_key, waiting, held, refused }
+	 *   waiting: part-paid invoices that earn nothing until they are paid in full: rows of { invoice_id, invoice_number }
+	 *   held:    sales with something in question, which are in none of the figures: rows of { invoice_id, invoice_number,
+	 *            customer_name, date, billed, commission: as it was worked out, questions: flags, asked, part: a month
+	 *            has locked an earlier part of it } (ZCC_Held)
+	 *   refused: sales that somebody decided to pay this person nothing on: the same rows without the last four
 	 */
 	public static function calculate( array $invoices, int $party_id, string $period_key = '' ): array {
 		$plan  = class_exists( 'ZDZ_Compensation' ) ? ZDZ_Compensation::get_plan( $party_id ) : [ 'configured' => false ];
@@ -51,7 +86,10 @@ class ZCC_Calc_Engine {
 		if ( empty( $plan['configured'] ) ) {
 			// Nothing silent: surface the missing plan, pay nothing.
 			ZCC_Audit::log( 'unconfigured_plan', [ 'party_id' => $party_id ] );
-			$flags[] = [ 'reason' => 'No compensation plan is configured for this party: $0 computed. Configure a plan in Compensation settings.', 'severity' => 'warning' ];
+		}
+		$gap = class_exists( 'ZDZ_Compensation' ) && method_exists( 'ZDZ_Compensation', 'plan_gap' ) ? ZDZ_Compensation::plan_gap( $plan ) : '';
+		if ( '' !== $gap ) {
+			$flags[] = [ 'reason' => $gap, 'severity' => 'warning' ];
 		}
 
 		if ( $period_key === '' ) {
@@ -63,71 +101,155 @@ class ZCC_Calc_Engine {
 		} );
 
 		$use_ledger    = class_exists( 'ZCC_Ledger' ) && ! self::$no_ledger;
-		$finalized_ids = $use_ledger ? ZCC_Ledger::get_finalized_invoice_ids( $party_id, $period_key ) : [];
 		$processed     = [];
+		$waiting       = [];
+		$on_hold       = [];
+		$refused       = [];
 		$running_total = 0.0;
 		$ledger_stats  = [ 'inserted' => 0, 'updated' => 0, 'locked' => 0, 'skipped' => 0, 'locked_elsewhere' => 0 ];
+		$by_id         = [];
+		foreach ( $invoices as $i ) {
+			$by_id[ (int) ( $i['invoice_id'] ?? 0 ) ] = $i;
+		}
+		unset( $by_id[0] );
 
-		// An invoice already locked under ANOTHER month was paid there: left out of this one.
-		$elsewhere = [];
-		if ( $use_ledger ) {
-			$ids = array_values( array_filter( array_map( static function ( $i ) {
-				return (int) ( $i['invoice_id'] ?? 0 );
-			}, $invoices ) ) );
-			foreach ( ZCC_Ledger::rows_for_invoices( $party_id, $ids ) as $iid => $row ) {
-				if ( 'finalized' === ( $row['status'] ?? '' ) && ( $row['period_key'] ?? '' ) !== $period_key ) {
-					$elsewhere[ (int) $iid ] = (string) $row['period_key'];
-				}
+		// What was locked before, of the invoices asked about: how much of each, and in which months.
+		$locked = [];
+		foreach ( $use_ledger ? ZCC_Ledger::parts_for_invoices( $party_id, array_keys( $by_id ) ) : [] as $iid => $rows ) {
+			$rows = array_values( array_filter( $rows, static function ( $r ) { return 'finalized' === $r['status']; } ) );
+			if ( $rows ) {
+				$locked[ $iid ] = [ 'upto' => max( array_column( $rows, 'share_to' ) ), 'months' => array_column( $rows, 'period_key' ), 'parts' => count( $rows ) ];
 			}
 		}
 
+		if ( $use_ledger ) {
+			ZCC_Shared_Code::note();
+		}
+		$held = $use_ledger ? ZCC_Ledger::locked_shares( array_keys( $by_id ) ) : [];   // whose month holds which of them, and who shared it then
+
 		// Finalized rows contribute to the tiered running total at their locked value.
-		if ( $use_ledger && $finalized_ids ) {
-			foreach ( ZCC_Ledger::get_period( $party_id, $period_key ) as $le ) {
-				if ( ( $le['status'] ?? '' ) !== 'finalized' ) {
-					continue;
-				}
-				// A locked row is never changed. If today's cost rules would cost it differently,
-				// it is listed for a person to look at, with the old and the new figure.
-				if ( class_exists( 'ZCC_Cost_Recheck' ) ) {
-					$recheck = ZCC_Cost_Recheck::flag_for_entry( $le );
-					if ( $recheck ) {
-						$flags[] = $recheck;
-					}
-				}
-				$processed[] = [
-					'invoice_number'    => $le['invoice_number'],
-					'invoice_id'        => (int) $le['invoice_id'],
-					'customer_name'     => $le['customer_name'],
-					'date_completed'    => $le['date_completed'],
-					'lines'             => json_decode( $le['detail_json'] ?? '[]', true ) ?: [],
-					'gross_billed'      => (float) $le['gross_billed'],
-					'total_cogs'        => (float) $le['total_cogs'],
-					'net_commissionable'=> (float) $le['net_commissionable'],
-					'commission_amount' => (float) $le['commission_amount'],
-					'ledger_status'     => 'finalized',
-				];
-				$running_total += ( isset( $le['net_attributed'] ) && $le['net_attributed'] !== null && $le['net_attributed'] !== '' )
-					? (float) $le['net_attributed'] : (float) $le['net_commissionable'];
+		foreach ( $use_ledger ? ZCC_Ledger::get_period( $party_id, $period_key ) : [] as $le ) {
+			if ( ( $le['status'] ?? '' ) !== 'finalized' ) {
+				continue;
 			}
+			$running_total += ( isset( $le['net_attributed'] ) && $le['net_attributed'] !== null && $le['net_attributed'] !== '' )
+				? (float) $le['net_attributed'] : (float) $le['net_commissionable'];
+			// A locked row is never changed. If today's cost rules would cost it differently,
+			// it is listed for a person to look at, with the old and the new figure.
+			if ( class_exists( 'ZCC_Cost_Recheck' ) ) {
+				$recheck = ZCC_Cost_Recheck::flag_for_entry( $le );
+				if ( $recheck ) {
+					$flags[] = $recheck;
+				}
+			}
+			$now         = $by_id[ (int) $le['invoice_id'] ] ?? [];   // when it was paid and what is owed on it are today's facts, no figures of the row
+			$processed[] = [
+				'invoice_number'    => $le['invoice_number'],
+				'invoice_id'        => (int) $le['invoice_id'],
+				'customer_name'     => $le['customer_name'],
+				'location'          => (string) ( $now['location'] ?? '' ),
+				'date_completed'    => $le['date_completed'],
+				'date_paid'         => (string) ( $now['date_paid'] ?? '' ),
+				'payment_status'    => $now ? self::resolve_pay_status( $now ) : '',
+				'outstanding'       => $now ? (float) ( $now['outstanding'] ?? 0 ) : null,
+				'lines'             => json_decode( $le['detail_json'] ?? '[]', true ) ?: [],
+				'gross_billed'      => (float) $le['gross_billed'],
+				'total_cogs'        => (float) $le['total_cogs'],
+				'net_commissionable'=> (float) $le['net_commissionable'],
+				'commission_amount' => (float) $le['commission_amount'],
+				'share_from'        => (float) ( $le['share_from'] ?? 0 ),
+				'share_to'          => (float) ( $le['share_to'] ?? 1 ),
+				'part_no'           => (int) ( $le['part_no'] ?? 0 ),
+				'ledger_status'     => 'finalized',
+			] + ZCC_Split::of_row( $le, (array) ( $now['salesperson_codes'] ?? [] ) );
 		}
 
 		foreach ( $invoices as $inv ) {
 			$inv_id = (int) ( $inv['invoice_id'] ?? 0 );
-			if ( in_array( $inv_id, $finalized_ids, true ) ) {
-				$ledger_stats['locked']++;
-				continue;
-			}
-			if ( isset( $elsewhere[ $inv_id ] ) ) {
-				$ledger_stats['locked_elsewhere']++;
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => 'Locked in another month', 'amount' => 0, 'reason' => sprintf( 'This invoice is already locked in %s and is left out here, so it is paid once.', $elsewhere[ $inv_id ] ), 'severity' => 'info' ];
-				continue;
-			}
+			$number = $inv['invoice_number'] ?? '';
+			$was    = $locked[ $inv_id ] ?? null;
+			$here   = $was && in_array( $period_key, $was['months'], true );
 			// Payability re-checked at fetch; belt-and-suspenders here too.
-			if ( ! self::is_payable_status( $inv ) ) {
+			$pays   = self::is_payable_status( $inv );
+			$upto   = $pays ? self::earned_share( $inv ) : 0.0;
+			$from   = $was ? (float) $was['upto'] : 0.0;
+			if ( null === $upto ) {
+				$flags[] = [ 'invoice' => $number, 'description' => __( 'Part-paid', 'zorderz' ), 'amount' => 0, 'reason' => __( 'The billing system calls this invoice part-paid and does not say how much is still owed, so its share cannot be worked out. It earns nothing until it does.', 'zorderz' ), 'severity' => 'warning' ];
+				$upto    = 0.0;
+			}
+			$people = array_map( 'intval', (array) ( $inv['attribution']['people'] ?? [] ) );
+			sort( $people );
+			$then   = $held[ $inv_id ][ $party_id ]['with'] ?? [];
+			$other  = $then && $people && $then !== $people;   // locked for them when other people shared it
+			if ( $was && $upto <= $from ) {
+				if ( $other ) {
+					$flags[] = [ 'invoice' => $number, 'description' => __( 'Locked with other shares', 'zorderz' ), 'amount' => 0, 'reason' => sprintf( /* translators: %s: an amount */ __( 'The invoice names other people now than when it was locked for this person at %s, so their share would be another one today. What was locked stands; a person decides whether anything has to be settled.', 'zorderz' ), self::money_text( $held[ $inv_id ][ $party_id ]['sum'] ) ), 'severity' => 'warning' ];
+				}
+				if ( $here ) {
+					$ledger_stats['locked']++;
+				} else {   // paid, or given out, in another month: left out of this one
+					$ledger_stats['locked_elsewhere']++;
+					$flags[] = [ 'invoice' => $number, 'description' => __( 'Locked in another month', 'zorderz' ), 'amount' => 0, 'reason' => sprintf( /* translators: %s: a month */ __( 'This invoice is already locked in %s and is left out here, so it is paid once.', 'zorderz' ), ZCC_Month_Lock::month_name( max( $was['months'] ) ) ), 'severity' => 'info' ];
+				}
+				if ( $pays && $from < 1 && $upto > 0 && $upto < $from - 0.0005 ) {
+					$flags[] = [ 'invoice' => $number, 'description' => __( 'Part-paid', 'zorderz' ), 'amount' => 0, 'reason' => __( 'Less of this invoice is paid now than when a month was locked with it (a payment taken back?). What was locked stands; a person decides whether anything has to be settled.', 'zorderz' ), 'severity' => 'warning' ];
+				}
 				continue;
 			}
-			$result                  = self::process_invoice( $inv, $plan, $running_total, $party_id );
+			if ( ! $pays ) {
+				continue;
+			}
+			if ( $upto <= 0 ) {
+				$waiting[] = [ 'invoice_id' => $inv_id, 'invoice_number' => $number ];
+				continue;
+			}
+			if ( $was ) {
+				$home = self::home_month( $inv, $party_id, max( $was['months'] ) );
+				if ( $home !== $period_key ) {
+					$ledger_stats[ $here ? 'locked' : 'locked_elsewhere' ]++;
+					$flags[] = [ 'invoice' => $number, 'description' => __( 'Paid in parts', 'zorderz' ), 'amount' => 0, 'reason' => sprintf( /* translators: 1: a month, 2: a month */ __( 'A part of this invoice is locked in %1$s. What was paid since then is a line of its own in %2$s.', 'zorderz' ), ZCC_Month_Lock::month_name( max( $was['months'] ) ), ZCC_Month_Lock::month_name( $home ) ), 'severity' => 'info' ];
+					continue;
+				}
+			}
+			$result = self::process_invoice( $inv, $plan, $running_total, $party_id, $from, $upto );
+			if ( $use_ledger && $inv_id ) {
+				$whose           = self::whose( $inv, $party_id, $held[ $inv_id ] ?? [], $was && $other ? $then : [] );
+				$result['flags'] = array_merge( $result['flags'], array_values( array_filter( $whose, static function ( $f ) { return empty( $f['ask'] ); } ) ) );   // only worth knowing
+				$asks            = ZCC_Held::questions( $result, $plan, array_values( array_filter( $whose, static function ( $f ) { return ! empty( $f['ask'] ); } ) ) );
+				$stand           = $asks || ZCC_Held::moves( $result, $plan ) ? ZCC_Held::stands( ZCC_Held::key( $party_id, $inv_id ), $asks, $number ) : [ 'questions' => [] ];
+				if ( $stand['questions'] && 'pay' !== ( $stand['said']['say'] ?? '' ) ) {
+					ZCC_Ledger::drop_draft( $party_id, $inv_id );   // one from before it was in question
+					$row = [
+						'invoice_id'     => $inv_id,
+						'invoice_number' => $number,
+						'customer_name'  => (string) ( $inv['customer_name'] ?? '' ),
+						'date'           => ZCC_FreshBooks::day_of( $inv, 'paid' ),
+						'payment_status' => self::resolve_pay_status( $inv ),
+						'billed'         => (float) $result['gross_billed'],
+					];
+					if ( null === $stand['said'] ) {
+						$on_hold[] = $row + [
+							'commission' => (float) $result['commission_amount'],
+							'questions'  => $stand['questions'],
+							'asked'      => $stand['asked'],
+							'part'       => (bool) $was,
+							'shared'     => count( $people ) > 1,
+							'codes'      => array_merge( (array) ( $inv['attribution']['codes'] ?? [] ), (array) ( $inv['attribution']['unresolved_codes'] ?? [] ) ),
+							'by_tiers'   => 'tiered' === ( $plan['structure'] ?? '' ) && empty( $result['product_minimum'] ) && ( ! $result['is_shared'] || ! empty( $result['split']['target']['by_tiers'] ) ) ? (float) $result['net_attributed'] : null,
+						];
+					} else {
+						$refused[] = $row;
+						$flags[]   = ZCC_Held::left_out( $number, $stand['said'] );
+					}
+					continue;
+				}
+				if ( $stand['questions'] ) {
+					$more            = array_filter( $stand['questions'], static function ( $a ) use ( $result ) { return ! in_array( $a, $result['flags'], true ); } );
+					$result['flags'] = ZCC_Held::settled( array_merge( array_values( $more ), $result['flags'] ), $stand['questions'], $stand['said'] );
+				}
+			}
+			$result['part_no']       = $was ? $was['parts'] : 0;
+			$result['locked_before'] = $was ? array_values( array_unique( $was['months'] ) ) : [];
 			$result['ledger_status'] = 'draft';
 			$processed[]             = $result;
 			$running_total          += $result['net_attributed'] ?? $result['net_commissionable'];
@@ -145,6 +267,11 @@ class ZCC_Calc_Engine {
 		usort( $processed, function ( $a, $b ) {
 			return strcmp( $a['date_completed'] ?? '', $b['date_completed'] ?? '' );
 		} );
+		foreach ( $on_hold as $i => $h ) {   // by tiers, what the month's figure grows by when this sale comes into it
+			if ( null !== $h['by_tiers'] ) {
+				$on_hold[ $i ]['commission'] = self::apply_tiered( $h['by_tiers'], $plan, $running_total );
+			}
+		}
 
 		return [
 			'invoices'     => $processed,
@@ -153,13 +280,180 @@ class ZCC_Calc_Engine {
 			'flags'        => $flags,
 			'ledger_stats' => $ledger_stats,
 			'period_key'   => $period_key,
+			'waiting'      => $waiting,
+			'held'         => $on_hold,
+			'refused'      => $refused,
 		];
 	}
 
-	/** Process one invoice through classify → COGS → net → commission → minimum. */
-	private static function process_invoice( array $inv, array $plan, float $running_total, int $target_party_id = 0 ): array {
-		$lines           = $inv['lines'] ?? [];
-		$discount_amount = (float) ( $inv['discount_amount'] ?? 0 );
+	/**
+	 * What is not clear about whose sale it is, as flags; one without `ask` is only worth knowing.
+	 *
+	 * @param array $locked Whom a month locked it for: one invoice of ZCC_Ledger::locked_shares().
+	 * @param int[] $then   Who shared it when a part of it was locked for this person, if that is not who shares it now.
+	 */
+	private static function whose( array $inv, int $party_id, array $locked, array $then ): array {
+		$out    = [];
+		$row    = [ 'invoice' => (string) ( $inv['invoice_number'] ?? '' ), 'amount' => 0, 'severity' => 'warning' ];
+		$people = array_map( 'intval', (array) ( $inv['attribution']['people'] ?? [] ) );
+		$names = static function ( array $ids, array $sums = [] ): string {
+			$of = array_map( static function ( $uid ) use ( $sums ) {
+				$name = (string) ( ZDZ_Compensation::get_plan( (int) $uid )['display_name'] ?? '' );
+				return ( (string) $uid !== $name ? $name : __( 'somebody who has left', 'zorderz' ) ) . ( isset( $sums[ $uid ] ) ? ' (' . self::money_text( $sums[ $uid ] ) . ')' : '' );
+			}, $ids );
+			return implode( ', ', array_filter( $of, 'strlen' ) ) ?: __( 'somebody else', 'zorderz' );
+		};
+		$q = ZCC_Held::locked_question( $locked, $party_id, $people );
+		if ( $q ) {
+			$out[] = $row + [
+				'ask'         => $q['ask'],
+				'who'         => $q['who'],
+				'description' => __( 'Locked for somebody else', 'zorderz' ),
+				/* translators: %s: a person and an amount, or several */
+				'reason'      => sprintf( __( 'A month is locked with this sale for %s, and now it counts for somebody else, or for other shares. Nobody else is paid on it until an administrator decides whose sale it is.', 'zorderz' ), $names( $q['others'], array_column( array_map( static function ( $uid, $l ) { return [ $uid, $l['sum'] ]; }, array_keys( $locked ), $locked ), 1, 0 ) ) ),
+			];
+		}
+		if ( $then ) {
+			$out[] = $row + [
+				'ask'         => 'locked_otherwise',
+				'who'         => implode( '+', $then ) . '>' . implode( '+', $people ),
+				'description' => __( 'Locked with other shares', 'zorderz' ),
+				/* translators: %s: an amount */
+				'reason'      => sprintf( __( 'A part of this sale is locked for this person at %s, when the invoice named other people. What was paid since goes by the shares of today, so the two together can be too much or too little.', 'zorderz' ), self::money_text( $locked[ $party_id ]['sum'] ?? 0.0 ) ),
+			];
+		}
+		$source = (string) ( $inv['attribution']['source'] ?? '' );
+		$given  = ZCC_Attribution::given( (int) ( $inv['invoice_id'] ?? 0 ) );
+		$settle = count( $people ) > 1 ? __( 'Write the code of everybody who shared it on the invoice.', 'zorderz' ) : __( 'Say whose sale it is under Settings, Commission, Review.', 'zorderz' );
+		if ( 'document_code' !== $source && ! ( 'override' === $source && $given['by_code'] ) ) {
+			return $out;   // a person, or a record of who sold it, says whose it is
+		}
+		if ( 'document_code' === $source && '' !== $given['code'] && [ $given['user_id'] ] !== $people ) {
+			$out[] = $row + [
+				'ask'         => 'given_to_other',
+				'who'         => $given['user_id'] > 0 ? (string) $given['user_id'] : $given['code'],
+				'description' => __( 'Given to somebody else', 'zorderz' ),
+				/* translators: %s: a person, or a salesperson code */
+				'reason'      => sprintf( __( 'An administrator gave this sale to %s by hand, and the invoice does not say the same now.', 'zorderz' ), $given['user_id'] > 0 ? $names( [ $given['user_id'] ] ) : $given['code'] ) . ' ' . $settle,
+			];
+		}
+		$left = array_values( array_diff( array_map( 'intval', (array) ( $inv['attribution']['recorded'] ?? [] ) ), $people ) );
+		if ( $left ) {
+			sort( $left );
+			$out[] = $row + [
+				'ask'         => 'records_differ',
+				'who'         => implode( ',', $left ),
+				'description' => __( 'Recorded for somebody else too', 'zorderz' ),
+				/* translators: %s: a person, or several */
+				'reason'      => sprintf( __( 'Who sold it is recorded elsewhere, and that names %s as well. The invoice does not, so who gets which share is not known. Write everybody’s code on the invoice, or put the record right.', 'zorderz' ), $names( $left ) ),
+			];
+		}
+		$known = array_map( [ 'ZDZ_Compensation', 'code_key' ], 'override' === $source ? [ $given['code'] ] : (array) ( $inv['attribution']['codes'] ?? [] ) );
+		foreach ( $known as $code ) {
+			$also = $party_id === (int) ( ZDZ_Compensation::plan_by_code( $code )['party_id'] ?? 0 ) ? ZCC_Shared_Code::others( $code, $party_id, substr( (string) ( $inv['date_completed'] ?? '' ), 0, 10 ) ) : [];
+			if ( $also ) {
+				$out[] = $row + [
+					'ask'         => 'code_of_two',
+					'who'         => $code . ':' . implode( ',', $also ),
+					'description' => __( 'A code of two people', 'zorderz' ),
+					/* translators: 1: a salesperson code, 2: a person, or several */
+					'reason'      => sprintf( __( 'The code %1$s is that of %2$s, or was when the invoice was made, so whose sale it is cannot be told.', 'zorderz' ), $code, $names( $also ) ) . ' ' . $settle . ' ' . __( 'For the next ones, give one of them a Salesperson Code of their own on their profile, and write it on their invoices.', 'zorderz' ),
+				];
+			}
+		}
+		if ( 'override' === $source ) {
+			return $out;
+		}
+		$nobodys = array_map( [ 'ZDZ_Compensation', 'code_key' ], (array) ( $inv['attribution']['unresolved_codes'] ?? [] ) );
+		$beside  = [];
+		foreach ( (array) ( $inv['codes_together'] ?? [] ) as $group ) {
+			$beside = array_merge( $beside, array_intersect( $group, $known ) ? array_intersect( $group, $nobodys ) : [] );
+		}
+		// One that stands somewhere else on the invoice is asked about when it is somebody of the team, whom this sale may be of
+		// as well. Of others only a remark is made, and of no word in brackets that is longer or shorter than the codes here.
+		$lone = array_values( array_diff( array_intersect( $nobodys, (array) ( $inv['codes_in_capitals'] ?? [] ) ), $beside ) );
+		$team = array_intersect( $lone, ZCC_FreshBooks::roster_initials() );
+		if ( $team ) {
+			$out[] = $row + [
+				'ask'         => 'unknown_beside',
+				'who'         => implode( ',', $team ),
+				'description' => __( 'Somebody without a pay plan', 'zorderz' ),
+				/* translators: %s: a salesperson code, or several */
+				'reason'      => sprintf( __( 'The invoice names %s as well: somebody of the team who has no pay plan, so who gets which share is not known. Give them a pay plan, or list the code under Settings, Commission, Pay rules, "In brackets, but nobody’s code".', 'zorderz' ), implode( ', ', $team ) ),
+			];
+		}
+		if ( $lone && ! $beside && ! $team ) {
+			$long = array_map( 'mb_strlen', array_map( 'strval', array_column( ZDZ_Compensation::all_plans(), 'code' ) ) );
+			$lone = array_filter( $lone, static function ( $c ) use ( $long ) { return in_array( mb_strlen( $c ), $long, true ); } );
+		}
+		if ( $lone && ! $beside && ! $team ) {
+			$out[] = [ 'severity' => 'info' ] + $row + [
+				'description' => __( 'A code nobody has', 'zorderz' ),
+				/* translators: %s: a salesperson code, or several */
+				'reason'      => sprintf( __( 'The invoice has %s in brackets too, and nobody has that code, so all of the sale counts for those it names. If that is a salesperson, give them the code; if not, list it under Settings, Commission, Pay rules, "In brackets, but nobody’s code".', 'zorderz' ), implode( ', ', $lone ) ),
+			];
+		}
+		if ( $beside ) {
+			$beside = array_values( array_unique( $beside ) );
+			$out[]  = $row + [
+				'ask'         => 'unknown_beside',
+				'who'         => implode( ',', $beside ),
+				'description' => __( 'A code nobody has', 'zorderz' ),
+				/* translators: %s: a salesperson code */
+				'reason'      => sprintf( __( 'The invoice names %s beside this person, and nobody with a pay plan has that code, so who gets which share is not known. Give the code to somebody on their profile, or list it under Settings, Commission, Pay rules, "In brackets, but nobody’s code".', 'zorderz' ), implode( ', ', $beside ) ),
+			];
+		}
+		return $out;
+	}
+
+	/* ==================================================================
+	 * INVOICES PAID IN PART
+	 * ================================================================== */
+
+	/**
+	 * How much of its commission a payable invoice has earned by now, 0 to 1, by the business's choice; null when it is
+	 * part-paid and nobody says how much of it.
+	 */
+	public static function earned_share( array $inv ): ?float {
+		if ( 'partial' !== self::resolve_pay_status( $inv ) ) {
+			return 1.0;
+		}
+		$choice = class_exists( 'ZDZ_Compensation' ) ? (string) ( ZDZ_Compensation::payability()['part_paid'] ?? 'all' ) : 'all';
+		if ( 'share' !== $choice ) {
+			return 'none' === $choice ? 0.0 : 1.0;
+		}
+		$total = (float) ( $inv['total_amount'] ?? 0 );
+		$owed  = (float) ( $inv['outstanding'] ?? 0 );
+		if ( $total <= 0 || $owed <= 0 ) {
+			return null;
+		}
+		return round( max( 0.0, min( 1.0, ( $total - $owed ) / $total ) ), ZCC_Ledger::SHARE_PLACES );
+	}
+
+	/**
+	 * The month a further part of an invoice belongs to, once a part of it is locked: the first month that is still open,
+	 * from the month it was paid in on, when the billing system gives such a day, else from the month after the locked one.
+	 *
+	 * @param string $last The newest month that locked a part, "YYYY-MM".
+	 */
+	public static function home_month( array $inv, int $party_id, string $last ): string {
+		$paid = substr( ZCC_FreshBooks::day_of( $inv, 'paid' ), 0, 7 );
+		if ( $paid > $last ) {
+			$last = gmdate( 'Y-m', gmmktime( 12, 0, 0, (int) substr( $paid, 5, 2 ) - 1, 1, (int) substr( $paid, 0, 4 ) ) );
+		}
+		return ZCC_Ledger::open_month( $party_id, $last, ZCC_Month_Lock::now_month() );
+	}
+
+	/**
+	 * Process one invoice through classify → COGS → net → commission → minimum.
+	 *
+	 * @param float $from The share of its commission that a month locked before (0: none).
+	 * @param float $upto The share it has earned by now (1: all of it).
+	 */
+	private static function process_invoice( array $inv, array $plan, float $running_total, int $target_party_id = 0, float $from = 0.0, float $upto = 1.0 ): array {
+		$day             = ZCC_Material_Cost::invoice_day( $inv );   // paid, else issued: which rules and which costs count for it
+		$lines           = ZCC_Goods::lines( $inv, 'costs', $day );
+		$discount_amount = abs( (float) ( $inv['discount_amount'] ?? 0 ) );   // it comes off, whatever sign a billing system gives it
 		$cc_fee          = 0.0;
 		$flags           = [];
 
@@ -172,10 +466,19 @@ class ZCC_Calc_Engine {
 		$subtype_gross = [];
 		$subtype_net   = [];
 
+		$sells = [];   // what the priced lines sell, and for how much: a smaller fee or tip that names one of these is no sale that was missed
+		foreach ( $lines as $i => $line ) {
+			if ( (float) ( $line['amount'] ?? 0 ) > 0.005 && empty( $classifications[ $i ]['ledger_kind'] ) ) {
+				foreach ( array_unique( array_merge( [ (string) ( $classifications[ $i ]['item_id'] ?? '' ) ], array_map( 'strval', array_keys( $classifications[ $i ]['parts'] ?? [] ) ) ) ) as $id ) {
+					$sells[ $id ] = ( $sells[ $id ] ?? 0.0 ) + (float) $line['amount'];
+				}
+			}
+		}
 		foreach ( $lines as $i => $line ) {
 			$cls         = $classifications[ $i ] ?? [ 'category' => 'unknown', 'item_id' => '', 'quantity' => 1, 'confidence' => 0 ];
 			$line_amount = (float) ( $line['amount'] ?? 0 );
-			$line_qty    = max( 1, (int) ( $cls['quantity'] ?? $line['qty'] ?? 1 ) );
+			$line_qty    = $cls['quantity'] ?? $line['qty'] ?? 1;   // 2.5 pieces cost two and a half; 0 (an option nobody took) costs nothing
+			$line_qty    = $line_qty > 0 ? $line_qty : ( $line_amount > 0.005 ? 1 : 0 );
 
 			// Ledger kind: money-but-not-a-sale. Booked per its flags, never as product.
 			if ( ! empty( $cls['ledger_kind'] ) ) {
@@ -191,9 +494,15 @@ class ZCC_Calc_Engine {
 					'amount'         => round( $line_amount, 2 ),
 					'cogs'           => 0.0,
 					'cogs_source'    => 'Ledger entry (' . $cls['ledger_kind'] . '): non-product',
+					'how'            => self::how( 'entry', $counts_rev ? __( 'No product: it counts in what was billed, and has no cost.', 'zorderz' ) : __( 'No product and no sale: it does not count.', 'zorderz' ) ),
 					'commissionable' => false,
+					'counts'         => $counts_rev,
 					'category'       => $cls['category'],
 				];
+				$flag = self::names_an_item_flag( $cls, $line_amount, $sells );
+				if ( $flag ) {
+					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount ] + $flag;
+				}
 				continue;
 			}
 
@@ -206,6 +515,7 @@ class ZCC_Calc_Engine {
 					'amount'         => round( $line_amount, 2 ),
 					'cogs'           => 0.0,
 					'cogs_source'    => 'Location line: never carries a cost',
+					'how'            => self::how( 'location', __( 'A place, no product: no cost.', 'zorderz' ) ),
 					'commissionable' => true,
 					'net'            => round( $line_amount, 2 ),
 					'category'       => 'location',
@@ -213,36 +523,72 @@ class ZCC_Calc_Engine {
 					'quantity'       => 1,
 				];
 				if ( abs( $line_amount ) > 0.005 ) {
-					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => 'This location line carries an amount. It counts as billed, with no cost; check whether the amount belongs on a product or service line.', 'severity' => 'warning' ];
+					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'priced_place', 'reason' => 'This location line carries an amount. It counts as billed, with no cost; check whether the amount belongs on a product or service line.', 'severity' => 'warning' ];
 				}
 				continue;
 			}
 
-			// Non-commissionable product line (attribute-flagged).
+			// An item marked not commissionable earns nothing: its price is no part of what the commission is worked out on.
 			if ( ! empty( $cls['non_commissionable'] ) ) {
-				$gross_billed     += $line_amount;
 				$processed_lines[] = [
 					'description'    => $line['description'] ?? '',
 					'amount'         => round( $line_amount, 2 ),
 					'cogs'           => 0.0,
 					'cogs_source'    => 'Non-commissionable',
+					'how'            => self::how( 'not_commissionable', __( 'This item is marked not commissionable: it earns nothing, and it is left out of the sums.', 'zorderz' ) ),
 					'commissionable' => false,
 					'category'       => $cls['category'],
 				];
 				continue;
 			}
 
+			$before = count( $flags );
 			// COGS via the Item Engine cost book (empty catalog ⇒ clean, reported $0).
 			$item_id  = (string) ( $cls['item_id'] ?? '' );
-			$dims     = is_array( $cls['dimensions'] ?? null ) ? $cls['dimensions'] : [];
-			$res      = ZCC_Cost_Book::resolve_cost_detailed( $item_id, $line_qty, $line_amount, $dims );
+			$dims     = is_array( $cls['dimensions'] ?? null ) && $cls['dimensions'] ? $cls['dimensions'] : (array) ZCC_Line_Size::of( $line, $inv );
+			$res      = ZCC_Cost_Book::resolve_cost_detailed( $item_id, $line_qty, $line_amount, $dims, $day );
 			$line_cogs = (float) $res['cost'];
-			$cogs_source = $item_id === '' ? 'No catalog match: $0 COGS' : ( 'COGS: ' . $item_id );
+			$free     = '' === $item_id && ZCC_Reading::costs_nothing( $line );   // the business says so of lines with this name
+			$how      = '' === $item_id
+				? ( empty( $cls['no_goods'] ) ? $free ? self::how( 'work', __( 'Work or a fee, by the name of the line: it has no cost.', 'zorderz' ) ) : self::how( 'none', __( 'This line matches nothing in the catalog, so it has no cost.', 'zorderz' ) )
+					/* translators: %s: an item */
+					: self::how( 'work', sprintf( __( 'No new goods: a part, or work on goods that are there already (%s). So no cost of new ones was taken off.', 'zorderz' ), self::name_of( (string) $cls['worked_on'] ) ) ) )
+				: [ 'kind' => [ 'formula' => 'size', 'percent_of_billed' => 'percent' ][ $res['cost_type'] ] ?? 'each', 'steps' => $res['steps'] ];
+			$cogs_source = $item_id === '' ? ( empty( $cls['no_goods'] ) ? 'No catalog match: $0 COGS' : 'No new goods: $0 COGS' ) : ( 'COGS: ' . $item_id );
+			if ( ! empty( $cls['parts'] ) ) {
+				$sum = ZCC_Cost_Book::resolve_cost_of_parts( $cls['parts'], $day );
+				if ( null !== $sum ) {
+					$res         = [ 'missing' => false ] + $res;
+					$line_cogs   = $sum;
+					$cogs_source = 'COGS: ' . implode( ', ', array_keys( $cls['parts'] ) );
+					$how         = [ 'kind' => 'parts', 'steps' => ZCC_Cost_Book::steps_of_parts( $cls['parts'], $day ) ];
+				} else {
+					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'price_of_several', 'reason' => __( 'This line sells several items for one price, and the cost of one of them goes by its price. The cost used here is for one item only; a person checks it.', 'zorderz' ), 'severity' => 'warning' ];
+				}
+			} elseif ( ! empty( $cls['unclear'] ) && abs( $line_amount ) > 0.005 ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'unclear_number', 'reason' => __( 'How many this line sells can be read two ways, it may not sell them (a deposit, a balance, a delivery, an installation, a repair), or it names something that is not in the catalog as well. It counts no pieces, and its cost here goes by its quantity as billed. Word the line so that it says one thing, or set its quantity.', 'zorderz' ), 'severity' => 'warning' ];
+			}
+
+			// What the line holds on top of its item, each at its own cost.
+			$bare = $line_amount <= 0.005 ? [] : self::without_a_cost( $cls, $item_id, $day );
+			foreach ( $cls['also'] ?? [] as $id => $n ) {
+				$on_top         = ZCC_Cost_Book::resolve_cost_detailed( (string) $id, (float) $n, 0.0, [], $day );
+				$line_cogs      = round( $line_cogs + (float) $on_top['cost'], 2 );
+				$cogs_source   .= ' + ' . $id;
+				$how['steps'][] = self::name_of( (string) $id ) . ': ' . implode( ' ', $on_top['steps'] );
+				if ( $line_amount > 0.005 && ( $on_top['off'] || $on_top['no_size'] || 'percent_of_billed' === $on_top['cost_type'] ) && ! in_array( (string) $id, $bare, true ) ) {
+					/* translators: %s: an item that a line holds on top of what it sells */
+					$flags[] = ( $on_top['off'] ? [] : [ 'ask' => 'no_cost' ] ) + [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => sprintf( __( 'This line holds %s as well, and no cost was taken off for it: its cost is switched off, or goes by a size or a price of its own that the line does not say. So the commission is too high. Give it a cost for each piece under Settings, Commission, Costs.', 'zorderz' ), self::name_of( (string) $id ) ), 'severity' => 'warning' ];
+				}
+			}
+			if ( '' !== (string) ( $cls['look'] ?? '' ) ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'goods', 'look' => $cls['look'], 'n' => $line_qty, 'reason' => ZCC_Goods::look_text( $cls['look'], (array) $cls['look_at'] ), 'severity' => 'warning' ];
+			}
 
 			if ( ! empty( $res['missing'] ) && ! self::is_noise_zero_line( $line_amount, $line['description'] ?? '' ) ) {
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => "Classified to item '{$item_id}', which is not in the catalog; $0 COGS applied, flagged.", 'severity' => 'warning' ];
-			} elseif ( $item_id === '' && ( $cls['confidence'] ?? 0 ) < 0.6 && ! self::is_noise_zero_line( $line_amount, $line['description'] ?? '' ) ) {
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => $cls['notes'] ?? 'Low-confidence classification.' ];
+				$flags[] = ( $line_amount > 0.005 ? [ 'ask' => 'not_in_catalog' ] : [] ) + [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => "Classified to item '{$item_id}', which is not in the catalog; $0 COGS applied, flagged.", 'severity' => 'warning' ];
+			} elseif ( $item_id === '' && ! $free && ( $cls['confidence'] ?? 0 ) < 0.6 && ! self::is_noise_zero_line( $line_amount, $line['description'] ?? '' ) ) {
+				$flags[] = ( $line_amount > 0.005 ? [ 'ask' => 'no_match', 'name' => ZCC_Reading::line_name( $line ) ] : [] ) + [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => $line_amount > 0.005 ? __( 'This line matches nothing in the catalog, so no cost was taken off for it. If it sold goods, add them to the catalog with their cost. If it is work or a fee, say so once: no line with that name waits after that.', 'zorderz' ) : ( $cls['notes'] ?? 'Low-confidence classification.' ) ];
 			}
 
 			// A line billed $0 (or less) gets no catalog cost: a warranty or replacement part the
@@ -254,35 +600,75 @@ class ZCC_Calc_Engine {
 				$it      = zcc_item_get( $item_id );
 				$zero_ok = is_array( $it ) && ! empty( $it['attributes']['cost_on_zero_lines'] ); // an item priced on another line of the job
 			}
-			if ( $line_amount <= 0.005 && $line_cogs > 0.005 && ! $zero_ok ) {
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => sprintf( 'This line names an item but is billed %s, so no cost was applied (the cost book says %s). If the business paid for it, a person decides what to charge.', ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( 0, 0 ) : '$' . number_format( 0, 0 ) ), ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_cogs, 2 ) : '$' . number_format( $line_cogs, 2 ) ) ), 'severity' => 'warning' ];
+			if ( $line_amount < -0.005 && $line_cogs > 0.005 ) {
+				// Money taken off for an item: a piece that came back, or a price lowered. Nobody but a person knows whether
+				// the piece can be sold again, so its cost stays where the sale put it, and the line is listed.
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'taken_back', 'reason' => sprintf(
+					/* translators: 1: an amount below zero, 2: a cost */
+					__( 'This line takes %1$s off for an item. What was billed is lower by that; the item\'s cost (the cost book says %2$s) was not taken off. If a piece came back and can be sold again, a person decides.', 'zorderz' ),
+					self::money_text( -$line_amount ),
+					self::money_text( $line_cogs )
+				), 'severity' => 'warning' ];
+				$cogs_source .= '; not taken off: money given back (flagged for review)';
+				$how['steps'][] = __( 'Not taken off: the line gives money back.', 'zorderz' );
+				$line_cogs    = 0.0;
+			} elseif ( $line_amount <= 0.005 && $line_cogs > 0.005 && ! $zero_ok ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'free_item', 'reason' => sprintf( 'This line names an item but is billed %s, so no cost was applied (the cost book says %s). If the business paid for it, a person decides what to charge.', ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( 0, 0 ) : '$' . number_format( 0, 0 ) ), ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_cogs, 2 ) : '$' . number_format( $line_cogs, 2 ) ) ), 'severity' => 'warning' ];
 				$cogs_source .= '; not applied: the line is billed $0 (flagged for review)';
+				$how['steps'][] = __( 'Not counted: nothing was billed for this line.', 'zorderz' );
 				$line_cogs    = 0.0;
 			}
 
 			// The material cost rules (price book cost for a family, purchase tax), only for
 			// invoices on or after the business's start date.
 			$material = [];
-			if ( class_exists( 'ZCC_Material_Cost' ) && $line_amount > 0.005 ) {
-				$mc = ZCC_Material_Cost::adjust_line( $inv, $line, $cls, (float) $line_cogs, (int) $line_qty );
+			$by_book  = false;   // the price book says what the line is, so that the catalog does not know it is no question
+			if ( class_exists( 'ZCC_Material_Cost' ) && $line_amount > 0.005 && empty( $cls['parts'] ) ) {   // the price book knows one item a line
+				$mc = ZCC_Material_Cost::adjust_line( $inv, $line, $cls, (float) $line_cogs, (float) $line_qty );
 				if ( ! empty( $mc['flag'] ) ) {
-					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => (string) $mc['flag'], 'severity' => 'warning' ];
+					$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'price_book', 'reason' => (string) $mc['flag'], 'severity' => 'warning' ];
+				}
+				$by_book = ! empty( $mc['known'] );
+				if ( $by_book ) {
+					foreach ( $flags as $k => $f ) {
+						if ( 'no_match' === ( $f['ask'] ?? '' ) && $k >= $before ) {
+							unset( $flags[ $k ]['ask'] );
+						}
+					}
 				}
 				if ( ! empty( $mc['applied'] ) ) {
 					$line_cogs    = (float) $mc['cogs'];
 					$cogs_source .= (string) $mc['source'];
 					$material     = (array) $mc['material'];
+					$how          = [ 'kind' => isset( $material['dealer'] ) ? 'price_book' : $how['kind'], 'steps' => isset( $material['dealer'] ) ? (array) $mc['steps'] : array_merge( $how['steps'], (array) $mc['steps'] ) ];
 				}
+			}
+			if ( ! empty( $res['off'] ) && $line_amount > 0.005 && $line_cogs <= 0.005 ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => __( 'The cost of this item is switched off, so no cost was taken off. Switch it on, or change it, under Settings, Commission, Costs.', 'zorderz' ), 'severity' => 'warning' ];
+			} elseif ( ! empty( $res['no_size'] ) && $line_amount > 0.005 && $line_cogs <= 0.005 ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'no_size', 'reason' => __( 'The cost of this item goes by its size, and the line says no size, so no cost was taken off and the commission is too high. Write the size on the invoice line, or give the item a usual size under Settings, Commission, Costs.', 'zorderz' ), 'severity' => 'warning' ];
+			} elseif ( ! empty( $res['assumed'] ) && $line_amount > 0.005 ) {
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => __( 'The cost of this item goes by its size, and the line says no size. The usual size of the item was used.', 'zorderz' ), 'severity' => 'info' ];
+			}
+
+			// Goods without a cost earn commission on their whole price. No cost is guessed: a person hears of it.
+			if ( $bare && ! $by_book && empty( $material['dealer'] ) ) {
+				/* translators: %s: names of items */
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'no_cost', 'reason' => sprintf( __( 'No cost is known for %s, so none was taken off, and the commission is too high. Give it a cost under Settings, Commission, Costs, or name on the line which one it was.', 'zorderz' ), implode( ', ', array_map( [ __CLASS__, 'name_of' ], $bare ) ) ), 'severity' => 'warning' ];
 			}
 
 			// COGS sanity cap: cost > revenue is always a wrong match — cap + flag.
 			$cap = ZCC_Cost_Book::apply_sanity_cap( $line_cogs, $line_amount );
 			if ( $cap['capped'] ) {
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'reason' => sprintf( 'COGS (%s) exceeded the line price (%s), capped; verify the item.', ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_cogs, 2 ) : '$' . number_format( $line_cogs, 2 ) ), ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_amount, 2 ) : '$' . number_format( $line_amount, 2 ) ) ), 'severity' => 'warning' ];
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => $line['description'] ?? '', 'amount' => $line_amount, 'ask' => 'cost_above_price', 'reason' => sprintf( 'COGS (%s) exceeded the line price (%s), capped; verify the item.', ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_cogs, 2 ) : '$' . number_format( $line_cogs, 2 ) ), ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $line_amount, 2 ) : '$' . number_format( $line_amount, 2 ) ) ), 'severity' => 'warning' ];
 				$line_cogs   = $cap['cost'];
 				$cogs_source .= ', capped at line price';
+				$how['steps'][] = __( 'More than the line was billed for, so only its price is taken off.', 'zorderz' );
 			}
 
+			for ( $k = $before, $n = count( $flags ); $k < $n; $k++ ) {   // a decision on a line is one on so many of it
+				$flags[ $k ] += isset( $flags[ $k ]['ask'] ) ? [ 'n' => $line_qty ] : [];
+			}
 			$gross_billed += $line_amount;
 			$total_cogs   += $line_cogs;
 
@@ -297,6 +683,7 @@ class ZCC_Calc_Engine {
 				'amount'         => round( $line_amount, 2 ),
 				'cogs'           => round( $line_cogs, 2 ),
 				'cogs_source'    => $cogs_source,
+				'how'            => $how,
 				'commissionable' => true,
 				'net'            => round( $line_amount - $line_cogs, 2 ),
 				'category'       => $cls['category'],
@@ -304,7 +691,8 @@ class ZCC_Calc_Engine {
 				'item_id'        => $item_id,
 				'quantity'       => $line_qty,
 				'material'       => $material,
-			];
+			] + ( empty( $cls['parts'] ) ? [] : [ 'parts' => $cls['parts'] ] ) + ( empty( $cls['also'] ) ? [] : [ 'also' => $cls['also'] ] )
+				+ ( 'formula' === $res['cost_type'] && $dims ? [ 'size' => [ (float) ( $dims['w'] ?? $dims['width_in'] ?? 0 ), (float) ( $dims['h'] ?? $dims['height_in'] ?? 0 ) ] ] : [] );
 		}
 
 		// Invoice-level totals.
@@ -316,55 +704,159 @@ class ZCC_Calc_Engine {
 		$sp_codes  = self::filter_resolvable_codes( $sp_codes );
 		$is_shared = class_exists( 'ZCC_Split' ) && ZCC_Split::is_shared( $sp_codes );
 
-		$split_meta     = null;
-		$net_attributed = $net_commissionable;
+		// What this person's plan earns on: what is left after costs, or what was billed.
+		$by_billed  = 'billed' === ( $plan['base'] ?? 'net' );
+		$earns_on   = $by_billed ? $net_billed : $net_commissionable;
+		$split_meta = null;
+		$attributed = $earns_on;   // this person's part of it
+		$by_tiers   = 'tiered' === ( $plan['structure'] ?? '' ) && ! empty( $plan['configured'] );
+		$commission = 0.0;
+
+		// The part of the invoice this row is about: what $sum is up to one share of it, less what it is up to the other.
+		$part = static function ( float $sum ) use ( $from, $upto ): float {
+			return round( round( $sum * $upto, 2 ) - round( $sum * $from, 2 ), 2 );
+		};
 
 		if ( $is_shared ) {
-			$split      = ZCC_Split::resolve( $net_commissionable, $sp_codes, $target_party_id );
+			$split      = ZCC_Split::resolve( $net_commissionable, $sp_codes, $target_party_id, $net_billed );
 			$split_meta = $split;
+			$by_tiers   = $by_tiers && ! empty( $split['target']['by_tiers'] );
 			if ( $split['target'] !== null ) {
-				$commission     = $split['target']['commission_amount'];
-				$net_attributed = round( $net_commissionable * (float) $split['target']['share_fraction'], 2 );
+				$commission = (float) $split['target']['commission_amount'];   // tiers: worked out below, the month knows them
+				$attributed = $by_tiers ? (float) $split['target']['base_amount'] : round( $earns_on * (float) $split['target']['share_fraction'], 2 );
 			} else {
-				// Named on the code but no resolvable share — pay $0 and flag.
-				$commission     = 0.0;
-				$net_attributed = 0.0;
+				// Named on the code but no resolvable share: pay $0 and flag.
+				$attributed = 0.0;
 			}
 			foreach ( (array) ( $split['warnings'] ?? [] ) as $w ) {
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => 'Split', 'amount' => $net_commissionable, 'reason' => $w ];
+				$flags[] = ( in_array( $w, (array) ( $split['in_doubt'] ?? [] ), true ) ? [ 'ask' => 'shares' ] : [] ) + [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => __( 'Shared sale', 'zorderz' ), 'amount' => $net_commissionable, 'reason' => $w ];
 			}
-		} else {
-			$commission = self::apply_commission_structure( $net_commissionable, $plan, $running_total );
+		} elseif ( ! $by_tiers ) {
+			$commission = self::apply_commission_structure( $earns_on, $plan, $running_total );
 		}
 
+		// Tiers run through the month by what counts in it, so the part comes first, and the tiers after it. Everything else is
+		// worked out for the whole invoice, and the part is taken of the result.
+		$net_attributed = $part( $attributed );
+		if ( $by_tiers ) {
+			$commission = self::apply_tiered( $net_attributed, $plan, $running_total );
+			if ( $split_meta ) {
+				$split_meta = self::with_target_amount( $split_meta, $commission );
+			}
+		}
+		$portion = $by_tiers ? $upto - $from : 1.0;
+
 		// Product-scoped minimum-commission floor (configurable "product minimum").
-		$floor_meta = self::apply_product_minimums( $commission, $plan, $is_shared, $net_commissionable, $net_attributed, $subtype_gross, $subtype_net, $flags, $inv );
+		$floor_meta = self::apply_product_minimums( $commission, $plan, $is_shared, $earns_on, $subtype_gross, $by_billed ? $subtype_gross : $subtype_net, $flags, $inv, $portion );
 		if ( $floor_meta !== null ) {
 			$commission = $floor_meta['new_commission'];
 		}
 
-		return [
+		$out = [
 			'invoice_number'    => $inv['invoice_number'] ?? '',
 			'invoice_id'        => (int) ( $inv['invoice_id'] ?? 0 ),
 			'customer_name'     => $inv['customer_name'] ?? '',
+			'location'          => (string) ( $inv['location'] ?? '' ),
 			'date_completed'    => $inv['date_completed'] ?? '',
 			'date_paid'         => $inv['date_paid'] ?? '',
 			'payment_status'    => self::resolve_pay_status( $inv ),
+			'outstanding'       => (float) ( $inv['outstanding'] ?? 0 ),
 			'lines'             => $processed_lines,
-			'gross_billed'      => round( $gross_billed, 2 ),
-			'total_cogs'        => round( $total_cogs, 2 ),
-			'discount_amount'   => round( $discount_amount, 2 ),
-			'cc_fee'            => round( $cc_fee, 2 ),
-			'net_billed'        => $net_billed,
-			'net_commissionable'=> $net_commissionable,
-			'net_attributed'    => round( $net_attributed, 2 ),
-			'commission_amount' => round( $commission, 2 ),
+			'gross_billed'      => $part( $gross_billed ),
+			'total_cogs'        => $part( $total_cogs ),
+			'discount_amount'   => $part( $discount_amount ),
+			'cc_fee'            => $part( $cc_fee ),
+			'net_billed'        => $part( $net_billed ),
+			'net_commissionable'=> $part( $net_commissionable ),
+			'net_attributed'    => $net_attributed,
+			'commission_amount' => $by_tiers ? round( $commission, 2 ) : $part( $commission ),
+			'share_from'        => $from,
+			'share_to'          => $upto,
 			'is_shared'         => $is_shared,
 			'salesperson_codes' => ZCC_Split::normalize_codes( $sp_codes ),
 			'split'             => $split_meta,
 			'product_minimum'   => $floor_meta,
 			'flags'             => $flags,
 		];
+		if ( $from > 0 || $upto < 1 ) {
+			$out['full'] = [
+				'gross_billed'       => round( $gross_billed, 2 ),
+				'total_cogs'         => round( $total_cogs, 2 ),
+				'net_billed'         => $net_billed,
+				'net_commissionable' => $net_commissionable,
+				'commission_amount'  => $by_tiers ? null : round( $commission, 2 ),   // tiers: known when the rest is in
+			];
+		}
+		return $out;
+	}
+
+	/** How a line's cost came about: the kind, and the steps in sentences (for people who may see costs). */
+	private static function how( string $kind, string $sentence ): array {
+		return [ 'kind' => $kind, 'steps' => [ $sentence ] ];
+	}
+
+	/** A shared sale with the amount of the person it is asked for, once the tiers have given it. */
+	private static function with_target_amount( array $split, float $amount ): array {
+		$split['target']['commission_amount'] = round( $amount, 2 );
+		foreach ( $split['shares'] as $i => $share ) {
+			if ( $share['code'] === $split['target']['code'] ) {
+				$split['shares'][ $i ]['commission_amount'] = round( $amount, 2 );
+			}
+		}
+		return $split;
+	}
+
+	/**
+	 * What to say of a line booked as a fee, a tip, a refund … that names something in the catalog; null for a plain one.
+	 * Such a line counts no piece and carries no cost, so a sale read as one would pay nobody, and nobody would know. So it
+	 * is asked about, unless it is as small beside what else sells that item as a fee or a tip is (A_FEE).
+	 */
+	private static function names_an_item_flag( array $cls, float $amount, array $sells ): ?array {
+		$id = (string) ( $cls['names_item'] ?? '' );
+		if ( '' === $id || abs( $amount ) <= 0.005 ) {
+			return null;
+		}
+		$item = zcc_item_get( $id );
+		$name = is_array( $item ) ? (string) ( $item['display_name'] ?? $item['name'] ?? $id ) : $id;
+		$kind = rtrim( str_replace( '(non-product).', '', (string) ( $cls['notes'] ?? '' ) ) );
+		if ( $amount < 0 && 'refund' === $cls['ledger_kind'] ) {
+			return [
+				'ask'      => 'refunded',
+				/* translators: 1: a catalog item, 2: what the line was read as */
+				'reason'   => sprintf( __( 'This line names "%1$s" and gives money back, so it was read as: %2$s. That takes nothing off the commission. If the customer got the sale back, nothing should be paid on it, or less.', 'zorderz' ), $name, $kind ),
+				'severity' => 'warning',
+			];
+		}
+		if ( $amount < 0 ) {
+			return [
+				/* translators: 1: a catalog item, 2: what the line was read as */
+				'reason'   => sprintf( __( 'This line names "%1$s" and takes money off, so it was read as: %2$s. If a piece came back, check that it was taken off the count.', 'zorderz' ), $name, $kind ),
+				'severity' => 'info',
+			];
+		}
+		return ( $amount <= self::A_FEE * ( $sells[ $id ] ?? 0.0 ) ? [ 'severity' => 'info' ] : [ 'ask' => 'read_as_money', 'severity' => 'warning' ] ) + [
+			/* translators: 1: a catalog item, 2: what the line was read as */
+			'reason'   => sprintf( __( 'This line names "%1$s" but was read as: %2$s. It counts as no sale: no commission, no pay per piece. If it is a sale, word the line without that term.', 'zorderz' ), $name, $kind ),
+		];
+	}
+
+	/** The goods of a line that the cost book has no cost for. Not an item that is work, and none while the book is empty. */
+	private static function without_a_cost( array $cls, string $item_id, string $day ): array {
+		if ( ! ZCC_Cost_Book::entries() ) {
+			return [];
+		}
+		return array_values( array_filter( array_map( 'strval', array_merge( ! empty( $cls['parts'] ) ? array_keys( $cls['parts'] ) : [ $item_id ], array_keys( $cls['also'] ?? [] ) ) ), static function ( $id ) use ( $day ) {
+			$item = '' !== $id ? zcc_item_get( $id ) : null;
+			return is_array( $item ) && 'service' !== ( $item['type'] ?? '' ) && '' === ZCC_Cost_Book::kind_of( ZCC_Cost_Book::cost_attrs( $id, $item, $day ) );
+		} ) );
+	}
+
+	private static function name_of( string $id ): string {
+		return (string) ( zcc_item_get( $id )['display_name'] ?? $id );
+	}
+
+	private static function money_text( float $n ): string {
+		return class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $n, 2 ) : '$' . number_format( $n, 2 );
 	}
 
 	/** Apply the plan's commission structure to a solo invoice's net. */
@@ -418,14 +910,17 @@ class ZCC_Calc_Engine {
 	}
 
 	/**
-	 * Product-scoped minimum-commission floor. Applies the configurable "product minimum":
-	 * for each configured rule whose qualifying subtype hit its min job gross, if
+	 * The business's product minimums (ZDZ_Compensation::product_minimums(); none until
+	 * it sets one): for each rule whose qualifying subtype hit its min job gross, if
 	 * the party is covered and on a percentage structure, the subtype's share of
-	 * commission is floored at the rule's minimum. Ships with NO rules ⇒ no-op.
+	 * commission is floored at the rule's minimum.
 	 *
+	 * @param float $earns_on     What the whole invoice earns on, by the plan.
+	 * @param array $subtype_base Each subtype's part of it.
+	 * @param float $portion      The part of the invoice $commission is for (tiers and a part-paid invoice); the minimum goes by it.
 	 * @return array|null meta when a floor fired, else null.
 	 */
-	private static function apply_product_minimums( float $commission, array $plan, bool $is_shared, float $net_commissionable, float $net_attributed, array $subtype_gross, array $subtype_net, array &$flags, array $inv ): ?array {
+	private static function apply_product_minimums( float $commission, array $plan, bool $is_shared, float $earns_on, array $subtype_gross, array $subtype_base, array &$flags, array $inv, float $portion = 1.0 ): ?array {
 		if ( empty( $plan['configured'] ) || empty( $plan['minimum_party'] ) ) {
 			return null;
 		}
@@ -448,24 +943,25 @@ class ZCC_Calc_Engine {
 			if ( (float) $subtype_gross[ $sub ] < (float) $rule['min_job_gross'] ) {
 				continue;
 			}
-			$basis_net = $is_shared ? max( 0.0001, $net_attributed ) : max( 0.0001, $net_commissionable );
-			$sub_net   = (float) ( $subtype_net[ $sub ] ?? 0 );
-			$fraction  = $is_shared
-				? min( 1.0, $net_commissionable > 0 ? ( $sub_net / $net_commissionable ) : 0.0 )
-				: min( 1.0, $sub_net / $basis_net );
+			$sub_base = (float) ( $subtype_base[ $sub ] ?? 0 );
+			$fraction = $is_shared && $earns_on <= 0 ? 0.0 : min( 1.0, $sub_base / max( 0.0001, $earns_on ) );
 			$sub_comm     = round( $commission * $fraction, 2 );
 			$other_comm   = round( $commission - $sub_comm, 2 );
-			$min_comm     = (float) $rule['min_commission'];
+			$min_comm     = round( (float) $rule['min_commission'] * $portion, 2 );
 			if ( $sub_comm < $min_comm ) {
 				$new = round( $other_comm + $min_comm, 2 );
-				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => 'Product minimum applied', 'amount' => $subtype_gross[ $sub ], 'reason' => sprintf( 'Commission on subtype "%s" raised to the %s minimum (job ≥ %s).', $sub, ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( $min_comm, 2 ) : '$' . number_format( $min_comm, 2 ) ), ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() . ZDZ_Business_Profile::number( (float) $rule['min_job_gross'], 2 ) : '$' . number_format( (float) $rule['min_job_gross'], 2 ) ) ), 'severity' => 'info' ];
+				/* translators: 1: a kind of product, 2: an amount, 3: an amount */
+				$flags[] = [ 'invoice' => $inv['invoice_number'] ?? '', 'description' => __( 'Least amount', 'zorderz' ), 'amount' => $subtype_gross[ $sub ], 'reason' => sprintf( __( 'The commission on "%1$s" was raised to the least amount of %2$s (jobs from %3$s).', 'zorderz' ), ZCC_Classifier::kind_name( $sub ), self::money_text( $min_comm ), self::money_text( (float) $rule['min_job_gross'] ) ), 'severity' => 'info' ];
 				return [ 'applied' => true, 'rule' => $rule['id'], 'subtype' => $sub, 'computed' => $sub_comm, 'floored_to' => $min_comm, 'new_commission' => $new ];
 			}
 		}
 		return null;
 	}
 
-	/** Keep only codes that resolve to a plan (when at least one does) and are not reserved place/source tokens. */
+	/**
+	 * Keep only codes that resolve to a plan (when at least one does) and are not reserved place/source tokens. Two codes of
+	 * one person are one: nobody shares a sale with themselves.
+	 */
 	private static function filter_resolvable_codes( array $codes ): array {
 		if ( count( $codes ) < 2 || ! class_exists( 'ZDZ_Compensation' ) ) {
 			return $codes;
@@ -473,18 +969,20 @@ class ZCC_Calc_Engine {
 		$reserved = array_map( 'strtoupper', (array) ( ZDZ_Compensation::attribution()['reserved_tokens'] ?? [] ) );
 		$resolvable = [];
 		foreach ( $codes as $c ) {
-			$cu = strtoupper( trim( (string) $c ) );
+			$cu = ZDZ_Compensation::code_key( $c );
 			if ( in_array( $cu, $reserved, true ) ) {
 				continue;
 			}
-			if ( ZDZ_Compensation::plan_by_code( $cu ) !== null ) {
-				$resolvable[] = $cu;
+			$plan = ZDZ_Compensation::plan_by_code( $cu );
+			if ( $plan !== null ) {
+				$resolvable[ (int) ( $plan['party_id'] ?? 0 ) ?: $cu ] = $resolvable[ (int) ( $plan['party_id'] ?? 0 ) ?: $cu ] ?? $cu;
 			}
 		}
-		return ! empty( $resolvable ) ? $resolvable : $codes;
+		return ! empty( $resolvable ) ? array_values( $resolvable ) : $codes;
 	}
 
-	private static function build_summary( array $invoices, array $plan ): array {
+	/** The sums of a list of worked out invoices, for one month (ZCC_Statement asks for several months at once). */
+	public static function build_summary( array $invoices, array $plan ): array {
 		$gross = 0.0; $cogs = 0.0; $net = 0.0; $commission = 0.0; $cc = 0.0; $disc = 0.0;
 		foreach ( $invoices as $inv ) {
 			$gross      += (float) ( $inv['gross_billed'] ?? 0 );
@@ -502,32 +1000,11 @@ class ZCC_Calc_Engine {
 			'total_cc_fees'      => round( $cc, 2 ),
 			'total_discounts'    => round( $disc, 2 ),
 			'net_commissionable' => round( $net, 2 ),
-			'commission_rate'    => self::rate_label( $plan ),
+			'commission_rate'    => empty( $plan['configured'] ) ? 'unconfigured' : ZDZ_Compensation::plan_rates( $plan ),
 			'total_commission'   => round( $commission, 2 ),
 			'base_pay'           => round( $base, 2 ),
 			'total_pay'          => round( $base + $commission, 2 ),
 		];
-	}
-
-	private static function rate_label( array $plan ): string {
-		if ( empty( $plan['configured'] ) ) {
-			return 'unconfigured';
-		}
-		switch ( (string) ( $plan['structure'] ?? '' ) ) {
-			case 'flat_rate':
-			case 'formula':
-				return rtrim( rtrim( number_format( (float) ( $plan['rate_percent'] ?? 0 ), 2 ), '0' ), '.' ) . '%';
-			case 'tiered':
-				return 'Tiered';
-			case 'per_job_bonus':
-				return ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (float) ( $plan['bonus_per_job'] ?? 0 ), 2 ) : number_format( (float) ( $plan['bonus_per_job'] ?? 0 ), 2 ) ) . '/job';
-			case 'salary_only':
-				return 'Salary only';
-			case 'piece_rate':
-				return 'Piece rate';
-			default:
-				return (string) ( $plan['structure'] ?? '' );
-		}
 	}
 
 	public static function is_payable_status( array $inv ): bool {
@@ -536,9 +1013,10 @@ class ZCC_Calc_Engine {
 		return in_array( $s, (array) $gate['statuses'], true );
 	}
 
-	private static function resolve_pay_status( array $inv ): string {
+	/** "paid", "partial", or another word of the billing system; '' when nobody can say. */
+	public static function resolve_pay_status( array $inv ): string {
 		foreach ( [ $inv['v3_status'] ?? '', $inv['status'] ?? '' ] as $cand ) {
-			$c = strtolower( trim( (string) $cand ) );
+			$c = ZCC_FreshBooks::pay_word( (string) $cand );
 			if ( $c !== '' && ! ctype_digit( $c ) ) {
 				return $c;
 			}
@@ -555,179 +1033,11 @@ class ZCC_Calc_Engine {
 		return '';
 	}
 
-	/** A $0 non-product line (location marker, "tax & install incl.", receipt link) is expected, not review noise. */
+	/** A line at no price that only says something ("tax included", "see notes", a link) is nothing to look at. */
 	private static function is_noise_zero_line( float $amount, string $description ): bool {
 		if ( abs( $amount ) > 0.005 ) {
 			return false;
 		}
-		$d = strtolower( $description );
-		foreach ( [ 'tax and install', 'tax & install', 'install incl', 'installation included', 'location', 'see notes', 'no charge', 'n/c', 'included', 'incl.', 'receipt', 'link' ] as $needle ) {
-			if ( strpos( $d, $needle ) !== false ) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/* ==================================================================
-	 * COVERAGE TELEMETRY  (observability — NEVER a pay path)
-	 *
-	 * The two methods below are ADDITIVE and PURE. Nothing above this line
-	 * calls them, so the deterministic money engine (calculate / process_invoice
-	 * / apply_commission_structure / apply_tiered / apply_product_minimums) is
-	 * byte-for-byte unchanged and every ledger dollar is identical. build_coverage
-	 * is a leaf read-only counter the caller runs AFTER the money is computed; it
-	 * cannot change a payout. GUARD RAIL: it may read only COUNTS and one
-	 * unassigned-revenue total — it must NEVER read a rate, tier, piece rate,
-	 * minimum, or COGS (those are the most sensitive data in the platform).
-	 * ================================================================== */
-
-	/**
-	 * Coverage telemetry — a PURE, read-only snapshot of attribution completeness.
-	 *
-	 * Same $ctx in ⇒ same array out; no I/O, no globals, no side effects. It reads
-	 * only: the PRESENCE of attribution codes (attributed vs not), one coverage
-	 * revenue figure per row (summed ONLY into the unassigned bucket), the two
-	 * dates (for the lookback gauge), an optional bare-initials shadow candidate,
-	 * and an optional unknown-line count. It never reads a rate or a cost, and it
-	 * resolves no code to a person, so it cannot surface an individual's pay.
-	 *
-	 * $ctx = [
-	 *   'invoices'      => array<int, array{ codes?:string[], revenue?:float,
-	 *                        attributed_party?:int, date_completed?:string,
-	 *                        date_paid?:string, unknown_lines?:int,
-	 *                        shadow_candidate?:string }>,
-	 *   'lookback_days' => int,     // caller applies apply_filters('zcc_payment_lookback_days',75)
-	 *   'as_of'         => string,  // 'YYYY-MM-DD' reference date for the gap gauge
-	 *   'target_party'  => int,     // optional rep this run is "for" (0 = aggregate)
-	 * ]
-	 *
-	 * @return array{ fetched:int, attributed:int, unattributed:int,
-	 *   unattributed_rev:float, other_reps:int, shadow_ready:int,
-	 *   unknown_lines:int, lookback_days:int, gap_near_floor:int,
-	 *   gap_over_floor:int, max_gap_days:int }
-	 */
-	public static function build_coverage( array $ctx ): array {
-		$rows     = isset( $ctx['invoices'] ) && is_array( $ctx['invoices'] ) ? $ctx['invoices'] : [];
-		$lookback = max( 0, (int) ( $ctx['lookback_days'] ?? 0 ) );
-		$as_of    = isset( $ctx['as_of'] ) ? self::coverage_day( (string) $ctx['as_of'] ) : null;
-		$target   = (int) ( $ctx['target_party'] ?? 0 );
-		$near_lo  = (int) floor( $lookback * 0.8 );
-
-		$fetched = 0; $attributed = 0; $unattributed = 0; $unassigned_rev = 0.0;
-		$other_reps = 0; $shadow_ready = 0; $unknown = 0;
-		$near = 0; $over = 0; $max_gap = 0;
-
-		foreach ( $rows as $row ) {
-			if ( ! is_array( $row ) ) {
-				continue;
-			}
-			$fetched++;
-
-			// COUNTS ONLY: the presence of a resolvable rep code ⇒ attributed. We
-			// read that a code exists, never a rate it might map to.
-			$codes    = isset( $row['codes'] ) && is_array( $row['codes'] ) ? array_filter( array_map( 'strval', $row['codes'] ), 'strlen' ) : [];
-			$has_code = ! empty( $codes );
-
-			if ( $has_code ) {
-				$attributed++;
-				$party = (int) ( $row['attributed_party'] ?? 0 );
-				if ( $target > 0 && $party > 0 && $party !== $target ) {
-					$other_reps++;
-				}
-			} else {
-				$unattributed++;
-				// The ONE revenue figure this surface reports: company-wide revenue
-				// with no rep code. A coverage number, not comp/COGS. Admin-only.
-				$unassigned_rev += (float) ( $row['revenue'] ?? 0 );
-				// A bare-initials shadow candidate on an otherwise-unattributed
-				// invoice is "shadow_ready": Tier-2 WOULD attribute it if it went live.
-				if ( trim( (string) ( $row['shadow_candidate'] ?? '' ) ) !== '' ) {
-					$shadow_ready++;
-				}
-			}
-
-			$unknown += max( 0, (int) ( $row['unknown_lines'] ?? 0 ) );
-
-			// Lookback gauge: how far past issue did payment land? An invoice paid
-			// more than `lookback` days after issue is one the payment-basis
-			// over-fetch can miss entirely — the one place an invoice vanishes.
-			$gap = self::coverage_gap_days( $row, $as_of );
-			if ( $gap !== null ) {
-				if ( $gap > $max_gap ) {
-					$max_gap = $gap;
-				}
-				if ( $lookback > 0 && $gap > $lookback ) {
-					$over++;
-				} elseif ( $lookback > 0 && $gap >= $near_lo ) {
-					$near++;
-				}
-			}
-		}
-
-		return [
-			'fetched'          => $fetched,
-			'attributed'       => $attributed,
-			'unattributed'     => $unattributed,
-			'unattributed_rev' => round( $unassigned_rev, 2 ),
-			'other_reps'       => $other_reps,
-			'shadow_ready'     => $shadow_ready,
-			'unknown_lines'    => $unknown,
-			'lookback_days'    => $lookback,
-			'gap_near_floor'   => $near,
-			'gap_over_floor'   => $over,
-			'max_gap_days'     => $max_gap,
-		];
-	}
-
-	/**
-	 * Format a coverage snapshot as one debug line: `[ZCC coverage] ...`. PURE —
-	 * returns the string; the caller decides whether to log it (WP_DEBUG only,
-	 * never a customer/kiosk/AI surface). Counts + the single unassigned-revenue
-	 * total; NO per-person figure and NO rate.
-	 */
-	public static function coverage_log_line( array $c ): string {
-		return sprintf(
-			'[ZCC coverage] fetched=%d attributed=%d unattributed=%d unassigned_rev=%.2f other_reps=%d shadow_ready=%d unknown_lines=%d lookback=%dd near_floor=%d over_floor=%d max_gap=%dd',
-			(int) ( $c['fetched'] ?? 0 ),
-			(int) ( $c['attributed'] ?? 0 ),
-			(int) ( $c['unattributed'] ?? 0 ),
-			(float) ( $c['unattributed_rev'] ?? 0 ),
-			(int) ( $c['other_reps'] ?? 0 ),
-			(int) ( $c['shadow_ready'] ?? 0 ),
-			(int) ( $c['unknown_lines'] ?? 0 ),
-			(int) ( $c['lookback_days'] ?? 0 ),
-			(int) ( $c['gap_near_floor'] ?? 0 ),
-			(int) ( $c['gap_over_floor'] ?? 0 ),
-			(int) ( $c['max_gap_days'] ?? 0 )
-		);
-	}
-
-	/** Parse a leading 'YYYY-MM-DD' to a whole day number (UTC epoch days), or null. PURE + timezone-independent. */
-	private static function coverage_day( string $date ): ?int {
-		$date = trim( $date );
-		if ( $date === '' ) {
-			return null;
-		}
-		if ( preg_match( '/^(\d{4})-(\d{2})-(\d{2})/', $date, $m ) ) {
-			$ts = gmmktime( 0, 0, 0, (int) $m[2], (int) $m[3], (int) $m[1] );
-			return $ts === false ? null : (int) floor( $ts / 86400 );
-		}
-		return null;
-	}
-
-	/** Payment lag in whole days for one coverage row (paid − issue; falls back to as_of when unpaid). PURE. */
-	private static function coverage_gap_days( array $row, ?int $as_of ): ?int {
-		$issue = self::coverage_day( (string) ( $row['date_completed'] ?? '' ) );
-		if ( $issue === null ) {
-			return null;
-		}
-		$paid = self::coverage_day( (string) ( $row['date_paid'] ?? '' ) );
-		$end  = $paid !== null ? $paid : $as_of;
-		if ( $end === null ) {
-			return null;
-		}
-		$gap = $end - $issue;
-		return $gap > 0 ? $gap : 0;
+		return ZCC_Reading::is_quiet( $description );
 	}
 }

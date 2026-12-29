@@ -18,6 +18,7 @@ use PHPUnit\Framework\TestCase;
 require_once __DIR__ . '/notify-media-stubs.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-quiet-hours.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-alert-router.php';
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-alert-grants-setting.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-push-setup.php';
 
 final class NotifyAlertsPushTest extends TestCase {
@@ -115,7 +116,9 @@ final class NotifyAlertsPushTest extends TestCase {
 	}
 
 	public function test_category_grants_come_from_configuration_and_are_cleaned(): void {
-		$this->assertSame( array(), ZDZ_Alert_Router::role_category_grants(), 'Core grants nothing' );
+		$this->assertSame( ZDZ_Alert_Router::START_GRANTS, ZDZ_Alert_Router::role_category_grants(), 'nobody chose: work given to this very person, nothing else' );
+		$GLOBALS['zdz_test_options']['zdz_alert_role_category_grants'] = array();
+		$this->assertSame( array(), ZDZ_Alert_Router::role_category_grants(), 'nothing at all is a choice too' );
 		$GLOBALS['zdz_test_options']['zdz_alert_role_category_grants'] = array(
 			'zdz_tech'    => array( 'jobs' => array( 'in_app', 'push', 'fax' ) ),
 			'zdz_general' => array( 'jobs' => array( 'in_app' ) ),
@@ -141,6 +144,47 @@ final class NotifyAlertsPushTest extends TestCase {
 		$this->assertSame( array( 'in_app', 'push' ), $r->resolve_channels( 'test_job_assigned', 50, false ), 'before their own choices' );
 		$GLOBALS['zdz_test_user_meta'][50]['zdz_alert_prefs'] = array( 'test_job_assigned' => array( 'email', 'in_app' ) );
 		$this->assertSame( array( 'in_app' ), $r->resolve_channels( 'test_job_assigned', 50 ), 'a choice never widens past the role' );
+	}
+
+	public function test_work_given_to_somebody_reaches_them_until_the_business_says_otherwise(): void {
+		$GLOBALS['zdz_test_user_roles'] = array( 50 => array( 'zdz_tech' ), 51 => array( 'subscriber' ), 53 => array( 'zdz_mfg' ) );
+		$r = ZDZ_Alert_Router::get_instance();
+		$r->register_type( 'test_yours', array( 'label' => 'A job is now yours', 'default_channels' => array( 'in_app', 'push', 'email' ), 'category' => 'jobs', 'given' => true ) );
+		$r->register_type( 'test_note', array( 'label' => 'A note on a photo', 'default_channels' => array( 'in_app', 'push' ), 'category' => 'jobs' ) );
+		foreach ( array( 50, 53 ) as $uid ) {
+			$this->assertSame( array( 'in_app', 'push' ), $r->resolve_channels( 'test_yours', $uid ) );
+			$this->assertSame( array(), $r->resolve_channels( 'test_note', $uid ), 'any other kind waits for the business' );
+		}
+		$this->assertSame( array(), $r->resolve_channels( 'test_yours', 51 ), 'no platform role' );
+		$GLOBALS['zdz_test_options']['zdz_alert_role_category_grants'] = array( 'zdz_mfg' => array( 'jobs' => array( 'in_app' ) ) );
+		$this->assertSame( array(), $r->resolve_channels( 'test_yours', 50 ), 'a stored choice is the whole choice' );
+		$this->assertSame( array( 'in_app' ), $r->resolve_channels( 'test_yours', 53 ) );
+	}
+
+	public function test_the_settings_row_changes_only_what_it_showed(): void {
+		$opt   = ZDZ_Alert_Router::OPT_ROLE_CATEGORY_GRANTS;
+		$kinds = ZDZ_Alert_Grants_Setting::kinds( array(
+			'a' => array( 'label' => 'Lead forwarded', 'category' => 'sales' ),
+			'b' => array( 'label' => 'A job is now yours', 'category' => 'jobs', 'given' => true ),
+			'c' => array( 'label' => 'Ai spend', 'category' => 'system' ),
+			'd' => array( 'label' => 'Crate ready', 'category' => 'crate_room' ),
+		) );
+		$this->assertSame( array( ZDZ_Alert_Router::GIVEN, 'crate_room', 'jobs', 'sales' ), array_keys( $kinds ), 'given work first; notices about the site are not offered' );
+		$this->assertSame( 'Crate room', $kinds['crate_room']['label'] );
+
+		$this->assertNull( ZDZ_Alert_Grants_Setting::sanitize( null ), 'a form without the row: still nothing chosen' );
+		$got = ZDZ_Alert_Grants_Setting::sanitize( array( 'shown' => array( ZDZ_Alert_Router::GIVEN, 'jobs' ), 'on' => array(
+			'zdz_tech'    => array( ZDZ_Alert_Router::GIVEN => array( 'in_app' ), 'jobs' => array( 'push', 'fax' ), 'sales' => array( 'push' ) ),
+			'zdz_general' => array( 'jobs' => array( 'push' ) ),
+			'zdz_sales'   => array( 'jobs' => array( 'email' ) ),
+		) ) );
+		$this->assertSame( array( 'zdz_tech' => array( ZDZ_Alert_Router::GIVEN => array( 'in_app' ), 'jobs' => array( 'push' ) ) ), $got, 'unticked for the shop; a kind, role, or way that was not on the row is not taken' );
+		$this->assertSame( $got, ZDZ_Alert_Grants_Setting::sanitize( $got ), 'cleaned twice is cleaned once' );
+
+		$GLOBALS['zdz_test_options'][ $opt ] = array( 'zdz_sales' => array( 'sales' => array( 'email' ) ), 'zdz_tech' => array( 'crate_room' => array( 'push' ), 'jobs' => array( 'push' ) ) );
+		$got = ZDZ_Alert_Grants_Setting::sanitize( array( 'shown' => array( 'jobs' ) ) );
+		$this->assertSame( array( 'zdz_sales' => array( 'sales' => array( 'email' ) ), 'zdz_tech' => array( 'crate_room' => array( 'push' ) ) ), $got, 'another role, and a kind of an app that is not here, stay' );
+		$this->assertSame( $GLOBALS['zdz_test_options'][ $opt ], ZDZ_Alert_Grants_Setting::sanitize( null ) );
 	}
 
 	public function test_a_preference_change_keeps_known_types_and_channels(): void {

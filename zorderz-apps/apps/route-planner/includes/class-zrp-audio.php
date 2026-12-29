@@ -55,14 +55,14 @@ class ZRP_Audio {
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			drive_id bigint(20) unsigned NOT NULL DEFAULT 0,
-			part int NOT NULL DEFAULT 0,
+			part int(11) NOT NULL DEFAULT 0,
 			kind varchar(6) NOT NULL DEFAULT 'rec',
 			mime varchar(60) NOT NULL DEFAULT '',
 			started_ms bigint(20) NOT NULL DEFAULT 0,
-			offset_ms int NOT NULL DEFAULT 0,
+			offset_ms int(11) NOT NULL DEFAULT 0,
 			bytes bigint(20) NOT NULL DEFAULT 0,
 			got bigint(20) NOT NULL DEFAULT 0,
-			chunks int NOT NULL DEFAULT 0,
+			chunks int(11) NOT NULL DEFAULT 0,
 			file varchar(64) NOT NULL DEFAULT '',
 			status varchar(10) NOT NULL DEFAULT 'uploading',
 			job varchar(24) NOT NULL DEFAULT '',
@@ -73,9 +73,9 @@ class ZRP_Audio {
 			error varchar(160) NOT NULL DEFAULT '',
 			how varchar(8) NOT NULL DEFAULT '',
 			creation_time varchar(40) NOT NULL DEFAULT '',
-			duration_s int NULL,
-			notes_made int NOT NULL DEFAULT 0,
-			tries int NOT NULL DEFAULT 0,
+			duration_s int(11) NULL,
+			notes_made int(11) NOT NULL DEFAULT 0,
+			tries int(11) NOT NULL DEFAULT 0,
 			lock_until datetime NULL,
 			created_at datetime NOT NULL,
 			updated_at datetime NULL,
@@ -720,7 +720,7 @@ class ZRP_Audio {
 				continue;
 			}
 			if ( preg_match( '/^\W*(?:scratch that|delete that|cancel that|strike that|never ?mind|no wait|wait no|ignore that|erase that|disregard that)\b/i', (string) $s['text'] ) ) {
-				// "Scratch that, three pools ...": takes back the note before it, keeps what follows
+				// "Scratch that, three porches ...": takes back the note before it, keeps what follows
 				if ( $notes && (float) $s['t'] - (float) end( $notes )['e'] <= 45 ) {
 					$n = array_pop( $notes );
 					$removed[] = array( 'ids' => $n['ids'], 't' => $n['t'], 'text' => $n['text'], 'why' => 'taken back by the next words' );

@@ -9,18 +9,21 @@
  *   • Client secret  (write-only; never echoed back)
  *   • Default time zone
  *   • Sync on/off
+ *   • whose mailbox is whose (ZSCH_Mailboxes): nobody is synced without a confirmed one
+ * Above it, what an appointment's editor has (ZSCH_Editor): the box "Invite by email".
+ *
  * Plus a "Test connection" button that acquires an app-only token and reports
  * success/failure so setup is verifiable without leaving WordPress.
  *
- * v1.6.0 adds the CONNECTED CALENDARS section: the Google + Microsoft
- * delegated (per-user OAuth) app credentials, the feature flag, the conflict
- * policy, per-provider credential tests, and a status-only roster of who has
- * connected what. Secrets are write-only here too — never echoed back.
+ * The CONNECTED CALENDARS section: the Google + Microsoft
+ * delegated (per-user OAuth) app credentials, the feature flag, the switch for
+ * copies of appointments in people's own calendars, the conflict policy,
+ * per-provider credential tests, and a status-only roster of who has connected
+ * what. Secrets are write-only here too — never echoed back.
  *
  * Only manage_options users reach this page. Secrets are stored isolated
  * (ZSCH_Settings) and never returned to the browser.
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -53,12 +56,59 @@ class ZSCH_Admin {
 		}
 		if ( ! empty( $_POST['zsch_conncal_save'] ) ) {
 			$this->save_conncal_settings();
+			return;
 		}
+		if ( ! empty( $_POST['zsch_editor_save'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- only which form was sent; save_editor_settings() checks who and the nonce before it reads anything
+			$this->save_editor_settings();
+		}
+	}
+
+	/** What the appointment editor has. */
+	private function save_editor_settings() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Only an administrator can do that.', 'zorderz' ) );
+		}
+		check_admin_referer( 'zsch_editor' );
+		update_option( ZSCH_Editor::OPT_INVITES, ! empty( $_POST['zsch_invites'] ) ? 'yes' : 'no' );
+		$look = ZSCH_Past_Visits::clean_words( isset( $_POST['zsch_look_words'] ) ? sanitize_textarea_field( wp_unslash( $_POST['zsch_look_words'] ) ) : '' );
+		if ( ZSCH_Past_Visits::LOOK === $look || ! $look ) {
+			delete_option( ZSCH_Past_Visits::OPT_LOOK ); // the app's own words
+		} else {
+			update_option( ZSCH_Past_Visits::OPT_LOOK, $look, false );
+		}
+		add_settings_error( 'zsch', 'saved_editor', __( 'Appointment settings saved.', 'zorderz' ), 'updated' );
+	}
+
+	private static function editor_panel() {
+		?>
+		<hr style="margin:28px 0">
+		<h2><?php esc_html_e( 'Appointments', 'zorderz' ); ?></h2>
+		<form method="post">
+			<?php wp_nonce_field( 'zsch_editor' ); ?>
+			<table class="form-table" role="presentation">
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Invite by email', 'zorderz' ); ?></th>
+					<td>
+						<label><input name="zsch_invites" type="checkbox" value="1" <?php checked( ZSCH_Editor::invites() ); ?>> <?php esc_html_e( 'Show the box "Invite (emails)" on an appointment', 'zorderz' ); ?></label>
+						<p class="description"><?php esc_html_e( 'For somebody who has no account here, such as a customer or a subcontractor. People with an account are added under People, by name. Off: the box is gone, and whoever was invited before stays invited and is still named.', 'zorderz' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="zsch_look_words"><?php esc_html_e( 'Visits that are not the work', 'zorderz' ); ?></label></th>
+					<td>
+						<textarea name="zsch_look_words" id="zsch_look_words" rows="4" class="large-text"><?php echo esc_textarea( implode( ', ', ZSCH_Past_Visits::look_words() ) ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Words in an appointment\'s title that mean somebody went to look or to sell, apart by commas. When the chat is asked which finished work was never invoiced, it leaves these visits out. Empty: the app\'s own words again.', 'zorderz' ); ?></p>
+					</td>
+				</tr>
+			</table>
+			<p><button type="submit" name="zsch_editor_save" value="1" class="button button-primary"><?php esc_html_e( 'Save appointment settings', 'zorderz' ); ?></button></p>
+		</form>
+		<?php
 	}
 
 	private function save_graph_settings() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( 'Insufficient permissions.' );
+			wp_die( 'Only an administrator can do that.' );
 		}
 		check_admin_referer( 'zsch_settings' );
 
@@ -72,6 +122,14 @@ class ZSCH_Admin {
 			'default_tz'   => sanitize_text_field( wp_unslash( $_POST['default_tz'] ?? '' ) ),
 			'sync_enabled' => ! empty( $_POST['sync_enabled'] ),
 		);
+		$zone = self::zone_typed( $patch['default_tz'] );
+		if ( null === $zone ) {   // a slip of the keyboard would put the week board on UTC: the zone in use stays
+			unset( $patch['default_tz'] );
+			/* translators: %s: what was typed */
+			add_settings_error( 'zsch', 'default_tz', esc_html( sprintf( __( 'Default time zone was not changed: "%s" is not a time zone. Type one like Europe/Berlin.', 'zorderz' ), sanitize_text_field( wp_unslash( $_POST['default_tz'] ?? '' ) ) ) ), 'error' );
+		} else {
+			$patch['default_tz'] = $zone;
+		}
 		if ( ! $sync_locked ) {
 			$patch = array(
 				'tenant_id' => sanitize_text_field( wp_unslash( $_POST['tenant_id'] ?? '' ) ),
@@ -90,10 +148,20 @@ class ZSCH_Admin {
 		add_settings_error( 'zsch', 'saved', 'Settings saved.', 'updated' );
 	}
 
-	/** v1.6.0 — Connected Calendars section save. */
+	/** A typed time zone as it is stored: '' for an empty box (the business's own zone), null for text that is none. Pure. */
+	public static function zone_typed( $typed ) {
+		$t = trim( (string) $typed );
+		if ( '' === $t || ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'known_timezone' ) ) {
+			return $t;
+		}
+		$zone = ZDZ_Business_Profile::known_timezone( $t );
+		return '' !== $zone ? $zone : null;
+	}
+
+	/** Connected Calendars section save. */
 	private function save_conncal_settings() {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( 'Insufficient permissions.' );
+			wp_die( 'Only an administrator can do that.' );
 		}
 		check_admin_referer( 'zsch_conncal' );
 
@@ -126,6 +194,16 @@ class ZSCH_Admin {
 
 		update_option( 'zsch_connected_cals', ! empty( $_POST['cc_enabled'] ) ? 'yes' : 'no' );
 
+		// Its own switch: reading a person's calendar and writing into it are two decisions.
+		if ( class_exists( 'ZSCH_Writeback' ) ) {
+			$was = 'yes' === get_option( ZSCH_Writeback::FLAG_OPTION, 'no' );
+			$on  = ! empty( $_POST['cc_writeback'] );
+			update_option( ZSCH_Writeback::FLAG_OPTION, $on ? 'yes' : 'no' );
+			if ( $on && ! $was ) {
+				ZSCH_Writeback::catch_up();
+			}
+		}
+
 		/* Which connected accounts are WORK accounts. Stored as typed, normalised
 		 * on READ by ZSCH_Settings::work_domains(), so a stray comma or a trailing
 		 * dot here can never widen disclosure. Blank = disclose nothing. */
@@ -143,27 +221,49 @@ class ZSCH_Admin {
 		$sync_managed = ZSCH_Settings::cred_managed( 'ms_calendar_sync' );
 		?>
 		<div class="wrap">
-			<h1>Scheduler · Mode A: Org-wide Microsoft 365 Sync (optional)</h1>
-			<?php settings_errors( 'zsch' ); ?>
+			<h1><?php esc_html_e( 'Scheduler', 'zorderz' ); ?></h1>
+			<?php
+			// What every team uses comes first; the calendars outside this site come after it.
+			if ( class_exists( 'ZSCH_Visits' ) ) {
+				ZSCH_Visits::render_panel();
+			}
+			if ( class_exists( 'ZSCH_Editor' ) ) {
+				self::editor_panel();
+			}
+			?>
 
+			<hr style="margin:28px 0">
+			<h2><?php esc_html_e( 'One Microsoft 365 connection for the whole team (optional)', 'zorderz' ); ?></h2>
 			<p style="max-width:740px">
 				<strong>Most teams don't need this.</strong> The primary way to sync calendars is
 				<em>Connected Calendars</em> (below), where each user connects their own Google or
 				Microsoft account; no org-wide admin required.
 			</p>
 			<p style="max-width:740px">
-				<strong>Mode A</strong> is an optional convenience for a team whose members are all in a
+				<strong>This connection</strong> is an optional convenience for a team whose members are all in a
 				single Microsoft 365 tenant: register <strong>one</strong> Azure AD app with the
 				<code>Calendars.ReadWrite</code> <em>application</em> permission and admin consent, and the
 				platform can two-way sync every mailbox without each user connecting. All values below ship
-				empty. See the module README → "Mode A (org-wide Azure setup)" for the step-by-step.
+				empty. The steps are in the app's README, under "One Microsoft 365 connection for the whole team".
 			</p>
 
 			<div style="margin:12px 0;padding:10px 14px;border-radius:8px;background:<?php echo $active ? '#ecfdf5' : '#fff7ed'; ?>;border:1px solid <?php echo $active ? '#a7f3d0' : '#fed7aa'; ?>;max-width:740px">
 				<strong>Status:</strong>
-				<?php echo $active
-					? '✅ Sync is configured and ON.'
-					: ( $has_secret ? '⚙️ Credentials present: switch "Enable sync" on to activate.' : '⛔ Not configured (running local-only).' ); ?>
+				<?php
+				if ( $active ) {
+					$synced = class_exists( 'ZSCH_Mailboxes' ) ? ZSCH_Mailboxes::count() : 0;
+					echo '✅ Sync is configured and ON. ' . esc_html( $synced
+						/* translators: %d: a number of people */
+						? sprintf( _n( '%d person is synced.', '%d people are synced.', $synced, 'zorderz' ), $synced )
+						: __( 'Nobody\'s mailbox is confirmed yet, so nothing is synced: fill them in under Mailboxes.', 'zorderz' ) );
+				} elseif ( ! $has_secret ) {
+					echo '⛔ Not configured (running local-only).';
+				} elseif ( '' === (string) $cfg['tenant_id'] || '' === (string) $cfg['client_id'] ) {
+					echo '⚙️ ' . esc_html__( 'The secret is stored; the directory (tenant) ID or the application (client) ID is missing. Nothing is synced until both are there.', 'zorderz' );
+				} else {
+					echo '⚙️ Credentials present: switch "Enable sync" on to activate.';
+				}
+				?>
 			</div>
 
 			<form method="post">
@@ -214,7 +314,13 @@ class ZSCH_Admin {
 				</p>
 			</form>
 
-			<?php $this->render_conncal_section(); ?>
+			<?php
+			// Nobody needs the list where nothing of that connection is set up.
+			if ( class_exists( 'ZSCH_Mailboxes' ) && ( $has_secret || '' !== (string) $cfg['tenant_id'] . (string) $cfg['client_id'] ) ) {
+				ZSCH_Mailboxes::render_panel();
+			}
+			$this->render_conncal_section();
+			?>
 
 			<?php
 			/* The Health panel: read-only, and last on the page — it answers "is
@@ -271,7 +377,7 @@ class ZSCH_Admin {
 		<?php
 	}
 
-	/** v1.6.0 — the Connected Calendars (per-user OAuth) admin section. */
+	/** The Connected Calendars (per-user OAuth) admin section. */
 	private function render_conncal_section() {
 		$cc         = ZSCH_Settings::conncal_config();
 		$flag_on    = get_option( 'zsch_connected_cals', 'no' ) === 'yes';
@@ -384,8 +490,8 @@ class ZSCH_Admin {
 							team grid a colleague sees <em>what</em> the person is busy with, not just that they are.
 							Every other connected account (a personal Google or Microsoft account) stays
 							<strong>busy-only</strong>.<br>
-							Comma separated. Matched as a whole domain, so <code>sub.example.com</code> and
-							<code>notexample.com</code> do <em>not</em> match <code>example.com</code>.
+							Comma separated. Matched as a whole domain, so <code>sub.ours.example</code> and
+							<code>notours.example</code> do <em>not</em> match <code>ours.example</code>.
 							<strong>Leave blank to disclose no titles at all</strong> (the default).<br>
 							Two things this does not override: an event the person marked <em>private</em> in Outlook or
 							Google never has a title stored, and a feed they set to busy-only never stores one either.
@@ -399,6 +505,19 @@ class ZSCH_Admin {
 						<p class="description">Off = every new surface no-ops and stays hidden; existing data is kept.</p>
 					</td>
 				</tr>
+				<?php if ( class_exists( 'ZSCH_Writeback' ) ) : ?>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Appointments in people\'s own calendars', 'zorderz' ); ?></th>
+					<td>
+						<label><input name="cc_writeback" type="checkbox" value="1" <?php checked( 'yes' === get_option( ZSCH_Writeback::FLAG_OPTION, 'no' ) ); ?>> <?php esc_html_e( 'Let each person have their appointments copied into a calendar they connected', 'zorderz' ); ?></label>
+						<p class="description">
+							<?php esc_html_e( 'This is the only setting here that writes into somebody\'s own calendar. Nothing is written until a person picks a calendar in the Schedule, under Connected calendars. There they also choose how much a copy says; it begins with the title and the time, without the notes and the address.', 'zorderz' ); ?><br>
+							<?php esc_html_e( 'Writing needs one more permission than reading, so each person connects their account once more and allows it. The app registration has to offer it: Microsoft\'s delegated permission Calendars.ReadWrite, Google\'s scope calendar.events (Google may want to verify the app before it shows it without a warning).', 'zorderz' ); ?><br>
+							<?php esc_html_e( 'Switched off again, nothing new is written. Copies that are there stay until the appointment is cancelled or the person takes them out.', 'zorderz' ); ?>
+						</p>
+					</td>
+				</tr>
+				<?php endif; ?>
 			</table>
 			<p><button type="submit" name="zsch_conncal_save" value="1" class="button button-primary">Save Connected Calendars settings</button></p>
 		</form>
@@ -448,7 +567,7 @@ class ZSCH_Admin {
 	}
 
 	/**
-	 * AJAX (v1.6.0) — verify a Connected Calendars provider's client id +
+	 * AJAX — verify a Connected Calendars provider's client id +
 	 * secret WITHOUT a full OAuth dance: POST the token endpoint with a
 	 * deliberately-bogus refresh token. `invalid_client` = credentials
 	 * rejected; `invalid_grant` = credentials ACCEPTED (only the bogus token

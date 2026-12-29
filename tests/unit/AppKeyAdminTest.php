@@ -14,7 +14,7 @@
  *   - Check a printed key: which key a typed code is and how much of it was read; never echoed, stored or logged;
  *   - what the class hooks, and that hooking it reads no key and writes nothing.
  *
- * Made-up keys only, drawn on every run. Neutral data only.
+ * Made-up keys only, drawn on every run.
  *
  * @package Zorderz\Tests
  */

@@ -10,7 +10,7 @@
  * only in the reference, one outside every service zone and one at the first ZIP a no-go zone lists.
  *
  * As won jobs (stage install) each stub's salesperson is who the stub rules would pick for it (worked out
- * without recording anything), and the install rules then suggest its installer.
+ * without recording anything), and the won-job rules then suggest who does it.
  *
  * @package Zorderz\Territories
  */
@@ -80,6 +80,9 @@ class ZTER_Testdata {
 	public static function uncovered_zip( array $covered ) {
 		$keys = array_map( 'strval', array_keys( $covered ) );
 		sort( $keys, SORT_STRING );
+		if ( ! ZTER_Area::zip() ) {
+			return self::uncovered_area( $keys );
+		}
 		foreach ( $keys as $z ) {
 			for ( $n = (int) $z + 1; $n <= 99999 && $n <= (int) $z + 200; $n++ ) {
 				$c = str_pad( (string) $n, 5, '0', STR_PAD_LEFT );
@@ -89,6 +92,20 @@ class ZTER_Testdata {
 			}
 		}
 		return '99999';
+	}
+
+	/** The same where an area is not a ZIP: a covered one with its last letter or digit changed, or '' (then a stub with no area shows it). */
+	private static function uncovered_area( array $keys ) {
+		foreach ( $keys as $z ) {
+			$last = substr( $z, -1 );
+			foreach ( ctype_digit( $last ) ? range( 0, 9 ) : ( ctype_alpha( $last ) ? range( 'a', 'z' ) : array() ) as $c ) {
+				$c = ZTER_Area::clean( substr( $z, 0, -1 ) . $c );
+				if ( '' !== $c && ! ZTER_Area::in_list( $c, $keys ) ) {
+					return $c;
+				}
+			}
+		}
+		return '';
 	}
 
 	/** Run every stub through the routing as $by, as new stubs or (stage install) as won jobs. One row per stub. */
@@ -115,7 +132,7 @@ class ZTER_Testdata {
 			} elseif ( 'out' === $where ) {
 				$zip = $out;
 			} elseif ( 'ref' === $where ) {
-				$ref = ( $in ? $in[ $i++ % count( $in ) ] : $out ) . '-TEST';
+				$ref = ZTER_Area::show( $in ? $in[ $i++ % count( $in ) ] : $out ) . '-TEST';
 			} elseif ( 'refer' === $where ) {
 				$zip = $far;
 			} elseif ( 'nogo' === $where ) {
@@ -124,7 +141,7 @@ class ZTER_Testdata {
 			$lab = sprintf( 'Test stub %02d: %s', $n + 1, $label );
 			$ln  = array_map( function ( $l ) { return array( 'name' => $l[0], 'desc' => $l[1] ); }, $lines );
 			$ask = array(
-				'zip' => $zip, 'reference' => $ref, 'lines' => $ln, 'default_initials' => '', 'test' => true,
+				'zip' => $zip, 'city' => $zip, 'reference' => $ref, 'lines' => $ln, 'default_initials' => '', 'test' => true,
 				'label' => $lab, 'asker_id' => (int) $by, 'pairs' => true,
 			);
 			if ( 'install' === $stage ) {

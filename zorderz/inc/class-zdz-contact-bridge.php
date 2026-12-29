@@ -1,33 +1,18 @@
 <?php
 /**
- * Zorderz Contact Bridge — shared "contact lookup" capability provider.
+ * A customer's contact details, asked for by name: the home page's contact card, and the registry's contact.lookup.
  *
- * Part of the cross-app orchestrator (its CAPABILITY layer). Exposes a single read-only verb the operator bot can call
- * to answer "give me the contact info for <Name>". Contact identity is SHARED
- * platform data (not owned by any one app), so the bridge lives in the theme
- * alongside the ZDZ_Core_* data clients rather than in a plugin.
+ * It reads the connected services through Core's own clients: ZDZ_Core_FreshBooks (phone, email, address, and the
+ * salesperson initials that say whose customer it is) and ZDZ_Core_Nutshell (to fill what is missing).
  *
- * CALLED BY: the Analytics engine, the
- *            [ZDZ_CONTACT] marker handler. Mirrors ZEST_ZANA_Bridge::lookup_for_chat().
- *
- * DATA SOURCES (Seam 1, shared clients only — no private API client):
- *   - ZDZ_Core_Nutshell::find_contacts()  — primary identity + phone/email
- *   - ZDZ_Core_FreshBooks::get_clients()   — corroboration: billing phone/email/address,
- *                                           and the salesperson INITIALS that drive scope
- *
- * GOVERNING RULES (preserved from the Interop Contract):
- *   - The bridge enforces permission/scope BEFORE returning any field.
- *     A denial is a SUCCESSFUL result carrying a message and NO contact data.
- *   - The host passes tier + is_kiosk + requesting_user_id; the bridge re-checks
- *     them server-side and never trusts the model.
- *   - is_available() + verb_for_zana($payload) + structured return are
- *     registry-shaped, so zdz_register_capabilities (L4) onboarding is a one-liner.
+ * The signed-in person decides what comes back, and is asked here, never taken from the caller. A refusal is an
+ * answer too: success, a sentence that says why, and no contact details.
  *
  * DISCLOSURE (what fields are returned), by tier:
  *   - kiosk (zdz_general / shared device): NAME + CITY ONLY. No phone/email/address.
  *   - every other logged-in tier: full contact info (subject to SCOPE below).
  *
- * SCOPE (whose contact a user may pull) — relationship-gated, shared-job aware:
+ * SCOPE (whose contact a person may see):
  *   A requester may see a customer's full contact when ANY of:
  *     (a) the requester is admin/owner (sees anyone), OR
  *     (b) the customer is on the requester's OWN lead/job, OR
@@ -41,8 +26,6 @@
  *   denied:true with a polite message and no data.
  *
  * @package ZorderzTheme
- * @version 1.0.0
- * @since   theme
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -52,8 +35,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZDZ_Contact_Bridge {
 
 	/**
-	 * Whether the contact-lookup verb can run at all.
-	 * True when at least one shared data client is configured.
+	 * Is anything connected that knows customers?
 	 *
 	 * @return bool
 	 */
@@ -68,13 +50,13 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * Look up a customer's contact info on the operator bot's behalf.
+	 * Look a customer up for the person asking.
 	 *
 	 * @param array $payload {
 	 *     @type string $query              REQUIRED. The customer name as spoken.
 	 *     @type string $tier               Caller's resolved tier (for disclosure).
-	 *     @type bool   $is_kiosk           Whether this is the shared-kiosk session.
-	 *     @type int    $requesting_user_id The user on whose behalf the bot acts.
+	 *     @type bool   $is_kiosk           Whether this is the shared device.
+	 *     @type int    $requesting_user_id The person asking, when nobody is signed in (a scheduled run).
 	 * }
 	 * @return array {
 	 *     @type bool   $success   Always present. True even for a denial/clarify.
@@ -113,26 +95,30 @@ class ZDZ_Contact_Bridge {
 		}
 
 		if ( ! self::is_available() ) {
-			$result['error'] = 'Contact lookup is unavailable: neither the CRM nor FreshBooks is connected.';
+			$result['error'] = 'Contact lookup is not available: neither your CRM nor your billing system is connected.';
 			return $result;
 		}
 
-		// ── Resolve the customer (confidence-gated; never guess between two) ──
-		// On kiosk we only ever return name+city, so skip the (expensive, 5-year)
-		// salesperson-code scan that scope decisions need — it's never used there.
+		// Find the customer; never guess between two. The shared device only ever gets a name and a town, so whose
+		// customer it is (years of documents to read) is not looked up for it.
 		$record = self::resolve_contact( $query, ! $is_kiosk );
+		if ( ! empty( $record['several'] ) ) {
+			$result['needs_clarify'] = true;
+			$result['message']       = preg_match( '/\S\s+\S/', $query )
+				/* translators: %s: the name that was asked for */
+				? sprintf( __( 'Several customers fit "%s". Ask in Chat, and say the town or the street too.', 'zorderz' ), $query )
+				/* translators: %s: the family name that was asked for */
+				: sprintf( __( 'Several customers are called "%s". What is the first name?', 'zorderz' ), $query );
+			return $result;
+		}
 		if ( empty( $record ) ) {
 			$result['needs_clarify'] = true;
 			$result['message']       = 'I couldn\'t find a customer matching "' . $query . '". Could you give me their full name?';
 			return $result;
 		}
 
-		// ── Name-match confidence gate (recall + first-name PRECISION). ──
-		// full_disclosure_ok() decides whether we are confident the resolved record IS the
-		// asked person. If not, we disclose name + city only (below) — never the wrong
-		// person's phone/email/address. See the method for the confidence rule; it closes
-		// the tier-'none' and surname-only 'strong' full-PII paths a weak-only gate would
-		// let through.
+		// Is the record found surely the person asked for? If not, a name and a town only, never somebody else's phone
+		// or address (full_disclosure_ok() has the rule).
 		$full_ok = self::full_disclosure_ok( $query, (string) ( $record['name'] ?? '' ) );
 
 		// ── DISCLOSURE: kiosk gets name + city ONLY, regardless of scope ──
@@ -200,7 +186,8 @@ class ZDZ_Contact_Bridge {
 	/**
 	 * Resolve + MERGE a contact from Nutshell (primary) and FreshBooks
 	 * (corroboration). Returns a normalized record, or [] when not confidently
-	 * found. Prefers non-empty fields; records the source of phone/email/address.
+	 * found, or { several: true } when the name fits more than one customer.
+	 * Prefers non-empty fields; records the source of phone/email/address.
 	 *
 	 * @param string $query
 	 * @return array
@@ -224,6 +211,9 @@ class ZDZ_Contact_Bridge {
 		// ── FreshBooks first: it carries the salesperson initials we need for
 		//    scope, plus reliable billing phone/email/address. ──
 		$fb_client = self::resolve_freshbooks_client( $query );
+		if ( ! empty( $fb_client['several'] ) ) {
+			return array( 'several' => true );   // the CRM may know only one of them: that would be a guess
+		}
 		if ( ! empty( $fb_client ) ) {
 			$found = true;
 			$fname = trim( (string) ( $fb_client['fname'] ?? '' ) );
@@ -233,10 +223,8 @@ class ZDZ_Contact_Bridge {
 			if ( $rec['name'] === '' ) { $rec['name'] = $org; }
 			$rec['company'] = $org;
 
-			// FreshBooks field names are quirky — use the SAME proven extraction as
-			// the analytics app's customer lookup: the phone key
-			// is `mob_phone` (NOT `mobile_phone`), and email may live in a contacts
-			// sub-array / username / pref_email rather than a flat `email`.
+			// FreshBooks names the mobile phone `mob_phone`, and an email may stand in the contacts list, the user name, or
+			// pref_email.
 			$fb_phone = trim( (string) ( $fb_client['mob_phone'] ?? $fb_client['home_phone'] ?? $fb_client['bus_phone'] ?? $fb_client['mobile_phone'] ?? '' ) );
 			$fb_email = self::extract_fb_email( $fb_client );
 			if ( $fb_phone !== '' ) { $rec['phone'] = $fb_phone; $rec['sources']['phone'] = 'freshbooks'; }
@@ -276,7 +264,11 @@ class ZDZ_Contact_Bridge {
 		}
 
 		// ── Nutshell corroboration: fill gaps; prefer to keep FreshBooks values. ──
+		//    Only for the same person: the two systems are searched apart, and may each have found somebody else.
 		$ns_contact = self::resolve_nutshell_contact( $query );
+		if ( ! empty( $ns_contact ) && '' !== $rec['name'] && ! in_array( self::closeness( $rec['name'], array( 'organization' => (string) $ns_contact['name'] ) + self::split_name( (string) $ns_contact['name'] ) ), array( 'exact', 'strong' ), true ) ) {
+			$ns_contact = array();
+		}
 		if ( ! empty( $ns_contact ) ) {
 			$found = true;
 			if ( $rec['name'] === '' && ! empty( $ns_contact['name'] ) ) {
@@ -302,10 +294,8 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * Broad FreshBooks client search via the shared core client, mirroring the analytics app's
-	 * proven search_clients(): search[user_like] (fuzzy, all name fields) +
-	 * include[]=contacts (full objects with phone/email), with an archived-clients
-	 * (vis_state=2) retry when the active pool is empty. Returns the clients array.
+	 * FreshBooks clients whose name is like this one: search[user_like] looks at every name field, and include[]=contacts
+	 * brings phone and email. When no active client answers, the archived ones (vis_state 2) are asked.
 	 *
 	 * @param \ZDZ_Core_FreshBooks $fb
 	 * @param string              $name
@@ -338,12 +328,11 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * FreshBooks client resolution, confidence-gated. Mirrors Estimates's proven
-	 * resolve_customer(): single candidate → accept; several → accept only when
-	 * exactly one shares the spoken last name; otherwise ambiguous → [].
+	 * The one FreshBooks client a name means, or { several: true } when it means more than one, or [].
 	 *
-	 * @param string $query
-	 * @return array Raw FreshBooks client row, or [].
+	 * What is found under the name as it was said is ranked by closeness (closeness()). Unless one is the name itself, the
+	 * other spellings the business listed are searched too, and all of them are ranked together: a hit that only sounds
+	 * alike never hides the right one, nor stands in for it.
 	 */
 	private static function resolve_freshbooks_client( string $query ): array {
 		if ( ! class_exists( 'ZDZ_Core_FreshBooks' ) ) {
@@ -353,110 +342,162 @@ class ZDZ_Contact_Bridge {
 		if ( method_exists( $fb, 'is_configured' ) && ! $fb->is_configured() ) {
 			return array();
 		}
+		$query = trim( $query );
+		list( 'fname' => $fname, 'lname' => $lname ) = self::split_name( $query );
 
-		$parts = preg_split( '/\s+/', trim( $query ) );
-		$fname = '';
-		$lname = '';
-		if ( count( $parts ) === 1 ) {
-			$lname = $parts[0];
-		} else {
-			$fname = $parts[0];
-			$lname = end( $parts );
-		}
-
-		// Use the SAME proven query the Analytics chat path uses (search_clients):
-		// search[user_like] is a broad fuzzy search across all name fields AND
-		// returns FULL client objects (phone/email/contacts populated) —
-		// search[lname] returns leaner rows AND only exact-ish last names, which is
-		// why the inline card was showing "no phone or email on file" and missing
-		// typo'd surnames. include[]=contacts pulls the contacts sub-array email.
-		$clients = self::fb_search_clients( $fb, trim( $query ), 10 );
-
-		// Fallbacks: try just the last name, then just the first name (mirrors the
-		// chat path's progressive narrowing) so a slightly-off full string still hits.
-		if ( empty( $clients ) && $lname !== '' && strcasecmp( $lname, trim( $query ) ) !== 0 ) {
+		// search[user_like] bears a slip in the name and returns whole clients; search[lname] does neither. Nothing for the
+		// whole name: the last name alone, then the first.
+		$clients = self::fb_search_clients( $fb, $query, 10 );
+		if ( ! $clients && '' !== $fname ) {
 			$clients = self::fb_search_clients( $fb, $lname, 10 );
+			$clients = $clients ? $clients : self::fb_search_clients( $fb, $fname, 10 );
 		}
-		if ( empty( $clients ) && $fname !== '' ) {
-			$clients = self::fb_search_clients( $fb, $fname, 10 );
-		}
-
-		// Recall: when the literal search finds nothing, widen with the curated
-		// soundalike spellings of the surname (e.g. a client on file under a variant
-		// spelling). Guarded, so a missing matcher simply skips the widening;
-		// precision is still enforced below (unambiguous surname-relation) and by the
-		// caller's tier gate.
-		if ( empty( $clients ) && $lname !== '' && class_exists( 'ZDZ_Name_Match' ) ) {
-			foreach ( \ZDZ_Name_Match::soundalike_variants( $lname ) as $variant ) {
-				$clients = self::fb_search_clients( $fb, $variant, 10 );
-				if ( ! empty( $clients ) ) { break; }
+		$pick = self::pick_client( $query, $clients );
+		if ( 'exact' !== $pick['tier'] && '' !== $lname && class_exists( 'ZDZ_Name_Match' ) ) {
+			$more = array();
+			foreach ( \ZDZ_Name_Match::soundalike_variants( $lname ) as $v ) {
+				$more[] = (string) $v;
 			}
-		}
-
-		if ( empty( $clients ) ) {
-			return array();
-		}
-		$clients = array_values( $clients );
-
-		if ( count( $clients ) === 1 ) {
-			return $clients[0];
-		}
-
-		// Narrow by first name when we have one.
-		if ( $fname !== '' ) {
-			$wantf = strtolower( $fname );
-			$byf = array_values( array_filter( $clients, function ( $c ) use ( $wantf ) {
-				return strtolower( trim( (string) ( $c['fname'] ?? '' ) ) ) === $wantf;
-			} ) );
-			if ( count( $byf ) === 1 ) {
-				return $byf[0];
+			foreach ( '' !== $fname ? \ZDZ_Name_Match::soundalike_variants( $fname ) : array() as $v ) {
+				$more[] = trim( $v . ' ' . $lname );
 			}
-		}
-
-		// Exactly one shares the last name → accept; else ambiguous.
-		$wantl = strtolower( $lname );
-		$byl = array_values( array_filter( $clients, function ( $c ) use ( $wantl ) {
-			return strtolower( trim( (string) ( $c['lname'] ?? '' ) ) ) === $wantl;
-		} ) );
-		if ( count( $byl ) === 1 ) {
-			return $byl[0];
-		}
-
-		// Typo tolerance: if the search already fuzzy-matched and there's exactly
-		// ONE candidate whose last name is a near-match to the spoken one (prefix
-		// or short edit distance), accept it — this resolves "Rivera"→"Rivera"
-		// like the chat path does, without guessing between two different people.
-		if ( $wantl !== '' ) {
-			$near = array_values( array_filter( $clients, function ( $c ) use ( $wantl ) {
-				$ln = strtolower( trim( (string) ( $c['lname'] ?? '' ) ) );
-				// Surname relatedness — exact / anchored prefix / edit<=2, plus the
-				// curated homophone + metaphone signals when the matcher is present. NOT
-				// sounds_like's containment rule (one name written inside most of another).
-				return $ln !== '' && self::surname_related( $ln, $wantl );
-			} ) );
-			if ( count( $near ) === 1 ) {
-				return $near[0];
+			$more = array_filter( $more, static function ( $v ) use ( $query, $lname ) { return '' !== $v && 0 !== strcasecmp( $v, $lname ) && 0 !== strcasecmp( $v, $query ); } );
+			foreach ( array_slice( array_unique( $more ), 0, 8 ) as $v ) {   // each is a request, and somebody is waiting
+				$clients = array_merge( $clients, self::fb_search_clients( $fb, $v, 10 ) );
 			}
+			$pick = self::pick_client( $query, $clients );
 		}
+		if ( $pick['several'] ) {
+			error_log( 'ZDZ_Contact_Bridge: a name fits several FreshBooks clients; the person is asked.' );
+			return array( 'several' => true );
+		}
+		return $pick['client'];
+	}
 
-		error_log( 'ZDZ_Contact_Bridge: ' . count( $clients ) . ' FreshBooks candidates for "' . $query . '"; ambiguous, deferring to clarify.' );
-		return array();
+	/** { fname, lname }: the first and the last word of a name; one word is a last name. */
+	private static function split_name( string $name ): array {
+		$w = array_values( array_filter( (array) preg_split( '/\s+/u', trim( $name ) ), 'strlen' ) );
+		return array( 'fname' => count( $w ) > 1 ? (string) $w[0] : '', 'lname' => $w ? (string) end( $w ) : '' );
 	}
 
 	/**
-	 * Precision gate — may we disclose FULL contact PII for this query, given the
-	 * resolver's single resolved record? Full PII requires POSITIVE identity confidence;
-	 * a low-confidence resolution (an unrelated surname from a first-name/near fallback,
-	 * or a near surname with no corroborating first name) returns false so the caller
-	 * discloses name + city only. The point is to never hand back the WRONG person's
-	 * phone/email/address.
+	 * Which of these clients is meant. PURE. The closest one; of several that are equally close, the one with the first
+	 * name asked for; one customer entered twice (the same name, and the same email or phone) counts once. Otherwise it is
+	 * several, and never a guess.
+	 *
+	 * @param array[] $clients Raw FreshBooks client rows; the same one may come twice.
+	 * @return array{client:array,tier:string,several:bool}
+	 */
+	public static function pick_client( string $query, array $clients ): array {
+		$none = array( 'client' => array(), 'tier' => 'none', 'several' => false );
+		$rank = array( 'exact' => 0, 'strong' => 1, 'weak' => 2 );
+		$best = array();
+		$tier = 'none';
+		foreach ( $clients as $c ) {
+			$t = is_array( $c ) ? self::closeness( $query, $c ) : 'none';
+			if ( ! isset( $rank[ $t ] ) || ( isset( $rank[ $tier ] ) && $rank[ $t ] > $rank[ $tier ] ) ) {
+				continue;
+			}
+			if ( $t !== $tier ) {
+				$tier = $t;
+				$best = array();
+			}
+			$name = self::fold( ( $c['fname'] ?? '' ) . ' ' . ( $c['lname'] ?? '' ) . ' ' . ( $c['organization'] ?? '' ) );
+			$mail = self::fold( self::extract_fb_email( $c ) );
+			$tel  = (string) preg_replace( '/\D+/', '', (string) ( $c['mob_phone'] ?? $c['home_phone'] ?? $c['bus_phone'] ?? '' ) );
+			foreach ( $best as $b ) {
+				if ( ( '' !== (string) ( $c['id'] ?? '' ) && (string) ( $b['c']['id'] ?? '' ) === (string) $c['id'] )
+					|| ( $b['name'] === $name && ( ( '' !== $mail && $b['mail'] === $mail ) || ( '' !== $tel && $b['tel'] === $tel ) ) ) ) {
+					continue 2;
+				}
+			}
+			$best[] = array( 'c' => $c, 'name' => $name, 'mail' => $mail, 'tel' => $tel );
+		}
+		if ( ! $best ) {
+			return $none;
+		}
+		$fname = self::fold( self::split_name( $query )['fname'] );
+		if ( count( $best ) > 1 && '' !== $fname ) {
+			$same = array_values( array_filter( $best, static function ( $b ) use ( $fname ) { return self::fold( (string) ( $b['c']['fname'] ?? '' ) ) === $fname; } ) );
+			$best = 1 === count( $same ) ? $same : $best;
+		}
+		return 1 === count( $best ) ? array( 'client' => $best[0]['c'], 'tier' => $tier, 'several' => false ) : array( 'client' => array(), 'tier' => $tier, 'several' => true );
+	}
+
+	/**
+	 * How close a FreshBooks client is to the name asked for. PURE.
+	 *   exact   the last name, and the first name when one was asked for; or a firm whose name holds all that was asked
+	 *   strong  a last name that is near or sounds alike, or one of two, and a first name that fits
+	 *   weak    the last name fits and the first does not, or the record only speaks of that person ("neighbor of ...")
+	 *   none    somebody else
+	 */
+	private static function closeness( string $query, array $client ): string {
+		$q     = self::fold( $query );
+		$first = self::fold( (string) ( $client['fname'] ?? '' ) );
+		$last  = self::fold( (string) ( $client['lname'] ?? '' ) );
+		$org   = self::fold( (string) ( $client['organization'] ?? '' ) );
+		if ( '' === $q ) {
+			return 'none';
+		}
+		if ( false !== strpos( $q, '@' ) ) {
+			return self::fold( self::extract_fb_email( $client ) ) === $q ? 'exact' : 'none';
+		}
+		$about = self::only_speaks_of( $first . ' ' . $last . ' ' . $org ) && ! self::only_speaks_of( $q );
+		if ( '' !== $org && ! $about ) {
+			$w = static function ( string $v ): array { return array_filter( (array) preg_split( '/[^\p{L}\p{N}]+/u', $v ), 'strlen' ); };
+			if ( false !== strpos( ' ' . $org, ' ' . $q ) || ! array_diff( $w( $q ), $w( $org ) ) || ( count( $w( $org ) ) > 1 && ! array_diff( $w( $org ), $w( $q ) ) ) ) {
+				return 'exact';
+			}
+		}
+		list( 'fname' => $qf, 'lname' => $ql ) = self::split_name( $q );
+		if ( '' === $last ) {
+			return '' !== $qf && $qf === $first ? 'weak' : 'none';   // no last name there to check: a first name alone is a hint
+		}
+		$one_of_two = in_array( $ql, (array) preg_split( '/[\s\-]+/u', $last ), true );   // "Lopez" of "Garcia Lopez"
+		if ( ! $one_of_two && ! self::surname_related( $ql, $last ) ) {
+			return 'none';
+		}
+		if ( $about ) {
+			return 'weak';
+		}
+		if ( $ql === $last && ( '' === $qf || $qf === $first ) ) {
+			return 'exact';
+		}
+		return self::first_name_compatible( $qf, $first ) ? 'strong' : 'weak';
+	}
+
+	/** Lower case, without accents, single spaces: names are compared this way, never shown. */
+	private static function fold( string $s ): string {
+		$s = function_exists( 'remove_accents' ) ? remove_accents( $s ) : $s;
+		return trim( (string) preg_replace( '/\s+/u', ' ', function_exists( 'mb_strtolower' ) ? mb_strtolower( $s, 'UTF-8' ) : strtolower( $s ) ) );
+	}
+
+	/**
+	 * Does this record's name only speak of the person ("Neighbor of Lee Example", "not actually Lee Example")? Then its
+	 * phone is somebody else's. "c/o" and "aka" are not among the words: there it is the person.
+	 */
+	private static function only_speaks_of( string $name ): bool {
+		$words = array( 'neighbor of', 'neighbour of', 'friend of', 'not actually', 'not really' );
+		$words = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_contact_only_speaks_of', $words ) : $words;   // a business writes them in its own language
+		foreach ( is_array( $words ) ? $words : array() as $w ) {
+			$w = is_string( $w ) ? self::fold( $w ) : '';
+			if ( '' !== $w && false !== strpos( self::fold( $name ), $w ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Is the record found surely the person asked for? Only then are phone, email, and address shown; else a name and a
+	 * town, so nobody gets the wrong person's details.
 	 *
 	 * Confident (true) when ANY of:
 	 *   (A) every asked word is a whole WORD of the resolved name (exact name, "Smith" ->
 	 *       "John Smith", or an organisation name) — word equality, never a substring;
 	 *   (B) the surname is EXACT and the first name is compatible or was not asked;
-	 *   (C) a near/soundalike surname (recall) CORROBORATED by a present, compatible asked
-	 *       first name.
+	 *   (C) the surname is near, or sounds alike, and the first name asked for fits.
+	 * Never when the record's name only speaks of that person ("Neighbor of Lee Example").
 	 * Pure and side-effect-free, so it is unit-tested directly
 	 * (tests/unit/test-contact-bridge-disclosure.php).
 	 *
@@ -465,6 +506,9 @@ class ZDZ_Contact_Bridge {
 	 * @return bool True to disclose full contact; false to disclose name + city only.
 	 */
 	public static function full_disclosure_ok( string $query, string $resolved_name ): bool {
+		if ( self::only_speaks_of( $resolved_name ) && ! self::only_speaks_of( $query ) ) {
+			return false;
+		}
 		$aq          = array_values( array_filter( preg_split( '/\s+/', trim( $query ) ) ) );
 		$asked_fname = count( $aq ) > 1 ? $aq[0] : '';
 		$asked_lname = count( $aq ) > 1 ? (string) end( $aq ) : (string) ( $aq[0] ?? '' );
@@ -502,10 +546,7 @@ class ZDZ_Contact_Bridge {
 	 *   strong — surname related (typo/soundalike) AND first name compatible
 	 *   weak   — surname related but the first name DIVERGES  → name+city only
 	 *   none   — surname unrelated
-	 * The bridge owns the policy (which tier discloses PII); ZDZ_Name_Match owns the
-	 * linguistics. Recall and the curated map come from the matcher when present; the
-	 * inline fallbacks in the two helpers below still enforce the PRECISION gate when it
-	 * is absent, so a theme deployed without the matcher degrades without leaking PII.
+	 * ZDZ_Name_Match knows names; what each step may show is decided here.
 	 *
 	 * @return string one of exact|strong|weak|none
 	 */
@@ -534,11 +575,9 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * Surname relatedness — PRECISE signals only: exact, anchored prefix, edit-distance
-	 * <= 2, and (when ZDZ_Name_Match is present) the curated homophone map + metaphone-key
-	 * equality. Deliberately NOT ZDZ_Name_Match::sounds_like(), whose containment clause
-	 * (one name written inside most of another) is right for recall but catastrophic as
-	 * an equality gate. Self-contained so the theme runs without the matcher.
+	 * Could these be one surname? The same, one the start of the other, at most two letters apart, a listed spelling, or
+	 * the same sound. Not ZDZ_Name_Match::sounds_like(), which also takes one name written inside another: right for
+	 * finding people, wrong for deciding who somebody is.
 	 */
 	private static function surname_related( string $a, string $b ): bool {
 		$a = strtolower( trim( $a ) );
@@ -569,9 +608,7 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * First-name compatibility: absent on either side, equal, nickname-equivalent, or
-	 * soundalike. Uses ZDZ_Name_Match when present; an inline prefix/short-edit fallback
-	 * keeps the gate working (fail-closed on divergence) when it is not.
+	 * Could these be one first name? One is missing, the same, a nickname of the other, or the same sound.
 	 */
 	private static function first_name_compatible( string $a, string $b ): bool {
 		$a = strtolower( trim( $a ) );
@@ -583,10 +620,7 @@ class ZDZ_Contact_Bridge {
 			return true;
 		}
 		if ( class_exists( 'ZDZ_Name_Match' ) ) {
-			// Precise signals only, as in surname_related(): the curated nickname map, curated
-			// soundalike variants, and sound-key equality. Not sounds_like(): its containment and
-			// nickname rules are tuned for recall, and a recall rule here could hand back a
-			// different person's contact details.
+			// As in surname_related(): never sounds_like(), which could hand back somebody else's details.
 			if ( \ZDZ_Name_Match::first_names_equivalent( $a, $b ) ) {
 				return true;
 			}
@@ -619,10 +653,8 @@ class ZDZ_Contact_Bridge {
 			return array();
 		}
 
-		// Use Nutshell's searchContacts (the platform-proven RPC — full-text search
-		// that also indexes phone numbers), via the shared client's generic rpc_call.
-		// Shape: a flat array of stubs [ {id, name, entityType:"Contacts", ...}, ... ]
-		// (older callers see it under a 'result' key — tolerate both).
+		// searchContacts reads the whole contact, phone numbers too. It returns a list of { id, name, entityType, ... },
+		// plain or under 'result'.
 		$resp = null;
 		if ( method_exists( $ns, 'rpc_call' ) ) {
 			$resp = $ns->rpc_call( 'searchContacts', array( 'string' => $query, 'limit' => 10 ) );
@@ -691,8 +723,7 @@ class ZDZ_Contact_Bridge {
 
 	/**
 	 * Pull the salesperson INITIALS attached to a FreshBooks customer by reading
-	 * the codes off their recent invoices/estimates. Reuses the same parenthesized
-	 * "(AB)" / "(AB/CD)" convention Commissions parses for commission splits.
+	 * the codes off their recent invoices/estimates: "(AB)", or "(AB/CD)" for two people.
 	 *
 	 * @param array $fb_client
 	 * @return array Upper-cased initials, e.g. ['AB','CD'].
@@ -736,10 +767,7 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * Robustly pull an email from a FreshBooks client object. Mirrors the analytics
-	 * app's client-email extraction: top-level email → contacts sub-array
-	 * → username-if-email → pref_email. Kept local so the theme has no hard
-	 * dependency on the Analytics plugin.
+	 * The email of a FreshBooks client: its own, else a contact's, else a user name that is one, else pref_email.
 	 *
 	 * @param array $client
 	 * @return string
@@ -769,9 +797,8 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * Parse parenthesized salesperson codes from free text. A self-contained copy
-	 * of the Commission app's code harvest (kept local so the theme has no hard
-	 * dependency on the app), with the same 2–4-letter + denylist guard.
+	 * The salesperson codes in brackets in a text: two to four letters that are not an ordinary abbreviation. The
+	 * Commission app reads them by the same rule.
 	 *
 	 * @param string $text
 	 * @return array Upper-cased codes.
@@ -846,8 +873,7 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * admin/owner-like check. Uses the platform permission layer when present,
-	 * falling back to the WP capability.
+	 * admin/owner-like check. The tier Data Permissions gives, else the WordPress role.
 	 *
 	 * @param int $uid
 	 * @return bool
@@ -886,10 +912,7 @@ class ZDZ_Contact_Bridge {
 		if ( in_array( $tier, array( 'kiosk', 'zdz_general', 'general' ), true ) ) {
 			return true;
 		}
-		// Shared-device detection by TRAIT, not a bare role-slug match. Consult the
-		// canonical predicate when it is available; fall back to the raw slug only
-		// when it is not, keeping this most-restrictive-wins gate fail-closed either
-		// way (a miss never grants MORE disclosure).
+		// The shared device by its capability, whatever its role is called.
 		if ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) ) {
 			if ( ZDZ_User_Roles::is_shared_device( $uid ) ) {
 				return true;
@@ -904,8 +927,7 @@ class ZDZ_Contact_Bridge {
 	}
 
 	/**
-	 * The contact lookup as a capability descriptor (not registered on zdz_register_capabilities yet).
-	 * Shaped so registering it is a one-line add_filter.
+	 * The contact lookup as the registry lists it (ZDZ_Capabilities::register_theme_verbs()).
 	 *
 	 * @return array
 	 */
@@ -917,20 +939,6 @@ class ZDZ_Contact_Bridge {
 			'callback'    => array( 'ZDZ_Contact_Bridge', 'lookup_for_zana' ),
 			'kiosk'       => true,        // reachable on kiosk, but DISCLOSURE is name+city only
 			'side_effect' => false,
-		);
-	}
-
-	/**
-	 * Descriptive format spec (what the bot should emit). Companion to is_available().
-	 *
-	 * @return array
-	 */
-	public static function get_format_spec(): array {
-		return array(
-			'marker'  => '[ZDZ_CONTACT]{ "query": "<customer name>" }[/ZDZ_CONTACT]',
-			'payload' => array(
-				'query' => 'string — the customer name as the user said it',
-			),
 		);
 	}
 }

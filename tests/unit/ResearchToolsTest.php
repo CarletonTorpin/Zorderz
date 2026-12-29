@@ -11,8 +11,6 @@
  *   - a public page is read by the platform's guarded reader only, on the run's own budget;
  *   - whatever a tool found is fenced as data, and cannot close its own fence.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -254,6 +252,75 @@ final class ResearchToolsTest extends TestCase {
 		$this->assertFalse( ZANA_Research_Tools::own_answer( $this->run, "  \n ", 60 )['ok'] );
 		$this->assertFalse( ZANA_Research_Tools::own_answer( array( 'id' => 0, 'user_id' => 0 ), 'A question?', 60 )['ok'] );
 		$this->assertCount( $n, $this->requests() );
+	}
+
+	/** Charts and the records are as old as the site's copy, and a run has nobody to say so. */
+	public function test_while_the_billing_system_cannot_be_read_a_run_gets_no_old_figure(): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-service-breaker.php';
+		foreach ( array( 'ledger-rules', 'ledger-enrich', 'ledger-store', 'ledger', 'ledger-access', 'ledger-periods', 'ledger-figures', 'identity', 'lead-sources', 'ledger-answers', 'count-words', 'charts-tool', 'copy-first' ) as $f ) {
+			require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/analytics/includes/class-zana-' . $f . '.php';
+		}
+		$ran                         = 0;
+		$age                         = 6 * 3600;
+		ZANA_Ledger::$staging        = false;
+		ZANA_Copy_First::reset();
+		ZANA_Copy_First::$coverage   = function () use ( &$age ) {
+			$k = array( 'rows' => 3, 'complete' => true, 'loaded_from' => 2024, 'caught_up_at' => gmdate( 'Y-m-d H:i:s', ZANA_Ledger_Periods::now() - $age ), 'last_error' => true, 'relabelling' => false );
+			return array( 'invoices' => $k, 'estimates' => $k );
+		};
+		ZANA_Ledger::$fb             = new class() {
+			public function list_page( string $r, array $s, int $p = 1, int $t = 30 ): array { throw new RuntimeException( 'Billing read failed (HTTP 503)' ); }
+		};
+		ZANA_Charts_Tool::$vocab_for = array( 'measures' => array( 'jobs' ), 'products' => array(), 'splits' => array() );
+		ZANA_Charts_Tool::$invoke    = function () use ( &$ran ) {
+			$ran++;
+			return array( 'success' => true, 'title' => 'Jobs', 'rows' => array( array( 'Riverton', 212 ) ), 'columns' => array( 'Town', 'Jobs' ) );
+		};
+		$chart = '[' . ZANA_Charts_Tool::MARKER . ']{"measure":"jobs"}[/' . ZANA_Charts_Tool::MARKER . ']';
+		try {
+			foreach ( array( 'What do we owe Riley in commission for May?', 'How did jobs develop by town?' ) as $q ) {
+				$this->script( array( ZDZ_LLM_Fake::answer( $chart ), ZDZ_LLM_Fake::answer( 'Riverton had 212 jobs.' ) ) );
+				$r = ZANA_Research_Tools::own_answer( $this->run, $q, 60 );
+				$this->assertSame( array( false, 'outage', 0 ), array( $r['ok'], $r['kind'], $ran ), $q );
+				$sent = Zdz_Research_Fixture::sent();
+				$this->assertStringContainsString( 'THE BILLING SYSTEM CANNOT BE READ JUST NOW', $sent );
+				$this->assertStringNotContainsString( '[' . ZANA_Charts_Tool::MARKER . ']', $sent, 'no chart is offered' );
+			}
+			$this->script( array() );
+			ZANA_Research_Tools::$records_tool = new Zdz_Research_Records_Stub();   // it answers, from the same copy
+			$r = ZANA_Research_Tools::own_answer( $this->run, 'Which jobs had a "replaced part"?', 60, true );
+			$this->assertSame( array( false, 'records' ), array( $r['ok'], $r['kind'] ) );
+			$this->assertStringContainsString( 'the billing system cannot be read', $r['text'] );
+			$this->script( array( ZDZ_LLM_Fake::answer( 'That has to wait.' ) ) );
+			ZANA_Research_Tools::own_answer( $this->run, 'How did jobs develop by town?', 60 );
+			$this->assertStringNotContainsString( '[ZANA_RECORDS]', Zdz_Research_Fixture::sent(), 'nor a lookup' );
+			ZANA_Research_Tools::$records_tool = false;
+			// not connected any more: the same, in its own words (the chat gives these figures, with a line that says how old they are)
+			$fb              = ZANA_Ledger::$fb;
+			ZANA_Ledger::$fb = false;
+			ZANA_Billing_Down::ok();
+			ZANA_Billing_Down::new_turn();
+			$this->script( array( ZDZ_LLM_Fake::answer( $chart ), ZDZ_LLM_Fake::answer( 'Riverton had 212 jobs.' ) ) );
+			$r = ZANA_Research_Tools::own_answer( $this->run, 'How did jobs develop by town?', 60 );
+			$this->assertSame( array( false, 'the billing system is not connected to this site', 0 ), array( $r['ok'], $r['error'], $ran ) );
+			$this->assertStringContainsString( 'THE BILLING SYSTEM IS NOT CONNECTED TO THIS SITE', Zdz_Research_Fixture::sent() );
+			ZANA_Research_Tools::$records_tool = new Zdz_Research_Records_Stub();
+			$this->assertStringContainsString( 'the billing system is not connected to this site', ZANA_Research_Tools::own_answer( $this->run, 'Which jobs had a "replaced part"?', 60, true )['text'] );
+			ZANA_Research_Tools::$records_tool = false;
+			ZANA_Ledger::$fb = $fb;
+			// the copy is current: as ever
+			$age = 60;
+			$this->script( array( ZDZ_LLM_Fake::answer( $chart ), ZDZ_LLM_Fake::answer( 'Riverton had 212 jobs.' ) ) );
+			$r = ZANA_Research_Tools::own_answer( $this->run, 'How did jobs develop by town?', 60 );
+			$this->assertSame( array( 'Riverton had 212 jobs.', 1 ), array( $r['text'], $ran ) );
+		} finally {
+			ZANA_Copy_First::$coverage   = null;
+			ZANA_Copy_First::reset();
+			ZANA_Ledger::$fb             = null;
+			ZANA_Ledger::$staging        = null;
+			ZANA_Charts_Tool::$vocab_for = null;
+			ZANA_Charts_Tool::$invoke    = null;
+		}
 	}
 
 	/* ------------------------------------------------------------------ records */

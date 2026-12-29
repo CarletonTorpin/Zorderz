@@ -6,7 +6,7 @@ import _env
 from zorderz_hub import config, importer, names, store
 from zorderz_hub.adapters import billing_csv as B
 from zorderz_hub.audit import Audit
-from zorderz_hub.llm import LMStudio
+from zorderz_hub.llm import ModelServer
 from zorderz_hub.pack import load_pack
 
 FULL = {"caller": "ui", "ops": ["health", "vocab", "ask", "run_spec", "run_v2", "drill", "list_jobs", "invoice"],
@@ -24,12 +24,12 @@ def setUpModule():
     imp = names.HUB_HOME / "import"
     imp.mkdir(parents=True, exist_ok=True)
     (imp / "invoices.csv").write_text(_env.INVOICES_CSV)
-    from zorderz_hub import places, safety
+    from zorderz_hub import areas, places
     places.Updater(CFG, store=places.Store(CFG)).run_once(say=lambda t: None, force=True, by_hand=True)
-    safety.Updater(CFG, store=safety.Store(CFG)).run_once(say=lambda t: None, force=True)
+    areas.Updater(CFG, store=areas.Store(CFG)).run_once(say=lambda t: None, force=True)
     importer.run_import(CFG)
     from zorderz_hub.ops import Hub
-    HUB = Hub(CFG, load_pack(CFG["pack_dir"]), LMStudio({"url": "http://127.0.0.1:9"}, token=""),
+    HUB = Hub(CFG, load_pack(CFG["pack_dir"]), ModelServer({"url": "http://127.0.0.1:9"}, token=""),
               Audit(CFG["audit_log"]))
 
 
@@ -50,14 +50,14 @@ class ImportTest(unittest.TestCase):
 
     def test_lines_take_the_packs_words(self):
         lines = store.load(CFG["store"]).lines.set_index("invoice_no")
-        self.assertEqual(lines.loc["1002", "family"], "Shade sails")
+        self.assertEqual(lines.loc["1002", "family"], "Garden lamps")
         self.assertIn("Brand: Brightline", lines.loc["1001"].iloc[0]["tags"])
-        self.assertEqual(lines.loc["1004", "action"], "Repair / service")
+        self.assertEqual(lines.loc["1004", "action"], "Repairs")
 
     def test_customers_are_placed_in_the_region(self):
         cust = store.load(CFG["store"]).customers
         west = cust[cust["zip5"].eq("00014")].iloc[0]
-        self.assertEqual(west["safety_council"], "Example Region Safety Council")
+        self.assertEqual(west["district"], "Example Lake Park District")
         north = cust[cust["zip5"].eq("00011")].iloc[0]
         self.assertEqual(north["tax_area"], "Northtown")
 
@@ -88,8 +88,9 @@ class OpsTest(unittest.TestCase):
         v = call("vocab")
         self.assertTrue(v["ok"], v)
         keys = {f["key"]: f for f in v["data"]["place_filters"]}
-        self.assertEqual(keys["safety_sites"]["values"], ["Westvale Ridge"])
-        self.assertEqual(keys["safety_sites"]["label"], "Safety site")
+        self.assertEqual(keys["communities"]["values"], ["Westvale Ridge"])
+        self.assertEqual(keys["communities"]["label"], "Neighborhood association")
+        self.assertEqual(keys["coast_bands"]["values"][:2], ["Under 1 mi", "1\u20135 mi"])
         self.assertIn("tax_areas", keys)
 
     def test_questions_read_by_rules(self):
@@ -97,15 +98,79 @@ class OpsTest(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["data"]["spec"]["split"], "product")
         self.assertEqual(r["data"]["result"]["totals"]["revenue"], 1880.0)
-        fam = call("ask", question="how many window film jobs")
+        fam = call("ask", question="how many planter jobs")
         self.assertEqual(sorted(fam["data"]["spec"]["filters"]["products"]),
-                         ["Privacy window film", "Solar window film", "Window film (type not stated)"])
+                         ["Stone planters", "Wood planters"])
         self.assertEqual(fam["data"]["result"]["totals"]["jobs"], 2)       # the void invoice never counts
+
+    def test_what_the_sentence_under_a_chart_says(self):
+        r = call("ask", question="revenue on March 3 2025")["data"]
+        self.assertNotIn("1 jobs", r["caption"])
+        self.assertIn("% of the total", call("ask", question="revenue by product")["data"]["caption"])
+        from types import SimpleNamespace as NS
+        from zorderz_hub.understand import caption
+        def says(total):                                       # 2 jobs with lamps, 2 with benches: 4 jobs, or 3 when one has both
+            groups = [{"group": g, "value": 2, "jobs": 2, "pct": 50.0} for g in ("Garden lamps", "Benches")]
+            return caption.template(NS(kind="plain", spec={"measure": "jobs", "split": "product"}, v1={"measure": "jobs"}, extra={},
+                                       result={"totals": {"value": total, "jobs": total}, "group_totals": groups, "periods": ["All"]}), HUB.pack)
+        self.assertEqual(says(4), "Total 4 jobs. Largest: Garden lamps (2 jobs, 50% of the total).")
+        self.assertEqual(says(3), "Total 3 jobs. Largest: Garden lamps (2 jobs).", "two of three jobs is not half")
+
+    def test_a_time_before_the_first_invoice(self):
+        first = call("ask", question="revenue by year")["data"]["result"]["periods"][0]
+        r = call("ask", question=f"revenue before {first}")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["data"]["status"], "unsupported")
+        self.assertIn("The first invoice is from", r["data"]["spec"]["clarify_question"])
+        r = call("ask", question=f"revenue in {int(first) - 1}")
+        self.assertIn("there is nothing to show for", " ".join(r["data"]["result"]["notes"]))
+
+    def test_an_average_for_each_job_is_one_figure(self):
+        r = call("ask", question="units per job by town")["data"]
+        self.assertNotIn("town", r["spec"]["title"])
+        self.assertIn("Not split by town", " ".join(r["result"]["notes"]))
+
+    def test_what_is_left_out_stands_in_the_title(self):
+        self.assertIn("without Repairs", call("ask", question="revenue without repairs")["data"]["spec"]["title"])
+
+    def test_a_short_question_says_what_it_kept(self):
+        """Four words go on from the chart on screen. Where they could stand alone, the page is told what they kept of it."""
+        lamps = call("ask", question="revenue from garden lamps by month in 2025")["data"]["spec"]
+        self.assertEqual(lamps["filters"]["products"], ["Garden lamps"])
+        kept = lambda q: call("ask", question=q, previous_spec=lamps)["data"]["result"].get("kept")      # noqa: E731
+        self.assertEqual(kept("jobs in March 2025"), ["Garden lamps"])
+        self.assertEqual(kept("revenue by town"), ["Garden lamps", "its dates"])
+        for q in ("now by town", "only Northtown", "as a table", "revenue from garden lamps in the year 2024 by town"):
+            self.assertIsNone(kept(q), q)
+        self.assertNotIn("kept", call("ask", question="jobs in March 2025")["data"]["result"])
+        own = {**FULL, "scope": ["AM"], "by_person": False}
+        mine = call("ask", access=own, question="revenue by month in 2025")["data"]["spec"]
+        self.assertEqual(mine["filters"]["salespeople"], ["AM"])
+        self.assertNotIn("kept", call("ask", access=own, question="jobs by town", previous_spec=dict(mine, date_from=None, date_to=None, v2=None))["data"]["result"],
+                         "their own jobs are no part of the chart before")
 
     def test_run_v2(self):
         r = call("run_v2", spec={"measure": "jobs", "split": "area", "periods": ["2025"]})
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["data"]["status"], "chart")
+
+    def test_a_saved_chart_that_names_what_the_hub_has_not(self):
+        r = call("run_spec", spec={"measure": "jobs", "filters": {"old_places": ["Westvale Ridge"]}})
+        self.assertEqual(r["error"]["code"], "unknown_part", "never drawn without its filter")
+        self.assertIn("doesn't know", r["error"]["message"])
+        r = call("run_spec", spec={"measure": "jobs", "filters": {"old_places": [], "communities": ["Westvale Ridge"]}})
+        self.assertTrue(r["ok"], r)
+        r = call("run_spec", spec={"measure": "jobs", "split": "area", "zipfacts": {"view": "shade", "fact": "old_pct"}})
+        self.assertTrue(any("a fact about ZIP codes" in n for n in r["data"]["result"]["notes"]), r)
+
+    def test_a_chart_by_community_and_by_district(self):
+        for split, group in (("community", "Westvale Ridge"), ("district", "Example Lake Park District")):
+            r = call("run_spec", spec={"measure": "jobs", "split": split, "time_grain": "none"}, retitle=True)
+            self.assertIn(group, r["data"]["result"]["groups"])
+        r = call("ask", question="jobs by park district in 2025")
+        self.assertEqual((r["data"]["spec"]["split"], r["data"]["spec"]["title"][:21]), ("district", "Jobs by park district"))
+        r = call("ask", question="jobs in the Westvale Ridge association")
+        self.assertEqual(r["data"]["spec"]["filters"]["communities"], ["Westvale Ridge"])
 
     def test_address_points_for_the_canvassing_app(self):
         r = call("run_v2", spec={"points": {"zip": "00011", "count_only": True}})
@@ -114,12 +179,18 @@ class OpsTest(unittest.TestCase):
         r = call("run_v2", spec={"points": {"name": "MAIN", "zip": "00015", "num": 100}})
         attrs = r["data"]["result"]["features"][0]["attributes"]
         self.assertEqual((attrs["num"], attrs["name"], attrs["suffix"], attrs["zip"]), (100, "MAIN", "ST", "00015"))
+        r = call("run_v2", spec={"points": {"zip": "K1A 0B1", "count_only": True}})
+        self.assertEqual(r["data"]["result"], {"count": 0}, "another country's code is a question like any other")
+        for bad in ("", "0", "1' OR '1", "12345678901", 11):
+            self.assertEqual(call("run_v2", spec={"points": {"zip": bad, "count_only": True}})["error"]["code"], "bad_request", bad)
 
     def test_place_outside_the_region_is_unsupported(self):
         r = call("run_v2", spec={"place": {"lat": 10.0, "lng": 10.0}})
         self.assertEqual(r["data"]["status"], "unsupported")
         r = call("run_v2", spec={"place": {"lat": 40.09, "lng": -100.10}})
         self.assertEqual(r["data"]["result"]["zip"], "00015")
+        r = call("run_v2", spec={"place": {"lat": 40.09, "lng": -100.17}})["data"]["result"]
+        self.assertEqual((r["past_events"], r["hazard_year"]), (1, 2010))
 
     def test_access_floors(self):
         no_money = dict(FULL, money=False)

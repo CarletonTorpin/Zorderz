@@ -42,7 +42,7 @@
 .zro-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .zro-views { display: inline-flex; border: 1px solid var(--zro-line); border-radius: 12px; overflow: hidden; }
 .zro-views button { border: 0; background: transparent; color: var(--zro-text); padding: 0 14px; min-height: 40px; font-size: .95rem; cursor: pointer; }
-.zro-views button[aria-pressed="true"] { background: var(--zro-accent); color: var(--sys-text-inv, Canvas); font-weight: 600; }
+.zro-views button[aria-pressed="true"] { background: var(--zro-accent); color: #0F172A; font-weight: 600; }
 
 /* the legend */
 .zro-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 10px; padding: 0; list-style: none; font-size: .85rem; color: var(--zro-muted); }
@@ -77,6 +77,8 @@
 .zro-who-btn { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; border: 0; background: transparent; color: var(--zro-text); text-align: left; cursor: pointer; padding: 0; font-size: .92rem; }
 .zro-who-btn:hover .zro-who-name { text-decoration: underline; }
 .zro-ini { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 22px; padding: 0 4px; border-radius: 6px; border: 1px solid var(--zro-line); font-size: .7rem; font-weight: 700; color: var(--zro-muted); flex: 0 0 auto; }
+/* Privacy View: a row is nobody, so its badge is an empty box */
+.zro-ini--pv { border-style: dashed; }
 .zro-who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zro-you { font-size: .75rem; color: var(--zro-muted); font-weight: 400; }
 .zro-cell { width: 92px; min-width: 92px; text-align: center; }
@@ -107,18 +109,24 @@
 .zro-seg button[aria-pressed="true"].is-can { background: var(--zro-can-bg); color: var(--zro-can-fg); font-weight: 700; }
 .zro-seg button[aria-pressed="true"].is-learning { background: var(--zro-learn-bg); color: var(--zro-learn-fg); font-weight: 700; }
 .zro-seg button[aria-pressed="true"].is-cannot { background: var(--zro-no-bg); color: var(--zro-no-fg); font-weight: 700; }
+/* a vehicle's third choice, "By the rule", has no tint of its own: an outline marks it instead */
+.zro-seg button[aria-pressed="true"].is-unset { box-shadow: inset 0 0 0 2px currentColor; font-weight: 700; }
 .zro-icon-btn { min-width: 44px; min-height: 44px; border: 1px solid var(--zro-line); border-radius: 12px; background: transparent; color: var(--zro-text); cursor: pointer; font-size: 1rem; }
 
 /* sheets (the kit draws the sheet; these are its contents) */
 .zro-form label { display: block; font-size: .9rem; font-weight: 600; margin: 10px 0 4px; color: var(--sys-text, CanvasText); }
-.zro-form input[type="text"], .zro-form input[type="date"], .zro-form select, .zro-form textarea { width: 100%; font-size: 16px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--sys-border, GrayText); border-radius: 10px; background: var(--sys-surface, Canvas); color: var(--sys-text, CanvasText); font-family: inherit; }
+.zro-form input[type="text"], .zro-form input[type="number"], .zro-form input[type="date"], .zro-form select, .zro-form textarea { width: 100%; font-size: 16px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--sys-border, GrayText); border-radius: 10px; background: var(--sys-surface, Canvas); color: var(--sys-text, CanvasText); font-family: inherit; }
 .zro-form textarea { min-height: 72px; resize: vertical; }
 .zro-form .zro-seg { display: flex; width: 100%; }
 .zro-form .zro-seg button { flex: 1 1 0; }
 .zro-help { font-size: .85rem; color: var(--sys-text-muted, GrayText); margin: 4px 0 0; }
+/* the rule in words, above a person's vehicles */
+.zro-vehicles .zro-vehicles-rule { margin: 0; padding: 8px 12px; color: var(--zro-muted); }
+.zro-vehicles .zro-row:first-of-type { border-top: 1px solid var(--zro-line); }
 .zro-ab-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .zro-ab-list li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--sys-border, GrayText); flex-wrap: wrap; }
-.zro-ab-list .zro-ab-name { flex: 1 1 160px; min-width: 0; color: var(--sys-text, CanvasText); }
+.zro-ab-list .zro-ab-name { flex: 1 1 160px; min-width: 0; font-size: 1rem; color: var(--sys-text, CanvasText); }
+@media (max-width: 480px) { .zro-ab-list .zro-ab-name { flex-basis: 100%; } }
 .zro-ab-list .zro-ab-name small { display: block; color: var(--sys-text-muted, GrayText); }
 .zro-ab-list li.is-retired .zro-ab-name { color: var(--sys-text-muted, GrayText); }
 .zro-ab-group { margin: 14px 0 4px; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--sys-text-muted, GrayText); }

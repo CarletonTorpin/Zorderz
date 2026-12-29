@@ -4,56 +4,38 @@
  * Description: OPTIONAL (beta) inventory app for the Zorderz dashboard. Tracks raw-material
  *   and parts stock against an immutable ledger (event sourcing). Supplier orders arrive as
  *   Incoming — typed in, from an uploaded invoice, or from supplier order mail — and stock goes
- *   up only when a person taps Received. Auto-deducts stock from billed jobs via each catalog
- *   item's Bill-of-Materials (its Item Engine `consumes[]`). Low-stock alerts, counts, usage
- *   forecasting and an ask-bar lookup (quantities only) round it out. Ships EMPTY: no catalog,
- *   no SKUs, no supplier list, no supplier costs, no seeds.
- * Version:     1.3.1-beta
+ *   up only when a person taps Received. Can take what paid jobs used off the stock, by each
+ *   catalog item's Bill of Materials (its Item Engine `consumes[]`). Low stock, counts, a usage
+ *   forecast and an ask-bar lookup (quantities only). What is stocked comes from the catalog,
+ *   and who supplies it from the supplier list on the settings page.
+ * Version:     1.5.0-beta
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: zorderz
- * Requires PHP: 7.4
+ * Requires PHP: 8.0
  *
  * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin.
  * It registers with the theme through the `zdz_register_apps` filter on after_setup_theme
  * and declines cleanly when the theme is absent.
  *
- * ── Catalog-clean design: no product taxonomy is compiled into this module ───
- *   - THE CATALOG IS THE ITEM ENGINE. This module owns no product taxonomy. What a business
- *     stocks, its SKUs, unit nouns, par/reorder policy and — critically — the BOM (an item's
- *     `consumes[]`) all live in ZDZ_Item_Engine. The seed SKU catalog and the BOM keyword map
- *     are GONE from code; with an empty catalog every resolver degrades to neutral and nothing
- *     breaks. A fictional demo catalog is available only via the Item Engine's own sample
- *     mechanism (Settings → "Apply sample catalog"), never auto-seeded.
- *   - The assistant prompt is an in-repo,
- *     placeholder-driven prompt template (defaults/assistant-prompt.md) assembled at runtime from
- *     the Business Profile + the live Item Engine catalog, sent through the shared ZDZ_Core_Poe
- *     client. The bot name is a setting (blank ⇒ the platform's default model) — no bot name is
- *     hardcoded.
- *   - Credentials come from ZDZ_Core_Settings (Poe key, FreshBooks); the plugin's private
- *     AES-CBC credential cascade and its own Poe HTTP client are dropped (reuse v1.0.1 core).
- *   - EVERY endpoint gates on REAL app-access (ZDZ_Plugin_API::user_can_access_app), not the
- *     blanket zdz_access_app cap that every role (incl. the shared kiosk) holds — the v1.1.6
- *     build already moved this way; it is preserved.
- *   - The item_id columns are widened by a real guarded migration (see ZSTOCK_DB). No REST routes exist in this module
- *     (admin-ajax only), so there is no namespace to move.
- *   - REPAIR: the earlier build did not actually run — the consumption query used non-existent columns
- *     and exact-string keyword equality, and the sync-log table was never created. Rebinding the
- *     catalog/BOM to the Item Engine and unifying the schema fixes all three.
- *
- * CORE-SERVICE BINDINGS (a service not yet built is bound via a documented filter with a neutral
- * fallback — no competing taxonomy is invented):
- *   - Item Engine : catalog + counts + `consumes[]` via ZDZ_Item_Engine (static API, with the
- *                   mirrored `zdz_item_*` filters as the load-order-safe fallback).
- *   - Connections : the consumption source (billed jobs) is ZDZ_Core_FreshBooks by default,
- *                   overridable via the `zstock_consumption_invoices` filter; missing/unconfigured
- *                   ⇒ a logged disposition, never a crash.
- *   - Ai          : ZDZ_Core_Poe (shared client) + ZDZ_Core_Settings (key/model).
+ * ── WHERE THINGS COME FROM ───────────────────────────────────────────
+ *   - The catalog is the Item Engine's: what a business stocks, its SKUs, unit nouns, when to
+ *     order and how much, and what each item is made of (`consumes[]`). Stock keeps none of it.
+ *     With an empty catalog every list is empty and nothing breaks; the Item Engine's sample
+ *     catalog is loaded only when an administrator asks for it.
+ *   - Billed jobs come from the billing system, or from another source on the
+ *     `zstock_consumption_invoices` filter (ZSTOCK_Sweep).
+ *   - A supplier's invoice is read by the site's Ai (ZDZ_LLM_Road). The keys of the Ai and of
+ *     billing are the site's own, under Zorderz → Credentials.
+ *   - Every request asks ZDZ_Plugin_API::user_can_access_app(). The plain `zdz_access_app`
+ *     capability is not enough: every role has it, the shared device's too.
+ *   - Costs, order totals, and the value of the stock go to the owner and administrators only, unless
+ *     the business opens them (ZSTOCK_Access).
  *
  * PREFIX:  zstock_  ·  CLASSES: ZSTOCK_* (module-local, not theme services)
  * TABLES:  wp_zstock_ledger, wp_zstock_stock, wp_zstock_supplier_orders,
- *          wp_zstock_order_items, wp_zstock_sync_log  (all ship EMPTY)
+ *          wp_zstock_order_items, wp_zstock_sync_log
  * APP ID:  stock   ·  THEME: registers via `zdz_register_apps` on after_setup_theme.
  *
  * Kill switch: define('ZSTOCK_DISABLE', true) in wp-config.php to load nothing.
@@ -64,6 +46,7 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // Kill switch (optional/beta module). Returning leaves the rest of the bundle untouched.
 if ( defined( 'ZSTOCK_DISABLE' ) && ZSTOCK_DISABLE ) {
@@ -71,21 +54,13 @@ if ( defined( 'ZSTOCK_DISABLE' ) && ZSTOCK_DISABLE ) {
 }
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZSTOCK_VERSION', '1.3.1-beta' );
-define( 'ZSTOCK_DB_VERSION', '1.3.0' );
+define( 'ZSTOCK_VERSION', '1.5.0-beta' );
+define( 'ZSTOCK_DB_VERSION', '1.5.0' );
 define( 'ZSTOCK_FILE', __FILE__ );
 define( 'ZSTOCK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZSTOCK_URL', plugin_dir_url( __FILE__ ) );
 define( 'ZSTOCK_APP_ID', 'stock' );
 define( 'ZSTOCK_NONCE', 'zstock_nonce' );
-
-/**
- * The assistant's answer sentinel. Protocol/marker tokens live in ONE constant, referenced by the
- * engine — never typed twice.
- */
-if ( ! defined( 'ZSTOCK_ASSISTANT_SENTINEL' ) ) {
-	define( 'ZSTOCK_ASSISTANT_SENTINEL', '[ZSTOCK_ANSWER]' );
-}
 
 // ── Small helpers ──────────────────────────────────────────────────
 if ( ! function_exists( 'zstock_log' ) ) {
@@ -121,34 +96,16 @@ function zstock_asset_ver( $rel ) {
 }
 
 /**
- * The Ai model to use: the platform's model registry (its `chat` slot), else the theme's shared
- * Ai-model setting. No model name is written here; '' means none is configured, and the callers
- * then say the Ai is not set up rather than guessing a model.
+ * The Ai model to use: the platform's model registry (its `chat` slot). No model name is written here; '' means none is
+ * configured, and the callers then say the Ai is not set up.
  */
 function zstock_default_model() {
-	if ( class_exists( 'ZDZ_Model_Registry' ) && is_callable( array( 'ZDZ_Model_Registry', 'model_for' ) ) ) {
-		$m = (string) ZDZ_Model_Registry::model_for( 'chat' );
-		if ( '' !== $m ) {
-			return $m;
-		}
-	}
-	return (string) get_option( 'zdz_core_ai_model', '' );
+	return class_exists( 'ZDZ_Model_Registry' ) && is_callable( array( 'ZDZ_Model_Registry', 'model_for' ) ) ? (string) ZDZ_Model_Registry::model_for( 'chat' ) : '';
 }
 
 /**
- * The inventory assistant's name. A SETTING — never a hardcoded bot name. Blank (the shipped
- * default) means "use the platform's default model with the in-repo prompt template", so the
- * intelligence never depends on a baked-in catalog.
- */
-function zstock_assistant() {
-	$bot = trim( (string) get_option( 'zstock_assistant', '' ) );
-	return '' !== $bot ? $bot : zstock_default_model();
-}
-
-/**
- * A one-line business descriptor for AI prompts, assembled at runtime from the Business Profile —
- * never a typed company/industry/place. Falls back to a neutral phrase when the profile is empty
- * (the shipped default).
+ * What the Ai is told about whose invoice it reads, from the Business Profile; "the business" while
+ * the profile is empty.
  *
  * @return string e.g. "Acme Co, a field-service business" or "the business"
  */
@@ -169,9 +126,12 @@ $zstock_includes = array(
 	'includes/class-zstock-db.php',
 	'includes/class-zstock-catalog.php',
 	'includes/class-zstock-orders.php',
+	'includes/class-zstock-access.php',
 	'includes/class-zstock-suppliers.php',
 	'includes/class-zstock-lookup.php',
 	'includes/class-zstock-engine.php',
+	'includes/class-zstock-sweep.php',
+	'includes/class-zstock-own.php',
 	'includes/class-zstock-admin.php',
 	'includes/class-zstock-dashboard.php',
 );
@@ -179,7 +139,7 @@ foreach ( $zstock_includes as $zstock_rel ) {
 	$zstock_path = ZSTOCK_DIR . $zstock_rel;
 	try {
 		if ( file_exists( $zstock_path ) ) {
-			require_once $zstock_path;
+			zdz_app_file( $zstock_path );
 		}
 	} catch ( \Throwable $e ) {
 		zstock_log( 'require failed: ' . $zstock_rel . ' :: ' . $e->getMessage() );
@@ -189,8 +149,7 @@ foreach ( $zstock_includes as $zstock_rel ) {
 /* ═══════════════════════════════════════════════════════════════════════════
  * ACTIVATION / DEACTIVATION (exposed to the bundle manifest)
  * ═══════════════════════════════════════════════════════════════════════════
- * The bundle's zorderz-apps.php calls these by name. Schema only — the tables ship EMPTY and are
- * NEVER seeded. Business data (a catalog) only ever arrives through the Item Engine.
+ * zorderz-apps.php calls these by name. They make the tables and put nothing in them.
  */
 function zstock_activate() {
 	if ( class_exists( 'ZSTOCK_DB' ) ) {
@@ -208,7 +167,7 @@ function zstock_deactivate() {
 function zstock_reschedule_sync() {
 	wp_clear_scheduled_hook( 'zstock_consumption_sweep' );
 	if ( ! get_option( 'zstock_auto_sync', '' ) ) {
-		return; // off by default (ship neutral).
+		return;
 	}
 	$interval = (string) get_option( 'zstock_sync_interval', 'daily' );
 	if ( ! in_array( $interval, array( 'hourly', 'twicedaily', 'daily' ), true ) ) {
@@ -228,6 +187,9 @@ add_action(
 	5
 );
 
+/** In an Identity Pack: rules.yml, who sees costs; parties.yml, the suppliers. */
+add_filter( 'zdz_identity_pack_consumers', array( 'ZSTOCK_Access', 'register_pack' ) );
+
 // ── Boot the AJAX + admin surfaces ──
 add_action(
 	'plugins_loaded',
@@ -239,6 +201,9 @@ add_action(
 			if ( class_exists( 'ZSTOCK_Admin' ) ) {
 				ZSTOCK_Admin::init();
 			}
+			if ( class_exists( 'ZSTOCK_Own' ) && class_exists( 'ZSTOCK_Sweep' ) ) {
+				ZSTOCK_Own::init(); // which invoices this site changed itself, for the next read of billed jobs
+			}
 			if ( class_exists( 'ZSTOCK_Suppliers' ) ) {
 				ZSTOCK_Suppliers::register(); // the supplier list for the Email app, and supplier mail -> Incoming
 			}
@@ -248,6 +213,18 @@ add_action(
 		}
 	),
 	20
+);
+
+// The switch is on but nothing is planned (it was ticked for the first time, or the site was moved): plan it.
+add_action(
+	'init',
+	zstock_safe(
+		function () {
+			if ( get_option( 'zstock_auto_sync', '' ) && ! wp_next_scheduled( 'zstock_consumption_sweep' ) ) {
+				zstock_reschedule_sync();
+			}
+		}
+	)
 );
 
 // ── Auto consumption sweep (billed jobs → stock deductions) ──
@@ -262,18 +239,6 @@ add_action(
 	)
 );
 
-/**
- * The app's earlier id, kept in people's app grants by older Zorderz releases, becomes the current one
- * (the theme's ZDZ_Rename_Migration performs it; a fresh install has nothing to rename).
- */
-add_filter(
-	'zdz_rename_map',
-	function ( $map ) {
-		$map['app_ids'] = array_merge( $map['app_ids'] ?? array(), array( 'stock-checker' => ZSTOCK_APP_ID ) );
-		return $map;
-	}
-);
-
 /* ═══════════════════════════════════════════════════════════════════════════
  * THEME INTEGRATION — DASHBOARD APP TILE
  * ═══════════════════════════════════════════════════════════════════════════
@@ -286,7 +251,7 @@ add_action(
 		if ( ! interface_exists( '\\Zorderz\\Widget_App_Interface' ) ) {
 			return;
 		}
-		require_once ZSTOCK_DIR . 'includes/class-zstock-app.php';
+		zdz_app_file( ZSTOCK_DIR . 'includes/class-zstock-app.php' );
 		add_filter(
 			'zdz_register_apps',
 			function ( $apps ) {

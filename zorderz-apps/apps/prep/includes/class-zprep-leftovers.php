@@ -1,10 +1,8 @@
 <?php
 /**
- * Zorderz Prep — persistent "save-for-future-use" offcut inventory.
- *
- * Ships EMPTY: install() creates the table only, never seeds a row. Every save-for-future
- * offcut produced by a cut plan auto-logs a row here; a later plan can consume them
- * (reserve -> commit/release) with the "Use available leftovers?" toggle.
+ * Zorderz Prep: the offcuts that are kept. Each one a cut plan leaves that is large enough is a row here, and a later plan
+ * may cut from them ("Use available leftovers?"): a piece is set aside when the plan is made, used up when the job is sent
+ * on, and let go again after RESERVATION_SECONDS when it is not.
  *
  * @package Zorderz\Prep
  */
@@ -15,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZPREP_Leftovers {
 
-	/** Neutral table basename (without $wpdb->prefix). */
+	/** The table's name, without the site's prefix. */
 	const TABLE = 'zdz_prep_leftovers';
 
 	/** Schema version. Bump to trigger maybe_upgrade(). */
@@ -30,7 +28,7 @@ class ZPREP_Leftovers {
 	}
 
 	/* ================================================================
-	 * MIGRATION — idempotent: dbDelta + explicit column adds.
+	 * THE TABLE
 	 * ================================================================ */
 	public static function migrate(): void {
 		global $wpdb;
@@ -40,40 +38,31 @@ class ZPREP_Leftovers {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		$sql = "CREATE TABLE {$table} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			created_at DATETIME NOT NULL,
-			created_by BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			source_job VARCHAR(64) NOT NULL DEFAULT '',
-			material VARCHAR(16) NOT NULL DEFAULT 'black',
-			roll_width_in TINYINT UNSIGNED NOT NULL DEFAULT 36,
+			material VARCHAR(16) NOT NULL DEFAULT '',
+			roll_width_in TINYINT(3) UNSIGNED NOT NULL DEFAULT '0',
 			width_in DECIMAL(6,2) NOT NULL DEFAULT 0,
 			length_in DECIMAL(6,2) NOT NULL DEFAULT 0,
 			bin_location VARCHAR(32) NULL,
 			status VARCHAR(16) NOT NULL DEFAULT 'available',
 			used_in_job VARCHAR(64) NULL,
 			reserved_until DATETIME NULL,
-			reserved_by BIGINT UNSIGNED NULL,
+			reserved_by BIGINT(20) UNSIGNED NULL,
 			notes TEXT NULL,
 			PRIMARY KEY  (id),
 			KEY idx_status_material (status, material),
 			KEY idx_reserved_until (reserved_until)
 		) {$charset};";
 
-		dbDelta( $sql );
-
-		// Belt-and-suspenders for pre-existing installs.
-		$cols = $wpdb->get_col( "SHOW COLUMNS FROM {$table}" );
-		if ( $cols && ! in_array( 'reserved_until', $cols, true ) ) {
-			$wpdb->query( "ALTER TABLE {$table} ADD COLUMN reserved_until DATETIME NULL" );
-		}
-		if ( $cols && ! in_array( 'reserved_by', $cols, true ) ) {
-			$wpdb->query( "ALTER TABLE {$table} ADD COLUMN reserved_by BIGINT UNSIGNED NULL" );
-		}
+		dbDelta( $sql ); // a default in quotes is brought up to date on an older table; one without is not
 
 		update_option( 'zprep_db_version', self::DB_VERSION, false );
 	}
 
-	/** Self-heal: run migrate() when the stored version is behind (folder-overwrite upgrade). */
+	/** Run migrate() when the stored version is behind (a site whose files were replaced). */
 	public static function maybe_upgrade(): void {
 		if ( get_option( 'zprep_db_version' ) === self::DB_VERSION ) {
 			return;
@@ -94,8 +83,8 @@ class ZPREP_Leftovers {
 				continue;
 			}
 
-			$material      = (string) ( $page['color'] ?? 'black' );
-			$roll_width_in = (int) ( $page['roll_width_in'] ?? 36 );
+			$material      = (string) ( $page['color'] ?? '' );
+			$roll_width_in = (int) ( $page['roll_width_in'] ?? 0 );
 			$width_in      = (float) ( $page['leftover_in'] ?? 0 );
 			$length_in     = (float) ( $page['sheet_length_in'] ?? $page['sheet_length'] ?? 0 );
 
@@ -166,7 +155,7 @@ class ZPREP_Leftovers {
 	}
 
 	/* ================================================================
-	 * RESERVE / COMMIT / RELEASE — atomic conditional updates.
+	 * RESERVE / COMMIT — atomic conditional updates.
 	 * ================================================================ */
 	public static function reserve( int $leftover_id, int $user_id ): bool {
 		global $wpdb;
@@ -192,19 +181,6 @@ class ZPREP_Leftovers {
 				"UPDATE {$table} SET status='used', used_in_job=%s, reserved_until=NULL, reserved_by=NULL
 				 WHERE id=%d AND status='reserved'",
 				$used_in_job,
-				$leftover_id
-			)
-		);
-		return 1 === $wpdb->rows_affected;
-	}
-
-	public static function release_reservation( int $leftover_id ): bool {
-		global $wpdb;
-		$table = self::table_name();
-		$wpdb->query(
-			$wpdb->prepare(
-				"UPDATE {$table} SET status='available', reserved_until=NULL, reserved_by=NULL
-				 WHERE id=%d AND status='reserved'",
 				$leftover_id
 			)
 		);
@@ -278,7 +254,7 @@ class ZPREP_Leftovers {
 
 	public static function update_bin( int $id, string $bin ): bool {
 		global $wpdb;
-		$bin = substr( sanitize_text_field( $bin ), 0, 32 );
+		$bin = mb_substr( sanitize_text_field( $bin ), 0, 32 );
 		$ok  = $wpdb->update( self::table_name(), array( 'bin_location' => $bin ), array( 'id' => $id ), array( '%s' ), array( '%d' ) );
 		return false !== $ok;
 	}
@@ -308,13 +284,13 @@ class ZPREP_Leftovers {
 		header( 'Content-Disposition: attachment; filename=zprep-leftovers-' . gmdate( 'Ymd-His' ) . '.csv' );
 
 		$out = fopen( 'php://output', 'w' );
-		fputcsv( $out, array( 'id', 'created_at', 'source_job', 'material', 'roll_width_in', 'width_in', 'length_in', 'bin_location', 'status', 'used_in_job', 'notes' ) );
+		ZDZ_Csv::put( $out, array( 'id', 'created_at', 'source_job', 'material', 'roll_width_in', 'width_in', 'length_in', 'bin_location', 'status', 'used_in_job', 'notes' ) );
 		foreach ( $rows as $r ) {
-			fputcsv(
+			ZDZ_Csv::put(
 				$out,
 				array(
 					$r['id'],
-					$r['created_at'],
+					get_date_from_gmt( (string) $r['created_at'] ),
 					$r['source_job'],
 					$r['material'],
 					$r['roll_width_in'],

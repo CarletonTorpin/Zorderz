@@ -1,7 +1,7 @@
 /*
  * The deep research page script's cases, run by ResearchPageScriptTest.php in Node:
  *   node -e "<this file>" <path to research.js> <path to chat-kit.js>
- * Prints one JSON object; the PHP test asserts on it. Neutral data only.
+ * Prints one JSON object; the PHP test asserts on it.
  */
 var fs = require('fs');
 var vm = require('vm');
@@ -166,6 +166,40 @@ function inMessage(box) { var body = new Node('div'); body.className = 'zana-msg
   p.run(); await tick(); await tick();
   out.goneHidden = box.hidden === true && box.textContent === '';
   out.badId = p.win.ZanaCards.research({ id: 'x' }, {}) === null;
+
+  /* its card is gone while it runs (another chat is open): asked about from elsewhere, and its person told once */
+  p = page({ canStart: true, i18n: { ready: 'Ready.', open: 'Open' } }, [working, working, Object.assign({}, done, { phase: 'done', session: 7 })]);
+  var toasts = [], onPage = null, opened = [];
+  p.win.document.hidden = true;
+  p.win.document.querySelector = function () { return onPage; };
+  p.win.ZDZ = { ui: { toast: function (words, o) { toasts.push([words, o.action]); o.onAction(); } } };
+  p.win.ZanaChat.open = function (o) { opened.push(o.session); };
+  box = p.win.ZanaCards.research({ id: 12 }, {});
+  body = inMessage(box);
+  p.run(); await tick();
+  box.isConnected = false;
+  p.run(); p.run(); await tick(); await tick();
+  out.watchQuiet = toasts.length;
+  p.run(); await tick(); await tick();
+  p.run(); await tick();
+  out.watchToasts = toasts;
+  out.watchOpened = opened;
+  out.watchAsked = p.asked.map(function (a) { return a[0]; });
+
+  /* the card is back: it asks for itself, and nobody is told */
+  p = page({ canStart: true, i18n: {} }, [working, done]);
+  toasts = [];
+  p.win.document.querySelector = function () { return onPage; };
+  p.win.ZDZ = { ui: { toast: function () { toasts.push(1); } } };
+  box = p.win.ZanaCards.research({ id: 12 }, {});
+  body = inMessage(box);
+  p.run(); await tick();
+  box.isConnected = false;
+  p.run();
+  onPage = box; box.isConnected = true;
+  p.run(); await tick(); await tick();
+  out.watchBack = [toasts.length, p.asked.length];
+  out.endWords = [K.endWords('done', {}), K.endWords('failed', {}), K.endWords('stopped', {})];
 
   process.stdout.write(JSON.stringify(out));
 })().catch(function (e) { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); });

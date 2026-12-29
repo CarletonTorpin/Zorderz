@@ -17,6 +17,10 @@
  * A slug the model built from a title also resolves when the library added "-<id>" to keep it unique. Nothing else is
  * guessed. A Private document is never linked, and code blocks are left exactly as written.
  *
+ * On the way back to the model (numbers_only()) a document is its number again: a title can hold a customer's name, and so can the
+ * address made of it. An answer goes back with the next question, and there the title goes too; in the data of a question only the
+ * address does, for its words go through the site's coder like all others.
+ *
  * Reads the knowledge app's own access rule (ZKV_ACL::sql_where_view) for the reader; without the knowledge app the
  * answer is returned exactly as it came.
  *
@@ -126,7 +130,13 @@ class ZANA_Vault_Links {
 		if ( ! $alts ) {
 			$alts[] = '(?!)';
 		}
-		return '(?:https?://)?(?:www\\\\?\\.)?(?:' . implode( '|', $alts ) . ')';
+		return '(?:https?://)?(?:www\\\\?\\.)?(?:' . implode( '|', $alts ) . ')' . self::home_re();
+	}
+
+	/** Where WordPress is in a subfolder ("/team"): that folder, which an address may leave out; else ''. */
+	private static function home_re() {
+		$home = rtrim( (string) wp_parse_url( self::base() . '/', PHP_URL_PATH ), '/' );
+		return '' === $home ? '' : '(?:' . preg_quote( $home, '#' ) . ')?';
 	}
 
 	private static function base() {
@@ -145,7 +155,7 @@ class ZANA_Vault_Links {
 	public static function slug_in( $url ) {
 		$url = trim( (string) $url );
 		if ( ! preg_match( '#^' . self::host_re() . '/vault/([a-z0-9][a-z0-9-]*)/?(?:[?\#].*)?$#i', $url, $m )
-			&& ! preg_match( '#^/vault/([a-z0-9][a-z0-9-]*)/?(?:[?\#].*)?$#i', $url, $m ) ) {
+			&& ! preg_match( '#^' . self::home_re() . '/vault/([a-z0-9][a-z0-9-]*)/?(?:[?\#].*)?$#i', $url, $m ) ) {
 			return '';
 		}
 		$slug = strtolower( $m[1] );
@@ -153,6 +163,113 @@ class ZANA_Vault_Links {
 			return '';
 		}
 		return $slug;
+	}
+
+	/* ── what goes back to the model ── */
+
+	/** @var array<string,array> slug => { id, title }, this request */
+	private static $known = array();
+
+	/** Tests: forget what was looked up. */
+	public static function forget(): void {
+		self::$known = array();
+	}
+
+	/**
+	 * A text on its way to the model, with library documents as numbers: "[Letter to Morgan](https://…/vault/letter-to-morgan)" is
+	 * "[VAULT-12]" again, as the model wrote it, and can be linked with it as before.
+	 *
+	 * @param bool $titles also the titles where they stand without a link, for an answer of the chat: apply() put them there for the
+	 *                     person who read it
+	 */
+	public static function numbers_only( $text, bool $titles = true ): string {
+		$text = (string) $text;
+		if ( $titles ) {   // what warn_recipients() writes under a draft
+			$say  = preg_split( '/%\d\$s/', __( 'Before you send: %1$s won\'t be able to open %2$s.', 'zorderz' ) );
+			$open = is_array( $say ) && 3 === count( $say ) ? trim( $say[0] ) : '';
+			if ( '' !== $open && false !== strpos( $text, $open ) ) {
+				$x    = preg_replace( '/(' . preg_quote( $open, '/' ) . '[^\n]*?' . preg_quote( trim( $say[1] ), '/' ) . ')[^\n]*/u', '$1 a library document in it.', $text );
+				$text = is_string( $x ) ? $x : (string) preg_replace( '/' . preg_quote( $open, '/' ) . '.*/', '', $text );
+			}
+		}
+		if ( 1 !== preg_match( '#(?:/|%2F|\(\s*<?|=\\\\*["\']?)vault\\\\*(?:/|%2F)#i', $text ) ) {
+			return $text;
+		}
+		// an address as people, JSON ("\/vault\/"), and other addresses ("%2Fvault%2F") write it
+		$sl   = '(?:\\\\*/|%2F)+';
+		$slug = '((?:%(?!2F|3F|23)[0-9a-f]{2}|[a-z0-9_])(?:%(?!2F|3F|23)[0-9a-f]{2}|[a-z0-9_-])*)';
+		$seen = array();   // the titles of the documents whose addresses stand here
+		$host = str_replace( '(?:https?://)', '(?:https?(?::|%3A)' . $sl . $sl . ')', self::host_re() );
+		$rest = 'vault' . $sl . $slug . '(?:(?:\\\\*[/?\#]|%2F|%3F|%23)[^\s)\]"\'<>\\\\]*)?';
+		$addr = '(?:' . $host . ')?' . $sl . $rest;
+		$link = '(?:(?:' . $host . ')?' . $sl . '|(?:\./)?)' . $rest;   // (in a link it may begin with "vault/")
+		$name = static function ( $slug ) use ( &$seen ) {
+			if ( in_array( strtolower( $slug ), array( 'shared', 'excerpt', 'l' ), true ) ) {
+				return '(a library page)';
+			}
+			list( $id, $title ) = self::known( strtolower( $slug ) );
+			if ( $id > 0 && 1 === preg_match( '/\S\s+\S/', $title ) && strlen( $title ) >= 8 ) {
+				$seen[ $title ] = '[VAULT-' . $id . ']';
+			}
+			return $id > 0 ? '[VAULT-' . $id . ']' : '(a library document)';
+		};
+		$cb = static function ( $m ) use ( $name ) { return $name( $m[1] ); };
+		// [title](address), also with <…> around it, a second title behind it, and brackets in the first one; an HTML link; an address alone
+		$x = preg_replace_callback( '#\[(?:[^\[\]]|\[[^\[\]\n]*\])*+\]\s{0,3}\(\s*<?\s*' . $link . '\s*>?(?:\s+(?:\\\\*"[^\n]*?"|\\\\*\'[^\n]*?\'|\([^\n)]*\)))?\s*\)#i', $cb, $text );
+		$x = is_string( $x ) ? preg_replace_callback( '#<a\b[^>]{0,400}?\bhref=\\\\*["\']?' . $link . '\\\\*["\']?[^>]{0,400}>.{0,1100}?<\\\\*/a>#is', $cb, $x ) : $x;
+		$x = is_string( $x ) ? preg_replace_callback( '#(?<![\w@.\-])' . $addr . '#i', $cb, $x ) : $x;
+		// the same document under another host (a copy of the site, another port): only one that this site knows
+		$other = 'https?(?::|%3A)' . $sl . $sl . '[^\s/%)\]"\'<>\\\\]+' . $sl . 'vault' . $sl . $slug . '(?:(?:\\\\*[/?\#]|%2F|%3F|%23)[^\s)\]"\'<>\\\\]*)?';
+		$known = static function ( $m ) use ( $name ) { return self::known( strtolower( $m[1] ) )[0] > 0 ? $name( $m[1] ) : $m[0]; };
+		$x     = is_string( $x ) ? preg_replace_callback( '#\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*+\]\s{0,3}\(\s*<?\s*' . $other . '\s*>?\s*\)#i', $known, $x ) : $x;
+		$x     = is_string( $x ) ? preg_replace_callback( '#(?<![\w@.\-])' . $other . '#i', $known, $x ) : $x;
+		// the title beside its address ("Letter to Morgan: https://…"), in any of their ways to write it
+		foreach ( $titles && is_string( $x ) ? $seen : array() as $title => $number ) {
+			$y = preg_replace( self::title_rx( (string) $title ), $number, $x );
+			$x = is_string( $y ) ? $y : str_ireplace( (string) $title, $number, $x );
+		}
+		return is_string( $x ) ? $x : (string) preg_replace( '#\S*(?:/|%2F)vault\\\\*(?:/|%2F)\S*#i', '(a library document)', $text );
+	}
+
+	/**
+	 * A title as people, JSON ("\u00e9", "\""), and HTML ("&#8220;") write it, over two lines, or cut short by three dots after its
+	 * first three words. Between the words of a short one ("November Sales", "Price List") may stand what marks or wraps words, and
+	 * no full stop, comma, or bar: "In November, sales were …" is no title.
+	 */
+	private static function title_rx( string $title ): string {
+		$words = array_map( static function ( $w ) {
+			return (string) preg_replace_callback( '/[^\x00-\x7f]/u', static function ( $c ) {   // (a letter that JSON or HTML writes as a number)
+				$n = (int) mb_ord( $c[0], 'UTF-8' );
+				return $n > 0 && $n < 65536 ? sprintf( '(?:%s|\\\\+u%04x|&\#0*%d;)', $c[0], $n, $n ) : $c[0];
+			}, preg_quote( $w, '~' ) );
+		}, preg_split( '/[^\p{L}\p{N}]+/u', $title, -1, PREG_SPLIT_NO_EMPTY ) ?: array() );
+		$gap   = '(?:\\\\+u[0-9a-f]{4}|&\#?[a-z0-9]{1,8};|' . ( count( $words ) > 3 ? '[^\p{L}\p{N}]' : '[\s*_"\'\x{201c}\x{201d}\x{2018}\x{2019}\\\\&()/-]' ) . ')++';
+		$head  = array_splice( $words, 0, 3 );
+		$whole = implode( $gap, array_merge( $head, $words ) );
+		$cut   = '';
+		foreach ( array_reverse( array_slice( $words, 0, 12 ) ) as $w ) {
+			$cut = '(?:' . $gap . $w . $cut . ')?';
+		}
+		return '~(?<![\p{L}\p{N}])(?:' . $whole . '(?![\p{L}\p{N}])' . ( $words ? '|' . implode( $gap, $head ) . $cut . '\s*(?:\x{2026}|\.{3})' : '' ) . ')~iu';
+	}
+
+	/** The number and the title of the document at this address, whoever may see it (apply() asks that before it links one); 0 = none. */
+	private static function known( string $slug ): array {
+		if ( ! isset( self::$known[ $slug ] ) ) {
+			$d = null;
+			try {
+				if ( null !== self::$resolver ) {
+					$d = call_user_func( self::$resolver, 'slug', $slug, 1 );
+				} elseif ( self::available() ) {
+					global $wpdb;
+					$d = $wpdb->get_row( $wpdb->prepare( "SELECT id, title FROM {$wpdb->prefix}zkv_documents WHERE slug = %s LIMIT 1", $slug ), ARRAY_A );
+				}
+			} catch ( \Throwable $e ) {
+				$d = null;
+			}
+			self::$known[ $slug ] = is_array( $d ) ? array( (int) ( $d['id'] ?? 0 ), trim( (string) ( $d['title'] ?? '' ) ) ) : array( 0, '' );
+		}
+		return self::$known[ $slug ];
 	}
 
 	/** A document the viewer may see, by slug (exact, else the one "<slug>-<id>" the Vault made unique). */
@@ -227,7 +344,7 @@ class ZANA_Vault_Links {
 	/** Is this link text just an address / a [VAULT-n] token (so the title should replace it)? */
 	private static function label_is_address( $label ) {
 		$l = trim( strip_tags( (string) $label ) );
-		if ( '' === $l || preg_match( '#^(?:https?://|www\.|/vault/|VAULT-\d+$)#i', $l ) ) {
+		if ( '' === $l || preg_match( '#^(?:https?://|www\.|' . self::home_re() . '/vault/|VAULT-\d+$)#i', $l ) ) {
 			return true;
 		}
 		foreach ( self::hosts() as $h ) {

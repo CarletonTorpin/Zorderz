@@ -11,8 +11,6 @@
  *   - Everyone else, by the page's address: the refusal and nothing more. A post with no nonce goes no further.
  *   - The page has no script, and a name with markup in it is shown as text.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

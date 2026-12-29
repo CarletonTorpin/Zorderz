@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Storage - where a signed PDF is kept. [CORE]
+ * ZAGR_Storage - where a signed PDF is kept.
  *
  * Two copies, never a public one:
  *   1. The app's own copy, always: encrypted under the agreements key (ZAGR_Key::seal_file, its files subkey) in

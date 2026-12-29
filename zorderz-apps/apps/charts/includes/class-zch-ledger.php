@@ -52,11 +52,10 @@ class ZCH_Ledger {
 	/** "0001234" and "1234" are the same invoice. */
 	public static function norm( $no ) {
 		$no = (string) $no;
-		if ( ! preg_match( '/^[A-Za-z0-9-]{1,20}$/D', $no ) ) {
+		if ( ! ZDZ_Doc_Number::ok( $no ) ) {
 			return null;
 		}
-		$n = ltrim( $no, '0' );
-		return '' === $n ? '0' : $n;
+		return ZDZ_Doc_Number::plain( $no );
 	}
 
 	/** The ledger row for one invoice or estimate, or null (no ledger, no row, two rows). */
@@ -90,7 +89,7 @@ class ZCH_Ledger {
 
 	/**
 	 * What the card shows about the customer and the payment, for a person already allowed to
-	 * open it. Dollar figures only with the money right.
+	 * open it. Money figures only with the money right.
 	 */
 	public static function identity( $kind, $no, $money ) {
 		$r = self::row( $kind, $no );
@@ -110,7 +109,8 @@ class ZCH_Ledger {
 			$out['invoiced'] = ! empty( $r['invoiced'] );
 			$out['amount']   = $money ? (float) ( $r['amount'] ?? 0 ) : null;
 		} else {
-			$out['pay_status']  = (string) ( $r['pay_status'] ?? '' );
+			$word               = (string) ( $r['pay_status'] ?? '' );
+			$out['pay_status']  = method_exists( 'ZDZ_Compensation', 'is_paid_word' ) && ZDZ_Compensation::is_paid_word( $word ) ? 'paid' : $word; // collected from a saved card is paid
 			$out['amount']      = $money ? (float) ( $r['amount'] ?? 0 ) : null;
 			$out['paid']        = $money ? (float) ( $r['paid'] ?? 0 ) : null;
 			$out['outstanding'] = $money ? (float) ( $r['outstanding'] ?? 0 ) : null;

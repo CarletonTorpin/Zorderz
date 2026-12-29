@@ -1,16 +1,17 @@
 <?php
 /**
- * ZAGR_PDF - a small, dependency-free PDF writer. [CORE]
+ * ZAGR_PDF - a small, dependency-free PDF writer.
  *
  * Three faces (Helvetica, Helvetica-Bold, and Helvetica-Oblique for typed signatures), paragraphs made of runs (bold and
  * plain words in one wrapped paragraph), simple tables, a footer with "Page N of M" on every page, and the document's
  * title in its info dictionary. PDF 1.4, the base-14 Helvetica faces in WinAnsi (no font embedding), deterministic for
  * the same input (no dates written by the writer itself).
  *
- * Coordinates: top-down (y is the distance from the top margin); points, 72 per inch; US Letter.
+ * Coordinates: top-down (y is the distance from the top margin); points, 72 per inch. The page is US Letter or A4, as the
+ * business prints (Business Profile, Paper size): asked once, when the document is begun.
  *
  * A "paper" mode for the card layout (ZAGR_PDF_Paper), opted into by the constructor's third argument; without it the
- * classic layout's output is unchanged. Paper mode adds: one JPEG drawn as an image (DCTDecode, the bytes passed
+ * classic layout is drawn. Paper mode adds: one JPEG drawn as an image (DCTDecode, the bytes passed
  * through: the logo, one object shared by every page), rounded boxes, circles, lines, a five-colour stripe in a rounded
  * clip, text placed at a point (left or right aligned), and on output a running head on every page after the first
  * (the small logo, a title, a thin stripe) and a footer ("Page n of N") on every page, both marked /Artifact (page
@@ -25,10 +26,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZAGR_PDF {
 
-	const PAGE_W = 612.0;
-	const PAGE_H = 792.0;
+	const LETTER = array( 612.0, 792.0 );
+	const A4     = array( 595.0, 842.0 );
 	const MARGIN = 54.0;
 	const FOOT   = 30.0; // room kept for the footer
+
+	/** The page's width and height, in points. */
+	private $page_w = 612.0;
+	private $page_h = 792.0;
 
 	private $pages  = array();
 	private $buf    = '';
@@ -41,31 +46,33 @@ class ZAGR_PDF {
 	private $logo    = null;
 	private $running = '';
 	private $top     = self::MARGIN;                        // where a new page's words start
-	private $limit   = self::PAGE_H - self::MARGIN - self::FOOT;   // where a page's words must end
+	private $limit   = 0.0;                                 // where a page's words must end
 
 	const PAPER_TOP   = 70.0;    // below the running head and its stripe
 	const PAPER_FIRST = 34.0;    // page one starts at its band
-	const PAPER_LIMIT = 736.0;   // above the footer's rule
+	const PAPER_FOOT  = 56.0;    // the footer and its rule
 
 	/**
-	 * $paper: array() for 1.0's layout, or { logo: { data, w, h } | null, running: string } for the paper
+	 * $paper: array() for the classic layout, or { logo: { data, w, h } | null, running: string } for the paper
 	 * form's (ZAGR_PDF_Paper).
 	 */
 	public function __construct( string $title = '', string $footer = '', ?array $paper = null ) {
 		$this->title  = $title;
 		$this->footer = $footer;
+		list( $this->page_w, $this->page_h ) = class_exists( 'ZDZ_Business_Profile_Paper' ) && 'a4' === ZDZ_Business_Profile_Paper::size() ? self::A4 : self::LETTER;
+		$this->limit  = $this->page_h - self::MARGIN - self::FOOT;
 		if ( null !== $paper ) {
 			$this->paper   = true;
 			$this->logo    = isset( $paper['logo']['data'] ) && '' !== (string) $paper['logo']['data'] ? $paper['logo'] : null;
 			$this->running = (string) ( $paper['running'] ?? '' );
 			$this->top     = self::PAPER_TOP;
-			$this->limit   = self::PAPER_LIMIT;
+			$this->limit   = $this->page_h - self::PAPER_FOOT;
 			$this->y       = self::PAPER_FIRST;
 		}
 	}
 
 	public function content_width(): float {
-		return self::PAGE_W - 2 * self::MARGIN;
+		return $this->page_w - 2 * self::MARGIN;
 	}
 
 	public function cursor(): float {
@@ -114,13 +121,13 @@ class ZAGR_PDF {
 	/* ---------------------------------------------------------------- drawing */
 
 	public function rect( float $x, float $top, float $w, float $h, array $rgb ): void {
-		$y0         = self::PAGE_H - ( $top + $h );
+		$y0         = $this->page_h - ( $top + $h );
 		$this->buf .= sprintf( "%.3F %.3F %.3F rg %.3F %.3F %.3F %.3F re f\n", $rgb[0] / 255, $rgb[1] / 255, $rgb[2] / 255, $x, $y0, $w, $h );
 	}
 
 	/** An outlined box (the notice's border). */
 	public function frame( float $x, float $top, float $w, float $h, float $lw = 1.2 ): void {
-		$y0         = self::PAGE_H - ( $top + $h );
+		$y0         = $this->page_h - ( $top + $h );
 		$this->buf .= sprintf( "%.2F w 0 0 0 RG %.3F %.3F %.3F %.3F re S\n", $lw, $x, $y0, $w, $h );
 	}
 
@@ -131,10 +138,10 @@ class ZAGR_PDF {
 	}
 
 	/** The path of a rounded rectangle (top-down coordinates). */
-	private static function round_path( float $x, float $top, float $w, float $h, float $r ): string {
+	private function round_path( float $x, float $top, float $w, float $h, float $r ): string {
 		$r  = max( 0.0, min( $r, $w / 2, $h / 2 ) );
-		$y0 = self::PAGE_H - ( $top + $h );
-		$y1 = self::PAGE_H - $top;
+		$y0 = $this->page_h - ( $top + $h );
+		$y1 = $this->page_h - $top;
 		$k  = 0.5523 * $r;
 		$x1 = $x + $w;
 		return sprintf( "%.2F %.2F m %.2F %.2F l %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F l %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F l %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F l %.2F %.2F %.2F %.2F %.2F %.2F c h\n",
@@ -146,7 +153,7 @@ class ZAGR_PDF {
 
 	/** A rounded box: filled ($fill), outlined ($stroke, $lw), or both. */
 	public function round_box( float $x, float $top, float $w, float $h, float $r, ?array $fill, ?array $stroke = null, float $lw = 0.8 ): void {
-		$path = self::round_path( $x, $top, $w, $h, $r );
+		$path = $this->round_path( $x, $top, $w, $h, $r );
 		if ( null !== $fill ) {
 			$this->buf .= 'q ' . self::rgbf( $fill ) . " rg\n" . $path . "f Q\n";
 		}
@@ -157,7 +164,7 @@ class ZAGR_PDF {
 
 	/** A filled circle; $cy is its centre, from the top. */
 	public function circle( float $cx, float $cy, float $r, array $fill ): void {
-		$y = self::PAGE_H - $cy;
+		$y = $this->page_h - $cy;
 		$k = 0.5523 * $r;
 		$this->buf .= 'q ' . self::rgbf( $fill ) . sprintf( " rg\n%.2F %.2F m %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F %.2F %.2F %.2F %.2F c %.2F %.2F %.2F %.2F %.2F %.2F c f Q\n",
 			$cx + $r, $y, $cx + $r, $y + $k, $cx + $k, $y + $r, $cx, $y + $r, $cx - $k, $y + $r, $cx - $r, $y + $k, $cx - $r, $y,
@@ -166,7 +173,7 @@ class ZAGR_PDF {
 
 	/** A horizontal line; $dash e.g. array( 3, 2 ) for a dashed one. */
 	public function hline( float $x, float $top, float $w, array $rgb, float $lw = 0.8, array $dash = array() ): void {
-		$y = self::PAGE_H - $top;
+		$y = $this->page_h - $top;
 		$this->buf .= sprintf( 'q %.2F w ', $lw ) . self::rgbf( $rgb ) . ' RG ' . ( $dash ? '[' . implode( ' ', array_map( 'floatval', $dash ) ) . '] 0 d ' : '' )
 			. sprintf( "%.2F %.2F m %.2F %.2F l S Q\n", $x, $y, $x + $w, $y );
 	}
@@ -177,10 +184,10 @@ class ZAGR_PDF {
 		if ( ! $n ) {
 			return;
 		}
-		$this->buf .= "q\n" . self::round_path( $x, $top, $w, $h, $h / 2 ) . "W n\n";
+		$this->buf .= "q\n" . $this->round_path( $x, $top, $w, $h, $h / 2 ) . "W n\n";
 		$cw = $w / $n;
 		foreach ( array_values( $colours ) as $i => $c ) {
-			$this->buf .= self::rgbf( $c ) . sprintf( " rg %.3F %.3F %.3F %.3F re f\n", $x + $i * $cw, self::PAGE_H - ( $top + $h ), $cw + ( $i < $n - 1 ? 0.6 : 0 ), $h );
+			$this->buf .= self::rgbf( $c ) . sprintf( " rg %.3F %.3F %.3F %.3F re f\n", $x + $i * $cw, $this->page_h - ( $top + $h ), $cw + ( $i < $n - 1 ? 0.6 : 0 ), $h );
 		}
 		$this->buf .= "Q\n";
 	}
@@ -191,7 +198,7 @@ class ZAGR_PDF {
 			return false;
 		}
 		$h          = $w * (int) $this->logo['h'] / (int) $this->logo['w'];
-		$this->buf .= sprintf( "q %.3F 0 0 %.3F %.3F %.3F cm /Im1 Do Q\n", $w, $h, $x, self::PAGE_H - ( $top + $h ) );
+		$this->buf .= sprintf( "q %.3F 0 0 %.3F %.3F %.3F cm /Im1 Do Q\n", $w, $h, $x, $this->page_h - ( $top + $h ) );
 		return true;
 	}
 
@@ -243,22 +250,20 @@ class ZAGR_PDF {
 		if ( 'box0' === $face || 'box1' === $face ) {
 			$side = $size * 0.70;
 			$bx   = $x + $size * 0.05;
-			$by   = self::PAGE_H - $baseline_from_top - $size * 0.02;
+			$by   = $this->page_h - $baseline_from_top - $size * 0.02;
 			$this->buf .= sprintf( "q %.3F %.3F %.3F RG %.2F w %.2F %.2F %.2F %.2F re S\n", $rgb[0] / 255, $rgb[1] / 255, $rgb[2] / 255, $size * 0.06, $bx, $by, $side, $side );
 			if ( 'box1' === $face ) {
 				$this->buf .= sprintf( "%.2F %.2F m %.2F %.2F l S\n%.2F %.2F m %.2F %.2F l S\n", $bx, $by, $bx + $side, $by + $side, $bx, $by + $side, $bx + $side, $by );
 			}
 			$this->buf .= "Q\n";
 			// the text layer says which box is checked, in invisible text (render mode 3) over the box.
-			// the render mode is part of the graphics state and outlives ET, so it is set back to 0 (fill)
-			// in the same text object; 1.0.x left it at 3, and every word drawn after the boxes on that page was
-			// invisible (the subcontractor disclaimer and the start of the Mechanics Lien Warning), though still in
-			// the text layer
-			$this->buf .= sprintf( "BT /F1 %.2F Tf 3 Tr %.3F %.3F Td (%s) Tj 0 Tr ET\n", $size * 0.6, $bx, self::PAGE_H - $baseline_from_top, 'box1' === $face ? '[X]' : '[ ]' );
+			// The render mode is part of the graphics state and outlives ET, so it is set back to 0 (fill) in the
+			// same text object: left at 3, every word drawn after it on the page would be invisible.
+			$this->buf .= sprintf( "BT /F1 %.2F Tf 3 Tr %.3F %.3F Td (%s) Tj 0 Tr ET\n", $size * 0.6, $bx, $this->page_h - $baseline_from_top, 'box1' === $face ? '[X]' : '[ ]' );
 			return;
 		}
 		$this->buf .= sprintf( "BT /%s %.2F Tf %.3F %.3F %.3F rg %.3F %.3F Td (%s) Tj ET\n",
-			$this->font( $face ), $size, $rgb[0] / 255, $rgb[1] / 255, $rgb[2] / 255, $x, self::PAGE_H - $baseline_from_top, $this->esc( $text ) );
+			$this->font( $face ), $size, $rgb[0] / 255, $rgb[1] / 255, $rgb[2] / 255, $x, $this->page_h - $baseline_from_top, $this->esc( $text ) );
 	}
 
 	/** One line, not wrapped. $o: face (regular|bold|italic), bold, size, rgb, x, lead, align (left|center). */
@@ -270,7 +275,7 @@ class ZAGR_PDF {
 		$x    = (float) ( $o['x'] ?? self::MARGIN );
 		$this->ensure( $lead );
 		if ( ( $o['align'] ?? 'left' ) === 'center' ) {
-			$x = ( self::PAGE_W - $this->text_width( $text, $size, $face ) ) / 2;
+			$x = ( $this->page_w - $this->text_width( $text, $size, $face ) ) / 2;
 		}
 		$this->draw_text( $x, $this->y + $size * 0.80, $text, $face, $size, $rgb );
 		$this->y += $lead;
@@ -288,7 +293,7 @@ class ZAGR_PDF {
 	public function runs( array $runs, array $o = array() ): void {
 		$size  = (float) ( $o['size'] ?? 10.5 );
 		$x0    = (float) ( $o['x'] ?? self::MARGIN );
-		$width = (float) ( $o['width'] ?? ( self::PAGE_W - self::MARGIN - $x0 ) );
+		$width = (float) ( $o['width'] ?? ( $this->page_w - self::MARGIN - $x0 ) );
 		$lead  = (float) ( $o['lead'] ?? $size * 1.35 );
 		$rgb   = $o['rgb'] ?? array( 0, 0, 0 );
 		foreach ( $this->layout( $runs, $size, $width ) as $line ) {
@@ -464,7 +469,7 @@ class ZAGR_PDF {
 			$cid       = $next++;
 			$obj[ $cid ] = '<< /Length ' . strlen( $content ) . " >>\nstream\n" . $content . "\nendstream";
 			$pid       = $next++;
-			$obj[ $pid ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' . self::PAGE_W . ' ' . self::PAGE_H . '] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >>' . $xobj . ' >> /Contents ' . $cid . ' 0 R >>';
+			$obj[ $pid ] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' . $this->page_w . ' ' . $this->page_h . '] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >>' . $xobj . ' >> /Contents ' . $cid . ' 0 R >>';
 			$kids[]    = $pid . ' 0 R';
 		}
 		$info         = $next++;
@@ -503,13 +508,13 @@ class ZAGR_PDF {
 			}
 			$this->stripe( self::MARGIN, 50, $w, 3, ZAGR_PDF_Paper::stripes() );
 		}
-		$this->hline( self::MARGIN, self::PAGE_H - 46, $w, array( 211, 216, 222 ), 0.8 );
+		$this->hline( self::MARGIN, $this->page_h - 46, $w, array( 211, 216, 222 ), 0.8 );
 		$pg = sprintf( 'Page %d of %d', $page, $of );
 		if ( '' !== $this->footer ) {
 			// never as far as "Page n of N" (a long legal name is cut, with an ellipsis)
-			$this->text_at( self::MARGIN, self::PAGE_H - 32, $this->fit_line( $this->footer, 10, 'regular', $w - $this->text_width( $pg, 10 ) - 14 ), 'regular', 10, $grey );
+			$this->text_at( self::MARGIN, $this->page_h - 32, $this->fit_line( $this->footer, 10, 'regular', $w - $this->text_width( $pg, 10 ) - 14 ), 'regular', 10, $grey );
 		}
-		$this->text_at( self::MARGIN + $w, self::PAGE_H - 32, $pg, 'regular', 10, $grey, 'right' );
+		$this->text_at( self::MARGIN + $w, $this->page_h - 32, $pg, 'regular', 10, $grey, 'right' );
 		$out       = "/Artifact BMC\n" . $this->buf . "EMC\n";
 		$this->buf = $keep;
 		return $out;

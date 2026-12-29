@@ -28,13 +28,12 @@ final class DataPortabilitySecretsTest extends TestCase {
 	}
 
 	/**
-	 * Every real credential must be recognized as secret — including the two the old
-	 * name-substring denylist missed (the review_bridge_key export leak, Aug 2026).
+	 * Every credential must be recognized as one, also those whose name has no plain word for it.
 	 */
 	public function test_known_credentials_are_secret(): void {
 		$secrets = array(
-			'zdz_core_review_bridge_key', // the fixed leak: caught by exact-name list + _key suffix
-			'zsch_graph_token',           // nested-token bundle: caught by exact-name list + _token suffix
+			'zdz_core_review_bridge_key', // the list of names, and the _key ending
+			'zsch_graph_token',           // a bundle of tokens: the list of names, and the _token ending
 			'zdz_core_poe_api_key',
 			'zdz_core_fb_client_secret',
 			'zdz_core_fb_access_token',
@@ -58,7 +57,7 @@ final class DataPortabilitySecretsTest extends TestCase {
 	 */
 	public function test_business_options_are_not_secret(): void {
 		$safe = array(
-			'zdz_core_ai_model',
+			'zana_zip_place_url',
 			'zdz_core_review_bridge_url', // the URL is not the key; it must still travel
 			'zdz_core_fb_account_id',
 			'blogname',

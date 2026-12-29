@@ -2,13 +2,12 @@
 /**
  * ZSCH_Connections — account + feed models for Connected Calendars.
  *
- * Owner-scoping is enforced HERE, at the data layer (INV-Ownership): every
+ * Owner-scoping is enforced HERE, at the data layer: every
  * read/mutation takes the acting user id and filters `owner_user_id` in SQL —
  * a leaked/guessed numeric id returns nothing. Admins get roster STATUS only
  * (provider, label, status, counts) — never tokens, never other users' feed
  * details beyond names.
  *
- * @since 1.6.0 (Connected Calendars)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -53,10 +52,18 @@ class ZSCH_Connections {
 			return new WP_Error( 'zsch_conn_input', 'Invalid account identity.' );
 		}
 
-		$existing_id = (int) $wpdb->get_var( $wpdb->prepare(
-			'SELECT id FROM ' . self::t_accounts() . ' WHERE owner_user_id = %d AND provider = %s AND external_id = %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$existing    = $wpdb->get_row( $wpdb->prepare(
+			'SELECT id, scopes FROM ' . self::t_accounts() . ' WHERE owner_user_id = %d AND provider = %s AND external_id = %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$owner_user_id, $provider, $external_id
 		) );
+		$existing_id = $existing ? (int) $existing->id : 0;
+		/* Signed in again with the ordinary Connect button, which asks for reading: what the person allowed before still
+		 * stands with Microsoft, but this first token does not carry it. The account keeps what it may do, and the token is
+		 * taken for spent, so the next use fetches one that does (ZSCH_Vault). Google hands back the sum by itself. */
+		if ( $existing && 'microsoft' === $provider && self::scopes_grant_write( (string) $existing->scopes, $provider ) && ! self::scopes_grant_write( $scopes, $provider ) ) {
+			$scopes               = (string) $existing->scopes;
+			$tokens['expires_in'] = 0;
+		}
 
 		if ( $existing_id <= 0 ) {
 			$ok = $wpdb->insert( self::t_accounts(), array(
@@ -117,13 +124,13 @@ class ZSCH_Connections {
 	public static function list_for_user( int $user_id ): array {
 		global $wpdb;
 		$accounts = $wpdb->get_results( $wpdb->prepare(
-			'SELECT id, provider, email_label, status, last_error, updated_at FROM ' . self::t_accounts() . ' WHERE owner_user_id = %d ORDER BY provider, email_label', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			'SELECT id, provider, email_label, status, scopes, last_error, updated_at FROM ' . self::t_accounts() . ' WHERE owner_user_id = %d ORDER BY provider, email_label', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$user_id
 		) );
 		$out = array();
 		foreach ( (array) $accounts as $a ) {
 			$feeds = $wpdb->get_results( $wpdb->prepare(
-				'SELECT id, external_cal_id, name, color, mode, privacy, last_synced_at, sync_status FROM ' . self::t_feeds() . ' WHERE account_id = %d ORDER BY name', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				'SELECT * FROM ' . self::t_feeds() . ' WHERE account_id = %d ORDER BY name', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 				(int) $a->id
 			) );
 			$out[] = array(
@@ -131,6 +138,8 @@ class ZSCH_Connections {
 				'provider'    => (string) $a->provider,
 				'email_label' => (string) $a->email_label,
 				'status'      => (string) $a->status,
+				// May the app write into it? Said as yes or no: the browser has no use for the scopes.
+				'can_write'   => self::scopes_grant_write( (string) $a->scopes, (string) $a->provider ),
 				'feeds'       => array_map( static function ( $f ) {
 					return array(
 						'id'              => (int) $f->id,
@@ -139,6 +148,7 @@ class ZSCH_Connections {
 						'color'           => (string) $f->color,
 						'mode'            => (string) $f->mode,
 						'privacy'         => (string) $f->privacy,
+						'writeback_detail' => (string) ( $f->writeback_detail ?? 'title_time' ),   // not there until the tables are up to date
 						'last_synced_at'  => $f->last_synced_at ? (string) $f->last_synced_at : null,
 						'sync_status'     => (string) $f->sync_status,
 					);
@@ -165,6 +175,12 @@ class ZSCH_Connections {
 			'SELECT id FROM ' . self::t_feeds() . ' WHERE account_id = %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$account_id
 		) );
+		// The last moment the copies in these calendars can be reached: the sign-in goes with the row.
+		if ( class_exists( 'ZSCH_Writeback' ) ) {
+			foreach ( (array) $feed_ids as $fid ) {
+				ZSCH_Writeback::purge_feed( (int) $fid );
+			}
+		}
 		if ( ! empty( $feed_ids ) ) {
 			$in = implode( ',', array_map( 'intval', $feed_ids ) );
 			$wpdb->query( 'DELETE FROM ' . self::t_events() . " WHERE feed_id IN ({$in})" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -227,9 +243,106 @@ class ZSCH_Connections {
 		if ( ! $row ) {
 			return false;
 		}
+		// Copies of appointments in it come out first: without the row nothing would know where they are.
+		if ( class_exists( 'ZSCH_Writeback' ) ) {
+			ZSCH_Writeback::purge_feed( $feed_id );
+		}
 		$wpdb->delete( self::t_events(), array( 'feed_id' => $feed_id ), array( '%d' ) );
 		$wpdb->delete( self::t_feeds(), array( 'id' => $feed_id ), array( '%d' ) );
 		return true;
+	}
+
+	// ── the calendar that takes copies of a person's appointments ──
+
+	/** How much of an appointment a copy may say, from most to least. */
+	const DETAILS = array( 'full', 'title_time', 'busy_only' );
+
+	/**
+	 * Do these granted scopes allow writing? Whole words only: Google's reading scope is `…/auth/calendar.events.readonly`,
+	 * which has the writing one in it, and an account that was only ever asked for reading must not pass.
+	 *
+	 * @param string $scopes   as the provider gave them, separated by spaces
+	 * @param string $provider 'google' | 'microsoft'
+	 */
+	public static function scopes_grant_write( string $scopes, string $provider ): bool {
+		$given = preg_split( '/\s+/', strtolower( trim( $scopes ) ), -1, PREG_SPLIT_NO_EMPTY ) ?: array();
+		$write = 'microsoft' === $provider
+			? array( 'calendars.readwrite', 'https://graph.microsoft.com/calendars.readwrite' )
+			: array( 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar' );
+		return (bool) array_intersect( $write, $given );
+	}
+
+	/**
+	 * One calendar with what is needed to write into it, or null when it is gone.
+	 *
+	 * `ready` is false while nothing can be written there: the account waits to be connected again, or no longer allows
+	 * writing. What is to be done then waits too.
+	 *
+	 * @return object|null { feed_id, account_id, external_cal_id, name, writeback_detail, mode, provider, owner_user_id, email_label, ready }
+	 */
+	public static function feed( int $feed_id ) {
+		return self::one_feed( 'f.id = %d', $feed_id );
+	}
+
+	/** The one calendar this person's appointments are copied into, or null. */
+	public static function writeback_feed_for_user( int $user_id ) {
+		return $user_id > 0 ? self::one_feed( "a.owner_user_id = %d AND f.mode = 'two_way'", $user_id ) : null;
+	}
+
+	private static function one_feed( string $where, int $value ) {
+		global $wpdb;
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- table names are $wpdb->prefix plus fixed names; $where is one of the two literals above, with one placeholder
+		$f = $wpdb->get_row( $wpdb->prepare(
+			'SELECT f.id AS feed_id, f.account_id, f.external_cal_id, f.name, f.writeback_detail, f.mode, a.provider, a.owner_user_id, a.email_label, a.scopes, a.status
+			 FROM ' . self::t_feeds() . ' f INNER JOIN ' . self::t_accounts() . ' a ON a.id = f.account_id
+			 WHERE ' . $where . ' ORDER BY f.id ASC LIMIT 1',
+			$value
+		) );
+		// phpcs:enable
+		if ( ! $f ) {
+			return null;
+		}
+		$f->ready = 'ok' === (string) $f->status && self::scopes_grant_write( (string) $f->scopes, (string) $f->provider );
+		unset( $f->scopes );
+		return $f;
+	}
+
+	/** @return int[] everybody who has picked a calendar for copies. */
+	public static function people_with_copies(): array {
+		global $wpdb;
+		return array_map( 'intval', (array) $wpdb->get_col( 'SELECT DISTINCT a.owner_user_id FROM ' . self::t_feeds() . ' f INNER JOIN ' . self::t_accounts() . " a ON a.id = f.account_id WHERE f.mode = 'two_way' ORDER BY a.owner_user_id" ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table names only; no value
+	}
+
+	/**
+	 * Make this calendar the one for copies, or none of them (0). One a person, never two: each would hold its own copy
+	 * of everything. ZSCH_Writeback::choose() is the only caller: it has asked whose the calendar is and has seen to the
+	 * copies in the one that was chosen before.
+	 */
+	public static function set_writeback_feed( int $user_id, int $feed_id ): void {
+		global $wpdb;
+		$now = gmdate( 'Y-m-d H:i:s' );
+		$wpdb->query( $wpdb->prepare(
+			'UPDATE ' . self::t_feeds() . " SET mode = 'conflict', updated_at = %s WHERE mode = 'two_way' AND id <> %d AND account_id IN ( SELECT id FROM " . self::t_accounts() . ' WHERE owner_user_id = %d )', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table names are $wpdb->prefix plus fixed names
+			$now, $feed_id, $user_id
+		) );
+		if ( $feed_id > 0 ) {
+			$wpdb->query( $wpdb->prepare(
+				'UPDATE ' . self::t_feeds() . " SET mode = 'two_way', updated_at = %s WHERE id = %d AND account_id IN ( SELECT id FROM " . self::t_accounts() . ' WHERE owner_user_id = %d )', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- as above
+				$now, $feed_id, $user_id
+			) );
+		}
+	}
+
+	/** How much of an appointment may stand in this calendar. The caller has asked whose it is. */
+	public static function set_writeback_detail( int $feed_id, string $detail ): void {
+		global $wpdb;
+		$wpdb->update(
+			self::t_feeds(),
+			array( 'writeback_detail' => in_array( $detail, self::DETAILS, true ) ? $detail : 'title_time', 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ),
+			array( 'id' => $feed_id ),
+			array( '%s', '%s' ),
+			array( '%d' )
+		);
 	}
 
 	// ── admin roster (status only) ─────────────────────────────────

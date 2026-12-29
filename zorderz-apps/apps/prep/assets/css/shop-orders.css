@@ -1,0 +1,61 @@
+/*
+ * Zorderz Prep: the shop's own orders (shop-orders.js), and a photo read into a form (photo.js). Theme colours only, so light,
+ * dark, system and sunlight all follow. What a person must act on uses the theme's checked pair of a ground and its ink.
+ * Everything pressed is at least 44 pixels high.
+ */
+
+/* The photo: its button, and the page itself. It stays in sight while the rows under it are compared. */
+.zprep-ph-pick { position: relative; min-height: 44px; cursor: pointer; }
+.zprep-ph-pick:focus-within { box-shadow: var(--sys-focus); }
+.zprep-ph-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.zprep-ph-shelf { --zprep-pad: var(--ref-space-4); position: sticky; top: calc(-1 * var(--zprep-pad)); z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; max-height: 45vh; margin: 0 0 8px; padding: var(--zprep-pad) 0 8px; overflow: auto; background: var(--sys-surface); border-bottom: 1px solid var(--sys-border); } /* it covers the window's own padding, where rows would show above it */
+.zprep-sec-panel .zprep-ph-shelf { --zprep-pad: 12px; background: var(--sys-bg); }
+.zprep-ph-shelf[hidden] { display: none; }
+.zprep-ph-one { appearance: none; padding: 0; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm); background: none; line-height: 0; overflow: hidden; cursor: zoom-in; }
+.zprep-ph-one img { display: block; width: auto; height: 120px; }
+.zprep-ph-one.is-big { flex: 1 0 100%; cursor: zoom-out; }
+.zprep-ph-one.is-big img { width: 100%; height: auto; }
+.zprep-ph-one:focus-visible { outline: none; box-shadow: var(--sys-focus); }
+.zprep-ph-sure { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 8px 0; padding: 4px 12px; border: 1px solid currentColor; border-radius: var(--ref-radius-sm); background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); font-size: 15px; font-weight: var(--sys-font-wt-sb); cursor: pointer; }
+.zprep-ph-sure input,
+.zprep-io-f-cut input,
+.zprep-io-v-checked input,
+.zprep-sec-check input { flex: 0 0 auto; width: 22px; height: 22px; margin: 0; accent-color: var(--sys-brand); }
+
+/* The window: its title keeps clear of the button that closes it, and what is said can be read in every theme. */
+.zprep-io-mgr > h3 { margin-right: 36px; overflow-wrap: anywhere; }
+.zprep-io-msg { white-space: pre-line; }
+.zprep-io-msg.ok { color: var(--sys-tint-success-fg); }
+.zprep-io-msg.err { color: var(--sys-tint-error-fg); font-weight: var(--sys-font-wt-sb); }
+
+/* A row: the button that takes it away stands at its right. */
+.zprep-io-row > .zprep-io-v-del { justify-self: end; min-width: 44px; min-height: 44px; }
+
+/* A row that came from a photo: what it was read as, and its question until somebody answers it. */
+.zprep-io-f-cut { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; color: var(--sys-text-sec); cursor: pointer; }
+.zprep-io-v-read { grid-column: 1 / -1; font-size: 13px; color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zprep-io-v-q,
+.zprep-sec-check { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 6px 10px; border: 1px solid currentColor; border-radius: var(--ref-radius-xs); background: var(--sys-tint-error-bg); color: var(--sys-tint-error-fg); font-size: 14px; line-height: 1.4; }
+.zprep-io-v-qtext { flex: 1 1 240px; overflow-wrap: anywhere; }
+.zprep-io-v-checked { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: var(--sys-font-wt-sb); cursor: pointer; }
+.zprep-sec-check label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-weight: var(--sys-font-wt-sb); cursor: pointer; }
+.zprep-sec-written { font-size: 13px; color: var(--sys-text-sec); white-space: pre-line; overflow-wrap: anywhere; }
+.zprep-sec-check.is-answered,
+.zprep-io-row.is-answered .zprep-io-v-q { background: var(--sys-surface-raised); color: var(--sys-text-sec); }
+
+/* An order that waits: on its card, beside it, and in the panel where it is taken. */
+.zprep-io-tag-asked { border-color: currentColor; background: var(--sys-tint-warning-bg); color: var(--sys-tint-warning-fg); }
+.zprep-io-cardmsg { display: block; margin-top: 6px; font-size: 13px; color: var(--sys-text); }
+.zprep-io-waits { flex-wrap: wrap; }
+.zprep-io-waits > .zprep-w-atc-card { flex: 1 1 100%; }
+.zprep-io-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; flex: 1 1 100%; }
+.zprep-io-strip .zprep-w-hint { margin: 0; }
+.zprep-io-tocut { margin: 4px 0 8px; padding-left: 20px; }
+.zprep-io-take-me { margin-bottom: 8px; }
+
+/* Remove, wherever it stands: a button, then the question in the same place. */
+.zprep-io-remove { margin-top: 8px; }
+.zprep-io-remove .zprep-w-btn { min-height: 44px; padding: 10px 14px; font-size: 15px; }
+.zprep-io-remove .zprep-io-voidask > span { flex: 1 1 100%; }
+.zprep-io-remove .zprep-io-msg:empty { display: none; }
+#zprep-io-remove-top { margin: 0 0 10px; }

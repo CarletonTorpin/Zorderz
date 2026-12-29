@@ -13,6 +13,9 @@
  *   3. remembers who locked it, when, and the commission and invoice count it was locked at
  *      (ZCC_Ledger::record_month_lock).
  *
+ * A sale with something in question (ZCC_Held) is not in the figure, so it is not locked with it; the button and the answer
+ * say how many wait. Once it is settled it shows as not locked yet, and another press locks it.
+ *
  * An invoice already locked in ANOTHER month (a partly paid one can show in two) is left out of
  * this month's lock and figure, so it is paid once. The month is called locked only once every
  * invoice reads back locked; otherwise nothing is recorded and the payer is asked to press
@@ -26,6 +29,9 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zcc-period.php';
+require_once __DIR__ . '/class-zcc-statement.php';
 
 class ZCC_Month_Lock {
 
@@ -64,15 +70,16 @@ class ZCC_Month_Lock {
 		if ( ! preg_match( '/^(\d{4})-(\d{2})$/', $month, $m ) ) {
 			return $month;
 		}
-		return gmdate( 'F Y', gmmktime( 0, 0, 0, (int) $m[2], 1, (int) $m[1] ) );
+		return ZCC_Period::month_name( (int) $m[1], (int) $m[2] );
 	}
 
 	/**
 	 * Lock one person's ended month.
 	 *
+	 * @param float|null $shown The commission that the page said, which was paid: another figure by now is not locked. null: not said.
 	 * @return array { ok, message, month?, locked_now?, commission?, invoices?, left_out? }
 	 */
-	public static function answer( int $uid, int $target, string $month ): array {
+	public static function answer( int $uid, int $target, string $month, ?float $shown = null ): array {
 		if ( $uid <= 0 || ! ZCC_Visibility::is_pay_admin( $uid ) ) {
 			return [ 'ok' => false, 'message' => __( 'Only the person who pays commission can lock a month.', 'zorderz' ) ];
 		}
@@ -106,18 +113,22 @@ class ZCC_Month_Lock {
 				$all[] = $inv;
 			}
 		}
+		$waits = self::waits_text( (array) ( $result['held'] ?? [] ) );
 		if ( ! $all ) {
 			/* translators: %s: a month and year. */
-			return [ 'ok' => false, 'message' => sprintf( __( 'There’s no commission in %s to lock.', 'zorderz' ), $name ) ];
+			return [ 'ok' => false, 'message' => trim( sprintf( __( 'There’s no commission in %s to lock.', 'zorderz' ), $name ) . ' ' . $waits ) ];
 		}
-		$before     = ZCC_Ledger::rows_for_invoices( $target, array_column( $all, 'invoice_id' ) );
+		$before     = ZCC_Ledger::parts_for_invoices( $target, array_column( $all, 'invoice_id' ) );
 		$mine       = [];
 		$fresh      = [];
 		$elsewhere  = 0;
 		$commission = 0.0;
 		foreach ( $all as $inv ) {
 			$id  = (int) $inv['invoice_id'];
-			$row = $before[ $id ] ?? null;
+			$row = null;
+			foreach ( $before[ $id ] ?? [] as $part ) {   // an invoice paid in parts has a row for each
+				$row = $part['part_no'] === (int) ( $inv['part_no'] ?? 0 ) ? $part : $row;
+			}
 			if ( $row && 'finalized' === $row['status'] && $row['period_key'] !== $month ) {
 				$elsewhere++;
 				continue;
@@ -129,6 +140,10 @@ class ZCC_Month_Lock {
 			}
 		}
 		$commission = round( $commission, 2 );
+		if ( null !== $shown && abs( $shown - $commission ) > 0.004 && $fresh ) {
+			/* translators: 1: a month and year, 2: an amount, 3: an amount */
+			return [ 'ok' => false, 'message' => sprintf( __( '%1$s comes to %2$s by now, and the page said %3$s. Nothing was locked. Calculate again, and look at what has changed.', 'zorderz' ), $name, ZDZ_Business_Profile::money( $commission, 2 ), ZDZ_Business_Profile::money( $shown, 2 ) ) ];
+		}
 		if ( ! $mine ) {
 			/* translators: %s: a month and year. */
 			return [ 'ok' => false, 'message' => sprintf( __( 'Every invoice in %s is already locked in another month. Nothing was locked.', 'zorderz' ), $name ) ];
@@ -184,20 +199,32 @@ class ZCC_Month_Lock {
 			/* translators: %d: invoices left out. */
 			$msg .= ' ' . sprintf( _n( '%d invoice was already locked in another month and left out.', '%d invoices were already locked in another month and left out.', $elsewhere, 'zorderz' ), $elsewhere );
 		}
-		return [ 'ok' => true, 'month' => $month, 'locked_now' => $locked, 'commission' => $commission, 'invoices' => $n, 'left_out' => $elsewhere, 'message' => $msg ];
+		return [ 'ok' => true, 'month' => $month, 'locked_now' => $locked, 'commission' => $commission, 'invoices' => $n, 'left_out' => $elsewhere, 'message' => trim( $msg . ' ' . $waits ) ];
 	}
 
-	/** The month worked out the way the figure is: paid and partly paid, this person's invoices only. */
+	/**
+	 * How many sales in question are not in what is locked; '' for none. The rest of an invoice of which a month has locked a
+	 * part belongs to a month that is open, so it moves on by itself.
+	 */
+	private static function waits_text( array $held ): string {
+		$parts = count( array_filter( $held, static function ( $h ) { return ! empty( $h['part'] ); } ) );
+		$n     = count( $held ) - $parts;
+		/* translators: %d: a number of sales */
+		$out = $n ? sprintf( _n( '%d sale is in question and not in it: settle it, then lock again.', '%d sales are in question and not in it: settle them, then lock again.', $n, 'zorderz' ), $n ) : '';
+		/* translators: %d: a number of invoices */
+		return trim( $out . ' ' . ( $parts ? sprintf( _n( '%d invoice paid in parts is in question and not in it: its rest moves to the next month that is open.', '%d invoices paid in parts are in question and not in it: their rest moves to the next month that is open.', $parts, 'zorderz' ), $parts ) : '' ) );
+	}
+
+	/** The month worked out the way the figure is (ZCC_Statement): paid and partly paid, this person's invoices only. */
 	private static function compute( int $target, string $start, string $end, string $month ): array {
 		if ( ! ZCC_FreshBooks::is_connected() ) {
 			return [ 'error' => __( 'The billing system isn’t connected, so nothing was locked.', 'zorderz' ) ];
 		}
-		$invoices = ZCC_FreshBooks::get_invoices( $start, $end, [ 'paid', 'partial' ] );
-		if ( ! $invoices && '' !== ZCC_FreshBooks::last_error() ) {
-			throw new \RuntimeException( 'fetch_failed' );
+		$calc = ZCC_Statement::work_out( $target, $start, $end );
+		if ( $calc['unread'] ) {
+			return [ 'error' => __( 'Some of the invoices couldn’t be read just now, so nothing was locked. Try again in a minute.', 'zorderz' ) ];
 		}
-		$split = ZCC_Attribution::partition( $invoices, $target );
-		return ZCC_Calc_Engine::calculate( $split['matched'], $target, $month );
+		return $calc;
 	}
 
 	/**
@@ -205,9 +232,10 @@ class ZCC_Month_Lock {
 	 * (a part month, a month not over, a status filter other than paid-and-partly-paid, or
 	 * someone who does not pay commission). Data only; the page draws it.
 	 *
+	 * @param array[] $held The sales of the month that are in question (ZCC_Calc_Engine::calculate()).
 	 * @return array|null
 	 */
-	public static function block( int $target, string $who, string $start, string $end, string $status, array $ledger_stats, array $summary, bool $is_pay_admin ): ?array {
+	public static function block( int $target, string $who, string $start, string $end, string $status, array $ledger_stats, array $summary, bool $is_pay_admin, array $held = [] ): ?array {
 		if ( ! $is_pay_admin || $target <= 0 ) {
 			return null;
 		}
@@ -225,6 +253,7 @@ class ZCC_Month_Lock {
 			'month'      => $month,
 			'month_name' => $name,
 			'user_id'    => $target,
+			'shown'      => round( (float) ( $summary['total_commission'] ?? 0 ), 2 ),
 			'locked'     => $rec ? [
 				'at'         => (int) ( $rec['at'] ?? 0 ),
 				'by_name'    => (string) ( $rec['by_name'] ?? '' ),
@@ -235,7 +264,7 @@ class ZCC_Month_Lock {
 			'can_lock'   => $paidp && ( ! $rec || $open > 0 ),
 			'needs_paid' => ! $paidp,
 			/* translators: 1: a month and year, 2: a person's name, 3: an amount. */
-			'ask'        => sprintf( __( 'Lock %1$s for %2$s at %3$s? Only do this after the commission is paid. The app can’t unlock it.', 'zorderz' ), $name, $who, ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (float) ( $summary['total_commission'] ?? 0 ), 2 ) : number_format( (float) ( $summary['total_commission'] ?? 0 ), 2 ) ) ),
+			'ask'        => trim( sprintf( __( 'Lock %1$s for %2$s at %3$s? Only do this after the commission is paid. The app can’t unlock it.', 'zorderz' ), $name, $who, ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$' ) . ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::number( (float) ( $summary['total_commission'] ?? 0 ), 2 ) : number_format( (float) ( $summary['total_commission'] ?? 0 ), 2 ) ) ) . ' ' . self::waits_text( $held ) ),
 			/* translators: 1: a month and year, 2: a person's name. */
 			'label'      => $rec ? __( 'Lock again', 'zorderz' ) : sprintf( __( 'Lock %1$s for %2$s', 'zorderz' ), $name, $who ),
 		];

@@ -10,12 +10,16 @@
  *           example-item: { sell: can, install: learning }
  *         abilities:                 # the business's own abilities (site conditions, tasks …), by key
  *           example-task: can
+ *         vehicles:                  # the company's vehicles, by key: can or cannot
+ *           example_trailer: can
  *
- * A level is can, learning or cannot. Each mark is checked as the grid checks it: the person must be on the team
- * (never the shared device) and named by initials exactly one of them holds; the item must be in the catalog and
- * in use, with that role; an ability must exist, be in use and not have moved into items. A mark that fails is
- * skipped and listed with the reason. A mark keeps the cell's note and "since" date. Marks the pack does not name
- * are left as they are.
+ * A level is can, learning or cannot (a vehicle has no learning). Each mark is checked as the grid checks it: the
+ * person must be on the team (never the shared device) and named by initials exactly one of them holds; the item must
+ * be in the catalog and in use, with that role; an ability must exist, be in use and not have moved into items; a
+ * vehicle must be on the list. An ability or a vehicle may also be this pack's own (org.yml `team_roles.abilities`,
+ * ZRO_Abilities_Pack, and `team_roles.vehicles`, ZRO_Vehicles_Pack, both applied first). A mark that fails is skipped
+ * and listed with the reason. A mark keeps the cell's note and "since" date.
+ * Marks the pack does not name are left as they are.
  *
  * Revert puts each cell the pack changed back to what it was (or back to not marked), unless someone changed that
  * cell since; History keeps every step.
@@ -38,10 +42,16 @@ class ZRO_Pack {
 
 	public static function register( $consumers ) {
 		$consumers = is_array( $consumers ) ? $consumers : array();
+		if ( class_exists( 'ZRO_Abilities_Pack' ) ) {
+			$consumers['team-roles-abilities'] = ZRO_Abilities_Pack::consumer(); // first: the vehicles and the marks may name one it adds
+		}
+		if ( class_exists( 'ZRO_Vehicles_Pack' ) ) {
+			$consumers['team-roles-vehicles'] = ZRO_Vehicles_Pack::consumer(); // before the marks, which may name a vehicle it adds
+		}
 		$consumers['team-roles'] = array(
 			'label'    => __( 'Team Roles', 'zorderz' ),
-			'files'    => array( 'parties' ),
-			'paths'    => array( 'parties' => array( 'people' ) ),
+			'files'    => array( 'parties', 'org' ), // the org file only for the keys of the abilities and vehicles it lists
+			'paths'    => array( 'parties' => array( 'people' ), 'org' => array( 'team_roles.abilities', 'team_roles.vehicles' ) ),
 			'preview'  => array( __CLASS__, 'preview' ),
 			'apply'    => array( __CLASS__, 'apply' ),
 			'snapshot' => array( __CLASS__, 'snapshot' ),
@@ -86,7 +96,7 @@ class ZRO_Pack {
 				$out['refused'][] = array( 'path' => "$path.team_roles", 'why' => __( 'Write items and abilities under team_roles.', 'zorderz' ) );
 				continue;
 			}
-			foreach ( array_diff( array_map( 'strval', array_keys( $tr ) ), array( 'items', 'abilities' ) ) as $k ) {
+			foreach ( array_diff( array_map( 'strval', array_keys( $tr ) ), array( 'items', 'abilities', 'vehicles' ) ) as $k ) {
 				$out['unconsumed'][] = "$path.team_roles.$k";
 			}
 			foreach ( is_array( $tr['items'] ?? null ) ? $tr['items'] : array() as $item => $roles ) {
@@ -120,7 +130,7 @@ class ZRO_Pack {
 			}
 			foreach ( is_array( $tr['abilities'] ?? null ) ? $tr['abilities'] : array() as $key => $level ) {
 				$ap = "$path.team_roles.abilities.$key";
-				$a  = ZRO_Abilities::get( (string) $key );
+				$a  = class_exists( 'ZRO_Abilities_Pack' ) ? ZRO_Abilities_Pack::get_after( (string) $key, $files ) : ZRO_Abilities::get( (string) $key );
 				if ( ! $a ) {
 					$out['refused'][] = array( 'path' => $ap, 'why' => __( 'Team Roles has no such ability.', 'zorderz' ) );
 					continue;
@@ -144,8 +154,38 @@ class ZRO_Pack {
 				}
 				$out['marks'][ $uid ][ $a['key'] ] = $lv;
 			}
+			$vehicles = is_array( $tr['vehicles'] ?? null ) ? $tr['vehicles'] : array();
+			$known    = $vehicles && class_exists( 'ZRO_Vehicles_Pack' ) ? ZRO_Vehicles_Pack::keys_after( $files ) : array();
+			foreach ( $vehicles as $key => $level ) {
+				$vp = "$path.team_roles.vehicles.$key";
+				if ( ! in_array( (string) $key, $known, true ) ) {
+					$out['refused'][] = array( 'path' => $vp, 'why' => __( 'No such vehicle, on the list or in this pack.', 'zorderz' ) );
+					continue;
+				}
+				$lv = self::level( $level );
+				if ( ! in_array( $lv, array( 'can', 'cannot' ), true ) ) {
+					$out['refused'][] = array( 'path' => $vp, 'why' => __( 'For a vehicle, a mark is can or cannot.', 'zorderz' ) );
+					continue;
+				}
+				$out['marks'][ $uid ][ ZRO_Vehicles::cell( (string) $key ) ] = $lv;
+			}
 		}
 		return $out;
+	}
+
+	/** How many marks for this ability are the pack's own, as it wrote them. Asked before they are put back. */
+	public static function own_marks( $key ) {
+		$n   = 0;
+		$did = get_option( self::APPLIED_OPTION, null );
+		foreach ( is_array( $did ) ? $did : array() as $uid => $cells ) {
+			$n += is_array( $cells ) && isset( $cells[ $key ] ) && self::cell_state( ZRO_DB::answer( $uid, $key ) ) === $cells[ $key ] ? 1 : 0;
+		}
+		return $n;
+	}
+
+	/** Is this cell a person's mark for a vehicle? There a first Can't is a mark of its own, never the default. */
+	private static function is_vehicle( $key ) {
+		return class_exists( 'ZRO_Vehicles' ) && null !== ZRO_Vehicles::key_of( $key );
 	}
 
 	/** A cell as revert compares it: level, note and date, or null when not marked. */
@@ -168,7 +208,7 @@ class ZRO_Pack {
 		foreach ( $plan['marks'] as $uid => $cells ) {
 			foreach ( $cells as $key => $level ) {
 				$now = ZRO_DB::answer( $uid, $key );
-				if ( ( $now['level'] ?? '' ) !== $level && ! ( ! $now && 'cannot' === $level ) ) {
+				if ( ( $now['level'] ?? '' ) !== $level && ! ( ! $now && 'cannot' === $level && ! self::is_vehicle( $key ) ) ) {
 					$rows[] = array( 'file' => 'parties', 'path' => 'people.' . $plan['names'][ $uid ] . '.' . $key, 'from' => $now ? $now['level'] : __( '(not marked)', 'zorderz' ), 'to' => $level );
 				}
 			}
@@ -209,8 +249,13 @@ class ZRO_Pack {
 		$detail = substr( 'Identity Pack ' . (string) $slug, 0, 255 );
 		foreach ( $plan['marks'] as $uid => $cells ) {
 			foreach ( $cells as $key => $level ) {
+				if ( self::is_vehicle( $key ) && ! ZRO_Vehicles::get( ZRO_Vehicles::key_of( $key ) ) ) {
+					/* translators: %s: cell */
+					$msgs[] = sprintf( __( 'Team Roles: %s not set. That vehicle is not on the list.', 'zorderz' ), 'people.' . $plan['names'][ $uid ] . '.' . $key );
+					continue;
+				}
 				$old = ZRO_DB::answer( $uid, $key );
-				$r   = ZRO_DB::set( $uid, $key, $level, $old ? $old['note'] : '', $old ? $old['since'] : '', $by, 'pack', $detail );
+				$r   = ZRO_DB::set( $uid, $key, $level, $old ? $old['note'] : '', $old ? $old['since'] : '', $by, 'pack', $detail, self::is_vehicle( $key ) );
 				if ( is_wp_error( $r ) ) {
 					/* translators: 1: cell, 2: reason */
 					$msgs[] = sprintf( __( 'Team Roles: %1$s not set. %2$s', 'zorderz' ), 'people.' . $plan['names'][ $uid ] . '.' . $key, $r->get_error_message() );
@@ -222,7 +267,7 @@ class ZRO_Pack {
 		}
 		update_option( self::APPLIED_OPTION, $did, false );
 		/* translators: 1: marks, 2: people */
-		$msgs[] = sprintf( __( 'Team Roles: %1$d mark(s) set for %2$d people.', 'zorderz' ), $set, count( $plan['marks'] ) );
+		$msgs[] = sprintf( __( 'Team Roles: marks set: %1$d, for %2$d people.', 'zorderz' ), $set, count( $plan['marks'] ) );
 		foreach ( $plan['refused'] as $r ) {
 			/* translators: 1: path, 2: reason */
 			$msgs[] = sprintf( __( 'Team Roles: %1$s refused. %2$s', 'zorderz' ), $r['path'], $r['why'] );
@@ -232,6 +277,9 @@ class ZRO_Pack {
 
 	/** Each cell the pack changed goes back, unless it changed since. */
 	public static function restore( $kept ) {
+		if ( null === $kept ) {
+			return array(); // the pack said nothing about people
+		}
 		$did = get_option( self::APPLIED_OPTION, null );
 		delete_option( self::APPLIED_OPTION );
 		if ( ! is_array( $kept ) || ! is_array( $did ) ) {
@@ -255,14 +303,14 @@ class ZRO_Pack {
 			if ( null === $before ) {
 				$r = $now ? ZRO_DB::clear( $uid, $key, $by ) : false;
 			} else {
-				$r = ZRO_DB::set( $uid, $key, $before['level'], $before['note'], $before['since'], $by, 'pack', 'Identity Pack revert' );
+				$r = ZRO_DB::set( $uid, $key, $before['level'], $before['note'], $before['since'], $by, 'pack', 'Identity Pack revert', self::is_vehicle( $key ) );
 			}
 			if ( ! is_wp_error( $r ) && $r ) {
 				$back++;
 			}
 		}
 		/* translators: %d: marks */
-		$msgs = array( sprintf( __( '%d mark(s) put back.', 'zorderz' ), $back ) );
+		$msgs = array( sprintf( __( 'Marks put back: %d.', 'zorderz' ), $back ) );
 		if ( $moved ) {
 			/* translators: %s: cells */
 			$msgs[] = sprintf( __( 'changed since the pack, so left as they are: %s.', 'zorderz' ), implode( ', ', array_unique( $moved ) ) );

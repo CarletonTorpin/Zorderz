@@ -1,27 +1,11 @@
 /**
- * Zorderz Leads — Inline Dashboard Widget CSS
- * Module: Zorderz Leads
+ * Zorderz Leads: the widget on the home screen. Everything is under .zl-w, so nothing reaches another widget.
  *
- * Scoped to .zl-w to prevent bleed into other widgets or theme.
- * Uses Zorderz theme tokens (--sys-*, --ref-*) for automatic
- * Light/Dark/System/Sunlight mode adaptation.
- *
- * Token reference:
- *   --sys-*  = Semantic (change per theme mode)
- *   --ref-*  = Reference (constant across modes)
- *   Fallback values ensure graceful degradation if theme tokens are absent.
- *
- * v1.4.0 — the app compatibility (zdz_admin + zdz_operator roles).
- *           Added dashboard header, 4-stat grid with icons, contacted stat,
- *           role-aware data-attribute, enhanced Sunlight Mode overrides.
- * v1.5.0 — Full-parity dashboard widget: generation panel with filters,
- *           progress log, batch history with expand/collapse, lead cards,
- *           score/status badges, collapsible sections, modal, responsive.
+ * Colours come from the theme's tokens (--sys-* follow the light, dark, system and sunlight modes; --ref-* are the same in
+ * all of them), each with a fallback for a theme that has none.
  */
 
-/* ═══════════════════════════════════════════════════════════════════
-   1. Container
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── The widget ── */
 .zl-w {
   display: flex;
   flex-direction: column;
@@ -40,92 +24,35 @@
   box-sizing: border-box;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   1b. TOKEN COMPATIBILITY SHIM  (v2.1.0)
-   ───────────────────────────────────────────────────────────────────
-   Earlier revisions of this widget referenced a family of Material-style
-   token names (--sys-on-surface, --sys-color-primary, --sys-color-success,
-   --sys-color-*-container, --sys-color-outline, --sys-color-on-surface*,
-   --sys-font-family, --sys-brand-active) that DO NOT EXIST in the
-   Zorderz theme. Each silently fell back to a hardcoded literal —
-   most damagingly --sys-on-surface → #1d2327 (near-black), which made the
-   "Generate Leads" / "All Leads" panel titles invisible on the dark
-   surface (the reported dark-mode contrast bug).
-
-   Rather than rewrite ~24 scattered declarations, we define those missing
-   names HERE, scoped to .zl-w, in terms of the REAL theme tokens. Because
-   the real tokens are themselves redefined per theme mode by the theme,
-   these aliases adapt automatically across Light / Dark / System / Sunlight.
-   When the theme later ships its own equivalents, the real tokens still win
-   inside their own cascade; these only fill the gaps.
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Names of this sheet for the theme's colours ──
+   The rules below use these names; each stands for one of the theme's own tokens, so it follows every mode. */
 .zl-w {
-  /* Text-on-surface → real text tokens (THE invisible-header fix) */
   --sys-on-surface: var(--sys-text, #0F172A);
   --sys-color-on-surface: var(--sys-text, #0F172A);
   --sys-color-on-surface-variant: var(--sys-text-sec, #475569);
 
-  /* Brand / primary → real brand tokens */
   --sys-color-primary: var(--sys-brand, #5150D6);
   --sys-brand-active: var(--sys-brand-hover, #36339C);
 
-  /* Success → keep a dedicated green that reads in every mode.
-     (Theme has no semantic success token; this green passes AA on both
-     the light and dark surfaces.) */
+  /* a green that is readable on light and dark surfaces (the theme names none) */
   --sys-color-success: #10B981;
 
-  /* Tinted "container" backgrounds → subtle surface + brand wash.
-     --sys-surface-subtle is theme-aware (light in light mode, a faint
-     white wash in dark), so notice boxes stay legible either way. */
+  /* a faint wash behind a notice, light or dark with the theme */
   --sys-color-surface-container: var(--sys-surface-subtle, rgba(0,0,0,.03));
   --sys-color-primary-container: var(--sys-surface-subtle, rgba(0,0,0,.03));
   --sys-color-secondary-container: var(--sys-surface-subtle, rgba(0,0,0,.03));
   --sys-color-on-primary-container: var(--sys-text, #0F172A);
   --sys-color-on-secondary-container: var(--sys-text, #0F172A);
 
-  /* Outline / divider → real border token */
   --sys-color-outline: var(--sys-border, #E2E8F0);
 
-  /* Error/danger → a red that reads in light and dark. */
+  /* a red that is readable on both too */
   --sys-color-error: #EF4444;
 
-  /* Font stack alias */
   --sys-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   2. Header
-   ═══════════════════════════════════════════════════════════════════ */
-.zl-w-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: var(--ref-space-2, 8px);
-  border-bottom: 1px solid var(--sys-border, #E2E8F0);
-}
-
-.zl-w-title {
-  font-size: var(--ref-font-md, 15px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text, #0F172A);
-  margin: 0;
-  line-height: 1.3;
-}
-
-.zl-w-version {
-  font-size: var(--ref-font-xxs, 10px);
-  color: var(--sys-text-ter, #64748B);
-  background: var(--sys-bg-alt, #F1F5F9);
-  padding: 2px 6px;
-  border-radius: var(--ref-radius-xs, 4px);
-  font-weight: var(--sys-font-wt-md, 500);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   3. Stats Row
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── The figures ── */
 .zl-w-stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -171,26 +98,8 @@
   letter-spacing: 0.3px;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   4. Generation Panel
-   ═══════════════════════════════════════════════════════════════════ */
-.zl-w-gen-panel {
-  background: var(--sys-bg, #FFFFFF);
-  border: 1px solid var(--sys-border, #E2E8F0);
-  border-radius: var(--ref-radius-md, 12px);
-  padding: var(--ref-space-4, 16px);
-}
+/* ── Find leads ── */
 
-.zl-w-section-title {
-  font-size: var(--ref-font-sm, 13px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text, #0F172A);
-  margin: 0 0 var(--ref-space-3, 12px) 0;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-}
-
-/* -- Filter rows -- */
 .zl-w-filters {
   display: flex;
   flex-direction: column;
@@ -244,7 +153,6 @@
   box-shadow: 0 0 0 3px rgba(81, 80, 214, 0.15);
 }
 
-/* Spend range pair — two inputs side by side */
 .zl-w-filter-row-pair {
   display: flex;
   flex-direction: column;
@@ -291,7 +199,6 @@
   flex-shrink: 0;
 }
 
-/* Disabled state for permission-locked filters */
 .zl-w-filter-row input:disabled,
 .zl-w-filter-row select:disabled,
 .zl-w-filter-row textarea:disabled,
@@ -301,16 +208,7 @@
   background: var(--sys-bg-alt, #F1F5F9);
 }
 
-.zl-w-filter-hint {
-  font-size: var(--ref-font-xxs, 10px);
-  color: var(--sys-text-ter, #64748B);
-  font-style: italic;
-  margin-top: var(--ref-space-1, 4px);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   5. Action Buttons
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Buttons ── */
 .zl-w-actions {
   display: flex;
   gap: var(--ref-space-3, 12px);
@@ -345,7 +243,7 @@
   white-space: nowrap;
 }
 
-/* Pass clicks through child elements (SVGs, spans) to button */
+/* a press on the icon is a press on the button */
 .zl-w-btn * {
   pointer-events: none;
 }
@@ -370,7 +268,6 @@
   flex-shrink: 0;
 }
 
-/* Primary — brand color bg, white text */
 .zl-w-btn-primary {
   background: var(--sys-brand, #5150D6);
   color: var(--sys-text-brand, #FFFFFF);
@@ -385,7 +282,6 @@
   background: var(--sys-brand-active, #36339C);
 }
 
-/* Secondary — alt bg, default text, border */
 .zl-w-btn-secondary {
   background: var(--sys-bg-alt, #F1F5F9);
   color: var(--sys-text, #0F172A);
@@ -401,7 +297,6 @@
   background: var(--sys-border-strong, #CBD5E1);
 }
 
-/* Outline — transparent bg, brand border, brand text */
 .zl-w-btn-outline {
   background: transparent;
   color: var(--sys-brand, #5150D6);
@@ -425,9 +320,7 @@
   border-radius: var(--ref-radius-xs, 4px);
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   6. Progress Panel
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Progress ── */
 .zl-w-progress {
   padding: var(--ref-space-3, 12px);
   background: var(--sys-bg-alt, #F1F5F9);
@@ -440,20 +333,6 @@
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--ref-space-2, 8px);
-}
-
-.zl-w-progress-label {
-  font-size: var(--ref-font-xs, 11px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text-sec, #475569);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.zl-w-progress-pct {
-  font-size: var(--ref-font-xs, 11px);
-  font-weight: var(--sys-font-wt-b, 700);
-  color: var(--sys-brand, #5150D6);
 }
 
 .zl-w-progress-bar {
@@ -472,13 +351,6 @@
   transition: width 0.4s ease;
 }
 
-.zl-w-progress-msg {
-  font-size: var(--ref-font-xs, 11px);
-  color: var(--sys-text-sec, #475569);
-  margin: 0;
-}
-
-/* Progress log — terminal-like feel */
 .zl-w-progress-log {
   background: #1E1E2E;
   color: #CDD6F4;
@@ -519,29 +391,11 @@
   word-break: break-word;
 }
 
-.zl-w-log-line-error {
-  color: #F38BA8;
-}
-
-.zl-w-log-line-success {
-  color: #A6E3A1;
-}
-
-.zl-w-log-line-warn {
-  color: #F9E2AF;
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   7. Batch History
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Searches ── */
 .zl-w-batches {
   display: flex;
   flex-direction: column;
   gap: var(--ref-space-2, 8px);
-}
-
-.zl-w-batches .zl-w-section-title {
-  margin-bottom: var(--ref-space-1, 4px);
 }
 
 .zl-w-batches-list {
@@ -550,7 +404,6 @@
   gap: 0;
 }
 
-/* Individual batch row */
 .zl-w-batch-row {
   border: 1px solid var(--sys-border, #E2E8F0);
   border-radius: var(--ref-radius-sm, 8px);
@@ -564,7 +417,6 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
 }
 
-/* Batch row header — clickable expand/collapse */
 .zl-w-batch-row-header {
   display: flex;
   align-items: center;
@@ -581,7 +433,6 @@
   background: var(--sys-bg-alt, #F1F5F9);
 }
 
-/* Toggle arrow */
 .zl-w-batch-toggle {
   flex-shrink: 0;
   width: 18px;
@@ -594,11 +445,6 @@
   font-size: 10px;
 }
 
-.zl-w-batch-row.is-expanded .zl-w-batch-toggle {
-  transform: rotate(90deg);
-}
-
-/* Batch tag / title */
 .zl-w-batch-tag {
   flex: 1;
   min-width: 0;
@@ -610,7 +456,6 @@
   text-overflow: ellipsis;
 }
 
-/* Status badges */
 .zl-w-batch-status {
   display: inline-flex;
   align-items: center;
@@ -639,13 +484,12 @@
   color: #991B1B;
 }
 
-/* 'No matches' — a definite, NEUTRAL outcome (not red, not green). Slate. */
+/* no matches: a result, so neither red nor green */
 .zl-w-status-nomatch {
   background: #E2E8F0;
   color: #334155;
 }
 
-/* Lead count in batch header */
 .zl-w-batch-count {
   font-size: var(--ref-font-xs, 11px);
   font-weight: var(--sys-font-wt-sb, 600);
@@ -654,7 +498,6 @@
   white-space: nowrap;
 }
 
-/* Batch date */
 .zl-w-batch-date {
   font-size: var(--ref-font-xxs, 10px);
   color: var(--sys-text-ter, #64748B);
@@ -662,7 +505,6 @@
   white-space: nowrap;
 }
 
-/* Test badge */
 .zl-w-badge-test {
   display: inline-block;
   background: #FEF3CD;
@@ -677,15 +519,6 @@
   line-height: 1.4;
 }
 
-/* Filter info below batch tag */
-.zl-w-batch-filters {
-  font-size: var(--ref-font-xxs, 10px);
-  color: var(--sys-text-ter, #64748B);
-  padding: 0 var(--ref-space-3, 12px) var(--ref-space-2, 8px) calc(var(--ref-space-3, 12px) + 26px);
-  margin-top: calc(-1 * var(--ref-space-2, 8px));
-}
-
-/* Batch actions row */
 .zl-w-batch-actions {
   display: flex;
   align-items: center;
@@ -703,7 +536,6 @@
   border-radius: var(--ref-radius-sm, 8px);
 }
 
-/* Expanded leads container */
 .zl-w-leads-container {
   padding: var(--ref-space-3, 12px);
   border-top: 1px solid var(--sys-border, #E2E8F0);
@@ -713,9 +545,7 @@
   gap: var(--ref-space-3, 12px);
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   8. Lead Cards
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Lead cards ── */
 .zl-w-lead-card {
   background: var(--sys-bg, #FFFFFF);
   border: 1px solid var(--sys-border, #E2E8F0);
@@ -728,341 +558,7 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
-/* Card header: score badge, name, status, actions */
-.zl-w-card-header {
-  display: flex;
-  align-items: center;
-  gap: var(--ref-space-2, 8px);
-  margin-bottom: var(--ref-space-2, 8px);
-  flex-wrap: wrap;
-}
-
-.zl-w-card-name {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--ref-font-sm, 13px);
-  color: var(--sys-text, #0F172A);
-}
-
-.zl-w-card-name strong {
-  font-weight: var(--sys-font-wt-sb, 600);
-  font-size: var(--ref-font-md, 15px);
-}
-
-.zl-w-card-org {
-  display: block;
-  font-size: var(--ref-font-xs, 11px);
-  color: var(--sys-text-sec, #475569);
-  margin-top: 1px;
-}
-
-.zl-w-card-actions {
-  display: flex;
-  gap: var(--ref-space-1, 4px);
-  flex-shrink: 0;
-}
-
-.zl-w-card-actions .zl-w-btn {
-  flex: none;
-  padding: var(--ref-space-1, 4px) var(--ref-space-2, 8px);
-  font-size: var(--ref-font-xxs, 10px);
-  min-height: 28px;
-  border-radius: var(--ref-radius-xs, 4px);
-}
-
-/* ── Score badge ── */
-.zl-w-score {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--ref-radius-full, 9999px);
-  font-weight: var(--sys-font-wt-b, 700);
-  font-size: var(--ref-font-xs, 11px);
-  color: #FFFFFF;
-  flex-shrink: 0;
-  line-height: 1;
-}
-
-.zl-w-score-high {
-  background: #059669;
-}
-
-.zl-w-score-med {
-  background: #D97706;
-}
-
-.zl-w-score-low {
-  background: #9CA3AF;
-}
-
-/* ── Contact status badges ── */
-.zl-w-contact-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--ref-radius-full, 9999px);
-  font-size: var(--ref-font-xxs, 10px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  flex-shrink: 0;
-  line-height: 1.4;
-}
-
-.zl-w-contacted {
-  background: #D1FAE5;
-  color: #065F46;
-}
-
-.zl-w-skipped {
-  background: #E5E7EB;
-  color: #6B7280;
-}
-
-.zl-w-pending {
-  background: #FEF3C7;
-  color: #92400E;
-}
-
-/* ── Nutshell status badges ── */
-.zl-w-ns-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--ref-radius-full, 9999px);
-  font-size: var(--ref-font-xxs, 10px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  flex-shrink: 0;
-  line-height: 1.4;
-}
-
-.zl-w-ns-open {
-  background: #DBEAFE;
-  color: #1E40AF;
-}
-
-.zl-w-ns-won {
-  background: #D1FAE5;
-  color: #065F46;
-}
-
-.zl-w-ns-lost {
-  background: #FEE2E2;
-  color: #991B1B;
-}
-
-.zl-w-ns-cancelled {
-  background: #F3F4F6;
-  color: #6B7280;
-}
-
-/* ── Card body sections ── */
-.zl-w-card-section {
-  font-size: var(--ref-font-sm, 13px);
-  line-height: 1.5;
-  margin-bottom: var(--ref-space-1, 4px);
-  color: var(--sys-text-sec, #475569);
-}
-
-.zl-w-card-label {
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text, #0F172A);
-}
-
-.zl-w-card-location {
-  font-size: var(--ref-font-sm, 13px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text-sec, #475569);
-  margin-bottom: var(--ref-space-2, 8px);
-}
-
-.zl-w-card-contact {
-  font-size: var(--ref-font-sm, 13px);
-  color: var(--sys-text, #0F172A);
-  margin-bottom: var(--ref-space-2, 8px);
-  padding-bottom: var(--ref-space-2, 8px);
-  border-bottom: 1px solid var(--sys-border, #E2E8F0);
-}
-
-.zl-w-card-contact a {
-  color: var(--sys-brand, #5150D6);
-  text-decoration: none;
-  transition: color var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-}
-
-.zl-w-card-contact a:hover {
-  color: var(--sys-brand-hover, #433FBD);
-  text-decoration: underline;
-}
-
-/* ── Collapsible sections ── */
-.zl-w-collapsible-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
-  font-size: var(--ref-font-sm, 13px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text, #0F172A);
-  background: var(--sys-bg-alt, #F1F5F9);
-  border: 1px solid var(--sys-border, #E2E8F0);
-  border-radius: var(--ref-radius-sm, 8px);
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  margin-top: var(--ref-space-2, 8px);
-  transition: background var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-}
-
-.zl-w-collapsible-toggle:hover {
-  background: var(--sys-border, #E2E8F0);
-}
-
-.zl-w-collapsible-toggle.is-open {
-  border-radius: var(--ref-radius-sm, 8px) var(--ref-radius-sm, 8px) 0 0;
-}
-
-.zl-w-collapsible-toggle .zl-w-toggle-arrow {
-  transition: transform var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-  font-size: 10px;
-  color: var(--sys-text-ter, #64748B);
-}
-
-.zl-w-collapsible-toggle.is-open .zl-w-toggle-arrow {
-  transform: rotate(180deg);
-}
-
-.zl-w-collapsible-content {
-  padding: var(--ref-space-3, 12px);
-  font-size: var(--ref-font-sm, 13px);
-  line-height: 1.5;
-  color: var(--sys-text-sec, #475569);
-  border: 1px solid var(--sys-border, #E2E8F0);
-  border-top: none;
-  border-radius: 0 0 var(--ref-radius-sm, 8px) var(--ref-radius-sm, 8px);
-  background: var(--sys-bg, #FFFFFF);
-}
-
-.zl-w-collapsible-content ul {
-  margin: 0;
-  padding-left: 20px;
-}
-
-.zl-w-collapsible-content li {
-  margin-bottom: var(--ref-space-1, 4px);
-}
-
-/* ── AI Summary ── */
-.zl-w-ai-summary {
-  background: #EFF6FF;
-  border: 1px solid #BFDBFE;
-  border-radius: var(--ref-radius-sm, 8px);
-  padding: var(--ref-space-3, 12px);
-  margin-top: var(--ref-space-2, 8px);
-  font-size: var(--ref-font-sm, 13px);
-  line-height: 1.5;
-  color: var(--sys-text, #0F172A);
-}
-
-.zl-w-ai-summary strong {
-  font-weight: var(--sys-font-wt-sb, 600);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   9. Custom Modal
-   ═══════════════════════════════════════════════════════════════════ */
-.zl-w-modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 999999;
-  padding: var(--ref-space-4, 16px);
-  animation: tslFadeIn 150ms ease forwards;
-}
-
-@keyframes tslFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.zl-w-modal {
-  background: var(--sys-bg, #FFFFFF);
-  border-radius: var(--ref-radius-lg, 16px);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--sys-border, #E2E8F0);
-  max-width: 420px;
-  width: 100%;
-  padding: var(--ref-space-5, 24px);
-  animation: tslSlideUp 200ms ease forwards;
-}
-
-@keyframes tslSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.zl-w-modal-title {
-  font-size: var(--ref-font-lg, 17px);
-  font-weight: var(--sys-font-wt-sb, 600);
-  color: var(--sys-text, #0F172A);
-  margin: 0 0 var(--ref-space-2, 8px) 0;
-}
-
-.zl-w-modal-message {
-  font-size: var(--ref-font-sm, 13px);
-  color: var(--sys-text-sec, #475569);
-  line-height: 1.5;
-  margin: 0 0 var(--ref-space-4, 16px) 0;
-}
-
-.zl-w-modal-input {
-  width: 100%;
-  padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
-  font-size: var(--ref-font-sm, 13px);
-  font-family: inherit;
-  color: var(--sys-text, #0F172A);
-  background: var(--sys-bg, #FFFFFF);
-  border: 1px solid var(--sys-border, #E2E8F0);
-  border-radius: var(--ref-radius-sm, 8px);
-  margin-bottom: var(--ref-space-4, 16px);
-  min-height: 38px;
-  transition: border-color var(--ref-dur-fast, 150ms) var(--ref-ease, ease),
-              box-shadow var(--ref-dur-fast, 150ms) var(--ref-ease, ease);
-}
-
-.zl-w-modal-input:focus {
-  outline: none;
-  border-color: var(--sys-brand, #5150D6);
-  box-shadow: 0 0 0 3px rgba(81, 80, 214, 0.15);
-}
-
-.zl-w-modal-actions {
-  display: flex;
-  gap: var(--ref-space-2, 8px);
-  justify-content: flex-end;
-}
-
-.zl-w-modal-actions .zl-w-btn {
-  flex: none;
-  min-height: 38px;
-  padding: var(--ref-space-2, 8px) var(--ref-space-4, 16px);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   10. Empty State
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Nothing to show ── */
 .zl-w-empty {
   text-align: center;
   padding: var(--ref-space-5, 24px) var(--ref-space-4, 16px);
@@ -1082,9 +578,7 @@
   margin: 0;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   11. Loading State
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Loading ── */
 .zl-w-loading {
   text-align: center;
   padding: var(--ref-space-4, 16px);
@@ -1101,19 +595,17 @@
   border: 2px solid var(--sys-border, #E2E8F0);
   border-top-color: var(--sys-brand, #5150D6);
   border-radius: 50%;
-  animation: tslSpin 600ms linear infinite;
+  animation: zl-spin-round 600ms linear infinite;
   vertical-align: middle;
 }
 
-@keyframes tslSpin {
+@keyframes zl-spin-round {
   to {
     transform: rotate(360deg);
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   12. Full Dashboard Link
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── The link to the Leads page ── */
 .zl-w-link {
   display: flex;
   align-items: center;
@@ -1142,11 +634,8 @@
   pointer-events: none;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   13. Responsive
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Small screens and narrow widgets ── */
 
-/* -- Narrow widgets: 360px -- */
 @media (max-width: 360px) {
   .zl-w-stats {
     grid-template-columns: repeat(2, 1fr);
@@ -1179,7 +668,6 @@
   }
 }
 
-/* -- Small screens: 480px -- */
 @media (max-width: 480px) {
   .zl-w-batch-row-header {
     padding: var(--ref-space-2, 8px) var(--ref-space-3, 12px);
@@ -1212,49 +700,10 @@
     order: 2;
   }
 
-  .zl-w-card-header {
-    flex-wrap: wrap;
-  }
-
-  .zl-w-card-name {
-    flex-basis: calc(100% - 44px);
-    order: 1;
-  }
-
-  .zl-w-score {
-    order: 0;
-  }
-
-  .zl-w-card-actions {
-    order: 3;
-    flex-basis: 100%;
-    justify-content: flex-end;
-    margin-top: var(--ref-space-1, 4px);
-  }
-
-  .zl-w-contact-status,
-  .zl-w-ns-status {
-    order: 2;
-  }
-
-  .zl-w-modal {
-    max-width: 100%;
-    border-radius: var(--ref-radius-md, 12px);
-    padding: var(--ref-space-4, 16px);
-  }
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   14. Sunlight Mode Overrides
-   WCAG AAA 21:1 contrast for outdoor field use
-   ═══════════════════════════════════════════════════════════════════ */
+/* ── Sunlight mode: black on white, for use outdoors ── */
 
-/* -- Header -- */
-[data-theme="sunlight"] .zl-w-header {
-  border-bottom: 2px solid #000;
-}
-
-/* -- Stats -- */
 [data-theme="sunlight"] .zl-w-stat {
   border: 2px solid #000;
 }
@@ -1266,15 +715,6 @@
 
 [data-theme="sunlight"] .zl-w-stat-val,
 [data-theme="sunlight"] .zl-w-stat-label {
-  color: #000;
-}
-
-/* -- Generation panel -- */
-[data-theme="sunlight"] .zl-w-gen-panel {
-  border: 2px solid #000;
-}
-
-[data-theme="sunlight"] .zl-w-section-title {
   color: #000;
 }
 
@@ -1291,7 +731,6 @@
   color: #000;
 }
 
-/* -- Buttons -- */
 [data-theme="sunlight"] .zl-w-btn-primary {
   background: #000;
   color: #fff;
@@ -1315,7 +754,6 @@
   background: rgba(0, 0, 0, 0.08);
 }
 
-/* -- Progress -- */
 [data-theme="sunlight"] .zl-w-progress {
   border: 2px solid #000;
 }
@@ -1324,16 +762,6 @@
   background: #000;
 }
 
-[data-theme="sunlight"] .zl-w-progress-label,
-[data-theme="sunlight"] .zl-w-progress-pct {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-progress-msg {
-  color: #000;
-}
-
-/* -- Batch history -- */
 [data-theme="sunlight"] .zl-w-batch-row {
   border: 2px solid #000;
 }
@@ -1381,106 +809,10 @@
   border-top: 2px solid #000;
 }
 
-/* -- Lead cards -- */
 [data-theme="sunlight"] .zl-w-lead-card {
   border: 2px solid #000;
 }
 
-[data-theme="sunlight"] .zl-w-card-name,
-[data-theme="sunlight"] .zl-w-card-name strong {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-card-org,
-[data-theme="sunlight"] .zl-w-card-section,
-[data-theme="sunlight"] .zl-w-card-location {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-card-label {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-card-contact {
-  border-bottom: 2px solid #000;
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-card-contact a {
-  color: #000;
-  text-decoration: underline;
-}
-
-/* -- Score badges high contrast -- */
-[data-theme="sunlight"] .zl-w-score-high {
-  background: #000;
-  color: #fff;
-}
-
-[data-theme="sunlight"] .zl-w-score-med {
-  background: #000;
-  color: #fff;
-}
-
-[data-theme="sunlight"] .zl-w-score-low {
-  background: #555;
-  color: #fff;
-}
-
-/* -- Contact + Nutshell badges -- */
-[data-theme="sunlight"] .zl-w-contacted,
-[data-theme="sunlight"] .zl-w-skipped,
-[data-theme="sunlight"] .zl-w-pending {
-  color: #000;
-  border: 1px solid #000;
-}
-
-[data-theme="sunlight"] .zl-w-ns-open,
-[data-theme="sunlight"] .zl-w-ns-won,
-[data-theme="sunlight"] .zl-w-ns-lost,
-[data-theme="sunlight"] .zl-w-ns-cancelled {
-  color: #000;
-  border: 1px solid #000;
-}
-
-/* -- Collapsible sections -- */
-[data-theme="sunlight"] .zl-w-collapsible-toggle {
-  border: 2px solid #000;
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-collapsible-content {
-  border: 2px solid #000;
-  border-top: none;
-  color: #000;
-}
-
-/* -- AI Summary -- */
-[data-theme="sunlight"] .zl-w-ai-summary {
-  border: 2px solid #000;
-  color: #000;
-}
-
-/* -- Modal -- */
-[data-theme="sunlight"] .zl-w-modal {
-  border: 2px solid #000;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3), 0 0 0 2px #000;
-}
-
-[data-theme="sunlight"] .zl-w-modal-title {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-modal-message {
-  color: #000;
-}
-
-[data-theme="sunlight"] .zl-w-modal-input {
-  border: 2px solid #000;
-  color: #000;
-}
-
-/* -- Empty / loading -- */
 [data-theme="sunlight"] .zl-w-empty {
   color: #000;
 }
@@ -1499,218 +831,23 @@
   border-top-color: transparent;
 }
 
-/* -- Dashboard link -- */
 [data-theme="sunlight"] .zl-w-link {
   color: #000;
   font-weight: 700;
   border-top: 2px solid #000;
 }
 
-/* ================================================================
- * v1.7.0 — SALES VIEW
- * Styles for the read-only salesperson interface.
- * Applied when data-role="sales" on #zl-widget-wrap.
- * ================================================================ */
+/* ── A salesperson's widget ── */
 
-/* Hide generation controls for salespeople */
-.zl-w[data-role="sales"] .zl-w-gen-panel {
-    display: none !important;
-}
 .zl-w[data-role="sales"] #zl-admin-link {
     display: none !important;
-}
-
-/* Sales view section title */
-.zl-w[data-role="sales"] .zl-w-section-title {
-    font-size: 16px;
-    font-weight: 600;
-    color: var(--sys-color-on-surface, #1d2327);
-}
-
-/* ================================================================
- * v1.7.0 — ACTIONABLE LEAD CARDS
- * Prominent email/call action buttons for salespeople.
- * ================================================================ */
-
-.zl-w-contact-actions {
-    display: flex;
-    gap: 8px;
-    margin: 8px 0 4px;
-    flex-wrap: wrap;
-}
-
-.zl-w-contact-actions a {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 14px;
-    border-radius: 6px;
-    font-size: 13px;
-    font-weight: 500;
-    text-decoration: none;
-    cursor: pointer;
-    transition: opacity 0.15s, transform 0.1s;
-    line-height: 1.2;
-}
-
-.zl-w-contact-actions a:hover {
-    opacity: 0.88;
-    transform: translateY(-1px);
-}
-
-.zl-w-contact-actions a:active {
-    transform: translateY(0);
-}
-
-.zl-w-action-email {
-    background: var(--sys-color-primary, #2271b1);
-    color: #fff !important;
-}
-
-.zl-w-action-call {
-    background: var(--sys-color-success, #00a32a);
-    color: #fff !important;
-}
-
-.zl-w-action-icon {
-    font-size: 15px;
-    line-height: 1;
-}
-
-/* ================================================================
- * v1.7.0 — CONTEXT SECTIONS
- * "Why We're Contacting" and "How We Can Help" sections on lead cards.
- * ================================================================ */
-
-.zl-w-context-section {
-    margin: 6px 0;
-    padding: 8px 10px;
-    border-radius: 6px;
-    font-size: 12.5px;
-    line-height: 1.5;
-}
-
-.zl-w-context-section strong {
-    display: block;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 3px;
-}
-
-.zl-w-context-why {
-    background: var(--sys-color-primary-container, #e8f0fe);
-    color: var(--sys-color-on-primary-container, #1a3e72);
-    border-left: 3px solid var(--sys-color-primary, #2271b1);
-}
-
-.zl-w-context-how {
-    background: var(--sys-color-secondary-container, #e6f4ea);
-    color: var(--sys-color-on-secondary-container, #1e4620);
-    border-left: 3px solid var(--sys-color-success, #00a32a);
-}
-
-/* Product link in context */
-.zl-w-context-section a {
-    color: inherit;
-    text-decoration: underline;
-    font-weight: 500;
-}
-
-.zl-w-context-section a:hover {
-    opacity: 0.8;
-}
-
-/* ================================================================
- * v1.7.0 — BACKGROUND GENERATION POLL STATUS
- * ================================================================ */
-
-.zl-w-bg-status {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-    background: var(--sys-color-surface-container, #f0f0f1);
-    border-radius: 8px;
-    font-size: 13px;
-    color: var(--sys-color-on-surface-variant, #646970);
-}
-
-.zl-w-bg-status .zl-w-spinner {
-    width: 16px;
-    height: 16px;
-    border: 2px solid var(--sys-color-outline, #c3c4c7);
-    border-top-color: var(--sys-color-primary, #2271b1);
-    border-radius: 50%;
-    animation: zl-spin 0.8s linear infinite;
 }
 
 @keyframes zl-spin {
     to { transform: rotate(360deg); }
 }
 
-/* ================================================================
- * v1.7.0 — SUNLIGHT MODE OVERRIDES
- * WCAG AAA overrides for the new v1.7.0 components.
- * ================================================================ */
-
-@media (prefers-contrast: more) {
-    .zl-w-action-email {
-        background: #0a4b78;
-        color: #ffffff !important;
-    }
-    .zl-w-action-call {
-        background: #006818;
-        color: #ffffff !important;
-    }
-    .zl-w-context-why {
-        background: #d4e4f7;
-        color: #072B47;
-        border-left-color: #0a4b78;
-    }
-    .zl-w-context-how {
-        background: #cce8d0;
-        color: #0d2d11;
-        border-left-color: #006818;
-    }
-}
-
-body.sunlight-active .zl-w-action-email,
-.sunlight-mode .zl-w-action-email {
-    background: #0a4b78;
-    color: #ffffff !important;
-}
-
-body.sunlight-active .zl-w-action-call,
-.sunlight-mode .zl-w-action-call {
-    background: #006818;
-    color: #ffffff !important;
-}
-
-body.sunlight-active .zl-w-context-why,
-.sunlight-mode .zl-w-context-why {
-    background: #d4e4f7;
-    color: #072B47;
-    border-left-color: #0a4b78;
-}
-
-body.sunlight-active .zl-w-context-how,
-.sunlight-mode .zl-w-context-how {
-    background: #cce8d0;
-    color: #0d2d11;
-    border-left-color: #006818;
-}
-
-/* =============================================================
-   v1.8.0 — Stall banner (speed release)
-   =============================================================
-   Shown by widget.js pollBatchProgress when the backend indicates
-   no heartbeat in ≥120s (ZL_Progress::STALL_THRESHOLD_S). Keeps
-   polling under the hood — the banner just informs the user the
-   batch is running slower than expected, not failed.
-   ============================================================= */
+/* Nothing heard from a search for a while (pollBatchProgress() in widget.js): it is still watched, not failed. */
 
 .zl-stall-banner {
     background: #fef3c7;
@@ -1727,24 +864,8 @@ body.sunlight-active .zl-w-context-how,
     font-weight: 600;
     display: block;
 }
-.zl-stall-banner .zl-stall-warnings {
-    margin-top: 6px;
-    font-size: 11.5px;
-    color: #92400e;
-    font-style: italic;
-    opacity: 0.85;
-}
 
-/* Sunlight theme */
-.sunlight-mode .zl-stall-banner {
-    background: #fffbeb;
-    border-color: #fde68a;
-    border-left-color: #f59e0b;
-}
-
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: ACCORDION PANELS
-   ══════════════════════════════════════════════════════════ */
+/* ── Panels that open and close ── */
 
 .zl-w-panel {
     border: 1px solid var(--ref-gray-200, #e5e7eb);
@@ -1782,22 +903,7 @@ body.sunlight-active .zl-w-context-how,
     padding: 0 14px 14px;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: GENERATION SUMMARY (progressive disclosure)
-   ══════════════════════════════════════════════════════════ */
-
-.zl-w-gen-summary {
-    padding: 8px 12px;
-    background: var(--ref-gray-50, #f9fafb);
-    border-radius: 8px;
-    font-size: 13px;
-    color: var(--ref-gray-600, #4b5563);
-    margin-bottom: 10px;
-}
-
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: PIPELINE STRIP
-   ══════════════════════════════════════════════════════════ */
+/* ── How far a lead is ── */
 
 .zl-pip-steps {
     display: flex;
@@ -1843,15 +949,8 @@ body.sunlight-active .zl-w-context-how,
     background: var(--ref-amber-500, #f59e0b);
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: LEAD CARDS (within expanded batch)
-   ══════════════════════════════════════════════════════════ */
+/* ── Lead cards in an open search ── */
 
-.zl-lead-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
 .zl-lead-card {
     border: 1px solid var(--ref-gray-200, #e5e7eb);
     border-radius: 8px;
@@ -1863,42 +962,8 @@ body.sunlight-active .zl-w-context-how,
 .zl-lead-card:active {
     background: var(--ref-gray-50, #f9fafb);
 }
-.zl-lead-identity {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-.zl-lead-score {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    font-size: 12px;
-    font-weight: 700;
-    color: #fff;
-    flex-shrink: 0;
-}
-.zl-lead-score.high { background: #10B981; }
-.zl-lead-score.mid  { background: #f59e0b; }
-.zl-lead-score.low  { background: #ef4444; }
 
-.zl-lead-name {
-    font-weight: 600;
-    font-size: 14px;
-    color: var(--sys-on-surface, #1d2327);
-}
-.zl-lead-meta {
-    font-size: 12px;
-    color: var(--ref-gray-500, #6b7280);
-    margin-left: auto;
-}
-
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: NOTES PANEL (expandable, modeled after surveys)
-   ══════════════════════════════════════════════════════════ */
+/* ── A lead's notes ── */
 
 .zl-notes-hint {
     padding: 6px 0;
@@ -1932,41 +997,7 @@ body.sunlight-active .zl-w-context-how,
     overflow-y: auto;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: LEAD ACTIONS (inline buttons)
-   ══════════════════════════════════════════════════════════ */
-
-.zl-lead-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 8px;
-}
-.zl-lead-actions button {
-    font-size: 12px;
-    padding: 5px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--ref-gray-200, #e5e7eb);
-    background: var(--sys-surface, #fff);
-    color: var(--sys-on-surface, #1d2327);
-    cursor: pointer;
-    white-space: nowrap;
-}
-.zl-lead-actions button:active {
-    background: var(--ref-gray-100, #f3f4f6);
-}
-.zl-lead-actions .zl-act-contacted {
-    border-color: #10B981;
-    color: #10B981;
-}
-.zl-lead-actions .zl-act-skip {
-    border-color: var(--ref-gray-300, #d1d5db);
-    color: var(--ref-gray-500, #6b7280);
-}
-
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: FORWARD FORM (inline, modeled after surveys)
-   ══════════════════════════════════════════════════════════ */
+/* ── Forwarding a lead ── */
 
 .zl-fwd-bar {
     display: flex;
@@ -2052,9 +1083,7 @@ body.sunlight-active .zl-w-context-how,
     border-bottom: 1px solid var(--ref-gray-100, #f3f4f6);
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: BATCH ROW (expand/collapse)
-   ══════════════════════════════════════════════════════════ */
+/* ── A search opening and closing ── */
 
 .zl-batch-row {
     border: 1px solid var(--ref-gray-200, #e5e7eb);
@@ -2074,70 +1103,8 @@ body.sunlight-active .zl-w-context-how,
 .zl-batch-header:active {
     background: var(--ref-gray-50, #f9fafb);
 }
-.zl-batch-info {
-    flex: 1;
-    min-width: 0;
-}
-.zl-batch-title {
-    font-weight: 600;
-    font-size: 13px;
-    color: var(--sys-on-surface, #1d2327);
-}
-.zl-batch-subtitle {
-    font-size: 12px;
-    color: var(--ref-gray-500, #6b7280);
-    margin-top: 2px;
-}
-.zl-batch-count {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ref-gray-500, #6b7280);
-    white-space: nowrap;
-}
-.zl-batch-toggle {
-    font-size: 12px;
-    color: var(--ref-gray-400, #9ca3af);
-}
-.zl-batch-detail {
-    display: none;
-    padding: 0 12px 12px;
-}
-.zl-batch-row.expanded .zl-batch-detail {
-    display: block;
-}
-.zl-batch-row.expanded .zl-batch-toggle {
-    transform: rotate(180deg);
-}
-.zl-detail-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-bottom: 8px;
-}
-.zl-detail-chip {
-    font-size: 12px;
-    padding: 2px 8px;
-    border-radius: 10px;
-    background: var(--ref-gray-100, #f3f4f6);
-    color: var(--ref-gray-700, #374151);
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-}
-.zl-batch-status {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-}
-.zl-batch-status.complete { background: #d1fae5; color: #065f46; }
-.zl-batch-status.running  { background: #dbeafe; color: #1e40af; }
-.zl-batch-status.failed   { background: #fee2e2; color: #991b1b; }
-.zl-batch-status.test     { background: #fef3c7; color: #92400e; }
 
-/* AI Summary (collapsed by default) */
+/* ── The Ai summary, closed at first ── */
 .zl-ai-toggle {
     display: block;
     width: 100%;
@@ -2165,9 +1132,7 @@ body.sunlight-active .zl-w-context-how,
 }
 .zl-ai-summary.open { display: block; }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: DARK MODE OVERRIDES
-   ══════════════════════════════════════════════════════════ */
+/* ── Dark mode ── */
 
 [data-theme="dark"] .zl-w-panel,
 [data-theme="dark"] .zl-batch-row,
@@ -2182,24 +1147,13 @@ body.sunlight-active .zl-w-context-how,
 [data-theme="dark"] .zl-lead-card:active {
     background: var(--ref-gray-800, #1f2937);
 }
-[data-theme="dark"] .zl-detail-chip {
-    background: var(--ref-gray-700, #374151);
-    color: var(--ref-gray-300, #d1d5db);
-}
-[data-theme="dark"] .zl-fwd-preview,
-[data-theme="dark"] .zl-w-gen-summary {
+
+[data-theme="dark"] .zl-fwd-preview {
     background: var(--ref-gray-800, #111827);
 }
 
+/* ── A search that is running ── */
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: RUNNING BATCH INDICATOR
-   ══════════════════════════════════════════════════════════ */
-
-.zl-batch-status.running,
-.zl-batch-status.generating {
-    animation: zl-pulse 1.5s ease-in-out infinite;
-}
 @keyframes zl-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.5; }
@@ -2229,11 +1183,8 @@ body.sunlight-active .zl-w-context-how,
     animation: zl-pulse 1.5s ease-in-out infinite;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: REDESIGNED LEAD CARDS
-   ══════════════════════════════════════════════════════════ */
+/* ── The card ── */
 
-/* Header: Score + Name + Location + Status */
 .zl-lc-header {
     display: flex;
     align-items: flex-start;
@@ -2248,7 +1199,7 @@ body.sunlight-active .zl-w-context-how,
     color: #fff; flex-shrink: 0;
     cursor: default;
 }
-/* v2.6.0: darkened one step so the white numeral clears AA (was 2.5:1) */
+/* dark enough for the white number on it */
 .zl-lc-score.high { background: #047857; }
 .zl-lc-score.mid  { background: #B45309; }
 .zl-lc-score.low  { background: #B91C1C; }
@@ -2270,17 +1221,16 @@ body.sunlight-active .zl-w-context-how,
     white-space: nowrap; flex-shrink: 0;
     text-transform: uppercase; letter-spacing: 0.3px;
 }
-/* v2.6.0: tint PAIRS from theme v2.31.0 — bg+fg together, AA in all 4 modes */
+/* pairs of the theme, background and text together: readable in every mode */
 .zl-lc-status { border: 1.5px solid var(--sys-tint-border, transparent); }
 .zl-lc-status.pending    { background: var(--sys-tint-warning-bg, #fef3c7); color: var(--sys-tint-warning-fg, #92400e); }
 .zl-lc-status.contacted  { background: var(--sys-tint-success-bg, #d1fae5); color: var(--sys-tint-success-fg, #065f46); }
 .zl-lc-status.skipped    { background: var(--sys-tint-neutral-bg, #f3f4f6); color: var(--sys-tint-neutral-fg, #475569); }
 
-/* Why section (purchase summary + date) */
 .zl-lc-why {
     font-size: 13px; color: var(--sys-text, #1d2327);
     padding: 6px 10px; margin-bottom: 8px;
-    background: var(--sys-surface-raised, #F8FAFC); /* v2.6.0 contrast fix */
+    background: var(--sys-surface-raised, #F8FAFC);
     border-radius: 6px; line-height: 1.4;
 }
 .zl-lc-why-label {
@@ -2290,7 +1240,6 @@ body.sunlight-active .zl-w-context-how,
     color: var(--sys-text-ter, #64748B); font-size: 12px;
 }
 
-/* Action row */
 .zl-lc-actions {
     display: flex; flex-wrap: wrap; gap: 6px;
     padding-bottom: 6px;
@@ -2307,10 +1256,10 @@ body.sunlight-active .zl-w-context-how,
 }
 .zl-lc-btn:active { opacity: 0.7; }
 .zl-lc-email {
-    background: #1D4ED8; color: #fff; border-color: #1D4ED8; /* v2.6.0: was #2563EB (3.7:1) */
+    background: #1D4ED8; color: #fff; border-color: #1D4ED8;
 }
 .zl-lc-phone {
-    background: #047857; color: #fff; border-color: #047857; /* v2.6.0: was #059669 (3.0:1) */
+    background: #047857; color: #fff; border-color: #047857;
 }
 .zl-lc-contacted {
     background: #10B981; color: #fff; border-color: #10B981;
@@ -2320,7 +1269,7 @@ body.sunlight-active .zl-w-context-how,
     border-color: var(--ref-gray-300, #d1d5db);
 }
 
-/* Recover a failed lead — attention, but NOT an error colour (amber). */
+/* Create now: amber, it needs a person and is no error */
 .zl-lc-recover {
     background: #B45309; color: #fff; border-color: #B45309;
 }
@@ -2329,7 +1278,7 @@ body.sunlight-active .zl-w-context-how,
     background: #047857; border-color: #047857; color: #fff; cursor: default;
 }
 
-/* Skipped card — dimmed, collapsed, with visible undo */
+/* skipped: dimmed, with Undo in sight */
 .zl-w-lead-card.zl-skipped {
     opacity: 0.55;
     pointer-events: auto;
@@ -2361,12 +1310,10 @@ body.sunlight-active .zl-w-context-how,
     border-color: #60A5FA !important;
 }
 
-/* Contacted card */
 .zl-w-lead-card.zl-contacted {
     border-left: 3px solid #10B981;
 }
 
-/* Purchase History (collapsible, pretty) */
 .zl-lc-purchase, .zl-lc-sp-notes {
     border-top: 1px solid var(--sys-border, #E2E8F0);
     margin-top: 4px; padding-top: 4px;
@@ -2388,7 +1335,7 @@ body.sunlight-active .zl-w-context-how,
 }
 .zl-lc-purchase-item {
     padding: 6px 8px;
-    background: var(--sys-surface-raised, #F8FAFC); /* v2.6.0: was --ref-gray-50 literal — invisible text in dark/system (1.05:1) */
+    background: var(--sys-surface-raised, #F8FAFC);
     border-radius: 6px;
 }
 .zl-lc-pi-name {
@@ -2413,9 +1360,7 @@ body.sunlight-active .zl-w-context-how,
     padding: 6px 0;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: MOBILE LAYOUT FIXES
-   ══════════════════════════════════════════════════════════ */
+/* ── The card on a phone ── */
 
 @media (max-width: 480px) {
     .zl-w-lead-card { padding: 10px; }
@@ -2425,32 +1370,22 @@ body.sunlight-active .zl-w-context-how,
     .zl-lc-actions { gap: 4px; }
     .zl-lc-btn { font-size: 12px; padding: 5px 10px; }
 
-    /* Fix overflow — ensure cards stay within viewport */
     .zl-w-lead-card,
-    .zl-w-batch-row,
-    .zl-batch-detail,
-    .zl-lead-list {
+    .zl-w-batch-row {
         max-width: 100%;
         overflow-x: hidden;
         box-sizing: border-box;
     }
-    .zl-w-contact-actions,
-    .zl-w-card-actions {
-        flex-wrap: wrap;
-    }
+    
     .zl-w-panel-body {
         padding: 0 10px 10px;
     }
-    /* Pipeline strip — smaller on mobile */
     .zl-pip-steps { font-size: 10px; }
     .zl-pip-step-dot { width: 6px; height: 6px; }
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: DARK MODE — Lead Card Overrides
-   ══════════════════════════════════════════════════════════ */
+/* ── The card in dark mode ── */
 
-/* v2.6.0: explicit-dark now matches system-dark via tokens (was gray-800 literal) */
 [data-theme="dark"] .zl-lc-why,
 [data-theme="dark"] .zl-lc-purchase-item {
     background: var(--sys-surface-raised, #334155);
@@ -2466,14 +1401,9 @@ body.sunlight-active .zl-w-context-how,
 [data-theme="dark"] .zl-lc-phone {
     background: #047857; color: #fff; border-color: #047857;
 }
-/* v2.6.0: handled by --sys-tint-* pairs (identical in dark and system-dark) */
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: SURVEYS-ALIGNED REFINEMENTS
-   Patterns shared with the Surveys widget
-   ══════════════════════════════════════════════════════════ */
+/* ── Touch and hover ── */
 
-/* Slide-down animation for expandable sections */
 @keyframes zl-slide-down {
     from { opacity: 0; transform: translateY(-4px); }
     to   { opacity: 1; transform: translateY(0); }
@@ -2483,13 +1413,12 @@ body.sunlight-active .zl-w-context-how,
 .zl-notes-panel.open,
 .zl-fwd-form { animation: zl-slide-down 0.25s ease; }
 
-/* Touch target minimum (surveys pattern) */
+/* big enough for a finger */
 .zl-lc-btn {
     min-height: 44px;
     touch-action: manipulation;
 }
 
-/* Notes hint — dashed border + brand tint (surveys v2.9.0 pattern) */
 .zl-notes-hint {
     display: flex; align-items: center; gap: 4px;
     margin-top: 6px; padding: 5px 8px;
@@ -2508,13 +1437,11 @@ body.sunlight-active .zl-w-context-how,
     color: var(--sys-text, #0F172A);
 }
 
-/* Batch row — subtle brand tint on hover (surveys pattern) */
 .zl-batch-header:hover,
 .zl-w-batch-row .zl-batch-header:hover {
     background: color-mix(in srgb, var(--sys-brand, #5150D6) 4%, transparent);
 }
 
-/* Lead card — subtle hover/active (surveys pattern) */
 .zl-w-lead-card {
     transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -2522,7 +1449,6 @@ body.sunlight-active .zl-w-context-how,
     border-color: color-mix(in srgb, var(--sys-brand, #5150D6) 30%, var(--sys-border, #E2E8F0));
 }
 
-/* Score tooltip (surveys-style compact info) */
 .zl-lc-score::after {
     content: '/100';
     font-size: 8px;
@@ -2533,24 +1459,20 @@ body.sunlight-active .zl-w-context-how,
     line-height: 1;
 }
 
-/* Contacted button — subtle success tint on hover */
 .zl-lc-contacted:hover {
     background: color-mix(in srgb, #10B981 85%, #000);
 }
 
-/* Skip button — subtle hover */
 .zl-lc-skip:hover {
     background: color-mix(in srgb, var(--ref-gray-500, #6b7280) 8%, transparent);
 }
 
-/* Forward button — brand border (surveys pattern) */
 .zl-fwd-btn:hover {
     background: color-mix(in srgb, var(--sys-brand, #5150D6) 8%, transparent);
     color: var(--sys-text, #0F172A);
     border-color: var(--sys-brand, #5150D6);
 }
 
-/* Pipeline strip — match surveys sizing exactly */
 .zl-pip-steps {
     font-size: 13px;
     font-weight: 600;
@@ -2567,7 +1489,6 @@ body.sunlight-active .zl-w-context-how,
     max-width: 30px;
 }
 
-/* Stats row — match surveys grid pattern */
 .zl-w-stats {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -2594,7 +1515,6 @@ body.sunlight-active .zl-w-context-how,
     margin-top: 2px;
 }
 
-/* Panel headers — match surveys section titles */
 .zl-w-panel-header {
     padding: var(--ref-space-3, 12px) var(--ref-space-4, 14px);
 }
@@ -2602,13 +1522,7 @@ body.sunlight-active .zl-w-context-how,
     font-size: var(--ref-font-sm, 15px);
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: CRITICAL DARK MODE READABILITY FIXES
-   ══════════════════════════════════════════════════════════ */
-
-/* Force light text on dark backgrounds for card names */
 [data-theme="dark"] .zl-lc-name,
-[data-theme="dark"] .zl-w-card-name,
 [data-theme="dark"] .zl-lc-score-label {
     color: var(--sys-text, #E2E8F0) !important;
 }
@@ -2618,11 +1532,7 @@ body.sunlight-active .zl-w-context-how,
 [data-theme="dark"] .zl-lc-why-label {
     color: var(--sys-text-sec, #94A3B8) !important;
 }
-/* v2.6.0: removed !important dark-only .zl-lc-why override — token base rules
-   now resolve correctly in every mode, and the !important variant caused
-   explicit-dark to diverge from system-dark. */
 
-/* Pipeline strip text in dark mode */
 [data-theme="dark"] .zl-pip-step,
 [data-theme="dark"] .zl-pip-step.todo {
     color: var(--sys-text-ter, #94A3B8);
@@ -2631,9 +1541,7 @@ body.sunlight-active .zl-w-context-how,
     color: #34D399;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: SCORE LABEL (meaningful text below badge)
-   ══════════════════════════════════════════════════════════ */
+/* ── What the score means, in words under it ── */
 
 .zl-lc-score-wrap {
     display: flex;
@@ -2650,31 +1558,18 @@ body.sunlight-active .zl-w-context-how,
     max-width: 60px;
     line-height: 1.2;
 }
-/* Remove the ::after "/100" since we now have the label */
 .zl-lc-score::after { display: none !important; }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: SKIPPED CARD — dimmed but usable, with undo
-   ══════════════════════════════════════════════════════════ */
-
-/* (skipped card styles consolidated above — see line ~2256) */
-
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: ELIMINATE NESTED SCROLLING ON MOBILE
-   ══════════════════════════════════════════════════════════ */
+/* ── A phone scrolls the page, never a box inside it ── */
 
 @media (max-width: 480px) {
-    /* Remove all internal scroll containers — let the page scroll naturally */
     .zl-w-batches-list,
-    .zl-batch-detail,
-    .zl-lead-list,
     .zl-w-panel-body {
         max-height: none !important;
         overflow: visible !important;
         -webkit-overflow-scrolling: auto !important;
     }
 
-    /* Pipeline strip — wrap on mobile instead of overflowing */
     .zl-pip-steps {
         flex-wrap: wrap;
         gap: 2px;
@@ -2684,21 +1579,11 @@ body.sunlight-active .zl-w-context-how,
         max-width: 16px;
     }
 
-    /* Score wrap tighter on mobile */
     .zl-lc-score-wrap { gap: 1px; }
     .zl-lc-score-label { font-size: 8px; max-width: 50px; }
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.0: PWA VIEWPORT & STICKY HEADER FIXES
-   Prevents widget content from scrolling behind the
-   theme's sticky app dock / compact app bar.
-   ══════════════════════════════════════════════════════════ */
-
-/* The Zorderz SPA has a sticky compact app bar (~52px)
-   that overlays content on scroll. Widget sections need
-   scroll-margin-top so they don't land behind it when the
-   user scrolls or when the widget auto-scrolls to a section. */
+/* The app's bar stays at the top while the page scrolls: a panel scrolled to stops below it. */
 .zl-w,
 .zl-w-panel,
 .zl-w-stats,
@@ -2706,105 +1591,60 @@ body.sunlight-active .zl-w-context-how,
     scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 60px);
 }
 
-/* Prevent the widget from creating its OWN scroll container.
-   The widget should flow naturally in the dashboard's scroll,
-   not create a nested scrollable area. This eliminates the
-   "4 levels of scrolling" problem on mobile. */
 .zl-w {
     overflow: visible !important;
     max-height: none !important;
     contain: layout style;
 }
 
-/* On mobile, the widget portal (.dash-widget-body or similar
-   theme container) may have overflow:auto which clips the widget.
-   Override this for our specific widget. */
 @media (max-width: 768px) {
-    /* Remove ALL internal overflow/scroll on mobile */
     .zl-w,
     .zl-w > *,
     .zl-w-panel,
     .zl-w-panel-body,
-    .zl-w-batches-list,
-    .zl-batch-detail,
-    .zl-lead-list {
+    .zl-w-batches-list {
         overflow: visible !important;
         max-height: none !important;
         -webkit-overflow-scrolling: auto !important;
     }
 
-    /* The widget's outer container (theme-provided) should not
-       clip our content. Using :has() to target the parent that
-       contains our widget without modifying theme CSS. */
+    /* (the theme's box around the widget must not cut it off either) */
     :has(> .zl-w) {
         overflow: visible !important;
         max-height: none !important;
     }
 
-    /* Stats grid — 2 columns on narrow phones instead of 4 */
     .zl-w-stats {
         grid-template-columns: repeat(2, 1fr);
         gap: 8px;
     }
 }
 
-/* iOS PWA standalone mode: account for the dynamic toolbar
-   and notch/Dynamic Island safe area */
+/* opened from an iPhone's home screen: clear of the notch and the toolbar */
 @supports (padding-top: env(safe-area-inset-top)) {
     .zl-w {
-        /* Ensure content never hides behind the iOS status bar
-           when the SPA is in standalone/PWA mode */
         scroll-padding-top: env(safe-area-inset-top, 0px);
     }
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.1: FIX A — HIGHLIGHT OVERFLOW ON MOBILE
-   Bridge.loadApp() applies an outline+outlineOffset to the
-   widget container when navigating via the app dock. Outlines
-   paint outside the border-box and ignore overflow clipping,
-   so the green ring bleeds past the container on mobile.
-   This defensive rule overrides any outline-based highlight
-   with an inset box-shadow that respects overflow boundaries.
-   ══════════════════════════════════════════════════════════ */
+/* ── The highlight of a widget that was just opened, drawn inside its box ──
+   The theme draws an outline, which is painted outside the box and shows past the edge of a phone. */
 
 .dash-widget-container[data-app-id] .zl-w {
-    /* Ensure plugin root never inherits outline from parent */
     outline: none !important;
     outline-offset: 0 !important;
-}
-.zl-w.zl-highlight,
-.dash-widget-container.zl-highlight {
-    outline: none !important;
-    outline-offset: 0 !important;
-    box-shadow: inset 0 0 0 2px #22C55E, 0 0 12px rgba(34, 197, 94, 0.2);
-    border-radius: 12px;
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.0.1: FIX B — ACTION BUTTONS INACCESSIBLE ON MOBILE
-   On narrow phones (<600px) the lead interaction buttons
-   (email, call, contacted, skip, forward, pipeline) can
-   extend past the right edge of the viewport. Root causes:
-   - Flex containers without wrapping
-   - Buttons with white-space:nowrap and no width constraint
-   - Header row (score + name + status) not wrapping
-   Fix: wrap all action containers, constrain button widths,
-   and let the header flow into two lines when needed.
-   ══════════════════════════════════════════════════════════ */
+/* ── Buttons wrap on a phone and stay on the screen ── */
 
 @media (max-width: 599px) {
-
-    /* ── Lead card action rows ── */
-    .zl-lc-actions,
-    .zl-lead-actions {
+    .zl-lc-actions {
         flex-wrap: wrap;
         gap: 6px;
     }
     .zl-lc-actions > .zl-lc-btn,
     .zl-lc-actions > a,
-    .zl-lc-actions > button,
-    .zl-lead-actions > button {
+    .zl-lc-actions > button {
         min-width: 0;
         flex: 1 1 auto;
         max-width: 100%;
@@ -2814,7 +1654,6 @@ body.sunlight-active .zl-w-context-how,
         justify-content: center;
     }
 
-    /* ── Forward bar + forward form actions ── */
     .zl-fwd-bar,
     .zl-fwd-actions {
         flex-wrap: wrap;
@@ -2827,30 +1666,23 @@ body.sunlight-active .zl-w-context-how,
         max-width: 100%;
     }
 
-    /* ── Lead card header: let status badge wrap below
-         when score + name + badge exceed container width ── */
     .zl-lc-header {
         flex-wrap: wrap;
     }
     .zl-lc-status {
-        /* When wrapped, align to the start of the next line */
         flex: 0 0 auto;
         max-width: 100%;
     }
     .zl-lc-identity {
-        /* Let name column shrink and truncate */
         min-width: 0;
         flex: 1 1 0%;
     }
 
-    /* ── Pipeline strip — already handled at 480px but
-         reinforce at 599px for wider phones ── */
     .zl-pip-steps {
         flex-wrap: wrap;
         gap: 2px;
     }
 
-    /* ── Ensure all card internals stay within bounds ── */
     .zl-w-lead-card,
     .zl-lead-card {
         max-width: 100%;
@@ -2866,48 +1698,29 @@ body.sunlight-active .zl-w-context-how,
     }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   ███  v2.1.0 — CRM-GRADE WIDGET PASS  ███
-   Mobile review (May 2026) Prompt 4 / 5 / 7 + open-to-top + polish.
-   Everything below is scoped to .zl-w. Consumes real theme tokens only
-   (the compatibility shim near the top maps the legacy Material names).
-   ═══════════════════════════════════════════════════════════════════════ */
+/* ── Nothing passes the right edge ── */
 
-/* ───────────────────────────────────────────────────────────────────────
-   v2.1.0 — A. RIGHT-EDGE OVERFLOW / BUTTON CLIPPING
-   The action rows ("3 Test Leads | Full Batch | ↻" and the batch action
-   row "Send to CRM | × | COMPLETE") ran past the right viewport edge on
-   narrow phones. Make every action row a true wrap container and forbid
-   any child from forcing horizontal overflow.
-   ─────────────────────────────────────────────────────────────────────── */
-
-/* Generation action row */
 .zl-w-actions {
     display: flex;
-    flex-wrap: wrap;            /* allow buttons to wrap to a new line */
+    flex-wrap: wrap;
     gap: 8px;
     width: 100%;
     max-width: 100%;
-    overflow-x: hidden;         /* nothing escapes the widget horizontally */
+    overflow-x: hidden;
 }
 .zl-w-actions > * {
-    min-width: 0;               /* let flex items shrink below content size */
+    min-width: 0;
 }
-/* The two primary buttons share a row and grow; the small refresh/reset
-   button keeps its own intrinsic size and wraps below if there's no room. */
+/* the two search buttons share a row; the small ones wrap below when there is no room */
 .zl-w-actions .zl-w-btn-primary,
 .zl-w-actions .zl-w-btn-secondary {
-    flex: 1 1 140px;            /* grow, but wrap when < ~140px available */
+    flex: 1 1 140px;
 }
-.zl-w-actions .zl-w-btn-sm,
-.zl-w-actions .zl-w-btn-icon {
+.zl-w-actions .zl-w-btn-sm {
     flex: 0 0 auto;
 }
 
-/* Batch action row (Send to CRM / × / COMPLETE / status) */
-.zl-batch-actions,
-.zl-w-batch-actions,
-.zl-lead-actions {
+.zl-w-batch-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -2916,14 +1729,11 @@ body.sunlight-active .zl-w-context-how,
     max-width: 100%;
     overflow-x: hidden;
 }
-.zl-batch-actions > *,
-.zl-w-batch-actions > *,
-.zl-lead-actions > * {
+.zl-w-batch-actions > * {
     min-width: 0;
 }
 
-/* Any grid inside the widget: forbid 1fr-overflow on Safari/high-DPI by
-   using minmax(0,1fr). Mirrors the theme's dock/KPI fix. */
+/* minmax(0,1fr): a column may be narrower than its text */
 .zl-w-stats,
 .zl-w-filter-row-pair,
 .zl-w-spend-inputs {
@@ -2931,9 +1741,7 @@ body.sunlight-active .zl-w-context-how,
     overflow-x: hidden;
 }
 
-/* Universal guard: no descendant may exceed the widget width. Text that's
-   too long truncates/ellipsizes or wraps — it never clips silently. */
-.zl-w-card,
+/* text that is too long wraps or ends in an ellipsis */
 .zl-batch-row,
 .zl-lead-card,
 .zl-w-panel,
@@ -2942,20 +1750,14 @@ body.sunlight-active .zl-w-context-how,
     overflow-x: hidden;
 }
 
-/* ───────────────────────────────────────────────────────────────────────
-   v2.1.0 — B. ACCORDION / DISCLOSURE UPGRADE
-   The batch/lead expander was a tiny faint glyph that "doesn't go very
-   far." Make each row an obvious, full-width, ≥48px accordion control
-   with a clear rotating chevron and a visible hover/active affordance.
-   (HTML in widget.js gains role/aria-expanded; these styles dress it.)
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── A search's row is a button: 48px high, with an arrow that turns ── */
 
 .zl-batch-header {
     display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 48px;                 /* WCAG / mobile touch target */
+    min-height: 48px;
     padding: 12px 14px;
     cursor: pointer;
     user-select: none;
@@ -2978,7 +1780,6 @@ body.sunlight-active .zl-w-context-how,
     outline-offset: 2px;
 }
 
-/* The chevron: clear, sized, animated. Replaces the faint glyph. */
 .zl-expand-arrow {
     flex: 0 0 auto;
     width: 22px;
@@ -2994,26 +1795,11 @@ body.sunlight-active .zl-w-context-how,
 .zl-batch-header:hover .zl-expand-arrow {
     color: var(--sys-text, #0F172A);
 }
-/* Rotation is driven by the expanded state (JS toggles .is-open). We keep
-   the legacy inline rotate(90deg) working too, but prefer the class. */
 .zl-batch-header.is-open .zl-expand-arrow {
     transform: rotate(90deg);
 }
 
-/* The batch label/title fills the row and truncates gracefully. */
-.zl-batch-title,
-.zl-batch-header > .zl-batch-label {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-weight: var(--sys-font-wt-sb, 600);
-    font-size: 14px;
-    color: var(--sys-text, #0F172A);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* A small "tap to expand" hint chip on the right, hidden once open. */
+/* "Tap to view", until it is open */
 .zl-batch-hint {
     flex: 0 0 auto;
     font-size: 11px;
@@ -3023,8 +1809,7 @@ body.sunlight-active .zl-w-context-how,
 }
 .zl-batch-header.is-open .zl-batch-hint { display: none; }
 
-/* Smooth expand/collapse of the body. We animate max-height + opacity so
-   sibling rows don't jump. JS sets display first, then we transition. */
+/* opens and closes smoothly; widget.js shows the box first, then the height moves */
 .zl-batch-leads {
     overflow: hidden;
 }
@@ -3033,12 +1818,8 @@ body.sunlight-active .zl-w-context-how,
                 opacity var(--ref-dur,220ms) var(--ref-ease,ease);
 }
 
-/* ───────────────────────────────────────────────────────────────────────
-   v2.1.0 — C. BIGGER, FRIENDLIER UI (morning-coffee one-handed use)
-   Larger touch targets, more breathing room, clearer hierarchy.
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── Easy to press and to read ── */
 
-/* All primary action buttons: comfortable height + readable label. */
 .zl-w-btn {
     min-height: 48px;
     font-size: 15px;
@@ -3049,42 +1830,6 @@ body.sunlight-active .zl-w-context-how,
     font-size: 14px;
 }
 
-/* Contact action buttons on the lead card (Email / Call) — make them the
-   hero of the card: big, tappable, unmistakable. */
-.zl-w-contact-actions {
-    gap: 10px;
-    margin: 12px 0 8px;
-}
-.zl-w-contact-actions a {
-    flex: 1 1 130px;
-    min-width: 0;
-    justify-content: center;
-    min-height: 48px;
-    padding: 12px 16px;
-    font-size: 15px;
-    font-weight: 600;
-    border-radius: 10px;
-}
-
-/* Secondary lead actions (Contacted / Skip) sit on their own row, full
-   width, slightly smaller than the hero email/call pair. */
-.zl-w-lead-secondary,
-.zl-lead-secondary-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-}
-.zl-w-lead-secondary > *,
-.zl-lead-secondary-actions > * {
-    flex: 1 1 120px;
-    min-width: 0;
-    min-height: 44px;
-}
-
-/* Section labels in the Generate panel — slightly larger & heavier so they
-   read clearly in dark mode (they use --sys-text-sec = AA-passing, but the
-   extra weight removes the "faint" feel from the review). */
 .zl-w-filter-row label,
 .zl-w-filter-row-pair label {
     font-size: 12px;
@@ -3093,7 +1838,6 @@ body.sunlight-active .zl-w-context-how,
     letter-spacing: 0.4px;
 }
 
-/* Inputs/selects: taller, easier to tap, clear focus ring. */
 .zl-w-filter-row input,
 .zl-w-filter-row select,
 .zl-w-filter-row textarea,
@@ -3103,8 +1847,6 @@ body.sunlight-active .zl-w-context-how,
     border-radius: 10px;
 }
 
-/* Score label: bump off the failing --sys-text-ter onto AA-passing
-   --sys-text-sec so the plain-English score reads in dark mode. */
 .zl-lc-score-label {
     color: var(--sys-text-sec, #475569);
     font-size: 10px;
@@ -3113,33 +1855,25 @@ body.sunlight-active .zl-w-context-how,
     color: var(--sys-text-sec, #94A3B8) !important;
 }
 
-/* Lead card: a touch more padding and a clearer surface separation. */
-.zl-lead-card,
-.zl-w-card {
+.zl-lead-card {
     padding: 14px;
     border-radius: 12px;
 }
 
-/* ───────────────────────────────────────────────────────────────────────
-   v2.1.0 — D. NEW STAT TILES
-   Replaces Batches/Leads/In CRM/Contacted with action-oriented metrics.
-   The lead-driver tile ("Ready to Email") gets a subtle brand emphasis so
-   the eye lands on the thing you can act on right now.
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── The figures: the first can be acted on now, so it stands out ── */
 
 .zl-w-stat {
     padding: 14px 10px;
     border-radius: 12px;
 }
 .zl-w-stat-val {
-    font-size: 24px;          /* bigger number, easier to read at a glance */
+    font-size: 24px;
 }
 .zl-w-stat-label {
     font-size: 11px;
     color: var(--sys-text-sec, #475569);
     letter-spacing: 0.3px;
 }
-/* Emphasis tile: the primary call-to-action metric. */
 .zl-w-stat.zl-w-stat-primary {
     background: color-mix(in srgb, var(--sys-brand, #10B981) 12%, var(--sys-bg-alt, #F1F5F9));
     border-color: color-mix(in srgb, var(--sys-brand, #10B981) 35%, var(--sys-border, #E2E8F0));
@@ -3151,7 +1885,7 @@ body.sunlight-active .zl-w-context-how,
     color: var(--sys-brand, #10B981);
     opacity: 1;
 }
-/* Graceful fallback for engines without color-mix(): a flat tint. */
+/* for a browser without color-mix() */
 @supports not (background: color-mix(in srgb, red, blue)) {
     .zl-w-stat.zl-w-stat-primary {
         background: var(--sys-surface-subtle, rgba(16,185,129,.10));
@@ -3159,7 +1893,6 @@ body.sunlight-active .zl-w-context-how,
     }
 }
 
-/* Make the stat tile a button when it filters the list below. */
 .zl-w-stat.zl-w-stat-clickable {
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -3170,19 +1903,14 @@ body.sunlight-active .zl-w-context-how,
     outline-offset: 2px;
 }
 
-/* ───────────────────────────────────────────────────────────────────────
-   E. NO-LAYOUT-SHIFT SUBMIT
-   This app's .zl-btn-busy / .zl-inline-status hooks, so submits don't reflow.
-   Scoped to .zl-w and written so a theme definition of the same hooks
-   (unscoped) takes precedence when present. Animate opacity only — never size/position.
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── Nothing moves while a button works ── */
 
-/* Busy button: hold the box size, show a spinner, block input. */
+/* a busy button keeps its size and shows a spinner */
 .zl-w .zl-btn-busy,
 .zl-w-btn.is-busy {
     position: relative;
     pointer-events: none;
-    color: transparent !important;     /* hide label without resizing */
+    color: transparent !important;
 }
 .zl-w .zl-btn-busy::after,
 .zl-w-btn.is-busy::after {
@@ -3194,22 +1922,20 @@ body.sunlight-active .zl-w-context-how,
     border: 2px solid currentColor;
     border-top-color: transparent;
     border-radius: 50%;
-    color: #fff;                       /* spinner visible on filled buttons */
+    color: #fff;
     animation: zl-spin 0.7s linear infinite;
     opacity: 1;
 }
-/* On outline/secondary buttons the spinner should use the brand color. */
 .zl-w .zl-w-btn-outline.is-busy::after,
 .zl-w .zl-w-btn-secondary.is-busy::after {
     color: var(--sys-brand, #10B981);
 }
 
-/* Pre-reserved inline status slot: occupies space even when empty, so
-   revealing a message pushes NOTHING. Fades in via opacity only. */
+/* the room for a message is there before the message */
 .zl-w .zl-inline-status,
 .zl-w .zl-inline-status {
     display: block;
-    min-height: 20px;                  /* reserved height when empty */
+    min-height: 20px;
     margin-top: 8px;
     font-size: 13px;
     line-height: 20px;
@@ -3223,7 +1949,7 @@ body.sunlight-active .zl-w-context-how,
     opacity: 1;
 }
 
-/* Visually-hidden live region for screen readers. */
+/* read out, not shown */
 .zl-w .zl-sr-live {
     position: absolute !important;
     width: 1px; height: 1px;
@@ -3232,24 +1958,13 @@ body.sunlight-active .zl-w-context-how,
     white-space: nowrap; border: 0;
 }
 
-/* ───────────────────────────────────────────────────────────────────────
-   v2.1.0 — F. PANEL TITLE HARDENING (belt-and-suspenders for the headers)
-   The shim already fixes --sys-on-surface, but force the panel + section
-   titles to --sys-text explicitly so they can never regress to a faint
-   value, in any theme mode.
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── Panel titles in the text colour ── */
 .zl-w-panel-title,
-.zl-w-section-title,
-.zl-w[data-role="sales"] .zl-w-section-title,
 #zl-batch-section-title {
     color: var(--sys-text, #0F172A);
 }
-.zl-w-panel-icon svg,
-.zl-w-panel-icon {
-    color: var(--sys-brand, #10B981);
-}
 
-/* Reduced-motion: honor the user's OS preference. */
+/* for people who asked their device for less motion */
 @media (prefers-reduced-motion: reduce) {
     .zl-w .zl-expand-arrow,
     .zl-w .zl-batch-leads.zl-animating,
@@ -3259,66 +1974,34 @@ body.sunlight-active .zl-w-context-how,
     }
     .zl-w .zl-btn-busy::after,
     .zl-w-btn.is-busy::after {
-        animation-duration: 1.2s;   /* slow, not off, so "busy" still reads */
+        animation-duration: 1.2s;   /* slower, so that it still says "busy" */
     }
 }
 
-/* ══════════════════════════════════════════════════════════
-   v2.5.1 — NO NESTED SCROLL AT ANY WIDTH (theme v2.25.0 alignment)
-   a user (desktop): "the leads widget can scroll within its own
-   widget — it should NOT. The widget should be expandable as needed…
-   I should be able to expand 'All Leads' and it grows the widget
-   downward." The plugin ALREADY removed nested scrolling — but only
-   under @media (max-width:480px) and (max-width:768px). On desktop
-   (the dashboard a user is using) the internal scroll caps were
-   still live, so the widget trapped a scrollbar.
-
-   This block lifts those caps at EVERY width: the lead lists, batch
-   details, panel bodies and "All Leads" content grow to their natural
-   height and the dashboard PAGE scrolls as one document. The widget
-   itself never becomes its own scroll container. Source-last so it
-   wins over the earlier capped rules without editing them. The only
-   retained inner scroller is the transient build/progress console
-   (.zl-w-progress-log), which is a terminal-style readout, not
-   dashboard content — and even it is given more room.
-   ══════════════════════════════════════════════════════════ */
-/* NOTE: .zl-batch-leads is intentionally EXCLUDED — its open/close is a
-   JS-driven max-height animation (overflow:hidden, not a scrollbar; the JS
-   clears max-height once fully open), so it neither traps a scrollbar nor
-   needs overriding. Forcing it here would only kill the animation. */
+/* ── The widget grows with what is in it, at every width: the page scrolls, never the widget ── */
+/* (.zl-batch-leads is not here: its height moves while it opens, and widget.js frees it afterwards) */
 .zl-w-panel,
 .zl-w-panel-body,
 .zl-w-batches-list,
-.zl-w-batch-detail,
-.zl-batch-detail,
-.zl-w-lead-list,
-.zl-lead-list,
-.zl-w-collapsible-content,
-.zl-w-sp-notes,
 .zl-lc-sp-notes {
   max-height: none !important;
   overflow: visible !important;
   -webkit-overflow-scrolling: auto !important;
 }
-/* The widget root must never clip/scroll its own content — it flows in
-   the dashboard's single scroll context. */
 .zl-w {
   overflow: visible !important;
   max-height: none !important;
 }
-/* The theme-provided widget portal around our widget must not clip us
-   either (the theme also sets overflow:clip now, which is fine —
-   :has() keeps any future capped ancestor from trapping a scrollbar). */
+/* (nor may the theme's box around it) */
 :has(> .zl-w) {
   max-height: none !important;
 }
-/* Keep the build console scrollable (it's a live log, not content) but
-   give it generous height so it isn't a tiny scroll-trap. */
+/* the log is a list of its own, and may scroll */
 .zl-w-progress-log {
   max-height: 360px;
 }
 
-/* v2.6.0: filter-field hints (roster is Nutshell-linked reps by design) */
+/* a sentence under a field */
 .zl-w-field-hint {
   margin: 4px 0 0;
   font-size: var(--ref-font-xs, 12px);
@@ -3327,17 +2010,14 @@ body.sunlight-active .zl-w-context-how,
 }
 .zl-w-field-hint-warn { color: var(--sys-tint-warning-fg, #92400E); }
 
-/* ───────────────────────────────────────────────────────────────────────
-   Two buttons per row
-   The generation row holds four buttons (3 Test Leads, Full Batch, Sync CRM,
-   Refresh). With a flex row, on a phone the outline buttons shrank below
-   their own text and the labels ran over each other. A two-column grid gives
-   each button half the row at every width; a very narrow widget stacks them.
-   ─────────────────────────────────────────────────────────────────────── */
+/* ── Two buttons a row ──
+   The search panel has four buttons. In one row on a phone they would be narrower than their words; a very narrow widget
+   stacks them. */
 .zl-w .zl-w-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+    margin-top: 12px;
 }
 .zl-w .zl-w-actions > .zl-w-btn {
     width: 100%;
@@ -3349,9 +2029,8 @@ body.sunlight-active .zl-w-context-how,
     .zl-w .zl-w-actions { grid-template-columns: 1fr; }
 }
 
-
-/* ═══ TEAM LEADS (the work runs in the Estimate Creator). Theme tokens with light
-   fallbacks; the theme's tokens carry dark mode. 16px controls so iPhone does not zoom. ═══ */
+/* ═══ TEAM LEADS. Theme tokens with light fallbacks; the theme's tokens carry dark mode. 16px controls so iPhone does not
+   zoom. ═══ */
 .zl-w .zl-tl-modebar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
 .zl-w .zl-tl-mode { appearance: none; cursor: pointer; min-height: 44px; padding: 8px 10px; font-size: 14px; font-weight: 600;
   border-radius: var(--ref-radius-md, 10px); border: 1px solid var(--sys-border, #E2E8F0);
@@ -3384,7 +2063,7 @@ body.sunlight-active .zl-w-context-how,
 .zl-w .zl-tl-loc { font-size: 12px; color: var(--sys-text-sec, #64748B); }
 .zl-w .zl-tl-status { flex: none; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: var(--ref-radius-sm, 6px);
   background: var(--sys-bg-alt, #EEF2F7); color: var(--sys-text-sec, #475569); }
-.zl-w .zl-tl-status-contacted { color: var(--sys-success, #15803D); }
+.zl-w .zl-tl-status-contacted { color: var(--sys-tint-success-fg, #15803D); }
 .zl-w .zl-tl-status-closed { color: var(--sys-brand, #5150D6); }
 .zl-w .zl-tl-why { font-size: 13px; color: var(--sys-text-sec, #64748B); margin-top: 8px; }
 .zl-w .zl-tl-hist { margin-top: 8px; font-size: 13px; }
@@ -3412,14 +2091,148 @@ body.sunlight-active .zl-w-context-how,
 .zl-w .zl-tl-appt { display: inline-block; font-size: 12px; font-weight: 600; color: var(--sys-brand, #1D4ED8);
   background: var(--sys-bg-alt, #EFF6FF); border-radius: var(--ref-radius-sm, 6px); padding: 2px 8px; }
 .zl-w .zl-tl-appt-none { color: var(--sys-text-ter, #94A3B8); }
-.zl-w .zl-tl-linked { margin-left: 8px; font-size: 12px; font-weight: 700; color: var(--sys-success, #15803D); }
+.zl-w .zl-tl-linked { margin-left: 8px; font-size: 12px; font-weight: 700; color: var(--sys-tint-success-fg, #15803D); }
 .zl-w .zl-tl-row-acts { display: flex; align-items: center; gap: 8px; flex: 1 1 220px; justify-content: flex-end; min-width: 0; }
 .zl-w .zl-tl-assignee { flex: 1 1 auto; }
 .zl-w .zl-tl-create { flex: none; min-height: 44px; padding: 6px 14px; border: none; border-radius: var(--ref-radius-sm, 8px);
   background: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .zl-w .zl-tl-create:disabled { opacity: .6; cursor: default; }
 .zl-w .zl-tl-done { font-size: 13px; font-weight: 600; color: var(--sys-text-sec, #64748B); white-space: nowrap; }
-.zl-w .zl-tl-error { flex-basis: 100%; font-size: 13px; color: var(--sys-error, #B91C1C); background: rgba(185, 28, 28, .08);
+.zl-w .zl-tl-error { flex-basis: 100%; font-size: 13px; color: var(--sys-tint-error-fg, #B91C1C); background: rgba(185, 28, 28, .08);
   border-radius: var(--ref-radius-sm, 8px); padding: 6px 9px; }
-.zl-w .zl-tl-success { font-size: 14px; font-weight: 600; color: var(--sys-success, #15803D); background: rgba(21, 128, 61, .1);
+.zl-w .zl-tl-success { font-size: 14px; font-weight: 600; color: var(--sys-tint-success-fg, #15803D); background: rgba(21, 128, 61, .1);
   border-radius: var(--ref-radius-sm, 8px); padding: 8px 12px; margin: 0 0 8px; }
+
+/* ═══ LEAD GROUPS: the list, one group, and "Pick the leads to work". Theme tokens with light fallbacks (the theme's
+   tokens carry dark mode and the high-contrast one); 44px tap targets; 16px fields so an iPhone does not zoom. ═══ */
+.zl-w .zl-lg, .zl-w .zl-lg-listbody, .zl-w .zl-lg-leads, .zl-w .zl-lg-pick-cards { display: flex; flex-direction: column; gap: 8px; }
+.zl-w .zl-lg [hidden], .zl-w .zl-lg-pickwrap[hidden], .zl-w .zl-lc-panel[hidden] { display: none; }
+.zl-w .zl-lg-mode, .zl-w .zl-lg-btn, .zl-w .zl-lg-back, .zl-w .zl-lg-link, .zl-w .zl-lg-input, .zl-w .zl-lg-select, .zl-w .zl-lc-call-out,
+.zl-w .zl-lc-actions > button { font-family: inherit; }
+.zl-w .zl-lg-modebar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.zl-w .zl-lg-mode { appearance: none; cursor: pointer; min-height: 44px; padding: 8px 10px; font-size: 14px; font-weight: 600;
+  border-radius: var(--ref-radius-md, 10px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-surface, #fff); color: var(--sys-text-sec, #475569); -webkit-tap-highlight-color: transparent; }
+.zl-w .zl-lg-mode.is-on { background: var(--sys-brand, #5150D6); border-color: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-lg-sub { font-size: 12px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--sys-text-ter, #64748B); margin-top: 4px; }
+.zl-w .zl-lg-empty { padding: 14px 4px; font-size: 14px; color: var(--sys-text-sec, #475569); text-align: center; }
+.zl-w .zl-lg-row { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; text-align: left; cursor: pointer;
+  padding: 10px 12px; border-radius: var(--ref-radius-md, 10px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); font: inherit; -webkit-tap-highlight-color: transparent; }
+.zl-w .zl-lg-row:active { transform: scale(.99); }
+.zl-w .zl-lg-row:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zl-w .zl-lg-row.is-closed { background: var(--sys-surface-raised, #F8FAFC); }
+.zl-w .zl-lg-row.is-closed .zl-lg-row-premise { color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lg-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.zl-w .zl-lg-row-premise { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zl-w .zl-lg-row-meta, .zl-w .zl-lg-row-how, .zl-w .zl-lg-meta, .zl-w .zl-lg-how { font-size: 13px; color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lg-row-go { flex: none; font-size: 22px; line-height: 1; color: var(--sys-text-ter, #64748B); }
+.zl-w .zl-lg-unfiled { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px;
+  border-radius: var(--ref-radius-md, 10px); border: 1px dashed var(--sys-border-strong, #CBD5E1); background: var(--sys-surface-raised, #F8FAFC); }
+.zl-w .zl-lg-unfiled-main { flex: 1 1 180px; min-width: 0; }
+.zl-w .zl-lg-unfiled-tag { font-size: 14px; font-weight: 600; color: var(--sys-text, #0F172A); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zl-w .zl-lg-btn { appearance: none; cursor: pointer; min-height: 44px; padding: 8px 14px; font-size: 14px; font-weight: 600; white-space: nowrap;
+  border-radius: var(--ref-radius-sm, 8px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-bg-alt, #F1F5F9); color: var(--sys-text, #0F172A); -webkit-tap-highlight-color: transparent; }
+.zl-w .zl-lg-btn.is-busy::after { color: var(--sys-brand, #5150D6); }
+.zl-w .zl-lg-btn-primary { background: var(--sys-brand, #5150D6); border-color: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-lg-btn-primary.is-busy::after { color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-lg-back { appearance: none; align-self: flex-start; cursor: pointer; min-height: 44px; padding: 8px 4px; border: none; background: none;
+  font-size: 14px; font-weight: 600; color: var(--sys-brand, #5150D6); }
+.zl-w .zl-lg-head { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--ref-radius-md, 10px);
+  border: 1px solid var(--sys-border, #E2E8F0); background: var(--sys-surface, #fff); }
+.zl-w .zl-lg-title { font-size: 16px; font-weight: 700; color: var(--sys-text, #0F172A); overflow-wrap: anywhere; }
+.zl-w .zl-lg-closed { display: inline-block; vertical-align: middle; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 2px 8px;
+  border-radius: 12px; background: var(--sys-tint-neutral-bg, #F3F4F6); color: var(--sys-tint-neutral-fg, #475569); }
+.zl-w .zl-lg-acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 6px; }
+.zl-w .zl-lg-form { display: flex; flex-direction: column; gap: 6px; }
+.zl-w .zl-lg-formacts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.zl-w .zl-lg-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lg-field-inline { flex-direction: row; align-items: center; gap: 8px; margin-top: 6px; }
+.zl-w .zl-lg-field-inline > span { flex: none; }
+.zl-w .zl-lg-input, .zl-w .zl-lg-select { width: 100%; min-width: 0; min-height: 44px; font-size: 16px; padding: 6px 10px; box-sizing: border-box;
+  border-radius: var(--ref-radius-sm, 8px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); }
+.zl-w .zl-lg-msg { font-size: 13px; min-height: 1px; color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lg-msg.is-err { color: var(--sys-tint-error-fg, #B91C1C); }
+.zl-w .zl-lg-msg.is-ok { color: var(--sys-tint-success-fg, #15803D); }
+.zl-w .zl-lg-leadmeta { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--sys-border, #E2E8F0); font-size: 13px; color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lg-last { overflow-wrap: anywhere; }
+.zl-w .zl-lg-ns { color: var(--sys-brand, #5150D6); font-weight: 600; }
+.zl-w .zl-lg-ns.is-bad { color: var(--sys-tint-error-fg, #B91C1C); }
+.zl-w .zl-lg-filedtag { font-size: 12px; font-weight: 600; color: var(--sys-tint-success-fg, #166534); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; max-width: 260px; }
+.zl-w .zl-lg-pickwrap { margin-top: 10px; scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 60px); }
+.zl-w .zl-lg-pick { display: flex; flex-direction: column; gap: 10px; }
+.zl-w .zl-lg-pick > .zl-w-btn { width: 100%; }
+.zl-w .zl-lg-pick-head { display: flex; flex-direction: column; gap: 2px; }
+.zl-w .zl-lg-link { appearance: none; border: none; background: none; padding: 10px 2px; min-height: 44px; cursor: pointer;
+  font-size: 13px; font-weight: 600; color: var(--sys-brand, #5150D6); }
+.zl-w .zl-lg-pickcard.is-off .zl-w-lead-card { opacity: .45; }
+.zl-w .zl-lg-chk { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 6px; cursor: pointer;
+  font-size: 14px; font-weight: 600; color: var(--sys-text, #0F172A); }
+.zl-w .zl-lg-chk input { width: 22px; height: 22px; flex: none; accent-color: var(--sys-brand, #5150D6); }
+.zl-w .zl-lg-done { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; font-size: 14px; font-weight: 600;
+  border-radius: var(--ref-radius-sm, 8px); color: var(--sys-tint-success-fg, #166534); background: var(--sys-tint-success-bg, #DCFCE7); }
+.zl-w .zl-lg-done > span { flex: 1 1 180px; overflow-wrap: anywhere; }
+.zl-w .zl-lg-done > .zl-lg-done-note { flex: 1 1 100%; order: 3; font-size: 13px; font-weight: 400; }
+
+/* "7 leads to contact", at the top of a salesperson's screen: the way to their lead groups. */
+.zl-w .zl-w-leadbanner { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; margin: 0 0 10px; padding: 10px 14px;
+  text-align: left; cursor: pointer; font: inherit; font-size: 15px; font-weight: 600; border-radius: var(--ref-radius-md, 10px);
+  border: 1px solid var(--sys-border, #E2E8F0); background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); }
+.zl-w .zl-w-leadbanner--active { border-color: var(--sys-brand, #5150D6); background: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-w-leadbanner:focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zl-w .zl-w-leadbanner-icon, .zl-w .zl-w-leadbanner-cta { flex: none; display: inline-flex; }
+.zl-w .zl-w-leadbanner-text { flex: 1; min-width: 0; }
+.zl-w .zl-w-leadbanner-cta { font-size: 13px; }
+
+/* ═══ A lead card's own panel: the email to this customer, or "How did it go?" after a call. Fields, buttons and message
+   (.zl-lc-mail-*) are shared by both. ═══ */
+.zl-w .zl-lc-callback { display: inline-block; margin: 0 0 6px; padding: 2px 10px; font-size: 12px; font-weight: 700; border-radius: 12px;
+  color: var(--sys-brand, #5150D6); background: color-mix(in srgb, var(--sys-brand, #5150D6) 10%, transparent); }
+.zl-w .zl-lc-logcall { background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); border-color: var(--sys-border-strong, #CBD5E1); }
+.zl-w .zl-lc-btn:disabled { opacity: .55; cursor: default; }
+.zl-w .zl-lc-panel { margin: 2px 0 8px; padding: 10px 12px; border-radius: var(--ref-radius-md, 10px);
+  border: 1px solid var(--sys-border, #E2E8F0); background: var(--sys-surface-raised, #F8FAFC); }
+.zl-w .zl-lc-mail, .zl-w .zl-lc-call { display: flex; flex-direction: column; gap: 8px; }
+.zl-w .zl-lc-call-title { font-size: 15px; font-weight: 700; color: var(--sys-text, #0F172A); }
+.zl-w .zl-lc-call-outs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.zl-w .zl-lc-call-out { appearance: none; cursor: pointer; min-height: 44px; padding: 8px 10px; font-size: 14px; font-weight: 600;
+  border-radius: var(--ref-radius-sm, 8px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); -webkit-tap-highlight-color: transparent; }
+.zl-w .zl-lc-call-out.is-on { background: var(--sys-brand, #5150D6); border-color: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-lc-mail-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lc-call-note, .zl-w .zl-lc-call-date, .zl-w .zl-lc-mail-subject, .zl-w .zl-lc-mail-body { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; font-size: 16px; font-weight: 400;
+  padding: 8px 10px; font-family: inherit; border-radius: var(--ref-radius-sm, 8px); border: 1px solid var(--sys-border, #E2E8F0);
+  background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); }
+.zl-w .zl-lc-call-daterow { display: flex; align-items: center; gap: 8px; }
+.zl-w .zl-lc-call-daterow > .zl-lc-call-date { flex: 1 1 auto; }
+.zl-w .zl-lc-mail-link { appearance: none; border: none; background: none; cursor: pointer; min-height: 44px; padding: 8px 4px;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--sys-brand, #5150D6); text-decoration: underline; }
+.zl-w .zl-lc-mail-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.zl-w .zl-lc-mail-acts > .zl-lc-btn { flex: 1 1 auto; justify-content: center; font: inherit; font-size: 14px; font-weight: 600; }
+.zl-w .zl-lc-mail-acts > .zl-lc-btn[hidden] { display: none; }
+.zl-w .zl-lc-call-save, .zl-w .zl-lc-mail-send, .zl-w .zl-lc-mail-went { background: var(--sys-brand, #5150D6); border-color: var(--sys-brand, #5150D6); color: var(--sys-text-brand, #FFFFFF); }
+.zl-w .zl-lc-mail-anyway, .zl-w .zl-lc-mail-again, .zl-w .zl-lc-mail-open, .zl-w .zl-lc-mail-logged, .zl-w .zl-lc-mail-notgone, .zl-w .zl-lc-mail-close, .zl-w .zl-lc-emailok {
+  background: var(--sys-surface, #fff); color: var(--sys-text, #0F172A); border-color: var(--sys-border-strong, #CBD5E1); }
+.zl-w .zl-lc-mail-undo { background: var(--sys-surface, #fff); color: var(--sys-tint-error-fg, #B91C1C); border-color: var(--sys-error, #B91C1C); }
+.zl-w .zl-lc-mail-count { flex: 1 1 140px; font-size: 14px; font-weight: 700; color: var(--sys-text, #0F172A); }
+.zl-w .zl-lc-mail-to, .zl-w .zl-lc-mail-learn { font-size: 13px; color: var(--sys-text-sec, #475569); overflow-wrap: anywhere; }
+.zl-w .zl-lc-mail-body { min-height: 180px; max-height: 70vh; field-sizing: content; line-height: 1.45; resize: vertical; }   /* as tall as the message, where the browser knows how */
+.zl-w .zl-lc-mail-subject[readonly], .zl-w .zl-lc-mail-body[readonly] { background: var(--sys-bg-alt, #F1F5F9); color: var(--sys-text-sec, #475569); }
+.zl-w .zl-lc-mail-why { font-size: 13px; padding: 6px 10px; border-radius: var(--ref-radius-sm, 8px); overflow-wrap: anywhere;
+  color: var(--sys-tint-warning-fg, #92400E); background: var(--sys-tint-warning-bg, #FEF3C7); }
+.zl-w .zl-lc-mail-noemail { align-self: flex-start; }
+.zl-w .zl-lc-mail-msg:focus { outline: none; }
+.zl-w .zl-lc-panel :is(button, a, input, textarea):focus-visible { outline: 2px solid var(--sys-brand, #5150D6); outline-offset: 2px; }
+.zl-w .zl-lc-noemail { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; font-size: 13px; font-weight: 600; border-radius: var(--ref-radius-sm, 8px);
+  color: var(--sys-tint-neutral-fg, #475569); background: var(--sys-tint-neutral-bg, #F3F4F6); }
+.zl-w .zl-lc-mail-msg { font-size: 13px; min-height: 1px; color: var(--sys-text-sec, #475569); overflow-wrap: anywhere; }
+.zl-w .zl-lc-mail-msg.is-err { color: var(--sys-tint-error-fg, #B91C1C); }
+.zl-w .zl-lc-mail-msg.is-ok { color: var(--sys-tint-success-fg, #15803D); }
+@media (max-width: 380px) {
+  .zl-w .zl-lg-formacts, .zl-w .zl-lc-call-outs { grid-template-columns: 1fr; }
+  .zl-w .zl-lg-filedtag { max-width: 160px; }
+}

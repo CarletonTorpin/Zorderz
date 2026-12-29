@@ -1,28 +1,26 @@
 <?php
 /**
- * ZEST_Estimate_Engine — parse an operator's input into a structured, priced estimate.
+ * ZEST_Estimate_Engine: what somebody typed, said, or wrote by hand, as a priced estimate.
  *
- * WHERE THE IDENTITY WENT. The old engine baked a company name and city into the prompt,
- * a fixed product catalog and a hardcoded pricing guide into the prompt body, a
- * technician-initials roster with real names, and a 54-name city OCR-correction list.
- * All of that is now assembled AT RUNTIME from Core services and injected as neutral,
- * placeholder-driven blocks:
+ * WHAT THE AI IS TOLD is put together here for each call, and only here:
  *
- *   - Business name / trade descriptor  ← ZDZ_Business_Profile
- *   - Product catalog + aliases + sizes ← ZDZ_Item_Engine (via ZEST_Catalog)
- *   - Pricing                            ← ZDZ_Item_Engine pricing schemes (post-parse fill)
- *   - Technician initials roster         ← ZDZ_Party (key `initials`, case-insensitive)
- *   - Locality lexicon (OCR ground truth)← Service Area filter (empty = the customer address is truth)
- *   - Document conventions               ← ZDZ_Doc_Conventions (applied on OUTPUT, not in the prompt)
- *   - Tenant rules                       ← rendered rule set (filter)
+ *   - the business's name and its trade      ZDZ_Business_Profile
+ *   - its catalog, other words and sizes     ZDZ_Item_Engine (ZEST_Catalog)
+ *   - its price book's families              ZEST_Price_Book_Lines
+ *   - its people's short codes               ZDZ_Party (key `initials`, case-insensitive)
+ *   - the places it works in                 the filter `zdz_locality_lexicon`
+ *   - its own rules                          the filter `zdz_estimate_rules`
+ *   - which side something is on             ZEST_Side_Notes
+ *   - whether sizes are the team's alone     ZEST_Sizes
  *
- * There is exactly ONE prompt author (this class). No typed company, person, product,
- * brand, price or place appears in any prompt; examples use obvious placeholders or the
- * live roster. DESCRIBE, never prescribe. The model is never trusted for a side effect:
- * it returns a draft; pricing, scope and conventions are resolved server-side afterward.
+ * What a business has not filled in is left out. How it writes its paperwork
+ * (ZDZ_Doc_Conventions) is applied to the answer, not asked of the Ai.
  *
- * Passes: classify-intent · parse (text) · two-pass vision (transcribe → verify →
- * interpret) · batch-notes · modify · dedup · rejection-retry.
+ * The Ai returns a draft. Prices, what is in scope and the conventions are settled here on
+ * the server afterwards, and nothing is saved or sent on its word.
+ *
+ * Passes: parse (text) · two passes for a photo (write down, then read) · change an
+ * estimate · read an existing document · one retry for an answer that was not JSON.
  *
  * @package Zorderz\Estimate
  */
@@ -30,6 +28,13 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zest-typed-estimate.php';   // typed words, taken apart without an Ai
+require_once __DIR__ . '/class-zest-added-measurements.php';
+require_once __DIR__ . '/class-zest-price-book-lines.php';
+require_once __DIR__ . '/class-zest-sizes.php';            // what was measured, kept apart from the words
+require_once __DIR__ . '/class-zest-making.php';           // what the business says about how an estimate is made
+require_once __DIR__ . '/class-zest-chat-lines.php';       // the numbers of a change, read once
 
 class ZEST_Estimate_Engine {
 
@@ -69,7 +74,7 @@ class ZEST_Estimate_Engine {
 		 */
 		$input = trim( (string) apply_filters( 'zest_parse_input', $input ) );
 		if ( '' === $input ) {
-			$out['error'] = 'Nothing to parse.';
+			$out['error'] = __( 'There is nothing to read.', 'zorderz' );
 			return $out;
 		}
 		if ( ! $this->ai->is_configured() ) {
@@ -84,7 +89,7 @@ class ZEST_Estimate_Engine {
 		);
 		$res = $this->ai->complete( $messages, array( 'role' => 'parse', 'temperature' => 0.0, 'extra' => array( 'thinking_budget' => 8192 ) ) );
 		if ( empty( $res['ok'] ) ) {
-			$out['error'] = $res['error'] ?: 'Parse failed.';
+			$out['error'] = $res['error'] ?: __( 'It could not be read. Try again.', 'zorderz' );
 			return $out;
 		}
 		$data = $this->ai->parse_json( $res['text'] );
@@ -93,14 +98,14 @@ class ZEST_Estimate_Engine {
 			$data = $this->rejection_retry( $messages, $res['text'] );
 		}
 		if ( ! is_array( $data ) ) {
-			$out['error'] = 'Could not read a structured estimate from the Ai response.';
+			$out['error'] = __( 'The Ai answered, but not with an estimate. Read it again, or say it in other words.', 'zorderz' );
 			return $out;
 		}
 
 		$context['input_text'] = $input; // so the conflict guard scans the raw stream
 		$estimate = $this->post_process( $data, $context );
 		$out['ok']           = true;
-		$out['estimate']     = $estimate['estimate'];
+		$out['estimate']     = $estimate['estimate'] + array( 'input_text' => $input );   // what it was made from stays with it
 		$out['rejected']     = $estimate['rejected'];
 		$out['warnings']     = $estimate['warnings'];
 		$out['needs_review'] = ! empty( $estimate['needs_review'] );
@@ -108,67 +113,173 @@ class ZEST_Estimate_Engine {
 	}
 
 	/**
-	 * Deterministic, Ai-free parse. Splits the input into item phrases, matches each against
-	 * the Item Engine catalog (longest-alias-wins) and prices it from the item's pricing
-	 * scheme. Unmatched phrases are returned as 'rejected'. Used when no Ai gateway is
-	 * connected, so an estimate can still be built from the catalog alone.
+	 * Deterministic, Ai-free parse (ZEST_Typed_Estimate): the customer's lines, and item phrases, each matched against
+	 * the Item Engine catalog (longest-alias-wins) and priced from the item's pricing scheme. A price typed on a phrase counts
+	 * instead, and makes a line of its own of something the catalog does not have. What is not on the
+	 * estimate is returned as 'rejected', in the person's own words, with the reason. Used when no Ai gateway is
+	 * connected, so an estimate can still be built from the catalog alone, or without one.
 	 */
 	private function parse_catalog( string $input, array $context = array() ): array {
 		$out      = array( 'ok' => false, 'estimate' => array(), 'rejected' => array(), 'warnings' => array(), 'error' => '' );
 		$items    = array();
-		$rejected = array();
-		foreach ( (array) preg_split( '/[\r\n,;]+/', $input ) as $phrase ) {
-			$phrase = trim( (string) $phrase );
-			if ( '' === $phrase ) {
+		$sized    = array();
+		$each     = array();
+		$unread   = array();
+		$second   = array();
+		$unknown  = __( 'Not in your price list.', 'zorderz' );
+		$typed    = ZEST_Typed_Estimate::read( $input, static function ( string $words ): bool {
+			return is_array( ZEST_Catalog::match( $words ) );
+		}, array( 'ZEST_Catalog', 'units_of' ) );
+		$rejected = array_map( static function ( string $words ) use ( $unknown ): array {
+			return array( 'text' => $words, 'reason' => $unknown );
+		}, $typed['left'] );
+		foreach ( $typed['phrases'] as $p ) {
+			$item = ZEST_Catalog::match( $p['words'] );
+			$item = is_array( $item ) ? $item : null;
+			$why  = self::left_out( $p, null !== $item );
+			if ( $why ) {
+				$rejected[] = array( 'text' => $p['text'] ) + $why;
 				continue;
 			}
-			$qty  = 1;
-			$desc = $phrase;
-			if ( preg_match( '/^\s*(\d+)\s*(?:x\b|of\b)?\s*(.+)$/i', $phrase, $m ) ) {
-				$qty  = max( 1, (int) $m[1] );
-				$desc = trim( $m[2] );
+			$line = array(
+				'description' => $item ? (string) ( $item['display_name'] ?? $p['words'] ) : self::as_a_name( $p['words'] ),
+				'item_id'     => $item ? (string) ( $item['id'] ?? '' ) : '',
+				'quantity'    => floor( $p['qty'] ) === $p['qty'] ? (int) $p['qty'] : $p['qty'],
+				'unit_price'  => $p['price'],
+			);
+			$size = ZEST_Sizes::team_only() ? implode( ', ', ZEST_Sizes::in_words( $p['words'] ) ) : '';
+			if ( '' !== $size ) {
+				$line['dimensions'] = $size;
+			} elseif ( $p['sized'] && $item ) {
+				$line['sub_description'] = $p['words'];   // the item's own name does not say how large
 			}
-			$item = ZEST_Catalog::match( $desc );
-			if ( ! is_array( $item ) ) {
-				$rejected[] = array( 'text' => $phrase, 'reason' => 'No catalog match' );
-				continue;
-			}
-			// Price from the item's pricing scheme via the Item Engine (qty 1 = the unit rate).
-			// Resolve straight from the matched item's scheme id here (clear and direct).
-			// (ZEST_Catalog::resolve_price also resolves from the scheme id as of 1.3.3.)
-			$item_id   = (string) ( $item['id'] ?? '' );
-			$scheme_id = (string) ( $item['pricing_scheme_id'] ?? '' );
-			$price     = 0.0;
-			if ( '' !== $scheme_id && class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'resolve_price' ) ) {
-				$pr = ZDZ_Item_Engine::resolve_price( $scheme_id, array( 'qty' => 1 ) );
-				if ( isset( $pr['amount'] ) && null !== $pr['amount'] ) {
-					$price = (float) $pr['amount'];
+			if ( null === $line['unit_price'] ) {
+				// the price of one: the line's total is that times its quantity
+				$line['unit_price'] = (float) ( ZEST_Catalog::resolve_price( $line['item_id'], array( 'qty' => 1 ) + ( '' !== $size ? ZEST_Catalog::size_ctx( $line, $line['item_id'] ) : array() ) )['amount'] ?? 0 );
+			} else {
+				$line['typed'] = $p['price'];
+				if ( $p['qty'] > 1 && ! $p['each'] ) {
+					$each[] = $p['text'];
 				}
 			}
-			$items[] = array(
-				'description' => (string) ( $item['display_name'] ?? $desc ),
-				'item_id'     => $item_id,
-				'quantity'    => $qty,
-				'unit_price'  => $price,
-			);
+			// Of an item: any number that is not in its name. Of anything else: only with a price for each one ("hang 2 shelves $45 each" is
+			// one so far), since a price for the whole work needs no count.
+			if ( ( $item || $p['each'] ) && ! $p['sized'] && ZEST_Typed_Estimate::has_unread_number( $p['words'], $item ? $line['description'] : '', $item ? ZEST_Catalog::units_of( $p['words'] ) : array() ) ) {
+				$unread[] = $p['text'];
+			}
+			if ( $item && self::names_another( $p['words'], $line['item_id'] ) ) {
+				$second[] = $p['text'];
+			}
+			if ( $p['sized'] ) {
+				$sized[] = $p['words'];
+			}
+			$items[] = $line;
 		}
 		if ( empty( $items ) ) {
-			$out['error'] = ZEST_Catalog::has_catalog()
-				? 'No catalog items matched. Name items as they appear in your catalog, one per line or comma-separated.'
-				: 'The catalog is empty. Add items under Zorderz, Item Engine first.';
+			$like = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( 120, 0 ) : '$120';
+			$gone = implode( '; ', array_filter( array_column( array_filter( $rejected, static function ( $r ) use ( $unknown ) { return $unknown !== $r['reason']; } ), 'reason' ) ) );
+			$out['error'] = trim( ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'is_empty' ) && ZDZ_Item_Engine::is_empty()
+				/* translators: %s: an amount of money */
+				? sprintf( __( 'Your price list is empty. Type a price after each thing, like "fix the stairs %s", or fill the list under Zorderz → Item Engine.', 'zorderz' ), $like )
+				/* translators: %s: an amount of money */
+				: sprintf( __( 'Nothing here is in your price list. Name things as they are called there, or type a price after each, like "fix the stairs %s".', 'zorderz' ), $like ) ) . ' ' . $gone );
+			$out['rejected'] = $rejected;
 			return $out;
 		}
+		$packed       = ZEST_Price_Book_Lines::packages( $items );
+		$items        = $packed['items'];
+		$inside       = ZEST_Price_Book_Lines::in_the_price( $items );   // their price is in the one of a whole job
+		$bare         = array();
+		$unused       = array();
+		foreach ( $items as $k => $li ) {
+			if ( isset( $li['typed'] ) ) {
+				if ( in_array( $k, $inside, true ) && abs( (float) ( $li['pb']['unit'] ?? 0 ) - (float) $li['typed'] ) >= 0.005 ) {
+					$unused[] = $li['description'];
+				}
+				unset( $items[ $k ]['typed'] );
+			} elseif ( (float) ( $li['unit_price'] ?? 0 ) <= 0 && ! in_array( $k, $inside, true ) ) {
+				$bare[] = $li['description'];
+			}
+		}
+		$who          = $typed['customer'];
+		$who['email'] = ZEST_FreshBooks::clean_email( $who['email'] );
 		$out['ok']       = true;
 		$out['estimate'] = array(
-			'customer'   => array(),
-			'line_items' => $items,
-			'reference'  => '',
-			'notes'      => '',
-			'input_text' => $input,
+			'customer'       => $who,
+			'customer_name'  => $who['name'],
+			'customer_email' => $who['email'],
+			'line_items'     => $items,
+			'reference'      => '',
+			'notes'          => '',
+			'input_text'     => $input,
 		);
+		$say = array( empty( $context['measure'] ) ? __( 'Read from your price list, without Ai. Check the quantities and the prices.', 'zorderz' ) : __( 'Read without Ai. Check every size and count.', 'zorderz' ) );
+		if ( $sized && empty( $context['measure'] ) ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'Read as a size, so there is one of each: %s. For more than one, start with how many.', 'zorderz' ), implode( '; ', $sized ) );
+		}
+		if ( $each ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'The price is for each one, not for all of them: %s.', 'zorderz' ), implode( '; ', $each ) );
+		}
+		if ( $unused ) {
+			/* translators: %s: names of items */
+			$say[] = sprintf( __( 'The price you typed is not used for %s: it is part of a job at one price, worked out from its parts. Change that price instead.', 'zorderz' ), implode( '; ', $unused ) );
+		}
+		if ( $second ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'Only one thing was taken from each of these: %s. Put each thing on a line of its own.', 'zorderz' ), implode( '; ', $second ) );
+		}
+		if ( array_diff( $unread, $second ) && empty( $context['measure'] ) ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'A number here was not used: %s. Start with how many, like "3 shelves", and type a price with its currency sign.', 'zorderz' ), implode( '; ', array_diff( $unread, $second ) ) );
+		}
+		if ( $bare && empty( $context['measure'] ) ) {
+			/* translators: %s: names of items */
+			$say[] = sprintf( __( 'No price in your price list: %s. Type one before you save.', 'zorderz' ), implode( '; ', array_unique( $bare ) ) );
+		}
 		$out['rejected'] = $rejected;
-		$out['warnings'] = array( 'Built from your catalog without Ai. Review quantities and prices, then create.' );
+		$out['warnings'] = array_merge( $say, $packed['flags'], ZEST_Price_Book_Lines::alone_unsaid( $items, $input ), ZEST_Sizes::outside( $items ) );
 		return $out;
+	}
+
+	/**
+	 * Why a typed phrase is not on the estimate, or an empty array when it is: { reason }, for money coming off also what
+	 * "Put it on" makes of it: { description, unit_price (below zero), is_discount }.
+	 *
+	 * @param array $p     as ZEST_Typed_Estimate::phrase() says it.
+	 * @param bool  $known does the price list have it?
+	 */
+	private static function left_out( array $p, bool $known ): array {
+		if ( 'sure' === $p['off'] || ( 'maybe' === $p['off'] && ! $known ) ) {
+			$off = array( 'reason' => __( 'It reads like money coming off, so nothing was charged for it.', 'zorderz' ) );
+			if ( 'sure' === $p['off'] && $p['price'] > 0 ) {
+				$off += array( 'description' => self::as_a_name( $p['text'] ), 'unit_price' => -$p['price'], 'is_discount' => true );
+			}
+			return $off;
+		}
+		if ( null === $p['qty'] ) {
+			return array( 'reason' => __( 'It is not clear how many. Start with how many, like "3 shelves".', 'zorderz' ) );
+		}
+		if ( $p['money'] && null === $p['price'] ) {
+			return array( 'reason' => __( 'It is not clear what one costs. Type one price after it.', 'zorderz' ) );
+		}
+		return $known || ( null !== $p['price'] && 1 === preg_match( '/\pL/u', $p['words'] ) ) ? array() : array( 'reason' => __( 'Not in your price list.', 'zorderz' ) );
+	}
+
+	/** Do these words name something else that is sold, beside the item they were read as ("2 shelves and 3 TV mounts")? */
+	private static function names_another( string $words, string $item_id ): bool {
+		$ids = array();
+		foreach ( (array) preg_split( '/\s+(?:and|plus|with)\s+|\s*[&+]\s*/iu', $words ) as $part ) {
+			$is    = '' !== trim( (string) $part ) ? ZEST_Catalog::match( (string) $part ) : null;
+			$ids[] = is_array( $is ) ? (string) ( $is['id'] ?? '' ) : '';
+		}
+		return count( $ids ) > 1 && in_array( $item_id, $ids, true ) && array() !== array_diff( array_filter( $ids, 'strlen' ), array( $item_id ) );
+	}
+
+	/** Typed words as the name of a line: "fix the stairs" is "Fix the stairs". */
+	private static function as_a_name( string $words ): string {
+		return function_exists( 'mb_strtoupper' ) ? mb_strtoupper( mb_substr( $words, 0, 1, 'UTF-8' ), 'UTF-8' ) . mb_substr( $words, 1, null, 'UTF-8' ) : ucfirst( $words );
 	}
 
 	/* ============================================================== *
@@ -176,13 +287,13 @@ class ZEST_Estimate_Engine {
 	 * ============================================================== */
 
 	/**
-	 * Parse one or more handwritten-note images. Pass 1 transcribes faithfully; a
-	 * symbol-verification step cross-references ambiguous marks; Pass 2 interprets the
-	 * transcription into a structured estimate using the per-party notation profile.
-	 * Falls back to single-pass if verification fails (logged), never silently.
+	 * Parse one or more photos of handwritten notes. First every line is written down as it
+	 * stands, with the writer's own notation in mind and unclear marks named; then that text
+	 * is parsed like any other.
 	 *
 	 * @param array $images  Image URLs.
-	 * @param array $context { user_id:int, is_operator_mode:bool, is_new_estimate:bool }
+	 * @param array $context { user_id:int, is_operator_mode:bool, is_new_estimate:bool, typed:string } typed: what was
+	 *                       written in the box beside the photos
 	 */
 	public function parse_vision( array $images, array $context = array() ): array {
 		$out = array( 'ok' => false, 'estimate' => array(), 'rejected' => array(), 'warnings' => array(), 'error' => '' );
@@ -196,7 +307,7 @@ class ZEST_Estimate_Engine {
 			return $out;
 		}
 
-		// Pass 1 — faithful transcription.
+		// first: what it says
 		$p1 = $this->ai->complete(
 			array(
 				array( 'role' => 'system', 'content' => $this->build_vision_pass1_prompt( $context ) ),
@@ -208,14 +319,14 @@ class ZEST_Estimate_Engine {
 			$out['error'] = $p1['error'] ?: 'Vision transcription failed.';
 			return $out;
 		}
-		$transcript = (string) $p1['text'];
+		$transcript = trim( (string) ( $context['typed'] ?? '' ) . "\n" . (string) $p1['text'] );   // the person's own words first
 
-		// Pass 2 — interpret the transcript into a structured estimate.
-		$parsed = $this->parse( $transcript, $context );
+		// then: what it means
+		$parsed = $this->parse( $transcript, array( 'photos' => true ) + $context );
 		if ( empty( $parsed['ok'] ) ) {
 			return $parsed;
 		}
-		$parsed['warnings'][] = 'Parsed from image via two-pass vision; verify dimensions against the note.';
+		$parsed['warnings'][] = 'Read from a photo; check the sizes against the note.';
 		return $parsed;
 	}
 
@@ -223,48 +334,15 @@ class ZEST_Estimate_Engine {
 	 *  CLASSIFY INTENT  (new vs modify)
 	 * ============================================================== */
 
-	/**
-	 * Decide whether the input targets an EXISTING estimate (a modification) and pull
-	 * out the estimate number if present. Returns both even when is_modification is
-	 * false, so the caller can route to lookup instead of creating a duplicate.
-	 *
-	 * @return array{ is_modification:bool, estimate_number:string, confidence:int }
-	 */
-	public function classify_modify_intent( string $input ): array {
-		$fallback = array( 'is_modification' => false, 'estimate_number' => $this->extract_estimate_number( $input ), 'confidence' => 0 );
-		if ( '' === trim( $input ) || ! $this->ai->is_configured() ) {
-			return $fallback;
-		}
-		$res = $this->ai->complete(
-			array(
-				array( 'role' => 'system', 'content' => $this->build_classify_prompt() ),
-				array( 'role' => 'user', 'content' => $input ),
-			),
-			array( 'role' => 'classify', 'temperature' => 0.0 )
-		);
-		if ( empty( $res['ok'] ) ) {
-			return $fallback;
-		}
-		$data = $this->ai->parse_json( $res['text'] );
-		if ( ! is_array( $data ) ) {
-			return $fallback;
-		}
-		return array(
-			'is_modification' => ! empty( $data['is_modification'] ),
-			'estimate_number' => (string) ( $data['estimate_number'] ?? $fallback['estimate_number'] ),
-			'confidence'      => (int) ( $data['confidence'] ?? 0 ),
-		);
-	}
-
 	/* ============================================================== *
 	 *  MODIFY  (apply an instruction to an existing estimate)
 	 * ============================================================== */
 
 	/**
-	 * Apply a natural-language modification to an existing estimate's line items. The model proposes; the caller previews and confirms; conventions and
-	 * pricing are re-resolved server-side on output. The tail is:
-	 *   normalize prior (wire→model) → [vision: transcribe photos] → model applies the
-	 *   instruction → conflict guard → PRESERVATION LOCK → fold measurements → fill_prices.
+	 * Apply an instruction to an existing estimate's lines. The Ai proposes; the caller shows
+	 * a preview and a person confirms; conventions and prices are settled on the server. In order:
+	 *   the lines in one shape → [photos: written down] → the Ai applies the instruction
+	 *   → conflicting traits → PRESERVATION LOCK → measurements → prices.
 	 *
 	 * The preservation lock is armed from the operator's WORDS: a "leave the pricing"
 	 * instruction restores the priced lines while keeping learned measurements; a named
@@ -274,7 +352,7 @@ class ZEST_Estimate_Engine {
 	 * @param array  $existing_items prior line items (wire OR model shape).
 	 * @param string $instruction    the operator's modification words.
 	 * @param array  $context        { user_id, is_operator_mode, ... }
-	 * @param array  $images         optional photo URLs (E6 vision-on-update).
+	 * @param array  $images         optional photo URLs.
 	 * @return array{ ok:bool, line_items:array, warnings:array, needs_review:bool, disclosure:string, measurement_rows:array, error:string }
 	 */
 	public function apply_modification( array $existing_items, string $instruction, array $context = array(), array $images = array() ): array {
@@ -290,28 +368,28 @@ class ZEST_Estimate_Engine {
 		$images      = array_values( array_filter( array_map( 'strval', (array) $images ) ) );
 		$instruction = trim( $instruction );
 		if ( '' === $instruction && empty( $images ) ) {
-			$out['error'] = 'No instruction or image to apply.';
+			$out['error'] = __( 'Say what changes, or choose a photo of a note.', 'zorderz' );
 			return $out;
 		}
 		if ( ! $this->ai->is_configured() ) {
-			$out['error'] = 'Ai unavailable.';
+			$out['error'] = __( 'No Ai is connected, so a change in words cannot be read. Use "Edit lines".', 'zorderz' );
 			return $out;
 		}
 
-		// Normalize the prior items to the model shape ONCE (handles the provider wire
-		// shape — unit_cost['amount'], qty — so A1 can never coerce a price to 1.0).
+		// The lines in one shape, whatever wrote them: the billing system's own has its price in
+		// unit_cost['amount'], and read as a plain number that would be 1.0.
 		$original_model = class_exists( 'Zdz_Doc_Preservation' )
 			? Zdz_Doc_Preservation::normalize_provider_items( $existing_items )
 			: $existing_items;
 
-		// Two-pass vision on update: transcribe the photographed measurement sheet.
+		// a photographed measurement sheet, written down
 		$transcript       = '';
 		$measurement_rows = array();
 		if ( ! empty( $images ) ) {
 			$transcript = $this->transcribe_field_notes( $images, $context );
 			if ( '' !== $transcript ) {
 				$measurement_rows = $this->extract_measurement_rows( $transcript, $context );
-				$out['warnings'][] = 'Measurements read from photo via two-pass vision; verify against the note.';
+				$out['warnings'][] = 'Measurements read from a photo; check them against the note.';
 			}
 		}
 
@@ -319,24 +397,30 @@ class ZEST_Estimate_Engine {
 		if ( '' !== $instruction || '' !== $transcript ) {
 			$model_items = $this->run_modify_model( $original_model, $instruction, $transcript, $context );
 			if ( null === $model_items ) {
-				$out['error'] = 'Could not read modified line items.';
+				$out['error'] = __( 'The Ai gave no answer that can be used, so nothing was changed. Try again, say it another way, or use "Edit lines".', 'zorderz' );
 				return $out;
 			}
+			$read = ZEST_Chat_Lines::read( $model_items, $original_model );   // each number once; what it left out stays as it stands
+			if ( '' !== $read['ask'] ) {
+				$out['error'] = $read['ask'];
+				return $out;
+			}
+			$model_items = $read['items'];
 		} else {
 			$model_items = $original_model;
 		}
 
-		// Impossible-product conflict guard on the interpreted stream + items.
+		// traits that cannot go together, in the words and in the lines
 		$conflict_text = trim( $instruction . ' ' . $transcript );
 		$conf          = ZEST_Catalog::detect_conflicts( $conflict_text, $model_items );
 		if ( ! empty( $conf['needs_review'] ) ) {
 			$out['needs_review'] = true;
-			$out['warnings'][]   = 'product_conflict';
-			// Force the reference back to ZIP-only (never re-guessed to a category).
-			if ( isset( $context['zip'] ) && class_exists( 'ZDZ_Doc_Conventions' ) ) {
+			$out['warnings']     = array_merge( $out['warnings'], ZEST_Catalog::conflict_words( $conf ) );
+			// A reference by a template says the postal code alone: which product it is, a person decides.
+			if ( isset( $context['zip'] ) && $this->reference_has_template() ) {
 				$out['reference'] = ZDZ_Doc_Conventions::format_reference( array( 'postal' => (string) $context['zip'] ) );
 			}
-			error_log( sprintf( 'Zorderz Estimates: product_conflict on update — %d contradiction(s); reference neutralized to ZIP-only.', count( (array) $conf['conflicts'] ) ) );
+			error_log( sprintf( 'Zorderz Estimates: product_conflict on update: %d contradiction(s).', count( (array) $conf['conflicts'] ) ) );
 		}
 
 		// The preservation lock (armed from the operator's words).
@@ -355,7 +439,19 @@ class ZEST_Estimate_Engine {
 		}
 
 		$out['ok']               = true;
-		$out['line_items']       = $this->fill_prices( $model_items, $context );
+		$model_items             = $this->fill_prices( ZEST_Sizes::settle( $model_items, false ), $context );
+		// One price for a whole job is worked out again when what is in it changed, on an estimate that has prices; never by a
+		// size when the person asked for the prices to be left alone.
+		if ( array_filter( $original_model, static function ( $li ) { return is_array( $li ) && (float) ( $li['unit_price'] ?? 0 ) > 0; } ) ) {
+			$parted          = ZEST_Price_Book_Lines::customer_alone( $model_items, '' !== $instruction ? $instruction : $transcript, $original_model );
+			$model_items     = $parted['items'];
+			$out['warnings'] = array_merge( $out['warnings'], $parted['flags'] );
+			$packed          = ZEST_Price_Book_Lines::packages( $model_items, $original_model, ! ( class_exists( 'Zdz_Doc_Preservation' ) && Zdz_Doc_Preservation::arm_from_request( $instruction ) && ! Zdz_Doc_Preservation::stand_down_for_line_edit( $instruction ) ) );
+			$model_items     = $packed['items'];
+			$out['warnings'] = array_merge( $out['warnings'], $packed['flags'] );
+		}
+		$out['line_items']       = $this->flags_out( ZEST_Sizes::settle( $model_items ), $out['warnings'] );
+		$out['warnings']         = array_merge( $out['warnings'], ZEST_Sizes::outside( $out['line_items'] ) );
 		$out['measurement_rows'] = $measurement_rows;
 		return $out;
 	}
@@ -363,9 +459,9 @@ class ZEST_Estimate_Engine {
 	/** Run the modify model over existing items + instruction (+ optional transcript). */
 	private function run_modify_model( array $existing_items, string $instruction, string $transcript, array $context ): ?array {
 		$payload = wp_json_encode( array(
-			'existing_line_items'  => $existing_items,
-			'instruction'          => $instruction,
-			'field_notes_transcript' => $transcript,
+			'existing_line_items' => $existing_items,
+			'instruction'         => $instruction,
+			'field_notes_text'    => $transcript,   // (words that every list has: an unusual one in the name of a field is covered on its way to an outside Ai)
 		) );
 		$res = $this->ai->complete(
 			array(
@@ -380,7 +476,8 @@ class ZEST_Estimate_Engine {
 		}
 		$data  = $this->ai->parse_json( $res['text'] );
 		$items = $data['line_items'] ?? ( is_array( $data ) ? $data : null );
-		return is_array( $items ) ? $items : null;
+		$lines = is_array( $items ) ? array_values( array_filter( $items, 'is_array' ) ) : array();   // a stray word between them is no line
+		return is_array( $items ) && ( $lines || ! $items ) ? $lines : null;
 	}
 
 	/** Pass-1 faithful transcription of photographed field notes. '' on failure. */
@@ -418,7 +515,7 @@ class ZEST_Estimate_Engine {
 	/**
 	 * Fold measurement rows into the items' lock-IGNORED measurements field. Best-effort
 	 * description match; unmatched rows stay in the returned measurement_rows for the CRM
-	 * note. NEVER adds a priced line — pricing is untouched (the parity floor).
+	 * note. NEVER adds a priced line and changes no price.
 	 */
 	private function merge_measurements_into_items( array $items, array $measurement_rows ): array {
 		if ( empty( $items ) || empty( $measurement_rows ) ) {
@@ -454,7 +551,7 @@ class ZEST_Estimate_Engine {
 	 */
 	public function dedup_line_items( array $items ): array {
 		if ( class_exists( 'ZDZ_Doc_Conventions' ) && 'never' !== ZDZ_Doc_Conventions::get( 'estimate.line_policy.merge', 'never' ) ) {
-			// A tenant that opts into merging handles it in the convention overlay.
+			// The business's own conventions merge lines: nothing to do here.
 			return $items;
 		}
 		$seen = array();
@@ -486,7 +583,7 @@ class ZEST_Estimate_Engine {
 	 */
 	private function post_process( array $data, array $context ): array {
 		$items    = $data['line_items'] ?? ( $data['items'] ?? array() );
-		$items    = is_array( $items ) ? $items : array();
+		$items    = is_array( $items ) ? array_filter( $items, 'is_array' ) : array();
 		$accepted = array();
 		$rejected = array();
 		$warnings = array();
@@ -500,23 +597,32 @@ class ZEST_Estimate_Engine {
 				continue;
 			}
 			$conf = isset( $li['confidence'] ) ? (int) $li['confidence'] : 100;
-			if ( $conf > 0 && $conf < ZEST_Catalog::CONFIDENCE_THRESHOLD ) {
+			$note = is_scalar( $li['notes'] ?? null ) ? (string) $li['notes'] : '';
+			// The Ai was told to mark what the business does not do: left out with its reason, and the person can put it on again.
+			if ( $conf <= 0 && preg_match( '/OUT_OF_SCOPE\s*:?\s*(.*)$/is', $note, $m ) ) {
+				$li['reject_reason'] = trim( $m[1] );
+				$li['notes']         = trim( (string) preg_replace( '/OUT_OF_SCOPE\s*:?.*$/is', '', $note ) );
+				$rejected[]          = $li;
+				continue;
+			}
+			if ( $conf > 0 && $conf < ZEST_Catalog::confidence_threshold() ) {
 				$warnings[] = sprintf( 'Low confidence (%d%%) on "%s". Please verify.', $conf, $desc );
 			}
 			$accepted[] = $li;
 		}
 
-		// the home's door handle side is the team's, never the customer's: kept on the line, its words taken off the text
-		if ( class_exists( 'ZEST_Door_Handle' ) ) {
-			$accepted = ZEST_Door_Handle::apply( $accepted );
-		}
+		// which side something is on is the team's, never the customer's: kept on the line, its words taken off the text
+		$accepted = ZEST_Side_Notes::apply( $accepted );
+		$accepted = ZEST_Sizes::settle( $accepted, false );   // the size is known before the prices; the words lose it after them
 		$accepted = $this->fill_prices( $accepted, $context );
 		// the business's price book prices its families' lines (never an operator's $0 stub)
 		if ( empty( $context['is_operator_mode'] ) && class_exists( 'ZEST_Price_Book_Lines' ) ) {
 			$pb       = ZEST_Price_Book_Lines::price( $accepted );
 			$accepted = $pb['items'];
-			$warnings = array_merge( $warnings, $pb['flags'] );
+			$warnings = array_merge( $warnings, $pb['flags'], ZEST_Price_Book_Lines::alone_unsaid( $accepted, (string) ( $context['input_text'] ?? '' ) ) );
 		}
+		$accepted = $this->flags_out( ZEST_Sizes::settle( $accepted ), $warnings );
+		$warnings = array_merge( $warnings, ZEST_Sizes::outside( $accepted ), $this->others_in( $data ) );
 		$accepted = $this->dedup_line_items( $accepted );
 
 		$estimate = array(
@@ -524,41 +630,81 @@ class ZEST_Estimate_Engine {
 			'customer_name'  => (string) ( $data['customer']['name'] ?? ( $data['customer_name'] ?? '' ) ),
 			'customer_email' => ZEST_FreshBooks::clean_email( $data['customer']['email'] ?? ( $data['customer_email'] ?? '' ) ),
 			'line_items'     => array_values( $accepted ),
-			'notes'          => (string) ( $data['fb_notes'] ?? ( $data['notes'] ?? '' ) ),
+			'notes'          => (string) ( $data['notes'] ?? '' ),
 			'reference'      => (string) ( $data['reference'] ?? '' ),
 		);
 
-		// Impossible-product conflict guard (create + interpreted-vision paths run
-		// through here). Scans the raw stream and each single line item; on a contradiction
-		// it forces ZIP-only (never re-guessed to a category) and flags needs_review. With
-		// the conflict-pairs config EMPTY (Core default) this is inert — output unchanged.
+		// Traits that cannot go together (the business names such pairs in its catalog), in what
+		// was typed and in each line: a reference with a template then holds the postal code only,
+		// and the estimate asks for a look.
 		$needs_review  = false;
 		$conflict_text = (string) ( $context['input_text'] ?? '' );
 		$conf          = ZEST_Catalog::detect_conflicts( $conflict_text, $estimate['line_items'] );
 		if ( ! empty( $conf['needs_review'] ) ) {
 			$needs_review = true;
-			$warnings[]   = 'product_conflict';
-			$estimate['reference'] = $this->zip_only_reference( $estimate );
-			error_log( sprintf( 'Zorderz Estimates: product_conflict on create — %d contradiction(s); reference neutralized to ZIP-only.', count( (array) $conf['conflicts'] ) ) );
+			$warnings     = array_merge( $warnings, ZEST_Catalog::conflict_words( $conf ) );
+			if ( $this->reference_has_template() ) {
+				$estimate['reference'] = $this->postal_only_reference( $estimate );
+			}
+			error_log( sprintf( 'Zorderz Estimates: product_conflict on create: %d contradiction(s).', count( (array) $conf['conflicts'] ) ) );
 		}
 
+		$estimate = ZEST_Making::dates_in( $estimate );
 		return array( 'estimate' => $estimate, 'rejected' => $rejected, 'warnings' => $warnings, 'needs_review' => $needs_review );
 	}
 
+	/** What the Ai was unsure of on a line, as a warning for the person, off the line; and a note that will be printed, as the customer will read it. */
+	private function flags_out( array $items, array &$warnings ): array {
+		foreach ( $items as $k => $li ) {
+			if ( is_array( $li ) && ZEST_Sizes::notes_on_paper() && isset( $li['notes'] ) ) {
+				$items[ $k ]['notes'] = ZEST_Sizes::note( $li );
+				if ( is_scalar( $li['notes'] ) && preg_match( '/OUT_OF_SCOPE\s*:\s*(.+)/i', (string) $li['notes'], $m ) ) {
+					$warnings[] = trim( (string) ( $li['description'] ?? '' ) ) . ': ' . trim( $m[1] );
+				}
+			}
+			if ( ! is_array( $li ) || ! array_key_exists( 'flag', $li ) ) {
+				continue;
+			}
+			$say = is_scalar( $li['flag'] ) ? trim( (string) $li['flag'] ) : '';
+			if ( '' !== $say ) {
+				$warnings[] = trim( (string) ( $li['description'] ?? '' ) ) . ': ' . $say;
+			}
+			unset( $items[ $k ]['flag'] );
+		}
+		return $items;
+	}
+
+	/** One sentence when the photos show more than one customer: whose notes were not read. */
+	private function others_in( array $data ): array {
+		$names = array();
+		foreach ( is_array( $data['other_customers'] ?? null ) ? $data['other_customers'] : array() as $o ) {
+			$n = is_array( $o ) ? implode( ', ', array_filter( array_map( static function ( $v ) { return is_scalar( $v ) ? trim( (string) $v ) : ''; }, array( $o['name'] ?? '', $o['summary'] ?? '' ) ), 'strlen' ) ) : ( is_scalar( $o ) ? trim( (string) $o ) : '' );
+			if ( '' !== $n ) {
+				$names[] = $n;
+			}
+		}
+		/* translators: %s: names */
+		return $names ? array( sprintf( __( 'The notes show more than one customer. Only the first is on this estimate. Not read: %s. Send their photos by themselves.', 'zorderz' ), implode( '; ', array_slice( $names, 0, 10 ) ) ) ) : array();
+	}
+
+	/** Does this business write its references by a template? Without one what stands there is a person's, and stays: the estimate asks for a look either way. */
+	private function reference_has_template(): bool {
+		return class_exists( 'ZDZ_Doc_Conventions' ) && null !== ZDZ_Doc_Conventions::get( 'reference_code.write_template' );
+	}
+
 	/**
-	 * Neutralize a reference to bare ZIP on a product conflict — never re-guessed to a
-	 * category (guessing the right product from a contradictory phrase is the same mistake
-	 * reversed). A second pass strips a model-supplied "{ZIP}-Category" down to the ZIP.
+	 * The reference with the postal code alone, when what is sold is in doubt: a category
+	 * guessed from words that contradict each other would be wrong half the time.
 	 */
-	private function zip_only_reference( array $estimate ): string {
+	private function postal_only_reference( array $estimate ): string {
 		$zip = (string) ( $estimate['customer']['zip'] ?? ( $estimate['customer_zip'] ?? '' ) );
 		if ( '' === $zip && class_exists( 'ZDZ_Doc_Conventions' ) ) {
-			// Recover the postal token from any reference the model already produced.
+			// the postal code in a reference the Ai has written
 			$parsed = ZDZ_Doc_Conventions::parse_reference( (string) ( $estimate['reference'] ?? '' ) );
 			$zip    = (string) ( $parsed['postal'] ?? '' );
 		}
 		if ( '' === $zip ) {
-			return ''; // no ZIP to fall back to — blank the suffix rather than guess.
+			return '';
 		}
 		return class_exists( 'ZDZ_Doc_Conventions' )
 			? ZDZ_Doc_Conventions::format_reference( array( 'postal' => $zip ) )
@@ -567,7 +713,7 @@ class ZEST_Estimate_Engine {
 
 	/**
 	 * Fill each billable line's price from the Item Engine where the model left it 0 (or
-	 * in operator mode, force every price to 0). NEVER invents a number: an item the
+	 * in operator mode, force every price to 0). A discount stays what it is, below zero. NEVER invents a number: an item the
 	 * catalog cannot price stays at whatever the line already had (0 on a fresh install),
 	 * leaving it for a human.
 	 */
@@ -579,6 +725,10 @@ class ZEST_Estimate_Engine {
 				continue;
 			}
 			$price = isset( $li['unit_price'] ) ? (float) $li['unit_price'] : 0.0;
+			if ( ! empty( $li['is_discount'] ) || $price < 0 ) {   // money off: it is never an item's price, whatever item its words name
+				$li['unit_price'] = -abs( $price );
+				continue;
+			}
 			$is_meta = class_exists( 'ZDZ_Doc_Conventions' )
 				&& ZDZ_Doc_Conventions::is_metadata_line( (string) ( $li['description'] ?? '' ), $price );
 			if ( $is_meta ) {
@@ -591,7 +741,8 @@ class ZEST_Estimate_Engine {
 				// so passing the real quantity here would square it. Matches parse_catalog().
 				$catalog_price = ZEST_Catalog::price_for_text(
 					(string) ( $li['description'] ?? '' ),
-					array( 'qty' => 1 )
+					array( 'qty' => 1 ),
+					$li
 				);
 				if ( null !== $catalog_price ) {
 					$li['unit_price'] = $catalog_price;
@@ -623,16 +774,12 @@ class ZEST_Estimate_Engine {
 	 * ============================================================== */
 
 	/**
-	 * Parse the extracted text of an EXISTING business's estimate/invoice PDF into the
-	 * canonical document model, VERBATIM. This is the AI seam for the manual PDF-import
-	 * pipeline (milestone #54): it never prices, never matches the Item Engine catalog and
-	 * never calls fill_prices() — the source document's own numbers (rates, line totals,
-	 * tax, discounts, totals) are the truth and are preserved exactly. The model returns a
-	 * draft; the human operator reviews and confirms before any import side effect.
+	 * Read the text of a finished estimate or invoice (a PDF the business uploads) into the
+	 * document's shape, word for word and number for number: nothing is priced and nothing is
+	 * matched to the catalog, because the document's own rates, totals, tax and discounts are
+	 * what was agreed. A person looks at the draft before anything is imported.
 	 *
-	 * One bounded rejection-retry, mirroring the create parser. When no AI gateway is
-	 * connected there is no deterministic fallback (the document is free-form), so the
-	 * caller falls back to manual entry in the review panel.
+	 * One retry, as for a new estimate. Without an Ai the person types it in on the review panel.
 	 *
 	 * @param string $text    Extracted document text (all pages).
 	 * @param array  $context { kind:'estimate'|'invoice'|'', user_id:int }
@@ -642,7 +789,7 @@ class ZEST_Estimate_Engine {
 		$out  = array( 'ok' => false, 'doc' => array(), 'warnings' => array(), 'error' => '' );
 		$text = trim( $text );
 		if ( '' === $text ) {
-			$out['error'] = 'Nothing to parse.';
+			$out['error'] = __( 'There is nothing to read.', 'zorderz' );
 			return $out;
 		}
 		if ( ! $this->ai->is_configured() ) {
@@ -658,7 +805,7 @@ class ZEST_Estimate_Engine {
 		);
 		$res = $this->ai->complete( $messages, array( 'role' => 'parse', 'temperature' => 0.0, 'extra' => array( 'thinking_budget' => 8192 ) ) );
 		if ( empty( $res['ok'] ) ) {
-			$out['error'] = $res['error'] ?: 'Parse failed.';
+			$out['error'] = $res['error'] ?: __( 'It could not be read. Try again.', 'zorderz' );
 			return $out;
 		}
 		$data = $this->ai->parse_json( $res['text'] );
@@ -666,7 +813,7 @@ class ZEST_Estimate_Engine {
 			$data = $this->rejection_retry( $messages, $res['text'] ); // one bounded retry
 		}
 		if ( ! is_array( $data ) ) {
-			$out['error'] = 'Could not read a structured document from the Ai response.';
+			$out['error'] = __( 'The Ai answered, but not with a document. Read it again.', 'zorderz' );
 			return $out;
 		}
 
@@ -835,7 +982,7 @@ class ZEST_Estimate_Engine {
 	private function build_import_prompt( array $context ): string {
 		$kind_hint = in_array( ( $context['kind'] ?? '' ), array( 'estimate', 'invoice' ), true ) ? (string) $context['kind'] : '';
 		$p         = array();
-		$p[]       = 'You transcribe an EXISTING business document — an estimate/quote or an invoice — from the raw text of an uploaded PDF into structured JSON. This is a data-entry import, not a new quote. Copy every value EXACTLY as printed. Do NOT price anything, do NOT do math beyond reading printed numbers, and do NOT invent, reorder, merge, drop or "improve" any line. Preserve the document\'s own numbers verbatim (rates, line totals, tax, discounts, totals).';
+		$p[]       = 'You transcribe an existing business document — an estimate/quote or an invoice — from the raw text of an uploaded PDF into structured JSON. This is a data-entry import, not a new quote. Copy every value EXACTLY as printed. Do NOT price anything, do NOT do math beyond reading printed numbers, and do NOT invent, reorder, merge, drop or "improve" any line. Preserve the document\'s own numbers verbatim (rates, line totals, tax, discounts, totals).';
 		if ( '' !== $kind_hint ) {
 			$p[] = 'The operator says this document is an ' . $kind_hint . '. Set "kind" to "' . $kind_hint . '".';
 		} else {
@@ -844,7 +991,7 @@ class ZEST_Estimate_Engine {
 		$p[] = "## Line items\n"
 			. "Each printed table row becomes one item, in order. Set each line's \"kind\":\n"
 			. "- \"item\": a billable product/service line (the default).\n"
-			. "- \"context\": a zero-amount metadata line that is NOT a charge — e.g. a \"Location\" line, a heading, or a closing \"Tax & installation\" note. Keep it as its own line with line_total 0.\n"
+			. "- \"context\": a zero-amount line that only says something and is NOT a charge, e.g. where the job is, a heading, or a closing note such as \"Delivery included\". Keep it as its own line with line_total 0.\n"
 			. "- \"discount\": a credit/discount line shown IN the items table (negative line_total).\n"
 			. "- \"fee\": an explicit surcharge/fee line.\n"
 			. "- \"note\": a free-text note line with no charge.\n"
@@ -859,9 +1006,9 @@ class ZEST_Estimate_Engine {
 	}
 
 	/**
-	 * The house conventions an imported document is read by, one "- " rule each. The salesperson's code is written the
-	 * way the business's Document conventions write initials ("(AB)" by default). A business whose paperwork reads
-	 * otherwise gives its own list, which replaces these: Identity Pack document-conventions.yml estimate.import_rules
+	 * How paperwork is commonly written, for a document that is read in, one "- " rule each. The salesperson's code is
+	 * written the way the business's Document conventions write initials ("(AB)" by default). A business whose paperwork
+	 * reads otherwise gives its own list, which replaces these: Identity Pack document-conventions.yml estimate.import_rules
 	 * (option zest_import_paperwork_rules); code changes the list with the zest_import_paperwork_rules filter (strings;
 	 * anything else is dropped).
 	 *
@@ -874,10 +1021,9 @@ class ZEST_Estimate_Engine {
 		$two  = '' !== $two ? $two : '(CD)';
 		$sign = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sign() : '$';
 		$rules = array(
-			'- A rep/initials code such as "' . $one . '" or a trailing "- ' . $two . '" identifies the SALESPERSON: put the code (letters only, e.g. "AB" or "CD") in "salesperson". STILL keep the "Location" line itself as a kind:"context" line — do not delete it and do not move its text.',
-			'- A line worded like "per Alex" or "per Jordan" is a manual DISCOUNT/credit: kind:"discount", negative line_total, and put the name ("Alex"/"Jordan") in "attribution".',
+			'- A code such as "' . $one . '" or a trailing "- ' . $two . '" identifies the SALESPERSON: put the code (letters only, e.g. "AB" or "CD") in "salesperson", and keep the line it stands in as it is.',
 			'- A totals-section line like "5% Discount" is a HEADER discount, not an item: set discount_type:"percent" and discount_value:5 (the number only). A flat total-section discount like "Discount -' . $sign . '50" → discount_type:"amount", discount_value:50. Do NOT also emit it as a line item.',
-			'- A grouped/lot line like "(4) ... Total for Lot" is ONE item: kind:"item", is_lot:true, quantity 1, and line_total equal to the printed lot total (keep the "(4)" in the description).',
+			'- A line that prices several things together ("lot", "set of 4", "all of the above") is ONE item: kind:"item", is_lot:true, quantity 1, and line_total equal to the printed total (keep any count in the description).',
 		);
 		$own   = function_exists( 'get_option' ) ? get_option( 'zest_import_paperwork_rules', array() ) : array();
 		if ( is_array( $own ) && array_filter( $own, 'is_string' ) ) {
@@ -911,7 +1057,7 @@ class ZEST_Estimate_Engine {
 			'  "stated_total": 0,',
 			'  "confidence": 0',
 			'}',
-			'Rules: kind is "estimate" or "invoice". discount_type is "none", "percent" or "amount". item.kind is one of "item","context","discount","fee","note". "stated_total" is the grand total EXACTLY as printed on the document (used only for a mismatch check — do not compute it yourself). "confidence" is 0-100 for how cleanly the text extracted. Keep dates as printed (e.g. "05/14/2024") — do not reformat.',
+			'Rules: kind is "estimate" or "invoice". discount_type is "none", "percent" or "amount". item.kind is one of "item","context","discount","fee","note". "stated_total" is the grand total EXACTLY as printed on the document (used only for a mismatch check — do not compute it yourself). "confidence" is 0-100 for how cleanly the text extracted. Keep dates as printed, whatever their order: do not reformat.',
 		) );
 	}
 
@@ -942,10 +1088,12 @@ class ZEST_Estimate_Engine {
 		}
 		$p[] = $this->locality_lexicon_block();       // OCR ground truth (from Service Area)
 		$p[] = $this->line_preservation_block();
-		$p[] = $this->rules_block();                  // rendered tenant rules
-		if ( class_exists( 'ZEST_Door_Handle' ) ) {
-			$p[] = ZEST_Door_Handle::prompt_block();  // '' unless the business uses it
-		}
+		$p[] = $this->rules_block();                  // the business's own
+		$p[] = ZEST_Side_Notes::prompt_block();       // '' unless the business has such a thing
+		$p[] = ZEST_Sizes::prompt();                  // '' while sizes stay on the paper
+		$p[] = ZEST_Sizes::notes_prompt();            // '' while a line's note is the team's
+		$p[] = ! empty( $context['photos'] ) ? $this->one_customer_block() : '';
+		$p[] = ! empty( $context['person_says'] ) ? 'Somebody who knows this business says that what follows belongs on the estimate, though it was left out before. Read it as something the business sells or does wherever there is any sensible way to. Only when there is none, return no line for it.' : '';
 		$p[] = $this->output_schema_block( $operator_new );
 
 		return implode( "\n\n", array_filter( array_map( 'trim', $p ) ) );
@@ -965,26 +1113,24 @@ class ZEST_Estimate_Engine {
 		return implode( "\n\n", array_filter( $p ) );
 	}
 
-	private function build_vision_pass2_prompt( array $context ): string {
-		return $this->build_parse_prompt( $context );
-	}
-
-	private function build_classify_prompt(): string {
-		return implode( "\n\n", array(
-			'Decide whether the input modifies an EXISTING estimate or creates a new one, and extract any estimate number mentioned.',
-			'Return ONLY JSON: {"is_modification": true|false, "estimate_number": "<digits or empty>", "confidence": 0-100}.',
-			'An estimate number may appear as "estimate 1042", "#1042", or "est 1042". If none is present, return an empty string and is_modification=false.',
-		) );
+	/** Photos of two jobs in one go: the first is read, the others are named, never mixed. */
+	private function one_customer_block(): string {
+		return "## One customer\nIf the notes are of more than one customer (different names, addresses, or estimate numbers), read ONLY the first one's lines, and add to the JSON \"other_customers\": [ {\"name\":\"\",\"summary\":\"\"} ] with the others. Never put lines of two customers on one estimate. Several pages of one customer are one estimate.";
 	}
 
 	private function build_modify_prompt( array $context ): string {
+		$apart = ZEST_Sizes::team_only();
+		$note  = ZEST_Sizes::notes_on_paper();
 		$p = array();
-		$p[] = 'You edit an existing estimate\'s line items per the instruction. Input is JSON: {"existing_line_items":[...],"instruction":"...","field_notes_transcript":"..."}.';
+		$p[] = 'You edit an existing estimate\'s line items per the instruction. Input is JSON: {"existing_line_items":[...],"instruction":"...","field_notes_text":"..."}.';
 		$p[] = 'Apply ONLY what the instruction asks. Preserve every other line unchanged, in order. Zero-amount metadata lines (location, closing notes) are preserved as-is unless the instruction targets them.';
-		$p[] = 'If "field_notes_transcript" is non-empty, it is a faithful transcription of a photographed measurement sheet. Fold each measurement into the matching line\'s "sub_description" WITHOUT changing that line\'s quantity or unit_price. Do NOT create new priced lines for measurements. If the instruction asks to leave the pricing as-is, change no price and no quantity.';
-		$p[] = 'If a line contains mutually contradictory product traits, FLAG it in that line\'s "notes" — do not silently pick one reading.';
+		$p[] = 'If "field_notes_text" is non-empty, it is a faithful transcription of a photographed measurement sheet. Fold each measurement into the matching line\'s "' . ( $apart ? 'dimensions' : 'sub_description' ) . '" WITHOUT changing that line\'s quantity or unit_price. Do NOT create new priced lines for measurements. If the instruction asks to leave the pricing as-is, change no price and no quantity.';
+		$p[] = 'If a line contains mutually contradictory product traits, FLAG it in that line\'s "' . ( $note ? 'flag' : 'notes' ) . '" — do not silently pick one reading.';
 		$p[] = $this->casing_block();
-		$p[] = 'Return ONLY JSON: {"line_items":[{"description":"","sub_description":"","quantity":1,"unit_price":0.00,"is_discount":false}]}. Leave unit_price 0.00 for lines you add — the system prices them from the catalog.';
+		$p[] = ZEST_Sizes::prompt( true );
+		$p[] = ZEST_Sizes::notes_prompt();
+		$p[] = class_exists( 'ZDZ_Price_Book_Packages' ) ? ZDZ_Price_Book_Packages::prompt_block() : '';
+		$p[] = 'Return ONLY JSON: {"line_items":[{"description":"","sub_description":"",' . ( $apart ? '"dimensions":"",' : '' ) . '"quantity":1,"unit_price":0.00,"is_discount":false' . ( $note ? ',"notes":"","flag":""' : '' ) . '}]}. Leave unit_price 0.00 for lines you add — the system prices them from the catalog.';
 		return implode( "\n\n", array_filter( $p ) );
 	}
 
@@ -997,10 +1143,10 @@ class ZEST_Estimate_Engine {
 			'{',
 			'  "customer": {"name":"","first_name":"","last_name":"","email":"","phone":"","street":"","city":"","state":"","zip":""},',
 			'  "line_items": [',
-			'    {"description":"","sub_description":"","quantity":1,"unit_price":0.00,"confidence":0-100,"is_discount":false,"notes":""}',
+			'    {"description":"","sub_description":"",' . ( ZEST_Sizes::team_only() ? '"dimensions":"",' : '' ) . '"quantity":1,"unit_price":0.00,"confidence":0-100,"is_discount":false,"notes":""' . ( ZEST_Sizes::notes_on_paper() ? ',"flag":""' : '' ) . '}',
 			'  ],',
 			'  "reference": "",',
-			'  "fb_notes": "Customer-facing only: referral source and (if configured) the submitted-by line. Never costs, markups, internal instructions or customer questions."',
+			'  "notes": "Customer-facing only: what the input says the customer should read. Never costs, markups, internal instructions or questions about the customer."',
 			'}',
 			$price_rule,
 			'For an item outside scope, set confidence to 0 and put "OUT_OF_SCOPE: reason" in that line\'s notes.',
@@ -1031,8 +1177,8 @@ class ZEST_Estimate_Engine {
 	private function customer_extraction_block(): string {
 		return implode( "\n", array(
 			'## Customer info',
-			'Extract every visible customer detail: name (split first/last), phone, email, and address (street, city, state, zip). The name is usually most prominent; the street often follows it. Do not leave a field empty if the value is visible. Never invent a value; use "" when absent.',
-			'The city in the location line is the customer\'s city — copy it to customer.city.',
+			'Extract every visible customer detail: name (split first/last), phone, email, and address (street, city, state, zip). "state" is the state, province or region and "zip" the postal code, whatever the country. The name is usually most prominent; the street often follows it. Do not leave a field empty if the value is visible. Never invent a value; use "" when absent.',
+			'A detail may reach you as a code in place of its words. Put each code in the field its detail belongs in. When the whole name is one code, put it in "name" and leave first_name and last_name "".',
 		) );
 	}
 
@@ -1050,12 +1196,13 @@ class ZEST_Estimate_Engine {
 			}
 		}
 		if ( ! $wants_location ) {
-			return ''; // tenant hasn't opted into a leading location line
+			return ''; // this business's estimates begin with no location line
 		}
-		$fmt   = (string) ZDZ_Doc_Conventions::get( 'estimate.location_line.format', '{locality} - ({initials})' );
+		$fmt   = (string) ZDZ_Doc_Conventions::get( 'estimate.location_line.format', '{locality} ({initials})' );
 		$p     = array();
 		$p[]   = '## Location line (first line item, $0.00 metadata — NOT a product)';
 		$p[]   = 'The first line item is a Location line: description "Location", quantity 1, unit_price 0.00. Its sub_description follows the house format: ' . $fmt . '.';
+		$p[]   = 'The city in it is the customer\'s city: copy it to customer.city.';
 		$p[]   = 'The {initials} are the assigned rep code(s) from the roster below. Omit the parentheses entirely if no rep is known — never write empty "()".';
 		$roster = $this->roster_block();
 		if ( '' !== $roster ) {
@@ -1064,7 +1211,7 @@ class ZEST_Estimate_Engine {
 		return implode( "\n", $p );
 	}
 
-	/** Rep initials from ZDZ_Party — the roster, never a hardcoded name list. */
+	/** The people who may sell, with their short codes (ZDZ_Party). */
 	private function roster_block(): string {
 		if ( ! class_exists( 'ZDZ_Party' ) || ! method_exists( 'ZDZ_Party', 'selectable_people' ) ) {
 			return '';
@@ -1072,7 +1219,7 @@ class ZEST_Estimate_Engine {
 		$rows = (array) ZDZ_Party::selectable_people();
 		$codes = array();
 		foreach ( $rows as $r ) {
-			$code = strtoupper( trim( (string) ( $r['initials'] ?? '' ) ) ); // key is `initials`, matched case-insensitively
+			$code = strtoupper( trim( (string) ( $r['shown'] ?? $r['initials'] ?? '' ) ) ); // their own code, else the first letters of the name
 			if ( '' !== $code ) {
 				$codes[ $code ] = (string) ( $r['name'] ?? '' );
 			}
@@ -1088,8 +1235,8 @@ class ZEST_Estimate_Engine {
 	}
 
 	/**
-	 * OCR ground-truth localities from the Service Area, if any. Ships EMPTY — the
-	 * neutral rule is simply "the customer address is ground truth", no place list.
+	 * How to read a garbled place: the customer's address decides, with the places the
+	 * business works in (the filter `zdz_locality_lexicon`) where it names any.
 	 */
 	private function locality_lexicon_block(): string {
 		$places = (array) apply_filters( 'zdz_locality_lexicon', array() );
@@ -1103,11 +1250,11 @@ class ZEST_Estimate_Engine {
 	private function line_preservation_block(): string {
 		return implode( "\n", array(
 			'## Line fidelity',
-			'Every distinct line becomes its own line item. Never merge, collapse or drop lines; duplicates are intentional. Preserve each line\'s original category — a line that starts "Location" stays a location/metadata line, not a product.',
+			'Every distinct line becomes its own line item. Never merge, collapse or drop lines; duplicates are intentional. Preserve each line\'s original category: a line that only says something (where the job is, a heading) stays that, and is no product.',
 		) );
 	}
 
-	/** The rendered tenant rule set (safety floor + tenant additions). Empty by default. */
+	/** The business's own rules (the filter `zdz_estimate_rules`); '' while it has none. */
 	private function rules_block(): string {
 		$rules = (array) apply_filters( 'zdz_estimate_rules', array() );
 		if ( empty( $rules ) ) {
@@ -1121,15 +1268,5 @@ class ZEST_Estimate_Engine {
 			}
 		}
 		return count( $lines ) > 1 ? implode( "\n", $lines ) : '';
-	}
-
-	/* ---- small helpers ---- */
-
-	/** Pull a bare estimate number out of free text ("estimate 1042", "#1042"). */
-	public function extract_estimate_number( string $text ): string {
-		if ( preg_match( '/(?:estimate|est|#)\s*#?\s*(\d{2,10})/i', $text, $m ) ) {
-			return $m[1];
-		}
-		return '';
 	}
 }

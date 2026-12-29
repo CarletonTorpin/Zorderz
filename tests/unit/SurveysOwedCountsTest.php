@@ -1,7 +1,7 @@
 <?php
 /**
  * Surveys: the time budget, owed CRM notes and Won marks, survey.counts, review dates, the
- * voicemail rules and the one-line send log. Neutral data only.
+ * voicemail rules and the one-line send log.
  *
  * @package Zorderz\Tests
  */
@@ -99,6 +99,15 @@ final class SurveysOwedCountsTest extends TestCase {
 	}
 
 	/* ── the budget ────────────────────────────────────────────────────────────────── */
+
+	public function test_a_crm_that_does_not_answer_never_clears_a_call_outcome(): void {
+		$crm             = new ZDZ_Test_Surveys_CRM();
+		$manager         = new ZSV_Survey_Manager( new stdClass(), $crm );
+		$crm->activities = null;   // what every failed call of the CRM answers
+		$this->assertSame( array(), $manager->sync_operator_notes( array( array( 'id' => 5, 'crm_lead_id' => 77 ) ) ), 'nothing to write: what is known stays' );
+		$crm->activities = array();
+		$this->assertSame( 'not_contacted', $manager->sync_operator_notes( array( array( 'id' => 5, 'crm_lead_id' => 77 ) ) )[5]['operator_status'], 'an answer without notes is one' );
+	}
 
 	public function test_typical_cost_is_the_median_not_the_slowest_call(): void {
 		$this->assertSame( ZSV_Budget::full_call(), ZSV_Budget::typical( array() ), 'no evidence: a full call' );

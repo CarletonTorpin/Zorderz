@@ -31,7 +31,7 @@ final class PrepPlannerKeepsEveryPieceTest extends TestCase {
 	protected function setUp(): void {
 		$GLOBALS['zdz_test_options']['zprep_settings'] = array(
 			'rolls' => array(
-				array( 'width_in' => 36, 'color' => 'grey', 'available' => true ),
+				array( 'width_in' => 40, 'color' => 'grey', 'available' => true ),
 				array( 'width_in' => 60, 'color' => 'grey', 'available' => true ),
 			),
 		);
@@ -60,9 +60,9 @@ final class PrepPlannerKeepsEveryPieceTest extends TestCase {
 	 */
 	public function test_one_size_jobs_are_all_laid_out(): void {
 		$jobs = array(
-			'three 19 x 22 on the narrow roll'      => array( 3, 19, 22, array( 'force_roll' => 36 ) ),
+			'three 19 x 22 on the narrow roll'      => array( 3, 19, 22, array( 'force_roll' => 40 ) ),
 			'seven 11 x 24, the engine picks'       => array( 7, 11, 24, array() ),
-			'six 13 x 21 on the narrow roll'        => array( 6, 13, 21, array( 'force_roll' => 36 ) ),
+			'six 13 x 21 on the narrow roll'        => array( 6, 13, 21, array( 'force_roll' => 40 ) ),
 			'seventeen 15 x 17 on the wide roll'    => array( 17, 15, 17, array( 'force_roll' => 60 ) ),
 		);
 		foreach ( $jobs as $name => $j ) {
@@ -138,7 +138,7 @@ final class PrepPlannerKeepsEveryPieceTest extends TestCase {
 		$short = array();
 		$off   = array();
 		foreach ( $jobs as $c => $job ) {
-			$plan = ( new ZPREP_Engine() )->compute_plan( $job[0], array( 'force_roll' => array( 0, 36, 60 )[ $c % 3 ] ) );
+			$plan = ( new ZPREP_Engine() )->compute_plan( $job[0], array( 'force_roll' => array( 0, 40, 60 )[ $c % 3 ] ) );
 			if ( zprepio_plan_placed( $plan ) + count( $plan['dropped'] ) !== $job[1] ) {
 				$short[] = $c;
 			}

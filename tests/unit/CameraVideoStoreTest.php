@@ -12,7 +12,7 @@
  *     uploads; every root gets deny-all rules and an empty index.php; a clip that began in the earlier fixed folder
  *     finishes there.
  *
- * Works in a temporary folder of its own. Neutral data only.
+ * Works in a temporary folder of its own.
  *
  * @package Zorderz\Tests
  */
@@ -173,18 +173,14 @@ final class CameraVideoStoreTest extends TestCase {
 		$this->assertSame( $up, ZCAM_Video_Store::pick_root( $abs, '', (string) $GLOBALS['zdz_test_uploads'], 'abc123' ) );
 	}
 
-	public function test_a_clip_that_began_in_the_earlier_folder_finishes_there(): void {
+	public function test_a_clip_has_its_own_folder_under_the_chosen_root(): void {
 		$GLOBALS['zdz_test_filters']['zcam_video_tmp_dir'] = function () { return $this->tmp . '/chosen'; };
-		$legacy = $GLOBALS['zdz_test_uploads'] . '/' . ZCAM_Video_Store::LEGACY_DIR;
-		$this->part( $legacy . '/5/earlyclip', 0, 10 );
-		$this->assertSame( $legacy . '/5/earlyclip', ZCAM_Video_Store::parts_dir( 5, 'earlyclip', true ) );
-		$this->assertFileExists( $legacy . '/.htaccess', 'the earlier folder gets the rules too' );
 		$new = ZCAM_Video_Store::parts_dir( 5, 'newclip01', true );
 		$this->assertSame( $this->tmp . '/chosen/5/newclip01', $new );
 		$this->assertTrue( is_dir( $new ) );
 		$this->assertFileExists( $this->tmp . '/chosen/.htaccess', 'the root is guarded when it is first used' );
 		$this->assertSame( '', ZCAM_Video_Store::parts_dir( 5, '../../', true ), 'a bad id has no folder' );
-		$this->assertSame( array( $this->tmp . '/chosen/5', $legacy . '/5' ), ZCAM_Video_Store::user_dirs( 5 ) );
+		$this->assertSame( array( $this->tmp . '/chosen/5' ), ZCAM_Video_Store::user_dirs( 5 ) );
 	}
 
 	private function assertDirectoryMissing( string $d, string $m = '' ): void {

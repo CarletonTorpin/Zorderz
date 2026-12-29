@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Mailer - the emails, plain text through wp_mail, from the Business Profile's "documents" sender. [CORE]
+ * ZAGR_Mailer - the emails, plain text through wp_mail, from the Business Profile's "documents" sender.
  *
  *   the code            to the buyer's address on the estimate, never anywhere else
  *   the signed copy     to the buyer, the PDF attached, at the moment of signing ("copy received" when wp_mail takes it)
@@ -51,9 +51,6 @@ class ZAGR_Mailer {
 		}
 		$facts   = ZAGR_Settings::facts();
 		$headers = array( 'From: ' . self::from_name() . ' <' . self::from_email() . '>' );
-		if ( is_email( $facts['cancel_email'] ) ) {
-			$headers[] = 'Reply-To: ' . $facts['cancel_email'];
-		}
 		$attached = false;
 		$attach   = null;
 		if ( $pdf && ! self::core_mailer() ) {
@@ -79,7 +76,9 @@ class ZAGR_Mailer {
 		$plain = function () { return 'text/plain'; };
 		add_filter( 'wp_mail_content_type', $plain, 99 );
 		try {
-			$ok = (bool) wp_mail( $to, $subject, $body, $headers );
+			$ok = ZDZ_Mail_Address::send( static function ( $reply ) use ( $to, $subject, $body, $headers ) {
+				return (bool) wp_mail( $to, $subject, $body, '' !== $reply ? array_merge( $headers, array( 'Reply-To: ' . $reply ) ) : $headers );
+			}, (string) $facts['cancel_email'] )['sent'];
 		} catch ( \Throwable $e ) {
 			$ok = false;
 		}

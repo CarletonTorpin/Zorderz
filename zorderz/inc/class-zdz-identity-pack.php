@@ -5,8 +5,8 @@
  * An Identity Pack is a business, as data. It carries everything true about one
  * company — names, brand, contact, senders, locale, roles, house rules, the
  * non-secret half of its connections — in plain files that can be read,
- * reviewed, versioned and re-imported. Applying a pack to a stock Zorderz
- * install is what turns a blank platform into that company's app.
+ * reviewed, versioned and re-imported. Applying one gives a Zorderz site that company's
+ * names, colours, and settings.
  *
  * This is the other half of the Business Profile. The profile is where a
  * business's values live; a pack is how they travel.
@@ -31,7 +31,7 @@
  * yet. Those are reported, never silently ignored, so it is always obvious what
  * a pack carries that the platform cannot yet use.
  *
- * PRINCIPLES, learned the hard way
+ * PRINCIPLES
  *   - Nothing applies without an explicit, logged human decision. Business data
  *     is never written into an install on activation.
  *   - Preview before apply. The diff is shown, not summarised.
@@ -47,7 +47,6 @@
  *   <theme>/identity-packs/<pack>/           (shipped examples)
  *
  * @package Zorderz
- * @since   1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -99,9 +98,9 @@ class ZDZ_Identity_Pack {
 		'connections' => [
 			'vulnerability_feed.allowed_hosts' => 'Code only (zsm_feed_allowed_hosts): which hosts the security monitor may contact is a safety limit.',
 			'ai.openai_entries'                => 'Not read from a pack: an entry names where business data is sent, and its retention terms must be checked by a person on this site.',
-			'geocoder'                         => 'Not read from a pack: a networked geocoder needs its own credentials row and a fixed provider host before a file may switch it on.',
+			'geocoder'                         => 'Chosen on Zorderz → Settings, "Addresses on the map": it decides where customers\' addresses are sent, which a person on this site does.',
 			'staging'                          => 'Set in wp-config.php (ZDZ_STAGING_HOSTS): staging hosts describe one server, not the business.',
-			'places.zip_lookup_url'            => 'Set on this site (option zana_zip_place_url): a postal-code lookup service is where customers\' postcodes are sent, which a person on this site chooses, as for the geocoder.',
+			'places.zip_lookup_url'            => 'Set on this site (Zorderz → Chat, "Postal-code lookup"): a postal-code lookup service is where customers\' postcodes are sent, which a person on this site chooses, as for the geocoder.',
 		],
 	];
 
@@ -251,6 +250,7 @@ class ZDZ_Identity_Pack {
 	 *   knowledge.yml    names.soundalikes                   → the name matcher's soundalike groups (added, never removed)
 	 *                    addresses.street_first_words        → street words written before the name, for the address readers
 	 *                    addresses.street_end_words          → street words a name ends with, beyond the common ones
+	 *                    access_code_words                   → the business's own words for an access code
 	 *
 	 * @return array<string,array>
 	 */
@@ -267,15 +267,16 @@ class ZDZ_Identity_Pack {
 			'same-property'         => $c( 'Photo locations', 'rules', [ 'media.same_property_m' ], 'plan_same_property' ),
 			'ai-spend'              => $c( 'Ai spending', 'rules', [ 'ai_spend.monthly_usd' ], 'plan_ai_spend' ),
 			'security-registration' => $c( 'Security monitor', 'rules', [ 'security_monitor.public_registration' ], 'plan_registration' ),
-			'ai-connection'         => $c( 'Ai router', 'connections', [ 'ai.models', 'ai.prices', 'ai.anthropic', 'ai.roles', 'ai.external_callers' ], 'plan_ai_connection' ),
+			'ai-connection'         => $c( 'The site\'s Ai', 'connections', [ 'ai.models', 'ai.prices', 'ai.anthropic', 'ai.roles', 'ai.external_callers' ], 'plan_ai_connection' ),
 			'vulnerability-feed'    => $c( 'Security monitor', 'connections', [ 'vulnerability_feed.key' ], 'plan_feed_key' ),
-			'privacy-vocabulary'    => $c( 'Privacy coder', 'catalog', [ 'vocabulary.plain_words', 'vocabulary.model_words', 'vocabulary.visit_words' ], 'plan_vocabulary' ),
+			'privacy-vocabulary'    => $c( 'Privacy coder', 'catalog', [ 'vocabulary.plain_words', 'vocabulary.model_words', 'vocabulary.visit_words', 'vocabulary.size_numbers' ], 'plan_vocabulary' ),
 			'privacy-places'        => $c( 'Privacy coder', 'territories', [ 'place_names.multi_word', 'place_names.ask_visible' ], 'plan_places' ),
 			'privacy-region'        => $c( 'Privacy coder', 'territories', [ 'jurisdiction.code_words', 'jurisdiction.postcode' ], 'plan_jurisdiction' ),
 			'trade-words'           => $c( 'Ask bar', 'catalog', [ 'vocabulary.things' ], 'plan_trade_words' ),
 			'work-hours'            => $c( 'Usual hours', 'org', [ 'work_hours.default' ], 'plan_work_hours' ),
 			'soundalikes'           => $c( 'Name matching', 'knowledge', [ 'names.soundalikes' ], 'plan_soundalikes' ),
 			'street-words'          => $c( 'Address reading', 'knowledge', [ 'addresses.street_first_words' ], 'plan_street_words' ),
+			'access-code-words'     => $c( 'Access codes', 'knowledge', [ 'access_code_words' ], 'plan_access_code_words' ),
 			'street-end-words'      => $c( 'Address reading', 'knowledge', [ 'addresses.street_end_words' ], 'plan_street_end_words' ),
 		];
 	}
@@ -377,8 +378,10 @@ class ZDZ_Identity_Pack {
 					continue; // earlier search path wins
 				}
 				$files = [];
-				foreach ( (array) glob( $dir . '/*.{yml,yaml,json}', GLOB_BRACE ) as $f ) {
-					$files[] = basename( $f );
+				foreach ( [ 'yml', 'yaml', 'json' ] as $ext ) { // one at a time: some servers' glob() knows no {a,b} pattern
+					foreach ( (array) glob( $dir . '/*.' . $ext ) as $f ) {
+						$files[] = basename( (string) $f );
+					}
 				}
 				if ( ! $files ) {
 					continue;
@@ -405,10 +408,14 @@ class ZDZ_Identity_Pack {
 			return (string) $meta['label'];
 		}
 		$profile = self::read_file( $dir, 'profile' );
-		if ( is_array( $profile ) && ! empty( $profile['identity']['trading_name'] ) ) {
-			return (string) $profile['identity']['trading_name'];
+		foreach ( [ 'trading_name', 'display_name', 'legal_name' ] as $k ) {
+			if ( is_array( $profile ) && ! empty( $profile['identity'][ $k ] ) && is_scalar( $profile['identity'][ $k ] ) ) {
+				return (string) $profile['identity'][ $k ];
+			}
 		}
-		return ucwords( str_replace( [ '-', '_' ], ' ', $slug ) );
+		// The random end of an uploaded pack's folder says nothing to a person.
+		$plain = class_exists( 'ZDZ_Identity_Pack_Upload' ) && ZDZ_Identity_Pack_Upload::came_from_page( (string) $slug ) ? (string) preg_replace( '/-[a-z0-9]{12}$/', '', $slug ) : $slug;
+		return ucwords( str_replace( [ '-', '_' ], ' ', $plain ) );
 	}
 
 	/**
@@ -427,6 +434,10 @@ class ZDZ_Identity_Pack {
 			if ( false === $raw ) {
 				continue;
 			}
+			$raw = (string) preg_replace( '/^\xEF\xBB\xBF/', '', $raw ); // the mark some editors put before the first letter
+			if ( 1 !== preg_match( '//u', $raw ) ) {
+				return null; // not UTF-8: its letters could not be stored
+			}
 			if ( 'json' === $ext ) {
 				$d = json_decode( $raw, true );
 				return is_array( $d ) ? $d : null;
@@ -434,6 +445,68 @@ class ZDZ_Identity_Pack {
 			return self::parse_yaml( $raw );
 		}
 		return null;
+	}
+
+	/**
+	 * What a person has to mend in the pack's files, in words: a file that cannot be read at all, and lines of a YAML file
+	 * that say nothing to parse_yaml(). Every other line is used, so these are told and hold nothing back.
+	 *
+	 * @param string[] $files The pack's files ("profile.yml").
+	 * @return string[]
+	 */
+	private static function file_troubles( $dir, array $files ) {
+		$out = [];
+		foreach ( $files as $file ) {
+			$stem = pathinfo( $file, PATHINFO_FILENAME );
+			if ( 'pack' !== $stem && ! in_array( $stem, self::KNOWN, true ) ) {
+				continue;
+			}
+			if ( null === self::read_file( $dir, $stem ) ) {
+				$out[] = sprintf( '%s could not be read. A .json file must be valid JSON, and every file must be saved as UTF-8.', $file );
+				continue;
+			}
+			if ( ! preg_match( '/\.ya?ml$/', $file ) || is_readable( $dir . '/' . $stem . '.json' ) ) {
+				continue;
+			}
+			$lines = self::yaml_troubles( (string) file_get_contents( $dir . '/' . $file ) );
+			if ( $lines ) {
+				$out[] = $file . ': ' . implode( ' ', array_slice( $lines, 0, 5 ) ) . ( count( $lines ) > 5 ? ' …' : '' );
+			}
+		}
+		return $out;
+	}
+
+	/** The lines parse_yaml() cannot make sense of, each in a sentence. Pure. */
+	public static function yaml_troubles( $raw ) {
+		$out = [];
+		foreach ( self::yaml_lines( (string) preg_replace( '/^\xEF\xBB\xBF/', '', (string) $raw ) ) as $i => $line ) {
+			$text = trim( $line );
+			if ( '' === $text || '#' === $text[0] || preg_match( '/^(?:---|\.\.\.|%\S+.*)$/', $text ) ) {
+				continue;
+			}
+			$n = $i + 1;
+			if ( preg_match( '/^ *\t/', $line ) ) {
+				$out[] = sprintf( 'Line %d starts with a tab; use spaces.', $n );
+				continue;
+			}
+			$item = '-' === $text || str_starts_with( $text, '- ' );
+			$rest = $item ? trim( substr( $text, 1 ) ) : $text;
+			if ( '' !== $rest && '{' !== $rest[0] && '[' !== $rest[0] && preg_match( '/^("[^"]*"|\'[^\']*\'|[^:]+):\s*(.*)$/', $rest, $m ) ) {
+				$val = trim( $m[2] );
+			} else {
+				$val = $item ? $rest : null;
+			}
+			if ( null === $val ) {
+				$out[] = sprintf( 'Line %d is neither "key: value" nor a list item, so it was left out.', $n );
+			} elseif ( preg_match( '/^[|>][+-]?$/', $val ) ) {
+				$out[] = sprintf( 'Line %d opens a text over several lines, which is not read; write it on one line.', $n );
+			} elseif ( '' !== $val && ( '"' === $val[0] || "'" === $val[0] ) && false === strpos( $val, $val[0], 1 ) ) {
+				$out[] = sprintf( 'Line %d: a quotation mark is not closed.', $n );
+			} elseif ( '' !== $val && ( '[' === $val[0] || '{' === $val[0] ) && null === self::flow_items( $val ) ) {
+				$out[] = sprintf( 'Line %d: a bracket is not closed.', $n );
+			}
+		}
+		return $out;
 	}
 
 	/** Every known file the pack carries, parsed: stem => array (unparseable files are left out). */
@@ -459,6 +532,14 @@ class ZDZ_Identity_Pack {
 			return self::build_preview( $slug );
 		} finally {
 			self::$in_use = null;
+			self::codes_of( null );
+		}
+	}
+
+	/** What the apps read of postal codes in this pack is read for the country the pack brings, which is not saved yet; null ends it. */
+	private static function codes_of( $values ) {
+		if ( class_exists( 'ZDZ_Postcode' ) ) {
+			ZDZ_Postcode::as_in( is_array( $values ) ? ZDZ_Business_Profile::known_country( $values['contact']['address']['country'] ?? '' ) : '' );
 		}
 	}
 
@@ -480,14 +561,16 @@ class ZDZ_Identity_Pack {
 			$errors[] = sprintf( 'A credential value is written in %s. A pack carries only secret:// references; remove the value (and treat it as exposed) before this pack can be applied.', $where );
 		}
 
+		array_push( $errors, ...self::file_troubles( $pack['dir'], (array) $pack['files'] ) );
+
 		$profile = $all['profile'] ?? null;
-		if ( null === $profile ) {
-			if ( in_array( 'profile', $pack['supported'], true ) ) {
-				$errors[] = 'profile file present but could not be parsed.';
-			}
-		} else {
+		if ( null !== $profile ) {
 			$norm   = self::normalize_profile( $profile );
+			foreach ( $norm['refused'] as $path => $why ) {
+				$refused[] = [ 'file' => 'profile', 'path' => $path, 'why' => $why ];
+			}
 			$values = self::strip_claimed( $norm['values'], 'profile' );
+			self::codes_of( $values );
 			foreach ( self::unclaimed( $norm['unconsumed'], 'profile' ) as $p ) {
 				$unconsumed[] = 'profile: ' . $p;
 			}
@@ -514,6 +597,12 @@ class ZDZ_Identity_Pack {
 				$tiers_now = class_exists( 'ZDZ_Capabilities' ) ? ZDZ_Capabilities::role_tiers() : [];
 				$changes[] = [ 'file' => 'org', 'path' => "roles.$role_slug.tier", 'from' => (string) ( $tiers_now[ $role_slug ] ?? '(none)' ), 'to' => $def['tier'] ];
 			}
+			foreach ( (array) ( $def['data_permissions'] ?? [] ) as $key => $val ) {
+				$now = ZDZ_Data_Permissions::role_defaults( $role_slug );
+				if ( $val !== $now[ $key ] ) {
+					$changes[] = [ 'file' => 'org', 'path' => "roles.$role_slug.data_permissions.$key", 'from' => $now[ $key ], 'to' => 'zdz_general' === $role_slug ? 'SKIPPED: the shared device is never given more' : $val ];
+				}
+			}
 			if ( array_key_exists( 'default_apps', $def ) ) {
 				$before = ZDZ_User_Roles::get_default_apps_for_role( $role_slug );
 				$changes[] = [
@@ -535,6 +624,8 @@ class ZDZ_Identity_Pack {
 				$unconsumed[] = 'org: ' . $p;
 			}
 		}
+		// A role's apps, its rung, and the groups are always written; what is so already is no change to look at.
+		$changes = array_values( array_filter( $changes, static fn( $c ) => 'org' !== $c['file'] || $c['from'] !== $c['to'] ) );
 
 		foreach ( self::consumers_for( $pack['dir'], (array) ( $pack['stems'] ?? [] ) ) as $id => $cf ) {
 			try {
@@ -638,6 +729,18 @@ class ZDZ_Identity_Pack {
 			if ( ! empty( $def['tier'] ) && in_array( (string) $def['tier'], [ 'viewer', 'staff', 'admin' ], true ) ) {
 				$row['tier'] = (string) $def['tier'];
 			}
+			// What the role may see and do with the business's data (ZDZ_Data_Permissions). A key or an answer it does
+			// not know is left out.
+			$allow = [];
+			foreach ( is_array( $def['data_permissions'] ?? null ) ? $def['data_permissions'] : [] as $key => $val ) {
+				$val = is_bool( $val ) ? ( $val ? 'allow' : 'deny' ) : (string) $val;
+				if ( class_exists( 'ZDZ_Data_Permissions' ) && in_array( $key, ZDZ_Data_Permissions::ALL_KEYS, true ) && in_array( $val, [ 'allow', 'deny' ], true ) ) {
+					$allow[ $key ] = $val;
+				}
+			}
+			if ( $allow ) {
+				$row['data_permissions'] = $allow;
+			}
 			if ( $row ) {
 				$out[ $slug ] = $row;
 			}
@@ -645,7 +748,7 @@ class ZDZ_Identity_Pack {
 		return $out;
 	}
 
-	/** The org file's keys nothing reads: anything but roles (slug, label, default_apps, tier), app_groups and what consumers claim. */
+	/** The org file's keys nothing reads: anything but roles (slug, label, default_apps, tier, data_permissions), app_groups and what consumers claim. */
 	private static function org_unconsumed( array $org ) {
 		$out = [];
 		foreach ( (array) ( $org['roles'] ?? [] ) as $key => $def ) {
@@ -654,7 +757,7 @@ class ZDZ_Identity_Pack {
 			}
 			$slug = is_string( $key ) ? $key : (string) ( $def['slug'] ?? $key );
 			foreach ( $def as $k => $v ) {
-				if ( ! in_array( (string) $k, [ 'slug', 'label', 'default_apps', 'tier' ], true ) && '' !== $v && null !== $v && [] !== $v ) {
+				if ( ! in_array( (string) $k, [ 'slug', 'label', 'default_apps', 'tier', 'data_permissions' ], true ) && '' !== $v && null !== $v && [] !== $v ) {
 					$out[] = "roles.$slug.$k";
 				}
 			}
@@ -702,6 +805,7 @@ class ZDZ_Identity_Pack {
 			return self::run_apply( $slug, $confirm );
 		} finally {
 			self::$in_use = null;
+			self::codes_of( null );
 		}
 	}
 
@@ -730,16 +834,17 @@ class ZDZ_Identity_Pack {
 		// parts write, and the part each consumer this pack feeds is about to write.
 		$touch = [];
 		if ( is_array( $profile ) ) {
-			$touch[] = ZDZ_Business_Profile::OPTION;
+			array_push( $touch, ZDZ_Business_Profile::OPTION, 'timezone_string', 'gmt_offset' );
 		}
 		if ( $roles ) {
-			array_push( $touch, 'zdz_role_tiers', 'zdz_role_labels', 'zdz_role_default_apps' );
+			array_push( $touch, 'zdz_role_tiers', 'zdz_role_labels', 'zdz_role_default_apps', 'zdz_role_data_permissions' );
 		}
 		if ( $groups ) {
 			$touch[] = 'zdz_app_groups';
 		}
 		$consumers = self::consumers_for( $pack['dir'], (array) ( $pack['stems'] ?? [] ) );
 		$kept      = [];
+		self::codes_of( is_array( $profile ) ? self::strip_claimed( self::normalize_profile( $profile )['values'], 'profile' ) : null );
 		foreach ( $consumers as $id => $cf ) {
 			$kept[ $id ] = call_user_func( $cf[0]['snapshot'], $cf[1], $slug );
 		}
@@ -748,7 +853,6 @@ class ZDZ_Identity_Pack {
 			'taken_at'   => gmdate( 'c' ),
 			'pack'       => $slug,
 			'options'    => self::record_options( $touch ),
-			'role_names' => $roles && function_exists( 'wp_roles' ) ? wp_roles()->role_names : [],
 			'consumers'  => $kept,
 		], false );
 
@@ -760,12 +864,19 @@ class ZDZ_Identity_Pack {
 			ZDZ_Business_Profile::set( $values, 'pack:' . $slug );
 			ZDZ_Business_Profile::set( [ '_meta' => [ 'pack' => $slug, 'pack_label' => $pack['label'] ] ], 'pack:' . $slug );
 			$applied++;
+			foreach ( $norm['refused'] as $path => $why ) {
+				$msgs[] = sprintf( 'profile: %s refused. %s', $path, $why );
+			}
 			$n      = count( self::flatten( $values ) );
 			$msgs[] = sprintf( 'profile applied (%s schema, %d value%s).', $norm['schema'], $n, 1 === $n ? '' : 's' );
+			$zone   = (string) ( $values['locale']['timezone'] ?? '' );
+			if ( '' !== $zone && ZDZ_Business_Profile::share_timezone( $zone ) ) {
+				$msgs[] = sprintf( 'WordPress goes by %s now too (Settings → General).', $zone );
+			}
 			$left   = self::unclaimed( $norm['unconsumed'], 'profile' );
 			if ( $left ) {
 				$msgs[] = sprintf(
-					'%d profile key(s) carried but not used by this version: %s',
+					1 === count( $left ) ? '%d profile key carried but not used by this version: %s' : '%d profile keys carried but not used by this version: %s',
 					count( $left ),
 					implode( ', ', array_slice( $left, 0, 12 ) ) . ( count( $left ) > 12 ? ' …' : '' )
 				);
@@ -776,6 +887,7 @@ class ZDZ_Identity_Pack {
 			$labels = [];
 			$grants = [];
 			$tiers  = [];
+			$allow  = [];
 			foreach ( $roles as $role_slug => $def ) {
 				// Role SLUGS belong to the platform. A pack may relabel a role and
 				// set its default apps; it may not invent or rename slugs, because
@@ -793,21 +905,29 @@ class ZDZ_Identity_Pack {
 				if ( isset( $def['tier'] ) ) {
 					$tiers[ $role_slug ] = $def['tier'];
 				}
+				if ( isset( $def['data_permissions'] ) && 'zdz_general' !== $role_slug ) {
+					$allow[ $role_slug ] = $def['data_permissions'];
+				}
+			}
+			if ( $allow ) {
+				update_option( 'zdz_role_data_permissions', $allow, false );
+				$applied++;
+				$msgs[] = 'Data permissions applied for ' . count( $allow ) . ( 1 === count( $allow ) ? ' role.' : ' roles.' );
 			}
 			if ( $tiers ) {
 				update_option( 'zdz_role_tiers', $tiers, false );
 				$applied++;
-				$msgs[] = count( $tiers ) . ' role tier(s) applied.';
+				$msgs[] = count( $tiers ) . ( 1 === count( $tiers ) ? ' role tier applied.' : ' role tiers applied.' );
 			}
 			if ( $labels ) {
 				update_option( 'zdz_role_labels', $labels, false );
 				$applied++;
-				$msgs[] = count( $labels ) . ' role label(s) applied.';
+				$msgs[] = count( $labels ) . ( 1 === count( $labels ) ? ' role label applied.' : ' role labels applied.' );
 			}
 			if ( $grants ) {
 				update_option( 'zdz_role_default_apps', $grants, false );
 				$applied++;
-				$msgs[] = count( $grants ) . ' role app-grant set(s) applied.';
+				$msgs[] = count( $grants ) . ( 1 === count( $grants ) ? ' role app-grant set applied.' : ' role app-grant sets applied.' );
 			}
 		}
 
@@ -869,12 +989,11 @@ class ZDZ_Identity_Pack {
 			return [ 'ok' => false, 'messages' => [ 'No snapshot to revert to.' ] ];
 		}
 		$by   = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-		$msgs = [ 'Reverted to the snapshot taken at ' . ( $snap['taken_at'] ?? 'unknown' ) . '.' ];
 
 		if ( isset( $snap['options'] ) && is_array( $snap['options'] ) ) {
 			self::restore_options( $snap['options'] );
 		} else {
-			// A snapshot taken before options were recorded one by one.
+			// A snapshot taken on a site that had 1.x: the profile, and the four options a pack wrote then.
 			update_option( ZDZ_Business_Profile::OPTION, $snap['profile'] ?? [], false );
 			delete_option( 'zdz_role_labels' );
 			delete_option( 'zdz_role_default_apps' );
@@ -885,6 +1004,9 @@ class ZDZ_Identity_Pack {
 		// request caches still hold what was just replaced. Without this, every read
 		// for the rest of the request reports the revert as having done nothing.
 		self::flush_readers();
+		// Said after the options are back: the pack may have brought another time zone.
+		$when = (int) strtotime( (string) ( $snap['taken_at'] ?? '' ) );
+		$msgs = [ sprintf( 'Everything is as it was before the pack was applied%s.', $when && function_exists( 'wp_date' ) ? ' on ' . wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $when ) : '' ) ];
 
 		$consumers = self::consumers();
 		foreach ( (array) ( $snap['consumers'] ?? [] ) as $id => $kept ) {
@@ -894,7 +1016,7 @@ class ZDZ_Identity_Pack {
 			}
 			try {
 				foreach ( (array) call_user_func( $consumers[ $id ]['restore'], $kept ) as $m ) {
-					$msgs[] = $consumers[ $id ]['label'] . ': ' . (string) $m;
+					$msgs[] = self::said_by( (string) $consumers[ $id ]['label'], (string) $m );
 				}
 			} catch ( \Throwable $e ) {
 				$msgs[] = $consumers[ $id ]['label'] . ' not put back: ' . $e->getMessage();
@@ -909,6 +1031,11 @@ class ZDZ_Identity_Pack {
 		update_option( self::LOG_OPTION, array_slice( $log, -25 ), false );
 
 		return [ 'ok' => true, 'messages' => $msgs ];
+	}
+
+	/** A part's message under the part's name, once: many of them begin with it already. Pure. */
+	public static function said_by( string $label, string $message ): string {
+		return 0 === stripos( $message, $label . ':' ) ? $message : $label . ': ' . $message;
 	}
 
 	/** Which pack is currently applied, if any. */
@@ -1032,7 +1159,8 @@ class ZDZ_Identity_Pack {
 	public static function restore_options( array $recorded ) {
 		foreach ( $recorded as $name => $was ) {
 			if ( ! empty( $was['exists'] ) ) {
-				update_option( (string) $name, $was['value'] ?? null, false );
+				// WordPress's own settings go on loading with every page
+				update_option( (string) $name, $was['value'] ?? null, in_array( $name, [ 'timezone_string', 'gmt_offset' ], true ) ? null : false );
 			} else {
 				delete_option( (string) $name );
 			}
@@ -1074,6 +1202,9 @@ class ZDZ_Identity_Pack {
 		}
 		if ( class_exists( 'ZDZ_Sealed' ) && method_exists( 'ZDZ_Sealed', 'flush_lists' ) ) {
 			ZDZ_Sealed::flush_lists();
+		}
+		if ( class_exists( 'ZDZ_Data_Permissions' ) ) {
+			ZDZ_Data_Permissions::flush_cache();
 		}
 	}
 
@@ -1227,6 +1358,9 @@ class ZDZ_Identity_Pack {
 		if ( is_bool( $v ) ) {
 			return $v ? 'yes' : 'no';
 		}
+		if ( [] === $v ) {
+			return '(none)';
+		}
 		if ( is_array( $v ) ) {
 			return function_exists( 'wp_json_encode' ) ? (string) wp_json_encode( $v ) : (string) json_encode( $v );
 		}
@@ -1332,7 +1466,11 @@ class ZDZ_Identity_Pack {
 				$plan['refused'][] = [ 'path' => "$path.$role", 'why' => 'Write each category with its list of channels.' ];
 			}
 		}
-		if ( $clean ) {
+		if ( ! is_array( $raw ) ) {
+			$plan['refused'][] = [ 'path' => $path, 'why' => 'Write each role with its categories.' ];
+		}
+		// Roles named with empty lists alone are a choice too: those roles hear nothing extra, not even of work given to them.
+		if ( $clean || ! $plan['refused'] ) {
 			self::plan_option( $plan, $path, ZDZ_Alert_Router::OPT_ROLE_CATEGORY_GRANTS, $clean );
 			// A category no registered notice uses opens nothing: said here, so a typo does not grant nothing silently.
 			// Kept, not refused: an app installed later may bring notices of that category.
@@ -1452,7 +1590,7 @@ class ZDZ_Identity_Pack {
 		$path = 'ai_spend.monthly_usd';
 		$raw  = $data[ $path ];
 		if ( ! self::ai_loaded() ) {
-			$plan['refused'][] = [ 'path' => $path, 'why' => 'The Ai router is not loaded here.' ];
+			$plan['refused'][] = [ 'path' => $path, 'why' => __( 'The site\'s Ai is not loaded here.', 'zorderz' ) ];
 			return $plan;
 		}
 		self::refuse_extra( $plan, $path, $raw, [ 'app', 'all', 'ceiling' ] );
@@ -1516,7 +1654,7 @@ class ZDZ_Identity_Pack {
 	public static function plan_ai_connection( array $data ) {
 		$plan = self::plan();
 		if ( ! self::ai_loaded() ) {
-			$plan['refused'][] = [ 'path' => 'ai', 'why' => 'The Ai router is not loaded here.' ];
+			$plan['refused'][] = [ 'path' => 'ai', 'why' => __( 'The site\'s Ai is not loaded here.', 'zorderz' ) ];
 			return $plan;
 		}
 		$prefix = class_exists( 'ZDZ_Model_Registry' ) ? ZDZ_Model_Registry::OPT_PREFIX : 'zdz_model_slot_';
@@ -1854,6 +1992,32 @@ class ZDZ_Identity_Pack {
 	}
 
 	/**
+	 * knowledge.yml access_code_words → words after which a number is an access code, beyond the ones ZDZ_Sealed and
+	 * ZDZ_Access_Words know (option zdz_sealed_code_words). Each is 2 to 40 letters, digits, spaces, or hyphens.
+	 */
+	public static function plan_access_code_words( array $data ) {
+		$plan = self::plan();
+		$path = 'access_code_words';
+		if ( ! class_exists( 'ZDZ_Access_Words' ) ) {
+			$plan['refused'][] = [ 'path' => $path, 'why' => 'The reader of access codes is not loaded here.' ];
+			return $plan;
+		}
+		$ok = [];
+		foreach ( self::as_list( $data[ $path ] ) as $w ) {
+			$c = ZDZ_Access_Words::clean( [ $w ] );
+			if ( $c ) {
+				$ok[] = $c[0];
+			} else {
+				$plan['refused'][] = [ 'path' => $path, 'why' => sprintf( '"%s" is not a word for an access code (2 to 40 letters, digits, spaces, or hyphens).', is_scalar( $w ) ? (string) $w : gettype( $w ) ) ];
+			}
+		}
+		if ( $ok ) {
+			self::plan_option( $plan, $path, ZDZ_Access_Words::OPT, ZDZ_Access_Words::clean( $ok ) );
+		}
+		return $plan;
+	}
+
+	/**
 	 * knowledge.yml addresses.street_end_words → the words a region's street names END with ("Close", "Crescent",
 	 * "Mews"), beyond the common ones each address reader knows (option zdz_street_end_words, read by
 	 * ZDZ_Sealed::street_end_words(); the chat's records reader takes these out of invoice lines with the address).
@@ -1889,6 +2053,9 @@ class ZDZ_Identity_Pack {
 	 * org.yml work_hours.default { days, start, end } → the business's usual hours (option zdz_work_hours_default,
 	 * read by ZDZ_For_You::default_hours()). Days are weekday names or ISO numbers 1 (Monday) to 7; times 24-hour
 	 * HH:MM; an end at or before the start runs past midnight. Checked by ZDZ_For_You::sanitize_hours().
+	 *
+	 * With week: { saturday: [["09:00", "13:00"]], monday: [["09:00", "14:00"], ["17:00", "20:00"]], sunday: [] } a day has its own
+	 * stretches, at most two (ZDZ_Work_Week); the other days are as days, start and end say, or days off when those are left out.
 	 */
 	public static function plan_work_hours( array $data ) {
 		$plan = self::plan();
@@ -1898,7 +2065,7 @@ class ZDZ_Identity_Pack {
 			$plan['refused'][] = [ 'path' => $path, 'why' => 'Usual hours are not loaded here.' ];
 			return $plan;
 		}
-		self::refuse_extra( $plan, $path, $raw, [ 'days', 'start', 'end' ] );
+		self::refuse_extra( $plan, $path, $raw, [ 'days', 'start', 'end', 'week' ] );
 		$names = [ 'monday' => 1, 'tuesday' => 2, 'wednesday' => 3, 'thursday' => 4, 'friday' => 5, 'saturday' => 6, 'sunday' => 7 ];
 		$days  = [];
 		$bad   = false;
@@ -1909,6 +2076,21 @@ class ZDZ_Identity_Pack {
 			} else {
 				$bad = true;
 			}
+		}
+		if ( is_array( $raw ) && isset( $raw['week'] ) ) {
+			$plain = isset( $raw['days'] ) || isset( $raw['start'] ) || isset( $raw['end'] );
+			$base  = ! $plain ? [] : ( $bad || ! $days ? null : ZDZ_For_You::sanitize_hours( [ 'days' => $days, 'start' => $raw['start'] ?? '', 'end' => $raw['end'] ?? '' ] ) );
+			$named = [];
+			foreach ( is_array( $raw['week'] ) ? $raw['week'] : [ 'x' => 0 ] as $d => $list ) {
+				$named[ $names[ strtolower( trim( (string) $d ) ) ] ?? $d ] = $list;
+			}
+			$week = null === $base ? null : ZDZ_Work_Week::clean( $named + ( $base ? ZDZ_Work_Week::of_plain( $base ) : [] ) );
+			if ( null === $week ) {
+				$plan['refused'][] = [ 'path' => "$path.week", 'why' => 'Weekdays, each with at most two stretches ["HH:MM", "HH:MM"], the second after the first one ends; an empty list is a day off.' ];
+				return $plan;
+			}
+			self::plan_option( $plan, $path, 'zdz_work_hours_default', ZDZ_Work_Week::envelope( $week ) + [ 'week' => $week ] );
+			return $plan;
 		}
 		$clean = $bad || ! $days ? null : ZDZ_For_You::sanitize_hours( [ 'days' => $days, 'start' => is_array( $raw ) ? ( $raw['start'] ?? '' ) : '', 'end' => is_array( $raw ) ? ( $raw['end'] ?? '' ) : '' ] );
 		if ( null === $clean ) {
@@ -1975,6 +2157,9 @@ class ZDZ_Identity_Pack {
 	 *                (zdz_private_plain_words)
 	 *   model_words  product or model words a number after which is a model, not an access code
 	 *                (zdz_sealed_model_words)
+	 *   size_numbers the numbers the trade writes a size with, a width and a height as one ("shelf 1218"): rows of
+	 *                { digits: a pattern for the whole number, after: a word it stands right after, pair: a pattern for
+	 *                the second of two } (zdz_sealed_size_numbers)
 	 *   visit_words  the words the business's visits go by after a customer's name ("the Example survey",
 	 *                "the Example walkthrough"), so the name before them is coded; one word each
 	 *                (zdz_private_job_words)
@@ -2041,6 +2226,26 @@ class ZDZ_Identity_Pack {
 				}
 			}
 		}
+		if ( isset( $data['vocabulary.size_numbers'] ) ) {
+			$p = 'vocabulary.size_numbers';
+			if ( ! class_exists( 'ZDZ_Sealed' ) || ! method_exists( 'ZDZ_Sealed', 'clean_size_numbers' ) ) {
+				$plan['refused'][] = [ 'path' => $p, 'why' => 'The access-code reader is not loaded here.' ];
+			} else {
+				$ok = [];
+				foreach ( is_array( $data[ $p ] ) ? array_values( $data[ $p ] ) : [ $data[ $p ] ] as $row ) {
+					$c = ZDZ_Sealed::clean_size_numbers( [ $row ] );
+					if ( $c ) {
+						$ok[] = $c[0];
+					} else {
+						$plan['refused'][] = [ 'path' => $p, 'why' => 'A row says digits, a pattern for the whole number (for example [34]0[45]0), and may say after, one word, and pair, a pattern. Patterns: at most 120 characters, without "/".' ];
+					}
+				}
+				if ( $ok ) {
+					self::plan_option( $plan, $p, ZDZ_Sealed::SIZE_NUMBERS_OPT, array_slice( $ok, 0, ZDZ_Sealed::SIZE_NUMBERS_MAX ) );
+					$plan['notes'][] = 'a number vocabulary.size_numbers names is read as a size, so it is not hidden as an access code where it stands beside a building word.';
+				}
+			}
+		}
 		return $plan;
 	}
 
@@ -2064,6 +2269,7 @@ class ZDZ_Identity_Pack {
 		'brand.taglines.product_tagline'   => 'identity.tagline',
 		'domains.app'                      => 'web.app_domain',
 		'domains.marketing'                => 'web.marketing_domain',
+		'domains.public_pages'             => 'web.public_pages',
 		'brand.assets.cdn_host'            => 'web.asset_cdn_host',
 		'contact.address.street'           => 'contact.address.street',
 		'contact.address.locality'         => 'contact.address.locality',
@@ -2085,6 +2291,7 @@ class ZDZ_Identity_Pack {
 		'locale.time_format'               => 'locale.time_format',
 		'locale.number_format'             => 'locale.number_format',
 		'notices.usage_records'            => 'notices.usage_records',
+		'documents.payment_methods'        => 'documents.payment_methods',
 	];
 
 	/**
@@ -2103,26 +2310,61 @@ class ZDZ_Identity_Pack {
 	/**
 	 * Translate a pack's profile file into the Business Profile's own shape.
 	 *
-	 * WHY A TRANSLATOR EXISTS AT ALL
-	 * The pack format is the documented long-term schema: phones are an ordered
-	 * list with one canonical entry, senders are a list keyed by purpose that can
-	 * inherit from each other, registrations repeat, review destinations are typed.
-	 * The v1 Business Profile is deliberately flatter than that, because it only
-	 * stores what this build actually reads. Writing the packs in the flat shape
-	 * would mean re-authoring every pack when the richer consumers land; carrying
-	 * the richer shape and translating means the pack outlives this version.
+	 * A pack may say more than the profile keeps: phones are an ordered list with one
+	 * canonical entry, senders inherit from each other, registrations repeat, review
+	 * destinations are typed. The profile stores what the apps read. So the pack's fuller
+	 * shape is translated here, and what has no place yet is reported.
 	 *
-	 * A pack written directly in the profile's own shape is also accepted — that
-	 * is the easy path for someone hand-writing one — and is detected, not guessed.
+	 * A pack written in the profile's own shape is accepted too, and is detected.
 	 *
-	 * @return array{values:array,unconsumed:array<string>,schema:string}
+	 * Each value then goes through the check of the Business Profile's own form; what fails it is not in values.
+	 *
+	 * @return array{values:array,unconsumed:array<string>,schema:string,refused:array<string,string>} refused: path => why
 	 */
 	public static function normalize_profile( array $p ) {
-		// A pack in the flat/native shape passes through untouched.
-		if ( ! self::looks_canonical( $p ) ) {
-			unset( $p['pack'], $p['_meta'] );
-			return [ 'values' => $p, 'unconsumed' => [], 'schema' => 'profile' ];
+		$norm            = self::looks_canonical( $p ) ? self::normalize_canonical( $p ) : self::normalize_flat( $p );
+		$norm['refused'] = [];
+		foreach ( self::flatten( $norm['values'] ) as $path => $v ) {
+			$why = ZDZ_Business_Profile::refusal( $path, $v );
+			if ( '' !== $why ) {
+				$norm['refused'][ $path ] = $why;
+				$norm['values']           = self::unset_path( $norm['values'], explode( '.', $path ) );
+			} elseif ( 'locale.timezone' === $path && '' !== trim( (string) $v ) ) {
+				self::plant( $norm['values'], $path, ZDZ_Business_Profile::known_timezone( $v ) );
+			} elseif ( 'web.public_pages' === $path ) {
+				self::plant( $norm['values'], $path, in_array( strtolower( trim( (string) $v ) ), [ '1', 'yes', 'true', 'on' ], true ) ? 'yes' : '' ); // as the page writes it
+			}
 		}
+		return $norm;
+	}
+
+	/** Paths of the profile that are read and have no default of their own. */
+	const PROFILE_MORE = [ 'notices.usage_records', 'email.primary_domain', 'security.share_link_ttl_days', 'currency', 'currency_sign' ];
+
+	/** The profile's own shape: its paths as they are, the canonical schema's names for them as well, anything else reported. */
+	private static function normalize_flat( array $p ) {
+		unset( $p['pack'], $p['_meta'] );
+		$known = self::flatten( ZDZ_Business_Profile::defaults() ) + array_fill_keys( self::PROFILE_MORE, '' );
+		$out   = [];
+		$left  = [];
+		foreach ( self::flatten( $p ) as $path => $v ) {
+			$path = (string) $path;
+			if ( array_key_exists( $path, $known ) ) {
+				self::plant( $out, $path, $v );
+			} elseif ( isset( self::PROFILE_MAP[ $path ] ) || 'identity.display_name' === $path ) {
+				$to = self::PROFILE_MAP[ $path ] ?? 'identity.trading_name';
+				if ( null === self::dig( $p, $to ) ) { // the profile's own name for it wins
+					self::plant( $out, $to, $v );
+				}
+			} elseif ( '' !== $v && null !== $v && [] !== $v ) {
+				$left[] = $path;
+			}
+		}
+		return [ 'values' => $out, 'unconsumed' => $left, 'schema' => 'profile' ];
+	}
+
+	/** The canonical schema, translated. */
+	private static function normalize_canonical( array $p ) {
 
 		$out  = [];
 		$seen = [];
@@ -2197,8 +2439,7 @@ class ZDZ_Identity_Pack {
 			$seen['email.primary_domain']        = true;
 		}
 
-		// Senders, resolving `inherits` one level. A sender that inherits and
-		// overrides nothing is exactly the duplicated-literal problem this replaces.
+		// Senders, resolving `inherits` one level. A sender that inherits and overrides nothing adds nothing.
 		$senders = self::dig( $p, 'messaging.senders' );
 		if ( is_array( $senders ) && $senders ) {
 			$by_purpose = [];
@@ -2276,11 +2517,9 @@ class ZDZ_Identity_Pack {
 		/*
 		 * Logo artwork, in two shapes × two modes.
 		 *
-		 * Two spellings are accepted. The explicit one — brand.logo.wide.light and
-		 * friends — is what a pack should use. The older flat names are mapped for
-		 * packs authored before the shapes existed: a "primary logo" is the wide
-		 * lockup and an "icon" is the square mark, which is what those words meant
-		 * in practice.
+		 * Two spellings are accepted: the explicit one, brand.logo.wide.light and friends,
+		 * and the names under brand.assets, where a "primary logo" is the wide lockup and
+		 * an "icon" is the square mark.
 		 *
 		 * A value like "@media:icon-512" is a promise, not a URL — it names an
 		 * attachment a human still has to upload. Applying it verbatim would
@@ -2302,7 +2541,7 @@ class ZDZ_Identity_Pack {
 			'brand.assets.favicon'       => 'brand.logo.favicon',
 		];
 		foreach ( $logo_sources as $from => $to ) {
-			// An explicit shape already written wins over a legacy alias.
+			// The explicit spelling wins.
 			if ( null !== self::dig( $out, $to ) && '' !== self::dig( $out, $to ) ) {
 				continue;
 			}
@@ -2411,15 +2650,16 @@ class ZDZ_Identity_Pack {
 
 	/**
 	 * Parse the subset of YAML an Identity Pack uses: nested maps by indentation,
-	 * lists, scalars, quoted strings, comments, booleans and null.
+	 * lists, inline lists and maps on one line, scalars, quoted strings, comments,
+	 * booleans and null.
 	 *
-	 * Deliberately not a full YAML implementation — no anchors, tags, multi-line
-	 * scalars or flow mappings. A pack that needs those should ship JSON instead,
-	 * which the loader prefers anyway. Keeping this small avoids adding a
-	 * dependency to a WordPress theme for the sake of a config file.
+	 * Deliberately not a full YAML implementation: no anchors, tags or multi-line
+	 * scalars. A pack that needs those should ship JSON instead, which the loader
+	 * prefers anyway. Keeping this small avoids adding a dependency to a WordPress
+	 * theme for the sake of a config file.
 	 */
 	public static function parse_yaml( $raw ) {
-		$lines = preg_split( '/\r\n|\r|\n/', (string) $raw );
+		$lines = self::yaml_lines( (string) $raw );
 		$root  = [];
 		// Stack of [ indent, &container ]
 		$stack = [ [ -1, &$root ] ];
@@ -2453,7 +2693,11 @@ class ZDZ_Identity_Pack {
 					// regex would otherwise split on the first colon and produce a
 					// key of `{ key`.
 					$parent[] = self::scalar( $val );
-				} elseif ( preg_match( '/^([^:]+):\s*(.*)$/', $val, $m ) ) {
+				} elseif ( preg_match( '/^(?:"[^"]*"|\'[^\']*\')\s*(?:#.*)?$/', $val ) || preg_match( '~^[a-z][a-z0-9+.\-]*://~i', $val ) ) {
+					// Text, whatever colons it holds: an item quoted from end to end (`- "Warranty: two years"`), or
+					// a web address. The branch below would read what stands before the colon as a key.
+					$parent[] = self::scalar( $val );
+				} elseif ( preg_match( '/^("[^"]*"|\'[^\']*\'|[^:]+):\s*(.*)$/', $val, $m ) ) {
 					// inline map inside a list item
 					$item = [];
 					$key  = self::clean_key( $m[1] );
@@ -2485,6 +2729,33 @@ class ZDZ_Identity_Pack {
 		return $root;
 	}
 
+	/**
+	 * The lines of a file, by their place in it. An inline list or map that goes on over the next lines is one line; one
+	 * that never closes is left as it stands.
+	 *
+	 * @return array<int,string>
+	 */
+	private static function yaml_lines( string $raw ): array {
+		$in  = preg_split( '/\r\n|\r|\n/', $raw );
+		$out = [];
+		for ( $i = 0, $n = count( $in ); $i < $n; $i++ ) {
+			$out[ $i ] = $in[ $i ];
+			if ( ! preg_match( '/^\s*(?:- +)?(?:(?:"[^"]*"|\'[^\']*\'|[^:#\[{"\']+):\s+)?([\[{].*)$/', $in[ $i ], $m ) || null !== self::flow_items( $m[1] ) ) {
+				continue;
+			}
+			$whole = $m[1];
+			for ( $j = $i + 1; $j < $n && $j <= $i + 200; $j++ ) {
+				$whole .= preg_match( '/^\s*#/', $in[ $j ] ) ? '' : ' ' . trim( $in[ $j ] );
+				if ( null !== self::flow_items( $whole ) ) {
+					$out[ $i ] = substr( $in[ $i ], 0, -strlen( $m[1] ) ) . $whole;
+					$i         = $j;
+					break;
+				}
+			}
+		}
+		return $out;
+	}
+
 	/** A value that is only a comment ("key:   # note") is no value: the key opens a block below it. */
 	private static function drop_comment( $val ) {
 		return str_starts_with( $val, '#' ) ? '' : $val;
@@ -2498,6 +2769,38 @@ class ZDZ_Identity_Pack {
 		return $k;
 	}
 
+	/**
+	 * The texts of an inline list's or map's items, or null when the value is not one ("{name}, hello"). Split at its own
+	 * commas only: never at one inside quotes ("1 Example Way, Unit #5") or in an inner list or map ({ after: [a, b] }).
+	 * A quote opens only where a value starts, so "it's" is a word. After the closing bracket only a comment may follow.
+	 */
+	private static function flow_items( string $v ): ?array {
+		$items = [];
+		$item  = '';
+		$depth = 0;
+		$quote = '';
+		foreach ( str_split( $v ) as $i => $c ) {
+			if ( '' !== $quote ) {
+				$quote = $c === $quote ? '' : $quote;
+			} elseif ( ( '"' === $c || "'" === $c ) && preg_match( '/(?:^|[:,\[{])\s*$/', $item ) ) {
+				$quote = $c;
+			} elseif ( '[' === $c || '{' === $c ) {
+				if ( 1 === ++$depth ) {
+					continue;
+				}
+			} elseif ( ( ']' === $c || '}' === $c ) && 0 === --$depth ) {
+				$items[] = trim( $item );
+				return ! preg_match( '/^\s*(?:#.*)?$/', substr( $v, $i + 1 ) ) ? null : ( [ '' ] === $items ? [] : $items );
+			} elseif ( ',' === $c && 1 === $depth ) {
+				$items[] = trim( $item );
+				$item    = '';
+				continue;
+			}
+			$item .= $c;
+		}
+		return null;
+	}
+
 	private static function scalar( $v ) {
 		$v = trim( (string) $v );
 		if ( '' === $v ) {
@@ -2508,37 +2811,26 @@ class ZDZ_Identity_Pack {
 		 * A quoted scalar ends at its closing quote. Everything after that is a
 		 * trailing comment and must be discarded.
 		 *
-		 * Getting this wrong is quiet and nasty: the old version only stripped
-		 * comments from UNQUOTED values, so `name: "Acme"   # note` came back as
-		 * the whole line, quotes and comment included, and the business ended up
-		 * literally named `"Acme"   # note`. Nothing errors; it just looks wrong
-		 * everywhere at once.
+		 * `name: "Acme"   # note` is Acme.
 		 */
 		$q = $v[0];
 		if ( '"' === $q || "'" === $q ) {
+			// Inside single quotes '' is an apostrophe; inside double quotes \" is a quotation mark. No other escape is read.
+			if ( "'" === $q ? preg_match( "/^'((?:[^']|'')*)'(?:\s|$)/", $v, $m ) : preg_match( '/^"((?:[^"\\\\]|\\\\.)*)"(?:\s|$)/', $v, $m ) ) {
+				return "'" === $q ? str_replace( "''", "'", $m[1] ) : str_replace( '\\"', '"', $m[1] );
+			}
 			$end = strpos( $v, $q, 1 );
 			return false === $end ? substr( $v, 1 ) : substr( $v, 1, $end - 1 );
 		}
 
-		// Unquoted: ' #' begins a comment.
-		if ( str_contains( $v, ' #' ) ) {
-			$v = trim( substr( $v, 0, strpos( $v, ' #' ) ) );
+		// An inline list, [a, b, c], or map, { key: value, key: value }.
+		$items = '[' === $q || '{' === $q ? self::flow_items( $v ) : null;
+		if ( null !== $items && '[' === $q ) {
+			return array_map( [ __CLASS__, 'scalar' ], $items );
 		}
-
-		// Inline flow list: [a, b, c]
-		if ( str_starts_with( $v, '[' ) && str_ends_with( $v, ']' ) ) {
-			$inner = trim( substr( $v, 1, -1 ) );
-			return '' === $inner ? [] : array_map( [ __CLASS__, 'scalar' ], array_map( 'trim', explode( ',', $inner ) ) );
-		}
-
-		// Inline flow map: { key: value, key: value }
-		if ( str_starts_with( $v, '{' ) && str_ends_with( $v, '}' ) ) {
-			$inner = trim( substr( $v, 1, -1 ) );
-			if ( '' === $inner ) {
-				return [];
-			}
+		if ( null !== $items ) {
 			$map = [];
-			foreach ( array_map( 'trim', explode( ',', $inner ) ) as $pair ) {
+			foreach ( $items as $pair ) {
 				if ( '' === $pair ) {
 					continue;
 				}
@@ -2551,11 +2843,17 @@ class ZDZ_Identity_Pack {
 			return $map;
 		}
 
+		// Unquoted: ' #' begins a comment.
+		if ( str_contains( $v, ' #' ) ) {
+			$v = trim( substr( $v, 0, strpos( $v, ' #' ) ) );
+		}
+
 		$lower = strtolower( $v );
 		if ( in_array( $lower, [ 'true', 'yes' ], true ) )   return true;
 		if ( in_array( $lower, [ 'false', 'no' ], true ) )   return false;
 		if ( in_array( $lower, [ 'null', '~', '' ], true ) ) return '';
-		if ( preg_match( '/^-?\d+$/', $v ) )                 return (int) $v;
+		// 02139 is a postal code or a phone number, not two thousand: a zero in front keeps it text.
+		if ( preg_match( '/^-?(?:0|[1-9]\d{0,17})$/', $v ) ) return (int) $v;
 		if ( preg_match( '/^-?\d*\.\d+$/', $v ) )            return (float) $v;
 		return $v;
 	}

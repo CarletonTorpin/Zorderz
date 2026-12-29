@@ -1,13 +1,14 @@
 /**
  * Zorderz Analytics — what the chat page adds for drafts.
  *
- *   - Edit on a draft card (an email, a direct message, a channel post), for an administrator the style rules are on
+ *   - Edit on a draft card (an email, a direct message, a channel post), for a person the style rules are on
  *     for. The card's words become a text box; Save puts the new words on the card, so Copy, Open in Mail, Open in
- *     Email and Send use them. A direct message the server holds is changed on the server first (what Send sends is
+ *     Email, Send, and Post use them. A message the server holds is changed on the server first (what Send sends is
  *     always the server's copy). The draft as written and as changed go to the style pass, which the page does not
  *     wait for.
  *   - "How you write", under the sentences in the "About you" sheet: the person's style rules by audience, each with
- *     Delete; a box to add one of their own; Clear everything.
+ *     Delete; how many habits are being watched and what makes one a rule; a box to add one of their own; Clear
+ *     everything.
  *   - A link from a Messages reply (<home>/?zana_ask=<id>): the chat opens and sends the request the link stands for.
  *     The words come from the server, only for the person the link was made for, once; the id is taken out of the
  *     address as soon as it is read.
@@ -48,9 +49,9 @@
     return !!(cfg && cfg.style && kindOf(card) !== '' && typeof card.body === 'string' && card.body.trim() !== '');
   }
 
-  /** Is this the id of a direct message the server holds? */
+  /** Is this a message to a teammate or a channel that the server holds? */
   function heldId(card) {
-    return !!(card && card.k === 'dm' && /^[a-f0-9]{32}$/.test(String(card.id || '')));
+    return !!(card && (card.k === 'dm' || card.k === 'post') && /^[a-f0-9]{32}$/.test(String(card.id || '')));
   }
 
   /** The same words, apart from spaces and line ends? */
@@ -69,7 +70,22 @@
     return out;
   }
 
-  var pure = { askId: askId, withoutAsk: withoutAsk, kindOf: kindOf, editable: editable, heldId: heldId, sameWords: sameWords, groupRules: groupRules };
+  /**
+   * What is being watched and what it takes: the server's own words, filled with its own numbers. '' when the server
+   * did not say what it takes.
+   */
+  function watchLine(d, words) {
+    var n = parseInt(d && d.watching, 10) || 0;
+    var times = parseInt(d && d.min_times, 10) || 0;
+    var days = parseInt(d && d.min_days, 10) || 0;
+    if (times < 1 || days < 1) { return ''; }
+    var w = words || {};
+    var earn = String(w.earned || '').replace('%1$d', String(times)).replace('%2$d', String(days));
+    var seen = n > 0 ? String((n === 1 ? w.watchingOne : w.watching) || '').replace('%d', String(n)) : '';
+    return (seen + ' ' + earn).trim();
+  }
+
+  var pure = { askId: askId, withoutAsk: withoutAsk, kindOf: kindOf, editable: editable, heldId: heldId, sameWords: sameWords, groupRules: groupRules, watchLine: watchLine };
   if (typeof module === 'object' && module && module.exports) { module.exports = pure; }
   if (!root || !root.document) { return; }
 
@@ -164,7 +180,7 @@
       save.disabled = true;
       cancel.disabled = true;
       note.textContent = '';
-      // a direct message the server holds: its copy changes first, and its words are what the card then shows
+      // a message the server holds: its copy changes first, and its words are what the card then shows
       var first = heldId(card)
         ? rest('/style/draft', 'POST', { card: card.id, session_id: (root.ZanaChat && root.ZanaChat.sessionId) ? root.ZanaChat.sessionId() : 0, body: after })
         : Promise.resolve({ body: after });
@@ -180,7 +196,7 @@
         close();
         // the style pass: the page does not wait for it, and its trouble is its own
         rest('/style/edit', 'POST', { kind: kind, before: before, after: words }).then(function (r) {
-          if (r && r.recorded === 'recorded') { toast(t('saved', 'Saved your edit. The assistant will write more like this.'), 'success'); }
+          if (r && r.recorded === 'recorded') { toast(t('saved', 'Saved your edit.'), 'success'); }
         }, function () { /* nothing to show */ });
       }, function (e) {
         save.disabled = false;
@@ -200,6 +216,8 @@
     wrap.appendChild(h('p', 'zana-mem-intro', t('howIntro', '')));
     var list = h('div', 'zana-style-list');
     wrap.appendChild(list);
+    var watch = h('p', 'zana-mem-intro zana-style-watching');
+    wrap.appendChild(watch);
     var status = h('p', 'zana-mem-status');
     status.setAttribute('role', 'status');
     wrap.appendChild(status);
@@ -224,12 +242,12 @@
     wrap.appendChild(foot);
     sheetBody.appendChild(wrap);
 
-    var state = { rules: [], audiences: [], edits: 0 };
+    var state = { rules: [], audiences: [], edits: 0, watching: 0, min_times: 0, min_days: 0 };
 
     function draw() {
       list.textContent = '';
       var groups = groupRules(state.rules, state.audiences);
-      if (!groups.length) { list.appendChild(h('p', 'zana-mem-empty', t('howEmpty', 'No rules yet. Edit a draft, or add a rule of your own.'))); }
+      if (!groups.length) { list.appendChild(h('p', 'zana-mem-empty', t('howEmpty', 'No rules yet.'))); }
       groups.forEach(function (g) {
         list.appendChild(h('h4', 'zana-style-group', g.label));
         var ul = h('ul', 'zana-mem-list');
@@ -257,8 +275,10 @@
         });
         list.appendChild(ul);
       });
+      watch.textContent = watchLine(state, { watchingOne: t('watchingOne', 'Watching %d habit.'), watching: t('watching', 'Watching %d habits.'), earned: t('earned', '') });
+      watch.hidden = watch.textContent === '';
       kept.textContent = t('howEdits', 'Edits and corrections kept: %d').replace('%d', String(state.edits || 0));
-      clear.hidden = !state.rules.length && !state.edits;
+      clear.hidden = !state.rules.length && !state.edits && !state.watching;
     }
 
     function load() {
@@ -268,6 +288,9 @@
         state.rules = (d && d.rules) || [];
         state.audiences = (d && d.audiences) || [];
         state.edits = parseInt(d && d.edits, 10) || 0;
+        state.watching = parseInt(d && d.watching, 10) || 0;
+        state.min_times = parseInt(d && d.min_times, 10) || 0;
+        state.min_days = parseInt(d && d.min_days, 10) || 0;
         who.textContent = '';
         state.audiences.forEach(function (a) {
           var o = h('option', null, String(a.label || a.id));
@@ -298,12 +321,13 @@
     words.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); add.click(); } });
 
     clear.addEventListener('click', function () {
-      if (!root.confirm(t('clearAsk', 'Delete every rule and every kept edit? This cannot be undone.'))) { return; }
+      if (!root.confirm(t('clearAsk', 'Delete everything? This cannot be undone.'))) { return; }
       clear.disabled = true;
       rest('/style', 'DELETE').then(function () {
         clear.disabled = false;
         state.rules = [];
         state.edits = 0;
+        state.watching = 0;
         draw();
       }, function (e) { clear.disabled = false; status.textContent = String((e && e.message) || t('notSaved', '')); });
     });

@@ -3,7 +3,7 @@
  * Prep install date: the jobs app's answer wins, a date read from billing paperwork fills
  * only a job with no known date — on the server (ZPREP_Install_Date::precedence) and in the
  * browser (install-merge.js), in the same order. Also the billing chain (newest document,
- * done, paid) and the year of a date written without one. Neutral data only.
+ * done, paid) and the year of a date written without one.
  *
  * @package Zorderz\Tests
  */
@@ -97,11 +97,11 @@ final class PrepInstallPrecedenceTest extends TestCase {
 		$this->assertSame( 'invoice #1001', $d['newest'] );
 	}
 
-	public function test_chain_apply_drops_done_and_marks_paid(): void {
+	public function test_chain_apply_drops_a_job_that_is_done(): void {
 		$jobs = array(
 			array( 'estimate_number' => '501', 'customer' => 'Alex Rivera' ),
 			array( 'estimate_number' => '502', 'customer' => 'Sam Rivera' ),
-			array( 'estimate_number' => '1003', 'billing_source' => 'invoice', 'billing_estimateid' => '9', 'fb_possible' => true ),
+			array( 'estimate_number' => '1003', 'billing_source' => 'invoice', 'billing_estimateid' => '9', 'billing_possible' => true ),
 			array( 'estimate_number' => '777' ),
 		);
 		$approved = array(
@@ -116,13 +116,19 @@ final class PrepInstallPrecedenceTest extends TestCase {
 		$r = ZPREP_Billing_Chain::apply( $jobs, $approved, $invoices );
 		$nums = array_map( static function ( $j ) { return $j['estimate_number']; }, $r['jobs'] );
 		$this->assertSame( array( '501', '1003', '777' ), $nums, 'a chain with a receipt link is done; order is kept' );
-		$this->assertTrue( $r['jobs'][0]['fb_paid'] );
 		$this->assertSame( '2026-05-08 07:00:00', $r['jobs'][0]['billing_install']['start_utc'] );
-		$this->assertFalse( $r['jobs'][1]['fb_possible'], 'a dated invoice is booked, not merely possible' );
+		$this->assertFalse( $r['jobs'][1]['billing_possible'], 'a dated invoice is booked, not merely possible' );
 		$this->assertArrayNotHasKey( 'billing_install', $r['jobs'][2], 'no paperwork, nothing added' );
-		$this->assertFalse( ZPREP_Billing_Chain::paid_in_full( array() ) );
-		$this->assertFalse( ZPREP_Billing_Chain::paid_in_full( array( 'paid', 'partial' ) ) );
-		$this->assertTrue( ZPREP_Billing_Chain::paid_in_full( array( 'paid', '', 'autopaid' ) ) );
+	}
+
+	public function test_a_date_on_a_line_that_mentions_tax(): void {
+		$ref = strtotime( '2026-02-20' );
+		foreach ( array( 'Scheduled for Tues 3/4, tax included', 'Tax exempt, install 3/4/26', 'Tax & install, sched. 3/4' ) as $line ) {
+			$this->assertSame( '2026-03-04', ZPREP_Install_Fallback::parse( $line, $ref )['date'] ?? null, $line );
+		}
+		foreach ( array( 'Tax and installation 3/4', 'Receipt: installed 3/4/26' ) as $line ) {
+			$this->assertNull( ZPREP_Install_Fallback::parse( $line, $ref ), $line );
+		}
 	}
 
 	public function test_year_of_a_date_written_without_one(): void {

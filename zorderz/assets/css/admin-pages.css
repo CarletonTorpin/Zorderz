@@ -1,0 +1,30 @@
+/* All of Zorderz' pages in wp-admin: see class-zdz-admin-pages.php. */
+.wrap input:not([type="checkbox"]):not([type="radio"]),
+.wrap select,
+.wrap textarea { max-width: 100%; box-sizing: border-box; }
+
+/* Several boxes in one row, each with its name before it: <label class="zdz-pair">. */
+.wrap .zdz-pair { display: inline-block; margin: 0 10px 4px 0; }
+
+@media screen and (max-width: 782px) {
+	/* WordPress puts the cells of a settings form under one another on a phone; a table of values inside one stays a table. */
+	.wrap .form-table .widefat th,
+	.wrap .form-table .widefat td { display: table-cell; width: auto; padding: 8px 10px; }
+	/* A box and its name stay together. */
+	.wrap .form-table .zdz-pair { display: block; margin: 0 0 10px; }
+	.wrap .form-table .zdz-pair input[type="text"] { width: 100%; }
+}
+
+/* A table that is wider than its place (assets/js/admin-pages.js adds the class and the names of the columns). */
+.wrap table.widefat.zdz-stack { display: block; max-width: 100%; box-sizing: border-box; }
+.wrap table.widefat.zdz-stack thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+.wrap table.widefat.zdz-stack tbody { display: block; }
+.wrap table.widefat.zdz-stack tr { display: block; padding: 8px 0; border-bottom: 1px solid #dcdcde; }
+.wrap table.widefat.zdz-stack tr:last-child { border-bottom: 0; }
+.wrap table.widefat.zdz-stack tr[hidden],
+.wrap table.widefat.zdz-stack .zdz-stack-empty { display: none; }
+.wrap table.widefat.zdz-stack th,
+.wrap table.widefat.zdz-stack td { display: block; width: auto; max-width: none; min-height: 1.5em; padding: 4px 10px; text-align: left; overflow-wrap: anywhere; }
+/* The name of the column stands before the value, in a column of its own. */
+.wrap table.widefat.zdz-stack [data-column] { padding-left: calc(10px + 34%); }
+.wrap table.widefat.zdz-stack [data-column]::before { content: attr(data-column); float: left; box-sizing: border-box; width: 50%; margin-left: -51.5%; padding-right: 8px; color: #50575e; font-size: 12px; font-weight: 600; line-height: 1.6; overflow-wrap: break-word; }

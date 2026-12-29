@@ -356,7 +356,7 @@ class ZDZ_Bug_Tracker {
 		$timestamp     = $debug_data['timestamp'] ?? '';
 
 		$formatted_date = $timestamp
-			? date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $timestamp ) )
+			? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $timestamp ) ) // the browser's moment, in UTC ("...Z")
 			: get_the_date( '', $post ) . ' ' . get_the_time( '', $post );
 
 		$priority_colors = [
@@ -561,7 +561,7 @@ class ZDZ_Bug_Tracker {
 					</li>
 					<li>
 						<span class="zdz-dl-label"><?php esc_html_e( 'Online', 'zorderz' ); ?></span>
-						<span class="zdz-dl-value"><?php echo ! empty( $debug_data['online'] ) ? '<span style="color:#059669;">&#9679; Yes</span>' : '<span style="color:#dc2626;">&#9679; No</span>'; ?></span>
+						<span class="zdz-dl-value"><?php echo ! empty( $debug_data['online'] ) ? '<span style="color:#047857;">&#9679; Yes</span>' : '<span style="color:#dc2626;">&#9679; No</span>'; ?></span>
 					</li>
 					<li>
 						<span class="zdz-dl-label"><?php esc_html_e( 'User Agent', 'zorderz' ); ?></span>
@@ -765,16 +765,16 @@ class ZDZ_Bug_Tracker {
 			strtoupper( $category ),
 			wp_trim_words( $description, 8, '...' ),
 			$user->display_name,
-			gmdate( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, g:ia' ) : 'M j, g:ia' ) )
+			current_time( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'M j, g:ia' ) : 'M j, g:ia' ) )
 		);
 
-		$post_id = wp_insert_post( [
+		$post_id = wp_insert_post( wp_slash( [
 			'post_title'   => $title,
 			'post_content' => $description,
 			'post_status'  => 'publish',
 			'post_type'    => 'zdz_bug_report',
 			'post_author'  => $user->ID,
-		] );
+		] ) );
 
 		if ( is_wp_error( $post_id ) ) {
 			return new WP_Error( 'bug_report_failed', __( 'Failed to save report.', 'zorderz' ), [ 'status' => 500 ] );
@@ -783,7 +783,7 @@ class ZDZ_Bug_Tracker {
 		// Store meta.
 		update_post_meta( $post_id, '_zdz_bug_status', 'new' );
 		update_post_meta( $post_id, '_zdz_bug_category', $category );
-		update_post_meta( $post_id, '_zdz_bug_debug_data', wp_json_encode( $debug_data ) );
+		update_post_meta( $post_id, '_zdz_bug_debug_data', wp_slash( wp_json_encode( $debug_data ) ) );   // an error's own words hold quote marks: unprotected, they cost the whole record
 
 		// Auto-detect priority from error count.
 		$error_count = 0;
@@ -866,8 +866,8 @@ class ZDZ_Bug_Tracker {
 
 			$items[] = [
 				'id'          => $post->ID,
-				'title'       => $post->post_title,
-				'description' => $post->post_content,
+				'title'       => wp_specialchars_decode( $post->post_title, ENT_QUOTES ),   // WordPress keeps "&" as "&amp;" for whoever may not write HTML
+				'description' => wp_specialchars_decode( $post->post_content, ENT_QUOTES ),
 				'status'      => get_post_meta( $post->ID, '_zdz_bug_status', true ) ?: 'new',
 				'category'    => get_post_meta( $post->ID, '_zdz_bug_category', true ) ?: 'bug',
 				'priority'    => get_post_meta( $post->ID, '_zdz_bug_priority', true ) ?: 'normal',
@@ -937,8 +937,8 @@ class ZDZ_Bug_Tracker {
 			$counts[ $status ] = $q->found_posts;
 		}
 
-		// Total without a status meta (legacy reports before this update).
-		$legacy = new WP_Query( [
+		// Reports without a status count as new.
+		$no_status = new WP_Query( [
 			'post_type'      => 'zdz_bug_report',
 			'posts_per_page' => 1,
 			'fields'         => 'ids',
@@ -949,7 +949,7 @@ class ZDZ_Bug_Tracker {
 				],
 			],
 		] );
-		$counts['new'] += $legacy->found_posts;
+		$counts['new'] += $no_status->found_posts;
 
 		return rest_ensure_response( [ 'success' => true, 'data' => $counts ] );
 	}

@@ -49,7 +49,7 @@ COLLECTION = "nclimgrid-daily"
 VARS = ("tmax", "tmin", "prcp")               # tavg is (tmax + tmin) / 2, as NOAA computes it
 EPOCH = dt.date(1800, 1, 1)                   # "days since 1800-01-01"
 PAD = 0.06                                    # degrees around the ZIP areas (about one and a half cells)
-FIRST_MONTH_DEFAULT = "2012-01"
+EARLIEST_MONTH = "1951-01"                    # the first month NOAA has
 NIGHTLY_AT = (3, 40)                          # local; after the 02:17 self-check
 FIRST_DELAY = 240                             # seconds after the hub starts
 RETRY_SECONDS = 3600                          # an unfinished download tries again an hour later
@@ -66,11 +66,39 @@ ZIP_RE = re.compile(r"^\d{5}$")
 MM_PER_IN = 25.4
 FILL_BELOW = -900.0                           # NOAA's fill value in prelim files is -999.99
 RAIN_DAY_MM = 2.54                            # a rainy day: 0.1 inch or more
-HOT_DAY_F = 90.0                              # a hot day: a high of 90 F or more
+HOT_DAY_F = 90.0                              # a hot day: a high of 90 F or more, unless the region pack says otherwise
 
 
 class WeatherError(Exception):
     pass
+
+
+def hot_day():
+    """How hot a day has to get to be a hot one here, in F (region.json weather.hot_day)."""
+    try:
+        return float((R.current().data.get("weather") or {}).get("hot_day") or HOT_DAY_F)
+    except (TypeError, ValueError):
+        return HOT_DAY_F
+
+
+def first_month(cfg, today=None):
+    """The oldest month of weather to keep, "YYYY-MM": the setting's, else the month of the first invoice on file, else a
+    year back (a hub with no invoices yet)."""
+    said = str((cfg.get("weather") or {}).get("first_month") or "").strip()
+    if not re.fullmatch(r"(?:19|20)\d\d-(?:0[1-9]|1[0-2])", said):
+        said = ""
+        try:
+            con = sqlite3.connect(f"file:{cfg['store']}?mode=ro", uri=True)
+            try:
+                said = str(con.execute("SELECT MIN(issued) FROM invoices_clean").fetchone()[0] or "")[:7]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+        if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", said):
+            day = today or dt.date.today()
+            said = f"{day.year - 1:04d}-{day.month:02d}"
+    return max(said, EARLIEST_MONTH)
 
 
 def c_to_f(c):
@@ -87,7 +115,6 @@ def settings(cfg):
     return {
         "mode": str(w.get("mode", "on")).lower(),                 # on | off (no fetching, no answers)
         "fetch": str(w.get("fetch", "auto")).lower(),             # auto | python | curl
-        "first_month": str(w.get("first_month") or FIRST_MONTH_DEFAULT),
         "base": str(w.get("base") or BASE).rstrip("/"),
         "at": tuple(int(x) for x in str(w.get("at", "%02d:%02d" % NIGHTLY_AT)).split(":")[:2]),
     }
@@ -691,7 +718,7 @@ def box_indexes(lat, lon, box):
 
 
 class Updater:
-    """Fetches what is missing or still preliminary, then rebuilds those months' ZIP days. runs in the
+    """Fetches what is missing or still preliminary, then rebuilds those months' ZIP days. It runs in the
     off-peak hours only (polite.py), every night at 03:40; an unfinished download retries hourly inside them."""
 
     def __init__(self, cfg, store=None, fetcher=None, clock=None, version=""):
@@ -706,7 +733,7 @@ class Updater:
         self.progress = ""
 
     def run_once(self, today=None, limit=None, say=None):
-        """One pass. Returns the status record it wrote. `limit` caps the months fetched (tests, CLI). one
+        """One pass. Returns the status record it wrote. `limit` caps the months fetched (tests, CLI). One
         download at a time on this computer (polite.slot), a request budget and a time limit per run."""
         say = say or (lambda text: None)
         with P.slot(self.cfg, "weather", say=say):
@@ -730,11 +757,10 @@ class Updater:
             areas = load_zip_areas(self.store.pack_dir)
             box = bounds(areas)
             have = self.store.grid_files()
-            wanted = month_list(self.set["first_month"], today)
+            wanted = month_list(first_month(self.cfg, today), today)
             listed = {}
-            # a year whose every month is on file as final ("scaled") never changes again, so its NCEI
-            # catalog isn't listed every night (it was: 15 requests for 2012-2026); all years again if the
-            # rectangle (the ZIP areas) changed.
+            # a year whose every month is on file as final ("scaled") never changes again, so its NCEI catalog isn't
+            # listed every night; all years again if the rectangle (the ZIP areas) changed.
             # "final" also needs every month's file on the rectangle last fetched and readable, or a run
             # cut short after the ZIP areas grew (or a damaged file) would never be fetched again.
             box_key = [round(float(x), 5) for x in box]
@@ -812,7 +838,7 @@ class Updater:
         first, last, prelim = self.store.coverage()
         have = self.store.grid_files()
         built = self.store.built_months()
-        missing = [ym for ym in month_list(self.set["first_month"], today) if ym not in built]
+        missing = [ym for ym in month_list(first_month(self.cfg, today), today) if ym not in built]
         st.update(finished=dt.datetime.now().isoformat(timespec="seconds"), fetched=len(fetched),
                   failed=failed[:12], first_day=first.isoformat() if first else None,
                   last_day=last.isoformat() if last else None, prelim_from=prelim,

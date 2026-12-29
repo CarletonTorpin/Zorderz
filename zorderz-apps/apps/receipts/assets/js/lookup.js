@@ -1,21 +1,17 @@
 /**
- * Zorderz Receipts — Auto-Lookup bar (v2.9.0).
+ * Zorderz Receipts: the lookup bar above the form of [zrcpt_receipt_gen].
  *
- * Bolted on top of the existing shortcode form. User types estimate #,
- * invoice #, name, or phone → searches FreshBooks → picks a match →
- * pre-fills the form's invoice_url, invoice_number, and optionally
- * Nutshell install notes → tech uploads photos only.
+ * Somebody types an invoice or estimate number, a name, or a phone number and
+ * picks a job from what the billing system finds; the CRM's notes about the
+ * work are added when there are any.
  *
- * Globals:
- *   zrcptLookupData.ajaxurl
- *   zrcptLookupData.nonce
- *   zrcptLookupData.fromCutter  // query-params dict when ?zrcpt_from_cutter=1
+ * Globals: zrcptLookupData.ajaxurl, zrcptLookupData.nonce
  */
 (function () {
 	'use strict';
 
 	function $(id) { return document.getElementById(id); }
-	function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : String(s)); return d.innerHTML; }
+	function esc(s) { var d = document.createElement('div'); d.textContent = (s == null ? '' : String(s)); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 	function show(el) { if (el) el.style.display = ''; }
 	function hide(el) { if (el) el.style.display = 'none'; }
 
@@ -32,12 +28,11 @@
 		}).then(function (r) { return r.json(); });
 	}
 
-	function runLookup(q, opts) {
-		opts = opts || {};
+	function runLookup(q) {
 		var statusEl = $('zrcpt-lookup-status');
 		var errEl    = $('zrcpt-lookup-error');
 		var cardsEl  = $('zrcpt-lookup-cards');
-		if (statusEl) { statusEl.textContent = 'Searching FreshBooks…'; show(statusEl); }
+		if (statusEl) { statusEl.textContent = 'Searching…'; show(statusEl); }
 		if (errEl)    { errEl.textContent = ''; hide(errEl); }
 		if (cardsEl)  { cardsEl.innerHTML = ''; }
 
@@ -58,7 +53,7 @@
 				}
 				return;
 			}
-			renderCards(matches, opts);
+			renderCards(matches);
 		}).catch(function (err) {
 			hide(statusEl);
 			if (errEl) {
@@ -68,17 +63,16 @@
 		});
 	}
 
-	function renderCards(matches, opts) {
+	function renderCards(matches) {
 		var cardsEl = $('zrcpt-lookup-cards');
 		if (!cardsEl) return;
 
-		// Warn if we got an estimate but no invoice: receipts attach to invoices.
 		var hasInvoice = matches.some(function (m) { return m.type === 'invoice'; });
 		var hasEstimate = matches.some(function (m) { return m.type === 'estimate'; });
 
 		var html = '';
 		if (!hasInvoice && hasEstimate) {
-			html += '<div class="zrcpt-lookup-warn">⚠ Found an estimate but no invoice yet. A receipt normally attaches to an invoice; once the job is invoiced in FreshBooks, re-run the lookup. You can still proceed using the estimate; the receipt link will be attached to it.</div>';
+			html += '<div class="zrcpt-lookup-warn">⚠ Found an estimate but no invoice yet. A receipt is made from an invoice: invoice the job in the billing system, then look it up again.</div>';
 		}
 
 		matches.forEach(function (m, i) {
@@ -101,17 +95,12 @@
 		cardsEl.querySelectorAll('.zrcpt-lookup-use').forEach(function (btn) {
 			btn.addEventListener('click', function () {
 				var i = Number(btn.getAttribute('data-i'));
-				selectMatch(matches[i], opts);
+				selectMatch(matches[i]);
 			});
 		});
-
-		// If only one match AND we're handed a handoff from cutter, auto-pick it.
-		if (opts.autoSelect && matches.length === 1) {
-			selectMatch(matches[0], opts);
-		}
 	}
 
-	function selectMatch(match, opts) {
+	function selectMatch(match) {
 		var confirmedEl = $('zrcpt-lookup-confirmed');
 		if (confirmedEl) {
 			var summary = (match.customer_name || '(unknown)') + ' · ' +
@@ -128,15 +117,12 @@
 			});
 		}
 
-		// Pre-fill the existing form's invoice_url field if we know it.
-		// (AJAX for field-prefill could be extended later; for now we set
-		// what we already have from the search result.)
 		var invUrlInput = document.querySelector('#zrcpt-inv-url');
 		if (invUrlInput && match.invoice_url) {
 			invUrlInput.value = match.invoice_url;
 		}
 
-		// Stash selected match on the form root so the submit handler can read it.
+		// Kept on the form.
 		var app = $('zrcpt-app');
 		if (app) app.dataset.selectedMatch = JSON.stringify( {
 			type: match.type,
@@ -147,7 +133,7 @@
 			invoice_url: match.invoice_url || ''
 		} );
 
-		// Pull Nutshell install notes asynchronously (non-blocking).
+		// The CRM's notes about the work.
 		post('zrcpt_pull_nutshell_install', {
 			customer: JSON.stringify( {
 				name:            match.customer_name || '',
@@ -159,20 +145,19 @@
 			var hintEl = $('zrcpt-lookup-nutshell-hint');
 			if (!hintEl) return;
 			if (!res || !res.success) {
-				hintEl.innerHTML = '<em style="color:#888;">No Nutshell install notes found; proceed with photos only.</em>';
+				hintEl.innerHTML = '<em style="color:#888;">No notes about the work were found in the CRM. The receipt is made without them.</em>';
 				return;
 			}
 			var notes = (res.data && res.data.install_notes) || [];
 			if (!notes.length) {
-				hintEl.innerHTML = '<em style="color:#888;">Lead found on Nutshell but no install notes matched; proceed with photos only.</em>';
+				hintEl.innerHTML = '<em style="color:#888;">No notes about the work were found in the CRM. The receipt is made without them.</em>';
 				return;
 			}
-			hintEl.innerHTML = '<strong>' + notes.length + ' install note' + (notes.length === 1 ? '' : 's') + ' found on Nutshell:</strong> <span style="color:var(--sys-brand,#5150D6);">Ai will include them when generating the receipt.</span>';
-			// Stash notes on the app for submission.
+			hintEl.innerHTML = '<strong>' + notes.length + ' note' + (notes.length === 1 ? '' : 's') + ' about the work found in the CRM.</strong>';
 			if (app) app.dataset.installNotes = JSON.stringify(notes);
 		}).catch(function () { /* ignore */ });
 
-		// Scroll down to the form so the tech sees what to do next.
+		// On to the form.
 		var dateField = document.querySelector('#zrcpt-date');
 		if (dateField) dateField.scrollIntoView({ behavior: 'smooth', block: 'center' });
 	}
@@ -184,18 +169,11 @@
 
 		btn.addEventListener('click', function () {
 			var q = input.value.trim();
-			if (q) runLookup(q, {});
+			if (q) runLookup(q);
 		});
 		input.addEventListener('keydown', function (e) {
 			if (e.key === 'Enter') btn.click();
 		});
-
-		// Handoff from Prep — ?zrcpt_from_cutter=1&estimate_id=N
-		if (zrcptLookupData.fromCutter && zrcptLookupData.fromCutter.estimate_id) {
-			var autoQ = String(zrcptLookupData.fromCutter.estimate_id);
-			input.value = autoQ;
-			runLookup(autoQ, { autoSelect: true });
-		}
 	}
 
 	if (document.readyState === 'loading') {

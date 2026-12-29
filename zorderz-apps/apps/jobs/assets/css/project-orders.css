@@ -1,0 +1,79 @@
+/* Zorderz Jobs - material orders on an opened Project, and the materials desk. Theme tokens only; 390 px first. */
+.zprj-orders .zprj-btn, .zprj-desk .zprj-btn, .zprj-counter .zprj-btn { min-height: 44px; }
+.zprj-orders .zprj-btn[disabled] { opacity: .55; cursor: default; }
+.zprj-orders a.zprj-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.zprj-orders .zprj-in, .zprj-orders select, .zprj-orders .zprj-reason, .zprj-desk .zprj-in { min-height: 44px; box-sizing: border-box; }
+.zprj-inv-add .zprj-in { flex: 1 1 140px; }
+/* People to tick: side by side where there is room. The same address twice is not shown twice. */
+.zprj-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 10px; }
+.zprj-desk .zprj-pick { min-height: 44px; margin: 0; gap: 8px; }
+.zprj-desk .zprj-pick input { width: 18px; height: 18px; flex: none; }
+.zprj-co-bill[hidden] { display: none; }
+.zprj-order { gap: 8px; }
+.zprj-order-top { flex-wrap: wrap; }
+.zprj-msg.is-ok { color: var(--sys-text-sec); }
+
+/* The number on the desk's tab. */
+.zprj-desk-n { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: var(--ref-radius-full, 999px); background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); text-align: center; }
+.zprj-desk-n[hidden] { display: none; }
+
+/* The steps: who, and on which day. */
+.zprj-track { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--ref-font-sm, 14px); }
+.zprj-track li { display: flex; gap: 6px; align-items: baseline; color: var(--sys-text-sec); }
+.zprj-track li::before { content: ""; flex: 0 0 8px; height: 8px; border-radius: 50%; border: 1px solid var(--sys-border); background: var(--sys-bg); }
+.zprj-track li b { flex: 0 0 5.5em; font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-track li.is-done { color: var(--sys-text); }
+.zprj-track li.is-done::before { background: var(--sys-brand); border-color: var(--sys-brand); }
+.zprj-track li.is-old { color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zprj-track li.is-old::before { background: var(--sys-tint-warning-fg, var(--sys-text-sec)); border-color: transparent; }
+.zprj-ord-next { font-size: var(--ref-font-sm, 14px); padding: 8px 10px; border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg-alt); color: var(--sys-text); }
+.zprj-ord-apv p { margin: 0 0 6px; font-size: var(--ref-font-sm, 14px); }
+.zprj-ord-apv .zprj-in, .zprj-ord-orig .zprj-in { flex: 1 1 180px; }
+
+/* The PO, and the PO in large type for a supplier's counter. */
+.zprj-ord-po { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); }
+.zprj-ord-po strong { color: var(--sys-text); overflow-wrap: anywhere; }
+.zprj-counter { position: fixed; inset: 0; z-index: 100000; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--sys-bg); color: var(--sys-text); }
+.zprj-counter-in { width: 100%; text-align: center; }
+.zprj-counter-in p { margin: 0 0 16px; font-size: 18px; color: var(--sys-text-sec); }
+.zprj-counter-in .zprj-counter-n { font-size: clamp(36px, 13vw, 96px); line-height: 1.1; font-weight: 700; letter-spacing: .02em; color: var(--sys-text); overflow-wrap: anywhere; }
+.zprj-counter-in .zprj-btn { min-width: 160px; }
+
+/* Check before you confirm. */
+.zprj-checks { border: 1px solid var(--sys-tint-border, var(--sys-border)); border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; font-size: var(--ref-font-sm, 14px); background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zprj-checks.is-done { background: var(--sys-bg-alt); color: var(--sys-text-sec); }
+.zprj-checks ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.zprj-checks li.is-done .zprj-check-t { text-decoration: line-through; opacity: .75; }
+.zprj-check-do { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.zprj-tick { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.zprj-tick input { width: 20px; height: 20px; }
+.zprj-check-in { flex: 1 1 160px; }
+.zprj-link { min-height: 44px; border: 0; background: none; padding: 0 4px; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+
+/* What a start made of the estimate. */
+.zprj-ord-info { position: relative; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 8px 44px 8px 10px; font-size: var(--ref-font-sm, 14px); }
+.zprj-ord-info p { margin: 0 0 4px; }
+.zprj-ord-info ul { margin: 0; padding-left: 18px; }
+.zprj-ord-info > .zprj-ed-x { position: absolute; top: 0; right: 0; }
+
+/* The editor: one box to a field, two side by side on a phone. */
+.zprj-editor { gap: 10px; }
+.zprj-editor .zprj-ed-row { display: block; margin: 0; min-width: 0; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 4px 10px 10px; }
+.zprj-editor .zprj-ed-row.is-diff { border-color: var(--sys-tint-warning-fg, var(--sys-brand)); }
+.zprj-ed-row legend { padding: 0 4px; font-size: var(--ref-font-sm, 14px); font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text); }
+.zprj-ed-x { min-width: 44px; min-height: 44px; border: 0; background: none; color: var(--sys-text-sec); font-size: 20px; line-height: 1; cursor: pointer; }
+.zprj-ed-fields, .zprj-ed-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; align-items: start; }
+.zprj-ed-f { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); }
+.zprj-ed-f .zprj-in { flex: 0 0 auto; width: 100%; } /* in a column, a basis would be a height */
+.zprj-ed-f.is-src .zprj-in { border-style: dashed; border-color: var(--sys-brand); }
+.zprj-ed-f.is-diff .zprj-in, .zprj-ed-notes.is-diff .zprj-in { border-color: var(--sys-tint-warning-fg, var(--sys-brand)); }
+.zprj-ed-was { font-style: normal; font-weight: 400; color: var(--sys-tint-warning-fg, var(--sys-text)); overflow-wrap: anywhere; }
+.zprj-ord-stale { border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); font-size: var(--ref-font-sm, 14px); }
+.zprj-ord-stale p { margin: 0 0 6px; }
+
+.zprj-ord-place { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--sys-border); padding-top: 8px; font-size: var(--ref-font-sm, 14px); }
+.zprj-ord-place .zprj-ed-fields { align-items: end; }
+.zprj-ord-out { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.zprj-orig-list { display: flex; flex-direction: column; gap: 6px; }
+.zprj-orig-list .zprj-btn { text-align: left; }
+.zprj-orders .zprj-start > select, .zprj-orders .zprj-start > input { flex: 1 1 140px; }

@@ -1,25 +1,16 @@
 <?php
 /**
- * ZEST_Billing — the three-state estimate→invoice billing resolver.
+ * ZEST_Billing: did this estimate become an invoice?
  *
- * "Did this estimate become an invoice?" is answered by an INTERNAL JOIN against Zorderz's
- * own invoice-document table (the native store the estimate app writes on convert, keyed by
- * the estimate row's converted_invoice_id) — NEVER a provider probe. Zorderz owns both
- * documents, so the link is a local join, not an outbound billing-provider call.
+ * Read from this app's own tables: the invoice document made from the estimate (its converted_invoice_id), or the invoice
+ * the Document desk made for it in the billing system. No other system is asked, and nothing is written.
  *
- * THREE STATES — and the reason the middle one needs its own column:
- *   - invoiced      converted_invoice_id resolves to a LIVE invoice row (it exists and is
- *                   not voided).
- *   - not_invoiced  we have CHECKED (invoice_checked_at IS NOT NULL) and found no live invoice.
- *   - unchecked     invoice_checked_at IS NULL — nobody has asked yet. This is a DIFFERENT
- *                   fact from "not invoiced": a blank billing panel must never read as "never
- *                   invoiced", which would be the exact wrong answer.
+ *   invoiced      a live invoice is there (it exists and is not void).
+ *   not_invoiced  somebody has looked (invoice_checked_at is set) and there is none.
+ *   unchecked     nobody has looked yet. That is not "not invoiced": a panel that knows nothing must never say "never
+ *                 invoiced".
  *
- * `unchecked` is deliberately SILENT to the Ai (ai_state() returns null): it is a fact about
- * our own plumbing — the internal join has not been run for this estimate — not a fact about
- * the customer's job. resolve() is READ-ONLY; the deliberate act of checking is the only thing
- * that stamps invoice_checked_at, and it is recorded by mark_checked() alone. No money moves
- * here — this class reports linkage, never a figure.
+ * It says how documents belong together, never an amount.
  *
  * @package Zorderz\Estimate
  */
@@ -85,14 +76,14 @@ class ZEST_Billing {
 
 		if ( $has_inv ) {
 			// The internal join: estimate → its own converted invoice document.
-			$sql = "SELECT e.id AS est_id, e.converted_invoice_id AS civ, e.invoice_checked_at AS chk,
+			$sql = "SELECT e.id AS est_id, e.converted_invoice_id AS civ, e.invoice_checked_at AS chk, e.billing_invoice_id AS ext_id,
 			               i.id AS inv_id, i.status AS inv_status
 			          FROM {$et} e
 			          LEFT JOIN {$it} i ON i.id = e.converted_invoice_id
 			         WHERE e.id IN ({$ph})";
 		} else {
 			// No invoice table yet: no live invoice can exist, so the join collapses to null.
-			$sql = "SELECT e.id AS est_id, e.converted_invoice_id AS civ, e.invoice_checked_at AS chk,
+			$sql = "SELECT e.id AS est_id, e.converted_invoice_id AS civ, e.invoice_checked_at AS chk, e.billing_invoice_id AS ext_id,
 			               NULL AS inv_id, NULL AS inv_status
 			          FROM {$et} e
 			         WHERE e.id IN ({$ph})";
@@ -104,6 +95,9 @@ class ZEST_Billing {
 			$eid          = (int) $r['est_id'];
 			$seen[ $eid ] = true;
 			$out[ $eid ]  = self::classify( $r['civ'], $r['chk'], $r['inv_id'], $r['inv_status'] );
+			if ( '' !== (string) ( $r['ext_id'] ?? '' ) ) {
+				$out[ $eid ]['state'] = self::STATE_INVOICED;   // the Document desk made its invoice in the billing system
+			}
 		}
 		// Any requested id without an estimate row → unchecked (never a false "not invoiced").
 		foreach ( $ids as $id ) {
@@ -112,45 +106,6 @@ class ZEST_Billing {
 			}
 		}
 		return $out;
-	}
-
-	/**
-	 * The Ai-facing projection. Returns the billing state for the Ai to speak, EXCEPT when the
-	 * state is `unchecked` — that one is deliberately silent (null): the customer's job has no
-	 * "unchecked" fact, only our plumbing does. `invoiced` / `not_invoiced` are honest,
-	 * customer-relevant facts the Ai may use.
-	 *
-	 * @param int $estimate_id
-	 * @return string|null  'invoiced' | 'not_invoiced', or null to say nothing.
-	 */
-	public static function ai_state( int $estimate_id ): ?string {
-		$state = self::resolve( $estimate_id )['state'];
-		return ( self::STATE_UNCHECKED === $state ) ? null : $state;
-	}
-
-	/**
-	 * Record the deliberate act of checking an estimate's billing state. This is the ONLY
-	 * writer of invoice_checked_at; stamping it moves a row out of `unchecked`. It never
-	 * touches money or the invoice link — only the "we looked" marker.
-	 *
-	 * @param int $estimate_id
-	 * @return bool  true when the marker was written.
-	 */
-	public static function mark_checked( int $estimate_id ): bool {
-		global $wpdb;
-		if ( $estimate_id <= 0 ) {
-			return false;
-		}
-		$et = ZEST_DB::estimates_table();
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $et ) ) !== $et ) {
-			return false;
-		}
-		$updated = $wpdb->update(
-			$et,
-			array( 'invoice_checked_at' => current_time( 'mysql' ) ),
-			array( 'id' => $estimate_id )
-		);
-		return false !== $updated;
 	}
 
 	/* ─────────────────────────────── internals ──────────────────────────── */

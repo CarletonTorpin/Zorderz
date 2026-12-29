@@ -12,6 +12,11 @@
  * code first. Every reader of "this person's code" in the theme goes through here, so a code set on either screen is
  * seen by both.
  *
+ * Beside them stands the person's short code (SHORT_KEY, "Initials" on Zorderz → Dashboard and on the profile). shown()
+ * is what a list writes for a person: that short code, else the code above, else the first letters of their name.
+ * held() says which of some words are somebody's own code: such a word names that person on paperwork
+ * (ZDZ_Doc_Conventions::reserved_tokens()).
+ *
  * @package Zorderz
  */
 
@@ -26,6 +31,12 @@ class ZDZ_Salesperson_Code {
 
 	/** The person's party code (the commission plan's). */
 	const PARTY_KEY = 'zdz_party_code';
+
+	/** The person's short code (initials), as their badge shows it. */
+	const SHORT_KEY = 'zdz_user_initials';
+
+	/** One more code that a person's invoices, jobs, or leads carry ("Second salesperson code" on the profile). */
+	const BILLING_KEY = 'zdz_salesperson_initials';
 
 	/** The longest code the profile field keeps. */
 	const MAX = 10;
@@ -47,6 +58,68 @@ class ZDZ_Salesperson_Code {
 	/** The party code. */
 	public static function party( int $user_id ): string {
 		return $user_id > 0 ? self::clean( self::read( $user_id, self::PARTY_KEY ) ) : '';
+	}
+
+	/** The person's own code as a badge can show it: one to five letters or digits; '' when they have none. */
+	public static function own( int $user_id ): string {
+		if ( $user_id <= 0 ) {
+			return '';
+		}
+		foreach ( array( self::clean( self::read( $user_id, self::SHORT_KEY ) ), self::get( $user_id ) ) as $c ) {
+			if ( '' !== $c && preg_match( '/^[\p{L}\p{N}]{1,5}$/u', $c ) ) {
+				return function_exists( 'mb_strtoupper' ) ? mb_strtoupper( $c, 'UTF-8' ) : strtoupper( $c );
+			}
+		}
+		return '';
+	}
+
+	/** What a list shows for a person: their own code, else the first letters of their name, else "?". */
+	public static function shown( int $user_id, string $name = '' ): string {
+		$own = self::own( $user_id );
+		if ( '' !== $own ) {
+			return $own;
+		}
+		$ini = self::from_name( $name );
+		return '' !== $ini ? $ini : '?';
+	}
+
+	/** PURE: the first letters of a name's first two words. */
+	public static function from_name( string $name ): string {
+		$out = '';
+		foreach ( array_slice( (array) preg_split( '/\s+/u', trim( $name ), -1, PREG_SPLIT_NO_EMPTY ), 0, 2 ) as $w ) {
+			$out .= function_exists( 'mb_substr' ) ? mb_strtoupper( mb_substr( (string) $w, 0, 1, 'UTF-8' ), 'UTF-8' ) : strtoupper( substr( (string) $w, 0, 1 ) );
+		}
+		return $out;
+	}
+
+	/**
+	 * Which of these words are somebody's own code here, in capitals. Someone who has left counts: the paperwork with
+	 * their code stays theirs. The shared device is nobody.
+	 *
+	 * @param string[] $words
+	 * @return string[]
+	 */
+	public static function held( array $words ): array {
+		$words = array_values( array_unique( array_map( 'strtoupper', array_filter( array_map( 'strval', $words ), 'strlen' ) ) ) );
+		if ( ! $words || ! function_exists( 'get_users' ) ) {
+			return array();
+		}
+		$keys = array( self::SHORT_KEY, self::BILLING_KEY, self::PROFILE_KEY, self::PARTY_KEY );
+		$any  = array( 'relation' => 'OR' );
+		foreach ( $keys as $k ) {
+			$any[] = array( 'key' => $k, 'value' => array_merge( $words, array_map( 'strtolower', $words ) ), 'compare' => 'IN' );
+		}
+		$out = array();
+		foreach ( (array) get_users( array( 'fields' => 'ID', 'number' => 200, 'meta_query' => $any ) ) as $id ) { // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- once a request, a few fixed words
+			$id = (int) ( is_object( $id ) ? ( $id->ID ?? 0 ) : $id );
+			if ( $id <= 0 || ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) && ZDZ_User_Roles::is_shared_device( $id ) ) ) {
+				continue;
+			}
+			foreach ( $keys as $k ) {
+				$out[ strtoupper( self::clean( self::read( $id, $k ) ) ) ] = true;
+			}
+		}
+		return array_values( array_intersect( $words, array_map( 'strval', array_keys( $out ) ) ) );
 	}
 
 	/** PURE: a stored value as a code: trimmed text without line breaks, or ''. A value that is not a short line of text is no code. */

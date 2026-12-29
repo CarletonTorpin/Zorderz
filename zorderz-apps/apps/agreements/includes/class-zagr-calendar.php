@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Calendar - local days, the moment a cancellation period ends, and the dates people read. [CORE]
+ * ZAGR_Calendar - local days, the moment a cancellation period ends, and the dates people read.
  *
  * The time zone is the business's (the Business Profile's locale.timezone, else WordPress's own setting, else UTC;
  * filter zagr_timezone). A cancellation period ends at 11:59:59 pm local time on its last day. Which day that is comes
@@ -48,7 +48,7 @@ class ZAGR_Calendar {
 		return self::tz()->getName();
 	}
 
-	/** Forget the zone (after a settings change, and in the suites). */
+	/** Forget the zone (after a settings change, and in the tests). */
 	public static function forget(): void {
 		self::$tz = null;
 	}
@@ -69,7 +69,7 @@ class ZAGR_Calendar {
 		return ( new DateTimeImmutable( $ymd, self::tz() ) )->format( ( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'D, M j' ) : 'D, M j' ) );
 	}
 
-	/** Today, locally (through ZAGR_Clock, so the suites can fix the day). */
+	/** Today, locally (through ZAGR_Clock, so the tests can fix the day). */
 	public static function today(): string {
 		return ZAGR_Clock::today();
 	}

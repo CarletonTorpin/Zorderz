@@ -7,7 +7,8 @@
  *              the latest calls one by one; fallbacks and refusals; who answers each kind of call (read-only), and
  *              which kinds, if any, an admin has pointed at Poe or at an OpenAI-compatible entry. Numbers only: the
  *              ledger holds no text. Below them, Setup: the three models, their prices, the region and the monthly
- *              budget -- what a connections pack would otherwise set.
+ *              budget -- what a connections pack would otherwise set; and what a service that is not under zero
+ *              retention may be told (ZDZ_Outside_Ai).
  *   Ai checks  runs the golden sets (data/llm-golden/, made-up inputs only) through the real router on the native
  *              provider, one case per request so no request outlasts the host's window, and shows each kind's score,
  *              time and cost. The most a run can cost is shown before the button is pressed, and a run stops at
@@ -84,6 +85,8 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 .zdz-llm .tscroll{overflow-x:auto;max-width:100%}.zdz-llm td.n .mute{display:block;font-size:12px}
 .zdz-llm .status{margin:10px 0;min-height:20px;color:var(--l-mute)}
 .zdz-llm input[type=text],.zdz-llm input[type=number]{min-height:36px;background:var(--l-bg);color:var(--l-fg);border:1px solid var(--l-line);border-radius:6px;padding:4px 8px;max-width:100%}
+.zdz-llm textarea{display:block;box-sizing:border-box;width:100%;max-width:560px;background:var(--l-bg);color:var(--l-fg);border:1px solid var(--l-line);border-radius:6px;padding:8px;font-size:16px;line-height:1.45}
+.zdz-llm textarea:focus-visible{outline:2px solid var(--l-bar);outline-offset:1px}
 .zdz-llm input[type=number]{width:7.5em}.zdz-llm label{display:block;font-weight:600;margin:10px 0 4px}
 </style>';
 	}
@@ -98,16 +101,20 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		$rows  = ZDZ_LLM_Ledger::rows_since( ZDZ_LLM_Ledger::month_start() );
 		$saved = isset( $_GET['saved'] ) ? (int) $_GET['saved'] : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a display flag only
 		$form  = '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">' . wp_nonce_field( 'zdz_llm_setup', '_wpnonce', true, false ) . '<input type="hidden" name="action" value="zdz_llm_setup">';
-		echo self::usage_html( ZDZ_LLM_Ledger::summary( $rows ), ZDZ_LLM_Ledger::month_to_date(), gmdate( 'F Y' ), $form, $saved ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built from numbers and code words, escaped inside
+		$left  = isset( $_GET['outside'] ) ? absint( wp_unslash( $_GET['left'] ?? 0 ) ) : null; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a display flag only
+		$save  = '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">' . wp_nonce_field( ZDZ_Outside_Ai::NONCE, '_wpnonce', true, false ) . '<input type="hidden" name="action" value="zdz_outside_ai">';
+		$try   = '<form method="post" action="' . esc_url( admin_url( 'admin.php?page=' . self::USAGE_PAGE ) ) . '#zdz-outside-ai">' . wp_nonce_field( ZDZ_Outside_Ai::NONCE . '_try', '_wpnonce', true, false );
+		$words = ZDZ_Outside_Ai::section( $save, $try, ZDZ_Outside_Ai::tried(), $left );
+		echo self::usage_html( ZDZ_LLM_Ledger::summary( $rows ), ZDZ_LLM_Ledger::month_to_date(), wp_date( 'F Y' ), $form, $saved, $words ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built from numbers and code words, escaped inside
 	}
 
-	/** The page body (pure: the suites call it with made-up figures). */
-	public static function usage_html( array $s, $mtd, $month_label, $setup_form = '', $saved = null ) {
+	/** The page body (pure: the suites call it with made-up figures). $words: its last part, ZDZ_Outside_Ai::section(). */
+	public static function usage_html( array $s, $mtd, $month_label, $setup_form = '', $saved = null, $words = '' ) {
 		$b   = ZDZ_Core_LLM::budgets();
 		$app = is_array( $mtd ) ? $mtd['app'] : $s['app_usd'];
 		$all = is_array( $mtd ) ? $mtd['all'] : $s['usd'];
 		$h   = self::styles() . '<div class="wrap"><div class="zdz-llm" data-zdz-llm="usage">';
-		$h  .= '<h1>' . esc_html__( 'Ai usage', 'zorderz' ) . '</h1><p class="mute">' . esc_html( $month_label ) . ' ' . esc_html__( '(UTC), from the Ai ledger. Numbers only: the ledger keeps no questions, answers or names.', 'zorderz' ) . '</p>';
+		$h  .= '<h1>' . esc_html__( 'Ai usage', 'zorderz' ) . '</h1><p class="mute">' . esc_html( $month_label ) . ' ' . esc_html__( 'from the Ai ledger. Numbers only: the ledger keeps no questions, answers or names.', 'zorderz' ) . '</p>';
 		if ( null !== $saved ) {
 			$h .= '<p class="note">' . esc_html__( 'Setup saved.', 'zorderz' ) . '</p>';
 		}
@@ -115,7 +122,8 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 			$h .= '<p class="note">' . esc_html__( 'The ledger could not be read just now, so every Ai call is refused until it can.', 'zorderz' ) . '</p>';
 		}
 		if ( ! $b['set'] ) {
-			$h .= '<p class="note">' . esc_html__( 'No monthly budget is set, so every Ai call is refused. Set one under Setup below.', 'zorderz' ) . '</p>';
+			$h .= '<p class="note">' . esc_html__( 'No monthly budget is set, so every Ai call is refused. Set one under Setup below.', 'zorderz' )
+				. ( self::gateway_key_set() ? ' ' . esc_html__( 'Until then the apps that can ask the model gateway do, with no limit; those calls are listed here.', 'zorderz' ) : '' ) . '</p>';
 		}
 		$h .= '<div class="tiles">';
 		if ( $b['set'] ) {
@@ -131,6 +139,8 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		$h .= '<div class="tile"><span>' . esc_html__( 'Calls · pictures sent', 'zorderz' ) . '</span><b>' . esc_html( number_format( $s['calls'] ) ) . ' · ' . esc_html( number_format( $s['pictures'] ) ) . '</b><span>' . esc_html( sprintf( __( '%s answered by a fallback model', 'zorderz' ), number_format( $s['fallbacks'] ) ) ) . '</span></div>';
 		$h .= '</div>';
 		$h .= '<p class="mute">' . esc_html__( 'Another tool that spends on the same Ai account can report its spend here; it counts toward Everything, not toward this site\'s apps.', 'zorderz' ) . '</p>';
+
+		$h .= self::gateway_html();
 
 		$h .= '<div class="cols">';
 		$dims = array( 'caller' => __( 'By app', 'zorderz' ), 'role' => __( 'By kind of call', 'zorderz' ), 'model' => __( 'By model', 'zorderz' ), 'day' => __( 'By day', 'zorderz' ) );
@@ -163,7 +173,42 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		if ( '' !== $setup_form ) {
 			$h .= self::setup_html( $setup_form );
 		}
-		$h .= '</div></div>';
+		$h .= $words . '</div></div>';
+		return $h;
+	}
+
+	private static function gateway_key_set() {
+		return class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_poe_api_key' ) && '' !== (string) ZDZ_Core_Settings::get_poe_api_key();
+	}
+
+	/** The model gateway's models that were asked and a price can be typed for. */
+	private static function gateway_models() {
+		return class_exists( 'ZDZ_LLM_Meter' ) ? array_values( array_filter( ZDZ_LLM_Meter::seen(), function ( $m ) {
+			return $m === self::clean_model( $m );
+		} ) ) : array();
+	}
+
+	/** How the model gateway's calls are priced, when it was asked: they count in the same budget. '' when it never was. */
+	public static function gateway_html() {
+		$main = array();
+		$none = array();
+		foreach ( self::gateway_models() as $m ) {
+			$by = ZDZ_LLM_Meter::priced_by( $m );
+			if ( 'main' === $by ) {
+				$main[] = $m;
+			} elseif ( '' === $by ) {
+				$none[] = $m;
+			}
+		}
+		$h = '';
+		if ( $main ) {
+			/* translators: %s: names of models */
+			$h .= '<p class="note">' . esc_html( sprintf( __( 'The model gateway was asked for %s. No prices are set for that, so its calls are counted at the primary model\'s prices. Type its own under Prices below.', 'zorderz' ), implode( ', ', $main ) ) ) . '</p>';
+		}
+		if ( $none ) {
+			/* translators: %s: names of models */
+			$h .= '<p class="note">' . esc_html( sprintf( __( 'The model gateway was asked for %s. No prices are set, so its calls are listed at $0.00 and the budget does not see what they cost. Type its prices below.', 'zorderz' ), implode( ', ', $none ) ) ) . '</p>';
+		}
 		return $h;
 	}
 
@@ -213,9 +258,9 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		$k  = function ( $n ) {
 			return $n >= 1000000 ? number_format( $n / 1000000, 1 ) . 'M' : ( $n >= 1000 ? number_format( $n / 1000, 1 ) . 'K' : number_format( $n ) );
 		};
-		$h .= '<table><thead><tr><th>' . esc_html__( 'When (UTC)', 'zorderz' ) . '</th><th>' . esc_html__( 'App', 'zorderz' ) . '</th><th>' . esc_html__( 'Kind', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'New', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Read from cache', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Written to cache', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Output', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Coded', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Seconds', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Cost', 'zorderz' ) . '</th><th>' . esc_html__( 'Result', 'zorderz' ) . '</th></tr></thead><tbody>';
+		$h .= '<table><thead><tr><th>' . esc_html__( 'When', 'zorderz' ) . '</th><th>' . esc_html__( 'App', 'zorderz' ) . '</th><th>' . esc_html__( 'Kind', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'New', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Read from cache', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Written to cache', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Output', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Coded', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Seconds', 'zorderz' ) . '</th><th class="n">' . esc_html__( 'Cost', 'zorderz' ) . '</th><th>' . esc_html__( 'Result', 'zorderz' ) . '</th></tr></thead><tbody>';
 		foreach ( $recent as $r ) {
-			$h .= '<tr><td>' . esc_html( substr( (string) ( $r['ts'] ?? '' ), 5, 14 ) ) . '</td>'
+			$h .= '<tr><td>' . esc_html( substr( function_exists( 'get_date_from_gmt' ) ? get_date_from_gmt( (string) ( $r['ts'] ?? '' ) ) : (string) ( $r['ts'] ?? '' ), 5, 14 ) ) . '</td>'
 				. '<td>' . esc_html( (string) ( $r['caller'] ?? '' ) ) . '</td>'
 				. '<td>' . esc_html( (string) ( $r['role'] ?? '' ) ) . '</td>'
 				. '<td class="n">' . esc_html( $k( (int) ( $r['in'] ?? 0 ) ) ) . '</td>'
@@ -227,7 +272,7 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 				. '<td class="n">' . esc_html( self::money( (float) ( $r['usd'] ?? 0 ) ) ) . '</td>'
 				. '<td>' . esc_html( 'ok' === ( $r['outcome'] ?? '' ) ? 'ok' : self::outcome_words( (string) ( $r['outcome'] ?? '' ) ) ) . '</td></tr>';
 		}
-		return $h . '</tbody></table><p class="mute">' . esc_html( sprintf( __( 'The latest %d calls this month, newest first. A chat turn is often two or three calls in a row. Coded: how many private details (names, e-mails, phones, streets) the call carried as codes.', 'zorderz' ), count( $recent ) ) ) . '</p>';
+		return $h . '</tbody></table><p class="mute">' . esc_html( sprintf( __( 'The latest %d calls this month, newest first. A chat turn is often two or three calls in a row. Coded: how many private details (names, emails, phones, streets) the call carried as codes.', 'zorderz' ), count( $recent ) ) ) . '</p>';
 	}
 
 	private static function table( array $by, $by_day ) {
@@ -270,6 +315,7 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 			'refused_primary_only' => __( 'Refused: primary model only, but set to another provider', 'zorderz' ),
 			'bad_json'             => __( 'Answered in the wrong shape', 'zorderz' ),
 			'empty'                => __( 'Answered with nothing', 'zorderz' ),
+			'error_cancelled'      => __( 'Stopped before it finished', 'zorderz' ),
 		);
 		if ( isset( $w[ $k ] ) ) {
 			return $w[ $k ];
@@ -295,11 +341,11 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 			if ( '' !== (string) $r['model'] && 'anthropic' === $r['provider'] && null === ZDZ_Core_LLM::prices_for( $r['model'] ) ) {
 				$model .= ' <span class="pill bad">' . esc_html__( 'no prices', 'zorderz' ) . '</span>';
 			}
-			$h .= '<tr><td>' . esc_html( $role ) . '</td><td>' . esc_html( $prov ) . ( 'anthropic' === $r['provider'] ? '' : ' <span class="pill bad">' . esc_html__( 'sends data off zero retention', 'zorderz' ) . '</span>' ) . '</td><td>' . $model . '</td><td>' . esc_html( 'reason' === $role ? __( 'high with 40 s left', 'zorderz' ) : $r['effort'] ) . '</td><td class="n">' . esc_html( self::money( $r['cap_usd'] ) ) . '</td><td>' . esc_html( $r['pictures'] ? __( 'yes', 'zorderz' ) : __( 'no', 'zorderz' ) ) . '</td><td class="n">' . esc_html( (string) (int) $r['quick_line_s'] ) . ' s' . ( $r['line_measured'] ? '' : ' <span class="mute">' . esc_html__( '(not measured yet)', 'zorderz' ) . '</span>' ) . '</td></tr>';
+			$h .= '<tr><td>' . esc_html( $role ) . '</td><td>' . esc_html( $prov ) . ( ZDZ_Core_LLM::passes_on( $r ) ? ' <span class="pill bad">' . esc_html__( 'not under zero retention', 'zorderz' ) . '</span>' : '' ) . '</td><td>' . $model . '</td><td>' . esc_html( 'reason' === $role ? __( 'high with 40 s left', 'zorderz' ) : $r['effort'] ) . '</td><td class="n">' . esc_html( self::money( $r['cap_usd'] ) ) . '</td><td>' . esc_html( $r['pictures'] ? __( 'yes', 'zorderz' ) : __( 'no', 'zorderz' ) ) . '</td><td class="n">' . esc_html( (string) (int) $r['quick_line_s'] ) . ' s' . ( $r['line_measured'] ? '' : ' <span class="mute">' . esc_html__( '(not measured yet)', 'zorderz' ) . '</span>' ) . '</td></tr>';
 		}
 		$h .= '</tbody></table></div>';
 		if ( $poe ) {
-			$h .= '<p class="note">' . esc_html( sprintf( __( '%s: pointed at Poe by an admin. These calls send their (coded) text and any pictures to Poe, which has no zero-retention contract.', 'zorderz' ), implode( ', ', $poe ) ) ) . '</p>';
+			$h .= '<p class="note">' . esc_html( sprintf( __( '%s: pointed at Poe by an admin. Poe has no zero-retention contract, so these calls tell it only words that are known to be harmless (see below). A picture goes as it is: nothing here can look at what it shows.', 'zorderz' ), implode( ', ', $poe ) ) ) . '</p>';
 		}
 		$entries = ZDZ_Core_LLM::entries();
 		$h      .= '<h2>' . esc_html__( 'OpenAI-compatible entries', 'zorderz' ) . '</h2>';
@@ -309,7 +355,8 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 			$h .= '<div class="tscroll"><table><thead><tr><th>' . esc_html__( 'Entry', 'zorderz' ) . '</th><th>' . esc_html__( 'Address', 'zorderz' ) . '</th><th>' . esc_html__( 'Model', 'zorderz' ) . '</th><th>' . esc_html__( 'Data terms', 'zorderz' ) . '</th></tr></thead><tbody>';
 			foreach ( $entries as $id => $e ) {
 				$checked = '' !== trim( (string) ( $e['terms'] ?? '' ) ) && ! empty( $e['terms_checked_by'] ) && ! empty( $e['terms_checked_at'] );
-				$h      .= '<tr><td>' . esc_html( $id ) . '</td><td>' . esc_html( (string) ( $e['base'] ?? '' ) ) . '</td><td>' . esc_html( (string) ( $e['model'] ?? '' ) ) . '</td><td>' . ( $checked ? '<span class="pill good">' . esc_html__( 'checked', 'zorderz' ) . '</span> ' . esc_html( (string) $e['terms'] ) : '<span class="pill warn">' . esc_html__( 'not checked: no business data', 'zorderz' ) . '</span>' ) . '</td></tr>';
+				$keeps   = ! ( new ZDZ_LLM_OpenAI_Compatible( (string) $id, (array) $e ) )->keeps_nothing();
+				$h      .= '<tr><td>' . esc_html( $id ) . '</td><td>' . esc_html( (string) ( $e['base'] ?? '' ) ) . '</td><td>' . esc_html( (string) ( $e['model'] ?? '' ) ) . '</td><td>' . ( $checked ? '<span class="pill good">' . esc_html__( 'checked', 'zorderz' ) . '</span> ' . esc_html( (string) $e['terms'] ) : '<span class="pill warn">' . esc_html__( 'not checked: no business data', 'zorderz' ) . '</span>' ) . ( $keeps ? ' <span class="pill warn">' . esc_html__( 'not under zero retention: told only harmless words', 'zorderz' ) . '</span>' : ' <span class="pill good">' . esc_html__( 'keeps nothing', 'zorderz' ) . '</span>' ) . '</td></tr>';
 			}
 			$h .= '</tbody></table></div>';
 		}
@@ -359,7 +406,8 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		}
 		$cols = array( __( 'In', 'zorderz' ), __( 'Cache write 5 min', 'zorderz' ), __( 'Cache write 1 h', 'zorderz' ), __( 'Cache read', 'zorderz' ), __( 'Out', 'zorderz' ) );
 		$h   .= '<h2>' . esc_html__( 'Prices', 'zorderz' ) . '</h2>';
-		$names = ZDZ_Core_LLM::approved_models();
+		$gate  = self::gateway_models();
+		$names = array_values( array_unique( array_merge( ZDZ_Core_LLM::approved_models(), $gate ) ) );
 		if ( ! $names ) {
 			$h .= '<p class="mute">' . esc_html__( 'Save the models first; each then gets a row of prices here.', 'zorderz' ) . '</p>';
 		} else {
@@ -370,13 +418,16 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 			$h .= '</tr></thead><tbody>';
 			foreach ( $names as $i => $model ) {
 				$p  = $prices[ $model ] ?? array( '', '', '', '', '' );
-				$h .= '<tr><td>' . esc_html( $model ) . '<input type="hidden" name="prices[' . (int) $i . '][model]" value="' . esc_attr( $model ) . '"></td>';
+				$h .= '<tr><td>' . esc_html( $model ) . ( in_array( $model, $gate, true ) ? ' <span class="mute">' . esc_html__( '(model gateway)', 'zorderz' ) . '</span>' : '' ) . '<input type="hidden" name="prices[' . (int) $i . '][model]" value="' . esc_attr( $model ) . '"></td>';
 				foreach ( $cols as $j => $c ) {
 					$h .= '<td class="n"><input type="number" step="0.0001" min="0" aria-label="' . esc_attr( $model . ' ' . $c ) . '" name="prices[' . (int) $i . '][p][' . (int) $j . ']" value="' . esc_attr( '' === $p[ $j ] ? '' : (string) $p[ $j ] ) . '"></td>';
 				}
 				$h .= '</tr>';
 			}
 			$h .= '</tbody></table></div>';
+			if ( $gate ) {
+				$h .= '<p class="mute">' . esc_html__( 'For a model of the gateway, In and Out are enough.', 'zorderz' ) . '</p>';
+			}
 		}
 		$h .= '<h2>' . esc_html__( 'Region', 'zorderz' ) . '</h2>';
 		$h .= '<label for="zdz-llm-geo">' . esc_html__( 'Where the provider runs each call (empty: the provider\'s default)', 'zorderz' ) . '</label><input type="text" id="zdz-llm-geo" name="geo" value="' . esc_attr( $conn['inference_geo'] ) . '" autocomplete="off" spellcheck="false">';
@@ -400,16 +451,23 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		foreach ( array_keys( ZDZ_Core_LLM::SLOTS ) as $k ) {
 			$models[ $k ] = self::clean_model( $post['models'][ $k ] ?? '' );
 		}
-		$prices = array();
+		$prices  = array();
+		$gateway = self::gateway_models();
 		foreach ( (array) ( $post['prices'] ?? array() ) as $row ) {
-			$m = self::clean_model( is_array( $row ) ? ( $row['model'] ?? '' ) : '' );
-			$p = is_array( $row ) ? (array) ( $row['p'] ?? array() ) : array();
-			if ( '' === $m || ! in_array( $m, $models, true ) ) {
+			$m    = self::clean_model( is_array( $row ) ? ( $row['model'] ?? '' ) : '' );
+			$p    = is_array( $row ) ? (array) ( $row['p'] ?? array() ) : array();
+			$gate = in_array( $m, $gateway, true ) && ! in_array( $m, $models, true );
+			if ( '' === $m || ( ! $gate && ! in_array( $m, $models, true ) ) ) {
 				continue;
 			}
 			$vals = array();
 			for ( $j = 0; $j < 5; $j++ ) {
 				$vals[] = self::clean_amount( $p[ $j ] ?? null, self::MAX_PRICE );
+			}
+			if ( $gate && null !== $vals[0] && null !== $vals[4] ) {
+				for ( $j = 1; $j < 4; $j++ ) {   // the gateway's own price list knows In and Out only: a cached token counts as any other
+					$vals[ $j ] = null === $vals[ $j ] ? $vals[0] : $vals[ $j ];
+				}
 			}
 			if ( ! in_array( null, $vals, true ) ) {
 				$prices[ $m ] = $vals;
@@ -776,11 +834,11 @@ html[data-theme="dark"] .zdz-llm,.zdz-llm.zdz-llm-dark{--l-bg:#161b22;--l-fg:#e6
 		$ids  = array_keys( $cases );
 		$says = array(
 			'done'     => __( 'Done: %1$s of %2$s passed, %3$s.', 'zorderz' ),
-			'saving'   => __( 'Saving...', 'zorderz' ),
+			'saving'   => __( 'Saving…', 'zorderz' ),
 			'reload'   => __( 'Reload the page to use the time lines.', 'zorderz' ),
 			'unsaved'  => __( 'The results could not be saved.', 'zorderz' ),
 			'retry'    => __( 'The results could not be saved. Try again.', 'zorderz' ),
-			'check'    => __( 'Check %1$s of %2$s: %3$s...', 'zorderz' ),
+			'check'    => __( 'Check %1$s of %2$s: %3$s…', 'zorderz' ),
 			'norun'    => __( 'That check could not run.', 'zorderz' ),
 			'noanswer' => __( 'Check %s did not answer; going on.', 'zorderz' ),
 		);

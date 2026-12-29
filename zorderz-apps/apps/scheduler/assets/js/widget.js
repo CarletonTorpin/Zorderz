@@ -2,10 +2,15 @@
  * Zorderz Scheduler — calendar widget.
  *
  * Vanilla JS (no build step, matches the platform). Talks to zorderz/v1/scheduler REST.
- * Three views share one month grid surface:
- *   • Calendar     — appointments (personal + shared), click to add/edit.
- *   • Availability — paint your own open/busy days; dictation flow.
- *   • Team         — everyone's free/busy as rows.
+ * The tabs:
+ *   • Week     — one row a person, drawn by board.js; it opens here.
+ *   • Month    — appointments (personal + shared), click to add/edit.
+ *   • Days off — paint your own free/busy hours; dictation flow.
+ *   • Team     — everyone's free/busy as rows (only where a site turns the tab on).
+ *
+ * Two doors for the rest of the page:
+ *   zschOpenEditor( bundle )            a new appointment filled in from a job (schedule-button.js)
+ *   zschOpenAppointment( id, day )      one appointment in the editor (board.js)
  *
  * All times are handled as UTC ISO on the wire; the UI renders in the
  * configured tz (zschData.tz) and sends wall-clock "local" strings the server
@@ -18,7 +23,7 @@
 	if (!D.restUrl) { return; }
 	var root = document.getElementById('zsch-widget');
 
-	// Idempotency guard: the inline boot fallback (v1.0.5) may inject a second
+	// Idempotency guard: the inline boot fallback may inject a second
 	// copy of this file if the first didn't initialize. If the widget is already
 	// mounted, do nothing — prevents double event listeners / double render.
 	if (root && root.getAttribute('data-zsch-mounted') === '1') { return; }
@@ -62,9 +67,8 @@
 	function el(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
 	function pad(n) { return (n < 10 ? '0' : '') + n; }
 
-	// G2 (v1.5.1): REST nonces die in 12-24h while the PWA's auth cookie
-	// lives on — the "calendar quietly stopped saving" class. Two defenses:
-	// a 6h keepalive (below) and a one-shot 403 retry with a fresh nonce.
+	// A page's nonce dies in 12 to 24 hours while the person stays signed in, and saving would
+	// quietly stop. So it is renewed every 6 hours, and a 403 is tried once more with a fresh one.
 	function freshNonce() {
 		var fd = new FormData();
 		fd.append('action', 'zdz_fresh_nonce');
@@ -103,7 +107,7 @@
 			body: opts.body ? JSON.stringify(opts.body) : undefined
 		})
 		.then(function (r) {
-			// G2: expired-nonce 403 → ONE fresh-nonce retry, then give up soft.
+			// An expired nonce: ONE retry with a fresh one, then give up softly.
 			if (r.status === 403 && !_retried) {
 				return r.json().catch(function () { return {}; }).then(function (body) {
 					if (body && body.code === 'rest_cookie_invalid_nonce') {
@@ -122,9 +126,9 @@
 	}
 
 	function toast(msg, isErr, ms) {
-		var t = $('#zsch-toast');
+		var t = document.getElementById('zsch-toast');   // not $(): after the first message it is no longer inside the widget
 		if (!t) return;
-		/* v1.5.3: portal the toast to <body>. position:fixed is defeated when
+		/* Portal the toast to <body>. position:fixed is defeated when
 		 * any widget ancestor gains a transform/contain (theme card animations),
 		 * which clipped save confirmations inside the dashboard widget. */
 		if (t.parentNode !== document.body) document.body.appendChild(t);
@@ -135,12 +139,34 @@
 		t._t = setTimeout(function () { t.hidden = true; }, ms || 3200);
 	}
 
-	// ── date utilities (work in the configured tz via Intl) ────────
+	// ── date utilities ─────────────────────────────────────────────
+	// Every time on this page is the BUSINESS's clock (D.tz), whatever zone the phone is in: a Date here carries that
+	// clock in its local fields. The server reads what the form sends in the same zone, so a visit opened and saved on a
+	// phone one zone over stays where it was.
+	var clock = null;
+	try {
+		clock = new Intl.DateTimeFormat('en-US', { timeZone: D.tz || undefined, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+	} catch (e) { clock = null; /* a zone this browser has no name for: "+05:30" is read below, any other is the phone's own */ }
+	var fixed = /^([+-])(\d{2}):?(\d{2})$/.exec(String(D.tz || ''));
+
+	/** A moment as the business's clock reads it: a Date whose local year, month, day, hours and minutes are that clock's. */
+	function wall(d) {
+		if (fixed) {
+			var t = new Date(d.getTime() + (fixed[1] === '-' ? -1 : 1) * ((+fixed[2]) * 60 + (+fixed[3])) * 60000);
+			return new Date(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate(), t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds());
+		}
+		if (!clock) { return d; }
+		var p = {};
+		clock.formatToParts(d).forEach(function (x) { p[x.type] = +x.value; });
+		return new Date(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+	}
+	function clockNow() { return wall(new Date()); }
+
 	// We keep a "cursor" Date at local noon to avoid DST edge slips.
 	var state = {
-		view: 'month',          // month | availability | team
+		view: 'board',          // board (the Week tab) | month | availability (Days off) | team
 		scope: 'all',           // all | personal | shared
-		cursor: startOfMonth(new Date()),
+		cursor: startOfMonth(clockNow()),
 		paintKind: 'open',
 		events: [],
 		availability: [],
@@ -159,20 +185,23 @@
 	function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 	function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
 
-	// Parse a UTC ISO (….Z) into a local Date object.
+	// Parse a UTC ISO (….Z) into a Date on the business's clock.
+	var read = {};   // iso => ms: a month asks for the same few hundred times over and over
 	function parseUTC(iso) {
 		if (!iso) return null;
-		// Browsers parse trailing Z as UTC; the Date is then in local tz.
-		var d = new Date(iso);
-		return isNaN(d.getTime()) ? null : d;
+		if (read[iso] === undefined) {
+			var d = new Date(iso);
+			read[iso] = isNaN(d.getTime()) ? null : wall(d).getTime();
+		}
+		return read[iso] === null ? null : new Date(read[iso]);
 	}
-	// Format a Date as a datetime-local input value (local wall clock).
+	// Format a Date as a datetime-local input value (its wall clock).
 	function toInputLocal(d) {
 		return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 	}
-	// A datetime-local string is already "local wall clock" — send as-is.
+	// A datetime-local string is already the business's wall clock: sent as it is.
 	function fromInputLocal(v) { return v ? v.replace('T', ' ') + ':00' : ''; }
-	// v1.2.0: parse a 'YYYY-MM-DD' key back into a local noon Date (noon avoids
+	// Parse a 'YYYY-MM-DD' key back into a local noon Date (noon avoids
 	// any DST edge that midnight could hit). Used by availability drag commit.
 	function parseYmd(s) {
 		var p = String(s).split('-');
@@ -183,13 +212,26 @@
 	var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 	var DOW_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+	// The business's way, as the Week has it (zschVisits): its first day of the week, whether the month or the day
+	// comes first, and its clock.
+	var WEEK_START = Math.max(0, Math.min(6, parseInt(D.weekStart, 10) || 0));   // 0 = Sunday
+	function sinceWeekStart(d) { return (d.getDay() - WEEK_START + 7) % 7; }
+	function dayFirst() { return !!(window.zschVisits && window.zschVisits.day_first); }
+	/** "June 28" or "28 June"; short: "Jun 28" or "28 Jun". */
+	function monthDay(d, short) {
+		var m = short ? MONTHS[d.getMonth()].slice(0, 3) : MONTHS[d.getMonth()];
+		return dayFirst() ? d.getDate() + ' ' + m : m + ' ' + d.getDate();
+	}
+	/** 14 as "2 PM", or "14:00". */
+	function hourText(h) { return window.ZSCHVisits ? window.ZSCHVisits.clock(h * 60) : pad(h) + ':00'; }
+
 	// ── data loading ───────────────────────────────────────────────
 	function windowParams() {
 		// Pad the month with the leading/trailing days shown in the grid.
 		var first = startOfMonth(state.cursor);
-		var gridStart = new Date(first); gridStart.setDate(first.getDate() - first.getDay());
+		var gridStart = new Date(first); gridStart.setDate(first.getDate() - sinceWeekStart(first));
 		var last = endOfMonth(state.cursor);
-		var gridEnd = new Date(last); gridEnd.setDate(last.getDate() + (6 - last.getDay()));
+		var gridEnd = new Date(last); gridEnd.setDate(last.getDate() + (6 - sinceWeekStart(last)));
 		return 'start=' + ymd(gridStart) + '&end=' + ymd(gridEnd);
 	}
 
@@ -199,7 +241,7 @@
 		loading(true);
 		return api('/events?' + windowParams() + '&scope=' + state.scope).then(function (res) {
 			state.events = (res && res.events) || [];
-			lastDataLoad = Date.now(); // v1.5.2: freshness stamp
+			lastDataLoad = Date.now(); // Freshness stamp
 			loading(false);
 		});
 	}
@@ -221,6 +263,7 @@
 	function loadRoster() {
 		return api('/team').then(function (res) {
 			state.roster = (res && res.members) || [];
+			if (jobLine) { jobLine(); drawPeople(); }   // an appointment opened from a job names its people
 			if (res && typeof res.is_admin !== 'undefined') { D.isAdmin = res.is_admin; }
 			renderLegend();
 			return res;
@@ -243,10 +286,11 @@
 		var leg = $('#zsch-legend');
 		leg.innerHTML = '';
 		if (state.scope === 'personal' || state.view === 'availability') return;
-		// Show a compact owner legend for shared/all.
-		var seen = {};
-		state.roster.slice(0, 8).forEach(function (m) {
-			if (seen[m.user_id]) return; seen[m.user_id] = 1;
+		// Whose colors are on the calendar now: everybody with something on it, and nobody else.
+		var has = {}, seen = {};
+		state.events.forEach(function (ev) { if (ev.scope === 'shared') { has[parseInt(ev.owner_user_id, 10)] = 1; } });
+		state.roster.forEach(function (m) {
+			if (seen[m.user_id] || !has[parseInt(m.user_id, 10)]) return; seen[m.user_id] = 1;
 			var chip = el('span', 'zsch-w-legchip');
 			var dot = el('span', 'zsch-w-legdot'); dot.style.background = m.color;
 			chip.appendChild(dot); chip.appendChild(document.createTextNode(m.name.split(' ')[0]));
@@ -258,12 +302,12 @@
 	function renderGridHead(headId) {
 		var head = $(headId);
 		head.innerHTML = '';
-		DOW.forEach(function (d) { head.appendChild(el('div', 'zsch-w-doh', d)); });
+		for (var i = 0; i < 7; i++) { head.appendChild(el('div', 'zsch-w-doh', DOW[(WEEK_START + i) % 7])); }
 	}
 
 	function buildGridDays() {
 		var first = startOfMonth(state.cursor);
-		var gridStart = new Date(first); gridStart.setDate(first.getDate() - first.getDay());
+		var gridStart = new Date(first); gridStart.setDate(first.getDate() - sinceWeekStart(first));
 		var days = [];
 		for (var i = 0; i < 42; i++) {
 			var d = new Date(gridStart); d.setDate(gridStart.getDate() + i);
@@ -279,20 +323,19 @@
 			// Overlaps the day.
 			var dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0);
 			var dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
-			return s <= dayEnd && e >= dayStart;
+			return s <= dayEnd && (e > dayStart || s >= dayStart);   // one that ends at midnight is not on the day that begins then
 		});
 	}
 
 	function renderMonth() {
-		// D2 (v1.5.0): the cascade replaces the grid presentation when the flag
-		// is on. Every existing repaint path (refreshActiveView, scope chips,
-		// editor save/delete) funnels through renderMonth, so hooking here means
-		// the cascade repaints everywhere the grid used to.
+		// Every repaint of the Month (refreshActiveView, scope chips, editor
+		// save/delete) comes through here, whichever way the Month is drawn.
+		renderLegend();
 		if (V2) { renderCascade(); return; }
 		renderGridHead('#zsch-grid-head');
 		var grid = $('#zsch-grid');
 		grid.innerHTML = '';
-		var today = new Date();
+		var today = clockNow();
 		buildGridDays().forEach(function (d) {
 			var cell = el('div', 'zsch-w-cell');
 			if (d.getMonth() !== state.cursor.getMonth()) cell.classList.add('is-out');
@@ -313,7 +356,7 @@
 			if (more > 0) {
 				var moreBtn = el('button', 'zsch-w-more', '+' + more + ' more');
 				moreBtn.type = 'button';
-				moreBtn.setAttribute('aria-label', more + ' more events on ' + MONTHS[d.getMonth()] + ' ' + d.getDate());
+				moreBtn.setAttribute('aria-label', more + ' more events on ' + monthDay(d));
 				(function (dd) {
 					moreBtn.addEventListener('click', function (e) { e.stopPropagation(); openDayDetail(dd); });
 				})(d);
@@ -351,6 +394,7 @@
 		pill.type = 'button';
 		pill.classList.add(ev.scope === 'shared' ? 'is-shared' : 'is-personal');
 		if (ev.busy_status === 'free') pill.classList.add('is-free');
+		pill.disabled = !!ev.busy_only;   // time somebody is busy, and nothing to open
 		var dot = el('span', 'zsch-w-evtdot');
 		dot.style.background = ev.scope === 'shared' ? colorForOwner(ev.owner_user_id) : 'var(--zsch-personal, #0ea5e9)';
 		pill.appendChild(dot);
@@ -370,7 +414,8 @@
 		if (!s) { return ''; }
 		var a = pad(s.getHours()) + ':' + pad(s.getMinutes());
 		if (!e) { return a; }
-		return a + '–' + pad(e.getHours()) + ':' + pad(e.getMinutes());
+		var b = pad(e.getHours()) + ':' + pad(e.getMinutes());
+		return window.ZSCHVisits ? window.ZSCHVisits.range(a, b) : a + ' to ' + b;   // as the Week writes it
 	}
 
 	// ── day-detail popover: all events for a day, per person ───────────
@@ -378,7 +423,7 @@
 		var title = $('#zsch-day-title');
 		var body = $('#zsch-day-body');
 		if (!title || !body) { return; }
-		title.textContent = DOW_FULL[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate();
+		title.textContent = DOW_FULL[d.getDay()] + ', ' + monthDay(d);
 		body.innerHTML = '';
 
 		var events = sortEvents(eventsOnDay(d));
@@ -388,6 +433,7 @@
 			events.forEach(function (ev) {
 				var row = el('button', 'zsch-w-dayrow');
 				row.type = 'button';
+				row.disabled = !!ev.busy_only;
 				var dot = el('span', 'zsch-w-daydot');
 				dot.style.background = ev.scope === 'shared' ? colorForOwner(ev.owner_user_id) : 'var(--zsch-personal, #0ea5e9)';
 				row.appendChild(dot);
@@ -417,14 +463,14 @@
 	}
 
 	// ── rendering: availability painting ───────────────────────────
-	// ── Availability as an 8am–8pm hour grid ───────────────────────────────
-	// v1.2.0: each day is modelled as DAY_SLOTS one-hour slots from DAY_START_H
-	// to DAY_END_H. A slot is 'open', 'busy', or null (unset). This replaces the
-	// old whole-day open/busy/"Mixed" model — there is no Mixed any more; every
-	// hour is explicitly Available, Busy, or Not set.
-	var DAY_START_H = 8;   // 8am
-	var DAY_END_H   = 20;  // 8pm
-	var DAY_SLOTS   = DAY_END_H - DAY_START_H; // 12 one-hour slots
+	// ── Availability as an hour grid ───────────────────────────────────────
+	// Each day is modelled as DAY_SLOTS one-hour slots from DAY_START_H
+	// to DAY_END_H (ZSCH_Visits::paint_hours(): 8 to 20, wider where the business
+	// works longer). A slot is 'open', 'busy', or null (unset).
+	var PAINT       = D.paint || {};
+	var DAY_START_H = parseInt(PAINT.first, 10) >= 0 ? parseInt(PAINT.first, 10) : 8;
+	var DAY_END_H   = parseInt(PAINT.last, 10) > DAY_START_H ? parseInt(PAINT.last, 10) : 20;
+	var DAY_SLOTS   = DAY_END_H - DAY_START_H;
 
 	function blocksOnDay(d, ownerId) {
 		return state.availability.filter(function (b) {
@@ -438,7 +484,7 @@
 	}
 
 	// Build the per-hour state array for a day from its stored blocks. Each
-	// block is clamped to the 8am–8pm window and rasterised onto the slots.
+	// block is clamped to the window and rasterised onto the slots.
 	// Later blocks win on overlap (last-writer), which matches how we re-save.
 	function dayHourState(d, ownerId) {
 		var slots = new Array(DAY_SLOTS).fill(null);
@@ -481,10 +527,10 @@
 		renderGridHead('#zsch-avail-head');
 		var grid = $('#zsch-avail-grid');
 		grid.innerHTML = '';
-		var today = new Date();
+		var today = clockNow();
 		buildGridDays().forEach(function (d) {
 			var cell = el('div', 'zsch-w-cell zsch-w-cell--avail');
-			cell.dataset.date = ymd(d); // v1.2.0: needed for drag hit-testing
+			cell.dataset.date = ymd(d); // Needed for drag hit-testing
 			if (d.getMonth() !== state.cursor.getMonth()) cell.classList.add('is-out');
 			if (sameDay(d, today)) cell.classList.add('is-today');
 
@@ -492,11 +538,11 @@
 			head.appendChild(el('span', 'zsch-w-cellnum', String(d.getDate())));
 			cell.appendChild(head);
 
-			// The hour track (8am at top → 8pm at bottom) with 3-hour ticks.
+			// The hour track, the first hour at the top, with a tick every 3 hours.
 			var track = el('div', 'zsch-w-track');
-			for (var t = 1; t < 4; t++) {
+			for (var t = 3; t < DAY_SLOTS; t += 3) {
 				var tick = el('div', 'zsch-w-tick');
-				tick.style.top = (t * 3 / DAY_SLOTS * 100) + '%';
+				tick.style.top = (t / DAY_SLOTS * 100) + '%';
 				track.appendChild(tick);
 			}
 			cell.appendChild(track);
@@ -509,10 +555,9 @@
 	}
 
 	// ── Drag-to-paint across the hour grid ─────────────────────────────────
-	// v1.2.0: pointer drag on the availability grid paints hour-slots. Dragging
-	// within a day paints that hour span; dragging across days paints the
-	// dragged hour range on each day touched. On pointerup, every dirtied day is
-	// re-saved (its blocks replaced with clean contiguous runs — no "Mixed").
+	// Pointer drag on the availability grid paints hour-slots within the day it
+	// began on. On pointerup that day is re-saved (its blocks replaced with clean
+	// contiguous runs).
 	var availDrag = { on: false, startCell: null, startSlot: null, dirty: {}, bound: false };
 
 	function slotFromPointer(cell, clientY) {
@@ -536,7 +581,7 @@
 			// Snapshot the current slots for this day so we can re-save it whole.
 			var d = parseYmd(key);
 			var cur = dayHourState(d, state.me);
-			// v1.4.0: keep the PRE-gesture model too — it powers the
+			// Keep the PRE-gesture model too — it powers the
 			// overwrite-confirm chip and the 5s Undo toast (WCAG 2.5.2 abort/undo).
 			availDrag.dirty[key] = { d: d, slots: cur, orig: cur.slice() };
 		}
@@ -548,39 +593,13 @@
 		if (track) renderDayBar(track, model);
 	}
 
-	// Find the availability cell under a viewport point. Uses elementsFromPoint
-	// (plural) so it still resolves the cell even when an ancestor with
-	// overflow:clip (the theme's .view / .dash-widget-body) is the topmost hit —
-	// we scan the stack for the first cell rather than trusting the single top
-	// element. Used only for CROSS-DAY drag tracking; the single-day path relies
-	// on pointer capture, not hit-testing.
-	function cellUnderPoint(x, y) {
-		var list = document.elementsFromPoint(x, y) || [];
-		for (var i = 0; i < list.length; i++) {
-			var c = list[i].closest ? list[i].closest('.zsch-w-cell--avail') : null;
-			if (c) return c;
-		}
-		// Fallback: brute-force test each cell's rect (robust under any clipping).
-		var cells = document.querySelectorAll('#zsch-avail-grid .zsch-w-cell--avail');
-		for (var k = 0; k < cells.length; k++) {
-			var r = cells[k].getBoundingClientRect();
-			if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return cells[k];
-		}
-		return null;
-	}
-
 	// ═════════════════════════════════════════════════════════════════
-	// v1.4.0 — availability interaction support module
+	// Availability interaction support module
 	// ═════════════════════════════════════════════════════════════════
-
-	// Deliberate multi-day painting is RETIRED for now (a drag across days could
-	// overwrite other days); kept behind this constant so a future release can re-enable it as an
-	// explicit mode. Do not flip without an on-screen mode toggle.
-	var MULTIDAY_PAINT = false;
 
 	function prettyDate(key) {
 		var d = parseYmd(key);
-		return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+		return window.ZSCHVisits ? window.ZSCHVisits.day(key) : DOW[d.getDay()] + ' ' + monthDay(d, true);
 	}
 
 	// ── press-progress ring (visual stand-in for haptics; iOS Safari has no
@@ -637,8 +656,7 @@
 	}
 
 	// ── save ONE day's slot model (delete existing blocks → POST contiguous
-	//    runs). Extracted from commitDirtyDays so the Day Editor's Save and the
-	//    Undo path reuse the exact proven v1.2.2 wire format. ──
+	//    runs): a painted day, the Day Editor's Save and Undo all go this way. ──
 	function saveDayModel(d, slots) {
 		var existing = blocksOnDay(d, state.me);
 		var del = existing.map(function (b) { return api('/availability/' + b.id, { method: 'DELETE' }); });
@@ -761,7 +779,7 @@
 			var lab = document.createElement('span');
 			lab.className = 'zsch-de-lab';
 			var h = DAY_START_H + i;
-			lab.textContent = (h % 12 === 0 ? 12 : h % 12) + (h < 12 ? 'am' : 'pm');
+			lab.textContent = hourText(h);
 			row.appendChild(lab);
 			track.appendChild(row);
 			rows.push(row);
@@ -821,7 +839,8 @@
 		back.appendChild(panel);
 		document.body.appendChild(back);
 
-		var closeAll = function () { if (back.parentNode) back.parentNode.removeChild(back); };
+		var over = layer(function () { if (back.parentNode) back.parentNode.removeChild(back); });
+		var closeAll = function () { over.close(); };
 		close.addEventListener('click', closeAll);
 		cancel.addEventListener('click', closeAll);
 		back.addEventListener('click', function (e) { if (e.target === back) closeAll(); });
@@ -851,19 +870,15 @@
 		});
 	}
 
-	// v1.2.2: bind the drag DIRECTLY to each cell with pointer capture, instead
-	// of one grid-level listener that depended on document.elementFromPoint
-	// (which fails inside the theme's nested overflow:clip scrollers — the cell
-	// painted but pointerup/commit never fired, so edits weren't saved). With
-	// setPointerCapture, once a drag begins on a cell, every move/up routes to
-	// that cell regardless of overlays.
+	// The drag is bound to each cell with pointer capture: once it begins on a
+	// cell, every move/up goes to that cell, whatever lies above it (hit-testing
+	// fails inside the theme's nested overflow:clip scrollers).
 	//
-	// v1.4.0: ONE DAY PER GESTURE + LONG-PRESS DAY EDITOR + OVERWRITE GUARD.
+	// ONE DAY PER GESTURE + LONG-PRESS DAY EDITOR + OVERWRITE GUARD.
 	// A finger dragged across the grid would select many days and could overwrite
 	// other ones, so it is one press per day: lift the thumb to get the next day.
-	// The cross-day rectangle is RETIRED behind MULTIDAY_PAINT
-	// (default OFF) — a gesture affects ONLY the day it started on; vertical
-	// drag still sets the hour range within that day. NEW: press-and-hold
+	// A gesture affects ONLY the day it started on; a vertical
+	// drag sets the hour range within that day. Press-and-hold
 	// (500ms, 10px slop) opens the full-width DAY EDITOR (the pressed day as a big
 	// box to drag in more finely);
 	// a ✎ Edit-hours chip after any paint is the always-visible route to the
@@ -883,7 +898,7 @@
 			if (cell._zschBound) return;
 			cell._zschBound = true;
 
-			// D3: VoiceOver — name the day and both interactions.
+			// VoiceOver — name the day and both interactions.
 			if (cell.dataset.date && !cell.getAttribute('aria-label')) {
 				cell.setAttribute('role', 'button');
 				cell.setAttribute('aria-label', prettyDate(cell.dataset.date) +
@@ -929,18 +944,6 @@
 					lp.painted = true;
 					applyPaint(cell, availDrag.startSlot, availDrag.startSlot);
 				}
-				if (MULTIDAY_PAINT) {
-					// Deliberate multi-day mode (flagged OFF; a future release may
-					// re-enable it behind an explicit user toggle).
-					var over = cellUnderPoint(e.clientX, e.clientY) || availDrag.startCell;
-					if (over !== availDrag.startCell && over.dataset.date) {
-						var curSlot = slotFromPointer(over, e.clientY);
-						applyPaint(availDrag.startCell, availDrag.startSlot, DAY_SLOTS - 1);
-						paintBetweenDays(availDrag.startCell, over);
-						applyPaint(over, 0, curSlot);
-						return;
-					}
-				}
 				// ONE DAY PER GESTURE: movement outside the origin cell is ignored;
 				// vertical drag adjusts the hour range WITHIN the pressed day only.
 				applyPaint(availDrag.startCell, availDrag.startSlot, slotFromPointer(availDrag.startCell, e.clientY));
@@ -962,7 +965,7 @@
 				}
 				if (!lp.painted) {
 					// Clean tap (no movement, released before the long-press fired):
-					// paint the tapped hour slot — the original v1.2.2 tap behavior.
+					// paint the tapped hour slot.
 					applyPaint(origin, availDrag.startSlot, availDrag.startSlot);
 				}
 				maybeConfirmThenCommit(origin);
@@ -973,31 +976,16 @@
 		showLongPressHintOnce();
 	}
 
-	// Paint the full 8am–8pm window on every in-month day strictly between two
-	// cells (used when a drag spans more than two days). Order-independent.
-	function paintBetweenDays(cellA, cellB) {
-		var a = parseYmd(cellA.dataset.date).getTime();
-		var b = parseYmd(cellB.dataset.date).getTime();
-		var lo = Math.min(a, b), hi = Math.max(a, b);
-		var cells = document.querySelectorAll('#zsch-avail-grid .zsch-w-cell--avail');
-		Array.prototype.forEach.call(cells, function (c) {
-			if (!c.dataset.date || c.classList.contains('is-out')) return;
-			var t = parseYmd(c.dataset.date).getTime();
-			if (t > lo && t < hi) applyPaint(c, 0, DAY_SLOTS - 1);
-		});
-	}
-
 	// Re-save every day touched by the drag: delete its existing blocks, then
 	// create one block per contiguous run of the same kind (open/busy). Cleared
-	// slots become no block at all. This is what guarantees a clean, Mixed-free
-	// representation that round-trips with the server.
+	// slots become no block at all.
 	function commitDirtyDays() {
 		var keys = Object.keys(availDrag.dirty);
 		if (!keys.length) return;
 		var work = availDrag.dirty;
 		availDrag.dirty = {};
 
-		// v1.4.0: the per-day delete+create wire logic lives in
+		// The per-day delete+create wire logic lives in
 		// saveDayModel() (shared with the Day Editor's Save and with Undo).
 		var ops = keys.map(function (key) {
 			var entry = work[key];
@@ -1008,9 +996,8 @@
 			.then(function () { return loadAvailabilityMine(); })
 			.then(renderAvailability)
 			.then(function () {
-				// v1.4.0: saved-toast gains UNDO (restores the pre-gesture
-				// hours — WCAG 2.5.2 abort/undo, so an overwrite can be taken back)
-				// and ✎ EDIT HOURS (the always-visible route to the Day Editor,
+				// The saved toast has UNDO (the hours as they were before the
+				// gesture: WCAG 2.5.2 abort/undo) and ✎ EDIT HOURS (the always-visible route to the Day Editor,
 				// so long-press is never the only path).
 				var label = keys.length === 1 ? prettyDate(keys[0]) + ' saved' : 'Availability saved';
 				actionToast(label, [
@@ -1097,7 +1084,7 @@
 					cell.appendChild(el('span', 'zsch-w-teamglyph', glyph));
 					var stateWord = hasBusy && !hasOpen ? 'busy' : (hasOpen && !hasBusy ? 'open' : 'partly available');
 					var stateCap  = hasBusy && !hasOpen ? 'Busy' : (hasOpen && !hasBusy ? 'Open' : 'Open & busy');
-					var when      = MONTHS[dd.getMonth()] + ' ' + day;
+					var when      = monthDay(dd);
 
 					/* WHAT, not just WHEN, for work calendars. The server decides
 					 * disclosure; this only renders what it was given. A personal
@@ -1166,51 +1153,87 @@
 		return new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 12, m[5] ? +m[5] : 0, 0, 0);
 	}
 
+	/* Each has a kind (k), so that moving the date can keep "every week" and change the weekday with it. */
 	function repeatPresets(d) {
-		if (!d || isNaN(d.getTime())) { return [{ v: '', t: 'Does not repeat' }]; }
+		if (!d || isNaN(d.getTime())) { return [{ k: '', v: '', t: 'Does not repeat' }]; }
 		var dow = d.getDay();
 		var dom = d.getDate();
 		var tok = RRULE_DAYS[dow];
 		var nth = Math.ceil(dom / 7);
 		var out = [
-			{ v: '', t: 'Does not repeat' },
-			{ v: 'FREQ=DAILY', t: 'Every day' },
-			{ v: 'FREQ=WEEKLY;BYDAY=' + tok, t: 'Every week on ' + DAY_NAMES[dow] },
-			{ v: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=' + tok, t: 'Every 2 weeks on ' + DAY_NAMES[dow] },
-			{ v: 'FREQ=MONTHLY;BYMONTHDAY=' + dom, t: 'Every month on day ' + dom }
+			{ k: '', v: '', t: 'Does not repeat' },
+			{ k: 'day', v: 'FREQ=DAILY', t: 'Every day' },
+			{ k: 'week', v: 'FREQ=WEEKLY;BYDAY=' + tok, t: 'Every week on ' + DAY_NAMES[dow] },
+			{ k: 'weeks', v: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=' + tok, t: 'Every 2 weeks on ' + DAY_NAMES[dow] },
+			{ k: 'month', v: 'FREQ=MONTHLY;BYMONTHDAY=' + dom, t: 'Every month on day ' + dom }
 		];
 		/* The "nth weekday" preset only exists for the first four weeks: a fifth
 		 * occurrence does not happen every month, so offering it would make a
 		 * series that skips months without anybody being told. */
 		if (nth <= 4) {
-			out.push({ v: 'FREQ=MONTHLY;BYDAY=' + nth + tok, t: 'Every month on the ' + ORDINALS[nth] + ' ' + DAY_NAMES[dow] });
+			out.push({ k: 'nth', v: 'FREQ=MONTHLY;BYDAY=' + nth + tok, t: 'Every month on the ' + ORDINALS[nth] + ' ' + DAY_NAMES[dow] });
 		}
-		out.push({ v: 'FREQ=MONTHLY;BYMONTHDAY=-1', t: 'Every month on the last day' });
-		out.push({ v: 'FREQ=YEARLY', t: 'Every year on this date' });
+		out.push({ k: 'last', v: 'FREQ=MONTHLY;BYMONTHDAY=-1', t: 'Every month on the last day' });
+		out.push({ k: 'year', v: 'FREQ=YEARLY', t: 'Every year on this date' });
 		return out;
 	}
+
+	/** A rule in two: what it does (`base`, its parts in one order) and when it stops (`tail`: ";UNTIL=…" or ";COUNT=…"). */
+	function ruleParts(rule) {
+		var tail = '', base = String(rule || '').split(';').filter(function (p) {
+			if (/^(UNTIL|COUNT)=/.test(p)) { tail += ';' + p; return false; }
+			return p !== '';
+		});
+		return { base: base.sort().join(';'), tail: tail };
+	}
+
+	/** The kind of repeat a rule is for an appointment that starts on this day: one of the kinds above, or null. */
+	function repeatKind(rule, d) {
+		var base = ruleParts(rule).base;
+		var o = repeatPresets(d).filter(function (x) { return ruleParts(x.v).base === base; })[0];
+		return o ? o.k : null;
+	}
+
+	/** ", until Dec 16" or ", 10 times": when a rule stops, in words. */
+	function tailWords(tail) {
+		var u = /UNTIL=(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z)?/.exec(tail), n = /COUNT=(\d+)/.exec(tail);
+		if (n) { return ', ' + n[1] + (n[1] === '1' ? ' time' : ' times'); }
+		if (!u) { return ''; }
+		var d = u[4] ? parseUTC(u[1] + '-' + u[2] + '-' + u[3] + 'T' + u[4] + ':' + u[5] + ':' + u[6] + 'Z') : new Date(+u[1], +u[2] - 1, +u[3], 12);
+		return ', until ' + monthDay(d, true) + (d.getFullYear() === clockNow().getFullYear() ? '' : ', ' + d.getFullYear());
+	}
+
+	var repeatFor = null;                 // the start the choices were last written for
 
 	function buildRepeatOptions(keepRule) {
 		var sel = $('#zsch-f-repeat');
 		if (!sel) { return; }
+		var d = editorStartDate(), opts = repeatPresets(d);
 		var want = (typeof keepRule === 'string') ? keepRule : sel.value;
-		var opts = repeatPresets(editorStartDate());
-		var matched = false;
+		if (typeof keepRule !== 'string' && want && d && repeatFor) {
+			// The start was moved: "every week on Wednesday" goes along to the new weekday.
+			var k = repeatKind(want, repeatFor);
+			var to = opts.filter(function (o) { return o.k === k; })[0] || (k === 'nth' ? opts.filter(function (o) { return o.k === 'month'; })[0] : null);
+			if (k && to) { want = to.v + ruleParts(want).tail; }
+		}
+		if (d) { repeatFor = d; }
+		var parts = ruleParts(want), matched = !want;
 		while (sel.firstChild) { sel.removeChild(sel.firstChild); }
 		opts.forEach(function (o) {
-			if (o.v === want) { matched = true; }
+			var is = o.v && ruleParts(o.v).base === parts.base;
+			if (is) { matched = true; }
 			var opt = document.createElement('option');
-			opt.value = o.v;
-			opt.textContent = o.t;
+			opt.value = is ? want : o.v;      // as it is stored, with the day it stops
+			opt.textContent = o.t + (is ? tailWords(parts.tail) : '');
 			sel.appendChild(opt);
 		});
-		/* A rule none of the presets match — written by another client — is
+		/* A rule none of the presets match (written by another calendar) is
 		 * kept verbatim rather than snapped to the nearest preset, which would
 		 * silently change when the job happens. */
-		if (want && !matched) {
+		if (!matched) {
 			var custom = document.createElement('option');
 			custom.value = want;
-			custom.textContent = 'Custom: ' + want;
+			custom.textContent = 'As it was set in another calendar';
 			sel.appendChild(custom);
 		}
 		sel.value = want || '';
@@ -1274,11 +1297,12 @@
 		});
 		wrap.appendChild(card);
 		(root || document.body).appendChild(wrap);
-		function done(scope) {
+		var picked = '', over = layer(function () {
 			document.removeEventListener('keydown', onKey);
 			if (wrap.parentNode) { wrap.parentNode.removeChild(wrap); }
-			cb(scope);
-		}
+			cb(picked);
+		});
+		function done(scope) { picked = scope; over.close(); }
 		function onKey(e) { if (e.key === 'Escape') { done(''); } }
 		document.addEventListener('keydown', onKey);
 		wrap.addEventListener('click', function (e) {
@@ -1290,56 +1314,224 @@
 		if (first) { first.focus(); }
 	}
 
+	/* The two time fields. A field's type goes first: a date field drops a value with hours in it, and the other way round. */
+	var timed = { start: '', end: '' };   // the hours that stood there before All day was ticked
+	var from = '';                        // the start the end was set against
+
+	/** Put a start and an end ('YYYY-MM-DDTHH:MM', or '') in the form, as days when it is all day. */
+	function setTimes(start, end, allDay) {
+		$('#zsch-f-allday').checked = !!allDay;
+		[['#zsch-f-start', start], ['#zsch-f-end', end]].forEach(function (x) {
+			var f = $(x[0]);
+			f.type = allDay ? 'date' : 'datetime-local';
+			f.value = allDay ? x[1].slice(0, 10) : x[1];
+		});
+		from = $('#zsch-f-start').value;
+	}
+
+	/** The start was changed: the end moves with it, so the appointment stays as long as it was. */
+	function startMoved() {
+		var f = $('#zsch-f-end'), at = function (v) { return v ? new Date(v.length > 10 ? v : v + 'T12:00').getTime() : NaN; };
+		var was = at(from), is = at($('#zsch-f-start').value), end = at(f.value);
+		if (isNaN(is)) { return; }           // half typed
+		if (end >= was) { f.value = toInputLocal(new Date(end + is - was)).slice(0, f.value.length); }
+		from = $('#zsch-f-start').value;
+	}
+
+	var seated = null;                    // an existing appointment's fields as the form was opened with them
+
+	/**
+	 * What somebody changed in the form, field by field. Only that is sent: the time a colleague gave the visit while this
+	 * form stood open is not put back by a note, and a new title for a whole series leaves its days alone.
+	 */
+	function changed(data) {
+		var out = {}, was = seated || {};
+		Object.keys(data).forEach(function (k) {
+			if (JSON.stringify(data[k]) !== JSON.stringify(was[k])) { out[k] = data[k]; }
+		});
+		if ('start_local' in out || 'end_local' in out || 'is_all_day' in out) {
+			['start_local', 'end_local', 'is_all_day', 'time_zone'].forEach(function (k) { out[k] = data[k]; });
+		}
+		return out;
+	}
+
 	function openEditorNew(day, hour) {
+		seated = null;
+		timed = { start: '', end: '' };
 		if (!D.canWrite) return;
+		fromJob(null);
 		state.editingId = null;
 		state.editingEvent = null;
 		state.requestId = newRequestId();
 		$('#zsch-modal-title').textContent = 'New appointment';
 		$('#zsch-delete').hidden = true;
 		$('#zsch-f-title').value = '';
-		// v1.5.0: the day-tier's empty hour rows pass the tapped hour.
+		// The day-tier's empty hour rows pass the tapped hour.
 		var h = (typeof hour === 'number' && hour >= 0 && hour <= 23) ? hour : 9;
-		var start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, 0, 0);
-		var end = new Date(start); end.setHours(h + 1);
-		$('#zsch-f-start').value = toInputLocal(start);
-		$('#zsch-f-end').value = toInputLocal(end);
-		$('#zsch-f-allday').checked = false;
+		var start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, 0, 0), now = clockNow();
+		if (typeof hour !== 'number' && start < now) {   // today, and no hour tapped: the next one offered, not this morning's
+			var step = window.ZSCHVisits ? window.ZSCHVisits.times().step : 30;
+			var soon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, Math.ceil((now.getHours() * 60 + now.getMinutes()) / step) * step);
+			if (ymd(soon) === ymd(start)) { start = soon; }
+		}
+		var end = new Date(start); end.setHours(start.getHours() + 1);
+		setTimes(toInputLocal(start), toInputLocal(end), false);
 		$('#zsch-f-location').value = '';
 		$('#zsch-f-scope').value = (state.scope === 'shared') ? 'shared' : 'personal';
 		$('#zsch-f-busy').value = 'busy';
 		$('#zsch-f-body').value = '';
-		$('#zsch-f-attendees').value = '';
+		setInvites([], false);
 		buildRepeatOptions('');
 		wireRepeatRebuild();
 		setEditorDisabled(false);
+		lockTime(null);
 		syncNote();
+		setPeople([], state.me, '');
+		projectFor(0, D.canWrite);
 		showModal('#zsch-modal');
 	}
 
+	/* ── opened from a job ──────────────────────────────────────────────
+	 * What a launch carries beside the fields: the token that says what the
+	 * appointment is for, and whose calendar it goes on. Neither has a field in
+	 * the form, so both are held here and sent when the appointment is made; the
+	 * line at the top of the form says whose calendar it is. */
+	var job = null;   // { token, owner } while the editor is open for a job
+	var jobLine = null;   // writes the line at the top of the form, again when the people are known
+
+	function word(key, value) { return String((D.words || {})[key] || '').replace('%s', value === undefined ? '' : String(value)); }
+
+	/** Say what the form was filled in from and offer the free times, or take both away. */
+	function fromJob(bundle) {
+		var box = $('#zsch-from'), line = $('#zsch-from-line'), slots = $('#zsch-from-slots');
+		job = null; jobLine = null;
+		if (!box || !line || !slots) { return; }
+		slots.textContent = '';
+		box.hidden = !bundle;
+		if (!bundle) { return; }
+		var p = bundle.prefill || {}, owner = parseInt(p.owner_id, 10) || 0;
+		job = { token: String(bundle.token || ''), owner: owner };
+		var code = (bundle.facts || []).filter(function (f) { return f && f.label === 'code' && f.value; })[0];
+		jobLine = function () {
+			var who = state.roster.filter(function (m) { return parseInt(m.user_id, 10) === owner; })[0];
+			line.textContent = [code ? word('from', code.value) : word('from_job'),
+				who && owner !== state.me ? word('for_owner', who.name) : '',
+				(bundle.suggest || []).length ? word('free') : ''].filter(Boolean).join(' ');
+		};
+		jobLine();
+		var V = window.ZSCHVisits;
+		(bundle.suggest || []).forEach(function (s) {
+			var from = String(s.start_local || ''), to = String(s.end_local || '');
+			var b = el('button', 'zsch-w-slot', V ? V.day(from.slice(0, 10)) + ', ' + V.range(from.slice(11, 16), to.slice(11, 16)) : from);
+			b.type = 'button';
+			b.addEventListener('click', function () { seat(from, to); });
+			slots.appendChild(b);
+		});
+	}
+
+	/** Put a start and an end ('Y-m-d H:i') in the form; without an end, so many minutes later. */
+	function seat(from, to, minutes) {
+		var at = function (s) { return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(String(s || '')) ? String(s).slice(0, 16).replace(' ', 'T') : ''; };
+		var s = at(from), e = at(to);
+		if (!s) { return false; }
+		if (!e || e <= s) { e = toInputLocal(new Date(new Date(s).getTime() + (minutes || 60) * 60000)); }
+		setTimes(s, e, false);
+		buildRepeatOptions();
+		return true;
+	}
+
+	/** Is the Schedule on the screen now, or parked behind another app's page? */
+	function onScreen() {
+		var r = root.getBoundingClientRect();
+		return r.height > 0 && r.bottom > 0 && r.top < (window.innerHeight || 9999);
+	}
+
+	/**
+	 * A new appointment filled in from a job. Everything in the bundle is a
+	 * suggestion in a form a person still reads and saves. false: this page
+	 * cannot, and the caller says so.
+	 */
+	window.zschOpenEditor = function (bundle) {
+		if (!D.canWrite || D.pv || !bundle || !bundle.ok) { return false; }
+		if (!onScreen() && typeof window.openApp === 'function') { window.openApp(D.appId); }
+		var p = bundle.prefill || {}, free = (bundle.suggest || [])[0] || {};
+		var minutes = parseInt(p.duration_min, 10) || 60;
+		openEditorNew(clockNow());
+		$('#zsch-f-title').value = p.title || '';
+		$('#zsch-f-location').value = p.location || '';
+		$('#zsch-f-body').value = p.body || '';
+		setInvites(p.attendees || [], false);
+		$('#zsch-f-scope').value = 'shared';   // a job's visit is the team's
+		if (!seat(p.start_local, p.end_local, minutes) && !seat(free.start_local, free.end_local, minutes)) {
+			seat($('#zsch-f-start').value, '', minutes);
+		}
+		fromJob(bundle);
+		setPeople((p.participant_user_ids || []).map(byId), parseInt(p.owner_id, 10) || state.me, '');
+		projectFor(0, false);   // it is that job's once it is saved
+		syncNote();
+		return true;
+	};
+
+	/** One appointment in the editor, by its id and a day it is on. */
+	window.zschOpenAppointment = function (id, day) {
+		api('/events?start=' + day + '&end=' + day + '&scope=all').then(function (res) {
+			var ev = ((res && res.events) || []).filter(function (x) { return parseInt(x.id, 10) === parseInt(id, 10); })[0];
+			if (ev && !ev.busy_only) { openEditor(ev); } else { toast(word('gone'), true); }
+		});
+	};
+
 	function openEditor(ev) {
+		if (ev.busy_only) { return; }
+		timed = { start: '', end: '' };
+		fromJob(null);
 		// Read-only viewers can open to view but not edit.
 		state.editingId = ev.id;
 		$('#zsch-modal-title').textContent = D.canWrite ? 'Edit appointment' : 'Appointment';
 		$('#zsch-delete').hidden = !D.canWrite;
 		$('#zsch-f-title').value = ev.title || '';
 		var s = parseUTC(ev.start_utc), e = parseUTC(ev.end_utc);
-		$('#zsch-f-start').value = s ? toInputLocal(s) : '';
-		$('#zsch-f-end').value = e ? toInputLocal(e) : '';
-		$('#zsch-f-allday').checked = !!ev.is_all_day;
+		setTimes(s ? toInputLocal(s) : '', e ? toInputLocal(e) : '', !!ev.is_all_day);
 		$('#zsch-f-location').value = ev.location || '';
 		$('#zsch-f-scope').value = ev.scope || 'personal';
 		$('#zsch-f-busy').value = ev.busy_status || 'busy';
 		$('#zsch-f-body').value = ev.body || '';
-		$('#zsch-f-attendees').value = (ev.attendees || []).join(', ');
+		setInvites(ev.attendees || [], true);
 		/* Remembered so saveEditor knows whether it is holding ONE occurrence of
 		 * a series — which changes what the save means, not just where it goes. */
 		state.editingEvent = ev;
 		buildRepeatOptions(ev.rrule || '');
 		wireRepeatRebuild();
+		seated = collectEditor();
+		seated.kind = repeatKind(seated.rrule, editorStartDate());
 		setEditorDisabled(!D.canWrite);
 		syncNote();
+		setPeople((ev.participant_ids || []).map(byId), parseInt(ev.owner_user_id, 10) || 0, ev.owner_name || '');
+		if (ofSeries(ev) && !ev.is_override && D.canWrite) { sayPeople(word('every_day')); }
+		lockTime(ev);
+		if (D.calendars || crew.on.some(function (p) { return !p.name; })) { readPeople(); }   // whose calendar has it, or somebody the roster does not know
+		projectFor(ev.id, false);
 		showModal('#zsch-modal');
+	}
+
+	/** A time somebody else set is seen here, and asked about in the booking sheet; everything else is edited as before. */
+	function lockTime(ev) {
+		var asks = !!(ev && ev.asks && window.ZSCHBook), on = !!(ev && D.canWrite && (asks || ev.stays)), box = $('#zsch-ask-time');
+		if (box) { box.hidden = !on; }
+		if (!on) { return; }
+		$('#zsch-ask-time-line').textContent = asks ? (ev.set_words ? ev.set_words + ' ' : '') + word('time_stays') : ev.stays;
+		$('#zsch-ask-time-go').hidden = !asks;
+		$('#zsch-ask-time-go').onclick = function () {
+			hideModal('#zsch-modal');
+			window.ZSCHBook.open({ appt: ev.id });
+		};
+		['#zsch-f-start', '#zsch-f-end', '#zsch-f-allday', '#zsch-f-repeat'].forEach(function (id) { $(id).disabled = true; });
+		$('#zsch-delete').hidden = true;
+	}
+
+	/** Who asks for another time, and what became of what this person asked for: above every view. book.js draws it. */
+	function drawAsks() {
+		var host = $('#zsch-asks');
+		if (host && window.ZSCHBook) { window.ZSCHBook.asks(host)(); }
 	}
 
 	function setEditorDisabled(disabled) {
@@ -1351,11 +1543,329 @@
 		$('#zsch-save').hidden = disabled;
 	}
 
+	/* ── invited by email ───────────────────────────────────────────────
+	 * The box is there unless the business took it off. Without it nothing about
+	 * the invitations is sent, so the ones made before stay, and are said. */
+	function setInvites(list, made) {
+		var box = $('#zsch-f-attendees'), line = $('#zsch-invited');
+		if (box) { box.value = list.join(', '); }
+		if (line) {
+			line.textContent = !box && made && list.length ? word('invited', list.join(', ')) : '';
+			line.hidden = !line.textContent;
+		}
+	}
+
+	/* ── who is on it ───────────────────────────────────────────────────
+	 * People with an account. On an appointment that is there already a press
+	 * adds or removes them at once, at the participants' own doors; on a new one
+	 * they go along with the save. Whoever is added sees the appointment, a
+	 * private one too, and the hint says so before the press. The server decides
+	 * who may change this and who can be added. `turn` counts what the editor was
+	 * opened for: an answer that comes when it holds something else is dropped. */
+	var crew = { on: [], owner: 0, ownerName: '', ownerCal: '', all: null, open: false, turn: 0, asked: 0, sending: false, touched: false };
+
+	/** A person by id, from whoever was read last: { user_id, name, initials }. */
+	function byId(id) {
+		id = parseInt(id, 10);
+		var is = function (p) { return parseInt(p.user_id, 10) === id; };
+		var p = (crew.all || []).filter(is)[0] || crew.on.filter(is)[0] || state.roster.filter(is)[0];
+		return { user_id: id, name: (p && p.name) || '', initials: (p && p.initials) || '' };
+	}
+
+	function setPeople(on, owner, ownerName) {
+		crew.turn++;
+		crew.on = on.filter(function (p) { return p.user_id !== owner; });
+		crew.owner = owner;
+		crew.ownerName = ownerName;
+		crew.ownerCal = '';
+		crew.all = null;
+		crew.open = false;
+		crew.sending = false;
+		sayPeople('');
+		drawPeople();
+	}
+
+	function sayPeople(text, isErr) {
+		var n = $('#zsch-people-note');
+		if (!n) { return; }
+		n.textContent = text;
+		n.classList.toggle('is-err', !!isErr);
+	}
+
+	/** Who is on the open appointment, as the server has it now. */
+	function readPeople() {
+		var turn = crew.turn, id = state.editingId;
+		return api('/events/' + id + '/participants').then(function (res) {
+			if (turn !== crew.turn || !res || !res.participants) { return; }
+			crew.on = res.participants.map(function (p) { return { user_id: parseInt(p.user_id, 10), name: p.name || '', initials: p.initials || '', cal: p.writeback || 'off' }; });
+			crew.ownerCal = res.owner_writeback || '';
+			drawPeople();
+		});
+	}
+
+	/** Who could be added, and who is free at the time in the form. The answer for an earlier time is dropped. */
+	function readFree() {
+		var turn = crew.turn, asked = ++crew.asked;
+		sayPeople(word('checking'));
+		return api('/people/free?start=' + encodeURIComponent($('#zsch-f-start').value) + '&end=' + encodeURIComponent($('#zsch-f-end').value) + '&exclude=' + (parseInt(state.editingId, 10) || 0)).then(function (res) {
+			if (turn !== crew.turn || asked !== crew.asked) { return; }
+			crew.all = res && res.success && res.people ? res.people : null;
+			sayPeople(crew.all ? '' : word('no_people'), !crew.all);
+			drawPeople();
+		});
+	}
+
+	/** "Free", "Busy 9 to 10 AM", "Day off", or '' where nobody has said yet. */
+	function freeWords(id) {
+		var p = (crew.all || []).filter(function (x) { return parseInt(x.user_id, 10) === id; })[0], V = window.ZSCHVisits;
+		if (!p || !p.state) { return ''; }
+		if (p.state !== 'busy') { return word(p.state === 'off' ? 'day_off' : 'free_word'); }
+		if (!V || (p.start === '00:00' && p.end === '24:00')) { return word('busy_word'); }
+		return word('busy_at', (p.date !== $('#zsch-f-start').value.slice(0, 10) ? V.day(p.date) + ', ' : '') + V.range(p.start, p.end));
+	}
+
+	/** One person: a card on the appointment, or (`press`) a button that adds them. */
+	function personCard(p, press) {
+		var name = p.name || byId(p.user_id).name || (state.roster.length ? '#' + p.user_id : '\u2026'), says = freeWords(p.user_id), V = window.ZSCHVisits;
+		var card = el(press ? 'button' : 'span', 'zsch-w-person');
+		card.setAttribute('data-user', String(p.user_id));
+		card.appendChild(el('span', 'zsch-w-person-dot', p.initials || (V ? V.initials({ name: name }) : name.charAt(0))));
+		card.appendChild(el('span', 'zsch-w-person-name', p.user_id === state.me ? word('you', name) : name));
+		if (says && (press || says !== word('free_word'))) {
+			card.appendChild(el('span', 'zsch-w-person-more' + (says === word('free_word') ? '' : ' is-busy'), says));
+		}
+		/* Is it in this person's own calendar? Said for everybody, not only when it is: a blank would read as "fine". */
+		if (!press && D.calendars && p.cal) {
+			card.classList.add('has-cal');
+			card.appendChild(el('span', 'zsch-w-person-cal is-' + p.cal, word('cal_' + p.cal) || word('cal_off')));
+		}
+		if (press) {
+			card.type = 'button';
+			card.disabled = crew.sending;
+			card.addEventListener('click', press);
+		}
+		return card;
+	}
+
+	function drawPeople() {
+		var on = $('#zsch-people-on'), add = $('#zsch-people-add'), list = $('#zsch-people-list'), hint = $('#zsch-people-hint');
+		if (!on) { return; }
+		on.textContent = '';
+		if (crew.owner) { on.appendChild(personCard({ user_id: crew.owner, name: byId(crew.owner).name || crew.ownerName, cal: crew.ownerCal }, null)); }
+		crew.on.forEach(function (p) {
+			var card = personCard(p, null);
+			if (D.canWrite) {
+				var x = el('button', 'zsch-w-person-x', '\u2715');
+				x.type = 'button';
+				x.disabled = crew.sending;
+				x.setAttribute('aria-label', word('remove', p.name || byId(p.user_id).name));
+				x.addEventListener('click', function () { removePerson(p); });
+				card.classList.add('has-x');
+				card.appendChild(x);
+			}
+			on.appendChild(card);
+		});
+		if (!add || !list) { return; }
+		add.setAttribute('aria-expanded', crew.open ? 'true' : 'false');
+		list.hidden = hint.hidden = !crew.open;
+		list.textContent = '';
+		if (!crew.open || !crew.all) { return; }
+		var there = [crew.owner].concat(crew.on.map(function (p) { return p.user_id; }));
+		var left = crew.all.filter(function (p) { return there.indexOf(parseInt(p.user_id, 10)) < 0; });
+		if (!left.length) { list.appendChild(el('p', 'zsch-w-hint', word('all_on'))); }
+		left.forEach(function (p) {
+			var who = { user_id: parseInt(p.user_id, 10), name: p.name || '', initials: p.initials || '' };
+			list.appendChild(personCard(who, function () { addPerson(who); }));
+		});
+	}
+
+	/** Keep the keyboard near where it was once the cards are new: the next person to add, else the button above them. */
+	function backToPeople() {
+		var next = crew.open ? $('#zsch-people-list').querySelector('button') : null, to = next || $('#zsch-people-add');
+		if (to) { try { to.focus({ preventScroll: true }); } catch (e) { to.focus(); } }
+	}
+
+	/** Why a door refused, in words. */
+	function whyNot(res, plain) {
+		var said = String((res && (res.error || res.message)) || ''), known = { forbidden: 'not_yours', no_appointment: 'gone', test_visit: 'test_two' };
+		return known[said] ? word(known[said]) : (/\s/.test(said) ? said : plain);
+	}
+
+	function sendPerson(path, opts, plain, landed) {
+		if (crew.sending) { return; }
+		var turn = crew.turn;
+		crew.sending = true;
+		sayPeople('');
+		drawPeople();
+		api(path, opts).then(function (res) {
+			var ok = !!(res && res.ok && landed(res));
+			if (ok) { crew.touched = true; }   // what is on the screen behind is read again when the editor closes
+			if (turn !== crew.turn) { return; }
+			crew.sending = false;
+			if (!ok) { sayPeople(whyNot(res, plain), true); drawPeople(); backToPeople(); return; }
+			readPeople().then(function () { if (turn === crew.turn) { drawPeople(); backToPeople(); } });
+		});
+	}
+
+	function addPerson(p) {
+		if (!state.editingId) {
+			crew.on.push(p);
+			drawPeople();
+			backToPeople();
+			return;
+		}
+		sendPerson('/events/' + state.editingId + '/participants', { method: 'POST', body: { user_ids: [p.user_id] } }, word('not_added', p.name), function (res) {
+			return (res.skipped || []).map(Number).indexOf(p.user_id) < 0;
+		});
+	}
+
+	function removePerson(p) {
+		if (!state.editingId) {
+			crew.on = crew.on.filter(function (x) { return x.user_id !== p.user_id; });
+			drawPeople();
+			backToPeople();
+			return;
+		}
+		sendPerson('/events/' + state.editingId + '/participants/' + p.user_id, { method: 'DELETE' }, word('not_removed', p.name), function () { return true; });
+	}
+
+	/* ── which Project it is for ────────────────────────────────────────
+	 * Asked once the editor is open. Nothing is attached without a press: what
+	 * the title suggests is a question, never an answer. A Project's id is text. */
+	var proj = { turn: 0, sending: false, touched: false, timer: 0 };
+
+	/** The line for one appointment; for a new one (id 0) only that it has to be saved first, where that is worth saying. */
+	function projectFor(id, sayWhy) {
+		var box = $('#zsch-project'), turn = ++proj.turn;
+		proj.sending = false;
+		clearTimeout(proj.timer);
+		if (!box) { return; }
+		box.textContent = '';
+		box.hidden = true;
+		if (!D.projects) { return; }
+		if (!id) {
+			if (sayWhy) { projectHead(box); box.appendChild(el('p', 'zsch-w-hint', word('save_first'))); }
+			return;
+		}
+		api('/events/' + id + '/project').then(function (res) {
+			if (turn === proj.turn && res && res.success) { drawProject(id, res); }
+		});
+	}
+
+	function projectHead(box) {
+		box.textContent = '';
+		box.hidden = false;
+		box.appendChild(el('span', '', word('project')));
+	}
+
+	function drawProject(id, d) {
+		var box = $('#zsch-project');
+		projectHead(box);
+		if (d.linked) {
+			var row = el('div', 'zsch-w-prj-row');
+			row.appendChild(el('span', 'zsch-w-prj-is', [d.linked.name, d.linked.code, d.linked.name ? '' : d.linked.place].filter(Boolean).join(' \u00b7 ')));
+			if (d.can && D.canWrite) {
+				var off = el('button', 'zsch-w-btn zsch-w-btn--ghost', word('take_off'));
+				off.type = 'button';
+				off.addEventListener('click', function () { sendProject(id, { method: 'DELETE' }); });
+				row.appendChild(off);
+			}
+			box.appendChild(row);
+			return;
+		}
+		if (d.held) { box.appendChild(el('p', 'zsch-w-hint', word('held'))); return; }
+		if (!d.can || !D.canWrite) { box.hidden = true; return; }
+		var q = el('input', '');
+		q.type = 'search';
+		q.id = 'zsch-f-project';
+		q.placeholder = word('find_hint');
+		q.setAttribute('aria-label', word('find'));
+		q.setAttribute('autocomplete', 'off');
+		box.appendChild(q);
+		var list = el('div', 'zsch-w-prj-list');
+		list.setAttribute('aria-live', 'polite');
+		box.appendChild(list);
+		var maybe = function () {
+			list.textContent = '';
+			if ((d.suggestions || []).length) {
+				list.appendChild(el('p', 'zsch-w-hint', word('one_of')));
+				projectRows(id, list, d.suggestions);
+			}
+		};
+		maybe();
+		var turn = proj.turn, last = 0;
+		q.addEventListener('input', function () {
+			var words = q.value.trim(), mine = ++last;
+			clearTimeout(proj.timer);
+			if (words.length < 2) { maybe(); return; }
+			proj.timer = setTimeout(function () {
+				api('/projects/search?q=' + encodeURIComponent(words)).then(function (res) {
+					if (turn !== proj.turn || mine !== last) { return; }
+					list.textContent = '';
+					var found = (res && res.results) || [];
+					if (!found.length) { list.appendChild(el('p', 'zsch-w-hint', word(res && res.success ? 'no_match' : 'not_saved'))); }
+					projectRows(id, list, found);
+				});
+			}, 220);
+		});
+	}
+
+	function projectRows(id, list, rows) {
+		rows.forEach(function (p) {
+			var b = el('button', 'zsch-w-prj-hit', p.name || p.code);
+			b.type = 'button';
+			b.setAttribute('data-project', String(p.id));
+			// One that has its visit already would have it moved to this appointment: said before the press.
+			b.appendChild(el('span', 'zsch-w-person-more', [p.name ? p.code : '', p.address, p.appointment_id ? word('has_visit') : ''].filter(Boolean).join(' \u00b7 ')));
+			b.addEventListener('click', function () { sendProject(id, { method: 'POST', body: { project_id: String(p.id) } }); });
+			list.appendChild(b);
+		});
+	}
+
+	/** Attach or take off. The answer is the line as it is now; a refusal leaves it as it was and says why. */
+	function sendProject(id, opts) {
+		if (proj.sending) { return; }
+		var turn = proj.turn, box = $('#zsch-project');
+		proj.sending = true;
+		api('/events/' + id + '/project', opts).then(function (res) {
+			if (res && res.success) { proj.touched = true; }
+			if (turn !== proj.turn) { return; }
+			proj.sending = false;
+			if (res && res.success) {
+				Object.keys(res.filled || {}).forEach(function (k) {   // a place nobody had typed: in the form as well, and not a change of theirs
+					var f = $({ title: '#zsch-f-title', location: '#zsch-f-location' }[k] || '#zsch-f-none');
+					if (f && !f.value.trim()) { f.value = res.filled[k]; if (seated) { seated[k] = res.filled[k].trim(); } }
+				});
+				drawProject(id, res);
+				var first = box.querySelector('button, input');
+				if (first) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
+				return;
+			}
+			var old = box.querySelector('.is-err'), p = el('p', 'zsch-w-hint is-err', whyNot(res, word('not_saved')));
+			if (old) { old.parentNode.removeChild(old); }
+			p.setAttribute('role', 'alert');
+			box.appendChild(p);
+		});
+	}
+
+	/** The editor is closed: when something was written while it stood open, what is on the screen behind is read again. */
+	function editorClosed() {
+		var again = crew.touched || proj.touched;
+		crew.touched = proj.touched = false;
+		crew.turn++;
+		proj.turn++;
+		clearTimeout(proj.timer);
+		if (again) { refreshActiveView(); }
+	}
+
+	/** Where the appointment goes besides. Outlook is promised only to whose calendar goes there: a mailbox an administrator confirmed. */
 	function syncNote() {
-		var note = $('#zsch-sync-note');
-		if (!D.syncOn) { note.textContent = 'Saved to Zorderz only (Outlook sync is off).'; return; }
-		var scope = $('#zsch-f-scope').value;
-		note.textContent = scope === 'shared'
+		var note = $('#zsch-sync-note'), team = $('#zsch-f-scope').value === 'shared';
+		var owner = parseInt(state.editingEvent ? state.editingEvent.owner_user_id : (job && team ? job.owner : 0), 10) || state.me;
+		if (!D.syncOn && !D.syncCompany) { note.textContent = 'Saved in Zorderz. The company\'s Outlook sync is off.'; return; }
+		if (owner !== state.me) { note.textContent = team ? 'Will appear on the team calendar.' : 'Saved in Zorderz.'; return; }
+		if (!D.syncOn) { note.textContent = (team ? 'Will appear on the team calendar.' : 'Saved in Zorderz.') + ' It does not go into your Outlook: an administrator has not confirmed your mailbox.'; return; }
+		note.textContent = team
 			? 'Will appear on the team calendar and sync to your Outlook.'
 			: 'Will sync to your Outlook / Exchange calendar.';
 	}
@@ -1364,7 +1874,7 @@
 		var allDay = $('#zsch-f-allday').checked;
 		var startV = $('#zsch-f-start').value;
 		var endV = $('#zsch-f-end').value;
-		var attendees = $('#zsch-f-attendees').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+		var invites = $('#zsch-f-attendees');   // not there: nothing about the invitations is sent, and they stay as they are
 		return {
 			title: $('#zsch-f-title').value.trim(),
 			body: $('#zsch-f-body').value.trim(),
@@ -1374,7 +1884,7 @@
 			is_all_day: allDay,
 			calendar_scope: $('#zsch-f-scope').value,
 			busy_status: $('#zsch-f-busy').value,
-			attendees: attendees,
+			attendees: invites ? invites.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : undefined,
 			time_zone: D.tz,
 			// The rule as chosen in the dropdown. A rule the server refuses comes
 			// back with the parser's own reason; it is never stored half-valid.
@@ -1390,20 +1900,38 @@
 		// Only a CREATE needs the key: a PATCH already names the row it changes.
 		if (!state.editingId) {
 			data.client_request_id = state.requestId || (state.requestId = newRequestId());
+			data.people = crew.on.map(function (p) { return p.user_id; });
+			if (job) {
+				data.intake_token = job.token;
+				if (job.owner && data.calendar_scope === 'shared') { data.owner_id = job.owner; }
+			}
 		}
 
 		/* ONE OCCURRENCE OR THE SERIES? Asked, never inferred, before the request
 		 * goes out; the smallest scope is the default. */
-		var ev = state.editingEvent;
-		if (state.editingId && ev && ev.is_instance) {
+		var ev = state.editingEvent, only = state.editingId ? changed(data) : null;
+		if (only && !Object.keys(only).length) { hideModal('#zsch-modal'); return; }   // nothing to save
+		if (state.editingId && ofSeries(ev)) {
 			askScope(function (scope) {
 				if (!scope) { return; }              // cancelled; nothing sent
-				sendEditorSave(data, scope, ev);
+				if (scope !== 'series' && (['calendar_scope', 'busy_status', 'attendees', 'is_all_day'].some(function (k) {
+					return JSON.stringify(data[k]) !== JSON.stringify(seated[k]);
+				}) || repeatKind(data.rrule, editorStartDate()) !== seated.kind)) {
+					toast('Calendar, Show as, Repeats, All day, and Invite are the same for the whole series. Choose "Every one", or put them back.', true, 7000);
+					return;
+				}
+				sendEditorSave(data, scope, ev, only);
 			});
 			return;
 		}
-		sendEditorSave(data, 'series', ev);
+		sendEditorSave(data, 'series', ev, only);
 	}
+
+	/** One day of a repeating appointment that is still there (a day that was moved outlives a series that is gone). */
+	function ofSeries(ev) { return !!(ev && ev.is_instance && (!ev.is_override || ev.series_id)); }
+
+	/** Whose row the three choices are about: the series', also from a day that was moved and has a row of its own. */
+	function seriesRow(ev) { return parseInt(ev.series_id, 10) || state.editingId; }
 
 	/**
 	 * Did a write land? ONE answer, used by every write path in this file. The
@@ -1421,10 +1949,10 @@
 	 * WRITES on three endpoints: "just this one" writes an override row, "this
 	 * and following" splits the series, "every one" edits the master.
 	 */
-	function sendEditorSave(data, scope, ev) {
+	function sendEditorSave(data, scope, ev, only) {
 		var p;
 		if (scope === 'instance') {
-			p = api('/events/' + state.editingId + '/instance', {
+			p = api('/events/' + seriesRow(ev) + '/instance', {
 				method: 'POST',
 				/* recurrence_id is the occurrence's ORIGINAL start and is sent back
 				 * UNCHANGED; sending the new time would leave a ghost at the old
@@ -1439,19 +1967,23 @@
 				}
 			});
 		} else if (scope === 'following') {
-			p = api('/events/' + state.editingId + '/split', {
+			p = api('/events/' + seriesRow(ev) + '/split', {
 				method: 'POST',
 				body: {
 					recurrence_id: ev.recurrence_id,
 					start_local: data.start_local,
+					end_local: data.end_local,
+					rrule: 'rrule' in only ? data.rrule : undefined,   // the weekday it moved to
 					title: data.title,
 					body: data.body,
 					location: data.location
 				}
 			});
 		} else {
+			// The form shows ONE day of a series: `recurrence_id` says which, so the server moves the others by as much.
+			if (only && ofSeries(ev)) { only.recurrence_id = ev.recurrence_id; }
 			p = state.editingId
-				? api('/events/' + state.editingId, { method: 'PATCH', body: data })
+				? api('/events/' + (ofSeries(ev) ? seriesRow(ev) : state.editingId), { method: 'PATCH', body: only })
 				: api('/events', { method: 'POST', body: data });
 		}
 
@@ -1461,25 +1993,26 @@
 			if (wroteOk(res)) {
 				// The intent landed — the next save is a different appointment.
 				state.requestId = null;
+				crew.touched = proj.touched = false;   // everything is read again below
 				hideModal('#zsch-modal');
+				// Somebody picked for a new appointment who is not on it (they left meanwhile) is named.
+				var there = data.people && res.appointment && res.appointment.participant_ids ? res.appointment.participant_ids.map(Number).concat(parseInt(res.appointment.owner_user_id, 10)) : null;
+				var missing = !there ? '' : data.people.filter(function (id) { return there.indexOf(id) < 0; }).map(function (id) { return word('not_added', byId(id).name); }).join(' ');
 				var synced = res.graph && res.graph.success && !res.graph.skipped;
-				/* v1.5.3: confirmation carries the WHAT and WHEN, not a bare
-				 * "Saved" — and lingers longer (5s) so it can't be missed. */
+				/* The confirmation says WHAT and WHEN, for 5 seconds. */
 				var when = '';
 				try {
 					var sd = new Date(data.start_local), ed = new Date(data.end_local);
 					if (!isNaN(sd) && !isNaN(ed)) {
-						var dayStr = sd.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-						var tOpt = { hour: 'numeric', minute: '2-digit' };
-						when = ': ' + dayStr + ', ' + sd.toLocaleTimeString(undefined, tOpt)
-							+ '\u2013' + ed.toLocaleTimeString(undefined, tOpt);
+						var from = pad(sd.getHours()) + ':' + pad(sd.getMinutes()), till = pad(ed.getHours()) + ':' + pad(ed.getMinutes());
+						when = ': ' + prettyDate(ymd(sd)) + ', ' + (window.ZSCHVisits ? window.ZSCHVisits.range(from, till) : from + ' to ' + till);
 					}
 				} catch (e) {}
 				var verb = state.editingId ? 'Updated' : 'Saved';
-				toast(verb + when + (synced ? ' \u00b7 synced to Outlook' : ''), false, 5000);
+				toast(verb + when + (synced ? ' \u00b7 synced to Outlook' : '') + (missing ? '. ' + missing : ''), false, missing ? 8000 : 5000);
 				refreshActiveView();
 			} else {
-				toast((res && res.error) || 'Could not save', true);
+				toast((res && (res.error || res.message)) || 'Could not save', true);
 			}
 		});
 	}
@@ -1493,7 +2026,7 @@
 	function deleteEditor() {
 		if (!state.editingId) return;
 		var ev = state.editingEvent;
-		if (ev && ev.is_instance) {
+		if (ofSeries(ev)) {
 			askScope(function (scope) {
 				if (!scope) { return; }          // cancelled; nothing sent
 				sendEditorDelete(scope, ev);
@@ -1535,18 +2068,18 @@
 	function sendEditorDelete(scope, ev) {
 		var p;
 		if (scope === 'instance') {
-			p = api('/events/' + state.editingId + '/instance', {
+			p = api('/events/' + seriesRow(ev) + '/instance', {
 				method: 'POST',
 				// A REST body field of the /instance route (not an admin-ajax action).
 				body: { 'action': 'cancel', recurrence_id: ev.recurrence_id }
 			});
 		} else if (scope === 'following') {
-			p = api('/events/' + state.editingId + '/following', {
+			p = api('/events/' + seriesRow(ev) + '/following', {
 				method: 'DELETE',
 				body: { recurrence_id: ev.recurrence_id }
 			});
 		} else {
-			p = api('/events/' + state.editingId, { method: 'DELETE' });
+			p = api('/events/' + (ofSeries(ev) ? seriesRow(ev) : state.editingId), { method: 'DELETE' });
 		}
 		p.then(function (res) {
 			if (wroteOk(res)) {
@@ -1604,74 +2137,106 @@
 		return 'Tip: use your keyboard\'s voice-typing button and speak, then Apply.';
 	}
 
-	function parseDictation(text) {
-		// Client-side parse of common phrases; falls back to server parser on apply.
-		text = (text || '').toLowerCase().trim();
-		if (!text) return [];
-		var kind = /\b(busy|book|blocked?|unavailable|out)\b/.test(text) ? 'busy' : 'open';
-		var segs = [];
+	/* What somebody says about their days, read strictly: a phrase it does not know gives no date, never a guess. */
+	var NOT_THERE = /\b(?:busy|book(?:ed)?|block(?:ed)?|unavailable|out|off|away|gone|holidays?|vacation|leave|sick|cannot|not (?:available|free|open|working|in|there)|(?:can|won|don|isn|aren)['’]?t)\b/;
+	var THERE = /\b(?:open|free|available|working|work|not (?:busy|booked|out|off|away))\b/;
+	var DAYS3 = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+	var MONTHS3 = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
-		// "<date> to/through/- <date>"
-		var range = text.match(/(.+?)\s*(?:to|through|thru|until|-|–|—)\s*(.+)/);
-		if (range) {
-			var a = softDate(range[1]), b = softDate(range[2]);
-			if (a && b) { segs.push({ kind: kind, start_local: a, end_local: b }); return segs; }
-		}
-		var single = softDate(text);
-		if (single) { segs.push({ kind: kind, start_local: single, end_local: single }); }
-		return segs;
+	/**
+	 * "off Monday and Thursday", "vacation Jan 4 to Jan 8", "busy until Friday": [ { kind, start_local, end_local, hours } ].
+	 * `hours`: a time of day was said too. Days are whole here, and the page says so.
+	 */
+	function parseDictation(text) {
+		text = String(text || '').toLowerCase().replace(/\b(\d{1,2}),\s*(\d{4})\b/g, '$1 $2').trim();
+		var out = [], kinds = [];
+		text.split(/\s*(?:[,;]|\.(?=\s|$)|\band\b|\bthen\b|\bbut\b)\s*/).forEach(function (part) {
+			if (!part) { return; }
+			var kind = /\bnot (?:busy|booked|out|off|away)\b/.test(part) ? 'open' : (NOT_THERE.test(part) ? 'busy' : (THERE.test(part) ? 'open' : ''));
+			var seg = dictatedDays(part);
+			if (!seg) {                      // "Dec 31, all day off": the word goes with the day before it
+				if (kind && out.length && !out[out.length - 1].kind) { out[out.length - 1].kind = kind; }
+				return;
+			}
+			seg.kind = kind;
+			out.push(seg);
+		});
+		// A day without a word of its own goes with the one before it, else with the first word there is.
+		var first = out.filter(function (s) { return s.kind; })[0];
+		out.forEach(function (s, i) { if (!s.kind) { s.kind = i && out[i - 1].kind ? out[i - 1].kind : (first ? first.kind : 'open'); } });
+		return out;
 	}
 
-	function softDate(frag) {
-		frag = frag.replace(/\b(open|busy|book(ed)?|blocked?|mark me|i am|i'?m|available|free|unavailable|out|on|the)\b/g, '').trim();
-		if (!frag) return '';
+	/** The day or days one part of a phrase names, or null. */
+	function dictatedDays(part) {
+		var clock = /\b(?:from\s+)?\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\s*(?:to|until|till|-|–|—)\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\b\.?|\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b\.?|\b\d{1,2}:\d{2}\b|\b(?:morning|afternoon|evening|noon|night)s?\b/g;
+		var plain = part.replace(clock, ' '), hours = plain !== part;
+		plain = plain.replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g, '$1_$2_$3');   // a date's own dashes are no "to"
+		var today = clockNow();
+		today = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0);
+		var give = function (a, b) { return { kind: '', start_local: ymd(a), end_local: ymd(b), hours: hours }; };
 
-		var now = new Date();
-		var thisYear = now.getFullYear();
-
-		// weekday words → next occurrence (always this/next week, correct year)
-		var wd = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-		for (var i = 0; i < wd.length; i++) {
-			if (frag.indexOf(wd[i]) !== -1) {
-				var diff = (i - now.getDay() + 7) % 7; if (diff === 0) diff = 7;
-				if (frag.indexOf('next') !== -1) diff += 7;
-				var nd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
-				return ymd(nd);
-			}
+		var week = /\b(this|next) week\b/.exec(plain);
+		if (week) {
+			var ws = startOfWeek(today);
+			if (week[1] === 'next') { ws = addDays(ws, 7); }
+			return give(ws < today ? today : ws, addDays(ws < today ? startOfWeek(today) : ws, 6));
 		}
-		// "today" / "tomorrow"
-		if (/\btoday\b/.test(frag)) { return ymd(now); }
-		if (/\btomorrow\b/.test(frag)) { var t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1); return ymd(t); }
-
-		// Month-name dates ("june 16", "jun 16"): parse WITH the current year
-		// appended FIRST so JS doesn't default to a bogus year (the old code tried
-		// the bare string first and "june 16" parsed as the year 2001 — which is
-		// why dictated availability saved into the wrong year and never showed).
-		// If the resulting date is already in the past this year, roll to next year.
-		var candidates = [
-			frag + ' ' + thisYear,
-			frag,
-			frag + ' ' + (thisYear + 1)
-		];
-		for (var j = 0; j < candidates.length; j++) {
-			var d = new Date(candidates[j]);
-			if (isNaN(d.getTime())) { continue; }
-			var y = d.getFullYear();
-			// Reject implausible years (the 2001 bug). Accept this year ± 1 only.
-			if (y < thisYear - 1 || y > thisYear + 1) {
-				// Force the current year onto the parsed month/day.
-				d = new Date(thisYear, d.getMonth(), d.getDate());
-				y = thisYear;
+		var two = /^(.*?)(?:\b(?:to|through|thru|until|till)\b|\s[-–—]\s|(\d)\s*[-–—]\s*(?=\d))(.+)$/.exec(plain);
+		if (two) {
+			var a = softDate(two[1] + (two[2] || ''), today), b = softDate(two[3], today, a);
+			if (!a && b && /\b(?:until|till|through|thru)\b/.test(plain)) { a = { d: today }; }
+			if (a && b) {
+				while (b.d < a.d && b.week) { b.d = addDays(b.d, 7); }
+				if (b.d < a.d && b.bare) { b.d = new Date(b.d.getFullYear() + 1, b.d.getMonth(), b.d.getDate(), 12); }
+				return b.d < a.d ? null : give(a.d, b.d);
 			}
-			// If a bare month/day landed clearly in the past (> 1 month ago),
-			// assume they mean the upcoming one next year.
-			var ageDays = (now - d) / 86400000;
-			if (ageDays > 32) {
-				d = new Date(thisYear + 1, d.getMonth(), d.getDate());
-			}
-			return ymd(d);
+			if (b && !a) { return give(b.d, b.d); }
+			if (a) { return null; }               // half of a range was not understood
 		}
-		return '';
+		var one = softDate(plain, today);
+		return one ? give(one.d, one.d) : null;
+	}
+
+	/** One day: { d, week: a weekday, bare: no year was said }, or null. `after`: the first day of a range this one ends. */
+	function softDate(frag, today, after) {
+		var m, i, day = null, month = null, year = null;
+		frag = String(frag || '');
+		var pick = function (y, mo, dy) {
+			var d = new Date(y, mo, dy, 12, 0, 0, 0);
+			return dy >= 1 && d.getMonth() === mo && d.getDate() === dy ? d : null;
+		};
+		if (/\btoday\b|\btonight\b/.test(frag)) { return { d: today }; }
+		if (/\btomorrow\b/.test(frag)) { return { d: addDays(today, 1) }; }
+		if ((m = /\b(\d{4})_(\d{1,2})_(\d{1,2})\b/.exec(frag))) { day = pick(+m[1], m[2] - 1, +m[3]); return day ? { d: day } : null; }
+		m = /\b(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday|s|rs|r)?\b/.exec(frag);
+		if (m) {                              // the next one coming; "next Friday" is the one after it
+			var diff = (DAYS3.indexOf(m[1]) - today.getDay() + 7) % 7 || 7;
+			return { d: addDays(today, diff + (/\bnext\b/.test(frag) ? 7 : 0)), week: true };
+		}
+		if ((m = /\b(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?\b/.exec(frag))) {
+			month = +(dayFirst() ? m[2] : m[1]) - 1; day = +(dayFirst() ? m[1] : m[2]); year = m[3] ? +m[3] : null;
+		} else if ((m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\b/.exec(frag))) {
+			month = MONTHS3.indexOf(m[1]);
+			var rest = frag.slice(0, m.index) + ' ' + frag.slice(m.index + m[0].length);
+			year = /\b(\d{4})\b/.exec(rest); year = year ? +year[1] : null;
+			day = /\b(\d{1,2})(?:st|nd|rd|th)?\b/.exec(rest); day = day ? +day[1] : 0;
+		} else if ((m = /\b(\d{1,2})(?:st|nd|rd|th)\b/.exec(frag)) || (after && (m = /^\s*(\d{1,2})\s*$/.exec(frag)))) {
+			day = +m[1];                      // "the 24th": this month's, or the next one that has it
+			var from = after ? after.d : today;
+			for (i = 0; i < 3; i++) {
+				var d = pick(from.getFullYear(), from.getMonth() + i > 11 ? from.getMonth() + i - 12 : from.getMonth() + i, day);
+				if (d && from.getMonth() + i > 11) { d = pick(from.getFullYear() + 1, d.getMonth(), day); }
+				if (d && d >= from) { return { d: d }; }
+			}
+			return null;
+		}
+		if (month === null || month < 0 || month > 11 || !day) { return null; }
+		if (year !== null) { d = pick(year < 100 ? 2000 + year : year, month, day); return d ? { d: d } : null; }
+		d = pick(today.getFullYear(), month, day);
+		// One gone by for more than a month is meant for next year.
+		if (d && (today - d) / 86400000 > 32) { d = pick(today.getFullYear() + 1, month, day); }
+		return d ? { d: d, bare: true } : null;
 	}
 
 	function renderDictatePreview() {
@@ -1680,14 +2245,19 @@
 		if (!dictationSegments.length) { box.appendChild(el('span', 'zsch-w-hint', 'No dates detected yet.')); return; }
 		dictationSegments.forEach(function (s) {
 			var chip = el('div', 'zsch-w-segchip is-' + s.kind);
-			chip.textContent = (s.kind === 'busy' ? 'Busy ' : 'Open ') + s.start_local + (s.end_local !== s.start_local ? ' → ' + s.end_local : '');
+			var day = function (ymd) { return window.ZSCHVisits ? window.ZSCHVisits.day(ymd) : ymd; };
+			chip.textContent = (s.kind === 'busy' ? 'Busy ' : 'Free ') + day(s.start_local) + (s.end_local !== s.start_local ? ' to ' + day(s.end_local) : '') + (s.hours ? ', the whole day' : '');
 			box.appendChild(chip);
 		});
+		if (dictationSegments.some(function (s) { return s.hours; })) {
+			box.appendChild(el('span', 'zsch-w-hint', 'Hours are not read here. For part of a day, press and hold it on the calendar.'));
+		}
 	}
 
 	function applyDictation() {
 		var text = $('#zsch-dictate-input').value;
 		if (!dictationSegments.length) { dictationSegments = parseDictation(text); }
+		if (!dictationSegments.length) { toast('Could not understand those dates. Try "off Friday" or "busy June 16 to June 18".', true, 5000); return; }
 		api('/availability/dictate', {
 			method: 'POST',
 			body: { segments: dictationSegments, text: text, time_zone: D.tz }
@@ -1711,25 +2281,72 @@
 	// principle of least astonishment (it's the dictation users already know).
 
 	// ── modal plumbing ─────────────────────────────────────────────
-	function showModal(sel) { $(sel).hidden = false; document.addEventListener('keydown', escClose); }
-	function hideModal(sel) { $(sel).hidden = true; document.removeEventListener('keydown', escClose); }
-	function escClose(e) { if (e.key === 'Escape') { $all('.zsch-w-modal').forEach(function (m) { m.hidden = true; }); } }
+	/* What lies over the Schedule is a layer of the page (ZDZ.ui.layer()): Back closes it, and not the Schedule under it. */
+	function layer(shut) {
+		var ui = window.ZDZ && window.ZDZ.ui;
+		return ui && ui.layer ? ui.layer(shut) : { close: shut, leave: function () {} };
+	}
+	var layers = {};
+	function showModal(sel) {
+		$(sel).hidden = false;
+		document.addEventListener('keydown', escClose);
+		if (!layers[sel]) { layers[sel] = layer(function () { layers[sel] = null; hideModal(sel); }); }
+	}
+	function hideModal(sel) {
+		if (layers[sel]) { layers[sel].close(); return; }   // comes back here once its entry is taken care of
+		var was = !$(sel).hidden;
+		$(sel).hidden = true;
+		document.removeEventListener('keydown', escClose);
+		if (was && sel === '#zsch-modal') { editorClosed(); }
+	}
+	function escClose(e) {
+		if (e.key !== 'Escape' || document.querySelector('.zsch-scope-ask')) { return; }   // the question over the editor hears it alone
+		$all('.zsch-w-modal').forEach(function (m) { if (!m.hidden) { hideModal('#' + m.id); } });
+	}
+	/* Another app opens over this one with a dialog open: it goes along with the Schedule, or it would stand over that app and
+	 * take Back from it, and it is there again with the Schedule, with what was typed. */
+	var away = [];
+	function ours(e) { return !!(root && e.detail && e.detail.container && e.detail.container.contains(root)); }
+	document.addEventListener('zdz_app_blur', function (e) {
+		if (!ours(e)) { return; }
+		Object.keys(layers).forEach(function (sel) {
+			if (!layers[sel]) { return; }
+			layers[sel].leave();
+			layers[sel] = null;
+			$(sel).hidden = true;
+			away.push(sel);
+		});
+	});
+	document.addEventListener('zdz_app_focus', function (e) { if (ours(e)) { away.splice(0).forEach(showModal); } });
 
 	// ── view switching ─────────────────────────────────────────────
+	var PANES = { board: '#zsch-pane-board', month: '#zsch-pane-month', availability: '#zsch-pane-availability', team: '#zsch-pane-team' };
+
 	function setView(v) {
+		// The week is board.js's: a page kept from before it had one opens on the month.
+		if (v === 'board' && !(window.ZSCHBoard && $('#zsch-board'))) { v = 'month'; }
 		state.view = v;
-		$all('.zsch-w-tab').forEach(function (t) { t.classList.toggle('is-active', t.dataset.view === v); });
+		$all('.zsch-w-tab').forEach(function (t) {
+			var on = t.dataset.view === v;
+			t.classList.toggle('is-active', on);
+			t.setAttribute('aria-selected', on ? 'true' : 'false');
+		});
 		$all('.zsch-w-pane').forEach(function (p) { p.classList.remove('is-active'); p.hidden = true; });
-		var filters = $('#zsch-filters');
+		var filters = $('#zsch-filters'), nav = $('.zsch-w-nav');
 		if (filters) { filters.style.display = (v === 'month') ? '' : 'none'; }
-		var pane = v === 'month' ? '#zsch-pane-month' : (v === 'availability' ? '#zsch-pane-availability' : '#zsch-pane-team');
-		var paneEl = $(pane);
+		if (nav) { nav.style.display = (v === 'board') ? 'none' : ''; }   // the week has its own arrows
+		var paneEl = $(PANES[v] || PANES.month);
 		if (paneEl) { paneEl.classList.add('is-active'); paneEl.hidden = false; }
 		refreshActiveView();
 	}
 
 	function refreshActiveView() {
 		renderPeriod();
+		if (state.view === 'board') {
+			lastDataLoad = Date.now();
+			window.ZSCHBoard.mount($('#zsch-board'));   // draws it the first time, reads it again after that
+			return;
+		}
 		// Draw the structure SYNCHRONOUSLY first so the grid always appears even
 		// before (or without) data — then overlay data when it arrives. This is
 		// why the calendar can never render blank again: the cells exist
@@ -1758,7 +2375,7 @@
 		});
 		$('#zsch-today').addEventListener('click', function () {
 			if (V2 && state.view === 'month') { cascToday(); return; }
-			state.cursor = startOfMonth(new Date()); refreshActiveView();
+			state.cursor = startOfMonth(clockNow()); refreshActiveView();
 		});
 		bindCascade();
 
@@ -1775,7 +2392,7 @@
 		});
 
 		var addBtn = $('#zsch-add');
-		if (addBtn) addBtn.addEventListener('click', function () { openEditorNew(new Date()); });
+		if (addBtn) addBtn.addEventListener('click', function () { openEditorNew(clockNow()); });
 
 		var syncBtn = $('#zsch-sync');
 		if (syncBtn) syncBtn.addEventListener('click', function () {
@@ -1794,17 +2411,31 @@
 
 		// Editor modal
 		$('#zsch-modal-close').addEventListener('click', function () { hideModal('#zsch-modal'); });
+		var addWho = $('#zsch-people-add');
+		if (addWho) {
+			addWho.addEventListener('click', function () {
+				crew.open = !crew.open;
+				if (crew.open) { crew.all = null; readFree(); } else { crew.asked++; sayPeople(''); }
+				drawPeople();
+			});
+			['#zsch-f-start', '#zsch-f-end', '#zsch-f-allday'].forEach(function (f) {   // another time: free is asked again
+				$(f).addEventListener('change', function () { if (crew.open) { setTimeout(readFree, 0); } });
+			});
+		}
 		$('#zsch-cancel').addEventListener('click', function () { hideModal('#zsch-modal'); });
 		$('#zsch-save').addEventListener('click', saveEditor);
 		$('#zsch-delete').addEventListener('click', deleteEditor);
 		$('#zsch-f-scope').addEventListener('change', syncNote);
 		$('#zsch-f-allday').addEventListener('change', function () {
-			var on = $('#zsch-f-allday').checked;
-			$('#zsch-f-start').type = on ? 'date' : 'datetime-local';
-			$('#zsch-f-end').type = on ? 'date' : 'datetime-local';
+			var on = $('#zsch-f-allday').checked, a = $('#zsch-f-start').value, b = $('#zsch-f-end').value;
+			if (on) { timed = { start: a.slice(10), end: b.slice(10) }; setTimes(a, b, true); return; }
+			// Back to hours: the ones that stood there before, else 9 to 10.
+			setTimes(a ? a + (timed.start || 'T09:00') : '', b ? b + (timed.end || 'T10:00') : '', false);
 		});
+		$('#zsch-f-start').addEventListener('change', startMoved);
+		$('#zsch-f-end').addEventListener('change', function () { from = $('#zsch-f-start').value; });
 
-		// Availability paint mode pills (v1.2.0: open / busy / clear)
+		// Availability paint mode pills: open / busy / clear
 		$('#zsch-paint-open').addEventListener('click', function () { setPaint('open'); });
 		$('#zsch-paint-busy').addEventListener('click', function () { setPaint('busy'); });
 		var clearBtn = $('#zsch-paint-clear');
@@ -1829,7 +2460,7 @@
 	}
 
 	function setPaint(kind) {
-		// v1.2.0: three paint modes — open (Available) | busy | clear (unset).
+		// Three paint modes — open (Available) | busy | clear (unset).
 		state.paintKind = kind;
 		var map = { open: '#zsch-paint-open', busy: '#zsch-paint-busy', clear: '#zsch-paint-clear' };
 		Object.keys(map).forEach(function (k) {
@@ -1842,13 +2473,13 @@
 		});
 		var label = $('#zsch-avail-mode');
 		if (label) {
-			label.textContent = 'Painting: ' + (kind === 'open' ? 'Available' : (kind === 'busy' ? 'Busy' : 'Clearing'));
+			label.textContent = 'Painting: ' + (kind === 'open' ? 'Free' : (kind === 'busy' ? 'Busy' : 'Clearing'));
 		}
 	}
 
 
 	// ═════════════════════════════════════════════════════════════════
-	// CASCADE CALENDAR (v1.5.0).
+	// CASCADE CALENDAR.
 	//   Line 1: month strip — 6 week-span buttons of day ticks. Tap a week
 	//           → it loads into line 2. ‹ › step months.
 	//   Line 2: the selected week as a 7-day row. Tap a day → line 3.
@@ -1863,14 +2494,13 @@
 
 	function startOfWeek(d) {
 		var x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0, 0);
-		x.setDate(x.getDate() - x.getDay());
+		x.setDate(x.getDate() - sinceWeekStart(x));
 		return x;
 	}
 	function addDays(d, n) { var x = new Date(d); x.setDate(x.getDate() + n); return x; }
-	function fmtHour(h) { var t = h % 12 || 12; return t + (h < 12 ? ' AM' : ' PM'); }
 
-	// Which month "owns" a week = the month of its Wednesday (weekStart+3).
-	// Boundary weeks (Jun 28–Jul 4) land with the month holding 4+ of their days.
+	// Which month "owns" a week = the month of its middle day (weekStart+3): the
+	// one that holds 4 or more of its days.
 	function owningMonth(weekStart) { return startOfMonth(addDays(weekStart, 3)); }
 
 	function cascPersist() {
@@ -1881,7 +2511,7 @@
 		} catch (e) { /* private mode — view state just won't persist */ }
 	}
 	function cascRestore() {
-		var now = new Date();
+		var now = clockNow();
 		casc.weekStart = startOfWeek(now);
 		casc.openDay = null;
 		try {
@@ -1944,13 +2574,15 @@
 		var strip = $('#zsch-casc-strip');
 		if (!strip) { return; }
 		strip.innerHTML = '';
-		var today = new Date();
+		var today = clockNow();
 		weeks.forEach(function (w) {
 			var btn = el('button', 'zsch-cs-wk');
 			btn.type = 'button';
 			var isSel = (w[0].getTime() === casc.weekStart.getTime());
 			if (isSel) { btn.classList.add('is-sel'); }
 			var evCount = 0;
+			// The week's first day and the 1st stand on each other when they are neighbors: the month on the page has its number.
+			var first = w.map(function (d) { return d.getDate(); }).indexOf(1), close = first > 0 && first < 3;
 			w.forEach(function (d) {
 				var tick = el('span', 'zsch-cs-tick');
 				if (d.getMonth() !== state.cursor.getMonth()) { tick.classList.add('is-out'); }
@@ -1959,13 +2591,13 @@
 				if (n > 0) { tick.classList.add('has-ev'); }
 				if (n > 2) { tick.classList.add('has-many'); }
 				if (sameDay(d, today)) { tick.classList.add('is-today'); }
-				if (d.getDay() === 0 || d.getDate() === 1) {
+				if ((d.getDay() === WEEK_START || d.getDate() === 1) && !(close && tick.classList.contains('is-out'))) {
 					tick.classList.add('is-lbl');
 					tick.appendChild(el('span', 'zsch-cs-num', String(d.getDate())));
 				}
 				btn.appendChild(tick);
 			});
-			btn.setAttribute('aria-label', 'Week of ' + MONTHS[w[0].getMonth()].slice(0, 3) + ' ' + w[0].getDate() +
+			btn.setAttribute('aria-label', 'Week of ' + monthDay(w[0], true) +
 				(evCount ? ', ' + evCount + ' event' + (evCount > 1 ? 's' : '') : ', no events'));
 			btn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
 			btn.addEventListener('click', function () {
@@ -1984,12 +2616,13 @@
 		var row = $('#zsch-casc-week');
 		if (!row) { return; }
 		row.innerHTML = '';
-		var today = new Date();
+		var today = clockNow();
 		var wEnd = addDays(casc.weekStart, 6);
 		var lbl = $('#zsch-casc-wklabel');
 		if (lbl) {
-			lbl.textContent = MONTHS[casc.weekStart.getMonth()].slice(0, 3) + ' ' + casc.weekStart.getDate() +
-				' – ' + (wEnd.getMonth() !== casc.weekStart.getMonth() ? MONTHS[wEnd.getMonth()].slice(0, 3) + ' ' : '') + wEnd.getDate();
+			var oneMonth = wEnd.getMonth() === casc.weekStart.getMonth();
+			lbl.textContent = (oneMonth && dayFirst() ? casc.weekStart.getDate() : monthDay(casc.weekStart, true)) +
+				' to ' + (oneMonth && !dayFirst() ? wEnd.getDate() : monthDay(wEnd, true));
 		}
 		for (var i = 0; i < 7; i++) {
 			(function (d) {
@@ -2011,7 +2644,7 @@
 				var open = !!(casc.openDay && sameDay(d, casc.openDay));
 				if (open) { cell.classList.add('is-open'); }
 				cell.setAttribute('aria-expanded', open ? 'true' : 'false');
-				cell.setAttribute('aria-label', DOW_FULL[d.getDay()] + ' ' + MONTHS[d.getMonth()] + ' ' + d.getDate() +
+				cell.setAttribute('aria-label', DOW_FULL[d.getDay()] + ' ' + monthDay(d) +
 					(evs.length ? ', ' + evs.length + ' event' + (evs.length > 1 ? 's' : '') : ', no events'));
 				cell.addEventListener('click', function () {
 					// Re-tap the open day → collapse (plan: collapse rules).
@@ -2031,7 +2664,7 @@
 		tier.hidden = false;
 		tier.innerHTML = '';
 		var d = casc.openDay;
-		tier.setAttribute('aria-label', 'Day agenda: ' + DOW_FULL[d.getDay()] + ' ' + MONTHS[d.getMonth()] + ' ' + d.getDate());
+		tier.setAttribute('aria-label', 'Day agenda: ' + DOW_FULL[d.getDay()] + ' ' + monthDay(d));
 
 		var hdr = el('div', 'zsch-cd-hdr');
 		var prev = el('button', 'zsch-cd-nav'); prev.type = 'button';
@@ -2040,7 +2673,7 @@
 		var next = el('button', 'zsch-cd-nav'); next.type = 'button';
 		next.setAttribute('aria-label', 'Next day');
 		next.appendChild(chevSvg(false));
-		var ttl = el('span', 'zsch-cd-title', DOW_FULL[d.getDay()] + ', ' + MONTHS[d.getMonth()].slice(0, 3) + ' ' + d.getDate());
+		var ttl = el('span', 'zsch-cd-title', DOW_FULL[d.getDay()] + ', ' + monthDay(d, true));
 		var close = el('button', 'zsch-cd-close', '✕'); close.type = 'button';
 		close.setAttribute('aria-label', 'Close day view');
 		prev.addEventListener('click', function () { cascDayStep(-1); });
@@ -2077,7 +2710,7 @@
 		for (var h = h0; h <= h1; h++) {
 			(function (h) {
 				var rowl = el('div', 'zsch-cd-row');
-				rowl.appendChild(el('span', 'zsch-cd-hlabel', fmtHour(h)));
+				rowl.appendChild(el('span', 'zsch-cd-hlabel', hourText(h)));
 				var inHour = timed.filter(function (ev) {
 					var st = parseUTC(ev.start_utc);
 					return st && st.getHours() === h;
@@ -2090,7 +2723,7 @@
 					// Empty hour = a real button (visible affordance + a11y).
 					var add = el('button', 'zsch-cd-lane zsch-cd-lane--add', '+');
 					add.type = 'button';
-					add.setAttribute('aria-label', 'Add appointment at ' + fmtHour(h) + ' on ' + MONTHS[d.getMonth()].slice(0, 3) + ' ' + d.getDate());
+					add.setAttribute('aria-label', 'Add appointment at ' + hourText(h) + ' on ' + monthDay(d, true));
 					add.addEventListener('click', function () { openEditorNew(d, h); });
 					rowl.appendChild(add);
 					rowl.classList.add('is-empty');
@@ -2106,6 +2739,7 @@
 	function cdChip(ev, pinnedFlag) {
 		var b = el('button', 'zsch-cd-ev');
 		b.type = 'button';
+		b.disabled = !!ev.busy_only;
 		var dot = el('span', 'zsch-cd-evdot');
 		dot.style.background = (ev.scope === 'shared') ? colorForOwner(ev.owner_user_id) : 'var(--zsch-personal, #0ea5e9)';
 		b.appendChild(dot);
@@ -2173,7 +2807,7 @@
 		renderCascade();
 	}
 	function cascToday() {
-		var now = new Date();
+		var now = clockNow();
 		var wasOpen = !!casc.openDay;
 		state.cursor = startOfMonth(now);
 		casc.weekStart = startOfWeek(now);
@@ -2224,7 +2858,7 @@
 		cascSwipe($('#zsch-casc-week'), cascWeekStep);
 	}
 
-	// ── v1.5.2: CROSS-APP AUTO-REFRESH ─────────────────────────────
+	// ── CROSS-APP AUTO-REFRESH ─────────────────────────────
 	// A booking made in CHAT (the [ZSCH_BOOK] bridge) lands server-side with
 	// no client signal, so the widget kept re-projecting its in-memory window
 	// until a manual Today-tap/chevron.
@@ -2241,12 +2875,13 @@
 		if ($('#zsch-day-modal') && !$('#zsch-day-modal').hidden) { return true; }
 		if ($('#zsch-dictate-modal') && !$('#zsch-dictate-modal').hidden) { return true; }
 		if (document.querySelector('.zsch-de-backdrop')) { return true; }        // day-hours editor open
+		if (window.ZSCHBook && window.ZSCHBook.isOpen()) { return true; }        // somebody is booking a visit
 		if (availDrag && availDrag.dirty && Object.keys(availDrag.dirty).length) { return true; } // uncommitted paint
 		return false;
 	}
 
 	function autoRefresh() {
-		// v1.6.3: staleness debounce 60s → 180s. The calendar auto-refresh is
+		// Staleness debounce 60s → 180s. The calendar auto-refresh is
 		// driven by THREE overlapping triggers (5-min tick + IntersectionObserver
 		// on-enter + every visibilitychange-visible); on a dashboard where the
 		// calendar is usually in view, tab-focus/scroll churn was firing a
@@ -2254,12 +2889,15 @@
 		// per 3 minutes cuts the events-endpoint volume ~50-65% — part of the
 		// platform-wide request-rate reduction (WP Engine GES edge rate limiting).
 		if ((Date.now() - lastDataLoad) <= 180000 || uiBusy()) { return; }
+		drawAsks();
 		lastDataLoad = Date.now(); // debounce concurrent triggers (IO + foreground can fire together)
-		// v1.6.3: on failure, push the next allowed refresh further out (error
+		// On failure, push the next allowed refresh further out (error
 		// backoff) so a struggling/ratelimited origin gets breathing room instead
 		// of being retried at every trigger. Success paths re-stamp lastDataLoad.
 		var onErr = function () { lastDataLoad = Date.now() + 180000; };
-		if (state.view === 'month') {
+		if (state.view === 'board') {
+			refreshActiveView();
+		} else if (state.view === 'month') {
 			loadEvents().then(renderMonth).catch(onErr);
 		} else if (state.view === 'availability') {
 			loadAvailabilityMine().then(renderAvailability).catch(onErr);
@@ -2275,7 +2913,7 @@
 					if (entries[i].isIntersecting && entries[i].intersectionRatio >= 0.25) { autoRefresh(); break; }
 				}
 			}, { threshold: [0.25] }).observe(root);
-		} catch (e) { /* very old engine — the other two triggers still cover */ }
+		} catch (e) { /* a browser without it: the other two triggers still cover */ }
 	}
 	document.addEventListener('visibilitychange', function () {
 		if (!document.hidden) { autoRefresh(); }
@@ -2283,6 +2921,7 @@
 	// Another app made, moved or removed an appointment (Jobs sets a job's time): the events are stale now. A calendar
 	// on screen reads them again at once; one out of view does so when it comes into view.
 	document.addEventListener('zdz:schedule-changed', function () {
+		if (state.view === 'board') { drawAsks(); return; }   // the week listens for itself
 		lastDataLoad = 0;
 		if (!root) { return; }
 		var r = root.getBoundingClientRect();
@@ -2301,12 +2940,18 @@
 	// still works (events fall back to a default color).
 	bind();
 	if (V2) { cascRestore(); }         // restore selected week/day BEFORE the first load window is computed
-	setView('month');                  // paints the grid right away
-	loadRoster().then(function () {
-		renderLegend();
-		// Repaint the active view so owner colors apply once the roster is known.
-		refreshActiveView();
-	});
+	setView('board');                  // the week; without board.js, the month grid right away
+	// (An account in Privacy View has the week alone, which brings its own people.)
+	if (!D.pv) {
+		(window.zdzWhenShown || function (el, fn) { fn(); })(root, function () {
+			if (window.ZSCHBook) { drawAsks(); } else { window.addEventListener('load', drawAsks); }
+			loadRoster().then(function () {
+				renderLegend();
+				// Repaint the active view so owner colors apply once the roster is known. The week has its own.
+				if (state.view !== 'board') { refreshActiveView(); }
+			});
+		});
+	}
 
 	// ── self-healing render guard ──────────────────────────────────
 	// Defence in depth: if for ANY reason the month grid is still empty a beat
@@ -2330,7 +2975,7 @@
 	// zone. If our script happened to evaluate before that insertion, re-run the
 	// active view now that our DOM is definitely present.
 	document.addEventListener('zdz_widgets_rendered', function () {
-		if (document.getElementById('zsch-grid')) {
+		if (document.getElementById('zsch-grid') && !(state.view === 'board' && $('#zsch-board').firstChild)) {
 			refreshActiveView();
 		}
 	});

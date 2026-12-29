@@ -1,6 +1,6 @@
 <?php
 /**
- * Zorderz Scheduler schema migration — v1.0.0
+ * Zorderz Scheduler: the first tables.
  *
  * Idempotent. Safe to run repeatedly; dbDelta handles schema diffs.
  *

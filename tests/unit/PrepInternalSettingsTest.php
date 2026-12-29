@@ -17,6 +17,13 @@
 
 require_once __DIR__ . '/support/prep-internal-doubles.php';
 
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $url, $component = -1 ) { return -1 === $component ? parse_url( (string) $url ) : parse_url( (string) $url, $component ); }
+}
+if ( ! function_exists( 'add_settings_error' ) ) {
+	function add_settings_error( $setting, $code, $message, $type = 'error' ) { $GLOBALS['zdz_test_settings_errors'][] = $message; }
+}
+
 final class PrepInternalSettingsTest extends ZPrepIo_Case {
 
 	protected function tearDown(): void {
@@ -44,6 +51,8 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		// A map keyed by purpose reads the same.
 		$this->assertSame( $clean, ZPREP_Settings::clean_internal_purposes( array( 'fixtures' => array( 'label' => 'Shop fixtures', 'code' => 'FIX' ), 'testing' => array( 'label' => 'Material testing', 'code' => 'TST' ) ) ) );
 		$this->assertSame( array(), ZPREP_Settings::clean_internal_purposes( 'fixtures' ) );
+		$long = ZPREP_Settings::clean_internal_purposes( array( array( 'key' => 'long', 'label' => str_repeat( "\u{00E9}", 90 ), 'code' => 'LNG' ) ) );
+		$this->assertSame( str_repeat( "\u{00E9}", 60 ), $long['long']['label'], 'cut between two letters: half a letter could not be saved' );
 		$many = array();
 		for ( $i = 0; $i < 30; $i++ ) {
 			$many[] = array( 'key' => 'p' . $i, 'label' => 'Purpose ' . $i, 'code' => 'P' . ( 10 + $i ) );
@@ -115,20 +124,75 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		$this->assertSame( array( '*' => 0.02 ), ZPREP_Admin::sanitize_cost_rates( '0.02' ) );
 	}
 
+	/** A business as its Locale is set, for one test. */
+	private function business( array $locale ): void {
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-business-profile.php';
+		$GLOBALS['zdz_test_options']['zdz_business_profile'] = array( 'locale' => $locale );
+		ZDZ_Business_Profile::flush();
+		$GLOBALS['zdz_test_settings_errors'] = array();
+	}
+
+	/** One roll as "width colour cost available". */
+	private function rolls( string $text ): array {
+		return array_map( static function ( $r ) { return $r['width_in'] . ' ' . $r['color'] . ' ' . $r['cost_per_ft'] . ' ' . ( $r['available'] ? 'yes' : 'no' ); }, ZPREP_Admin::sanitize_settings( array( 'rolls_text' => $text ) )['rolls'] );
+	}
+
+	public function test_a_decimal_comma_in_the_two_cost_lists_is_read_as_it_was_meant(): void {
+		try {
+			$this->business( array( 'currency' => 'EUR', 'currency_sign' => '€', 'number_format' => '1.234,56' ) );
+			$this->assertSame( array( '36 white 1.25 yes', '60 black 0.5 no', '48 white 2 yes', '24 grey 0 yes' ), $this->rolls( "36;white;1,25;1\n60;black;0,5;0\n48;white;2\n24;grey" ) );
+			$this->assertSame( array( '36 white 1.25 yes', '60 black 0.5 no', '48 white 2 yes' ), $this->rolls( "36,white,1,25\n60,black,0,5,0\n48,white,2" ), 'commas only, where there is one way to read the line' );
+			$this->assertSame( array( '36 white 1.25 yes' ), $this->rolls( '36;white;€ 1,25;1' ) );
+			$this->assertSame( array(), $GLOBALS['zdz_test_settings_errors'] );
+			$this->assertSame( array( '36 white 0 yes' ), $this->rolls( '36,white,1,1' ), 'one, or one and a tenth: no cost, and the page says so' );
+			$this->assertCount( 1, $GLOBALS['zdz_test_settings_errors'] );
+			$this->assertStringContainsString( '36,white,1,1', html_entity_decode( $GLOBALS['zdz_test_settings_errors'][0] ) );
+			$this->assertStringContainsString( '48;grey;1,25;1', html_entity_decode( $GLOBALS['zdz_test_settings_errors'][0] ) );
+
+			$this->assertSame( array( 'grey' => 0.0125, '*' => 0.02, 'sand' => 0.5 ), ZPREP_Admin::sanitize_cost_rates( array( 'rates_text' => "grey,0,0125\n*;0,02\nsand;0.50" ) ) );
+			$this->assertCount( 1, $GLOBALS['zdz_test_settings_errors'] );
+		} finally {
+			$this->business( array() );
+		}
+	}
+
+	public function test_a_point_is_read_as_ever_and_a_line_that_is_not_read_is_named(): void {
+		$this->business( array() );
+		$this->assertSame( array( '36 white 1.25 yes', '60 black 0.5 no', '48 white 0 yes', '24 grey 3.1255 yes' ), $this->rolls( "36,white,1.25,1\n60, Black ,\$0.50,0\n48,white\n24;grey;3.1255" ) );
+		$this->assertSame( array(), $GLOBALS['zdz_test_settings_errors'] );
+		$this->assertSame( array( '36 white 0 yes' ), $this->rolls( "36,white,free,1\nwhite,36,1.25" ) );
+		$this->assertCount( 2, $GLOBALS['zdz_test_settings_errors'] );
+		ZPREP_Admin::sanitize_cost_rates( array( 'rates_text' => "grey,0.0125\n\nsand\nrust,<b>free</b>\nteal,0\n" ) );
+		$this->assertCount( 5, $GLOBALS['zdz_test_settings_errors'] );
+		$this->assertStringNotContainsString( '<b>', implode( '', $GLOBALS['zdz_test_settings_errors'] ) );
+	}
+
+	public function test_a_cost_may_be_as_large_as_the_currency_needs(): void {
+		try {
+			$this->assertSame( array(), ZPREP_Settings::clean_cost_rates( array( 'grey' => 250 ) ) );
+			$this->business( array( 'currency' => 'JPY', 'currency_sign' => '¥' ) );
+			$this->assertSame( array( 'grey' => 250.0 ), ZPREP_Settings::clean_cost_rates( array( 'grey' => 250 ) ) );
+			$this->assertSame( array(), ZPREP_Settings::clean_cost_rates( array( 'grey' => 10000 ) ) );
+			$this->assertSame( 4500000.0, ZPREP_Remakes::normalize_internal_pieces( array( array( 'qty' => 1, 'width' => 12, 'height' => 24, 'sell_each' => '4500000' ) ), array() )[0]['sell_each'] );
+		} finally {
+			$this->business( array() );
+		}
+	}
+
 	public function test_the_side_numbering_is_the_businesss_own_line_or_cores(): void {
 		unset( $GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] );
 		$this->assertSame( ZPREP_Settings::DEFAULT_SIDES, ZPREP_Settings::side_convention() );
-		$this->assertSame( 'Side 1 faces the street; the others go clockwise.', ZPREP_Settings::clean_side_convention( "  Side 1 faces the street;\n the others \t go clockwise. " ) );
+		$this->assertSame( 'Places are lettered: A is the front, B the back.', ZPREP_Settings::clean_side_convention( "  Places are lettered:\n A is the front, \t B the back. " ) );
 		$this->assertSame( 300, mb_strlen( ZPREP_Settings::clean_side_convention( str_repeat( 'é', 400 ) ) ) );
 		$this->assertSame( '', ZPREP_Settings::clean_side_convention( array( 'x' ) ) );
 
-		$GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] = 'Side 1 faces the street; the others go clockwise.';
-		$this->assertSame( 'Side 1 faces the street; the others go clockwise.', ZPREP_Settings::side_convention() );
+		$GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] = 'Places are lettered: A is the front, B the back.';
+		$this->assertSame( 'Places are lettered: A is the front, B the back.', ZPREP_Settings::side_convention() );
 		$GLOBALS['zdz_test_filters']['zprep_side_convention'] = function ( $line ) {
-			return $line . ' Side 5 is the roof.';
+			return $line . ' E is the top.';
 		};
 		try {
-			$this->assertSame( 'Side 1 faces the street; the others go clockwise. Side 5 is the roof.', ZPREP_Settings::side_convention(), 'code changes it after the setting' );
+			$this->assertSame( 'Places are lettered: A is the front, B the back. E is the top.', ZPREP_Settings::side_convention(), 'code changes it after the setting' );
 			$GLOBALS['zdz_test_filters']['zprep_side_convention'] = function () {
 				return array();
 			};
@@ -138,16 +202,16 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		}
 
 		require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/class-zprep-parser.php';
-		$GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] = 'Side A is the street side.';
+		$GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] = 'Side A is the front.';
 		try {
 			$prompt = ( new ReflectionClass( 'ZPREP_Parser' ) )->newInstanceWithoutConstructor()->system_prompt(); // no Ai client needed to read the prompt
-			$this->assertStringContainsString( "SIDE DETECTION:\nSide A is the street side. Extract the numeric side", $prompt );
+			$this->assertStringContainsString( "SIDE:\nSide A is the front. Give the number or the letter alone", $prompt );
 		} finally {
 			unset( $GLOBALS['zdz_test_options'][ ZPREP_Settings::SIDES_OPT ] );
 		}
 
-		$plan = ZPREP_Pack::plan( array( 'rules' => array( 'prep' => array( 'side_convention' => "Side 1 faces the street;\nthe rest clockwise." ) ) ) );
-		$this->assertSame( array( ZPREP_Settings::SIDES_OPT => 'Side 1 faces the street; the rest clockwise.' ), $plan, 'rules.yml prep.side_convention, cleaned the way the screen cleans it' );
+		$plan = ZPREP_Pack::plan( array( 'rules' => array( 'prep' => array( 'side_convention' => "A is the front;\nB the back." ) ) ) );
+		$this->assertSame( array( ZPREP_Settings::SIDES_OPT => 'A is the front; B the back.' ), $plan, 'rules.yml prep.side_convention, cleaned the way the screen cleans it' );
 		$rows = ZPREP_Pack::preview( array( 'rules' => array( 'prep' => array( 'side_convention' => 'Side 1 faces the street.' ) ) ) );
 		$this->assertSame( array( 'rules', 'prep.side_convention' ), array( $rows[0]['file'], $rows[0]['path'] ) );
 		$kept = ZPREP_Pack::snapshot( array( 'rules' => array( 'prep' => array( 'side_convention' => 'Side 1 faces the street.' ) ) ) );
@@ -178,8 +242,8 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		$this->assertSame( array(), ZPREP_Pack::plan( array( 'costs' => array( 'price_book' => array( 'material_cost_per_sq_in' => 1 ) ) ) ), 'only Prep\'s own part of the costs file is read' );
 
 		$consumer = ZPREP_Pack::register( array() )['prep'];
-		$this->assertSame( array( 'rules', 'costs' ), $consumer['files'] );
-		$this->assertSame( array( 'rules' => array( 'prep' ), 'costs' => array( 'prep' ) ), $consumer['paths'] );
+		$this->assertSame( array( 'catalog', 'rules', 'costs' ), $consumer['files'] );
+		$this->assertSame( array( 'catalog' => array( 'prep' ), 'rules' => array( 'prep' ), 'costs' => array( 'prep' ) ), $consumer['paths'] );
 
 		$preview = ZPREP_Pack::preview( $files );
 		$this->assertSame( array( array( 'costs', 'prep.material_cost_per_sq_in' ), array( 'rules', 'prep.internal_orders' ) ), array_map( static function ( $r ) { return array( $r['file'], $r['path'] ); }, $preview ) );
@@ -242,10 +306,10 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		$GLOBALS['zdz_test_current_user'] = self::ALEX;
 		$data                             = $form->invoke( new ZPREP_App() );
 		$this->assertSame( array( 'purposes', 'kinds', 'sheet', 'widths', 'reportUrl' ), array_keys( $data ) );
-		$this->assertSame( array( array( 'key' => 'fixtures', 'label' => 'Shop fixtures' ), array( 'key' => 'testing', 'label' => 'Material testing' ), array( 'key' => 'donated', 'label' => 'Donated work' ) ), $data['purposes'], 'the codes stay on the server' );
+		$this->assertSame( array( array( 'key' => 'fixtures', 'label' => 'Shop fixtures', 'customer' => false ), array( 'key' => 'testing', 'label' => 'Material testing', 'customer' => false ), array( 'key' => 'donated', 'label' => 'Donated work', 'customer' => false ) ), $data['purposes'], 'the codes stay on the server' );
 		$this->assertSame( array( array( 'id' => 'custom', 'label' => 'Custom' ) ), $data['kinds'] );
 		$this->assertSame( array( 'w' => 24, 'l' => 32.0 ), $data['sheet'] );
-		$this->assertSame( array( 36, 60 ), $data['widths'], 'the rolls the shop has, each once' );
+		$this->assertSame( array( 40, 48, 60 ), $data['widths'], 'the rolls the shop has, each once' );
 		$this->assertStringContainsString( 'page=' . ZPREP_Internal_Report::SLUG, $data['reportUrl'] );
 
 		// A manager by role makes orders, but is not sent the address of the page that shows money.
@@ -255,7 +319,7 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		// Nothing set: one purpose, an empty sheet size.
 		unset( $GLOBALS['zdz_test_options'][ ZPREP_Settings::INTERNAL_OPT ] );
 		$bare = $form->invoke( new ZPREP_App() );
-		$this->assertSame( array( array( 'key' => 'general', 'label' => 'Internal use' ) ), $bare['purposes'] );
+		$this->assertSame( array( array( 'key' => 'general', 'label' => 'Internal use', 'customer' => false ) ), $bare['purposes'] );
 		$this->assertNull( $bare['sheet'] );
 	}
 
@@ -269,7 +333,7 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 				array( 'kind' => 'remake', 'status' => 'open', 'job_key' => 'remake:3' ),
 				array( 'lead_id' => 71, 'install_ts' => $now + 86400 ),
 				array( 'lead_id' => 72 ),
-				array( 'lead_id' => 73, 'fb_possible' => true ),
+				array( 'lead_id' => 73, 'billing_possible' => true ),
 			),
 		);
 		$this->assertSame( array( 'to_cut' => 3, 'this_week' => 1, 'possible' => 1 ), ZPREP_Queue_Counts::counts_from( $payload, $now ), 'the open order counts; it has no install day; the cut one and the remake do not' );
@@ -300,5 +364,29 @@ final class PrepInternalSettingsTest extends ZPrepIo_Case {
 		$kept = $GLOBALS['zdz_test_options'][ ZPREP_Queue_Counts::OPTION ];
 		$this->assertSame( array( self::ALEX => 2, self::JORDAN => 1, self::SAM => 2, self::DEVICE => 0 ), array_map( static function ( $k ) { return $k['counts']['to_cut']; }, $kept ), 'a manager: every open order; anyone else: their own and nobody\'s; the shared device: none' );
 		$this->assertArrayNotHasKey( self::RILEY, $kept, 'no count is kept for a person without Prep' );
+	}
+
+	public function test_a_typed_line_that_cannot_be_read_is_named(): void {
+		foreach ( array( 'colors', 'grades', 'match-admin' ) as $f ) {
+			require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/prep/includes/class-zprep-' . $f . '.php';
+		}
+		$said = static function ( callable $save ): array {
+			$GLOBALS['zdz_test_settings_errors'] = array();
+			$save();
+			return array_map( 'html_entity_decode', $GLOBALS['zdz_test_settings_errors'] );
+		};
+		$this->assertStringContainsString( '"for the shelf"', implode( $said( static function () { ZPREP_Admin::sanitize_internal_orders( array( 'purposes_text' => "stock,STK,For the shelf\nfor the shelf" ) ); } ) ) );
+		$colors = $said( static function () { ZPREP_Colors::sanitize( array( 'colors_text' => "grey | graphite\nstorm grey", 'grades_text' => "heavy | heavy duty | grey = grey heavy\nheavy duty" ) ); } );
+		$this->assertCount( 2, $colors );
+		$this->assertStringContainsString( 'Other names of a color: this line could not be read and was left out: "storm grey"', $colors[0] );
+		$this->assertStringContainsString( 'Grades of the material', $colors[1] );
+		$this->assertCount( 1, $said( static function () { ZPREP_Match_Admin::sanitize_first_roll( array( 'text' => "grey,40\nforty" ) ); } ) );
+		$this->assertSame( array(), $said( static function () { ZPREP_Colors::sanitize( array( 'colors_text' => "\n", 'grades_text' => '' ) ); } ), 'an empty box is no fault' );
+		unset( $GLOBALS['zdz_test_settings_errors'] );
+	}
+
+	public function test_a_kind_typed_as_a_name_keeps_its_name(): void {
+		$k = ZPREP_Kinds::from_text( "Floor lamp\nshelf" );
+		$this->assertSame( array( 'floorlamp' => 'Floor lamp', 'shelf' => '' ), array_column( $k, 'label', 'key' ), 'a key of the catalog takes its name from there' );
 	}
 }

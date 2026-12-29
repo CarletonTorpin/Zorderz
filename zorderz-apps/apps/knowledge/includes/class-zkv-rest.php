@@ -41,9 +41,7 @@ class ZKV_Rest {
 			'permission_callback' => array( __CLASS__, 'check_access' ),
 		) );
 
-		// v1.3.0: Deep search — searches actual document content chunks.
-		// Returns matched excerpts with surrounding context, ideal for
-		// specific lookups like a specific product-and-size pricing lookup.
+		// The pieces of text that match, for a question about one detail.
 		register_rest_route( ZDZ_REST_NS, '/vault/deep-search', array(
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => array( __CLASS__, 'handle_deep_search' ),
@@ -57,7 +55,7 @@ class ZKV_Rest {
 
 	public static function check_access() {
 		if ( ! is_user_logged_in() ) { return false; }
-		// v1.3.8 (theme pass item #2): real app-access to 'knowledge-vault', not blanket zdz_access_app.
+		// Real app-access to 'knowledge-vault', not blanket zdz_access_app.
 		if ( is_callable( array( 'ZDZ_Plugin_API', 'user_can_access_app' ) ) ) {
 			return ZDZ_Plugin_API::user_can_access_app( get_current_user_id(), 'knowledge-vault' );
 		}
@@ -65,28 +63,14 @@ class ZKV_Rest {
 	}
 
 	/**
-	 * v1.3.7 (security): visibility scope for REST results -- mirror ZKV_Dashboard so the
-	 * REST search/context/preview/deep-search/pricing endpoints stop leaking admin_only
-	 * document content (synopsis, key facts, chunk excerpts) to non-admins and into the
-	 * chat RAG / cross-plugin previews. The file-serving paths (/vault/{slug} + ajax_download)
-	 * already enforce this; this closes the metadata/content side. Admin-tier sees all.
-	 *
-	 * v1.5.0: delegates to ZKV_ACL::sql_where_view() — the single authoritative
-	 * predicate. For NON-transcripts the emitted clause preserves the exact
-	 * pre-1.5.0 behavior (admins see all incl. admin_only; everyone else sees
-	 * all_employees). Transcripts (visibility='transcript_private') are
-	 * admitted ONLY for their parties and active whole-document sharees — with
-	 * NO admin bypass. The fragment is placeholder-free, so it composes with
-	 * both the prepared handlers (search/context/deep-search) and the raw
-	 * pricing query without disturbing positional bindings.
+	 * Which documents a REST answer may draw on: ZKV_ACL's rule for looking at them, as everywhere else. It reaches the search,
+	 * the context, the preview, the deep search, and the prices alike.
 	 */
 	protected static function visibility_sql( $alias = 'd' ) {
 		if ( class_exists( 'ZKV_ACL' ) ) {
 			return ZKV_ACL::sql_where_view( get_current_user_id(), $alias );
 		}
-		// Fallback (ACL class missing): pre-1.5.0 behavior. A transcript's
-		// visibility value matches neither branch's allow-list, so transcripts
-		// stay hidden even here — fails toward hiding, never exposing.
+		// The rule is not loaded: documents for all employees, and for administrators all but transcripts.
 		$is_admin = false;
 		if ( class_exists( 'ZDZ_User_Roles' ) ) {
 			$user  = wp_get_current_user();
@@ -102,15 +86,11 @@ class ZKV_Rest {
 
 	public static function handle_search( $request ) {
 		global $wpdb;
-		$q     = $request->get_param( 'q' );
+		$q     = ZKV_ZANA_Bridge::search_words( $request->get_param( 'q' ) );
 		$limit = min( (int) ( $request->get_param( 'limit' ) ?: 20 ), 50 );
 		$vis   = self::visibility_sql( 'd' );
 
-		// v1.3.0: Search BOTH the AI-generated index AND raw content chunks.
-		// Index search finds documents by synopsis/key_facts/tags.
-		// Chunk search finds documents by their actual extracted content.
-		// This lets specific product-and-size pricing queries hit
-		// exact text from supplier PDFs, not just AI summaries.
+		// Both the Ai's summaries and the documents' own text: a detail such as a part number is often only in the text.
 
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT d.id, d.title, d.created_at, i.synopsis, i.key_facts, i.document_type,
@@ -129,11 +109,7 @@ class ZKV_Rest {
 			$found_ids = array_map( function( $r ) { return (int) $r['id']; }, $rows );
 		}
 
-		// v1.5.0: the chunk-id pass now joins documents + the ACL predicate.
-		// (Candidate ids were already re-verified through the scoped doc query
-		// below before being returned, but the vault's rule is that NO chunk
-		// SELECT runs unscoped — and unscoped ids here could let invisible
-		// docs consume result slots.)
+		// The rule is asked here too: a document this person may not see must not take a place in the answer.
 		$chunk_rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT DISTINCT c.document_id,
 			        MATCH(c.search_text) AGAINST(%s IN NATURAL LANGUAGE MODE) as chunk_relevance
@@ -179,11 +155,11 @@ class ZKV_Rest {
 
 	public static function handle_context( $request ) {
 		global $wpdb;
-		$q = $request->get_param( 'q' );
+		$q = ZKV_ZANA_Bridge::search_words( $request->get_param( 'q' ) );
 
-		$vis = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / AI; never a Private document
+		$vis = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / Ai; never a Private document
 
-		// v1.3.0: Two-layer search — AI index + content chunks.
+		// Two-layer search — Ai index + content chunks.
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT d.id, d.title, d.created_at, i.synopsis, i.key_facts, i.document_type
 			 FROM {$wpdb->prefix}zkv_index i
@@ -249,7 +225,7 @@ class ZKV_Rest {
 			if ( is_array( $facts ) && ! empty( $facts ) ) {
 				$block .= "  Facts: " . implode( '; ', array_slice( $facts, 0, 5 ) ) . "\n";
 			}
-			// v1.3.0: Include matched content chunk excerpt if available.
+			// Include matched content chunk excerpt if available.
 			$did = (int) $r['id'];
 			if ( ! empty( $chunk_content[ $did ] ) ) {
 				$block .= "  Matched content: " . implode( ' [...] ', array_slice( $chunk_content[ $did ], 0, 2 ) ) . "\n";
@@ -296,12 +272,11 @@ class ZKV_Rest {
 	/**
 	 * GET {ZDZ_REST_NS}/vault/pricing — Returns pricing authority documents with indexed content.
 	 *
-	 * @since 1.2.8
 	 * @return WP_REST_Response
 	 */
 	public static function handle_pricing( $request ) {
 		global $wpdb;
-		$vis = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / AI; never a Private document
+		$vis = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / Ai; never a Private document
 
 		$rows = $wpdb->get_results(
 			"SELECT d.id, d.title, d.slug, d.mime_type, d.file_size, d.user_context,
@@ -353,21 +328,16 @@ class ZKV_Rest {
 	/**
 	 * GET {ZDZ_REST_NS}/vault/deep-search — Search actual document content chunks.
 	 *
-	 * Unlike /vault/search (which searches AI-generated summaries), this
-	 * endpoint searches the raw extracted text stored in wp_zkv_chunks.
-	 * Returns matched excerpts with document metadata.
+	 * /vault/search reads the Ai's summaries and the text and answers with documents; this one reads the text only, and
+	 * answers with the pieces that match: for a question about one detail, such as a price in a table.
 	 *
-	 * Use case: a specific product-and-size cost question
-	 * → Finds the exact pricing table row in the supplier PDF content.
-	 *
-	 * @since 1.3.0
 	 * @return WP_REST_Response
 	 */
 	public static function handle_deep_search( $request ) {
 		global $wpdb;
-		$q     = $request->get_param( 'q' );
+		$q     = ZKV_ZANA_Bridge::search_words( $request->get_param( 'q' ) );
 		$limit = min( (int) ( $request->get_param( 'limit' ) ?: 10 ), 25 );
-		$vis   = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / AI; never a Private document
+		$vis   = self::visibility_sql( 'd' ) . ' AND d.is_private = 0'; // built for the chat / Ai; never a Private document
 
 		// Search content chunks via FULLTEXT.
 		$chunks = $wpdb->get_results( $wpdb->prepare(

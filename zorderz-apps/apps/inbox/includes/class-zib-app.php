@@ -7,7 +7,6 @@
  * ZIB_Widget::register_app() requires it lazily, only once the interface
  * exists (i.e. when the theme enumerates apps).
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 

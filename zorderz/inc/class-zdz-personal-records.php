@@ -1,19 +1,15 @@
 <?php
 /**
- * Zorderz Theme — Personal Records
+ * Personal records: each person's all-time bests (RECORD_TYPES). About work done, never about money.
  *
- * Backend infrastructure for tracking all-time bests per user:
- *   most_jobs_in_week, most_estimates_in_month,
- *   most_new_clients_in_month, longest_activity_streak,
- *   most_surveys_in_month
+ * An app that finishes something for a person says so with an action, and the count of the month or week is held
+ * against their best:
+ *   zdz_estimate_created, zdz_job_completed, zdz_client_created, zdz_survey_completed ( $user_id, $meta )
+ * $meta may carry the count (`month_count` or `week_count`); without it the count is kept here. A daily task works out
+ * the longest run of active days from the filter `zdz_user_active_dates`. GET /zorderz/v1/user-records reads them.
  *
- * Updates happen incrementally via event hooks fired by other
- * plugins (`zdz_invoice_paid`, `zdz_install_marked_complete`). A daily
- * cron recomputes streaks. No page-load work, no frontend rendering.
- *
- * Race safety: `ON DUPLICATE KEY UPDATE … GREATEST(VALUES, current)`
- * so two concurrent webhooks produce exactly one row with the
- * larger value — no lock contention, no lost updates.
+ * Two events at the same moment make one row with the larger value: the write is one statement
+ * (ON DUPLICATE KEY UPDATE with GREATEST).
  *
  * @package Zorderz
  */
@@ -33,7 +29,6 @@ class ZDZ_Personal_Records {
 	);
 
 	public static function init(): void {
-		// Updated hooks for work-achievement records (not financial)
 		add_action( 'zdz_estimate_created', array( __CLASS__, 'on_estimate_created' ), 10, 2 );
 		add_action( 'zdz_job_completed', array( __CLASS__, 'on_job_completed' ), 10, 2 );
 		add_action( 'zdz_client_created', array( __CLASS__, 'on_client_created' ), 10, 2 );
@@ -84,45 +79,41 @@ class ZDZ_Personal_Records {
 		return $by_type;
 	}
 
-	/* ── Event listeners (r4) ────────────────────────── */
-	/* These methods are called when plugins fire the corresponding
-	   do_action() hooks. Each counts the user's records for the
-	   current period and calls try_record() if the count might be
-	   a new personal best. */
+	/* ── Event listeners: count the person's work in the current period, and offer it as a new best ── */
 
 	/**
-	 * Fired by zdz-estimate-creator when an estimate is created.
-	 * Counts estimates this calendar month for the user.
+	 * An estimate was made.
+	 * Counts the estimates this person made this calendar month: each once, however often it was saved (rows of one estimate
+	 * share its id in the billing system), and none that was read in from a finished paper.
 	 */
 	public static function on_estimate_created( $user_id, $meta = array() ): void {
 		$user_id = (int) $user_id;
 		if ( $user_id <= 0 ) { return; }
 
-		// Count estimates this month using the plugin's table if available,
-		// otherwise fall back to the passed-in meta count.
+		// The count the app passed, else this month's rows in the Estimates app's own table.
 		$count = isset( $meta['month_count'] ) ? (int) $meta['month_count'] : null;
 		if ( null === $count ) {
 			global $wpdb;
 			$table = $wpdb->prefix . 'zest_estimates';
 			if ( $wpdb->get_var( "SHOW TABLES LIKE '{$table}'" ) === $table ) {
+				$real  = is_callable( array( 'ZEST_Privacy_View', 'real_sql' ) ) ? ZEST_Privacy_View::real_sql() : ''; // a test estimate of a Privacy View account is nobody's work
 				$count = (int) $wpdb->get_var( $wpdb->prepare(
-					"SELECT COUNT(*) FROM {$table} WHERE created_by = %d AND created_at >= %s",
+					"SELECT COUNT(DISTINCT CASE WHEN billing_doc_id = '' THEN CONCAT('row ', id) ELSE billing_doc_id END) FROM {$table} WHERE created_by = %d AND created_at >= %s AND doc_type = 'estimate' AND status <> 'imported'{$real}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is $wpdb->prefix plus a fixed name, $real one of the Estimates app's two fixed texts
 					$user_id,
-					gmdate( 'Y-m-01 00:00:00' )
+					current_time( 'Y-m-01 00:00:00' )   // created_at is the site's time
 				) );
 			}
 		}
 		if ( $count && $count > 0 ) {
 			self::try_record( $user_id, 'most_estimates_in_month', (float) $count, current_time( 'mysql', true ), [
-				'month' => gmdate( 'Y-m' ),
+				'month' => current_time( 'Y-m' ),
 				'trigger' => 'estimate_created',
 			] );
 		}
 	}
 
 	/**
-	 * Fired by zdz-invoice-creator or zdz-satisfaction-surveys when a job
-	 * is completed (invoice paid or survey sent). Counts jobs this week.
+	 * A job was finished. Counts jobs this week.
 	 */
 	public static function on_job_completed( $user_id, $meta = array() ): void {
 		$user_id = (int) $user_id;
@@ -130,23 +121,21 @@ class ZDZ_Personal_Records {
 
 		$count = isset( $meta['week_count'] ) ? (int) $meta['week_count'] : null;
 		if ( null === $count ) {
-			// Count jobs this ISO week from user activity log.
-			// Plugins should pass week_count in $meta for accuracy.
-			// Without it, we count do_action calls via a transient counter.
-			$week_key = 'zdz_pr_jobs_' . $user_id . '_' . gmdate( 'oW' );
+			// An app that knows the week's count passes it in $meta; without it the events themselves are counted.
+			$week_key = 'zdz_pr_jobs_' . $user_id . '_' . current_time( 'oW' );
 			$count = (int) get_transient( $week_key ) + 1;
 			set_transient( $week_key, $count, 8 * DAY_IN_SECONDS );
 		}
 		if ( $count > 0 ) {
 			self::try_record( $user_id, 'most_jobs_in_week', (float) $count, current_time( 'mysql', true ), [
-				'week' => gmdate( 'oW' ),
+				'week' => current_time( 'oW' ),
 				'trigger' => 'job_completed',
 			] );
 		}
 	}
 
 	/**
-	 * Fired by zdz-estimate-creator when a NEW client is created in FreshBooks.
+	 * A new client was made in the billing system.
 	 * Counts new clients this calendar month.
 	 */
 	public static function on_client_created( $user_id, $meta = array() ): void {
@@ -155,20 +144,20 @@ class ZDZ_Personal_Records {
 
 		$count = isset( $meta['month_count'] ) ? (int) $meta['month_count'] : null;
 		if ( null === $count ) {
-			$month_key = 'zdz_pr_clients_' . $user_id . '_' . gmdate( 'Ym' );
+			$month_key = 'zdz_pr_clients_' . $user_id . '_' . current_time( 'Ym' );
 			$count = (int) get_transient( $month_key ) + 1;
 			set_transient( $month_key, $count, 32 * DAY_IN_SECONDS );
 		}
 		if ( $count > 0 ) {
 			self::try_record( $user_id, 'most_new_clients_in_month', (float) $count, current_time( 'mysql', true ), [
-				'month' => gmdate( 'Y-m' ),
+				'month' => current_time( 'Y-m' ),
 				'trigger' => 'client_created',
 			] );
 		}
 	}
 
 	/**
-	 * Fired by zdz-satisfaction-surveys when a survey response is received.
+	 * A survey was answered.
 	 * Counts surveys completed this calendar month for the assigned user.
 	 */
 	public static function on_survey_completed( $user_id, $meta = array() ): void {
@@ -177,13 +166,13 @@ class ZDZ_Personal_Records {
 
 		$count = isset( $meta['month_count'] ) ? (int) $meta['month_count'] : null;
 		if ( null === $count ) {
-			$month_key = 'zdz_pr_surveys_' . $user_id . '_' . gmdate( 'Ym' );
+			$month_key = 'zdz_pr_surveys_' . $user_id . '_' . current_time( 'Ym' );
 			$count = (int) get_transient( $month_key ) + 1;
 			set_transient( $month_key, $count, 32 * DAY_IN_SECONDS );
 		}
 		if ( $count > 0 ) {
 			self::try_record( $user_id, 'most_surveys_in_month', (float) $count, current_time( 'mysql', true ), [
-				'month' => gmdate( 'Y-m' ),
+				'month' => current_time( 'Y-m' ),
 				'trigger' => 'survey_completed',
 			] );
 		}
@@ -192,8 +181,7 @@ class ZDZ_Personal_Records {
 	/* ── Streak cron (daily, not per-event) ──────────────────── */
 
 	public static function recompute_all_streaks(): void {
-		// Paginate through all users instead of capping at 500.
-		// Previous hard cap silently dropped users beyond the limit.
+		// Everyone, a page of 100 at a time.
 		$page = 1;
 		do {
 			$batch = get_users( array( 'fields' => 'ID', 'number' => 100, 'paged' => $page ) );

@@ -1,13 +1,16 @@
 # How lead-source labels group into channels. Labels are matched as typed; a label in no group stays as typed.
 not_a_source: [paid, paid in full, deposit, invoice]
-strong: [google, referral, yelp]
-referred_by_a_person: Friend / family / neighbor
+# words that make a note a source all the same ("Google, paid")
+strong: [google, referral]
+# the group of people who bought before (without it: Existing Customer), and the group a "referred by <a person>" is in
+existing_customers: Past customers
+referred_by_a_person: Word of mouth
 groups:
-  Existing Customer: [existing customer, past customer, repeat]
+  Past customers: [past customer, existing customer, repeat]
   Google Ads: [google ads, google ad, adwords]
-  Google organic: [google, google search]
-  Our website / form: [website, web form, contact form]
-  Friend / family / neighbor: [friend, family, neighbor, neighbour, referral]
+  Google search: [google, google search]
+  Website: [website, web form, contact form]
+  Word of mouth: [word of mouth, friend, family, neighbor, neighbour, referral, referred]
   Home show: [home show, fair]
 partners:
   Acme Lawn: [acme lawn, acme]

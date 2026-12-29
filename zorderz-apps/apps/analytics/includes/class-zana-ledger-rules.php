@@ -49,7 +49,7 @@ class ZANA_Ledger_Rules {
 	const OPTION = 'zana_ledger_rules';
 
 	/** Bump when Core's own derivation of a stored column changes (the ledger re-derives its history once). */
-	const CORE_RULES = '2';
+	const CORE_RULES = '3';
 
 	/** Injected in tests: the merged rules, used as they are. */
 	public static $override = null;
@@ -107,7 +107,8 @@ class ZANA_Ledger_Rules {
 	/** A short fingerprint of everything that derives a stored column (lead source, brands, town, salesperson). */
 	public static function signature(): string {
 		$r = self::get();
-		$p = array( $r['lead_sources'], $r['reference'], $r['location_line_names'], $r['brands'], $r['label_number_words'] );
+		$p = array( $r['lead_sources'], $r['reference'], $r['location_line_names'], $r['brands'], $r['label_number_words'],
+			class_exists( 'ZANA_Ledger_Enrich' ) ? ZANA_Ledger_Enrich::conventions() : array() );
 		return self::CORE_RULES . '.' . substr( md5( (string) json_encode( $p ) ), 0, 10 );
 	}
 
@@ -408,7 +409,7 @@ class ZANA_Ledger_Rules {
 		}
 		update_option( self::OPTION, self::pack_merge( self::stored(), $read ), false );
 		self::flush();
-		return array( sprintf( 'sales ledger: %d rule(s) set', count( $read ) ) );
+		return array( 'sales ledger: ' . sprintf( _n( '%d rule', '%d rules', count( $read ), 'zorderz' ), count( $read ) ) . ' set' );
 	}
 
 	/** What to keep before a pack writes: the stored option as it is (null when there is none). */
@@ -446,7 +447,7 @@ class ZANA_Ledger_Rules {
 			return $v ? 'yes' : 'no';
 		}
 		if ( is_array( $v ) ) {
-			return sprintf( '%d item(s)', count( $v ) );
+			return sprintf( _n( '%d item', '%d items', count( $v ), 'zorderz' ), count( $v ) );
 		}
 		return (string) $v;
 	}

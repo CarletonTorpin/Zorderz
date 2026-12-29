@@ -6,16 +6,13 @@
  * Self-boots on `after_setup_theme`, gated by the `zdz_flow_db_version` option, running
  * `dbDelta` only when the stored version is behind or a table is physically missing.
  *
- *   SELF-BOOTS SCHEMA ONLY — NEVER SEEDS DATA. There is no tenant data, no default flow
- *   definition, no ref namespace registered here. The substrate ships EMPTY; apps declare
- *   their flow definitions and ref namespaces via filters (see Zdz_Flow / Zdz_Flow_Refs).
+ *   TABLES ONLY, NEVER A ROW. Apps declare their flow definitions and ref namespaces via
+ *   filters (see Zdz_Flow / Zdz_Flow_Refs).
  *
  * INV-A (no state without a transition) is enforced IN CODE by Zdz_Flow: the only writers of
  * `wp_zdz_work_items.state` are Zdz_Flow::create() (the genesis insert, paired atomically with
- * its genesis transition) and Zdz_Flow::transition() (the sole ongoing state writer). A DB
- * `BEFORE UPDATE` trigger is the belt-and-suspenders mechanical form of INV-A, but dbDelta
- * cannot portably manage triggers, so it is DEFERRED (documented, optional) — the code
- * invariant + a scan-gate are the shipping enforcement this release.
+ * its genesis transition) and Zdz_Flow::transition() (the sole ongoing state writer). There is
+ * no database trigger for it: dbDelta cannot manage one on every server.
  *
  * PORTABILITY NOTES (why the physical types differ from the logical ones):
  *   - JSON columns (guards_evaluated, evidence, envelope, detail, spec) are stored as LONGTEXT
@@ -25,9 +22,6 @@
  *   - DATETIME (not DATETIME(3)) is used for occurred_at/recorded_at/processed_at. Sub-second
  *     ordering is carried by the authoritative per-subject `sequence` counter, not the wall clock,
  *     and DATETIME(3) provokes repeated dbDelta ALTERs on several MySQL/MariaDB builds.
- *
- * PROMOTION PATH: move this file (and its sibling flow classes) to `zorderz/inc/` unchanged to
- * promote Flow from a jobs-app-local helper to a first-class Core service — a move, not a redesign.
  *
  * @package Zorderz\Jobs\Flow
  */
@@ -41,7 +35,7 @@ if ( ! class_exists( 'Zdz_Flow_DB' ) ) {
 	class Zdz_Flow_DB {
 
 		const DB_VERSION_OPTION = 'zdz_flow_db_version';
-		/** 1.1.0: a work item may hold many refs per {system, entity} (refs keyed by the external id too). */
+		/** A work item may hold many refs per {system, entity} (refs keyed by the external id too). */
 		const DB_VERSION        = '1.1.0';
 
 		/* ── table-name helpers (all `wp_zdz_`-prefixed) ─────────────────────── */
@@ -237,8 +231,8 @@ if ( ! class_exists( 'Zdz_Flow_DB' ) ) {
 				KEY idx_retry (retryable,retry_after)
 			) {$charset_collate};";
 
-			// ── flow_definitions ── the validated definition per (tenant,work_type,version).
-			//    Ships EMPTY — the `project` definition is registered by the Projects code, not the substrate.
+			// ── flow_definitions ── the validated definition per (tenant_id,work_type,version). The
+			//    `project` definition is registered by the Projects code (Zjob_Project), not stored here.
 			$sql[] = "CREATE TABLE {$df} (
 				id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 				tenant_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 1,
@@ -325,8 +319,11 @@ if ( ! class_exists( 'Zdz_Flow_DB' ) ) {
 			if ( get_option( self::DB_VERSION_OPTION ) === self::DB_VERSION ) {
 				// Fast path: version current. Confirm the anchor table still exists (a dropped
 				// table with a stale option would otherwise never self-heal).
-				$wi = self::work_items();
-				if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wi ) ) === $wi ) {
+				$wi   = self::work_items();
+				$look = static function () use ( $wpdb, $wi ) {
+					return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wi ) ) === $wi;
+				};
+				if ( function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'flow', self::DB_VERSION, $look ) : $look() ) {
 					return;
 				}
 			}
@@ -339,10 +336,8 @@ if ( ! class_exists( 'Zdz_Flow_DB' ) ) {
 		}
 
 		/**
-		 * The tenant id for this row/call. On a single-tenant Zorderz install this is the
-		 * `ZDZ_TENANT` constant when the platform defines it, else 1 (or the blog id under
-		 * multisite). The column is present on every table for Flow-shape parity so a later
-		 * Core promotion is mechanical.
+		 * Which site's rows these are (the `tenant_id` column): the `ZDZ_TENANT` constant when it is
+		 * defined, the blog id under multisite, else 1.
 		 */
 		public static function tenant_id(): int {
 			if ( defined( 'ZDZ_TENANT' ) ) {

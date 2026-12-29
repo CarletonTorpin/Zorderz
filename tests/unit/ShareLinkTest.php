@@ -11,6 +11,17 @@
 
 use PHPUnit\Framework\TestCase;
 
+if ( ! function_exists( 'esc_html' ) ) {
+	function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+}
+if ( ! function_exists( 'esc_attr' ) ) {
+	function esc_attr( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+}
+if ( ! function_exists( 'esc_html__' ) ) {
+	function esc_html__( $s, $d = null ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+}
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-client-ip.php';
+
 final class ShareLinkTest extends TestCase {
 
 	public function test_mint_opaque_shape(): void {
@@ -28,7 +39,7 @@ final class ShareLinkTest extends TestCase {
 	}
 
 	public function test_normalize_canonicalizes(): void {
-		$this->assertSame( 'maple-otter-canyon', ZDZ_Share_Link::normalize( '  Maple_Otter  Canyon ' ) );
+		$this->assertSame( 'maple-otter-river', ZDZ_Share_Link::normalize( '  Maple_Otter  River ' ) );
 		$this->assertSame( 'a-b', ZDZ_Share_Link::normalize( 'a--__  b!!' ) );
 		$this->assertSame( '', ZDZ_Share_Link::normalize( '   ' ) );
 	}
@@ -73,5 +84,35 @@ final class ShareLinkTest extends TestCase {
 
 		$this->assertSame( '', ZDZ_Share_Link::mint_words( array_slice( $words, 0, 500 ), 4 ),
 			'Below the entropy floor, mint_words must refuse (return empty), never a weak token.' );
+	}
+
+	/** Behind a proxy the site trusts, each visitor has a count of their own; a header they type changes nothing. */
+	public function test_the_limit_counts_the_address_the_platform_records(): void {
+		$key  = new ReflectionMethod( 'ZDZ_Share_Link', 'rate_key' );
+		$key->setAccessible( true );
+		$was  = $_SERVER['REMOTE_ADDR'] ?? null;
+		$from = static function ( $ip ) { $GLOBALS['zdz_test_filters']['zdz_client_ip'] = static function () use ( $ip ) { return $ip; }; };
+		$_SERVER['REMOTE_ADDR'] = '198.51.100.1';   // the proxy
+		$proxy = $key->invoke( null, 'receipt' );
+		$_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.10';
+		$this->assertSame( $proxy, $key->invoke( null, 'receipt' ), 'a header is not an address' );
+		$from( '203.0.113.10' );
+		$a = $key->invoke( null, 'receipt' );
+		$from( '203.0.113.99' );
+		$b = $key->invoke( null, 'receipt' );
+		$this->assertCount( 3, array_unique( array( $proxy, $a, $b ) ), 'two visitors, two counts' );
+		$this->assertNotSame( $b, $key->invoke( null, 'zkv-ext' ), 'and one for each kind of link' );
+		$from( 'not an address' );
+		$this->assertSame( 'zdz_share_rl_' . md5( 'receipt|na' ), $key->invoke( null, 'receipt' ), 'without an address there is still a limit' );
+		unset( $GLOBALS['zdz_test_filters']['zdz_client_ip'], $_SERVER['HTTP_X_FORWARDED_FOR'] );
+		if ( null === $was ) { unset( $_SERVER['REMOTE_ADDR'] ); } else { $_SERVER['REMOTE_ADDR'] = $was; }
+	}
+
+	/** A customer whose link opens nothing reads words, not an empty page. */
+	public function test_not_found_has_words_where_the_theme_has_no_page_for_it(): void {
+		$html = ZDZ_Share_Link::not_found_page();
+		$this->assertStringContainsString( '<h1>There is nothing to show at this address</h1>', $html );
+		$this->assertStringContainsString( 'the page may not be ready yet', $html );
+		$this->assertStringContainsString( 'name="robots" content="noindex"', $html );
 	}
 }

@@ -2,15 +2,16 @@
 /**
  * ZANA_Referrals — "Needs a referral": finding another company for a customer the business does not serve.
  *
- * A stub or won job whose ZIP is outside every service area of its work is a referral case in the Territories app
+ * A stub or won job whose postal code is outside every service area of its work is a referral case in the Territories app
  * (verb `territories.uncovered`). This panel lets a person find another company for that customer, check it, and write
  * to the customer:
  *
- *   1. "Find a provider" is ONE web search through the Ai router's `web` role. The question carries only the ZIP, the
- *      place name and the kind of work (a short text-only question: the router's web check must pass, or nothing is
+ *   1. "Find a provider" is ONE web search through the Ai router's `web` role. The question carries only the postal
+ *      code, the place name and the kind of work (a short text-only question: the router's web check must pass, or nothing is
  *      sent). The answer is read by rule: at most five candidates, each a name with a public website or a phone, and
- *      where it was found. An answer that cannot be read is said to be unreadable (never "none found") and gives the
- *      case its search back.
+ *      where it was found. An answer that cannot be read, or that came without a look on the web, is never shown and never
+ *      called "none found": it is said, and gives the case its search back. A budget that is used up is said in its own
+ *      words. The search counts toward the person's daily Ai allowance.
  *   2. A person marks one candidate "Vetted" (with an optional note). Nothing is sent.
  *   3. "Press to email this customer" appears only after vetting. It opens a filled-in email in the Email app (filter
  *      `zdz_compose_handoff`, when an app answers it) or as a mailto. The address comes from the estimate app's verb
@@ -25,12 +26,12 @@
  * does not exist. A real customer is written to only from a rule that is live (a rule in shadow is the rules' guess, not
  * a decision); a test case may still be opened, with an empty To line.
  *
- * WHAT IS STORED (wp_zana_referrals): one row per case -- the case id, ZIP, place, the work words, the candidates (public
+ * WHAT IS STORED (wp_zana_referrals): one row per case -- the case id, postal code, place, the work words, the candidates (public
  * business listings), the vetted one and its note, and found / vetted / emailed / closed with who and when.
  *
- * A place name for a ZIP (filter `zdz_zip_place`, which Territories reads) is looked up by the ZIP alone from the public
- * postal-code service the business configures (option `zana_zip_place_url`, a URL with {zip}; Core: none, so no lookup
- * leaves the site), and kept for 30 days.
+ * A place name for a postal code (filter `zdz_zip_place`, which Territories reads) is looked up by the code alone from the public
+ * postal-code service an administrator names (Zorderz → Chat, "Postal-code lookup"; an https address with {zip}; Core: none, so
+ * no lookup leaves the site), and kept for 30 days.
  *
  * Its steps are also verbs on the registry (referrals.list, referrals.find, referrals.vet, referrals.email,
  * referrals.close), so the chat can propose one; the writes then wait for a Confirm press like every other write.
@@ -55,13 +56,20 @@ class ZANA_Referrals {
 	const PLACE_MISS_TTL  = 86400;
 	const PLACE_URL_OPT   = 'zana_zip_place_url';
 	const FIND_MAX_TOKENS = 3000;
+
+	/** The address of a postal-code service as it is kept: https, with {zip} in it; '' for anything else. */
+	public static function sanitize_place_url( $v ): string {
+		$v = is_scalar( $v ) ? trim( (string) $v ) : '';
+		return mb_strlen( $v ) <= 300 && preg_match( '#^https://[^\s/{}]+/[^\s<>"\']*\{zip\}[^\s<>"\'{}]*$#i', $v ) ? $v : '';
+	}
+
 	const FIND_BUDGET_S   = 60;    // the whole search fits inside one request
 
 	/** May the place lookup go to the network in this request? Only the panel's own steps (never a page render). */
 	private static $may_fetch = false;
 	private static $fetches   = 0;
 
-	/** Tests hand in a stand-in for the router call: callable( $system, $question ) => [ text, stop ] or WP_Error. */
+	/** Tests hand in a stand-in for the router call: callable( $system, $question ) => [ text, stop, searches ] or WP_Error. */
 	public static $search = null;
 	/** Tests hand in the registry: callable( $verb, $args ) => array. */
 	public static $invoke = null;
@@ -158,8 +166,8 @@ class ZANA_Referrals {
 		if ( ! self::has_verb( self::VERB_CASES ) ) {
 			return __( 'Territories is not active here, so there are no referral cases.', 'zorderz' );
 		}
-		// The cases are the admin tier's and each salesperson's (Territories refuses the rest), so no button and no
-		// count call for anyone else: a field tech's Chat used to ask on every load and get a refusal back.
+		// The cases are the admin tier's and each salesperson's (Territories refuses the rest), so anyone else's chat
+		// shows no button and asks for no count.
 		if ( ! is_callable( self::$invoke ) && class_exists( 'ZDZ_Capabilities' ) && method_exists( 'ZDZ_Capabilities', 'tier_of' )
 			&& ! in_array( ZDZ_Capabilities::tier_of( $uid ), array( 'admin', 'staff' ), true ) ) {
 			return __( 'Referral cases are for the admin tier and each estimate\'s salesperson.', 'zorderz' );
@@ -242,7 +250,7 @@ class ZANA_Referrals {
 		return false !== $wpdb->update( self::table(), $fields, array( 'case_id' => $case_id ) );
 	}
 
-	/** "gates and awnings" from a case's items, lower case, for the question and the email. */
+	/** "lamps and shelves" from a case's items, lower case, for the question and the email. */
 	public static function work_words( array $case ): string {
 		$w = array();
 		foreach ( (array) ( $case['items'] ?? array() ) as $it ) {
@@ -304,20 +312,29 @@ class ZANA_Referrals {
 	/* ── 1. Find a provider: one web search, the question only ───────────────────────────────────────── */
 
 	/**
-	 * The question, and nothing else: the ZIP, the place and the kind of work. Never a customer's name, street, phone or
+	 * The question, and nothing else: the postal code, the place and the kind of work. Never a customer's name, street, phone or
 	 * email (Territories has none; this is built from the case alone), never the estimate number, never business data.
 	 */
 	public static function question( array $case ): string {
 		$zip   = preg_replace( '/[^0-9A-Za-z \-]/', '', (string) ( $case['zip'] ?? '' ) );
 		$place = trim( (string) preg_replace( '/[^\p{L}\p{N} .\'\-]/u', '', (string) ( $case['place'] ?? '' ) ) );
 		$work  = trim( (string) preg_replace( '/[^\p{L}\p{N} ,\/&\-]/u', '', self::work_words( $case ) ) );
-		return 'Which local companies install or repair ' . $work . ' for homes in ' . ( '' !== $place ? $place . ' ' : '' ) . 'ZIP ' . $zip
+		$where = ( '' !== $place ? $place . ', ' : '' ) . self::zip_word() . ' ' . $zip;
+		if ( class_exists( 'ZDZ_Business_Profile' ) && 'US' !== ZDZ_Business_Profile::country() ) {
+			$where .= ', ' . ZDZ_Business_Profile::country();   // a five-digit code is written in many countries
+		}
+		return 'Which local companies do this kind of work: ' . $work . ', in or near ' . $where
 			. '? List up to ' . self::MAX_CANDIDATES . ' that serve that area, each with its public website, its business phone and the page you found it on.';
+	}
+
+	/** What the business calls a postal code, inside a sentence. */
+	private static function zip_word(): string {
+		return class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::postcode_word() : 'postal code';
 	}
 
 	/** The instructions: fixed words, no data. */
 	public static function system_prompt(): string {
-		return 'You find local service companies on the web. Answer with JSON only, no other words: '
+		return 'You find local service companies on the web. Search the web before you answer, then answer with JSON only, no other words: '
 			. '{"candidates":[{"name":"","website":"","phone":"","source":""}]}. Only real businesses you found on the web in this '
 			. 'search, each with a website or phone you saw published. If you find none, answer {"candidates":[]}. Never invent one.';
 	}
@@ -334,15 +351,17 @@ class ZANA_Referrals {
 		set_transient( $k, ( is_numeric( $n ) ? (int) $n : 0 ) + 1, 86400 );
 	}
 
-	/** An answer that could not be read gives the case its search back; the person's own daily ceiling keeps it. */
-	private static function give_back_find( int $case_id ): void {
-		$n = self::finds_today( $case_id );
-		if ( $n > 0 ) {
-			set_transient( 'zana_ref_finds_c' . $case_id, $n - 1, 86400 );
+	/** An answer that could not be read gives the case its search back; the person's own daily ceiling keeps it, but where nothing was sent at all ($uid). */
+	private static function give_back_find( int $case_id, int $uid = 0 ): void {
+		foreach ( array_merge( array( 'c' . $case_id ), $uid > 0 ? array( 'u' . $uid ) : array() ) as $k ) {
+			$n = get_transient( 'zana_ref_finds_' . $k );
+			if ( is_numeric( $n ) && (int) $n > 0 ) {
+				set_transient( 'zana_ref_finds_' . $k, (int) $n - 1, 86400 );
+			}
 		}
 	}
 
-	/** The one search call: [ text, stop ] or a WP_Error. */
+	/** The one search call: [ text, stop, how many times the web was searched for it ] or a WP_Error. */
 	private static function search( int $uid, string $system, string $question ) {
 		if ( is_callable( self::$search ) ) {
 			return call_user_func( self::$search, $system, $question );
@@ -354,16 +373,23 @@ class ZANA_Referrals {
 		if ( ! ZDZ_Core_LLM::web_safe( array_merge( array( array( 'role' => 'system', 'content' => $system ) ), $msgs ) ) ) {
 			return new WP_Error( 'zana_ref', __( 'The search question could not be made safe to send, so nothing was sent.', 'zorderz' ) );
 		}
+		$day = ZANA_Allowance::refusal( $uid );
+		if ( null !== $day ) {
+			return new WP_Error( 'zana_ref_stop', $day );   // it counts toward the person's daily Ai allowance, as a question in the chat does
+		}
 		$r = ZDZ_Core_LLM::ask( 'web', array( 'system' => $system, 'messages' => $msgs, 'max_output' => self::FIND_MAX_TOKENS ), array(
 			'caller'   => ZANA_LLM_Client::CALLER,
 			'user_id'  => $uid,
 			'deadline' => time() + self::FIND_BUDGET_S,
 		) );
 		if ( is_wp_error( $r ) ) {
-			return $r;
+			ZANA_Allowance::add_milli( $uid, (int) ( ( (array) $r->get_error_data() )['usd_milli'] ?? 0 ) );
+			// refused before anything was sent (a budget that is used up or never set, no model, no price): said in the router's own words, for trying again in a minute would not help
+			return 0 === strpos( (string) ( ( (array) $r->get_error_data() )['kind'] ?? '' ), 'refused_' ) ? new WP_Error( 'zana_ref_stop', $r->get_error_message() ) : $r;
 		}
+		ZANA_Allowance::add_milli( $uid, (int) ceil( (float) ( $r['usd'] ?? 0 ) * 1000 ) );
 		$text = class_exists( 'ZANA_LLM_Client' ) ? ZANA_LLM_Client::decode( (string) ( $r['text'] ?? '' ) ) : (string) ( $r['text'] ?? '' );
-		return array( $text, (string) ( $r['stop'] ?? '' ) );
+		return array( $text, (string) ( $r['stop'] ?? '' ), (int) ( $r['usage']['searches'] ?? 0 ) );
 	}
 
 	/**
@@ -372,7 +398,7 @@ class ZANA_Referrals {
 	 * @return array|WP_Error
 	 */
 	public static function find( int $uid, int $case_id ) {
-		self::$may_fetch = true;   // the place name is part of the question (the ZIP alone is looked up)
+		self::$may_fetch = true;   // the place name is part of the question (the postal code alone is looked up)
 		$case            = self::case_for( $uid, $case_id );
 		self::$may_fetch = false;
 		if ( ! is_array( $case ) ) {
@@ -393,23 +419,30 @@ class ZANA_Referrals {
 			return new WP_Error( 'zana_ref', __( 'That is as many searches as today allows. Try again tomorrow.', 'zorderz' ) );
 		}
 		if ( '' === (string) ( $case['zip'] ?? '' ) ) {
-			return new WP_Error( 'zana_ref', __( 'This case has no ZIP to search near.', 'zorderz' ) );
+			return new WP_Error( 'zana_ref', sprintf( /* translators: %s: what the business calls a postal code */ __( 'This case has no %s to search near.', 'zorderz' ), self::zip_word() ) );
 		}
 		self::bump_finds( (int) $case['id'], $uid );
 		$res = self::search( $uid, self::system_prompt(), self::question( $case ) );
+		if ( is_wp_error( $res ) && 'zana_ref_stop' === $res->get_error_code() ) {
+			self::give_back_find( (int) $case['id'], $uid );   // nothing was sent
+			return new WP_Error( 'zana_ref', $res->get_error_message() );
+		}
 		if ( is_wp_error( $res ) ) {
 			error_log( 'ZANA_Referrals: the provider search did not answer (' . preg_replace( '/[^a-z_]/', '', (string) $res->get_error_code() ) . ').' );
 			return new WP_Error( 'zana_ref', 'zana_ref' === $res->get_error_code() ? $res->get_error_message() : __( 'The search did not answer just now. Try again in a minute.', 'zorderz' ) );
 		}
-		list( $text, $stop ) = $res;
+		list( $text, $stop, $searches ) = $res;
 		$read = self::read_answer( (string) $text );
+		if ( $searches < 1 ) {
+			$read['readable'] = false;   // it did not look on the web, so whatever it names is from memory: never shown as found
+		}
 		if ( 'max_tokens' === $stop ) {
 			$read['readable'] = false;   // cut off by the cap: whatever parses may be part of the list
 		}
 		if ( ! $read['readable'] ) {
 			// never "none found" for an answer nobody could read; logged by its shape only, never its text
-			error_log( sprintf( 'ZANA_Referrals: the provider search answer could not be read (case %d: length %d, "[" %s, "{" %s).',
-				(int) $case['id'], strlen( (string) $text ), false !== strpos( (string) $text, '[' ) ? 'yes' : 'no', false !== strpos( (string) $text, '{' ) ? 'yes' : 'no' ) );
+			error_log( sprintf( 'ZANA_Referrals: the provider search answer could not be used (case %d: %d web searches, length %d, "[" %s, "{" %s).',
+				(int) $case['id'], (int) $searches, strlen( (string) $text ), false !== strpos( (string) $text, '[' ) ? 'yes' : 'no', false !== strpos( (string) $text, '{' ) ? 'yes' : 'no' ) );
 			self::give_back_find( (int) $case['id'] );
 			return array( 'unreadable' => true ) + self::view( $case, $uid );
 		}
@@ -504,13 +537,17 @@ class ZANA_Referrals {
 		return array( 'readable' => true, 'candidates' => $out );
 	}
 
-	/** A phone as written for a person: a ten-digit number with a leading 1 or none in the 3-3-4 shape, else its digits. */
+	/**
+	 * A phone as written for a person: for a business in the North American numbering plan a ten-digit number in the 3-3-4
+	 * shape (a leading 1 dropped), else its digits.
+	 */
 	public static function phone_text( string $ph ): string {
-		$d = preg_replace( '/\D/', '', $ph );
-		if ( 11 === strlen( $d ) && '1' === $d[0] ) {
+		$d  = preg_replace( '/\D/', '', $ph );
+		$us = ! class_exists( 'ZDZ_Business_Profile' ) || in_array( ZDZ_Business_Profile::country(), array( 'US', 'CA', 'PR' ), true );
+		if ( $us && 11 === strlen( $d ) && '1' === $d[0] ) {
 			$d = substr( $d, 1 );
 		}
-		if ( 10 === strlen( $d ) && '+' !== ( $ph[0] ?? '' ) ) {
+		if ( $us && 10 === strlen( $d ) && '+' !== ( $ph[0] ?? '' ) ) {
 			return '(' . substr( $d, 0, 3 ) . ') ' . substr( $d, 3, 3 ) . '-' . substr( $d, 6 );
 		}
 		return ( '+' === ( $ph[0] ?? '' ) ? '+' : '' ) . $d;
@@ -559,8 +596,8 @@ class ZANA_Referrals {
 			return new WP_Error( 'zana_ref', __( 'This case is closed.', 'zorderz' ) );
 		}
 		$note = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/', ' ', $note ) );
-		self::save( (int) $case['id'], array( 'vetted_idx' => $idx, 'vetted_note' => mb_substr( sanitize_text_field( $note ), 0, 300 ), 'vetted_at' => self::now(), 'vetted_by' => $uid ) );
-		return self::view( $case, $uid );
+		$ok = self::save( (int) $case['id'], array( 'vetted_idx' => $idx, 'vetted_note' => mb_substr( sanitize_text_field( $note ), 0, 300 ), 'vetted_at' => self::now(), 'vetted_by' => $uid ) );
+		return $ok ? self::view( $case, $uid ) : new WP_Error( 'zana_ref', __( 'The case could not be saved just now.', 'zorderz' ) );
 	}
 
 	/* ── 3. Press to email this customer ─────────────────────────────────────────────────────────────── */
@@ -578,7 +615,7 @@ class ZANA_Referrals {
 
 	/** The estimate's own id, from the case: through the estimate app's number seam (never another app's table read here). */
 	public static function estimate_id( array $case ): int {
-		$num = preg_replace( '/[^0-9]/', '', (string) ( $case['estimate_number'] ?? '' ) );
+		$num = ZDZ_Doc_Number::bare( $case['estimate_number'] ?? '' );
 		if ( '' === $num || ! function_exists( 'apply_filters' ) ) {
 			return 0;
 		}
@@ -655,7 +692,7 @@ class ZANA_Referrals {
 			return new WP_Error( 'zana_ref', __( 'This case is closed.', 'zorderz' ) );
 		}
 		if ( empty( $case['saved'] ) ) {
-			return new WP_Error( 'zana_ref', __( 'The estimate app has not saved this stub yet, so there is no customer to write to. An admin can close the case if it was never saved.', 'zorderz' ) );
+			return new WP_Error( 'zana_ref', __( 'The estimate app has not saved this estimate yet, so there is no customer to write to. An admin can close the case if it was never saved.', 'zorderz' ) );
 		}
 		$blocked = self::email_blocked( $case );
 		if ( '' !== $blocked ) {
@@ -707,8 +744,9 @@ class ZANA_Referrals {
 		if ( ! is_array( $case ) ) {
 			return new WP_Error( 'zana_ref', is_string( $case ) ? $case : __( 'No such case.', 'zorderz' ) );
 		}
-		self::ensure_row( $case );
-		self::save( (int) $case['id'], array( 'closed_at' => self::now(), 'closed_by' => $uid ) );
+		if ( ! self::ensure_row( $case ) || ! self::save( (int) $case['id'], array( 'closed_at' => self::now(), 'closed_by' => $uid ) ) ) {
+			return new WP_Error( 'zana_ref', __( 'The case could not be saved just now.', 'zorderz' ) );
+		}
 		do_action( 'zdz_referral_closed', (int) $case['id'], $uid, 'closed' );
 		return true;
 	}
@@ -807,8 +845,8 @@ class ZANA_Referrals {
 		$caps = is_array( $caps ) ? $caps : array();
 		$base = array( 'source' => 'sales-analytics', 'app' => ZANA_APP_ID, 'needs_app' => true, 'kiosk' => false, 'kiosk_bounded' => false, 'outside' => false );
 		$rows = array(
-			'referrals.list'  => array( 'list_verb', 'staff', false, 'The open referral cases this person may work (ZIP, place, the work, candidates found, vetted, emailed). No customer details.' ),
-			'referrals.find'  => array( 'find_verb', 'staff', true, 'Search the web for companies that serve one referral case\'s ZIP and kind of work (args: case). One search, the question only.' ),
+			'referrals.list'  => array( 'list_verb', 'staff', false, 'The open referral cases this person may work (postal code, place, the work, candidates found, vetted, emailed). No customer details.' ),
+			'referrals.find'  => array( 'find_verb', 'staff', true, 'Search the web for companies that serve one referral case\'s postal code and kind of work (args: case). One search, the question only.' ),
 			'referrals.vet'   => array( 'vet_verb', 'staff', true, 'Mark one found company Vetted for a referral case (args: case, idx, note). Nothing is sent.' ),
 			'referrals.email' => array( 'email_verb', 'staff', true, 'Open a filled-in email to the customer of a referral case, naming the vetted company (args: case). Nothing is sent; the case closes.' ),
 			'referrals.close' => array( 'close_verb', 'admin', true, 'Close a referral case without an email (args: case). Admin tier only.' ),
@@ -834,7 +872,33 @@ class ZANA_Referrals {
 		if ( true === $v ) {
 			return array( 'success' => true, 'message' => __( 'The case is closed.', 'zorderz' ), 'verb' => $verb );
 		}
-		return array( 'success' => true, 'verb' => $verb ) + (array) $v;
+		$v = (array) $v;
+		if ( ! empty( $v['unreadable'] ) ) {
+			return array( 'success' => false, 'message' => __( 'The search brought no list that can be used, and it does not count. Try again.', 'zorderz' ), 'verb' => $verb ) + $v;
+		}
+		return array( 'success' => true, 'message' => self::step_words( $verb, $v ), 'verb' => $verb ) + $v;
+	}
+
+	/** What a step did, for the chat: the companies a search found (their numbers are what "vet" goes by), the one that was marked, the email that is open. */
+	private static function step_words( string $verb, array $v ): string {
+		if ( 'referrals.email' === $verb ) {
+			$note = trim( (string) ( $v['note'] ?? '' ) );
+			return __( 'The email is open, filled in. It goes out when you send it.', 'zorderz' ) . ( '' !== $note ? ' ' . $note : '' );
+		}
+		$found = (array) ( $v['candidates'] ?? array() );
+		if ( 'referrals.vet' === $verb ) {
+			/* translators: %s: a company's name */
+			return sprintf( __( '%s is marked as vetted.', 'zorderz' ), (string) ( $found[ (int) ( $v['vetted'] ?? -1 ) ]['name'] ?? __( 'The company', 'zorderz' ) ) );
+		}
+		if ( ! $found ) {
+			return __( 'The search found no company with a website or a phone.', 'zorderz' );
+		}
+		$names = array();
+		foreach ( $found as $i => $c ) {
+			$names[] = $i . ': ' . implode( ', ', array_filter( array( (string) ( $c['name'] ?? '' ), (string) ( $c['website'] ?? '' ), (string) ( $c['phone'] ?? '' ) ), 'strlen' ) );
+		}
+		/* translators: %s: the companies that were found */
+		return sprintf( __( 'Found: %s. Call or look before you trust one, then mark the one you checked as vetted.', 'zorderz' ), implode( '; ', $names ) );
 	}
 
 	public static function list_verb( array $args ): array {

@@ -1,28 +1,23 @@
 <?php
 /**
- * Inbox schema migration — v1.10.0 (v0.15.0 performance pass).
+ * Inbox tables, step 1.10.0: the indexes wp_zib_messages is read by.
  *
- * Index hygiene on wp_zib_messages, from the v0.15.0 performance audit. All guarded + idempotent
- * (information_schema-checked ALTERs — the house idiom, mirroring migrate-1.7.0). InnoDB runs ADD/DROP
+ * All guarded + idempotent
+ * (information_schema-checked ALTERs, as in 1.7.0). InnoDB runs ADD/DROP
  * KEY in-place (ALGORITHM=INPLACE) so these do not rebuild or lock the table.
  *
  *   1. ADD KEY idx_enrich_ver (enrich_ver)
  *        The enrichment backfill scans `WHERE enrich_ver < N AND body_enc <> '' ORDER BY received_at
- *        DESC LIMIT 40` on EVERY 10-minute cron tick, cross-owner. enrich_ver (added 1.3.0) was never
- *        keyed, so once catch-up is done this is a full-table scan 144×/day just to return zero rows.
- *        The index turns steady state into a cheap index dive.
+ *        DESC LIMIT 40` on EVERY 10-minute cron tick, cross-owner. Without a key that is a full-table scan
+ *        144×/day, just to return zero rows once everything is enriched.
  *
  *   2. ADD KEY idx_owner_folder_recv (owner_user_id, folder_hash, received_at, id)
- *        The Mail list always browses by real folder: `WHERE owner_user_id=? AND folder_hash=? ORDER BY
- *        received_at DESC`. Neither existing key covers it — idx_owner_folder (1.7.0) has no sort col,
- *        idx_owner_recv (1.1.0) has no folder filter — so MySQL filesorts or over-scans. This composite
- *        serves the filter AND the sort (trailing id also sets up seek/keyset pagination later).
+ *        For a list by folder: `WHERE owner_user_id=? AND folder_hash=? ORDER BY received_at DESC`. It
+ *        serves the filter AND the sort.
  *
  *   3. DROP KEY ft_zib_search (subject, snippet, parties_text)
- *        Dead FULLTEXT index. It was superseded by ft_zib_all (5 cols, added 1.3.0); every live MATCH()
- *        in the gatekeeper (owner_search / admin_search / owner_chat / like_recall) targets the 5-col
- *        index. Maintaining two overlapping FULLTEXT indexes taxed every INSERT/enrich UPDATE for no
- *        benefit. Verified no query references the 3-col index. (Reversible: re-add if ever needed.)
+ *        Every MATCH() in the gatekeeper reads ft_zib_all (5 columns, step 1.3.0). A second, narrower FULLTEXT index
+ *        would only slow every INSERT and enrich UPDATE.
  *
  * @package Zorderz
  */

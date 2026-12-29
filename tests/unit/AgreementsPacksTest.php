@@ -1,6 +1,6 @@
 <?php
 /**
- * The agreements app's legal packs and the decisions made from them, with neutral data only:
+ * The agreements app's legal packs and the decisions made from them, with made-up data:
  *
  *   - business days under each pack's own definition, across holiday edges (a holiday on a Saturday or a Sunday, the
  *     turn of the year, Thanksgiving week, a holiday one pack names and the other doesn't);
@@ -149,6 +149,9 @@ final class AgreementsPacksTest extends TestCase {
 		$this->assertTrue( ZAGR_Pack::whole_dollars( $s ) );
 		$this->assertSame( 'days', ZAGR_Pack::refund( $s )['unit'] );
 		$this->assertSame( 'business days', ZAGR_Pack::refund( array( 'us-federal' ) )['unit'] );
+		$this->assertSame( '2026-11-12', ZAGR_Pack::refund_by( $s, '2026-11-02' ), 'its last day, by the pack that sets it' );
+		$this->assertSame( '2026-11-14', ZAGR_Pack::refund_by( array( 'us-federal' ), '2026-11-02' ), 'business days by that pack\'s calendar' );
+		$this->assertSame( array( '', '' ), array( ZAGR_Pack::refund_by( $s, 'soon' ), ZAGR_Pack::refund_by( array(), '2026-11-02' ) ) );
 	}
 
 	public function test_a_state_notice_replaces_the_national_one(): void {
@@ -403,6 +406,12 @@ final class AgreementsPacksTest extends TestCase {
 		$this->assertTrue( ZAGR_Document::check( $alias )['req']['language_ok'], 'its answer is kept, not dropped' );
 		$alias['english'] = false;
 		$this->assertFalse( ZAGR_Document::check( $alias )['req']['language_ok'] );
+		$work             = array( 'families' => array( array( 'family' => 'lamps', 'units' => 2 ) ) ) + $this->request( 'Springfield, IL 62701', 100 );
+		$none             = ZAGR_Document::check( $work );
+		$this->assertSame( array( true, array() ), array( $none['ok'], $none['req']['families'] ?? null ), 'no lead times in Settings: the agreement is made, its dates to be confirmed' );
+		update_option( 'zagr_lead_groups', array( array( 'id' => 'rugs', 'label' => 'Rugs', 'min' => 5, 'max' => 10, 'install' => 1, 'per_unit' => false ) ) );
+		$this->assertStringContainsString( '"lamps" has no lead time yet', ZAGR_Document::check( $work )['message'], 'says which one, and where' );
+		update_option( 'zagr_lead_groups', array() );
 		$bad              = $this->request( 'Springfield, IL 62701', 100 );
 		$bad['doc_hash']  = str_repeat( '0', 64 );
 		$this->assertSame( 'hash_mismatch', ZAGR_Document::check( $bad )['code'] );
@@ -440,5 +449,18 @@ final class AgreementsPacksTest extends TestCase {
 		} catch ( InvalidArgumentException $e ) {
 			$this->assertStringContainsString( 'answer', $e->getMessage() );
 		}
+	}
+
+	public function test_a_lead_time_typed_with_a_name_for_its_id_is_kept_and_a_row_left_out_is_named(): void {
+		$left = ZAGR_Settings::save_lead( array(
+			array( 'id' => 'Shelf Repair', 'label' => 'Shelf repair', 'min' => '5', 'max' => '10', 'install' => '1' ),
+			array( 'id' => 'shelf-repair', 'label' => 'The same again' ),
+			array( 'id' => '???', 'label' => 'No letter in it' ),
+			array( 'id' => '', 'label' => 'Its id was cleared: removed on purpose' ),
+			array( 'id' => 'lamps', 'min' => '2', 'max' => '4' ),
+		) );
+		$this->assertSame( array( 'shelf-repair', '???' ), $left );
+		$this->assertSame( array( 'shelf-repair', 'lamps' ), array_keys( ZAGR_Settings::lead() ) );
+		$this->assertSame( array( 'Shelf repair', 5, 10 ), array_slice( array_values( ZAGR_Settings::lead()['shelf-repair'] ), 1, 3 ) );
 	}
 }

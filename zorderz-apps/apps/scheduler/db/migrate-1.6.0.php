@@ -1,15 +1,15 @@
 <?php
 /**
- * Zorderz Scheduler schema migration — v1.6.0 (Connected Calendars).
+ * Zorderz Scheduler: the tables of connected calendars.
  *
- * Idempotent. Safe to run repeatedly; dbDelta handles schema diffs. Additive
- * only — the three v1.0.0 tables are untouched.
+ * Idempotent. Safe to run repeatedly; dbDelta handles schema diffs. Additive only.
  *
- * TABLE INVENTORY (new):
+ * TABLE INVENTORY:
  *   wp_zsch_calendar_accounts  one row per user × provider × external account
  *                               (the encrypted token vault lives on this row)
- *   wp_zsch_calendar_feeds     one row per selected calendar on an account
- *                               ("conflict calendars"; two_way arrives with write-back)
+ *   wp_zsch_calendar_feeds     one row per selected calendar on an account: read for busy
+ *                               time, and at most one of a person's also takes copies of
+ *                               their appointments (mode 'two_way')
  *   wp_zsch_external_events    normalized external busy mirror (rolling
  *                               window; populated by the sync engine)
  *
@@ -76,8 +76,11 @@ class ZSCH_Migrate_1_6_0 {
 		) {$charset};" );
 
 		// ── calendar_feeds ─────────────────────────────────────────
-		// mode = 'conflict' | 'two_way' (two_way is write-back; rows today are
-		// always 'conflict'). privacy = 'titles' | 'busy_only'.
+		// mode = 'conflict' (read only) | 'two_way' (also takes copies of the person's appointments).
+		// privacy = 'titles' | 'busy_only': what is READ out of this calendar.
+		// writeback_detail = 'full' | 'title_time' | 'busy_only': how much of an appointment may be
+		// WRITTEN into it. The two are different questions: a personal calendar may be shared at
+		// home, and an appointment's notes hold a customer's name and address.
 		// channel_* / sync_* columns are sync-engine bookkeeping,
 		// shipped now so the schema never needs another migration for it.
 		dbDelta( "CREATE TABLE {$p}zsch_calendar_feeds (
@@ -88,6 +91,7 @@ class ZSCH_Migrate_1_6_0 {
 			color varchar(16) NOT NULL DEFAULT '',
 			mode varchar(16) NOT NULL DEFAULT 'conflict',
 			privacy varchar(16) NOT NULL DEFAULT 'titles',
+			writeback_detail varchar(16) NOT NULL DEFAULT 'title_time',
 			sync_cursor text NULL,
 			channel_id varchar(191) NOT NULL DEFAULT '',
 			channel_secret_enc text NULL,

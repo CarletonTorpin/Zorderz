@@ -32,12 +32,12 @@
    "example_answer": "{\"answer\": 3}"
   },
   {
-   "id": "rs-tiered",
+   "id": "rs-parking",
    "system": "Work it out carefully, then give only the final number.",
    "messages": [
     {
      "role": "user",
-     "content": "A fee is 5% of the first $2,000 of an order and 7% of anything above. What is the fee on a $4,500 order, in dollars?"
+     "content": "Parking costs $4 for each of the first 2 hours and $1 for each hour after that. What do 7 hours cost, in dollars?"
     }
    ],
    "json_schema": {
@@ -55,18 +55,18 @@
    "max_output": 4000,
    "expect": {
     "json": {
-     "answer": 275
+     "answer": 13
     }
    },
-   "example_answer": "{\"answer\": 275}"
+   "example_answer": "{\"answer\": 13}"
   },
   {
-   "id": "rs-reels",
+   "id": "rs-buses",
    "system": "Work it out carefully, then give only the final number.",
    "messages": [
     {
      "role": "user",
-     "content": "Cable comes in 50 m reels. Each run uses 3.5 m. How many whole reels are needed for 40 runs?"
+     "content": "A bus seats 48 people. How many buses do 130 people need?"
     }
    ],
    "json_schema": {
@@ -119,12 +119,12 @@
    "example_answer": "{\"answer\": 16}"
   },
   {
-   "id": "rs-split",
+   "id": "rs-recipe",
    "system": "Work it out carefully, then give only the final number.",
    "messages": [
     {
      "role": "user",
-     "content": "Two partners split a $2,400 bonus 70/30. How much more, in dollars, does the larger share get?"
+     "content": "A recipe uses flour and sugar 3 to 1. In an 800 g mix, how many more grams of flour than sugar are there?"
     }
    ],
    "json_schema": {
@@ -142,10 +142,10 @@
    "max_output": 4000,
    "expect": {
     "json": {
-     "answer": 960
+     "answer": 400
     }
    },
-   "example_answer": "{\"answer\": 960}"
+   "example_answer": "{\"answer\": 400}"
   }
  ]
 }

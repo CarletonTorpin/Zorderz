@@ -15,8 +15,6 @@
  *
  * Standalone (its own PHP process): it stands in for the review bridge and the service breaker,
  * which other in-process tests load for real. Run: php tests/unit/test-surveys-review-check.php
- *
- * Neutral data only.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );

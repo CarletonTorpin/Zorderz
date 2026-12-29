@@ -9,7 +9,7 @@
  * A too-wide, future-only, or malformed window is refused. The refusal diagnostic NEVER contains
  * a credential value.
  *
- * PURE by design: no DB, no network, no tenant timezone. It validates STRUCTURE and returns a
+ * PURE by design: no DB, no network, no time zone. It validates STRUCTURE and returns a
  * sanitized spec or a WP_Error, so it is unit-testable without WordPress. The money-entitlement
  * gate and the timezone-aware window→epoch conversion live one layer up, in ZDZ_Report_Sources,
  * which calls this first and refuses to gather anything the model was not allowed to ask for.
@@ -31,11 +31,11 @@ if ( ! class_exists( 'ZDZ_Report_Spec' ) ) {
 		/** Row-entity dimensions that resolve to a PERSON via the attribution contract. */
 		const PARTY_ENTITIES = array( 'rep', 'party', 'salesperson', 'actor', 'owner' );
 
-		/** The only supported axes and buckets this release. */
+		/** The axes and buckets a report can have. */
 		const AXES    = array( 'count', 'amount' );
 		const BUCKETS = array( 'day' );
 
-		/** Default hard ceiling on a window span (days). Tenant-tunable via zdz_report_max_span_days. */
+		/** Default hard ceiling on a window span (days); the filter zdz_report_max_span_days sets another. */
 		const DEFAULT_MAX_SPAN_DAYS = 400;
 
 		/**
@@ -147,10 +147,10 @@ if ( ! class_exists( 'ZDZ_Report_Spec' ) ) {
 				);
 			}
 
-			// Not future-only: the window must begin on or before today (UTC). A window entirely in
+			// Not future-only: the window must begin on or before today (the site's day). A window entirely in
 			// the future can only describe events that have not happened — refuse it rather than
 			// return an empty grid that looks like "no sales".
-			$today = gmdate( 'Y-m-d' );
+			$today = function_exists( 'current_time' ) ? (string) current_time( 'Y-m-d' ) : gmdate( 'Y-m-d' );
 			if ( strcmp( $from, $today ) > 0 ) {
 				return self::err( 'zdz_report_window_future', 'The report window is entirely in the future.' );
 			}

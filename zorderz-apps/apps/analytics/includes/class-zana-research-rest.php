@@ -71,8 +71,12 @@ class ZANA_Research_REST {
 		return new WP_Error( 'zana_research_not_found', __( 'That research run was not found.', 'zorderz' ), array( 'status' => 404 ) );
 	}
 
+	/** ?away=1: the page asks from the background, so nobody is looking at it. */
 	public static function rest_status( WP_REST_Request $request ) {
 		$out = ZANA_Research::status( (int) $request->get_param( 'id' ), (int) get_current_user_id() );
+		if ( null !== $out && $out['live'] && ! $request->get_param( 'away' ) ) {
+			ZANA_Research::seen( (int) $out['id'] );   // the page is in front of the person: no notice is needed
+		}
 		return null === $out ? self::not_found() : rest_ensure_response( $out );
 	}
 

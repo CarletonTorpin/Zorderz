@@ -4,7 +4,7 @@
  *
  * A step is never stored. Each time it is asked for it is worked out from what the Projects already hold:
  *
- *   step       open when (a sold Project: one with at least one job that is not cancelled)          whose
+ *   step       open when (a sold Project, see below)                                                whose
  *   ---------  ------------------------------------------------------------------------------------  ------------------------------
  *   order      not installed, and an order on it is not placed yet — or none exists and the job       the confirmed orderer, else the
  *              kinds are ones the business says need materials ordered (step rules)                   order owners
@@ -18,15 +18,31 @@
  *   invoice    installed and nothing invoiced (only when a billing connector answers                  the office
  *   payment    zjob_project_money for the Project; with no answer there are no money steps)
  *   walk       a door-hanger route assigned to this person (the zdh_routes_list filter), not finished the person it is assigned to
+ *   follow     a quote whose customer somebody has to get back to now (asked of Estimates)              whose quote it is, as Estimates
+ *              (ZJOB_Project_Follow)                                                                    says
+ *   a group    a step another app puts here: a group of leads to contact, a yard sign to pick up        whoever that app says
+ *              (the zdz_jobs_my_next_groups filter; each one checked field by field, group_item())
+ *
+ * SOLD is a Project with a job that is not cancelled, or one whose customer said yes before any job was made: its estimate
+ * was accepted or billed, or its agreement signed. A quote alone has no steps. Which of the ones without a job these are is
+ * read from where each Project is kept to stand (ZJOB_Part_Stage), so one whose sale has been quiet for long is not listed.
+ * FINISHED is a Project whose jobs are done, one somebody marked installed, or one with a signed receipt and no open job
+ * (is_installed()). A Project that was closed out, or whose customer cancelled the agreement, has no steps at all.
+ *
+ * STEPS OF OTHER APPS are never on a Project and never pass for one of the steps above. One marked `top` (due today, or
+ * late) comes first of all; one marked `upcoming` is not to do yet: it is listed under Coming up, by its day, and never
+ * counted. The count verbs and the hub's Mine leave out walks, follow-ups and every step of another app.
  *
  * WHO OWNS A STEP is a setting (option zjob_step_owners {cut, order, office}, filter of the same name): cut defaults to
  * the holders of the production role (zdz_mfg), order to the people named to check and order materials, office to the
  * order owners. A confirmed person (Projects' People) takes the step while they still can.
  *
  * WHICH KINDS OF WORK need an order or shop prep before anything exists to say so is the business's (option
- * zjob_step_rules {order: {kinds: []}, cut: {kinds: []}}, filter of the same name; Identity Pack flows.yml steps.*).
- * Core names none: without them a step opens only on a fact (an order not placed, a prep ledger not complete).
- * A Project's kinds are the kinds of its jobs (kinds_of()). The order kinds are asked in two places with one test
+ * zjob_step_rules {order: {kinds: []}, cut: {kinds: []}, invoice: {when}}, filter of the same name; Identity Pack
+ * flows.yml steps.*). Core names none: without them a step opens only on a fact (an order not placed, a prep ledger not
+ * complete). invoice.when is 'finished' (Core) or 'accepted', for a business that invoices before the work: an opened
+ * Project's next step (ZJOB_Project_Next) reads it. The steps here wait for finished work either way.
+ * A Project's kinds are the kinds of its jobs (kinds_of()); while it has no job, those its estimate's lines name. The order kinds are asked in two places with one test
  * (kinds_need_order()): the "order" step here, and the opened Project's order panel, which shows its forms first only
  * where the job calls for an order (ZJOB_Project_Orders::sold_needs_order()). So the two cannot disagree.
  *
@@ -43,6 +59,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-zjob-visits.php';
+
 class ZJOB_My_Next {
 
 	const OWNERS_OPTION = 'zjob_step_owners';
@@ -53,8 +71,21 @@ class ZJOB_My_Next {
 	const FINISHED_DAYS = 180;   // an installed Project keeps its money steps this long
 	const LIVE          = array( 'open', 'in_progress', 'pending_close' );
 
-	/** The order steps are listed in. */
-	const RANK = array( 'install' => 0, 'cut' => 1, 'order' => 2, 'schedule' => 3, 'walk' => 4, 'invoice' => 5, 'payment' => 6 );
+	/** The order steps are listed in; any other app's step comes after them. */
+	const RANK = array( 'install' => 0, 'cut' => 1, 'order' => 2, 'schedule' => 3, 'follow' => 4, 'walk' => 5, 'leads' => 6, 'invoice' => 7, 'payment' => 8 );
+
+	/** Steps of other apps: at most this many to do now are kept, and at most GROUP_SCAN of an answer are looked at. */
+	const GROUP_MAX  = 20;
+	const GROUP_SCAN = 200;
+
+	/** Coming up: at most this many, the soonest, on a count of their own. */
+	const LATER_MAX = 10;
+
+	/** The steps another app may put here (filter `zdz_jobs_my_next_group_steps`). */
+	const GROUP_STEPS = array( 'leads' );
+
+	/** This class's own steps: never another app's, whatever the filter says. */
+	const PROJECT_STEPS = array( 'order', 'cut', 'schedule', 'install', 'invoice', 'payment', 'walk', 'follow' );
 
 	/** Injected in tests: "now" as a unix time. */
 	public static $now = null;
@@ -127,9 +158,10 @@ class ZJOB_My_Next {
 
 	/**
 	 * The kinds of work (job kinds, zdz_job_components keys) that open an order or a prep step before anything exists to
-	 * say so. Core: none. PURE apart from the option and filter.
+	 * say so (Core: none), and when the business invoices ('finished', or 'accepted': before the work). PURE apart from
+	 * the option and filter.
 	 *
-	 * @return array{order:string[],cut:string[]}
+	 * @return array{order:string[],cut:string[],invoice:string}
 	 */
 	public static function step_rules(): array {
 		$raw = function_exists( 'get_option' ) ? get_option( self::RULES_OPTION, array() ) : array();
@@ -149,8 +181,9 @@ class ZJOB_My_Next {
 			return array_values( array_unique( $out ) );
 		};
 		return array(
-			'order' => $kinds( $raw['order']['kinds'] ?? array() ),
-			'cut'   => $kinds( $raw['cut']['kinds'] ?? array() ),
+			'order'   => $kinds( $raw['order']['kinds'] ?? array() ),
+			'cut'     => $kinds( $raw['cut']['kinds'] ?? array() ),
+			'invoice' => 'accepted' === ( $raw['invoice']['when'] ?? '' ) ? 'accepted' : 'finished',
 		);
 	}
 
@@ -250,7 +283,7 @@ class ZJOB_My_Next {
 				'step'   => 'schedule',
 				'owners' => $has_seller ? $sellers : (array) $owners['office'],
 				'codes'  => $has_seller ? $codes : array(),
-				'why'    => __( 'No install date on the calendar.', 'zorderz' ),
+				'why'    => __( 'No date on the calendar yet.', 'zorderz' ),
 			);
 		}
 
@@ -265,7 +298,7 @@ class ZJOB_My_Next {
 				'step'   => 'install',
 				'owners' => array_values( array_unique( array_filter( $people ) ) ),
 				'when'   => (string) ( $visit['start_utc'] ?? '' ),
-				'why'    => ! empty( $p['visit_past'] ) ? __( 'The visit has passed; not finished.', 'zorderz' ) : __( 'Install visit booked.', 'zorderz' ),
+				'why'    => ! empty( $p['visit_past'] ) ? __( 'The visit has passed; not finished.', 'zorderz' ) : __( 'The visit is booked.', 'zorderz' ),
 			);
 		}
 
@@ -298,11 +331,12 @@ class ZJOB_My_Next {
 		return array(
 			'order'    => __( 'Order materials', 'zorderz' ),
 			'cut'      => __( 'Prepare in the shop', 'zorderz' ),
-			'schedule' => __( 'Schedule the install', 'zorderz' ),
-			'install'  => __( 'Install', 'zorderz' ),
+			'schedule' => ZJOB_Visits::schedule_words(),
+			'install'  => ZJOB_Visits::work_word(),
 			'invoice'  => __( 'Send the invoice', 'zorderz' ),
 			'payment'  => __( 'Follow up the payment', 'zorderz' ),
 			'walk'     => __( 'Walk the door-hanger route', 'zorderz' ),
+			'follow'   => __( 'Follow up the estimate', 'zorderz' ),
 		);
 	}
 
@@ -344,11 +378,19 @@ class ZJOB_My_Next {
 	}
 
 	/**
-	 * The order a person reads: a visit by its date, then shop prep, orders, scheduling, walks, money; within a kind the
-	 * newest Project first (by its id, which sorts by time). PURE.
+	 * The order a person reads: what another app marked for the top (due today, or late), soonest first; then a visit by
+	 * its date, shop prep, orders, scheduling, follow-ups, walks, groups of leads, money, and any other app's steps. Within a
+	 * kind the newest Project first (by its id, which sorts by time); steps on no Project keep the order they came in. PURE.
 	 */
 	public static function sort_present( array $items ): array {
 		usort( $items, static function ( $a, $b ) {
+			$top = array( ! empty( $a['top'] ), ! empty( $b['top'] ) );
+			if ( $top[0] !== $top[1] ) {
+				return $top[0] ? -1 : 1;
+			}
+			if ( $top[0] && (string) $a['when'] !== (string) $b['when'] ) {
+				return strcmp( (string) $a['when'], (string) $b['when'] );
+			}
 			$ra = self::RANK[ $a['step'] ?? '' ] ?? 9;
 			$rb = self::RANK[ $b['step'] ?? '' ] ?? 9;
 			if ( $ra !== $rb ) {
@@ -364,7 +406,22 @@ class ZJOB_My_Next {
 				}
 				return strcmp( (string) $a['when'], (string) $b['when'] );
 			}
+			if ( 'follow' === ( $a['step'] ?? '' ) ) {
+				return 0; // the most pressing first, as they came
+			}
 			return strcmp( (string) ( $b['project']['id'] ?? '' ), (string) ( $a['project']['id'] ?? '' ) );
+		} );
+		return $items;
+	}
+
+	/** Coming up: the soonest first, one with no day last, then by key so that the order never wobbles. PURE. */
+	public static function sort_later( array $items ): array {
+		usort( $items, static function ( $a, $b ) {
+			$w = array( (string) ( $a['when'] ?? '' ), (string) ( $b['when'] ?? '' ) );
+			if ( $w[0] !== $w[1] ) {
+				return '' === $w[0] ? 1 : ( '' === $w[1] ? -1 : strcmp( $w[0], $w[1] ) );
+			}
+			return strcmp( (string) $a['key'], (string) $b['key'] );
 		} );
 		return $items;
 	}
@@ -411,11 +468,14 @@ class ZJOB_My_Next {
 	}
 
 	/**
-	 * Is a Project's work finished? Its state is completed, or every job that is not cancelled is done (at least one).
-	 * PURE.
+	 * Is a Project's work finished? Its state is completed, somebody marked it, every job that is not cancelled is done (at
+	 * least one), or a receipt proves it and no job is still open. PURE.
+	 *
+	 * @param string $marked the day somebody gave, '' for none
+	 * @param bool   $proof  a signed or approved receipt (ZJOB_Part_Stage)
 	 */
-	public static function is_installed( string $state, array $jobs ): bool {
-		if ( 'completed' === $state ) {
+	public static function is_installed( string $state, array $jobs, string $marked = '', bool $proof = false ): bool {
+		if ( 'completed' === $state || '' !== $marked ) {
 			return true;
 		}
 		$done = 0;
@@ -428,17 +488,35 @@ class ZJOB_My_Next {
 				$done++;
 			}
 		}
-		return $done > 0;
+		return $done > 0 || $proof;
 	}
 
-	/** Is it sold (at least one job that is not cancelled)? A quote alone has no steps. PURE. */
-	public static function is_sold( array $jobs ): bool {
+	/**
+	 * Is it sold: a job that is not cancelled, or with no job at all a customer who said yes? A quote alone has no steps. PURE.
+	 *
+	 * @param string $stage where it is kept to stand (ZJOB_Part_Stage), '' when that is not known
+	 */
+	public static function is_sold( array $jobs, string $stage = '' ): bool {
 		foreach ( $jobs as $j ) {
 			if ( 'cancelled' !== (string) ( $j['status'] ?? '' ) ) {
 				return true;
 			}
 		}
-		return false;
+		return ! $jobs && in_array( $stage, array( 'accepted', 'scheduled', 'in_progress', 'installed' ), true );
+	}
+
+	/** What read() knows of a Project beside its jobs, for the two rules above: { sold, installed }. PURE. */
+	public static function stands( array $row, array $jobs ): array {
+		return array(
+			'sold'      => self::is_sold( $jobs, (string) ( $row['stage'] ?? '' ) ),
+			'installed' => self::is_installed( (string) $row['state'], $jobs, (string) ( $row['installed_on'] ?? '' ), ! empty( $row['receipt_proof'] ) ),
+		);
+	}
+
+	/** The kinds of work to go by: those of its jobs, or while it has none those its estimate's lines name. PURE. */
+	public static function kinds_for( array $row, array $jobs ): array {
+		$kinds = self::kinds_of( $jobs );
+		return $kinds ? $kinds : array_values( array_filter( array_map( array( __CLASS__, 'kind_key' ), explode( ',', (string) ( $row['line_kinds'] ?? '' ) ) ), 'strlen' ) );
 	}
 
 	/**
@@ -492,13 +570,14 @@ class ZJOB_My_Next {
 	/* ── Reading the Projects ───────────────────────────────────────────────────────────────────────────── */
 
 	/**
-	 * Everything My next shows this person. $lean (for the count verbs and the hub's Mine): no walks, no money steps,
-	 * no history.
+	 * Everything My next shows this person: `present` (to do now), `later` (another app's steps that are coming), `past`
+	 * (done lately). $lean (for the count verbs and the hub's Mine): no walks, no follow-ups, no money steps, nothing of
+	 * another app and no history.
 	 *
-	 * @return array{present:array,past:array,as_of:string}
+	 * @return array{present:array,later:array,past:array,as_of:string}
 	 */
 	public static function for_viewer( int $uid, bool $lean = false ): array {
-		$empty = array( 'present' => array(), 'past' => array(), 'as_of' => gmdate( 'c', self::now() ) );
+		$empty = array( 'present' => array(), 'later' => array(), 'past' => array(), 'as_of' => gmdate( 'c', self::now() ) );
 		if ( ! self::is_person( $uid ) ) {
 			return $empty;
 		}
@@ -511,16 +590,20 @@ class ZJOB_My_Next {
 			$owners['cut'] = array_values( array_diff( $owners['cut'], array( $uid ) ) );
 		}
 
-		$data    = self::read( self::now() );
+		$data    = self::read( self::now(), $uid );
+		if ( ! $lean && in_array( $uid, $owners['office'], true ) && class_exists( 'ZJOB_Part_Billing' ) ) {
+			ZJOB_Part_Billing::read( array_keys( $data['projects'] ) ); // for the money steps: all at once, not Project by Project
+		}
 		$present = array();
 		$cut_ctx = array();
 		$held    = self::held_codes();
 		foreach ( $data['projects'] as $pid => $row ) {
 			$jobs = $data['jobs'][ $pid ] ?? array();
-			if ( ! self::is_sold( $jobs ) ) {
+			$at   = self::stands( $row, $jobs );
+			if ( ! $at['sold'] ) {
 				continue;
 			}
-			$installed = self::is_installed( (string) $row['state'], $jobs );
+			$installed = $at['installed'];
 			$p         = self::project_facts( $pid, $row, $jobs, $data, $held );
 			$p['installed'] = $installed;
 			// A confirmed person takes the step only while they still can.
@@ -586,13 +669,19 @@ class ZJOB_My_Next {
 		}
 
 		if ( $lean ) {
-			return array( 'present' => $present, 'past' => array(), 'as_of' => gmdate( 'c', self::now() ) );
+			return array( 'present' => $present, 'later' => array(), 'past' => array(), 'as_of' => gmdate( 'c', self::now() ) );
 		}
 		$present = self::with_holds( $present, $data );
-		foreach ( self::walk_items( $uid ) as $w ) {
-			$present[] = $w;
+		$later   = array();
+		$more    = array_merge( class_exists( 'ZJOB_Project_Follow' ) ? ZJOB_Project_Follow::my_steps( $uid ) : array(), self::walk_items( $uid ), self::group_items( $uid ) );
+		foreach ( $more as $it ) {
+			if ( empty( $it['upcoming'] ) ) {
+				$present[] = $it;
+			} else {
+				$later[] = $it;
+			}
 		}
-		return array( 'present' => self::sort_present( $present ), 'past' => self::past_for( $uid ), 'as_of' => gmdate( 'c', self::now() ) );
+		return array( 'present' => self::sort_present( $present ), 'later' => self::sort_later( $later ), 'past' => self::past_for( $uid ), 'as_of' => gmdate( 'c', self::now() ) );
 	}
 
 	/** The Projects on which this person owns an open step (no money steps): Projects' "Mine" reads this. */
@@ -651,9 +740,9 @@ class ZJOB_My_Next {
 		return array(
 			'id'           => $pid,
 			'code'         => (string) ( $row['human_code'] ?? '' ),
-			'customer'     => (string) ( $first['customer_name'] ?? '' ),
-			'city'         => self::city_of( (string) ( $first['customer_address'] ?? '' ) ),
-			'kinds'        => self::kinds_of( $jobs ),
+			'customer'     => (string) ( $first['customer_name'] ?? ( $row['customer'] ?? '' ) ),
+			'city'         => self::city_of( (string) ( $first['customer_address'] ?? ( $row['address'] ?? '' ) ) ),
+			'kinds'        => self::kinds_for( $row, $jobs ),
 			'creator'      => $creator,
 			'participants' => array_values( array_unique( $people ) ),
 			'seller_ids'   => $creator > 0 ? array( $creator ) : array(),
@@ -668,33 +757,56 @@ class ZJOB_My_Next {
 				array_map( static function ( $j ) { return (int) ( $j['parent_lead_id'] ?? 0 ); }, $jobs ),
 				array_map( static function ( $j ) { return (int) ( $j['crm_child_lead_id'] ?? 0 ); }, $jobs )
 			) ) ) ),
-			'estimate_ids' => array_values( array_unique( array_filter( array_map( static function ( $j ) {
+			'estimate_ids' => $jobs ? array_values( array_unique( array_filter( array_map( static function ( $j ) {
 				return (int) ( $j['estimate_id'] ?? 0 );
-			}, $jobs ) ) ) ),
+			}, $jobs ) ) ) ) : array_map( 'intval', $data['estimates'][ $pid ] ?? array() ),
 		);
 	}
 
 	/**
 	 * One read of everything the steps need, for the Projects that could carry a step: live ones, and finished ones
-	 * within FINISHED_DAYS (their money steps). Each part is one query.
+	 * within FINISHED_DAYS (their money steps); never an open quote, one that has been quiet for long, one that was closed
+	 * out or one whose customer cancelled. The liveliest first. Each part is one query. $viewer: for whom, so that a test
+	 * Project of a Privacy View account is read only for the two of it; 0 reads none of those.
 	 *
-	 * @return array{projects:array,jobs:array,creators:array,people:array,orders:array,links:array,appts:array}
+	 * A row of `projects` has beside the Project's own columns what is kept of where it stands: stage, line_kinds, customer,
+	 * address, receipt_proof (ZJOB_Part_Stage; null while it is not placed) and installed_on (ZJOB_Project_Marks).
+	 *
+	 * @return array{projects:array,jobs:array,creators:array,people:array,orders:array,links:array,appts:array,estimates:array}
 	 */
-	public static function read( int $now ): array {
+	public static function read( int $now, int $viewer = 0 ): array {
 		global $wpdb;
-		$out = array( 'projects' => array(), 'jobs' => array(), 'creators' => array(), 'people' => array(), 'orders' => array(), 'links' => array(), 'appts' => array() );
+		$out = array( 'projects' => array(), 'jobs' => array(), 'creators' => array(), 'people' => array(), 'orders' => array(), 'links' => array(), 'appts' => array(), 'estimates' => array() );
 		if ( ! isset( $wpdb ) || ! class_exists( 'Zdz_Flow_DB' ) || ! class_exists( 'ZJOB_DB' ) ) {
 			return $out;
 		}
-		$wi   = Zdz_Flow_DB::work_items();
-		$rows = (array) $wpdb->get_results( $wpdb->prepare(
-			"SELECT id, state, state_since, human_code, created_at FROM {$wi} WHERE work_type = %s AND tenant_id = %d" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix plus a fixed name; values are placeholders.
-			. " AND ( state IN ('open','active','waiting') OR ( state = 'completed' AND state_since >= %s ) ) ORDER BY created_at DESC LIMIT %d",
-			'project',
-			Zdz_Flow_DB::tenant_id(),
-			gmdate( 'Y-m-d H:i:s', $now - self::FINISHED_DAYS * 86400 ),
-			self::MAX_PROJECTS
-		), ARRAY_A );
+		$wi    = Zdz_Flow_DB::work_items();
+		$test  = class_exists( 'ZJOB_Project_PV_Test' ) ? ZJOB_Project_PV_Test::sql( $viewer, 'wi.id' ) : '';
+		$since = gmdate( 'Y-m-d H:i:s', $now - self::FINISHED_DAYS * 86400 );
+		$cols  = '';
+		$join  = '';
+		$more  = '';
+		$first = '';
+		$args  = array( 'project', Zdz_Flow_DB::tenant_id(), $since );
+		if ( class_exists( 'ZJOB_Part_Stage' ) && ZJOB_Part_Stage::ready() ) {
+			$cols   = ', st.stage, st.line_kinds, st.customer, st.address, st.receipt_proof';
+			$join   = ' LEFT JOIN ' . ZJOB_Part_Stage::table() . ' st ON st.project_id = wi.id';
+			$more   = " AND ( st.project_id IS NULL OR st.section IN ( 'working', 'done' ) OR ( st.section = 'older' AND st.stage = 'installed' AND ( st.finished_on IS NULL OR st.finished_on >= %s ) ) )";
+			$first  = 'CASE WHEN st.project_id IS NULL THEN 0 ELSE 1 END ASC, st.work_ts DESC, ';
+			$more  .= class_exists( 'ZJOB_Part_Tests' ) && 'as_ever' !== ZJOB_Part_Tests::in_lists( $viewer ) ? ' AND COALESCE( st.is_test, 0 ) = 0' : ''; // tests have no steps, where they are kept out of the lists
+			$args[] = substr( $since, 0, 10 );
+		}
+		if ( class_exists( 'ZJOB_Project_Marks' ) && ZJOB_Project_Marks::ready() ) {
+			$cols .= ', mk.installed_on';
+			$join .= ' LEFT JOIN ' . ZJOB_Project_Marks::table() . ' mk ON mk.project_id = wi.id';
+			$more .= " AND ( mk.project_id IS NULL OR ( mk.closed_reason = '' AND mk.agr_state <> 'cancelled' ) )";
+		}
+		$args[] = self::MAX_PROJECTS;
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the app's own tables and fixed SQL (above); values are placeholders.
+		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT wi.id, wi.state, wi.state_since, wi.human_code, wi.created_at{$cols} FROM {$wi} wi{$join} WHERE wi.work_type = %s AND wi.tenant_id = %d{$test} AND ( wi.state IN ('open','active','waiting') OR ( wi.state = 'completed' AND wi.state_since >= %s ) ){$more} ORDER BY {$first}wi.created_at DESC LIMIT %d", $args ), ARRAY_A );
+		if ( count( $rows ) >= self::MAX_PROJECTS ) {
+			error_log( 'Zorderz Jobs: My next read the ' . self::MAX_PROJECTS . ' liveliest Projects; the others were not looked at.' );
+		}
 		foreach ( $rows as $r ) {
 			$out['projects'][ (string) $r['id'] ] = $r;
 		}
@@ -721,7 +833,8 @@ class ZJOB_My_Next {
 			if ( 'job' === $r['system'] && 'handoff' === $r['entity'] ) {
 				$job_of[ $ext ] = $pid;
 			} elseif ( 'estimate' === $r['system'] && 'document' === $r['entity'] ) {
-				$est_of[ $ext ][] = $pid;
+				$est_of[ $ext ][]           = $pid;
+				$out['estimates'][ $pid ][] = $ext;
 			} elseif ( 'appointment' === $r['system'] ) {
 				$out['links'][ $pid ] = $ext;
 			}
@@ -820,7 +933,11 @@ class ZJOB_My_Next {
 		if ( ! function_exists( 'get_users' ) || ! class_exists( 'ZJOB_Scope' ) ) {
 			return $memo;
 		}
-		foreach ( (array) get_users( array( 'fields' => 'ID', 'number' => 500 ) ) as $u ) {
+		$everybody = (array) get_users( array( 'fields' => 'ID', 'number' => 500 ) );
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( $everybody );
+		}
+		foreach ( $everybody as $u ) {
 			foreach ( ZJOB_Scope::sp_codes_for( (int) ( is_object( $u ) ? $u->ID : $u ) ) as $c ) {
 				$memo[ strtoupper( (string) $c ) ] = true;
 			}
@@ -901,14 +1018,14 @@ class ZJOB_My_Next {
 		$t = ZEST_DB::estimates_table();
 		// Only integers are inlined.
 		$n = (string) $wpdb->get_var( "SELECT doc_number FROM {$t} WHERE id IN (" . implode( ',', $ids ) . ") AND doc_number <> '' ORDER BY id ASC LIMIT 1" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix plus a fixed name; the IN list is ints only (intval above).
-		return (string) preg_replace( '/[^A-Za-z0-9\-]/', '', $n );
+		return ZDZ_Doc_Number::clean( $n );
 	}
 
 	/**
 	 * Invoiced and due for the office's money steps, from a billing connector that answers zjob_project_money
 	 * ({invoiced: bool, due: float|null}). No answer: null, so no money step is claimed.
 	 */
-	private static function money_for( string $pid ): ?array {
+	public static function money_for( string $pid ): ?array {
 		$m = function_exists( 'apply_filters' ) ? apply_filters( 'zjob_project_money', null, $pid ) : null;
 		if ( ! is_array( $m ) || ! array_key_exists( 'invoiced', $m ) ) {
 			return null;
@@ -973,6 +1090,7 @@ class ZJOB_My_Next {
 				'label'   => self::labels()['walk'],
 				'why'     => $why,
 				'when'    => ! empty( $r['due_by'] ) ? (string) $r['due_by'] . ' 23:59:00' : '',
+				'due_by'  => (string) ( $r['due_by'] ?? '' ), // the day itself: `when` is only for the order they are listed in
 				/* translators: %d: route number. */
 				'project' => array( 'id' => '', 'code' => '', 'customer' => sprintf( __( 'Route #%d', 'zorderz' ), (int) $r['id'] ), 'city' => trim( (string) ( $r['city'] ?? '' ) ) ),
 				'cut_by'  => '',
@@ -980,6 +1098,170 @@ class ZJOB_My_Next {
 			);
 		}
 		return $out;
+	}
+
+	/* ── Steps of other apps ────────────────────────────────────────────────────────────────────────────── */
+
+	/**
+	 * The steps another app may put here: GROUP_STEPS through `zdz_jobs_my_next_group_steps`, each a short lower-case word
+	 * and none of this class's own. An answer that is not a list allows none.
+	 *
+	 * @return string[]
+	 */
+	public static function group_steps(): array {
+		$said = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_jobs_my_next_group_steps', self::GROUP_STEPS ) : self::GROUP_STEPS;
+		$out  = array();
+		foreach ( is_array( $said ) ? $said : array() as $s ) {
+			if ( is_string( $s ) && preg_match( '/\A[a-z0-9_-]{1,24}\z/', $s ) && ! in_array( $s, self::PROJECT_STEPS, true ) ) {
+				$out[ $s ] = true;
+			}
+		}
+		return array_map( 'strval', array_keys( $out ) );
+	}
+
+	/**
+	 * This person's steps from other apps: `zdz_jobs_my_next_groups( array(), $uid )`, each checked by group_item(). One
+	 * that fails is dropped, and a key given twice is kept once. At most GROUP_MAX to do now, those for the top kept before
+	 * the cut, whichever app answered first; and beside them at most LATER_MAX that are coming, the soonest, which never
+	 * take the place of one to do now. A key sent as a step to do now is never also a coming one. An answer that throws
+	 * costs only these steps, never the rest of My next.
+	 */
+	public static function group_items( int $uid ): array {
+		if ( $uid <= 0 || ! function_exists( 'apply_filters' ) ) {
+			return array();
+		}
+		try {
+			$raw   = apply_filters( 'zdz_jobs_my_next_groups', array(), $uid );
+			$steps = is_array( $raw ) ? self::group_steps() : array();
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Jobs my next: the steps of other apps could not be read (' . get_class( $e ) . ').' );
+			return array();
+		}
+		if ( ! is_array( $raw ) || ! $steps ) {
+			return array();
+		}
+		$top   = array();
+		$now   = array();
+		$later = array();
+		foreach ( array_slice( $raw, 0, self::GROUP_SCAN ) as $it ) {
+			$g = self::group_item( $it, $steps );
+			if ( null === $g ) {
+				continue;
+			}
+			$k = $g['key'];
+			if ( ! empty( $g['upcoming'] ) ) {
+				$later += array( $k => $g );
+			} elseif ( ! isset( $top[ $k ] ) && ! isset( $now[ $k ] ) ) {
+				if ( empty( $g['top'] ) ) {
+					$now[ $k ] = $g;
+				} else {
+					$top[ $k ] = $g;
+				}
+			}
+		}
+		$out    = array_slice( array_values( $top + $now ), 0, self::GROUP_MAX );
+		$coming = array_diff_key( $later, $top, $now );
+		return array_merge( $out, array_slice( self::sort_later( array_values( $coming ) ), 0, self::LATER_MAX ) );
+	}
+
+	/**
+	 * One step of another app, checked field by field and rebuilt with only the fields the card reads; null when any is
+	 * wrong. PURE but for thumb_url(). It must have:
+	 *   key      'word:number'
+	 *   step     one of $steps (group_steps())
+	 *   label    1 to 200 characters; why: at most 200
+	 *   when     '' or a real 'Y-m-d H:i:s' (UTC)
+	 *   project  { id: '' (it is on no Project), code, customer, city }, at most 120 characters each
+	 *   start    { app, options: at most 6 named whole numbers or texts of at most 64 characters, label: at most 60 }
+	 * and it may have, each left off when it is not usable: `thumb` (a small photo, thumb_url()), `upcoming` (not to do yet;
+	 * it needs a day) and `top` (due today, or late).
+	 *
+	 * @param mixed    $it
+	 * @param string[] $steps
+	 */
+	public static function group_item( $it, array $steps ): ?array {
+		$text = static function ( $v, int $max, int $min = 0 ): bool {
+			if ( ! is_string( $v ) || 1 !== preg_match( '//u', $v ) ) {
+				return false; // not text, or not UTF-8
+			}
+			$n = function_exists( 'mb_strlen' ) ? mb_strlen( $v, 'UTF-8' ) : preg_match_all( '/./su', $v );
+			return $n >= $min && $n <= $max;
+		};
+		$key   = is_array( $it ) ? ( $it['key'] ?? null ) : null;
+		$step  = is_array( $it ) ? ( $it['step'] ?? null ) : null;
+		$label = is_array( $it ) ? ( $it['label'] ?? null ) : null;
+		$why   = is_array( $it ) ? ( $it['why'] ?? null ) : null;
+		$when  = is_array( $it ) ? ( $it['when'] ?? null ) : null;
+		if ( ! is_string( $key ) || ! preg_match( '/\A[a-z0-9_-]{1,24}:\d{1,12}\z/', $key ) || ! is_string( $step ) || ! in_array( $step, $steps, true )
+			|| ! $text( $label, 200, 1 ) || '' === trim( $label ) || ! $text( $why, 200 ) || ! is_string( $when ) || ( '' !== $when && ! self::is_moment( $when ) ) ) {
+			return null;
+		}
+		$p = $it['project'] ?? null;
+		if ( ! is_array( $p ) || '' !== ( $p['id'] ?? null ) || ! $text( $p['code'] ?? null, 120 ) || ! $text( $p['customer'] ?? null, 120 ) || ! $text( $p['city'] ?? null, 120 ) ) {
+			return null;
+		}
+		$s    = $it['start'] ?? null;
+		$opts = is_array( $s ) ? ( $s['options'] ?? null ) : null;
+		if ( ! is_array( $s ) || ! is_string( $s['app'] ?? null ) || ! preg_match( '/\A[a-z0-9_-]{1,40}\z/', $s['app'] ) || ! is_array( $opts ) || count( $opts ) > 6 || ! $text( $s['label'] ?? null, 60 ) ) {
+			return null;
+		}
+		foreach ( $opts as $name => $v ) {
+			if ( ! is_string( $name ) || ! preg_match( '/\A[a-z][a-z0-9_]{0,39}\z/', $name ) || ( ! is_int( $v ) && ! $text( $v, 64 ) ) ) {
+				return null;
+			}
+		}
+		$out   = array(
+			'key'     => $key,
+			'step'    => $step,
+			'label'   => $label,
+			'why'     => $why,
+			'when'    => $when,
+			'project' => array( 'id' => '', 'code' => $p['code'], 'customer' => $p['customer'], 'city' => $p['city'] ),
+			'cut_by'  => '',
+			'start'   => array( 'app' => $s['app'], 'options' => $opts, 'label' => $s['label'] ),
+		);
+		$thumb = self::thumb_url( $it['thumb'] ?? null );
+		if ( '' !== $thumb ) {
+			$out['thumb'] = $thumb;
+		}
+		if ( true === ( $it['upcoming'] ?? null ) && '' !== $when ) {
+			$out['upcoming'] = true;
+		} elseif ( true === ( $it['top'] ?? null ) ) {
+			$out['top'] = true;
+		}
+		return $out;
+	}
+
+	/** Is this 'Y-m-d H:i:s' a moment that exists ("2026-02-30 25:00:00" does not)? PURE. */
+	public static function is_moment( string $v ): bool {
+		$d = preg_match( '/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\z/', $v ) ? \DateTime::createFromFormat( '!Y-m-d H:i:s', $v, new \DateTimeZone( 'UTC' ) ) : false;
+		return $d && $d->format( 'Y-m-d H:i:s' ) === $v;
+	}
+
+	/**
+	 * A small photo's address another app hands over: only this site's own photo server, which itself decides who is shown
+	 * the photo (ZDZ_User_Media::secure_url()). Any other address, a file's own one included, is ''. PURE but for home_url().
+	 */
+	public static function thumb_url( $v ): string {
+		if ( ! is_string( $v ) || strlen( $v ) > 400 || ! preg_match( '/\A[\x21-\x7e]+\z/', $v ) || ! function_exists( 'home_url' ) ) {
+			return '';
+		}
+		$home = (string) home_url( '/' );
+		$q    = strpos( $v, '?' );
+		if ( false === $q || '' === $home || substr( $v, 0, $q ) !== rtrim( $home, '?' ) ) {
+			return '';
+		}
+		parse_str( (string) substr( $v, $q + 1 ), $a );
+		$rules = array( 'zdz_media' => '/\A\d{1,12}\z/', 't' => '/\A[A-Za-z0-9]{8,64}\z/', 's' => '/\Athumb\z/', 'v' => '/\A\d{1,12}\z/' );
+		if ( ! isset( $a['zdz_media'], $a['t'] ) || array_diff_key( $a, $rules ) ) {
+			return '';
+		}
+		foreach ( $a as $k => $x ) {
+			if ( ! is_string( $x ) || ! preg_match( $rules[ $k ], $x ) ) {
+				return '';
+			}
+		}
+		return $v;
 	}
 
 	/**
@@ -1066,7 +1348,8 @@ class ZJOB_My_Next {
 		}
 		$data = null;
 		try {
-			$data = self::for_viewer( $uid );
+			// An account in Privacy View: its own test records alone, and nothing about anybody else is worked out.
+			$data = class_exists( 'ZJOB_Privacy_View' ) && ZJOB_Privacy_View::on() ? ZJOB_Privacy_View::my_next( $uid ) : self::for_viewer( $uid );
 		} catch ( \Throwable $e ) {
 			error_log( 'Zorderz Jobs my next: ' . $e->getMessage() );
 		}

@@ -6,8 +6,8 @@
  * decides: the tags it finds are SUGGESTIONS that a person confirms -- by saying "keep that" right after the
  * note, or on the Review list once the car has stopped. The note is always kept as said (privacy-scrubbed).
  *
- *   vocabulary()      slug => {label, product, product_label, phrases}: the built-in list (zdz-route-planner-names.php,
- *                     filter `zrp_default_vocabulary`) plus what an administrator added in settings
+ *   vocabulary()      slug => {label, product, product_label, phrases, flags, choices}: Core's tags and the business's own
+ *                     (zrp-names.php, filter `zrp_default_vocabulary`) plus what an administrator added in settings
  *   parse( $said )    {tags, negated, scope, side}: scope is house | side | block | street | segment (the default);
  *                     side is left | right | '' (unsaid: the driver's right, the curb they are looking at)
  *   scrub( $said, $scope )  the note as kept: no e-mail, phone, licence-plate or long number shapes (a house number only
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZRP_Vocab {
 
 	/**
-	 * a bare mention ("pools") means at least one home where it was said: 'here'.
+	 * a bare mention ("porches") means at least one home where it was said: 'here'.
 	 * "this block" / "the whole street" are said for that block or street; "the whole neighborhood", "same house model",
 	 * "every house", "they all" are 'neighborhood': said for the street it was said on, and the seed that a nearby
 	 * street saying the same corroborates (ZRP_Verb). 'segment' is the oldest default, kept for its notes.
@@ -28,6 +28,9 @@ class ZRP_Vocab {
 	const SCOPES   = array( 'here', 'house', 'side', 'block', 'street', 'neighborhood', 'segment' );
 	const FLAGS    = array( 'hard_to_see', 'ask', 'code' );
 	const MAX_SAID = 500;
+	const MAX_TAGS = 60;
+	const PHRASES  = 30;   // of one tag
+	const CHOICES  = 4;    // that the Review list offers for a tag marked "ask"
 	const NEGATORS = '(?:no|not|none|without|never|zero|isn\'?t|aren\'?t|doesn\'?t|don\'?t|hasn\'?t|haven\'?t|nothing)';
 
 	/** A slug: lower case, a-z 0-9 and _, 2-40 long; '' when it isn't one. */
@@ -38,15 +41,65 @@ class ZRP_Vocab {
 		return ( strlen( $s ) >= 2 && strlen( $s ) <= 40 ) ? $s : '';
 	}
 
-	private static function clean_phrase( $p ) {
+	/** A phrase as it is matched; '' when nothing of it can be heard. */
+	public static function clean_phrase( $p ) {
 		$p = strtolower( trim( preg_replace( '/\s+/', ' ', (string) $p ) ) );
 		$p = preg_replace( '/[^a-z0-9\' ]/', '', $p );
 		return ( '' !== $p && strlen( $p ) <= 60 ) ? $p : '';
 	}
 
+	/** The marks in a list, or a text with commas: "hard to see, ask" => [ hard_to_see, ask ]. */
+	public static function marks( $v ) {
+		$got = array_map( array( __CLASS__, 'slug' ), is_array( $v ) ? $v : explode( ',', is_scalar( $v ) ? (string) $v : '' ) );
+		return array_values( array_intersect( self::FLAGS, $got ) );
+	}
+
+	/** Slugs in a list, or a text with commas, each once, at most CHOICES. */
+	public static function choices( $v ) {
+		$got = array_map( array( __CLASS__, 'slug' ), is_array( $v ) ? $v : explode( ',', is_scalar( $v ) ? (string) $v : '' ) );
+		return array_slice( array_values( array_unique( array_filter( $got, 'strlen' ) ) ), 0, self::CHOICES );
+	}
+
+	/** What a mark is called on the settings page. */
+	public static function mark_labels() {
+		return array(
+			'hard_to_see' => __( 'hard to see', 'zorderz' ),
+			'ask'         => __( 'ask which one', 'zorderz' ),
+			'code'        => __( 'may hold a gate code', 'zorderz' ),
+		);
+	}
+
+	/** Why each line of the box that was not taken as it stands was not: sentences for the settings page. */
+	public static function not_read( $text ) {
+		$out  = array();
+		$have = self::vocabulary();
+		foreach ( preg_split( '/\r\n|\r|\n/', (string) $text ) as $i => $line ) {
+			$p = array_map( 'trim', explode( '|', $line ) );
+			if ( '' === trim( $line ) || '#' === trim( $line )[0] ) {
+				continue;
+			}
+			$slug  = self::slug( $p[0] );
+			$marks = array_filter( array_map( 'trim', explode( ',', (string) ( $p[5] ?? '' ) ) ), 'strlen' );
+			$ways  = self::choices( $p[6] ?? '' );
+			$gone  = array_filter( $ways, static function ( $c ) use ( $have ) { return ! isset( $have[ $c ] ); } );
+			if ( '' === $slug || ! isset( $have[ $slug ] ) ) {
+				/* translators: %d: a line number */
+				$out[] = sprintf( __( 'Line %d adds nothing: it needs a short name of 2 to 40 small letters, digits, and _, and at least one phrase in the letters a to z.', 'zorderz' ), $i + 1 );
+			} elseif ( count( $marks ) !== count( self::marks( $p[5] ?? '' ) ) ) {
+				/* translators: %d: a line number */
+				$out[] = sprintf( __( 'Line %d has a mark that is not known. The marks are: hard to see, ask, code.', 'zorderz' ), $i + 1 );
+			} elseif ( in_array( 'ask', self::marks( $p[5] ?? '' ), true ) && ( ! $ways || $gone ) ) {
+				/* translators: %d: a line number */
+				$out[] = sprintf( __( 'Line %d is marked "ask", so it needs the tags to choose from at its end, each of them in this list.', 'zorderz' ), $i + 1 );
+			}
+		}
+		return $out;
+	}
+
 	/**
-	 * The administrator's additions, one per line: "slug | label | product slug | product label | phrase, phrase".
-	 * A slug that exists already gets the extra phrases (and a new label/product if given). Bad lines are skipped.
+	 * The administrator's additions, one per line: "slug | label | product slug | product label | phrase, phrase | marks |
+	 * choices". A slug that exists already gets the extra phrases (and a new label, product, marks, or choices if given).
+	 * What cannot be read is skipped, and named by not_read().
 	 */
 	public static function parse_extra( $text ) {
 		$out = array();
@@ -71,16 +124,18 @@ class ZRP_Vocab {
 				'label'         => mb_substr( sanitize_text_field( (string) ( $p[1] ?? '' ) ), 0, 60 ),
 				'product'       => self::slug( $p[2] ?? '' ),
 				'product_label' => mb_substr( sanitize_text_field( (string) ( $p[3] ?? '' ) ), 0, 60 ),
-				'phrases'       => array_slice( array_values( array_unique( $phr ) ), 0, 30 ),
+				'phrases'       => array_slice( array_values( array_unique( $phr ) ), 0, self::PHRASES ),
+				'flags'         => self::marks( $p[5] ?? '' ),
+				'choices'       => self::choices( $p[6] ?? '' ),
 			);
-			if ( count( $out ) >= 60 ) {
+			if ( count( $out ) >= self::MAX_TAGS ) {
 				break;
 			}
 		}
 		return $out;
 	}
 
-	/** slug => {label, product, product_label, phrases}. */
+	/** slug => {label, product, product_label, phrases, flags, choices}. */
 	public static function vocabulary() {
 		$raw = (array) apply_filters( 'zrp_default_vocabulary', function_exists( 'zrp_builtin_vocabulary' ) ? zrp_builtin_vocabulary() : array() );
 		$v   = array();
@@ -96,18 +151,21 @@ class ZRP_Vocab {
 					$phr[] = $ph;
 				}
 			}
-			$flags   = array_values( array_intersect( array_map( 'strval', (array) ( $row[4] ?? array() ) ), self::FLAGS ) );
-			$choices = array_values( array_filter( array_map( array( __CLASS__, 'slug' ), (array) ( $row[5] ?? array() ) ) ) );
-			$v[ $slug ] = array( 'label' => (string) ( $row[0] ?? $slug ), 'product' => self::slug( $row[1] ?? '' ), 'product_label' => (string) ( $row[2] ?? '' ), 'phrases' => array_values( array_unique( $phr ) ), 'flags' => $flags, 'choices' => array_slice( $choices, 0, 4 ) );
+			$v[ $slug ] = array( 'label' => (string) ( $row[0] ?? $slug ), 'product' => self::slug( $row[1] ?? '' ), 'product_label' => (string) ( $row[2] ?? '' ), 'phrases' => array_values( array_unique( $phr ) ), 'flags' => self::marks( $row[4] ?? array() ), 'choices' => self::choices( $row[5] ?? array() ) );
 		}
 		$extra = self::parse_extra( function_exists( 'zrp_get_settings' ) ? ( zrp_get_settings()['vocab_extra'] ?? '' ) : '' );
+		$core  = function_exists( 'zrp_core_vocabulary' ) ? zrp_core_vocabulary() : array();
 		foreach ( $extra as $slug => $e ) {
 			if ( isset( $v[ $slug ] ) ) {
 				$v[ $slug ]['phrases'] = array_values( array_unique( array_merge( $v[ $slug ]['phrases'], $e['phrases'] ) ) );
 				if ( '' !== $e['label'] ) { $v[ $slug ]['label'] = $e['label']; }
 				if ( '' !== $e['product'] ) { $v[ $slug ]['product'] = $e['product']; $v[ $slug ]['product_label'] = $e['product_label']; }
+				if ( ! isset( $core[ $slug ] ) ) {   // what a Core tag does (a gated street may have a code) stays
+					$v[ $slug ]['flags']   = $e['flags'] ? $e['flags'] : $v[ $slug ]['flags'];
+					$v[ $slug ]['choices'] = $e['choices'] ? $e['choices'] : $v[ $slug ]['choices'];
+				}
 			} elseif ( $e['phrases'] ) {
-				$v[ $slug ] = array( 'label' => '' !== $e['label'] ? $e['label'] : $slug, 'product' => $e['product'], 'product_label' => $e['product_label'], 'phrases' => $e['phrases'], 'flags' => array(), 'choices' => array() );
+				$v[ $slug ] = array( 'label' => '' !== $e['label'] ? $e['label'] : $slug, 'product' => $e['product'], 'product_label' => $e['product_label'], 'phrases' => $e['phrases'], 'flags' => $e['flags'], 'choices' => $e['choices'] );
 			}
 		}
 		return $v;
@@ -136,7 +194,7 @@ class ZRP_Vocab {
 			foreach ( $m[0] as $i => $hit ) {
 				$word = $m[1][ $i ][0];
 				if ( in_array( $word, array( 'has', 'have', 'had' ), true ) ) {
-					// "doesn't have a pool": a "have" right after a negator belongs to it, not a new clause
+					// "doesn't have a porch": a "have" right after a negator belongs to it, not a new clause
 					$prev = trim( substr( $before, 0, $hit[1] ) );
 					if ( preg_match( '/(?:^| )' . self::NEGATORS . '$/', $prev ) ) {
 						continue;
@@ -177,7 +235,7 @@ class ZRP_Vocab {
 		}
 		usort( $kept, function ( $a, $b ) { return $a['at'] - $b['at']; } );
 		// a negator counts only inside the hit's own clause, and never across an earlier tag
-		// ("No HOA, pools ...", "nothing but pools", "without exception has solar panels")
+		// ("No gate, porches ...", "nothing but porches", "without exception has a flower box")
 		$tags = array();
 		$neg  = array();
 		$prev_end = 0;
@@ -224,7 +282,7 @@ class ZRP_Vocab {
 	/**
 	 * "Scratch that" / "delete that" is read in context: how much it takes back depends on what was said. Live dictation
 	 * has no model at hand while the car moves, so the rule is the narrow one: a correction
-	 * INSIDE a sentence ("the whole street has pools, no wait, just this side") takes back only the words before it in
+	 * INSIDE a sentence ("the whole street has porches, no wait, just this side") takes back only the words before it in
 	 * that sentence; a correction said on its own takes back the last note (the page's "scratch that" command). Either
 	 * way the words are kept as 'retracted' for an Undo. A recorded drive is read by the transcription service's model
 	 * with the whole drive in view, and it decides how much goes.

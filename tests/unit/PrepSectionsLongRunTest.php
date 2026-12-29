@@ -97,7 +97,7 @@ class PrepSectionsLongRunTest extends TestCase {
 		$this->assertCount( 1, $deliv );
 		$this->assertTrue( $deliv[0]['not_cut'] );
 		$this->assertCount( 1, $plan['runs'] );
-		$this->assertNotEmpty( array_filter( $plan['warnings'], function ( $w ) { return 0 === strpos( $w, 'FIELD MEASUREMENT NEEDED' ); } ) );
+		$this->assertNotEmpty( array_filter( $plan['warnings'], function ( $w ) { return 0 === strpos( $w, 'Measure before cutting' ); } ) );
 		// The ordinary pieces still pack on a sheet.
 		$sheets = array_values( array_filter( $plan['pages'], function ( $p ) { return empty( $p['compressed'] ); } ) );
 		$this->assertSame( 2, array_sum( array_column( $sheets, 'piece_count' ) ) );

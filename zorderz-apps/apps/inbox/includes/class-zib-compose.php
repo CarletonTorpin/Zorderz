@@ -23,6 +23,15 @@
  * INV-SEND, scoped: the chat may send ONE kind of email - a held document email that a person pressed Confirm on.
  * chat_press() checks the request really is the chat's Confirm press; any other caller of the chat filter is
  * refused and logged. Mail is still never sent by a marker, a cron or a one-click.
+ *
+ * ANOTHER APP'S OWN SEND, scoped the same way (the zib_app_send filter, f_app_send()): ONE new email to ONE address from
+ * the person's own mailbox, only inside that app's own Send press (APP_PRESS, app_press()) and only for the person
+ * signed in. The rules are ZIB_Gatekeeper::owner_send_app()'s, beside the other sends. An app asks first whether it may
+ * offer Send with zib_compose_plan and no documents, or with app_send_state(), which also has the words; and
+ * app_send_words() says each refusal the same way in every app.
+ *
+ * ANOTHER APP'S DRAFT (the zib_app_draft filter, f_app_draft()): one new email with one file on it, left in the person's own
+ * Drafts folder and never sent from here. The same press rule, with a list of its own (APP_DRAFT_PRESS).
  */
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
@@ -34,8 +43,20 @@ class ZIB_Compose {
 	/** A handoff to the Email app lives this long (seconds). */
 	const HANDOFF_TTL = 900;
 	const HANDOFF_PREFIX = 'zib_ho_';
-	/** The admin-ajax action of the chat's Confirm press: the only place the chat may send from. */
-	const CHAT_CONFIRM_ACTION = 'wp_ajax_zana_confirm_pending_action';
+	/**
+	 * Each app that may send one email from the person's mailbox, and the ONE request that is its Send press. A constant
+	 * on purpose: no filter opens a person's mailbox to another app. 'desk' alone may bring a layout of its own.
+	 */
+	const APP_PRESS = array(
+		'leads'     => 'wp_ajax_zl_send_lead_email',
+		'estimates' => 'wp_ajax_zest_reach_send',
+		'desk'      => 'wp_ajax_zest_desk_email',
+	);
+
+	/** The same for a draft: each app that may leave one in the person's Drafts folder, and the one request that does. */
+	const APP_DRAFT_PRESS = array(
+		'jobs' => 'wp_ajax_zjob_order_paper',
+	);
 
 	public static function boot(): void {
 		// With the Email feature dark, the chat is not offered sending at all: no filters, no prompt section.
@@ -43,6 +64,8 @@ class ZIB_Compose {
 		add_filter( 'zib_compose_send', array( __CLASS__, 'f_send' ), 10, 3 );       // ( null, int $uid, array $req ) → result
 		add_filter( 'zib_compose_plan', array( __CLASS__, 'f_plan' ), 10, 3 );       // ( null, int $uid, array $req ) → plan
 		add_filter( 'zib_compose_handoff', array( __CLASS__, 'f_handoff' ), 10, 3 ); // ( null, int $uid, array $req ) → {token}
+		add_filter( 'zib_app_send', array( __CLASS__, 'f_app_send' ), 10, 3 );       // ( null, int $uid, array $req{app, to, subject, body} ) → {ok, reason?}
+		add_filter( 'zib_app_draft', array( __CLASS__, 'f_app_draft' ), 10, 3 );     // ( null, int $uid, array $req{app, to, subject, body, file{name, mime, bytes}} ) → {ok, link?, reason?}
 	}
 
 	/** Is the Knowledge Vault answering? */
@@ -257,16 +280,29 @@ class ZIB_Compose {
 	}
 
 	/**
-	 * True only inside the chat's Confirm press (CHAT_CONFIRM_ACTION) - the one place the chat may send from. A cron,
-	 * a REST call, a marker or any other caller of the chat filter is not a person's press.
+	 * True only while the chat runs a held document email because its person pressed Confirm (ZANA_Actions::confirm(), which has
+	 * taken the held row, once, for the person signed in) - the one place the chat may send from. A cron, a marker or any
+	 * other caller of the chat filter is not a person's press.
 	 */
 	public static function chat_press(): bool {
-		// Not during shutdown: after wp_send_json() → wp_die() inside the press, WordPress never pops that hook, so
-		// a shutdown callback of the same request would otherwise pass.
-		return function_exists( 'doing_action' ) && doing_action( self::CHAT_CONFIRM_ACTION ) && ! doing_action( 'shutdown' );
+		return class_exists( 'ZANA_Actions' ) && ZANA_Actions::pressing( ZIB_Chat_Document::VERB );
 	}
 
-	// ── the filters the chat calls ──────────────────────────────────────────────
+	/** True only inside the named app's own Send press (APP_PRESS). Any other name never is. */
+	public static function app_press( string $app ): bool {
+		// Not during shutdown: after wp_send_json() → wp_die() inside the press, WordPress never pops that hook, so
+		// a shutdown callback of the same request would otherwise pass.
+		return isset( self::APP_PRESS[ $app ] ) && function_exists( 'doing_action' )
+			&& doing_action( self::APP_PRESS[ $app ] ) && ! doing_action( 'shutdown' );
+	}
+
+	/** The same for the press that leaves a draft (APP_DRAFT_PRESS). */
+	public static function draft_press( string $app ): bool {
+		return isset( self::APP_DRAFT_PRESS[ $app ] ) && function_exists( 'doing_action' )
+			&& doing_action( self::APP_DRAFT_PRESS[ $app ] ) && ! doing_action( 'shutdown' );
+	}
+
+	// ── the filters the chat and other apps call ──────────────────────────────────────────────
 
 	/** The chat's Confirm: always via 'chat' (whatever the request says), so chat_press() is always checked. */
 	public static function f_send( $prev, $uid, $req ) {
@@ -275,13 +311,90 @@ class ZIB_Compose {
 	}
 
 	/**
+	 * Another app's Send press: ( null, int $uid, array $req{app, to, subject, body[, html]} ) → {ok:true} or
+	 * {ok:false, reason}. Whatever the request says is checked in ZIB_Gatekeeper::owner_send_app().
+	 */
+	public static function f_app_send( $prev, $uid, $req ) {
+		if ( null !== $prev ) { return $prev; }
+		return ZIB_Gatekeeper::owner_send_app( (int) $uid, is_array( $req ) ? $req : array() );
+	}
+
+	/**
+	 * Another app's press that leaves a draft: ( null, int $uid, array $req{app, to, subject, body, file{name, mime, bytes}} ) →
+	 * {ok:true, link} or {ok:false, reason}. Nothing is sent. Whatever the request says is checked in
+	 * ZIB_Gatekeeper::owner_draft_app().
+	 */
+	public static function f_app_draft( $prev, $uid, $req ) {
+		if ( null !== $prev ) { return $prev; }
+		return ZIB_Gatekeeper::owner_draft_app( (int) $uid, is_array( $req ) ? $req : array() );
+	}
+
+	/** One plain sentence for a reason zib_app_draft gives. */
+	public static function app_draft_words( string $reason ): string {
+		switch ( $reason ) {
+			case 'off':
+				return __( 'Working with your mailbox from the app is switched off on this site. Use Open in Mail, and add the file to it.', 'zorderz' );
+			case 'not-connected':
+				return __( 'Connect your email in the Email app to have the draft made for you. Open in Mail works now; add the file to it.', 'zorderz' );
+			case 'reconnect':
+			case 'auth':
+				return __( 'Your email needs connecting again in the Email app. Open in Mail works now; add the file to it.', 'zorderz' );
+			case 'busy':
+				return __( 'Your mailbox is busy. Try again in a minute.', 'zorderz' );
+			case 'no-file':
+				return __( 'The draft is in your Drafts folder, but the file could not be put on it. Add it there before you send it.', 'zorderz' );
+		}
+		return __( 'The draft could not be made. Use Open in Mail, and add the file to it.', 'zorderz' );
+	}
+
+	/**
+	 * May this person Send from another app's screen now, and if not why, in words: {ready, reason, why, label}. reason:
+	 * '' | 'off' | 'not-connected' | 'not-here' (the Email feature is off, or the person may not use it).
+	 */
+	public static function app_send_state( int $uid ): array {
+		$why = class_exists( 'ZIB_Settings' ) && ZIB_Settings::feature_enabled() ? ZIB_Gatekeeper::why_not_send( $uid ) : 'denied';
+		$why = 'denied' === $why ? 'not-here' : $why;
+		return array( 'ready' => '' === $why, 'reason' => $why, 'why' => '' === $why ? '' : self::app_send_words( $why ), 'label' => __( 'Send', 'zorderz' ) );
+	}
+
+	/** One plain sentence for a reason zib_app_send or zib_compose_plan gives another app, the same in every app. */
+	public static function app_send_words( string $reason ): string {
+		switch ( $reason ) {
+			case 'off':
+				return __( 'Sending from the app is switched off on this site. Use Open in Mail.', 'zorderz' );
+			case 'not-here':
+				return __( 'Sending from here is not available on this site. Use Open in Mail.', 'zorderz' );
+			case 'not-connected':
+				return __( 'Connect your email in the Email app to send from here. Open in Mail works now.', 'zorderz' );
+			case 'reconnect':
+			case 'auth':
+				return __( 'Your email needs connecting again in the Email app. Open in Mail works now.', 'zorderz' );
+			case 'busy':
+				return __( 'Your mailbox is busy. Try again in a minute.', 'zorderz' );
+			case 'no-recipients':
+				return __( 'This email address cannot be sent to.', 'zorderz' );
+			case 'empty':
+				return __( 'Write a subject and a message first.', 'zorderz' );
+			case 'too-long':
+				return __( 'The subject is at most 200 characters and the message at most 10,000.', 'zorderz' );
+			case 'denied':
+				return __( 'Sending from your mailbox was refused for your account. Use Open in Mail.', 'zorderz' );
+			case 'unsure':
+				return __( 'It may have gone. Check your Sent folder before sending again.', 'zorderz' );
+		}
+		return __( 'The email could not be sent. Try again, or use Open in Mail.', 'zorderz' );
+	}
+
+	/**
 	 * What would go out, for the chat's preview: {ok, docs:[plan entries], mailbox:bool} or {ok:false, reason}.
-	 * Titles are in it: the CALLER keeps a Private one out of anything an AI model reads.
+	 * Titles are in it: the CALLER keeps a Private one out of anything an AI model reads. With no documents asked for it
+	 * says only whether this person may send from here (reason 'off' or 'not-connected' when not).
 	 */
 	public static function f_plan( $prev, $uid, $req ) {
 		if ( null !== $prev ) { return $prev; }
 		$uid = (int) $uid;
-		if ( ! ZIB_Gatekeeper::can_send( $uid ) ) { return array( 'ok' => false, 'reason' => 'not-connected' ); }
+		$why = ZIB_Gatekeeper::why_not_send( $uid );
+		if ( '' !== $why ) { return array( 'ok' => false, 'reason' => 'off' === $why ? 'off' : 'not-connected' ); }
 		$plan = self::plan( $uid, self::normalize_docs( is_array( $req ) ? ( $req['docs'] ?? array() ) : array() ) );
 		if ( is_wp_error( $plan ) ) { return array( 'ok' => false, 'reason' => $plan->get_error_code() ); }
 		return array( 'ok' => true, 'docs' => $plan );

@@ -150,13 +150,13 @@ final class ThemeHomeTilesTest extends TestCase {
 			array( 'label' => 'Bad key', 'counts' => array( 'Bad-Key' ) ),                     // not a count key
 			array( 'label' => 'Three', 'counts' => array( 'a', 'b', 'c' ) ),                   // more than two counts
 			'not an entry',
-			array( 'label' => '<b>Doors</b>', 'counts' => array( 'door_new', 'door_fixed' ), 'words' => array( 'New', 'Fixed' ) ),
+			array( 'label' => '<b>Lamps</b>', 'counts' => array( 'lamp_table', 'lamp_floor' ), 'words' => array( 'Table', 'Floor' ) ),
 			array( 'label' => 'One', 'counts' => array( 'one' ) ),
 			array( 'label' => 'Two', 'counts' => array( 'two' ) ),
 			array( 'label' => 'Four', 'counts' => array( 'four' ) ),                           // a fourth: dropped
 		) );
-		$this->assertSame( array( 'Doors', 'One', 'Two' ), array_column( $clean, 'label' ) );
-		$this->assertSame( 'new/fixed', $clean[0]['detail'], 'two counts: their words' );
+		$this->assertSame( array( 'Lamps', 'One', 'Two' ), array_column( $clean, 'label' ) );
+		$this->assertSame( 'table/floor', $clean[0]['detail'], 'two counts: their words' );
 		$this->assertSame( array( 'one' ), $clean[1]['words'], 'no words: the key' );
 	}
 
@@ -209,18 +209,18 @@ final class ThemeHomeTilesTest extends TestCase {
 		$this->assertSame( '', ZDZ_Orchestrator::quick_hint_pattern(), 'Core lists no words' );
 
 		$GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] = function () {
-			return array( 'Panel', 'panels', 'roof  tile', 'tile', 'x', '(a|b)+', '.*', 'end$', array( 'nested' ), 7, 'Panel', 'café' );
+			return array( 'Mirror', 'mirrors', 'wall  clock', 'clock', 'x', '(a|b)+', '.*', 'end$', array( 'nested' ), 7, 'Mirror', 'café' );
 		};
 		$p = ZDZ_Orchestrator::quick_hint_pattern();
 		unset( $GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] );
-		$this->assertSame( '(?:^|[\\s"\'(,.;:!?])(roof tile|panels|panel|tile|café)(?=$|[\\s"\'),.;:!?])', $p, 'plain words, lower case, once each, longest first' );
+		$this->assertSame( '(?:^|[\\s"\'(,.;:!?])(wall clock|mirrors|mirror|clock|café)(?=$|[\\s"\'),.;:!?])', $p, 'plain words, lower case, once each, longest first' );
 
 		$re = '/' . $p . '/iu';
-		$this->assertSame( 1, preg_match( $re, 'how many panels did we sell?' ) );
-		$this->assertSame( 1, preg_match( $re, 'roof tile count this month' ) );
+		$this->assertSame( 1, preg_match( $re, 'how many mirrors did we sell?' ) );
+		$this->assertSame( 1, preg_match( $re, 'wall clock count this month' ) );
 		$this->assertSame( 1, preg_match( $re, 'who sold the café order' ), 'a word ending in a non-ASCII letter still matches' );
-		$this->assertSame( 0, preg_match( $re, 'tiles on order' ), 'only the forms listed' );
-		$this->assertSame( 0, preg_match( $re, 'paneling' ), 'whole words only' );
+		$this->assertSame( 0, preg_match( $re, 'clocks on order' ), 'only the forms listed' );
+		$this->assertSame( 0, preg_match( $re, 'mirroring' ), 'whole words only' );
 
 		$GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] = function () {
 			return array_map( function ( $i ) { return 'word' . $i; }, range( 1, 80 ) );
@@ -229,7 +229,7 @@ final class ThemeHomeTilesTest extends TestCase {
 		unset( $GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] );
 		$this->assertSame( ZDZ_Orchestrator::QUICK_WORDS_MAX, substr_count( $many, 'word' ), 'at most the cap' );
 
-		$GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] = function () { return 'panel'; };
+		$GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] = function () { return 'mirror'; };
 		$this->assertSame( '', ZDZ_Orchestrator::quick_hint_pattern(), 'not a list: none' );
 		unset( $GLOBALS['zdz_test_filters']['zdz_ask_quick_words'] );
 	}

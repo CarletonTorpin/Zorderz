@@ -5,7 +5,7 @@
  *
  * Identity always comes from the registry: user_id, tier and is_kiosk in $args are stamped over anything the
  * caller passed. "Admin" below means the registry's tier 'admin'. "Staff" means sales, the operator and the
- * shop (tier staff, which the registry passes as 'staff' or 'operator'). Techs (viewer) and the shared device
+ * shop (tier staff, which the registry passes as 'staff' or 'operator'). The field (viewer) and the shared device
  * are refused by the registry before these run; each callback refuses them again.
  *
  * Every answer carries `generation`: a number every territory, rule, zone or setting edit raises. A view (a
@@ -15,7 +15,7 @@
  *   territories.of_person   person: 'me' | id. Staff: their own {user_id, initials, name, color, zips[]};
  *                           another person only when "salespeople see each other" is on, then {initials,
  *                           first_name, color, zips[]}. Admin: anyone's.
- *   territories.for_zip     zip. Staff: themselves if they cover it; everyone {initials, first_name, color}
+ *   territories.for_zip     zip: a postal code, or a place where areas are places (ZTER_Area). Staff: themselves if they cover it; everyone {initials, first_name, color}
  *                           only when "see each other" is on. Admin: people[] also {user_id, name}; overlap;
  *                           rules[] that can decide that ZIP {no, id, sentence, live}; tie_break. Both: the
  *                           zones the asker may see that the ZIP is in.
@@ -28,13 +28,13 @@
  *   territories.zones       kind: service | area. Staff: the zones marked visible to staff; admin: every zone,
  *                           with `visible`. Never a no-go zone.
  *   territories.installer_for  zip, reference, lines, seller_user_id, key, pairs. Staff and admin: who does a
- *                           won job, from the install rules: {user_id, initials, name, why, others[],
+ *                           won job, from the won-job rules: {user_id, initials, name, why, others[],
  *                           decision_id, mode}; with pairs, people[ {part, user_id, items[], labels[], why,
- *                           others[]} ] for a job split between two installers.
+ *                           others[]} ] for a job split between two people.
  *   territories.preview_route  stubs[] (at most 200). Admin only: who the LIVE stub rules would give each
  *                           existing stub. A dry run: nothing recorded, no turn stored.
  *   territories.uncovered   the referral cases (a stub or won job whose ZIP is outside every service area of
- *                           its work). Admin: every case; a salesperson: their own; a tech: nothing. No
+ *                           its work). Admin: every case; a salesperson: their own; anyone below staff: nothing. No
  *                           customer's name, phone or email: Territories never has them.
  *
  * Never, to anyone: rules' internals through of_person/map, Team Roles' notes or `why`, workload, customers,
@@ -90,15 +90,15 @@ class ZTER_Verbs {
 				'summary' => 'Who the live rules would give each of these existing stubs (at most 200), with the rule and why. A dry run for the admin tier: nothing is recorded and no turn is taken.',
 			),
 		);
-		// Who does a WON job (the installer stage). The Jobs app asks for its installer suggestion; the job's
+		// Who does a WON job (the install stage). The Jobs app asks for its suggestion; the job's
 		// salesperson confirms it there (Yes, or Another). It records its decision and takes a shadow turn, as
 		// route_for does: this app's own bookkeeping, so a read like the others. Staff and the admin tier; never
-		// a tech, never the shared device.
+		// the field, never the shared device.
 		$caps['territories.installer_for'] = array(
 			'callable'   => array( __CLASS__, 'installer_for' ),
 			'descriptor' => $base + array(
 				'verb'    => 'territories.installer_for',
-				'summary' => 'Who should do a won job (install or repair): one suggestion from the install rules when a rule is live, with one line of why and the others who could, for a person to confirm. In shadow it suggests no one and records what the rules would pick.',
+				'summary' => 'Who should do a won job (new work or a repair): one suggestion from the won-job rules when a rule is live, with one line of why and the others who could, for a person to confirm. In shadow it suggests no one and records what the rules would pick.',
 			),
 		);
 		return $caps;
@@ -106,7 +106,7 @@ class ZTER_Verbs {
 
 	/* ── shared ───────────────────────────────────────────────────────────────────────────────────────── */
 
-	/** [ uid, is_admin ] or an error answer when the asker may not have any answer (kiosk, signed out, a tech). */
+	/** [ uid, is_admin ] or an error answer when the asker may not have any answer (kiosk, signed out, below staff). */
 	private static function asker( array $args, $verb ) {
 		$uid   = (int) ( $args['user_id'] ?? 0 );
 		$tier  = (string) ( $args['tier'] ?? '' );
@@ -170,7 +170,7 @@ class ZTER_Verbs {
 		list( $uid, $admin ) = $a;
 		$zip = ZTER_DB::clean_zip( $args['zip'] ?? '' );
 		if ( '' === $zip ) {
-			return self::fail( $v, __( 'A five-digit ZIP code is required.', 'zorderz' ) );
+			return self::fail( $v, ZTER_Area::words( __( 'A five-digit ZIP code is required.', 'zorderz' ) ) );
 		}
 		$ids = ZTER_DB::people_for_zip( $zip );
 		if ( null === $ids ) {
@@ -200,7 +200,7 @@ class ZTER_Verbs {
 			$rules = ZTER_Rules::get();
 			$abs   = ZTER_Kinds::abilities();
 			foreach ( $rules['rows'] as $i => $r ) {
-				if ( 'territory' === $r['who'] || in_array( $zip, $r['zips'], true ) || ! empty( $r['fallback'] ) ) {
+				if ( 'territory' === $r['who'] || ZTER_Area::in_list( $zip, $r['zips'] ) || ! empty( $r['fallback'] ) ) {
 					$out['rules'][] = array( 'no' => $i + 1, 'id' => $r['id'], 'sentence' => ZTER_Rules::sentence( $r, $abs ), 'live' => ! empty( $r['live'] ) );
 				}
 			}
@@ -263,7 +263,7 @@ class ZTER_Verbs {
 	/* ── territories.route_for ────────────────────────────────────────────────────────────────────────── */
 
 	/**
-	 * $args: zip (5 digits, may be empty), reference (its first five digits are the ZIP when zip is empty), lines
+	 * $args: zip (may be empty), city (the town, read where areas are places), reference (the code it begins with is the ZIP when zip is empty), lines
 	 * (at most 60; {name, desc} or an estimate's {description, sub_description, notes}), default_initials (what the
 	 * asking app would write without Territories), test (a test stub; kept out of the weekly comparison), key
 	 * (optional: the asking app's own name for this stub, e.g. a hash it makes of the customer and the reference;
@@ -314,7 +314,7 @@ class ZTER_Verbs {
 		}
 		try {
 			list( $answer, $rec ) = ZTER_Rules::route( array(
-				'zip' => $args['zip'] ?? '', 'reference' => $args['reference'] ?? '', 'lines' => array_slice( $lines, 0, self::MAX_LINES ),
+				'zip' => $args['zip'] ?? '', 'city' => $args['city'] ?? '', 'reference' => $args['reference'] ?? '', 'lines' => array_slice( $lines, 0, self::MAX_LINES ),
 				'default_initials' => $args['default_initials'] ?? '', 'test' => ! empty( $args['test'] ), 'label' => '',
 				'key' => is_scalar( $args['key'] ?? null ) ? (string) $args['key'] : '',
 				'asker_id' => $uid, 'stage' => 'stub',
@@ -399,7 +399,7 @@ class ZTER_Verbs {
 		}
 		return array(
 			'id' => (int) $c['id'], 'stage' => $c['stage'], 'mode' => 2 === (int) $c['refer'] ? 'live' : 'shadow', 'test' => (bool) $c['is_test'],
-			'zip' => $zip, 'place' => substr( sanitize_text_field( $place ), 0, 60 ), 'items' => $items, 'created' => (string) $c['created_at'],
+			'zip' => $zip, 'place' => mb_substr( sanitize_text_field( $place ), 0, 60 ), 'items' => $items, 'created' => (string) $c['created_at'],
 			'reference' => (string) $c['reference'], 'estimate_number' => (string) $c['estimate_number'], 'project' => $project,
 			'salesperson' => array( 'user_id' => $sp, 'initials' => $sp > 0 ? zter_initials( $sp ) : '' ),
 			'saved' => ! empty( $c['saved'] ),   // false: a stub the estimate app has not named yet (perhaps never saved)
@@ -458,7 +458,7 @@ class ZTER_Verbs {
 		}
 		list( $uid, $admin ) = $a;
 		if ( ! $admin || ! zter_is_admin( $uid ) ) {
-			return array( 'success' => false, 'denied' => true, 'reason' => 'not_allowed', 'error' => __( 'Only the admin tier can preview re-assigning stubs.', 'zorderz' ), 'verb' => $v );
+			return array( 'success' => false, 'denied' => true, 'reason' => 'not_allowed', 'error' => __( 'Only an administrator can preview re-assigning stubs.', 'zorderz' ), 'verb' => $v );
 		}
 		$stubs = $args['stubs'] ?? array();
 		if ( ! is_array( $stubs ) ) {
@@ -483,11 +483,11 @@ class ZTER_Verbs {
 	 * "the salesperson first"), key (the asker's own name for the job, e.g. a Project id: the same job asked again gets
 	 * the same decision and takes no second turn), test.
 	 * → { success, verb, generation, mode, user_id, initials, name, why, others[ {user_id, initials, name} ], decision_id }
-	 * A suggestion only from a LIVE install rule (mode 'live'); in shadow user_id is 0 and nothing is suggested.
+	 * A suggestion only from a LIVE won-job rule (mode 'live'); in shadow user_id is 0 and nothing is suggested.
 	 * `others` are the people the deciding live rule also found able, for "Another"; `why` is one plain sentence.
 	 *
-	 * `pairs: true` - a live rule that hands the rest of the work on ("<item> -> one person, and a second installer
-	 * for the rest") answers two installers in `people`, each with the items they cover, why, and their own others.
+	 * `pairs: true` - a live rule that hands the rest of the work on ("<item> -> one person, and a second person
+	 * for the rest") answers two people in `people`, each with the items they cover, why, and their own others.
 	 * The top-level fields stay the first person's. Without `pairs` such a job gets no suggestion (the asker shows
 	 * one installer). Confirm each with do_action( 'zjob_installer_confirmed', decision, user, job, part ).
 	 */
@@ -507,7 +507,7 @@ class ZTER_Verbs {
 		}
 		try {
 			list( $answer, $rec ) = ZTER_Rules::route( array(
-				'stage' => 'install', 'zip' => $args['zip'] ?? '', 'reference' => $args['reference'] ?? '', 'lines' => array_slice( $lines, 0, self::MAX_LINES ),
+				'stage' => 'install', 'zip' => $args['zip'] ?? '', 'city' => $args['city'] ?? '', 'reference' => $args['reference'] ?? '', 'lines' => array_slice( $lines, 0, self::MAX_LINES ),
 				'seller_user_id' => $args['seller_user_id'] ?? ( $args['seller'] ?? 0 ), 'test' => ! empty( $args['test'] ), 'label' => '',
 				'key' => is_scalar( $args['key'] ?? null ) ? (string) $args['key'] : '', 'asker_id' => $uid,
 				'pairs' => ! empty( $args['pairs'] ),
@@ -530,18 +530,18 @@ class ZTER_Verbs {
 		if ( 'live' === $answer['mode'] && $answer['user_id'] > 0 ) {
 			$rules = ZTER_Rules::get( 'install' );
 			$no    = ZTER_Rules::number_of( $rules, (string) $rec['live_rule_id'] );
-			$why   = $no > 0 ? 'Territories, install rule ' . $no . ': ' . ZTER_Rules::sentence( $rules['rows'][ $no - 1 ], null, 'install' ) : '';
+			$why   = $no > 0 ? 'Territories, won-job rule ' . $no . ': ' . ZTER_Rules::sentence( $rules['rows'][ $no - 1 ], null, 'install' ) : '';
 		}
 		$out = array(
 			'success' => true, 'verb' => $v, 'generation' => ZTER_DB::generation(), 'mode' => $answer['mode'],
 			'user_id' => (int) $answer['user_id'], 'initials' => 'live' === $answer['mode'] ? (string) $answer['initials'] : '',
 			'name' => (string) $answer['name'], 'why' => $why, 'others' => $others, 'decision_id' => (int) $answer['decision_id'],
 		);
-		// two installers. Only for an asker that said `pairs` (route() answers no one otherwise) and a live answer.
+		// two people. Only for an asker that said `pairs` (route() answers no one otherwise) and a live answer.
 		$ppl = array_values( (array) ( $rec['live_people'] ?? array() ) );
 		if ( ! empty( $args['pairs'] ) && 'live' === $answer['mode'] && (int) ( $ppl[0] ?? 0 ) > 0 ) {
 			$parts = self::install_parts( $rec, $lines, $others );
-			// two installers; or the deciding rule hands the rest on and nobody below can take it: the rest is shown as
+			// two people; or the deciding rule hands the rest on and nobody below can take it: the rest is shown as
 			// its own part with no one suggested (the Jobs app lists its usual people there), never folded into the
 			// first person's. "Nobody for the rest" only when the rules really found nobody (rest_open), never because
 			// a rule below picked the first person again
@@ -556,7 +556,7 @@ class ZTER_Verbs {
 
 	/**
 	 * the two parts of a won job handed on: part 0 the deciding rule's items and its person, part 1 the rest of
-	 * the named work and the second installer (picked by the rules below it). Items are Team Roles item keys, with labels.
+	 * the named work and the second person (picked by the rules below it). Items are Team Roles item keys, with labels.
 	 */
 	private static function install_parts( array $rec, array $lines, array $others0 ) {
 		$rules = ZTER_Rules::get( 'install' );
@@ -591,8 +591,8 @@ class ZTER_Verbs {
 			$out[] = array(
 				'part' => $n, 'user_id' => ( $uid > 0 && $u ) ? $uid : 0, 'initials' => $uid > 0 ? zter_initials( $uid ) : '', 'name' => ( $uid > 0 && $u ) ? (string) $u->display_name : '',
 				'items' => $its, 'labels' => array_map( function ( $k ) use ( $abs ) { return ZTER_Kinds::label( $k, $abs ); }, $its ),
-				'why' => $no > 0 && $uid > 0 ? 'Territories, install rule ' . $no . ': ' . ZTER_Rules::sentence( $rules['rows'][ $no - 1 ], null, 'install' )
-					: ( $uid > 0 ? '' : 'Territories: no won-jobs rule below names someone who can install this here.' ),
+				'why' => $no > 0 && $uid > 0 ? 'Territories, won-job rule ' . $no . ': ' . ZTER_Rules::sentence( $rules['rows'][ $no - 1 ], null, 'install' )
+					: ( $uid > 0 ? '' : 'Territories: no won-job rule below names someone who can do this here.' ),
 				'others' => $oth,
 			);
 		}

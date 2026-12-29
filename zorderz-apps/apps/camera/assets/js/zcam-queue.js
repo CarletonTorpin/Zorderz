@@ -1,5 +1,5 @@
 /**
- * Zorderz Camera — Durable Upload Queue (zcam-queue.js)
+ * Zorderz Camera: the durable upload queue.
  *
  * IndexedDB-backed queue that is the SOURCE OF TRUTH for photo uploads.
  * The original camera file (Blob/File) is persisted the instant the shutter
@@ -14,65 +14,43 @@
  *   {
  *     id:          autoincrement (key),
  *     capture_uid: string,          // idempotency key (dedupes server-side on retry)
- *     buf:         ArrayBuffer,     // ORIGINAL bytes — EXIF preserved, iOS-safe (see 1.2.7)
- *     file:        Blob/File|null,  // LEGACY (≤1.2.6) Blob storage; used only as a fallback
+ *     buf:         ArrayBuffer,     // the ORIGINAL bytes (EXIF kept)
  *     filename:    string,
  *     type:        string,          // mime (used to rebuild the Blob from `buf`)
- *     size:        number,          // v1.2.9: ORIGINAL byte length at capture — lets an
- *                                   // uploader detect an empty/truncated IndexedDB
- *                                   // read-back (iOS) and refuse to POST bad bytes
+ *     size:        number,          // the byte length at capture: an uploader refuses a
+ *                                   // read-back that is empty or short
  *     captured_at: string|null,     // "YYYY-MM-DD HH:MM:SS" (client EXIF, HEIC-safe)
  *     gps_lat:     number|null,
  *     gps_lng:     number|null,
  *     meta:        object,          // e.g. { geo_source: 'exif' | 'device_fallback' }
  *     note:        string,          // optional photo purpose → server description
  *     ajaxurl:     string,          // persisted so the SW (no window.zcamWidget) can POST
- *     nonce:       string,          // LEGACY ZCAM_NONCE; kept as server-side fallback
- *     rest_nonce:  string,          // v1.2.8: theme wp_rest nonce (zdzData.nonce) captured
- *                                   // at shutter — sent as X-WP-Nonce (the fix for the
- *                                   // "nonce check FAILED" rejections; SW uses it too)
+ *     nonce:       string,          // the widget's own nonce (form field); the server takes either
+ *     rest_nonce:  string,          // the theme's wp_rest nonce (zdzData.nonce) at the shutter,
+ *                                   // sent as X-WP-Nonce by the page and the service worker
  *     status:      'pending' | 'uploading' | 'failed' | 'done',
  *     tries:       number,
  *     created_at:  number,         // epoch ms — when the capture was queued
  *     updated_at:  number,         // epoch ms — last status change (drives stuck-upload recovery)
- *     lease_owner: 'fg' | 'sw' | null,  // which drain currently owns this record
- *     lease_until: number          // epoch ms — lease expiry (0/absent = unleased)
+ *     lease_owner: 'fg' | 'sw' | 'refused' | null,  // which drain currently owns this record
+ *     lease_until: number,         // epoch ms — lease expiry (0/absent = unleased)
+ *     refused:     true|absent,    // the photo check refused it: held under a lease no drain owns, so neither the
+ *     refused_msg: string|absent   // page nor the service worker sends it again; only Discard removes it
  *   }
  *
- * @since 1.1.0
- * @updated 1.2.0 — record now carries an optional `note` (photo purpose).
- * @updated 1.2.2 — record carries `updated_at`; the foreground drain reclaims
- *                  items stranded in 'uploading' (stuck-spinner self-heal).
- * @updated 1.2.6 — record carries `lease_owner`/`lease_until`. claim()/release()
- *                  give the page and the Service Worker a single-uploader lease
- *                  so one capture is never POSTed twice concurrently.
- * @updated 1.2.7 — THE REAL UPLOAD-STALL FIX. We now persist the ORIGINAL bytes
- *                  as an **ArrayBuffer** (`buf`), not a Blob. iOS Safari's
- *                  IndexedDB does NOT reliably store Blob/File values — a stored
- *                  Blob can come back zero-length/unreadable, so streaming it
- *                  through the upload never completes and the request never even
- *                  reaches the server (no server log; spinner stuck forever).
- *                  An ArrayBuffer is plain structured-clonable data that iOS
- *                  stores reliably, and `bufToBlob()` rebuilds a byte-identical
- *                  Blob at upload time — so ALL EXIF/GPS in the original file is
- *                  preserved exactly (no re-encode). Legacy ≤1.2.6 records that
- *                  still hold a `file` Blob are migrated to `buf` lazily on read.
- *                  DB_VER unchanged (no new index; `buf` is a plain property),
- *                  so the SW still opens the DB with no upgrade path.
- * @updated 1.2.8 — record carries `rest_nonce`: the theme's fresh wp_rest nonce
- *                  (window.zdzData.nonce) captured at shutter. The uploaders send
- *                  it as the X-WP-Nonce header — the fix for every upload being
- *                  rejected with "nonce check FAILED" (the legacy baked-in
- *                  ZCAM_NONCE could belong to a stale session). Plain property;
- *                  DB_VER unchanged, no migration.
- * @updated 1.2.9 — record carries `size` (original byte length at capture).
- *                  iOS Safari can return an EMPTY ArrayBuffer when a large,
- *                  freshly-written record is read straight back (the server saw
- *                  "bytes=0" for every new capture while day-old records
- *                  uploaded at full size). `size` lets uploaders verify a
- *                  read-back before POSTing; widget.js also keeps the captured
- *                  bytes in memory for the session as the preferred source.
- *                  Plain property; DB_VER unchanged, no migration.
+ * `meta` also carries, when they apply: gps_accuracy, geo_reason, time_source, job_id, for ({ app, kind, ref }: what
+ * another app opened the camera for) and see_shown ('on' | 'watch' | 'none': what the photo reader's line said at the
+ * shutter). Both uploaders forward them by name.
+ *
+ * Why the bytes are an ArrayBuffer, and why `size` is kept: iOS Safari's IndexedDB does not store Blob or File values
+ * reliably (one can come back empty or unreadable, and an upload streamed from it never completes), and it can return an
+ * EMPTY ArrayBuffer when a large record is read straight back after it was written. So the original bytes are stored as
+ * a plain ArrayBuffer, bufToBlob() makes a byte-identical Blob from it (nothing is re-encoded: EXIF and GPS stay), and
+ * an uploader checks the read-back against `size` before it sends anything. widget.js also keeps the captured bytes in
+ * memory for the session.
+ *
+ * DB_VER goes up only when a store or an index changes, not for a new property of a record: the service worker opens the
+ * same database and has no upgrade step.
  */
 (function (global) {
   'use strict';
@@ -108,13 +86,7 @@
     return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   }
 
-  /* ── Bytes ↔ Blob (the iOS-safe storage core) ──────────────────────────────
-   * We persist the ORIGINAL file's bytes as an ArrayBuffer because iOS Safari's
-   * IndexedDB cannot reliably round-trip Blob/File values (a stored Blob can come
-   * back zero-length / unreadable). An ArrayBuffer is plain structured-clonable
-   * data that every browser stores reliably. Reconstructing `new Blob([buf],
-   * {type})` is byte-identical to the original, so EXIF/GPS is preserved exactly
-   * — no canvas, no re-encode. */
+  /* ── Bytes ↔ Blob (why: see the top of this file) ─────────────────────────── */
 
   // Read a File/Blob to an ArrayBuffer. Prefers the modern Blob.arrayBuffer();
   // falls back to FileReader for older Safari. Never re-encodes the bytes.
@@ -133,26 +105,17 @@
     });
   }
 
-  // Rebuild the upload Blob for a record. Prefers the ArrayBuffer (`buf`, the
-  // 1.2.7 path); falls back to a legacy stored `file` Blob (≤1.2.6 records). The
-  // returned Blob carries the original mime so the server stores the right type.
-  // Returns null if neither is usable.
+  // The upload Blob for a record, with its original mime so the server stores the
+  // right type. Null when the record has no usable bytes.
   function bufToBlob(rec) {
-    if (!rec) return null;
-    if (rec.buf) {
-      try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); }
-      catch (e) { /* fall through to legacy */ }
-    }
-    if (rec.file) return rec.file; // legacy Blob/File (may be unreliable on iOS)
-    return null;
+    if (!rec || !rec.buf) return null;
+    try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); }
+    catch (e) { return null; }
   }
 
   /**
    * Persist a capture. Resolves with the stored record (including its id)
    * once it is durably written — at that point the capture is SAFE.
-   *
-   * The original bytes are stored as an ArrayBuffer (`buf`) — see the bytes↔Blob
-   * note above for why this, not a Blob, is what makes iOS uploads reliable.
    *
    * @param {Blob|File} file   Original device file (do NOT re-encode).
    * @param {Object}    prov   { captured_at, gps_lat, gps_lng } — any may be null.
@@ -179,15 +142,11 @@
             gps_lng: (prov.gps_lng != null) ? prov.gps_lng : null,
             meta: meta,
             note: auth.note || '',         // photo purpose; travels with the record
-            // when the capture was launched from a job, the idempotency
-            // key doubles as the link back to it. Anything NOT named explicitly
-            // in this record shape is DISCARDED on write -- that is why
-            // gps_accuracy rides inside `meta` (stored wholesale) rather than
-            // as a sibling of gps_lat/gps_lng.
-            source_ref: auth.source_ref || '',
+            // Only the names written here are kept; anything else (gps_accuracy,
+            // the job) rides inside `meta`, which is stored whole.
             ajaxurl: auth.ajaxurl || '',
-            nonce: auth.nonce || '',           // legacy fallback
-            rest_nonce: auth.rest_nonce || '', // fresh wp_rest → X-WP-Nonce
+            nonce: auth.nonce || '',
+            rest_nonce: auth.rest_nonce || '',
             status: 'pending',
             tries: 0,
             created_at: Date.now(),
@@ -251,10 +210,10 @@
 
   /* ── Upload lease (single-uploader coordination) ───────────────────────────
    * The page (foreground drain) and the Service Worker (Background-Sync drain)
-   * both read and drain THIS SAME store. Without coordination they could each
-   * pick up the same record and POST the ORIGINAL file twice, CONCURRENTLY — two
-   * media_handle_upload() calls then contend over thumbnail generation for one
-   * big HEIC and stall, which is the "stuck at Uploading… / Upload failed" bug.
+   * both read and drain THIS SAME store. Without coordination each could pick up
+   * the same record and POST the original file twice at once: two
+   * media_handle_upload() calls then make thumbnails of one big HEIC at the same
+   * time, and both stall.
    *
    * `claim()` is a cooperative lease: a drain may upload a record ONLY if it
    * wins the claim. The claim is atomic w.r.t. other claims because the
@@ -262,8 +221,8 @@
    * serializes overlapping readwrite tx on the same store). A lease has an
    * owner tag and an expiry, so a drain that dies mid-upload (tab closed, SW
    * killed) cannot wedge the record forever — the lease simply expires and the
-   * next drain reclaims it. capture_uid idempotency still makes any overlap that
-   * predates this build harmless on the server.
+   * next drain reclaims it. If both do send one, the server keeps one photo per
+   * capture_uid.
    *
    * @param {number} id     record id
    * @param {string} owner  'fg' (page) | 'sw' (service worker) — for diagnostics
@@ -328,51 +287,42 @@
     return !!(rec && rec.lease_until && rec.lease_until > Date.now() && rec.lease_owner !== owner);
   }
 
-  function pendingCount() {
-    return all().then(function (items) {
-      return items.filter(function (r) { return r.status !== 'done'; }).length;
-    });
-  }
-
   global.ZCamQueue = {
     add: add, all: all, get: get, update: update, remove: remove,
     claim: claim, release: release, isLeasedByOther: isLeasedByOther,
     bufToBlob: bufToBlob, readToBuffer: readToBuffer,
-    pendingCount: pendingCount,
     DB_NAME: DB_NAME, DB_VER: DB_VER, STORE: STORE, SYNC_TAG: SYNC_TAG
   };
 })(window);
 
 
 /**
- * Zorderz Camera — Durable VIDEO Chunk Queue (zcam-queue.js)
+ * Zorderz Camera: the durable queue for video.
  *
- * A SEPARATE IndexedDB database ('zdz-camera-video') from the photo queue above,
- * on purpose: the photo store, its DB_VER and the Service-Worker drain that
- * reads it are battle-tested and MUST NOT be disturbed. Video is additive.
+ * A database of its own ('zdz-camera-video'): the service worker opens the photo
+ * database at a fixed version and must never meet a different one.
  *
- * The model mirrors the photo queue's hard-won lessons (ORIGINAL bytes stored as
- * an ArrayBuffer — iOS Safari can't round-trip a Blob; size recorded for the
- * empty-read-back guard; single-uploader lease; idempotency) but is shaped for
- * streaming: one CLIP (a single MediaRecorder session, ≤2 min) is an ordered set
- * of CHUNKS emitted by ondataavailable. Chunks upload WHILE recording, so by
- * Stop nearly everything is already on the server.
+ * It follows the photo queue's rules (original bytes in an ArrayBuffer, the size
+ * recorded for the read-back check, one uploader at a time by lease, one saved
+ * clip per capture_uid) and is shaped for streaming: one CLIP (a single
+ * MediaRecorder session, 2 minutes at most) is an ordered set of CHUNKS emitted
+ * by ondataavailable. Chunks upload while recording, so at Stop nearly
+ * everything is on the server.
  *
  * Two stores:
  *   clips:  keyPath 'capture_uid'  — one row per clip; the manifest + status.
  *           { capture_uid, reel_id, seq, mime, width, height, duration_ms,
  *             captured_at, gps_lat, gps_lng, geo_source, gps_accuracy, job_id,
- *             note, speaker_hint, status:'recording'|'complete'|'finalizing'|'done',
+ *             note, status:'recording'|'complete'|'finalizing'|'done',
  *             total_chunks(null until complete), ajaxurl, rest_nonce, nonce,
  *             created_at, updated_at }
  *   chunks: keyPath 'id' autoinc — the bytes. Index 'uid' groups a clip's chunks.
- *           { id, capture_uid, idx, buf(ArrayBuffer), size, type, final(bool),
+ *           { id, capture_uid, idx, buf(ArrayBuffer), size, type,
  *             status:'pending'|'uploading'|'done', tries, lease_owner, lease_until,
  *             created_at, updated_at }
  *
- * A clip is "done" (row + chunks deleted) only after the server ACKs finalize.
- * That is what makes video capture lossless across reload / crash / offline —
- * the same contract as photos.
+ * A clip is "done" (row and chunks deleted) only after the server has answered
+ * finalize, so a reload, a crash or no signal loses nothing, as with photos.
  */
 (function (global) {
   'use strict';
@@ -381,7 +331,6 @@
   var VDB_VER  = 1;
   var CLIPS    = 'clips';
   var CHUNKS   = 'chunks';
-  var VSYNC    = 'zdz-video-sync';
 
   function vOpen() {
     return new Promise(function (resolve, reject) {
@@ -420,9 +369,7 @@
     });
   }
   function chunkToBlob(rec) {
-    if (!rec) return null;
-    if (rec.buf) { try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); } catch (e) {} }
-    if (rec.blob) return rec.blob;
+    if (rec && rec.buf) { try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); } catch (e) {} }
     return null;
   }
 
@@ -447,7 +394,6 @@
           gps_accuracy: (manifest.gps_accuracy != null) ? manifest.gps_accuracy : null,
           job_id: manifest.job_id || 0,
           note: manifest.note || '',
-          speaker_hint: manifest.speaker_hint || '',
           status: 'recording',
           total_chunks: null,
           ajaxurl: manifest.ajaxurl || '',
@@ -469,7 +415,7 @@
    * Persist one recorder chunk. Resolves once durably written (the chunk is SAFE
    * from that instant). Stores the ORIGINAL bytes as an ArrayBuffer (iOS-safe).
    */
-  function addChunk(capture_uid, idx, blob, isFinal) {
+  function addChunk(capture_uid, idx, blob) {
     return toBuffer(blob).then(function (buf) {
       return vOpen().then(function (db) {
         return new Promise(function (resolve, reject) {
@@ -479,7 +425,6 @@
             buf: buf,
             size: (buf && buf.byteLength) || 0,
             type: (blob && blob.type) || 'video/mp4',
-            final: !!isFinal,
             status: 'pending',
             tries: 0,
             lease_owner: null,
@@ -491,16 +436,6 @@
           r.onsuccess = function () { rec.id = r.result; resolve(rec); };
           r.onerror   = function () { reject(r.error); };
         });
-      });
-    });
-  }
-
-  function getClip(capture_uid) {
-    return vOpen().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var r = vStore(db, CLIPS, 'readonly').get(capture_uid);
-        r.onsuccess = function () { resolve(r.result || null); };
-        r.onerror   = function () { reject(r.error); };
       });
     });
   }
@@ -612,17 +547,7 @@
     });
   }
 
-  function removeChunk(id) {
-    return vOpen().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var r = vStore(db, CHUNKS, 'readwrite').delete(id);
-        r.onsuccess = function () { resolve(true); };
-        r.onerror   = function () { reject(r.error); };
-      });
-    });
-  }
-
-  /** Delete a clip's manifest AND all its chunks (call after finalize is ACKed). */
+  /** Delete a clip's manifest and all its chunks, once the server has answered finalize. */
   function removeClip(capture_uid) {
     return chunksFor(capture_uid).then(function (arr) {
       return vOpen().then(function (db) {
@@ -638,19 +563,12 @@
     });
   }
 
-  function pendingBytes(capture_uid) {
-    return chunksFor(capture_uid).then(function (arr) {
-      return arr.reduce(function (n, c) { return n + (c.status !== 'done' ? (c.size || 0) : 0); }, 0);
-    });
-  }
-
   global.ZCamVideoQueue = {
     startClip: startClip, addChunk: addChunk,
-    getClip: getClip, updateClip: updateClip, allClips: allClips, incompleteClips: incompleteClips,
+    updateClip: updateClip, incompleteClips: incompleteClips,
     chunksFor: chunksFor, nextChunk: nextChunk,
     claimChunk: claimChunk, releaseChunk: releaseChunk,
-    removeChunk: removeChunk, removeClip: removeClip,
-    chunkToBlob: chunkToBlob, pendingBytes: pendingBytes, uid: vuid,
-    DB_NAME: VDB_NAME, DB_VER: VDB_VER, CLIPS: CLIPS, CHUNKS: CHUNKS, SYNC_TAG: VSYNC
+    removeClip: removeClip,
+    chunkToBlob: chunkToBlob, uid: vuid
   };
 })(window);

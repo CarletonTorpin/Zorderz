@@ -1,11 +1,12 @@
 """The region pack: where the business works, as data.
 
-Charts can place customers on a street map and describe each ZIP (its fire history, its distance
-to the coast, its sales tax area, the safety organisations that cover it). Every one of those
-facts comes from public layers that differ from one county to the next, so none of them is in the
-code: a REGION PACK names them. What a region's layers mean is the region's to say too: the
-names of its hazard classes, what its vector surveillance looks for, its fire season. The hub reads one region pack, from the folder `region_dir` in the
-hub's configuration (default: hub/regions/example, a small fictional region for trying the hub).
+Charts can place customers on a street map and describe each ZIP (its sales tax area, how far the coast is,
+the zones, communities, and districts in it). Every one of those facts comes from public
+layers that differ from one region to the next, so none of them is in the code: a REGION PACK names
+them. What a region's layers mean is the region's to say too: what its zones are called, what its dated
+outlines show, what is counted there by place and time, its seasons. The hub reads one region pack, from
+the folder `region_dir` in the hub's configuration (default: hub/regions/example, a small fictional
+region for trying the hub).
 
 A region pack is a folder with `region.json`:
 
@@ -13,18 +14,35 @@ A region pack is a folder with `region.json`:
       "id": "example", "name": "Example region", "state": "XX", "timezone": "America/Chicago",
       "box": [lat0, lat1, lon0, lon1],        the region with a margin; grids and downloads stay inside it
       "cell": 0.001,                           grid cell size in degrees
-      "county_name": "EXAMPLE",                the name some layers filter by (as the layer writes it)
       "census": {"zips": ["00011", ...]},      the ZIPs whose census facts are read (optional)
-      "labels": {"safety_site": "Safety site", ...},   also, for the layers that have them:
-                                               hazard_vh / hazard_h / hazard (the hazard layer's top class, its
-                                               second, either) and vector (what the vector feed finds)
-      "fire_season": [6, 11],                  first and last month (optional; none = no fire season)
-      "vector": {"species": [...], "quarter0": [2010, 1]},   the vector feed's watched species and first quarter
+      "labels": {"community": "...", ...},     what the region's layers are called on the screen (each optional; without
+                                               one the hub says a neutral word):
+                                                 community, district         one of the listed communities / districts
+                                                 hazard_top, hazard_second, hazard   the zone layer's first group of classes,
+                                                                            its second, either ("In a quiet zone")
+                                                 event, events              what one dated outline is, and several of them
+                                                                            ("road closure", "road closures")
+                                                 sightings, sighting_area   what is counted; the place it is counted in
+      "words": {"community": [...], ...},      what people here call things, read in questions: community, district,
+                                               hazard, hazard_top, past_event, coast, sightings, and a prospecting
+                                               ingredient by its own name (each optional; community and district have no
+                                               words without this)
+      "seasons": {"fair season": [9, 10]},     seasons people name: the first and the last month (optional)
+      "weather": {"hot_day": 90, "bands": {"tmax": [20, 30, ...], "tavg": [...], "tmin": [...]}},
+                                               how hot a hot day is and where the day-by-day bands lie, in F (optional;
+                                               90, and a band every ten degrees)
+      "coast_bands": [1, 5, 10, 25],           where the bands of miles from the coast end (optional; these)
+      "coast_side_miles": 2,                   within how many miles of the coast is "coastal", and the rest "inland"
+                                               (optional; without it there is no such split)
+      "coast_names": ["inland ridge"],         the region's place names that hold the word coast, coastal or inland
+                                               and are no side of the coastline (optional; the identity pack's towns
+                                               and regions are known by themselves)
       "layers": {
         "addresses":  {"kind": "arcgis" | "file", "url" | "path": ..., "fields": {canonical: the layer's own name}},
         "points":     the address points the canvassing app asks about, kept in the layer's own words
-        "parcels", "fires", "recent_fires", "tax", "vector_zones", "vector_notices", "coast",
-        "hazard", "safety_sites", "safety_councils", "zip_areas", "known_places"
+        "parcels", "tax", "coast", "zip_areas", "known_places",
+        "hazard", "past_events", "recent_events", "sightings", "communities", "districts"    (below)
+        "roads", "land_use", "schools", "worship", "shopping", "sidewalks", "elevation"      the streets (below)
       }
     }
 
@@ -35,11 +53,63 @@ offered, and nothing is guessed. Two kinds of layer:
     file    a file in the region folder (GeoJSON, or ArcGIS JSON), answered here by a small query engine
             with the same replies, so every reader in the hub works the same on either kind.
 
-Each layer maps the hub's canonical field names (below) onto the layer's own, so a county's layer
-is used as it is published. A few published sources need no mapping and are named by kind: the
-Census coastline ("tiger_coastline"), the national wildfire perimeters ("wfigs"), and a vector
-surveillance feed that publishes zone outlines and a quarterly timeline per species
-("vectorsurv"). A region with no coast layer has no distance-to-the-coast facts or splits.
+Each layer maps the hub's canonical field names (below) onto the layer's own, so a public layer
+is used as it is published; one the layer does not have is mapped to "" and not asked for. `where` is a condition of the layer's own that always holds (in its own field
+names). The Census coastline needs no mapping and is named by its kind ("census_coastline"). A region
+with no coast layer has no distance-to-the-coast facts or splits.
+
+What a region watches and lists (each optional):
+
+    "hazard": {"fields": {"CLASS": ...}, "classes": {"top": [...], "second": [...]}, "label": "..."}
+        zones with a class: noise near an airport, high water, a heritage area. The class values the region names are read,
+        in two groups at most; a layer whose classes are not named is not.
+    "past_events": {"fields": {"YEAR": ..., "START": ...}}
+        outlines with a year: what happened where (a street closed for works, a storm, high water). NAME and SIZE are asked
+        for too; a layer without them says so ("NAME": "", "SIZE": "").
+    "recent_events": {"fields": {"START": ..., "ID": ...}, "where": "..."}
+        a second source of the same, for the years the first does not have yet. START, its date, is needed; NAME and SIZE
+        as above.
+    "sightings": {"kind": "arcgis" | "file" | "json", "fields": {...}, ...}
+        something counted by place and time (rare birds, reports of potholes): what each ZIP had in the last eight quarters. A feature is a
+        point or an outline, and its fields are DATE (the day), KIND, COUNT (none = 1; 0 = looked for and not found) and
+        AREA (the name of the place). Where a feature holds a whole history instead, SERIES names it: one number for each
+        quarter from `since` ([year, quarter]) on, as a list or as {kind: list}.
+          kinds    the ones that count (none = every kind)
+          items    where the list of features stands in the answer of a "json" address ("features"); this and every field
+                   may be a path into the answer ("details.place")
+          only     {field: value}: keep the features that say so
+          prefer   {field: text}: where two outlines overlap, the features that hold this text win
+          outline  "encoded": each text in a feature's geometry is one ring, as an encoded polyline; "encoded:line": only the
+                   texts under a key of that name
+    "communities": {"fields": {"NAME": ..., "TOWN": ...}}
+        named places, each a point: villages, estates, neighborhood associations. YEAR and SIZE as above.
+        `files.community_outlines` says which homes belong to each (areas.py); without it, those within 300 m of the point.
+    "districts": {"fields": {"NAME": ..., "WEBSITE": ...}}
+        areas with a name: park districts, water districts, wards. SIZE as above.
+
+The streets (gates.py: customers on private streets and gate codes; walkfacts.py: what a street is like to walk):
+
+    "roads": {"kind": ..., "url" | "path": ...,
+              "fields":  {"CLASS": ..., "SEGMENT": ..., and, where the layer has them, "FROM_LEVEL", "LEFT_JURIS",
+                          "RIGHT_JURIS", "TO_LEVEL"},
+              "classes": {"private": [...],       the class values of a private road (none = no private streets)
+                          "walkable": [...],      the ones a person might walk (none = every road of the layer)
+                          "residential": [...]},  the ones with homes, for a hub without the address points yet
+              "ground_level": 1}                  what FROM_LEVEL and TO_LEVEL say of a road on the ground
+        road centrelines. SEGMENT is a positive whole number, the same id the `points` layer's SEGMENT and the
+        canvassing app's own road layer carry.
+    "land_use": {"fields": {"CLASS": ...}, "classes": {"school_high": [...], "school_middle": [...],
+                 "school_elementary": [...], "school_other": [...], "worship": [...], "shopping": [...]}}
+        parcels by what stands on them; and, for a region that publishes them apart, "schools" (with the school
+        classes, or none: every feature is a school of no stated level), "worship" and "shopping" (every feature).
+    "sidewalks": {"fields": {"STATUS": ...}, "active": [...],       the statuses of a sidewalk that is there (none = all)
+                  "complete_for": "all" | {"jurisdictions": [...], "classes": [...]}}
+        lines along the streets. `complete_for` says where the record is complete: only there does "no line" mean
+        "no sidewalk"; anywhere else a street without one is simply not known.
+    "elevation": {"kind": "usgs_3dep"}            the United States' national elevation service, or
+                 {"kind": "arcgis_image", "url": ".../ImageServer"}, or {"kind": "file", "path": "elevation.json"}
+        optional: "low", "high" (metres: anything outside is not an answer), "check_points" [[lon, lat], ...] (public
+        ground it always answers for), "steepest_street" (a share, 0.30: steeper is a bridge or a wall, not a street).
 """
 import json
 import math
@@ -50,34 +120,62 @@ from pathlib import Path
 
 from . import names
 
-# The hub's canonical fields, per layer. A region's layer maps each to its own field name.
+# The hub's canonical fields, per layer, by letter. A region's layer maps each to its own field name.
 CANON = {
-    "addresses": ("OBJECTID", "NUM", "FRAC", "PREDIR", "NAME", "POSTDIR", "SUFFIX", "UNIT", "ZIP", "PARCEL", "COMMUNITY"),
-    "points": ("OBJECTID", "NUM", "FRAC", "PREDIR", "NAME", "POSTDIR", "SUFFIX", "UNIT", "JURIS", "ZIP", "SEGMENT",
-               "PARCEL", "COMMUNITY", "KIND"),
-    "parcels": ("OBJECTID", "PARCEL", "ACRES", "CLASS", "JURIS"),
-    "fires": ("OBJECTID", "YEAR", "NAME", "ACRES", "ALARM", "CAUSE", "AGENCY"),
-    "tax": ("OBJECTID", "NAME", "JURIS", "RATE", "START", "CODE", "AS_OF", "STATE_RATE", "COUNTY_RATE", "CITY_RATE"),
-    "vector_notices": ("OBJECTID", "PROJECT", "STATUS", "TREATMENT", "METHOD", "REASON", "DATE", "COMMUNITY", "ENTERED"),
+    "addresses": ("OBJECTID", "COMMUNITY", "FRAC", "NAME", "NUM", "PARCEL", "POSTDIR", "PREDIR", "SUFFIX", "UNIT", "ZIP"),
+    "points": ("OBJECTID", "COMMUNITY", "FRAC", "JURIS", "KIND", "NAME", "NUM", "PARCEL", "POSTDIR", "PREDIR", "SEGMENT",
+               "SUFFIX", "UNIT", "ZIP"),
+    "parcels": ("OBJECTID", "ACRES", "CLASS", "JURIS", "PARCEL"),
+    "past_events": ("OBJECTID", "NAME", "SIZE", "START", "YEAR"),
+    "recent_events": ("ID", "NAME", "SIZE", "START"),
+    "tax": ("OBJECTID", "AS_OF", "CITY_RATE", "CODE", "COUNTY_RATE", "JURIS", "NAME", "RATE", "START", "STATE_RATE"),
+    "sightings": ("OBJECTID", "AREA", "COUNT", "DATE", "KIND", "SERIES"),
     "hazard": ("OBJECTID", "CLASS"),
-    "safety_sites": ("OBJECTID", "NAME", "STATUS", "CITY", "RESIDENTS", "YEAR"),
-    "safety_councils": ("OBJECTID", "NAME", "ACRES", "WEBSITE", "PLAN", "DISTRICT", "ENTITY", "ACTIVE", "UPDATED"),
+    "communities": ("OBJECTID", "NAME", "SIZE", "TOWN", "YEAR"),
+    "districts": ("OBJECTID", "NAME", "SIZE", "WEBSITE"),
+    "roads": ("OBJECTID", "CLASS", "FROM_LEVEL", "LEFT_JURIS", "RIGHT_JURIS", "SEGMENT", "TO_LEVEL"),
+    "land_use": ("OBJECTID", "CLASS"),
+    "schools": ("OBJECTID", "CLASS"),
+    "worship": ("OBJECTID", "CLASS"),
+    "shopping": ("OBJECTID", "CLASS"),
+    "sidewalks": ("OBJECTID", "STATUS"),
 }
 
-# Labels with a meaning every region shares. What a hazard class or a vector feed is called is the region's
-# (labels.hazard_vh / hazard_h / hazard / vector in region.json); without one, the ZIP facts use neutral words.
+# Every layer the hub reads.
+LAYERS = frozenset(CANON) | {"coast", "zip_areas", "known_places", "elevation"}
+
+# What a layer's things are called when the region pack has no label for them.
 DEFAULT_LABELS = {
-    "safety_site": "Safety site",
-    "safety_council": "Safety council",
+    "community": "Community",
+    "district": "District",
+    "event": "event",
+    "events": "events",
     "tax_area": "Sales tax area",
     "coast_band": "Distance to the coast",
     "coast": "Coastal or inland",
     "region": "Region",
+    "sightings": "Sightings",
+    "sighting_area": "Sightings",
 }
+
+COAST_BANDS = (1.0, 5.0, 10.0, 25.0)            # miles from the coast: where one band ends and the next begins
 
 
 class RegionError(Exception):
     pass
+
+
+def _list(v):
+    return v if isinstance(v, (list, tuple)) else []
+
+
+def _above_zero(v):
+    """A number above zero, or None."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if 0 < v < 1e6 else None
 
 
 class Layer:
@@ -87,7 +185,7 @@ class Layer:
         self.region, self.name = region, name
         self.spec = dict(spec or {})
         self.kind = str(self.spec.get("kind") or "arcgis").lower()
-        self.fields = {str(k).upper(): str(v) for k, v in (self.spec.get("fields") or {}).items()}
+        self.fields = {str(k).upper(): "" if v is None else str(v) for k, v in (self.spec.get("fields") or {}).items()}
         self.where = str(self.spec.get("where") or "")
         self.label = str(self.spec.get("label") or "")
         self.source = str(self.spec.get("source") or "")
@@ -110,28 +208,32 @@ class Layer:
         c = str(canon).upper()
         return self.fields.get(c, c)
 
+    def lacks(self, canon):
+        """The region says this layer has no such field ("SIZE": ""): it is not asked for."""
+        return self.fields.get(str(canon).upper()) == ""
+
     def out_fields(self, canons=None):
         cs = canons or CANON.get(self.name, ())
-        return ",".join(self.f(c) for c in cs)
+        return ",".join(self.f(c) for c in cs if not self.lacks(c))
 
     def sql(self, text):
         """A where clause written with canonical field names, in the layer's own names."""
         out = str(text)
-        for c in sorted(self.fields, key=len, reverse=True):
+        for c in sorted((k for k, v in self.fields.items() if v), key=len, reverse=True):
             out = re.sub(r"\b%s\b" % re.escape(c), self.fields[c], out)
         return out
 
     def attrs(self, feature):
         """A feature's attributes under the hub's canonical names (others kept as they are)."""
         a = dict((feature or {}).get("attributes") or (feature or {}).get("properties") or {})
-        back = {v.casefold(): k for k, v in self.fields.items()}
+        back = {v.casefold(): k for k, v in self.fields.items() if v}
         out = {}
         for k, v in a.items():
             out[back.get(str(k).casefold(), str(k).upper() if str(k).upper() in CANON.get(self.name, ()) else k)] = v
         return out
 
     def with_filter(self, where):
-        """A where clause and the layer's own standing filter (the region's county, say)."""
+        """A where clause and the layer's own standing filter (the region's part of a wider layer, say)."""
         w = self.sql(where) if where else "1=1"
         return f"({self.where}) AND ({w})" if self.where else w
 
@@ -147,13 +249,14 @@ class Region:
         b = self.data.get("box") or [0.0, 0.0, 0.0, 0.0]
         self.box = tuple(float(x) for x in b[:4])
         self.cell = float(self.data.get("cell") or 0.001)
-        self.county_name = str(self.data.get("county_name") or "")
         lat = (self.box[0] + self.box[1]) / 2.0
         self.cos_lat = math.cos(math.radians(lat))
         self.labels = dict(DEFAULT_LABELS, **(self.data.get("labels") or {}))
         self.layers = {k: Layer(self, k, v) for k, v in (self.data.get("layers") or {}).items() if isinstance(v, dict)}
         self.census = dict(self.data.get("census") or {})
-        self.coast_side_miles = float(self.data.get("coast_side_miles") or 3.0)
+        self.coast_side_miles = _above_zero(self.data.get("coast_side_miles"))
+        self.coast_bands = sorted({x for x in map(_above_zero, _list(self.data.get("coast_bands"))) if x}) or list(COAST_BANDS)
+        self.coast_names = [str(x) for x in self.data.get("coast_names") or [] if str(x).strip()]
 
     @property
     def configured(self):
@@ -179,6 +282,11 @@ class Region:
             return lay.path()
         p = self.folder / str(self.data.get("files", {}).get(name) or "")
         return p if p.is_file() else None
+
+    def problems(self):
+        """What the hub can't use of region.json, one line each for a person to read."""
+        unknown = sorted(set(self.layers) - LAYERS)
+        return [f"region.json: the hub knows no layer named {', '.join(unknown)}; not read"] if unknown else []
 
     def inside(self, lat, lon):
         return self.box[0] <= lat <= self.box[1] and self.box[2] <= lon <= self.box[3]

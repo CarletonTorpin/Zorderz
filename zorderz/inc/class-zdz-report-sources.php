@@ -9,9 +9,12 @@
  *              (which outbox event_type(s), which row entities it may group by, its
  *              visibility ceiling, whether it is a money source). Registered via the
  *              `zdz_report_sources` filter — mirroring zdz_register_apps.
- *              CORE SHIPS EMPTY: no estimate.* / invoice.* / sale stage vocabulary is named
- *              here (that is Identity → flows/mappings). Adding a stage is one array entry;
- *              the validator, the reader and the visibility gate are untouched.
+ *              None is registered here: an app or the business names the
+ *              stages it plots. Adding one is one array entry.
+ *
+ *              A source may instead be a MARK: something an app dates in a table of its own (an estimate
+ *              written, a photo taken). It then carries `marks` (how its app counts it) in place of event types; the
+ *              Dot Plot app reads it (ZDP_Marks says what `marks` holds) and read() here refuses it.
  *
  *   validate() THE SECURITY BOUNDARY. Delegates structural allow-listing to ZDZ_Report_Spec,
  *              then enforces the money entitlement (an unentitled viewer is refused BEFORE any
@@ -19,9 +22,8 @@
  *
  *   read()     Reads wp_zdz_flow_outbox (the Zdz_Flow writer's event outbox) by
  *              event_type / visibility / window. NEVER a network or provider API call — the
- *              mirror is provider-truth via the Connections importer that emits Flow transitions;
- *              "if the sync is behind, the plot is out of date; it never becomes slow, and it
- *              cannot take a request down." Visibility is enforced twice: in the SQL WHERE and
+ *              events come from the copies the apps keep. If a sync is behind, the plot is out
+ *              of date; it is never slow, and it cannot take a request down. Visibility is enforced twice: in the SQL WHERE and
  *              again per-row in PHP, so a customer-audience reader can never select an internal
  *              event even if the query is later mutated.
  *
@@ -41,7 +43,7 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 
 	class ZDZ_Report_Sources {
 
-		/** Filter apps/Identity use to declare plottable event sources. Core default: []. */
+		/** The filter on which event sources are declared. */
 		const SOURCES_FILTER = 'zdz_report_sources';
 
 		/** The money-visibility permission (fail-closed, reused from the KPI redaction floor). */
@@ -165,6 +167,7 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 				'entity_paths'     => $entity_paths,
 				'attribution_path' => isset( $d['attribution_path'] ) ? (string) $d['attribution_path'] : '',
 				'callback'         => is_callable( $d['callback'] ?? null ) ? $d['callback'] : null,
+				'marks'            => is_array( $d['marks'] ?? null ) && $d['marks'] ? $d['marks'] : null,
 			);
 		}
 
@@ -186,6 +189,10 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 			$source = self::source( $key );
 			if ( ! $source ) {
 				return self::error( 'zdz_report_unknown_source', 'Unknown or unregistered report source.', array( 'status' => 400 ) );
+			}
+			if ( null !== $source['marks'] ) {
+				// Counted in its app's own table: there is no event to look for here, and none found would read as "nothing happened".
+				return self::error( 'zdz_report_app_counts_it', 'This source is counted by its app, not from events.', array( 'status' => 400 ) );
 			}
 
 			$clean = ZDZ_Report_Spec::validate( $spec, $source );
@@ -212,8 +219,7 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 
 			$clean['__viewer'] = $viewer;
 
-			// Carry the tz-aware epoch window (this layer knows the tenant timezone; the pure
-			// validator does not).
+			// Carry the tz-aware epoch window (this layer knows the site's time zone; the pure validator does not).
 			list( $from_ts, $to_ts )   = self::window_epoch( $clean['window']['from'], $clean['window']['to'] );
 			$clean['window_from_ts']   = $from_ts;
 			$clean['window_to_ts']     = $to_ts;
@@ -323,7 +329,7 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 		/**
 		 * Turn raw outbox rows into a grid, enforcing visibility a SECOND time in PHP (belt and
 		 * suspenders: a row the SQL should have excluded is dropped here and logged), placing each
-		 * dot on the correct tenant-local day, and resolving the row entity via attribution.
+		 * dot on the right day of the site's time zone, and resolving the row entity via attribution.
 		 */
 		private static function assemble_grid( array $rows, array $clean, ?array $source, int $viewer ): array {
 			$audience = self::audience_for_viewer( $viewer );
@@ -525,8 +531,7 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 						}
 					}
 				} elseif ( 'override_row' === $step ) {
-					// No override lookup ships in Core. A tenant/commission app supplies one
-					// via this filter; when it does, it wins over inference. When it does not, the
+					// The commission app, or the business, answers this filter with its overrides; when it does, it wins over inference. When it does not, the
 					// one-time warning disposition has already fired in assemble_grid().
 					$ov = function_exists( 'apply_filters' )
 						? apply_filters( 'zdz_report_attribution_override', null, $env, $source )
@@ -590,17 +595,17 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 			return is_numeric( $v ) ? (int) round( (float) $v ) : 0;
 		}
 
-		/** The tenant-local Y-m-d for a UTC epoch — fixes the "one column left" UTC date-shift. */
+		/** The site's own Y-m-d for a UTC epoch. */
 		private static function local_day( int $ts ): string {
 			try {
 				$dt = new DateTimeImmutable( '@' . $ts );
-				return $dt->setTimezone( self::tenant_tz() )->format( 'Y-m-d' );
+				return $dt->setTimezone( self::site_tz() )->format( 'Y-m-d' );
 			} catch ( \Throwable $e ) {
 				return gmdate( 'Y-m-d', $ts );
 			}
 		}
 
-		private static function tenant_tz(): DateTimeZone {
+		private static function site_tz(): DateTimeZone {
 			$name = '';
 			if ( class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'get' ) ) {
 				$name = (string) ZDZ_Business_Profile::get( 'locale.timezone' );
@@ -682,12 +687,12 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 		}
 
 		/* =====================================================================
-		 * Window → epoch (tenant tz), stamp, misc infra
+		 * Window → epoch, stamp
 		 * ===================================================================== */
 
-		/** Convert a validated {from,to} Y-m-d pair to a [start, end] epoch pair in tenant tz. */
+		/** Convert a validated {from,to} Y-m-d pair to a [start, end] epoch pair in the site's time zone. */
 		private static function window_epoch( string $from, string $to ): array {
-			$tz = self::tenant_tz();
+			$tz = self::site_tz();
 			try {
 				$lo = new DateTimeImmutable( $from . ' 00:00:00', $tz );
 				$hi = new DateTimeImmutable( $to . ' 23:59:59', $tz );
@@ -771,11 +776,5 @@ if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
 			}
 			return is_object( $err ) && isset( $err->message ) ? (string) $err->message : 'Report refused.';
 		}
-
-		public static function init(): void {
-			/* Stateless registry/reader — nothing to hook. Kept for the self-boot convention. */
-		}
 	}
-
-	ZDZ_Report_Sources::init();
 }

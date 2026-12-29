@@ -8,7 +8,7 @@
  * administrator prints.
  *
  * A Private document:
- *   - is never sent to any AI service (no title suggestion, no index, no page images, never another upload's
+ *   - is never sent to any Ai service (no title suggestion, no index, no page images, never another upload's
  *     "documents in this category" context, never chat);
  *   - keeps its file ENCRYPTED on disk (libsodium secretstream, XChaCha20-Poly1305, 64 KiB chunks) and no plain
  *     copy anywhere: WordPress's media copy and its thumbnails are removed, and no extracted text is stored;
@@ -52,12 +52,6 @@ class ZKV_Private {
 		return 1 === (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT is_private FROM {$wpdb->prefix}zkv_documents WHERE id = %d", (int) $doc
 		) );
-	}
-
-	/** SQL fragment: never a Private document (the AI-facing queries). */
-	public static function sql_not_private( $alias = 'd' ) {
-		$alias = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $alias );
-		return ' AND ' . ( '' !== $alias ? $alias : 'd' ) . '.is_private = 0';
 	}
 
 	/**
@@ -238,8 +232,7 @@ class ZKV_Private {
 
 	private static function b32_decode( $s ) {
 		$alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-		// Look-alikes first (a printed 0 read as O, 1 as I, 8 as B), then everything that is not the alphabet goes
-		//.
+		// Look-alikes first (a printed 0 read as O, 1 as I, 8 as B), then everything that is not in the alphabet goes.
 		$s = strtr( strtoupper( (string) $s ), array( '0' => 'O', '1' => 'I', '8' => 'B' ) );
 		$s = preg_replace( '/[^A-Z2-7]/', '', $s );
 		$bits = '';
@@ -390,12 +383,12 @@ class ZKV_Private {
 	// ──────────────────────────────────────────────────────────────
 
 	/**
-	 * Make a document Private. In this order, so that no AI run can start on it once this begins and no plain copy is
+	 * Make a document Private. In this order, so that no Ai run can start on it once this begins and no plain copy is
 	 * left when it ends:
 	 *   1. the flag first, in one UPDATE that refuses while an indexing run holds the document (an indexing run
 	 *      claims it the same way - ZKV_Indexer::process_document), and a note of the plain copies to remove;
 	 *   2. encrypt, and check the encrypted copy opens to exactly the original bytes;
-	 *   3. point the row at it; then remove the plain file, the media copy and its sizes, the chunks, the AI index,
+	 *   3. point the row at it; then remove the plain file, the media copy and its sizes, the chunks, the Ai index,
 	 *      transcript lines and the chat's caches. A request that dies after 1 leaves the note: the hourly sweep
 	 *      (sweep()) finishes the job or puts the flag back.
 	 * Returns true or an error message; on an error nothing has changed.
@@ -507,6 +500,7 @@ class ZKV_Private {
 		$wpdb->delete( $wpdb->prefix . 'zkv_chunks', array( 'document_id' => $id ), array( '%d' ) );
 		$wpdb->delete( $wpdb->prefix . 'zkv_index', array( 'document_id' => $id ), array( '%d' ) );
 		$wpdb->delete( $wpdb->prefix . 'zkv_transcript_lines', array( 'document_id' => $id ), array( '%d' ) );
+		if ( class_exists( 'ZKV_Indexer' ) ) { ZKV_Indexer::forget_parts( $id ); } // what the Ai read of a long one so far
 		$cat = '';
 		if ( ! empty( $doc['category_id'] ) ) {
 			$cat = (string) $wpdb->get_var( $wpdb->prepare( "SELECT label FROM {$wpdb->prefix}zkv_categories WHERE id = %d", (int) $doc['category_id'] ) );
@@ -538,7 +532,7 @@ class ZKV_Private {
 
 	/**
 	 * Back to an ordinary document: decrypt to a new plain file (every byte written and the count checked), point the
-	 * row at it, and only then remove the encrypted one; index it the normal way - which sends it to the AI service
+	 * row at it, and only then remove the encrypted one; index it the normal way - which sends it to the Ai service
 	 * (the screen asked first). Returns true or a message; on an error nothing has changed.
 	 */
 	public static function make_ordinary( $doc_id, $uid ) {
@@ -580,7 +574,7 @@ class ZKV_Private {
 
 	// One option row per entry.
 	const PEND_PREFIX = 'zkv_pend_';  // zkv_pend_<doc id> => {plain, att, at}: plain copies to remove after "make Private"
-	const TEMP_PREFIX = 'zkv_tmpf_';  // zkv_tmpf_<md5 of path> => {path, at}: the upload form's AI-step files
+	const TEMP_PREFIX = 'zkv_tmpf_';  // zkv_tmpf_<md5 of path> => {path, at}: the upload form's Ai-step files
 
 	private static function pending_add( $doc_id, $plain, $att ) {
 		update_option( self::PEND_PREFIX . (int) $doc_id, array( 'plain' => (string) $plain, 'att' => (int) $att, 'at' => time() ), 'no' );
@@ -590,7 +584,7 @@ class ZKV_Private {
 		delete_option( self::PEND_PREFIX . (int) $doc_id );
 	}
 
-	/** A file the upload form's AI step wrote (preanalyze); claimed by an upload, or swept after an hour. */
+	/** A file the upload form's Ai step wrote (preanalyze); claimed by an upload, or swept after an hour. */
 	public static function temp_add( $path ) {
 		update_option( self::TEMP_PREFIX . md5( (string) $path ), array( 'path' => (string) $path, 'at' => time() ), 'no' );
 	}
@@ -653,10 +647,11 @@ class ZKV_Private {
 			}
 			delete_option( $name );
 		}
-		// A row left 'encrypting' for over ten minutes with no note (its request died where no note was left):
+		// A row left 'encrypting' for over ten minutes with no note (its request died where no note was left), and one that
+		// came Private and whose upload or job died before it was encrypted (it stood on "Pending", its file plain):
 		// finished the same way.
 		$stuck = $wpdb->get_results( $wpdb->prepare(
-			"SELECT * FROM {$wpdb->prefix}zkv_documents WHERE status = 'encrypting' AND is_private = 1 AND updated_at < %s LIMIT 50",
+			"SELECT * FROM {$wpdb->prefix}zkv_documents WHERE status IN ( 'encrypting', 'pending', 'processing' ) AND is_private = 1 AND updated_at < %s LIMIT 50",
 			gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) . ' UTC' ) - 600 - max( 0, $now - time() ) )
 		), ARRAY_A );
 		foreach ( (array) $stuck as $row ) {

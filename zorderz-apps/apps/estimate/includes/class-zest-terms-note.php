@@ -17,14 +17,19 @@
  *
  *   Review and sign your agreement: https://<this site>/agreement/<words>/
  *
+ * With payments of the business's own (ZEST_Payment_Plan::parts()) each has its line instead: "Payment 1 - $300, due when
+ * you approve this estimate."
+ *
  * Every line's words are document-conventions data (estimate.schedule: heading, deposit_line, window_line, final_line,
- * total_line, tax_included_suffix, promise_line, link_lead, phone_lead), with the neutral English above as Core's
+ * total_line, tax_included_suffix, promise_line, link_lead, phone_lead; part_line, when_approve, when_sign, when_start,
+ * when_half, when_done), with the neutral English above as Core's
  * default; a promise line is the business's own and is empty by default. The last line is the agreement's link when the
  * agreements app has one, else "Questions about your payments? Call <phone>." (the business's phone). The amounts are
  * ZEST_Payment_Plan's. Nothing here is a model's.
  *
  *   the switch   option zest_payment_notes_mode: off / test / on, default test = test customers only (the name starts
- *                with the test-customer mark: option zest_test_fixture, else the agreements app's zagr_test_fixture).
+ *                with the test-customer mark: the platform's zdz_test_mark once it is set, else option zest_test_fixture,
+ *                else the agreements app's zagr_test_fixture).
  *   our block    only the WHOLE block, every line in order (the amounts and the last line may vary), is the app's own
  *                (spans). A heading outside it (with whatever follows) is the customer's words: never edited or removed,
  *                and Approve and Send refuse while it is there rather than add a second schedule (lookalike).
@@ -65,11 +70,15 @@ final class ZEST_Terms_Note {
 		'promise_line'        => '',
 		'link_lead'           => 'Review and sign your agreement: ',
 		'phone_lead'          => 'Questions about your payments? Call ',
+		'part_line'           => 'Payment {n} - {amount}, due {when}.',
+		'when_approve'        => 'when you approve this estimate',
+		'when_sign'           => 'when you sign your agreement',
+		'when_start'          => 'when the work begins',
+		'when_half'           => 'when half of the work is done',
+		'when_done'           => 'when the work is done',
 	);
 
-	/** An amount as ZEST_Payment_Plan::money() writes it. */
-	const MONEY = '\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)(?:\.[0-9]{2})?';
-	const EOL   = '[ \t\r]*\n';
+	const EOL = '[ \t\r]*\n';
 
 	private static $words = null;
 
@@ -99,6 +108,11 @@ final class ZEST_Terms_Note {
 				$w[ $k ] = self::DEFAULTS[ $k ];
 			}
 		}
+		foreach ( array( '{n}', '{amount}', '{when}' ) as $needed ) {
+			if ( 1 !== substr_count( $w['part_line'], $needed ) ) {
+				$w['part_line'] = self::DEFAULTS['part_line'];
+			}
+		}
 		if ( '' === trim( $w['heading'] ) ) {
 			$w['heading'] = self::DEFAULTS['heading'];
 		}
@@ -119,8 +133,11 @@ final class ZEST_Terms_Note {
 		return ( '' !== $p && strlen( $p ) <= 30 && preg_match( '/^\+?[0-9][0-9 ().\-]*[0-9]\z/', $p ) ) ? $p : '';
 	}
 
-	/** The mark a test customer's name starts with. */
+	/** The mark a test customer's name starts with: the platform's, once one is set there (Zorderz -> Privacy View), else this app's. */
 	public static function test_mark(): string {
+		if ( function_exists( 'get_option' ) && '' !== get_option( 'zdz_test_mark', '' ) && is_callable( array( 'ZDZ_Privacy_View', 'test_mark' ) ) ) {
+			return (string) ZDZ_Privacy_View::test_mark();
+		}
 		$m = function_exists( 'get_option' ) ? trim( (string) get_option( self::TEST_OPTION, '' ) ) : '';
 		if ( '' === $m && function_exists( 'get_option' ) ) {
 			$m = trim( (string) get_option( 'zagr_test_fixture', '' ) );
@@ -177,14 +194,32 @@ final class ZEST_Terms_Note {
 		return str_replace( '{amount}', ZEST_Payment_Plan::money( $cents ), $t );
 	}
 
+	/** When a payment of the business's own is due, in words: its own, else those for its time. */
+	public static function when_words( array $part ): string {
+		return '' !== (string) ( $part['words'] ?? '' ) ? (string) $part['words'] : ( self::words()[ 'when_' . (string) ( $part['when'] ?? '' ) ] ?? self::words()['when_done'] );
+	}
+
+	/** The line of the business's payment number $n. */
+	private static function part_line( array $part, int $n ): string {
+		return strtr( self::words()['part_line'], array( '{n}' => (string) $n, '{amount}' => ZEST_Payment_Plan::money( (int) $part['cents'] ), '{when}' => self::when_words( $part ) ) );
+	}
+
 	/** The block, exactly. */
 	public static function render( array $plan, string $last ): string {
 		$w     = self::words();
-		$lines = array( $w['heading'], '', self::fill( $w['deposit_line'], (int) $plan['deposit_cents'] ) );
-		if ( '' !== trim( $w['window_line'] ) ) {
-			$lines[] = $w['window_line'];
+		$lines = array( $w['heading'], '' );
+		if ( ! empty( $plan['parts'] ) ) {
+			foreach ( array_values( $plan['parts'] ) as $i => $p ) {
+				$lines[] = self::part_line( $p, $i + 1 );
+			}
+		} else {
+			$lines[] = self::fill( $w['deposit_line'], (int) $plan['deposit_cents'] );
+			if ( '' !== trim( $w['window_line'] ) ) {
+				$lines[] = $w['window_line'];
+			}
+			array_push( $lines, '', self::fill( $w['final_line'], (int) $plan['balance_cents'] ) );
 		}
-		array_push( $lines, '', self::fill( $w['final_line'], (int) $plan['balance_cents'] ), '',
+		array_push( $lines, '',
 			self::fill( $w['total_line'], (int) $plan['total_cents'] ) . ( ! empty( $plan['tax_included'] ) ? $w['tax_included_suffix'] : '' ) );
 		if ( '' !== trim( $w['promise_line'] ) ) {
 			array_push( $lines, '', $w['promise_line'] );
@@ -195,20 +230,32 @@ final class ZEST_Terms_Note {
 		return implode( "\n", $lines );
 	}
 
+	/**
+	 * An amount as ZEST_Payment_Plan::money() writes it: in the business's money, or in the one it wrote before it changed its
+	 * currency or its number format (the words around it are the app's own to the letter, so a figure may be read freely).
+	 */
+	private static function amount(): string {
+		return class_exists( 'ZDZ_Money_Text' ) ? ZDZ_Money_Text::written() : '\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)(?:\.[0-9]{2})?';
+	}
+
 	/** The whole block in its own shape, every line in order (the amounts and the last line may vary). */
 	private static function shape(): string {
 		$w   = self::words();
+		$fig = self::amount();
 		$e   = self::EOL;
 		$b   = '[ \t\r]*\n';
-		$amt = static function ( string $t ): string {
+		$amt = static function ( string $t ) use ( $fig ): string {
 			$p = explode( '{amount}', $t, 2 );
-			return preg_quote( $p[0], '/' ) . self::MONEY . preg_quote( $p[1] ?? '', '/' );
+			return preg_quote( $p[0], '/' ) . $fig . preg_quote( $p[1] ?? '', '/' );
 		};
-		$re  = '/(?<![^\n])' . preg_quote( $w['heading'], '/' ) . $e . $b . $amt( $w['deposit_line'] ) . $e;
+		$two = $amt( $w['deposit_line'] ) . $e;
 		if ( '' !== trim( $w['window_line'] ) ) {
-			$re .= preg_quote( $w['window_line'], '/' ) . $e;
+			$two .= preg_quote( $w['window_line'], '/' ) . $e;
 		}
-		$re .= $b . $amt( $w['final_line'] ) . $e . $b . $amt( $w['total_line'] ) . '(?:' . preg_quote( $w['tax_included_suffix'], '/' ) . ')?';
+		$two .= $b . $amt( $w['final_line'] ) . $e;
+		// payments of the business's own: their number, their amount, and any words for when (they may have been changed since)
+		$own  = '(?:' . strtr( preg_quote( $w['part_line'], '/' ), array( '\{n\}' => '[1-9]', '\{amount\}' => $fig, '\{when\}' => '[^\n]{1,300}?' ) ) . $e . '){1,' . ZEST_Payment_Plan::PARTS_MAX . '}';
+		$re  = '/(?<![^\n])' . preg_quote( $w['heading'], '/' ) . $e . $b . '(?:' . $two . '|' . $own . ')' . $b . $amt( $w['total_line'] ) . '(?:' . preg_quote( $w['tax_included_suffix'], '/' ) . ')?';
 		if ( '' !== trim( $w['promise_line'] ) ) {
 			$re .= $e . $b . preg_quote( $w['promise_line'], '/' );
 		}
@@ -229,10 +276,10 @@ final class ZEST_Terms_Note {
 		return $out;
 	}
 
-	/** The same block, a CR or a line's trailing spaces aside. */
+	/** The same block, a CR, a line's trailing spaces and the kind of space between thousands aside. */
 	public static function same( string $a, string $b ): bool {
 		$n = static function ( string $s ): string {
-			return (string) preg_replace( '/[ \t]+$/m', '', str_replace( "\r", '', $s ) );
+			return (string) preg_replace( '/[ \t]+$/m', '', str_replace( array( "\r", "\u{00A0}", "\u{202F}" ), array( '', ' ', ' ' ), $s ) );
 		};
 		return $n( $a ) === $n( $b );
 	}
@@ -327,6 +374,9 @@ final class ZEST_Terms_Note {
 	public static function tax_included( array $doc ): bool {
 		$names = class_exists( 'ZDZ_Doc_Conventions' ) ? (array) ZDZ_Doc_Conventions::get( 'estimate.schedule.tax_included_names', array() ) : array();
 		foreach ( (array) ( $doc['lines'] ?? array() ) as $l ) {
+			if ( is_array( $l ) && ! empty( $l['tax_in'] ) ) {
+				return true;
+			}
 			$p = ZEST_Payment_Plan::line( $l );
 			foreach ( $names as $n ) {
 				if ( null !== $p && is_string( $n ) && '' !== trim( $n ) && 0 === strcasecmp( trim( $p[0] ), trim( $n ) ) ) {
@@ -364,7 +414,7 @@ final class ZEST_Terms_Note {
 			return array( $text, null );
 		}
 		$at   = strpos( $text, $v[0] );
-		$line = self::fill( self::words()['deposit_line'], (int) $v[1]['deposit_cents'] );
+		$line = ! empty( $v[1]['parts'] ) ? self::part_line( $v[1]['parts'][0], 1 ) : self::fill( self::words()['deposit_line'], (int) $v[1]['deposit_cents'] );
 		return array( substr( $text, 0, $at ) . "\n" . substr( $text, $at + strlen( $v[0] ) ), array( (int) $v[1]['deposit_cents'], 'Notes', $line ) );
 	}
 
@@ -468,6 +518,17 @@ final class ZEST_Terms_Note {
 		return $out;
 	}
 
+	/** The same questions in their packs' own words: question id => the question. */
+	public static function staff_words( string $region ): array {
+		$out = array();
+		if ( self::staff_questions( $region ) ) {
+			foreach ( (array) ZAGR_Pack::questions( ZAGR_Pack::stack_for( strtoupper( trim( $region ) ) ) ) as $qid => $q ) {
+				$out[ (string) $qid ] = is_array( $q ) ? trim( (string) ( $q['label'] ?? '' ) ) : '';
+			}
+		}
+		return array_filter( $out, 'strlen' );
+	}
+
 	/** A staff answer kept for one estimate: true, false, or null (not answered). */
 	public static function staff_answer( int $id, string $qid ): ?bool {
 		$v = $id > 0 ? get_option( self::STAFF_OPTION . $id, array() ) : array();
@@ -561,6 +622,9 @@ final class ZEST_Terms_Note {
 			'total_cents'   => (int) $plan['total_cents'],
 			'plan_version'  => (string) $plan['version'],
 		);
+		foreach ( (array) ( $plan['parts'] ?? array() ) as $p ) {
+			$schedule['parts'][] = array( 'amount_cents' => (int) $p['cents'], 'when' => (string) $p['when'], 'due' => self::when_words( $p ) );
+		}
 		return array( $document, $schedule );
 	}
 

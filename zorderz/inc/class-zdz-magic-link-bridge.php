@@ -92,20 +92,17 @@ class ZDZ_Magic_Link_Bridge {
 
 		// Fallback — catch Magic Login Pro's wp_redirect() in case it
 		// bypasses the login_redirect filter entirely. This fires at priority 5
-		// (before our OAuth bounce at priority 1) to intercept the redirect URL
+		// (the OAuth bounce runs at priority 1) to intercept the redirect URL
 		// when it contains a zdz_bridge_request_id.
 		add_filter( 'wp_redirect', [ $this, 'filter_wp_redirect_bridge' ], 5, 2 );
 
-		// Inject an OTP code into Magic Login's magic link email so the
-		// user receives ONE email containing both the clickable link and a 6-digit
-		// code. This eliminates the separate "Send me a code" step entirely.
+		// Magic Login's own link email goes out as a code-only email (see the method).
 		add_filter( 'wp_mail', [ $this, 'inject_otp_into_magic_login_email' ], 99 );
 
 		// Alias-tolerant login: rewrite a recognised login alias in the POST fields
 		// to the account's canonical user_email BEFORE the login plugin's own exact
 		// lookup runs. Registered unconditionally but self-gated on Magic-Login-Pro
-		// presence inside the handler (the OTP-path resolver works standalone, so
-		// Zorderz must not hard-assume that plugin). init:0 = earliest, before auth.
+		// presence inside the handler (a login code works without that plugin). init:0 = earliest, before auth.
 		add_action( 'init', [ $this, 'premap_login_alias' ], 0 );
 	}
 
@@ -198,7 +195,7 @@ class ZDZ_Magic_Link_Bridge {
 		] );
 
 		// OTP email — sends a 6-digit code directly in the email.
-		// Eliminates Safari from the login flow entirely for PWA users.
+		// A person in the installed app never has to leave it.
 		register_rest_route( 'zorderz/v1', '/magic-link-send-code', [
 			'methods'             => 'POST',
 			'callback'            => [ $this, 'handle_send_code' ],
@@ -354,12 +351,8 @@ class ZDZ_Magic_Link_Bridge {
 		wp_set_current_user( $user_id );
 		wp_set_auth_cookie( $user_id, true, is_ssl() );
 
-		// Log the bridge claim for audit
-		if ( class_exists( 'ZDZ_Admin_Dashboard' ) && method_exists( 'ZDZ_Admin_Dashboard', 'track_login' ) ) {
-			ZDZ_Admin_Dashboard::track_login( $user->user_login, $user );
-		}
-
-		// Fire the standard WordPress login action
+		// The standard WordPress login action. The audit log's row comes from it (ZDZ_Admin_Dashboard::track_login()
+		// is hooked to it), so it is not written here as well.
 		do_action( 'wp_login', $user->user_login, $user );
 
 		return new WP_REST_Response( [
@@ -413,8 +406,8 @@ class ZDZ_Magic_Link_Bridge {
 		}
 
 		// Per-IP attempt cap, keyed on the UN-SPOOFABLE connecting address (REMOTE_ADDR), never a
-		// client-settable forwarded header. Trusting a forwarded header let an attacker land in a
-		// fresh bucket every request and defeat this limit entirely.
+		// client-settable forwarded header. With a forwarded header a caller could
+		// start a fresh count on every request.
 		// Sixty in five minutes: when the mailboxes are down a whole office claims from one connecting
 		// address. What stops a guesser is counted against the code itself, not here.
 		$ip_key     = self::TRANSIENT_PREFIX . 'code_rate_' . md5( self::rate_limit_ip() );
@@ -471,11 +464,7 @@ class ZDZ_Magic_Link_Bridge {
 		wp_set_current_user( $user_id );
 		wp_set_auth_cookie( $user_id, true, is_ssl() );
 
-		// Log the bridge claim for audit
-		if ( class_exists( 'ZDZ_Admin_Dashboard' ) && method_exists( 'ZDZ_Admin_Dashboard', 'track_login' ) ) {
-			ZDZ_Admin_Dashboard::track_login( $user->user_login, $user );
-		}
-
+		// The audit log's row comes from this action (ZDZ_Admin_Dashboard::track_login() is hooked to it).
 		do_action( 'wp_login', $user->user_login, $user );
 
 		// How they got in (an emailed code, a backup address, a code a person gave), for Zorderz → Sign-in routes.
@@ -510,9 +499,7 @@ class ZDZ_Magic_Link_Bridge {
 			return $redirect_to;
 		}
 
-		// Diagnostic logging — track every invocation to debug
-		// Magic Login Pro redirect issues. Safe to leave in production
-		// (fires at most once per login).
+		// One line a sign-in, for finding out why a redirect went astray.
 		error_log( sprintf(
 			'ZDZ_Magic_Link_Bridge::filter_login_redirect called | user=%s | redirect_to=%s | requested=%s | is_ios=%s | UA=%s',
 			$user->user_login,
@@ -655,7 +642,7 @@ class ZDZ_Magic_Link_Bridge {
 	/**
 	 * The address used for RATE LIMITING: the raw TCP peer (REMOTE_ADDR), which a client cannot
 	 * forge. Deliberately NOT a forwarded header (CF-Connecting-IP / X-Forwarded-For), which a
-	 * client can set at will and which made the OTP rate limit bypassable. A deployment behind a
+	 * client can set at will, and with it walk around the limit. A deployment behind a
 	 * trusted reverse proxy that terminates client connections may override this via the filter
 	 * with a value it has itself validated. Do not route a forwarded header in here by default.
 	 *
@@ -690,9 +677,7 @@ class ZDZ_Magic_Link_Bridge {
 	 * directly to the user. The user enters the code in the PWA login
 	 * screen and it's claimed via /magic-link-code-claim.
 	 *
-	 * This eliminates Safari from the login flow entirely. The user never
-	 * leaves the PWA — they just check their email for the code, type it
-	 * in, and they're authenticated.
+	 * The user never leaves the PWA: they read the code in their email and type it in.
 	 *
 	 * @param WP_REST_Request $request
 	 * @return WP_REST_Response|WP_Error
@@ -761,19 +746,7 @@ class ZDZ_Magic_Link_Bridge {
 		$site_name   = get_bloginfo( 'name' ) ?: 'Zorderz';
 		$code_display = substr( $short_code, 0, 3 ) . ' ' . substr( $short_code, 3 );
 
-		$subject = sprintf( '%s · Your login code: %s', $site_name, $code_display );
-		$message = sprintf(
-			"Hi %s,\n\n" .
-			"Your login code for %s is:\n\n" .
-			"    %s\n\n" .
-			"Enter this code in the app to log in. The code expires in 5 minutes and can only be used once.\n\n" .
-			"If you didn't request this code, you can safely ignore this email.\n\n" .
-			"Thanks,\n%s",
-			$user->display_name ?: $user->user_login,
-			$site_name,
-			$code_display,
-			$site_name
-		);
+		list( $subject, $message ) = self::code_mail( $user, $site_name, $code_display );
 
 		$headers = [ 'Content-Type: text/plain; charset=UTF-8' ];
 
@@ -796,19 +769,11 @@ class ZDZ_Magic_Link_Bridge {
 	/**
 	 * wp_mail filter: Replace Magic Login's magic-link email with a code-only email.
 	 *
-	 * appended a 6-digit code to Magic Login's email (link + code).
-	 * REPLACE the email entirely. The clickable magic link is the
-	 *   problem on iOS — tapping a link in Mail opens Safari (a separate context
-	 *   from the installed standalone PWA), so the session never lands in the
-	 *   app. We keep Magic Login installed as the *sender/engine* (it still
-	 *   triggers this email and remains the auth mechanism elsewhere), but when
-	 *   it emails a magic link we throw the body away and substitute a basic
-	 *   plain-text email that contains ONLY the 6-digit code — no link to tap.
-	 *
-	 *   The code itself is claimed via /zorderz/v1/magic-link-code-claim, which sets
-	 *   the auth cookie directly (see handle_code_claim) — the link is not needed.
-	 *   Format intentionally mirrors handle_send_code() so both delivery paths
-	 *   produce an identical-looking email.
+	 * On iOS a link tapped in Mail opens Safari, which does not share its sign-in with
+	 * the installed app. So the body of Magic Login's email is replaced with a plain-text
+	 * one that holds only the 6-digit code and no link. The code is claimed at
+	 * /zorderz/v1/magic-link-code-claim, which sets the auth cookie itself. The email
+	 * reads the same as the one handle_send_code() sends.
 	 *
 	 * @param array $args wp_mail arguments: to, subject, message, headers, attachments.
 	 * @return array Modified args.
@@ -828,7 +793,7 @@ class ZDZ_Magic_Link_Bridge {
 
 		// Determine which user this email is for. The recipient may be an account
 		// email OR a configured login alias; resolve both. A genuine miss returns
-		// the mail untouched (unchanged behaviour).
+		// the mail untouched.
 		$to   = is_array( $args['to'] ) ? $args['to'][0] : $args['to'];
 		$user = self::resolve_login_user( $to );
 		if ( ! $user ) {
@@ -868,23 +833,9 @@ class ZDZ_Magic_Link_Bridge {
 		$code_display = substr( $short_code, 0, 3 ) . ' ' . substr( $short_code, 3 );
 
 		// REPLACE the body entirely — basic, code-only, no clickable link.
-		// (Replacing rather than stripping is robust to Magic Login template
-		// changes: we never parse their markup, we just substitute our own.)
-		$args['message'] = sprintf(
-			"Hi %s,\n\n" .
-			"Your login code for %s is:\n\n" .
-			"    %s\n\n" .
-			"Enter this code in the app to log in. The code expires in 5 minutes and can only be used once.\n\n" .
-			"If you didn't request this code, you can safely ignore this email.\n\n" .
-			"Thanks,\n%s",
-			$user->display_name ?: $user->user_login,
-			$site_name,
-			$code_display,
-			$site_name
-		);
-
-		// Code-only subject (easy to find in the inbox).
-		$args['subject'] = sprintf( '%s · Your login code: %s', $site_name, $code_display );
+		// (Replaced rather than stripped, so a change of that plugin's template does not matter.)
+		// The subject carries the code (easy to find in the inbox).
+		list( $args['subject'], $args['message'] ) = self::code_mail( $user, $site_name, $code_display );
 
 		// Force plain text so no HTML link markup from the original survives,
 		// regardless of any Content-Type header Magic Login set.
@@ -901,6 +852,54 @@ class ZDZ_Magic_Link_Bridge {
 		) );
 
 		return $args;
+	}
+
+	/**
+	 * The code email's subject and words, for both ways a code is sent ("Send me a code", and the login plugin's link
+	 * email, replaced). A code for an account in Privacy View opens that account, not a person's own, so its email says
+	 * so in the subject and the first line: whoever reads that mailbox could otherwise type it into their own browser.
+	 * The code stays last in the subject, where a phone offers it from.
+	 *
+	 * @param WP_User $user         Whose code it is.
+	 * @param string  $site_name    The site's name.
+	 * @param string  $code_display The code as people read it ("123 456").
+	 * @return array [ subject, message ]
+	 */
+	private static function code_mail( $user, $site_name, $code_display ) {
+		$uid  = (int) ( $user->ID ?? 0 );
+		$name = (string) ( ( $user->display_name ?? '' ) ?: ( $user->user_login ?? '' ) );
+
+		if ( $uid > 0 && class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $uid ) ) {
+			$once = __( 'It expires in 5 minutes and can only be used once.', 'zorderz' );
+			// The passkey is promised only where an administrator requires one (Zorderz → Privacy View).
+			if ( class_exists( 'ZDZ_Passkey' ) && ZDZ_Passkey::must_pass( $uid ) ) {
+				$once .= ' ' . __( 'After it, the account still waits for its passkey on the computer.', 'zorderz' );
+			}
+			return [
+				/* translators: 1: the site's name, 2: the code */
+				sprintf( __( '%1$s · Code for an account in Privacy View, not your own: %2$s', 'zorderz' ), $site_name, $code_display ),
+				sprintf(
+					/* translators: 1: the account's name, 2: the site's name, 3: the code, 4: how long the code lasts, a sentence */
+					__( "This code signs in %1\$s, an account in Privacy View, not a person's own account.\nIf you were signing in as yourself, don't use it: ask for a code with your own address.\n\nThe code for %2\$s is:\n\n    %3\$s\n\n%4\$s\n\nIf nobody asked for this code, you can safely ignore this email.\n\nThanks,\n%2\$s", 'zorderz' ),
+					$name,
+					$site_name,
+					$code_display,
+					$once
+				),
+			];
+		}
+
+		return [
+			/* translators: 1: the site's name, 2: the code */
+			sprintf( __( '%1$s · Your login code: %2$s', 'zorderz' ), $site_name, $code_display ),
+			sprintf(
+				/* translators: 1: the person's name, 2: the site's name, 3: the code */
+				__( "Hi %1\$s,\n\nYour login code for %2\$s is:\n\n    %3\$s\n\nEnter this code in the app to log in. The code expires in 5 minutes and can only be used once.\n\nIf you didn't request this code, you can safely ignore this email.\n\nThanks,\n%2\$s", 'zorderz' ),
+				$name,
+				$site_name,
+				$code_display
+			),
+		];
 	}
 
 	/**
@@ -1029,13 +1028,10 @@ class ZDZ_Magic_Link_Bridge {
 
 	/**
 	 * Resolve a login identifier to a WP_User: the account's own user_email first,
-	 * then an admin-configured login alias. Returns null on a genuine miss so every
-	 * caller keeps its existing anti-enumeration behaviour (each already no-ops
-	 * silently on null and never reveals whether an address exists).
+	 * then an admin-configured login alias. Returns null on a genuine miss so no caller
+	 * reveals whether an address exists.
 	 *
-	 * Carries NO domain assumption — it is exact-match-then-alias, fully generic.
-	 * With no aliases configured anywhere, this is byte-identical to the previous
-	 * direct get_user_by('email', …) call.
+	 * An exact match first, then the aliases.
 	 *
 	 * @param string $email
 	 * @return WP_User|null
@@ -1097,7 +1093,7 @@ class ZDZ_Magic_Link_Bridge {
 	 * ARE a known alias are rewritten; everything else is left untouched.
 	 *
 	 * Gated on Magic-Login-Pro presence because this pre-map is coupled to that
-	 * plugin's POST field names — Zorderz must not hard-assume it. The OTP-code
+	 * plugin's POST field names. The OTP-code
 	 * resolver (resolve_login_user) works standalone and is unaffected by this gate.
 	 * The candidate-field list is filterable so a different login mechanism can
 	 * name its own fields.

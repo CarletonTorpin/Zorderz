@@ -1,0 +1,11 @@
+{
+    "estimate": 268.99,
+    "engine": {
+        "subtotal": 269.99,
+        "discount_label": "5% Discount",
+        "discount_amount": 13.5,
+        "tax": 3.21,
+        "shipping": 12.5,
+        "total": 272.2
+    }
+}

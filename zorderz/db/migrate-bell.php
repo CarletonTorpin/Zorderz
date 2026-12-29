@@ -2,14 +2,14 @@
 /**
  * The bell's first day.
  *
- * In-app alerts may have been written to wp_zdz_notifications before there was a bell to
- * show them. On the bell's first day the old ones would otherwise arrive as one wall of
- * unread rows. This pass keeps the last 30 days unread and marks older ones read. Nothing
- * is deleted; the bell lists them all, newest first.
+ * A site that had 1.x wrote in-app alerts to {prefix}zdz_notifications without a bell to
+ * show them. On the bell's first day they would arrive as one wall of unread rows. This
+ * pass keeps the last 30 days unread and marks older ones read. Nothing is deleted; the
+ * bell lists them all, newest first.
  *
  * Runs once, flagged by the option zdz_notifications_bell_seed. Unread counts are cached
  * five minutes per person (transient zdz_unread_alerts_<id>), so the pass clears that cache
- * for everyone it touched and no badge shows the old pile afterwards.
+ * for everyone it touched and no badge counts the rows it marked read.
  *
  * @package Zorderz
  */

@@ -1,25 +1,19 @@
 <?php
 /**
- * ZPREP_Install_Fallback — scheduled-date fallback from billing-document text.
+ * ZPREP_Install_Fallback: the day a job is planned for, read from the text of its estimate or invoice.
  *
- * The Projects/jobs app owns the real, appointment-linked install date. But when
- * no appointment is linked — or that app is absent/too old — Prep would show only
- * the LEAD's creation date, which is not what an operator plans around.
+ * The Jobs app owns the install date, by the appointment it belongs to. Where it has none, a billing document often says
+ * the day in words, on a line of its own:
  *
- * In practice the scheduled date is written into the first "Location" line item of
- * the FreshBooks document, e.g.
+ *     Northtown, scheduled 1/6
+ *     Install Tue 1/6/26, 10 am
+ *     Appointment 2026-01-06
  *
- *     Downtown - (AB) Scheduled 8/4
- *     Westside / CD Scheduled 8-7-26
- *     Lakeview - (EF) Scheduled 8-14-26
- *     Midvale - (AM) Sched. Wed 8/18/26 10 am        (invoice — with a time)
+ * A date counts only after a word that says what it is for (scheduled, install, appointment), so a measurement, a phone
+ * number or the document's own date is never taken for it. 1/6 is read in the business's own order of day and month
+ * (Business Profile). What is found is a guess, and is marked as one (`source` => 'estimate').
  *
- * So this parses that line: anchored on "Sched"/"Scheduled" (also install/appt),
- * it reads a M/D, M-D-YY, M/D/YY or ISO date and an optional "10 am" time. The
- * anchor is why a bare measurement, a phone number, or the document's OWN date is
- * never mistaken for the install date. `source:'estimate'` marks it a fallback so
- * it can never masquerade as a confirmed appointment. No WordPress at load — pure
- * and unit-tested standalone.
+ * Pure apart from that setting and the site's time zone.
  *
  * @package Zorderz
  */
@@ -51,43 +45,37 @@ class ZPREP_Install_Fallback {
 		$text = self::flatten_notes( $text );
 		if ( $text === '' ) return null;
 
-		// TWO passes, strongest anchor first. The scheduled install date always rides a
-		// "Sched"/"Scheduled" line, so that anchor is tried across the WHOLE document
-		// before the weaker install/appt/appointment anchors get a turn. This prevents a
-		// bookkeeping edit note (e.g. "Rev 2: … full-installation … (8/13/2026)") — which
-		// matches the weak "install" anchor and, since notes precede line items, would be
-		// read first — from overriding the real "Location … Scheduled 8/27" line.
+		// "Scheduled" says it most plainly, so the whole document is searched for that first, and
+		// only then for "install" and "appointment": a note about a change ("Rev 2: installation
+		// moved to the back, 8/13") must not win over the line that gives the day.
 		return self::parse_anchored( $text, '/\bsched/i', false, $ref_ts )
 			?? self::parse_anchored( $text, '/\b(install(?:ation)?|appt|appointment)/i', true, $ref_ts );
 	}
 
 	/**
 	 * One anchored scan of the text: the first line matching $anchor that yields a
-	 * date wins. $skip_rev additionally drops revision / bookkeeping notes (the weak
-	 * install/appt pass only) so an edit stamp can't be read as an install date.
+	 * date wins. $skip_rev also leaves out a note about a revision, whose date is the change's.
 	 *
-	 * @return array{date:string,hour:?int,minute:int,assignee:string}|null
+	 * @return array{date:string,hour:?int,minute:int}|null
 	 */
 	private static function parse_anchored( string $text, string $anchor, bool $skip_rev, ?int $ref_ts = null ): ?array {
-		$months = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
+		$months    = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
+		$day_first = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'date_order' ) && 'j' === ZDZ_Business_Profile::date_order();
 
 		foreach ( preg_split( '/[\r\n]+/', $text ) as $line ) {
 			if ( ! preg_match( $anchor, $line, $km, PREG_OFFSET_CAPTURE ) ) continue;
-			// Skip the labour / fee / receipt lines that merely contain "installation".
-			if ( preg_match( '/installation (included|of|receipt)|tax and installation|receipt\s*[-:]/i', $line ) ) continue;
-			// Weak-anchor pass only: skip a revision / restored / edit note (it carries
-			// a bookkeeping date, not an install date).
-			if ( $skip_rev && preg_match( '/\brev(?:ision)?\.?\s*\d*\s*[:.\-]|\brestored\b|\brevised\b/i', $line ) ) continue;
+			// The labour, a tax or a receipt: a line that only has the word on it.
+			if ( preg_match( '/installation (included|of|receipt)|\btax(?:es)? and installation|receipt\s*[-:]/i', $line ) ) continue;
+			if ( $skip_rev && preg_match( '/\brev(?:ision)?\.?\s*\d*\s*[:.\-]|\b(?:revised|restored)\b/i', $line ) ) continue;
 
-			// Only look AFTER the keyword, so a location code or phone number before
-			// it can never be read as the date.
+			// Only what comes after the word.
 			$tail = substr( $line, (int) $km[0][1] );
 
 			$date = null;
 			if ( preg_match( '/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/', $tail, $m ) ) {
 				$date = self::ymd( (int) $m[1], (int) $m[2], (int) $m[3] );
-			} elseif ( preg_match( '#\b(0?[1-9]|1[0-2])[/\-](0?[1-9]|[12]\d|3[01])(?:[/\-](\d{2,4}))?\b#', $tail, $m ) ) {
-				$mo = (int) $m[1]; $day = (int) $m[2];
+			} elseif ( preg_match( $day_first ? '#\b(0?[1-9]|[12]\d|3[01])[/.\-](0?[1-9]|1[0-2])(?:[/.\-](\d{2,4}))?\b#' : '#\b(0?[1-9]|1[0-2])[/\-](0?[1-9]|[12]\d|3[01])(?:[/\-](\d{2,4}))?\b#', $tail, $m ) ) {
+				$mo = (int) $m[ $day_first ? 2 : 1 ]; $day = (int) $m[ $day_first ? 1 : 2 ];
 				if ( isset( $m[3] ) && $m[3] !== '' ) {
 					$yr = (int) $m[3];
 					if ( $yr < 100 ) $yr += 2000;
@@ -108,42 +96,9 @@ class ZPREP_Install_Fallback {
 				if ( stripos( ltrim( $t[3] ), 'p' ) === 0 ) $hour += 12;
 				$minute = ( isset( $t[2] ) && $t[2] !== '' ) ? (int) $t[2] : 0;
 			}
-			$head = substr( $line, 0, (int) $km[0][1] );
-			return [ 'date' => $date, 'hour' => $hour, 'minute' => $minute, 'assignee' => self::extract_assignee( $head ) ];
+			return [ 'date' => $date, 'hour' => $hour, 'minute' => $minute ];
 		}
 		return null;
-	}
-
-	/**
-	 * Pull the installer / salesperson initials from the text BEFORE "Sched" —
-	 * parenthesised "(AB)" OR bare "AB" (two–three capitals, no space). The bare form
-	 * is why we take the LAST all-caps token before the keyword: the city name comes
-	 * first, the initials sit right against "Sched". A short stop-list keeps a state
-	 * ("CA") or a colour code from being read as initials.
-	 */
-	private static function extract_assignee( string $head ): string {
-		if ( preg_match( '/\(([A-Za-z]{2,3})\)/', $head, $m ) ) return strtoupper( $m[1] );
-		if ( preg_match_all( '/(?<![A-Za-z])([A-Z]{2,3})(?![A-Za-z])/', $head, $ms ) ) {
-			$stop = [ 'CA', 'USA', 'LLC', 'INC', 'TBD', 'TBT', 'PST', 'PDT', 'AM', 'PM' ];
-			for ( $i = count( $ms[1] ) - 1; $i >= 0; $i-- ) {
-				$c = strtoupper( $ms[1][ $i ] );
-				if ( ! in_array( $c, $stop, true ) ) return $c;
-			}
-		}
-		return '';
-	}
-
-	/** The installer initials alone (works even when no date is parseable). */
-	public static function assignee_from_text( $text ): string {
-		$text = self::flatten_notes( $text );
-		if ( $text === '' ) return '';
-		foreach ( preg_split( '/[\r\n]+/', $text ) as $line ) {
-			if ( ! preg_match( '/\bsched/i', $line, $km, PREG_OFFSET_CAPTURE ) ) continue;
-			if ( preg_match( '/installation (included|of|receipt)|tax and installation/i', $line ) ) continue;
-			$a = self::extract_assignee( substr( $line, 0, (int) $km[0][1] ) );
-			if ( $a !== '' ) return $a;
-		}
-		return '';
 	}
 
 	/**
@@ -178,15 +133,9 @@ class ZPREP_Install_Fallback {
 		return $ts ? gmdate( 'Y-m-d', $ts ) : null;
 	}
 
-	/** Convenience / test helper: just the Y-m-d, or null. */
-	public static function scheduled_date_from_text( $text, ?int $ref_ts = null ): ?string {
-		$p = self::parse( $text, $ref_ts );
-		return $p ? $p['date'] : null;
-	}
-
 	/**
 	 * Wrap a parsed date into the same {state,start_utc,tz,spread,source} envelope
-	 * entry the widget already renders for a real install date. Stored at the
+	 * entry the widget draws for a real install date. Stored at the
 	 * scheduled LOCAL time (or local midnight when no time is written) → UTC, so the
 	 * widget's atLocalMidnight() heuristic shows a time only when there is one.
 	 */
@@ -205,7 +154,6 @@ class ZPREP_Install_Fallback {
 				'tz'        => $name,
 				'spread'    => false,
 				'source'    => 'estimate',
-				'assignee'  => $p['assignee'] ?? '',
 				'date'      => $p['date'],
 				'has_time'  => $p['hour'] !== null,
 			];

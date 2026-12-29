@@ -162,7 +162,7 @@ class ZDZ_Push_Setup {
 		$ch = array(
 			'verb'              => $verb,
 			'channel'           => $channel,
-			'label'             => '' !== $label ? substr( $label, 0, 60 ) : ucfirst( $channel ),
+			'label'             => '' !== $label ? mb_substr( $label, 0, 60 ) : ucfirst( $channel ),
 			'parts'             => $parts ? array_slice( $parts, 0, 4 ) : array( '' !== $label ? $label : ucfirst( $channel ) ),
 			'vapid_public_key'  => $key,
 			'sw_url'            => esc_url_raw( $sw ),

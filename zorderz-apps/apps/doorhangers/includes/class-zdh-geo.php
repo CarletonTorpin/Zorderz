@@ -10,11 +10,18 @@
  *   Open map — OpenStreetMap (Nominatim + Overpass) when no regional layer answers, unless the business turned it off.
  *
  * Canonical attribute names (what every feature's attributes are translated to on the way in):
- *   addresses  number, fraction, pre_dir, name, post_dir, suffix, unit, zip, community, jurisdiction, segment, parcel, kind
- *   roads      segment, full, pre_dir, name, suffix, post_dir, left_low, left_high, right_low, right_high, from_node,
- *              to_node, road_class
+ *   addresses  community, fraction, jurisdiction, kind, name, number, parcel, post_dir, pre_dir, segment, suffix, unit, zip
+ *   roads      from_node, full, left_high, left_low, name, post_dir, pre_dir, right_high, right_low, road_class, segment,
+ *              suffix, to_node; and, only when the address source names them, the extra fields of OPTIONAL
  *   zips       zip
  * A source whose fields already carry these names needs no field map.
+ *
+ * What kind of road a segment is. Every region writes its roads in codes of its own, so the address source says what they
+ * mean and the rest of the app reads one closed list (ROAD_KINDS), never a code:
+ *   road_kinds    { "<segment_class code>": kind, ... }
+ *   busy_classes  [ "<road_class code>", ... ]  the road classes that are hard to cross whatever the kind
+ *   busy_speed    a number: with neither code on a segment, this speed or more is busy (0 = not used)
+ * The open map's own `highway` values are read the same way (OSM_KINDS).
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -25,15 +32,56 @@ class ZDH_Geo {
 
 	const SOURCE_OPTION = 'zdh_address_source';
 	const HAZARD_OPTION = 'zdh_hazard_layers';
+	const HAZARD_NAMES_OPTION = 'zdh_hazard_names';
 	const NOMINATIM     = 'https://nominatim.openstreetmap.org/search';
 	const OVERPASS      = 'https://overpass-api.de/api/interpreter';
 	const UA            = 'Zorderz-Doorhangers/1.0 (WordPress)';
 
 	const LAYERS = array(
-		'addresses' => array( 'number', 'fraction', 'pre_dir', 'name', 'post_dir', 'suffix', 'unit', 'zip', 'community', 'jurisdiction', 'segment', 'parcel', 'kind' ),
-		'roads'     => array( 'segment', 'full', 'pre_dir', 'name', 'suffix', 'post_dir', 'left_low', 'left_high', 'right_low', 'right_high', 'from_node', 'to_node', 'road_class' ),
+		'addresses' => array( 'community', 'fraction', 'jurisdiction', 'kind', 'name', 'number', 'parcel', 'post_dir', 'pre_dir', 'segment', 'suffix', 'unit', 'zip' ),
+		'roads'     => array( 'from_node', 'full', 'left_high', 'left_jurisdiction', 'left_low', 'length', 'name', 'post_dir', 'pre_dir', 'right_high', 'right_jurisdiction', 'right_low', 'road_class', 'segment', 'segment_class', 'speed', 'subdivision', 'suffix', 'to_node' ),
 		'zips'      => array( 'zip' ),
 	);
+
+	/** Fields not every layer has: a layer is asked for one only when the address source names it (asking for more is an error there). */
+	const OPTIONAL = array(
+		'roads' => array( 'left_jurisdiction', 'length', 'right_jurisdiction', 'segment_class', 'speed', 'subdivision' ),
+	);
+
+	/** Every kind of road the app knows; '' = not known. */
+	const ROAD_KINDS = array( 'freeway', 'highway', 'major', 'ramp', 'collector', 'local', 'alley', 'unpaved', 'private', 'walkway', 'unbuilt' );
+
+	/** The kinds nobody crosses between corners. */
+	const BUSY_KINDS = array( 'freeway', 'highway', 'major', 'ramp' );
+
+	/** The open map's `highway` values, as kinds of road. */
+	const OSM_KINDS = array(
+		'motorway'      => 'freeway',
+		'trunk'         => 'highway',
+		'primary'       => 'major',
+		'secondary'     => 'major',
+		'motorway_link' => 'ramp',
+		'trunk_link'    => 'ramp',
+		'primary_link'  => 'ramp',
+		'secondary_link' => 'ramp',
+		'tertiary'      => 'collector',
+		'tertiary_link' => 'collector',
+		'residential'   => 'local',
+		'living_street' => 'local',
+		'unclassified'  => 'local',
+		'road'          => 'local',
+		'service'       => 'local',
+		'track'         => 'unpaved',
+		'footway'       => 'walkway',
+		'path'          => 'walkway',
+		'pedestrian'    => 'walkway',
+		'steps'         => 'walkway',
+		'cycleway'      => 'walkway',
+		'construction'  => 'unbuilt',
+		'proposed'      => 'unbuilt',
+	);
+
+	const TIE_M = 120;   // a house of the open map belongs to the nearest stretch of its own street within this many metres
 
 	/* ---------------------------------------------- the address source */
 
@@ -42,14 +90,20 @@ class ZDH_Geo {
 		$fields = array();
 		foreach ( self::LAYERS as $layer => $keys ) {
 			$fields[ $layer ] = array_combine( $keys, $keys );
+			foreach ( self::OPTIONAL[ $layer ] ?? array() as $k ) {
+				$fields[ $layer ][ $k ] = '';   // not asked for until the address source names it
+			}
 		}
 		return array(
-			'label'  => '',
-			'base'   => '',
-			'path'   => 'FeatureServer/0/query',
-			'layers' => array( 'addresses' => '', 'roads' => '', 'zips' => '' ),
-			'fields' => $fields,
-			'bbox'   => array(),   // [xmin, ymin, xmax, ymax]: the whole region, for a lookup with nothing narrower
+			'label'        => '',
+			'base'         => '',
+			'path'         => 'FeatureServer/0/query',
+			'layers'       => array( 'addresses' => '', 'roads' => '', 'zips' => '' ),
+			'fields'       => $fields,
+			'road_kinds'   => array(),   // segment_class code => one of ROAD_KINDS
+			'busy_classes' => array(),   // road_class codes
+			'busy_speed'   => 0,
+			'bbox'         => array(),   // [xmin, ymin, xmax, ymax]: the whole region, for a lookup with nothing narrower
 		);
 	}
 
@@ -89,6 +143,21 @@ class ZDH_Geo {
 				}
 			}
 		}
+		$out['road_kinds'] = array();
+		foreach ( array_slice( is_array( $raw['road_kinds'] ?? null ) ? $raw['road_kinds'] : array(), 0, 100, true ) as $code => $kind ) {
+			$c = strtoupper( self::code( $code ) );
+			if ( '' !== $c && is_string( $kind ) && in_array( $kind, self::ROAD_KINDS, true ) ) {
+				$out['road_kinds'][ $c ] = $kind;
+			}
+		}
+		$out['busy_classes'] = array();
+		foreach ( array_slice( is_array( $raw['busy_classes'] ?? null ) ? $raw['busy_classes'] : array(), 0, 100 ) as $code ) {
+			$c = strtoupper( self::code( $code ) );
+			if ( '' !== $c && ! in_array( $c, $out['busy_classes'], true ) ) {
+				$out['busy_classes'][] = $c;
+			}
+		}
+		$out['busy_speed'] = isset( $raw['busy_speed'] ) && is_numeric( $raw['busy_speed'] ) ? max( 0, min( 200, (int) $raw['busy_speed'] ) ) : 0;
 		$out['bbox'] = array();
 		if ( isset( $raw['bbox'] ) && is_array( $raw['bbox'] ) && 4 === count( $raw['bbox'] ) ) {
 			$b = array_map( 'floatval', array_values( $raw['bbox'] ) );
@@ -164,29 +233,39 @@ class ZDH_Geo {
 		return (string) ( $s['fields'][ $layer ][ $canon ] ?? $canon );
 	}
 
-	/** The comma list of provider fields for a layer (outFields). */
+	/** The comma list of provider fields for a layer (outFields); a field the address source does not name is not asked for. */
 	public static function out_fields( $layer, array $canon = array() ) {
 		$canon = $canon ? $canon : self::LAYERS[ $layer ];
-		return implode( ',', array_map( function ( $k ) use ( $layer ) { return ZDH_Geo::f( $layer, $k ); }, $canon ) );
+		$names = array_map( function ( $k ) use ( $layer ) { return ZDH_Geo::f( $layer, $k ); }, $canon );
+		return implode( ',', array_values( array_unique( array_filter( $names, 'strlen' ) ) ) );
 	}
 
-	/** Provider attributes -> canonical attributes, for every feature of a reply. */
-	public static function canon( $layer, $json ) {
+	/**
+	 * Provider attributes -> canonical attributes, for every feature of a reply. One provider field may answer for more
+	 * than one canonical name. $keep: names of the question's own making (a count) that pass through as they are.
+	 */
+	public static function canon( $layer, $json, array $keep = array() ) {
 		if ( ! is_array( $json ) || empty( $json['features'] ) || ! isset( self::LAYERS[ $layer ] ) ) {
 			return $json;
 		}
 		$s   = self::source();
 		$map = array();
 		foreach ( self::LAYERS[ $layer ] as $k ) {
-			$map[ strtolower( (string) ( $s['fields'][ $layer ][ $k ] ?? $k ) ) ] = $k;
+			$name = strtolower( (string) ( $s['fields'][ $layer ][ $k ] ?? $k ) );
+			if ( '' !== $name ) {
+				$map[ $name ][] = $k;
+			}
 		}
 		foreach ( $json['features'] as $i => $f ) {
 			$at  = isset( $f['attributes'] ) && is_array( $f['attributes'] ) ? $f['attributes'] : array();
 			$out = array();
 			foreach ( $at as $name => $v ) {
 				$lk = strtolower( (string) $name );
-				if ( isset( $map[ $lk ] ) ) {
-					$out[ $map[ $lk ] ] = $v;
+				foreach ( $map[ $lk ] ?? array() as $k ) {
+					$out[ $k ] = $v;
+				}
+				if ( in_array( $lk, $keep, true ) ) {
+					$out[ $lk ] = $v;
 				}
 			}
 			$json['features'][ $i ]['attributes'] = $out;
@@ -194,11 +273,61 @@ class ZDH_Geo {
 		return $json;
 	}
 
+	/* ------------------------------------------------------- kinds of road */
+
+	/** A region's own code as published: short, plain text ('' for anything else). */
+	public static function code( $v ) {
+		$v = is_scalar( $v ) ? trim( (string) $v ) : '';
+		return preg_match( '/^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,23}$/', $v ) ? $v : '';
+	}
+
+	/**
+	 * What kind of road the regional layer's codes say a segment is, and whether it is hard to cross: [kind, busy 0|1].
+	 * $s: the address source (source()), read once by the caller for a whole reply.
+	 */
+	public static function road_kind( $segment_class, $road_class, $speed, array $s ) {
+		$sc   = strtoupper( self::code( $segment_class ) );
+		$rc   = strtoupper( self::code( $road_class ) );
+		$kind = '' !== $sc ? (string) ( $s['road_kinds'][ $sc ] ?? '' ) : '';
+		$busy = in_array( $kind, self::BUSY_KINDS, true ) || ( '' !== $rc && in_array( $rc, $s['busy_classes'] ?? array(), true ) );
+		if ( '' === $sc && '' === $rc && ! empty( $s['busy_speed'] ) ) {
+			$busy = is_numeric( $speed ) && (float) $speed >= (float) $s['busy_speed'];
+		}
+		return array( $kind, $busy ? 1 : 0 );
+	}
+
+	/** The same for a road of the open map: its `highway` value, and whether its `access` is private. */
+	public static function osm_kind( $highway, $access = '' ) {
+		$kind = self::OSM_KINDS[ strtolower( trim( (string) $highway ) ) ] ?? '';
+		$busy = in_array( $kind, self::BUSY_KINDS, true );
+		if ( ! $busy && 'private' === strtolower( trim( (string) $access ) ) ) {
+			$kind = 'private';
+		}
+		return array( $kind, $busy ? 1 : 0 );
+	}
+
+	/** What a saved route keeps of a road segment: enough to draw the walk along it and to weigh it again. */
+	public static function segment_row( array $s ) {
+		$row = array( 'id' => isset( $s['id'] ) ? (int) $s['id'] : 0, 'name' => (string) ( $s['name'] ?? '' ), 'path' => (array) ( $s['path'] ?? array() ) );
+		foreach ( array( 'fnode', 'tnode' ) as $k ) {
+			if ( isset( $s[ $k ] ) && is_numeric( $s[ $k ] ) ) {
+				$row[ $k ] = (int) $s[ $k ];
+			}
+		}
+		if ( isset( $s['kind'] ) && in_array( $s['kind'], self::ROAD_KINDS, true ) ) {
+			$row['kind'] = $s['kind'];
+		}
+		if ( ! empty( $s['busy'] ) ) {
+			$row['busy'] = 1;
+		}
+		return $row;
+	}
+
 	/* ------------------------------------------------------- street names */
 
 	/**
 	 * "N Main Ave" -> [pdir=>'N', core=>'MAIN', sfx=>'AVE', postd=>'']
-	 * "Via Example" -> [pdir=>'',  core=>'VIA EXAMPLE', sfx=>'', postd=>'']
+	 * "Broadway"   -> [pdir=>'',  core=>'BROADWAY', sfx=>'', postd=>'']
 	 */
 	public static function parse_street( $name ) {
 		$s = strtoupper( trim( (string) $name ) );
@@ -243,9 +372,9 @@ class ZDH_Geo {
 	 * One question to the regional source. $layer is 'addresses', 'roads' or 'zips' (resolved against the configured
 	 * source), or a full https URL of another feature service (a hazard layer). The reply comes back with canonical
 	 * attribute names for the three regional layers. An address-point question goes to the local mirror first
-	 * (ZDH_Local) when one answers.
+	 * (ZDH_Local) when one answers. $keep: see canon().
 	 */
-	public static function arcgis_query( $layer, $params, $timeout = 25, $local = true ) {
+	public static function arcgis_query( $layer, $params, $timeout = 25, $local = true, array $keep = array() ) {
 		$kind = isset( self::LAYERS[ $layer ] ) ? $layer : '';
 		if ( 'addresses' === $kind && $local && class_exists( 'ZDH_Local' ) ) {
 			$mine = ZDH_Local::answer( $kind, $params );
@@ -285,7 +414,7 @@ class ZDH_Geo {
 		if ( isset( $json['error'] ) ) {
 			return new WP_Error( 'zdh_gis_err', sprintf( __( 'The map layer said: %s', 'zorderz' ), (string) ( $json['error']['message'] ?? 'unknown' ) ) );
 		}
-		return '' !== $kind ? self::canon( $kind, $json ) : $json;
+		return '' !== $kind ? self::canon( $kind, $json, $keep ) : $json;
 	}
 
 	/* --------------------------------------------------------- regional */
@@ -297,8 +426,17 @@ class ZDH_Geo {
 	private static function w_like( $core ) {
 		return self::f( 'addresses', 'name' ) . ' LIKE ' . self::sql_str( '%' . $core . '%' );
 	}
-	private static function w_zip( $zip ) {
-		return self::f( 'addresses', 'zip' ) . ' = ' . self::sql_str( $zip );
+	/** Houses with this postal code: as people write it, and where that has a space or a hyphen also without, for a map may hold either. */
+	public static function w_zip( $zip, $layer = 'addresses' ) {
+		$f   = self::f( $layer, 'zip' );
+		$key = ZDZ_Postcode::key( $zip );
+		return ZDZ_Postcode::zip() || $key === (string) $zip ? $f . ' = ' . self::sql_str( $zip ) : '(' . $f . ' = ' . self::sql_str( $zip ) . ' OR ' . $f . ' = ' . self::sql_str( $key ) . ')';
+	}
+	/** A postal code as the map gives it, in the one form this app keeps; a ZIP as it stands. */
+	private static function zip_of( $raw ) {
+		$raw  = is_scalar( $raw ) ? (string) $raw : '';
+		$kept = ZDZ_Postcode::zip() ? '' : ZDZ_Postcode::kept( $raw );
+		return '' !== $kept ? $kept : $raw;
 	}
 	private static function w_num( $num ) {
 		return self::f( 'addresses', 'number' ) . ' = ' . (int) $num;
@@ -314,7 +452,7 @@ class ZDH_Geo {
 		if ( $p['core'] === '' ) {
 			return array( 'addresses' => array(), 'note' => 'empty street name', 'zip' => '' );
 		}
-		$zip = isset( $ctx['zip'] ) ? preg_replace( '/[^0-9]/', '', (string) $ctx['zip'] ) : '';
+		$zip = ZDZ_Postcode::kept( $ctx['zip'] ?? '' );
 
 		$attempts = array();
 		if ( $zip ) {
@@ -354,7 +492,7 @@ class ZDH_Geo {
 		if ( 'exact' === $how || 'like' === $how ) {
 			$groups = array();
 			foreach ( $features as $f ) {
-				$z = (string) ( $f['attributes']['zip'] ?? '' );
+				$z = self::zip_of( $f['attributes']['zip'] ?? '' );
 				$groups[ $z ][] = $f;
 			}
 			if ( count( $groups ) > 1 ) {
@@ -392,7 +530,7 @@ class ZDH_Geo {
 		if ( $num <= 0 || $p['core'] === '' ) {
 			return null;
 		}
-		$zip = preg_replace( '/[^0-9]/', '', (string) $zip );
+		$zip = ZDZ_Postcode::kept( $zip );
 		if ( self::configured() ) {
 			$tkey = 'zdh_geo1_' . md5( $num . '|' . $p['core'] . '|' . $p['sfx'] . '|' . $p['pdir'] . '|' . $zip );
 			$hit  = get_transient( $tkey );
@@ -444,11 +582,11 @@ class ZDH_Geo {
 	 */
 	public static function fuzzy_region_street( $number, $street, $zip ) {
 		$num = (int) preg_replace( '/[^0-9]/', '', (string) $number );
-		$zip = preg_replace( '/[^0-9]/', '', (string) $zip );
-		if ( $num <= 0 || strlen( $zip ) !== 5 || ! self::configured() ) {
+		$zip = ZDZ_Postcode::show( ZDZ_Postcode::code( $zip ) );
+		if ( $num <= 0 || '' === $zip || ! self::configured() ) {
 			return null;
 		}
-		$tkey  = 'zdh_geonz_' . $num . '_' . $zip;
+		$tkey  = 'zdh_geonz_' . $num . '_' . ZDZ_Postcode::key( $zip );
 		$names = get_transient( $tkey );
 		if ( ! is_array( $names ) ) {
 			$json = self::arcgis_query( 'addresses', array( 'where' => self::w_num( $num ) . ' AND ' . self::w_zip( $zip ), 'outFields' => self::out_fields( 'addresses', array( 'pre_dir', 'name', 'suffix', 'post_dir' ) ), 'returnGeometry' => 'false', 'resultRecordCount' => '500' ), 12 );
@@ -504,11 +642,11 @@ class ZDH_Geo {
 				'street'     => $disp,
 				'street_key' => ZDH_DB::street_key( $disp ),
 				'city'       => isset( $at['community'] ) ? ucwords( strtolower( trim( (string) $at['community'] ) ) ) : '',
-				'zip'        => (string) ( $at['zip'] ?? '' ),
+				'zip'        => self::zip_of( $at['zip'] ?? '' ),
 				'lat'        => isset( $f['geometry']['y'] ) ? round( (float) $f['geometry']['y'], 7 ) : null,
 				'lng'        => isset( $f['geometry']['x'] ) ? round( (float) $f['geometry']['x'], 7 ) : null,
 				'seg'        => isset( $at['segment'] ) ? (int) $at['segment'] : null,
-				'apn'        => isset( $at['parcel'] ) ? (string) $at['parcel'] : '',
+				'parcel'     => isset( $at['parcel'] ) ? (string) $at['parcel'] : '',
 				'type'       => isset( $at['kind'] ) ? (string) $at['kind'] : '',
 				'jur'        => isset( $at['jurisdiction'] ) ? (string) $at['jurisdiction'] : '',
 				'source'     => 'region',
@@ -585,7 +723,7 @@ class ZDH_Geo {
 	public static function find_in_area( $shapes, $envelope = null ) {
 		/*
 		 * A site may answer here with its own provider, in the same shapes: addresses {number, unit, street,
-		 * street_key, city, zip, lat, lng, seg, apn} and segments {id, name, key, path, low, high, llow, lhigh, rlow,
+		 * street_key, city, zip, lat, lng, seg, parcel} and segments {id, name, key, path, low, high, llow, lhigh, rlow,
 		 * rhigh, fnode, tnode}; this method then steps aside.
 		 */
 		$pre = apply_filters( 'zdh_address_provider', null, $shapes, $envelope );
@@ -964,7 +1102,8 @@ class ZDH_Geo {
 
 	/**
 	 * Road centerline segments for a set of street names inside an envelope.
-	 * Returns segments: [ id, name (display), key, path [[lat,lng]...], low, high, fnode, tnode, funclass ]
+	 * Returns segments: [ id, name (display), key, path [[lat,lng]...], low, high, llow, lhigh, rlow, rhigh, fnode, tnode,
+	 * kind, busy, and the region's own words for it: road_class, segment_class, subdivision, left_jurisdiction, right_jurisdiction, speed, length_ft ]
 	 */
 	public static function segments( $street_names, $env ) {
 		$cores = array();
@@ -1017,9 +1156,10 @@ class ZDH_Geo {
 				}
 			}
 			$disp  = self::display_name( $at['pre_dir'] ?? '', $at['name'] ?? '', $at['suffix'] ?? '', $at['post_dir'] ?? '' );
-			$pos   = function ( $k ) use ( $at ) { return isset( $at[ $k ] ) && (int) $at[ $k ] > 0 ? (int) $at[ $k ] : null; };
+			$pos   = function ( $k ) use ( $at ) { return isset( $at[ $k ] ) && is_numeric( $at[ $k ] ) && (int) $at[ $k ] > 0 ? (int) $at[ $k ] : null; };
 			$lows  = array_filter( array( $pos( 'left_low' ), $pos( 'right_low' ) ) );
 			$highs = array_filter( array( $pos( 'left_high' ), $pos( 'right_high' ) ) );
+			list( $kind, $busy ) = self::road_kind( $at['segment_class'] ?? '', $at['road_class'] ?? '', $at['speed'] ?? null, $s );
 			$segments[] = array(
 				'id'       => (int) ( $at['segment'] ?? 0 ),
 				'name'     => $disp,
@@ -1033,20 +1173,64 @@ class ZDH_Geo {
 				'rhigh'    => $pos( 'right_high' ),
 				'fnode'    => isset( $at['from_node'] ) ? (int) $at['from_node'] : null,
 				'tnode'    => isset( $at['to_node'] ) ? (int) $at['to_node'] : null,
-				'funclass' => (string) ( $at['road_class'] ?? '' ),
+				'kind'     => $kind,
+				'busy'     => $busy,
+				'road_class' => self::code( $at['road_class'] ?? '' ),
+				'segment_class' => self::code( $at['segment_class'] ?? '' ),
+				'subdivision' => $pos( 'subdivision' ),
+				'left_jurisdiction'     => strtoupper( self::code( $at['left_jurisdiction'] ?? '' ) ),
+				'right_jurisdiction'     => strtoupper( self::code( $at['right_jurisdiction'] ?? '' ) ),
+				'speed'    => $pos( 'speed' ),
+				'length_ft' => isset( $at['length'] ) && is_numeric( $at['length'] ) && (float) $at['length'] > 0 ? round( (float) $at['length'], 1 ) : null,
 			);
 		}
 		return $segments;
 	}
 
+	/**
+	 * How many of the region's address points lie on each road segment inside an envelope, counted by the layer itself
+	 * (one grouped count, never a house: no number, no street, no point): [ 'counts' => [ segment id => n ], 'exceeded' ],
+	 * key 0 for points the region gives no segment. A point with no house number is not a home. The local mirror answers
+	 * whole address questions only, so it is not asked.
+	 */
+	public static function home_counts( $env ) {
+		$num  = self::f( 'addresses', 'number' );
+		$json = self::arcgis_query( 'addresses', array(
+			'where'                      => $num . ' > 0',
+			'geometry'                   => self::env_geometry( $env ),
+			'geometryType'               => 'esriGeometryEnvelope',
+			'inSR'                       => '4326',
+			'spatialRel'                 => 'esriSpatialRelIntersects',
+			'groupByFieldsForStatistics' => self::f( 'addresses', 'segment' ),
+			'outStatistics'              => wp_json_encode( array( array( 'statisticType' => 'count', 'onStatisticField' => $num, 'outStatisticFieldName' => 'n' ) ) ),
+			'returnGeometry'             => 'false',
+		), 30, false, array( 'n' ) );
+		if ( is_wp_error( $json ) ) {
+			return $json;
+		}
+		if ( ! isset( $json['features'] ) || ! is_array( $json['features'] ) ) {
+			return new WP_Error( 'zdh_gis_bad', __( 'The address layer sent no counts.', 'zorderz' ) );
+		}
+		$out = array();
+		foreach ( $json['features'] as $f ) {
+			$at = is_array( $f ) && isset( $f['attributes'] ) && is_array( $f['attributes'] ) ? $f['attributes'] : array();
+			if ( ! isset( $at['n'] ) || ! is_numeric( $at['n'] ) || (int) $at['n'] < 0 ) {
+				continue;
+			}
+			$seg         = isset( $at['segment'] ) && is_numeric( $at['segment'] ) ? (int) $at['segment'] : 0;
+			$out[ $seg ] = ( $out[ $seg ] ?? 0 ) + (int) $at['n'];
+		}
+		return array( 'counts' => $out, 'exceeded' => ! empty( $json['exceededTransferLimit'] ) );
+	}
+
 	/** Envelope of a ZIP code polygon (used when no address points were found). */
 	public static function zip_extent( $zip ) {
-		$zip = (int) preg_replace( '/[^0-9]/', '', (string) $zip );
+		$zip = ZDZ_Postcode::zip() ? (int) preg_replace( '/[^0-9]/', '', (string) $zip ) : ZDZ_Postcode::kept( $zip );
 		$s   = self::source();
 		if ( ! $zip || '' === $s['base'] || '' === $s['layers']['zips'] ) {
 			return null;
 		}
-		$json = self::arcgis_query( 'zips', array( 'where' => self::f( 'zips', 'zip' ) . ' = ' . $zip, 'returnExtentOnly' => 'true' ), 15 );
+		$json = self::arcgis_query( 'zips', array( 'where' => is_int( $zip ) ? self::f( 'zips', 'zip' ) . ' = ' . $zip : self::w_zip( $zip, 'zips' ), 'returnExtentOnly' => 'true' ), 15 );
 		if ( is_wp_error( $json ) || empty( $json['extent'] ) || ! isset( $json['extent']['xmin'] ) ) {
 			return null;
 		}
@@ -1088,12 +1272,27 @@ class ZDH_Geo {
 	}
 
 	/**
+	 * What this business calls them on the screen (`zdh_hazard_names` option, territories.yml `canvassing.hazard_names`):
+	 * { zone: "Flood zone", event: "flood" }, else plain words.
+	 */
+	public static function hazard_names() {
+		$own = function_exists( 'get_option' ) ? get_option( self::HAZARD_NAMES_OPTION, array() ) : array();
+		$own = function_exists( 'apply_filters' ) ? apply_filters( 'zdh_hazard_names', is_array( $own ) ? $own : array() ) : $own;
+		$out = array( 'zone' => __( 'Hazard zone', 'zorderz' ), 'event' => __( 'event', 'zorderz' ) );
+		foreach ( $out as $k => $plain ) {
+			$name      = is_array( $own ) && is_scalar( $own[ $k ] ?? null ) ? trim( mb_substr( wp_strip_all_tags( (string) $own[ $k ] ), 0, 40 ) ) : '';
+			$out[ $k ] = '' !== $name ? $name : $plain;
+		}
+		return $out;
+	}
+
+	/**
 	 * The hazard zone at a point, from the configured layers, asked in order. With a rank list, the highest class any
 	 * layer reports wins and the top class stops the asking; without one, the first class reported wins.
 	 * Returns [ 'zone' => class or '', 'source' => label ], null when no layer is configured, or WP_Error when every
 	 * layer failed.
 	 */
-	public static function fire_zone( $lat, $lng ) {
+	public static function hazard_zone( $lat, $lng ) {
 		$layers = self::hazard_layers();
 		if ( ! $layers ) {
 			return null;
@@ -1238,7 +1437,7 @@ class ZDH_Geo {
 		}
 		$json      = json_decode( wp_remote_retrieve_body( $resp ), true );
 		$addresses = array();
-		$segments  = array();
+		$ways      = array();
 		foreach ( (array) ( $json['elements'] ?? array() ) as $el ) {
 			$tags = $el['tags'] ?? array();
 			if ( isset( $tags['addr:housenumber'], $tags['addr:street'] ) ) {
@@ -1258,11 +1457,11 @@ class ZDH_Geo {
 					'street'     => $street,
 					'street_key' => ZDH_DB::street_key( $street ),
 					'city'       => (string) ( $tags['addr:city'] ?? $city ),
-					'zip'        => (string) ( $tags['addr:postcode'] ?? $zip ),
+					'zip'        => self::zip_of( $tags['addr:postcode'] ?? $zip ),
 					'lat'        => round( $lat, 7 ),
 					'lng'        => round( $lng, 7 ),
 					'seg'        => null,
-					'apn'        => '',
+					'parcel'     => '',
 					'type'       => '',
 					'jur'        => '',
 					'source'     => 'osm',
@@ -1270,27 +1469,113 @@ class ZDH_Geo {
 			} elseif ( 'way' === $el['type'] && isset( $tags['highway'], $tags['name'] ) ) {
 				$path = array();
 				foreach ( (array) ( $el['geometry'] ?? array() ) as $pt ) {
-					$path[] = array( round( $pt['lat'], 6 ), round( $pt['lon'], 6 ) );
+					if ( is_array( $pt ) && isset( $pt['lat'], $pt['lon'] ) ) {
+						$path[] = array( round( (float) $pt['lat'], 6 ), round( (float) $pt['lon'], 6 ) );
+					}
 				}
-				$nodes = $el['nodes'] ?? array();
-				$segments[] = array(
+				list( $kind, $busy ) = self::osm_kind( $tags['highway'], $tags['access'] ?? '' );
+				$ways[] = array(
 					'id'       => (int) $el['id'],
-					'name'     => (string) $tags['name'],
-					'key'      => ZDH_DB::street_key( $tags['name'] ),
+					'nodes'    => array_map( 'intval', (array) ( $el['nodes'] ?? array() ) ),
 					'path'     => $path,
+					'name'     => (string) $tags['name'],
+					'kind'     => $kind,
+					'busy'     => $busy,
+					'road_class' => self::code( $tags['highway'] ),
+				);
+			}
+		}
+		$segments = self::way_segments( $ways );
+		return array( 'addresses' => self::tie_to_streets( $addresses, $segments ), 'segments' => $segments, 'note' => '' );
+	}
+
+	/**
+	 * The open map's roads as road segments. A road there can run through a dozen crossings in one piece, and a walk is
+	 * planned from corner to corner, so each is cut where another one shares its node (and a loop that meets nothing is cut
+	 * half way round: a segment runs between two corners). A piece's id is made from the road and the two nodes it runs
+	 * between, so the same stretch has the same id in every answer that cuts it there; an uncut road keeps its own.
+	 */
+	public static function way_segments( array $ways ) {
+		$uses = array();
+		foreach ( $ways as $w ) {
+			foreach ( count( $w['nodes'] ) === count( $w['path'] ) ? $w['nodes'] : array() as $n ) {
+				$uses[ $n ] = ( $uses[ $n ] ?? 0 ) + 1;
+			}
+		}
+		$out = array();
+		foreach ( $ways as $w ) {
+			$path  = $w['path'];
+			$nodes = $w['nodes'];
+			$last  = count( $path ) - 1;
+			if ( $last < 1 ) {
+				continue;   // one point is no road
+			}
+			$cuts  = array( 0 );
+			if ( count( $nodes ) === count( $path ) ) {
+				for ( $i = 1; $i < $last; $i++ ) {
+					if ( $uses[ $nodes[ $i ] ] > 1 ) {
+						$cuts[] = $i;
+					}
+				}
+			} else {
+				$nodes = array();
+			}
+			$cuts[] = $last;
+			// a stretch from a corner back to itself is no segment: cut it half way round
+			for ( $c = count( $cuts ) - 1; $nodes && $c > 0; $c-- ) {
+				if ( $nodes[ $cuts[ $c - 1 ] ] === $nodes[ $cuts[ $c ] ] && $cuts[ $c ] - $cuts[ $c - 1 ] >= 2 ) {
+					array_splice( $cuts, $c, 0, array( intdiv( $cuts[ $c - 1 ] + $cuts[ $c ], 2 ) ) );
+				}
+			}
+			for ( $c = 1, $n = count( $cuts ); $c < $n; $c++ ) {
+				$from  = $nodes ? $nodes[ $cuts[ $c - 1 ] ] : null;
+				$to    = $nodes ? $nodes[ $cuts[ $c ] ] : null;
+				$out[] = array(
+					'id'       => 2 === $n ? $w['id'] : (int) hexdec( substr( md5( $w['id'] . '|' . $from . '|' . $to ), 0, 12 ) ),
+					'name'     => $w['name'],
+					'key'      => ZDH_DB::street_key( $w['name'] ),
+					'path'     => array_slice( $path, $cuts[ $c - 1 ], $cuts[ $c ] - $cuts[ $c - 1 ] + 1 ),
 					'low'      => null,
 					'high'     => null,
 					'llow'     => null,
 					'lhigh'    => null,
 					'rlow'     => null,
 					'rhigh'    => null,
-					'fnode'    => $nodes ? (int) $nodes[0] : null,
-					'tnode'    => $nodes ? (int) end( $nodes ) : null,
-					'funclass' => (string) $tags['highway'],
+					'fnode'    => $from,
+					'tnode'    => $to,
+					'kind'     => $w['kind'],
+					'busy'     => $w['busy'],
+					'road_class' => $w['road_class'],
 				);
 			}
 		}
-		return array( 'addresses' => $addresses, 'segments' => $segments, 'note' => '' );
+		return $out;
+	}
+
+	/** Each house of the open map tied to the nearest stretch of its own street (TIE_M), so walks can be planned from it. */
+	public static function tie_to_streets( array $addresses, array $segments ) {
+		$by = array();
+		foreach ( $segments as $sg ) {
+			if ( count( $sg['path'] ) >= 2 ) {
+				$by[ $sg['key'] ][] = $sg;
+			}
+		}
+		foreach ( $addresses as $i => $a ) {
+			if ( null !== ( $a['seg'] ?? null ) || null === $a['lat'] || empty( $by[ $a['street_key'] ] ) ) {
+				continue;
+			}
+			$best = null;
+			$bd   = self::TIE_M;
+			foreach ( $by[ $a['street_key'] ] as $sg ) {
+				$d = self::dist_to_path_m( $a['lat'], $a['lng'], $sg['path'] );
+				if ( $d < $bd ) {
+					$bd   = $d;
+					$best = $sg['id'];
+				}
+			}
+			$addresses[ $i ]['seg'] = $best;
+		}
+		return $addresses;
 	}
 
 	/** "Oak Hollow Dr" -> "Oak Hollow Drive" (for the open map's name matching). */
@@ -1337,7 +1622,7 @@ class ZDH_Geo {
 	 */
 	public static function find( $streets, $cross, $hints ) {
 		$area  = function_exists( 'zdh_area_defaults' ) ? zdh_area_defaults() : array( 'state' => '' );
-		$zip   = preg_replace( '/[^0-9]/', '', (string) ( $hints['zip'] ?? '' ) );
+		$zip   = ZDZ_Postcode::kept( $hints['zip'] ?? '' );
 		$city  = (string) ( $hints['city'] ?? '' );
 		$state = (string) ( ( $hints['state'] ?? '' ) ?: $area['state'] );
 		$anchor = ( isset( $hints['lat'], $hints['lng'] ) && $hints['lat'] && $hints['lng'] ) ? array( (float) $hints['lat'], (float) $hints['lng'] ) : null;

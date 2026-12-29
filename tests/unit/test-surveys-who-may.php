@@ -14,8 +14,6 @@
  *
  * Standalone (its own PHP process): it loads the role and permission classes, which the in-process
  * unit tests run without. Run: php tests/unit/test-surveys-who-may.php
- *
- * Neutral data only.
  */
 
 error_reporting( E_ALL & ~E_DEPRECATED );
@@ -34,8 +32,15 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id() { return (int) ( $GLOBALS['zdz_test_current_user'] ?? 0 ); }
 }
 function admin_url( $p = '' ) { return 'https://app.example.com/wp-admin/' . $p; }
+if ( ! function_exists( 'wp_parse_url' ) ) {
+	function wp_parse_url( $u, $part = -1 ) { return parse_url( (string) $u, $part ); }
+}
 function esc_url( $s ) { return (string) $s; }
+if ( ! function_exists( 'esc_html__' ) ) {
+	function esc_html__( $s, $d = null ) { return htmlspecialchars( (string) $s, ENT_QUOTES ); }
+}
 function esc_html_e( $s, $d = null ) { echo htmlspecialchars( (string) $s, ENT_QUOTES ); }
+function esc_attr_e( $s, $d = null ) { echo htmlspecialchars( (string) $s, ENT_QUOTES ); }
 function wp_enqueue_style( ...$a ) { $GLOBALS['zsv_styles'][] = (string) $a[0]; }
 function wp_enqueue_script( ...$a ) { $GLOBALS['zsv_enqueued'][] = (string) $a[0]; $GLOBALS['zsv_needs'][ (string) $a[0] ] = (array) ( $a[2] ?? array() ); }
 function wp_localize_script( ...$a ) { return true; }
@@ -162,12 +167,24 @@ $h = (string) $app->render_dashboard_widget( OPERATOR );
 ok( false !== strpos( $h, 'id="zsv-widget"' ) && false === strpos( $h, 'zsv-w-actions-trio' ) && false !== strpos( $h, '<div class="zsv-w-actions">' ), 'an operator: the top row is the two buttons' );
 ok( false === strpos( $h, 'zsv-w-actions-pair' ), 'no pair wrapper' );
 ok( false === strpos( substr( $h, at_of( $h, 'id="zsv-sync"' ), at_of( $h, 'id="zsv-progress"' ) - at_of( $h, 'id="zsv-sync"' ) ), 'zsv-check-reviews' ), 'nothing sits between the sync button and the progress line' );
-ok( 1 === substr_count( $h, 'id="zsv-check-reviews"' ) && at_of( $h, '<details class="zsv-more">' ) < at_of( $h, 'id="zsv-check-reviews"' ) && at_of( $h, 'id="zsv-check-reviews"' ) < at_of( $h, '</details>' ), 'Check reviews is drawn once, under More tools' );
-ok( 1 === substr_count( $h, 'id="zsv-review-status"' ) && at_of( $h, 'id="zsv-check-reviews"' ) < at_of( $h, 'id="zsv-review-status"' ) && at_of( $h, 'id="zsv-review-status"' ) < at_of( $h, '</details>' ), 'and so is its result' );
+$more = (string) substr( $h, at_of( $h, '<details class="zsv-more">' ) );
+$more = (string) substr( $more, 0, at_of( $more, '</details>' ) );
+ok( 1 === substr_count( $h, 'id="zsv-check-reviews"' ) && 1 === substr_count( $more, 'id="zsv-check-reviews"' ), 'Check reviews is drawn once, under More tools' );
+ok( 1 === substr_count( $h, 'id="zsv-review-status"' ) && at_of( $more, 'id="zsv-check-reviews"' ) < at_of( $more, 'id="zsv-review-status"' ), 'and so is its result' );
 ok( substr_count( $h, '<div' ) === substr_count( $h, '</div>' ), 'the markup is balanced' );
 ok( 1 === substr_count( $h, 'id="zsv-greviews"' ), 'the Google reviews panel has its place for everybody the widget is drawn for' );
-ok( ZSV_App::markup( true ) === (string) $app->render_dashboard_widget( ADMIN ) && ZSV_App::markup( false ) === $h, 'the two layouts are the only two' );
-ok( array( 'zsv-widget-logic', 'zsv-widget' ) === array_slice( $GLOBALS['zsv_enqueued'], 0, 2 ) && array( 'zsv-widget-logic' ) === $GLOBALS['zsv_needs']['zsv-widget'], 'the widget\'s decisions are loaded before the widget, which says it needs them' );
+ok( ZSV_App::markup( true ) === (string) $app->render_dashboard_widget( ADMIN ) && ZSV_App::markup( false, false ) === $h, 'the two layouts are the only two' );
+ok( false !== strpos( ZSV_App::markup( true ), ZSV_Admin::PAGE ) && false === strpos( $h, ZSV_Admin::PAGE ), 'the link to the settings is drawn only for somebody the page opens for' );
+$drawn = array_values( array_unique( $GLOBALS['zsv_enqueued'] ) );
+ok( 'zsv-widget-logic' === $drawn[0] && 'zsv-widget' === end( $drawn ) && array_slice( $drawn, 0, -1 ) === $GLOBALS['zsv_needs']['zsv-widget'], 'the widget\'s decisions are loaded before the widget, which says it needs them' );
+
+// Somebody the site shows no survey customers: nothing they would be refused, and the place of their own tasks.
+foreach ( array( SALES => false, DENIED => false, STRANGER => false, ALLOWED => true, OPERATOR => true ) as $u => $sees ) {
+	$h = (string) $app->render_dashboard_widget( $u );
+	ok( $sees === ( false !== strpos( $h, 'id="zsv-run-batch"' ) ) && $sees === ( false !== strpos( $h, 'id="zsv-sync"' ) ) && $sees === ( false !== strpos( $h, 'id="zsv-stats"' ) ) && $sees === ( false !== strpos( $h, 'Loading' ) ), "user $u: " . ( $sees ? 'the whole widget' : 'no button and no figure' ) );
+	ok( ! $sees === ( false !== strpos( $h, 'Your account does not show survey customers. An administrator can change that. Tasks that a colleague sends you stand here.' ) ), "user $u: " . ( $sees ? 'no word of it' : 'and why' ) );
+	ok( false !== strpos( $h, 'id="zsv-tasks"' ) && substr_count( $h, '<div' ) === substr_count( $h, '</div>' ), "user $u: their own tasks have their place" );
+}
 
 // The check itself still asks for an administrator, whatever the page draws.
 $src = (string) file_get_contents( $inc . 'class-zsv-review-checker.php' );

@@ -45,11 +45,11 @@
    "expect": {
     "json": {
      "invoice_number": "EX-1001",
-     "total": 257.52,
+     "total": 220,
      "line_count": 2
     }
    },
-   "example_answer": "{\"invoice_number\": \"EX-1001\", \"total\": 257.52, \"line_count\": 2}"
+   "example_answer": "{\"invoice_number\": \"EX-1001\", \"total\": 220, \"line_count\": 2}"
   },
   {
    "id": "doc-invoice-pdf",
@@ -61,7 +61,7 @@
       {
        "type": "pdf",
        "file": "invoice-ex-2002.pdf",
-       "text": "Example Glass Co. INVOICE EX-2002. Date: 2026-10-20. Tempered glass panel 24x36, 2, 95.00, 190.00. Display shelf kit, 3, 44.00, 132.00. Delivery, 1, 90.00, 90.00. Total $412.00."
+       "text": "Example Paper Co. INVOICE EX-2002. Date: 2026-10-20. Printer paper, box, 2, 95.00, 190.00. Desk lamp, 3, 44.00, 132.00. Delivery, 1, 90.00, 90.00. Total $412.00."
       },
       {
        "type": "text",
@@ -208,7 +208,7 @@
   },
   {
    "id": "doc-note-photo",
-   "system": "Read the salesperson's handwritten measuring note.",
+   "system": "Read the handwritten order note.",
    "messages": [
     {
      "role": "user",
@@ -220,7 +220,7 @@
       },
       {
        "type": "text",
-       "text": "How many shelving units and cabinets, and the door size as written (width x height)?"
+       "text": "How many floor lamps and benches, and the size of the table top as written?"
       }
      ]
     }
@@ -228,32 +228,32 @@
    "json_schema": {
     "type": "object",
     "properties": {
-     "shelving_units": {
+     "floor_lamps": {
       "type": "integer"
      },
-     "cabinets": {
+     "benches": {
       "type": "integer"
      },
-     "door_size": {
+     "table_top_size": {
       "type": "string"
      }
     },
     "required": [
-     "shelving_units",
-     "cabinets",
-     "door_size"
+     "floor_lamps",
+     "benches",
+     "table_top_size"
     ],
     "additionalProperties": false
    },
    "max_output": 3000,
    "expect": {
     "json": {
-     "shelving_units": 3,
-     "cabinets": 2,
-     "door_size": "36 x 80"
+     "floor_lamps": 3,
+     "benches": 2,
+     "table_top_size": "24 x 48"
     }
    },
-   "example_answer": "{\"shelving_units\": 3, \"cabinets\": 2, \"door_size\": \"36 x 80\"}"
+   "example_answer": "{\"floor_lamps\": 3, \"benches\": 2, \"table_top_size\": \"24 x 48\"}"
   }
  ]
 }

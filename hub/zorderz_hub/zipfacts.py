@@ -1,6 +1,6 @@
 """What each ZIP is like; the ZIP areas and the hazard layer are the region pack's.
 
-Homes and owners, people and income, hazard zones and the age of the homes; in Charts, ask by them, shade the ZIP
+Homes and owners, people and income, the age of the homes and the region's zones; in Charts, ask by them, shade the ZIP
 map by them, rate sales per 1,000 homes and show a ZIP's profile when it's tapped.
 
 Sources, all public and free, no account or key:
@@ -9,9 +9,9 @@ Sources, all public and free, no account or key:
     hub reads only the ZIP rows of the service area by asking for parts of each file (HTTP Range): about 15
     small requests per table, not the 20-50 MB file.
   * US Census Bureau Gazetteer, ZIP Code Tabulation Areas: land area (for people per square mile). 1 MB.
-  * the region pack's hazard layer (optional): zones with a class, of which the region names its top two
-    ("very_high" and "high" in region.json) and what they are called (labels.hazard_vh / hazard_h / hazard).
-    Only the zones inside the service area's rectangle are asked for, simplified to about 40 m.
+  * the region pack's zone layer (optional, "hazard"): zones with a class, of which the region names two groups
+    ("top" and "second" in region.json) and what they are called (labels.hazard_top / hazard_second / hazard).
+    Only the zones inside the service area's rectangle are asked for, simplified a little.
 
 What leaves this computer: the Census files are fetched by byte ranges. The ZIP range is found by reading the
 file's own sorted rows and is never written in a request, but the last range read brackets the service area's
@@ -45,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import amounts
 from . import polite as P
 from . import region as R
 
@@ -68,8 +69,8 @@ PEEK = 4096                           # bytes read at each step of the search
 MAX_LINE = 1024 * 1024                # a longer line means the file isn't what it should be
 CLOSE_ENOUGH = 32 * 1024              # stop searching when the window is this small, then read it whole
 MAX_BLOCK = 6 * 1024 * 1024           # the service area's rows of one table, with margin
-CELL = 0.0015                         # degrees: the fire-zone grid (about 140 x 165 m here)
-SIMPLIFY = 0.0004                     # degrees: the hazard polygons simplified on the server (about 40 m)
+CELL = 0.0015                         # degrees: the grid the hazard zones are laid on
+SIMPLIFY = 0.0004                     # degrees: how far the server may simplify a hazard outline
 HAZARD_PAGE = 1000
 HAZARD_MAX_PAGES = 60
 MIN_HOMES = 200                       # fewer homes than this: no rate (one job would swing it wildly)
@@ -112,30 +113,28 @@ FACTS = {
     "age65_pct": ("Aged 65 or older", "pct", "Share of the people aged 65 or older (ACS)"),
     "land_sqmi": ("Land area", "sqmi", "Land area in square miles (Census Gazetteer)"),
     "density": ("People per sq mi", "per_sqmi", "People per square mile of land"),
-    # the hazard layer's classes: what they are called is the region's (labels.hazard_vh / hazard_h / hazard)
-    "fire_vh_pct": ("In the top hazard class", "pct", "Share of the ZIP's area in the region's top hazard class"),
-    "fire_h_pct": ("In the second hazard class", "pct", "Share of the ZIP's area in the region's second hazard class"),
-    "fire_pct": ("In the top two hazard classes", "pct", "Share of the ZIP's area in the region's top two hazard "
+    # the zone layer's two groups of classes: what they are called is the region's (labels.hazard_top / hazard_second / hazard)
+    "hazard_top_pct": ("In the top hazard class", "pct", "Share of the ZIP's area in the region's top hazard class"),
+    "hazard_second_pct": ("In the second hazard class", "pct", "Share of the ZIP's area in the region's second hazard class"),
+    "hazard_pct": ("In the top two hazard classes", "pct", "Share of the ZIP's area in the region's top two hazard "
                                                          "classes"),
     # the place facts (places.py), merged in by Store.zip_facts()
-    "coast_mi": ("Miles to the coast", "miles", "Median straight-line miles from the ZIP's homes to the ocean or a bay "
-                                                "(Census coastline)"),
-    "burned_pct": ("Homes inside a past wildfire", "pct", "Share of the ZIP's homes inside a wildfire perimeter since "
-                                                          "1950 (the region's fire history)"),
-    "fire_count": ("Wildfires since 1950", "count", "Wildfires since 1950 whose perimeter reached the ZIP (the region's fire "
-                                                    "history)"),
-    "last_fire_year": ("Last wildfire", "year", "The most recent year a wildfire perimeter reached the ZIP"),
-    # what the vector feed looks for is the region's (labels.vector, vector.species)
-    "vector_q8": ("Watched species found", "quarters", "Of the last 8 quarters, how many found one of the region's "
-                                                       "watched species in the ZIP's surveillance zone"),
+    "coast_mi": ("Miles to the coast", "miles", "Median straight-line miles from the ZIP's homes to the coast"),
+    # the region's dated outlines and what is counted there by place and time: what they are called is the region's
+    # (labels.event / events, labels.sightings)
+    "past_event_pct": ("Homes a past {event} reached", "pct", "Share of the ZIP's homes inside the outline of one of the "
+                                                              "region's past events"),
+    "past_event_count": ("Past {events} on record", "count", "The region's past events whose outline reached the ZIP"),
+    "hazard_year": ("Year of the last {event}", "year", "The most recent year a past event's outline reached the ZIP"),
+    "sightings_q8": ("Sightings", "quarters", "Of the last 8 quarters, how many had a sighting in the ZIP or in its area"),
     "tax_rate": ("Sales tax rate", "rate", "The sales tax rate where most of the ZIP's homes are (the region's tax "
                                            "areas)"),
 }
-PLACE_KEYS = ("coast_mi", "burned_pct", "fire_count", "last_fire_year", "vector_q8", "tax_rate")
+PLACE_KEYS = ("coast_mi", "past_event_pct", "past_event_count", "hazard_year", "sightings_q8", "tax_rate")
 ACS_KEYS = ("population", "households", "homes", "owner_pct", "single_family_pct", "home_value", "year_built",
             "pre1980_pct", "built_1980s_90s_pct", "built_2000_pct", "income", "age", "age65_pct")
 GAZ_KEYS = ("land_sqmi", "density")
-FIRE_KEYS = ("fire_vh_pct", "fire_h_pct", "fire_pct")
+HAZARD_KEYS = ("hazard_top_pct", "hazard_second_pct", "hazard_pct")
 # what a rate is per: key -> (fact, words)
 BASES = {"homes": ("homes", "1,000 homes"), "households": ("households", "1,000 households"),
          "people": ("population", "1,000 people")}
@@ -163,7 +162,7 @@ def settings(cfg):
     return {
         "mode": str(z.get("mode", "on")).lower(),                 # on | off (no fetching, no answers)
         "fetch": str(z.get("fetch", "auto")).lower(),             # auto | python | curl
-        "fire": str(z.get("fire", "on")).lower() if hazard is not None else "off",   # on | off (no hazard layer)
+        "hazard_zones": str(z.get("hazard", "on")).lower() if hazard is not None else "off",   # on | off (no hazard layer)
         "acs_base": str(z.get("acs_base") or ACS_BASE).rstrip("/"),
         "gaz_base": str(z.get("gaz_base") or GAZ_BASE).rstrip("/"),
         "hazard": hazard,
@@ -175,52 +174,60 @@ def settings(cfg):
 # how a fact reads inside a sentence
 NOUNS = {"owner_pct": "owner-occupied share", "single_family_pct": "single-family share",
          "pre1980_pct": "share built before 1980", "built_1980s_90s_pct": "share built 1980–1999",
-         "built_2000_pct": "share built 2000 or later", "fire_vh_pct": "share in the top hazard class",
-         "fire_h_pct": "share in the second hazard class", "fire_pct": "share in the top two hazard classes",
+         "built_2000_pct": "share built 2000 or later", "hazard_top_pct": "share in the top hazard class",
+         "hazard_second_pct": "share in the second hazard class", "hazard_pct": "share in the top two hazard classes",
          "density": "people per square mile", "land_sqmi": "land area", "population": "population",
          "homes": "number of homes", "households": "number of households", "age65_pct": "share aged 65 or older",
-         "coast_mi": "miles to the coast", "burned_pct": "share of homes inside a past wildfire",
-         "fire_count": "number of wildfires since 1950", "last_fire_year": "year of the last wildfire",
-         "vector_q8": "quarters a watched species was found", "tax_rate": "sales tax rate"}
+         "coast_mi": "miles to the coast", "past_event_pct": "share of homes a past {event} reached",
+         "past_event_count": "number of past {events} on record", "hazard_year": "year of the last {event}",
+         "sightings_q8": "quarters with a sighting", "tax_rate": "sales tax rate"}
 
 # The facts whose words are the region's: fact key -> the region pack's label key.
-REGION_WORDED = {"fire_vh_pct": "hazard_vh", "fire_h_pct": "hazard_h", "fire_pct": "hazard", "vector_q8": "vector"}
+REGION_WORDED = {"hazard_top_pct": "hazard_top", "hazard_second_pct": "hazard_second", "hazard_pct": "hazard",
+                 "sightings_q8": "sightings"}
 
 
 def _region_word(key):
-    """The region pack's label for a fact it words itself ("In a Very High fire zone"), or ""."""
+    """The region pack's label for a fact it words itself ("In a flood zone"), or ""."""
     lk = REGION_WORDED.get(key)
-    if not lk:
-        return ""
-    try:
-        return str(R.current().labels.get(lk) or "").strip()
-    except Exception:                       # no region loaded: Core's words
-        return ""
+    return str((R.current().data.get("labels") or {}).get(lk) or "").strip() if lk else ""
+
+
+def _with_events(text):
+    """A text about past events, with what the region calls one and several of them ("flood", "floods")."""
+    return text.replace("{events}", R.current().label("events")).replace("{event}", R.current().label("event"))
 
 
 def noun_of(key):
     lab = _region_word(key)
     if lab:
         low = lab[0].lower() + lab[1:]
-        if key == "vector_q8":
+        if key == "sightings_q8":
             return "quarters with " + low
         return ("share " + low) if low.startswith("in ") else low
-    return NOUNS.get(key) or label_of(key).lower()
+    return _with_events(NOUNS[key]) if key in NOUNS else label_of(key).lower()
 
 
 def label_of(key):
-    return _region_word(key) or (FACTS[key][0] if key in FACTS else key)
+    return _region_word(key) or (_with_events(FACTS[key][0]) if key in FACTS else key)
 
 
 def unit_of(key):
     return FACTS[key][1] if key in FACTS else "count"
 
 
+def base_words(per):
+    """What a rate is per: "1,000 homes"."""
+    return amounts.marks(BASES[per][1])
+
+
 def fmt(v, unit, short=False):
-    """A fact as people say it: "$812,000", "64%", "1986", "41.4 years", "1,250 per sq mi"."""
-    if v is None:
-        return "—"
-    v = float(v)
+    """A fact as people say it: "$250,000", "60%", "1960", "40.0 years", "1,200 per sq mi". The sign is always the dollar's:
+    the Census counts in US dollars, whatever the business's own money is."""
+    return "—" if v is None else amounts.marks(_fmt(float(v), unit, short))
+
+
+def _fmt(v, unit, short):
     if unit == "money":
         if short and abs(v) >= 10000:
             return f"${v / 1000:,.0f}k"
@@ -548,7 +555,7 @@ def _pct(a, b):
 
 # ---------------------------------------------------------------- Census Gazetteer (land area)
 def read_gazetteer(fetcher, base, today, zips, newer_than=None):
-    """({zip: land square miles}, year). with newer_than (the year on file), only newer years are looked
+    """({zip: land square miles}, year). With newer_than (the year on file), only newer years are looked
     for, each with a one-byte request first; None when there is none (the 1 MB file isn't downloaded again)."""
     tried = []
     stop = today.year - 4 if newer_than is None else max(today.year - 4, int(newer_than))
@@ -592,13 +599,11 @@ def read_gazetteer(fetcher, base, today, zips, newer_than=None):
 
 # ---------------------------------------------------------------- the region's hazard zones
 def hazard_classes(lay):
-    """{"vh": [class values], "h": [class values]}: the class values the region names for its hazard layer's top
-    class ("very_high") and its second ("high"). Core assumes none: a layer whose region names no classes is not
-    read (settings() turns the hazard facts off)."""
+    """{"top": [class values], "second": [class values]}: the class values the region names for its hazard layer's top
+    class and its second. Core assumes none: a layer whose region names no classes is not read (settings() turns the hazard
+    facts off)."""
     c = dict((lay.spec.get("classes") if lay is not None else None) or {})
-    vh = list(c.get("very_high")) if isinstance(c.get("very_high"), list) else []
-    h = list(c.get("high")) if isinstance(c.get("high"), list) else []
-    return {"vh": vh, "h": h}
+    return {k: list(c[k]) if isinstance(c.get(k), list) else [] for k in ("top", "second")}
 
 
 def _lit(v):
@@ -608,7 +613,7 @@ def _lit(v):
 def hazard_query_url(lay, bounds_, offset):
     lat0, lat1, lon0, lon1 = bounds_
     cls = hazard_classes(lay)
-    vals = ",".join(_lit(v) for v in cls["vh"] + cls["h"])
+    vals = ",".join(_lit(v) for v in cls["top"] + cls["second"])
     q = {
         "where": lay.with_filter(f"CLASS IN ({vals})"),
         "geometry": json.dumps({"xmin": lon0, "ymin": lat0, "xmax": lon1, "ymax": lat1,
@@ -625,10 +630,10 @@ def hazard_query_url(lay, bounds_, offset):
 
 
 def read_hazard(fetcher, lay, bounds_, known=None):
-    """{"vh": [rings per feature], "h": [...]}, {"layer": {"edited", ...}}. With `known` (the layer's info on
+    """{"top": [rings per feature], "second": [...]}, {"layer": {"edited", ...}}. With `known` (the layer's info on
     file), returns None when its edit date and the rectangle are unchanged, after one small request (the zones
     aren't downloaded again)."""
-    out = {"vh": [], "h": []}
+    out = {"top": [], "second": []}
     meta = fetcher.json(f"{lay.url}?f=json")
     fields = {str(f.get("name") or "").casefold() for f in meta.get("fields") or [] if isinstance(f, dict)}
     if fields and lay.f("CLASS").casefold() not in fields:
@@ -652,10 +657,10 @@ def read_hazard(fetcher, lay, bounds_, known=None):
             rings = [np.asarray(r, dtype=float)[:, :2] for r in rings if len(r) >= 3]
             if not rings:
                 continue
-            if c in cls["vh"]:
-                out["vh"].append(rings)
-            elif c in cls["h"]:
-                out["h"].append(rings)
+            if c in cls["top"]:
+                out["top"].append(rings)
+            elif c in cls["second"]:
+                out["second"].append(rings)
         n += len(feats)
         if not feats or not (got.get("exceededTransferLimit") or len(feats) >= HAZARD_PAGE):
             break
@@ -754,11 +759,11 @@ def shares(zip_areas, masks, grid):
     return out
 
 
-def fire_shares(zip_areas, fhsz, bounds_):
+def hazard_shares(zip_areas, zones, bounds_):
     grid = Grid(bounds_)
-    vh = mask_of(fhsz["vh"], grid)
-    h = mask_of(fhsz["h"], grid) & ~vh
-    got = shares(zip_areas, {"fire_vh_pct": vh, "fire_h_pct": h, "fire_pct": vh | h}, grid)
+    top = mask_of(zones["top"], grid)
+    second = mask_of(zones["second"], grid) & ~top
+    got = shares(zip_areas, {"hazard_top_pct": top, "hazard_second_pct": second, "hazard_pct": top | second}, grid)
     return got
 
 
@@ -791,7 +796,7 @@ class Store:
         return self._cache
 
     def zip_facts(self):
-        """The Census and the state fire agency facts, with the place facts added where they're on file."""
+        """The Census and the hazard facts, with the place facts added where they're on file."""
         base = (self.facts() or {}).get("zips") or {}
         extra = self._places_facts()
         if not extra:
@@ -837,8 +842,8 @@ class Store:
         out = []
         if f.get("acs_year"):
             out.append(acs_label(f["acs_year"]))
-        if f.get("fire"):
-            out.append((((self.facts() or {}).get("fire") or {}).get("label")) or HAZARD_LABEL)
+        if f.get("hazard"):
+            out.append(f["hazard"].get("label") or HAZARD_LABEL)
         try:
             if self._places_facts():
                 out += self._places.sources()
@@ -883,9 +888,9 @@ class Updater:
         return (now - built).days >= self.set["every_days"]
 
     def run_once(self, today=None, say=None, force=False, only_if_due=False):
-        """Read every source once; a part that fails keeps what was read before. Returns the status written. one
-        download at a time on this computer; a Census year already on file, a Gazetteer with no newer year,
-        and the state fire agency layers with the same edit date are not downloaded again (unless `force`)."""
+        """Read every source once; a part that fails keeps what was read before. Returns the status written. One
+        download at a time on this computer; a Census year already on file, a Gazetteer with no newer year and a
+        hazard layer with the same edit date are not downloaded again (unless `force`)."""
         say = say or (lambda *_: None)
         with P.slot(self.cfg, "ZIP facts", say=say):
             if only_if_due and not self.due():                 # done by hand while this waited
@@ -913,12 +918,13 @@ class Updater:
             self.running = False
             return st
         zips = sorted(areas)
-        new = {"version": 1, "zips": {z: dict((old.get("zips") or {}).get(z) or {}) for z in zips},
+        new = {"version": 2, "zips": {z: {k: v for k, v in ((old.get("zips") or {}).get(z) or {}).items() if k in FACTS}
+                                      for z in zips},
                "moe": dict(old.get("moe") or {})}
-        for k in ("acs_year", "gaz_year", "fire", "parts"):
+        for k in ("acs_year", "gaz_year", "hazard", "parts"):
             if k in old:
                 new[k] = old[k]
-        parts = dict(new.get("parts") or {})
+        parts = {k: v for k, v in (new.get("parts") or {}).items() if k in ("acs", "gazetteer", "hazard")}
 
         # 1. Census ACS
         try:
@@ -967,35 +973,35 @@ class Updater:
             new["zips"][z]["density"] = round(p / a, 1) if p is not None and a else None
 
         # 3. the region's hazard zones
-        if self.set["fire"] == "on":
+        if self.set["hazard_zones"] == "on":
             try:
                 b = self._bounds(areas)
                 have = old.get("zips") or {}
-                known = (old.get("fire") or {}).get("layers") if not force and (old.get("parts") or {}).get("fire") \
-                    and all(FIRE_KEYS[0] in (have.get(z) or {}) for z in zips) else None
+                known = (old.get("hazard") or {}).get("layers") if not force and (old.get("parts") or {}).get("hazard") \
+                    and all(HAZARD_KEYS[0] in (have.get(z) or {}) for z in zips) else None
                 read = read_hazard(self.fetcher, self.set["hazard"], b, known=known)
                 if read is None:
                     say("Hazard zones: the layer hasn't been edited since it was read; not read again")
                 else:
-                    fhsz, info = read
-                    got = fire_shares(areas, fhsz, b)
+                    zones, info = read
+                    got = hazard_shares(areas, zones, b)
                     for z in zips:
-                        for k in FIRE_KEYS:
+                        for k in HAZARD_KEYS:
                             new["zips"][z][k] = got[z].get(k)
-                    new["fire"] = {"label": self.set["hazard"].label or HAZARD_LABEL, "layers": info}
-                    parts["fire"] = now.isoformat(timespec="seconds")
-                    say(f"Hazard zones: {len(fhsz['vh'])} Very High and {len(fhsz['h'])} High areas")
+                    new["hazard"] = {"label": self.set["hazard"].label or HAZARD_LABEL, "layers": info}
+                    parts["hazard"] = now.isoformat(timespec="seconds")
+                    say(f"Hazard zones: {len(zones['top'])} areas of the top class and {len(zones['second'])} of the second")
             except FactsError as e:
-                st["errors"]["fire"] = str(e)[:200]
+                st["errors"]["hazard"] = str(e)[:200]
                 say(f"Hazard zones: {e}")
             except Exception as e:                                # noqa: BLE001
-                st["errors"]["fire"] = f"couldn't read or place the zones ({type(e).__name__})"
-                say(f"Hazard zones: {st['errors']['fire']}")
+                st["errors"]["hazard"] = f"couldn't read or place the zones ({type(e).__name__})"
+                say(f"Hazard zones: {st['errors']['hazard']}")
         else:
             for z in zips:
-                for k in FIRE_KEYS:
+                for k in HAZARD_KEYS:
                     new["zips"][z].pop(k, None)
-            new.pop("fire", None)
+            new.pop("hazard", None)
 
         new["parts"] = parts
         stamp = now.isoformat(timespec="seconds")
@@ -1055,7 +1061,7 @@ def summary(store, now=None):
     zips = f.get("zips") or {}
     out = {"zips": sum(1 for v in zips.values() if v.get("population") is not None),
            "acs": acs_label(f["acs_year"]) if f.get("acs_year") else None,
-           "gazetteer": f.get("gaz_year"), "fire": bool(f.get("fire")),
+           "gazetteer": f.get("gaz_year"), "hazard": bool(f.get("hazard")),
            "built": f.get("built"), "last_try": st.get("finished"), "error": st.get("error") or ""}
     try:                                                  # a monthly check that found nothing new is fresh
         last = max(dt.datetime.fromisoformat(str(x)) for x in (f.get("built"), f.get("checked")) if x)

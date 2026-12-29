@@ -1,9 +1,6 @@
 /* Charts. Colours for data come from the hub; these are UI tokens only. */
 .zch { --zch-ink: #1d2327; --zch-muted: #646970; --zch-line: #dcdcde; --zch-surface: #fff;
        --zch-accent: #2271b1; --zch-bad: #b32d2e; --zch-good: #00a32a; color: var(--zch-ink); }
-@media (prefers-color-scheme: dark) {
-  .zch.zch-dark-ok { --zch-ink: #f0f0f1; --zch-muted: #a7aaad; --zch-line: #3c434a; --zch-surface: #1d2327; }
-}
 .zch-layout { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 24px; }
 @media (max-width: 900px) { .zch-layout { grid-template-columns: 1fr; } }
 .zch-main { min-width: 0; }
@@ -27,6 +24,8 @@
 .zch-reading { margin: 4px 0 8px; }
 .zch-muted { color: var(--zch-muted); font-size: 13px; }
 .zch-clarify { font-weight: 600; margin: 4px 0; }
+.zch-kept { margin: 4px 0; font-size: 13px; }
+.zch-kept-off { padding: 6px 2px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .zch-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 8px 0; }
 .zch-types, .zch-measure-toggle { display: inline-flex; border: 1px solid var(--zch-line); border-radius: 6px; overflow: hidden; }
 .zch-seg { border: 0; background: var(--zch-surface); padding: 6px 10px; cursor: pointer; font-size: 13px; min-height: 32px; }
@@ -41,7 +40,7 @@
 .zch-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0; }
 .zch-save-title { min-width: 220px; }
 .zch-table-wrap { overflow-x: auto; }
-.zch-table td.num, .zch-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.zch .zch-table td.num, .zch .zch-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .zch-total { font-weight: 600; }
 .zch-lines { border-top: 1px solid var(--zch-line); padding-top: 12px; }
 .zch-lines-form { display: flex; gap: 6px; }
@@ -76,7 +75,6 @@
 .zch-venn-wrap { max-width: 520px; }
 .zch-venn { width: 100%; height: auto; display: block; }
 .zch-venn.is-compact { max-height: 220px; }
-.zch-venn-name { font: 600 14px system-ui, sans-serif; }
 .zch-venn-n { font: 700 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
   .zch-seg { padding: 6px 8px; font-size: 12px; }
@@ -182,7 +180,7 @@ html.zch-full-open, html.zch-full-open body { overflow: hidden; }
   font-size: 22px; line-height: 1; cursor: pointer; }
 .zch-drill-x:hover, .zch-drill-x:focus-visible { background: var(--sys-surface, rgba(128,128,128,.12)); }
 .zch-drill-chart .zch-canvas { height: 170px; }
-/* round 2: the tapped period, a widened window when it is thin, and the whole range */
+/* a drilled bar's own bars: the tapped period, a widened window when it is thin, and the whole range */
 .zch-drill-bar { margin: 6px 0 10px; }
 .zch-drill-barlabel { margin: 0 0 2px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .zch-drill-bar-all .zch-drill-barlabel { color: var(--zch-muted, #646970); }
@@ -201,7 +199,7 @@ html.zch-full-open, html.zch-full-open body { overflow: hidden; }
 .zch-drill-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .zch-drill-table { width: auto; min-width: 100%; border-collapse: collapse; font-size: 13px; }
 .zch-drill-table th, .zch-drill-table td { padding: 6px 8px; border-bottom: 1px solid var(--sys-border, #e0e0e0); text-align: left; white-space: nowrap; }
-.zch-drill-table td.num { text-align: right; }
+.zch-drill-table td.num, .zch-drill-table th.num { text-align: right; }
 .zch-drill-table a { color: var(--sys-brand, #2271b1); }
 .zch-drill-table td.wrap { white-space: normal; min-width: 180px; }
 /* the theme makes every table in an app card display:block (app.css ".dash-widget-body table"), which
@@ -222,7 +220,6 @@ html.zch-full-open, html.zch-full-open body { overflow: hidden; }
   background: var(--sys-surface, #fff); font-size: 14px; }
 .zch-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
 .zch-card-head strong { font-size: 15px; }
-.zch-card-link { margin-left: auto; color: var(--sys-brand, #2271b1); font-size: 13px; }
 .zch-badge { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--sys-border, #c3c4c7); font-size: 12px;
   text-transform: capitalize; }
 .zch-badge.is-soft { text-transform: none; color: var(--zch-muted, #646970); }
@@ -451,7 +448,7 @@ html.zch-full-open, html.zch-full-open body { overflow: hidden; }
 .zch-fit-narrow .zch-wx .zch-canvas { height: 240px; }
 .zch-wx-note { margin: 6px 0 0; font-size: 12px; }
 .zch-wx-cell { color: var(--zch-muted); }
-/* what each ZIP is like (Census ACS, fire history) */
+/* what each ZIP is like (Census ACS, the region's own layers) */
 .zch-zp-wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin: 0 0 10px; }
 .zch-zp { padding: 10px 12px; border: 1px solid var(--sys-border, var(--zch-line, #dcdcde)); border-radius: 12px; }
 .zch-zp-head { margin: 0 0 6px; font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }

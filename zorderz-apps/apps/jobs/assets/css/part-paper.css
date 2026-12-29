@@ -1,0 +1,6 @@
+/* The day the paperwork names. Theme tokens only; inks and sizes as projects.css says. */
+.zprj-paper { margin: var(--ref-space-2, 8px) 0; border: 1px dashed var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.zprj-paper .zprj-row { flex-wrap: wrap; }
+.zprj-paper.is-past strong { font-weight: var(--sys-font-wt-md, 500); }
+.zprj-paper-crm { margin: 0; padding-left: 18px; font-size: var(--ref-font-xs, 14px); color: var(--sys-text-sec); }
+.zprj-suggested { font-weight: var(--sys-font-wt-sb, 600); }

@@ -1,0 +1,98 @@
+/* Zorderz Scheduler: the booking sheet (assets/js/book.js), inside the platform's own sheet (zdz-kit.css).
+ * Platform colors only, each with a fallback, so light, dark, system and sunlight all follow the theme.
+ * Every control is at least 44 px high; form text is 16 px, so a phone does not zoom the page. */
+
+.zsch-bk-sheet .zsch-bk-foot[hidden] { display: none; }
+.zsch-bk [hidden] { display: none !important; }
+.zsch-bk, .zsch-bk * { box-sizing: border-box; }
+.zsch-bk { font-size: 15px; color: var(--sys-text, #0F172A); }
+
+.zsch-bk-where { margin: 0 0 12px; color: var(--sys-text-sec, #475569); overflow-wrap: anywhere; }
+.zsch-bk-small { margin: 6px 0 0; font-size: 15px; color: var(--sys-text-sec, #475569); }
+.zsch-bk-small:empty { display: none; }
+.zsch-bk-done { margin: 6px 0 10px; font-size: 18px; font-weight: 600; }
+
+.zsch-bk-note, .zsch-bk-err, .zsch-bk-clash { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; font-size: 15px; }
+.zsch-bk-note { background: var(--sys-tint-info-bg, #E0F2FE); color: var(--sys-tint-info-fg, #075985); }
+.zsch-bk-err { background: var(--sys-tint-error-bg, #FEE2E2); color: var(--sys-tint-error-fg, #991B1B); }
+.zsch-bk-clash { margin: 8px 0 0; background: var(--sys-tint-warning-bg, #FEF3C7); color: var(--sys-tint-warning-fg, #92400E); }
+.zsch-bk-basis { display: block; margin-top: 2px; font-size: 14px; }
+
+.zsch-bk-field { display: block; margin: 0 0 16px; }
+.zsch-bk-label { display: block; margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+
+/* people and days: chips you tap on and off */
+.zsch-bk-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.zsch-bk-days { flex-wrap: nowrap; overflow-x: auto; padding: 2px 2px 6px; margin: -2px -2px 0; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.zsch-bk-chip {
+	display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px 6px 6px;
+	border: 1.5px solid var(--sys-border-strong, #CBD5E1); border-radius: 12px;
+	background: var(--sys-surface, #FFFFFF); color: var(--sys-text, #0F172A);
+	font: inherit; font-size: 15px; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.zsch-bk-chip.is-on { border-color: var(--sys-brand, #2563EB); background: var(--sys-brand-light, #EFF6FF); box-shadow: inset 0 0 0 1px var(--sys-brand, #2563EB); }
+.zsch-bk-chip[disabled] { cursor: default; }
+.zsch-bk-chip[disabled]:not(.is-on) { opacity: .55; }
+.zsch-bk-chip:focus-visible, .zsch-bk-input:focus-visible, .zsch-bk-job:focus-visible { outline: 3px solid var(--sys-brand, #2563EB); outline-offset: 2px; }
+.zsch-bk-dot {
+	display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 32px; height: 32px; padding: 0 4px;
+	border: 1px solid var(--sys-border, #E2E8F0); border-radius: 16px;
+	background: var(--sys-surface-subtle, #F1F5F9); color: var(--sys-text, #0F172A); font-size: 13px; font-weight: 700;
+}
+.zsch-bk-chip.is-on .zsch-bk-dot { background: var(--sys-brand, #2563EB); color: var(--sys-text-brand, #FFFFFF); border-color: transparent; }
+.zsch-bk-name { font-weight: 600; }
+.zsch-bk-role { font-size: 13px; color: var(--sys-text-sec, #475569); }
+.zsch-bk-day { flex: 0 0 auto; flex-direction: column; gap: 0; min-width: 76px; padding: 6px 8px; text-align: center; scroll-snap-align: start; }
+.zsch-bk-day.is-off .zsch-bk-role { color: var(--sys-tint-warning-fg, #92400E); }
+
+/* fields */
+.zsch-bk-input {
+	width: 100%; min-height: 44px; padding: 8px 10px; border: 1.5px solid var(--sys-border-strong, #CBD5E1); border-radius: 12px;
+	background: var(--sys-surface, #FFFFFF); color: var(--sys-text, #0F172A); font: inherit; font-size: 16px;
+}
+textarea.zsch-bk-input { min-height: 64px; resize: vertical; }
+.zsch-bk-pick { display: flex; align-items: center; gap: 10px; margin-top: 8px; color: var(--sys-text-sec, #475569); }
+.zsch-bk-pick span { flex: 0 0 auto; }
+.zsch-bk-pick .zsch-bk-input { flex: 1 1 auto; min-width: 0; }
+.zsch-bk-times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.zsch-bk-times .zsch-bk-small { display: block; margin: 0 0 4px; }
+.zsch-bk-busy { list-style: none; margin: 8px 0 0; padding: 0; color: var(--sys-text-sec, #475569); }
+.zsch-bk-busy:empty { display: none; }
+.zsch-bk-busy li { padding: 2px 0; }
+
+/* the buttons at the bottom */
+.zsch-bk-row { display: flex; justify-content: center; gap: 8px; margin-top: 4px; }
+.zsch-bk-danger, .zsch-bk-danger:hover { color: var(--sys-tint-error-fg, #991B1B); }
+
+/* one ask for another time: on a visit's sheet, and above the calendar */
+.zsch-ask { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--sys-border, #E2E8F0); border-radius: 12px; background: var(--sys-surface-subtle, #F1F5F9); color: var(--sys-text, #0F172A); font-size: 15px; overflow-wrap: anywhere; }
+.zsch-ask, .zsch-ask * { box-sizing: border-box; }
+.zsch-ask.is-yours { border-color: transparent; background: var(--sys-tint-warning-bg, #FEF3C7); color: var(--sys-tint-warning-fg, #92400E); }
+.zsch-ask p { margin: 0; }
+.zsch-ask-head { font-weight: 700; }
+.zsch-ask .zsch-ask-word { margin-top: 4px; font-style: italic; }
+.zsch-ask .zsch-bk-err { margin: 8px 0 0; }
+.zsch-ask .zsch-bk-err[hidden] { display: none; }
+.zsch-ask-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.zsch-ask-acts .zsch-bk-input { flex: 1 1 180px; width: auto; min-width: 0; }
+.zsch-ask-btn { min-height: 44px; padding: 8px 18px; border: 1.5px solid var(--sys-border-strong, #CBD5E1); border-radius: 12px; background: var(--sys-surface, #FFFFFF); color: var(--sys-text, #0F172A); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.zsch-ask-btn.is-go { border-color: transparent; background: var(--sys-brand, #2563EB); color: var(--sys-text-brand, #FFFFFF); }
+.zsch-ask-btn:disabled { opacity: .55; cursor: default; }
+.zsch-ask-btn:focus-visible { outline: 3px solid var(--sys-brand, #2563EB); outline-offset: 2px; }
+
+/* which job? */
+.zsch-bk-q { margin-top: 10px; }
+.zsch-bk-found { min-height: 120px; margin-top: 8px; }
+.zsch-bk-job {
+	display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; min-height: 44px; padding: 10px 4px;
+	border: 0; border-top: 1px solid var(--sys-border, #E2E8F0); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.zsch-bk-job:first-child { border-top: 0; }
+.zsch-bk-job-name { font-weight: 600; }
+.zsch-bk-job-more { font-size: 14px; color: var(--sys-text-sec, #475569); overflow-wrap: anywhere; }
+
+/* the phone's own day and time pickers draw their icons for the page's color scheme */
+html[data-theme="dark"] .zsch-bk-input { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+	html[data-theme="system"] .zsch-bk-input { color-scheme: dark; }
+}

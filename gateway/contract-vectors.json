@@ -1,0 +1,51 @@
+{
+  "about": "Signing test vectors for both gateways. The gateways' tests, the mirror's tests and the website's PHP tests all check themselves against this one file, so the sides cannot drift apart. The secret and key are examples and are used nowhere else.",
+  "secret": "example-secret-0123456789-abcdefghij",
+  "time": "1700000000",
+  "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "headers": { "time": "X-Zdz-Time", "nonce": "X-Zdz-Nonce", "sig": "X-Zdz-Sig", "state": "X-Zdz-State", "meta": "X-Zdz-Meta" },
+  "signed": [
+    { "what": "docs gateway, POST /rpc", "over": "{\"op\":\"stats\",\"args\":{}}", "sig": "3229fad4396445505b7f0a55ef16b208319f00506368f1d58ba5c7a16c145800" },
+    { "what": "media gateway, POST /site", "over": "{\"op\":\"stats\"}", "sig": "ef60bc83489b615d9528fd4c3f9358d76733676f4dea641b7bb6fb5bc0b23b1d" },
+    { "what": "media gateway, GET /mirror/list?limit=1", "over": "GET\n/mirror/list?limit=1", "sig": "341bc90193c53a01da9ff03ace5cf4d06ccb630d22363cec5674ede400ec959b" }
+  ],
+  "tokens": [
+    {
+      "purpose": "up",
+      "json": "{\"p\":\"up\",\"k\":\"v1/2026/01/0123456789abcdef0123456789abcdef.mov\",\"n\":20971520,\"ct\":\"video/quicktime\",\"u\":7,\"x\":4102444800}",
+      "token": "eyJwIjoidXAiLCJrIjoidjEvMjAyNi8wMS8wMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZi5tb3YiLCJuIjoyMDk3MTUyMCwiY3QiOiJ2aWRlby9xdWlja3RpbWUiLCJ1Ijo3LCJ4Ijo0MTAyNDQ0ODAwfQ.ebc76b9f5cf4b55f5c0d15c178214fc4c9ddc9172c610e7cb29f94704570d65b"
+    },
+    {
+      "purpose": "get",
+      "json": "{\"p\":\"get\",\"k\":\"v1/2026/01/0123456789abcdef0123456789abcdef.mov\",\"x\":4102444800}",
+      "token": "eyJwIjoiZ2V0IiwiayI6InYxLzIwMjYvMDEvMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYubW92IiwieCI6NDEwMjQ0NDgwMH0.75ba5f05bfd35eadc5cc456a88f72b054ef605e56e0153f3e6535ba9d06b83a3"
+    }
+  ],
+  "derived_key": {
+    "sealing_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    "purpose": "view",
+    "hex": "305028121e798c121017c73e97b491a88bf912c65c86597732c2d493f55ff1c6"
+  },
+  "history": {
+    "about": "Which version of a document the history keeps. held and comes: [ grade, the billing system's stamp, a text ]; wins: does the one that comes take the place of the one that is held? The gateway decides it inside its write, the website by the same rule. check_code: what make_keys.py check-code says of the sealing key above, and what the website asks for before the history is turned on.",
+    "check_code": "B37F20C0CBC7",
+    "wins": [
+      { "held": [0, "", "a"], "comes": [0, "", "b"], "wins": true },
+      { "held": [0, "", "a"], "comes": [0, "", "a"], "wins": false },
+      { "held": [0, "2026-01-02 08:00:00", "a"], "comes": [0, "2026-01-01 08:00:00", "b"], "wins": true },
+      { "held": [0, "2026-01-02 08:00:00", "a"], "comes": [10, "", "b"], "wins": true },
+      { "held": [10, "", "a"], "comes": [0, "2026-01-02 08:00:00", "b"], "wins": false },
+      { "held": [10, "", "a"], "comes": [30, "2020-01-01 00:00:00", "b"], "wins": true },
+      { "held": [0, "2026-01-02 08:00:00", "a"], "comes": [25, "2026-01-01 08:00:00", "b"], "wins": true },
+      { "held": [30, "2020-01-01 00:00:00", "a"], "comes": [10, "", "b"], "wins": false },
+      { "held": [25, "2020-01-01 00:00:00", "a"], "comes": [0, "2026-01-02 08:00:00", "b"], "wins": false },
+      { "held": [30, "2026-01-01 08:00:00", "a"], "comes": [30, "2026-01-01 08:00:01", "b"], "wins": true },
+      { "held": [30, "2026-01-01 08:00:01", "a"], "comes": [30, "2026-01-01 08:00:00", "b"], "wins": false },
+      { "held": [30, "2026-01-01 08:00:00", "a"], "comes": [25, "2026-01-01 08:00:01", "b"], "wins": true },
+      { "held": [25, "2026-01-01 08:00:00", "a"], "comes": [30, "2026-01-01 08:00:00", "a"], "wins": true },
+      { "held": [30, "2026-01-01 08:00:00", "a"], "comes": [25, "2026-01-01 08:00:00", "b"], "wins": false },
+      { "held": [30, "2026-01-01 08:00:00", "a"], "comes": [30, "2026-01-01 08:00:00", "b"], "wins": true },
+      { "held": [30, "2026-01-01 08:00:00", "a"], "comes": [30, "2026-01-01 08:00:00", "a"], "wins": false }
+    ]
+  }
+}

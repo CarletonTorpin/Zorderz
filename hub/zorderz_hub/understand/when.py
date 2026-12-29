@@ -1,7 +1,8 @@
 """Reading dates in a question: periods, comparisons, "to date", months across years.
 
 Everything here is pure text work: it turns the words into period tokens that periods.py
-resolves against the data date. Tokens:
+resolves against the data date. "Last month" and "this week" are the asker's: they go by today, even when the data ends
+earlier; a period that starts after the data does is said to have none yet. Tokens:
   "A..B" (A, B any of the above, or "now")   "ytd" "qtd" "mtd"
   "last_90d" "last_12w" "last_12m" "last_10y"   "all"
 """
@@ -10,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import lexicon as L
+from . import periods as P
 from .terms import MONTHS
 
 YEAR = r"(?:19[89]\d|20\d\d)"
@@ -70,16 +72,21 @@ def _last_complete_month(anchor):
     return prev.year, prev.month
 
 
-def most_recent(month_or_months, anchor):
-    """The most recent year in which these month(s) have fully ended."""
-    last = max(month_or_months) if isinstance(month_or_months, (list, tuple)) else month_or_months
-    y, m = _last_complete_month(anchor)
-    return y if last <= m else y - 1
+def most_recent(month_or_months, today, anchor=None):
+    """The most recent year in which these month(s) have fully ended by today, and which the data (`anchor`: its last day)
+    has reached."""
+    several = isinstance(month_or_months, (list, tuple))
+    first, last = (min(month_or_months), max(month_or_months)) if several else (month_or_months, month_or_months)
+    y, m = _last_complete_month(today)
+    y = y if last <= m else y - 1
+    if anchor is not None and dt.date(y, first, 1) > anchor:
+        y = anchor.year if anchor.month >= first else anchor.year - 1
+    return y
 
 
 class Reader:
-    def __init__(self, text, anchor, today):
-        self.text, self.anchor, self.today = text, anchor, today
+    def __init__(self, text, anchor, today, day_first=False):
+        self.text, self.anchor, self.today, self.day_first = text, anchor, today, day_first
         self.taken = []
         self.w = When()
 
@@ -108,8 +115,10 @@ class Reader:
             self.w.each_year = True
         self.compare_phrases()
         self.to_date_phrases()
+        self.spans()                        # "since June 15", "from March 2025 to June 2025", "before 2025"
+        self.single_days()                  # "March 10", "3/10/2025"
         self.month_ranges()
-        self.named_spans()                  # "the holidays", "fire season" before the four seasons
+        self.named_spans()                  # "the holidays", the region's seasons before the four seasons
         self.seasons()
         self.quarters()
         self.halves()
@@ -147,6 +156,148 @@ class Reader:
             self.take(m, TimeItem("todate"))
             self.w.to_date = True
 
+    # ---- one end of a stretch of time: a day, a month, a quarter or a year, as people write it
+    _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+    _END = (r"(?:(?P<iy{0}>" + YEAR + r")-(?P<im{0}>0[1-9]|1[0-2])(?:-(?P<id{0}>0[1-9]|[12]\d|3[01]))?"
+            r"|(?P<na{0}>\d{{1,2}})(?P<ns{0}>[/.-])(?P<nb{0}>\d{{1,2}})(?P=ns{0})(?P<ny{0}>" + YEAR + r")"
+            r"|(?P<mm{0}>" + MONTH + r")(?: (?:the )?(?P<md{0}>" + _DAY + r")(?:st|nd|rd|th)?(?![\d%$]))?(?: (?:of )?(?P<my{0}>" + YEAR + r"))?"
+            r"|(?P<dd{0}>" + _DAY + r")(?:st|nd|rd|th)? (?:of )?(?P<dm{0}>" + MONTH + r")(?: (?P<dy{0}>" + YEAR + r"))?"
+            r"|(?:(?P<qn{0}>q[1-4])(?: (?:of )?(?P<qy{0}>" + YEAR + r"))?)|(?P<yy{0}>" + YEAR + r")|(?P<now{0}>today|yesterday))")
+
+    def _end(self, m, i):
+        """What one end says: (year or None, month, day), the parts it does not name being None; None = no such day."""
+        g = m.groupdict()
+        got = lambda k: g.get(f"{k}{i}")                                                # noqa: E731
+        num = lambda k: int(got(k)) if got(k) else None                                 # noqa: E731
+        if got("now"):
+            d = self.today - dt.timedelta(days=got("now") == "yesterday")
+            return d.year, d.month, d.day
+        if got("na"):
+            a, b = num("na"), num("nb")
+            first = got("ns") == "." or a > 12 or (self.day_first and b <= 12)          # the day stands first
+            y, mo, d = num("ny"), b if first else a, a if first else b
+            if a <= 12 and b <= 12 and a != b and got("ns") != ".":
+                self.w.notes.append(f"{a}/{b}/{y} read as {self._say(y, mo, d)}")
+        elif got("qn"):
+            y, mo, d = num("qy"), int(got("qn")[1]) * 3 - 2, "q"
+        elif got("mm"):
+            y, mo, d = num("my"), MONTHS[got("mm")], num("md")
+        elif got("dm"):
+            y, mo, d = num("dy"), MONTHS[got("dm")], num("dd")
+        elif got("yy"):
+            y, mo, d = num("yy"), None, None
+        else:
+            y, mo, d = num("iy"), num("im"), num("id")
+        if isinstance(d, int):
+            try:
+                dt.date(y or 2024, mo, d)
+            except (ValueError, TypeError):
+                return None
+        return y, mo, d
+
+    @staticmethod
+    def _say(y, mo, d):
+        return f"{dt.date(y, mo, d):%b} {d}, {y}" if isinstance(d, int) else f"{dt.date(y, mo, 1):%b %Y}"
+
+    @staticmethod
+    def _token(y, mo, d):
+        if mo is None:
+            return str(y)
+        if d == "q":
+            return f"{y}-Q{(mo + 2) // 3}"
+        return f"{y}-{mo:02d}" + (f"-{d:02d}" if d else "")
+
+    def _begun(self, mo, d):
+        """The most recent year in which this day, or this month, had begun by today."""
+        y = self.today.year
+        return y if (mo, d if isinstance(d, int) else 1) <= (self.today.month, self.today.day) else y - 1
+
+    _GROWTH = re.compile(r"\b(?:compar\w*|gr[eo]w\w*|increas\w*|decreas\w*|declin\w*|chang\w*|went (?:up|down)|differ\w*|vs|versus)\b")
+    _MORE = r"(?!\s*(?:,|/|and|&|or|vs|versus|compared|against)\s*(?:" + MONTH + r"|" + YEAR + r"|q[1-4])\b)"
+
+    def spans(self):
+        """A stretch of time with an end that is a day, a month or a quarter. "from 2024 to 2025" and "March to June" (every
+        year's) are read further on."""
+        two = self._END.format(1), self._END.format(2)
+        for m in self.each(r"\b(?:(?P<word>from|between|starting(?: from| in| on)?|beginning(?: in| on)?)\s+)?(?:the\s+)?" +
+                           two[0] + r"\s*(?P<sep>-|\bto\b|\bthrough\b|\buntil\b|\btill\b|\band\b)\s*(?:the\s+)?" + two[1] + r"(?!\w)"):
+            word, sep = m.group("word") or "", m.group("sep")
+            if (sep == "and") != (word == "between") or (word != "between" and self._GROWTH.search(self.text)):
+                continue                                           # "how did it change from March 2025 to June 2025": two months
+            a, b = self._end(m, 1), self._end(m, 2)
+            if not a or not b or (a[1] is None and b[1] is None) or m.group("now1"):
+                continue
+            (y1, m1, d1), (y2, m2, d2) = a, b
+            if not y1 and not y2:
+                if not isinstance(d1, int) and not isinstance(d2, int) and word != "between":
+                    continue                                       # "March to June": those months, every year
+                y1 = self._begun(m1, d1)
+                y2 = y1 if (m2, d2 or 28) >= (m1, d1 or 1) else y1 + 1
+                self.w.notes.append(f"Read as {self._say(y1, m1, d1)} to {self._say(y2, m2, d2)} (name a year for another)")
+            at = lambda mo, d: (mo or 1, d if isinstance(d, int) else 1)                # noqa: E731
+            if not y1:
+                y1 = y2 if at(m1, d1) <= at(m2 or 12, d2 or 28) else y2 - 1
+            if not y2:
+                y2 = y1 if at(m2, d2 or 28) >= at(m1, d1) else y1 + 1
+            left, right = self._token(y1, m1, d1), "now" if m.group("now2") == "today" else self._token(y2, m2, d2)
+            if right != "now" and P._natural(left, self.anchor, self.anchor)[0] > P._natural(right, self.anchor, self.anchor)[1]:
+                left, right = right, left                          # "from June to March 2025", typed the wrong way round
+            self.take(m, TimeItem("range", f"{left}..{right}"))
+        one = self._END.format(1)
+        for m in self.each(r"\b(?P<word>since|after|starting(?: from| in| on)?|beginning(?: in| on)?|as of|from)\s+(?:the\s+)?" +
+                           one + r"(?P<on>\s+(?:on|onwards?|forward))?(?!\w)" + self._MORE):
+            word = m.group("word")
+            e = self._end(m, 1)
+            if not e or m.group("now1") or (word == "from" and not m.group("on")) or (e[1] is None and word != "after"):
+                continue                                           # "revenue from March 2025" is that month's
+            y, mo, d = e
+            if not y:
+                y = self._begun(mo, d)
+                self.w.notes.append(f"Read as since {self._say(y, mo, d)} (name a year for another)" if word != "after" else
+                                    f"Read as after {self._say(y, mo, d)} (name a year for another)")
+            left = self._token(y, mo, d)
+            if word == "after":                                    # "after June 2025" starts in July
+                nxt = P._natural(left, self.anchor, self.anchor)[1] + dt.timedelta(days=1)
+                left = str(nxt.year) if mo is None else nxt.isoformat() if isinstance(d, int) else f"{nxt:%Y-%m}"
+            self.take(m, TimeItem("range", f"{left}..now"))
+        for m in self.each(r"\b(?P<word>before|prior to|until|till|up to|up until|through)\s+(?:the\s+)?(?:end of\s+)?" + one +
+                           r"(?!\w)" + self._MORE):
+            e = self._end(m, 1)
+            if not e or m.group("now1"):
+                continue
+            y, mo, d = e
+            if not y:
+                y = self._begun(mo, d)
+                self.w.notes.append(f"Read as {m.group('word')} {self._say(y, mo, d)} (name a year for another)")
+            right = self._token(y, mo, d)
+            if m.group("word") in ("before", "prior to"):               # "before June 2025" ends with May
+                last = P._natural(right, self.anchor, self.anchor)[0] - dt.timedelta(days=1)
+                right = str(last.year) if mo is None else last.isoformat() if isinstance(d, int) else f"{last:%Y-%m}"
+            self.take(m, TimeItem("range", f"start..{right}"))
+
+    def single_days(self):
+        """One day: "March 10", "10 March 2025", "3/10/2025", "2025-03-10"."""
+        ranked = re.compile(r"\b(?:top|bottom|best|worst|big|biggest|last|past|previous|next|first|over|under|about)$")
+        for m in self.each(r"\b(?:on\s+)?(?:the\s+)?" + self._END.format(1) + r"(?!\w)"):
+            if not (m.group("na1") or m.group("md1") or m.group("dd1") or m.group("id1")):
+                continue
+            if m.group("dd1") and ranked.search(self.text[:m.start()].rstrip()):
+                continue                                           # "top 10 March customers"
+            e = self._end(m, 1)
+            if not e:                                              # February 30: the month is what can be shown
+                mo = MONTHS.get(m.group("mm1") or m.group("dm1") or "")
+                y = m.group("my1") or m.group("dy1")
+                if mo and y:
+                    day = m.group("md1") or m.group("dd1")
+                    self.w.notes.append(f"{dt.date(2024, mo, 1):%B} has no day {day}, so this is all of {self._say(int(y), mo, None)}")
+                    self.take(m, TimeItem("period", f"{y}-{mo:02d}"))
+                continue
+            y, mo, d = e
+            if not y:
+                y = self._begun(mo, d)
+                self.w.notes.append(f"Read as {self._say(y, mo, d)} (name a year for another)")
+            self.take(m, TimeItem("period", self._token(y, mo, d)))
+
     def month_ranges(self):
         pat = (r"\b(?:from\s+)?(" + MONTH + r")\s*(?:-|to|through|thru|until|till)\s*(" + MONTH +
                r")(?:\s+(\d{1,2})(?:st|nd|rd|th)?)?(?:\s+(?:of\s+)?(" + YEAR + r"))?(?:\s+(zone|window|period))?\b")
@@ -162,55 +313,46 @@ class Reader:
             else:
                 self.take(m, TimeItem("months", months=months, end_day=day))
 
-    # the months these words mean, every year. Holidays = November-December; fire season = the region pack's
-    # fire_season months ([first, last]); a region that names none has no fire season, and the words are not read
-    # as a period. "last holiday season" / "this fire season" pin one year; "July 4th holiday" is not the winter
-    # holidays.
-    NAMED_SPANS = [
-        (r"\b(?:(last|this|past|previous)\s+)?(?:the\s+)?(?:wild)?fire\s+season\b", "fire_season",
-         "Fire season = {first}\u2013{last}"),
-        (r"\b(?:(last|this|past|previous)\s+)?(?:the\s+)?holiday(?:s|\s+season|\s+time|\s+months)?\b", (11, 12),
-         "The holidays = November\u2013December"),
-    ]
+    # the months these words mean, every year: the holidays, and the seasons the region pack names (region.json seasons:
+    # {"flood season": [3, 5]}). "last holiday season" / "this flood season" pin one year; "July 4th holiday" is not the
+    # winter holidays.
+    HOLIDAYS = r"\b(?:(last|this|past|previous)\s+)?(?:the\s+)?holiday(?:s|\s+season|\s+time|\s+months)?\b"
     _OTHER_HOLIDAY = re.compile(r"(?:4th|fourth|july|independence\s+day|labor\s+day|memorial\s+day|easter|"
                                 r"presidents?'?\s+day|mlk|martin\s+luther\s+king(?:\s+jr\.?)?\s+day|veterans\s+day|"
                                 r"columbus\s+day|mother'?s\s+day|father'?s\s+day|spring\s+break|summer)"
                                 r"(?:\s+(?:day|weekend))?\s*$")
 
     @staticmethod
-    def _fire_season():
-        """The region's fire season months (the region pack's fire_season, [first, last]), or None when the region
-        names none or names it wrongly."""
-        try:
-            from .. import region as R
-            got = R.current().data.get("fire_season")
-            if not got:
-                return None
-            a, b = int(got[0]), int(got[1])
-        except (TypeError, ValueError, ImportError, IndexError, KeyError):
-            return None
-        if not (1 <= a <= 12 and 1 <= b <= 12):
-            return None
-        return tuple(range(a, b + 1)) if a <= b else tuple(list(range(a, 13)) + list(range(1, b + 1)))
+    def region_seasons():
+        """[(pattern, months, note)] of the region's own seasons; one whose months are no months is left out."""
+        import calendar
+        from .. import region as R
+        said, out = R.current().data.get("seasons"), []
+        for name, span in (said.items() if isinstance(said, dict) else ()):
+            try:
+                a, b = int(span[0]), int(span[1])
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            words = str(name).casefold().split()
+            if not words or not (1 <= a <= 12 and 1 <= b <= 12):
+                continue
+            months = tuple(range(a, b + 1)) if a <= b else tuple(list(range(a, 13)) + list(range(1, b + 1)))
+            out.append((r"\b(?:(last|this|past|previous)\s+)?(?:the\s+)?" + r"\s+".join(map(re.escape, words)) + r"\b", months,
+                        f"{str(name)[:1].upper()}{str(name)[1:]} = {calendar.month_name[a]}\u2013{calendar.month_name[b]}"))
+        return out
 
     def named_spans(self):
-        import calendar
-        for pat, months, note in self.NAMED_SPANS:
-            if months == "fire_season":
-                months = self._fire_season()
-                if not months:
-                    continue                               # the region has no fire season: no wording, no period
-                note = note.format(first=calendar.month_name[months[0]], last=calendar.month_name[months[-1]])
+        for pat, months, note in self.region_seasons() + [(self.HOLIDAYS, (11, 12), "The holidays = November\u2013December")]:
             for m in self.each(pat):
                 if "holiday" in m.group(0) and self._OTHER_HOLIDAY.search(self.text[max(0, m.start() - 40):m.start()].strip()):
                     continue                               # "July 4th holiday", "Labor Day holiday weekend"
                 a, b = months[0], months[-1]
                 if m.group(1) in ("last", "past", "previous"):
-                    y = most_recent(b, self.anchor)
+                    y = most_recent(b, self.today, self.anchor)
                     self.take(m, TimeItem("range", f"{y}-{a:02d}..{y}-{b:02d}", months=months))
                     note_y = f"{note}, {y}"
                 elif m.group(1) == "this":
-                    y = self.anchor.year
+                    y = self.today.year
                     self.take(m, TimeItem("range", f"{y}-{a:02d}..{y}-{b:02d}", months=months))
                     note_y = f"{note}, {y}"
                 else:
@@ -266,7 +408,7 @@ class Reader:
         return bool(re.search(r"\b(?:which|what|each|every|by|per)\s+seasons?\b|\bseasons\b|\bseasonal", self.text))
 
     def _recent_season_year(self, season, this=False):
-        a = self.anchor
+        a = self.today
         months = SEASON_MONTHS[season]
         end_month = months[-1]
         y = a.year
@@ -274,7 +416,18 @@ class Reader:
             return y
         # the season's end date in year y (winter ends in Feb of y)
         end = dt.date(y, end_month, 28 if end_month == 2 else 30 if end_month in (6, 9, 11) else 31)
-        return y if end <= a else y - 1
+        y = y if end <= a else y - 1
+        while dt.date(y - 1 if season == "winter" else y, months[0], 1) > self.anchor:      # the data has not got there
+            y -= 1
+        return y
+
+    _LISTED = re.compile(r"^(?:\s*(?:,|/|-|and|&|or|vs|versus)?\s*(?:" + MONTH + r"|q[1-4]|first|second|third|fourth|1st|2nd|3rd|4th|"
+                         r"quarter|half)\b)+\s+(?:of\s+)?(" + YEAR + r")\b")
+
+    def _listed_year(self, end):
+        """ "March and April 2024", "Q1 vs Q2 2024": the year said once, after the last of them, or None."""
+        m = self._LISTED.match(self.text[end:])
+        return int(m.group(1)) if m else None
 
     def quarters(self):
         pat = (r"\b(?:q([1-4])|(first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter)(?:\s*(?:of\s+)?(?:the\s+)?"
@@ -284,10 +437,11 @@ class Reader:
                 y, q = int(m.group(4)), int(m.group(5))
             else:
                 q = int(m.group(1)) if m.group(1) else ORD[m.group(2)]
-                if m.group(3):
-                    y = int(m.group(3))
+                listed = self._listed_year(m.end())
+                if m.group(3) or listed:
+                    y = int(m.group(3) or listed)
                 else:
-                    y = most_recent(q * 3, self.anchor)
+                    y = most_recent((q * 3 - 2, q * 3), self.today, self.anchor)
                     self.w.notes.append(f"Q{q} read as the most recent one that has ended (Q{q} {y})")
             self.take(m, TimeItem("period", f"{y}-Q{q}"))
 
@@ -299,7 +453,7 @@ class Reader:
             if m.group(3):
                 y = int(m.group(3))
             else:
-                y = most_recent(h * 6, self.anchor)
+                y = most_recent((h * 6 - 5, h * 6), self.today, self.anchor)
                 self.w.notes.append(f"H{h} read as the most recent one that has ended ({y})")
             self.take(m, TimeItem("period", f"{y}-H{h}"))
 
@@ -334,7 +488,7 @@ class Reader:
             self.take(m, TimeItem("range", f"{m.group(1)}..now"))
 
     def relative(self):
-        a = self.anchor
+        a, d_ = self.today, self.anchor
         # "last 12 months", "past 90 days", "previous 3 years", "last two years"
         pat = r"\b(?:the\s+)?(?:last|past|previous|prior|trailing)\s+(" + NUM + r")\s+(days?|weeks?|months?|quarters?|years?)\b"
         for m in self.each(pat):
@@ -360,24 +514,32 @@ class Reader:
             self.take(m, TimeItem("period", str(y - 1)))
             self.w.notes.append(f"Last year = {y - 1}")
         for m in self.each(r"\b(?:this|current)\s+year\b"):
-            self.take(m, TimeItem("relative", "ytd"))
+            self.take(m, TimeItem("relative", "ytd" if y == d_.year else str(y)))
         for m in self.each(r"\b(?:last|previous)\s+month\b"):
             py, pm = (y, mo - 1) if mo > 1 else (y - 1, 12)
             self.take(m, TimeItem("period", f"{py}-{pm:02d}"))
         for m in self.each(r"\b(?:this|current)\s+month\b"):
-            self.take(m, TimeItem("relative", "mtd"))
+            self.take(m, TimeItem("relative", "mtd" if (y, mo) == (d_.year, d_.month) else f"{y}-{mo:02d}"))
         for m in self.each(r"\b(?:last|previous)\s+quarter\b"):
             q = (mo - 1) // 3 + 1
             py, pq = (y, q - 1) if q > 1 else (y - 1, 4)
             self.take(m, TimeItem("period", f"{py}-Q{pq}"))
         for m in self.each(r"\b(?:this|current)\s+quarter\b"):
-            self.take(m, TimeItem("relative", "qtd"))
+            q = (mo - 1) // 3 + 1
+            self.take(m, TimeItem("relative", "qtd" if (y, q) == (d_.year, (d_.month - 1) // 3 + 1) else f"{y}-Q{q}"))
         for m in self.each(r"\b(?:last|previous)\s+week\b"):
             d = a - dt.timedelta(days=7)
             iy, iw, _ = d.isocalendar()
             self.take(m, TimeItem("period", f"{iy}-W{iw:02d}"))
         for m in self.each(r"\b(?:this|current)\s+week\b"):
             self.take(m, TimeItem("period", f"{iso[0]}-W{iso[1]:02d}"))
+        for word, day in (("today", a), ("yesterday", a - dt.timedelta(days=1))):
+            for m in self.each(r"\b" + word + r"\b(?!')"):
+                before = self.text[:m.start()].rstrip()
+                if re.search(r"\b(?:to|until|till|through|thru|up to|as of|since|by|and|vs|versus)$|[-\u2013]$", before) and \
+                        word == "today":
+                    continue                       # "from May to today": where a range ends, and the data ends it anyway
+                self.take(m, TimeItem("period", day.isoformat()))
         for m in self.each(r"\b(?:next|coming|upcoming)\s+(?:month|year|quarter|week|season)\b"):
             self.take(m, TimeItem("future", "next"))
             self.w.future.append("next")
@@ -403,20 +565,25 @@ class Reader:
         for m in self.each(r"\b(" + YEAR + r")\b"):
             self.take(m, TimeItem("period", m.group(1)))
 
+    # "May revenue", "dec jobs": the month's
+    _MONTHS_OWN = re.compile(r"\s+(?:revenue|sales|jobs|invoices|orders|customers|units|numbers|totals?|figures|billing)\b")
+
     def lone_months(self):
         # A month name with no year: across years ("December each year"), or the most recent one.
         pat = r"\b(?:(in|for|during|of|last|this|every|each)\s+)?(" + MONTH + r")\b"
         for m in self.each(pat):
             word = m.group(2)
-            if word in ("may", "mar", "dec", "jun", "sep", "aug") and not m.group(1) and not self.w.each_year:
+            listed = self._listed_year(m.end())
+            if word in ("may", "mar", "dec", "jun", "sep", "aug") and not m.group(1) and not self.w.each_year and not listed \
+                    and not self._MONTHS_OWN.match(self.text[m.end():]):
                 continue                      # "may" the verb, "dec" the abbreviation of something else
             mo = MONTHS[word]
             if self.w.each_year or m.group(1) in ("every", "each"):
                 self.take(m, TimeItem("months", months=(mo,)))
+            elif listed:
+                self.take(m, TimeItem("period", f"{listed}-{mo:02d}"))
             else:
-                y = most_recent(mo, self.anchor) if m.group(1) != "this" else self.anchor.year
-                if m.group(1) == "last":
-                    y = most_recent(mo, self.anchor)
+                y = most_recent(mo, self.today, self.anchor) if m.group(1) != "this" else self.today.year
                 self.take(m, TimeItem("period", f"{y}-{mo:02d}"))
                 self.w.notes.append(f"{word.title()} read as {dt.date(y, mo, 1):%B %Y}, the most recent "
                                     f"one that has ended (name a year for another)")
@@ -472,8 +639,16 @@ class Reader:
             m = re.match(r"^(\d{4})", p)
             if m and int(m.group(1)) > self.anchor.year:
                 w.future.append(m.group(1))
+            elif re.match(r"^\d{4}-", p):
+                try:
+                    P.resolve(p.split("..")[0], self.anchor, dt.date(self.anchor.year - 100, 1, 1))
+                except P.PeriodError as e:                 # "this week" on a Monday, "Oct 2026" with data to September
+                    w.future.append(str(e).removeprefix("no data yet for "))
+                except ValueError:
+                    pass                                   # no such day: said where the spec is checked
         return w
 
 
-def read_dates(text, anchor, today=None):
-    return Reader(text, anchor, today or anchor).run()
+def read_dates(text, anchor, today=None, day_first=False):
+    """`day_first`: "3/10/2025" is 3 October (the hub's setting for its billing exports)."""
+    return Reader(text, anchor, today or anchor, day_first).run()

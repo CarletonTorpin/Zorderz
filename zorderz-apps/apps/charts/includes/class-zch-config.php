@@ -280,10 +280,14 @@ class ZCH_Config {
 	/**
 	 * Validate and store the settings-layer values (the settings page calls this). While the hub connection is managed
 	 * on Zorderz → Credentials, only the live hosts and the label are this page's: the address and the keys are kept.
+	 *
+	 * @return string[] The fields that hold something that is no address, no key or no list of headers: what was there
+	 *                  before is kept, and the page says so.
 	 */
-	public static function save( array $in ): void {
+	public static function save( array $in ): array {
 		$cur = self::stored();
 		$out = $cur;
+		$bad = array();
 		if ( self::managed() ) {
 			// The address and the keys stay as they are: they change on Zorderz → Credentials.
 			$in = array_merge( $in, array(
@@ -296,18 +300,22 @@ class ZCH_Config {
 			) );
 		}
 		$url = trim( (string) ( $in['url'] ?? '' ) );
-		$out['url'] = ( '' === $url || preg_match( '#^https?://[^\s"\'<>]+$#i', $url ) ) ? $url : (string) ( $cur['url'] ?? '' );
-		$keys = array();
-		foreach ( explode( ',', (string) ( $in['hub_public'] ?? '' ) ) as $k ) {
-			$k = trim( $k );
-			if ( preg_match( '/^[A-Za-z0-9_-]{43}$/', $k ) ) {
-				$keys[] = $k;
-			}
+		$out['url'] = ( '' === $url || self::valid_url( $url ) ) ? $url : (string) ( $cur['url'] ?? '' );
+		if ( '' !== $url && ! self::valid_url( $url ) ) {
+			$bad[] = 'url';
 		}
-		$out['hub_public'] = implode( ',', $keys );
+		$keys = implode( ',', array_filter( array_map( 'trim', explode( ',', (string) ( $in['hub_public'] ?? '' ) ) ), 'strlen' ) );
+		if ( '' === $keys || self::valid_public( $keys ) ) {
+			$out['hub_public'] = $keys;
+		} else {
+			$out['hub_public'] = (string) ( $cur['hub_public'] ?? '' );
+			$bad[]             = 'hub_public';
+		}
 		$secret = trim( (string) ( $in['site_secret'] ?? '' ) );
-		if ( '' !== $secret && preg_match( '/^[A-Za-z0-9_-]{43}$/', $secret ) ) {
+		if ( '' !== $secret && self::valid_key( $secret ) ) {
 			$out['site_secret'] = self::seal( $secret );
+		} elseif ( '' !== $secret ) {
+			$bad[] = 'site_secret';
 		}
 		if ( ! empty( $in['forget_secret'] ) ) {
 			$out['site_secret'] = '';
@@ -315,6 +323,8 @@ class ZCH_Config {
 		$headers = trim( (string) ( $in['headers'] ?? '' ) );
 		if ( '' !== $headers && is_array( json_decode( $headers, true ) ) ) {
 			$out['headers'] = self::seal( $headers );
+		} elseif ( '' !== $headers ) {
+			$bad[] = 'headers';
 		} elseif ( ! empty( $in['forget_headers'] ) ) {
 			$out['headers'] = '';
 		}
@@ -332,5 +342,6 @@ class ZCH_Config {
 		$out['label']      = mb_substr( sanitize_text_field( (string) ( $in['label'] ?? '' ) ), 0, 60 );
 		update_option( self::OPTION, $out, false );
 		self::flush_creds();
+		return $bad;
 	}
 }

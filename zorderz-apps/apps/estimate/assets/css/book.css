@@ -1,0 +1,52 @@
+/*
+ * Zorderz Estimates - the owner's lists (book.js): the counts to filter by, the box, what a row says, an invoice's bar.
+ *
+ * The theme's tokens only: light, dark, system and sunlight come from --sys-*; a tinted background only with its paired
+ * ink. Nothing rests on color alone: a chosen count is marked for a screen reader and by a rule, "Overdue" is a word.
+ */
+.zest-bk-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.zest-bk-head { margin: 0 0 12px; display: flex; flex-direction: column; gap: 8px; }
+.zest-bk-find { display: flex; gap: 8px; align-items: center; }
+.zest-bk-find .zest-input { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.zest-bk-find .zest-btn { flex: none; }
+.zest-bk-sum { line-height: 1.35; color: var(--sys-text, CanvasText); }
+.zest-bk-sum strong { font-weight: 700; }
+.zest-bk-sub { display: block; margin-top: 2px; font-size: .9em; color: var(--sys-text-sec, GrayText); }
+.zest-bk-for { color: var(--sys-text-sec, GrayText); }
+.zest-bk-foot { margin-top: 12px; font-size: .85em; line-height: 1.4; color: var(--sys-text-sec, GrayText); }
+.zest-bk-foot:empty { display: none; }
+
+.zest-bk-chips { display: flex; gap: 8px; margin: 0 -2px; padding: 2px 2px 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.zest-bk-chips::-webkit-scrollbar { display: none; }
+.zest-bk-chip { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-width: 84px; min-height: 60px; padding: 8px 12px; font: inherit; text-align: left; color: var(--sys-text, CanvasText); background: var(--sys-surface, Canvas); border: 1px solid var(--sys-border, GrayText); border-radius: 12px; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.zest-bk-chip-n { font-size: 1.25em; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.zest-bk-chip-l { font-size: .85em; line-height: 1.25; white-space: nowrap; color: var(--sys-text-sec, GrayText); }
+.zest-bk-chip:hover { border-color: var(--sys-brand, Highlight); }
+.zest-bk-chip:focus-visible { outline: 2px solid var(--sys-brand, Highlight); outline-offset: 2px; }
+/* The chosen count keeps a heavy rule as well as its tint: under a theme where every tint is white the rule says it. */
+.zest-bk-chip.is-on { background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); border-color: currentColor; box-shadow: inset 0 -4px 0 0 currentColor; }
+.zest-bk-chip.is-on .zest-bk-chip-l { color: inherit; font-weight: 600; }
+.zest-bk-chip.is-alert:not(.is-on) .zest-bk-chip-n { color: var(--sys-tint-error-fg, CanvasText); }
+
+.zest-bk-row { align-items: flex-start; }
+.zest-bk-main { flex: 1 1 auto; min-width: 0; }
+.zest-bk-row .zest-row-name { overflow-wrap: anywhere; }
+.zest-bk-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.zest-bk-amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+.zest-bk-amt.is-none { font-weight: 600; color: var(--sys-tint-warning-fg, GrayText); }
+.zest-bk-facts { margin-top: 2px; font-size: .9em; line-height: 1.35; color: var(--sys-text, CanvasText); }
+.zest-bk-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.zest-bk-code { flex: none; padding: 0 6px; font-weight: 700; letter-spacing: .02em; border: 1px solid var(--sys-tint-border, transparent); border-radius: 4px; background: var(--sys-tint-neutral-bg, Canvas); color: var(--sys-tint-neutral-fg, CanvasText); }
+/* Not the salesperson's own mark: who typed it in, or the copy's reading. Dashed, and said in words beside it. */
+.zest-bk-code.is-by { font-weight: 600; background: transparent; color: var(--sys-text-sec, GrayText); border: 1px dashed var(--sys-border-strong, GrayText); }
+.zest-bk-by { font-weight: 400; letter-spacing: 0; }
+.zest-bk-area { font-weight: 600; }
+.zest-bk-thing { margin-top: 1px; overflow-wrap: anywhere; }
+.zest-bk-plus { white-space: nowrap; color: var(--sys-text-sec, GrayText); }
+
+.zest-bk-pay { margin-top: 6px; font-size: .9em; line-height: 1.35; }
+.zest-bk-bar { display: block; height: 8px; margin-bottom: 4px; border-radius: 4px; overflow: hidden; border: 1px solid var(--sys-border-strong, GrayText); background: var(--sys-surface, Canvas); }
+.zest-bk-fill { display: block; height: 100%; background: var(--sys-brand, Highlight); }
+.zest-bk-alert { background: var(--sys-tint-error-bg, Canvas); color: var(--sys-tint-error-fg, CanvasText); font-weight: 700; }
+.zest-bk-late { margin-top: 2px; font-size: .9em; color: var(--sys-tint-error-fg, CanvasText); }

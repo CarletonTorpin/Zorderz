@@ -57,15 +57,15 @@
 		var modalTitle   = document.getElementById('zkv-modal-title');
 		var titleGroup   = titleInput ? titleInput.closest('.zkv-form-group') : null;
 		var descGroup    = descInput ? descInput.closest('.zkv-form-group') : null;
-		// Keep private - chosen before the file, so nothing is read by the AI first.
+		// Keep private: chosen before the file, so the Ai reads nothing first.
 		var privBox      = document.getElementById('zkv-private');
 		var privPick     = document.getElementById('zkv-private-pick');
 		var privWarn     = document.getElementById('zkv-private-warn');
 		function isPriv() { return !!(privBox && privBox.checked && (!privPick || privPick.style.display !== 'none')); }
 		if (privBox) privBox.addEventListener('change', function () {
-			// A file the AI already read for a title suggestion: say so (it can be picked again).
+			// A file the Ai already read for a title: say so (it can be picked again).
 			if (privWarn) privWarn.style.display = (privBox.checked && state.tempKey && state.preAI) ? '' : 'none';
-			if (processingMsg && privBox.checked) { /* nothing to undo: the next pick is not sent to the AI */ }
+			if (processingMsg && privBox.checked) { /* nothing to undo: the next pick is not sent to the Ai */ }
 		});
 
 		// ── Helpers ──
@@ -76,7 +76,11 @@
 			if (data) Object.keys(data).forEach(function(k) { fd.append(k, data[k]); });
 			return fetch(D.ajaxUrl, { method:'POST', body:fd, credentials:'same-origin' }).then(function(r){return r.json();});
 		}
-		function esc(s) { if(!s)return''; var d=document.createElement('div'); d.textContent=String(s); return d.innerHTML; }
+		// What the widget shows by itself is asked for when it comes on the screen.
+		function askWhenShown(action) {
+			return new Promise(function (ok, no) { (window.zdzWhenShown || function (el, fn) { fn(); })(vault, function () { ajax(action).then(ok, no); }); });
+		}
+		function esc(s) { if(!s)return''; var d=document.createElement('div'); d.textContent=String(s); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 		function fmtDate(s) { if(!s)return''; var d=new Date(s.replace(' ','T')); if(isNaN(d.getTime()))return String(s); var loc=(window.ZDZ&&window.ZDZ.ui&&typeof window.ZDZ.ui.locale==='function')?window.ZDZ.ui.locale():'en-US'; try{return d.toLocaleDateString(loc,{year:'numeric',month:'short',day:'numeric'});}catch(e){return d.toDateString();} } // the business's way (Locale)
 		function fmtSize(b) { b=parseInt(b)||0; if(b<1024)return b+' B'; if(b<1048576)return Math.round(b/1024)+' KB'; return (b/1048576).toFixed(1)+' MB'; }
 		function mimeIcon(m) { if(!m)return'file-text'; if(m.indexOf('pdf')!==-1)return'file-type'; if(m.indexOf('image')!==-1)return'image'; if(m.indexOf('sheet')!==-1||m.indexOf('excel')!==-1)return'table'; return'file-text'; }
@@ -99,13 +103,13 @@
 		modePasteBtn.addEventListener('click', function() { setMode('paste'); });
 		if (modeScanBtn) {
 			modeScanBtn.addEventListener('click', function() {
-				// Open the scanner — it returns a PDF blob
+				// The scanner gives back a PDF
 				if (typeof window.ZKVScanner === 'undefined') { alert('Scanner not loaded yet.'); return; }
 				setMode('scan');
 				uploadModal.style.display = 'none'; // Hide upload modal while scanning
 
 				window.ZKVScanner.open().then(function(pdfBlob) {
-					// Scanner returned a PDF — create a File object and feed it into the upload pipeline
+					// The scan is a file like any other from here on
 					var filename = 'scan-' + new Date().toISOString().slice(0,10) + '.pdf';
 					var file = new File([pdfBlob], filename, { type: 'application/pdf' });
 
@@ -119,10 +123,10 @@
 					if(descGroup) descGroup.style.display = '';
 					if(modalTitle) modalTitle.textContent = 'Upload Scanned Document';
 
-					// Run preanalyze on the scanned PDF (AI vision will read it)
+					// The Ai looks at it, as at any chosen file
 					pickSingleFile(file);
 				}).catch(function() {
-					// User cancelled — go back to upload modal
+					// Closed without a scan: back to the form
 					setMode('file');
 					uploadModal.style.display = '';
 				});
@@ -149,7 +153,7 @@
 		if (dupDismiss) dupDismiss.addEventListener('click', function() { state.dupOverride = true; dupWarning.style.display = 'none'; });
 
 		// ── Load categories ──
-		ajax('zkv_get_categories').then(function(res) {
+		askWhenShown('zkv_get_categories').then(function(res) {
 			if(!res.success) return;
 			state.cats = res.data || [];   // for Rename / re-file in the detail view
 			var html='<button class="zkv-filter-pill active" data-category="">All</button>';
@@ -159,12 +163,12 @@
 				opts+='<option value="'+esc(c.slug)+'">'+esc(c.label)+'</option>';
 			});
 			filtersEl.innerHTML=html; catSelect.innerHTML=opts;
-			// Add pricing filter pill (6B) — only for admins
+			// Price sources, for administrators
 			if (D.isAdmin) {
 				var pricingPill = document.createElement('button');
 				pricingPill.className = 'zkv-filter-pill';
 				pricingPill.dataset.category = '__pricing';
-				pricingPill.textContent = '💲 Pricing';
+				pricingPill.textContent = 'Price sources';
 				filtersEl.appendChild(pricingPill);
 			}
 			filtersEl.querySelectorAll('.zkv-filter-pill').forEach(function(b){
@@ -173,25 +177,68 @@
 		});
 
 		// ── Load & render documents ──
-		function loadDocs() {
-			loading.style.display='';
-			docList.querySelectorAll('.zkv-doc-card,.zkv-empty').forEach(function(el){el.remove();});
+		var listSeq = 0;      // the newest question asked of the list: an older answer that comes later is not drawn
+		var waitTimer = null; // looks again while a document is still being read
+		var waits = 0;
+		var LOST = 'No connection, or the site did not answer. Check your signal and try again.';
+		var moreBtn = null;
+
+		function loadDocs(more, quiet) {
+			more = more === true; quiet = quiet === true;
+			var seq = ++listSeq;
+			clearTimeout(waitTimer);
+			if (!more) { state.page = 1; if (!quiet) { clearList(); } }
 			var q = (searchInput.value||'').trim();
-			if (q) {
-				ajax('zkv_search',{query:q,category:state.currentCat||''}).then(function(res){
-					loading.style.display='none'; renderDocs(res.success?res.data:[], true);
-				});
-			} else {
-				ajax('zkv_list_documents',{page:state.page,per_page:20,category:state.currentCat||''}).then(function(res){
-					loading.style.display='none'; if(!res.success) return;
-					state.total=res.data.total; renderDocs(res.data.documents, false);
-				});
+			if (!quiet) {
+				loading.style.display='';
+				docList.appendChild(loading);
+				if (moreBtn) { moreBtn.style.display = 'none'; }
 			}
+			(q ? ajax('zkv_search',{query:q,category:state.currentCat||''}) : ajax('zkv_list_documents',{page:state.page,per_page:20,category:state.currentCat||''})).then(function(res){
+				if (seq !== listSeq) return;
+				if (!res || !res.success) { throw new Error(typeof (res && res.data) === 'string' ? res.data : ''); }
+				loading.style.display='none';
+				if (!q) { state.total = res.data.total; }
+				var at = docList.scrollTop;
+				if (quiet) { clearList(); }
+				renderDocs(q ? res.data : res.data.documents, !!q, more);
+				if (quiet) { docList.scrollTop = at; }
+			}).catch(function(e){
+				if (seq !== listSeq || quiet) return;
+				loading.style.display='none';
+				if (more) { state.page--; if (moreBtn) { moreBtn.style.display = ''; } statusBar.textContent = LOST; return; }
+				clearList();
+				docList.insertAdjacentHTML('beforeend','<div class="zkv-empty">'+esc(e && e.message && e.name === 'Error' ? e.message : LOST)+'<br><button type="button" class="zkv-btn zkv-btn-secondary" id="zkv-again" style="margin-top:12px;">Try again</button></div>');
+				statusBar.textContent='';
+				document.getElementById('zkv-again').addEventListener('click', function(){ loadDocs(); });
+			});
+		}
+		function clearList() {
+			docList.querySelectorAll('.zkv-doc-card,.zkv-empty').forEach(function(el){el.remove();});
+		}
+		// The rest of a long list, twenty at a time.
+		function offerMore(shown) {
+			if (!moreBtn) {
+				moreBtn = document.createElement('button');
+				moreBtn.type = 'button'; moreBtn.id = 'zkv-more'; moreBtn.className = 'zkv-btn zkv-btn-secondary';
+				moreBtn.style.margin = '12px auto'; moreBtn.textContent = 'Show more';
+				moreBtn.addEventListener('click', function(){ state.page++; loadDocs(true); });
+				docList.parentNode.insertBefore(moreBtn, docList.nextSibling);
+			}
+			moreBtn.style.display = shown ? 'block' : 'none';
+		}
+		// A document is read in the background: look again a few times, so "Processing" does not stay on the screen for good.
+		function lookAgain(docs) {
+			var busy = docs.some(function(d){ return d.status==='pending' || d.status==='processing' || d.status==='encrypting'; });
+			if (!busy) { waits = 0; return; }
+			if (waits++ < 8 && state.page === 1) { waitTimer = setTimeout(function(){ if (!document.hidden && vault.getBoundingClientRect().width) { loadDocs(false, true); } }, 15000); }
 		}
 
-		function renderDocs(docs, isSearch) {
+		function renderDocs(docs, isSearch, more) {
 			if(!docs||docs.length===0) {
-				docList.innerHTML='<div class="zkv-empty">'+(isSearch?'No documents match.':'No documents yet. Tap Upload to add one!')+'</div>';
+				offerMore(false);
+				if (more) return;
+				docList.insertAdjacentHTML('beforeend','<div class="zkv-empty">'+(isSearch?'No documents match.':(state.currentCat?'No documents here yet.':(D.mayUpload?'No documents yet. Tap Upload to add one!':'No documents yet.')))+'</div>');
 				statusBar.textContent=''; return;
 			}
 			var html='';
@@ -201,8 +248,8 @@
 				var badge='';
 				if(d.status==='pending'||d.status==='processing') badge='<span class="zkv-badge zkv-badge-pending">Processing</span>';
 				if(d.status==='encrypting') badge='<span class="zkv-badge zkv-badge-pending">Encrypting</span>';
-				if(d.status==='failed') badge='<span class="zkv-badge zkv-badge-failed">Failed</span>';
-				if(String(d.is_private)==='1') badge+=' <span class="zkv-badge zkv-badge-private" title="Never sent to Ai; stored encrypted">Private</span>';
+				if(d.status==='failed') badge='<span class="zkv-badge zkv-badge-failed" title="Kept, and it can be opened. Found by its title, its file name, the notes you typed, and the words in it.">Not read by the Ai</span>';
+				if(String(d.is_private)==='1' && d.status!=='failed') badge+=' <span class="zkv-badge zkv-badge-private" title="Never sent to Ai; stored encrypted">Private</span>';
 				html+='<div class="zkv-doc-card" data-id="'+id+'">'
 					+'<div class="zkv-doc-icon"><i data-lucide="'+mimeIcon(d.mime_type)+'"></i></div>'
 					+'<div class="zkv-doc-info">'
@@ -215,15 +262,19 @@
 					+'</div></div>';
 			});
 			docList.insertAdjacentHTML('beforeend',html);
-			statusBar.textContent=isSearch?docs.length+' result'+(docs.length!==1?'s':''):'Showing '+docs.length+' of '+state.total;
+			var shown = docList.querySelectorAll('.zkv-doc-card').length;
+			statusBar.textContent=isSearch?docs.length+' result'+(docs.length!==1?'s':''):'Showing '+shown+' of '+state.total;
+			offerMore(!isSearch && shown < state.total);
+			lookAgain(docs);
 			icons();
-			docList.querySelectorAll('.zkv-doc-card').forEach(function(card){
+			Array.prototype.slice.call(docList.querySelectorAll('.zkv-doc-card'), shown - docs.length).forEach(function(card){
 				card.addEventListener('click',function(){ openDetail(parseInt(card.getAttribute('data-id'))); });
 			});
 		}
 
-		function openDetail(id) {
-			detailTitle.textContent='Loading...';
+		/* `said`: what is told beside its buttons once it stands there. */
+		function openDetail(id, said) {
+			detailTitle.textContent='Loading…';
 			detailBody.innerHTML='<div class="zkv-loading"><div class="zkv-spinner"></div></div>';
 			detailModal.style.display='';
 			ajax('zkv_get_document',{document_id:id}).then(function(res){
@@ -256,32 +307,44 @@
 					+ '<div style="display:flex;gap:8px;margin-top:8px;align-items:center;"><button class="zkv-btn zkv-btn-primary" id="zkv-rename-save" style="font-size:12px;padding:6px 14px;">Save</button>'
 					+ '<button class="zkv-btn-text" id="zkv-rename-cancel" style="font-size:12px;">Cancel</button><span id="zkv-rename-msg" style="font-size:12px;"></span></div>'
 					+ '<p style="font-size:11px;opacity:.7;margin:6px 0 0;">Kept as you set it, even when the document is re-indexed. Its link does not change.</p></div>' : '';
-				var isPrivDoc = String(d.is_private)==='1';
-				detailBody.innerHTML='<div class="zkv-detail-section"><p>'+(isPrivDoc?'Private documents are not summarized.':esc(d.synopsis||'No summary.'))+'</p></div>'
+				var isPrivDoc = String(d.is_private)==='1', isPrice = String(d.is_pricing_authority)==='1';   // the database sends "0", which is true here
+				detailBody.innerHTML='<div class="zkv-detail-section"><p>'+(isPrivDoc?'Private documents are not summarized.':d.status==='failed'?'The Ai has not read this document. '+esc(d.processing_error||'')+' It is kept, can be opened, and is found by its title, its file name, the notes you typed, and the words in it.':esc(d.synopsis||(d.status==='indexed'?'No summary.':'The Ai is reading this document.')))+'</p>'
+					+(d.status==='indexed'&&d.processing_error&&d.processing_error!==d.synopsis&&!isPrivDoc?'<p class="zkv-hint">The last reading: '+esc(d.processing_error)+'</p>':'')+'</div>'
 					+renameHtml
 					+ctxHtml
 					+'<div class="zkv-detail-meta"><span><strong>Type:</strong> '+esc(d.document_type||'general')+'</span><span><strong>By:</strong> '+esc(d.uploader_name)+'</span><span><strong>Date:</strong> '+fmtDate(d.created_at)+'</span><span><strong>Size:</strong> '+fmtSize(d.file_size)+'</span></div>'
 					+ents+facts
 					+'<div class="zkv-detail-actions"><a class="zkv-btn zkv-btn-primary" href="'+esc(d.file_url)+'" target="_blank"><i data-lucide="external-link"></i> Open File</a>'
-					+((D.isAdmin&&!isPrivDoc)?'<button class="zkv-btn zkv-btn-secondary" id="zkv-reindex-btn" data-id="'+d.id+'"><i data-lucide="refresh-cw"></i> Re-index</button>':'')
+					+((D.isAdmin&&!isPrivDoc)?'<button class="zkv-btn zkv-btn-secondary" id="zkv-reindex-btn" data-id="'+d.id+'"><i data-lucide="refresh-cw"></i> Re-index</button>'
+						:(String(d.may_retry)==='1'?'<button class="zkv-btn zkv-btn-secondary" id="zkv-reindex-btn" data-id="'+d.id+'"><i data-lucide="refresh-cw"></i> Read it again</button>':''))
 					+(canDel?'<button class="zkv-btn zkv-btn-danger" id="zkv-del-btn" data-id="'+d.id+'"><i data-lucide="trash-2"></i> Delete</button>':'')
-					+'</div>'
-					+((D.isAdmin&&!d.is_transcript&&!isPrivDoc)?'<div class="zkv-detail-row zkv-pricing-toggle"><label class="zkv-toggle-label"><span class="zkv-toggle-icon">'+(d.is_pricing_authority?'✓':'○')+'</span> <strong>Pricing Authority</strong> <button class="zkv-btn zkv-btn-sm '+(d.is_pricing_authority?'zkv-btn-active':'zkv-btn-secondary')+'" id="zkv-pricing-toggle-btn" data-doc-id="'+d.id+'" data-current="'+(d.is_pricing_authority?'1':'0')+'">'+(d.is_pricing_authority?'Designated ✓':'Not Designated')+'</button></label><span class="zkv-hint">Pricing authority documents are used by the Commission Calculator for cost-of-goods context.</span></div>':'')
+					+'</div><p class="zkv-hint" id="zkv-reindex-msg" aria-live="polite"></p>'
+					+((D.isAdmin&&!d.is_transcript&&!isPrivDoc)?'<div class="zkv-detail-row zkv-pricing-toggle"><label class="zkv-toggle-label"><span class="zkv-toggle-icon">'+(isPrice?'✓':'○')+'</span> <strong>Price source</strong> <button class="zkv-btn zkv-btn-sm '+(isPrice?'zkv-btn-active':'zkv-btn-secondary')+'" id="zkv-pricing-toggle-btn" data-doc-id="'+d.id+'" data-current="'+(isPrice?'1':'0')+'">'+(isPrice?'On':'Off')+'</button></label><span class="zkv-hint">The chat takes prices from these documents first.</span><span class="zkv-hint" id="zkv-pricing-msg" aria-live="polite"></span></div>':'')
 					+(D.isAdmin?'<div class="zkv-detail-row"><span id="zkv-chunk-status" style="font-size:12px;color:#888;"></span></div>':'');
-				// v1.5.0: Private-transcript banner + party share controls.
+				// Private-transcript banner + party share controls.
 				if (d.is_transcript) { renderTranscriptDetail(d); }
 				renderPrivateAndShare(d);
 				icons();
+				if (said) { document.getElementById('zkv-reindex-msg').textContent = said; }
 				// Auto-check chunks for PDFs and trigger browser extraction if needed
 				if (D.isAdmin && d.mime_type === 'application/pdf' && !isPrivDoc) {
 					var chunkEl = document.getElementById('zkv-chunk-status');
 					if (chunkEl && window._zkvCheckExtract) {
-						chunkEl.textContent = 'Checking content chunks...';
+						chunkEl.textContent = 'Checking content chunks…';
 						window._zkvCheckExtract(d.id, chunkEl);
 					}
 				}
 				var reindex=document.getElementById('zkv-reindex-btn');
-				if(reindex) reindex.addEventListener('click',function(){reindex.disabled=true;reindex.textContent='Re-indexing...';ajax('zkv_reindex',{document_id:d.id}).then(function(r){if(r.success){reindex.textContent='Checking chunks...';if(window._zkvCheckExtract)window._zkvCheckExtract(d.id,reindex);else{openDetail(d.id);loadDocs();}}else{alert('Re-index failed: '+(r.data||''));reindex.textContent='Re-index';reindex.disabled=false;}});});
+				if(reindex) reindex.addEventListener('click',function(){
+					var was=reindex.innerHTML, note=document.getElementById('zkv-reindex-msg');
+					function say(t){ note.textContent=t; reindex.innerHTML=was; reindex.disabled=false; loadDocs(false,true); }
+					reindex.disabled=true; reindex.textContent=D.isAdmin?'Re-indexing…':'Reading…'; note.textContent='';
+					ajax('zkv_reindex',{document_id:d.id}).then(function(r){
+						if(!r.success){ say('The Ai did not read it. '+(r.data||'')); return; }
+						if(r.data&&r.data.goes_on){ say(r.data.message); return; }   // a long one is read in several steps
+						openDetail(d.id, 'The Ai has read it again.'); loadDocs(false,true);   // what it found, in place of what stood here; a PDF's text is looked after there
+					}).catch(function(){ say('No answer. It may still be read: look again in a few minutes.'); });
+				});
 				var del=document.getElementById('zkv-del-btn');
 				if(del) del.addEventListener('click',function(){if(!confirm('Delete this document?'))return;ajax('zkv_delete_document',{document_id:d.id}).then(function(r){if(r.success){detailModal.style.display='none';loadDocs();}});});
 				// Rename / re-file handlers (no browser dialogs).
@@ -293,7 +356,7 @@
 				if (rnSave) rnSave.addEventListener('click', function(){
 					var t = document.getElementById('zkv-rename-title').value.trim(), msg = document.getElementById('zkv-rename-msg');
 					if (!t) { msg.textContent='A title cannot be blank.'; return; }
-					rnSave.disabled=true; msg.textContent='Saving...';
+					rnSave.disabled=true; msg.textContent='Saving…';
 					ajax('zkv_update_details',{document_id:d.id,title:t,category:document.getElementById('zkv-rename-cat').value}).then(function(r){
 						if (r.success) { openDetail(d.id); loadDocs(); }
 						else { msg.textContent = (r.data||'That could not be saved.'); rnSave.disabled=false; }
@@ -314,30 +377,31 @@
 					ctxDisplay.style.display=''; ctxEdit.style.display='none';
 				});
 				if (ctxSave) ctxSave.addEventListener('click', function() {
-					ctxSave.disabled=true; ctxSave.textContent='Saving...';
+					ctxSave.disabled=true; ctxSave.textContent='Saving…';
 					ajax('zkv_update_context',{document_id:d.id,user_context:ctxInput.value}).then(function(r) {
 						if(r.success){ openDetail(d.id); } // Refresh detail
 						else { alert('Save failed: '+(r.data||'')); ctxSave.disabled=false; ctxSave.textContent='Save Context'; }
 					});
 				});
-				// Pricing toggle click handler (6B)
+				// Mark as a price source, or take the mark off
 				var pricingBtn = document.getElementById('zkv-pricing-toggle-btn');
 				if (pricingBtn) pricingBtn.addEventListener('click', function() {
 					var btn = pricingBtn;
 					var docId = btn.dataset.docId;
-					btn.disabled = true;
-					btn.textContent = 'Saving...';
+					var was = btn.textContent, note = document.getElementById('zkv-pricing-msg');
+					btn.disabled = true; note.textContent = '';
+					btn.textContent = 'Saving…';
 					ajax('zkv_toggle_pricing',{document_id:docId}).then(function(resp) {
 						if (resp.success) {
 							var isNowPricing = resp.data.is_pricing_authority;
-							btn.textContent = isNowPricing ? 'Designated ✓' : 'Not Designated';
+							btn.textContent = isNowPricing ? 'On' : 'Off';
 							btn.className = 'zkv-btn zkv-btn-sm ' + (isNowPricing ? 'zkv-btn-active' : 'zkv-btn-secondary');
 							btn.dataset.current = isNowPricing ? '1' : '0';
 						} else {
-							btn.textContent = 'Error';
+							btn.textContent = was; note.textContent = resp.data || 'That could not be saved.';
 						}
 						btn.disabled = false;
-					}).catch(function() { btn.textContent = 'Error'; btn.disabled = false; });
+					}).catch(function() { btn.textContent = was; note.textContent = LOST; btn.disabled = false; });
 				});
 			});
 		}
@@ -399,7 +463,7 @@
 			var yes = document.getElementById('zkv-priv-yes');
 			if (yes) yes.addEventListener('click', function () {
 				var msg = document.getElementById('zkv-priv-msg');
-				yes.disabled = true; msg.textContent = priv ? 'Decrypting...' : 'Encrypting...';
+				yes.disabled = true; msg.textContent = priv ? 'Decrypting…' : 'Encrypting…';
 				ajax('zkv_set_private', { document_id: d.id, private: priv ? '0' : '1' }).then(function (r) {
 					if (r.success) { openDetail(d.id); loadDocs(); }
 					else { msg.textContent = r.data || 'That did not work.'; yes.disabled = false; }
@@ -413,7 +477,7 @@
 			function wireStops() {
 				detailBody.querySelectorAll('.zkv-out-stop').forEach(function (b) {
 					b.addEventListener('click', function () {
-						b.disabled = true; b.textContent = 'Stopping...';
+						b.disabled = true; b.textContent = 'Stopping…';
 						ajax('zkv_link_revoke', { link_id: b.getAttribute('data-id') }).then(function (r) {
 							var m = document.getElementById('zkv-out-msg');
 							if (r.success) { if (m) m.textContent = 'Stopped. The link no longer works.'; refreshLinks(); }
@@ -426,7 +490,7 @@
 			var make = document.getElementById('zkv-out-make');
 			if (make) make.addEventListener('click', function () {
 				var m = document.getElementById('zkv-out-msg');
-				make.disabled = true; m.textContent = 'Making the link...';
+				make.disabled = true; m.textContent = 'Making the link…';
 				ajax('zkv_link_create', { document_id: d.id, recipient: document.getElementById('zkv-out-who').value, days: document.getElementById('zkv-out-days').value }).then(function (r) {
 					make.disabled = false;
 					if (!r.success) { m.textContent = r.data || 'Could not make a link.'; return; }
@@ -485,7 +549,7 @@
 			var pUnlock = document.getElementById('zkv-private-unlock');
 			if (pUnlock) pUnlock.addEventListener('click', function () {
 				var msg = document.getElementById('zkv-private-unlock-msg');
-				pUnlock.disabled = true; msg.textContent = 'Checking...';
+				pUnlock.disabled = true; msg.textContent = 'Checking…';
 				ajax('zkv_private_unlock', { code: document.getElementById('zkv-private-unlock-code').value }).then(function (r) {
 					pUnlock.disabled = false;
 					if (r.success) { msg.textContent = 'Unlocked.'; document.getElementById('zkv-private-unlock-code').value = ''; loadPrivateAdmin(); }
@@ -493,7 +557,7 @@
 				});
 			});
 			if (D.wpAdmin === '1') {
-				ajax('zkv_private_status').then(function (r) {
+				askWhenShown('zkv_private_status').then(function (r) {
 					if (!r.success || r.data.state !== 'ready' || r.data.code_saved || !r.data.count) return;
 					var nag = document.createElement('div');
 					nag.id = 'zkv-private-nag'; nag.className = 'zkv-private-nag';
@@ -507,10 +571,17 @@
 		searchInput.addEventListener('input',function(){clearTimeout(state.searchTimer);state.searchTimer=setTimeout(loadDocs,300);});
 
 		// ── Upload modal ──
-		uploadBtn.addEventListener('click',function(){resetForm();uploadModal.style.display='';});
-		document.getElementById('zkv-modal-close').addEventListener('click',function(){discardTemp();uploadModal.style.display='none';});
-		document.getElementById('zkv-cancel-upload').addEventListener('click',function(){discardTemp();uploadModal.style.display='none';});
-		uploadModal.addEventListener('click',function(e){if(e.target===uploadModal){discardTemp();uploadModal.style.display='none';}});
+		if (uploadBtn) { uploadBtn.addEventListener('click',function(){resetForm();uploadModal.style.display='';}); }   // only for whoever may add documents
+		// A document on its way goes on when the form is closed; its file is not taken back then.
+		function closeForm() { if (!state.saving) { discardTemp(); } uploadModal.style.display='none'; }
+		document.getElementById('zkv-modal-close').addEventListener('click',closeForm);
+		document.getElementById('zkv-cancel-upload').addEventListener('click',closeForm);
+		// A press beside the form does not throw away what was chosen or typed: Cancel and × do.
+		uploadModal.addEventListener('click',function(e){
+			if (e.target !== uploadModal) return;
+			if (state.selectedFiles.length || [titleInput, descInput, contextInput, pasteInput].some(function(f){ return f && f.value.trim() !== ''; })) return;
+			closeForm();
+		});
 		document.getElementById('zkv-detail-close').addEventListener('click',function(){detailModal.style.display='none';});
 		detailModal.addEventListener('click',function(e){if(e.target===detailModal)detailModal.style.display='none';});
 
@@ -527,13 +598,19 @@
 						? ('Poe: ' + (s.api_key_set ? 'configured' : 'not set')) // managed on Zorderz → Credentials
 						: s.api_key_set
 						? 'Current: ' + s.api_key_masked + ' (source: ' + s.key_source + ')' : 'No API key configured';
-					var modelSel = document.getElementById('zkv-settings-model');
-					// A select (the business's roster) or a text box (no roster): '' is the platform model.
-					if (modelSel) { modelSel.value = s.ai_model || ''; }
-					var usedEl = document.getElementById('zkv-model-used');
-					if (usedEl) { usedEl.textContent = 'In use: ' + (s.ai_model_used || 'none configured'); }
+					showAi(s);
 				});
 			});
+			// The model, who reads documents or what is missing, and the model in use.
+			function showAi(s) {
+				var modelSel = document.getElementById('zkv-settings-model');
+				// A select (the business's roster) or a text box (no roster): '' is the platform model.
+				if (modelSel) { modelSel.value = s.ai_model || ''; }
+				var roadEl = document.getElementById('zkv-ai-words');   // who reads documents, or what is missing
+				if (roadEl) { roadEl.textContent = s.ai_words || ''; }
+				var usedEl = document.getElementById('zkv-model-used');
+				if (usedEl) { usedEl.textContent = 'In use: ' + (s.ai_model_used || 'none configured'); }
+			}
 			document.getElementById('zkv-settings-close').addEventListener('click', function() { settingsModal.style.display = 'none'; });
 			document.getElementById('zkv-settings-cancel').addEventListener('click', function() { settingsModal.style.display = 'none'; });
 			settingsModal.addEventListener('click', function(e) { if(e.target===settingsModal) settingsModal.style.display='none'; });
@@ -541,7 +618,7 @@
 				var keyInput = document.getElementById('zkv-settings-apikey');
 				var modelSel = document.getElementById('zkv-settings-model');
 				var saveBtn  = document.getElementById('zkv-settings-save');
-				saveBtn.disabled = true; saveBtn.textContent = 'Saving & testing...';
+				saveBtn.disabled = true; saveBtn.textContent = 'Saving & testing…';
 				var payload = { api_key: keyInput ? keyInput.value : '', ai_model: modelSel.value };
 				if (document.getElementById('zkv-settings-managed-poe')) payload['zdz_cred_managed[poe]'] = '1';
 				ajax('zkv_save_settings', payload).then(function(res) {
@@ -549,11 +626,12 @@
 					if (res.success) {
 						var status = document.getElementById('zkv-key-status');
 						if (res.data.test_result && res.data.test_result.indexOf('Error') === -1) {
-							status.textContent = 'Saved & verified: Ai is working.'; status.style.color = '#059669';
+							status.textContent = 'Saved & verified: Ai is working.'; status.style.color = 'var(--sys-tint-success-fg,#065F46)';
 						} else {
-							status.textContent = 'Saved, but test failed: ' + (res.data.test_result || 'No response'); status.style.color = '#DC2626';
+							status.textContent = 'Saved, but test failed: ' + (res.data.test_result || 'No response'); status.style.color = 'var(--sys-tint-error-fg,#991B1B)';
 						}
 						if (keyInput) keyInput.value = '';
+						ajax('zkv_get_settings').then(function(now) { if (now.success) { showAi(now.data); } }).catch(function () {});
 					} else { alert('Save failed: ' + (res.data || '')); }
 				});
 			});
@@ -562,15 +640,21 @@
 				if (!confirm('Re-index all documents? Each document takes 10-30 seconds.')) return;
 				reindexAllBtn.disabled = true;
 				// First get all document IDs, then process one at a time.
-				ajax('zkv_list_documents',{per_page:50}).then(function(res) {
-					if (!res.success || !res.data.documents) { reindexAllBtn.disabled = false; return; }
-					var docs = res.data.documents;
+				var all = [];
+				(function page(n) {
+					return ajax('zkv_list_documents',{per_page:50,page:n}).then(function(res) {
+						if (!res.success || !res.data.documents) { throw new Error('list'); }
+						all = all.concat(res.data.documents.filter(function(d){ return String(d.is_private) !== '1'; }));
+						return n < res.data.pages ? page(n + 1) : all;
+					});
+				})(1).catch(function(){ return null; }).then(function(docs) {
+					if (!docs) { reindexAllBtn.disabled = false; alert(LOST); return; }
 					var total = docs.length, done = 0, failed = 0;
 					function nextDoc() {
 						if (done + failed >= total) {
 							reindexAllBtn.disabled = false;
 							reindexAllBtn.innerHTML = '<i data-lucide="refresh-cw"></i> Re-index All Documents'; icons();
-							alert('Done! ' + done + ' re-indexed, ' + failed + ' failed.');
+							alert('Done. Read by the Ai: ' + done + '. Not read: ' + failed + '.');
 							loadDocs();
 							return;
 						}
@@ -593,7 +677,6 @@
 		dropzone.addEventListener('dragleave',function(){dropzone.classList.remove('zkv-dragover');});
 		dropzone.addEventListener('drop',function(e){
 			e.preventDefault();e.stopPropagation();dropzone.classList.remove('zkv-dragover');
-			console.log('ZKV drop: '+e.dataTransfer.files.length+' files');
 			if(e.dataTransfer.files.length) pickFiles(e.dataTransfer.files);
 		});
 		// Also handle drops on the modal body (larger target).
@@ -602,12 +685,10 @@
 			modalBody.addEventListener('dragover',function(e){e.preventDefault();e.stopPropagation();});
 			modalBody.addEventListener('drop',function(e){
 				e.preventDefault();e.stopPropagation();
-				console.log('ZKV modal-body drop: '+e.dataTransfer.files.length+' files');
 				if(e.dataTransfer.files.length) pickFiles(e.dataTransfer.files);
 			});
 		}
 		fileInput.addEventListener('change',function(){
-			console.log('ZKV file input change: '+fileInput.files.length+' files');
 			if(fileInput.files.length) pickFiles(fileInput.files);
 		});
 		document.getElementById('zkv-file-remove').addEventListener('click',function(e){
@@ -615,8 +696,11 @@
 		});
 		if(batchClear) batchClear.addEventListener('click',function(){ clearFileSelection(); });
 
-		// The AI step's copy of a file that will not be uploaded is removed now, not left in the Vault folder.
+		// The Ai step's copy of a file that will not be uploaded is removed now, not left in the Vault folder. An answer that is
+		// still on its way belongs to no form any more.
+		var pickSeq = 0;
 		function discardTemp() {
+			pickSeq++;
 			if (!state.tempKey) return;
 			var k = state.tempKey; state.tempKey = '';
 			ajax('zkv_discard_temp', { temp_key: k }).catch(function () {});
@@ -633,7 +717,7 @@
 
 		function pickFiles(fileList) {
 			var files = [];
-			console.log('ZKV pickFiles called with '+fileList.length+' files');
+			if (fileList.length > MAX_BATCH) { alert('Only the first '+MAX_BATCH+' files are taken. Upload the other '+(fileList.length-MAX_BATCH)+' after these.'); }
 			for(var i=0; i<fileList.length && i<MAX_BATCH; i++){
 				if(fileList[i].size > D.maxUpload){
 					alert(fileList[i].name+' is too large. Max '+Math.round(D.maxUpload/(1024*1024))+' MB.');
@@ -642,7 +726,6 @@
 				files.push(fileList[i]);
 			}
 			if(files.length === 0) return;
-			console.log('ZKV: '+files.length+' files passed validation, batchMode='+(files.length>1));
 
 			state.selectedFiles = files;
 			state.dupOverride = false;
@@ -657,7 +740,7 @@
 				if(modalTitle) modalTitle.textContent = 'Upload Document';
 				pickSingleFile(files[0]);
 			} else {
-				// ── Batch: show file list, hide title/desc (AI does each one) ──
+				// ── Batch: show file list, hide title/desc (Ai does each one) ──
 				state.batchMode = true;
 				filePreview.style.display = 'none';
 				dropzone.style.display = 'none';
@@ -705,28 +788,38 @@
 			});
 		}
 
-		// ── Single file: preanalyze with AI ──
+		function fromName(name) {
+			var n = name.replace(/\.[^.]+$/, '').replace(/[-_.]+/g, ' ').trim();
+			return n.charAt(0).toUpperCase() + n.slice(1);
+		}
+		// Puts a title and a category in the boxes. What the person typed or chose while the file was read stays.
+		function suggest(title, category) {
+			if (title && !titleInput.value.trim()) { titleInput.value = title; }
+			if (category && !catSelect.value && [].some.call(catSelect.options, function (o) { return o.value === category; })) { catSelect.value = category; state.sugCat = category; }
+			state.sugTitle = title;
+		}
+
+		// ── Single file: preanalyze with Ai ──
 		function pickSingleFile(f){
 			fileName.textContent=f.name+' ('+fmtSize(f.size)+')';
 			filePreview.style.display='';dropzone.style.display='none';
 			icons();
 
-			discardTemp(); // a file picked before this one, read by the AI step, goes now
+			discardTemp(); // a file picked before this one, read by the Ai step, goes now
+			var pick = ++pickSeq;
 			var priv = isPriv();
 			titleInput.value=''; catSelect.value=''; descInput.value='';
 			state.sugTitle=''; state.sugCat='';   // what the machine put in the boxes (kept only if a person changes it)
-			state.preAI = !priv;                 // did the AI read this file?
+			state.preAI = !priv;                 // did the Ai read this file?
 			if (privWarn) privWarn.style.display = 'none';
 			// Keep private - nothing is sent before Upload: the title comes from the file name, here.
 			if (priv) {
-				var pn = f.name.replace(/\.[^.]+$/, '').replace(/[-_.]+/g, ' ').trim();
-				titleInput.value = pn.charAt(0).toUpperCase() + pn.slice(1);
-				state.sugTitle = titleInput.value; state.sugCat = catSelect.value; state.tempKey = '';
+				state.tempKey = ''; suggest(fromName(f.name), '');
 				submitBtn.disabled = false; updateSubmitState();
 				return;
 			}
 			processingEl.style.display='';
-			processingMsg.textContent = 'Reading document with Ai...';
+			processingMsg.textContent = 'Reading document with Ai…';
 			submitBtn.disabled=true;
 
 			var fd=new FormData();
@@ -737,37 +830,35 @@
 			fetch(D.ajaxUrl,{method:'POST',body:fd,credentials:'same-origin'})
 			.then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
 			.then(function(res){
+				if (pick !== pickSeq) {   // another file was chosen, or the form closed, while this one was read: its answer is not that file's
+					if (res && res.success && res.data && res.data.temp_key) { ajax('zkv_discard_temp', { temp_key: res.data.temp_key }).catch(function () {}); }
+					return;
+				}
 				processingEl.style.display='none';
 				if(res.success && res.data){
 					state.tempKey = res.data.temp_key || '';
-					// Keep private ticked while the AI was reading it - say so.
+					// Keep private ticked while the Ai was reading it - say so.
 					if (privWarn && isPriv()) privWarn.style.display = '';
 					var s = res.data.suggestions || {};
-					if(s.title) titleInput.value = s.title;
-					if(s.category){ for(var i=0;i<catSelect.options.length;i++){if(catSelect.options[i].value===s.category){catSelect.selectedIndex=i;break;}} }
-					state.sugTitle = titleInput.value; state.sugCat = catSelect.value;
-					if(s.description) descInput.value = s.description;
+					suggest(s.title || '', s.category || '');
+					if(s.description && !descInput.value.trim()) descInput.value = s.description;
 					if(res.data.duplicate){
-						dupMsg.textContent='This file already exists as "'+res.data.duplicate.title+'". Upload anyway?';
+						dupMsg.textContent=(res.data.duplicate.title?'This file already exists as "'+res.data.duplicate.title+'".':'This file is in the Vault already, in a document that is not open to you.')+' Upload anyway?';
 						dupWarning.style.display=''; icons();
 					}
 				} else {
 					var errMsg = (res.data && typeof res.data === 'string') ? res.data : 'Unknown error';
-					processingMsg.textContent='Ai pre-fill failed: '+errMsg;
-					processingEl.style.display=''; setTimeout(function(){processingEl.style.display='none';},4000);
-					var n=f.name.replace(/\.[^.]+$/,'').replace(/[-_.]/g,' ');
-					titleInput.value=n.charAt(0).toUpperCase()+n.slice(1); state.tempKey='';
-					state.sugTitle = titleInput.value; state.sugCat = catSelect.value;
+					processingMsg.textContent='The Ai did not read it: '+errMsg;
+					processingEl.style.display=''; setTimeout(function(){ if (pick === pickSeq) { processingEl.style.display='none'; } },4000);
+					state.tempKey=''; suggest(fromName(f.name), '');
 				}
 				submitBtn.disabled=false; updateSubmitState();
 			})
-			.catch(function(e){
-				processingEl.style.display='';
-				processingMsg.textContent='Ai pre-fill failed: '+e.message;
-				processingEl.style.display=''; setTimeout(function(){processingEl.style.display='none';},4000);
-				var n=f.name.replace(/\.[^.]+$/,'').replace(/[-_.]/g,' ');
-				titleInput.value=n.charAt(0).toUpperCase()+n.slice(1); state.tempKey='';
-				state.sugTitle = titleInput.value; state.sugCat = catSelect.value;
+			.catch(function(){
+				if (pick !== pickSeq) { return; }
+				processingMsg.textContent='The Ai did not read it. Give it a title yourself.';
+				processingEl.style.display=''; setTimeout(function(){ if (pick === pickSeq) { processingEl.style.display='none'; } },4000);
+				state.tempKey=''; suggest(fromName(f.name), '');
 				submitBtn.disabled=false; updateSubmitState();
 			});
 		}
@@ -779,11 +870,33 @@
 			else submitSingleFile();
 		});
 
+		// Sends one form. The answer belongs to the form it came from: one that was opened since is left alone.
+		var formSeq = 0;
+		function send(fd, what) {
+			var form = formSeq;
+			state.saving = true;
+			fetch(D.ajaxUrl,{method:'POST',body:fd,credentials:'same-origin'})
+			.then(function(r){return r.json();})
+			.catch(function(){ return { lost: true }; })
+			.then(function(res){
+				var here = form === formSeq;
+				if (here) { state.saving = false; processingEl.style.display='none'; }
+				if (res && res.success) {
+					if (here) { state.tempKey = ''; uploadModal.style.display='none'; }
+				} else {
+					alert(res && res.lost ? 'The site did not answer. Look in the list before you send it again: it may have arrived.' : what+' failed: '+((res && res.data)||'Unknown error'));
+					if (here) { submitBtn.disabled=false; }
+					if (!res || !res.lost) return;
+				}
+				loadDocs();
+			});
+		}
+
 		// ── Single file submit ──
 		function submitSingleFile() {
 			if(state.selectedFiles.length===0 && !state.tempKey) return;
 			submitBtn.disabled=true;
-			processingEl.style.display=''; processingMsg.textContent='Saving document...';
+			processingEl.style.display=''; processingMsg.textContent='Saving document…';
 
 			var fd=new FormData();
 			fd.append('action','zkv_upload_document');
@@ -800,14 +913,7 @@
 			if(state.tempKey) fd.append('temp_key',state.tempKey);
 			else fd.append('file',state.selectedFiles[0]);
 
-			fetch(D.ajaxUrl,{method:'POST',body:fd,credentials:'same-origin'})
-			.then(function(r){return r.json();})
-			.then(function(res){
-				processingEl.style.display='none';
-				if(res.success){ uploadModal.style.display='none'; loadDocs(); }
-				else { alert('Upload failed: '+(res.data||'Unknown error')); submitBtn.disabled=false; }
-			})
-			.catch(function(e){ processingEl.style.display='none'; alert('Error: '+e.message); submitBtn.disabled=false; });
+			send(fd, 'Upload');
 		}
 
 		// ── Batch submit: upload files sequentially ──
@@ -820,25 +926,27 @@
 			var visibility = document.querySelector('input[name="zkv-visibility"]:checked').value;
 			var priv = isPriv();
 
-			console.log('ZKV submitBatch: uploading '+total+' files');
+			var form = formSeq, why = [];   // the reasons, by file
+			state.saving = true;
 			submitBtn.disabled = true;
 			processingEl.style.display = '';
-			processingMsg.textContent = 'Uploading documents (0 of '+total+')...';
+			processingMsg.textContent = 'Uploading documents (0 of '+total+')…';
 
 			function uploadNext() {
 				if(done + failed >= total){
-					console.log('ZKV batch complete: '+done+' done, '+failed+' failed');
-					processingEl.style.display = 'none';
-					uploadModal.style.display = 'none';
+					if (form === formSeq) {
+						state.saving = false;
+						processingEl.style.display = 'none';
+						uploadModal.style.display = 'none';
+					}
 					loadDocs();
-					if(failed > 0) alert(done+' uploaded, '+failed+' failed.');
+					if(failed > 0) alert(done+' uploaded. Not uploaded:\n'+why.join('\n'));
 					return;
 				}
 
 				var idx = done + failed;
 				var f = files[idx];
-				console.log('ZKV batch uploading '+(idx+1)+'/'+total+': '+f.name);
-				processingMsg.textContent = 'Uploading documents ('+(idx+1)+' of '+total+'): '+f.name;
+				if (form === formSeq) processingMsg.textContent = 'Uploading documents ('+(idx+1)+' of '+total+'): '+f.name;
 
 				// Update batch item visual.
 				var itemEl = batchItems.querySelector('[data-idx="'+idx+'"]');
@@ -848,7 +956,7 @@
 				var fd = new FormData();
 				fd.append('action','zkv_upload_document');
 				fd.append('nonce',D.nonce);
-				fd.append('title',''); // AI will generate
+				fd.append('title',''); // Ai will generate
 				fd.append('category',category);
 				fd.append('description','');
 				fd.append('user_context',contextInput?contextInput.value:'');
@@ -863,18 +971,18 @@
 					if(res.success){
 						done++;
 						if(itemEl) itemEl.classList.add('done');
-						if(statusEl) { statusEl.textContent='✓'; statusEl.style.color='#059669'; }
+						if(statusEl) { statusEl.textContent='✓'; statusEl.style.color='var(--sys-tint-success-fg,#065F46)'; }
 					} else {
-						failed++;
+						failed++; why.push(f.name+': '+(res.data||'Unknown error'));
 						if(itemEl) itemEl.classList.add('error');
-						if(statusEl) { statusEl.textContent='✗'; statusEl.style.color='#DC2626'; }
+						if(statusEl) { statusEl.textContent='✗'; statusEl.style.color='var(--sys-tint-error-fg,#991B1B)'; }
 					}
 					uploadNext();
 				})
 				.catch(function(){
-					failed++;
+					failed++; why.push(f.name+': the site did not answer. Look in the list before you send it again.');
 					if(itemEl){ itemEl.classList.remove('uploading'); itemEl.classList.add('error'); }
-					if(statusEl) { statusEl.textContent='✗'; statusEl.style.color='#DC2626'; }
+					if(statusEl) { statusEl.textContent='✗'; statusEl.style.color='var(--sys-tint-error-fg,#991B1B)'; }
 					uploadNext();
 				});
 			}
@@ -887,7 +995,7 @@
 			var text = pasteInput ? pasteInput.value.trim() : '';
 			if(text.length < 10){ alert('Please paste some text first.'); return; }
 			submitBtn.disabled=true;
-			processingEl.style.display=''; processingMsg.textContent= isPriv() ? 'Saving privately...' : 'Analyzing text with Ai...';
+			processingEl.style.display=''; processingMsg.textContent= isPriv() ? 'Saving privately…' : 'Analyzing text with Ai…';
 
 			var fd=new FormData();
 			fd.append('action','zkv_paste_text');
@@ -900,19 +1008,12 @@
 			fd.append('user_context',contextInput?contextInput.value:'');
 			fd.append('visibility',document.querySelector('input[name="zkv-visibility"]:checked').value);
 
-			fetch(D.ajaxUrl,{method:'POST',body:fd,credentials:'same-origin'})
-			.then(function(r){return r.json();})
-			.then(function(res){
-				processingEl.style.display='none';
-				if(res.success){ uploadModal.style.display='none'; loadDocs(); }
-				else { alert('Save failed: '+(res.data||'Unknown error')); submitBtn.disabled=false; }
-			})
-			.catch(function(e){ processingEl.style.display='none'; alert('Error: '+e.message); submitBtn.disabled=false; });
+			send(fd, 'Save');
 		}
 
 		// ══════════════════════════════════════════════════════════
-		//  v1.5.0 — PRIVATE TRANSCRIPTS (party banner, sharing, admin queue)
-		//  Everything here is UX only; the server re-checks every authority.
+		//  PRIVATE TRANSCRIPTS (party banner, sharing, admin queue)
+		//  Only what is shown; the server decides who may do what.
 		// ══════════════════════════════════════════════════════════
 
 		var rosterCache = null;
@@ -939,9 +1040,9 @@
 		function renderTranscriptDetail(d) {
 			var banner;
 			if (d.viewer_is_party) {
-				banner = '<div class="zkv-transcript-banner zkv-tb-party"><i data-lucide="lock"></i> <div><strong>Private transcript.</strong> Only its named speakers can see it; you\'re a party'
+				banner = '<div class="zkv-transcript-banner zkv-tb-party"><i data-lucide="lock"></i> <div><strong>Private transcript.</strong> Only its uploader and the people who speak in it can see it. You are one of them'
 					+ (d.my_label ? ' as &ldquo;'+esc(d.my_label)+'&rdquo;' : '') + '.'
-					+ (d.parties && d.parties.length ? '<br><span class="zkv-tb-parties">Parties: '
+					+ (d.parties && d.parties.length ? '<br><span class="zkv-tb-parties">Who can see it: '
 						+ d.parties.map(function(p){ return esc(p.name)+(p.speaker_label?' ('+esc(p.speaker_label)+')':''); }).join(' · ')
 						+ '</span>' : '')
 					+ '</div></div>';
@@ -953,7 +1054,7 @@
 			}
 			detailBody.insertAdjacentHTML('afterbegin', banner);
 
-			// v1.5.2 (KV2): the uploader confirms WHO may see this transcript before
+			// The uploader says WHO may see this transcript before
 			// anyone else is granted. Shown only while pending and only to the uploader.
 			if (d.transcript_status === 'pending_confirm' && d.viewer_is_uploader) {
 				var pc = document.createElement('div');
@@ -1099,7 +1200,7 @@
 						return mode==='select' ? s : !s;
 					});
 					box.innerHTML = kept.length
-						? lineHtml(kept) + '<div class="zkv-share-empty">'+(rows.length-kept.length)+' line(s) will NOT exist in their copy.</div>'
+						? lineHtml(kept) + '<div class="zkv-share-empty">Lines that will NOT be in their copy: '+(rows.length-kept.length)+'.</div>'
 						: 'Nothing would be shared. Adjust the ranges.';
 				});
 			});
@@ -1283,6 +1384,7 @@
 
 		// ── Reset ──
 		function resetForm(){
+			formSeq++; pickSeq++; state.saving=false;
 			state.selectedFiles=[]; state.tempKey=''; state.dupOverride=false;
 			state.mode='file'; state.batchMode=false;
 			fileInput.value=''; titleInput.value=''; descInput.value=''; catSelect.value='';
@@ -1309,14 +1411,11 @@
 			icons();
 		}
 
-		loadDocs(); icons();
+		(window.zdzWhenShown || function (el, fn) { fn(); })(vault, loadDocs); icons();
 
-		// ── v1.3.3: Browser-side PDF text extraction ──
-		// When exec(pdftotext) is disabled (WP Engine), the server can't extract
-		// text from PDFs. This uses PDF.js in the browser to extract text and
-		// sends it to the server for chunk storage. Fully automatic.
-		// 1.10.2: the vendored pdf.js ES module (shipped in the bundle), loaded with a dynamic
-		// import(). Previously pdf.js 3.11.174 (CVE-2024-4367) was fetched from a CDN.
+		// ── Browser-side PDF text extraction ──
+		// Where the host blocks exec(), the server cannot run pdftotext: this page reads the PDF's text with the bundled
+		// pdf.js (an ES module, import()ed) and sends it to be stored, by itself.
 		var pdfjsLib = null;
 		function ensurePdfJs(cb) {
 			if (pdfjsLib) { cb(); return; }
@@ -1329,20 +1428,19 @@
 		}
 
 		function browserExtractChunks(docId, statusEl) {
-			if (statusEl) statusEl.textContent = 'Loading PDF for text extraction...';
+			if (statusEl) statusEl.textContent = 'Loading PDF for text extraction…';
 			// Get the download URL for this document
 			var fd = new FormData();
 			fd.append('action','zkv_download');
 			fd.append('nonce',D.nonce);
-			fd.append('document_id',docId);
-			// Fetch the PDF as arraybuffer
-			fetch(D.ajaxUrl, {method:'POST', body:fd, credentials:'same-origin'})
+			// Fetch the PDF as arraybuffer. The download takes the document's number from the address.
+			fetch(D.ajaxUrl + (D.ajaxUrl.indexOf('?') < 0 ? '?' : '&') + 'id=' + encodeURIComponent(docId), {method:'POST', body:fd, credentials:'same-origin'})
 			.then(function(r) {
 				if (!r.ok) throw new Error('Download failed');
 				return r.arrayBuffer();
 			})
 			.then(function(buf) {
-				if (statusEl) statusEl.textContent = 'Extracting text from PDF...';
+				if (statusEl) statusEl.textContent = 'Extracting text from PDF…';
 				return pdfjsLib.getDocument({data:buf, isEvalSupported:false}).promise;
 			})
 			.then(function(pdf) {
@@ -1352,13 +1450,13 @@
 					if (n > total) {
 						// All pages extracted — send text to server
 						var fullText = pages.join('\n\n');
-						if (statusEl) statusEl.textContent = 'Sending ' + fullText.length + ' chars to server...';
+						if (statusEl) statusEl.textContent = 'Sending ' + fullText.length + ' chars to server…';
 						return ajax('zkv_browser_chunks', {
 							document_id: docId,
 							extracted_text: fullText
 						}).then(function(res) {
 							if (res.success) {
-								if (statusEl) statusEl.textContent = '✅ ' + (res.data.chunk_count||0) + ' chunks created';
+								if (statusEl) statusEl.textContent = '✅ ' + chunks(res.data.chunk_count||0, '') + ' created';
 								setTimeout(function() { if(statusEl) statusEl.textContent=''; }, 3000);
 							} else {
 								if (statusEl) statusEl.textContent = '⚠️ ' + (res.data||'Chunk creation failed');
@@ -1381,23 +1479,25 @@
 			});
 		}
 
-		// Check chunks after reindex or detail view — auto-extract if needed
+		function chunks(n, what) { return n + ' ' + what + (Number(n) === 1 ? 'chunk' : 'chunks'); }
+
+		// Check chunks in the detail view: read them here if there are none
 		function checkAndExtract(docId, statusEl) {
 			ajax('zkv_check_chunks', {document_id: docId}).then(function(res) {
 				if (res.success && res.data.needs_browser_extract) {
-					if (statusEl) statusEl.textContent = 'No text chunks; starting browser extraction...';
+					if (statusEl) statusEl.textContent = 'No text chunks; starting browser extraction…';
 					ensurePdfJs(function() {
 						browserExtractChunks(docId, statusEl);
 					});
 				} else if (res.success && res.data.chunk_count > 0) {
-					if (statusEl) statusEl.textContent = '✅ ' + res.data.chunk_count + ' content chunks';
+					if (statusEl) statusEl.textContent = '✅ ' + chunks(res.data.chunk_count, 'content ');
 				} else if (res.success) {
 					if (statusEl) statusEl.textContent = 'No chunks (not a PDF)';
 				}
 			});
 		}
 
-		// Expose for use in detail view and reindex handlers
+		// Expose for use in detail view
 		window._zkvCheckExtract = checkAndExtract;
 	}
 })();

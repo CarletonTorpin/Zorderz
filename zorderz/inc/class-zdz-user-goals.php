@@ -1,21 +1,13 @@
 <?php
 /**
- * Zorderz Theme — User Goals
+ * User goals: a target per person, figure (KPI), and period, set by an administrator under Users → Team Goals.
  *
- * Admin-assigned goals per user / KPI / period. Backend infrastructure
- * only — no frontend rendering. Goals can be read via the REST endpoint
- * `/zorderz/v1/user-goals`. Plugins compute progress via
- * `ZDZ_User_Goals::calc_goal_progress()` if they need it.
+ * A person reads their own goals at GET /zorderz/v1/user-goals; an app that knows the actual figure asks
+ * calc_goal_progress() how it stands against the target and the day of the period. Nothing here draws on the front end.
  *
- * The admin UI lives under Users → Team Goals. Only administrators
- * can set goals.
- *
- * Safety:
- *   - Only hooks to `init` (for admin menu) and `admin_menu` (for page).
- *     Neither affects the frontend render path.
- *   - All DB queries go through `$wpdb->prepare()`.
- *   - Goal cache version option (`zdz_goal_version_counter`) bumps on
- *     save so downstream callers can invalidate cleanly.
+ * Which figures can have a goal is a list (kpis(), filter `zdz_goal_kpis`): an app or a business adds its own.
+ * Money is the Business Profile's currency; the unit is stored as `dollars` whatever the currency is.
+ * Saving bumps the option `zdz_goal_version_counter`, so a reader that caches goals can tell.
  *
  * @package Zorderz
  */
@@ -30,6 +22,27 @@ class ZDZ_User_Goals {
 
 	public static function init(): void {
 		add_action( 'admin_menu', array( __CLASS__, 'register_subpage' ) );
+	}
+
+	/** The figures a goal can be set for: key => label. */
+	public static function kpis(): array {
+		$kpis = apply_filters( 'zdz_goal_kpis', array(
+			'revenue_monthly'     => __( 'Monthly revenue', 'zorderz' ),
+			'estimates_monthly'   => __( 'Monthly estimates', 'zorderz' ),
+			'installs_weekly'     => __( 'Weekly jobs done', 'zorderz' ),
+			'survey_rate_monthly' => __( 'Monthly survey response rate (%)', 'zorderz' ),
+		) );
+		return is_array( $kpis ) ? $kpis : array();
+	}
+
+	/** The units a target can have: stored value => label. `dollars` is money, in the business's own currency. */
+	public static function units(): array {
+		$sign = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::sign() ) : '';
+		return array(
+			'dollars' => '' !== $sign ? sprintf( __( 'money (%s)', 'zorderz' ), $sign ) : __( 'money', 'zorderz' ),
+			'count'   => __( 'count', 'zorderz' ),
+			'pct'     => __( 'percent', 'zorderz' ),
+		);
 	}
 
 	/* ── CRUD ─────────────────────────────────────────────────── */
@@ -74,11 +87,11 @@ class ZDZ_User_Goals {
 			'target_value' => (float) ( $data['target_value'] ?? 0 ),
 			'unit'         => in_array( ( $data['unit'] ?? 'dollars' ), array( 'dollars', 'count', 'pct' ), true ) ? $data['unit'] : 'dollars',
 			'set_by'       => get_current_user_id(),
-			'notes'        => wp_kses_post( $data['notes'] ?? '' ),
+			'notes'        => sanitize_textarea_field( $data['notes'] ?? '' ),   // words, shown as words: wp_kses_post() writes "&" as "&amp;"
 		);
 
 		if ( $row['user_id'] <= 0 || '' === $row['kpi_key'] ) {
-			return array( 'success' => false, 'errors' => array( 'user_id + kpi_key required' ) );
+			return array( 'success' => false, 'errors' => array( __( 'Choose a person and a figure.', 'zorderz' ) ) );
 		}
 
 		$existing_id = (int) $wpdb->get_var( $wpdb->prepare(
@@ -110,8 +123,9 @@ class ZDZ_User_Goals {
 
 	public static function calc_goal_progress( float $actual, float $target, string $period_type, string $period_start ): array {
 		$period_length = self::period_length_days( $period_type, $period_start );
-		$start_ts = strtotime( $period_start . ' 00:00:00 UTC' ) ?: time();
-		$days_elapsed_raw = (int) floor( ( time() - $start_ts ) / DAY_IN_SECONDS ) + 1;
+		$today    = strtotime( current_time( 'Y-m-d' ) . ' 00:00:00 UTC' ); // the site's day, as the period's days are
+		$start_ts = strtotime( $period_start . ' 00:00:00 UTC' ) ?: $today;
+		$days_elapsed_raw = (int) floor( ( $today - $start_ts ) / DAY_IN_SECONDS ) + 1;
 		$days_elapsed     = max( 0, min( $period_length, $days_elapsed_raw ) );
 
 		$expected_pct = $period_length > 0 ? ( $days_elapsed / $period_length ) * 100 : 0;
@@ -143,7 +157,9 @@ class ZDZ_User_Goals {
 	public static function period_length_days( string $period_type, string $period_start ): int {
 		switch ( $period_type ) {
 			case 'week':    return 7;
-			case 'quarter': return 91;
+			case 'quarter':
+				$ts = strtotime( $period_start . ' 00:00:00 UTC' ) ?: time();
+				return (int) round( ( strtotime( gmdate( 'Y-m-d', $ts ) . ' +3 months UTC' ) - strtotime( gmdate( 'Y-m-d', $ts ) . ' UTC' ) ) / DAY_IN_SECONDS );   // 90 to 92
 			case 'month':
 			default:
 				$ts = strtotime( $period_start . ' 00:00:00 UTC' ) ?: time();
@@ -151,15 +167,16 @@ class ZDZ_User_Goals {
 		}
 	}
 
+	/** The first day of the week, quarter or month the site is in now. */
 	public static function period_start_for( string $period_type ): string {
-		$now = time();
+		$now = strtotime( current_time( 'Y-m-d' ) . ' 12:00:00 UTC' );
 		switch ( $period_type ) {
 			case 'week':
 				return gmdate( 'Y-m-d', strtotime( 'monday this week', $now ) );
 			case 'quarter':
 				$m = (int) gmdate( 'n', $now );
 				$q_start_m = 1 + 3 * floor( ( $m - 1 ) / 3 );
-				return gmdate( 'Y-' . sprintf( '%02d', $q_start_m ) . '-01' );
+				return gmdate( 'Y-', $now ) . sprintf( '%02d', $q_start_m ) . '-01';
 			case 'month':
 			default:
 				return gmdate( 'Y-m-01', $now );
@@ -183,8 +200,8 @@ class ZDZ_User_Goals {
 	public static function register_subpage(): void {
 		add_submenu_page(
 			'users.php',
-			'Team Goals',
-			'Team Goals',
+			__( 'Team Goals', 'zorderz' ),
+			__( 'Team Goals', 'zorderz' ),
 			'manage_options',
 			'zdz-team-goals',
 			array( __CLASS__, 'render_admin' )
@@ -193,7 +210,7 @@ class ZDZ_User_Goals {
 
 	public static function render_admin(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( 'Unauthorized' );
+			wp_die( esc_html__( 'Only an administrator can do that.', 'zorderz' ) );
 		}
 
 		if ( isset( $_POST['zdz_goal_save'] ) && check_admin_referer( 'zdz_goal_save', 'zdz_goal_nonce' ) ) {
@@ -209,78 +226,84 @@ class ZDZ_User_Goals {
 			if ( empty( $result['success'] ) ) {
 				printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( implode( '; ', $result['errors'] ?? array() ) ) );
 			} else {
-				echo '<div class="notice notice-success"><p>Goal saved. Cache version: ' . (int) self::cache_version() . '</p></div>';
+				echo '<div class="notice notice-success"><p>' . esc_html__( 'Goal saved.', 'zorderz' ) . '</p></div>';
 			}
 		}
 
 		if ( isset( $_GET['delete_goal'] ) && check_admin_referer( 'zdz_goal_delete' ) ) {
 			self::delete_goal( (int) $_GET['delete_goal'] );
-			echo '<div class="notice notice-success"><p>Goal deleted.</p></div>';
+			echo '<div class="notice notice-success"><p>' . esc_html__( 'Goal deleted.', 'zorderz' ) . '</p></div>';
 		}
 
 		$users = get_users( array( 'fields' => array( 'ID', 'display_name', 'user_email' ) ) );
 
-		echo '<div class="wrap"><h1>Team Goals</h1>';
-		echo '<p>Set goals per user, per KPI, per period. Read back via the REST endpoint <code>/zorderz/v1/user-goals</code>. Saving bumps the goal cache version.</p>';
+		echo '<div class="wrap"><h1>' . esc_html__( 'Team Goals', 'zorderz' ) . '</h1>';
+		echo '<p>' . esc_html__( 'Set a target for a person, a figure, and a period.', 'zorderz' ) . '</p>';
 
-		echo '<h2>Create / Update Goal</h2>';
+		echo '<h2>' . esc_html__( 'Add or change a goal', 'zorderz' ) . '</h2>';
 		echo '<form method="post"><table class="form-table" role="presentation"><tbody>';
 		wp_nonce_field( 'zdz_goal_save', 'zdz_goal_nonce' );
 
-		echo '<tr><th><label>User</label></th><td><select name="user_id" required>';
+		echo '<tr><th><label for="zdz-goal-user">' . esc_html__( 'Person', 'zorderz' ) . '</label></th><td><select id="zdz-goal-user" name="user_id" required>';
 		foreach ( $users as $u ) {
 			printf( '<option value="%d">%s (%s)</option>', (int) $u->ID, esc_html( $u->display_name ), esc_html( $u->user_email ) );
 		}
 		echo '</select></td></tr>';
 
-		echo '<tr><th><label>KPI key</label></th><td><select name="kpi_key">';
-		$kpis = array(
-			'revenue_monthly'     => 'Monthly Revenue (dollars)',
-			'estimates_monthly'   => 'Monthly Estimate Count',
-			'installs_weekly'     => 'Weekly Install Count',
-			'survey_rate_monthly' => 'Monthly Survey Response Rate (%)',
-		);
+		echo '<tr><th><label for="zdz-goal-figure">' . esc_html__( 'Figure', 'zorderz' ) . '</label></th><td><select id="zdz-goal-figure" name="kpi_key">';
+		$kpis = self::kpis();
 		foreach ( $kpis as $k => $lbl ) {
-			printf( '<option value="%s">%s</option>', esc_attr( $k ), esc_html( $lbl ) );
+			printf( '<option value="%s">%s</option>', esc_attr( (string) $k ), esc_html( (string) $lbl ) );
 		}
 		echo '</select></td></tr>';
 
-		echo '<tr><th><label>Period</label></th><td><select name="period_type">';
-		foreach ( array( 'week', 'month', 'quarter' ) as $p ) {
-			printf( '<option value="%1$s"%2$s>%1$s</option>', esc_attr( $p ), 'month' === $p ? ' selected' : '' );
+		echo '<tr><th><label for="zdz-goal-period">' . esc_html__( 'Period', 'zorderz' ) . '</label></th><td><select id="zdz-goal-period" name="period_type">';
+		$periods = array( 'week' => __( 'Week', 'zorderz' ), 'month' => __( 'Month', 'zorderz' ), 'quarter' => __( 'Quarter', 'zorderz' ) );
+		foreach ( $periods as $p => $lbl ) {
+			printf( '<option value="%s"%s>%s</option>', esc_attr( $p ), 'month' === $p ? ' selected' : '', esc_html( $lbl ) );
 		}
 		echo '</select></td></tr>';
 
-		printf( '<tr><th><label>Period start</label></th><td><input type="date" name="period_start" value="%s" /></td></tr>', esc_attr( self::period_start_for( 'month' ) ) );
-		echo '<tr><th><label>Target value</label></th><td><input type="number" step="0.01" name="target_value" value="0" required /></td></tr>';
-		echo '<tr><th><label>Unit</label></th><td><select name="unit">';
-		foreach ( array( 'dollars', 'count', 'pct' ) as $u ) {
-			printf( '<option value="%1$s">%1$s</option>', esc_attr( $u ) );
+		printf( '<tr><th><label for="zdz-goal-start">%s</label></th><td><input id="zdz-goal-start" type="date" name="period_start" value="%s" /></td></tr>', esc_html__( 'Period start', 'zorderz' ), esc_attr( self::period_start_for( 'month' ) ) );
+		echo '<tr><th><label for="zdz-goal-target">' . esc_html__( 'Target value', 'zorderz' ) . '</label></th><td><input id="zdz-goal-target" type="number" step="0.01" name="target_value" value="0" required /></td></tr>';
+		echo '<tr><th><label for="zdz-goal-unit">' . esc_html__( 'Unit', 'zorderz' ) . '</label></th><td><select id="zdz-goal-unit" name="unit">';
+		$units = self::units();
+		foreach ( $units as $u => $lbl ) {
+			printf( '<option value="%s">%s</option>', esc_attr( $u ), esc_html( $lbl ) );
 		}
 		echo '</select></td></tr>';
-		echo '<tr><th><label>Notes</label></th><td><textarea name="notes" rows="3" cols="50"></textarea></td></tr>';
+		echo '<tr><th><label for="zdz-goal-notes">' . esc_html__( 'Notes', 'zorderz' ) . '</label></th><td><textarea id="zdz-goal-notes" name="notes" rows="3" cols="50"></textarea></td></tr>';
 		echo '</tbody></table>';
-		echo '<p><button class="button button-primary" name="zdz_goal_save" value="1" type="submit">Save Goal</button></p>';
+		echo '<p><button class="button button-primary" name="zdz_goal_save" value="1" type="submit">' . esc_html__( 'Save goal', 'zorderz' ) . '</button></p>';
 		echo '</form>';
 
 		global $wpdb;
 		$t = $wpdb->prefix . 'zdz_user_goals';
 		$rows = $wpdb->get_results( "SELECT * FROM {$t} ORDER BY period_start DESC, user_id ASC LIMIT 200", ARRAY_A ) ?: array();
-		echo '<h2>Existing Goals</h2>';
-		echo '<table class="widefat striped"><thead><tr><th>User</th><th>KPI</th><th>Period</th><th>Start</th><th>Target</th><th>Unit</th><th>Notes</th><th></th></tr></thead><tbody>';
+		echo '<h2>' . esc_html__( 'Goals so far', 'zorderz' ) . '</h2>';
+		echo '<table class="widefat striped"><thead><tr>';
+		foreach ( array( __( 'Person', 'zorderz' ), __( 'Figure', 'zorderz' ), __( 'Period', 'zorderz' ), __( 'Start', 'zorderz' ), __( 'Target', 'zorderz' ), __( 'Unit', 'zorderz' ), __( 'Notes', 'zorderz' ), '' ) as $head ) {
+			echo '<th>' . esc_html( $head ) . '</th>';
+		}
+		echo '</tr></thead><tbody>';
+		if ( ! $rows ) {
+			echo '<tr><td colspan="8">' . esc_html__( 'No goals yet.', 'zorderz' ) . '</td></tr>';
+		}
 		foreach ( $rows as $r ) {
 			$u = get_userdata( (int) $r['user_id'] );
 			$del_url = wp_nonce_url( add_query_arg( array( 'page' => 'zdz-team-goals', 'delete_goal' => (int) $r['id'] ), admin_url( 'users.php' ) ), 'zdz_goal_delete' );
 			printf(
-				'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><a class="button-link-delete" href="%s" onclick="return confirm(\'Delete this goal?\')">Delete</a></td></tr>',
+				'<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><a class="button-link-delete" href="%s" onclick="return confirm(%s)">%s</a></td></tr>',
 				esc_html( $u ? $u->display_name : '#' . $r['user_id'] ),
-				esc_html( $r['kpi_key'] ),
-				esc_html( $r['period_type'] ),
+				esc_html( (string) ( $kpis[ $r['kpi_key'] ] ?? $r['kpi_key'] ) ),
+				esc_html( $periods[ $r['period_type'] ] ?? $r['period_type'] ),
 				esc_html( $r['period_start'] ),
 				esc_html( $r['target_value'] ),
-				esc_html( $r['unit'] ),
+				esc_html( (string) ( $units[ $r['unit'] ] ?? $r['unit'] ) ),
 				esc_html( wp_trim_words( (string) $r['notes'], 12 ) ),
-				esc_url( $del_url )
+				esc_url( $del_url ),
+				esc_attr( (string) wp_json_encode( __( 'Delete this goal?', 'zorderz' ) ) ),
+				esc_html__( 'Delete', 'zorderz' )
 			);
 		}
 		echo '</tbody></table>';

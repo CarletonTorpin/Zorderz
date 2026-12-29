@@ -9,7 +9,6 @@
  * (it's a coordination signal, not a calendar event) — though a future option
  * could create matching free/busy events.
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -68,7 +67,7 @@ class ZSCH_Availability {
 			$by_user[ $b['owner_user_id'] ][] = $b;
 		}
 
-		// v1.7.0 (Connected Calendars sync) — fold each member's EXTERNAL
+		// Fold each member's EXTERNAL
 		// conflict-calendar busy (Google/Microsoft) into their blocks as
 		// read-only, busy-only entries (kind:'busy', source:'external'), so the
 		// grid reflects outside commitments. These are personal data: excluded
@@ -147,6 +146,7 @@ class ZSCH_Availability {
 		);
 
 		if ( ! $wpdb->insert( self::table(), $row ) ) { // phpcs:ignore
+			$why = (string) $wpdb->last_error; // now: the look at the tables below clears it
 			// Self-heal: a missing table is the usual cause on a file-overwrite
 			// update. Create the schema once and retry before giving up.
 			if ( function_exists( 'zsch_tables_exist' ) && ! zsch_tables_exist() ) {
@@ -156,11 +156,10 @@ class ZSCH_Availability {
 					$id = (int) $wpdb->insert_id;
 					return array( 'success' => true, 'id' => $id, 'block' => self::shape_row( self::get_raw( $id ) ) );
 				}
+				$why = (string) $wpdb->last_error;
 			}
-			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-				error_log( 'ZSCH_Availability insert failed: ' . $wpdb->last_error );
-			}
-			return array( 'success' => false, 'error' => 'Could not save availability. ' . ( $wpdb->last_error ? $wpdb->last_error : 'Please try again.' ) );
+			error_log( 'Zorderz Scheduler: painted hours could not be saved: ' . $why ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the site's own log is where this belongs, never the screen
+			return array( 'success' => false, 'error' => __( 'That time could not be saved. Try again in a minute.', 'zorderz' ) );
 		}
 		$id = (int) $wpdb->insert_id;
 		return array( 'success' => true, 'id' => $id, 'block' => self::shape_row( self::get_raw( $id ) ) );
@@ -214,6 +213,9 @@ class ZSCH_Availability {
 	 */
 	public static function team_members() {
 		$users = get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => -1, 'orderby' => 'display_name' ) );
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( $users );
+		}
 		$out = array();
 		foreach ( $users as $u ) {
 			$uid = (int) $u->ID;

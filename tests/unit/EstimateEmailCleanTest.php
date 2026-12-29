@@ -1,14 +1,12 @@
 <?php
 /**
- * Estimates: an e-mail address never keeps its sentence's punctuation.
+ * Estimates: an email address never keeps its sentence's punctuation.
  *
  * A dictated or pasted address arrives as "... my email is alex@example.com." The cleaner drops opening brackets and
  * quotes from the front, closing punctuation, brackets and quotes from the end and a mailto: prefix, then checks what
  * is left; it never removes a character that is legal at the start of an address, refuses a placeholder, and refuses a
  * very long paste without scanning it. The create path cleans the address once, so the billing system, the CRM lead
  * and the app's own row get the same one.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -66,7 +64,7 @@ final class EstimateEmailCleanTest extends TestCase {
 		$this->assertNotSame( false, strpos( $body, "\$raw['customer_email'] = \$email;" ) );
 		$this->assertLessThan( strpos( $body, 'ZEST_FreshBooks::create_estimate( $raw' ), $clean, 'before the billing system' );
 		$this->assertLessThan( strpos( $body, 'self::store_row( $raw' ), $clean, 'before the app\'s own row' );
-		$this->assertLessThan( strpos( $body, 'ZEST_Nutshell::create_lead(' ), $clean, 'before the CRM lead' );
+		$this->assertLessThan( strpos( $body, 'ZEST_Estimate_Lead::queue(' ), strpos( $body, 'self::store_row( $raw' ), 'the CRM lead is made from that row' );
 		$this->assertSame( 1, substr_count( $body, 'ZEST_FreshBooks::clean_email(' ), 'once' );
 		$this->assertMatchesRegularExpression( '/\$email = ZEST_FreshBooks::clean_email\([^\n]+\);\n\t\tif \( array_key_exists\( \'customer_email\', \$raw \) \) \{\n\t\t\t\$raw\[\'customer_email\'\] = \$email;\n\t\t\}\n\t\tif \( isset\( \$raw\[\'customer\'\] \)[^\n]+\{\n\t\t\t\$raw\[\'customer\'\]\[\'email\'\] = \$email;\n\t\t\}\n\t\t\$is_operator/', $body,
 			'written back right where it is cleaned, before anything else reads it' );

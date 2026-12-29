@@ -2,22 +2,13 @@
 /**
  * ZIB_Graph — delegated Microsoft Graph client for per-user mailboxes (Zorderz Inbox).
  *
- * Modeled on ZSCH_Graph_Delegated, whose own header notes it was built so
- * "staff can connect their own M365 mailboxes." This is that, for mail:
- * authorization-code flow against a SINGLE-TENANT app registration —
- * single-tenant by configuration: only the configured tenant's mailboxes
- * complete the flow — read-only.
+ * Authorization-code flow against ONE tenant's app registration: only mailboxes of the tenant in the settings can
+ * finish the sign-in.
  *
- * SCOPES: 'openid profile email offline_access User.Read Mail.Read' — there is
- * deliberately NO Mail.ReadWrite / Mail.Send. The connector can read a mailbox
- * and nothing else; it can never send or alter mail. That is a security
- * boundary of the whole feature, not a limitation to be lifted later.
+ * SCOPES. Everybody: openid, profile, email, offline_access, User.Read, Mail.Read. Mail.Send and Mail.ReadWrite are asked
+ * for only once an administrator has turned on sending and filing (scopes()); without them a mailbox can be read and
+ * nothing else.
  *
- * Message-fetch / delta methods (list_messages, delta, fetch_body) arrive in
- * P1 (Ballast + ingest). P0 needs only: authorize URL, code exchange, token
- * refresh, and identity from the id_token.
- *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -30,6 +21,27 @@ class ZIB_Graph {
 	const GRAPH  = 'https://graph.microsoft.com/v1.0';
 	const SCOPES       = 'openid profile email offline_access User.Read Mail.Read';
 	const WRITE_SCOPES = 'Mail.Send Mail.ReadWrite';
+
+	/** The wish for ids that stay the same when a message is moved to another folder. */
+	const LASTING_IDS = 'IdType="ImmutableId"';
+
+	/** @var callable|null tests: ( method, url, args ) => a wp_remote_* answer or WP_Error, in place of the network */
+	public static $transport = null;
+
+	/** One request that writes (a send, a change, a token). */
+	private static function http( string $method, string $url, array $args ) {
+		$args['method'] = $method;
+		return is_callable( self::$transport ) ? call_user_func( self::$transport, $method, $url, $args ) : wp_remote_request( $url, $args );
+	}
+
+	/**
+	 * Which kind of message id a request speaks of. Once every folder is read (ZIB_Folders) the index holds lasting ids,
+	 * and Microsoft finds a message by such an id only when EVERY request that names it says so. So the wish is added
+	 * here, for all of them, and not by each caller. $always: for the list of folders, which is read before that too.
+	 */
+	private static function id_headers( bool $always = false ): array {
+		return $always || ( class_exists( 'ZIB_Folders' ) && ZIB_Folders::on() ) ? array( 'Prefer' => self::LASTING_IDS ) : array();
+	}
 
 	/**
 	 * Scopes to request at sign-in: the read-only set, plus the write set when the
@@ -147,7 +159,7 @@ class ZIB_Graph {
 	 * @return array|WP_Error
 	 */
 	private static function token_request( array $params ) {
-		$resp = wp_remote_post( self::authority() . '/token', array(
+		$resp = self::http( 'POST', self::authority() . '/token', array(
 			'timeout' => 20,
 			'headers' => array( 'Content-Type' => 'application/x-www-form-urlencoded' ),
 			'body'    => $params,
@@ -208,11 +220,9 @@ class ZIB_Graph {
 	/**
 	 * Best-effort revoke on disconnect.
 	 *
-	 * Microsoft does NOT offer a programmatic per-grant revoke for a delegated
-	 * refresh token (unlike Google). Real revocation is the user removing the
-	 * app under myaccount.microsoft.com, or an admin in Entra. Disconnect's
-	 * security value here is that we DELETE our stored tokens + purge the
-	 * Ballast; this method exists for parity and is intentionally a no-op.
+	 * Microsoft has no call that ends one delegated grant. The person removes the app under
+	 * myaccount.microsoft.com, or an administrator does in Entra. What protects the mailbox on
+	 * Disconnect is that the stored tokens and everything indexed are deleted, so this does nothing.
 	 *
 	 * @return bool
 	 */
@@ -221,14 +231,14 @@ class ZIB_Graph {
 		return true;
 	}
 
-	// ── Mail read surface (P1 ingest) ──────────────────────────────
+	// ── Mail read surface ──────────────────────────────
 	//
 	// Two-stage by design: list/delta return METADATA only ($select below, no
 	// body) so the classifier can decide internal/external from participants;
 	// the full body is fetched ONLY for in-scope messages. An out-of-scope
 	// customer email's body is therefore never pulled into the system.
 
-	const MSG_SELECT = 'id,internetMessageId,conversationId,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,subject,bodyPreview,hasAttachments,importance';
+	const MSG_SELECT = 'id,internetMessageId,conversationId,receivedDateTime,sentDateTime,from,toRecipients,ccRecipients,subject,bodyPreview,hasAttachments,importance,isRead';
 
 	/** Well-known folder id for a logical folder name. */
 	private static function folder_id( string $folder ): string {
@@ -244,24 +254,21 @@ class ZIB_Graph {
 	 * Authenticated Graph GET. Tokens come ONLY through the single-flight vault.
 	 *
 	 * @param int    $account_id
-	 * @param string $url Absolute Graph URL (or a nextLink/deltaLink).
-	 * @return array|WP_Error Decoded JSON.
+	 * @param string $url         Absolute Graph URL (or a nextLink/deltaLink).
+	 * @param bool   $lasting_ids ask for lasting ids whether or not every folder is read (id_headers())
+	 * @return array|WP_Error Decoded JSON. "Slow down" and server trouble: zib_graph_transient, data 'http' => the status,
+	 *                        retry_after() => how long Graph asked to be left alone.
 	 */
-	public static function graph_get( int $account_id, string $url, array $extra_headers = array() ) {
+	public static function graph_get( int $account_id, string $url, bool $lasting_ids = false ) {
 		self::$last_retry_after = 0;
 		$token = ZIB_Vault::get_access_token( $account_id );
 		if ( is_wp_error( $token ) ) {
 			return $token;
 		}
-		// $extra_headers lets a caller opt in to e.g. Prefer: IdType="ImmutableId" (attachment /
-		// folder discovery) without changing message-ingest calls. Default empty = behaviour unchanged.
-		$headers = array_merge(
-			array(
-				'Authorization' => 'Bearer ' . $token,
-				'Accept'        => 'application/json',
-			),
-			$extra_headers
-		);
+		$headers = array(
+			'Authorization' => 'Bearer ' . $token,
+			'Accept'        => 'application/json',
+		) + self::id_headers( $lasting_ids );
 		$resp = wp_remote_get( $url, array(
 			'timeout' => 25,
 			'headers' => $headers,
@@ -274,9 +281,8 @@ class ZIB_Graph {
 		if ( $code >= 200 && $code < 300 ) {
 			return is_array( $json ) ? $json : array();
 		}
-		// Delta token no longer valid — Graph signals this as HTTP 410 (or an error code
-		// such as resyncRequired). Surface a distinct code the delta loop recovers from with
-		// a full re-sync, instead of a dead cursor retried forever (v0.9.2 stall fix).
+		// Delta token no longer valid: HTTP 410, or an error code such as resyncRequired. It gets a code of its
+		// own, so the delta loop starts a full re-sync instead of trying a dead cursor again.
 		$gerr = ( is_array( $json ) && isset( $json['error']['code'] ) ) ? (string) $json['error']['code'] : '';
 		if ( 410 === $code || in_array( $gerr, array( 'resyncRequired', 'SyncStateNotFound', 'SyncStateInvalid' ), true ) ) {
 			return new WP_Error( 'zib_delta_invalid', 'Delta token expired: full resync required (' . ( '' !== $gerr ? $gerr : $code ) . ').' );
@@ -285,7 +291,8 @@ class ZIB_Graph {
 			return new WP_Error( 'zib_graph_401', 'Graph rejected the token.' );
 		}
 		if ( 429 === $code || $code >= 500 ) {
-			return new WP_Error( 'zib_graph_transient', 'Graph is throttling or unavailable (' . $code . ').' );
+			self::note_wait( $resp );
+			return new WP_Error( 'zib_graph_transient', 'Graph is throttling or unavailable (' . $code . ').', array( 'http' => $code ) );
 		}
 		return new WP_Error( 'zib_graph_' . $code, 'Graph error ' . $code . '.' );
 	}
@@ -300,11 +307,24 @@ class ZIB_Graph {
 	 * @return array|WP_Error { messages: array[], next: string }
 	 */
 	public static function backfill_page( int $account_id, string $folder, string $since_iso, string $next_link = '' ) {
+		return self::history_page( $account_id, self::folder_id( $folder ), self::date_field( $folder ), $since_iso, $next_link );
+	}
+
+	/**
+	 * The same for any folder, by its id in the mailbox. Ordered by receivedDateTime, which every message has, sent ones too.
+	 *
+	 * @return array|WP_Error { messages: array[], next: string }
+	 */
+	public static function backfill_page_folder( int $account_id, string $ms_folder_id, string $since_iso, string $next_link = '' ) {
+		return self::history_page( $account_id, rawurlencode( $ms_folder_id ), 'receivedDateTime', $since_iso, $next_link );
+	}
+
+	/** One page of a folder's messages since a time, newest first. $segment: the folder as it stands in the address. */
+	private static function history_page( int $account_id, string $segment, string $field, string $since_iso, string $next_link ) {
 		if ( '' !== $next_link ) {
 			$url = $next_link;
 		} else {
-			$field = self::date_field( $folder );
-			$url   = self::GRAPH . '/me/mailFolders/' . self::folder_id( $folder ) . '/messages?'
+			$url = self::GRAPH . '/me/mailFolders/' . $segment . '/messages?'
 				. '$select=' . rawurlencode( self::MSG_SELECT )
 				. '&$filter=' . rawurlencode( $field . ' ge ' . $since_iso )
 				. '&$orderby=' . rawurlencode( $field . ' desc' )
@@ -327,17 +347,27 @@ class ZIB_Graph {
 	 * @return string|WP_Error deltaLink.
 	 */
 	public static function delta_init( int $account_id, string $folder ) {
-		$url  = self::GRAPH . '/me/mailFolders/' . self::folder_id( $folder ) . '/messages/delta?$deltatoken=latest'
+		return self::anchor( $account_id, self::folder_id( $folder ) );
+	}
+
+	/** The same for any folder, by its id in the mailbox. */
+	public static function delta_init_folder( int $account_id, string $ms_folder_id ) {
+		return self::anchor( $account_id, rawurlencode( $ms_folder_id ) );
+	}
+
+	/** @return string|WP_Error */
+	private static function anchor( int $account_id, string $segment ) {
+		$url  = self::GRAPH . '/me/mailFolders/' . $segment . '/messages/delta?$deltatoken=latest'
 			. '&$select=' . rawurlencode( self::MSG_SELECT );
 		$json = self::graph_get( $account_id, $url );
 		if ( is_wp_error( $json ) ) {
 			return $json;
 		}
 		// $deltatoken=latest is MEANT to return a deltaLink and no items (anchor at "now"; history
-		// is the backfill's job). Some mailboxes return a nextLink ENUMERATION instead — too large to
-		// drain in one tick (the v0.9.3 chase timed out on WP Engine's ~3-min limit). So return the
+		// is the backfill's job). Some mailboxes return a nextLink ENUMERATION instead, too large to
+		// drain in one request on a host that ends a request after about three minutes. So return the
 		// first link as-is: a deltaLink means we are anchored; a skiptoken means ZIB_Ingest::prime_all()
-		// drains it to the deltaLink in bounded, metadata-only, self-rescheduled bursts (v0.9.4).
+		// drains it to the deltaLink in bounded, metadata-only, self-rescheduled bursts.
 		$link = (string) ( $json['@odata.deltaLink'] ?? ( $json['@odata.nextLink'] ?? '' ) );
 		if ( '' === $link ) {
 			return new WP_Error( 'zib_delta_init', 'No delta link returned.' );
@@ -396,9 +426,17 @@ class ZIB_Graph {
 	/** @var int Seconds Graph asked us to wait after the last throttle (429/5xx), for the caller's backoff. */
 	private static $last_retry_after = 0;
 
-	/** Seconds Graph asked us to wait after the last write throttle (0 = none). */
+	/** Seconds Graph asked us to wait after the last request (0 = it did not ask). */
 	public static function retry_after(): int {
 		return (int) self::$last_retry_after;
+	}
+
+	/** Remember the answer's Retry-After: seconds, or a date. */
+	private static function note_wait( $resp ): void {
+		$ra = (string) wp_remote_retrieve_header( $resp, 'retry-after' );
+		if ( '' !== $ra ) {
+			self::$last_retry_after = is_numeric( $ra ) ? max( 0, (int) $ra ) : max( 0, (int) ( strtotime( $ra ) - time() ) );
+		}
 	}
 
 	/**
@@ -406,8 +444,8 @@ class ZIB_Graph {
 	 *
 	 * @return array|WP_Error Decoded JSON, or array() for an empty 2xx (e.g. 202 from sendMail).
 	 */
-	public static function graph_post( int $account_id, string $url, array $body, array $extra_headers = array() ) {
-		return self::graph_write( 'POST', $account_id, $url, $body, $extra_headers );
+	public static function graph_post( int $account_id, string $url, array $body ) {
+		return self::graph_write( 'POST', $account_id, $url, $body );
 	}
 
 	/**
@@ -416,33 +454,32 @@ class ZIB_Graph {
 	 *
 	 * @return array|WP_Error Decoded JSON, or array() for an empty 2xx.
 	 */
-	public static function graph_patch( int $account_id, string $url, array $body, array $extra_headers = array() ) {
-		return self::graph_write( 'PATCH', $account_id, $url, $body, $extra_headers );
+	public static function graph_patch( int $account_id, string $url, array $body ) {
+		return self::graph_write( 'PATCH', $account_id, $url, $body );
 	}
 
 	/** Shared JSON-write core for graph_post/graph_patch — one token + error ladder. */
-	private static function graph_write( string $method, int $account_id, string $url, array $body, array $extra_headers = array() ) {
+	private static function graph_write( string $method, int $account_id, string $url, array $body ) {
 		self::$last_retry_after = 0;
 		$token = ZIB_Vault::get_access_token( $account_id );
 		if ( is_wp_error( $token ) ) {
-			return $token;
+			// Nothing has gone to Graph yet, and data 'stage' => 'token' says so: a refresh's own network error has the same
+			// code (zib_net) as a write that got no answer. The code and the words stay as they were.
+			$data = $token->get_error_data();
+			return new WP_Error( $token->get_error_code(), $token->get_error_message(), array( 'stage' => 'token' ) + ( is_array( $data ) ? $data : array() ) );
 		}
-		$headers = array_merge(
-			array(
-				'Authorization' => 'Bearer ' . $token,
-				'Accept'        => 'application/json',
-				'Content-Type'  => 'application/json',
-			),
-			$extra_headers
-		);
-		$resp = wp_remote_request( $url, array(
-			'method'  => $method,
+		$headers = array(
+			'Authorization' => 'Bearer ' . $token,
+			'Accept'        => 'application/json',
+			'Content-Type'  => 'application/json',
+		) + self::id_headers();
+		$resp = self::http( $method, $url, array(
 			'timeout' => 25,
 			'headers' => $headers,
 			'body'    => wp_json_encode( $body ),
 		) );
 		if ( is_wp_error( $resp ) ) {
-			return new WP_Error( 'zib_net', $resp->get_error_message() );
+			return new WP_Error( 'zib_net', $resp->get_error_message(), array( 'cause' => (string) $resp->get_error_code() ) );
 		}
 		$code = (int) wp_remote_retrieve_response_code( $resp );
 		$json = json_decode( (string) wp_remote_retrieve_body( $resp ), true );
@@ -457,11 +494,9 @@ class ZIB_Graph {
 			return new WP_Error( 'zib_graph_403', 'Graph denied the write (permission not granted; reconnect to enable it).' );
 		}
 		if ( 429 === $code || $code >= 500 ) {
-			$ra = wp_remote_retrieve_header( $resp, 'retry-after' );
-			if ( '' !== (string) $ra ) {
-				self::$last_retry_after = is_numeric( $ra ) ? max( 0, (int) $ra ) : max( 0, (int) ( strtotime( (string) $ra ) - time() ) );
-			}
-			return new WP_Error( 'zib_graph_transient', 'Graph is throttling or unavailable (' . $code . ').' );
+			self::note_wait( $resp );
+			// The status rides along, so a send can tell a 429 (refused: nothing went) from a 5xx (it may have gone).
+			return new WP_Error( 'zib_graph_transient', 'Graph is throttling or unavailable (' . $code . ').', array( 'http' => $code ) );
 		}
 		$gmsg = ( is_array( $json ) && isset( $json['error']['message'] ) ) ? (string) $json['error']['message'] : '';
 		return new WP_Error( 'zib_graph_' . $code, 'Graph error ' . $code . ( '' !== $gmsg ? ': ' . $gmsg : '.' ) );
@@ -481,33 +516,39 @@ class ZIB_Graph {
 	 * owner's spacing-preserving HTML above the quote → send the draft. Threading (In-Reply-To /
 	 * References) is set by createReply and survives the body PATCH.
 	 */
-	public static function send_reply_html( int $account_id, string $ms_message_id, string $comment_html, bool $all = false, bool $immutable = false ) {
-		$hdr   = $immutable ? self::immutable_headers() : array();
+	public static function send_reply_html( int $account_id, string $ms_message_id, string $comment_html, bool $all = false ) {
 		$verb  = $all ? 'createReplyAll' : 'createReply';
-		$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/' . $verb, array(), $hdr );
+		$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/' . $verb, array() );
 		if ( is_wp_error( $draft ) ) { return $draft; }
 		$draft_id = (string) ( $draft['id'] ?? '' );
 		if ( '' === $draft_id ) { return new WP_Error( 'zib_graph_draft', 'Reply draft was not created.' ); }
 		$body  = self::prepend_into_body( $comment_html, (string) ( $draft['body']['content'] ?? '' ) );
-		$patch = self::graph_patch( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ), array( 'body' => array( 'contentType' => 'HTML', 'content' => $body ) ), $hdr );
+		$patch = self::graph_patch( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ), array( 'body' => array( 'contentType' => 'HTML', 'content' => $body ) ) );
 		if ( is_wp_error( $patch ) ) { return $patch; }
-		return self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ) . '/send', array(), $hdr );
+		return self::send_draft( $account_id, $draft_id );
+	}
+
+	/** Send a finished draft. This is the one step whose failure does not prove that nothing went: data 'stage' => 'send'. */
+	private static function send_draft( int $account_id, string $draft_id ) {
+		$sent = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ) . '/send', array() );
+		if ( ! is_wp_error( $sent ) ) { return $sent; }
+		$data = $sent->get_error_data();
+		return new WP_Error( $sent->get_error_code(), $sent->get_error_message(), ( is_array( $data ) ? $data : array() ) + array( 'stage' => 'send' ) );
 	}
 
 	/**
 	 * FORWARD preserving the owner's spacing. Same shape as send_reply_html: createForward → prepend the
 	 * owner's HTML above the quoted original AND set toRecipients on the draft → send.
 	 */
-	public static function send_forward_html( int $account_id, string $ms_message_id, string $comment_html, array $to_recipients, bool $immutable = false ) {
-		$hdr   = $immutable ? self::immutable_headers() : array();
-		$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/createForward', array(), $hdr );
+	public static function send_forward_html( int $account_id, string $ms_message_id, string $comment_html, array $to_recipients ) {
+		$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/createForward', array() );
 		if ( is_wp_error( $draft ) ) { return $draft; }
 		$draft_id = (string) ( $draft['id'] ?? '' );
 		if ( '' === $draft_id ) { return new WP_Error( 'zib_graph_draft', 'Forward draft was not created.' ); }
 		$body  = self::prepend_into_body( $comment_html, (string) ( $draft['body']['content'] ?? '' ) );
-		$patch = self::graph_patch( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ), array( 'body' => array( 'contentType' => 'HTML', 'content' => $body ), 'toRecipients' => $to_recipients ), $hdr );
+		$patch = self::graph_patch( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ), array( 'body' => array( 'contentType' => 'HTML', 'content' => $body ), 'toRecipients' => $to_recipients ) );
 		if ( is_wp_error( $patch ) ) { return $patch; }
-		return self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $draft_id ) . '/send', array(), $hdr );
+		return self::send_draft( $account_id, $draft_id );
 	}
 
 	// ── the same three sends WITH Vault documents ─────────────────────────────────
@@ -535,15 +576,14 @@ class ZIB_Graph {
 	 * @param int    $deadline      unix time; past it, stop BEFORE /send
 	 * @return array|WP_Error       an error from the final /send carries data {stage: 'send'} - it may have gone
 	 */
-	public static function send_with_attachments( int $account_id, string $mode, string $ms_message_id, array $message, string $html, array $attachments, bool $immutable = false, int $deadline = 0 ) {
-		$hdr = $immutable ? self::immutable_headers() : array();
+	public static function send_with_attachments( int $account_id, string $mode, string $ms_message_id, array $message, string $html, array $attachments, int $deadline = 0 ) {
 		if ( 'new' === $mode ) {
 			$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages', array_merge( $message, array(
 				'body' => array( 'contentType' => 'HTML', 'content' => $html ),
-			) ), $hdr );
+			) ) );
 		} else {
 			$verb  = 'forward' === $mode ? 'createForward' : ( 'replyall' === $mode ? 'createReplyAll' : 'createReply' );
-			$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/' . $verb, array(), $hdr );
+			$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/' . $verb, array() );
 		}
 		if ( is_wp_error( $draft ) ) { return $draft; }
 		$draft_id = (string) ( $draft['id'] ?? '' );
@@ -552,17 +592,17 @@ class ZIB_Graph {
 		if ( 'new' !== $mode ) {
 			$patch = array( 'body' => array( 'contentType' => 'HTML', 'content' => self::prepend_into_body( $html, (string) ( $draft['body']['content'] ?? '' ) ) ) );
 			if ( 'forward' === $mode ) { $patch['toRecipients'] = (array) ( $message['toRecipients'] ?? array() ); }
-			$p = self::graph_patch( $account_id, $base, $patch, $hdr );
+			$p = self::graph_patch( $account_id, $base, $patch );
 			if ( is_wp_error( $p ) ) { return $p; }
 		}
 		foreach ( $attachments as $att ) {
-			$r = self::attach_to_draft( $account_id, $draft_id, (string) $att['name'], (string) $att['mime'], (string) $att['bytes'], $hdr, $deadline );
+			$r = self::attach_to_draft( $account_id, $draft_id, (string) $att['name'], (string) $att['mime'], (string) $att['bytes'], $deadline );
 			if ( is_wp_error( $r ) ) { return $r; }
 		}
 		if ( $deadline > 0 && time() > $deadline ) {
 			return new WP_Error( 'zib_too_slow', 'The email took too long to prepare, so it was not sent.' );
 		}
-		$sent = self::graph_post( $account_id, $base . '/send', array(), $hdr );
+		$sent = self::graph_post( $account_id, $base . '/send', array() );
 		if ( is_wp_error( $sent ) ) {
 			// The one step whose failure does not prove nothing went: a timeout or a 5xx here may follow a delivery.
 			return new WP_Error( $sent->get_error_code(), $sent->get_error_message(), array( 'stage' => 'send' ) );
@@ -570,8 +610,30 @@ class ZIB_Graph {
 		return $sent;
 	}
 
+	/**
+	 * A new email left in the Drafts folder, with files on it. NOTHING IS SENT. The draft's own web address comes back with it;
+	 * when a file could not be put on, the error's data says `stage` => 'attach', and the draft stands without it.
+	 *
+	 * @param array $message     { subject, toRecipients }
+	 * @param array $attachments list of { name, mime, bytes }
+	 * @return array|WP_Error { id, link }
+	 */
+	public static function new_draft( int $account_id, array $message, string $html, array $attachments ) {
+		$draft = self::graph_post( $account_id, self::GRAPH . '/me/messages', array_merge( $message, array( 'body' => array( 'contentType' => 'HTML', 'content' => $html ) ) ) );
+		if ( is_wp_error( $draft ) ) { return $draft; }
+		$id = (string) ( $draft['id'] ?? '' );
+		if ( '' === $id ) { return new WP_Error( 'zib_graph_draft', 'The draft was not created.' ); }
+		foreach ( $attachments as $att ) {
+			$r = self::attach_to_draft( $account_id, $id, (string) $att['name'], (string) $att['mime'], (string) $att['bytes'] );
+			if ( is_wp_error( $r ) ) { return new WP_Error( $r->get_error_code(), $r->get_error_message(), array( 'stage' => 'attach' ) ); }
+		}
+		// Only the mail service's own address is ever shown as a link.
+		$link = (string) ( $draft['webLink'] ?? '' );
+		return array( 'id' => $id, 'link' => preg_match( '#^https://[a-z0-9.-]+\.(?:office\.com|office365\.com|outlook\.com|live\.com|microsoft\.com)/#i', $link ) ? $link : '' );
+	}
+
 	/** One file onto a draft: a single POST up to ATTACH_INLINE_MAX, an upload session above it. */
-	public static function attach_to_draft( int $account_id, string $draft_id, string $name, string $mime, string $bytes, array $hdr = array(), int $deadline = 0 ) {
+	public static function attach_to_draft( int $account_id, string $draft_id, string $name, string $mime, string $bytes, int $deadline = 0 ) {
 		if ( $deadline > 0 && time() > $deadline ) { // before every file, small ones too
 			return new WP_Error( 'zib_too_slow', 'The email took too long to prepare, so it was not sent.' );
 		}
@@ -585,11 +647,11 @@ class ZIB_Graph {
 				'name'         => $name,
 				'contentType'  => $mime,
 				'contentBytes' => base64_encode( $bytes ),
-			), $hdr );
+			) );
 		}
 		$session = self::graph_post( $account_id, $base . '/createUploadSession', array(
 			'AttachmentItem' => array( 'attachmentType' => 'file', 'name' => $name, 'size' => $size, 'contentType' => $mime ),
-		), $hdr );
+		) );
 		if ( is_wp_error( $session ) ) { return $session; }
 		$url = (string) ( $session['uploadUrl'] ?? '' );
 		// The upload URL is Graph's own pre-authorized address on the Outlook host; anything else is not sent bytes.
@@ -635,19 +697,148 @@ class ZIB_Graph {
 	}
 
 	/** Set an indexed message's read state. PATCH /me/messages/{id} { isRead }. */
-	public static function set_read( int $account_id, string $ms_message_id, bool $is_read, bool $immutable = false ) {
+	public static function set_read( int $account_id, string $ms_message_id, bool $is_read ) {
 		$url = self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id );
-		return self::graph_patch( $account_id, $url, array( 'isRead' => (bool) $is_read ), $immutable ? self::immutable_headers() : array() );
+		return self::graph_patch( $account_id, $url, array( 'isRead' => (bool) $is_read ) );
 	}
 
 	/**
 	 * MOVE an indexed message to another folder. POST /me/messages/{id}/move { destinationId }.
 	 * $destination is a well-known name ('deleteditems' | 'archive' | 'junkemail' | 'inbox' | …) or a
-	 * concrete mailFolder id. Graph returns the moved message (new id) on 201; we only need success.
+	 * concrete mailFolder id. Graph returns the moved message, with its folder (parentFolderId) and its id: a new one,
+	 * unless the ids are lasting ones (id_headers()).
 	 */
-	public static function move_message( int $account_id, string $ms_message_id, string $destination, bool $immutable = false ) {
+	public static function move_message( int $account_id, string $ms_message_id, string $destination ) {
 		$url = self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id ) . '/move';
-		return self::graph_post( $account_id, $url, array( 'destinationId' => $destination ), $immutable ? self::immutable_headers() : array() );
+		return self::graph_post( $account_id, $url, array( 'destinationId' => $destination ) );
+	}
+
+	// ── the folders of a mailbox ──────────────────────────────────────────────────
+	//
+	// Microsoft tells what changed folder by folder, never for a whole mailbox, so reading every folder starts with finding
+	// them. A plain list of /me/mailFolders leaves out two kinds: folders inside folders (they hang off childFolders) and
+	// hidden ones, which have to be known to be left out. The walk asks for both.
+
+	const FOLDER_SELECT    = 'id,displayName,parentFolderId,childFolderCount,totalItemCount';
+	const MAX_FOLDERS      = 500; // a mailbox with more is read up to here
+	const MAX_FOLDER_PAGES = 60;
+
+	/** Folders Microsoft finds by a fixed name, whatever the mailbox calls them ("Posteingang", "Éléments envoyés"). At most 20. */
+	const KNOWN_FOLDERS = array(
+		'inbox', 'sentitems', 'drafts', 'archive', 'junkemail', 'deleteditems', 'outbox', 'conversationhistory',
+		'syncissues', 'conflicts', 'localfailures', 'serverfailures', 'recoverableitemsdeletions',
+	);
+
+	/** Remembered for a week: this service does not give wellKnownName in the list, so it is not asked for first each time. */
+	const NO_KNOWN_NAMES = 'zib_folders_plain_list';
+
+	/**
+	 * Every mail folder, the hidden ones included.
+	 *
+	 * The fixed name (wellKnownName) is asked for with the list; where that is refused, the list is read without it, and
+	 * known_folders() can tell the names.
+	 *
+	 * @return array|WP_Error { folders: array[] (normalize_folder()), complete: bool, stopped: WP_Error|null }
+	 *                        complete: false when a part could not be read or the list was cut, so a folder that is missing
+	 *                        in it may still be there. stopped: "slow down", or server trouble, ended the walk half way.
+	 */
+	public static function list_all_folders( int $account_id ) {
+		$plain = (bool) get_transient( self::NO_KNOWN_NAMES );
+		$res   = self::walk_folders( $account_id, $plain ? self::FOLDER_SELECT : self::FOLDER_SELECT . ',wellKnownName' );
+		if ( ! $plain && is_wp_error( $res ) && preg_match( '/^zib_graph_4\d\d$/', (string) $res->get_error_code() ) && 'zib_graph_401' !== $res->get_error_code() ) {
+			$res = self::walk_folders( $account_id, self::FOLDER_SELECT );
+			if ( ! is_wp_error( $res ) ) {
+				set_transient( self::NO_KNOWN_NAMES, 1, WEEK_IN_SECONDS );
+			}
+		}
+		return $res;
+	}
+
+	/**
+	 * Only the very first request can fail the walk. A folder that will not open later is passed over with what is in it, so
+	 * one of them never hides the rest; at "slow down" the walk ends with what it has.
+	 */
+	private static function walk_folders( int $account_id, string $select ) {
+		$tail     = '?includeHiddenFolders=true&$top=100&$select=' . rawurlencode( $select );
+		$queue    = array( self::GRAPH . '/me/mailFolders' . $tail );
+		$out      = array();
+		$pages    = 0;
+		$complete = true;
+		$stopped  = null;
+		while ( $queue && $pages < self::MAX_FOLDER_PAGES && count( $out ) < self::MAX_FOLDERS ) {
+			$json = self::graph_get( $account_id, (string) array_shift( $queue ), true );
+			if ( is_wp_error( $json ) ) {
+				if ( 0 === $pages ) {
+					return $json;
+				}
+				$complete = false;
+				if ( 'zib_graph_transient' === $json->get_error_code() ) {
+					$stopped = $json;
+					break;
+				}
+				continue;
+			}
+			$pages++;
+			$page = self::parse_folder_page( $json );
+			foreach ( $page['folders'] as $f ) {
+				if ( '' === $f['id'] || isset( $out[ $f['id'] ] ) ) {
+					continue; // seen already: nothing is walked twice
+				}
+				$out[ $f['id'] ] = $f;
+				if ( $f['child_count'] > 0 ) {
+					$queue[] = self::GRAPH . '/me/mailFolders/' . rawurlencode( $f['id'] ) . '/childFolders' . $tail;
+				}
+			}
+			if ( '' !== $page['next'] ) {
+				$queue[] = $page['next'];
+			}
+		}
+		return array( 'folders' => array_values( $out ), 'complete' => $complete && ! $queue, 'stopped' => $stopped );
+	}
+
+	/** PURE: the folders and the next link of one page of a list of folders. */
+	public static function parse_folder_page( array $json ): array {
+		$folders = array();
+		foreach ( (array) ( $json['value'] ?? array() ) as $raw ) {
+			if ( is_array( $raw ) ) {
+				$folders[] = self::normalize_folder( $raw );
+			}
+		}
+		return array( 'folders' => $folders, 'next' => (string) ( $json['@odata.nextLink'] ?? '' ) );
+	}
+
+	/** PURE: one folder in the shape the app uses. */
+	public static function normalize_folder( array $raw ): array {
+		return array(
+			'id'           => (string) ( $raw['id'] ?? '' ),
+			'display_name' => (string) ( $raw['displayName'] ?? '' ),
+			'parent_ms_id' => (string) ( $raw['parentFolderId'] ?? '' ),
+			'well_known'   => strtolower( trim( (string) ( $raw['wellKnownName'] ?? '' ) ) ),
+			'child_count'  => (int) ( $raw['childFolderCount'] ?? 0 ),
+			'total_items'  => (int) ( $raw['totalItemCount'] ?? 0 ),
+		);
+	}
+
+	/**
+	 * Which folder is Inbox, which is Sent, and so on (KNOWN_FOLDERS), in a mailbox of any language: one request for all of
+	 * them. A folder the mailbox does not have is left out of the answer; when nothing can be told, it is empty.
+	 *
+	 * @return array<string,string> folder id => fixed name
+	 */
+	public static function known_folders( int $account_id ): array {
+		$ask = array();
+		foreach ( self::KNOWN_FOLDERS as $name ) {
+			$ask[] = array( 'id' => $name, 'method' => 'GET', 'url' => '/me/mailFolders/' . $name . '?$select=id', 'headers' => array( 'Prefer' => self::LASTING_IDS ) );
+		}
+		$json = self::graph_post( $account_id, self::GRAPH . '/$batch', array( 'requests' => $ask ) );
+		$out  = array();
+		foreach ( is_wp_error( $json ) ? array() : (array) ( $json['responses'] ?? array() ) as $r ) {
+			$id = is_array( $r ) && 200 === (int) ( $r['status'] ?? 0 ) ? (string) ( $r['body']['id'] ?? '' ) : '';
+			if ( '' !== $id && in_array( $r['id'] ?? '', self::KNOWN_FOLDERS, true ) ) {
+				$out[ $id ] = (string) $r['id'];
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -657,10 +848,10 @@ class ZIB_Graph {
 	 *
 	 * @return array|WP_Error Graph attachment metadata objects (the value[] array), or WP_Error.
 	 */
-	public static function list_attachments( int $account_id, string $ms_message_id, bool $immutable = false ) {
+	public static function list_attachments( int $account_id, string $ms_message_id ) {
 		$url  = self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id )
 			. '/attachments?$select=' . rawurlencode( 'id,name,contentType,size,isInline' );
-		$json = self::graph_get( $account_id, $url, $immutable ? self::immutable_headers() : array() );
+		$json = self::graph_get( $account_id, $url );
 		if ( is_wp_error( $json ) ) {
 			return $json;
 		}
@@ -674,18 +865,13 @@ class ZIB_Graph {
 	 *
 	 * @return array|WP_Error The Graph attachment object, or WP_Error.
 	 */
-	public static function get_attachment( int $account_id, string $ms_message_id, string $att_id, bool $immutable = false ) {
+	public static function get_attachment( int $account_id, string $ms_message_id, string $att_id ) {
 		$url  = self::GRAPH . '/me/messages/' . rawurlencode( $ms_message_id )
 			. '/attachments/' . rawurlencode( $att_id );
-		$json = self::graph_get( $account_id, $url, $immutable ? self::immutable_headers() : array() );
+		$json = self::graph_get( $account_id, $url );
 		if ( is_wp_error( $json ) ) {
 			return $json;
 		}
 		return is_array( $json ) ? $json : array();
-	}
-
-	/** The per-request Prefer header asking Graph for immutable ids (stable across folder moves). */
-	private static function immutable_headers(): array {
-		return array( 'Prefer' => 'IdType="ImmutableId"' );
 	}
 }

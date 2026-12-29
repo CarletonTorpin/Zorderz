@@ -1,6 +1,6 @@
 <?php
 /**
- * Zorderz → Settings no longer holds the Ai gateway, CRM or billing credentials.
+ * Zorderz → Settings holds no Ai gateway, CRM, or billing credential: they are on Zorderz → Credentials.
  *
  * Standalone (its own PHP process: it loads the real ZDZ_Core_Settings, which the unit bootstrap stands in for).
  * Run: php tests/unit/test-settings-secrets.php
@@ -9,7 +9,7 @@
  *     every registered option of the group, so a registered credential missing from the form would be emptied).
  *   - The page prints no stored secret, no input for a moved credential, and a link to Zorderz → Credentials.
  *   - The Review Bridge key is write-only: blank keeps it, a new value is sealed at rest, and reads open it.
- *   - Reads of the moved credentials are unchanged (get_credential()).
+ *   - get_credential() reads them from there.
  *   - The Google count keeps the date it was typed, only when it changed or was confirmed.
  *
  * Neutral values only.
@@ -23,6 +23,7 @@ $GLOBALS['registered'] = array();
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['opts'] ) ? $GLOBALS['opts'][ $k ] : $d; }
 function update_option( $k, $v, $a = null ) { $GLOBALS['opts'][ $k ] = $v; return true; }
 function register_setting( $group, $name, $args = array() ) { $GLOBALS['registered'][ $name ] = $args; }
+function settings_errors( ...$a ) {}
 function add_action( ...$a ) { return true; }
 function add_filter( ...$a ) { return true; }
 function do_action( ...$a ) { return null; }

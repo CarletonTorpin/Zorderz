@@ -2,8 +2,8 @@
 /**
  * ZRO_Bridge — what the rest of the platform may ask Team Roles through the capability registry.
  *
- *   roles.who_can   "who can install <item>?" / "can Robin work at height?" — a READ. Tier viewer
- *                   (techs ask too), never the shared device, no side effect. Registered on
+ *   roles.who_can   "who can install <item>?" / "can Robin work at height?" — a READ. Anyone on
+ *                   the team may ask, never the shared device, no side effect. Registered on
  *                   zdz_register_capabilities; ZDZ_Capabilities decides who may use it and names
  *                   the asker from the session (requesting_user_id), never from the payload.
  *                   Payload: `ability` (a key) or `query` (words); optional `person` (a name) or
@@ -15,15 +15,15 @@
  *   What each asker gets:
  *     the admin tier      every person's level, with every note and "since" date
  *     a crew lead         every person's level; notes and dates for self and crew
- *     staff and techs     every person's level; notes and dates for their own row only
+ *     everyone else       every person's level; notes and dates for their own row only
  *     the shared device   nothing (the registry refuses it, and so does this bridge)
  *     not on the team     nothing
  *   Levels are the whole team's to know; notes are the row's own viewers'.
  *
  *   Items: "who can install <item>?" names the item AND the role and lists those people; "who
  *   does <item>?" names only the item and answers per role ("sell: …; install: …; repair: …"). A
- *   kind of work that moved into items is still answered when asked by its key, from the items;
- *   it is no longer matched by words (the item is), so a question never gets two answers.
+ *   kind of work that moved into items is answered from them when asked by its key, and is not matched
+ *   by words (the item is), so a question never gets two answers.
  *
  *   Words: an item is found by its catalog name and aliases; a plain ability by its name. The
  *   business's own synonyms come from the `zro_word_synonyms` filter (word => the word to read it
@@ -47,8 +47,8 @@ class ZRO_Bridge {
 		'our', 'my', 'we', 'us', 'anyone', 'someone', 'somebody', 'anybody', 'people', 'person', 'team', 'crew', 'able', 'allowed', 'trained', 'qualified', 'knows', 'know', 'how',
 		'which', 'what', 'job', 'jobs', 'work', 'use', 'go', 'up', 'be', 'it', 'that', 'this', 'there', 'here', 'me', 'tell', 'list', 'show', 'please' );
 
-	/** Core's own synonyms: the role verbs' forms and number words. */
-	const SAME = array( '2nd' => 'second', '1st' => 'first', 'single' => 'first', 'storey' => 'story',
+	/** Core's own synonyms: the role verbs' forms, number words and one word with two spellings. */
+	const SAME = array( '2nd' => 'second', '1st' => 'first', 'storey' => 'story',
 		'installs' => 'install', 'installing' => 'install', 'installation' => 'install', 'installations' => 'install', 'installer' => 'install', 'installers' => 'install', 'installed' => 'install',
 		'repairs' => 'repair', 'repairing' => 'repair', 'fix' => 'repair', 'fixing' => 'repair', 'service' => 'repair', 'servicing' => 'repair',
 		'selling' => 'sell', 'sales' => 'sell', 'sold' => 'sell', 'sells' => 'sell',
@@ -68,7 +68,7 @@ class ZRO_Bridge {
 			'verb'          => self::VERB,
 			'provider'      => 'team-roles',
 			'app'           => ZRO_APP_ID,
-			'tier'          => 'viewer', // techs ask "who can do X?" too; notes stay per row
+			'tier'          => 'viewer', // everyone may ask "who can do X?"; notes stay per row
 			'needs_app'     => true,
 			'callback'      => array( __CLASS__, 'who_can_for_chat' ),
 			'kiosk'         => false,
@@ -166,8 +166,8 @@ class ZRO_Bridge {
 		}
 		$plain = array_filter( $all, function ( $a ) { return 'item' !== $a['group']; } );
 		if ( ! ZRO_Migrate::items_live() ) {
-			// Before the move the marks are on the older kinds and the items are empty: answer from
-			// the kinds that hold them. Items are reached by their exact key until then.
+			// The marks are still on the kinds of work and the items are empty: answer from the kinds that
+			// hold them. Items are reached by their exact key until the marks are moved.
 			return self::plain_match( $q, $plain )['result'];
 		}
 		// A role word ("install") says which of an item's answers; it is not itself evidence for an

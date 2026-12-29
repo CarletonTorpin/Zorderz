@@ -25,16 +25,11 @@
  *   - ADAPTIVE RESERVATION (observe()/projected_cost() = worst-observed × 1.5),
  *     so a run whose calls speed up reserves less and does more per pass.
  *
- * This is a sibling to (not a replacement for) the token-refresh single-flight
- * lock and breaker in class-zdz-token-service.php: that one serialises OAuth
- * refreshes on a provider-specific option namespace; this one is the general
- * request-budget/lock guard every networked sweep composes.
+ * The token service (class-zdz-token-service.php) has a single-flight lock and
+ * breaker of its own, which serialise OAuth refreshes per provider; this is the
+ * general budget and lock every networked sweep runs under. It keeps no table:
+ * the lock uses the wp_options unique index, and the caller names the service.
  *
- * Everything here is [CORE] mechanism: no table, no schema, no seeded data, and
- * no provider/vendor name — the lock reuses the wp_options unique index and the
- * service string is always supplied by the caller.
- *
- * @since   1.7.0
  * @package Zorderz
  */
 

@@ -1,8 +1,8 @@
 /**
  * Zorderz Jobs - Estimates bridge (UI).
  *
- * Injects a "Send as job(s)" control into the Estimates app WITHOUT editing that
- * plugin - the same isolation approach we use to add the Jobs nav item. On a
+ * Adds a "Send as jobs" control to the Estimates app from this side, the way the
+ * Jobs item is added to the main bar, so Estimates works without Jobs. On a
  * saved estimate (History row) it opens a picker: choose line items, an assignee,
  * and a per-line component, then POSTs to the Jobs `create_from_estimate`
  * endpoint (which owns job creation + the CRM mirror + address/phone resolve).
@@ -16,7 +16,6 @@
  * is absent.
  *
  * @package Zorderz\Jobs
- * @since 1.7.0
  */
 (function () {
 	'use strict';
@@ -51,8 +50,14 @@
 	   orphans (a job whose source line no longer exists). */
 	function lineSig(desc, sub, dims, qty) {
 		var norm = function (s) { return String(s == null ? '' : s).toLowerCase().trim().replace(/\s+/g, ' '); };
-		return (norm((desc || '') + ' ' + (sub || '')) + '||' + norm(dims) + '||q' + (parseInt(qty, 10) || 0)).slice(0, 191);
+		return Array.from(norm((desc || '') + ' ' + (sub || '')) + '||' + norm(dims) + '||q' + countOf(qty)).slice(0, 191).join('');   // by whole letters
 	}
+
+	/* How many, as a job keeps it (ZJOB_Jobs::count_of): 1.5 hours are 1.5. */
+	function countOf(v) { return Math.max(0, Math.round((parseFloat(v) || 0) * 100) / 100); }
+
+	/* The same as somebody of this business writes it: "1,5" where the decimal mark is a comma. */
+	function typed(n) { var K = window.ZDZ && window.ZDZ.ui; return K && K.typedNumber ? K.typedNumber(String(n)) : String(n); }
 
 	function estCfg() { return window.zestWidget || null; }
 
@@ -80,12 +85,6 @@
 		}).then(function (r) { return r.json(); });
 	}
 
-	/* The saved-estimate id currently being EDITED (captured from a history "Edit"
-	   click). The review/edit view doesn't expose its id, so we remember it here -
-	   and CLEAR it the moment a fresh parse / new estimate begins, so the review
-	   "Send as job(s)" button never acts on the wrong (or an unsaved) estimate. */
-	var lastEditId = '';
-
 	/* ---- assignee roster (cached) ------------------------------------------ */
 	var assigneesCache = null;
 	function loadAssignees() {
@@ -96,7 +95,7 @@
 		}).catch(function () { return []; });
 	}
 
-	/* ---- inject the "Send as job(s)" button into history action rows -------- */
+	/* ---- inject the "Send as jobs" button into history action rows -------- */
 	function injectHistory() {
 		// History rows render as .zest-row[data-id] inside #zest-history-list; append a
 		// "Send as job" control to each (idempotent). The row itself is clickable, so the
@@ -104,6 +103,7 @@
 		var rows = document.querySelectorAll('#zest-history-list .zest-row[data-id], .zest-w-list .zest-row[data-id]');
 		for (var i = 0; i < rows.length; i++) {
 			var row = rows[i];
+			if (row.hasAttribute('data-test')) { continue; } // a Privacy View account's test estimate is nobody's job
 			if (row.querySelector('.zjobx-send')) { continue; } // idempotent
 			var id = row.getAttribute('data-id');
 			if (!id) { continue; }
@@ -122,46 +122,24 @@
 		}
 	}
 
-	/* ---- review/edit view entry point (2C) --------------------------------- */
-	/* Track which saved estimate is being edited, and blank it on a fresh parse. */
-	function trackClicks(e) {
-		// Opening a saved estimate (clicking its history row) captures its id for the
-		// review-view button. Ignore clicks on our own Send-as-job button (it carries its
-		// own id and stops propagation).
-		var row = e.target.closest ? e.target.closest('.zest-row[data-id]') : null;
-		if (row && !e.target.closest('.zjobx-send') && row.getAttribute('data-id')) { lastEditId = row.getAttribute('data-id'); return; }
-		// A new parse, a new-estimate tab, or start-over means "no saved estimate".
-		if (e.target.closest && e.target.closest('#zest-parse')) { lastEditId = ''; return; }
-		var tabOrBtn = e.target.closest ? e.target.closest('.zest-w-tab, button') : null;
-		if (tabOrBtn && /new estimate|start over/i.test((tabOrBtn.textContent || ''))) { lastEditId = ''; }
-	}
-
-	/* Inject a "Send as job(s)" button next to the estimate's send control - ONLY while a
-	   saved estimate is being edited (valid captured id). Otherwise remove any
-	   stale button so a fresh parse never shows one. */
-	function injectReview() {
-		var create = document.getElementById('zest-create');
-		var host = create ? create.parentElement : null;
-		var existing = host ? host.querySelector('.zjobx-send-review') : null;
-		if (!create || create.offsetParent === null || !host || !lastEditId) {
-			if (existing && existing.parentNode) { existing.parentNode.removeChild(existing); }
-			return;
+	/* ---- the opened estimate ----------------------------------------------- */
+	/* Its sheet has a place for what other apps can do with it, marked with its id. */
+	function injectSheet() {
+		var places = document.querySelectorAll('.zest-beside[data-estimate]');
+		for (var i = 0; i < places.length; i++) {
+			if (places[i].querySelector('.zjobx-send')) { continue; } // idempotent
+			var b = document.createElement('button');
+			b.type = 'button';
+			b.className = 'zest-btn zjobx-send zjobx-send-sheet';
+			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job';
+			(function (eid) { b.addEventListener('click', function (e) { e.preventDefault(); openPicker(eid); }); })(places[i].getAttribute('data-estimate'));
+			places[i].appendChild(b);
 		}
-		if (existing) { return; } // idempotent
-		var eid = lastEditId;
-		var b = document.createElement('button');
-		b.type = 'button';
-		b.className = 'zest-btn zjobx-send-review';
-		b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job(s)';
-		b.addEventListener('click', function (e) {
-			e.preventDefault(); e.stopPropagation();
-			openPicker(eid);
-		});
-		create.insertAdjacentElement('afterend', b);
 	}
 
 	/* ---- picker modal ------------------------------------------------------ */
-	function parseItems(d) {
+	/* types: the kind of work of each line, from the catalog, '' where it knows none. */
+	function parseItems(d, types) {
 		var items = d.items || d.items_json || d.line_items;
 		if (typeof items === 'string') { try { items = JSON.parse(items); } catch (e) { items = []; } }
 		if (!Array.isArray(items)) { items = []; }
@@ -169,24 +147,37 @@
 			var desc = it.description || '';
 			var sub = it.sub_description || '';
 			var dims = it.dimensions || '';
-			var qty = parseInt(it.quantity || it.qty || 0, 10) || 0;
-			var comp = guessComponent(desc + ' ' + sub);
+			var qty = countOf(it.quantity || it.qty || 0);
+			var known = (types && types[i]) || '';
+			var comp = known || guessComponent(desc + ' ' + sub);
 			var price = parseFloat(it.unit_price || it.price || 0) || 0;
 			return {
 				i: i, description: desc, sub: sub, dims: dims, qty: qty,
+				skip: !price && isBookkeeping(desc), // where the work is, at no price: nothing to send
 				price: price, component: comp,
 				sig: lineSig(desc, sub, dims, qty),
-				// default-check the handoff-likely lines (a real component, priced)
-				checked: (comp !== 'other' && price > 0)
+				whole: lineSig(desc, sub, dims, Math.floor(qty)), // how a job made when counts were whole knows this line
+				// default-check the handoff-likely lines (a kind of work the catalog names, priced)
+				checked: (!!known || comp !== 'other') && price > 0
 			};
 		});
 	}
 
+	/* The same rule as the server's: a line that begins with one of these words. */
+	function isBookkeeping(desc) {
+		var d = String(desc || '').trim().toLowerCase();
+		return ((window.zjob && window.zjob.bookkeeping) || []).some(function (w) {
+			w = String(w).toLowerCase();
+			return d.indexOf(w) === 0 && !/[\p{L}\p{N}]/u.test(d.charAt(w.length));
+		});
+	}
+
 	function compSelect(idx, selected) {
-		var opts = COMPONENTS.map(function (c) {
+		var there = COMPONENTS.some(function (c) { return c[0] === selected; });
+		var opts = (there ? COMPONENTS : [[selected, selected === 'service' ? 'Service' : 'Other']].concat(COMPONENTS)).map(function (c) {
 			return '<option value="' + c[0] + '"' + (c[0] === selected ? ' selected' : '') + '>' + esc(c[1]) + '</option>';
 		}).join('');
-		return '<select class="zjobx-comp" data-idx="' + idx + '">' + opts + '</select>';
+		return '<select class="zjobx-comp" aria-label="Job type" data-idx="' + idx + '">' + opts + '</select>';
 	}
 
 	function closeModal() {
@@ -206,16 +197,20 @@
 		var sentBySig = {};
 		jobs.forEach(function (jb) { if (jb.line_sig) { sentBySig[jb.line_sig] = jb; } });
 		var currentSigs = {};
-		items.forEach(function (it) { currentSigs[it.sig] = true; });
+		items.forEach(function (it) {
+			if (!sentBySig[it.sig] && sentBySig[it.whole]) { it.sent = sentBySig[it.whole]; currentSigs[it.whole] = true; }
+			currentSigs[it.sig] = true;
+		});
 		var orphans = jobs.filter(function (jb) { return jb.line_sig && !currentSigs[jb.line_sig]; });
 
 		var rowsHtml = items.map(function (it) {
-			var sentJob = sentBySig[it.sig];
+			if (it.skip) { return ''; }
+			var sentJob = sentBySig[it.sig] || it.sent;
 			var checked = it.checked && !sentJob; // never default-check a line already sent
 			var label = esc(it.description) + (it.sub ? ' <span class="zjobx-sub">' + esc(it.sub) + '</span>' : '');
 			var meta = [];
 			if (it.dims) { meta.push(esc(it.dims)); }
-			if (it.qty) { meta.push('&times;' + it.qty); }
+			if (it.qty) { meta.push('&times;' + esc(typed(it.qty))); }
 			var sentBadge = sentJob
 				? '<span class="zjobx-sent">Sent &middot; ' + esc(STATUS_LABEL[sentJob.status] || sentJob.status) + '</span>'
 				: '';
@@ -239,15 +234,16 @@
 			summaryHtml = '<div class="zjobx-rollup' + (rollup.all_done ? ' is-done' : '') + '">This estimate: ' + esc(bits) + orphanNote + '</div>';
 		}
 
-		var asnOpts = '<option value="">Select a specialist&hellip;</option>' + assignees.map(function (a) {
-			return '<option value="' + parseInt(a.id, 10) + '">' + esc(a.name) + '</option>';
+		var alone = assignees.length === 1 && assignees[0].me; // one person runs everything: nothing to choose
+		var asnOpts = (alone ? '' : '<option value="">Select a specialist&hellip;</option>') + assignees.map(function (a) {
+			return '<option value="' + parseInt(a.id, 10) + '"' + (alone ? ' selected' : '') + '>' + esc(a.name) + '</option>';
 		}).join('');
 
 		var html =
 			'<div class="zjobx-overlay" id="zjobx-modal">' +
 			'<div class="zjobx-dialog" role="dialog" aria-label="Send estimate lines as jobs">' +
 				'<div class="zjobx-head">' +
-					'<div class="zjobx-title">Send as job(s)</div>' +
+					'<div class="zjobx-title">Send as jobs</div>' +
 					'<button type="button" class="zjobx-x" aria-label="Close">&times;</button>' +
 				'</div>' +
 				'<div class="zjobx-subhead">' + esc(cust) + (estNum ? ' &middot; estimate #' + esc(estNum) : '') + '</div>' +
@@ -258,8 +254,8 @@
 					'</tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
 					'<div class="zjobx-field"><label>Assign to</label>' +
 						'<select class="zjobx-assignee">' + asnOpts + '</select></div>' +
-					'<div class="zjobx-field"><label>Note for the specialist <span class="zjobx-opt">(optional)</span></label>' +
-						'<textarea class="zjobx-note" rows="2" placeholder="Access, timing, anything they need."></textarea></div>' +
+					'<div class="zjobx-field"><label>' + (alone ? 'Note for the job' : 'Note for the specialist') + ' <span class="zjobx-opt">(optional)</span></label>' +
+						'<textarea class="zjobx-note" rows="2" placeholder="' + (alone ? 'Access, timing, what to bring.' : 'Access, timing, anything they need.') + '"></textarea></div>' +
 				'</div>' +
 				'<div class="zjobx-foot">' +
 					'<span class="zjobx-status" aria-live="polite"></span>' +
@@ -310,7 +306,7 @@
 
 		var btn = modal.querySelector('.zjobx-send-go');
 		btn.disabled = true;
-		setStatus(modal, 'Sending...', 'busy');
+		setStatus(modal, 'Sending…', 'busy');
 
 		jobsPost('zjob_create_from_estimate', {
 			assigned_user_id: assignee,
@@ -341,27 +337,36 @@
 			not_permitted: 'You do not have permission to send jobs.',
 			bad_assignee: 'Pick a valid specialist.',
 			no_lines: 'No lines to send.',
+			not_job_lines: 'Those lines only say where the work is. Pick a line of work to send.',
 			kiosk_forbidden: 'Not available on the shared device.'
 		};
 		return m[code] || (code ? String(code) : 'Something went wrong.');
 	}
 
+	/* What the catalog says each line is; none when it does not answer: then the plain guess counts. */
+	function lineTypes(d) {
+		var texts = parseItems(d).map(function (it) { return (it.description + ' ' + it.sub).trim(); });
+		if (!texts.length) { return Promise.resolve([]); }
+		return jobsPost('zjob_line_types', { lines_json: JSON.stringify(texts) }).then(function (r) {
+			return (r && r.success && r.data && r.data.types) || [];
+		}).catch(function () { return []; });
+	}
+
 	function openPicker(estimateId) {
 		Promise.all([
-			estPost('zest_detail', { id: estimateId }),
+			estPost('zest_detail', { id: estimateId }).then(function (res) {
+				// fall back: try the alternate param name once
+				return res && res.success && res.data ? res : estPost('zest_detail', { estimate_id: estimateId });
+			}).then(function (res) {
+				if (!res || !res.success || !res.data) { return null; }
+				return lineTypes(res.data).then(function (types) { return { d: res.data, types: types }; });
+			}),
 			loadAssignees(),
 			jobsPost('zjob_estimate_rollup', { estimate_id: estimateId }).catch(function () { return null; })
 		]).then(function (r) {
-			var res = r[0], assignees = r[1];
 			var rollup = (r[2] && r[2].success) ? r[2].data : null;
-			if (!res || !res.success || !res.data) {
-				// fall back: try the alternate param name once
-				return estPost('zest_detail', { estimate_id: estimateId }).then(function (res2) {
-					if (res2 && res2.success && res2.data) { renderModal(res2.data, parseItems(res2.data), assignees, rollup); }
-					else { flashError('Could not load that estimate.'); }
-				});
-			}
-			renderModal(res.data, parseItems(res.data), assignees, rollup);
+			if (!r[0]) { flashError('Could not load that estimate.'); return; }
+			renderModal(r[0].d, parseItems(r[0].d, r[0].types), r[1], rollup);
 		}).catch(function () { flashError('Could not load that estimate.'); });
 	}
 
@@ -373,15 +378,15 @@
 	}
 
 	/* ---- bootstrap (idempotent, mirrors nav.js) ---------------------------- */
-	var mo = null, wired = false;
-	function tick() { injectHistory(); injectReview(); }
+	var mo = null;
+	function tick() { injectHistory(); injectSheet(); }
+	var due = false;
+	function soon() { if (due) { return; } due = true; setTimeout(function () { due = false; tick(); }, 60); } // a page draws in many steps: look once after them
 	function start() {
-		if (!wired) { document.addEventListener('click', trackClicks, true); wired = true; }
 		tick();
 		if (!mo) {
-			mo = new MutationObserver(tick);
-			var host = document.querySelector('.zest-w') || document.body;
-			try { mo.observe(host, { childList: true, subtree: true }); } catch (e) { /* non-fatal */ }
+			mo = new MutationObserver(soon);
+			try { mo.observe(document.body, { childList: true, subtree: true }); } catch (e) { /* non-fatal */ }
 		}
 	}
 

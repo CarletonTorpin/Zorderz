@@ -9,7 +9,7 @@ import _env
 from zorderz_hub import config, importer, names
 from zorderz_hub.adapters import billing_csv as B
 from zorderz_hub.audit import Audit
-from zorderz_hub.llm import LMStudio
+from zorderz_hub.llm import ModelServer
 from zorderz_hub.ops import whole_words_pattern
 from zorderz_hub.pack import load_pack
 
@@ -39,12 +39,12 @@ def setUpModule():
     imp = names.HUB_HOME / "import"
     imp.mkdir(parents=True, exist_ok=True)
     (imp / "invoices.csv").write_text(_env.INVOICES_CSV)
-    from zorderz_hub import places, safety
+    from zorderz_hub import areas, places
     places.Updater(CFG, store=places.Store(CFG)).run_once(say=lambda t: None, force=True, by_hand=True)
-    safety.Updater(CFG, store=safety.Store(CFG)).run_once(say=lambda t: None, force=True)
+    areas.Updater(CFG, store=areas.Store(CFG)).run_once(say=lambda t: None, force=True)
     importer.run_import(CFG)
     from zorderz_hub.ops import Hub
-    HUB = Hub(CFG, load_pack(CFG["pack_dir"]), LMStudio({"url": "http://127.0.0.1:9"}, token=""),
+    HUB = Hub(CFG, load_pack(CFG["pack_dir"]), ModelServer({"url": "http://127.0.0.1:9"}, token=""),
               Audit(CFG["audit_log"]))
 
 
@@ -73,7 +73,7 @@ class WholeWordsPatternTest(unittest.TestCase):
 
     def test_the_last_word_may_carry_a_plain_ending(self):
         for term, line in (("stand", "two stands"), ("box", "three boxes"), ("paint", "painted trim"),
-                           ("frame", "framed opening"), ("install", "installing the rail")):
+                           ("frame", "framed photo"), ("install", "installing the rail")):
             self.assertTrue(hit(term, line), (term, line))
         self.assertFalse(hit("run", "running board"), "a doubled letter is not a plain ending")
         self.assertFalse(hit("pain", "painted trim"), "only s, es, ed, d and ing")

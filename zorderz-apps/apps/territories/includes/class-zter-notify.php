@@ -15,14 +15,14 @@
  *
  * Won jobs: the Jobs app asks territories.installer_for, shows the suggestion to the salesperson (Yes /
  * Another), and when they confirm someone it says which decision it was, who, and which part of a job split
- * between two installers (0 or 1):
+ * between two people (0 or 1):
  *
  *     do_action( 'zjob_installer_confirmed', $decision_id, $user_id, $job_number, $part );
  *
  * $job_number is the job's number (an int, or a short id like "J1042"); anything else is kept as '' (a title
- * can carry a customer's name). The decision is marked with who was confirmed, and, when an install rule was
+ * can carry a customer's name). The decision is marked with who was confirmed, and, when a won-job rule was
  * live, that person takes its live turn (Yes or Another: whoever got the work). The Jobs app tells the
- * installer itself; this app sends none.
+ * person itself; this app sends none.
  *
  * Re-assigning existing stubs: the estimate app says what it wrote from a preview_route batch
  * (`zest_reassign_applied`) or undid (`zest_reassign_undone`). A referral case is closed by the app that
@@ -74,10 +74,10 @@ class ZTER_Notify {
 	}
 
 	/**
-	 * The salesperson confirmed an installer for a won job. Returns what was done, for the tests.
-	 * $part - which installer of a two-installer job (0: the deciding rule's items, 1: the rest). Each part is
+	 * The salesperson confirmed who does a won job. Returns what was done, for the tests.
+	 * $part - which person of a job for two (0: the deciding rule's items, 1: the rest). Each part is
 	 * confirmed once (confirmed_people "uid0,uid1"); each takes the live turn of the rule that picked that part. A
-	 * one-installer decision has only part 0.
+	 * decision with one name has only part 0.
 	 */
 	public static function on_installer_confirmed( $decision_id = 0, $user_id = 0, $doc = '', $part = 0 ) {
 		// two parts confirmed at the same moment must not overwrite each other's confirmed_people
@@ -105,7 +105,7 @@ class ZTER_Notify {
 		}
 		$done = array_map( 'intval', (array) $d['confirmed_people'] );
 		if ( ! $done && ! empty( $d['applied_at'] ) ) {
-			$done = array( (int) $d['confirmed_user_id'] ); // a one-installer confirmation: part 0
+			$done = array( (int) $d['confirmed_user_id'] ); // one name: part 0
 		}
 		$done = array_pad( $done, $parts, 0 );
 		if ( $done[ $part ] > 0 ) {
@@ -185,7 +185,7 @@ class ZTER_Notify {
 		if ( is_object( $router ) && method_exists( $router, 'register_type' ) ) {
 			$router->register_type( self::TYPE, array(
 				'label'            => __( 'Territories: a new estimate assigned to you', 'zorderz' ),
-				'description'      => __( 'Territories assigned you a new estimate stub by its rules (ZIP and kind of work).', 'zorderz' ),
+				'description'      => __( 'Territories assigned you a new estimate stub (an estimate without prices yet) by its rules (ZIP and kind of work).', 'zorderz' ),
 				'default_channels' => array( 'in_app' ),
 				'source_plugin'    => 'territories',
 				'category'         => 'sales',
@@ -202,7 +202,7 @@ class ZTER_Notify {
 		if ( ! empty( $d['refer'] ) ) {
 			// a referral case keeps the estimate number (shadow or live), so the referral list can find the
 			// estimate again and ask the estimate app for the address as the person who presses; and who it was written to
-			$num = substr( preg_replace( '/[^0-9]/', '', ltrim( (string) $doc, '#' ) ), 0, 20 );
+			$num = ZDZ_Doc_Number::bare( $doc );
 			$ini = substr( self::norm( $initials ), 0, 16 );
 			if ( '' !== $num && '' === (string) ( $d['estimate_number'] ?? '' ) ) {
 				ZTER_DB::update_decision( $d['id'], array( 'estimate_number' => $num, 'written_initials' => preg_match( '/^[A-Z]{2,3}( & [A-Z]{2,3})?$/', $ini ) ? $ini : '' ) );
@@ -218,7 +218,7 @@ class ZTER_Notify {
 			error_log( sprintf( 'Zorderz Territories: decision %d - the estimate app wrote %s, not %s; no notice.', $d['id'], sanitize_text_field( (string) $initials ), $d['answered_initials'] ) );
 			return 'mismatch';
 		}
-		$doc = substr( preg_replace( '/[^A-Za-z0-9#\-]/', '', (string) $doc ), 0, 40 );
+		$doc = ZDZ_Doc_Number::bare( $doc );
 		ZTER_DB::update_decision( $d['id'], array( 'applied_at' => ZTER_DB::now(), 'applied_doc' => $doc ) );
 		$people = $d['live_people'] ? array_values( $d['live_people'] ) : array( (int) $d['live_user_id'] );
 		$rids   = explode( '+', (string) $d['live_rule_id'] );

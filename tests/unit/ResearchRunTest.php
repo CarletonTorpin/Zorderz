@@ -12,7 +12,7 @@
  *   - Stop ends it with what it gathered; a run that has ended never comes back;
  *   - a failure is said in words, with what was gathered; an account that loses its place ends the run.
  *
- * Neutral data only (Example Co, sites under .example).
+ * Made-up data (Example Co, sites under .example).
  *
  * @package Zorderz\Tests
  */
@@ -36,6 +36,7 @@ final class ResearchRunTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		ZANA_Research::$notify = null;
 		Zdz_Research_Fixture::down();
 	}
 
@@ -646,6 +647,44 @@ final class ResearchRunTest extends TestCase {
 		$this->assertSame( 1, $this->calls() );
 		$this->assertNotSame( '', ZANA_Research::approve( $id, $F::OWNER, true ) );
 		$this->assertSame( array(), $F::pump() );
+	}
+
+	/** A notice when the plan waits for Start and when the run is done, to somebody who is not looking; never for a Stop. */
+	public function test_who_went_elsewhere_gets_a_notice(): void {
+		$F    = 'Zdz_Research_Fixture';
+		$told = array();
+		ZANA_Research::$notify = function ( $uid, $session, $title, $what ) use ( &$told ) { $told[] = array( $uid, $session, $what ); };
+		$id = $this->planned( array( array( 'q' => 'What were our sales last year?', 'tool' => 'data' ) ) );
+		$this->assertSame( array( array( $F::OWNER, $F::SESSION, 'plan' ) ), $told );
+		ZANA_Research::approve( $id, $F::OWNER, false );
+		ZANA_Research::seen( $id );
+		$F::$now += ZANA_Research::LOOKING_S + 1;   // the page asked no more: it was left
+		$this->script( array( $F::action( array( 'do' => 'finish' ) ), ZDZ_LLM_Fake::answer( 'Sales were $120,000.' ) ) );
+		$F::pump();
+		$this->assertSame( 'done', $this->run_row( $id )['phase'] );
+		$this->assertSame( array( 'plan', 'research' ), array_column( $told, 2 ), 'once' );
+
+		$told = array();
+		$id   = $this->planned( array( array( 'q' => 'What were our sales last year?', 'tool' => 'data' ) ) );
+		ZANA_Research::approve( $id, $F::OWNER, false );
+		ZANA_Research::seen( $id );
+		$this->script( array( $F::action( array( 'do' => 'finish' ) ), ZDZ_LLM_Fake::answer( 'Sales were $120,000.' ) ) );
+		$F::pump();
+		$this->assertSame( array( 'plan' ), array_column( $told, 2 ), 'they are looking at it' );
+	}
+
+	public function test_a_notice_about_a_run_that_failed_and_none_about_one_that_was_stopped(): void {
+		$F    = 'Zdz_Research_Fixture';
+		$told = array();
+		ZANA_Research::$notify = function ( $uid, $session, $title, $what ) use ( &$told ) { $told[] = $what; throw new RuntimeException( 'the push service is down' ); };
+		$this->script( array_fill( 0, 12, new WP_Error( 'zdz_llm_unreachable', 'The Ai isn\'t reachable right now.', array( 'status' => 0, 'kind' => 'other', 'usd_milli' => 0 ) ) ) );
+		$id = $this->ask_for();
+		$F::pump();
+		$this->assertSame( array( 'failed', array( 'closed' ) ), array( $this->run_row( $id )['phase'], $told ), 'and a push that fails changes nothing' );
+		$told = array();
+		$id   = $this->planned( array( array( 'q' => 'What were our sales last year?', 'tool' => 'data' ) ) );
+		ZANA_Research::stop( $id, $F::OWNER );
+		$this->assertSame( array( 'stopped', array( 'plan' ) ), array( $this->run_row( $id )['phase'], $told ) );
 	}
 
 	public function test_stop_ends_a_run_with_what_it_gathered(): void {

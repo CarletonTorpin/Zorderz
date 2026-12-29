@@ -48,13 +48,13 @@ class ZSTOCK_Suppliers {
 	/** Filler and unit words that never decide which item a line is. The catalog's own unit nouns are added. */
 	const UNIT_WORD = array( 'roll', 'box', 'case', 'sheet', 'bag', 'pack', 'pair', 'set', 'kit', 'unit', 'piece', 'pc', 'ea', 'each', 'item', 'of', 'the', 'and', 'for', 'with', 'in', 'yard', 'yd', 'ft', 'foot', 'feet', 'm', 'metre', 'metres', 'meter', 'meters', 'cm', 'mm' );
 	/** Colour words: an item of a colour the line does not say is not that line. Filter: `zstock_colour_words`. */
-	const COLOURS   = array( 'black', 'white', 'gray', 'grey', 'tan', 'beige', 'brown', 'bronze', 'charcoal', 'clear', 'silver' );
-	/** Free-mail families on any country domain, as the registrable name only ("yahoo.co.uk", not "mail.supplier.com"). */
+	const COLOURS   = array( 'black', 'white', 'gray', 'grey', 'silver', 'charcoal', 'ivory', 'cream', 'beige', 'tan', 'brown', 'bronze', 'copper', 'gold', 'red', 'orange', 'yellow', 'green', 'blue', 'navy', 'purple', 'pink', 'clear' );
+	/** Free-mail families on any country domain, as the registrable name only ("yahoo.co.uk", not "mail.supplier.example"). */
 	const FREE_FAMILY = array( 'yahoo', 'ymail', 'rocketmail', 'hotmail', 'outlook', 'live', 'msn', 'aol', 'gmx', 'web', 'mail', 'yandex', 'proton', 'protonmail', 'zoho', 'icloud' );
 	const REF_PREFIXES = 'INV|SO|PO|ORD|WO|ACK';
 	/** Domains many businesses send from (shops, invoicing, bulk mail): two suppliers there are two suppliers. */
 	const SHARED_HOSTS = array( 'myshopify.com', 'shopifyemail.com', 'shopify.com', 'squarespace.com', 'squarespace-mail.com', 'wix.com', 'wixsite.com', 'bigcommerce.com', 'etsy.com', 'ebay.com', 'amazon.com', 'square.site', 'squareup.com', 'intuit.com', 'quickbooks.com', 'freshbooks.com', 'xero.com', 'bill.com', 'paypal.com', 'stripe.com', 'zoho.com', 'sendgrid.net', 'amazonses.com', 'mailchimp.com', 'mcsv.net', 'mailgun.org', 'constantcontact.com', 'hubspot.com', 'salesforce.com', 'netsuite.com', 'sage.com', 'invoicely.com', 'waveapps.com', 'faire.com' );
-	const FREE_MAIL = array( 'rr.com', 'pacbell.net', 'frontier.com', 'frontiernet.net', 'fastmail.com', 'fastmail.fm', 'hey.com', 'duck.com', 'btinternet.com', 'sky.com', 'optonline.net', 'windstream.net', 'centurylink.net', 'q.com', 'bellsouth.net', 'roadrunner.com', 'twc.com', 'spectrum.net', 'suddenlink.net', 'mediacombb.net', 'juno.com', 'netzero.net', 'tutanota.com', 'tuta.io', 'pm.me', 'hushmail.com', 'mailinator.com', 'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'comcast.net', 'att.net', 'sbcglobal.net', 'cox.net', 'verizon.net', 'charter.net', 'earthlink.net', 'ymail.com', 'gmx.com', 'mail.com', 'zoho.com' );
+	const FREE_MAIL = array( 'aol.com', 'att.net', 'bellsouth.net', 'btinternet.com', 'centurylink.net', 'charter.net', 'comcast.net', 'cox.net', 'duck.com', 'earthlink.net', 'fastmail.com', 'fastmail.fm', 'frontier.com', 'frontiernet.net', 'gmail.com', 'gmx.com', 'googlemail.com', 'hey.com', 'hotmail.com', 'hushmail.com', 'icloud.com', 'juno.com', 'live.com', 'mac.com', 'mail.com', 'mailinator.com', 'me.com', 'mediacombb.net', 'msn.com', 'netzero.net', 'optonline.net', 'outlook.com', 'pacbell.net', 'pm.me', 'proton.me', 'protonmail.com', 'q.com', 'roadrunner.com', 'rr.com', 'sbcglobal.net', 'sky.com', 'spectrum.net', 'suddenlink.net', 'tuta.io', 'tutanota.com', 'twc.com', 'verizon.net', 'windstream.net', 'yahoo.com', 'ymail.com', 'zoho.com' );
 
 	public static function register(): void {
 		add_filter( 'zib_supplier_senders', array( __CLASS__, 'senders_filter' ) );
@@ -143,7 +143,7 @@ class ZSTOCK_Suppliers {
 		return is_array( $f ) ? $f : $map;
 	}
 
-	/** The colour words. Core's list, which a business may extend with its own finishes. */
+	/** The colour words, which a business may extend with its own finishes. */
 	public static function colours(): array {
 		$f = function_exists( 'apply_filters' ) ? apply_filters( 'zstock_colour_words', self::COLOURS ) : self::COLOURS;
 		return is_array( $f ) ? array_values( array_map( 'strtolower', $f ) ) : self::COLOURS;
@@ -199,17 +199,17 @@ class ZSTOCK_Suppliers {
 	/** Second labels that are part of a country-code suffix ("co.uk", "com.au"); a real list, not a length test. */
 	const CC_SLD = array( 'co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'ltd', 'plc', 'ne', 'or', 'go', 'mil', 'nhs', 'sch', 'gob', 'gv', 'nom', 'biz', 'info', 'k12' );
 
-	/** How many trailing labels are the public suffix: "com" 1, "co.uk" / "ca.us" 2, "k12.ca.us" 3. PURE. */
+	/** How many trailing labels are the public suffix: "com" 1, "co.uk" / "oh.us" 2, "k12.oh.us" 3. PURE. */
 	public static function suffix_len( array $labels ): int {
 		$n   = count( $labels );
 		$tld = $labels[ $n - 1 ];
 		$sld = $n >= 2 ? $labels[ $n - 2 ] : '';
 		$len = 1;
 		if ( 2 === strlen( $tld ) && $n >= 2 && ( in_array( $sld, self::CC_SLD, true ) || ( 'us' === $tld && 2 === strlen( $sld ) ) ) ) {
-			$len = 2; // "co.uk", "ca.us" (a US state)
+			$len = 2; // "co.uk", "oh.us" (a US state)
 		}
 		if ( 'us' === $tld && 2 === $len && $n >= 3 && in_array( $labels[ $n - 3 ], array( 'k12', 'lib', 'cc', 'tec', 'gen', 'state', 'ci', 'co', 'town', 'cog', 'mus', 'dst' ), true ) ) {
-			$len = 3; // "k12.ca.us"
+			$len = 3; // "k12.oh.us"
 		}
 		return $len;
 	}
@@ -232,7 +232,7 @@ class ZSTOCK_Suppliers {
 		return in_array( $labels[ count( $labels ) - $sfx - 1 ], self::FREE_FAMILY, true );
 	}
 
-	/** "billing.example-supplier.com" -> "example-supplier.com"; "x.example-supplier.co.uk" -> "example-supplier.co.uk". PURE. */
+	/** "billing.supplier.example" -> "supplier.example"; "x.example.co.uk" -> "example.co.uk". PURE. */
 	public static function registrable( string $match ): string {
 		$domain = substr( $match, (int) strpos( $match, '@' ) + 1 );
 		$labels = explode( '.', $domain );
@@ -274,6 +274,86 @@ class ZSTOCK_Suppliers {
 		update_option( self::OPTION, $clean, false );
 		$after = array_column( $clean, 'match' );
 		return array( $clean, array_values( array_diff( $after, $before ) ), array_values( array_diff( $before, $after ) ) );
+	}
+
+	/** A mark of the list as it is now: a form that was opened on an older one does not write over somebody else's change. */
+	public static function stamp(): string {
+		return substr( md5( (string) wp_json_encode( self::all() ) ), 0, 16 );
+	}
+
+	/**
+	 * Why a typed list cannot be saved, in words; '' when it can. Nothing is dropped in silence: a row without a name or an
+	 * address, and an address that is no supplier's (the business's own, a whole free-mail domain, a public suffix), stop
+	 * the whole save, and the address is named. PURE given $internal.
+	 */
+	public static function trouble( array $rows, ?array $internal = null ): string {
+		$internal = null === $internal ? self::internal_domains() : $internal;
+		$bad      = array();
+		if ( count( $rows ) > self::MAX ) {
+			/* translators: %d: the most suppliers the list holds */
+			return sprintf( __( 'The list holds up to %d suppliers.', 'zorderz' ), self::MAX );
+		}
+		foreach ( $rows as $r ) {
+			$name  = is_array( $r ) && is_scalar( $r['name'] ?? null ) ? trim( sanitize_text_field( (string) $r['name'] ) ) : '';
+			$match = is_array( $r ) && is_scalar( $r['match'] ?? null ) ? trim( sanitize_text_field( (string) $r['match'] ) ) : '';
+			if ( '' === $name || '' === $match ) {
+				return __( 'Each supplier needs a name and an address or @domain.', 'zorderz' );
+			}
+			if ( '' === self::normalize_match( $match, $internal ) ) {
+				$bad[] = $match;
+			}
+		}
+		return $bad
+			/* translators: %s: up to three addresses */
+			? sprintf( __( 'Not a supplier’s address: %s. Use the supplier’s own email address or their own domain (not yours, and not a whole free-mail domain).', 'zorderz' ), implode( ', ', array_slice( $bad, 0, 3 ) ) )
+			: '';
+	}
+
+	/**
+	 * What "Look in my email" found, in one sentence: new orders, and why the other messages made none. $res is the Email
+	 * app's answer: { scanned, created, already, skipped, why: [ reason => how many ] }. PURE.
+	 */
+	public static function scan_words( array $res ): string {
+		$scanned = (int) ( $res['scanned'] ?? 0 );
+		$created = (int) ( $res['created'] ?? 0 );
+		$already = (int) ( $res['already'] ?? 0 );
+		if ( 0 === $scanned ) {
+			return __( 'No mail from listed suppliers in your last 30 days.', 'zorderz' );
+		}
+		$why   = is_array( $res['why'] ?? null ) ? $res['why'] : array();
+		$not   = (int) ( $why['no-order-number'] ?? 0 );
+		$stm   = (int) ( $why['statement'] ?? 0 );
+		$cap   = (int) ( $why['daily-cap'] ?? 0 );
+		$other = max( 0, (int) ( $res['skipped'] ?? 0 ) - $not - $stm - $cap );
+		$notes = array();
+		if ( $already ) {
+			/* translators: %d: orders */
+			$notes[] = sprintf( _n( '%d is already in Stock', '%d are already in Stock', $already, 'zorderz' ), $already );
+		}
+		if ( $not ) {
+			/* translators: %d: emails */
+			$notes[] = sprintf( _n( '%d was not an order (no order number)', '%d were not orders (no order number)', $not, 'zorderz' ), $not );
+		}
+		if ( $stm ) {
+			/* translators: %d: emails */
+			$notes[] = sprintf( _n( '%d was a statement', '%d were statements', $stm, 'zorderz' ), $stm );
+		}
+		if ( $cap ) {
+			/* translators: 1: emails, 2: the most orders a day from one supplier */
+			$notes[] = sprintf( _n( '%1$d is over the limit of %2$d a day from one supplier: look again tomorrow', '%1$d are over the limit of %2$d a day from one supplier: look again tomorrow', $cap, 'zorderz' ), $cap, self::day_cap() );
+		}
+		if ( $other ) {
+			/* translators: %d: emails */
+			$notes[] = sprintf( _n( '%d could not be added', '%d could not be added', $other, 'zorderz' ), $other );
+		}
+		/* translators: 1: "2 new orders", 2: "5 supplier emails" */
+		$said = sprintf( __( '%1$s from %2$s', 'zorderz' ),
+			/* translators: %d: orders */
+			sprintf( _n( '%d new order', '%d new orders', $created, 'zorderz' ), $created ),
+			/* translators: %d: emails */
+			sprintf( _n( '%d supplier email', '%d supplier emails', $scanned, 'zorderz' ), $scanned )
+		);
+		return $said . ( $notes ? ' (' . implode( '; ', $notes ) . ').' : '.' );
 	}
 
 	/** The supplier a sender belongs to: an exact address first, then the longest matching domain. PURE on $list. */
@@ -515,12 +595,12 @@ class ZSTOCK_Suppliers {
 		return null;
 	}
 
-	/** "36\"x100'", "36 x 100", "36in x 100ft" -> "36x100"; '' when there is no size. PURE. */
+	/** "10\"x20'", "10 x 20", "10in x 20ft" -> "10x20"; '' when there is no size. PURE. */
 	public static function size_of( string $s ): string {
 		return preg_match( '/\b([0-9]{1,3})\s*(?:"|in(?:ch(?:es)?)?|\x{2033}|\x{201D})?\s*[x\x{00D7}]\s*([0-9]{1,3})(?![0-9])/iu', $s, $m ) ? $m[1] . 'x' . $m[2] : '';
 	}
 
-	/** rolls -> roll; glass stays glass. PURE. */
+	/** sheets -> sheet; glass stays glass. PURE. */
 	public static function singular( string $w ): string {
 		return ( strlen( $w ) > 3 && 's' === substr( $w, -1 ) && 'ss' !== substr( $w, -2 ) ) ? substr( $w, 0, -1 ) : $w;
 	}
@@ -569,7 +649,7 @@ class ZSTOCK_Suppliers {
 			}
 			$isz = self::size_of( (string) $it['name'] );
 			if ( '' !== $size && '' !== $isz && $size !== $isz ) {
-				continue; // a 36x100 roll is not the 60x50 roll
+				continue; // a 10x20 sheet is not the 20x30 sheet
 			}
 			$fit[] = (string) $it['id'];
 			if ( ! array_diff( $has, $want ) ) {

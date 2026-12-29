@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Pack - the legal rules an agreement follows, as selectable packs of public law. [CORE]
+ * ZAGR_Pack - the legal rules an agreement follows, as selectable packs of public law.
  *
  * A pack is a folder under packs/<id>/ (or the business's own folder, see dirs()):
  *
@@ -16,8 +16,9 @@
  * does not load: an uncited rule is never applied.
  *
  * Which rules apply to one agreement (stack_for()):
- *   - the business picks its pack in the Business Profile, legal.agreement_pack (default us-federal); '' or "none"
- *     means no pack, and no agreement is made;
+ *   - the business picks its pack in the Business Profile, legal.agreement_pack; "none" means no pack, and no agreement
+ *     is made. While nobody has picked one, the business's country decides: us-federal in the United States (and where
+ *     no country is set), none anywhere else (why_none() says so);
  *   - the JOB address's state decides the state layer: a pack whose region is that state and which layers on the
  *     chosen national pack is added on top of it. The office's state never decides it;
  *   - a later layer may replace a notice of an earlier one (replaces_notices), and its stricter rules win: the longest
@@ -38,7 +39,7 @@ class ZAGR_Pack_Error extends RuntimeException {}
 
 class ZAGR_Pack {
 
-	/** The national pack a business in the United States starts on. */
+	/** The national pack a business in the United States starts on (ZDZ_Business_Profile::agreement_pack_for()). */
 	const DEFAULT_PACK = 'us-federal';
 
 	/** The notice slots a pack may fill, and the template placeholder each one fills. */
@@ -226,6 +227,45 @@ class ZAGR_Pack {
 		}
 		$v = strtolower( trim( $v ) );
 		return ( '' === $v || 'none' === $v ) ? '' : $v;
+	}
+
+	/** The business's country as its address names it, else its two-letter code. */
+	private static function country_words(): string {
+		if ( ! class_exists( 'ZDZ_Business_Profile' ) ) {
+			return '';
+		}
+		$c = trim( (string) ZDZ_Business_Profile::get( 'contact.address.country', '' ) );
+		return '' !== $c ? $c : (string) ZDZ_Business_Profile::country();
+	}
+
+	/**
+	 * Why there is no legal pack although nobody chose none: the business is in a country no pack here is the law of. In
+	 * words for the settings screen and the readiness list; '' in every other case.
+	 */
+	public static function why_none(): string {
+		if ( '' !== self::selected() || ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'agreement_pack_chosen' ) || ZDZ_Business_Profile::agreement_pack_chosen() ) {
+			return '';
+		}
+		/* translators: %s: a country */
+		return sprintf( __( 'Your business is in %s, and the legal packs here are the law of the United States, so none is used and no agreement is made. Add a pack for your country, or choose one in the Business Profile (Legal pack).', 'zorderz' ), self::country_words() );
+	}
+
+	/** The chosen pack is the law of another country than the business's: said on the settings screen; '' when it is not. */
+	public static function other_country(): string {
+		$sel = self::selected();
+		if ( '' === $sel || ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'law_country' ) || '' === trim( (string) ZDZ_Business_Profile::get( 'contact.address.country', '' ) ) ) {
+			return '';
+		}
+		try {
+			$law = strtoupper( (string) ( self::load( $sel )['meta']['country'] ?? '' ) );
+		} catch ( ZAGR_Pack_Error $e ) {
+			return '';
+		}
+		if ( '' === $law || ZDZ_Business_Profile::law_country( ZDZ_Business_Profile::country() ) === $law ) {
+			return '';
+		}
+		/* translators: 1: the business's country, 2: a two-letter country code */
+		return sprintf( __( 'Your business is in %1$s, and this pack is the law of another country (%2$s). Keep it only if your lawyer says so.', 'zorderz' ), self::country_words(), $law );
 	}
 
 	/** The pack a pack is built on, and that one's, down to a national pack: root first. */
@@ -432,14 +472,33 @@ class ZAGR_Pack {
 
 	/** The refund time the buyer is promised: the shortest any pack sets. { days, unit, citation } or null. */
 	public static function refund( array $stack ): ?array {
+		$p = self::refund_pack( $stack );
+		return $p ? $p['rules']['refund'] : null;
+	}
+
+	/** The pack that sets it. */
+	private static function refund_pack( array $stack ): ?array {
 		$best = null;
+		$from = null;
 		foreach ( (array) self::packs( $stack ) as $p ) {
 			$r = $p['rules']['refund'] ?? null;
 			if ( is_array( $r ) && ( null === $best || (int) $r['days'] < (int) $best['days'] || ( (int) $r['days'] === (int) $best['days'] && 'days' === ( $r['unit'] ?? '' ) ) ) ) {
 				$best = $r;
+				$from = $p;
 			}
 		}
-		return $best;
+		return $from;
+	}
+
+	/** The last day of the refund time for a cancellation on $ymd, business days by the calendar of the pack that sets it. '' when none does. */
+	public static function refund_by( array $stack, string $ymd ): string {
+		$p = self::refund_pack( $stack );
+		if ( ! $p || ! ZAGR_Business_Days::valid( $ymd ) ) {
+			return '';
+		}
+		$n = (int) $p['rules']['refund']['days'];
+		return false !== strpos( (string) ( $p['rules']['refund']['unit'] ?? 'days' ), 'business' )
+			? ZAGR_Business_Days::add( (array) ( $p['rules']['business_days'] ?? array() ), $ymd, $n ) : ZAGR_Calendar::add_days( $ymd, $n );
 	}
 
 	/** Slot => the notice's raw HTML for the stack: a later layer's notice in a slot it replaces stands alone. */
@@ -470,17 +529,6 @@ class ZAGR_Pack {
 			}
 		}
 		return $out;
-	}
-
-	/** The language rule to quote when a sale was not negotiated in the agreement's language. */
-	public static function language_rule( array $stack ): ?array {
-		$last = null;
-		foreach ( (array) self::packs( $stack ) as $p ) {
-			if ( is_array( $p['rules']['language'] ?? null ) ) {
-				$last = $p['rules']['language'];
-			}
-		}
-		return $last;
 	}
 
 	/** Does any pack of the stack need the job's state? */

@@ -13,12 +13,10 @@
  * the source's next pull picks them up again. A row is never marked processed on
  * a defer, and no row is double-processed.
  *
- * This is Core from the start (unlike the jobs-app-local Zdz_Flow): a sweep holds
- * no per-app state. The Jobs Projects reconcile and lead-ref backfill and the
- * schedule inference consume this rather than re-implementing a loop — there is exactly one sweep
- * helper and this is it. [CORE] entirely; no Identity value.
+ * A sweep holds no state of any one app. The Jobs app's Projects reconcile and
+ * lead backfill and the schedule inference run on it, rather than each on a loop
+ * of its own.
  *
- * @since   1.7.0
  * @package Zorderz
  */
 
@@ -41,7 +39,7 @@ class Zdz_Sweep {
 	 * @param array    $opts {
 	 *     @type float  $budget_seconds  wall-clock budget (default: guard filter, 20).
 	 *     @type string $service         breaker/observe key (a caller-supplied
-	 *                                    provider name; never hardcoded here).
+	 *                                    provider name).
 	 *     @type int    $batch_limit     rows to pull per tick (default 25).
 	 *     @type string $cursor_key      option name to persist a cursor into
 	 *                                   (optional; off by default — most consumers

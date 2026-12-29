@@ -13,6 +13,11 @@ use PHPUnit\Framework\TestCase;
 
 final class PermissionModelTest extends WP_UnitTestCase {
 
+	public function set_up() {
+		parent::set_up();
+		ZDZ_Data_Permissions::flush_cache(); // its answers last a request, and each test is one
+	}
+
 	/** A built-in low-privilege role (subscriber) is not a Zorderz role -> all deny. */
 	public function test_subscriber_resolves_to_all_deny(): void {
 		$uid = self::factory()->user->create( array( 'role' => 'subscriber' ) );

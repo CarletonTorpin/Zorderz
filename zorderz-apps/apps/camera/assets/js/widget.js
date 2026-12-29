@@ -9,9 +9,9 @@
  *     a quiet chip says where the switch is.
  *   - Orientation: photos AND video are saved upright however the phone is held. The device's rotation (screen
  *     orientation, fused with gravity for the inverted case iOS does not report) rotates the capture canvas; the
- *     preview matches; the controls follow the physical bottom edge and stay clear of the camera island. A
- *     read-out of the orientation state is one gesture away (?zcamori=1, localStorage zcam_ori_debug=1, or a
- *     triple-tap on the counter).
+ *     controls follow the physical bottom edge and stay clear of the camera island. A read-out of the
+ *     orientation state, for a phone that gets it wrong, is one gesture away (?zcamori=1, localStorage
+ *     zcam_ori_debug=1, or a triple-tap on the counter).
  *   - Zoom: pinch, a pill of real lens stops and a fine slider; tap to focus/expose, drag for exposure, press and
  *     hold for an AE/AF lock (native constraints where the browser has them, matched software gain otherwise).
  *   - Each shot: a 70 ms white flash and a haptic, then the captured photo full-screen for a beat.
@@ -33,27 +33,21 @@
   function el(id) { return document.getElementById(id); }
   function cfg() { return window.zcamWidget || {}; }
 
-  // the theme's always-fresh wp_rest nonce — window.zdzData is localized
-  // onto zdz-app-js on every real page load (the same freshness property the
-  // working Media app's nonce has). Sent as the standard X-WP-Nonce header.
-  // Prefers the value captured at shutter (rec.rest_nonce, which travels with
-  // the durable record for SW retries); falls back to reading zdzData LIVE at
-  // send time, so even a record queued before zdzData existed — or one that
-  // outlived its original session — gets the current session's nonce.
+  // The theme's wp_rest nonce, sent as the standard X-WP-Nonce header.
+  // window.zdzData is printed with zdz-app-js on every real page load. The value
+  // from the shutter (rec.rest_nonce, which travels with the queued record for
+  // the service worker) comes first, else the page's own at send time.
   function restNonce(rec) {
     return (rec && rec.rest_nonce) || (window.zdzData && window.zdzData.nonce) || '';
   }
 
   /* ── Live bytes ─────────────────────────
-   * iOS Safari can return an EMPTY ArrayBuffer when a large, freshly-written
-   * IndexedDB record is read straight back — the server kept receiving
-   * "bytes=0" for new captures while day-old records uploaded at full size.
-   * So we keep the EXACT buffer we just wrote (the one readToBuffer produced)
-   * in memory for this session, keyed by capture_uid. Uploads prefer a
-   * VERIFIED IndexedDB read-back (non-empty + matches the recorded size) and
-   * fall back to these bytes. Forgotten on success; capped to bound memory.
-   * After a reload the map is empty — by then the IndexedDB copy reads back
-   * fine (proven: yesterday's records uploaded perfectly today). */
+   * iOS Safari can return an EMPTY ArrayBuffer when a large, freshly written
+   * IndexedDB record is read straight back. So the buffer just written (the one
+   * readToBuffer produced) is kept in memory for this session, by capture_uid.
+   * An upload prefers a checked IndexedDB read-back (not empty, and of the
+   * recorded size) and falls back to these bytes. Forgotten once saved, and
+   * capped. After a reload the map is empty; by then the stored copy reads back. */
   var liveBytes = {};
   var liveOrder = [];
   var LIVE_BYTES_MAX = 12;
@@ -95,7 +89,7 @@
       ', expected=' + expected + ') — skipping; will retry');
     return null;
   }
-  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
   /* ── Per-photo note ─────────────────────────────────────────────────── */
 
@@ -110,24 +104,18 @@
     if (c) c.hidden = true;
   }
 
-  /* ── Sticky pre-label (orchestrator: "label all my photos as 'before'") ──
-     When the Camera is launched with options.prelabel (e.g. from the dashboard
-     "ask" field), the note is pre-filled AND re-applied to every shot until the
-     user clears it OR the app closes OR a 1-hour safety window elapses — so a
-     stale "before" can never silently tag a later, unrelated session. */
+  /* ── Sticky label ("label all my photos as 'before'") ──────────────────
+     When the Camera is launched with options.prelabel (e.g. from the ask bar),
+     the note is filled in and used for every shot until the person clears it,
+     the app closes, or an hour has passed, so a stale "before" never lands on
+     later photos of something else. */
   var STICKY_TTL_MS = 60 * 60 * 1000; // 1 hour
   var stickyLabel = { value: '', setAt: 0 };
 
-  /* - JOB CONTEXT (plumbing only).
-   * When the Camera is launched FROM a job, the launcher passes options.job_id.
-   * That is a deliberate human assertion about which job these photos belong
-   * to -- no geometry, no confidence tier, no guessing -- so downstream it
-   * outranks any inferred geo match. Stored the same way the sticky label is,
-   * with the same TTL: an in-memory value that does not survive a reload, so
-   * the launcher must re-send it each time. It is deliberately NOT persisted;
-   * a stale job id silently tagging tomorrow's photos would be far worse than
-   * having no id at all.
-   * The button that SENDS this lives in the Jobs app and is not built yet. */
+  /* THE JOB. When the Camera is launched from a Job, the launcher passes options.job_id: the person's own statement
+   * of which Job these photos belong to, so it outranks any match by place. In memory only, with the sticky label's
+   * time limit: a reload forgets it and each launch sends it again, because a stale Job id on tomorrow's photos would
+   * be worse than none. */
   var jobCtx = { id: 0, setAt: 0 };
   function jobContext() {
     if (!jobCtx.id) return 0;
@@ -138,6 +126,29 @@
     id = parseInt(id, 10) || 0;
     if (id <= 0) return;
     jobCtx.id = id; jobCtx.setAt = Date.now();
+  }
+
+  /* WHAT A PHOTO IS FOR. Another app may open the camera with options.for = { app, kind, ref } ("this photo shows the
+   * trailer where it stands", "each photo is a yard sign"). Like the job, it is the person's own statement, made by the
+   * tap that opened the camera. It rides each photo's queued record, so a reload or no signal keeps it; it goes up with
+   * the photo as for_app / for_kind / for_ref, and the server hands it to the app that asked (zcam_photo_for). It lasts
+   * one camera session: every launch sets it or clears it, closing the live camera clears it, and it never outlives
+   * FOR_TTL_MS (the phone's own camera has no close to clear it). A ref is text: a row number or a Project's id. The
+   * three words are checked here and again on the server. */
+  var FOR_TTL_MS = 10 * 60 * 1000;
+  var forCtx = { v: null, setAt: 0 };
+  function forContext() {
+    if (!forCtx.v) return null;
+    // the TTL is for the phone's own camera; a live session keeps its context until it closes, however long it runs
+    if ((Date.now() - forCtx.setAt) >= FOR_TTL_MS && !(typeof live === 'object' && live && live.open)) { forCtx.v = null; return null; }
+    return forCtx.v;
+  }
+  function setForContext(o) {
+    forCtx.v = null; forCtx.setAt = 0;
+    if (!o || typeof o !== 'object') return;
+    var app = String(o.app || ''), kind = String(o.kind || ''), ref = String(o.ref || '');
+    if (!/^[a-z0-9-]{1,30}$/.test(app) || !/^[a-z_]{1,30}$/.test(kind) || !/^[A-Za-z0-9:_-]{1,40}$/.test(ref)) return;
+    forCtx.v = { app: app, kind: kind, ref: ref }; forCtx.setAt = Date.now();
   }
 
   function isStickyActive() {
@@ -182,11 +193,18 @@
     if (btn) btn.addEventListener('click', function () { clearStickyLabel('user'); });
   }
 
+  // The time stored with a photo is the site's own, without a zone, so "now" is the site's clock too (zdzData.siteOffsetMin,
+  // minutes from UTC): a person in another zone reads the same "5m ago". Without it, this device's clock.
+  function siteNow() {
+    var n = new Date(), off = window.zdzData && window.zdzData.siteOffsetMin;
+    return isFinite(parseInt(off, 10)) ? new Date(n.getTime() + (parseInt(off, 10) + n.getTimezoneOffset()) * 60000) : n;
+  }
+
   function timeAgo(ds) {
     if (!ds) return '';
     var d = new Date(String(ds).replace(' ', 'T'));
     if (isNaN(d.getTime())) return '';
-    var s = Math.floor((new Date() - d) / 1000);
+    var s = Math.floor((siteNow() - d) / 1000);
     if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 86400) return Math.floor(s / 3600) + 'h ago';
     if (s < 604800) return Math.floor(s / 86400) + 'd ago';
@@ -196,9 +214,7 @@
   function ajaxPost(action, data) {
     var fd = new FormData(); fd.append('action', action); fd.append('nonce', cfg().nonce);
     for (var k in data) if (data.hasOwnProperty(k)) fd.append(k, data[k]);
-    // authenticate with the fresh wp_rest nonce (X-WP-Nonce). The
-    // legacy `nonce` field above is kept; the server dual-accepts.
-    var headers = {};
+    var headers = {};   // the wp_rest nonce too: the server takes either
     var rn = restNonce(null);
     if (rn) headers['X-WP-Nonce'] = rn;
     return fetch(cfg().ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin', headers: headers }).then(function (r) { return r.json(); });
@@ -249,13 +265,9 @@
   // Capture time is ALWAYS resolved to local wall-clock:
   //   • from EXIF when the file carries a date (time_source = 'exif'); else
   //   • from the DEVICE CLOCK at capture (time_source = 'device_clock').
-  // The device-clock fallback matters because iOS strips EXIF (and GPS) from
-  // photos taken *through* the browser, so a fresh field capture often has NO
-  // EXIF date at all. Without this fallback the client sent nothing, the server
-  // could not read a HEIC date either, and captured_at was stored NULL (or, on
-  // a JPEG whose EXIF happened to be UTC, a +7h value). Sending the device's
-  // LOCAL clock guarantees a correct, present, convention-conforming time and
-  // can never be a UTC artifact.
+  // iOS strips EXIF (and GPS) from photos taken *through* the browser, so a new
+  // photo often has no EXIF date at all, and the server cannot read a HEIC's
+  // date. The device's LOCAL clock gives such a photo a time, in the same form.
   function readProvenance(file) {
     var out = { captured_at: null, gps_lat: null, gps_lng: null, time_source: null };
     var exifr = window.exifr;
@@ -283,34 +295,20 @@
     }).catch(function () { return finish(); }); // HEIC parse can fail on odd files — fine.
   }
 
-  /* == v1.8.0: GEOLOCATION, REBUILT ==========================================
-   * When a photo has NO GPS EXIF -- which on iOS is EVERY photo taken through
-   * the browser, because the browser strips it -- we take the device's own
-   * position as a clearly-labelled fallback. It never overwrites real EXIF GPS.
+  /* == GEOLOCATION =====================================================
+   * When a photo has no GPS EXIF (on iOS that is every photo taken through the
+   * browser, which strips it) we take the device's own position, labelled as
+   * such. It never overwrites real EXIF GPS.
    *
-   * What was wrong before v1.8.0, in order of how much it cost:
-   *
-   *  1. The fix was requested AFTER the shutter, with a 4s timeout, and it sat
-   *     in the promise chain IN FRONT of ZCamQueue.add(). So every shot stalled
-   *     up to 4 seconds before the bytes reached IndexedDB, and during that
-   *     window the photo existed only in a JS closure -- background the app and
-   *     it was GONE. That contradicted this module's own contract ("persisted
-   *     the instant the shutter fires, BEFORE any network call") and, in a
-   *     burst, serialised: ten shots was ~40s of exposure.
-   *  2. A cold high-accuracy GPS fix on a phone that just woke up routinely
-   *     takes longer than 4 seconds, so the request began at the worst possible
-   *     moment and then gave up early.
-   *  3. The error callback was `function () { resolve(null); }` -- it threw away
-   *     the PERMISSION_DENIED code, so nobody could tell "denied" from "timed
-   *     out", and a user who denied once was invisible forever.
-   *  4. pos.coords.accuracy was in scope and simply never read.
-   *
-   * Now: we PREWARM at capture time (while the user is still framing the shot),
-   * cache the fix briefly, queue the photo IMMEDIATELY, and patch the
-   * coordinates onto the durable record when they arrive.
+   * A first high-accuracy fix can take many seconds, and until a photo is in the
+   * queue it exists only in memory. So the fix is asked for while the person is
+   * still framing the shot and kept for a short while; the photo is queued AT
+   * ONCE, never waiting for a fix; and the coordinates are added to the queued
+   * record when they arrive. The reason for a missing fix is kept too (denied is
+   * not the same as timed out).
    * ========================================================================= */
 
-  var GEO_TIMEOUT_MS  = 10000;  // no longer on the critical path, so it can wait
+  var GEO_TIMEOUT_MS  = 10000;  // nothing waits for it
   var GEO_FRESH_MS    = 120000; // how long a prewarmed fix stays usable
   var geoFix = null;            // { lat, lng, acc, at }
   var geoPending = null;        // in-flight prewarm promise
@@ -356,9 +354,8 @@
     });
   }
 
-  // Fired when the capture tile is tapped -- AFTER the camera stream is
-  // acquired, never alongside it: two OS permission dialogs raised in the same
-  // tick on iOS means one of them gets dropped.
+  // Asked AFTER the camera stream is there, never alongside it: of two
+  // permission dialogs raised at the same moment, iOS drops one.
   function prewarmGeo() {
     if (!st.geoFallback) return;
     if (geoConsent() === 'denied' && !geoRepromptDue()) return;
@@ -379,11 +376,9 @@
       return Promise.resolve({ fix: geoFix, reason: '' });
     }
     if (geoPending) return geoPending;
-    // Respect a recorded denial here too, not only in prewarmGeo(). Without
-    // this the capture path re-requests on EVERY shot: the browser shows no
-    // dialog after a hard deny, so it is invisible rather than annoying, but it
-    // burns a call and re-runs the consent write each time for no gain. The
-    // reprompt window is the only way back in, and that is deliberate.
+    // Respect a recorded denial here too, not only in prewarmGeo(): the browser
+    // shows no dialog after a hard deny, so asking on every shot gains nothing.
+    // The reprompt window is the only way back in.
     if (geoConsent() === 'denied' && !geoRepromptDue()) {
       return Promise.resolve({ fix: null, reason: 'denied' });
     }
@@ -394,10 +389,10 @@
   }
 
   /* -- Consent memory -------------------------------------------------------
-   * The browser persists its own permission grant. What we lacked was OUR
-   * record of what happened, which is what stops the app nagging and lets it
-   * explain itself. Server-side user meta is authoritative (it follows the
-   * person across devices); localStorage is the fast local mirror.
+   * The browser keeps its own permission. This is the app's record of what the
+   * person answered, so it does not go on asking and can explain itself. The
+   * user meta on the server follows the person across devices; localStorage is
+   * the fast copy.
    * ------------------------------------------------------------------------ */
   var GEO_CONSENT_KEY   = 'zcam_geo_consent';
   var GEO_CONSENT_AT    = 'zcam_geo_consent_at';
@@ -462,16 +457,9 @@
   }
 
   /* ── Camera consent memory ─────────────────────────────────────
-   * The exact sibling of the geo-consent block above, for the CAMERA prompt.
-   * Same reasoning: iOS/WebKit remembers its own grant (especially for the
-   * installed Home-Screen app the crew runs), but WE kept no record — so the
-   * app could not tell "granted" from "not yet asked", could not stop poking a
-   * hard deny, and could not explain itself when it fell back to the system
-   * camera. This adds that record (server user-meta, authoritative + follows
-   * the person across devices; localStorage the fast local mirror), and the
-   * Permissions API reconciles it with the browser's actual state where the
-   * engine supports it. It GRANTS nothing and never blocks a capture: on any
-   * uncertainty the code proceeds exactly as before.
+   * The same record for the CAMERA question, checked against the browser's own
+   * state (the Permissions API) where the engine says it. It grants nothing and
+   * never blocks a photo: when in doubt, the camera is asked for as usual.
    * ------------------------------------------------------------------------ */
   var CAM_CONSENT_KEY   = 'zcam_cam_consent';
   var CAM_CONSENT_AT    = 'zcam_cam_consent_at';
@@ -526,11 +514,9 @@
     // 'prompt' → leave our record as-is; the next acquire will settle it.
   }
 
-  /* The "Camera off" affordance — the sibling of the "Location off" chip, and it
-   * reuses that chip's styling verbatim (same classes) so there is no new CSS.
-   * Only appears on a recorded deny; says WHY the system camera showed up
-   * instead of the in-app viewfinder, and where the switch is. Quiet and
-   * dismissible; it never nags. */
+  /* The "Camera off" line, in the look of the "Location off" one. Only after a
+   * recorded deny; it says why the phone's own camera opens instead of the
+   * viewfinder here, and where the switch is. Quiet and dismissible. */
   function syncCamChip() {
     var box = el('zcam-w-cam-chip');
     if (!box) return;
@@ -557,7 +543,6 @@
     });
   }
 
-  // Per-browser camera path, same shape as geoHelpText().
   /* The installed app's name, as the phone's Settings list shows it (the business's name). */
   function escAppName() {
     var n = String(cfg().appName || 'this app');
@@ -579,8 +564,8 @@
     return 'Open this site’s settings in your browser and allow <strong>Camera</strong>, then reload.';
   }
 
-  // Per-browser, because the path really is different and "check your settings"
-  // helps nobody standing on a roof.
+  // The way to the switch, per browser: "check your settings" helps nobody who
+  // is out on a job.
   function geoHelpText() {
     var ua = navigator.userAgent || '';
     var iOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -596,21 +581,11 @@
     return 'Open this site\u2019s settings in your browser and allow <strong>Location</strong>, then reload.';
   }
 
-  // Back-compat shim: the old name, same contract as before (lat/lng or null),
-  // so nothing that still calls it changes behaviour.
-  function getGeoFallback(timeoutMs) {
-    return resolveGeo().then(function (r) {
-      return r.fix ? { lat: r.fix.lat, lng: r.fix.lng, acc: r.fix.acc } : null;
-    });
-  }
-
-  /* ── Keep the camera widget anchored (CLS / "jumps away on close" fix) ──
-   * The native camera is a full-screen OS round-trip: the page is torn down
-   * and restored, and the browser can land the user at a stale scroll offset
-   * — which felt like being "taken to a different app" after each shot. We
-   * re-anchor the camera widget into view when we return from a capture. Uses
-   * the theme's own widget container as the scroll target so it works
-   * regardless of which sub-view the icon was tapped from. */
+  /* ── Keep the camera widget in view ────────────────────────────
+   * The phone's own camera takes over the whole screen; the browser can come
+   * back from it at another scroll position. So the widget is brought back into
+   * view after a photo, by the theme's own widget container, whichever view the
+   * icon was tapped from. */
   function keepWidgetInView() {
     var w = document.querySelector('.zcam-w');
     if (!w) return;
@@ -624,18 +599,16 @@
 
   /* ── Live camera: the camera view STAYS on screen ──────────────
    * Take Photo opens an in-page viewfinder. Every shutter tap queues a photo
-   * into the durable pipeline while the viewfinder keeps running — shutter,
-   * shutter, shutter, Done. No per-shot round-trip, no confirmation step.
+   * into the durable pipeline while the viewfinder keeps running: shutter,
+   * shutter, shutter, Done.
    * The native system camera is the automatic fallback when getUserMedia is
    * unavailable or the user denied camera permission. */
 
   var live = { open: false, stream: null, facing: 'environment', shots: 0, saved: 0, uids: {}, busy: false };
 
   /* ── Video mode ────────────────────────────────────────────────
-   * A second capture mode on the SAME viewfinder: [Photo | Video]. Video is
-   * inherently a screen-on, app-in-front activity (you are aiming the camera),
-   * so unlike the voice recorder it fits the PWA — the iOS "muted on background"
-   * ceiling doesn't bind. We record 1080p30, HEVC where the device supports it
+   * A second capture mode on the SAME viewfinder: [Photo | Video]. We record
+   * 1080p30, HEVC where the device supports it
    * (isTypeSupported) else H.264/AAC in an MP4 (universally playable on iOS),
    * push-to-record / push-to-stop, ≤2 min per clip with a 30-second warning,
    * and stream chunks to the durable video queue AS THEY RECORD (nothing is
@@ -668,7 +641,7 @@
   function pickVideoMime() {
     // Prefer HEVC (≈half the size at equal quality; iOS 18.4+ capable devices),
     // then H.264 baseline + AAC (records AND plays on every current iPhone),
-    // then WebM for Chrome/Firefox reviewers. Never assume — probe each.
+    // then WebM for Chrome and Firefox. Never assume: probe each.
     var cands = [
       'video/mp4;codecs=hvc1',
       'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -696,80 +669,33 @@
   function saveMode() { try { localStorage.setItem('zcam_mode', vid.mode); } catch (e) {} }
 
   /* ══════════════════════════════════════════════════════════════════════════
-   * ORIENTATION — always-correct photo & video orientation.
+   * ORIENTATION: photos and video are saved upright, however the phone is held.
    *
-   * THE BUG THIS FIXES: iOS hands getUserMedia frames oriented to the PHYSICAL
-   * DEVICE, and ctx.drawImage(video) baked THAT straight into the JPEG with no
-   * correction. Held upright the frame is upright — so portrait always worked —
-   * but every rotation (90°/180°/270°) saved rotated. And because the PWA
-   * manifest is orientation:"any", iOS reflows the app to landscape (90°/270°)
-   * yet never to inverted portrait (180°): that reflow put the portrait-tuned
-   * control offsets in the middle of the short landscape viewport (the "UI
-   * didn't update"), and left 180° undetectable by screen.orientation (which
-   * stays 0 there — only the motion sensor can see upside-down on iPhone).
+   * iOS hands getUserMedia frames turned to the INTERFACE. It turns the page to
+   * landscape (90°/270°), so those frames arrive upright; it never turns it to
+   * inverted portrait (180°), and with Portrait Orientation Lock on it does not
+   * turn it at all. Then screen.orientation stays at 0 and only the motion sensor
+   * knows how the phone is held.
    *
-   * THE FIX: know the device's real physical rotation
-   * (screen.orientation for 90°/270°, the motion sensor for 180°) and rotate ONLY
-   * the SAVED capture canvas so its pixels are upright. The live PREVIEW is left
-   * alone — the phone's screen rotates with the sensor, so the raw frame already
-   * reads upright to whoever holds it (a "window"): iOS reflows 90°/270°, and for
-   * 180° the screen-flip cancels the sensor-flip (the earlier build wrongly
-   * rotated the 180° preview and it looked upside-down). The controls DO NOT move
-   * (shutter stays bottom/side-centered, under the thumb); only their glyphs
-   * rotate in place (.zcam-live-ori180) so text stays readable when inverted.
+   * So the phone's physical angle is worked out from both (recomputeOri), and the
+   * SAVED picture is turned by the part the interface has not turned itself
+   * (captureCorrectionCW). The live PREVIEW is left alone: the screen turns with
+   * the sensor, so the raw frame reads upright to whoever holds the phone. What
+   * the controls do is in the stylesheet (.zcam-live-ori180, -land90, -land270).
    *
-   * CALIBRATION (the on-screen read-out shows every raw signal; a field test
-   * across the four orientations confirms it):
-   *   • The capture correction is the RESIDUAL (physicalAngle − screenAngle),
-   *     computed in captureCorrectionCW from the live frame dimensions: 0 for
-   *     0/90/270 (iOS pre-orients those to the interface — its frame dims swap
-   *     with screen.orientation), and 180 for inverted portrait. If an upside-down
-   *     photo still saves inverted while the read-out shows angle=180 / capCW=180,
-   *     iOS is gravity-orienting that frame too — then special-case 180 → 0.
-   *   • MOTION_UD_SIGN — flip if the read-out marks upright as upside-down (or
-   *     vice-versa); the gy sign is reversed on that device. (Field-confirmed:
-   *     upright gy≈−9.8, inverted gy≈+9.8, so the default sign is correct.)
-   *   • v1.13.5 ROTATION LOCK: with iOS Portrait Orientation Lock ON,
-   *     screen.orientation stays 0 even in physical landscape, so a landscape shot
-   *     would save sideways. gravLand (motionHandler, gx axis) supplies the true
-   *     90°/270° in that case and recomputeOri feeds it through the same residual.
-   *     MOTION_LR_SIGN — flip if a locked-landscape save comes out rotated the
-   *     wrong way (90↔270 swapped); the gx sign is reversed on that device. The
-   *     read-out now prints gravLand so one locked-landscape shot confirms it.
-   * Turn on the on-screen debug read-out to see every raw signal live: append
-   * ?zcamori=1 to the URL, set localStorage zcam_ori_debug=1, or triple-tap
-   * the photo counter at the top of the viewfinder.
+   * A read-out shows every raw signal: ?zcamori=1 in the address, localStorage
+   * zcam_ori_debug=1, or a triple-tap on the photo counter.
    * ════════════════════════════════════════════════════════════════════════ */
 
-  // FALLBACK correction table: consulted ONLY if a device delivers a raw
-  // sensor frame whose aspect does NOT follow the interface (see
-  // captureCorrectionCW). It undoes the full physical rotation. On current iOS the
-  // frame follows the interface, so the residual path is used and this table is not
-  // consulted. Field-swap 90↔270 here only if that raw-sensor path is ever hit and
-  // a landscape photo comes out 180° off.
+  // For a device that delivers a raw sensor frame whose shape does NOT follow the
+  // interface (see captureCorrectionCW): undoes the full physical rotation.
   var CAP_CORRECTION = { 0: 0, 90: 270, 180: 180, 270: 90 };
 
-  // orientation is field-confirmed correct in all 8 states (locked +
-  // unlocked × portrait / both landscapes / inverted), so the on-screen read-out
-  // ships OFF by default. Turn it back on any time WITHOUT a redeploy: append
-  // ?zcamori=1 to the URL, set localStorage zcam_ori_debug=1, or triple-tap the
-  // photo counter at the top of the viewfinder. (It was ON by default through the
-  // 1.13.5 field-calibration cycle.)
-  var ORI_DEBUG_DEFAULT = false;   // read-out OFF again (default); the 1.13.12 diagnostic did its job. Still one gesture away: ?zcamori=1 / localStorage / triple-tap the counter
-
-  // Flip if the 180° (upside-down) case reads inverted on a device (compare gy in
-  // the read-out: upright portrait is one sign, inverted is the other).
+  // The sign of the sensor's axes; -1 for a device that reports one the other way
+  // round. Up/down: upright portrait reads gy ≈ -9.8, inverted ≈ +9.8. Left/right:
+  // gx > 0 is a phone turned clockwise (notch on the right, 90), gx < 0 the other
+  // way (270).
   var MOTION_UD_SIGN = 1;
-
-  // left/right calibration for the ROTATION-LOCK landscape case. When
-  // iOS Portrait Orientation Lock is ON, screen.orientation stays 0 even in
-  // physical landscape, so gravity's X axis is the only signal for which way the
-  // phone is turned. Field-derived mapping: gx>0 (right edge down, turned 90° CW,
-  // notch on the right) → angle 90; gx<0 (turned 90° CCW, notch on the left) →
-  // angle 270. If a locked-landscape photo/video saves rotated the WRONG way
-  // (i.e. 90↔270 swapped — check the read-out: gravLand vs how the save came out),
-  // flip this to -1. Only affects the rotation-locked path; the unlocked
-  // (screen.orientation) path is untouched.
   var MOTION_LR_SIGN = 1;
 
   var oriSt = {
@@ -788,8 +714,7 @@
     try { if (/[?&]zcamori=0/.test(location.search)) return false; } catch (e0) {}
     try { if (/[?&]zcamori=1/.test(location.search)) return true; } catch (e) {}
     try { var ls = localStorage.getItem('zcam_ori_debug'); if (ls === '1') return true; if (ls === '0') return false; } catch (e2) {}
-    if (typeof window.zcamOriDebug === 'boolean') return window.zcamOriDebug;
-    return ORI_DEBUG_DEFAULT;   // default-on during field calibration
+    return false;
   }
 
   function screenAngle() {
@@ -798,8 +723,8 @@
         return ((screen.orientation.angle % 360) + 360) % 360;   // 0/90/180/270
       }
     } catch (e) {}
-    // Legacy fallback: window.orientation is sign-inverted vs screen.orientation
-    // (its 90 == screen 270). Normalize into the screen.orientation frame.
+    // Browsers without screen.orientation have window.orientation, whose sign is
+    // the other way round (its 90 is screen 270).
     if (typeof window.orientation === 'number') {
       var w = window.orientation;
       if (w === 90) return 270;
@@ -809,15 +734,11 @@
     return 0;
   }
 
-  // Recompute the physical angle. screen.orientation is authoritative WHENEVER it
-  // reflects the device (rotation unlocked): it gives 90°/270° deterministically
-  // with no permission. The motion sensor fills the gaps that live INSIDE
-  // screen-angle 0 — the two orientations iOS won't reflow to on an iPhone:
-  //   • inverted portrait (180°): upsideDown latch (gy), and
-  //   • v1.13.5: rotation-LOCKED landscape (90°/270°): gravLand latch (gx),
-  //     which only applies while screen.orientation is pinned at 0.
-  // Precedence: screen-angle wins when it's non-zero (unlocked, authoritative);
-  // at screen-angle 0, gravity decides inverted vs locked-landscape vs upright.
+  // Recompute the physical angle. screen.orientation wins whenever it is not 0
+  // (rotation unlocked): it needs no permission. At 0 the motion sensor tells the
+  // two holds iOS does not turn the page for:
+  //   • inverted portrait (180°): the upsideDown latch (gy);
+  //   • landscape with rotation locked (90°/270°): the gravLand latch (gx).
   function recomputeOri() {
     var prev = oriSt.angle;
     var s = screenAngle();
@@ -828,7 +749,7 @@
     else                        a = 0;               // upright portrait
     a = ((Math.round(a / 90) * 90) % 360 + 360) % 360;
     oriSt.angle = a;
-    if (a !== prev) scheduleOriLayout();   // v1.13.14: capture uses the angle now; the layout waits
+    if (a !== prev) scheduleOriLayout();   // Capture uses the angle now; the layout waits
     updateOriDebug();
   }
 
@@ -842,16 +763,12 @@
     oriLayoutTimer = setTimeout(function () { oriLayoutTimer = null; onOriChanged(); }, ORI_SETTLE_MS);
   }
 
-  // Gravity → which in-plane orientation is the phone actually in? Uses only the
-  // in-plane (x,y) component, so it's robust to the phone being tilted forward/back
-  // (aiming up or down at a wall/roof). Two independent latches, one per axis:
-  //   • Y axis (portrait-ish, |y| dominant): inverted-portrait (upsideDown).
-  //   • X axis (landscape-ish, |x| dominant): rotation-locked landscape (gravLand).
-  // Whichever axis clearly dominates decides, and clears the OTHER latch so a stale
-  // value can't linger. Near-diagonal or near-flat holds both (hysteresis) — you
-  // can't read in-plane rotation lying flat. When rotation is UNLOCKED,
-  // screen.orientation reports 90°/270° for real landscape and recomputeOri ignores
-  // gravLand; gravLand only takes effect when Rotation Lock pins screen at 0.
+  // Gravity: how is the phone turned in its own plane? Only the (x,y) part counts,
+  // so aiming up or down does not matter. The direction is one continuous angle,
+  // read into one quadrant on every reading: 180 sets upsideDown, 90/270 set
+  // gravLand, and setting one clears the other. A hysteresis band holds the current
+  // quadrant while the phone wobbles near a diagonal; a phone lying nearly flat has
+  // no reading and holds the last one.
   function motionHandler(ev) {
     var g = ev && ev.accelerationIncludingGravity;
     if (!g || g.x == null || g.y == null) return;
@@ -860,20 +777,6 @@
     oriSt.gx = x; oriSt.gy = y;
     var changed = false;
 
-    // resolve the in-plane gravity direction to ONE quadrant on every
-    // reading, via a continuous angle, instead of the old two threshold branches.
-    // Those branches had a DIAGONAL DEAD ZONE — when |y| was not > |x|*1.3 AND
-    // |x| was not > |y|*1.3 (phone held ~30–60° between orientations) NEITHER ran,
-    // so upsideDown/gravLand kept a STALE value. Rotating landscape→inverted could
-    // leave the landscape latch (gravLand=90) stuck, so an upside-down shot saved
-    // sideways/inverted (the reported 5:48 case). atan2 always yields a definite
-    // angle (no gap); a hysteresis band holds the current quadrant through boundary
-    // wobble so a shutter wobble can't drop the correction. Sign knobs
-    // (MOTION_LR_SIGN / MOTION_UD_SIGN) and the OUTPUTS (upsideDown, gravLand) are
-    // unchanged, so recomputeOri / captureCorrectionCW are untouched. This path is
-    // consulted ONLY when screen.orientation reads 0 (portrait interface: upright,
-    // inverted, or rotation-locked landscape); unlocked landscapes read
-    // screen.orientation directly and are unaffected.
     var xEff = MOTION_LR_SIGN * x, yEff = MOTION_UD_SIGN * y;
     var mag = Math.sqrt(xEff * xEff + yEff * yEff);
     if (mag >= 4.5) {   // enough in-plane gravity to be meaningful (phone not near-flat); else hold
@@ -893,35 +796,17 @@
     updateOriDebug();
   }
 
-  // the SAVED-capture correction, computed from the field read-out.
-  // iOS delivers the getUserMedia frame ORIENTED TO THE INTERFACE — its pixel
-  // dimensions swap with screen.orientation (portrait 3024x4032, landscape
-  // 4032x3024). So 0°/90°/270° already arrive upright (screen.orientation
-  // reflowed to match the device) and need NO rotation; only the residual iOS
-  // couldn't reflow to needs fixing — the inverted-portrait case, where
-  // screen.orientation is stuck at 0 while the phone is physically 180°. That
-  // residual is (physicalAngle − screenAngle): 0 for 0/90/270, 180 for inverted.
-  // with Rotation Lock ON, physical landscape leaves screen.orientation at
-  // 0 while the frame stays PORTRAIT-shaped (iOS renders it to the locked portrait
-  // interface). recomputeOri sets physicalAngle to gravLand (90/270) there, so the
-  // residual becomes (90−0)=90 / (270−0)=270 and rotates the sideways frame upright.
-  // The frame-aspect guard below is unaffected: a portrait frame with screen=0 has
-  // frameLand===ifaceLand (both false), so the residual path runs, not the fallback.
-  // If a device ever delivers a raw sensor frame instead (its aspect would NOT
-  // match the interface), fall back to undoing the full physical rotation.
+  // How far to turn a SAVED picture, clockwise. A frame turned to the interface
+  // (its width and height swap with screen.orientation) needs only the rest,
+  // physicalAngle − screenAngle: 0 when the page turned with the phone, 180 for
+  // inverted portrait, 90 or 270 for landscape with rotation locked. A raw sensor
+  // frame, whose shape does not match the interface, needs the full rotation undone.
   function captureCorrectionCW() {
     var s = screenAngle();
     var phys = oriSt.angle;
-    // INVERTED — trust the MOTION sensor, not screen.orientation. Field read-out on
-    // iPhone 17 Pro Max proved that when the phone is held upside-down iOS reports a LANDSCAPE
-    // screen.orientation (screen=90, angle=90) that is indistinguishable from a real landscape —
-    // only `upsideDown` (gy≈+9.9) tells them apart. Because the earlier guards keyed on
-    // `screen==0 && phys==180`, they were DEAD for this hold (it's screen==90), so the landscape
-    // residual (90-90=0) applied zero rotation and the frame saved upside-down. When upsideDown
-    // is latched the phone is 180° from upright, so the correct capture rotation is
-    // (180 + screen) % 360: screen=90 -> 270 (field-confirmed via the Media Rotate tool),
-    // screen=0 -> 180, screen=270 -> 90. This overrides the residual/fallback below. A REAL
-    // landscape has upsideDown=false and is unaffected.
+    // Held upside-down, an iPhone can still report a LANDSCAPE screen.orientation, the same as a real landscape; only
+    // the motion sensor (upsideDown) tells them apart. So it goes first: the phone is 180° from upright and the picture
+    // needs (180 + screen) % 360. A real landscape has upsideDown false.
     if (oriSt.upsideDown) return (180 + s) % 360;
     var v = el('zcam-live-video');
     if (v && v.videoWidth && v.videoHeight) {
@@ -929,29 +814,7 @@
       var ifaceLand = (s === 90 || s === 270);
       if (frameLand !== ifaceLand) return CAP_CORRECTION[phys] || 0;   // raw-sensor fallback
     }
-    return ((phys - s) % 360 + 360) % 360;                             // residual (interface-oriented)
-  }
-
-  function previewRotationDeg() {
-    // the live preview needs NO rotation from us — the phone's screen
-    // rotates with the sensor, so the raw frame always reads upright to the
-    // person holding it (iOS reflows 90°/270°; the 180° screen-flip cancels the
-    // sensor-flip). Rotating it here made the upside-down preview wrong. Only the
-    // SAVED file is rotated (grabFrameCanvas → orientedCanvas). Kept as a function
-    // so the debug read-out and callers are unchanged.
-    return 0;
-  }
-
-  // Compose the preview transform: orientation rotation first, then the existing
-  // digital-zoom scale. freezeFrame() copies video.style.transform verbatim, so
-  // the freeze/lens-swap frame inherits the same rotation automatically.
-  function previewTransformStr() {
-    var r = previewRotationDeg();
-    var s = (zoomSt.digital > 1.001) ? zoomSt.digital : 1;
-    var parts = [];
-    if (r) parts.push('rotate(' + r + 'deg)');
-    if (s !== 1) parts.push('scale(' + s + ')');
-    return parts.join(' ');
+    return ((phys - s) % 360 + 360) % 360;                             // the rest (interface-oriented)
   }
 
   // Rotate a source canvas clockwise by `cw` (0/90/180/270) into a new upright
@@ -973,7 +836,7 @@
       ctx.drawImage(src, -src.width / 2, -src.height / 2);
       ctx.restore();
     } catch (e) { return src; }
-    releaseCanvas(src);   // v1.13.14: the unrotated copy is not needed any more
+    releaseCanvas(src);   // The unrotated copy is not needed any more
     return out;
   }
 
@@ -981,32 +844,25 @@
     var v = el('zcam-live');
     if (v) {
       v.classList.toggle('zcam-live-ori180', oriSt.angle === 180);
-      // when the INTERFACE is landscape (unlocked reflow), move the shutter to
-      // the physical-bottom short edge — screen=90 → right, screen=270 → left. Keyed on
-      // screenAngle (the interface), NOT oriSt.angle, so rotation-locked landscape
-      // (screen=0, portrait UI) is deliberately excluded and its layout stays put.
+      // When the PAGE is in landscape the shutter goes to the short edge at the phone's physical bottom: screen=90 the
+      // right one, 270 the left one. By screenAngle, not oriSt.angle: with rotation locked the page stays in portrait
+      // and so does the layout.
       var s = screenAngle();
       v.classList.toggle('zcam-live-land90', s === 90);
       v.classList.toggle('zcam-live-land270', s === 270);
     }
-    applyPreviewZoom();          // recompute the video transform (rotation + scale)
+    applyPreviewZoom();
     var f = el('zcam-live-freeze'), video = el('zcam-live-video');
     if (f && video && f.classList.contains('zcam-live-freeze-on')) {
       f.style.transform = video.style.transform || '';   // keep a showing freeze consistent
     }
   }
 
-  // iOS 13+ gates DeviceMotion/Orientation behind a per-session grant that must
-  // be requested from a user gesture (opening the camera qualifies). Fired
-  // in-gesture, fire-and-forget: getUserMedia is untouched, and a denial is
-  // non-fatal — we degrade to screen.orientation, which still fixes 90°/270°.
-  /* Opening the camera must not set off a burst of permission prompts (camera, motion,
-   * orientation and location) on every open. Each is asked when it is needed, one at a time: the camera when it opens; motion
-   * at the first shutter press (iOS only lets a tap ask for it; the screen's own
-   * rotation covers the shot until then); location after that first photo; the
-   * microphone only in Video. Motion and orientation are ONE question (only the motion
-   * gate is asked; the orientation gate was a second dialog for the same sensors), the
-   * answer is remembered, and a "no" is not asked again for 14 days. */
+  /* Permissions are asked when they are needed, one at a time, so opening the camera sets off one question, not four:
+   * the camera when it opens; motion at the first shutter press (iOS only lets a tap ask for it, for each session; the
+   * screen's own rotation covers the shot until then, and a "no" leaves it at that); location after that first photo;
+   * the microphone only in Video. Motion and orientation are ONE question (the same sensors), the answer is
+   * remembered, and a "no" is not asked again for 14 days. */
   var MOTION_CONSENT_KEY = 'zcam_motion_consent', MOTION_CONSENT_AT = 'zcam_motion_consent_at';
   var permQueue = Promise.resolve();   // location requests wait on a motion dialog
   function motionConsent() {
@@ -1057,7 +913,6 @@
     // fires on iOS until granted), so add it unconditionally.
     try { window.addEventListener('devicemotion', oriSt.onMotion); } catch (e3) {}
     if (oriSt.debug) buildOriDebug();
-    showBuildBadge();   // brief version confirm on each open
     recomputeOri();
     if (oriLayoutTimer) { clearTimeout(oriLayoutTimer); oriLayoutTimer = null; }
     onOriChanged();     // the opening layout is applied at once, not after the settle
@@ -1090,7 +945,7 @@
     var d = el('zcam-ori-dbg'); if (!d) return;
     var video = el('zcam-live-video');
     d.textContent =
-      'angle=' + oriSt.angle + '  capCW=' + captureCorrectionCW() + '  prevRot=' + previewRotationDeg() + '\n' +
+      'angle=' + oriSt.angle + '  capCW=' + captureCorrectionCW() + '\n' +
       'screen=' + screenAngle() + '  winOri=' + (typeof window.orientation === 'number' ? window.orientation : 'na') + '\n' +
       'motionOK=' + oriSt.motionOK + '  upsideDown=' + oriSt.upsideDown + '  gravLand=' + oriSt.gravLand + '\n' +
       'gx=' + (oriSt.gx != null ? oriSt.gx.toFixed(1) : '-') + '  gy=' + (oriSt.gy != null ? oriSt.gy.toFixed(1) : '-') + '\n' +
@@ -1101,36 +956,6 @@
     try { localStorage.setItem('zcam_ori_debug', oriSt.debug ? '1' : '0'); } catch (e) {}
     if (oriSt.debug) buildOriDebug();
     else { var d = el('zcam-ori-dbg'); if (d && d.parentNode) d.parentNode.removeChild(d); }
-  }
-
-  /* ── Build badge: brief auto-fading version confirm ─────────────
-   * Distinct from the orientation read-out above (that stays opt-in / OFF).
-   * This shows for ~4s on each camera open so a wrong or cached install can
-   * be spotted at a glance. JS_BUILD is baked into THIS file; the server's
-   * PHP version arrives via zcamWidget.version (wp_localize_script). If the
-   * PHP file wasn't replaced by the install, phpVer will differ (or the whole
-   * new widget.js won't load at all → no badge) — either way the true state
-   * is visible. Remove showBuildBadge() + its call + .zcam-build-badge CSS
-   * once the field build is confirmed. */
-  var JS_BUILD = '1.13.16';   // the server now fires zcam_photo_saved (no change here); kept equal to ZCAM_VERSION
-  function showBuildBadge() {
-    try {
-      var host = el('zcam-live'); if (!host) return;
-      var old = el('zcam-build-badge'); if (old && old.parentNode) old.parentNode.removeChild(old);
-      var phpVer = '';
-      try { phpVer = (window.zcamWidget && zcamWidget.version) ? String(zcamWidget.version) : ''; } catch (e) {}
-      var txt = 'Camera ' + JS_BUILD;
-      if (phpVer && phpVer !== JS_BUILD) txt += '  ·  server PHP ' + phpVer;
-      var b = document.createElement('div');
-      b.id = 'zcam-build-badge';
-      b.className = 'zcam-build-badge';
-      b.textContent = txt;
-      host.appendChild(b);
-      void b.offsetWidth; // force reflow so the fade-in transition runs
-      b.classList.add('zcam-build-badge-in');
-      setTimeout(function () { b.classList.add('zcam-build-badge-out'); }, 4000);
-      setTimeout(function () { if (b && b.parentNode) b.parentNode.removeChild(b); }, 5300);
-    } catch (e) {}
   }
 
   /* ── Zoom: pinch → real lens selection + WYSIWYG digital zoom ──
@@ -1191,7 +1016,7 @@
 
   function applyPreviewZoom() {
     var video = el('zcam-live-video');
-    if (video) video.style.transform = previewTransformStr();   // orientation rotation + digital-zoom scale
+    if (video) video.style.transform = (zoomSt.digital > 1.001) ? ('scale(' + zoomSt.digital + ')') : '';
   }
 
   function showZoomChip() {
@@ -1211,9 +1036,8 @@
    * top until the new stream renders its first frame, then drop it — the
    * user sees freeze → new lens, never black. */
   var freezeSafety = null;
-  // the cover canvases are only looked at, so they are drawn
-  // at screen size (long side <= 1280 px) instead of the 12-megapixel frame. Each full-size
-  // copy held about 48 MB, and the freeze frame and the captured still both stayed alive.
+  // The cover canvases are only looked at, so they are drawn at screen size (long side
+  // <= 1280 px): a full-size copy of a 12-megapixel frame holds about 48 MB.
   var COVER_MAX = 1280;
   function coverSize(w, h) {
     var k = Math.min(1, COVER_MAX / Math.max(w || 1, h || 1));
@@ -1252,9 +1076,9 @@
     freezeSafety = setTimeout(unfreeze, 1500); // safety: never freeze forever
   }
 
-  // Re-acquire from a different physical lens. v1.5.1: SEAMLESS — freeze the
-  // current frame, acquire the NEW stream first, only then stop the old one
-  // (if iOS kills the old track during acquisition, the freeze hides it).
+  // Re-acquire from a different physical lens, without a gap to see: freeze the
+  // current frame, acquire the NEW stream first, only then stop the one before
+  // it (if iOS ends that track during acquisition, the freeze hides it).
   // Serialized: pinch keeps moving the digital factor meanwhile, so the
   // gesture never feels stuck.
   function switchLens(idx) {
@@ -1299,16 +1123,16 @@
     syncZoomUI(); // keep the persistent pill + slider in step with z
   }
 
-  /* ── v1.9.0: BOOT ON THE WIDEST LENS ───────────────────
-   * Field users want the widest field of view by default (".5 is the one to
-   * start with"). The first acquire uses facingMode (~1x on iOS) because lens
-   * labels/deviceIds aren't known until AFTER a granted acquire; once
-   * discoverLenses() has mapped the rear lenses we snap to the widest optical
-   * lens exactly once. Self-contained (does NOT route through setZoom, so a
-   * lens that enumerates-but-refuses can never loop) and reverts cleanly to
-   * the acquired 1x lens on failure. No-op on devices without an ultra-wide,
-   * on the front camera, or when we're already there. */
+  /* ── START ON THE WIDEST LENS ───────────────────
+   * Unless the site says otherwise (filter zcam_start_wide), the camera starts
+   * with the widest view the phone has. The first acquire uses facingMode (~1x on
+   * iOS) because the lenses are not known until the camera was allowed; once
+   * discoverLenses() has mapped the rear ones, this goes to the widest optical
+   * lens, once. It does not go through setZoom(), so a lens that is listed but
+   * refuses can never loop, and it returns to the 1x lens on failure. Nothing
+   * happens on a phone without an ultra-wide or on the front camera. */
   function bootToWidestLens() {
+    if (('startWide' in cfg()) && !cfg().startWide) return;
     if (live.facing !== 'environment') return;         // rear only; front = digital
     var ls = zoomSt.lenses || [];
     if (!ls.length) return;
@@ -1337,12 +1161,10 @@
     });
   }
 
-  /* ── v1.7.0: PERSISTENT ZOOM UI ──────────────────────────────────────────
-   * Renders an always-visible iOS-style zoom pill + a vertical fine slider so
-   * users SEE that zoom exists (the wide-angle-only mistake). Everything below
-   * is pure UI on top of the existing setZoom()/zoomSt engine — no capture or
-   * lens logic changes. The buttons are derived from the lenses actually
-   * discovered for the current facing:
+  /* ── ZOOM CONTROLS ───────────────────────────────────────────────
+   * A zoom pill that is always there and a vertical fine slider, so people SEE
+   * that there is a zoom. Only controls: setZoom() does the work. The buttons
+   * come from the lenses found for the current facing:
    *   - multi-lens (e.g. .5 / 1 / 3): one button per real lens factor
    *   - single-lens: digital steps (1× / 2× / 4×, clamped to maxZ) so the
    *     control still communicates "you can zoom" everywhere.
@@ -1399,11 +1221,9 @@
         b.setAttribute('data-z', String(f));
         b.setAttribute('aria-label', 'Zoom ' + fmtZoom(f, true));
         b.textContent = fmtZoom(f, false);
-        // handle BOTH touchend and click. The single-finger focus
-        // gesture used to swallow the synthetic click (fixed via onControl),
-        // but on iOS a tapped <button> inside a preventDefault-heavy view can
-        // still miss its click — so we fire on touchend directly and de-dupe
-        // so a device that also delivers click doesn't zoom twice.
+        // Both touchend and click: on iOS a tapped <button> in a view that
+        // calls preventDefault() a lot can miss its click. De-duped, so a
+        // device that delivers both does not zoom twice.
         (function (btn) {
           var lastTap = 0;
           var go = function (e) {
@@ -1515,11 +1335,10 @@
   }
 
   /* ── Focus / exposure / lock ───────────────────────────────────
-   * The iOS camera gesture language. Native constraints are PROBED first
-   * (focusMode / exposureCompensation / pointsOfInterest — not shipped in
-   * WebKit as of mid-2026, but the probe means a future Safari upgrades us
-   * automatically); exposure comp falls back to software gain applied
-   * identically to the preview and the captured JPEG (WYSIWYG). */
+   * The iOS camera's gestures. Native constraints are PROBED first (focusMode /
+   * exposureCompensation / pointsOfInterest, which not every browser has);
+   * exposure compensation falls back to software gain, the same in the preview
+   * and in the saved JPEG. */
 
   var EV_MAX = 1.25; // ± range, ≈ EV stops
   var expoSt = { ev: 0, locked: false, nativeEv: false, uiTimer: null, lastX: 0, lastY: 0 };
@@ -1571,9 +1390,8 @@
     video.style.filter = (Math.abs(expoSt.ev) > 0.02) ? ('brightness(' + g.toFixed(3) + ')') : '';
   }
 
-  // Re-meter focus/exposure at a normalized point. iOS Safari ignores these
-  // today (its continuous AF still re-meters on scene change); when WebKit
-  // ships pointsOfInterest this starts steering the hardware, zero changes.
+  // Re-meter focus/exposure at a normalized point. A browser without
+  // pointsOfInterest ignores it (its continuous AF re-meters on scene change).
   function applyFocusPoint(nx, ny) {
     var t = videoTrack();
     if (!t || !t.applyConstraints) return;
@@ -1675,14 +1493,11 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
   function onControl(target) {
-    // the zoom pill + slider must count as controls, or the
-    // single-finger focus/exposure handler calls preventDefault() on their
-    // touchstart and swallows the button's synthetic `click` (the slider
-    // worked only because it uses pointer events). Including them here lets
-    // taps reach the zoom buttons and keeps a slider drag from also dropping
-    // a focus point underneath it.
+    // Everything that takes a tap of its own must be named here: the single-finger
+    // focus/exposure handler calls preventDefault() on any other touchstart, which
+    // swallows the button's click and would set a focus point under a slider drag.
     return !!(target && target.closest &&
-      target.closest('.zcam-live-controls, .zcam-live-btn, .zcam-live-shutter, .zcam-live-zoombar, .zcam-live-zoom-btn, .zcam-live-zoomslider, .zcam-live-modebar, .zcam-live-mode, .zcam-live-rec, .zcam-live-warn'));
+      target.closest('.zcam-live-controls, .zcam-live-btn, .zcam-live-shutter, .zcam-live-zoombar, .zcam-live-zoom-btn, .zcam-live-zoomslider, .zcam-live-modebar, .zcam-live-mode, .zcam-live-rec, .zcam-live-warn, .zcam-live-see-x'));
   }
   function cancelLongPress() {
     if (tch.lpTimer) { clearTimeout(tch.lpTimer); tch.lpTimer = null; }
@@ -1703,10 +1518,9 @@
     }
     if (e.touches.length === 1) {
       if (onControl(e.target)) { tch.mode = null; return; }
-      // stop iOS from starting TEXT SELECTION / the magnifier loupe
-      // on press-and-hold (the AE/AF gesture was tinting the whole view
-      // blue). Safe here: controls are excluded above and the viewfinder's
-      // own tap handling is touch-based, not click-based.
+      // Keeps iOS from starting a text selection or the magnifier on press and
+      // hold (the AE/AF gesture). Controls are excluded above, and the
+      // viewfinder's own taps are touches, not clicks.
       e.preventDefault();
       tch.mode = 'maybe-tap';
       tch.x0 = e.touches[0].clientX; tch.y0 = e.touches[0].clientY; tch.t0 = Date.now();
@@ -1781,13 +1595,11 @@
       '<canvas id="zcam-live-freeze" class="zcam-live-cover"></canvas>' +
       '<canvas id="zcam-live-still" class="zcam-live-cover"></canvas>' +
       '<div class="zcam-live-blink" id="zcam-live-blink"></div>' +
-      // a close button where people look for one.
       '<button type="button" class="zcam-live-close" id="zcam-live-close" aria-label="Close camera">&times;</button>' +
       '<div class="zcam-live-top">' +
         '<div class="zcam-live-status" id="zcam-live-status" aria-live="polite"></div>' +
         '<div class="zcam-live-note" id="zcam-live-note"></div>' +
-        // recording HUD (video mode) — red dot + running timer /2:00 cap,
-        // and a 30-seconds-left warning chip. Hidden in photo mode.
+        // Video mode: a red dot with the running time of 2:00, and a warning for the last 30 seconds.
         '<div class="zcam-live-rec" id="zcam-live-rec" hidden aria-live="polite">' +
           '<span class="zcam-live-rec-dot"></span>' +
           '<span class="zcam-live-rec-time" id="zcam-live-rec-time">0:00</span>' +
@@ -1801,10 +1613,17 @@
         '<div class="zcam-live-focus-box"></div>' +
         '<div class="zcam-live-ev"><div class="zcam-live-ev-track"></div><div class="zcam-live-ev-sun" id="zcam-live-ev-sun">&#9728;</div></div>' +
       '</div>' +
-      '<div class="zcam-live-thumb" id="zcam-live-thumb"><img id="zcam-live-thumb-img" alt="" /></div>' +
-      // one-time discoverability hint + persistent zoom pill +
-      // vertical fine-zoom slider. The pill's buttons are filled in by
-      // buildZoomUI() once the lenses for the current facing are known.
+      // The last photo stays in the corner and is a button: a tap looks at it, as on a phone's own camera. The look
+      // sits over the viewfinder; the camera keeps running under it.
+      '<button type="button" class="zcam-live-thumb" id="zcam-live-thumb" aria-label="See the photo you just took" tabindex="-1"><img id="zcam-live-thumb-img" alt="" /></button>' +
+      '<div class="zcam-live-peek" id="zcam-live-peek" role="dialog" aria-label="The photo you just took" hidden>' +
+        '<img class="zcam-live-peek-img" id="zcam-live-peek-img" alt="The photo you just took" />' +
+        '<div class="zcam-live-peek-bar">' +
+          '<button type="button" class="zcam-live-btn" id="zcam-live-peek-back">Back to camera</button>' +
+          '<button type="button" class="zcam-live-btn" id="zcam-live-peek-all">See all photos</button>' +
+        '</div>' +
+      '</div>' +
+      // The zoom: a hint shown once, the pill (buildZoomUI() fills it once the lenses are known) and the fine slider.
       '<div class="zcam-live-zoomhint" id="zcam-live-zoomhint">Pinch or tap to zoom</div>' +
       '<div class="zcam-live-zoombar" id="zcam-live-zoombar" role="group" aria-label="Zoom level"></div>' +
       '<div class="zcam-live-zoomslider" id="zcam-live-zoomslider" aria-label="Zoom" role="slider" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1">' +
@@ -1815,7 +1634,7 @@
         '<div class="zcam-live-zoomslider-thumb" id="zcam-live-zoomslider-thumb"></div>' +
         '<div class="zcam-live-zoomslider-cap zcam-live-zoomslider-cap-bot">&minus;</div>' +
       '</div>' +
-      // mode toggle — one tap to switch Photo ⇄ Video, remembered.
+      // One tap between Photo and Video, remembered.
       '<div class="zcam-live-modebar" id="zcam-live-modebar" role="tablist" aria-label="Camera mode">' +
         '<button type="button" class="zcam-live-mode zcam-live-mode-active" id="zcam-live-mode-photo" role="tab" aria-selected="true">Photo</button>' +
         '<button type="button" class="zcam-live-mode" id="zcam-live-mode-video" role="tab" aria-selected="false">Video</button>' +
@@ -1827,11 +1646,16 @@
       '</div>';
     document.body.appendChild(v);
     el('zcam-live-shutter').addEventListener('click', liveShutter);
-    el('zcam-live-done').addEventListener('click', function () { closeLiveCamera(); });
-    el('zcam-live-close').addEventListener('click', function () { closeLiveCamera(); });
+    // Done and the close button say which they were, so the camera's closing announcement (zcam_live_closed) can tell
+    // Done from a back swipe, the close button or a camera that stopped.
+    el('zcam-live-done').addEventListener('click', function () { closeLiveCamera({ reason: 'done' }); });
+    el('zcam-live-close').addEventListener('click', function () { closeLiveCamera({ reason: 'close' }); });
     el('zcam-live-flip').addEventListener('click', flipLiveCamera);
-    // mode toggle wiring (no-op if MediaRecorder unsupported → Video
-    // button hides in applyMode()).
+    // The corner photo opens a look at it; "See all photos" leaves the camera for Media.
+    el('zcam-live-thumb').addEventListener('click', openPeek);
+    el('zcam-live-peek-back').addEventListener('click', closePeek);
+    el('zcam-live-peek-all').addEventListener('click', peekToMedia);
+    // (applyMode() hides Video where the browser cannot record.)
     var _mp = el('zcam-live-mode-photo'), _mv = el('zcam-live-mode-video');
     if (_mp) _mp.addEventListener('click', function () { setMode('photo'); });
     if (_mv) _mv.addEventListener('click', function () { setMode('video'); });
@@ -1841,7 +1665,7 @@
     v.addEventListener('touchend',   onPinchEnd,   { passive: false });
     v.addEventListener('touchcancel', onPinchEnd,  { passive: false });
     bindZoomSlider(); // wire the vertical fine-zoom slider drag
-    // hidden orientation-debug toggle — triple-tap the top counter.
+    // The orientation read-out: triple-tap the counter at the top.
     (function () {
       var s = el('zcam-live-status'); if (!s) return;
       var taps = 0, tmr = null;
@@ -1853,6 +1677,64 @@
       });
     })();
     return v;
+  }
+
+  /* THE PHOTO READER'S ONE LINE. While Media's photo reader is on, the server says so and hands over the words
+   * (zcamWidget.seeLine) and what they mean (zcamWidget.seeMode); both are left out otherwise, and never sent for the
+   * shared device, Demo Mode or an account in Privacy View. The line is the last thing under the counter at the top of
+   * the viewfinder: clear of the shutter and every control, and in place before the camera opens, so nothing moves when
+   * it shows. Its x hides it for the rest of the day on this phone (a phone that refuses storage keeps it hidden for
+   * this page). With no words nothing here runs. */
+  var SEE_KEY = 'zcam_see_closed';
+  var seeClosedOn = '';   // the day it was closed on this page (kept here too, for a phone whose storage refuses)
+  function seeWords() { var f = cfg().seeLine; return (typeof f === 'string' && f.length > 1) ? f.slice(0, 200) : ''; }
+  // What the line says at the shutter goes up with the photo: 'on' (a photo may be acted on), 'watch' (it is only read),
+  // 'none' (no line). Media acts on a photo only when its line said 'on'. The line shows only in the live viewfinder, so
+  // a photo from the phone's own camera says 'none'.
+  function seeShown(fromLive) {
+    if (seeWords() === '' || !fromLive) return 'none';
+    return cfg().seeMode === 'on' ? 'on' : 'watch';
+  }
+  function seeToday() {
+    var d = new Date();
+    var day = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+    // closed for the day for these words only: new words show again the same day
+    var w = seeWords();
+    var h = 0; for (var i = 0; i < w.length; i++) { h = (h * 31 + w.charCodeAt(i)) | 0; }
+    return day + ':' + (h >>> 0).toString(36);
+  }
+  function seeClosedToday() {
+    var t = seeToday();
+    if (seeClosedOn === t) return true;
+    try { return localStorage.getItem(SEE_KEY) === t; } catch (e) { return false; }
+  }
+  function closeSeeLine() {
+    var line = el('zcam-live-see'); if (line) line.hidden = true;
+    seeClosedOn = seeToday();
+    try { localStorage.setItem(SEE_KEY, seeClosedOn); } catch (e) {}
+  }
+  function syncSeeLine() {
+    if (seeWords() === '') return;
+    var line = el('zcam-live-see');
+    if (!line) {
+      var top = document.querySelector('#zcam-live .zcam-live-top'); if (!top) return;
+      line = document.createElement('div');
+      line.id = 'zcam-live-see';
+      line.className = 'zcam-live-see';
+      line.setAttribute('role', 'note');
+      var txt = document.createElement('span');
+      txt.className = 'zcam-live-see-txt';
+      txt.textContent = seeWords();   // text, never HTML
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'zcam-live-see-x';
+      x.setAttribute('aria-label', 'Hide this until tomorrow');
+      x.textContent = '\u00d7';
+      x.addEventListener('click', closeSeeLine);
+      line.appendChild(txt); line.appendChild(x);
+      top.appendChild(line);
+    }
+    line.hidden = seeClosedToday();
   }
 
   function updateLiveStatus() {
@@ -1871,11 +1753,8 @@
     }
   }
 
-  // native-style SHUTTER BLINK — a fast black blip (like the iOS
-  // camera). v1.5.1 pairs it with the full-screen captured-still below.
-  // A clear sign the photo was taken: a 70 ms WHITE flash, switched on and
-  // off by a timer rather than a CSS animation: the theme's Reduce Motion rule cuts every
-  // animation to 0.01 ms, which made the old 180 ms black blink invisible there.
+  // A clear sign the photo was taken: a 70 ms WHITE flash, then the photo itself (below). Switched on and off by a
+  // timer, not a CSS animation: the theme's Reduce Motion rule cuts every animation to 0.01 ms.
   var blinkTimer = null;
   function shutterBlink() {
     var f = el('zcam-live-blink');
@@ -1902,16 +1781,13 @@
     } catch (e2) {}
   }
 
-  // FULL-SCREEN capture confirmation. The shutter blink reveals the
-  // PHOTO THAT WAS JUST TAKEN, full screen, which holds for a beat and then
-  // shrinks away toward the corner thumbnail — the same idiom as the native
-  // camera's capture animation, but bigger and unmissable. Driven entirely
-  // from the already-captured canvas, so it costs one GPU blit.
+  // After the flash the photo just taken fills the screen for a moment, then shrinks toward the corner photo. Drawn
+  // from the canvas that is there already.
   var stillTimer = null;
   function showCapturedStill(srcCanvas) {
     var s = el('zcam-live-still');
     if (!s || !srcCanvas || !srcCanvas.width) return;
-    var ss = coverSize(srcCanvas.width, srcCanvas.height); // v1.13.14: screen size, not 12 MP
+    var ss = coverSize(srcCanvas.width, srcCanvas.height); // Screen size, not 12 MP
     s.width = ss.w; s.height = ss.h;
     try { s.getContext('2d').drawImage(srcCanvas, 0, 0, ss.w, ss.h); } catch (e) { return; }
     s.classList.remove('zcam-live-still-on');
@@ -1921,25 +1797,66 @@
     stillTimer = setTimeout(function () { s.classList.remove('zcam-live-still-on'); releaseCanvas(s); }, 750);
   }
 
-  // captured-frame thumbnail pop (bottom-left) — second confirmation
-  // signal, mirroring the native camera's roll preview.
-  var thumbTimers = { hide: null, revoke: null };
+  // The corner photo (bottom-left) mirrors the native camera's roll preview. It stays until the camera closes and is a
+  // button. One photo is kept in memory for it, the last one, and let go at the next shot and when the camera closes.
+  var lastShot = { url: '' };
+  var thumbTimers = { pop: null };
+  function dropLastShot() {
+    var img = el('zcam-live-thumb-img'), pk = el('zcam-live-peek-img'), box = el('zcam-live-thumb');
+    if (thumbTimers.pop) { clearTimeout(thumbTimers.pop); thumbTimers.pop = null; }
+    if (box) { box.classList.remove('zcam-live-thumb-on'); box.classList.remove('zcam-live-thumb-pop'); box.setAttribute('tabindex', '-1'); }
+    if (img) img.removeAttribute('src');
+    if (pk) pk.removeAttribute('src');
+    if (lastShot.url) { try { URL.revokeObjectURL(lastShot.url); } catch (e) {} }
+    lastShot.url = '';
+  }
   function popThumb(blob) {
     var box = el('zcam-live-thumb'), img = el('zcam-live-thumb-img');
     if (!box || !img) return;
     var url = '';
     try { url = URL.createObjectURL(blob); } catch (e) { return; }
-    if (thumbTimers.hide) clearTimeout(thumbTimers.hide);
-    if (thumbTimers.revoke) clearTimeout(thumbTimers.revoke);
-    var old = img.src;
+    var old = lastShot.url;
+    lastShot.url = url;
     img.src = url;
-    if (old && old.indexOf('blob:') === 0) { try { URL.revokeObjectURL(old); } catch (e2) {} }
+    var pk = el('zcam-live-peek-img'), peek = el('zcam-live-peek');
+    if (pk && peek && !peek.hidden) pk.src = url;   // a shot taken some other way while the look is open: show the newest
+    if (old && old !== url) { try { URL.revokeObjectURL(old); } catch (e2) {} }
     box.classList.add('zcam-live-thumb-on');
-    thumbTimers.hide = setTimeout(function () { box.classList.remove('zcam-live-thumb-on'); }, 1200);
-    thumbTimers.revoke = setTimeout(function () {
-      if (img.src === url) { img.removeAttribute('src'); }
-      try { URL.revokeObjectURL(url); } catch (e3) {}
-    }, 1600);
+    box.setAttribute('tabindex', '0');
+    // the pop itself, on every shot (the photo is already in the corner from the second one on)
+    box.classList.remove('zcam-live-thumb-pop');
+    void box.offsetWidth;
+    box.classList.add('zcam-live-thumb-pop');
+    if (thumbTimers.pop) clearTimeout(thumbTimers.pop);
+    thumbTimers.pop = setTimeout(function () { box.classList.remove('zcam-live-thumb-pop'); thumbTimers.pop = null; }, 260);
+  }
+  /* The look at the last photo: over the viewfinder, the camera running under it. */
+  function mediaReachable() {
+    return !!(window.ZMLMedia && window.Bridge && typeof window.Bridge.loadApp === 'function');
+  }
+  function openPeek() {
+    var peek = el('zcam-live-peek'), pk = el('zcam-live-peek-img'), all = el('zcam-live-peek-all');
+    if (!peek || !pk || !lastShot.url || !live.open || vid.recording) return;
+    pk.src = lastShot.url;
+    if (all) all.style.display = mediaReachable() ? '' : 'none';
+    peek.hidden = false;
+    var back = el('zcam-live-peek-back'); if (back) { try { back.focus(); } catch (e) {} }
+  }
+  function peekIsOpen() { var peek = el('zcam-live-peek'); return !!(peek && !peek.hidden); }
+  function closePeek() {
+    var peek = el('zcam-live-peek');
+    if (peek) peek.hidden = true;
+  }
+  // "See all photos": close the camera (never as Done), then open Media's full view once the camera's own history entry
+  // is back off, so the app opens on a clean history.
+  function peekToMedia() {
+    if (!mediaReachable()) { closePeek(); return; }
+    closeLiveCamera({ reason: 'media' });
+    var tries = 0;
+    (function go() {
+      if (live.backPending && tries++ < 20) { setTimeout(go, 60); return; }
+      try { window.Bridge.loadApp((window.zmlApp && window.zmlApp.fullscreenAppId) || 'zdz-media-all'); } catch (e) {}
+    })();
   }
 
   // (Re)acquire the camera stream — from the SPECIFIC physical lens when one
@@ -1952,8 +1869,7 @@
       ? { deviceId: { exact: lens.deviceId } }
       : { facingMode: { ideal: live.facing } };
     if (videoMode) {
-      // Cap at 1080p30 (file size + heat). Constraints are requests; modern
-      // iPhones honor these.
+      // Cap at 1080p30 (file size + heat). Constraints are requests.
       vc.width = { ideal: 1920 }; vc.height = { ideal: 1080 }; vc.frameRate = { ideal: 30, max: 30 };
     } else {
       vc.width = { ideal: 4032 }; vc.height = { ideal: 3024 };
@@ -1965,10 +1881,9 @@
     var audio = videoMode ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false;
     return navigator.mediaDevices.getUserMedia({ audio: audio, video: vc }).then(function (stream) {
       live.stream = stream;
-      watchStreamEnd(stream);   // v1.13.14
-      // a stream in hand IS the grant. Record it once here — the single
-      // acquire point, so open / flip / background-recover all keep the memory
-      // (and the server + other devices) current, and clear any stale "off" chip.
+      watchStreamEnd(stream);
+      // A stream in hand IS the grant, so it is recorded here, where every way
+      // to the camera passes; it also clears a stale "camera off" line.
       noteCamConsent('granted');
       var video = el('zcam-live-video');
       if (video) {
@@ -1981,11 +1896,9 @@
     });
   }
 
-  /* Without a way back, a person in the live camera can feel the app has crashed. The live camera is a layer over
-   * the page: it now adds a history entry, so a back swipe closes the camera (not the app
-   * underneath), and a camera stream that ends while the page is showing closes the layer
-   * with a message instead of leaving a black screen. A stream that ends because the app
-   * went to the background is left to the visibility handler, which restarts it. */
+  /* The live camera is a layer over the page. It adds a history entry, so a back swipe closes the camera, not the app
+   * underneath. A stream that ends while the page is showing closes the layer with a message, not a black screen; one
+   * that ends because the app went to the background is left to the visibility handler, which starts it again. */
   function watchStreamEnd(stream) {
     try {
       stream.getVideoTracks().forEach(function (t) {
@@ -2021,6 +1934,9 @@
     live.backPending = false;
     if (!live.historyPushed) return;
     live.historyPushed = false;
+    // Back while the look at the last photo is open closes the look, not the camera, as on a phone. The camera's
+    // history entry is put back, so the next Back closes the camera.
+    if (live.open && peekIsOpen()) { closePeek(); pushCameraHistory(); return; }
     if (live.open) closeLiveCamera({ fromPop: true });
     else live.cancelOpen = true;   // still starting: do not open over the page Back returned to
   });
@@ -2029,16 +1945,13 @@
     if (live.open) return;
     if (live.backPending) return;   // the last close is still taking its history entry back
     if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
-      openNativeCamera(); // ancient engine → system camera
+      openNativeCamera(); // no in-page camera → the phone's own
       return;
     }
-    // if the camera was DENIED and we're not inside the 14-day reprompt
-    // window, don't fire getUserMedia. A hard deny makes the browser raise no
-    // dialog — so the call just fails, invisibly, on every single tap — and on
-    // some engines re-pokes a prompt the person already dismissed. Go straight to
-    // the system camera (photos still capture) and show the "camera off" chip so
-    // turning it back on is a deliberate, findable choice. Any other state
-    // (granted / unset / reprompt-due) proceeds exactly as before.
+    // The person said no to the camera less than 14 days ago: don't ask for it.
+    // After a hard deny the browser shows no dialog and the call just fails. The
+    // phone's own camera takes the photo, and the "camera off" line says where
+    // the switch is.
     if (camConsent() === 'denied' && !camRepromptDue()) {
       syncCamChip();
       openNativeCamera();
@@ -2048,16 +1961,11 @@
     loadMode();           // honor the remembered Photo/Video mode BEFORE acquire
     resetZoomState();
     resetExposureState(); // fresh session = neutral exposure, no lock
-    // v1.13.14: motion is asked at the first shutter press and location after the
-    // first photo (see requestOrientationPermission), so opening asks for the camera only.
-    // Someone who already allowed motion is asked here, in the tap, as before: the browser
-    // answers from memory without a dialog, and the upside-down save fix (which reads the
-    // motion sensor) then works from the first shot. A location the person already allowed
-    // also warms up now, without a dialog.
-    // When the browser itself says the camera is allowed (no camera dialog will show),
-    // motion is asked here too — still one dialog at a time — and the upside-down fix works
-    // from shot one. Our own "granted" record is not enough: a Home Screen app on iPhone can
-    // ask for the camera again at each launch.
+    // Opening asks for the camera only (see requestOrientationPermission). Motion is asked here, in the tap, in two
+    // cases, so that a photo taken upside-down is saved upright from the first shot: the person allowed it before (the
+    // browser answers from memory, without a dialog), or the browser itself says the camera is allowed (no camera
+    // dialog will show, so it is still one at a time). Our own record of the camera is not enough: a Home Screen app
+    // on iPhone can ask for the camera again at each launch. A location allowed before warms up now, without a dialog.
     if (motionConsent() === 'granted' || camPermLive === 'granted') requestOrientationPermission();
     pushCameraHistory();   // in the tap: a history entry added later may be skipped by Back
     live.cancelOpen = false;
@@ -2070,24 +1978,20 @@
       if (geoConsent() === 'granted') prewarmGeo();
       live.open = true;
       live.shots = 0; live.saved = 0; live.uids = {};
-      // fresh video session — new reel, zero saved clips, clear posters.
       vid.reelId = null; vid.seq = 0; vid.savedClips = 0; vidPosters = {};
+      syncSeeLine();        // in place before the camera shows, so nothing moves when it does
       v.classList.add('zcam-live-open');
       startOrientationWatch();   // track device rotation → capture + preview + UI
       updateLiveStatus();
       applyMode();          // reflect Photo/Video in the shutter + mode bar
       drainVideoChunks();   // resume any clip left un-uploaded by a prior session (crash-safety)
-      // map the back lenses for zoom breakpoints; v1.7.0: once known,
-      // build the persistent zoom pill/slider and show the one-time hint.
+      // Once the back lenses are known: the zoom controls, the widest lens, the hint shown once.
       discoverLenses().then(function () { buildZoomUI(); bootToWidestLens(); maybeShowZoomHint(); });
     }).catch(function (err) {
-      // Denied / unavailable / in use → system camera fallback. Retried on
-      // every Take Photo tap, so granting permission later self-heals.
-      // if this was a PERMISSION refusal (not merely "device busy"),
-      // remember it — that's what stops the invisible per-tap re-fire and raises
-      // the "camera off" chip. A NotFound/NotReadable is hardware/busy, NOT a
-      // deny, so we must NOT record those as denied or we'd suppress the live
-      // camera for a transient glitch.
+      // Denied, not there or in use: the phone's own camera. Only a PERMISSION
+      // refusal is remembered as one (it shows the "camera off" line and is not
+      // asked again on every tap); NotFound and NotReadable are a missing or busy
+      // camera, and the next tap tries again.
       var name = err && err.name;
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
         noteCamConsent('denied'); // also refreshes the chip
@@ -2101,9 +2005,8 @@
 
   function closeLiveCamera(opts) {
     opts = (opts && typeof opts === 'object' && !opts.type) ? opts : {};   // (an Event is not options)
-    // if a clip is recording, stop it first so it's saved (chunks are
-    // already durable + uploading; stop() flushes the tail and finalizes), then
-    // end the reel. releaseWakeLock is idempotent.
+    var wasOpen = live.open;   // only a camera that was open announces that it closed
+    // A clip that is recording is stopped first, which saves it; then the reel ends.
     if (vid.recording) { try { stopRecording('closed'); } catch (e) {} }
     vid.reelId = null; vid.seq = 0;
     releaseWakeLock();
@@ -2114,24 +2017,40 @@
     }
     var video = el('zcam-live-video');
     if (video) { try { video.srcObject = null; } catch (e) {} }
+    closePeek(); dropLastShot();   // the corner photo and its look belong to this session
     unfreeze(); // never leave a stale freeze/still up for next open
     var still = el('zcam-live-still');
     if (still) still.classList.remove('zcam-live-still-on');
     resetExposureState(); // clear EV filter / focus UI / lock pill
-    stopOrientationWatch();   // v1.13.0
+    stopOrientationWatch();
     teardownPipe();           // stop any rotated-record canvas pump
     var v = el('zcam-live');
     if (v) { v.classList.remove('zcam-live-open'); v.classList.remove('zcam-live-ori180'); }
-    // v1.13.14: take back the history entry the camera added (the popstate this
+    // Take back the history entry the camera added (the popstate this
     // causes is swallowed above, so the app underneath stays open).
     if (!opts.fromPop) popCameraHistory();
     if (opts.message && typeof window.showToast === 'function') { try { window.showToast(opts.message, 4000); } catch (e2) {} }
     keepWidgetInView(); // back to the widget; the queue strip has the detail
+    if (wasOpen) announceClosed(opts);
+  }
+
+  // Tell the page that the live camera closed, why, and which photos this session took, so another app can act on Done.
+  // The photos themselves are announced one by one as they save (zcam_photo_saved, whose detail carries _capture_uid);
+  // many save after Done, so a listener matches them to capture_uids as they arrive. reason: 'done' (the Done button),
+  // 'close' (the close button), 'back' (a back swipe or Back), 'stopped' (the camera stopped by itself), 'closed'
+  // (anything else). A listener's error never reaches the camera.
+  function announceClosed(opts) {
+    var why = opts.reason === 'done' ? 'done' : opts.reason === 'close' ? 'close'
+      : opts.fromPop ? 'back' : opts.message ? 'stopped' : 'closed';
+    var detail = { reason: why, shots: live.shots, saved: live.saved, capture_uids: Object.keys(live.uids || {}) };
+    // what this session's photos were for, so the app that opened it knows the session was its own; then it ends
+    detail['for'] = forCtx.v || null;
+    setForContext(null);
+    try { document.dispatchEvent(new CustomEvent('zcam_live_closed', { detail: detail })); } catch (e) {}
   }
 
   function flipLiveCamera() {
-    // no camera swap mid-recording — it would re-acquire the stream and
-    // break the MediaRecorder. (Between clips it's free.)
+    // Not while recording: another stream would break the MediaRecorder.
     if (vid.recording) return;
     live.facing = (live.facing === 'environment') ? 'user' : 'environment';
     freezeFrame(); // hide the front/back swap behind the last frame
@@ -2144,17 +2063,15 @@
     resetExposureState(); // new scene → neutral exposure, no lock
     acquireStream().then(function () {
       unfreezeWhenReady();
-      // rebuild the zoom pill for the new facing (front = digital only,
-      // so it'll show digital steps; back = the discovered optical lenses).
+      // The zoom controls for the new facing: digital steps at the front, the lenses at the back.
       discoverLenses().then(function () { buildZoomUI(); bootToWidestLens(); });
     }).catch(function () { unfreeze(); closeLiveCamera(); });
   }
 
   /* ══════════════════════════════════════════════════════════════════════════
-   * VIDEO MODE — record 1080p30 clips, stream chunks to the durable
-   * video queue as they record, finalize into a ZDZ_User_Media video row. Reuses
-   * the same viewfinder, lens engine and geo/job provenance as
-   * photos. See the VID/vid state block near the top for the contract.
+   * VIDEO MODE: record 1080p30 clips, stream chunks to the durable video queue
+   * as they record, finalize into a ZDZ_User_Media video row. The viewfinder,
+   * the lenses, the place and the Job are the photos'. See VID and vid above.
    * ════════════════════════════════════════════════════════════════════════ */
   var vidPosters = {};   // capture_uid → first-frame JPEG Blob (in-memory, this session)
 
@@ -2214,7 +2131,7 @@
 
   function updateVidStatus() {
     var s = el('zcam-live-status'); if (!s || vid.mode !== 'video') return;
-    if (vid.recording) return;                       // the timer HUD speaks while recording
+    if (vid.recording) { s.textContent = 'Recording'; return; }   // the clock below it counts
     var saved = vid.savedClips || 0;
     s.textContent = saved > 0 ? (saved + ' clip' + (saved === 1 ? '' : 's') + ' saved') : 'Ready to record';
   }
@@ -2234,12 +2151,11 @@
     }
   }
 
-  /* rotated-record pipe. When the device is turned, draw each preview
-   * frame onto a canvas rotated upright and record THAT (audio re-added from the
-   * live stream), so the saved clip is upright everywhere with no rotation
-   * metadata to lose. Orientation is LOCKED for the clip. Returns the recordable
-   * MediaStream, or null if canvas.captureStream isn't available (the caller then
-   * records the raw stream — no worse than before). */
+  /* When the phone is turned, each preview frame is drawn onto a canvas turned
+   * upright and THAT is recorded (with the live stream's sound), so the saved clip
+   * is upright everywhere, with no rotation metadata to lose. The angle is locked
+   * for the clip. Returns the stream to record, or null where the browser has no
+   * canvas.captureStream (the caller then records the raw stream). */
   function buildRotatedRecordStream(cw) {
     var video = el('zcam-live-video');
     if (!video || !video.videoWidth) return null;
@@ -2283,8 +2199,7 @@
     var video = el('zcam-live-video');
     if (!video || !live.stream) return;
     var mime = pickVideoMime();
-    // lock this clip's orientation. Rotated → record the upright canvas
-    // pipe; upright (cw===0) → record the raw stream exactly as before.
+    // The clip's angle, locked now: turned, the upright canvas is recorded; upright, the raw stream.
     var cw = captureCorrectionCW();
     vid.recordCW = cw;
     teardownPipe();
@@ -2347,6 +2262,7 @@
     vid.recording = true;
     requestWakeLock();
     applyRecUI(true);
+    updateVidStatus();
     startRecTimer();
   }
 
@@ -2366,7 +2282,7 @@
 
   function onVidChunk(blob) {
     var uid = vid.captureUid, idx = vid.idx++;
-    ZCamVideoQueue.addChunk(uid, idx, blob, false).then(function () {
+    ZCamVideoQueue.addChunk(uid, idx, blob).then(function () {
       drainVideoChunks();
     }).catch(function (e) { if (window.console) console.warn('ZCAM video: chunk persist failed', e && e.message); });
   }
@@ -2541,13 +2457,9 @@
     });
   }
 
-  // Shutter: grab the current frame and feed it to the standard ingest
-  // pipeline. The viewfinder keeps running throughout. v1.5.0: when digital
-  // zoom is active the capture crops the SAME center region the preview
-  // shows (real pixels, no upscaling) — WYSIWYG.
-  // grab the current viewfinder frame (center-cropped to the active
-  // digital zoom, with software-EV baked in) onto a fresh canvas. Returns the
-  // canvas, or null if the stream isn't paintable yet.
+  // The current viewfinder frame on a fresh canvas: cropped to the SAME center
+  // region the preview shows at this digital zoom (real pixels, no upscaling),
+  // with the software exposure applied. Null if the stream isn't paintable yet.
   function grabFrameCanvas() {
     var video = el('zcam-live-video');
     if (!video || !video.videoWidth) return null;
@@ -2561,9 +2473,8 @@
     c.height = sh;
     try {
       var ctx = c.getContext('2d');
-      // bake SOFTWARE exposure comp into the capture so the JPEG
-      // matches the preview exactly (native exposureCompensation, when the
-      // device supports it, is already in the sensor stream — no baking).
+      // Software exposure goes into the picture, so the JPEG matches the
+      // preview. (A native exposureCompensation is in the stream already.)
       var g = (!expoSt.nativeEv && Math.abs(expoSt.ev) > 0.02) ? Math.pow(2, expoSt.ev) : 1;
       if (g !== 1 && canvasFilterOK) {
         ctx.filter = 'brightness(' + g.toFixed(3) + ')';
@@ -2586,18 +2497,15 @@
         }
       }
     } catch (e) { return null; }
-    // bake device orientation in so the saved pixels are always upright
-    // (dimensions swap on the quarter turns). cw===0 (upright) returns c as-is.
+    // Turned upright (width and height swap on the quarter turns).
     return orientedCanvas(c, captureCorrectionCW());
   }
 
-  // is this a blown-out / not-yet-settled frame? TRUE only for a
-  // near-uniform, near-white frame — the classic iOS "auto-exposure hasn't
-  // converged yet" grab (the whole frame washes out bright for the first few
-  // hundred ms after the stream starts / a lens switch). A genuinely bright but
-  // STRUCTURED scene (sky, snow, a sunlit house) has real tonal variance and is
-  // kept. Never throws: a read error (e.g. a tainted canvas) returns false so
-  // it can never block a capture.
+  // A washed-out frame? TRUE only for a near-uniform, near-white one: iOS gives
+  // them for the first few hundred ms after the stream starts or a lens switch,
+  // before the automatic exposure has settled. A bright scene with something in
+  // it (sky, snow, a white wall in the sun) varies in tone and is kept. Never
+  // throws: a read error returns false, so it can never block a photo.
   function frameLooksBlownOut(c) {
     try {
       var w = 40, h = 40;
@@ -2617,9 +2525,8 @@
   }
 
   function liveShutter() {
-    requestOrientationPermission(); // v1.13.14: in the tap, once, after the shot is framed
-    // in video mode the shutter is a push-to-record / push-to-stop
-    // toggle (not a photo). Guarded so an unsupported engine can never record.
+    requestOrientationPermission(); // In the tap, once, after the shot is framed
+    // In Video the shutter starts and stops the recording.
     if (vid.mode === 'video') { toggleRecording(); return; }
     if (live.busy) return;
     var video = el('zcam-live-video');
@@ -2630,16 +2537,14 @@
     attemptCapture(0);
   }
 
-  // capture with a settle-retry. If the grabbed frame is a blown-out
-  // not-yet-settled frame, wait a beat for the sensor's auto-exposure to
-  // converge and grab again (up to a few tries, ~1s total) — so a washed-out
-  // frame is never what gets saved. On the last try we keep whatever we have,
-  // so a shot is never lost (a genuinely uniform-bright scene still saves).
+  // If the frame is washed out, wait a moment for the exposure to settle and
+  // grab again (a few tries, about 1 s in all). The last try is kept whatever it
+  // looks like, so a shot is never lost.
   function attemptCapture(tries) {
     var c = grabFrameCanvas();
     if (!c) { live.busy = false; return; }
     if (tries < 4 && frameLooksBlownOut(c)) {
-      releaseCanvas(c);   // v1.13.14
+      releaseCanvas(c);
       setTimeout(function () { attemptCapture(tries + 1); }, 280);
       return;
     }
@@ -2647,11 +2552,11 @@
   }
 
   function finishCapture(c) {
-    showCapturedStill(c); // full-screen "this is the photo you took"
+    showCapturedStill(c);
     if (!c.toBlob) { live.busy = false; return; } // (Safari 11+ has toBlob)
     c.toBlob(function (blob) {
       live.busy = false;
-      releaseCanvas(c);   // v1.13.14: the JPEG is made; free the 48 MB frame now
+      releaseCanvas(c);   // the JPEG is made
       if (!blob || !blob.size) {
         if (window.console) console.warn('ZCAM: empty frame — try again');
         return;
@@ -2663,15 +2568,15 @@
       catch (e2) { file = blob; try { file.name = name; } catch (e3) {} }
       live.shots++;
       updateLiveStatus();
-      ingestCapture(file);
+      ingestCapture(file, true);   // from the live viewfinder, where the reader's line shows
     }, 'image/jpeg', 0.92);
   }
 
   /* ── Capture entry points ───────────────────────────────────────────── */
 
   function openNativeCamera() {
-    // the system-camera round trip is long; a fix requested now is
-    // usually waiting by the time the user comes back with a photo.
+    // A location asked for now is usually there by the time the person comes
+    // back from the phone's own camera with a photo.
     prewarmGeo();
     var input = el('zcam-w-file');
     if (input) input.click();
@@ -2702,23 +2607,15 @@
     ingestCapture(file);
   }
 
-  // Shared ingest for BOTH capture paths — the in-page live camera
-  // and the native file-input fallback. Reads the note/sticky label, resolves
-  // provenance, persists durably (IndexedDB + liveBytes), renders the queue
-  // item, and kicks the background upload. The single entry point into the
-  // proven v1.2.x pipeline.
-  /* ── v1.11.0: Upload payload prep + retry policy — the same as the Media app
-   * so both apps share the same resilient uploader.
-   * Resolution-first shrink (a photo already within UP_MAX_EDGE uploads
-   * UNTOUCHED; a bigger one is reduced to UP_MAX_EDGE at q0.92 — the LTE speed
-   * win), a DNG's embedded JPEG pulled out rather than sending the RAW, and a
-   * transient-vs-permanent retry classification with backoff. GPS/where/when are
-   * read from the ORIGINAL (readProvenance) BEFORE prep and sent as fields, so
-   * the shrink (which strips EXIF) never loses the geotag. Every path falls back
-   * to the ORIGINAL file on any trouble — reliability then rests on the durable
-   * queue + retry, exactly as before. ──────────────────────────────────────── */
+  /* ── What is uploaded, and when it is tried again (as in the Media app) ─────
+   * A photo within UP_MAX_EDGE goes up UNTOUCHED; a bigger one is reduced to it
+   * at q0.92, which is much faster on a phone network. Of a DNG only the JPEG
+   * inside goes, not the RAW. GPS and time are read from the ORIGINAL
+   * (readProvenance) and sent as fields, because the reduced file has no EXIF.
+   * On any trouble the ORIGINAL file is sent. A failure that may pass is tried
+   * again after a wait; a real "no" waits for the person. ─────────────────── */
   var UP_MAX_EDGE   = 3000;      // only shrink photos LARGER than this on the long edge
-  var UP_JPEG_Q     = 0.92;      // re-encode quality (high — resolution is paramount)
+  var UP_JPEG_Q     = 0.92;      // re-encode quality
   var UP_MIN_SHRINK = 1200000;   // don't even decode files under ~1.2 MB
   function upExt(name) { var m = /\.([a-z0-9]+)$/i.exec(name || ''); return m ? m[1].toLowerCase() : ''; }
   function upBase(name) { return (name || 'photo').replace(/\.[^.]+$/, ''); }
@@ -2792,17 +2689,23 @@
         : file;
     });
   }
-  // Retry policy: transient/gateway statuses retry with backoff; a
-  // real "no" (auth, too large, bad file) is NOT auto-retried so it isn't
-  // hammered forever — it stays in the queue with a manual Retry button.
+  // The photo check refused the photo ({ code: 'not_a_photo', message }): its words, or ''.
+  function refusalWords(resp) {
+    var d = resp && !resp.success ? resp.data : null;
+    return (d && typeof d === 'object' && d.code === 'not_a_photo') ? String(d.message || refusedWords()) : '';
+  }
+  function refusedWords() { return String(cfg().refused || 'This photo was not accepted.'); }
+  // A gateway's or a busy server's status may pass; a real "no" (auth, too large, bad file) is not tried again by
+  // itself: it stays in the queue with a Retry button.
   function isRetriableStatus(s) { return s === 0 || s === 408 || s === 429 || s === 500 || s === 502 || s === 503 || s === 504; }
   function uploadBackoffMs(tries) { return Math.min(30000, 1500 * Math.pow(2, Math.max(0, tries - 1))) + Math.floor(Math.random() * 500); }
 
-  function ingestCapture(file) {
-    // Grab the note typed before this shot. Normally we clear the field so a
-    // one-off note doesn't stick to the next, unrelated photo — BUT if a sticky
-    // pre-label is active (and not expired), we re-apply it so every shot in the
-    // session carries it. An expired sticky clears itself with a quiet note.
+  // Both ways to a photo, the live camera and the phone's own, come in here: the note, the place and time, the queue
+  // (IndexedDB + liveBytes), the row on the page, and the upload in the background.
+  function ingestCapture(file, fromLive) {
+    // The note typed before this shot. The field is cleared after it, so a note
+    // for one photo doesn't stick to the next, unless a sticky label is active:
+    // that one goes with every shot until it expires.
     var note = readNote();
     if (isStickyActive()) {
       note = stickyLabel.value;        // authoritative while active
@@ -2812,12 +2715,14 @@
       if (stickyLabel.value !== '') { clearStickyLabel('expired'); }
       clearNote();
     }
+    // What this shot is for and what the reader's line said, read at the shutter: the session may close before the
+    // record is written.
+    var forAtShot = forContext();
+    var seeAtShot = seeShown(fromLive === true);
 
-    // v1.8.0 ORDERING CHANGE, and it is the most important line in this file:
-    // NOTHING may sit between reading the file and persisting it. Geolocation
-    // used to be awaited here, which meant a 4-second window per shot where the
-    // photo lived only in this closure and a backgrounded app lost it outright.
-    // Now we queue first and patch coordinates onto the durable record after.
+    // NOTHING may wait between reading the file and queueing it: until then the
+    // photo exists only in memory, and an app that goes to the background loses
+    // it. Queue first; the coordinates are added to the queued record after.
     prepareUpload(file).then(function (uploadFile) {
     return readProvenance(file).then(function (prov) {
       // GPS that came straight off the file's EXIF is 'exif'-sourced and always
@@ -2830,27 +2735,25 @@
       var meta = {};
       if (prov.geo_source)  meta.geo_source  = prov.geo_source;
       if (prov.time_source) meta.time_source = prov.time_source;
-      if (jobContext())     meta.job_id      = jobContext();   // v1.8.0
+      if (jobContext())     meta.job_id      = jobContext();
+      if (forAtShot)        meta['for']      = forAtShot;     // kept on the durable record
+      if (seeAtShot)        meta.see_shown   = seeAtShot;
 
-      // Persist to IndexedDB — the capture is now DURABLE. The note travels
-      // with the record so a Background-Sync retry still carries it.
-      // also capture the theme's fresh wp_rest nonce (zdzData.nonce) at
-      // shutter — it rides the record (rest_nonce) so the Service Worker, which
-      // has no window.zdzData, can authenticate a Background-Sync retry too.
+      // Into IndexedDB: from here the photo is safe. The note and the nonces go
+      // with the record, because the service worker, which may send it later,
+      // has no page to read them from.
       return ZCamQueue.add(uploadFile, prov, meta, {
         ajaxurl: cfg().ajaxurl,
         nonce: cfg().nonce,
         rest_nonce: (window.zdzData && window.zdzData.nonce) || '',
-        note: note,
-        source_ref: jobContext() ? ('job:' + jobContext()) : ''
+        note: note
       }).then(function (rec) {
         // Safe from here. Now go looking for coordinates.
         if (prov.gps_lat != null || !st.geoFallback) return rec;
         return resolveGeo().then(function (r) {
           var m = rec.meta || {};
           if (!r.fix) {
-            // Carry WHY, so the server log can separate "declined" from "no
-            // signal in a metal-roofed patio" -- previously indistinguishable.
+            // Carry WHY, so the server log can tell "declined" from "no signal".
             m.geo_reason = r.reason || 'unavailable';
             return ZCamQueue.update(rec.id, { meta: m })
               .then(function (u) { return u || rec; })
@@ -2865,11 +2768,9 @@
       });
     });
     }).then(function (rec) {
-      // rec.buf is the in-memory ArrayBuffer add() just wrote (NOT a
-      // DB read-back). Keep it for this session so the upload can't be
-      // defeated by iOS returning an empty buffer for a fresh record.
+      // rec.buf is the ArrayBuffer add() just wrote, not a read-back (see "Live
+      // bytes" above).
       rememberLiveBytes(rec.capture_uid, rec.buf);
-      // session bookkeeping — count this capture's save when it lands.
       if (live.open) { live.uids[rec.capture_uid] = 1; updateLiveStatus(); }
       var thumbUrl = '';
       // Use the live picker File for the optimistic thumb (still in scope, most
@@ -2881,15 +2782,15 @@
     }).catch(function (err) {
       // IndexedDB unavailable (rare). Fall back to a direct one-shot upload so
       // the user is never blocked — provenance + note still sent, just not durable.
-      directUploadFallback(file, note);
+      directUploadFallback(file, note, forAtShot, seeAtShot);
       if (window.console) console.warn('ZCAM queue unavailable, direct upload:', err && err.message);
     });
   }
 
   /* ── Foreground drain (runs while an app tab is open) ─────────────────── */
 
-  // the caller resolves (and verifies) the upload bytes first and
-  // passes them in — this form NEVER carries an unverified IndexedDB read.
+  // The caller checks the bytes first and passes them in: this form never carries
+  // an unchecked IndexedDB read.
   function buildUploadForm(rec, blob) {
     var fd = new FormData();
     fd.append('action', 'zcam_save_photo');
@@ -2908,23 +2809,21 @@
     if (rec.meta && rec.meta.gps_accuracy != null) fd.append('gps_accuracy', rec.meta.gps_accuracy);
     if (rec.meta && rec.meta.geo_reason) fd.append('geo_reason', rec.meta.geo_reason);
     if (rec.meta && rec.meta.job_id) fd.append('job_id', rec.meta.job_id);
-    if (rec.source_ref) fd.append('source_ref', rec.source_ref);
+    if (rec.meta && rec.meta['for'] && typeof rec.meta['for'] === 'object') {
+      fd.append('for_app', rec.meta['for'].app || ''); fd.append('for_kind', rec.meta['for'].kind || ''); fd.append('for_ref', rec.meta['for'].ref || '');
+    }
+    if (rec.meta && (rec.meta.see_shown === 'on' || rec.meta.see_shown === 'watch' || rec.meta.see_shown === 'none')) fd.append('see_shown', rec.meta.see_shown);
     if (rec.note) fd.append('note', rec.note);    // photo purpose (optional)
     return fd;
   }
 
-  // Upload one record via XMLHttpRequest — the SAME transport the Media app uses
-  // successfully. We moved off fetch() deliberately: fetch gives no upload
-  // progress and, combined with a Blob streamed out of IndexedDB, was part of the
-  // path that hung with no server log. XHR's onload/onerror/ontimeout ALWAYS
-  // fire (even on odd HTTP statuses or a stalled body), so a request can never
-  // sit forever — it resolves, errors, or times out. Resolves with resp.data on
-  // success; rejects otherwise. capture_uid keeps any retry idempotent.
-  var UPLOAD_TIMEOUT_MS = 45000; // generous for a big HEIC on a slow site link
+  // Upload one record. XMLHttpRequest, not fetch(): it reports upload progress,
+  // and one of onload/onerror/ontimeout always fires, even on a stalled body, so
+  // a request never sits forever. Resolves with resp.data on success; rejects
+  // otherwise. capture_uid keeps any retry idempotent.
+  var UPLOAD_TIMEOUT_MS = 45000; // enough for a big HEIC on a slow connection
   function uploadRecord(rec) {
     return new Promise(function (resolve, reject) {
-      // verified bytes only (IndexedDB read-back checked against the
-      // recorded size, in-memory fallback) — never POST an empty body.
       var blob = resolveUploadBlob(rec);
       if (!blob) { reject(new Error('no-bytes')); return; } // skip; sweep retries
       var fd;
@@ -2933,10 +2832,8 @@
 
       var xhr = new XMLHttpRequest();
       xhr.open('POST', rec.ajaxurl || cfg().ajaxurl, true);
-      xhr.withCredentials = true;                 // send the auth cookie (parity w/ Media)
+      xhr.withCredentials = true;                 // send the auth cookie
       xhr.timeout = UPLOAD_TIMEOUT_MS;            // hard stop → ontimeout fires
-      // fresh wp_rest auth via X-WP-Nonce (legacy nonce field is still
-      // in the form body as a server-side fallback — dual-accept).
       var rn = restNonce(rec);
       if (rn) xhr.setRequestHeader('X-WP-Nonce', rn);
       if (xhr.upload) {
@@ -2948,12 +2845,10 @@
         var resp = null;
         try { resp = JSON.parse(xhr.responseText); } catch (err) { resp = null; }
         if (resp && resp.success) { resolve(resp.data); return; }
-        // classify — a transient/gateway status is retriable; a real
-        // "no" (auth, 413 too-large, bad file) is permanent and fails fast so a
-        // genuinely bad photo isn't auto-retried forever.
-        var e = new Error(resp && resp.data ? String(resp.data) : ('Failed (' + xhr.status + ')'));
+        var e = new Error(refusalWords(resp) || (resp && resp.data ? String(resp.data) : ('Failed (' + xhr.status + ')')));
         e.retriable = isRetriableStatus(xhr.status);
         e.httpStatus = xhr.status;
+        e.refused = !!refusalWords(resp);   // the photo check said no: never retried, its words shown
         reject(e);
       };
       xhr.onerror   = function () { var e = new Error('network'); e.retriable = true; reject(e); };
@@ -2962,11 +2857,10 @@
     });
   }
 
-  // An item is "stranded" if it's been in 'uploading' longer than this — i.e. a
-  // previous attempt's fetch hung and never settled (e.g. the tab was closed mid-
-  // upload, or a pre-timeout build left it stuck). We reclaim it as 'failed' so it
-  // re-enters the retry flow instead of spinning forever. Must exceed the upload
-  // timeout so we never reclaim an attempt that's legitimately still in flight.
+  // An item is "stranded" when it has been in 'uploading' longer than this: its
+  // attempt never ended (the tab was closed on the way). It becomes 'failed', so
+  // it is tried again and its row stops spinning. Longer than the upload timeout,
+  // so an attempt still on its way is never taken.
   var STUCK_UPLOAD_MS = 90000;
   // Foreground lease lifetime. Must EXCEED UPLOAD_TIMEOUT_MS (45s) so a request
   // that is legitimately still in flight never has its lease expire out from
@@ -3001,11 +2895,10 @@
           // Skip anything the Service Worker is actively uploading (a live lease
           // it owns). This is the page half of the single-uploader guarantee: we
           // never start a second POST for a record the SW already holds.
+          if (r.refused) return false;   // refused by the photo check: only Discard clears it
           if (ZCamQueue.isLeasedByOther(r, 'fg')) return false;
-          // a PERMANENT failure (auth / 413 / bad file) is not auto-
-          // retried — it waits for a manual Retry. A transient failure waits out
-          // its backoff before the next auto-attempt. `force` (reconnect / manual
-          // Retry) bypasses both so a recovered network retries immediately.
+          // A permanent failure waits for the person's Retry; a passing one waits
+          // out its backoff. `force` (back online, or Retry) skips both.
           if (!force) {
             if (r.permanent) return false;
             if (r.next_retry_at && r.next_retry_at > Date.now()) return false;
@@ -3014,7 +2907,7 @@
         })
         .sort(function (a, b) { return a.created_at - b.created_at; });
 
-      // Sequential to avoid hammering a weak shop connection.
+      // One at a time: kinder to a weak connection.
       return queue.reduce(function (chain, rec) {
         return chain.then(function () {
           // CLAIM the record (atomic read-modify-write). If we don't win — another
@@ -3026,18 +2919,15 @@
                 forgetLiveBytes(claimed.capture_uid); // saved — release the bytes
                 markQueueItemDone(claimed.id, data);
                 st.galLoaded = false; // gallery is now stale
-                // carry the capture_uid so the session counter can
-                // attribute this save to the current shooting session.
+                // With its capture_uid, so the session's counter and an app that
+                // opened the camera know which photo this was.
                 if (data && typeof data === 'object') data._capture_uid = claimed.capture_uid;
                 document.dispatchEvent(new CustomEvent('zcam_photo_saved', { detail: data }));
               });
             }).catch(function (err) {
-              // classify the failure and release the lease in ONE write.
-              // A transient/gateway failure gets a BACKOFF before the next auto-
-              // attempt (no hammering a weak uplink); a PERMANENT failure (auth /
-              // 413 / bad file) is NOT auto-retried — it waits for a manual Retry.
-              // Either way the record STAYS (lossless); capture_uid keeps any
-              // retry idempotent. A reconnect (online) or manual Retry forces it.
+              // The outcome and the lease's end in ONE write: a wait before the
+              // next attempt, or permanent (see isRetriableStatus). Either way
+              // the record STAYS.
               var tries = (claimed.tries || 0) + 1;
               var permanent = !!(err && err.retriable === false);
               var patch = {
@@ -3046,8 +2936,14 @@
                 permanent: permanent,
                 next_retry_at: permanent ? 0 : (Date.now() + uploadBackoffMs(tries))
               };
+              if (err && err.refused) {
+                // The photo check refused it: never sent again. The lease is one no drain owns and none can outwait, so
+                // the service worker leaves the record alone too. The row shows why; only Discard clears it.
+                patch.refused = true; patch.refused_msg = err.message; patch.permanent = true; patch.next_retry_at = 0;
+                patch.lease_owner = 'refused'; patch.lease_until = Number.MAX_SAFE_INTEGER;
+              }
               return ZCamQueue.release(claimed.id, patch)
-                .then(function () { markQueueItemFailed(claimed.id); });
+                .then(function () { markQueueItemFailed(claimed.id, patch.refused ? patch.refused_msg : ''); });
             });
           });
         });
@@ -3067,7 +2963,7 @@
   }
 
   // IndexedDB-less fallback: one-shot upload, no persistence.
-  function directUploadFallback(file, note) {
+  function directUploadFallback(file, note, forShot, seeShot) {
     // Same uid for the life of this attempt, including retries.
     var fallbackUid = 'f' + Date.now().toString(36) + '-' +
       Math.floor(Math.random() * 0x10000).toString(36);
@@ -3077,28 +2973,24 @@
         fd.append('action', 'zcam_save_photo');
         fd.append('nonce', cfg().nonce);
         fd.append('photo', file, file.name || ('photo-' + Date.now() + '.jpg'));
-        // this path used to omit capture_uid entirely, so it had NO
-        // server-side idempotency -- source_ref fell back to 'photo:<att_id>'
-        // and a retry inserted a duplicate row. Mint one here too.
-        fd.append('capture_uid', fallbackUid);
-        // captured_at is now always present (EXIF or device-clock fallback).
+        fd.append('capture_uid', fallbackUid);   // so a second send of it is not a second photo
         if (prov.captured_at) fd.append('captured_at', prov.captured_at);
         if (prov.gps_lat != null) fd.append('gps_lat', prov.gps_lat);
         if (prov.gps_lng != null) fd.append('gps_lng', prov.gps_lng);
         if (prov.geo_source) fd.append('geo_source', prov.geo_source);
         if (prov.time_source) fd.append('time_source', prov.time_source);
         if (prov.gps_accuracy != null) fd.append('gps_accuracy', prov.gps_accuracy);
-        if (jobContext()) { fd.append('job_id', jobContext()); fd.append('source_ref', 'job:' + jobContext()); }
+        if (jobContext()) fd.append('job_id', jobContext());
+        if (forShot) { fd.append('for_app', forShot.app); fd.append('for_kind', forShot.kind); fd.append('for_ref', forShot.ref); }
+        if (seeShot) fd.append('see_shown', seeShot);
         if (note) fd.append('note', note);
         var tmp = { id: 'tmp' + Date.now() };
         var thumb = ''; try { thumb = URL.createObjectURL(file); } catch (e) {}
         renderQueueItem({ id: tmp.id }, thumb);
-        // XHR here too (parity with the durable path + the Media app).
         var xhr = new XMLHttpRequest();
         xhr.open('POST', cfg().ajaxurl, true);
         xhr.withCredentials = true;
         xhr.timeout = UPLOAD_TIMEOUT_MS;
-        // fresh wp_rest auth via X-WP-Nonce (dual-accept server-side).
         var rn = restNonce(null);
         if (rn) xhr.setRequestHeader('X-WP-Nonce', rn);
         if (xhr.upload) {
@@ -3109,16 +3001,14 @@
         xhr.onload = function () {
           var resp = null; try { resp = JSON.parse(xhr.responseText); } catch (e) { resp = null; }
           if (resp && resp.success) { markQueueItemDone(tmp.id, resp.data); st.galLoaded = false; }
-          else markQueueItemFailed(tmp.id);
+          else markQueueItemFailed(tmp.id, refusalWords(resp));
         };
         xhr.onerror   = function () { markQueueItemFailed(tmp.id); };
         xhr.ontimeout = function () { markQueueItemFailed(tmp.id); };
         xhr.send(fd);
       };
-      // Honour geo-fallback here too so direct-upload captures are still
-      // geotagged. This path has no durable record to patch afterwards, so it
-      // does have to wait -- but it now uses the PREWARMED fix, which is
-      // usually already in hand, and it is the rare no-IndexedDB path.
+      // This path has no queued record to add the place to afterwards, so it waits
+      // for the fix, which the prewarm usually has in hand already.
       if (prov.gps_lat == null && st.geoFallback) {
         resolveGeo().then(function (r) {
           if (r.fix) {
@@ -3140,9 +3030,8 @@
   function queueStrip() {
     var strip = el('zcam-w-queue');
     if (!strip) return null;
-    // No display toggling: the strip always occupies its reserved space (CSS
-    // min-height), so adding/removing items never changes the widget's height
-    // and the dashboard never shifts under the user (the CLS fix).
+    // The strip always keeps its space (CSS min-height), so rows that come and
+    // go never move the dashboard under the person.
     return strip;
   }
 
@@ -3159,7 +3048,7 @@
     // Status-aware rehydration: an item restored from IndexedDB in a 'failed'
     // state must show its Retry affordance immediately, not a spinner that only
     // corrects later. (Fresh captures are 'pending' → spinner is right.)
-    if (rec && rec.status === 'failed') markQueueItemFailed(rec.id);
+    if (rec && rec.status === 'failed') markQueueItemFailed(rec.id, rec.refused ? (rec.refused_msg || refusedWords()) : '');
   }
 
   // Reflect upload progress in the item's label ("Uploading… 42%"). Cosmetic and
@@ -3196,8 +3085,7 @@
     }, 2200);
   }
 
-  // Remove a queue item's row from the strip with the same fade the
-  // success path uses.
+  // Remove a row from the strip, with the fade a saved one has.
   function removeQueueItemRow(item) {
     if (!item || !item.parentNode) return;
     item.classList.remove('zcam-w-q-item-failed');
@@ -3206,9 +3094,8 @@
     setTimeout(function () { if (item.parentNode) item.parentNode.removeChild(item); }, 300);
   }
 
-  /* Clearing failed uploads one row at a time, two taps each, is slow. With two or more failed photos, one
-   * line above the list now says how many and acts on all of them: Retry all, or Discard
-   * (two taps, because for a photo that never uploaded this deletes the only copy). */
+  /* With two or more failed photos, one line above the list says how many and acts on all of them: Retry all, or
+   * Discard (two taps, because for a photo that never uploaded this deletes the only copy). */
   function failedRows() {
     var q = el('zcam-w-queue');
     return q ? Array.prototype.slice.call(q.querySelectorAll('.zcam-w-q-item-failed')) : [];
@@ -3272,16 +3159,22 @@
     });
   }
 
-  function markQueueItemFailed(id) {
+  function markQueueItemFailed(id, refusedMsg) {
     var item = el('zcam-q-' + id); if (!item) return;
     var state = item.querySelector('.zcam-w-q-state');
+    if (state && refusedMsg) {
+      // The photo check refused it. Say why, offer only Discard (a Retry would be refused again), and keep it out of
+      // "Retry all" and the failed count: nothing about it is a network fault.
+      state.innerHTML = '<span class="zcam-w-q-label zcam-w-q-fail">' + esc(refusedMsg) + '</span>' +
+                        '<button type="button" class="zcam-w-q-discard" aria-label="Discard this photo">&times;</button>';
+      item.classList.add('zcam-w-q-item-refused');
+      bindDiscard(item, state, id);
+      return;
+    }
     if (state) {
-      // a failed item can now be DISCARDED by the user, not only
-      // retried. Records whose stored bytes never read back (the iOS empty-
-      // bytes flakiness) used to sit in the queue forever, re-rendered on
-      // every load with no way out short of clearing site data. Discard is
-      // two-tap (arm → confirm) because for a never-uploaded photo this
-      // deletes the ONLY copy.
+      // Retry, or Discard (a photo whose stored bytes never read back would
+      // otherwise stay in the list for good). Two taps to discard: for a photo
+      // that never uploaded this deletes the ONLY copy.
       state.innerHTML = '<span class="zcam-w-q-label zcam-w-q-fail">Upload failed</span>' +
                         '<button type="button" class="zcam-w-q-retry">Retry</button>' +
                         '<button type="button" class="zcam-w-q-discard" aria-label="Discard this photo">&times;</button>';
@@ -3290,15 +3183,21 @@
         // `id` here is the raw IndexedDB record id passed into this function.
         var realId = (typeof id === 'number') ? id : parseInt(id, 10);
         if (!isNaN(realId)) {
-          // a manual Retry clears any permanent/backoff gate and forces
-          // an immediate attempt.
           ZCamQueue.update(realId, { status: 'pending', permanent: false, next_retry_at: 0 }).then(function () {
             state.innerHTML = '<span class="zcam-w-spinner"></span><span class="zcam-w-q-label">Uploading…</span>';
-            item.classList.remove('zcam-w-q-item-failed'); syncFailSummary(); // v1.13.14
+            item.classList.remove('zcam-w-q-item-failed'); syncFailSummary();
             pumpForeground(true);
           });
         }
       });
+      bindDiscard(item, state, id);
+    }
+    item.classList.add('zcam-w-q-item-failed');
+    syncFailSummary();
+  }
+
+  // The two-tap Discard, shared by a failed row and a refused one.
+  function bindDiscard(item, state, id) {
       var del = state.querySelector('.zcam-w-q-discard');
       if (del) del.addEventListener('click', function () {
         // First tap arms; second tap (within 4s) actually discards.
@@ -3326,9 +3225,6 @@
           // record resurfaces on next load and can be discarded again
         });
       });
-    }
-    item.classList.add('zcam-w-q-item-failed');
-    syncFailSummary();   // v1.13.14
   }
 
   /* ── Gallery (recent photos) ────────────────────────────────────────── */
@@ -3352,7 +3248,6 @@
             ? '<div class="zcam-w-gallery-note">' + esc(p.description) + '</div>' : '';
           item.innerHTML =
             '<img class="zcam-w-gallery-thumb" src="' + esc(p.thumbnail_url) + '"' +
-              // high-density screens take the 768-pixel thumb.
               (p.thumbnail_2x_url ? ' srcset="' + esc(p.thumbnail_url) + ' 1x, ' + esc(p.thumbnail_2x_url) + ' 2x"' : '') +
               ' alt="' + esc(p.title) + '" loading="lazy" />' +
             '<div class="zcam-w-gallery-info"><div class="zcam-w-gallery-title">' + esc(p.title) + '</div>' +
@@ -3360,7 +3255,7 @@
             '<div class="zcam-w-gallery-meta"><span>' + timeAgo(p.created_at) + '</span><span class="zcam-w-badge">' + src + '</span></div></div>' +
             '<div class="zcam-w-gallery-actions">' +
             '<a class="zcam-w-btn zcam-w-btn-sm zcam-w-gal-view" href="' + esc(p.file_url) + '" target="_blank" rel="noopener">View</a>' +
-            '<button class="zcam-w-btn zcam-w-btn-sm zcam-w-gal-del" data-id="' + p.id + '" style="color:#DC2626;">Delete</button></div>';
+            '<button class="zcam-w-btn zcam-w-btn-sm zcam-w-gal-del" data-id="' + p.id + '" style="color:var(--sys-tint-error-fg,#991B1B);">Delete</button></div>';
           gal.appendChild(item);
         });
         gal.querySelectorAll('.zcam-w-gal-del').forEach(function (btn) {
@@ -3403,9 +3298,7 @@
       // still marked 'uploading' is a leftover from a previous session (crash /
       // tab-close mid-upload). Reset those to 'pending' so they upload again —
       // EXCEPT any the Service Worker is genuinely draining right now (a live
-      // lease it owns); leave those for the SW. Clearing the stale state here is
-      // what lets a fresh failed/orphaned record show its spinner→retry honestly
-      // instead of waiting out the 90s stuck-sweep.
+      // lease it owns); leave those for the SW.
       var orphans = items.filter(function (r) {
         return r.status === 'uploading' && !(r.lease_until && r.lease_until > now && r.lease_owner === 'sw');
       });
@@ -3416,7 +3309,7 @@
       items.filter(function (r) { return r.status !== 'done'; })
            .sort(function (a, b) { return a.created_at - b.created_at; })
            .forEach(function (r) {
-             // Rebuild a thumb from the stored bytes (buf → Blob; legacy file as fallback).
+             // A small picture from the stored bytes.
              var thumb = ''; try { var b = ZCamQueue.bufToBlob(r); if (b) thumb = URL.createObjectURL(b); } catch (e) {}
              renderQueueItem(r, thumb);
            });
@@ -3437,8 +3330,7 @@
 
     var fileInput = el('zcam-w-file');
     if (fileInput) fileInput.addEventListener('change', onPhotoChosen);
-    // live-view counter — attribute saves to the current shooting
-    // session (saves of older queued records don't move the counter).
+    // The live camera's counter: only saves of this session's photos move it.
     document.addEventListener('zcam_photo_saved', function (e) {
       var uid = e.detail && e.detail._capture_uid;
       if (uid && live.uids[uid]) {
@@ -3448,7 +3340,9 @@
     });
 
     var captureBtn = el('zcam-w-capture');
-    if (captureBtn) captureBtn.addEventListener('click', triggerCapture);
+    // The widget's own button is a capture no app asked for: it is for nothing, even when a launch's context is still
+    // set (the phone's own camera has no close to clear it).
+    if (captureBtn) captureBtn.addEventListener('click', function () { setForContext(null); triggerCapture(); });
 
     // Note field: toggle the little clear (×) button as the user types.
     var noteInput = el('zcam-w-note');
@@ -3463,13 +3357,9 @@
       });
     }
 
-    // reflect a previously-denied location permission on load, so the
-    // "how to turn it back on" path exists even if the user never taps capture.
+    // A location or camera that was denied is said on load, with the way to turn it
+    // back on, even if the person never taps Take Photo.
     syncGeoChip();
-
-    // same for the camera — reconcile our record with the browser's
-    // actual permission where the engine exposes it, and surface the "camera
-    // off" chip on load if it was denied.
     syncCamPermission();
     syncCamChip();
 
@@ -3481,8 +3371,8 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') {
       pumpForeground();
-      // iOS stops camera tracks when the app is backgrounded —
-      // re-acquire the stream if the live view is open with a dead track.
+      // iOS stops camera tracks when the app goes to the background: start the
+      // stream again if the live view is open with a dead track.
       if (live.open) {
         var dead = !live.stream || live.stream.getVideoTracks().every(function (t) { return t.readyState === 'ended'; });
         if (dead) acquireStream().catch(function () { closeLiveCamera({ message: 'The camera stopped. Tap Take Photo to open it again.' }); });
@@ -3498,20 +3388,23 @@
     setTimeout(function () { if (!document.querySelector('.zcam-w[data-init="1"]')) init(); }, 300);
   });
 
-  // ── Launch intent (theme Bridge v3.2) ────────────────────────────────
-  // Tapping the Camera icon dispatches `zdz_app_launch`. We claim it and open
-  // the native camera immediately — one tap to capture, no dashboard scroll.
+  // ── Launch intent (the theme's Bridge) ───────────────────────────────
+  // A tap on the Camera icon dispatches `zdz_app_launch`. We claim it and open
+  // the camera at once: one tap to a photo, without a scroll to the dashboard.
   document.addEventListener('zdz_app_launch', function (e) {
     if (!e.detail || e.detail.appId !== 'zdz-camera') return;
     e.preventDefault();
     if (!document.querySelector('.zcam-w[data-init="1"]')) init();
-    // Orchestrator: a pre-label ("label all my photos as 'before'") arrives as
-    // options.prelabel. Apply it as a sticky label BEFORE the first capture so
-    // shot #1 is already tagged.
+    // "Label all my photos as 'before'" arrives as options.prelabel, and is in
+    // place before the first photo.
     var opts = e.detail.options || {};
     var pre = opts.prelabel || opts.label || '';
     if (pre) { setStickyLabel(pre); }
-    if (opts.job_id) { setJobContext(opts.job_id); }   // v1.8.0
+    if (opts.job_id) { setJobContext(opts.job_id); }
+    // Every launch sets what its photos are for, or clears it (a launch from the icon is for nothing); a launch for
+    // another app is not for an earlier job either.
+    setForContext(opts['for']);
+    if (forContext() && !opts.job_id) { jobCtx.id = 0; jobCtx.setAt = 0; }
     triggerCapture();
   });
 })();

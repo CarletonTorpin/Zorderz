@@ -420,6 +420,10 @@ class EngineRulesTest(unittest.TestCase):
         self.assertEqual(reg.run("app_x", {}, set()), ("That tool is not available in this conversation.", True))
         self.assertEqual(ran, [])
 
+    def test_core_instructions_ask_for_plain_text(self):
+        # the workspace page puts an answer on the screen as text: a mark would be read as a mark
+        self.assertIn("Write plain text: no Markdown", R.instructions({"instructions_file": ""}))
+
     def test_core_instructions_name_no_one(self):
         text = R.instructions({"instructions_file": ""})
         self.assertIn("⟦c:12⟧", text)

@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Codes - the emailed 6-digit code. [CORE]
+ * ZAGR_Codes - the emailed 6-digit code.
  *
  *   6 digits from the OS CSPRNG; valid 10 minutes; 5 tries, counted in the database with a conditional UPDATE (two
  *   requests can't both take the 5th); a new code no sooner than 60 seconds after the last one for this session. A new

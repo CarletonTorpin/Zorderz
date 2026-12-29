@@ -1,15 +1,12 @@
 <?php
 /**
- * ZIB_Gatekeeper — the ONE class permitted to read Ballast content.
+ * ZIB_Gatekeeper — the ONE class permitted to read indexed mail.
  *
- * The Ballast doctrine's single door. Nothing else in the platform issues a
- * SELECT against wp_zib_messages / _participants; every read comes through here
- * and is default-deny + audited. P2 implements the first whitelisted egress
- * path, `owner_search`: an owner searching their OWN mail. (owner_chat / P3,
- * admin_search + owner_share / P4 add the other three paths later.)
- *
+ * Nothing else in the platform issues a SELECT against wp_zib_messages / _participants; every read comes
+ * through here and is default-deny + audited: an owner's own searches, the chat's questions, opening and
+ * answering a message, and an authorised admin's reading of a mailbox whose gate is on.
  * Guarantees enforced here:
- *   - OWNER-ONLY: owner_user_id = <hard-cast int>; for owner_search the subject
+ *   - OWNER-ONLY: owner_user_id = <hard-cast int>; on every owner path the subject
  *     is FORCED equal to the actor, so cross-user is unexpressible.
  *   - KIOSK DENIED: the shared device never reads mail.
  *   - FAIL-CLOSED: uid 0 / feature off / not owned → deny, logged.
@@ -18,7 +15,6 @@
  *   - SAFE BODIES: the reader returns email body as STRIPPED TEXT — raw email
  *     HTML (attacker-controlled) is never handed to the browser to render.
  *
- * @since 0.3.0 (P2 — owner search)
  * @package Zorderz
  */
 
@@ -34,13 +30,13 @@ class ZIB_Gatekeeper {
 	 *  how many chars of each body the bot is allowed to see. Bounds how much of the
 	 *  owner's OWN mail enters the model context per turn (small, deliberate egress). */
 	const MAX_CHAT_HITS   = 8;
-	const CHAT_EXCERPT_CH = 260;   // v0.9.5: a minimized slice (was 600 — surfaced marketing footers)
+	const CHAT_EXCERPT_CH = 260;   // A minimized slice
 
-	/** owner_followups (P5) — how many THREADS a follow-up digest may surface (a digest
+	/** owner_followups — how many THREADS a follow-up digest may surface (a digest
 	 *  legitimately wants more than a single lookup's 8, but is still bounded + owner-only). */
 	const MAX_FOLLOWUP = 25;
 
-	/** needs_reply (P5.1 "pressing") — a reply you owe from longer ago than this is almost
+	/** needs_reply — a reply you owe from longer ago than this is almost
 	 *  certainly dead; drop it from the "what's pressing" window so the digest stays live and
 	 *  the age term of the pressure score can't be dominated by one ancient thread. ~6 weeks. */
 	const NEEDS_MAX_AGE_DAYS = 45;
@@ -53,15 +49,20 @@ class ZIB_Gatekeeper {
 	private static function t_party(): string { global $wpdb; return $wpdb->prefix . 'zib_participants'; }
 	private static function t_log(): string { global $wpdb; return $wpdb->prefix . 'zib_access_log'; }
 
+	/** Is every folder of the mailboxes read, and not only Inbox and Sent? */
+	private static function every_folder(): bool {
+		return class_exists( 'ZIB_Folders' ) && ZIB_Folders::on();
+	}
+
 	// ── the gate ────────────────────────────────────────────────────
 
-	/** Owner-path gate: logged-in, feature live, NOT the kiosk. */
+	/** Owner-path gate: logged-in, feature live, NOT the shared device. */
 	private static function gate_owner( int $actor ): bool {
 		if ( $actor <= 0 || ! ZIB_Settings::feature_enabled() ) {
 			return false;
 		}
 		if ( function_exists( 'zib_user_is_read_only' ) && zib_user_is_read_only( $actor ) ) {
-			return false; // kiosk is a device, not a person
+			return false; // the shared device is not a person
 		}
 		return true;
 	}
@@ -95,7 +96,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * PUBLIC capability probe: may this user read OTHER people's mail at all (a reader, non-kiosk,
+	 * PUBLIC capability probe: may this user read OTHER people's mail at all (a reader, never the shared device,
 	 * feature live)? Necessary-not-sufficient — a specific mailbox still needs its gate on. The
 	 * engine calls this to decide whether to OFFER the cross-user chat path at all (so a non-reader's
 	 * turn is routed exactly as before). Names no mailbox; reads nothing.
@@ -113,7 +114,7 @@ class ZIB_Gatekeeper {
 	/**
 	 * Admin-read gate: may $actor read $subject's indexed mail RIGHT NOW? Default-deny, the
 	 * admin-side mirror of gate_owner, fenced on every axis:
-	 *   - FEATURE LIVE + actor is a real (non-kiosk) READER (actor_is_reader).
+	 *   - FEATURE LIVE + actor is a READER and not the shared device (actor_is_reader).
 	 *   - PER-MAILBOX GATE ON: the subject's account row carries admin_search_enabled = 1. The
 	 *     admin owns this flag (admin_set_read); with it 0 the mailbox is closed to admins even
 	 *     while indexing continues — so enabling INDEXING never implies READ.
@@ -126,7 +127,7 @@ class ZIB_Gatekeeper {
 			return false;
 		}
 		if ( function_exists( 'zib_user_is_read_only' ) && zib_user_is_read_only( $actor ) ) {
-			return false; // kiosk is a device, not a person
+			return false; // the shared device is not a person
 		}
 		if ( ! self::actor_is_reader( $actor ) ) {
 			return false;
@@ -154,7 +155,7 @@ class ZIB_Gatekeeper {
 		global $wpdb;
 		$limit  = max( 1, min( self::MAX_LIMIT, $limit ) );
 		$offset = max( 0, $offset );
-		$cols   = 'id, ms_conversation_id, folder, direction, class, from_addr, from_name, received_at, subject, snippet, has_attachments';
+		$cols   = 'id, ms_conversation_id, folder, folder_hash, direction, class, from_addr, from_name, received_at, subject, snippet, has_attachments, is_read';
 		$query  = trim( $query );
 
 		if ( '' === $query ) {
@@ -165,7 +166,8 @@ class ZIB_Gatekeeper {
 		} else {
 			$bool = self::build_boolean_query( $query );
 			if ( '' === $bool ) {
-				$rows = array();
+				// Nothing in it that the index is asked for (A to Z and digits): the text itself has it, or nothing has.
+				$rows = 0 === $offset ? self::like_recall( $actor, $query, '', array(), $limit, $cols ) : array();
 			} else {
 				$rows = $wpdb->get_results( $wpdb->prepare(
 					'SELECT ' . $cols . ', MATCH(subject, snippet, parties_text, gist, body_clean_text) AGAINST (%s IN BOOLEAN MODE) AS score
@@ -177,16 +179,22 @@ class ZIB_Gatekeeper {
 				// Defensive fallback if the FULLTEXT index is somehow absent.
 				if ( '' !== (string) $wpdb->last_error ) {
 					$rows = self::like_search( $actor, $query, $limit, $offset, $cols );
+				} elseif ( ! $rows && 0 === $offset ) {
+					// The index keeps whole words of a few letters and more: a short word, a part of a number, or a
+					// script it cannot cut into words is found in the text itself.
+					$rows = self::like_recall( $actor, $query, '', array(), $limit, $cols );
 				}
 			}
 		}
 
-		$out = array();
+		$paths = self::every_folder() ? ZIB_Folders::paths( $actor ) : array();
+		$out   = array();
 		foreach ( (array) $rows as $r ) {
 			$out[] = array(
 				'id'              => (int) $r->id,
 				'conversation'    => (string) $r->ms_conversation_id,
 				'folder'          => (string) $r->folder,
+				'folder_name'     => (string) ( $paths[ (string) ( $r->folder_hash ?? '' ) ] ?? '' ),
 				'direction'       => (string) $r->direction,
 				'class'           => (string) $r->class,
 				'from'            => self::fmt_addr( (string) $r->from_name, (string) $r->from_addr ),
@@ -194,10 +202,43 @@ class ZIB_Gatekeeper {
 				'snippet'         => (string) $r->snippet,
 				'received_at'     => $r->received_at ? (string) $r->received_at : '',
 				'has_attachments' => (int) $r->has_attachments,
+				'unread'          => ( 1 === (int) ( $r->is_read ?? 1 ) ) ? 0 : 1,
 			);
 		}
+		$out = self::with_recipients( $actor, $out );
 		self::log( $actor, $actor, 'owner_search', 'allow', '', substr( sha1( $query ), 0, 16 ), count( $out ) );
 		return array( 'ok' => true, 'results' => $out );
+	}
+
+	/**
+	 * Give the messages this person SENT, and their drafts, a 'to' ("Jane Example +2"): in Sent every message is from the
+	 * same person, and whom it went to is what tells them apart. One read for the whole page.
+	 */
+	private static function with_recipients( int $actor, array $rows ): array {
+		$sent = array();
+		foreach ( $rows as $r ) {
+			if ( in_array( $r['direction'] ?? '', array( 'out', 'draft' ), true ) ) {
+				$sent[] = (int) $r['id'];
+			}
+		}
+		if ( ! $sent ) {
+			return $rows;
+		}
+		global $wpdb;
+		$who = array();
+		foreach ( (array) $wpdb->get_results( $wpdb->prepare(
+			'SELECT message_id, addr, name FROM ' . self::t_party() . ' WHERE owner_user_id = %d AND role = %s AND message_id IN (' . implode( ',', array_fill( 0, count( $sent ), '%d' ) ) . ') ORDER BY id', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; a placeholder for every value
+			array_merge( array( $actor, 'to' ), $sent )
+		) ) as $p ) {
+			$who[ (int) $p->message_id ][] = '' !== trim( (string) $p->name ) ? (string) $p->name : (string) $p->addr;
+		}
+		foreach ( $rows as $i => $r ) {
+			$to = $who[ (int) $r['id'] ] ?? array();
+			if ( $to && in_array( $r['direction'] ?? '', array( 'out', 'draft' ), true ) ) {
+				$rows[ $i ]['to'] = $to[0] . ( count( $to ) > 1 ? ' +' . ( count( $to ) - 1 ) : '' );
+			}
+		}
+		return $rows;
 	}
 
 	/** LIKE fallback (only if FULLTEXT is unavailable). */
@@ -213,7 +254,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.6 SUBSTRING RECALL NET. Fired ONLY when FULLTEXT (exact + fuzzy) returned nothing
+	 * SUBSTRING RECALL NET. Fired ONLY when FULLTEXT (exact + fuzzy) returned nothing
 	 * (from owner_chat): a last owner-scoped, direction-filtered, capped, recency-first LIKE pass
 	 * over the SAME columns as the FULLTEXT search, INCLUDING gist + body_clean_text — so a term
 	 * MySQL FULLTEXT cannot tokenise (below its minimum token size, or glued to punctuation / buried
@@ -244,7 +285,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.7 SEARCH-COVERAGE snapshot for the owner's mailbox — the honest "as-of" behind an
+	 * SEARCH-COVERAGE snapshot for the owner's mailbox — the honest "as-of" behind an
 	 * empty search: how many messages are indexed, the date span they cover, and how many bodies
 	 * are NOT yet searchable — matching the ENRICHER's own backlog (a body still to be cleaned:
 	 * enrich_ver behind, body present, no clean text yet), NOT every text-empty row (a notification
@@ -279,14 +320,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.9 RECIPIENT-SCOPED SENT SEARCH. "the last email I sent to <person>" names the RECIPIENT,
-	 * who lives in parties_text (from+to+cc), NOT the body. Match the person in parties_text
-	 * SPECIFICALLY, so a message that merely MENTIONS them in its body while actually sent to someone
-	 * else can never be returned as "sent to <person>". Owner-scoped, direction='out', capped,
-	 * recency-first. Fixes the "sent to Alex returned a message sent to Jordan" report.
-	 */
-	/**
-	 * v0.9.15 Normalise a recipient NAME the model may have emitted with a scoping prefix — "to:Casey",
+	 * Normalise a recipient NAME the model may have emitted with a scoping prefix — "to:Casey",
 	 * "to Casey", "for: Casey", "sent to Casey" — down to the bare contact ("Casey"), so recipient_match
 	 * and the render lead never carry "to:" into the match or the wording. A real name that merely starts
 	 * with those letters ("Tom", "Tony", "Format") is untouched (the prefix needs a colon or a space).
@@ -300,7 +334,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.14 CONTACT RESOLUTION for a recipient search. A person's name must catch ALL of their
+	 * CONTACT RESOLUTION for a recipient search. A person's name must catch ALL of their
 	 * addresses — "Casey" should match sales@example.com / "the company name", not just the
 	 * literal string "Casey". Builds a parties_text OR-match over: (1) the name itself; (2) MAILBOX-
 	 * DERIVED addresses — every distinct address ever seen under a party-name containing the name (so a
@@ -340,6 +374,12 @@ class ZIB_Gatekeeper {
 		return array( ' AND (' . implode( ' OR ', $ors ) . ')', $args );
 	}
 
+	/**
+	 * RECIPIENT-SCOPED SENT SEARCH. "the last email I sent to <person>" names the RECIPIENT,
+	 * who lives in parties_text (from+to+cc), NOT the body. Match the person in parties_text
+	 * SPECIFICALLY, so a message that merely MENTIONS them in its body while actually sent to someone
+	 * else can never be returned as "sent to <person>". Owner-scoped, direction='out', capped, recency-first.
+	 */
 	private static function sent_to_recipient( int $actor, string $query, int $limit, string $cols, array $aliases = array(), array $topic_terms = array() ): array {
 		global $wpdb;
 		list( $rsql, $rargs ) = self::recipient_match( $actor, $query, $aliases );
@@ -446,10 +486,10 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.11 RECIPIENT LABEL for a message the owner SENT. A sent message's addressees live
-	 * in the participants table (role='to'); its "from" field is the owner themselves, so the
-	 * render path (which keyed on "from") showed a sent row as "you -> {from}" == "you ->
-	 * yourself". This returns the real addressee(s): the first formatted via fmt_addr, plus a
+	 * RECIPIENT LABEL for a message the owner SENT. A sent message's addressees live
+	 * in the participants table (role='to'); its "from" field is the owner themselves, so a
+	 * line made from "from" would read "you -> yourself". This returns the real addressee(s):
+	 * the first formatted via fmt_addr, plus a
 	 * " +N more" suffix when the message went to several people. Owner- AND message-scoped.
 	 * The addressee comes from the parties table, NEVER the body (same doctrine as
 	 * sent_to_recipient) so recipient identity can never be steered by mailed-in content.
@@ -484,10 +524,11 @@ class ZIB_Gatekeeper {
 
 	/**
 	 * Browse the actor's OWN indexed mail by folder, most-recent first, paginated. Summaries only.
-	 * $folder: a 32-hex folder_hash (a real Graph folder), a coarse bucket ('inbox'|'sent'|'other'),
-	 * or '' for all mail. Owner-forced, kiosk-denied, capped.
+	 * $folder: 'inbox', 'sent', or '' for all mail; with every folder read (ZIB_Folders) also 'other', and the hash of a
+	 * folder. The list is the actor's own whatever is asked: a hash of somebody else's folder finds nothing in it.
+	 * Owner-forced, never the shared device, capped.
 	 *
-	 * @return array { ok, results:[ {id, folder, folder_name, direction, from, subject, snippet, received_at, has_attachments, unread} ], folder }
+	 * @return array { ok, results:[ {id, folder, direction, from, subject, snippet, received_at, has_attachments, unread} ], folder }
 	 */
 	public static function owner_browse( int $actor, string $folder = '', int $limit = 30, int $offset = 0 ): array {
 		if ( ! self::gate_owner( $actor ) ) {
@@ -498,18 +539,19 @@ class ZIB_Gatekeeper {
 		$limit  = max( 1, min( self::MAX_LIMIT, $limit ) );
 		$offset = max( 0, $offset );
 		$folder = trim( $folder );
-		$cols   = 'id, folder, folder_name, direction, from_addr, from_name, received_at, subject, snippet, has_attachments, is_read';
+		$cols   = 'id, folder, direction, from_addr, from_name, received_at, subject, snippet, has_attachments, is_read';
 
 		$where = 'owner_user_id = %d';
 		$args  = array( $actor );
-		if ( preg_match( '/^[a-f0-9]{32}$/i', $folder ) ) {
-			$where .= ' AND folder_hash = %s';           // a real Graph folder, keyed by md5(ms_folder_id)
+		$every  = self::every_folder();
+		if ( in_array( strtolower( $folder ), $every ? array( 'inbox', 'sent', 'other' ) : ZIB_Ingest::FOLDERS, true ) ) {
+			$where .= ' AND folder = %s';
 			$args[] = strtolower( $folder );
-		} elseif ( in_array( strtolower( $folder ), array( 'inbox', 'sent', 'other' ), true ) ) {
-			$where .= ' AND folder = %s';                // a coarse bucket
+		} elseif ( $every && preg_match( '/^[a-f0-9]{32}$/i', $folder ) ) {
+			$where .= ' AND folder_hash = %s';
 			$args[] = strtolower( $folder );
 		}
-		// else '' / unrecognised → all indexed mail (no folder predicate)
+		// Anything else: all indexed mail.
 
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			'SELECT ' . $cols . ' FROM ' . self::t_msg() . ' WHERE ' . $where . '
@@ -522,7 +564,6 @@ class ZIB_Gatekeeper {
 			$out[] = array(
 				'id'              => (int) $r->id,
 				'folder'          => (string) $r->folder,
-				'folder_name'     => (string) ( $r->folder_name ?? '' ),
 				'direction'       => (string) $r->direction,
 				'from'            => self::fmt_addr( (string) $r->from_name, (string) $r->from_addr ),
 				'subject'         => (string) $r->subject,
@@ -532,8 +573,37 @@ class ZIB_Gatekeeper {
 				'unread'          => ( 1 === (int) $r->is_read ) ? 0 : 1, // Mail-list unread bolding
 			);
 		}
+		$out = self::with_recipients( $actor, $out );
 		self::log( $actor, $actor, 'owner_browse', 'allow', 'browse:' . ( '' !== $folder ? substr( $folder, 0, 12 ) : '*' ), '', count( $out ) );
 		return array( 'ok' => true, 'results' => $out, 'folder' => $folder );
+	}
+
+	/**
+	 * The actor's own folders, for the list on the page and for "Move to…". Only while every folder is read; else the app
+	 * knows Inbox and Sent by itself. A folder of the mail program's own (Outbox, Sync Issues) is not in it; one that is not
+	 * read is, because a message can be moved there: `read` says which it is.
+	 *
+	 * @return array { ok, folders:[ {hash, name, known, count, read} ] }
+	 */
+	public static function owner_folders( int $actor ): array {
+		if ( ! self::gate_owner( $actor ) ) {
+			self::log( $actor, $actor, 'owner_folders', 'deny', 'not permitted', '', 0 );
+			return array( 'ok' => false, 'folders' => array() );
+		}
+		$out = array();
+		foreach ( self::every_folder() ? ZIB_Folders::of_owner( $actor ) : array() as $f ) {
+			if ( 0 !== strpos( $f['reason'], 'system:' ) ) {
+				$out[] = array(
+					'hash'  => $f['hash'],
+					'name'  => '' !== $f['name'] ? $f['name'] : __( 'Folder', 'zorderz' ),
+					'known' => $f['known'],
+					'count' => $f['indexed'],
+					'read'  => $f['tracked'],
+				);
+			}
+		}
+		self::log( $actor, $actor, 'owner_folders', 'allow', '', '', count( $out ) );
+		return array( 'ok' => true, 'folders' => $out );
 	}
 
 	/**
@@ -608,7 +678,7 @@ class ZIB_Gatekeeper {
 	 * stripped) for the same [ZIB_MAIL] expandable card — so a customer who emailed a photo can be pulled
 	 * up in chat, attachments and all. direction='in'; the sender is matched on the message's OWN from_*
 	 * columns (sender_match), never the body; received_at is filtered to a site-local day window. Owner-
-	 * forced, kiosk-denied, capped, recency-first, deduped exactly like owner_told. The card item carries
+	 * forced, never the shared device, capped, recency-first, deduped exactly like owner_told. The card item carries
 	 * 'from' (the sender via fmt_addr) where the sent card carries 'to'; from_name and from_addr are the stored
 	 * columns as they are, for a caller that must know the address without reading it out of a display string.
 	 *
@@ -634,8 +704,7 @@ class ZIB_Gatekeeper {
 		if ( '' !== $since ) { $where .= ' AND received_at >= %s'; $args[] = self::local_date_to_utc( $since, false ); }
 		if ( '' !== $until ) { $where .= ' AND received_at <= %s'; $args[] = self::local_date_to_utc( $until, true ); }
 
-		// Over-fetch + dedup, identical to owner_told: all-folder sync can surface one inbound email from
-		// several folders (Inbox + a filed copy), and a re-send can arrive twice. Collapse by RFC
+		// Over-fetch + dedup, identical to owner_told: a re-send can arrive twice. Collapse by RFC
 		// Message-ID, falling back to a content signature (subject + composed body + send minute).
 		$fetch = min( 60, max( $limit, $limit * 4 ) );
 		$rows  = $wpdb->get_results( $wpdb->prepare(
@@ -680,15 +749,15 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.9.13 "WHAT DID I TELL <person> [today/this week]" — a windowed, recipient-scoped SENT read
+	 * "WHAT DID I TELL <person> [today/this week]" — a windowed, recipient-scoped SENT read
 	 * that returns WHAT THE OWNER WROTE (composed text, quoted reply/forward chains stripped) for the
 	 * [ZIB_MAIL] expandable card. direction='out'; the addressee is matched in parties_text ONLY, never
 	 * the body (same doctrine as sent_to_recipient); received_at is filtered to a SITE-LOCAL day window
-	 * (converted to UTC via local_date_to_utc). Owner-forced, kiosk-denied, capped, recency-first.
+	 * (converted to UTC via local_date_to_utc). Owner-forced, never the shared device, capped, recency-first.
 	 *
 	 * @param string $recipient  addressee name/addr; '' matches anyone (a pure "what did I send today").
 	 * @param string $since,$until  YYYY-MM-DD site-local dates; '' = unbounded.
-	 * @return array { ok, results:[ { id, subject, received_at, to, composed } ], recipient, since, until }
+	 * @return array { ok, results:[ { id, subject, received_at, to, composed, has_attachments } ], recipient, since, until }
 	 */
 	public static function owner_told( int $actor, string $recipient, string $since = '', string $until = '', int $limit = self::MAX_CHAT_HITS, array $aliases = array() ): array {
 		if ( ! self::gate_owner( $actor ) ) {
@@ -708,31 +777,47 @@ class ZIB_Gatekeeper {
 		if ( '' !== $since ) { $where .= ' AND received_at >= %s'; $args[] = self::local_date_to_utc( $since, false ); }
 		if ( '' !== $until ) { $where .= ' AND received_at <= %s'; $args[] = self::local_date_to_utc( $until, true ); }
 
-		$rows = $wpdb->get_results( $wpdb->prepare(
-			'SELECT id, direction, class, received_at, subject, body_enc, body_format
+		// More than will be shown, because one email can be there twice: in Sent and as a copy in another folder, or sent
+		// twice. The same email has the same RFC Message-ID; copies whose ids differ, or have none, have the same subject and
+		// words in the same minute.
+		$fetch = min( 60, max( $limit, $limit * 4 ) );
+		$rows  = $wpdb->get_results( $wpdb->prepare(
+			'SELECT id, received_at, subject, ms_internet_message_id, has_attachments, body_enc, body_format
 			 FROM ' . self::t_msg() . ' WHERE ' . $where . '
 			 ORDER BY received_at DESC LIMIT %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- addressee is parties-only, never the body
-			array_merge( $args, array( $limit ) )
+			array_merge( $args, array( $fetch ) )
 		) );
 
-		$out = array();
+		$out  = array();
+		$seen = array();
 		foreach ( (array) $rows as $r ) {
 			$text     = self::body_to_text( ZIB_Crypto::decrypt( (string) $r->body_enc ), (string) $r->body_format );
 			$composed = self::strip_quoted( $text );
+			$mid      = strtolower( trim( (string) ( $r->ms_internet_message_id ?? '' ) ) );
+			$same     = 'c:' . strtolower( trim( (string) $r->subject ) ) . '|' . substr( (string) $r->received_at, 0, 16 ) . '|' . $composed;
+			if ( isset( $seen[ $same ] ) || ( '' !== $mid && isset( $seen[ 'm:' . $mid ] ) ) ) {
+				continue;
+			}
+			$seen[ $same ]      = true;
+			$seen[ 'm:' . $mid ] = true;
 			$out[] = array(
-				'id'          => (int) $r->id,
-				'subject'     => (string) $r->subject,
-				'received_at' => $r->received_at ? (string) $r->received_at : '',
-				'to'          => self::recipient_label( $actor, (int) $r->id ),
-				'composed'    => $composed,
+				'id'              => (int) $r->id,
+				'subject'         => (string) $r->subject,
+				'received_at'     => $r->received_at ? (string) $r->received_at : '',
+				'to'              => self::recipient_label( $actor, (int) $r->id ),
+				'composed'        => $composed,
+				'has_attachments' => (int) ( $r->has_attachments ?? 0 ),
 			);
+			if ( count( $out ) >= $limit ) {
+				break;
+			}
 		}
 		self::log( $actor, $actor, 'owner_told', 'allow', 'told:' . ( '' !== $since ? $since : '*' ) . '..' . ( '' !== $until ? $until : '*' ), substr( sha1( $recipient ), 0, 16 ), count( $out ) );
 		return array( 'ok' => true, 'results' => $out, 'recipient' => $recipient, 'since' => $since, 'until' => $until );
 	}
 
 	/**
-	 * v0.9.13 Return only what the OWNER newly WROTE — cut the body at the first quoted-reply or
+	 * Return only what the OWNER newly WROTE — cut the body at the first quoted-reply or
 	 * forwarded-message marker so the card cites the owner's words, not the whole thread. Preserves
 	 * line breaks (unlike tidy_for_excerpt, which flattens for a one-line snippet). Pure; a fresh
 	 * compose (no markers) is kept whole. Capped so a runaway body can't bloat a card.
@@ -892,7 +977,7 @@ class ZIB_Gatekeeper {
 			$css = (string) preg_replace( '#(expression|behaviou?r|-moz-binding)\s*\([^)]*\)#i', '', $css );
 			return ' style="' . $css . '"';
 		}, $html );
-		// 7. Legacy background="url" attributes.
+		// 7. Old-style background="url" attributes.
 		$html = (string) preg_replace( '#\sbackground\s*=\s*(["\']).*?\1#is', '', $html );
 
 		// 8. Production belt: a proper tokenising allow-list. (In unit tests wp_kses is absent, so the
@@ -932,38 +1017,12 @@ class ZIB_Gatekeeper {
 		);
 	}
 
-	/**
-	 * The owner's Mail folder nav — their tracked, non-empty folders (folder_hash + name + count).
-	 * Owner-gated; degrades to an empty list until the all-folder sync populates the folders table.
-	 *
-	 * @return array { ok:bool, folders:array<{hash,name,well_known,count}> }
-	 */
-	public static function owner_folders( int $actor ): array {
-		if ( ! self::gate_owner( $actor ) ) {
-			self::log( $actor, $actor, 'owner_folders', 'deny', 'not permitted', '', 0 );
-			return array( 'ok' => false, 'folders' => array() );
-		}
-		$rows = ZIB_Ingest::owner_folder_list( $actor );
-		$out  = array();
-		foreach ( (array) $rows as $f ) {
-			$name  = trim( (string) ( $f['display_name'] ?? '' ) );
-			$out[] = array(
-				'hash'       => (string) ( $f['folder_hash'] ?? '' ),
-				'name'       => ( '' !== $name ) ? $name : 'Folder',
-				'well_known' => (string) ( $f['well_known'] ?? '' ),
-				'count'      => (int) ( $f['indexed_count'] ?? 0 ),
-			);
-		}
-		self::log( $actor, $actor, 'owner_folders', 'allow', '', '', count( $out ) );
-		return array( 'ok' => true, 'folders' => $out );
-	}
-
 	// ── Attachments (read) — list / bytes / inline cid: images (owner-gated live Graph read) ──
 
 	/** Max attachment bytes served inline. Phone photos fit; a bigger file is NAMED, not shown. */
 	const MAX_ATTACH_BYTES = 12582912; // 12 MiB (decoded)
 
-	/** v0.20.0: cap how many embedded (cid:) images one message can resolve, to bound the Graph fan-out. */
+	/** Cap how many embedded (cid:) images one message can resolve, to bound the Graph fan-out. */
 	const MAX_INLINE_COUNT = 20;
 
 	/** Browser-native raster types we will render. image/svg+xml is DELIBERATELY absent (script vector). */
@@ -971,7 +1030,7 @@ class ZIB_Gatekeeper {
 		return array( 'image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/bmp' );
 	}
 
-	// ── v0.20.0: HEIC/HEIF — Apple's photo format. Browsers (Chrome/Firefox) can't decode it, so it is
+	// ── HEIC/HEIF — Apple's photo format. Browsers (Chrome/Firefox) can't decode it, so it is
 	// NOT a directly-renderable type; instead, when the host has an Imagick built with libheif, we
 	// transcode it to JPEG server-side and serve THAT. On a host without the decoder it degrades to a
 	// named, non-rendered attachment (never a broken box). All checks are local (no network).
@@ -1028,7 +1087,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * PURE classifier for ONE Graph attachment object (list item OR full object). No I/O — unit-tested.
+	 * PURE classifier for ONE Graph attachment object (list item OR full object). No I/O.
 	 * Decides the safe display name, whether it is a real file attachment, whether it is a renderable
 	 * image, and (when not) why. On a LIST projection the @odata.type discriminator may be dropped; an
 	 * unknown type is treated as a file CANDIDATE here and authoritatively re-checked by the bytes GET
@@ -1120,7 +1179,7 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'list:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		$list = ZIB_Graph::list_attachments( (int) $ref->account_id, (string) $ref->ms_message_id, ZIB_Ingest::allfolder_enabled() );
+		$list = ZIB_Graph::list_attachments( (int) $ref->account_id, (string) $ref->ms_message_id );
 		if ( is_wp_error( $list ) ) {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'list:graph:' . $list->get_error_code(), '', 0 );
 			return array( 'ok' => false, 'reason' => 'graph', 'detail' => self::graph_reason( $list ) );
@@ -1130,7 +1189,7 @@ class ZIB_Gatekeeper {
 		$heic_ok = self::can_transcode_heic();
 		foreach ( (array) $list as $att ) {
 			$c = self::classify_attachment( (array) $att );
-			// v0.20.0: a non-inline HEIC/HEIF photo is renderable when the host can transcode it to JPEG.
+			// A non-inline HEIC/HEIF photo is renderable when the host can transcode it to JPEG.
 			$heic_renderable = ( $c['is_heic'] && $c['is_file'] && ! $c['is_inline'] && $heic_ok && $c['size'] <= self::MAX_ATTACH_BYTES );
 			if ( $c['renderable'] || $heic_renderable ) {
 				$images[] = array(
@@ -1179,13 +1238,13 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'get:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		$att = ZIB_Graph::get_attachment( (int) $ref->account_id, (string) $ref->ms_message_id, $att_id, ZIB_Ingest::allfolder_enabled() );
+		$att = ZIB_Graph::get_attachment( (int) $ref->account_id, (string) $ref->ms_message_id, $att_id );
 		if ( is_wp_error( $att ) ) {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'get:graph:' . $att->get_error_code(), '', 0 );
 			return array( 'ok' => false, 'reason' => 'graph', 'detail' => self::graph_reason( $att ) );
 		}
 		$c = self::classify_attachment( (array) $att );
-		// v0.20.0: a non-inline HEIC/HEIF file passes the gate only when this host can transcode it.
+		// A non-inline HEIC/HEIF file passes the gate only when this host can transcode it.
 		$heic_ok = ( $c['is_heic'] && $c['is_file'] && ! $c['is_inline'] && self::can_transcode_heic() && $c['size'] <= self::MAX_ATTACH_BYTES );
 		if ( ! $c['renderable'] && ! $heic_ok ) {
 			$reason = ( $c['is_heic'] && ! self::can_transcode_heic() ) ? 'heic-no-decoder' : ( '' !== $c['reason'] ? $c['reason'] : 'blocked' );
@@ -1224,7 +1283,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * v0.20.0 — resolve a message's EMBEDDED (inline, cid:) images to bytes for the reading pane.
+	 * Resolve a message's EMBEDDED (inline, cid:) images to bytes for the reading pane.
 	 *
 	 * iPhone/Outlook/etc. embed a photo as an inline attachment referenced by the HTML as
 	 * <img src="cid:CONTENT-ID">. A cid: URL can't resolve inside the sandboxed reader iframe, so those
@@ -1250,8 +1309,7 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'inline:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		$immutable = ZIB_Ingest::allfolder_enabled();
-		$list      = ZIB_Graph::list_attachments( (int) $ref->account_id, (string) $ref->ms_message_id, $immutable );
+		$list = ZIB_Graph::list_attachments( (int) $ref->account_id, (string) $ref->ms_message_id );
 		if ( is_wp_error( $list ) ) {
 			self::log( $actor, $actor, 'owner_attach', 'deny', 'inline:graph:' . $list->get_error_code(), '', 0 );
 			return array( 'ok' => false, 'reason' => 'graph', 'detail' => self::graph_reason( $list ) );
@@ -1272,7 +1330,7 @@ class ZIB_Gatekeeper {
 				if ( ! ( $c['is_image'] || ( $c['is_heic'] && $heic_ok ) ) ) { continue; }
 				if ( $c['size'] > self::MAX_ATTACH_BYTES ) { continue; }
 
-				$full = ZIB_Graph::get_attachment( (int) $ref->account_id, (string) $ref->ms_message_id, $c['att_id'], $immutable );
+				$full = ZIB_Graph::get_attachment( (int) $ref->account_id, (string) $ref->ms_message_id, $c['att_id'] );
 				if ( is_wp_error( $full ) ) { continue; }
 				$fc = self::classify_attachment( (array) $full ); // authoritative re-check of the FULL object
 				if ( ! $fc['is_file'] ) { continue; }
@@ -1314,6 +1372,10 @@ class ZIB_Gatekeeper {
 	// SERVER-SIDE (owner_msg_ref for reply/forward — the ms_message_id is never taken from the client),
 	// validates recipients, calls the Graph send, and AUDITS via log('owner_send'). Fired ONLY by the
 	// owner's explicit Send of a composed message; no chat/marker/one-click path may reach here (INV-SEND).
+	//
+	// Two more ways in, both a person's own press: the chat's Confirm on a held document email
+	// (owner_send_compose, checked by ZIB_Compose::chat_press()), and another app's own Send press (owner_send_app,
+	// checked by ZIB_Compose::app_press(): one new email to one address, only inside that app's one request).
 
 	/** Owner-scoped resolve of a message's Graph coordinates. Null if not found / not owned. */
 	private static function owner_msg_ref( int $actor, int $message_id ) {
@@ -1335,7 +1397,7 @@ class ZIB_Gatekeeper {
 	}
 
 	/** Parse a comma/semicolon/newline-separated recipient string into Graph recipient objects; invalid
-	 *  addresses are dropped and reported. Accepts "Name <addr>" and bare "addr". Pure; unit-tested. */
+	 *  addresses are dropped and reported. Accepts "Name <addr>" and bare "addr". Pure. */
 	public static function parse_recipients( string $raw ): array {
 		$parts   = preg_split( '/[,;\n]+/', (string) $raw );
 		$rcpt    = array();
@@ -1365,36 +1427,67 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
+	 * May a failed /sendMail have gone anyway? ZIB_Graph::send_new() is ONE call, so no answer (a timeout, a dropped
+	 * connection) or a 5xx on it may follow a delivery. A 429 is the mail service refusing the call and a 4xx comes back
+	 * unsent; an error getting the token comes before anything is sent, and so does a request this site itself stopped (a
+	 * copy of the live site, or outgoing requests switched off). A transient error that carries no status is unsure too.
+	 */
+	private static function send_unsure( $err ): bool {
+		$code = is_wp_error( $err ) ? (string) $err->get_error_code() : '';
+		if ( self::token_stage( $err ) ) { return false; }
+		$data = is_wp_error( $err ) && is_array( $err->get_error_data() ) ? $err->get_error_data() : array();
+		if ( 'zib_net' === $code ) {
+			return ! in_array( (string) ( $data['cause'] ?? '' ), array( 'zdz_staging_guard', 'http_request_not_executed' ), true );
+		}
+		return 'zib_graph_transient' === $code && 429 !== (int) ( $data['http'] ?? 0 );
+	}
+
+	/** The answer for a reply or forward that failed. Only the last step, the draft's own /send, can have gone anyway. */
+	private static function draft_failed( $err ): array {
+		$out  = array( 'ok' => false, 'reason' => self::send_reason( $err ) );
+		$data = $err->get_error_data();
+		if ( is_array( $data ) && 'send' === ( $data['stage'] ?? '' ) && self::send_unsure( $err ) ) {
+			$out['unsure'] = true;
+		}
+		return $out;
+	}
+
+	/** Did this error come from getting the token, before any request reached the mail service? */
+	private static function token_stage( $err ): bool {
+		$data = is_wp_error( $err ) ? $err->get_error_data() : null;
+		return is_array( $data ) && 'token' === ( $data['stage'] ?? '' );
+	}
+
+	/**
 	 * Turn the owner's composed plain text into a minimal, safe HTML body that PRESERVES the spacing they
 	 * typed. A blank line between paragraphs has to survive into the delivered mail; sending as contentType
 	 * 'Text' does not carry it (mail clients collapse blank lines). So: escape first (no injection), turn
 	 * every newline into <br>, wrap in one plain <div>. No links auto-made, no remote resources, no scripts.
 	 */
 	private static function text_to_html( string $text ): string {
-		// one copy of this rule (ZIB_Compose::text_html), so an email with documents and one without
-		// shape the owner's words identically. The output is byte-for-byte what this method returned before.
+		// One copy of this rule (ZIB_Compose::text_html), so an email with documents and one without
+		// shape the owner's words identically.
 		return ZIB_Compose::text_html( $text );
 	}
 
 	/**
-	 * may this person send from their own mailbox right now? The REST rule (has the app,
-	 * not the kiosk, feature on) plus a connected mailbox. For the chat's preview and handoff, which run outside REST.
+	 * May this person send from their own mailbox right now? '' when they may, else 'denied' (the Email feature is off,
+	 * the shared device, no Email app), 'off' (an administrator has not allowed sending from the app) or
+	 * 'not-connected' (no mailbox, or one connected without the permission to send). The rule of the Email app's own
+	 * Send (ZIB_REST::write_gate()), for whoever asks outside REST: the chat, and the apps that send through here.
 	 */
+	public static function why_not_send( int $actor ): string {
+		if ( ! self::gate_owner( $actor ) || ( function_exists( 'zib_user_has_access' ) && ! zib_user_has_access( $actor ) ) ) { return 'denied'; }
+		if ( ! ZIB_Settings::write_enabled() ) { return 'off'; }
+		return ZIB_Connections::account_can( ZIB_Connections::granted_scopes( $actor ), 'Mail.Send' ) ? '' : 'not-connected';
+	}
+
 	public static function can_send( int $actor ): bool {
-		if ( ! self::gate_owner( $actor ) ) { return false; }
-		if ( function_exists( 'zib_user_has_access' ) && ! zib_user_has_access( $actor ) ) { return false; }
-		// The grant must include Mail.Send - the same rule as /connection's can_send (without it the chat
-		// offered, then Confirm minted links before Graph's 403, and Open in Email lost the email).
-		global $wpdb;
-		$scopes = $wpdb->get_var( $wpdb->prepare(
-			'SELECT scopes FROM ' . $wpdb->prefix . 'zib_accounts WHERE owner_user_id = %d', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-			$actor
-		) );
-		return null !== $scopes && false !== stripos( (string) $scopes, 'Mail.Send' );
+		return '' === self::why_not_send( $actor );
 	}
 
 	/**
-	 * the ONE send of an email carrying Knowledge Vault documents, behind both Send buttons:
+	 * The ONE send of an email carrying Knowledge Vault documents, behind both Send buttons:
 	 * the Email app's composer ($via 'email', REST) and the chat's Confirm card ($via 'chat', the zib_compose_send
 	 * filter). Same steps, same body, same Graph calls either way, so the recipient cannot tell which was pressed.
 	 *
@@ -1479,7 +1572,7 @@ class ZIB_Gatekeeper {
 			return array( 'ok' => false, 'reason' => $out->get_error_code() );
 		}
 		$html = ZIB_Compose::body_html( $body, $out['links'] );
-		$res  = ZIB_Graph::send_with_attachments( $acct, $mode, $ms_id, $message, $html, $out['attachments'], ZIB_Ingest::allfolder_enabled(), $deadline );
+		$res  = ZIB_Graph::send_with_attachments( $acct, $mode, $ms_id, $message, $html, $out['attachments'], $deadline );
 		$ids  = implode( ',', array_map( function ( $p ) { return $p['id'] . ( 'link' === $p['how'] ? 'L' : 'A' ); }, $plan ) );
 		if ( is_wp_error( $res ) ) {
 			$data   = method_exists( $res, 'get_error_data' ) ? $res->get_error_data() : null;
@@ -1517,12 +1610,10 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_send', 'deny', 'reply:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		// immutable=false: without all-folder sync, ingest stores the default ms_message_id. Wire
-		// ZIB_Ingest::allfolder_enabled() here once the all-folder sync (immutable ids) is enabled.
-		$res = ZIB_Graph::send_reply_html( (int) $ref->account_id, (string) $ref->ms_message_id, self::text_to_html( $comment ), $all, false );
+		$res = ZIB_Graph::send_reply_html( (int) $ref->account_id, (string) $ref->ms_message_id, self::text_to_html( $comment ), $all );
 		if ( is_wp_error( $res ) ) {
 			self::log( $actor, $actor, 'owner_send', 'deny', 'reply:graph:' . $res->get_error_code(), '', 0 );
-			return array( 'ok' => false, 'reason' => self::send_reason( $res ) );
+			return self::draft_failed( $res );
 		}
 		self::log( $actor, $actor, 'owner_send', 'allow', ( $all ? 'replyall:' : 'reply:' ) . (int) $message_id, '', 1 );
 		return array( 'ok' => true );
@@ -1546,10 +1637,10 @@ class ZIB_Gatekeeper {
 		}
 		$to = self::parse_recipients( $to_raw );
 		if ( $to['count'] < 1 ) { return array( 'ok' => false, 'reason' => 'no-recipients' ); }
-		$res = ZIB_Graph::send_forward_html( (int) $ref->account_id, (string) $ref->ms_message_id, self::text_to_html( trim( $comment ) ), $to['recipients'], false );
+		$res = ZIB_Graph::send_forward_html( (int) $ref->account_id, (string) $ref->ms_message_id, self::text_to_html( trim( $comment ) ), $to['recipients'] );
 		if ( is_wp_error( $res ) ) {
 			self::log( $actor, $actor, 'owner_send', 'deny', 'forward:graph:' . $res->get_error_code(), '', 0 );
-			return array( 'ok' => false, 'reason' => self::send_reason( $res ) );
+			return self::draft_failed( $res );
 		}
 		self::log( $actor, $actor, 'owner_send', 'allow', 'forward:' . (int) $message_id, '', $to['count'] );
 		return array( 'ok' => true );
@@ -1559,11 +1650,19 @@ class ZIB_Gatekeeper {
 	 * Owner sends a BRAND-NEW message from their own mailbox. Owner-forced, audited. INV-SEND: explicit
 	 * Send only. Body is spacing-preserving HTML (text_to_html) so the owner's line breaks survive.
 	 *
-	 * @return array { ok:bool, reason?:string }
+	 * $via names the path in the audit detail only ("new:leads:<sha12>"); the Email app's Send passes none. $html is an
+	 * app's own laid-out email (owner_send_app() passes it for the desk alone): it is cleaned HERE, so whoever calls
+	 * this, nothing but cleaned HTML can reach the mail service, and when it cleans to nothing a person can read the
+	 * plain $body goes instead. A failure that may have gone anyway also says unsure:true beside its reason, and one that
+	 * failed getting the token (nothing was sent) says stage:'token' and its code; the REST reply reads neither.
+	 *
+	 * @return array { ok:bool, reason?:string, unsure?:bool, stage?:string, code?:string }
 	 */
-	public static function owner_send_new( int $actor, string $to_raw, string $cc_raw, string $subject, string $body ): array {
+	public static function owner_send_new( int $actor, string $to_raw, string $cc_raw, string $subject, string $body, string $via = '', string $html = '' ): array {
+		$via = substr( (string) preg_replace( '/[^a-z0-9_-]/', '', strtolower( $via ) ), 0, 24 );
+		$tag = 'new' . ( '' !== $via ? ':' . $via : '' );
 		if ( ! self::gate_owner( $actor ) ) {
-			self::log( $actor, $actor, 'owner_send', 'deny', 'new not permitted', '', 0 );
+			self::log( $actor, $actor, 'owner_send', 'deny', $tag . ' not permitted', '', 0 );
 			return array( 'ok' => false, 'reason' => 'denied' );
 		}
 		$acct = self::owner_account_id( $actor );
@@ -1574,19 +1673,196 @@ class ZIB_Gatekeeper {
 		$subject = trim( $subject );
 		$body    = (string) $body;
 		if ( '' === trim( $body ) && '' === $subject ) { return array( 'ok' => false, 'reason' => 'empty' ); }
+		$laid    = '' !== trim( $html ) ? self::desk_html( $html ) : '';
 		$message = array(
 			'subject'      => $subject,
-			'body'         => array( 'contentType' => 'HTML', 'content' => self::text_to_html( $body ) ),
+			'body'         => array( 'contentType' => 'HTML', 'content' => ZIB_Mail_Html::readable( $laid ) ? $laid : self::text_to_html( $body ) ),
 			'toRecipients' => $to['recipients'],
 		);
 		if ( $cc['count'] > 0 ) { $message['ccRecipients'] = $cc['recipients']; }
 		$res = ZIB_Graph::send_new( $acct, $message );
 		if ( is_wp_error( $res ) ) {
-			self::log( $actor, $actor, 'owner_send', 'deny', 'new:graph:' . $res->get_error_code(), '', 0 );
-			return array( 'ok' => false, 'reason' => self::send_reason( $res ) );
+			self::log( $actor, $actor, 'owner_send', 'deny', $tag . ':graph:' . $res->get_error_code(), '', 0 );
+			$out = array( 'ok' => false, 'reason' => self::send_reason( $res ) );
+			if ( self::send_unsure( $res ) ) { $out['unsure'] = true; }
+			if ( self::token_stage( $res ) ) { $out['stage'] = 'token'; $out['code'] = (string) $res->get_error_code(); }
+			return $out;
 		}
-		self::log( $actor, $actor, 'owner_send', 'allow', 'new:' . substr( sha1( $subject ), 0, 12 ), '', $to['count'] );
+		self::log( $actor, $actor, 'owner_send', 'allow', $tag . ':' . substr( sha1( $subject ), 0, 12 ), '', $to['count'] );
 		return array( 'ok' => true );
+	}
+
+	/** The reasons owner_send_app() answers with; any other becomes 'error'. ZIB_Compose::app_send_words() words them. */
+	const APP_SEND_REASONS = array( 'denied', 'off', 'not-connected', 'no-recipients', 'empty', 'too-long', 'reconnect', 'auth', 'busy', 'unsure', 'error' );
+
+	/** What it says when getting the token failed (nothing was sent); any other token error is 'busy': try again. */
+	const APP_TOKEN_REASONS = array( 'zib_reauth' => 'reconnect', 'zib_vault_missing' => 'not-connected', 'invalid_client' => 'error' );
+
+	/** The longest subject, body and laid-out HTML (before cleaning) another app's Send may carry, in characters. */
+	const APP_SUBJECT_MAX = 200;
+	const APP_BODY_MAX    = 10000;
+	const APP_HTML_MAX    = 200000;
+
+	/** The customer pages the desk's email may link to: /<path>/<43-character token>/ on this site. */
+	const DESK_PATHS = array( 'estimate', 'invoice' );
+
+	/** The desk's laid-out email as it may go out: a short list of tags, styles that load nothing, one link at most. */
+	public static function desk_html( string $html ): string {
+		return ZIB_Mail_Html::clean( $html, self::DESK_PATHS );
+	}
+
+	/**
+	 * Another app's Send (the zib_app_send filter, ZIB_Compose::f_app_send()): ONE new email to ONE address from the
+	 * person's own mailbox, and only when all of these hold.
+	 *
+	 *   - $req['app'] is one of ZIB_Compose::APP_PRESS and the request IS that app's own Send press
+	 *     (ZIB_Compose::app_press(): inside its one admin-ajax action, not that action's shutdown), and $actor is the
+	 *     person signed in. Anything else asking (a cron, a REST call, a marker, the chat's Confirm, another hook, another
+	 *     person's id) is refused and logged as new:app:<app>:not-a-press; nothing reaches the mail service.
+	 *   - the person is not an account in Privacy View, has the Email app, and an administrator allowed sending.
+	 *   - it is new mail only: no cc or bcc, no mode but 'new', no documents or attachments (each refused and logged);
+	 *     'to' reads as exactly one address; the subject is cleaned as the REST route cleans it and at most
+	 *     APP_SUBJECT_MAX characters, the body plain text (line breaks kept) at most APP_BODY_MAX; neither empty.
+	 *   - for 'desk' ONLY, an html beside the body: the email's own layout, sent as desk_html() cleans it. The body is
+	 *     still required; it goes when the html cleans to nothing. Any other app's html is not even read.
+	 *
+	 * 'unsure' means the email may have gone (no answer, or a 5xx, on the send itself): the caller must never send it
+	 * again by itself. A failure getting the token comes before anything is sent.
+	 *
+	 * @return array { ok:bool, reason?:string (one of APP_SEND_REASONS) }
+	 */
+	public static function owner_send_app( int $actor, array $req ): array {
+		$app  = is_string( $req['app'] ?? null ) ? (string) $req['app'] : '';
+		$name = substr( (string) preg_replace( '/[^a-z0-9_-]/', '', strtolower( $app ) ), 0, 24 );
+		$me   = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		$no   = static function ( string $detail, string $reason = 'denied' ) use ( $me, $actor ): array {
+			self::log( $me, $actor, 'owner_send', 'deny', 'new:app:' . $detail, '', 0 );
+			return array( 'ok' => false, 'reason' => $reason );
+		};
+		if ( ! ZIB_Compose::app_press( $app ) || $actor <= 0 || $actor !== $me ) {
+			return $no( $name . ':not-a-press' );
+		}
+		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $actor ) ) {
+			return $no( $app . ':privacy-view' );
+		}
+		foreach ( array( 'cc', 'bcc', 'docs', 'attachments' ) as $k ) {
+			$v = $req[ $k ] ?? null;
+			if ( is_array( $v ) ? array() !== $v : ( null !== $v && ( ! is_scalar( $v ) || '' !== trim( (string) $v ) ) ) ) {
+				return $no( $app . ':' . $k );
+			}
+		}
+		if ( array_key_exists( 'mode', $req ) && 'new' !== $req['mode'] ) {
+			return $no( $app . ':mode' );
+		}
+		$why = self::why_not_send( $actor );
+		if ( 'denied' === $why ) {
+			return $no( $app . ' not permitted' );
+		}
+		if ( '' !== $why ) {
+			return array( 'ok' => false, 'reason' => $why );
+		}
+		$to = self::parse_recipients( is_string( $req['to'] ?? null ) ? (string) $req['to'] : '' );
+		if ( 1 !== $to['count'] || $to['invalid'] ) {
+			return $to['count'] + count( $to['invalid'] ) > 1 ? $no( $app . ':not-one-recipient', 'no-recipients' ) : array( 'ok' => false, 'reason' => 'no-recipients' );
+		}
+		$subject = is_string( $req['subject'] ?? null ) ? (string) $req['subject'] : '';
+		$subject = function_exists( 'sanitize_text_field' ) ? (string) sanitize_text_field( $subject ) : trim( strip_tags( $subject ) );
+		$body    = is_string( $req['body'] ?? null ) ? (string) $req['body'] : '';
+		$body    = trim( (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', str_replace( array( "\r\n", "\r" ), "\n", $body ) ) );
+		if ( '' === $subject || '' === $body ) {
+			return array( 'ok' => false, 'reason' => 'empty' );
+		}
+		$html = '';
+		if ( 'desk' === $app && null !== ( $req['html'] ?? null ) ) {
+			if ( ! is_string( $req['html'] ) ) {
+				return $no( $app . ':html', 'error' );
+			}
+			$html = $req['html'];
+		}
+		if ( mb_strlen( $subject ) > self::APP_SUBJECT_MAX || mb_strlen( $body ) > self::APP_BODY_MAX || mb_strlen( $html ) > self::APP_HTML_MAX ) {
+			return $no( $app . ':too-long', 'too-long' );
+		}
+		$r = self::owner_send_new( $actor, (string) $to['recipients'][0]['emailAddress']['address'], '', $subject, $body, $app, $html );
+		if ( ! empty( $r['ok'] ) ) {
+			return array( 'ok' => true );
+		}
+		if ( ! empty( $r['unsure'] ) ) {
+			return array( 'ok' => false, 'reason' => 'unsure' );
+		}
+		if ( 'token' === ( $r['stage'] ?? '' ) ) {
+			return array( 'ok' => false, 'reason' => self::APP_TOKEN_REASONS[ (string) ( $r['code'] ?? '' ) ] ?? 'busy' );
+		}
+		$reason = (string) ( $r['reason'] ?? 'error' );
+		return array( 'ok' => false, 'reason' => in_array( $reason, self::APP_SEND_REASONS, true ) ? $reason : 'error' );
+	}
+
+	/** What a file on another app's draft may be, by its first bytes. */
+	const APP_DRAFT_FILES = array( 'application/pdf' => '%PDF-', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => "PK\x03\x04" );
+
+	/** The largest file on another app's draft. */
+	const APP_DRAFT_FILE_MAX = 10485760;
+
+	/**
+	 * Another app's draft (the zib_app_draft filter, ZIB_Compose::f_app_draft()): ONE new email with ONE file on it, left in the
+	 * person's own Drafts folder. It is never sent from here: the person opens it in their mailbox, reads it, and presses Send
+	 * there. The same rules as another app's Send (owner_send_app()): only inside that app's own press, only for the person
+	 * signed in, never for an account in Privacy View, and only while an administrator lets the app work with mailboxes. The
+	 * file is a PDF or a spreadsheet by its own first bytes. It may name one address, or none (the person fills it in).
+	 *
+	 * @return array { ok:bool, link?:string (the draft in the mailbox's own web page), reason?:string }
+	 */
+	public static function owner_draft_app( int $actor, array $req ): array {
+		$app = is_string( $req['app'] ?? null ) ? (string) $req['app'] : '';
+		$tag = 'draft:app:' . substr( (string) preg_replace( '/[^a-z0-9_-]/', '', strtolower( $app ) ), 0, 24 );
+		$me  = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		$no  = static function ( string $detail, string $reason = 'denied' ) use ( $me, $actor, $tag ): array {
+			self::log( $me, $actor, 'owner_draft', 'deny', $tag . ':' . $detail, '', 0 );
+			return array( 'ok' => false, 'reason' => $reason );
+		};
+		if ( ! ZIB_Compose::draft_press( $app ) || $actor <= 0 || $actor !== $me ) {
+			return $no( 'not-a-press' );
+		}
+		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $actor ) ) {
+			return $no( 'privacy-view' );
+		}
+		$why = self::why_not_send( $actor );
+		if ( 'denied' === $why ) {
+			return $no( 'not permitted' );
+		}
+		if ( '' === $why && ! ZIB_Connections::account_can( ZIB_Connections::granted_scopes( $actor ), 'Mail.ReadWrite' ) ) {
+			$why = 'not-connected';
+		}
+		if ( '' !== $why ) {
+			return array( 'ok' => false, 'reason' => $why );
+		}
+		$text    = static function ( string $k ) use ( $req ): string {
+			return is_string( $req[ $k ] ?? null ) ? (string) $req[ $k ] : '';
+		};
+		$subject = function_exists( 'sanitize_text_field' ) ? (string) sanitize_text_field( $text( 'subject' ) ) : trim( strip_tags( $text( 'subject' ) ) );
+		$body    = trim( (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', str_replace( array( "\r\n", "\r" ), "\n", $text( 'body' ) ) ) );
+		$to      = self::parse_recipients( $text( 'to' ) );
+		$f       = is_array( $req['file'] ?? null ) ? $req['file'] : array();
+		$mime    = (string) ( $f['mime'] ?? '' );
+		$bytes   = is_string( $f['bytes'] ?? null ) ? $f['bytes'] : '';
+		if ( '' === $subject || '' === $body || mb_strlen( $subject ) > self::APP_SUBJECT_MAX || mb_strlen( $body ) > self::APP_BODY_MAX || $to['count'] > 1 || $to['invalid'] ) {
+			return $no( 'words', 'error' );
+		}
+		if ( ! isset( self::APP_DRAFT_FILES[ $mime ] ) || 0 !== strpos( $bytes, self::APP_DRAFT_FILES[ $mime ] ) || strlen( $bytes ) > self::APP_DRAFT_FILE_MAX ) {
+			return $no( 'file', 'error' );
+		}
+		$acct = self::owner_account_id( $actor );
+		if ( $acct <= 0 ) {
+			return array( 'ok' => false, 'reason' => 'not-connected' );
+		}
+		$name = substr( (string) preg_replace( '/[^A-Za-z0-9 ._-]+/', '-', (string) ( $f['name'] ?? 'order' ) ), 0, 120 );
+		$res  = ZIB_Graph::new_draft( $acct, array( 'subject' => $subject, 'toRecipients' => $to['recipients'] ), self::text_to_html( $body ), array( array( 'name' => $name, 'mime' => $mime, 'bytes' => $bytes ) ) );
+		if ( is_wp_error( $res ) ) {
+			$data = $res->get_error_data();
+			$half = is_array( $data ) && 'attach' === ( $data['stage'] ?? '' );
+			return $no( 'graph:' . $res->get_error_code(), $half ? 'no-file' : ( self::token_stage( $res ) ? ( self::APP_TOKEN_REASONS[ (string) $res->get_error_code() ] ?? 'busy' ) : self::send_reason( $res ) ) );
+		}
+		self::log( $actor, $actor, 'owner_draft', 'allow', $tag . ':' . substr( sha1( $subject ), 0, 12 ), '', $to['count'] );
+		return array( 'ok' => true, 'link' => (string) $res['link'] );
 	}
 
 	// ── owner triage — mark-read / move (INV-WRITE: identity forced to the current user) ──
@@ -1608,7 +1884,7 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_triage', 'deny', 'markread:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		$res = ZIB_Graph::set_read( (int) $ref->account_id, (string) $ref->ms_message_id, $is_read, ZIB_Ingest::allfolder_enabled() );
+		$res = ZIB_Graph::set_read( (int) $ref->account_id, (string) $ref->ms_message_id, $is_read );
 		if ( is_wp_error( $res ) ) {
 			self::log( $actor, $actor, 'owner_triage', 'deny', 'markread:graph:' . $res->get_error_code(), '', 0 );
 			return array( 'ok' => false, 'reason' => self::send_reason( $res ) );
@@ -1625,7 +1901,8 @@ class ZIB_Gatekeeper {
 	 * Archive, Spam (→ junkemail), or a folder they picked. Owner-forced, audited. Reversible: every
 	 * destination is a real folder, never a purge.
 	 *
-	 * @param string $destination 'deleteditems' | 'archive' | 'junkemail' | 'inbox' | a 32-hex owned folder_hash.
+	 * @param string $destination 'deleteditems' | 'archive' | 'junkemail' | 'inbox', or, with every folder read, the hash of a
+	 *                            folder of the actor's own mailbox (ZIB_Folders::destination() checks that it is).
 	 * @return array { ok:bool, reason?:string }
 	 */
 	public static function owner_move( int $actor, int $message_id, string $destination ): array {
@@ -1638,44 +1915,40 @@ class ZIB_Gatekeeper {
 			self::log( $actor, $actor, 'owner_triage', 'deny', 'move:not-owned', '', 0 );
 			return array( 'ok' => false, 'reason' => 'not-found' );
 		}
-		$dest = self::triage_destination( (int) $ref->account_id, $destination );
+		$every = self::every_folder();
+		$to    = $every ? ZIB_Folders::destination( (int) $ref->account_id, $destination ) : null;
+		$dest  = $every ? (string) ( $to['id'] ?? '' ) : self::triage_destination( $destination );
 		if ( '' === $dest ) {
 			self::log( $actor, $actor, 'owner_triage', 'deny', 'move:bad-dest', '', 0 );
 			return array( 'ok' => false, 'reason' => 'bad-dest' );
 		}
-		$res = ZIB_Graph::move_message( (int) $ref->account_id, (string) $ref->ms_message_id, $dest, ZIB_Ingest::allfolder_enabled() );
+		$res = ZIB_Graph::move_message( (int) $ref->account_id, (string) $ref->ms_message_id, $dest );
 		if ( is_wp_error( $res ) ) {
 			self::log( $actor, $actor, 'owner_triage', 'deny', 'move:graph:' . $res->get_error_code(), '', 0 );
 			return array( 'ok' => false, 'reason' => self::send_reason( $res ) );
+		}
+		// The index follows now, not at the next look at the mailbox (up to ten minutes later): a deleted message must not
+		// stand in the list again when the page is opened anew. With every folder read the message stays findable, in its new
+		// folder; with only Inbox and Sent it leaves the index.
+		if ( $every ) {
+			ZIB_Ingest::moved( (int) $ref->account_id, (string) $ref->ms_message_id, $res, $to['row'] );
+		} elseif ( 'inbox' !== $dest && class_exists( 'ZIB_Ingest' ) ) {
+			ZIB_Ingest::delete_by_ms_id( (int) $ref->account_id, (string) $ref->ms_message_id );
 		}
 		self::log( $actor, $actor, 'owner_triage', 'allow', 'move:' . strtolower( trim( $destination ) ) . ':' . (int) $message_id, '', 0 );
 		return array( 'ok' => true );
 	}
 
 	/**
-	 * Resolve a move destination to a Graph folder id. Well-known names pass through; a 32-hex
-	 * folder_hash is resolved to its stored ms_folder_id, owner-scoped by account. Anything else → ''.
+	 * A move destination as Graph's well-known folder name, or '' when it is none of the four: all there is while only Inbox
+	 * and Sent are read.
 	 */
-	private static function triage_destination( int $account_id, string $dest ): string {
+	private static function triage_destination( string $dest ): string {
 		$k = strtolower( trim( $dest ) );
-		$wellknown = array( 'deleteditems' => 'deleteditems', 'archive' => 'archive', 'junkemail' => 'junkemail', 'inbox' => 'inbox' );
-		if ( isset( $wellknown[ $k ] ) ) {
-			return $wellknown[ $k ];
-		}
-		if ( preg_match( '/^[a-f0-9]{32}$/', $k ) ) {
-			global $wpdb;
-			$fid = $wpdb->get_var( $wpdb->prepare(
-				'SELECT ms_folder_id FROM ' . $wpdb->prefix . 'zib_folders WHERE account_id = %d AND folder_hash = %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-				$account_id, $k
-			) );
-			if ( $fid ) {
-				return (string) $fid;
-			}
-		}
-		return '';
+		return in_array( $k, array( 'deleteditems', 'archive', 'junkemail', 'inbox' ), true ) ? $k : '';
 	}
 
-	// ── admin_search / admin_get_message (P4 — admin-provisioned read) ──
+	// ── admin_search / admin_get_message ──
 
 	/**
 	 * An authorised admin searches a STAFF member's indexed mail. The admin-side mirror of
@@ -1726,7 +1999,7 @@ class ZIB_Gatekeeper {
 				'id'              => (int) $r->id,
 				'conversation'    => (string) $r->ms_conversation_id,
 				'folder'          => (string) $r->folder,
-				'direction'       => ( 'out' === $r->direction ? 'sent' : 'received' ),
+				'direction'       => self::way( (string) $r->direction ),
 				'class'           => (string) $r->class,
 				'from'            => self::fmt_addr( (string) $r->from_name, (string) $r->from_addr ),
 				'subject'         => (string) $r->subject,
@@ -1737,6 +2010,11 @@ class ZIB_Gatekeeper {
 		}
 		self::log( $actor, $subject, 'admin_search', 'allow', '', substr( sha1( $query ), 0, 16 ), count( $out ) );
 		return array( 'ok' => true, 'results' => $out, 'subject' => $subject );
+	}
+
+	/** The stored direction of a message in the words its readers are given. */
+	private static function way( string $direction ): string {
+		return array( 'out' => 'sent', 'draft' => 'draft' )[ $direction ] ?? 'received';
 	}
 
 	/** LIKE fallback for admin_search (subject-scoped), used only if FULLTEXT is unavailable. */
@@ -1801,7 +2079,7 @@ class ZIB_Gatekeeper {
 				'received_at'     => $row->received_at ? (string) $row->received_at : '',
 				'class'           => (string) $row->class,
 				'folder'          => (string) $row->folder,
-				'direction'       => ( 'out' === $row->direction ? 'sent' : 'received' ),
+				'direction'       => self::way( (string) $row->direction ),
 				'has_attachments' => (int) $row->has_attachments,
 				'body_text'       => self::body_to_text( $body, (string) $row->body_format ),
 			),
@@ -1843,7 +2121,7 @@ class ZIB_Gatekeeper {
 	 *
 	 * @return array{uid:int,status:string,label:string,candidates:array<int,string>}
 	 *   status ∈ 'ok'        — uid is a single shared colleague matching the name
-	 *          | 'forbidden' — actor is a kiosk or not a reader at all
+	 *          | 'forbidden' — actor is the shared device, or no reader at all
 	 *          | 'none'      — no connected colleague matches that name
 	 *          | 'not_shared'— a colleague matches, but their mailbox gate is off
 	 *          | 'ambiguous' — more than one SHARED colleague matches (candidates listed)
@@ -1855,7 +2133,7 @@ class ZIB_Gatekeeper {
 			return $none;
 		}
 		if ( function_exists( 'zib_user_is_read_only' ) && zib_user_is_read_only( $actor ) ) {
-			return array( 'uid' => 0, 'status' => 'forbidden', 'label' => '', 'candidates' => array() ); // kiosk is a device, not a reader
+			return array( 'uid' => 0, 'status' => 'forbidden', 'label' => '', 'candidates' => array() ); // the shared device is no reader
 		}
 		if ( ! self::actor_is_reader( $actor ) ) {
 			return array( 'uid' => 0, 'status' => 'forbidden', 'label' => '', 'candidates' => array() );
@@ -1938,7 +2216,7 @@ class ZIB_Gatekeeper {
 
 	/**
 	 * The caller's OWN sent emails that read most like the one they are about to write — voice
-	 * examples for a chat draft, so a drafted email sounds like its sender. Owner path only (gate_owner: the caller's own mailbox, never the kiosk, never
+	 * examples for a chat draft, so a drafted email sounds like its sender. Owner path only (gate_owner: the caller's own mailbox, never the shared device, never
 	 * anyone else's — owner_user_id = actor is in the WHERE). Sent ('out') mail to people outside the
 	 * company ('external'), of a normal email's length, ranked by relevance to $topic (OR-mode FULLTEXT
 	 * over the same columns as owner_chat); topped up with the most recent such emails when fewer match.
@@ -2060,10 +2338,10 @@ class ZIB_Gatekeeper {
 		$cols  = 'id, folder, direction, class, from_addr, from_name, received_at, subject, snippet, has_attachments, body_enc, body_format';
 
 		// A generic RECIPIENT / ROLE noun ("a customer", "someone", "sent to") is NOT a
-		// person to resolve: it would match every sender carrying the word (Home Depot
-		// "customer care", Twilio "customer experience"…) or every body that says it.
-		// Blank it so the ask becomes a pure recency (+direction) query, not a bogus
-		// "which did you mean?" (the Session-1086 lesson).
+		// person to resolve: it would match every sender carrying the word (a shop's
+		// "customer care", a service's "customer experience"…) or every body that says it.
+		// Blank it, so the ask becomes a plain recency (+direction) query and not a
+		// "which did you mean?" about nobody.
 		if ( self::is_generic_recipient( $query ) ) {
 			$query = '';
 		}
@@ -2072,13 +2350,14 @@ class ZIB_Gatekeeper {
 		// safe default (a search that hides the customer's reply is worse than one that
 		// shows an extra row). Identity is anchored to the caller regardless: owner == actor.
 		$dir_val  = ( 'sent' === $direction ) ? 'out' : ( ( 'received' === $direction ) ? 'in' : '' );
-		$dir_sql  = ( '' !== $dir_val ) ? ' AND direction = %s' : '';
-		$dir_args = ( '' !== $dir_val ) ? array( $dir_val ) : array();
+		// A draft that was never sent is neither, and no answer to what was written to whom.
+		$dir_sql  = ( '' !== $dir_val ) ? ' AND direction = %s' : ' AND direction <> %s';
+		$dir_args = array( '' !== $dir_val ? $dir_val : 'draft' );
 
 		// ── SINGULAR RECALL by a NAMED sender ("what was the LAST thing from X?") ──
 		// A filter-and-sort, not a relevance rank: resolve the person to THEIR OWN
 		// sender address(es), newest first. Two distinct people → hand back candidates,
-		// never pick (Session-1083). ONLY for received/any: on SENT mail the named person
+		// never pick. ONLY for received/any: on SENT mail the named person
 		// is the RECIPIENT, not from_addr, so we fall through to FULLTEXT (which also
 		// matches parties_text) rather than resolve the wrong column.
 		$sender = array( 'addresses' => array(), 'label' => '', 'ambiguous' => false, 'candidates' => array() );
@@ -2195,7 +2474,7 @@ class ZIB_Gatekeeper {
 			}
 		}
 
-		// ── SUBSTRING RECALL NET (v0.9.6) ─────────────────────────────────────
+		// ── SUBSTRING RECALL NET ─────────────────────────────────────
 		// Exact + fuzzy FULLTEXT both found nothing. FULLTEXT is word-token based: it
 		// ignores a term below MySQL's minimum token size and cannot match a term glued
 		// to punctuation or buried inside a longer token. One last owner-scoped,
@@ -2220,11 +2499,10 @@ class ZIB_Gatekeeper {
 				'subject'     => (string) $r->subject,
 				'received_at' => $r->received_at ? (string) $r->received_at : '',
 				'class'       => (string) $r->class,
-				// Normalise the stored 'out'/'in' to the render's vocabulary. The render
-				// and render_latest key on 'sent'; the store writes 'out' — without this
-				// the "you → " / "you sent" phrasing never fired (a latent 0.4.x bug).
+				// Normalise the stored 'out'/'in' to the render's vocabulary: the render
+				// and render_latest key on 'sent'.
 				'direction'   => ( 'out' === $r->direction ? 'sent' : 'received' ),
-				// v0.9.11: the addressee of a SENT message, for the render's "you -> {to}" line. A
+				// The addressee of a SENT message, for the render's "you -> {to}" line. A
 				// sent message's "from" is the owner; the recipient lives in the parties table.
 				'to'          => ( 'out' === $r->direction ? self::recipient_label( $actor, (int) $r->id ) : '' ),
 				'excerpt'     => self::excerpt( self::tidy_for_excerpt( $text ), self::CHAT_EXCERPT_CH ),
@@ -2256,8 +2534,8 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * P5 FOLLOW-UPS — thread-state over the owner's OWN indexed mail. Same doctrine as
-	 * owner_chat (owner == actor forced; kiosk denied; fail-closed; audited; bounded;
+	 * FOLLOW-UPS — thread-state over the owner's OWN indexed mail. Same doctrine as
+	 * owner_chat (owner == actor forced; never the shared device; fail-closed; audited; bounded;
 	 * safe text). READ-ONLY and SURFACING only: it never sends or drafts (INV-SEND — the
 	 * system composes; a human clicks Send on a full preview, never a chat command).
 	 *
@@ -2309,8 +2587,8 @@ class ZIB_Gatekeeper {
 		// send+receive in one thread could be its 'out' latest AND its 'in' latest and the
 		// thread would show in BOTH digests (contradictory ball). NOT EXISTS picks the one
 		// row with no later message by (received_at, id) — a total order — then filters by
-		// that unique latest's direction. No GROUP BY (ONLY_FULL_GROUP_BY-safe); PHP dedup
-		// below is now belt-and-suspenders.
+		// that unique latest's direction. No GROUP BY (ONLY_FULL_GROUP_BY-safe); the PHP dedup
+		// below is a second guard.
 		$dir      = ( 'needs_reply' === $kind ) ? 'in' : 'out';
 		$is_needs = ( 'needs_reply' === $kind );
 		$now      = ( isset( $opts['now'] ) && (int) $opts['now'] > 0 ) ? (int) $opts['now'] : time();
@@ -2337,7 +2615,7 @@ class ZIB_Gatekeeper {
 			 WHERE m.owner_user_id = %d AND m.ms_conversation_id <> \'\' AND m.direction = %s' . $recency_sql . '
 			   AND NOT EXISTS (
 			        SELECT 1 FROM ' . self::t_msg() . ' m2
-			         WHERE m2.owner_user_id = %d
+			         WHERE m2.owner_user_id = %d AND m2.direction <> \'draft\'
 			           AND m2.ms_conversation_id = m.ms_conversation_id
 			           AND ( m2.received_at > m.received_at
 			                 OR ( m2.received_at = m.received_at AND m2.id > m.id ) ) )
@@ -2358,9 +2636,8 @@ class ZIB_Gatekeeper {
 				if ( $lt && intdiv( max( 0, $now - $lt ), 86400 ) > self::NEEDS_MAX_AGE_DAYS ) {
 					continue;
 				}
-				// "Every real human": drop only AUTOMATED senders (no class arg passed), so a real
-				// internal / staff person is KEPT — "who haven't I answered" shows partners and internal
-				// people so the mailbox owner judges for themselves. Automated addresses still go.
+				// "Every real human": drop only AUTOMATED senders (no class arg passed), so a colleague is
+				// KEPT: "who haven't I answered" shows them too, and the mailbox's owner judges.
 				if ( empty( $opts['include_nonhuman'] ) && self::is_nonhuman_sender( (string) $r->from_addr ) ) {
 					continue;
 				}
@@ -2379,7 +2656,7 @@ class ZIB_Gatekeeper {
 		if ( $is_needs && ! empty( $keep ) ) {
 			// Rank by pressure: most-overdue / most-nudged / known-contact first. Body-free — every
 			// signal is derived from message DIRECTION, TIMESTAMPS and prior-recipient history, never
-			// a message body (the Ballast still never hands a body to the model).
+			// a message body.
 			$signals = self::needs_signals( $actor, $keep, $now );
 			usort( $keep, function ( $a, $b ) use ( $signals ) {
 				$ca = (string) $a->ms_conversation_id;
@@ -2417,7 +2694,7 @@ class ZIB_Gatekeeper {
 	// ── owner_aggregate (COMPUTE a mailbox answer) ─────────────────────
 
 	/**
-	 * COMPUTE a mailbox answer over the P6 enrichment extracts — "how many units of a given product
+	 * COMPUTE a mailbox answer over the extracts (ZIB_Enrich) — "how many units of a given product
 	 * have I ordered", "how much have I spent with <vendor>", "how many orders from X".
 	 *
 	 * BODY-FREE and OWNER-FORCED: it aggregates ONLY the structured wp_zib_extracts derived at
@@ -2454,8 +2731,8 @@ class ZIB_Gatekeeper {
 		$since = self::sane_date( (string) ( $spec['since'] ?? '' ) );
 		$until = self::sane_date( (string) ( $spec['until'] ?? '' ) );
 
-		// Always join messages (for date/sender scoping + grounding). Owner forced on BOTH sides.
-		$join  = ' INNER JOIN ' . $msg . ' m ON m.id = e.message_id AND m.owner_user_id = e.owner_user_id ';
+		// Always join messages (for date/sender scoping + grounding). Owner forced on BOTH sides. A draft counts for nothing.
+		$join  = ' INNER JOIN ' . $msg . ' m ON m.id = e.message_id AND m.owner_user_id = e.owner_user_id AND m.direction <> \'draft\' ';
 		$where = 'e.owner_user_id = %d AND e.kind = %s';
 		$args  = array( $actor, $kind );
 		if ( '' !== $label ) {
@@ -2539,7 +2816,7 @@ class ZIB_Gatekeeper {
 		$coverage_lo = $cov ? (string) ( $cov->lo ?? '' ) : '';
 		$coverage_hi = $cov ? (string) ( $cov->hi ?? '' ) : '';
 
-		// flat source list (grounding / back-compat)
+		// the source messages, one line each (grounding)
 		$src = (array) $wpdb->get_results( $wpdb->prepare(
 			'SELECT e.message_id, e.qty, e.unit, e.amount, e.label, e.ref, m.subject, m.from_addr, m.from_name, m.received_at, m.direction
 			 FROM ' . $ext . ' e' . $join . ' WHERE ' . $where . '
@@ -2670,7 +2947,7 @@ class ZIB_Gatekeeper {
 		$ph      = implode( ',', array_fill( 0, count( $convs ), '%s' ) );
 		$mrows   = $wpdb->get_results( $wpdb->prepare(
 			'SELECT ms_conversation_id AS conv, direction, received_at, id
-			 FROM ' . self::t_msg() . ' WHERE owner_user_id = %d AND ms_conversation_id IN (' . $ph . ')', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			 FROM ' . self::t_msg() . ' WHERE owner_user_id = %d AND direction <> \'draft\' AND ms_conversation_id IN (' . $ph . ')', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			array_merge( array( $actor ), $convs )
 		) );
 		foreach ( (array) $mrows as $m ) {
@@ -2734,7 +3011,7 @@ class ZIB_Gatekeeper {
 	 *   • + days_waiting, capped at 30                       — age, bounded so one old thread can't
 	 *                                                           drown out an actively-nudging one;
 	 *   • + 10 if they're an established contact (known)     — you've emailed this address before.
-	 * Higher = more pressing. Pure; unit-tested directly.
+	 * Higher = more pressing. Pure.
 	 */
 	public static function pressure_score( int $days_waiting, int $nudges, bool $known ): int {
 		$days_waiting = max( 0, $days_waiting );
@@ -2764,16 +3041,14 @@ class ZIB_Gatekeeper {
 		// . _ + - separator), so "noreply@", "businessprofile-noreply@", "analytics-noreply@",
 		// "bounces+tag@", "no-reply.support@" all match, but a real person at "noreplyman@",
 		// "jbounces@" or "bob.donotreplywood@" is NOT wrongly hidden (the token must be a whole
-		// component, never a substring of a longer word). Live gap this closes: Google Business
-		// Profile / Analytics send from "*-noreply@google.com" — the OLD start-anchored test
-		// missed them and they buried the real customer threads.
+		// component, never a substring of a longer word).
 		if ( preg_match( '/(?:^|[._+-])(?:no-?reply|do-?not-?reply|donotreply|notifications?|notify|mailer-daemon|mailer|postmaster|automated|bounces?|newsletter|updates?|alerts?)(?:[._+-]|$)/', $local ) ) {
 			return true;
 		}
 		// (2) Automated SUBDOMAIN label — services blast from mail./email./billing./
 		// notifications./mailer./bounce./send. subdomains ("support@mail.mapping-service.example",
 		// "invoice+statements@billing.mapping-service.example"); real people use a ROOT domain
-		// (gmail.com, cox.net, a company's own domain). Root-domain vendors we DO converse
+		// (gmail.com, a company's own domain). Root-domain vendors we DO converse
 		// with (sales@supplier.example, orders@vendor.example) are untouched.
 		$dlabel = ( '' !== $domain ) ? substr( $domain, 0, (int) strpos( $domain . '.', '.' ) ) : '';
 		if ( in_array( $dlabel, array( 'mail', 'email', 'em', 'mailer', 'notifications', 'notification', 'notify', 'bounce', 'bounces', 'billing', 'send', 'sendgrid', 'mailgun', 'news', 'newsletter', 'noreply', 'reply', 'updates', 'marketing' ), true ) ) {
@@ -2786,8 +3061,8 @@ class ZIB_Gatekeeper {
 	 * Is this thread's LAST message a one-way FYI / automated notice rather than a real
 	 * conversation where a reply is owed either way? Forwarded lead-notifications ("Fwd: New
 	 * form submission!"), unsubscribe confirmations, out-of-office / auto-replies and
-	 * delivery-status notices are not "someone's waiting on a reply" — left in, they bury the
-	 * real customer threads (the exact "data dump, not an answer" complaint). Subject-only (we
+	 * delivery-status notices are not "someone's waiting on a reply": left in, they bury the
+	 * real customer threads. Subject-only (we
 	 * hold no body here); pure. Overridable with opts['include_noise'].
 	 */
 	public static function is_noise_thread( string $subject ): bool {
@@ -2803,10 +3078,10 @@ class ZIB_Gatekeeper {
 			// SaaS notifications / receipts / reports / reviews that name no reply owed either
 			// way: software and service notices that otherwise rank as "pressing".
 			|| preg_match( '/\bplugins?\s+(?:was|were)\s+updated\b/', $s )                               // a host's plugin-update notice
-			|| preg_match( '/\bleft (?:a|another) review\b/', $s )                                       // Google Business Profile review notice
+			|| preg_match( '/\bleft (?:a|another) review\b/', $s )                                       // a review site's notice
 			|| preg_match( '/\byour receipt\b/', $s )                                                    // receipts
-			|| preg_match( '/\bupload report\b/', $s )                                                   // a mapping service's upload report
-			|| preg_match( '/\bperformance report is in\b/', $s )                                        // Google Analytics report
+			|| preg_match( '/\bupload report\b/', $s )                                                   // an upload report
+			|| preg_match( '/\bperformance report is in\b/', $s )                                        // a website statistics report
 			|| preg_match( '/\bshipment confirmation\b/', $s )                                           // shipping confirmation
 			|| preg_match( '/^welcome to\b/', $s )                                                       // onboarding / early-access
 			|| preg_match( '/\bworking for you\??\s*$/', $s )                                            // "how is the new X working for you?"
@@ -3088,7 +3363,7 @@ class ZIB_Gatekeeper {
 		) );
 	}
 
-	// ── pure helpers (unit-tested) ──────────────────────────────────
+	// ── pure helpers ──────────────────────────────────
 
 	/**
 	 * Format a "Name <addr>" line without ever eating the closing bracket.
@@ -3147,8 +3422,7 @@ class ZIB_Gatekeeper {
 		// expand it (via ZDZ_Mailbox_Identity) to ALL that account's identifiers — every alias
 		// local-part + display-name word, internal domain excluded — as a REQUIRED OR-GROUP.
 		// So "Jordan" or "jordan@" also matches "install@", and the consumed tokens are NOT
-		// AND-required literally (which is why "jordan install@example.com" used to find
-		// nothing). Guarded: with the resolver absent this is empty and behaviour is unchanged.
+		// AND-required literally. Guarded: with the resolver absent this is empty and nothing changes.
 		$idn = self::identity_expand( $q );
 
 		$topics = array();
@@ -3256,19 +3530,13 @@ class ZIB_Gatekeeper {
 	}
 
 	/**
-	 * Reduce an email body to safe, readable plain text. HTML is de-scripted,
-	 * de-styled, tag-stripped, entity-decoded, whitespace-collapsed — the result
-	 * is displayed with textContent, so no email markup ever reaches the DOM.
-	 */
-	/**
-	 * v0.9.5 (data-minimisation + non-editorialising excerpts): tidy a decrypted body into a
-	 * MINIMAL excerpt source. Strips zero-width / invisible characters (hidden-text hygiene) and
+	 * Tidy a decrypted body into a MINIMAL excerpt source. Strips zero-width / invisible characters (hidden-text hygiene) and
 	 * cuts a bulk-mail marketing/legal FOOTER once real content has been seen — so a marketing
 	 * email's address/copyright/unsubscribe boilerplate does not fill the answer, while a short
 	 * message that merely mentions one of these words is never gutted. PURE.
 	 */
 	public static function tidy_for_excerpt( string $text ): string {
-		// v0.9.8 null-safety: a /u pattern returns null on invalid UTF-8 (CP1252/Latin-1 mail parts
+		// A /u pattern returns null on invalid UTF-8 (CP1252/Latin-1 mail parts
 		// are common); fall back to the pre-step value so a stray byte never blanks the whole excerpt.
 		$stripped = preg_replace( '/[\x{200B}\x{200C}\x{200D}\x{200E}\x{200F}\x{2060}\x{FEFF}\x{00AD}]/u', '', $text );
 		if ( is_string( $stripped ) ) {
@@ -5112,6 +5380,11 @@ class ZIB_Gatekeeper {
 		return $ctx['pos'][ $k ] ?? array( 1, 1, 1, 1 );
 	}
 
+	/**
+	 * Reduce an email body to safe, readable plain text. HTML is de-scripted,
+	 * de-styled, tag-stripped, entity-decoded, whitespace-collapsed — the result
+	 * is displayed with textContent, so no email markup ever reaches the DOM.
+	 */
 	public static function body_to_text( string $body, string $format ): string {
 		if ( 'html' === strtolower( $format ) ) {
 			$body = preg_replace( '#<(script|style|head)[^>]*>.*?</\1>#is', ' ', $body );
@@ -5125,149 +5398,13 @@ class ZIB_Gatekeeper {
 		return trim( (string) $body );
 	}
 
-	// ── access-log reads (accountability: admin viewer + dot-plot) ─────────
-	//
-	// The audit trail is WRITTEN by log() below and, until now, never read back in code.
-	// These readers surface it two ways — a manage_options admin table (access_log_recent)
-	// and grouped day-counts for the Dot Plot sources (access_dotplot_counts). Both read
-	// ONLY the log (metadata: who/whose/when/how-many + a hashed query), never mail content.
-
-	/**
-	 * Categorise one audit row into a human event label from (path, decision, reason).
-	 * The cross-user (admin_search) rows are the accountability-relevant ones; owner_* rows
-	 * are the person's own mailbox. Pure — used by the viewer AND the dot-plot category map.
-	 */
-	public static function category_label( string $path, string $decision, string $reason ): string {
-		if ( 'admin_search' === $path ) {
-			if ( 'deny' === $decision ) {
-				return ( 0 === strpos( $reason, 'gate:' ) ) ? 'Sharing change denied' : 'Access denied';
-			}
-			if ( 0 === strpos( $reason, 'open:' ) ) { return 'Viewed a message'; }
-			if ( 'gate:on' === $reason ) { return 'Opened sharing'; }
-			if ( 'gate:off' === $reason ) { return 'Closed sharing'; }
-			if ( '' === $reason ) { return 'Searched mailbox'; }
-			return 'Reviewed mailbox';
-		}
-		$own = array(
-			'owner_chat'      => 'Asked the assistant',
-			'owner_search'    => 'Searched own mail',
-			'owner_told'      => 'Recalled what they sent',
-			'owner_followups' => 'Checked follow-ups',
-			'owner_aggregate' => 'Computed from own mail',
-		);
-		$lbl = $own[ $path ] ?? 'Own mailbox';
-		return ( 'deny' === $decision ) ? ( $lbl . ' (denied)' ) : $lbl;
-	}
-
-	/** A user's display label for the log/plot, or a stable placeholder. */
-	private static function user_label_public( int $uid ): string {
-		if ( $uid <= 0 ) { return '–'; }
-		$u = get_userdata( $uid );
-		return $u ? (string) $u->display_name : ( 'user #' . $uid );
-	}
-
-	/** UTC 'Y-m-d H:i:s' → site-local stamp for the admin table. */
-	private static function local_stamp( string $sql_utc ): string {
-		if ( '' === $sql_utc ) { return ''; }
-		$ts = strtotime( $sql_utc . ' UTC' );
-		if ( ! $ts ) {
-			return $sql_utc;
-		}
-		$df = trim( (string) get_option( 'date_format', '' ) );
-		$tf = trim( (string) get_option( 'time_format', '' ) );
-		return wp_date( ( '' !== $df ? $df : 'M j, Y' ) . ' ' . ( '' !== $tf ? $tf : 'g:ia' ), $ts );
-	}
-
-	/**
-	 * Recent audit rows for the manage_options admin viewer. Names resolved, event categorised,
-	 * time in the site's zone. `cross_only` narrows to cross-user (admin_search, actor≠subject) — the
-	 * sensitive events. Content-free by construction (the log never holds mail).
-	 *
-	 * @return array { ok:bool, rows:array }
-	 */
-	public static function access_log_recent( int $actor, array $args = array() ): array {
-		if ( $actor <= 0 || ! function_exists( 'user_can' ) || ! user_can( $actor, 'manage_options' ) ) {
-			return array( 'ok' => false, 'rows' => array() );
-		}
-		global $wpdb;
-		$limit = max( 1, min( 500, (int) ( $args['limit'] ?? 100 ) ) );
-		$where = '1 = 1';
-		if ( ! empty( $args['cross_only'] ) ) {
-			$where = "path = 'admin_search' AND actor_user_id <> subject_owner_user_id";
-		}
-		$rows = $wpdb->get_results( $wpdb->prepare(
-			'SELECT ts, actor_user_id, subject_owner_user_id, path, decision, reason, result_count
-			 FROM ' . self::t_log() . " WHERE $where ORDER BY ts DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL
-			$limit
-		), ARRAY_A );
-		$out = array();
-		foreach ( (array) $rows as $r ) {
-			$is_cross = ( 'admin_search' === $r['path'] && (int) $r['actor_user_id'] !== (int) $r['subject_owner_user_id'] );
-			$out[]    = array(
-				'ts'       => self::local_stamp( (string) $r['ts'] ),
-				'actor'    => self::user_label_public( (int) $r['actor_user_id'] ),
-				'subject'  => self::user_label_public( (int) $r['subject_owner_user_id'] ),
-				'category' => self::category_label( (string) $r['path'], (string) $r['decision'], (string) $r['reason'] ),
-				'decision' => (string) $r['decision'],
-				'count'    => (int) $r['result_count'],
-				'cross'    => $is_cross,
-			);
-		}
-		return array( 'ok' => true, 'rows' => $out );
-	}
-
-	/** The fixed WHERE predicate for a dot-plot access category (whitelisted — no caller input in SQL). */
-	private static function access_category_sql( string $category ): string {
-		switch ( $category ) {
-			case 'viewed_other':   return "path = 'admin_search' AND decision = 'allow' AND reason LIKE 'open:%%'";
-			case 'searched_other': return "path = 'admin_search' AND decision = 'allow' AND reason = ''";
-			case 'denied_other':   return "path = 'admin_search' AND decision = 'deny' AND reason NOT LIKE 'gate:%%'";
-			case 'gate_changed':   return "path = 'admin_search' AND decision = 'allow' AND reason LIKE 'gate:%%'";
-			case 'read_own':       return "decision = 'allow' AND path IN ('owner_chat','owner_search','owner_told','owner_followups','owner_aggregate')";
-		}
-		return '';
-	}
-
-	/**
-	 * Grouped day-counts of one access CATEGORY, keyed by actor or subject, for the Dot Plot
-	 * source callback. Returns raw {rk, d, n} rows (the callback maps them to the grid shape). The
-	 * WHERE is built from a whitelisted category (no injection) + int-cast ids; row-scoping to the
-	 * viewer's tier is the grid's job (it passes only permitted row_keys). Metadata only.
-	 *
-	 * @param string $keycol 'actor_user_id' | 'subject_owner_user_id'
-	 * @return array<int,array{rk:string,d:string,n:int}>
-	 */
-	public static function access_dotplot_counts( string $keycol, string $category, array $user_ids, string $from_utc, string $to_utc, int $offset_seconds ): array {
-		global $wpdb;
-		if ( ! in_array( $keycol, array( 'actor_user_id', 'subject_owner_user_id' ), true ) || empty( $user_ids ) ) {
-			return array();
-		}
-		$pred = self::access_category_sql( $category );
-		if ( '' === $pred ) {
-			return array();
-		}
-		$ids    = array_values( array_unique( array_map( 'intval', $user_ids ) ) );
-		$in     = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-		$daycol = ( 0 !== $offset_seconds ) ? 'DATE(ts + INTERVAL %d SECOND)' : 'DATE(ts)';
-		$params = array();
-		if ( 0 !== $offset_seconds ) { $params[] = $offset_seconds; }
-		$params[] = $from_utc;
-		$params[] = $to_utc;
-		$params   = array_merge( $params, $ids );
-		$sql = "SELECT `$keycol` AS rk, $daycol AS d, COUNT(*) AS n
-			FROM " . self::t_log() . "
-			WHERE ts >= %s AND ts < %s AND `$keycol` IN ($in) AND ($pred)
-			GROUP BY rk, d"; // phpcs:ignore WordPress.DB.PreparedSQL
-		return (array) $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
-	}
-
 	// ── audit ───────────────────────────────────────────────────────
 
 	/**
-	 * - "Look in my email" from Stock: the ACTOR'S OWN indexed mail, received in the last
+	 * "Look in my email" from Stock: the ACTOR'S OWN indexed mail, received in the last
 	 * $days (1-60), from a sender on Stock's supplier list, handed to Stock one message at a time through
 	 * ZIB_Supplier_Feed::emit() -- which passes the order number and lines only (never the body or the subject).
-	 * Owner-forced, kiosk-denied, capped, audited (path owner_supplier_scan). The same message seen in two folders is
+	 * Owner-forced, never the shared device, capped, audited (path owner_supplier_scan). The same message seen in two folders is
 	 * sent once (the RFC Message-ID); Stock de-duplicates again on its side.
 	 *
 	 * @return array { ok, scanned, created, already, skipped, reason? }
@@ -5326,8 +5463,8 @@ class ZIB_Gatekeeper {
 			if ( ! ZIB_Supplier_Feed::sender_matches( (string) $r->from_addr, $senders ) ) {
 				continue; // the LIKE is a pre-filter; the exact rule decides
 			}
-			if ( 'internal' === (string) $r->class || ZIB_Supplier_Feed::skip_folder( (string) $r->folder, (string) $r->folder_name, (string) ( $r->well_known ?? '' ) ) ) {
-				continue; // never Junk / Deleted Items (a spoofed "supplier" lands there)
+			if ( 'internal' === (string) $r->class || ZIB_Supplier_Feed::skip_folder( (string) ( $r->folder ?? '' ), (string) ( $r->folder_name ?? '' ), (string) ( $r->well_known ?? '' ) ) ) {
+				continue; // nor Junk or Deleted Items, where a made-up "supplier" lands
 			}
 			$mid = strtolower( trim( (string) $r->ms_internet_message_id ) );
 			if ( '' !== $mid ) {
@@ -5374,6 +5511,74 @@ class ZIB_Gatekeeper {
 		self::log( $owner, $owner, 'supplier_feed_ingest', 'allow', 'result=' . ( '' !== $result ? $result : 'none' ), '', 1 );
 	}
 
+	/**
+	 * The newest rows of the access log, for the administrators' list on the settings page: who, whose mailbox, when, what,
+	 * and how many results. The log holds no search words and no mail.
+	 *
+	 * @param bool $others only reads of a mailbox by somebody who is not its owner, and changes of who may read one
+	 * @return array{ok:bool,rows:array[]} each row: ts, actor, subject, what, denied, count, other
+	 */
+	public static function access_log_recent( int $actor, bool $others = false, int $limit = 200 ): array {
+		if ( $actor <= 0 || ! user_can( $actor, 'manage_options' ) ) {
+			return array( 'ok' => false, 'rows' => array() );
+		}
+		global $wpdb;
+		$log  = self::t_log(); // $wpdb->prefix plus a fixed name
+		$only = $others ? " WHERE path = 'admin_search' AND actor_user_id <> subject_owner_user_id" : '';
+		$rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT ts, actor_user_id, subject_owner_user_id, path, decision, reason, result_count FROM {$log}{$only} ORDER BY id DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- both are fixed text
+			max( 1, min( 500, $limit ) )
+		), ARRAY_A );
+		$name = static function ( $uid ): string {
+			$u = (int) $uid > 0 ? get_userdata( (int) $uid ) : null;
+			/* translators: %d: the number of a person's account */
+			return $u ? (string) $u->display_name : ( (int) $uid > 0 ? sprintf( __( 'account %d', 'zorderz' ), (int) $uid ) : '' );
+		};
+		$out = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $r ) {
+			$at    = strtotime( $r['ts'] . ' UTC' );
+			$out[] = array(
+				'ts'      => $at ? (string) wp_date( trim( get_option( 'date_format', 'Y-m-d' ) . ' ' . get_option( 'time_format', 'H:i' ) ), $at ) : (string) $r['ts'],
+				'actor'   => $name( $r['actor_user_id'] ),
+				'subject' => $name( $r['subject_owner_user_id'] ),
+				'what'    => self::access_words( (string) $r['path'], (string) $r['reason'] ),
+				'denied'  => 'allow' !== $r['decision'],
+				'count'   => (int) $r['result_count'],
+				'other'   => 'admin_search' === $r['path'] && (int) $r['actor_user_id'] !== (int) $r['subject_owner_user_id'],
+			);
+		}
+		return array( 'ok' => '' === (string) $wpdb->last_error, 'rows' => $out );
+	}
+
+	/** What one row of the log is, in words. An administrator's rows say what was done in the other mailbox. */
+	private static function access_words( string $path, string $reason ): string {
+		if ( 'admin_search' === $path ) {
+			$gate = array( 'gate:on' => __( 'Opened the mailbox to administrators', 'zorderz' ), 'gate:off' => __( 'Closed the mailbox to administrators', 'zorderz' ) );
+			if ( 0 === strpos( $reason, 'gate:' ) ) {
+				return $gate[ $reason ] ?? __( 'Changed who may read the mailbox', 'zorderz' );
+			}
+			return 0 === strpos( $reason, 'open' ) ? __( 'Read an email', 'zorderz' ) : __( 'Searched the mailbox', 'zorderz' );
+		}
+		$words = array(
+			'owner_chat'           => __( 'Asked the chat about own email', 'zorderz' ),
+			'owner_search'         => __( 'Searched own email', 'zorderz' ),
+			'owner_browse'         => __( 'Looked through own email', 'zorderz' ),
+			'owner_folders'        => __( 'Looked at the list of own folders', 'zorderz' ),
+			'owner_told'           => __( 'Asked the chat what they had written', 'zorderz' ),
+			'owner_received'       => __( 'Asked the chat what they had received', 'zorderz' ),
+			'owner_followups'      => __( 'Looked for unanswered email', 'zorderz' ),
+			'owner_aggregate'      => __( 'Counted something in own email', 'zorderz' ),
+			'owner_attach'         => __( 'Opened an attachment', 'zorderz' ),
+			'owner_send'           => __( 'Sent an email', 'zorderz' ),
+			'owner_draft'          => __( 'Left a draft in the mailbox', 'zorderz' ),
+			'owner_triage'         => __( 'Moved an email or marked it read', 'zorderz' ),
+			'owner_supplier_scan'  => __( 'Looked for suppliers\' emails', 'zorderz' ),
+			'supplier_feed_ingest' => __( 'Gave a supplier\'s email to Stock', 'zorderz' ),
+			'style_examples'       => __( 'Read sent email to learn a writing style', 'zorderz' ),
+		);
+		return $words[ $path ] ?? $path;
+	}
+
 	private static function log( int $actor, int $subject, string $path, string $decision, string $reason, string $query_hash, int $count ): void {
 		global $wpdb;
 		$wpdb->insert( self::t_log(), array(
@@ -5381,7 +5586,7 @@ class ZIB_Gatekeeper {
 			'subject_owner_user_id' => $subject,
 			'path'                  => $path,
 			'decision'              => $decision,
-			'reason'                => substr( $reason, 0, 255 ),
+			'reason'                => mb_substr( $reason, 0, 255 ),
 			'query_hash'            => $query_hash,
 			'result_count'          => $count,
 			'ts'                    => gmdate( 'Y-m-d H:i:s' ),

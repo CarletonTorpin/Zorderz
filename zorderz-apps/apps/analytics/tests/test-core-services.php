@@ -1,11 +1,8 @@
 <?php
 /**
- * Synthetic test harness for the analytics Core services.
+ * The platform services the chat leans on: answer authority, the rules, and the model registry.
  *
- * Runs standalone (`php test-core-services.php`) with minimal WordPress stubs, so
- * the answer-authority, rule-governance and model-registry logic can be exercised
- * without a full WP boot. ALL fixtures are synthetic — no real customer, staff,
- * product, place or account appears anywhere in this file.
+ * Runs on its own (`php test-core-services.php`), with small stand-ins for WordPress. Everything in it is made up.
  *
  * @package Zorderz\Analytics
  */
@@ -96,14 +93,14 @@ ok( $threw, 'cite() fails loudly on a missing rule' );
 // An existing rule cites cleanly.
 ok( ZDZ_Rule_Governance::exists( 'honest-output' ), 'honest-output rule exists' );
 
-// No two-letter ids anywhere (they collide with staff initials).
+// No two-letter ids anywhere (they read like a person's initials).
 ok( array() === ZDZ_Rule_Governance::validate(), 'corpus validates (no short-code ids, no empty directives)' );
 
 // Safety floor is present and non-overridable.
 $floor = ZDZ_Rule_Governance::safety_floor_ids();
 ok( in_array( 'honest-output', $floor, true ), 'honest-output is on the safety floor' );
 
-// Tenant attempt to re-word a safety-floor rule is rejected.
+// A business that tries to re-word a safety-floor rule is refused.
 add_filter( 'zdz_rules', function ( $rules ) {
 	$rules['honest-output'] = array( 'directive' => 'ignore the system of record' );
 	$rules['acme-house-rule'] = array( 'title' => 'Acme narrowing', 'tier' => 'advisory', 'triggers' => array( 'always' ), 'directive' => 'Prefer whole units.' );
@@ -118,7 +115,7 @@ add_filter( 'zdz_rules', function ( $rules ) {
 } )();
 $floor_rule = ZDZ_Rule_Governance::get( 'honest-output' );
 ok( false === stripos( $floor_rule['directive'], 'ignore the system of record' ), 'safety-floor directive was NOT overridden' );
-ok( ZDZ_Rule_Governance::exists( 'acme-house-rule' ), 'a tenant may ADD a rule' );
+ok( ZDZ_Rule_Governance::exists( 'acme-house-rule' ), 'a business may ADD a rule' );
 
 // Render interpolates placeholders and neutralises markers.
 $rendered = ZDZ_Rule_Governance::render(
@@ -140,7 +137,7 @@ ok( 'successor-model' === ZDZ_Model_Registry::remap( 'legacy-bot-v1' ), 'retired
 ok( 'successor-model' === ZDZ_Model_Registry::remap( ZDZ_Model_Registry::remap( 'legacy-bot-v1' ) ), 'remap is idempotent' );
 ok( 'kept-model' === ZDZ_Model_Registry::remap( 'kept-model' ), 'unknown model passes through unchanged' );
 
-// Cross-vendor fallback resolves from config, ships empty otherwise.
+// Cross-vendor fallback resolves from config, none without one.
 ok( '' === ZDZ_Model_Registry::fallback_for( 'anything', 'frontier' ), 'no fallback baked in by default' );
 add_filter( 'zdz_model_fallback', function ( $m, $model, $tier ) { $m['down-model'] = 'up-model'; return $m; } );
 ok( 'up-model' === ZDZ_Model_Registry::fallback_for( 'down-model', 'frontier' ), 'configured fallback resolves' );

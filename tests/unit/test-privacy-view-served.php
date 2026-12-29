@@ -9,7 +9,7 @@
  * port, stopped at the end), sends it real requests, and asks the real class for its verdict on each, as the account
  * in Privacy View.
  *
- * Skipped, with a line saying so, where a local server cannot be started. Neutral data only.
+ * Skipped, with a line saying so, where a local server cannot be started.
  *
  * Run: php tests/unit/test-privacy-view-served.php
  */

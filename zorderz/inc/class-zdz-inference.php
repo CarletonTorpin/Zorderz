@@ -3,27 +3,24 @@
  * Zdz_Inference — the platform-wide, CRON-ONLY, SIDE-EFFECT-FREE advisory service.
  *
  * It answers one question — "what does the paperwork suggest for a schedule?" — as a
- * human-confirmed SUGGESTION, never an auto-booking. It COMPOSES existing Core
- * services (Connections in, Answer-Authority's confidence tier, the Party roster)
- * rather than duplicating them, and it is consumed read-only by Jobs/Projects, Prep,
- * and the scheduler's date pre-fill.
+ * human-confirmed SUGGESTION, never an auto-booking. It uses the billing and
+ * CRM connections, the confidence tiers of ZDZ_Answer_Authority, and the Party roster;
+ * Jobs, Projects, Prep, and the scheduler's date pre-fill read it.
  *
- * THE INVARIANTS THIS FILE MAKES STRUCTURAL
+ * WHAT ALWAYS HOLDS
  *
  *   ZERO WRITES TO SOURCE-OF-TRUTH DATA. The service reads, infers, and
  *     records its inferences in its OWN store/tier; it never mutates a lead / estimate
  *     / job / customer record and never calls a provider write (no FreshBooks
- *     create/update, no Nutshell editLead/newLead/addNote). EVERY persistence in this
- *     class funnels through the single private method store_inference(), and that
+ *     create/update, no Nutshell editLead/newLead/addNote). Every write in this
+ *     class goes through the single private method store_inference(), and that
  *     method writes ONLY non-autoloaded `zdz_infer_*` options. The one other write is
  *     the diagnostic's once-a-day marker (a `zdz_infer_diag_*` transient, see diag()).
- *     A grep of this file finds no update/insert against any non-inference table and
- *     no provider mutation.
  *
  *   NO CUSTOMER TEXT IN THE LOG. Free text read from a document (a customer's name, a
  *     street, a town) never reaches debug.log: a diagnostic logs a line's SHAPE
- *     (shape(): each word as its first letter and length) and the stored hint keeps
- *     only ids, dates, codes and counts.
+ *     (shape(): each word as its first letter and length), and of a document the stored
+ *     hint keeps only ids, dates, codes and counts.
  *
  *   CRON-ONLY NETWORK. cron_tick() is the ONLY method that reads a source or reaches
  *     the model. Every interactive read (infer / for_estimate / for_invoice / for_lead)
@@ -38,36 +35,31 @@
  *
  *   NO PRIVATE MODEL CLIENT. When a parser wants the model it goes through the
  *     shared gateway (ZDZ_Core_Poe) resolved by ZDZ_Model_Registry — via
- *     Zdz_Inference::gateway(). This file issues no direct HTTP call and names no
- *     provider host: source reads go through the already-present Core FreshBooks/Nutshell
- *     adapters (Connections), the model goes through the shared gateway. Network work
- *     runs under the request guard / breaker (Zdz_Sweep → Zdz_Request_Guard →
- *     Zdz_Service_Breaker) when present, and degrades to a bounded, breaker-aware loop
- *     when absent.
+ *     Zdz_Inference::gateway(). This file issues no direct HTTP call: source
+ *     reads go through the billing and CRM adapters. Network work runs under the
+ *     request guard / breaker (Zdz_Sweep → Zdz_Request_Guard → Zdz_Service_Breaker)
+ *     when present, and degrades to a bounded, breaker-aware loop when absent.
  *
- * CORE vs IDENTITY (the layer question: would another business's copy differ?)
- *   [CORE]      the pipeline (Connections-in → parser → TIER_INFERRED → non-autoloaded
- *               cache → read-only, side-effect-free consumers), resolve_assignee's
- *               resolution mechanism, and the generic keyword anchors
- *               (`sched|scheduled|install|appt`).
- *   [IDENTITY]  the parser that turns a document (or model output) into a structured
- *               inference is registered via `zdz_inference_parser` and ships EMPTY —
- *               Core infers NOTHING until a business configures a parser. Its grammar /
- *               "Location-line" convention → document-conventions; the initials map
- *               (`zdz_infer_initials_map`) → parties; the product-line filter → catalog;
- *               the provider choice → connections; the estimate→lead field mapping
- *               (`zdz_infer_lead_map`) → mappings; the timezone default → profile (Core
- *               default UTC). Core ships NO initials, NO business token, NO Location
- *               convention, NO parser.
+ * WHAT A BUSINESS SUPPLIES. Whether its paperwork names the day at all, and in which words: the reader of dates
+ * (Zdz_Inference_Dates, `install_date`) is one parser on the filter `zdz_inference_parser`, there only while the business has
+ * switched it on; with none, nothing is inferred and no source is read. Beside it: who answers to which initials
+ * (`zdz_infer_initials_map`), which lead a document belongs to (`zdz_infer_lead_map`), and the sources
+ * (`zdz_inference_sources`). The billing system's estimates and invoices are registered here and read nothing until its
+ * credentials exist; an app that keeps documents of its own adds them on that filter.
  *
- * The bundled estimate/invoice source descriptors are the reference registration
- * (mirroring ZDZ_Token_Service's bundled FreshBooks provider): they compose the
- * already-present Core adapter, carry no business-specific query literal, read nothing
- * until credentials exist, and are fully replaceable through `zdz_inference_sources`.
- * Because the parser registry ships empty, they mint nothing on a fresh install.
+ * A HINT LASTS AS LONG AS ITS PAPER SAYS SO. Each run reads the documents of the last while again (window_days()) and
+ * keeps exactly the hints it found: a day that was taken off a document, or a document that is gone, is gone here after
+ * the next run. A source that could not be read whole takes nothing away. And a hint nobody has confirmed for HINT_MAX_AGE
+ * is not given out, so a run that stands still never leaves an old day on a screen.
  *
- * No Core DB table (the store is non-autoloaded wp_options). Nothing is seeded on
- * activation.
+ * THE LATER PAPER WINS. An invoice is written after the estimate it was made from, so the day on the invoice answers for
+ * that estimate too.
+ *
+ * WHAT THE CRM SAYS BESIDE IT. For a hint whose lead is known without a search, the run also reads that lead: the name
+ * the customer has there, whose lead it is, and the first day an activity of the lead has. It is laid beside the hint
+ * (crm_beside()) and never changes it. These two names are kept in the hint, on this site, and never reach a log.
+ *
+ * No table of its own: the hints are non-autoloaded options.
  *
  * @package Zorderz
  */
@@ -89,22 +81,42 @@ class Zdz_Inference {
 	/** Transient prefix of the diagnostic's once-a-day marker (one per source + document). */
 	const DIAG_PREFIX = 'zdz_infer_diag_';
 
+	/** What the last run found: { status, at, read, hints, crm } (numbers and document counts, no names). */
+	const LAST_OPTION = 'zdz_infer_last_run';
+
+	/** A hint older than this, in seconds, is not given out: whatever read the paperwork has stopped. */
+	const HINT_MAX_AGE = 21600;
+
+	/** What the CRM says of a lead is read again after this many seconds. */
+	const CRM_EVERY = 21600;
+
 	/** Diagnostic lines this tick may still write (null = not started; see diag()). */
 	private static $diag_left = null;
 
+	/** Sources whose documents could not all be read in this run: key => true. */
+	private static $cut = array();
+
+	/** True while an administrator's own press runs the reader (run_now()). */
+	private static $asked = false;
+
 	// ─────────────────────────────────────────────────────────────────
-	// FILTERABLE BOUNDS (constants expressed as filters — a business tunes them,
-	// Core ships conservative defaults). All bound the CRON path only.
+	// BOUNDS, each with a filter. All bound the CRON path only.
 	// ─────────────────────────────────────────────────────────────────
 
-	/** Max documents pulled from a source per tick. */
-	public static function max_crm_reads(): int {
-		return max( 1, (int) apply_filters( 'zdz_inference_max_crm_reads', 100 ) );
+	/** How many documents of one source a run reads at most. */
+	public static function max_docs(): int {
+		return max( 1, (int) apply_filters( 'zdz_inference_max_docs', 2000 ) );
 	}
 
-	/** Max per-customer follow-up fetches per tick (a by-customer fallback bound). */
-	public static function max_cust_fetch(): int {
-		return max( 0, (int) apply_filters( 'zdz_inference_max_cust_fetch', 60 ) );
+	/** How many leads a run reads in the CRM at most. */
+	public static function max_crm_reads(): int {
+		return max( 0, (int) apply_filters( 'zdz_inference_max_crm_reads', 100 ) );
+	}
+
+	/** How many days back a document may be dated to be read. */
+	public static function window_days(): int {
+		$days = class_exists( 'Zdz_Inference_Dates' ) ? Zdz_Inference_Dates::settings()['days'] : 60;
+		return max( 1, min( 3650, (int) apply_filters( 'zdz_inference_window_days', $days ) ) );
 	}
 
 	/** Max diagnostic lines a tick may log (keeps a noisy account from flooding). */
@@ -131,7 +143,8 @@ class Zdz_Inference {
 		}
 
 		$stored = get_option( self::store_key( $scope, $id ), null );
-		if ( is_array( $stored ) && ! empty( $stored ) ) {
+		$at     = is_array( $stored ) ? (int) ( $stored['cached_at'] ?? 0 ) : 0;
+		if ( is_array( $stored ) && ! empty( $stored ) && ( $at <= 0 || time() - $at <= self::HINT_MAX_AGE ) ) {
 			// Defensive re-stamp: anything drawn from the inference store IS inferred,
 			// so a consumer can never read back an un-tagged (launderable) hint.
 			if ( empty( $stored['authority'] ) ) {
@@ -143,20 +156,54 @@ class Zdz_Inference {
 	}
 
 	/**
-	 * The scheduled-date hint for an estimate. GET_OPTION ONLY.
+	 * The scheduled-date hint for an estimate of the billing system. GET_OPTION ONLY.
 	 *
-	 * @param string   $num    The estimate number/id (the local key; never a CRM search).
+	 * @param string   $num    Its id there, or its number (never a CRM search).
 	 * @param int|null $viewer Reserved: the reader whose surface will STATE the hint (that
 	 *                         surface routes it through ZDZ_Answer_Authority::gate()).
 	 * @return array
 	 */
 	public static function for_estimate( string $num, ?int $viewer = null ): array {
-		return self::infer( array( 'scope' => 'estimate', 'id' => $num ) );
+		return self::by_id_or_number( 'estimate', $num );
 	}
 
-	/** The scheduled-date hint for an invoice. GET_OPTION ONLY. */
+	/** The scheduled-date hint for an invoice of the billing system, by its id or its number. GET_OPTION ONLY. */
 	public static function for_invoice( string $num, ?int $viewer = null ): array {
-		return self::infer( array( 'scope' => 'invoice', 'id' => $num ) );
+		return self::by_id_or_number( 'invoice', $num );
+	}
+
+	private static function by_id_or_number( string $scope, string $num ): array {
+		$e = self::infer( array( 'scope' => $scope, 'id' => $num ) );
+		return '' !== $e['date'] ? $e : self::infer( array( 'scope' => $scope . '_no', 'id' => self::number_key( $num ) ) );
+	}
+
+	/** A document's number without the zeros in front of it ("0001001" and "1001" are one). PURE. */
+	public static function number_key( string $num ): string {
+		$num = trim( $num );
+		$cut = ltrim( $num, '0' );
+		return '' !== $cut ? $cut : $num;
+	}
+
+	/** Which of these documents have a hint: the 'scope:id' refs among $refs that one is kept for. One option read. */
+	public static function known( array $refs ): array {
+		$index = get_option( self::INDEX_OPTION, array() );
+		return is_array( $index ) ? array_values( array_filter( array_map( 'strval', $refs ), static function ( $r ) use ( $index ) {
+			return isset( $index[ $r ] );
+		} ) ) : array();
+	}
+
+	/**
+	 * What the CRM says beside a hint, as facts for a screen: { name, owner, date, agrees }, each '' when it says nothing.
+	 * `agrees`: 'yes' when the CRM's day is the paper's, 'no' when it is another, '' without one.
+	 */
+	public static function crm_beside( array $env ): array {
+		$day = (string) ( $env['crm_date'] ?? '' );
+		return array(
+			'name'   => (string) ( $env['crm_name'] ?? '' ),
+			'owner'  => (string) ( $env['crm_owner'] ?? '' ),
+			'date'   => $day,
+			'agrees' => '' === $day ? '' : ( $day === (string) ( $env['date'] ?? '' ) ? 'yes' : 'no' ),
+		);
 	}
 
 	/** The scheduled-date hint for a CRM lead. GET_OPTION ONLY. */
@@ -165,67 +212,70 @@ class Zdz_Inference {
 	}
 
 	/**
-	 * Resolve staff initials to a user id. NEVER a hardcoded roster; never a guess.
+	 * Resolve staff initials to a user id. Never a guess.
 	 *
-	 *   1. an explicit Identity map (`zdz_infer_initials_map`, 'JB' => user_id) → parties;
-	 *   2. else a SINGLE unambiguous match in ZDZ_Party::selectable_people();
-	 *   3. else 0. Ambiguity (2+ people share the initials) → 0 + a logged disposition.
-	 *
-	 * The initials passed in are parsed from a document at runtime (PII the caller never
-	 * seeds); no initials appear in this code.
+	 *   1. the business's own map (`zdz_infer_initials_map`, 'AB' => user_id), and the short code on each person's profile:
+	 *      the one person they name. A code that two people hold names nobody;
+	 *   2. else the one person of ZDZ_Party::selectable_people() whose name has these initials;
+	 *   3. else 0. Two people with the same initials: 0, and a logged disposition.
 	 *
 	 * @param string $initials
 	 * @return int user id, or 0 when unmapped / ambiguous / unknown.
 	 */
 	public static function resolve_assignee( string $initials ): int {
-		$key = strtoupper( trim( preg_replace( '/[^A-Za-z]/', '', $initials ) ) );
+		$key = self::initials_key( $initials );
 		if ( '' === $key ) {
 			return 0;
 		}
-
-		// 1. Explicit Identity map (parties). Core ships none.
-		$map = apply_filters( 'zdz_infer_initials_map', array() );
-		if ( is_array( $map ) ) {
-			foreach ( $map as $k => $uid ) {
-				if ( strtoupper( trim( (string) $k ) ) === $key ) {
-					return max( 0, (int) $uid );
-				}
+		$told = array();
+		$map  = apply_filters( 'zdz_infer_initials_map', array() );
+		foreach ( is_array( $map ) ? $map : array() as $k => $uid ) {
+			if ( self::initials_key( (string) $k ) === $key && (int) $uid > 0 ) {
+				$told[] = (int) $uid;
 			}
 		}
-
-		// 2. A single unambiguous match in the authoritative roster.
-		if ( class_exists( 'ZDZ_Party' ) && method_exists( 'ZDZ_Party', 'selectable_people' ) ) {
-			$matches = array();
-			foreach ( ZDZ_Party::selectable_people() as $person ) {
-				$pi = strtoupper( trim( (string) ( $person['initials'] ?? '' ) ) );
-				if ( '' !== $pi && $pi === $key ) {
-					$matches[] = (int) ( $person['id'] ?? 0 );
+		$people = class_exists( 'ZDZ_Party' ) && method_exists( 'ZDZ_Party', 'selectable_people' ) ? (array) ZDZ_Party::selectable_people() : array();
+		$named  = array();
+		foreach ( $people as $person ) {
+			$uid = (int) ( $person['id'] ?? 0 );
+			if ( $uid <= 0 ) {
+				continue;
+			}
+			foreach ( function_exists( 'get_user_meta' ) ? array( 'zdz_user_initials', 'zdz_salesperson_initials' ) : array() as $meta ) {
+				if ( self::initials_key( (string) get_user_meta( $uid, $meta, true ) ) === $key ) {
+					$told[] = $uid;
 				}
 			}
-			$matches = array_values( array_unique( array_filter( $matches ) ) );
-			if ( 1 === count( $matches ) ) {
-				return (int) $matches[0];
-			}
-			if ( count( $matches ) > 1 ) {
-				// 3. Ambiguous — never a guess. Nothing silent.
-				self::log_disposition( 'assignee_ambiguous', array(
-					'candidates' => count( $matches ),
-				) );
-				return 0;
+			if ( self::initials_key( (string) ( $person['initials'] ?? '' ) ) === $key ) {
+				$named[] = $uid;
 			}
 		}
-
+		foreach ( array( $told, $named ) as $who ) {
+			$who = array_values( array_unique( $who ) );
+			if ( 1 === count( $who ) ) {
+				return $who[0];
+			}
+			if ( $who ) {
+				self::log_disposition( 'assignee_ambiguous', array( 'candidates' => count( $who ) ) );
+				return 0; // never a guess
+			}
+		}
 		return 0;
 	}
 
+	/** Letters only, in capitals, of any alphabet. PURE. */
+	private static function initials_key( string $s ): string {
+		$s = (string) preg_replace( '/[^\p{L}]+/u', '', $s );
+		return function_exists( 'mb_strtoupper' ) ? mb_strtoupper( $s, 'UTF-8' ) : strtoupper( $s );
+	}
+
 	/**
-	 * THE ONLY NETWORK METHOD. Walks each registered source's bounded batch, runs the
-	 * registered (Identity) parser, cross-checks a mapped CRM lead by a LOCAL id (no CRM
-	 * search), stamps TIER_INFERRED, and writes the hint to the non-autoloaded store.
-	 * Network work runs under the request guard/breaker when present; it refuses to run
-	 * off a cron context (the network is cron-only).
+	 * THE ONLY NETWORK METHOD. Reads each registered source whose parser is there, runs the parser over its documents,
+	 * lays the CRM's own word beside what was found (by a lead that is known locally, never a CRM search), and keeps
+	 * exactly the hints found, each stamped TIER_INFERRED. Network work runs under the request guard/breaker when
+	 * present; it refuses to run off a cron context (the network is cron-only) except on an administrator's own press.
 	 *
-	 * With the parser registry empty (a fresh Core install) this mints nothing.
+	 * With no parser nothing is read, and hints kept from before are dropped.
 	 */
 	public static function cron_tick(): void {
 		if ( ! self::is_cron_context() ) {
@@ -233,31 +283,57 @@ class Zdz_Inference {
 			return;
 		}
 
-		$sources = self::sources();
-		if ( empty( $sources ) ) {
+		$parsers = self::parsers();
+		$sources = array_filter( $parsers ? self::sources() : array(), static function ( $src ) use ( $parsers ) {
+			return isset( $parsers[ $src['parser'] ] ) && is_callable( $parsers[ $src['parser'] ] );
+		} );
+		self::$diag_left = self::diag_budget(); // each tick gets its own diagnostic budget
+		self::$cut       = array();
+
+		$found = array(); // 'scope:id' => [ the hint, how firmly it answers for that document ]
+		$whole = array(); // source key => were all its documents read?
+		$read  = 0;
+		foreach ( $sources as $src ) {
+			$n                    = 0;
+			$whole[ $src['key'] ] = self::walk_source( $src, $parsers[ $src['parser'] ], $found, $n );
+			$read                += $n;
+		}
+		if ( ! $sources && ! get_option( self::INDEX_OPTION, array() ) ) {
 			return;
 		}
-		$parsers         = self::parsers();
-		self::$diag_left = self::diag_budget(); // each tick gets its own diagnostic budget
-
-		foreach ( $sources as $src ) {
-			if ( empty( $src['key'] ) || empty( $src['parser'] ) ) {
-				continue;
-			}
-			// A source whose parser is not registered mints nothing — skip its read
-			// entirely (no point spending a network call to feed an absent parser).
-			if ( ! isset( $parsers[ (string) $src['parser'] ] ) || ! is_callable( $parsers[ (string) $src['parser'] ] ) ) {
-				continue;
-			}
-			self::walk_source( $src, $parsers[ (string) $src['parser'] ] );
+		$crm   = self::beside_from_crm( $found );
+		$hints = self::keep( $found, $whole );
+		if ( $sources ) {
+			update_option( self::LAST_OPTION, array(
+				'status' => in_array( false, $whole, true ) ? 'part' : 'ok',
+				'at'     => time(),
+				'read'   => $read,
+				'hints'  => $hints,
+				'crm'    => $crm,
+			), false );
 		}
+	}
+
+	/** Read the paperwork now, for an administrator who asked for it (whoever calls has checked that). */
+	public static function run_now(): void {
+		self::$asked = true;
+		try {
+			self::cron_tick();
+		} finally {
+			self::$asked = false;
+		}
+	}
+
+	/** What the last run found (LAST_OPTION), or null when there was none. */
+	public static function last_run(): ?array {
+		$l = get_option( self::LAST_OPTION, null );
+		return is_array( $l ) && ! empty( $l['at'] ) ? $l : null;
 	}
 
 	/**
 	 * A ready-to-use shared gateway bound to the inference model slot, for a parser that
 	 * wants model help turning unstructured text into a structured hint. The parser MUST
-	 * use this (or ZDZ_Model_Registry::gateway() directly) — never a private client
-	 * (one model gateway). Returns null if the registry/gateway is unavailable (degrade).
+	 * use this (or ZDZ_Model_Registry::gateway() directly) — never a private client. Returns null if the registry/gateway is unavailable (degrade).
 	 *
 	 * @return ZDZ_Core_Poe|null
 	 */
@@ -270,19 +346,22 @@ class Zdz_Inference {
 	}
 
 	// ─────────────────────────────────────────────────────────────────
-	// SOURCE + PARSER REGISTRIES (Identity-configured; Core parser ships EMPTY)
+	// SOURCES AND PARSERS
 	// ─────────────────────────────────────────────────────────────────
 
 	/**
 	 * The registered inference sources. Each descriptor:
 	 *   [ 'key'    => string  (also the cache scope, e.g. 'estimate'),
 	 *     'provider'=> string (a Connections id, e.g. 'freshbooks' — the breaker key),
-	 *     'reader' => callable(int $limit): array   (pulls docs through Connections),
+	 *     'reader' => callable(int $limit): array   (its documents; throws when they cannot be read, and calls
+	 *                 Zdz_Inference::cut() when there are more than it gives),
 	 *     'id_of'  => callable(array $doc): string  (the local document id),
+	 *     'number_of' => callable(array $doc): string (optional: its number, which finds the hint too),
+	 *     'answers_for' => callable(array $doc): string[] (optional: other documents, as 'scope:id', this one is the
+	 *                 later word on: an invoice for the estimate it was made from),
 	 *     'parser' => string  (a `zdz_inference_parser` slug) ]
 	 *
-	 * Ships the reference estimate/invoice shape (composing the already-present Core
-	 * FreshBooks adapter); the business's connections pack extends or replaces it via the filter.
+	 * The estimate and invoice sources read the billing system; the filter adds to them or replaces them.
 	 *
 	 * @return array<int,array>
 	 */
@@ -305,10 +384,8 @@ class Zdz_Inference {
 
 	/**
 	 * The registered parsers: slug => callable(array $doc, array $identity): array.
-	 * A parser returns a partial hint ['date','time','assignee','confidence','basis'] or
-	 * an empty array. SHIPS EMPTY — Core registers no parser; the install-date extractor
-	 * is the first `zdz_inference_parser` a business supplies (its grammar/initials/
-	 * product-filter are Identity Pack data).
+	 * A parser returns a partial hint ['date','time','tz','assignee','confidence','basis'] or
+	 * an empty array. The reader of dates (Zdz_Inference_Dates) adds itself while the business has it on.
 	 *
 	 * @return array<string,callable>
 	 */
@@ -318,33 +395,20 @@ class Zdz_Inference {
 	}
 
 	/**
-	 * The generic keyword anchors a parser may lean on. [CORE] and vendor-free — the
-	 * business-specific grammar (the "Location" line convention, product-line filter,
-	 * initials stop-list) is layered on by the Identity parser, never here.
-	 *
-	 * @return string[]
-	 */
-	public static function keyword_anchors(): array {
-		$anchors = apply_filters( 'zdz_inference_keyword_anchors', array( 'sched', 'scheduled', 'install', 'appt' ) );
-		return is_array( $anchors ) ? array_values( array_filter( array_map( 'strval', $anchors ) ) ) : array();
-	}
-
-	/**
-	 * The identity bundle handed to a parser: everything grammar-shaped a business
-	 * configures, each an EMPTY-by-default filter (Core supplies only the neutral tz
-	 * default and the generic anchors). No business value is baked here.
+	 * What a parser is handed beside the document: which source it is from, and whatever a filter adds.
 	 *
 	 * @param array $src The source descriptor.
 	 * @return array
 	 */
 	public static function identity_bundle( array $src ): array {
-		return array(
-			'anchors'      => self::keyword_anchors(),
-			'grammar'      => apply_filters( 'zdz_inference_grammar', array(), $src ),          // document-conventions
-			'initials_map' => apply_filters( 'zdz_infer_initials_map', array() ),               // parties
-			'product_filter' => apply_filters( 'zdz_inference_product_filter', array(), $src ), // catalog
-			'tz_default'   => (string) apply_filters( 'zdz_inference_tz_default', 'UTC' ),       // profile (Core default UTC)
-		);
+		$b = apply_filters( 'zdz_inference_identity', array(), $src );
+		return array( 'source' => (string) $src['key'], 'tz_default' => self::tz_name() ) + ( is_array( $b ) ? $b : array() );
+	}
+
+	/** The site's time zone, by name. */
+	private static function tz_name(): string {
+		$tz = function_exists( 'wp_timezone' ) ? wp_timezone() : null;
+		return (string) apply_filters( 'zdz_inference_tz_default', $tz instanceof DateTimeZone ? $tz->getName() : 'UTC' );
 	}
 
 	// ─────────────────────────────────────────────────────────────────
@@ -352,69 +416,87 @@ class Zdz_Inference {
 	// ─────────────────────────────────────────────────────────────────
 
 	/**
-	 * Read a source's bounded batch and process each doc. Prefers the shared
+	 * Read a source's documents and parse each, into $found. Prefers the shared
 	 * sweep (lock + wall-clock budget + reserve-next-call + breaker + starved-pass log);
 	 * degrades to a bounded, breaker-aware loop when the sweep is absent.
 	 *
 	 * @param array    $src    The source descriptor.
 	 * @param callable $parser The resolved parser callable.
+	 * @param array    $found  Filled: 'scope:id' => [ hint, firmness ].
+	 * @param int      $n      Filled: documents read.
+	 * @return bool Were all its documents read? Only then does a hint that was not found again go.
 	 */
-	private static function walk_source( array $src, callable $parser ): void {
+	private static function walk_source( array $src, callable $parser, array &$found, int &$n ): bool {
 		$service = 'inference:' . ( isset( $src['provider'] ) ? (string) $src['provider'] : (string) $src['key'] );
-		$limit   = self::max_crm_reads();
+		$limit   = self::max_docs();
+		$ok      = false;
+		$source  = static function ( $batch ) use ( $src, &$ok ) {
+			$docs = self::read_docs( $src, (int) $batch );
+			$ok   = null !== $docs;
+			return $docs ?? array();
+		};
+		$work = static function ( $doc ) use ( $src, $parser, &$found, &$n ) {
+			$n++;
+			self::process_doc( $src, $doc, $parser, $found );
+		};
+		$left = 0;
 
 		if ( class_exists( 'Zdz_Sweep' ) ) {
-			Zdz_Sweep::run(
-				'zdz_inference_' . $src['key'],
-				static function ( $batch ) use ( $src ) {
-					return self::read_docs( $src, (int) $batch );
-				},
-				static function ( $doc ) use ( $src, $parser ) {
-					self::process_doc( $src, $doc, $parser );
-				},
-				array( 'service' => $service, 'batch_limit' => $limit )
-			);
-			return;
-		}
-
-		// ── Degrade: a bounded, breaker-aware loop (no sweep helper present). ──
-		$docs = self::read_docs( $src, $limit );
-		foreach ( $docs as $doc ) {
-			if ( class_exists( 'Zdz_Service_Breaker' ) && Zdz_Service_Breaker::is_open( $service ) ) {
-				break;
+			$r    = Zdz_Sweep::run( 'zdz_inference_' . $src['key'], $source, $work, array( 'service' => $service, 'batch_limit' => $limit ) );
+			$left = (int) ( $r['deferred'] ?? 0 );
+		} else {
+			// ── Degrade: a bounded, breaker-aware loop (no sweep helper present). ──
+			foreach ( $source( $limit ) as $doc ) {
+				if ( $left > 0 || ( class_exists( 'Zdz_Service_Breaker' ) && Zdz_Service_Breaker::is_open( $service ) ) ) {
+					$left++;
+					continue;
+				}
+				$work( $doc );
 			}
-			self::process_doc( $src, $doc, $parser );
 		}
+		return $ok && 0 === $left && empty( self::$cut[ $src['key'] ] );
+	}
+
+	/** A reader says that a source has more documents than it gave. */
+	public static function cut( string $source_key ): void {
+		self::$cut[ $source_key ] = true;
 	}
 
 	/**
-	 * Pull docs from a source's reader (a Connections read — never a private client).
-	 * Bounded and defensive: a reader that throws or returns non-array yields nothing.
+	 * A source's documents (a Connections read — never a private client), or null when they could not be read.
 	 *
-	 * @return array<int,array>
+	 * @return array<int,array>|null
 	 */
-	private static function read_docs( array $src, int $limit ): array {
+	private static function read_docs( array $src, int $limit ): ?array {
 		if ( empty( $src['reader'] ) || ! is_callable( $src['reader'] ) ) {
-			return array();
+			return null;
 		}
 		try {
 			$docs = call_user_func( $src['reader'], max( 1, $limit ) );
 		} catch ( \Throwable $e ) {
 			error_log( '[Zdz_Inference] source "' . (string) $src['key'] . '" reader failed: ' . $e->getMessage() );
-			return array();
+			return null;
 		}
 		if ( ! is_array( $docs ) ) {
-			return array();
+			return null;
 		}
-		return array_slice( array_values( array_filter( $docs, 'is_array' ) ), 0, max( 1, $limit ) );
+		$docs = array_values( array_filter( $docs, 'is_array' ) );
+		if ( count( $docs ) > $limit ) {
+			self::cut( (string) $src['key'] );
+		}
+		return array_slice( $docs, 0, max( 1, $limit ) );
 	}
 
+	/** How firmly a hint answers for a document: by its number, by its id, or as the later word on it. */
+	const BY_NUMBER = 1;
+	const BY_ID     = 2;
+	const LATER     = 3;
+
 	/**
-	 * Run the parser over one doc; on a dated hint, mint (TIER_INFERRED), cross-check a
-	 * mapped CRM lead by LOCAL id, and store. Pure read + own-store write; no source-of-
-	 * truth mutation anywhere on this path.
+	 * Run the parser over one document; a dated hint is minted (TIER_INFERRED) and put in $found, under every document it
+	 * answers for. A pure read: nothing is stored here.
 	 */
-	private static function process_doc( array $src, array $doc, callable $parser ): void {
+	private static function process_doc( array $src, array $doc, callable $parser, array &$found ): void {
 		$id = self::doc_id( $src, $doc );
 		if ( '' === $id ) {
 			return;
@@ -441,51 +523,176 @@ class Zdz_Inference {
 			return;
 		}
 
-		$env = self::mint_envelope( $hint, (string) $src['key'], $id, $src );
-		$env = self::attach_crm_crosscheck( $env, $id );
-		self::store_inference( (string) $src['key'], $id, $env );
+		$env  = self::mint_envelope( $hint, (string) $src['key'], $id );
+		$refs = array( $src['key'] . ':' . $id => self::BY_ID );
+		$num  = self::number_key( self::ask( $src, 'number_of', $doc, '' ) );
+		if ( '' !== $num ) {
+			$refs[ $src['key'] . '_no:' . $num ] = self::BY_NUMBER;
+		}
+		foreach ( (array) self::ask( $src, 'answers_for', $doc, array() ) as $r ) {
+			if ( is_string( $r ) && 1 === preg_match( '/\A[a-z0-9_]+:.+\z/', $r ) ) {
+				$refs[ $r ] = self::LATER;
+			}
+		}
+		foreach ( $refs as $ref => $firm ) {
+			if ( ! isset( $found[ $ref ] ) || $firm > $found[ $ref ][1] ) {
+				$found[ $ref ] = array( $env, $firm );
+			}
+		}
+	}
+
+	/** What a source says of a document through one of its optional callables. */
+	private static function ask( array $src, string $what, array $doc, $none ) {
+		if ( ! isset( $src[ $what ] ) || ! is_callable( $src[ $what ] ) ) {
+			return $none;
+		}
+		try {
+			$v = call_user_func( $src[ $what ], $doc );
+		} catch ( \Throwable $e ) {
+			return $none;
+		}
+		return gettype( $v ) === gettype( $none ) ? $v : $none;
 	}
 
 	/**
-	 * Optional CRM cross-check: read (never write) a lead the LOCAL mapping points at.
-	 * The mapping (`zdz_infer_lead_map`, fb_estimate_num => ns_lead_id) is Identity →
-	 * mappings; Core ships none. No CRM search is ever performed.
+	 * Lay the CRM's own word beside each hint whose lead is known: the customer's name there, whose lead it is, and the
+	 * first day an activity of the lead has. Read, never written; at most max_crm_reads() leads a run, and what is known of
+	 * a lead already is used again for CRM_EVERY. The lead comes from `zdz_infer_lead_map` ( array, string[] $refs ),
+	 * 'scope:id' => lead id: never a search in the CRM.
+	 *
+	 * @param array $found 'scope:id' => [ hint, firmness ], changed in place.
+	 * @return int hints the CRM said something about
 	 */
-	private static function attach_crm_crosscheck( array $env, string $id ): array {
-		$map = apply_filters( 'zdz_infer_lead_map', array() );
-		if ( ! is_array( $map ) || ! isset( $map[ $id ] ) ) {
-			return $env;
+	private static function beside_from_crm( array &$found ): int {
+		$map = $found ? apply_filters( 'zdz_infer_lead_map', array(), array_keys( $found ) ) : array();
+		if ( ! is_array( $map ) || ! $map ) {
+			return 0;
 		}
-		$lead_id = (int) $map[ $id ];
-		if ( $lead_id < 1 || ! class_exists( 'ZDZ_Core_Nutshell' ) ) {
-			return $env;
-		}
-		$ns = new ZDZ_Core_Nutshell();
-		if ( ! method_exists( $ns, 'is_configured' ) || ! $ns->is_configured() ) {
-			return $env;
-		}
-		$lead = $ns->get_lead( $lead_id, 'REV_NEWEST' ); // READ ONLY — no editLead/newLead.
-		if ( is_array( $lead ) ) {
-			$status = $lead['status'] ?? null;
-			if ( is_array( $status ) ) {
-				$status = $status['id'] ?? ( $status['name'] ?? null );
+		$known = array(); // lead id => what is kept of it
+		$ask   = array();
+		foreach ( $found as $ref => $f ) {
+			$lead = (int) ( $map[ $ref ] ?? 0 );
+			if ( $lead <= 0 ) {
+				continue;
 			}
-			$env['crm_lead_id'] = $lead_id;
-			$env['crm_status']  = ( null === $status ) ? '' : (string) $status;
+			$was = get_option( 'zdz_infer_' . md5( (string) $ref ), null );
+			if ( is_array( $was ) && $lead === (int) ( $was['crm_lead_id'] ?? 0 ) && time() - (int) ( $was['crm_at'] ?? 0 ) < self::CRM_EVERY ) {
+				$known[ $lead ] = array_intersect_key( $was, array_flip( self::CRM_KEYS ) );
+			} else {
+				$ask[ $lead ] = $lead;
+			}
 		}
-		return $env;
+		$ask = array_slice( array_values( array_diff_key( $ask, $known ) ), 0, self::max_crm_reads() );
+		$ns  = $ask && class_exists( 'ZDZ_Core_Nutshell' ) ? new ZDZ_Core_Nutshell() : null;
+		if ( $ns && method_exists( $ns, 'is_configured' ) && $ns->is_configured() ) {
+			$source = static function () use ( $ask ) {
+				return $ask;
+			};
+			$work = static function ( $lead ) use ( $ns, &$known ) {
+				$k = self::read_lead( $ns, (int) $lead );
+				if ( $k ) {
+					$known[ (int) $lead ] = $k;
+				}
+			};
+			if ( class_exists( 'Zdz_Sweep' ) ) {
+				Zdz_Sweep::run( 'zdz_inference_crm', $source, $work, array( 'service' => 'nutshell', 'batch_limit' => count( $ask ) ) );
+			} else {
+				array_map( $work, $ask );
+			}
+		}
+		$n = 0;
+		foreach ( $found as $ref => $f ) {
+			$lead = (int) ( $map[ $ref ] ?? 0 );
+			if ( isset( $known[ $lead ] ) ) {
+				$found[ $ref ][0] = array_merge( $f[0], $known[ $lead ] );
+				$n++;
+			}
+		}
+		return $n;
+	}
+
+	/** What a hint keeps of the CRM. */
+	const CRM_KEYS = array( 'crm_lead_id', 'crm_at', 'crm_name', 'crm_owner', 'crm_date' );
+
+	/** One lead, read only: what is kept of it, or null when it could not be read. */
+	private static function read_lead( $ns, int $lead_id ): ?array {
+		try {
+			$lead = $ns->get_lead( $lead_id, 'REV_NEWEST' );
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+		return is_array( $lead ) ? array(
+			'crm_lead_id' => $lead_id,
+			'crm_at'      => time(),
+			'crm_name'    => self::name_in( $lead['contacts'][0] ?? null ),
+			'crm_owner'   => self::name_in( isset( $lead['assignee'][0] ) ? $lead['assignee'][0] : ( $lead['assignee'] ?? null ) ),
+			'crm_date'    => self::activity_day( $ns, $lead_id ),
+		) : null;
+	}
+
+	/** The name in a CRM record, whichever of its shapes it comes in; '' for none. PURE. */
+	private static function name_in( $record ): string {
+		$n = is_array( $record ) ? ( $record['name'] ?? '' ) : '';
+		$n = is_array( $n ) ? ( $n['displayName'] ?? ( $n['display'] ?? '' ) ) : $n;
+		$n = is_scalar( $n ) ? trim( (string) preg_replace( '/\s+/u', ' ', (string) $n ) ) : '';
+		return function_exists( 'mb_substr' ) ? mb_substr( $n, 0, 120 ) : substr( $n, 0, 120 );
+	}
+
+	/** The first day an activity of this lead has ('Y-m-d' on the site's clock), or ''. One that does not name the lead is passed over. */
+	private static function activity_day( $ns, int $lead_id ): string {
+		if ( ! method_exists( $ns, 'get_activities' ) ) {
+			return '';
+		}
+		try {
+			$acts = $ns->get_activities( array( 'query' => array( 'leadId' => $lead_id ), 'limit' => 25 ) );
+		} catch ( \Throwable $e ) {
+			return '';
+		}
+		$first = '';
+		foreach ( is_array( $acts ) ? $acts : array() as $a ) {
+			if ( ! is_array( $a ) || ! self::names_lead( $a, $lead_id ) ) {
+				continue;
+			}
+			$raw = '';
+			foreach ( array( 'scheduledTime', 'startTime', 'dueTime', 'logTime', 'date' ) as $k ) {
+				if ( ! empty( $a[ $k ] ) && is_scalar( $a[ $k ] ) ) {
+					$raw = trim( (string) $a[ $k ] );
+					break;
+				}
+			}
+			try {
+				$day = '' === $raw ? '' : ( new DateTimeImmutable( ctype_digit( $raw ) ? '@' . $raw : $raw, new DateTimeZone( self::tz_name() ) ) )->setTimezone( new DateTimeZone( self::tz_name() ) )->format( 'Y-m-d' );
+			} catch ( \Throwable $e ) {
+				$day = '';
+			}
+			if ( '' !== $day && ( '' === $first || $day < $first ) ) {
+				$first = $day;
+			}
+		}
+		return $first;
+	}
+
+	/** Does an activity say that it is of this lead? PURE. */
+	private static function names_lead( array $a, int $lead_id ): bool {
+		$ids = array( $a['leadId'] ?? 0, is_array( $a['lead'] ?? null ) ? ( $a['lead']['id'] ?? 0 ) : 0 );
+		foreach ( array( is_array( $a['links'] ?? null ) ? ( $a['links']['leads'] ?? null ) : null, $a['leads'] ?? null ) as $set ) {
+			foreach ( is_array( $set ) ? $set : array() as $v ) {
+				$ids[] = is_array( $v ) ? ( $v['id'] ?? 0 ) : $v;
+			}
+		}
+		return in_array( $lead_id, array_map( 'intval', array_filter( $ids, 'is_scalar' ) ), true );
 	}
 
 	/**
 	 * Mint a full envelope from a parser's partial hint. TIER_INFERRED is ENFORCED here
 	 * and cannot be overridden by a caller — a guess never launders into a fact.
 	 */
-	private static function mint_envelope( array $hint, string $scope, string $id, array $src = array() ): array {
+	private static function mint_envelope( array $hint, string $scope, string $id ): array {
 		$date     = isset( $hint['date'] ) ? (string) $hint['date'] : '';
 		$time     = isset( $hint['time'] ) ? (string) $hint['time'] : '';
 		$tz       = ( isset( $hint['tz'] ) && '' !== (string) $hint['tz'] )
 			? (string) $hint['tz']
-			: (string) apply_filters( 'zdz_inference_tz_default', 'UTC' );
+			: self::tz_name();
 		$initials = isset( $hint['assignee'] ) ? (string) $hint['assignee'] : '';
 
 		return array(
@@ -496,6 +703,7 @@ class Zdz_Inference {
 			'assignee'         => $initials,
 			'assignee_user_id' => ( '' !== $initials ) ? self::resolve_assignee( $initials ) : 0,
 			'source'           => $scope,
+			'doc'              => $id,
 			'confidence'       => isset( $hint['confidence'] ) ? (string) $hint['confidence'] : '',
 			'basis'            => isset( $hint['basis'] ) ? (string) $hint['basis'] : '',
 			'authority'        => self::tier_inferred(), // ENFORCED — never a caller value.
@@ -509,7 +717,7 @@ class Zdz_Inference {
 			'date'             => '',
 			'time'             => '',
 			'start_utc'        => null,
-			'tz'               => (string) apply_filters( 'zdz_inference_tz_default', 'UTC' ),
+			'tz'               => self::tz_name(),
 			'assignee'         => '',
 			'assignee_user_id' => 0,
 			'source'           => $scope,
@@ -521,26 +729,60 @@ class Zdz_Inference {
 	}
 
 	/**
-	 * THE ONE WRITE METHOD (the zero-writes chokepoint). Writes ONLY non-autoloaded
-	 * `zdz_infer_*` options: the per-hint envelope and a bounded key index. There is no
-	 * other persistence in this class, and this method touches no source-of-truth store.
+	 * Keep exactly what was found. A hint that was not found again goes, unless the source it came from could not be read
+	 * whole: then it stays as it was (HINT_MAX_AGE lets it lapse), and a hint of a lesser paper does not take its place.
+	 *
+	 * @param array $found 'scope:id' => [ hint, firmness ]
+	 * @param array $whole source key => were all its documents read?
+	 * @return int documents that have a hint now
 	 */
-	private static function store_inference( string $scope, string $id, array $env ): void {
-		$key = self::store_key( $scope, $id );
-		update_option( $key, $env, false ); // non-autoloaded (no per-request bloat)
-
-		$index = get_option( self::INDEX_OPTION, array() );
-		if ( ! is_array( $index ) ) {
-			$index = array();
-		}
-		$ref = $scope . ':' . $id;
-		if ( ! isset( $index[ $ref ] ) ) {
-			$index[ $ref ] = $key;
-			$cap = max( 1, (int) apply_filters( 'zdz_inference_index_cap', 5000 ) );
-			if ( count( $index ) > $cap ) {
-				$index = array_slice( $index, -$cap, null, true );
+	private static function keep( array $found, array $whole ): int {
+		$was  = get_option( self::INDEX_OPTION, array() );
+		$drop = array();
+		foreach ( array_map( 'strval', array_keys( is_array( $was ) ? $was : array() ) ) as $ref ) {
+			$old  = get_option( 'zdz_infer_' . md5( $ref ), null );
+			$from = is_array( $old ) ? (string) ( $old['source'] ?? '' ) : '';
+			if ( is_array( $old ) && isset( $whole[ $from ] ) && ! $whole[ $from ] ) {
+				if ( ! isset( $found[ $ref ] ) || ( $from !== $found[ $ref ][0]['source'] && $found[ $ref ][1] < self::LATER ) ) {
+					$found[ $ref ] = array( null, self::LATER ); // its own source could not say: as it was
+				}
+			} elseif ( ! isset( $found[ $ref ] ) ) {
+				$drop[] = $ref;
 			}
-			update_option( self::INDEX_OPTION, $index, false );
+		}
+		self::store_inference( $found, $drop, is_array( $was ) ? $was : array() );
+		$docs = array();
+		foreach ( $found as $f ) {
+			if ( $f[0] ) {
+				$docs[ $f[0]['source'] . ':' . $f[0]['doc'] ] = true;
+			}
+		}
+		return count( $docs );
+	}
+
+	/**
+	 * THE ONE WRITE METHOD (the zero-writes chokepoint). Writes ONLY non-autoloaded
+	 * `zdz_infer_*` options: the hints, the index of them, and the hints that went. There is no
+	 * other persistence in this class, and this method touches no source-of-truth store.
+	 *
+	 * @param array    $found 'scope:id' => [ hint or null (leave the stored one), firmness ]
+	 * @param string[] $drop  the 'scope:id' of each hint that goes
+	 * @param array    $was   the index as it stands
+	 */
+	private static function store_inference( array $found, array $drop, array $was ): void {
+		$cap = max( 1, (int) apply_filters( 'zdz_inference_index_cap', 20000 ) );
+		$new = array();
+		foreach ( array_slice( $found, 0, $cap, true ) as $ref => $f ) {
+			$new[ $ref ] = 'zdz_infer_' . md5( (string) $ref );
+			if ( $f[0] ) {
+				update_option( 'zdz_infer_' . md5( (string) $ref ), $f[0], false ); // non-autoloaded (no per-request bloat)
+			}
+		}
+		foreach ( $drop as $ref ) {
+			delete_option( 'zdz_infer_' . md5( $ref ) );
+		}
+		if ( $new !== $was ) {
+			update_option( self::INDEX_OPTION, $new, false );
 		}
 	}
 
@@ -681,6 +923,9 @@ class Zdz_Inference {
 	 * runs ONLY here; an interactive request can never trigger a source read.
 	 */
 	private static function is_cron_context(): bool {
+		if ( self::$asked ) {
+			return true;
+		}
 		if ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) {
 			return true;
 		}
@@ -691,101 +936,101 @@ class Zdz_Inference {
 	}
 
 	/**
-	 * The reference estimate/invoice sources. Each composes the already-present Core
-	 * FreshBooks adapter (a Connection), carries no business-specific query literal, and
-	 * reads nothing until credentials exist. Both point at the (empty-by-default)
-	 * `install_date` parser slug, so a fresh install mints nothing.
+	 * The billing system's estimates and invoices, read through its adapter; nothing is read until credentials exist, nor
+	 * while no parser answers to `install_date`.
 	 *
 	 * @return array<int,array>
 	 */
 	private static function default_sources(): array {
 		return array(
 			array(
-				'key'      => 'estimate',
-				'provider' => 'freshbooks',
-				'parser'   => 'install_date',
-				'reader'   => array( __CLASS__, 'read_estimates' ),
-				'id_of'    => static function ( $doc ) {
-					return (string) ( $doc['estimateid'] ?? ( $doc['id'] ?? ( $doc['estimate_number'] ?? '' ) ) );
+				'key'       => 'estimate',
+				'provider'  => 'freshbooks',
+				'parser'    => 'install_date',
+				'reader'    => array( __CLASS__, 'read_estimates' ),
+				'id_of'     => static function ( $doc ) {
+					return (string) ( $doc['estimateid'] ?? ( $doc['id'] ?? '' ) );
+				},
+				'number_of' => static function ( $doc ) {
+					return (string) ( $doc['estimate_number'] ?? '' );
 				},
 			),
 			array(
-				'key'      => 'invoice',
-				'provider' => 'freshbooks',
-				'parser'   => 'install_date',
-				'reader'   => array( __CLASS__, 'read_invoices' ),
-				'id_of'    => static function ( $doc ) {
-					return (string) ( $doc['invoiceid'] ?? ( $doc['id'] ?? ( $doc['invoice_number'] ?? '' ) ) );
+				'key'         => 'invoice',
+				'provider'    => 'freshbooks',
+				'parser'      => 'install_date',
+				'reader'      => array( __CLASS__, 'read_invoices' ),
+				'id_of'       => static function ( $doc ) {
+					return (string) ( $doc['invoiceid'] ?? ( $doc['id'] ?? '' ) );
+				},
+				'number_of'   => static function ( $doc ) {
+					return (string) ( $doc['invoice_number'] ?? '' );
+				},
+				'answers_for' => static function ( $doc ) {
+					$from = (string) preg_replace( '/\D+/', '', (string) ( $doc['estimateid'] ?? '' ) );
+					return '' !== trim( $from, '0' ) ? array( 'estimate:' . $from ) : array();
 				},
 			),
 		);
 	}
 
 	/**
-	 * Bundled estimate reader — through the Core FreshBooks adapter (Connections), never
-	 * a private client. Inert without credentials. Carries no status/product literal;
-	 * a business narrows the query via `zdz_inference_source_query`.
+	 * The billing system's estimates of the last while that the customer said yes to: a quote nobody accepted has no day to
+	 * suggest. Inert without credentials.
 	 *
 	 * @return array<int,array>
 	 */
 	public static function read_estimates( int $limit ): array {
-		if ( ! class_exists( 'ZDZ_Core_FreshBooks' ) ) {
-			return array();
-		}
-		$fb = new ZDZ_Core_FreshBooks();
-		if ( ! method_exists( $fb, 'is_configured' ) || ! $fb->is_configured() ) {
-			return array();
-		}
-		$params = apply_filters(
-			'zdz_inference_source_query',
-			array( 'per_page' => min( 100, max( 1, $limit ) ), 'include[]' => 'lines' ),
-			'estimate'
-		);
-		$resp = $fb->get_estimates( is_array( $params ) ? $params : array() );
-		return self::extract_list( $resp, array( 'estimates', 'estimate' ) );
+		return array_values( array_filter( self::read_billing( 'estimates', $limit ), static function ( $doc ) {
+			if ( class_exists( 'ZEST_FreshBooks' ) && method_exists( 'ZEST_FreshBooks', 'reads_accepted' ) ) {
+				return ZEST_FreshBooks::reads_accepted( $doc );
+			}
+			return in_array( strtolower( (string) ( $doc['ui_status'] ?? '' ) ), array( 'accepted', 'invoiced' ), true );
+		} ) );
 	}
 
 	/**
-	 * Bundled invoice reader — through the Core FreshBooks adapter (Connections). Inert
-	 * without credentials; no business literal.
+	 * The billing system's invoices of the last while. Inert without credentials.
 	 *
 	 * @return array<int,array>
 	 */
 	public static function read_invoices( int $limit ): array {
-		if ( ! class_exists( 'ZDZ_Core_FreshBooks' ) ) {
-			return array();
-		}
-		$fb = new ZDZ_Core_FreshBooks();
-		if ( ! method_exists( $fb, 'is_configured' ) || ! $fb->is_configured() ) {
-			return array();
-		}
-		$params = apply_filters(
-			'zdz_inference_source_query',
-			array( 'per_page' => min( 100, max( 1, $limit ) ), 'include[]' => 'lines' ),
-			'invoice'
-		);
-		$resp = $fb->get_invoices( is_array( $params ) ? $params : array() );
-		return self::extract_list( $resp, array( 'invoices', 'invoice' ) );
+		return self::read_billing( 'invoices', $limit );
 	}
 
-	/** Pull the list of document objects out of a provider response, defensively. */
-	private static function extract_list( $resp, array $keys ): array {
-		if ( ! is_array( $resp ) ) {
+	/** Every page of a list, dated window_days() back at most, deleted documents left out. Throws when a page cannot be read. */
+	private static function read_billing( string $list, int $limit ): array {
+		$fb = class_exists( 'ZDZ_Core_FreshBooks' ) ? new ZDZ_Core_FreshBooks() : null;
+		if ( ! $fb || ! method_exists( $fb, 'list_page' ) || ! $fb->is_configured() ) {
 			return array();
 		}
-		$result = $resp['response']['result'] ?? $resp;
-		if ( is_array( $result ) ) {
-			foreach ( $keys as $k ) {
-				if ( isset( $result[ $k ] ) && is_array( $result[ $k ] ) ) {
-					return array_values( array_filter( $result[ $k ], 'is_array' ) );
+		$key    = 'estimates' === $list ? 'estimate' : 'invoice';
+		$search = apply_filters( 'zdz_inference_source_query', array( 'date_min' => gmdate( 'Y-m-d', time() - self::window_days() * 86400 ) ), $key );
+		$out    = array();
+		$page   = 1;
+		do {
+			if ( $page > 1 && class_exists( 'Zdz_Request_Guard' ) && ! Zdz_Request_Guard::can_afford( null ) ) {
+				self::cut( $key ); // the rest waits for the next run
+				break;
+			}
+			$got = $fb->list_page( $list, is_array( $search ) ? $search : array(), $page );
+			foreach ( $got['items'] as $doc ) {
+				if ( is_array( $doc ) && 1 !== (int) ( $doc['vis_state'] ?? 0 ) ) {
+					$out[] = $doc;
 				}
 			}
-		}
-		return array();
+			if ( $page < (int) $got['pages'] && count( $out ) >= $limit ) {
+				self::cut( $key );
+				error_log( '[Zdz_Inference] more ' . $list . ' than a run reads (' . (int) $limit . '); the rest is not looked at.' );
+				break;
+			}
+			$page++;
+		} while ( $page <= (int) $got['pages'] );
+		return $out;
 	}
 
 	// ─────────────────────────────────────────────────────────────────
-	// SELF-BOOT (cron only — no schema, no seed, no request-path work)
+	// SELF-BOOT (cron only)
 	// ─────────────────────────────────────────────────────────────────
 
 	public static function boot(): void {

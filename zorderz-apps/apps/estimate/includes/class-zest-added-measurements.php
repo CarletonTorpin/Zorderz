@@ -8,16 +8,16 @@
  * lead. Nothing is written to the billing system: the estimate and any invoice stay exactly as they are, and the block
  * carries no price.
  *
- *   zest_add_measurements {id, text, step: preview}   the block as it would be written (nothing written)
- *   zest_add_measurements {id, text, step: apply, token}
- *                                                      the same block, written as a note on the estimate's lead, only
- *                                                      when the lead is positively this estimate's (lead_matches());
- *                                                      otherwise refused, never guessed.
+ * The request itself, and which lead the block goes on: ZEST_Measurements_Add.
  *
  * The block's markers are the prep app's own contract (ZPREP_CONTRACT_MEAS_MARKER / _MARKER2 when the prep app is here),
  * plus ADDED_MARKER, which says this block replaces any earlier one on the lead.
  *
- * The pure parts (note_item_lines(), build_note(), lead_matches(), ...) touch no service and are tested on their own.
+ * A count raised in the app, with the size of each extra piece given, adds those pieces to the block the lead already has
+ * (extend_block(), asked by ZEST_FB_Sizes): the same rows, the new ones numbered on, a new time.
+ *
+ * The pure parts (note_item_lines(), build_note(), extend_block(), lead_matches(), ...) touch no service and are tested on
+ * their own.
  *
  * @package Zorderz\Estimate
  */
@@ -33,10 +33,6 @@ class ZEST_Added_Measurements {
 
 	/** The line the time the block was added is read from (the newest block wins). */
 	const ADDED_AT_LABEL = 'Measurements added:';
-
-	public static function init(): void {
-		add_action( 'wp_ajax_zest_add_measurements', array( __CLASS__, 'ajax' ) );
-	}
 
 	/** The block's first line: the prep contract's markers, then this block's own. */
 	public static function header(): string {
@@ -65,18 +61,18 @@ class ZEST_Added_Measurements {
 		return trim( (string) preg_replace( '/\s+/u', ' ', str_replace( "\u{00D7}", 'x', $text ) ) );
 	}
 
-	/** Money amounts out: the block is not a price, and a figure in it would read as if it had been re-priced. */
+	/**
+	 * Money amounts out: the block is not a price, and a figure in it would read as if it had been re-priced. A size is never
+	 * one (ZDZ_Money_Text tells them apart in every currency); a text without a price comes back as it is.
+	 */
 	public static function strip_money( string $text ): string {
-		if ( false === strpos( $text, '$' ) ) {
-			return $text;
-		}
-		$out = preg_replace( '/\s*[@=]?\s*\$\s*\d[\d,]*(?:\.\d+)?/', '', $text );
-		return trim( (string) preg_replace( '/[ \t]{2,}/', ' ', (string) $out ) );
+		$out = class_exists( 'ZDZ_Money_Text' ) ? ZDZ_Money_Text::without( $text ) : (string) preg_replace( '/[ \t]*[@=]?[ \t]*\$[ \t]*\d(?:[\d.,]*\d)?/', ' ', $text );   // an older theme beside this app: dollars only
+		return $out === $text ? $text : trim( (string) preg_replace( '/[ \t]{2,}/', ' ', $out ) );
 	}
 
 	/**
 	 * The numbered lines: "N. <name> - <description> [<size>] × <qty>", no price; a line's own note on a row of its own
-	 * ("   Note: ..."), and its team-only door-handle words ("   Team: ...") where the door-handle reader kept them.
+	 * ("   Note: ..."), and the words kept for the team ("   Team: ...", ZEST_Side_Notes).
 	 *
 	 * @return string[]
 	 */
@@ -91,10 +87,10 @@ class ZEST_Added_Measurements {
 			if ( '' === $desc ) {
 				continue;
 			}
-			if ( isset( $item['quantity'] ) && is_numeric( $item['quantity'] ) && (int) $item['quantity'] <= 0 ) {
+			$qty = isset( $item['quantity'] ) && is_numeric( $item['quantity'] ) ? round( (float) $item['quantity'], 4 ) : 1.0;
+			if ( $qty <= 0 ) {
 				continue;   // explicitly counted as none: nothing to cut
 			}
-			$qty  = isset( $item['quantity'] ) && is_numeric( $item['quantity'] ) ? (int) $item['quantity'] : 1;
 			$n++;
 			$line = $n . '. ' . $desc;
 			$sub  = self::one_line( self::strip_money( (string) ( $item['sub_description'] ?? '' ) ) );
@@ -105,12 +101,12 @@ class ZEST_Added_Measurements {
 			if ( '' !== $dims ) {
 				$line .= ' [' . $dims . ']';
 			}
-			$line .= " \u{00D7} " . $qty;
+			$line .= " \u{00D7} " . $qty;   // 2.5 as "2.5", as on a lead of the CRM
 			$note  = self::one_line( self::strip_money( (string) ( $item['notes'] ?? '' ) ) );
 			if ( '' !== $note ) {
 				$line .= "\n   Note: " . $note;
 			}
-			$team = is_array( $item['door'] ?? null ) ? self::one_line( (string) ( $item['door']['text'] ?? '' ) ) : '';
+			$team = self::one_line( ZEST_Side_Notes::text( $item ) );
 			if ( '' !== $team ) {
 				$line .= "\n   Team: " . $team;
 			}
@@ -160,27 +156,153 @@ class ZEST_Added_Measurements {
 		foreach ( $rows as $l ) {
 			$out[] = $l;
 		}
-		$urls = array_values( array_filter( array_map( 'strval', $image_urls ) ) );
-		if ( $urls ) {
-			$out[] = '';
-			$out[] = __( '-- PHOTOS AND SKETCHES --', 'zorderz' );
-			foreach ( $urls as $i => $u ) {
-				$out[] = sprintf( __( 'Photo %d:', 'zorderz' ), $i + 1 ) . ' ' . self::one_line( $u );
-			}
-			$out[] = __( '(Measurement photos for the team, not the customer)', 'zorderz' );
-		}
+		$out = array_merge( $out, self::photo_lines( $image_urls ) );
 		return implode( "\n", $out );
+	}
+
+	/** The section of a note that names its photos, or nothing. Words close it: an address at the very end can run into what comes after it. */
+	public static function photo_lines( array $image_urls ): array {
+		$urls = array_values( array_filter( array_map( 'strval', $image_urls ) ) );
+		$out  = $urls ? array( '', __( '-- PHOTOS AND SKETCHES --', 'zorderz' ) ) : array();
+		foreach ( $urls as $i => $u ) {
+			$out[] = sprintf( __( 'Photo %d:', 'zorderz' ), $i + 1 ) . ' ' . self::one_line( $u );
+		}
+		return $urls ? array_merge( $out, array( __( '(Measurement photos for the team, not the customer)', 'zorderz' ) ) ) : $out;
+	}
+
+	/* ------------------------------------------------------------------ the block with more pieces in it (pure) */
+
+	/** The line that names the save a block was written for, so a second try finds it. Not one of the block's stamps. */
+	const RAISED_MARK = 'Change saved in the app:';
+
+	/** The block says how it came about. The first words of confirm_line() tell the two apart. */
+	private static function raised_line(): string {
+		return '(Written when a count was raised in the Estimates app and the size of each extra piece was given there. No prices here. The rows are the measurements as they stood, with the extra pieces at the end. This block replaces any earlier measurement block on this lead.)';
+	}
+	private static function confirm_line(): string {
+		return '(Confirmed when a count was raised in the Estimates app: these measurements already held it, and no row was added. No prices here. This block replaces any earlier measurement block on this lead.)';
+	}
+
+	/** Was this block only confirmed as it stood? */
+	public static function is_confirmed( string $block ): bool {
+		return false !== strpos( $block, '(Confirmed when a count was raised in the Estimates app' );
+	}
+
+	/** Inches as the block writes them: "14", "14.5", "3.25". */
+	public static function inches( float $v ): string {
+		$t = rtrim( rtrim( number_format( round( $v, 2 ), 2, '.', '' ), '0' ), '.' );
+		return '' === $t ? '0' : $t;
+	}
+
+	/** A billing line's words as a row of the block: no money, no square bracket (it holds the size), no count sign. */
+	public static function row_words( string $name, string $description ): string {
+		$text = trim( $name ) . ( '' !== trim( $description ) ? ' - ' . trim( $description ) : '' );
+		return self::one_line( strtr( self::strip_money( $text ), array( '[' => '(', ']' => ')' ) ) );
+	}
+
+	/** Is this one of this app's own measurement blocks (its first line says so)? */
+	public static function is_app_block( string $block ): bool {
+		$a    = defined( 'ZPREP_CONTRACT_MEAS_MARKER' ) ? (string) constant( 'ZPREP_CONTRACT_MEAS_MARKER' ) : 'ZDZ Measurements';
+		$b    = defined( 'ZPREP_CONTRACT_MEAS_MARKER2' ) ? (string) constant( 'ZPREP_CONTRACT_MEAS_MARKER2' ) : 'FULL MEASUREMENTS';
+		$head = trim( (string) strtok( ltrim( $block ), "\n" ) );
+		return (bool) preg_match( '/^=+\s*' . preg_quote( $a, '/' ) . '\s*[\x{2013}\x{2014}-]+\s*' . preg_quote( $b, '/' ) . '\b/iu', $head );
+	}
+
+	/**
+	 * The measurements as they stood, with these extra pieces, or '' when they cannot be added: the block is not this app's
+	 * own, names another estimate, has no section of rows, or there is nothing to add. $extras: { text, w, h, qty } in
+	 * inches. $ctx: est_num, added_at, added_by, mark, invoice_num, confirm (write the block again as it is).
+	 */
+	public static function extend_block( string $block, array $extras, array $ctx ): string {
+		$est = trim( (string) ( $ctx['est_num'] ?? '' ) );
+		if ( '' === $est || ! self::is_app_block( $block ) || ! preg_match( '/^\s*Estimate #:[ \t]*(\S[^\r\n]*?)[ \t]*$/m', $block, $m ) || $m[1] !== $est ) {
+			return '';
+		}
+		$rows = array();
+		foreach ( $extras as $x ) {
+			$w = is_array( $x ) ? (float) ( $x['w'] ?? 0 ) : 0.0;
+			$h = is_array( $x ) ? (float) ( $x['h'] ?? 0 ) : 0.0;
+			$q = is_array( $x ) ? (int) ( $x['qty'] ?? 0 ) : 0;
+			$t = is_array( $x ) ? self::row_words( (string) ( $x['text'] ?? '' ), '' ) : '';
+			if ( $w > 0 && $h > 0 && $q > 0 && '' !== $t ) {
+				$rows[] = $t . ' [' . self::inches( $w ) . '" x ' . self::inches( $h ) . "\"] \u{00D7} " . $q;
+			}
+		}
+		$confirm = ! empty( $ctx['confirm'] );
+		if ( ! $rows && ! $confirm ) {
+			return '';
+		}
+		// The rows are the block's first "-- ... --" section, whatever language its title is in; the next one ends them.
+		$lines = (array) preg_split( '/\R/u', $block );
+		$heads = array_keys( preg_grep( '/^\s*--\s/', $lines ) );
+		if ( ! $heads ) {
+			return '';
+		}
+		$start = $heads[0];
+		$end   = $heads[1] ?? count( $lines );
+
+		// The top: this class's own first line; the lines about the old block's time and why it was written go.
+		$out = array( self::header() );
+		$inv = self::one_line( (string) ( $ctx['invoice_num'] ?? '' ) );
+		foreach ( array_slice( $lines, 1, max( 0, $start - 1 ) ) as $l ) {
+			$l = trim( (string) $l );
+			if ( '' === $l || '(' === $l[0] || preg_match( '/^(?:' . preg_quote( self::ADDED_AT_LABEL, '/' ) . '|' . preg_quote( self::RAISED_MARK, '/' ) . '|Note written:)/i', $l ) ) {
+				continue;
+			}
+			if ( preg_match( '/^Invoice #:/i', $l ) ) {
+				$inv = '';   // already named
+			}
+			$out[] = self::strip_money( $l );
+		}
+		if ( '' !== $inv ) {
+			$out[] = 'Invoice #: ' . $inv;
+		}
+		$by    = self::one_line( (string) ( $ctx['added_by'] ?? '' ) );
+		$out[] = self::ADDED_AT_LABEL . ' ' . self::one_line( (string) ( $ctx['added_at'] ?? '' ) ) . ( '' !== $by ? ' by ' . $by : '' );
+		$out[] = $confirm ? self::confirm_line() : self::raised_line();
+		$mark  = self::one_line( (string) ( $ctx['mark'] ?? '' ) );
+		if ( '' !== $mark ) {
+			$out[] = self::RAISED_MARK . ' ' . $mark;
+		}
+		$out[] = '';
+
+		// The rows as they were (money out), then the new ones, numbered on from the highest number there.
+		$sec  = array_slice( $lines, $start, $end - $start );
+		$last = 0;
+		$n    = 0;
+		foreach ( $sec as $i => $l ) {
+			if ( preg_match( '/^\s*(\d+)\.\s/', (string) $l, $nm ) ) {
+				$n = max( $n, (int) $nm[1] );
+			}
+			$last      = '' !== trim( (string) $l ) ? $i : $last;
+			$sec[ $i ] = rtrim( self::keep_indent( (string) $l ) );
+		}
+		$add = array();
+		foreach ( $rows as $r ) {
+			$add[] = ( ++$n ) . '. ' . $r;
+		}
+		array_splice( $sec, $last + 1, 0, $add );
+		foreach ( array_merge( $sec, array_slice( $lines, $end ) ) as $l ) {
+			$out[] = rtrim( self::keep_indent( (string) $l ) );
+		}
+		return rtrim( implode( "\n", $out ) );
+	}
+
+	/** Money out of a line, its leading spaces kept (a row's own notes stand under it, indented). */
+	private static function keep_indent( string $l ): string {
+		preg_match( '/^\s*/', $l, $m );
+		return $m[0] . self::strip_money( substr( $l, strlen( $m[0] ) ) );
 	}
 
 	/* ------------------------------------------------------------------ is it this estimate's lead? (pure) */
 
-	/** Does this text name this estimate number? The number must end there: "#10" never matches "#1042". */
+	/** Does this text name this estimate number? The number must end there: "#10" never matches "#1042" or "#10/2026". */
 	public static function text_names_estimate( string $text, string $est_num ): bool {
 		$est_num = trim( $est_num );
-		if ( '' === $text || '' === $est_num || ! ctype_digit( $est_num ) ) {
+		if ( '' === $text || ! ZDZ_Doc_Number::ok( $est_num ) ) {
 			return false;
 		}
-		return (bool) preg_match( '/\b(?:estimate|est\.?)\s*(?:number|num|no\.?)?\s*#?\s*:?\s*0*' . preg_quote( ltrim( $est_num, '0' ), '/' ) . '(?!\d)/i', $text );
+		return (bool) preg_match( '/\b(?:estimate|est\.?)\s*(?:number|num|no\.?)?\s*#?\s*:?\s*0*' . preg_quote( ltrim( $est_num, '0' ), '/' ) . '(?![\p{L}\d]|[.\/_-][\p{L}\d])/iu', $text );
 	}
 
 	/** Every note body on a CRM lead, whatever the field is called. */
@@ -276,64 +398,5 @@ class ZEST_Added_Measurements {
 		$map = function_exists( 'apply_filters' ) ? (array) apply_filters( 'zdz_crm_mappings', array() ) : array();
 		$row = (array) ( $map['custom_fields']['billing_document_number'] ?? array() );
 		return array_values( array_filter( array( (string) ( $row['external_id'] ?? '' ), (string) ( $row['name'] ?? '' ) ), 'strlen' ) );
-	}
-
-	/* ------------------------------------------------------------------ the endpoint */
-
-	public static function ajax(): void {
-		list( $uid, $row ) = ZEST_Access::load_owned( 'id', true );
-		$text = isset( $_POST['text'] ) ? sanitize_textarea_field( wp_unslash( $_POST['text'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
-		$step = isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : 'preview'; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
-		if ( '' === trim( $text ) ) {
-			wp_send_json_error( array( 'message' => __( 'Type or say the measurements first.', 'zorderz' ) ) );
-		}
-		$est_num = (string) ( $row['billing_doc_num'] ?? '' );
-		if ( '' === $est_num ) {
-			wp_send_json_error( array( 'message' => __( 'This estimate has no number yet, so measurements can\'t be added to it.', 'zorderz' ) ) );
-		}
-		// the words are parsed as an operator's stub would be: no prices are worked out, none are kept
-		$engine = new ZEST_Estimate_Engine();
-		$parsed = $engine->parse( $text, array( 'is_operator_mode' => true, 'is_new_estimate' => false, 'user_id' => $uid ) );
-		if ( empty( $parsed['ok'] ) ) {
-			wp_send_json_error( array( 'message' => '' !== (string) ( $parsed['error'] ?? '' ) ? (string) $parsed['error'] : __( 'The measurements could not be read.', 'zorderz' ) ) );
-		}
-		$items = (array) ( $parsed['estimate']['line_items'] ?? array() );
-		$ctx   = array(
-			'est_num'       => $est_num,
-			'customer_name' => (string) ( $row['customer_name'] ?? '' ),
-			'address'       => trim( (string) ( $row['customer_street'] ?? '' ) . ', ' . (string) ( $row['customer_city'] ?? '' ), ', ' ),
-			'salesperson'   => (string) ( $row['salesperson'] ?? '' ),
-			'added_by'      => class_exists( 'ZEST_Salesperson' ) ? ZEST_Salesperson::initials_of( $uid ) : '',
-			'added_at'      => gmdate( 'Y-m-d\TH:i:s\Z' ),
-		);
-		$note = self::build_note( $ctx, $items );
-		if ( '' === $note ) {
-			wp_send_json_error( array( 'message' => __( 'Nothing measured was found in those words, so nothing was added.', 'zorderz' ) ) );
-		}
-		$note  = class_exists( 'ZEST_Sealed' ) ? ZEST_Sealed::cut( $note ) : $note;
-		$token = hash( 'sha256', (int) $row['id'] . '|' . $text );
-		if ( 'apply' !== $step ) {
-			wp_send_json_success( array( 'note' => $note, 'token' => $token, 'lines' => count( self::note_item_lines( $items ) ) ) );
-		}
-		if ( ! hash_equals( $token, isset( $_POST['token'] ) ? sanitize_text_field( wp_unslash( $_POST['token'] ) ) : '' ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
-			wp_send_json_error( array( 'message' => __( 'The words changed since the preview. Look at it again, then add it.', 'zorderz' ) ) );
-		}
-		$client  = class_exists( 'ZEST_Nutshell' ) ? ZEST_Nutshell::client() : null;
-		$lead_id = (int) preg_replace( '/\D/', '', (string) ( $row['crm_lead_id'] ?? '' ) );
-		if ( ! $client || $lead_id <= 0 ) {
-			wp_send_json_error( array( 'message' => __( 'This estimate has no CRM lead the app knows of, so the measurements were not added. Nothing changed.', 'zorderz' ) ) );
-		}
-		$lead  = method_exists( $client, 'read_lead' ) ? $client->read_lead( $lead_id ) : null;
-		$match = is_array( $lead ) ? self::lead_matches( $lead, $est_num, (string) ( $row['crm_contact_id'] ?? '' ), self::estimate_fields() ) : array( 'ok' => false, 'why' => 'lead not read' );
-		if ( empty( $match['ok'] ) ) {
-			error_log( 'Zorderz Estimates: measurements for estimate id ' . (int) $row['id'] . ' not added: ' . $match['why'] . '.' );
-			wp_send_json_error( array( 'message' => __( 'The CRM lead could not be shown to be this estimate\'s, so the measurements were not added. Nothing changed.', 'zorderz' ) ) );
-		}
-		$body = class_exists( 'ZDZ_Answer_Authority' ) && method_exists( 'ZDZ_Answer_Authority', 'sanitize_outbound' ) ? ZDZ_Answer_Authority::sanitize_outbound( $note ) : $note;
-		$res  = $client->add_note( array( 'entity' => array( 'entityType' => 'Leads', 'id' => $lead_id ), 'note' => $body ) );
-		if ( null === $res || false === $res ) {
-			wp_send_json_error( array( 'message' => __( 'The CRM did not take the note just now. Try again in a minute.', 'zorderz' ) ) );
-		}
-		wp_send_json_success( array( 'added' => true, 'message' => __( 'The measurements are on the lead. The estimate was not changed.', 'zorderz' ) ) );
 	}
 }

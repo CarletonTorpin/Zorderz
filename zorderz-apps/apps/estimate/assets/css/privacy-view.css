@@ -1,6 +1,6 @@
 /*
- * Zorderz Estimates - the look-only widget and sheet for an account in Privacy View. Loaded only for that account.
- * Colors come from the theme's tokens.
+ * Zorderz Estimates - the look-only widget and sheet for an account in Privacy View, and the panel for its test
+ * estimates. Loaded only for that account. Colors come from the theme's tokens.
  */
 .zest-w--pv .zest-w-pv-note {
 	margin: 0 0 12px;
@@ -43,3 +43,17 @@
 /* Whatever another script adds to a row here, only the look-only row and its follow-up strip show. */
 .zest-w--pv .zest-row button,
 .zest-w--pv .zest-row a { display: none !important; }
+
+/* The panel for test estimates (buttons and the text box are the widget's own). */
+.zest-pvt { margin: 0 0 16px; padding: 12px; border: 1px solid var(--sys-border, GrayText); border-radius: 8px; font-size: .95rem; line-height: 1.45; }
+.zest-pvt [hidden], .zest-pvt[hidden] { display: none; }
+.zest-pvt p { margin: 0 0 8px; }
+.zest-pvt-title { margin: 0 0 4px; font-size: 1rem; font-weight: 700; }
+.zest-pvt-label { display: block; margin: 0 0 4px; font-size: .85rem; font-weight: 600; }
+.zest-pvt .zest-textarea { background: transparent; color: inherit; }
+.zest-pvt .zest-pvt-status { min-height: 1.45em; margin: 8px 0; color: var(--sys-text-muted, GrayText); overflow-wrap: anywhere; }
+.zest-pvt .zest-pvt-status.is-ok { color: var(--sys-text, CanvasText); }
+.zest-pvt .zest-pvt-status.is-err { color: var(--sys-tint-error-fg, #991B1B); }
+.zest-pvt-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--sys-border, GrayText); overflow-wrap: anywhere; }
+.zest-pvt-row .zest-action-row { margin-top: 0; }
+.zest-pvt .zest-btn:focus-visible { outline: 2px solid var(--sys-brand, Highlight); outline-offset: 2px; }

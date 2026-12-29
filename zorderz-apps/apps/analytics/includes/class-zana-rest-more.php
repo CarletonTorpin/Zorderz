@@ -4,10 +4,13 @@
  *
  * All under ZDZ_REST_NS, signed-in and app-access gated (ZANA_REST::can_access) unless marked admin:
  *   GET    {ns}/analytics/memory                { sentences: [ { id, text, created_at } ], enabled }
+ *   POST   {ns}/analytics/memory                { text } → { sentence: { id, text, created_at } }: one the person writes about themselves
+ *   DELETE {ns}/analytics/memory                { deleted: how many }: all of the person's own
  *   DELETE {ns}/analytics/memory/<id>           { deleted: bool }                       (the person's own only)
  *   GET    {ns}/analytics/starters              { prompts: [ string ] }
  *   POST   {ns}/analytics/compose               { to, cc?, subject, body } → { mode: 'inbox', token, app, href } | { mode: 'mailto', href }
- *   POST   {ns}/analytics/email/sent            { name?, email?, context? } → { logged: bool }  (an outreach email the person sent)
+ *   POST   {ns}/analytics/email/check           { to, name?, subject } → { ask: '' | the question to ask before the draft opens }
+ *   POST   {ns}/analytics/email/sent            { to, name?, subject } → { logged: how many }  (a draft the person opened to send it)
  *   POST   {ns}/analytics/turn/<id>/notify      { notify: bool }: push "your answer is ready" when that queued turn ends
  *   GET    {ns}/analytics/timings               admin: { kinds: [ summary rows ] }; ?format=csv → text/csv rows
  *   GET    {ns}/analytics/facts                 admin: { facts: [ … ] }
@@ -39,10 +42,16 @@ class ZANA_REST_More {
 		$ns   = ZDZ_REST_NS;
 		$user = array( 'ZANA_REST', 'can_access' );
 		$adm  = array( __CLASS__, 'admin' );
-		register_rest_route( $ns, '/analytics/memory', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'memory_list' ), 'permission_callback' => $user ) );
+		$own  = array( 'ZANA_Chat_List', 'may_change' );
+		register_rest_route( $ns, '/analytics/memory', array(
+			array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'memory_list' ), 'permission_callback' => $user ),
+			array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'memory_add' ), 'permission_callback' => $own ),
+			array( 'methods' => 'DELETE', 'callback' => array( __CLASS__, 'memory_clear' ), 'permission_callback' => $own ),
+		) );
 		register_rest_route( $ns, '/analytics/memory/(?P<id>\d+)', array( 'methods' => 'DELETE', 'callback' => array( __CLASS__, 'memory_delete' ), 'permission_callback' => $user, 'args' => array( 'id' => array( 'sanitize_callback' => 'absint' ) ) ) );
 		register_rest_route( $ns, '/analytics/starters', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'starters' ), 'permission_callback' => $user ) );
 		register_rest_route( $ns, '/analytics/compose', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'compose' ), 'permission_callback' => $user ) );
+		register_rest_route( $ns, '/analytics/email/check', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'email_check' ), 'permission_callback' => $user ) );
 		register_rest_route( $ns, '/analytics/email/sent', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'email_sent' ), 'permission_callback' => $user ) );
 		register_rest_route( $ns, '/analytics/turn/(?P<id>\d+)/notify', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'turn_notify' ), 'permission_callback' => $user, 'args' => array( 'id' => array( 'sanitize_callback' => 'absint' ) ) ) );
 		register_rest_route( $ns, '/analytics/timings', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'timings' ), 'permission_callback' => $adm ) );
@@ -69,6 +78,40 @@ class ZANA_REST_More {
 	public static function memory_list() {
 		$uid = (int) get_current_user_id();
 		return rest_ensure_response( array( 'sentences' => self::memory_rows( $uid ), 'enabled' => ZANA_User_Memory::enabled() && ! ZANA_User_Memory::refused( $uid ) ) );
+	}
+
+	/** A sentence typed in "About you", by the same rules as every other one. It names the person: "Likes short answers" is given their name. */
+	public static function memory_add( WP_REST_Request $req ) {
+		$uid  = (int) get_current_user_id();
+		$raw  = $req->get_param( 'text' );
+		$text = is_scalar( $raw ) ? trim( mb_substr( sanitize_textarea_field( (string) $raw ), 0, 300 ) ) : '';
+		if ( '' === $text ) {
+			return new WP_Error( 'zana_memory', __( 'Type a sentence first.', 'zorderz' ), array( 'status' => 400 ) );
+		}
+		if ( ! ZANA_User_Memory::enabled() ) {
+			return new WP_Error( 'zana_memory', __( 'The assistant keeps no sentences about you on this site.', 'zorderz' ), array( 'status' => 403 ) );
+		}
+		$name = ZANA_User_Memory::name_for( $uid );
+		if ( '' !== $name && 0 !== mb_stripos( $text, $name ) ) {
+			$text = $name . ' ' . mb_strtolower( mb_substr( $text, 0, 1 ) ) . mb_substr( $text, 1 );
+		}
+		$text .= preg_match( '/[.!?]$/u', $text ) ? '' : '.';
+		$id    = ZANA_User_Memory::save( $uid, $text, 'asked' );
+		if ( ! is_int( $id ) ) {
+			/* translators: %s: why a sentence was not kept */
+			return new WP_Error( 'zana_memory', sprintf( __( 'Not kept: %s.', 'zorderz' ), $id ), array( 'status' => 400 ) );
+		}
+		foreach ( self::memory_rows( $uid ) as $r ) {
+			if ( $id === $r['id'] ) {
+				return rest_ensure_response( array( 'sentence' => $r ) );
+			}
+		}
+		return rest_ensure_response( array( 'sentence' => array( 'id' => $id, 'text' => $text, 'created_at' => '' ) ) );
+	}
+
+	public static function memory_clear() {
+		$n = ZANA_User_Memory::delete_all( (int) get_current_user_id() );
+		return null === $n ? new WP_Error( 'zana_memory', __( 'They could not be deleted just now.', 'zorderz' ), array( 'status' => 500 ) ) : rest_ensure_response( array( 'deleted' => $n ) );
 	}
 
 	public static function memory_delete( WP_REST_Request $req ) {
@@ -102,9 +145,31 @@ class ZANA_REST_More {
 		return rest_ensure_response( $r );
 	}
 
+	/** The addresses, the name, and the subject of a draft, as the page says them. */
+	private static function draft_of( WP_REST_Request $req ): array {
+		$text = static function ( string $k, int $max ) use ( $req ): string {
+			$v = $req->get_param( $k );
+			return is_scalar( $v ) ? mb_substr( sanitize_text_field( (string) $v ), 0, $max ) : '';
+		};
+		return array( array_values( array_filter( explode( ', ', ZANA_Compose::addresses( $text( 'to', 2000 ) ) ), 'strlen' ) ), $text( 'name', 120 ), $text( 'subject', 300 ) );
+	}
+
+	/** Was this customer written to inside the rest period? Nobody who may not open a draft learns who was. */
+	public static function email_check( WP_REST_Request $req ) {
+		list( $to, $name, $subject ) = self::draft_of( $req );
+		$ask = '' === ZANA_Compose::refusal( (int) get_current_user_id() ) ? ZANA_Email_Cooldown::ask( $to, $name, $subject ) : '';
+		return rest_ensure_response( array( 'ask' => $ask ) );
+	}
+
 	public static function email_sent( WP_REST_Request $req ) {
-		$ok = ZANA_Email_Cooldown::log_sent( (int) get_current_user_id(), (string) $req->get_param( 'name' ), (string) $req->get_param( 'email' ), (string) $req->get_param( 'context' ) );
-		return rest_ensure_response( array( 'logged' => $ok ) );
+		list( $to, $name, $subject ) = self::draft_of( $req );
+		$n = 0;
+		if ( ! ZANA_Email_Cooldown::is_reply( $subject ) ) {
+			foreach ( $to ? $to : ( '' !== $name ? array( '' ) : array() ) as $address ) {
+				$n += ZANA_Email_Cooldown::log_sent( (int) get_current_user_id(), count( $to ) > 1 ? '' : $name, $address, $subject ) ? 1 : 0;
+			}
+		}
+		return rest_ensure_response( array( 'logged' => $n ) );
 	}
 
 	/** Push when this person's queued turn ends (the page was left while it ran). Owner-scoped by the job's row. */

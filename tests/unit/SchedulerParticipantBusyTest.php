@@ -30,7 +30,7 @@ require_once $zsch_wb_inc . 'class-zsch-participants.php';
  * A small in-memory stand-in for the two tables busy_for() reads. It answers the
  * participant-joined window read and the overrides-by-series read the way MySQL would.
  */
-final class ZDZ_Test_Wireb_Sched_DB {
+final class ZDZ_Test_Kept_Sched_DB {
 	public $prefix = 'wp_';
 	/** @var array<int,array> appointment rows keyed by id */
 	public $appts = array();
@@ -79,11 +79,11 @@ final class ZDZ_Test_Wireb_Sched_DB {
 final class SchedulerParticipantBusyTest extends TestCase {
 
 	private $saved_db;
-	private ZDZ_Test_Wireb_Sched_DB $db;
+	private ZDZ_Test_Kept_Sched_DB $db;
 
 	protected function setUp(): void {
 		$this->saved_db  = $GLOBALS['wpdb'] ?? null;
-		$this->db        = new ZDZ_Test_Wireb_Sched_DB();
+		$this->db        = new ZDZ_Test_Kept_Sched_DB();
 		$GLOBALS['wpdb'] = $this->db;
 	}
 

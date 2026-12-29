@@ -10,11 +10,11 @@
  *      (XSalsa20-Poly1305) when available, else OpenSSL AES-256-CTR with an
  *      HMAC-SHA256 tag (encrypt-then-MAC — CTR alone is malleable). The key is
  *      derived from wp_salt('auth') + a fixed domain string, so a DB dump
- *      alone can never yield a usable token (INV-Token). Values are prefixed
+ *      alone can never yield a usable token. Values are prefixed
  *      ('v1s:' / 'v1o:') so both schemes decrypt side by side if the PHP build
  *      changes.
  *
- *   2. SINGLE-FLIGHT REFRESH (as the FreshBooks token service does). Refresh tokens
+ *   2. SINGLE-FLIGHT REFRESH (one request refreshes, the others wait for it). Refresh tokens
  *      race: two requests refreshing the same account can strand it, and
  *      Microsoft ROTATES the refresh token on every use, so a lost rotation is
  *      fatal for that grant. One MySQL GET_LOCK per account serializes the
@@ -31,10 +31,8 @@
  *     incident: status flips to 'reauth_needed', the stored tokens are kept
  *     (never blanked blindly), and the UI shows a quiet Reconnect chip.
  *
- * LOGGING: token VALUES never appear in any log — lengths and versions only
- * (token-service house style).
+ * LOGGING: token VALUES never appear in any log — lengths and versions only.
  *
- * @since 1.6.0 (Connected Calendars)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -310,8 +308,14 @@ class ZSCH_Vault {
 				return new WP_Error( 'zsch_reauth', 'This calendar needs to be reconnected.' );
 			}
 
+			/* Ask for what this account was given. Microsoft hands back a token for
+			 * exactly the scopes named here: naming the reading ones for a person who
+			 * allowed writing gives a token that may not write, an hour after they
+			 * connected and with nothing on the consent screen to explain it. */
+			$write  = class_exists( 'ZSCH_Connections' )
+				&& ZSCH_Connections::scopes_grant_write( (string) $fresh_row->scopes, (string) $fresh_row->provider );
 			$result = ( 'microsoft' === $fresh_row->provider )
-				? ZSCH_Graph_Delegated::refresh_token( $refresh )
+				? ZSCH_Graph_Delegated::refresh_token( $refresh, $write )
 				: ZSCH_Google::refresh_token( $refresh );
 
 			if ( is_wp_error( $result ) ) {

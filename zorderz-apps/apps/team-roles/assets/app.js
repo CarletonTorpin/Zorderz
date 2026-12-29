@@ -3,8 +3,11 @@
    Two views of the same answers: the GRID (people down the side, abilities across the top) and ONE PERSON (their
    abilities as a list; for the admin tier a Can / Learning / Can't switch on each, the quick way to fill a row).
    Catalog ITEMS have a column per role, Sell / Install / Repair, under the cell key "<item-id>__<role>"; a kind of
-   work that moved into items is no longer drawn. An admin with older kind-of-work marks still to move sees "Move the
-   marks into items", which shows exactly what it will write before it does.
+   work that moved into items is not drawn. An administrator with marks for kinds of work to move sees "Move the marks into
+   items", which shows exactly what it will write before it does.
+   The company's vehicles, and what each person may take, are drawn by vehicles.js (window.ZROVehicles), loaded before this.
+   For an account in Privacy View (ZRO_CONFIG.pv) the same page is read only, over its own three requests: everyone but the
+   account is a made-up row, no badge is looked up by number, there is no History, and Vehicles has its own test vehicles.
    Who may see or change what is decided on the server; this file draws what it is sent. */
 (function () {
 	'use strict';
@@ -17,11 +20,20 @@
 
 	var root = null;
 	var S = { data: null, view: '', person: 0 };
+	var V = window.ZROVehicles;
+	var PV = C.pv === '1';
 
 	function kit() { return (window.ZDZ && window.ZDZ.ui) ? window.ZDZ.ui : null; }
+	/** The requests of an account in Privacy View; any other path is refused here, before anything is sent. */
+	function pvApi(path, opts) {
+		var body = V.pvRequest(C, path, opts && opts.body);
+		if (!body) { return Promise.reject(new Error('Not available in Privacy View.')); }
+		return kit().post(C.ajax, body, { ajaxAuth: true });
+	}
 	function api(path, opts) {
 		var k = kit();
 		if (!k) { return Promise.reject(new Error('Team Roles needs a newer Zorderz theme. Reload the app.')); }
+		if (PV) { return pvApi(path, opts); }
 		path = (C.restPath || 'zorderz/v1/team-roles/') + path;
 		// a site on plain links serves the API at ?rest_route=/…, so the route's own query joins with & (one ? only)
 		if (window.zdzData && /[?&]rest_route=/.test(String(window.zdzData.apiUrl || ''))) { path = path.replace('?', '&'); }
@@ -63,6 +75,12 @@
 		});
 		return out;
 	}
+	/** What people do with an item, as the server names it: "Sell, Install and Repair". */
+	function roleWords() {
+		var l = (S.data.roles || []).map(function (r) { return r.label; });
+		return l.length > 2 ? l.slice(0, -1).join(', ') + ', and ' + l[l.length - 1] : l.join(' and ');
+	}
+	function roleLabel(key) { var r = (S.data.roles || []).filter(function (x) { return x.key === key; })[0]; return r ? r.label : key; }
 	function hasItems() { return abilities().some(function (a) { return a.group === 'item'; }); }
 	function personOf(id) { var p = S.data.people || []; for (var i = 0; i < p.length; i++) { if (+p[i].id === +id) { return p[i]; } } return null; }
 	function cellOf(p, key) { return (p && p.cells && p.cells[key]) || null; }
@@ -88,29 +106,47 @@
 			+ '<div data-body>' + loadingHtml('Loading Team Roles…') + '</div>';
 	}
 
+	/** What an account in Privacy View is looking at. */
+	function pvScope(n) {
+		var k = kit();
+		var day = S.data.as_of ? (k.ymd ? k.ymd(S.data.as_of) : S.data.as_of) : '';
+		return n + ' ' + (n === 1 ? 'person' : 'people') + ' · Privacy View. '
+			+ (S.data.few ? 'With so few people a count would say who, so none is shown. ' : 'Every count is true' + (day ? ' as of ' + day : '') + ' and changes once a week. The rows are made up again for every look, so no row is a real person. ')
+			+ 'Nothing here can be changed.';
+	}
+
 	function drawTools() {
 		var scope = root.querySelector('[data-scope]');
 		var n = (S.data.people || []).length;
 		var ni = abilities().filter(function (a) { return a.group === 'item'; }).length;
-		scope.textContent = S.data.scope === 'everyone' ? n + ' ' + (n === 1 ? 'person' : 'people') + (ni ? ' · ' + ni + ' items (sell, install, repair)' : '') + ' · ' + (abilities().length - ni) + ' other abilities'
-			: S.data.scope === 'crew' ? 'You and your crew (' + n + ' people). Only the admin tier changes answers.'
-				: 'Your own row. Only the admin tier changes answers; ask them if something here is wrong.';
+		scope.textContent = PV ? pvScope(n) : S.data.scope === 'everyone' ? n + ' ' + (n === 1 ? 'person' : 'people') + (ni ? ' · ' + ni + ' items (' + roleWords() + ')' : '') + ' · ' + (abilities().length - ni) + ' other abilities'
+			: S.data.scope === 'crew' ? 'You and your crew (' + n + ' ' + (n === 1 ? 'person' : 'people') + '). Only an administrator changes answers.'
+				: 'Your own row. Only an administrator changes answers; ask one if something here is wrong.';
 		var t = root.querySelector('[data-tools]');
 		var html = '';
 		if (n > 1) {
 			html += '<div class="zro-views" role="group" aria-label="View"><button type="button" data-view="grid" aria-pressed="' + (S.view === 'grid') + '">Grid</button>'
 				+ '<button type="button" data-view="person" aria-pressed="' + (S.view === 'person') + '">One person</button></div>';
 		}
-		html += '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-act="history">History</button>';
+		if (!PV) { html += '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-act="history">History</button>'; }
 		if (canEdit()) { html += '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-act="abilities">Abilities</button>'; }
+		if (canEdit() || PV) { html += '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-act="vehicles">Vehicles</button>'; }
 		t.innerHTML = html;
 		Array.prototype.forEach.call(t.querySelectorAll('[data-view]'), function (b) {
 			b.addEventListener('click', function () { S.view = b.getAttribute('data-view'); draw(); });
 		});
 		var h = t.querySelector('[data-act="history"]');
-		h.addEventListener('click', function () { openHistory(S.view === 'person' || n === 1 ? S.person : 0); });
+		if (h) { h.addEventListener('click', function () { openHistory(S.view === 'person' || n === 1 ? S.person : 0); }); }
 		var a = t.querySelector('[data-act="abilities"]');
 		if (a) { a.addEventListener('click', openAbilities); }
+		var vb = t.querySelector('[data-act="vehicles"]');
+		if (vb) { vb.addEventListener('click', openVehicles); }
+	}
+
+	function openVehicles() {
+		var k = kit();
+		if (!k) { return; }
+		V[PV ? 'openTest' : 'openCompany']({ kit: k, api: api, data: function () { return S.data; }, done: function () { draw(); } });
 	}
 
 	function load() {
@@ -149,6 +185,8 @@
 		}
 	}
 
+	function noAbilities() { return '<p class="zro-muted">There are no abilities in use.' + (canEdit() ? ' Add some under Abilities.' : '') + '</p>'; }
+
 	function drawInner() {
 		drawTools();
 		closePick(false);
@@ -159,8 +197,8 @@
 			body.innerHTML = '<p class="zro-muted">No one on the team yet.</p>';
 			return;
 		}
-		if (!abilities().length) {
-			body.innerHTML = '<p class="zro-muted">There are no abilities in use.' + (canEdit() ? ' Add some under Abilities.' : '') + '</p>';
+		if (!abilities().length && (S.view === 'grid' || !V.list(S.data).length)) {
+			body.innerHTML = noAbilities();
 			return;
 		}
 		if (S.view === 'grid') { drawGrid(body); } else { drawPerson(body); }
@@ -176,7 +214,7 @@
 		box.className = 'zro-move';
 		box.setAttribute('role', 'region');
 		box.setAttribute('aria-label', 'Move the marks into items');
-		box.innerHTML = '<p><strong>Sell, Install and Repair.</strong> The marks under Kinds of work say who works with something, not whether they sell it or install it. Move them into the items: you’ll see exactly what gets written first.</p>'
+		box.innerHTML = '<p><strong>' + esc(roleWords()) + '.</strong> The marks under Kinds of work say who works with something, not which of these they do. Move them into the items: you’ll see exactly what gets written first.</p>'
 			+ '<button type="button" class="zdz-btn zdz-btn--primary zdz-btn--sm" data-move>Move the marks into items…</button>';
 		body.insertBefore(box, body.firstChild);
 		box.querySelector('[data-move]').addEventListener('click', openMove);
@@ -211,7 +249,7 @@
 		}
 		function render(d) {
 			last = d;
-			var h = '<p class="zro-help">Each mark under Kinds of work goes onto the items it covered: <strong>Sell</strong> for people who sell, <strong>Install</strong> and <strong>Repair</strong> for people who install. Change anything below; nothing is written until you press <strong>Move the marks</strong>. The old marks are kept, and anything already marked on the new columns is left alone.</p>';
+			var h = '<p class="zro-help">Each mark under Kinds of work goes onto the items it covered: <strong>' + esc(roleLabel('sell')) + '</strong> for people who sell, <strong>' + esc(roleLabel('install')) + '</strong> and <strong>' + esc(roleLabel('repair')) + '</strong> for people who install. Change anything below; nothing is written until you press <strong>Move the marks</strong>. The marks under Kinds of work are kept, and anything already marked on the items is left alone.</p>';
 			h += '<h3 class="zro-ab-group">Who sells, who installs</h3><ul class="zro-move-people">';
 			d.people.forEach(function (p) {
 				h += '<li data-pid="' + p.id + '"><span class="zro-move-name">' + esc(p.name) + '<span class="zro-move-n">' + (p.cells.length ? p.cells.length + ' to write' : 'nothing to write') + '</span></span>'
@@ -235,15 +273,14 @@
 					+ '<select data-work aria-label="Which work"' + (asSuggested ? ' disabled' : '') + '>' + ['new', 'repair', 'any'].map(function (w) { return '<option value="' + w + '"' + (w === wk ? ' selected' : '') + '>' + esc(WORK[w]) + '</option>'; }).join('') + '</select></label></li>';
 			});
 			h += '</ul><h3 class="zro-ab-group">What gets written</h3>';
-			h += '<p><strong>' + d.cells + '</strong> ' + (d.cells === 1 ? 'mark' : 'marks') + (d.kept ? ' (' + d.kept + ' already marked on the new columns, left alone)' : '') + '.</p><ul class="zro-hist">';
-			var RL = { sell: 'Sell', install: 'Install', repair: 'Repair' };
+			h += '<p><strong>' + d.cells + '</strong> ' + (d.cells === 1 ? 'mark' : 'marks') + (d.kept ? ' (' + d.kept + ' already marked on the items, left alone)' : '') + '.</p><ul class="zro-hist">';
 			d.people.forEach(function (p) {
 				if (!p.cells.length) { return; }
 				var byItem = {};
 				var order = [];
 				p.cells.forEach(function (c) { if (!byItem[c.item]) { byItem[c.item] = []; order.push(c.item); } byItem[c.item].push(c); });
 				h += '<li><strong>' + esc(p.name) + '</strong><ul class="zro-move-items">' + order.map(function (it) {
-					return '<li>' + esc(it) + ': ' + byItem[it].map(function (c) { return esc(RL[c.role]) + ' ' + mark(c.level, { short: true }); }).join(' ') + '</li>';
+					return '<li>' + esc(it) + ': ' + byItem[it].map(function (c) { return esc(roleLabel(c.role)) + ' ' + mark(c.level, { short: true }); }).join(' ') + '</li>';
 				}).join('') + '</ul></li>';
 			});
 			h += '</ul>';
@@ -322,7 +359,7 @@
 		h += '</thead><tbody>';
 		S.data.people.forEach(function (p) {
 			h += '<tr class="' + (p.me ? 'is-me' : '') + '"><th scope="row" class="zro-who"><button type="button" class="zro-who-btn" data-person="' + p.id + '" aria-label="' + esc(p.name) + ': open one person view">'
-				+ chip(p) + '<span class="zro-who-name">' + esc(p.name) + (p.me ? ' <span class="zro-you">(you)</span>' : '') + '</span></button></th>';
+				+ chip(p) + '<span class="zro-who-name">' + esc(p.name) + (p.me && !PV ? ' <span class="zro-you">(you)</span>' : '') + '</span></button></th>';
 			prev = '';
 			cols.forEach(function (col) {
 				var c = cellOf(p, col.key);
@@ -482,6 +519,7 @@
 	}
 
 	function chip(p) {
+		if (PV) { return '<span class="zro-ini zro-ini--pv" aria-hidden="true"></span>'; } // a row's number here is nobody's: never look a badge up by it
 		var k = kit();
 		// The kit's badge only for someone the kit knows: for anyone else it draws the shared-kiosk shape with the raw id.
 		if (k && k.person && k.personChip && k.person(p.id)) {
@@ -498,9 +536,11 @@
 		var h = '';
 		if (S.data.people.length > 1) {
 			h += '<div class="zro-person-head"><label class="zro-muted" for="zro-who">Person</label><select id="zro-who">'
-				+ S.data.people.map(function (q) { return '<option value="' + q.id + '"' + (+q.id === +p.id ? ' selected' : '') + '>' + esc(q.name + (q.me ? ' (you)' : '')) + '</option>'; }).join('')
+				+ S.data.people.map(function (q) { return '<option value="' + q.id + '"' + (+q.id === +p.id ? ' selected' : '') + '>' + esc(q.name + (q.me && !PV ? ' (you)' : '')) + '</option>'; }).join('')
 				+ '</select>' + (canEdit() ? '<button type="button" class="zdz-btn zdz-btn--secondary zdz-btn--sm" data-copy>Copy from…</button>' : '') + '</div>';
 		}
+		if (PV && S.data.mixed && !p.me) { h += '<p class="zro-help">A made-up row: each of its marks is someone’s on the team, mixed again for every look. It is not a person.</p>'; }
+		if (!abilities().length) { h += noAbilities(); }
 		var groups = {};
 		var order = [];
 		abilities().forEach(function (a) {
@@ -515,7 +555,7 @@
 				var l = c ? c.level : '';
 				var sub = [];
 				if (c && c.since) { sub.push('since ' + c.since); }
-				if (c && c.note) { sub.push(c.note); }
+				if (c && (c.note || c.held)) { sub.push(noteWords(c)); }
 				if (c && canEdit()) { sub.push('set by ' + c.by + ', ' + c.at); }
 				h += '<div class="zro-row"><div class="zro-row-main"><span class="zro-row-label">' + esc(a.label) + '</span>'
 					+ (sub.length ? '<span class="zro-row-sub">' + esc(sub.join(' · ')) + '</span>' : '') + '</div><div class="zro-row-side">';
@@ -531,6 +571,7 @@
 			});
 			h += '</section>';
 		});
+		h += V.rowsHtml(S.data, p, canEdit());
 		body.innerHTML = h;
 		var sel = body.querySelector('#zro-who');
 		if (sel) { sel.addEventListener('change', function () { S.person = +sel.value; draw(); }); }
@@ -548,7 +589,32 @@
 		Array.prototype.forEach.call(body.querySelectorAll('[data-edit]'), function (b) {
 			b.addEventListener('click', function () { openCell(p.id, b.getAttribute('data-edit'), b); });
 		});
+		Array.prototype.forEach.call(body.querySelectorAll('[data-vset]'), function (b) {
+			b.addEventListener('click', function () {
+				var v = V.find(V.list(S.data), b.getAttribute('data-v'));
+				if (!v || b.getAttribute('aria-pressed') === 'true') { return; }
+				busy(b, function () { return saveVehicle(p, v, b.getAttribute('data-vset')); }).catch(function (e) { sayErr(e); });
+			});
+		});
 	}
+
+	/** One person's mark for one vehicle: can, cannot, or unset (the rule decides again). */
+	function saveVehicle(p, v, level) {
+		return api('cell', { method: 'POST', body: { user: p.id, ability: v.cell, level: level } }).then(function (r) {
+			keepCell(p, v.cell, r.cell);
+			var one = {};
+			one[v.key] = r.answer;
+			V.setMay(S.data, p.id, one);
+			draw();
+			var again = root.querySelector('[data-vrow="' + v.key + '"] [data-vset="' + level + '"]');
+			if (again) { again.focus({ preventScroll: true }); }
+			if (r.changed) { say(p.name + ' · ' + v.name + ': ' + (r.answer.can ? 'may take it. ' : 'may not take it. ') + r.answer.why, { kind: 'success' }); }
+			return r;
+		});
+	}
+
+	/** A mark's note; held: there is one, and Privacy View does not show it. */
+	function noteWords(c) { return c.note || 'a note, not shown in Privacy View'; }
 
 	/** One item in the person view: its name, then a row per role (Sell / Install / Repair). */
 	function itemRows(p, a) {
@@ -558,7 +624,7 @@
 			var l = c ? c.level : '';
 			var sub = [];
 			if (c && c.since) { sub.push('since ' + c.since); }
-			if (c && c.note) { sub.push(c.note); }
+			if (c && (c.note || c.held)) { sub.push(noteWords(c)); }
 			if (c && canEdit()) { sub.push('set by ' + c.by + ', ' + c.at); }
 			h += '<div class="zro-row zro-row--role zro-row--' + esc(r.role) + '"><div class="zro-row-main"><span class="zro-row-label">' + esc(r.label) + '</span>'
 				+ (sub.length ? '<span class="zro-row-sub">' + esc(sub.join(' · ')) + '</span>' : '') + '</div><div class="zro-row-side">';
@@ -577,12 +643,18 @@
 
 	/* ------------------------------------------------------------------ saving a cell */
 
+	/** One cell of a person as the server answered it; null: not marked. */
+	function keepCell(p, key, cell) {
+		if (!p.cells || Array.isArray(p.cells)) { p.cells = {}; }
+		if (cell) { p.cells[key] = cell; } else { delete p.cells[key]; }
+	}
+
 	/** POST one cell; on success update the local copy and redraw. undoable: offer Undo in the toast. */
 	function save(p, key, level, note, since, undoable) {
 		var before = cellOf(p, key);
 		return api('cell', { method: 'POST', body: { user: p.id, ability: key, level: level, note: note || '', since: since || '' } }).then(function (r) {
-			if (!p.cells || Array.isArray(p.cells)) { p.cells = {}; }
-			if (r.cell) { p.cells[key] = r.cell; } else { delete p.cells[key]; }
+			keepCell(p, key, r.cell);
+			if (r.vehicles) { V.setMay(S.data, p.id, r.vehicles); } // the ability that decides who may take a vehicle
 			draw();
 			var a = colOf(key);
 			if (r.changed) {
@@ -670,7 +742,9 @@
 		if (!k) { return; }
 		var body = document.createElement('div');
 		body.className = 'zro-form';
-		var sheet = k.sheet({ title: 'Abilities', body: body, actions: [{ label: 'Done' }], onClose: function () { draw(); } });
+		var changed = false;
+		// a change here can change who may take a vehicle: with vehicles on the list, ask again
+		var sheet = k.sheet({ title: 'Abilities', body: body, actions: [{ label: 'Done' }], onClose: function () { if (changed && V.list(S.data).length) { load(); } else { draw(); } } });
 
 		function typeOptions(sel) {
 			return '<option value="">(none)</option>' + (S.data.types || []).map(function (t) { return '<option value="' + esc(t.slug) + '"' + (t.slug === sel ? ' selected' : '') + '>' + esc(t.label) + '</option>'; }).join('');
@@ -775,7 +849,7 @@
 				} else {
 					data.roles = readRoles('zro-ed');
 					data.addon = body.querySelector('#zro-ed-addon').checked ? 1 : 0;
-					if (!data.roles.length) { sheet.status('Tick at least one of Sell, Install and Repair.', 'error'); return; }
+					if (!data.roles.length) { sheet.status('Tick at least one of ' + roleWords() + '.', 'error'); return; }
 				}
 				run(ev.currentTarget, data, 'ability', 'Saved');
 			});
@@ -785,6 +859,7 @@
 			busy(btn, function () {
 				return api(route, { method: 'POST', body: data }).then(function (r) {
 					S.data.abilities = r.abilities;
+					changed = true;
 					render();
 					if (done || r.message) { sheet.status(r.message || done, 'success'); }
 				});
@@ -797,8 +872,8 @@
 
 	function histLine(r) {
 		var when = '<time>' + esc(r.at) + ' · ' + esc(r.by) + '</time>';
-		if (r.source === 'ability') { return when + esc(r.detail); }
-		var h = when + (r.person ? '<strong>' + esc(r.person) + '</strong> · ' : '') + esc(r.ability) + ': ' + mark(r.from) + ' → ' + mark(r.to);
+		if (r.source === 'ability' || !r.person) { return when + esc(r.detail); } // a change to a list, not to someone's mark
+		var h = when + '<strong>' + esc(r.person) + '</strong> · ' + esc(r.ability) + ': ' + mark(r.from) + ' → ' + mark(r.to);
 		var bits = [];
 		if (r.toSince !== r.fromSince) { bits.push(r.toSince ? 'since ' + r.toSince : 'since date cleared'); }
 		if (r.toNote !== r.fromNote) { bits.push(r.toNote ? 'note: “' + r.toNote + '”' : 'note cleared'); }
@@ -833,14 +908,14 @@
 		root = document.getElementById('zro-app');
 		if (!root || root.getAttribute('data-zro-init')) { return; }
 		root.setAttribute('data-zro-init', '1');
-		if (!kit()) {
+		if (!kit() || !V) {
 			root.innerHTML = '<p class="zro-err">Team Roles needs a newer Zorderz theme. Reload the app.</p>';
 			return;
 		}
 		frame();
-		load();
+		(window.zdzWhenShown || function (el, fn) { fn(); })(root, load);
 		document.addEventListener('zdz_app_focus', function (ev) {
-			if (ev && ev.detail && ev.detail.appId === 'roles' && S.data) { load(); }
+			if (ev && ev.detail && ev.detail.appId === C.appId && S.data) { load(); }
 		});
 	}
 

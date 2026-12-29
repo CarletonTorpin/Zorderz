@@ -1,18 +1,20 @@
 <?php
 /**
- * ZDP_Ai — the dictation adapter. Turns an utterance into a PROPOSED plot spec by asking the
- * shared AI gateway, constrained to the sources the viewer may actually plot.
+ * ZDP_Ai: a sentence in, a proposed plot out.
  *
- * DISCIPLINE (one credential, owned by the theme):
- *   - Binds the shared gateway BY NAME via ZDZ_Model_Registry::gateway(); the app NEVER passes an
- *     API key (the theme owns credentials). No key list, no per-app key, no rotation on 402, no
- *     remembered-winning-option, no upgrade-clear. Single-credential is the platform invariant.
- *   - Treats a WP_Error or an "Error:"-prefixed string from the gateway as a FAILURE, never an
- *     answer.
- *   - Honest diagnostics only: reports option NAMES, lengths and 8-char digests — NEVER a value.
+ * The site's Ai does one thing: it fills in the form. It counts nothing and draws nothing, and what it answers is not
+ * trusted: ZDP_Spec holds every field against what is registered here, and what does not fit is a sentence, not a guess.
+ * What it is told of is read from the register each time, and only what THIS person may put on a plot: a mark they may not
+ * see is never named to it.
  *
- * The returned spec is NOT trusted. The caller submits it to ZDZ_Report_Sources::validate()/read()
- * (via the /plot route), which is the security boundary. This class only proposes.
+ * It asks on the platform's one road for an app's question (ZDZ_LLM_Road): the site's Ai router once it is set up, else the
+ * model gateway with the model of its own slot. A customer named in the words is coded on both, and the call counts in the
+ * budget. The keys are the platform's.
+ *
+ * WHEN IT FAILS. Three failures in a row pause it for a quarter of an hour (Zdz_Service_Breaker), so nobody waits for the
+ * same trouble a fourth time; an administrator can try again before that. A pause is not the same as "not set up", and the
+ * screen says which it is. What only an administrator can put right (a key, the budget) never pauses it. One person asks
+ * at most HOURLY times an hour. The form needs no Ai and works all the while.
  *
  * @package Zorderz\DotPlot
  */
@@ -25,135 +27,166 @@ if ( ! class_exists( 'ZDP_Ai' ) ) {
 
 	class ZDP_Ai {
 
-		/** Preferred model slot; falls back to the shared chat gateway. */
-		const SLOT = 'report';
+		/** The gateway's model slot; falls back to the platform's base model. */
+		const SLOT    = 'report';
+		const SERVICE = 'dotplot_ai';
+		const HOURLY  = 20;
+		const LONGEST = 600;
 
-		/** True when a shared gateway is available to bind. */
-		public static function available(): bool {
-			return class_exists( 'ZDZ_Model_Registry' ) && null !== self::gateway();
+		/** The kinds of failure that are about the Ai itself, not about how this site is set up. */
+		const SICK = array( 'slow', 'net', 'busy', 'http', 'other' );
+
+		/** What the road is told about who asks. */
+		private static function context( int $viewer ): array {
+			return array(
+				'caller'  => 'dotplot',
+				'user_id' => $viewer,
+				'model'   => class_exists( 'ZDZ_Model_Registry' ) ? (string) ZDZ_Model_Registry::model_for( self::SLOT ) : '',
+				'seconds' => 45,
+			);
 		}
 
-		/** The shared gateway bound by name to our slot. Null when the registry/gateway is absent. */
-		private static function gateway() {
-			if ( ! class_exists( 'ZDZ_Model_Registry' ) || ! method_exists( 'ZDZ_Model_Registry', 'gateway' ) ) {
-				return null;
+		/** Can a plot be asked for in words now? { state: ready | paused | off, why, minutes } */
+		public static function availability( int $viewer ): array {
+			if ( ! class_exists( 'ZDZ_LLM_Road' ) || ! ZDZ_LLM_Road::ready( 'extract', self::context( 0 ) ) ) {
+				$why = class_exists( 'ZDZ_LLM_Road' ) && ZDP_Access::is_admin( $viewer ) ? __( 'To say in words what you want to see, set up the site\'s Ai first (Zorderz → Ai usage). The form works without it.', 'zorderz' ) : __( 'The Ai is not set up on this site, so use the form.', 'zorderz' );
+				return array( 'state' => 'off', 'why' => $why, 'minutes' => 0 );
 			}
-			$gw = ZDZ_Model_Registry::gateway( self::SLOT );
-			return ( $gw && is_object( $gw ) ) ? $gw : null;
+			if ( class_exists( 'Zdz_Service_Breaker' ) && Zdz_Service_Breaker::is_open( self::SERVICE ) ) {
+				return array( 'state' => 'paused', 'why' => __( 'The Ai did not answer three times in a row, so it is left alone for a while. The form works.', 'zorderz' ), 'minutes' => max( 1, (int) ceil( Zdz_Service_Breaker::retry_after( self::SERVICE ) / 60 ) ) );
+			}
+			return array( 'state' => 'ready', 'why' => '', 'minutes' => 0 );
+		}
+
+		/** Try again before the pause is over (an administrator). */
+		public static function retry(): void {
+			if ( class_exists( 'Zdz_Service_Breaker' ) ) {
+				Zdz_Service_Breaker::record_success( self::SERVICE );
+			}
 		}
 
 		/**
-		 * Propose a spec from an utterance, constrained to the entitlement-filtered source list.
+		 * The plot a sentence asks for, or why there is none.
 		 *
-		 * @return array{ok:bool, spec?:array, error?:string, note?:string}
+		 * @return array|WP_Error a checked spec
 		 */
-		public static function plan_spec( string $utterance, int $viewer ): array {
-			$sources = self::allowed_sources( $viewer );
-			if ( empty( $sources ) ) {
-				return array( 'ok' => false, 'error' => 'no_sources', 'note' => 'No report sources are registered for you yet.' );
+		public static function plan( string $said, int $viewer ) {
+			$said = trim( $said );
+			if ( '' === $said ) {
+				return new WP_Error( 'zdp_say', __( 'Say what you want to see.', 'zorderz' ) );
+			}
+			if ( mb_strlen( $said ) > self::LONGEST ) {
+				return new WP_Error( 'zdp_say', __( 'That is longer than it has to be. One or two sentences are enough.', 'zorderz' ) );
+			}
+			$menu = self::menu( $viewer );
+			if ( ! $menu ) {
+				return new WP_Error( 'zdp_nothing', __( 'There is nothing you can plot on this site yet.', 'zorderz' ) );
+			}
+			$can = self::availability( $viewer );
+			if ( 'ready' !== $can['state'] ) {
+				return new WP_Error( 'zdp_ai_' . $can['state'], $can['why'] );
+			}
+			if ( ! self::take_turn( $viewer ) ) {
+				/* translators: %s: how often one may ask in an hour */
+				return new WP_Error( 'zdp_often', sprintf( __( 'You have asked %s times this hour. Use the form for the next one: it draws the same plot.', 'zorderz' ), number_format_i18n( self::hourly() ) ) );
 			}
 
-			$gw = self::gateway();
-			if ( null === $gw || ! method_exists( $gw, 'query' ) ) {
-				return array( 'ok' => false, 'error' => 'ai_unavailable' );
+			$answer = ZDZ_LLM_Road::ask( 'extract', array( 'system' => self::instructions( $menu ), 'content' => $said, 'json' => true ), self::context( $viewer ) );
+			if ( is_wp_error( $answer ) ) {
+				$kind = (string) ( ( (array) $answer->get_error_data() )['kind'] ?? '' );
+				if ( in_array( $kind, self::SICK, true ) && class_exists( 'Zdz_Service_Breaker' ) ) {
+					Zdz_Service_Breaker::record_failure( self::SERVICE );
+				}
+				return new WP_Error( 'zdp_ai', $answer->get_error_message() );
+			}
+			if ( class_exists( 'Zdz_Service_Breaker' ) ) {
+				Zdz_Service_Breaker::record_success( self::SERVICE );
 			}
 
-			$messages = self::build_messages( $utterance, $sources );
-
-			$raw = $gw->query( $messages, 0.0, array(), '' );
-
-			// A WP_Error or an "Error:" string is a failure, not an answer.
-			if ( ( function_exists( 'is_wp_error' ) && is_wp_error( $raw ) ) || ! is_string( $raw ) || 0 === stripos( ltrim( (string) $raw ), 'Error:' ) ) {
-				return array( 'ok' => false, 'error' => 'ai_error' );
+			$got = ZDZ_Core_LLM::parse_json( (string) $answer['text'] );
+			if ( ! is_array( $got ) ) {
+				return new WP_Error( 'zdp_say', __( 'That could not be turned into a plot. Say what a row is, and what a dot means.', 'zorderz' ) );
 			}
-
-			$parsed = method_exists( $gw, 'parse_llm_json' ) ? $gw->parse_llm_json( $raw ) : json_decode( $raw, true );
-			if ( ! is_array( $parsed ) ) {
-				return array( 'ok' => false, 'error' => 'unparseable' );
+			if ( isset( $got['miss'] ) ) {
+				return new WP_Error( 'zdp_miss', self::miss( is_scalar( $got['miss'] ) ? (string) $got['miss'] : '', $menu ) );
 			}
-
-			// Shape a candidate spec. Still untrusted — /plot validates it. We only pass through
-			// fields the validator understands; the model cannot smuggle extra keys into a query.
-			$spec = array(
-				'source' => isset( $parsed['source'] ) ? (string) $parsed['source'] : '',
-				'entity' => isset( $parsed['entity'] ) ? (string) $parsed['entity'] : '',
-				'axis'   => in_array( ( $parsed['axis'] ?? 'count' ), array( 'count', 'amount' ), true ) ? (string) $parsed['axis'] : 'count',
-				'window' => array(
-					'from' => isset( $parsed['window']['from'] ) ? (string) $parsed['window']['from'] : '',
-					'to'   => isset( $parsed['window']['to'] ) ? (string) $parsed['window']['to'] : '',
-				),
-			);
-			if ( isset( $parsed['filters'] ) && is_array( $parsed['filters'] ) ) {
-				$spec['filters'] = $parsed['filters'];
-			}
-
-			return array( 'ok' => true, 'spec' => $spec );
+			return ZDP_Spec::check( array_intersect_key( $got, array_flip( ZDP_Spec::FIELDS ) ) );
 		}
 
-		/** The sources this viewer may plot (money sources dropped when revenue is denied). */
-		private static function allowed_sources( int $viewer ): array {
-			if ( ! class_exists( 'ZDZ_Report_Sources' ) ) {
-				return array();
-			}
-			$can_revenue = class_exists( 'ZDZ_Data_Permissions' )
-				? (bool) ZDZ_Data_Permissions::can( $viewer, 'view_company_revenue' )
-				: false;
+		private static function hourly(): int {
+			return max( 1, (int) apply_filters( 'zdz_dotplot_hourly', self::HOURLY ) );
+		}
 
+		/** One more question in this hour, or false when there were enough. */
+		private static function take_turn( int $viewer ): bool {
+			$key = 'zdp_said_' . $viewer . '_' . gmdate( 'YmdH' );
+			$n   = (int) get_transient( $key );
+			if ( $n >= self::hourly() ) {
+				return false;
+			}
+			set_transient( $key, $n + 1, HOUR_IN_SECONDS );
+			return true;
+		}
+
+		/** Everything this person may put on a plot: kind of row => what there is for it. */
+		public static function menu( int $viewer ): array {
 			$out = array();
-			foreach ( ZDZ_Report_Sources::sources() as $key => $s ) {
-				if ( ! empty( $s['money_class'] ) && ! $can_revenue ) {
-					continue;
+			foreach ( ZDP_Rows::all() as $key => $kind ) {
+				$marks = ZDP_Marks::for_rows( $key, ZDP_Access::of( $viewer, $key ) );
+				if ( $marks ) {
+					$out[ $key ] = array( 'kind' => $kind, 'marks' => $marks );
 				}
-				$out[ $key ] = array( 'label' => (string) $s['label'], 'entities' => array_values( $s['entities'] ) );
 			}
 			return $out;
 		}
 
-		/**
-		 * The prompt is assembled at runtime by ONE author from the live source registry — no
-		 * company data, no baked vocabulary. It instructs the model to choose only from the listed
-		 * sources/entities and to answer with strict JSON.
-		 */
-		private static function build_messages( string $utterance, array $sources ): array {
-			$catalog = array();
-			foreach ( $sources as $key => $s ) {
-				$catalog[] = '- ' . $key . ' ("' . $s['label'] . '") entities: ' . implode( ', ', $s['entities'] );
-			}
-			$today = gmdate( 'Y-m-d' );
-
-			$system = "You translate a request into a dot-plot specification.\n"
-				. "Choose exactly one source KEY and one ENTITY from this list (do not invent any):\n"
-				. implode( "\n", $catalog ) . "\n"
-				. "axis is \"count\" (number of events) or \"amount\" (money, only if you were shown a money source).\n"
-				. "window is an inclusive date range {from,to} as YYYY-MM-DD; today is {$today}; never choose a future-only range.\n"
-				. "Answer with STRICT JSON only: {\"source\":\"..\",\"entity\":\"..\",\"axis\":\"count\",\"window\":{\"from\":\"YYYY-MM-DD\",\"to\":\"YYYY-MM-DD\"}}.";
-
-			return array(
-				array( 'role' => 'system', 'content' => $system ),
-				array( 'role' => 'user', 'content' => $utterance ),
+		private static function instructions( array $menu ): string {
+			$l = array(
+				'You turn one sentence into the description of a dot plot. Answer with JSON and nothing else.',
+				'A dot plot: every row is one thing, every column is one day, and a dot says that something happened to that thing on that day.',
+				'',
 			);
+			foreach ( $menu as $key => $m ) {
+				$l[]   = 'ROWS "' . $key . '": ' . $m['kind']['label'];
+				$steps = array();
+				foreach ( $m['marks'] as $mk => $mark ) {
+					$l[] = '  mark ' . $mk . ': ' . $mark['label'];
+					if ( '' !== $mark['family'] ) {
+						$steps[ $mark['family'] ][] = $mk;
+					}
+				}
+				foreach ( $steps as $name => $of ) {
+					if ( count( $of ) > 1 ) {
+						$l[] = '  steps of one thing ("' . $name . '"), in order: ' . implode( ', ', $of );
+					}
+				}
+				if ( $m['kind']['groups'] ) {
+					$l[] = '  group by: ' . implode( ', ', array_keys( $m['kind']['groups'] ) );
+				}
+				$l[] = '  sort by: ' . implode( ', ', array_keys( $m['kind']['sorts'] + ZDP_Rows::dot_sorts() ) );
+				$l[] = '';
+			}
+			$l[] = 'draw: "dots" (a dot a day), "spans" (the wait between steps; only when every mark is a step of the same thing), or "density" (darker for more; only with one mark).';
+			$l[] = 'marks: at most ' . ZDP_Spec::MARKS . ', or ' . ZDP_Spec::STEPS . ' when all are steps of one thing. Fewer read better.';
+			$l[] = 'window: {"last": days}, today included, ' . ZDP_Spec::DAYS_LEAST . ' to ' . ZDP_Spec::DAYS_MOST . ', ' . ZDP_Spec::DAYS_USUAL . ' unless a time is named; or {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} for two dates. Today is ' . current_time( 'Y-m-d' ) . '.';
+			$l[] = '';
+			$l[] = 'The shape: {"rows":"<rows>","marks":["<mark>"],"window":{"last":84},"draw":"dots","group":[],"sort":{"by":"first","dir":"asc"},"title":"<a short name>"}';
+			$l[] = '';
+			$l[] = '1. Use only the names listed above. They are all there is.';
+			$l[] = '2. Never count, add up, or guess a figure: you choose fields, you answer no question.';
+			$l[] = '3. When the sentence asks for something that is not listed, answer exactly {"miss":"<one sentence that says what is missing>"}.';
+			return implode( "\n", $l );
 		}
 
-		/**
-		 * Honest diagnostics for the credential surface: option NAME, presence, length and an
-		 * 8-char digest — NEVER a value. This is the ONLY thing kept from the deleted five-key
-		 * rotation apparatus. There is no rotation and no per-app key; the single credential is
-		 * owned by Core settings and read only by the gateway.
-		 */
-		public static function diagnostics(): array {
-			$names = array();
-			if ( class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'secret_fields' ) ) {
-				$names = (array) ZDZ_Core_Settings::secret_fields();
+		/** What it could not find, and what there is instead. */
+		private static function miss( string $said, array $menu ): string {
+			$have = array();
+			foreach ( $menu as $m ) {
+				$have = array_merge( $have, array_column( $m['marks'], 'label' ) );
 			}
-			$out = array();
-			foreach ( $names as $name ) {
-				$name  = (string) $name;
-				$out[] = array(
-					'option' => $name,
-					'digest' => substr( hash( 'sha256', $name ), 0, 8 ), // digest of the NAME, not any value.
-				);
-			}
-			return array( 'single_credential' => true, 'rotation' => false, 'fields' => $out );
+			$said = mb_substr( sanitize_text_field( $said ), 0, 300 );
+			/* translators: %s: a list of marks, for example "Estimate written, Photo taken" */
+			return trim( $said . ' ' . sprintf( __( 'You can plot: %s.', 'zorderz' ), implode( ', ', array_slice( array_unique( $have ), 0, 12 ) ) ) );
 		}
 	}
 }

@@ -12,7 +12,7 @@
  *   - the answer: text/html or text/plain, 2xx, cut at the size cap;
  *   - the budget: no run named means nothing is fetched; a run's requests and bytes are counted before each request;
  *     a caller or a filter can lower a limit, never raise it;
- *   - the business's lists ship empty, only ever narrow, and never lift an address rule;
+ *   - the business's lists start empty, only ever narrow, and never lift an address rule;
  *   - a staging copy, a proxy, or a server that cannot tie a request to an address: nothing is fetched.
  *
  * Reserved example names only; the public addresses are the ones the example domains use.
@@ -658,12 +658,13 @@ final class PageFetchTest extends TestCase {
 	}
 
 	public function test_a_denied_host_and_everything_under_it_is_refused_but_not_a_look_alike(): void {
-		$GLOBALS['zdz_test_options'][ ZDZ_Page_Fetch::HOSTS_OPTION ] = array( 'deny' => array( 'example.org' ) );
-		$this->dns['notexample.org'] = array( self::PUBLIC_V4 );
+		$GLOBALS['zdz_test_options'][ ZDZ_Page_Fetch::HOSTS_OPTION ] = array( 'deny' => array( 'example.org', 'news.example.com' ) );
+		$this->dns['notnews.example.com'] = array( self::PUBLIC_V4 );
 		$this->assertSame( 'denied', $this->get( 'https://example.org/' )['reason'] );
 		$this->assertSame( 'denied', $this->get( 'https://www.example.org/' )['reason'] );
+		$this->assertSame( 'denied', $this->get( 'https://news.example.com/' )['reason'] );
 		$this->assertSame( array(), $this->sent );
-		$this->assertTrue( $this->get( 'https://notexample.org/' )['ok'] );
+		$this->assertTrue( $this->get( 'https://notnews.example.com/' )['ok'] );
 		$this->assertTrue( $this->get( 'https://news.example.net/' )['ok'] );
 	}
 

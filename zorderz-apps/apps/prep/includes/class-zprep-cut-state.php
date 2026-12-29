@@ -17,7 +17,7 @@
  *     partial   some cut, some remain — not an error
  *     complete  every piece of every class is cut
  * A class adds two states only the field can hold: unmeasured (field work exists, no panels
- * counted yet) and stock_pulled (stock pulled and ripped, not yet cross-cut).
+ * counted yet) and stock_pulled (stock pulled and cut to width, not yet cut across).
  *
  * Who cut what, and where (shop or site), is recorded and never gated on. Reading and
  * writing share one gate: may this person open this job in Prep (an assignee only their own
@@ -67,21 +67,21 @@ class ZPREP_Cut_State {
 		$table   = self::table_name();
 		$charset = $wpdb->get_charset_collate();
 		return "CREATE TABLE {$table} (
-			id             BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-			created_at     DATETIME        NOT NULL DEFAULT '0000-00-00 00:00:00',
-			updated_at     DATETIME        NOT NULL DEFAULT '0000-00-00 00:00:00',
-			job_key        VARCHAR(80)     NOT NULL DEFAULT '',
-			lead_id        BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
-			source_job     VARCHAR(64)     NOT NULL DEFAULT '',
-			work_class     VARCHAR(16)     NOT NULL DEFAULT 'bench',
-			item_key       VARCHAR(191)    NOT NULL DEFAULT '',
-			item_label     VARCHAR(191)    NOT NULL DEFAULT '',
-			qty_total      SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-			qty_cut        SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-			stock_pulled   TINYINT(1)      NOT NULL DEFAULT 0,
-			cut_by         BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
-			cut_at         DATETIME        NULL DEFAULT NULL,
-			cut_where      VARCHAR(16)     NOT NULL DEFAULT '',
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			created_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			updated_at DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+			job_key VARCHAR(80) NOT NULL DEFAULT '',
+			lead_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			source_job VARCHAR(64) NOT NULL DEFAULT '',
+			work_class VARCHAR(16) NOT NULL DEFAULT 'bench',
+			item_key VARCHAR(191) NOT NULL DEFAULT '',
+			item_label VARCHAR(191) NOT NULL DEFAULT '',
+			qty_total SMALLINT(5) UNSIGNED NOT NULL DEFAULT 0,
+			qty_cut SMALLINT(5) UNSIGNED NOT NULL DEFAULT 0,
+			stock_pulled TINYINT(1) NOT NULL DEFAULT 0,
+			cut_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			cut_at DATETIME NULL DEFAULT NULL,
+			cut_where VARCHAR(16) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
 			UNIQUE KEY job_item (job_key, work_class, item_key),
 			KEY idx_lead (lead_id),
@@ -97,7 +97,8 @@ class ZPREP_Cut_State {
 	/**
 	 * The one place a job key is produced. A job reached first by its CRM lead and later by
 	 * its estimate number (or the other way round) keeps the key it was first given, so its
-	 * rows are never split across two keys.
+	 * rows are never split across two keys. The same holds for one that goes by an invoice or a
+	 * Project until its lead is known.
 	 */
 	public static function resolve_job_key( int $lead_id, string $source_job ): string {
 		$source_job = trim( $source_job );
@@ -128,7 +129,7 @@ class ZPREP_Cut_State {
 	public static function default_job_key( int $lead_id, string $source_job ): string {
 		$source_job = trim( $source_job );
 		if ( '' !== $source_job ) {
-			return preg_match( '/^(remake|est|lead):/', $source_job ) ? $source_job : 'est:' . $source_job;
+			return preg_match( '/^(remake|est|lead|inv|project):/', $source_job ) ? $source_job : 'est:' . $source_job;
 		}
 		return $lead_id > 0 ? 'lead:' . $lead_id : '';
 	}
@@ -568,7 +569,9 @@ class ZPREP_Cut_State {
 		$f = static function ( $v ) {
 			return ( abs( $v - round( $v ) ) < 0.001 ) ? (string) (int) round( $v ) : rtrim( rtrim( number_format( $v, 2, '.', '' ), '0' ), '.' );
 		};
-		return $f( (float) $b['width_in'] ) . '×' . $f( (float) $b['height_in'] );
+		$size = $f( (float) $b['width_in'] ) . '×' . $f( (float) $b['height_in'] );
+		/* translators: %s: a size, such as 12×24. The piece is cut larger than it was measured, and trimmed afterwards. */
+		return empty( $b['as_cut'] ) ? $size : sprintf( __( '%s (as cut)', 'zorderz' ), $size );
 	}
 
 	/* ================================================================

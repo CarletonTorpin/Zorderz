@@ -1,37 +1,35 @@
 <?php
 /**
- * ZRO_Migrate — the one-time move of older kind-of-work marks into items (Sell, Install, Repair).
+ * ZRO_Migrate: marks for kinds of work, moved once onto the catalog's items (Sell, Install, Repair).
  *
- * A kind-of-work mark says "this person works with X" without saying whether they sell it or
- * install it. The move reads that from each person's own TASK marks — the task that stands for the
- * Jobs step `seller`, and the one for `installer` — and, where a task is not marked, from the
- * person's role (zro_move_role_defaults: by default the owner, admin and sales roles sell; the tech
- * and shop roles install; anyone else does neither). The admin sees and can change both, per
- * person, BEFORE anything is written:
+ * A business may mark its people for kinds of work before its catalog has items. Such a mark says "this person works
+ * with X", not whether they sell it or install it. When the catalog has its items, the move writes the marks there. What
+ * someone does it reads from their own TASK marks (the task that stands for the Jobs step `seller`, and the one for
+ * `installer`), and where a task is not marked, from their role (role_defaults(), the `zro_move_role_defaults` filter).
+ * The administrator sees and can change both, per person, BEFORE anything is written:
  *
  *   preview( people, map )  what would be written, nothing stored
  *   apply( people, map )    writes it, once
  *
- * For each person and each older mark (Can, Learning, or Can't with a note), onto each item the
- * kind of work covered:
+ * For each person and each mark on a kind of work (Can, Learning, or Can't with a note), onto each item it covers:
  *   Sell     when the person sells                                    (every item has Sell)
- *   Install  when the person installs and the kind covered new work
- *   Repair   when the person installs and the kind covered repairs
- * The level written is the lower of the mark and the person's Sell / Install answer (Learning to
- * install + Can for X = Learning to install X). Two older marks on one cell: the higher wins. A
- * cell already marked on the new grid is never overwritten. Every write is a history row.
+ *   Install  when the person installs and the kind covers new work
+ *   Repair   when the person installs and the kind covers repairs
+ * The level written is the lower of the mark and the person's Sell / Install answer (Learning to install + Can for X =
+ * Learning to install X). Two marks for one cell: the higher wins. A cell already marked is never overwritten. Every
+ * write is a history row.
  *
- * Where each kind of work goes starts from the business's own map (the `zro_move_defaults`
- * option, kind key => [ [item id, new|repair|any], … ]), else from the catalog: the item whose
- * name or aliases the kind's label names (ZDZ_Item_Engine::match), with "repair" / "install" in
- * the label deciding the work. The admin can change any of it in the preview.
+ * Where each kind of work goes starts from the business's own map (the `zro_move_defaults` option or filter, kind key =>
+ * [ [item id, new|repair|any], … ]), else from the catalog: the item whose name or aliases the kind's label names
+ * (ZDZ_Item_Engine::match), with "repair" / "install" in the label deciding the work. The administrator can change any
+ * of it in the preview.
  *
- * Then each moved kind of work is MERGED (ZRO_Abilities::set_merged): it leaves the grid, keeps its
- * key, its answers and its history, and answers from the items (ZRO_Roles::derived). A kind the
- * admin maps nowhere stays exactly as it is. Nothing is deleted.
+ * Then each moved kind of work is MERGED (ZRO_Abilities::set_merged): it leaves the grid, keeps its key, its answers and
+ * its history, and answers from the items (ZRO_Roles::derived). A kind that is mapped nowhere stays exactly as it is.
+ * Nothing is deleted.
  *
- * A kind of work no one has marked is merged at once by merge_unmarked(): there is nothing to move,
- * and an empty column beside the item it duplicates only confuses.
+ * A kind of work no one has marked is merged at once by merge_unmarked(): there is nothing to move, and an empty column
+ * beside the item it duplicates only confuses.
  *
  * @package Zorderz\TeamRoles
  */

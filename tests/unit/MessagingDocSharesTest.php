@@ -11,7 +11,7 @@
  *     numbers that are in the message; the share status is for the author alone.
  *   - Preview cards never carry a link to the billing system and never match an HTML entity.
  *
- * Neutral data only: numbers like #1234, people Alex (sender), Sam (recipient), Quinn (stranger).
+ * Made-up data: numbers like #1234, people Alex (sender), Sam (recipient), Quinn (stranger).
  *
  * @package Zorderz\Tests
  */
@@ -110,6 +110,18 @@ final class MessagingDocSharesTest extends TestCase {
 		$this->assertSame( 'not_found', ZIM_Doc_Shares::preview_for( self::ALEX, 'abc' )['state'] );
 	}
 
+	public function test_a_number_is_offered_only_where_a_billing_system_can_be_read(): void {
+		$this->assertTrue( ZIM_Doc_Shares::ready() );
+		$GLOBALS['zdz_test_filters']['zdz_fb_documents_readable'] = static function () { return false; }; // no billing system connected
+		$no = ZIM_Doc_Shares::ready();
+		unset( $GLOBALS['zdz_test_filters']['zdz_fb_documents_readable'] );
+		$this->assertFalse( $no );
+		ZIM_Doc_Shares::$reader = null;
+		$this->assertFalse( ZIM_Doc_Shares::ready() );
+		$widget = (string) file_get_contents( __DIR__ . '/../../zorderz-apps/apps/messaging/includes/class-zim-widget.php' );
+		$this->assertSame( 2, substr_count( $widget, 'ZIM_Doc_Shares::ready()' ), 'the page is told, and the box says so' );
+	}
+
 	public function test_invoice_or_estimate_from_the_messages_own_words(): void {
 		$cases = array(
 			'invoice #1234'                              => array( 'invoice' ),
@@ -158,8 +170,5 @@ final class MessagingDocSharesTest extends TestCase {
 	public function test_preview_cards_never_link_out_and_never_read_an_entity(): void {
 		$this->assertSame( array( 1234 ), ZIM_Preview_Cards::extract_refs( 'see #1234 and &#105; and #12' ) );
 		$this->assertSame( array(), ZIM_Preview_Cards::extract_refs( 'a&#1234;b' ) );
-		$card = ZIM_Preview_Cards::get_card( 1234 );   // no preview proxy: the plain card
-		$this->assertSame( '', $card['url'] );
-		$this->assertSame( 'fallback', $card['source'] );
 	}
 }

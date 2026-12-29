@@ -74,8 +74,7 @@ class ZDZ_Tour {
 	/* ------------------------------------------------------------------ the sample company */
 
 	/**
-	 * Whether the sample company is on this site: the loader's marker, or (a sample loaded before the marker existed)
-	 * one of the demo accounts the loader made. Checked once per request.
+	 * Whether the sample company is on this site: the loader's marker, or (loaded on a site that had 1.x) one of the demo accounts the loader made. Checked once per request.
 	 */
 	public static function sample_loaded(): bool {
 		if ( null !== self::$sample ) {
@@ -126,7 +125,7 @@ class ZDZ_Tour {
 	 *
 	 * @return array{uid:int,preview:string,role:string,role_label:string,first_name:string,admin:bool,office:bool,
 	 *               kiosk:bool,apps:string[],names:array<string,string>,descs:array<string,string>,tiles:string,
-	 *               jobs:string,crew:int,stub:bool,self_schedule:bool,can:array<string,bool>}
+	 *               jobs:string,crew:int,stub:bool,time_rule:string,can:array<string,bool>}
 	 */
 	public static function profile( int $uid ): array {
 		if ( isset( self::$profiles[ $uid ] ) ) {
@@ -168,8 +167,8 @@ class ZDZ_Tour {
 					}
 				}
 			}
-			if ( class_exists( 'ZJOB_Jobs' ) && method_exists( 'ZJOB_Jobs', 'workers_may_self_schedule' ) ) {
-				$p['self_schedule'] = ZJOB_Jobs::workers_may_self_schedule();
+			if ( class_exists( 'ZJOB_Set_Time' ) ) {
+				$p['time_rule'] = ZJOB_Set_Time::rule();
 			}
 		}
 		$p = self::normalize_profile( (array) apply_filters( 'zdz_tour_profile', $p, $uid ) );
@@ -220,8 +219,7 @@ class ZDZ_Tour {
 		$kiosk = class_exists( 'ZDZ_User_Roles' ) && ZDZ_User_Roles::SHARED_DEVICE_ROLE === $role;
 		$can   = array();
 		if ( class_exists( 'ZDZ_Data_Permissions' ) ) {
-			$all = ZDZ_Data_Permissions::ROLE_DEFAULTS;
-			$row = (array) ( 'administrator' === $role ? ( $all['zdz_admin'] ?? array() ) : ( $all[ $role ] ?? array() ) );
+			$row = ZDZ_Data_Permissions::role_defaults( $role );
 			foreach ( ZDZ_Data_Permissions::ALL_KEYS as $k ) {
 				$can[ $k ] = 'allow' === ( $row[ $k ] ?? 'deny' );
 			}
@@ -286,7 +284,7 @@ class ZDZ_Tour {
 			'jobs'          => in_array( $jobs, array( 'all', 'shop', 'crew', 'own' ), true ) ? $jobs : '',
 			'crew'          => max( 0, (int) ( $p['crew'] ?? 0 ) ),
 			'stub'          => ! $admin && ! empty( $p['stub'] ), // the administrator's tier always prices
-			'self_schedule' => ! empty( $p['self_schedule'] ),
+			'time_rule'     => in_array( $p['time_rule'] ?? '', array( 'own', 'office' ), true ) ? $p['time_rule'] : 'ask',
 			'can'           => $can,
 		);
 	}
@@ -320,7 +318,8 @@ class ZDZ_Tour {
 			'lead'          => $lead,
 			'may_lead'      => 'crew' === $jobs && ! $lead && ! $p['admin'],
 			'sends_jobs'    => '' !== $jobs && $can( 'handoff_jobs' ),
-			'self_schedule' => '' !== $jobs && $p['self_schedule'],
+			'time_own'      => '' !== $jobs && 'own' === $p['time_rule'],
+			'time_first'    => '' !== $jobs && 'ask' === $p['time_rule'],
 			'seller'        => $has( 'estimate-creator' ) && ! $p['stub'],
 			'stub'          => $has( 'estimate-creator' ) && $p['stub'],
 			'revenue'       => $can( 'view_company_revenue' ),
@@ -498,6 +497,7 @@ class ZDZ_Tour {
 			'list'    => self::clean_list( $s['list'] ?? array() ),
 			'target'  => self::selector( $s['target'] ?? '' ),
 			'reach'   => self::selector( $s['reach'] ?? '' ),
+			'clear'   => self::selector( $s['clear'] ?? '' ),
 			'apps'    => $apps,
 			'needs'   => self::keys( $s['needs'] ?? array() ),
 			'unless'  => self::keys( $s['unless'] ?? array() ),
@@ -896,7 +896,7 @@ class ZDZ_Tour {
 				'screen'  => 'home',
 				'target'  => '#app-grid-container',
 				'title'   => __( 'Your apps', 'zorderz' ),
-				'body'    => __( 'Each tile opens one app. Its colour shows the kind of work: orange for sales, green for field work, light blue for the team, dark blue for the office, and pink for tools.', 'zorderz' ),
+				'body'    => __( 'Each tile opens one app. Its color shows the kind of work: orange for sales, green for field work, light blue for the team, dark blue for the office, and pink for tools.', 'zorderz' ),
 				'note'    => __( 'The top row changes with the time of day: work apps in working hours, the rest after hours.', 'zorderz' ),
 			),
 			array(
@@ -960,7 +960,7 @@ class ZDZ_Tour {
 				'reach'   => '#zest-widget .zest-w-tab[data-tab="new"]',
 				'title'   => __( 'Describe the work', 'zorderz' ),
 				'body'    => __( 'Write one item per line, the quantity first, and each line is priced from your catalog. TestCo sells school testing supplies. With the Ai assistant set up, this box also reads whole sentences and photos of handwritten notes.', 'zorderz' ),
-				'do'      => __( 'Type 10 pencil, then 2 calculator on the next line, and click Parse estimate.', 'zorderz' ),
+				'do'      => __( 'Type 10 pencil, then 2 calculator on the next line, and click Read it.', 'zorderz' ),
 			),
 			array(
 				'id'      => 'estimate_save',
@@ -969,8 +969,8 @@ class ZDZ_Tour {
 				'target'  => '#zest-create',
 				'title'   => __( 'Save the estimate', 'zorderz' ),
 				'body'    => __( 'Check the lines and the total. Once an invoicing service is connected, this button sends the estimate there. Until then the estimate is kept here, in Zorderz.', 'zorderz' ),
-				'do'      => __( 'Click Send to billing.', 'zorderz' ),
-				'note'    => __( 'Choosing a customer needs the invoicing service too, so this practice estimate has none.', 'zorderz' ),
+				'do'      => __( 'Click the button under the total.', 'zorderz' ),
+				'note'    => __( 'A customer can stay empty here. If you type one, make the name up.', 'zorderz' ),
 			),
 			array(
 				'id'      => 'estimate_to_job',
@@ -979,6 +979,7 @@ class ZDZ_Tour {
 				'app'     => 'jobs',
 				'target'  => '#zest-widget .zjobx-send',
 				'reach'   => '#zest-widget .zest-w-tab[data-tab="open"]',
+				'clear'   => '.zest-sheet-close',
 				'title'   => __( 'Turn it into a job', 'zorderz' ),
 				'body'    => __( 'Send as job turns estimate lines into work for your team. You choose the lines, who does them and what kind of work each one is.', 'zorderz' ),
 				'do'      => __( 'On your new estimate, at the top of Open, click Send as job.', 'zorderz' ),
@@ -1048,7 +1049,7 @@ class ZDZ_Tour {
 				'screen'  => 'receipts',
 				'target'  => '#zrcpt-widget',
 				'title'   => __( 'The customer\'s receipt', 'zorderz' ),
-				'body'    => __( 'When the work is done, Receipts writes up what was done for the customer to read and sign. It looks the job up in your invoicing service and writes with the Ai assistant, so it starts working once both are set up.', 'zorderz' ),
+				'body'    => __( 'When the work is done, Receipts writes up what was done, with your photos, for the customer to keep. It looks the job up in your invoicing service, so it starts working once that is set up.', 'zorderz' ),
 			),
 			array(
 				'id'      => 'invoice',
@@ -1072,7 +1073,7 @@ class ZDZ_Tour {
 				'screen'  => 'internal-messaging',
 				'target'  => '#zim-w-sidebar',
 				'title'   => __( 'Messages', 'zorderz' ),
-				'body'    => __( 'Talk with your team in channels, like #announcements, or one to one. People get new messages as a phone notification, or by e-mail.', 'zorderz' ),
+				'body'    => __( 'Talk with your team in channels, like #announcements, or one to one. People get new messages as a phone notification, or by email.', 'zorderz' ),
 			),
 			array(
 				'id'      => 'chat',
@@ -1102,7 +1103,7 @@ class ZDZ_Tour {
 					'label' => __( 'Open Business Profile', 'zorderz' ),
 				),
 				'title'   => __( 'Make it your business', 'zorderz' ),
-				'body'    => __( 'Your name, logo, colours, address and country live in the Business Profile. Set the country first: money, dates, the clock and measurements follow it. Your products and prices go in the catalog, under Zorderz → Item Engine.', 'zorderz' ),
+				'body'    => __( 'Your name, logo, colors, address and country live in the Business Profile. Set the country first: money, dates, the clock and measurements follow it. Your products and prices go in the catalog, under Zorderz → Item Engine.', 'zorderz' ),
 			),
 			array(
 				'id'      => 'credentials',
@@ -1198,7 +1199,7 @@ class ZDZ_Tour {
 			'screen'  => 'home',
 			'target'  => '#app-grid-container',
 			'title'   => __( 'Your apps', 'zorderz' ),
-			'body'    => __( 'Each tile opens one of your apps. Its colour shows the kind of work: orange for sales, green for field work, light blue for the team, dark blue for the office, and pink for tools.', 'zorderz' ),
+			'body'    => __( 'Each tile opens one of your apps. Its color shows the kind of work: orange for sales, green for field work, light blue for the team, dark blue for the office, and pink for tools.', 'zorderz' ),
 			'note'    => __( 'The top row changes with the time of day: work apps in working hours, the rest after hours.', 'zorderz' ),
 		);
 		$steps[] = array(
@@ -1315,9 +1316,11 @@ class ZDZ_Tour {
 			'target'  => '#zjob-list',
 			'title'   => __( 'Jobs given to you', 'zorderz' ),
 			'body'    => __( 'On a job of yours, On my way tells the team you are heading there, and Running late warns them. When your part is done, Mark my part complete asks for a photo, and the person who sent the job closes it out.', 'zorderz' ),
-			'note'    => $ab['self_schedule']
+			'note'    => $ab['time_own']
 				? __( 'You can set its time yourself with Set time.', 'zorderz' )
-				: __( 'Its time is set by whoever sent it. Once it has one, the job moves to Present.', 'zorderz' ),
+				: ( $ab['time_first']
+					? __( 'Has it no time yet? Set time gives it one. When somebody else set it, Ask for another time tells whoever is in charge what you would like.', 'zorderz' )
+					: __( 'Its time is set by whoever sent it. You can ask for another one. Once it has one, the job moves to Present.', 'zorderz' ) ),
 		);
 		$steps[] = array(
 			'id'      => 'team_jobs_sent',
@@ -1417,7 +1420,7 @@ class ZDZ_Tour {
 			'screen'  => 'internal-messaging',
 			'target'  => '#zim-w-sidebar',
 			'title'   => $named( 'internal-messaging', __( 'Messages', 'zorderz' ) ),
-			'body'    => __( 'Talk with your team in channels, or one to one. Administrators post news for everyone in #announcements. New messages reach you as a phone notification, or by e-mail.', 'zorderz' ),
+			'body'    => __( 'Talk with your team in channels, or one to one. Administrators post news for everyone in #announcements. New messages reach you as a phone notification, or by email.', 'zorderz' ),
 		);
 		$chat = __( 'Chat is the Ai assistant: ask about your work in plain words.', 'zorderz' ) . ' '
 			. ( $ab['others']

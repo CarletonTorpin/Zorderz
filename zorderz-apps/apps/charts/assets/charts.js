@@ -29,7 +29,7 @@
     ['products', 'Product'], ['work_types', 'Work type'], ['areas', 'Town'],
     ['salespeople', 'Salesperson'], ['tags', 'Detail'], ['accounts', 'Account']
   ];
-  /** The region's own place filters (a site, a council, a tax area, distance to the coast…), as the hub's vocab
+  /** The region's own place filters (a tax area, a school district, whatever its pack holds), as the hub's vocab
    *  lists them: [{key, label, values}]. Offered only when the hub lists values for them. */
   function placeFilters() {
     var v = S.vocab || {};
@@ -48,16 +48,31 @@
   // a job's size is its whole invoice. job_min counts from (inclusive), job_max up to (not
   // including); a max a cent above a round amount ("at most $500") reads "$500 or less", as the hub says it.
   // [ value, amount ]: "min:1000" reads "$1,000 or more" ("£1,000 or more"), "max:500" "Under $500"
-  var JOB_SIZES = [['min:1000', 1000], ['min:2500', 2500], ['min:5000', 5000], ['min:10000', 10000], ['max:500', 500], ['max:1000', 1000]];
+  // The amounts offered are the site's (filter `zch_job_sizes`).
+  var JOB_SIZES = (C.jobSizes && C.jobSizes.length ? C.jobSizes : ['min:1000', 'min:2500', 'min:5000', 'min:10000', 'max:500', 'max:1000'])
+    .map(function (s) { return [String(s), Number(String(s).slice(4))]; });
   function jobSizeText(o) { return o[0].indexOf('max:') === 0 ? 'Under ' + money0(o[1]) : money0(o[1]) + ' or more'; }
   // Sums, numbers and the word for a postal code follow the business's Locale (the kit's helpers; US when it is absent).
   function kitUi() { return (window.ZDZ && window.ZDZ.ui) || null; }
   function lang() { var k = kitUi(); return k && k.locale ? k.locale() : 'en-US'; }
   function postcodeWord() { var k = kitUi(); return k && k.postcodeLabel ? k.postcodeLabel() : 'ZIP'; }
+  // The sentences of this page are written with "ZIP". A business that calls a postal code something else reads its own word.
+  function zw(text) {
+    var k = kitUi(), w = k && k.postcodeWord ? k.postcodeWord() : 'ZIP';
+    if (w === 'ZIP') return text;
+    var many = /s$/.test(w) ? w : w + 's', an = /^[aeiou]/i.test(w);
+    return text.replace(/\b([Aa]) ZIP(?: code)?\b(?!s)/g, function (m, a) { return a + (an ? 'n ' : ' ') + w; })
+      .replace(/\bZIP codes\b|\bZIPs\b/g, many).replace(/\bZIP(?: code)?\b/g, w)
+      .replace(/^./, function (c) { return /^ZIP/.test(text) ? c.toUpperCase() : c; });
+  }
+  function moneySign() { var k = kitUi(); return k && k.sign ? k.sign() : '$'; }
+  // the business's currency by its code ("GBP"), as the Business Profile has it
+  function currencyCode() { return String(((window.zdzData || {}).l10n || {}).currency || 'USD'); }
+  // the decimals of an amount: two, or none in a currency without cents (yen, won)
+  function cents() { var k = kitUi(); return k && k.moneyPlaces ? k.moneyPlaces() : 2; }
   function money0(v) {
     v = Number(v);
-    var k = kitUi(), sign = k && k.sign ? k.sign() : '$';
-    return sign + (Math.round(v) === v ? v.toLocaleString(lang()) : v.toLocaleString(lang(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    return moneySign() + (Math.round(v) === v ? grouped(v, 0) : cash2(v));
   }
   // "2024 vs 2025", for the chip and the chat's snapshot
   function compareLabel(spec) {
@@ -160,12 +175,19 @@
     var money = measure === 'revenue' || measure === 'avg_job';
     var n = Number(v);
     if (money) {
-      if (short && Math.abs(n) >= 10000) return '$' + Math.round(n / 1000).toLocaleString() + 'k';
-      return '$' + n.toLocaleString(undefined, { minimumFractionDigits: Math.abs(n) < 1000 && n % 1 ? 2 : 0,
-                                                 maximumFractionDigits: Math.abs(n) < 1000 ? 2 : 0 });
+      if (short && Math.abs(n) >= 10000) return moneySign() + figure(Math.round(n / 1000)) + 'k';
+      return moneySign() + figure(n, { minimumFractionDigits: Math.abs(n) < 1000 && n % 1 ? cents() : 0,
+                                       maximumFractionDigits: Math.abs(n) < 1000 ? cents() : 0 });
     }
-    if (short && n % 1) return (Math.abs(n) < 100 ? Math.round(n * 10) / 10 : Math.round(n)).toLocaleString();   // "360.34" → "360"
-    return n.toLocaleString();
+    if (short && n % 1) return figure(Math.abs(n) < 100 ? Math.round(n * 10) / 10 : Math.round(n));   // "360.34" → "360"
+    return figure(n);
+  }
+  // The browser's own way to write a number; where the business writes a decimal comma (Locale → Number format), its marks,
+  // so a chart's figures stand as they do in the hub's sentences beside it.
+  function figure(n, how) {
+    var l = (window.zdzData && window.zdzData.l10n) || {};
+    if (l.decimal !== ',') return n.toLocaleString(undefined, how);
+    return n.toLocaleString('en-US', how).replace(/[.,]/g, function (c) { return c === '.' ? ',' : (l.thousands || ''); });
   }
 
   // ------------------------------------------------------------------ chat snapshot
@@ -226,7 +248,7 @@
       if (k[0] === 'accounts') return;
       if (f[k[0]] && f[k[0]].length) fl.push(k[1] + ': ' + f[k[0]].join(', '));
     });
-    if (f.accounts && f.accounts.length) fl.push('limited to ' + f.accounts.length + ' named account(s)');
+    if (f.accounts && f.accounts.length) fl.push('limited to named accounts (' + f.accounts.length + ')');
     if (f.customer_type && f.customer_type !== 'any') fl.push('customer type: ' + f.customer_type);
     if (f.payment && f.payment !== 'any') fl.push(f.payment + ' invoices only');
     if (jobSizeLabel(f)) fl.push('job size: ' + jobSizeLabel(f).toLowerCase());
@@ -261,7 +283,7 @@
             return p + ' ' + v(r.totals.by_period[p]); }).join('; '));
         }
       }
-      if (r.totals) lines.push((perW ? 'The rated ZIPs together: ' : 'Total: ') + v(r.totals.value) + (r.totals.jobs != null ? ' · ' + jobsN(r.totals.jobs) : '')
+      if (r.totals) lines.push((perW ? zw('The rated ZIPs together: ') : 'Total: ') + v(r.totals.value) + (r.totals.jobs != null ? ' · ' + jobsN(r.totals.jobs) : '')
         + (m !== 'revenue' && r.totals.revenue != null ? ' · revenue ' + fmt(r.totals.revenue, 'revenue') : ''));
       return lines;
     }
@@ -271,8 +293,8 @@
       out = out.concat(block(res, 'Figures:'));
     }
     var notes = (res.notes || []).concat(spec.assumptions || []);
-    if (notes.length && !acct) out.push('Notes: ' + notes.join(' '));
-    else if (notes.length) out.push('Notes: ' + (res.notes || []).join(' '));
+    if (notes.length && !acct) out.push('Notes: ' + noteText(notes));
+    else if (notes.length) out.push('Notes: ' + noteText(res.notes));
     out.push('ZDZ-DATA-END');
     if (out.length > SNAP_MAX_LINES + 12) out = out.slice(0, SNAP_MAX_LINES + 10).concat(['(more rows not shown)', 'ZDZ-DATA-END']);
     return out.join('\n');
@@ -336,8 +358,8 @@
   function canDrillOps() { return !S.access || !S.access.ops || S.access.ops.indexOf('drill') >= 0 || !S.access.ops.length; }
 
   // ------------------------------------------------------------------ floors
-  // Drilling can go on, and a question high enough up the tower can lead all the way back
-  // around to the ground floor of the building. The chart is the ground floor; a tapped bar's panel is
+  // Every tap goes one level deeper, and a question far enough in can lead back to where it
+  // started. The levels are called floors. The chart is the ground floor; a tapped bar's panel is
   // floor 1, its job list floor 2, an invoice card floor 3, a question from the card floor 4,
   // and so on. Every floor carries the hub's floor key (the same question asked any way has
   // the same key). A pivot that leads to a floor already on the trail jumps back to it,
@@ -443,7 +465,7 @@
         if (wait.parentNode) wait.parentNode.removeChild(wait);
         if (!r.ok) { body.appendChild(el('p', { class: 'zch-muted', text: (r.error && r.error.message) || 'Could not open that.' })); return; }
         var d = r.data;
-        if (d.notes && d.notes.length) body.appendChild(el('p', { class: 'zch-notes', text: d.notes.join(' ') }));
+        if (d.notes && d.notes.length) body.appendChild(el('p', { class: 'zch-notes', text: noteText(d.notes) }));
         if (d.kind === 'chart') {
           var chartBox = el('div', { class: 'zch-chart' });
           body.appendChild(chartBox);
@@ -451,7 +473,7 @@
           var drill = makeDrill(function () { return d.spec; }, { floors: api_floors, level: level + 1 });
           var tappable = canDrill(d.spec, res);
           draw(chartBox, res, d.spec, res.chart_type, false, tappable ? drill.open : null);
-          if (res.notes && res.notes.length) body.appendChild(el('p', { class: 'zch-notes', text: res.notes.join(' ') }));
+          if (res.notes && res.notes.length) body.appendChild(el('p', { class: 'zch-notes', text: noteText(res.notes) }));
           if (tappable) body.appendChild(el('p', { class: 'zch-drill-hint', text: 'Tap a bar to open it.' }));
           body.appendChild(drill.el);
         } else {
@@ -526,7 +548,7 @@
       tb.appendChild(row);
     });
     box.appendChild(el('div', { class: 'zch-drill-scroll' }, [el('table', { class: 'zch-table zch-drill-table' }, [
-      el('thead', null, [el('tr', null, cols.map(function (h) { return el('th', { text: h }); }))]), tb])]));
+      el('thead', null, [el('tr', null, cols.map(function (h) { return el('th', { class: h === 'Amount' ? 'num' : null, text: h }); }))]), tb])]));
     box.appendChild(el('p', { class: 'zch-muted', text: cards
       ? 'Tap an invoice number or its products to open the invoice here.'
       : 'No customer names here; open an invoice to see who it was.' }));
@@ -578,7 +600,7 @@
       var card = r.data.card;
       var at = ctx.floors.find(card.floor_key);
       if (at >= 0 && at !== ctx.level) {
-        // the same invoice is already open further down the trail: Babel, one step early
+        // the same invoice is already open further down the trail
         td.appendChild(el('p', { class: 'zch-floor-back', text: 'This one is already open on floor ' + at + '. ' }));
         td.lastChild.appendChild(el('button', { type: 'button', class: 'zch-drill-all', text: 'Go there',
           onclick: function () { ctx.floors.flash(ctx.floors.trail()[at].node); } }));
@@ -595,9 +617,14 @@
   // without it (the billing system unreachable, or the person may not see the
   // customer) the same layout is drawn from Charts' own copy, with personal details removed and a
   // note saying so. Text nodes only: nothing from an invoice is ever read as HTML.
-  function cash2(v) {
-    return Number(v).toLocaleString(lang(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function cash2(v) { return grouped(v, cents()); }
+  // a number the way the business writes one (the kit's num: "1,234.50", "1.234,50"); the page's language without the kit
+  function grouped(v, places) {
+    var k = kitUi();
+    return k && k.num ? k.num(v, places) : Number(v).toLocaleString(lang(), { minimumFractionDigits: places, maximumFractionDigits: places });
   }
+  // a quantity as the business types it ("1.5", "1,5")
+  function quantity(q) { var k = kitUi(); return k && k.typedNumber ? k.typedNumber(q) : String(q); }
   // a document's date the business's way (the kit's ymd: "11/19/2026", "19/11/2026"); month first without the kit
   function usDate(d) {
     var k = kitUi();
@@ -609,25 +636,34 @@
     var id = card.identity || {};
     var t = card.totals || {};
     var money = !!card.money;
-    var total = money ? (t.invoice !== null && t.invoice !== undefined ? t.invoice : (id.amount !== undefined ? id.amount : t.work)) : null;
+    // what the lines come to, a discount and a deposit included; `work` leaves those out
+    var lines = card.lines || [], known = lines.length && lines.every(function (l) { return typeof l.amount === 'number'; });
+    var sum = known ? Math.round(lines.reduce(function (n, l) { return n + l.amount * 100; }, 0)) / 100 : t.work;
+    var total = money ? (t.invoice !== null && t.invoice !== undefined ? t.invoice : (id.amount !== undefined ? id.amount : sum)) : null;
+    // the billing ledger knows what is owed. Without it the status says so where it can: nothing on a paid invoice, all of
+    // a sent one; of a part paid one, a draft and a void one nothing is said
+    var status = String(card.status || '').toLowerCase().replace(/[^a-z]/g, '');
+    var owed = id.outstanding !== undefined ? id.outstanding : /^(?:auto)?paid$/.test(status) ? 0 : /^(?:sent|viewed|overdue|unpaid|open)?$/.test(status) ? total : null;
     return {
       ok: true, fallback: true, number: card.invoice_no, issued: card.date || '', due: '', reference: '',
-      currency: 'USD', billed_to: [id.customer_name || 'Customer details hidden'].concat(
+      currency: currencyCode(), billed_to: [id.customer_name || 'Customer details hidden'].concat(
         [id.city, id.zip].filter(Boolean).length ? [[id.city, id.zip].filter(Boolean).join('  ')] : []),
       lines: (card.lines || []).map(function (l) {
         return { name: l.product ? (l.work_type ? l.product + ' · ' + l.work_type : l.product) : (l.text ? '' : 'Line'),
           description: l.text || '', rate: money ? l.rate : null, qty: l.qty, amount: money ? l.amount : null, taxes: [] };
       }),
       totals: money ? { subtotal: null, discount: null, tax: null, total: total,
-        paid: id.paid !== undefined ? id.paid : null, due: id.outstanding !== undefined ? id.outstanding : null } : null,
+        paid: id.paid !== undefined ? id.paid : null, due: owed, due_unknown: owed === null } : null,
       notes: '', terms: '', money: money, business: null, logo: ''
     };
   }
   function invoicePaper(card) {
     var doc = card.doc && card.doc.ok ? card.doc : paperFromCard(card);
     var money = !!doc.money && !!doc.totals;
-    var cur = doc.currency || 'USD';
+    var cur = doc.currency || currencyCode();
+    var sign = doc.sign || moneySign();        // an invoice written in another currency says that currency's sign
     var have = function (v) { return v !== null && v !== undefined && v !== ''; };
+    var cash = function (v) { return (Number(v) < 0 ? '-' : '') + sign + cash2(Math.abs(Number(v))); };      // "-$42.00"
     var paper = el('div', { class: 'zch-paper', role: 'document', 'aria-label': 'Invoice ' + (doc.number || card.invoice_no) });
 
     // top: the logo, the company
@@ -642,7 +678,7 @@
 
     // who, when, which, how much
     var due = doc.totals ? doc.totals.due : null;
-    if (!have(due) && doc.totals && have(doc.totals.total)) due = Number(doc.totals.total) - Number(doc.totals.paid || 0);
+    if (!have(due) && doc.totals && have(doc.totals.total) && !doc.totals.due_unknown) due = Number(doc.totals.total) - Number(doc.totals.paid || 0);
     function block(label, value) {
       return el('div', { class: 'zch-paper-field' }, [el('div', { class: 'zch-paper-label', text: label }),
         el('div', { class: 'zch-paper-value', text: have(value) ? String(value) : '' })]);
@@ -653,7 +689,7 @@
       el('div', { class: 'zch-paper-col' }, [block('Date of Issue', usDate(doc.issued)), doc.due ? block('Due Date', usDate(doc.due)) : null]),
       el('div', { class: 'zch-paper-col' }, [block('Invoice Number', doc.number || card.invoice_no), doc.reference ? block('Reference', doc.reference) : null]),
       el('div', { class: 'zch-paper-due' }, money && have(due) ? [el('div', { class: 'zch-paper-label', text: 'Amount Due (' + cur + ')' }),
-        el('div', { class: 'zch-paper-big', text: '$' + cash2(due) })] : [])]));
+        el('div', { class: 'zch-paper-big', text: cash(due) })] : [])]));
 
     // the lines
     var tb = el('tbody');
@@ -661,9 +697,9 @@
       var d = el('td', { class: 'zch-paper-desc' }, [el('div', { class: 'zch-paper-item', text: l.name || '' })]);
       if (l.description) d.appendChild(el('div', { class: 'zch-paper-item-desc', text: l.description }));
       tb.appendChild(el('tr', null, [d,
-        el('td', { class: 'num', 'data-label': 'Rate', text: money && have(l.rate) ? '$' + cash2(l.rate) : '' }),
-        el('td', { class: 'num', 'data-label': 'Qty', text: have(l.qty) ? String(l.qty) : '' }),
-        el('td', { class: 'num', 'data-label': 'Line Total', text: money && have(l.amount) ? '$' + cash2(l.amount) : '' })]));
+        el('td', { class: 'num', 'data-label': 'Rate', text: money && have(l.rate) ? cash(l.rate) : '' }),
+        el('td', { class: 'num', 'data-label': 'Qty', text: have(l.qty) ? quantity(l.qty) : '' }),
+        el('td', { class: 'num', 'data-label': 'Line Total', text: money && have(l.amount) ? cash(l.amount) : '' })]));
     });
     paper.appendChild(el('table', { class: 'zch-paper-lines' }, [el('thead', null, [el('tr', null, [
       el('th', { text: 'Description' }), el('th', { class: 'num', text: 'Rate' }), el('th', { class: 'num', text: 'Qty' }),
@@ -681,7 +717,7 @@
       if (have(T.total)) rows.push(row('Total', T.total, rows.length ? 'is-rule' : ''));
       if (have(T.paid)) rows.push(row('Amount Paid', T.paid));
       if (have(due)) rows.push(el('div', { class: 'zch-paper-trow is-due' }, [el('span', { text: 'Amount Due (' + cur + ')' }),
-        el('span', { class: 'num', text: '$' + cash2(due) })]));
+        el('span', { class: 'num', text: cash(due) })]));
       paper.appendChild(el('div', { class: 'zch-paper-totals' }, rows));
     }
     if (doc.notes) paper.appendChild(el('div', { class: 'zch-paper-notes' }, [el('div', { class: 'zch-paper-label', text: 'Notes' }), el('div', { class: 'zch-paper-value', text: doc.notes })]));
@@ -972,7 +1008,7 @@
       var leaf = !!info.jobs;
       // an average or a customer count has no 100%: side-by-side bars
       var shape = info.layout === 'side_by_side' ? 'grouped_bar' : 'percent_bar';
-      // F1: one legend for the panel (the hub gives every bar the same colour per
+      // one legend for the panel (the hub gives every bar the same colour per
       // category), per-bar legends off, so small parts keep their names on a phone.
       var order = [], color = {};
       info.bars.slice().reverse().forEach(function (bar) {
@@ -1053,9 +1089,9 @@
         var info = d.drill;
         var word = DRILL_WORD[info.split] || String(info.split || '').replace(/_/g, ' ');
         if (Array.isArray(info.bars) && info.bars.length) { bars(group, info, word); return; }
-        // The hub names the range and the total in the chart's unit. A hub before
-        // ignores `period` and answers for the whole chart: say so, never
-        // let it pass for the tapped bar.
+        // The hub names the range and the total in the chart's unit. A hub that does not
+        // answer for one period answers for the whole chart: say so, never let it pass for
+        // the tapped bar.
         var where = info.title ? (info.period_label || info.range_label || '') : '';
         header(info.title || (group + ' by ' + word + (period ? ' (all dates in this chart)' : '')));
         var leaf = info.jobs && !!child;
@@ -1129,9 +1165,13 @@
     var early = specFromUrl();
     if (early && early.territories) { this.terrOpened = true; this.loadTerritories(early.territories.who || 'me', early.title); }
     var vocab = api('GET', '/vocab');                 // in parallel with the health check
-    this.checkHealth().then(function () {
-      if (!S.online) return;
-      return vocab.then(function (r) {
+    // the words, the chips and the first chart, once: at the start, or when a hub that was away is back
+    this.boot = function () {
+      if (!S.online) vocab = null;                  // that answer was about a hub that was away
+      if (!S.online || S.booted) return null;
+      var words = vocab || api('GET', '/vocab');
+      vocab = null;
+      return words.then(function (r) {
         if (!r.ok) return self.offline(r.error);
         S.vocab = r.data;
         S.access = r.data.access || { ops: [] };
@@ -1164,7 +1204,8 @@
         if (handed && handed.words && can('ask')) { self.input.value = handed.words; self.ask(); return; }
         self.run(false);
       });
-    });
+    };
+    this.checkHealth().then(function () { return self.boot(); });
     // the chat's "Open in Charts" button (and the ask bar) launch this widget with a prompt.
     document.addEventListener('zdz_app_launch', function (ev) {
       var d = (ev && ev.detail) || {};
@@ -1177,7 +1218,7 @@
       else if (can('ask')) { self.input.value = h.words; self.ask(); }
     });
     this.loadSaved();
-    setInterval(function () { self.checkHealth(); }, 5 * 60 * 1000);
+    setInterval(function () { self.checkHealth().then(function () { return self.boot(); }); }, 5 * 60 * 1000);
   };
 
   App.prototype.checkHealth = function () {
@@ -1205,12 +1246,29 @@
   };
 
   App.prototype.offline = function (err) {
+    this.root.classList.remove('is-busy');
     this.banner.hidden = false;
     // local mode (no hub connected on this site) is a plain note, not an outage
     var local = !!((err && err.local) || C.local);
     this.banner.className = local ? 'zch-banner is-local' : 'zch-banner is-error';
     this.banner.textContent = (err && err.message) || (local && C.localText)
       || 'Charts hub unavailable: the hub may be asleep or offline.';
+    if (local) return;
+    var self = this;
+    this.statusDot.className = 'zch-dot is-down';
+    this.statusDot.title = 'Charts hub unavailable';
+    this.banner.appendChild(document.createTextNode(' '));
+    this.banner.appendChild(el('button', { type: 'button', class: 'zch-kept-off', text: 'Try again', onclick: function () {
+      self.banner.textContent = 'Asking the hub…';
+      self.checkHealth().then(function () { return self.boot(); });
+    } }));
+  };
+  /** A change that could not be counted is taken back: the chips say what is on the screen. */
+  App.prototype.asDrawn = function () {
+    if (!S.shown) return;
+    S.spec = clone(S.shown);
+    this.renderChips();
+    this.renderToolbar();
   };
 
   App.prototype.note = function (text) {
@@ -1221,17 +1279,28 @@
 
   App.prototype.busy = function (on) {
     this.root.classList.toggle('is-busy', !!on);
-    this.askBtn.disabled = !!on || !S.online;
+    this.askBtn.disabled = !S.online;             // a question typed while a chart loads is asked: it takes its place
   };
 
+  // Only the newest request's answer is drawn. An answer that comes after a newer question, or a newer change of the
+  // chart, would put the older chart back and lose the change.
+  function turn(self) { self.turn = (self.turn || 0) + 1; return self.turn; }
+
   // ------------------------------------------------------------------ ask / run
-  App.prototype.ask = function () {
+  /** alone: this question by itself, without the chart on screen. */
+  App.prototype.ask = function (alone) {
     var self = this, q = this.input.value.trim();
     if (!q) return;
+    if (!S.booted) { this.pendingHandover = { words: q }; this.root.classList.add('is-busy'); return; }   // asked as soon as Charts is ready
+    if (this.asking === q && alone !== true) return;                      // pressed twice
+    var mine = turn(this);
+    this.asking = q;
     this.busy(true);
     S.question = q;
     var onScreen = S.drawn || null;               // the chart on screen, for a follow-up's boost
-    api('POST', '/ask', { question: q, previous_spec: S.result ? S.spec : null }).then(function (r) {
+    api('POST', '/ask', { question: q, previous_spec: S.result && alone !== true ? S.spec : null }).then(function (r) {
+      if (mine !== self.turn) return;
+      self.asking = '';
       self.busy(false);
       if (!r.ok) {
         if (r.error && r.error.code === 'hub_unavailable') { S.online = false; self.offline(r.error); }
@@ -1276,8 +1345,11 @@
     try { this.title.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { /* old browser */ }
   };
 
+  var DATES_NOTE = 'The day under "To" comes before the day under "From", so the chart has not changed. Change the other one too.';
   App.prototype.run = function (withCaption, retitle) {
     var self = this;
+    if (S.spec && S.spec.date_from && S.spec.date_to && S.spec.date_from > S.spec.date_to) { this.note(DATES_NOTE); return; }
+    if (this.banner.textContent === DATES_NOTE) this.banner.hidden = true;
     this.busy(true);
     // the chart type goes with the spec only when someone chose it (a pick, or the question's
     // words); otherwise "auto" and the hub chooses by the new shape, and the page fits it.
@@ -1286,10 +1358,12 @@
     var keep = S.spec && (S.spec.chart_type === 'venn' || (!named && S.drawn && S.drawn.type === 'map'));
     if (S.spec && !keep) S.spec.chart_type = named ? named.type : 'auto';
     S.forced = null;                               // "Show as … anyway" was for the chart it was pressed on
-    var onScreen = S.drawn || null;
+    var onScreen = S.drawn || null, mine = turn(this);
+    this.asking = '';
     api('POST', '/run', { spec: S.spec, caption: !!withCaption, retitle: !!retitle }).then(function (r) {
+      if (mine !== self.turn) return;
       self.busy(false);
-      if (!r.ok) return r.error && r.error.code === 'hub_unavailable' ? self.offline(r.error) : self.note(r.error.message);
+      if (!r.ok) { self.asDrawn(); return r.error && r.error.code === 'hub_unavailable' ? self.offline(r.error) : self.note(r.error.message); }
       r.data.status = 'chart';
       S.fromAsk = false;
       S.prevLook = onScreen;
@@ -1331,6 +1405,7 @@
     }
     if (S.pick && S.result && !drawable(S.pick.type, S.result)) S.pick = null;   // the hub said why in its notes
     S.view = S.pick ? S.pick.type : 'auto';
+    S.shown = clone(S.spec);
     this.render();
   };
 
@@ -1347,7 +1422,7 @@
       watchWidth(this.canvasWrap, function () { self.drawChart(); });
     } else if (res && zfDots(res) && !S.pick) {     // "jobs vs median income": one dot per ZIP
       zipDots(this.canvasWrap, res, spec);
-      this.canvasWrap.appendChild(el('p', { class: 'zch-muted' }, ['Pick a chart type above to see the ZIP map.']));
+      this.canvasWrap.appendChild(el('p', { class: 'zch-muted' }, [zw('Pick a chart type above to see the ZIP map.')]));
       S.drawn = null;
       watchWidth(this.canvasWrap, function () { self.drawChart(); });
     } else if (res && wxBandsFirst(res) && !S.pick) {   // "on rainy days": the days, grouped
@@ -1387,7 +1462,7 @@
     var ch = this.drawChart();
     this.floors.ground(S.floorKey, (spec && spec.title) || 'Chart', this.canvasWrap);
     this.caption.textContent = S.caption;
-    this.notes.textContent = res && res.notes ? res.notes.join(' ') : '';
+    this.notes.textContent = noteText(res && res.notes);
     var f = [];
     if (S.meta.data_as_of) f.push('Data as of ' + S.meta.data_as_of);
     if (res && res.units_estimated) f.push('units include estimates');
@@ -1397,6 +1472,18 @@
     this.renderActions();
     this.nr.hidden = !(S.fromAsk && S.question && can('flag'));
   };
+
+  /** A short question goes on from the chart on screen. What it kept of that chart, and the way to ask it by itself. */
+  function keptLine(box, self, res) {
+    var kept = (res && res.kept) || [];
+    if (!kept.length) return;
+    box.appendChild(el('p', { class: 'zch-kept' }, ['Kept from the chart before: ' + kept.join(' \u00b7 ') + '. ',
+      el('button', { type: 'button', class: 'zch-kept-off', text: 'Ask without it', onclick: function () { self.ask(true); } })]));
+  }
+  /** The notes as sentences: each ends before the next begins. */
+  function noteText(notes) {
+    return (notes || []).map(function (n) { n = String(n).trim(); return !n || /[.!?:]$/.test(n) ? n : n + '.'; }).join(' ');
+  }
 
   App.prototype.renderReading = function () {
     var r = clear(this.reading), spec = S.spec || {};
@@ -1412,6 +1499,7 @@
       }
       if (S.status === 'unsupported') r.appendChild(el('p', { class: 'zch-muted', text: 'Showing the nearest chart Charts can make.' }));
     }
+    keptLine(r, this, S.fromAsk && S.result);
     if (spec.assumptions && spec.assumptions.length) {
       r.appendChild(el('span', { class: 'zch-muted', text: 'How I read this: ' }));
       r.appendChild(el('span', { class: 'zch-muted', text: spec.assumptions.join(' · ') }));
@@ -1452,8 +1540,8 @@
       var fl = { none: 'None' }; facetChoices.slice(1).forEach(function (x) { fl[x] = (v.split_labels && v.split_labels[x]) || x; });
       c.appendChild(select('One chart per', spec.facet || 'none', facetChoices, function (x) { self.edit(function (s) { s.facet = x; }); }, fl));
     }
-    // a by-week chart's Time chip said "No time split", and any chip edit flattened it.
-    // The hub sends the finer grain as grain_detail; it stays until another grain is picked here.
+    // A by-week or by-day chart: the hub sends that finer grain as grain_detail. The Time chip
+    // names it, and it stays until another grain is picked here.
     var gd = spec.grain_detail && GRAIN_DETAIL_LABEL[spec.grain_detail] && (spec.time_grain || 'none') === 'none' ? spec.grain_detail : null;
     var tOpts = (v.time_grains || []).slice(), tLab = Object.assign({}, GRAIN_LABEL);
     if (gd) { tOpts.push(gd); tLab[gd] = GRAIN_DETAIL_LABEL[gd]; }
@@ -1461,13 +1549,22 @@
       if (x === gd) { s.time_grain = 'none'; s.grain_detail = gd; } else { s.time_grain = x; delete s.grain_detail; }
     }); }, tLab));
     ['date_from', 'date_to'].forEach(function (k) {
-      // An empty date field shows TODAY's date in Safari, which read as if the
-      // chart were limited to today. Empty shows "Any" until it's tapped.
+      // A year typed by hand passes 0002, 0020 and 0202 on its way to 2026, and each of them is a change: the chart waits
+      // until the typing stops, and never takes a year like those.
+      var wait = null, put = function () {
+        clearTimeout(wait);
+        var v = inp.type === 'date' ? inp.value : '';
+        if ((v || null) === (S.spec[k] || null) || (v && !/^(?:19|20|21)\d{2}-/.test(v)) || (!v && inp.validity && inp.validity.badInput)) return;
+        self.edit(function (s) { s[k] = v || null; });
+      };
+      // Safari draws today's date in an empty date field, which would read as a chart limited
+      // to today. An empty one is a text field that says "Any" until it is tapped.
       var inp = el('input', { type: spec[k] ? 'date' : 'text', value: spec[k] || '', placeholder: 'Any',
         size: spec[k] ? null : 5, 'aria-label': k === 'date_from' ? 'From' : 'To',
         onfocus: function () { if (inp.type !== 'date') { inp.type = 'date'; inp.removeAttribute('size'); } },
-        onblur: function () { if (!inp.value) { inp.type = 'text'; inp.setAttribute('size', '5'); } },
-        onchange: function () { self.edit(function (s) { s[k] = inp.value || null; }); } });
+        onblur: function () { put(); if (inp.type === 'date' && inp.value !== (S.spec[k] || '')) inp.value = S.spec[k] || ''; if (!inp.value) { inp.type = 'text'; inp.setAttribute('size', '5'); } },
+        onkeydown: function (e) { if (e.key === 'Enter') { e.preventDefault(); put(); } },
+        onchange: function () { clearTimeout(wait); wait = setTimeout(put, 900); } });
       c.appendChild(el('label', { class: 'zch-chip' }, [el('span', { class: 'zch-chip-k', text: k === 'date_from' ? 'From' : 'To' }), inp]));
     });
     (v.switches || []).forEach(function (sw) {
@@ -1644,14 +1741,17 @@
     var oneCustomer = !!(S.spec && S.spec.filters && S.spec.filters.customers && S.spec.filters.customers.length);
     // a saved graph's box shows the name it was saved under, so Update keeps it (a chip edit now
     // re-titles the chart itself)
-    var titleIn = el('input', { type: 'text', class: 'zch-save-title', value: (S.savedId && S.savedTitle) || (S.spec && S.spec.title) || '', 'aria-label': 'Graph title' });
+    var titleIn = el('input', { type: 'text', class: 'zch-save-title', value: (S.savedId && S.savedTitle) || saveName(S.spec), 'aria-label': 'Graph title' });
     if (!oneCustomer) a.appendChild(titleIn);      // one customer's chart isn't saved or shared
     if (!oneCustomer) a.appendChild(el('button', { type: 'button', class: 'button', text: S.savedId ? 'Update graph' : 'Save graph',
       onclick: function () {
         if (S.drawn && BAR_TYPES[S.drawn.type] && S.drawn.orientation) S.spec.orientation = S.drawn.orientation;
         api('POST', '/saved', { id: S.savedId || 0, title: titleIn.value || 'Chart', spec: S.spec,
                                 chart_type: S.drawn ? S.drawn.type : S.view })            // the look on screen
-          .then(function (r) { if (r.ok) { S.savedId = r.data.id; S.savedTitle = titleIn.value || 'Chart'; self.loadSaved(); self.renderActions(); } });
+          .then(function (r) {
+            if (!r.ok) { self.note('Not saved: ' + ((r.error && r.error.message) || 'the site did not answer. Try again.')); return; }
+            S.savedId = r.data.id; S.savedTitle = titleIn.value || 'Chart'; self.loadSaved(); self.renderActions();
+          });
       } }));
     if (S.savedId) {
       a.appendChild(el('button', { type: 'button', class: 'button', text: 'Pin to dashboard',
@@ -1668,6 +1768,22 @@
         onclick: function () { self.share(S.savedId); } }));
     }
   };
+
+  /** The name a graph is saved under, unless the person writes one. A graph that goes on with the data does not carry the day
+   *  it was saved: "Revenue by town, 2026 to Dec 23" is saved as "Revenue by town, 2026". */
+  function saveName(spec) {
+    var t = String((spec && spec.title) || ''), r = (spec && spec.rolling && spec.rolling.spec) || {}, p = (r.periods || [])[0];
+    if (!p) return t;
+    t = t.replace(/ to [A-Z][a-z]{2} \d{1,2}(?=$| vs |, )/g, '').replace(/ \([^()]*\)$/, '');
+    if (/\.\.now$/.test(p)) {
+      t = t.replace(/([A-Z][a-z]{2} \d{1,2})(, \d{4})?\u2013[A-Z][a-z]{2} \d{1,2}(, \d{4})$/, function (m, a, y, z) { return 'since ' + a + (y || z); })
+        .replace(/([A-Z][a-z]{2})( \d{4})?\u2013[A-Z][a-z]{2}( \d{4})$/, function (m, a, y, z) { return 'since ' + a + (y || z); });
+    }
+    if (!r.compare && { ytd: 1, qtd: 1, mtd: 1 }[p]) {
+      t = t.replace({ ytd: /\d{4}$/, qtd: /Q[1-4] \d{4}$/, mtd: /[A-Z][a-z]{2} \d{4}$/ }[p], { ytd: 'this year', qtd: 'this quarter', mtd: 'this month' }[p]);
+    }
+    return t;
+  }
 
   // Sharing sends the graph's settings; each person sees it through their own access.
   App.prototype.share = function (id) {
@@ -1690,7 +1806,7 @@
         onclick: function () {
           var ids = boxes.filter(function (b) { return b.checked; }).map(function (b) { return parseInt(b.value, 10); });
           api('POST', '/saved/' + id + '/share', { user_ids: ids }).then(function (r) {
-            self.note(r.ok ? 'Shared with ' + r.data.shared_with.length + ' people.' : 'Sharing failed.');
+            self.note(r.ok ? 'Shared with ' + r.data.shared_with.length + (r.data.shared_with.length === 1 ? ' person.' : ' people.') : 'Sharing failed.');
             p.hidden = true; self.loadSaved();
           });
         } }));
@@ -1703,7 +1819,7 @@
     p.hidden = !p.hidden;
     if (p.hidden) return;
     clear(p);
-    var q = el('input', { type: 'search', placeholder: 'Words in the line item, e.g. roller', 'aria-label': 'Search line items' });
+    var q = el('input', { type: 'search', placeholder: 'Words in the line item', 'aria-label': 'Search line items' });
     var out = el('div');
     var go = function () {
       if (!q.value.trim()) return;
@@ -1713,7 +1829,7 @@
         .then(function (r) {
           clear(out);
           if (!r.ok) { out.textContent = r.error.message; return; }
-          out.appendChild(el('p', { class: 'zch-muted', text: r.data.total_matches + ' matching lines' +
+          out.appendChild(el('p', { class: 'zch-muted', text: r.data.total_matches + (r.data.total_matches === 1 ? ' matching line' : ' matching lines') +
             (r.data.total_matches > r.data.lines.length ? ' (newest ' + r.data.lines.length + ' shown)' : '') }));
           var tb = el('tbody');
           // with the card right, a line item or its invoice number opens the invoice under its row
@@ -1739,7 +1855,7 @@
           });
           out.appendChild(el('table', { class: 'widefat striped zch-table' }, [
             el('thead', null, [el('tr', null, ['Date', 'Town', 'Product', 'Line (scrubbed)', 'Amount', 'Invoice']
-              .map(function (h) { return el('th', { text: h }); }))]), tb]));
+              .map(function (h) { return el('th', { class: h === 'Amount' ? 'num' : null, text: h }); }))]), tb]));
         });
     };
     p.appendChild(el('form', { class: 'zch-lines-form', onsubmit: function (e) { e.preventDefault(); go(); } },
@@ -1765,7 +1881,11 @@
             'aria-label': g.pinned ? 'Unpin' : 'Pin', text: g.pinned ? '★' : '☆',
             onclick: function () { api('POST', '/saved/' + g.id + '/pin', { pinned: !g.pinned }).then(function () { self.loadSaved(); }); } }) : null,
           g.can_manage ? el('button', { type: 'button', class: 'zch-icon', title: 'Delete', 'aria-label': 'Delete ' + g.title, text: '🗑',
-            onclick: function () { api('DELETE', '/saved/' + g.id).then(function () { self.loadSaved(); }); } }) : null
+            onclick: function () {
+              if (!window.confirm('Delete the saved graph "' + (g.title || 'Untitled') + '"?' +
+                  ((g.shared_with || []).length ? '\n\nThe people it is shared with lose it too.' : ''))) return;
+              api('DELETE', '/saved/' + g.id).then(function (r) { if (!r.ok) self.note('Not deleted. Try again.'); self.loadSaved(); });
+            } }) : null
         ]));
       });
     });
@@ -1774,7 +1894,10 @@
   App.prototype.openSaved = function (id) {
     var self = this;
     this.busy(true);
+    var mine = turn(this);
+    this.asking = '';
     api('GET', '/saved/' + id + '/run').then(function (r) {
+      if (mine !== self.turn) return;
       self.busy(false);
       if (!r.ok) return self.offline(r.error);
       self.show(r.data);
@@ -1880,8 +2003,8 @@
     Object.keys(v.products || {}).forEach(function (k) {
       prod.appendChild(el('option', { value: k, text: v.products[k], selected: P.product === k ? true : null }));
     });
-    var near = el('input', { type: 'text', maxlength: '200', value: nearText(P.near), 'aria-label': 'Near (town, region or ZIP)',
-      placeholder: 'Near… (town, region or ZIP; two places with "or"; empty = the whole area)' });
+    var near = el('input', { type: 'text', maxlength: '200', value: nearText(P.near), 'aria-label': zw('Near (town, region or ZIP)'),
+      placeholder: zw('Near… (town, region or ZIP; two places with "or"; empty = the whole area)') });
     near.addEventListener('change', function () { P.near = nearValue(near.value); self.rankProspect(); });
     var many = el('select', { 'aria-label': 'How many neighborhoods', onchange: function () { P.howMany = Number(many.value); self.rankProspect(); } });
     [3, 5, 10, 20].forEach(function (n) { many.appendChild(el('option', { value: String(n), text: n + ' neighborhoods', selected: P.howMany === n ? true : null })); });
@@ -1900,7 +2023,7 @@
         'aria-label': meta.label + ': how much it matters' });
       rng.addEventListener('input', function () { P.weights[k] = Number(rng.value); out.textContent = rng.value; self.rankSoon(); });
       sliders.appendChild(el('label', { class: 'zch-prospect-row' + ((P.weights[k] || 0) ? '' : ' is-off') }, [
-        el('span', { class: 'zch-prospect-name', text: meta.label + (meta.zip_wide ? ' (ZIP)' : '') }), rng, out]));
+        el('span', { class: 'zch-prospect-name', text: meta.label + (meta.zip_wide ? zw(' (ZIP)') : '') }), rng, out]));
     });
     box.appendChild(el('details', { class: 'zch-prospect-mix', open: true }, [
       el('summary', { text: 'What matters (0 = leave out)' }), sliders]));
@@ -1930,7 +2053,7 @@
   App.prototype.buildTerritories = function () {
     var self = this;
     this.terrBtn = el('button', { type: 'button', class: 'button zch-terr-open', text: 'Territories', style: 'display:none',
-      title: 'Who covers which ZIP codes', onclick: function () { self.loadTerritories('me'); } });
+      title: zw('Who covers which ZIP codes'), onclick: function () { self.loadTerritories('me'); } });
     this.terrBox = el('section', { class: 'zch-terr', hidden: true, 'aria-label': 'Territories' });
     return this.terrBox;
   };
@@ -1997,7 +2120,7 @@
       this.prospectNote((d && d.clarify_question) || 'Charts could not rank neighborhoods for that.');
       return;
     }
-    this.prospectNote((res.notes || []).join(' '));
+    this.prospectNote(noteText(res.notes));
     var rd = clear(this.prospectRead);
     (res.read_as || []).forEach(function (t) { rd.appendChild(el('li', { text: t })); });
     var list = clear(this.prospectList), rows = res.rows || [];
@@ -2159,7 +2282,7 @@
     if (c.type === 'single_number') return 'one number';
     return (TYPE_LABEL[c.type] || c.type).toLowerCase();
   }
-  /** The answer's shape, from the hub or, from an older hub, worked out from the rows. */
+  /** The answer's shape as the hub sent it, or worked out from the rows when it sent none (a kept snapshot has none). */
   function shapeOf(res, spec) {
     var L = res.look;
     if (L && L.shape && L.shape.key) return L.shape;
@@ -2175,7 +2298,7 @@
     if (L && L.candidates && L.candidates.length) {
       return L.candidates.map(function (c) { return { type: c.type, orientation: orientOf(c.type, c.orientation), score: +c.score || 0 }; });
     }
-    var P = (res.periods || []).length, G = realGroups(res).length, t = res.chart_type;   // an older hub
+    var P = (res.periods || []).length, G = realGroups(res).length, t = res.chart_type;   // no list came: a kept snapshot
     var out = [{ type: t, orientation: orientOf(t, spec.orientation), score: 60 }];
     if (t === 'single_number') return out.concat([{ type: 'table', orientation: null, score: 10 }]);
     if (BAR_TYPES[t]) out.push({ type: t, orientation: out[0].orientation === 'horizontal' ? 'vertical' : 'horizontal', score: 40 });
@@ -2217,7 +2340,7 @@
         }
       }
       if ((t === 'stacked_bar' || t === 'percent_bar') && !byGroup && G > lim.stack) {
-        hidden = G - lim.stack; add(5 * hidden, G + ' colours in one stack are hard to tell apart here');
+        hidden = G - lim.stack; add(5 * hidden, G + ' colors in one stack are hard to tell apart here');
       }
     } else if (t === 'line' || t === 'area') {
       if (P <= 2) add(120, 'a line needs three or more points');
@@ -2291,9 +2414,8 @@
     }
     var prev = ctx.followup && ctx.prev && ctx.prev.type ? ctx.prev : null;
     var habit = ctx.habit || [];
-    // "a combo of dot-plot type lines and full columns … makes it far easier to
-    // discern one chunk of data from another" -- under a weather overlay the sales are columns (grouped or
-    // stacked, whichever fits) and the weather dotted lines, unless a pick or the words asked for something else.
+    // Under a weather overlay the sales are columns (grouped or stacked, whichever fits) and the weather dotted
+    // lines, so the two are told apart at a glance, unless a pick or the words asked for something else.
     var combo = !named && wxCombo(res);
     var rows = cands.map(function (c, i) {
       var s = c.score, parts = [];
@@ -2488,11 +2610,11 @@
     if (wxNum(c.r) !== null) {
       var s = g + ': r = ' + (c.r > 0 ? '+' : '') + c.r.toFixed(2) + ' over ' + c.n + ' ' + noun + ', ' + c.strength;
       if (wxNum(c.r_usual) !== null) s += ' (against the usual for that time of year ' + (c.r_usual > 0 ? '+' : '') + c.r_usual.toFixed(2) + ', ' + c.strength_usual + ')';
-      return s + ' \u00b7 ' + e.zips + ' ZIP' + (e.zips === 1 ? '' : 's');
+      return s + ' \u00b7 ' + e.zips + zw(e.zips === 1 ? ' ZIP' : ' ZIPs');
     }
     if (c.reason === 'flat') return g + ': the weather didn\u2019t change across these ' + (w.noun || 'period') + 's';
     if (c.n !== undefined) return g + ': too few ' + (w.noun || 'period') + 's (' + c.n + ') to measure';
-    return g + ': ' + e.zips + ' ZIP' + (e.zips === 1 ? '' : 's');
+    return g + ': ' + e.zips + zw(e.zips === 1 ? ' ZIP' : ' ZIPs');
   }
   function wxLabel(w) {
     var c = w.corr || {};
@@ -2605,6 +2727,7 @@
   var RATE_MEASURES = ['revenue', 'jobs', 'customers', 'units'];
   function zfOk(res) { var z = res && res.zipfacts; return !!(z && z.status === 'ok'); }
   function zfDots(res) { return zfOk(res) && res.zipfacts.view === 'dots' && (res.zipfacts.dots || []).length >= 3; }
+  // Its money is Census money (median income, home values), which is counted in US dollars whatever the business bills in.
   function zfFmt(v, unit, short) {
     if (typeof v !== 'number' || !isFinite(v)) return '\u2013';
     if (unit === 'money') return short && Math.abs(v) >= 10000 ? '$' + Math.round(v / 1000).toLocaleString() + 'k' : '$' + Math.round(v).toLocaleString();
@@ -2623,13 +2746,13 @@
   /** One card per ZIP: its census and place facts, as the hub wrote them (text only). */
   function zipProfile(list, sources) {
     list = Array.isArray(list) ? list : [list];
-    var wrap = el('div', { class: 'zch-zp-wrap', role: 'region', 'aria-label': 'ZIP profile' });
+    var wrap = el('div', { class: 'zch-zp-wrap', role: 'region', 'aria-label': zw('ZIP profile') });
     list.forEach(function (p) {
       if (!p || !p.facts) return;
       var dl = el('dl', { class: 'zch-zp-list' });
       p.facts.forEach(function (f) { dl.appendChild(el('dt', { text: String(f.label) })); dl.appendChild(el('dd', { text: String(f.text) })); });
       wrap.appendChild(el('div', { class: 'zch-zp' }, [el('p', { class: 'zch-zp-head', text: String(p.label || p.zip) }), dl,
-        p.small ? el('p', { class: 'zch-muted', text: 'A small ZIP: Census figures here are rough.' }) : null]));
+        p.small ? el('p', { class: 'zch-muted', text: zw('A small ZIP: Census figures here are rough.') }) : null]));
     });
     var src = sources || (list[0] && list[0].sources);
     if (src && src.length) wrap.appendChild(el('p', { class: 'zch-muted zch-zp-src', text: 'Sources: ' + src.join('; ') + '.' }));
@@ -2640,10 +2763,10 @@
     var z = res.zipfacts, measure = spec.measure, per = z.per_words ? ' per ' + z.per_words : '';
     var pts = (z.dots || []).filter(function (d) { return typeof d.x === 'number' && typeof d.y === 'number'; })
       .map(function (d) { return { x: d.x, y: d.y, g: String(d.g) }; });
-    var head = [String(z.fact_label || 'ZIP fact') + ' across, ' + (MEASURE_LABEL[measure] || measure) + per + ' up'];
-    if (typeof z.r === 'number') head.push('r = ' + (z.r > 0 ? '+' : '') + z.r.toFixed(2) + ' over ' + z.n + ' ZIPs');
+    var head = [String(z.fact_label || zw('ZIP fact')) + ' across, ' + (MEASURE_LABEL[measure] || measure) + per + ' up'];
+    if (typeof z.r === 'number') head.push('r = ' + (z.r > 0 ? '+' : '') + z.r.toFixed(2) + ' over ' + z.n + zw(' ZIPs'));
     box.appendChild(el('p', { class: 'zch-wx-head zch-zf-head', text: head.join(' \u00b7 ') }));
-    if (pts.length < 3) { box.appendChild(el('p', { class: 'zch-muted', text: 'Too few ZIPs to draw.' })); return; }
+    if (pts.length < 3) { box.appendChild(el('p', { class: 'zch-muted', text: zw('Too few ZIPs to draw.') })); return; }
     var n = pts.length, mx = 0, my = 0;
     pts.forEach(function (d) { mx += d.x / n; my += d.y / n; });
     var sxy = 0, sxx = 0;
@@ -2651,12 +2774,12 @@
     var slope = sxx ? sxy / sxx : 0, lo = Math.min.apply(null, pts.map(function (d) { return d.x; })),
       hi = Math.max.apply(null, pts.map(function (d) { return d.x; }));
     var color = accentOf(box);
-    var canvas = el('canvas', { role: 'img', 'aria-label': 'Dots: ' + (z.fact_label || '') + ' against ' + (MEASURE_LABEL[measure] || measure) + per + ', one per ZIP' });
+    var canvas = el('canvas', { role: 'img', 'aria-label': 'Dots: ' + (z.fact_label || '') + ' against ' + (MEASURE_LABEL[measure] || measure) + per + zw(', one per ZIP') });
     box.appendChild(el('div', { class: 'zch-canvas zch-zf-dots' }, [canvas]));
     var chart = new window.Chart(canvas.getContext('2d'), {
       type: 'scatter',
       data: { datasets: [
-        { label: 'One dot per ZIP', data: pts, backgroundColor: rgba(color, 0.75), borderColor: color, pointRadius: n > 80 ? 3 : 4.5 },
+        { label: zw('One dot per ZIP'), data: pts, backgroundColor: rgba(color, 0.75), borderColor: color, pointRadius: n > 80 ? 3 : 4.5 },
         { type: 'line', label: 'Trend line', data: [{ x: lo, y: my + slope * (lo - mx) }, { x: hi, y: my + slope * (hi - mx) }],
           borderColor: EDGE, borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false }] },
       options: {
@@ -2705,7 +2828,7 @@
     panel.appendChild(head);
     var perGroup = res._wxGroupsDrawn === 0 ? [] : wxGroupLines(w, res.groups);
     if (perGroup.length) {                                                          // one line per group
-      head.appendChild(document.createTextNode(' \u00b7 one line per ' + (spec && spec.split ? String(spec.split).replace(/_/g, ' ') : 'group') + ', each over its own ZIP codes'));
+      head.appendChild(document.createTextNode(' \u00b7 one line per ' + (spec && spec.split ? String(spec.split).replace(/_/g, ' ') : 'group') + zw(', each over its own ZIP codes')));
       var ul = el('ul', { class: 'zch-wx-groups' });
       perGroup.forEach(function (g) {
         ul.appendChild(el('li', {}, [el('span', { class: 'zch-wx-key', style: 'background:' + (res.colors[g] || wxColor(w)) }),
@@ -3057,7 +3180,9 @@
     var valueAxis = {
       stacked: stacked, beginAtZero: true, grid: { color: 'rgba(128,128,128,0.18)' },
       max: percent ? 100 : undefined,
-      ticks: { callback: function (v) { return percent ? v + '%' : fmt(v, measure, true); } }
+      // nobody sold a fifth of a job: the axis of a count steps in whole numbers
+      ticks: { precision: !percent && /^(?:jobs|customers|units)$/.test(measure) ? 0 : undefined,
+               callback: function (v) { return percent ? v + '%' : fmt(v, measure, true); } }
     };
     var catAxis = { stacked: stacked, grid: { display: false } };
     if (narrow && horizontal) {                  // long names shortened on a phone (the tooltip has them whole)
@@ -3238,10 +3363,8 @@
     return 1 - Math.log(1 + lo) / Math.log(n);
   }
 
-  // "I want the time-sequences to be able to be animated through, if the user
-  // presses 'play'. Meaning it would go from 2012, to 2013, etc. and then the user can choose three levels
-  // of speed." One control for the map and for charts by period. Each step is drawn whole (no tweening),
-  // so the numbers on screen are always a period's real numbers.
+  // Play: the periods one after another, at one of three speeds. One control for the map and for charts by
+  // period. Each step is drawn whole (no tweening), so the numbers on screen are always a period's real numbers.
   var PLAY_SPEEDS = [['slow', 'Slow', 1800], ['medium', 'Medium', 900], ['fast', 'Fast', 400]];
   var playSpeed = 'medium';
   try {
@@ -3385,17 +3508,16 @@
       return fmt(v, m, short) + (shade === 'homes' ? (short ? '' : ' per 1,000 homes') : (shade === 'value' && !short ? perText : ''));
     }
     var SHADE_LABEL = { value: (MEASURE_LABEL[measure] || measure) + perText, jobs: 'Jobs', avg: 'Average job',
-                        homes: (MEASURE_LABEL[measure] || measure) + ' per 1,000 homes', fact: 'ZIP fact' };
+                        homes: (MEASURE_LABEL[measure] || measure) + ' per 1,000 homes', fact: zw('ZIP fact') };
     function factLine(z) {                                      // a tooltip's Census line
       var fz = ZF && z && ZF.values[z];
       if (!fz) return '';
       var bits = [];
       if (typeof fz.income === 'number') bits.push('median income ' + zfFmt(fz.income, 'money', true));
       if (typeof fz.homes === 'number') bits.push(zfFmt(fz.homes, 'count') + ' homes');
-      if (typeof fz.fire_vh_pct === 'number' && fz.fire_vh_pct >= 1) {   // the hazard class in the region's own words
-        var vh = (ZF.facts || []).filter(function (f) { return f && f.key === 'fire_vh_pct'; })[0];
-        bits.push(zfFmt(fz.fire_vh_pct, 'pct') + ' ' + String((vh && vh.label) || 'in the top hazard class').toLowerCase());
-      }
+      // and the first share the region's own data adds to the census figures, in the region's words
+      var own = (ZF.facts || []).filter(function (f) { return f && f.unit === 'pct' && !/^(?:owner|single_family|pre1980|built_\w+|age65)_pct$/.test(f.key); })[0];
+      if (own && typeof fz[own.key] === 'number' && fz[own.key] >= 1) bits.push(zfFmt(fz[own.key], 'pct') + ' ' + String(own.label || '').toLowerCase());
       return bits.length ? ' \u00b7 ' + bits.join(' \u00b7 ') : '';
     }
     var scales = {};
@@ -3580,9 +3702,9 @@
       }
       var top = shownNow[0];
       key.textContent = top
-        ? meta.label + ' by ZIP' + (srcFor(factKey).length ? ' (' + srcFor(factKey).join('; ') + ')' : '') +
-          ': darkest is the highest. Highest: ' + top.g + ' (' + zfFmt(top.s, unit) + ').' + (pick ? ' Tap a ZIP with jobs to open it.' : '')
-        : 'No ZIP has this fact on file.';
+        ? meta.label + zw(' by ZIP') + (srcFor(factKey).length ? ' (' + srcFor(factKey).join('; ') + ')' : '') +
+          ': darkest is the highest. Highest: ' + top.g + ' (' + zfFmt(top.s, unit) + ').' + (pick ? zw(' Tap a ZIP with jobs to open it.') : '')
+        : zw('No ZIP has this fact on file.');
       clear(missing); missing.hidden = true;
     }
     // the biggest few, then a count and
@@ -3697,8 +3819,8 @@
       });
       var parts = [el('span', { class: 'zch-muted', text: 'Shade by ' }), shadeBar];
       if (ZF && (ZF.facts || []).length) {                         // any ZIP fact
-        factSel = el('select', { class: 'zch-zf-pick', 'aria-label': 'Shade by a ZIP fact' },
-          [el('option', { value: '', text: 'A ZIP fact\u2026' })].concat(ZF.facts.map(function (f) {
+        factSel = el('select', { class: 'zch-zf-pick', 'aria-label': zw('Shade by a ZIP fact') },
+          [el('option', { value: '', text: zw('A ZIP fact\u2026') })].concat(ZF.facts.map(function (f) {
             return el('option', { value: f.key, text: f.label });
           })));
         factSel.addEventListener('change', function () {
@@ -3760,7 +3882,7 @@
           terrKeyEl.appendChild(document.createTextNode('Territories (dashed outlines): '));
           t.people.forEach(function (p, i) {
             terrKeyEl.appendChild(terrSwatch(colors[terrKey(p, i)], p.initials));
-            terrKeyEl.appendChild(document.createTextNode(' ' + (p.name || '') + ' \u00b7 ' + p.count + ' ZIPs  '));
+            terrKeyEl.appendChild(document.createTextNode(' ' + (p.name || '') + ' \u00b7 ' + p.count + zw(' ZIPs  ')));
           });
           var und = Object.keys(undrawn).sort().map(function (z) { return undrawn[z]; });
           if (und.length) terrKeyEl.appendChild(document.createTextNode(' Not drawn (no area to outline): ' + und.join(' \u00b7 ') + '.'));
@@ -3771,7 +3893,7 @@
         el('div', { class: 'zch-seg-group', role: 'group', 'aria-label': 'Layers' }, [terrBtn])]));
     }
     if (!tools.firstChild) tools.hidden = true;
-    // a map by one of the region's own areas (a site, a council, a tax area) brings its own outlines (result.shapes)
+    // a map by one of the region's own areas (a tax area, a school district) brings its own outlines (result.shapes)
     var inlineShapes = res.shapes && res.shapes.features ? (function () {
       var by = {};
       res.shapes.features.forEach(function (f) { if (f && f.properties && f.properties.z) by[f.properties.z] = f; });
@@ -3946,12 +4068,12 @@
       var wb = el('tbody');
       (w.periods || []).forEach(function (p) { wb.appendChild(el('tr', null, [el('th', { text: p }), el('td', { class: 'num', text: wxFmt(w.values[p], w) })])); });
       return el('div', { class: 'zch-table-wrap' }, [el('table', { class: 'widefat striped zch-table' }, [
-        el('thead', null, [el('tr', null, [el('th', { text: '' }), el('th', { text: wxName(w) })])]), wb])]);
+        el('thead', null, [el('tr', null, [el('th', { text: '' }), el('th', { class: 'num', text: wxName(w) })])]), wb])]);
     }
     if (res.periods.length === 1 && res.groups.length > 1 && res.totals && 'jobs' in res.totals &&
         'revenue' in res.totals && ['jobs', 'revenue', 'units'].indexOf(measure) >= 0) return groupTable(res, measure);
-    var head = el('tr', null, [el('th', { text: '' })].concat(res.groups.map(function (g) { return el('th', { text: g }); }))
-      .concat([el('th', { text: zrate ? 'Rated ZIPs together' : 'Total' })]).concat(w ? [el('th', { text: wxName(w) })] : []));
+    var head = el('tr', null, [el('th', { text: '' })].concat(res.groups.map(function (g) { return el('th', { class: 'num', text: g }); }))
+      .concat([el('th', { class: 'num', text: zrate ? zw('Rated ZIPs together') : 'Total' })]).concat(w ? [el('th', { class: 'num', text: wxName(w) })] : []));
     var cell = {};
     res.rows.forEach(function (r) { cell[r[0] + '\u0000' + r[1]] = r[2]; });
     var body = el('tbody');
@@ -3969,15 +4091,15 @@
    *  the last row is the rated ZIPs together (the hub's numbers). */
   function rateTable(res, measure) {
     var rt = res.zipfacts.rate, raw = rt.raw || {};
-    var head = el('tr', null, [el('th', { text: postcodeWord() }), el('th', { text: (MEASURE_LABEL[measure] || measure) + ' per ' + rt.words }),
-      el('th', { text: MEASURE_LABEL[measure] || measure }), el('th', { text: 'Jobs' })]);
+    var head = el('tr', null, [el('th', { text: postcodeWord() }), el('th', { class: 'num', text: (MEASURE_LABEL[measure] || measure) + ' per ' + rt.words }),
+      el('th', { class: 'num', text: MEASURE_LABEL[measure] || measure }), el('th', { class: 'num', text: 'Jobs' })]);
     var body = el('tbody'), sum = 0;
     (res.group_totals || []).forEach(function (t) {
       if (typeof raw[t.group] === 'number') sum += raw[t.group];
       body.appendChild(el('tr', null, [el('th', { text: t.group }), el('td', { class: 'num', text: fmt(t.value, measure) }),
         el('td', { class: 'num', text: fmt(raw[t.group], measure) }), el('td', { class: 'num', text: fmt(t.jobs, 'jobs') })]));
     });
-    body.appendChild(el('tr', null, [el('th', { text: 'The rated ZIPs together' }),
+    body.appendChild(el('tr', null, [el('th', { text: zw('The rated ZIPs together') }),
       el('td', { class: 'num zch-total', text: fmt(res.totals && res.totals.value, measure) }),
       el('td', { class: 'num zch-total', text: fmt(sum, measure) }), el('td', { class: 'num zch-total', text: fmt(res.totals && res.totals.jobs, 'jobs') })]));
     return el('div', { class: 'zch-table-wrap' }, [el('table', { class: 'widefat striped zch-table' }, [el('thead', null, [head]), body])]);
@@ -3989,32 +4111,39 @@
   function groupTable(res, measure) {
     var by = {};
     res.rows.forEach(function (r) { by[r[1]] = r; });
-    var head = el('tr', null, [el('th', { text: '' }), el('th', { text: 'Jobs' }), el('th', { text: 'Revenue' }),
-      el('th', { text: 'Share of ' + (measure === 'jobs' ? 'jobs' : measure === 'units' ? 'units' : 'revenue') })]);
+    var units = measure === 'units';                        // a table of units says the units first
+    var head = el('tr', null, [el('th', { text: '' })].concat(units ? [el('th', { class: 'num', text: 'Units' })] : [])
+      .concat([el('th', { class: 'num', text: 'Jobs' }), el('th', { class: 'num', text: 'Revenue' }),
+        el('th', { class: 'num', text: 'Share of ' + (measure === 'jobs' ? 'jobs' : units ? 'units' : 'revenue') })]));
     var body = el('tbody');
     res.groups.forEach(function (g) {
       var r = by[g] || [];
-      body.appendChild(el('tr', null, [el('th', { text: g }),
+      body.appendChild(el('tr', null, [el('th', { text: g })].concat(units ? [el('td', { class: 'num', text: fmt(r[2], 'units') })] : []).concat([
         el('td', { class: 'num', text: r[3] === undefined || r[3] === null ? '' : fmt(r[3], 'jobs') }),
         el('td', { class: 'num', text: r[4] === undefined || r[4] === null ? '' : fmt(r[4], 'revenue') }),
-        el('td', { class: 'num', text: typeof r[5] === 'number' ? r[5].toFixed(1) + '%' : '' })]));
+        el('td', { class: 'num', text: typeof r[5] === 'number' ? r[5].toFixed(1) + '%' : '' })])));
     });
-    body.appendChild(el('tr', null, [el('th', { text: 'Total' }),
+    body.appendChild(el('tr', null, [el('th', { text: 'Total' })].concat(units ? [el('td', { class: 'num zch-total', text: fmt(res.totals.value, 'units') })] : []).concat([
       el('td', { class: 'num zch-total', text: fmt(res.totals.jobs, 'jobs') }),
       el('td', { class: 'num zch-total', text: fmt(res.totals.revenue, 'revenue') }),
-      el('td', { class: 'num zch-total', text: '' })]));
+      el('td', { class: 'num zch-total', text: '' })])));
     return el('div', { class: 'zch-table-wrap' }, [el('table', { class: 'widefat striped zch-table' }, [el('thead', null, [head]), body])]);
   }
 
   function downloadCsv(res, spec) {
-    var q = function (s) { s = String(s === null || s === undefined ? '' : s); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    // A group's name that a spreadsheet would read as a formula gets an apostrophe before it (ZDZ_Csv has the rule); a number stays one.
+    var q = function (s) {
+      s = String(s === null || s === undefined ? '' : s);
+      if (!/^[+-]?\d[\d.]*(?:e[+-]?\d+)?(?:, ?[+-]?\d[\d.]*)?$/i.test(s) && /^(?:[\t\r\n]|[\s\u0000-\u001F\u007F\u200B]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/.test(s)) s = "'" + s;
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
     var w = !res.venn && wxOk(res) && res.weather.values ? res.weather : null;     // the weather beside each row
     var lines = [(res.venn ? ['region', 'unit', 'count', '', '', '']
                            : ['period', 'group', spec.measure + (zfOk(res) && res.zipfacts.rate ? '_per_' + String(res.zipfacts.rate.words).replace(/\D+/g, '') + '_' + res.zipfacts.rate.per : ''), 'jobs', 'revenue', 'percent_of_bar']
                              .concat(w ? ['weather_' + w.var + (w.unit === 'in' ? '_in' : w.unit === 'days' ? '_days' : '_f')] : [])).join(',')];
     res.rows.forEach(function (r) { lines.push(r.map(q).concat(w ? [q(wxNum(w.values[r[0]]))] : []).join(',')); });
     if (w && !res.rows.length) (w.periods || []).forEach(function (p) { lines.push([q(p), '', '', '', '', '', q(wxNum(w.values[p]))].join(',')); });
-    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv' });
+    var blob = new Blob(['\ufeff' + lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });     // the mark by which a spreadsheet knows the accents
     var a = el('a', { href: URL.createObjectURL(blob), download: (spec.title || 'chart').replace(/[^\w\- ]+/g, '').trim() + '.csv' });
     document.body.appendChild(a); a.click(); a.remove();
   }
@@ -4073,7 +4202,7 @@
     var people = (t && t.people) || [], colors = terrColors(t);
     var single = people.length === 1;
     var mapEl = el('div', { class: (o.compact ? 'zch-map is-compact' : 'zch-map') + ' zch-terr-map', role: 'img',
-      'aria-label': (t.title || 'Territories') + '. The list names every ZIP code.' });
+      'aria-label': (t.title || 'Territories') + zw('. The list names every ZIP code.') });
     var key = el('p', { class: 'zch-notes zch-map-key' });
     var missing = el('p', { class: 'zch-notes zch-map-missing', hidden: true });
     box.appendChild(el('div', { class: 'zch-map-wrap' }, [mapEl, key, missing]));
@@ -4181,16 +4310,16 @@
     }).catch(function () {
       if (!document.body.contains(key)) return;
       if (mapEl.parentNode) mapEl.parentNode.removeChild(mapEl);
-      key.textContent = 'The map could not load here; the list has every ZIP code.';
+      key.textContent = zw('The map could not load here; the list has every ZIP code.');
     });
     key.textContent = !people.length ? '' : t.zones
-      ? 'Each zone\u2019s ZIP codes are filled and outlined in its color, with its short name; where zones overlap the ZIP is striped.'
-        + (o.onZip ? ' Tap a ZIP to see who covers it.' : '')
+      ? zw('Each zone\u2019s ZIP codes are filled and outlined in its color, with its short name; where zones overlap the ZIP is striped.')
+        + (o.onZip ? zw(' Tap a ZIP to see who covers it.') : '')
       : (single
-      ? (people[0].self ? 'Your ZIP codes are filled and outlined in your color.'
-                        : (people[0].initials || 'Their') + '’s ZIP codes are filled and outlined in their color.')
-      : 'Each person’s ZIP codes are filled and outlined in their color, with their initials; a shared ZIP is striped in both colors.')
-      + (o.onZip ? ' Tap a ZIP to see who covers it.' : '');
+      ? (people[0].self ? zw('Your ZIP codes are filled and outlined in your color.')
+                        : (people[0].initials || 'Their') + zw('’s ZIP codes are filled and outlined in their color.'))
+      : zw('Each person’s ZIP codes are filled and outlined in their color, with their initials; a shared ZIP is striped in both colors.'))
+      + (o.onZip ? zw(' Tap a ZIP to see who covers it.') : '');
   }
   /** Beside the map: each person with their color, initials, name and ZIP count; the ZIPs a tap away. */
   function territoryList(t, onZip) {
@@ -4207,8 +4336,8 @@
           el('strong', { text: p.name || p.initials || '?' }),
           p.self ? el('span', { class: 'zch-muted', text: ' (you)' }) : null,
           p.admin_only ? el('span', { class: 'zch-muted', text: ' (admin tier only)' }) : null,
-          el('span', { class: 'zch-muted', text: ' · ' + p.count + ' ZIP code' + (p.count === 1 ? '' : 's') })]),
-        el('details', { class: 'zch-terr-more', open: (t.people.length === 1) || null }, [el('summary', { text: 'ZIP codes' }), zips])]));
+          el('span', { class: 'zch-muted', text: ' · ' + p.count + zw(p.count === 1 ? ' ZIP code' : ' ZIP codes') })]),
+        el('details', { class: 'zch-terr-more', open: (t.people.length === 1) || null }, [el('summary', { text: zw('ZIP codes') }), zips])]));
     });
     return ul;
   }
@@ -4235,7 +4364,7 @@
     if ((t.rules || []).length) {
       var ol = el('ol', { class: 'zch-terr-rules zch-muted' });
       t.rules.forEach(function (r) { ol.appendChild(el('li', { text: r.sentence + (r.live ? ' (live)' : ' (shadow)') })); });
-      holder.appendChild(el('details', {}, [el('summary', { text: 'The rules that decide this ZIP' }), ol]));
+      holder.appendChild(el('details', {}, [el('summary', { text: zw('The rules that decide this ZIP') }), ol]));
     }
   }
   /** The whole territory answer in a box (the page's view, and the card's compact one). */
@@ -4384,9 +4513,10 @@
     this.form = el('form', { class: 'zch-w-ask', onsubmit: function (e) { e.preventDefault(); self.ask(); } }, [this.input, this.go]);
     this.clarify = el('div', { class: 'zch-w-clarify', hidden: true });
     this.title = el('div', { class: 'zch-w-title' });
-    this.lookBtn = el('button', { type: 'button', class: 'zch-w-btn zch-w-look', 'aria-label': 'Chart type', 'aria-expanded': 'false',
+    // Both stay away until there is a chart to say something about: before that the first has no picture and the second no words.
+    this.lookBtn = el('button', { type: 'button', class: 'zch-w-btn zch-w-look', 'aria-label': 'Chart type', 'aria-expanded': 'false', hidden: true,
       onclick: function () { self.toggle('picker'); } });
-    this.infoBtn = el('button', { type: 'button', class: 'zch-w-btn', 'aria-label': 'Details', 'aria-expanded': 'false',
+    this.infoBtn = el('button', { type: 'button', class: 'zch-w-btn', 'aria-label': 'Details', 'aria-expanded': 'false', hidden: true,
       onclick: function () { self.toggle('details'); } }, [svg(UI.info, 24)]);
     this.fullBtn = el('button', { type: 'button', class: 'zch-w-btn', 'aria-label': 'Open full screen', title: 'Full screen',
       onclick: function () { self.openFull(); } }, [svg(UI.full, 24)]);
@@ -4452,8 +4582,7 @@
   };
 
   Widget.prototype.start = function () {
-    var self = this;
-    this.loadAccess();
+    var self = this, given = false;
     // the chat's "Open in Charts" button launches this widget (the dashboard surface; App is the full page) with
     // the chart it read, on the theme's zdz_app_launch event. A launch before this widget exists sits in sessionStorage.
     document.addEventListener('zdz_app_launch', function (ev) {
@@ -4462,10 +4591,19 @@
       var h = promptFromLaunch(d.options);
       if (!h) return;
       try { sessionStorage.removeItem('zdz_kpi_prompt'); } catch (e) { /* consumed here */ }
+      given = true;
       self.openHandover(h);
     });
     var handed = storedLaunchPrompt();
-    if (handed) { this.openHandover(handed); return; }
+    if (handed) { given = true; this.openHandover(handed); }
+    (window.zdzWhenShown || function (el, fn) { fn(); })(this.root, function () {
+      self.loadAccess();
+      if (!given) self.showLast();
+    });
+  };
+
+  /** What the card showed last, or the first chart of all. */
+  Widget.prototype.showLast = function () {
     var last = recall();
     if (last && last.labels) this.labels = last.labels;
     this.chosen = !!(last && last.look);
@@ -4545,9 +4683,10 @@
   };
 
   Widget.prototype.runSpec = function (spec, look) {
-    var self = this;
+    var self = this, mine = turn(this);
     this.busy(true);
     api('POST', '/run', { spec: spec, caption: false }).then(function (r) {
+      if (mine !== self.turn) return;
       self.busy(false);
       if (!r.ok) return self.problem(r.error);
       r.data.status = 'chart';
@@ -4557,14 +4696,16 @@
     });
   };
 
-  Widget.prototype.ask = function () {
+  Widget.prototype.ask = function (alone) {
     var self = this, q = this.input.value.trim();
     if (!q) return;
+    var mine = turn(this);
     this.asked = q;
     this.chosen = false;                 // a new question gets its own best look
     this.busy(true);
     var onScreen = this.drawn || null;   // the chart on screen, for a follow-up's boost
-    api('POST', '/ask', { question: q, previous_spec: this.spec }).then(function (r) {
+    api('POST', '/ask', { question: q, previous_spec: alone === true ? null : this.spec }).then(function (r) {
+      if (mine !== self.turn) return;
       self.busy(false);
       if (!r.ok) return self.problem(r.error);
       self.fromAsk = true;
@@ -4584,6 +4725,12 @@
     var local = !!((err && err.local) || C.local);
     box.appendChild(el('p', { class: 'zch-w-msg', text: local ? ((err && err.message) || C.localText || 'Charts is in local mode.')
       : (err && err.code === 'hub_unavailable') ? 'Charts is offline right now.' : ((err && err.message) || 'Something went wrong.') }));
+    if (!local && err && (err.code === 'hub_unavailable' || err.code === 'network')) {
+      var self = this;
+      box.appendChild(el('button', { type: 'button', class: 'zch-kept-off', text: 'Try again', onclick: function () {
+        if (self.input.value.trim()) self.ask(); else self.runSpec(self.spec || { title: 'Revenue by year' }, null);
+      } }));
+    }
   };
 
   function defaultLook(spec, res) {
@@ -4636,7 +4783,8 @@
     // A question back, with ready-made answers to tap.
     var c = clear(this.clarify);
     c.hidden = !(this.status === 'clarify' || this.status === 'unsupported');
-    if (!c.hidden) {
+    if (this.fromAsk && res && (res.kept || []).length) { c.hidden = false; keptLine(c, this, res); }
+    if (this.status === 'clarify' || this.status === 'unsupported') {
       c.appendChild(el('p', { class: 'zch-w-q', text: spec.clarify_question || '' }));
       (spec.clarify_options || []).forEach(function (o) {
         c.appendChild(el('button', { type: 'button', class: 'zch-w-opt', text: o,
@@ -4710,8 +4858,9 @@
     // Details: how it was read, notes, caption, as-of.
     var dt = clear(this.details);
     var bits = [];
-    if (spec.assumptions && spec.assumptions.length) bits.push(spec.assumptions.join(' · '));
-    if (res && res.notes && res.notes.length) bits.push(res.notes.join(' '));
+    var said = (res && res.notes) || [], more = (spec.assumptions || []).filter(function (a) { return said.indexOf(a) < 0; });
+    if (more.length) bits.push(more.join(' · '));
+    if (said.length) bits.push(noteText(said));
     if (this.caption) bits.push(this.caption);
     if (this.meta.data_as_of) bits.push('Data as of ' + this.meta.data_as_of);
     var why = whyLine(ch);

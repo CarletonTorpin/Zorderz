@@ -32,7 +32,6 @@
  * for correctness on the wire, the row for accountability. The expander honours
  * either.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -93,6 +92,9 @@ class ZSCH_Series_Write {
 		if ( null !== $actor_id && class_exists( 'ZSCH_Appointments' )
 			&& ! ZSCH_Appointments::can_modify( (int) $actor_id, $row ) ) {
 			return new WP_Error( 'zsch_forbidden', 'You cannot change that appointment.', array( 'status' => 403 ) );
+		}
+		if ( null !== $actor_id && ZSCH_Time_Ask::must_ask( (int) $actor_id, $row ) ) {
+			return new WP_Error( 'zsch_forbidden', ZSCH_Time_Ask::series_words( $row ), array( 'status' => 403 ) );
 		}
 		if ( '' === trim( (string) ( $row['rrule'] ?? '' ) ) ) {
 			return new WP_Error( 'zsch_not_a_series', 'That appointment does not repeat, so there is no occurrence to change.', array( 'status' => 400 ) );
@@ -405,6 +407,18 @@ class ZSCH_Series_Write {
 			return new WP_Error( 'zsch_split_failed', $sp['error'], array( 'status' => 400, 'code' => $sp['code'] ) );
 		}
 
+		if ( isset( $changes['rrule'] ) && '' !== trim( $changes['rrule'] ) ) {
+			// The new series repeats another way (a visit moved from Wednesday to Thursday); how many are left stays as it is.
+			$rule = ZSCH_RRule::parse( $changes['rrule'], true );
+			$left = ZSCH_RRule::parse( $sp['new']['rule'], true );
+			if ( empty( $rule['ok'] ) ) {
+				return new WP_Error( 'zsch_split_failed', (string) ( $rule['error'] ?? 'That repeat could not be read.' ), array( 'status' => 400 ) );
+			}
+			$rule['count']     = $left['count'];
+			$rule['until_utc'] = $left['until_utc'];
+			$sp['new']['rule'] = ZSCH_RRule::to_string( $rule );
+		}
+
 		/* UNDER THE SERIES LOCK. This rewrites the master's rrule,
 		 * cancellation of the same series could each lose the other's work. */
 		$lock = self::series_lock( $master );
@@ -434,6 +448,12 @@ class ZSCH_Series_Write {
 		/*
 		 * that 25-hour "day" as its template. */
 		$ne_utc   = ZSCH_Series::instance_end_utc( $master, $ns_utc );
+		if ( isset( $changes['end_local'] ) && '' !== $changes['end_local'] ) { // a new length, as the form has it
+			$ne_utc = ZSCH_Series::local_to_utc( (string) $changes['end_local'], $tz );
+			if ( '' === $ne_utc || strcmp( $ne_utc, $ns_utc ) <= 0 ) {
+				return new WP_Error( 'zsch_bad_end', 'The end is not after the start. Fix the Ends field and save again.', array( 'status' => 400 ) );
+			}
+		}
 
 		/*
 		 * The overrides and EXDATEs past the cut are keyed in the ORIGINAL
@@ -600,10 +620,14 @@ class ZSCH_Series_Write {
 				$payload['overrides_retimed']  = 0;
 				$payload['new']['id']          = 0;
 			}
+			/* translators: %d: a number of occurrences */
+			$some = sprintf( _n( '%d changed occurrence', '%d changed occurrences', $affected, 'zorderz' ), $affected );
 			return new WP_Error( $undone ? 'zsch_split_rolled_back' : 'zsch_split_partial',
 				$undone
-					? sprintf( 'The series was NOT split: %d changed occurrence(s) could not be moved onto the new series, so nothing was saved. Try again; if it keeps happening, change those occurrences one at a time.', $affected )
-					: sprintf( 'The series was split, but %d changed occurrence(s) could not be moved onto the new series and may now appear twice. Reload the calendar and check the dates after the split.', $affected ),
+					/* translators: %s: "3 changed occurrences" */
+					? sprintf( __( 'The series was NOT split: %s could not be moved onto the new series, so nothing was saved. Try again; if it keeps happening, change those occurrences one at a time.', 'zorderz' ), $some )
+					/* translators: %s: "3 changed occurrences" */
+					: sprintf( __( 'The series was split, but %s could not be moved onto the new series and may now appear twice. Reload the calendar and check the dates after the split.', 'zorderz' ), $some ),
 				array_merge( array( 'status' => 500, 'rolled_back' => $undone, 'occurrences_affected' => $affected,
 					'overrides_not_moved' => $missed, 'rekey_failed' => (int) $rk['failed'] ), $payload ) );
 		}
@@ -1446,19 +1470,17 @@ class ZSCH_Series_Write {
 		return true;
 	}
 
-	/** @return array|WP_Error */
 	/**
 	 * ONE shape for every scoped write, so the editor can have ONE opinion.
-	 *
-	 * ── WHY THIS EXISTS ───────────────────────────────────────────────────
 	 *
 	 * MERGES rather than replaces — callers read appointment fields, `graph`
 	 * and `warnings` off these returns, and an envelope that swallowed the
 	 * payload would be a different bug with the same symptom.
 	 *
 	 * A WP_Error passes straight through: an error already has a shape, and
-	 * wrapping one would announce `success => true` over a failure, which is
-	 * the exact class of lie this whole change is about.
+	 * wrapping one would announce `success => true` over a failure.
+	 *
+	 * @return array|WP_Error
 	 */
 	private static function envelope( $payload ) {
 		if ( is_wp_error( $payload ) ) {
@@ -1472,7 +1494,7 @@ class ZSCH_Series_Write {
 		$t = self::table();
 		$r = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", (int) $id ), ARRAY_A ); // phpcs:ignore
 		if ( ! $r ) {
-			return new WP_Error( 'zsch_not_found', 'Saved, but could not be read back.', array( 'status' => 500 ) );
+			return new WP_Error( 'zsch_not_found', __( 'It was saved, but it could not be shown. Look at the calendar before you try again.', 'zorderz' ), array( 'status' => 500 ) );
 		}
 		return ZSCH_Appointments::shape_row( $r );
 	}

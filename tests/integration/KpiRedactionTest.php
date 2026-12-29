@@ -12,6 +12,11 @@ use PHPUnit\Framework\TestCase;
 
 final class KpiRedactionTest extends WP_UnitTestCase {
 
+	public function set_up() {
+		parent::set_up();
+		ZDZ_Data_Permissions::flush_cache(); // its answers last a request, and each test is one
+	}
+
 	/** Invoke the private per-user financial filter on the singleton. */
 	private function filter_for( array $metrics, int $uid ): array {
 		$kpi = ZDZ_KPI_Metrics::get_instance();

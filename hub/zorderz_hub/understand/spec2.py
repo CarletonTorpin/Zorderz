@@ -29,7 +29,7 @@ Fields (every one optional):
   clarify_question, clarify_options
   weather     {var, view, lag, by_group}: the weather where the jobs were, beside the chart;
               by_group true: one line per group of a place split, each over its own jobs' ZIPs
-  zipfacts    {view, fact, per}: what each ZIP is like (Census, the state fire agency), on a chart by ZIP
+  zipfacts    {view, fact, per}: what each ZIP is like (Census, the region's layers), on a chart by ZIP
 
 Version 1 (the spec the website's chips edit) is still what compute.run reads; to_v1()
 writes one per window. from_v1() reads a version-1 spec back (a follow-up to a chart the
@@ -53,7 +53,7 @@ ORIENTATIONS = ("auto", "vertical", "horizontal")
 LABELS = ("none", "value", "percent", "value_percent")
 LIST_FILTERS = ("products", "work_types", "salespeople", "areas", "lead_sources", "tags", "accounts",
                 "partners", "original_sources", "zips",
-                "safety_sites", "safety_councils",   
+                "communities", "districts",
                 "tax_areas", "coast_bands",               
                 "coast_sides",                            # Coastal / Inland
                 "regions")                                # the pack's regions
@@ -65,7 +65,7 @@ KEYS = ("intent", "measure", "periods", "compare", "to_date", "to_date_cut", "ov
         "date_part", "split", "facet", "filters", "series", "merge", "agg", "rank", "top_n", "share",
         "chart_type", "orientation", "labels", "clarify_question", "clarify_options",
         "weather",                                    # weather beside the chart (weatherview.py)
-        "zipfacts")                                   # Census and fire-zone facts by ZIP (zipview.py)
+        "zipfacts")                                   # Census and hazard-zone facts by ZIP (zipview.py)
 
 _ONE = r"(?:\d{4}(?:-(?:q[1-4]|h[12]|w\d{2}|winter|spring|summer|fall|\d{2}(?:-\d{2})?))?)"
 PERIOD_RE = re.compile(r"^(?:all|ytd|qtd|mtd|this_year|last_\d{1,3}[dwmy]|" + _ONE +
@@ -108,7 +108,7 @@ def sparse(spec):
 
 # ---------------------------------------------------------------- schema (for the model)
 def schema(pack, lead_sources=(), partners=(), accounts=()):
-    """JSON schema for LM Studio's structured output: every value from a closed list, so a
+    """JSON schema for a model server's structured output: every value from a closed list, so a
     model can only pick, never invent. Short and sparse: nothing is required."""
     def arr(values):
         return {"type": "array", "items": {"type": "string", "enum": list(values)}, "uniqueItems": True}
@@ -310,7 +310,7 @@ PUBLIC_FILTERS = ("products", "work_types", "salespeople", "areas", "lead_source
                   "customer_type", "repeat_customers_only", "exclude_lead_sources", "original_sources",
                   "partners", "customers", "exclude_products", "exclude_tags", "exclude_areas",
                   "exclude_salespeople", "exclude_work_types", "exclude_partners", "months", "day_cut", "zips",
-                  "safety_sites", "safety_councils", "tax_areas", "coast_bands", "coast_sides", "payment", "regions",
+                  "communities", "districts", "tax_areas", "coast_bands", "coast_sides", "payment", "regions",
                   "job_min", "job_max")                                                   
 
 

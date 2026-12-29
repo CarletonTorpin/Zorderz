@@ -26,7 +26,8 @@
  * Decoding never calls the billing system, the CRM or anything outside the site. decode( $text, $show ) shows plain words
  * only when the caller says the reader is the writer or the admin tier ($show true); otherwise "a customer" /
  * "[private]". from_reader() keeps a code a model wrote back only when it was in what it was given, so
- * "list ⟦c:1⟧ … ⟦c:9999⟧" reveals no one.
+ * "list ⟦c:1⟧ … ⟦c:9999⟧" reveals no one; one that was given and comes back in other brackets is still that code
+ * (ZDZ_Private_Codes).
  *
  *   company text   encode( …, array( 'company' => true ) ): words the business wrote (a catalog, a prompt). The two
  *                  rules that fire on ONE word (a known surname with a capital, a product id) are off in it; a full
@@ -47,9 +48,17 @@
  *                  business's region fills the list (option zdz_private_places, filter zdz_private_places).
  *   plain words    words the business uses that are never a name on their own (its product words) join COMMON
  *                  (option zdz_private_plain_words, filter zdz_private_plain_words).
+ *   phones and     however they are written (ZDZ_Contact_Reader): "(555) 555 - 0142", "1450 oak st", "job at 1450 Oak", and
+ *   streets        the streets of the business's own customers by name. A price, a size, a count, and an item's number stay:
+ *                  what is coded a model cannot count. Never for Hours, whose stored notes keep the rules they were coded with.
+ *   JSON and HTML  a line's end written "\n", a letter written "\u2019", "&nbsp;", and "&#39;" are read as what they are, and
+ *                  written back.
+ *   lost or shown  never: a pattern that gives up on a long text reads it in pieces, and a piece it cannot read is coded whole
+ *                  (ZDZ_Contact_Text::in_pieces()).
  *
  * Not caught: a first name outside a contact phrase (too many are plain words: Will, Grant, Bill, Mark), a name in no
- * business record and in no work phrase, and anything written on a picture.
+ * business record and in no work phrase, a street or a phone number that nothing says is one (ZDZ_Contact_Reader), and
+ * anything written on a picture.
  *
  * @package Zorderz
  */
@@ -57,6 +66,10 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zdz-contact-text.php';
+require_once __DIR__ . '/class-zdz-contact-reader.php';  // phone numbers and streets, however they are written
+require_once __DIR__ . '/class-zdz-private-codes.php';   // a code as a model may write it back
 
 if ( ! class_exists( 'ZDZ_Sealed' ) ) {
 	require_once __DIR__ . '/class-zdz-sealed.php'; // codes are always cut; never fall back to an e-code
@@ -76,10 +89,10 @@ class ZDZ_Private {
 	/**
 	 * Words that are surnames but also plain English; alone they are never taken for a customer. "business" and
 	 * "businesses" ("Tell me everything about the business …"), and every month and weekday name in full (with a
-	 * customer surnamed Thursday, "worked Thursday 7 to 3" must keep its day). A business adds its own product words
-	 * with plain_words().
+	 * customer surnamed Thursday, "worked Thursday 7 to 3" must keep its day). A business adds its own product words:
+	 * Identity Pack catalog.yml vocabulary.plain_words (option PLAIN_WORDS_OPT, filter zdz_private_plain_words).
 	 */
-	const COMMON = array( 'business', 'businesses', 'wood', 'woods', 'price', 'young', 'king', 'rose', 'may', 'white', 'brown', 'green', 'black', 'gray', 'grey', 'hill', 'hills', 'lane', 'park', 'parks', 'street', 'stone', 'long', 'short', 'little', 'bell', 'bird', 'fox', 'wolf', 'cook', 'baker', 'mason', 'carpenter', 'smith', 'miller', 'hunter', 'fisher', 'turner', 'porter', 'cole', 'west', 'east', 'north', 'south', 'case', 'chase', 'page', 'grant', 'hope', 'joy', 'love', 'rich', 'sharp', 'swift', 'strong', 'best', 'good', 'gold', 'silver', 'day', 'night', 'week', 'march', 'april', 'june', 'august', 'january', 'february', 'july', 'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'shop', 'job', 'house', 'home', 'door', 'doors', 'screen', 'screens', 'window', 'windows', 'install', 'service', 'office', 'yard', 'garage', 'patio', 'side', 'front', 'back', 'top', 'mesh', 'frame', 'vent', 'vents', 'roll', 'cut', 'drive', 'route', 'walk', 'truck', 'van', 'lunch', 'break', 'today', 'yesterday', 'morning', 'afternoon', 'evening', 'noon', 'midnight', 'hour', 'hours', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'and', 'the', 'for', 'with', 'from', 'over', 'then', 'also', 'more', 'less', 'done', 'new', 'old' );
+	const COMMON = array( 'business', 'businesses', 'wood', 'woods', 'price', 'young', 'king', 'rose', 'may', 'white', 'brown', 'green', 'black', 'gray', 'grey', 'hill', 'hills', 'lane', 'park', 'parks', 'street', 'stone', 'long', 'short', 'little', 'bell', 'bird', 'fox', 'wolf', 'cook', 'baker', 'mason', 'carpenter', 'smith', 'miller', 'hunter', 'fisher', 'turner', 'porter', 'cole', 'west', 'east', 'north', 'south', 'case', 'chase', 'page', 'grant', 'hope', 'joy', 'love', 'rich', 'sharp', 'swift', 'strong', 'best', 'good', 'gold', 'silver', 'day', 'night', 'week', 'march', 'april', 'june', 'august', 'january', 'february', 'july', 'september', 'october', 'november', 'december', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'shop', 'job', 'house', 'home', 'install', 'service', 'office', 'yard', 'garage', 'side', 'front', 'back', 'top', 'drive', 'route', 'walk', 'truck', 'van', 'lunch', 'break', 'today', 'yesterday', 'morning', 'afternoon', 'evening', 'noon', 'midnight', 'hour', 'hours', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun', 'and', 'the', 'for', 'with', 'from', 'over', 'then', 'also', 'more', 'less', 'done', 'new', 'old' );
 
 	/**
 	 * Places of two or more words, where the business works and nearby. Written as the whole place, their words are a
@@ -107,8 +120,11 @@ class ZDZ_Private {
 	 * vocabulary.visit_words (option zdz_private_job_words), and code with the zdz_private_job_words filter.
 	 */
 	const BEFORE = array( 'the', 'at', 'for', 'with', 'from', 'to', 'over', 'customer', 'client', 'mr', 'mrs', 'ms', 'miss', 'dr' );
-	/** Words that make a name a business, not a person: such a name is still coded whole, but gives no "surname". */
-	const BUSINESS = array( 'llc', 'inc', 'corp', 'corporation', 'co', 'company', 'companies', 'business', 'businesses', 'service', 'services', 'construction', 'contractors', 'contracting', 'builders', 'building', 'hoa', 'association', 'assn', 'glass', 'depot', 'group', 'homes', 'realty', 'real', 'estate', 'properties', 'property', 'management', 'church', 'school', 'apartments', 'apartment', 'condo', 'condos', 'village', 'estates', 'club', 'community', 'center', 'centre', 'screens', 'screen', 'windows', 'doors', 'supply', 'supplies', 'solutions', 'design', 'designs', 'studio', 'shop', 'store', 'market', 'hotel', 'inn', 'resort', 'ranch', 'farms', 'farm', 'trust', 'family', 'partners', 'enterprises', 'industries', 'systems', 'pool', 'pools', 'landscaping', 'roofing', 'painting', 'plumbing', 'electric', 'hvac', 'the', 'of', 'and' );
+	/**
+	 * Words that make a name a business, not a person: such a name is still coded whole, but gives no "surname". Short on
+	 * purpose: of a name with none of them, each word alone is hidden too ("Rivera Bakery": Rivera is a person's name).
+	 */
+	const BUSINESS = array( 'llc', 'inc', 'corp', 'corporation', 'co', 'company', 'companies', 'business', 'businesses', 'service', 'services', 'construction', 'contractors', 'contracting', 'builders', 'building', 'hoa', 'association', 'assn', 'group', 'homes', 'realty', 'real', 'estate', 'properties', 'property', 'management', 'church', 'school', 'apartments', 'apartment', 'condo', 'condos', 'village', 'estates', 'club', 'community', 'center', 'centre', 'supply', 'supplies', 'solutions', 'design', 'designs', 'studio', 'shop', 'store', 'market', 'hotel', 'inn', 'resort', 'ranch', 'farms', 'farm', 'trust', 'family', 'partners', 'enterprises', 'industries', 'systems', 'landscaping', 'roofing', 'painting', 'plumbing', 'electric', 'the', 'of', 'and' );
 
 	/** Words a first name follows in a contact phrase. */
 	const CONTACT = array( 'to', 'with', 'w', 'per', 'from', 'for', 'call', 'called', 'spoke', 'sp', 'talked', 'told', 'asked', 'text', 'texted', 'emailed', 'mr', 'mrs', 'ms', 'dr', 'vm', 'lvm', 'voicemail', 'msg', 'message', 'messaged' );
@@ -127,7 +143,7 @@ class ZDZ_Private {
 	/** First names that are everyday words in invoices and notes: never taken for a first name alone. */
 	const PLAIN_FIRST = array( 'will', 'bill', 'mark', 'max', 'art', 'rob', 'sue', 'don', 'jack', 'ray', 'chuck', 'guy', 'gene', 'herb', 'dawn', 'eve', 'grace', 'faith', 'sky', 'summer', 'ivy', 'iris', 'penny', 'dean', 'wade', 'drew', 'cliff', 'glen', 'dale', 'rod', 'pierce', 'lance', 'miles', 'standard', 'premier', 'royal', 'major', 'sterling', 'pearl', 'ruby', 'amber', 'jade', 'crystal', 'sandy', 'rusty', 'bud', 'buck', 'sonny', 'king', 'prince', 'earl', 'duke', 'baron', 'carol', 'joy', 'hope', 'patience', 'temperance', 'honor', 'justice', 'august', 'june', 'april', 'may', 'jan', 'les', 'van', 'ted' );
 
-	const AFTER  = array( 'job', 'jobs', 'house', 'home', 'place', 'residence', 'property', 'install', 'installation', 'project', 'estimate', 'invoice', 'measure', 'repair', 'family' );
+	const AFTER  = array( 'job', 'jobs', 'house', 'home', 'place', 'residence', 'property', 'install', 'installation', 'project', 'estimate', 'invoice', 'order', 'visit', 'measure', 'appointment', 'delivery', 'repair', 'family' );
 
 	/** The purpose whose key, index and code handling are the Hours app's own (its stored notes). */
 	const LEGACY_HOURS = 'hours';
@@ -137,13 +153,14 @@ class ZDZ_Private {
 
 	private static $coders = array();
 
-	/** @var array|null this request's word lists: ['common' => set, 'places' => by first word] */
+	/** @var array|null this request's word lists: ['common' => set, 'places' => by first word, …] */
 	private static $lists = null;
 
 	private $purpose;
 	private $opts;
 	private $memo_name = array();
 	private $memo_idx  = null;
+	private $in_json   = '';     // while encode() reads JSON: the blank that holds a place (json_read())
 	private $salt      = null;   // this request's salt for the sealing nonce
 	private $memo_plain = null;  // words a plugin says are never a first name (zdz_private_not_first_names)
 	private $memo_var   = array( '', array() );   // [ the list's signature, its names' other orders ]
@@ -248,12 +265,21 @@ class ZDZ_Private {
 				$first[] = str_replace( ' ', '\s+', preg_quote( mb_convert_case( $w, MB_CASE_TITLE, 'UTF-8' ), '/' ) );
 			}
 		}
-		return self::$lists = array( 'common' => $common, 'places' => $by_first, 'after' => $after, 'street_end' => $end ? '|' . implode( '|', $end ) : '', 'street_first' => implode( '|', $first ) );
+		return self::$lists = array( 'common' => $common, 'plain' => $plain, 'places' => $by_first, 'after' => $after, 'street_end' => $end ? '|' . implode( '|', $end ) : '', 'street_first' => implode( '|', $first ) );
 	}
 
 	/** The words this site treats as plain English (COMMON and the business's plain words): [ word => true ]. */
 	public static function common_words() {
 		return self::lists()['common'];
+	}
+
+	/** The business's own plain words, one by one ("floor lamp" as two): [ word => true ]. */
+	public static function plain_words() {
+		$out = array();
+		foreach ( self::lists()['plain'] as $line ) {
+			$out += array_fill_keys( explode( ' ', $line ), true );
+		}
+		return $out;
 	}
 
 	/** The multi-word places this site never reads as a name (lower case, normalised). Empty unless the business sets them. */
@@ -270,6 +296,7 @@ class ZDZ_Private {
 	/** Read the word lists again (after the options change; tests). */
 	public static function flush_lists() {
 		self::$lists = null;
+		ZDZ_Contact_Reader::flush();
 	}
 
 	private static function is_common( $w ) {
@@ -365,13 +392,14 @@ class ZDZ_Private {
 	public function new_request() {
 		$this->salt       = null;
 		$this->memo_plain = null;   // a plugin's words read again (a catalog edited during a long run)
-		self::$lists      = null;   // and the business's word lists
+		self::flush_lists();        // and the business's word lists
 	}
 
 	public function seal( $plain ) {
 		if ( ! self::can_seal() ) {
 			return self::OPEN . 'e:' . self::CLOSE; // no libsodium: drop the detail rather than store it
 		}
+		$plain = '' !== $this->in_json ? self::json_written( (string) $plain, $this->in_json ) : $plain;
 		$nonce = $this->nonce( $plain );
 		return self::OPEN . 'e:' . self::b64( $nonce . sodium_crypto_secretbox( (string) $plain, $nonce, $this->key() ) ) . self::CLOSE;
 	}
@@ -447,6 +475,8 @@ class ZDZ_Private {
 	 *   team    norm(name) => true        (people who work here, and the business's own names: never encoded)
 	 *   first   norm(word) => true        (the first word of a person's name, not a common word, not a team member's;
 	 *                                      coded only in a contact phrase)
+	 *   unread  true                      (only when a table of customers could not be read: whoever must not miss a name
+	 *                                      asks for this first; such a list is kept for five minutes, not for hours)
 	 */
 	public function index() {
 		if ( null !== $this->memo_idx ) {
@@ -460,8 +490,8 @@ class ZDZ_Private {
 				set_transient( $this->opts['index'], $c, ( $c['ledger'] || $c['other'] ) ? 12 * HOUR_IN_SECONDS : 300 );
 			}
 			if ( ! empty( $c['surname'] ) && is_array( $c['surname'] ) ) {
-				// a list kept by an older build may name a word BUSINESS now holds ("business"), which no build of
-				// this one would; it goes at once rather than when the list is next built
+				// the list is kept for hours: a word that an update made a business word goes at once, not when the
+				// list is next built
 				$c['surname'] = array_diff_key( $c['surname'], array_flip( self::BUSINESS ) );
 			}
 			$this->memo_idx = $c;
@@ -475,6 +505,7 @@ class ZDZ_Private {
 			if ( null === $rows || '' !== (string) $wpdb->last_error ) {
 				error_log( $this->opts['log'] . ': the customer list could not be read from ' . $t . ' (' . $wpdb->last_error . '); names are found only by their phrases' ); // phpcs:ignore
 				$rows = array();
+				$idx['unread'] = true;
 			}
 			foreach ( $rows as $r ) {
 				$k = self::norm( $r['customer_name'] );
@@ -520,7 +551,7 @@ class ZDZ_Private {
 			$idx['first'] = self::first_names( $idx );   // Hours' list keeps its own keys
 		}
 		$idx['sig'] = $sig;
-		set_transient( $this->opts['index'], $idx, ( $idx['ledger'] || $idx['other'] ) ? 12 * HOUR_IN_SECONDS : 300 );
+		set_transient( $this->opts['index'], $idx, ( $idx['ledger'] || $idx['other'] ) && empty( $idx['unread'] ) ? 12 * HOUR_IN_SECONDS : 300 );
 		$this->memo_idx = $idx;
 		return $idx;
 	}
@@ -580,55 +611,190 @@ class ZDZ_Private {
 	 * name rules are off.
 	 */
 	public function encode( $text, $idx = null, $keep_codes = false, $scope = null, array $opts = array() ) {
+		return ZDZ_Contact_Reader::as_own_text( ! empty( $opts['company'] ) || ! $this->cuts_codes(), function () use ( $text, $idx, $keep_codes, $scope, $opts ) {
+			return $this->encode_text( $text, $idx, $keep_codes, $scope, $opts );
+		} );
+	}
+
+	private function encode_text( $text, $idx, $keep_codes, $scope, array $opts ) {
+		$text = ZDZ_Contact_Reader::readable( (string) $text );
+		$mark = $this->cuts_codes() ? self::json_mark( $text ) : '';
+		if ( '' === $mark ) {
+			return $this->encode_words( $text, $idx, $keep_codes, $scope, $opts );
+		}
+		$this->in_json = $mark;
+		try {
+			return self::json_written( $this->encode_words( self::json_read( $text, $mark, empty( $opts['company'] ) ), $idx, $keep_codes, $scope, $opts ), $mark );
+		} finally {
+			$this->in_json = '';
+		}
+	}
+
+	/**
+	 * JSON writes the end of a line as "\n", and that n sticks to the next word: a street, a name, or a gate code right behind it
+	 * would not be seen. While the rules read, it is a blank and a line's end, as many bytes; json_written() puts it back. A letter
+	 * that JSON writes as a number ("O\u2019Example", "Jos\u00e9") is the letter from then on: the same to whoever reads it, also in
+	 * JSON that stands inside of JSON. Not in the business's own text ($letters false): a prompt goes out byte for byte, or a
+	 * provider's cache does not know it again. HTML's "&nbsp;" is a blank, too. $mark: json_mark().
+	 */
+	private static function json_read( $text, $mark, $letters ) {
+		if ( $letters && preg_match( '/\\\\?"\s*[:,\]}]/', $text ) ) {
+			// two backslashes: JSON inside of JSON. A quote, a backslash, a control character, and this class's own two brackets stay numbers
+			$with = preg_replace_callback( '/(?<!\\\\)(\\\\{1,2})u(?:d[89ab][0-9a-f]{2}\1ud[c-f][0-9a-f]{2}|(?!27e[67])(?:00[a-f][0-9a-f]|0[1-9a-f][0-9a-f]{2}|[1-9a-ce-f][0-9a-f]{3}|d[0-7][0-9a-f]{2}))/i', static function ( $m ) {
+				$c = json_decode( '"' . str_replace( $m[1], '\\', $m[0] ) . '"' );
+				return is_string( $c ) ? $c : $m[0];
+			}, $text );
+			$text = is_string( $with ) ? $with : $text;
+		}
+		return strtr( $text, array( " \n" => "$mark\n", " \r" => "$mark\r", " \t" => "$mark\t", " \f" => "$mark\f", '\n' => " \n", '\r' => " \r", '\t' => " \t", '\f' => " \f", '&nbsp;' => "$mark\u{A0}" ) );
+	}
+
+	private static function json_written( $text, $mark ) {
+		return strtr( $text, array( " \n" => '\n', " \r" => '\r', " \t" => '\t', " \f" => '\f', "$mark\n" => " \n", "$mark\r" => " \r", "$mark\t" => " \t", "$mark\f" => " \f", "$mark\u{A0}" => '&nbsp;' ) );
+	}
+
+	/** A blank that is not in $text, to hold the place of the one in front of a real line's end; '' when nothing in it needs this reading. */
+	private static function json_mark( $text ) {
+		if ( ! preg_match( '/\\\\[nrtfu]|&nbsp;/i', $text ) ) {
+			return '';
+		}
+		foreach ( array( "\v", "\u{2005}", "\u{2006}", "\u{2008}", "\u{205F}" ) as $blank ) {
+			if ( false === strpos( $text, $blank ) ) {
+				return $blank;
+			}
+		}
+		return '';
+	}
+
+	/** Every rule in its order. */
+	private function encode_words( $text, $idx, $keep_codes, $scope, array $opts ) {
 		$company = ! empty( $opts['company'] );
-		$text = $keep_codes ? self::defuse_partial( (string) $text ) : self::defuse( $text );
+		$text = $keep_codes ? self::defuse_partial( $text ) : self::defuse( $text );
 		if ( '' === trim( $text ) ) {
 			return $text;
 		}
 		$cut = $this->cuts_codes();
 		if ( $cut ) {
 			// gate, lockbox, alarm, door and keypad codes first: "[gate code sealed]", never an ⟦e⟧
+			// (not the postal code that a program calls "p_code" or "postal_code": without its number the JSON would be none)
 			$text = self::on_plain( $text, function ( $p ) use ( $scope ) {
-				return ZDZ_Sealed::cut( $p, $scope );
+				$parts = false === stripos( $p, 'code' ) ? false : preg_split( '/(\\\\*"(?:[ps]|postal|post|zip|area|country)_?code\\\\*"\s*:\s*(?:\\\\*")?[\p{L}\d][\p{L}\d \-]{2,9})(?=\\\\*"|[\s,}\]])/iu', $p, -1, PREG_SPLIT_DELIM_CAPTURE );
+				foreach ( is_array( $parts ) ? $parts : array() as $i => $x ) {
+					$parts[ $i ] = $i % 2 || '' === $x ? $x : ZDZ_Sealed::cut( $x, $scope );
+				}
+				return is_array( $parts ) ? implode( '', $parts ) : ZDZ_Sealed::cut( $p, $scope );
 			} );
 		}
 		$idx  = is_array( $idx ) ? $idx : $this->index();
 		$seal = function ( $m ) { return $this->seal( $m[0] ); };
-		// e-mails
-		$text = self::on_plain( $text, function ( $p ) use ( $seal ) {
-			return preg_replace_callback( '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/iu', $seal, $p );
-		} );
-		// phone numbers: 10 digits in any usual layout, or a local 7 ("555-0142")
-		$text = self::on_plain( $text, function ( $p ) use ( $seal ) {
-			return preg_replace_callback( '/(?<![\d:])(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}(?!\d)|(?<![\d:])\d{10}(?!\d)|(?<![\d:\-])\d{3}[.\-]\d{4}(?![\d\-])/u', $seal, $p );
-		} );
-		// a street address: a house number, one to four capitalised words, a street word written as one ("1450 Oak St",
-		// "12 N Example Ave"), the region's own endings too. Lower-case words never are ("put 4 panels back into place",
-		// "40 miles down Highway 9"), and a number right after another short number is a time ("ended 3 15 Elm St" keeps
-		// the 3 15).
-		$lists = self::lists();
-		$text  = self::on_plain( $text, function ( $p ) use ( $seal, $lists ) {
-			$street = '(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Pl|Place|Way|Blvd|Boulevard|Cir|Circle|Ter|Terrace|Pkwy|Parkway|Hwy|Highway|Trl|Trail|Loop|Row|Glen|Pt|Point|Cv|Cove|Sq|Square' . $lists['street_end'] . ')';
-			return preg_replace_callback( '/(?<![\d:.])(?<!\d )\b\d{1,6}(?:\s+[NSEW]\.?)?(?:\s+(?:\p{Lu}[\p{L}\'.\-]*|\d+(?:st|nd|rd|th))){1,4}?\s+' . $street . '\b\.?(?:\s*(?:#|Apt\.?|apt\.?|Unit|unit|Ste\.?|Suite|suite)\s*[\w\-]+)?/u', $seal, $p );
-		} );
-		// a street named with its street word first ("1450 Via Example", "88 Calle de la Example"): Core's few common
-		// words and the region's own, written capitalised, then one to four capitalised words
-		if ( '' !== $lists['street_first'] ) {
-			$text = self::on_plain( $text, function ( $p ) use ( $seal, $lists ) {
-				return preg_replace_callback( '/(?<![\d:.])(?<!\d )\b\d{1,6}\s+(?:(?:El|La|Los|Las|Del|De)\s+)?(?:' . $lists['street_first'] . ')(?:\s+(?:(?:de|del|la|las|los)\s+)*\p{Lu}[\p{L}\'.\-]*){1,4}(?:\s*(?:#|Apt\.?|apt\.?|Unit|unit|Ste\.?|Suite|suite)\s*[\w\-]+)?/u', $seal, $p );
+		// A link that a rule below would code a piece of ("https://example.com/Sam-Example/r-k") is coded whole, and first:
+		// what is left of it would still say whose it is, and a link put together again from a coded piece no longer opens.
+		// Never for Hours: its own output.
+		if ( $cut ) {
+			$text = self::on_plain( $text, function ( $p ) use ( $seal, $idx, $company ) {
+				return ZDZ_Contact_Text::in_pieces( $p, function ( $p ) use ( $seal, $idx, $company ) {
+					return preg_replace_callback( self::LINK, function ( $m ) use ( $seal, $idx, $company ) {
+						return $this->encode_details( $m[0], $idx, $company, true ) === $m[0] ? $m[0] : $seal( $m );
+					}, $p );
+				}, array( $this, 'seal' ) );
 			} );
 		}
+		return $this->encode_details( $text, $idx, $company, $cut );
+	}
+
+	/** A link in a sentence: its scheme or "www.", then up to a space, a quote mark or what closes the sentence. */
+	const LINK = '~(?<![\p{L}\p{N}])(?:https?://|www\.)(?:[^\s<>"\'`|\\()\[\]⟦⟧]|\([^\s<>"\'()⟦⟧]*\))*(?<![.,;:!?*])~iu';
+
+	/** Every rule after the gate codes: e-mails, phones, streets, then names. */
+	private function encode_details( $text, array $idx, $company, $cut ) {
+		$code = array( $this, 'seal' );
+		// e-mails, in any letters
+		$text = self::on_plain( $text, function ( $p ) use ( $code ) {
+			return self::each( '/(?<![\p{L}\p{M}\p{N}._%+\-])[\p{L}\p{M}\p{N}._%+\-]++@[\p{L}\p{M}\p{N}.\-]+\.\p{L}{2,}/u', $p, $code );
+		} );
 		if ( ! $cut ) {
-			// the Hours app's own stored notes only (see the class comment): a code word, then the digits, sealed as ⟦e⟧
-			$text = self::on_plain( $text, function ( $p ) use ( $seal ) {
-				$p = preg_replace_callback( '/\b(?:gate|door|lock\s?box|alarm|garage|keypad|access)\s*(?:code|#)\s*(?:is\s*)?[:#]?\s*[\d#*]{3,10}(?![\d])/iu', $seal, $p );
-				$p = preg_replace_callback( '/\bcode\s*(?:is\s*)?[:#]?\s*[\d#*]{3,10}(?!\d)(?:\s+(?:at|for|on)\s+the\s+(?:gate|door|garage))?/iu', $seal, $p );
-				return $p;
+			return self::on_plain( $this->hours_details( $text ), function ( $p ) use ( $idx, $company ) {
+				return $this->encode_names( $p, $idx, $company );
 			} );
 		}
-		return self::on_plain( $text, function ( $p ) use ( $idx, $company ) {
+		// phone numbers, then street addresses, however people write them here and in other countries
+		$text = self::on_plain( $text, function ( $p ) use ( $code, $company ) {
+			return ZDZ_Contact_Text::addresses( ZDZ_Contact_Reader::phones( $p, $code, $company ), $code );
+		} );
+		$text = self::on_plain( $text, function ( $p ) use ( $code, $company ) {
+			return ZDZ_Contact_Reader::streets( $p, $code, $company );
+		} );
+		if ( ! $company ) {
+			$text = self::on_plain( $text, function ( $p ) use ( $code ) { return ZDZ_Contact_Reader::known( $p, $code ); } );
+		}
+		$text = self::on_plain( $text, function ( $p ) use ( $idx, $company ) {
+			return $this->names_as_html( $p, $idx, $company );
+		} );
+		$text = self::on_plain( $text, function ( $p ) use ( $idx, $company ) {
 			return $this->encode_names( $p, $idx, $company );
 		} );
+		// a street that only the words around it tell comes last: "10010 Sam Example, Springfield, IL 62704" is a paper and a customer
+		return $company ? $text : self::on_plain( $text, function ( $p ) use ( $code ) { return ZDZ_Contact_Reader::around( $p, $code ); } );
+	}
+
+	/**
+	 * The Hours app's own stored notes: phones, streets, and access codes by the rules they were always coded with. What Hours
+	 * sends to a model goes through the router's coder like everything else.
+	 */
+	private function hours_details( $text ) {
+		$code = array( $this, 'seal' );
+		// phone numbers: 10 digits in any usual layout, or a local 7 ("555-0142")
+		$text = self::on_plain( $text, function ( $p ) use ( $code ) {
+			return self::each( '/(?<![\d:])(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}(?!\d)|(?<![\d:])\d{10}(?!\d)|(?<![\d:\-])\d{3}[.\-]\d{4}(?![\d\-])/u', $p, $code );
+		} );
+		if ( ZDZ_Contact_Text::abroad() ) {   // a business outside North America: its own country's phones and addresses
+			$text = self::on_plain( $text, function ( $p ) use ( $code ) {
+				return ZDZ_Contact_Text::addresses( ZDZ_Contact_Text::phones( $p, $code ), $code );
+			} );
+		}
+		// a street address: a house number, one to four capitalised words, a street word written as one ("1450 Oak St"), the
+		// region's own endings too; a number right after another short number is a time ("ended 3 15 Elm St")
+		$lists = self::lists();
+		$unit  = '(?:\s*(?:#|Apt\.?|apt\.?|Unit|unit|Ste\.?|Suite|suite)\s*[\w\-]+)?';
+		$kinds = '(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Pl|Place|Way|Blvd|Boulevard|Cir|Circle|Ter|Terrace|Pkwy|Parkway|Hwy|Highway|Trl|Trail|Loop|Row|Glen|Pt|Point|Cv|Cove|Sq|Square' . $lists['street_end'] . ')';
+		$text  = self::on_plain( $text, function ( $p ) use ( $code, $kinds, $unit ) {
+			return self::each( '/(?<![\d:.])(?<!\d )\b\d{1,6}(?:\s+[NSEW]\.?)?(?:\s+(?:\p{Lu}[\p{L}\'.\-]*|\d+(?:st|nd|rd|th))){1,4}?\s+' . $kinds . '\b\.?' . $unit . '/u', $p, $code );
+		} );
+		// a street named with its street word first ("1450 Via Example")
+		if ( '' !== $lists['street_first'] ) {
+			$text = self::on_plain( $text, function ( $p ) use ( $code, $lists, $unit ) {
+				return self::each( '/(?<![\d:.])(?<!\d )\b\d{1,6}\s+(?:(?:El|La|Le|Les|Los|Las|Del|De|Du|Des|Da|Do|Di)\s+)?(?:' . $lists['street_first'] . ')(?:\s+(?:(?:de|del|du|des|da|do|di|la|las|le|les|los)\s+)*\p{Lu}[\p{L}\'.\-]*){1,4}' . $unit . '/u', $p, $code );
+			} );
+		}
+		// a code word, then the digits, sealed as ⟦e⟧ (see the class comment)
+		return self::on_plain( $text, function ( $p ) use ( $code ) {
+			$p = self::each( '/\b(?:gate|door|lock\s?box|alarm|garage|keypad|access)\s*(?:code|#)\s*(?:is\s*)?[:#]?\s*[\d#*]{3,10}(?![\d])/iu', $p, $code );
+			return self::each( '/\bcode\s*(?:is\s*)?[:#]?\s*[\d#*]{3,10}(?!\d)(?:\s+(?:at|for|on)\s+the\s+(?:gate|door|garage))?/iu', $p, $code );
+		} );
+	}
+
+	/** Every match of $re in $p as $fn gives it. A pattern that gives up on the whole reads it in pieces (ZDZ_Contact_Text::in_pieces()). */
+	private static function each( $re, $p, callable $fn ) {
+		return ZDZ_Contact_Text::in_pieces( $p, static function ( $x ) use ( $re, $fn ) {
+			return preg_replace_callback( $re, static function ( $m ) use ( $fn ) { return $fn( $m[0] ); }, $x );
+		}, $fn );
+	}
+
+	/**
+	 * Names with an apostrophe as HTML writes it ("Sam O&#39;Example"): read as one. What is no name stays as it is written
+	 * ("Don&#39;t call").
+	 */
+	private function names_as_html( $p, array $idx, $company ) {
+		$sign = '&(?:#0*39|#x0*27|apos|rsquo|#8217|#x2019);';
+		if ( false === strpos( $p, '&' ) || ! preg_match( '/' . $sign . '/i', $p ) ) {
+			return $p;
+		}
+		$out = preg_replace_callback( '/(?:\p{L}[\p{L}\'’.\-]*[^\S\n]+){0,3}\p{L}+(?:' . $sign . '\p{L}[\p{L}\'’.\-]*)+/iu', function ( $m ) use ( $idx, $company, $sign ) {
+			$plain = (string) preg_replace( '/' . $sign . '/iu', "'", $m[0] );
+			$coded = $this->encode_names( $plain, $idx, $company );
+			return substr_count( $coded, "'" ) <= substr_count( $m[0], "'" ) ? $coded : $m[0];   // (all of them went with the name)
+		}, $p );
+		return is_string( $out ) ? $out : $p;   // (encode_names() reads these words next)
 	}
 
 	/**
@@ -636,7 +802,7 @@ class ZDZ_Private {
 	 * an id, a colour or a code, not a phone (a privacy view's quiet pass). Ledger names become ⟦c⟧, others ⟦e⟧.
 	 */
 	public function names_only( $text ) {
-		$text = self::defuse( (string) $text );
+		$text = self::defuse( ZDZ_Contact_Reader::readable( (string) $text ) );
 		if ( '' === trim( $text ) ) {
 			return $text;
 		}
@@ -978,6 +1144,7 @@ class ZDZ_Private {
 		$this->memo_plain = null;
 		$this->memo_var   = array( '', array() );
 		self::$lists      = null;
+		ZDZ_Contact_Reader::flush( true );
 	}
 
 	/** The ledger's name for a client id (the on-site copy; never the billing system itself). Once per request. */
@@ -1053,9 +1220,11 @@ class ZDZ_Private {
 	/**
 	 * What a reader (a model) wrote back: keep a ⟦c:…⟧ only when it was in what it was given; ⟦e:…⟧ only when it opens
 	 * under this purpose's key (and, with $allowed_e, only those it was sent); anything else private it wrote is encoded
-	 * like any other words.
+	 * like any other words. A code that comes back in other brackets, or in none, is read as the code it is when it was
+	 * sent, and like any made-up one when it was not (ZDZ_Private_Codes::read_back()).
 	 */
-	public function from_reader( $text, array $allowed_c, $idx = null, array $allowed_e = null ) {
+	public function from_reader( $text, array $allowed_c, $idx = null, ?array $allowed_e = null ) {
+		$text = ZDZ_Private_Codes::read_back( (string) $text, $allowed_c, (array) $allowed_e, true );
 		$text = preg_replace_callback( '/' . self::OPEN . '([ce]):([A-Za-z0-9_\-]*)' . self::CLOSE . '/u', function ( $m ) use ( $allowed_c, $allowed_e ) {
 			if ( 'c' === $m[1] ) {
 				return in_array( (int) $m[2], $allowed_c, true ) ? $m[0] : 'a customer';

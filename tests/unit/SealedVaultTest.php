@@ -51,21 +51,21 @@ final class SealedVaultTest extends TestCase {
 	/* ── the reader ───────────────────────────────────────────────────────── */
 
 	public function test_reader_cuts_codes_and_leaves_sizes_money_and_times(): void {
-		$cut = ZDZ_Sealed::cut( 'Gate code is 4821, lockbox # 5521, alarm: #5871. Storm door #3080, $1,450 paid, meet at the gate 0930.' );
+		$cut = ZDZ_Sealed::cut( 'Gate code is 4821, lockbox # 5521, alarm: #5871. Panel is 12x24, $1,000 paid, meet at the gate 0930.' );
 		foreach ( array( '4821', '5521', '5871' ) as $code ) {
 			$this->assertStringNotContainsString( $code, $cut );
 		}
 		$this->assertStringContainsString( '[gate code sealed]', $cut );
 		$this->assertStringContainsString( '[lockbox code sealed]', $cut );
 		$this->assertStringContainsString( '[alarm code sealed]', $cut );
-		foreach ( array( '#3080', '$1,450', '0930' ) as $kept ) {
+		foreach ( array( '12x24', '$1,000', '0930' ) as $kept ) {
 			$this->assertStringContainsString( $kept, $cut, "'$kept' is not a code" );
 		}
 		$this->assertSame( 'zip code 12345, building code 2022', ZDZ_Sealed::cut( 'zip code 12345, building code 2022' ) );
 		$this->assertFalse( ZDZ_Sealed::might_have_code( 'no numbers here at all' ) );
 		$this->assertTrue( ZDZ_Sealed::might_have_code( 'code is four eight two one' ) );
 		$this->assertSame( '4821', ZDZ_Sealed::normalize( 'four eight two one' ) );
-		$this->assertSame( array(), ZDZ_Sealed::find( 'gate 2 hung, door 3 of 5' ) );
+		$this->assertSame( array(), ZDZ_Sealed::find( 'gate 2 open, door 3 of 5' ) );
 	}
 
 	public function test_region_and_model_words_ship_empty_and_a_business_adds_them(): void {

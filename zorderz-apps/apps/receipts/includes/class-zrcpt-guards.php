@@ -1,6 +1,6 @@
 <?php
 /**
- * ZRCPT_Guards — the pure decisions that keep one customer's receipt on that customer's
+ * ZRCPT_Guards: the pure decisions that keep one customer's receipt on that customer's
  * paperwork and photos.
  *
  *   - partition_invoices(): a receipt is for ONE billing customer. The first kept invoice
@@ -11,11 +11,15 @@
  *   - link_write_allowed(): the last check before the receipt's public link is written
  *     onto a billing document. Blanking a link line is always allowed; writing one needs
  *     the receipt's customer and the document's customer to be known and equal.
+ *   - doc_number(), same_number(): an invoice is known by its whole number, exactly as the
+ *     billing system writes it. A-1001 and B-1001 are two invoices, often two customers'.
  *   - reuse_allowed(): which receipt page a generate updates. A page found by one of this
  *     job's invoice numbers is the same job and is reused (its link stays the same). A page
  *     found only by address or slug that is bound to OTHER invoices is a different job at
  *     the same place: a new page is made, so the second job never takes over the link the
  *     first job's customer already has.
+ *
+ *   - photo_address(): the photos of a receipt page are asked for over https.
  *
  * No WordPress calls: every input is passed in, so each rule is a unit test.
  *
@@ -27,6 +31,17 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class ZRCPT_Guards {
+
+	/**
+	 * A photo's address as a receipt page keeps it: https, so that no browser holds it back as mixed content. A site
+	 * that has no https itself (a practice site on somebody's own computer) keeps http, or its photos could not load.
+	 *
+	 * @param string $url  The photo's whole address.
+	 * @param string $home The site's own address.
+	 */
+	public static function photo_address( string $url, string $home ): string {
+		return 0 === stripos( $home, 'http://' ) && 0 === stripos( $url, rtrim( $home, '/' ) . '/' ) ? $url : (string) preg_replace( '/^http:\/\//i', 'https://', $url );
+	}
 
 	/**
 	 * May the receipt link be written onto a document of customer $doc_customer_id?
@@ -120,27 +135,51 @@ final class ZRCPT_Guards {
 	 * @param bool  $matched_by_invoice the page was found by one of $want's invoice numbers.
 	 * @param array $bound              invoice numbers the page is bound to (may be empty).
 	 * @param array $want               invoice numbers this generate is for.
+	 * @param bool  $digits_kept        the page keeps the digits of its numbers only (see same_number()).
 	 */
-	public static function reuse_allowed( bool $matched_by_invoice, array $bound, array $want ): bool {
+	public static function reuse_allowed( bool $matched_by_invoice, array $bound, array $want, bool $digits_kept = false ): bool {
 		if ( $matched_by_invoice ) {
 			return true;
 		}
-		$bound = self::digits( $bound );
+		$bound = self::doc_numbers( $bound );
 		if ( empty( $bound ) ) {
 			return true; // an unbound page (saved before pages were bound to invoices)
 		}
-		return ! empty( array_intersect( $bound, self::digits( $want ) ) );
-	}
-
-	/** Digit-only invoice numbers, empties dropped, unique, re-indexed. */
-	private static function digits( array $nums ): array {
-		$out = array();
-		foreach ( $nums as $n ) {
-			$d = preg_replace( '/[^0-9]/', '', (string) $n );
-			if ( '' !== $d ) {
-				$out[ $d ] = $d;
+		foreach ( self::doc_numbers( $want ) as $w ) {
+			foreach ( $bound as $b ) {
+				if ( self::same_number( $b, $w, $digits_kept ) ) {
+					return true;
+				}
 			}
 		}
-		return array_values( $out );
+		return false;
+	}
+
+	/**
+	 * A document's number as Receipts keeps it: as the billing system writes it (1001, INV-1001), without a "#" in
+	 * front. '' when there is no digit in it.
+	 */
+	public static function doc_number( $number ): string {
+		$n = is_scalar( $number ) ? (string) preg_replace( '/[\x00-\x20\x7F<>"\'`\\\\]+/', ' ', (string) $number ) : '';
+		$n = trim( $n, ' #' );
+		return strlen( $n ) <= 60 && preg_match( '/\d/', $n ) ? $n : '';
+	}
+
+	/** Those of a list, empties and repeats dropped. @return string[] */
+	public static function doc_numbers( array $numbers ): array {
+		return array_values( array_unique( array_filter( array_map( array( __CLASS__, 'doc_number' ), $numbers ), 'strlen' ) ) );
+	}
+
+	/**
+	 * Are these the same document's number? Capital and small letters count as the same.
+	 *
+	 * @param bool $digits_kept $kept is from a receipt that keeps only the digits of its numbers, so "1001" may have
+	 *                          been INV-1001. That is all such a receipt can say.
+	 */
+	public static function same_number( string $kept, string $want, bool $digits_kept = false ): bool {
+		if ( '' === $kept || '' === $want ) {
+			return false;
+		}
+		return 0 === strcasecmp( $kept, $want ) || ( $digits_kept && $kept === preg_replace( '/[^0-9]/', '', $want ) );
 	}
 }

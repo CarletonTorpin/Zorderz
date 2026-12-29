@@ -98,8 +98,24 @@ class ZCH_Admin {
 				'local'       => 'connected' !== ZCH_Config::state(),
 				'localText'   => 'connected' !== ZCH_Config::state() ? ZCH_Config::local_message() : '',
 				'company'     => class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::name() : '',
+				'jobSizes'    => self::job_sizes(),
 			)
 		);
+	}
+
+	/**
+	 * The job sizes the "Job size" filter offers, as "min:<amount>" (that much or more) and "max:<amount>" (under it).
+	 * A business whose jobs are far smaller or larger says its own through the `zch_job_sizes` filter.
+	 *
+	 * @return string[]
+	 */
+	public static function job_sizes(): array {
+		$sizes = array( 'min:1000', 'min:2500', 'min:5000', 'min:10000', 'max:500', 'max:1000' );
+		$f     = apply_filters( 'zch_job_sizes', $sizes );
+		$ok    = array_values( array_unique( array_filter( is_array( $f ) ? $f : array(), function ( $s ) {
+			return is_string( $s ) && preg_match( '/^(?:min|max):[1-9]\d{0,8}$/D', $s );
+		} ) ) );
+		return $ok ? array_slice( $ok, 0, 12 ) : $sizes;
 	}
 
 	/**
@@ -193,6 +209,42 @@ class ZCH_Admin {
 		return ZCH_Config::managed() ? __( 'Connected (keys from Zorderz → Credentials, sealed at rest).', 'zorderz' ) : __( 'Connected (keys from this page, sealed at rest).', 'zorderz' );
 	}
 
+	/**
+	 * What the hub says when it is asked now, for the settings page: that it answers, which version it runs, and whether
+	 * that is an older or a newer one than this site's. '' when no hub is connected here. $client: tests.
+	 */
+	public static function hub_answer_text( $client = null, string $mine = '' ): string {
+		if ( 'connected' !== ZCH_Config::state() ) {
+			return '';
+		}
+		$client = $client ? $client : ZCH_Hub_Client::from_config();
+		$reply  = $client ? $client->call( 'health', array(), 'wp_settings', current_time( 'Y-m-d' ), 8 ) : null;
+		$d      = is_array( $reply ) && ! empty( $reply['ok'] ) && is_array( $reply['data'] ?? null ) ? $reply['data'] : null;
+		if ( null === $d ) {
+			/* translators: %s: what the business calls the hub's machine */
+			return sprintf( __( 'It did not answer just now: %s may be asleep or offline.', 'zorderz' ), ZCH_Config::hub_label() );
+		}
+		$mine = '' !== $mine ? $mine : ( defined( 'ZDZ_APPS_VERSION' ) ? (string) ZDZ_APPS_VERSION : '' );
+		$hub  = is_string( $d['hub_version'] ?? null ) && preg_match( '/^\d+\.\d+(?:\.\d+)?\z/', $d['hub_version'] ) ? $d['hub_version'] : '';
+		if ( '' === $hub ) {
+			return __( 'It answers.', 'zorderz' );
+		}
+		/* translators: %s: a version, e.g. 2.2.0 */
+		$text  = sprintf( __( 'It answers, and runs version %s.', 'zorderz' ), $hub );
+		$short = static function ( $v ) {
+			return implode( '.', array_slice( explode( '.', $v ), 0, 2 ) );   // the hub and the site go together by their first two numbers
+		};
+		$which = '' !== $mine ? version_compare( $short( $hub ), $short( $mine ) ) : 0;
+		if ( $which < 0 ) {
+			/* translators: %s: this site's version */
+			$text .= ' ' . sprintf( __( 'This site runs %s: update the hub too. Until then Charts works, and what is new in this version is missing.', 'zorderz' ), $mine );
+		} elseif ( $which > 0 ) {
+			/* translators: %s: this site's version */
+			$text .= ' ' . sprintf( __( 'This site runs %s: update Zorderz on this site too.', 'zorderz' ), $mine );
+		}
+		return $text;
+	}
+
 	/** This site's public key (what the hub's configuration lists), or '' when there is no site secret. */
 	public static function site_public_key() {
 		$secret = ZCH_Config::site_secret();
@@ -207,6 +259,20 @@ class ZCH_Admin {
 		}
 	}
 
+	/**
+	 * How this business writes money (Business Profile → Locale), as the two entries of the reference hub's configuration;
+	 * '' for a business that writes "$1,234.50", as a hub does that is told nothing.
+	 */
+	public static function hub_money(): string {
+		if ( ! class_exists( 'ZDZ_Business_Profile' ) || ! method_exists( 'ZDZ_Business_Profile', 'number_pattern' ) ) {
+			return '';
+		}
+		$sign    = ZDZ_Business_Profile::sign();
+		$pattern = ZDZ_Business_Profile::number_pattern();
+		return '$' === $sign && '1,234.56' === $pattern ? ''
+			: '"currency_sign": ' . wp_json_encode( $sign, JSON_UNESCAPED_UNICODE ) . ', "number_format": ' . wp_json_encode( $pattern, JSON_UNESCAPED_UNICODE );
+	}
+
 	public static function page_settings() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
@@ -215,13 +281,18 @@ class ZCH_Admin {
 		$h     = ZCH_Config::stored();
 		$const = ZCH_Config::from_constants();
 		$pub   = self::site_public_key();
+		$money = self::hub_money();
 		?>
 		<div class="wrap"><h1><?php esc_html_e( 'Charts settings', 'zorderz' ); ?></h1>
+		<?php self::saved_notice(); ?>
 		<h2><?php esc_html_e( 'Charts hub', 'zorderz' ); ?></h2>
-		<p><strong><?php echo esc_html( self::hub_state_text() ); ?></strong></p>
+		<p><strong><?php echo esc_html( self::hub_state_text() ); ?></strong> <?php echo esc_html( self::hub_answer_text() ); ?></p>
 		<p class="description"><?php esc_html_e( 'Every Charts figure comes from a Charts hub: the reference hub that ships with Zorderz, or any service that speaks the same sealed contract. This site talks to it only from the server; no key or hub address ever reaches a browser.', 'zorderz' ); ?></p>
 		<?php if ( '' !== $pub ) : ?>
 			<p><?php esc_html_e( "This site's public key (list it in the hub's configuration as the website's key):", 'zorderz' ); ?><br><code><?php echo esc_html( $pub ); ?></code></p>
+		<?php endif; ?>
+		<?php if ( '' !== $money ) : ?>
+			<p><?php esc_html_e( "The reference hub writes the amounts in its own sentences as its configuration says. Put this there and restart the hub, and it writes them as this business does:", 'zorderz' ); ?><br><code><?php echo esc_html( $money ); ?></code></p>
 		<?php endif; ?>
 		<?php if ( ! $const ) : ?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
@@ -243,13 +314,13 @@ class ZCH_Admin {
 				<input type="password" id="zch-secret" class="regular-text code" name="site_secret" value="" autocomplete="off" placeholder="<?php echo '' !== (string) ( $h['site_secret'] ?? '' ) ? esc_attr__( 'Set (hidden). Leave blank to keep it.', 'zorderz' ) : esc_attr__( 'Not set', 'zorderz' ); ?>">
 				<p class="description"><?php esc_html_e( 'Kept sealed at rest and never shown again. Or make a new key pair here with the button below.', 'zorderz' ); ?></p></td></tr>
 			<tr><th><label for="zch-headers"><?php esc_html_e( 'Extra request headers', 'zorderz' ); ?></label></th><td>
-				<input type="password" id="zch-headers" class="regular-text code" name="headers" value="" autocomplete="off" placeholder="<?php echo '' !== (string) ( $h['headers'] ?? '' ) ? esc_attr__( 'Set (hidden). Leave blank to keep them.', 'zorderz' ) : '{"Header-Name": "value"}'; ?>">
+				<input type="password" id="zch-headers" class="regular-text code" name="headers" value="" autocomplete="off" placeholder="<?php echo '' !== (string) ( $h['headers'] ?? '' ) ? esc_attr__( 'Set (hidden). Leave blank to keep them.', 'zorderz' ) : esc_attr( '{"Header-Name": "value"}' ); ?>">
 				<label><input type="checkbox" name="forget_headers" value="1"> <?php esc_html_e( 'Remove them', 'zorderz' ); ?></label>
 				<p class="description"><?php esc_html_e( "Optional: a JSON object of headers a tunnel or access proxy in front of the hub needs. Sealed at rest.", 'zorderz' ); ?></p></td></tr>
 			<?php endif; ?>
 			<tr><th><label for="zch-hosts"><?php esc_html_e( 'Live site', 'zorderz' ); ?></label></th><td>
 				<input type="text" id="zch-hosts" class="regular-text" name="live_hosts" value="<?php echo esc_attr( (string) ( $h['live_hosts'] ?? '' ) ); ?>" placeholder="<?php echo esc_attr( ZCH_Config::this_host() ); ?>">
-				<p class="description"><?php esc_html_e( 'The host name(s) of the real site, comma-separated. The keys are used nowhere else, so a staging or development copy never reaches the hub. Blank on first save = this site.', 'zorderz' ); ?></p></td></tr>
+				<p class="description"><?php esc_html_e( 'The host name of the real site; several with commas between. The keys are used nowhere else, so a staging or development copy never reaches the hub. Blank on first save = this site.', 'zorderz' ); ?></p></td></tr>
 			<tr><th><label for="zch-label"><?php esc_html_e( 'What the hub runs on', 'zorderz' ); ?></label></th><td>
 				<input type="text" id="zch-label" class="regular-text" name="label" value="<?php echo esc_attr( (string) ( $h['label'] ?? '' ) ); ?>" placeholder="<?php esc_attr_e( 'the hub computer', 'zorderz' ); ?>">
 				<p class="description"><?php esc_html_e( 'Used in "may be asleep or offline" messages.', 'zorderz' ); ?></p></td></tr>
@@ -276,10 +347,13 @@ class ZCH_Admin {
 				<p class="description"><?php esc_html_e( "Off: the assistant can only offer to open the chart here. On: it receives a chart's aggregate rows (never line items or customers), limited to what the person asking may see, and the Charts widget shows an \"Ask chat about this chart\" button. Named business accounts are never named. The assistant's models may run in the cloud; chart numbers are never used for web search.", 'zorderz' ); ?></p></td></tr>
 			<tr><th><?php esc_html_e( 'Assistant: records', 'zorderz' ); ?></th><td><label><input type="checkbox" name="bot_records" value="1" <?php checked( $s['bot_records'] ); ?>>
 				<?php esc_html_e( 'Let the chat assistant read invoice lines and job lists.', 'zorderz' ); ?></label>
-				<p class="description"><?php esc_html_e( "Off: the assistant never receives a line of an invoice. On: when someone who may see line items in Charts asks the chat what was sold or done, the chat may search the text of invoice lines and list jobs for them (only their own jobs when Charts keeps them to their own), with amounts only for people who may see money. No customer name is sent, and e-mail addresses, phone numbers and street addresses typed into a line are taken out first. The assistant's models may run in the cloud; records are never used for web search.", 'zorderz' ); ?></p>
+				<p class="description"><?php esc_html_e( "Off: the assistant never receives a line of an invoice. On: when someone who may see line items in Charts asks the chat what was sold or done, the chat may search the text of invoice lines and list jobs for them (only their own jobs when Charts keeps them to their own), with amounts only for people who may see money. No customer name is sent, and email addresses, phone numbers and street addresses typed into a line are taken out first. The assistant's models may run in the cloud; records are never used for web search.", 'zorderz' ); ?></p>
 				<p><label for="zch-rc"><?php esc_html_e( 'Words too common to search alone', 'zorderz' ); ?></label><br>
 				<textarea id="zch-rc" name="records_common" rows="3" cols="50"><?php echo esc_textarea( implode( "\n", ZCH_Records_Verb::clean_words( $s['records_common'] ) ) ); ?></textarea></p>
 				<p class="description"><?php esc_html_e( 'One a line. A word that is on most of your invoice lines finds thousands of them and answers nothing, so the assistant leaves it out of a line search and says so; a phrase that holds it is still searched. Empty: no word is left out.', 'zorderz' ); ?></p></td></tr>
+			<tr><th><?php esc_html_e( 'Privacy View account: totals', 'zorderz' ); ?></th><td><label><input type="checkbox" name="pv_totals" value="1" <?php checked( $s['pv_totals'] ); ?>>
+				<?php esc_html_e( 'Let an account in Privacy View see totals.', 'zorderz' ); ?></label>
+				<p class="description"><?php esc_html_e( 'Off: such an account gets nothing from Charts. On: it may ask a small Charts card of its own for counts, units, revenue and averages over groups of 5 or more customers, and nothing else: no name, no address, no invoice, no list, no saved chart. A smaller group is never shown, not even as "a few" in a table. Three more things must hold: the account is at Aggregate figures (Zorderz → Privacy View), its session has passed its passkey, and the hub has this level on ("agg" in its settings; it is off there too until you turn it on). Money needs both "Money figures" and "Whole-company figures" on the account\'s profile, because the figures are the whole company\'s. Every request is in the audit log.', 'zorderz' ); ?></p></td></tr>
 			<tr><th><label for="zch-alert"><?php esc_html_e( 'Alert email', 'zorderz' ); ?></label></th><td><input type="email" id="zch-alert" name="alert_email" value="<?php echo esc_attr( $s['alert_email'] ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>">
 				<p class="description"><?php esc_html_e( 'Emailed when the hub has been down more than 30 minutes during business hours.', 'zorderz' ); ?></p></td></tr>
 			<tr><th><label for="zch-cp"><?php esc_html_e( 'Measured counts', 'zorderz' ); ?></label></th><td>
@@ -304,9 +378,37 @@ class ZCH_Admin {
 		<?php
 	}
 
-	private static function back( $arg ) {
-		wp_safe_redirect( admin_url( ( self::allowed() ? 'admin.php?page=' : 'options-general.php?page=' ) . ZCH_SLUG . '-settings&' . $arg . '=1' ) );
+	private static function back( $arg, $bad = array() ) {
+		wp_safe_redirect( admin_url( ( self::allowed() ? 'admin.php?page=' : 'options-general.php?page=' ) . ZCH_SLUG . '-settings&zch=' . $arg . ( $bad ? '&zch_bad=' . implode( ',', $bad ) : '' ) ) );
 		exit;
+	}
+
+	/** What the last button did, and what was typed that could not be used. */
+	private static function saved_notice() {
+		// phpcs:disable WordPress.Security.NonceVerification -- display only, from a fixed list.
+		$did  = isset( $_GET['zch'] ) ? sanitize_key( $_GET['zch'] ) : '';
+		$bad  = isset( $_GET['zch_bad'] ) ? array_map( 'sanitize_key', explode( ',', (string) wp_unslash( $_GET['zch_bad'] ) ) ) : array(); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		// phpcs:enable
+		$words = array(
+			'updated'     => __( 'Saved.', 'zorderz' ),
+			'keys'        => __( 'A new key pair was made. List the public key below in the hub\'s configuration and restart the hub: until then Charts does not answer.', 'zorderz' ),
+			'keys_failed' => __( 'The new key pair could not be kept, so the old one stays.', 'zorderz' ),
+			'constants'   => __( 'The keys come from wp-config.php, so they are changed there.', 'zorderz' ),
+		);
+		$named = array(
+			'url'         => __( 'The hub address is not a web address (https://…).', 'zorderz' ),
+			'hub_public'  => __( 'The hub\'s public key is not a key: it has 43 letters, digits, "-" and "_".', 'zorderz' ),
+			'site_secret' => __( 'This site\'s secret key is not a key: it has 43 letters, digits, "-" and "_".', 'zorderz' ),
+			'headers'     => __( 'The extra request headers are not a JSON object like {"Header-Name": "value"}.', 'zorderz' ),
+		);
+		if ( isset( $words[ $did ] ) ) {
+			$ok = ! $bad && in_array( $did, array( 'updated', 'keys' ), true );
+			echo '<div class="notice notice-' . ( $ok ? 'success' : 'error' ) . ' is-dismissible"><p>' . esc_html( $words[ $did ] );
+			foreach ( array_intersect_key( $named, array_flip( $bad ) ) as $text ) {
+				echo '<br>' . esc_html( $text . ' ' . __( 'What was there before stays.', 'zorderz' ) );
+			}
+			echo '</p></div>';
+		}
 	}
 
 	public static function save_settings() {
@@ -319,6 +421,7 @@ class ZCH_Admin {
 		$s['bot_totals']     = ! empty( $_POST['bot_totals'] );
 		$s['bot_records']    = ! empty( $_POST['bot_records'] );
 		$s['records_common'] = ZCH_Records_Verb::clean_words( sanitize_textarea_field( wp_unslash( $_POST['records_common'] ?? '' ) ) );
+		$s['pv_totals']      = ! empty( $_POST['pv_totals'] );
 		$s['alert_email']    = sanitize_email( wp_unslash( $_POST['alert_email'] ?? '' ) );
 		$s['counts_product'] = mb_substr( sanitize_text_field( wp_unslash( $_POST['counts_product'] ?? '' ) ), 0, 80 );
 		$s['counts_match']   = mb_substr( sanitize_text_field( wp_unslash( $_POST['counts_match'] ?? '' ) ), 0, 40 );
@@ -343,9 +446,9 @@ class ZCH_Admin {
 			wp_die( esc_html__( 'Not allowed.', 'zorderz' ) );
 		}
 		check_admin_referer( 'zch_hub' );
-		ZCH_Config::save(
+		$bad = ZCH_Config::save(
 			array(
-				'url'            => esc_url_raw( wp_unslash( $_POST['url'] ?? '' ), array( 'https', 'http' ) ),
+				'url'            => sanitize_text_field( wp_unslash( $_POST['url'] ?? '' ) ),   // save() keeps an http(s) address only
 				'hub_public'     => sanitize_text_field( wp_unslash( $_POST['hub_public'] ?? '' ) ),
 				'site_secret'    => sanitize_text_field( wp_unslash( $_POST['site_secret'] ?? '' ) ),
 				'headers'        => trim( (string) wp_unslash( $_POST['headers'] ?? '' ) ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- JSON, validated by ZCH_Config::save and sealed.
@@ -354,9 +457,9 @@ class ZCH_Admin {
 				'label'          => sanitize_text_field( wp_unslash( $_POST['label'] ?? '' ) ),
 			)
 		);
-		delete_option( 'zch_last_fail' );
+		ZCH_Door::forget();
 		ZCH_Store::audit( 'hub_config', true, null, null, null, null, 'admin' );
-		self::back( 'updated' );
+		self::back( 'updated', $bad );
 	}
 
 	/** A new key pair for this site: the secret is kept sealed here; the public key is shown for the hub. */
@@ -369,6 +472,7 @@ class ZCH_Admin {
 			self::back( 'constants' );
 		}
 		list( $secret ) = ZCH_Envelope::keygen();
+		ZCH_Door::forget();
 		if ( ZCH_Config::managed() ) {
 			// Managed on Zorderz → Credentials: the new key goes there, for every copy, backed up first.
 			$vals                = ZDZ_Core_Credentials::current_values( ZCH_Config::CRED_SERVICE );
@@ -449,7 +553,7 @@ class ZCH_Admin {
 				$to,
 				__( 'Charts hub unavailable', 'zorderz' ),
 				/* translators: 1: since when, 2: what the business calls the hub machine */
-				sprintf( __( "The Charts hub has not answered since %1\$s.\n\nCheck that %2\$s is awake and online, and that the hub service and anything in front of it (a tunnel or proxy) are running.", 'zorderz' ), wp_date( 'D j M, g:i a', $since ), ZCH_Config::hub_label() )
+				sprintf( __( "The Charts hub has not answered since %1\$s.\n\nCheck that %2\$s is awake and online, and that the hub service and anything in front of it (a tunnel or proxy) are running.", 'zorderz' ), wp_date( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'D, M j, g:i a' ) : 'D, M j, g:i a', $since ), ZCH_Config::hub_label() )
 			);
 			update_option( 'zch_alerted', 1, false );
 		}

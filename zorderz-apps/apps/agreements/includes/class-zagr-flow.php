@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Flow - what the customer does on the page, and what staff record from the settings screen. [CORE]
+ * ZAGR_Flow - what the customer does on the page, and what staff record from the settings screen.
  *
  * Every step is checked on the server, against the session (the cookie's row) and the exact version being signed
  * ("agr:<doc_hash>:<answer tag>", or "co:<id>:<doc_hash>" for a change order):
@@ -250,7 +250,7 @@ class ZAGR_Flow {
 		if ( $t['for'] !== (string) $sess['pdf_for'] || empty( $sess['pdf_opened_at'] ) ) {
 			return 'm_pdf_first';
 		}
-		// one box, whose words hold both of 1.0's statements (consent and "I have read")
+		// one box, whose words hold both statements (consent and "I have read")
 		if ( '1' !== (string) ( $post['consent'] ?? '' ) ) {
 			return 'm_consent_needed';
 		}
@@ -283,7 +283,6 @@ class ZAGR_Flow {
 
 	/* ---------------------------------------------------------------- 3. the code */
 
-	/** What a code of $purpose is bound to for this agreement, or '' when no such code makes sense now. */
 	/**
 	 * Has this session a signing code for $for that went out by email and can still be used (its
 	 * newest code: unused, unexpired, tries left, and code_sent recorded for it)? Only reads; issues and spends nothing.
@@ -306,6 +305,7 @@ class ZAGR_Flow {
 		return false;
 	}
 
+	/** What a code of $purpose is bound to for this agreement, or '' when no such code makes sense now. */
 	public static function bound( array $row, string $purpose, ?array $sess = null ): string {
 		if ( 'manage' === $purpose ) {
 			return empty( $row['signed_at'] ) ? '' : 'manage:' . (int) $row['id'];
@@ -314,7 +314,6 @@ class ZAGR_Flow {
 		return ( $t && $t['purpose'] === $purpose ) ? $t['for'] : '';
 	}
 
-	/** The message for codes held back: with the ways to cancel that need no code when the purpose is "manage". */
 	/** Why a code was refused, as the page says it; after signing (manage), always with how to cancel without one. */
 	private static function held( string $why, string $purpose ): string {
 		$m = 'manage' === $purpose;
@@ -625,6 +624,7 @@ class ZAGR_Flow {
 			ZAGR_Store::update( $id, array( 'state' => 'ready' ), array( 'signing' ) );
 			return 'm_sign_failed';
 		}
+		ZAGR_API::tell_signed( (int) $row['estimate_id'], 'online', 0 );
 		ZAGR_Store::session_update( $sid, array( 'copy_until' => ZAGR_Clock::utc( ZAGR_Clock::now() + self::COPY_TTL ), 'verified_purpose' => '', 'verified_for' => '', 'verified_at' => null ) );
 		self::forget_name( $sid );   // signed; a name kept from an earlier error has no use now
 		$row = ZAGR_Store::by_id( $id ) ?? $row;

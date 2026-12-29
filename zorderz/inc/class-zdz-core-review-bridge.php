@@ -1,18 +1,26 @@
 <?php
 /**
- * Shared Review Bridge Client
+ * Review Bridge client
  *
- * Calls the Zorderz Review Bridge REST API on the marketing site to check whether
- * a customer left a review (a testimonial published on the website). This is a
- * read-only client — it never writes to either site's database.
+ * Asks the business's own website whether a customer left a review there, and how
+ * many it has published. This side only reads, and never writes to either site's
+ * database.
  *
- * The key travels in the X-Review-Bridge-Key header (KEY_HEADER). A website whose
- * bridge plugin expects another header name is answered with the
- * `zdz_review_bridge_header` filter (header_name()).
+ * Any website can answer. It needs two addresses under the one typed on Zorderz →
+ * Settings, https, JSON, with the key in the header KEY_HEADER:
  *
- * Pattern: mirrors ZDZ_Core_FreshBooks / ZDZ_Core_Nutshell. Any plugin on
- * this site can call ZDZ_Core_ReviewBridge methods without knowing
- * anything about the remote API contract.
+ *   GET /check?email=…&name=…   200 { "found": true|false, "rating": 1 to 5 or null,
+ *                               "date": "Y-m-d" or null, "snippet": "…" or null }
+ *   GET /count                  200 { "published": 12, "total": 15 (optional),
+ *                               "newest": "Y-m-d" (optional) }; 404: it has no count
+ *
+ * 401 says that the key is wrong, 429 that it was asked too often (a site may set its
+ * own limit; 60 requests a minute are never passed here), 500 that it could not read its
+ * reviews. Any answer but 200 counts as "not known", never as "no review".
+ *
+ * The key travels in the X-Review-Bridge-Key header (KEY_HEADER). A website that
+ * expects another header name is answered with the `zdz_review_bridge_header`
+ * filter (header_name()).
  *
  * Caching: individual lookups are cached for 15 minutes per email hash.
  * The published review count (count()) is cached for 1 hour.
@@ -26,7 +34,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_Core_ReviewBridge {
 
-	/** @var string Remote bridge base URL (e.g. https://zorderz.org/wp-json/zdz-review-bridge/v1) */
+	/** @var string Remote bridge base URL (e.g. https://example.com/wp-json/reviews/v1) */
 	private string $bridge_url;
 
 	/** The header the bridge key travels in, unless the zdz_review_bridge_header filter names another. */
@@ -127,7 +135,7 @@ class ZDZ_Core_ReviewBridge {
 	/**
 	 * Batch-check multiple customers.
 	 *
-	 * Useful for Surveys plugin cron: check all "emailed" leads at once.
+	 * The Surveys app's cron asks about everybody it has emailed at once.
 	 * Respects rate limits by sleeping between calls if needed.
 	 *
 	 * @param array $customers Array of [ 'email' => string, 'name' => string ] entries.
@@ -220,7 +228,7 @@ class ZDZ_Core_ReviewBridge {
 	/**
 	 * Clear the cached result for a specific email.
 	 *
-	 * Useful after a Surveys plugin knows a review link was just sent —
+	 * For the Surveys app, once a review link was just sent:
 	 * the next check should hit the live API.
 	 *
 	 * @param string $email

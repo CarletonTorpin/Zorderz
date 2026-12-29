@@ -242,7 +242,7 @@ final class CredentialsLayerTest extends TestCase {
 			$this->assertSame( self::K_NEW, $plain, $name );
 		}
 		// The apps' own readers, unchanged.
-		$this->assertSame( self::K_NEW, ZL_Admin::decrypt_shared( 'zl_poe_api_key', 'zl_absent_fallback' ) );
+		$this->assertSame( self::K_NEW, ZL_Admin::decrypt_shared( 'zl_poe_api_key' ) );
 		$this->assertSame( self::K_NEW, ZKV_Dashboard::decrypt_key( get_option( 'zkv_poe_api_key' ) ) );
 		$this->assertTrue( ZDZ_Core_Credentials::engaged( 'poe' ) );
 		$this->assertSame( self::K_NEW, ZDZ_Core_Credentials::get( 'poe' ) );
@@ -274,7 +274,7 @@ final class CredentialsLayerTest extends TestCase {
 		}
 		update_option( 'zdz_core_poe_api_key', ZDZ_Core_Crypto::encode( self::K_OLD, ZDZ_Core_Crypto::FIXED ) );
 		$this->assertSame( '', ZDZ_Core_Credentials::apply( 'poe', array( 'api_key' => self::K_NEW ) ) );
-		$this->assertSame( self::K_NEW, ZL_Admin::decrypt_shared( 'zl_poe_api_key', 'zl_absent_fallback' ), 'Leads reads only its own row, so it gets one' );
+		$this->assertSame( self::K_NEW, ZL_Admin::decrypt_shared( 'zl_poe_api_key' ), 'Leads reads only its own row, so it gets one' );
 		$this->assertNull( self::row( 'zkv_poe_api_key' ), 'an app that falls back to Core gets no new row' );
 		$this->assertSame( '', ZDZ_Core_Credentials::undo( 'poe' ) );
 		$this->assertNull( self::row( 'zl_poe_api_key' ), 'Undo removes the row it created' );

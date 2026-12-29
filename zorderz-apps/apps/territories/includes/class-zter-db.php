@@ -2,7 +2,7 @@
 /**
  * ZTER_DB — this app's own records. Nothing here reads another app's tables.
  *
- *   {prefix}zter_zips       one row per person × ZIP they cover (overlaps allowed; rules resolve them)
+ *   {prefix}zter_zips       one row per person × area they cover, a postal code or a place (ZTER_Area) (overlaps allowed; rules resolve them)
  *   {prefix}zter_decisions  one row per "who gets this?" answer: the stage, the rule and version that
  *                           matched, the ZIP, the work, each candidate's Team Roles LEVEL (never its
  *                           `why` or notes), what the asker's own pick was, what the rules chose, and
@@ -30,6 +30,9 @@ class ZTER_DB {
 	/** @var array|null In-memory tables: zips [uid => [zip]], decisions [id => row], history [rows]. */
 	private static $mem = null;
 
+	/** @var array<int,bool>|null Everybody who holds a ZIP, once read this request (has_zips()). */
+	private static $holders = null;
+
 	/** Switch to (true) or away from (false) the in-memory store. Starting it empties it. */
 	public static function memory( $on = true ) {
 		self::$mem = $on ? array( 'zips' => array(), 'decisions' => array(), 'history' => array(), 'seq' => 0, 'hseq' => 0 ) : null;
@@ -48,7 +51,7 @@ class ZTER_DB {
 		dbDelta( 'CREATE TABLE ' . self::t( 'zips' ) . " (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 			user_id bigint(20) unsigned NOT NULL,
-			zip char(5) NOT NULL,
+			zip varchar(40) NOT NULL,
 			added_by bigint(20) unsigned NOT NULL DEFAULT 0,
 			added_at datetime NOT NULL,
 			PRIMARY KEY  (id),
@@ -63,7 +66,7 @@ class ZTER_DB {
 			mode varchar(10) NOT NULL DEFAULT 'shadow',
 			is_test tinyint(1) NOT NULL DEFAULT 0,
 			label varchar(80) NOT NULL DEFAULT '',
-			zip char(5) NOT NULL DEFAULT '',
+			zip varchar(40) NOT NULL DEFAULT '',
 			zip_from varchar(12) NOT NULL DEFAULT '',
 			kinds varchar(255) NOT NULL DEFAULT '',
 			kind_state varchar(10) NOT NULL DEFAULT '',
@@ -96,7 +99,7 @@ class ZTER_DB {
 			review tinyint(1) NOT NULL DEFAULT 0,
 			stub_key varchar(64) NOT NULL DEFAULT '',
 			reference varchar(120) NOT NULL DEFAULT '',
-			estimate_number varchar(20) NOT NULL DEFAULT '',
+			estimate_number varchar(40) NOT NULL DEFAULT '',
 			refer_closed_at datetime NULL,
 			refer_closed_by bigint(20) unsigned NOT NULL DEFAULT 0,
 			refer_closed_how varchar(20) NOT NULL DEFAULT '',
@@ -132,31 +135,26 @@ class ZTER_DB {
 
 	/* ── ZIPs ─────────────────────────────────────────────────────────────────────────────────── */
 
-	/** Five digits, or ''. A ZIP+4 keeps its first five. */
+	/** One area as it is kept, or '' (ZTER_Area): in the United States a ZIP's first five digits. */
 	public static function clean_zip( $z ) {
-		$z = trim( (string) $z );
-		if ( preg_match( '/^(\d{5})(?:-\d{4})?$/', $z, $m ) ) {
-			return '00000' === $m[1] ? '' : $m[1];
-		}
-		return '';
+		return ZTER_Area::clean( $z );
 	}
 
 	/**
-	 * A list of ZIPs from text or an array: commas, spaces and new lines all separate. Returns
+	 * A list of ZIPs from text or an array (ZTER_Area::split() says what separates them). Returns
 	 * [ ok[], bad[] ]: ok is unique and sorted; bad holds what was not a ZIP, so the page can say so.
 	 */
 	public static function parse_zips( $raw ) {
-		$items = is_array( $raw ) ? $raw : preg_split( '/[\s,;]+/', (string) $raw );
-		$ok    = array();
-		$bad   = array();
-		foreach ( (array) $items as $it ) {
+		$ok  = array();
+		$bad = array();
+		foreach ( (array) ZTER_Area::split( $raw ) as $it ) {
 			$it = trim( is_scalar( $it ) ? (string) $it : '' );
 			if ( '' === $it ) {
 				continue;
 			}
 			$z = self::clean_zip( $it );
 			if ( '' === $z ) {
-				$bad[] = substr( $it, 0, 20 );
+				$bad[] = mb_substr( $it, 0, 20 );
 			} else {
 				$ok[ $z ] = true;
 			}
@@ -182,29 +180,77 @@ class ZTER_DB {
 		return is_array( $rows ) ? array_map( 'strval', $rows ) : array();
 	}
 
-	/** Who covers this ZIP: user ids, ascending. Null when the read fails (never "nobody"). */
+	/** Does this person hold any ZIP? Everybody is read once a request: the home page asks it of each person, more than once. */
+	public static function has_zips( $uid ) {
+		if ( null !== self::$mem ) {
+			return ! empty( self::$mem['zips'][ (int) $uid ] );
+		}
+		if ( null === self::$holders ) {
+			global $wpdb;
+			$rows          = $wpdb->get_col( 'SELECT DISTINCT user_id FROM ' . self::t( 'zips' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix and a fixed name (self::t() with a literal); the query takes no values
+			self::$holders = is_array( $rows ) ? array_fill_keys( array_map( 'intval', $rows ), true ) : array();
+		}
+		return isset( self::$holders[ (int) $uid ] );
+	}
+
+	/**
+	 * Who covers this ZIP: user ids, ascending. Of several areas that hold it, the one that says more of the code is meant
+	 * ("SW1A" before "SW1"). Null when the read fails (never "nobody").
+	 */
 	public static function people_for_zip( $zip ) {
 		$zip = self::clean_zip( $zip );
 		if ( '' === $zip ) {
 			return array();
 		}
+		$under = ZTER_Area::under( $zip );
+		$rows  = array();   // area => user ids
 		if ( null !== self::$mem ) {
-			$out = array();
 			foreach ( self::$mem['zips'] as $uid => $zips ) {
-				if ( in_array( $zip, $zips, true ) ) {
-					$out[] = (int) $uid;
+				foreach ( array_intersect( $under, $zips ) as $z ) {
+					$rows[ $z ][] = (int) $uid;
 				}
 			}
-			sort( $out );
-			return $out;
+		} else {
+			global $wpdb;
+			$wpdb->last_error = '';
+			$in  = implode( ',', array_fill( 0, count( $under ), '%s' ) );
+			$got = $wpdb->get_results( $wpdb->prepare( 'SELECT zip, user_id FROM ' . self::t( 'zips' ) . " WHERE zip IN ({$in}) ORDER BY user_id", $under ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL -- table name is $wpdb->prefix and a fixed name; $in is one %s placeholder per area
+			if ( ! is_array( $got ) || '' !== $wpdb->last_error ) {
+				return null;
+			}
+			foreach ( $got as $r ) {
+				$rows[ (string) $r['zip'] ][] = (int) $r['user_id'];
+			}
 		}
-		global $wpdb;
-		$wpdb->last_error = '';
-		$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT user_id FROM ' . self::t( 'zips' ) . ' WHERE zip = %s ORDER BY user_id', $zip ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name is $wpdb->prefix and a fixed name (self::t() with a literal); every value is a placeholder
-		if ( ! is_array( $rows ) || '' !== $wpdb->last_error ) {
-			return null;
+		foreach ( $under as $z ) {
+			if ( isset( $rows[ $z ] ) ) {
+				sort( $rows[ $z ] );
+				return $rows[ $z ];
+			}
 		}
-		return array_map( 'intval', $rows );
+		return array();
+	}
+
+	/**
+	 * Area => the initials of the people who cover it, for an app that sorts customers by who works where. Without the people who
+	 * have none, or are no longer on the team. Empty when nobody has a territory; an area nobody can be named for is left out.
+	 *
+	 * @return array<string,string[]>
+	 */
+	public static function area_codes() {
+		$out = array();
+		foreach ( (array) self::all_zips() as $uid => $zips ) {
+			$ini = zter_is_team_member( $uid ) ? zter_initials( $uid ) : '';
+			foreach ( '' !== $ini ? $zips : array() as $z ) {
+				$out[ (string) $z ][] = $ini;
+			}
+		}
+		foreach ( $out as $z => $codes ) {
+			$codes = array_values( array_unique( $codes ) );
+			sort( $codes, SORT_STRING );
+			$out[ $z ] = $codes;
+		}
+		return $out;
 	}
 
 	/** Everyone's ZIPs: user_id => [zips]. Null when the read fails. */
@@ -256,6 +302,7 @@ class ZTER_DB {
 				$wpdb->query( $wpdb->prepare( 'DELETE FROM ' . self::t( 'zips' ) . " WHERE user_id = %d AND zip IN ({$in})", array_merge( array( $uid ), $del ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix and a fixed name; $in is one %s placeholder per ZIP
 			}
 		}
+		self::$holders = null;
 		if ( $add || $del ) {
 			self::log( $by, $uid, 'zips', array( 'added' => $add, 'removed' => $del, 'source' => $source ) );
 			self::bump();
@@ -297,6 +344,7 @@ class ZTER_DB {
 	/**
 	 * peers_visible: may a salesperson see the others' territories (verbs and the app)? Default no.
 	 * reviewers: people who see every decision and why without editing (the person who hands work out).
+	 * areas_by: 'postcode', 'place', or '' for what the country does (ZTER_Area).
 	 */
 	public static function settings() {
 		$s = get_option( 'zter_settings', array() );
@@ -304,6 +352,7 @@ class ZTER_DB {
 		return array(
 			'peers_visible' => ! empty( $s['peers_visible'] ),
 			'reviewers'     => array_values( array_unique( array_filter( array_map( 'intval', (array) ( $s['reviewers'] ?? array() ) ) ) ) ),
+			'areas_by'      => in_array( $s['areas_by'] ?? '', ZTER_Area::CHOICES, true ) ? $s['areas_by'] : '',
 		);
 	}
 
@@ -314,6 +363,7 @@ class ZTER_DB {
 			'reviewers'     => array_values( array_unique( array_filter( array_map( 'intval', (array) ( $s['reviewers'] ?? array() ) ), function ( $u ) {
 				return zter_is_team_member( $u );
 			} ) ) ),
+			'areas_by'      => in_array( $s['areas_by'] ?? null, array_merge( ZTER_Area::CHOICES, array( '' ) ), true ) ? $s['areas_by'] : $old['areas_by'],   // not sent: as it was
 		);
 		update_option( 'zter_settings', $new, false );
 		if ( $new !== $old ) {
@@ -403,7 +453,7 @@ class ZTER_DB {
 			'asker_id'          => (int) ( $d['asker_id'] ?? 0 ),
 			'mode'              => 'live' === ( $d['mode'] ?? '' ) ? 'live' : 'shadow',
 			'is_test'           => empty( $d['is_test'] ) ? 0 : 1,
-			'label'             => substr( (string) ( $d['label'] ?? '' ), 0, 80 ),
+			'label'             => mb_substr( (string) ( $d['label'] ?? '' ), 0, 80 ),
 			'zip'               => (string) ( $d['zip'] ?? '' ),
 			'zip_from'          => substr( (string) ( $d['zip_from'] ?? '' ), 0, 12 ),
 			'kinds'             => self::fit_list( (array) ( $d['kinds'] ?? array() ), 255 ),

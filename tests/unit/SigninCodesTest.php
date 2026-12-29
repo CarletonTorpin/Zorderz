@@ -13,8 +13,6 @@
  *   - No code, and no address, is in a log, a notice, an audit row or any stored value; nothing is keyed by the
  *     WordPress salts.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

@@ -1,24 +1,22 @@
 # Products, work types and detail tags: the words Charts groups invoice lines by.
 charts:
-  bundle_product: Window film (type not stated)
   other_product: Other
   products:
-    - {name: Solar window film, color: "#2f6fab", units: true, words: [solar window film, solar film, heat film]}
-    - {name: Privacy window film, color: "#5b8fc7", units: true, words: [privacy window film, privacy film, frosted film]}
-    - {name: Window film (type not stated), color: "#8fb3dc", units: true, words: [window film, film]}
-    - {name: Shade sails, color: "#d08c2e", units: true, words: [shade sails, shade sail, sail]}
-    - {name: Gutter guards, color: "#4f9a5b", words: [gutter guards, gutter guard, gutter]}
-    - {name: Chimney caps, color: "#b4553a", units: true, words: [chimney caps, chimney cap, spark guard]}
-    - {name: Patio lights, color: "#8a63b0", units: true, words: [patio lights, patio light, string lights]}
+    - {name: Benches, color: "#2f6fab", units: true, words: [benches, bench]}
+    - {name: Garden lamps, color: "#d08c2e", units: true, words: [garden lamps, garden lamp, lamp, lamps]}
+    - {name: Mailboxes, color: "#b4553a", units: true, words: [mailboxes, mailbox, letterbox]}
+    - {name: Shelves, color: "#4f9a5b", words: [shelves, shelf, shelving]}
+    - {name: Stone planters, color: "#8a63b0", units: true, words: [stone planters, stone planter]}
+    - {name: Wood planters, color: "#8fb3dc", units: true, words: [wood planters, wood planter, planter]}
     - {name: Other, color: "#9a9a9a"}
-  # several products people often name together ("window film" = its three kinds)
+  # several products people often name together ("planters" = its two kinds)
   families:
-    - name: Window film
-      words: [window film, films]
-      products: [Solar window film, Privacy window film, Window film (type not stated)]
+    - name: Planters
+      words: [planters, planter]
+      products: [Stone planters, Wood planters]
   work_types:
-    - {name: New / install, color: "#2f6fab", default: true, words: [install, installation, new]}
-    - {name: Repair / service, color: "#d08c2e", words: [repair, service, fix, replace, replacement]}
+    - {name: Installation, color: "#2f6fab", default: true, words: [install, installation, new]}
+    - {name: Repairs, color: "#d08c2e", words: [repair, service, fix, replace, replacement]}
     - {name: Mixed, color: "#9a9a9a", words: [mixed]}
   tag_groups:
     - key: brand
@@ -28,15 +26,60 @@ charts:
         - {name: Brightline, color: "#1f77b4", words: [brightline]}
         - {name: Northstar, color: "#ff7f0e", words: [northstar]}
         - {name: Classic, color: "#2ca02c", words: [classic]}
-    - key: purpose
-      name: Purpose
-      words: [purpose, purposes]
+    - key: finish
+      name: Finish
+      words: [finish, finishes]
       tags:
-        - {name: Heat, color: "#d62728", words: [heat, solar, cooling]}
-        - {name: Privacy, color: "#9467bd", words: [privacy, frosted]}
-        - {name: Safety, color: "#8c564b", words: [safety, spark]}
+        - {name: Oak finish, color: "#d62728", words: [oak finish]}
+        - {name: Walnut finish, color: "#9467bd", words: [walnut finish]}
+        - {name: Painted, color: "#8c564b", words: [painted]}
+  # numbers in a line's words ("6 x garden lamps") are read in English; a business's own words go here (README, "Numbers in
+  # a line's words"): number_words {word: number}, describing_words [word], months [name], work_again [verb: work done
+  # again that you sell, such as rekey]
+  counting: {number_words: {}, describing_words: [], months: [], work_again: []}
+  # new goods, or work on old ones: read by the price of a line as well, from the month `from` on (zorderz_hub/adapters/goods.py
+  # says how). What one new piece sells for stands with a product: sold_new: {from: 100, with_work_from: 150, pair_from: 180}.
+  # Set it as on the website (Commission settings, "Goods on invoices"); without a month nothing is read so
+  goods: {from: "", free_pieces: count, work_words: [], pair_words: []}
   # a line with one of these is not work (it isn't counted as a job)
   not_work_words: [deposit, discount, payment, refund, credit]
   other_color: "#9a9a9a"
   fallback_colors: ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7",
                     "#9c755f", "#bab0ac"]
+
+# What the photo reader is told about the business (hub/README.md, "Reading notes, photos and free text"). The same block
+# stands in the website's identity pack. Keys are lower-case; a person never sees a `look`.
+photo_look:
+  # the business's trailers the reader can tell apart: one of `words` has to be read on it first
+  trailers:
+    - {key: box, label: The box trailer, words: [Example Co], look: a closed box trailer}
+    - {key: open, label: The open trailer, words: [Example Co], look: an open trailer with low sides}
+  # a second look at a photo that shows no sign, trailer or paper: which of these products, and how it is
+  label: Benches
+  tag: bench
+  none: No bench
+  none_look: only a path, a car, a person, or a page     # what photos without any of them show (the hub only)
+  about: benches in gardens and beside doors
+  kinds:
+    # `sizes`, width x height, are for measuring (below); hub/README.md says what else a kind may say for `see learn`
+    - {key: with_back, label: Bench with a back, look: a long seat with a back to lean on, sizes: [120x60, 120x90]}
+    - {key: no_back, label: Bench without a back, look: "a long seat on legs, and nothing behind it"}
+    - {key: round_tree, label: Tree bench, look: "a seat that goes round a tree; count it once"}
+  # things with evenly spaced parts can be measured in a photo, once `see learn` was run with photos of your own. Off without this:
+  # size_unit: cm
+  # measure: {parts: boards, look: the back of a bench, run: down, spacing: 15, kinds: [with_back]}
+  questions:
+    - key: seats
+      label: Seats
+      ask: how many people fit on main_kind side by side?
+      options:
+        - {key: two, label: Seats two, draft: seats two, look: "about as wide as a door", tag: seats-two}
+        - {key: more, label: Seats more, draft: seats three or more, look: "clearly wider than that", tag: seats-more}
+      # sharper words that go with the example photos below, and are never asked without them
+      with_examples:
+        ask: how many people fit on main_kind side by side? Compare it with the two example photos.
+        looks: {more: "a third leg in the middle, or room for three cushions"}
+  # photos of your own that are shown first, each with what is true of it: `see picture <name> <file>` puts them in place
+  examples:
+    - {picture: small-bench, words: "This bench seats two: two legs, and a seat for two cushions."}
+    - {picture: long-bench, words: "This bench seats more: it has a third leg in the middle."}

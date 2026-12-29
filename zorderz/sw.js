@@ -10,16 +10,14 @@
  *     mode on iOS, which is the key property that lets a login in Safari reach
  *     the installed app.
  *
- *  2. Self-healing shell. Devices reuse a cached dashboard shell for DAYS
- *     (stale baked nonces, stale ?ver= script URLs), so plugin updates never
- *     reach installed PWAs and server purges cannot help: the staleness is in
- *     the device's own HTTP cache. Same-origin GET navigations are therefore
- *     fetched NETWORK-FIRST with an explicit HTTP-cache bypass
- *     (cache:'reload'), falling back to a normal fetch (which may serve from
- *     cache) only when the network fails. Every online launch gets the
- *     CURRENT shell; wp-admin is left untouched. The theme's logged-in
- *     no-cache headers make the first load correct before this SW controls
- *     the page.
+ *  2. A current shell. A device may keep a cached dashboard page for DAYS, with
+ *     its own nonces and script addresses, and a server's purge cannot reach
+ *     the device's HTTP cache. So same-origin GET navigations are fetched
+ *     NETWORK-FIRST past that cache (cache:'reload'), falling back to a normal
+ *     fetch (which may serve from cache) only when the network fails. Every
+ *     online launch gets the CURRENT shell; wp-admin is left untouched. The
+ *     theme's no-cache headers for signed-in pages make the first load right
+ *     before this worker controls the page.
  *
  *  3. Updates. activate() deletes EVERY CacheStorage bucket except the bridge
  *     cache, so a theme update can never leave a stale shell or asset behind.
@@ -32,7 +30,9 @@
  *     connectivity returns, even if the tab/PWA has since closed
  *     (Android/Chromium). See the section below for the lease that stops the
  *     page and this SW uploading the same capture twice, and for why records
- *     carry bytes rather than a Blob.
+ *     carry bytes rather than a Blob. The form it posts is the whole form the
+ *     camera's page posts, so a photo sent after the app was closed still finds
+ *     its job and the log it was taken for.
  *
  * The page registers this file as /zdz-sw (extension-less, so hosts whose
  * nginx serves *.js statically still route it to WordPress).
@@ -49,12 +49,10 @@ self.addEventListener('install', function () {
 // ---- ACTIVATE ----
 self.addEventListener('activate', function (event) {
   event.waitUntil(
-    // On activation of a NEW service worker, delete EVERY CacheStorage bucket
-    // EXCEPT the bridge cache (which holds the auth-bridge token + camera upload
-    // support and must survive). Clearing everything means a theme update can
-    // never leave a stale cached shell/asset behind on an installed PWA — the
-    // cause of "deployed but still looks old". The bridge cache is explicitly
-    // preserved so login + durable camera uploads are unaffected.
+    // A new worker deletes EVERY CacheStorage bucket EXCEPT the bridge cache (the
+    // sign-in token lives there), so a theme update never leaves an old shell or
+    // asset behind on an installed app. Photos waiting to upload are in IndexedDB,
+    // which this does not touch.
     caches.keys().then(function (names) {
       return Promise.all(
         names
@@ -81,26 +79,24 @@ self.addEventListener('message', function (event) {
 self.addEventListener('fetch', function (event) {
   var url = new URL(event.request.url);
 
-  // ── Self-healing app shell ──────────────────────────────────────────────
-  // Same-origin GET navigations (opening the PWA, any page load) are fetched
-  // network-first with an explicit HTTP-cache BYPASS, so a device can never
-  // keep serving a stale cached shell (stale nonces + stale ?ver= scripts,
-  // which broke camera uploads). Offline/failed → fall back
-  // to a normal fetch, which may serve the cached copy (desired: a stale
-  // shell offline beats no shell). wp-admin is excluded — leave WP's own
-  // admin behavior alone. The navigation Request keeps redirect:'manual', so
-  // login redirects pass through as opaqueredirect and the browser follows
-  // them itself, exactly like an uncontrolled navigation.
+  // ── The app's page, always current ──────────────────────────────────────
+  // Same-origin GET navigations (opening the app, any page load) go to the
+  // network first, past the HTTP cache, so a device never keeps an old shell with
+  // its old nonces and script addresses. Offline or failed → a normal fetch, which
+  // may serve the cached copy: an old shell offline beats no shell. wp-admin keeps
+  // WordPress's own behaviour. The navigation Request keeps redirect:'manual', so
+  // login redirects pass through as opaqueredirect and the browser follows them
+  // itself, exactly like an uncontrolled navigation.
   if (event.request.mode === 'navigate' &&
       event.request.method === 'GET' &&
       url.origin === self.location.origin &&
-      url.pathname.indexOf('/wp-admin') !== 0) {
+      !/\/wp-admin(\/|$)/.test(url.pathname)) {
     event.respondWith((function () {
       try {
         return fetch(event.request, { cache: 'reload' })
           .catch(function () { return fetch(event.request); });
       } catch (e) {
-        // Very old engines that reject the cache override → normal fetch.
+        // an engine that refuses the cache override: a normal fetch
         return fetch(event.request);
       }
     })());
@@ -187,15 +183,13 @@ self.addEventListener('fetch', function (event) {
  *
  * The camera plugin persists each capture (original file + EXIF args) to an
  * IndexedDB store the instant the shutter fires. When a foreground upload
- * can't complete (offline / flaky shop Wi-Fi), the page registers a sync with
+ * can't complete (offline, or a weak signal), the page registers a sync with
  * tag 'zdz-upload-sync'. This handler drains that store when connectivity
  * returns — even if the tab/PWA has since been closed (Android/Chromium).
  *
  * iOS Safari has no Background Sync API; there the camera plugin drains the
  * same store in the foreground (on reopen / online / visibility). Nothing is
  * ever lost either way — the IndexedDB record is the source of truth.
- *
- * This is additive and independent of the bridge-token logic above.
  * ───────────────────────────────────────────────────────────────────────── */
 
 var ZCAM_DB = 'zdz-camera', ZCAM_VER = 1, ZCAM_STORE = 'uploads', ZCAM_SYNC = 'zdz-upload-sync';
@@ -236,13 +230,12 @@ function zcamDelete(db, id) {
 }
 
 /* ── Single-uploader lease (mirrors zcam-queue.js claim()/release()) ──────────
- * The page and this SW drain the SAME store. To stop both POSTing one capture
- * concurrently (the double media_handle_upload() that stalled big-HEIC uploads),
- * a drain may upload a record only if it WINS a claim. The claim's read-modify-
- * write happens inside ONE readwrite transaction, which IndexedDB serializes
- * against other readwrite tx on the same store — so two drains can't both think
- * they won. The lease carries an owner ('sw' here) and an expiry, so a drain
- * that dies mid-upload can't wedge the record (the lease just expires).
+ * The page and this SW drain the SAME store. So that one capture is never sent
+ * twice at once, a drain may upload a record only if it WINS a claim. The claim's
+ * read-modify-write happens inside ONE readwrite transaction, which IndexedDB
+ * serializes against other readwrite tx on the same store — so two drains can't
+ * both think they won. The lease carries an owner ('sw' here) and an expiry, so a
+ * drain that dies mid-upload can't wedge the record (the lease just expires).
  * Resolves the claimed record, or null if it's already actively leased by the
  * page ('fg'), missing, or done. */
 var ZCAM_SW_OWNER   = 'sw';
@@ -293,26 +286,23 @@ function zcamRelease(db, id, patch) {
   });
 }
 
-// Rebuild the upload Blob for a record. The camera stores the ORIGINAL bytes as
-// an ArrayBuffer (`buf`) because iOS Safari can't reliably store Blobs in
-// IndexedDB; new Blob([buf]) is byte-identical so EXIF/GPS is preserved. Older
-// records that still carry a `file` Blob are used as a fallback. Null if neither.
+// The upload Blob for a record. The camera stores the ORIGINAL bytes as an
+// ArrayBuffer (`buf`), because iOS Safari can't reliably store Blobs in
+// IndexedDB; new Blob([buf]) is byte-identical, so EXIF/GPS is preserved. Null
+// when the record holds no bytes.
 function zcamBlob(rec) {
-  if (rec && rec.buf) {
-    try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); }
-    catch (e) { /* fall through */ }
-  }
-  return (rec && rec.file) ? rec.file : null;
+  if (!rec || !rec.buf) { return null; }
+  try { return new Blob([rec.buf], { type: rec.type || 'application/octet-stream' }); }
+  catch (e) { return null; }
 }
 
 // POST one record with an abort timeout, so a hung request rejects (and frees
 // the lease) instead of holding the SW — and the record — open indefinitely.
 function zcamPost(rec) {
   var blob = zcamBlob(rec);
-  // Also refuse EMPTY or size-mismatched bytes (iOS fresh-write
-  // read-back flakiness) — never POST a body the server can't use. Returning
-  // false marks the record failed; a later drain retries when the stored
-  // bytes have materialized.
+  // Never send an EMPTY body or one of the wrong size (iOS can read a record back
+  // before its bytes are there). Answering false marks the record failed; a later
+  // drain tries again when the bytes can be read.
   if (!blob || !blob.size || (rec.size && blob.size !== rec.size)) {
     return Promise.resolve(false); // no usable bytes this attempt → leave for retry
   }
@@ -328,11 +318,22 @@ function zcamPost(rec) {
   if (rec.gps_lng != null) fd.append('gps_lng', rec.gps_lng);
   if (rec.meta && rec.meta.geo_source) fd.append('geo_source', rec.meta.geo_source);
   if (rec.meta && rec.meta.time_source) fd.append('time_source', rec.meta.time_source);
+  // The rest of what the camera's own form sends (its buildUploadForm()), by the same names, in the same order: the fix's
+  // accuracy or why there is none, the job, what the photo was taken for, and what the camera's one line said at the
+  // shutter. Both builders forward meta keys BY NAME, so a key the camera adds later must be added here too
+  // (tests/js/sw-camera-form.test.mjs runs both and fails on any difference). The server keeps one photo per
+  // capture_uid, so a record the page also sends is not counted twice.
+  if (rec.meta && rec.meta.gps_accuracy != null) fd.append('gps_accuracy', rec.meta.gps_accuracy);
+  if (rec.meta && rec.meta.geo_reason) fd.append('geo_reason', rec.meta.geo_reason);
+  if (rec.meta && rec.meta.job_id) fd.append('job_id', rec.meta.job_id);
+  if (rec.meta && rec.meta['for'] && typeof rec.meta['for'] === 'object') {
+    fd.append('for_app', rec.meta['for'].app || ''); fd.append('for_kind', rec.meta['for'].kind || ''); fd.append('for_ref', rec.meta['for'].ref || '');
+  }
+  if (rec.meta && (rec.meta.see_shown === 'on' || rec.meta.see_shown === 'watch' || rec.meta.see_shown === 'none')) fd.append('see_shown', rec.meta.see_shown);
   if (rec.note) fd.append('note', rec.note); // photo purpose
   var opts = { method: 'POST', body: fd, credentials: 'same-origin' };
-  // Authenticate with the fresh wp_rest
-  // nonce captured at shutter (rec.rest_nonce) via the standard X-WP-Nonce
-  // header. The legacy `nonce` field above stays as a server-side fallback.
+  // Signed with the wp_rest nonce taken at the shutter (rec.rest_nonce) in the
+  // standard X-WP-Nonce header; the form's `nonce` field is the server's second way.
   if (rec.rest_nonce) opts.headers = { 'X-WP-Nonce': rec.rest_nonce };
   if (ctrl) opts.signal = ctrl.signal;
   return fetch(rec.ajaxurl, opts)

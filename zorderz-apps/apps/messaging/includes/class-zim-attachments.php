@@ -2,7 +2,7 @@
 /**
  * ZIM_Attachments
  *
- * File attachment handling. Images + PDFs only. 5 MB cap.
+ * File attachment handling. Images + PDFs only, up to ZIM_MAX_UPLOAD_BYTES (5 MB).
  *
  * SECURITY CONTRACT (design rule 9):
  *   - ALL uploads route through wp_handle_upload() so we inherit WordPress's
@@ -48,7 +48,7 @@ class ZIM_Attachments {
 
 		// Fail fast on size.
 		if ( ! empty( $file['size'] ) && (int) $file['size'] > ZIM_MAX_UPLOAD_BYTES ) {
-			return new WP_Error( 'zim_too_large', 'File exceeds 5 MB limit.' );
+			return new WP_Error( 'zim_too_large', sprintf( 'This file is larger than the %s limit.', size_format( ZIM_MAX_UPLOAD_BYTES ) ) );
 		}
 
 		// Require the WP upload machinery.
@@ -89,11 +89,9 @@ class ZIM_Attachments {
 		}
 
 		// Route through wp_handle_upload — design rule 9.
-		// v1.0.27 (security): store NEW uploads under an unguessable random basename so
-		// the underlying file can't be enumerated even as a backstop -- the browser only
-		// ever receives the membership-gated proxy URL below, never this path. The user's
-		// real filename is preserved (original_name) for display. Old files are left in
-		// place per the deploy decision; they are simply served through the same gate.
+		// The file is stored under an unguessable random name, so it cannot be enumerated
+		// even as a backstop: the browser only ever receives the membership-gated proxy URL
+		// below, never this path. The user's own file name is kept (original_name) for display.
 		$zim_display_name = (string) $file['name'];
 		$zim_ext          = strtolower( pathinfo( (string) $file['name'], PATHINFO_EXTENSION ) );
 		$file['name']      = bin2hex( random_bytes( 16 ) ) . ( '' !== $zim_ext ? '.' . $zim_ext : '' );
@@ -146,7 +144,7 @@ class ZIM_Attachments {
 			array( '%d','%d','%s','%s','%d','%s','%s' )
 		);
 
-		// v1.0.27: opaque 128-bit token (postmeta) -- a DIFFERENT scheme from the receipt
+		// Opaque 128-bit token (postmeta): a DIFFERENT scheme from the receipt
 		// word-token (distinct charset/entropy/secret) so a break in one domain never
 		// transfers to the other. The client is handed only the gated proxy URL.
 		$zim_att_id = (int) $wpdb->insert_id;
@@ -164,7 +162,7 @@ class ZIM_Attachments {
 	}
 
 	/**
-	 * HEIC → JPEG conversion. Prefers ecosystem helper, falls back to Imagick.
+	 * HEIC → JPEG conversion. Prefers the Receipts app's helper, falls back to Imagick.
 	 * Returns array( 'path' => string ) on success or WP_Error.
 	 */
 	private static function convert_heic_to_jpeg( $src_path ) {
@@ -332,7 +330,7 @@ class ZIM_Attachments {
 	}
 
 	/**
-	 * v1.0.27 -- Membership-gated proxy URL for an attachment. The browser only
+	 * Membership-gated proxy URL for an attachment. The browser only
 	 * ever receives THIS url (never the file's real, world-readable uploads path).
 	 */
 	private static function proxy_url( $att_row_id, $token ) {
@@ -343,11 +341,10 @@ class ZIM_Attachments {
 	}
 
 	/**
-	 * v1.0.27 -- Get (or lazily mint) the opaque per-attachment access token, stored
-	 * in postmeta on the attachment post. 128 bits from random_bytes -- deliberately a
-	 * different scheme from the receipt word-token so a break in one domain never
-	 * transfers to the other. Old attachments get one on first render, so the gate
-	 * covers them too without a bulk file migration.
+	 * Get (or make on first use) the opaque per-attachment access token, stored
+	 * in postmeta on the attachment post. 128 bits from random_bytes: deliberately a
+	 * different scheme from the receipt word-token, so a break in one never
+	 * transfers to the other. A file without one gets it the first time it is shown.
 	 */
 	private static function get_or_make_token( $attachment_post_id ) {
 		$attachment_post_id = (int) $attachment_post_id;
@@ -363,16 +360,25 @@ class ZIM_Attachments {
 	}
 
 	/**
-	 * v1.0.27 -- template_redirect entry. Streams an attachment ONLY to a logged-in
+	 * template_redirect entry. Streams an attachment ONLY to a logged-in
 	 * member of its conversation, after a constant-time token check. Any failure is a
-	 * bare 404 (never confirm existence). Closes the pre-1.0.27 IDOR where files sat at
-	 * public, enumerable uploads URLs with no membership check.
+	 * bare 404 (never confirm existence).
 	 */
 	public static function maybe_serve() {
 		if ( ! isset( $_GET['zim_att'] ) ) {
 			return;
 		}
 		self::serve();
+	}
+
+	/** zdz_file_door_closed: a chat's file goes to the people of that chat, through serve(), and by its own address to nobody. */
+	public static function only_by_its_own_link( $closed, $records ) {
+		foreach ( (array) $records as $id ) {
+			if ( '1' === (string) get_post_meta( (int) $id, '_zim_chat_attachment', true ) ) {
+				return true;
+			}
+		}
+		return $closed;
 	}
 
 	private static function serve() {

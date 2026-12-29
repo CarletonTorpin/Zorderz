@@ -30,12 +30,12 @@ This module:
 
 - `ZANA_Prompt_Builder` — the single author of the instructions, in three parts with
   the router's cache marks between them (fixed / per level / per person and turn).
-  Neutral persona ("the assistant") unless the business's voice pack names it.
+  It is "the assistant" unless the business's voice pack names it.
 - `ZANA_LLM_Client` — the chat's road to the router: roles, cached prefix and level
   blocks, the customer-codes note, the web brief, the names check, decoding for the
   person who asked, words for every refusal.
-- `ZANA_Allowance` — each person's daily Ai allowance (Core: none; the monthly budget
-  is the floor).
+- `ZANA_Allowance` — each person's daily Ai allowance (Core: none; the site's monthly
+  budget always holds).
 - `ZANA_Chat` — one turn: shared device refused, Privacy View codes, widget blocks
   re-checked, classify, assemble, router, plain math, actions, gate, persist.
 - `ZANA_Actions` — `[ZDZ_ACTION]{"verb":…,"args":…}[/ZDZ_ACTION]` from the model:
@@ -51,33 +51,49 @@ This module:
   `ZDZ_REST_NS`.
 - `ZANA_Markers` — the chat's protocol tokens in one map.
 
-## Ships empty
+- `ZANA_Routes` — what the chat answers by rule before a model is asked: a page of the
+  site, prices (`ZANA_Price_Route`), piece counts (`ZANA_Count_Route`), hours, route
+  plans, the mailbox (`ZANA_Mail_Route`, `ZANA_Mail_Reply_Route`), sizes measured
+  (`ZANA_Measurements`), and the ledger's own questions.
+- `ZANA_Charts_Tool`, `ZANA_Records`, `ZANA_Turn_Planner` — totals and records from the
+  Charts app; the quick model names what a question needs first.
+- `ZANA_Research*` — deep research: a long answer worked out in steps, off until an
+  administrator switches it on (Zorderz → Deep research).
+- `ZANA_Company_Facts`, `ZANA_User_Memory`, `ZANA_Style_Memory`, `ZANA_Writing_Voice` —
+  the business's facts, "About you", how a person writes, and how the business's emails
+  sound.
+- `ZANA_Live_Answer`, `ZANA_Push`, `ZANA_Turn_Timings` — an answer shown while it is
+  written, a notification when it is ready, and how long each kind of question takes.
 
-Activation creates the tables only. No business facts, roster, price list, persona or
-phrase pack. On a fresh install the assistant is neutral and honest; with no data
-connector bound it will caveat or refuse figure questions rather than invent numbers.
+## On a new site
 
-## Extension points (bind a connector, degrade to neutral)
+Activation creates the tables, and deactivation stops the scheduled work. The assistant
+has no name, no facts and no figures of its own: a question about figures is answered
+once a billing system, a CRM or another source is connected, and says so until then.
+
+## Extension points
 
 - `zdz_analytics_data_context` — the turn's fetched data + `verified_figures` +
-  `sor_outcomes`. Ships empty.
+  `sor_outcomes`.
 - `zdz_system_of_record_label`, `zdz_crm_label`, `zdz_counting_component_label`,
-  `zdz_service_area_label` — labels the instructions use.
+  `zdz_service_area_label` — what the business calls its billing system, its CRM, the app
+  that counts its pieces, and its service area. The instructions and the readers use them.
 - `zana_voice` option / `zdz_assistant_voice` filter — the voice pack (`name`, `lines`).
 - `zana_ai_allowance` option / filter — the daily allowance (Zorderz → Settings).
 - `zana_llm_primary_only` filter — pin the chat to the primary model.
 - `zdz_chat_markers` — an app's own action marker for its verb (`verb`, `token`).
+- `zana_staff_words`, `zana_customer_words` — the business's own words for the people it
+  pays and the people it sells to, for the reader that keeps pay questions apart
+  (`ZANA_Staff_Pay`).
+- `zana_price_words`, `zana_measure_skip_words`, `zana_measure_bounds`,
+  `zana_records_common_words`, `zana_records_nouns`, `zana_name_variants_not_names` — words
+  and limits of the business's own trade or language for the rule routes.
+- `zana_fact_starters` — blank facts for the business to fill in (Zorderz → Chat).
 - `zana_zip_place_url` option / filter — a public postal-code service (`{zip}`) for
-  place names; Core: none.
+  place names.
 - `zdz_compose_handoff` — the Email app's compose hand-off for the referral email.
 - `zdz_referral_email_draft` — the referral email's wording (a voice pack).
 - `zdz_rules` — a business adds or narrows rules (safety floor protected).
-
-## Not here (separate surfaces)
-
-Token streaming; the scheduled digests; the web-analytics feeds; the self-check auditor
-pass; the memory extractor; deep research; voice and picture input. Each is absent and
-documented, never present and leaky.
 
 ## The stored-data ledger
 
@@ -106,11 +122,9 @@ not say. Every read goes through `ZANA_Ledger_Access` (deny by default).
 - `ZANA_Ledger_Reports` — the chat's DATA LEDGER block on `zdz_analytics_data_context`.
 - `ZANA_Invoice_Doc` — one invoice or estimate opened in the chat (REST
   `analytics/invoice-doc`, `analytics/invoice-link`).
-- `ZANA_Ledger_Shadow` — would the ledger have given the same documents as a live read.
 - Zorderz → Settings: the ledger's state and "Sync now".
 
 ## Tests
 
-`tests/unit/AssistantChatTest.php`, `tests/unit/LedgerSyncTest.php` and
-`tests/unit/LedgerAnswersTest.php` (the suite) and `php tests/test-core-services.php`
-(standalone). Neutral data only.
+`tests/unit/Assistant*Test.php`, `Chat*Test.php`, `Ledger*Test.php`, `MailReply*Test.php`,
+and `Research*Test.php` in the suite, and `php tests/test-core-services.php` on its own.

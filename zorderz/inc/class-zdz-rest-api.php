@@ -39,9 +39,7 @@ class ZDZ_Rest_API {
 			'permission_callback' => [ $this, 'check_permission' ],
 		] );
 
-		// Front-end OAuth authorize flow — allow non-admin app users
-		// (zdz_sales / zdz_operator / zdz_mfg / zdz_tech) to authorize FreshBooks
-		// from the Settings view without needing wp-admin access.
+		// The FreshBooks card in Settings: the address of the sign-in, or where the connection is made (handle_fb_auth_start()).
 		register_rest_route( 'zorderz/v1', '/fb-auth-start', [
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => [ $this, 'handle_fb_auth_start' ],
@@ -57,9 +55,7 @@ class ZDZ_Rest_API {
 			'permission_callback' => [ $this, 'check_authorize_permission' ],
 		] );
 
-		// Nutshell is now COMPANY-WIDE. Only administrators may
-		// set/update the company credentials. Regular app users just inherit
-		// the connection — they never hit this endpoint.
+		// The Nutshell login is the company's, so only an administrator may set it; everyone uses the one connection.
 		register_rest_route( 'zorderz/v1', '/ns-auth-save', [
 			'methods'             => WP_REST_Server::CREATABLE,
 			'callback'            => [ $this, 'handle_ns_auth_save' ],
@@ -71,10 +67,7 @@ class ZDZ_Rest_API {
 		] );
 
 		// ──────────────────────────────────────────────────────────────
-		// purely additive endpoints.
-		// Do NOT add args or behavior to /kpi-metrics here — that
-		// endpoint belongs to class-zdz-kpi-metrics.php and we're
-		// deliberately leaving it alone for this release.
+		// Goals and personal records. (/kpi-metrics belongs to ZDZ_KPI_Metrics.)
 		// ──────────────────────────────────────────────────────────────
 		register_rest_route( 'zorderz/v1', '/user-goals', [
 			'methods'             => WP_REST_Server::READABLE,
@@ -82,7 +75,7 @@ class ZDZ_Rest_API {
 			'permission_callback' => [ $this, 'check_authorize_permission' ],
 		] );
 
-		// per-user all-time bests for the Personal Records strip.
+		// Each person's all-time bests, for the Personal Records strip.
 		register_rest_route( 'zorderz/v1', '/user-records', [
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => [ $this, 'handle_user_records' ],
@@ -106,7 +99,7 @@ class ZDZ_Rest_API {
 
 		// Contact lookup — powers the dashboard "ask" field's inline
 		// contact card. Proxies ZDZ_Contact_Bridge::lookup_for_zana() so the result
-		// renders in-place on the dashboard (no Poe round-trip, no chat switch).
+		// shows in place on the dashboard (no model is asked, no chat opens).
 		// All disclosure (kiosk = name+city) and scope (relationship / shared-job)
 		// are enforced inside the bridge against the CURRENT user — never the model.
 		register_rest_route( 'zorderz/v1', '/contact-lookup', [
@@ -121,11 +114,9 @@ class ZDZ_Rest_API {
 			),
 		] );
 
-		// Orchestrate — the dashboard "ask" field's deterministic, Poe-free
-		// intent classifier. Returns either inline read-verb data (contact / document
-		// lookup, resolved via the capability bridges) or route:'chat' to hand the
-		// query to the full assistant. Replaces the brittle JS-only intent detection
-		// with one server-authoritative classifier.
+		// Orchestrate — the dashboard "ask" field's intent classifier; no model is asked. Returns
+		// either inline data (a contact or document lookup, through the capability bridges) or
+		// route:'chat' to hand the query to the full assistant.
 		register_rest_route( 'zorderz/v1', '/orchestrate', [
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => [ $this, 'handle_orchestrate' ],
@@ -143,7 +134,7 @@ class ZDZ_Rest_API {
 			),
 		] );
 
-		// Field Preferences — save per-salesperson notation and estimation habits
+		// Field Preferences — each person's notation and estimating habits
 		register_rest_route( 'zorderz/v1', '/user-profile/field-preferences', [
 			'methods'             => WP_REST_Server::CREATABLE,
 			'callback'            => [ $this, 'handle_field_preferences_save' ],
@@ -230,34 +221,27 @@ class ZDZ_Rest_API {
 	}
 
 	/**
-	 * Start a FreshBooks connection from the dashboard's Settings card.
-	 *
-	 * Credentials come from the Core store (ZDZ_Core_Settings). Core does not yet run its own
-	 * FreshBooks OAuth callback, so this route says exactly where the connection is made
-	 * instead of pretending to start a flow that cannot complete.
+	 * Start the FreshBooks sign-in from the app's Settings: answers with the provider's address, and the person comes back
+	 * to the same screen (ZDZ_Core_Credentials::fb_way_home()). One connection serves the whole business, so an
+	 * administrator makes it; anyone else, and a site where no app offers the sign-in, is told where it is made.
 	 */
 	public function handle_fb_auth_start( WP_REST_Request $request ) {
+		$admin = current_user_can( 'manage_options' );
+		$page  = $admin ? ( class_exists( 'ZDZ_Core_Credentials' ) ? ZDZ_Core_Credentials::page_url() : admin_url( 'admin.php?page=zdz-core-settings' ) ) : '';
+		if ( ! $admin ) {
+			return new WP_Error( 'not_allowed', __( 'An administrator connects FreshBooks, once for everyone.', 'zorderz' ), [ 'status' => 403 ] );
+		}
 		$configured = class_exists( 'ZDZ_Core_Settings' )
 			&& '' !== ZDZ_Core_Settings::get_fb_client_id()
 			&& '' !== ZDZ_Core_Settings::get_fb_client_secret();
-
-		$where = current_user_can( 'manage_options' )
-			? 'in wp-admin under Zorderz (Core settings)'
-			: 'by an administrator in wp-admin under Zorderz (Core settings)';
-
 		if ( ! $configured ) {
-			return new WP_Error(
-				'not_configured',
-				'FreshBooks is not configured yet. The Client ID and Client Secret are entered ' . $where . '.',
-				[ 'status' => 400, 'settings_url' => current_user_can( 'manage_options' ) ? admin_url( 'admin.php?page=zdz-core-settings' ) : '' ]
-			);
+			return new WP_Error( 'not_configured', __( 'FreshBooks is not set up yet. Enter the Client ID and Client Secret in wp-admin, on Zorderz → Credentials.', 'zorderz' ), [ 'status' => 400, 'settings_url' => $page ] );
 		}
-
-		return new WP_Error(
-			'manual_setup',
-			'FreshBooks is connected ' . $where . ': paste the account\'s access and refresh tokens there. In-dashboard authorization is not available yet.',
-			[ 'status' => 409, 'settings_url' => current_user_can( 'manage_options' ) ? admin_url( 'admin.php?page=zdz-core-settings' ) : '' ]
-		);
+		$url = class_exists( 'ZDZ_Core_Credentials' ) ? ZDZ_Core_Credentials::fb_connect_from_home( get_current_user_id() ) : '';
+		if ( '' === $url ) {
+			return new WP_Error( 'manual_setup', __( 'No app on this site offers the FreshBooks sign-in (Leads does). Without it, paste the account\'s access and refresh tokens in wp-admin, on Zorderz → Credentials.', 'zorderz' ), [ 'status' => 409, 'settings_url' => $page ] );
+		}
+		return rest_ensure_response( [ 'success' => true, 'data' => [ 'auth_url' => $url ] ] );
 	}
 
 	/**
@@ -294,12 +278,10 @@ class ZDZ_Rest_API {
 		];
 
 		/**
-		 * v1.1.0 — let plugins add their own authorization entries to the
+		 * Let plugins add their own authorization entries to the
 		 * Settings -> App Authorizations section (rendered by app.js
 		 * renderAppAuthorizations()). A scheduler plugin uses this to surface a
-		 * per-user Connected Calendars connect/status card. Filter receives the
-		 * data array + the current user id; additive and backward-compatible
-		 * (the card renders only when a plugin registers an entry).
+		 * per-user Connected Calendars connect/status card. The card shows only when a plugin adds an entry.
 		 *
 		 * @param array $data    The integration-status payload.
 		 * @param int   $user_id The current user id.
@@ -409,8 +391,7 @@ class ZDZ_Rest_API {
 	}
 
 	/* ================================================================
-	 *  Purely additive endpoints
-	 *  These do not affect /kpi-metrics or any existing route.
+	 *  Goals and personal records
 	 * ================================================================ */
 
 	public function handle_user_goals( WP_REST_Request $request ) {
@@ -586,7 +567,7 @@ class ZDZ_Rest_API {
 		if ( ! $bridge->is_configured() ) {
 			return new WP_REST_Response( [
 				'success' => false,
-				'error'   => 'Review Bridge is not configured. Add the URL and API key in Zorderz Core Settings.',
+				'error'   => 'The review website is not connected. Add its URL and API key in Zorderz, Core settings.',
 			], 503 );
 		}
 
@@ -599,7 +580,7 @@ class ZDZ_Rest_API {
 		if ( null === $result ) {
 			return new WP_REST_Response( [
 				'success' => false,
-				'error'   => 'Review Bridge request failed. Check server logs for details.',
+				'error'   => 'The review website did not answer. The server log says why.',
 			], 502 );
 		}
 
@@ -688,7 +669,7 @@ class ZDZ_Rest_API {
 		if ( ! class_exists( 'ZDZ_Contact_Bridge' ) || ! ZDZ_Contact_Bridge::is_available() ) {
 			return rest_ensure_response( [
 				'success' => false,
-				'error'   => 'Contact lookup is unavailable (CRM and FreshBooks both inactive).',
+				'error'   => 'Contact lookup is unavailable: neither your CRM nor your billing system is connected.',
 			] );
 		}
 
@@ -722,7 +703,7 @@ class ZDZ_Rest_API {
 	/**
 	 * GET /zorderz/v1/orchestrate?query=<text>
 	 *
-	 * Deterministic, Poe-free intent classification for the dashboard
+	 * Intent classification without a model, for the dashboard
 	 * "ask" field. Delegates to ZDZ_Orchestrator::classify(), which detects the
 	 * read verbs we can answer in place (contact / document lookup) and resolves
 	 * them through the capability bridges, or returns route:'chat' for everything
@@ -860,7 +841,7 @@ class ZDZ_Rest_API {
 			return new WP_REST_Response( [ 'success' => false, 'error' => 'Failed to encode preferences' ], 500 );
 		}
 
-		update_user_meta( $user_id, 'zdz_field_preferences', $json );
+		update_user_meta( $user_id, 'zdz_field_preferences', wp_slash( $json ) );   // WordPress takes one layer of backslashes off: without this a line break came back as "n", and a quote mark lost everything
 
 		// Bump version counter so Analytics/Estimates can cache-bust
 		$version = (int) get_option( 'zdz_field_prefs_version', 0 );

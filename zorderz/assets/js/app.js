@@ -41,15 +41,12 @@ function zdzPlate(a) {
   return 'data-zdz-app="' + id + '" style="background:' + bg + ';color:' + hx(a.ink, zdzInkOn(bg)) + '"';
 }
 
-const PINNED = {
-  administrator: ['sales-analytics','estimate-creator','leads','surveys'],
-  zdz_owner: ['estimate-creator','sales-analytics'],
-  zdz_admin: ['sales-analytics','estimate-creator','leads','surveys'],
-  zdz_sales: ['estimate-creator','sales-analytics','leads','game','internal-messaging'],
-  zdz_operator: ['estimate-creator','surveys'],
-  zdz_mfg: ['estimate-creator'],
-  zdz_tech: ['estimate-creator','sales-analytics','surveys','leads','knowledge-vault','stock','game','internal-messaging']
-};
+// What a person's role usually opens at work (the head of ZDZ_For_You's list, filter zdz_for_you_defaults): "Suggested"
+// draws these until the person has opened something. None on the shared device.
+function zdzStartApps() {
+  const f = zdzForYouData();
+  return f ? f.work.slice(0, 4) : [];
+}
 
 // ---- STATE ----
 const state = {
@@ -237,7 +234,7 @@ document.addEventListener('visibilitychange', function() {
 window.zdzTrack = zdzTrack;
 // An app records one of its own actions. The key must be registered for that app on the server's
 // zdz_register_usage_actions filter (or it is dropped there); ref is a number only (a project number), never a name or
-// free text. window.zdzTrackAction('estimate-creator', 'estimate_sent', 6523).
+// free text. window.zdzTrackAction('estimate-creator', 'estimate_sent', 1001).
 window.zdzTrackAction = function (appId, key, ref) {
   if (!/^[a-z0-9_-]{1,64}$/.test(String(appId || '')) || !/^[a-z][a-z0-9_]{0,39}$/.test(String(key || ''))) return;
   var r = (ref === undefined || ref === null) ? '' : String(ref);
@@ -288,22 +285,22 @@ function zdzUsageWatchApps() {
 }
 
 // ---- Searches, without the words ----
-// "search" says only that a search ran, once per search (until the box is emptied), and in which box: 'ask' (the ask
-// bar) or 'apps' (the app search). "command_palette" says only which kind of result was opened: 'app', 'ask' (the
-// chat), 'action' (a shortcut), 'answer' (an inline answer) or 'quick_answer' (Enter on a quick answer). The typed
-// words never leave this page in these events (the server also keeps nothing else).
+// "search" says only that a search ran in the ask bar, once per search (until the box is emptied). "command_palette"
+// says only which kind of result was opened: 'app', 'ask' (the chat), 'action' (a shortcut), 'answer' (an inline
+// answer) or 'quick_answer' (Enter on a quick answer). The typed words never leave this page in these events (the
+// server also keeps nothing else).
 var _zdzSearchRan = {};
 function zdzUsageWatchSearch() {
   if (window.__zdzSearchWatched) return;
   window.__zdzSearchWatched = true;
   document.addEventListener('input', function (e) {
-    var t = e.target, box = t && (t.id === 'cmd-input' ? 'ask' : (t.id === 'app-search' ? 'apps' : ''));
+    var t = e.target, box = t && t.id === 'cmd-input' ? 'ask' : '';
     if (!box) return;
     if (!String(t.value || '').trim()) { _zdzSearchRan[box] = false; return; }
     if (!_zdzSearchRan[box]) { _zdzSearchRan[box] = true; zdzTrack('search', box); }
   }, true);
   document.addEventListener('click', function (e) {
-    var el = e.target && e.target.closest ? e.target.closest('#cmd-results .cmd-item, #search-results .search-item') : null;
+    var el = e.target && e.target.closest ? e.target.closest('#cmd-results .cmd-item') : null;
     if (!el) return;
     var on = el.getAttribute('onclick') || '';
     var kind = on.indexOf('zdzRunInline') !== -1 ? 'answer'
@@ -362,9 +359,8 @@ function applyTheme(t) {
   updateNavLogo();
 }
 
-// ---- NAV LOGO (theme-aware + A5 vertical sidebar variant) ----
-// PHP-side fallback now ensures both logoDark and logoLight
-// are always populated (if either is set). JS cascade is kept as a safety net.
+// ---- NAV LOGO (light or dark, and the tall one in the sidebar) ----
+// functions.php fills both logoDark and logoLight when the business has set either; the checks below cover a page without them.
 function updateNavLogo() {
   const img = document.getElementById('bnav-logo-img');
   if (!img) return;
@@ -394,16 +390,9 @@ function updateNavLogo() {
 
 // ---- NAVIGATION ----
 function switchView(viewId) {
-  // BLACK-FLASH FIX. `.sub-view.active{animation:viewFadeIn}` plays an
-  // opacity 0→1 fade whenever `.active` is (re)added. Tapping an app icon while
-  // already on the dashboard called switchView('sv-dash') again, which removed
-  // then re-added `.active` on #sv-dash — RESTARTING the fade from opacity:0, so
-  // the whole dashboard flashed to black and only repainted after the launch
-  // scroll / a manual scroll. If the requested view is already active, do
-  // nothing structural (no class churn, no animation restart, no scroll reset) —
-  // the caller's own scroll (e.g. bridge.js launch) then runs on a stable,
-  // fully-painted view. Only a genuine view CHANGE toggles `.active` (and thus
-  // plays the fade) and resets scroll to top.
+  // Going to the view that is already shown changes nothing: taking `.active` off and putting it back would restart
+  // its fade from opacity 0 (the whole dashboard would flash black) and reset the scroll that an app opening from the
+  // launcher is about to use.
   var target = document.getElementById(viewId);
   var isSameView = target && target.classList.contains('active');
   // an app open as a page lives in the dashboard view; going to another view closes it first, or it
@@ -431,20 +420,18 @@ function switchView(viewId) {
   }
 
   state.currentView = viewId;
+  document.body.classList.toggle('zdz-away', viewId !== 'sv-dash');   // the install banner is Home's: elsewhere it would cover the message box
   // home shown again: fit its names (a browser without ResizeObserver has no other signal).
   if (viewId === 'sv-dash' && !isSameView && typeof zdzFitLabels === 'function') { setTimeout(function () { try { zdzFitLabels(); } catch (e) {} }, 0); }
-  // only reset scroll to top on a genuine view CHANGE. On a same-view
-  // re-entry (e.g. tapping a dock icon while already on the dashboard) leave the
-  // scroll alone so the caller's launch scroll (bridge.js) isn't fought by a
-  // top-reset, and there's no jump-to-top → jump-to-widget flicker.
+  // Only a real change of view starts at the top; the view already shown keeps its place.
   if (!isSameView) document.getElementById(viewId)?.scrollTo(0, 0);
   Haptics.tap();
   refreshIcons();
-  // Track view navigation for audit log
+  // usage: which view is looked at
   zdzTrack('view_switch', viewId);
 }
 
-// ---- GREETING (T1: 3-tier greeting) ----
+// ---- GREETING (morning, afternoon, evening) ----
 function renderGreeting() {
   const el = document.getElementById('greeting-row');
   if (!el) return;
@@ -453,14 +440,12 @@ function renderGreeting() {
   if      (hour >= 5  && hour < 12) greeting = 'Good morning';
   else if (hour >= 12 && hour < 17) greeting = 'Good afternoon';
   else                               greeting = 'Good evening';
-  // Inner wrapper for greeting + refresh button
   el.innerHTML = `<div class="greeting-row-inner">
     <h2>${greeting}, ${state.user.firstName}</h2>
     <button class="zdz-refresh-btn" id="zdz-refresh-btn" aria-label="Refresh" title="Refresh">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
     </button>
   </div>`;
-  // Wire up refresh
   const btn = document.getElementById('zdz-refresh-btn');
   if (btn) {
     btn.addEventListener('click', function () {
@@ -471,10 +456,8 @@ function renderGreeting() {
   }
 }
 
-// tiny, subtle build stamp at the bottom of the dashboard so the
-// CURRENTLY-LOADED theme build is verifiable at a glance (the stale-PWA-shell
-// problem: data can be live while the cached shell/CSS is old). Reads the
-// version localized into zdzData by functions.php. Fails silently.
+// The version this page is running, small at the foot of the dashboard: an installed app can hold a cached page while
+// its data is live, and this shows which one it has (zdzData.themeVersion).
 function renderBuildStamp() {
   try {
     var el = document.getElementById('zdz-build-stamp');
@@ -484,20 +467,11 @@ function renderBuildStamp() {
   } catch (e) {}
 }
 
-// ---- LEADS ACTION TILE ----
-// Surfaces the signed-in salesperson's "you have N leads to contact" at the top
-// of the dashboard, sourced from the platform's unified action-items feed
-// (GET /zorderz/v1/dashboard-items, which plugins populate via zdz_dashboard_action_items).
-// Clicking deep-links into the Leads app in rep mode ({ view: 'my-leads' }).
-//
-// Reliability notes (matches the robust-systems approach used across the app):
-//   • Never breaks the dashboard: any fetch/shape error just hides the tile.
-//   • Kiosk (zdz_general) never shows it (most-restrictive-wins; the server also
-//     refuses to register a per-user item for kiosk).
-//   • Cheap + cached server-side (the producer caches the count in a transient),
-//     so calling this on each dashboard render is fine.
-//   • Generic over plugins: renders whichever items the feed returns whose
-//     app_id is the Leads app; degrades silently if none.
+// ---- LEADS TILE ----
+// "You have N leads to contact" at the top of the dashboard, from the platform's one list of things to do
+// (GET /zorderz/v1/dashboard-items, which plugins fill through zdz_dashboard_action_items). It opens Leads on the
+// person's own list ({ view: 'my-leads' }). A failed answer, a list with no Leads item, and the shared device
+// (zdz_general, which the server refuses too) show no tile.
 function renderLeadsTile() {
   const el = document.getElementById('leads-tile');
   if (!el) return;
@@ -531,7 +505,7 @@ function renderLeadsTile() {
       const urgency = item.urgency || 'low';
       const color = /^#[0-9a-f]{3,8}$/i.test(item.color || '') ? item.color : zdzGroupColor('sales');
 
-      // Build the tile. Whole tile is a button → opens Leads in rep mode.
+      // Build the tile. Whole tile is a button → opens Leads on the person's own list.
       el.style.display = '';
       el.innerHTML =
         '<button type="button" class="leads-tile-btn leads-tile--' + escapeHtml(urgency) + '" ' +
@@ -563,72 +537,24 @@ function renderQuickStats() {
   const el = document.getElementById('quick-stats');
   if (!el) return;
 
-  // ── GENERAL (shared kiosk): No KPI strip at all ──
-  // The shared workshop iPad must not show revenue-style tiles
-  // (Open Estimates / Paid Jobs MTD / Pipeline). Hide the whole strip
-  // exactly the way the operator dashboard does. Defence in depth: the
-  // KPI REST endpoint also refuses revenue for this role server-side
-  // (class-zdz-kpi-metrics.php) via the all-deny view_company_revenue
-  // permission, and fetchKPIMetrics() already skips roles outside its
-  // kpiRoles allow-list — so zdz_general never even requests the numbers.
-  if (state.role === 'zdz_general') {
+  // The number tiles are the role's own set (ZDZ_KPI_Metrics::SETS). A role with no set, the shared device's among
+  // them, has no strip; the REST route decides again who is answered.
+  var kpiSet = zdzKpiSetFor(state.role);
+  if (!kpiSet) {
     el.style.display = 'none';
     return;
   }
 
-  // ── OPERATOR: the operator's own tile set below: the survey call list, who was talked with, notes to read,
-  //    review e-mails. ──
   el.style.display = '';
 
-  // ── OWNER / ADMIN: the home tiles ──
   // Each tile is drawn here once, then filled by zdzKpiPaint() from GET /zorderz/v1/kpi-metrics, where every number comes
   // from the app that owns it (the Analytics ledger, Surveys, the website's review bridge) with its definition and the
   // DATA's time.
-  // data-zdz-kpi       — the card's id for drag-to-reorder (dashboard-personalization.js), kept so a saved order still
-  //                     applies (Leads won keeps "leads-to-jobs", the card it replaces).
+  // data-zdz-kpi       — the card's id for drag-to-reorder (dashboard-personalization.js).
   // data-zdz-kpi-tile  — the server's tile key; a tap opens the tile's sheet (what it counts, from where, as of when,
   //                     and the same question in chat).
-  // a tile set per role. The salesperson's four tiles are drawn and filled the same way.
-  // the field tech's set too; its cards follow the order the server last sent (zdzKpiCardsFor).
-  var kpiSet = zdzKpiSetFor(state.role);
-  if (kpiSet) {
-    zdzKpiDrawSet(el, kpiSet, zdzKpiStoredOrder(kpiSet));
-    return;
-  }
-
-  // ── SALES / TECH / DEFAULT: KPI stat cards with analytics tap ──
-  el.className = 'quick-stats';
-  el.setAttribute('aria-label', 'Quick statistics');
-
-  // the field tech's old strip (Jobs Today, Hours Today, Low Stock: three dashes that only opened the
-  // chat, which a tech's role does not have) is gone; the tech set above replaces it.
-  {
-    // Default — same as sales
-    el.innerHTML = `
-      <div class="stat-pill kpi-action"
-           data-zdz-kpi-action="analytics:What is our month-to-date revenue?">
-        <div class="stat-icon" style="background:#F59E0B15;color:#F59E0B">
-          <i data-lucide="file-text"></i>
-        </div>
-        <div>
-          <div class="stat-val" data-zdz-kpi="estimates-mtd">–</div>
-          <div class="stat-label">Estimates MTD</div>
-        </div>
-      </div>
-      <div class="stat-pill kpi-action"
-           data-zdz-kpi-action="analytics:How are our paid jobs trending this month?">
-        <div class="stat-icon" style="background:#3B82F615;color:#3B82F6">
-          <i data-lucide="briefcase"></i>
-        </div>
-        <div>
-          <div class="stat-val" data-zdz-kpi="mtd-revenue">–</div>
-          <div class="stat-label">Paid Jobs</div>
-        </div>
-      </div>
-    `;
-  }
-  refreshIcons();
-  initKPIClicks(); // Wire tap-to-analytics for stat pills too
+  // The cards follow the order the server last sent (zdzKpiCardsFor).
+  zdzKpiDrawSet(el, kpiSet, zdzKpiStoredOrder(kpiSet));
 }
 
 // ---- KPI DATA ----
@@ -644,11 +570,10 @@ var ZDZ_KPI_TILES = [
   { key: 'website_reviews', dom: 'website-reviews', label: 'Website reviews', icon: 'message-square-heart', color: zdzGroupColor('office') },
   { key: 'new_leads', dom: 'new-leads', label: 'New leads this month', icon: 'user-plus', color: zdzGroupColor('sales') },
   { key: 'leads_contacted', dom: 'leads-contacted', label: 'Contacted', icon: 'phone-call', color: zdzGroupColor('sales') },
-  // dom stays 'leads-to-jobs' (the card it replaces): a saved card order keeps it in its place
+  // dom 'leads-to-jobs' is the id in people's saved card order
   { key: 'leads_won', dom: 'leads-to-jobs', label: 'Leads won this month', icon: 'trophy', color: zdzGroupColor('sales') }
 ];
-// the tile set per role, as the server answers it (ZDZ_KPI_Metrics::SETS). The salesperson's: counts
-// only, no dollars. dom ids are new: no saved order to keep.
+// The tile set per role, as the server answers it (ZDZ_KPI_Metrics::SETS). A salesperson's: counts only, no dollars.
 var ZDZ_KPI_SETS = {
   company: ZDZ_KPI_TILES,
   sales: [
@@ -670,10 +595,10 @@ var ZDZ_KPI_SETS = {
     { key: 'op_to_call', dom: 'op-to-call', label: 'Customers to call', icon: 'phone-outgoing', color: zdzGroupColor('office') },
     { key: 'op_talked', dom: 'op-talked', label: 'Talked with this month', icon: 'messages-square', color: zdzGroupColor('office') },
     { key: 'op_attention', dom: 'op-attention', label: 'Needs a look', icon: 'circle-alert', color: zdzGroupColor('needs-you') },
-    { key: 'op_reviews', dom: 'op-reviews', label: 'Review e-mails this month', icon: 'mail-check', color: zdzGroupColor('office') }
+    { key: 'op_reviews', dom: 'op-reviews', label: 'Review emails this month', icon: 'mail-check', color: zdzGroupColor('office') }
   ],
-  // the field tech's POOL: My hours first, then three of the other four, in the order the server sends
-  // (`order`, from the tech's own use). Before the first answer the role's starting order is drawn (zdzKpiCardsFor).
+  // the field's POOL: My hours first, then three of the other four, in the order the server sends (`order`, from the
+  // person's own use). Before the first answer the role's starting order is drawn (zdzKpiCardsFor).
   tech: [
     { key: 'tech_hours', dom: 'tech-hours', label: 'My hours this week', icon: 'clock', color: zdzGroupColor('team') },
     { key: 'tech_jobs', dom: 'tech-jobs', label: 'My installs this week', icon: 'house', color: zdzGroupColor('field') },
@@ -682,16 +607,17 @@ var ZDZ_KPI_SETS = {
     { key: 'tech_messages', dom: 'tech-messages', label: 'Unread messages', icon: 'message-circle', color: zdzGroupColor('team') }
   ]
 };
-// the cards a set draws, in order: the keys the server sent last (`order`: the tiles the business chose for the set,
-// and the tech's in their own order of use). Before any answer, a set draws its whole list, the shop Prep's card and
-// the tech the starting four. A key the page does not know is skipped, never invented.
+// The cards a set draws, in order: the keys the server sent last (`order`: the tiles the business chose for the set,
+// and the field's in the person's own order of use). Before any answer, a set draws its whole list, the shop Prep's card
+// and the field the starting four. A key the page does not know is skipped, never invented.
 var ZDZ_KPI_TECH_START = ['tech_hours', 'tech_jobs', 'tech_schedule', 'tech_media'];
 function zdzKpiCardsFor(set, order) {
   var list = ZDZ_KPI_SETS[set] || [];
   var given = Array.isArray(order);
   if (!given && set !== 'tech' && set !== 'shop') { return list; }
   var keys = given ? order : (set === 'shop' ? ['shop_prep'] : ZDZ_KPI_TECH_START);
-  return keys.map(function (k) { return list.filter(function (t) { return t.key === k; })[0]; }).filter(Boolean);
+  // the person's own day (the tech set's cards) may stand in another role's set, where the business chose it
+  return keys.map(function (k) { return list.concat(set === 'company' ? [] : ZDZ_KPI_SETS.tech).filter(function (t) { return t.key === k; })[0]; }).filter(Boolean);
 }
 // The order kept with the last answer on this device, for this set (none: the starting order).
 function zdzKpiStoredOrder(set) {
@@ -702,7 +628,7 @@ function zdzKpiStoredOrder(set) {
 function zdzKpiDrawnKeys() {
   return Array.prototype.map.call(document.querySelectorAll('[data-zdz-kpi-tile]'), function (c) { return c.getAttribute('data-zdz-kpi-tile'); });
 }
-// Draw a set's cards into the strip (here, so the tech's cards can be redrawn in the server's order).
+// Draw a set's cards into the strip (the field's are drawn again when the server sends another order).
 function zdzKpiDrawSet(el, kpiSet, order) {
   el.style.display = '';
   el.className = 'kpi-grid';
@@ -711,8 +637,8 @@ function zdzKpiDrawSet(el, kpiSet, order) {
     return '<div class="kpi-card kpi-action' + (t.primary ? ' kpi-primary' : '') + '" data-zdz-kpi-tile="' + t.key + '" role="button" tabindex="0">' +
       (t.primary ? '' : '<div class="kpi-icon" style="color:' + t.color + '"><i data-lucide="' + t.icon + '"></i></div>') +
       (t.primary ? '<div class="kpi-label">' + escapeHtml(t.label) + '</div>' : '') +
-      // the tech's cards carry no data-zdz-kpi, so the drag-to-reorder script leaves them alone: their
-      // order is the tech's use, picked on the server, and a redraw would drop its handles anyway.
+      // the field's cards carry no data-zdz-kpi, so the drag-to-reorder script leaves them alone: their order is the
+      // person's own use, picked on the server, and a redraw would drop its handles anyway.
       '<div class="kpi-value"' + (kpiSet === 'tech' ? '' : ' data-zdz-kpi="' + t.dom + '"') + '>–</div>' +
       (t.primary ? '' : '<div class="kpi-label">' + escapeHtml(t.label) + '</div>') +
       '<div class="kpi-sub"></div><div class="kpi-when"></div>' +
@@ -721,7 +647,7 @@ function zdzKpiDrawSet(el, kpiSet, order) {
   refreshIcons();
   initKPIClicks();
 }
-// the answer's own order differs from the cards on screen (the tech's use moved one up, the business chose other
+// the answer's own order differs from the cards on screen (the person's use moved one up, the business chose other
 // tiles): draw them again first. In the sets a person may reorder by dragging, only a different choice of cards
 // redraws, never the person's own order.
 function zdzKpiFollowOrder(json) {
@@ -764,7 +690,7 @@ function zdzKpiMonthNow(tz) {
     return y && m ? y + '-' + m : '';
   } catch (e) { return ''; }
 }
-// an answer that names its day (the tech's: today's appointments, this week's installs) is
+// an answer that names its day (the field's: today's appointments, this week's installs) is
 // current only on that day, so yesterday's copy is never painted as today's.
 function zdzKpiDayNow(tz) {
   try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
@@ -801,7 +727,7 @@ function zdzKpiIsOld(t, failed) {
 function zdzKpiSubParts(t, failed) {
   var lead = '', age = '', old = false;
   switch (t.state) {
-    case 'held': lead = 'not counted yet'; break;
+    case 'held': lead = t.display ? (t.detail || '') : 'not counted yet'; break;   // the tile says it where the number stands
     case 'unavailable': lead = 'not available'; break;
     case 'empty': lead = 'not entered yet'; break;
     case 'counting': lead = 'being counted'; break;   // the owner's first count is on its way; never 0
@@ -834,7 +760,7 @@ function zdzKpiPaintCard(card, t, failed) {
   card.classList.toggle('kpi-error-card', t.state === 'error' || t.state === 'unavailable' || !!failed);
   card.classList.toggle('kpi-held', t.state === 'held');
   card.setAttribute('data-zdz-kpi-state', failed ? 'failed' : t.state);
-  // Two lines: what it is, then how old it is. On one line a phone cut the age off.
+  // Two lines: what it is, then how old it is (on one line a phone would cut the age off).
   if (sub) { sub.textContent = p.lead; }
   var when = card.querySelector('.kpi-when');
   if (when) {
@@ -887,24 +813,51 @@ function zdzKpiOtherSet() {
   });
 }
 
+// An account in Privacy View gets the tiles as a person sees them, with no figure in any of them. The page does not ask for
+// the figures (the server refuses that read for the account in any case) and keeps no copy of any. The flag arrives as
+// WordPress writes a true: the string "1" (a false arrives as ""). Any other word that is not a plain "no" also counts:
+// when in doubt, hidden.
+function zdzKpiPrivacyView() {
+  if (typeof zdzData === 'undefined' || !zdzData) { return false; }
+  var v = zdzData.privacyView;
+  return v === true || v === 1 || (typeof v === 'string' && v !== '' && v !== '0' && v.toLowerCase() !== 'false');
+}
+function zdzKpiHidden() {
+  // Every kept copy goes, whoever's: a browser a person used a moment ago holds that person's figures.
+  zdzKpiForget();
+  try { sessionStorage.removeItem('zdz_kpi_cache'); } catch (e) { /* storage blocked */ }   // a site that had 1.x kept a copy per tab
+  try { localStorage.removeItem(zdzKpiStoreKey()); } catch (e) { /* storage blocked */ }
+  document.querySelectorAll('[data-zdz-kpi-tile]').forEach(function (card) {
+    var v = card.querySelector('.kpi-value');
+    // a word where the figure goes and one line under it: both fit a phone's half-width tile
+    if (v) { v.classList.remove('kpi-loading'); v.classList.add('kpi-loaded', 'kpi-value-word'); v.textContent = 'Hidden'; }
+    var sub = card.querySelector('.kpi-sub'), when = card.querySelector('.kpi-when');
+    if (sub) { sub.textContent = 'Privacy View'; }
+    if (when) { when.textContent = ''; }
+    card.hidden = false;
+    card.classList.remove('kpi-stale', 'kpi-held', 'kpi-error-card');
+    card.setAttribute('data-zdz-kpi-state', 'hidden');
+    var label = card.querySelector('.kpi-label');
+    card.setAttribute('aria-label', (label ? label.textContent + ': ' : '') + 'hidden in Privacy View');
+  });
+}
+
 function fetchKPIMetrics(force) {
-  // Only the roles the server answers: owners and admins (the company set), from salespeople (their own set) and,
-  // from, the shop foreman (zdz_mfg: the shop set), from the operator (zdz_operator: the operator set), from
-  // the field tech (zdz_tech: the tech set).
-  // The other roles' strips wait for their sets.
+  // Only the roles that have a tile set: the server answers no other.
   var want = zdzKpiSetFor(state.role);
   if (!want) { return; }
   if (!document.querySelector('[data-zdz-kpi-tile]')) { return; }
+  if (zdzKpiPrivacyView()) { zdzKpiState().data = null; zdzKpiHidden(); return; }   // drawn, never asked for
   var S = zdzKpiState();
   if (S.inflight) { return; }
-  try { sessionStorage.removeItem('zdz_kpi_cache'); } catch (e) { /* the ≤ per-tab copy */ }
+  try { sessionStorage.removeItem('zdz_kpi_cache'); } catch (e) { /* storage blocked */ }   // the same
 
   // The last answer for THIS person, from this device (not per tab: a new tab or a PWA launch paints at once). Its ages
   // are the data's, so an old copy reads as old.
   if (!S.data) {
     var copy = null;
     try { copy = JSON.parse(localStorage.getItem(zdzKpiStoreKey()) || 'null'); } catch (e) { copy = null; }
-    // a copy of another set (the person's role changed) is not this screen's: copies carry no set and were the company's
+    // A copy of another set (the person's role changed) is not this screen's; a site that had 1.x kept copies that name no set: the company's.
     if (copy && copy.tiles && copy.shape === 2 && zdzKpiThisMonth(copy) && (copy.set || 'company') === want) { zdzKpiFollowOrder(copy); zdzKpiPaint(copy, false); }
     else { document.querySelectorAll('[data-zdz-kpi-tile] .kpi-value').forEach(function (v) { v.classList.add('kpi-loading'); }); }
   }
@@ -931,11 +884,11 @@ function fetchKPIMetrics(force) {
   .then(function (json) {
     clearTimeout(giveUp);
     S.inflight = false; S.at = Date.now();
-    // the server answers the SIGNED-IN person's set. In View As (an owner previewing a salesperson's
-    // home) the page draws the other role's cards: that answer is not theirs, so it is neither painted nor kept.
+    // The server answers the SIGNED-IN person's set. In View As (an owner looking at a salesperson's home) the page
+    // draws the other role's cards: that answer is not theirs, so it is neither painted nor kept.
     if ((json.set || 'company') !== want) { S.data = null; S.other = true; zdzKpiOtherSet(); return; }
     S.other = false;
-    zdzKpiFollowOrder(json);   // the tech's cards in the order this answer gives
+    zdzKpiFollowOrder(json);   // the field's cards in the order this answer gives
     zdzKpiPaint(json, false);
     // a tile still being counted is asked for again shortly (the server keeps such an answer 15 s),
     // a few times, so the count appears without leaving the app.
@@ -962,9 +915,10 @@ document.addEventListener('visibilitychange', function () {
 
 // A tile's sheet: the number, what it counts, where it comes from and as of when; the same question in chat.
 function zdzKpiOpenSheet(key) {
+  if (zdzKpiPrivacyView()) { return; }   // a tile's sheet is its figures: in Privacy View it opens nothing
   var S = zdzKpiState(), t = S.data && S.data.tiles ? S.data.tiles[key] : null;
   var meta = ZDZ_KPI_SETS.company.concat(ZDZ_KPI_SETS.sales, ZDZ_KPI_SETS.shop, ZDZ_KPI_SETS.operator, ZDZ_KPI_SETS.tech).filter(function (x) { return x.key === key; })[0] || { label: '' };
-  if (!window.ZDZ || !ZDZ.ui || !ZDZ.ui.sheet) { if (t && t.ask) { openApp('sales-analytics', { prompt: t.ask }); } return; }
+  if (!window.ZDZ || !ZDZ.ui || !ZDZ.ui.sheet) { if (t && t.ask && zdzHasChat()) { openApp('sales-analytics', { prompt: t.ask }); } return; }
   var body = document.createElement('div');
   body.className = 'kpi-sheet';
   var add = function (tag, cls, text) { var n = document.createElement(tag); if (cls) { n.className = cls; } n.textContent = text; body.appendChild(n); return n; };
@@ -976,7 +930,7 @@ function zdzKpiOpenSheet(key) {
     add('div', 'kpi-sheet-value' + (t.state === 'held' ? ' kpi-value-word' : ''), shown);
     var detail = (t.state === 'error' && t.last_good) ? t.last_good.detail : t.detail;
     if (detail && t.state !== 'held') { add('div', 'kpi-sheet-detail', detail); }
-    // .x: the tile's own split, e.g. Billed / Collected / Still owed / Invoices (revenue). Text nodes only.
+    // The tile's own split, e.g. Billed / Collected / Still owed / Invoices (revenue). Text nodes only.
     if (t.parts && t.parts.length && t.state !== 'error') {
       var dl = document.createElement('dl'); dl.className = 'kpi-sheet-parts';
       t.parts.forEach(function (p) {
@@ -1006,7 +960,7 @@ function zdzKpiOpenSheet(key) {
       setTimeout(run, 400);
     };
   };
-  if (t && t.ask) { actions.push({ label: 'Ask in chat', kind: 'primary', onClick: go(function () { openApp('sales-analytics', { prompt: t.ask }); }) }); }
+  if (t && t.ask && zdzHasChat()) { actions.push({ label: 'Ask in chat', kind: 'primary', onClick: go(function () { openApp('sales-analytics', { prompt: t.ask }); }) }); }
   if (t && t.open) { actions.push({ label: t.open_label || 'Open', onClick: go(function () { openApp(t.open); }) }); }
   actions.push({ label: 'Close' });
   ZDZ.ui.sheet({ title: (t && t.label) || meta.label, body: body, actions: actions });
@@ -1028,8 +982,8 @@ function renderRecentApps() {
   if (!el || !section) return;
 
   if (!state.recentApps.length) {
-    const pinned = PINNED[state.role] || [];
-    const apps = pinned.map(id => zdzData.apps.find(a => a.id === id)).filter(Boolean).filter(a => !isSecondarySurface(a));
+    const start = zdzStartApps();
+    const apps = start.map(id => zdzData.apps.find(a => a.id === id)).filter(Boolean).filter(a => !isSecondarySurface(a));
     if (!apps.length) { section.style.display = 'none'; return; }
     section.style.display = '';
     const label = document.querySelector('#recent-section .section-label');
@@ -1057,40 +1011,23 @@ function renderRecentApps() {
 }
 
 // ---- APP GRID ----
-// A plugin may register an app that is openable (via Bridge.loadApp /
-// the command palette / "See All" deep-links) but should NOT appear as its own
-// springboard/dock tile, recent chip, or search result — e.g. a secondary
-// full-screen surface of an app whose PRIMARY tile is a dashboard widget (the
-// Media library: the 'zdz-media' widget is the tile; 'zdz-media-all' is the
-// full-screen gallery reached from "See All"). Such an app opts out with
-// `springboard: false` in its config. Default (key absent) = listed as before,
-// so every existing plugin is unaffected. This is the single source of truth
-// for that rule; all app-list builders consult it. Loading is NEVER affected —
-// Bridge.loadApp / /load-app / the viewport header still resolve the app.
+// An app may be openable (Bridge.loadApp, the ask bar, a "See all" link) without a tile of its own: a second,
+// full-screen surface of an app that already has a tile (Media's gallery, 'zdz-media-all'). It says so with
+// `springboard: false` in its registration, and every list of apps asks here. Opening it is never affected.
 function isSecondarySurface(app) {
   return !!app && app.springboard === false;
 }
 
-// long dock/grid labels (e.g. "Knowledge", "Commission") crowd or wrap
-// at the default size. Return ' is-long' for names at/above the length where the
-// short labels (Prep, Leads, Media, Camera, Receipt…) never reach, so CSS can
-// shrink ONLY those to a single line. Threshold 9 catches "Knowledge" (9) and up;
-// every short label is ≤7. Returns '' (no class) for short labels — unchanged.
-var ZDZ_LONG_LABEL_MIN = 9;
-function longLabelClass(name) {
-  return (name && String(name).length >= ZDZ_LONG_LABEL_MIN) ? ' is-long' : '';
-}
-
-/* an app's short name (snm, ten characters at most, from its registration or the theme's
-   fallback list) is what the launcher tile, the dock and the sticky strip draw; its full name (nm) is everywhere
-   else: the app's page header, search, the large cards, the ask bar, and each tile's title and spoken label. An app
-   with no short name draws its full name, ending in "…" if it does not fit. */
+/* An app's short name (snm, ten characters at most, from its registration or the theme's list of the apps it knows) is
+   what the launcher tile, the dock and the sticky strip draw; its full name (nm) is everywhere else: the app's page
+   header, search, the large cards, the ask bar, and each tile's title and spoken label. An app with no short name draws
+   its full name, ending in "…" if it does not fit. */
 function zdzAppShort(a) {
   var s = a && typeof a.snm === 'string' ? a.snm.trim() : '';
   return s || (a && a.nm) || '';
 }
-// A name as text: a plugin may register an entity-encoded name (esc_html__('Q&A') is "Q&amp;A"), which the old raw
-// templates drew as "Q&A". Decode it once, then escape it for HTML, so every place shows the same text.
+// A name as text: a plugin may register an entity-encoded name (esc_html__('Q&A') is "Q&amp;A"). It is decoded once,
+// then escaped for HTML, so every place shows the same text.
 var _zdzNameDec = null;
 function zdzNameText(s) {
   s = (s === null || s === undefined) ? '' : String(s);
@@ -1114,8 +1051,8 @@ function getVisibleApps() {
   if (!saved) {
     try { saved = JSON.parse(localStorage.getItem('zdz_app_order')); } catch(e) {}
   }
-  // the theme now gives every app a color, so "registered without a color" (which kept an app off the
-  // launcher) is read from the plugin's own color, cc_plugin.
+  // Every app has a colour here (its group's); an app whose own plugin registered none (cc_plugin) keeps off the
+  // launcher.
   var apps = (zdzData.apps || []).filter(a => !!a.nm && !!a.icon && !!a.cc && (!a.grp || !!a.cc_plugin) && !isSecondarySurface(a));
   // Apply saved order if available
   if (saved && Array.isArray(saved) && saved.length) {
@@ -1165,21 +1102,21 @@ function renderAppGrid() {
     `).join('');
     html += '</div>';
     container.innerHTML = html;
-    // no "At work" row here; say which mode the clock gave, so the minute tick does not redraw these
-    // cards every minute.
+    // No "At work" row here; the mode the clock gave is written down, so the minute tick does not redraw these cards
+    // every minute.
     container.setAttribute('data-zdz-fy-mode', '');
     container.setAttribute('data-zdz-fy-clock', zdzForYouData() ? (zdzForYouMode() || '') : '');
     container.setAttribute('data-zdz-fy-slot', zdzForYouData() ? zdzForYouCell() : '');   // or the tick redraws these every minute
     return;
   }
 
-  // on the focus home, this person's apps for now come first ("At work" or "After hours"), and the
-  // rest follow in their groups without them. With the view off, or for the kiosk, the grid is as before.
-  // the tile draws the short name; its title and spoken label carry the full one.
+  // On the focus home, this person's apps for now come first ("At work" or "After hours"), and the rest follow without
+  // them. With the view off, or on the shared device, every app is in the grid. The tile draws the short name; its title
+  // and spoken label carry the full one.
   const tile = a => `
           <button class="app-ic" onclick="openApp('${a.id}')" aria-label="${escapeHtml(zdzAppSpoken(a))}" title="${zdzNameHtml(a.nm)}">
             <div class="ic" ${zdzPlate(a)}><i data-lucide="${a.icon}"></i></div>
-            <span class="nm${longLabelClass(zdzAppShort(a))}">${zdzNameHtml(zdzAppShort(a))}</span>
+            <span class="nm">${zdzNameHtml(zdzAppShort(a))}</span>
           </button>`;
   let html = '';
   let rest = apps;
@@ -1220,15 +1157,14 @@ function renderAppGrid() {
   // Standard category grid for 5+ apps
   const grouped = {};
   CATEGORIES.forEach(c => { grouped[c.id] = []; });
-  // an app outside the five groups (an older plugin, a client-side tile) lands in the last group
-  // rather than vanishing from the grid, which is how Camera, Media, Sketch, Game, Email and Dot Plot went missing.
+  // An app outside the five groups (a plugin's own category, a client-side tile) lands in the last group, so every app
+  // is in the grid.
   const lastCat = CATEGORIES[CATEGORIES.length - 1].id;
   rest.forEach(a => { (grouped[a.cat] || grouped[lastCat]).push(a); });
 
-  // once "At work" / "After hours" leads, the rest sit under one label in group order (the icon
-  // colors still say the group). Five group rows, each part-filled once the row has taken its apps, pushed the
-  // last apps two screens down on a phone; one grid keeps every app on the first screen of a 390 x 844 phone and
-  // of a 1200 x 616 desktop window.
+  // Once "At work" / "After hours" leads, the rest sit under one label in group order (the icon colors still say the
+  // group): one grid keeps every app on the first screen of a phone and of a small desktop window, where five
+  // part-filled group rows would push the last ones two screens down.
   if (fy) {
     const more = [];
     CATEGORIES.forEach(cat => { (grouped[cat.id] || []).forEach(a => more.push(a)); });
@@ -1287,9 +1223,22 @@ function zdzSiteClock(tz, now) {
   return { dow: ((d.getDay() + 6) % 7) + 1, min: d.getHours() * 60 + d.getMinutes() };
 }
 function zdzHhmm(v) { var m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '')); return m ? (+m[1]) * 60 + (+m[2]) : null; }
+// The stretches of a weekday where the business filled in its week (ZDZ_Work_Week), each [start, end] in minutes; else null.
+function zdzWorkWeek(hours) {
+  var w = hours && hours.week;
+  if (!w || typeof w !== 'object') return null;
+  return function (dow) {
+    return (w[dow] || []).map(function (s) { return [zdzHhmm(s[0]), zdzHhmm(s[1])]; }).filter(function (s) { return s[0] !== null && s[1] !== null && s[0] !== s[1]; });
+  };
+}
 // 'work' or 'off' (the same rule as ZDZ_For_You::mode_at: hours past midnight belong to the day they start on).
 function zdzWorkMode(hours, clock) {
   if (!hours) return 'off';
+  var week = zdzWorkWeek(hours);
+  if (week) {
+    return week(clock.dow).some(function (s) { return clock.min >= s[0] && (clock.min < s[1] || s[1] < s[0]); })
+      || week(((clock.dow + 5) % 7) + 1).some(function (s) { return s[1] < s[0] && clock.min < s[1]; }) ? 'work' : 'off';
+  }
   var s = zdzHhmm(hours.start), e = zdzHhmm(hours.end);
   var days = (Array.isArray(hours.days) ? hours.days : []).map(function (x) { return parseInt(x, 10); });
   if (s === null || e === null || s === e) return 'off';
@@ -1308,13 +1257,17 @@ function zdzNextChangeover(hours, tz, fromMs) {
   var start = Math.floor((fromMs || Date.now()) / 60000) * 60000;
   if (!hours) return null;
   var days = (Array.isArray(hours.days) ? hours.days : []).map(function (x) { return parseInt(x, 10); }).filter(function (x) { return x >= 1 && x <= 7; });
-  var s = zdzHhmm(hours.start), e = zdzHhmm(hours.end);
-  if (!days.length || s === null || e === null || s === e) return null;
+  var s = zdzHhmm(hours.start), e = zdzHhmm(hours.end), week = zdzWorkWeek(hours), edges = [s, e];
+  if (week) {
+    edges = [];
+    [1, 2, 3, 4, 5, 6, 7].forEach(function (d) { week(d).forEach(function (x) { x.forEach(function (b) { if (edges.indexOf(b) === -1) edges.push(b); }); }); });
+  }
+  if (!days.length || !edges.length || (!week && (s === null || e === null || s === e))) return null;
   var now = zdzSiteClock(tz, new Date(start));
   var m0 = zdzWorkMode(hours, now);
   var cands = [];
   for (var k = 0; k <= 8; k++) {
-    [s, e].forEach(function (b) {
+    edges.forEach(function (b) {
       var delta = k * 1440 + b - now.min;
       if (delta > 0) cands.push(delta);
     });
@@ -1327,7 +1280,7 @@ function zdzNextChangeover(hours, tz, fromMs) {
   }
   return null;
 }
-// "Show after-hours apps" is kept per person on this device (a shared shop tablet must not hand one person's
+// "Show after-hours apps" is kept per person on this device (a shared device must not hand one person's
 // switch to the next), and only until the hours next change over: it stores when it ends, not the mode it was
 // made in, so a switch made Friday evening is gone on Monday evening even if nobody looked in between.
 function zdzFySwitchKey() { return 'zdz_fy_switch_' + String((typeof zdzData !== 'undefined' && zdzData && zdzData.userId) || 0).replace(/[^0-9]/g, ''); }
@@ -1369,8 +1322,8 @@ function zdzForYouCell(now) {
   return Array.isArray(f.cells[key]) ? key : '';
 }
 // The apps for now, from those this person can open, or null when the row does not apply.
-// by the hour: the cell's order first, then the mode's list fills the rest, so the row keeps its 8 apps; a
-// cell that leaves fewer than 4 the person can open is ignored (the mode's list alone, as before).
+// By the hour: the cell's order first, then the mode's list fills the rest, so the row keeps its 8 apps; a cell that
+// leaves fewer than 4 the person can open is ignored (the mode's list alone).
 function zdzForYouPick(apps, asMode) {
   var f = zdzForYouData();
   if (!f || !zdzFocusHome()) return null;
@@ -1440,15 +1393,14 @@ function zdzForYouStart() {
   window.addEventListener('popstate', function () { setTimeout(zdzForYouTick, 400); });
 }
 
-/* launcher names on one line, centered under the icon. A name that is wider than
-   its column is first drawn a little tighter, then a size smaller at a time, never below 14px. A name that still does
-   not fit at 14px ends in "…" rather than being cut mid-letter; its tile's title and label say the whole name.
-   The size starts from --zdz-applabel-size, and the fit runs again whenever it could have gone stale: a fit
-   measured in the phone's own font before Inter swaps in would cut long names (the one re-fit on fonts.ready may
-   already have run). So it also runs when any font face finishes loading
-   (document.fonts 'loadingdone'), and when any launcher grid changes size or is shown again. A hidden name keeps its
-   last fit until it is shown (it used to be reset and skipped). And the stylesheet alone ends a long name in "…"
-   with space between neighbours, so even a fit that never ran cannot make two names touch. */
+/* Launcher names on one line, centered under the icon. A name that is wider than its column is first drawn a little
+   tighter, then a size smaller at a time, never below 14px. A name that still does not fit at 14px ends in "…" rather
+   than being cut mid-letter; its tile's title and label say the whole name.
+   The size starts from --zdz-applabel-size, and the fit runs again whenever it could have gone stale: when a font face
+   finishes loading (document.fonts 'loadingdone': a fit measured in the phone's own font before Inter swaps in would
+   cut long names), and when any launcher grid changes size or is shown again. A hidden name keeps its last fit until it
+   is shown. The stylesheet alone ends a long name in "…" with space between neighbours, so two names never touch even
+   before the first fit. */
 function zdzFitLabels(root) {
   var scope = root || document.getElementById('app-grid-container');
   if (!scope || !document.body.classList.contains('zdz-focus-home')) return;
@@ -1487,8 +1439,8 @@ window.zdzFitLabels = zdzFitLabels;
     }
   } catch (e) {}
   // The launcher's width can change without a window resize (a scroll bar appearing as Today fills in), and a grid
-  // can be drawn while home is hidden (Settings open) and shown later at the same window width.: each grid
-  // is watched as well as the container, by its own last width, so a grid shown again or redrawn is fitted again.
+  // can be drawn while home is hidden (Settings open) and shown later at the same window width. So each grid is watched
+  // as well as the container, by its own last width: a grid shown again or redrawn is fitted again.
   try {
     if (typeof ResizeObserver !== 'undefined') {
       var lastW = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
@@ -1528,48 +1480,16 @@ window.zdzFitLabels = zdzFitLabels;
   } catch (e) {}
 })();
 
-// ---- SEARCH ----
-function initSearch() {
-  const input = document.getElementById('app-search');
-  const results = document.getElementById('search-results');
-  if (!input || !results) return;
-
-  input.addEventListener('input', () => {
-    const q = input.value.toLowerCase().trim();
-    if (!q) { results.classList.remove('show'); return; }
-    const apps = getVisibleApps();
-    const matches = apps.filter(a =>
-      a.nm.toLowerCase().includes(q) ||
-      (typeof a.snm === 'string' && a.snm.toLowerCase().includes(q)) ||   // the name the tile shows
-      (a.desc && a.desc.toLowerCase().includes(q)) ||
-      (a.slash && a.slash.includes(q)) ||
-      (a.aliases && a.aliases.some(al => al.includes(q)))
-    );
-    if (!matches.length) { results.classList.remove('show'); return; }
-    results.innerHTML = matches.map(a => `
-      <button class="search-item" onclick="openApp('${a.id}');document.getElementById('app-search').value='';document.getElementById('search-results').classList.remove('show')">
-        <div class="si-icon" ${zdzPlate(a)}><i data-lucide="${a.icon}" style="width:18px;height:18px"></i></div>
-        <div class="si-text">
-          <div class="si-name">${a.nm}</div>
-          <div class="si-hint">${a.desc || ''}</div>
-        </div>
-        <span class="si-slash">${a.slash || ''}</span>
-      </button>
-    `).join('');
-    results.classList.add('show');
-    refreshIcons();
-  });
-
-  input.addEventListener('blur', () => {
-    setTimeout(() => results.classList.remove('show'), 200);
-  });
+// Is the chat there for whoever uses this page? Somebody without it (the shared device, until the business lets it ask)
+// gets no button that leads to it.
+function zdzHasChat() {
+  return ((window.zdzData && zdzData.apps) || []).some(function (a) { return a && (a.id === 'sales-analytics' || a.id === 'zdz-sales-analytics'); });
 }
 
 function openApp(appId, options) {
   // The Analytics/Chat app injects a dedicated Chat sub-view (window.ZanaChat).
-  // Route to it so KPI-tile prompts and the digest deep-link land on the chat
-  // surface with their options intact. Backward-compatible: falls through to the
-  // Bridge when the Analytics app is not installed.
+  // The KPI tiles' questions and the digest's links go there with their options; without the Analytics app the Bridge
+  // opens what there is.
   if ((appId === 'sales-analytics' || appId === 'zdz-sales-analytics') &&
       window.ZanaChat && typeof ZanaChat.open === 'function') {
     ZanaChat.open(options || {});
@@ -1581,15 +1501,9 @@ function openApp(appId, options) {
 }
 
 // External deep-link router.
-// The zdz-sales-analytics Daily/Weekly Digest (r4) emails an "Open this chat →"
-// button pointing at app_url() + '#zana-session=<id>'. Clicked cold (or while the
-// installed PWA is reactivated), the shell must route to the Analytics surface
-// instead of dumping the user on the dashboard. The theme's responsibility is to
-// open the right app and PRESERVE the hash; the Analytics widget reads
-// '#zana-session=' to select the exact session (it already does this for in-chat
-// recall links).
-// Guarded so it can never block boot and never fires for a user who doesn't
-// actually have the Analytics app (e.g. a forwarded link).
+// The Analytics digest's emails carry an "Open this chat →" button to app_url() + '#zana-session=<id>'. The theme opens
+// the Analytics app and KEEPS the hash; the app reads it to open that chat. It never stops the page from starting, and
+// does nothing for a person without the Analytics app (a forwarded link).
 function zdzRouteDeepLink() {
   try {
     var hash = window.location.hash || '';
@@ -1610,7 +1524,7 @@ function zdzRouteDeepLink() {
 
 // ---- KPI CLICK HANDLERS ----
 function initKPIClicks() {
-  // the owners' and admins' tiles open the tile's sheet (open it inside the tap, so Back closes it).
+  // A tile opens its sheet (inside the tap, so Back closes it).
   document.querySelectorAll('.kpi-card[data-zdz-kpi-tile]').forEach(card => {
     const key = card.getAttribute('data-zdz-kpi-tile');
     card.addEventListener('click', () => { Haptics.tap(); zdzKpiOpenSheet(key); });
@@ -1619,26 +1533,33 @@ function initKPIClicks() {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); zdzKpiOpenSheet(key); }
     });
   });
-  // the other roles' stat pills (sales/tech) keep their prompts until the per-role plan.
-  document.querySelectorAll('.kpi-card[data-zdz-kpi-action], .stat-pill[data-zdz-kpi-action]').forEach(card => {
-    card.addEventListener('click', () => {
-      const action = card.dataset.zdzKpiAction || '';
-      Haptics.tap();
-
-      if (action.startsWith('analytics:')) {
-        // Open Analytics with a pre-filled prompt
-        const prompt = action.slice('analytics:'.length);
-        openApp('sales-analytics', { prompt });
-      } else if (action.startsWith('app:')) {
-        // Navigate to the specified app (scroll to widget or open viewport)
-        const appId = action.slice('app:'.length);
-        openApp(appId);
-      }
-    });
-  });
 }
 
 // ---- DASHBOARD WIDGETS ----
+/* An app asks for its data when it comes on the screen, not when the page starts: every app stands on the page from the
+   start (parked, see "The focus view's home"), and asking for all of them at once kept a small server busy for longer
+   than a person takes to open one. zdzWhenShown( element, load ) runs `load` once, when the app's card is opened as its
+   own page, or is within a screen of what is seen of home. An element outside a card is on a page of its own: at once.
+   An app whose answer is seen elsewhere (a number on its icon) asks at the start, as before.
+   Two watchers, because home scrolls in a panel: a margin counts only for the panel itself, and a card opened as its
+   own page has left that panel. */
+function zdzWhenShown(el, load) {
+  var card = el && el.closest ? el.closest('.dash-widget-container') : null;
+  if (!card || !('IntersectionObserver' in window)) { load(); return; }
+  var watchers = [];
+  function seen(entries) {
+    if (!watchers.length || !entries.some(function (e) { return e.isIntersecting; })) { return; }
+    watchers.forEach(function (w) { w.disconnect(); });
+    watchers = [];
+    load();
+  }
+  watchers.push(new IntersectionObserver(seen));
+  var panel = card.closest('.sub-view');
+  if (panel) { watchers.push(new IntersectionObserver(seen, { root: panel, rootMargin: '100% 0px' })); }
+  watchers.forEach(function (w) { w.observe(card); });
+}
+window.zdzWhenShown = zdzWhenShown;
+
 function renderWidgets() {
   const zone = document.getElementById('dash-widget-zone');
   if (!zone) return;
@@ -1707,8 +1628,8 @@ function renderWidgets() {
 
   zdzApplyHomePins();     // with the focus view, only pinned widgets show on home
   refreshIcons();
-  initWidgetNav();       // header arrows now NAVIGATE the stack
-  initWidgetVoidGuard(); // post-action gray-void safety net
+  initWidgetNav();       // the header arrows move through the stack
+  initWidgetVoidGuard(); // a widget that shrank after an action comes back into view
   initDashScrollAnchor(); // widgets that load late never move what you're looking at
 
   // Find the widgets' overlays BEFORE plugin JS runs. Below 1200px each card is its own stacking context
@@ -1721,22 +1642,16 @@ function renderWidgets() {
   document.dispatchEvent(new Event('zdz_widgets_rendered'));
 }
 
-// The widget-header ^/v arrows are
-// NAVIGATION: they page through the whole widget stack top→bottom and stop at
-// the ends (the field expectation — "take me up through the apps"). What these
-// arrows used to do — reorder the widget one slot — moves into a LONG-PRESS
-// edit mode, so the default tap does what people expect. Also defined here: a
-// shared sticky-aware "land on this element" scroll used by navigation, the
-// public jump-link helper (window.zdzScrollToControl), and the post-action
-// gray-void safety net.
+// The arrows in a widget's header move through the stack, top to bottom, and stop at the ends; a LONG PRESS on them
+// starts reordering. Also here: the one scroll that lands an element clear of the sticky bars, used by the arrows, by
+// links into a widget (window.zdzScrollToControl) and by the check after an action below.
 
 /* ── The focus view's home ───────────────────────
    With the focus view on (the default; Settings can turn it off), tapping an app opens it as its own page
-   (bridge.js focusWidget), so home no longer stacks every app: it is the ask bar, the launcher, then Today
-   (the leads tile, the counts and any widget the person pinned). Every widget is still rendered at boot as
-   before, so its scripts start, poll and count exactly as they did; an unpinned one is PARKED: laid out at its
-   real width far above the page (so anything it measures is right) and hidden, so it takes no space, no taps
-   and no tab stops. Opening it moves it into the page; Back puts it back and parks it again. */
+   (bridge.js focusWidget), and home is the ask bar, the launcher, then Today (the leads tile, the counts and any
+   widget the person pinned). Every widget is still drawn when the page starts, so its scripts start, poll and count; an
+   unpinned one is PARKED: laid out at its real width far above the page (so anything it measures is right) and hidden,
+   so it takes no space, no taps and no tab stops. Opening it makes it the page; Back parks it again. */
 function zdzFocusHome() {
   return !!(window.Bridge && typeof Bridge.focusOn === 'function' && Bridge.focusOn());
 }
@@ -1745,7 +1660,7 @@ function zdzParkWidget(container) {
   var id = container.getAttribute('data-app-id');
   var pinned = window.Bridge && Bridge.isPinned && Bridge.isPinned(id);
   // Only a widget that has a tile in the launcher is parked: one with no tile (springboard:false, or no color)
-  // could never be opened again, so it stays on home as before.
+  // could never be opened again, so it stays on home.
   var hasTile = getVisibleApps().some(function (a) { return a.id === id; });
   var park = zdzFocusHome() && hasTile && !pinned && !container.classList.contains('zdz-focused');
   container.classList.toggle('is-pinned', !!pinned);
@@ -1832,11 +1747,9 @@ function zdzActiveScroller(el) {
     || document.getElementById('sv-dash')
     || document.querySelector('.sub-view.active');
 }
-// Height of fixed chrome a target must clear: dash-top + the sticky app bar.
-// Reserves the sticky bar's REAL height even while it is still hidden
-// (position:fixed + translated, not display:none) — mirrors bridge.js so a
-// jump never lands under the bar.
-// inside an app's own page there is no dashboard chrome in the scroll (its header sits above it).
+// Height of the fixed bars a target must clear: dash-top and the sticky app bar, which counts at its real height even
+// while hidden (it is translated away, not display:none), as in bridge.js, so nothing lands under it.
+// Inside an app's own page there is no dashboard bar in the scroll (its header sits above it).
 function zdzChromeInset(scroller) {
   if (scroller && !(scroller.classList && scroller.classList.contains('sub-view'))) return 0;
   var rootCS = getComputedStyle(document.documentElement);
@@ -1846,11 +1759,8 @@ function zdzChromeInset(scroller) {
   var stickyMeasured = stickyEl ? Math.round(stickyEl.getBoundingClientRect().height) : 0;
   return topH + Math.max(stickyVar, stickyMeasured);
 }
-// Land the element's top just below the chrome, reliably (instant + a short
-// rAF re-verify for late layout shifts). Exposed as window.zdzScrollToControl so
-// any flow that must move the user to a control uses ONE accurate jump instead
-// of "scroll and hope" — a jump that lands in the wrong place is worse than
-// none.
+// Land the element's top just below the fixed bars: at once, then checked again for a moment while the layout settles.
+// Exposed as window.zdzScrollToControl: the one way to take a person to a control.
 function zdzScrollToElement(target, opts) {
   opts = opts || {};
   if (!target) return;
@@ -1897,7 +1807,7 @@ window.zdzScrollToControl = function (el, opts) { zdzScrollToElement(el, opts); 
 // Brief highlight so the eye lands on the arrived widget.
 function zdzPulseWidget(el) {
   if (!el) return;
-  el.style.boxShadow = 'inset 0 0 0 2px #3B82F6, 0 0 12px rgba(59,130,246,.20)';
+  el.style.boxShadow = 'inset 0 0 0 2px var(--sys-brand, #5150D6)';
   el.style.borderRadius = '12px';
   setTimeout(function () { el.style.boxShadow = ''; }, 1100);
 }
@@ -2043,16 +1953,12 @@ function exitWidgetReorderMode() {
   updateWidgetArrowState();
 }
 
-/* ── Post-action "gray void" safety net ─────────────────────────────── */
-// Field report: press a blue action button → work runs → the widget re-renders
-// and the view is left in a tall blank scrolled region ("a totally gray screen
-// because it's scrolled"), NOT returned to the result. The correct fix is
-// plugins adopting NO-SUBMIT-SHIFT (patch in place). This is a SCOPED safety net
-// for widgets that still full-re-render: it acts ONLY on the widget the user
-// just acted in, ONLY on a material shrink (a full-re-render signature), and
-// ONLY when that widget's top has scrolled above the fold — then it lands the
-// viewport back on the result/top. KPI refreshes and compliant in-place patches
-// never trigger it.
+/* ── After an action: a widget that shrank comes back into view ─────────────────────────────── */
+// A widget that redraws itself whole after a button press can end up much shorter, leaving the person scrolled into the
+// empty space below it. The right way is to patch the result in place (NO-SUBMIT-SHIFT-CONTRACT-v1.md). For a widget
+// that does redraw, this lands the view back on its result or its top, and ONLY for the widget the person just acted in,
+// ONLY when it shrank a lot, and ONLY when its top has scrolled above the fold: a refresh of the numbers or a patch in
+// place never triggers it.
 var _zdzLastAction = { widget: null, at: 0 };
 document.addEventListener('click', function (e) {
   var body = e.target.closest && e.target.closest('.dash-widget-body');
@@ -2113,26 +2019,15 @@ function initWidgetVoidGuard() {
   }
 }
 
-// DASHBOARD SCROLL ANCHOR (first-load layout shift, all browsers).
-
-// Field report: on a first load, tapping an app icon lands on its
-// widget, then the widgets ABOVE it finish loading (Leads, Surveys, Jobs,
-// Knowledge, Inbox... grow by up to ~1,400px each) and push it out of view.
-// bridge.js.1's pin polled every 100ms, so each growth was PAINTED before
-// it was corrected (a visible jump down and back), and it stopped after 4s or
-// 500ms of quiet, so a widget that loaded later still shoved the view. Safari
-// (the installed app on Mac and iPad) has no native scroll anchoring at all.
-
-// This is scroll anchoring done by the theme, identically everywhere: the
-// widget at the top of the view is the ANCHOR, and whenever any widget
-// changes size the view is moved by exactly how far the anchor moved, inside
-// the ResizeObserver callback — after layout, BEFORE paint — so nothing is
-// ever drawn in the wrong place. Growth below the anchor, or inside it, moves
-// nothing (its top doesn't move). At the very top of the dashboard (scrollTop
-// 0) nothing is anchored, so the icon grid stays put. The anchor is re-chosen
-// on every scroll, so a real scroll by the person is always respected.
-// Native anchoring is switched off on #sv-dash (app.css) so Chrome doesn't
-// correct twice with a different anchor.
+// ---- DASHBOARD SCROLL ANCHOR ----
+// Widgets grow as their data arrives (by over a thousand pixels, some of them), and one that grows above the view would
+// push what the person is looking at off the screen. Safari has no scroll anchoring of its own, so the theme does it,
+// the same way everywhere: the widget at the top of the view is the ANCHOR, and whenever any widget changes size the
+// view is moved by exactly how far the anchor moved, inside the ResizeObserver callback (after layout, BEFORE paint), so
+// nothing is ever drawn in the wrong place. Growth below the anchor, or inside it, moves nothing (its top doesn't move).
+// At the very top of the dashboard (scrollTop 0) nothing is anchored, so the icon grid stays put. The anchor is chosen
+// again on every scroll, so a real scroll by the person is always respected. The browser's own anchoring is off on
+// #sv-dash (app.css), or Chrome would correct twice with a different anchor.
 function initDashScrollAnchor() {
   var zone = document.getElementById('dash-widget-zone');
   var scroller = document.getElementById('sv-dash');
@@ -2259,7 +2154,7 @@ function renderSettings() {
       </div>
       <div class="settings-row">
         <div class="sr-left"><i data-lucide="cpu"></i><span class="sr-label">Version</span></div>
-        <div class="sr-right">${zdzData.themeVersion || 'v6.0'}</div>
+        <div class="sr-right">${zdzData.themeVersion || '–'}</div>
       </div>
       <div class="settings-row">
         <div class="sr-left"><i data-lucide="shield"></i><span class="sr-label">Role</span></div>
@@ -2270,7 +2165,7 @@ function renderSettings() {
         <div class="sr-right">${getVisibleApps().length}</div>
       </div>
       ${state.isAdmin ? `<div class="settings-row mt-4">
-        <button class="btn btn-outline w-full" onclick="window.location.href='/wp-admin/'">
+        <button class="btn btn-outline w-full" onclick="window.location.href=(window.zdzData && zdzData.adminUrl) || '/wp-admin/'">
           <i data-lucide="settings-2"></i> WordPress Admin
         </button>
       </div>` : ''}
@@ -2295,7 +2190,7 @@ function renderSettings() {
   // Field Preferences card (after System, before App Authorizations)
   renderFieldPreferences();
 
-  // / App Authorizations card — FreshBooks + Nutshell.
+  // App Authorizations: the accounts this site connects to
   renderAppAuthorizations();
 }
 
@@ -2474,14 +2369,14 @@ function _zdzEnterDemo(sheet) {
     var j = res.j || {};
     if (j.success && j.active) {
       if (j.nonce) zdzData.nonce = j.nonce;
-      window.location.replace(j.redirect || '/');
+      window.location.replace(j.redirect || zdzData.homeUrl || '/');
       return new Promise(function () {}); // stay busy until the page changes
     }
     var why = _ZDZ_PIN_WHY[j.code] || (typeof j.message === 'string' && j.message ? j.message.replace(/\.$/, '') : _ZDZ_PIN_WHY.server);
     if (!res.unsure) return _zdzPinSheetFail(sheet, "Couldn't enter Demo Mode: " + why + '. Nothing changed.');
     // The request went out but no clear answer came back: ask the server which state this device is in.
     return _zdzDemoNow(true).then(function (on) {
-      if (on) { window.location.replace('/'); return new Promise(function () {}); }
+      if (on) { window.location.replace(zdzData.homeUrl || '/'); return new Promise(function () {}); }
       return _zdzPinSheetFail(sheet, "Couldn't enter Demo Mode: " + why + '. Nothing changed.');
     }, function () {
       return _zdzPinSheetFail(sheet, "Couldn't reach the server, so it isn't known whether Demo Mode started. Reload the app when you have signal: the green bar shows if it did.");
@@ -2513,7 +2408,7 @@ function _zdzExitDemo(sheet) {
     var j = res.j || {};
     if (j.success && j.active === false) {
       if (j.nonce) zdzData.nonce = j.nonce;
-      window.location.replace(j.redirect || '/');
+      window.location.replace(j.redirect || zdzData.homeUrl || '/');
       return new Promise(function () {});
     }
     if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
@@ -2525,7 +2420,7 @@ function _zdzExitDemo(sheet) {
     // No clear answer: the PIN may have been accepted. Never say "Still in Demo Mode" without asking the server,
     // or someone may hand over a device that is already back on the administrator's account.
     return _zdzDemoNow(false).then(function (on) {
-      if (!on) { window.location.replace('/'); return new Promise(function () {}); }
+      if (!on) { window.location.replace(zdzData.homeUrl || '/'); return new Promise(function () {}); }
       return _zdzPinSheetFail(sheet, "Couldn't exit Demo Mode: " + why + '. Still in Demo Mode.');
     }, function () {
       return _zdzPinSheetFail(sheet, "Couldn't reach the server, so it isn't known whether Demo Mode ended. Don't hand the device over: reload the app when you have signal, and the green bar shows if Demo Mode is still on.");
@@ -2578,8 +2473,8 @@ function renderFieldPreferences() {
       '<i data-lucide="chevron-down" class="zdz-fp-chevron" id="zdz-fp-chevron"></i>' +
     '</div>' +
     '<div id="zdz-fp-body" class="zdz-fp-body" style="display:none">' +
-      '<p class="zdz-fp-hint">How you write notes, abbreviations, and walkthrough patterns. ' +
-      'The assistant and the Estimate Creator use this to parse your handwritten estimates accurately.</p>' +
+      '<p class="zdz-fp-hint">How you write notes and abbreviations. ' +
+      'The assistant and Estimates use this to read your handwritten notes accurately.</p>' +
       '<div id="zdz-fp-fields"><div class="zdz-fp-loading">Loading…</div></div>' +
     '</div>';
   refreshIcons();
@@ -2670,7 +2565,7 @@ function renderFieldPreferenceFields(schemaFields, fp, isMigration) {
   if (isMigration) {
     html += '<div class="zdz-fp-migration-banner">' +
       '<i data-lucide="info"></i> ' +
-      'Pre-populated from your Estimate Creator notation profile. Review and save to confirm.' +
+      'Filled in from your notes profile in Estimates. Review and save to confirm.' +
     '</div>';
   }
 
@@ -2757,7 +2652,7 @@ function saveFieldPreferences() {
   });
 }
 
-// ---- APP AUTHORIZATIONS (/) --------------------------------
+// ---- APP AUTHORIZATIONS ----
 function renderAppAuthorizations() {
   const sinfo = document.getElementById('settings-info');
   if (!sinfo) return;
@@ -2788,7 +2683,7 @@ function renderAppAuthorizations() {
     const d  = resp.data || {};
     const fb = d.freshbooks || {};
     const ns = d.nutshell   || {};
-    const cal = d.calendars || null; // v1.1.0 — Connected Calendars (present only when a scheduler plugin registers it via zdz_app_authorizations)
+    const cal = d.calendars || null; // Connected Calendars (present only when a scheduler plugin registers it via zdz_app_authorizations)
     const rows = document.getElementById('zdz-app-auth-rows');
     if (!rows) return;
 
@@ -2798,14 +2693,25 @@ function renderAppAuthorizations() {
       ? '<span class="status-badge online"><span class="status-dot"></span>Connected</span>'
       : '<span class="status-badge offline"><span class="status-dot"></span>Not connected</span>';
 
-    // ---- FreshBooks row (unchanged — per-user flow) ----
-    const fbBtnLabel = fb.connected ? 'Re-authorize FreshBooks' : 'Authorize FreshBooks';
-    const fbDisabled = fb.configured ? '' : 'disabled';
-    const fbHint = fb.configured
-      ? 'Connects this account to FreshBooks so estimates and invoices can be created on your behalf.'
-      : 'Waiting for an administrator to paste the FreshBooks Client ID and Client Secret in wp-admin.';
+    // ---- FreshBooks row (one connection for the whole business; an administrator makes it) ----
+    let fbHint, fbAction = '';
+    if (!isAdmin) {
+      fbHint = fb.connected
+        ? 'Your team\'s FreshBooks connection is active. Nothing for you to set up.'
+        : '<em>Not yet connected.</em> Ask an administrator to connect FreshBooks from their Settings view; once set, it works for everyone.';
+    } else if (!fb.configured) {
+      fbHint = 'Enter the FreshBooks Client ID and Client Secret in wp-admin first, on Zorderz → Credentials.';
+    } else {
+      fbHint = 'One connection for the whole business. FreshBooks opens, you sign in there, and it brings you back here.';
+      fbAction = `
+      <div class="settings-row mt-4">
+        <button id="zdz-authorize-fb-btn" class="btn ${fb.connected ? 'btn-outline' : 'btn-brand'} w-full">
+          <i data-lucide="shield-check"></i> ${fb.connected ? 'Re-authorize FreshBooks' : 'Authorize FreshBooks'}
+        </button>
+      </div>`;
+    }
 
-    // ---- Nutshell row (company-wide —) ----
+    // ---- Nutshell row (one connection for the whole business) ----
     let nsHint, nsAction;
     if (ns.connected && isAdmin) {
       nsHint = 'Company account is connected as <strong>' + escapeHtml(ns.email || '') + '</strong>. ' +
@@ -2832,11 +2738,9 @@ function renderAppAuthorizations() {
       nsAction = ''; // no button for non-admins
     }
 
-    // ---- Connected Calendars block (v1.1.0 — scheduler plugin, per-user) ----
-    // Rendered only when a scheduler plugin registers `calendars` via the
-    // zdz_app_authorizations filter (typically a per-user, non-kiosk
-    // connection). The button deep-links into the schedule widget's existing
-    // connect modal via a neutral query var the scheduler plugin listens for.
+    // ---- Connected Calendars (each person's own) ----
+    // Drawn only when a scheduler app registers `calendars` on the zdz_app_authorizations filter. The button opens the
+    // schedule widget's connect sheet through a query var that app listens for.
     let calBlock = '';
     if (cal) {
       const calHint = cal.connected
@@ -2866,11 +2770,7 @@ function renderAppAuthorizations() {
         <div class="sr-right">${badge(fb.connected)}</div>
       </div>
       <p class="zdz-auth-hint">${fbHint}</p>
-      <div class="settings-row mt-4">
-        <button id="zdz-authorize-fb-btn" class="btn btn-brand w-full" ${fbDisabled}>
-          <i data-lucide="shield-check"></i> ${fbBtnLabel}
-        </button>
-      </div>
+      ${fbAction}
 
       <div class="zdz-auth-divider"></div>
 
@@ -2884,18 +2784,16 @@ function renderAppAuthorizations() {
     `;
 
     const fbBtn = document.getElementById('zdz-authorize-fb-btn');
-    if (fbBtn && !fbBtn.disabled) fbBtn.addEventListener('click', startFreshBooksAuthorize);
+    if (fbBtn) fbBtn.addEventListener('click', startFreshBooksAuthorize);
 
     // Only wire up the Nutshell button if it actually exists (admin paths only)
     const nsBtn = document.getElementById('zdz-authorize-ns-btn');
     if (nsBtn) nsBtn.addEventListener('click', () => openNutshellModal(ns.email || ''));
 
-    // v1.1.0 — Connected Calendars: deep-link into the schedule widget's connect
-    // modal (the scheduler plugin owns the OAuth flow; we just route to it via a
-    // namespaced query var the scheduler app listens for).
+    // Connected Calendars: the scheduler app owns the sign-in; this only goes to it.
     const calBtn = document.getElementById('zdz-connect-cal-btn');
     if (calBtn) calBtn.addEventListener('click', () => {
-      window.location.href = window.location.origin + '/?zdz_connect_calendar=open';
+      window.location.href = (zdzData.homeUrl || '/') + '?zdz_connect_calendar=open';
     });
 
     refreshIcons();
@@ -2912,47 +2810,68 @@ function escapeHtml(str) {
   });
 }
 
-// v1.6.2: zdzMapsUrl — the ONE shared map-URL builder for the
-// whole platform. Replaces the drifting per-surface copies (this theme's
-// quick-info card, the analytics chat address linkifier, the jobs dossier).
-// Exposed as window.zdzMapsUrl so the app scripts reuse it instead of forking.
+// zdzMapsUrl — the ONE map-link builder of the whole platform (this file's contact card, the chat's address links, the
+// Jobs dossier). Exposed as window.zdzMapsUrl so the apps' scripts use it too.
 //
 // Builds a device-appropriate deep link from a free-text address: an Apple UA
 // (iPhone/iPad/iPod/Mac) opens Apple Maps, everyone else opens Google Maps.
 //
 //   opts.directions === true  -> a turn-by-turn route link (daddr / dir)
 //   otherwise                 -> a search/pin link (q / search)
+//   opts.point {lat, lng}     -> the address's own map point, when the caller has a CHECKED one (contact.map from
+//                                ZDZ_Orchestrator::with_map_point)
 //
-// SECURITY: the scheme is ALWAYS a hardcoded 'https://' baked into the provider
-// bases, and the address is ALWAYS encodeURIComponent()-escaped — no prose
-// scanning of the field, no way to inject a javascript:/data: scheme or break
-// out of the query via a crafted address string. Callers still esc() the
-// returned URL before putting it in an href.
+// Apple Maps looks WORDS up near wherever the device thinks it is, and a device without GPS guesses that from its
+// network, sometimes in another country. So on an Apple device a link with a point pins that point (the address is only
+// its label), and one with words alone says the business's country after them (window.zdzMapsCountry, from
+// ZDZ_Maps::country(); nothing is added when the business has not said it). Google links take the words as they are.
 //
-// The maps PROVIDER/base-URLs are Identity-configurable — a
-// business may run a different maps service — via the PHP filter
-// `zdz_maps_providers` (ZDZ_Maps::providers()), surfaced to the client as
-// window.zdzMapsProviders. Core ships a generic default per device family +
-// intent, present right here so the helper works even if the config is absent.
+// SECURITY: the scheme is ALWAYS the hardcoded 'https://' of the provider bases, and the address is ALWAYS
+// encodeURIComponent()-escaped: a crafted address can neither inject a javascript:/data: scheme nor break out of the
+// query. Callers still esc() the returned URL before putting it in an href.
+//
+// The maps PROVIDER is the business's to choose (PHP filter `zdz_maps_providers`, ZDZ_Maps::providers(), served as
+// window.zdzMapsProviders). The defaults per device and intent are also right here, so the helper works without it.
 function zdzMapsUrl(addr, opts) {
-  var q = encodeURIComponent(String(addr == null ? '' : addr).trim());
-  if (!q) { return ''; }
+  var words = String(addr == null ? '' : addr).trim();
+  if (!words) { return ''; }
   opts = opts || {};
+  if (opts.point == null && opts.lat != null && opts.lng != null) { opts = { point: opts }; }   // a point handed over on its own
   var directions = !!opts.directions;
   var cfg = (typeof window !== 'undefined' && window.zdzMapsProviders) || {};
   var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
-  var isApple = /iPhone|iPad|iPod|Macintosh/i.test(ua);
-  var base;
-  if (isApple) {
-    base = directions
-      ? (cfg.appleDirections  || 'https://maps.apple.com/?daddr=')
-      : (cfg.appleSearch      || 'https://maps.apple.com/?q=');
-  } else {
-    base = directions
+  if (!/iPhone|iPad|iPod|Macintosh|Mac OS X/i.test(ua)) {
+    return (directions
       ? (cfg.googleDirections || 'https://www.google.com/maps/dir/?api=1&destination=')
-      : (cfg.googleSearch     || 'https://www.google.com/maps/search/?api=1&query=');
+      : (cfg.googleSearch     || 'https://www.google.com/maps/search/?api=1&query=')) + encodeURIComponent(words);
   }
-  return base + q;
+  var pt = zdzMapPoint(opts.point);
+  var pin = directions ? cfg.applePinDirections : cfg.applePin;
+  if (pin === undefined) { pin = directions ? 'https://maps.apple.com/?daddr={point}' : 'https://maps.apple.com/?ll={point}&q={label}'; }
+  if (pt && pin) { return pin.replace('{point}', pt).replace('{label}', encodeURIComponent(words)); }
+  return (directions
+    ? (cfg.appleDirections || 'https://maps.apple.com/?daddr=')
+    : (cfg.appleSearch     || 'https://maps.apple.com/?q=')) + encodeURIComponent(zdzMapsWords(words));
+}
+// "lat,lng" for a usable point ({lat, lng}, numbers or numeric strings), else ''.
+function zdzMapPoint(p) {
+  if (!p || typeof p !== 'object') { return ''; }
+  if (p.lat === null || p.lat === undefined || p.lng === null || p.lng === undefined || p.lat === '' || p.lng === '') { return ''; }
+  var lat = Number(p.lat), lng = Number(p.lng);
+  if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) { return ''; }
+  return lat.toFixed(6) + ',' + lng.toFixed(6);
+}
+// The address as words Maps cannot place in another country: the business's country after them, unless they already end
+// with a country's name (an address over the border must not be sent back).
+function zdzMapsWords(words) {
+  var c = (typeof window !== 'undefined' && window.zdzMapsCountry) || null;
+  if (!c || !c.name) { return words; }
+  var end = words.toLowerCase();
+  try { end = end.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* an old browser: accents stay */ }
+  end = ' ' + end.replace(/\./g, '').replace(/[\s,]+/g, ' ').trim();
+  if (/ new (mexico|south wales)$/.test(end)) { return words + ', ' + c.name; }   // regions that only end like a country
+  var there = (c.known || []).some(function (n) { return n && end.slice(-(n.length + 1)) === ' ' + n; });
+  return there ? words : words + ', ' + c.name;
 }
 
 // Start the FreshBooks OAuth flow from the front-end.
@@ -2972,11 +2891,13 @@ function startFreshBooksAuthorize() {
       showToast(msg, 6000);
       return;
     }
+    // only ever a sign-in page over a secure line, whatever the answer says
+    if (!/^https:\/\//i.test(String(body.data && body.data.auth_url))) { throw new Error('address'); }
     window.location.href = body.data.auth_url;
   })
   .catch(() => {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    showToast('Network error. Please try again.', 5000);
+    showToast('The server did not answer. Try again.', 5000);
   });
 }
 
@@ -3003,7 +2924,7 @@ function openNutshellModal(currentEmail) {
         <label class="zdz-ns-label">Nutshell Login Email
           <input type="email" id="zdz-ns-email" autocomplete="email"
                  value="${escapeHtml(currentEmail || '')}"
-                 placeholder="you@company.com" />
+                 placeholder="you@example.com" />
         </label>
         <label class="zdz-ns-label">API Key
           <input type="password" id="zdz-ns-key" autocomplete="off"
@@ -3088,15 +3009,9 @@ function saveNutshellCredentials() {
   })
   .catch(() => {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    show('Network error. Please try again.');
+    show('The server did not answer. Try again.');
   });
 }
-
-// ---- COMMAND PALETTE ----
-// ---- COMMAND PALETTE ----
-// The older simple app-search version has been removed.
-// The enhanced version with the assistant routing and fuzzy match is
-// defined below (see the second initCommandPalette block).
 
 // ---- APP VIEWPORT CONTROLS ----
 function initAppViewport() {
@@ -3123,6 +3038,9 @@ function initAppViewport() {
     // a kit sheet (ZDZ.ui.sheet) is the topmost layer — Back closes it, nothing under it.
     if (window.ZDZ && ZDZ.ui && ZDZ.ui._popLayer && ZDZ.ui._popLayer()) return;
     if (window.Bridge && Bridge.docOpen) { Bridge.closeDoc(true); return; }
+    // Back landed on the open app's own entry: what closed was a layer the app had put over itself (a drawing or a photo
+    // full screen), and the app closes that layer. The app stays.
+    if (window.Bridge && Bridge.currentApp && e.state && e.state.zdzApp === Bridge.currentApp.id && e.state.zdzEntry === Bridge._entry) return;
     if (window.Bridge && Bridge.currentApp) {
       Bridge.closeApp(true); // true = the browser already went back (closeApp spends the entry otherwise)
     }
@@ -3247,22 +3165,7 @@ function initLongPressSunlight() {
   dashBtn.addEventListener('touchmove', () => clearTimeout(timer));
 }
 
-// ---- PREFETCH TOP APPS ----
-function prefetchTopApps() {
-  const apps = getVisibleApps();
-  const pinned = PINNED[state.role] || [];
-  const topApps = pinned.slice(0, 2).map(id => apps.find(a => a.id === id)).filter(Boolean);
-  topApps.forEach(app => {
-    if (app.bridge_type === 'iframe' && app.url) {
-      const link = document.createElement('link');
-      link.rel = 'prefetch';
-      link.href = app.url;
-      document.head.appendChild(link);
-    }
-  });
-}
-
-// ---- T16: Human-readable time-ago helper for KPI freshness ----
+// ---- How long ago, in words ----
 function formatTimeAgo(ts) {
   if (!ts) return '';
   const diff = (Date.now() / 1000) - ts;
@@ -3272,7 +3175,7 @@ function formatTimeAgo(ts) {
   return new Date(ts * 1000).toLocaleDateString();
 }
 
-// ---- A4: APP DOCK (icon grid above KPI cards) ----
+// ---- APP DOCK (icon grid above the number tiles) ----
 function renderAppDock() {
   var dock = document.getElementById('app-dock');
   if (!dock) return;
@@ -3285,7 +3188,7 @@ function renderAppDock() {
     var pos = i === 0 ? 'first' : i === last ? 'last' : '';
     return '<button class="dock-app" data-app-id="' + a.id + '" data-idx="' + i + '"' + (pos ? ' data-pos="' + pos + '"' : '') + ' aria-label="' + escapeHtml(zdzAppSpoken(a).replace(/^Open /, '')) + '" title="' + zdzNameHtml(a.nm) + '">' +
       '<div class="dock-icon" ' + zdzPlate(a) + '><i data-lucide="' + a.icon + '"></i></div>' +
-      '<span class="dock-label' + longLabelClass(zdzAppShort(a)) + '">' + zdzNameHtml(zdzAppShort(a)) + '</span>' +
+      '<span class="dock-label">' + zdzNameHtml(zdzAppShort(a)) + '</span>' +
       '<div class="dock-reorder-arrows">' +
         '<span class="dock-arr dock-arr-left" data-dir="up" role="button" aria-label="Move left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></span>' +
         '<span class="dock-arr dock-arr-right" data-dir="down" role="button" aria-label="Move right"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></span>' +
@@ -3487,7 +3390,7 @@ function initDockReorder(dock) {
   initReorderHandlers(dock, '.dock-app', '.dock-arr');
 }
 
-// ---- T4 / STICKY APP BAR ----
+// ---- STICKY APP BAR ----
 function initStickyAppBar() {
   var dock = document.getElementById('app-dock');
   var sticky = document.getElementById('dash-sticky');
@@ -3550,14 +3453,13 @@ function initStickyAppBar() {
   // Reorder handlers for sticky bar
   initReorderHandlers(strip, '.sticky-app-btn', '.sticky-arr');
 
-  // Ensure sticky starts hidden, disconnect old observer/listener
+  // The bar starts hidden; a second call lets go of the first call's listeners.
   sticky.classList.remove('visible');
   if (window._zdzStickyObs) { try { window._zdzStickyObs.disconnect(); } catch(e){} }
   if (window._zdzStickyScroll) {
     var oldRoot = document.getElementById('sv-dash') || dock.closest('.sub-view');
     if (oldRoot) oldRoot.removeEventListener('scroll', window._zdzStickyScroll);
   }
-  // Remove old sentinel if it exists
   var oldSentinel = document.getElementById('dock-sentinel');
   if (oldSentinel) oldSentinel.remove();
 
@@ -3586,10 +3488,8 @@ function initStickyAppBar() {
     function _onDashScroll() {
       if (_zdzEditMode) return;
 
-      // Re-measure dash-top height on EVERY scroll tick.
-      // The old approach measured once on init, but the height can change
-      // after font loading, icon rendering, or compact mode transitions.
-      // A stale --dash-top-h causes the sticky bar to misposition.
+      // Measure dash-top again on every scroll tick: its height changes as fonts load, icons are drawn, or the bar goes
+      // compact, and a stale --dash-top-h would put the sticky bar in the wrong place.
       if (dashTop) {
         var currentH = Math.round(dashTop.getBoundingClientRect().height);
         var storedH = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--dash-top-h')) || 0;
@@ -3622,7 +3522,7 @@ function initStickyAppBar() {
         }
       }
 
-      // the strip follows the scroll instead of popping in.
+      // The strip follows the scroll.
       // Over the last ~70px before the threshold it moves in by the same amount (CSS: .zdz-strip-partial,
       // a fade only under Reduce Motion); at the threshold the usual .visible state takes over.
       var _ramp = Math.max(60, Math.round((sticky.offsetHeight || 56) * 1.25));
@@ -3676,7 +3576,7 @@ function initStickyAppBar() {
   }
 }
 
-// ---- A8: FUZZY NAME / APP MATCHING ----
+// ---- FUZZY NAME / APP MATCHING ----
 function fuzzyMatch(needle, haystack) {
   // Lowercase, strip non-alpha, and compare
   var n = needle.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -3697,23 +3597,15 @@ function fuzzyMatch(needle, haystack) {
   return score;
 }
 
-// ---- INLINE ASK FIELD (type directly; results drop down beneath) ----
-// Replaces the pop-up command-palette overlay. The ask field lives inline in the
-// dashboard header (#dash-ask); typing renders results into #cmd-results, shown as
-// a dropdown. Empty field → dropdown hidden (just the field). openCmdPalette /
-// closeCmdPalette are kept as compatibility shims (other code + inline onclicks
-// call them) but now just focus the field / hide the dropdown — no overlay.
+// ---- ASK FIELD (type directly; results drop down beneath) ----
+// The ask field lives in the dashboard header (#dash-ask); typing draws results into #cmd-results, shown as a dropdown.
+// Empty field: no dropdown. openCmdPalette focuses the field and closeCmdPalette hides the dropdown (apps and the rows'
+// own onclicks call them).
 function initCommandPalette() {
   var field = document.getElementById('dash-ask');
   var input = document.getElementById('cmd-input');
   var results = document.getElementById('cmd-results');
   if (!input || !results) return;
-
-  // Analytical query detection keywords
-  var ANALYTICS_WORDS = ['revenue','invoice','estimate','how many','how much',
-    'total','this month','this week','today','ytd','mtd','compare','trend',
-    'customer','lead','survey','paid','billing','sales','job','average',
-    'last month','last week','last year','yoy','growth','decline'];
 
   function showResults() {
     results.classList.add('show');
@@ -3730,6 +3622,10 @@ function initCommandPalette() {
     hideResults();
     // Clearing keeps the dashboard tidy after an action fires.
     input.value = '';
+    // The rows go too. A row left in the hidden list would be pressed again by Enter on the empty bar once a sheet gives
+    // the focus back: a reminder saved twice, or an undone one saved again. (The action a row holds is not lost: its own
+    // click calls this first and its action next.)
+    results.innerHTML = '';
   };
 
   // Render-on-type: show the dropdown only when there's a query.
@@ -3745,12 +3641,17 @@ function initCommandPalette() {
   });
 
   input.addEventListener('keydown', function (e) {
+    if (e.isComposing || e.keyCode === 229) { return; }   // a word still being composed (Japanese, Chinese ...): that Enter is the keyboard's
     if (e.key === 'Escape') { hideResults(); input.blur(); }
     if (e.key === 'Enter') {
+      // Enter on an empty bar does nothing; it never presses a row left from before.
+      if (!input.value || !input.value.trim()) { e.preventDefault(); return; }
       // a question with a quick answer is answered right here; Enter never opens the chat over it.
       if (typeof zdzQaEnter === 'function' && zdzQaEnter(input.value, results)) { e.preventDefault(); return; }
       var first = results.querySelector('.cmd-item');
-      if (first) first.click();
+      // This key press is spent on the row. A row that opens an app as a page moves the focus to that page's Back button,
+      // and a desktop browser would send the same Enter on to it: the page would close as it opened.
+      if (first) { e.preventDefault(); first.click(); }
     }
   });
 
@@ -3770,17 +3671,9 @@ function initCommandPalette() {
     }
   });
 
-  function isAnalyticalQuery(q) {
-    var lower = q.toLowerCase();
-    return ANALYTICS_WORDS.some(function (w) { return lower.includes(w); });
-  }
-
-  // (cross-app orchestrator): detect a customer-document LOOKUP query
-  // for palette LABELING only. Mirrors the bot's two-signal test (RULE TT2):
-  // a lookup needs a named person AND retrieval framing, and must NOT be an
-  // aggregate/analytic question. Returns the extracted customer name (string)
-  // to show on the row, or null if it's not a lookup. This never changes the
-  // routing — the query still goes to the assistant, which makes the real call.
+  // A customer-document LOOKUP, for the row's LABEL only: it needs a named person AND retrieval framing, and must NOT be
+  // an aggregate question. Returns the customer's name for the row, or null. The routing never changes: the query still
+  // goes to the assistant, which makes the real call.
   function detectLookupIntent(raw) {
     if (!raw) return null;
     var q = raw.trim();
@@ -3830,24 +3723,34 @@ function initCommandPalette() {
     }
   }
 
-  // ── (cross-app orchestrator): the dashboard "ask" router ──
-  // Turns the top-of-dashboard ask field into an operator entry point. It
-  // CLASSIFIES a natural-language command into one of:
-  //   • { kind:'shell', ... }  — an instant in-shell action (e.g. open Camera
-  //                              with a sticky pre-label). No round-trip to the assistant.
-  //   • { kind:'route', ... }  — route to the assistant (sales-analytics) with the
-  //                              prompt + an orchestrator_hint so the user sees the
-  //                              intent was understood; the bot/engine does the work.
-  //   • null                    — not a recognized command; fall through to the
-  //                              normal "Ask the assistant" behavior (nothing regresses).
-  // It is deterministic (regex + the existing detectLookupIntent), so the clear
-  // commands work WITHOUT any Poe change and answer instantly. Anything it can't
-  // classify still goes to the bot exactly as before.
-  function zdzOrchestratorRoute(raw) {
+  // ── The ask router ──
+  // Reads a plain-language command in the ask field and answers one of:
+  //   • { kind:'shell', ... }  — something done right here (e.g. open Camera with a label). No call to the assistant.
+  //   • { kind:'inline', ... } — a bounded answer from the site's own data, drawn under the field.
+  //   • { kind:'route', ... }  — the assistant (sales-analytics), with the prompt and an orchestrator_hint, so the row
+  //                              says what was understood.
+  //   • null                   — not a command it knows: "Ask the assistant".
+  // Patterns only, no Ai call, so the clear commands answer at once.
+  // `raw` is the ask as zdzAskRepair left it, which every step reads. `said` is the ask as the person said it (not given:
+  // the ask itself): Notes saves it, a camera label quotes it, the chat is asked it, the server reads it again (with the
+  // same repair) and a sentence row hands it on.
+  function zdzOrchestratorRoute(raw, said) {
     if (!raw) return null;
     // one plain space for any run of spaces (a no-break space included), as the server does.
     var q = String(raw).replace(/[\s\u00A0]+/g, ' ').trim();
     var lower = q.toLowerCase();
+    var s = (said == null) ? q : String(said).replace(/[\s\u00A0]+/g, ' ').trim();
+
+    // ---- -1. "remind me to ...", "remind everyone on the Example job ...": Notes reads the words and saves the reminder
+    // at once, with Undo. Asked FIRST, from the words as said: the actions below take "remember to" and "don't forget
+    // to" off as filler. The bar holds no reminder words; without the Notes app (or for an account without it) this is
+    // skipped.
+    if (window.ZDZNotes && typeof window.ZDZNotes.askRoute === 'function') {
+      try {
+        var rem = window.ZDZNotes.askRoute(s);
+        if (rem && rem.kind === 'shell' && typeof rem.run === 'function') return rem;
+      } catch (eRem) { /* Notes' own failure never stops the bar */ }
+    }
 
     // ---- 0. the work itself, said or typed ("I'm on my way to the Rivera job", "file the Carter photos").
     // Before the camera, whose wide photo words would otherwise take "file the Carter photos".
@@ -3871,16 +3774,13 @@ function initCommandPalette() {
       || /\b(photo|picture|pic)\s+session\b/.test(lower)
       || /\bstart\b[^.]*\b(shooting|taking|snapping)\b/.test(lower);
     if (cameraOpen) {
-      var label = extractPrelabel(q);
+      var label = extractPrelabel(s);   // the label as said
       var hasCamera = getVisibleApps().some(function (a) {
         return a.id === 'camera' || a.id === 'zdz-camera';
       });
       if (hasCamera) {
-        // a camera-capture command ALWAYS opens the camera in-shell —
-        // with OR without a pre-label. Previously only the labeled form became a
-        // shell action and a bare "take a picture" fell through to the assistant
-        // (which tried to "take a picture" itself — wrong). Now any recognized
-        // capture intent opens the real camera; the label is applied if present.
+        // A camera command ALWAYS opens the camera right here, with or without a label: a bare "take a picture" is never
+        // a question for the assistant.
         var camName = label
           ? 'Open Camera, label photos "' + label + '"'
           : 'Open Camera';
@@ -3911,66 +3811,63 @@ function initCommandPalette() {
 
     // ---- 1a. COMMISSION for a NAMED person → inline card. "commission
     // for Alex, May 2026", "Alex's commission for May", "give me Riley's
-    // commission". A figure for a specific salesperson is a bounded answer, so we
-    // render it INLINE under the field (headline + expandable drill-down) instead
-    // of opening the whole widget — like the contact card. Checked BEFORE the
+    // commission". A figure for one salesperson is a bounded answer, so it is
+    // drawn right under the field (headline + expandable drill-down),
+    // like the contact card. Checked BEFORE the
     // generic launch so "commission for Alex" ≠ "open the Commission app". A
     // bare "open commission" / "commission for last month" (no person) has no
     // subject here, returns null, and falls through to the launch below.
     var commCard = zdzDetectCommissionInline(q, lower);
-    if (commCard) return commCard;
+    if (commCard) {
+      if (s !== q) { commCard.rawQuery = s; if (commCard.options) commCard.options.prompt = s; }   // as said
+      return commCard;
+    }
 
-    // ---- 1b. GENERIC APP LAUNCH: "open the schedule", "new estimate
-    // for the Smith job", "start a sketch", "check stock for hinges", "pull up
-    // commission for last month", etc. Like the Camera block, these are INSTANT
-    // in-shell shell actions — openApp() jumps to the app's dashboard widget (no
-    // the assistant round-trip). Each app can optionally capture a bit of context
-    // (a customer/job name, a date/period) passed through openApp options so the
-    // widget can pre-focus. Camera is handled above (it has bespoke label logic);
-    // email/contact/document lookups are handled below and take precedence over a
-    // bare "open" only when their stronger signals match — so we run this AFTER
-    // camera but it returns null unless an explicit launch verb + app is present.
-    var launch = zdzDetectAppLaunch(q, lower);
+    // ---- 1b. AN APP BY NAME: "open the schedule", "new estimate for the Smith job", "start a sketch", "check stock
+    // for hinges", "pull up commission for last month". Done right here: openApp() opens the app, with a bit of context
+    // when the words hold some (a customer or job name, a period), so it can start there. It answers null unless a
+    // launch verb and an app are both there, so the email, contact and document lookups below still get their turn.
+    var launch = zdzDetectAppLaunch(q, lower, s);
     if (launch) return launch;
 
     // ---- 1c. STOCK for an item: "<item> available", "how much <item> do we have".
     // A bounded answer (how many on hand), so it renders inline. Quantities only; the server decides, and an
-    // ask that matches nothing in the stock list goes on to chat as before.
+    // ask that matches nothing in the stock list goes on to chat.
     var stockItem = zdzAskStock(lower);
     if (stockItem) {
       return {
         kind: 'inline',
         verb: 'stock',
         query: stockItem,
-        rawQuery: q,
+        rawQuery: s,
         name: 'Stock: ' + stockItem,
         desc: 'How many are on hand, shown right here',
         icon: 'package',
         color: zdzAppPlate('stock', 'field').color, ink: zdzAppPlate('stock', 'field').ink,
-        options: { prompt: q, orchestrator_hint: { verb: 'stock', query: stockItem } }
+        options: { prompt: s, orchestrator_hint: { verb: 'stock', query: stockItem } }
       };
     }
 
     // ---- 2. EMAIL compose: "write/draft/send an email to Sam Carter about ..." ----
     // Checked BEFORE contact: "email <Name> about X" is a COMPOSE intent, not a
     // request to look up <Name>'s email address. Compose opens the full chat (the
-    // editable house-voice draft card lives there).
+    // editable draft card lives there).
     var emailTo = detectEmailIntent(q);
     if (emailTo) {
       return {
         kind: 'route',
         appId: 'sales-analytics',
         name: 'Draft an email to ' + emailTo,
-        desc: 'Writes it in the house voice; click to send',
+        desc: 'Writes it in your business\'s own voice; you press Send',
         icon: 'mail',
         color: zdzAppPlate('sales-analytics', 'sales').color, ink: zdzAppPlate('sales-analytics', 'sales').ink,
-        options: { prompt: q, orchestrator_hint: { verb: 'email', to: emailTo } }
+        options: { prompt: s, orchestrator_hint: { verb: 'email', to: emailTo } }
       };
     }
 
     // ---- 3. CONTACT lookup: "contact info for Casey Rivera", "Riley's phone number"
     // Contextual delivery: a contact is a bounded fact, so we render it INLINE on
-    // the dashboard via /zorderz/v1/orchestrate (no chat switch, no Poe round-trip).
+    // the dashboard via /zorderz/v1/orchestrate (no chat switch, no Ai call).
     // If the result is rich/denied/ambiguous, the inline card offers "Open in
     // chat →" to hand off to the full Analytics surface (see renderInlineContact).
     var contactName = detectContactIntent(q);
@@ -3979,13 +3876,13 @@ function initCommandPalette() {
         kind: 'inline',
         verb: 'contact',
         query: contactName,
-        rawQuery: q,              // server re-classifies from the exact words
+        rawQuery: s,              // server re-classifies from the exact words
         name: 'Get ' + contactName + '’s contact info',
         desc: 'Phone, email & address, shown right here',
         icon: 'contact',
         color: zdzAppPlate('sales-analytics', 'sales').color, ink: zdzAppPlate('sales-analytics', 'sales').ink,
         // Fallback prompt if the user chooses the chat handoff.
-        options: { prompt: q, orchestrator_hint: { verb: 'contact', query: contactName } }
+        options: { prompt: s, orchestrator_hint: { verb: 'contact', query: contactName } }
       };
     }
 
@@ -3998,12 +3895,12 @@ function initCommandPalette() {
         kind: 'inline',
         verb: 'lookup',
         query: lookupName,
-        rawQuery: q,
+        rawQuery: s,
         name: 'Look up ' + lookupName,
         desc: 'Their open estimates & invoices, shown right here',
         icon: 'file-search',
         color: zdzAppPlate('sales-analytics', 'sales').color, ink: zdzAppPlate('sales-analytics', 'sales').ink,
-        options: { prompt: q, orchestrator_hint: { verb: 'lookup', query: lookupName } }
+        options: { prompt: s, orchestrator_hint: { verb: 'lookup', query: lookupName } }
       };
     }
 
@@ -4044,12 +3941,11 @@ function initCommandPalette() {
       return v;
     }
 
-    // Contact-intent detector — typo/punctuation tolerant by design (field use is
-    // messy: "what';s devin riveras info/", "devin rivera info", "whats Devin's #").
+    // Contact-intent detector ("Devin Rivera's info", "whats Devin's #"), tolerant of typos and stray punctuation.
     // Strategy: (1) bail on analytics/aggregate framing; (2) NORMALIZE away stray
     // punctuation (apostrophes, semicolons, slashes, extra spaces); (3) fire if an
     // "info word" and a plausible person-name BOTH appear — in any order. The
-    // server still resolves/redacts; over-firing just means a card instead of chat.
+    // server decides who may see what; a wrong guess only means a card in place of the chat.
     function detectContactIntent(s) {
       var raw = String(s || '');
       var lo = raw.toLowerCase();
@@ -4152,11 +4048,10 @@ function initCommandPalette() {
   // The rule itself is ZDZ_Ask_Phrases::commission() (one copy, on the server).
   function zdzDetectCommissionInline(q, lower) {
     if (!lower) return null;
-    // the rule is DATA from the server (ZDZ_Ask_Phrases::commission → zdzData.askPhrases),
-    // run here by the same steps ZDZ_Ask_Phrases::match_commission runs, so the row and the server's answer
-    // can no longer drift. No phrases on the page (an older cache) → no commission row; the ask goes on below.
+    // The rule is DATA from the server (zdzData.askPhrases, on every signed-in page), run here by the same steps
+    // ZDZ_Ask_Phrases::match_commission runs, so the row and the server's answer agree.
     var P = (typeof zdzData !== 'undefined' && zdzData.askPhrases && zdzData.askPhrases.commission) || null;
-    if (!P) return zdzDetectCommissionInlineLocal(q, lower);   // no phrase rules served: the rule written out below
+    if (!P) return null;
     var reCache = {};
     // A pattern this browser cannot compile (a plugin's row the server let through) never stops the ask bar:
     // it matches nothing.
@@ -4322,295 +4217,45 @@ function initCommandPalette() {
     };
   }
 
+  // The ask as it was said, for a launch row that asks for it (pass: 'ask'). Any run of spaces, control characters or
+  // no-break spaces is one space; trimmed; at most 300 characters, counted by code point so no letter or emoji is cut in
+  // half. Nothing else is changed: capitals, commas and digits stay. (The server's twin: ZDZ_Ask_Phrases::said().)
+  function zdzAskSaid(q) {
+    var s = String(q == null ? '' : q).replace(/[\s\u00A0\x00-\x1F\x7F-\x9F]+/g, ' ').trim();
+    return Array.from(s).slice(0, 300).join('').trim();
+  }
+
+  // What a phone's dictation writes for a word the bar knows ("open massages", "pay roll", "new coat for Alex"), put
+  // back, each only where it cannot be meant as written. The list is ZDZ_Ask_Phrases::repair() (Core's plain English, the
+  // business's own words, and what an app adds on zdz_ask_repair); ZDZ_Ask_Phrases::repair_text() is the server's twin.
+  // renderCmdResults runs it once, before the router and the app-name list read the ask; what quotes the person keeps
+  // their own words. No list: as said.
+  function zdzAskRepair(q) {
+    var s = String(q == null ? '' : q);
+    var L = (typeof zdzData !== 'undefined' && zdzData.askPhrases && zdzData.askPhrases.repair) || null;
+    if (!L || !L.length) return s;
+    for (var i = 0; i < L.length; i++) {
+      var e = L[i];
+      if (!e || typeof e.re !== 'string' || typeof e.to !== 'string') continue;
+      s = s.replace(zdzAskRe(e.re, 'g'), e.to);   // a pattern this browser cannot compile matches nothing
+    }
+    return s;
+  }
+
   // ── Generic app-launch intent detector for the dashboard ask field. Recognizes "<launch verb> <app>"
   // (+ optional context) and returns a kind:'shell' action that opens the app's dashboard widget via openApp().
   // An explicit launch verb, or the app word at the very start, is required, so analytic questions ("how many
-  // estimates…") fall through.: the rows are ZDZ_Ask_Phrases::launch_rows() (one copy, on the server).
-  // The rules written out, for a page served without the phrase rules (no ZDZ_Ask_Phrases on the server): the same
-  // phrasings, so the ask bar works the same either way.
-  function zdzDetectCommissionInlineLocal(q, lower) {
-      if (!lower) return null;
-      var hasComm = lower.indexOf('commission') !== -1;
-      // EARNINGS SHORTHAND: on this sales dashboard, an unambiguous
-      // personal-earnings question with NO other app keyword means "commission"
-      // even when the word is absent — e.g. "how much did Jordan earn last month",
-      // "what did Sam make", "how much does Alex take home". Require a
-      // did/does/do <Name> <earn-verb> OR <Name> earned/made/took-home frame so
-      // generic "how do I earn rewards" never matches.
-      var earnFrame = /\b(?:did|does|do)\s+[A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,2}?\s+(?:earn|earns|earned|make|makes|made|get|gets|got|bring in|brings in|brought in|pull|pulls|pulled|take home|takes home|took home)\b/i.test(q)
-        || /\b[A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,2}?\s+(?:earned|made|brought in|pulled in|took home)\b/i.test(q);
-      if (!hasComm && !earnFrame) return null;
-      // PERSON-SPECIFIC override: a possessive-name query like
-      // "Jordan's commission rate" / "what's Sam's May commission" is about ONE
-      // person, so it must NOT be swept into the company-wide rollup skip below
-      // (which would otherwise catch "commission rate(s)", "total commissions", etc.).
-      var personSpecific = /\b[A-Za-z][\w.\-]*(?:'s|’s)\s+(?:(?:this|last|next)\s+(?:month|quarter|year|week)\s+|(?:january|february|march|april|may|june|july|august|september|october|november|december|q[1-4]|mtd|ytd|\d{4})\s+)?commissions?\b/i.test(q);
-      // COMPANY-WIDE / cross-person framing → chat (a real rollup, no single person):
-      // "commission by salesperson", "did we pay everyone", "average commission",
-      // "commission report", "how do commissions work". Note: "by PRODUCT/type" is
-      // NOT in this list — for a NAMED person it's a valid drill-down (focus below).
-      if (!personSpecific && /\b(by (?:salesperson|rep|person|month)|everyone|all (?:reps|salespeople|staff)|the (?:whole )?team|company-?wide|total commissions?|did we pay|do we pay|we paid|our (?:total |average )?commission|average commission|commission report|how do commissions?|how does commission|commission rates?|commission structure|commission plan)\b/.test(lower)) return null;
+  // estimates…") fall through. The rows are ZDZ_Ask_Phrases::launch_rows() (one copy, on the server). A row marked
+  // `anywhere` is a whole sentence's: it needs no launch verb and fires wherever its own pattern matches; that pattern
+  // alone decides what is a command and what is a question. `said`, when given, is the ask before zdzAskRepair; a row
+  // with pass: 'ask' hands those words on.
 
-      // Words that are NOT a person — used to reject a bad subject capture. Includes
-      // periods, launch verbs, and common verbs/adjectives the name regex might grab
-      // ("make", "earn", "average", "did", "pay", etc.).
-      var STOP = /^(i|have|has|had|commission|commissions|this|last|next|for|of|the|a|an|report|summary|by|total|owed|due|rate|rates|check|breakdown|history|my|me|mine|our|us|we|today|tomorrow|yesterday|month|year|quarter|week|q[1-4]|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|mtd|ytd|qtd|open|launch|start|pull|show|go|goto|check|view|bring|jump|fire|new|create|add|begin|see|calculate|calc|make|makes|made|making|earn|earns|earned|earning|get|gets|got|pay|paid|paying|average|avg|much|did|do|does|done|is|are|was|were|how|what|whats)\b/i;
-      // A person name: 1–3 capitalized-ish tokens, NOT followed by "for"/period.
-      // Stop the capture before a trailing "for <period>" so "Alex for May" → "Alex".
-      var NAME = '([A-Za-z][\\w.\\-]*(?:\\s+[A-Za-z][\\w.\\-]*){0,2}?)';
-
-      // Leading filler/verbs/pronouns the regex may sweep into the name.
-      var LEAD = /^(?:give|show|get|grab|find|pull|look|tell|me|us|the|a|an|my|our|up|and|or|vs|versus|commission|commissions|to|for|of|on|in|into|at|toward|towards|count|counts|counted|counting|please|can|you|i|what|whats|what's|is|are|was|were|do|does|did|could|how|much|see|make|makes|made|earn|earns|earned|pay|paid|rate|basis|math|break|breakdown|down|drill|detail|details)\b\s*/i;
-      function takeName(s) {
-        if (!s) return '';
-        var n = String(s).replace(/\s+/g, ' ').trim();
-        // never let a first-person/auxiliary fragment become a name
-        // ("I", "have I", "did I"): these are self-references, handled by isSelf.
-        if (/^(?:i|have i|has i|had i|did i|do i|i have|i did)$/i.test(n)) return '';
-        // Strip leading filler repeatedly ("is Rileys" → "Rileys", "up" → "").
-        while (LEAD.test(n)) { n = n.replace(LEAD, ''); }
-        // Strip an orphaned leading "s " left when "what's"/"that's" backtracks the
-        // possessive regex onto the bare "s" — no real name is a lone "s".
-        n = n.replace(/^s\s+/i, '');
-        // Trim a trailing "for/in/this/last ..." / period fragment.
-        n = n.replace(/\s+\b(for|in|during|this|last|next|on)\b.*$/i, '').trim();
-        n = n.replace(/\s+\b(january|february|march|april|may|june|july|august|september|october|november|december|today|tomorrow|yesterday|month|year|quarter|week|mtd|ytd|q[1-4]|\d{4})\b.*$/i, '').trim();
-        // Keep at most the last 2 tokens (a name is 1–2 words: "a salesperson", "a specialist").
-        var toks = n.split(' ').filter(Boolean);
-        if (toks.length > 2) { n = toks.slice(-2).join(' '); toks = n.split(' '); }
-        // Strip a bare trailing-s possessive on the LAST token ("Rileys" → "Riley"),
-        // but leave names that legitimately end in "ss" and 1-letter initials alone.
-        var last = toks[toks.length - 1];
-        if (last && /^[A-Za-z][\w.\-]*[a-rt-z]s$/i.test(last) && last.length > 2) {
-          toks[toks.length - 1] = last.slice(0, -1);
-          n = toks.join(' ');
-        }
-        if (n === '' || STOP.test(n) || n.length < 2) return '';
-        return n;
-      }
-
-      // self also matches first-person EARNINGS phrasing so
-      // "how much did I earn this month" / "what have I made" resolves to the
-      // current user instead of trying to read "I"/"have I" as a salesperson name.
-      var isSelf = /\b(my|me|mine)\b/.test(lower)
-        || /\b(?:did|do|have|has|how much (?:have|did))?\s*i\s+(?:have\s+)?(?:earn|earned|make|made|made|get|got|take home|took home|bring in|brought in|pull|pulled)\b/i.test(q)
-        || /\bmy\s+(?:total\s+)?(?:pay|earnings|take)\b/i.test(lower);
-      var subject = '';
-      var m;
-      // A period/time word that can sit BETWEEN the name and "commission"
-      // ("Alex's MAY commission", "Alex's LAST MONTH commission"). We allow it
-      // optionally in the patterns so it doesn't get captured as the name.
-      var PERIODW = '(?:(?:this|last|next)\\s+(?:month|quarter|year|week)\\s+|(?:january|february|march|april|may|june|july|august|september|october|november|december|q[1-4]|mtd|ytd|\\d{4})\\s+)?';
-      // PERSON tokens that are clearly a name (1–2), used where we need to be strict.
-      var PNAME = '([A-Za-z][\\w.\\-]*(?:\\s+[A-Za-z][\\w.\\-]*)?)';
-
-      // "<Name>'s [period] commission" — strongest signal; period word optional.
-      if ((m = q.match(new RegExp('\\b' + PNAME + '(?:\'s|’s)\\s+' + PERIODW + 'commissions?\\b', 'i')))) {
-        subject = takeName(m[1]);
-      }
-      // MULTI-PERSON ("Jordan and Sam commission", "Alex & Riley",
-      // "commission for Jordan and Sam"): the card shows ONE person, so we take
-      // the FIRST valid name and flag it; the row label notes others were named.
-      var multiNames = null;
-      if (!subject) {
-        var mm2 = q.match(new RegExp('\\b' + PNAME + '\\s+(?:and|&|,|or|vs|versus)\\s+' + PNAME + '(?:\\s+(?:and|&|,)\\s+' + PNAME + ')?\\s+(?:[a-z]+\\s+)?commissions?\\b', 'i'))
-               || q.match(new RegExp('\\bcommissions?\\s+(?:for|of)\\s+' + PNAME + '\\s+(?:and|&|,)\\s+' + PNAME, 'i'));
-        if (mm2) {
-          var first = takeName(mm2[1]);
-          var second = takeName(mm2[2] || '');
-          if (first) { subject = first; if (second) multiNames = [first, second].concat(mm2[3] ? [takeName(mm2[3])] : []).filter(Boolean); }
-        }
-      }
-      // "commission(s) for/of/owed to <Name>".
-      if (!subject && (m = q.match(new RegExp('\\bcommissions?\\s+(?:for|of|owed to|earned by|due to)\\s+' + NAME, 'i')))) subject = takeName(m[1]);
-      // "the rate/basis on <Name>'s commission" — "what's the rate on Alex's …".
-      if (!subject && (m = q.match(new RegExp('\\b(?:rate|basis|math|breakdown)\\s+(?:on|for|of)\\s+' + PNAME + '(?:\'s|’s)?\\s+' + PERIODW + 'commissions?', 'i')))) subject = takeName(m[1]);
-      // "did/does <Name> earn/make/get …".
-      if (!subject && (m = q.match(new RegExp('\\b(?:did|does|do)\\s+' + NAME + '\\s+(?:earn|earns|earned|make|makes|made|get|gets|got|bring in|brings in|brought in|pull|pulls|pulled|take home|takes home|took home)', 'i')))) subject = takeName(m[1]);
-      // "<Name> earned/made/took home …" (the "how much" variant where the verb follows the name).
-      if (!subject && (m = q.match(new RegExp('\\b' + NAME + '\\s+(?:earned|made|brought in|pulled in|took home)\\b', 'i')))) subject = takeName(m[1]);
-      // "… commission … for <Name>" (verb phrasing with an explicit "for").
-      if (!subject && (m = q.match(new RegExp('\\bcommissions?\\b.*?\\bfor\\s+' + NAME, 'i')))) subject = takeName(m[1]);
-      // "make up <Name>'s [period] commission" / "in <Name>'s commission" — drill-down
-      // phrasings where the name+possessive precede an intervening period word.
-      if (!subject && (m = q.match(new RegExp('\\b(?:up|in|on|of|toward|towards|count toward|count towards|counts toward|counted toward)\\s+' + PNAME + '(?:\'s|’s)?\\s+' + PERIODW + 'commissions?', 'i')))) subject = takeName(m[1]);
-      // "<Name> [period] commission" (loosest; period word optional). takeName()
-      // rejects any non-name token via the STOP list.
-      if (!subject && (m = q.match(new RegExp('\\b' + PNAME + '\\s+' + PERIODW + 'commissions?\\b', 'i')))) {
-        var cand = m[1].replace(/^([A-Za-z][\w.\-]*[a-rt-z])s$/i, '$1'); // Rileys→Riley
-        subject = takeName(cand);
-      }
-
-      if (!subject && !isSelf) return null;
-
-      // Period phrase (optional) for the row label.
-      var period = '';
-      var pm = q.match(/\b((?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+\d{4})?|q[1-4](?:\s+\d{4})?|this (?:month|quarter|year)|last (?:month|quarter|year)|quarter to date|month to date|year to date|year-to-date|qtd|mtd|ytd|\d{4}-\d{2}|\d{4})\b/i);
-      if (pm) period = pm[1];
-
-      // SMART FOCUS: the card always leads with the headline figure and
-      // keeps the detail boxes COLLAPSED — unless the request explicitly asks about
-      // a section, in which case we auto-open just that one. Only set when the user
-      // clearly wants a drill-down; a plain "Alex's commission" leaves all closed.
-      var focus = '';
-      if (/\b(by product|by category|product (?:line|split|breakdown|mix)|which products?|what products?)\b/.test(lower)) focus = 'products';
-      else if (/\b(which jobs?|what jobs?|jobs? (?:counted|list|breakdown|make up|are in)|per job|by job|list (?:the )?jobs?|what invoices?|which invoices?)\b/.test(lower)) focus = 'jobs';
-      else if (/\b(how (?:is|was|are) .*calculated|how .*calculate|what(?:'s| is) the (?:rate|basis)|the rate on|commission rate|what rate|breakdown of (?:the )?(?:rate|math)|how much .*net|net commissionable)\b/.test(lower)) focus = 'basis';
-      else if (/\b(breakdown|break it down|detail|details|drill (?:down|in))\b/.test(lower) && /\bproduct/.test(lower)) focus = 'products';
-
-      var who = subject || 'my';
-      var label = subject ? (subject + '’s commission') : 'My commission';
-      if (multiNames && multiNames.length > 1) { label = subject + '’s commission (of ' + multiNames.length + ', showing ' + subject + ')'; }
-      var focusLabel = focus === 'products' ? ' by product' : (focus === 'jobs' ? ': jobs' : (focus === 'basis' ? ': how it’s calculated' : ''));
-      return {
-        kind: 'inline',
-        verb: 'commission',
-        query: who,
-        rawQuery: q,                 // server re-classifies from the exact words
-        focus: focus,                // '' | 'jobs' | 'products' | 'basis' → auto-open
-        name: label + (period ? ', ' + period : '') + (period ? '' : focusLabel),
-        desc: focus
-          ? 'Opens straight to ' + (focus === 'products' ? 'the product split' : (focus === 'jobs' ? 'the jobs' : 'the rate basis')) + ', shown right here'
-          : 'The figure with a tap-to-expand breakdown, shown right here',
-        icon: 'calculator',
-        color: zdzAppPlate('commission-calculator', 'office').color, ink: zdzAppPlate('commission-calculator', 'office').ink,
-        options: { prompt: q, orchestrator_hint: { verb: 'commission', subject: who, period: period, focus: focus } }
-      };
-    }
-
-  function zdzDetectAppLaunchLocal(q, lower) {
-      if (!lower) return null;
-
-      // A launch verb anywhere, OR the query starting with the app word.
-      var LAUNCH_VERB = /\b(open|launch|start|go to|goto|bring up|pull up|show|show me|take me to|jump to|fire up|new|create|add|begin|check|view|play)\b/;
-      // tolerate common dictation/typing slips on the launch verb
-      // ("opne", "oepn", "luanch", "strat", "shwo", "chekc") via a tight
-      // edit-distance-1 check against the single-word verbs. Analytic questions
-      // ("how many estimates") contain no near-verb word, so they still fall through.
-      var SINGLE_VERBS = ['open','launch','start','show','create','begin','check','view'];
-      // Damerau-Levenshtein (optimal string alignment), early-out beyond 1. Adjacent
-      // transposition counts as distance 1 — that's the common dictation/typing slip.
-      function dl1(a, b) {
-        if (a === b) return 0;
-        var la = a.length, lb = b.length;
-        if (Math.abs(la - lb) > 1) return 9;
-        var prev2 = [], prev = [], cur = [];
-        for (var j = 0; j <= lb; j++) prev[j] = j;
-        for (var i = 1; i <= la; i++) {
-          cur = [i];
-          for (var k = 1; k <= lb; k++) {
-            var cost = a[i-1] === b[k-1] ? 0 : 1;
-            var val = Math.min(prev[k] + 1, cur[k-1] + 1, prev[k-1] + cost);
-            if (i > 1 && k > 1 && a[i-1] === b[k-2] && a[i-2] === b[k-1]) val = Math.min(val, prev2[k-2] + 1);
-            cur[k] = val;
-          }
-          prev2 = prev; prev = cur;
-        }
-        return prev[lb];
-      }
-      function fuzzyVerb(lo) {
-        var words = lo.split(/[^a-z]+/);
-        for (var w = 0; w < words.length; w++) {
-          var wd = words[w];
-          if (wd.length < 4) continue;            // >=4 so 'how'/'many'/'new' can't false-match
-          for (var v = 0; v < SINGLE_VERBS.length; v++) {
-            var vb = SINGLE_VERBS[v];
-            if (Math.abs(wd.length - vb.length) <= 1 && wd !== vb && dl1(wd, vb) <= 1) return true;
-          }
-        }
-        return false;
-      }
-      var hasVerb = LAUNCH_VERB.test(lower) || fuzzyVerb(lower);
-
-      // Helper: capture a trailing "for <name/job>" or "<name>'s" context phrase.
-      function grabFor(s) {
-        var m = s.match(/\bfor\s+([A-Za-z][\w'’.\-]*(?:\s+[A-Za-z][\w'’.\-]*){0,3})/i);
-        if (m && m[1]) {
-          var n = m[1].replace(/\s+\b(job|estimate|quote|account|today|tomorrow|this week|please)\b.*$/i, '').trim();
-          // drop a leading article/possessive so "for the Smith job" → "Smith",
-          // "for a Johnson estimate" → "Johnson", "for my Wilson job" → "Wilson".
-          n = n.replace(/^(?:the|a|an|my|our|their|his|her)\s+/i, '').trim();
-          return n;
-        }
-        return '';
-      }
-      // Helper: capture a date / period phrase for schedule & commission.
-      function grabPeriod(s) {
-        var m = s.match(/\b(today|tomorrow|yesterday|this (?:week|month|quarter|year)|last (?:week|month|quarter|year)|next (?:week|month)|month to date|year to date|mtd|ytd|q[1-4]|january|february|march|april|may|june|july|august|september|october|november|december|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/i);
-        return m ? m[1] : '';
-      }
-
-      // requireVerb:true rows ONLY launch on an explicit launch verb (new/open/…),
-      // never on a bare "<app> for <name>" — so "estimate for Riley" / "stock for
-      // hinges" still fall through to the inline document/contact lookups below.
-      // Rows without requireVerb may also launch when the query STARTS with the app
-      // word (e.g. typing "schedule" or "commission" alone).
-      var TABLE = [
-        { ids:['scheduler'],            re:/\b(schedule|scheduler|calendar|appointments?|availability)\b/,         icon:'calendar',     cc:'#56B4E9', verb:'Open',  ctx:function(s){var p=grabPeriod(s); return p?{options:{focus:p}, suffix:': '+p}:null;} },
-        { ids:['estimate-creator'],     re:/\b(estimate|estimates|quote|quotes|bid|bids|proposal)\b/,             icon:'file-text',    cc:'#E69F00', verb:'New',   requireVerb:true, ctx:function(s){var n=grabFor(s); return n?{options:{customer:n}, suffix:' for '+n}:null;} },
-        { ids:['zdz-sketch-pad','sketch'], re:/\b(sketch|sketchpad|draw(?:ing)?|doodle|diagram)\b/,                 icon:'pencil',       cc:'#CC79A7', verb:'Start', ctx:null },
-        { ids:['stock'],                re:/\b(stock|inventory|in stock|on hand)\b/,                              icon:'package',      cc:'#009E73', verb:'Check', requireVerb:true, ctx:function(s){var n=grabFor(s); return n?{options:{query:n}, suffix:' for '+n}:null;} },
-        { ids:['commission-calculator'], re:/\b(commission|commissions|payroll|installer pay|sales ledger|my pay)\b/, icon:'calculator',  cc:'#0072B2', verb:'Open',  ctx:function(s){var p=grabPeriod(s); return p?{options:{period:p}, suffix:': '+p}:null;} },
-        { ids:['leads'],       re:/\b(leads?|lead generator|prospects?)\b/,                              icon:'target',       cc:'#E69F00', verb:'Open',  requireVerb:true, ctx:null },
-        { ids:['surveys'], re:/\b(surveys?|satisfaction|csat)\b/,                                    icon:'clipboard-check', cc:'#0072B2', verb:'Open', requireVerb:true, ctx:null },
-        { ids:['prep'],                 re:/\b(prep|cutter|cut(?:ting)? queue|fabricat|shop queue)\b/,            icon:'scissors',     cc:'#009E73', verb:'Open',  ctx:null },
-        { ids:['receipts'],             re:/\b(receipts?)\b/,                                                     icon:'receipt',      cc:'#009E73', verb:'Open',  requireVerb:true, ctx:null },
-        { ids:['knowledge-vault'],      re:/\b(knowledge|knowledge vault|knowledge base)\b/,                      icon:'book-open',    cc:'#0072B2', verb:'Open',  ctx:null },
-        { ids:['internal-messaging'],   re:/\b(messages?|messaging|team chat|inbox)\b/,                           icon:'message-square', cc:'#56B4E9', verb:'Open', requireVerb:true, ctx:null },
-        { ids:['zdz-media','zdz-media-all'], re:/\b(media|photos? library|gallery|image library)\b/,                icon:'image',        cc:'#CC79A7', verb:'Open',  ctx:null },
-        { ids:['game'],                 re:/\b(game|play a game)\b/,                                              icon:'gamepad-2',    cc:'#CC79A7', verb:'Open',  ctx:null }
-      ];
-
-      // aggregate/analytic COMMISSION questions ("commission by
-      // salesperson", "commission report for the team", "average commission",
-      // "how much commission did we pay") must NOT launch the widget — they're
-      // questions for the assistant. Skip the launch entirely so they fall through
-      // to chat. (A named-person commission was already handled as an inline card
-      // before the launch detector ran.)
-      var commAggregate = /\bcommissions?\b/.test(lower)
-        && /\b(by (?:salesperson|rep|person|product|type|month)|report|the (?:whole )?team|everyone|company-?wide|did we pay|do we pay|we paid|our (?:total |average )?commission|average commission|total commissions?|how do commissions?|how does commission|commission rates?|commission structure)\b/.test(lower);
-
-      for (var i = 0; i < TABLE.length; i++) {
-        var row = TABLE[i];
-        if (!row.re.test(lower)) continue;
-        // Don't launch the Commission app on an aggregate/analytic commission query.
-        if (commAggregate && row.ids.indexOf('commission-calculator') !== -1) return null;
-        // Require a launch verb, OR (for non-requireVerb rows) the query begins with
-        // the app word (e.g. "schedule" / "commission" typed alone).
-        var startsWithApp = !row.requireVerb && row.re.test(lower.slice(0, 14));
-        if (!hasVerb && !startsWithApp) continue;
-        // Resolve the first registered+visible id for this app.
-        var visible = (typeof getVisibleApps === 'function') ? getVisibleApps() : (zdzData.apps || []);
-        var appId = null;
-        for (var k = 0; k < row.ids.length; k++) {
-          if (visible.some(function (a) { return a.id === row.ids[k]; })) { appId = row.ids[k]; break; }
-        }
-        if (!appId) continue; // app not installed/visible → let it fall through
-        var appCfg = visible.filter(function (a) { return a.id === appId; })[0] || {};
-        var appName = appCfg.nm || appId;
-        var ctx = row.ctx ? row.ctx(q) : null;
-        var opts = { source: 'orchestrator' };
-        if (ctx && ctx.options) { for (var key in ctx.options) opts[key] = ctx.options[key]; }
-        return {
-          kind: 'shell',
-          name: row.verb + ' ' + appName + (ctx && ctx.suffix ? ctx.suffix : ''),
-          desc: 'Jumps to ' + appName + ' on your dashboard',
-          icon: appCfg.icon || row.icon,
-          color: appCfg.cc || row.cc,
-          run: (function (id, o) {
-            return function () { try { Haptics.tap(); } catch (e) {} openApp(id, o); };
-          })(appId, opts)
-        };
-      }
-      return null;
-    }
-
-  function zdzDetectAppLaunch(q, lower) {
+  function zdzDetectAppLaunch(q, lower, said) {
     if (!lower) return null;
-    // the launch table is DATA from the server (ZDZ_Ask_Phrases::launch_rows →
-    // zdzData.askPhrases.launch; plugins add rows with the filter zdz_ask_launch_rows). No table → no launch row.
+    // The launch table is DATA from the server (ZDZ_Ask_Phrases::launch_rows, served as zdzData.askPhrases.launch;
+    // plugins add rows with the filter zdz_ask_launch_rows).
     var AP = (typeof zdzData !== 'undefined' && zdzData.askPhrases) || null;
-    if (!AP || !AP.launch) return zdzDetectAppLaunchLocal(q, lower);   // no launch rows served: the table written out below
+    if (!AP || !AP.launch) return null;
     var reCache = {};
     // A pattern this browser cannot compile (a plugin's row the server let through) never stops the ask bar:
     // it matches nothing.
@@ -4665,14 +4310,31 @@ function initCommandPalette() {
     // Aggregate/analytic commission questions never launch the widget; they go to chat.
     var commAggregate = /\bcommissions?\b/.test(lower) && R(AP.commAggregate).test(lower);
 
+    // Is there a sentence row (anywhere) after row `from` that takes this ask, for an app this person can open?
+    function sentenceAfter(from) {
+      var can = (typeof getVisibleApps === 'function') ? getVisibleApps() : (zdzData.apps || []);
+      for (var j = from + 1; j < AP.launch.length; j++) {
+        var sr = AP.launch[j];
+        if (!sr || !sr.anywhere || !R(sr.re).test(lower)) continue;
+        for (var n = 0; n < sr.ids.length; n++) {
+          if (can.some(function (a) { return a.id === sr.ids[n]; })) return true;
+        }
+      }
+      return false;
+    }
+
     for (var i = 0; i < AP.launch.length; i++) {
       var row = AP.launch[i];
       var re = R(row.re);
       if (!re.test(lower)) continue;
       if (commAggregate && row.ids.indexOf('commission-calculator') !== -1) return null;
-      // A launch verb, OR (rows that allow it) the ask starts with the app word ("schedule" typed alone).
+      // A launch verb, OR (rows that allow it) the ask starts with the app word ("schedule" typed alone), OR the row is a
+      // whole sentence's.
       var startsWithApp = !row.require_verb && re.test(lower.slice(0, 14));
-      if (!hasVerb && !startsWithApp) continue;
+      if (!hasVerb && !startsWithApp && !row.anywhere) continue;
+      // A row that would fire only because the ask starts with its word gives way to a sentence row further down that
+      // takes the whole ask. A launch verb keeps the table's order.
+      if (!hasVerb && !row.anywhere && sentenceAfter(i)) continue;
       var visible = (typeof getVisibleApps === 'function') ? getVisibleApps() : (zdzData.apps || []);
       var appId = null;
       for (var k = 0; k < row.ids.length; k++) {
@@ -4685,22 +4347,34 @@ function initCommandPalette() {
       var opts = { source: 'orchestrator' };
       var suffix = '';
       if (ctxVal && row.key) { opts[row.key] = ctxVal; suffix = row.ctx === 'for' ? ' for ' + ctxVal : ': ' + ctxVal; }
-      return {
+      if (row.pass === 'ask') opts.ask = zdzAskSaid(said == null ? q : said);   // the app reads the sentence itself, as said
+      var launchRoute = {
         kind: 'shell',
         name: row.verb + ' ' + appName + suffix,
         desc: 'Jumps to ' + appName + ' on your dashboard',
         icon: appCfg.icon || row.icon,
         color: appCfg.cc || row.cc,
-        appId: appId, ink: appCfg.ink, // the plate is drawn with the group's ink (white on orange was 2:1)
+        appId: appId, ink: appCfg.ink, // the plate is drawn with the group's ink
         run: (function (id, o) {
           return function () { try { Haptics.tap(); } catch (e) {} openApp(id, o); };
         })(appId, opts)
       };
+      // To the list below, these two are action rows, so the chat's row stays listed under them: a whole sentence's row,
+      // and one that fires only because the ask starts with the app's word ("scheduling conflicts this week?" may be a
+      // question). Neither can take the chat away from the wrong ask.
+      if (row.anywhere) launchRoute.action = 'sentence';
+      else if (!hasVerb) launchRoute.action = 'word';
+      return launchRoute;
     }
     return null;
   }
 
   function renderCmdResults(q) {
+    // Dictation's slips are put back once, here, so every step of the router and the app-name list read the words meant
+    // ("open massages" -> "open messages"). `said` keeps the person's own words for the chat, the quick answer and
+    // anything that quotes them.
+    var said = String(q == null ? '' : q);
+    q = zdzAskRepair(said);
     // drop secondary surfaces (springboard:false) from the palette —
     // both the empty-query quick-launch list and the fuzzy name/desc matches
     // below read from this one array.
@@ -4722,21 +4396,42 @@ function initCommandPalette() {
 
     var html = '';
 
-    // ── ALWAYS show "Ask the assistant" as the primary action ──
-    // Guard against Analytics (sales-analytics) being inactive.
-    // Check the REGISTERED apps (zdzData.apps), not getVisibleApps().
-    // Analytics is a secondary surface (springboard:false) so it no longer shows
-    // as a top-bar icon — but it IS still registered/active and must remain
-    // reachable from search as "Ask the assistant". Keying on getVisibleApps() would
-    // silently drop the row once Analytics left the springboard.
+    // ── Apps by name (fuzzy) ──
+    var appMatches = allApps.map(function (a) {
+      var nameScore = fuzzyMatch(query, a.nm);
+      if (typeof a.snm === 'string' && a.snm) nameScore = Math.max(nameScore, fuzzyMatch(query, a.snm));
+      var descScore = a.desc ? fuzzyMatch(query, a.desc) * 0.5 : 0;
+      var aliasScore = 0;
+      if (a.aliases) {
+        a.aliases.forEach(function (al) {
+          aliasScore = Math.max(aliasScore, fuzzyMatch(query, al));
+        });
+      }
+      return { app: a, score: Math.max(nameScore, descScore, aliasScore) };
+    }).filter(function (m) { return m.score >= 0.5; })
+      .sort(function (a, b) { return b.score - a.score; });
+
+    function appRow(m) {
+      return '<button class="cmd-item" onclick="closeCmdPalette();openApp(\'' + m.app.id + '\')">' +
+        '<div class="ci-icon" ' + zdzPlate(m.app) + '><i data-lucide="' + m.app.icon + '"></i></div>' +
+        '<div class="ci-text"><div class="ci-name">' + m.app.nm + '</div><div class="ci-desc">' + (m.app.desc || '') + '</div></div></button>';
+    }
+
+    // ── "Ask the assistant" is the first choice when the Analytics app is there, unless an app's name is being typed ──
+    // It has no tile of its own (springboard:false), so ask the REGISTERED apps (zdzData.apps), not getVisibleApps().
     var hasAssistant = (zdzData.apps || []).some(function(a) {
       return a && (a.id === 'sales-analytics' || a.id === 'zdz-sales-analytics');
     });
-    // (cross-app orchestrator): consult the deterministic router first.
-    // A 'shell' action (e.g. open Camera w/ a pre-label) becomes its OWN primary
-    // row and runs instantly. A 'route' relabels the assistant row and carries an
-    // orchestrator_hint. Anything else falls through to the plain "Ask the assistant".
-    var route = zdzOrchestratorRoute(q.trim());
+    // The router first. A 'shell' action (e.g. open Camera with a label) is its OWN row and runs at once; a 'route'
+    // names the assistant row and carries an orchestrator_hint; anything else is the plain "Ask the assistant".
+    var route = zdzOrchestratorRoute(q.trim(), said);
+
+    // "mess" is the beginning of Messages, and "planner" of a word of Route Planner: Enter opens it, and does not send the
+    // word to the assistant. Two letters are the beginning of a name only, never of a later word.
+    var begun = route || query.length < 2 ? [] : appMatches.filter(function (m) {
+      return [m.app.nm, m.app.snm].some(function (n) { return typeof n === 'string' && (n.toLowerCase().indexOf(query) === 0 || (query.length > 2 && n.toLowerCase().indexOf(' ' + query) > 0)); });
+    });
+    html += begun.map(appRow).join('');
 
     if (route && route.kind === 'inline') {
       // Inline-answer row: clicking (or Enter) fetches the result and renders a
@@ -4757,78 +4452,54 @@ function initCommandPalette() {
     }
     // An action row only opens an app, so the chat row stays under it.
     if (hasAssistant && !(route && (route.kind === 'inline' || (route.kind === 'shell' && !route.action)))) {
-      var truncated = q.trim().length > 50 ? q.trim().substring(0, 50) + '…' : q.trim();
+      var truncated = said.trim().length > 50 ? said.trim().substring(0, 50) + '…' : said.trim();   // as said
 
-      // Default the assistant row.
+      // the plain row
       var biName = 'Ask the assistant';
       var biIcon = 'sparkles';
       var biDesc = '"' + truncated + '"';
-      var biOptions = { prompt: q.trim() };
+      var biOptions = { prompt: said.trim() };
 
-      // A recognized 'route' relabels the row + attaches the structured hint.
-      if (route && route.kind === 'route') {
+      // a recognized 'route' names the row and adds the hint
+      // (on the shared device a question is a question: nothing is drafted or looked up there)
+      if (route && route.kind === 'route' && zdzData.userRole !== 'zdz_general') {
         biName    = route.name;
         biIcon    = route.icon;
         biDesc    = route.desc;
         biOptions = route.options;
       }
 
-      // Stash options so the inline onclick passes the hint through to the app.
+      // kept here for the inline onclick, which hands them to the app
       window.__zdzPendingAskOptions = biOptions;
       // Where a quick answer appears (above the chat row), for a question the ledger can answer.
       // not under an action row, so Enter opens the app at once (a report never gets an action row: ANALYTIC).
       if (!(route && route.action)) html += '<div id="zdz-quick-answer" aria-live="polite"></div>';
       html += '<button class="cmd-item cmd-item-analytics" onclick="closeCmdPalette();openApp(\'sales-analytics\',window.__zdzPendingAskOptions||{})">' +
-        '<div class="ci-icon" style="background:#6366F1"><i data-lucide="' + biIcon + '"></i></div>' +
+        '<div class="ci-icon" style="background:var(--sys-brand,#5150D6);color:var(--sys-text-brand,#fff)"><i data-lucide="' + biIcon + '"></i></div>' +
         '<div class="ci-text"><div class="ci-name">' + escapeHtml(biName) + '</div><div class="ci-desc">' + escapeHtml(biDesc) + '</div></div>' +
-        '<span class="ci-shortcut" style="font-size:11px;color:#6366F1">⏎</span></button>';
+        '<span class="ci-shortcut" style="font-size:11px;color:var(--sys-text-sec)">⏎</span></button>';
+    } else if (!hasAssistant && !(route && (route.kind === 'inline' || route.kind === 'shell'))) {
+      // no chat here: what the stored data can answer still shows (the shared device's price questions)
+      html += '<div id="zdz-quick-answer" aria-live="polite"></div>';
     }
 
-    // ── 1. App name matches (fuzzy) ──
-    var appMatches = allApps.map(function (a) {
-      var nameScore = fuzzyMatch(query, a.nm);
-      if (typeof a.snm === 'string' && a.snm) nameScore = Math.max(nameScore, fuzzyMatch(query, a.snm));
-      var descScore = a.desc ? fuzzyMatch(query, a.desc) * 0.5 : 0;
-      var aliasScore = 0;
-      if (a.aliases) {
-        a.aliases.forEach(function (al) {
-          aliasScore = Math.max(aliasScore, fuzzyMatch(query, al));
-        });
-      }
-      return { app: a, score: Math.max(nameScore, descScore, aliasScore) };
-    }).filter(function (m) { return m.score >= 0.5; })
-      .sort(function (a, b) { return b.score - a.score; });
+    html += appMatches.filter(function (m) { return begun.indexOf(m) === -1; }).map(appRow).join('');
 
-    if (appMatches.length) {
-      html += appMatches.map(function (m) {
-        return '<button class="cmd-item" onclick="closeCmdPalette();openApp(\'' + m.app.id + '\')">' +
-          '<div class="ci-icon" ' + zdzPlate(m.app) + '><i data-lucide="' + m.app.icon + '"></i></div>' +
-          '<div class="ci-text"><div class="ci-name">' + m.app.nm + '</div><div class="ci-desc">' + (m.app.desc || '') + '</div></div></button>';
-      }).join('');
-    }
-
-    // ── 2. App matches follow (already rendered above) ──
-    // The assistant row is always first, app matches follow.
 
     results.innerHTML = html;
     refreshIcons();
     // look ahead for a quick answer once typing pauses (or show the one already fetched).
-    if (typeof zdzQaUpdate === 'function') { zdzQaUpdate(q); }
+    if (typeof zdzQaUpdate === 'function') { zdzQaUpdate(said); }   // keyed on the field's own words
   }
 }
 
-// ---- INLINE ORCHESTRATOR ANSWER (dashboard "ask" field) ----
-// The SERVER is the authority. We send the raw query to /zorderz/v1/orchestrate, which
-// classifies it (deterministic, Poe-free) and — for the read verbs — returns the
-// resolved data in the same call. This makes phrasing robustness a server concern,
-// not a JS-regex guess: even if the palette row label guessed wrong, the action
-// reflects what the server actually found. 'chat' (or any miss) hands off to the
-// full assistant. Contact/lookup render as compact cards with an "Open in chat →".
-// INSTANT SKELETON. The client detector already knows the verb,
-// subject and period before the server replies, so we paint a real card frame
-// immediately (subject + period + a shimmering figure placeholder) instead of a
-// blank "Looking that up…". On a cache hit the server returns in ~50ms and the
-// skeleton is barely seen; on a cold FreshBooks call the box still feels alive.
+// ---- INLINE ANSWER (the ask field) ----
+// The SERVER is the authority: the raw query goes to /zorderz/v1/orchestrate, which reads it by its own patterns (no Ai
+// call) and, for the read verbs, answers with the data in the same call. So even when the row's label guessed wrong, the
+// answer is what the server found. 'chat' (or any miss) hands off to the assistant. Contacts and lookups are compact
+// cards with an "Open in chat →".
+// The card's frame is drawn at once (the page already knows the verb, the subject and the period), with a shimmer where
+// the figure goes, so a slow answer never leaves a blank box.
 function zdzInlineSkeleton(route) {
   var hint = (route && route.options && route.options.orchestrator_hint) || {};
   var verb = (route && route.verb) || hint.verb || '';
@@ -4923,10 +4594,11 @@ function zdzRunInline() {
 // bar asks /zorderz/v1/orchestrate?mode=answer once typing pauses. The Analytics app answers it by code from its ledger
 // or says it is not one of its own; an answer is drawn above the chat row with "⚡ Instant · from our records" and
 // "Explore more →". Enter on a question with an answer keeps the answer; on one without, the
-// chat opens as before. Answers are remembered two minutes per wording (never across people: the page is one person's).
+// chat opens. Answers are remembered two minutes per wording (never across people: the page is one person's).
 // Also the words of the questions ask.quick answers from Team Roles and Hours ("who installs …?", "is anyone trained
-// on …", "my hours"). A business adds its own trade's words on the server (zdzData.askHint, built from a word list).
-var ZDZ_QA_HINT = /\b(sales?|sold|sell|selling|revenue|billed|invoic\w*|jobs?|estimates?|quotes?|owed|owes?|outstanding|receivables?|customers?|clients?|leads?|sizes?|dimensions?|average|ticket|accepted|towns?|bought|spent|who|can|trained|install(?:s|ed|er|ers|ing)?|hours?)\b/i;
+// on …", "my hours") and from the Price Book ("prices for 3 …"). A business adds its own trade's words on the server
+// (zdzData.askHint, built from a word list). The words only say a question may be one; the server decides.
+var ZDZ_QA_HINT = /\b(sales?|sold|sell|selling|revenue|billed|invoic\w*|jobs?|estimates?|quotes?|owed|owes?|outstanding|receivables?|customers?|clients?|leads?|sizes?|dimensions?|average|ticket|accepted|towns?|bought|spent|who|can|trained|install(?:s|ed|er|ers|ing)?|hours?|prices?|priced|pricing|costs?|charges?|much)\b/i;
 // A business's own words that also sound like a question for the ledger (its trade's items), served as one pattern.
 var ZDZ_QA_HINT_MORE = (function () {
   try {
@@ -4980,14 +4652,14 @@ function zdzQaUpdate(q) {
     });
   }, 380);
 }
-// Enter: true when the quick answer handles it (shown, or fetched now); false lets the bar do what it always did.
+// Enter: true when the quick answer handles it (shown, or fetched now); false lets the bar go on.
 function zdzQaEnter(q, results) {
   var mount = document.getElementById('zdz-quick-answer');
   if (!mount || !zdzQaEligible(q)) { return false; }
   var S = zdzQaState(), k = zdzQaKey(q);
   clearTimeout(S.timer);
   var hit = zdzQaCached(k);
-  if (hit && hit.miss) { return false; }
+  if (hit && hit.miss) { return zdzQaNone(mount, results); }
   if (hit) { zdzQaRender(mount, hit.res, q); zdzQaNudge(mount); if (typeof zdzTrack === 'function') zdzTrack('command_palette', 'quick_answer'); return true; }   // the kind only
   if (S.entering === k) { return true; } // Enter again while it is looking: one look, one chat at most
   S.entering = k;
@@ -4999,7 +4671,7 @@ function zdzQaEnter(q, results) {
     if (S.entering === k) { S.entering = ''; }
     mount.innerHTML = '';
     var row = results && results.querySelector('.cmd-item');
-    if (row && zdzQaKey(zdzQaCurrent()) === k) { row.click(); }
+    if (row && zdzQaKey(zdzQaCurrent()) === k) { row.click(); } else { zdzQaNone(mount, results); }
   };
   var giveUp = setTimeout(toChat, 2500); // never leave the person waiting on a look-ahead
   zdzQaFetch(q).then(function (entry) {
@@ -5011,13 +4683,21 @@ function zdzQaEnter(q, results) {
       // drawn only while the field still asks this question
       var m = document.getElementById('zdz-quick-answer');
       if (m && zdzQaKey(zdzQaCurrent()) === k) { zdzQaRender(m, entry.res, q); if (typeof zdzTrack === 'function') zdzTrack('command_palette', 'quick_answer'); }
-      else if (m && /Looking in our records/.test(m.innerHTML)) { m.innerHTML = ''; } // round 2: only its own placeholder, never a newer answer
+      else if (m && /Looking in our records/.test(m.innerHTML)) { m.innerHTML = ''; } // only its own placeholder, never a newer answer
       return;
     }
     toChat();
   });
   return true;
 }
+// Enter on a question with no quick answer: the bar goes on to its first row. Where there is none (no chat here, and no app
+// of that name) a line says so, or the press would seem lost.
+function zdzQaNone(mount, results) {
+  if (zdzHasChat() || (results && results.querySelector('.cmd-item'))) { return false; }
+  mount.innerHTML = zdzNoAnswer();
+  return true;
+}
+function zdzNoAnswer() { return '<div class="zdz-inline-card"><div class="zdz-inline-msg">No answer to that here.</div></div>'; }
 function zdzQaNudge(mount) {
   var card = mount && mount.querySelector('.zdz-qa-card');
   if (!card) { return; }
@@ -5034,7 +4714,7 @@ function zdzQaRender(mount, res, q) {
       '<div class="zdz-qa-badge"><span aria-hidden="true">\u26A1</span> Instant \u00b7 from our records</div>' +
       '<div class="zdz-qa-body">' + r.html + '</div>' +
       // the card is the answer in two lines; "Explore more" opens Analytics with the full answer
-      '<button type="button" class="zdz-inline-chat" onclick="zdzQaOpenChat()">Explore more \u2192</button>' +
+      (zdzHasChat() ? '<button type="button" class="zdz-inline-chat" onclick="zdzQaOpenChat()">Explore more \u2192</button>' : '') +
     '</div>';
 }
 function zdzQaOpenChat() {
@@ -5043,8 +4723,18 @@ function zdzQaOpenChat() {
   openApp('sales-analytics', { prompt: q });
 }
 
-// Open the full Analytics chat with the original prompt (the handoff path).
+// A button in an inline card that opens the chat with the ask; nothing where there is no chat.
+function zdzChatLink(words, cls) {
+  return zdzHasChat() ? '<button class="' + (cls || 'zdz-inline-chat') + '" onclick="zdzInlineHandoff(window.__zdzPendingInline)">' + words + '</button>' : '';
+}
+// Open the full Analytics chat with the original prompt (the handoff path). Without a chat, a line under the row says that
+// there is no answer.
 function zdzInlineHandoff(route) {
+  if (!zdzHasChat()) {
+    var none = document.getElementById('zdz-inline-answer');
+    if (none) { none.innerHTML = zdzNoAnswer(); }
+    return;
+  }
   closeCmdPalette();
   openApp('sales-analytics', (route && route.options) || {});
 }
@@ -5052,8 +4742,7 @@ function zdzInlineHandoff(route) {
 // run the SECONDARY intent of a compound ask in place. classify()
 // resolves only the first intent; when it also reports a `secondary` hint
 // ("Devin's phone and Jordan's commission" → primary commission + secondary
-// contact), the card shows a "+ also: …" chip that re-runs the inline answer for
-// the second half here — so the dropped intent is one tap away instead of lost.
+// contact), the card shows a "+ also: …" chip that answers the second half here.
 function zdzRunInlineSecondary(secQuery) {
   if (!secQuery) return;
   // Reflect it in the search box (if open) so the user sees what's being shown,
@@ -5091,7 +4780,7 @@ function renderInlineDocs(mount, res, route) {
     mount.innerHTML =
       '<div class="zdz-inline-card">' +
         '<div class="zdz-inline-msg">' + esc(msg) + '</div>' +
-        '<button class="zdz-inline-chat" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Open in chat →</button>' +
+        zdzChatLink('Open in chat →') +
       '</div>';
     return;
   }
@@ -5106,18 +4795,14 @@ function renderInlineDocs(mount, res, route) {
     return '<div class="zdz-inline-row"><span class="zdz-inline-ic">📄</span>' + esc(label) + (meta ? ' · ' + esc(meta) : '') + '</div>';
   }).join('');
 
-  // CLOSEST-MATCH BANNER — the document card resolves the customer
-  // through ZEST_ZANA_Bridge, which (like the contact bridge) can accept a match
-  // on a shared last name when the asked first name matched nobody (live:
-  // "estimates for Sam Rivera" returned Casey Rivera's docs). When the bridge
-  // flags closest_match, say so instead of presenting the wrong customer's
-  // documents as exact.
+  // CLOSEST MATCH: the documents bridge can accept a customer on a shared last name when the asked first name matched
+  // nobody. It then flags closest_match, and the card says so rather than showing another customer's documents as exact.
   var askedBanner = '';
   if (r.closest_match && r.asked) {
     askedBanner =
-      '<div class="zdz-inline-note" style="color:var(--sys-warn,#b45309);">' +
+      '<div class="zdz-inline-note" style="color:var(--sys-tint-warning-fg,#b45309);">' +
         'No exact match for "' + esc(r.asked) + '". Showing the closest customer, ' +
-        esc(name) + '. Open in chat to search more.' +
+        esc(name) + '.' + (zdzHasChat() ? ' Open in chat to search more.' : '') +
       '</div>';
   }
   // "+ also: …" chip for a compound ask's second intent (route carries it).
@@ -5128,7 +4813,7 @@ function renderInlineDocs(mount, res, route) {
       '<div class="zdz-inline-name">' + esc(name) + ': estimates and invoices</div>' +
       askedBanner +
       rows +
-      '<button class="zdz-inline-chat" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Open in chat →</button>' +
+      zdzChatLink('Open in chat →') +
       moreChip +
     '</div>';
 }
@@ -5161,30 +4846,22 @@ function zdzStockOpenWidget() {
   openApp('stock', { source: 'orchestrator', query: q });
 }
 
-// Render a commission result inline — headline figure up front, with
-// collapsible drill-down (jobs counted, rate basis, by-product split). The full
-// detail is CONTAINED but collapsed for a fast, scannable answer. Denied/kiosk
-// and clarify states show the bridge's friendly message + a chat handoff.
+// A commission answer: the figure up front, with the detail (jobs counted, rate basis, product split) folded beneath.
+// Denied (the shared device), clarify and error answers show the bridge's own message and a way on to the chat.
 function renderInlineCommission(mount, res, route) {
   var esc = (typeof escapeHtml === 'function') ? escapeHtml : function (s) { return String(s == null ? '' : s); };
   var r = res.result || {};
   function money(n) { return zdzMoney(Number(n || 0)); }
 
-  // Non-figure states (denied on kiosk, error, no-match) → message + handoff.
-  // ALSO treat "no amount produced" as a non-figure state. The bridge
-  // returns success:true WITHOUT an `amount` key when the named person isn't a
-  // salesperson with a commission profile (it sets `message` instead) — see
-  // ZCC_ZANA_Bridge::commission_calc_for_zana. Previously this fell through to the
-  // card and money(undefined) rendered a misleading "$0.00 · Quinn", reading as
-  // "earned $0" rather than "not a known rep". A real rep with genuinely zero
-  // commission DOES carry amount:0, so this only catches the not-found case.
+  // No figure → the message and a way on to the chat. That includes success with NO `amount`: the person asked about has
+  // no commission profile (the bridge says so in `message`), which is not the same as an amount of 0.
   var hasAmount = (r.amount !== null && r.amount !== undefined);
   if (res.render === 'denied' || res.render === 'error' || res.render === 'clarify' || !r.success || !hasAmount) {
     var msg = r.message || r.error || 'I couldn’t pull that commission figure.';
     mount.innerHTML =
       '<div class="zdz-inline-card">' +
         '<div class="zdz-inline-msg">' + esc(msg) + '</div>' +
-        '<button class="zdz-inline-chat" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Ask in chat →</button>' +
+        zdzChatLink('Ask in chat →') +
       '</div>';
     return;
   }
@@ -5230,13 +4907,13 @@ function renderInlineCommission(mount, res, route) {
         '<span class="zdz-cc-who">' + esc(subject) + (period ? ' · ' + esc(period) : '') + '</span>' +
       '</div>' +
       (r.basis ? '<div class="zdz-cc-basis">' + esc(r.basis) + '</div>' : '') +
+      (r.held_note ? '<div class="zdz-cc-basis">' + esc(r.held_note) + '</div>' : '') +
       sections +
-      // show data recency when this came from the 10-min cache so the
-      // figure is trusted; a live (just-computed) figure shows nothing.
+      // How old the figure is, when it came from the 10-minute cache; one worked out just now shows nothing.
       (r.cached && r.cached_at ? '<div class="zdz-cc-fresh"><span class="zdz-cc-dot">\u25CF</span> Updated ' + esc(r.cached_at) + '</div>' : '') +
       '<div class="zdz-cc-actions">' +
         '<button class="zdz-inline-chip" onclick="zdzCommissionOpenWidget()">Open in Commission ↗</button>' +
-        '<button class="zdz-inline-chip" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Ask in chat ↗</button>' +
+        zdzChatLink('Ask in chat ↗', 'zdz-inline-chip') +
         zdzSecondaryChip(res.secondary) +
       '</div>' +
     '</div>';
@@ -5306,7 +4983,7 @@ function renderInlineContact(mount, res, route) {
     mount.innerHTML =
       '<div class="zdz-inline-card">' +
         '<div class="zdz-inline-msg">' + esc(msg) + '</div>' + sub +
-        '<button class="zdz-inline-chat" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Open in chat →</button>' +
+        zdzChatLink('Open in chat →') +
       '</div>';
     return;
   }
@@ -5321,14 +4998,11 @@ function renderInlineContact(mount, res, route) {
   if (c.email) {
     rows += '<a class="zdz-inline-row" href="mailto:' + esc(c.email) + '"><span class="zdz-inline-ic">✉️</span>' + esc(c.email) + '</a>';
   }
-  // v1.6.2: the address / city-fallback row becomes a device-appropriate
-  // map link (matching the phone tel: and email mailto: rows above) — but ONLY
-  // when non-empty; an empty/whitespace value stays a static <div> with no dead
-  // link. Href built by the shared zdzMapsUrl() (hardcoded https + encodeURIComponent),
-  // then esc()'d into the attribute; the visible text is esc()'d as before.
+  // The address (or the city alone) opens the maps app; an empty one draws no row. The link is zdzMapsUrl()'s (always
+  // https, the words encoded) and is esc()'d into the attribute, like the visible text.
   var locText = String((c.address != null ? c.address : (c.city != null ? c.city : ''))).trim();
   if (locText) {
-    var mapUrl = zdzMapsUrl(locText);
+    var mapUrl = zdzMapsUrl(locText, { point: c.address ? c.map : null });   // the point is the street's, never the town's
     rows += mapUrl
       ? '<a class="zdz-inline-row" href="' + esc(mapUrl) + '" target="_blank" rel="noopener"><span class="zdz-inline-ic">📍</span>' + esc(locText) + '</a>'
       : '<div class="zdz-inline-row"><span class="zdz-inline-ic">📍</span>' + esc(locText) + '</div>';
@@ -5337,16 +5011,14 @@ function renderInlineContact(mount, res, route) {
   var header = esc(c.name || 'Contact');
   if (c.company && c.company !== c.name) header += ' <span class="zdz-inline-co">· ' + esc(c.company) + '</span>';
 
-  // CLOSEST-MATCH BANNER — when the bridge resolved a different person
-  // than was asked (fuzzy surname / dropped first name), say so up front instead
-  // of presenting the wrong contact as exact (live: "who is Sam Rivera" →
-  // Casey Rivera). The card still shows the match (it's useful), but labeled.
+  // CLOSEST MATCH: when the bridge found a different person than was asked for (a shared last name), the card says so
+  // rather than showing them as the one asked for. It still shows the match, which is useful.
   var askedBanner = '';
   if (res.closest_match && res.asked) {
     askedBanner =
-      '<div class="zdz-inline-note" style="color:var(--sys-warn,#b45309);">' +
+      '<div class="zdz-inline-note" style="color:var(--sys-tint-warning-fg,#b45309);">' +
         'No exact match for "' + esc(res.asked) + '". Showing the closest contact, ' +
-        esc(c.name || 'this customer') + '. Ask chat to search more.' +
+        esc(c.name || 'this customer') + '.' + (zdzHasChat() ? ' Ask chat to search more.' : '') +
       '</div>';
   }
 
@@ -5367,21 +5039,13 @@ function renderInlineContact(mount, res, route) {
       askedBanner +
       rows + note +
       acts +
-      '<button class="zdz-inline-chat zdz-inline-chat--link" onclick="zdzInlineHandoff(window.__zdzPendingInline)">Ask chat about ' + esc(first) + '</button>' +
+      zdzChatLink('Ask chat about ' + esc(first), 'zdz-inline-chat zdz-inline-chat--link') +
       moreChip +
     '</div>';
 }
 
 // Call / Message / Directions buttons for a contact card. A button appears only when the
 // card has what it needs (a phone number for Call and Message, an address or town for Directions).
-function zdzDirectionsUrl(addr) {
-  var q = encodeURIComponent(String(addr == null ? '' : addr).trim());
-  if (!q) return '';
-  var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
-  return /iPhone|iPad|iPod|Macintosh|Mac OS X/i.test(ua)
-    ? 'https://maps.apple.com/?daddr=' + q
-    : 'https://www.google.com/maps/dir/?api=1&destination=' + q;
-}
 function zdzContactActions(c) {
   c = c || {};
   var esc = (typeof escapeHtml === 'function') ? escapeHtml : function (s) { return String(s == null ? '' : s); };
@@ -5397,22 +5061,19 @@ function zdzContactActions(c) {
     out += '<a class="zdz-inline-act" href="sms:' + esc(tel) + '">' + ico.msg + 'Message</a>';
   }
   var place = c.address || c.city || '';
-  var dir = place ? zdzDirectionsUrl(place) : '';
+  var dir = place ? zdzMapsUrl(place, { directions: true, point: c.address ? c.map : null }) : '';
   if (dir) out += '<a class="zdz-inline-act" href="' + esc(dir) + '" target="_blank" rel="noopener">' + ico.dir + 'Directions</a>';
   return out ? '<div class="zdz-inline-actions">' + out + '</div>' : '';
 }
 
-// ---- D1: ADD-TO-HOME-SCREEN BANNER ----
+// ---- ADD-TO-HOME-SCREEN BANNER ----
 function initInstallBanner() {
-  // Skip if already running as installed web app
-  // Note: iOS 26 defaults all home screen shortcuts to standalone mode,
-  // so this check remains valid — if the user is in standalone, they
-  // already have it "installed".
+  // Not when it already runs as an installed app.
   var isStandalone = window.matchMedia('(display-mode: standalone)').matches ||
                      window.navigator.standalone === true;
   if (isStandalone) return;
 
-  // Time-limited dismissal (7 days) instead of permanent
+  // dismissed: not again for 7 days
   try {
     var dismissed = localStorage.getItem('zdz_install_dismissed');
     if (dismissed) {
@@ -5442,7 +5103,10 @@ function initInstallBanner() {
   var isMac = /macintosh/i.test(ua);
   var isAndroid = /android/i.test(ua);
 
-  // Improved copy — emphasize the benefit, not the action
+  // the browser's menu names the app by its manifest: the business's name
+  function installName() { return (window.zdzData && window.zdzData.appName) || 'Zorderz'; }
+
+  // what installing gives, not how it is done
   if (isIOS && isSafari) {
     if (textEl) textEl.textContent = 'Get faster loading & full-screen mode';
     if (howBtn) howBtn.textContent = 'Add to Home Screen';
@@ -5451,7 +5115,7 @@ function initInstallBanner() {
     if (textEl) textEl.textContent = 'Open in Safari to install as a full-screen app';
     if (howBtn) howBtn.textContent = 'Copy Link';
   } else {
-    if (textEl) textEl.textContent = 'Install Zorderz for faster loading';
+    if (textEl) textEl.textContent = 'Install the app for faster loading';
     if (howBtn) howBtn.textContent = 'Install';
   }
 
@@ -5512,7 +5176,7 @@ function initInstallBanner() {
           if (nsCopy) {
             nsCopy.addEventListener('click', function() {
               try {
-                navigator.clipboard.writeText(window.location.origin).then(function() {
+                navigator.clipboard.writeText(zdzData.homeUrl || window.location.origin).then(function() {
                   nsCopy.textContent = '✓ Copied!';
                   nsCopy.style.background = '#059669';
                   setTimeout(function() {
@@ -5536,13 +5200,13 @@ function initInstallBanner() {
       }
       // Other platforms — show platform-specific instructions
       if (isChrome && !isAndroid) {
-        showToast('Look for the install icon (⊕) in the right side of the address bar, or go to Menu (⋮) → "Save and share" → "Install Zorderz"', 8000);
+        showToast('Look for the install icon (⊕) in the right side of the address bar, or go to Menu (⋮) → "Save and share" → "Install ' + installName() + '"', 8000);
       } else if (isEdge) {
-        showToast('Click Menu (⋯) → Apps → "Install Zorderz", or look for the install icon in the address bar', 7000);
+        showToast('Click Menu (⋯) → Apps → "Install ' + installName() + '", or look for the install icon in the address bar', 7000);
       } else if (isFirefox) {
         showToast('Firefox doesn\'t support app install; use Chrome or Edge for the best experience, or bookmark this page', 7000);
       } else if (isSafari && isMac) {
-        showToast('In Safari: File → "Add to Dock" to install Zorderz as a desktop app', 6000);
+        showToast('In Safari: File → "Add to Dock" to install ' + installName() + ' as a desktop app', 6000);
       } else {
         showToast('Check your browser menu for "Install app" or "Add to Home Screen"', 6000);
       }
@@ -5552,7 +5216,7 @@ function initInstallBanner() {
   if (dismissBtn) {
     dismissBtn.addEventListener('click', function () {
       banner.style.display = 'none';
-      // Store timestamp instead of boolean (7-day cooldown)
+      // when, so it can come back after 7 days
       try { localStorage.setItem('zdz_install_dismissed', String(Date.now())); } catch(e) {}
     });
   }
@@ -5565,7 +5229,7 @@ function initInstallBanner() {
       howBtn.textContent = 'Install';
     }
     if (textEl) {
-      textEl.textContent = 'Install Zorderz for faster loading';
+      textEl.textContent = 'Install the app for faster loading';
     }
     // Show banner immediately if it was hidden
     banner.style.display = 'flex';
@@ -5591,7 +5255,7 @@ window.showToast     = showToast;
 window.applyTheme    = applyTheme;
 window.zdzRunInline    = zdzRunInline;     // inline orchestrator answer
 window.zdzInlineHandoff = zdzInlineHandoff;
-window.zdzMapsUrl       = zdzMapsUrl;       // v1.6.2: shared map-URL helper, reused by chat + jobs surfaces
+window.zdzMapsUrl       = zdzMapsUrl;       // Shared map-URL helper, reused by chat + jobs surfaces
 
 // ---- INIT ----
 
@@ -5648,9 +5312,6 @@ document.addEventListener('DOMContentLoaded', () => {
   zdzForYouStart();         // at work / after hours follows the clock
   renderWidgets();
   renderSettings();
-  prefetchTopApps();
-
-  initSearch();
   initCommandPalette();
   initAppViewport();
   initLongPressSunlight();
@@ -5660,9 +5321,8 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('online', () => { showToast('Back online ✓'); renderSettings(); });
   window.addEventListener('offline', () => { showToast('You are offline'); renderSettings(); });
 
-  // Connection quality indicator — surfaces "Low signal" badge
-  // when Network Information API reports a slow effective type so field
-  // techs understand why things are slower (cellular at job sites).
+  // Says "Low signal" when the browser reports a very slow connection, so a person away from Wi-Fi knows why things are
+  // slower.
   try {
     var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
     if (conn && conn.effectiveType && /^(slow-2g|2g)$/.test(conn.effectiveType)) {
@@ -5684,9 +5344,8 @@ document.addEventListener('DOMContentLoaded', () => {
   if (window.__zdzClearRecovery) window.__zdzClearRecovery();
   refreshIcons();
 
-  // route an external #zana-session=<id> deep link (Analytics digest "Open this
-  // chat →") now that the shell + Bridge are ready, and again whenever the hash
-  // changes (an installed PWA is reactivated rather than cold-booted on link tap).
+  // An outside link with #zana-session=<id> (the Analytics digest's "Open this chat →") is followed now that the shell and
+  // the Bridge are ready, and again whenever the hash changes (an installed app is brought back, not started again).
   zdzRouteDeepLink();
   window.addEventListener('hashchange', zdzRouteDeepLink);
 
@@ -5757,14 +5416,11 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 
-// ── iOS 26 platform hardening ──────────────────────────────────────────
-// 1. Ask for durable storage once per boot: without persist(), iOS can evict
-//    IndexedDB/CacheStorage for an installed PWA under pressure (camera-queue
-//    photos live there). Silent no-op elsewhere.
-// 2. Keyboard-dismiss re-sync: iOS 26 sometimes leaves the layout offset
-//    after the keyboard closes (visualViewport shrinks-then-grows but the
-//    fixed chrome doesn't repaint — the chat-composer misalignment class).
-//    When the visual viewport returns to full height, force one layout tick.
+// ── iPhone and iPad ─────────────────────────────────────────────────────
+// 1. Ask for durable storage once per boot: without persist(), iOS may clear an installed app's IndexedDB and caches
+//    when space runs short (photos waiting to upload live there). Does nothing elsewhere.
+// 2. After the keyboard closes, iOS can leave the fixed bars where the keyboard had pushed them. When the visual
+//    viewport is back to full height, one layout tick puts them right.
 (() => {
   try {
     if (navigator.storage && navigator.storage.persist) {
@@ -5788,10 +5444,8 @@ document.addEventListener('DOMContentLoaded', () => {
   } catch (e) { /* no-op */ }
 })();
 
-// viewport check. Open the app with ?zdz_viewport=1 to see the real layout width, the
-// zoom iOS applied, the orientation and which layout matched (sidebar or bottom bar). It measures why the
-// phone turned on its side showed the portrait layout stretched before any
-// landscape layout change is made. Read-only; nothing is stored or sent. Tap the read-out to close it.
+// Viewport check: open the app with ?zdz_viewport=1 to see the layout width, the zoom, the orientation, and which layout
+// matched (sidebar or bottom bar). Read-only; nothing is stored or sent. Tap the read-out to close it.
 (function zdzViewportProbe() {
   try {
     if (!/[?&]zdz_viewport=1\b/.test(window.location.search || '')) return;

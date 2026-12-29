@@ -5,9 +5,10 @@
  *
  * The definitions (the same sums the chat answers with, so a tile and an answer agree to the cent):
  *   - Revenue = INVOICED in the period: invoices dated in it at their full amount, paid or not; drafts and deleted left
- *     out, archived included (ZANA_Ledger_Figures::sales). Also how many invoices, and of those invoices how much has
+ *     out, archived included (ZANA_Ledger_Figures::sales). The month and the year still running end TODAY, as in every
+ *     answer ("June 2026 so far"): an invoice dated later in the month counts from its day on. Also how many invoices, and of those invoices how much has
  *     been collected and how much is still owed. `received`: every payment dated in the month (or from 1 January to the
- *     month's end), on any invoice, from the ledger's payments copy; credits applied as payments are counted and also
+ *     same day), on any invoice, from the ledger's payments copy; credits applied as payments are counted and also
  *     given apart.
  *   - Estimates dated in the month, drafts and deleted left out; of those, accepted or turned into an invoice; drafts.
  *   - CRM leads created in the month; won (closed won in the month, whenever created); win rate (won / (won + lost)
@@ -23,7 +24,7 @@
  * Who asks, and what they get (ZANA_Ledger_Access):
  *   company rights (revenue and others' data)   `company`: every figure
  *   staff or admin tier without them            `mine`: counts of their own invoices and estimates by their salesperson
- *                                               codes; NO dollars; no lead figures (the CRM's leads carry no code). No
+ *                                               codes; no money; no lead figures (the CRM's leads carry no code). No
  *                                               code -> `mine` with `no_rep_code: true`, never the company's
  *   a viewer, the shared device, Demo Mode, signed out   refused
  *   anyone                                      counts and totals only: never a customer name, a document number, a line
@@ -107,6 +108,7 @@ class ZANA_Home_Figures {
 		if ( isset( $win['error'] ) ) {
 			return array( 'success' => false, 'error' => $win['error'], 'verb' => self::VERB );
 		}
+		$win['to'] = min( $win['to'], ZANA_Ledger_Periods::today() );   // the month still running ends today, as in every answer
 		$company = ZANA_Ledger_Access::may( $ctx, 'company' );
 		$cov     = self::coverage();
 		$out     = array(
@@ -375,19 +377,19 @@ class ZANA_Home_Figures {
 	public static function definitions( bool $company ): array {
 		if ( ! $company ) {
 			return array(
-				'invoices_mtd'       => __( 'Your invoices dated this month (site time), by your salesperson code; drafts and deleted left out, archived included. A count, not dollars.', 'zorderz' ),
-				'invoices_ytd'       => __( 'The same from 1 January to the end of this month.', 'zorderz' ),
-				'estimates'          => __( 'Your estimates dated this month, by your salesperson code; drafts and deleted left out.', 'zorderz' ),
+				'invoices_mtd'       => __( 'Your invoices dated this month up to today (site time), by your salesperson code; drafts and deleted left out, archived included. A count, not money.', 'zorderz' ),
+				'invoices_ytd'       => __( 'The same from 1 January to today.', 'zorderz' ),
+				'estimates'          => __( 'Your estimates dated this month up to today, by your salesperson code; drafts and deleted left out.', 'zorderz' ),
 				'estimates_accepted' => __( 'Of those, how many were accepted or turned into an invoice.', 'zorderz' ),
 				'estimates_drafts'   => __( 'Your draft estimates dated this month (not counted above).', 'zorderz' ),
 				'no_rep_code'        => __( 'Your account has no salesperson code, so there are no figures of your own to show.', 'zorderz' ),
-				'not_shown'          => __( 'Revenue in dollars and lead figures are shown with company rights only; the CRM\'s leads carry no salesperson code.', 'zorderz' ),
+				'not_shown'          => __( 'Revenue and lead figures are shown with company rights only; the CRM\'s leads carry no salesperson code.', 'zorderz' ),
 			);
 		}
 		return array(
-			'revenue_mtd'        => __( 'Invoiced this month (site time): invoices dated in the month at their full amount, paid or not; drafts and deleted left out, archived included. Also how many invoices, and of those invoices how much has been collected and how much is still owed. Received: every payment dated this month, on any invoice; credits applied as payments are counted and also given apart.', 'zorderz' ),
-			'revenue_ytd'        => __( 'The same from 1 January to the end of this month.', 'zorderz' ),
-			'estimates'          => __( 'Estimates dated this month; drafts and deleted left out.', 'zorderz' ),
+			'revenue_mtd'        => __( 'Invoiced this month up to today (site time): invoices dated in those days at their full amount, paid or not; drafts and deleted left out, archived included. One dated later this month counts from its day on. Also how many invoices, and of those invoices how much has been collected and how much is still owed. Received: every payment dated in those days, on any invoice; credits applied as payments are counted and also given apart.', 'zorderz' ),
+			'revenue_ytd'        => __( 'Invoiced from 1 January to today: invoices dated in those days at their full amount, paid or not; drafts and deleted left out, archived included. Also how many invoices, and of those invoices how much has been collected and how much is still owed. Received: every payment dated in those days, on any invoice, an invoice of an earlier year included; credits applied as payments are counted and also given apart.', 'zorderz' ),
+			'estimates'          => __( 'Estimates dated this month up to today; drafts and deleted left out.', 'zorderz' ),
 			'estimates_accepted' => __( 'Of those, how many were accepted or turned into an invoice.', 'zorderz' ),
 			'estimates_drafts'   => __( 'Draft estimates dated this month (not counted above).', 'zorderz' ),
 			'leads_new'          => __( 'CRM leads created this month (site time), every kind.', 'zorderz' ),

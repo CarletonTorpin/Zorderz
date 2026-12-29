@@ -1,0 +1,448 @@
+# When a list is asked for: a wording => its first and last day, F (a date that cannot be read for sure), or - (none is named).
+# Each is asked as "Which accepted estimates were never invoiced ...?" on Monday, 15 June 2026, by a business that writes the month first.
+# since a day
+since June 5 | 2026-06-05 2026-06-15
+since June 5th | 2026-06-05 2026-06-15
+since June 5, 2026 | 2026-06-05 2026-06-15
+since June 5 2025 | 2025-06-05 2026-06-15
+since Jun 5 | 2026-06-05 2026-06-15
+since Jun. 5 | 2026-06-05 2026-06-15
+since June the 5th | 2026-06-05 2026-06-15
+since the 5th of June | 2026-06-05 2026-06-15
+since 5 June | 2026-06-05 2026-06-15
+since 5th June 2026 | 2026-06-05 2026-06-15
+since June fifth | 2026-06-05 2026-06-15
+since the fifth of June | 2026-06-05 2026-06-15
+since june5 | 2026-06-05 2026-06-15
+since june5th | 2026-06-05 2026-06-15
+since 5june | 2026-06-05 2026-06-15
+since june/5 | 2026-06-05 2026-06-15
+since 2026-06-05 | 2026-06-05 2026-06-15
+since 20260605 | 2026-06-05 2026-06-15
+since 6/5 | 2026-06-05 2026-06-15
+since 6/5/26 | 2026-06-05 2026-06-15
+since 6/5/2026 | 2026-06-05 2026-06-15
+since 06/05/2026 | 2026-06-05 2026-06-15
+since 6-5 | 2026-06-05 2026-06-15
+since 5/25 | 2026-05-25 2026-06-15
+since 25/5 | 2026-05-25 2026-06-15
+since December 5 | 2025-12-05 2026-06-15
+since 12/5 | 2025-12-05 2026-06-15
+since June 20 | 2025-06-20 2026-06-15
+since February 29 | 2024-02-29 2026-06-15
+since May twenty-first | 2026-05-21 2026-06-15
+since May twenty first | 2026-05-21 2026-06-15
+since the 5th | 2026-06-05 2026-06-15
+since the 20th | 2026-05-20 2026-06-15
+since the 31st | 2026-05-31 2026-06-15
+sinse June 5 | 2026-06-05 2026-06-15
+sicne June 5 | 2026-06-05 2026-06-15
+since Monday | 2026-06-15 2026-06-15
+since last Monday | 2026-06-08 2026-06-15
+since Friday | 2026-06-12 2026-06-15
+since last Friday | 2026-06-12 2026-06-15
+since fri | 2026-06-12 2026-06-15
+since yesterday | 2026-06-14 2026-06-15
+since the day before yesterday | 2026-06-13 2026-06-15
+since 3 days ago | 2026-06-12 2026-06-15
+since two weeks ago | 2026-06-01 2026-06-15
+since a month ago | 2026-05-15 2026-06-15
+since six months ago | 2025-12-15 2026-06-15
+since a year ago | 2025-06-15 2026-06-15
+on or after June 8 | 2026-06-08 2026-06-15
+on or after 6/8 | 2026-06-08 2026-06-15
+no earlier than June 5 | 2026-06-05 2026-06-15
+not before June 5 | 2026-06-05 2026-06-15
+no older than June 5 | 2026-06-05 2026-06-15
+June 5 or later | 2026-06-05 2026-06-15
+June 5 and later | 2026-06-05 2026-06-15
+June 5 or after | 2026-06-05 2026-06-15
+from June 5 on | 2026-06-05 2026-06-15
+from June 5 onward | 2026-06-05 2026-06-15
+from June 5 onwards | 2026-06-05 2026-06-15
+from June 5 forward | 2026-06-05 2026-06-15
+from June 5 | 2026-06-05 2026-06-15
+starting June 5 | 2026-06-05 2026-06-15
+starting on June 5 | 2026-06-05 2026-06-15
+starting from June 5 | 2026-06-05 2026-06-15
+beginning June 5 | 2026-06-05 2026-06-15
+June 5+ | 2026-06-05 2026-06-15
+June 5 to present | 2026-06-05 2026-06-15
+June 5 to now | 2026-06-05 2026-06-15
+June 5 through today | 2026-06-05 2026-06-15
+June 5 until now | 2026-06-05 2026-06-15
+from June 5 to date | 2026-06-05 2026-06-15
+from June 5 till today | 2026-06-05 2026-06-15
+going back to June 5 | 2026-06-05 2026-06-15
+as far back as June 5 | 2026-06-05 2026-06-15
+dating back to June 5 | 2026-06-05 2026-06-15
+after June 5 | 2026-06-06 2026-06-15
+after 6/5 | 2026-06-06 2026-06-15
+later than June 5 | 2026-06-06 2026-06-15
+newer than June 5 | 2026-06-06 2026-06-15
+after yesterday | 2026-06-15 2026-06-15
+after May 31 | 2026-06-01 2026-06-15
+# since a month, a quarter, a year
+since June | 2026-06-01 2026-06-15
+since May | 2026-05-01 2026-06-15
+since March | 2026-03-01 2026-06-15
+since October | 2025-10-01 2026-06-15
+since last October | 2025-10-01 2026-06-15
+since March 2025 | 2025-03-01 2026-06-15
+since May 2025 | 2025-05-01 2026-06-15
+since May '25 | 2025-05-01 2026-06-15
+since 5/2025 | 2025-05-01 2026-06-15
+since 2025-05 | 2025-05-01 2026-06-15
+since the start of May | 2026-05-01 2026-06-15
+since the beginning of March | 2026-03-01 2026-06-15
+since the end of May | 2026-05-31 2026-06-15
+after May | 2026-06-01 2026-06-15
+from March onwards | 2026-03-01 2026-06-15
+March or later | 2026-03-01 2026-06-15
+March onward | 2026-03-01 2026-06-15
+since last month | 2026-05-01 2026-06-15
+since this month | 2026-06-01 2026-06-15
+since last week | 2026-06-08 2026-06-15
+since last year | 2025-01-01 2026-06-15
+since last quarter | 2026-01-01 2026-06-15
+since 2024 | 2024-01-01 2026-06-15
+since 2025 | 2025-01-01 2026-06-15
+from 2025 on | 2025-01-01 2026-06-15
+after 2024 | 2025-01-01 2026-06-15
+since Q1 | 2026-01-01 2026-06-15
+since Q3 2025 | 2025-07-01 2026-06-15
+since the start of the year | 2026-01-01 2026-06-15
+since the first of the year | 2026-01-01 2026-06-15
+since the beginning of the month | 2026-06-01 2026-06-15
+since the first of the month | 2026-06-01 2026-06-15
+since the 1st of last month | 2026-05-01 2026-06-15
+since the start of last year | 2025-01-01 2026-06-15
+January to date | 2026-01-01 2026-06-15
+January to today | 2026-01-01 2026-06-15
+# one day
+on June 5 | 2026-06-05 2026-06-05
+on June 5, 2025 | 2025-06-05 2025-06-05
+on 5 June 2025 | 2025-06-05 2025-06-05
+on 6/5/2026 | 2026-06-05 2026-06-05
+on 2026-06-05 | 2026-06-05 2026-06-05
+on the 5th | 2026-06-05 2026-06-05
+on Friday | 2026-06-12 2026-06-12
+last Friday | 2026-06-12 2026-06-12
+yesterday | 2026-06-14 2026-06-14
+the day before yesterday | 2026-06-13 2026-06-13
+dated June 5 | 2026-06-05 2026-06-05
+from yesterday | 2026-06-14 2026-06-14
+three days ago | 2026-06-12 2026-06-12
+# from a day to a day
+June 5 to 12 | 2026-06-05 2026-06-12
+June 5-12 | 2026-06-05 2026-06-12
+June 5 through 12 | 2026-06-05 2026-06-12
+June 5th to the 12th | 2026-06-05 2026-06-12
+from June 5 to June 12 | 2026-06-05 2026-06-12
+from June 5 until June 12 | 2026-06-05 2026-06-12
+from 5 June to 12 June | 2026-06-05 2026-06-12
+from 5 to 12 June | 2026-06-05 2026-06-12
+from the 5th to the 12th of June | 2026-06-05 2026-06-12
+the 1st to the 15th of May | 2026-05-01 2026-05-15
+between June 5 and June 12 | 2026-06-05 2026-06-12
+between June 5 and 12 | 2026-06-05 2026-06-12
+between the 5th and the 12th of June | 2026-06-05 2026-06-12
+between the 5th and the 12th | 2026-06-05 2026-06-12
+from the 5th to the 12th | 2026-06-05 2026-06-12
+between June 1 and now | 2026-06-01 2026-06-15
+between June 1 and today | 2026-06-01 2026-06-15
+between May 1 and yesterday | 2026-05-01 2026-06-14
+6/5 to 6/12 | 2026-06-05 2026-06-12
+6/5-6/12 | 2026-06-05 2026-06-12
+from 6/5 through 6/12 | 2026-06-05 2026-06-12
+5/1/26-5/31/26 | 2026-05-01 2026-05-31
+5/1/2026 - 5/31/2026 | 2026-05-01 2026-05-31
+5/1-5/15 | 2026-05-01 2026-05-15
+2026-05-01 to 2026-05-15 | 2026-05-01 2026-05-15
+from 2026-05-01 - 2026-05-15 | 2026-05-01 2026-05-15
+between 5/1 and 5/15 | 2026-05-01 2026-05-15
+from December 20 to January 10 | 2025-12-20 2026-01-10
+from June 1 to June 30 | 2026-06-01 2026-06-15
+since June 5 but before June 10 | 2026-06-05 2026-06-09
+after May 1 and before June 1 | 2026-05-02 2026-05-31
+after May 1 but before June 1 | 2026-05-02 2026-05-31
+May 5, 6 and 7 | 2026-05-05 2026-05-07
+June 5 and 6 | 2026-06-05 2026-06-06
+on June 5 and 6 | 2026-06-05 2026-06-06
+May 31 and June 1 | 2026-05-31 2026-06-01
+from Monday to Friday | F
+between Monday and Wednesday | F
+# months
+in May | 2026-05-01 2026-05-31
+in June | 2026-06-01 2026-06-15
+in May 2025 | 2025-05-01 2025-05-31
+in May last year | 2025-05-01 2025-05-31
+in May of last year | 2025-05-01 2025-05-31
+in May of 2025 | 2025-05-01 2025-05-31
+in May '25 | 2025-05-01 2025-05-31
+in 05/2025 | 2025-05-01 2025-05-31
+during April | 2026-04-01 2026-04-30
+for April | 2026-04-01 2026-04-30
+from April | 2026-04-01 2026-04-30
+in the month of April | 2026-04-01 2026-04-30
+in all of April | 2026-04-01 2026-04-30
+in the whole month of April | 2026-04-01 2026-04-30
+in September | 2025-09-01 2025-09-30
+in Sept | 2025-09-01 2025-09-30
+in septmber | 2025-09-01 2025-09-30
+in febuary | 2026-02-01 2026-02-28
+last November | 2025-11-01 2025-11-30
+last June | 2025-06-01 2025-06-30
+this June | 2026-06-01 2026-06-15
+back in April | 2026-04-01 2026-04-30
+in April and May | 2026-04-01 2026-05-31
+in May and June | 2026-05-01 2026-06-15
+April & May | 2026-04-01 2026-05-31
+in April or May | 2026-04-01 2026-05-31
+May & June | 2026-05-01 2026-06-15
+April, May and June | 2026-04-01 2026-06-15
+from March to May | 2026-03-01 2026-05-31
+March through May | 2026-03-01 2026-05-31
+March-May | 2026-03-01 2026-05-31
+march - may | 2026-03-01 2026-05-31
+between March and May | 2026-03-01 2026-05-31
+between March and May 2025 | 2025-03-01 2025-05-31
+from November to February | 2025-11-01 2026-02-28
+from November through January 2026 | 2025-11-01 2026-01-31
+May thru June 5 | 2026-05-01 2026-06-05
+from May to June 5 | 2026-05-01 2026-06-05
+in March and May | F
+in April and October | F
+this month | 2026-06-01 2026-06-15
+last month | 2026-05-01 2026-05-31
+for the month | 2026-06-01 2026-06-15
+month to date | 2026-06-01 2026-06-15
+MTD | 2026-06-01 2026-06-15
+this month and last | 2026-05-01 2026-06-15
+this month and last month | 2026-05-01 2026-06-15
+last month and this month | 2026-05-01 2026-06-15
+# weeks
+this week | 2026-06-15 2026-06-15
+last week | 2026-06-08 2026-06-14
+the week of June 8 | 2026-06-08 2026-06-14
+the week of June 10 | 2026-06-08 2026-06-14
+in the week of 6/1 | 2026-06-01 2026-06-07
+the whole week of June 8 | 2026-06-08 2026-06-14
+this week and last week | 2026-06-08 2026-06-15
+last week and this week | 2026-06-08 2026-06-15
+# quarters, halves, years
+in Q1 | 2026-01-01 2026-03-31
+in Q1 2026 | 2026-01-01 2026-03-31
+in Q4 | 2025-10-01 2025-12-31
+in the first quarter | 2026-01-01 2026-03-31
+in the fourth quarter of 2025 | 2025-10-01 2025-12-31
+in the last quarter of 2025 | 2025-10-01 2025-12-31
+1Q26 | 2026-01-01 2026-03-31
+last quarter | 2026-01-01 2026-03-31
+this quarter | 2026-04-01 2026-06-15
+in Q1 and Q2 | 2026-01-01 2026-06-15
+from Q3 2025 to Q1 2026 | 2025-07-01 2026-03-31
+in the first half of 2025 | 2025-01-01 2025-06-30
+second half of 2025 | 2025-07-01 2025-12-31
+in the second half of last year | 2025-07-01 2025-12-31
+in H1 2025 | 2025-01-01 2025-06-30
+in 2025 | 2025-01-01 2025-12-31
+2025 | 2025-01-01 2025-12-31
+for 2025 | 2025-01-01 2025-12-31
+in all of 2025 | 2025-01-01 2025-12-31
+for the whole year 2025 | 2025-01-01 2025-12-31
+in 2024 and 2025 | 2024-01-01 2025-12-31
+in 2024 or 2025 | 2024-01-01 2025-12-31
+2024/2025 | 2024-01-01 2025-12-31
+2024-2025 | 2024-01-01 2025-12-31
+from 2024 to 2025 | 2024-01-01 2025-12-31
+from 2024 through March 2025 | 2024-01-01 2025-03-31
+this year | 2026-01-01 2026-06-15
+last year | 2025-01-01 2025-12-31
+year to date | 2026-01-01 2026-06-15
+YTD | 2026-01-01 2026-06-15
+this year and last | 2025-01-01 2026-06-15
+this year or last year | 2025-01-01 2026-06-15
+# so long back
+in the last 30 days | 2026-05-17 2026-06-15
+in the past 90 days | 2026-03-18 2026-06-15
+in the last 3 months | 2026-03-16 2026-06-15
+over the last two years | 2024-06-16 2026-06-15
+in the last forty-five days | 2026-05-02 2026-06-15
+in the last 45 days | 2026-05-02 2026-06-15
+in the last month | 2026-05-16 2026-06-15
+over the last month | 2026-05-16 2026-06-15
+in the past month | 2026-05-16 2026-06-15
+in the last year | 2025-06-16 2026-06-15
+for the last year | 2025-06-16 2026-06-15
+over the past year | 2025-06-16 2026-06-15
+within the last year | 2025-06-16 2026-06-15
+within the last month | 2026-05-16 2026-06-15
+in the last week | 2026-06-09 2026-06-15
+within 30 days | F
+no older than 30 days | 2026-05-16 2026-06-15
+less than 30 days old | 2026-05-16 2026-06-15
+less than 2 weeks old | 2026-06-01 2026-06-15
+not more than 60 days old | 2026-04-16 2026-06-15
+under 90 days old | 2026-03-17 2026-06-15
+within the last 6 mos | 2025-12-16 2026-06-15
+last 2 yrs | 2024-06-16 2026-06-15
+30 to 60 days ago | 2026-04-16 2026-05-16
+between 30 and 60 days ago | 2026-04-16 2026-05-16
+30-60 days old | 2026-04-16 2026-05-16
+from 2 to 4 weeks ago | 2026-05-18 2026-06-01
+between 1 and 2 years ago | 2024-06-15 2025-06-15
+# up to a day
+before June 5 | 2024-12-04 2026-06-04
+before 6/5 | 2024-12-04 2026-06-04
+before May | 2024-10-30 2026-04-30
+before 2026 | 2024-06-30 2025-12-31
+before this year | 2024-06-30 2025-12-31
+before last month | 2024-10-30 2026-04-30
+until June 5 | 2024-12-05 2026-06-05
+through June 5 | 2024-12-05 2026-06-05
+up to June 5 | 2024-12-05 2026-06-05
+by June 5 | 2024-12-05 2026-06-05
+as of June 5 | 2024-12-05 2026-06-05
+no later than June 5 | 2024-12-05 2026-06-05
+on or before June 5 | 2024-12-05 2026-06-05
+June 5 or earlier | 2024-12-05 2026-06-05
+June 5 and before | 2024-12-05 2026-06-05
+older than June 5 | 2024-12-04 2026-06-04
+prior to June 5 | 2024-12-04 2026-06-04
+through May | 2024-11-30 2026-05-31
+older than 30 days | 2024-11-16 2026-05-16
+more than 30 days ago | 2024-11-16 2026-05-16
+more than 30 days old | 2024-11-16 2026-05-16
+over 90 days old | 2024-09-17 2026-03-17
+at least 60 days old | 2024-10-16 2026-04-16
+60 days or more | 2024-10-16 2026-04-16
+90+ days old | 2024-09-17 2026-03-17
+older than 6 months | 2024-06-15 2025-12-15
+older than a year | 2023-12-15 2025-06-15
+# whenever
+ever | 1990-01-01 2026-06-15
+of all time | 1990-01-01 2026-06-15
+at any time | 1990-01-01 2026-06-15
+all time | 1990-01-01 2026-06-15
+# cannot be read
+in early June | F
+early in June | F
+in mid-June | F
+in late May | F
+in the first week of June | F
+in the last week of May | F
+in the first half of June | F
+in the first part of May | F
+at the end of May | F
+at the end of last year | F
+at the start of May | F
+in the middle of May | F
+towards the end of May | F
+around June 5 | F
+about June 5 | F
+approx. June 5 | F
+circa June 5 | F
+around the 5th | F
+shortly after June 5 | F
+a week after June 5 | F
+two weeks before June 5 | F
+the week after June 5 | F
+the week before last | F
+the month before last | F
+the Friday before last | F
+two weeks ago | F
+a month ago | F
+last spring | F
+spring 2026 | F
+in the summer | F
+last summer | F
+over the winter | F
+in the fall of 2025 | F
+over the holidays | F
+since Christmas | F
+after Thanksgiving | F
+since Easter | F
+before New Year's | F
+since Labor Day | F
+since the holidays | F
+last weekend | F
+over the weekend | F
+on weekends | F
+on weekdays | F
+on Mondays | F
+on Mondays in May | F
+this time last year | F
+at the same time last year | F
+except June | F
+excluding June | F
+not counting June | F
+without June | F
+other than in June | F
+everything but June | F
+in 2025 except December | F
+not in June | F
+in May but not invoiced in June | F
+lately | F
+recently | F
+in recent months | F
+in the last few weeks | F
+in the last couple of months | F
+in the last several months | F
+in the last two or three weeks | F
+in the last 2-3 months | F
+in the last three full months | F
+in fiscal 2025 | F
+in the fiscal year | F
+in FY2025 | F
+this fiscal year | F
+since 13/45 | F
+on June 31 | F
+on February 30 | F
+since 2026-13-01 | F
+since June 45 | F
+on June 5 and June 12 | F
+on June 5 or June 12 | F
+on the 5th and 12th of June | F
+on June 5 and 12 | F
+in jume | F
+since apirl | F
+in julyy | F
+in june/25 | F
+since June or so | F
+sometime in June | 2026-06-01 2026-06-15
+half of May | F
+most of May | F
+part of June | F
+June 5ish | F
+next month | F
+next week | F
+tomorrow | F
+since tomorrow | F
+since July 2026 | F
+in 2027 | F
+since we met in May | F
+after the meeting on June 5 | F
+by Friday | F
+in the last 24 hours | F
+this morning | -
+in the last days of May | F
+in the first ten days of June | F
+in the first 10 days of June | F
+in the second week of May | F
+in week 23 | F
+on 6.5 | F
+more than 30 but less than 60 days old | F
+two Fridays ago | F
+a few weeks ago | F
+some time ago | F
+half a year ago | F
+since the middle of May | F
+since early May | F
+since late May | F
+since about June 5 | F
+from about May 1 | F
+desde junio | F
+en junio | F
+este mes | F
+el mes pasado | F

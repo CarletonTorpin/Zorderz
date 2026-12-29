@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Checklist - what still holds an agreement back from "ready to sign", item by item. [CORE]
+ * ZAGR_Checklist - what still holds an agreement back from "ready to sign", item by item.
  *
  * Each legal pack lists what its law needs before a customer signs (checklist.json). An item is one of:
  *

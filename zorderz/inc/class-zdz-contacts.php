@@ -637,7 +637,7 @@ class ZDZ_Contacts {
 				'tier'        => 'viewer',
 				'callback'    => array( __CLASS__, 'verb_log' ),
 				'side_effect' => true,   // and outside: it posts a CRM note. Confirmed in chat.
-				'summary'     => 'Log a call, voicemail, e-mail, text or meeting with a customer, and whether it reached them.',
+				'summary'     => 'Log a call, voicemail, email, text or meeting with a customer, and whether it reached them.',
 			);
 		}
 		if ( ! isset( $caps['contact.counts'] ) ) {
@@ -741,7 +741,7 @@ class ZDZ_Contacts {
 			case 'voicemail':
 				return 'Called, left a voicemail';
 			case 'email':
-				return $reached ? 'E-mailed, they replied' : 'E-mailed';
+				return $reached ? 'Emailed, they replied' : 'Emailed';
 			case 'text':
 				return $reached ? 'Texted, they replied' : 'Texted';
 			default:

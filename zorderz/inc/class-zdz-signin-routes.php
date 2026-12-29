@@ -202,7 +202,7 @@ class ZDZ_Signin_Routes {
 		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::lock_name( $uid ), 1 ) );
 		if ( '1' === (string) $got ) {
 			self::$held[ $uid ] = 'mysql';
-		} elseif ( null === $got && self::row_lock( $uid ) ) {
+		} elseif ( '0' !== (string) $got && self::row_lock( $uid ) ) {   // '0': another request holds it
 			self::$held[ $uid ] = 'row';
 		} else {
 			return false;
@@ -1440,7 +1440,7 @@ class ZDZ_Signin_Routes {
 			echo wp_kses( sprintf( __( 'Sign-in code for %s:', 'zorderz' ), '<strong>' . esc_html( self::name_of( (int) $msg[3] ) ) . '</strong>' ), array( 'strong' => array() ) );
 			echo '</p><p class="zdz-sr-code" id="zdz-sr-code">' . esc_html( substr( $code, 0, 4 ) . ' ' . substr( $code, 4 ) ) . '</p><p>';
 			/* translators: %d: minutes */
-			echo esc_html( sprintf( __( 'Eight digits. Good for %d minutes, once, for that account only. It is shown here this one time. Give it by voice to someone you recognise, or call them back on a number you know. They open the sign-in screen, press "Email not arriving?", and type their email and this code.', 'zorderz' ), (int) ceil( self::issued_ttl() / 60 ) ) );
+			echo esc_html( sprintf( __( 'Eight digits. Good for %d minutes, once, for that account only. It is shown here this one time. Give it by voice to someone you recognize, or call them back on a number you know. They open the sign-in screen, press "Email not arriving?", and type their email and this code.', 'zorderz' ), (int) ceil( self::issued_ttl() / 60 ) ) );
 			echo '</p></div>';
 		} elseif ( $msg ) {
 			$cls = 'ok' === $msg[0] ? 'notice-success' : ( 'warn' === $msg[0] ? 'notice-warning' : 'notice-error' );

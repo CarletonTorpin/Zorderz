@@ -13,8 +13,7 @@
  *   - Not drawn for the shared device or while Demo Mode runs (zdzData.bellOn false; the server refuses them anyway).
  *   - No confirm(), prompt() or alert(). Four modes through tokens (bell.css).
  *
- * Standalone on purpose: it adds itself to the home screen and the bottom navigation rather than editing app.js, so
- * the shell's own code stays untouched.
+ * It adds itself to the home screen and the bottom navigation; app.js knows nothing of it.
  */
 (function () {
   'use strict';
@@ -53,8 +52,8 @@
     return n > 0 ? (TEXT.unread ? String(TEXT.unread).replace('%d', n) : one + ', ' + n + ' unread') : one;
   }
 
-  // Writes only what changed. Every write is a DOM mutation, and the observer in start() watches the page: writing the
-  // same text again re-fired it forever and froze the tab when a bell's container was missing.
+  // Writes only what changed: every write is a DOM mutation, and the observer in start() watches the page, so writing the
+  // same text again would call it for ever.
   function paint() {
     var n = state.count, lab = label(n), txt = n > 99 ? '99+' : String(n);
     Array.prototype.forEach.call(d.querySelectorAll('.zdz-bell'), function (b) {

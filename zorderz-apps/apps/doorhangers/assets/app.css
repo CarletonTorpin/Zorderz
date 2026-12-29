@@ -32,11 +32,6 @@
 
 
 /* Header + tabs */
-.zdh-header { background: var(--zdh-surface); padding: 1rem 1.25rem .9rem; display: flex; align-items: center; gap: 1rem; border-bottom: 1px solid var(--zdh-line); }
-.zdh-logo { width: 132px; max-width: 34vw; height: auto; flex: 0 0 auto; }
-.zdh-header-text { flex: 1; min-width: 0; }
-.zdh-app h1.zdh-title { font-size: clamp(1.25rem, 3.4vw, 1.7rem) !important; line-height: 1.15 !important; margin: 0 !important; }
-.zdh-app p.zdh-subtitle { font-size: .85rem !important; color: var(--zdh-muted) !important; margin: .2rem 0 0 !important; }
 
 .zdh-tabs { display: flex; background: var(--zdh-surface); border-bottom: 2px solid var(--zdh-field); position: sticky; top: 0; z-index: 20; }
 .zdh-app .zdh-tab { flex: 1; background: transparent !important; color: var(--zdh-muted) !important; border: 0 !important; border-bottom: 4px solid transparent !important; padding: .85rem .25rem !important; margin: 0 !important; font-family: inherit; font-size: .92rem !important; font-weight: 700 !important; cursor: pointer; border-radius: 0 !important; box-shadow: none !important; line-height: 1.2 !important; }
@@ -132,7 +127,6 @@
 .zdh-drop-title { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .55rem; }
 .zdh-badge { display: inline-block; font-family: inherit; background: var(--zdh-red); color: #fff; font-weight: 700; font-size: .78rem; padding: .25em .65em; border-radius: 6px; }
 .zdh-badge-type { background: var(--zdh-teal); }
-.zdh-badge-service { background: var(--sys-tint-neutral-fg, #5B6770); color: var(--sys-tint-neutral-bg, #fff); }
 .zdh-drop-detail { font-size: .9rem; color: var(--zdh-text); line-height: 1.6; }
 .zdh-drop-detail strong { color: var(--zdh-teal); }
 .zdh-uptake { display: flex; gap: .5rem; margin-top: .5rem; }
@@ -163,7 +157,8 @@
 
 /* Leaflet inside a themed page */
 .zdh-app .leaflet-container { font-family: inherit; font-size: 12px; }
-.zdh-app .leaflet-container a { color: var(--sys-text-brand, #0078A8); }
+.zdh-app .leaflet-container a { color: var(--zdh-red); }
+.zdh-app .leaflet-control-attribution a { color: #0078A8; } /* the map's own strip stays light in every mode */
 .zdh-app .leaflet-bar a { color: #333 !important; font-family: sans-serif; }
 .zdh-app .leaflet-popup-content { font-size: .85rem; line-height: 1.5; margin: 12px 14px; }
 .zdh-pop-title { font-family: inherit; font-weight: 700; color: var(--zdh-teal); margin-bottom: .2rem; }
@@ -171,8 +166,6 @@
 @media (max-width: 520px) {
 	.zdh-app { border-radius: 0; }
 	.zdh-main { padding: .75rem .6rem 1.2rem; }
-	.zdh-header { padding: .8rem .9rem; gap: .7rem; }
-	.zdh-logo { width: 96px; }
 	.zdh-app .zdh-tab { font-size: .8rem !important; padding: .75rem .1rem !important; }
 	.zdh-map { height: 48vh; }
 	.zdh-grid { gap: .5rem; }
@@ -186,7 +179,6 @@
 .zdh-seg { display: flex; gap: .4rem; }
 .zdh-app .zdh-segbtn { flex: 1; font-family: inherit; font-weight: 700 !important; font-size: .85rem !important; padding: .6rem .5rem !important; border: 2px solid var(--zdh-line) !important; border-radius: 8px !important; background: var(--zdh-surface) !important; color: var(--zdh-muted) !important; cursor: pointer; box-shadow: none !important; }
 .zdh-app .zdh-segbtn.on { border-color: var(--zdh-teal) !important; background: var(--zdh-teal) !important; color: var(--sys-text-inv, #fff) !important; }
-.zdh-app .zdh-tool-light { background: var(--zdh-band) !important; color: var(--zdh-teal) !important; }
 .zdh-map.zdh-drawing { cursor: crosshair; outline: 3px solid var(--zdh-red-bright); }
 .zdh-legend { display: flex; gap: 1rem; justify-content: center; font-size: .8rem; color: var(--zdh-muted); margin: -.4rem 0 .8rem; }
 .zdh-legend i { display: inline-block; width: 22px; height: 5px; border-radius: 3px; vertical-align: middle; margin-right: .3rem; }
@@ -243,12 +235,10 @@
 .zdh-inst-ic svg circle { fill: currentColor; }
 .zdh-inst-t { flex: 1 1 auto; font-size: 1.02rem; line-height: 1.35; color: var(--zdh-text); }
 .zdh-inst-t b { color: var(--zdh-red); font-weight: 700; }
-.zdh-inst-se { display: inline-block; color: var(--zdh-red); font-weight: 700; margin-left: .15rem; }
 .zdh-app p.zdh-install-foot { font-size: .84rem !important; color: var(--zdh-muted) !important; margin: .9rem 0 0 !important; }
 .zdh-install-foot b { color: var(--zdh-teal); }
 .zdh-install-arrow { position: absolute; right: 1.4rem; bottom: 2.1rem; font-size: 2.2rem; color: var(--zdh-red-bright); font-weight: 700; line-height: 1; animation: zdh-bounce 1.1s ease-in-out infinite; }
 @keyframes zdh-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(9px); } }
-.zdh-app p.zdh-install-brand { font-size: .78rem !important; color: var(--zdh-muted) !important; margin: 1.1rem 0 0 !important; padding-right: 3rem; }
 
 /* session banner buttons, toast */
 .zdh-banner-btns { display: flex; gap: .3rem; flex: 0 0 auto; }
@@ -259,7 +249,7 @@
 /* on iPhone Safari the share sheet covers the bottom half — pin the steps to the top, compact, and keep them readable */
 .zdh-install-wrap.zdh-sheet-top { align-items: flex-start; padding: 0; }
 .zdh-install-sheet.zdh-compact { border-radius: 0 0 22px 22px; padding: calc(.7rem + env(safe-area-inset-top, 0px)) 1rem .85rem; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
-.zdh-app h2.zdh-compact-title, .zdh-install-sheet.zdh-compact h2.zdh-install-title { font-size: 1.1rem !important; margin: 0 2.4rem .15rem 0 !important; line-height: 1.2 !important; }
+.zdh-install-sheet.zdh-compact h2.zdh-install-title { font-size: 1.1rem !important; margin: 0 2.4rem .15rem 0 !important; line-height: 1.2 !important; }
 .zdh-install-sheet.zdh-compact p.zdh-install-sub { font-size: .82rem !important; margin: 0 0 .5rem !important; }
 .zdh-install-sheet.zdh-compact .zdh-install-close { top: calc(.5rem + env(safe-area-inset-top, 0px)); right: .7rem; width: 32px; height: 32px; font-size: 1.3rem; }
 .zdh-install-sheet.zdh-compact .zdh-install-steps { gap: .45rem; }
@@ -268,7 +258,6 @@
 .zdh-install-sheet.zdh-compact .zdh-inst-ic { flex-basis: 30px; width: 30px; height: 30px; border-radius: 8px; }
 .zdh-install-sheet.zdh-compact .zdh-inst-ic svg { width: 18px; height: 18px; }
 .zdh-install-sheet.zdh-compact .zdh-inst-t { font-size: .93rem; line-height: 1.28; }
-.zdh-inst-small { display: block; font-size: .76rem; color: var(--zdh-muted); }
 .zdh-install-sheet.zdh-compact p.zdh-install-foot { font-size: .74rem !important; margin: .5rem 0 0 !important; line-height: 1.3 !important; }
 .zdh-install-sheet.zdh-compact .zdh-actions { margin-top: .6rem; }
 .zdh-install-sheet.zdh-compact .zdh-actions .zdh-primary { padding: .6rem 1rem !important; font-size: .95rem !important; }
@@ -332,8 +321,6 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 	.zdh-mob { display: inline; }
 	.zdh-desk { display: none !important; }
 	.zdh-app { font-size: 17px; border-radius: 0; }
-	.zdh-header { padding: .75rem 1rem .65rem; }
-	.zdh-app p.zdh-subtitle { display: none !important; }
 	.zdh-main { padding: .8rem .7rem 1.2rem; }
 	.zdh-card { padding: 1rem .9rem; border-radius: 14px; }
 	.zdh-app h2 { font-size: 1.35rem !important; }
@@ -362,7 +349,7 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 .zdh-app .zdh-refresh { flex: 0 0 auto; margin-left: auto; font-family: inherit; font-weight: 700 !important; font-size: .95rem !important; background: var(--zdh-surface) !important; color: var(--zdh-teal) !important; border: 2px solid var(--zdh-teal) !important; border-radius: 10px !important; padding: .55rem .85rem !important; cursor: pointer; box-shadow: none !important; line-height: 1.2 !important; white-space: nowrap; min-height: 42px; }
 .zdh-app .zdh-refresh:hover { background: var(--zdh-band) !important; }
 .zdh-app .zdh-refresh[disabled] { opacity: .6; cursor: wait; }
-@media (max-width: 640px) { .zdh-app .zdh-refresh { font-size: .9rem !important; padding: .5rem .7rem !important; } .zdh-header { gap: .6rem; } }
+@media (max-width: 640px) { .zdh-app .zdh-refresh { font-size: .9rem !important; padding: .5rem .7rem !important; } }
 
 .zdh-app [hidden] { display: none !important; }
 /* the toast lives on <body>, outside .zdh-app, so it needs the colours spelled out */
@@ -382,8 +369,6 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 .zdh-card { border: 1px solid var(--sys-border, #D7DCE5); box-shadow: 0 1px 3px rgba(32,65,71,.06); padding: .9rem .9rem; margin-bottom: .65rem; border-radius: 14px; }
 .zdh-card-tight { padding: .8rem .75rem .85rem; }
 .zdh-main { padding: .65rem .65rem 1.1rem; }
-.zdh-header { padding: .65rem 1rem .55rem; gap: .8rem; }
-.zdh-app h1.zdh-title { font-size: clamp(1.3rem, 3.4vw, 1.6rem) !important; }
 .zdh-footer { padding: .6rem 1rem .9rem; font-size: .92rem; color: var(--zdh-muted); }
 .zdh-error { font-size: 1rem; border-left-width: 5px; }
 .zdh-note { font-size: .98rem; border-left-color: var(--sys-warning, #D9A400); }
@@ -405,7 +390,7 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 /* buttons */
 .zdh-app .zdh-primary { font-size: 1.2rem !important; padding: .9rem 1.1rem !important; min-height: 54px; }
 .zdh-app .zdh-secondary { font-size: 1.08rem !important; padding: .75rem 1rem !important; min-height: 52px; border-width: 2px !important; }
-.zdh-app .zdh-tool, .zdh-app .zdh-tool-light { font-size: 1.05rem !important; padding: .55rem .9rem !important; min-height: 46px; background: var(--zdh-surface) !important; color: var(--zdh-teal) !important; border: 2px solid var(--zdh-border) !important; border-radius: 10px !important; display: inline-flex; align-items: center; justify-content: center; gap: .45em; }
+.zdh-app .zdh-tool { font-size: 1.05rem !important; padding: .55rem .9rem !important; min-height: 46px; background: var(--zdh-surface) !important; color: var(--zdh-teal) !important; border: 2px solid var(--zdh-border) !important; border-radius: 10px !important; display: inline-flex; align-items: center; justify-content: center; gap: .45em; }
 .zdh-app .zdh-tool:hover { background: var(--sys-surface-raised, #F3F5F8) !important; border-color: var(--zdh-teal) !important; }
 .zdh-app .zdh-tool svg { width: 20px; height: 20px; flex: 0 0 20px; }
 .zdh-app .zdh-tool-on, .zdh-app .zdh-tool[aria-pressed="true"] { background: var(--zdh-teal) !important; color: var(--sys-text-inv, #fff) !important; border-color: var(--zdh-teal) !important; }
@@ -414,12 +399,11 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 .zdh-app .zdh-tool[aria-pressed]::before { content: ""; display: inline-block; width: 20px; height: 20px; border: 2px solid currentColor; border-radius: 5px; box-sizing: border-box; flex: 0 0 20px; opacity: .8; }
 .zdh-app .zdh-tool[aria-pressed="true"]::before { content: "\2713"; background: var(--zdh-surface); color: var(--zdh-teal); border-color: var(--sys-text-inv, #fff); font-size: 15px; line-height: 16px; font-weight: 800; text-align: center; opacity: 1; }
 .zdh-app .zdh-tool-warn[aria-pressed="false"] { color: var(--sys-tint-warning-fg, #8A4B00) !important; border-color: var(--sys-warning, #E2B93B) !important; background: var(--sys-tint-warning-bg, #FFF6DA) !important; }
-.zdh-app .zdh-tool-danger { color: var(--sys-error, #7A1220) !important; border-color: var(--sys-tint-error-fg, #E4B6BC) !important; }
 .zdh-app .zdh-mini { font-size: 1rem !important; padding: .5rem .8rem !important; min-height: 44px; background: var(--zdh-surface) !important; border: 2px solid var(--zdh-border) !important; color: var(--zdh-teal) !important; border-radius: 8px !important; }
 .zdh-app .zdh-mini:hover { background: var(--sys-surface-raised, #F3F5F8) !important; border-color: var(--zdh-teal) !important; }
 .zdh-app .zdh-mini-primary { background: var(--zdh-red) !important; border-color: var(--zdh-red) !important; color: #fff !important; }
 .zdh-app .zdh-mini-primary:hover { background: var(--zdh-red-bright) !important; border-color: var(--zdh-red-bright) !important; }
-.zdh-app .zdh-mini.zdh-danger { color: var(--sys-error, #7A1220) !important; border-color: var(--sys-tint-error-fg, #E4B6BC) !important; }
+.zdh-app .zdh-mini.zdh-danger { color: var(--sys-tint-error-fg, #7A1220) !important; border-color: var(--sys-tint-error-fg, #E4B6BC) !important; }
 .zdh-app .zdh-secondary-solid { background: var(--zdh-teal) !important; color: var(--sys-text-inv, #fff) !important; }
 .zdh-app button:active:not([disabled]) { transform: translateY(1px); filter: brightness(.93); }
 .zdh-app button[disabled] { opacity: .45 !important; cursor: not-allowed !important; }
@@ -474,8 +458,6 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 .zdh-app .leaflet-container { font-size: 13px; }
 @media (max-width: 640px) {
 	.zdh-app { font-size: 18px; }
-	.zdh-header { padding: .55rem .8rem .5rem; }
-	.zdh-app h1.zdh-title { font-size: 1.3rem !important; }
 	.zdh-app .zdh-refresh { font-size: .95rem !important; padding: .45rem .6rem !important; }
 	.zdh-main { padding: .55rem .5rem 1rem; }
 	.zdh-card { padding: .8rem .7rem; border-radius: 12px; margin-bottom: .55rem; }
@@ -516,12 +498,8 @@ body.admin-bar .zdh-install-sheet.zdh-compact p.zdh-install-foot { display: none
 .zdh-app > .zdh-top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30; background: var(--zdh-surface); box-shadow: 0 2px 8px rgba(32,65,71,.14); }
 
 .zdh-tabs { position: static; }
-.zdh-header { padding: .5rem .9rem .45rem; border-bottom: 0; gap: .6rem; }
-.zdh-app h1.zdh-title { font-size: 1.3rem !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .zdh-app .zdh-refresh { min-height: 40px; padding: .4rem .7rem !important; font-size: .95rem !important; }
 @media (max-width: 640px) {
-	.zdh-header { padding: .4rem .7rem .35rem; }
-	.zdh-app h1.zdh-title { font-size: 1.2rem !important; }
 	.zdh-app .zdh-tab { padding: .7rem .1rem !important; border-bottom-width: 4px !important; }
 	.zdh-app .zdh-refresh { min-height: 38px; padding: .35rem .6rem !important; font-size: .9rem !important; }
 }
@@ -798,10 +776,29 @@ body.zdh-pocket-on { overflow: hidden; }
 	.zdh-grid label { font-size: .95rem !important; }
 	.zdh-app input[type=text], .zdh-app input[type=number], .zdh-app input[type=date], .zdh-app input[type=time], .zdh-app select { min-height: 52px; font-size: 18px !important; }
 	.zdh-app .zdh-primary { min-height: 56px; font-size: 1.1rem !important; }
-	.zdh-app .zdh-secondary, .zdh-app .zdh-tool, .zdh-app .zdh-tool-light, .zdh-app .zdh-mini, .zdh-app .zdh-filebtn, .zdh-app .zdh-choice { min-height: 48px; }
+	.zdh-app .zdh-secondary, .zdh-app .zdh-tool, .zdh-app .zdh-mini, .zdh-app .zdh-filebtn, .zdh-app .zdh-choice { min-height: 48px; }
 	.zdh-app .zdh-linkbtn { font-size: 1rem !important; padding: .35rem 0 !important; }
 	.zdh-app .leaflet-control-zoom a { width: 44px !important; height: 44px !important; line-height: 44px !important; }
 	.zdh-nav-detail, .zdh-nav-then, .zdh-nav-then-d { opacity: 1; font-size: 1rem; }
 	.zdh-note { font-size: .95rem; }
 	.zdh-bs-pics { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
+
+/* The bar that offers the route waiting for you: pinned to the bottom of a phone like the walk's Done bar, the route's name
+   on a second line. */
+.zdh-app .zdh-yours > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem; min-height: 64px; font-size: 1.2rem !important; }
+.zdh-app .zdh-yours-sub { display: block; max-width: 100%; font-size: 1rem; font-weight: 600; opacity: .92; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Plan's and Review's buttons in the bottom bar: Back stays narrow, the main button takes the rest. */
+.zdh-app .zdh-planbar > .zdh-secondary:not(.zdh-secondary-solid) { flex: 0 0 auto; }
+.zdh-app .zdh-planbar > .zdh-primary, .zdh-app .zdh-planbar > .zdh-secondary-solid { flex: 1 1 auto; }
+
+/* Where to leave the car, a walk through a private street, and what is known about its gate. */
+.zdh-park { width: 24px; height: 24px; border-radius: 5px; background: var(--zdh-text); color: var(--zdh-surface); font: 700 14px/24px system-ui, sans-serif; text-align: center; border: 2px solid var(--zdh-surface); box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.zdh-app .zdh-flag-private { display: inline-block; margin-top: .2rem; padding: .05rem .4rem; border-radius: 6px; font-size: .9rem; font-weight: 600; color: var(--zdh-amber); background: var(--zdh-amber-soft); border: 1px solid currentColor; }
+.zdh-app .zdh-gatebar { margin: .4rem 0; padding: .45rem .6rem; border-radius: 10px; background: var(--zdh-amber-soft); border: 1px solid var(--zdh-amber); color: var(--zdh-amber); font-size: .95rem; display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; }
+.zdh-app .zdh-gatebar[hidden] { display: none; }
+.zdh-app .zdh-gate-look { color: inherit; text-decoration: underline; font-weight: 600; }
+.zdh-gate-kinds { flex-wrap: wrap; }
+.zdh-gate-kinds > button { flex: 1 1 45%; }
+/* The two ways into the Route Planner: the button on a line of its own, what it does under it. */
+.zdh-app .zdh-rp-link { display: block; margin: 0 0 .35rem; }

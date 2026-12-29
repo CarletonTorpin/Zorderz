@@ -17,9 +17,10 @@
  * WHAT A LINE IS. Its kind is the catalog item it names (ZDZ_Item_Engine::classify(); a line naming no catalog item is
  * not counted, so on an empty catalog nothing is). Labour, fees, taxes, discounts, links and address lines are skipped,
  * plus the business's own words (`zana_measure_skip_words`, e.g. a product line sold ready-made). A size is "A x B"
- * ("14 x 24", "14\" x 24\"", "2' x 3'", "14 1/2 x 24") or a diameter ("8\" dia", "Ø 18"); three numbers in a row are
- * counted as not readable unless the spacing says which is the count. Sizes are read as written; inch and foot marks are
- * turned into one unit (inches), and a size outside `zana_measure_bounds` (Core 0.5 to 1000) is not a size.
+ * ("10 x 20", "10\" x 20\"", "1' x 2'", "10 1/2 x 20") or a diameter ("10\" dia", "Ø 20"); three numbers in a row are
+ * counted as not readable unless the spacing says which is the count. Sizes are read as written; a unit written beside
+ * one (", in, ', ft, mm, cm, m) is turned into the business's own unit (Business Profile: inches, or centimetres), and a
+ * size outside `zana_measure_bounds` (Core 0.5 to 1000; 10,000 where the business measures in metric) is not a size.
  *
  * WHO. Staff and the admin tier (ZANA_Ledger_Access, 'leads'); never the shared device or the demo. The answer names
  * no customer, street or person: sizes and counts only.
@@ -49,18 +50,30 @@ class ZANA_Measurements {
 
 	/* ═══════════════════════════ parsing (pure) ═══════════════════════════ */
 
-	/** The bounds a side must fall in (Core 0.5 to 1000; a business narrows them for its trade). */
-	public static function bounds(): array {
-		$b = function_exists( 'apply_filters' ) ? apply_filters( 'zana_measure_bounds', array( 0.5, 1000.0 ) ) : array( 0.5, 1000.0 );
-		$lo = is_array( $b ) && isset( $b[0] ) && is_numeric( $b[0] ) ? max( 0.01, (float) $b[0] ) : 0.5;
-		$hi = is_array( $b ) && isset( $b[1] ) && is_numeric( $b[1] ) ? (float) $b[1] : 1000.0;
-		return $hi > $lo ? array( $lo, $hi ) : array( 0.5, 1000.0 );
+	/** Does the business measure in metric (Business Profile, Locale)? Its sizes are then centimetres, else inches. */
+	private static function metric(): bool {
+		return class_exists( 'ZDZ_Business_Profile' ) && ZDZ_Business_Profile::metric();
 	}
 
-	/** One number as written ("14", "14.5", "14 1/2", "14-1/2", "14½", "1/2"); a foot mark multiplies by 12. Null: no number. */
+	/** The bounds a side must fall in; a business narrows them for its trade. In metric a bare number may be millimetres. */
+	public static function bounds(): array {
+		$core = array( 0.5, self::metric() ? 10000.0 : 1000.0 );
+		$b    = function_exists( 'apply_filters' ) ? apply_filters( 'zana_measure_bounds', $core ) : $core;
+		$lo   = is_array( $b ) && isset( $b[0] ) && is_numeric( $b[0] ) ? max( 0.01, (float) $b[0] ) : $core[0];
+		$hi   = is_array( $b ) && isset( $b[1] ) && is_numeric( $b[1] ) ? (float) $b[1] : $core[1];
+		return $hi > $lo ? array( $lo, $hi ) : $core;
+	}
+
+	/** Centimetres in one of each unit a size may be written in. */
+	const CM = array( "'" => 30.48, '’' => 30.48, 'ft' => 30.48, 'ft.' => 30.48, 'feet' => 30.48, 'foot' => 30.48, 'mm' => 0.1, 'cm' => 1.0, 'm' => 100.0 );
+
+	/**
+	 * One number as written ("10", "10.5", "10 1/2", "10-1/2", "10½", "1/2"; "10,5" in metric), in the business's own
+	 * unit when another is written beside it. Null: no number.
+	 */
 	public static function to_units( $num, $unit = '' ) {
 		$s = trim( str_replace( array( '½', '¼', '¾', '⅛', '⅜', '⅝', '⅞' ), array( ' 1/2', ' 1/4', ' 3/4', ' 1/8', ' 3/8', ' 5/8', ' 7/8' ), (string) $num ) );
-		$s = trim( (string) preg_replace( '/\s*-\s*(?=\d+\/\d)/', ' ', $s ) );
+		$s = trim( (string) preg_replace( '/\s*-\s*(?=\d+\/\d)/', ' ', str_replace( ',', '.', $s ) ) );
 		if ( preg_match( '/^(\d+(?:\.\d+)?)(?:\s+(\d+)\/(\d+))?$/', $s, $m ) ) {
 			$v = (float) $m[1];
 			if ( isset( $m[2] ) && '' !== $m[2] && (int) $m[3] > 0 ) {
@@ -72,23 +85,23 @@ class ZANA_Measurements {
 			return null;
 		}
 		$u = strtolower( trim( (string) preg_replace( '/\s*(?:w|h|wide|high|tall)$/i', '', trim( (string) $unit ) ) ) );
-		if ( in_array( $u, array( "'", '’', 'ft', 'ft.', 'feet', 'foot' ), true ) ) {
-			$v *= 12;
+		if ( '' !== $u ) {
+			$v *= ( self::CM[ $u ] ?? 2.54 ) / ( self::metric() ? 1.0 : 2.54 );   // any other mark is an inch's
 		}
 		return round( $v, 3 );
 	}
 
 	private static function num_re(): string {
-		return '(?:\d+(?:\.\d+)?(?:\s*-\s*\d+\/\d{1,2}|\s+\d+\/\d{1,2})?|\d+\/\d{1,2})(?:\s*[½¼¾⅛⅜⅝⅞])?';
+		return '(?:\d+(?:\.\d+' . ( self::metric() ? '|,\d{1,2}(?!\d)' : '' ) . ')?(?:\s*-\s*\d+\/\d{1,2}|\s+\d+\/\d{1,2})?|\d+\/\d{1,2})(?:\s*[½¼¾⅛⅜⅝⅞])?';
 	}
 
 	private static function unit_re(): string {
-		return '(?:"|”|“|\'\'|in\b\.?|inch(?:es)?\b|\'|’|ft\b\.?|feet\b)?(?:\s*(?i:w|h|wide|high|tall)\b)?';
+		return '(?:"|”|“|\'\'|in\b\.?|inch(?:es)?\b|\'|’|ft\b\.?|feet\b|mm\b|cm\b|m\b)?(?:\s*(?i:w|h|wide|high|tall)\b)?';
 	}
 
 	/**
 	 * The size written on one line: { kind: 'rect', a, b } (a <= b) | { kind: 'round', d } | { kind: 'ambiguous' } |
-	 * null. A count written beside the size ("14x24 x2", "2 x 14x24") comes back as qty.
+	 * null. A count written beside the size ("10x20 x2", "2 x 10x20") comes back as qty.
 	 */
 	public static function size_in( $line ) {
 		list( $lo, $hi ) = self::bounds();
@@ -104,11 +117,11 @@ class ZANA_Measurements {
 			$u2  = (string) $m[7];
 			$qty = null;
 			if ( isset( $m[9] ) && '' !== trim( (string) $m[9] ) ) {
-				// Three numbers: the spacing says which is the count ("14x24 x2", "2 x 14x24"); "14 x 24 x 2" cannot be told.
+				// Three numbers: the spacing says which is the count ("10x20 x2", "2 x 10x20"); "10 x 20 x 2" cannot be told.
 				$s1 = (bool) preg_match( '/\s/', $m[2] . $m[3] . $m[4] );
 				$s2 = (bool) preg_match( '/\s/', $m[6] . $m[7] . $m[8] );
 				$n3 = trim( (string) $m[9] );
-				// "14 x 24 × 2": a size written with "x" and its count with "×" (how a measurement list writes it).
+				// "10 x 20 × 2": a size written with "x" and its count with "×" (how a measurement list writes it).
 				$count_mark = false !== strpos( (string) $m[8], '×' ) && false === strpos( (string) $m[4], '×' );
 				if ( $count_mark && preg_match( '/^\d{1,3}$/', $n3 ) && (int) $n3 >= 1 && (int) $n3 <= 200 ) {
 					$qty = (int) $n3;
@@ -125,7 +138,7 @@ class ZANA_Measurements {
 				}
 			}
 			if ( '' === trim( $u1 ) ) {
-				$u1 = $u2;   // a mark on one side belongs to both ("14 x 24 in")
+				$u1 = $u2;   // a mark on one side belongs to both ("10 x 20 in")
 			}
 			if ( '' === trim( $u2 ) ) {
 				$u2 = $u1;
@@ -504,7 +517,7 @@ class ZANA_Measurements {
 		foreach ( $agg['kinds'] as $k => $row ) {
 			$out[] = '';
 			/* translators: 1: item, 2: units, 3: jobs */
-			$out[] = '**' . sprintf( __( '%1$s: %2$d with a size, on %3$d job(s)', 'zorderz' ), self::label_of( (string) $k ), (int) $row['units'], (int) $row['jobs'] ) . '**';
+			$out[] = '**' . sprintf( __( '%1$s: %2$d with a size (jobs: %3$d)', 'zorderz' ), self::label_of( (string) $k ), (int) $row['units'], (int) $row['jobs'] ) . '**';
 			$med = self::median_sides( $row['rect'] );
 			if ( null !== $med ) {
 				/* translators: %s: the typical size */
@@ -530,7 +543,7 @@ class ZANA_Measurements {
 		if ( (int) $agg['ambiguous'] > 0 ) {
 			$out[] = '';
 			/* translators: %d: lines */
-			$out[] = sprintf( __( '%d line(s) had three numbers in a row and were not read as a size.', 'zorderz' ), (int) $agg['ambiguous'] );
+			$out[] = sprintf( __( 'Lines with three numbers in a row, not read as a size: %d.', 'zorderz' ), (int) $agg['ambiguous'] );
 		}
 		$out[] = '';
 		$out[] = __( 'Sizes are as written, short side first. On each job I read its newest measurement block; a salesperson\'s own notes only when no block on the job has a size.', 'zorderz' ) . ( '' !== $coverage ? ' ' . $coverage : '' );

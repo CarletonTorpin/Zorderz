@@ -16,7 +16,7 @@
  *     has its own share; an office behind one address still gets its codes.
  *   - An account in Privacy View is refused every sign-in route.
  *
- * Neutral data only (documentation addresses 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24).
+ * Made-up data (documentation addresses 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24).
  *
  * @package Zorderz\Tests
  */

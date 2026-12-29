@@ -1,26 +1,15 @@
 <?php
 /**
- * Zorderz Orchestrator — deterministic, Poe-free intent classifier for the dashboard
- * "ask" field.
+ * What a typed ask on the home page is: a contact, a document, a commission, a stock question, a quick answer, or
+ * something for the chat. Decided by rules, with no model asked, so it is quick and costs nothing.
  *
- * The dashboard sends a free-text query here; this classifies it and, for the
- * read verbs we can answer in place, returns structured data the dashboard
- * renders as an inline card. Everything else returns route:'chat' so the
- * dashboard hands the query to the full assistant chat (where open-ended
- * questions belong).
+ * What can be answered in place comes back as data for a card, read through the registry's verbs; each verb's own app
+ * decides who may see what. When it is not sure it says route 'chat', and the assistant takes the whole question.
  *
- * WHY THIS EXISTS: the analytics app's own planner classification is LLM-based (it costs a Poe
- * call), so routing every keystroke through it would be slow and expensive. The
- * read-verb data, however, is available Poe-free through the capability bridges
- * (ZDZ_Contact_Bridge, ZEST_ZANA_Bridge). So intent detection is done here with
- * deterministic, typo/punctuation-tolerant PHP, and the answer is assembled from
- * the bridges — no model in the loop. The bridges still enforce tier/kiosk/scope.
- *
- * Classification is intentionally CONSERVATIVE: when unsure, it returns
- * route:'chat' rather than guess — the bot handles anything we don't catch.
+ * A contact card that shows a street address also carries the house's map point, when one is known and checked
+ * (with_map_point()), so its map links land on the house wherever the device thinks it is.
  *
  * @package ZorderzTheme
- * @since   theme
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -38,7 +27,7 @@ class ZDZ_Orchestrator {
 	 *     @type string $verb    'contact' | 'lookup' | 'chat'
 	 *     @type string $route   'inline' (render a card) | 'chat' (hand off)
 	 *     @type string $render  card | list | clarify | denied | message | error (when inline)
-	 *     @type array  $result  bridge result (when inline)
+	 *     @type array  $result  the verb's answer (when inline)
 	 *     @type string $query   the extracted subject/name (when applicable)
 	 * }
 	 */
@@ -47,6 +36,12 @@ class ZDZ_Orchestrator {
 		// JavaScript's \s matches and PCRE's (without /u) does not; client and server then read the same words.
 		$raw = trim( (string) str_replace( "\xC2\xA0", ' ', $query ) );
 		$raw = trim( (string) preg_replace( '/\s+/', ' ', $raw ) );
+		// Dictation's slips put back, as the ask bar's router reads the ask, so the server and the bar classify the same
+		// words. The bar sends the person's own words; the quick answer's look-ahead (mode=answer, quick()) reads them as
+		// typed.
+		if ( class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'repair_text' ) ) {
+			$raw = trim( ZDZ_Ask_Phrases::repair_text( $raw ) );
+		}
 		$uid = $requesting_user_id > 0 ? $requesting_user_id : get_current_user_id();
 
 		$fallback = array( 'verb' => 'chat', 'route' => 'chat' );
@@ -56,12 +51,10 @@ class ZDZ_Orchestrator {
 
 		$lo = strtolower( $raw );
 
-		// ── 0. COMMISSION for a NAMED salesperson (inline card) ──
-		// Checked BEFORE the aggregate guard: "commission for Alex, May 2026" /
-		// "Alex's commission for May" should render the inline commission card,
-		// not fall through to chat. We require a PERSON name so true aggregates
-		// ("total commissions this month", "commission by rep") still go to chat.
-		// The bridge is tier-gated and HARD-FORBIDDEN on kiosk — we only call it.
+		// COMMISSION for a named salesperson.
+		// Before the check for totals: "commission for Alex, May 2026" is a card. A person's name is needed, so totals
+		// ("total commissions this month", "commission by rep") go to chat. The Commission app decides who may see it,
+		// and never shows it on the shared device.
 		$comm = self::detect_commission( $raw );
 		if ( $comm !== null ) {
 			if ( class_exists( 'ZCC_ZANA_Bridge' )
@@ -94,8 +87,8 @@ class ZDZ_Orchestrator {
 			return $fallback;
 		}
 
-		// ── 0b. STOCK for an item: "<item> available", "how much <item> do we have". Before
-		// the aggregate guard, which would send "how much ..." to chat (and chat cannot read Stock). Quantities only.
+		// STOCK for an item: "<item> available", "how much <item> do we have". Before the check for totals, which would
+		// send "how much ..." to chat (and chat cannot read Stock). Quantities only.
 		$item = ( class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'match_stock' ) ) ? ZDZ_Ask_Phrases::match_stock( $raw ) : '';
 		if ( '' !== $item && class_exists( 'ZDZ_Capabilities' ) && ZDZ_Capabilities::get( 'stock.lookup' ) ) {
 			$res = ZDZ_Capabilities::invoke( 'stock.lookup', array( 'query' => $item ) );
@@ -116,8 +109,8 @@ class ZDZ_Orchestrator {
 			// Nothing in the stock list matches: not a stock question after all; it goes on as before.
 		}
 
-		// ── 0c. A QUICK ANSWER from stored data, shown under the ask bar as soon as it is known. Before the aggregate
-		// guard, because these ARE the aggregates ("Alex's sales last 3 months", "how many leads in 2026"): the Analytics
+		// A QUICK ANSWER from stored data, shown under the ask bar as soon as it is known. Before the check for totals,
+		// because these ARE the totals ("Alex's sales last 3 months", "how many leads in 2026"): the Analytics
 		// app answers them by code from its ledger through the registry verb ask.quick. Anything it does not take goes
 		// on as before.
 		$quick = self::quick( $raw );
@@ -125,27 +118,24 @@ class ZDZ_Orchestrator {
 			return $quick;
 		}
 
-		// ── Analytics / aggregate framing ALWAYS goes to chat (never a card). ──
+		// Totals, lists, and comparisons go to chat.
 		if ( preg_match( '/\b(how many|how much|count|number of|list all|list the|total|revenue|sales|average|avg|compare|trend|ranking|conversion|pipeline|by (salesperson|rep|city|zip|source|product|type|month)|this (month|quarter|year|week)|last (month|quarter|year|week)|ytd|mtd|qtd|breakdown|top \d)\b/i', $lo ) ) {
 			return $fallback;
 		}
 
-		// ── Email COMPOSE goes to chat (checked before contact: "email <Name>
-		// about X" is compose, not a request to look up <Name>'s email). The
-		// editable house-voice draft card lives in the full chat. ──
+		// Writing an email goes to chat, where the draft card is ("email <Name> about X" asks for a letter, not for
+		// <Name>'s address).
 		if ( preg_match( '/\b(?:write|draft|compose|send|shoot|fire off)\s+(?:an?\s+)?(?:e-?mail|note|message)\b/i', $lo )
 			|| preg_match( '/\bemail\s+[A-Za-z]/i', $lo ) && preg_match( '/\b(about|regarding|re:|confirm|tell|saying|letting|that|to let)\b/i', $lo ) ) {
 			return $fallback;
 		}
 
-		// ── 1. CONTACT lookup ── (phone/email/address/"info"/"who is")
+		// CONTACT: phone, email, address, "info", "who is".
 		$contact_name = self::detect_contact( $raw );
 		if ( $contact_name !== '' ) {
 			if ( class_exists( 'ZDZ_Contact_Bridge' ) && ZDZ_Contact_Bridge::is_available() ) {
-				// FAST CACHE — contact lookups are a live FreshBooks hit (~2-3s)
-				// and employees look up the same customers repeatedly. Cache the bridge
-				// result for 10 min, keyed on the normalized name + requesting user
-				// (so per-user disclosure scope is never shared). A hit returns instantly.
+				// A lookup asks the connected services, so an answer is kept for 10 minutes, for this name and this
+				// person (what one person may see is never handed to another).
 				$c_key = 'zdz_contact_' . md5( strtolower( $contact_name ) . '|' . $uid );
 				$res   = get_transient( $c_key );
 				if ( ! is_array( $res ) || empty( $res['success'] ) ) {
@@ -157,6 +147,8 @@ class ZDZ_Orchestrator {
 						set_transient( $c_key, $res, 10 * MINUTE_IN_SECONDS );
 					}
 				}
+				// The house's map point goes with a street address the person is shown. Added after the cache, never kept in it.
+				$res = self::with_map_point( is_array( $res ) ? $res : array(), $uid );
 				return array(
 					'verb'      => 'contact',
 					'args'      => array( 'query' => $contact_name ),
@@ -168,11 +160,11 @@ class ZDZ_Orchestrator {
 					'secondary' => self::detect_secondary( $raw, 'contact' ),
 				);
 			}
-			// Bridge unavailable → let the bot handle it.
+			// Nothing to look it up in: the chat takes it.
 			return $fallback;
 		}
 
-		// ── 2. DOCUMENT lookup ── (estimate/invoice/quote for a named customer)
+		// DOCUMENT: an estimate or invoice for a named customer.
 		$doc_name = self::detect_doc_lookup( $raw );
 		if ( $doc_name !== '' ) {
 			if ( class_exists( 'ZEST_ZANA_Bridge' ) && method_exists( 'ZEST_ZANA_Bridge', 'lookup_for_chat' ) ) {
@@ -193,9 +185,7 @@ class ZDZ_Orchestrator {
 						}
 					}
 				}
-				// honour an explicit doc-type in the query. If the user asked
-				// for "estimate(s)" or "invoice(s)" (but not both), filter the returned
-				// documents to that doc_type so "estimate for X" doesn't dump every doc.
+				// Asked for one kind only: that kind only.
 				$want_est = (bool) preg_match( '/\b(estimate|estimates|quote|quotes|bid|bids|proposal)\b/i', $raw );
 				$want_inv = (bool) preg_match( '/\b(invoice|invoices|bill|bills)\b/i', $raw );
 				if ( $want_est xor $want_inv ) {
@@ -204,9 +194,7 @@ class ZDZ_Orchestrator {
 						$filtered = array_values( array_filter( $res['documents'], function ( $d ) use ( $want_type ) {
 							return isset( $d['doc_type'] ) && strtolower( (string) $d['doc_type'] ) === $want_type;
 						} ) );
-						// Only apply the filter if it leaves something; otherwise keep all
-						// (the customer may only have the other type — better to show those
-						// than an empty card).
+						// The customer may only have the other kind: then all of it, not an empty card.
 						if ( count( $filtered ) > 0 ) {
 							$res['documents']    = $filtered;
 							$res['filtered_type'] = $want_type;
@@ -226,7 +214,7 @@ class ZDZ_Orchestrator {
 			return $fallback;
 		}
 
-		// ── Everything else → the bot. ──
+		// Everything else: the chat.
 		return $fallback;
 	}
 
@@ -271,17 +259,17 @@ class ZDZ_Orchestrator {
 	const QUICK_WORD_MAX_LEN = 40;
 
 	/**
-	 * The business's own words that mark a typed question as one the quick answers may take (its trade's items,
-	 * e.g. "panel", "panels"), as one pattern for the page (zdzData.askHint), or '' when it has none. Core adds no
-	 * words: the page's own list covers sales, documents, customers, leads and hours. A business lists its words on
-	 * the 'zdz_ask_quick_words' filter. Only plain words survive (letters, digits, spaces, hyphens, apostrophes),
-	 * so the result is a word list, never a pattern someone typed; each form is listed as it is said.
+	 * The business's own words that mark a typed question as one the quick answers may take (its goods,
+	 * e.g. "lamp", "lamps"), as one pattern for the page (zdzData.askHint), or '' when it has none. Core adds no
+	 * words: the page's own list covers sales, prices, documents, customers, leads and hours. The trade's words for things
+	 * (ZDZ_Ask_Phrases::trade_words(), the catalog pack's vocabulary.things) count by themselves, with their plurals; a
+	 * business adds more on the 'zdz_ask_quick_words' filter, each form listed as it is said. Only plain words survive
+	 * (letters, digits, spaces, hyphens, apostrophes), so the result is a word list, never a pattern someone typed.
 	 */
 	public static function quick_hint_pattern(): string {
+		$trade = class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'trade_alt' ) ? ZDZ_Ask_Phrases::trade_alt() : '';
 		$words = function_exists( 'apply_filters' ) ? apply_filters( 'zdz_ask_quick_words', array() ) : array();
-		if ( ! is_array( $words ) ) {
-			return '';
-		}
+		$words = is_array( $words ) ? $words : array();
 		$clean = array();
 		foreach ( $words as $w ) {
 			if ( ! is_string( $w ) ) {
@@ -296,20 +284,23 @@ class ZDZ_Orchestrator {
 				break;
 			}
 		}
-		if ( ! $clean ) {
+		if ( ! $clean && '' === $trade ) {
 			return '';
 		}
-		// Longest first, so "roof tile" is tried before "tile". The edges are spaces and punctuation rather than \b,
+		// Longest first, so "floor lamp" is tried before "lamp". The edges are spaces and punctuation rather than \b,
 		// which in JavaScript only sees ASCII letters (a word ending in "é" would never match).
 		$list = array_keys( $clean );
 		usort( $list, function ( $a, $b ) { return mb_strlen( $b ) - mb_strlen( $a ); } );
+		if ( '' !== $trade ) {
+			$list[] = $trade;
+		}
 		return '(?:^|[\\s"\'(,.;:!?])(' . implode( '|', $list ) . ')(?=$|[\\s"\'),.;:!?])';
 	}
 
 	/**
 	 * One way to run a read verb. Through ZDZ_Capabilities when the verb is registered (the ladder, the
 	 * kiosk rule, the signed-in person as the asker); else the bridge directly, with the same identity keys the
-	 * registry would set, so a mixed deploy (new theme, an older plugin) still answers.
+	 * registry would set, so an app that has not registered its verb still answers.
 	 */
 	private static function run( string $verb, array $args, int $uid, callable $direct ): array {
 		if ( class_exists( 'ZDZ_Capabilities' ) && ZDZ_Capabilities::get( $verb ) ) {
@@ -321,12 +312,211 @@ class ZDZ_Orchestrator {
 		return is_array( $out ) ? $out : array( 'success' => false, 'error' => 'No answer.' );
 	}
 
+	// ───────────────────────── the map point beside an address ─────────────────────────
+
+	/** At most this many lookups of a new address a minute, across the site, for contact cards. */
+	const MAP_GEO_PER_MIN = 20;
+
+	/** A lookup that finds nothing after this many seconds pauses the cards' lookups for 10 minutes. */
+	const MAP_GEO_SLOW_S = 2.0;
+
+	/** The transient that holds that pause. */
+	const MAP_GEO_PAUSE = 'zdz_map_geo_pause';
+
+	/** The clock these three read: null for the real one, or a function that gives the time in seconds (tests). */
+	public static $clock = null;
+
+	private static function now(): float {
+		return null === self::$clock ? microtime( true ) : (float) call_user_func( self::$clock );
+	}
+
+	/**
+	 * The card's own address, as a map point: contact.map = { lat, lng }, for its map links (the page's zdzMapsUrl).
+	 *
+	 * Given only words, a map app looks them up near wherever the DEVICE thinks it is, and a device without GPS guesses
+	 * that from its network, sometimes in another country. Given the point, it lands on the house.
+	 *
+	 * The point comes from ZDZ_Geocoder: its permanent cache first; on a miss, one lookup while the person waits (they
+	 * asked for this address), only where the business has set a geocoder up, with the geocoder's own wait for an address
+	 * that failed, a cap a minute across the site and a 10-minute pause after a slow failure. Never in Privacy View (the
+	 * account is never sent a place), never on the shared device, and only beside a street address the bridge disclosed: a
+	 * name-and-town card has none, so it gets none. Any 'map' the result carried is dropped first: only this writes it.
+	 *
+	 * It is sent only when what the geocoder MATCHED describes the card's address (point_agrees()). The pin carries that
+	 * address as its label, so a point from a wrong match would put the right words on the wrong place and nobody could
+	 * tell. With no match text to check (a provider that gives none), no point: the words are used.
+	 *
+	 * @param array $res A ZDZ_Contact_Bridge result.
+	 * @param int   $uid The person asking.
+	 * @return array The same result, with contact.map when there is a point to send.
+	 */
+	public static function with_map_point( array $res, int $uid ): array {
+		if ( ! is_array( $res['contact'] ?? null ) ) {
+			return $res;
+		}
+		unset( $res['contact']['map'] );
+		$point = self::map_point( (string) ( $res['contact']['address'] ?? '' ), $uid );
+		if ( null !== $point ) {
+			$res['contact']['map'] = $point;
+		}
+		return $res;
+	}
+
+	/**
+	 * The map point for a disclosed street address, or null. See with_map_point().
+	 *
+	 * @return array{lat:float,lng:float}|null
+	 */
+	private static function map_point( string $address, int $uid ): ?array {
+		$address = trim( $address );
+		if ( '' === $address || ! class_exists( 'ZDZ_Geocoder' ) ) {
+			return null;
+		}
+		$who = array_unique( array( $uid, (int) get_current_user_id() ) );
+		foreach ( $who as $u ) {
+			if ( $u > 0 && ( ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $u ) ) || self::is_shared_device( $u ) ) ) {
+				return null;
+			}
+		}
+		if ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on() ) {
+			return null;   // the account, asked before WordPress can say who is signed in
+		}
+		$p = ZDZ_Geocoder::lookup( $address );
+		if ( ! $p && self::may_geocode_now( $address ) ) {
+			$t0 = self::now();
+			$p  = ZDZ_Geocoder::resolve( $address );
+			if ( ! $p && self::now() - $t0 > self::MAP_GEO_SLOW_S ) {
+				set_transient( self::MAP_GEO_PAUSE, 1, 10 * MINUTE_IN_SECONDS );   // slow and nothing: give it a rest
+			}
+		}
+		if ( ! is_array( $p ) || ! isset( $p['lat'], $p['lng'] ) || ! self::point_agrees( $address, (string) ( $p['matched'] ?? '' ) ) ) {
+			return null;
+		}
+		$lat = (float) $p['lat'];
+		$lng = (float) $p['lng'];
+		if ( ! is_finite( $lat ) || ! is_finite( $lng ) || abs( $lat ) > 90 || abs( $lng ) > 180 || ( 0.0 === $lat && 0.0 === $lng ) ) {
+			return null;
+		}
+		return array( 'lat' => round( $lat, 6 ), 'lng' => round( $lng, 6 ) );
+	}
+
+	/** The shared device, by its capability, its role, or the hierarchy's word for it. */
+	private static function is_shared_device( int $uid ): bool {
+		return ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'is_shared_device' ) && ZDZ_User_Roles::is_shared_device( $uid ) )
+			|| ( class_exists( 'ZDZ_Hierarchy' ) && method_exists( 'ZDZ_Hierarchy', 'is_kiosk' ) && ZDZ_Hierarchy::is_kiosk( $uid ) );
+	}
+
+	/**
+	 * May a card have a new address looked up now? Only where something could place it (the business has set a geocoder
+	 * up), only for an address with a house number (a town alone would only be kept as a failure), and at most
+	 * MAP_GEO_PER_MIN a minute across the site.
+	 */
+	private static function may_geocode_now( string $address ): bool {
+		if ( ! method_exists( 'ZDZ_Geocoder', 'can_resolve' ) || ! ZDZ_Geocoder::can_resolve() || '' === self::house_number( self::address_parts( $address )[0] ?? '' ) ) {
+			return false;
+		}
+		if ( get_transient( self::MAP_GEO_PAUSE ) ) {
+			return false;   // a slow failure in the last 10 minutes
+		}
+		$key = 'zdz_map_geo_' . gmdate( 'YmdHi', (int) self::now() );
+		$n   = (int) get_transient( $key );
+		if ( $n >= self::MAP_GEO_PER_MIN ) {
+			return false;
+		}
+		set_transient( $key, $n + 1, 2 * MINUTE_IN_SECONDS );
+		return true;
+	}
+
+	/** Words to compare: upper case, letters and digits only, one space between. */
+	private static function plain_words( string $s ): string {
+		$s = function_exists( 'mb_strtoupper' ) ? mb_strtoupper( $s, 'UTF-8' ) : strtoupper( $s );
+		return trim( (string) preg_replace( '/[^\p{L}\p{N}]+/u', ' ', $s ) );
+	}
+
+	/** An address at its commas, each part in plain_words(): the street line first. */
+	private static function address_parts( string $address ): array {
+		return array_values( array_filter( array_map( array( __CLASS__, 'plain_words' ), explode( ',', $address ) ), 'strlen' ) );
+	}
+
+	/** The house number of a street line in plain_words(): the digits it starts with or, where the country writes it last, ends with. */
+	private static function house_number( string $street ): string {
+		if ( preg_match( '/^(\d+)/', $street, $m ) ) {
+			return $m[1];
+		}
+		return class_exists( 'ZDZ_Maps' ) && ZDZ_Maps::number_last() && preg_match( '/ (\d+)\p{L}?$/u', $street, $m ) ? $m[1] : '';
+	}
+
+	/**
+	 * Could two street lines in plain_words() be one street? One word of its name must be in the other line, whole or,
+	 * from five letters, cut short ("MUSTERSTR"). The last word only says what kind of street it is, so it does not count;
+	 * a name with no word of three letters ("E ST") says nothing either way.
+	 */
+	private static function same_street( string $street, string $other ): bool {
+		$words = explode( ' ', trim( (string) preg_replace( '/^\d+\p{L}?(?: \d+\p{L}?)? | \d+\p{L}?$/u', ' ', $street ) ) );
+		if ( count( $words ) > 1 ) {
+			array_pop( $words );
+		}
+		$words = array_filter( $words, static function ( $w ) { return mb_strlen( $w, 'UTF-8' ) >= 3; } );
+		foreach ( $words as $w ) {
+			foreach ( explode( ' ', $other ) as $o ) {
+				if ( $w === $o || ( min( mb_strlen( $w, 'UTF-8' ), mb_strlen( $o, 'UTF-8' ) ) >= 5 && ( 0 === strpos( $w, $o ) || 0 === strpos( $o, $w ) ) ) ) {
+					return true;
+				}
+			}
+		}
+		return ! $words;
+	}
+
+	/**
+	 * Does the geocoder's match describe this address? The same house number, a street of that name, and the same postal
+	 * code; with no postal code on the address, its town and then its region (the business's own when the address names
+	 * none) must each be a part of the match beyond its street line: "CT" is also a court, and a street can be named after
+	 * another town. Case and punctuation do not matter. No match text, no house number, or nothing to compare beyond the
+	 * street: false (no point; the words are used).
+	 *
+	 * The postal code is read by its place, not its shape: the last group with digits after the street line ("12345",
+	 * "AB1 2CD", "12345 Town"); the extra four digits of a ZIP+4 do not have to match.
+	 */
+	public static function point_agrees( string $address, string $matched ): bool {
+		$m     = self::plain_words( $matched );
+		$parts = self::address_parts( $address );
+		$house = self::house_number( $parts[0] ?? '' );
+		if ( '' === $m || '' === $house || ! preg_match( '/(?:^| )(\d+)/', $m, $first ) || $first[1] !== $house ) {
+			return false;
+		}
+		// The match's own street line ("100 Example St", or "100" and "Example Street"), and what it says beyond it.
+		$there = self::address_parts( $matched );
+		$line  = $m;
+		if ( count( $there ) > 1 ) {
+			$n     = (int) array_key_first( preg_grep( '/\d/', $there ) );   // a building's name may stand before the number
+			$n    += preg_match( '/^\d+\p{L}?$/u', $there[ $n ] ) ? 2 : 1;
+			$line  = implode( ' ', array_slice( $there, 0, $n ) );
+			$there = array_slice( $there, $n );
+		} else {
+			$there = array( (string) preg_replace( '/^\D*\d+/', '', $m ) );
+		}
+		if ( ! self::same_street( $parts[0], $line ) ) {
+			return false;
+		}
+		$whole = 1 === count( $parts );                                   // written with no commas: only a code at the very end counts
+		$rest  = $whole ? (string) preg_replace( '/^\S+ /', '', $parts[0] ) : implode( ' ', array_slice( $parts, 1 ) );
+		$group = '\S*\d\S*(?: \S*\d\S*)?';
+		if ( preg_match( $whole ? "/(?:^| )($group)$/u" : "/(?:^| )($group)(?=[^\d]*$)/u", $rest, $c ) ) {
+			$code = (string) preg_replace( '/^(\d{5}) \d{4}$/', '$1', $c[1] );
+			return strlen( str_replace( ' ', '', $code ) ) >= ( $whole ? 5 : 3 ) && false !== strpos( ' ' . implode( ' ', $there ) . ' ', ' ' . $code . ' ' );
+		}
+		$town   = $parts[1] ?? '';
+		$region = $parts[2] ?? ( class_exists( 'ZDZ_Business_Profile' ) ? self::plain_words( (string) ZDZ_Business_Profile::get( 'contact.address.region', '' ) ) : '' );
+		$there  = array_map( static function ( $p ) { return trim( (string) preg_replace( '/(?:^| )\S*\d\S*/u', '', $p ) ); }, $there );   // "ST 12345" is the region
+		$at     = '' === $town ? false : array_search( $town, $there, true );
+		return false !== $at && '' !== $region && in_array( $region, array_slice( $there, $at + 1 ), true );
+	}
+
 	// ───────────────────────── intent detection ─────────────────────────
 
 	/**
-	 * Contact-intent detector — typo/punctuation tolerant (mirrors the dashboard
-	 * JS detector, kept here as the server-authoritative copy). Returns the
-	 * extracted customer name, or '' if this isn't a contact lookup.
+	 * The customer's name in an ask for contact details, or '' when it is not one. Bears untidy typing. The page has
+	 * the same rule for its preview; this one decides.
 	 *
 	 * @param string $s
 	 * @return string
@@ -336,7 +526,7 @@ class ZDZ_Orchestrator {
 		$info_term = '(?:contact|info|information|details?|number|phone|e-?mail|cell|address|card|reach)';
 		$name_re   = '([A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,3})';
 
-		// Pass 1 — clean structured patterns (precise name capture).
+		// The usual ways to ask.
 		if ( preg_match( '/\b' . $info_term . '(?:\s+(?:info|information|details?|number|card))?\s+(?:for|on|of|about)\s+' . $name_re . '/i', $raw, $m ) ) {
 			return self::clean_name( $m[1] );
 		}
@@ -351,8 +541,7 @@ class ZDZ_Orchestrator {
 			return self::clean_name( $m[1] );
 		}
 
-		// Pass 2 — punctuation-tolerant fallback for messy typing
-		// ("what';s devin riveras info/", "devin rivera info").
+		// Untidy typing: "devin example info/", "whats devin example phone".
 		$norm = strtolower( $raw );
 		$norm = preg_replace( '/[\'’;:\/\\\\?!.,]+/', ' ', $norm );
 		$norm = preg_replace( '/\s+/', ' ', $norm );
@@ -377,15 +566,15 @@ class ZDZ_Orchestrator {
 	}
 
 	/**
-	 * Document-lookup detector (estimate/invoice/quote for a named customer).
-	 * Mirrors the dashboard's detectLookupIntent, minus the contact terms.
+	 * The customer's name in an ask for their documents ("estimates for Robin"), or ''. The page has the same rule
+	 * (detectLookupIntent).
 	 *
 	 * @param string $s
 	 * @return string
 	 */
 	public static function detect_doc_lookup( string $s ): string {
 		$lo = strtolower( $s );
-		// Aggregate framing is never a single-doc lookup.
+		// A total is not one customer's documents.
 		if ( preg_match( '/\b(how many|how much|total|average|avg|count|number of|by (salesperson|rep|city|source|product|type|month)|breakdown|compare|trend|ranking|top \d)\b/i', $lo ) ) {
 			return '';
 		}
@@ -421,7 +610,7 @@ class ZDZ_Orchestrator {
 	 */
 	public static function clean_name( string $s ): string {
 		$name = trim( preg_replace( '/\s+/', ' ', $s ) );
-		// Strip a leading possessive fragment ("s Sam Rivera" → "Sam Rivera").
+		// What is left of "what's": "s Sam Example" is Sam Example.
 		$name = preg_replace( '/^s\s+/i', '', $name );
 		// Strip leading filler verbs/pronouns/determiners repeatedly.
 		do {
@@ -439,157 +628,16 @@ class ZDZ_Orchestrator {
 	}
 
 	/**
-	 * Commission-intent detector. Returns ['subject'=>name, 'period'=>phrase] when
-	 * the query is asking for a NAMED person's commission, else null. Requires the
-	 * word "commission(s)" AND a person name (or "my"/"me"), so genuine aggregates
-	 * ("total commissions this month", "commission by rep", "how much commission
-	 * did we pay") are NOT captured — they fall through to chat. The bridge does
-	 * the real tier/kiosk gating; this only routes.
+	 * One person's commission: [ 'subject' => name, 'period' => phrase, 'focus' => section ], or null. Totals ("total
+	 * commissions this month", "commission by rep") are not one person's and go to chat. Who may see it is the Commission
+	 * app's to say.
 	 *
-	 * @since theme
 	 * @param string $s
-	 * @return array|null { @type string $subject; @type string $period }
+	 * @return array|null
 	 */
 	public static function detect_commission( string $s ) {
-		// The rule is data in ZDZ_Ask_Phrases when that service is installed, run by the same steps app.js runs, so the
-		// client and the server cannot drift. Without it, the rule below (the same phrasings, written out).
-		if ( class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'match_commission' ) ) {
-			return ZDZ_Ask_Phrases::match_commission( $s );
-		}
-		$lo = strtolower( trim( $s ) );
-		$has_comm = ( strpos( $lo, 'commission' ) !== false );
-		// EARNINGS SHORTHAND — mirror of client earnFrame. On this sales
-		// dashboard an unambiguous personal-earnings question with NO other app
-		// keyword means commission even without the word: "how much did Jordan earn",
-		// "what did Sam make", "how much does Alex take home". Require a
-		// did/does/do <Name> <earn-verb> OR <Name> earned/made/took-home frame.
-		$earn_frame = (bool) preg_match( '/\b(?:did|does|do)\s+[A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,2}?\s+(?:earn|earns|earned|make|makes|made|get|gets|got|bring in|brings in|brought in|pull|pulls|pulled|take home|takes home|took home)\b/i', $s )
-			|| (bool) preg_match( '/\b[A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,2}?\s+(?:earned|made|brought in|pulled in|took home)\b/i', $s );
-		if ( ! $has_comm && ! $earn_frame ) {
-			return null;
-		}
-		// PERSON-SPECIFIC override: a possessive-name query like
-		// "Jordan's commission rate" / "what's Sam's May commission" is about ONE
-		// person and must NOT be swept into the company-wide rollup skip below.
-		$person_specific = (bool) preg_match( '/\b[A-Za-z][\w.\-]*(?:\'s|’s)\s+(?:(?:this|last|next)\s+(?:month|quarter|year|week)\s+|(?:january|february|march|april|may|june|july|august|september|october|november|december|q[1-4]|mtd|ytd|\d{4})\s+)?commissions?\b/i', $s );
-		// COMPANY-WIDE / cross-person phrasings → chat. ("by product"/"by type" is
-		// NOT here — for a named person it's a valid in-card drill-down.)
-		if ( ! $person_specific && preg_match( '/\b(by (?:salesperson|rep|person|month)|everyone|all (?:reps|salespeople|staff)|the (?:whole )?team|company-?wide|did we pay|do we pay|we paid|our (?:total |average )?commission|average commission|commission report|how do commissions?|how does commission|commission rates?|commission structure|commission plan|total commissions?)\b/i', $lo ) ) {
-			return null;
-		}
-
-		// Mirror of the client zdzDetectCommissionInline. The server is
-		// authoritative, so it must recognize the SAME phrasings the client routes
-		// to inline — including "<Name> commission" (name before the word) — or the
-		// client shows a card but the server re-classifies to chat (the period/
-		// subject mismatch). STOP = words that are never a salesperson (periods,
-		// launch verbs, filler) used to reject a bad capture.
-		$stop_re = '/^(i|have|has|had|commission|commissions|this|last|next|for|of|the|a|an|report|summary|by|total|owed|due|rate|rates|check|breakdown|history|my|me|mine|our|us|we|today|tomorrow|yesterday|month|year|quarter|week|q[1-4]|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|mtd|ytd|qtd|open|launch|start|pull|show|go|goto|check|view|bring|jump|fire|new|create|add|begin|see|calculate|calc|make|makes|made|making|earn|earns|earned|earning|get|gets|got|pay|paid|paying|average|avg|much|did|do|does|done|is|are|was|were|how|what|whats)\b/i';
-		$name_re = '([A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*)?)';
-		$subject = '';
-
-		// "my commission" / "commission for me" → self (empty subject = self in bridge).
-		// self also matches first-person EARNINGS phrasing (mirror of client).
-		$is_self = (bool) preg_match( '/\b(my|me|mine)\b/i', $lo )
-			|| (bool) preg_match( '/\b(?:did|do|have|has|how much (?:have|did))?\s*i\s+(?:have\s+)?(?:earn|earned|make|made|get|got|take home|took home|bring in|brought in|pull|pulled)\b/i', $s )
-			|| (bool) preg_match( '/\bmy\s+(?:total\s+)?(?:pay|earnings|take)\b/i', $lo );
-
-		$take = function ( $cand ) use ( $stop_re ) {
-			$n = self::clean_name( (string) $cand );
-			// Strip an orphaned leading "s " left when "what's"/"that's" backtracks the
-			// possessive regex onto the bare "s" — no real name is a lone "s".
-			$n = preg_replace( '/^s\s+/i', '', $n );
-			// first-person/auxiliary fragments are self-references, not names.
-			if ( preg_match( '/^(?:i|have i|has i|had i|did i|do i|i have|i did)$/i', trim( $n ) ) ) { return ''; }
-			// Strip leading prepositions/verbs/fillers the regex may sweep in
-			// ("on Alex", "is Alex", "did Alex"). Repeat until none remain —
-			// mirrors the client takeName() LEAD list so client/server agree.
-			$lead = '/^(?:on|in|into|at|for|of|to|the|a|an|my|our|up|and|or|vs|versus|commission|commissions|toward|towards|count|counts|counted|counting|rate|basis|math|much|how|what|whats|is|are|was|were|do|does|did|could|give|show|get|grab|find|pull|look|tell|me|us|please|can|you|i|see|make|makes|made|earn|earns|earned|pay|paid|break|breakdown|down|drill|detail|details)\s+/i';
-			while ( preg_match( $lead, $n ) ) { $n = preg_replace( $lead, '', $n ); }
-			$n = trim( $n );
-			$n = trim( preg_replace( '/\s+\b(for|in|during|this|last|next|on)\b.*$/i', '', $n ) );
-			$n = trim( preg_replace( '/\s+\b(january|february|march|april|may|june|july|august|september|october|november|december|today|tomorrow|yesterday|month|year|quarter|week|mtd|ytd|q[1-4]|\d{4})\b.*$/i', '', $n ) );
-			$toks = array_values( array_filter( explode( ' ', $n ) ) );
-			if ( count( $toks ) > 2 ) { $toks = array_slice( $toks, -2 ); }
-			$last = end( $toks );
-			if ( $last && preg_match( '/^[A-Za-z][\w.\-]*[a-rt-z]s$/i', $last ) && strlen( $last ) > 2 ) {
-				$toks[ count( $toks ) - 1 ] = substr( $last, 0, -1 );
-			}
-			$n = implode( ' ', $toks );
-			if ( $n === '' || preg_match( $stop_re, $n ) || strlen( $n ) < 2 ) { return ''; }
-			return $n;
-		};
-
-		// Optional period word that can sit BETWEEN the name and "commission"
-		// ("Alex's MAY commission", "Alex's LAST MONTH commission").
-		$periodw = '(?:(?:this|last|next)\s+(?:month|quarter|year|week)\s+|(?:january|february|march|april|may|june|july|august|september|october|november|december|q[1-4]|mtd|ytd|\d{4})\s+)?';
-		$pname   = '([A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*)?)';
-
-		// "<Name>'s [period] commission" (period word optional).
-		if ( preg_match( '/\b' . $pname . '(?:\'s|’s)\s+' . $periodw . 'commissions?\b/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// MULTI-PERSON: take the FIRST valid name (the authoritative
-		// path returns one subject; the client notes the others in the label).
-		if ( $subject === '' ) {
-			if ( preg_match( '/\b' . $pname . '\s+(?:and|&|,|or|vs|versus)\s+' . $pname . '(?:\s+[a-z]+)?\s+commissions?\b/i', $s, $mm ) ) {
-				$subject = $take( $mm[1] );
-			} elseif ( preg_match( '/\bcommissions?\s+(?:for|of)\s+' . $pname . '\s+(?:and|&|,)\s+' . $pname . '/i', $s, $mm ) ) {
-				$subject = $take( $mm[1] );
-			}
-		}
-		// "commission(s) for <Name>".
-		if ( $subject === '' && preg_match( '/\bcommissions?\s+(?:for|of|owed to|earned by|due to)\s+' . $name_re . '/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "rate/basis on <Name>'s commission".
-		if ( $subject === '' && preg_match( '/\b(?:rate|basis|math|breakdown)\s+(?:on|for|of)\s+' . $pname . '(?:\'s|’s)?\s+' . $periodw . 'commissions?/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "did/does <Name> earn/make/get …".
-		if ( $subject === '' && preg_match( '/\b(?:did|does|do)\s+' . $name_re . '\s+(?:earn|earns|earned|make|makes|made|get|gets|got|bring in|brings in|brought in|pull|pulls|pulled|take home|takes home|took home)/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "<Name> earned/made/took home …" (the "how much" variant; verb FOLLOWS name).
-		if ( $subject === '' && preg_match( '/\b' . $name_re . '\s+(?:earned|made|brought in|pulled in|took home)\b/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "... commission ... for <Name>".
-		if ( $subject === '' && preg_match( '/\bcommissions?\b.*?\bfor\s+' . $name_re . '/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "make up/in/on <Name>'s [period] commission".
-		if ( $subject === '' && preg_match( '/\b(?:up|in|on|of|toward|towards|count toward|count towards|counts toward|counted toward)\s+' . $pname . '(?:\'s|’s)?\s+' . $periodw . 'commissions?/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-		// "<Name> [period] commission" (loosest; $take rejects non-names).
-		if ( $subject === '' && preg_match( '/\b' . $pname . '\s+' . $periodw . 'commissions?\b/i', $s, $m ) ) {
-			$subject = $take( $m[1] );
-		}
-
-		if ( $subject === '' && ! $is_self ) {
-			return null; // commission word but no resolvable person → chat
-		}
-
-		// Period phrase (optional). The bridge resolves the concrete window;
-		// passing the natural phrase is enough ("May 2026", "last month", "May").
-		$period = '';
-		if ( preg_match( '/\b((?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{4})?|(?:first|second|third|fourth|1st|2nd|3rd|4th)\s+quarter(?:\s+\d{4})?|q[1-4](?:\s+\d{4})?|this (?:month|quarter|year)|last (?:month|quarter|year)|quarter to date|month to date|year to date|year-to-date|qtd|mtd|ytd|\d{4}-\d{2}|\d{1,2}\/\d{4}|\d{4})\b/i', $s, $pm ) ) {
-			$period = trim( $pm[1] );
-		}
-
-		// SMART FOCUS — which detail section the card should auto-open ('' = none).
-		// Mirrors the client; forwarded so the authoritative path agrees.
-		$focus = '';
-		if ( preg_match( '/\b(by product|by category|product (?:line|split|breakdown|mix)|which products?|what products?)\b/i', $lo ) ) {
-			$focus = 'products';
-		} elseif ( preg_match( '/\b(which jobs?|what jobs?|jobs? (?:counted|list|breakdown|make up|are in)|per job|by job|list (?:the )?jobs?|what invoices?|which invoices?)\b/i', $lo ) ) {
-			$focus = 'jobs';
-		} elseif ( preg_match( '/\b(how (?:is|was|are) .*calculated|how .*calculate|what(?:\'s| is) the (?:rate|basis)|the rate on|commission rate|what rate|breakdown of (?:the )?(?:rate|math)|how much .*net|net commissionable)\b/i', $lo ) ) {
-			$focus = 'basis';
-		}
-
-		return array( 'subject' => $subject, 'period' => $period, 'focus' => $focus );
+		// The rule is data in ZDZ_Ask_Phrases, run by the same steps app.js runs, so the page and the server agree.
+		return class_exists( 'ZDZ_Ask_Phrases' ) ? ZDZ_Ask_Phrases::match_commission( $s ) : null;
 	}
 
 	// ───────────────────────── render hints ─────────────────────────
@@ -640,13 +688,11 @@ class ZDZ_Orchestrator {
 
 	/**
 	 * Decide how the dashboard renders a commission result.
-	 *   error   — config/hard error
-	 *   denied  — tier/kiosk refusal (the bridge sets a friendly message)
-	 *   clarify — couldn't match the salesperson (message offers a retry)
-	 *   card    — a real figure to show (with the expandable breakdown)
-	 *   message — fallback text
+	 *   error   - it could not be read
+	 *   denied  - not theirs to see (the answer says so)
+	 *   clarify - no such salesperson
+	 *   card    - a figure to show
 	 *
-	 * @since theme
 	 * @param array $res ZCC_ZANA_Bridge::commission_calc_for_zana result.
 	 * @return string
 	 */
@@ -664,23 +710,16 @@ class ZDZ_Orchestrator {
 	}
 
 	/**
-	 * Detect a SECOND read-intent in a compound ask so the dashboard
-	 * can surface it instead of silently dropping it. classify() resolves only
-	 * the FIRST matching intent; a query like "Devin's phone and Jordan's
-	 * commission" rendered the commission card and lost the contact half. This
-	 * splits the raw text on a coordinating 'and'/'&'/';' and, for each segment
-	 * that is NOT the primary verb, runs the cheap (no-bridge, no-network)
-	 * detectors to see if another card-able intent is present. Returns a compact
-	 * hint { verb, query } the front-end turns into a '+1 more' chip, or null.
-	 * Detection only — it never calls a bridge here (the chip re-runs orchestrate
-	 * for the chosen segment), so it adds no latency to the primary turn.
+	 * The second ask in "Devin's phone and Jordan's commission", or null: classify() answers one, and the page offers
+	 * the other as a "+1 more" chip. The text is split at "and", "&", ";", and commas, and each part is read by the rules
+	 * above; nothing is looked up until the chip is pressed.
 	 *
 	 * @param string $raw          The full user query.
 	 * @param string $primary_verb The verb already resolved ('commission'|'contact'|'lookup').
 	 * @return array|null { @type string $verb; @type string $query } or null.
 	 */
 	private static function detect_secondary( string $raw, string $primary_verb ) {
-		// Only bother when a coordinator is present — keeps single-intent asks free.
+		// One ask: nothing to split.
 		if ( ! preg_match( '/(?:\s+(?:and|&|plus|;)\s+|\s*,\s+)/i', $raw ) ) {
 			return null;
 		}
@@ -691,21 +730,18 @@ class ZDZ_Orchestrator {
 		foreach ( $segments as $seg ) {
 			$seg = trim( $seg );
 			if ( $seg === '' ) { continue; }
-			// Commission segment (not if commission is already the primary).
 			if ( $primary_verb !== 'commission' ) {
 				$c = self::detect_commission( $seg );
 				if ( $c !== null ) {
 					return array( 'verb' => 'commission', 'query' => $seg );
 				}
 			}
-			// Contact segment (not if contact is already the primary).
 			if ( $primary_verb !== 'contact' ) {
 				$cn = self::detect_contact( $seg );
 				if ( $cn !== '' ) {
 					return array( 'verb' => 'contact', 'query' => $seg );
 				}
 			}
-			// Document segment (not if document is already the primary).
 			if ( $primary_verb !== 'lookup' ) {
 				$dn = self::detect_doc_lookup( $seg );
 				if ( $dn !== '' ) {

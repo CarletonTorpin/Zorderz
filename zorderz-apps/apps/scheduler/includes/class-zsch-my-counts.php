@@ -30,7 +30,7 @@
  *
  * WHO ASKS, WHAT THEY GET
  * -----------------------
- *   anyone who holds the Scheduler (tier viewer: a tech and up), their OWN
+ *   anyone who holds the Scheduler (tier viewer and up), their OWN
  *   calendar only — an admin's too (the registry stamps who asks; no owner_id
  *   is honoured here)
  *   the kiosk (a shared device, nobody's calendar), signed out: refused
@@ -40,7 +40,6 @@
  * A failed read is an error (success false), never 0. `read_at` is when the
  * calendar was read.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -60,7 +59,7 @@ class ZSCH_My_Counts {
 			'verb'          => self::VERB,
 			'provider'      => 'zsch',
 			'app'           => defined( 'ZSCH_APP_ID' ) ? ZSCH_APP_ID : 'scheduler',
-			'tier'          => 'tech',                // a tech and up: each person's own calendar
+			'tier'          => 'tech',                // the field and up: each person's own calendar
 			'needs_app'     => true,
 			'callback'      => array( __CLASS__, 'from_capability' ),
 			'kiosk'         => false,

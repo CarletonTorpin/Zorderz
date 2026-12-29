@@ -2,39 +2,35 @@
 /**
  * ZDZ_Rule_Governance — rules as typed objects, and the prompt as a rendering.
  *
- * Rules written as prose inside one long system prompt have three problems: a rule
- * cited by a two-letter id collides with staff initials by construction (rule "AB"
- * vs a person "AB"), the prompt becomes the only home of the wording, and a cited id
- * that no longer exists fails SILENTLY. This service avoids all three:
+ * A rule written as prose inside one long system prompt can be cited by a name that
+ * nothing defines, and nobody is told. So:
  *
  *   - RULES ARE TYPED, PARAMETERISED OBJECTS in a registry, addressed by a
- *     descriptive slug (never a two-letter code). Each names the invariant it serves, an
+ *     descriptive slug (never a two-letter code, which reads as a person's
+ *     initials). Each names the invariant it serves, an
  *     enforcement tier, its triggers, and a PLACEHOLDER-DRIVEN directive template.
  *   - THE PROMPT IS A RENDERING of the rule set — render() turns the selected rules
- *     into the prompt block, interpolating tenant values (business name, the
- *     designated system of record, unit nouns) at build time. The wording lives in
+ *     into the prompt block, filling in the business's own values (its name, its
+ *     system of record, its unit nouns) at build time. The wording lives in
  *     ONE place; the prompt is generated from it.
  *   - A CITED RULE MUST EXIST. cite() throws when a referenced id is unknown, and
  *     validate() lets a build fail on a dangling reference. Nothing cites a ghost.
  *
  * SAFETY FLOOR. Rules tiered `safety_floor` encode the platform's invariants (honest
  * output, counts authority, no unconfirmed side effect, shared-device read-only).
- * A tenant may ADD rules or NARROW an advisory one through the `zdz_rules` filter,
+ * A business may ADD rules or NARROW an advisory one through the `zdz_rules` filter,
  * but an attempt to weaken or remove a safety-floor rule is rejected and logged —
  * the floor only ever rises.
  *
- * The corpus here ships IN-REPO as versioned templates: rules that hold for every
- * business ship as Core doctrine; the parameterised ones take their specifics from the
- * Business Profile, the Item Engine and the connection config at render time. NO
- * company/person/product/place/provider name appears in any directive — only
- * placeholders.
+ * The rules here hold for every business. What differs between businesses is a
+ * placeholder in a directive, filled at render time from the Business Profile, the
+ * Item Engine and the connection settings.
  *
  * Advisory, not enforcement (code enforces; words advise): a model that recites a rule can still break it.
  * The hard guarantees are enforced in code (ZDZ_Answer_Authority::gate(), the kiosk
  * strip, the confirm-before-write gates); this service helps the model SEE the rules
  * that govern the turn in front of it.
  *
- * @since   1.1.0
  * @package Zorderz
  */
 
@@ -45,9 +41,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZDZ_Rule_Governance {
 
 	/** Corpus version — bumped when a directive changes; consumers cache-key on it. */
-	const VERSION = '1.1.0';
+	const VERSION = '1.2.0';
 
-	/** Keep the per-turn reminder small so it does not re-create the lost-in-the-middle problem. */
+	/** Keep the per-turn reminder small: a model overlooks what stands in the middle of a long one. */
 	const MAX_RULES_PER_TURN = 8;
 
 	/* ── Enforcement tiers ──────────────────────────────────────────────────
@@ -181,10 +177,10 @@ class ZDZ_Rule_Governance {
 				'tier'        => self::TIER_HYBRID,
 				'triggers'    => array( 'signal:asks_count', 'signal:asks_figure' ),
 				'enforced_by' => 'ZDZ_Figure tier propagation',
-				'directive'   => 'Any figure you estimate rather than read is INFERRED and must be labelled as such; it can never satisfy a request for a confirmed number. The platform ships no built-in priors — an inferred figure exists only where a named tenant rule authorises it.',
+				'directive'   => 'Any figure you estimate rather than read is INFERRED and must be labelled as such; it can never satisfy a request for a confirmed number. The platform ships no built-in priors — an inferred figure exists only where one of the business\'s own rules allows it.',
 			),
 
-			/* ── Advisory (output discipline; ship as-is, no tenant content) ── */
+			/* ── Advisory (output discipline) ── */
 
 			'no-thinking-traces' => array(
 				'title'       => 'No visible chain-of-thought',
@@ -261,11 +257,10 @@ class ZDZ_Rule_Governance {
 			/* ── Phrase-carrier rules (intent vocabularies, no prompt render) ──
 			 * These carry a typed `phrases` list keyed by `intent`, read server-side by
 			 * consumers (e.g. the document preservation lock) through phrases($intent).
-			 * They ship a NEUTRAL ENGLISH default — generic preserve / line-edit verbs,
-			 * naming no trade, product, person or place. A tenant ADDS trade vocabulary
-			 * by registering its OWN rule with the same `intent` via the `zdz_rules`
-			 * filter (phrases() unions across every rule of that intent), so the Core
-			 * neutral floor is never lost. They carry no `triggers`, so they are never
+			 * Core's are everyday English verbs. A business adds the words of its trade
+			 * or its language as a rule of its own with the same `intent`, on the
+			 * `zdz_rules` filter (phrases() unions across every rule of that intent).
+			 * They carry no `triggers`, so they are never
 			 * selected into a prompt — matching is a server-side membership test, never
 			 * a model directive and never a regex. */
 
@@ -301,8 +296,8 @@ class ZDZ_Rule_Governance {
 	/* ─────────────────────────── Registry API ────────────────────────────── */
 
 	/**
-	 * The merged corpus: Core rules plus tenant additions/narrowings via the
-	 * `zdz_rules` filter — with the safety floor protected. Memoized per request.
+	 * The merged corpus: Core rules plus the business's additions and narrowings (the
+	 * `zdz_rules` filter), with the safety floor protected. Memoized per request.
 	 *
 	 * @return array<string,array>
 	 */
@@ -320,14 +315,14 @@ class ZDZ_Rule_Governance {
 		$merged = $core;
 
 		/**
-		 * Tenants may ADD a rule or NARROW an advisory/hybrid one. They may NOT
+		 * A business may ADD a rule or NARROW an advisory/hybrid one. It may NOT
 		 * weaken or remove a safety-floor rule; such an attempt is rejected + logged.
 		 *
-		 * @param array $tenant  id => rule-fragment
+		 * @param array $added  id => rule-fragment
 		 */
-		$tenant = apply_filters( 'zdz_rules', array() );
-		if ( is_array( $tenant ) ) {
-			foreach ( $tenant as $id => $frag ) {
+		$added = apply_filters( 'zdz_rules', array() );
+		if ( is_array( $added ) ) {
+			foreach ( $added as $id => $frag ) {
 				$id = sanitize_key( (string) $id );
 				if ( '' === $id || ! is_array( $frag ) ) {
 					continue;
@@ -390,13 +385,11 @@ class ZDZ_Rule_Governance {
 
 	/**
 	 * The merged, casefold-normalized phrase list for an intent — unioned across EVERY
-	 * rule (Core + tenant) whose `intent` matches. A tenant adds vocabulary by
-	 * registering its own rule with the same intent through `zdz_rules`; the Core
-	 * neutral floor is never dropped. Returns [] for an unknown intent.
+	 * rule whose `intent` matches: Core's, and the business's own given on `zdz_rules`.
+	 * Returns [] for an unknown intent.
 	 *
 	 * Matching against these phrases is the consumer's job and is a membership test on
-	 * a normalized token stream — NEVER a regex over free text (the English-only
-	 * regex identity surface the document preservation lock replaced).
+	 * a normalized token stream — NEVER a regex over free text.
 	 *
 	 * @param string $intent e.g. 'doc_preserve', 'doc_line_edit'.
 	 * @return string[]

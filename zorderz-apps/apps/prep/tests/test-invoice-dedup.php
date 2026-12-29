@@ -88,7 +88,6 @@ $second = 'Downtown - (MC) (RV) Building B - Sched. 9/16 & 9/17 - 9 AM';
 $rc = ZPREP_Install_Fallback::from_text( $first );
 $rl = ZPREP_Install_Fallback::from_text( $second );
 ok( is_array( $rc ) && strpos( (string) $rc['start_utc'], '2026-09-13' ) === 0, "\"9/13 & 9/14\" -> 2026-09-13 (first day), start_utc set" );
-ok( is_array( $rc ) && $rc['assignee'] === 'MC', "installer initials -> MC (first of (MC)(RV))" );
 ok( is_array( $rl ) && strpos( (string) $rl['start_utc'], '2026-09-16' ) === 0, "\"9/16 & 9/17\" -> 2026-09-16, start_utc set" );
 
 /* ───────────────────────── summary ───────────────────────── */

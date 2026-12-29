@@ -13,7 +13,8 @@
  *   - where a map draws the area's houses it carries no_solicit = 1, so it is drawn red and nothing ticks it;
  *   - Lookup says "No Soliciting sign noted <date>".
  * This is a safety floor: a business may add houses to the list (filter `zdh_nosolicit_keys`), never take one off it
- * in code. The record is the house, never the person: who pressed is kept for the log line only.
+ * in code. The record is the house, never the person: who pressed is kept so that person can take a wrong press back
+ * (undo()), until the walk is finished.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -23,6 +24,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZDH_NoSolicit {
 
 	const SNAP_M = 40; // the house the walker is at: the nearest within this many metres of the fix
+	const UNDO_H = 12; // a press can be taken back for this long (and only while the walk is not finished)
 
 	public static function table() {
 		global $wpdb;
@@ -42,17 +44,18 @@ class ZDH_NoSolicit {
 			match_key varchar(191) NOT NULL DEFAULT '',
 			full_address varchar(255) NOT NULL DEFAULT '',
 			zip varchar(10) NOT NULL DEFAULT '',
-			apn varchar(20) NOT NULL DEFAULT '',
+			parcel varchar(20) NOT NULL DEFAULT '',
 			lat decimal(10,7) NULL,
 			lng decimal(10,7) NULL,
 			fix_lat decimal(10,7) NULL,
 			fix_lng decimal(10,7) NULL,
-			fix_acc int NULL,
+			fix_acc int(11) NULL,
 			resolved varchar(12) NOT NULL DEFAULT 'none',
 			PRIMARY KEY  (id),
 			KEY match_key (match_key),
 			KEY drop_id (drop_id)
 		) " . $wpdb->get_charset_collate() . ';' );
+		ZDH_DB::keep_parcels( $t );
 	}
 
 	/**
@@ -73,12 +76,12 @@ class ZDH_NoSolicit {
 		$house = null; $resolved = 'none';
 		// 1. the house the walker says (a row of this drop)
 		if ( $aid ) {
-			$house = $wpdb->get_row( $wpdb->prepare( 'SELECT id, drop_id, house_number, unit, street, city, zip, full_address, match_key, lat, lng, apn FROM ' . ZDH_DB::t_addr() . ' WHERE id = %d' . ( $did ? ' AND drop_id = %d' : '' ), $did ? array( $aid, $did ) : array( $aid ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_addr() ($wpdb->prefix and a fixed name); the optional drop clause adds a placeholder and both ids are bound
+			$house = $wpdb->get_row( $wpdb->prepare( 'SELECT id, drop_id, house_number, unit, street, city, zip, full_address, match_key, lat, lng, parcel FROM ' . ZDH_DB::t_addr() . ' WHERE id = %d' . ( $did ? ' AND drop_id = %d' : '' ), $did ? array( $aid, $did ) : array( $aid ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_addr() ($wpdb->prefix and a fixed name); the optional drop clause adds a placeholder and both ids are bound
 			if ( $house ) { $resolved = 'house'; }
 		}
 		// 2. the nearest planned house of this drop
 		if ( ! $house && $did && null !== $lat ) {
-			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, drop_id, house_number, unit, street, city, zip, full_address, match_key, lat, lng, apn FROM ' . ZDH_DB::t_addr() . ' WHERE drop_id = %d AND lat IS NOT NULL', $did ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_addr() ($wpdb->prefix and a fixed name); values are placeholders
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, drop_id, house_number, unit, street, city, zip, full_address, match_key, lat, lng, parcel FROM ' . ZDH_DB::t_addr() . ' WHERE drop_id = %d AND lat IS NOT NULL', $did ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_addr() ($wpdb->prefix and a fixed name); values are placeholders
 			$best = null; $bd = self::SNAP_M + 1;
 			foreach ( (array) $rows as $r ) {
 				$d = self::dist_m( $lat, $lng, (float) $r['lat'], (float) $r['lng'] );
@@ -100,7 +103,7 @@ class ZDH_NoSolicit {
 				if ( $best ) {
 					$house = array(
 						'id' => 0, 'drop_id' => 0, 'house_number' => $best['number'], 'unit' => $best['unit'] ?? '', 'street' => $best['street'],
-						'city' => $best['city'] ?? '', 'zip' => $best['zip'] ?? '', 'apn' => $best['apn'] ?? '', 'lat' => $best['lat'], 'lng' => $best['lng'],
+						'city' => $best['city'] ?? '', 'zip' => $best['zip'] ?? '', 'parcel' => $best['parcel'] ?? '', 'lat' => $best['lat'], 'lng' => $best['lng'],
 						'match_key' => ZDH_DB::match_key( $best['number'], $best['street'], $best['unit'] ?? '' ),
 						'full_address' => trim( $best['number'] . ( ! empty( $best['unit'] ) ? ' #' . $best['unit'] : '' ) . ' ' . $best['street'] . ( ! empty( $best['city'] ) ? ', ' . $best['city'] : '' ) ),
 					);
@@ -121,7 +124,7 @@ class ZDH_NoSolicit {
 				'match_key'    => $key,
 				'full_address' => $house ? (string) $house['full_address'] : '',
 				'zip'          => $house ? (string) $house['zip'] : '',
-				'apn'          => $house ? (string) $house['apn'] : '',
+				'parcel'          => $house ? (string) $house['parcel'] : '',
 				'lat'          => $house && null !== $house['lat'] ? (float) $house['lat'] : $lat,
 				'lng'          => $house && null !== $house['lng'] ? (float) $house['lng'] : $lng,
 				'fix_lat'      => $lat,
@@ -146,6 +149,52 @@ class ZDH_NoSolicit {
 			'address_id'   => $house ? (int) $house['id'] : 0,
 			'full_address' => $house ? (string) $house['full_address'] : '',
 		);
+	}
+
+	/**
+	 * Take back a press: only the person's own, only on a route that is not finished, only within UNDO_H hours, and only a
+	 * sign that press recorded (a sign already on record before it stays). $args: id (the record, when the phone learned
+	 * it), drop_id, address_id, uid. Returns ['removed' => true, 'id'], or ['removed' => false, 'on_record' => is a sign
+	 * still on record for the house?], or WP_Error.
+	 */
+	public static function undo( $args ) {
+		global $wpdb;
+		$id  = isset( $args['id'] ) ? (int) $args['id'] : 0;
+		$did = isset( $args['drop_id'] ) ? (int) $args['drop_id'] : 0;
+		$aid = isset( $args['address_id'] ) ? (int) $args['address_id'] : 0;
+		$uid = isset( $args['uid'] ) ? (int) $args['uid'] : 0;
+		if ( ! $uid || ! $did || ( ! $id && ! $aid ) ) {
+			return new WP_Error( 'bad_request', __( 'Say which No Soliciting press to undo.', 'zorderz' ), array( 'status' => 400 ) );
+		}
+		$status = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT status FROM ' . ZDH_DB::t_drops() . ' WHERE id = %d', $did ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_drops() ($wpdb->prefix and a fixed name); the id is a placeholder
+		if ( '' === $status ) {
+			return new WP_Error( 'not_found', __( 'Route not found.', 'zorderz' ), array( 'status' => 404 ) );
+		}
+		if ( 'done' === $status ) {
+			return new WP_Error( 'finished', __( 'This walk is finished; its No Soliciting notes stay.', 'zorderz' ), array( 'status' => 409 ) );
+		}
+		$since = gmdate( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - self::UNDO_H * HOUR_IN_SECONDS );
+		$row   = $id ? self::own_press( 'id', $id, $uid, $did, $since ) : 0;
+		if ( ! $row && $aid ) {
+			// no record named, or one an earlier undo already took (an undo, then a quick press again): the person's latest
+			// press for the house on this route is the one to take back
+			$row = self::own_press( 'address_id', $aid, $uid, $did, $since );
+		}
+		if ( ! $row ) { // nothing of this person's to take back: is a sign still on record for the house? The phone then shows it again
+			$key = $aid ? (string) $wpdb->get_var( $wpdb->prepare( 'SELECT match_key FROM ' . ZDH_DB::t_addr() . ' WHERE id = %d AND drop_id = %d', $aid, $did ) ) : ''; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from ZDH_DB::t_addr() ($wpdb->prefix and a fixed name); values are placeholders
+			$on  = '' !== $key && (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::table() . ' WHERE match_key = %s', $key ) ) > 0; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::table() ($wpdb->prefix and a fixed name); the key is a placeholder
+			return array( 'removed' => false, 'on_record' => $on );
+		}
+		$wpdb->delete( self::table(), array( 'id' => $row ) );
+		self::$cache = null;
+		return array( 'removed' => true, 'id' => $row );
+	}
+
+	/** The person's own latest press on this route since $since, by its record ('id') or its house ('address_id'); 0 = none. */
+	private static function own_press( $by, $value, $uid, $did, $since ) {
+		global $wpdb;
+		$col = 'id' === $by ? 'id' : 'address_id';
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::table() . ' WHERE created_by = %d AND drop_id = %d AND created_at >= %s AND ' . $col . ' = %d ORDER BY id DESC LIMIT 1', $uid, $did, $since, $value ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- table name from self::table() ($wpdb->prefix and a fixed name), $col is one of two fixed names; values are placeholders
 	}
 
 	/**

@@ -7,7 +7,7 @@
  *   asks this site's own apps through sealed read-only tool calls (run as the person who asked), and reports back its
  *   coded answer and its real cost. Only people who hold the workspace use it; never the shared device or an account
  *   in Privacy View; a staging copy never calls the hub.
- * Version:     1.0.0
+ * Version:     1.1.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -40,8 +40,8 @@
  *   includes/class-zaw-admin.php     Zorderz → Ai Workspace (the screen and its settings)
  *   includes/class-zaw-app.php       the dashboard tile (required after the theme)
  *
- * Ships EMPTY: no grants, no instructions, no conversations. Nothing is sent until an owner-level account turns the
- * workspace on for itself and the business has a Charts hub, an Ai budget, a model with prices and a key.
+ * Nothing is sent until an owner-level account turns the workspace on for itself and the business has a Charts hub, an
+ * Ai budget, a model with prices, and a key.
  *
  * @package Zorderz\AiWorkspace
  */
@@ -49,8 +49,9 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZAW_VERSION', '1.0.0' );
+define( 'ZAW_VERSION', '1.1.0' );
 define( 'ZAW_DB_VERSION', '1' );
 define( 'ZAW_FILE', __FILE__ );
 define( 'ZAW_DIR', plugin_dir_path( __FILE__ ) );
@@ -63,15 +64,15 @@ function zaw_asset_ver( $rel ) {
 	return $mtime ? ZAW_VERSION . '.' . $mtime : ZAW_VERSION;
 }
 
-require_once ZAW_DIR . 'includes/class-zaw-db.php';
-require_once ZAW_DIR . 'includes/class-zaw-settings.php';
-require_once ZAW_DIR . 'includes/class-zaw-grant.php';
-require_once ZAW_DIR . 'includes/class-zaw-hub.php';
-require_once ZAW_DIR . 'includes/class-zaw-money.php';
-require_once ZAW_DIR . 'includes/class-zaw-tools.php';
-require_once ZAW_DIR . 'includes/class-zaw-turns.php';
-require_once ZAW_DIR . 'includes/class-zaw-rest.php';
-require_once ZAW_DIR . 'includes/class-zaw-admin.php';
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-db.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-settings.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-grant.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-hub.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-money.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-tools.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-turns.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-rest.php' );
+zdz_app_file( ZAW_DIR . 'includes/class-zaw-admin.php' );
 
 /* ── The two schedules: the sweep that finishes turns whose page was closed, and the daily prune ── */
 
@@ -94,7 +95,7 @@ function zaw_schedule() {
 	}
 }
 
-/** Activation (called by the apps bundle's activator through the manifest entry). Never seeds business data. */
+/** Activation (called by the apps bundle's activator through the manifest entry). */
 function zaw_activate() {
 	ZAW_DB::install();
 	zaw_schedule();
@@ -142,7 +143,7 @@ add_action(
 		if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 			return; // a missing or older theme: degrade, never fatal.
 		}
-		require_once ZAW_DIR . 'includes/class-zaw-app.php';
+		zdz_app_file( ZAW_DIR . 'includes/class-zaw-app.php' );
 		ZAW_App::init();
 	},
 	20

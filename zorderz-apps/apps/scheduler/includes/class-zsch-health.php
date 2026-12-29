@@ -49,8 +49,10 @@ class ZSCH_Health {
 
 	/** Columns added after the first schema, by table, so a half-applied migration is visible. */
 	const EXPECTED = array(
-		'zsch_appointments' => array( 'client_request_id', 'duration', 'uid', 'sequence', 'job_id', 'updated_by', 'last_modified', 'rrule', 'rdate', 'exdate', 'recurrence_id', 'series_uid', 'related_to', 'series_until_utc', 'override_key' ),
+		'zsch_appointments' => array( 'client_request_id', 'duration', 'uid', 'sequence', 'job_id', 'updated_by', 'last_modified', 'rrule', 'rdate', 'exdate', 'recurrence_id', 'series_uid', 'related_to', 'series_until_utc', 'override_key', 'visit_kind', 'pv_test' ),
 		'zsch_graph_map'    => array( 'pulled_body_hash' ),
+		'zsch_calendar_feeds' => array( 'writeback_detail' ),
+		'zsch_writeback_map'  => array( 'occurrence', 'rev', 'sent_at', 'next_attempt_at' ),
 	);
 
 	/** Indexes that carry a guarantee rather than just speed. */
@@ -59,8 +61,10 @@ class ZSCH_Health {
 		'zsch_appointments' => array(
 			'idx_zsch_uid', 'idx_zsch_idem', 'idx_zsch_override',
 			'idx_zsch_series', 'idx_zsch_live_series', 'idx_zsch_job',
-			'idx_owner_start', 'idx_scope_start', 'idx_deleted',
+			'idx_owner_start', 'idx_scope_start', 'idx_deleted', 'idx_zsch_pv_test',
 		),
+		'zsch_writeback_map' => array( 'idx_wb_copy' ),   // one copy of an appointment in a calendar
+		'zsch_time_asks'     => array( 'idx_zsch_ask_open' ),   // one open ask a visit
 	);
 
 	/* ══ PURE VERDICTS ══════════════════════════════════════════════════ */
@@ -377,7 +381,7 @@ class ZSCH_Health {
 		if ( ! $done && $remaining > 0 ) {
 			return array(
 				'level' => 'warn',
-				'text'  => sprintf( 'Running. %d row(s) still to process, one batch per five-minute tick.', $remaining ),
+				'text'  => sprintf( 'Running. %s still to process, one batch per five-minute tick.', self::count_of( $remaining, 'row' ) ),
 			);
 		}
 
@@ -394,11 +398,11 @@ class ZSCH_Health {
 			return array(
 				'level' => 'warn',
 				'text'  => sprintf(
-					'%s %d appointment(s) carry no duration. These were LEFT ALONE deliberately: '
+					'%s %s without a duration. LEFT ALONE deliberately: '
 					. 'an exact duration did not reproduce the end instant already stored on the row, and filling '
 					. 'one anyway would have moved somebody\'s appointment. This is the safety gate working, not a fault.',
 					$done ? 'Complete, but' : 'Nothing left to process, but',
-					$unfilled
+					self::count_of( $unfilled, 'appointment' )
 				),
 			);
 		}
@@ -409,6 +413,11 @@ class ZSCH_Health {
 				? 'Complete. Every appointment carries a uid and a duration.'
 				: 'Nothing left to process; it marks itself complete on the next tick.',
 		);
+	}
+
+	/** "1 row", "3 rows". */
+	private static function count_of( int $n, string $what ): string {
+		return $n . ' ' . $what . ( 1 === $n ? '' : 's' );
 	}
 
 	/**
@@ -431,11 +440,11 @@ class ZSCH_Health {
 		$parts = array();
 
 		if ( ! $done ) {
-			$parts[] = sprintf( '%d row(s) still to process', (int) $remaining );
+			$parts[] = self::count_of( (int) $remaining, 'row' ) . ' still to process';
 		}
 		$parts[] = sprintf(
-			'%d appointment(s) with no duration%s',
-			(int) $unfilled,
+			'%s with no duration%s',
+			self::count_of( (int) $unfilled, 'appointment' ),
 			( $done && (int) $unfilled > 0 ) ? ' (permanently skipped)' : ''
 		);
 		if ( '' !== (string) $at ) {
@@ -452,7 +461,7 @@ class ZSCH_Health {
 	 * @return array{level:string,text:string}
 	 */
 	public static function presence_verdict( array $missing, $noun = 'column', $plural = '' ) {
-		/* The plural is a parameter because `$noun . 's'` would render "indexs". */
+		/* The plural is a parameter because `$noun. 's'` would render "indexs". */
 		$plural = ( '' !== (string) $plural ) ? (string) $plural : ( $noun . 's' );
 
 		if ( empty( $missing ) ) {
@@ -801,7 +810,7 @@ class ZSCH_Health {
 				self::chip( $bad ? 'bad' : 'ok' ), // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- chip() returns fixed markup chosen from its own map.
 				(int) $v['checked'], (int) $v['ok'], (int) $bad,
 				$bad
-					? ' Appointment id(s): <code>' . esc_html( implode( ', ', array_map( 'intval', (array) $v['bad_ids'] ) ) ) . '</code>'
+					? ( 1 === $bad ? ' Appointment id: <code>' : ' Appointment ids: <code>' ) . esc_html( implode( ', ', array_map( 'intval', (array) $v['bad_ids'] ) ) ) . '</code>'
 						. ': each of these has a duration that no longer derives its stored end. Nothing has moved; the disagreement is the warning.'
 					: ' Every stored duration reproduces the end instant on its row.'
 			);

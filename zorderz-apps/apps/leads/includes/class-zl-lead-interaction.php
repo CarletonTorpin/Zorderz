@@ -1,18 +1,12 @@
 <?php
 /**
- * ZL Lead Interaction — AJAX handlers for lead management within the SPA widget.
+ * ZL_Lead_Interaction: what a person does with one lead beside contacting it, and the sweep of dead searches.
  *
- * Provides:
- *   - Nutshell notes fetching (timeline activities for a lead)
- *   - Lead status updates (contacted/skipped/callback) with Nutshell sync
- *   - Forward-to-team member via ZDZ_Alert_Router
- *   - Forward history and completion tracking
- *   - Stale batch cleanup cron
- *
- * Modeled after the Surveys app's forward handlers and widget interaction
- * patterns.
- *
- * @since 2.0.0
+ *   its notes      the CRM's timeline for it, and the notes kept here
+ *   forwarding     a note, or a task, about it to a colleague, who is told through the theme's ZDZ_Alert_Router; the history of
+ *                  that, and marking a task done
+ *   dead searches  every fifteen minutes, a search nothing has been heard from for half an hour is closed out
+ *   who is who     a user's salesperson code
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -27,9 +21,8 @@ class ZL_Lead_Interaction {
 	private static $instance = null;
 
 	/**
-	 * register `lead_forward` with the theme's Alert Router (the zdz_register_alert_types hook, as Jobs and
-	 * Territories do). Category `sales`, so techs and the shop hear it through the router's sales grant. Bell and push:
-	 * the push shows only the title "Lead forwarded" (never the customer: a push can show on a locked screen); the name is on the bell.
+	 * `lead_forward` for the theme's Alert Router. Category `sales`: whoever a lead is forwarded to hears it, whatever their
+	 * role. A push can show on a locked screen, so it has the title alone; the customer's name is on the bell.
 	 */
 	public static function register_alert_types( $router ) {
 		if ( ! is_object( $router ) || ! method_exists( $router, 'register_type' ) ) {
@@ -45,8 +38,8 @@ class ZL_Lead_Interaction {
 	}
 
 	/**
-	 * the words of a forward notice (pure). The title goes to the push too, so it never names the customer;
-	 * the message is the bell's body, which names the lead like the bell's other notices (Surveys' forwards, Jobs).
+	 * The words of a forward's notice. The title goes to the push too, so it never names the customer; the message is the
+	 * bell's, and names the lead.
 	 *
 	 * @return array{title:string,message:string}
 	 */
@@ -71,71 +64,58 @@ class ZL_Lead_Interaction {
 	}
 
 	private function __construct() {
-		// Lead interaction AJAX endpoints
 		add_action( 'wp_ajax_zl_get_lead_notes',        array( $this, 'ajax_get_lead_notes' ) );
 		add_action( 'wp_ajax_zl_forward_note',          array( $this, 'ajax_forward_note' ) );
 		add_action( 'wp_ajax_zl_get_forwards',          array( $this, 'ajax_get_forwards' ) );
 		add_action( 'wp_ajax_zl_mark_forward_complete', array( $this, 'ajax_mark_forward_complete' ) );
 		add_action( 'wp_ajax_zl_get_team_members',      array( $this, 'ajax_get_team_members' ) );
 
-		// the alert type a forward is sent as (theme ZDZ_Alert_Router collects types on init:25).
 		add_action( 'zdz_register_alert_types', array( __CLASS__, 'register_alert_types' ) );
 
-		// Stale batch cleanup cron.
-		//
-		// ORDER IS LOAD-BEARING: the custom interval must be registered on
-		// `cron_schedules` BEFORE wp_schedule_event() runs, or core cannot
-		// resolve 'fifteen_minutes', returns false silently, and the event
-		// never schedules (re-failing on every page load). Filter first,
-		// then schedule.
+		// The sweep of dead searches. The interval is named first: wp_schedule_event() refuses one it does not know, without a
+		// word.
 		add_filter( 'cron_schedules', array( $this, 'add_cron_intervals' ) );
 
 		add_action( 'zl_cleanup_stale_batches', array( $this, 'cleanup_stale_batches' ) );
 		if ( ! wp_next_scheduled( 'zl_cleanup_stale_batches' ) ) {
-			// time()+300, not time(): don't fire the reaper during activation/boot.
 			$scheduled = wp_schedule_event( time() + 300, 'fifteen_minutes', 'zl_cleanup_stale_batches' );
 			if ( false === $scheduled ) {
-				// An hourly reaper that runs beats a 15-minute one that doesn't.
+				// once an hour is better than never
 				$scheduled = wp_schedule_event( time() + 300, 'hourly', 'zl_cleanup_stale_batches' );
 			}
 			if ( false === $scheduled ) {
-				// Nothing silent: surface the scheduling failure as a disposition.
 				if ( function_exists( 'do_action' ) ) {
 					do_action( 'zdz_flow_disposition', 'leads_reaper', 'schedule_failed', array(
 						'event' => 'zl_cleanup_stale_batches',
 					) );
 				}
-				error_log( '[ZL_Lead_Interaction] failed to schedule zl_cleanup_stale_batches (fifteen_minutes and hourly both refused).' );
+				error_log( 'Zorderz Leads: the sweep of dead searches could not be scheduled, neither every fifteen minutes nor every hour.' );
 			}
 		}
 	}
 
-	/**
-	 * Add custom cron intervals.
-	 */
 	public function add_cron_intervals( $schedules ) {
 		if ( ! isset( $schedules['fifteen_minutes'] ) ) {
 			$schedules['fifteen_minutes'] = array(
 				'interval' => 900,
-				'display'  => 'Every 15 Minutes',
+				'display'  => did_action( 'init' ) ? __( 'Every 15 minutes', 'zorderz' ) : 'Every 15 minutes', // no translation before init
 			);
 		}
 		return $schedules;
 	}
 
 	// ═══════════════════════════════════════════════════════════════
-	// NUTSHELL NOTES
+	// A LEAD'S NOTES
 	// ═══════════════════════════════════════════════════════════════
 
-	/**
-	 * Fetch Nutshell CRM timeline notes for a lead.
-	 *
-	 * Reads the lead's nutshell_lead_id, queries Nutshell's getTimeline
-	 * endpoint, and returns parsed notes with timestamps and authors.
-	 *
-	 * Cached in a 5-minute transient to avoid hammering the API on
-	 * rapid expand/collapse.
-	 */
+	/** A lead's notes, and whom it was forwarded to, are for the people who may see the lead: anyone else is refused here. */
+	private static function must_see_lead( int $lead_id ): void {
+		if ( ! ZL_Lead_Groups::may_see_lead( $lead_id, (int) get_current_user_id() ) ) {
+			wp_send_json_error( __( 'That lead is not one you can open.', 'zorderz' ) );
+		}
+	}
+
+	/** What the CRM's timeline says about a lead (asked at most every five minutes), and the notes kept here. */
 	public function ajax_get_lead_notes() {
 		check_ajax_referer( 'zl_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
@@ -146,6 +126,7 @@ class ZL_Lead_Interaction {
 		if ( ! $lead_id ) {
 			wp_send_json_error( 'Missing lead_id' );
 		}
+		self::must_see_lead( $lead_id );
 
 		global $wpdb;
 		$lead = $wpdb->get_row( $wpdb->prepare(
@@ -160,8 +141,8 @@ class ZL_Lead_Interaction {
 
 		$ns_lead_id = $lead['nutshell_lead_id'] ?? '';
 		$notes      = array();
+		$unread     = false;   // the CRM did not say: that is not "no notes"
 
-		// Try to fetch from Nutshell if we have a lead ID
 		if ( ! empty( $ns_lead_id ) ) {
 			$cache_key = 'zl_ns_notes_' . $ns_lead_id;
 			$cached    = get_transient( $cache_key );
@@ -169,7 +150,6 @@ class ZL_Lead_Interaction {
 			if ( $cached !== false ) {
 				$notes = $cached;
 			} else {
-				// Attempt Nutshell timeline fetch
 				try {
 					if ( class_exists( 'ZL_Nutshell' ) ) {
 						$ns = new ZL_Nutshell();
@@ -186,7 +166,6 @@ class ZL_Lead_Interaction {
 								}
 							}
 						} elseif ( method_exists( $ns, 'get_lead' ) ) {
-							// Fallback: get lead details which may include notes
 							$lead_data = $ns->get_lead( $ns_lead_id );
 							if ( ! empty( $lead_data['notes'] ) ) {
 								foreach ( (array) $lead_data['notes'] as $n ) {
@@ -201,14 +180,16 @@ class ZL_Lead_Interaction {
 						}
 					}
 				} catch ( \Throwable $e ) {
-					error_log( 'ZL get_lead_notes Nutshell error: ' . $e->getMessage() );
+					$unread = true;
+					error_log( 'Zorderz Leads: the notes of a lead could not be read from the CRM: ' . $e->getMessage() );
 				}
 
-				set_transient( $cache_key, $notes, 300 ); // 5 min cache
+				if ( ! $unread ) {
+					set_transient( $cache_key, $notes, 300 );
+				}
 			}
 		}
 
-		// Also include local notes (from contact_notes and salesperson_notes fields)
 		$local_notes = array();
 		if ( ! empty( $lead['contact_notes'] ) ) {
 			$local_notes[] = array(
@@ -221,7 +202,7 @@ class ZL_Lead_Interaction {
 		if ( ! empty( $lead['salesperson_notes'] ) ) {
 			$local_notes[] = array(
 				'date'   => '',
-				'author' => 'Ai Summary',
+				'author' => 'Ai summary',
 				'text'   => $lead['salesperson_notes'],
 				'type'   => 'local',
 			);
@@ -231,19 +212,15 @@ class ZL_Lead_Interaction {
 			'notes'       => $notes,
 			'local_notes' => $local_notes,
 			'ns_lead_id'  => $ns_lead_id,
+			'unread'      => $unread,
 		) );
 	}
 
 	// ═══════════════════════════════════════════════════════════════
-	// FORWARD-TO-TEAM
+	// FORWARDING
 	// ═══════════════════════════════════════════════════════════════
 
-	/**
-	 * Forward lead info to a team member.
-	 *
-	 * Creates a record in wp_zl_lead_forwards and dispatches a
-	 * notification via ZDZ_Alert_Router (theme v2.19.0+).
-	 */
+	/** Send a colleague a note, or a task, about a lead. It is saved first; then they are told. */
 	public function ajax_forward_note() {
 		check_ajax_referer( 'zl_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
@@ -252,12 +229,13 @@ class ZL_Lead_Interaction {
 
 		$lead_id      = (int) ( $_POST['lead_id'] ?? 0 );
 		$recipient_id = (int) ( $_POST['recipient_id'] ?? 0 );
-		$note_text    = sanitize_textarea_field( $_POST['note_text'] ?? '' );
+		$note_text    = sanitize_textarea_field( wp_unslash( $_POST['note_text'] ?? '' ) );
 		$is_task      = (int) ( $_POST['is_task'] ?? 0 );
 
 		if ( ! $lead_id || ! $recipient_id ) {
 			wp_send_json_error( 'Missing lead_id or recipient_id' );
 		}
+		self::must_see_lead( $lead_id );
 
 		if ( empty( $note_text ) ) {
 			wp_send_json_error( 'Note text is required' );
@@ -265,7 +243,6 @@ class ZL_Lead_Interaction {
 
 		$sender_id = get_current_user_id();
 
-		// Get lead info for the notification
 		global $wpdb;
 		$lead = $wpdb->get_row( $wpdb->prepare(
 			"SELECT l.*, b.batch_tag
@@ -281,7 +258,6 @@ class ZL_Lead_Interaction {
 
 		$batch_id = (int) ( $lead['batch_id'] ?? 0 );
 
-		// Insert forward record
 		$inserted = $wpdb->insert(
 			$wpdb->prefix . 'zl_lead_forwards',
 			array(
@@ -292,20 +268,19 @@ class ZL_Lead_Interaction {
 				'note_text'    => $note_text,
 				'is_task'      => $is_task,
 				'status'       => 'pending',
+				'created_at'   => current_time( 'mysql', true ),
 			),
-			array( '%d', '%d', '%d', '%d', '%s', '%d', '%s' )
+			array( '%d', '%d', '%d', '%d', '%s', '%d', '%s', '%s' )
 		);
-		// a forward that was not saved is an error. wpdb keeps the last insert_id on a failure, so
-		// carrying on would tell the person about a forward that does not exist, under another forward's id.
+		// Not saved: nobody is told. (After a failed insert, insert_id is still that of the one before.)
 		if ( false === $inserted ) {
-			error_log( '[ZL] lead forward for lead #' . $lead_id . ' was not saved (database error); nobody was told.' );
+			error_log( 'Zorderz Leads: lead forward for lead #' . $lead_id . ' was not saved (database error); nobody was told.' );
 			wp_send_json_error( 'The forward could not be saved. Try again.' );
 		}
 
 		$forward_id = $wpdb->insert_id;
 		function_exists( 'zl_usage' ) && zl_usage( 'lead_forwarded', $lead_id, array( 'uid' => (int) $sender_id ) );
 
-		// Dispatch notification via Alert Router if available
 		$recipient_name = '';
 		$recipient_user = get_userdata( $recipient_id );
 		if ( $recipient_user ) {
@@ -333,7 +308,7 @@ class ZL_Lead_Interaction {
 				) );
 			} catch ( \Throwable $e ) {
 				$told = array();
-				error_log( '[ZL] lead forward #' . (int) $forward_id . ' saved, but the notice failed (' . get_class( $e ) . ').' );
+				error_log( 'Zorderz Leads: lead forward #' . (int) $forward_id . ' saved, but the notice failed (' . get_class( $e ) . ').' );
 			}
 		}
 
@@ -361,9 +336,7 @@ class ZL_Lead_Interaction {
 		) );
 	}
 
-	/**
-	 * Get forward history for a lead.
-	 */
+	/** To whom a lead was forwarded, the newest first. */
 	public function ajax_get_forwards() {
 		check_ajax_referer( 'zl_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
@@ -374,6 +347,7 @@ class ZL_Lead_Interaction {
 		if ( ! $lead_id ) {
 			wp_send_json_error( 'Missing lead_id' );
 		}
+		self::must_see_lead( $lead_id );
 
 		global $wpdb;
 		$forwards = $wpdb->get_results( $wpdb->prepare(
@@ -391,9 +365,7 @@ class ZL_Lead_Interaction {
 		wp_send_json_success( $forwards ?: array() );
 	}
 
-	/**
-	 * Mark a forwarded task as complete.
-	 */
+	/** A forwarded task is done. */
 	public function ajax_mark_forward_complete() {
 		check_ajax_referer( 'zl_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
@@ -406,7 +378,13 @@ class ZL_Lead_Interaction {
 		}
 
 		global $wpdb;
-		$zl_was_open = 'completed' !== (string) $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}zl_lead_forwards WHERE id = %d", $forward_id ) );
+		// Whoever sent it or was sent it, or may see its lead.
+		$fwd = $wpdb->get_row( $wpdb->prepare( "SELECT lead_id, sender_id, recipient_id, status FROM {$wpdb->prefix}zl_lead_forwards WHERE id = %d", $forward_id ), ARRAY_A );
+		$me  = (int) get_current_user_id();
+		if ( ! is_array( $fwd ) || ( ! in_array( $me, array( (int) $fwd['sender_id'], (int) $fwd['recipient_id'] ), true ) && ! ZL_Lead_Groups::may_see_lead( (int) $fwd['lead_id'], $me ) ) ) {
+			wp_send_json_error( __( 'That forward is not one you can complete.', 'zorderz' ) );
+		}
+		$zl_was_open = 'completed' !== (string) $fwd['status'];
 		$done = $wpdb->update(
 			$wpdb->prefix . 'zl_lead_forwards',
 			array(
@@ -426,12 +404,7 @@ class ZL_Lead_Interaction {
 		wp_send_json_success( array( 'completed' => true ) );
 	}
 
-	/**
-	 * Get team members for the forward dropdown.
-	 *
-	 * Returns all users with app roles, excluding the current user.
-	 * Cached in a 10-minute transient.
-	 */
+	/** The colleagues a lead can be forwarded to: everybody with a role in the app but the person who asks. Kept for ten minutes. */
 	public function ajax_get_team_members() {
 		check_ajax_referer( 'zl_nonce', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'zdz_access_app' ) ) {
@@ -441,7 +414,6 @@ class ZL_Lead_Interaction {
 		$cache_key = 'zl_team_members';
 		$cached    = get_transient( $cache_key );
 		if ( $cached !== false ) {
-			// Filter out current user from cached result
 			$current = get_current_user_id();
 			$result  = array_filter( $cached, function( $m ) use ( $current ) {
 				return (int) $m['id'] !== $current;
@@ -466,9 +438,8 @@ class ZL_Lead_Interaction {
 			);
 		}
 
-		set_transient( $cache_key, $members, 600 ); // 10 min
+		set_transient( $cache_key, $members, 600 );
 
-		// Filter out current user
 		$current = get_current_user_id();
 		$result  = array_filter( $members, function( $m ) use ( $current ) {
 			return (int) $m['id'] !== $current;
@@ -478,25 +449,16 @@ class ZL_Lead_Interaction {
 	}
 
 	// ═══════════════════════════════════════════════════════════════
-	// STALE BATCH CLEANUP
+	// DEAD SEARCHES
 	// ═══════════════════════════════════════════════════════════════
 
-	/**
-	 * Cron job: detect and clean up stale batches.
-	 *
-	 * Batches stuck in 'generating' or 'running' for >30 minutes
-	 * with no progress heartbeat are marked as 'failed'.
-	 * Orphaned transients are also cleaned up.
-	 */
+	/** Every search that still says it runs and has not been heard from for half an hour is closed out, with what it kept. */
 	public function cleanup_stale_batches() {
 		global $wpdb;
 
-		// Timezone basis: the batch rows are written with current_time('mysql', true)
-		// (UTC — see :454 and update_batch_progress()), so the age comparison reads
-		// against UTC_TIMESTAMP(), NOT server-local NOW(). Using NOW() here would be
-		// off by the server's UTC offset on any host whose MySQL session isn't UTC.
+		// Both times are UTC (UTC_TIMESTAMP(), not NOW(), which is the database server's own).
 		$stale = $wpdb->get_results(
-			"SELECT id FROM {$wpdb->prefix}zl_batches
+			"SELECT id, created_by FROM {$wpdb->prefix}zl_batches
 			 WHERE status IN ('generating', 'running')
 			 AND (
 			     (updated_at IS NOT NULL AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 MINUTE))
@@ -513,12 +475,11 @@ class ZL_Lead_Interaction {
 		foreach ( $stale as $row ) {
 			$bid = (int) $row['id'];
 
-			// Check ZL_Progress for recent heartbeat
 			$has_recent_heartbeat = false;
 			if ( class_exists( 'ZL_Progress' ) ) {
 				$progress = ZL_Progress::get( $bid );
 				if ( $progress && isset( $progress['updated_at'] ) ) {
-					$last_beat = strtotime( $progress['updated_at'] );
+					$last_beat = (int) $progress['updated_at'];
 					if ( $last_beat && ( time() - $last_beat ) < 1800 ) {
 						$has_recent_heartbeat = true;
 					}
@@ -526,15 +487,14 @@ class ZL_Lead_Interaction {
 			}
 
 			if ( $has_recent_heartbeat ) {
-				continue; // Batch is still active
+				continue;
 			}
 
-			// Mark as failed
 			$wpdb->update(
 				$wpdb->prefix . 'zl_batches',
 				array(
 					'status'        => 'failed',
-					'error_message' => 'Timed out: no progress for 30+ minutes.',
+					'error_message' => __( 'Nothing was heard from this search for half an hour, so it has been closed out. Run it again.', 'zorderz' ),
 					'updated_at'    => current_time( 'mysql', true ),
 				),
 				array( 'id' => $bid ),
@@ -542,62 +502,45 @@ class ZL_Lead_Interaction {
 				array( '%d' )
 			);
 
-			// Clean up orphaned transients for this batch
 			$transient_keys = array(
-				"zl_batch_{$bid}_customers",
 				"zl_batch_{$bid}_options",
 				"zl_batch_{$bid}_candidates",
 				"zl_batch_{$bid}_expanded_filter",
-				"zl_batch_{$bid}_unique_names",
-				"zl_batch_{$bid}_cmeta",
+				"zl_batch_{$bid}_enrich_state",
+				"zl_batch_{$bid}_relay_token",
 			);
 			foreach ( $transient_keys as $tk ) {
 				delete_transient( $tk );
 			}
-			// v2.0.0: Delete chunked customer transients (up to 50 chunks for very large batches)
 			for ( $ci = 0; $ci < 50; $ci++ ) {
 				$chunk_key = "zl_batch_{$bid}_cchunk_{$ci}";
 				if ( get_transient( $chunk_key ) === false ) {
-					break; // No more chunks
+					break;
 				}
 				delete_transient( $chunk_key );
 			}
 
-			// Release user lock
-			// Find the batch creator to clear their lock
-			$batch_row = $wpdb->get_row( $wpdb->prepare(
-				"SELECT batch_tag FROM {$wpdb->prefix}zl_batches WHERE id = %d", $bid
-			), ARRAY_A );
 
-			error_log( "ZL stale batch cleanup: Batch #{$bid} marked as failed (no heartbeat for 30+ min)." );
+			// Whoever ran it may start the next. The lock holds the search's number: another search's lock stays.
+			$lock = 'zl_batch_lock_' . (int) ( $row['created_by'] ?? 0 );
+			if ( (int) get_transient( $lock ) === $bid ) {
+				delete_transient( $lock );
+			}
+
+			error_log( "Zorderz Leads: search #{$bid} closed out: nothing heard from it for half an hour." );
 		}
 
-		// Also clean orphaned user locks older than 30 min
-		$wpdb->query(
-			"DELETE FROM {$wpdb->options}
-			 WHERE option_name LIKE '_transient_zl_batch_lock_%'
-			 AND option_value < " . ( time() - 1800 )
-		);
 	}
 
 	// ═══════════════════════════════════════════════════════════════
-	// SALESPERSON RESOLUTION
+	// WHO IS WHO
 	// ═══════════════════════════════════════════════════════════════
 
 	/**
-	 * Resolve a WordPress user ID to their salesperson code.
-	 *
-	 * Resolution order:
-	 *   1. User meta 'zl_salesperson_code' (explicit override)
-	 *   2. Match user_login against salespeople[].code (case-insensitive)
-	 *   3. Match display_name against salespeople[].name (partial)
-	 *   4. Future: Theme territory system (zdz_user_territory meta)
-	 *
-	 * @param int $user_id
-	 * @return string Salesperson code or empty string.
+	 * A user's salesperson code: the one on their profile (user meta zl_salesperson_code), else the salesperson whose code is
+	 * their user name, whose name is in theirs, or whose code is their initials. '' when there is none.
 	 */
 	public static function resolve_salesperson_code( $user_id ) {
-		// 1. Explicit meta override
 		$override = get_user_meta( $user_id, 'zl_salesperson_code', true );
 		if ( ! empty( $override ) ) {
 			return $override;
@@ -610,21 +553,18 @@ class ZL_Lead_Interaction {
 
 		$salespeople = function_exists( 'zl_salespeople' ) ? zl_salespeople() : array();
 
-		// 2. Username code match
 		foreach ( $salespeople as $sp ) {
 			if ( strtolower( $sp['code'] ?? '' ) === strtolower( $user->user_login ) ) {
 				return $sp['code'];
 			}
 		}
 
-		// 3. Display name match
 		foreach ( $salespeople as $sp ) {
 			if ( ! empty( $sp['name'] ) && stripos( $user->display_name, $sp['name'] ) !== false ) {
 				return $sp['code'];
 			}
 		}
 
-		// 4. Check user initials meta (used by theme)
 		$initials = get_user_meta( $user_id, 'zdz_salesperson_initials', true );
 		if ( ! empty( $initials ) ) {
 			foreach ( $salespeople as $sp ) {
@@ -634,47 +574,8 @@ class ZL_Lead_Interaction {
 			}
 		}
 
-		// 5. Future: theme territory system
-		// $territory = get_user_meta( $user_id, 'zdz_user_territory', true );
 
 		return '';
 	}
 
-	/**
-	 * Get the territory zip codes for a salesperson code.
-	 *
-	 * @param string $sp_code
-	 * @return string[] Array of zip codes.
-	 */
-	public static function get_territory_zips( $sp_code ) {
-		if ( empty( $sp_code ) ) {
-			return array();
-		}
-
-		$zip_map = function_exists( 'zl_zip_territories' ) ? zl_zip_territories() : array();
-		$zips    = array();
-
-		// Also check the salesperson's territory codes (from the Party-bound roster).
-		$salespeople = function_exists( 'zl_salespeople' ) ? zl_salespeople() : array();
-
-		$territory_codes = array();
-		foreach ( $salespeople as $sp ) {
-			if ( strtoupper( $sp['code'] ?? '' ) === strtoupper( $sp_code ) ) {
-				$territory_codes = array_map( 'trim', explode( ',', strtoupper( $sp['territories'] ?? '' ) ) );
-				break;
-			}
-		}
-
-		if ( empty( $territory_codes ) ) {
-			$territory_codes = array( strtoupper( $sp_code ) );
-		}
-
-		foreach ( $zip_map as $zip => $terr ) {
-			if ( in_array( strtoupper( $terr ), $territory_codes, true ) ) {
-				$zips[] = (string) $zip;
-			}
-		}
-
-		return $zips;
-	}
 }

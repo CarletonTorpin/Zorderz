@@ -165,9 +165,10 @@ final class GuidedTourTest extends TestCase {
 		return array(
 			'sales'    => $this->person(),
 			'operator' => $this->person( array( 'role' => 'zdz_operator', 'role_label' => 'Operator', 'stub' => true, 'jobs' => 'crew', 'tiles' => 'operator', 'can' => array( 'handoff_jobs' => true, 'lead_crew' => true, 'view_others_data' => true ) ) ),
-			'tech'     => $this->person( array( 'role' => 'zdz_tech', 'role_label' => 'Field Tech', 'tiles' => 'tech', 'apps' => array( 'jobs', 'scheduler', 'internal-messaging', 'hours', 'zdz-camera' ), 'names' => array( 'jobs' => 'Jobs', 'hours' => 'Hours', 'zdz-camera' => 'Camera' ), 'descs' => array( 'zdz-camera' => 'Take photos and manage your photo library' ), 'can' => array( 'view_others_data' => true, 'access_web_research' => true, 'upload_to_knowledge_vault' => true ) ) ),
-			'shop'     => $this->person( array( 'role' => 'zdz_mfg', 'role_label' => 'Shop Foreman', 'tiles' => 'shop', 'jobs' => 'shop', 'can' => array( 'lead_crew' => true ) ) ),
-			'lead'     => $this->person( array( 'jobs' => 'crew', 'crew' => 2, 'self_schedule' => true ) ),
+			'tech'     => $this->person( array( 'role' => 'zdz_tech', 'role_label' => 'Field Staff', 'tiles' => 'tech', 'apps' => array( 'jobs', 'scheduler', 'internal-messaging', 'hours', 'zdz-camera' ), 'names' => array( 'jobs' => 'Jobs', 'hours' => 'Hours', 'zdz-camera' => 'Camera' ), 'descs' => array( 'zdz-camera' => 'Take photos and manage your photo library' ), 'can' => array( 'view_others_data' => true, 'access_web_research' => true, 'upload_to_knowledge_vault' => true ) ) ),
+			'shop'     => $this->person( array( 'role' => 'zdz_mfg', 'role_label' => 'Production Lead', 'tiles' => 'shop', 'jobs' => 'shop', 'can' => array( 'lead_crew' => true ) ) ),
+			'lead'     => $this->person( array( 'jobs' => 'crew', 'crew' => 2, 'time_rule' => 'own' ) ),
+			'asks'     => $this->person( array( 'jobs' => 'own', 'time_rule' => 'office' ) ),
 			'every'    => $this->person( array( 'apps' => $every, 'names' => array_combine( $every, array_map( 'ucfirst', $every ) ), 'descs' => array_fill_keys( $every, 'What it is for' ), 'can' => array_fill_keys( array( 'handoff_jobs', 'view_own_commission', 'view_company_revenue', 'view_others_data', 'access_web_research', 'upload_to_knowledge_vault', 'view_team_projects' ), true ) ) ),
 			'preview'  => $this->person( array( 'preview' => 'Salesperson', 'first_name' => '' ) ),
 			'nothing'  => ZDZ_Tour::normalize_profile( array( 'uid' => 9 ) ),
@@ -216,6 +217,37 @@ final class GuidedTourTest extends TestCase {
 		}
 	}
 
+	/** A renamed button leaves the tour behind: every name it tells a person to press stands in the app it is said of. */
+	public function test_the_tour_names_buttons_that_are_there(): void {
+		$root  = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/';
+		$names = array(
+			'estimate' => array( 'New estimate', 'Read it', 'Open', 'History' ),
+			'jobs'     => array( 'Send as job', 'Send jobs', 'Present', 'Future', 'Set time', 'Schedule', 'Mark done' ),
+		);
+		$steps = $this->raw_builtin();
+		foreach ( $this->team_tours() as $p ) {
+			$steps = array_merge( $steps, ZDZ_Tour::steps( 'team', $p ) );
+		}
+		$said = implode( "\n", array_unique( array_filter( array_column( $steps, 'do' ) ) ) );
+		foreach ( $names as $app => $list ) {
+			$code = '';
+			foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root . $app, FilesystemIterator::SKIP_DOTS ) ) as $f ) {
+				if ( in_array( $f->getExtension(), array( 'php', 'js' ), true ) && false === strpos( (string) $f, '/tests/' ) ) {
+					$code .= file_get_contents( (string) $f );
+				}
+			}
+			foreach ( $list as $name ) {
+				$this->assertMatchesRegularExpression( '/[\'">]' . preg_quote( $name, '/' ) . '[\'"<]/', $code, $app . ' has "' . $name . '"' );
+				$this->assertStringContainsString( $name, $said, 'the tour says "' . $name . '"' );
+			}
+		}
+		preg_match_all( '/\b(?:[Cc]lick|[Pp]ress) ([A-Z][a-z]+(?: (?:it|as|to|[a-z]+))?)(?=[.,]| to | on )/', $said, $all );
+		$known = array_merge( ...array_values( $names ) );
+		foreach ( array_unique( $all[1] ) as $name ) {
+			$this->assertContains( $name, $known, 'a button the tour names: add it here with the app it stands in' );
+		}
+	}
+
 	public function test_a_step_is_cleaned_before_the_page_gets_it(): void {
 		$this->assertNull( ZDZ_Tour::clean_step( 'step' ) );
 		$this->assertNull( ZDZ_Tour::clean_step( array( 'id' => 'x', 'title' => 'Hi' ) ), 'no text: not shown' );
@@ -227,6 +259,7 @@ final class GuidedTourTest extends TestCase {
 				'body'    => "Line one\n\n<script>bad()</script>line two",
 				'target'  => '#a <img onerror=x>',
 				'reach'   => 'a{color:red}',
+				'clear'   => '<b>',
 				'screen'  => 'jobs',
 				'next_on' => 'hover',
 			)
@@ -237,6 +270,7 @@ final class GuidedTourTest extends TestCase {
 		$this->assertStringNotContainsString( '<', $s['body'] );
 		$this->assertSame( '', $s['target'], 'markup in a selector: dropped' );
 		$this->assertSame( '', $s['reach'] );
+		$this->assertSame( '', $s['clear'] );
 		$this->assertSame( array( 'jobs' ), $s['apps'] );
 		$this->assertSame( '', $s['next_on'] );
 		$this->assertSame( array(), $s['list'] );
@@ -385,11 +419,11 @@ final class GuidedTourTest extends TestCase {
 		$this->assertArrayHasKey( 'step_of', $js['labels'] );
 		$this->assertTrue( false !== json_encode( $js ), 'plain data' );
 		foreach ( $js['steps'] as $s ) {
-			$this->assertSame( array( 'id', 'chapter', 'title', 'body', 'do', 'note', 'list', 'target', 'reach', 'apps', 'screen', 'show', 'next_on' ), array_keys( $s ), 'what to show, not who it is for' );
+			$this->assertSame( array( 'id', 'chapter', 'title', 'body', 'do', 'note', 'list', 'target', 'reach', 'clear', 'apps', 'screen', 'show', 'next_on' ), array_keys( $s ), 'what to show, not who it is for' );
 		}
 		$this->assertTrue( $js['team']['on'] );
 		$this->assertSame( '/tour/team', substr( $js['team']['rest'], -10 ) );
-		$this->assertSame( array( 'Salesperson', 'Operator', 'Shop Foreman', 'Field Tech' ), array_column( $js['team']['roles'], 'label' ), 'never an administrator\'s role, never the shared device' );
+		$this->assertSame( array( 'Salesperson', 'Operator', 'Production Lead', 'Field Staff' ), array_column( $js['team']['roles'], 'label' ), 'never an administrator\'s role, never the shared device' );
 		$this->assertStringContainsString( 'zdz_view_as=zdz_sales', $js['team']['roles'][0]['url'] );
 		$this->assertStringContainsString( 'zdz_tour=start', $js['team']['roles'][0]['url'] );
 		$this->assertStringContainsString( 'zdz_view_as_user=0', $js['team']['roles'][0]['url'], 'a person previewed before does not win over the role' );
@@ -495,7 +529,10 @@ final class GuidedTourTest extends TestCase {
 			$this->assertArrayNotHasKey( $id, $tour, $id );
 		}
 		$this->assertSame( 'The bar along the bottom holds Apps, Jobs, Team (your messages), Chat and Notices. It tucks away while an app is open, and Back brings it back.', $tour['team_nav']['body'] );
-		$this->assertStringContainsString( 'whoever sent it', $tour['team_jobs_given']['note'] );
+		$this->assertStringContainsString( 'Ask for another time', $tour['team_jobs_given']['note'] );
+		foreach ( array( 'own' => 'yourself with Set time', 'office' => 'whoever sent it' ) as $rule => $says ) {
+			$this->assertStringContainsString( $says, $this->tour( $this->person( array( 'time_rule' => $rule ) ) )['team_jobs_given']['note'] );
+		}
 		$this->assertStringContainsString( 'your own work, not other people', $tour['team_chat']['body'] );
 		$this->assertStringContainsString( 'web too', $tour['team_chat']['body'] );
 		$list = $tour['team_role']['list'];

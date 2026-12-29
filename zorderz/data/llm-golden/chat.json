@@ -11,7 +11,7 @@
      "content": [
       {
        "type": "text",
-       "text": "Made-up jobs:\nEX-1 zone-1 install AA\nEX-2 zone-2 measure BB\nEX-3 zone-1 install AA\nEX-4 zone-3 repair AA\nEX-5 zone-1 measure BB\nEX-6 zone-4 install CC",
+       "text": "Made-up jobs:\nEX-1 zone-1 install AA\nEX-2 zone-2 delivery BB\nEX-3 zone-1 install AA\nEX-4 zone-3 repair AA\nEX-5 zone-1 delivery BB\nEX-6 zone-4 install CC",
        "cache": "1h"
       },
       {
@@ -38,7 +38,7 @@
      "content": [
       {
        "type": "text",
-       "text": "Made-up jobs:\nEX-1 zone-1 install AA\nEX-2 zone-2 measure BB\nEX-3 zone-1 install AA\nEX-4 zone-3 repair AA\nEX-5 zone-1 measure BB\nEX-6 zone-4 install CC",
+       "text": "Made-up jobs:\nEX-1 zone-1 install AA\nEX-2 zone-2 delivery BB\nEX-3 zone-1 install AA\nEX-4 zone-3 repair AA\nEX-5 zone-1 delivery BB\nEX-6 zone-4 install CC",
        "cache": "1h"
       },
       {

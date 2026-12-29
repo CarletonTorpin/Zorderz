@@ -1,0 +1,80 @@
+/* Zorderz Jobs - an opened job (assets/js/job-sheet.js), inside the platform's sheet. Theme tokens only; phone first. Text is
+   14px or more in an ink made for text; whatever is pressed is 44px high. */
+.zjobs { display: flex; flex-direction: column; gap: 12px; color: var(--sys-text); font-size: var(--ref-font-sm, 14px); line-height: 1.45; }
+.zjobs [hidden] { display: none; }
+.zjobs :is(p, h3, dl, dd, ol, ul) { margin: 0; padding: 0; }
+.zjobs h3 { font-size: var(--ref-font-base, 16px); font-weight: var(--sys-font-wt-sb, 600); }
+.zjobs-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.zjobs-kind { font-size: var(--ref-font-base, 16px); font-weight: var(--sys-font-wt-sb, 600); }
+.zjobs-quiet { font-size: var(--zdz-type-meta, 14px); font-weight: 400; color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zjobs-lines { white-space: pre-line; overflow-wrap: anywhere; }
+.zjobs-badge { padding: 3px 10px; border: 1px solid var(--sys-tint-border, transparent); border-radius: 999px; font-size: var(--zdz-type-meta, 14px); font-weight: var(--sys-font-wt-sb, 600); background: var(--sys-tint-info-bg, var(--sys-bg-alt)); color: var(--sys-tint-info-fg, var(--sys-text)); }
+.zjobs-badge.is-in-progress, .zjobs-badge.is-pending-close { background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zjobs-badge.is-done { background: var(--sys-tint-success-bg, var(--sys-bg-alt)); color: var(--sys-tint-success-fg, var(--sys-text)); }
+.zjobs-badge.is-cancelled { background: var(--sys-bg-alt); color: var(--sys-text-sec); }
+
+/* The sheet keeps its height from one part to the next, so that the row of parts stays where it was pressed. */
+.zdz-sheet.zjobs-sheet { min-height: min(88vh, 88dvh); }
+@media (min-width: 820px) { .zdz-sheet.zjobs-sheet { max-width: 640px; min-height: min(80vh, 720px); } }
+
+/* The four parts, in one row that scrolls when the words are long. */
+.zjobs-tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--sys-border); scrollbar-width: none; }
+.zjobs-tabs:empty { display: none; }
+.zjobs-tab { flex: 1 0 auto; min-height: 44px; padding: 8px 5px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--sys-text-sec); font: inherit; font-weight: var(--sys-font-wt-sb, 600); white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.zjobs-tab[aria-selected="true"] { color: var(--sys-text); border-bottom-color: var(--sys-brand); }
+.zjobs-n { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--sys-bg-alt); color: var(--sys-text); text-align: center; font-variant-numeric: tabular-nums; }
+.zjobs :is(.zjobs-tab, .zjobs-link, .zjobs-btn, .zjobs-name, a, textarea, .zjobs-find):focus-visible { outline: 3px solid var(--sys-brand); outline-offset: -2px; }
+.zjobs-msg { outline: none; }
+.zjobs-msg:empty { display: none; }
+.zjobs-msg.is-bad { color: var(--sys-tint-error-fg, var(--sys-error)); }
+.zjobs-part { display: flex; flex-direction: column; gap: 14px; }
+.zjobs-sec { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--sys-border); }
+
+.zjobs-facts { display: flex; flex-direction: column; }
+.zjobs-row { display: grid; grid-template-columns: minmax(96px, 30%) 1fr; gap: 4px 12px; padding: 6px 0; }
+.zjobs-row + .zjobs-row { border-top: 1px solid var(--sys-border); }
+.zjobs-row dt { color: var(--sys-text-sec); }
+.zjobs-row dd { min-width: 0; overflow-wrap: anywhere; }
+.zjobs-row a { color: var(--sys-text); text-decoration: underline; text-underline-offset: 3px; }
+.zjobs-source, .zjobs-this { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--sys-bg-alt); color: var(--sys-text); font-size: var(--zdz-type-meta, 14px); font-weight: 400; }
+.zjobs-access { display: flex; align-items: flex-start; gap: 8px; padding: 8px 11px; border: 1px solid var(--sys-tint-border, transparent); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zjobs-access > svg, .zjobs-access > i { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+
+.zjobs-link { min-height: 44px; margin: -10px 0; padding: 0 4px; border: 0; background: none; color: var(--sys-text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.zjobs-note .zjobs-link { align-self: flex-start; margin: 0 0 0 -4px; }
+.zjobs-link[data-sure="1"] { color: var(--sys-tint-error-fg, var(--sys-error)); }
+.zjobs-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-bg); color: var(--sys-text); font: inherit; font-weight: var(--sys-font-wt-sb, 600); text-decoration: none; cursor: pointer; touch-action: manipulation; }
+.zjobs-btn svg, .zjobs-btn i { width: 18px; height: 18px; flex: none; }
+.zjobs-btn.is-main { align-self: flex-start; background: var(--sys-brand); border-color: var(--sys-brand); color: var(--sys-text-brand, #fff); }
+.zjobs-btn:disabled { opacity: .55; cursor: default; }
+
+.zjobs-sold { list-style: none; display: flex; flex-direction: column; }
+.zjobs-sold li { padding: 6px 0; }
+.zjobs-sold li + li { border-top: 1px solid var(--sys-border); }
+.zjobs-sold li.is-mine { padding-left: 8px; border-left: 3px solid var(--sys-brand); }
+.zjobs-line { display: flex; align-items: baseline; gap: 10px; }
+.zjobs-line-n { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.zjobs-line-q, .zjobs-line-a { flex: none; font-variant-numeric: tabular-nums; }
+.zjobs-line.is-total { padding-top: 6px; border-top: 1px solid var(--sys-border); font-weight: var(--sys-font-wt-sb, 600); }
+
+.zjobs-form { display: flex; flex-direction: column; gap: 8px; }
+.zjobs-form > label:first-child { font-weight: var(--sys-font-wt-sb, 600); }
+.zjobs textarea, .zjobs-find { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-bg); color: var(--sys-text); font: inherit; font-size: 16px; }
+.zjobs-find { min-height: 44px; }
+.zjobs-tick { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.zjobs-tick input { width: 20px; height: 20px; flex: none; margin: 0; }
+.zjobs-note { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
+.zjobs-note + .zjobs-note { border-top: 1px solid var(--sys-border); }
+.zjobs-note-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.zjobs-note-top .zjobs-quiet { margin-left: auto; }
+.zjobs-answers { margin-left: 14px; padding-left: 10px; border-left: 2px solid var(--sys-border); }
+
+.zjobs-names { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+.zjobs-name { min-height: 44px; padding: 8px 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 8px); background: var(--sys-bg); color: var(--sys-text); font: inherit; text-align: left; cursor: pointer; }
+.zjobs-name[aria-pressed="true"] { border-color: var(--sys-brand); border-width: 2px; }
+.zjobs-name:disabled { opacity: .55; }
+
+.zjobs-time { list-style: none; display: flex; flex-direction: column; }
+.zjobs-time li { position: relative; display: flex; flex-direction: column; padding: 0 0 14px 20px; }
+.zjobs-time li::before { content: ""; position: absolute; left: 0; top: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--sys-brand); }
+.zjobs-time li:not(:last-child)::after { content: ""; position: absolute; left: 4px; top: 17px; bottom: -4px; width: 1px; background: var(--sys-border); }

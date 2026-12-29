@@ -15,6 +15,10 @@
  * and a person's denied apps still win). What is inside is decided by those rules too. The widget
  * answers null for anyone Charts does not allow, so a granted tile never shows an empty card.
  *
+ * An account in Privacy View never gets this widget, the full screen or charts.js. While the totals
+ * door is open to it (ZCH_Agg::pv_open()) its card is that door's own: a small script with nothing to
+ * search, open, export or save.
+ *
  * @package Zorderz\Charts
  */
 
@@ -38,12 +42,25 @@ if ( ! class_exists( 'ZCH_App' ) ) {
 			add_action( 'wp_enqueue_scripts', array( __CLASS__, 'enqueue' ) );
 		}
 
-		/** The dashboard is a front-end page: load Charts there for people Charts allows. */
-		public static function enqueue() {
-			if ( is_admin() || ! is_user_logged_in() || ! ZCH_Access::allowed( get_current_user_id() ) ) {
-				return;
+		/**
+		 * Which card this person gets: 'charts' (Charts itself), 'totals' (an account in Privacy View, while the totals door
+		 * is open to it) or '' (none).
+		 */
+		public static function card_of( int $uid ): string {
+			if ( ZCH_Access::privacy_view( $uid ) ) {
+				return ZCH_Access::totals_open( $uid ) ? 'totals' : '';
 			}
-			ZCH_Admin::enqueue( 'widget' );
+			return ZCH_Access::allowed( $uid ) ? 'charts' : '';
+		}
+
+		/** The dashboard is a front-end page: load there what the person's card needs, and nothing of the other's. */
+		public static function enqueue() {
+			$card = is_admin() || ! is_user_logged_in() ? '' : self::card_of( (int) get_current_user_id() );
+			if ( 'totals' === $card ) {
+				ZCH_Agg::enqueue();
+			} elseif ( 'charts' === $card ) {
+				ZCH_Admin::enqueue( 'widget' );
+			}
 		}
 
 		public function get_config(): array {
@@ -77,8 +94,9 @@ if ( ! class_exists( 'ZCH_App' ) ) {
 		 * on any child: the dashboard's .dash-widget-body{overflow:clip} is a cross-app contract.
 		 */
 		public function render_dashboard_widget( int $user_id ): ?string {
-			if ( ! ZCH_Access::allowed( $user_id ) ) {
-				return null;
+			$card = self::card_of( $user_id );
+			if ( 'charts' !== $card ) {
+				return 'totals' === $card ? ZCH_Agg::widget_html() : null;
 			}
 			return '<div class="zch zch-w" data-zch-widget="1">'
 				. '<div class="zch-w-skel" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'

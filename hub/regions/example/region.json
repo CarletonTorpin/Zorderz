@@ -10,7 +10,6 @@
   -99.98
  ],
  "cell": 0.001,
- "county_name": "EXAMPLE",
  "census": {
   "zips": [
    "00011",
@@ -21,22 +20,52 @@
   ]
  },
  "labels": {
-  "safety_site": "Safety site",
-  "safety_council": "Safety council"
+  "community": "Neighborhood association",
+  "district": "Park district",
+  "hazard_top": "In a flood zone",
+  "hazard_second": "At the edge of a flood zone",
+  "hazard": "In or near a flood zone",
+  "event": "flood",
+  "events": "floods"
  },
  "source": "A fictional region for trying the hub. Every place, ZIP code and number here is invented.",
  "words": {
-  "safety_site": [
-   "safety site",
-   "safety sites"
+  "community": [
+   "neighborhood association",
+   "neighborhood associations",
+   "association",
+   "associations"
   ],
-  "safety_council": [
-   "safety council",
-   "safety councils"
+  "district": [
+   "park district",
+   "park districts"
+  ],
+  "hazard": [
+   "flood zone",
+   "flood zones",
+   "flood risk"
+  ],
+  "past_event": [
+   "flooded before",
+   "past floods",
+   "flood history"
+  ],
+  "near_coast": [
+   "waterfront"
+  ]
+ },
+ "seasons": {
+  "flood season": [
+   3,
+   5
   ]
  },
  "zip_prefixes": [
   "000"
+ ],
+ "coast_side_miles": 2,
+ "coast_names": [
+  "inland ridge"
  ],
  "layers": {
   "addresses": {
@@ -44,16 +73,16 @@
    "path": "addresses.json",
    "source": "invented address points",
    "fields": {
-    "NUM": "house_num",
+    "COMMUNITY": "place_name",
     "FRAC": "house_frac",
-    "PREDIR": "pre_dir",
     "NAME": "street_name",
+    "NUM": "house_num",
+    "PARCEL": "parcel_id",
     "POSTDIR": "post_dir",
+    "PREDIR": "pre_dir",
     "SUFFIX": "street_type",
     "UNIT": "unit_num",
-    "ZIP": "zip_code",
-    "PARCEL": "parcel_id",
-    "COMMUNITY": "place_name"
+    "ZIP": "zip_code"
    }
   },
   "points": {
@@ -61,19 +90,19 @@
    "path": "points.json",
    "source": "invented address points",
    "fields": {
-    "NUM": "house_num",
+    "COMMUNITY": "place_name",
     "FRAC": "house_frac",
-    "PREDIR": "pre_dir",
+    "JURIS": "juris_code",
+    "KIND": "addr_kind",
     "NAME": "street_name",
+    "NUM": "house_num",
+    "PARCEL": "parcel_id",
     "POSTDIR": "post_dir",
+    "PREDIR": "pre_dir",
+    "SEGMENT": "segment_id",
     "SUFFIX": "street_type",
     "UNIT": "unit_num",
-    "JURIS": "juris_code",
-    "ZIP": "zip_code",
-    "SEGMENT": "segment_id",
-    "PARCEL": "parcel_id",
-    "COMMUNITY": "place_name",
-    "KIND": "addr_kind"
+    "ZIP": "zip_code"
    }
   },
   "parcels": {
@@ -81,21 +110,21 @@
    "path": "parcels.json",
    "source": "invented parcels",
    "fields": {
-    "PARCEL": "parcel_id",
     "ACRES": "lot_acres",
     "CLASS": "use_class",
-    "JURIS": "juris_code"
+    "JURIS": "juris_code",
+    "PARCEL": "parcel_id"
    }
   },
-  "fires": {
+  "past_events": {
    "kind": "file",
-   "path": "fires.json",
-   "source": "an invented fire history",
+   "path": "past_events.json",
+   "source": "an invented flood history",
    "fields": {
-    "YEAR": "fire_year",
-    "NAME": "fire_name",
-    "ACRES": "burn_acres",
-    "ALARM": "start_date"
+    "YEAR": "flood_year",
+    "START": "start_date",
+    "NAME": "",
+    "SIZE": ""
    }
   },
   "tax": {
@@ -111,41 +140,120 @@
   "hazard": {
    "kind": "file",
    "path": "hazard.json",
-   "label": "Example hazard zones (invented)",
+   "label": "Example flood zones (invented)",
    "fields": {
-    "CLASS": "hazard_class"
+    "CLASS": "zone_class"
    },
    "classes": {
-    "very_high": [
-     3
+    "top": [
+     "AE"
     ],
-    "high": [
-     2
+    "second": [
+     "X"
     ]
    }
   },
-  "safety_sites": {
+  "communities": {
    "kind": "file",
-   "path": "safety_sites.layer.json",
-   "source": "an invented safety site",
+   "path": "communities.json",
+   "source": "an invented list of neighborhood associations",
    "fields": {
-    "NAME": "SiteName",
-    "STATUS": "Status",
-    "CITY": "City",
-    "RESIDENTS": "Residents",
-    "YEAR": "YearRecognized"
+    "NAME": "assoc_name",
+    "TOWN": "town",
+    "YEAR": "",
+    "SIZE": ""
    }
   },
-  "safety_councils": {
+  "districts": {
    "kind": "file",
-   "path": "safety_councils.json",
-   "source": "an invented council"
+   "path": "districts.json",
+   "source": "an invented park district"
+  },
+  "roads": {
+   "kind": "file",
+   "path": "roads.json",
+   "source": "invented streets",
+   "fields": {
+    "CLASS": "road_class",
+    "FROM_LEVEL": "start_level",
+    "LEFT_JURIS": "left_juris",
+    "RIGHT_JURIS": "right_juris",
+    "SEGMENT": "segment_id",
+    "TO_LEVEL": "end_level"
+   },
+   "classes": {
+    "private": [
+     "P"
+    ],
+    "walkable": [
+     "L",
+     "C",
+     "P"
+    ],
+    "residential": [
+     "L",
+     "P"
+    ]
+   },
+   "ground_level": 1
+  },
+  "land_use": {
+   "kind": "file",
+   "path": "land_use.json",
+   "source": "invented land use",
+   "fields": {
+    "CLASS": "use_code"
+   },
+   "classes": {
+    "school_high": [
+     21
+    ],
+    "school_middle": [
+     22
+    ],
+    "school_elementary": [
+     23
+    ],
+    "school_other": [
+     24
+    ],
+    "worship": [
+     31
+    ],
+    "shopping": [
+     41
+    ]
+   }
+  },
+  "sidewalks": {
+   "kind": "file",
+   "path": "sidewalks.json",
+   "source": "an invented sidewalk record",
+   "fields": {
+    "STATUS": "walk_state"
+   },
+   "active": [
+    "in use"
+   ],
+   "complete_for": {
+    "jurisdictions": [
+     "EX"
+    ],
+    "classes": [
+     "C"
+    ]
+   }
+  },
+  "elevation": {
+   "kind": "file",
+   "path": "elevation.json",
+   "source": "invented heights"
   }
  },
  "files": {
   "zip_areas": "zip_areas.json",
   "known_places": "known_places.json",
-  "safety_recipes": "safety_sites.json"
+  "community_outlines": "community_outlines.json"
  },
  "building_classes": {
   "1": "single-family",

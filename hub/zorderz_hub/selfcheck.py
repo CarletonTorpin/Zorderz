@@ -2,22 +2,21 @@
 
 Three minutes after the hub starts (so right after every install) and every night at 02:17, the hub:
 
-  1. asks itself a few questions about finished periods, through the same path a person's question takes, and
+  1. asks itself a few questions about the last finished year, through the same path a person's question takes, and
      compares each answer with the one it accepted earlier (a baseline kept beside the logs). An answer about a
      finished period should not move: if one does, something in reading or counting changed;
   2. compares every year that had ended when golden_numbers.json was written with the store (the accepted
      numbers, written by the first `selfcheck --accept`);
-  3. checks the website's invoice feed and the data are recent (weekends and holidays don't count), and that the
-     model is loaded.
+  3. checks the website's invoice feed and the data are recent (weekends and the pack's closed days don't count), and
+     that the model is loaded.
 
 The result is a short list of codes (never figures, never names) in logs/selfcheck.json. /health carries it, and
 `attention`, one plain sentence for the Charts page and the website's alert email, when something needs a person.
 
-a baseline is only recorded from a clean run (rules answered, rows present,
-past years match, nothing failed) and `selfcheck --accept` re-records it after an intended change; years are
-compared only up to the year the golden file was written, so New Year doesn't alarm; days are counted up to
-yesterday and US holidays are skipped; the cheap checks (model, data) are re-done when /health asks, so a
-2 a.m. result isn't shown all day; each check runs on its own, and a failure is reported, not hidden.
+A baseline is only recorded from a clean run (rules answered, rows present, past years match, nothing failed) and
+`selfcheck --accept` re-records it after an intended change; years are compared only up to the year the golden file was
+written, so New Year doesn't alarm; days are counted up to yesterday; the cheap checks (model, data) are re-done when
+/health asks, so a 2 a.m. result isn't shown all day; each check runs on its own, and a failure is reported, not hidden.
 """
 import datetime as dt
 import hashlib
@@ -31,7 +30,7 @@ from pathlib import Path
 
 from . import compute
 from . import feed as feed_mod
-from . import names
+from . import names, notes_dates
 
 _log = logging.getLogger("zorderz_hub.selfcheck")
 VERSION = 1
@@ -39,22 +38,23 @@ AT = (2, 17)                      # 02:17 local, every night
 FIRST_DELAY = 180                 # seconds after the hub starts
 WEEKLY_DAY = 0                    # Monday: the weekly review is written after that night's check
 REFRESH_SECONDS = 300             # /health re-does the cheap checks at most this often
-# Questions about finished periods that the rules read alone and that skip the second look (one group, or one
-# period with 10 groups or fewer), so the check is quick, needs no model and gives the same answer every night.
+# Questions about finished periods ({y}: the last year that is over) that the rules read alone and that skip the second
+# look (one group, or one period with 10 groups or fewer), so the check is quick, needs no model and gives the same answer
+# every night.
 QUESTIONS = (
-    "Revenue in Q3 2025 vs Q3 2024",
-    "How much did we bill in summer 2025 (June through August)?",
-    "How many jobs did we do in 2025?",
-    "Units by month in 2025",
-    "Revenue by product in 2025",
+    "Revenue in Q3 {y} vs Q3 {before}",
+    "How much did we bill in summer {y} (June through August)?",
+    "How many jobs did we do in {y}?",
+    "Units by month in {y}",
+    "Revenue by product in {y}",
 )
 ACCESS = {"caller": "ui", "ops": ["health", "ask"], "scope": None, "money": True, "by_person": True,
           "line_items": "all", "kiosk": False}
 FEED_BUSINESS_DAYS = 2            # full business days with no invoice batch from the website (live mode only)
-DATA_BUSINESS_DAYS = 5            # full business days since the newest invoice's date (live mode only)
-# the sentences hold only fixed limits, never a count that grows by the hour. The website's alert email
-# sends each distinct sentence once a day, so "for 4 hours" then "for 5 hours" would have mailed every hour.
-# The live counts stay in facts (logs/selfcheck.json) for whoever looks.
+DATA_BUSINESS_DAYS = 5            # full business days since the newest invoice's date (live mode only); a business that
+                                  # bills less often says so in the config: "selfcheck": {"quiet_business_days": 15}
+# The sentences hold only fixed limits, never a count that grows by the hour: the website's alert email sends each
+# distinct sentence once a day. The live counts stay in facts (logs/selfcheck.json) for whoever looks.
 MESSAGES = {
     "no_data": "The hub has no data loaded.",
     "past_years_changed": "A past year's totals no longer match the accepted numbers.",
@@ -66,7 +66,7 @@ MESSAGES = {
                     "{ledger_limit} hours.",
     "website_silent": "The website's scheduled jobs haven't reached the hub for over {silent_limit} hours.",
     "data_stale": "The newest invoice is from {as_of}.",
-    "model_missing": "The question model isn't loaded in LM Studio; Charts answers with its rules only.",
+    "model_missing": "The question model isn't loaded in the local model server; Charts answers with its rules only.",
     "golden_missing": "The accepted numbers file (golden_numbers.json) wasn't found, so past years weren't checked.",
     "error": "Part of the self-check couldn't run ({what}).",
     # NOAA's newest day is normally 3-5 days old
@@ -81,7 +81,7 @@ MESSAGES = {
     "tunnel_token_missing": "The tunnel's token file on the hub computer is missing ({token_near}). The "
                             "tunnel stops at its next restart: restore it from the saved copy.",
     "key_file_open": "A key file on the hub computer can be read by other users ({open_files}): chmod 600 it.",
-    "keys_unchecked": "The Charts Mac's keys couldn't be checked ({keys_error}). On the hub computer: zorderz_hub keys status",
+    "keys_unchecked": "The hub computer's keys couldn't be checked ({keys_error}). On the hub computer: zorderz_hub keys status",
 }
 # what the page and the alert email show, most important first
 ATTENTION = ("no_data", "analytics_key_changed", "analytics_key_missing", "hub_secret_missing",
@@ -109,42 +109,28 @@ def _near(found, name):
 
 
 # ---------------------------------------------------------------- business days
-def _nth_weekday(year, month, weekday, n):
-    d = dt.date(year, month, 1)
-    d += dt.timedelta(days=(weekday - d.weekday()) % 7)
-    return d + dt.timedelta(weeks=n - 1)
+def closed_days(year, own=None):
+    """Days nothing is invoiced: New Year's Day, Christmas Day, and the ones the pack names (rules.yml closed_days). One
+    that is not named makes an alert come a day early, no more."""
+    first = dt.date(year, 1, 1)
+    return {first, dt.date(year, 12, 25)} | {notes_dates.day_of(first, rule) for rule in (own or {}).values()}
 
 
-def _last_weekday(year, month, weekday):
-    d = dt.date(year, month + 1, 1) - dt.timedelta(days=1) if month < 12 else dt.date(year, 12, 31)
-    return d - dt.timedelta(days=(d.weekday() - weekday) % 7)
-
-
-def holidays(year):
-    """Days the office is closed and nothing is invoiced (US: New Year, Memorial Day, the Fourth, Labor Day,
-    Thanksgiving and the day after, Christmas Eve and Day). A wrong guess only delays an alert by a day."""
-    days = {dt.date(year, 1, 1), dt.date(year, 7, 4), dt.date(year, 12, 24), dt.date(year, 12, 25),
-            _last_weekday(year, 5, 0), _nth_weekday(year, 9, 0, 1)}
-    thanks = _nth_weekday(year, 11, 3, 4)
-    days |= {thanks, thanks + dt.timedelta(days=1)}
-    return days
-
-
-def business_days_between(start, end):
-    """Business days after `start` up to and including `end` (dates): weekdays that aren't holidays."""
+def business_days_between(start, end, own=None):
+    """Business days after `start` up to and including `end` (dates): weekdays that aren't closed days."""
     if not start or not end or end <= start:
         return 0
     n, d = 0, start
     while d < end:
         d += dt.timedelta(days=1)
-        if d.weekday() < 5 and d not in holidays(d.year):
+        if d.weekday() < 5 and d not in closed_days(d.year, own):
             n += 1
     return n
 
 
-def full_business_days_since(start, today):
+def full_business_days_since(start, today, own=None):
     """Business days that have fully passed since `start`: today, still going, doesn't count."""
-    return business_days_between(start, today - dt.timedelta(days=1)) if start and today else 0
+    return business_days_between(start, today - dt.timedelta(days=1), own) if start and today else 0
 
 
 def _date(text):
@@ -267,7 +253,7 @@ class SelfCheck:
     def _answers(self, today):
         """{key: fingerprint} of the answers that can be compared; plus which failed or weren't the rules'."""
         got, failed, skipped = {}, [], []
-        for q in QUESTIONS:
+        for q in self.questions(today):
             out = self.hub.dispatch({"op": "ask", "question": q, "today": today.isoformat(), "user": "selfcheck",
                                      "access": ACCESS, "_selfcheck": True})
             key = hashlib.sha256(q.encode()).hexdigest()[:12]
@@ -278,6 +264,10 @@ class SelfCheck:
             else:
                 got[key] = fingerprint(out["data"])
         return got, failed, skipped
+
+    @staticmethod
+    def questions(today):
+        return [q.format(y=today.year - 1, before=today.year - 2) for q in QUESTIONS]
 
     def golden_year(self):
         """The year golden_numbers.json was written: its own note's first date, else the file's date."""
@@ -343,6 +333,10 @@ class SelfCheck:
             facts["key_files_open"] = open_files
         return codes, facts
 
+    def _quiet_days(self):
+        n = (self.hub.cfg.get("selfcheck") or {}).get("quiet_business_days")
+        return n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 366 else DATA_BUSINESS_DAYS
+
     def _live_codes(self, today=None, now_ts=None):
         """(codes, facts) for what changes during the day: data loaded, the model, the website's jobs, the feed."""
         codes, facts = [], {}
@@ -407,13 +401,13 @@ class SelfCheck:
                     pass
             facts["ledger_failing"] = bool(hb.get("ledger_failing"))
         else:                                       # an older website: full business days
-            days = full_business_days_since(got, today) if got else None
+            days = full_business_days_since(got, today, self.hub.pack.closed_days) if got else None
             facts["feed_business_days"] = days
             if days is None or days > FEED_BUSINESS_DAYS:
                 codes.append("feed_stale")
         as_of = _date(data.meta.get("data_as_of")) if data is not None else None
         facts["data_as_of"] = as_of.isoformat() if as_of else None
-        if as_of and full_business_days_since(as_of, today) > DATA_BUSINESS_DAYS:
+        if as_of and full_business_days_since(as_of, today, self.hub.pack.closed_days) > self._quiet_days():
             codes.append("data_stale")
         return codes, facts
 
@@ -555,7 +549,7 @@ class SelfCheck:
         return out
 
     def weekly_review(self, today=None):
-        """write this week's review (weekly.py) and remember its counts."""
+        """Write this week's review (weekly.py) and remember its counts."""
         from . import weekly
         from . import HUB_VERSION
         try:

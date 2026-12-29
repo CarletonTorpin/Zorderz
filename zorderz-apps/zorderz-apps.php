@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Zorderz Apps
  * Plugin URI:  https://zorderz.org
- * Description: The Zorderz app bundle - 30 apps (Camera, Media, Sketch Pad, Messaging, Quick-ID, Game, Invoices, Knowledge, Scheduler, Jobs, Surveys, Stock, Leads, Prep, Receipts, Estimates, Agreements, Commission, Chat, Dot Plot, Email, Mailbox Identity, Charts, Ai Workspace, Doorhangers, Route Planner, Hours, Security Monitor, Team Roles, Territories). Requires the Zorderz theme, which provides the dashboard, roles, permissions, shared media store, Item Engine and Core services these apps register into.
- * Version:     2.1.2
+ * Description: The Zorderz app bundle - 32 apps (Camera, Media, Sketch Pad, Messaging, Notes, Quick-ID, Game, Invoices, Knowledge, Scheduler, Jobs, Surveys, Stock, Leads, Prep, Receipts, Estimates, Agreements, Commission, Chat, Dot Plot, Email, Mailbox Identity, Charts, Ai Workspace, Doorhangers, Route Planner, Hours, Security Monitor, Team Roles, Territories, Lessons). Requires the Zorderz theme, which provides the dashboard, roles, permissions, shared media store, Item Engine and Core services these apps register into.
+ * Version:     2.2.0
  * Author:      Zorderz
  * Author URI:  https://zorderz.com
  * License:     GPL-2.0-or-later
@@ -19,9 +19,9 @@
  * still lives in its own directory under apps/ and keeps its own version,
  * constants and assets — bundling changes packaging, not architecture.
  *
- * Versioning: from 1.2.0 the theme and this bundle move in lockstep on one
- * number (the distribution version). The per-app constants below are internal
- * and drive each app's own dbDelta migrations; they are not the release number.
+ * Versioning: the theme and this bundle share one number. The apps' own version
+ * constants are internal and drive each app's table steps; they are not the
+ * release number.
  *
  * Each app registers itself with the theme through the `zdz_register_apps`
  * filter on `after_setup_theme`. An app whose dependencies are missing
@@ -43,15 +43,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /*
  * Bundle release version — the single number the theme and this bundle share in
- * lockstep. Derived from this file's own "Version:" header so it can never drift
- * from it. The in-place-upgrade gate on `init` (below) re-runs every
- * app's activation only when this differs from the stored `zdz_apps_version`
- * option, so a release that bumped the header but forgot a hardcoded constant
- * here would silently skip that re-activation. The literal is only a fallback
+ * lockstep, read from this file's own "Version:" header. The in-place-upgrade
+ * gate on `init` (below) re-runs every app's activation when it differs from the
+ * stored `zdz_apps_version` option, so a second copy of the number that somebody
+ * forgot to raise would skip that without a word. The literal is only a fallback
  * for the rare boot where get_file_data() is not yet available.
  */
 if ( ! defined( 'ZDZ_APPS_VERSION' ) ) {
-	$zdz_apps_ver = '2.1.2';
+	$zdz_apps_ver = '2.2.0';
 	if ( function_exists( 'get_file_data' ) ) {
 		$zdz_apps_hdr = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
 		if ( ! empty( $zdz_apps_hdr['Version'] ) ) {
@@ -64,18 +63,20 @@ if ( ! defined( 'ZDZ_APPS_VERSION' ) ) {
 }
 define( 'ZDZ_APPS_FILE', __FILE__ );
 define( 'ZDZ_APPS_DIR', plugin_dir_path( __FILE__ ) );
+require_once ZDZ_APPS_DIR . 'team-files.php'; // how every app stores a file the team made: private, under a random name
+require_once ZDZ_APPS_DIR . 'table-collation.php'; // a new table can be compared with the ones that are there
+require_once ZDZ_APPS_DIR . 'named-locks.php'; // a site on SQLite has the locks that MySQL has
+require_once ZDZ_APPS_DIR . 'class-zdz-doc-number.php'; // what an invoice's number can look like
+require_once ZDZ_APPS_DIR . 'asset-times.php'; // a changed script or style has a new address
+require_once ZDZ_APPS_DIR . 'boot-reads.php'; // what every request reads, read once
+require_once ZDZ_APPS_DIR . 'theme-match.php'; // the theme beside these apps is of the same release
+require_once ZDZ_APPS_DIR . 'update-once.php'; // after an update, one request does the work
+if ( zdz_apps_wait_for_theme() ) {
+	return;   // the theme is another one, or too old for them: they start with the first request beside the right one, which also brings their tables up to date
+}
+ZDZ_Boot_Reads::together();
+ZDZ_Update_Once::begin( get_option( 'zdz_apps_version' ), ZDZ_APPS_VERSION );
 
-/**
- * v1.1.7: optional runtime capture of PHP error_log() output to a readable file.
- *
- * On managed hosts (e.g. WP Engine) PHP's error_log is often routed to syslog and
- * there is no wp-content/debug.log, so the platform's own error_log() diagnostics
- * (chat/model failures, KV bridge, indexing) are not readable as a file. When an
- * admin turns this on (the zdz_debug_capture option, toggled via the diagnostics
- * endpoint), redirect subsequent error_log() output to a readable file that the
- * debug-log reader already picks up. Off by default — no behaviour change on a
- * normal install. Applied as early as possible so it catches the whole request.
- */
 /**
  * Where debug capture writes. Never a fixed, guessable path under wp-content: the file
  * holds runtime diagnostics, so it goes in a directory named from the site's own salt,
@@ -100,6 +101,16 @@ function zdz_apps_debug_log_path(): string {
 	return $dir . '/zorderz-debug.log';
 }
 
+/**
+ * Optional runtime capture of PHP error_log() output to a readable file.
+ *
+ * Many managed hosts send PHP's error_log to syslog and keep no
+ * wp-content/debug.log, so what the platform writes with error_log() cannot be
+ * read as a file. When an administrator turns this on (the zdz_debug_capture
+ * option, through the diagnostics endpoint), error_log() writes to a file the
+ * debug-log reader finds. Off by default. Applied as early as possible, so it
+ * catches the whole request.
+ */
 if ( function_exists( 'get_option' ) && get_option( 'zdz_debug_capture' ) ) {
 	@ini_set( 'log_errors', '1' );
 	@ini_set( 'error_log', zdz_apps_debug_log_path() );
@@ -124,7 +135,7 @@ function zdz_apps_manifest() {
 			'label'      => 'Media',
 			'file'       => 'apps/media/app.php',
 			'activate'   => null,
-			'deactivate' => null,
+			'deactivate' => 'zml_deactivate',
 		],
 		'sketch' => [
 			'label'      => 'Sketch Pad',
@@ -137,6 +148,12 @@ function zdz_apps_manifest() {
 			'file'       => 'apps/messaging/app.php',
 			'activate'   => 'zim_activate',
 			'deactivate' => 'zim_deactivate',
+		],
+		'notes' => [
+			'label'      => 'Notes',
+			'file'       => 'apps/notes/app.php',
+			'activate'   => 'znote_activate',
+			'deactivate' => 'znote_deactivate',
 		],
 		'quickid' => [
 			'label'      => 'Quick-ID',
@@ -190,7 +207,7 @@ function zdz_apps_manifest() {
 			'label'      => 'Leads',
 			'file'       => 'apps/leads/app.php',
 			'activate'   => 'zl_activate',
-			'deactivate' => 'zl_deactivate',
+			'deactivate' => null,
 		],
 		'prep' => [
 			'label'      => 'Prep',
@@ -294,6 +311,12 @@ function zdz_apps_manifest() {
 			'activate'   => 'zter_activate',
 			'deactivate' => 'zter_deactivate',
 		],
+		'lessons' => [
+			'label'      => 'Lessons',
+			'file'       => 'apps/lessons/app.php',
+			'activate'   => null,
+			'deactivate' => null,
+		],
 	];
 }
 
@@ -326,6 +349,44 @@ foreach ( zdz_apps_manifest() as $slug => $app ) {
 		);
 	}
 }
+
+/**
+ * Company Data (Tools -> Zorderz Data): what each app says of its own records, in apps/<app>/company-data.php. Asked for
+ * only when a file is made or read back, and whether or not the app itself could start: its records are there either way.
+ */
+add_filter(
+	'zdz_export_app_data',
+	function ( $areas ) {
+		$areas = is_array( $areas ) ? $areas : array();
+		foreach ( zdz_apps_manifest() as $slug => $app ) {
+			$file = ZDZ_APPS_DIR . 'apps/' . $slug . '/company-data.php';
+			$said = is_readable( $file ) ? include $file : null;
+			if ( is_array( $said ) ) {
+				$areas[ $slug ] = $said + array( 'label' => $app['label'] );
+			}
+		}
+		return $areas;
+	}
+);
+
+/**
+ * Zorderz -> Turned off as it ships (ZDZ_Turned_Off, the theme): what of each app waits for a switch or a value, in
+ * apps/<app>/turned-off.php. Asked for only when that page is opened; an app that did not start is not on it.
+ */
+add_filter(
+	'zdz_turned_off',
+	function ( $groups ) {
+		$groups = is_array( $groups ) ? $groups : array();
+		foreach ( zdz_apps_manifest() as $slug => $app ) {
+			$file = ZDZ_APPS_DIR . 'apps/' . $slug . '/turned-off.php';
+			$rows = is_readable( $file ) ? include $file : null;
+			if ( is_array( $rows ) ) {
+				$groups[ $slug ] = array( 'label' => $app['label'], 'rows' => $rows );
+			}
+		}
+		return $groups;
+	}
+);
 
 /**
  * Activation — run every bundled app's first-run work.
@@ -367,32 +428,13 @@ register_deactivation_hook(
 );
 
 /**
- * Tell the user plainly when the theme is missing.
- *
- * Failing loudly is a deliberate choice: the previous architecture resolved
- * missing dependencies with class_exists() checks that silently produced a
- * blank dashboard, which is far harder to diagnose than an error.
- */
-add_action(
-	'admin_notices',
-	function () {
-		if ( class_exists( 'ZDZ_Plugin_API' ) ) {
-			return;
-		}
-		echo '<div class="notice notice-warning"><p><strong>Zorderz Apps</strong> needs the Zorderz theme to be active. '
-			. 'The theme provides the dashboard, roles and shared media store these apps plug into: '
-			. 'without it the apps load but have nowhere to appear.</p></div>';
-	}
-);
-
-/**
  * Version bump — re-run activation work when the bundle is updated in place
  * (uploading a new zip over an existing install does not fire activation).
  *
  * It runs late on init, like the activation hook above runs after WordPress has
  * loaded: the apps' activation work registers post types, adds rewrite rules and
- * flushes them, and before init WordPress has no rewrite object yet (an app's
- * add_rewrite_rule() failed and every flush did nothing) and may not load
+ * flushes them, and before init WordPress has no rewrite object yet (an
+ * add_rewrite_rule() fails and a flush does nothing) and may not load
  * translations. Late on init, every app's own registrations are in place, so the
  * one flush at the end writes complete rules.
  */
@@ -400,6 +442,7 @@ add_action(
 	'init',
 	function () {
 		if ( get_option( 'zdz_apps_version' ) === ZDZ_APPS_VERSION ) {
+			ZDZ_Update_Once::end();
 			return;
 		}
 		foreach ( zdz_apps_manifest() as $slug => $app ) {
@@ -413,11 +456,11 @@ add_action(
 		}
 		update_option( 'zdz_apps_version', ZDZ_APPS_VERSION, false );
 		flush_rewrite_rules();
-		// 1.10.2: debug capture used to write a world-readable wp-content/zorderz-debug.log.
-		// Remove that legacy file on upgrade; capture now writes to zdz_apps_debug_log_path().
-		$legacy_log = ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content' ) . '/zorderz-debug.log';
-		if ( is_file( $legacy_log ) ) {
-			@unlink( $legacy_log );
+		ZDZ_Update_Once::end();
+		// A site that had 1.x with debug capture on has a log anybody can open: wp-content/zorderz-debug.log.
+		$open_log = ( defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content' ) . '/zorderz-debug.log';
+		if ( is_file( $open_log ) ) {
+			@unlink( $open_log );
 		}
 	},
 	99
@@ -426,7 +469,7 @@ add_action(
 /**
  * Admin diagnostics — read the site's debug / PHP error log.
  *
- * v1.1.6: a read-only, manage_options-gated REST endpoint that returns the tail of
+ * A read-only, manage_options-gated REST endpoint that returns the tail of
  * the site's log so functional issues (502s, failed model calls, indexing) can be
  * diagnosed from the actual runtime, not guessed. It probes the usual locations
  * (wp-content/debug.log, PHP's ini error_log, and any *.log beside wp-content) and

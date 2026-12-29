@@ -16,22 +16,37 @@
 } )( typeof self !== 'undefined' ? self : this, function () {
 	'use strict';
 
-	/** Call outcomes whose customers may get the review e-mail (the site checks again). */
+	/** Call outcomes whose customers may get the review email (the site checks again). */
 	var SENDABLE = { satisfied: 1, no_primary_account: 1 };
 
 	function countOf( n, one, many ) {
 		return n + ' ' + ( n === 1 ? one : many );
 	}
 
+	function esc( s ) {
+		return String( s == null ? '' : s ).replace( /[&<>"']/g, function ( c ) {
+			return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ c ];
+		} );
+	}
+
 	/* ── which customer's notes are showing ─────────────────────────────────────────── */
 
 	/**
-	 * Has anybody dealt with this customer yet? Handled = the review e-mail went, or a review is
-	 * recorded, or the lead is closed in the CRM (any outcome). Display only: it decides what is
-	 * open on the screen, never what may be sent.
+	 * Has anybody dealt with this customer yet? Handled = the review email went (on this follow-up or
+	 * to the same address on another one), or a review is recorded, or the lead is closed in the CRM
+	 * (any outcome). Display only: it decides what is open on the screen, never what may be sent.
 	 */
 	function isHandled( row ) {
-		return !! ( row && ( row.invited || row.reviewed || row.closed ) );
+		return !! ( row && ( row.invited || row.reviewed || row.closed || row.elsewhere_at ) );
+	}
+
+	/**
+	 * What the list says about a customer whose ADDRESS was emailed on another follow-up: '' when it was
+	 * not, or when this follow-up was emailed itself. The site marks it; it refuses the send as well.
+	 */
+	function elsewhereText( row ) {
+		if ( ! row || ! row.elsewhere_at || row.invited ) { return ''; }
+		return 'emailed before, on another follow-up (' + String( row.elsewhere_day || row.elsewhere_at ) + ')';
 	}
 
 	function notesOf( row ) {
@@ -63,26 +78,138 @@
 		return hasDetails( row ) ? 'Tap for job details' : '';
 	}
 
-	/** The customers the Send button offers: never one already e-mailed or reviewed. */
-	function sendable( rows ) {
+	/**
+	 * The customers the Send button offers: never one already emailed (on any follow-up) or reviewed. noCall: the
+	 * business emails without a call, so a customer nobody has called yet is offered too.
+	 */
+	function sendable( rows, noCall ) {
 		return ( rows || [] ).filter( function ( r ) {
-			return r && ! r.invited && ! r.reviewed && SENDABLE[ r.status ];
+			return r && ! r.invited && ! r.elsewhere_at && ! r.reviewed && ( SENDABLE[ r.status ] || ( !! noCall && ( ! r.status || r.status === 'not_contacted' ) ) );
 		} );
+	}
+
+	/* ── the list: outcomes, badges, earlier batches ────────────────────────────────── */
+
+	function statusText( status ) {
+		return status === 'left_vm' ? 'left voicemail' : ( status ? String( status ).replace( /_/g, ' ' ) : 'not contacted' );
+	}
+
+	/** What is worth knowing about a follow-up at a glance, beside its outcome. */
+	function badges( r ) {
+		return [
+			r.late && ! isHandled( r ) ? 'waiting too long' : '',
+			r.picked ? 'added by hand' : '',
+			r.unscreened ? 'not screened' : '',
+			r.jobs > 1 ? r.jobs + ' jobs' : ''
+		].filter( Boolean );
+	}
+
+	/** One batch in a sentence: "14 follow-ups: 5 satisfied, 9 not contacted. 4 emailed, 1 reviewed." */
+	function batchText( b ) {
+		var by = b.by || {};
+		var parts = Object.keys( by ).filter( function ( k ) { return by[ k ] > 0; } ).sort( function ( x, y ) { return by[ y ] - by[ x ]; } ).map( function ( k ) { return by[ k ] + ' ' + statusText( k ); } );
+		return ( b.follow_ups ? countOf( b.follow_ups, 'follow-up', 'follow-ups' ) + ': ' + parts.join( ', ' ) + '. ' + b.emailed + ' emailed, ' + b.reviewed + ' reviewed.' : 'No follow-ups.' ) +
+			( b.status === 'running' ? ' It is not finished.' : '' );
+	}
+
+	/**
+	 * The line above the list, and the earlier batches when they are open.
+	 *
+	 * view: { batch, day, waiting, open }; late: how many wait too long; list: { batches, more } or null while it is loading.
+	 */
+	function viewsHtml( view, late, list ) {
+		function b( what, label, on ) {
+			return '<button type="button" class="zsv-link-btn" data-view="' + what + '"' + ( on === undefined ? '' : ' aria-expanded="' + ( on ? 'true' : 'false' ) + '"' ) + '>' + esc( label ) + '</button>';
+		}
+		var html = '<div class="zsv-views-line">' +
+			( view.batch ? '<strong>' + esc( 'Batch #' + view.batch + ( view.day ? ', ' + view.day : '' ) ) + '</strong> ' : ( view.waiting ? '<strong>Waiting too long</strong> ' : '' ) ) +
+			( view.batch || view.waiting ? b( 'all', 'Back to the newest' ) : '' ) +
+			b( 'batches', 'Earlier batches', !! view.open ) +
+			( late > 0 && ! view.waiting ? b( 'waiting', 'Waiting too long (' + late + ')' ) : '' ) + '</div>';
+		if ( ! view.open ) { return html; }
+		if ( ! list ) { return html + '<p class="zsv-form-note">Loading\u2026</p>'; }
+		return html + '<div class="zsv-batches">' + ( list.batches.length ? list.batches.map( function ( x ) {
+			return '<button type="button" class="zsv-batch" data-batch="' + ( parseInt( x.id, 10 ) || 0 ) + '"' + ( x.id === view.batch ? ' aria-current="true"' : '' ) + '><strong>' + esc( '#' + x.id + ', ' + x.day ) + '</strong><span>' + esc( batchText( x ) ) + '</span></button>';
+		} ).join( '' ) : '<p class="zsv-form-note">No batches yet.</p>' ) + ( list.more ? b( 'older', 'Show older batches' ) : '' ) + '</div>';
+	}
+
+	/* ── the question before anything is sent ───────────────────────────────────────── */
+
+	/** The customers ticked in the question: every one offered but those somebody took the tick off. */
+	function ticked( rows, off ) {
+		return ( rows || [] ).filter( function ( r ) { return ! ( off || {} )[ r.id ]; } );
+	}
+
+	function askSendTitle( n ) {
+		return n ? 'Send survey emails to ' + countOf( n, 'customer', 'customers' ) + '?' : 'Nobody is ticked.';
+	}
+
+	/**
+	 * "Send survey emails to 3 customers?", with a tick for each. Nothing has been sent while this is on the page: only its
+	 * Send button sends, and only to the ones ticked then.
+	 */
+	function askSendHtml( rows, off ) {
+		var n = ticked( rows, off ).length;
+		return '<p class="zsv-ask-q" tabindex="-1">' + esc( askSendTitle( n ) ) + '</p>' +
+			'<p class="zsv-ask-note">One email each. Their leads are also marked as Won in the CRM.</p>' +
+			'<div class="zsv-ask-all"><button type="button" class="zsv-link-btn zsv-ask-every">Select all</button> <button type="button" class="zsv-link-btn zsv-ask-none">Select none</button></div>' +
+			'<div class="zsv-ask-list">' + rows.map( function ( r ) {
+				return '<label class="zsv-tick"><input type="checkbox" data-id="' + ( parseInt( r.id, 10 ) || 0 ) + '"' + ( ( off || {} )[ r.id ] ? '' : ' checked' ) + '> <span>' +
+					esc( r.name || ( '#' + r.id ) ) + ( r.city ? ' <span class="zsv-tick-more">' + esc( r.city ) + '</span>' : '' ) + '</span></label>';
+			} ).join( '' ) + '</div>' +
+			'<div class="zsv-ask-do"><button type="button" class="zsv-btn zsv-btn-primary zsv-ask-go"' + ( n ? '' : ' disabled' ) + '>' + esc( 'Send ' + n ) + '</button> ' +
+			'<button type="button" class="zsv-btn zsv-btn-secondary zsv-ask-cancel">Cancel</button></div>';
+	}
+
+	/* ── one press of Sync operator notes, to the end ───────────────────────────────── */
+
+	/*
+	 * The site asks the CRM about a few follow-ups in one request and says how far it got (`after`); the page asks for
+	 * the next ones until `done`. `stopped`: the CRM is not answering, so asking at once would get no further.
+	 */
+	function newSyncRun() {
+		return { after: 0, synced: 0, missed: 0, looked: 0, total: 0, over: false, stopped: false };
+	}
+
+	function addSyncStep( run, d ) {
+		d = d || {};
+		run.synced += parseInt( d.synced, 10 ) || 0;
+		run.missed += parseInt( d.missed, 10 ) || 0;
+		run.looked += parseInt( d.looked, 10 ) || 0;
+		run.total = parseInt( d.total, 10 ) || run.total;
+		run.stopped = !! d.stopped;
+		run.over = d.done !== false || run.stopped || ! ( d.looked > 0 );
+		run.after = parseInt( d.after, 10 ) || 0;
+		return run;
+	}
+
+	function syncProgress( run ) {
+		return 'Reading call notes from the CRM: ' + run.looked + ' of ' + Math.max( run.total, run.looked ) + '\u2026';
+	}
+
+	/** The last line of a sync: the customers the CRM gave no answer for keep what was known. */
+	function syncText( d ) {
+		var missed = parseInt( d.missed, 10 ) || 0;
+		var synced = parseInt( d.synced, 10 ) || 0;
+		if ( synced === 0 && ( missed || d.stopped ) ) { return 'The CRM did not answer. Nothing was changed. Try again in a minute.'; }
+		if ( d.stopped ) { return 'The CRM stopped answering: ' + synced + ' of ' + d.total + ' were synced. The rest are as they were. Try again in a few minutes.'; }
+		return missed ? 'Call notes synced. The CRM gave no answer for ' + missed + ' of them: those are as they were.' : 'Call notes synced.';
 	}
 
 	/* ── the send line ──────────────────────────────────────────────────────────────── */
 
 	var SKIP_WORDS = {
-		lock_unavailable: 'Could not make sure a customer is e-mailed only once just now: not sent. Try again in a minute.',
+		lock_unavailable: 'Could not make sure a customer is emailed only once just now: not sent. Try again in a minute.',
+		others_unreadable: 'Could not make sure a customer is emailed only once just now: not sent. Try again in a minute.',
 		row_unreadable: 'Could not read a customer\'s record just now: not sent.',
-		crm_closed: 'A lead closed as lost or cancelled in the CRM was not e-mailed.',
-		no_email: 'A customer has no usable e-mail address.',
+		crm_closed: 'A lead closed as lost or cancelled in the CRM was not emailed.',
+		no_email: 'A customer has no usable email address.',
 		no_review_destination: 'No review destination is set up yet.',
 		not_found: 'A customer is no longer in the list. Reload.'
 	};
 
 	/**
-	 * The last line of a press of Send. When the site refused a second e-mail it says so (the page
+	 * The last line of a press of Send. When the site refused a second email it says so (the page
 	 * was loaded before another device sent, or a send to that customer was running). This button
 	 * never asks to send again.
 	 */
@@ -101,12 +228,106 @@
 			held++;
 		} );
 		var msg = 'Sent ' + sent + ' of ' + total + '.';
-		if ( already ) { msg += ' ' + ( already === 1 ? '1 was already e-mailed and was not sent again.' : already + ' were already e-mailed and were not sent again.' ); }
+		if ( already ) { msg += ' ' + ( already === 1 ? '1 was already emailed and was not sent again.' : already + ' were already emailed and were not sent again.' ); }
 		if ( running ) { msg += ' A send to ' + running + ' of them was already running: not sent again.'; }
 		if ( failed ) { msg += ' ' + failed + ' could not be sent: check ' + ( failed === 1 ? 'that one' : 'those' ) + ' before sending again.'; }
 		if ( why ) { msg += ' ' + why; }
 		if ( held ) { msg += ' ' + ( held === 1 ? '1 was held back; see the list.' : held + ' were held back; see the list.' ); }
 		return msg;
+	}
+
+	/* ── one press of Run batch, to the end ─────────────────────────────────────────── */
+
+	/*
+	 * The site works through a batch in short steps, one request each, and keeps its place. The page asks for the
+	 * next step until the site says `done`. Every answer says where the batch stands; the last one is all that is
+	 * read here, except `resumed`, which only the first answer of a press can say.
+	 */
+
+	/** Answers in a row that may leave the batch where it was (a slow lookup is kept for the next step) before the page stops. */
+	var BATCH_STALLS = 3;
+
+	function newBatchRun() {
+		return { id: '', at: -1, stalls: 0, resumed: false, over: false, waiting: false, stuck: false, last: {} };
+	}
+
+	/** Add the site's answer to one step. After it: `over` (nothing more to ask for), `waiting` (for a person to look it over), or `stuck` (it does not move on). */
+	function addBatchStep( run, d ) {
+		d = d || {};
+		var at = d.moved != null ? d.moved : d.processed || 0;
+		run.resumed = run.resumed || !! d.resumed;
+		run.stalls = at > run.at ? 0 : run.stalls + 1;
+		run.at = Math.max( run.at, at );
+		run.id = String( d.batch || '' );
+		run.over = !! d.done || ! run.id;
+		run.waiting = ! run.over && !! d.waiting;
+		run.stuck = ! run.over && ! run.waiting && run.stalls >= BATCH_STALLS;
+		run.last = d;
+		return run;
+	}
+
+	/** Why the billing system did not give the list: as it is now, and as it was when the batch started. */
+	var BILLING_WHY = {
+		down: [ 'the billing system is not answering', 'the billing system was not answering when the batch started' ],
+		refused: [ 'the billing system refused the request; its connection may need to be renewed', 'the billing system refused the request when the batch started; its connection may need to be renewed' ],
+		not_connected: [ 'the billing system is not connected', 'the billing system was not connected when the batch started' ],
+		slow: [ 'the billing system was too slow to answer', 'the billing system was too slow to answer when the batch started' ],
+		error: [ 'the billing system answered with an error', 'the billing system answered with an error when the batch started' ]
+	};
+
+	function billingWhy( why, past ) {
+		return ( BILLING_WHY[ why ] || BILLING_WHY.down )[ past ? 1 : 0 ];
+	}
+
+	/** Where the invoices came from, in brackets after a progress line: '' when it was the billing system itself. */
+	function batchSource( d ) {
+		if ( d.source === 'copy' ) { return ' (invoices from the site\'s own copy)'; }
+		if ( d.source !== 'copy_stale' ) { return ''; }
+		return ' (invoices from the site\'s own copy' + ( d.as_of ? ' as of ' + d.as_of : '' ) + '; ' + billingWhy( d.why, false ) + ')';
+	}
+
+	function batchProgress( run ) {
+		var d = run.last;
+		if ( d.phase === 'screen' ) { return 'Checking which customers are companies\u2026'; }
+		if ( d.phase === 'create' && d.chosen > 0 ) { return 'Opening follow-ups: ' + ( d.opened || 0 ) + ' of ' + d.chosen + '\u2026'; }
+		return ( run.resumed ? 'Going on with the batch that was waiting' : 'Looking up customers' ) + batchSource( d ) + ': ' +
+			( d.processed || 0 ) + ' of ' + ( d.total || 0 ) +
+			( d.created > 0 ? ', ' + countOf( d.created, 'follow-up', 'follow-ups' ) + ' opened' : ( d.chosen > 0 ? ', ' + d.chosen + ' chosen' : '' ) ) + '\u2026';
+	}
+
+	/** An older list, said again when the batch is done; '' when the list was current. */
+	function staleListText( d ) {
+		if ( d.source !== 'copy_stale' ) { return ''; }
+		return 'The invoice list was the site\'s own copy' + ( d.as_of ? ' as of ' + d.as_of : '' ) + ' (' + billingWhy( d.why, true ) + '); jobs paid since are not in it yet.' +
+			( d.days > 0 ? ' It goes back ' + countOf( d.days, 'day', 'days' ) + '.' : '' ) +
+			( d.back ? ' The billing system answered again during this batch, so the next one asks it for the newest list.' : '' );
+	}
+
+	/** The customers nobody could be asked about: how many, why, and that they are not lost. '' when there were none. */
+	function leftOutText( d ) {
+		var n = d.lookup_failed || 0;
+		if ( n <= 0 ) { return ''; }
+		var why = d.lookup_why === 'refused' ? 'the billing system refused the lookups; its connection may need to be renewed'
+			: ( d.lookup_why === 'not_connected' ? 'the billing system is not connected' : '' );
+		var copy = d.contacts === 'copy' ? 'not in the site\'s own copy, or no email there, and ' : '';
+		return countOf( n, 'customer', 'customers' ) + ' could not be looked up just now (' + copy + ( why || 'the billing system could not be asked' ) + ') and ' +
+			( n === 1 ? 'was' : 'were' ) + ' left out of this batch; the next batch asks again' + ( why ? ' once it is connected.' : '.' );
+	}
+
+	/** The last line of a batch. */
+	function batchDoneText( run ) {
+		var d = run.last;
+		var failed = ( d.stats && d.stats.create_failed ) || 0;
+		return [
+			'Batch done: ' + ( d.created > 0 ? countOf( d.created, 'follow-up', 'follow-ups' ) + ' opened.' : 'no new follow-ups.' ),
+			failed > 0 ? countOf( failed, 'follow-up', 'follow-ups' ) + ' could not be opened in the CRM; the next batch tries again.' : '',
+			staleListText( d ),
+			leftOutText( d )
+		].filter( Boolean ).join( ' ' );
+	}
+
+	function batchStuckText( run ) {
+		return 'The batch is not getting any further just now (' + ( run.last.processed || 0 ) + ' of ' + ( run.last.total || 0 ) + '). Try again in a few minutes: Run batch goes on from there.';
 	}
 
 	/* ── one press of Check reviews, to the end ─────────────────────────────────────── */
@@ -264,12 +485,30 @@
 		SENDABLE: SENDABLE,
 		REVIEW_MAX_PASSES: REVIEW_MAX_PASSES,
 		countOf: countOf,
+		esc: esc,
 		isHandled: isHandled,
+		elsewhereText: elsewhereText,
 		notesFirst: notesFirst,
 		hasDetails: hasDetails,
 		hintLabel: hintLabel,
 		sendable: sendable,
+		statusText: statusText,
+		badges: badges,
+		batchText: batchText,
+		viewsHtml: viewsHtml,
+		ticked: ticked,
+		askSendTitle: askSendTitle,
+		askSendHtml: askSendHtml,
+		newSyncRun: newSyncRun,
+		addSyncStep: addSyncStep,
+		syncProgress: syncProgress,
+		syncText: syncText,
 		sendSummary: sendSummary,
+		newBatchRun: newBatchRun,
+		addBatchStep: addBatchStep,
+		batchProgress: batchProgress,
+		batchDoneText: batchDoneText,
+		batchStuckText: batchStuckText,
 		newTotals: newTotals,
 		addPass: addPass,
 		shouldCheckAgain: shouldCheckAgain,

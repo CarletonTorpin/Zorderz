@@ -2,7 +2,7 @@
 /**
  * Zorderz Stock — database schema.
  *
- * Five tables, all shipped EMPTY (schema only, never seeded):
+ * Five tables:
  *   wp_zstock_ledger          immutable inventory event log (source of truth for current stock).
  *   wp_zstock_stock           per-item live state: current_stock (always the SUM of the ledger),
  *                             optional par/reorder overrides, and counted_at (the first count).
@@ -11,16 +11,11 @@
  *                             rejected ("Not ours"); by hand, from an uploaded invoice, or from
  *                             supplier order mail.
  *   wp_zstock_order_items     an order's lines, with how many have been received so far.
- *   wp_zstock_sync_log        de-dupe log for the consumption sweep (absent in the earlier build).
+ *   wp_zstock_sync_log        one row for each billed invoice the consumption sweep has counted, with a key of its lines
+ *                             (ZSTOCK_Sweep).
  *
- * The catalog itself (items, SKUs, unit nouns, par/reorder defaults, and each item's BOM
- * `consumes[]`) lives in ZDZ_Item_Engine — this module stores no product taxonomy.
- *
- * ── Guarded migration ──────────────────────────────────────────────────────
- * The ledger/order-item item id is an Item Engine id (VARCHAR). Where a table still has an
- * integer id column, maybe_upgrade() detects it and widens it to
- * VARCHAR(80) (recorded as a schema migration). A fresh Zorderz install just creates the columns
- * as VARCHAR and this no-ops.
+ * The items themselves, and what each is made of, are the Item Engine's (ZSTOCK_Catalog); an item
+ * is known here by its id there.
  *
  * @package Zorderz\Stock
  */
@@ -33,7 +28,7 @@ class ZSTOCK_DB {
 
 	const DB_VERSION_OPTION = 'zstock_db_version';
 	/** The schema's own version: bumped whenever a column is added, so an existing install gets it. */
-	const DB_VERSION        = '1.3.0';
+	const DB_VERSION        = '1.5.0';
 
 	public static function ledger_table() {
 		global $wpdb;
@@ -103,9 +98,9 @@ class ZSTOCK_DB {
 				supplier_name VARCHAR(255) NOT NULL DEFAULT '',
 				invoice_number VARCHAR(100) NOT NULL DEFAULT '',
 				invoice_date DATE DEFAULT NULL,
-				subtotal DECIMAL(12,2) NOT NULL DEFAULT 0,
-				tax DECIMAL(12,2) NOT NULL DEFAULT 0,
-				total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+				subtotal DECIMAL(15,2) NOT NULL DEFAULT 0,
+				tax DECIMAL(15,2) NOT NULL DEFAULT 0,
+				total_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
 				file_url TEXT NULL,
 				ai_raw_json LONGTEXT NULL,
 				status VARCHAR(50) NOT NULL DEFAULT 'draft',
@@ -115,7 +110,7 @@ class ZSTOCK_DB {
 				approved_at DATETIME DEFAULT NULL,
 				source VARCHAR(20) NOT NULL DEFAULT 'upload',
 				source_key VARCHAR(64) NOT NULL DEFAULT '',
-				receipts INT NOT NULL DEFAULT 0,
+				receipts INT(11) NOT NULL DEFAULT 0,
 				received_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 				received_at DATETIME DEFAULT NULL,
 				rejected_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
@@ -145,8 +140,8 @@ class ZSTOCK_DB {
 				supplier_description VARCHAR(500) NULL,
 				quantity DECIMAL(12,4) NOT NULL DEFAULT 0,
 				unit VARCHAR(50) NOT NULL DEFAULT 'each',
-				unit_price DECIMAL(12,2) NOT NULL DEFAULT 0,
-				total DECIMAL(12,2) NOT NULL DEFAULT 0,
+				unit_price DECIMAL(15,2) NOT NULL DEFAULT 0,
+				total DECIMAL(15,2) NOT NULL DEFAULT 0,
 				confidence VARCHAR(20) NOT NULL DEFAULT 'LOW',
 				matched TINYINT(1) NOT NULL DEFAULT 0,
 				received_qty DECIMAL(12,4) NULL DEFAULT NULL,
@@ -163,14 +158,17 @@ class ZSTOCK_DB {
 				id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 				source_invoice_id VARCHAR(191) NOT NULL DEFAULT '',
 				invoice_date VARCHAR(40) NOT NULL DEFAULT '',
-				items_count INT NOT NULL DEFAULT 0,
+				items_count INT(11) NOT NULL DEFAULT 0,
+				lines_key VARCHAR(40) NOT NULL DEFAULT '',
 				synced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 				PRIMARY KEY  (id),
 				UNIQUE KEY uk_source_invoice (source_invoice_id)
 			) {$charset};"
 		);
 
-		self::migrate_item_id_columns();
+		if ( class_exists( 'ZSTOCK_Sweep' ) ) {
+			ZSTOCK_Sweep::from();   // billed jobs count from the day this version came, never from years before
+		}
 
 		update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
 	}
@@ -181,11 +179,11 @@ class ZSTOCK_DB {
 	 * idempotent, so re-running is safe.
 	 */
 	public static function maybe_upgrade() {
-		if ( get_option( self::DB_VERSION_OPTION ) !== self::DB_VERSION || ! self::table_exists( self::ledger_table() ) ) {
+		$look = static function () {
+			return self::table_exists( self::ledger_table() );
+		};
+		if ( get_option( self::DB_VERSION_OPTION ) !== self::DB_VERSION || ! ( function_exists( 'zdz_tables_seen' ) ? zdz_tables_seen( 'stock', self::DB_VERSION, $look ) : $look() ) ) {
 			self::install();
-		} else {
-			// Even when the version matches, widen a table that still has an integer id column.
-			self::migrate_item_id_columns();
 		}
 	}
 
@@ -193,39 +191,5 @@ class ZSTOCK_DB {
 	private static function table_exists( $table ) {
 		global $wpdb;
 		return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) === $table;
-	}
-
-	/**
-	 * GUARDED MIGRATION: widen a legacy integer `item_id` to VARCHAR(80).
-	 *
-	 * The catalog moved from a local BIGINT-keyed table to the Item Engine's VARCHAR ids. A table
-	 * renamed into place by ZDZ_Rename_Migration may still carry an integer id column; widen it so
-	 * legacy numeric ids survive as strings (they resolve once an Item Engine id remap is applied;
-	 * an unresolved id simply reads as unmatched — a logged disposition, never a crash).
-	 */
-	private static function migrate_item_id_columns() {
-		global $wpdb;
-		$targets = array(
-			array( self::ledger_table(), 'item_id' ),
-			array( self::order_items_table(), 'item_id' ),
-		);
-		foreach ( $targets as $t ) {
-			list( $table, $col ) = $t;
-			if ( ! self::table_exists( $table ) ) {
-				continue;
-			}
-			$type = $wpdb->get_var(
-				$wpdb->prepare(
-					'SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s',
-					$table,
-					$col
-				)
-			);
-			if ( $type && false !== stripos( (string) $type, 'int' ) ) {
-				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifiers only, from constants.
-				$wpdb->query( "ALTER TABLE `{$table}` MODIFY `{$col}` VARCHAR(80) NOT NULL DEFAULT ''" );
-				zstock_log( "migration: widened {$table}.{$col} {$type}->varchar(80)" );
-			}
-		}
 	}
 }

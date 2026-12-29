@@ -1,12 +1,11 @@
 <?php
 /**
  * Context data recorded with every drop (free public services, best effort):
- *   - weather at the drop time (Open-Meteo, keyless): temperature, humidity, heat index, daily high
- *   - air quality (Open-Meteo, keyless): US AQI
- *   - elevation (Open-Meteo, keyless)
+ *   - the weather at the drop time and the height above the sea (Open-Meteo, keyless): temperature, humidity, heat index,
+ *     daily high, wind, air quality
  *   - neighborhood profile, when the business turns it on (US Census ACS 5-year, block group; needs the free Census
  *     API key): median household income, median home value, median year built, owner-occupied share
- *   - the hazard zone at the spot, from the hazard layers the business names (ZDH_Geo::fire_zone)
+ *   - the hazard zone at the spot, from the hazard layers the business names (ZDH_Geo::hazard_zone)
  * Times are read in the business's timezone (zdh_timezone()).
  */
 
@@ -258,26 +257,23 @@ class ZDH_Enrich {
 		}
 		$out['weather']          = self::weather( $lat, $lng, $drop['drop_date'], $drop['drop_time'] );
 		$out['elevation_ft']     = self::elevation_ft( $lat, $lng );
-		// one question to the local mirror gives the ZIP's figures, past fires and the coast
+		// one question to the local mirror gives the ZIP's figures, past events and the coast
 		$place = ZDH_Local::place( $lat, $lng );
 		$mine  = self::census_from_place( $place );
 		$out['census']           = $mine ? $mine : ( self::census_on() ? self::census_from_website( $lat, $lng ) : null );
 		if ( is_array( $place ) ) {
-			if ( isset( $place['fires'] ) && is_numeric( $place['fires'] ) ) {
-				$out['fire_history'] = array(
-					'fires'          => (int) $place['fires'],
-					'last_fire_year' => is_numeric( $place['last_fire_year'] ?? null ) ? (int) $place['last_fire_year'] : null,
-					'source'         => 'local mirror (fire history)',
-				);
+			if ( isset( $place['past_events'] ) && is_numeric( $place['past_events'] ) ) {
+				$out['past_events'] = (int) $place['past_events'];
+				$out['hazard_year'] = is_numeric( $place['hazard_year'] ?? null ) ? (int) $place['hazard_year'] : null;
 			}
 			if ( isset( $place['miles_to_coast'] ) && is_numeric( $place['miles_to_coast'] ) ) {
 				$out['miles_to_coast'] = round( (float) $place['miles_to_coast'], 1 );
 			}
 		}
-		$fz = ZDH_Geo::fire_zone( $lat, $lng );   // null: no hazard layer is configured
-		if ( is_array( $fz ) ) {
-			$out['fire_hazard_zone']   = $fz['zone'];
-			$out['fire_hazard_source'] = $fz['source'];
+		$hz = ZDH_Geo::hazard_zone( $lat, $lng );   // null: no hazard layer is configured
+		if ( is_array( $hz ) ) {
+			$out['hazard_zone']   = $hz['zone'];
+			$out['hazard_source'] = $hz['source'];
 		}
 		return $out;
 	}

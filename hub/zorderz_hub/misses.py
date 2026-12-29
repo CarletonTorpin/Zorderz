@@ -35,11 +35,11 @@ KINDS = {
     "empty": "The chart came back empty",
     "asked_again": "Asked something else within 90 seconds",
     "flagged": "Marked \"Not right\"",
-    "asked": "Every question, while trial logging is on (0.13.1)",
-    "review": "The model's second look: what it changed or suggested (0.13.5)",
-    "partly_read": "The question reader couldn't place every word (0.13.0)",
-    "reader_check": "The question reader's spec failed a check (0.13.0)",
-    "shadow_differs": "Shadow mode: the reader and the model read it differently (0.13.0)",
+    "asked": "Every question, while trial logging is on",
+    "review": "The model's second look: what it changed or suggested",
+    "partly_read": "The question reader couldn't place every word",
+    "reader_check": "The question reader's spec failed a check",
+    "shadow_differs": "Shadow mode: the reader and the model read it differently",
 }
 
 _STREET = (r"(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Way|Blvd|Boulevard|Pl|Place|"
@@ -48,6 +48,8 @@ _REDACT = [
     (re.compile(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", re.I), "[email]"),
     (re.compile(r"\b(?:https?://|www\.)\S+", re.I), "[link]"),
     (re.compile(r"(?<![\w$])(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}(?!\w)"), "[phone]"),
+    (re.compile(r"(?<![\w$.,])(?=(?:[ ()./\-]?\d){9,15}(?!\d))(?:\+|00|0)\d[\d ()./\-]{6,20}\d(?!\w)|"
+                r"\+\d{1,3}(?:[ .\-]\d{2,5}){2,5}(?!\w)"), "[phone]"),
     (re.compile(r"\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][\w'.\-]*[ \t]+){0,4}" + _STREET + r"\b\.?"), "[address]"),
     (re.compile(r"(?<![\w$.,])\d{9,}(?!\w)"), "[number]"),
     (re.compile(r"\b(?:gate|lock\s?box|alarm|door|garage|access)\s*(?:code|combo|pin|#)\s*(?:is|:|=|-)?\s*[\w#*\-]{2,12}", re.I),
@@ -55,7 +57,7 @@ _REDACT = [
 ]
 
 
-# people's names. The hub keeps no customer directory (the
+# People's names. The hub keeps no customer directory (the
 # store drops every name column), so a name can't be looked up. Instead every
 # Capitalised word is kept only if it is the hub's own vocabulary -- a word in the
 # Identity Pack (towns, products, channel groups, partners, team names) or a word
@@ -80,10 +82,8 @@ conversion close closed closing win won lost margin gross net profit cost costs 
 unpaid balance collected billed outstanding overdue due include including exclude excluding only cancelled
 canceled pending approved sent draft booked scheduled install installs installed installation repeat
 returning first time times growth trend trends change changes split breakdown group groups channel
-channels type types category categories unit units item items size sizes door doors window
-windows security
-residential commercial business businesses homeowner homeowners referral referrals partner partners
-google yelp facebook angi thumbtack nextdoor website web online phone call calls email walk walk-in
+channels type types category categories unit units item items size sizes residential commercial business businesses homeowner homeowners referral referrals partner partners
+google facebook website web online phone call calls email walk walk-in
 not-right
 """.split())
 _HONORIFIC = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Mx|Dr)\.?(?:[ \t]+[^\W\d_][\w'’\-]*){1,3}")
@@ -91,8 +91,15 @@ _WORD = re.compile(r"[^\W\d_][\w'’\-]*")
 _NAMES_RUN = re.compile(r"\[name\](?:(?:[ \t]+(?:and|&|y)[ \t]+|[ \t,]+)\[name\])+")
 
 
+def chart_words(f):
+    """A pack file without the blocks whose words are not the charts' own (names.PACK_REFERENCE_BLOCKS)."""
+    raw = yaml.safe_load(f.read_text(encoding="utf-8"))
+    aside = names.PACK_REFERENCE_BLOCKS.get(f.name)
+    return {k: v for k, v in raw.items() if k not in aside} if aside and isinstance(raw, dict) else raw
+
+
 @lru_cache(maxsize=4)
-def _vocab(pack_dir=None):
+def _vocab(pack_dir):
     """Every word in the Identity Pack (keys and values, all files), lower-cased."""
     words = set()
 
@@ -107,18 +114,16 @@ def _vocab(pack_dir=None):
         elif isinstance(v, str):
             words.update(w.casefold() for w in _WORD.findall(v))
 
-    for f in sorted(Path(pack_dir or names.PACK_DIR).glob("*.yml")):
-        if f.name in names.PACK_REFERENCE_FILES:              
-            continue
+    for f in sorted(Path(pack_dir).glob("*.yml")):
         try:
-            walk(yaml.safe_load(f.read_text(encoding="utf-8")))
+            walk(chart_words(f))
         except Exception:        # an unreadable pack file adds no words (so more is masked, never less)
             continue
     return frozenset(words)
 
 
 def mask_names(text, pack_dir=None):
-    known = _vocab(str(pack_dir) if pack_dir else None) | _COMMON
+    known = _vocab(str(pack_dir or names.pack_dir())) | _COMMON
     text = _HONORIFIC.sub("[name]", text)
 
     def one(m):
@@ -144,6 +149,14 @@ def redact(text, pack_dir=None):
     except Exception:            # masking must never break a write; fail toward less text
         text = _WORD.sub(lambda m: m.group(0) if not m.group(0)[0].isupper() else "[word]", text)
     return text[:600]
+
+
+def shown(entry, pack_dir=None):
+    """How a report shows an entry's question: in quotes, or, for a question the totals-only level refused, why (its
+    words are never kept; agg.py)."""
+    if entry.get("agg"):
+        return f"(a question at the totals-only level, refused: {redact(entry['agg'], pack_dir)})"
+    return f"\"{redact(entry.get('question', ''), pack_dir)}\""
 
 
 def _clean(v, pack_dir=None, depth=0):
@@ -294,7 +307,7 @@ class MissLog:
             counts[kind] = len(mine)
             lines += [f"## {label} ({len(mine)})", ""]
             for e in mine:
-                lines.append(f"- **{e['ts'][:16].replace('T', ' ')}** · {e.get('user', '')} · \"{redact(e.get('question', ''), self.pack_dir)}\"")
+                lines.append(f"- **{e['ts'][:16].replace('T', ' ')}** · {e.get('user', '')} · {shown(e, self.pack_dir)}")
                 u = e.get("understood") or {}
                 if u:
                     lines.append(f"  - understood as: {json.dumps(_clean(u, self.pack_dir), ensure_ascii=False)}")

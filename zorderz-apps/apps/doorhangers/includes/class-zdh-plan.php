@@ -32,6 +32,13 @@
  *            and may be more than one walk (walk 1, 2 ...; at most MAX_WALKS).
  *   streets  still required with walks: the map is asked by street name, and the 12-street and 400-house limits hold
  *            either way.
+ *
+ * And two that are for drawing only, beside walks:
+ *
+ *   walk_meta  one row per walk, in the same order: { park: [lat, lng], len_m, private } -- where to leave the car, the
+ *              walk's length back to it, and whether it goes through a private street. Anything else is dropped.
+ *   walk_segs  the ids of the road segments the loops walk, so the walk view draws along every street. Each is read
+ *              from the map itself; a segment is never taken from the request.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -47,40 +54,109 @@ class ZDH_Plan {
 	const MAX_HOUSES  = 400;   // a route the chat may make in one press; more is two routes (and 400 rows is one request)
 	const SOURCES     = array( 'chat', 'routeplanner' ); // who planned it (plan_source); a closed list
 	const MAX_WALKS   = 10;    // a planner's route is at most this many walks
+	const MAX_SEGS    = 400;   // road segments a planner may name for drawing
 
 	/**
-	 * the address map's house as a route key: "<number>|<unit>|<street key>|<zip>", lower case. The ZIP is part of
-	 * it: a street can cross a ZIP line, and the same street name exists in more than one town.
+	 * What is kept of one walk beside its houses: park [lat, lng] (6 decimals, on Earth), len_m (whole metres, 0-200000),
+	 * private (1, or left out). Anything unreadable is left out.
 	 */
+	public static function walk_facts_of( $m ) {
+		$o = array();
+		if ( ! is_array( $m ) ) {
+			return $o;
+		}
+		$pk = isset( $m['park'] ) && is_array( $m['park'] ) ? array_values( $m['park'] ) : array();
+		if ( 2 === count( $pk ) && is_numeric( $pk[0] ) && is_numeric( $pk[1] ) && abs( (float) $pk[0] ) <= 90 && abs( (float) $pk[1] ) <= 180 ) {
+			$o['park'] = array( round( (float) $pk[0], 6 ), round( (float) $pk[1], 6 ) );
+		}
+		if ( isset( $m['len_m'] ) && is_numeric( $m['len_m'] ) ) {
+			$o['len_m'] = max( 0, min( 200000, (int) round( (float) $m['len_m'] ) ) );
+		}
+		if ( isset( $m['private'] ) && is_scalar( $m['private'] ) && true === filter_var( $m['private'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE ) ) {
+			$o['private'] = 1;
+		}
+		return $o;
+	}
+
+	/** The planner's facts per walk, in walk order, at most MAX_WALKS; a walk with none is an empty row, so walk n still matches walk n. */
+	public static function clean_walk_meta( $raw ) {
+		return is_array( $raw ) ? array_map( array( __CLASS__, 'walk_facts_of' ), array_slice( array_values( $raw ), 0, self::MAX_WALKS ) ) : array();
+	}
+
+	/** Road segment ids the planner's loops walk: positive whole numbers, at most MAX_SEGS, as a set. */
+	public static function clean_seg_ids( $raw ) {
+		$out = array();
+		foreach ( array_slice( is_array( $raw ) ? array_values( $raw ) : array(), 0, self::MAX_SEGS ) as $v ) {
+			if ( ( is_int( $v ) || is_string( $v ) ) && preg_match( '/^[1-9]\d{0,15}$/', (string) $v ) ) {
+				$out[ (int) $v ] = true;
+			}
+		}
+		return $out;
+	}
+
 	/**
-	 * Minutes a planned house takes, for a route's time estimate: the filter `zdh_plan_minutes_per_house` (rules.yml
-	 * `canvassing.plan_minutes_per_house`), else the app's own "houses per hour" setting.
+	 * The road segments a part-street route draws: those its houses are on, plus a segment of the same streets that joins
+	 * two of them at both ends (a stretch with no houses), so the walk map follows the street there instead of a straight
+	 * line.
+	 */
+	public static function walk_segments( $geo_segs, $keep_seg ) {
+		$ends = array();
+		foreach ( (array) $geo_segs as $sg ) {
+			if ( ! isset( $sg['id'] ) || ! isset( $keep_seg[ (int) $sg['id'] ] ) ) {
+				continue;
+			}
+			foreach ( array( 'fnode', 'tnode' ) as $k ) {
+				if ( isset( $sg[ $k ] ) && '' !== (string) $sg[ $k ] ) {
+					$ends[ (string) $sg[ $k ] ] = true;
+				}
+			}
+		}
+		return array_values( array_filter( (array) $geo_segs, function ( $sg ) use ( $keep_seg, $ends ) {
+			if ( ! isset( $sg['id'] ) ) {
+				return false;
+			}
+			if ( isset( $keep_seg[ (int) $sg['id'] ] ) ) {
+				return true;
+			}
+			return isset( $sg['fnode'], $sg['tnode'] ) && '' !== (string) $sg['fnode'] && isset( $ends[ (string) $sg['fnode'] ], $ends[ (string) $sg['tnode'] ] );
+		} ) );
+	}
+
+	/**
+	 * Minutes a planned house takes, for a route's time estimate: the filter `zdh_plan_minutes_per_house`, else the app's own
+	 * "houses per hour" setting (rules.yml `canvassing.walk_rate`).
 	 */
 	public static function min_per_house() {
-		$s    = function_exists( 'zdh_get_settings' ) ? zdh_get_settings() : array( 'walk_rate' => 40 );
-		$rate = max( 5, (int) ( $s['walk_rate'] ?? 40 ) );
+		$s    = function_exists( 'zdh_get_settings' ) ? zdh_get_settings() : array( 'walk_rate' => 50 );
+		$rate = max( 5, (int) ( $s['walk_rate'] ?? 50 ) );
 		$m    = function_exists( 'apply_filters' ) ? apply_filters( 'zdh_plan_minutes_per_house', 60 / $rate ) : 60 / $rate;
 		return is_numeric( $m ) && $m > 0 ? min( 30.0, (float) $m ) : 60 / $rate;
 	}
 
+	/**
+	 * The address map's house as a route key: "<number>|<unit>|<street key>|<zip>", lower case. The ZIP is part of it: a
+	 * street can cross a ZIP line, and the same street name exists in more than one town.
+	 */
 	public static function house_key( $number, $unit, $street_key, $zip = '' ) {
-		$zip = substr( preg_replace( '/[^0-9]/', '', (string) $zip ), 0, 5 );
+		$zip = ZDZ_Postcode::key( $zip );
 		return strtolower( trim( (string) $number ) . '|' . trim( (string) $unit ) . '|' . trim( (string) $street_key ) . '|' . $zip );
 	}
 
 	/** The ZIP a route key names ('' when none). */
 	public static function key_zip( $key ) {
 		$p = explode( '|', (string) $key );
-		return ( 4 === count( $p ) && preg_match( '/^\d{5}$/', $p[3] ) ) ? $p[3] : '';
+		return 4 === count( $p ) && ZDZ_Postcode::is_key( strtoupper( $p[3] ) ) ? ZDZ_Postcode::show( strtoupper( $p[3] ) ) : '';
 	}
 
 	/**
 	 * the planner's walks as sent -> [ [key, key, ...], ... ] (plain strings, bounded), or null when none were sent.
 	 * A key that appears twice keeps its first place. False when something was sent that is not a list of lists.
-	 * $skipped counts keys that were not readable strings.
+	 * $skipped counts keys that were not readable strings; $orig is each kept walk's place in what was sent (an empty
+	 * walk is dropped), so its facts are still found.
 	 */
-	public static function clean_walks( $raw, &$skipped = 0 ) {
+	public static function clean_walks( $raw, &$skipped = 0, &$orig = null ) {
 		$skipped = 0;
+		$orig    = array();
 		if ( null === $raw || '' === $raw || array() === $raw ) {
 			return null;
 		}
@@ -90,7 +166,7 @@ class ZDH_Plan {
 		$out  = array();
 		$seen = array();
 		$n    = 0;
-		foreach ( array_values( $raw ) as $w ) {
+		foreach ( array_values( $raw ) as $wi => $w ) {
 			if ( ! is_array( $w ) ) {
 				return false;
 			}
@@ -111,7 +187,8 @@ class ZDH_Plan {
 				}
 			}
 			if ( $keys ) {
-				$out[] = $keys;
+				$out[]  = $keys;
+				$orig[] = $wi;
 			}
 		}
 		return $out;
@@ -178,13 +255,17 @@ class ZDH_Plan {
 			return $fail( 'bad_source', 'That route came from somewhere Doorhangers does not know.' );
 		}
 		$skipped  = 0;
-		$walks_in = self::clean_walks( $args['walks'] ?? null, $skipped );
+		$walks_in = self::clean_walks( $args['walks'] ?? null, $skipped, $walks_orig );
 		if ( false === $walks_in ) {
 			return $fail( 'bad_walks', 'The planner\'s walks could not be read. Plan the route again.' );
 		}
 		if ( is_array( $walks_in ) && ! $walks_in ) {
 			return $fail( 'no_houses', 'The planner sent no houses. Pick some houses on the map first.' );
 		}
+		// what the planner knows of each walk, and the roads its loops walk: for drawing only. The houses are still checked
+		// against the map below, and a road is drawn only as the map has it.
+		$meta_in = is_array( $walks_in ) ? self::clean_walk_meta( $args['walk_meta'] ?? null ) : array();
+		$segs_in = is_array( $walks_in ) ? self::clean_seg_ids( $args['walk_segs'] ?? null ) : array();
 		if ( is_array( $walks_in ) && count( $walks_in ) > self::MAX_WALKS ) {
 			return $fail( 'too_many_walks', 'That is ' . count( $walks_in ) . ' walks -- more than one route (' . self::MAX_WALKS . ' at most). Send fewer walks.' );
 		}
@@ -210,9 +291,9 @@ class ZDH_Plan {
 			}
 		}
 		if ( ! $streets ) {
-			return $fail( 'no_streets', 'Which streets? Name one or more streets (and the town or ZIP) and I will plan the route from the address map\'s houses on them.' );
+			return $fail( 'no_streets', ZDZ_Postcode::say( 'Which streets? Name one or more streets (and the town or ZIP) and I will plan the route from the address map\'s houses on them.' ) );
 		}
-		$zip  = preg_replace( '/[^0-9]/', '', (string) ( $args['zip'] ?? '' ) );
+		$zip  = ZDZ_Postcode::kept( $args['zip'] ?? '' );
 		$city = sanitize_text_field( (string) ( $args['city'] ?? '' ) );
 		$res  = ZDH_Geo::find( $streets, array(), array( 'zip' => $zip, 'city' => $city ) );
 		if ( is_wp_error( $res ) ) {
@@ -224,7 +305,7 @@ class ZDH_Plan {
 			$want = array();
 			foreach ( $walks_in as $w ) { foreach ( $w as $k ) { $kz = self::key_zip( $k ); if ( '' !== $kz ) { $want[ $kz ] = true; } } }
 			$have = array();
-			foreach ( (array) $res['addresses'] as $a ) { $have[ substr( (string) ( $a['zip'] ?? '' ), 0, 5 ) ] = true; }
+			foreach ( (array) $res['addresses'] as $a ) { $have[ ZDZ_Postcode::kept( $a['zip'] ?? '' ) ] = true; }
 			$seg_ids = array();
 			foreach ( (array) $res['segments'] as $sg ) { if ( isset( $sg['id'] ) ) { $seg_ids[ $sg['id'] ] = true; } }
 			foreach ( array_slice( array_keys( array_diff_key( $want, $have ) ), 0, 3 ) as $more ) {
@@ -251,7 +332,7 @@ class ZDH_Plan {
 			// outside the regional layer the open map's houses are for the Plan tab's drawing; a planned route is the
 			// regional layer's houses only
 			return $fail( 'no_houses', 'The address map has no houses on ' . self::join_words( array_column( $streets, 'name' ) ) . ( $city || $zip ? ' in ' . trim( $city . ' ' . $zip ) : '' )
-				. '. Check the street names (and the town or ZIP) -- a route is only ever made from streets the address map has.' );
+				. ZDZ_Postcode::say( '. Check the street names (and the town or ZIP) -- a route is only ever made from streets the address map has.' ) );
 		}
 		$found   = array();
 		$missing = array();
@@ -262,7 +343,7 @@ class ZDH_Plan {
 			if ( (int) $so['count'] > 0 && '' !== $note ) {
 				// the map chose among several places or spellings; with no town or ZIP from the asker that is a guess, not a route
 				if ( '' === $zip && '' === $city && false !== strpos( $note, '(none given)' ) ) {
-					return $fail( 'need_place', 'Which town or ZIP? ' . (string) $so['input'] . ' is in more than one place on the map.' );
+					return $fail( 'need_place', ZDZ_Postcode::say( 'Which town or ZIP? ' ) . (string) $so['input'] . ' is in more than one place on the map.' );
 				}
 				$notes[] = (string) $so['name'] . ': ' . $note;
 			}
@@ -277,7 +358,7 @@ class ZDH_Plan {
 		}
 		if ( ! $addresses ) {
 			return $fail( 'no_houses', 'The address map has no houses on ' . self::join_words( $missing ) . ( $city || $zip ? ' in ' . trim( $city . ' ' . $zip ) : '' )
-				. '. Check the street names (and the town or ZIP) -- a route is only ever made from streets the address map has.' );
+				. ZDZ_Postcode::say( '. Check the street names (and the town or ZIP) -- a route is only ever made from streets the address map has.' ) );
 		}
 		// the safety floor: a house with a No Soliciting sign is never on a route, whoever planned it
 		$ns_out = 0;
@@ -292,6 +373,7 @@ class ZDH_Plan {
 		}
 		// the planner's walks -- only houses the address map has on these streets, in the planner's order
 		$walk_of  = array();   // house key => [walk n, order]
+		$meta_of  = array();   // walk n => its place in what the planner sent (a walk left empty renumbers the rest)
 		$on_street = array();  // street key => how many houses that street has
 		if ( is_array( $walks_in ) ) {
 			$by_key = array();
@@ -302,7 +384,7 @@ class ZDH_Plan {
 			$keep    = array();
 			$dropped = $skipped;
 			$wn      = 0;
-			foreach ( $walks_in as $w ) {
+			foreach ( $walks_in as $wi => $w ) {
 				$order = 0;
 				$any   = false;
 				foreach ( $w as $k ) {
@@ -313,6 +395,7 @@ class ZDH_Plan {
 					if ( ! $any ) {
 						$any = true;
 						$wn++;
+						$meta_of[ $wn ] = $walks_orig[ $wi ] ?? -1;
 					}
 					$walk_of[ $k ] = array( $wn, ++$order );
 					$keep[]        = $by_key[ $k ];
@@ -377,7 +460,7 @@ class ZDH_Plan {
 			$keep_seg = array();
 			foreach ( $addresses as $a ) { if ( isset( $a['seg'] ) && null !== $a['seg'] ) { $keep_seg[ (int) $a['seg'] ] = true; } }
 			if ( $keep_seg ) {
-				$geo_segs = array_values( array_filter( $geo_segs, function ( $sg ) use ( $keep_seg ) { return isset( $sg['id'] ) && isset( $keep_seg[ (int) $sg['id'] ] ); } ) );
+				$geo_segs = self::with_loop_segments( self::walk_segments( $geo_segs, $keep_seg ), $geo_segs, $segs_in, $addresses, (string) ( $res['source'] ?? 'region' ) );
 			}
 		}
 		$settings = zdh_get_settings();
@@ -402,13 +485,13 @@ class ZDH_Plan {
 			'lng'              => $center[1],
 			'marker_color'     => self::COLOR,
 			'attachment_ids'   => array(),
-			'geometry'         => array( 'segments' => array_map( function ( $s ) { return array( 'id' => $s['id'] ?? null, 'name' => $s['name'] ?? '', 'path' => $s['path'] ?? array() ); }, $geo_segs ), 'region' => null, 'strokes' => array() ),
+			'geometry'         => array( 'segments' => array_map( array( 'ZDH_Geo', 'segment_row' ), $geo_segs ), 'region' => null, 'strokes' => array() ),
 			'analysis'         => array( 'planned_from' => $source, 'streets_asked' => array_column( $streets, 'name' ), 'streets_missing' => $missing ),
 			'status'           => 'planned',
 			'hanger_side'      => '',
 			'revisit_days'     => isset( $settings['revisit_days'] ) ? (int) $settings['revisit_days'] : 90,
 			'method'           => 'map',
-			'name'             => mb_substr( ( $top_city ? $top_city . ' ' : '' ) . ( $res['zip'] ? $res['zip'] . ' — ' : '— ' ) . implode( ' & ', array_slice( $names, 0, 2 ) ) . ( count( $names ) > 2 ? ' +' . ( count( $names ) - 2 ) : '' ), 0, 150 ),
+			'name'             => mb_substr( ( '' !== trim( $top_city . $res['zip'] ) ? trim( $top_city . ' ' . $res['zip'] ) . ': ' : '' ) . implode( ' & ', array_slice( $names, 0, 2 ) ) . ( count( $names ) > 2 ? ' +' . ( count( $names ) - 2 ) : '' ), 0, 150 ),
 			'assigned_uid'     => (int) $who['id'],
 			'due_by'           => $due,
 			'hours'            => $hours,
@@ -426,7 +509,7 @@ class ZDH_Plan {
 				'city' => (string) ( $a['city'] ?: $top_city ), 'state' => $area['state'], 'zip' => (string) ( $a['zip'] ?: $drop['zip'] ),
 				'full' => trim( $a['number'] . ( ! empty( $a['unit'] ) ? ' #' . $a['unit'] : '' ) . ' ' . $a['street'] . ', ' . ( $a['city'] ?: $top_city ) . ', ' . trim( $area['state'] . ' ' . ( $a['zip'] ?: $drop['zip'] ) ), ', ' ),
 				'lat' => $a['lat'], 'lng' => $a['lng'], 'source' => (string) ( $a['source'] ?? 'region' ), 'confidence' => 'verified',
-				'seg' => $a['seg'] ?? null, 'apn' => (string) ( $a['apn'] ?? '' ), 'walk' => $wo[0], 'walk_order' => $wo[1],
+				'seg' => $a['seg'] ?? null, 'parcel' => (string) ( $a['parcel'] ?? $a[ ZDH_DB::PARCEL_BEFORE ] ?? '' ), 'walk' => $wo[0], 'walk_order' => $wo[1],
 			);
 		}
 		$street_rows = array();
@@ -449,9 +532,13 @@ class ZDH_Plan {
 				$sc = array();
 				foreach ( $rows as $r ) { $sc[ $r['street'] ] = ( $sc[ $r['street'] ] ?? 0 ) + 1; }
 				arsort( $sc );
-				$list[] = array( 'n' => (int) $n, 'count' => count( $rows ), 'est_min' => (int) ceil( count( $rows ) * self::min_per_house() ), 'streets' => implode( ', ', array_slice( array_keys( $sc ), 0, 3 ) ), 'status' => 'planned' );
+				$list[] = array( 'n' => (int) $n, 'count' => count( $rows ), 'est_min' => (int) ceil( count( $rows ) * self::min_per_house() ), 'streets' => implode( ', ', array_slice( array_keys( $sc ), 0, 3 ) ), 'status' => 'planned' )
+					+ ( $meta_in[ $meta_of[ (int) $n ] ?? -1 ] ?? array() );
 			}
 			$drop['walks'] = array( 'size' => max( array_map( function ( $w ) { return $w['count']; }, $list ) ), 'style' => $source, 'per_hour' => (int) round( 60 / self::min_per_house() ), 'list' => $list );
+			if ( $meta_in ) {
+				$drop['walks']['v'] = 2;   // planned as loops from a parking corner, as the Plan tab saves them
+			}
 		} else {
 			$drop['walks'] = array( 'size' => count( $addr_rows ), 'style' => 'chat', 'per_hour' => (int) round( 60 / self::min_per_house() ), 'list' => array( array( 'n' => 1, 'count' => count( $addr_rows ), 'est_min' => $est_min, 'streets' => implode( ', ', $names ), 'status' => 'planned' ) ) );
 		}
@@ -484,6 +571,36 @@ class ZDH_Plan {
 			$summary['partial'] = array_values( array_map( function ( $r ) { return $r['street']; }, array_filter( $street_rows, function ( $r ) { return 'partial' === $r['coverage']; } ) ) );
 		}
 		return array( 'ok' => true, 'token' => $token, 'summary' => $summary );
+	}
+
+	/**
+	 * The segments drawn, plus every one the planner's loops walk between them: the named streets' own first, then any
+	 * other street a loop crosses, read from the regional map in the route's box (never from the request).
+	 */
+	private static function with_loop_segments( array $drawn, array $named, array $asked, array $addresses, $source ) {
+		if ( ! $asked ) {
+			return $drawn;
+		}
+		foreach ( $drawn as $sg ) {
+			unset( $asked[ (int) $sg['id'] ] );
+		}
+		$take = function ( $segs ) use ( &$drawn, &$asked ) {
+			foreach ( (array) $segs as $sg ) {
+				if ( is_array( $sg ) && isset( $sg['id'] ) && isset( $asked[ (int) $sg['id'] ] ) ) {
+					$drawn[] = $sg;
+					unset( $asked[ (int) $sg['id'] ] );
+				}
+			}
+		};
+		$take( $named );
+		if ( $asked && 'region' === $source ) {
+			$env  = ZDH_Geo::envelope( array_map( function ( $a ) { return array( 'lat' => $a['lat'] ?? null, 'lng' => $a['lng'] ?? null ); }, $addresses ), 0.003 );
+			$more = $env ? ZDH_Geo::segments_in_envelope( $env ) : array();
+			if ( ! is_wp_error( $more ) ) {
+				$take( $more );
+			}
+		}
+		return $drawn;
 	}
 
 	/* ------------------------------------------------------------------ create */

@@ -4,8 +4,7 @@
 > **Files:** `assets/js/zdz-kit.js` (`window.ZDZ.ui`), `assets/css/zdz-kit.css`, `inc/class-zdz-app-groups.php`,
 > `inc/class-zdz-person-color.php`.
 
-Without a shared kit each app grows its own spinner, toast, buttons and way of asking the server for data, so no
-two apps behave alike and every fix has to be made a dozen times. The theme provides one copy of each. An app that
+The theme provides one spinner, one toast, one set of buttons, and one way of asking the server for data. An app that
 uses them looks and behaves like the rest without trying.
 
 ## Where it loads
@@ -28,7 +27,7 @@ uses them looks and behaves like the rest without trying.
 
 - **The theme decides an app's color, not the app.** An app's `cc` and `cat` are kept as `cc_plugin`
   and `cat_plugin` and otherwise ignored. **Which group an app sits in, and what the groups are called, is the
-  business's choice** (org.yml `app_groups`); the colours are the platform's.
+  business's choice** (org.yml `app_groups`); the colors are the platform's.
 - **A new app** is placed from the category it declares (`sales`, `insight` → Sales; `field`, `ops` → Field;
   `team`, `personal` → Team; `admin`, `finance`, `service`, `office` → Office; anything else → Tools). The
   filter `zdz_app_group( $group, $app_id, $declared_cat )` places it explicitly.
@@ -46,7 +45,7 @@ stays reserved for "needs you".
 
 | Shape | Who |
 |---|---|
-| upright triangle | Salesperson, Field Tech, Shop Foreman (and anyone else with initials) |
+| upright triangle | the sales, field, and shop roles (and anyone else with initials) |
 | square | Operator |
 | pentagon | Administrator |
 | hexagon | Owner |
@@ -132,7 +131,8 @@ s.body; s.status('Saved', 'success'); s.close(); await s.closed;
 ```
 
 - **Shape:** a bottom sheet on a phone; a centered 560-pixel dialog at 820 px and wider.
-- **Closing:** Back, Escape, the backdrop and the × close it (`dismissible: false` turns off all but ×).
+- **Closing:** Back, Escape, the backdrop and the × close it (`dismissible: false` turns off all but ×). The
+  backdrop does not while something is typed in the sheet: it says so instead, and × and Cancel still close it.
 - **Accessibility:** focus stays inside, and returns to where it was on close.
 - **Actions:** an action's promise shows busy on its button. The sheet closes when the promise resolves,
   unless it resolves to `false`. A failure is written in the status line above the buttons, which is always
@@ -140,11 +140,16 @@ s.body; s.status('Saved', 'success'); s.close(); await s.closed;
 - **Back:** the sheet adds one history entry; Back closes the sheet, never the app under it.
 - **Open a sheet inside the tap that asks for it.** Browsers ignore a history entry added later (after an
   `await`), and then Back would leave the app instead of closing the sheet.
+- **A dialog an app draws itself** (a full editor, a list over its page) is a layer in the same line:
+  `const l = ZDZ.ui.layer((reason) => hide())` in the tap that shows it, and `l.close()` from its own ×, Cancel, or
+  Escape. Back closes whichever sheet or dialog lies on top. When another app opens over it, `l.leave()` (on
+  `zdz_app_blur`) takes its entry out of Back's way without closing it. Never push a history entry for a dialog
+  yourself.
 
 ## 7. Data requests
 
 ```js
-ZDZ.ui.ajax('zprep_mark_printed', { nonce, job_id: 6401 })   // admin-ajax → the `data` of {success:true}
+ZDZ.ui.ajax('zprep_mark_printed', { nonce, job_id: 1001 })   // admin-ajax → the `data` of {success:true}
 ZDZ.ui.post(url, { … })                                      // any form POST; unwraps {success,data} too
 ZDZ.ui.rest('zorderz/v1/media?mine=1')                            // wp-json, with the X-WP-Nonce header
 ZDZ.ui.rest('zorderz/v1/media', { method: 'POST', body: { … } })  // JSON body
@@ -225,7 +230,7 @@ everyone's drawings", off by default). The theme decides who sees what (`ZDZ_Med
 var layer = ZDZ.ui.marks.attach(img);                       // once per <img>; the same layer every time
 layer.load(item.id, { query: ZDZ.ui.marks.grantFrom(src) }); // when the viewer shows a photo (set(null) for a video)
 ZDZ.ui.marks.panel(layer, { anchor: btn, onDraw: draw });    // the "Drawings (N)" button: who drew what, show / hide
-layer.edit({ id: item.id, context: 'project:79', done: function (view, saved) { /* counts on the tile */ } });   // Draw
+layer.edit({ id: item.id, context: 'project:12', done: function (view, saved) { /* counts on the tile */ } });   // Draw
 ```
 
 - **Lists carry counts, never lines.** An item has `marks_n` (drawings this person sees), `notes_n` and `can_mark`; the
@@ -257,10 +262,14 @@ layer.edit({ id: item.id, context: 'project:79', done: function (view, saved) { 
 Everything a person reads follows the business's Locale (Business Profile → Locale, or `profile.yml locale` in an
 Identity Pack). Each setting left blank follows the country in the business's address.
 
-| Need | JS (kit 1.8.0) | PHP |
+| Need | JS | PHP |
 |---|---|---|
 | A sum | `ZDZ.ui.money(1200)` → "$1,200.00" / "£1,200.00" | `ZDZ_Business_Profile::money( 1200 )` |
+| How many decimals a sum has | `ZDZ.ui.moneyPlaces()` → 2, or 0 for yen or won | `ZDZ_Business_Profile::minor_digits()` |
 | A number | `ZDZ.ui.num(12500)` → "12,500" / "12.500" | `ZDZ_Business_Profile::number( 12500 )` |
+| A number somebody typed | `ZDZ.ui.readNumber('1.234,50')` → "1234.50", or null | `ZDZ_Business_Profile::read_number( $text )` |
+| A number put into a box | `ZDZ.ui.typedNumber('1234.50')` → "1234.50" / "1234,50" | `ZDZ_Business_Profile::typed_number( '1234.50' )` |
+| An example for a refusal | `ZDZ.ui.numberExample()` → "1,234.50" / "1.234,50" | `ZDZ_Business_Profile::type_it_like()` → " Type it like 1.234,50." |
 | A calendar date | `ZDZ.ui.ymd('2026-11-19')` → "11/19/2026" / "19/11/2026" | `wp_date( ZDZ_Business_Profile::date_format(), $ts )` |
 | A date with the month's name | `toLocaleDateString(ZDZ.ui.locale(), …)` | `wp_date( ZDZ_Business_Profile::date_text( 'M j, Y' ), $ts )` |
 | A temperature (given in °F) | `ZDZ.ui.temp(72)` → "72°F" / "22°C" | `ZDZ_Business_Profile::temperature( 72 )` |
@@ -272,6 +281,45 @@ Identity Pack). Each setting left blank follows the country in the business's ad
 - **Write a textual date month first, as the United States does** (`'M j, Y'`, `'D, M j'`, `'M j, g:i a'`) and pass
   it through `date_text()`: a month-first business gets it unchanged, any other gets it day first with its own clock.
 - **Keep a measure in one unit inside** (an app that stores inches keeps inches) and convert only what a person reads.
+- **Read what is typed in the business's own number format.** A text box for an amount or a quantity goes through
+  `readNumber()` in the page and `read_number()` on the server, and only what comes back goes to your own check. They turn
+  "1234,50", "1.234,50" and "1 234,50" into "1234.50" where the business writes a decimal comma, and hand a business that
+  writes "1,234.56" its text back untouched. `null` means it could be read in two ways ("1,234"): refuse it and show the
+  example, never guess. Pass `grouped` false for a quantity or a measure, which takes no thousands mark. What is stored,
+  and what your parts send each other, keeps a decimal point. (`<input type="number">` needs none of this: a browser
+  always sends a point.) Both are held to one table, `tests/js/support/typed-numbers.json`.
+
+- **A limit on an amount follows the currency.** What stops a slip of the finger at 100,000 dollars stops an ordinary
+  invoice in yen: multiply it by `ZDZ_Business_Profile::money_scale()` (1, 10, 100, 1,000 or 10,000).
+- **Amounts inside a text** (a note, a pasted letter) are found and taken out by `ZDZ_Money_Text`, for every currency and
+  number format. `ZDZ_Money_Text::without( $text )` leaves sizes and quantities as they are.
+
+## 12. Focus view
+
+An app with a widget (`bridge_type: 'inline_widget'`) opens as its own page: its card on the dashboard is fixed over the
+whole screen where it stands. **The card is never moved or drawn again**, so its scripts, frames, scroll positions, and
+half-typed text survive opening and closing. Home is the ask bar, the launcher, and Today.
+
+- **On home, a widget is parked** unless the person pinned it: laid out at its real width, far above the page and hidden.
+  Its scripts start and count as usual, and what they measure is right. A widget without a tile in the launcher
+  (`springboard: false`) is never parked, or nobody could open it.
+- **The launch.** `Bridge.loadApp( appId, options )` first sends the cancelable event `zdz_app_launch` on `document`, with
+  `detail { appId, app, container, selector, options }`. A tool that opens a surface of its own (Camera, Sketch) calls
+  `preventDefault()`; its card then stays live so that surface can be seen. `options.prompt` is a question to fill in.
+- **The page.** The card's header is the page's header; the theme adds **Back** and **Pin to Home** to it. The card's body
+  is the page's one scroll: do not make a second one inside it. The phone's Back and the header's Back do the same.
+- **Events.** `zdz_app_focus` when the page opens and `zdz_app_blur` when it closes, on `document`, both with
+  `detail { appId, container, host }` (`host` is the body), each followed by one `resize` on `window`.
+- **Fill the screen.** An element marked `data-zdz-fill` is given the height left on the screen after everything else in the
+  body; its value is the least height in pixels (`data-zdz-fill="320"`; 200 without one). Several share it evenly. Its own
+  height comes back when the page closes.
+- **Heights in CSS.** `--zdz-focus-h` on the card is the page's height. Inside a page `--dash-top-h` and `--dash-sticky-h`
+  are `0px`, so `top: calc(var(--dash-top-h) + var(--dash-sticky-h))` is right in both places.
+- **Behind a page everything is inert.** An overlay an app hangs on `<body>` needs a z-index above the page's (205) and must
+  not be a child of something the page made inert.
+- **Settings.** A person turns pages off with Settings, "Apps as pages" (`focus_view` in `/user-prefs`), and then a tap
+  scrolls the dashboard to the card. A site changes what people start with through the filter `zdz_focus_view_default`.
+  Pins are the person's own (`home_pins` in `/user-prefs`).
 
 ## Testing checklist
 
@@ -281,10 +329,6 @@ Identity Pack). Each setting left blank follows the country in the business's ad
    blank or a spinner forever.
 4. Its sheets close with Back, and the app stays open.
 5. All four theme modes (light, dark, system, sunlight).
+6. It opens as a page with one scroll and closes with Back, and what was typed in it is still there.
 
 *— End of Kit of Parts Contract v1 —*
-
-## Focus view
-
-Apps open as their own page. What a widget can rely on inside that page (the one scroll, `zdz_app_focus` /
-`zdz_app_blur`, `data-zdz-fill`, `--zdz-focus-h`, Pin to Home) is in **FOCUS-VIEW-CONTRACT-v1.md**.

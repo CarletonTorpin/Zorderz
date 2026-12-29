@@ -2,11 +2,11 @@
 /**
  * Zorderz Stock — admin dashboard page + AJAX endpoints.
  *
- * EVERY endpoint gates on REAL app-access via ZDZ_Plugin_API::user_can_access_app($uid, 'stock').
- * The blanket zdz_access_app cap is granted to every custom role (including the shared kiosk), so
- * gating on it would let any logged-in user run inventory writes. The v1.1.6 source already moved
- * to real app-access; that is preserved. A thin local user_can_access() delegates to the canonical
- * helper when present and falls back to a dual-cap check on an older theme.
+ * Every request asks whether the person may open Stock (ZDZ_Plugin_API::user_can_access_app()). The
+ * plain `zdz_access_app` capability is not enough: every role has it, the shared device's too.
+ *
+ * Every answer goes out through answer(), which takes what things cost out of it for whoever may not see that
+ * (ZSTOCK_Access). A new door answers the same way.
  *
  * @package Zorderz\Stock
  */
@@ -26,16 +26,13 @@ class ZSTOCK_Dashboard {
 		if ( is_callable( array( 'ZDZ_Plugin_API', 'user_can_access_app' ) ) ) {
 			return ZDZ_Plugin_API::user_can_access_app( $uid, ZSTOCK_APP_ID );
 		}
-		// Legacy fallback (older theme without the helper).
+		// A theme without that helper.
 		return current_user_can( 'manage_options' ) || current_user_can( 'zdz_access_app' );
 	}
 
 	public static function init() {
-		// Priority 11: the parent menu (zstock-settings, registered by ZSTOCK_Admin at the
-		// default priority 10) must exist before this submenu is added. app.php inits this
-		// class before ZSTOCK_Admin, so at equal priority the submenu was registering first
-		// and orphaning - which made admin.php?page=zstock-dashboard deny access and produced
-		// a broken menu link. Running at 11 guarantees the parent is registered first.
+		// Priority 11: the menu it belongs under (zstock-settings, ZSTOCK_Admin at 10) has to be
+		// there first, or WordPress refuses the page.
 		add_action( 'admin_menu', array( __CLASS__, 'register_admin_page' ), 11 );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_admin_assets' ) );
 
@@ -73,16 +70,27 @@ class ZSTOCK_Dashboard {
 	private static function guard( bool $write = false ) {
 		check_ajax_referer( ZSTOCK_NONCE, 'nonce' );
 		if ( ! self::user_can_access() ) {
-			wp_send_json_error( array( 'message' => __( 'Unauthorized', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => __( 'Not available to this account.', 'zorderz' ) ) );
 		}
 		if ( $write && ZSTOCK_Orders::is_kiosk( (int) get_current_user_id() ) ) {
 			wp_send_json_error( array( 'message' => __( 'Stock cannot be changed from the shared device.', 'zorderz' ) ) );
 		}
 	}
 
-	/** Only an admin edits the supplier list (it decides whose mail reaches Stock). */
+	/** Who keeps the supplier list (it decides whose mail reaches Stock): ZSTOCK_Access. */
 	public static function can_manage_suppliers(): bool {
-		return current_user_can( 'manage_options' );
+		return ZSTOCK_Access::keeps_suppliers( (int) get_current_user_id() );
+	}
+
+	/** Send an answer, without costs, totals, and values for whoever may not see them. */
+	private static function answer( $data ) {
+		wp_send_json_success( ZSTOCK_Access::for_person( $data, (int) get_current_user_id() ) );
+	}
+
+	/** A posted number, or null when it is missing or is no number: "abc" is not a count of 0. Call after guard(). */
+	private static function posted_number( string $key ): ?float {
+		$v = isset( $_POST[ $key ] ) && is_scalar( $_POST[ $key ] ) ? trim( sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- every door checks its nonce in self::guard() before it reads a number.
+		return is_numeric( $v ) && is_finite( (float) $v ) ? (float) $v : null;
 	}
 
 	/* ================================================================
@@ -110,8 +118,10 @@ class ZSTOCK_Dashboard {
 			'zstock-dashboard-js',
 			'zstockData',
 			array(
-				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
-				'nonce'   => wp_create_nonce( ZSTOCK_NONCE ),
+				'ajaxUrl'  => admin_url( 'admin-ajax.php' ),
+				'nonce'    => wp_create_nonce( ZSTOCK_NONCE ),
+				'canWrite' => ! ZSTOCK_Orders::is_kiosk( (int) get_current_user_id() ),
+				'money'    => class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'money_marks' ) ? ZDZ_Business_Profile::money_marks() : null,   // this page has no kit
 			)
 		);
 	}
@@ -134,105 +144,115 @@ class ZSTOCK_Dashboard {
 
 	public static function ajax_get_stock_summary() {
 		self::guard();
-		wp_send_json_success( ZSTOCK_Engine::get_stock_summary() );
+		self::answer( ZSTOCK_Engine::get_stock_summary() );
 	}
 
 	public static function ajax_get_low_stock() {
 		self::guard();
 		$needs = ZSTOCK_Engine::calculate_reorder_needs();
-		wp_send_json_success( array( 'items' => $needs, 'count' => count( $needs ) ) );
+		self::answer( array( 'items' => $needs, 'count' => count( $needs ) ) );
 	}
 
 	public static function ajax_get_forecast() {
 		self::guard();
 		$lookback = max( 7, min( 365, absint( $_POST['lookback_days'] ?? 90 ) ) );
 		$forecast = max( 7, min( 180, absint( $_POST['forecast_days'] ?? 30 ) ) );
-		wp_send_json_success( ZSTOCK_Engine::forecast_usage( $lookback, $forecast ) );
+		self::answer( ZSTOCK_Engine::forecast_usage( $lookback, $forecast ) );
 	}
 
+	/** One item: what the lists say of it, its two levels, and its last 100 changes (on the shared device without names and orders). */
 	public static function ajax_get_item_detail() {
 		self::guard();
-		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) );
+		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
 		if ( '' === $item_id ) {
 			wp_send_json_error( array( 'message' => __( 'Invalid item id.', 'zorderz' ) ) );
 		}
-		global $wpdb;
-		$ledger = ZSTOCK_DB::ledger_table();
-		$rows   = $wpdb->get_results(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-				"SELECT l.*, u.display_name AS user_name FROM `{$ledger}` l
-				 LEFT JOIN {$wpdb->users} u ON l.user_id = u.ID
-				 WHERE l.item_id = %s ORDER BY l.created_at DESC LIMIT 100",
-				$item_id
-			),
-			ARRAY_A
-		);
-		wp_send_json_success(
+		$item = ZSTOCK_Engine::item( $item_id );
+		if ( ! $item ) {
+			wp_send_json_error( array( 'message' => __( 'That item is not in the stock list.', 'zorderz' ) ) );
+		}
+		self::answer(
 			array(
-				'item'   => ZSTOCK_Catalog::view( $item_id ),
-				'ledger' => is_array( $rows ) ? $rows : array(),
+				'item'   => $item,
+				'levels' => ZSTOCK_Engine::levels( $item_id ),
+				'log'    => ZSTOCK_Engine::item_log( $item_id, ! ZSTOCK_Orders::is_kiosk( (int) get_current_user_id() ) ),
 			)
 		);
 	}
 
+	/** Waste, damage, a return, a move, or a correction; also a count, for a caller that posts one here. */
 	public static function ajax_manual_adjust() {
 		self::guard( true );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce, app access and the shared-device refusal checked in self::guard( true ) above.
 		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) );
 		$type    = sanitize_text_field( wp_unslash( $_POST['adjustment_type'] ?? $_POST['type'] ?? 'MANUAL_ADJUST' ) );
 		$notes   = sanitize_text_field( wp_unslash( $_POST['notes'] ?? '' ) );
+		$key     = sanitize_key( wp_unslash( $_POST['form_key'] ?? '' ) );
+		$counted = isset( $_POST['new_quantity'] );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		$uid = (int) get_current_user_id();
 		if ( '' === $item_id ) {
 			wp_send_json_error( array( 'message' => __( 'Invalid item id.', 'zorderz' ) ) );
 		}
-
-		$valid = array( 'MANUAL_ADJUST', 'CYCLE_COUNT', 'WASTE', 'RETURN', 'DAMAGE', 'TRANSFER' );
-		if ( 'MANUAL_ADJUSTMENT' === $type ) {
-			$type = 'CYCLE_COUNT'; // widget's cycle-count label.
+		if ( $counted || in_array( $type, array( 'CYCLE_COUNT', 'MANUAL_ADJUSTMENT' ), true ) ) {
+			self::save_count( $item_id, $counted ? self::posted_number( 'new_quantity' ) : self::posted_number( 'quantity' ), $uid, $notes );
+			return;
 		}
-		if ( ! in_array( $type, $valid, true ) ) {
-			wp_send_json_error( array( 'message' => __( 'Invalid adjustment type.', 'zorderz' ) ) );
+		$r = ZSTOCK_Orders::adjust_item( $item_id, (float) self::posted_number( 'quantity' ), $type, $uid, $notes, $key );
+		if ( empty( $r['ok'] ) ) {
+			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ) ) );
 		}
-
-		// A count is the number on the shelf: ZSTOCK_Orders::count_item writes the difference (zero is a real
-		// count) and marks the item counted, under the item's lock.
-		if ( 'CYCLE_COUNT' === $type || isset( $_POST['new_quantity'] ) ) {
-			$new_count = (float) ( $_POST['new_quantity'] ?? $_POST['quantity'] ?? 0 );
-			$r         = ZSTOCK_Orders::count_item( $item_id, $new_count, (int) get_current_user_id(), $notes );
-			if ( empty( $r['ok'] ) ) {
-				wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? __( 'The count could not be saved.', 'zorderz' ) ) ) );
-			}
-			self::audit( 'stock_counted', $item_id . ': ' . $new_count );
-			wp_send_json_success( array( 'ledger_id' => $r['ledger_id'], 'item_id' => $item_id, 'new_stock' => $r['new_stock'], 'adjustment' => $r['delta'] ) );
-		} else {
-			$qty = (float) ( $_POST['quantity'] ?? 0 );
-			if ( in_array( $type, array( 'WASTE', 'DAMAGE' ), true ) && $qty > 0 ) {
-				$qty = -$qty;
-			}
+		if ( empty( $r['again'] ) ) {
+			self::audit( 'stock_adjusted', $type . ' for ' . $item_id . ': qty=' . $r['delta'] );
 		}
-
-		if ( 0.0 === (float) $qty ) {
-			wp_send_json_error( array( 'message' => __( 'No change to record.', 'zorderz' ) ) );
-		}
-
-		$res = ZSTOCK_Engine::add_ledger_entry( $item_id, $qty, $type, 'manual', '', '', $notes );
-		if ( ! $res ) {
-			wp_send_json_error( array( 'message' => __( 'Failed to record adjustment.', 'zorderz' ) ) );
-		}
-		self::audit( 'stock_adjusted', $type . ' for ' . $item_id . ': qty=' . $qty );
-		wp_send_json_success( array( 'ledger_id' => $res, 'item_id' => $item_id, 'new_stock' => self::current_stock( $item_id ), 'adjustment' => $qty ) );
+		self::answer( array( 'ledger_id' => $r['ledger_id'], 'item_id' => $item_id, 'new_stock' => $r['new_stock'], 'adjustment' => $r['delta'] ) );
 	}
 
+	/** Write a count and answer. No number is no count. */
+	private static function save_count( string $item_id, ?float $count, int $uid, string $notes ) {
+		$r = null === $count
+			? array( 'ok' => false, 'message' => __( 'Enter how many are there: 0 or more.', 'zorderz' ) )
+			: ZSTOCK_Orders::count_item( $item_id, $count, $uid, $notes );
+		if ( empty( $r['ok'] ) ) {
+			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? __( 'The count could not be saved.', 'zorderz' ) ) ) );
+		}
+		self::audit( 'stock_counted', $item_id . ': ' . $r['new_stock'] );
+		self::answer( $r + array( 'item_id' => $item_id, 'adjustment' => $r['delta'] ) );
+	}
+
+	/**
+	 * How many of an item to keep, and when to order more. Only the level that is posted changes; an empty one goes back to
+	 * what the catalog says.
+	 */
 	public static function ajax_set_policy() {
 		self::guard( true );
-		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) );
-		if ( '' === $item_id ) {
-			wp_send_json_error( array( 'message' => __( 'Invalid item id.', 'zorderz' ) ) );
+		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and the shared-device refusal checked in self::guard( true ) above.
+		if ( ! ZSTOCK_Orders::item_exists( $item_id ) ) {
+			wp_send_json_error( array( 'message' => __( 'That item is not in the stock list.', 'zorderz' ) ) );
 		}
-		$par     = max( 0, (float) ( $_POST['par_level'] ?? 0 ) );
-		$reorder = max( 0, (float) ( $_POST['reorder_point'] ?? 0 ) );
-		ZSTOCK_Engine::set_stock_policy( $item_id, $par, $reorder );
-		self::audit( 'policy_set', $item_id . ': par=' . $par . ', reorder=' . $reorder );
-		wp_send_json_success( array( 'item' => ZSTOCK_Catalog::view( $item_id, array( 'par_level' => $par, 'reorder_point' => $reorder ) ) ) );
+		$levels = array();
+		foreach ( array( 'par_level', 'reorder_point' ) as $k ) {
+			if ( ! isset( $_POST[ $k ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+				continue;
+			}
+			$n = self::posted_number( $k );
+			if ( null === $n && '' !== trim( sanitize_text_field( wp_unslash( $_POST[ $k ] ) ) ) || null !== $n && ( $n < 0 || $n > ZSTOCK_Orders::MAX_QTY ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+				wp_send_json_error( array( 'message' => __( 'A level is a number: 0 or more.', 'zorderz' ) ) );
+			}
+			$levels[ $k ] = $n;
+		}
+		if ( ! $levels ) {
+			wp_send_json_error( array( 'message' => __( 'No change to record.', 'zorderz' ) ) );
+		}
+		if ( ! ZSTOCK_Engine::set_levels( $item_id, $levels ) ) {
+			wp_send_json_error( array( 'message' => __( 'The levels could not be saved. Nothing changed.', 'zorderz' ) ) );
+		}
+		$said = array();
+		foreach ( $levels as $k => $n ) {
+			$said[] = ( 'par_level' === $k ? 'par=' : 'reorder=' ) . ( null === $n ? 'catalog' : $n );
+		}
+		self::audit( 'policy_set', $item_id . ': ' . implode( ', ', $said ) );
+		self::answer( array( 'item' => ZSTOCK_Engine::item( $item_id ), 'levels' => ZSTOCK_Engine::levels( $item_id ) ) );
 	}
 
 	public static function ajax_upload_invoice() {
@@ -245,9 +265,8 @@ class ZSTOCK_Dashboard {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		$upload = wp_handle_upload(
 			$file,
-			array(
-				'test_form' => false,
-				'mimes'     => array(
+			zdz_team_file_overrides( array(   // a supplier's invoice: under a name nobody can guess
+				'mimes' => array(
 					'jpg|jpeg' => 'image/jpeg',
 					'png'      => 'image/png',
 					'webp'     => 'image/webp',
@@ -255,14 +274,14 @@ class ZSTOCK_Dashboard {
 					'gif'      => 'image/gif',
 					'pdf'      => 'application/pdf',
 				),
-			)
+			) )
 		);
 		if ( isset( $upload['error'] ) ) {
 			wp_send_json_error( array( 'message' => 'Upload failed: ' . $upload['error'] ) );
 		}
 		$file_url = $upload['url'];
 
-		$parsed = ZSTOCK_Engine::parse_supplier_invoice( $file_url );
+		$parsed = ZSTOCK_Engine::parse_supplier_invoice( $file_url, (string) ( $upload['file'] ?? '' ) );
 		if ( isset( $parsed['error'] ) ) {
 			wp_send_json_error( array( 'message' => $parsed['error'] ) );
 		}
@@ -327,7 +346,7 @@ class ZSTOCK_Dashboard {
 				'confidence' => ! empty( $line['item_id'] ) ? 'HIGH' : 'LOW',
 			);
 		}
-		wp_send_json_success(
+		self::answer(
 			array(
 				'order_id'      => $order_id,
 				'supplier_name' => $supplier,
@@ -363,7 +382,7 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? __( 'Approve failed.', 'zorderz' ) ) ) );
 		}
 		self::audit( 'order_received', 'Order #' . $order_id . ' (' . (int) $r['lines'] . ' lines)' );
-		wp_send_json_success( array( 'order_id' => $order_id, 'items_committed' => (int) $r['lines'] ) );
+		self::answer( array( 'order_id' => $order_id, 'items_committed' => (int) $r['lines'] ) );
 	}
 
 	public static function ajax_reject_order() {
@@ -383,7 +402,7 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ), 'already' => ! empty( $r['already'] ) ) );
 		}
 		self::audit( 'order_rejected', 'Order #' . $order_id . ( $reason ? ': ' . $reason : '' ) );
-		wp_send_json_success( array( 'order_id' => $order_id ) );
+		self::answer( array( 'order_id' => $order_id ) );
 	}
 
 	/* ── Incoming ─────────────────────────────────────────────────────── */
@@ -393,9 +412,9 @@ class ZSTOCK_Dashboard {
 		$with_email = ! ZSTOCK_Orders::is_kiosk( (int) get_current_user_id() );
 		$items      = array();
 		foreach ( ZSTOCK_Engine::items() as $it ) {
-			$items[] = array( 'id' => $it['id'], 'name' => $it['name'], 'unit' => $it['unit'] );
+			$items[] = array( 'id' => $it['id'], 'name' => $it['name'], 'unit' => $it['unit'], 'units' => $it['units'] ?? $it['unit'] );
 		}
-		wp_send_json_success(
+		self::answer(
 			array(
 				'orders'    => ZSTOCK_Orders::incoming( 20, $with_email ),
 				'items'     => $items,
@@ -426,7 +445,7 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ), 'duplicate' => ! empty( $r['duplicate'] ), 'order_id' => (int) ( $r['order_id'] ?? 0 ) ) );
 		}
 		self::audit( 'order_created', 'Order #' . (int) $r['order_id'] . ' by hand' );
-		wp_send_json_success( array( 'order_id' => (int) $r['order_id'] ) );
+		self::answer( array( 'order_id' => (int) $r['order_id'] ) );
 	}
 
 	/**
@@ -444,7 +463,7 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ), 'already' => ! empty( $r['already'] ) ) );
 		}
 		self::audit( 'order_received', 'Order #' . $order_id . ' (' . (int) $r['lines'] . ' lines, ' . $r['status'] . ')' );
-		wp_send_json_success( $r );
+		self::answer( $r );
 	}
 
 	/** Part came, nothing more is coming: close it. */
@@ -457,7 +476,7 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ), 'already' => ! empty( $r['already'] ) ) );
 		}
 		self::audit( 'order_closed', 'Order #' . $order_id . ': nothing more coming' );
-		wp_send_json_success( $r );
+		self::answer( $r );
 	}
 
 	/** It came, but nothing in it goes into stock. */
@@ -469,26 +488,30 @@ class ZSTOCK_Dashboard {
 			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ), 'already' => ! empty( $r['already'] ) ) );
 		}
 		self::audit( 'order_closed', 'Order #' . $order_id . ': came, nothing for stock' );
-		wp_send_json_success( $r );
+		self::answer( $r );
 	}
 
 	/** A count: the number on the shelf (0 is a count). */
 	public static function ajax_count_item() {
 		self::guard( true );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce, app access and the shared-device refusal checked in self::guard( true ) above.
 		$item_id = sanitize_text_field( wp_unslash( $_POST['item_id'] ?? '' ) );
-		$count   = isset( $_POST['count'] ) ? floatval( $_POST['count'] ) : -1.0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and the shared-device refusal checked in self::guard( true ) above.
-		$r       = ZSTOCK_Orders::count_item( $item_id, $count, (int) get_current_user_id(), sanitize_text_field( wp_unslash( $_POST['notes'] ?? '' ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and the shared-device refusal checked in self::guard( true ) above.
-		if ( empty( $r['ok'] ) ) {
-			wp_send_json_error( array( 'message' => (string) ( $r['message'] ?? '' ) ) );
-		}
-		self::audit( 'stock_counted', $item_id . ': ' . $r['new_stock'] );
-		wp_send_json_success( $r );
+		$notes   = sanitize_text_field( wp_unslash( $_POST['notes'] ?? '' ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		self::save_count( $item_id, self::posted_number( 'count' ), (int) get_current_user_id(), $notes );
 	}
 
-	/** "Look in my email": the person's OWN mailbox, last 30 days, through the Email app's owner-scoped scan. */
+	/**
+	 * "Look in my email": the person's OWN mailbox, last 30 days, through the Email app's owner-scoped scan. One look a
+	 * minute for each person: every look opens up to 200 messages. A look that could not be made does not count.
+	 */
 	public static function ajax_look_in_email() {
 		self::guard( true );
-		$uid = (int) get_current_user_id();
+		$uid  = (int) get_current_user_id();
+		$wait = 'zstock_scan_' . $uid;
+		if ( get_transient( $wait ) ) {
+			wp_send_json_error( array( 'message' => __( 'You just looked. Try again in a minute.', 'zorderz' ) ) );
+		}
 		$res = apply_filters( 'zib_supplier_scan', null, $uid, 30 );
 		if ( null === $res ) {
 			wp_send_json_error( array( 'message' => __( 'Email is not available here.', 'zorderz' ) ) );
@@ -502,91 +525,99 @@ class ZSTOCK_Dashboard {
 			$reason = (string) ( $res['reason'] ?? '' );
 			wp_send_json_error( array( 'message' => $why[ $reason ] ?? __( 'Your email could not be read just now.', 'zorderz' ) ) );
 		}
+		set_transient( $wait, 1, MINUTE_IN_SECONDS );
 		self::audit( 'supplier_scan', 'created=' . (int) $res['created'] . ', already=' . (int) $res['already'] );
-		wp_send_json_success( array_intersect_key( (array) $res, array_flip( array( 'scanned', 'created', 'already', 'skipped', 'why' ) ) ) );
+		self::answer( array_intersect_key( (array) $res, array_flip( array( 'scanned', 'created', 'already', 'skipped', 'why' ) ) ) + array( 'message' => ZSTOCK_Suppliers::scan_words( (array) $res ) ) );
 	}
 
-	/* ── Suppliers (admin) ────────────────────────────────────────────── */
+	/* ── Suppliers ────────────────────────────────────────────────────── */
 
 	public static function ajax_get_suppliers() {
 		self::guard();
 		if ( ! self::can_manage_suppliers() ) {
-			wp_send_json_error( array( 'message' => __( 'Only an admin edits the supplier list.', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => __( 'The supplier list is not for this account.', 'zorderz' ) ) );
 		}
-		wp_send_json_success( array( 'suppliers' => ZSTOCK_Suppliers::all() ) );
+		self::answer( array( 'suppliers' => ZSTOCK_Suppliers::all(), 'stamp' => ZSTOCK_Suppliers::stamp() ) );
 	}
 
-	/** rows = JSON [ { name, match } ]. Own domains, whole free-mail domains and public suffixes are refused. Audited. */
+	/**
+	 * Save the whole list. rows = JSON [ { name, match } ]; seen = the mark of the list the person started from. A row that
+	 * cannot be taken stops the save and is named, so nothing disappears unsaid. Every address added or removed is audited.
+	 */
 	public static function ajax_save_suppliers() {
 		self::guard( true );
 		if ( ! self::can_manage_suppliers() ) {
-			wp_send_json_error( array( 'message' => __( 'Only an admin edits the supplier list.', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => __( 'The supplier list is not for this account.', 'zorderz' ) ) );
 		}
-		$rows = json_decode( (string) wp_unslash( $_POST['rows'] ?? '[]' ), true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce and admin capability checked above; the decoded rows are cleaned in ZSTOCK_Suppliers::clean() before saving.
-		list( $saved, $added, $removed ) = ZSTOCK_Suppliers::save( is_array( $rows ) ? $rows : array() );
+		$rows = json_decode( (string) wp_unslash( $_POST['rows'] ?? '' ), true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce and the right to keep the list checked above; the decoded rows are checked in ZSTOCK_Suppliers::trouble() and cleaned in ::clean() before saving.
+		$seen = sanitize_key( wp_unslash( $_POST['seen'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+		if ( ! is_array( $rows ) ) {
+			wp_send_json_error( array( 'message' => __( 'The list could not be read. Nothing was saved.', 'zorderz' ) ) );
+		}
+		$why = ZSTOCK_Suppliers::trouble( array_values( $rows ) );
+		if ( '' !== $why ) {
+			wp_send_json_error( array( 'message' => $why ) );
+		}
+		if ( ! ZSTOCK_Orders::lock( 'suppliers' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Someone else is saving the list. Try again in a moment.', 'zorderz' ) ) );
+		}
+		$changed = '' !== $seen && $seen !== ZSTOCK_Suppliers::stamp();
+		$done    = $changed ? null : ZSTOCK_Suppliers::save( array_values( $rows ) );
+		ZSTOCK_Orders::unlock( 'suppliers' );
+		if ( null === $done ) {
+			wp_send_json_error( array( 'message' => __( 'Somebody changed the list while you had it open, so nothing was saved. Note what you changed, close the list, and open it again.', 'zorderz' ) ) );
+		}
+		list( $saved, $added, $removed ) = $done;
 		foreach ( $added as $m ) {
 			self::audit( 'supplier_added', $m );
 		}
 		foreach ( $removed as $m ) {
 			self::audit( 'supplier_removed', $m );
 		}
-		wp_send_json_success( array( 'suppliers' => $saved, 'refused' => max( 0, count( is_array( $rows ) ? $rows : array() ) - count( $saved ) ) ) );
+		self::answer( array( 'suppliers' => $saved, 'stamp' => ZSTOCK_Suppliers::stamp(), 'message' => __( 'Saved. Mail from these senders can now add orders.', 'zorderz' ) ) );
 	}
 
+	/** The orders, newest first: no file, no raw reading; the shared device never sees one that came from somebody's mailbox. */
 	public static function ajax_get_orders() {
 		self::guard();
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
 		$status = sanitize_text_field( wp_unslash( $_POST['status'] ?? '' ) );
-		$limit  = min( 200, absint( $_POST['limit'] ?? 50 ) );
+		$limit  = max( 1, min( 200, absint( $_POST['limit'] ?? 50 ) ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		$mail = ! ZSTOCK_Orders::is_kiosk( (int) get_current_user_id() );
 		global $wpdb;
 		$orders = ZSTOCK_DB::orders_table();
-		if ( '' !== $status ) {
-			$rows = $wpdb->get_results(
-				$wpdb->prepare(
-					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-					"SELECT * FROM `{$orders}` WHERE status = %s ORDER BY created_at DESC LIMIT %d",
-					$status,
-					$limit
-				),
-				ARRAY_A
-			);
-		} else {
-			$rows = $wpdb->get_results(
-				$wpdb->prepare(
-					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-					"SELECT * FROM `{$orders}` ORDER BY created_at DESC LIMIT %d",
-					$limit
-				),
-				ARRAY_A
-			);
-		}
-		wp_send_json_success( is_array( $rows ) ? $rows : array() );
+		$rows   = $wpdb->get_results(
+			$wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table is $wpdb->prefix plus a fixed name; the values are placeholders.
+				"SELECT id, supplier_name, invoice_number, invoice_date, total_amount AS total, status, source, created_at, received_at, received_by FROM `{$orders}`
+				 WHERE ( %s = '' OR status = %s ) AND ( %d = 1 OR source <> 'email' ) ORDER BY created_at DESC, id DESC LIMIT %d",
+				$status,
+				$status,
+				$mail ? 1 : 0,
+				$limit
+			),
+			ARRAY_A
+		);
+		self::answer( is_array( $rows ) ? $rows : array() );
 	}
 
 	public static function ajax_sync_consumption() {
 		self::guard( true );
 		$res = ZSTOCK_Engine::run_consumption_sweep();
-		self::audit( 'consumption_sync', $res['invoices_processed'] . ' invoices, ' . $res['items_consumed'] . ' deductions' );
+		if ( '' !== $res['error'] ) {
+			wp_send_json_error( array( 'message' => $res['error'] ) );
+		}
+		self::audit( 'consumption_sync', $res['invoices_processed'] . ' invoices, ' . $res['invoices_corrected'] . ' corrected, ' . $res['items_consumed'] . ' stock changes' );
 		$res['synced_count'] = $res['items_consumed'];
-		wp_send_json_success( $res );
+		self::answer( $res );
 	}
 
 	/* ================================================================
 	 * Helpers
 	 * ================================================================ */
 
-	private static function current_stock( $item_id ) {
-		global $wpdb;
-		$tbl = ZSTOCK_DB::stock_table();
-		return (float) $wpdb->get_var(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- identifier from constant.
-				"SELECT current_stock FROM `{$tbl}` WHERE item_id = %s",
-				(string) $item_id
-			)
-		);
-	}
-
-	/** Coerce an AI-parsed date to Y-m-d or null (never a bad DATE literal). */
+	/** A date the Ai read as Y-m-d, or null (never a bad DATE literal). */
 	private static function safe_date( $raw ) {
 		$raw = trim( (string) $raw );
 		if ( '' === $raw ) {

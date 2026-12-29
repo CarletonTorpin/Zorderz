@@ -1,0 +1,25 @@
+/*
+ * "Ask to see" under a photo's placeholder, for an account in Privacy View (assets/js/zdz-pv-ask.js), and the sheet an ask
+ * opens for the administrator who answers (assets/js/zdz-pv-decide.js). Colors come from the theme's tokens only, so light,
+ * dark, system and sunlight all follow the kit of parts.
+ */
+.zdz-pvask{display:block;padding:8px 12px;font:inherit;color:inherit}
+.zdz-pvask[hidden]{display:none!important}
+.zdz-pvask-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.zdz-pvask-say{flex:1 1 12em;min-width:0;font-size:14px;line-height:1.4}
+.zdz-pvask-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+/* a kit button is drawn as a flex box, which would otherwise win over the hidden attribute */
+.zdz-pvask [hidden]{display:none!important}
+.zdz-pvask-why{flex:1 1 14em;min-width:0;min-height:40px;padding:8px 10px;font:inherit;font-size:16px;
+	color:var(--sys-text,inherit);background:var(--sys-surface,transparent);border:1px solid var(--sys-border-strong,currentColor);border-radius:8px}
+.zdz-pvask-why:focus{outline:2px solid var(--sys-brand,currentColor);outline-offset:1px}
+.zdz-pvask .zdz-btn{min-height:40px}
+
+.zdz-pvdecide{display:block}
+.zdz-pvdecide-img{display:block;max-width:100%;max-height:50vh;margin:0 auto 12px;border-radius:8px;object-fit:contain}
+.zdz-pvdecide-gone{margin:0 0 12px}
+.zdz-pvdecide-facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0 0 12px;font-size:15px;line-height:1.4}
+.zdz-pvdecide-facts dt{font-weight:600;margin:0}
+.zdz-pvdecide-facts dd{margin:0;overflow-wrap:anywhere}
+.zdz-pvdecide-status{margin:0 0 8px;font-weight:600}
+.zdz-pvdecide-warn{margin:0;font-size:14px;line-height:1.4}

@@ -1,31 +1,23 @@
 <?php
 /**
- * ZDZ_Share_Link — reusable "secret share-link" primitives (theme pass, item #3).
+ * ZDZ_Share_Link — reusable "secret share-link" primitives.
  *
  * A small, dependency-free toolkit for serving a private artifact (a file, a CPT,
  * a record) behind an UNGUESSABLE, capability-style link instead of an enumerable
- * public URL. It is the extracted, shared core of the same pattern already shipped
- * in three places, each of which stays as-is:
- *
- *   - zdz-receipts           — human-typeable 4-word token (printed on receipts)
- *   - zdz-internal-messaging — 128-bit opaque token in postmeta (chat attachments)
- *   - zdz-theme-2 ZDZ_User_Media — 128-bit opaque token in a share_token column (media)
- *
- * This class exists so the NEXT artifact that needs a gated link doesn't hand-roll
- * the mint / constant-time verify / 404-on-miss / no-index headers / rate-limit
- * again. It deliberately provides only the primitives; the caller owns storage
- * (which column / meta key the token lives in) and routing (its own rewrite rule).
+ * public URL: the mint, the constant-time check, the 404 on a miss, the no-index
+ * headers and the rate limit. The caller owns storage (which column / meta key the
+ * token lives in) and routing (its own rewrite rule). Receipts (a four-word token a
+ * person can type), the messaging app's attachments and the shared media links (128
+ * random bits) keep their own code for the same pattern.
  *
  * ── DOMAIN SEPARATION (required) ─────────────────────────────────────────────
  * Every method that derives or checks a token takes a $namespace string (e.g.
  * 'receipt', 'chat-attach', 'user-media'). Namespaces NEVER share secret material:
- *
  *   - Random tokens (mint_opaque / mint_words) are independent CSPRNG draws — a
  *     leak of one record's token tells you nothing about another, in any namespace.
  *   - The OPTIONAL stateless-HMAC helpers (sign / verify_signed) derive a per-
  *     namespace key from the site's auth salt + the namespace, so a signed link
  *     minted for 'receipt' can never validate as 'user-media' even for the same id.
- *
  * So a break in one application's links never extends to another.
  *
  * ── THREAT MODEL ─────────────────────────────────────────────────────────────
@@ -36,7 +28,6 @@
  * option on a sensitive artifact SHOULD gate the route with rate_ok().
  *
  * @package Zorderz
- * @since (theme pass item #3)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -105,7 +96,7 @@ class ZDZ_Share_Link {
 	 * @param array $wordlist   Cleaned candidate words (deduped, lowercase a-z).
 	 * @param int   $words      How many words (min 4).
 	 * @param int   $min_list   Entropy floor: refuse if the list is smaller (default 1000).
-	 * @return string Hyphen-joined token (e.g. "maple-otter-canyon-drift"), or ''.
+	 * @return string Hyphen-joined token (e.g. "maple-otter-river-drift"), or ''.
 	 */
 	public static function mint_words( array $wordlist, int $words = 4, int $min_list = 1000 ): string {
 		$wordlist = array_values( array_unique( array_filter(
@@ -203,14 +194,39 @@ class ZDZ_Share_Link {
 		if ( $limit <= 0 ) {
 			return true; // Disabled by filter.
 		}
-		$ip  = isset( $_SERVER['REMOTE_ADDR'] ) ? preg_replace( '/[^0-9a-f:.]/i', '', (string) $_SERVER['REMOTE_ADDR'] ) : 'na';
-		$key = 'zdz_share_rl_' . md5( $namespace . '|' . $ip );
+		$key  = self::rate_key( $namespace );
 		$hits = (int) get_transient( $key );
 		if ( $hits >= $limit ) {
 			return false;
 		}
 		set_transient( $key, $hits + 1, $window );
 		return true;
+	}
+
+	/**
+	 * Is this address under the limit rate_ok() keeps for $namespace? Counts nothing: for a request that is counted
+	 * only when it turns out to be a miss.
+	 *
+	 * @param string $namespace App/scope id, as for rate_ok().
+	 * @param int    $limit     Attempts allowed per window, as for rate_ok().
+	 */
+	public static function rate_peek( string $namespace, int $limit = self::RATE_LIMIT ): bool {
+		$limit = (int) apply_filters( 'zdz_share_link_rate_limit', $limit, $namespace );
+		return $limit <= 0 || (int) get_transient( self::rate_key( $namespace ) ) < $limit;
+	}
+
+	/**
+	 * Where the count of one address for one namespace is kept. The address is the platform's (ZDZ_Client_IP): the
+	 * connection's, or, behind a proxy the site trusts, the visitor's own as the filter zdz_client_ip gives it. Without
+	 * that filter every visitor behind such a proxy shares one count.
+	 */
+	private static function rate_key( string $namespace ): string {
+		if ( class_exists( 'ZDZ_Client_IP' ) ) {
+			$ip = ZDZ_Client_IP::get();
+		} else {
+			$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? preg_replace( '/[^0-9a-f:.]/i', '', (string) $_SERVER['REMOTE_ADDR'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- reduced to the characters of an address on the same line; only its hash is used
+		}
+		return 'zdz_share_rl_' . md5( $namespace . '|' . ( '' !== $ip ? $ip : 'na' ) );
 	}
 
 	/**
@@ -222,6 +238,9 @@ class ZDZ_Share_Link {
 	 * @return void
 	 */
 	public static function send_private_headers(): void {
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true ); // page caches in WordPress ask for this; those in front of it go by the headers
+		}
 		if ( headers_sent() ) {
 			return;
 		}
@@ -249,22 +268,42 @@ class ZDZ_Share_Link {
 			$tpl = get_query_template( '404' );
 			if ( $tpl ) {
 				include $tpl;
+			} else {
+				if ( ! headers_sent() ) {
+					header( 'Content-Type: text/html; charset=utf-8', true );
+				}
+				echo self::not_found_page(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is made
 			}
 		}
 		exit;
 	}
 
+	/** What a customer reads where the theme has no 404 page of its own: the same words for every reason, never an empty page. */
+	public static function not_found_page(): string {
+		$name  = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::name() ) : '';
+		$phone = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::get( 'contact.phone', '' ) ) : '';
+		$help  = '' !== $phone
+			/* translators: %s: a phone number */
+			? sprintf( __( 'Questions? Call %s.', 'zorderz' ), $phone ) : '';
+		return '<!doctype html><html lang="' . esc_attr( function_exists( 'get_bloginfo' ) ? (string) get_bloginfo( 'language' ) : 'en' ) . '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
+			. '<title>' . esc_html__( 'Page not found', 'zorderz' ) . '</title><style>body{font:17px/1.5 system-ui,sans-serif;margin:0;padding:15vh 24px;text-align:center;color:#1f2937;background:#fff}h1{font-size:22px}</style></head><body>'
+			. ( '' !== $name ? '<p>' . esc_html( $name ) . '</p>' : '' )
+			. '<h1>' . esc_html__( 'There is nothing to show at this address', 'zorderz' ) . '</h1>'
+			. '<p>' . esc_html__( 'The link may not be complete, or the page may not be ready yet. Please open the link again as it was sent to you.', 'zorderz' ) . '</p>'
+			. ( '' !== $help ? '<p>' . esc_html( $help ) . '</p>' : '' ) . '</body></html>';
+	}
+
 	/* ── OPTIONAL LINK EXPIRY / TTL (opt-in, default OFF) ──────────────────────
 	 *
-	 * A capability link is deliberately long-lived: a customer or an insurer may
-	 * re-open a receipt weeks after it was forwarded. So TTL ships OFF and is
-	 * strictly ADDITIVE — enabling it, or later changing the number of days, must
-	 * NEVER invalidate a link already handed out.
+	 * A capability link is deliberately long-lived: a customer may open it again
+	 * long after it was sent. So expiry is off by default and strictly ADDITIVE:
+	 * switching it on, or later changing the number of days, must NEVER invalidate
+	 * a link already handed out.
 	 *
 	 * That guarantee is structural, not incidental: the caller stamps an
 	 * `expires_at` epoch onto the record AT MINT TIME (a companion field the route
 	 * checks), and it is never recomputed. A link minted while TTL was off carries
-	 * NO_EXPIRY (0) forever, even if the tenant later turns TTL on; a link minted
+	 * NO_EXPIRY (0) forever, even if the business later turns TTL on; a link minted
 	 * with a 30-day TTL keeps that exact expiry even if the default later drops to
 	 * 7. Only a fresh mint (or the explicit revoke/regenerate) ever stamps a new
 	 * expiry. This class never rotates a live token and never re-stamps one.
@@ -272,7 +311,7 @@ class ZDZ_Share_Link {
 
 	/**
 	 * The configured TTL in whole days for a namespace. Opt-in: the Core default
-	 * is 0 (OFF — links never expire). A tenant turns it on per Business Profile
+	 * is 0 (OFF — links never expire). A business turns it on in its Business Profile
 	 * or via the filter; a value <= 0 keeps expiry off.
 	 *
 	 * @param string $namespace App/scope id (so apps can differ).

@@ -4,10 +4,9 @@
  *
  * Many PDFs (especially "Print to PDF" from browsers) store pages as
  * full-page images with NO text layer. This class extracts those images
- * so they can be sent to AI vision models for reading.
+ * so they can be sent to Ai vision models for reading.
  *
  * @package Zorderz
- * @since   1.1.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -116,7 +115,9 @@ class ZKV_PDF_Reader {
 		if ( function_exists( 'imagecreatetruecolor' ) ) {
 			$raw_images = self::extract_raw_images( $file_path, $max_pages );
 			foreach ( $raw_images as $img_data ) {
-				$gd_img = self::raw_to_gd( $img_data['data'], $img_data['width'], $img_data['height'], $img_data['colorspace'] );
+				$gd_img = 'jpeg' === $img_data['colorspace']
+					? @imagecreatefromstring( $img_data['data'] ) // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a damaged picture is passed over
+					: self::raw_to_gd( $img_data['data'], $img_data['width'], $img_data['height'], $img_data['colorspace'] );
 				if ( $gd_img ) {
 					// Resize if needed.
 					$w = imagesx( $gd_img );
@@ -125,13 +126,13 @@ class ZKV_PDF_Reader {
 						$new_h = (int) ( imagesy( $gd_img ) * $ratio );
 						$resized = imagecreatetruecolor( $max_width, $new_h );
 						imagecopyresampled( $resized, $gd_img, 0, 0, 0, 0, $max_width, $new_h, $w, imagesy( $gd_img ) );
-						imagedestroy( $gd_img );
+						unset( $gd_img );
 						$gd_img = $resized;
 					}
 					ob_start();
 					imagejpeg( $gd_img, null, 60 );
 					$jpeg_data = ob_get_clean();
-					imagedestroy( $gd_img );
+					unset( $gd_img );
 					if ( ! empty( $jpeg_data ) ) {
 						$images[] = base64_encode( $jpeg_data );
 					}
@@ -189,7 +190,7 @@ class ZKV_PDF_Reader {
 					$cs = 'rgb';
 				}
 
-				$images[] = array(
+				$images[ $m[0][1] ] = array(
 					'data'       => $raw,
 					'width'      => $width,
 					'height'     => $height,
@@ -198,7 +199,44 @@ class ZKV_PDF_Reader {
 			}
 		}
 
-		return $images;
+		// In the order they stand in the file: the pages of a scan.
+		$images += self::jpeg_images( $content, $max_pages );
+		ksort( $images );
+		return array_slice( array_values( $images ), 0, $max_pages );
+	}
+
+	/**
+	 * The JPEG pictures in a PDF, by where they stand: what a copier, a phone, and this app's own Scan make. Small ones
+	 * (a logo, a stamp) are left out.
+	 */
+	public static function jpeg_images( string $content, int $max ): array {
+		$out = array();
+		$at  = 0;
+		while ( count( $out ) < $max && false !== ( $at = strpos( $content, '/DCTDecode', $at ) ) ) {
+			$from = strrpos( substr( $content, max( 0, $at - 2000 ), min( $at, 2000 ) ), 'obj' );
+			$body = strpos( $content, 'stream', $at );
+			$at  += 10;
+			if ( false === $from || false === $body || $body - $at > 2000 ) {
+				continue;
+			}
+			$from += max( 0, $at - 10 - 2000 );
+			$dict  = substr( $content, $from, $body - $from );
+			if ( ! preg_match( '#/Subtype\s*/Image\b#', $dict ) || ! preg_match( '#/Width\s+(\d+)#', $dict, $w ) || ! preg_match( '#/Height\s+(\d+)#', $dict, $h )
+				|| $w[1] < 200 || $h[1] < 200 || $w[1] * $h[1] > 60000000 ) {
+				continue;
+			}
+			$body += 6;
+			$body += "\r\n" === substr( $content, $body, 2 ) ? 2 : 1;
+			$len   = preg_match( '#/Length\s+(\d+)(?!\s+\d+\s+R)\b#', $dict, $l ) ? (int) $l[1] : (int) strpos( $content, 'endstream', $body ) - $body;
+			$data  = $len > 0 ? substr( $content, $body, $len ) : '';
+			if ( preg_match( '#/FlateDecode\s*/DCTDecode#', $dict ) ) {
+				$data = (string) @gzuncompress( $data ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a damaged picture is passed over
+			}
+			if ( 0 === strpos( $data, "\xFF\xD8" ) ) {
+				$out[ $from ] = array( 'data' => $data, 'width' => (int) $w[1], 'height' => (int) $h[1], 'colorspace' => 'jpeg' );
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -212,7 +250,7 @@ class ZKV_PDF_Reader {
 
 		$expected_size = $width * $height * ( $colorspace === 'rgb' ? 3 : 1 );
 		if ( strlen( $raw_data ) < $expected_size ) {
-			imagedestroy( $img );
+			unset( $img );
 			return null;
 		}
 

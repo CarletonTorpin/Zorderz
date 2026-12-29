@@ -12,8 +12,6 @@
  *   - Backup addresses are saved only by the manager (before anyone is named: an administrator); an entry that is
  *     refused is named with its reason.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

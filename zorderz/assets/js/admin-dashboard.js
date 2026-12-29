@@ -2,7 +2,7 @@
     'use strict';
 
     // Dates and numbers are written the business's way (Business Profile → Locale, through the kit).
-    function loc() { return (window.ZDZ && window.ZDZ.ui && typeof window.ZDZ.ui.locale === 'function') ? window.ZDZ.ui.locale() : loc(); }
+    function loc() { return (window.ZDZ && window.ZDZ.ui && typeof window.ZDZ.ui.locale === 'function') ? window.ZDZ.ui.locale() : undefined; }   // without the kit: the browser's own
 
     /* ---------------------------------------------------------------
        Zorderz Admin Dashboard
@@ -92,7 +92,7 @@
         if (str === null || str === undefined) return '';
         var el = document.createElement('span');
         el.textContent = String(str);
-        return el.innerHTML;
+        return el.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     /** Relative time display */
@@ -151,9 +151,9 @@
         return (zdzAdminData.roles && zdzAdminData.roles[slug]) ? zdzAdminData.roles[slug] : slug;
     }
 
-    /* Person badges: the shape says the privilege (triangle Sales/Field Tech/Shop Foreman, square
-       Operator, pentagon Administrator, hexagon Owner, circle WordPress Administrator, plain gray the kiosk),
-       the tone is the person's own (ZDZ_Person_Color). Drawn by the kit (ZDZ.ui.badge). */
+    /* Person badges: the shape says the privilege (triangle: sales, field, and shop; square: operator; pentagon:
+       administrator; hexagon: owner; circle: WordPress administrator; plain gray: the shared device), the tone is the
+       person's own (ZDZ_Person_Color). Drawn by the kit (ZDZ.ui.badge). */
     var ROLE_SHAPES = { administrator: 'circle', zdz_owner: 'hexagon', zdz_admin: 'pentagon', zdz_operator: 'square',
         zdz_sales: 'triangle', zdz_tech: 'triangle', zdz_mfg: 'triangle', zdz_general: 'kiosk' };
     function shapeOf(user) { return user.shape || ROLE_SHAPES[user.role] || 'triangle'; }
@@ -172,7 +172,7 @@
             label: text + ' · ' + roleLabel(user.role) });
     }
 
-    /** Role badge HTML: the role's shape and its name, in neutral gray (no more color per role). */
+    /** Role badge HTML: the role's shape and its name, in neutral gray. */
     function roleBadgeHtml(role) {
         var K = kit();
         return '<span class="zdz-role-badge">' + (K ? K.badge(ROLE_SHAPES[role] || 'triangle', { size: 'sm' }) : '') +
@@ -185,18 +185,19 @@
         return '<span style="display:inline-block;padding:2px 10px;border-radius:9999px;font-size:12px;font-weight:500;background:' + color + '18;color:' + color + ';border:1px solid ' + color + '30;">' + esc(action) + '</span>';
     }
 
-    /** Build app pills for user row */
+    /** The apps a person's Home Screen shows: the first three by name, and how many more there are. */
     function appPillsHtml(user) {
-        var apps = zdzAdminData.apps || [];
+        var has = user.apps || [];
         var allowed = [];
         var denied = [];
+        var names = {};
         var perms = user.app_permissions || {};
 
-        apps.forEach(function (app) {
-            var perm = perms[app.id];
-            if (perm === 'deny') {
-                denied.push(app);
-            } else {
+        (zdzAdminData.apps || []).forEach(function (app) {
+            if (perms[app.id] === 'deny') denied.push(app);
+            // An app can have two screens of one name: it is one app to the reader.
+            if (has.indexOf(app.id) !== -1 && !names[app.name]) {
+                names[app.name] = true;
                 allowed.push(app);
             }
         });
@@ -204,10 +205,16 @@
         var html = '';
         var show = allowed.slice(0, 3);
         show.forEach(function (app) {
-            var color = app.color || '#2563eb';
-            html += '<span style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:9999px;font-size:11px;background:' + color + '14;color:' + color + ';border:1px solid ' + color + '28;white-space:nowrap;">' + esc(app.name) + '</span> ';
+            var color = app.color || '#5150D6';
+            html += '<span style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:9999px;font-size:11px;background:' + color + '14;color:#1e293b;border:1px solid ' + color + '66;white-space:nowrap;">' + esc(app.name) + '</span> ';
         });
 
+        if (allowed.length > show.length) {
+            html += '<span style="font-size:12px;color:#64748b;white-space:nowrap;" title="' + esc(allowed.slice(3).map(function (a) { return a.name; }).join(', ')) + '">+' + (allowed.length - show.length) + ' more</span> ';
+        }
+        if (!allowed.length) {
+            html += '<span style="font-size:12px;color:#64748b;">none</span> ';
+        }
         if (denied.length > 0) {
             html += '<span style="display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:9999px;font-size:11px;background:#dc262614;color:#dc2626;border:1px solid #dc262628;white-space:nowrap;">' + denied.length + ' denied</span>';
         }
@@ -239,7 +246,7 @@
                 '.zdz-tab-bar { display:flex; gap:0; border-bottom:2px solid #e2e8f0; margin-bottom:24px; }' +
                 '.zdz-tab-btn { padding:10px 24px; font-size:14px; font-weight:600; color:#64748b; background:none; border:none; border-bottom:2px solid transparent; margin-bottom:-2px; cursor:pointer; transition:all .2s; }' +
                 '.zdz-tab-btn:hover { color:#1e293b; }' +
-                '.zdz-tab-btn.active { color:#2563eb; border-bottom-color:#2563eb; }' +
+                '.zdz-tab-btn.active { color:var(--ref-brand-500,#5150D6); border-bottom-color:var(--ref-brand-500,#5150D6); }' +
                 '.zdz-stats-row { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-bottom:24px; }' +
                 '.zdz-stat-card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:20px; display:flex; align-items:center; gap:16px; }' +
                 '.zdz-stat-icon { width:48px; height:48px; border-radius:12px; display:flex; align-items:center; justify-content:center; }' +
@@ -247,12 +254,12 @@
                 '.zdz-stat-label { font-size:13px; color:#64748b; margin-top:2px; }' +
                 '.zdz-toolbar { display:flex; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap; }' +
                 '.zdz-toolbar input, .zdz-toolbar select { height:38px; padding:0 12px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; background:#fff; outline:none; transition:border-color .2s; }' +
-                '.zdz-toolbar input:focus, .zdz-toolbar select:focus { border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,.1); }' +
+                '.zdz-toolbar input:focus, .zdz-toolbar select:focus { border-color:var(--ref-brand-500,#5150D6); box-shadow:0 0 0 3px color-mix(in srgb,var(--ref-brand-500,#5150D6) 12%,transparent); }' +
                 '.zdz-toolbar .zdz-search { width:260px; padding-left:36px; background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'16\' height=\'16\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%2394a3b8\' stroke-width=\'2\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Ccircle cx=\'11\' cy=\'11\' r=\'8\'/%3E%3Cline x1=\'21\' y1=\'21\' x2=\'16.65\' y2=\'16.65\'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:12px center; }' +
                 '.zdz-btn { height:38px; padding:0 16px; border-radius:8px; font-size:13px; font-weight:500; cursor:pointer; border:1px solid #d1d5db; background:#fff; color:#374151; display:inline-flex; align-items:center; gap:6px; transition:all .15s; }' +
                 '.zdz-btn:hover { background:#f8fafc; border-color:#94a3b8; }' +
-                '.zdz-btn-primary { background:#2563eb; color:#fff; border-color:#2563eb; }' +
-                '.zdz-btn-primary:hover { background:#1d4ed8; }' +
+                '.zdz-btn-primary { background:var(--ref-brand-500,#5150D6); color:#fff; border-color:var(--ref-brand-500,#5150D6); }' +
+                '.zdz-btn-primary:hover { background:var(--ref-brand-600,#433FBD); }' +
                 '.zdz-btn-sm { height:32px; padding:0 12px; font-size:12px; }' +
                 '.zdz-table-wrap { background:#fff; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden; }' +
                 '.zdz-table { width:100%; border-collapse:collapse; }' +
@@ -265,9 +272,9 @@
                 '.zdz-panel-overlay { position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:99999; opacity:0; transition:opacity .3s; pointer-events:none; }' +
                 '.zdz-panel-overlay.open { opacity:1; pointer-events:auto; }' +
                 /* top:32px accounts for WP admin bar; 46px on mobile admin */
-                '.zdz-panel { position:fixed; top:32px; right:0; bottom:0; width:540px; max-width:100vw; background:#fff; z-index:100000; box-shadow:-8px 0 30px rgba(0,0,0,.12); transform:translateX(100%); transition:transform .3s ease; display:flex; flex-direction:column; }' +
+                '.zdz-panel { position:fixed; top:32px; right:0; bottom:0; width:540px; max-width:100vw; background:#fff; z-index:100000; transform:translateX(100%); transition:transform .3s ease; display:flex; flex-direction:column; }' +
                 '@media(max-width:782px){ .zdz-panel { top:46px; } }' +
-                '.zdz-panel.open { transform:translateX(0); }' +
+                '.zdz-panel.open { transform:translateX(0); box-shadow:-8px 0 30px rgba(0,0,0,.12); }' +
                 '.zdz-panel-header { padding:16px 20px; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; gap:12px; flex-shrink:0; }' +
                 '.zdz-panel-close { width:36px; height:36px; border-radius:8px; border:1px solid #cbd5e1; background:#f8fafc; color:#475569; cursor:pointer; display:flex; align-items:center; justify-content:center; margin-left:auto; flex-shrink:0; transition:all .15s; }' +
                 '.zdz-panel-close:hover { background:#fee2e2; border-color:#fca5a5; color:#dc2626; }' +
@@ -275,14 +282,11 @@
                 '.zdz-panel-tabs { display:flex; gap:0; border-bottom:1px solid #e2e8f0; flex-shrink:0; }' +
                 '.zdz-panel-tab { padding:10px 20px; font-size:13px; font-weight:600; color:#64748b; background:none; border:none; border-bottom:2px solid transparent; margin-bottom:-1px; cursor:pointer; transition:all .2s; }' +
                 '.zdz-panel-tab:hover { color:#1e293b; }' +
-                '.zdz-panel-tab.active { color:#2563eb; border-bottom-color:#2563eb; }' +
+                '.zdz-panel-tab.active { color:var(--ref-brand-500,#5150D6); border-bottom-color:var(--ref-brand-500,#5150D6); }' +
                 '.zdz-panel-body { flex:1 1 auto; min-height:0; overflow-y:auto !important; padding:24px; -webkit-overflow-scrolling:touch; }' +
                 /* #zdz-panel-content is the render target that sits between .zdz-panel
-                   (the fixed, height-constrained flex column) and the header/body/footer.
-                   Without these rules it was a plain block with no height and no flex, which
-                   BROKE the flex chain — so .zdz-panel-body's flex:1/overflow never applied and
-                   the panel could not scroll to its bottom. Make it a column that fills .zdz-panel
-                   so the body can take the leftover height and scroll internally. */
+                   (the fixed, height-constrained flex column) and the header/body/footer: a column that
+                   fills .zdz-panel, so the body takes the leftover height and scrolls by itself. */
                 '#zdz-panel-content { display:flex; flex-direction:column; height:100%; min-height:0; overflow:hidden; }' +
                 '.zdz-panel-footer { flex-shrink:0; padding:14px 24px calc(14px + env(safe-area-inset-bottom)); border-top:1px solid #e2e8f0; background:#fff; display:flex; justify-content:flex-end; gap:10px; }' +
                 '.zdz-panel-footer:empty { display:none; }' +
@@ -290,11 +294,11 @@
                 '.zdz-field { margin-bottom:18px; }' +
                 '.zdz-field label { display:block; font-size:13px; font-weight:600; color:#374151; margin-bottom:6px; }' +
                 '.zdz-field input, .zdz-field select, .zdz-field textarea { width:100%; padding:8px 12px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; outline:none; transition:border-color .2s; font-family:inherit; }' +
-                '.zdz-field input:focus, .zdz-field select:focus, .zdz-field textarea:focus { border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,.1); }' +
+                '.zdz-field input:focus, .zdz-field select:focus, .zdz-field textarea:focus { border-color:var(--ref-brand-500,#5150D6); box-shadow:0 0 0 3px color-mix(in srgb,var(--ref-brand-500,#5150D6) 12%,transparent); }' +
                 '.zdz-field textarea { min-height:80px; resize:vertical; }' +
                 '.zdz-toggle { display:flex; align-items:center; gap:10px; cursor:pointer; }' +
                 '.zdz-toggle-track { width:42px; height:24px; border-radius:12px; background:#d1d5db; position:relative; transition:background .2s; flex-shrink:0; }' +
-                '.zdz-toggle-track.on { background:#2563eb; }' +
+                '.zdz-toggle-track.on { background:var(--ref-brand-500,#5150D6); }' +
                 '.zdz-toggle-knob { width:20px; height:20px; border-radius:50%; background:#fff; position:absolute; top:2px; left:2px; transition:left .2s; box-shadow:0 1px 3px rgba(0,0,0,.15); }' +
                 '.zdz-toggle-track.on .zdz-toggle-knob { left:20px; }' +
                 /* 3-state perm toggle */
@@ -321,10 +325,10 @@
                 '.zdz-pagination-btns button { min-width:36px; height:36px; padding:0 10px; border-radius:8px; border:1px solid #e2e8f0; background:#fff; font-size:13px; cursor:pointer; transition:all .15s; }' +
                 '.zdz-pagination-btns button:hover:not(:disabled) { background:#f1f5f9; }' +
                 '.zdz-pagination-btns button:disabled { opacity:.4; cursor:not-allowed; }' +
-                '.zdz-pagination-btns button.active { background:#2563eb; color:#fff; border-color:#2563eb; }' +
+                '.zdz-pagination-btns button.active { background:var(--ref-brand-500,#5150D6); color:#fff; border-color:var(--ref-brand-500,#5150D6); }' +
                 /* Loading */
                 '#zdz-loading { position:absolute; inset:0; background:rgba(255,255,255,.7); display:none; align-items:center; justify-content:center; z-index:10; border-radius:12px; }' +
-                '.zdz-spinner { width:36px; height:36px; border:3px solid #e2e8f0; border-top-color:#2563eb; border-radius:50%; animation:zdz-spin .7s linear infinite; }' +
+                '.zdz-spinner { width:36px; height:36px; border:3px solid #e2e8f0; border-top-color:var(--ref-brand-500,#5150D6); border-radius:50%; animation:zdz-spin .7s linear infinite; }' +
                 '@keyframes zdz-spin { to { transform:rotate(360deg); } }' +
                 /* Safe mode badge */
                 '.zdz-safe-badge { display:inline-block; padding:2px 8px; border-radius:9999px; font-size:11px; font-weight:600; background:#dc262614; color:#dc2626; border:1px solid #dc262628; }' +
@@ -342,8 +346,8 @@
                 '.zdz-usage-grid caption { text-align:left; font-size:13px; font-weight:600; color:#1e293b; padding-bottom:8px; }' +
                 '.zdz-usage-grid th { font-weight:500; padding:0 4px; text-align:left; white-space:nowrap; }' +
                 '.zdz-usage-grid td { width:22px; height:18px; border-radius:3px; background:#f1f5f9; }' +
-                '.zdz-usage-grid td.lv1, .zdz-usage-legend .lv1 { background:#bfdbfe; } .zdz-usage-grid td.lv2, .zdz-usage-legend .lv2 { background:#60a5fa; }' +
-                '.zdz-usage-grid td.lv3, .zdz-usage-legend .lv3 { background:#2563eb; } .zdz-usage-grid td.lv4, .zdz-usage-legend .lv4 { background:#1e3a8a; }' +
+                '.zdz-usage-grid td.lv1, .zdz-usage-legend .lv1 { background:#B1BCFF; } .zdz-usage-grid td.lv2, .zdz-usage-legend .lv2 { background:#7D87FB; }' +
+                '.zdz-usage-grid td.lv3, .zdz-usage-legend .lv3 { background:#5150D6; } .zdz-usage-grid td.lv4, .zdz-usage-legend .lv4 { background:#36339C; }' +
                 '.zdz-usage-legend { font-size:11px; color:#64748b; margin-top:6px; display:flex; align-items:center; gap:3px; }' +
                 '.zdz-usage-legend i { display:inline-block; width:14px; height:12px; border-radius:2px; }' +
                 '.zdz-usage-unused { margin:0 0 16px; padding:0; list-style:none; display:flex; flex-wrap:wrap; gap:8px; }' +
@@ -431,14 +435,14 @@
         var html = '' +
             '<!-- Stats Row -->' +
             '<div class="zdz-stats-row">' +
-                statCardHtml('users', '#2563eb', s.total, 'Total Users') +
+                statCardHtml('users', '#5150D6', s.total, 'Total Users') +
                 statCardHtml('shield', '#7c3aed', s.admins, 'Admins') +
-                statCardHtml('badge-dollar-sign', '#2563eb', s.sales, 'Salespersons') +
-                statCardHtml('monitor', '#15803d', s.operators, 'Operators') +
+                statCardHtml('badge-dollar-sign', '#0891b2', s.sales, roleLabel('zdz_sales')) +
+                statCardHtml('monitor', '#15803d', s.operators, roleLabel('zdz_operator')) +
             '</div>' +
             '<!-- Toolbar -->' +
             '<div class="zdz-toolbar">' +
-                '<input type="text" class="zdz-search" id="zdz-user-search" placeholder="Search users..." value="' + esc(state.searchQuery) + '">' +
+                '<input type="text" class="zdz-search" id="zdz-user-search" placeholder="Search users…" value="' + esc(state.searchQuery) + '">' +
                 '<select id="zdz-role-filter">' +
                     '<option value="">All Roles</option>' +
                     roleOptionsHtml(state.roleFilter) +
@@ -492,14 +496,14 @@
     }
 
     function userRowHtml(u) {
-        var safeModeHtml = u.safe_mode ? '<span class="zdz-safe-badge">ON</span>' : '<span style="color:#94a3b8;font-size:12px;">Off</span>';
+        var safeModeHtml = u.safe_mode ? '<span class="zdz-safe-badge">ON</span>' : '<span style="color:#475569;font-size:12px;">Off</span>';
         return '<tr data-user-id="' + esc(u.id) + '" onclick="window.zdzOpenPanel(' + u.id + ')">' +
             '<td>' + avatarHtml(u) + '</td>' +
             '<td><div style="font-weight:600;font-size:13px;">' + esc(u.display_name) + '</div><div style="font-size:12px;color:#64748b;">' + esc(u.email) + '</div></td>' +
             '<td>' + roleBadgeHtml(u.role) + '</td>' +
             '<td>' + (u.initials
                 ? '<span style="font-weight:600;font-family:monospace;font-size:14px;">' + esc(u.initials) + '</span>'
-                : '<span style="color:#94a3b8;">--</span>') + '</td>' +
+                : '<span style="color:#475569;">none</span>') + '</td>' +
             '<td><div style="display:flex;flex-wrap:wrap;gap:4px;max-width:260px;">' + appPillsHtml(u) + '</div></td>' +
             '<td>' + safeModeHtml + '</td>' +
             '<td style="white-space:nowrap;font-size:12px;color:#64748b;">' + esc(timeAgo(u.last_login)) + '</td>' +
@@ -637,14 +641,13 @@
         } else if (state.panelTab === 'permissions') {
             html += renderPanelPermissions(user);
         } else if (state.panelTab === 'activity') {
-            html += '<div id="zdz-panel-activity"><div style="text-align:center;padding:40px;color:#94a3b8;">Loading activity...</div></div>';
+            html += '<div id="zdz-panel-activity"><div style="text-align:center;padding:40px;color:#94a3b8;">Loading activity…</div></div>';
         }
 
         html += '</div>'; // close .zdz-panel-body
 
-        // Save lives in a pinned footer (outside the now-correctly-scrolling
-        // body) so it's always visible. Details/Permissions get their Save here;
-        // Activity gets none (empty footer auto-hides via :empty).
+        // Save lives in a pinned footer, outside the scrolling body, so it's always visible.
+        // Activity has none (an empty footer hides itself).
         html += '<div class="zdz-panel-footer">';
         if (state.panelTab === 'details') {
             html += '<button class="zdz-btn zdz-btn-primary" onclick="window.zdzSaveUserDetails()"><i data-lucide="save" style="width:14px;height:14px;"></i> Save Details</button>';
@@ -662,20 +665,20 @@
         var safeChecked = user.safe_mode ? ' checked' : '';
         return '' +
             '<div class="zdz-field">' +
-                '<label>Display Name</label>' +
+                '<label for="zdz-panel-name">Display Name</label>' +
                 '<input type="text" id="zdz-panel-name" value="' + esc(user.display_name || '') + '">' +
             '</div>' +
             '<div class="zdz-field">' +
-                '<label>Role</label>' +
+                '<label for="zdz-panel-role">Role</label>' +
                 '<select id="zdz-panel-role">' + roleOptionsHtml(user.role) + '</select>' +
             '</div>' +
             '<div class="zdz-field">' +
-                '<label>Initials <span style="font-weight:400;color:#94a3b8;">(max 5 characters)</span></label>' +
+                '<label for="zdz-panel-initials">Initials <span style="font-weight:400;color:#475569;">(max 5 characters)</span></label>' +
                 '<input type="text" id="zdz-panel-initials" value="' + esc(user.initials || '') + '" maxlength="5">' +
             '</div>' +
             personColorFieldHtml(user) +
             '<div class="zdz-field">' +
-                '<label>Notes</label>' +
+                '<label for="zdz-panel-notes">Notes</label>' +
                 '<textarea id="zdz-panel-notes">' + esc(user.notes || '') + '</textarea>' +
             '</div>' +
             '<div class="zdz-field">' +
@@ -791,7 +794,7 @@
         html += '<div class="zdz-perm-grid">';
         apps.forEach(function (app) {
             var perm = state.panelPerms[app.id] || 'default';
-            var color = app.color || '#2563eb';
+            var color = app.color || '#5150D6';
             html += '' +
                 '<div class="zdz-perm-card">' +
                     '<div class="app-icon" style="background:' + color + '14;color:' + color + ';">' +
@@ -972,7 +975,7 @@
 
         var html = '' +
             '<div class="zdz-toolbar">' +
-                '<input type="text" class="zdz-search" id="zdz-audit-search" placeholder="Search audit log..." value="' + esc(state.auditSearch) + '">' +
+                '<input type="text" class="zdz-search" id="zdz-audit-search" placeholder="Search audit log…" value="' + esc(state.auditSearch) + '">' +
                 '<select id="zdz-audit-action"><option value="">All Actions</option></select>' +
                 '<select id="zdz-audit-user"><option value="">All Users</option></select>' +
                 '<input type="date" id="zdz-audit-date-from" value="' + esc(state.auditDateFrom) + '" title="Date From" style="width:150px;">' +
@@ -990,7 +993,7 @@
                         '<th>IP Address</th>' +
                     '</tr></thead>' +
                     '<tbody id="zdz-audit-tbody">' +
-                        '<tr><td colspan="6" style="text-align:center;padding:40px;color:#94a3b8;">Loading...</td></tr>' +
+                        '<tr><td colspan="6" style="text-align:center;padding:40px;color:#94a3b8;">Loading…</td></tr>' +
                     '</tbody>' +
                 '</table>' +
                 '<div id="zdz-audit-pagination"></div>' +
@@ -1319,7 +1322,7 @@
         var el = document.getElementById('zdz-tab-usage');
         if (!el) return;
         var u = state.usage;
-        if (!u) { el.innerHTML = '<div class="zdz-usage-note">Loading...</div>'; return; }
+        if (!u) { el.innerHTML = '<div class="zdz-usage-note">Loading…</div>'; return; }
         var apps = zdzAdminData.apps || [];
         var appName = {};
         apps.forEach(function (a) { appName[a.id] = a.name; });
@@ -1354,7 +1357,7 @@
             '<p class="zdz-usage-note">What the app records, to see what is used and what needs improving. It is never for grading people. ' + esc((u.consent || {}).rule || '') + '</p>' +
             '<p class="zdz-usage-note' + (pr.error || pr.late ? ' is-warn' : '') + '"' + (pr.error ? ' role="alert"' : '') + '>' + pruneMsg + '</p>' +
             '<div class="zdz-stats-row">' +
-                statCardHtml('mouse-pointer-click', '#2563eb', usageNum(t.opens), 'Apps opened') +
+                statCardHtml('mouse-pointer-click', '#5150D6', usageNum(t.opens), 'Apps opened') +
                 statCardHtml('users', '#7c3aed', usageNum(t.people), 'People') +
                 statCardHtml('timer', '#0e7490', usageDur(t.secs), 'Time open') +
                 statCardHtml('smartphone', '#15803d', usagePhonePct(t.devices), 'Opened on a phone or tablet') +

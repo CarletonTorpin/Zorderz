@@ -9,8 +9,6 @@
  *   - The checks for an author in Privacy View, and for a read-only account, still come first: a refused message says
  *     nothing.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 

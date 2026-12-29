@@ -12,15 +12,17 @@
  *     appointment, an invoice)                                                            → it does not apply;
  *   - no contact inside the period                                                        → may email.
  *
- * Contacts come from two places: emails the chat itself recorded as sent (`POST …/analytics/email/sent`, one row each,
- * table zana_email_cooldown), and what a CRM connector says through the filter `zana_cooldown_activity`
+ * Contacts come from two places: emails a person opened from the chat to send them (`POST …/analytics/email/sent`, one
+ * row for each address, table zana_email_cooldown; the subject says what kind of contact it was, and an answer to the
+ * customer's own message is not kept), and what a CRM connector says through the filter `zana_cooldown_activity`
  * ( array(), $name, $email, $since_ymd ) → [ { date: 'Y-m-d H:i:s', note: string } ]. Each CRM note is read by its
  * words (inbound / work / outreach; an unread note counts as outreach, the careful reading); a note the platform's own
  * contact log wrote (it opens with ZDZ_Contacts::note_opening()) is skipped — it records a contact, it is not one.
  * The words are Core's, and a business may add its own (`zana_cooldown_keywords`: inbound, work, outreach lists).
  *
- * The rest period never blocks anything by itself: the chat is told to suggest a different kind of email, and a
- * job-related email or a reply to the customer's own message is always allowed. Nothing is ever sent from here.
+ * The rest period never blocks anything by itself: the chat is told to suggest a different kind of email, a job-related
+ * email or a reply to the customer's own message is always allowed, and a draft for a customer who was written to inside
+ * the period asks once ("Open it anyway?") before it opens (ask()). Nothing is ever sent from here.
  *
  * @package Zorderz\Analytics
  */
@@ -39,7 +41,7 @@ class ZANA_Email_Cooldown {
 	const INBOUND = array( 'customer called', 'they emailed', 'received request', 'customer asked', 'inquiry from', 'they reached out', 'customer contacted' );
 
 	/** Core words that mark a contact as about work in progress. */
-	const WORK = array( 'scheduled', 'installation', 'appointment', 'job #', 'invoice #', 'estimate #', 'work order', 'measure', 'follow-up on job', 'regarding their' );
+	const WORK = array( 'scheduled', 'appointment', 'delivery', 'installation', 'site visit', 'job #', 'order #', 'invoice #', 'estimate #', 'work order', 'measure', 'follow-up on job', 'regarding their' );
 
 	/** Core words that mark a contact as outreach. */
 	const OUTREACH = array( 'following up', 'checking in', 'special offer', 'promotion', 'wanted to reach out', 'touch base', 'new product', 'seasonal' );
@@ -57,10 +59,10 @@ class ZANA_Email_Cooldown {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		$t = self::table();
 		dbDelta( "CREATE TABLE {$t} (
-			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			customer_name VARCHAR(191) NOT NULL DEFAULT '',
 			customer_email VARCHAR(191) NOT NULL DEFAULT '',
-			user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			user_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			context TEXT NULL,
 			sent_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00',
 			PRIMARY KEY  (id),
@@ -149,6 +151,7 @@ class ZANA_Email_Cooldown {
 			'reason'               => 'no_recent_contact',
 			'days_remaining'       => 0,
 			'last_contact'         => null,
+			'last_contact_at'      => null,
 			'last_contact_type'    => null,
 			'last_contact_summary' => null,
 			'cooldown_expires'     => null,
@@ -168,6 +171,7 @@ class ZANA_Email_Cooldown {
 		$last = $contacts[0];
 		$ts   = (int) strtotime( (string) $last['date'] );
 		$out['last_contact']         = gmdate( 'Y-m-d', $ts );
+		$out['last_contact_at']      = (string) $last['date'];
 		$out['last_contact_type']    = (string) $last['type'];
 		$out['last_contact_summary'] = isset( $last['summary'] ) ? mb_substr( (string) $last['summary'], 0, 120 ) : null;
 		$since = (int) floor( ( self::now() - $ts ) / 86400 );
@@ -195,7 +199,9 @@ class ZANA_Email_Cooldown {
 		$since    = gmdate( 'Y-m-d H:i:s', self::now() - $days * 86400 );
 		$contacts = array();
 		foreach ( self::own_sends( $name, $email, $since ) as $r ) {
-			$contacts[] = array( 'date' => (string) $r['sent_at'], 'type' => 'outreach', 'summary' => (string) ( $r['context'] ?? '' ) );
+			$subject    = (string) ( $r['context'] ?? '' );
+			$type       = self::classify( $subject );
+			$contacts[] = array( 'date' => (string) $r['sent_at'], 'type' => '' !== $type ? $type : 'outreach', 'summary' => $subject );
 		}
 		$crm = function_exists( 'apply_filters' ) ? apply_filters( 'zana_cooldown_activity', array(), $name, $email, substr( $since, 0, 10 ) ) : array();
 		foreach ( (array) $crm as $a ) {
@@ -227,7 +233,7 @@ class ZANA_Email_Cooldown {
 		return is_array( $rows ) ? $rows : array();
 	}
 
-	/** Record an outreach email the person sent (never the shared device, never Privacy View). */
+	/** Record an email the person opened to send, with its subject (never the shared device, never Privacy View). */
 	public static function log_sent( int $uid, string $name, string $email, string $context = '' ): bool {
 		global $wpdb;
 		if ( $uid <= 0 || ( '' === trim( $name ) && '' === trim( $email ) ) ) {
@@ -246,6 +252,43 @@ class ZANA_Email_Cooldown {
 			'context'        => mb_substr( sanitize_textarea_field( $context ), 0, 500 ),
 			'sent_at'        => gmdate( 'Y-m-d H:i:s', self::now() ),
 		), array( '%s', '%s', '%d', '%s', '%s' ) );
+	}
+
+	/** Is this the subject of an answer to somebody's message ("Re: …")? */
+	public static function is_reply( string $subject ): bool {
+		return 1 === preg_match( '/^\s*(?:re|aw|antw|sv|vs|rv|res|ris|odp)\s*(?:\[\d+\])?\s*:/i', $subject );
+	}
+
+	/**
+	 * A draft is about to be opened: the question to ask first, or '' when there is none (no rest period, an answer to the
+	 * customer's own message, an email about work in progress, nobody of the addresses written to inside the period). A draft without an address is looked up
+	 * by the name on it.
+	 *
+	 * @param string[] $addresses
+	 */
+	public static function ask( array $addresses, string $name, string $subject ): string {
+		if ( self::days() <= 0 || self::is_reply( $subject ) || 'work' === self::classify( $subject ) ) {
+			return '';
+		}
+		$who = $addresses ? array_slice( $addresses, 0, 10 ) : ( '' !== trim( $name ) ? array( '' ) : array() );
+		foreach ( $who as $address ) {
+			$s = self::check( 1 === count( $who ) ? $name : '', (string) $address );
+			if ( empty( $s['can_email'] ) ) {
+				$left = (int) $s['days_remaining'];
+				/* translators: 1: a customer's name or address, 2: a date, 3: how many days the business waits between two such emails */
+				return sprintf( __( '%1$s was emailed on %2$s. This business waits %3$d days between emails like this one.', 'zorderz' ), '' !== trim( $name ) && 1 === count( $who ) ? trim( $name ) : $address, self::day_words( (string) $s['last_contact_at'] ), self::days() )
+					/* translators: %d: how many days are left */
+					. ' ' . sprintf( _n( '%d day is left.', '%d days are left.', $left, 'zorderz' ), $left ) . ' ' . __( 'Open it anyway?', 'zorderz' );
+			}
+		}
+		return '';
+	}
+
+	/** A stored moment as the business writes a day. */
+	private static function day_words( string $utc ): string {
+		$ts  = (int) strtotime( $utc . ' UTC' );
+		$fmt = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'date_text' ) ? (string) ZDZ_Business_Profile::date_text( 'F j, Y' ) : 'F j, Y';
+		return function_exists( 'wp_date' ) ? (string) wp_date( $fmt, $ts ) : gmdate( $fmt, $ts );
 	}
 
 	/**

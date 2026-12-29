@@ -10,8 +10,6 @@
  *   - Keys nothing reads are reported; settings a pack may not set say where they are set instead.
  *   - The registry keeps one entry per id: a filter cannot take a built-in id.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -260,8 +258,8 @@ final class WrittenByAPackTest extends TestCase {
 	/* ── privacy lists, profile and org ──────────────────────────────────────────────────────── */
 
 	public function test_privacy_lists_work_domains_and_grants_round_trip(): void {
-		$this->file( 'territories', "place_names:\n  multi_word: [\"North Example\", \"Example Bay\"]\n  ask_visible: [\"Springfield\"]\njurisdiction:\n  code_words: [\"example code\"]\n  postcode: { digits: '^\\d{5}$', region: ST }\n" );
-		$this->file( 'catalog', "vocabulary:\n  plain_words: [widget, \"two words\"]\n  model_words: [ex-100]\n  visit_words: [Walkthrough, opening, \"two words\", ab]\nitems:\n  - id: widget\n" );
+		$this->file( 'territories', "place_names:\n  multi_word: [\"North Example\", \"Example Falls\"]\n  ask_visible: [\"Springfield\"]\njurisdiction:\n  code_words: [\"example code\"]\n  postcode: { digits: '^\\d{5}$', region: ST }\n" );
+		$this->file( 'catalog', "vocabulary:\n  plain_words: [widget, \"two words\"]\n  model_words: [ex-100]\n  visit_words: [Walkthrough, demonstration, \"two words\", ab]\n  size_numbers:\n    - { digits: '[34]0[45]0', after: Panel }\n    - { after: lamp }\nitems:\n  - id: widget\n" );
 		$this->file( 'profile', "email:\n  work_domains: [example.com, \"not a domain\", com]\n" );
 		$this->file( 'org', "alerts:\n  role_category_grants:\n    zdz_tech:\n      jobs: [in_app, push]\nchannels:\n  - slug: field\n" );
 
@@ -269,6 +267,7 @@ final class WrittenByAPackTest extends TestCase {
 		$this->assertContains( 'catalog:vocabulary.plain_words', self::refused_paths( $p ) );
 		$this->assertContains( 'catalog:vocabulary.visit_words', self::refused_paths( $p ), 'two words and a two-letter word are refused' );
 		$this->assertContains( 'vocabulary.visit_words', array_column( $p['changes'], 'path' ), 'the words that pass are kept' );
+		$this->assertContains( 'catalog:vocabulary.size_numbers', self::refused_paths( $p ), 'a row that says no number is refused' );
 		$this->assertContains( 'profile:email.work_domains', self::refused_paths( $p ) );
 		$this->assertContains( 'catalog: items', $p['unconsumed'], 'what nothing reads is reported' );
 		$this->assertContains( 'org: channels', $p['unconsumed'] );
@@ -281,14 +280,15 @@ final class WrittenByAPackTest extends TestCase {
 		$this->assertSame( array( 'springfield' ), ZDZ_Ask_Context::place_names() );
 		$this->assertSame( array( 'example code' ), get_option( ZDZ_Sealed::REGION_WORDS_OPT ) );
 		$this->assertSame( array( 'digits' => '^\d{5}$', 'region' => 'ST' ), get_option( ZDZ_Sealed::POSTCODE_OPT ) );
+		$this->assertSame( array( array( 'digits' => '[34]0[45]0', 'after' => 'panel', 'pair' => '' ) ), get_option( ZDZ_Sealed::SIZE_NUMBERS_OPT ) );
 		$this->assertSame( 'example.com', get_option( 'zsch_work_domains' ) );
 		$this->assertSame( array( 'zdz_tech' => array( 'jobs' => array( 'in_app', 'push' ) ) ), ZDZ_Alert_Router::role_category_grants() );
 		$this->assertArrayNotHasKey( 'email', (array) get_option( ZDZ_Business_Profile::OPTION ), 'the profile does not keep what another consumer read' );
-		$this->assertSame( array( 'opening', 'walkthrough' ), get_option( ZDZ_Private::VISIT_WORDS_OPT ) );
+		$this->assertSame( array( 'demonstration', 'walkthrough' ), get_option( ZDZ_Private::VISIT_WORDS_OPT ) );
 
 		ZDZ_Identity_Pack::revert();
 		$this->assertSame( array(), ZDZ_Private::places(), 'the coder reads its lists again after a revert' );
-		foreach ( array( ZDZ_Private::PLACES_OPT, ZDZ_Private::PLAIN_WORDS_OPT, ZDZ_Private::VISIT_WORDS_OPT, ZDZ_Ask_Context::PLACES_OPT, ZDZ_Sealed::REGION_WORDS_OPT, ZDZ_Sealed::MODEL_WORDS_OPT, ZDZ_Sealed::POSTCODE_OPT, 'zsch_work_domains', ZDZ_Alert_Router::OPT_ROLE_CATEGORY_GRANTS, ZDZ_Business_Profile::OPTION ) as $k ) {
+		foreach ( array( ZDZ_Private::PLACES_OPT, ZDZ_Private::PLAIN_WORDS_OPT, ZDZ_Private::VISIT_WORDS_OPT, ZDZ_Ask_Context::PLACES_OPT, ZDZ_Sealed::REGION_WORDS_OPT, ZDZ_Sealed::MODEL_WORDS_OPT, ZDZ_Sealed::SIZE_NUMBERS_OPT, ZDZ_Sealed::POSTCODE_OPT, 'zsch_work_domains', ZDZ_Alert_Router::OPT_ROLE_CATEGORY_GRANTS, ZDZ_Business_Profile::OPTION ) as $k ) {
 			$this->assertSame( 'ABSENT', self::opt( $k ), "$k is gone again" );
 		}
 	}
@@ -350,6 +350,50 @@ final class WrittenByAPackTest extends TestCase {
 			array( 'ai' => array( 'prices' => array( 'example-model' => array( 1, 2, 3, 4, 5 ) ) ), 'list' => array( 'a' ) ),
 			ZDZ_Identity_Pack::parse_yaml( "ai:\n  prices:   # USD per million tokens\n    example-model: [1, 2, 3, 4, 5]\nlist:\n  - a   # first\n" )
 		);
+	}
+
+	public function test_a_list_item_in_quotes_is_text_whatever_colons_it_holds(): void {
+		$read = function ( string $item ) { return ZDZ_Identity_Pack::parse_yaml( "k:\n  - $item\n  - last\n" )['k']; };
+		foreach ( array(
+			'"Warranty: two years"'           => 'Warranty: two years',
+			"'Sun 08:00-13:00'"               => 'Sun 08:00-13:00',
+			'"Warranty: two years"   # note'  => 'Warranty: two years',
+			'"A: b, c: d"'                    => 'A: b, c: d',
+			'https://example.com/lamps?a=1'   => 'https://example.com/lamps?a=1',
+			'"plain"'                         => 'plain',
+			'name: "Lamp: large"'             => array( 'name' => 'Lamp: large' ),
+			'"key: with a colon": yes'        => array( 'key: with a colon' => true ),
+			"it's: fine"                      => array( "it's" => 'fine' ),
+			'name: Lamp'                      => array( 'name' => 'Lamp' ),
+		) as $yaml => $want ) {
+			$this->assertSame( array( $want, 'last' ), $read( $yaml ), $yaml );
+		}
+		$this->assertSame(
+			array( 'k' => array( array( 'name' => 'Lamp', 'note' => 'a: b' ), 'Warranty: two years' ) ),
+			ZDZ_Identity_Pack::parse_yaml( "k:\n  - name: Lamp\n    note: \"a: b\"\n  - \"Warranty: two years\"\n" ),
+			'a map as an item keeps its other keys'
+		);
+	}
+
+	public function test_an_inline_list_or_map_is_split_at_its_own_commas_only(): void {
+		$read = function ( string $v ) { return ZDZ_Identity_Pack::parse_yaml( "k: $v\n" )['k']; };
+		$cases = array(
+			'{ days: [monday, tuesday], start: "08:00" }'         => array( 'days' => array( 'monday', 'tuesday' ), 'start' => '08:00' ),
+			'{ address: "1 Example Way, Unit #5", city: Sampletown }   # note' => array( 'address' => '1 Example Way, Unit #5', 'city' => 'Sampletown' ),
+			"[ 'a, b', it's, \"c # d\" ]"                         => array( 'a, b', "it's", 'c # d' ),
+			'{ a: { b: [1, 2], c: yes }, d: [] }'                 => array( 'a' => array( 'b' => array( 1, 2 ), 'c' => true ), 'd' => array() ),
+			'[a, , b]'                                            => array( 'a', '', 'b' ),
+			'[ ]'                                                 => array(),
+			'{}'                                                  => array(),
+			'{name}, hello'                                       => '{name}, hello',
+			'[draft'                                              => '[draft',
+			'[a, b] and more'                                     => '[a, b] and more',
+			'plain, with a comma   # note'                        => 'plain, with a comma',
+		);
+		foreach ( $cases as $yaml => $want ) {
+			$this->assertSame( $want, $read( $yaml ), $yaml );
+		}
+		$this->assertSame( array( 'list' => array( array( 'x' => array( 'p', 'q' ), 'y' => 'r' ) ) ), ZDZ_Identity_Pack::parse_yaml( "list:\n  - { x: [p, q], y: r }\n" ), 'as an item of a list too' );
 	}
 
 	public function test_person_references_resolve_to_exactly_one_person(): void {

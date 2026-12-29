@@ -1,4 +1,10 @@
 <?php
+/**
+ * Zorderz → Settings, and the one reader of the platform's credentials (get_credential()).
+ *
+ * @package Zorderz
+ */
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -23,7 +29,7 @@ class ZDZ_Core_Settings {
 
 	public function add_settings_page() {
 		add_menu_page(
-			__( 'Zorderz Core', 'zorderz' ),
+			__( 'Zorderz Settings', 'zorderz' ),
 			__( 'Zorderz', 'zorderz' ),
 			'manage_options',
 			'zdz-core-settings',
@@ -31,6 +37,8 @@ class ZDZ_Core_Settings {
 			'dashicons-smartphone',
 			2
 		);
+		// The menu's first line opens this page: it is called what every other page calls it ("Zorderz → Settings").
+		add_submenu_page( 'zdz-core-settings', __( 'Zorderz Settings', 'zorderz' ), __( 'Settings', 'zorderz' ), 'manage_options', 'zdz-core-settings', [ $this, 'render_settings' ] );
 	}
 
 	/**
@@ -81,7 +89,7 @@ class ZDZ_Core_Settings {
 			'default'           => 0,
 		] );
 
-		// Company-level settings for cross-plugin use
+		// The company's phone and hours; blank follows the Business Profile.
 		register_setting( 'zdz_core_settings_group', 'zdz_company_phone', [
 			'type'              => 'string',
 			'sanitize_callback' => 'sanitize_text_field',
@@ -90,7 +98,7 @@ class ZDZ_Core_Settings {
 		register_setting( 'zdz_core_settings_group', 'zdz_receptionist_hours', [
 			'type'              => 'string',
 			'sanitize_callback' => 'sanitize_text_field',
-			'default'           => 'Mon–Fri 9am–5pm',
+			'default'           => '',
 		] );
 	}
 
@@ -100,7 +108,8 @@ class ZDZ_Core_Settings {
 		}
 		?>
 		<div class="wrap">
-			<h1><?php esc_html_e( 'Zorderz Core Settings', 'zorderz' ); ?></h1>
+			<h1><?php esc_html_e( 'Zorderz Settings', 'zorderz' ); ?></h1>
+			<?php settings_errors(); // "Settings saved.", or why something was not: WordPress says it by itself only under its own Settings menu ?>
 			<form method="post" action="options.php">
 				<?php
 				settings_fields( 'zdz_core_settings_group' );
@@ -118,7 +127,8 @@ class ZDZ_Core_Settings {
 					?>
 					<tr>
 						<th scope="row"><label for="<?php echo esc_attr( $rb_url_opt ); ?>"><?php esc_html_e( 'Review Bridge URL', 'zorderz' ); ?></label></th>
-						<td><input type="text" id="<?php echo esc_attr( $rb_url_opt ); ?>" name="<?php echo esc_attr( $rb_url_opt ); ?>" value="<?php echo esc_attr( (string) get_option( $rb_url_opt ) ); ?>" class="regular-text" /></td>
+						<td><input type="text" id="<?php echo esc_attr( $rb_url_opt ); ?>" name="<?php echo esc_attr( $rb_url_opt ); ?>" value="<?php echo esc_attr( (string) get_option( $rb_url_opt ) ); ?>" class="regular-text" />
+							<p class="description"><?php esc_html_e( 'Ask your own website whether a customer left a review there, and how many it shows. It needs an address on that website that answers, and its key.', 'zorderz' ); ?></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="<?php echo esc_attr( $rb_key_opt ); ?>"><?php esc_html_e( 'Review Bridge API Key', 'zorderz' ); ?></label></th>
@@ -132,12 +142,9 @@ class ZDZ_Core_Settings {
 					<tr>
 						<th scope="row"><label for="<?php echo esc_attr( self::OPTION_PREFIX . 'ai_model' ); ?>"><?php esc_html_e( 'Ai model', 'zorderz' ); ?></label></th>
 						<td>
-														<?php
-							// The AI-model roster is a vendor/tenant fact: Core names no model. The
-							// choices come from ZDZ_Model_Registry::choices() (the zdz_model_choices
-							// filter - EMPTY in Core, filled by the connections pack). When empty,
-							// render a free-text field so an operator on any gateway can type the
-							// handle their pack resolves.
+							<?php
+							// The choices come from the business's connections pack (ZDZ_Model_Registry::choices()).
+							// Without any, a free-text field takes the handle of any gateway.
 							$model_optname = self::OPTION_PREFIX . 'ai_model';
 							$current       = (string) get_option( $model_optname, '' );
 							$model_choices = class_exists( 'ZDZ_Model_Registry' ) ? ZDZ_Model_Registry::choices() : array();
@@ -151,7 +158,7 @@ class ZDZ_Core_Settings {
 										$options[ (string) $ck ] = (string) $cv;
 									}
 								}
-								// Never lose a saved handle that is no longer in the roster.
+								// A saved handle that is not among the choices stays selected.
 								if ( '' !== $current && ! isset( $options[ $current ] ) ) {
 									$options[ $current ] = $current;
 								}
@@ -173,20 +180,20 @@ class ZDZ_Core_Settings {
 
 				<!-- Company Contact Settings -->
 				<h2><?php esc_html_e( 'Company Contact Info', 'zorderz' ); ?></h2>
-				<p class="description"><?php esc_html_e( 'Used by the Lead Generator, email templates, and customer-facing communications across all plugins.', 'zorderz' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Used in the emails and pages your customers see. Leave a box blank to use what the Business Profile says.', 'zorderz' ); ?></p>
 				<table class="form-table">
 					<tr>
 						<th scope="row"><label for="zdz_company_phone"><?php esc_html_e( 'Main Office Phone', 'zorderz' ); ?></label></th>
 						<td>
 							<input type="tel" id="zdz_company_phone" name="zdz_company_phone" value="<?php echo esc_attr( get_option( 'zdz_company_phone', '' ) ); ?>" class="regular-text" placeholder="e.g. 555-0100" />
-							<p class="description"><?php esc_html_e( 'The main office or receptionist phone number. Used in email sign-offs when no salesperson phone is set.', 'zorderz' ); ?></p>
+							<p class="description"><?php esc_html_e( 'The main office number. Used in an email\'s sign-off when the person sending it has no phone number of their own.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="zdz_receptionist_hours"><?php esc_html_e( 'Office Hours', 'zorderz' ); ?></label></th>
 						<td>
-							<input type="text" id="zdz_receptionist_hours" name="zdz_receptionist_hours" value="<?php echo esc_attr( get_option( 'zdz_receptionist_hours', 'Mon–Fri 9am–5pm' ) ); ?>" class="regular-text" placeholder="Mon–Fri 9am–5pm" />
-							<p class="description"><?php esc_html_e( 'Office availability hours. Used in customer-facing emails and landing pages.', 'zorderz' ); ?></p>
+							<input type="text" id="zdz_receptionist_hours" name="zdz_receptionist_hours" value="<?php echo esc_attr( get_option( 'zdz_receptionist_hours', '' ) ); ?>" class="regular-text" placeholder="<?php esc_attr_e( 'e.g. Mon to Fri, 9 to 5', 'zorderz' ); ?>" />
+							<p class="description"><?php esc_html_e( 'When somebody answers, as you would write it to a customer.', 'zorderz' ); ?></p>
 						</td>
 					</tr>
 				</table>
@@ -297,7 +304,6 @@ class ZDZ_Core_Settings {
 		}
 		return self::seal_secret( sanitize_text_field( $value ) );
 	}
-	public static function get_website_reviews_count(): int { return (int) get_option( self::OPTION_PREFIX . 'website_reviews_count', 0 ); }
 
 	public static function get_poe_api_key(): string { return self::get_credential( 'poe_api_key' ); }
 	public static function get_fb_client_id(): string { return self::get_credential( 'fb_client_id' ); }
@@ -309,13 +315,10 @@ class ZDZ_Core_Settings {
 	public static function get_ns_api_key(): string { return self::get_credential( 'ns_api_key' ); }
 
 	/**
-	 * The configured AI model/bot name. Single source both the Poe gateway
+	 * The configured AI model/bot name: the one source the Poe gateway
 	 * (ZDZ_Core_Poe) and the Model Registry (ZDZ_Model_Registry::base_model) read.
-	 * Reads the credential cascade (see get_credential() for the upgrade shim).
-	 * Returns '' when nothing is configured - Core names NO model; the Model
-	 * Registry / gateway then resolve the neutral base handle from config
-	 * (the zdz_model_base_default filter), so a fresh install is never handed a
-	 * retired vendor literal.
+	 * '' when nothing is configured; the registry then asks the
+	 * zdz_model_base_default filter.
 	 */
 	public static function get_ai_model(): string {
 		return self::get_credential( 'ai_model' );
@@ -331,13 +334,18 @@ class ZDZ_Core_Settings {
 		return self::get_credential( 'review_bridge_key' );
 	}
 
-	// Company-level settings getters
+	// The company's phone and hours: the setting, else the Business Profile's; '' when neither says.
 	public static function get_company_phone(): string {
-		return get_option( 'zdz_company_phone', '' );
+		return self::setting_or_profile( 'zdz_company_phone', 'contact.phone' );
 	}
 
 	public static function get_receptionist_hours(): string {
-		return get_option( 'zdz_receptionist_hours', 'Mon–Fri 9am–5pm' );
+		return self::setting_or_profile( 'zdz_receptionist_hours', 'contact.hours' );
+	}
+
+	private static function setting_or_profile( string $option, string $path ): string {
+		$own = trim( (string) get_option( $option, '' ) );
+		return '' !== $own || ! class_exists( 'ZDZ_Business_Profile' ) ? $own : trim( (string) ZDZ_Business_Profile::get( $path, '' ) );
 	}
 
 	/**
@@ -372,7 +380,7 @@ class ZDZ_Core_Settings {
 
 	/**
 	 * The person's salesperson code: the profile's "Salesperson Code" (the lead generator's match key), else their
-	 * party code (ZDZ_Salesperson_Code reads both, and the keys an upgraded install kept them under before).
+	 * party code (ZDZ_Salesperson_Code reads both).
 	 */
 	public static function get_salesperson_code( int $user_id ): string {
 		if ( class_exists( 'ZDZ_Salesperson_Code' ) ) {
@@ -381,20 +389,20 @@ class ZDZ_Core_Settings {
 		return trim( (string) get_user_meta( $user_id, 'zl_salesperson_code', true ) );
 	}
 
-	// ── Field Preferences — per-salesperson notation, walkthrough, and estimation habits ──
+	// ── Field preferences — how one person writes things down on a job, for the Ai that reads it ──
 
 	/**
 	 * Single source of truth for the field preferences schema.
 	 *
 	 * Every consumer reads this: the POST validation, the prompt block builder,
 	 * and the front-end form (via the /field-preferences-schema REST endpoint).
-	 * Adding a field here automatically makes it saveable, renderable in the AI
-	 * prompt, and editable in the Settings UI. No plugin changes required.
+	 * A field a business adds, renames or takes out on the
+	 * `zdz_field_preferences_schema` filter is so in all three.
 	 *
 	 * @return array<string, array{type: string, label: string, hint: string}>
 	 */
 	public static function get_field_preferences_schema(): array {
-		return [
+		$fields = [
 			'measurement_conventions' => [
 				'type'  => 'string_array',
 				'label' => 'Measurement Conventions',
@@ -436,6 +444,17 @@ class ZDZ_Core_Settings {
 				'hint'  => 'Anything else the Ai should know about how you do your work',
 			],
 		];
+		$out = [];
+		foreach ( (array) apply_filters( 'zdz_field_preferences_schema', $fields ) as $key => $def ) {
+			if ( is_string( $key ) && '' !== sanitize_key( $key ) && is_array( $def ) && '' !== (string) ( $def['label'] ?? '' ) ) {
+				$out[ sanitize_key( $key ) ] = [
+					'type'  => 'string' === ( $def['type'] ?? '' ) ? 'string' : 'string_array',
+					'label' => (string) $def['label'],
+					'hint'  => (string) ( $def['hint'] ?? '' ),
+				];
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -456,13 +475,8 @@ class ZDZ_Core_Settings {
 	/**
 	 * Build a formatted text block suitable for injection into an AI system prompt.
 	 *
-	 * This is the cross-plugin contract: Analytics and Estimates both call this method to get
-	 * a ready-to-inject prompt section. The theme owns the formatting; the plugins
-	 * just inject the returned string into their system prompts.
-	 *
-	 * Reads the schema to determine which fields exist and how to label them.
-	 * Adding a field to get_field_preferences_schema() automatically includes it
-	 * in the prompt output — no changes needed here or in consuming plugins.
+	 * An app puts the returned section into its system prompt as it is. The schema says which fields there
+	 * are and what they are called.
 	 *
 	 * @param int $user_id WordPress user ID.
 	 * @return string Markdown-formatted preference block, or empty string if none set.
@@ -477,8 +491,8 @@ class ZDZ_Core_Settings {
 		$user   = get_userdata( $user_id );
 		$name   = $user ? $user->display_name : 'Unknown';
 
-		$block = "## SALESPERSON-SPECIFIC FIELD PREFERENCES\n";
-		$block .= "**Salesperson:** {$name}\n\n";
+		$block = "## HOW THIS PERSON WRITES THINGS DOWN\n";
+		$block .= "**Person:** {$name}\n\n";
 
 		foreach ( $schema as $key => $def ) {
 			if ( empty( $prefs[ $key ] ) ) {
@@ -500,7 +514,7 @@ class ZDZ_Core_Settings {
 	}
 
 	public function migrate_credentials() {
-		// Auto-detect and migrate on first activation
+		// A credential first saved on the Surveys app's own settings gets its place here.
 		$fields = [ 'poe_api_key', 'fb_client_id', 'fb_client_secret', 'fb_access_token', 'fb_refresh_token', 'fb_account_id', 'ns_email', 'ns_api_key' ];
 		foreach ( $fields as $field ) {
 			if ( ! get_option( self::OPTION_PREFIX . $field ) ) {

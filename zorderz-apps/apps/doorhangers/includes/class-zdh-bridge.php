@@ -13,9 +13,11 @@
  *   doorhangers.list    the routes to be done and in progress: streets, house counts, who, by when, which hours.
  *                       tier viewer, never the kiosk, no side effect. A READ the chat can quote.
  *   doorhangers.plan    plan a route for someone from street names: a WRITE (side_effect), tier staff, never the
- *                       kiosk. The registry's invoke() never runs it (writes wait for a click); the chat previews it
- *                       through `zdh_plan_preview` and makes it through `zdh_plan_create` when a person presses the
- *                       button. The descriptor is here so the registry can SAY the verb exists.
+ *                       kiosk. The registry's invoke() never runs it (writes wait for a press). Its `preview`
+ *                       (plan_preview()) finds the houses, the person, the day, and the hours before anybody is asked
+ *                       to confirm, and keeps the route under a token; its callback (plan_confirmed()) makes exactly
+ *                       that route on the press. The Route Planner uses the same two steps through the filters
+ *                       `zdh_plan_preview` and `zdh_plan_create`.
  *
  *   apply_filters( 'zdh_routes_list', null, $uid, 'mine'|'all' )   routes for Jobs' next steps and the chat (ZDH_Plan).
  *
@@ -143,7 +145,8 @@ class ZDH_Bridge {
 			'app'           => 'doorhangers',
 			'tier'          => 'staff',
 			'needs_app'     => true,
-			'callback'      => array( __CLASS__, 'plan_refused' ),
+			'callback'      => array( __CLASS__, 'plan_confirmed' ),
+			'preview'       => array( __CLASS__, 'plan_preview' ),
 			'kiosk'         => false,
 			'kiosk_bounded' => false,
 			'side_effect'   => true,
@@ -190,13 +193,176 @@ class ZDH_Bridge {
 		$res['success'] = true;
 		$res['scope']   = $scope;
 		$res['routes']  = (array) ZDH_Plan::list_routes( $uid, $scope );
-		$res['message'] = $res['routes'] ? count( $res['routes'] ) . ' route(s).' : ( 'mine' === $scope ? 'Nothing is planned for you.' : 'No route is planned or in progress.' );
+		$res['message'] = $res['routes'] ? implode( "\n", array_map( array( __CLASS__, 'list_line' ), $res['routes'] ) ) : ( 'mine' === $scope ? 'Nothing is planned for you.' : 'No route is planned or in progress.' );
 		return $res;
 	}
 
-	/** doorhangers.plan through invoke(): a write never runs from a verb call. The chat holds it for a press instead. */
-	public static function plan_refused( array $payload ): array {
-		return array( 'success' => false, 'verb' => self::VERB_PLAN, 'message' => 'A route is planned only when a person presses the button in the chat.', 'side_effect' => true );
+	/** One route of the list, as the chat shows it: which, where, how many houses, who, by when, which hours. */
+	private static function list_line( array $r ): string {
+		$due  = '' !== (string) ( $r['due_by'] ?? '' ) ? strtotime( (string) $r['due_by'] ) : false;
+		$n    = (int) ( $r['houses'] ?? 0 );
+		$bits = array_filter( array(
+			/* translators: %d: how many houses */
+			sprintf( _n( '%d house', '%d houses', $n, 'zorderz' ), $n ),
+			(string) ( $r['assigned_name'] ?? '' ),
+			/* translators: %s: a day */
+			$due ? sprintf( __( 'by %s', 'zorderz' ), date_i18n( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'D, M j' ) : 'D, M j', $due ) ) : '',
+			(string) ( $r['hours_text'] ?? '' ),
+			'in_progress' === (string) ( $r['status'] ?? '' ) ? __( 'being walked', 'zorderz' ) : '',
+		), 'strlen' );
+		$where = trim( (string) ( $r['streets'] ?? '' ) . ( '' !== (string) ( $r['city'] ?? '' ) ? ' (' . $r['city'] . ')' : '' ) );
+		return '- #' . (int) ( $r['id'] ?? 0 ) . ' ' . ( '' !== $where ? $where : (string) ( $r['name'] ?? '' ) ) . ': ' . implode( ' · ', $bits );
+	}
+
+	/**
+	 * doorhangers.plan on the press of Confirm: the route the preview kept under its token is made, by the person who
+	 * asked for it. Without a press, or without a preview, nothing is planned.
+	 */
+	public static function plan_confirmed( array $payload ): array {
+		$uid = (int) get_current_user_id();
+		if ( empty( $payload['confirmed'] ) || $uid <= 0 || $uid !== (int) ( $payload['user_id'] ?? 0 ) ) {
+			return array( 'success' => false, 'verb' => self::VERB_PLAN, 'message' => __( 'A route is planned only when a person presses the button in the chat.', 'zorderz' ), 'side_effect' => true );
+		}
+		$r = ZDH_Plan::create( (string) ( $payload['token'] ?? '' ), $uid );
+		return array( 'verb' => self::VERB_PLAN ) + $r;
+	}
+
+	/**
+	 * doorhangers.plan before the press. The model only proposes; what counts is worked out here: the houses are the
+	 * address map's own on those streets (a street it does not know is named back, never made up), the person holds the
+	 * app (planning for somebody else is an administrator's), the day and the hours are read. The person must have asked
+	 * for a route in this message, and somebody other than themselves must be named in it: a name only the model wrote is
+	 * not used. Writes nothing but the route under its token, for ten minutes.
+	 *
+	 * @param array $args streets[], city, zip, for, due_by, hours, houses, piece, notes; user_id
+	 * @param array $ctx  message: the person's own words; nth: which route of this answer it is
+	 * @return array the shape a write's `preview` answers in (ZANA_Actions)
+	 */
+	public static function plan_preview( array $args, array $ctx = array() ): array {
+		$no     = static function ( string $say ): array { return array( 'ok' => false, 'message' => $say ); };
+		$how_to = ' ' . __( 'Say the streets (and the town or the postal code), who walks it, by when, and in which hours, in one message, for example: "plan a route on Example Dr and Sample Ct for me by Friday, 9 to 11 or 3 to 6".', 'zorderz' );
+		$uid    = (int) ( $args['user_id'] ?? 0 );
+		if ( $uid <= 0 || ! zdh_user_can_use( $uid ) ) {
+			return $no( __( 'Doorhangers is not on your account.', 'zorderz' ) );
+		}
+		if ( (int) ( $ctx['nth'] ?? 1 ) > 1 ) {
+			return $no( __( 'I plan one route at a time. Ask for the next one once this one is made.', 'zorderz' ) );
+		}
+		$text = static function ( $v, int $max ): string { return is_scalar( $v ) ? mb_substr( trim( (string) $v ), 0, $max ) : ''; };
+		$own  = mb_strtolower( (string) ( $ctx['message'] ?? '' ) );
+		if ( ! preg_match( '/\b(plan|map|chart|make|create|set\s+up|build|assign|give|turn|formal(?:ize|ise)?|schedule|put)\b/u', $own ) ) {
+			return $no( __( 'I only plan a door-hanger route when you ask me to.', 'zorderz' ) . $how_to );
+		}
+		$for = trim( $text( $args['for'] ?? '', 80 ), " \t\"'@" );
+		if ( '' === $for || self::is_self( $for, $uid ) ) {
+			$for = 'me';
+		} elseif ( ! self::named_in( $for, $own ) ) {
+			return $no( __( 'Who should walk it? Name the person in your message (or say "for me").', 'zorderz' ) );
+		}
+		$streets = array();
+		foreach ( (array) ( $args['streets'] ?? array() ) as $s ) {
+			$s = $text( $s, 80 );
+			if ( '' !== $s ) {
+				$streets[] = $s;
+			}
+		}
+		if ( ! $streets ) {
+			return $no( __( 'Which streets? Name one or more and I will plan the route from the houses the address map has on them.', 'zorderz' ) . $how_to );
+		}
+		$p = ZDH_Plan::preview( array(
+			'streets' => array_slice( $streets, 0, 12 ),
+			'city'    => $text( $args['city'] ?? '', 60 ),
+			'zip'     => $text( $args['zip'] ?? '', 12 ),
+			'for'     => $for,
+			'due_by'  => $text( $args['due_by'] ?? '', 40 ),
+			'hours'   => $text( $args['hours'] ?? '', 60 ),
+			'houses'  => is_numeric( $args['houses'] ?? null ) ? (int) $args['houses'] : 0,
+			'piece'   => $text( $args['piece'] ?? '', 60 ),
+			'notes'   => $text( $args['notes'] ?? '', 500 ),
+		), $uid );
+		if ( empty( $p['ok'] ) ) {
+			return $no( '' !== (string) ( $p['message'] ?? '' ) ? (string) $p['message'] : __( 'Doorhangers could not plan that route just now.', 'zorderz' ) );
+		}
+		$s   = (array) $p['summary'];
+		$you = ! empty( $s['for']['is_you'] );
+		$who = (string) ( $s['for']['name'] ?? '' );
+		return array(
+			'ok'    => true,
+			'alone' => true,
+			'args'  => array( 'token' => (string) $p['token'] ),
+			'what'  => self::route_words( $s, $you, $who ),
+			'lines' => self::route_lines( $s, $you, $who ),
+		);
+	}
+
+	/** "plan a door-hanger route of 14 houses on Example Dr for you, by Fri, May 8" */
+	private static function route_words( array $s, bool $you, string $who ): string {
+		/* translators: 1: how many houses, 2: the streets */
+		$out = sprintf( _n( 'plan a door-hanger route of %1$d house on %2$s', 'plan a door-hanger route of %1$d houses on %2$s', (int) $s['houses'], 'zorderz' ), (int) $s['houses'], implode( ', ', array_slice( (array) $s['streets'], 0, 3 ) ) );
+		/* translators: %s: a person's name */
+		$out .= $you ? ' ' . __( 'for you', 'zorderz' ) : ( '' !== $who ? ' ' . sprintf( __( 'for %s', 'zorderz' ), $who ) : '' );
+		/* translators: %s: a day, e.g. Fri, May 8 */
+		return $out . ( '' !== (string) $s['due_text'] ? sprintf( __( ', by %s', 'zorderz' ), (string) $s['due_text'] ) : '' );
+	}
+
+	/** The route, line by line, as the card lists it: what the map found, and what it had to decide. */
+	private static function route_lines( array $s, bool $you, string $who ): array {
+		$min  = (int) ( $s['est_min'] ?? 0 );
+		$walk = '';
+		if ( $min >= 60 ) {
+			/* translators: %s: hours, e.g. 1.5 */
+			$walk = sprintf( __( 'about %s hours of walking', 'zorderz' ), (string) round( $min / 60, 1 ) );
+		} elseif ( $min > 0 ) {
+			/* translators: %d: minutes */
+			$walk = sprintf( _n( 'about %d minute of walking', 'about %d minutes of walking', $min, 'zorderz' ), $min );
+		}
+		$town  = trim( (string) $s['city'] . ' ' . (string) $s['zip'] );
+		$lines = array(
+			__( 'Route:', 'zorderz' ) . ' ' . (string) $s['name'],
+			__( 'Streets:', 'zorderz' ) . ' ' . implode( ', ', (array) $s['streets'] ) . ( '' !== $town ? ' (' . $town . ')' : '' ),
+			__( 'Houses:', 'zorderz' ) . ' ' . (int) $s['houses'] . ( '' !== $walk ? ', ' . $walk : '' ),
+			__( 'For:', 'zorderz' ) . ' ' . ( $you ? __( 'you', 'zorderz' ) : $who ),
+			__( 'By:', 'zorderz' ) . ' ' . ( '' !== (string) $s['due_text'] ? (string) $s['due_text'] : __( 'no date', 'zorderz' ) ),
+			__( 'Hours:', 'zorderz' ) . ' ' . ( '' !== (string) $s['hours_text'] ? (string) $s['hours_text'] : __( 'any', 'zorderz' ) ),
+		);
+		if ( '' !== trim( (string) $s['piece'] ) ) {
+			$lines[] = __( 'Piece:', 'zorderz' ) . ' ' . (string) $s['piece'];
+		}
+		if ( '' !== trim( (string) $s['notes'] ) ) {
+			$lines[] = __( 'Notes:', 'zorderz' ) . ' ' . (string) $s['notes'];
+		}
+		if ( ! empty( $s['missing'] ) ) {
+			/* translators: %s: street names */
+			$lines[] = sprintf( __( 'Left out, because the address map has no houses there: %s', 'zorderz' ), implode( ', ', (array) $s['missing'] ) );
+		}
+		foreach ( (array) $s['lookup'] as $note ) {
+			$lines[] = (string) $note;
+		}
+		return $lines;
+	}
+
+	/** Do these words mean the person asking? "me", or nothing but their own name or login (a last name two people share is not enough). */
+	private static function is_self( string $words, int $uid ): bool {
+		$w = mb_strtolower( $words );
+		if ( in_array( $w, array( 'me', 'my', 'myself', 'i', 'self', 'you' ), true ) ) {
+			return true;
+		}
+		$u = get_userdata( $uid );
+		if ( ! $u ) {
+			return false;
+		}
+		$mine = preg_split( '/\s+/u', mb_strtolower( implode( ' ', array( (string) ( $u->display_name ?? '' ), (string) ( $u->user_login ?? '' ), (string) ( $u->first_name ?? '' ), (string) ( $u->last_name ?? '' ) ) ) ), -1, PREG_SPLIT_NO_EMPTY );
+		return array() === array_diff( (array) preg_split( '/\s+/u', $w, -1, PREG_SPLIT_NO_EMPTY ), (array) $mine );
+	}
+
+	/** Is a whole word of this name in what the person typed? */
+	private static function named_in( string $name, string $own ): bool {
+		foreach ( (array) preg_split( '/\s+/u', mb_strtolower( $name ) ) as $t ) {
+			if ( mb_strlen( $t ) >= 2 && preg_match( '/(?<![\p{L}\p{N}])' . preg_quote( $t, '/' ) . '(?![\p{L}\p{N}])/u', $own ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** The filter form: null in, the answer out. */

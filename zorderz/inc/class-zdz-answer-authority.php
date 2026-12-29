@@ -2,8 +2,7 @@
 /**
  * ZDZ_Answer_Authority — the confidence tier and the single outbound gate.
  *
- * ONE service owns two jobs that would otherwise be scattered across a provenance
- * checker, a self-check auditor, a query guard and four send paths:
+ * ONE service owns two jobs:
  *
  *   1. THE CONFIDENCE TIER. Every figure a component states carries a tier —
  *      CONFIRMED > DERIVED > INFERRED > UNKNOWN — and the tier PROPAGATES THROUGH
@@ -16,9 +15,8 @@
  *   2. THE SINGLE OUTBOUND GATE. Every channel that emits text to a human —
  *      chat, email, push, digest, stream — routes its payload through
  *      ZDZ_Answer_Authority::gate() before it leaves. A send path that does not
- *      call the gate is a bug: the gate is where the honest-output floor is enforced,
- *      in ONE place, so a fix reaches every channel at once (a fix made only on the
- *      chat surface would leave the push/digest/stream surfaces leaking).
+ *      call the gate is a bug: the honest-output floor is enforced here, in ONE
+ *      place, so every channel keeps to the same one.
  *
  * THE HONEST-OUTPUT FLOOR (the safety floor the gate enforces, non-overridable):
  *   - STATE FACTS ONLY. A figure a system of record does not back is not stated as
@@ -34,18 +32,19 @@
  * never silently rewrites a model's prose, because a silent rewrite is itself an
  * unlogged side effect.
  *
- * Ships NEUTRAL. Thresholds and the currency locale come from config with Core
- * defaults; no company, product, person, place, provider or vendor is named here.
- * A tenant may tighten the thresholds via the `zdz_answer_authority_thresholds`
+ * A business may tighten the thresholds via the `zdz_answer_authority_thresholds`
  * filter but cannot lower the honest-output floor.
  *
- * @since   1.1.0
  * @package Zorderz
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zdz-figure-check.php';     // where each figure of an answer comes from
+require_once __DIR__ . '/class-zdz-total-check.php';      // whether a total adds up
+require_once __DIR__ . '/class-zdz-document-check.php';   // whether a document is given to its own customer
 
 /**
  * A figure that knows how confident it is.
@@ -210,10 +209,9 @@ class ZDZ_Answer_Authority {
 	/* ─────────────────────────────── Config ──────────────────────────────── */
 
 	/**
-	 * Answerability + confidence thresholds. Core defaults are neutral and
-	 * universal (a fabricated money figure costs more than a fabricated count; a
-	 * figure with no near-neighbour is almost certainly invented). A tenant may
-	 * TIGHTEN these; the honest-output floor below is not among them and cannot be moved.
+	 * Answerability + confidence thresholds (a fabricated money figure costs more
+	 * than a fabricated count; a figure with no near-neighbour is almost certainly
+	 * invented). A business may TIGHTEN these; the honest-output floor below is not among them and cannot be moved.
 	 */
 	public static function thresholds(): array {
 		$defaults = array(
@@ -236,7 +234,7 @@ class ZDZ_Answer_Authority {
 
 	/**
 	 * Merge filtered thresholds over the defaults so that every value can only move in the
-	 * STRICTER direction. A filter (a tenant pack, another plugin) may raise the bar; it can
+	 * STRICTER direction. A filter (a pack, another plugin) may raise the bar; it can
 	 * never lower the honest-output floor, turn a refusal into a caveat, or let an unbacked figure
 	 * through silently. A loosening value is ignored (the default stands) and logged.
 	 */
@@ -310,8 +308,8 @@ class ZDZ_Answer_Authority {
 	}
 
 	/**
-	 * The outcome/approval verbs the honest-output floor governs. Generic and vendor-free;
-	 * a tenant may ADD to this set but never remove one (the floor only rises).
+	 * The outcome/approval verbs the honest-output floor governs. A business may ADD to
+	 * this set but never remove one (the floor only rises).
 	 */
 	public static function outcome_terms(): array {
 		$core = array(
@@ -333,20 +331,41 @@ class ZDZ_Answer_Authority {
 	 * Analyse an outbound body WITHOUT mutating it. Pure: returns the findings the
 	 * gate acts on. Two safety-floor checks plus a confidence score.
 	 *
+	 * A caller that knows what the answer was written from hands it over as `evidence`. Each figure is then looked up there
+	 * (ZDZ_Figure_Check): one that stands in it, or follows from two that do, is backed. What is left is marked; the
+	 * answer is withheld only when it was to be read off the business's records (`records`), an amount of money is
+	 * untraced, and too little of the rest was traced (`warn_min`). Without `evidence`, only the listed figures count.
+	 *
 	 * @param string $text
 	 * @param array  $context {
 	 *   @type bool     $side_effect      A write was purportedly performed this turn.
 	 *   @type array    $sor_outcomes     Outcomes the system of record CONFIRMS (e.g. ['sent']).
 	 *   @type string[] $verified_figures Numeric strings the engine actually computed/fetched.
 	 *   @type string[] $allowed_fallback_claims  Figures safe to state even unbacked.
+	 *   @type string[] $evidence         The texts the answer was written from (see ZDZ_Figure_Check::run(), also for
+	 *                                    `own_words`).
+	 *   @type bool     $records          The turn read the business's own records.
+	 *   @type string   $figures          'skip': the figures are not this answer's to prove (a letter, an estimate being made).
+	 *   @type string[] $server_text      Parts of the text the server wrote itself (an app's answer, a card): not checked.
+	 *   @type string[] $drafts           Parts that are a draft for the person to send: their "I" is the person.
+	 *   @type string   $claims           'own': only what the answer says it did itself; 'any': every completed action
+	 *                                    named. Default: 'own' with evidence, or in the chat; 'any' for what leaves the site.
+	 *   @type string[] $asked            Outcomes the person asked for in this turn (asked_outcomes()).
+	 *   @type bool     $pending          The answer holds a card that waits for the person's Confirm.
+	 *   @type bool     $totals           gate() adds the rows of a list or a table up and compares them with its total
+	 *                                    (ZDZ_Total_Check).
 	 * }
 	 * @return array {verdict, score, dispositions[], outcome_claims[], unbacked_figures[]}
 	 */
 	public static function assess( string $text, array $context = array() ): array {
+		foreach ( (array) ( $context['server_text'] ?? array() ) as $part ) {
+			$text = '' !== (string) $part ? str_replace( (string) $part, "\n", $text ) : $text;
+		}
 		$dispositions      = array();
 		$score             = 100;
 		$outcome_claims    = self::find_outcome_claims( $text, $context );
-		$unbacked_figures  = self::find_unbacked_figures( $text, $context );
+		$traced            = isset( $context['evidence'] ) && is_array( $context['evidence'] );
+		$unbacked_figures  = $traced ? array() : self::find_unbacked_figures( $text, $context );
 
 		$th        = self::thresholds();
 		$verdict   = self::OK;
@@ -357,6 +376,10 @@ class ZDZ_Answer_Authority {
 			$policy = ( 'caveat' === $th['outcome_without_sor'] && empty( $context['side_effect'] ) )
 				? self::PARTIAL
 				: self::REFUSE;
+			if ( ! empty( $context['pending'] ) ) {
+				$policy = self::PARTIAL;   // the card beside the words says nothing has happened yet, and is not thrown away with them
+				$score  = max( $score, (int) $th['warn_min'] );
+			}
 			$verdict = self::stronger_verdict( $verdict, $policy );
 			$dispositions[] = array(
 				'code'    => 'outcome_without_sor',
@@ -378,6 +401,47 @@ class ZDZ_Answer_Authority {
 					'code'    => 'unbacked_figure',
 					'detail'  => 'figure(s) not backed by fetched data',
 					'figures' => $unbacked_figures,
+				);
+			}
+		}
+
+		// ── The same, looked up in what the answer was written from ──
+		if ( $traced && 'skip' !== ( $context['figures'] ?? '' ) ) {
+			$found            = ZDZ_Figure_Check::run( $text, $context, (float) $th['orphan_multiplier'] );
+			$unbacked_figures = array_merge( $found['money'], $found['other'] );
+			$policy           = self::OK;
+			if ( $found['money'] ) {
+				$policy = 'refuse' === $th['unbacked_figure'] || ( ! empty( $context['records'] ) && $found[ empty( $context['beside_file'] ) ? 'score' : 'beside' ] < $th['warn_min'] )   // what is worked out from a file is said, not withheld
+					? self::REFUSE
+					: ( 'allow' === $th['unbacked_figure'] ? self::OK : self::PARTIAL );
+			} elseif ( $found['other'] && $found['score'] < $th['clean_min'] ) {
+				$policy = self::PARTIAL;   // a share or a count no record shows is said, never a reason to withhold the rest
+			}
+			$verdict = self::stronger_verdict( $verdict, $policy );
+			if ( self::OK !== $policy ) {
+				// inside its band: the bands below then agree with the decision made here
+				$floor          = self::REFUSE === $policy ? 0 : (int) $th['warn_min'];
+				$score          = min( $score, max( $floor, min( $found['score'], (int) $th['clean_min'] - 1 ) ) );
+				$dispositions[] = array(
+					'code'    => 'unbacked_figure',
+					'detail'  => 'figure(s) not found in what the answer was written from',
+					'figures' => $unbacked_figures,
+					'traced'  => true,
+				);
+			}
+		}
+
+		// ── A document given to somebody the records do not show with it ──
+		if ( $traced && ! empty( $context['records'] ) && 'skip' !== ( $context['figures'] ?? '' ) ) {
+			$wrong = ZDZ_Document_Check::run( $text, $context['evidence'] );
+			if ( $wrong ) {
+				$made_up        = array_values( array_filter( $wrong, static fn( $w ) => $w['made_up'] ) );
+				$verdict        = self::stronger_verdict( $verdict, $made_up ? self::REFUSE : self::PARTIAL );
+				$score          = $made_up ? min( $score, (int) $th['warn_min'] - 1 ) : min( $score, (int) $th['clean_min'] - 1 );
+				$dispositions[] = array(
+					'code'      => 'document_customer',
+					'detail'    => 'a document is paired with a customer the records do not show with it',
+					'documents' => $made_up ? $made_up : $wrong,
 				);
 			}
 		}
@@ -422,6 +486,8 @@ class ZDZ_Answer_Authority {
 		// cleaned text for those channels.
 		if ( ! in_array( $channel, self::UI_SURFACES, true ) ) {
 			$text = self::sanitize_outbound( $text );
+		} elseif ( ! isset( $context['claims'] ) ) {
+			$context['claims'] = 'own';   // in the chat, records are talked about: only what the assistant says it did is a claim
 		}
 		
 		$a              = self::assess( $text, $context );
@@ -429,7 +495,7 @@ class ZDZ_Answer_Authority {
 		$verdict        = $assess_verdict;
 		
 		// Reader tier (by TRAIT; fail-safe to the middle tier). Opt-in via context; when
-		// absent the legacy caveat is used, preserving prior behaviour exactly.
+		// absent, the one plain caveat is used.
 		$reader_tier = '';
 		if ( isset( $context['reader_tier'] ) && '' !== (string) $context['reader_tier'] ) {
 			$reader_tier = self::normalize_reader_tier( (string) $context['reader_tier'] );
@@ -451,6 +517,25 @@ class ZDZ_Answer_Authority {
 				$dispositions[] = array(
 					'code'   => 'total_reconcile',
 					'detail' => 'printed total and row sum disagree',
+					'gap'    => $rec['gap'],
+				);
+			}
+		}
+		
+		// -- the same for every list and table of the answer itself: the first total that does not add up is named --
+		if ( ! empty( $context['totals'] ) ) {
+			$own = $text;
+			foreach ( (array) ( $context['server_text'] ?? array() ) as $part ) {
+				$own = '' !== (string) $part ? str_replace( (string) $part, "\n\n", $own ) : $own;
+			}
+			$off = ZDZ_Total_Check::run( $own );
+			if ( $off ) {
+				$rec            = self::reconcile_total( $off[0]['printed'], $off[0]['rows'] );
+				$verdict        = self::stronger_verdict( $verdict, self::PARTIAL );
+				$additions[]    = self::reconcile_caveat_text( $rec );
+				$dispositions[] = array(
+					'code'   => 'total_reconcile',
+					'detail' => 'a total of the answer does not match its own rows',
 					'gap'    => $rec['gap'],
 				);
 			}
@@ -524,10 +609,12 @@ class ZDZ_Answer_Authority {
 	}
 
 	/**
-	 * Outcome claims: an affirmative completion verb that the system of record has
-	 * not confirmed for this turn. Conservative — requires an affirmative framing
-	 * ("has been sent", "I've created", "was approved", "marked as paid") so a
-	 * neutral discussion of a status does not trip it.
+	 * Outcome claims: a completed action the text states and the system of record has not confirmed for this turn.
+	 *
+	 * What leaves the site (email, push, digest) may name none ("has been sent", "was approved", "marked as paid"). In the
+	 * chat, where records are read out and explained, a status is no claim ("two are paid", "Jordan is booked on Tuesday"):
+	 * there only the assistant saying that IT did something is ("I've sent it"; "it has been sent" right after the person
+	 * asked for it to be sent). See assess(): `claims`, `asked`, `drafts`.
 	 */
 	private static function find_outcome_claims( string $text, array $context ): array {
 		$confirmed = array();
@@ -536,6 +623,10 @@ class ZDZ_Answer_Authority {
 		}
 		if ( ! empty( $context['sor_confirmed'] ) ) {
 			return array(); // whole turn is SoR-backed
+		}
+		$claims = (string) ( $context['claims'] ?? ( isset( $context['evidence'] ) ? 'own' : 'any' ) );
+		if ( 'own' === $claims ) {
+			return array_values( array_diff( self::own_claims( $text, $context ), $confirmed ) );
 		}
 
 		$found = array();
@@ -557,6 +648,66 @@ class ZDZ_Answer_Authority {
 			}
 		}
 		return array_values( array_unique( $found ) );
+	}
+
+	/** The outcomes an answer says the assistant brought about itself (see find_outcome_claims()). */
+	private static function own_claims( string $text, array $context ): array {
+		foreach ( (array) ( $context['drafts'] ?? array() ) as $d ) {
+			$text = '' !== (string) $d ? str_replace( (string) $d, "\n", $text ) : $text;
+		}
+		$lc = strtolower( str_replace( "\u{2019}", "'", $text ) );
+		$lc = (string) preg_replace( array( '/^\s*>.*$/m', '/"[^"\n]*"/', '/\x{201C}[^\x{201D}\n]*\x{201D}/u' ), ' ', $lc );   // somebody else's words, quoted
+		$asked = array_map( 'strtolower', array_map( 'strval', (array) ( $context['asked'] ?? array() ) ) );
+		$terms = self::outcome_terms();
+		$found = array();
+		foreach ( (array) preg_split( '/(?<=[.!?;:])\s+|\n+/', $lc ) as $s ) {
+			if ( '' === trim( $s ) || preg_match( '/\?\s*$/', $s ) || preg_match( '/\b(?:once|if|when|whenever|after|until|till|before|unless|as soon as|should|would|can be|will be)\b/', $s ) ) {
+				continue;   // a question, or what happens when something is done
+			}
+			$dated = (bool) preg_match( '/\b(?:yesterday|last|ago|earlier|since|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\d{1,4}[\/.\-]\d{1,2}[\/.\-]\d{1,4})/', $s );   // a day in the past: a record is being read out
+			foreach ( $terms as $verb ) {
+				$v = preg_quote( $verb, '/' );
+				if ( preg_match( "/\bi(?:'ve| have)?(?:\s+(?:just|now|also|already|then|successfully|gone ahead and|went ahead and))*\s+(?:marked\s+\S+(?:\s+\S+){0,4}\s+(?:as\s+)?)?" . $v . '\b/', $s ) ) {
+					$found[] = $verb;
+				} elseif ( ! $dated && in_array( $verb, $asked, true )
+					&& preg_match( '/\b(?:has|have)\s+(?:(?:now|just|already|successfully)\s+)*been\s+(?:successfully\s+)?' . $v . '\b|\b(?:is|are)\s+now\s+' . $v . '\b|\bsuccessfully\s+' . $v . '\b|\b' . $v . '\s+successfully\b|^\W*(?:(?:done|all set|ok|okay)\W+)?' . $v . '\s+(?:it|the|your|an?|to|for)\b/', $s ) ) {
+					$found[] = $verb;
+				}
+			}
+		}
+		return array_values( array_unique( $found ) );
+	}
+
+	/** What a person's message asks to have done, as the outcomes that would answer it: "please send it to Alex" gives sent. */
+	public static function asked_outcomes( string $message ): array {
+		$m   = strtolower( (string) preg_replace( '/\s+/', ' ', $message ) );
+		$out = array();
+		foreach ( array(
+			'(?:send|email|forward|resend)(?!\s+(?:me|us)\b)' => array( 'sent', 'delivered' ),
+			'book|schedule'                      => array( 'booked', 'scheduled', 'created' ),
+			'(?:create|make|add|set up)(?!\s+(?:me\s+)?(?:(?:an?|the)\s+)?(?:\w+\s+)?(?:list|table|summary|chart|graph|report|draft|plan|comparison|overview)\b)' => array( 'created' ),
+			'update|change|edit|move|fix|rename' => array( 'updated' ),
+			'cancel'                             => array( 'cancelled', 'canceled' ),
+			'delete|remove'                      => array( 'deleted' ),
+			'approve'                            => array( 'approved' ),
+			'accept'                             => array( 'accepted' ),
+			'reject|decline'                     => array( 'rejected' ),
+			'invoice|bill'                       => array( 'invoiced', 'created' ),
+			'refund'                             => array( 'refunded' ),
+			'submit'                             => array( 'submitted' ),
+			'confirm'                            => array( 'confirmed' ),
+			'complete|finish|close'              => array( 'completed' ),
+		) as $words => $outcomes ) {
+			// a request opens a sentence, or follows "please", "can you", "go ahead and", "and"; "how do I send" is a question about it
+			if ( preg_match( '/(?:^|[.!?,;:]\s*|\b(?:please|can you|could you|would you|will you|go ahead and|i need you to|i want you to|and|then)\s+)(?:please\s+|just\s+|go ahead and\s+)*(?:' . $words . ')\b/', $m )
+				&& ! preg_match( '/\b(?:how|where)\s+(?:do|does|can|to|should|would)\b/', $m ) ) {
+				$out = array_merge( $out, $outcomes );
+			}
+		}
+		if ( preg_match( '/\bmark\b.{1,60}\b(?:as\s+)?(paid|sent|accepted|completed?|approved|won)\b/', $m, $x ) ) {
+			$out[] = 'complete' === $x[1] ? 'completed' : $x[1];
+		}
+		return array_values( array_unique( $out ) );
 	}
 
 	/**
@@ -610,12 +761,60 @@ class ZDZ_Answer_Authority {
 				$why = __( ' I can describe the current record, but I can\'t confirm that action happened unless the system of record shows it.', 'zorderz' );
 				break;
 			}
+			if ( 'unbacked_figure' === ( $d['code'] ?? '' ) && ! empty( $d['traced'] ) ) {
+				$why = ' ' . __( 'The answer held an amount that is not in what I read for it, so I left the answer out. Ask for one figure, period, customer, or document, and I will look it up.', 'zorderz' );
+			}
+			if ( 'document_customer' === ( $d['code'] ?? '' ) && ! empty( $d['documents'][0]['made_up'] ) ) {
+				/* translators: %s: a document number */
+				$why = ' ' . sprintf( __( 'The answer gave #%s a customer and an amount that its record does not show, so I left the answer out. Ask for that number, or for the customer, and I will look it up.', 'zorderz' ), $d['documents'][0]['number'] );
+			}
 		}
 		return __( 'I can\'t state that with confidence from the data I have.', 'zorderz' ) . $why;
 	}
 
+	/**
+	 * An answer of an earlier turn as evidence for this one: without the figures its own note says were not found. Said once, a
+	 * figure would else back itself the second time. '' when the note does not name them all.
+	 */
+	public static function without_noted( string $answer ): string {
+		/* translators: %s: one to three figures, as the answer writes them */
+		$note = array_pad( explode( '%s', __( 'Note: not found in what this answer was written from: %s. Check before you use it.', 'zorderz' ), 2 ), 2, '' );
+		$at   = '' !== $note[0] ? strrpos( $answer, $note[0] ) : false;
+		if ( false === $at ) {
+			return $answer;
+		}
+		$list = substr( $answer, $at + strlen( $note[0] ) );
+		$list = '' !== $note[1] && false !== strpos( $list, $note[1] ) ? strstr( $list, $note[1], true ) : $list;
+		if ( false !== strpos( $list, '…' ) ) {
+			return '';
+		}
+		$said = substr( $answer, 0, $at );
+		foreach ( explode( ', ', $list ) as $raw ) {
+			$said = '' !== trim( $raw ) ? (string) preg_replace( '/(?<![\d.,])' . preg_quote( trim( $raw ), '/' ) . '(?!\d|[.,]\d)/u', '', $said ) : $said;
+		}
+		return $said;
+	}
+
 	/** A caveat appended to a PARTIAL answer. */
 	public static function caveat_text( array $assessment = array() ): string {
+		$notes = array();
+		foreach ( (array) ( $assessment['dispositions'] ?? array() ) as $d ) {
+			if ( 'outcome_without_sor' === ( $d['code'] ?? '' ) ) {
+				$notes[] = __( 'Note: nothing has been done yet. What is offered above happens when you press Confirm.', 'zorderz' );
+			}
+			if ( 'unbacked_figure' === ( $d['code'] ?? '' ) && ! empty( $d['traced'] ) && ! empty( $d['figures'] ) ) {
+				$all = (array) $d['figures'];
+				/* translators: %s: one to three figures, as the answer writes them */
+				$notes[] = sprintf( __( 'Note: not found in what this answer was written from: %s. Check before you use it.', 'zorderz' ), implode( ', ', array_slice( $all, 0, 3 ) ) . ( count( $all ) > 3 ? ' …' : '' ) );
+			}
+			foreach ( 'document_customer' === ( $d['code'] ?? '' ) ? array_slice( (array) ( $d['documents'] ?? array() ), 0, 2 ) : array() as $w ) {
+				/* translators: 1: a document number, 2: the name the answer writes beside it */
+				$notes[] = sprintf( __( 'Note: what I read does not show %2$s with #%1$s. Open that record before you use it.', 'zorderz' ), $w['number'], $w['name'] );
+			}
+		}
+		if ( $notes ) {
+			return implode( "\n\n", $notes );
+		}
 		return __( 'Note: some figures above are not confirmed by the underlying records; treat them as provisional.', 'zorderz' );
 	}
 

@@ -1,7 +1,7 @@
 <?php
 /**
  * The stored-data ledger's sync: cursors that resume where a pass stopped, the history walk's end, the what-changed
- * cycle, the CRM's leads and notes, the staging guard, the lock, and that every provider call is a read. Neutral data.
+ * cycle, the CRM's leads and notes, the staging guard, the lock, and that every provider call is a read.
  *
  * @package Zorderz\Tests
  */
@@ -58,6 +58,21 @@ final class LedgerSyncTest extends TestCase {
 		$this->assertSame( array( '2026:0', '2026:2', '2025:0', '2025:2', '2024:0', '2024:2', '2023:0', '2023:2', '2022:0', '2022:2' ), $years );
 	}
 
+	public function test_a_good_hourly_read_ends_the_chats_mark_that_the_billing_system_is_down(): void {
+		require_once __DIR__ . '/support/privacy-stubs.php';
+		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-service-breaker.php';
+		require_once ZANA_DIR . 'includes/class-zana-billing-down.php';
+		ZANA_Billing_Down::met();
+		$fb       = $this->fb( array( 'invoices' => array( $this->inv( 1, '2026-02-01' ) ) ) );
+		$fb->fail = true;
+		ZANA_Ledger::sync();
+		$this->assertTrue( ZANA_Billing_Down::marked(), 'a failed one does not' );
+		$fb->fail = false;
+		ZANA_Ledger::sync();
+		$this->assertFalse( ZANA_Billing_Down::marked() );
+		ZANA_Billing_Down::new_turn();
+	}
+
 	public function test_a_pass_out_of_time_resumes_at_the_exact_page(): void {
 		$fb = $this->fb( array( 'invoices' => array( $this->inv( 1, '2026-01-02' ), $this->inv( 2, '2026-01-03' ), $this->inv( 3, '2026-01-04' ), $this->inv( 4, '2026-01-05' ), $this->inv( 5, '2026-01-06' ) ) ) );
 		$GLOBALS['zdz_test_ldg_ticks'] = 3; // room for two pages only
@@ -103,7 +118,39 @@ final class LedgerSyncTest extends TestCase {
 		$this->assertNotNull( $s['invoices']['caught_up_at'] );
 	}
 
+	public function test_the_copy_is_complete_up_to_the_start_of_the_last_cycle_read_to_its_end(): void {
+		$changed = array();
+		foreach ( range( 1, 5 ) as $i ) {
+			$changed[] = $this->inv( $i, '2026-06-10', array( 'updated' => '2026-06-15 09:00:00' ) );
+		}
+		$fb = $this->fb( array( 'invoices' => array() ) );
+		ZANA_Ledger::sync( 25 );
+		$before = ZANA_Ledger::state()['invoices']['caught_up_at'];
+		$fb->docs['invoices'] = $changed;
+		// a pass that runs out of time after one page of three: it ran, and it is not caught up
+		ZANA_Ledger::$now              = gmmktime( 18, 0, 0, 6, 15, 2026 );
+		$GLOBALS['zdz_test_ldg_ticks'] = 2;
+		ZANA_Ledger::sync( 25 );
+		$s = ZANA_Ledger::state()['invoices'];
+		$this->assertSame( '2026-06-15 18:00:00', $s['last_ok'], 'the pass ran without an error' );
+		$this->assertSame( $before, $s['caught_up_at'], 'a cycle stopped part-way promises nothing new' );
+		$this->assertNotEmpty( $s['inc_started'] );
+		// the next pass finishes the cycle: complete up to when it BEGAN, not when it ended
+		ZANA_Ledger::$now              = gmmktime( 19, 0, 0, 6, 15, 2026 );
+		$GLOBALS['zdz_test_ldg_ticks'] = 100000;
+		ZANA_Ledger::sync( 25 );
+		$cov = ZANA_Ledger::coverage();
+		$this->assertSame( '2026-06-15 18:00:00', $cov['invoices']['caught_up_at'] );
+		$this->assertSame( '2026-06-15 19:00:00', $cov['estimates']['caught_up_at'], 'a cycle begun and ended in this pass' );
+		$this->assertCount( 5, ZANA_Ledger::$store->rows['invoices'] );
+		$this->assertSame( '2026-06-15 19:00:00', $cov['payments']['caught_up_at'] );
+	}
+
 	public function test_invoice_rows_derive_status_dates_and_drafts(): void {
+		foreach ( array( array( 'payment_status' => 'auto-paid' ), array( 'v3_status' => 'autopaid' ), array( 'payment_status' => 'paid', 'v3_status' => 'autopaid' ) ) as $says ) {
+			$this->assertSame( 'paid', ZANA_Ledger::invoice_row( $this->inv( 9, '2026-01-10', $says ) )['pay_status'], 'collected from a saved card is paid: ' . json_encode( $says ) );
+		}
+		$this->assertSame( 'partial', ZANA_Ledger::invoice_row( $this->inv( 9, '2026-01-10', array( 'payment_status' => 'partial' ) ) )['pay_status'] );
 		$draft = ZANA_Ledger::invoice_row( $this->inv( 1, '2026-01-10', array( 'v3_status' => 'draft', 'status' => 1 ) ) );
 		$this->assertSame( 0, $draft['status'], 'a draft is status 0, never a sale' );
 		$this->assertNull( $draft['paid_date'] );

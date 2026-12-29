@@ -1,22 +1,14 @@
 <?php
 /**
- * ZDZ_Media_Location — media-set location classifier (geo-PII boundary).
+ * ZDZ_Media_Location: is this set of photos from the job's address?
  *
- * Classifies a photo/media capture set's location into a CATEGORICAL STATUS by
- * comparing the set's centroid against a job anchor (from ZDZ_Geocoder::
- * resolve_address()). Sibling to ZDZ_Media_Exif, so receipts today and
- * jobs/camera later reuse one classifier.
+ * classify() measures how far the middle of a set of photos is from the job's address (ZDZ_Geocoder::resolve_address())
+ * and answers with ONE WORD, and nothing else:
+ *     [ 'loc_status' => <one of the STATUS_* words>, 'selectable' => bool ]
+ * No coordinate, no distance, and no radius ever leaves this class: where a photo was taken is where a customer
+ * lives. A browser, a public page, or any reply may be given the word only.
  *
- * ── THE GEO-PII GATE (the entire point of this class) ────────────────────────
- * classify() COMPUTES with coordinates internally (a haversine distance) but
- * EXPOSES ONLY a categorical status. The return array carries no coordinate, no
- * centroid, no anchor, no radius, and no distance number — just:
- *     [ 'loc_status' => <one of the STATUS_* vocab>, 'selectable' => bool ]
- * A customer's home coordinates are derived from install photos at a private
- * residence (GDPR/CCPA weight); the client, a public receipt page, and any AJAX
- * payload may receive the status ONLY. Callers must never re-attach coordinates.
- *
- * Status vocabulary:
+ * The words:
  *   - on_site   : centroid <= onsite radius (250 m default) — SELECTABLE.
  *   - off_site  : onsite..candidate radius (250 m..3 km)    — BLOCKED (returned,
  *                 shown blocked in the picker — not silently dropped).
@@ -28,10 +20,8 @@
  *                 client infers an anchor from the located sets (never invent the
  *                 property server-side).
  *
- * Fail-open on the geocode/anchor: no anchor never makes a set fatal — it stays
- * selectable/located or unlocated.
+ * An address that cannot be placed never blocks a set.
  *
- * @since   1.7.0
  * @package Zorderz
  */
 
@@ -41,11 +31,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZDZ_Media_Location {
 
-	/** Core-tunable radius defaults (meters). Behavioural: "same lot vs different job". */
+	/** In meters: the same lot, and another job nearby. Filters zdz_media_onsite_radius_m, zdz_media_candidate_radius_m. */
 	const ONSITE_RADIUS_M    = 250.0;
 	const CANDIDATE_RADIUS_M = 3000.0;
 
-	/** The ONLY categorical statuses that may cross the public boundary. */
+	/** The only words a caller gets. */
 	const STATUS_ON_SITE   = 'on_site';
 	const STATUS_OFF_SITE  = 'off_site';
 	const STATUS_DROPPED   = 'dropped';
@@ -61,11 +51,11 @@ class ZDZ_Media_Location {
 	 *                                 gps_lng. Missing/invalid => 'unlocated'.
 	 * @param array|null $anchor       The job anchor (e.g. ZDZ_Geocoder::
 	 *                                 resolve_address() output). Null => no anchor.
-	 * @param array      $opts         Reserved for future context; unused today.
+	 * @param array      $opts         Not used.
 	 * @return array{loc_status:string,selectable:bool}
 	 */
 	public static function classify( array $set_centroid, ?array $anchor, array $opts = array() ): array {
-		unset( $opts ); // reserved; no coordinate-bearing option is honored.
+		unset( $opts );
 
 		$c = self::coord( $set_centroid );
 
@@ -102,8 +92,7 @@ class ZDZ_Media_Location {
 
 	/**
 	 * Whether a status means the caller may include the set in a client payload at
-	 * all. 'dropped' is the strict-drop status (also used for the cross_user admin
-	 * whole-team pull, which keeps a strict drop of off-property captures).
+	 * all: a 'dropped' one never.
 	 */
 	public static function is_droppable( string $loc_status ): bool {
 		return self::STATUS_DROPPED === $loc_status;

@@ -6,27 +6,15 @@
  * would see it — restricted app list, correct role label, etc. — while
  * remaining logged in with full admin privileges.
  *
- * Usage:
- *   ?zdz_view_as=zdz_operator   → preview as Operator
- *   ?zdz_view_as=zdz_sales      → preview as Salesperson
- *   ?zdz_view_as=zdz_tech       → preview as Field Tech
- *   ?zdz_view_as=zdz_admin      → preview as an app admin (sees all apps)
- *   ?zdz_view_as=reset         → exit preview, return to real admin view
+ * Usage: ?zdz_view_as=<role slug> on the front end (zdz_operator, zdz_sales,
+ * zdz_tech, zdz_admin, …), and ?zdz_view_as=reset to go back.
  *
  * UI surfaces:
- *   1. WP Admin Bar item (admin-only, in wp-admin) — primary entry point.
- *      The role-switching links live under a "👁 View As…" node added to
- *      the top-secondary area of the admin bar. See add_admin_bar_menu().
- *   2. Frontend banner — shown ONLY while actively emulating a role,
- *      strictly as a "you're previewing as X" indicator with an Exit link.
- *      Rendered by render_banner().
- *
- * The pre-2.14 always-visible floating button was removed because it
- * sat at top:8px right:12px with z-index:99999 and overlapped controls
- * in the Zorderz Internal Messaging plugin (search/bell/settings) on iPhone
- * and iPad viewports. Admins who want quick frontend access can either
- * (a) use the URL param mechanism, (b) bookmark common roles, or
- * (c) enable their own admin bar from User Profile → Toolbar.
+ *   1. WP Admin Bar item (admin-only, in wp-admin): a "👁 View As…" node in
+ *      the top-secondary area. See add_admin_bar_menu().
+ *   2. Frontend banner — shown ONLY while a role is being previewed, with an
+ *      Exit link. Rendered by render_banner(). Nothing else floats over the
+ *      front end, where it would cover an app's own controls on a phone.
  *
  * Implementation: Uses a session cookie (zdz_view_as) so the emulation
  * persists across page loads but clears when the browser closes.
@@ -37,7 +25,6 @@
  * displayed role are overridden.
  *
  * @package Zorderz
- * @since   2.1.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -60,9 +47,8 @@ class ZDZ_View_As {
 	public static function init() {
 		add_action( 'init', [ __CLASS__, 'handle_query_param' ], 1 );
 		add_action( 'wp_footer', [ __CLASS__, 'render_banner' ] );
-		// primary UI moved off the front-end to the WP Admin Bar.
-		// Priority 90 puts our node after WP's stock items (Howdy, Logout)
-		// while still keeping it within the user-facing right-side cluster.
+		// The switcher sits in the WP Admin Bar. Priority 90 puts our node after WP's
+		// stock items (Howdy, Logout) within the user-facing right-side cluster.
 		add_action( 'admin_bar_menu', [ __CLASS__, 'add_admin_bar_menu' ], 90 );
 	}
 
@@ -106,7 +92,7 @@ class ZDZ_View_As {
 			}
 		}
 
-		// optional per-user View-As.
+		// One person's own view (their apps and settings), on top of the role.
 		if ( isset( $_GET['zdz_view_as_user'] ) ) { // phpcs:ignore WordPress.Security
 			$uid = absint( wp_unslash( $_GET['zdz_view_as_user'] ) );
 			if ( 0 === $uid ) {
@@ -182,15 +168,6 @@ class ZDZ_View_As {
 	 * page when — and only when — an admin is actively emulating a role.
 	 *
 	 * Hooked to `wp_footer` so it renders after the SPA shell.
-	 *
-	 * This used to also render an always-visible "👁 View As…"
-	 * floating button at top:8px right:12px so admins could activate
-	 * emulation from the front-end. That button overlapped the messaging
-	 * plugin's header controls (search/bell/settings) on iPhone and iPad
-	 * viewports and was visible on every page load even when not in use.
-	 * The role-switching UI moved to the WP Admin Bar (see
-	 * add_admin_bar_menu()). This method now renders nothing unless an
-	 * emulation session is in progress.
 	 */
 	public static function render_banner() {
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -202,9 +179,7 @@ class ZDZ_View_As {
 			return;
 		}
 
-		// render NOTHING unless actively emulating. The role
-		// picker lives in the admin bar now; the front-end surface is
-		// strictly an "active session" indicator.
+		// Nothing unless a role is being previewed; the picker is in the admin bar.
 		if ( ! self::is_emulating() ) {
 			return;
 		}
@@ -286,16 +261,14 @@ class ZDZ_View_As {
 	/**
 	 * Register a "View As…" menu in the WP Admin Bar.
 	 *
-	 * Replaces the front-end floating button removed. The node
-	 * is added to the `top-secondary` cluster (right side, next to Howdy)
+	 * The node is added to the `top-secondary` cluster (right side, next to Howdy)
 	 * so it sits among other user-context controls. Each role becomes a
 	 * child node; an "Exit Preview" entry appears while emulating.
 	 *
 	 * The admin bar is suppressed on the front-end by the theme
 	 * (`add_filter('show_admin_bar', '__return_false')` in functions.php),
 	 * so this menu is visible in wp-admin. Admins flip a role there, then
-	 * navigate to the front-end to preview. The `?zdz_view_as=ROLE` URL
-	 * param mechanism continues to work for power-user flows.
+	 * navigate to the front-end to preview, or use ?zdz_view_as=ROLE there.
 	 *
 	 * @param WP_Admin_Bar $wp_admin_bar  The admin bar instance.
 	 */

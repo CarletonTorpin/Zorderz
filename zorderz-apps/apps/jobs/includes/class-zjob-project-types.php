@@ -3,10 +3,11 @@
  * ZJOB_Project_Types — what kind of work a project is.
  *
  * The list of kinds is the business's own (slug => label): a window cleaner, a landscaper and a
- * fabrication shop have nothing in common here, so Core ships none. It comes from the
- * `zjob_project_types` option (written by the Identity Pack's org file, or by an admin) and the
- * `zjob_project_types` filter. One kind may be named as the business's "service and repairs"
- * kind (the `zjob_repair_type` option): a line that says it is a repair is tagged with it.
+ * fabrication shop have nothing in common here, so there is none until the business names some, in the
+ * Jobs settings or an Identity Pack (org.yml `project_types`; option and filter `zjob_project_types`).
+ * One kind may be named as the business's "service and repairs" kind (`repair_type`; option and
+ * filter `zjob_repair_type`): a line that says it is a repair is tagged with it. The words that say so
+ * are Core's plain ones, or the business's own list (rules.yml `jobs.repair_words`; repair_words()).
  *
  * WHERE A LINE'S KINDS COME FROM — facts in the catalog, never a guess:
  *   each catalog item the line names (ZDZ_Item_Engine::match_all, the item's own names and
@@ -29,7 +30,12 @@ if ( ! class_exists( 'ZJOB_Project_Types' ) ) {
 
 		const OPTION        = 'zjob_project_types';
 		const REPAIR_OPTION = 'zjob_repair_type';
+		const WORDS_OPTION  = 'zjob_repair_words';
 		const MAX_TYPES     = 40;
+		const MAX_WORDS     = 60;
+
+		/** The words that make a line a repair until the business writes its own list. */
+		const CORE_REPAIR_WORDS = array( 'bent', 'broken', 'fix', 'patch', 'repair', 'torn' );
 
 		/** @var array|null per-request memo */
 		private static $memo = null;
@@ -116,17 +122,43 @@ if ( ! class_exists( 'ZJOB_Project_Types' ) ) {
 			$repair = self::repair_type();
 			// The name always counts. A description counts only when it starts with a repair word:
 			// descriptions are often sales copy ("never needs a repair").
-			$d = strtolower( ltrim( $desc ) );
-			if ( '' !== $repair && ( self::is_repair_text( $name ) || ( '' !== $d && preg_match( '/^(repair|fix\b|fixing\b)/', $d ) && self::is_repair_text( $desc ) ) ) ) {
+			$d      = strtolower( ltrim( $desc ) );
+			$own    = self::repair_words();
+			$starts = $own ? self::names_one( $own, (string) preg_replace( '/^([\p{L}\p{N}]+).*$/su', '$1', $d ) ) : 1 === preg_match( '/^(repair|fix\b|fixing\b)/', $d );
+			if ( '' !== $repair && ( self::is_repair_text( $name ) || ( '' !== $d && $starts && self::is_repair_text( $desc ) ) ) ) {
 				$out[ $repair ] = true;
 			}
 			return self::ordered( array_keys( $out ) );
 		}
 
+		/** A list of words as they are compared: lower case, single spaces, each once, at most 40 characters. PURE. */
+		public static function clean_words( $list ): array {
+			$out = array();
+			foreach ( is_array( $list ) ? $list : array() as $w ) {
+				$w = is_scalar( $w ) ? trim( (string) preg_replace( '/\s+/u', ' ', strtolower( (string) $w ) ) ) : '';
+				if ( '' !== $w && strlen( $w ) <= 40 && count( $out ) < self::MAX_WORDS ) {
+					$out[ $w ] = true;
+				}
+			}
+			return array_map( 'strval', array_keys( $out ) );
+		}
+
+		/** The business's own words for a repair. Empty: Core's stand (CORE_REPAIR_WORDS and their usual endings). */
+		public static function repair_words(): array {
+			return self::clean_words( function_exists( 'get_option' ) ? get_option( self::WORDS_OPTION, array() ) : array() );
+		}
+
+		/** Does one of these words stand in the text, as a word (an "s" may follow it)? PURE. */
+		public static function names_one( array $words, string $text ): bool {
+			$q = array_map( static function ( $w ) { return preg_quote( $w, '/' ); }, self::clean_words( $words ) );
+			return $q && 1 === preg_match( '/(?<![\p{L}\p{N}])(?:' . implode( '|', $q ) . ')s?(?![\p{L}\p{N}])/iu', $text );
+		}
+
 		/** Does this text say the work is a repair? "no repair needed" and the like do not count. */
 		public static function is_repair_text( string $text ): bool {
-			$l = strtolower( $text );
-			if ( ! preg_match( '/\brepair(s|ed|ing)?\b|\bfix\b|\bfixing\b|\btorn\b|\bbroken\b|\bbent\b|\bpatch(ed|ing)?\b/', $l ) ) {
+			$l   = strtolower( $text );
+			$own = self::repair_words();
+			if ( $own ? ! self::names_one( $own, $l ) : ! preg_match( '/\b(?:bent|broken|fix(?:ing)?|patch(?:ed|ing)?|repair(?:s|ed|ing)?|torn)\b/', $l ) ) {
 				return false;
 			}
 			return ! preg_match( '/\b(no|not|without)\s+(a\s+)?(repairs?|fix)\b|\b(repairs?|fix)\s+(is\s+|are\s+)?(not|no longer)\s+(needed|required)\b/', $l );

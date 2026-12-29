@@ -68,11 +68,13 @@ final class SchedulerHealthTzdataTest extends TestCase {
 
 	public function test_the_panel_expects_the_new_columns_and_keys(): void {
 		$this->assertContains( 'override_key', ZSCH_Health::EXPECTED['zsch_appointments'] );
+		$this->assertContains( 'visit_kind', ZSCH_Health::EXPECTED['zsch_appointments'] );
+		$this->assertContains( 'pv_test', ZSCH_Health::EXPECTED['zsch_appointments'] );
 		$this->assertContains( 'pulled_body_hash', ZSCH_Health::EXPECTED['zsch_graph_map'] );
 		foreach ( ZSCH_Health::EXPECTED_INDEXES['zsch_appointments'] as $idx ) {
 			$this->assertDoesNotMatchRegularExpression( '/^idx_t/', $idx, 'index names use this app\'s own prefix' );
 		}
-		$migration = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/scheduler/db/migrate-1.10.0.php' );
+		$migration = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/scheduler/db/migrate-1.11.0.php' );
 		foreach ( ZSCH_Health::EXPECTED_INDEXES['zsch_appointments'] as $idx ) {
 			$this->assertStringContainsString( 'KEY ' . $idx . ' ', $migration, $idx . ' is declared by the migration the panel checks' );
 		}
@@ -117,7 +119,7 @@ final class SchedulerHealthTzdataTest extends TestCase {
 		$this->assertMatchesRegularExpression( '/^[0-9a-f]{16}$/', $a );
 		$this->assertSame( $a, ZSCH_Tzdata::fingerprint( array( '+00:00', 'UTC' ) ), 'order-independent' );
 		$this->assertNotSame( $a, ZSCH_Tzdata::fingerprint( array( 'UTC', '+05:30' ) ), 'another offset, another fingerprint' );
-		$this->assertNotSame( '', ZSCH_Tzdata::fingerprint( array( '-08:00' ) ) );
+		$this->assertNotSame( '', ZSCH_Tzdata::fingerprint( array( '+09:00' ) ) );
 	}
 
 	public function test_core_declares_only_utc_and_the_business_zone_comes_from_configuration(): void {
@@ -131,5 +133,11 @@ final class SchedulerHealthTzdataTest extends TestCase {
 
 		$GLOBALS['zdz_test_options']['zsch_graph_config'] = array( 'default_tz' => 'Not/AZone' );
 		$this->assertSame( 'UTC', ZSCH_Tzdata::primary_zone(), 'an unreadable zone falls back to UTC' );
+	}
+
+	public function test_the_panel_counts_in_plain_words(): void {
+		$this->assertStringContainsString( '1 row still to process', ZSCH_Health::backfill_verdict( false, 1, 0 )['text'] );
+		$this->assertStringContainsString( '1 appointment without a duration', ZSCH_Health::backfill_verdict( true, 1, 1 )['text'] );
+		$this->assertStringContainsString( '3 rows still to process · 2 appointments with no duration', ZSCH_Health::backfill_detail( false, 3, 2 ) );
 	}
 }

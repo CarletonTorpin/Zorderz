@@ -2,7 +2,7 @@
 /**
  * ZEST_Sealed - gate, lockbox, alarm, door and keypad codes on estimates go into the platform's one vault
  * (ZDZ_Sealed) and never travel in plain text: not in this app's stored copy, not to the billing system (notes, terms,
- * lines, the e-mail and its PDF), not to a model, not in a chat answer.
+ * lines, the email and its PDF), not to a model, not in a chat answer.
  *
  *   On the way in   what a salesperson types or says for a parse is cut before it is read by a model (zest_parse_input)
  *                   and the model's lines are cut again on the way back. A code is sealed at once under a HOLD
@@ -11,7 +11,7 @@
  *   Stored          every write of this app's row is cut (zest_row_data): notes, input text, lines, rejected lines and
  *                   the customer's fields keep the label only ("[gate code sealed]").
  *   To billing      every write (ZEST_Billing_Doc::put, and the create payload) is cut, a new code sealed under
- *                   ['estimate', 'b<billing id>']; before the billing system e-mails an estimate its copy is checked and
+ *                   ['estimate', 'b<billing id>']; before the billing system emails an estimate its copy is checked and
  *                   any code there is sealed and taken out (scrub_before_send); when it can't be, nothing is sent.
  *   Show code       for_row() lists the codes kept for an estimate (its id, its hold, its billing id) beside the label,
  *                   with ZDZ_Sealed::info(): never the code. Opening is ZDZ_Sealed's REST route, which logs every opening.
@@ -31,7 +31,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZEST_Sealed {
 
-	const HOLD_TTL = 86400;
+	const HOLD_TTL = 604800;   // as long as what was read waits to become an estimate (ZEST_Readings::KEEP_DAYS)
 
 	/** This request's hold, once made. */
 	private static $hold = '';
@@ -44,6 +44,48 @@ class ZEST_Sealed {
 		add_filter( 'zest_parse_result', array( __CLASS__, 'result_in' ) );
 		add_filter( 'zdz_sealed_may_open', array( __CLASS__, 'may_open' ), 10, 3 );
 		add_filter( 'zdz_register_capabilities', array( __CLASS__, 'guard_verbs' ), 1000 );
+		add_filter( 'zdz_sealed_scan_sources', array( __CLASS__, 'scan_sources' ), 20 );
+	}
+
+	/** zdz_sealed_scan_sources: where an older code may still stand in this app's words (ZDZ_Sealed_Scan). */
+	public static function scan_sources( $s ): array {
+		$s   = is_array( $s ) ? $s : array();
+		$app = __( 'Estimates', 'zorderz' );
+		if ( ! class_exists( 'ZEST_DB' ) ) {
+			return $s;
+		}
+		$s['zest_estimates']    = array(
+			'app'   => $app,
+			'what'  => __( 'Each estimate: its lines, its notes, and what was typed to make it', 'zorderz' ),
+			'table' => ZEST_DB::estimates_table(),
+			'cols'  => array( 'items_json' => 'json', 'rejected_json' => 'json', 'notes' => 'text', 'input_text' => 'text' ),
+			'scope' => static function ( $r ) {
+				return array( 'estimate', (string) (int) $r['id'] );
+			},
+		);
+		$s['zest_invoices']     = array(
+			'app'   => $app,
+			'what'  => __( 'Invoices made here (kept with the estimate they were made from)', 'zorderz' ),
+			'table' => ZEST_DB::invoices_table(),
+			'cols'  => array( 'items_json' => 'json', 'notes' => 'text' ),
+			'also'  => array( 'source_estimate_id' ),
+			'scope' => static function ( $r ) {
+				return (int) $r['source_estimate_id'] > 0 ? array( 'estimate', (string) (int) $r['source_estimate_id'] ) : null;
+			},
+		);
+		$s['zest_parse_jobs']   = array(
+			'app'   => $app,
+			'what'  => __( 'What was typed lately, before it became an estimate (cut only)', 'zorderz' ),
+			'table' => ZEST_DB::jobs_table(),
+			'cols'  => array( 'input_text' => 'text', 'result_json' => 'json' ),
+		);
+		$s['zest_line_changes'] = array(
+			'app'   => $app,
+			'what'  => __( 'The record of changes to documents (cut only)', 'zorderz' ),
+			'table' => ZEST_DB::line_changes_table(),
+			'cols'  => array( 'before_text' => 'text', 'after_text' => 'text' ),
+		);
+		return $s;
 	}
 
 	public static function on(): bool {
@@ -237,7 +279,7 @@ class ZEST_Sealed {
 	}
 
 	/**
-	 * Before the billing system e-mails an estimate: its copy is checked, and any code there is sealed and taken out.
+	 * Before the billing system emails an estimate: its copy is checked, and any code there is sealed and taken out.
 	 * true when the copy is clean (or was cleaned), false when it could not be checked or cleaned (nothing is sent).
 	 */
 	public static function scrub_before_send( string $kind, string $id ): bool {

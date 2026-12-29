@@ -1,6 +1,6 @@
 <?php
 /**
- * ZAGR_Key - the dedicated agreements key, and the sealing it does. [CORE]
+ * ZAGR_Key - the dedicated agreements key, and the sealing it does.
  *
  * The key is 32 random bytes an administrator makes in their own browser (the Key panel) or restores from a password
  * manager. The site never generates, prints, logs or returns it. It is kept:
@@ -198,7 +198,7 @@ class ZAGR_Key {
 		}
 	}
 
-	/** Forget this request's answer (after a change, and in the suites). */
+	/** Forget this request's answer (after a change, and in the tests). */
 	public static function forget(): void {
 		if ( null !== self::$mem && is_string( self::$mem['key'] ?? null ) ) {
 			$k = self::$mem['key'];

@@ -185,6 +185,10 @@ class ZANA_Research_Settings {
 			'roundUsd' => (float) $s['round_usd'],
 			'i18n'     => array(
 				'loading'       => __( 'Deep research…', 'zorderz' ),
+				'ready'         => __( 'Your deep research is ready.', 'zorderz' ),
+				'closedEarly'   => __( 'Your deep research stopped early.', 'zorderz' ),
+				'planReady'     => __( 'The plan of your deep research waits for you to press Start.', 'zorderz' ),
+				'open'          => __( 'Open', 'zorderz' ),
 				'error'         => __( 'Something went wrong. Please try again.', 'zorderz' ),
 				'working'       => __( 'Working…', 'zorderz' ),
 				'planTitle'     => __( 'Deep research: the plan', 'zorderz' ),

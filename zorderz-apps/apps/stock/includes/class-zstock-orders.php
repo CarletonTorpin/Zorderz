@@ -8,10 +8,10 @@
  *
  * AN ORDER COUNTS AS RECEIVED ONLY WHEN A PERSON SAYS SO. An order arrives as `incoming` (typed in by hand, from an
  * uploaded invoice, or from supplier order mail). Someone taps Received when the box is here, picks which stock item
- * each line is and how many came, and only then do ledger rows go in, with who and when. Legacy `draft` rows (an
- * uploaded invoice waiting for approval) are treated as incoming.
+ * each line is and how many came, and only then do ledger rows go in, with who and when. An uploaded invoice a site
+ * that had 1.x kept as `draft` is incoming too.
  *
- * PART OF AN ORDER. 3 of 5 rolls come: the person says "some of it is still coming", the order stays open as
+ * PART OF AN ORDER. 3 of 5 boxes come: the person says "some of it is still coming", the order stays open as
  * `partial`, each line remembers how many have come so far (`received_qty`, cumulative), and the rest is received
  * later or closed with "Nothing more coming". "Not ours" closes an order nothing came for, without touching stock.
  *
@@ -39,6 +39,8 @@ class ZSTOCK_Orders {
 	const MAX_EXTRA     = 10;
 	const OPEN_STATUSES = array( 'incoming', 'draft', 'partial' );
 	const SOURCES       = array( 'manual', 'email', 'upload' );
+	/** The changes a person may write by hand, besides a count. */
+	const ADJUST_TYPES  = array( 'MANUAL_ADJUST', 'WASTE', 'RETURN', 'DAMAGE', 'TRANSFER' );
 
 	/* ------------------------------------------------------------------ people, locks */
 
@@ -64,7 +66,7 @@ class ZSTOCK_Orders {
 	public static function lock( string $name, int $wait = 5 ): bool {
 		global $wpdb;
 		$r = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::lock_name( $name ), $wait ) );
-		return null === $r || '1' === (string) $r;
+		return '0' !== (string) $r;   // '0': somebody else holds it
 	}
 
 	public static function unlock( string $name ): void {
@@ -165,6 +167,47 @@ class ZSTOCK_Orders {
 			return array( 'ok' => false, 'message' => __( 'The count could not be saved. Nothing changed.', 'zorderz' ) );
 		}
 		return array( 'ok' => true, 'ledger_id' => (int) $id, 'new_stock' => $actual, 'delta' => $delta );
+	}
+
+	/**
+	 * Waste, damage, a return, a move, or a correction: one row of the ledger with its sign. Waste and damage always take
+	 * away, whichever sign was typed. $form_key is the form's one-time key: the same form sent again (after "no answer")
+	 * is the same change, not a second one.
+	 *
+	 * @return array{ok:bool,message?:string,ledger_id?:int,new_stock?:float,delta?:float,again?:bool}
+	 */
+	public static function adjust_item( string $item_id, float $qty, string $type, int $uid, string $notes = '', string $form_key = '' ): array {
+		global $wpdb;
+		if ( ! self::item_exists( $item_id ) ) {
+			return array( 'ok' => false, 'message' => __( 'That item is not in the stock list.', 'zorderz' ) );
+		}
+		if ( ! in_array( $type, self::ADJUST_TYPES, true ) ) {
+			return array( 'ok' => false, 'message' => __( 'Say what happened: waste, damage, a return, or a move.', 'zorderz' ) );
+		}
+		$qty = is_finite( $qty ) ? round( $qty, 4 ) : 0.0;
+		if ( 0.0 === $qty || abs( $qty ) > self::MAX_QTY ) {
+			return array( 'ok' => false, 'message' => __( 'Enter how many.', 'zorderz' ) );
+		}
+		if ( in_array( $type, array( 'WASTE', 'DAMAGE' ), true ) ) {
+			$qty = -abs( $qty );
+		}
+		if ( ! self::lock( 'item_' . md5( $item_id ) ) ) {
+			return array( 'ok' => false, 'message' => __( 'Someone else is changing this item. Try again in a moment.', 'zorderz' ) );
+		}
+		$key   = preg_match( '/^[a-f0-9]{16,64}$/', $form_key ) ? 'form:' . $form_key : '';
+		$again = 0;
+		if ( '' !== $key ) {
+			$ledger = ZSTOCK_DB::ledger_table();
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table is $wpdb->prefix plus a fixed name; the values are placeholders.
+			$again = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM `{$ledger}` WHERE reference_type = 'manual' AND reference_id = %s AND item_id = %s LIMIT 1", $key, $item_id ) );
+		}
+		$id    = $again ? $again : self::ledger_add( $item_id, $qty, $type, 'manual', $key, '', $notes, $uid, false );
+		$stock = self::recompute( $item_id );
+		self::unlock( 'item_' . md5( $item_id ) );
+		if ( ! $id ) {
+			return array( 'ok' => false, 'message' => __( 'The change could not be saved. Nothing changed.', 'zorderz' ) );
+		}
+		return array( 'ok' => true, 'ledger_id' => (int) $id, 'new_stock' => $stock, 'delta' => $qty, 'again' => $again > 0 );
 	}
 
 	/* ------------------------------------------------------------------ orders */

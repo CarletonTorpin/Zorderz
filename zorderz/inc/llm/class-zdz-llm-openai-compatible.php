@@ -15,6 +15,8 @@
  *   reasoning  '' or the name of the provider's reasoning setting (e.g. 'reasoning_effort'), which gets the effort
  *   search     false: there is no web search on this road, so `web` never runs here
  *   terms      the provider's retention terms, as text an admin has checked; terms_checked_by / terms_checked_at
+ *   zero_retention  bool: those terms say that nothing asked is kept or passed on. Without it a provider on a public address
+ *              is an outside service, and words nobody checked are held back from it (ZDZ_LLM_Stand_Ins)
  *   prices     [ in, out ] USD per million tokens
  * An entry without checked terms cannot carry a role that sends business data, and an entry without prices is never
  * called (its cost could not be capped). The router enforces both.
@@ -61,8 +63,25 @@ class ZDZ_LLM_OpenAI_Compatible implements ZDZ_LLM_Provider {
 		return '' !== trim( (string) $this->entry['terms'] ) && (int) $this->entry['terms_checked_by'] > 0 && (int) $this->entry['terms_checked_at'] > 0;
 	}
 
+	/**
+	 * Does what is asked here stay here, or go no further: a model server on the business's own network, or a provider whose
+	 * checked terms promise zero retention? A gateway that hands questions on to others never does, whatever its row says.
+	 */
+	public function keeps_nothing() {
+		$host = strtolower( (string) ( function_exists( 'wp_parse_url' ) ? wp_parse_url( (string) $this->entry['base'], PHP_URL_HOST ) : parse_url( (string) $this->entry['base'], PHP_URL_HOST ) ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url
+		$host = trim( $host, '[]' );
+		if ( '' === $host || preg_match( '/(?:^|\.)poe\.com$/', $host ) ) {
+			return false;
+		}
+		if ( in_array( $host, array( 'localhost', '::1' ), true ) || preg_match( '/\.(?:local|lan|internal|home\.arpa)$/', $host )
+			|| ( false !== filter_var( $host, FILTER_VALIDATE_IP ) && false === filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) ) {
+			return true;
+		}
+		return ! empty( $this->entry['zero_retention'] ) && $this->terms_checked();
+	}
+
 	public function capabilities() {
-		return array( 'images' => (bool) $this->entry['vision'], 'pdf' => 'text', 'cache' => false, 'json_schema' => 'ours', 'effort' => '' !== (string) $this->entry['reasoning'], 'web' => false, 'zdr' => false );
+		return array( 'images' => (bool) $this->entry['vision'], 'pdf' => 'text', 'cache' => false, 'json_schema' => 'ours', 'effort' => '' !== (string) $this->entry['reasoning'], 'web' => false, 'zdr' => $this->keeps_nothing() );
 	}
 
 	public function prices( $model ) {

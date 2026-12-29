@@ -5,6 +5,11 @@
  * @package Zorderz
  */
 
+// The form has a key in it: no page cache keeps a copy.
+if ( class_exists( 'ZDZ_Form_Keys' ) ) {
+	ZDZ_Form_Keys::not_kept();
+}
+
 // Redirect if already logged in.
 if ( is_user_logged_in() ) {
 	wp_safe_redirect( home_url( '/' ) );
@@ -34,13 +39,13 @@ if ( ! $zdz_role_obj ) {
 
 if ( 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['zdz_register_nonce'] ) ) {
 	// Server-side gate: the "Anyone can register" setting decides, not the form's visibility.
-	$zdz_ip_key = 'zdz_register_rate_' . md5( isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '' );
+	$zdz_ip_key = 'zdz_register_rate_' . md5( ZDZ_Client_IP::get() );
 	if ( ! get_option( 'users_can_register' ) || '' === $zdz_register_role ) {
 		$errors[] = __( 'User registration is currently disabled.', 'zorderz' );
 	} elseif ( (int) get_transient( $zdz_ip_key ) >= 5 ) {
 		$errors[] = __( 'Too many registration attempts. Please try again later.', 'zorderz' );
 	} elseif ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['zdz_register_nonce'] ) ), 'zdz_register_action' ) ) {
-		$errors[] = __( 'Security check failed. Please try again.', 'zorderz' );
+		$errors[] = __( 'This page was open too long. Type your password again and press Register once more.', 'zorderz' ); // the form below has a new key
 	} else {
 		$username = isset( $_POST['zdz_username'] ) ? sanitize_user( wp_unslash( $_POST['zdz_username'] ) ) : '';
 		$email    = isset( $_POST['zdz_email'] ) ? sanitize_email( wp_unslash( $_POST['zdz_email'] ) ) : '';
@@ -203,7 +208,7 @@ get_header(); ?>
 			<svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
 				<path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
 			</svg>
-			<h1><?php esc_html_e( 'Zorderz', 'zorderz' ); ?></h1>
+			<h1><?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::name() : get_bloginfo( 'name' ) ); ?></h1>
 			<p><?php esc_html_e( 'Register Account', 'zorderz' ); ?></p>
 		</div>
 
@@ -267,7 +272,7 @@ get_header(); ?>
 		<?php endif; ?>
 
 		<div class="login-version">
-			<?php esc_html_e( 'Zorderz v1.0', 'zorderz' ); ?>
+			<?php echo esc_html( 'Zorderz v' . ( wp_get_theme()->get( 'Version' ) ?: ( defined( 'ZDZ_THEME_VER_FLOOR' ) ? ZDZ_THEME_VER_FLOOR : '' ) ) ); ?>
 		</div>
 	</div>
 </div>

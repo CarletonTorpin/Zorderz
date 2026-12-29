@@ -1,7 +1,7 @@
 <?php
 /**
- * ZAGR_Admin - Settings -> Agreements: administrators only, never the shared device. [CORE screen; the values are the
- * business's]
+ * ZAGR_Admin - Settings -> Agreements: administrators only, never the shared device. The values are the
+ * business's.
  *
  * In order: a plain statement that the legal packs and the starter template are not legal advice; who gets agreements
  * (off / test / on, with the readiness list from the app and the legal packs; "on" refused until it is complete); the
@@ -39,7 +39,7 @@ class ZAGR_Admin {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'foreign_notice' ) );
-		foreach ( array( 'mode', 'facts', 'lead', 'template', 'approve', 'unapprove', 'key', 'rotate', 'cancel', 'codes', 'resend', 'paper', 'paper_undo', 'paper_confirm' ) as $a ) {
+		foreach ( array( 'mode', 'facts', 'lead', 'words', 'template', 'approve', 'unapprove', 'key', 'rotate', 'cancel', 'codes', 'resend', 'paper', 'paper_undo', 'paper_confirm' ) as $a ) {
 			add_action( 'admin_post_zagr_' . $a, array( __CLASS__, 'handle_' . $a ) );
 		}
 	}
@@ -126,8 +126,38 @@ class ZAGR_Admin {
 	public static function handle_lead(): void {
 		$uid  = self::guard( 'lead' );
 		$rows = wp_unslash( $_POST['lead'] ?? array() ); // phpcs:ignore -- each field cleaned by ZAGR_Settings::clean_group()
-		ZAGR_Settings::save_lead( is_array( $rows ) ? array_values( $rows ) : array() );
-		self::back( $uid, __( 'Lead times saved. New drafts use them; agreements already made keep theirs.', 'zorderz' ), true );
+		$left = ZAGR_Settings::save_lead( is_array( $rows ) ? array_values( $rows ) : array() );
+		$say  = __( 'Lead times saved. New drafts use them; agreements already made keep theirs.', 'zorderz' );
+		if ( $left ) {
+			/* translators: %s: the ids of the rows that were left out */
+			$say .= ' ' . sprintf( __( 'Left out: %s. Each row needs an id of its own, in letters and digits.', 'zorderz' ), implode( ', ', $left ) );
+		}
+		self::back( $uid, $say, ! $left );
+	}
+
+	/** The business's own words on the agreement page; one that can't be kept leaves the stored ones as they are. */
+	public static function handle_words(): void {
+		$uid = self::guard( 'words' );
+		$got = ZAGR_Strings::check( wp_unslash( $_POST['words'] ?? array() ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification -- guard() checked the nonce; check() cleans every sentence
+		if ( '' !== $got['why'] ) {
+			self::back( $uid, $got['why'] . ' ' . __( 'Nothing was changed.', 'zorderz' ), false );
+		}
+		update_option( ZAGR_Strings::OPTION, $got['words'], false );
+		ZAGR_Strings::forget();
+		self::back( $uid, __( 'The words are saved.', 'zorderz' ), true );
+	}
+
+	/** The words around the agreement, each beside the app's own. */
+	private static function words_card(): string {
+		$mine = ZAGR_Strings::mine();
+		$in   = '<h2>' . self::e( __( 'Words on the agreement page', 'zorderz' ) ) . '</h2><p class="description">'
+			. self::e( __( 'The steps, the buttons, the messages, and the emails around the agreement, in your own words or your own language. Leave a box empty for the app\'s sentence, and keep the words in curly brackets as they are. The agreement itself is your template, and what states the law comes from the legal pack.', 'zorderz' ) ) . '</p>'
+			. '<p><label for="zagr-words-lang"><strong>' . self::e( __( 'Language of these words', 'zorderz' ) ) . '</strong></label><br><input type="text" id="zagr-words-lang" name="words[lang]" maxlength="20" value="' . esc_attr( (string) ( $mine['lang'] ?? '' ) ) . '" placeholder="es"></p>'
+			. '<details' . ( $mine ? ' open' : '' ) . '><summary>' . self::e( __( 'Every sentence', 'zorderz' ) ) . '</summary>';
+		foreach ( ZAGR_Strings::defaults() as $k => $w ) {
+			$in .= '<p><label for="zagr-w-' . esc_attr( $k ) . '">' . self::e( $w ) . '</label><br><textarea class="large-text" rows="' . ( strlen( $w ) > 90 ? 3 : 1 ) . '" id="zagr-w-' . esc_attr( $k ) . '" name="words[' . esc_attr( $k ) . ']" maxlength="' . (int) ZAGR_Strings::LONGEST . '">' . esc_textarea( (string) ( $mine[ $k ] ?? '' ) ) . '</textarea></p>';
+		}
+		return self::post_form( 'words', $in . '</details><p><button class="button button-primary">' . self::e( __( 'Save the words', 'zorderz' ) ) . '</button></p>', 'zagr-card' );
 	}
 
 	/** The version in use. Choosing a version never approves it. */
@@ -247,8 +277,11 @@ class ZAGR_Admin {
 	private static function packs_card(): string {
 		$sel  = ZAGR_Pack::selected();
 		$h    = '<div class="zagr-card"><h2>' . self::e( __( 'Legal rules (packs)', 'zorderz' ) ) . '</h2>';
-		$h   .= '<p>' . self::e( __( 'The pack in use is chosen in the Business Profile (Legal pack). The national pack applies to every job; a state pack is added on top for a job whose address is in that state. The job\'s address decides, not the office\'s.', 'zorderz' ) ) . '</p>';
+		$h   .= '<p>' . self::e( __( 'The pack in use is chosen in the Business Profile (Legal pack). The national pack applies to every job. When there is a pack for the state in the job\'s address, it is added on top; in any other state the national pack applies alone, and your lawyer adds what that state asks for. The job\'s address decides, not the office\'s.', 'zorderz' ) ) . '</p>';
 		$h   .= '<p><strong>' . self::e( __( 'Chosen pack:', 'zorderz' ) ) . '</strong> ' . self::e( '' === $sel ? __( 'none (no agreement is made)', 'zorderz' ) : $sel ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=' . ( class_exists( 'ZDZ_Business_Profile_Admin' ) ? ZDZ_Business_Profile_Admin::SLUG : 'zdz-business-profile' ) ) ) . '">' . self::e( __( 'Change it in the Business Profile', 'zorderz' ) ) . '</a></p>';
+		foreach ( array_filter( array( ZAGR_Pack::why_none(), ZAGR_Pack::other_country() ), 'strlen' ) as $say ) {
+			$h .= '<p class="notice-inline"><strong>' . self::e( $say ) . '</strong></p>';
+		}
 		$region = class_exists( 'ZDZ_Business_Profile' ) ? ZAGR_Pack::region_of( array( 'region' => (string) ZDZ_Business_Profile::get( 'contact.address.region', '' ) ) ) : '';
 		foreach ( ZAGR_Pack::ids() as $id ) {
 			try {
@@ -291,7 +324,7 @@ class ZAGR_Admin {
 		return $h . '</div>';
 	}
 
-	/** The whole screen as HTML (the suites read it). */
+	/** The whole screen as HTML (the tests read it). */
 	public static function screen( int $uid ): string {
 		$h = '<div class="wrap zagr-admin"><h1>' . self::e( __( 'Agreements', 'zorderz' ) ) . '</h1>'
 			. '<div class="notice notice-warning zagr-not-advice"><p><strong>' . self::e( __( 'Not legal advice.', 'zorderz' ) ) . '</strong> '
@@ -321,6 +354,10 @@ class ZAGR_Admin {
 		$in   = '<h2>' . self::e( __( 'Who gets agreements', 'zorderz' ) ) . '</h2><fieldset>';
 		foreach ( $opts as $k => $label ) {
 			$in .= '<p><label><input type="radio" name="mode" value="' . esc_attr( $k ) . '"' . checked( $mode, $k, false ) . '> ' . self::e( $label ) . '</label></p>';
+		}
+		// Approving an estimate makes its agreement only for work that has a payment schedule: without one nothing ever starts.
+		if ( 'off' !== $mode && class_exists( 'ZEST_Payment_Plan' ) && ! ( method_exists( 'ZEST_Payment_Plan', 'any' ) ? ZEST_Payment_Plan::any() : ZEST_Payment_Plan::groups() ) ) {
+			$in .= '<p><strong>' . self::e( __( 'No agreement can be made yet: Estimates has no payment schedule. It says which work is sold with an agreement and how much the deposit is: type it on Zorderz → Settings, "When you are paid", or bring it with a setup pack.', 'zorderz' ) ) . '</strong></p>';
 		}
 		$in .= '</fieldset><h3>' . self::e( __( 'Before agreements can go to customers', 'zorderz' ) ) . '</h3>' . self::ready_list( ZAGR_Settings::checklist( 'on' ) )
 			. '<p><button class="button button-primary">' . self::e( __( 'Save who gets agreements', 'zorderz' ) ) . '</button></p>';
@@ -362,15 +399,17 @@ class ZAGR_Admin {
 		$rows = array_merge( $l, array( array( 'id' => '', 'label' => '', 'min' => '', 'max' => '', 'install' => '', 'per_unit' => false ), array( 'id' => '', 'label' => '', 'min' => '', 'max' => '', 'install' => '', 'per_unit' => false ) ) );
 		foreach ( $rows as $i => $g ) {
 			$n   = 'lead[' . $i . ']';
-			$in .= '<tr><td><input type="text" class="small-text" name="' . esc_attr( $n . '[id]' ) . '" value="' . esc_attr( (string) $g['id'] ) . '" pattern="[a-z0-9][a-z0-9_-]{0,29}" aria-label="' . esc_attr__( 'Id', 'zorderz' ) . '"></td>'
+			$in .= '<tr><td><input type="text" class="small-text" name="' . esc_attr( $n . '[id]' ) . '" value="' . esc_attr( (string) $g['id'] ) . '" pattern="[a-z0-9][a-z0-9_\\-]{0,29}" aria-label="' . esc_attr__( 'Id', 'zorderz' ) . '"></td>'
 				. '<td><input type="text" class="regular-text" name="' . esc_attr( $n . '[label]' ) . '" value="' . esc_attr( (string) $g['label'] ) . '" aria-label="' . esc_attr__( 'Name', 'zorderz' ) . '"></td>';
-			foreach ( array( 'min', 'max', 'install' ) as $k ) {
-				$in .= '<td><input type="number" min="0" max="365" class="small-text" name="' . esc_attr( $n . '[' . $k . ']' ) . '" value="' . esc_attr( (string) $g[ $k ] ) . '" aria-label="' . esc_attr( $k ) . '"></td>';
+			foreach ( array( 'min' => __( 'From (days)', 'zorderz' ), 'max' => __( 'To (days)', 'zorderz' ), 'install' => __( 'Work days', 'zorderz' ) ) as $k => $said ) {
+				$in .= '<td><input type="number" min="0" max="365" class="small-text" name="' . esc_attr( $n . '[' . $k . ']' ) . '" value="' . esc_attr( (string) $g[ $k ] ) . '" aria-label="' . esc_attr( $said ) . '"></td>';
 			}
 			$in .= '<td><input type="checkbox" name="' . esc_attr( $n . '[per_unit]' ) . '" value="1"' . checked( ! empty( $g['per_unit'] ), true, false ) . ' aria-label="' . esc_attr__( 'Per unit', 'zorderz' ) . '"></td></tr>';
 		}
 		$in .= '</tbody></table><p class="description">' . self::e( __( 'Two empty rows are always offered; save to get more. Clear a row\'s id to remove it.', 'zorderz' ) ) . '</p><p><button class="button button-primary">' . self::e( __( 'Save the lead times', 'zorderz' ) ) . '</button></p>';
 		$h  .= self::post_form( 'lead', $in, 'zagr-card' );
+
+		$h  .= self::words_card();
 
 		// template: the version in use, then its approval as its own confirmed step
 		$cur  = ZAGR_Settings::template_version();

@@ -1,6 +1,6 @@
 <?php
 /**
- * Inbox schema migration — v1.2.0 (P2: Gatekeeper access log).
+ * Inbox tables, step 1.2.0: the Gatekeeper's access log.
  *
  * wp_zib_access_log — the immutable audit trail. EVERY Gatekeeper read (allow
  * or deny) appends a row. Search terms are NOT stored (query_hash only), so the

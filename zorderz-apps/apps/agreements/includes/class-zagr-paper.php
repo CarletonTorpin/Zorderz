@@ -1,10 +1,10 @@
 <?php
 /**
- * ZAGR_Paper - "Signed on paper", with a photo of the signature page. [CORE]
+ * ZAGR_Paper - "Signed on paper", with a photo of the signature page.
  *
  * ONE SERVER PATH (record()), whichever way in: the capability verb agreements.record_paper, the seam the estimate app
  * calls (ZAGR_API::record_paper), and the Settings screen's form (handle_admin()). It records a paper signing on the
- * estimate's EXISTING agreement:
+ * estimate's existing agreement:
  *   allowed      only while the agreement is not signed: draft or ready ("signing" is a customer signing online at this
  *                very moment: refused for that minute, and a "signing" left over from a request that died is healed
  *                first). The paper form carries the business's own signature, so a draft nobody signed in the app is
@@ -31,8 +31,8 @@
  *                the file served full size too, so a photo swapped, edited or rotated later shows on the Settings screen.
  *   who          an administrator (manage_options, or the admin tier); or the salesperson: the staff member who signed
  *                for the business (contractor_user_id), or one the estimate app names for the estimate on the filter
- *                zagr_estimate_salespeople. Never the
- *                shared device, never Demo Mode (ZAGR_People::is_kiosk).
+ *                zagr_estimate_salespeople. Never the shared device, never Demo Mode
+ *               (ZAGR_People::is_kiosk).
  *
  * THE RESULT: the state becomes "signed" (so every reader, an order gate among them, keeps its words); signed_at is the
  * paper date (noon local time, or now if that is later today); the copy counts as received at signing (the customer
@@ -73,9 +73,9 @@
  * "An agreement was signed" for a paper signing (the salesperson recorded it themselves). "OK to order" later, to the
  * salesperson, as usual.
  *
- * PRIVACY: a signature page shows a customer's name and signature. Its photo stays where ZDZ_User_Media keeps it
- *; only its id and hash are recorded; it is shown only to administrators,
- * through ZDZ_User_Media's gated links; never a share link, never sent anywhere, never in an alert or a log line.
+ * PRIVACY: a signature page shows a customer's name and signature. Its photo stays where ZDZ_User_Media keeps it, and
+ * only its id and hash are recorded; it is shown only to administrators, ZDZ_User_Media's gated links; never a share link,
+ * never sent anywhere, never in an alert or a log line.
  *
  * @package Zorderz\Agreements
  */
@@ -267,7 +267,7 @@ class ZAGR_Paper {
 	}
 
 	/**
-	 * Why this person can't record a paper signing on this agreement now (who, its state, its English answer, the mode,
+	 * Why this person can't record a paper signing on this agreement now (who, its state, its language answer, the mode,
 	 * the key), or null when they can. [ code, message ].
 	 */
 	public static function blocker( array $row, int $uid ): ?array {
@@ -374,7 +374,7 @@ class ZAGR_Paper {
 		return false;
 	}
 
-	/** The agreement's English answer: 'yes', 'no', or '' when nobody has asked yet. */
+	/** The answer to the agreement's language question: 'yes', 'no', or '' when nobody has asked yet. */
 	public static function language_of( array $row ): string {
 		$e = (string) ( $row['language_ok'] ?? '' );
 		return '1' === $e ? 'yes' : ( '0' === $e ? 'no' : '' );
@@ -907,6 +907,7 @@ class ZAGR_Paper {
 		// the administrators' bell with the photo to look at; then the window (closed at once for a paper date long past,
 		// which sends "OK to order" as any closing does). Neither ever stands in the way: ZAGR_Alerts catches everything.
 		ZAGR_Alerts::signed_on_paper( $id );
+		ZAGR_API::tell_signed( $estimate_id, 'paper', $uid );
 		$row  = ZAGR_Store::refresh_window( ZAGR_Store::by_id( $id ) ?? $row );
 		$wait = self::awaiting_confirm( $row );   // its window had ended when it was recorded
 		$ok   = 'window_closed' === (string) $row['state'] && ! empty( $row['window_closed_at'] ) && ! $wait;
@@ -1052,6 +1053,7 @@ class ZAGR_Paper {
 			$wpdb->query( $wpdb->prepare( "UPDATE $t SET state = %s, signed_at = %s, copy_received_at = %s, copy_via = %s, cancel_by = %s, age_sealed = %s, contractor_user_id = %d, updated_at = %s, window_closed_at = $closed WHERE id = %d AND state = %s AND signed_at IS NULL", $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is $wpdb->prefix and a fixed name; $closed is the literal NULL or a %s placeholder; every value is a placeholder
 			return self::out( false, 'not_ready', 'The undo couldn\'t be written to the agreement\'s record, so nothing changed.' );
 		}
+		ZAGR_API::tell_undone( (int) $row['estimate_id'] );
 		return self::out( true, 'ok', 'The paper signing is undone. The agreement is unsigned again (' . ( 'draft' === $p['from'] ? 'a draft' : 'ready for the customer to sign' ) . '), and a paper signing can be recorded again.' );
 	}
 
@@ -1236,7 +1238,7 @@ class ZAGR_Paper {
 		foreach ( $slots as $one ) {
 			$one['name'] = self::random_name( (string) $one['name'] );
 			$_FILES[ self::UPLOAD_KEY ] = $one;
-			$att = function_exists( 'media_handle_upload' ) ? media_handle_upload( self::UPLOAD_KEY, 0, array(), array( 'test_form' => false ) ) : 0;
+			$att = function_exists( 'media_handle_upload' ) ? media_handle_upload( self::UPLOAD_KEY, 0, zdz_team_file_post(), array( 'test_form' => false ) ) : 0;
 			unset( $_FILES[ self::UPLOAD_KEY ] );
 			if ( ! is_int( $att ) || $att <= 0 ) {
 				return array( $ids, 'A photo could not be stored. Try again.' );

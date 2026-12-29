@@ -1,0 +1,35 @@
+{
+	"about": "What the Document desk's screens and its server must work out alike. tests/js/desk-rules.test.mjs runs the script on it, tests/unit/DeskRulesAgreeTest.php the server.",
+	"cents": [
+		["100", 10000], ["100.5", 10050], ["100.50", 10050], ["100.", 10000], [".5", 50], [".05", 5], ["-3.10", -310], ["-.5", -50], ["0", 0], ["$1,234.50", 123450], ["1,250", 125000], ["12,345,678.90", 1234567890],
+		[" 1 250.00 ", 125000], ["1\u00a0250.00", 125000], ["1\u202f250", 125000], ["999999999.99", 99999999999],
+		["12,50", null], ["1,25", null], ["1,2500", null], ["", null], ["$", null], ["free", null], ["1.005", null], ["1.2.3", null], ["1e3", null], ["+5", null], ["1000000000", 100000000000], ["9,999,999,999,999.99", 999999999999999], ["10000000000000", null], ["--5", null], ["٣", null]
+	],
+	"line_cents": [
+		["1", 10000, 10000], ["2", 12550, 25100], ["1.5", 1000, 1500], ["3", 1999, 5997], ["0.57", 1250, 713], ["0.3333", 100, 33], ["0.005", 100, 1], ["0.0049", 100, 0], ["0", 10000, 0], ["0.0001", 10000000, 1000],
+		["999999.9999", 10000000, 9999999999000], ["123456.7891", 9999999, 1234567767543], ["1.0001", 9999999, 10000999],
+		["1,5", 1000, null], ["1.50001", 1000, null], ["-1", 1000, null], ["1000000", 1000, null], ["two", 1000, null], ["1.", 1000, null], [".5", 1000, null], ["", 1000, null]
+	],
+	"whole": {
+		"about": "A currency without cents (yen, won): an amount with some is not one, and a line comes to a whole unit.",
+		"typed": [["1234", 123400], ["1,234", 123400], ["1234.00", 123400], ["1234.", 123400], ["1234.50", null], ["0.5", null], ["0", 0], ["-200", -20000], ["", null]],
+		"line_cents": [["1", 33300, 33300], ["2.5", 33300, 83300], ["2.4", 33300, 79900], ["0.5", 100, 100], ["0.4999", 100, 0], ["1.5", 100, 200], ["3", 0, 0], ["12345.6789", 5000000000, 61728394500000]]
+	},
+	"reference": {
+		"rules": { "write": "{postal}-{category}", "sep": "-", "words": [["wall lamp", "WL"], ["lamp", "LA"], ["repair", "RP"]] },
+		"cases": [
+			[{ "zip": "12345" }, [], "12345"],
+			[{ "zip": "12345-6789" }, [{ "name": "Repair visit", "description": "" }], "12345-RP"],
+			[{ "zip": " 12345 " }, [{ "name": "New Wall Lamps", "description": "" }], "12345-WL"],
+			[{ "zip": "12345" }, [{ "name": "Location", "description": "lamp room" }, { "name": "Visit", "description": "Two LAMPS to repair" }], "12345-LA"],
+			[{ "zip": "12345" }, [{ "name": "Appt Tuesday", "description": "repair" }], "12345"],
+			[{ "zip": "12345" }, [{ "name": "Paint", "description": "" }, { "name": "Cord repair", "description": "" }], "12345-RP"],
+			[{ "zip": "123" }, [{ "name": "Repair", "description": "" }], "123-RP"],
+			[{ "zip": "1234567" }, [], "1234567"],
+			[{ "zip": "" }, [{ "name": "Repair", "description": "" }], ""],
+			[{ "zip": "AB1 2CD" }, [{ "name": "Repair", "description": "" }], ""],
+			[{ "zip": "12" }, [], ""]
+		]
+	},
+  "reference_coded": {"rules": {"write": "{postal}-{category}", "sep": "-", "words": [["wall lamp", "WL"], ["lamp", "LA"]], "coded": true}, "cases": [[{"zip": "12345"}, [], ""], [{"zip": "12345-6789"}, [{"name": "Two lamps", "description": ""}], "12345-LA"], [{"zip": "12345"}, [{"name": "Location", "description": "lamp room"}, {"name": "Visit", "description": ""}], ""], [{"zip": ""}, [{"name": "Lamp", "description": ""}], ""]]}
+}

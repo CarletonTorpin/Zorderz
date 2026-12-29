@@ -1,12 +1,32 @@
 # Identity Pack · catalog.yml — EXAMPLE, entirely fictional.
 #
-# This version reads two blocks of the catalog file: `price_book` (see the
-# README; write it as JSON) and `vocabulary` below. Products and services
-# themselves are entered on Zorderz → Item Engine for now.
+# Four of the blocks this version reads from the catalog file: `subtypes` and
+# `items`, which are the catalog itself, `vocabulary`, and `photo_look`. The
+# README lists the others, `price_book` first (write that one as JSON).
 
 pack:
   schema: 1
-  tenant_key: example-business
+  slug: example-business
+
+# What the business sells and does, as Zorderz → Item Engine shows it. What an
+# item costs goes into costs.yml, never here.
+subtypes:
+  - {id: pool-equipment, name: Pool equipment}
+  - {id: pool-care, name: Pool care, type: service}
+
+items:
+  - id: sand-filter
+    name: Sand filter
+    subtype: pool-equipment
+    words: [sand filter tank]            # what it is called on paper, besides its name
+    not_words: [filter sand]             # with one of these on the line it is not this item
+    unit: [filter, filters]
+    counted: true                        # it is counted, as pieces sold
+  - id: filter-cleaning
+    name: Filter cleaning
+    type: service
+    subtype: pool-care
+    unit: [cleaning, cleanings]
 
 vocabulary:
   # The business's own words that are never a person's name on their own, one
@@ -20,3 +40,63 @@ vocabulary:
   # so the name before them is coded before anything reaches the Ai. One word
   # each, three letters or more.
   visit_words: [opening, checkup]
+
+# What the photo reader is told about this business (Zorderz → Photo reader).
+# Leave it out and the reader calls no trailer yours and has no product look.
+# The reader's own pack, on the Charts hub, needs the same block.
+photo_look:
+  # The business's trailers a photo can show. A trailer is yours only when it is
+  # one of these and one of the business's names is read on it.
+  trailers:
+    - key: service                       # a-z, 0-9 and _, starting with a letter
+      label: The service trailer
+      vehicles: [service_trailer]        # its key in the company vehicles list
+      words: [Blue Harbor]               # the names it carries; none: any of yours
+      look: a small blue open trailer with a pump on it
+      picture: service                   # the hub's folder with a picture of it
+  # Other names a sign or a trailer of yours carries. The business's own names,
+  # now and before, come from profile.yml.
+  words: [Harbor Clear]
+  # The product look: what the business works on, for a draft that a person
+  # confirms. No kinds: there is no product look. A kind may say the sizes it
+  # comes in, the usual one first: width x height, or one measure and "round".
+  # A person can always type another one. "usual_size: no" beside them: there
+  # are too many to call the first one usual.
+  label: Pool equipment                  # what it is called on screen
+  tag: equipment                         # the tag a labelled photo gets in Media
+  none: No pool equipment
+  about: pool pumps, filters and heaters
+  kinds:
+    - {key: pump, label: Pump, look: a motor with a round basket in front}
+    - {key: sand_filter, label: Sand filter, look: a round tank with a valve on top, sizes: [18 round, 15 round]}
+    - {key: heater, label: Heater, look: a square metal box with a grille, sizes: [12 x 36, 20 x 20], usual_size: no}
+  size_unit: in                          # in, cm or mm. Left out: as in profile.yml, inches or centimeters
+  size_range: [5, 80]                    # the shortest and the longest side a size may have; may be left out
+  round_words: [round]                   # what "round" is called in your language, the one to show first
+  # At most 6 questions of 8 answers. "Not sure" and "does not apply" are always
+  # there, so leave them out.
+  questions:
+    - key: leaking
+      label: Leaking
+      ask: is water dripping from it or standing under it?
+      options:
+        - {key: yes, label: Leaking, draft: looks like it leaks, tag: leaking}
+        - {key: no, label: Dry}
+    - key: leak_at
+      label: Leak at
+      ask: where does the water come from?
+      when:                              # asked only after this answer
+        leaking: [yes]
+      options:
+        - {key: joint, label: A pipe joint}
+        - {key: body, label: The body}
+  # Names for photos that are in Media already, when somebody has looked
+  # through them. An administrator puts them on with one press. A photo is the
+  # path of its file in the uploads folder, or the first 12 letters of that
+  # path's SHA-1, in quotes. The Charts hub does not read this part. A later
+  # list corrects an earlier one, and "kind: off" takes its name off a photo.
+  names:
+    until: "2026-03-31"                  # the day the list was made: a photo added later is never matched
+    list:
+      - {kind: pump, count: 1, answers: {leaking: yes, leak_at: joint}, photos: [2026/02/pump-room.jpg]}
+      - {kind: sand_filter, size: 15 round, also: [heater], photos: [2026/03/filter-1.jpg, "6f1ed002ab55"]}

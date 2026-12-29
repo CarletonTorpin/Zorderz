@@ -8,6 +8,7 @@
 	var root = document.getElementById('zdh-app');
 	if (!root || !window.L || root.getAttribute('data-zdh-init')) { return; }
 	root.setAttribute('data-zdh-init', '1');
+	var F = window.ZDH_FIELD; // assets/field.js: a walk's decisions (whose route waits, sides of the street, gates, signs, the finish)
 	/* The theme's kit of parts: toasts, sheets, people chips. Guarded, so an older theme still runs the app. */
 	function kit() { return (window.ZDZ && window.ZDZ.ui) ? window.ZDZ.ui : null; }
 	/* What a person reads follows the business's Locale (Business Profile → Locale): its language for dates, °C and
@@ -78,6 +79,18 @@
 		var a = new Date(todayISO() + 'T00:00:00'), b = new Date(iso + 'T00:00:00');
 		return Math.round((b - a) / 86400000);
 	}
+	/* Postal codes (C.postcode, from the server): a ZIP is its digits; another country's code is what was typed, in capitals. The server
+	   writes every code one way, so nothing here has to. */
+	var PC = C.postcode || { digits: true, re: '^\\d{5}$', max: 5, take: 5, word: 'ZIP code' };
+	function pcText(v) {
+		v = String(v == null ? '' : v);
+		return PC.take ? v.replace(/\D/g, '') : v.toUpperCase().replace(/[^A-Z0-9 -]/g, '').replace(/\s+/g, ' ').trim();
+	}
+	function pcWhole(v) { return new RegExp(PC.re).test(String(v || '')); }
+	function pcBox() { return PC.digits ? 'inputmode="numeric" pattern="[0-9]*" maxlength="' + PC.max + '"' : 'autocapitalize="characters" maxlength="' + PC.max + '"'; }
+	function pcSay(s) { return PC.take ? s : s.replace(/\bZIP(?: code)?(s?)\b/g, function (m, many) { return PC.word + many; }); }
+	function pcName() { return PC.word.charAt(0).toUpperCase() + PC.word.slice(1); }
+
 	function store(k, v) { try { localStorage.setItem('zdh_' + k, v); } catch (e) {} }
 	function recall(k) { try { return localStorage.getItem('zdh_' + k) || ''; } catch (e) { return ''; } }
 
@@ -392,13 +405,20 @@
 		var off = { top: [0, -8], bottom: [0, 8], left: [-8, 0], right: [8, 0] }[side || 'right'];
 		dot.bindTooltip(String(number), { permanent: true, direction: side || 'right', offset: off, className: 'zdh-num', interactive: false, opacity: 1 });
 	}
+	/* The map and the list both want it as the app starts: while the first asking is under way, everybody waits for that one. */
+	var firstDrops = null;
 	function loadDrops() {
 		if (S.drops) { return Promise.resolve({ drops: S.drops, stats: S.stats }); }
-		return api('drops').then(function (r) { S.drops = r.drops; S.stats = r.stats; return r; });
+		if (firstDrops) { return firstDrops; }
+		var ask = api('drops').then(function (r) { S.drops = r.drops; S.stats = r.stats; return r; });
+		if (firstDrops === null) {
+			firstDrops = ask;
+			ask.then(function () { firstDrops = false; }, function () { firstDrops = false; });
+		}
+		return ask;
 	}
 	/* Previous coverage painted on any map: done = blue, planned = green. */
-	/* the pop-up is a short card, not a report (it listed every street, ran off the top of the map and sat under
-	   the zoom buttons): the name; planned / in progress / done · date · houses; two streets "+N more"; who; one button. */
+	/* the pop-up is a short card, so it fits on the map beside the zoom buttons: the name; planned / in progress / done · date · houses; two streets "+N more"; who; one button. */
 	function dropPopupHTML(d) {
 		var planned = d.status === 'planned', active = d.status === 'in_progress';
 		var sts = String(d.streets_summary || '').split(' / ').filter(Boolean), stLine = sts.slice(0, 2).join(', ') + (sts.length > 2 ? ' +' + (sts.length - 2) + ' more' : '');
@@ -415,10 +435,9 @@
 	function paintCoverage(map, drops, opts) {
 		opts = opts || {};
 		var pts = [];
-		// the cluster dots were big (up to 22 px) and sat on top of the very streets they stand for (the walker's
-		// phone view). They are small now and step aside once the map is close enough to read the streets.
-		// (hidden with a CSS class on the map box: adding/removing a layer group while the vector map was still starting
-		// up threw "this._renderer._bounds" on iPhones and took the whole Clusters tab down)
+		// the cluster dots are small, and step aside once the map is close enough to read the streets they stand for
+		// (hidden with a CSS class on the map box: on an iPhone Leaflet fails when a layer group is added or taken away
+		// while the vector map is still starting up)
 		if (opts.markers) {
 			var syncMarkers = function () { try { var c = map.getContainer(); if (c && c.classList) { c.classList.toggle('zdh-hide-marks', map.getZoom() >= 15); } } catch (e) {} };
 			map.on('zoomend', syncMarkers);
@@ -474,7 +493,7 @@
 				status: 'planned', revisit_days: C.revisitDays || 90, name: ''
 			},
 			analysis: null, streets: [], cross: [], geo: null, sel: {}, region: null, strokes: [], georef: null, mask: null, maskColor: 'orange', skipUnits: recall('skipunits') === '1',
-			walkOpts: { size: +recall('walk_size') || +C.walkSize || 60, style: recall('route_style') || C.routeStyle || 'loop' }, walks: null,
+			walkOpts: { size: +recall('walk_size') || +C.walkSize || 50, style: recall('route_style') || C.routeStyle || 'loop' }, walks: null,
 			error: '', busy: ''
 		};
 	}
@@ -484,7 +503,7 @@
 		if (!g || nd.quick || !nd.walkOpts) { nd.walks = null; return; }
 		var houses = g.addresses.filter(function (a) { return nd.sel[a._k] && a.lat != null; }).map(function (a) { return { k: a._k, lat: a.lat, lng: a.lng, seg: a._seg, street: a.street, street_key: a.street_key }; });
 		var start = nd.strokes && nd.strokes.length ? nd.strokes[0].points[0] : null;
-		nd.walks = houses.length ? planWalks(houses, g.segments || [], { size: nd.walkOpts.size, style: nd.walkOpts.style, perHour: +C.walkRate || 40, start: start }) : null;
+		nd.walks = houses.length ? planWalks(houses, g.segments || [], { size: nd.walkOpts.size, style: nd.walkOpts.style, perHour: +C.walkRate || 50, start: start }) : null;
 	}
 	resetNewDrop();
 
@@ -503,7 +522,7 @@
 		}
 		if (ses && S.tab !== 'deliver') { html += '<div class="zdh-banner" id="zdh-banner"><span>Delivering <strong>' + esc(ses.name || ('cluster #' + ses.id)) + '</strong>: ' + Object.keys(ses.delivered).length + ' of ' + ses.total + ' done</span><span class="zdh-banner-btns"><button type="button" class="zdh-mini zdh-mini-primary" id="zdh-banner-resume">Resume</button><button type="button" class="zdh-mini" id="zdh-banner-leave" title="Stop for now; you can resume it from Clusters">Stop</button></span></div>'; }
 		html += '<main class="zdh-main" id="zdh-main"></main>';
-		html += '<footer class="zdh-footer">' + (C.llmReady ? '' : '<span class="zdh-warn">Map reading is off: no Ai key or vision model on Zorderz → Settings.</span> &bull; ') + '<button type="button" class="zdh-linkbtn" id="zdh-refresh">↻ Reload data</button> &bull; <button type="button" class="zdh-linkbtn" id="zdh-help-link">How it works</button> &bull; <button type="button" class="zdh-linkbtn" id="zdh-diag-link">Diagnostics</button></footer>';
+		html += '<footer class="zdh-footer">' + (C.llmReady ? '' : '<span class="zdh-warn">Map reading is off: no Ai key (Zorderz → Credentials) or no vision model (Zorderz → Settings).</span> &bull; ') + '<button type="button" class="zdh-linkbtn" id="zdh-refresh">↻ Reload data</button> &bull; <button type="button" class="zdh-linkbtn" id="zdh-help-link">How it works</button> &bull; <button type="button" class="zdh-linkbtn" id="zdh-diag-link">Diagnostics</button></footer>';
 		teardownMaps();
 		document.body.classList.remove('zdh-has-bar'); // the views that need the bottom bar add it back
 		root.innerHTML = html;
@@ -532,9 +551,31 @@
 		else if (S.tab === 'map') { renderMapLog(main); }
 		else if (S.tab === 'lookup') { renderLookup(main); }
 		else { renderExport(main); }
+		paintYours();
 	}
-	/* The one button a walk needs — Done — sits in a bar pinned to the bottom of the phone's screen, never below the fold
-	  . Inline on wide screens. */
+	/* When a route is waiting for this person and nothing is under way, a bar at the bottom of the phone offers it: one press
+	   starts it. A bar, not a strip at the top, so nothing on the page moves when the list of routes arrives. Shown on Plan
+	   (before anything is drawn) and on Clusters only. The press is the one on the route's own card. */
+	function beforeDrawing() { return !!(S.nd && S.nd.step === 'draw' && !S.nd.editId && !(S.nd.strokes && S.nd.strokes.length)); }
+	function hideYours() { var y = document.getElementById('zdh-yours'); if (y) { y.remove(); document.body.classList.remove('zdh-has-bar'); } }
+	function paintYours() {
+		var tab = S.tab, may = function () { return S.tab === tab && !session() && !quick() && (tab === 'map' || (tab === 'new' && beforeDrawing())); };
+		if (!may()) { return; }
+		loadDrops().then(function (r) {
+			if (!may() || document.getElementById('zdh-yours') || document.getElementById('zdh-planbar')) { return; }
+			var d = F.waitingRoute(r && r.drops, C.userId, todayISO()); if (!d) { return; }
+			var n = nextWalkOf(d), say = '▶ Start your route' + (walkList(d).length > 1 ? ', walk ' + n : ''), houses = +d.address_count || 0;
+			var wrap = el('<div class="zdh-actionbar zdh-yours" id="zdh-yours"><button type="button" class="zdh-go" id="yr-start">' + say + '<span class="zdh-yours-sub">' + esc(d.name || d.streets_summary || ('Route #' + d.id)) + ' · ' + houses + (houses === 1 ? ' house' : ' houses') + '</span></button></div>');
+			root.appendChild(wrap);
+			document.body.classList.add('zdh-has-bar');
+			var b = document.getElementById('yr-start');
+			b.addEventListener('click', function () {
+				b.disabled = true; b.firstChild.textContent = 'Starting…';
+				primeLocation();
+				startSession(d.id, n).catch(function (err) { b.disabled = false; b.firstChild.textContent = say; if (err && !err.silent) { toast(err.message || 'Could not start the route.', 6000); } });
+			});
+		}).catch(function () {});
+	}
 	/* the walk map with the next-step banner over its top edge and a Re-center button (shown after a drag) */
 	function navWrap(mapId) {
 		return '<div class="zdh-navwrap">' +
@@ -543,6 +584,20 @@
 			'<button type="button" class="zdh-recenter zdz-pair" id="dv-recenter" hidden></button>' +
 		'</div>';
 	}
+	/* On a phone the main button of Plan and Review sits in a bar at the bottom of the screen, where the thumb reaches. One bar
+	   at a time: on Plan the waiting route keeps it until drawing starts. The buttons themselves are moved, so their handlers go
+	   with them; a wide screen keeps them where they were. */
+	function barTheActions(scope) {
+		if (!scope || document.getElementById('zdh-planbar')) { return; }
+		if (!(window.matchMedia && window.matchMedia('(max-width: 640px)').matches)) { return; }
+		var main = scope.querySelector('#d-go, #r-save'), acts = main && main.closest ? main.closest('.zdh-actions') : null; if (!acts) { return; } // the box with the main button, never the help card's
+		hideYours();
+		var bar = el('<div class="zdh-actionbar zdh-planbar" id="zdh-planbar"></div>');
+		while (acts.firstChild) { bar.appendChild(acts.firstChild); }
+		acts.remove(); root.appendChild(bar); document.body.classList.add('zdh-has-bar');
+	}
+	/* The one button a walk needs, Done, in a bar pinned to the bottom of the phone's screen, never below the fold. Inline on wide
+	   screens. */
 	function actionBar(inner) {
 		document.body.classList.add('zdh-has-bar');
 		return '<div class="zdh-actionbar" id="zdh-actionbar">' + inner + '</div>';
@@ -724,8 +779,8 @@
 			'<label>Delivered by<input type="text" id="f-by" list="zdh-team" value="' + esc(f.delivered_by) + '" placeholder="Name"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label>' +
 			'<label>Door hanger type<select id="f-type">' + types.map(function (t) { return '<option' + (t === f.hanger_type ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></label>' +
 			'<label>Side facing out<select id="f-side"><option value=""' + (!f.hanger_side ? ' selected' : '') + '>Single-sided / n/a</option><option value="A"' + (f.hanger_side === 'A' ? ' selected' : '') + '>Side A</option><option value="B"' + (f.hanger_side === 'B' ? ' selected' : '') + '>Side B</option></select></label>' +
-			'<label>Quantity hung<input type="number" id="f-qty" inputmode="numeric" min="0" value="' + esc(f.quantity) + '" placeholder="e.g. 90"></label>' +
-			'<label>ZIP code<input type="text" id="f-zip" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="' + esc(f.zip) + '" placeholder="' + esc(C.zipHint || '') + '"></label>' +
+			'<label>Quantity hung<input type="number" id="f-qty" inputmode="numeric" min="0" value="' + esc(f.quantity) + '" placeholder="e.g. 100"></label>' +
+			'<label>' + esc(pcName()) + '<input type="text" id="f-zip" ' + pcBox() + ' value="' + esc(f.zip) + '" placeholder="' + esc(C.zipHint || '') + '"></label>' +
 			'<label>City<input type="text" id="f-city" value="' + esc(f.city) + '"></label>' +
 			'<label>Revisit in (days)<input type="number" id="f-revisit" inputmode="numeric" min="0" value="' + esc(f.revisit_days) + '"></label>' +
 			'<label class="zdh-span2">Notes<textarea id="f-notes" rows="2" placeholder="Anything useful, e.g. skipped the cul-de-sac (a gate code is kept sealed)">' + esc(f.notes) + '</textarea></label>' +
@@ -736,7 +791,7 @@
 		var has = function (id) { return !!document.getElementById(id); };
 		f.date = g('f-date') || f.date; if (has('f-time')) { f.time = g('f-time'); }
 		f.delivered_by = g('f-by').trim() || f.delivered_by; f.hanger_type = g('f-type') || f.hanger_type; f.hanger_side = has('f-side') ? g('f-side') : f.hanger_side;
-		if (has('f-qty')) { f.quantity = g('f-qty'); } if (has('f-zip')) { f.zip = g('f-zip').replace(/\D/g, ''); } if (has('f-city')) { f.city = g('f-city').trim(); }
+		if (has('f-qty')) { f.quantity = g('f-qty'); } if (has('f-zip')) { f.zip = pcText(g('f-zip')); } if (has('f-city')) { f.city = g('f-city').trim(); }
 		if (has('f-revisit')) { f.revisit_days = g('f-revisit'); } if (has('f-notes')) { f.notes = g('f-notes').trim(); } if (has('f-name')) { f.name = g('f-name').trim(); }
 		store('deliverer', f.delivered_by); store('type', f.hanger_type); store('side', f.hanger_side); store('zip', f.zip);
 	}
@@ -780,7 +835,7 @@
 				L.DomEvent.preventDefault(e);
 				a.classList.add('busy');
 				locate(function (lat, lng) { a.classList.remove('busy'); onFix(lat, lng); },
-					function (why) { a.classList.remove('busy'); if (why === 'denied') { openLocationHelp(); } else { toast('No GPS fix yet: try again outside, or type the ZIP.'); } });
+					function (why) { a.classList.remove('busy'); if (why === 'denied') { openLocationHelp(); } else { toast(pcSay('No GPS fix yet: try again outside, or type the ZIP.')); } });
 			});
 			return div;
 		} });
@@ -803,8 +858,8 @@
 				'<h2>' + (nd.editId ? 'Edit the route' : tx('Plan a route', 'Plan a neighborhood cluster')) + '</h2>' +
 				(!nd.editId && plannerHeld() ? '<p class="zdh-help"><button type="button" class="zdh-secondary zdh-rp-link" id="d-rplan">Plan with Route Planner</button> Three routes picked for you from the census, the forecast and drive-by notes: choose one, edit it or draw your own, and it comes back here.</p>' +
 					'<p class="zdh-help"><button type="button" class="zdh-secondary zdh-rp-link" id="d-survey">Drive-by survey</button> Drive a neighborhood and say what you see in the Route Planner.</p>' : '') +
-				'<p class="zdh-help zdh-desk">Type a ZIP (or tap the target button on the map), zoom in on the block, switch to <strong>Draw route</strong>, then trace the streets you\'ll walk or circle a block. Blue = already covered, green = planned, orange = to be done, pink = in progress.</p>' +
-				'<div class="zdh-grid" style="margin-bottom:.5rem"><label>ZIP<input type="text" id="f-zip" inputmode="numeric" maxlength="5" value="' + esc(f.zip) + '" placeholder="' + esc(C.zipHint || '') + '"></label><label>' + tx('Name', 'Cluster name') + '<input type="text" id="f-name" value="' + esc(f.name) + '" placeholder="optional"></label></div>' +
+				pcSay('<p class="zdh-help zdh-desk">Type a ZIP (or tap the target button on the map), zoom in on the block, switch to <strong>Draw route</strong>, then trace the streets you\'ll walk or circle a block. Blue = already covered, green = planned, orange = to be done, pink = in progress.</p>') +
+				'<div class="zdh-grid" style="margin-bottom:.5rem"><label>' + (PC.take ? 'ZIP' : esc(pcName())) + '<input type="text" id="f-zip" ' + pcBox() + ' value="' + esc(f.zip) + '" placeholder="' + esc(C.zipHint || '') + '"></label><label>' + tx('Name', 'Cluster name') + '<input type="text" id="f-name" value="' + esc(f.name) + '" placeholder="optional"></label></div>' +
 				'<div class="zdh-modeseg" role="group" aria-label="Map mode">' +
 					'<button type="button" class="zdh-mode-move" id="d-pan" aria-pressed="true">' + ICON_HAND + ' Move map</button>' +
 					'<button type="button" class="zdh-mode-draw" id="d-draw" aria-pressed="false">' + ICON_PEN + ' Draw route</button>' +
@@ -824,17 +879,18 @@
 				'<p class="zdh-help zdh-desk" style="text-align:center">Walked it already and marked a map screenshot? <button type="button" class="zdh-linkbtn" id="d-shot">Upload the screenshot instead</button></p>');
 
 		buildDrawMap();
+		if (nd.editId || (nd.strokes && nd.strokes.length)) { barTheActions(main); }
 		var hk = document.getElementById('zdh-help-ok'); if (hk) { hk.addEventListener('click', function () { store('help_seen', '1'); var hc = document.getElementById('zdh-help-card'); if (hc) { hc.remove(); } settle(draw.map); }); }
 		var dd = document.getElementById('d-details'); if (dd) { dd.addEventListener('toggle', function () { store('details', dd.open ? 'open' : 'closed'); }); }
 		document.getElementById('d-draw').addEventListener('click', function () { setDrawing(true); });
 		document.getElementById('d-pan').addEventListener('click', function () { setDrawing(false); });
 		var sv = document.getElementById('d-survey'); if (sv) { sv.addEventListener('click', function () { logEv('open', 'routeplanner survey'); window.Bridge.loadApp('route-planner', { mode: 'survey' }); }); }
 		// planning in the Route Planner, with the ZIP typed here
-		var rp = document.getElementById('d-rplan'); if (rp) { rp.addEventListener('click', function () { var z = String((document.getElementById('f-zip') || {}).value || f.zip || '').replace(/\D/g, ''); logEv('open', 'routeplanner plan'); window.Bridge.loadApp('route-planner', z.length === 5 ? { mode: 'plan', zip: z } : { mode: 'plan' }); }); }
+		var rp = document.getElementById('d-rplan'); if (rp) { rp.addEventListener('click', function () { var z = pcText((document.getElementById('f-zip') || {}).value || f.zip); logEv('open', 'routeplanner plan'); window.Bridge.loadApp('route-planner', pcWhole(z) ? { mode: 'plan', zip: z } : { mode: 'plan' }); }); }
 		document.getElementById('d-undo').addEventListener('click', function () { var l = draw.layers.pop(); if (l) { l.remove(); nd.strokes.pop(); } updateStrokeCount(); });
 		document.getElementById('d-clear').addEventListener('click', function () { draw.layers.forEach(function (l) { l.remove(); }); draw.layers = []; nd.strokes = []; updateStrokeCount(); });
 		setDrawing(false); // sets the switch, the hint and the map label
-		document.getElementById('f-zip').addEventListener('change', function (e) { var z = e.target.value.replace(/\D/g, ''); f.zip = z; store('zip', z); if (z.length === 5 && !nd.strokes.length) { centerOnZip(z); } });
+		document.getElementById('f-zip').addEventListener('change', function (e) { var z = pcText(e.target.value); f.zip = z; store('zip', z); if (pcWhole(z) && !nd.strokes.length) { centerOnZip(z); } });
 		var sh = document.getElementById('d-shot');
 		if (sh) { sh.addEventListener('click', function () { readDetails(f); nd.mode = 'shot'; nd.step = 'form'; nd.error = ''; render(); }); }
 		var dp = document.getElementById('d-paper');
@@ -886,7 +942,7 @@
 			nd.strokes.forEach(function (s) { draw.layers.push(strokeLayer(s).addTo(map)); });
 			if (nd.strokes.length) { map.fitBounds(L.latLngBounds([].concat.apply([], nd.strokes.map(function (s) { return s.points; }))).pad(0.3)); }
 			else if (f.lat) { map.setView([f.lat, f.lng], 17); }
-			else if (f.zip && f.zip.length === 5) { centerOnZip(f.zip); }
+			else if (pcWhole(f.zip)) { centerOnZip(f.zip); }
 			else if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(0.3)); }
 			updateStrokeCount();
 		});
@@ -919,6 +975,8 @@
 			var closed = len > 80 && distM(pts[0], pts[pts.length - 1]) < Math.max(25, len * 0.12);
 			var stroke = { type: closed ? 'loop' : 'path', points: pts };
 			nd.strokes.push(stroke);
+			hideYours();   // once drawing starts, the plan's own button takes the bottom of the screen
+			barTheActions(document.getElementById('zdh-main'));
 			draw.layers.push(strokeLayer(stroke).addTo(map));
 			updateStrokeCount();
 		}
@@ -983,18 +1041,18 @@
 		main.innerHTML =
 			'<div class="zdh-card">' +
 				'<h2>1. ' + tx('Screenshot or scan', 'Screenshot, photo or scan of the map') + '</h2>' +
-				'<p class="zdh-help">Mark the area on a map screenshot (circle it or trace the streets you walked), then add it here. One map per drop reads best: the app lines it up with the street map and picks the houses inside your marking.' + tx('', ' <strong>Old paper route maps</strong> work too: a color scan (JPG, PNG or a PDF; pick the page) of the highlighted sheet.') + '</p>' +
+				'<p class="zdh-help">Mark the area on a map screenshot (circle it or trace the streets you walked), then add it here. One map per drop reads best: the app lines it up with the street map and picks the houses inside your marking.' + tx('', ' <strong>Old paper route maps</strong> work too: a color scan (JPG, PNG or a PDF; pick the page) of the marked sheet.') + '</p>' +
 				'<label class="zdh-filebtn"><input type="file" id="zdh-files" accept="image/*,image/heic,image/heif,.heic,.heif,application/pdf,.pdf" multiple> Choose screenshot, photo or PDF</label>' +
 				'<div class="zdh-thumbs" id="zdh-thumbs"></div>' +
 				'<div id="zdh-pdf"></div>' +
-				'<p class="zdh-help zdh-muted" id="zdh-keynote">' + (C.paperKey ? 'Paper maps are read with the team\'s highlighter key (Zorderz → Doorhangers → Paper map key).' : 'Paper maps with more than one highlighter color: put what each color means under Zorderz → Doorhangers → Paper map key, so the reader knows which marks mean delivered.') + '</p>' +
+				'<p class="zdh-help zdh-muted" id="zdh-keynote">' + (C.paperKey ? 'Marks are read with the team\'s key (Zorderz → Doorhangers → Map key).' : 'More than one kind of mark on your maps? Put what each one means under Zorderz → Doorhangers → Map key, so the reader knows which marks mean delivered.') + '</p>' +
 			'</div>' +
 			'<div class="zdh-card"><h2>2. Drop details</h2>' + detailsHTML(f, { status: false }) +
 				'<p class="zdh-help"><button type="button" class="zdh-linkbtn" id="f-geo">Use my current location as a hint</button> <span id="f-geo-out">' + (f.lat ? 'location captured (' + f.lat.toFixed(4) + ', ' + f.lng.toFixed(4) + ')' : '') + '</span></p>' +
 			'</div>' +
 			(nd.error ? '<div class="zdh-error">' + esc(nd.error) + '</div>' : '') +
 			'<div class="zdh-actions"><button class="zdh-secondary" id="f-back">← Back</button><button class="zdh-primary" id="f-go"' + (C.llmReady ? '' : ' disabled') + '>Upload &amp; analyze →</button></div>' +
-			(C.llmReady ? '' : '<p class="zdh-help zdh-warn">Map reading needs the Ai key and a vision model on Zorderz → Settings first.</p>');
+			(C.llmReady ? '' : '<p class="zdh-help zdh-warn">Map reading needs the Ai key (Zorderz → Credentials) and a vision model (Zorderz → Settings) first.</p>');
 
 		var thumbs = document.getElementById('zdh-thumbs');
 		function drawThumbs() {
@@ -1271,11 +1329,10 @@
 		nd.streets = (a.covered_streets || []).map(function (s) { return { name: s.name, coverage: s.coverage, from: s.from_cross_street || '', to: s.to_cross_street || '', notes: s.notes || '' }; });
 		nd.cross = (a.cross_streets || []).slice();
 		nd.maskColor = ['orange', 'red', 'yellow', 'pink', 'green', 'blue'].indexOf(a.marking_color) >= 0 ? a.marking_color : 'orange';
-		// the ZIP comes from the map, not from the last route (a sheet once came out under a ZIP remembered from another
-		// city, and none of its intersections were found)
+		// the ZIP comes from the map, not from the last route: under another city's ZIP none of its intersections is found
 		// A screenshot keeps the ZIP typed on the form: the rule is for paper sheets.
 		var sheetZip = /paper/i.test(a.source_type || '') || !!nd.batchItem;
-		var z = P && sheetZip ? P.zipFor(f.zip, a.zip_guess, a.zip_confidence, !!nd.batchItem) : { zip: f.zip || String(a.zip_guess || '').replace(/\D/g, '').slice(0, 5), note: '' };
+		var z = P && sheetZip ? P.zipFor(f.zip, a.zip_guess, a.zip_confidence, !!nd.batchItem, PC) : { zip: f.zip || (PC.take ? pcText(a.zip_guess).slice(0, PC.take) : pcText(a.zip_guess)), note: '' };
 		f.zip = z.zip; nd.zipNote = z.note;
 		if (a.city_guess && (!f.city || (f.city === C.defaultCity && a.zip_confidence !== 'low'))) { f.city = a.city_guess; } // the default city is only a placeholder
 		nd.fromSheet = {};
@@ -1305,15 +1362,15 @@
 				'<div class="zdh-ai-summary">' +
 					'<div><strong>' + esc(isPaper ? 'Paper map' + (a.sheet_label ? ' “' + a.sheet_label + '”' : '') : (a.map_app || 'Map')) + '</strong> &bull; marking: <strong>' + esc(a.marking_style || '?') + '</strong> &bull; confidence: <strong>' + esc(a.confidence || '?') + '</strong></div>' +
 					(a.pin_label ? '<div>📌 ' + esc(a.pin_label) + '</div>' : '') +
-					'<div>📍 ' + esc(a.city_guess || '?') + (a.neighborhood_guess ? ' (' + esc(a.neighborhood_guess) + ')' : '') + ' &bull; ZIP guess ' + esc(a.zip_guess || '–') + ' (' + esc(a.zip_confidence || 'low') + ')</div>' +
+					'<div>📍 ' + esc(a.city_guess || '?') + (a.neighborhood_guess ? ' (' + esc(a.neighborhood_guess) + ')' : '') + pcSay(' &bull; ZIP guess ') + esc(a.zip_guess || '–') + ' (' + esc(a.zip_confidence || 'low') + ')</div>' +
 					(readings.length ? '<div>' + readings.map(esc).join(' &bull; ') + '</div>' : '') +
-					(isPaper ? '<div>🗺 Read as a <strong>' + (a.source_type === 'photo of paper map' ? 'photo of a printed map' : 'scanned paper map') + '</strong>' + (C.paperKey ? ' with the team\'s key' : ' (no key set: every highlighted street is counted)') + '.</div>' : '') +
+					(isPaper ? '<div>🗺 Read as a <strong>' + (a.source_type === 'photo of paper map' ? 'photo of a printed map' : 'scanned paper map') + '</strong>' + (C.paperKey ? ' with the team\'s key' : ' (no key set: every marked street is counted)') + '.</div>' : '') +
 					((a.marks || []).length ? '<div class="zdh-marks">' + a.marks.map(function (m) { return '<div><span class="zdh-mark-sw" style="background:' + esc(markColor(m.color)) + '"></span><strong>' + esc(m.color || 'mark') + '</strong> = ' + esc(m.meaning || 'unknown') + (m.streets && m.streets.length ? ': ' + esc(m.streets.join(', ')) : '') + '</div>'; }).join('') + '</div>' : '') +
 					'<div class="zdh-muted">' + (canGeoref ? 'Map alignment: ' + nAnch + ' intersections found on the picture: the houses along your marking will be picked automatically.' : 'Map alignment not available (' + ((nd.files || []).length > 1 ? 'more than one picture' : 'fewer than 2 readable intersections') + '): the street list below will be used instead.') + '</div>' +
 					(a.reasoning ? '<div class="zdh-muted">' + esc(a.reasoning) + '</div>' : '') +
 				'</div>' +
 				'<div class="zdh-grid">' +
-					'<label>ZIP code (used to find the addresses)<input type="text" id="s-zip" inputmode="numeric" maxlength="5" value="' + esc(f.zip) + '"></label>' +
+					'<label>' + esc(pcName()) + ' (used to find the addresses)<input type="text" id="s-zip" ' + pcBox() + ' value="' + esc(f.zip) + '"></label>' +
 					'<label>City<input type="text" id="s-city" value="' + esc(f.city) + '"></label>' +
 					(canGeoref ? '<label>Marking color on the screenshot<select id="s-color">' + ['orange', 'red', 'yellow', 'pink', 'green', 'blue'].map(function (c) { return '<option' + (c === nd.maskColor ? ' selected' : '') + '>' + c + '</option>'; }).join('') + '</select></label>' : '') +
 				'</div>' +
@@ -1349,7 +1406,7 @@
 		document.getElementById('s-add').addEventListener('click', function () { nd.streets.push({ name: '', coverage: 'full', from: '', to: '', notes: '' }); drawList(); list.lastElementChild.querySelector('.sr-name').focus(); });
 		document.getElementById('s-back').addEventListener('click', function () { if (nd.batchItem) { backToBatch(); return; } nd.step = 'form'; render(); });
 		document.getElementById('s-go').addEventListener('click', function () {
-			f.zip = document.getElementById('s-zip').value.replace(/\D/g, ''); f.city = document.getElementById('s-city').value.trim();
+			f.zip = pcText(document.getElementById('s-zip').value); f.city = document.getElementById('s-city').value.trim();
 			var ce = document.getElementById('s-color'); if (ce) { nd.maskColor = ce.value; }
 			var streets = nd.streets.filter(function (s) { return s.name.trim(); });
 			if (!streets.length && !canGeoref) { nd.error = 'Add at least one street.'; render(); return; }
@@ -1382,7 +1439,7 @@
 		say('Looking up house addresses on ' + streets.length + ' street' + (streets.length > 1 ? 's' : '') + ' (address map)…');
 		return api('find-addresses', { method: 'POST', body: { streets: streets, cross: nd.cross, hints: hints(nd) } }).then(function (r) {
 			if (!r.addresses.length && !r.segments.length) {
-				throw new Error('no addresses or streets were found for that ZIP and street list; check the street names and ZIP' + (r.notes && r.notes.length ? ' (' + r.notes.join('; ') + ')' : ''));
+				throw new Error(pcSay('no addresses or streets were found for that ZIP and street list; check the street names and ZIP') + (r.notes && r.notes.length ? ' (' + r.notes.join('; ') + ')' : ''));
 			}
 			nd.geo = r; nd.geo.spatial = false;
 			proposeSelection(nd);
@@ -1484,8 +1541,8 @@
 				return !!near[i2] || !visited[i2];
 			} };
 	}
-	/* the highlighter on a paper sheet (assets/paper.js does the maths): the picture drawn at most 640 px wide, the
-	   marked pixels widened to about 22 m on the ground, line only (a ring of highlighted streets is not a filled-in block),
+	/* the marking on a paper sheet (assets/paper.js does the maths): the picture drawn at most 640 px wide, the
+	   marked pixels widened to about 22 m on the ground, line only (a ring of marked streets is not a filled-in block),
 	   solid patches wider than the strokes dropped, and only the sheet counted. The screenshot rule is buildMask() above. */
 	function buildPaperMask(info, color, radPx, clip) {
 		var P = paperLib(), scale = Math.min(1, 640 / info.w);
@@ -1514,7 +1571,7 @@
 					logEv('georef', 'retry region-wide (' + (r.anchors || []).length + ' found in ' + nd.form.zip + ')');
 					var h2 = hints(nd); h2.zip = '';
 					return api('georeference', { method: 'POST', body: { anchors: anchors, hints: h2 } }).then(function (r2) {
-						if ((r2.anchors || []).length >= 2) { nd.zipNote = 'The intersections were found outside ZIP ' + nd.form.zip + '; check the ZIP'; return r2; }
+						if ((r2.anchors || []).length >= 2) { nd.zipNote = pcSay('The intersections were found outside ZIP ') + nd.form.zip + pcSay('; check the ZIP'); return r2; }
 						return r;
 					});
 				}
@@ -1539,7 +1596,7 @@
 					loose: P.looseFit(pf) ? { rms: pf.inRms, used: pf.inliers } : null,
 					note: 'Lined up with ' + pf.inliers + ' of ' + pairs.length + ' intersections (±' + Math.round(pf.inRms) + ' m, ' + (pf.kind === 'perspective' ? 'corrected for the camera angle' : 'flat map') + ').' };
 				logEv('georef', pf.kind + ' ' + pf.inliers + '/' + pairs.length + ' ±' + Math.round(pf.inRms) + ' m, ' + pf.mPerPx.toFixed(2) + ' m/px' + (nd.georef.loose ? ', loose' : ''));
-				say('Finding the houses along the highlighted streets…');
+				say('Finding the houses along the marked streets…');
 				return api('find-in-area', { method: 'POST', body: { envelope: env2 } });
 			}
 			// a screenshot: the flat fit and the marking rule
@@ -1602,13 +1659,13 @@
 	function walkColor(n) { return WALK_COLORS[(n - 1) % WALK_COLORS.length]; }
 	function fmtMin(m) { m = Math.round(m); if (m < 60) { return m + ' min'; } var h = Math.floor(m / 60), r = m % 60; return h + ' h' + (r ? ' ' + r + ' min' : ''); }
 	function fmtMiles(m) { return distText(m); }
-	/* houses (hangers) per hour of a finished walk — the real pace, next to the 40 an hour the walk planner assumes */
+	/* houses (hangers) per hour of a finished walk — the real pace, next to the one the walk planner assumes */
 	function paceOf(d) {
 		var n = d.quantity != null ? +d.quantity : (d.delivered_count != null ? +d.delivered_count : 0);
 		if (!n || !d.duration_min || d.duration_min < 10) { return ''; }
 		return Math.round(n / (d.duration_min / 60));
 	}
-	/* The few lines the walker texts the office after a route ("does 120 seem right?") — one tap instead of typing it. */
+	/* The few lines to send after a route: one tap instead of typing them. */
 	function dropSummaryText(d) {
 		var n = d.quantity != null ? d.quantity : (d.delivered_count != null ? d.delivered_count : d.address_count), pc = paceOf(d);
 		var lines = [(d.name || d.streets_summary || 'Door hanger walk')];
@@ -1644,12 +1701,12 @@
 		var W = window.ZDH_WALKS;
 		if (W && typeof W.planWalks === 'function') { return W.planWalks(houses, segments, opts); }
 		if (!planWalks.warned) { planWalks.warned = true; logEv('walks', 'walks.js missing: one walk in the order given'); } // once
-		var perHour = Math.max(5, Math.min(300, +opts.perHour || 40)), keys = [], walkOf = {}, orderOf = {}, sc = {};
+		var perHour = Math.max(5, Math.min(300, +opts.perHour || 50)), keys = [], walkOf = {}, orderOf = {}, sc = {};
 		houses.forEach(function (h, i) { keys.push(h.k); walkOf[h.k] = 1; orderOf[h.k] = i; sc[h.street] = (sc[h.street] || 0) + 1; });
 		var w = { n: 1, keys: keys, count: keys.length, est_min: Math.round(keys.length / perHour * 60),
 			streets: Object.keys(sc).sort(function (a, b) { return sc[b] - sc[a]; }).slice(0, 3),
 			path: houses.filter(function (h) { return h.lat != null; }).map(function (h) { return [h.lat, h.lng]; }) };
-		return { walks: [w], walkOf: walkOf, orderOf: orderOf, size: Math.max(5, Math.min(500, +opts.size || 60)), style: opts.style === 'street' ? 'street' : 'loop', perHour: perHour };
+		return { walks: [w], walkOf: walkOf, orderOf: orderOf, size: Math.max(5, Math.min(500, +opts.size || 50)), style: opts.style === 'street' ? 'street' : 'loop', perHour: perHour };
 	}
 
 	/* ---- selection logic (shared by both modes) ---- */
@@ -1773,7 +1830,7 @@
 				'<div class="zdh-count"><strong id="r-count">' + totalSel + '</strong> of ' + g.addresses.length + ' ' + tx('selected', 'addresses selected') + '<span id="r-units-note"></span><span id="r-walks-note"></span><span class="zdh-desk"> &bull; source: ' + esc(g.source === 'osm' ? 'OpenStreetMap' : (C.areaSource || 'address map')) + '</span></div>' +
 			'</div>' +
 			(qk ? '' : '<div class="zdh-card zdh-walks" id="r-walks-card"><h3>Walks</h3>' +
-				'<p class="zdh-help">' + tx('Split into sessions of about this many houses, in walking order.', 'The route is split into walks of about this many houses: each a contiguous stretch in walking order, so one walk is one session on foot. Change the number or the style and the split updates.') + '</p>' +
+				'<p class="zdh-help">' + tx('Split into sessions of about this many houses, in walking order.', 'The route is split into walks of about this many houses: each a contiguous stretch in walking order, so one walk is one session on foot. Change the number or the style and the split updates.') + '<span id="w-hilly"' + (hillyPlan() ? '' : ' hidden') + '> ' + tx('On hills a walk gets fewer: the climbs take time.', 'On hills a walk gets fewer houses than this, because the climbs take time.') + '</span></p>' +
 				'<div class="zdh-grid" style="margin-bottom:.5rem"><label>' + tx('Houses per walk', 'Houses per walk (one session)') + '<input type="number" id="w-size" inputmode="numeric" min="5" max="500" value="' + esc(nd.walkOpts.size) + '"></label>' +
 				'<label>' + tx('Walk style', 'How each walk goes') + '<select id="w-style"><option value="loop"' + (nd.walkOpts.style === 'loop' ? ' selected' : '') + '>Loop the block: one side, round and back</option><option value="street"' + (nd.walkOpts.style === 'street' ? ' selected' : '') + '>Street by street: both sides, then the next street</option></select></label></div>' +
 				'<div id="w-list"></div></div>') +
@@ -1787,11 +1844,12 @@
 				: nd.mode === 'map'
 				? '<div class="zdh-actions"><button class="zdh-secondary" id="r-back">← ' + tx('Back', 'Route') + '</button><button class="zdh-secondary zdh-secondary-solid" id="r-save">' + (nd.editId ? 'Save changes' : 'Save plan') + '</button><button class="zdh-primary" id="r-start">' + (nd.editId ? 'Save &amp; start' : 'Start delivering') + '</button></div><p class="zdh-help" style="text-align:center"><span id="r-count2">' + totalSel + '</span> houses</p>'
 				: nd.batchItem
-				? '<p class="zdh-help" style="text-align:center"><button type="button" class="zdh-linkbtn" id="r-streetlist">Change the street list or ZIP</button></p><div class="zdh-actions"><button class="zdh-secondary" id="r-back">← All sheets</button><button class="zdh-primary" id="r-save">Save this route (<span id="r-count2">' + totalSel + '</span> houses)</button></div>'
+				? pcSay('<p class="zdh-help" style="text-align:center"><button type="button" class="zdh-linkbtn" id="r-streetlist">Change the street list or ZIP</button></p><div class="zdh-actions"><button class="zdh-secondary" id="r-back">← All sheets</button><button class="zdh-primary" id="r-save">Save this route (<span id="r-count2">') + totalSel + '</span> houses)</button></div>'
 				: '<div class="zdh-actions"><button class="zdh-secondary" id="r-back">← Back</button><button class="zdh-primary" id="r-save">' + (f.status === 'planned' ? 'Save plan' : 'Save drop') + ' (<span id="r-count2">' + totalSel + '</span> addresses)</button></div>');
 
 		bindStatusToggle(f, function () { var b = document.getElementById('r-save'); if (b && nd.mode !== 'map' && !nd.batchItem) { b.firstChild.textContent = (f.status === 'planned' ? 'Save plan' : 'Save drop') + ' ('; } });
 		var rd = document.getElementById('r-details'); if (rd) { rd.addEventListener('toggle', function () { store('details', rd.open ? 'open' : 'closed'); }); }
+		barTheActions(main); // Back and Save at the bottom of the phone
 		buildReviewMap();
 		drawStreetList();
 		document.getElementById('r-back').addEventListener('click', function () {
@@ -1839,7 +1897,7 @@
 		if (ov) { ov.addEventListener('click', function () { toggleOverlay(ov); }); }
 		document.getElementById('r-save').addEventListener('click', function () { readDetails(f); if (nd.batchItem) { markOwn(nd); } saveDrop(false); });
 		var ws = document.getElementById('w-size'), wst = document.getElementById('w-style');
-		if (ws) { ws.addEventListener('change', function () { var v = Math.max(5, Math.min(500, parseInt(ws.value, 10) || 60)); ws.value = v; nd.walkOpts.size = v; store('walk_size', String(v)); refreshSelection(); }); }
+		if (ws) { ws.addEventListener('change', function () { var v = Math.max(5, Math.min(500, parseInt(ws.value, 10) || 50)); ws.value = v; nd.walkOpts.size = v; store('walk_size', String(v)); refreshSelection(); }); }
 		if (wst) { wst.addEventListener('change', function () { nd.walkOpts.style = wst.value === 'street' ? 'street' : 'loop'; store('route_style', nd.walkOpts.style); refreshSelection(); }); }
 	}
 	/* colour the selected houses by walk, draw each walk's path and list the walks */
@@ -1849,13 +1907,29 @@
 		if (!W || !list) { if (list) { list.innerHTML = '<p class="zdh-help">Select some houses first.</p>'; } return; }
 		var many = W.walks.length > 1;
 		W.walks.forEach(function (w) {
+			if (review.map && w.pieces && w.pieces.length) { // the loop along the streets: solid on the side being worked, dashed where it only walks, P where to leave the car
+				w.pieces.forEach(function (pc) { if (pc.pts && pc.pts.length > 1) { review.walkLines.push(L.polyline(pc.pts, pc.kind === 'work' ? { color: walkColor(w.n), weight: 4, opacity: 0.8, lineCap: 'round', interactive: false } : { color: walkColor(w.n), weight: 3, opacity: 0.55, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(review.map)); } });
+				if (w.park) { review.walkLines.push(parkMarker(w.park, many ? 'Walk ' + w.n + ': park here' : 'Park here').addTo(review.map)); }
+				return;
+			}
 			if (w.path.length > 1 && review.map) { review.walkLines.push(L.polyline(w.path, { color: walkColor(w.n), weight: 3, opacity: 0.55, dashArray: '2 6', lineCap: 'round', interactive: false }).addTo(review.map)); }
 			if (w.path.length && review.map) { review.walkLines.push(L.circleMarker(w.path[0], { radius: 9, color: '#fff', weight: 2, fillColor: walkColor(w.n), fillOpacity: 1, interactive: false }).bindTooltip('Walk ' + w.n + ' starts here', { permanent: false }).addTo(review.map)); }
 		});
 		var totalMin = W.walks.reduce(function (s, w) { return s + w.est_min; }, 0);
 		var wn = document.getElementById('r-walks-note'); if (wn) { wn.textContent = many ? ' · ' + W.walks.length + ' walks' : ''; }
 		list.innerHTML = '<p class="zdh-walks-sum"><strong>' + W.walks.length + ' walk' + (many ? 's' : '') + '</strong> &bull; ' + esc(fmtMin(totalMin)) + ' on foot at ' + esc(W.perHour) + ' houses/hour' + (many ? '' : tx('', ': everything fits in one session')) + '</p>' +
-			W.walks.map(function (w) { return '<div class="zdh-walk-row"><span class="zdh-walk-swatch" style="background:' + walkColor(w.n) + '"></span><span class="zdh-walk-main"><strong>Walk ' + w.n + '</strong> &bull; ' + w.count + ' houses &bull; ≈ ' + esc(fmtMin(w.est_min)) + '<br><span class="zdh-walk-streets">' + esc(w.streets.join(', ')) + '</span></span></div>'; }).join('');
+			W.walks.map(function (w) { return '<div class="zdh-walk-row"><span class="zdh-walk-swatch" style="background:' + walkColor(w.n) + '"></span><span class="zdh-walk-main"><strong>Walk ' + w.n + '</strong> &bull; ' + w.count + ' houses &bull; ≈ ' + esc(fmtMin(w.est_min)) + (w.len_m ? ' &bull; ' + esc(fmtMiles(w.len_m)) + ' round trip' : '') + '<br><span class="zdh-walk-streets">' + esc(w.streets.join(', ')) + '</span>' + (w.private ? '<br><span class="zdh-flag-private" id="w-gate-' + w.n + '">' + esc(GATE_UNKNOWN) + '</span>' : '') + '</span></div>'; }).join('');
+		// each walk through a private street says what is known about the gate, once the server has answered
+		var byK = {}; g.addresses.forEach(function (a) { byK[a._k] = a; });
+		W.walks.forEach(function (w) {
+			if (!w.private) { return; }
+			var hs = w.keys.map(function (k) { var a = byK[k]; return a ? { street_key: a.street_key, zip: a.zip, seg: a._seg } : null; }).filter(Boolean);
+			var P = F.privateStreets(hs, g.segments, g.zip), at = F.wayIn(P.segments, g.segments);
+			var span = document.getElementById('w-gate-' + w.n); if (!span) { return; }
+			if (at) { span.innerHTML = gateHtml(GATE_UNKNOWN, at); }
+			if (!P.streets.length) { return; }
+			gateFetch(P.streets).then(function (res) { var sp = document.getElementById('w-gate-' + w.n); if (sp) { sp.innerHTML = gateHtml(F.gateLine(res, GATE_WORDS), at); } }, function () {});
+		});
 	}
 
 	function buildReviewMap() {
@@ -1915,6 +1989,7 @@
 		refreshSelection();
 	}
 	function refreshSelection() {
+		var hl = document.getElementById('w-hilly'); if (hl && S.nd) { hl.hidden = !hillyPlan(); } // of the streets chosen now
 		var nd = S.nd, g = nd.geo;
 		var n = 0;
 		computeWalks();
@@ -2039,14 +2114,80 @@
 		var core = names.slice(0, 2).join(' & ') + (names.length > 2 ? ' +' + (names.length - 2) : '');
 		return ((f.city ? f.city + ' ' : '') + (f.zip ? f.zip + ' · ' : '· ') + core).trim();
 	}
-	/* a route's parts (houses, streets, segments, walks, status) and its saved form, from any route's state — the
-	   screen's, or a sheet of the old-routes list being saved straight from its card. */
+	/* Does the plan on the screen climb? Told by the streets of the houses chosen now, where the hub knows them. */
+	function hillyPlan() {
+		var nd = S.nd, on = {}; if (!nd || !nd.geo || nd.walkOpts.style === 'street') { return false; }
+		nd.geo.addresses.forEach(function (a) { if (nd.sel[a._k] && a._seg != null) { on[a._seg] = true; } });
+		return F.hilly(nd.geo.segments, on);
+	}
+	function parkMarker(ll, label) {
+		return L.marker(ll, { icon: L.divIcon({ className: 'zdh-park', html: 'P', iconSize: [24, 24], iconAnchor: [12, 12] }), interactive: false, keyboard: false }).bindTooltip(label, { direction: 'right', offset: [12, 0] });
+	}
+	/* ===================================================== GATES
+	   A walk through a private street is planned and flagged, and the flag says what is known about getting in: whether a gate code
+	   is on file (never the code), what a walker last found at the gate, when somebody last walked there, how many customers live
+	   inside; and a link that opens the entrance in a street-level picture, for a person to look at. Anyone walking may report. */
+	var GATE_UNKNOWN = 'Private road: there may be a gate.';
+	var GATE_WORDS = {
+		day: function (ymd) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || '')); if (!m) { return ''; } var o = { month: 'short', day: 'numeric' }; if (m[1] !== todayISO().slice(0, 4)) { o.year = 'numeric'; } return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(lang(), o); },
+		month: function (ym) { var m = /^(\d{4})-(\d{2})/.exec(String(ym || '')); return m ? new Date(+m[1], +m[2] - 1, 1).toLocaleDateString(lang(), { month: 'short', year: 'numeric' }) : ''; }
+	};
+	var gateKept = {}; // what the server said about a set of streets, for 5 minutes (Review plans again on every tap)
+	function gateFetch(streets, fresh) {
+		var key = streets.map(function (s) { return s.street_key + '|' + s.zip; }).sort().join(';'), c = gateKept[key];
+		if (!fresh && c && Date.now() - c.at < 300000) { return c.p; }
+		var p = api('gates/status', { method: 'POST', body: { streets: streets } });
+		gateKept[key] = { at: Date.now(), p: p };
+		p.catch(function () { delete gateKept[key]; });
+		return p;
+	}
+	function gateHtml(text, at) {
+		return esc(text) + (at ? ' <a class="zdh-gate-look" href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=' + (+at[0]).toFixed(6) + ',' + (+at[1]).toFixed(6) + '" target="_blank" rel="noopener noreferrer">Look at the gate</a>' : '');
+	}
+	/* the walk view's gate bar: the line, Look at the gate, and Report the gate */
+	function paintGate(d, wn, fresh) {
+		var bar = document.getElementById('dv-gate'); if (!bar) { return; }
+		var segs = ((d.geometry || {}).segments) || [], P = F.privateStreets(walkHouses(d, wn).map(function (a) { return { street_key: a.street_key, zip: a.zip, seg: a.road_seg_id }; }), segs, d.zip);
+		if (!P.streets.length) { bar.hidden = true; return; }
+		bar.hidden = false;
+		var at = F.wayIn(P.segments, segs), put = function (text) {
+			bar.innerHTML = '<span class="zdh-gate-line">' + gateHtml(text, at) + '</span> <button type="button" class="zdh-mini" id="dv-gate-rep">Report the gate</button>';
+			document.getElementById('dv-gate-rep').addEventListener('click', function () { askGateReport(d, P.streets); });
+		};
+		put(GATE_UNKNOWN);
+		gateFetch(P.streets, fresh).then(function (res) { if (document.getElementById('dv-gate') === bar) { put(F.gateLine(res, GATE_WORDS)); } }, function () {});
+	}
+	function askGateReport(d, streets) {
+		var old = document.getElementById('dv-gate-ask'); if (old) { old.remove(); }
+		var wrap = el('<div class="zdh-install-wrap" id="dv-gate-ask" role="dialog" aria-modal="true" aria-labelledby="gk-title"><div class="zdh-install-sheet"><div><h2 class="zdh-install-title" id="gk-title">The gate</h2><p class="zdh-help">What did you find? The next plan through here will say so.</p>' +
+			'<div class="zdh-actions zdh-gate-kinds">' + Object.keys(F.GATE_FOUND).map(function (k) { var t = F.GATE_FOUND[k]; return '<button type="button" class="zdh-secondary" data-kind="' + k + '">' + esc(t.charAt(0).toUpperCase() + t.slice(1)) + '</button>'; }).join('') + '</div>' +
+			'<div class="zdh-actions"><button type="button" class="zdh-secondary" id="gk-cancel">Cancel</button></div></div></div></div>');
+		installRoot().appendChild(wrap);
+		document.getElementById('gk-cancel').addEventListener('click', function () { wrap.remove(); });
+		wrap.querySelectorAll('[data-kind]').forEach(function (b) { b.addEventListener('click', function () { wrap.remove(); sendGateReport(d, streets, b.getAttribute('data-kind')); }); });
+	}
+	function sendGateReport(d, streets, kind) {
+		// at: when it was made, by this phone's clock; a report that waits for signal keeps it
+		var fix = D.lastFix, body = { drop_id: d.id, kind: kind, streets: streets, lat: fix ? +fix[0] : undefined, lng: fix ? +fix[1] : undefined, at: localDT(Date.now()) };
+		var said = 'Noted: ' + F.GATE_FOUND[kind] + '.', later = function () { queueOutbox({ kind: 'gate', id: d.id, body: body }); toast(said + ' It goes when the phone is back in signal.', 5000); };
+		logEv('gate', kind);
+		if (navigator.onLine === false) { later(); return; }
+		api('gates/report', { method: 'POST', body: body }).then(function () {
+			toast(said, 4000);
+			var s0 = session(); if (D.cluster && D.cluster.id === d.id) { paintGate(d, (s0 && s0.walk) || 1, true); }
+		}, function (e) {
+			if (isNetError(e)) { later(); return; }
+			toastError('Could not send the gate report: ' + e.message);
+		});
+	}
+	/* a route's parts (houses, streets, segments, walks, status) and its saved form, from any route's state: the screen's, or
+	   a sheet of the old-routes list being saved straight from its card */
 	function routeParts(nd, startNow) {
 		var g = nd.geo, f = nd.form, W = nd.walks;
 		var addresses = g.addresses.filter(function (x) { return nd.sel[x._k]; }).map(function (x) {
-			return { number: x.number, unit: x.unit || '', street: x.street, city: x.city || f.city, state: C.defaultState || '', zip: x.zip || g.zip || f.zip, lat: x.lat, lng: x.lng, source: x.source || 'region', confidence: x.confidence === 'estimated' ? 'estimated' : 'verified', seg: x._seg, apn: x.apn || '', walk: W && W.walkOf[x._k] ? W.walkOf[x._k] : 1, walk_order: W && W.orderOf[x._k] != null ? W.orderOf[x._k] : 0 };
+			return { number: x.number, unit: x.unit || '', street: x.street, city: x.city || f.city, state: C.defaultState || '', zip: x.zip || g.zip || f.zip, lat: x.lat, lng: x.lng, source: x.source || 'region', confidence: x.confidence === 'estimated' ? 'estimated' : 'verified', seg: x._seg, parcel: x.parcel || '', walk: W && W.walkOf[x._k] ? W.walkOf[x._k] : 1, walk_order: W && W.orderOf[x._k] != null ? W.orderOf[x._k] : 0 };
 		});
-		var walksMeta = W ? { size: W.size, style: W.style, per_hour: W.perHour, list: W.walks.map(function (w) { return { n: w.n, count: w.count, est_min: w.est_min, streets: w.streets.join(', '), status: 'planned' }; }) } : null;
+		var walksMeta = W ? { size: W.size, style: W.style, per_hour: W.perHour, v: W.v || undefined, list: W.walks.map(F.walkMeta) } : null;
 		var streets = g.streets.map(function (st) {
 			var addrs = g.addrByKey[st.key] || [];
 			var on = addrs.filter(function (x) { return nd.sel[x._k]; });
@@ -2055,10 +2196,9 @@
 			return { street: st.name, city: (on[0] && on[0].city) || f.city, zip: (on[0] && on[0].zip) || g.zip || f.zip, coverage: full ? 'full' : 'partial', low: nums.length ? Math.min.apply(null, nums) : null, high: nums.length ? Math.max.apply(null, nums) : null, count: on.length };
 		}).filter(function (st) { return st.count > 0 || (!g.spatial && st.coverage === 'full'); });
 		var empty = !addresses.length && !streets.length;
-		var selSegs = {};
-		addresses.forEach(function (x) { if (x.seg != null) { selSegs[x.seg] = true; } });
-		var segments = g.segments.filter(function (s) { return selSegs[s.id]; }).map(function (s) { return { id: s.id, name: s.name, path: s.path }; });
-		if (!g.spatial) { g.streets.forEach(function (st) { if (!(g.addrByKey[st.key] || []).length) { (g.segByKey[st.key] || []).forEach(function (s) { segments.push({ id: s.id, name: s.name, path: s.path }); }); } }); }
+		var selSegs = F.segmentsWalked(addresses, W ? W.walks : []);
+		var segments = g.segments.filter(function (s) { return selSegs[s.id]; }).map(F.segmentOut);
+		if (!g.spatial) { g.streets.forEach(function (st) { if (!(g.addrByKey[st.key] || []).length) { (g.segByKey[st.key] || []).forEach(function (s) { segments.push(F.segmentOut(s)); }); } }); }
 		var names = streets.map(function (st) { return st.street; });
 		if (g.spatial && addresses.length) { // the address map's community name of most of the houses, not the default city
 			var cc = {}, topC = '', topN = 0;
@@ -2157,7 +2297,7 @@
 			S.drops = null;
 			if (startNow) { return startSession(r.id).then(function () { return 'started'; }).catch(function (e) { if (!e.silent) { throw e; } toast('The route is saved. Start it from Clusters when you are ready.'); return null; }); }
 			if (payload.drop.status === 'planned') { return null; }
-			setBusy('Saved as drop #' + r.id + '. Adding weather, air quality, fire-zone and neighborhood data…');
+			setBusy('Saved as drop #' + r.id + '. Adding weather, air quality and neighborhood data…');
 			return api('drops/' + r.id + '/enrich', { method: 'POST' }).catch(function () { return null; });
 		}).then(function (r) {
 			if (r === 'started' || r === 'dup' || r === 'batch') { return; }
@@ -2166,6 +2306,8 @@
 		}).catch(function (e) { if (nd.batchItem && nd.batchItem.status === 'saving') { nd.batchItem.status = 'ready'; } nd.error = 'Save failed: ' + e.message; nd.step = 'review'; render(); });
 	}
 
+	/* what the business calls a hazard zone, and one past event there */
+	function hazardWords(k) { return (C.hazard && C.hazard[k]) || (k === 'zone' ? 'Hazard zone' : 'event'); }
 	function renderDone(main) {
 		var nd = S.nd, e = nd.enrichment || {}, w = e.weather || {}, c = e.census || {};
 		var chips = [];
@@ -2173,14 +2315,14 @@
 		if (w.heat_index_f != null && w.heat_index_f !== w.temp_f) { chips.push('feels like ' + tempText(w.heat_index_f)); }
 		if (w.wind_mph != null) { chips.push('wind ' + w.wind_mph + ' mph' + (w.wind_direction ? ' ' + w.wind_direction : '')); }
 		if (w.aqi_us != null) { chips.push('AQI ' + w.aqi_us); }
-		if (e.fire_hazard_zone) { chips.push('🔥 ' + e.fire_hazard_zone); }
+		if (e.hazard_zone) { chips.push(hazardWords('zone') + ': ' + e.hazard_zone); }
 		if (c.median_home_value) { chips.push('🏠 median $' + Math.round(c.median_home_value / 1000) + 'k' + (c.acs_level === 'ZIP' ? ' (ZIP)' : '')); }
 		if (c.median_year_built) { chips.push('built ~' + c.median_year_built); }
-		if (e.fire_history && e.fire_history.last_fire_year) { chips.push('past fire ' + e.fire_history.last_fire_year); }
+		if (e.hazard_year) { chips.push('past ' + hazardWords('event') + ' ' + e.hazard_year); }
 		var planned = nd.savedStatus === 'planned';
 		var fm = nd.finishedMeta;
 		var when = nd.savedDate ? fmtDate(nd.savedDate) : '';
-		// a finished walk gets its numbers in big type — the "checked it off the list" moment the walker likes — and one tap to send them
+		// a finished walk gets its numbers in big type, and one tap to send them
 		var sd = nd.savedDrop || {}, summaryD = null;
 		if (!planned && sd) {
 			summaryD = { id: nd.savedId, name: sd.name, drop_date: sd.drop_date, drop_time: sd.drop_time, started_at: sd.started_at, finished_at: sd.finished_at, quantity: sd.quantity != null ? sd.quantity : nd.savedCount, address_count: nd.savedCount, delivered_count: nd.savedCount, duration_min: fm ? fm.minutes : null, walked_m: fm ? Math.round(fm.walkM || 0) : null, streets_summary: sd.streets_summary, city: sd.city, zip: sd.zip, delivered_by: sd.delivered_by, enrichment: nd.enrichment };
@@ -2197,7 +2339,7 @@
 
 
 	/* ===================================================== OLD ROUTES FROM PAPER
-	   The routes walked before the app are printed map sheets ("North 2") with the walked streets in highlighter. Pick the
+	   Routes walked before the business had the app, on printed map sheets with the walked streets marked. Pick the
 	   photos, or a PDF (every page is a sheet), and the reading starts at once, two sheets at a time, while the list fills
 	   in. Each sheet becomes a card: what was read, the houses as a sketch beside the photo, the date. "Looks right" saves
 	   it; "Fix" opens the full map review (and the street list) for that one sheet and comes back to the list. Sheets that
@@ -2216,7 +2358,7 @@
 		}
 		// a sheet put right by hand (the street list) has houses now, even if its reading had failed
 		S.batch.sheets.forEach(function (sh) { if ((sh.status === 'failed' || sh.status === 'empty') && sh.nd.geo && sh.nd.sel && Object.keys(sh.nd.sel).length) { sh.status = 'ready'; sh.error = ''; } });
-		if (S.nd && !S.nd.batchItem && S.nd.step !== 'batch' && !S.nd.quick && S.nd.step !== 'done') { S.batchPrev = S.nd; } // B5
+		if (S.nd && !S.nd.batchItem && S.nd.step !== 'batch' && !S.nd.quick && S.nd.step !== 'done') { S.batchPrev = S.nd; }
 		S.nd = makeND(); S.nd.mode = 'batch'; S.nd.step = 'batch';
 		S.tab = 'new'; store('tab', 'new');
 		render(); scrollTop();
@@ -2375,7 +2517,7 @@
 			sh.status = 'failed'; sh.error = e.message; sh.progress = '';
 		}).then(function () { BT.inflight = Math.max(0, BT.inflight - 1); if (gone()) { freeSheet(sh); } updateSheetCard(sh); renderBatchHead(); pumpBatch(); });
 	}
-	/* the stack's details, for a sheet that has none of its own (B4: details changed in Fix are that sheet's) */
+	/* the stack's details, for a sheet that has none of its own (details changed in Fix are that sheet's) */
 	function applyCommon(sh) {
 		var f = sh.nd.form, c = S.batch.common;
 		if (sh.nd.ownDetails) { if (!f.date) { f.date = c.date; } return; }
@@ -2448,7 +2590,7 @@
 		if (sh.status === 'saving') { return head('<span class="zdh-spinner zdh-bs-busy" aria-hidden="true"></span>Saving…'); }
 		if (sh.status === 'saved') { return head('<span class="zdh-bs-ok">✓ Saved</span> &bull; ' + esc(sh.savedCount) + ' houses &bull; ' + esc(fmtDate(sheetDate(sh), true))); }
 		if (sh.status === 'empty') {
-			return head('Nothing to log on this page: no highlighted streets were read.') +
+			return head('Nothing to log on this page: no marked streets were read.') +
 				'<div class="zdh-bs-actions">' + remove + '<button type="button" class="zdh-tool" data-a="streets">Add streets by hand</button></div>';
 		}
 		if (sh.status === 'failed') {
@@ -2473,8 +2615,8 @@
 		card.innerHTML = sheetCardHTML(sh);
 		bindSheetCard(sh, card);
 	}
-	/* only the date, the flags and the save button (B3: leaving a field fires "change" on the tap that follows, and
-	   rebuilding the card then swallowed that tap) */
+	/* only the date, the flags and the save button (leaving a field fires "change" on the tap that follows, and
+	   rebuilding the card would swallow that tap) */
 	function refreshSheetBits(sh) {
 		var card = document.getElementById('zdh-bs-' + sh.id); if (!card || sh.status !== 'ready') { return; }
 		var flags = sheetFlags(sh), di = card.querySelector('[data-a=date]'), sv = card.querySelector('[data-a=save]'), ul = card.querySelector('.zdh-bs-flags');
@@ -2502,7 +2644,7 @@
 					S.nd = sh.nd;
 					if (act === 'streets' || !sh.nd.geo) { sh.nd.step = 'streets'; if (!sh.nd.analysis) { sh.nd.analysis = { covered_streets: [], anchors: [] }; } sh.nd.streets = sh.nd.streets || []; }
 					else { sh.nd.step = 'review'; }
-					sh.nd.detailsAt = detailsKey(sh.nd.form); // B4: its own details only if they are changed in Fix
+					sh.nd.detailsAt = detailsKey(sh.nd.form); // its own details only if they are changed in Fix
 					render(); scrollTop();
 				}
 			});
@@ -2543,10 +2685,10 @@
 		main.innerHTML =
 			'<div class="zdh-card zdh-batch-intro">' +
 				'<h2>Routes you already walked</h2>' +
-				'<p class="zdh-help">' + tx('Photos or a PDF of the highlighted route sheets. Each sheet becomes a route.', 'Photos (or a PDF) of the printed route sheets with the walked streets highlighted. Pick as many as you like: each sheet becomes its own route. Reading starts straight away; check each one below and save it.') + '</p>' +
+				'<p class="zdh-help">' + tx('Photos or a PDF of the marked route sheets. Each sheet becomes a route.', 'Photos (or a PDF) of the printed route sheets with the walked streets marked. Pick as many as you like: each sheet becomes its own route. Reading starts straight away; check each one below and save it.') + '</p>' +
 				'<label class="zdh-filebtn zdh-batch-add"><input type="file" id="zdh-batch-files" accept="image/*,image/heic,image/heif,.heic,.heif,application/pdf,.pdf" multiple> ' + ICON_CAMERA + ' Add photos or a PDF</label>' +
 				'<p class="zdh-help zdh-muted" id="zdh-batch-empty"' + (S.batch.sheets.length ? ' hidden' : '') + '>' + tx('Sheet flat, all of it in the picture, street names readable.', 'For a good read: the sheet flat, all of it in the picture, good light, street names readable at four or more corners.') + '</p>' +
-				'<p class="zdh-help zdh-muted">' + (C.paperKey ? tx('Colors are read with the team\'s key.', 'Highlighter colors are read with the team\'s key (Zorderz → Doorhangers → Paper map key).') : tx('Several highlighter colors? Set the key in Zorderz → Doorhangers.', 'More than one highlighter color on the sheets? Put what each color means under Zorderz → Doorhangers → Paper map key.')) + '</p>' +
+				'<p class="zdh-help zdh-muted">' + (C.paperKey ? tx('Marks are read with the team\'s key.', 'Marks are read with the team\'s key (Zorderz → Doorhangers → Map key).') : tx('Several kinds of mark? Set the key in Zorderz → Doorhangers.', 'More than one kind of mark on the sheets? Put what each one means under Zorderz → Doorhangers → Map key.')) + '</p>' +
 				'<p class="zdh-note" id="zdh-batch-note" hidden></p>' +
 				'<details class="zdh-details zdh-batch-common" id="zdh-batch-common"' + (S.batch.sheets.length ? '' : ' open') + '><summary>For all sheets: ' + esc(c.delivered_by || 'who walked?') + ' &bull; ' + esc(c.hanger_type) + (c.date ? ' &bull; ' + esc(fmtDate(c.date, true)) : '') + '</summary><div class="zdh-grid">' +
 					'<label>Walked by<input type="text" id="b-by" list="zdh-team" value="' + esc(c.delivered_by) + '"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label>' +
@@ -2559,7 +2701,7 @@
 			'<div id="zdh-batch-list"></div>' +
 			'<div class="zdh-actions"><button class="zdh-secondary" id="zdh-batch-done">← Back to planning</button></div>';
 		document.getElementById('zdh-batch-files').addEventListener('change', function (e) { var l = e.target.files; addBatchFiles(l); e.target.value = ''; });
-		var upd = function () { // B3: only the bits that depend on these fields are touched, never the cards
+		var upd = function () { // only the bits that depend on these fields are touched, never the cards
 			c.delivered_by = document.getElementById('b-by').value.trim(); c.hanger_type = document.getElementById('b-type').value;
 			c.date = document.getElementById('b-date').value; c.revisit_days = document.getElementById('b-revisit').value;
 			store('deliverer', c.delivered_by); store('type', c.hanger_type);
@@ -2601,6 +2743,19 @@
 	}
 	function walkHouses(d, n) { return (d.addresses || []).filter(function (a) { return (+a.walk || 1) === n; }); }
 	function walkPathOf(d, n) { return walkHouses(d, n).filter(function (a) { return a.lat != null; }).sort(function (a, b) { return (a.walk_order || 0) - (b.walk_order || 0); }).map(function (a) { return [a.lat, a.lng]; }); }
+	/* houses in walking order as a line along the streets, or null when the streets are not known (it is then drawn straight) */
+	function streetLine(hs, segments) {
+		var Wk = window.ZDH_WALKS;
+		if (!Wk || typeof Wk.pathThrough !== 'function' || !hs || hs.length < 2 || !(segments || []).length) { return null; }
+		try { var r = Wk.pathThrough(hs.map(function (h) { return { lat: +h.lat, lng: +h.lng, seg: h.seg != null ? +h.seg : null }; }), segments); return r.pieces.length ? r.pieces : null; }
+		catch (e) { logEv('walks', 'street line failed: ' + e.message); return null; }
+	}
+	/* The GPS ticks a house only from its own side of the street (F.acrossTheStreet); a tap always ticks. Worked out once a walk. */
+	function sidesOf(d, wn) {
+		var key = d.id + ':' + wn + ':' + (d.addresses || []).length;
+		if (D.sidesKey !== key) { D.sidesKey = key; D.sides = F.sides(walkHouses(d, wn), (d.geometry || {}).segments, (d.walks && d.walks.style) || 'loop'); }
+		return D.sides;
+	}
 	function walkLabel(d, n) { var list = walkList(d); return list.length > 1 ? 'Walk ' + n + ' of ' + list.length : ''; }
 
 	/* Start (or resume) delivering one walk of a cluster: the server marks it in progress, we open the delivery view. */
@@ -2660,6 +2815,7 @@
 				'<div class="zdh-deliver-head"><div>' + (wl ? '<div class="zdh-walk-tag" style="background:' + walkColor(wn) + '">' + esc(wl) + '</div>' : '') + '<h2>' + esc(d.name || d.streets_summary) + '</h2><div class="zdh-muted">' + esc(d.city) + ' ' + esc(d.zip) + ' &bull; started ' + esc(new Date(ses.started).toLocaleTimeString(lang(), { hour: 'numeric', minute: '2-digit' })) + '<span id="dv-wx">' + (wxText() ? ' · ' + esc(wxText()) : '') + '</span></div></div>' +
 					'<div class="zdh-deliver-count"><strong id="dv-done">' + done + '</strong><span>of ' + mine.length + '</span></div></div>' +
 				'<div class="zdh-deliver-status" id="dv-status">Finding your position…</div>' +
+				'<div class="zdh-gatebar" id="dv-gate" hidden></div>' +
 				'<div class="zdh-maptools">' +
 					'<button type="button" class="zdh-tool" id="dv-follow" aria-pressed="' + (D.follow ? 'true' : 'false') + '">Follow me</button>' +
 					'<button type="button" class="zdh-tool" id="dv-wake" aria-pressed="' + (D.wake ? 'true' : 'false') + '">' + tx('Screen on', 'Keep screen on') + '</button>' +
@@ -2682,6 +2838,7 @@
 		document.getElementById('dv-nosol').addEventListener('click', function () { noSolicitHere('walk'); });
 		document.getElementById('dv-finish').addEventListener('click', showFinish);
 		document.getElementById('dv-pocket').addEventListener('click', pocketOn);
+		paintGate(d, wn);
 		startGps();
 		requestWake(null);
 		if (!D.timer) { D.timer = setInterval(syncProgress, 20000); }
@@ -2716,7 +2873,7 @@
 	function buildDeliveryMap() {
 		var ses = session(), d = D.cluster;
 		if (D.map) { killMap(D.map); }
-		D.map = L.map('dv-map', { tap: false }); D.dots = {}; D.me = null; D.acc = null; D.trail = null; D.drive = null; D.tracks = null; D.beam = null;
+		D.map = L.map('dv-map', { tap: false, doubleClickZoom: false }); D.dots = {}; D.me = null; D.acc = null; D.trail = null; D.drive = null; D.tracks = null; D.beam = null; // two quick taps on a house never zoom the map
 		tileLayer().addTo(D.map);
 		addTextControl(D.map);
 		var pts = [];
@@ -2726,24 +2883,52 @@
 		var wn = ses.walk || 1, multi = walkList(d).length > 1;
 		var segPaths = {}; (g.segments || []).forEach(function (sg) { segPaths[sg.id] = sg.path; });
 		var nm = navModel(), path = nm ? nm.path : walkPathOf(d, wn); // the order the banner follows
-		if (path.length > 1) { L.polyline(path, { color: walkColor(wn), weight: 3, opacity: 0.45, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(D.map); }
+		// the walk's line follows the streets, never over back yards; with streets that are not known, straight from house to house
+		var drawn = streetLine(nm ? nm.houses : walkHouses(d, wn).filter(function (a) { return a.lat != null; }).sort(function (a, b) { return (a.walk_order || 0) - (b.walk_order || 0); }).map(function (a) { return { lat: a.lat, lng: a.lng, seg: a.road_seg_id }; }), g.segments);
+		if (drawn) { drawn.forEach(function (pc) { L.polyline(pc.pts, { color: walkColor(wn), weight: 3, opacity: pc.kind === 'gap' ? 0.3 : 0.5, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(D.map); }); }
+		else if (path.length > 1) { L.polyline(path, { color: walkColor(wn), weight: 3, opacity: 0.45, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(D.map); }
+		var wmeta = walkList(d).filter(function (x) { return +x.n === wn; })[0];
+		if (wmeta && wmeta.park && wmeta.park.length === 2) { parkMarker(wmeta.park, 'Park here').addTo(D.map); }
 		D.startMk = null; D.zoomed = false;
-		if (path.length) { D.startMk = L.circleMarker(path[0], { radius: 10, color: '#fff', weight: 2, fillColor: walkColor(wn), fillOpacity: 1, interactive: false }).bindTooltip('Start here', { permanent: true, direction: 'right', offset: [8, 0], className: 'zdh-start-tip' }).addTo(D.map); }
+		if (path.length) { D.startMk = L.circleMarker(path[0], { radius: 10, color: '#fff', weight: 2, fillColor: walkColor(wn), fillOpacity: 1, interactive: false }).bindTooltip('Start here', { permanent: true, direction: wmeta && wmeta.park ? 'top' : 'right', offset: wmeta && wmeta.park ? [0, -8] : [8, 0], className: 'zdh-start-tip' }).addTo(D.map); }
 		d.addresses.forEach(function (a) {
 			if (a.lat == null) { return; }
 			var other = multi && (+a.walk || 1) !== wn;
 			var dot = L.circleMarker([a.lat, a.lng], { radius: other ? 4 : 7, weight: other ? 1 : 1.5, color: '#fff', fillOpacity: other ? 0.7 : 0.95 }).addTo(D.map);
 			if (!other) { numberLabel(dot, a.house_number + (a.unit ? '#' + a.unit : ''), labelSide([a.lat, a.lng], segPaths[a.road_seg_id] || null)); } else { dot.bindTooltip(a.house_number + ' ' + a.street + ' (walk ' + a.walk + ')', { direction: 'top', offset: [0, -6] }); }
-			dot.on('click', function (e) { L.DomEvent.stop(e); if (a.no_solicit) { toast('No Soliciting sign noted at ' + (a.full_address || (a.house_number + ' ' + a.street)) + ': this house is never ticked.', 5000); return; } toggleHouse(a.id); });
-			dot._other = other; dot._nosol = !!a.no_solicit;
+			dot.on('click', function (e) {
+				L.DomEvent.stop(e);
+				var s4 = session();
+				// a red dot of the walk under way asks whether to take the sign back; any other only says what it is
+				if (s4 && D.cluster && s4.id === D.cluster.id && !other && ((s4.nosolicit && s4.nosolicit[a.id]) || a.no_solicit)) { askNosolUndo(a); return; }
+				if (a.no_solicit) { saySigned(a); return; }
+				toggleHouse(a.id);
+			});
+			dot._other = other; dot._nosol = !!a.no_solicit; dot._addr = a;
 			if (a.no_solicit) { dot.bindTooltip('No Soliciting: not delivered', { direction: 'top' }); }
 			D.dots[a.id] = dot;
 			if (!other) { pts.push([a.lat, a.lng]); }
 		});
+		D.map.on('click', nearHouseTap);
 		if (ses.track && ses.track.length) { drawTrack(D, ses.track, 'planned'); } // walked solid, driven dashed
 		if (pts.length) { D.map.fitBounds(L.latLngBounds(pts).pad(0.15)); }
 		settle(D.map);
 		paintDelivery();
+	}
+	function houseLabel(a) { return a.full_address || (a.house_number + ' ' + a.street); }
+	function saySigned(a) { toast('No Soliciting sign noted at ' + houseLabel(a) + ': this house is never ticked.', 5000); }
+	/* A tap on the map that hit no dot goes to the house it was meant for, if there is one (F.nearTap). It only ever ticks: taking
+	   a tick off takes the house's own dot, except while a stretch is being picked, where it picks the house. */
+	function nearHouseTap(e) {
+		try {
+			if (!D.map || !D.dots || !e || !e.containerPoint) { return; }
+			var dots = Object.keys(D.dots).filter(function (id) { return D.dots[id] && !D.dots[id]._other && D.dots[id]._addr; }).map(function (id) { var pt = D.map.latLngToContainerPoint(D.dots[id].getLatLng()); return { id: id, x: pt.x, y: pt.y }; });
+			var id = F.nearTap(e.containerPoint, dots); if (id == null) { return; }
+			var a = D.dots[id]._addr, ses0 = session();
+			if (!(D.stretch && D.stretch.on) && ses0 && ses0.delivered && ses0.delivered[a.id]) { return; }
+			if (a.no_solicit) { saySigned(a); return; }
+			toggleHouse(a.id);
+		} catch (err) { logEv('tap', err.message); }
 	}
 	function paintDelivery() {
 		var ses = session(); if (!ses) { return; }
@@ -2761,7 +2946,7 @@
 			// within 30 s of the tick, which is a correction. ses.skip outlives the sync that empties ses.undel.
 			if (Date.now() - tickedAt > 30000) { ses.skip = ses.skip || {}; ses.skip[id] = 1; }
 		}
-		else { ses.delivered[id] = Date.now(); ses.pending[id] = 1; delete ses.undel[id]; if (ses.skip) { delete ses.skip[id]; } }
+		else { ses.delivered[id] = Date.now(); ses.pending[id] = 1; delete ses.undel[id]; if (ses.skip) { delete ses.skip[id]; } tickBuzz(); }
 		ses.lastActive = Date.now();
 		saveSession(ses); paintDelivery();
 	}
@@ -2826,16 +3011,20 @@
 		var radius = C.autoRadius || 25;
 		if (acc > 45) { return 0; } // don't guess with a poor fix
 		var changed = 0;
-		var wn = ses.walk || 1, multi = walkList(D.cluster).length > 1;
+		var wn = ses.walk || 1, multi = walkList(D.cluster).length > 1, P = sidesOf(D.cluster, wn);
 		D.cluster.addresses.forEach(function (a) {
 			if (a.lat == null || ses.delivered[a.id]) { return; }
 			if (a.no_solicit || (ses.nosolicit && ses.nosolicit[a.id])) { return; } // a No Soliciting house never ticks by GPS
 			if (multi && (+a.walk || 1) !== wn) { return; } // the other walks' houses only tick by hand
-			if (distM([lat, lng], [a.lat, a.lng]) <= radius) { ses.delivered[a.id] = Date.now(); ses.pending[a.id] = 1; delete ses.undel[a.id]; changed++; }
+			if (distM([lat, lng], [a.lat, a.lng]) > radius || F.acrossTheStreet(a, P, [lat, lng])) { return; }
+			ses.delivered[a.id] = Date.now(); ses.pending[a.id] = 1; delete ses.undel[a.id]; changed++;
 		});
-		if (changed) { saveSession(ses); paintDelivery(); }
+		if (changed) { saveSession(ses); paintDelivery(); tickBuzz(); }
 		return changed;
 	}
+	/* A short buzz when a house is ticked, by the GPS or by hand, on a phone whose browser can buzz. Never a sound, and never for a
+	   tick taken off. */
+	function tickBuzz() { try { if (navigator && typeof navigator.vibrate === 'function') { navigator.vibrate(40); } } catch (e) {} }
 	/* GPS fixes are summarised for the log every 60 fixes / 5 minutes: count, accuracy range, poor fixes, auto-ticks. */
 	var FIX = { n: 0, poor: 0, best: Infinity, worst: 0, ticks: 0, since: 0 };
 	function fixNote(pos, ticks) {
@@ -2950,7 +3139,7 @@
 		else {
 			try {
 				var byId = {}; hs.forEach(function (a) { byId[a.id] = a; });
-				var W = planWalks(hs.map(function (a) { return { k: a.id, lat: a.lat, lng: a.lng, seg: a.road_seg_id, street: a.street, street_key: a.street_key }; }), segs, { size: 500, style: C.routeStyle, perHour: +C.walkRate || 40 });
+				var W = planWalks(hs.map(function (a) { return { k: a.id, lat: a.lat, lng: a.lng, seg: a.road_seg_id, street: a.street, street_key: a.street_key }; }), segs, { size: 500, style: C.routeStyle, perHour: +C.walkRate || 50 });
 				var out = []; W.walks.forEach(function (w) { w.keys.forEach(function (k) { if (byId[k]) { out.push(byId[k]); } }); });
 				if (out.length === hs.length) { list = out; derived = true; }
 			} catch (e) { logEv('nav', 'order failed: ' + e.message); }
@@ -3160,16 +3349,13 @@
 	}
 
 	/* ------------------------------------------------ pace: walking vs. driving
-	   Speed is averaged over the last 30 s of usable fixes. Faster than 5 mph for 12 s → driving, and the change is
-	   backdated to the moment the pace picked up; slower than 2.6 mph for 20 s → walking again. While driving nothing
-	   is counted (no auto-ticks, no houses tabulated), even if tracking stays on. */
-	/* speed is the straight-line displacement over the last 12–25 s of good fixes (±15 m or better), not
-	   fix-to-fix — GPS jitter of 10 m between two fixes a second apart reads as 20 mph but averages out over 20 s.
-	   Driving = over 6 mph for 15 s; walking again = under 4.5 mph for 15 s (a brisk walk is 3.5–4 mph, so a walker
-	   always gets back; the old 2.6 mph exit was below a walker's pace and once tripped, "driving" never ended).
-	   A hole of 45 s or more in the fixes empties the window: the first fixes after a phone unlock are noisy. */
-	/* the limits are settings (Zorderz → Doorhangers → Walking vs. driving), today's
-	   values the defaults, so a field test can tune them without a release. When the phone reports its own speed
+	   While driving nothing is counted (no auto-ticks, no houses tabulated), even if tracking stays on, and the change is
+	   backdated to the moment the pace picked up.
+	   Speed is the straight-line displacement over the last 12–25 s of good fixes (±15 m or better), not fix-to-fix:
+	   GPS jitter of 10 m between two fixes a second apart reads as 20 mph but averages out over 20 s. Driving is over
+	   6 mph for 15 s; walking again is under 4.5 mph for 15 s, above a brisk walk (3.5–4 mph), so a walker always gets
+	   back. A hole of 45 s or more in the fixes empties the window: the first fixes after a phone unlock are noisy.
+	   The limits are settings (Zorderz → Doorhangers → Walking vs. driving). When the phone reports its own speed
 	   (coords.speed, from the GPS's Doppler shift: steadier than distance between fixes) the median of the last 10 s of
 	   it is the pace; a phone that gives none keeps the windowed-distance method above. "I'm driving" (the reverse of
 	   "I'm on foot") holds driving until the walker is moving at walking pace for a minute, or taps "I'm on foot". */
@@ -3260,7 +3446,7 @@
 		redrawTrack(kind);
 	}
 	/* A walk is one outing: after a hole of 6+ hours in the fixes the earlier points belong to another day (a session that
-	   was left open — one walk was stamped "9:59 PM" from a start a week before). The walk starts at the first point after
+	   was left open). The walk starts at the first point after
 	   the last such hole; the record's start time follows. */
 	function trimOldTrack(q) {
 		var t = q.track || []; if (t.length < 2) { return false; }
@@ -3302,7 +3488,7 @@
 		installRoot().appendChild(box);
 	}
 	/* Send what changed since the last sync. `beacon` = fire-and-forget when the app is going to the background.
-	   a beacon is only *queued* by the browser, so it no longer clears the pending ticks — the next confirmed
+	   A beacon is only *queued* by the browser, so the ticks stay pending: the next confirmed
 	   sync sends them again (the server ignores repeats), which is what keeps a walk in poor reception intact. */
 	function syncProgress(beacon) { // resolves true when the server has everything, false when it does not (never rejects)
 		var ses = session(); if (!ses) { return Promise.resolve(true); }
@@ -3343,27 +3529,33 @@
 			? api('drops/' + item.id + '/finish', { method: 'POST', body: item.body })
 			: (item.kind === 'discard' ? api('drops/' + item.id + '/discard-quick', { method: 'POST' })
 			: (item.kind === 'nosolicit' ? api('nosolicit', { method: 'POST', body: item.body })
+			: item.kind === 'nosolicit_undo' ? api('nosolicit/undo', { method: 'POST', body: item.body })
+			: item.kind === 'gate' ? api('gates/report', { method: 'POST', body: item.body })
 			: api('drops/' + item.id + '/progress', { method: 'POST', body: item.body })));
+		var same = function (x) { return x.at === item.at && x.kind === item.kind && x.id === item.id; }; // the one that was sent: an undo may have taken another out meanwhile
 		return p.then(function (r) {
-			var b = outbox(); b.shift(); saveOutbox(b); S.drops = null;
+			var b = outbox().filter(function (x) { return !same(x); }); saveOutbox(b); S.drops = null;
+			if (item.kind === 'nosolicit_undo') { nosolOnRecord(item.body || {}, r); }
 			logEv('outbox.sent', item.kind + ' #' + item.id);
 			if (item.kind === 'finish') { toast((item.name ? '“' + item.name + '”' : 'Cluster #' + item.id) + (item.body.walk ? ', walk ' + item.body.walk : '') + ' finished: the queued wrap-up went through.', 8000); if (S.tab === 'map') { render(); } }
 			outboxBusy = false;
 			return flushOutbox();
 		}).catch(function (e) {
 			outboxBusy = false;
-			if (isNetError(e)) { var b = outbox(); if (b[0]) { b[0].tries = (b[0].tries || 0) + 1; saveOutbox(b); } return; } // still no signal — later
+			if (isNetError(e)) { var b = outbox(); b.forEach(function (x) { if (same(x)) { x.tries = (x.tries || 0) + 1; } }); saveOutbox(b); return; } // still no signal: later
 			// the server answered no (cluster deleted, already finished…): nothing more can be done with this one
-			var c = outbox(); c.shift(); saveOutbox(c); S.drops = null;
+			var c = outbox().filter(function (x) { return !same(x); }); saveOutbox(c); S.drops = null;
 			logEv('outbox.drop', item.kind + ' #' + item.id + ': ' + e.message);
-			toast('Could not send the queued ' + (item.kind === 'finish' ? 'wrap-up' : 'progress') + ' for cluster #' + item.id + ': ' + e.message, 9000);
+			var what = { finish: 'wrap-up', nosolicit: 'No Soliciting note', nosolicit_undo: 'No Soliciting undo', gate: 'gate report' }[item.kind] || 'progress';
+			toast('Could not send the queued ' + what + ' for cluster #' + item.id + ': ' + e.message, 9000);
 			return flushOutbox();
 		});
 	}
 	function renderOutboxNote() {
 		var a = outbox(), n = document.getElementById('zdh-outbox');
 		if (!a.length) { if (n) { n.remove(); } return; }
-		var txt = a.length === 1 ? (a[0].kind === 'finish' ? 'A wrap-up is waiting to be sent' : (a[0].kind === 'discard' ? 'A discarded walk is waiting to be cleared' : 'Ticked houses are waiting to be sent')) : a.length + ' updates are waiting to be sent';
+		var WAITING = { finish: 'A wrap-up is waiting to be sent', discard: 'A discarded walk is waiting to be cleared', nosolicit: 'A No Soliciting note is waiting to be sent', nosolicit_undo: 'A No Soliciting note is waiting to be sent', gate: 'A gate report is waiting to be sent' };
+		var txt = a.length === 1 ? (WAITING[a[0].kind] || 'Ticked houses are waiting to be sent') : a.length + ' updates are waiting to be sent';
 		var html = '<span>📶 ' + txt + '. It goes by itself when the phone is online.</span><span class="zdh-banner-btns"><button type="button" class="zdh-mini" id="zdh-outbox-send">Send now</button></span>';
 		if (!n) { n = el('<div class="zdh-banner zdh-outbox" id="zdh-outbox"></div>'); var top = document.querySelector('.zdh-top'); if (top && top.parentNode) { top.parentNode.insertBefore(n, top.nextSibling); } else { return; } }
 		n.innerHTML = html;
@@ -3391,16 +3583,19 @@
 		var ses = session(), q = quick(), fix = D.lastFix, acc = D.lastAcc == null ? null : D.lastAcc;
 		var ageS = D.lastFixAt ? (Date.now() - D.lastFixAt) / 1000 : null;
 		if (!fix || ageS == null || ageS > 120) { noSolicitSay(where, 'No GPS fix just now; wait for the GPS, then press again.', true); logEv('nosol', where + ': no fix'); return; }
-		var house = null, dist = null;
+		var house = null, dist = null, wait = { held: false, behind: false };
 		if (ses && D.cluster && D.cluster.id === ses.id) {
 			var wn = ses.walk || 1, multi = walkList(D.cluster).length > 1;
-			D.cluster.addresses.forEach(function (a) {
-				if (a.lat == null || (multi && (+a.walk || 1) !== wn)) { return; }
-				var dm = distM(fix, [a.lat, a.lng]);
-				if (dm <= 40 && (dist == null || dm < dist)) { dist = dm; house = a; }
-			});
-			if (house) {
+			var hit = F.signHouse({ fix: fix, houses: multi ? walkHouses(D.cluster, wn) : D.cluster.addresses, noted: ses.nosolicit, notedAt: ses.nosolAt, sides: sidesOf(D.cluster, wn), mayGuess: where !== 'pocket' });
+			if (hit && hit.noted) { noSolicitSay(where, 'Already noted at ' + houseLabel(hit.noted) + '. Tap its red dot to undo.', false); return; }
+			if (hit) {
+				house = hit.house; dist = hit.m;
+				var box = outbox(); wait = F.press(box, outboxBusy ? box[0] : null, ses.id, house.id);
+				if (wait.held) { saveOutbox(wait.box); logEv('nosol', '#' + house.id + ' pressed again: the waiting undo is dropped'); }
+				// red already before this press: taking it back leaves it red until the server says it is gone
+				if (house.no_solicit && !(ses.nosolicit && ses.nosolicit[house.id])) { ses.nosolPrior = ses.nosolPrior || {}; ses.nosolPrior[house.id] = 1; }
 				ses.nosolicit = ses.nosolicit || {}; ses.nosolicit[house.id] = Date.now();
+				ses.nosolAt = ses.nosolAt || {}; ses.nosolAt[house.id] = [+fix[0], +fix[1]];
 				if (ses.delivered[house.id]) { delete ses.delivered[house.id]; delete ses.pending[house.id]; }
 				ses.undel[house.id] = 1; // the server hears "not delivered" with the next sync too
 				saveSession(ses); house.no_solicit = 1; var dd = D.dots[house.id]; if (dd) { dd._nosol = true; } paintDelivery();
@@ -3409,16 +3604,79 @@
 		if (q && !q.ended && !ses) { q.nosolicit = q.nosolicit || []; q.nosolicit.push([+fix[0].toFixed(6), +fix[1].toFixed(6), Date.now()]); saveQuick(q); }
 		var body = { lat: fix[0], lng: fix[1], acc: acc, drop_id: ses ? ses.id : (q && q.id ? q.id : 0), address_id: house ? house.id : 0 };
 		logEv('nosol', where + (house ? ': #' + house.id + ' ' + Math.round(dist) + ' m' : ': by position') + ' ±' + acc);
-		var label = house ? (house.full_address || (house.house_number + ' ' + house.street)) : null;
-		noSolicitSay(where, 'No Soliciting noted' + (label ? ' at ' + label : ' at this spot') + '. Not delivered.' + (navigator.onLine === false ? ' (sent when back in signal)' : ''), false);
-		if (navigator.onLine === false) { queueOutbox({ kind: 'nosolicit', id: body.drop_id, body: body }); return; }
+		var label = house ? houseLabel(house) : null;
+		noSolicitSay(where, 'No Soliciting noted' + (label ? ' at ' + label : ' at this spot') + '. Not delivered.' + (house ? ' Tap its red dot to undo.' : '') + (navigator.onLine === false ? ' (sent when back in signal)' : ''), false);
+		// an undo or a press for this house that is still on its way goes first: this one waits its turn behind it
+		if (navigator.onLine === false || wait.behind) { queueOutbox({ kind: 'nosolicit', id: body.drop_id, body: body, held: wait.held }); if (wait.behind) { flushOutbox(); } return; }
+		var noted = function () { var s2 = session(); return !s2 || s2.id !== body.drop_id ? null : !!(s2.nosolicit && s2.nosolicit[body.address_id]); }; // still noted on this walk? null: another walk now
 		api('nosolicit', { method: 'POST', body: body }).then(function (r) {
+			if (r && house) {
+				var still = noted(), s3 = session();
+				if (still) { s3.nosolIds = s3.nosolIds || {}; if (!s3.nosolIds[house.id]) { s3.nosolIds[house.id] = { id: +r.id || 0 }; saveSession(s3); } } // the server's record, for an undo
+				else if (still === false && !r.already && +r.id) { sendNosolUndo({ id: +r.id, drop_id: body.drop_id, address_id: house.id }); } // taken back before the answer came: its record goes too
+			}
 			if (r && r.full_address && !label) { noSolicitSay(where, 'No Soliciting noted at ' + r.full_address + '. Not delivered.', false); }
 			logEv('nosol.ok', (r && r.resolved) + (r && r.already ? ' (known)' : '') + ' ' + (r && r.full_address ? 'addr' : 'no addr'));
 		}).catch(function (e) {
-			if (isNetError(e)) { queueOutbox({ kind: 'nosolicit', id: body.drop_id, body: body }); return; }
+			if (isNetError(e)) {
+				// the press may have reached the server and only its answer was lost: taken back meanwhile, an undo follows it (harmless when
+				// there is nothing to take back); else it is sent again, marked so that an undo of it is sent too
+				if (house && noted() === false) { sendNosolUndo({ id: 0, drop_id: body.drop_id, address_id: house.id }); return; }
+				queueOutbox({ kind: 'nosolicit', id: body.drop_id, body: body, held: true }); return;
+			}
 			noSolicitSay(where, 'Could not record the sign: ' + e.message, true); logEv('nosol.err', e.message);
 		});
+	}
+	/* A press made on this walk is taken back from its red dot, any time before Finish. The server has the last word: only the
+	   person's own press on this route goes; a sign on record from before, or from somebody else, stays (F.undo). */
+	function askNosolUndo(a) {
+		var s0 = session(), mine = !!(s0 && s0.nosolicit && s0.nosolicit[a.id]);
+		var old = document.getElementById('dv-nosol-undo'); if (old) { old.remove(); }
+		var wrap = el('<div class="zdh-install-wrap" id="dv-nosol-undo" role="dialog" aria-modal="true" aria-labelledby="nu-title"><div class="zdh-install-sheet"><div><h2 class="zdh-install-title" id="nu-title">No Soliciting at ' + esc(houseLabel(a)) + '</h2><p class="zdh-help">' + (mine ? 'Pressed on this walk. Take it back if it was the wrong house or there is no sign.' : 'If it was pressed on this route by mistake (before a break, or on another phone), take it back. A sign on record from before, or from someone else, stays.') + '</p><div class="zdh-actions"><button type="button" class="zdh-secondary" id="nu-keep">Keep it</button><button type="button" class="zdh-primary" id="nu-undo">Undo No Soliciting</button></div></div></div></div>');
+		installRoot().appendChild(wrap);
+		document.getElementById('nu-keep').addEventListener('click', function () { wrap.remove(); });
+		document.getElementById('nu-undo').addEventListener('click', function () { wrap.remove(); undoNosol(a); });
+	}
+	function undoNosol(a) {
+		var ses = session(), label = houseLabel(a); if (!ses || !D.cluster || ses.id !== D.cluster.id) { return; }
+		var kept = function (k) { return (ses[k] || {})[a.id]; }, box = outbox();
+		var u = F.undo({ box: box, busy: outboxBusy ? box[0] : null, drop: ses.id, house: a.id, here: !!kept('nosolicit'), prior: !!kept('nosolPrior'), record: (kept('nosolIds') || {}).id || 0 });
+		if (u.say === 'asked') { toast('Already asked to take No Soliciting off ' + label + '; it goes when the phone is back in signal.', 5000); return; }
+		['nosolicit', 'nosolIds', 'nosolPrior', 'nosolAt'].forEach(function (k) { if (ses[k]) { delete ses[k][a.id]; } });
+		saveSession(ses);
+		if (u.box.length !== box.length) { saveOutbox(u.box); }
+		logEv('nosol.undo', '#' + a.id + ' ' + u.say + (u.send ? '' : ' (it never left the phone)'));
+		if (!u.red) { nosolLocal(a, false); toast('No Soliciting taken off ' + label + '.', 5000); }
+		else { toast(navigator.onLine === false ? 'No Soliciting comes off ' + label + ' when the phone is back in signal, if it was pressed on this route.' : 'Taking No Soliciting off ' + label + '…', 5000); }
+		if (u.send) { sendNosolUndo(u.send); }
+	}
+	/* a house's dot on this phone: red for a sign, or its own colour and number again */
+	function nosolLocal(a, on) {
+		a.no_solicit = on ? 1 : 0;
+		var dd = D.dots[a.id];
+		if (dd) {
+			dd._nosol = !!on;
+			try {
+				dd.unbindTooltip();
+				if (on) { dd.bindTooltip('No Soliciting: not delivered', { direction: 'top' }); }
+				else { var on1 = (((D.cluster && D.cluster.geometry) || {}).segments || []).filter(function (x) { return x && String(x.id) === String(a.road_seg_id); })[0]; numberLabel(dd, a.house_number + (a.unit ? '#' + a.unit : ''), labelSide([a.lat, a.lng], on1 ? on1.path : null)); }
+			} catch (e) {}
+		}
+		paintDelivery();
+	}
+	/* an undo goes through the outbox: in order with the presses for the same house, and kept until there is signal */
+	function sendNosolUndo(body) { queueOutbox({ kind: 'nosolicit_undo', id: body.drop_id, body: body }); flushOutbox(); }
+	/* the server's answer to an undo: is a sign still on record for the house? */
+	function nosolOnRecord(body, r) {
+		if (!r || !D.cluster || +D.cluster.id !== +body.drop_id) { return; }
+		var a = (D.cluster.addresses || []).filter(function (x) { return +x.id === +body.address_id; })[0]; if (!a) { return; }
+		var ses = session(), here = !!(ses && ses.id === D.cluster.id);
+		logEv('nosol.undo.ok', '#' + a.id + (r.removed ? ' removed' : (r.on_record ? ' on record' : ' nothing on record')));
+		if (here && ses.nosolicit && ses.nosolicit[a.id]) { return; } // pressed again since: it stays red
+		if (!r.on_record) { if (a.no_solicit) { nosolLocal(a, false); toast('No Soliciting taken off ' + houseLabel(a) + '.', 5000); } return; }
+		if (here) { delete ses.delivered[a.id]; if (ses.pending) { delete ses.pending[a.id]; } ses.undel = ses.undel || {}; ses.undel[a.id] = 1; saveSession(ses); } // red again, and never counted as hung
+		nosolLocal(a, true);
+		toast('The sign at ' + houseLabel(a) + ' is on record from before this walk, or from someone else, so it stays.', 7000);
 	}
 	function noSolicitSay(where, msg, isErr) {
 		if (where === 'pocket' && document.getElementById('zdh-pocket')) { var n = document.getElementById('pk-note'); if (n) { n.textContent = msg; } POCKET.noteUntil = Date.now() + 8000; if (navigator.vibrate) { try { navigator.vibrate(isErr ? [60, 60, 60] : 120); } catch (e) {} } return; }
@@ -3523,19 +3781,22 @@
 	}
 	setInterval(waterCheck, 60000);
 	function showFinish() {
+		/* "Mark the other N delivered too" starts unticked and Hangers hung starts at the houses ticked, so a house skipped on purpose
+		   is never recorded as delivered unless the walker says so. */
 		var ses = session(), d = D.cluster; if (!ses || !d) { return; }
 		var old = document.getElementById('dv-finish-box'); if (old) { old.remove(); }
 		var wrap = el('<div class="zdh-install-wrap" id="dv-finish-box" role="dialog" aria-modal="true"><div class="zdh-install-sheet zdh-sheet-scroll"></div></div>');
 		var box = wrap.firstChild;
 		installRoot().appendChild(wrap);
 		var wn = ses.walk || 1, list = walkList(d), multi = list.length > 1, mine = multi ? walkHouses(d, wn) : d.addresses;
-		var done = mine.filter(function (a) { return ses.delivered[a.id]; }).length, remaining = mine.length - done;
+		var left = F.finishCounts(mine, ses.delivered, ses.nosolicit), done = left.done, remaining = left.rest;
 		var others = list.filter(function (w) { return +w.n !== wn && w.status !== 'done'; }); // walks still to do after this one
 		var last = !others.length; // finishing this walk completes the cluster
 		var clusterDone = d.addresses.filter(function (a) { return ses.delivered[a.id]; }).length;
 		box.innerHTML = '<div><h2 class="zdh-install-title">' + (multi ? 'Wrap up walk ' + wn + ' of ' + list.length : 'Wrap up') + '</h2><p class="zdh-help">' + done + ' of ' + mine.length + ' ticked' + (remaining ? ', ' + remaining + ' not passed.' : '.') + (multi && !last ? ' ' + others.length + ' walk' + (others.length > 1 ? 's' : '') + ' still to do.' : '') + '</p>' +
-			(remaining ? '<label class="zdh-check"><input type="checkbox" id="fin-rest" checked> ' + tx('Mark the other ' + remaining + ' delivered too', 'I hung the remaining ' + remaining + ' too: mark them delivered') + '</label>' : '') +
-			(last ? '<div class="zdh-grid"><label>Hangers hung<input type="number" id="fin-qty" value="' + (remaining ? clusterDone + remaining : clusterDone) + '"></label><label>By<input type="text" id="fin-by" list="zdh-team" value="' + esc(d.delivered_by || recall('deliverer') || C.userName || '') + '"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label><label class="zdh-span2">Notes<textarea id="fin-notes" rows="2">' + esc(d.notes || '') + '</textarea></label></div>' : '<div class="zdh-grid"><label>By<input type="text" id="fin-by" list="zdh-team" value="' + esc(d.delivered_by || recall('deliverer') || C.userName || '') + '"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label></div>') +
+			(left.signs ? '<p class="zdh-help">' + left.signs + ' No Soliciting ' + (left.signs === 1 ? 'house is' : 'houses are') + ' left off and not counted.</p>' : '') +
+			(remaining ? '<label class="zdh-check"><input type="checkbox" id="fin-rest"> ' + tx('Mark the other ' + remaining + ' delivered too', 'I hung the remaining ' + remaining + ' too: mark them delivered') + '</label>' : '') +
+			(last ? '<div class="zdh-grid"><label>Hangers hung<input type="number" id="fin-qty" value="' + clusterDone + '"></label><label>By<input type="text" id="fin-by" list="zdh-team" value="' + esc(d.delivered_by || recall('deliverer') || C.userName || '') + '"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label><label class="zdh-span2">Notes<textarea id="fin-notes" rows="2">' + esc(d.notes || '') + '</textarea></label></div>' : '<div class="zdh-grid"><label>By<input type="text" id="fin-by" list="zdh-team" value="' + esc(d.delivered_by || recall('deliverer') || C.userName || '') + '"><datalist id="zdh-team">' + peopleNames().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist></label></div>') +
 			'<div class="zdh-actions"><button class="zdh-secondary" id="fin-cancel">Keep going</button><button class="zdh-primary" id="fin-go">' + (last ? (multi ? 'Finish the cluster' : 'Finish') : 'Finish walk ' + wn) + '</button></div>' +
 			'<p class="zdh-help" style="text-align:center;margin-top:.8rem"><button type="button" class="zdh-linkbtn" id="fin-leave">Stop for now</button>' + tx('', ': what you ticked is saved and you can resume from Clusters') + '</p></div>';
 		document.getElementById('fin-leave').addEventListener('click', function () { wrap.remove(); leaveDelivery('Stopped for now. Tap Resume on the cluster when you\'re back.'); });
@@ -3559,7 +3820,11 @@
 				if (multi && full.cluster_done === false) { showNextWalk(full, wn); return; }
 				var w = (full.enrichment || {}).weather || {};
 				S.nd = makeND(); S.nd.step = 'done'; S.nd.savedId = full.id; S.nd.savedCount = full.delivered_count; S.nd.savedStatus = 'done'; S.nd.enrichment = full.enrichment; S.nd.uploaded = [];
-				S.nd.finishedMeta = { minutes: full.duration_min, temp: w.temp_f };
+				// the done screen says how far it was and Share names the route, as after a Quick Start walk; the length only when this
+				// phone has the whole walk
+				S.nd.savedDrop = full; S.nd.savedName = full.name || ''; S.nd.savedDate = full.drop_date || '';
+				var trk = (s0 && s0.track) || [], whole = !multi && F.wholeWalk(trk, full.duration_min);
+				S.nd.finishedMeta = { minutes: full.duration_min, temp: w.temp_f, walkM: whole ? quickWalkMeters({ track: trk }) : 0 };
 				S.tab = 'new'; render();
 			}).catch(function (e) {
 				if (isNetError(e)) {
@@ -3685,8 +3950,9 @@
 		if (!st.me) {
 			try { if (!st.map.getPane('zdhBeam')) { var pane = st.map.createPane('zdhBeam'); pane.style.zIndex = 390; pane.style.pointerEvents = 'none'; } } catch (e) {}
 			st.beam = L.marker(ll, { pane: 'zdhBeam', interactive: false, keyboard: false, icon: L.divIcon({ className: 'zdh-beam', html: '<div class="zdh-beam-in">' + BEAM_SVG + '</div>', iconSize: [80, 80], iconAnchor: [40, 40] }) }).addTo(st.map);
-			st.me = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 2, fillColor: ME_COLOR, fillOpacity: 1 }).addTo(st.map);
-			st.acc = L.circle(ll, { radius: acc, color: ME_COLOR, weight: 1, fillOpacity: 0.08 }).addTo(st.map);
+			// neither the dot nor its ring takes a tap: a house under the walker (or anywhere inside a wide ring) can still be ticked
+			st.me = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 2, fillColor: ME_COLOR, fillOpacity: 1, interactive: false }).addTo(st.map);
+			st.acc = L.circle(ll, { radius: acc, color: ME_COLOR, weight: 1, fillOpacity: 0.08, interactive: false }).addTo(st.map);
 		} else { st.me.setLatLng(ll); st.acc.setLatLng(ll); st.acc.setRadius(acc); if (st.beam) { st.beam.setLatLng(ll); } }
 		try { var be = st.beam && st.beam.getElement ? st.beam.getElement() : null, inn = be && be.querySelector ? be.querySelector('.zdh-beam-in') : null; if (inn) { inn.style.transform = 'rotate(' + Math.round(heading || 0) + 'deg)'; inn.style.opacity = heading == null ? '0' : '1'; } } catch (e) {}
 	}
@@ -3724,7 +3990,7 @@
 				var q2 = quick();
 				if (!q2 || q2.started !== q.started) {
 					// the walk was saved or discarded while this record was still being created (signal came back right
-					// at Done — the walker's border walk) — it would sit under "In progress" for ever, so it goes straight away
+					// at Done): it would sit under "In progress" for ever, so it goes straight away
 					logEv('quick.live', '#' + r.id + ' created after the walk ended — discarded');
 					discardLiveQuick(r.id); S.drops = null;
 					return false;
@@ -3752,7 +4018,7 @@
 	}
 	setInterval(function () { if (quick()) { quickSync(); } }, 20000);
 	/* this phone still had a walk that is already saved on the site (counted from Clusters → Count the houses, or
-	   from another phone). Before, the phone re-created a live record and the walk was later saved a second time. */
+	   from another phone): no live record is made for it again. */
 	function alreadySavedQuick(id) {
 		var q = quick();
 		stopGps(); saveQuick(null); paceReset(); S.drops = null;
@@ -3988,10 +4254,8 @@
 				next(i + 1);
 			}).catch(function (e) { nd.error = 'House lookup failed: ' + e.message; nd.step = 'draw'; logEv('quick.done', 'lookup failed: ' + e.message); S.tab = 'quick'; render(); toast('Could not look up the houses (' + e.message + '). The walk is kept on this phone' + (q.id ? ' and on the site' : '') + '. Tap Count the houses when you have signal.', 10000); });
 		})(0);
-		/* GPS holes (a locked screen, a pocket, the border with no signal…). the walker walks those streets anyway and
-		   confirms them on the review map — but the houses were only there if they happened to sit near the recorded
-		   track. Now the stretch between the last fix before a hole and the first one after it is looked up too; those
-		   houses arrive grey (not selected) so one tap on a dot or a road adds them. */
+		/* GPS holes (a locked screen, a pocket, no signal): the streets are walked all the same. The stretch between the
+		   last fix before a hole and the first one after it is looked up too, for the review map; those houses arrive grey (not selected) so one tap on a dot or a road adds them. */
 		function gapCandidates() {
 			var shapes = [];
 			(q.gaps || []).forEach(function (gp) {
@@ -4106,7 +4370,7 @@
 
 	/* ===================================================== CLUSTERS */
 	var logMap = null, logLayers = {};
-	/* the walker likes the map for looking back at past routes: a card's Map button brings its route into view and lights it up. */
+	/* The map also looks back at past routes: a card's Map button brings its route into view and lights it up. */
 	function showOnLogMap(id) {
 		var m = logMap, L1 = logLayers[id];
 		if (!m || !L1 || !L1.pts.length) { toast('This cluster has no route drawn on the map.'); return; }
@@ -4132,8 +4396,7 @@
 		var drops = S.drops, st = S.stats || {};
 		var totalResp = 0, totalConv = 0, anyUp = false;
 		drops.forEach(function (d) { if (d.responses != null) { totalResp += d.responses; anyUp = true; } if (d.converted != null) { totalConv += d.converted; anyUp = true; } });
-		// "Houses on file" always equalled "Hangers hung" on the phone — this month's count says more, and the
-		// miles walked are on the wide screen. The month is the phone's own.
+		// This month's count; the miles walked are on the wide screen. The month is the phone's own.
 		var ym = todayISO().slice(0, 7), monthHung = 0, walkedM = 0;
 		drops.forEach(function (d) {
 			if (d.status !== 'done') { return; }
@@ -4190,7 +4453,7 @@
 	/* Copy a finished cluster into a new planned one (same houses), for the next round. */
 	function replan(id) {
 		api('drops/' + id).then(function (d) {
-			var addresses = d.addresses.map(function (a) { return { number: a.house_number, unit: a.unit, street: a.street, city: a.city, state: a.state, zip: a.zip, lat: a.lat, lng: a.lng, source: a.source, confidence: a.confidence, seg: a.road_seg_id, apn: a.apn }; });
+			var addresses = d.addresses.map(function (a) { return { number: a.house_number, unit: a.unit, street: a.street, city: a.city, state: a.state, zip: a.zip, lat: a.lat, lng: a.lng, source: a.source, confidence: a.confidence, seg: a.road_seg_id, parcel: a.parcel }; });
 			var f = S.nd.form;
 			return api('drops', { method: 'POST', body: { drop: { drop_date: todayISO(), drop_time: '', delivered_by: f.delivered_by, hanger_type: f.hanger_type, hanger_side: f.hanger_side, service: C.service || '', city: d.city, state: d.state, zip: d.zip, county: d.county, streets_summary: d.streets_summary, description: d.description, notes: '', lat: d.lat, lng: d.lng, attachment_ids: [], status: 'planned', revisit_days: d.revisit_days, method: 'map', name: (d.name || d.streets_summary) + ' (again)' }, geometry: d.geometry || {}, addresses: addresses, streets: d.streets.map(function (s) { return { street: s.street, city: s.city, zip: s.zip, coverage: s.coverage, low: s.low_number, high: s.high_number, count: s.address_count }; }) } });
 		}).then(function () { S.drops = null; render(); }).catch(function (e) { toastError(e); });
@@ -4215,10 +4478,10 @@
 			var houses = full.addresses.filter(function (a) { return a.lat != null; }).map(function (a) { return { k: String(a.id), lat: a.lat, lng: a.lng, seg: a.road_seg_id != null ? +a.road_seg_id : null, street: a.street, street_key: a.street_key }; });
 			if (!houses.length) { throw new Error('This cluster has no mapped houses to split.'); }
 			var g = full.geometry || {}, start = g.strokes && g.strokes[0] && g.strokes[0].points ? g.strokes[0].points[0] : null;
-			var W = planWalks(houses, g.segments || [], { size: size, style: style, perHour: +C.walkRate || 40, start: start });
+			var W = planWalks(houses, g.segments || [], { size: size, style: style, perHour: +C.walkRate || 50, start: start });
 			var assign = {};
 			W.walks.forEach(function (w) { w.keys.forEach(function (k, i) { assign[k] = [w.n, i]; }); });
-			var meta = { size: W.size, style: W.style, per_hour: W.perHour, list: W.walks.map(function (w) { return { n: w.n, count: w.count, est_min: w.est_min, streets: w.streets.join(', '), status: 'planned' }; }) };
+			var meta = { size: W.size, style: W.style, per_hour: W.perHour, v: W.v || undefined, list: W.walks.map(F.walkMeta) };
 			return api('drops/' + id + '/walks', { method: 'POST', body: { walks: meta, assign: assign } });
 		});
 	}
@@ -4290,9 +4553,9 @@
 		if (w.wind_mph != null) { ctx.push('wind ' + w.wind_mph + ' mph' + (w.wind_direction ? ' ' + w.wind_direction : '') + (w.wind_gusts_mph ? ' (gusts ' + w.wind_gusts_mph + ')' : '')); }
 		if (w.aqi_us != null) { ctx.push('AQI ' + w.aqi_us); } else if (ss.aqi != null) { ctx.push('AQI ' + ss.aqi + ' (screenshot)'); }
 		if (w.daily_high_f != null) { ctx.push('high ' + tempText(w.daily_high_f)); }
-		if (e.fire_hazard_zone) { ctx.push('🔥 ' + e.fire_hazard_zone); }
+		if (e.hazard_zone) { ctx.push(hazardWords('zone') + ': ' + e.hazard_zone); }
 		if (e.elevation_ft != null) { ctx.push('⛰ ' + (metric() ? Math.round(Number(e.elevation_ft) * 0.3048) + ' m' : e.elevation_ft + ' ft')); }
-		if (e.fire_history && e.fire_history.last_fire_year) { ctx.push('past fire ' + e.fire_history.last_fire_year + (e.fire_history.fires > 1 ? ' (' + e.fire_history.fires + ' fires)' : '')); }
+		if (e.hazard_year) { ctx.push('past ' + hazardWords('event') + ' ' + e.hazard_year + (e.past_events > 1 ? ' (' + e.past_events + ' on record)' : '')); }
 		if (e.miles_to_coast != null) { ctx.push((metric() ? Math.round(Number(e.miles_to_coast) * 1.609344 * 10) / 10 + ' km' : e.miles_to_coast + ' mi') + ' to the coast'); }
 		if (c.acs_level === 'ZIP' && c.zip) { ctx.push('ZIP ' + c.zip + ' figures' + (c.acs_year ? ' (ACS ' + c.acs_year + ')' : '') + ':'); }
 		if (c.median_household_income) { ctx.push('income $' + Math.round(c.median_household_income / 1000) + 'k'); }
@@ -4301,8 +4564,7 @@
 		if (c.owner_occupied_pct != null) { ctx.push(c.owner_occupied_pct + '% owner-occ.'); }
 		var dueTxt = '';
 		if (!planned && d.revisit_due) { var n = daysUntil(d.revisit_due); dueTxt = '<br><strong>Revisit:</strong> ' + esc(fmtDate(d.revisit_due, true)) + ' (' + (n < 0 ? Math.abs(n) + ' days overdue' : 'in ' + n + ' days') + ') &bull; <a href="' + esc(url('export?_wpnonce=' + encodeURIComponent(C.nonce) + '&type=ics&drop=' + d.id)) + '">add to calendar</a>'; }
-		// the side bar says the status, in the map legend's colours (blue = covered, green = planned, pink = in progress, orange = to be done);
-		// the old per-cluster colour was arbitrary
+		// the side bar says the status, in the map legend's colours (blue = covered, green = planned, pink = in progress, orange = to be done)
 		var color = isTodo(d) ? COLOR_TODO : (planned ? COLOR_PLANNED : (active ? COLOR_ACTIVE : COLOR_DONE));
 		var timing = '';
 		if (!planned && d.started_at) { var pc = paceOf(d); timing = '<br><strong>Walked:</strong> ' + esc(fmtTime(String(d.started_at).slice(11, 16))) + (d.finished_at ? ' – ' + esc(fmtTime(String(d.finished_at).slice(11, 16))) : ' (in progress)') + (d.duration_min != null ? ' &bull; ' + esc(fmtMin(d.duration_min)) : '') + (d.walked_m ? ' &bull; ' + esc(fmtMiles(d.walked_m)) : '') + (pc ? ' &bull; ' + pc + ' an hour' : ''); }
@@ -4314,7 +4576,7 @@
 				return '<div class="zdh-walk-row zdh-walk-' + esc(st) + '"><span class="zdh-walk-swatch" style="background:' + walkColor(+w.n) + '">' + icon + '</span><span class="zdh-walk-main"><strong>Walk ' + w.n + '</strong> &bull; ' + (st === 'planned' ? c[1] + ' houses' : c[0] + ' of ' + c[1]) + (w.est_min && st !== 'done' ? ' &bull; ≈ ' + esc(fmtMin(w.est_min)) : '') + (st === 'in_progress' ? ' &bull; <em>in progress</em>' : (st === 'done' ? ' &bull; done' : '')) + '<br><span class="zdh-walk-streets">' + esc(w.streets || '') + '</span></span>' + (!planned && !active ? '' : (st === 'done' || +w.n === nextN ? '' : '<button type="button" class="zdh-mini" data-walk="' + w.n + '">' + (st === 'in_progress' ? 'Resume' : 'Start') + '</button>')) + '</div>';
 			}).join('') + '</div>';
 		}
-		var canSplit = planned && !multi && d.address_count > (+C.walkSize || 60);
+		var canSplit = planned && !multi && d.address_count > (+C.walkSize || 50);
 		var open = !!OPEN_CARDS[d.id];
 		var BTNS = '<div class="zdh-drop-btns">' + (planned ? '<button type="button" class="zdh-mini zdh-mini-primary" data-a="start">' + (multi ? 'Start walk ' + nextN : 'Start delivering') + '</button>' : '') + (active ? '<button type="button" class="zdh-mini zdh-mini-primary" data-a="start">' + (multi ? 'Resume walk ' + nextN : 'Resume') + '</button>' : '') + (logLayers[d.id] && logLayers[d.id].pts.length ? '<button type="button" class="zdh-mini" data-a="showmap" title="Show this route on the map above">📍 Map</button>' : '') + (planned ? '' : '<button type="button" class="zdh-mini" data-a="share" title="Send a summary of this walk (Messages, Mail…)">Share</button>') + '<button type="button" class="zdh-mini zdh-more" data-a="more" aria-expanded="false">More ▾</button></div>' +
 			'<div class="zdh-drop-btns zdh-drop-more" hidden>' + (planned ? '<button type="button" class="zdh-mini" data-a="route">Edit route</button>' + (canSplit ? '<button type="button" class="zdh-mini" data-a="split">Split into walks</button>' : '') + '<button type="button" class="zdh-mini" data-a="done">Mark done</button>' : '') + (active ? '<button type="button" class="zdh-mini" data-a="done">Mark done</button><button type="button" class="zdh-mini" data-a="reset">Back to planned</button>' : '') + '<button type="button" class="zdh-mini" data-a="addr">Houses</button><button type="button" class="zdh-mini" data-a="uptake">Edit</button>' + (planned || active ? '' : '<button type="button" class="zdh-mini" data-a="enrich">Refresh data</button>') + (C.isAdmin ? '<button type="button" class="zdh-mini zdh-danger" data-a="del">Delete</button>' : '') + '</div>' + '<div class="zdh-drop-extra" hidden></div>';
@@ -4358,12 +4620,12 @@
 			splitBtn.addEventListener('click', function () {
 				if (!extra.hidden && extra.dataset.mode === 'split') { extra.hidden = true; return; }
 				extra.hidden = false; extra.dataset.mode = 'split';
-				extra.innerHTML = '<p class="zdh-help">Split this route into walks of about this many houses, each a contiguous stretch in walking order.</p><div class="zdh-grid"><label>Houses per walk<input type="number" class="m-size" inputmode="numeric" min="5" max="500" value="' + esc(+recall('walk_size') || +C.walkSize || 60) + '"></label><label>Walk style<select class="m-style"><option value="loop">Loop the block: one side, round and back</option><option value="street">Street by street: both sides, then the next</option></select></label></div><div class="zdh-actions"><button type="button" class="zdh-secondary m-cancel">Cancel</button><button type="button" class="zdh-primary m-split">Split</button></div>';
+				extra.innerHTML = '<p class="zdh-help">Split this route into walks of about this many houses, each a contiguous stretch in walking order.</p><div class="zdh-grid"><label>Houses per walk<input type="number" class="m-size" inputmode="numeric" min="5" max="500" value="' + esc(+recall('walk_size') || +C.walkSize || 50) + '"></label><label>Walk style<select class="m-style"><option value="loop">Loop the block: one side, round and back</option><option value="street">Street by street: both sides, then the next</option></select></label></div><div class="zdh-actions"><button type="button" class="zdh-secondary m-cancel">Cancel</button><button type="button" class="zdh-primary m-split">Split</button></div>';
 				extra.querySelector('.m-style').value = recall('route_style') || C.routeStyle || 'loop';
 				extra.querySelector('.m-cancel').addEventListener('click', function () { extra.hidden = true; });
 				extra.querySelector('.m-split').addEventListener('click', function (ev) {
 					ev.target.disabled = true; ev.target.textContent = 'Splitting…';
-					var size = Math.max(5, Math.min(500, parseInt(extra.querySelector('.m-size').value, 10) || 60)), style = extra.querySelector('.m-style').value;
+					var size = Math.max(5, Math.min(500, parseInt(extra.querySelector('.m-size').value, 10) || 50)), style = extra.querySelector('.m-style').value;
 					store('walk_size', String(size)); store('route_style', style);
 					splitExisting(d.id, size, style).then(function () { S.drops = null; render(); }).catch(function (err) { ev.target.disabled = false; ev.target.textContent = 'Split'; extra.insertAdjacentHTML('beforeend', '<div class="zdh-error">' + esc(err.message) + '</div>'); });
 				});
@@ -4426,7 +4688,7 @@
 					// the walk's times: on the chosen date (a finish before the start is the next morning)
 					var date = q('.u-date') || d.drop_date, from = q('.u-from'), to = q('.u-to');
 					if (date && from) { body.started_at = date + ' ' + from + ':00'; body.drop_time = from; }
-					if (date && to) { var fd = date; if (from && to < from) { var nx = new Date(date + 'T12:00:00'); nx.setDate(nx.getDate() + 1); fd = nx.toISOString().slice(0, 10); } body.finished_at = fd + ' ' + to + ':00'; }
+					if (date && to) { var fd = date; if (from && to < from) { var nx = new Date(date + 'T12:00:00Z'); nx.setUTCDate(nx.getUTCDate() + 1); fd = nx.toISOString().slice(0, 10); } body.finished_at = fd + ' ' + to + ':00'; }
 				}
 				api('drops/' + d.id, { method: 'POST', body: body }).then(function () { S.drops = null; render(); }).catch(function (err) { extra.insertAdjacentHTML('beforeend', '<div class="zdh-error">' + esc(err.message) + '</div>'); });
 			});
@@ -4454,7 +4716,7 @@
 		main.innerHTML =
 			'<div class="zdh-card"><h2>' + tx('Check an address', 'Did this address get a door hanger?') + '</h2>' +
 				'<p class="zdh-help">' + tx('Street address only, e.g. <em>4100 Example Dr</em>.', 'Type the customer\'s street address (no names are stored here, only addresses). Example: <em>4100 Example Dr</em> or <em>4400 Example St, Exampleton 00000</em>. Planned routes don\'t count until they are marked done.') + '</p>' +
-				'<div class="zdh-lookup-row"><input type="text" id="lk-q" placeholder="123 Street Name, City ZIP" autocomplete="off"><button class="zdh-primary" id="lk-go">Check</button></div>' +
+				pcSay('<div class="zdh-lookup-row"><input type="text" id="lk-q" placeholder="123 Street Name, City ZIP" autocomplete="off"><button class="zdh-primary" id="lk-go">Check</button></div>') +
 				'<div id="lk-out"></div>' +
 			'</div>' +
 			'<div class="zdh-card zdh-desk"><h3>Check a list</h3><p class="zdh-help">One address per line (paste from a spreadsheet).</p><textarea id="lk-bulk" rows="5" placeholder="4100 Example Dr\n4400 Example St"></textarea><button class="zdh-secondary" id="lk-bulk-go">Check all</button><div id="lk-bulk-out"></div></div>' +
@@ -4492,7 +4754,7 @@
 		var ns = C.crm || {};
 		if (!ns.ready) {
 			if (!C.isAdmin) { return ''; }
-			return '<div class="zdh-card zdh-ns"><h2>CRM customers</h2><p class="zdh-help">' + (ns.hasKey ? 'The CRM is connected, but no salesperson is chosen yet. Under Zorderz → Doorhangers → CRM cross-check, pick the one user whose customers this card may check.' : 'Not connected yet. The site administrator adds the CRM login on Zorderz → Settings and picks the one salesperson whose customers this card may check on Zorderz → Doorhangers.') + '</p></div>';
+			return '<div class="zdh-card zdh-ns"><h2>CRM customers</h2><p class="zdh-help">' + (ns.hasKey ? 'The CRM is connected, but no salesperson is chosen yet. Under Zorderz → Doorhangers → CRM cross-check, pick the one user whose customers this card may check.' : 'Not connected yet. The site administrator adds the CRM login on Zorderz → Credentials and picks the one salesperson whose customers this card may check on Zorderz → Doorhangers.') + '</p></div>';
 		}
 		var who = esc(ns.owner) + '\'s';
 		var whoLong = esc(ns.owner) + '\'s People, Companies and the customers behind ' + esc(ns.owner) + '\'s Leads';
@@ -4539,7 +4801,7 @@
 				return '<div class="zdh-ns-del">✓ ' + esc(fmtDate(d.drop_date, true)) + (d.drop_time ? ' ' + esc(fmtTime(d.drop_time)) : '') + ' &bull; ' + esc(d.drop_name || ('Cluster #' + d.drop_id)) + (d.hanger_type ? ' &bull; ' + esc(d.hanger_type) : '') + (d.delivered_by ? ' &bull; by ' + esc(d.delivered_by) : '') + '</div>';
 			}).join('');
 			return '<li class="zdh-ns-match"><div class="zdh-ns-top"><a href="' + esc(m.url) + '" target="_blank" rel="noopener" class="zdh-ns-name">' + esc(m.name) + '</a> <span class="zdh-status zdh-st-yes">' + esc(m.kind) + '</span></div>' +
-				'<div class="zdh-ns-addr">' + esc(m.address) + (m.level === 'building' ? ' <span class="zdh-warn">same building, unit not confirmed</span>' : '') + (m.level === 'spelling' && m.deliveries[0] ? ' <span class="zdh-warn">spelled differently in the CRM; matched to ' + esc(m.deliveries[0].full_address) + '</span>' : '') + (m.zip_checked ? '' : ' <span class="zdh-muted">(ZIP not checked)</span>') + '</div>' + lead + lines + '</li>';
+				'<div class="zdh-ns-addr">' + esc(m.address) + (m.level === 'building' ? ' <span class="zdh-warn">same building, unit not confirmed</span>' : '') + (m.level === 'spelling' && m.deliveries[0] ? ' <span class="zdh-warn">spelled differently in the CRM; matched to ' + esc(m.deliveries[0].full_address) + '</span>' : '') + (m.zip_checked ? '' : pcSay(' <span class="zdh-muted">(ZIP not checked)</span>')) + '</div>' + lead + lines + '</li>';
 		}).join('') + '</ul>';
 	}
 	/* a check that read people but no addresses can never match — say so plainly instead of "no customer". */
@@ -4552,14 +4814,14 @@
 		return ' <div class="zdh-warn" style="margin-top:6px">⚠ No street addresses were readable, so nothing could match. ' + why + (sh.shape ? ' <span class="zdh-muted">Address fields seen: ' + esc(sh.shape) + '</span>' : '') + '. Send this line (or Export → Diagnostics) to whoever looks after the app.</div>';
 	}
 	function statusBadge(s) {
-		var map = { delivered: ['zdh-st-yes', '✓ Delivered'], likely: ['zdh-st-likely', '~ Likely (street covered)'], street_partial: ['zdh-st-maybe', '? Street covered, number not on file'], planned: ['zdh-st-maybe', '⏳ On an upcoming route'], none: ['zdh-st-no', 'No record'], invalid: ['zdh-st-no', 'Could not read address'] };
+		var map = { delivered: ['zdh-st-yes', '✓ Delivered'], no_solicit: ['zdh-st-no', '🚫 No hanger left here'], likely: ['zdh-st-likely', '~ Likely (street covered)'], street_partial: ['zdh-st-maybe', '? Street on file, this house is not'], planned: ['zdh-st-maybe', '⏳ On an upcoming route'], none: ['zdh-st-no', 'No record'], invalid: ['zdh-st-no', 'Could not read address'] };
 		var m = map[s] || map.none;
 		return '<span class="zdh-status ' + m[0] + '">' + m[1] + '</span>';
 	}
 	function lookupResult(r) {
-		var html = '<div class="zdh-lookup-res">' + statusBadge(r.status) + ' <span class="zdh-muted">' + (r.corrected ? 'checked as: ' : 'parsed as: ') + esc((r.parsed.number + ' ' + r.parsed.street).trim()) + (r.parsed.unit ? ' #' + esc(r.parsed.unit) : '') + (r.parsed.zip ? ' ' + esc(r.parsed.zip) : '') + '</span>';
+		var html = '<div class="zdh-lookup-res">' + statusBadge(r.no_solicit && r.status !== 'delivered' ? 'no_solicit' : r.status) + ' <span class="zdh-muted">' + (r.corrected ? 'checked as: ' : 'parsed as: ') + esc((r.parsed.number + ' ' + r.parsed.street).trim()) + (r.parsed.unit ? ' #' + esc(r.parsed.unit) : '') + (r.parsed.zip ? ' ' + esc(r.parsed.zip) : '') + '</span>';
 		if (r.no_solicit) { html += '<div class="zdh-fix zdh-nosol-note">🚫 <strong>No Soliciting sign</strong> noted here on ' + esc(r.no_solicit.noted) + (r.no_solicit.address ? ' (' + esc(r.no_solicit.address) + ')' : '') + ': no hanger is left at this house, and routes skip it.</div>'; }
-		if (r.corrected) { html += '<div class="zdh-fix">✎ Spelling corrected: you typed <strong>' + esc(r.corrected.typed) + '</strong>, checked <strong>' + esc(r.corrected.street) + '</strong> (' + esc(r.corrected.how) + (r.corrected.source === 'region' ? ', from the address map' : ', a street we delivered to') + '). Same house number' + (r.parsed.zip ? ' and ZIP' : '') + '.</div>'; }
+		if (r.corrected) { html += '<div class="zdh-fix">✎ Spelling corrected: you typed <strong>' + esc(r.corrected.typed) + '</strong>, checked <strong>' + esc(r.corrected.street) + '</strong> (' + esc(r.corrected.how) + (r.corrected.source === 'region' ? ', from the address map' : ', a street we delivered to') + '). Same house number' + (r.parsed.zip ? pcSay(' and ZIP') : '') + '.</div>'; }
 		if (r.suggestions && r.suggestions.length) { html += '<div class="zdh-fix">Did you mean ' + r.suggestions.map(function (x) { return '<button type="button" class="zdh-linkbtn zdh-suggest" data-q="' + esc(x + (r.parsed.zip ? ' ' + r.parsed.zip : '')) + '">' + esc(x) + '</button>'; }).join(' or ') + '? (More than one street fits, so the app didn\'t pick one.)</div>'; }
 		if (r.matches.length) {
 			html += '<ul class="zdh-list">' + r.matches.map(function (m) { return '<li><strong>' + esc(m.full_address) + '</strong><br>Drop #' + m.drop_id + ' &bull; ' + esc(fmtDate(m.drop_date)) + (m.drop_time ? ' ' + esc(fmtTime(m.drop_time)) : '') + ' &bull; ' + esc(m.hanger_type) + ' &bull; by ' + esc(m.delivered_by || '–') + ' &bull; ' + esc(m.confidence) + ' (' + esc(m.source) + ')</li>'; }).join('') + '</ul>';
@@ -4571,7 +4833,7 @@
 			html += '<div class="zdh-muted" style="margin-top:6px">Not delivered yet, but on a route:</div><ul class="zdh-list">' + r.upcoming.map(function (u) { return '<li><strong>' + esc(u.full_address) + '</strong><br>' + esc(u.name || ('Cluster #' + u.drop_id)) + ' &bull; ' + (u.status === 'in_progress' ? 'being delivered now' : 'planned for ' + esc(fmtDate(u.drop_date))) + (u.delivered_by ? ' &bull; ' + esc(u.delivered_by) : '') + '</li>'; }).join('') + '</ul>';
 		}
 		html += nearbyHTML(r);
-		if (r.status === 'none' && !r.nearby) { html += '<p class="zdh-muted">Nothing on file for this street. Double-check the spelling or add the ZIP.</p>'; }
+		if (r.status === 'none' && !r.nearby) { html += pcSay('<p class="zdh-muted">Nothing on file for this street. Double-check the spelling or add the ZIP.</p>'); }
 		return html + '</div>';
 	}
 	/* "did the app actually find that address?": when the house isn't on file as delivered, the server finds it on
@@ -4604,9 +4866,9 @@
 		var u = url('export?_wpnonce=' + encodeURIComponent(C.nonce) + '&type=');
 		main.innerHTML = '<div class="zdh-card"><h2>Export</h2><p class="zdh-help zdh-desk">Everything lives in your WordPress database; these downloads are for spreadsheets, backups, or matching against a customer list elsewhere.</p>' +
 			'<div class="zdh-export-btns">' +
-				'<a class="zdh-primary" href="' + esc(u + 'addresses') + '">Download addresses CSV</a><p class="zdh-muted">One row per house: address, ZIP, coordinates, APN, drop date, hanger type and side, deliverer, weather and wind, fire zone, neighborhood stats.</p>' +
+				'<a class="zdh-primary" href="' + esc(u + 'addresses') + pcSay('">Download addresses CSV</a><p class="zdh-muted">One row per house: address, ZIP, coordinates, parcel number, drop date, hanger type and side, deliverer, weather and wind, hazard zone, neighborhood stats.</p>') +
 				'<a class="zdh-primary" href="' + esc(u + 'drops') + '">Download drops CSV</a><p class="zdh-muted">One row per distribution run (and planned route) with totals, revisit dates, uptake and screenshot links.</p>' +
-				'<a class="zdh-secondary" href="' + esc(u + 'json') + '">Download full JSON backup</a><p class="zdh-muted">Raw tables (drops, addresses, streets) including the Ai analysis and geometry.</p>' +
+				(C.isAdmin ? '<a class="zdh-secondary" href="' + esc(u + 'json') + '">Download full JSON backup</a><p class="zdh-muted">Raw tables (drops, addresses, streets) including the Ai analysis and geometry.</p>' : '') + // the server gives it to an administrator only
 			'</div><div id="ex-stats" class="zdh-muted"></div></div>' +
 			'<div class="zdh-card" id="zdh-diag"><h2>Diagnostics</h2><p class="zdh-help">If a walk did not record the way you expected, this report shows what this phone did: GPS fixes and gaps, ticks, what reached the server, what is still waiting, errors. It holds no customer data: only addresses, times and counts.</p>' +
 				'<div class="zdh-actions zdh-diag-btns"><button type="button" class="zdh-primary" id="dg-share">Share report…</button><button type="button" class="zdh-secondary" id="dg-copy">Copy</button><button type="button" class="zdh-secondary" id="dg-send">Send to the site</button></div>' +
@@ -4758,7 +5020,7 @@
 
 	/* Startup: always land on Plan. A delivery that was active a few minutes ago (screen locked, app killed) is
 	   re-opened after the server confirms it is still in progress; anything stale, finished or deleted is cleared. */
-	(function boot() {
+	function boot() {
 		S.tab = 'new';
 		var t = recall('tab'); if (t === 'map' || t === 'lookup' || t === 'export') { S.tab = t; }
 		var ses = session(), q = quick();
@@ -4798,7 +5060,10 @@
 		}).catch(function (e) {
 			if (e.status === 404) { leaveDelivery('The delivery you had open was deleted, so it was cleared.', true); }
 		});
-	})();
+	}
+	// Somebody's walk or half-made plan goes on at once, and what waits on this phone to be sent goes at once; else the app starts when it is opened.
+	if (session() || quick() || loadDraft() || PENDING_DROP || outbox().length) { boot(); }
+	else { (window.zdzWhenShown || function (el, fn) { fn(); })(root, boot); }
 	/* "Still delivering?" also on a clock, so a walk that never gets another GPS fix still gets asked. */
 	setInterval(function () { var s = session(), q = quick(); if (s && S.tab === 'deliver') { askIfDone(s, 'planned'); } else if (q && !s && !q.ended) { askIfDone(q, 'quick'); } }, 60000);
 	}

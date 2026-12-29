@@ -21,7 +21,7 @@
  *     'citations' => [ [ 'url', 'title' ], ... ], 'usage' => [ in, cache_write_5m, cache_write_1h, cache_read, out, searches ],
  *     'model' => string, 'http' => int, 'stop' => string, 'usd' => float|null (null: the router prices it) ]
  *   or a WP_Error whose data is [ 'status' => http, 'kind' => overloaded|rate_limited|server|network|auth|bad_request|
- *     wrong_workspace|guard|refused|other, 'billed' => bool (the call probably ran), 'usage' => (when known) ].
+ *     wrong_workspace|guard|refused|cancelled|other, 'billed' => bool (the call probably ran), 'usage' => (when known) ].
  *
  * @package Zorderz
  */
@@ -42,7 +42,13 @@ interface ZDZ_LLM_Provider {
 	 */
 	public function capabilities();
 
-	/** One try. $deadline is unix seconds by which the answer must have arrived. */
+	/**
+	 * One try. $deadline is unix seconds by which the answer must have arrived.
+	 *
+	 * An adapter MAY also offer send_stream( array $neutral, $deadline, callable $on_text ): the same try, read as it
+	 * arrives, with the same answer or the same failure at the end (ZDZ_LLM_Anthropic has it). It is not part of this
+	 * interface, so no other adapter has to have it; the router uses it only when it is there.
+	 */
 	public function send( array $neutral, $deadline );
 
 	/**
@@ -77,7 +83,7 @@ final class ZDZ_LLM_Wire {
 	}
 
 	/** A failed try, said as one. The message is ours: a provider's own words never reach a page. */
-	public static function error( $kind, $status = 0, $billed = false, array $usage = null, $retry_after = 0.0 ) {
+	public static function error( $kind, $status = 0, $billed = false, ?array $usage = null, $retry_after = 0.0 ) {
 		$says = array(
 			'overloaded'      => __( 'The Ai is busy right now.', 'zorderz' ),
 			'rate_limited'    => __( 'The Ai is busy right now.', 'zorderz' ),
@@ -87,6 +93,7 @@ final class ZDZ_LLM_Wire {
 			'bad_request'     => __( 'The Ai could not take this request.', 'zorderz' ),
 			'wrong_workspace' => __( 'The Ai answered from the wrong account, so the answer was not used.', 'zorderz' ),
 			'refused'         => __( 'The Ai declined to answer this.', 'zorderz' ),
+			'cancelled'       => __( 'The answer was stopped.', 'zorderz' ),   // the caller stopped a streamed read
 			'other'           => __( 'The Ai could not answer.', 'zorderz' ),
 		);
 		$data = array( 'status' => (int) $status, 'kind' => $kind, 'billed' => (bool) $billed, 'retry_after' => (float) $retry_after );

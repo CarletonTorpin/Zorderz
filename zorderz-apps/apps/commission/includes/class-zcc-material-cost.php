@@ -7,23 +7,24 @@
  *  1. PRICE BOOK COSTS FOR A FAMILY. A line of a price-book family the business names here
  *     (ZDZ_Price_Book::is_family_line) whose cost book has no cost takes the supplier cost of the
  *     SKU the book matches it to (match_line → cost), times the units. A line the book prices
- *     at under half its price for that SKU is a fee or an upcharge, not the product: no cost.
+ *     at under half its price for that SKU (filter `zcc_family_fee_below`) is a fee or an
+ *     extra, not the product: no cost.
  *     A family line the book cannot price is flagged, never a silent $0.
- *  2. PURCHASE TAX ON MATERIALS. Every material cost carries the tax rate of the place it is
- *     bought: each supplier group has a tax area, each area a rate. Costs that are not a
- *     purchase price (a percent-of-billed estimate), $0 lines and service work are not taxed.
+ *  2. PURCHASE TAX. A material cost carries the tax the business pays when it buys, at the
+ *     rates it enters. Costs that are not a purchase price (a percent-of-billed estimate), $0
+ *     lines and service work are not taxed.
  *
- * WHY A START DATE, AND NOTHING BEFORE IT. An earned commission may be a wage, and how it is
- * worked out may have to be in a signed written plan. So the rules change nothing until the
- * business enters the day they apply from, and then only invoices PAID on or after that day (or
- * issued, when not yet paid). A day before today needs its own confirmation: it re-figures
- * commission not yet locked for invoices already paid. Locked rows are never recalculated.
+ * WHY A START DATE, AND NOTHING BEFORE IT. The rules change what people are paid, so check the
+ * local rules on pay first. Nothing changes until the business enters the day they apply from,
+ * and then only for invoices PAID on or after that day (or issued, when not yet paid). A day
+ * before today needs its own confirmation: it re-figures commission not yet locked for invoices
+ * already paid. Locked rows are never recalculated.
  * Until then the Material cost tab shows, per person and month, what the rules would change,
  * without writing anything (report_row).
  *
  * Every value is the business's: the families, the supplier groups, the tax areas and their
- * rates (option `zcc_material_cost_rules`, or the Identity Pack's costs file). Core ships none,
- * so with nothing configured the rules do nothing.
+ * rates (option `zcc_material_cost_rules`, the Material cost tab). With none the rules do
+ * nothing.
  *
  * @package Zorderz\Commission
  */
@@ -102,8 +103,9 @@ class ZCC_Material_Cost {
 				continue;
 			}
 			if ( ! is_numeric( $rate ) || (float) $rate < 0 || (float) $rate >= 100 ) {
+				$like = ! is_numeric( $rate ) && class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'type_it_like' ) ? ZDZ_Business_Profile::type_it_like( false ) : '';
 				/* translators: %s: a tax area's name. */
-				return [ 'ok' => false, 'error' => sprintf( __( 'The rate for %s must be a percent from 0 to under 100.', 'zorderz' ), $name ) ];
+				return [ 'ok' => false, 'error' => sprintf( __( 'The rate for %s must be a percent from 0 to under 100.', 'zorderz' ), $name ) . $like ];
 			}
 			$areas[ $name ] = round( (float) $rate, 4 );
 		}
@@ -213,8 +215,8 @@ class ZCC_Material_Cost {
 	 * The supplier cost for a family line, from the live price book. $units counts items (a
 	 * "double" match counts two; the larger of the two is used, never both multiplied).
 	 */
-	public static function family_cost( string $family, array $line, int $units ): array {
-		$none = [ 'cost' => 0.0, 'sku' => null, 'kind' => '', 'assumed' => [], 'why' => '', 'fee' => false ];
+	public static function family_cost( string $family, array $line, float $units ): array {
+		$none = [ 'cost' => 0.0, 'sku' => null, 'kind' => '', 'assumed' => [], 'why' => '', 'fee' => false, 'two' => false ];
 		if ( ! class_exists( 'ZDZ_Price_Book' ) ) {
 			return array_merge( $none, [ 'why' => 'no price book' ] );
 		}
@@ -225,14 +227,17 @@ class ZCC_Material_Cost {
 		}
 		$billed = (float) ( $line['unit_cost'] ?? 0 );
 		$book   = (float) ( $m['price'] ?? 0 );
-		if ( $billed > 0 && $book > 0 && $billed < 0.5 * $book ) {
-			return array_merge( $none, [ 'fee' => true, 'why' => 'billed under half the book price: a fee or upcharge' ] );
+		/** Below which share of the book's price a line of the family bills a fee or an extra, and not the product. */
+		$share = (float) apply_filters( 'zcc_family_fee_below', 0.5, $family );
+		if ( $billed > 0 && $book > 0 && $billed < $share * $book ) {
+			return array_merge( $none, [ 'fee' => true, 'why' => 'billed far under the book price: a fee or an extra' ] );
 		}
 		$each = ZDZ_Price_Book::cost( (string) $m['sku'] );
 		if ( null === $each || $each <= 0 ) {
 			return array_merge( $none, [ 'why' => 'no cost in the price book' ] );
 		}
-		$n = max( 1, $units, ! empty( $m['double'] ) ? 2 : 1 );
+		$n = $units > 0 ? $units : 1;
+		$n = ZCC_Classifier::units_number( empty( $m['double'] ) ? $n : max( 2, $n ) );
 		return [
 			'cost'    => round( $each * $n, 2 ),
 			'each'    => round( (float) $each, 2 ),
@@ -242,16 +247,19 @@ class ZCC_Material_Cost {
 			'assumed' => (array) ( $m['assumed'] ?? [] ),
 			'why'     => '',
 			'fee'     => false,
+			// Two products on one line, and the first one's cost was taken: no matter while both cost the same.
+			'two'     => ! empty( $m['both_choices'] ) && 1 < count( array_unique( array_map( static function ( $o ) { return sprintf( '%.2f', (float) ZDZ_Price_Book::cost( (string) ( $o['sku'] ?? '' ) ) ); }, (array) ( $m['options'] ?? [] ) ) ) ),
 		];
 	}
 
 	/**
 	 * Called by ZCC_Calc_Engine for each priced commissionable line, after its usual cost.
 	 *
-	 * @return array{applied:bool,cogs:float,source:string,steps:string[],material:array,flag?:string}
+	 * @return array{applied:bool,cogs:float,source:string,steps:string[],material:array,known:bool,flag?:string}
+	 *         known: the price book says what the line sells and what it costs, or that it bills a fee; flag: it is not sure
 	 */
-	public static function adjust_line( array $inv, array $line, array $cls, float $cogs, int $qty ): array {
-		$out = [ 'applied' => false, 'cogs' => $cogs, 'source' => '', 'steps' => [], 'material' => [] ];
+	public static function adjust_line( array $inv, array $line, array $cls, float $cogs, float $qty ): array {
+		$out = [ 'applied' => false, 'cogs' => $cogs, 'source' => '', 'steps' => [], 'material' => [], 'known' => false ];
 		if ( ! self::applies( $inv ) ) {
 			return $out;
 		}
@@ -271,14 +279,23 @@ class ZCC_Material_Cost {
 				}
 				$material['dealer'] = $fc['cost'];
 				$material['sku']    = $fc['sku'];
-			} elseif ( empty( $fc['fee'] ) ) {
+				$out['known']       = true;
+				if ( $fc['two'] ) {
+					$out['flag'] = __( 'This line names two products of the price book that do not cost the same, and the cost of the first one was taken. Name on the line which one it was.', 'zorderz' );
+				}
+			} elseif ( ! empty( $fc['fee'] ) ) {
+				$out['known'] = true;
+				if ( $qty > 1 || ZCC_Line_Size::of( $line, $inv ) ) {   // a fee is billed once, and has no size
+					$out['flag'] = __( 'This line was billed far under the price book, so it was read as a fee or an extra, without a cost. But it says a size, or more than one. If it sold goods, their cost is missing.', 'zorderz' );
+				}
+			} else {
 				$out['flag'] = sprintf( 'A %s line with no price book cost (%s), so $0 material cost was used. Check the size or the product on the invoice.', $family, '' !== $fc['why'] ? $fc['why'] : 'not matched' );
 			}
 		}
 
 		$item_id   = (string) ( $cls['item_id'] ?? '' );
 		$item      = '' !== $item_id ? zcc_item_get( $item_id ) : null;
-		$not_price = is_array( $item ) && ( 'service' === ( $item['type'] ?? '' ) || 'percent_of_billed' === (string) ( ZCC_Cost_Book::cost_attrs( $item_id, $item )['cost_type'] ?? '' ) );
+		$not_price = is_array( $item ) && ( 'service' === ( $item['type'] ?? '' ) || 'percent_of_billed' === (string) ( ZCC_Cost_Book::cost_attrs( $item_id, $item, self::invoice_day( $inv ) )['cost_type'] ?? '' ) );
 		if ( $new > 0.0001 && ! $not_price ) {
 			$group = '' !== $family ? (string) ( $cfg['families'][ $family ] ?? 'other' ) : 'other';
 			$r     = self::rate_for( $group );
@@ -311,30 +328,42 @@ class ZCC_Material_Cost {
 	 * One person, one month: commission and material cost by today's rules and by the new
 	 * ones. Nothing is written: no ledger rows (draft or locked), no audit of a calculation.
 	 * $invoices: tests pass them; otherwise the month is read from the billing system.
+	 * $rules: 'material', these rules; 'goods', the careful reading of a line (ZCC_Goods).
 	 */
-	public static function report_row( int $uid, string $ym, ?array $invoices = null ): array {
+	public static function report_row( int $uid, string $ym, ?array $invoices = null, string $rules = 'material' ): array {
 		if ( ! preg_match( '/^(\d{4})-(\d{2})$/', $ym, $m ) || ! checkdate( (int) $m[2], 1, (int) $m[1] ) ) {
 			return [ 'ok' => false, 'error' => 'Bad month.' ];
 		}
 		if ( null === $invoices ) {
 			if ( ! ZCC_FreshBooks::is_connected() ) {
-				return [ 'ok' => false, 'error' => 'The billing system is not connected.' ];
+				return [ 'ok' => false, 'error' => __( 'The billing system is not connected.', 'zorderz' ) ];
 			}
 			$start    = $ym . '-01';
 			$invoices = ZCC_FreshBooks::get_invoices( $start, gmdate( 'Y-m-t', strtotime( $start ) ), [ 'paid', 'partial' ] );
+			if ( ! $invoices && '' !== ZCC_FreshBooks::last_error() ) {
+				return [ 'ok' => false, 'error' => __( 'The invoices could not be loaded just now.', 'zorderz' ) ];
+			}
 		}
 		$mine = ZCC_Attribution::partition( $invoices, $uid )['matched'];
 
 		$prev_force = self::$force;
+		$prev_goods = ZCC_Goods::$force;
 		$prev_dry   = ZCC_Calc_Engine::$no_ledger;
+		$run        = static function ( bool $on ) use ( $mine, $uid, $ym, $rules ): array {
+			if ( 'goods' === $rules ) {
+				ZCC_Goods::$force = [ 'costs' => $on ] + ZCC_Goods::$force;
+			} else {
+				self::$force = $on ? 'on' : 'off';
+			}
+			return ZCC_Calc_Engine::calculate( $mine, $uid, $ym );
+		};
 		ZCC_Calc_Engine::$no_ledger = true;
 		try {
-			self::$force = 'off';
-			$before      = ZCC_Calc_Engine::calculate( $mine, $uid, $ym );
-			self::$force = 'on';
-			$after       = ZCC_Calc_Engine::calculate( $mine, $uid, $ym );
+			$before = $run( false );
+			$after  = $run( true );
 		} finally {
 			self::$force                = $prev_force;
+			ZCC_Goods::$force           = $prev_goods;
 			ZCC_Calc_Engine::$no_ledger = $prev_dry;
 		}
 		$pick = static function ( array $r ): array {

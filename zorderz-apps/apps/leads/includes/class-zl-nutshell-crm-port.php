@@ -1,19 +1,9 @@
 <?php
 /**
- * Zorderz Leads — Nutshell CRM adapter for the recovery port
+ * ZL_Nutshell_Crm_Port: the recovery of a failed lead, on Nutshell.
  *
- * Binds {@see ZL_Crm_Port} to the concrete CRM client ({@see ZL_Nutshell}). This is the
- * ONLY place the recovery flow touches the network. It uses only the CRM's read and
- * create primitives — never `edit_contact` — so read-only contact resolution is
- * guaranteed by what this class can call, not by a caller's discipline.
- *
- * The recovery-created lead carries a compact `[batch_tag]` marker in its note so a
- * later retry can find it again (adopt-not-twin) when a previous attempt created the
- * lead but lost the local id write-back.
- *
- * Not exercised by the no-WP harness (that uses a fake port); this is the production
- * binding. The mechanism it serves ({@see ZL_Lead_Recovery::recover()}) is proven
- * separately against the interface.
+ * Binds ZL_Crm_Port to the Nutshell client. It reads and creates, and never edits a contact. A lead it makes carries the
+ * search's tag in a note, so a later try finds it again instead of making a second one.
  *
  * @package Zorderz\Leads
  */
@@ -22,10 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// The plugin loads includes via a sorted glob, where 'class-*' sorts before
-// 'interface-*'. This class `implements ZL_Crm_Port`, which must be defined at class
-// declaration time — so pull the interface in explicitly (idempotent) rather than rely
-// on load order.
+// The interface must be there before this class, whatever order the files load in.
 require_once __DIR__ . '/interface-zl-crm-port.php';
 
 class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
@@ -72,7 +59,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 		} catch ( \Throwable $e ) {
 			// A read failure is "unknown", not "gone" — surface as null so the caller
 			// re-resolves rather than trusting a stale id.
-			error_log( 'ZL Recovery: get_contact failed for #' . $contact_id . ': ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: get_contact failed for #' . $contact_id . ': ' . $e->getMessage() );
 			return null;
 		}
 	}
@@ -91,7 +78,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 			),
 		);
 
-		$phone = self::normalize_phone( (string) ( $lead['phone'] ?? '' ) );
+		$phone = ZL_Place::phone( (string) ( $lead['phone'] ?? '' ) );
 		if ( $phone !== '' ) {
 			$contact['phone'] = array( array( 'number' => $phone ) );
 		}
@@ -101,14 +88,12 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 			$contact['email'] = array( array( 'address' => $email ) );
 		}
 
-		$address = self::parse_city_to_address( (string) ( $lead['city'] ?? '' ) );
+		$address = ZL_Place::parts( (string) ( $lead['city'] ?? '' ) );
 		if ( ! empty( $address ) ) {
 			$contact['address'] = array( $address );
 		}
 
-		// Business name from the profile (site-name fallback) — never a hardcoded literal.
-		$biz = (string) apply_filters( 'zl_business_name', get_bloginfo( 'name' ) );
-		$contact['description'] = trim( ( $biz !== '' ? $biz . ' ' : '' ) . 'customer — recovered by the lead generator' );
+		$contact['description'] = ZL_Lead_Generator::contact_words();
 
 		try {
 			$res = $this->ns->new_contact( $contact );
@@ -116,7 +101,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 				return (int) $res['id'];
 			}
 		} catch ( \Throwable $e ) {
-			error_log( 'ZL Recovery: create_contact failed: ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: create_contact failed: ' . $e->getMessage() );
 			throw $e; // let the mechanism classify it
 		}
 		return null;
@@ -142,7 +127,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 		try {
 			$hits = $this->ns->search_leads( $batch_tag, max( 1, (int) $limit ) );
 		} catch ( \Throwable $e ) {
-			error_log( 'ZL Recovery: dup-guard search_leads failed: ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: dup-guard search_leads failed: ' . $e->getMessage() );
 			return null;
 		}
 		if ( ! is_array( $hits ) ) {
@@ -157,11 +142,29 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 			if ( $id <= 0 ) {
 				continue;
 			}
-			// The batch tag is unique per batch and only this batch's recovery writes it
-			// into a lead's note, so a full-text hit on the tag is this batch's lead.
-			return $id;
+			// The tag names the search, not the lead: every lead recovered from it carries the
+			// same one. A hit is this lead only when it is on the same contact.
+			if ( $this->lead_has_contact( $id, $contact_id ) ) {
+				return $id;
+			}
 		}
 		return null;
+	}
+
+	/** Is this CRM lead on this contact? A lead that cannot be read is not taken for it. */
+	private function lead_has_contact( int $lead_id, int $contact_id ): bool {
+		try {
+			$lead = $this->ns->get_lead( $lead_id );
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz Leads: get_lead failed for #' . $lead_id . ': ' . $e->getMessage() );
+			return false;
+		}
+		foreach ( (array) ( is_array( $lead ) ? ( $lead['contacts'] ?? array() ) : array() ) as $c ) {
+			if ( is_array( $c ) && (int) ( $c['id'] ?? 0 ) === $contact_id ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -175,8 +178,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 	public function create_lead( array $lead, int $contact_id, string $batch_tag ): ?int {
 		$full_name = trim( (string) ( $lead['first_name'] ?? '' ) . ' ' . (string) ( $lead['last_name'] ?? '' ) );
 
-		// Prefer the description already refined for Nutshell's <101-char limit during
-		// the batch; fall back to a neutral summary. Never invent product nouns.
+		// The description the search wrote for this lead (the CRM takes 100 characters), else who it is about.
 		$desc = trim( (string) ( $lead['purchase_summary'] ?? '' ) );
 		if ( $desc === '' ) {
 			$desc = $full_name !== '' ? ( 'Follow-up: ' . $full_name ) : 'Recovered lead';
@@ -195,7 +197,7 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 		try {
 			$res = $this->ns->new_lead( $lead_params );
 		} catch ( \Throwable $e ) {
-			error_log( 'ZL Recovery: new_lead failed: ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: new_lead failed: ' . $e->getMessage() );
 			throw $e;
 		}
 		if ( ! is_array( $res ) || ! isset( $res['id'] ) ) {
@@ -207,68 +209,16 @@ class ZL_Nutshell_Crm_Port implements ZL_Crm_Port {
 		// A note failure is non-fatal — the lead exists; log and move on.
 		if ( $batch_tag !== '' ) {
 			try {
-				$note = 'Recovered lead. Batch: ' . $batch_tag;
+				$note = 'Sent again by Leads. Search: ' . $batch_tag;
 				if ( $full_name !== '' ) {
 					$note .= ', ' . $full_name;
 				}
 				$this->ns->new_note( array( 'entityType' => 'Leads', 'id' => $lead_id ), $note );
 			} catch ( \Throwable $e ) {
-				error_log( 'ZL Recovery: note stamp failed for lead #' . $lead_id . ': ' . $e->getMessage() );
+				error_log( 'Zorderz Leads: note stamp failed for lead #' . $lead_id . ': ' . $e->getMessage() );
 			}
 		}
 
 		return $lead_id;
-	}
-
-	// ── small, self-contained payload helpers (no dependence on the generator) ──
-
-	/**
-	 * Normalize a phone number to digits (with a leading + preserved). Empty when there
-	 * is nothing usable.
-	 *
-	 * @param string $raw
-	 * @return string
-	 */
-	private static function normalize_phone( string $raw ): string {
-		$raw = trim( $raw );
-		if ( $raw === '' ) {
-			return '';
-		}
-		$plus   = ( strpos( $raw, '+' ) === 0 ) ? '+' : '';
-		$digits = preg_replace( '/[^0-9]/', '', $raw );
-		if ( $digits === '' ) {
-			return '';
-		}
-		return $plus . $digits;
-	}
-
-	/**
-	 * Parse a "City, ST ZIP" string into a Nutshell address array, or [] when nothing
-	 * useful can be extracted.
-	 *
-	 * @param string $city_field
-	 * @return array
-	 */
-	private static function parse_city_to_address( string $city_field ): array {
-		$city_field = trim( $city_field );
-		if ( $city_field === '' ) {
-			return array();
-		}
-		$out = array();
-		// ZIP (5 digits) if present.
-		if ( preg_match( '/\b(\d{5})(?:-\d{4})?\b/', $city_field, $m ) ) {
-			$out['postalCode'] = $m[1];
-		}
-		// "City, ST" prefix.
-		if ( preg_match( '/^([^,]+),\s*([A-Za-z]{2})\b/', $city_field, $m ) ) {
-			$out['city']  = trim( $m[1] );
-			$out['state'] = strtoupper( $m[2] );
-		} elseif ( strpos( $city_field, ',' ) !== false ) {
-			$parts = explode( ',', $city_field );
-			$out['city'] = trim( $parts[0] );
-		} else {
-			$out['city'] = $city_field;
-		}
-		return $out;
 	}
 }

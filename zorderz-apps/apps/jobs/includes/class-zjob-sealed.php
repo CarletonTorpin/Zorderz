@@ -10,14 +10,16 @@
  *                   "[gate code sealed]".
  *   On the way out  notices, the Scheduler's pre-filled bundle, the notes another app may harvest, and every jobs verb
  *                   answer (the chat reads the apps through those) are cut: the words keep only the label.
- *   Show code       for_scope() gives a screen what it shows beside "[gate code sealed]": id, kind, may_open. The button
- *                   posts to the platform's /sealed/<id>/open (ZDZ_Sealed::open), never here.
+ *   Show code       for_scope() gives a screen what it shows beside "[gate code sealed]": id, kind, may_open. A job's card
+ *                   (on_cards), the opened job (of_job) and the opened Project (of_project) list them; the buttons are the
+ *                   platform's (ZDZ_Sealed::show_script) and post to its /sealed/<id>/open (ZDZ_Sealed::open), never here.
  *   Who may open    zdz_sealed_may_open: a job's code for the person it is assigned to, or anyone on its Scheduler
  *                   appointment, on its scheduled day; a project's code for whoever has one of its live jobs or its
  *                   appointment that day. "The day" is the business's own day (its time zone from the Business Profile,
  *                   else the site's). Admins, the shared device and Demo Mode are decided by the vault first.
  *   Estimates       zdz_sealed_estimate_visit: has this person a job or an appointment today on the project that holds
- *                   this estimate? The estimate app decides what that means.
+ *                   this estimate? The estimate app decides what that means; it asks for a plain yes with
+ *                   zest_sealed_estimate_visit.
  *
  * Without the vault every call here leaves the words as they were, and nothing is stored.
  *
@@ -47,6 +49,8 @@ class ZJOB_Sealed {
 	public static function boot(): void {
 		add_filter( 'zdz_sealed_may_open', array( __CLASS__, 'may_open' ), 10, 3 );
 		add_filter( 'zdz_sealed_estimate_visit', array( __CLASS__, 'estimate_visit' ), 10, 3 );
+		add_filter( 'zest_sealed_estimate_visit', array( __CLASS__, 'estimate_visit_today' ), 10, 3 );
+		add_filter( 'zdz_sealed_scan_sources', array( __CLASS__, 'scan_sources' ), 10 );
 		add_filter( 'zdz_register_capabilities', array( __CLASS__, 'guard_verbs' ), 1000 );
 		add_filter( 'zjob_notes_for_harvest', array( __CLASS__, 'deep' ), 1000 );
 		add_filter( 'zdz_compose_context', array( __CLASS__, 'deep' ), 1000 );
@@ -84,9 +88,8 @@ class ZJOB_Sealed {
 	}
 
 	/**
-	 * The codes the vault's reader finds in $text, less door sizes: "storm door #3080" is a door's size on a priced
-	 * line, not a code. A "door" match counts only when its words say code, pin, combo or key. [[start, length, kind,
-	 * words]]
+	 * The codes the vault's reader finds in $text. A "door" match counts only when its words say code, pin, combo or
+	 * key: on an estimate a number after "door" is as likely its size. [[start, length, kind, words]]
 	 */
 	public static function spans( $text ): array {
 		if ( ! self::worth( $text ) || ! self::on() ) {
@@ -220,6 +223,56 @@ class ZJOB_Sealed {
 					'added'    => (string) ( $i['added'] ?? '' ),
 					'may_open' => ! empty( $i['may_open'] ),
 				);
+			}
+		}
+		return $out;
+	}
+
+	/** The job cards of a list, each with `sealed`: what its Show code buttons need. Only a job with a code is asked about. */
+	public static function on_cards( array $cards, int $uid ): array {
+		$with = self::ids_with_codes( 'job', array_column( $cards, 'id' ) );
+		foreach ( $cards as $i => $c ) {
+			$cards[ $i ]['sealed'] = isset( $with[ (string) (int) $c['id'] ] ) ? self::for_scope( 'job', (string) (int) $c['id'], $uid ) : array();
+		}
+		return $cards;
+	}
+
+	/** An opened job's access notes and its codes: { notes, sealed }. */
+	public static function of_job( array $job, int $uid ): array {
+		return array(
+			'notes'  => (string) ( $job['access_notes'] ?? '' ),
+			'sealed' => self::for_scope( 'job', (string) (int) ( $job['id'] ?? 0 ), $uid ),
+		);
+	}
+
+	/**
+	 * The codes an opened Project can show, in groups: its own first, then those of each of its jobs this person sees, then
+	 * those of its estimates. A group is { of: what it belongs to ('' for the Project itself), sealed: for_scope() rows }.
+	 *
+	 * @param array $jobs      the Project's jobs this person sees
+	 * @param array $estimates the ids of its estimates
+	 */
+	public static function of_project( string $pid, array $jobs, array $estimates, int $uid ): array {
+		$out  = array();
+		$add  = static function ( string $of, array $rows ) use ( &$out ) {
+			if ( $rows ) {
+				$out[] = array( 'of' => $of, 'sealed' => $rows );
+			}
+		};
+		if ( '' !== $pid ) {
+			$add( '', self::for_scope( 'job', 'p' . $pid, $uid ) );
+		}
+		$with = self::ids_with_codes( 'job', array_column( $jobs, 'id' ) );
+		foreach ( $jobs as $j ) {
+			if ( isset( $with[ (string) (int) $j['id'] ] ) ) {
+				$kind = (string) ( $j['component'] ?? '' );
+				$add( function_exists( 'zjob_component_label' ) ? (string) zjob_component_label( $kind ) : $kind, self::for_scope( 'job', (string) (int) $j['id'], $uid ) );
+			}
+		}
+		$with = self::ids_with_codes( 'estimate', $estimates );
+		foreach ( $estimates as $e ) {
+			if ( isset( $with[ (string) $e ] ) ) {
+				$add( __( 'Estimate', 'zorderz' ), self::for_scope( 'estimate', (string) $e, $uid ) );
 			}
 		}
 		return $out;
@@ -456,6 +509,15 @@ class ZJOB_Sealed {
 		return $prev;
 	}
 
+	/** zest_sealed_estimate_visit( false, $estimate_id, $uid ): the same answer as a plain yes, as the estimate app asks it. */
+	public static function estimate_visit_today( $ok, $estimate_id, $uid ) {
+		if ( true === $ok ) {
+			return $ok;
+		}
+		$v = self::estimate_visit( '', array( 'local_id' => (int) $estimate_id ), $uid );
+		return is_array( $v ) && ! empty( $v['kind'] ) ? true : $ok;
+	}
+
 	/* ------------------------------------------------------------------ verbs: what the chat and the ask bar read */
 
 	/** Every jobs verb answers with codes cut (registered last, so it wraps what the jobs app registered). */
@@ -479,7 +541,35 @@ class ZJOB_Sealed {
 		return $caps;
 	}
 
-	/** Tests: forget what this request worked out. */
+	/** zdz_sealed_scan_sources: where an older code may still stand in this app's words (ZDZ_Sealed_Scan). */
+	public static function scan_sources( $s ): array {
+		$s = is_array( $s ) ? $s : array();
+		if ( class_exists( 'ZJOB_DB' ) ) {
+			$s['zjob_jobs'] = array(
+				'app'   => __( 'Jobs', 'zorderz' ),
+				'what'  => __( 'Access notes and notes of a job', 'zorderz' ),
+				'table' => ZJOB_DB::table(),
+				'cols'  => array( 'access_notes' => 'text', 'notes' => 'text' ),
+				'scope' => static function ( $r ) {
+					return array( 'job', (string) (int) $r['id'] );
+				},
+			);
+		}
+		if ( class_exists( 'ZJOB_Notes' ) ) {
+			$s['zjob_job_notes'] = array(
+				'app'   => __( 'Jobs', 'zorderz' ),
+				'what'  => __( 'Notes written on a job', 'zorderz' ),
+				'table' => ZJOB_Notes::table(),
+				'cols'  => array( 'body' => 'text' ),
+				'also'  => array( 'job_id' ),
+				'scope' => static function ( $r ) {
+					return (int) $r['job_id'] > 0 ? array( 'job', (string) (int) $r['job_id'] ) : null;
+				},
+			);
+		}
+		return $s;
+	}
+
 	public static function flush_memo(): void {
 		self::$memo = array();
 	}

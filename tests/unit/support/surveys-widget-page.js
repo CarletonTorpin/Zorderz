@@ -11,8 +11,11 @@
  *   queue    { action: [ answers ] }: each request takes the next answer; the last one repeats.
  *            An answer is the site's JSON, or "502" (an answer that is not JSON), or "offline".
  *   answer_ok  what the person answers to a question (default true)
+ *   late     the theme draws the widget's markup after the script has run, and says so (twice)
  *   steps    what the person does, in order:
  *            { press: "zsv-check-reviews" | "zsv-send" | "zsv-run-batch" | "zsv-sync" }
+ *            { ask: "zsv-ask-go" | "zsv-ask-cancel" | "zsv-ask-none" | "zsv-ask-every" }   a button of the question
+ *            { tick: <customer id>, on: true | false }      a tick of the question
  *            { hint: <customer id> }                        a tap on that customer's hint line
  *            { panel: { cls | id, review, lead, name, on } } a tap on a button of the Google panel
  * Prints one JSON object: name => what was seen.
@@ -47,21 +50,26 @@ function element(id) {
 }
 
 function play(s) {
-  var IDS = ['zsv-widget', 'zsv-progress', 'zsv-list', 'zsv-run-batch', 'zsv-sync', 'zsv-check-reviews', 'zsv-review-status', 'zsv-send', 'zsv-greviews',
+  var IDS = ['zsv-widget', 'zsv-progress', 'zsv-list', 'zsv-run-batch', 'zsv-sync', 'zsv-check-reviews', 'zsv-review-status', 'zsv-send', 'zsv-ask', 'zsv-greviews',
     'zsv-st-batches', 'zsv-st-leads', 'zsv-st-invited', 'zsv-st-reviews'];
   var els = {};
   IDS.forEach(function (id) { els[id] = element(id); });
   els['zsv-review-status'].hidden = true;
   els['zsv-greviews'].hidden = true;
   els['zsv-send'].hidden = true;
+  els['zsv-ask'].hidden = true;
 
-  var seen = { requests: [], questions: [], during_check: [], pending: 0 };
+  var seen = { requests: [], questions: [], during_check: [], during_batch: [], pending: 0 };
   var queue = JSON.parse(JSON.stringify(s.queue || {}));
   var win = {
-    zsvWidget: { ajaxurl: 'https://app.example.com/wp-admin/admin-ajax.php', nonce: 'n-1', version: '0' },
+    zsvWidget: { ajaxurl: 'https://app.example.com/wp-admin/admin-ajax.php', nonce: 'n-1', version: '0', no_call: s.no_call || '0' },   // as the page hands it over: text
     confirm: function (q) { seen.questions.push(q); return s.answer_ok !== false; }
   };
-  var doc = { getElementById: function (id) { return els[id] || null; } };
+  var told = {}, drawn = !s.late;
+  var doc = {
+    getElementById: function (id) { return drawn ? els[id] || null : null; },
+    addEventListener: function (type, fn) { (told[type] = told[type] || []).push(fn); }
+  };
 
   function answerFor(action) {
     var q = queue[action];
@@ -81,6 +89,12 @@ function play(s) {
         busy: els['zsv-check-reviews'].getAttribute('aria-busy')
       });
     }
+    if (f.action === 'zsv_run_batch') {
+      seen.during_batch.push({
+        progress: els['zsv-progress'].textContent, sync: els['zsv-sync'].disabled, check: els['zsv-check-reviews'].disabled, send: els['zsv-send'].disabled,
+        busy: els['zsv-run-batch'].getAttribute('aria-busy')
+      });
+    }
     var a = answerFor(f.action);
     seen.pending++;
     return new Promise(function (resolve, reject) {
@@ -96,6 +110,9 @@ function play(s) {
   new Function('self', logicSrc).call(scope, scope);   // the logic registers itself as ZSVLogic on the page
   win.ZSVLogic = scope.ZSVLogic;
   new Function('window', 'document', 'fetch', 'URLSearchParams', widgetSrc)(win, doc, fetchFn, URLSearchParams);
+  seen.before_markup = seen.requests.length;
+  drawn = true;
+  ['DOMContentLoaded', 'zdz_widgets_rendered', 'zdz_widgets_rendered'].forEach(function (type) { (told[type] || []).forEach(function (fn) { fn(); }); });
 
   function settle() {
     return new Promise(function (resolve) {
@@ -142,6 +159,7 @@ function play(s) {
       disabled: { run: els['zsv-run-batch'].disabled, sync: els['zsv-sync'].disabled, check: els['zsv-check-reviews'].disabled, send: els['zsv-send'].disabled },
       busy: els['zsv-check-reviews'].getAttribute('aria-busy'),
       send: els['zsv-send'].hidden ? null : els['zsv-send'].textContent,
+      ask: els['zsv-ask'].hidden ? null : els['zsv-ask'].innerHTML,
       list: els['zsv-list'].innerHTML,
       greviews: els['zsv-greviews'].hidden ? null : els['zsv-greviews'].innerHTML
     };
@@ -155,6 +173,11 @@ function play(s) {
         if (!steps.length) { return null; }
         var st = steps.shift(), tap = null;
         if (st.press) { els[st.press].listeners.click({ target: els[st.press] }); }
+        if (st.ask) {
+          var ab = element(''); ab.classList = classes([st.ask]); ab.closest = function () { return ab; };
+          els['zsv-ask'].listeners.click({ target: ab });
+        }
+        if (st.tick) { var box = element(''); box.attrs['data-id'] = String(st.tick); box.checked = !!st.on; els['zsv-ask'].listeners.change({ target: box }); }
         if (st.hint) { tap = tapHint(st.hint); }
         if (st.panel) { tapPanel(st.panel); }
         return settle().then(function () { seen.steps.push(snapshot(tap)); return next(); });

@@ -10,10 +10,8 @@
  *     (kinds_need_order()), so My next's "order" step and the opened Project agree.
  *   - view() carries the answer as a real true or false, and it is not a permission: the same forms and the same
  *     "may start" go out either way, and a read-only copy keeps the answer the server worked out.
- *   - The Projects script: the row that starts an order is drawn at once only where the job needs one; anywhere else
+ *   - The orders script: the row that starts an order is drawn at once only where the job needs one; anywhere else
  *     the panel is one line that opens it. Only an exact false hides anything.
- *
- * Neutral data only.
  *
  * @package Zorderz\Tests
  */
@@ -176,7 +174,11 @@ final class JobsOrderFormsWhereNeededTest extends TestCase {
 		$this->assertTrue( ZJOB_Project_Orders::sold_needs_order( $this->project(), $this->jobs( array( 'other' ) ), self::ORDERED ) );
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-my-next.php' );
 		$this->assertStringContainsString( "self::kinds_need_order( \$kinds, (array) ( \$rules['order'] ?? array() ) )", $src, 'the step asks the shared test' );
-		$this->assertStringContainsString( "'kinds'        => self::kinds_of( \$jobs ),", $src, 'and reads the kinds the shared way' );
+		$this->assertStringContainsString( "'kinds'        => self::kinds_for( \$row, \$jobs ),", $src );
+		$jobs = array( array( 'component' => 'beta' ), array( 'component' => 'gamma' ) );
+		$this->assertSame( ZJOB_My_Next::kinds_of( $jobs ), ZJOB_My_Next::kinds_for( array( 'line_kinds' => ',alpha,' ), $jobs ), 'and reads the kinds of its jobs the shared way' );
+		$this->assertSame( array( 'alpha', 'beta' ), ZJOB_My_Next::kinds_for( array( 'line_kinds' => ',alpha,beta,' ), array() ), 'while there is no job, the kinds its lines name' );
+		$this->assertSame( array(), ZJOB_My_Next::kinds_for( array(), array() ) );
 	}
 
 	/* ── The view ─────────────────────────────────────────────────────────── */
@@ -218,44 +220,17 @@ final class JobsOrderFormsWhereNeededTest extends TestCase {
 	/* ── The screen ───────────────────────────────────────────────────────── */
 
 	private static function script(): string {
-		return (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/assets/js/projects.js' );
+		return (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/assets/js/project-orders.js' );
 	}
 
-	/** The text of one helper inside the page script, by name. */
-	private static function fn( string $name ): string {
-		$src = self::script();
-		$at  = strpos( $src, 'function ' . $name . '(' );
-		if ( false === $at ) {
-			return '';
-		}
-		$depth = 0;
-		$len   = strlen( $src );
-		for ( $i = (int) strpos( $src, '{', $at ); $i < $len; $i++ ) {
-			if ( '{' === $src[ $i ] ) {
-				$depth++;
-			} elseif ( '}' === $src[ $i ] ) {
-				$depth--;
-				if ( 0 === $depth ) {
-					return substr( $src, $at, $i - $at + 1 );
-				}
-			}
-		}
-		return '';
-	}
-
-	/** Runs $body against the page script's own order-panel helpers and returns what it returned. */
+	/** Runs $body against the page script's own order panel and returns what it returned. */
 	private function run_js( string $body ) {
 		$node = trim( (string) shell_exec( 'command -v node 2>/dev/null' ) ); // sentinel:allow fixed command, no input
 		if ( '' === $node ) {
 			$this->markTestSkipped( 'node is not installed here' );
 		}
-		$helpers = '';
-		foreach ( array( 'esc', 'word', 'needsOrder', 'canStart', 'formsTucked', 'ordersQuiet', 'moreLine', 'stepsHtml', 'shown', 'paperBtns', 'ordersHtml' ) as $name ) {
-			$one = self::fn( $name );
-			$this->assertNotSame( '', $one, $name . '() is in the page script' );
-			$helpers .= $one . "\n";
-		}
-		$code = "var window = {}, edits = {}, CFG = {}, state = { startOpen: '' };\nfunction cfg() { return CFG; }\n" . $helpers
+		$code = "var window = {}, CFG = {}, document = { querySelector: function () { return null; } };\nObject.defineProperty(window, 'zjobProjects', { get: function () { return CFG; } });\n" . self::script()
+			. "\nvar ordersHtml = window.ZJOBProjectOrders.html, state = window.ZJOBProjectOrders.state;\n"
 			. "function view(o) { var v = { orders: [], forms: [{ key: 'materials', label: 'Materials list' }, { key: 'form-b', label: 'Form B' }], kinds: { 'new': 'New job', addon: 'Add-on' }, can_start: true, gate: '', po: 'PO-1042', stock: false }; Object.keys(o || {}).forEach(function (k) { v[k] = o[k]; }); return v; }\n"
 			. "function order(o) { var d = { id: 7, form: 'materials', form_label: 'Materials list', fields: [], part_fields: [], status: 'open', rev: 2, body: { units: [], parts: [], notes: '' }, po: 'PO-1042', steps: {}, can_confirm: {}, can_edit: true, can_order: false, order_why: '' }; Object.keys(o || {}).forEach(function (k) { d[k] = o[k]; }); return d; }\n"
 			. "function seen(html) { return { quiet: /class=\"zprj-sec zprj-orders is-quiet\"/.test(html), starts: (html.match(/class=\"zprj-start\"/g) || []).length, forms: (html.match(/<option value=\"(materials|form-b)\"/g) || []).length, lines: (html.match(/data-act=\"more\"/g) || []).length, heading: (/<h4>([^<]*)<\\/h4>/.exec(html) || [])[1] || '', po: /This job&#39;s PO|This job's PO/.test(html), cards: (html.match(/class=\"zprj-order\"/g) || []).length, presses: (html.match(/<button|<select|<input|<a /g) || []).length, closed: /aria-expanded=\"false\"/.test(html), label: (/data-act=\"more\"[^>]*>([^<]*)</.exec(html) || [])[1] || '' }; }\n"   // sentinel:allow a JavaScript RegExp .exec() inside the page-script source the test runs, not a PHP call
@@ -293,10 +268,11 @@ final class JobsOrderFormsWhereNeededTest extends TestCase {
 		$this->assertSame( 1, $r['other']['lines'] );
 		$this->assertSame( 1, $r['num']['lines'] );
 		$src = self::script();
-		$this->assertStringContainsString( "if (state.startOpen !== String(p.id)) { state.startOpen = ''; }", $src, 'opening another Project forgets the press' );
+		$this->assertStringContainsString( "if (state.startOpen !== String(pid)) { state.startOpen = ''; }", $src, 'opening another Project forgets the press' );
 		$this->assertStringContainsString( "state.startOpen = String(sec.getAttribute('data-project') || '');", $src, 'the press is kept for that Project' );
-		$more = substr( $src, (int) strpos( $src, "if (act === 'more') {" ), 700 );
-		$this->assertStringNotContainsString( 'post(', substr( $more, 0, (int) strpos( $more, 'return;' ) ), 'a press asks the server nothing' );
+		$this->assertStringContainsString( "case 'more':", $src );
+		$more = substr( $src, (int) strpos( $src, "case 'more':" ), 900 );
+		$this->assertDoesNotMatchRegularExpression( '/\b(?:post|send|one)\(/', substr( $more, 0, (int) strpos( $more, 'return;' ) ), 'a press asks the server nothing' );
 	}
 
 	public function test_a_job_that_needs_an_order_shows_its_forms_as_before(): void {

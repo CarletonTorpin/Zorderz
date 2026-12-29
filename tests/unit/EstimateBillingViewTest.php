@@ -19,8 +19,6 @@
  *
  *   Approval: bound to the copy it was given; any change means approving again.
  *
- * Neutral data only.
- *
  * @package Zorderz\Tests
  */
 
@@ -29,6 +27,10 @@ use PHPUnit\Framework\TestCase;
 require_once __DIR__ . '/support/estimate-stubs.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-doc-conventions.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-capabilities.php';
+foreach ( array( 'doc-renderer', 'doc-reader', 'lists' ) as $zdz_bv_f ) {
+	require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/estimate/includes/class-zest-' . $zdz_bv_f . '.php';
+}
+unset( $zdz_bv_f );
 
 if ( ! class_exists( 'ZDZ_Test_Fe_DB' ) ) {
 	/** Three tables in memory: estimates, line changes, re-assign batches. */
@@ -63,7 +65,7 @@ if ( ! class_exists( 'ZDZ_Test_Fe_DB' ) ) {
 					return null;
 				}
 			}
-			if ( preg_match( "/TRIM\(LEADING '0' FROM billing_doc_num\) = '([^']*)'/", $q, $m ) ) {
+			if ( preg_match( "/billing_doc_num IN \('([^']*)'/", $q, $m ) ) {
 				foreach ( array_reverse( $this->t['est'], true ) as $r ) {
 					if ( ltrim( (string) ( $r['billing_doc_num'] ?? '' ), '0' ) === $m[1] ) {
 						return $r;
@@ -228,6 +230,20 @@ final class EstimateBillingViewTest extends TestCase {
 		$this->assertSame( 'customer asked', $chg[0]['reason'] );
 	}
 
+	public function test_a_new_line_on_a_document_that_carries_a_tax_is_said(): void {
+		$add = static function ( string $batch ): array {
+			$doc = ZEST_Billing_Doc::read( 'estimate', '555' );
+			return ZEST_Billing_View::save_locked( 'estimate', '555', ZEST_Line_Edits::base_hash( ZEST_Line_Edits::lines_from_doc( $doc ), (string) $doc['notes'] ), str_repeat( $batch, 32 ), '', array( array( 'type' => 'add', 'name' => 'Extra', 'qty' => '1', 'rate' => '5' ) ), self::ALEX );
+		};
+		$this->assertSame( array( true, '' ), array( ( $r = $add( 'a' ) )['saved'], $r['verify_note'] ), 'nothing is said where no line has one' );
+		$tax = array( 'taxName1' => 'VAT', 'taxAmount1' => '20', 'taxNumber1' => 'XX-1' );
+		$this->docs['555']['lines'][1] += $tax;
+		$r = $add( 'b' );
+		$this->assertStringContainsString( 'the new line has none', $r['verify_note'] );
+		$this->assertSame( $tax, array_intersect_key( $this->put['lines'][1], $tax ), 'the line that had it has it, all of it' );
+		$this->assertSame( array(), array_intersect_key( end( $this->put['lines'] ), $tax ) );
+	}
+
 	public function test_money_is_never_taken_below_what_it_must_be(): void {
 		$this->assertNotSame( '', ZEST_Billing_View::money_refusal( 'estimate', array(), 200.0, 0.0 ) );
 		$this->assertSame( '', ZEST_Billing_View::money_refusal( 'estimate', array(), 200.0, 150.0 ) );
@@ -298,13 +314,19 @@ final class EstimateBillingViewTest extends TestCase {
 		) ) );
 		$r = ZEST_Reassign::rewrite( $doc, 'OP', 'JJ', '', 'CC', '1/2/2026' );
 		$this->assertIsArray( $r );
-		$this->assertSame( 'Exampleton - (JJ)', $r[0][0]['description'] );
+		$this->assertSame( 'Exampleton (JJ)', $r[0][0]['description'] );
 		$this->assertSame( $doc['lines'][1], $r[0][1], 'the work is untouched' );
-		$this->assertStringContainsString( 'Submitted by: JJ', $r[1] );
-		$this->assertStringNotContainsString( 'Submitted by: OP', $r[1] );
+		$this->assertStringContainsString( 'Prepared by: JJ', $r[1], 'an older line that names who made it is found, and written as this site writes one' );
+		$this->assertStringNotContainsString( 'OP', $r[1] );
 		$this->assertStringContainsString( 'Edited by: CC - 1/2/2026', $r[1] );
 		$this->assertSame( 0, strpos( $r[1], 'Thanks' ) );
 		$this->assertIsString( ZEST_Reassign::rewrite( self::doc( array( 'lines' => array() ) ), 'OP', 'JJ', '', 'CC', '1/2/2026' ) );
+
+		$GLOBALS['zdz_test_options'][ ZDZ_Doc_Conventions::KEPT ] = ZDZ_Doc_Conventions::PATTERNS_BEFORE;
+		ZDZ_Doc_Conventions::flush();
+		$r = ZEST_Reassign::rewrite( $doc, 'OP', 'JJ', '', 'CC', '1/2/2026' );
+		$this->assertSame( 'Exampleton - (JJ)', $r[0][0]['description'], 'an updated site writes both as it did' );
+		$this->assertStringContainsString( 'Submitted by: JJ', $r[1] );
 	}
 
 	public function test_one_notice_per_person_with_numbers_never_a_customer(): void {
@@ -369,6 +391,75 @@ final class EstimateBillingViewTest extends TestCase {
 		$this->assertStringContainsString( 'Approve', $r['message'] );
 	}
 
+	private function on_card( array $changes, int $uid = self::ALEX, string $base = '' ): array {
+		$GLOBALS['zdz_test_current_user'] = $uid;
+		$base = '' !== $base ? $base : ZEST_Line_Edits::base_hash( ZEST_Line_Edits::lines_from_doc( $this->docs['555'] ), (string) $this->docs['555']['notes'] );
+		return array( 'estimate_number' => '1042', 'base' => $base, 'changes' => $changes );
+	}
+
+	public function test_an_estimates_card_says_what_the_person_may_do_on_it(): void {
+		$GLOBALS['wpdb']->t['est'][7] += array( 'customer_email' => 'morgan@example.com' );
+		$r = ZEST_Chat_Card::card( array( 'estimate_number' => '1042' ) );
+		$this->assertTrue( $r['ok'], (string) ( $r['message'] ?? '' ) );
+		$this->assertSame( array( '1042', 'Morgan Example', 2 ), array( $r['doc']['number'], $r['doc']['customer'], count( $r['doc']['lines'] ) ) );
+		$this->assertSame( array( 'name' => 'Example widget', 'qty' => 2.0, 'rate' => 100.0 ), array_map( static function ( $v ) { return is_numeric( $v ) ? (float) $v : $v; }, $r['card']['lines'][1] ) );
+		$this->assertTrue( $r['card']['can']['qty'] );
+		$this->assertTrue( $r['card']['can']['rate'] );
+		$this->assertFalse( $r['card']['can']['send'], 'nobody approved it yet' );
+		$this->assertStringContainsStringIgnoringCase( 'approve', $r['card']['note'], 'and that is said' );
+		$GLOBALS['zdz_test_filters']['zest_field_permissions'] = static function ( $p ) { return array( 'view_pricing' => false, 'edit_pricing' => false ) + $p; };
+		$r = ZEST_Chat_Card::card( array( 'estimate_number' => '1042' ) );
+		$this->assertNull( $r['card']['lines'][1]['rate'] );
+		$this->assertFalse( $r['card']['can']['rate'] );
+		$this->assertStringNotContainsString( '100', json_encode( array( $r['doc']['lines'], $r['doc']['totals'], $r['card']['lines'] ) ) );
+		foreach ( array( self::JORDAN, self::RILEY ) as $other ) {
+			$GLOBALS['zdz_test_current_user'] = $other;
+			$this->assertFalse( ZEST_Chat_Card::card( array( 'estimate_number' => '1042' ) )['ok'], 'not theirs, and never the shared device' );
+			$this->assertFalse( ZEST_Chat_Card::preview_send( array( 'estimate_number' => '1042' ) )['ok'] );
+		}
+	}
+
+	public function test_a_change_on_the_card_is_shown_then_saved_as_the_app_saves_one(): void {
+		$p = ZEST_Chat_Card::preview_change( $this->on_card( array( array( 'type' => 'qty', 'line' => 1, 'to' => '3' ), array( 'type' => 'rate', 'line' => '1', 'to' => '90' ), array( 'type' => 'remove', 'line' => 0 ) ) ) );
+		$this->assertTrue( $p['ok'], (string) ( $p['message'] ?? '' ) );
+		$this->assertSame( 'change estimate #1042 for Morgan Example', $p['what'] );
+		$this->assertCount( 3, $p['lines'] );
+		$this->assertSame( 'Line 2 (Example widget): quantity 2 to 3', $p['lines'][0] );
+		$this->assertStringContainsString( '270', $p['lines'][2] );
+		$this->assertCount( 2, $p['args']['changes'], 'a line is never taken off from here' );
+		$this->assertNull( $this->put, 'nothing is written before the press' );
+		$r = ZEST_ZANA_Bridge::update_from_chat( $p['args'] + array( 'confirmed' => true ) );
+		$this->assertTrue( $r['success'], $r['message'] );
+		$this->assertSame( 'Estimate #1042 is changed.', $r['message'] );
+		$this->assertSame( array( '3', '90' ), array( (string) (float) $this->put['lines'][1]['qty'], (string) (float) $this->put['lines'][1]['unit_cost']['amount'] ) );
+		$this->assertStringContainsString( 'Edited by: AA', $this->put['notes'] );
+		$again = ZEST_ZANA_Bridge::update_from_chat( $p['args'] + array( 'confirmed' => true ) );
+		$this->assertFalse( $again['success'], 'the copy it was made on is gone' );
+	}
+
+	public function test_a_change_on_the_card_is_refused_where_the_app_refuses_it(): void {
+		$qty = array( array( 'type' => 'qty', 'line' => 1, 'to' => '3' ) );
+		foreach ( array(
+			'someone else\'s'      => array( $this->on_card( $qty, self::JORDAN ), self::JORDAN ),
+			'the shared device'    => array( $this->on_card( $qty, self::RILEY ), self::RILEY ),
+			'changed meanwhile'    => array( $this->on_card( $qty, self::ALEX, str_repeat( 'a', 24 ) ), self::ALEX ),
+			'nothing changed'      => array( $this->on_card( array() ), self::ALEX ),
+			'not a number'         => array( $this->on_card( array( array( 'type' => 'qty', 'line' => 1, 'to' => 'lots' ) ) ), self::ALEX ),
+			'a line that is not there' => array( $this->on_card( array( array( 'type' => 'qty', 'line' => 9, 'to' => '1' ) ) ), self::ALEX ),
+		) as $case => list( $args, $uid ) ) {
+			$GLOBALS['zdz_test_current_user'] = $uid;
+			$p = ZEST_Chat_Card::preview_change( $args );
+			$this->assertFalse( $p['ok'], $case );
+			$this->assertMatchesRegularExpression( '/\s.*[.!?]$/su', $p['message'], $case );
+			$this->assertFalse( ZEST_ZANA_Bridge::update_from_chat( $args + array( 'confirmed' => true ) )['success'], $case );
+		}
+		$this->assertNull( $this->put );
+		foreach ( array( self::RILEY, self::ALEX ) as $uid ) {
+			$GLOBALS['zdz_test_current_user'] = $uid;
+			$this->assertFalse( ZEST_Chat_Card::preview_change( array( 'estimate_number' => '1042', 'instruction' => 'two more' ) )['ok'], 'a change in words that could not be worked out has no card (tests/unit/test-chat-estimate-cards.php has the ones that can)' );
+		}
+	}
+
 	public function test_a_lookup_withholds_what_is_someone_elses(): void {
 		$GLOBALS['zdz_test_current_user'] = self::JORDAN;
 		$r = ZEST_ZANA_Bridge::lookup_for_chat( array( 'customer' => 'Morgan' ) );
@@ -384,9 +475,11 @@ final class EstimateBillingViewTest extends TestCase {
 		$k = ZEST_ZANA_Bridge::lookup_for_chat( array( 'customer' => 'Morgan' ) );
 		$this->assertFalse( $k['success'], 'the shared device does not look customers up unless the business allows it' );
 		$this->assertArrayNotHasKey( 'documents', array_filter( (array) $k, function ( $v ) { return ! empty( $v ); } ) );
-		$GLOBALS['zdz_test_filters']['zest_shared_device_lookup'] = function () { return true; };
+		$GLOBALS['zdz_test_options']['zest_shared_device_lookup'] = '';   // the box is there and not ticked
+		$this->assertFalse( ZEST_ZANA_Bridge::shared_device_lookup_allowed() );
+		$GLOBALS['zdz_test_options']['zest_shared_device_lookup'] = '1';
 		$k = ZEST_ZANA_Bridge::lookup_for_chat( array( 'customer' => 'Morgan' ) );
-		unset( $GLOBALS['zdz_test_filters']['zest_shared_device_lookup'] );
+		unset( $GLOBALS['zdz_test_options']['zest_shared_device_lookup'] );
 		$this->assertTrue( $k['success'] );
 		$this->assertSame( '1042', $k['documents'][0]['number'], 'allowed: the bounded shape' );
 		$this->assertNull( $k['documents'][0]['total'], 'the shared device: no amounts' );

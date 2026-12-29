@@ -16,7 +16,7 @@
  *   - the model never sees a verb's answer: on later turns the chat's history keeps only the title and a note
  *     (for_models()), so an app's notes about people never reach a model provider.
  *
- * Today: roles.who_can (Team Roles: "who can use a second-story ladder?", "can Sam do roof access?"). Never the shared
+ * Today: roles.who_can (Team Roles: "who can use the heavy-load forklift?", "can Sam do site surveys?"). Never the shared
  * device, never with a widget block shared into the chat. Every answer is cut of access codes (ZANA_Sealed).
  *
  * @package Zorderz\Analytics
@@ -49,10 +49,11 @@ class ZANA_App_Reads {
 	 * Verbs the chat asks through this reader for its own use (never detected or routed here, never rendered here): the
 	 * same registry-only ask() — the allow-list, the session-user check, no identity in the payload, no write.
 	 * territories.zones: which zones only the admin tier may see (the charts route's guard); its answer is never shown or
-	 * sent to a model.
+	 * sent to a model. jobs.project_lookup: where a Project stands (ZANA_Project_Route shows the app's own words).
 	 */
 	const MARKER_VERBS = array(
-		'territories.zones' => array( 'app' => 'Territories' ),
+		'territories.zones'   => array( 'app' => 'Territories' ),
+		'jobs.project_lookup' => array( 'app' => 'Projects' ),
 	);
 
 	/** Is this verb on either allow-list? */
@@ -234,6 +235,9 @@ class ZANA_App_Reads {
 	 * (the route asks; the answer reads the same reply). Never throws: a failure is an error envelope.
 	 */
 	public static function ask( $verb, array $payload, $uid ) {
+		if ( class_exists( 'ZANA_Agg_Lane' ) && ZANA_Agg_Lane::floor( (int) $uid ) ) {
+			return ZANA_Agg_Lane::refused( (string) $verb );   // totals only: no other app answers it
+		}
 		$payload = self::clean_payload( $payload );
 		$key     = (int) $uid . '|' . $verb . '|' . md5( (string) ( function_exists( 'wp_json_encode' ) ? wp_json_encode( $payload ) : json_encode( $payload ) ) );
 		if ( isset( self::$memo[ $key ] ) ) {
@@ -361,16 +365,16 @@ class ZANA_App_Reads {
 	 */
 	const ROLES_NOT = '/\b(?:i|me|we|you|us|my|your|today|tonight|tomorrow|yesterday|now|asap|soon|when|time|times|morning|afternoon|evening|week|weekend|month|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays|am|pm|noon|schedule|scheduled|available|availability|free|open|appointment|appointments|come|came|coming|out|over|by|call|phone|text|email|e-mail|contact|reach|talk|speak|ask|help|refund|refunds|pay|paid|money|cost|price|quote|approve|sign|answer|customer|customers|client|house|home|address|street|job|jobs|project|sold|most|best|fastest|kiosk|chat|app|it|this|that|them|those|these|something|anything|everything)\b|\d|\'s\b/';
 
-	/** "someone", "anyone" … : the whole team, not a person's name. */
-	const ROLES_NOBODY = '/^(?:i|you|we|they|he|she|it|me|us|them|someone|somebody|anyone|anybody|everyone|everybody|no one|nobody|the|this|that|these|those|my|our|your|a|an|there|who|what|which|team|crew|kiosk|chat|bot|app|u|hours|charts?|projects?|jobs|estimates?|scheduler|schedule|calendar|roles|inbox|stock|leads|doorhangers|camera|receipts?|territories|routes?|analytics|chat|freshbooks|nutshell|google|siri|alexa|it\'s|messages|media|sketch|surveys?|commission|vault|contacts|settings|notifications|home|techs?|installers?|crews|guys|people|folks|staff|salespeople|sales|admins?|leads?|everyone|and|or|both|all)$/';
+	/** "someone", "anyone" … : the whole team, an app or a service, not a person's name (with service_words()). */
+	const ROLES_NOBODY = '/^(?:i|you|we|they|he|she|it|me|us|them|someone|somebody|anyone|anybody|everyone|everybody|no one|nobody|the|this|that|these|those|my|our|your|a|an|there|who|what|which|team|crew|kiosk|chat|bot|app|u|hours|charts?|projects?|jobs|estimates?|scheduler|schedule|calendar|roles|inbox|stock|leads|doorhangers|camera|receipts?|territories|routes?|analytics|chat|google|siri|alexa|it\'s|messages|media|sketch|surveys?|commission|vault|contacts|settings|notifications|home|techs?|installers?|crews|guys|people|folks|staff|salespeople|sales|admins?|leads?|everyone|and|or|both|all)$/';
 
 	/** A work verb a person-form question may use without "do" ("can Sam install the fence?"). */
 	const ROLES_WORK = 'install|repair|cut|prep|sell|measure|estimate|climb|drive|fix|service';
 
 	/**
-	 * "who can do weekend installs?", "who's able to use a second-story ladder", "who knows how to measure",
-	 * "is anyone trained on example widgets", "can anyone drive the trailer" -> array( query ).
-	 * "can Sam use a second-story ladder?", "is Riley able to do roof access" -> array( query, person ).
+	 * "who can do night shifts?", "who's able to use the heavy-load forklift", "who knows how to estimate",
+	 * "is anyone trained on example widgets", "can anyone drive the van" -> array( query ).
+	 * "can Sam use the heavy-load forklift?", "is Riley able to do site surveys" -> array( query, person ).
 	 * Pure: the words only. Team Roles decides whether it knows the ability, and matches the name; the assistant never does.
 	 */
 	public static function roles_detect( $message ) {
@@ -416,14 +420,14 @@ class ZANA_App_Reads {
 		}
 		if ( '' !== $name ) {
 			foreach ( explode( ' ', $name ) as $w ) {
-				if ( preg_match( self::ROLES_NOBODY, $w ) || preg_match( '/^(?:' . self::ROLES_WORK . '|do|use|be|get|go|see|make)$/', $w ) ) {
+				if ( preg_match( self::ROLES_NOBODY, $w ) || in_array( $w, ZANA_Identity::service_words(), true ) || preg_match( '/^(?:' . self::ROLES_WORK . '|do|use|be|get|go|see|make)$/', $w ) ) {
 					return null; // "can you …", "can we …", "can the crew …": not a person's name
 				}
 			}
 		}
 		$x = trim( (string) preg_replace( '/^(?:a|an|the|some|any)\s+/', '', trim( $x ) ) );
 		$n = count( explode( ' ', $x ) );
-		// "2nd story" is a word Team Roles knows; any other digit is a count, a time or an address
+		// "1st" and "2nd" may stand in an ability's name ("2nd floor work"); any other digit is a count, a time or an address
 		if ( '' === $x || $n > 8 || preg_match( self::ROLES_NOT, (string) preg_replace( '/\b[12](?:st|nd)\b/', 'ord', $x ) ) ) {
 			return null;
 		}
@@ -438,7 +442,7 @@ class ZANA_App_Reads {
 	}
 
 	/**
-	 * Right after Team Roles asked "Which one: …?", a short reply ("the second-story one", "Second-story ladder") goes
+	 * Right after Team Roles asked "Which one: …?", a short reply ("the heavy-load one", "Heavy-load forklift") goes
 	 * to the same verb; a person named in the question before it is asked about again.
 	 */
 	public static function roles_follow_up( $message, array $history ) {
@@ -476,7 +480,7 @@ class ZANA_App_Reads {
 		if ( '' === $tie ) {
 			return null;
 		}
-		// the reply with the question it answers ("ladder" + "second story"): Team Roles reads them together
+		// the reply with the question it answers ("forklift" + "heavy load"): Team Roles reads them together
 		$out  = array( 'query' => $m, '_within' => $tie );
 		$orig = self::roles_detect( $prev );
 		if ( is_array( $orig ) ) {
@@ -506,15 +510,15 @@ class ZANA_App_Reads {
 			// on as usual (a failure must not capture "who can drive to Springfield")
 			return self::roles_owns( $payload ) ? 'route' : 'planner';
 		}
-		// Team Roles matches on any one shared word ("unlock the shop" -> Open and close the shop,
-		// "drive to Springfield" -> Drive the truck or trailer, "repair the truck" -> every repair and Drive). The chat takes the
+		// Team Roles matches on any one shared word ("unlock the office" -> Open and close the office,
+		// "drive to Springfield" -> Drive the van, "repair the van" -> every repair and Drive). The chat takes the
 		// route only when ONE ability -- the answer, or one of the options a tie offers -- accounts for EVERY content word of
 		// the question: a word of its own name or key, or a word Team Roles itself, asked about that word alone, ties to that
-		// same ability ("covers" is Widget covers, "fix" is a repair, "upstairs" is second-story: its words, never copied here).
+		// same ability ("covers" is Widget covers, "fix" is a repair: its words, never copied here).
 		$query = (string) ( $payload['query'] ?? '' );
 		// An ITEM's answer names a role too ("install", "sells", "fixing"): a word of that kind
 		// is Team Roles' to vouch for, asked with the item's own name ("install Example widgets" -> that item, role
-		// install). A plain ability's answer never gets this ("repair the truck" is still no one ability's).
+		// install). A plain ability's answer never gets this ("repair the van" is still no one ability's).
 		$item_of = array();
 		$role_of = ''; // the role Team Roles answered; a role word must be THAT role ("sells and installs": two)
 		if ( 'answered' === $out ) {
@@ -591,8 +595,8 @@ class ZANA_App_Reads {
 	}
 
 	/**
-	 * The forms a word may take (conservative, so "Sam" is not "same" and "trail" is not "trailer"): the word,
-	 * its singular ("doors", "stories", "spaces"), and the base of an -ing / -ation / -ized form ("installing",
+	 * The forms a word may take (conservative, so "Sam" is not "same" and "plan" is not "planer"): the word,
+	 * its singular ("parts", "deliveries", "spaces"), and the base of an -ing / -ation / -ized form ("installing",
 	 * "installation", "estimating" -> estimate, "cutting" -> cut, "winterized" -> winter). Anything else is Team Roles' to vouch for.
 	 */
 	public static function forms( $w ) {
@@ -675,7 +679,7 @@ class ZANA_App_Reads {
 	/**
 	 * For an asker the registry refuses (the verb is staff tier), or when Team Roles cannot be asked, it cannot say
 	 * whether it knows the words, so "not available on your account" / "couldn't check" is said only when ONE ability
-	 * of the team's own list accounts for every word ("who can repair the truck" or "access the shop" is no one
+	 * of the team's own list accounts for every word ("who can repair the van" or "access the office" is no one
 	 * ability's). The list is Team Roles' own (filter zdz_abilities): each ability's name and key words, and for an
 	 * item its role words (sell / seller, install / installer, repair / fix). It decides only whether to say that
 	 * sentence, never answers anything. With no Team Roles app the list is empty and nothing is claimed.
@@ -708,7 +712,7 @@ class ZANA_App_Reads {
 	}
 
 	/**
-	 * "Who can · Second-story ladder" / "One person · Second-story ladder". An item:
+	 * "Who can · Heavy-load forklift" / "One person · Heavy-load forklift". An item:
 	 * "Who can install · Example widgets", "One person · Example widgets (install)", and for the item alone
 	 * (one line per role) "Who can · Example widgets".
 	 */

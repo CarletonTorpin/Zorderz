@@ -54,6 +54,9 @@ if ( ! function_exists( 'add_filter' ) ) {
 if ( ! function_exists( 'add_action' ) ) {
 	function add_action( ...$a ) { return true; }
 }
+if ( ! function_exists( 'remove_action' ) ) {
+	function remove_action( ...$a ) { return function_exists( 'remove_filter' ) ? remove_filter( ...$a ) : true; }
+}
 if ( ! function_exists( 'do_action' ) ) {
 	function do_action( ...$a ) { return null; }
 }
@@ -135,6 +138,7 @@ if ( ! function_exists( 'plugin_dir_url' ) ) {
  *   $GLOBALS['zdz_test_user_roles']    [ id => [ role, ... ] ]  (an id not listed is no user at all);
  *   $GLOBALS['zdz_test_user_caps']     [ id => [ cap, ... ] ] or [ id => [ cap => true ] ];
  *   $GLOBALS['zdz_test_user_names']    [ id => display name ]  (default "User <id>");
+ *   $GLOBALS['zdz_test_user_emails']   [ id => e-mail address ]  (default '': an account without one);
  *   $GLOBALS['zdz_test_users']         the list get_users() searches (objects with ID and roles).
  * An administrator holds manage_options, as in WordPress; any other capability is held only when granted.
  * current_user_can() asks the same question for the signed-in user, so nobody signed in can do nothing.
@@ -151,6 +155,7 @@ if ( ! function_exists( 'get_userdata' ) ) {
 			'roles'        => (array) $roles,
 			'display_name' => (string) ( $GLOBALS['zdz_test_user_names'][ $uid ] ?? 'User ' . $uid ),
 			'user_login'   => 'user' . $uid,
+			'user_email'   => (string) ( $GLOBALS['zdz_test_user_emails'][ $uid ] ?? '' ),
 		);
 	}
 }
@@ -396,13 +401,26 @@ if ( ! class_exists( 'ZDZ_Core_Settings' ) ) {
 		public static function secret_fields(): array {
 			return array( 'poe_api_key', 'fb_client_secret', 'fb_access_token', 'fb_refresh_token', 'ns_api_key', 'review_bridge_key' );
 		}
+		// a credential as the settings page reads it: opened when it is kept sealed; none is set unless a test sets it
+		public static function get_credential( string $key ): string {
+			$v = (string) get_option( 'zdz_core_' . $key, '' );
+			return class_exists( 'ZDZ_Core_Crypto', false ) && '' !== $v ? ZDZ_Core_Crypto::plain( $v ) : $v;
+		}
+		public static function get_ns_email(): string { return self::get_credential( 'ns_email' ); }
+		public static function get_ns_api_key(): string { return self::get_credential( 'ns_api_key' ); }
 	}
 }
 
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-data-portability.php';
+require_once dirname( __DIR__ ) . '/zorderz-apps/team-files.php';                 // how every app stores a team's file
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-kpi-metrics.php'; // for is_financial_metric()
+require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-csv.php';         // the cells of every export
+require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-mail-address.php'; // the addresses in the head of an email
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-share-link.php';  // HMAC share-link primitive
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-answer-authority.php'; // threshold floor clamp
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-rule-governance.php';  // safety-floor merge
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-name-match.php';       // shared name matcher
 require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-contact-bridge.php';   // disclosure gate
+require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-postcode.php';         // a postal code as each country writes it
+require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-work-week.php';        // when the business works, day by day
+require_once dirname( __DIR__ ) . '/zorderz/inc/class-zdz-doc-number.php';       // what an invoice's number can look like

@@ -2,8 +2,8 @@
 /**
  * ZHR_Rules -- the parts of Hours that depend on where and how a business works, as data.
  *
- * Meal periods, overtime and the pay period differ from one jurisdiction and one business to the next, so none of them
- * is built in. Each ships EMPTY and is set by the business (Hours → Settings, or a pack writing the option zhr_settings):
+ * Meal periods, overtime and the pay period differ from one jurisdiction and one business to the next, so each is empty
+ * until the business sets it (Hours → Settings, or a pack writing the option zhr_settings):
  *
  *   meals       ['periods' => [ up to two rules ], 'premium_minutes' => int]
  *               A rule: ['after' => minutes worked, 'length' => minutes, 'waive_up_to' => minutes | null,
@@ -13,7 +13,9 @@
  *               was not waived. premium_minutes: the extra pay time a day owes when a required meal was missed, late or
  *               short and the person did not say it was their own choice (at most once a day); 0 = none.
  *               No periods = no meal is ever required, asked about or owed. Nothing is ever deducted either way: a meal is
- *               time off the clock, recorded by clocking out for it.
+ *               time off the clock, recorded by clocking out for it. Two shapes this holds: one meal of 45 minutes past 9
+ *               hours, never waivable, nothing owed (after 540, length 45); two of 20 minutes past 4 and past 8 hours, the
+ *               first waivable up to 7 hours, with half an hour owed for a missed one.
  *   overtime    ['daily_after' => minutes | null, 'weekly_after' => minutes | null]. Minutes worked past either line are
  *               reported as overtime (the weekly line counts only time not already overtime that day). Null = no line.
  *               This is the record the office and the accountant read; payroll decides the pay.
@@ -239,7 +241,7 @@ class ZHR_Rules {
 
 	/* ------------------------------------------------------------------ the meal rules in words */
 
-	/** 300 -> 'the 5th hour'; 330 -> '5 h 30 min'. */
+	/** 240 -> 'the 4th hour'; 270 -> '4 h 30 min'. */
 	public static function after_words( $after ) {
 		$after = (int) $after;
 		if ( 0 === $after % 60 ) {
@@ -252,7 +254,7 @@ class ZHR_Rules {
 		return sprintf( __( '%1$d h %2$d min', 'zorderz' ), intdiv( $after, 60 ), $after % 60 );
 	}
 
-	/** 360 -> '6 hours'; 390 -> '6 h 30 min'; 30 -> '30 minutes'. */
+	/** 420 -> '7 hours'; 450 -> '7 h 30 min'; 30 -> '30 minutes'. */
 	public static function length_words( $min ) {
 		$min = (int) $min;
 		if ( $min < 60 ) {
@@ -274,7 +276,7 @@ class ZHR_Rules {
 		$out = array();
 		foreach ( $m['periods'] as $i => $p ) {
 			$line = sprintf(
-				/* translators: 1: a length such as "5 hours", 2: minutes, 3: an hour such as "the 5th hour" */
+				/* translators: 1: a length such as "4 hours", 2: minutes, 3: an hour such as "the 4th hour" */
 				__( 'On a day over %1$s worked, a meal break of %2$d minutes or more starting by the end of %3$s.', 'zorderz' ),
 				self::length_words( $p['after'] ),
 				$p['length'],
@@ -282,7 +284,7 @@ class ZHR_Rules {
 			);
 			if ( null !== $p['waive_up_to'] ) {
 				$line .= ' ' . sprintf(
-					/* translators: %s: a length such as "6 hours" */
+					/* translators: %s: a length such as "7 hours" */
 					__( 'A signed waiver can cover it on a day of %s or less', 'zorderz' ),
 					self::length_words( $p['waive_up_to'] )
 				) . ( $i > 0 && $p['waive_if_previous_not_waived'] ? ' ' . __( 'when the meal before it was not waived', 'zorderz' ) : '' ) . '.';
@@ -291,7 +293,7 @@ class ZHR_Rules {
 		}
 		if ( $m['periods'] && $m['premium_minutes'] > 0 ) {
 			$out[] = sprintf(
-				/* translators: %s: a length such as "1 hour" */
+				/* translators: %s: a length such as "30 minutes" */
 				__( 'A required meal break that was missed, late or short, unless the person chose that, owes %s of extra pay for the day (at most once a day).', 'zorderz' ),
 				self::length_words( $m['premium_minutes'] )
 			);

@@ -1,16 +1,18 @@
 """Prospecting questions read by rule. The product words are the pack's (rules.yml
 charts.prospect.products.*.words), the place names the pack's ZIP areas and regions.
 
-"where should Alex hang chimney-cap hangers near Cedar Hills this week, not where we've been lately, sunny"
-    -> {"product": "chimney-cap", "near": "Cedar Hills", "exclude": {"hung_within_days": 90},
-        "ingredients": {"inland": 1.0}}   (the product's own weights stay; words only raise or add)
+"where should Alex hang mailbox hangers near Cedar Hills this week, not where we've been lately, bigger lots"
+    -> {"product": "mailboxes", "near": "Cedar Hills", "exclude": {"hung_within_days": 90},
+        "ingredients": {"lot_size": 1.0}}   (the product's own weights stay; words only raise or add)
 
 read() returns None for anything that isn't a prospecting question, so every other question goes on to the chart
-reader exactly as before. A prospecting question is one that asks WHERE to hang, canvass or knock -- or names
+reader untouched. A prospecting question is one that asks WHERE to hang, canvass or knock -- or names
 door hangers with "where"/"which neighborhoods" -- not "how many door hangers did we hang in Cedar Hills" (a count the
 chat answers from Doorhangers itself).
 """
 import re
+
+from .. import prospect, region
 
 _WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
             "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "a few": 3, "a couple of": 2, "a couple": 2}
@@ -29,7 +31,7 @@ _RESULTS = re.compile(
     r"work(?:ed|s)?\s+(?:best|well|out)|perform(?:ed|s|ance)?|"
     r"(?:got|had|get|gets|gotten|brought|bring)\s+(?:us\s+)?(?:the\s+)?(?:most|more|any|fewest|least|best)|"
     r"(?:come|comes|came)\s+from|inventory|stock|supply|supplies|boxes|"
-    # "where are the door hanger customers / is the hanger inventory" -- not "where are the sunniest areas to hang"
+    # "where are the door hanger customers / is the hanger inventory" -- not "where are the best areas to hang"
     r"where\s+(?:are|is|were|was)\s+(?:the|our|my)\s+(?:[\w-]+\s+){0,2}"
     r"(?:door[\s-]?hangers?|hangers?|flyers?|fliers?|inventory|stock|boxes|customers|leads)|"
     r"did\s+(?:the|our|they|it|we|those|these))\b", re.I)
@@ -46,12 +48,13 @@ TRIGGER = re.compile(
     rf"\b(?:{_HANGERS})\s+(?:near|around|close\s+to|by)\b|"
     rf"\bprospecting\b|\bcanvass(?:ing)?\b.*\b(?:where|neighbou?rhoods?|areas?)\b", re.I)
 
-# words that raise an ingredient: (pattern, {ingredient: weight})
+# words that raise an ingredient: (pattern, {ingredient: weight}). A region adds its own (region.json `words`, by the
+# ingredient's name or REGION_RAISE's): "waterfront" can ask for near_coast there, "floods" for hazard_zone.
+_COAST = r"(?:coast|water|beach|ocean|sea|shore)"
 RAISE = [
-    (r"\b(?:sunny|sunniest|hot(?:test)?|inland|heat|warm(?:est)?|desert|away\s+from\s+the\s+coast)\b", {"inland": 1.0}),
-    (r"\b(?:fire(?:\s*risk|\s*zones?|\s*danger|\s*hazard)?|wildfires?|burn(?:ed|t)?\s*(?:areas?|before)?|high\s+hazard)\b",
-     {"fire_zone": 1.0, "burned_before": 0.7}),
-    (r"\b(?:fire[- ]?safe|safety)\s+(?:sites?|areas?|communit(?:y|ies))\b", {"safety_area": 1.0}),
+    (rf"\b(?:near|along|on|by|close\s+to)\s+the\s+{_COAST}\b|\bcoastal\b", {"near_coast": 1.0}),
+    (rf"\b(?:inland|(?:away|far)\s+from\s+the\s+{_COAST})\b", {"far_from_coast": 1.0}),
+    (r"\bhazard(?:\s*(?:risk|zones?|areas?))?\b", {"hazard_zone": 1.0, "past_event": 0.7}),
     (r"\b(?:big(?:ger)?|large(?:r)?|huge|acre(?:s|age)?|spacious)\s+(?:lots?|yards?|propert(?:y|ies)|parcels?)\b|"
      r"\bacreage\b|\bacre\s+lots?\b", {"lot_size": 1.0}),
     (r"\b(?:few(?:er)?|no|not\s+many|without)\s+(?:existing\s+|current\s+)?customers?\b|\bnew\s+(?:territory|areas?|ground)\b|"
@@ -60,13 +63,30 @@ RAISE = [
      r"(?:customers?|jobs?|installs?|work)\b|"
      r"\bwhere\s+we'?ve\s+(?:done|installed|worked)\b|\breferrals?\b|\bsocial\s+proof\b|\bneighbou?rs?\s+of\s+customers?\b",
      {"product_nearby": 1.0, "few_customers": 0.0}),
-    (r"\b(?:close(?:\s+by|\s+to\s+(?:the\s+)?(?:shop|office|home|base))?|short\s+drive|not\s+far|nearby|local)\b",
+    (r"\b(?:close(?:\s+by|\s+to\s+(?:the\s+)?(?:shop|office|home|base|warehouse|yard))?|short\s+drive|not\s+far|nearby|local)\b",
      {"close": 1.0}),
     (r"\b(?:home\s*owners?|owner[\s-]occupied|owners)\b", {"owners": 0.9}),
     (r"\b(?:older|old)\s+(?:homes?|houses?|neighbou?rhoods?)\b", {"older_homes": 0.9}),
     (r"\bsingle[\s-]family\b|\bhouses\s+not\s+(?:apartments|condos)\b|\bno\s+(?:apartments|condos)\b",
      {"single_family": 1.0}),
 ]
+
+REGION_RAISE = {"hazard_zone": "hazard", "in_community": "community"}      # the words the region already gives a layer
+# what goes with a word for the hazard: a place that had such an event
+WITH = {"hazard_zone": {"past_event": 0.7}}
+
+
+def _raise_rules():
+    """RAISE, with the region's own words for its ingredients."""
+    said, here = region.current().data.get("words") or {}, prospect.offered()
+    out = list(RAISE)
+    for name in here:
+        words = [str(w).casefold() for k in (name, REGION_RAISE.get(name)) if k for w in said.get(k) or [] if str(w).strip()]
+        if words:
+            out.append((r"\b(?:" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")\b",
+                        {name: 1.0, **{k: v for k, v in WITH.get(name, {}).items() if k in here}}))
+    return out
+
 
 _NOT_HUNG = re.compile(
     r"\b(?:not|never|haven'?t|hasn'?t|no)\b[^.,;]{0,30}\b(?:been|hung|gone|covered|done|visited|went)\b[^.,;]{0,30}"
@@ -81,7 +101,7 @@ _NEAR = re.compile(r"\b(?:near|around|in|by|close\s+to|outside\s+of|over\s+in|up
                    r"((?:the\s+)?[A-Za-z][A-Za-z .'-]{1,40}|\d{5})", re.I)
 _STOP = re.compile(r"\b(?:this|next|that|these|those|on|for|with|and|but|not|where|which|today|tomorrow|week|weekend|"
                    r"month|please|thursday|friday|saturday|monday|tuesday|wednesday|sunday|morning|afternoon|"
-                   r"hangers?|door|doorhangers?|flyers?|sunny|hot|fire|lately|recently)\b.*$", re.I)
+                   r"hangers?|door|doorhangers?|flyers?|sunny|hot|hazard|coastal|inland|lately|recently)\b.*$", re.I)
 
 
 def _num(w):
@@ -197,11 +217,11 @@ def read(text, pack, zip_names=None, communities=()):
     recipe = {}
     notes = []
     places = find_places(t, pack, zip_names or {}, communities)
-    # the rest is read without the places' names: "Fire Example" is a place, not a fire ask
+    # the rest is read without the places' names: "Old Example" is a place, not an ask for old homes
     rest = t
     for pl in places:
         rest = re.sub(re.escape(str(pl)), " ", rest, flags=re.I)
-    # "not near chimney-cap customers": not the product asked for, and not a "near our customers" ask
+    # "not near mailbox customers": not the product asked for, and not a "near our customers" ask
     nn = _NOT_NEAR_CUSTOMERS.search(rest)
     if nn:
         rest = rest[:nn.start()] + " " + rest[nn.end():]
@@ -212,7 +232,7 @@ def read(text, pack, zip_names=None, communities=()):
         for w in p.get("words") or []:
             for m in re.finditer(r"\b" + re.escape(w) + r"\b", low):
                 if _NEG_BEFORE.search(low[max(0, m.start() - 16):m.start()]):
-                    continue                     # "not chimney caps, shade sails only"
+                    continue                     # "not mailboxes, garden lamps only"
                 if len(w) > best_len:
                     best, best_len, best_span = key, len(w), (m.start(), m.end())
     if best:
@@ -221,8 +241,8 @@ def read(text, pack, zip_names=None, communities=()):
     if nn:
         ingredients["few_customers"] = 1.0
         ingredients["product_nearby"] = 0.0
-    for pat, raise_ in RAISE:
-        # a word inside the product's own name ("fire" in a product called "fire guards") is the product, not an ask
+    for pat, raise_ in _raise_rules():
+        # a word inside the product's own name ("old" in a product called "old homes kit") is the product, not an ask
         hits = [m_ for m_ in re.finditer(pat, low, re.I)
                 if not (best_span and m_.start() >= best_span[0] and m_.end() <= best_span[1])]
         if hits:

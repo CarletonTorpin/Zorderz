@@ -3,30 +3,25 @@
  * Zdz_Doc_Preservation — the shared document preservation lock.
  *
  * A priced document's sold lines are not silently rewritten. When the operator's WORDS
- * ask to leave a document as-is (e.g. "just add the photo measurements to the lead"),
+ * ask to leave a document as-is (e.g. "just add the sizes, leave the prices"),
  * the lock restores the original line items after the model's parse, keeps the internal
  * fields the model LEARNED (dimensions / measurements / sub_description), and hands the
  * caller a correction disclosure to prepend — while a compound "edit AND preserve"
  * request is let through untouched.
  *
  * Shared by the estimate update path and the invoice line-edit path.
- * Every step is a named method so a test can exercise it in isolation: a lock that can
- * only be tested end to end hides which step dropped a field.
+ * Every step is a named method, so a test can exercise it by itself.
  *
- * TWO SHIPPED-DEFECT LESSONS, encoded here:
- *   A1 — the provider WIRE shape carries `unit_cost` as an ARRAY ({amount:"85.00"}); a
- *        `(float)` cast of the whole array silently becomes 1.0 and zeroes every line.
- *        normalize_provider_items() reads unit_cost['amount'] as a nested member, never
- *        the array itself.
- *   A2 — an armed lock with a DIFFERING signature RESTORES; it never overwrites. The
- *        destructive branch is never the default.
+ * Two rules it keeps:
+ *   - the billing provider sends `unit_cost` as an ARRAY ({amount:"85.00"}).
+ *     normalize_provider_items() reads unit_cost['amount'], never the array itself: a cast
+ *     of the array would give 1.0 for every line.
+ *   - an armed lock with a DIFFERING signature RESTORES; it never overwrites.
  *
- * The lock NAMES NOTHING. Its arm / stand-down vocabularies come from typed
- * Zdz_Rule_Governance phrase rules (Core ships a neutral English default; a tenant adds
- * trade vocabulary via `zdz_rules`); its disclosure wording comes through a voice filter
- * with a neutral Core default. No company / person / product / place literal appears here.
+ * The words that arm the lock or stand it down are phrase rules of Zdz_Rule_Governance; a
+ * business adds its own with `zdz_rules`. The words of the disclosure are the filter
+ * `zdz_doc_preservation_disclosure`.
  *
- * @since   1.2.0
  * @package Zorderz
  */
 
@@ -38,7 +33,7 @@ class Zdz_Doc_Preservation {
 
 	/**
 	 * Fields that are SOLD — restored verbatim from the original document so a priced
-	 * line is byte-identical after a preserve-only modify (the parity floor).
+	 * line is byte-identical after a preserve-only change.
 	 */
 	const SOLD_FIELDS = array( 'description', 'quantity', 'unit_price', 'line_total', 'kind', 'is_lot', 'item_id', 'attribution' );
 
@@ -58,7 +53,7 @@ class Zdz_Doc_Preservation {
 	 * to the model shape (description / sub_description / quantity / unit_price + kind),
 	 * ONCE. Accepts an already-model-shaped item and passes it through field-by-field.
 	 *
-	 * A1 guard: unit_cost is read as a nested array member; the whole array is never cast.
+	 * unit_cost is read as a nested array member; the whole array is never cast.
 	 *
 	 * @param array $provider_items
 	 * @return array<int,array> model-shape line items
@@ -70,7 +65,7 @@ class Zdz_Doc_Preservation {
 				continue;
 			}
 
-			// --- unit_price (A1) -------------------------------------------------
+			// --- unit_price -------------------------------------------------
 			$unit_price = 0.0;
 			if ( array_key_exists( 'unit_price', $pi ) && ! is_array( $pi['unit_price'] ) ) {
 				$unit_price = (float) $pi['unit_price'];
@@ -130,7 +125,7 @@ class Zdz_Doc_Preservation {
 	}
 
 	/* ============================================================== *
-	 *  ARM  (from the operator's WORDS, never the model's output — A2)
+	 *  ARM  (from the operator's WORDS, never the model's output)
 	 * ============================================================== */
 
 	/** True when the request words ask to preserve the priced document. */
@@ -185,7 +180,7 @@ class Zdz_Doc_Preservation {
 	}
 
 	/* ============================================================== *
-	 *  SIGNATURE  (the narrow fingerprint — the parity floor)
+	 *  SIGNATURE  (the narrow fingerprint)
 	 * ============================================================== */
 
 	/**
@@ -219,7 +214,7 @@ class Zdz_Doc_Preservation {
 	 * Restore what is SOLD from the original document while keeping what the model
 	 * LEARNED. Positional: the model is instructed to keep order, so line i of the output
 	 * inherits its internal fields from model line i. Priced lines come back byte-identical
-	 * to the original (the parity floor); measurements / dimensions / sub_description
+	 * to the original; measurements / dimensions / sub_description
 	 * populate from the model where present.
 	 */
 	public static function restore_preserving_internal_fields( array $original_model, array $model_out ): array {
@@ -249,8 +244,7 @@ class Zdz_Doc_Preservation {
 	 * ============================================================== */
 
 	/**
-	 * Prepend a correction disclosure to a document's notes. A trailing note was once
-	 * swallowed by a 77-byte truncation, so the disclosure goes at the FRONT.
+	 * Prepend a correction disclosure to a document's notes. It goes at the FRONT, because the end of a long note is what gets cut off.
 	 *
 	 * @param array  $doc   a document with a notes-carrying field.
 	 * @param string $note  the disclosure to prepend.
@@ -266,7 +260,7 @@ class Zdz_Doc_Preservation {
 		return $doc;
 	}
 
-	/** The disclosure wording — [IDENTITY→voice] with a neutral Core default. */
+	/** The words of the disclosure (filter `zdz_doc_preservation_disclosure`). */
 	public static function disclosure_text( array $ctx = array() ): string {
 		$default = 'Pricing was left unchanged as requested; the added details were recorded without altering the priced lines.';
 		return (string) apply_filters( 'zdz_doc_preservation_disclosure', $default, $ctx );
@@ -302,7 +296,7 @@ class Zdz_Doc_Preservation {
 			return $result;
 		}
 
-		// A2: armed + a differing signature → RESTORE. Never the destructive branch.
+		// Armed + a differing signature → RESTORE. Never the destructive branch.
 		$restored             = self::restore_preserving_internal_fields( $original_model_items, $model_items );
 		$result['line_items'] = $restored;
 		$result['preserved']  = true;

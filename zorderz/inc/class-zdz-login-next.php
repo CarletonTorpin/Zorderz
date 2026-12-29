@@ -14,7 +14,8 @@
  * ever followed, so this cannot become an open redirect:
  *
  *   - same site: a path, or an absolute URL on THIS site's host (reduced to its path);
- *   - plain: letters, digits, "/", "_", "-", "." only; no "//", "\", "..", query or fragment;
+ *   - plain: letters, digits, "/", "_", "-", "." only; no "//", "\", "..", query or fragment (a stored file's name may
+ *     hold more: ZDZ_File_Door::next_path());
  *   - never the sign-in pages themselves, wp-admin, or "/";
  *   - allow-listed: the path starts with a prefix from allowed_prefixes() — "/vault/" by default;
  *     an app adds its own in-app pages on the `zdz_login_next_prefixes` filter.
@@ -90,6 +91,13 @@ class ZDZ_Login_Next {
 		}
 		if ( '' === $c || '/' !== $c[0] || 0 === strpos( $c, '//' ) ) {
 			return '';
+		}
+		$home = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' ); // "/team" where WordPress is in a subfolder
+		if ( '' !== $home && 0 === strpos( $c, $home . '/' ) ) {
+			$c = substr( $c, strlen( $home ) );
+		}
+		if ( class_exists( 'ZDZ_File_Door' ) && '' !== ( $file = ZDZ_File_Door::next_path( '' !== $home ? $home . $c : $c ) ) ) {
+			return '' !== $home && 0 === strpos( $file, $home . '/' ) ? substr( $file, strlen( $home ) ) : $file;   // a stored file, back to its own address
 		}
 		if ( ! preg_match( '#^/[A-Za-z0-9/_\-.]*$#', $c ) || false !== strpos( $c, '..' ) ) {
 			return '';
@@ -218,8 +226,8 @@ class ZDZ_Login_Next {
 		if ( wp_doing_ajax() || ( function_exists( 'wp_is_json_request' ) && wp_is_json_request() ) ) {
 			return;
 		}
-		$path = (string) wp_parse_url( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '', PHP_URL_PATH ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only its path is compared with '/' and ''; never printed or stored
-		if ( '/' !== $path && '' !== $path ) {
+		$path = (string) wp_parse_url( isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '', PHP_URL_PATH ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- only its path is compared with the home page's; never printed or stored
+		if ( '' !== rtrim( $path, '/' ) && rtrim( $path, '/' ) !== rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' ) ) {
 			return; // only the home page; a remembered path is never followed from elsewhere
 		}
 		$next = self::clean( wp_unslash( (string) $_GET[ self::KEY ] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- self::clean() keeps only a same-site path matching ^/[A-Za-z0-9/_.-]*$ and returns '' for anything else

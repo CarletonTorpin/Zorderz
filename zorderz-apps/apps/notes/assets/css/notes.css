@@ -1,0 +1,62 @@
+/* Notes: the app's own styles, on the theme's tokens (light, dark, system and sunlight all come from --sys-*; no colour of
+   this app's own). Buttons, sheets, toasts and loaders are the kit's. */
+
+/* the home card */
+.znote-w { display: flex; flex-direction: column; gap: var(--ref-space-3, 12px); }
+.znote-w-bar { display: flex; gap: var(--ref-space-2, 8px); flex-wrap: wrap; }
+.znote-w-bar .znote-new { flex: 1 1 auto; }
+
+.znote-h { margin: 4px 0 6px; font-size: 14px; font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text-sec); }
+.znote-hint { margin: 6px 0 0; font-size: 14px; line-height: 1.4; color: var(--sys-text-sec); }
+.znote-said { margin: 6px 0; font-size: 15px; line-height: 1.4; color: var(--sys-text); }
+.znote-said:empty { margin: 0; }
+.znote-said.is-ok { font-weight: var(--sys-font-wt-sb, 600); }
+.znote-said.is-note { color: var(--sys-text-sec); }
+.znote-said.is-error { color: var(--sys-tint-error-fg, var(--sys-error)); }
+
+/* a list of notes */
+.znote-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ref-space-2, 8px); }
+.znote-item { display: flex; align-items: flex-start; gap: var(--ref-space-2, 8px); padding: 10px 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-md, 12px); background: var(--sys-surface); }
+.znote-item.is-due { border-color: var(--sys-border-strong, var(--sys-border)); }
+.znote-open { flex: 1 1 auto; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: 4px; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.znote-text { font-size: 16px; line-height: 1.4; color: var(--sys-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.znote-when { font-size: 14px; color: var(--sys-text-sec); }
+.znote-due { align-self: flex-start; font-size: 13px; font-weight: var(--sys-font-wt-sb, 600); padding: 2px 8px; border-radius: var(--ref-radius-sm, 8px); background: var(--sys-tint-info-bg); color: var(--sys-tint-info-fg); }
+.znote-done { flex: 0 0 auto; }
+.znote-empty, .znote-loading { padding: 8px 0; color: var(--sys-text-sec); list-style: none; }
+
+.znote-meta { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--sys-text-sec); }
+.znote-who { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.znote-who-t { font-weight: var(--sys-font-wt-md, 500); color: var(--sys-text); }
+
+/* the Note sheet */
+.znote-lbl { display: block; font-weight: var(--sys-font-wt-sb, 600); margin-bottom: 6px; color: var(--sys-text); }
+.znote-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; line-height: 1.4; padding: 10px 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-md, 12px); background: var(--sys-bg); color: var(--sys-text); }
+.znote-input:focus-visible { box-shadow: var(--sys-focus); }
+textarea.znote-input { resize: vertical; min-height: 96px; }
+.znote-day { width: auto; min-height: 44px; }
+
+.znote-saved { display: flex; flex-direction: column; gap: 4px; }
+.znote-words { display: flex; flex-direction: column; gap: 6px; }
+.znote-body { margin: 0; font-size: 17px; line-height: 1.45; color: var(--sys-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.znote-edit { align-self: flex-start; }
+.znote-sec { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sys-border); }
+.znote-line { margin: 0 0 6px; font-size: 15px; line-height: 1.4; color: var(--sys-text); }
+.znote-row { display: flex; gap: var(--ref-space-2, 8px); flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.znote-chips, .znote-seg { display: flex; gap: var(--ref-space-2, 8px); flex-wrap: wrap; }
+.znote-chip, .znote-seg .zdz-btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.znote-undo { align-self: flex-start; }
+.znote-rm { margin-top: 16px; align-self: flex-start; }
+
+/* "Notes" on a Project and on a marketing item's card */
+.znote-block { margin: 12px 0; padding: 12px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-md, 12px); background: var(--sys-surface); }
+.znote-block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ref-space-2, 8px); margin-bottom: 8px; }
+.znote-block-h { margin: 0; font-size: 16px; font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text); }
+.znote-block .znote-item { background: var(--sys-bg); }
+
+/* The kit's button style sets display, which beats the hidden attribute. */
+.znote-w [hidden], .znote-mine-box [hidden], .znote-sheet [hidden], .znote-saved [hidden], .znote-block [hidden], .znote-block[hidden] { display: none !important; }
+
+/* "Tell the people on it": one tick, with a whole row to press. */
+.znote-tell { display: flex; align-items: center; gap: var(--ref-space-2, 8px); min-height: 44px; margin-top: 4px; font-size: 16px; color: var(--sys-text); cursor: pointer; }
+.znote-tell-box { width: 20px; height: 20px; flex: none; accent-color: var(--sys-brand); }

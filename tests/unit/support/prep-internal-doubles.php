@@ -194,10 +194,11 @@ if ( ! class_exists( 'ZPrepIo_Sqlite_DB' ) ) {
 		private function run( string $sql ) {
 			$this->log[]      = $sql;
 			$this->last_error = '';
-			// The one MySQL-only statement the classes under test use: "is this table there?".
+			// The two MySQL-only statements the classes under test use, and first: "is this table there?".
 			if ( preg_match( "/^\s*SHOW TABLES LIKE\s+('(?:[^']|'')*')\s*$/i", $sql, $m ) ) {
 				$sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = {$m[1]}";
 			}
+			$sql = (string) preg_replace( '/^\s*INSERT IGNORE INTO/i', 'INSERT OR IGNORE INTO', $sql ); // the same thing, as SQLite writes it
 			try {
 				return $this->pdo->query( $sql );
 			} catch ( PDOException $e ) {
@@ -352,7 +353,7 @@ require_once $zprepio_root . '/zorderz/inc/class-zdz-privacy-view.php';
 require_once $zprepio_root . '/zorderz/inc/class-zdz-plugin-api.php';
 require_once $zprepio_root . '/zorderz/inc/class-zdz-item-engine.php';
 require_once $zprepio_root . '/zorderz/inc/interface-zdz-app.php';
-foreach ( array( 'settings', 'nesting', 'engine', 'leftovers', 'cut-state', 'assignments', 'remakes', 'crm', 'dashboard', 'queue-counts', 'upcoming', 'pack', 'admin', 'internal-report', 'app' ) as $zprepio_file ) {
+foreach ( array( 'settings', 'kinds', 'nesting', 'engine', 'leftovers', 'cut-state', 'assignments', 'remakes', 'photo-order', 'shop-notice', 'shop-desk', 'shop-admin', 'test-jobs', 'privacy-view', 'crm', 'dashboard', 'queue-counts', 'upcoming', 'pack', 'admin', 'internal-report', 'app' ) as $zprepio_file ) {
 	require_once $zprepio_root . '/zorderz-apps/apps/prep/includes/class-zprep-' . $zprepio_file . '.php';
 }
 unset( $zprepio_root, $zprepio_file );
@@ -396,11 +397,11 @@ if ( ! class_exists( 'ZPrepIo_Case' ) ) {
 			$GLOBALS['zdz_test_options'] = array(
 				'zprep_settings' => array(
 					'rolls' => array(
-						array( 'width_in' => 36, 'color' => 'grey', 'available' => true ),
+						array( 'width_in' => 40, 'color' => 'grey', 'available' => true ),
 						array( 'width_in' => 60, 'color' => 'grey', 'available' => true ),
-						array( 'width_in' => 36, 'color' => 'sand', 'available' => true ),
+						array( 'width_in' => 48, 'color' => 'sand', 'available' => true ),
 					),
-				),
+				) + ZPREP_Settings::CUT_BEFORE, // the numbers of an updated site: its plans stay the same
 			);
 			$GLOBALS['zdz_test_user_roles'] = array(
 				self::ALEX   => array( 'administrator' ),
@@ -447,6 +448,8 @@ if ( ! class_exists( 'ZPrepIo_Case' ) ) {
 			ZPREP_Remakes::migrate();
 			$this->db->delta( ZPREP_Assignments::schema_sql() );
 			$this->db->delta( ZPREP_Cut_State::schema_sql() );
+			$this->db->delta( ZPREP_Marks::schema_sql() );
+			$this->db->delta( ZPREP_Job_Sizes::schema_sql() );
 		}
 
 		protected function tearDown(): void {

@@ -1,14 +1,15 @@
 <?php
 /**
- * ZAGR_People - who is asking: the request's IP and device, staff and the shared device, a person's name. [CORE]
+ * ZAGR_People - who is asking: the request's IP and device, staff and the shared device, a person's name.
  *
  * Tiers come from the platform's ZDZ_Capabilities when it is there, behind class_exists; otherwise from the platform's
  * role slugs. The shared device and Demo Mode are never staff.
  *
  * The IP: the platform's ZDZ_Client_IP::get() (REMOTE_ADDR, what the server saw, which a visitor cannot set; or a
  * trusted proxy's value on zdz_client_ip). A forwarded-for header is recorded beside it in the sealed record, never used
- * for the rate limits (anyone can type one). The filter zagr_client_ip may still replace the address for this app. The caps never store the IP itself, nor an unkeyed hash of it (an MD5 of an
- * IPv4 address reverses in moments): they count by ip_tag(), an HMAC under the site's salt.
+ * for the rate limits (anyone can type one). The filter zagr_client_ip may replace the address for this app. The caps
+ * never store the IP itself, nor an unkeyed hash of it (an MD5 of an IPv4 address reverses in moments): they count by
+ * ip_tag(), an HMAC under the site's salt.
  *
  * @package Zorderz\Agreements
  */

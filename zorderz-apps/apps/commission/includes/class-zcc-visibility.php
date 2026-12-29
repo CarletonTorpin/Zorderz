@@ -11,8 +11,17 @@
  *   other people's (ZDZ_Data_Permissions), else manage_options when the permissions service is
  *   absent. View As, Privacy View and the shared device demote to "not a pay admin".
  *
+ *   Statement costs: the costs behind somebody's commission, shown with it: whoever may see
+ *   costs; and, when the business says so (ZDZ_Compensation::statement_costs()), the person whose
+ *   commission it is and whoever pays it. Never the price book's own item codes, which stay with
+ *   the administrators.
+ *
+ *   Sales list: what the business sold, invoice by invoice (ZCC_Sales): whoever may see other
+ *   people's commission, and administrators; never in View As, Privacy View, or on the shared device.
+ *
  * shape_calc() takes a calculation and removes every cost field for someone who may not see
- * costs, so a salesperson reads their commission and billed amounts without the cost behind it.
+ * costs, so a salesperson reads their commission and billed amounts without the cost behind it;
+ * and, for everybody but the payer, base pay, total pay, and what is locked.
  *
  * @package Zorderz\Commission
  */
@@ -24,7 +33,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ZCC_Visibility {
 
 	/** Fields that carry a cost or a margin, at summary, invoice and line level. */
-	const COST_FIELDS = [ 'total_cogs', 'net_commissionable', 'net_attributed', 'net_billed', 'cogs', 'cogs_source', 'net', 'material', 'cost_recheck', 'split' ];
+	const COST_FIELDS = [ 'total_cogs', 'net_commissionable', 'net_attributed', 'net_billed', 'cogs', 'cogs_source', 'net', 'material', 'cost_recheck', 'split', 'shares_lost', 'how', 'full' ];
+
+	/** Fields that are the payer's: what a person is paid besides, and which rows a month has locked. */
+	const PAYER_FIELDS = [ 'base_pay', 'total_pay', 'ledger_status', 'locked_count', 'locked_commission', 'open_count', 'open_commission', 'locked_before' ];
 
 	/** Is an administrator previewing the app as someone else? */
 	public static function emulating(): bool {
@@ -58,6 +70,17 @@ class ZCC_Visibility {
 		return function_exists( 'user_can' ) && user_can( $uid, 'manage_options' );
 	}
 
+	/** May this person see the costs behind $subject's commission, on the statement of it? */
+	public static function may_see_statement_costs( int $uid, int $subject ): bool {
+		if ( self::may_see_costs( $uid ) ) {
+			return true;
+		}
+		if ( $uid <= 0 || ! class_exists( 'ZDZ_Compensation' ) || 'everyone' !== ZDZ_Compensation::statement_costs() || self::emulating() || self::shared_or_private( $uid ) ) {
+			return false;
+		}
+		return $uid === $subject || self::is_pay_admin( $uid );
+	}
+
 	/** Does this person pay commission (see everyone's figure, lock months, read review items)? */
 	public static function is_pay_admin( int $uid ): bool {
 		if ( $uid <= 0 || self::emulating() || self::shared_or_private( $uid ) ) {
@@ -70,8 +93,21 @@ class ZCC_Visibility {
 		return function_exists( 'user_can' ) && user_can( $uid, 'manage_options' );
 	}
 
+	/** May this person see what the whole business sold (ZCC_Sales)? */
+	public static function may_see_sales( int $uid ): bool {
+		if ( $uid <= 0 || self::emulating() || self::shared_or_private( $uid ) ) {
+			return false;
+		}
+		return ( function_exists( 'user_can' ) && user_can( $uid, 'manage_options' ) )
+			|| ( class_exists( 'ZDZ_Data_Permissions' ) && ZDZ_Data_Permissions::can( $uid, 'view_others_commissions' ) );
+	}
+
 	/** A calculation as this person may see it. */
-	public static function shape_calc( array $calc, bool $costs ): array {
+	public static function shape_calc( array $calc, bool $costs, bool $pay_admin = true ): array {
+		if ( ! $pay_admin ) {
+			$calc['summary']  = array_diff_key( (array) ( $calc['summary'] ?? [] ), array_flip( self::PAYER_FIELDS ) );
+			$calc['invoices'] = array_map( static function ( $inv ) { return is_array( $inv ) ? array_diff_key( $inv, array_flip( self::PAYER_FIELDS ) ) : $inv; }, (array) ( $calc['invoices'] ?? [] ) );
+		}
 		if ( $costs ) {
 			return $calc;
 		}

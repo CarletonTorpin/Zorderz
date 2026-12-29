@@ -72,12 +72,13 @@
 
 .zter-find { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
 .zter-find input { width: 8ch; min-height: 40px; font-size: 1rem; padding: 4px 8px; border: 1px solid var(--zter-line); border-radius: 8px; background: var(--zter-surface); color: var(--zter-text); }
+.zter-find input:not([inputmode]) { width: 16ch; }
 .zter-find-out { color: var(--zter-muted); font-size: .92rem; }
 .zter-plain { list-style: none; margin: 0 0 8px; padding: 0; }
 .zter-plain li { margin: 0 0 6px; }
 .zter-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; }
 .zter-check { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; cursor: pointer; }
-.zter-check input { width: 18px; height: 18px; }
+.zter-check input { flex: none; width: 18px; height: 18px; }
 .zter-inline { margin-right: 12px; }
 
 /* rules */

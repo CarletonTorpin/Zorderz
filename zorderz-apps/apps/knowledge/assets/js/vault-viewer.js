@@ -32,7 +32,7 @@
 	function slugOf(href) {
 		var u = parse(href);
 		if (!u || u.origin !== window.location.origin) { return ''; }
-		var m = u.pathname.match(/^\/vault\/([a-z0-9][a-z0-9-]*)\/?$/);
+		var m = u.pathname.match(/^(?:\/[^/]+)*?\/vault\/([a-z0-9][a-z0-9-]*)\/?$/);   // the site may be in a subfolder
 		if (!m || RESERVED[m[1]]) { return ''; }
 		if (u.searchParams.has('raw') || u.searchParams.has('download')) { return ''; }
 		return m[1];
@@ -55,7 +55,7 @@
 	function open(href, title) {
 		var slug = slugOf(href);
 		if (!slug) { return false; }
-		var url = window.location.origin + '/vault/' + slug;
+		var url = window.location.origin + parse(href).pathname.replace(/\/$/, '');
 		var B = shell();
 		if (B && B.openDoc(url, title || '', { download: url + '?raw=1&dl=1', fromVault: true })) { return true; }
 		var w = window.open(url, '_blank', 'noopener');

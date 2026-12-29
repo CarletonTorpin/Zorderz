@@ -1,48 +1,47 @@
 <?php
 /**
  * Plugin Name: Zorderz Invoice Creator
- * Description: Optional (beta) invoicing app: create a pay-by-card invoice, take payment through a Stripe account, and optionally append the pay link to a FreshBooks invoice. An optional, clearly-disclosed platform fee can be retained via Stripe Connect. Ships with no billing data and no credentials.
- * Version: 0.2.1-beta
+ * Description: Optional (beta) invoicing app: create a pay-by-card invoice, take payment through a Stripe account, and optionally append the pay link to a FreshBooks invoice. A platform fee can be retained through Stripe Connect; it is off until an administrator sets one.
+ * Version: 0.3.0-beta
  * Author: Zorderz
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: zorderz
- * Requires PHP: 7.4
+ * Requires PHP: 8.0
  *
  * ── What this is ──────────────────────────────────────────────────────
  * A self-contained invoicing module for the Zorderz apps bundle. An admin
  * creates an invoice; the customer opens a hosted pay page (/pay/<token>) and
  * pays by card via a Stripe account; a webhook marks the invoice paid and
  * emails a receipt. When a FreshBooks connection is configured, the pay link is
- * appended to the matching FreshBooks invoice. Refunds and a CSV export round it
- * out. It registers a dashboard tile through the theme's `zdz_register_apps`
- * filter and defers all work past plugin load.
+ * added to the FreshBooks invoice whose number was typed, as one more line.
+ * Refunds and a CSV export round it out. It registers a dashboard tile through
+ * the theme's `zdz_register_apps` filter and defers all work past plugin load.
  *
- * ── Neutral, no baked-in business values ──────────────────────────────
- * Configurable for the public release:
- *   - The baked 0.5% platform-fee CONSTANT is gone. The fee is now a disclosed
- *     admin option (Settings → "Platform fee (%)"), DEFAULT 0 / off, applied as
- *     a Stripe Connect application fee only when a connected account is set.
- *   - The hardcoded production thank-you URL is gone. The return destination is
- *     an admin option; blank shows the built-in on-site thank-you page. No
- *     production hostname anywhere — customer-facing URLs derive from site + the
- *     Business Profile.
- *   - Stripe Connect is now OPTIONAL: with no connected account the module makes
- *     a plain charge on the site's own Stripe account (and no platform fee is
- *     possible), so a single business can invoice without a Connect setup.
- *   - Identifiers use the short `zic` prefix; REST is registered under the
- *     theme's single ZDZ_REST_NS constant (never typed twice).
- *   - Dropped the delegation to the shared cross-plugin token service: this app
- *     keeps its OWN FreshBooks OAuth credentials and refreshes them in isolation
- *     (a separate connection instance), so a primary-account refresh can never
- *     clobber the invoicing app's tokens.
- *   - Ships EMPTY: no invoices, no payments, no credentials, no seeds. The
- *     schema is created on activation; business data only ever arrives by an
- *     admin's own action.
+ *   ZIC_Links           a new pay link, and the invoice it is for
+ *   ZIC_Payment_Engine  the one payment of an invoice, and what has come in
+ *   ZIC_Refunds         giving money back
+ *   ZIC_Said            what a press has to say, until somebody has read it
+ *   ZIC_FreshBooks      the invoice in the billing system
+ *   ZIC_Stripe          the card service
+ *   ZIC_Words           the business's own words in the receipt email and on the thank-you page
+ *
+ * ── What the business sets ────────────────────────────────────────────
+ *   - Platform fee (%): 0 is off. Taken as a Stripe Connect application fee, and
+ *     only when a connected account is set.
+ *   - Thank-you / return URL: where a customer goes after paying. Blank shows the
+ *     thank-you page of this site.
+ *   - Connected account: optional. Without one a payment is a plain charge on the
+ *     site's own Stripe account, and no platform fee is possible.
+ *   - FreshBooks: this app has a connection of its own and refreshes its own
+ *     tokens. FreshBooks refresh tokens work once, so two connections that shared
+ *     one would lock each other out.
+ * Invoices, payments, and credentials come only from what an administrator enters;
+ * activation creates the tables and nothing in them.
  *
  * ── Architecture ──────────────────────────────────────────────────────
  * PREFIX:  zic_  ·  CLASSES: ZIC_* (module-local, not theme services)
- * TABLES:  wp_zic_invoices, wp_zic_payments, wp_zic_webhook_events (ship empty)
+ * TABLES:  wp_zic_invoices, wp_zic_payments, wp_zic_webhook_events
  * REST:    ZDZ_REST_NS/invoicing/webhook, ZDZ_REST_NS/invoicing/payment-intent
  * ROUTE:   /pay/<token>  (hosted pay page + on-site thank-you)
  * THEME:   registers via `zdz_register_apps` (Zorderz\Widget_App_Interface) on
@@ -56,6 +55,7 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // Kill switch (optional/beta module). Returning from the included file leaves
 // the rest of the bundle untouched.
@@ -63,16 +63,12 @@ if ( defined( 'ZIC_DISABLE' ) && ZIC_DISABLE ) {
 	return;
 }
 
-define( 'ZIC_VERSION', '0.2.1-beta' );
-define( 'ZIC_DB_VERSION', '1.0.0' );
+define( 'ZIC_VERSION', '0.3.0-beta' );
+define( 'ZIC_DB_VERSION', '1.1.0' );
 define( 'ZIC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZIC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
-/*
- * Core default for the platform fee (Core stays empty/neutral): 0 percent, off.
- * The live value is the disclosed `zic_platform_fee_percent` admin option; this
- * constant is only the fallback default, NOT a baked business rate.
- */
+// The platform fee until an administrator sets one (option `zic_platform_fee_percent`): 0 percent, off.
 define( 'ZIC_DEFAULT_PLATFORM_FEE_PERCENT', 0 );
 
 /* ── Small helpers ──────────────────────────────────────────────────── */
@@ -101,9 +97,7 @@ if ( ! function_exists( 'zic_safe' ) ) {
 }
 
 /**
- * The platform-fee rate as a fraction (e.g. 0.005 for 0.5%).
- *
- * Reads the disclosed admin option, defaulting to the neutral Core default (0).
+ * The platform-fee rate as a fraction (0.02 for 2%), from the settings; 0 when none is set.
  * Clamped to [0, 1] so a mis-entered value can never exceed 100%.
  */
 function zic_platform_fee_rate() {
@@ -117,37 +111,24 @@ function zic_platform_fee_rate() {
 	return $percent / 100;
 }
 
-/**
- * Resolve the post-payment return destination for a hosted pay token.
- *
- * 1. The admin `zic_return_url` option, when set to a valid absolute URL.
- * 2. Otherwise the on-site pay route for this token — once the invoice is paid,
- *    that route renders the built-in on-site thank-you page.
- *
- * No production hostname is ever baked in; the fallback derives from the site.
- *
- * @param string $token Hosted pay token (may be empty).
- * @return string Absolute URL.
- */
-function zic_return_url( $token = '' ) {
-	$configured = trim( (string) get_option( 'zic_return_url', '' ) );
-	if ( '' !== $configured && wp_http_validate_url( $configured ) ) {
-		return $configured;
-	}
-	if ( '' !== $token ) {
-		return home_url( '/pay/' . rawurlencode( $token ) );
-	}
-	return home_url( '/' );
+/** Where a customer goes after paying, as the business set it (it may be on another host); '' for the thank-you page of this site. */
+function zic_thanks_url(): string {
+	$url = trim( (string) get_option( 'zic_return_url', '' ) );
+	return 1 === preg_match( '#\Ahttps?://#i', $url ) ? (string) esc_url_raw( $url ) : '';
 }
 
 /* ── Load module classes ────────────────────────────────────────────── */
 
 $zic_includes = array(
 	'includes/class-zic-db.php',
+	'includes/class-zic-money.php',
 	'includes/class-zic-stripe.php',
 	'includes/class-zic-freshbooks.php',
 	'includes/class-zic-freshbooks-oauth.php',
+	'includes/class-zic-words.php',
 	'includes/class-zic-mailer.php',
+	'includes/class-zic-said.php',
+	'includes/class-zic-links.php',
 	'includes/class-zic-refunds.php',
 	'includes/class-zic-exports.php',
 	'includes/class-zic-payment-engine.php',
@@ -159,7 +140,7 @@ foreach ( $zic_includes as $rel ) {
 	$path = ZIC_PLUGIN_DIR . $rel;
 	try {
 		if ( file_exists( $path ) ) {
-			require_once $path;
+			zdz_app_file( $path );
 		}
 	} catch ( \Throwable $e ) {
 		zic_log( 'require failed: ' . $rel . ' :: ' . $e->getMessage() );
@@ -170,13 +151,14 @@ foreach ( $zic_includes as $rel ) {
  * ACTIVATION / DEACTIVATION (exposed to the bundle manifest)
  * ═══════════════════════════════════════════════════════════════════════════
  * The bundle's zorderz-apps.php calls these by name on plugin activation and on
- * a version bump. Schema only — the tables ship EMPTY and are never seeded.
+ * a version bump. They create and update the tables; no row is written.
  */
 
 /** Create/upgrade the schema. Idempotent (dbDelta) — safe to re-run. */
 function zic_install_tables() {
 	if ( class_exists( 'ZIC_DB' ) ) {
 		ZIC_DB::install();
+		ZIC_DB::payments_to_hundredths();
 	}
 	update_option( 'zic_db_version', ZIC_DB_VERSION, false );
 }
@@ -216,7 +198,19 @@ add_action(
 	5
 );
 
+if ( class_exists( 'ZIC_Words' ) ) {
+	add_filter( 'zdz_identity_pack_consumers', array( 'ZIC_Words', 'register_pack' ) );
+}
+
+/* ── Its line on an invoice only says something: apps that read invoices pass over it ── */
+if ( class_exists( 'ZIC_FreshBooks' ) ) {
+	add_filter( 'zcc_quiet_words', array( 'ZIC_FreshBooks', 'quiet_words' ) );
+}
+
 /* ── Hosted pay route + shortcode ───────────────────────────────────── */
+if ( class_exists( 'ZIC_REST' ) ) {
+	add_filter( 'zdz_privacy_view_secret_links', array( 'ZIC_REST', 'secret_links' ) );
+}
 add_action(
 	'init',
 	zic_safe(
@@ -254,7 +248,8 @@ add_action(
 				ZIC_REST::maybe_render_payment_page();
 			}
 		}
-	)
+	),
+	1   // before WordPress sends the browser on to the same address with a slash at its end, in an answer that caches keep
 );
 
 /* ── REST (namespaced under the theme's single ZDZ_REST_NS) ─────────── */
@@ -328,10 +323,34 @@ add_action( 'zic_fb_token_refresh_cron', zic_safe( function () {
 add_action(
 	'zic_payment_succeeded',
 	zic_safe(
-		function ( $invoice_row, $payment_intent ) {
+		function ( $invoice_row, $payment_intent, $paid = null ) {
 			if ( class_exists( 'ZIC_Mailer' ) ) {
-				ZIC_Mailer::send_client_receipt( $invoice_row, $payment_intent );
-				ZIC_Mailer::send_merchant_notification( $invoice_row, $payment_intent );
+				ZIC_Mailer::send_client_receipt( $invoice_row, $payment_intent, $paid );
+				ZIC_Mailer::send_merchant_notification( $invoice_row, $payment_intent, $paid );
+			}
+		}
+	),
+	10,
+	3
+);
+add_action(
+	'zic_payment_check',
+	zic_safe(
+		function ( $invoice_row, $payment_intent, $paid = null ) {
+			if ( class_exists( 'ZIC_Mailer' ) ) {
+				ZIC_Mailer::send_check_notice( $invoice_row, $payment_intent, $paid );   // the office only: no receipt for an amount nobody asked
+			}
+		}
+	),
+	10,
+	3
+);
+add_action(
+	'zic_payment_repeated',
+	zic_safe(
+		function ( $invoice_row, $paid ) {
+			if ( class_exists( 'ZIC_Mailer' ) ) {
+				ZIC_Mailer::send_second_payment_notice( $invoice_row, $paid );
 			}
 		}
 	),
@@ -385,15 +404,29 @@ add_action(
 				return $this->tile_html();
 			}
 
+			/** Without a billing system, Estimates keeps the invoices made from its estimates itself: the way to them, for whoever may open them. */
+			private function of_estimates(): string {
+				if ( ! class_exists( 'ZEST_FreshBooks' ) || ZEST_FreshBooks::is_configured() || ! function_exists( 'zest_rest_admin_only' ) || ! zest_rest_admin_only() ) {
+					return '';
+				}
+				return '<p>' . esc_html__( 'Invoices made from your estimates, and what was paid on them, are kept with the estimates.', 'zorderz' ) . '</p>'
+					. '<a class="zic-widget-btn" href="' . esc_url( home_url( '/?zdz_docs=1' ) ) . '">' . esc_html__( 'Open estimates and invoices', 'zorderz' ) . '</a>';
+			}
+
 			/** A small panel that opens the admin Invoices screen. */
 			private function tile_html(): string {
 				$css = ZIC_PLUGIN_DIR . 'assets/css/widget.css';
 				wp_enqueue_style( 'zic-widget-css', ZIC_PLUGIN_URL . 'assets/css/widget.css', array(), ZIC_VERSION . ( file_exists( $css ) ? '.' . filemtime( $css ) : '' ) );
-				$url = esc_url( admin_url( 'admin.php?page=zic_dashboard' ) );
+				$own = $this->of_estimates();
+				// No card payments set up, and the invoices of the estimates are kept here: those come first, and the other door says what it needs.
+				$cards = '' === $own || ( class_exists( 'ZIC_Stripe' ) && '' !== (string) ZIC_Stripe::secret() );
+				$url   = esc_url( admin_url( 'admin.php?page=' . ( $cards ? 'zic_dashboard' : 'zic_settings' ) ) );
 				return '<div class="zic-widget">'
 					. '<h3>' . esc_html__( 'Invoices', 'zorderz' ) . '</h3>'
-					. '<p>' . esc_html__( 'Create invoices and accept card payments.', 'zorderz' ) . '</p>'
-					. '<a class="zic-widget-btn" href="' . $url . '">' . esc_html__( 'Open Invoices', 'zorderz' ) . '</a>'
+					. ( $cards ? '' : $own )
+					. '<p>' . ( $cards ? esc_html__( 'Create invoices and accept card payments.', 'zorderz' ) : esc_html__( 'To let a customer pay by card online, set up card payments first.', 'zorderz' ) ) . '</p>'
+					. '<a class="zic-widget-btn" href="' . $url . '">' . ( $cards ? esc_html__( 'Open Invoices', 'zorderz' ) : esc_html__( 'Set up card payments', 'zorderz' ) ) . '</a>'
+					. ( $cards ? $own : '' )
 					. '</div>';
 			}
 		};

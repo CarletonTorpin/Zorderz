@@ -1,10 +1,10 @@
 <?php
 /**
- * ZAGR_Page - the customer's page, drawn from a view model (ZAGR_Public builds it; the suites build their own). Phone
+ * ZAGR_Page - the customer's page, drawn from a view model (ZAGR_Public builds it; the tests build their own). Phone
  * first, light and dark, high contrast for sunlight. No inline script: the page runs only assets/js/agreement.js and
  * reads only assets/css/agreement.css and one brand-colour block the CSP allows by its hash. Every form posts back to
  * the page itself and works without script; the script only enables buttons as boxes are ticked, shows the typed
- * signature, and counts down. [CORE]
+ * signature, and counts down.
  *
  * The look: the business's logo from the Business Profile (its light-ink artwork in dark mode, picked by <picture>), a
  * five-colour stripe and numbered steps in the business's brand colours, and cards. A template with the card layout
@@ -49,12 +49,20 @@ class ZAGR_Page {
 	}
 
 	public static function asset( string $rel ): string {
-		return ZAGR_URL . 'assets/' . $rel . '?ver=' . ZAGR_VERSION;
+		$url = ZAGR_URL . 'assets/' . $rel . '?ver=' . ZAGR_VERSION;
+		return function_exists( 'zdz_asset_src' ) ? (string) zdz_asset_src( $url ) : $url; // a changed file has a new address
+	}
+
+	/** The mark on the agreement's own text where its template's language is not the page's: ' lang="es"', else ''. */
+	private static function text_lang( array $vm ): string {
+		$l    = (string) ( $vm['language'] ?? '' );
+		$base = static function ( string $s ): string { return strtolower( (string) strtok( $s, '-' ) ); };
+		return 1 === preg_match( '/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\z/', $l ) && $base( $l ) !== $base( ZAGR_Strings::lang() ) ? ' lang="' . self::e( $l ) . '"' : '';
 	}
 
 	/** The frame every page shares. */
 	public static function frame( string $body, bool $test = false, string $title = '' ): string {
-		return '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+		return '<!doctype html><html lang="' . self::e( ZAGR_Strings::lang() ) . '"><head><meta charset="utf-8">'
 			. '<meta name="viewport" content="width=device-width, initial-scale=1">'
 			. '<meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer">'
 			. '<meta name="color-scheme" content="light dark"><meta name="format-detection" content="telephone=yes">'
@@ -135,7 +143,7 @@ class ZAGR_Page {
 			. '</header>' . self::stripe();
 	}
 
-	/** A plain one-card page (404, too many, not ready, no key, not English). Same bytes for the same words. */
+	/** A plain one-card page (404, too many, not ready, no key, another language). Same bytes for the same words. */
 	public static function plain( string $title_key, string $body_key, array $vars = array(), bool $test = false ): string {
 		return self::frame( '<section class="card plain">' . self::brand( false ) . '<h1>' . self::t( $title_key, $vars ) . '</h1><p>' . self::t( $body_key, $vars ) . '</p></section>', $test );
 	}
@@ -152,7 +160,7 @@ class ZAGR_Page {
 		return '<div class="msg ' . ( $good ? 'ok' : 'warn' ) . '" role="' . ( $good ? 'status' : 'alert' ) . '" id="msg">' . self::t( $m, $vars ) . '</div>';
 	}
 
-	/** 1.0's four-step strip (a 1.0 template's head card). */
+	/** The four-step strip in the head card of a template made for version 1.0. */
 	private static function steps( string $now ): string {
 		$order = array( 'review' => 'step_review', 'sign' => 'step_sign', 'window' => 'step_window', 'order' => 'step_order' );
 		$keys  = array_keys( $order );
@@ -205,11 +213,12 @@ class ZAGR_Page {
 		$is_c  = 'change' === ( $vm['kind'] ?? 'agreement' );
 		$age   = in_array( $vm['age'] ?? '', array( 'yes', 'no', 'na' ), true ) ? (string) $vm['age'] : '';   // never a default answer
 		$paper = 'paper' === ( $vm['layout'] ?? 'classic' );
+		$lang  = self::text_lang( $vm );
 		$b     = '<section class="card head" id="top">' . self::brand();
 		$b    .= self::message( (string) $vm['message'], $vm['vars'], $is_c ? '' : 'top' );
 		if ( $is_c ) {
 			$b .= '<h1>' . self::t( 'change_heading' ) . '</h1><div class="status info" role="status"><p><strong>' . self::t( 'change_ready' ) . '</strong></p><p class="small">' . self::t( 'change_window_note' ) . '</p></div></section>';
-			$b .= '<section class="card doc" id="change">' . str_replace( '<p class="sig-slot"></p>', '', (string) $vm['change_html'] ) . '</section>';
+			$b .= '<section class="card doc"' . $lang . ' id="change">' . str_replace( '<p class="sig-slot"></p>', '', (string) $vm['change_html'] ) . '</section>';
 			return self::frame( $b . self::sign_card( $vm ), ! empty( $vm['test'] ) );
 		}
 		$order = (array) ( $vm['order'] ?? ZAGR_Template::AGREEMENT );
@@ -219,10 +228,10 @@ class ZAGR_Page {
 			// the welcome page: the age question in the "You" card (the template's age-slot), when the packs ask it
 			$block = 'na' === $age ? '' : self::age_block( $vm );
 			$head  = false !== strpos( $head, '<p class="age-slot"></p>' ) ? str_replace( '<p class="age-slot"></p>', $block, $head ) : $head . $block;
-			$b    .= '<div class="doc welcome">' . $head . '</div></section>';
+			$b    .= '<div class="doc welcome"' . $lang . '>' . $head . '</div></section>';
 		} else {
 			// the header first: on screen, as in the PDF, it is the agreement's first page
-			$b .= '<div class="doc">' . $head . '</div><div class="status info" role="status"><p><strong>' . self::t( 'review_title' ) . '</strong></p><p class="small">' . self::t( 'review_sub' ) . '</p></div>' . self::steps( 'review' ) . '</section>';
+			$b .= '<div class="doc"' . $lang . '>' . $head . '</div><div class="status info" role="status"><p><strong>' . self::t( 'review_title' ) . '</strong></p><p class="small">' . self::t( 'review_sub' ) . '</p></div>' . self::steps( 'review' ) . '</section>';
 			$b .= 'na' === $age ? '' : '<section class="card age-card" aria-labelledby="age-h">' . self::age_block( $vm ) . '</section>';
 		}
 		// the agreement's other sections in the template's order, as cards; one opening with an h3 continues the card
@@ -247,7 +256,7 @@ class ZAGR_Page {
 			}
 		}
 		foreach ( $cards as $c ) {
-			$b .= '<section class="card doc" id="s-' . self::e( $c[0] ) . '">' . $c[1] . '</section>';
+			$b .= '<section class="card doc"' . $lang . ' id="s-' . self::e( $c[0] ) . '">' . $c[1] . '</section>';
 		}
 		return self::frame( $b . ( '' === $age ? self::sign_card_waiting( $vm ) : self::sign_card( $vm ) ), ! empty( $vm['test'] ) );
 	}
@@ -520,7 +529,7 @@ class ZAGR_Page {
 		// a change order to sign: its words only after the code
 		if ( 'change' === ( $vm['change']['kind'] ?? '' ) ) {
 			$c  = $vm['change'];
-			$b .= ( empty( $c['locked'] ) && ! empty( $c['change_html'] ) ? '<section class="card doc" id="change">' . str_replace( '<p class="sig-slot"></p>', '', (string) $c['change_html'] ) . '</section>' : '<span id="change"></span>' ) . self::sign_card( $c );
+			$b .= ( empty( $c['locked'] ) && ! empty( $c['change_html'] ) ? '<section class="card doc"' . self::text_lang( $c ) . ' id="change">' . str_replace( '<p class="sig-slot"></p>', '', (string) $c['change_html'] ) . '</section>' : '<span id="change"></span>' ) . self::sign_card( $c );
 		}
 
 		// the signed copy and Cancel, behind a fresh code

@@ -3,22 +3,22 @@
  "note": "A question only: the web never gets business data.",
  "cases": [
   {
-   "id": "web-bridge",
+   "id": "web-tower",
    "system": "Look it up on the web and answer in one sentence.",
    "messages": [
     {
      "role": "user",
-     "content": "In what year did the Golden Gate Bridge open?"
+     "content": "In what year did the Eiffel Tower open to the public?"
     }
    ],
    "max_output": 2000,
    "expect": {
     "contains": [
-     "1937"
+     "1889"
     ],
     "citations": true
    },
-   "example_answer": "Answer: 1937."
+   "example_answer": "Answer: 1889."
   },
   {
    "id": "web-tungsten",

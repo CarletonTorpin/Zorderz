@@ -3,7 +3,7 @@
  *
  * The panel behind the chat's "Needs a referral" button. The server decides who sees which case and does every step
  * (ZANA_Referrals); this draws what it is sent and asks for one step per press:
- *   Find a provider   one web search with only the ZIP, place and kind of work
+ *   Find a provider   one web search with only the postal code, place, and kind of work
  *   Mark Vetted       a person marks the candidate they checked (nothing is sent)
  *   Press to email    only after vetting: opens a filled-in email in the Email app or the mail program. The person
  *                     sends it there. Nothing is sent from here.
@@ -53,6 +53,7 @@
     if (!countEl) { return; }
     countEl.textContent = String(n);
     countEl.hidden = !(n > 0);
+    if (btn && CFG.referralsAsked) { btn.hidden = !(n > 0); }   // Territories turned off: the button comes with the first case
   }
 
   function open() {
@@ -211,6 +212,7 @@
     if (head.querySelector('.zana-ref-open')) { return; }
     btn = el('button', 'zana-ref-open', I.refTitle || '');
     btn.type = 'button';
+    btn.hidden = !!CFG.referralsAsked;
     countEl = el('span', 'zana-ref-count');
     countEl.hidden = true;
     btn.appendChild(countEl);

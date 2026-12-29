@@ -1,14 +1,12 @@
 <?php
 /**
  * Module: Zorderz - Territories
- * Description: Who gets a new estimate stub and who does a won job, by rules instead of by hand. Each
- *   salesperson has a set of ZIP codes; zones say where each kind of work is offered and where a person is
- *   never sent; Team Roles says who can sell, install or repair each item; ordered rules, each readable as a
- *   sentence, pick the person. Every rule starts in shadow: the asking app keeps its own pick and the rules'
+ * Description: Who gets new work, by rules instead of by hand. People and zones have postal codes, Team Roles
+ *   says who can do what, and ordered rules, each readable as a sentence, pick the person. Every rule starts in shadow: the asking app keeps its own pick and the rules'
  *   choice is recorded next to it, so the two can be compared before a rule goes live, one rule at a time.
  *   Work outside every service area is marked for a referral. Other apps read territories through read
  *   verbs on the capability registry.
- * Version:     1.0.0
+ * Version:     1.2.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -27,8 +25,8 @@
  *   - Alerts       : ZDZ_Alert_Router (type territories_assigned); a direct message when Messaging is here.
  *   - Verbs        : territories.* on zdz_register_capabilities, all reads.
  *
- * SHIPS EMPTY. No territory, zone, rule (other than "everything else", which names nobody), word or person.
- * An empty configuration assigns NOBODY: the decision is marked for a person to review.
+ * A new site has one rule, "everything else", which names nobody: every decision is marked for a person to review
+ * until the business adds territories, zones and rules. What an area is, a postal code or a place, is ZTER_Area's.
  *
  * @package Zorderz\Territories
  */
@@ -36,25 +34,27 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-define( 'ZTER_VERSION', '1.0.0' );
-define( 'ZTER_DB_VERSION', '1.0.0' );
+define( 'ZTER_VERSION', '1.2.0' );
+define( 'ZTER_DB_VERSION', '1.2.0' );   // 1.1.0: an area may be longer than five characters; 1.2.0: an estimate's number, than twenty
 define( 'ZTER_APP_ID', 'territories' );
 define( 'ZTER_FILE', __FILE__ );
 define( 'ZTER_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZTER_URL', plugin_dir_url( __FILE__ ) );
 
 require_once ZTER_DIR . 'includes/functions-zter-people.php';
-require_once ZTER_DIR . 'includes/class-zter-db.php';
-require_once ZTER_DIR . 'includes/class-zter-kinds.php';
-require_once ZTER_DIR . 'includes/class-zter-rules.php';
-require_once ZTER_DIR . 'includes/class-zter-zones.php';
-require_once ZTER_DIR . 'includes/class-zter-verbs.php';
-require_once ZTER_DIR . 'includes/class-zter-notify.php';
-require_once ZTER_DIR . 'includes/class-zter-testdata.php';
-require_once ZTER_DIR . 'includes/class-zter-rest.php';
-require_once ZTER_DIR . 'includes/class-zter-asks.php';
-require_once ZTER_DIR . 'includes/class-zter-pack.php';
+zdz_app_file( ZTER_DIR . 'includes/class-zter-area.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-db.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-kinds.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-rules.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-zones.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-verbs.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-notify.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-testdata.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-rest.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-asks.php' );
+zdz_app_file( ZTER_DIR . 'includes/class-zter-pack.php' );
 
 /** territories.yml in an Identity Pack: zones, rules (always in shadow) and people's ZIP codes. */
 add_filter( 'zdz_identity_pack_consumers', array( 'ZTER_Pack', 'register' ) );
@@ -84,7 +84,7 @@ add_filter(
 		if ( in_array( ZTER_APP_ID, $apps, true ) || ! zter_is_team_member( $uid ) ) {
 			return $apps;
 		}
-		if ( zter_can_review( $uid ) || ZTER_DB::zips_of( $uid ) ) {
+		if ( zter_can_review( $uid ) || ZTER_DB::has_zips( $uid ) ) {
 			$apps[] = ZTER_APP_ID;
 		}
 		return $apps;
@@ -133,17 +133,17 @@ function zter_admin_page() {
 		<p><strong><?php esc_html_e( 'Stored:', 'zorderz' ); ?></strong>
 			<?php
 			echo esc_html( sprintf(
-				/* translators: 1: ZIP rows, 2: people, 3: stub rules version, 4: stub rules, 5: live stub rules, 6: install rules version, 7: install rules, 8: live install rules, 9: decisions */
-				__( '%1$d ZIP assignments for %2$d people; stub rules version %3$d (%4$d rules, %5$d live); install rules version %6$d (%7$d rules, %8$d live); %9$d decisions recorded.', 'zorderz' ),
+				/* translators: 1: ZIP rows, 2: people, 3: stub rules version, 4: stub rules, 5: live stub rules, 6: won-job rules version, 7: won-job rules, 8: live won-job rules, 9: decisions */
+				__( '%1$d ZIP assignments for %2$d people; stub rules version %3$d (%4$d rules, %5$d live); won-job rules version %6$d (%7$d rules, %8$d live); %9$d decisions recorded.', 'zorderz' ),
 				(int) $st['zips'], (int) $st['people'], (int) $r['version'], count( $r['rows'] ), $live, (int) $ir['version'], count( $ir['rows'] ), $ilive, (int) $st['decisions']
 			) );
 			?>
 		</p>
-		<p><strong><?php esc_html_e( 'For other apps:', 'zorderz' ); ?></strong>
+		<details style="margin:1em 0"><summary><?php esc_html_e( 'For a programmer: what other apps can ask', 'zorderz' ); ?></summary><p>
 			<code>territories.of_person</code>, <code>territories.for_zip</code>, <code>territories.map</code>, <code>territories.route_for</code>,
 			<code>territories.zones</code>, <code>territories.installer_for</code>, <code>territories.uncovered</code>,
 			<code>territories.preview_route</code> <?php esc_html_e( '(read verbs on the capability registry).', 'zorderz' ); ?>
-		</p>
+		</p></details>
 	</div>
 	<?php
 }
@@ -155,7 +155,7 @@ add_action(
 		if ( ! interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 			return;
 		}
-		require_once ZTER_DIR . 'includes/class-zter-app.php';
+		zdz_app_file( ZTER_DIR . 'includes/class-zter-app.php' );
 		add_filter(
 			'zdz_register_apps',
 			function ( $apps ) {

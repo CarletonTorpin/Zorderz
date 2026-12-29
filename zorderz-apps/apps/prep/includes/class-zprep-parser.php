@@ -2,14 +2,13 @@
 /**
  * Zorderz Prep — measurement parser.
  *
- * Turns a free-form CRM measurement note into structured cut records. The AI call goes
- * through the shared ZDZ_Core_Poe client, and the system prompt is ASSEMBLED AT RUNTIME
- * from the Item Engine vocabulary (the business's own piece "kinds"/aliases, scoped to the
- * configured queue subtype), the configured roll colours, and general measurement
- * conventions. An EMPTY catalog means "emit a short descriptive token" and the engine
- * humanises it.
+ * Turns a free-form CRM measurement note into structured cut records: what the reader is told, and how its answer is
+ * read. Asking is ZPREP_AI's (customer details coded, a second road when the first gives nothing), and both roads are
+ * given these same instructions and have their answers read here, by finish_parse().
  *
- * The output-framing sentinel is one constant.
+ * The instructions are put together when they are needed: the business's own names for its pieces (Item Engine, those of
+ * its prep work), the colours of its rolls, how it names the places pieces go to, and how measurements are written. With an
+ * empty catalog the reader answers with the word the note uses, and that is what the piece is called.
  *
  * @package Zorderz\Prep
  */
@@ -20,41 +19,20 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class ZPREP_Parser {
 
-	/** The output sentinel. One constant, referenced twice. */
+	/** What an answer starts with, before its JSON. */
 	const SENTINEL = 'ZDZ-BEGIN-JSON';
 
-	/** @var object|null Shared AI client (ZDZ_Core_Poe) or null when unavailable. */
-	private $ai;
+	/** Prep's own words that open the message a note is sent in. */
+	const NOTE_LEAD = 'Parse this CRM note into the JSON schema. Strip all pricing, use inches for dimensions, and start your reply with ' . self::SENTINEL . " then a newline then the JSON.\n\n---\n\n";
 
-	public function __construct() {
-		$this->ai = ZPREP_Settings::ai();
-	}
-
+	/** Can anything read here (the site's Ai, or its model gateway)? */
 	public function is_ready(): bool {
-		return null !== $this->ai;
+		return ZPREP_AI::ready();
 	}
 
-	/**
-	 * Parse a raw measurement block into structured records.
-	 *
-	 * @param string $raw_note The (already assembled) parser input.
-	 * @return array|null Parsed structure or null on failure.
-	 */
-	public function parse_measurements( string $raw_note ): ?array {
-		if ( ! $this->is_ready() ) {
-			return null;
-		}
-
-		$messages = array(
-			array( 'role' => 'system', 'content' => $this->system_prompt() ),
-			array(
-				'role'    => 'user',
-				'content' => 'Parse this CRM note into the JSON schema. Strip all pricing, use inches for dimensions, and start your reply with ' . self::SENTINEL . " then a newline then the JSON.\n\n---\n\n" . $raw_note,
-			),
-		);
-
-		$text = $this->ai->query( $messages, 0.2, array( 'output_effort' => 'max', 'thinking_budget' => 8192 ) );
-		if ( ! is_string( $text ) || '' === $text || strpos( $text, 'Error:' ) === 0 ) {
+	/** A reader's answer -> the parsed structure, or null when it holds none. The same for whoever answered. */
+	public function finish_parse( string $text ): ?array {
+		if ( '' === trim( $text ) || 0 === strpos( $text, 'Error:' ) ) {
 			return null;
 		}
 
@@ -64,27 +42,29 @@ class ZPREP_Parser {
 			$text = substr( $text, $pos + strlen( self::SENTINEL ) );
 		}
 
-		$json = ( method_exists( $this->ai, 'parse_llm_json' ) ) ? $this->ai->parse_llm_json( $text ) : $this->extract_json( $text );
+		$json = $this->extract_json( $text );
 		if ( ! is_array( $json ) ) {
 			return null;
 		}
 
 		if ( isset( $json['measurements'] ) && is_array( $json['measurements'] ) ) {
-			foreach ( $json['measurements'] as &$m ) {
+			$sign  = preg_quote( class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::sign() ) : '$', '/' );
+			$price = '/[@=]\s*(?:\$|' . $sign . ')\s*[0-9]+(?:[.,][0-9]+)*/';
+			$rows  = array();
+			foreach ( $json['measurements'] as $m ) {
+				if ( ! is_array( $m ) ) {
+					continue;
+				}
 				// Hard-strip any pricing that leaked into source_line.
 				if ( isset( $m['source_line'] ) ) {
-					$m['source_line'] = preg_replace( '/[@=]\s*\$[0-9]+(?:[.,][0-9]+)?/', '', (string) $m['source_line'] );
+					$m['source_line'] = preg_replace( $price, '', (string) $m['source_line'] );
 					$m['source_line'] = trim( preg_replace( '/\s{2,}/', ' ', (string) $m['source_line'] ) );
-				}
-				// Accept the legacy field name on input, then normalise to `kind`.
-				if ( ! isset( $m['kind'] ) && isset( $m['vent_type'] ) ) {
-					$m['kind'] = $m['vent_type'];
 				}
 				$m['shape'] = $this->validate_shape( $m['shape'] ?? 'rectangle' );
 				$m['kind']  = $this->resolve_kind( $m );
-				unset( $m['vent_type'] );
+				$rows[]     = $m;
 			}
-			unset( $m );
+			$json['measurements'] = $rows;
 		}
 
 		return $json;
@@ -93,8 +73,7 @@ class ZPREP_Parser {
 	/**
 	 * Bind classification to the Item Engine. When the catalog matches the line to a
 	 * cuttable item, use that item id as the kind (so downstream labels/defaults come from
-	 * the catalog). Otherwise keep the model's own token (neutral fallback). Never invents
-	 * a taxonomy.
+	 * the catalog). Otherwise the reader's own word for it.
 	 */
 	private function resolve_kind( array $m ): string {
 		$token = trim( (string) ( $m['kind'] ?? '' ) );
@@ -109,23 +88,43 @@ class ZPREP_Parser {
 		if ( is_array( $item ) && ! empty( $item['id'] ) ) {
 			return (string) $item['id'];
 		}
-		return '' !== $token ? sanitize_key( str_replace( ' ', '_', $token ) ) : 'custom';
+		$token = trim( (string) preg_split( '/[ \t]+[\-–—][ \t]+|[,;(]/u', $token . ' ' )[0] );   // a whole description: the name it opens with
+		$token = sanitize_key( str_replace( ' ', '_', $token ) );
+		return '' !== $token ? substr( $token, 0, 60 ) : 'custom';
 	}
+
+	/** The shapes Prep can lay out, and the words of a line that name each. A rectangle is what no line has to name. */
+	const SHAPES = array(
+		'rectangle'   => '',
+		'circle'      => 'a circle, or a round piece',
+		'half_circle' => 'half of a circle',
+	);
 
 	private function validate_shape( $shape ): string {
 		$shape = strtolower( trim( (string) $shape ) );
-		return in_array( $shape, array( 'rectangle', 'circle', 'half_circle' ), true ) ? $shape : 'rectangle';
+		return isset( self::SHAPES[ $shape ] ) ? $shape : 'rectangle';
+	}
+
+	/** What the reader is told of the shapes. One the business buys ready-made (ZPREP_Settings::bought_shapes) is only for a piece that is. */
+	private static function shape_rules(): string {
+		$bought = ZPREP_Settings::bought_shapes();
+		$rules  = array();
+		foreach ( self::SHAPES as $shape => $words ) {
+			if ( '' !== $words ) {
+				$rules[] = '"' . $shape . '" only where it says ' . $words . ( in_array( $shape, $bought, true ) ? ' that comes ready-made' : '' );
+			}
+		}
+		return implode( '; ', $rules ) . '; "rectangle" for everything else.';
 	}
 
 	/**
-	 * The runtime-assembled system prompt. No company/person/product name is typed in;
-	 * the piece vocabulary is generated from the Item Engine, colours from the roll config.
+	 * What the reader is told.
 	 */
 	public function system_prompt(): string {
 		$business = ZPREP_Settings::letterhead();
 		$colors   = ZPREP_Settings::roll_colors();
-		$color_a  = $colors[0] ?? 'black';
-		$color_b  = $colors[1] ?? ( $color_a === 'black' ? 'white' : 'black' );
+		$color_a  = $colors[0];
+		$color_b  = $colors[1] ?? 'white';
 		$color_list = implode( '" | "', array_map( 'strval', $colors ) );
 
 		$vocab_block = $this->kind_vocabulary_block();
@@ -133,7 +132,7 @@ class ZPREP_Parser {
 		$s  = "You extract fabrication measurements from a CRM measurement note for {$business}.\n\n";
 		$s .= 'Output strict JSON only. No prose. Start your reply with the exact token ' . self::SENTINEL . ", then a newline, then the JSON.\n\n";
 		$s .= "The note is usually a structured estimate block with detailed line items in the form:\n";
-		$s .= "  N. <Piece type name> — <free-form description, may mention side 1/2/3/4> [<W>\" x <H>\"] × <qty>\n\n";
+		$s .= "  N. <Piece type name> — <free-form description, may say where the piece goes> [<W>\" x <H>\"] × <qty>\n\n";
 		$s .= "ADJUSTMENT NOTES (read every note; the field notes are the source of truth):\n";
 		$s .= "The input may contain a BASE MEASUREMENTS block and separate ADJUSTMENT NOTES. Start from the base line items, then APPLY each adjustment to produce the FINAL measurements:\n";
 		$s .= "  • \"one more <type>\" / \"add 1 <type>\"        → INCREASE that item's qty.\n";
@@ -152,9 +151,9 @@ class ZPREP_Parser {
 		$s .= "      \"qty\": 0,\n";
 		$s .= "      \"width_in\": 0.0,\n";
 		$s .= "      \"height_in\": 0.0,\n";
-		$s .= "      \"shape\": \"rectangle\" | \"circle\" | \"half_circle\",\n";
+		$s .= '      "shape": "' . implode( '" | "', array_keys( self::SHAPES ) ) . "\",\n";
 		$s .= "      \"color\": \"{$color_list}\",\n";
-		$s .= "      \"side\": \"1\" | \"2\" | \"3\" | \"4\" | \"\",\n";
+		$s .= "      \"side\": \"<where the piece goes, see SIDE below, or empty>\",\n";
 		$s .= "      \"source_line\": \"verbatim snippet with all pricing stripped\",\n";
 		$s .= "      \"confidence\": 0,\n";
 		$s .= "      \"customer_install\": false,\n";
@@ -174,21 +173,21 @@ class ZPREP_Parser {
 		$s .= "If a line names no recognised type, emit a short lowercase descriptive token for \"kind\" (e.g. the type word the note uses). Do NOT invent a size.\n\n";
 
 		$s .= "PRESERVING FIELD NAMES:\n";
-		$s .= "The field notes often use on-site nicknames for a piece. Preserve those verbatim in the \"notes\" field. \"kind\" is the standard category; \"notes\" keeps the human-readable field name.\n\n";
+		$s .= "Notes often use a short name of their own for a piece. Preserve those verbatim in the \"notes\" field. \"kind\" is the standard category; \"notes\" keeps the human-readable field name.\n\n";
 
 		$s .= "SHAPE:\n";
-		$s .= "Use \"half_circle\" ONLY when the line explicitly says the piece is a half-round / half-dome / cut-in-half piece. Use \"circle\" for a round piece that is installed as-is (a pre-made round unit). Everything else is \"rectangle\".\n\n";
+		$s .= 'Take the shape from the words of the line, never from its size. ' . self::shape_rules() . "\n\n";
 
-		// How the business numbers a building's sides: its own (Prep settings, or rules.yml prep.side_convention), else Core's.
-		$sides = ZPREP_Settings::side_convention();
-		$s    .= "SIDE DETECTION:\n";
-		$s    .= $sides . " Extract the numeric side when clearly indicated; leave \"\" if ambiguous.\n\n";
+		// How the business names the places its pieces go to: its own line (Prep settings, or rules.yml
+		// prep.side_convention), else Core's.
+		$s .= "SIDE:\n";
+		$s .= ZPREP_Settings::side_convention() . " Give the number or the letter alone when it is clearly indicated; leave \"\" if ambiguous.\n\n";
 
 		$s .= "COLOR RULES — read every line; do not default too eagerly:\n";
 		$s .= "The color is usually on the same line, but a section heading's color applies to the lines beneath it unless a line overrides it. Recognise the configured colors: " . implode( ', ', array_map( 'strval', $colors ) ) . ". Only when NO color cue appears on the line AND none is inherited → default to \"{$color_a}\". A job may mix colors; emit each entry with its own color.\n\n";
 
 		$s .= "CUSTOMER-INSTALL DETECTION:\n";
-		$s .= "Phrases like \"for customer to install\", \"cut for customer\", \"customer's own install\" → customer_install: true.\n\n";
+		$s .= "customer_install is true when the line says the customer will fit the piece themselves.\n\n";
 
 		$s .= "CONFIDENCE: 90+ type+dims+color all clear; 70-89 one ambiguous field; 50-69 inferred type or dims; <50 do not emit, put the original line in unparsed_lines.\n\n";
 		$s .= "NEVER FABRICATE DIMENSIONS. If a piece gives no size, emit width_in=null and height_in=null (the engine supplies a standard cut size where one is configured). Emit each side as a SEPARATE entry when the same piece appears on different sides.\n";
@@ -198,7 +197,7 @@ class ZPREP_Parser {
 
 	/**
 	 * Build the PIECE KINDS vocabulary block from the Item Engine, scoped to the queue
-	 * subtype. Empty catalog => a neutral instruction (no hardcoded list).
+	 * subtype. With an empty catalog the reader is told to use the note's own word.
 	 */
 	private function kind_vocabulary_block(): string {
 		if ( ! class_exists( 'ZDZ_Item_Engine' ) && ! has_filter( 'zdz_item_aliases' ) ) {
@@ -232,7 +231,7 @@ class ZPREP_Parser {
 		return "Use one of these \"kind\" ids when the line names it (match by the words after \"matches\"):\n" . implode( "\n", $lines );
 	}
 
-	/** Fallback JSON extractor if the shared client lacks parse_llm_json(). */
+	/** The JSON object in an answer: inside a fence, or from its first brace to its last. */
 	private function extract_json( string $text ): ?array {
 		if ( preg_match( '/```(?:json)?\s*([\s\S]*?)\s*```/', $text, $m ) ) {
 			$d = json_decode( trim( $m[1] ), true );

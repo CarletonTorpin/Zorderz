@@ -70,7 +70,7 @@ class ZDZ_Salt_Watch {
 		$secure = in_array( 'secure_auth', $changed, true );
 		$out    = array();
 		if ( $auth ) {
-			$out[] = 'Stored credentials can no longer be read: re-enter each key on Zorderz → Settings.';
+			$out[] = 'Stored credentials can no longer be read: re-enter each key on Zorderz → Credentials.';
 			$out[] = 'Receipt and other share links already sent stop working.';
 			$out[] = 'Email and calendar sign-ins stop: people connect their accounts again.';
 		}

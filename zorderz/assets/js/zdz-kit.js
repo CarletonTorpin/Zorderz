@@ -1,14 +1,14 @@
 /**
  * ZDZ.ui — the kit of parts.
  *
- * Without a shared kit each app grows its own spinner, its own toast, its own buttons and its own way of
- * asking the server for data, so no two apps behave alike and every fix has to be made a dozen times.
- * This file is the one copy. An app that uses it looks and behaves like every other app without trying.
+ * One spinner, one toast, one kind of button, and one way of asking the server for data, for every app: an app that uses
+ * it looks and behaves like every other app without trying.
  *
  *   ZDZ.ui.busy(button, work)          the button keeps its size and shows it is working; one press at a time
  *   ZDZ.ui.loading(el, label)          the one loader: three dots that breathe (still readable with Reduce Motion)
  *   ZDZ.ui.toast(text, {action, …})    a short message, optionally with one action such as Undo
  *   ZDZ.ui.sheet({title, body, …})     a bottom sheet on a phone, a centered dialog on a computer; Back closes it
+ *   ZDZ.ui.layer(onClose)              an app's own dialog in line with the sheets: Back closes it, not the app under it
  *   ZDZ.ui.ajax / post / rest          data requests that turn a 502 page, a timeout or a lost signal into a
  *                                     plain sentence instead of a crash
  *   ZDZ.ui.needsYou(appId, count)      the vermilion "needs you" badge on that app's icon, wherever it is drawn
@@ -27,14 +27,12 @@
  *
  * Loads after app.js on the app page, and on wp-admin pages opened inside the app (?zdz_mobile=1), where there
  * is no shell: there the kit handles Back for its own sheets.
- *
- * [CORE] — no company data in this file.
  */
 (function (w, d) {
   'use strict';
 
   var ZDZ = w.ZDZ = w.ZDZ || {};
-  if (ZDZ.ui && ZDZ.ui.version) { return; } // loaded twice (theme + an app that bundles an old copy): keep the first
+  if (ZDZ.ui && ZDZ.ui.version) { return; } // loaded twice (the theme, and an app that brings its own copy): keep the first
 
   var data = w.zdzData || {};
   var DESKTOP = '(min-width: 820px)';
@@ -68,20 +66,82 @@
     return typeof s === 'string' && s !== '' ? s : '$';
   }
 
-  /** A sum in the business's money: cash(1200) → "$1,200.00" / "£1,200.00"; places 0 for whole sums. '' when not a number. */
+  /**
+   * A figure as the page's language writes it. A business that writes a decimal comma (Locale → Number format) gets it
+   * also where that language has a point, so a page never shows "1,234.50" beside a box that takes "1.234,50".
+   */
+  function figure(n, places) {
+    var how = { minimumFractionDigits: places, maximumFractionDigits: places }, mine = l10n();
+    if (mine.decimal !== ',' || (1.5).toLocaleString(locale()).indexOf('.') === -1) { return n.toLocaleString(locale(), how); }
+    return n.toLocaleString('en-US', how).replace(/[.,]/g, function (c) { return c === '.' ? ',' : (typeof mine.thousands === 'string' ? mine.thousands : ''); });
+  }
+
+  /** How many digits the business's currency has after the decimal mark: 2, 0 (yen, won) or 3 (a dinar). */
+  function minorDigits() { var v = l10n().minorDigits; return typeof v === 'number' ? v : 2; }
+
+  /** The decimals an amount is written with: places (two when none are said), none of the first two in a currency without cents. */
+  function moneyPlaces(places) { var p = places == null ? 2 : places; return p <= 2 && minorDigits() === 0 ? 0 : p; }
+
+  /** A sum in the business's money: cash(1200) → "$1,200.00" / "£1,200.00" / "¥1,200"; places 0 for whole sums. '' when not a number. */
   function cash(v, places) {
     var n = Number(v);
     if (v === null || v === '' || !isFinite(n)) { return ''; }
-    var p = places == null ? 2 : places;
-    return (n < 0 ? '-' : '') + sign() + Math.abs(n).toLocaleString(locale(), { minimumFractionDigits: p, maximumFractionDigits: p });
+    return (n < 0 ? '-' : '') + sign() + figure(Math.abs(n), moneyPlaces(places));
   }
 
   /** A plain number grouped the business's way: num(12500) → "12,500" / "12.500". */
   function num(v, places) {
     var n = Number(v);
-    if (!isFinite(n)) { return ''; }
-    var p = places == null ? 0 : places;
-    return n.toLocaleString(locale(), { minimumFractionDigits: p, maximumFractionDigits: p });
+    return isFinite(n) ? figure(n, places == null ? 0 : places) : '';
+  }
+
+  // Numbers as a person types them. The twins of ZDZ_Business_Profile::read_number(), ::typed_number() and the example
+  // in ::type_it_like(); tests/js/support/typed-numbers.json holds both sides to the same cases.
+
+  /** Every space PHP's \s knows with /u. */
+  var SPACES = /[\t\n\x0B\f\r \x85\xA0\u1680\u180E\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g;
+
+  /**
+   * What was typed as a number, in the form the code reads: digits and a decimal point.
+   *   A business that writes "1,234.56": the text exactly as typed; every reader takes a point already, by its own rules.
+   *   A decimal comma: "1234,50", "1.234,50", "1 234,50" and "12.50" are "1234.50" and "12.50"; "1.234" is "1234"; null when
+   *   it cannot be read in one way only ("1,234", "1.234.5", "12€50").
+   *   "1'234.56": the apostrophes (' or ’) between thousands come out.
+   * places: the most decimals (2). grouped: false for a quantity or a measure, which takes no thousands mark and no money
+   * sign ("1.234" is then null, "1,234" is "1.234"). An empty box, a minus or an unfinished "12," is the caller's to judge.
+   */
+  function readNumber(typed, places, grouped) {
+    var t = typed == null || typeof typed === 'object' ? '' : String(typed), x = l10n(), p = places == null ? 2 : places, sum = grouped !== false;
+    var comma = x.decimal === ',', swiss = !comma && x.thousands === '\u2019';
+    if ((!comma && !swiss) || typeof typed === 'number') { return t; }
+    var mark = sign().replace(SPACES, ' ').trim(), s;
+    if (swiss) {
+      if (!/['\u2019]/.test(t)) { return t; }
+      s = (mark ? t.split(mark).join('') : t).split('$').join('').replace(SPACES, '');
+      return sum && new RegExp("^-?[1-9]\\d{0,2}(?:['\u2019]\\d{3}){1,4}(?:\\.\\d{0," + p + '})?$').test(s) ? s.replace(/['\u2019]/g, '') : null;
+    }
+    s = t.replace(SPACES, ' ').replace(/^ | $/g, '');
+    if (sum) {   // one money sign, before the figure or after it
+      var m = '(?:' + (mark ? mark.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&') + '|' : '') + '\\$)';
+      s = s.replace(new RegExp('^(-?) ?' + m + ' ?(?=[-\\d.,])|([\\d.,]) ?' + m + '$'), function (all, minus, last) { return last || minus || ''; });
+    }
+    var cents = '(?:,\\d{0,' + p + '})?', few = '\\.\\d{0,' + Math.min(2, p) + '}', forms = ['\\d{0,13}' + cents, '\\d{0,13}' + few];
+    if (sum) { forms.push('[1-9]\\d{0,2}(?:\\.\\d{3}){1,4}' + cents, '[1-9]\\d{0,2}(?: \\d{3}){1,4}(?:' + cents + '|' + few + ')'); }
+    if (!new RegExp('^-?(?:' + forms.join('|') + ')$').test(s) || (sum && /,\d{3}$/.test(s))) { return null; }
+    if (s.indexOf(',') !== -1 || /\.\d{3}/.test(s)) { s = s.replace(/\./g, '').replace(',', '.'); }   // the points stand between thousands
+    return s.replace(/ /g, '');
+  }
+
+  /** A plain number ("1234.50") as the business types it: "1234,50" with a decimal comma. Any other text as it is. */
+  function typedNumber(plain) {
+    var s = plain == null ? '' : String(plain);
+    return l10n().decimal === ',' && /^-?\d*\.\d+$/.test(s) ? s.replace('.', ',') : s;
+  }
+
+  /** An amount as the business types one, for "Type it like ...": "1,234.50", "1.234,50", "1,234" in yen; grouped false: a quantity, "1.5", "1,5". */
+  function numberExample(grouped) {
+    var x = l10n(), point = x.decimal === ',' ? ',' : '.', mark = typeof x.thousands === 'string' ? x.thousands : ',';
+    return grouped === false ? '1' + point + '5' : '1' + mark + '234' + (minorDigits() === 0 ? '' : point + '50');
   }
 
   /** A calendar date ("2026-11-19") written the business's way: "11/19/2026", "19/11/2026" ... Anything else as given. */
@@ -101,6 +161,8 @@
 
   /** What the business calls a postal code ("ZIP", "Postcode") and the region an address names ("State", "County"). */
   function postcodeLabel() { var v = l10n().postcodeLabel; return typeof v === 'string' && v !== '' ? v : 'ZIP'; }
+  /** The same word inside a sentence ("postcode"; "ZIP" stays as it is). */
+  function postcodeWord() { var v = l10n().postcodeWord; return typeof v === 'string' && v !== '' ? v : postcodeLabel(); }
   function regionLabel() { var v = l10n().regionLabel; return typeof v === 'string' && v !== '' ? v : 'State'; }
 
   /** A temperature given in °F, the business's way: temp(72) → "72°F" / "22°C". '' when not a number. */
@@ -155,7 +217,10 @@
     timeout: 'The server took too long to answer. Try again.',
     auth: 'You are signed out or not allowed to do that. Reload the app and try again.',
     server: 'The server had a problem. Try again in a moment.',
-    response: 'The server sent something unexpected. Try again.'
+    response: 'The server sent something unexpected. Try again.',
+    leave: 'Close without saving?',
+    stay: 'Keep writing',
+    go: 'Close'
   };
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -405,7 +470,7 @@
   // ------------------------------------------------------------------------------------------------ sheet
 
   var sheets = [];   // open sheets, newest last
-  var sheetSeq = 0;
+  var sheetSeq = Date.now();   // never a number of the page as it was before a reload: its entries are still in the history
   var ownPop = false; // true when there is no shell (wp-admin inside the app): the kit listens to Back itself
   var skipOwn = 0;
 
@@ -418,10 +483,13 @@
   // the sheet under it in one tap). When a pop lands on one, it is taken back too — one history.back() per
   // pop, never two in one tap, which some browsers merge into one.
   var stale = {};
+  var orphan = ''; // an app that went out of sight with a layer open: its own entry stayed under the next app's
   function afterPop() {
     var st = history.state;
-    if (st && st.zdzSheet && stale[st.zdzSheet]) {
-      delete stale[st.zdzSheet];
+    var alone = st && orphan && st.zdzApp === orphan && !(w.Bridge && w.Bridge.currentApp);
+    if (alone) { orphan = ''; }
+    if (alone || (st && st.zdzSheet && stale[st.zdzSheet])) {
+      if (!alone) { delete stale[st.zdzSheet]; }
       skipNextPop();
       try { history.back(); } catch (e) { unskip(); }
       return true;
@@ -435,9 +503,11 @@
   /** Called by the shell's popstate handler first: closes the top sheet and reports that it did. */
   function popLayer() {
     var s = sheets[sheets.length - 1];
-    if (!s) { return false; }
-    if (!s._dismissible) {
-      // A sheet that must be answered stays: put its entry back, so the app's own entry is not spent.
+    if (!s) { setTimeout(afterPop, 0); return false; } // the shell closes what this Back is for, and an entry left behind there goes too
+    // Back landed on its own entry: what closed lay over it (a photo full screen), and it stays. A document over it is the shell's to close.
+    if (s._pushed && here(s)) { return !(w.Bridge && w.Bridge.docOpen); }
+    if (!s._dismissible || (s._asks && s._asks('back'))) {
+      // A sheet that must be answered, or holds words nobody has saved, stays: put its entry back, so the app's own entry is not spent.
       try { history.pushState({ zdzSheet: s.el.id }, ''); s._pushed = true; } catch (e) { s._pushed = false; }
       return true;
     }
@@ -445,6 +515,92 @@
     s.close('back');
     afterPop();
     return true;
+  }
+
+  /**
+   * An app's own dialog (a full editor, a list over its page) in line with the sheets: Back closes what lies on top, and
+   * nothing under it. Call it in the tap that shows the dialog.
+   *
+   *   var l = ZDZ.ui.layer(function (reason) { … hide the dialog … });   // once: 'back', or what close() was given
+   *   l.close();                                                         // the dialog's own ×, Escape, Save, …
+   *   l.leave();   // the app goes out of sight with the dialog open: its entry is out of Back's way, and nothing is closed
+   *
+   * A layer opened in the tap that closed another goes on with that one's entry: one taken back and one added at once would meet.
+   */
+  var spare = '';
+  function layer(onClose) {
+    var under = history.state;
+    var l = {
+      el: { id: 'zdz-layer-' + (++sheetSeq) }, bare: true, _dismissible: true, _pushed: false,
+      close: function (reason) { if (out(l)) { spend(l); onClose(reason || 'api'); } }
+    };
+    sheets.push(l);
+    enter(l);
+    return {
+      close: l.close,
+      leave: function () {
+        if (!out(l) || !l._pushed) { return; }
+        if (!here(l)) { stale[l.el.id] = true; return; }
+        // The page that opens next takes the place of an app's entry, never of a layer's (Bridge._history).
+        try { history.replaceState(under, ''); orphan = (under && under.zdzApp) || ''; } catch (e) { stale[l.el.id] = true; }
+      }
+    };
+  }
+  function here(l) { return !!(history.state && history.state.zdzSheet === l.el.id); }
+  function out(l) { var i = sheets.indexOf(l); if (i !== -1) { sheets.splice(i, 1); } return i !== -1; }
+  function enter(l) {
+    if (sheets.indexOf(l) === -1) { return; }
+    var goes = w.Bridge && typeof w.Bridge === 'object' ? w.Bridge._skipPops > 0 : skipOwn > 0;
+    if (goes) { // an entry is on its way back: after it
+      w.addEventListener('popstate', function once() { w.removeEventListener('popstate', once); setTimeout(function () { enter(l); }, 0); });
+      return;
+    }
+    var takes = spare && history.state && history.state.zdzSheet === spare;
+    spare = '';
+    try { history[takes ? 'replaceState' : 'pushState']({ zdzSheet: l.el.id }, ''); l._pushed = true; } catch (e) { l._pushed = false; }
+  }
+  function spend(l) {
+    var id = l.el.id;
+    if (!l._pushed) { return; }
+    l._pushed = false;
+    if (!here(l)) { stale[id] = true; return; }
+    spare = id;
+    setTimeout(function () {
+      if (spare !== id) { return; } // the next layer has it
+      spare = '';
+      if (!here(l)) { stale[id] = true; return; }
+      skipNextPop();
+      try { history.back(); } catch (e) { unskip(); }
+    }, 0);
+  }
+
+  /**
+   * What somebody typed (or said) into a sheet and nobody has saved yet. Only words and numbers count: not a password, not a
+   * search, not a tick or a choice, not what the app itself put there, and not a field in data-zdz-typed="no" (a draft the app
+   * keeps, a look-up). A field that is gone from the sheet, empty again, or as it was, is nothing to lose.
+   */
+  var NO_WORDS = /^(search|password|checkbox|radio|button|submit|reset|file|hidden|range|color|image)$/;
+  function takesWords(n) {
+    if (!n || n.nodeType !== 1 || (n.closest && n.closest('[data-zdz-typed="no"],[role="search"],[role="searchbox"]'))) { return false; }
+    return n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && !NO_WORDS.test(n.type || '')) || n.isContentEditable === true;
+  }
+  function wordsIn(n) { return String((n.isContentEditable ? n.textContent : n.value) || ''); }
+  function watchTyped(panel) {
+    var seen = [];
+    function row(n) { return seen.filter(function (r) { return r.n === n; })[0]; }
+    function open(r) { return r.typed && panel.contains(r.n) && wordsIn(r.n).trim() !== '' && wordsIn(r.n) !== r.was; }
+    panel.addEventListener('focusin', function (e) { if (takesWords(e.target) && !row(e.target)) { seen.push({ n: e.target, was: wordsIn(e.target), typed: false }); } });
+    panel.addEventListener('input', function (e) {
+      if (!takesWords(e.target)) { return; }
+      var r = row(e.target);
+      if (!r) { r = { n: e.target, was: '', typed: false }; seen.push(r); }   // said, not typed: nobody was in the field
+      r.typed = true;
+    });
+    return {
+      clear: function () { seen = []; },
+      last: function () { var l = seen.filter(open); return l.length ? l[l.length - 1].n : null; },
+      any: function () { return seen.some(open); }
+    };
   }
 
   var FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),' +
@@ -456,8 +612,13 @@
    *   body: '<p>…</p>' | Node,
    *   actions: [{label:'Save', kind:'primary', onClick(sheet){ return ZDZ.ui.ajax(…) }}, {label:'Cancel'}],
    *   dismissible: true,        // backdrop, Escape and Back close it (default true)
+   *   saves: false,             // true when what is typed is kept anyway: closing then never asks
    *   onClose(reason){}         // 'action' | 'back' | 'escape' | 'backdrop' | 'close' | 'api'
-   * }) → {el, body, close(), closed: Promise<reason>, status(text, kind)}
+   * }) → {el, body, close(), closed: Promise<reason>, status(text, kind), saved()}
+   *
+   * When words were typed in it and nothing has saved them, a tap beside it, the ×, Escape, and Back ask once, in the sheet:
+   * "Close without saving?" An action's own button (Cancel too), close(), and a sheet nobody typed in ask nothing. Whoever saves
+   * the words and leaves their field standing calls saved(): the kit cannot know it.
    *
    * An action's onClick may return a promise: its button shows busy, the sheet closes when it resolves
    * (unless it resolves to false), and a failure is written in the sheet's status line, which is always
@@ -535,6 +696,7 @@
       status.textContent = text || '';
     }
 
+    var typed = watchTyped(panel), asking = null;
     var resolveClosed;
     var api = {
       el: panel,
@@ -543,6 +705,13 @@
       closed: new Promise(function (r) { resolveClosed = r; }),
       _pushed: false,
       _dismissible: dismissible,
+      saved: typed.clear,
+      /** Must it ask before it goes? Then it does, and says true. */
+      _asks: function (reason) {
+        if (opts.saves || !typed.any()) { return false; }
+        askFirst(reason);
+        return true;
+      },
       close: function (reason) {
         var i = sheets.indexOf(api);
         if (i === -1) { return; }
@@ -551,7 +720,7 @@
         root.classList.remove('is-open');
         root.classList.add('is-closing');
         setTimeout(function () { if (root.parentNode) { root.parentNode.removeChild(root); } }, 260);
-        if (!sheets.length) { d.documentElement.classList.remove('zdz-sheet-open'); }
+        if (!sheets.some(function (s) { return !s.bare; })) { d.documentElement.classList.remove('zdz-sheet-open'); }
         if (api._pushed) {
           api._pushed = false;
           var cur = history.state;
@@ -568,12 +737,38 @@
       }
     };
 
+    function askFirst(reason) {
+      if (asking) { asking._reason = reason; if (asking.scrollIntoView) { asking.scrollIntoView({ block: 'nearest' }); } return; }
+      asking = el('div', 'zdz-sheet-ask');
+      asking._reason = reason;
+      asking.setAttribute('role', 'alertdialog');
+      asking.setAttribute('aria-label', WORDS.leave);
+      asking.appendChild(el('p', '', WORDS.leave));
+      var stay = el('button', 'zdz-btn zdz-btn--primary', WORDS.stay), go = el('button', 'zdz-btn zdz-btn--secondary', WORDS.go);
+      stay.type = go.type = 'button';
+      stay.addEventListener('click', keepWriting);
+      go.addEventListener('click', function () { api.close(asking ? asking._reason : reason); });
+      asking.appendChild(stay);
+      asking.appendChild(go);
+      panel.appendChild(asking);
+      panel.classList.add('is-asking');
+      try { stay.focus(); } catch (e) { /* not focusable yet */ }
+    }
+    function keepWriting() {
+      if (!asking) { return; }
+      panel.removeChild(asking);
+      panel.classList.remove('is-asking');
+      asking = null;
+      try { (typed.last() || panel).focus(); } catch (e) { /* gone */ }
+    }
+    function leave(reason) { if (!api._asks(reason)) { api.close(reason); } }
+
     function onKey(e) {
       if (sheets[sheets.length - 1] !== api) { return; }
       if (e.key === 'Escape') {
         // the sheet is on top: Escape is its, even when it must be answered (never the layer under it)
         e.preventDefault(); e.stopPropagation();
-        if (dismissible) { api.close('escape'); }
+        if (asking) { keepWriting(); } else if (dismissible) { leave('escape'); }
         return;
       }
       if (e.key !== 'Tab') { return; }
@@ -586,8 +781,8 @@
       else if (!e.shiftKey && d.activeElement === last) { e.preventDefault(); first.focus(); }
     }
 
-    x.addEventListener('click', function () { api.close('close'); });
-    backdrop.addEventListener('click', function () { if (dismissible) { api.close('backdrop'); } });
+    x.addEventListener('click', function () { leave('close'); });
+    backdrop.addEventListener('click', function () { if (dismissible) { leave('backdrop'); } });
     d.addEventListener('keydown', onKey, true);
 
     try { history.pushState({ zdzSheet: id }, ''); api._pushed = true; } catch (e) { api._pushed = false; }
@@ -704,8 +899,7 @@
     return null;
   }
 
-  /* the shapes.
-     Drawn in a 32×32 box; the initials sit where each shape is widest. */
+  /* The shapes, drawn in a 32×32 box; the initials sit where each shape is widest. */
   var SHAPES = {
     triangle: { d: '<path class="zdz-person-shape" d="M16 2.5 30.2 28.6H1.8Z"/>', y: 22.6, f2: 8.4, f3: 6.6 },
     square:   { d: '<rect class="zdz-person-shape" x="3" y="3" width="26" height="26" rx="5"/>', y: 16, f2: 11.5, f3: 9.2 },
@@ -714,8 +908,8 @@
     circle:   { d: '<circle class="zdz-person-shape" cx="16" cy="16" r="14"/>', y: 16, f2: 11.5, f3: 9.2 },
     kiosk:    { d: '<rect class="zdz-person-shape" x="2" y="7" width="28" height="18" rx="9"/>', y: 16, f2: 10, f3: 8.4 }
   };
-  var SHAPE_LABEL = { triangle: 'Sales, Field Tech, Shop Foreman', square: 'Operator', pentagon: 'Administrator',
-    hexagon: 'Owner', circle: 'WordPress Administrator', kiosk: 'Shared kiosk' };
+  var SHAPE_LABEL = { triangle: 'Team member', square: 'Operator', pentagon: 'Administrator',
+    hexagon: 'Owner', circle: 'WordPress Administrator', kiosk: 'Shared device' };
 
   function badgeSvg(shape, bg, ink, edge, text) {
     var s = SHAPES[shape] || SHAPES.triangle;
@@ -756,7 +950,7 @@
 
   /**
    * ZDZ.ui.paper(doc, opts) — an estimate or invoice drawn like the billing system's own PDF, so Messages, Jobs
-   * and a homeowner's project page draw the same paper.
+   * and a customer's project page draw the same paper.
    *
    * doc — the shape the estimate app's document-for-viewer endpoint and the charts invoice card both produce:
    *   { kind: 'estimate'|'invoice' (missing = invoice), number, status, issued, due, reference, currency, billed_to: [lines],
@@ -780,8 +974,10 @@
     doc = doc || {};
     opts = opts || {};
     var inv = doc.kind !== 'estimate';   // the charts invoice shape has no kind; anything not an estimate is an invoice
-    var noun = inv ? 'Invoice' : 'Estimate';
-    var cur = String(doc.currency || 'USD');
+    var W = doc.words && typeof doc.words === 'object' ? doc.words : {};   // the business's own words for its paper, where it has some
+    function word(k, own) { return typeof W[k] === 'string' && W[k] !== '' ? W[k] : own; }
+    var noun = inv ? word('invoice', 'Invoice') : word('estimate', 'Estimate');
+    var cur = String(doc.currency || l10n().currency || 'USD');
     var T = doc.totals || null;
     var money = !!doc.money && !!T;
     var wrap = el('div', 'zdz-paper-wrap');
@@ -825,22 +1021,22 @@
     }
     var meta = el('div', 'zdz-paper-meta');
     var billed = el('div', 'zdz-paper-billed');
-    billed.appendChild(el('div', 'zdz-paper-label', inv ? 'Billed To' : 'Prepared For'));
+    billed.appendChild(el('div', 'zdz-paper-label', inv ? word('billed_to', 'Billed To') : word('prepared_for', 'Prepared For')));
     (doc.billed_to || []).forEach(function (x) { billed.appendChild(el('div', 'zdz-paper-value', String(x))); });
     meta.appendChild(billed);
     var c1 = el('div', 'zdz-paper-col');
-    c1.appendChild(field(inv ? 'Date of Issue' : 'Estimate Date', ymd(doc.issued)));
-    if (inv && doc.due) { c1.appendChild(field('Due Date', ymd(doc.due))); }
+    c1.appendChild(field(inv ? word('date_of_issue', 'Date of Issue') : word('estimate_date', 'Estimate Date'), ymd(doc.issued)));
+    if (inv && doc.due) { c1.appendChild(field(word('due_date', 'Due Date'), ymd(doc.due))); }
     meta.appendChild(c1);
     var c2 = el('div', 'zdz-paper-col');
-    c2.appendChild(field(noun + ' Number', doc.number || ''));
-    if (doc.reference) { c2.appendChild(field('Reference', doc.reference)); }
+    c2.appendChild(field(inv ? word('invoice_number', 'Invoice Number') : word('estimate_number', 'Estimate Number'), doc.number || ''));
+    if (doc.reference) { c2.appendChild(field(word('reference', 'Reference'), doc.reference)); }
     meta.appendChild(c2);
     // Only when there is an amount to show: an empty cell made a blank full-width row on a phone.
     // An estimate has none; on a wide screen its fourth column stays white, as on the estimate PDF.
     if (inv && money && have(due)) {
       var big = el('div', 'zdz-paper-due');
-      big.appendChild(el('div', 'zdz-paper-label', 'Amount Due (' + cur + ')'));
+      big.appendChild(el('div', 'zdz-paper-label', word('amount_due', 'Amount Due') + ' (' + cur + ')'));
       big.appendChild(el('div', 'zdz-paper-big', cash(due)));
       meta.appendChild(big);
     }
@@ -849,8 +1045,8 @@
     var table = el('table', 'zdz-paper-lines');
     var thead = el('thead');
     var hr = el('tr');
-    hr.appendChild(el('th', '', 'Description'));
-    ['Rate', 'Qty', 'Line Total'].forEach(function (h) { hr.appendChild(el('th', 'num', h)); });
+    hr.appendChild(el('th', '', word('description', 'Description')));
+    [word('rate', 'Rate'), word('qty', 'Qty'), word('line_total', 'Line Total')].forEach(function (h) { hr.appendChild(el('th', 'num', h)); });
     thead.appendChild(hr);
     table.appendChild(thead);
     var tb = el('tbody');
@@ -860,9 +1056,9 @@
       d0.appendChild(el('div', 'zdz-paper-item', String(l.name || '')));
       if (l.description) { d0.appendChild(el('div', 'zdz-paper-item-desc', String(l.description))); }
       tr.appendChild(d0);
-      var cells = [['Rate', money && have(l.rate) ? cash(l.rate) : ''],
-        ['Qty', have(l.qty) ? String(l.qty) : ''],
-        ['Line Total', money && have(l.amount) ? cash(l.amount) : '']];
+      var cells = [[word('rate', 'Rate'), money && have(l.rate) ? cash(l.rate) : ''],
+        [word('qty', 'Qty'), have(l.qty) ? typedNumber(l.qty) : ''],
+        [word('line_total', 'Line Total'), money && have(l.amount) ? cash(l.amount) : '']];
       cells.forEach(function (c) {
         var td = el('td', 'num', c[1]);
         td.setAttribute('data-label', c[0]);
@@ -878,30 +1074,32 @@
       var row = function (label, v, cls) {
         var r = el('div', 'zdz-paper-trow' + (cls ? ' ' + cls : ''));
         r.appendChild(el('span', '', label));
-        r.appendChild(el('span', 'num', have(v) ? num(v, 2) : ''));
+        r.appendChild(el('span', 'num', have(v) ? num(v, moneyPlaces()) : ''));
         tot.appendChild(r);
       };
       var any = false;
-      if (have(T.subtotal)) { row('Subtotal', T.subtotal); any = true; }
-      if (have(T.discount) && Number(T.discount)) { row('Discount', -Math.abs(Number(T.discount))); any = true; }
-      if (have(T.tax)) { row('Tax', T.tax); any = true; }
-      if (inv && have(T.total)) { row('Total', T.total, any ? 'is-rule' : ''); }
+      if (have(T.subtotal)) { row(word('subtotal', 'Subtotal'), T.subtotal); any = true; }
+      if (have(T.discount) && Number(T.discount)) { row(word('discount', 'Discount'), -Math.abs(Number(T.discount))); any = true; }
+      // each tax by its own name, where the document knows them; else what the tax comes to
+      if (Array.isArray(T.taxes) && T.taxes.length) { T.taxes.forEach(function (x) { row(String(x.label || ''), x.amount); }); any = true; }
+      else if (have(T.tax)) { row(word('tax', 'Tax'), T.tax); any = true; }
+      if (inv && have(T.total)) { row(word('total', 'Total'), T.total, any ? 'is-rule' : ''); }
       if (!inv && have(T.total)) {
         var et = el('div', 'zdz-paper-trow is-due');
-        et.appendChild(el('span', '', 'Estimate Total (' + cur + ')'));
+        et.appendChild(el('span', '', word('estimate_total', 'Estimate Total') + ' (' + cur + ')'));
         et.appendChild(el('span', 'num', cash(T.total)));
         tot.appendChild(et);
       }
-      if (inv && have(T.paid)) { row('Amount Paid', T.paid); }
+      if (inv && have(T.paid)) { row(word('amount_paid', 'Amount Paid'), T.paid); }
       if (inv && have(due)) {
         var r2 = el('div', 'zdz-paper-trow is-due');
-        r2.appendChild(el('span', '', 'Amount Due (' + cur + ')'));
+        r2.appendChild(el('span', '', word('amount_due', 'Amount Due') + ' (' + cur + ')'));
         r2.appendChild(el('span', 'num', cash(due)));
         tot.appendChild(r2);
       }
       page.appendChild(tot);
     }
-    [['Notes', doc.notes], ['Terms', doc.terms]].forEach(function (n) {
+    [[word('notes', 'Notes'), doc.notes], [word('terms', 'Terms'), doc.terms]].forEach(function (n) {
       if (!n[1]) { return; }
       var box = el('div', 'zdz-paper-notes');
       box.appendChild(el('div', 'zdz-paper-label', n[0]));
@@ -993,7 +1191,7 @@
     got.catch(function () { /* each path below reads the refusal; never an unhandled rejection */ });
     if (viaItem) { viaItem.then(function () { return got.then(copied); }, fallback); } else { fallback(); }
   }
-  /** 2.93.0: the blank sheet, the size of a document, under a bar with Print waiting; the caller swaps in ZDZ.ui.paper. */
+  /** The blank sheet, the size of a document, under a bar with Print waiting; the caller swaps in ZDZ.ui.paper. */
   function paperGhost(text) {
     var wrap = el('div', 'zdz-paper-wrap');
     var bar = el('div', 'zdz-paper-bar');
@@ -1031,11 +1229,10 @@
   /*
    * ZDZ.ui.marks — drawings on a photo, kept apart from the photo.
    *
-   * one set of lines per photo, drawn by its owner or an administrator.
-   * anyone who sees a photo draws on it, and each person's drawing is
-   * their own LAYER - seen by them alone until they share it (only me / everyone who can see the photo / chosen people /
-   * the Project's people); a line can be an arrow ending in a Post-it that holds a note; administrators can choose to see
-   * everyone's. The theme decides who sees what (ZDZ_Media_Marks); this draws what it is sent.
+   * Anyone who sees a photo may draw on it, and each person's drawing is their own LAYER, seen by them alone until they
+   * share it (only me / everyone who can see the photo / chosen people / the Project's people). A line can be an arrow
+   * ending in a Post-it that holds a note; administrators can choose to see everyone's. The theme decides who sees what
+   * (ZDZ_Media_Marks); this draws what it is sent.
    *
    * Points are whole-number fractions (0..10000) of the photo's own width and height, drawn as an SVG laid exactly over
    * the viewer's <img>: the same box, a viewBox of the photo's natural size with the same fit as the image, and the
@@ -1111,41 +1308,34 @@
     return p && typeof p === 'object' ? { id: p.id | 0, name: String(p.name || ''), initials: String(p.initials || '?') } : null;
   }
 
-  /** A view from the server (or the older one-set shape of lines), made safe. */
+  /** A view from the server, made safe. */
   function markView(v) {
     var out = { id: 0, layers: [], can_mark: false, is_admin: false, show_all: false, hidden_n: 0, my_rev: 0 };
-    if (!v || typeof v !== 'object') { return out; }
-    if (Array.isArray(v.layers)) {
-      out.id = v.id | 0;
-      out.can_mark = !!v.can_mark;
-      out.is_admin = !!v.is_admin;
-      out.show_all = !!v.show_all;
-      out.hidden_n = Math.max(0, v.hidden_n | 0);
-      out.my_rev = Math.max(0, v.my_rev | 0);   // this person's revision when they have no drawing here (cleared)
-      v.layers.forEach(function (l) {
-        if (!l || typeof l !== 'object') { return; }
-        var strokes = markStrokes(l.strokes);
-        if (!strokes.length) { return; }
-        out.layers.push({
-          key: String(l.key || ''),
-          mine: !!l.mine,
-          seen_as: String(l.seen_as || ''),
-          name: String(l.name || ''),
-          initials: String(l.initials || '?'),
-          at: String(l.at || ''),
-          share: own(MARK_SHARE_WORDS, l.share) ? l.share : 'private',
-          rev: l.rev | 0,
-          context: typeof l.context === 'string' ? l.context : '',
-          people: Array.isArray(l.people) ? l.people.map(markPerson).filter(Boolean) : [],
-          strokes: strokes
-        });
+    if (!v || typeof v !== 'object' || !Array.isArray(v.layers)) { return out; }
+    out.id = v.id | 0;
+    out.can_mark = !!v.can_mark;
+    out.is_admin = !!v.is_admin;
+    out.show_all = !!v.show_all;
+    out.hidden_n = Math.max(0, v.hidden_n | 0);
+    out.my_rev = Math.max(0, v.my_rev | 0);   // this person's revision when they have no drawing here (cleared)
+    v.layers.forEach(function (l) {
+      if (!l || typeof l !== 'object') { return; }
+      var strokes = markStrokes(l.strokes);
+      if (!strokes.length) { return; }
+      out.layers.push({
+        key: String(l.key || ''),
+        mine: !!l.mine,
+        seen_as: String(l.seen_as || ''),
+        name: String(l.name || ''),
+        initials: String(l.initials || '?'),
+        at: String(l.at || ''),
+        share: own(MARK_SHARE_WORDS, l.share) ? l.share : 'private',
+        rev: l.rev | 0,
+        context: typeof l.context === 'string' ? l.context : '',
+        people: Array.isArray(l.people) ? l.people.map(markPerson).filter(Boolean) : [],
+        strokes: strokes
       });
-      return out;
-    }
-    if (Array.isArray(v.strokes)) { // the older shape: one set, nobody's in particular
-      var s = markStrokes(v.strokes);
-      if (s.length) { out.layers.push({ key: 'v1', mine: false, seen_as: 'team', name: '', initials: '', at: '', share: 'team', rev: v.rev | 0, context: '', people: [], strokes: s }); }
-    }
+    });
     return out;
   }
 
@@ -1376,7 +1566,7 @@
         L.off = {};
         if (markPop && markPop.owner === L) { markPopClose(); }
       }
-      L.photoId = view.id;   // set(null) leaves no photo behind for a late answer to land on (re-check, MEDIUM)
+      L.photoId = view.id;   // set(null) leaves no photo behind for a late answer to land on
       L.view = view;
       L.natW = 0; // re-read the photo's size: a new photo, or the full one after its thumb
       markCardClose(L);
@@ -1666,7 +1856,7 @@
         eye.type = 'button';
         var on = L.shown(l.key);
         eye.setAttribute('aria-pressed', on ? 'true' : 'false');
-        eye.setAttribute('aria-label', 'Show ' + (l.mine ? 'your drawing' : (l.name || 'this') + "'s drawing") + ' on the photo');   // pressed = shown (review 2, #9)
+        eye.setAttribute('aria-label', 'Show ' + (l.mine ? 'your drawing' : (l.name || 'this') + "'s drawing") + ' on the photo');   // pressed = shown
         eye.textContent = on ? 'Shown' : 'Hidden';
         eye.addEventListener('click', function () { L.toggle(l.key, !L.shown(l.key)); paint(); });
         var ini = el('span', 'zdz-marks-person-ini', l.mine ? 'You' : l.initials);
@@ -1838,7 +2028,7 @@
     if (L.view.id && want && L.view.id !== want) { markSay('Open the photo again to draw on it.'); return null; }
     // Draw tapped while this person's drawings are still coming - open when they are here, with theirs
     if (L._loading && L.photoId === want) {
-      var tok = L._waitTok = {};   // the latest tap wins; cancel() and destroy() end the wait (re-check, LOW)
+      var tok = L._waitTok = {};   // the latest tap wins; cancel() and destroy() end the wait
       L._loading.then(function () {
         if (L._waitTok !== tok) { return; }
         L._waitTok = null;
@@ -2235,7 +2425,7 @@
   // ------------------------------------------------------------------------------------------------ export
 
   ZDZ.ui = {
-    version: '1.8.0',
+    version: '1.9.0',
     RequestError: RequestError,
     request: request,
     ajax: ajax,
@@ -2247,6 +2437,7 @@
     toast: toast,
     toastError: toastError,
     sheet: sheet,
+    layer: layer,
     needsYou: needsYou,
     person: person,
     personChip: personChip,
@@ -2255,11 +2446,17 @@
     paperGhost: paperGhost,
     money: cash,
     num: num,
+    readNumber: readNumber,
+    typedNumber: typedNumber,
+    numberExample: numberExample,
+    minorDigits: minorDigits,
+    moneyPlaces: moneyPlaces,
     ymd: ymd,
     locale: locale,
     sign: sign,
     units: units,
     postcodeLabel: postcodeLabel,
+    postcodeWord: postcodeWord,
     regionLabel: regionLabel,
     temp: temp,
     rain: rain,

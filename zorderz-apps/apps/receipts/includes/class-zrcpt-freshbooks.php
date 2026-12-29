@@ -1,14 +1,9 @@
 <?php
 /**
- * ZRCPT FreshBooks — billing client for the Receipts module.
+ * ZRCPT FreshBooks: finds invoices, estimates, and customers in FreshBooks for Receipts.
  *
- * Credentials resolve through Zorderz Core's one store (ZDZ_Core_Settings::get_credential(),
- * managed in Zorderz → Credentials), and the OAuth refresh goes through the kernel
- * (ZDZ_Core_FreshBooks / ZDZ_Token_Service single-flight lock): this module never POSTs the
- * token endpoint itself, so it cannot revoke another app's single-use refresh token.
- *
- * Receipts search invoices AND estimates (a receipt attaches to an invoice); the search /
- * format plumbing below is neutral REST.
+ * The credentials are Core's (Zorderz → Credentials), and only Core refreshes the access token: a
+ * refresh token works once, so a second refresher would lock the first one out.
  */
 
 if ( ! defined( 'ABSPATH' ) ) exit;
@@ -22,28 +17,17 @@ class ZRCPT_FreshBooks {
 			&& (bool) $this->get_credential( 'fb_account_id' );
 	}
 
-	/** Where the billing credentials are read from: Core's store, or '' when none is configured. */
-	public function get_active_prefix(): string {
-		return $this->get_credential( 'fb_access_token' ) !== '' ? 'zdz_core_' : '';
-	}
-
-	public function get_last_error(): string { return $this->last_error; }
-
 	/* ================================================================
-	 * SEARCH — Multi-Strategy Invoice + Estimate Search
+	 * SEARCH
 	 * ================================================================ */
 
 	/**
-	 * Search FreshBooks across invoices AND estimates, optionally filtered to an item tag.
+	 * Search invoices and estimates, for one catalog item only when 'tag_filter' names one.
 	 *
-	 * v3.0.0: Self-sufficient implementation — works without the Prep module.
-	 *
-	 * Accepts a structured query array from the AI classifier:
-	 *   $query['type']    — 'number' | 'name' | 'email' | 'phone' | 'address' | 'raw'
-	 *   $query['value']   — the classified value
-	 *   $query['raw']     — the original user input
-	 *
-	 * Also accepts a plain string, treated as a raw query (the lookup bar).
+	 * $query is what was typed, or what it was read as:
+	 *   $query['type']    'number' | 'name' | 'email' | 'phone' | 'address' | 'raw'
+	 *   $query['value']   that number, name, …
+	 *   $query['raw']     what was typed
 	 *
 	 * Return shape:
 	 *   [
@@ -56,20 +40,17 @@ class ZRCPT_FreshBooks {
 		$opts = array_merge( [
 			'include_estimates' => true,
 			'include_invoices'  => true,
-			// The item tag/subtype the lookup is restricted to ('' = no restriction): the
-			// admin-chosen Item Engine tag. No product name is compiled in.
-			'tag_filter'        => '',
+			'tag_filter'        => '', // the id of the item receipts are for; '' = any job
 		], $opts );
 
 		if ( ! $this->is_ready() ) {
 			return [
 				'status'  => 'not_configured',
-				'message' => 'Billing credentials are not configured. Connect a billing provider in Zorderz settings.',
+				'message' => 'The billing system is not connected. An administrator connects it in Zorderz → Credentials.',
 				'matches' => [],
 			];
 		}
 
-		// Normalize query
 		if ( is_string( $query ) ) {
 			$query = $this->classify_raw_query( $query );
 		}
@@ -82,11 +63,18 @@ class ZRCPT_FreshBooks {
 		}
 
 		$matches = [];
+		$typed   = self::number_as_typed( (string) ( $query['raw'] ?? $value ) );
 
 		try {
 			switch ( $type ) {
 				case 'number':
-					$matches = $this->search_by_number( $value, $opts );
+					// "INV-1001" can be the whole number, or a word in front of 1001: as typed first.
+					if ( $typed !== '' && $typed !== $value ) {
+						$matches = $this->search_by_number( $typed, $opts );
+					}
+					if ( empty( $matches ) ) {
+						$matches = $this->search_by_number( $value, $opts );
+					}
 					break;
 				case 'email':
 					$matches = $this->search_by_email( $value, $opts );
@@ -101,7 +89,7 @@ class ZRCPT_FreshBooks {
 					$matches = $this->search_by_name( $value, $opts ); // Address searches via client name/org
 					break;
 				default:
-					// Raw string — try number first, then name
+					// A number first, then a name
 					if ( preg_match( '/^\d{3,}$/', $value ) ) {
 						$matches = $this->search_by_number( $value, $opts );
 					}
@@ -110,12 +98,15 @@ class ZRCPT_FreshBooks {
 					}
 					break;
 			}
+			// Nobody by that phone or name: a business's own numbers can look like either (2026-014, 0001042, A7).
+			if ( empty( $matches ) && $typed !== '' && $type !== 'number' ) {
+				$matches = $this->search_by_number( $typed, $opts );
+			}
 		} catch ( \Exception $e ) {
 			error_log( 'ZRCPT FreshBooks search error: ' . $e->getMessage() );
 			return [ 'status' => 'error', 'message' => 'Search failed: ' . $e->getMessage(), 'matches' => [] ];
 		}
 
-		// Apply the item-tag filter (Item Engine). An empty tag means no restriction.
 		if ( ! empty( $opts['tag_filter'] ) && ! empty( $matches ) ) {
 			$matches = $this->filter_tag_matches( $matches, (string) $opts['tag_filter'] );
 		}
@@ -124,20 +115,25 @@ class ZRCPT_FreshBooks {
 			return [ 'status' => 'not_found', 'message' => 'No matching jobs found.', 'matches' => [] ];
 		}
 
-		return [ 'status' => 'ok', 'message' => count( $matches ) . ' match(es) found.', 'matches' => $matches ];
+		return [ 'status' => 'ok', 'message' => count( $matches ) . ( 1 === count( $matches ) ? ' match found.' : ' matches found.' ), 'matches' => $matches ];
 	}
 
 	/* ── Search Strategies ──────────────────────────────────────── */
+
+	/** What was typed, when it can be a document's whole number: one word with a digit in it, and no email address; else ''. PURE. */
+	public static function number_as_typed( string $typed ): string {
+		return preg_match( '/\A#?\s*[^\s#@]*\d[^\s#@]*\z/u', trim( $typed ) ) ? ZRCPT_Guards::doc_number( $typed ) : '';
+	}
 
 	private function search_by_number( string $number, array $opts ): array {
 		$account_id = $this->get_credential( 'fb_account_id' );
 		$matches = [];
 
-		// Search invoices first (receipts primarily attach to invoices)
+		// Invoices first: a receipt is made from one.
 		if ( $opts['include_invoices'] ) {
 			$resp = $this->api_get(
 				"/accounting/account/{$account_id}/invoices/invoices",
-				[ 'search[invoice_number]' => $number, 'include[]' => [ 'lines', 'direct_links' ], 'per_page' => 5 ]
+				[ 'search[invoice_number]' => $number, 'include[]' => [ 'lines' ], 'per_page' => 5 ]
 			);
 			foreach ( ( $resp['response']['result']['invoices'] ?? [] ) as $inv ) {
 				$matches[] = $this->format_match( 'invoice', $inv );
@@ -148,7 +144,7 @@ class ZRCPT_FreshBooks {
 		if ( $opts['include_estimates'] ) {
 			$resp = $this->api_get(
 				"/accounting/account/{$account_id}/estimates/estimates",
-				[ 'search[estimate_number]' => $number, 'include[]' => [ 'lines', 'direct_links' ], 'per_page' => 5 ]
+				[ 'search[estimate_number]' => $number, 'include[]' => [ 'lines' ], 'per_page' => 5 ]
 			);
 			foreach ( ( $resp['response']['result']['estimates'] ?? [] ) as $est ) {
 				$matches[] = $this->format_match( 'estimate', $est );
@@ -176,7 +172,7 @@ class ZRCPT_FreshBooks {
 		$digits = preg_replace( '/[^0-9]/', '', $phone );
 		if ( strlen( $digits ) < 7 ) return [];
 
-		// FreshBooks has no phone search API — paginated scan required
+		// FreshBooks cannot search by phone: the customers are read page by page.
 		$matched_clients = [];
 		$page = 1;
 		$max_pages = 5;
@@ -205,7 +201,7 @@ class ZRCPT_FreshBooks {
 			$page++;
 		}
 
-		error_log( "ZRCPT FB: phone scan for {$digits} — scanned {$page} page(s), found " . count( $matched_clients ) . ' client(s)' );
+		error_log( "ZRCPT FB: phone search read {$page} page(s), found " . count( $matched_clients ) . ' customer(s)' );
 
 		return $this->search_docs_for_clients( $matched_clients, $opts );
 	}
@@ -257,11 +253,14 @@ class ZRCPT_FreshBooks {
 			}
 		}
 
-		// Strategy 4: First name as last name (handles single-word input)
-		if ( empty( $all_clients ) && $fname && ! $lname ) {
+		// Strategy 4: one word alone is a last name, or else a first name
+		foreach ( $fname && ! $lname ? [ 'lname_like', 'fname_like' ] : [] as $field ) {
+			if ( $all_clients ) {
+				break;
+			}
 			$resp = $this->api_get(
 				"/accounting/account/{$account_id}/users/clients",
-				[ 'search[lname_like]' => $fname, 'per_page' => 10 ]
+				[ "search[{$field}]" => $fname, 'per_page' => 10 ]
 			);
 			$clients = $resp['response']['result']['clients'] ?? [];
 			if ( count( $clients ) <= 50 ) {
@@ -269,11 +268,7 @@ class ZRCPT_FreshBooks {
 			}
 		}
 
-		// Strategy 5: soundalike recall. When the literal search is thin, re-search
-		// the curated soundalike spellings of the surname, so a client on file under a
-		// variant spelling still surfaces. Suggestion-grade — the caller's per-row
-		// customerid verify still applies (a source's answer is checked, never trusted).
-		// Guarded, so a missing matcher simply skips this widening.
+		// Strategy 5: other spellings that sound like the surname, when little was found.
 		$sound_seed = $lname ?: $fname;
 		if ( count( $all_clients ) < 5 && $sound_seed !== '' && class_exists( 'ZDZ_Name_Match' ) ) {
 			foreach ( \ZDZ_Name_Match::soundalike_variants( $sound_seed ) as $variant ) {
@@ -300,7 +295,7 @@ class ZRCPT_FreshBooks {
 		$account_id = $this->get_credential( 'fb_account_id' );
 		$matches = [];
 
-		// Limit to first 5 clients to avoid API hammering
+		// At most 5 customers, to spare the billing system.
 		$clients = array_slice( $clients, 0, 5 );
 
 		foreach ( $clients as $client ) {
@@ -312,12 +307,10 @@ class ZRCPT_FreshBooks {
 			if ( $opts['include_invoices'] ) {
 				$resp = $this->api_get(
 					"/accounting/account/{$account_id}/invoices/invoices",
-					[ 'search[customerid]' => $client_id, 'include[]' => [ 'lines', 'direct_links' ], 'per_page' => 10 ]
+					[ 'search[customerid]' => $client_id, 'include[]' => [ 'lines' ], 'per_page' => 10 ]
 				);
 				foreach ( ( $resp['response']['result']['invoices'] ?? [] ) as $inv ) {
-					// FreshBooks sometimes ignores search[customerid]; never
-					// trust it — a foreign invoice here would be shown/labeled under
-					// THIS client's name (cross-customer PII leak). Verify each row.
+					// FreshBooks can answer with another customer's invoices: each one's own customer is checked.
 					$row_cid = (int) ( $inv['customerid'] ?? $inv['client_id'] ?? $inv['ownerid'] ?? 0 );
 					if ( $row_cid !== $want_cid ) continue;
 					$m = $this->format_match( 'invoice', $inv );
@@ -330,7 +323,7 @@ class ZRCPT_FreshBooks {
 			if ( $opts['include_estimates'] ) {
 				$resp = $this->api_get(
 					"/accounting/account/{$account_id}/estimates/estimates",
-					[ 'search[customerid]' => $client_id, 'include[]' => [ 'lines', 'direct_links' ], 'per_page' => 10 ]
+					[ 'search[customerid]' => $client_id, 'include[]' => [ 'lines' ], 'per_page' => 10 ]
 				);
 				foreach ( ( $resp['response']['result']['estimates'] ?? [] ) as $est ) {
 					$row_cid = (int) ( $est['customerid'] ?? $est['client_id'] ?? $est['ownerid'] ?? 0 );
@@ -355,18 +348,12 @@ class ZRCPT_FreshBooks {
 	/* ── Item-tag filter (Item Engine) ─────────────────────────── */
 
 	/**
-	 * Filter matches to the tenant's configured item tag/subtype via the Item Engine.
-	 *
-	 * The product-keyword/reference list is configurable, not hardcoded: each match's
-	 * searchable text (reference + notes + description + line text) is classified through the
-	 * Item Engine (zrcpt_count_classify → ZDZ_Item_Engine::classify), and a match is kept when
-	 * it classifies to $tag (or to a child of it). NO product keyword is compiled in. With an
-	 * empty catalog the classifier returns nothing, so — exactly as before — if the filter
-	 * removes everything we fall back to the first few unfiltered results, flagged, and let the
-	 * UI decide. This preserves the "never strand the operator" behaviour without any taxonomy.
+	 * Keep the documents that are about one catalog item, by their reference, notes, description, and lines
+	 * (zrcpt_count_classify()). When none is, the first three are given all the same, marked tag_match = false: somebody
+	 * who searched for a customer should see what there is.
 	 *
 	 * @param array  $matches
-	 * @param string $tag Item Engine item id/subtype to keep.
+	 * @param string $tag The item's id.
 	 */
 	private function filter_tag_matches( array $matches, string $tag ): array {
 		if ( $tag === '' ) {
@@ -387,8 +374,6 @@ class ZRCPT_FreshBooks {
 			}
 		}
 
-		// If the filter removed everything but we had matches, return a few unfiltered with a
-		// flag — let the UI decide whether to show them (never strand the operator).
 		if ( empty( $filtered ) && ! empty( $matches ) ) {
 			$unfiltered = array_slice( $matches, 0, 3 );
 			foreach ( $unfiltered as &$m ) {
@@ -408,39 +393,10 @@ class ZRCPT_FreshBooks {
 
 	private function format_match( string $type, array $doc ): array {
 		$number_key = $type === 'invoice' ? 'invoice_number' : 'estimate_number';
-		$id_key     = $type === 'invoice' ? 'invoiceid' : 'estimateid';
 
-		// Collect line item text for item-tag filtering
 		$line_text = '';
 		foreach ( ( $doc['lines'] ?? [] ) as $line ) {
 			$line_text .= ( $line['name'] ?? '' ) . ' ' . ( $line['description'] ?? '' ) . ' ';
-		}
-
-		// Build the CUSTOMER-FACING FreshBooks link.
-		// The share link `https://my.freshbooks.com/#/link/{token}` opens for a
-		// NON-logged-in viewer (the homeowner). The token lives in the invoice's
-		// `direct_links` array (requires include[]=direct_links on the fetch).
-		// The old `#/invoice/{id}` form is the account-internal view that renders
-		// blank to anyone not logged into our FreshBooks — never the right thing
-		// to hand a customer. Fall back to it only if no share token is present.
-		$account_id  = $this->get_credential( 'fb_account_id' );
-		$doc_id      = $doc[ $id_key ] ?? $doc['id'] ?? '';
-		$fb_url      = '';
-
-		$share_token = '';
-		foreach ( ( $doc['direct_links'] ?? [] ) as $dl ) {
-			if ( empty( $dl['token'] ) ) continue;
-			// Prefer a link whose type matches this doc; else take the first token.
-			if ( ( $dl['type'] ?? '' ) === $type ) { $share_token = (string) $dl['token']; break; }
-			if ( $share_token === '' ) { $share_token = (string) $dl['token']; }
-		}
-
-		if ( $share_token !== '' ) {
-			$fb_url = "https://my.freshbooks.com/#/link/{$share_token}";
-		} elseif ( $account_id && $doc_id ) {
-			$fb_url = ( $type === 'invoice' )
-				? "https://my.freshbooks.com/#/invoice/{$doc_id}"
-				: "https://my.freshbooks.com/#/estimate/{$doc_id}";
 		}
 
 		// Customer name from the document
@@ -459,8 +415,11 @@ class ZRCPT_FreshBooks {
 			'description'   => $doc['description'] ?? '',
 			'status'        => $doc['display_status'] ?? $doc['v3_status'] ?? '',
 			'amount'        => $doc['amount']['amount'] ?? $doc['total']['amount'] ?? '0.00',
-			'currency'      => $doc['amount']['code'] ?? 'USD',
-			'invoice_url'   => $fb_url,
+			'currency'      => $doc['amount']['code'] ?? ( class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) : 'USD' ),
+			// Never filled here: the invoice's customer link is asked for when the receipt is made
+			// (ZRCPT_Receipt::fb_get_share_link()). An address put together from the document's id or a token of it
+			// opens for staff only, or for nobody.
+			'invoice_url'   => '',
 			'line_text'     => $line_text,
 			'lines'         => $doc['lines'] ?? [],
 		];
@@ -475,7 +434,7 @@ class ZRCPT_FreshBooks {
 			$client['p_code'] ?? '',
 		] );
 
-		// Phone: check all fields (v6.1 convention)
+		// A phone number: one of the phone fields, or the second street line when somebody wrote it there.
 		$phone = '';
 		foreach ( [ 'mob_phone', 'home_phone', 'bus_phone' ] as $pf ) {
 			if ( ! empty( $client[ $pf ] ) ) { $phone = $client[ $pf ]; break; }
@@ -494,8 +453,7 @@ class ZRCPT_FreshBooks {
 	}
 
 	/**
-	 * Classify a raw query string into a typed query.
-	 * Heuristic classification — the AI classifier handles ambiguous cases.
+	 * What was typed, read as an email address, a phone number, a document's number, or a name.
 	 */
 	private function classify_raw_query( string $raw ): array {
 		$raw = trim( $raw );
@@ -505,23 +463,22 @@ class ZRCPT_FreshBooks {
 			return [ 'type' => 'email', 'value' => $raw, 'raw' => $raw ];
 		}
 
-		// Phone: 7+ total digits (check before number, so 555-555-0142 is never read as the number "555")
+		// A phone number: 7 to 15 digits. Before a document's number, or 555-555-0142 would be read as "555".
 		$all_digits = preg_replace( '/[^0-9]/', '', $raw );
 		if ( strlen( $all_digits ) >= 7 && strlen( $all_digits ) <= 15 ) {
 			return [ 'type' => 'phone', 'value' => $raw, 'raw' => $raw ];
 		}
 
-		// Pure digits: "1042", "#1042"
+		// "1001", "#1001"
 		if ( preg_match( '/^#?\d{3,}$/', preg_replace( '/[#\s]/', '', $raw ) ) ) {
 			return [ 'type' => 'number', 'value' => preg_replace( '/[^0-9]/', '', $raw ), 'raw' => $raw ];
 		}
 
-		// Document keyword + number: "Invoice 1042", "Inv #1042", "EST 1001"
-		if ( preg_match( '/^(?:invoice|inv|estimate|est|receipt|rec)[#\s._-]*(\d{3,})/i', $raw, $m ) ) {
+		// "Invoice 1001", "Inv #1001"
+		if ( preg_match( '/^(?:invoice|inv|estimate|est|receipt|rec)[#\s._-]*(\d+(?:[.\/_-]\d+)+|\d{3,})/i', $raw, $m ) ) {
 			return [ 'type' => 'number', 'value' => $m[1], 'raw' => $raw ];
 		}
 
-		// Default: name/text search
 		return [ 'type' => 'name', 'value' => $raw, 'raw' => $raw ];
 	}
 
@@ -547,9 +504,9 @@ class ZRCPT_FreshBooks {
 		if ( ! $this->is_ready() ) {
 			return [
 				'overall' => [
-					'label' => 'FreshBooks',
+					'label' => 'Billing',
 					'ok'    => false,
-					'error' => 'No billing credentials found. Connect a billing provider in Zorderz settings.',
+					'error' => 'Not connected: connect the billing system in Zorderz → Credentials.',
 				],
 			];
 		}
@@ -591,18 +548,10 @@ class ZRCPT_FreshBooks {
 	}
 
 	/* ================================================================
-	 * CREDENTIAL CASCADE
+	 * CREDENTIALS
 	 * ================================================================ */
 
-	/**
-	 * Resolve a billing credential from the theme's ONE shared source (ZDZ_Core_Settings),
-	 * with a read-only legacy option fallback for in-place upgrades. NO plaintext copy is
-	 * written back — the kernel owns credential storage now.
-	 */
-	/**
-	 * One billing credential from Zorderz Core (decoded whatever format it is stored in), or ''.
-	 * No per-app copies are read here.
-	 */
+	/** One billing credential from Zorderz Core, or ''. */
 	private function get_credential( string $field ): string {
 		if ( class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_credential' ) ) {
 			return trim( (string) ZDZ_Core_Settings::get_credential( $field ) );
@@ -627,16 +576,15 @@ class ZRCPT_FreshBooks {
 	}
 
 	/* ================================================================
-	 * HTTP — GET / Token Refresh
+	 * HTTP
 	 * ================================================================ */
 
 	private function api_get( string $path, array $params = [] ): ?array {
 		$url = 'https://api.freshbooks.com' . $path;
 		if ( ! empty( $params ) ) {
 			// Build query with literal brackets (FreshBooks requirement).
-			// An ARRAY value repeats the key — e.g. 'include[]' => ['lines',
-			// 'direct_links'] becomes include[]=lines&include[]=direct_links,
-			// which is how FreshBooks takes multiple includes.
+			// An ARRAY value repeats the key ('include[]' => [ 'a', 'b' ] becomes include[]=a&include[]=b),
+			// which is how FreshBooks takes several includes.
 			$parts = [];
 			foreach ( $params as $key => $value ) {
 				if ( is_array( $value ) ) {
@@ -699,7 +647,9 @@ class ZRCPT_FreshBooks {
 		if ( $code >= 400 ) {
 			$body = wp_remote_retrieve_body( $resp );
 			$this->last_error = "HTTP {$code}: " . substr( $body, 0, 300 );
-			error_log( "ZRCPT FB {$method} {$url} → {$code}: " . substr( $body, 0, 300 ) );
+			// The log gets the error's numbers, not the answer: it can repeat a customer's details.
+			preg_match_all( '/"errno"\s*:\s*"?(\d{1,9})/', (string) $body, $errno );
+			error_log( "ZRCPT FB {$method} " . strtok( (string) $url, '?' ) . " → {$code}, error " . ( implode( ', ', $errno[1] ) ?: 'not numbered' ) );
 			return null;
 		}
 
@@ -707,16 +657,10 @@ class ZRCPT_FreshBooks {
 	}
 
 	/**
-	 * Refresh the billing access token through the KERNEL — never here (one single-flight refresh).
+	 * A new access token, asked of Core (ZDZ_Core_FreshBooks, or ZDZ_Token_Service: one refresh at a time for the whole
+	 * site) and read back from there.
 	 *
-	 * FreshBooks refresh tokens are single-use; two independent refreshers revoke each other.
-	 * The theme's ZDZ_Core_FreshBooks::refresh_token() delegates to ZDZ_Token_Service, which
-	 * holds a platform-wide advisory lock (GET_LOCK) and guarantees AT MOST ONE network
-	 * refresh per rotation, then republishes the rotated token to the shared store. This
-	 * module reads the freshly-published token back through Core. It performs NO token POST of
-	 * its own, so it can never clobber a sibling's token.
-	 *
-	 * @return string|null the new access token, or null when refresh is unavailable/failed.
+	 * @return string|null null when there is none to be had
 	 */
 	private function refresh_token(): ?string {
 		if ( class_exists( 'ZDZ_Core_FreshBooks' ) ) {
@@ -727,7 +671,6 @@ class ZRCPT_FreshBooks {
 			}
 			return null;
 		}
-		// Last resort: the single-flight token service directly (still kernel-owned).
 		if ( class_exists( 'ZDZ_Token_Service' ) && method_exists( 'ZDZ_Token_Service', 'refresh' ) ) {
 			$svc_access = ZDZ_Token_Service::refresh( [
 				'client_id'     => $this->get_credential( 'fb_client_id' ),
@@ -736,7 +679,7 @@ class ZRCPT_FreshBooks {
 			] );
 			return ( is_string( $svc_access ) && $svc_access !== '' ) ? $svc_access : null;
 		}
-		$this->last_error = 'Billing token refresh is unavailable (no kernel token service).';
+		$this->last_error = 'The billing access token could not be refreshed: the Zorderz theme is not active.';
 		return null;
 	}
 }

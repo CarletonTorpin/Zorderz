@@ -1,66 +1,33 @@
 /**
- * Zorderz Game — Block Breaker Engine
+ * Zorderz Game: the block-breaker's engine.
  *
- * v1.5.2: Scale-to-fit on wide / landscape screens (Prompt 8). On big screens
- *   the width-capped canvas left lots of empty vertical space. The theme now
- *   relaxes the game container's max-height (≥900px / landscape) and publishes
- *   the budget via the CSS var --zdz-game-max-h; the engine letterbox-scales the
- *   EXISTING render (a CSS transform on the canvas wrap) to fill it. Crucially
- *   the canvas BACKING BUFFER is unchanged, so per-frame pixel work — and the
- *   v1.5.1 Sunlight-mode GB budget — are not regressed (a transform is a GPU
- *   composite, effectively free). Input mapping is untouched because
- *   getBoundingClientRect() reports the post-transform box. No-op on phones and
- *   the chat embed (eligibility is decided entirely by the CSS budget var).
- *   A ResizeObserver (+ resize/orientation fallback) re-fits on container
- *   changes and is disconnected on game end.
+ * The playfield is a fixed 340 by 290 grid of logical pixels, drawn on one canvas whose backing store follows the
+ * screen's real pixels, so it is sharp on any display. Input is a mouse or a finger over the canvas: moving launches the
+ * ball, and leaving the canvas pauses the game.
  *
- * v1.5.1: Sunlight mode performance fix. The Game Boy DMG post-processing
- *   pipeline was running full pixel-loop quantization + 304 grid-line draws
- *   on every frame at 60fps, causing ~12ms/frame overhead on mobile (entire
- *   frame budget on iPhone 3× DPR). Fix: (1) pre-computed 256-entry shade
- *   LUT replaces per-pixel luminance math + 4 comparisons, (2) grid overlay
- *   drawn once to a cached offscreen canvas and composited via drawImage,
- *   (3) GB post-processing throttled to every 2nd frame (authentic 30fps
- *   Game Boy refresh rate) with last-frame caching for skip frames.
- *   Combined: ~12ms/frame → ~1.5ms/frame on iPhone 14 Pro.
+ * Three looks follow the theme (data-theme on <html>): dark, light, and Sunlight. Sunlight is drawn as a four-shade
+ * dot-matrix screen: the frame is drawn as usual, reduced to 160 by 144, matched to the nearest of four shades through a
+ * 256-entry table, scaled back up, and covered with a grid that is drawn once and kept. That pass runs on every second
+ * frame and the frame between shows the last result, which keeps it cheap enough for a phone.
  *
- * v1.5.0: Theme-aware rendering. Reads data-theme from <html> for
- *   dark/light/sunlight modes. Sunlight mode: Game Boy DMG 160×144
- *   dot-matrix pipeline (downsample → 4-shade quantize → nearest-neighbor
- *   upscale → grid overlay). Light mode: lighter paddle (#7ab840).
- *   Input/pause system UNCHANGED from v1.4.0.
+ * On wide and landscape screens the canvas is scaled up to the height the theme allows (--zdz-game-max-h). The scale is a
+ * CSS transform on the canvas's wrapper, so the number of pixels drawn per frame does not change.
  *
- * v1.4.0 (Prompt 3A): Remove offensive spiral pattern (G2), diversify
- *   pattern selection with no-repeat tracking (G3).
- *
- * v1.3.0: Crisp canvas, thicker paddle, coherent block colors.
- *   - DPR canvas fix: round CSS dimensions to integers, pin canvas.style
- *     to rounded values, fix scale factor to (dispW*dpr)/W. Eliminates
- *     sub-pixel blur on iPhones (DPR 2× and 3×).
- *   - Paddle: PAD_H 44→52, PY H-56→H-64, roundRect radius 10→8.
- *     Paddle visible above thumb on mobile touch.
- *   - Block colors: patterns redesigned with grouped gradients (2-4 hue
- *     families per pattern). Adjacent blocks share hues. No more rainbow.
- *   - Block height: BH 15→17 for better visibility on small screens.
- *
- * v1.0.5: Bigger ball, symbol power-ups, mouse-leave pause, gold collision fix,
- * HUD outside canvas, A-Z letter patterns, user initial for level 2.
+ * A game in progress is kept in sessionStorage for half an hour. Scores go to the site's own leaderboard.
  */
 (function () {
 	'use strict';
 
 	var W=340,H=290;
 
-	/* ═══ THEME-AWARE COLORS (v1.5.0) ═══
-	   Reads data-theme from <html>. Falls back to prefers-color-scheme.
-	   All variables match v1.4.0 names exactly — no refactoring needed. */
+	/* ═══ THEME-AWARE COLORS ═══
+	   Reads data-theme from <html>. Falls back to prefers-color-scheme. */
 	var _gbRender=false,_gbCanvas=null,_gbCx=null;
 	var GB_W=160,GB_H=144,GB_SHADES=[255,170,85,0];
 	var _themeMode='dark';
 
-	/* v1.5.1: GB performance — pre-computed shade LUT, cached grid overlay,
-	   frame throttle. Eliminates per-pixel comparisons, 304 line draws/frame,
-	   and halves GPU→CPU sync cost by running post-process at 30fps. */
+	/* The dot-matrix pass of Sunlight mode: a table from luminance to shade, a grid
+	   drawn once, and the last finished frame for the frames the pass skips. */
 	var _gbLUT=null;           // Uint8Array[256] — luminance → nearest shade
 	var _gbGridCanvas=null;    // Static grid overlay (drawn once per resize)
 	var _gbGridW=0,_gbGridH=0; // Grid cache dimensions (invalidate on resize)
@@ -113,7 +80,7 @@
 			WHT_F='#d8d8d8';WHT_S='#999';WHT_HI='rgba(255,255,255,.3)';
 			_gbRender=false;
 		}
-		_gbCanvas=null;_gbCx=null;_gbGridCanvas=null;_gbGridW=0;_gbGridH=0;_gbLastFrame=null;_gbFrameN=0; // v1.5.1: Reset all GB caches on theme change
+		_gbCanvas=null;_gbCx=null;_gbGridCanvas=null;_gbGridW=0;_gbGridH=0;_gbLastFrame=null;_gbFrameN=0; // Reset all GB caches on theme change
 	}
 	applyGameTheme(); // Initial theme apply
 
@@ -152,7 +119,7 @@
 		Y:['#....#','.#..#.','..##..','..##..','..##..','..##..'],
 		Z:['######','....#.','...#..','..#...','.#....','######']
 	};
-	// v1.3.0: LCOLS — letter background color pairs. Each pair is same-family
+	// LCOLS — letter background color pairs. Each pair is same-family
 	// (light/dark of one hue) for clean single-tone letter backgrounds.
 	var LCOLS=[[8,9],[0,1],[2,3],[4,5],[6,7],[10,11],[12,13],[14,15],[2,3],[8,9],[0,1],[4,5],[10,11],[6,7],[14,15],[12,13]];
 
@@ -166,17 +133,16 @@
 		return{key:'letter_'+ch,g:grid};
 	}
 
-	// Neutral first-game wall (no company letters). A site may override the
-	// welcome pattern by returning a grid of 8-wide row strings from the
-	// `zg_first_pattern` PHP filter (surfaced as zgGameData.firstPattern).
+	// The wall of a person's very first game. A site can greet people with its own
+	// pattern: a grid of 8-wide row strings from the `zg_first_pattern` PHP filter
+	// (it arrives here as zgGameData.firstPattern).
 	var P_FIRST={key:'first',g:['88bb88bb','bb88bb88','aa22aa22','22aa22aa','99cc99cc','cc99cc99']};
 	function firstPattern(){
 		var fp=window.zgGameData&&window.zgGameData.firstPattern;
 		if(fp&&fp.length&&fp[0]&&fp[0].length>=COLS){return{key:'first',g:fp}}
 		return P_FIRST;
 	}
-	// v1.3.0: Redesigned with grouped color gradients. Each pattern uses
-	// 2-4 hue families max. Adjacent blocks share hues. No rainbow cycling.
+	// Each pattern keeps to two to four hue families, and neighbouring blocks share a hue.
 	// PAL hue pairs: 0,1=purple 2,3=teal 4,5=orange 6,7=pink 8,9=blue a,b=green c,d=gold e,f=red
 	var SPATS=[
 		{key:'classic',g:[['s','8','8','9','9','8','8','s'],['2','2','3','3','2','2','3','3'],['a','a','a','b','b','a','a','a'],['a','b','b','a','a','b','b','a'],['s','c','c','d','d','c','c','s'],['c','d','c','d','c','d','c','d']]},
@@ -188,7 +154,6 @@
 		{key:'checker',g:[['8','.','9','.','8','.','9','.'],['.','c','.','d','.','c','.','d'],['9','.','8','.','9','.','8','.'],['.','d','.','c','.','d','.','c'],['s','.','s','.','s','.','s','.'],['.','g','.','g','.','g','.','g']]},
 		{key:'pyramid',g:[['.','.','.','s','.','.','.','.'],['.','.','e','f','e','.','.','.'],['.','4','4','5','5','4','.','.'],['c','c','d','d','d','d','c','.'],['g','c','c','d','d','c','g','.'],  ['.','.','.','.','.','.','.','.']]},
 		{key:'pockets',g:[['s','2','3','.','.','2','3','s'],['2','3','.','.','.','.','2','3'],['3','.','.','g','g','.','.','2'],['3','.','.','g','g','.','.','2'],['2','3','.','.','.','.','2','3'],['s','2','3','.','.','2','3','s']]},
-		// v1.1.0: Arkanoid-inspired patterns (v1.3.0: color-redesigned)
 		{key:'stairL',g:[['a','.','.','.','.','.','.','.'],[  'a','b','.','.','.','.','.','.'],['.','a','b','.','.','.','.','.'],['.','a','a','b','.','.','.','.'],['.','.',  'a','a','b','.','.','.'],['.','.','.','b','a','b','a','b']]},
 		{key:'stairR',g:[['.','.','.','.','.','.','.','9'],['.','.','.','.','.','.',  '8','9'],['.','.','.','.','.',  '8','9','.'],['.','.','.','.','8','8','9','.'],[  '.','.','.',  '8','9','8','.','.'],['9','8','8','9','9','.','.','.','.']]},
 		{key:'zigzag',g:[['4','4','5','5','.','.','.','.'],['.','.','.','.','8','8','9','9'],['4','4','5','5','.','.','.','.'],['.','.','.','.','8','8','9','9'],['4','4','5','5','.','.','.','.'],['.','.','.','.','8','8','9','9']]},
@@ -208,12 +173,12 @@
 
 	/* ═══ STATE ═══ */
 	var canvas,cx;var pad,balls,blocks,parts,pups;
-	var score,hi,combo,level,curPatKey;var launched,paused,mousePaused,moved;
-	var recentPats=[];  // v2.0 G3: Track recent patterns to prevent repeats
+	var score,combo,level,curPatKey;var launched,mousePaused,moved;
+	var recentPats=[];  // the last three patterns, which the next pick avoids
 	var mx;var firstGame,animFrame;var concluded=false;var lastPupDrop=0;
-	var lastResetTap=0;var resetConfirm=false;var resetFadeout=0;  // v1.2.0: double-tap restart
-	var elRoot,elPauseB,elPanelGame,elPanelScores,elScoresBody,elScore,elLevel;
-	// v1.5.2 (Prompt 8): scale-to-fit on wide/landscape. We scale the canvas
+	var lastResetTap=0;var resetConfirm=false;  // Double-tap restart
+	var elRoot,elPanelGame,elPanelScores,elScoresBody,elScore,elLevel;
+	// Scale-to-fit on wide/landscape. We scale the canvas
 	// WRAP (not the backing buffer) so per-frame pixel work is unchanged.
 	var elCanvasWrap=null;        // .zg-canvas-wrap — the element we transform
 	var _fitRO=null;              // ResizeObserver re-fitting on container resize
@@ -231,13 +196,12 @@
 	function loadFirstGameFlag(){try{var k='zg_first_game_'+(window.zgGameData?window.zgGameData.userId:'0');return localStorage.getItem(k)!=='done'}catch(e){return true}}
 	function markFirstGameDone(){try{var k='zg_first_game_'+(window.zgGameData?window.zgGameData.userId:'0');localStorage.setItem(k,'done')}catch(e){}}
 	function getUserInitial(){if(window.zgGameData&&window.zgGameData.userName){var ch=window.zgGameData.userName.charAt(0).toUpperCase();if(FONT[ch])return ch}return null}
-	function escH(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
+	function escH(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;')}
 
 	/* ═══ PATTERN SELECTION ═══ */
 	function getPattern(){
 		if(firstGame) return firstPattern();
-		// Level 2: the signed-in user's own first initial when it maps to a glyph;
-		// otherwise fall through to a random pattern. No hardcoded fallback letter.
+		// Level 2 is the player's own first initial, when the pixel font has that letter.
 		if(level===2){var ini=getUserInitial();if(ini)return makeLetterPattern(ini,1)}
 		// No-repeat pattern selection — avoid the last 3 patterns
 		var pick,attempts=0;
@@ -255,10 +219,10 @@
 	function submitScore(){if(!window.zgGameData||!window.zgGameData.restUrl||score<1)return;var xhr=new XMLHttpRequest();xhr.open('POST',window.zgGameData.restUrl);xhr.setRequestHeader('Content-Type','application/json');xhr.setRequestHeader('X-WP-Nonce',window.zgGameData.restNonce);xhr.send(JSON.stringify({score:score,level:level,pattern:curPatKey||'wall'}))}
 	function updateHUD(){if(elScore)elScore.textContent=score.toLocaleString();if(elLevel)elLevel.textContent='Lvl '+level}
 
-	/* ═══ GAME STATE PERSISTENCE (v1.1.0) ═══
+	/* ═══ GAME STATE PERSISTENCE ═══
 	 * Saves to sessionStorage so the user can return to their game from
-	 * the dashboard tile. State is saved on: navigate-away (concludeGame),
-	 * mouse-leave pause, and chat overlay pause. Restored on init if present.
+	 * the dashboard tile. Saved when the page is left (concludeGame) and when the
+	 * mouse leaves the canvas. Restored on init if present.
 	 */
 	var SAVE_KEY = 'zg_game_state_' + (window.zgGameData ? window.zgGameData.userId : '0');
 
@@ -273,7 +237,7 @@
 				ball: balls[0] ? { x:balls[0].x, y:balls[0].y } : null,
 				padX: pad.x, padW: pad.w,
 				speed: balls[0] ? balls[0].sp : 4,
-				recentPats: recentPats,  // v2.0 G3: Persist pattern history
+				recentPats: recentPats,
 				ts: Date.now()
 			};
 			sessionStorage.setItem(SAVE_KEY, JSON.stringify(state));
@@ -298,7 +262,7 @@
 	function restoreFromState(state) {
 		score = state.score; level = state.level; combo = state.combo || 0;
 		curPatKey = state.curPatKey; firstGame = state.firstGame || false;
-		recentPats = state.recentPats || [];  // v2.0 G3: Restore pattern history
+		recentPats = state.recentPats || [];
 		blocks = state.blocks;
 		pad = { w: state.padW || PW0, h: PAD_H, x: state.padX || W/2 - PW0/2 };
 		// Ball starts resting on paddle — user moves to re-launch
@@ -349,7 +313,7 @@
 
 	/* ═══ PHYSICS ═══ */
 	function update(){
-		if(paused||mousePaused) return;
+		if(mousePaused) return;
 		pad.x=mx-pad.w/2;pad.x=Math.max(0,Math.min(W-pad.w,pad.x));
 		if(!launched){balls[0].x=pad.x+pad.w/2;balls[0].y=PY-BALL_R-2;if(moved)launched=true;return}
 		for(var bi=balls.length-1;bi>=0;bi--){
@@ -365,7 +329,7 @@
 					if(bl.t==='gold'){if(mX<mY){b.dx=fL<fR?-Math.abs(b.dx):Math.abs(b.dx);b.x+=fL<fR?-mX-1:mX+1}else{b.dy=fT<fB?-Math.abs(b.dy):Math.abs(b.dy);b.y+=fT<fB?-mY-1:mY+1}burst(bl.x+bl.w/2,bl.y+bl.h/2,GLD_HI,2);continue}
 					var fi=b.fire;if(!fi){if(mX<mY){b.dx=fL<fR?-Math.abs(b.dx):Math.abs(b.dx);b.x+=fL<fR?-mX-.5:mX+.5}else{b.dy=fT<fB?-Math.abs(b.dy):Math.abs(b.dy);b.y+=fT<fB?-mY-.5:mY+.5}}
 					if(fi)bl.hp=0;else bl.hp--;
-					if(bl.hp<=0){bl.alive=false;combo++;score+=10*Math.min(combo,8);if(score>hi)hi=score;updateHUD();var col=bl.t==='silver'?SIL_HI:bl.t==='white'?WHT_F:PAL[bl.ci%PAL.length].f;burst(bl.x+bl.w/2,bl.y+bl.h/2,col,fi?10:7);dropPup(bl.x+bl.w/2,bl.y+bl.h/2)}else{bl.dmg=true;burst(bl.x+bl.w/2,bl.y+bl.h/2,SIL_HI,2)}
+					if(bl.hp<=0){bl.alive=false;combo++;score+=10*Math.min(combo,8);updateHUD();var col=bl.t==='silver'?SIL_HI:bl.t==='white'?WHT_F:PAL[bl.ci%PAL.length].f;burst(bl.x+bl.w/2,bl.y+bl.h/2,col,fi?10:7);dropPup(bl.x+bl.w/2,bl.y+bl.h/2)}else{bl.dmg=true;burst(bl.x+bl.w/2,bl.y+bl.h/2,SIL_HI,2)}
 					if(!fi)break}}
 		}
 		for(var i=pups.length-1;i>=0;i--){var p=pups[i];p.y+=p.dy;if(p.y+p.r>PY&&p.y-p.r<PY+pad.h&&p.x>pad.x&&p.x<pad.x+pad.w){applyPup(p);burst(p.x,p.y,p.c,5);pups.splice(i,1);continue}if(p.y>H+12)pups.splice(i,1)}
@@ -379,7 +343,7 @@
 		for(var i=0;i<blocks.length;i++)if(blocks[i].alive)drawBlock(blocks[i]);
 		var g=cx.createLinearGradient(pad.x,PY,pad.x+pad.w,PY);g.addColorStop(0,PAD1);g.addColorStop(1,PAD2);cx.fillStyle=g;cx.beginPath();cx.roundRect(pad.x,PY,pad.w,pad.h,8);cx.fill();
 		for(var bi2=0;bi2<balls.length;bi2++){var b=balls[bi2];if(b.fire){
-			// v1.2.0: Flame trail — fading orange embers behind the ball
+			// Flame trail — fading orange sparks behind the ball
 			for(var ti=0;ti<b.trail.length;ti++){var tr=b.trail[ti];if(tr.life>0){cx.globalAlpha=tr.life*.4;cx.fillStyle='#EF9F27';cx.beginPath();cx.arc(tr.x,tr.y,b.r*tr.life*.8,0,Math.PI*2);cx.fill();cx.fillStyle='#D85A30';cx.beginPath();cx.arc(tr.x+(Math.random()*4-2),tr.y+(Math.random()*4-2),b.r*tr.life*.4,0,Math.PI*2);cx.fill()}}
 			cx.globalAlpha=1;
 			// Outer glow — orange corona
@@ -394,7 +358,7 @@
 		}else{cx.fillStyle=BALL_C;cx.beginPath();cx.arc(b.x,b.y,b.r,0,Math.PI*2);cx.fill()}}
 		for(var pi=0;pi<pups.length;pi++)drawPowerup(pups[pi]);
 		for(var pk=0;pk<parts.length;pk++){var pt=parts[pk];cx.globalAlpha=pt.life;cx.fillStyle=pt.color;cx.beginPath();cx.arc(pt.x,pt.y,pt.r,0,Math.PI*2);cx.fill()}cx.globalAlpha=1;
-		if(mousePaused&&!paused){
+		if(mousePaused){
 			cx.fillStyle='rgba(0,0,0,.45)';cx.fillRect(0,0,W,H);
 			cx.fillStyle='#fff';cx.font='600 16px -apple-system,sans-serif';cx.textAlign='center';
 			cx.fillText('Paused',W/2,H/2-20);
@@ -402,8 +366,8 @@
 			cx.fillText('Score: '+score.toLocaleString()+' \u00B7 Level '+level,W/2,H/2+4);
 			cx.fillText('Move back to resume',W/2,H/2+24);
 		}
-		if(!launched&&!paused&&!mousePaused){cx.fillStyle=TX;cx.font='11px -apple-system,BlinkMacSystemFont,sans-serif';cx.textAlign='center';cx.fillText('Move to launch',W/2,PY-50)}
-		// v1.2.0: Restart icon — subtle ↺ in bottom-left, double-tap to activate
+		if(!launched&&!mousePaused){cx.fillStyle=TX;cx.font='11px -apple-system,BlinkMacSystemFont,sans-serif';cx.textAlign='center';cx.fillText('Move to launch',W/2,PY-50)}
+		// Restart icon — subtle ↺ in bottom-left, double-tap to activate
 		if(launched||score>0){
 			var now=Date.now();if(resetConfirm&&now-lastResetTap>2000)resetConfirm=false;
 			cx.save();cx.globalAlpha=resetConfirm?0.8:0.2;cx.fillStyle='#fff';cx.font='14px -apple-system,sans-serif';cx.textAlign='left';
@@ -412,10 +376,8 @@
 			cx.restore();
 		}
 
-		// v1.5.1: Game Boy DMG post-processing (sunlight mode only)
-		// Optimized: pre-computed LUT replaces per-pixel math, grid overlay
-		// drawn once and cached, processing throttled to 30fps (authentic GB
-		// refresh rate). Eliminates ~12ms/frame overhead on mobile.
+		// The dot-matrix pass (Sunlight mode only): every second frame is reduced to
+		// four shades and covered with the grid, and the frame between shows the last result.
 		if(_gbRender){
 			_gbFrameN++;
 			var runGB=(_gbFrameN%2===0); // 30fps: process every 2nd frame
@@ -484,27 +446,27 @@
 		while(_acc>=STEP_MS&&n<MAX_STEPS){update();_acc-=STEP_MS;n++}
 		if(n>=MAX_STEPS)_acc=0;
 		draw();animFrame=requestAnimationFrame(loop)}
-	function concludeGame(){if(concluded)return;concluded=true;if(animFrame){cancelAnimationFrame(animFrame);animFrame=null}teardownFit();if(score>hi)hi=score;saveGameState();submitScore()}
+	function concludeGame(){if(concluded)return;concluded=true;if(animFrame){cancelAnimationFrame(animFrame);animFrame=null}teardownFit();saveGameState();submitScore()}
 
-	/* ═══ INPUT (v1.0.5: mouseleave/mouseenter pause) ═══ */
-	function onMove(clientX){if(!canvas)return;var r=canvas.getBoundingClientRect();mx=(clientX-r.left)*(W/r.width);if(!moved&&!paused&&!mousePaused)moved=true;if(mousePaused)mousePaused=false}
+	/* ═══ INPUT (leaving the canvas pauses, coming back resumes) ═══ */
+	function onMove(clientX){if(!canvas)return;var r=canvas.getBoundingClientRect();mx=(clientX-r.left)*(W/r.width);if(!moved&&!mousePaused)moved=true;if(mousePaused)mousePaused=false}
 	function bindInput(){
 		canvas.addEventListener('mousemove',function(e){onMove(e.clientX)});
 		canvas.addEventListener('touchmove',function(e){e.preventDefault();onMove(e.touches[0].clientX)},{passive:false});
 		canvas.addEventListener('touchstart',function(e){var r=canvas.getBoundingClientRect();mx=(e.touches[0].clientX-r.left)*(W/r.width);if(mousePaused)mousePaused=false;
-			// v1.2.0: Check if tap is on restart icon (bottom-left 30x20 area)
+			// Check if tap is on restart icon (bottom-left 30x20 area)
 			var ty=(e.touches[0].clientY-r.top)*(H/r.height),tx=(e.touches[0].clientX-r.left)*(W/r.width);
 			if(tx<30&&ty>H-20&&(launched||score>0)){handleResetTap();e.preventDefault();return}
 		},{passive:false});
 		canvas.addEventListener('click',function(e){
-			// v1.2.0: Check if click is on restart icon
+			// Check if click is on restart icon
 			var r=canvas.getBoundingClientRect();var cx2=(e.clientX-r.left)*(W/r.width),cy2=(e.clientY-r.top)*(H/r.height);
 			if(cx2<30&&cy2>H-20&&(launched||score>0)){handleResetTap();return}
 		});
-		canvas.addEventListener('mouseleave',function(){if(launched&&!paused){mousePaused=true;saveGameState()}});
+		canvas.addEventListener('mouseleave',function(){if(launched){mousePaused=true;saveGameState()}});
 		canvas.addEventListener('mouseenter',function(){if(mousePaused)mousePaused=false});
 	}
-	// v1.2.0: Double-tap restart handler
+	// Double-tap restart handler
 	function handleResetTap(){
 		var now=Date.now();
 		if(resetConfirm&&now-lastResetTap<2000){
@@ -522,31 +484,21 @@
 	/* ═══ TABS ═══ */
 	function bindTabs(rootEl){if(!elRoot)return;var tabs=elRoot.querySelectorAll('.zg-tab');tabs.forEach(function(btn){btn.addEventListener('click',function(){tabs.forEach(function(b){b.classList.remove('zg-tab--active')});btn.classList.add('zg-tab--active');var t=btn.getAttribute('data-tab');if(elPanelGame)elPanelGame.style.display=t==='game'?'block':'none';if(elPanelScores)elPanelScores.style.display=t==='scores'?'block':'none';if(t==='scores')fetchLeaderboard()})})}
 
-	/* ═══ SCALE-TO-FIT (v1.5.2 — Prompt 8) ═══
-	 * On wide / landscape screens the game's canvas is width-capped (340→680px),
-	 * leaving lots of empty vertical space. The THEME relaxes the game
-	 * container's max-height on ≥900px / landscape and publishes the available
-	 * height as the CSS var --zdz-game-max-h. Our job is to letterbox the
-	 * EXISTING render up to fill that height.
+	/* ═══ SCALE-TO-FIT ═══
+	 * On wide and landscape screens the canvas is capped in width (340 to 680px), which
+	 * leaves empty height. The theme gives the game's container a height budget and
+	 * publishes it as --zdz-game-max-h; the drawing is scaled up, in proportion, to fill it.
 	 *
-	 * Why a CSS transform and not a bigger canvas:
-	 *   The backing buffer stays exactly the width-driven size it already was,
-	 *   so the number of pixels drawn per frame — and the Sunlight-mode GB
-	 *   post-processing budget fixed in v1.5.1 — are completely unchanged. A
-	 *   transform: scale() is a GPU composite, effectively free per frame.
+	 * A CSS transform and not a bigger canvas: the backing store keeps the size its width
+	 * gives it, so the pixels drawn per frame, and the cost of the dot-matrix pass, do not
+	 * change. The browser composites the transform.
 	 *
-	 * Why scale the WRAP and not the <canvas>:
-	 *   The pause banner and the chat-results overlay are children of the wrap,
-	 *   so they scale together and stay aligned. Input mapping also keeps
-	 *   working untouched: onMove() derives the playfield x from
-	 *   canvas.getBoundingClientRect(), which already reports the POST-transform
-	 *   box — so a scaled wrap needs no input-code changes.
+	 * The WRAP is scaled and not the <canvas>, so whatever lies over the canvas scales with
+	 * it. Input needs nothing: onMove() works from canvas.getBoundingClientRect(), which
+	 * reports the box after the transform.
 	 *
-	 * Eligibility lives entirely in CSS: --zdz-game-max-h is 0 unless a media
-	 * query (≥900px, or landscape with enough height, and never data-mode=chat)
-	 * raised it. So here we just read the budget; if it's 0 (or smaller than the
-	 * natural height) we sit at scale 1 — i.e. phones and the chat embed are
-	 * unaffected by construction, with no duplicated breakpoint logic.
+	 * Whether there is anything to do is decided in CSS alone: where the budget is 0, or not
+	 * more than the natural height, the scale stays 1.
 	 */
 	function readGameMaxH(){
 		if(!elCanvasWrap)return 0;
@@ -628,10 +580,10 @@
 			var naturalW=natRect.width;
 			elCanvasWrap.style.transform=prevTransform; // restore (overwritten below)
 
-			// v1.5.4: the theme derives --zdz-game-max-h from WIDTH-based media queries,
+			// The theme derives --zdz-game-max-h from WIDTH-based media queries,
 			// so on a wide-but-short desktop window that fixed budget can exceed the real
 			// vertical room and push the bottom of the game (the paddle) past the visible
-			// area -- "larger than the portal." Clamp the budget to the actual space from
+			// area. Clamp the budget to the actual space from
 			// the game's top edge to the bottom of the viewport (minus a safety inset) so
 			// the game ALWAYS fits on screen and stays fully playable. transform-origin is
 			// top center, so the top edge is the anchor and all growth is downward here.
@@ -653,7 +605,7 @@
 			var kH=maxH/naturalH;
 
 			// Width clamp: the widget body is `overflow: clip` with children
-			// capped at 100% width (the V9.1 overflow contract), so a transform
+			// capped at 100% width, so a transform
 			// that grows the wrap WIDER than its container would be clipped on
 			// the sides. Cap the scale so the enlarged width still fits the
 			// available container width. We scale-to-CONTAIN: min(height, width).
@@ -671,7 +623,7 @@
 				var padX=(parseFloat(cs.paddingLeft)||0)+(parseFloat(cs.paddingRight)||0);
 				avail=host.clientWidth-padX;
 			}
-			// v1.5.4: never let the scaled width exceed the viewport width either.
+			// Never let the scaled width exceed the viewport width either.
 			var vpW=window.innerWidth||document.documentElement.clientWidth||0;
 			if(vpW>0){var vpAvail=vpW-2*FIT_SAFE_PX;if(avail<=0||avail>vpAvail)avail=vpAvail;}
 			var kW=(avail>0&&naturalW>0)?(avail/naturalW):Infinity;
@@ -732,39 +684,36 @@
 		if(animFrame){cancelAnimationFrame(animFrame);animFrame=null}concluded=false;_lastT=0;_acc=STEP_MS;_drift=0;
 		var root=rootEl||document;canvas=root.querySelector('#zg-canvas');if(!canvas)return;
 
-		// v1.5.2: Capture the wrap and clear any prior scale-to-fit transform
+		// Capture the wrap and clear any prior scale-to-fit transform
 		// BEFORE measuring the canvas below. The backing buffer must be sized
-		// from the NATURAL (un-transformed) rect — otherwise a leftover scale
-		// from a previous mount would inflate canvas.width and regress the
-		// per-frame pixel budget. The fit transform is (re)applied at the end.
+		// from the NATURAL (un-transformed) rect: a scale left over from an earlier
+		// mount would inflate canvas.width and with it the pixels drawn per frame.
+		// The fit transform is applied again at the end.
 		elCanvasWrap=root.querySelector('#zg-canvas-wrap');
 		if(elCanvasWrap){elCanvasWrap.style.transform='';elCanvasWrap.style.marginBottom='';}
 
-		// v1.3.0: Crisp canvas — round to nearest physical pixel boundary.
-		// v1.2.0 bug: scale factor was (dispW / W) * dpr which double-applies
-		// the size difference when dispW ≠ W. The backing buffer is already
-		// sized to dispW * dpr, so the context scale just needs to map
-		// logical W×H to (dispW*dpr)×(dispH*dpr). Also pin canvas.style
-		// to rounded integers to prevent browser sub-pixel CSS scaling.
+		// A sharp canvas: whole CSS pixels, a backing store of (dispW*dpr) by (dispH*dpr),
+		// and one context scale from the logical W by H to that store (never dpr times the
+		// size difference as well, which would apply it twice).
 		_dispW=0;_dispH=0;cx=null;
 		sizeBacking();
 
-		elRoot=root.querySelector('#zg-game-root');elPauseB=root.querySelector('#zg-pause-banner');
+		elRoot=root.querySelector('#zg-game-root');
 		elPanelGame=root.querySelector('#zg-panel-game');elPanelScores=root.querySelector('#zg-panel-scores');
 		elScoresBody=root.querySelector('#zg-scores-body');
 		elScore=root.querySelector('#zg-hud-score');elLevel=root.querySelector('#zg-hud-level');
-		mx=W/2;hi=0;firstGame=loadFirstGameFlag();
+		mx=W/2;firstGame=loadFirstGameFlag();
 		bindInput();bindTabs(root);
-		// v1.1.0: Auto-restore saved game state if available
+		// Auto-restore saved game state if available
 		var saved = loadGameState();
 		if (saved && saved.blocks && saved.blocks.length > 0) {
 			restoreFromState(saved);
 		} else {
 			reset();
 		}
-		// v1.5.2: Now that layout is settled, letterbox-scale the wrap to fill
+		// Now that layout is settled, letterbox-scale the wrap to fill
 		// the container the theme allows (wide/landscape only), and keep it
-		// fitted across resizes/rotations. No-op on phones and the chat embed.
+		// fitted across resizes and rotations. Where the theme gives no budget it does nothing.
 		setupFit();
 		scheduleFit();
 		loop();
@@ -774,7 +723,7 @@
 	if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoInit)}else{autoInit()}
 	window.addEventListener('beforeunload',function(){if(canvas&&canvas.isConnected&&score>0&&!concluded)concludeGame()});
 
-	/* v1.5.0: Watch for theme changes */
+	/* Watch for theme changes */
 	if(typeof MutationObserver!=='undefined'){
 		new MutationObserver(function(muts){
 			muts.forEach(function(m){if(m.attributeName==='data-theme')applyGameTheme()});

@@ -3,14 +3,15 @@
 A v2 spec may carry   "weather": {"var": "tmax", "view": "overlay", "lag": {"n": 1, "unit": "week"}}
 
   var   tmax (average daily high, F) | tmin (average overnight low, F) | tavg (average temperature, F) |
-        prcp (rainfall, inches) | rain_days | hot_days (days with a high of 90 F or more)
+        prcp (rainfall, inches) | rain_days | hot_days (days with a high of 90 F or more,
+        or of the region pack's weather.hot_day)
   view  overlay  the weather as a line on a second axis over the chart's periods, and how closely they move
         scatter  the same numbers, shown first as one dot per period (weather across, sales up)
         bands    day by day: what an average day sold, by how hot or wet the day was ("on hot days")
         only     the weather by itself ("how much did it rain in Cedar Hills last year")
   lag   the weather that many days/weeks/months BEFORE the sales ("jobs the week after it rains")
   by_group true: on a chart split by PLACE (region, town,
-        coastal / inland, coast band, tax area, safety-site site or council, ZIP), the weather of EACH group's own
+        coastal / inland, coast band, tax area, community or district, ZIP), the weather of EACH group's own
         ZIPs -- one line per group on the second axis, and a link per group. A split that is not a place (product,
         salesperson …) shares one weather and says so.
 
@@ -29,7 +30,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from .. import compute
+from .. import amounts, compute, region
 from .. import weather as W
 
 VARS = {
@@ -39,7 +40,7 @@ VARS = {
     "prcp": {"label": "Rainfall", "short": "rain", "unit": "in", "how": "sum", "noun": "rainfall"},
     "rain_days": {"label": "Rainy days (0.1 in or more)", "short": "rainy days", "unit": "days", "how": "count",
                   "noun": "number of rainy days"},
-    "hot_days": {"label": "Hot days (90°F or more)", "short": "hot days", "unit": "days", "how": "count",
+    "hot_days": {"label": "Hot days ({hot}°F or more)", "short": "hot days", "unit": "days", "how": "count",
                  "noun": "number of hot days"},
 }
 VIEWS = ("overlay", "scatter", "bands", "only")
@@ -49,17 +50,33 @@ PARTS = ("month_of_year", "quarter_of_year", "week_of_year", "season")
 MIN_POINTS = 12                    # fewer, and pure noise reads as "a strong link" too often
 MIN_MEAN_COVER = 0.5               # a period's average needs half its days
 MIN_SUM_COVER = 0.9                # a total (rain, days) needs nine days in ten: a missing day would hide rain
-BANDS = {
-    "tmax": [(None, 60, "Under 60°F"), (60, 70, "60–69°F"), (70, 80, "70–79°F"), (80, 90, "80–89°F"),
-             (90, None, "90°F and up")],
-    "tavg": [(None, 55, "Under 55°F"), (55, 65, "55–64°F"), (65, 75, "65–74°F"), (75, None, "75°F and up")],
-    "tmin": [(None, 45, "Under 45°F"), (45, 55, "45–54°F"), (55, 65, "55–64°F"), (65, None, "65°F and up")],
-    "prcp": [(None, 0.01, "Dry"), (0.01, 0.25, "Some rain (under ¼ in)"), (0.25, None, "Rain (¼ in or more)")],
-}
+# where one band of days ends and the next begins, in F: every ten degrees, for any climate; a region may set its own
+# (region.json weather.bands, the same keys). The page leaves out a band that no day fell in.
+BAND_EDGES = {"tmax": tuple(range(20, 101, 10)), "tavg": tuple(range(10, 91, 10)), "tmin": tuple(range(0, 81, 10))}
+RAIN_BANDS = [(None, 0.01, "Dry"), (0.01, 0.25, "Some rain (under ¼ in)"), (0.25, None, "Rain (¼ in or more)")]
 BAND_VAR = {"tmax": "tmax", "tavg": "tavg", "tmin": "tmin", "prcp": "prcp", "rain_days": "prcp", "hot_days": "tmax"}
 ADDITIVE = ("revenue", "jobs", "units")
 MEASURE_WORD = {"revenue": "revenue", "jobs": "jobs", "units": "units", "customers": "customers",
                 "avg_job": "the average job"}
+
+
+def info_of(var):
+    """VARS[var], with how hot a hot day is here."""
+    v = VARS[var]
+    return dict(v, label=v["label"].replace("{hot}", f"{W.hot_day():g}"))
+
+
+def bands_of(col):
+    """[(from, to, label)] of the day-by-day bands of a kind of weather."""
+    if col == "prcp":
+        return RAIN_BANDS
+    own = (region.current().data.get("weather") or {}).get("bands") or {}
+    try:
+        cuts = sorted({int(x) for x in own.get(col) or ()}) or list(BAND_EDGES[col])
+    except (TypeError, ValueError):
+        cuts = list(BAND_EDGES[col])
+    return [(None, cuts[0], f"Under {cuts[0]}°F")] + \
+        [(a, b, f"{a}–{b - 1}°F") for a, b in zip(cuts, cuts[1:])] + [(cuts[-1], None, f"{cuts[-1]}°F and up")]
 
 
 # ---------------------------------------------------------------- spec checks
@@ -133,7 +150,7 @@ def weights_for(runner, ran, store_zips, filters, named_first=False):
         return {z: 1 for z in towns}, total, 0, f"the ZIP code{'s' if len(towns) > 1 else ''} named for " + \
             ", ".join(filters["areas"][:3])
     # No job with a known ZIP (a filter with no ZIPs, or no jobs at all): where ALL the jobs were.
-    work = runner.data.work.drop_duplicates("invoice_no")
+    work = compute.sent_work(runner.data).drop_duplicates("invoice_no")
     for k in work["customer_key"].astype(str):
         z = zmap.get(k, "")
         if z in store_zips:
@@ -222,7 +239,7 @@ def _summarise(sub, var):
         return float(vals.sum() * scale)
     if var == "rain_days":
         return float((vals >= W.RAIN_DAY_MM / W.MM_PER_IN).sum() * scale)
-    return float((vals >= W.HOT_DAY_F).sum() * scale)
+    return float((vals >= W.hot_day()).sum() * scale)
 
 
 def _round(v, var):
@@ -263,7 +280,7 @@ def _per_year(sub, var, per_year):
     elif var == "rain_days":
         daily_mean = float((vals >= W.RAIN_DAY_MM / W.MM_PER_IN).mean())
     else:
-        daily_mean = float((vals >= W.HOT_DAY_F).mean())
+        daily_mean = float((vals >= W.hot_day()).mean())
     return daily_mean * per_year
 
 
@@ -417,7 +434,8 @@ def bands(runner, s, window, filters_extra, daily, var, lag):
     ym = frame.index.year * 100 + frame.index.month
     usual = frame.groupby(ym)["y"].transform("mean")                # the usual day of that month and year
     frame["usual"] = usual
-    edges = BANDS[col] if var not in ("hot_days",) else [(None, W.HOT_DAY_F, "Under 90°F"), (W.HOT_DAY_F, None, "90°F and up")]
+    hot = W.hot_day()
+    edges = bands_of(col) if var != "hot_days" else [(None, hot, f"Under {hot:g}°F"), (hot, None, f"{hot:g}°F and up")]
     if var == "rain_days":
         edges = [(None, W.RAIN_DAY_MM / W.MM_PER_IN, "Dry or a trace"), (W.RAIN_DAY_MM / W.MM_PER_IN, None, "Rain (0.1 in or more)")]
     out = []
@@ -448,12 +466,12 @@ def bands(runner, s, window, filters_extra, daily, var, lag):
 
 
 # ---------------------------------------------------------------- putting it on the answer
-PLACE_SPLITS_WX = ("region", "area", "coast", "coast_band", "tax_area", "safety_site", "safety_council")
+PLACE_SPLITS_WX = ("region", "area", "coast", "coast_band", "tax_area", "community", "district")
 MAX_WX_GROUPS = 25                 # a map by town has 100+ groups; the weather is reconstructed per group
 
 
 def by_group(out, s, runner, ran, window, grain, result, store, store_zips, first, var, lag, skip, notes):
-    """the weather of each group's own jobs' ZIPs, for a chart split by a place. Fills out["groups"] =
+    """The weather of each group's own jobs' ZIPs, for a chart split by a place. Fills out["groups"] =
     {group: {values, corr, zips, jobs}} in the chart's group order ("All other" has no ZIPs of its own and is
     skipped). A split that is not a place gets no per-group weather and one note."""
     split = (ran or {}).get("split") or s.get("split") or "none"
@@ -505,8 +523,7 @@ def by_group(out, s, runner, ran, window, grain, result, store, store_zips, firs
             per[g] = {"status": "no_zips", "jobs": njobs[g], "zips": 0, "values": {}}
             continue
         weights[g] = counts
-    # the frame is
-    # filtered and pivoted once for every group, not once per group
+    # the frame is filtered and pivoted once for every group, not once per group
     dailies = store.daily_many(weights, start, window.end) if hasattr(store, "daily_many") else \
         {g: store.daily(w, start, window.end) for g, w in weights.items()}
     for g in groups:
@@ -589,7 +606,7 @@ def _attach(s, runner, window, grain, result, ran, notes, filters_extra):
     weights, total, placed, basis = weights_for(runner, ran, set(zips), s.get("filters") or {}, named_first=view == "only")
     start = max(first, window.start - dt.timedelta(days=_lag_days(lag) + 40))
     daily = store.daily(weights, start, window.end)
-    info = VARS[var]
+    info = info_of(var)
     noun = {"year": "year", "quarter": "quarter", "month": "month", "week": "week", "day": "day",
             "month_of_year": "month", "quarter_of_year": "quarter", "week_of_year": "week", "season": "season"}.get(grain, "period")
     out = {"status": "ok", "var": var, "label": info["label"], "unit": info["unit"], "how": info["how"], "noun": noun,
@@ -684,7 +701,7 @@ def describe(wx):
     """'How I read this' line."""
     if not wx or wx.get("status") == "missing":
         return None
-    v = VARS.get(wx.get("var"), VARS["tmax"])
+    v = info_of(wx.get("var") if wx.get("var") in VARS else "tmax")
     view = {"overlay": "a line on a second axis", "scatter": "one dot per period", "bands": "days grouped by weather",
             "only": "by itself"}.get(wx.get("view"), "")
     lag = wx.get("lag")
@@ -698,7 +715,7 @@ def describe(wx):
 
 
 def _money(v):
-    return f"${v:,.0f}" if v is not None else "—"
+    return amounts.whole(v) if v is not None else "—"
 
 
 def sentences(wx, measure, period_noun):
@@ -706,7 +723,7 @@ def sentences(wx, measure, period_noun):
     moved, never that the weather caused it."""
     if not wx or wx.get("status") != "ok":
         return []
-    v = VARS[wx["var"]]
+    v = info_of(wx["var"])
     out = []
     mword = MEASURE_WORD.get(measure, measure)
     noun = v["noun"]
@@ -737,16 +754,16 @@ def sentences(wx, measure, period_noun):
         r = c["r"]
         if abs(r) < 0.2:
             out.append(f"Across {c['n']} {period_noun}s, {mword} and the {noun}{lagged} showed little or no link "
-                       f"(r = {r:+.2f})")
+                       f"(r = {amounts.marks(f'{r:+.2f}')})")
         else:
             way = "moved together" if r > 0 else "moved in opposite directions"
-            out.append(f"Across {c['n']} {period_noun}s, {mword} and the {noun}{lagged} {way} (r = {r:+.2f}, "
+            out.append(f"Across {c['n']} {period_noun}s, {mword} and the {noun}{lagged} {way} (r = {amounts.marks(f'{r:+.2f}')}, "
                        f"{c['strength']})")
         if c.get("r_usual") is not None:
             ru = c["r_usual"]
             word = "month" if period_noun == "month" else "week"
             tail = " — the time of year explains most of it" if abs(ru) < 0.2 <= abs(r) else ""
-            out.append(f"Against the usual for each {word} of the year: {c['strength_usual']} (r = {ru:+.2f}){tail}")
+            out.append(f"Against the usual for each {word} of the year: {c['strength_usual']} (r = {amounts.marks(f'{ru:+.2f}')}){tail}")
         elif c.get("season") and abs(r) >= 0.2:
             out.append("These periods are mostly the seasons themselves, so this can't tell the weather from the "
                        "time of year; ask over two years or more by month to compare with the usual month")
@@ -757,7 +774,7 @@ def only_title(answer, wx, pack):
     """The title of a weather-only chart: "Rainfall in Cedar Hills by month, 2025"."""
     from . import describe as D
     s = answer.spec
-    v = VARS[wx.get("var", "tmax")]
+    v = info_of(wx.get("var", "tmax"))
     f = s.get("filters") or {}
     where = ""
     if f.get("areas"):
@@ -777,10 +794,10 @@ def only_sentence(wx, grain=None):
         return ""
     if grain in ("year", "quarter", "month"):
         vals = {compute.period_label(k, grain): v for k, v in vals.items()}
-    v = VARS[wx["var"]]
+    v = info_of(wx["var"])
     unit = v["unit"]
     def say(x):
-        return f"{x:.2f} in" if unit == "in" else (f"{x:.0f}°F" if unit == "°F" else f"{x:.0f} days")
+        return amounts.marks(f"{x:.2f} in") if unit == "in" else (f"{x:.0f}°F" if unit == "°F" else f"{x:.0f} days")
     top = max(vals, key=vals.get)
     low = min(vals, key=vals.get)
     if v["how"] == "mean":

@@ -5,16 +5,15 @@
  *
  * WHY
  * ---
- * An app that talks to FreshBooks on its own keeps a family of options:
+ * An app that talks to FreshBooks keeps a family of options:
  * <prefix>fb_client_id, _client_secret, _access_token, _refresh_token, _account_id. Several
  * families holding a value that must never disagree is a bug waiting for a trigger: one
  * family ends up with one FreshBooks app's client id beside another app's refresh token,
  * FreshBooks answers invalid_grant to that pair forever, and the only symptom is a banner
- * nobody can clear by reconnecting. Writing every refresh to every family only promises to
- * keep them in step.
+ * nobody can clear by reconnecting.
  *
- * WHAT THIS DOES INSTEAD
- * ----------------------
+ * WHAT THIS DOES
+ * --------------
  * Core's own family (zdz_core_fb_*) is the only real credential; every app family listed
  * in views() becomes a VIEW onto it:
  *
@@ -22,8 +21,8 @@
  *   WRITE  update_option_{prefix}fb_*    -> a connection the app completed itself
  *          add_option_{prefix}fb_*          (tokens, account) is copied into Core's row
  *
- * Apps keep calling get_option( '<prefix>fb_refresh_token' ) exactly as before and need no
- * change. There is one token, so there is nothing to drift. An installer registers ONE
+ * An app calls get_option( '<prefix>fb_refresh_token' ) and knows nothing of this class.
+ * There is one token, so there is nothing to drift. An installer registers ONE
  * FreshBooks app, runs ONE sign-in, and has one place to look when it breaks.
  *
  * Formats: Core seals secrets and tokens at rest (fixed-IV); an app's family may expect its
@@ -40,7 +39,7 @@
  * SAFETY
  * ------
  * Fails OPEN. If Core's set is not complete the filters do not engage at all and every
- * family behaves exactly as it did before. Killable at runtime with
+ * app reads its own rows. Killable at runtime with
  * add_filter( 'zdz_fb_single_credential', '__return_false' ).
  *
  * @package Zorderz
@@ -101,7 +100,7 @@ class ZDZ_Core_FB_Credentials {
 			return;
 		}
 		// Only ever engage on a COMPLETE canonical set. A half-populated master silently
-		// blanking an app's credentials would be a far worse failure than the one fixed.
+		// blanking an app's credentials would be worse than two that disagree.
 		if ( ! self::master_is_usable() ) {
 			return;
 		}

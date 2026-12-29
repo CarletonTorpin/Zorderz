@@ -19,6 +19,10 @@ if ( ! function_exists( 'esc_url_raw' ) ) {
 	}
 }
 
+if ( ! function_exists( '_x' ) ) {
+	function _x( $s, $context = '', $d = null ) { return $s; }
+}
+
 $zdz_estfu_root = dirname( __DIR__, 3 );
 require_once $zdz_estfu_root . '/zorderz/inc/class-zdz-doc-conventions.php';
 require_once $zdz_estfu_root . '/zorderz/inc/class-zdz-privacy-view.php';
@@ -32,7 +36,7 @@ if ( ! class_exists( 'ZDZ_Test_EstFu_DB' ) ) {
 	/**
 	 * A $wpdb stand-in over an in-memory SQLite database: prepare() with %d / %s / %f, get_var, get_row, get_results,
 	 * get_col, query (rows changed), insert, update, suppress_errors. Named locks are kept in an array (`busy` names
-	 * a lock somebody else holds); "SHOW TABLES LIKE" answers from `missing`.
+	 * a lock somebody else holds); "SHOW TABLES LIKE" answers from `missing`, "SHOW COLUMNS FROM" from the tables below.
 	 */
 	final class ZDZ_Test_EstFu_DB {
 		public $prefix     = 'wp_';
@@ -49,6 +53,9 @@ if ( ! class_exists( 'ZDZ_Test_EstFu_DB' ) ) {
 		public function __construct() {
 			$this->pdo = new PDO( 'sqlite::memory:' );
 			$this->pdo->setAttribute( PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION );
+			$this->pdo->sqliteCreateFunction( 'IF', static function ( $c, $a, $b ) {   // MySQL's IF(); older SQLite has none
+				return $c ? $a : $b;
+			}, 3 );
 			$this->pdo->sqliteCreateFunction( 'CONCAT', static function ( ...$parts ) {
 				return implode( '', array_map( 'strval', $parts ) );
 			} );
@@ -57,7 +64,7 @@ if ( ! class_exists( 'ZDZ_Test_EstFu_DB' ) ) {
 				. ' salesperson TEXT DEFAULT \'\', item_count INTEGER DEFAULT 0, rejected_count INTEGER DEFAULT 0, billing_doc_id TEXT DEFAULT \'\', billing_doc_num TEXT DEFAULT \'\','
 				. ' billing_cust_id TEXT DEFAULT \'\', crm_lead_id TEXT DEFAULT \'\', crm_contact_id TEXT DEFAULT \'\', items_json TEXT DEFAULT \'\', rejected_json TEXT DEFAULT \'\', notes TEXT DEFAULT \'\','
 				. ' status TEXT DEFAULT \'created\', doc_type TEXT DEFAULT \'estimate\', created_by INTEGER DEFAULT 0, created_at TEXT DEFAULT \'2026-01-05 10:00:00\', sent_at TEXT, accepted_at TEXT,'
-				. ' approved_at TEXT, approved_by INTEGER DEFAULT 0, approved_fp TEXT DEFAULT \'\', seal_hold TEXT DEFAULT \'\' )' );
+				. ' approved_at TEXT, approved_by INTEGER DEFAULT 0, approved_fp TEXT DEFAULT \'\', seal_hold TEXT DEFAULT \'\', pv_test INTEGER DEFAULT 0, pv_removed_at TEXT )' );
 			$this->make( 'CREATE TABLE wp_zest_followups ( id INTEGER PRIMARY KEY AUTOINCREMENT, estimate_id INTEGER DEFAULT 0, billing_doc_id TEXT DEFAULT \'\', billing_doc_num TEXT DEFAULT \'\','
 				. ' is_test INTEGER DEFAULT 0, state TEXT DEFAULT \'open\', sent_by INTEGER DEFAULT 0, sent_to INTEGER DEFAULT 0, sent_at TEXT DEFAULT \'\', ask_note TEXT, tries INTEGER DEFAULT 0,'
 				. ' answer TEXT DEFAULT \'\', outcome TEXT DEFAULT \'\', channel TEXT DEFAULT \'\', answer_note TEXT, try_notes TEXT, declined INTEGER DEFAULT 0, answered_by INTEGER DEFAULT 0,'
@@ -164,6 +171,10 @@ if ( ! class_exists( 'ZDZ_Test_EstFu_DB' ) ) {
 		}
 
 		public function get_col( $sql ) {
+			if ( preg_match( '/^SHOW COLUMNS FROM (\w+)$/', trim( (string) $sql ), $m ) ) {
+				$this->last_error = '';
+				return $this->columns( $m[1] );
+			}
 			$st = $this->run( (string) $sql );
 			return $st ? $st->fetchAll( PDO::FETCH_COLUMN, 0 ) : array();
 		}

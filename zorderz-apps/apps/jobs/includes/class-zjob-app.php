@@ -56,14 +56,16 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 
 	/** The widget BODY (no card frame — the theme provides it). */
 	private function body_html( int $user_id ): string {
-		$can_handoff = ZJOB_Jobs::user_can_hand_off( $user_id );
-		$is_admin    = class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_admin( $user_id );
-		$is_lead     = class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_crew_lead( $user_id );
+		// An account in Privacy View has My next alone, whatever its role: no list of jobs, no form, no tools, and nothing about
+		// crews is worked out for it.
+		$next_only   = class_exists( 'ZJOB_Privacy_View' ) && ZJOB_Privacy_View::on();
+		$can_handoff = ! $next_only && ZJOB_Jobs::user_can_hand_off( $user_id );
+		$is_admin    = ! $next_only && class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_admin( $user_id );
+		$is_lead     = ! $next_only && class_exists( 'ZDZ_Hierarchy' ) && ZDZ_Hierarchy::is_crew_lead( $user_id );
 
-		// Job creation flows through the Estimates app ("Send as job(s)"). The legacy
-		// in-widget manual form is RETIRED by default, kept behind a filter for a site
-		// that wants a manual (non-estimate) path.
-		$show_form = $can_handoff && (bool) apply_filters( 'zdz_job_show_manual_form', false );
+		// Jobs are made from an estimate ("Send as jobs"). A business that also starts work without one
+		// turns the "New job" form on in the settings.
+		$show_form = $can_handoff && ZJOB_Rules::manual_form();
 
 		wp_enqueue_style(
 			'zjob-widget',
@@ -78,10 +80,11 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			zjob_asset_ver( 'assets/js/my-next.js' ),
 			true
 		);
+		ZJOB_Media::assets();
 		wp_enqueue_script(
 			'zjob-widget',
 			ZJOB_URL . 'assets/js/widget.js',
-			array( 'zjob-my-next' ),
+			array( 'zjob-my-next', 'zjob-photos' ),
 			zjob_asset_ver( 'assets/js/widget.js' ),
 			true
 		);
@@ -89,6 +92,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			'ajaxurl'      => admin_url( 'admin-ajax.php' ),
 			'nonce'        => wp_create_nonce( ZJOB_NONCE ),
 			'version'      => ZJOB_VERSION,
+			'tz'           => ZJOB_Scheduler::default_tz(),
 			'canHandoff'   => (bool) $can_handoff,
 			'isLead'       => (bool) $is_lead,
 			'isAdmin'      => (bool) $is_admin,
@@ -97,6 +101,50 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			'closeMaxDays' => (int) ZJOB_Jobs::close_max_days(),
 			'closeSoonDays' => (int) ZJOB_Jobs::close_soon_days(),
 			'components'   => function_exists( 'zjob_components' ) ? zjob_components() : array( 'other' => 'Other' ),
+			'words'        => array(
+				'comingUp' => __( 'Coming up', 'zorderz' ),
+				/* translators: %s: a day */
+				'dueBy'    => __( 'by %s', 'zorderz' ),
+				/* translators: %s: a day */
+				'since'    => __( 'since %s', 'zorderz' ),
+				'codeKept' => __( 'A code for this job is kept sealed.', 'zorderz' ),
+				/* translators: %s: a Project's code and its customer */
+				'showing'  => __( 'Showing the jobs of %s', 'zorderz' ),
+				'aProject' => __( 'one project', 'zorderz' ),
+				'noneHere' => __( 'No jobs of this project that you can open.', 'zorderz' ),
+				'cancelled' => __( 'Cancelled', 'zorderz' ),
+				'noPhoto'     => __( 'Finished without a photo', 'zorderz' ),
+				// a time somebody else set
+				'askTitle'    => __( 'Ask for another time', 'zorderz' ),
+				'askTime'     => __( 'The time you would like', 'zorderz' ),
+				'askWhy'      => __( 'Why (optional)', 'zorderz' ),
+				'ask'         => __( 'Ask', 'zorderz' ),
+				'cancel'      => __( 'Cancel', 'zorderz' ),
+				'somebody'    => __( 'Somebody', 'zorderz' ),
+				/* translators: 1: a person's name, 2: day and times */
+				'asks'        => __( '%1$s asks for %2$s', 'zorderz' ),
+				/* translators: %s: a person's name */
+				'asksOff'     => __( '%s asks to have this taken off the calendar', 'zorderz' ),
+				/* translators: %s: day and times */
+				'youAsk'      => __( 'You asked for %s', 'zorderz' ),
+				'youAskOff'   => __( 'You asked to have this taken off the calendar', 'zorderz' ),
+				/* translators: %s: day and times */
+				'askStays'    => __( 'Until somebody says yes, it stays at %s.', 'zorderz' ),
+				/* translators: %s: day and times */
+				'askInstead'  => __( 'Instead of %s', 'zorderz' ),
+				'yes'         => __( 'Yes', 'zorderz' ),
+				'no'          => __( 'No', 'zorderz' ),
+				'askNoWhy'    => __( 'Why not (optional)', 'zorderz' ),
+				'back'        => __( 'Back', 'zorderz' ),
+				'sayNo'       => __( 'Say no', 'zorderz' ),
+				'askBack'     => __( 'Take it back', 'zorderz' ),
+				'askSent'     => __( 'Sent. Until somebody says yes, the time stays as it is.', 'zorderz' ),
+				'askYesDone'  => __( 'Done. Whoever asked is told.', 'zorderz' ),
+				'askNoDone'   => __( 'The time stays as it is. Whoever asked is told.', 'zorderz' ),
+				'askBackDone' => __( 'Taken back. The time stays as it is.', 'zorderz' ),
+				'askFailed'   => __( 'That was not sent. Try again.', 'zorderz' ),
+				'photoIfYouCan' => __( 'Add a photo if one may be taken here. Without one, the job is marked as finished without a photo.', 'zorderz' ),
+			),
 		) );
 
 		$components = function_exists( 'zjob_components' ) ? zjob_components() : array( 'other' => __( 'Other', 'zorderz' ) );
@@ -118,10 +166,19 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			<div class="zjob-w-panel is-active" data-panel="list">
 				<div class="zjob-w-filters" role="group" aria-label="<?php esc_attr_e( 'Past, present and future jobs', 'zorderz' ); ?>">
 					<button class="zjob-chip is-active" data-bucket="next"><?php esc_html_e( 'My next', 'zorderz' ); ?></button>
+					<?php if ( ! $next_only ) : ?>
 					<button class="zjob-chip" data-bucket="present"><?php esc_html_e( 'Present', 'zorderz' ); ?></button>
 					<button class="zjob-chip" data-bucket="future"><?php esc_html_e( 'Future', 'zorderz' ); ?></button>
 					<button class="zjob-chip" data-bucket="past"><?php esc_html_e( 'Past', 'zorderz' ); ?></button>
+					<?php endif; ?>
 				</div>
+				<?php if ( ! $next_only ) : ?>
+				<div class="zjob-focus" id="zjob-focus" hidden>
+					<span class="zjob-focus-txt"></span>
+					<button type="button" class="zjob-mini" data-act="all-jobs"><span><?php esc_html_e( 'Show all jobs', 'zorderz' ); ?></span></button>
+				</div>
+				<p class="zjob-scope" id="zjob-scope" hidden></p>
+				<?php endif; ?>
 				<div class="zjob-w-list" id="zjob-list" aria-live="polite">
 					<div class="zjob-empty zjob-loading"><?php esc_html_e( 'Loading', 'zorderz' ); ?>&hellip;</div>
 				</div>
@@ -166,7 +223,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 				</div>
 				<div class="zjob-field">
 					<label for="zjob-phone"><?php esc_html_e( 'Phone', 'zorderz' ); ?> <span class="zjob-opt"><?php esc_html_e( '(taps to call)', 'zorderz' ); ?></span></label>
-					<input id="zjob-phone" type="tel" placeholder="<?php esc_attr_e( 'e.g. (555) 123-4567', 'zorderz' ); ?>" inputmode="tel" />
+					<input id="zjob-phone" type="tel" placeholder="<?php esc_attr_e( 'e.g. (555) 555-0123', 'zorderz' ); ?>" inputmode="tel" />
 				</div>
 				<div class="zjob-field-row">
 					<div class="zjob-field">
@@ -175,7 +232,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 					</div>
 					<div class="zjob-field zjob-field-qty">
 						<label for="zjob-qty"><?php esc_html_e( 'Qty', 'zorderz' ); ?></label>
-						<input id="zjob-qty" type="number" min="0" value="1" inputmode="numeric" />
+						<input id="zjob-qty" type="number" min="0" step="any" value="1" inputmode="decimal" />
 					</div>
 				</div>
 				<div class="zjob-field-row">

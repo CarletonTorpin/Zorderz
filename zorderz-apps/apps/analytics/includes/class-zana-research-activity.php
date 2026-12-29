@@ -31,7 +31,6 @@ class ZANA_Research_Activity {
 	const LABEL_MAX   = 160;
 	const DETAIL_MAX  = 400;
 	const EXCERPT_MAX = 280;
-	const MARKS_MAX   = 12;
 
 	/** An event in progress with no word for this long is shown as possibly ended by the server. */
 	const SILENT_AFTER = 150;
@@ -103,26 +102,6 @@ class ZANA_Research_Activity {
 			ZANA_Research_Store::set( $run_id, array( 'counts' => $c ) );
 		}
 		self::done( $run_id, $idx, $status, $detail );
-	}
-
-	/** A short note on the event in progress: where a long step is ("+36s the records answered"). The newest are kept. */
-	public static function mark_running( int $run_id, string $text ): void {
-		$text = self::clip( $text, 120 );
-		$run  = '' === $text ? null : ZANA_Research_Store::get( $run_id );
-		if ( ! ZANA_Research_Store::is_live( $run ) ) {
-			return;
-		}
-		$events = (array) $run['activity'];
-		$idx    = self::last_running( $events );
-		if ( $idx < 0 ) {
-			return;
-		}
-		$m                   = isset( $events[ $idx ]['m'] ) ? (array) $events[ $idx ]['m'] : array();
-		$items               = isset( $m['items'] ) ? (array) $m['items'] : array();
-		$items[]             = $text;
-		$m['items']          = array_values( array_slice( $items, -self::MARKS_MAX ) );
-		$events[ $idx ]['m'] = $m;
-		ZANA_Research_Store::set( $run_id, array( 'activity' => $events ) );
 	}
 
 	/** Index of the last event still in progress, or -1. */

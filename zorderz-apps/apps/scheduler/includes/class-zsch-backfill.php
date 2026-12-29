@@ -28,7 +28,6 @@
  * limit however many rows exist. Idempotent — re-running processes only what is
  * still missing, so a half-finished run is simply resumed.
  *
- * @since 1.10.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {

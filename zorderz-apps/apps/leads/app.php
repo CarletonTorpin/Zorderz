@@ -1,127 +1,89 @@
 <?php
 /**
  * Module: Zorderz - Leads
- * Description: Weekly sales-lead generation for the Zorderz dashboard. Cross-references
- *   the configured billing provider (paid invoices = past customers) and CRM, scores and
- *   de-duplicates candidates, and assigns each to a service-area owner. Ships with NO
- *   business data: the service-area/territory map is empty (allow-all) until an admin
- *   configures it, the roster resolves through ZDZ_Party, product vocabulary binds through
- *   a filter with a neutral fallback, and the outbound email voice is a neutral default.
- *   Consumes Business Profile, Party, Core settings and the theme geocoder.
- * Version:     2.11.1
+ * Description: Past customers worth contacting again. Leads reads the paid invoices in the billing system, looks each
+ *   customer up in the CRM, scores them, leaves out whoever was contacted lately, and hands the best to a salesperson
+ *   to call or email. A search can be filed as a lead group with an owner and a reason.
+ * Version:     2.14.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: zorderz
  * Requires PHP: 8.0
  *
- * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin.
- * It registers with the theme through the `zdz_register_apps` filter on
- * after_setup_theme and declines cleanly when the theme is absent.
+ * This is a bundled app module (loaded by zorderz-apps.php), not a standalone plugin. It registers with the theme
+ * through the `zdz_register_apps` filter on after_setup_theme and declines cleanly when the theme is absent.
  *
- * CORE-SERVICE BINDINGS (services not yet built are bound via a documented filter with a
- * neutral fallback — no competing taxonomy is invented, and nothing is silent):
- *   - Service Area : `zl_territory_for_postal` resolves a postal code to a territory code.
- *                    The map ships EMPTY (allow-all); an unmatched lead is a LOGGED
- *                    disposition (do_action 'zdz_flow_disposition', never a silent drop).
- *                    The theme geocoder supplies place data.
- *   - Party        : the salesperson roster + owner resolution come from ZDZ_Party
- *                    (selectable_people), never a local roster constant/seed.
- *   - Item Engine  : product vocabulary (categories/aliases/humanize map) binds through
- *                    `zl_product_*` filters; neutral fallback ('the items we provided').
- *   - Mappings     : CRM pipeline/stage/tag/source names resolve through `zl_crm_*`
- *                    filters (tenant Mappings), never hardcoded product/pipeline strings.
- *   - Voice        : the check-in email voice binds through `zl_email_voice`; Core ships a
- *                    neutral default (a business's own voice comes from its pack).
+ * WHAT A BUSINESS SETS
+ *   Service area   who works where: as the Territories app says, or this app's own list on the settings page. With neither every
+ *                  candidate passes; with one, a candidate outside the salesperson's territories is held back and counted
+ *                  (`zdz_flow_disposition`), never dropped without a word.
+ *   Salespeople    the team, from ZDZ_Party, until somebody lists salespeople and their territories in the settings.
+ *   Products       what the business sells, in its own words, and its season: from the catalog and the settings page (ZL_Sells).
+ *                  The `zl_product_categories`, `zl_product_aliases`, `zl_single_word_product_terms`, `zl_general_product_words`,
+ *                  `zl_seasonality_boost` and `zl_product_humanize_map` filters may change them.
+ *   CRM            which pipeline a lead goes to: the settings page (ZL_Sells), then the `zl_crm_pipeline_rules`,
+ *                  `zl_crm_pipeline_default` and `zl_crm_skip_pipelines` filters. Which of the CRM's own fields are worth showing:
+ *                  the `zl_crm_interest_fields` filter. The field with a contact's territory, if the CRM has one, is on the
+ *                  settings page.
+ *   Its choices    leads per search, look-back, cool-down, what the score calls a large customer, companies and invoice
+ *                  lines to leave out: the settings page, or rules.yml `leads` in an Identity Pack (ZL_Choices).
+ *   Voice          an email to a lead is written in the assistant's `writing.voice_for`, with the business's own words
+ *                  (voice.yml `leads.checkin`); the plain email uses the `zl_email_voice` filter.
+ * Until a business fills them in, a search works from the invoices alone.
  *
- * SAFETY FLOOR: lead scoring carries no trade-season assumption by default, and the
- * name-based gender demographic classifier is DISABLED by default (ethics/product review —
- * see zl_gender_demographic_enabled).
+ * ONE SEARCH (ZL_Dashboard; it runs on the server, and the page only watches it)
+ *   1   the paid invoices of the look-back are read and grouped by customer; the Ai reads the product filter as the invoice
+ *       lines that match it. With the site's own copy of the billing system, that says first who can match at all
+ *   2   the customers are looked up in the billing system and the CRM, a few in each request; whoever is in cool-down, or
+ *       fails a filter, is left out
+ *   3   the service area and the score choose the leads; with a product filter the Ai checks each one; it writes in a few
+ *       words what each bought, and a summary of the search
+ *   4   a full search for a salesperson is filed to them as a lead group, whose queue makes its leads in the CRM. Any other
+ *       search waits for a person to pick its leads and file them
  *
- * ============================================================================
- * PROGRAMMER NOTES & ARCHITECTURE OVERVIEW
- * ============================================================================
- * ROLE: Main bootstrap file. Defines constants, handles DB schema creation/upgrades,
- * and loads all class files.
- * 
- * MODEL:
- * Leads are generated for the business's own salespeople. Each salesperson owns one or
- * more territory codes; a territory is a set of postal codes (admin-configured, empty by
- * default). Ownership resolves through ZDZ_Party — there is no built-in roster.
+ * WHO MAY DO WHAT: a lead has one owner, a user of the app (assigned_user_id). Administrators and operators assign and
+ * see all leads; a salesperson sees and acts on their own; the shared device acts on none (ZL_Lead_Assignment). The chat
+ * reads leads through ZL_ZANA_Bridge, and ZL_Dashboard_Tile puts "N leads to contact" on the home screen.
  *
- * PROVIDERS (bound through Core connections/settings, not hardcoded):
- * - Billing provider (OAuth 2.0): fetches paid invoices to find past customers.
- * - CRM (JSON-RPC): cross-references contacts, creates leads/notes.
- * - AI gateway: product filtering and description rewriting (model resolved from settings).
- * 
- * 8-STEP GENERATION PIPELINE (AJAX Orchestrated in dashboard.js):
- * 1. Start batch (DB record created)
- * 2. Fetch invoices (FreshBooks)
- * 2b. Expand filter (AI expansion of product keywords - v1.2.1 fix for 502s)
- * 3. Enrich chunks (FreshBooks + Nutshell + Cooldown check)
- * 4. Select leads (Service-area coverage match [logged disposition] -> Score -> Sort -> DB)
- * 4.5. AI validate (Strict product filter verification)
- * 5. AI refine (Rewrite descriptions to <101 chars for Nutshell limits)
- * 6. Create Nutshell (Creates Contacts, Leads, Notes)
- * 7. Finalize (AI batch summary, mark complete)
- *
- * ASSIGNMENT: each lead has an explicit owner (assigned_user_id) — an app user, not a
- * fuzzy code. ZL_Lead_Assignment assigns (admin/operator only, audited) and gates action
- * (a salesperson acts ONLY on leads assigned to them; kiosk denied). Rep mode shows a
- * salesperson only their assigned leads; ZL_Dashboard_Tile feeds the dashboard's
- * "N leads to contact" item. The orchestrator reads leads through ZL_ZANA_Bridge.
- *
- * DATABASE SCHEMA (Created in zl_activate):
- * 1. wp_zl_batches: Tracks generation jobs and their settings/filters.
- * 2. wp_zl_leads: Individual leads generated, their scores, and CRM IDs.
- * 3. wp_zl_lead_history: De-duplication table (enforces 90-day default cooldown).
- * ============================================================================
+ * TABLES (zl_create_tables())
+ *   zl_batches        a search and its filters. Filed (filed_at), it is a lead group: a premise, an owner, and the leads
+ *                     that were picked. pv_test is the Privacy View account whose test search it is, 0 for an ordinary one.
+ *   zl_leads          the leads of each search, their score and their ids in the CRM. ns_state is a lead's place in the CRM
+ *                     queue ('' queued creating done failed skipped).
+ *   zl_lead_history   when each customer was last made a lead: the cool-down reads it.
+ *   zl_lead_events    the trail of a group: filed, assigned, called, contacted, skipped, sent to the CRM.
+ *   zl_lead_forwards  notes and tasks about a lead sent to a colleague.
+ *   zl_lead_emails    every email drafted for a lead: a draft, sent, marked as sent, or one that may have gone.
+ *   zl_no_email       the addresses that asked not to be emailed.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
+require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
-// Plugin constants for versioning and path resolution
-// v2.8.0 — recover-a-failed-lead (duplicate-safe, CRM-only, read-only resolve)
-//   + leads legibility: "no matches is a result" and per-batch rejection accounting so
-//   the funnel balances (matched + Σ rejections == scanned). Legibility only — NO count
-//   moves, no new money/count authority; territory names in messages come from config.
-define( 'ZL_VERSION', '2.11.1' );
+define( 'ZL_VERSION', '2.14.0' );
+/** What the tables and the kept choices are stamped with: raise the last number when an update has something to do and the app's own version stays. */
+define( 'ZL_DB_VERSION', ZL_VERSION . '.2' );
 define( 'ZL_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZL_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
-// Transient TTL for inter-step state (customers, candidates, options, etc.).
-// 4 hours — enriching several thousand customers at ~6s per 10 can take over an
-// hour, plus fetch time and slow-chunk retries can stretch the total runtime.
+zdz_app_file( ZL_PLUGIN_DIR . 'includes/class-zl-sells.php' );   // the functions below ask it, some before the other classes are loaded
+
+// How long what one request of a search leaves for the next is kept: 4 hours, enough for a large customer list and slow answers.
 define( 'ZL_TRANSIENT_TTL', 14400 );
 
 /**
- * Tunable enrichment concurrency caps (SPEED, no result change).
- *
- * Concurrency only affects how FAST the background pipeline runs; it never
- * changes which leads are selected, how they're scored, or what's written to
- * the CRM. Raising these caps modestly speeds up enrichment on healthy
- * connections. Each is overridable per-environment via a filter (and clamped
- * to a safe ceiling by the dispatcher, which also halves on HTTP 429). Set
- * conservatively if your APIs rate-limit aggressively.
- *
- *   zlg_nutshell_parallel  — bulk Nutshell email lookups   (default 10)
- *   zlg_fb_parallel        — FreshBooks client fetches      (default 6)
- *   zlg_poe_parallel       — AI classification (default 4; halves on HTTP 429)
+ * How many customers the CRM is asked about side by side. More is faster and changes nothing about which leads are chosen.
+ * The `zlg_nutshell_parallel` filter changes it, for a CRM that answers "too many requests".
  */
 if ( ! defined( 'ZL_NUTSHELL_PARALLEL' ) ) { define( 'ZL_NUTSHELL_PARALLEL', 10 ); }
-if ( ! defined( 'ZL_FB_PARALLEL' ) )       { define( 'ZL_FB_PARALLEL', 6 ); }
 
 /**
- * Salesperson roster (Party binding).
- *
- * The roster is NEVER a code constant and is NEVER seeded on activation. It comes from the
- * admin-managed `zl_salespeople` option when present; otherwise it is derived from
- * ZDZ_Party (active parties with a valid email + salesperson initials), so a fresh install
- * reflects the real team without a hardcoded list. Each entry is { code, name, territories }
- * where `code` is the external/CRM label (the party's initials) and `territories` is a
- * comma-separated list of territory codes the party owns. Ships EMPTY.
+ * The salespeople: { code, name, territories } each, where `code` is their label in the CRM (their initials) and
+ * `territories` a comma-separated list of the territory codes they own. The list on the settings page when there is one;
+ * else everybody ZDZ_Party knows who has initials, each owning the territory of the same name.
  *
  * @return array<int,array{code:string,name:string,territories:string}>
  */
@@ -131,7 +93,6 @@ function zl_salespeople(): array {
 	if ( is_array( $list ) && ! empty( $list ) ) {
 		return array_values( $list );
 	}
-	// Derive a skeleton from the Party roster — no local seed, no invented names.
 	$out = array();
 	if ( class_exists( 'ZDZ_Party' ) && method_exists( 'ZDZ_Party', 'selectable_people' ) ) {
 		foreach ( (array) ZDZ_Party::selectable_people() as $p ) {
@@ -150,72 +111,66 @@ function zl_salespeople(): array {
 }
 
 /**
- * Product vocabulary (Item Engine binding).
- *
- * How raw invoice line-items map to scoring categories, and how a filter keyword expands to
- * synonyms/abbreviations, are trade-specific — so Core ships them EMPTY and binds them
- * through filters. The shared Item Engine will supply these when it lands; until then a
- * tenant populates them via the filters below without touching code. NO product name is
- * hardcoded, and an empty vocabulary simply means "no keyword expansion / no scoring bonus".
+ * What the business sells, in the words its invoices use. A category is a name and the words that mean it (they add to a
+ * lead's score and count its items); an alias is a word of the product filter and what else the invoices call it. They come
+ * from the catalog and the settings page (ZL_Sells). Empty: no category scores and no word is expanded.
  */
 function zl_product_categories(): array {
-	return (array) apply_filters( 'zl_product_categories', array() );
+	return (array) apply_filters( 'zl_product_categories', ZL_Sells::kinds() );
 }
 function zl_product_aliases(): array {
-	return (array) apply_filters( 'zl_product_aliases', array() );
+	return (array) apply_filters( 'zl_product_aliases', ZL_Sells::aliases() );
 }
 function zl_single_word_product_terms(): array {
-	return (array) apply_filters( 'zl_single_word_product_terms', array() );
+	return (array) apply_filters( 'zl_single_word_product_terms', ZL_Sells::single_words() );
+}
+/** The business's most general product words, lower case: typed alone in the product filter they never match by themselves. */
+function zl_general_product_words(): array {
+	return array_map( 'strtolower', array_map( 'strval', (array) apply_filters( 'zl_general_product_words', ZL_Sells::get()['general'] ) ) );
 }
 
 /**
- * Service-area territory map (postal code → territory code).
+ * The service area: postal code (or place) => territory code, from Territories or from this app's own list (ZL_Sells::area()),
+ * then the `zl_zip_territories` filter. Empty: every candidate passes. Read once in a request: a search asks it of every
+ * customer.
  *
- * Ships EMPTY, and an empty map means ALLOW-ALL: with nothing configured, no lead is ever dropped for being out
- * of area. The map is admin/settings data (`zl_territories` option) and/or the
- * `zl_zip_territories` filter. A lead whose postal code is not in a NON-empty map is never
- * silently skipped — the caller records a logged disposition (see
- * ZL_Lead_Generator::filter_by_territory) via do_action( 'zdz_flow_disposition', ... ).
- *
- * @return array<string,string> postal_code => territory_code   (empty = allow-all)
+ * @return array<string,string>
  */
 function zl_zip_territories(): array {
-	$raw = get_option( 'zl_territories', '' );
-	$map = ( is_string( $raw ) && $raw !== '' ) ? json_decode( $raw, true ) : ( is_array( $raw ) ? $raw : array() );
-	if ( ! is_array( $map ) ) {
-		$map = array();
+	static $kept = array( '', array() );
+	$as = (string) get_option( ZL_Sells::AREA_OPTION, 'own' ) . '|' . md5( (string) wp_json_encode( get_option( ZL_Sells::AREA_LIST, '' ) ) ) . '|' . (string) get_option( 'zter_generation', '' );
+	if ( $as !== $kept[0] ) {
+		$kept = array( $as, ZL_Sells::area() );
 	}
-	return (array) apply_filters( 'zl_zip_territories', $map );
+	return (array) apply_filters( 'zl_zip_territories', $kept[1] );
 }
 
 /**
- * Resolve a postal code to a territory code, or '' when unresolved / allow-all.
- * The theme geocoder is the source of place data; this map is only the code assignment.
+ * The territory a postal code belongs to, or ''. In a country whose postal codes are read from the left (the first letters
+ * and digits name the area), a map may name an area by its first characters: the longest one that fits answers. Where areas
+ * are places (ZL_Sells::by_place()) the place answers.
  */
-function zl_territory_for_postal( $postal ): string {
-	$postal = substr( preg_replace( '/[^0-9]/', '', (string) $postal ), 0, 5 );
-	if ( $postal === '' ) {
+function zl_territory_for_postal( $postal, string $place = '' ): string {
+	$by_place = ZL_Sells::by_place();
+	$key      = $by_place ? ZDZ_Postcode::place_key( $place ) : ZL_Place::postal_key( (string) $postal );
+	if ( '' === $key ) {
 		return '';
 	}
 	$map  = zl_zip_territories();
-	$code = isset( $map[ $postal ] ) ? (string) $map[ $postal ] : '';
-	return (string) apply_filters( 'zl_territory_for_postal', $code, $postal, $map );
+	$code = $by_place ? (string) ( $map[ $key ] ?? '' ) : ZL_Place::in_map( $key, $map );
+	return (string) apply_filters( 'zl_territory_for_postal', $code, $key, $map );
 }
 
-/** Is a service-area coverage map configured?  An empty map == allow-all (no gating). */
+/** Has the business set its service area? Without one nothing is held back for its territory. */
 function zl_coverage_configured(): bool {
 	return ! empty( zl_zip_territories() );
 }
 
 /**
- * Territory CODE → display NAME map (Identity binding, for legible messages).
+ * Territory code => the name people read for it (`zl_territory_names`, the filter of the same name). A code without a name
+ * is shown as it is.
  *
- * Used only to make an empty-result message read well ("Candidates were in <name> …").
- * Ships EMPTY: with nothing configured, the legibility layer shows the territory CODE
- * itself (from the coverage map / roster). A business supplies friendlier names via the
- * filter; the territories Identity Pack is the canonical home.
- *
- * @return array<string,string> territory_code => display_name   (empty = show codes)
+ * @return array<string,string>
  */
 function zl_territory_names(): array {
 	$raw = get_option( 'zl_territory_names', '' );
@@ -223,16 +178,18 @@ function zl_territory_names(): array {
 	if ( ! is_array( $map ) ) {
 		$map = array();
 	}
+	if ( ! $map && 'territories' === ZL_Sells::area_from() ) {
+		$map = array_column( zl_salespeople(), 'name', 'code' );   // there a territory is the person's who works it
+	}
 	return (array) apply_filters( 'zl_territory_names', $map );
 }
 
 /**
- * Record a lead-flow disposition. NOTHING is silent: every drop/skip/hold routes through
- * here so the funnel arithmetic balances. Fires the platform disposition action (a no-op
- * until a Flow ledger consumes it) and always leaves an error_log breadcrumb.
+ * Say why candidates were left out or held back, so a search's numbers always add up: the platform's `zdz_flow_disposition`
+ * action, and a line in the log.
  *
- * @param string $disposition machine slug, e.g. 'territory_unmatched'
- * @param array  $context     structured detail (counts, ids, reason)
+ * @param string $disposition what happened, as a slug: 'territory_unmatched'
+ * @param array  $context     the numbers and the reason
  */
 function zl_log_disposition( string $disposition, array $context = array() ): void {
 	$context = array_merge( array( 'app' => 'leads', 'disposition' => $disposition ), $context );
@@ -241,12 +198,8 @@ function zl_log_disposition( string $disposition, array $context = array() ): vo
 }
 
 /**
- * Outbound check-in email voice (Voice binding).
- *
- * Core ships a NEUTRAL, minimal default — plain, provider-agnostic, with no trade nouns and
- * no house-voice styling. A business's own house voice comes from its pack and is
- * NOT shipped; a tenant supplies its own by returning a populated structure from the
- * `zl_email_voice` filter. Tokens: {name} {product} {time} {signName} {phone}.
+ * The words of the plain email to a past customer (no Ai): subjects, openings, offers, and what to call a purchase with no
+ * better name. The `zl_email_voice` filter gives the business's own. Marks: {name} {product} {time} {signName} {phone}.
  *
  * @return array{subjects:array<string>,openers:array<string>,offers:array<string>,fallback_product:string}
  */
@@ -262,175 +215,102 @@ function zl_email_voice(): array {
 }
 
 /**
- * Whether the name-based gender demographic classifier may run.
+ * The lead events table: what happened to each lead of a group, one plain line each.
  *
- * DEFAULT OFF (ethics/product review): classifying people by inferred gender from a first
- * name is opt-in only, gated behind this filter AND requiring an explicit non-'both'
- * demographic selection. See flags_for_orchestrator in the port notes.
+ * lead_id 0 is an event of the group itself (filed, assigned, reassigned). `at` is UTC. `kind` is one of
+ * ZL_Lead_Groups::KINDS and `outcome` a call's (ZL_Lead_Calls::OUTCOMES). `ns_state` says whether the line goes to the
+ * CRM: '' (it does not), 'queued', 'posting', 'sent', 'skip' (never).
+ *
+ * @param string $table   the table's full name
+ * @param string $charset $wpdb->get_charset_collate()
  */
-function zl_gender_demographic_enabled(): bool {
-	return (bool) apply_filters( 'zl_gender_demographic_enabled', false );
+function zl_lead_events_schema( string $table, string $charset ): string {
+	return "CREATE TABLE {$table} (
+        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+        lead_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        batch_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        at datetime NOT NULL,
+        actor_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        kind varchar(24) NOT NULL DEFAULT '',
+        detail varchar(500) NOT NULL DEFAULT '',
+        ns_state varchar(8) NOT NULL DEFAULT '',
+        outcome varchar(16) NOT NULL DEFAULT '',
+        PRIMARY KEY  (id),
+        KEY lead_id (lead_id),
+        KEY batch_id (batch_id),
+        KEY ns_state (ns_state)
+    ) {$charset};";
+}
+
+/**
+ * The emails of leads (ZL_Lead_Email). Times are UTC. `state` is draft, sending, sent, logged, test_sent, unsure or failed;
+ * `via` '', inbox, mail_app or test_admin; `to_addr` the address in lower case, from the moment the email is claimed for
+ * sending. A deleted search empties `subject` and `body` and leaves the rest.
+ *
+ * @param string $table   the table's full name
+ * @param string $charset $wpdb->get_charset_collate()
+ */
+function zl_lead_emails_schema( string $table, string $charset ): string {
+	return "CREATE TABLE {$table} (
+        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+        lead_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        batch_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        state varchar(12) NOT NULL DEFAULT 'draft',
+        via varchar(12) NOT NULL DEFAULT '',
+        subject varchar(300) NOT NULL DEFAULT '',
+        body text NOT NULL,
+        edited tinyint(1) NOT NULL DEFAULT 0,
+        model varchar(40) NOT NULL DEFAULT '',
+        to_addr varchar(190) NOT NULL DEFAULT '',
+        created_at datetime NOT NULL,
+        sent_at datetime DEFAULT NULL,
+        PRIMARY KEY  (id),
+        KEY lead_id (lead_id),
+        KEY batch_id (batch_id),
+        KEY user_state (user_id, state),
+        KEY to_addr (to_addr)
+    ) {$charset};";
+}
+
+/** The addresses, in lower case, that asked not to be emailed (ZL_No_Email). No search and no lead owns a row. */
+function zl_no_email_schema( string $table, string $charset ): string {
+	return "CREATE TABLE {$table} (
+        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+        addr varchar(190) NOT NULL,
+        added_at datetime NOT NULL,
+        added_by bigint(20) unsigned NOT NULL DEFAULT 0,
+        PRIMARY KEY  (id),
+        UNIQUE KEY addr (addr)
+    ) {$charset};";
 }
 
 // ── Activation ─────────────────────────────────────────────────────
 register_activation_hook( __FILE__, 'zl_activate' );
 
-/**
- * Plugin activation hook.
- * Purpose: Creates necessary custom database tables for tracking batches, leads, and history.
- * Callers: WordPress core on plugin activation.
- * Side effects: Modifies database schema, sets default wp_options.
- */
+/** Activation: the tables, and three settings to start from. */
 function zl_activate() {
-    global $wpdb;
-    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-
-    $charset = $wpdb->get_charset_collate();
-
-    // Batches table: Stores metadata about each generation run (Step 1 of pipeline)
-    // Includes v1.2.0 filters (city_zip_filter, demographic_filter, spend min/max)
-    $t_batches = $wpdb->prefix . 'zl_batches';
-    dbDelta( "CREATE TABLE {$t_batches} (
-        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-        batch_tag varchar(255) NOT NULL,
-        status varchar(20) NOT NULL DEFAULT 'generating',
-        is_test tinyint(1) NOT NULL DEFAULT 0,
-        total_leads int(11) unsigned NOT NULL DEFAULT 0,
-        leads_contacted int(11) unsigned NOT NULL DEFAULT 0,
-        assigned_to varchar(10) DEFAULT NULL,
-        lookback_days int(11) unsigned NOT NULL DEFAULT 730,
-        product_filter varchar(500) DEFAULT '',
-        city_zip_filter varchar(500) DEFAULT '',
-        demographic_filter varchar(20) DEFAULT '',
-        spend_min decimal(10,2) DEFAULT NULL,
-        spend_max decimal(10,2) DEFAULT NULL,
-        ai_summary longtext DEFAULT NULL,
-        created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY  (id),
-        KEY idx_status (status),
-        KEY idx_assigned (assigned_to)
-    ) {$charset};" );
-
-    // Leads table: Stores individual leads selected for CRM creation (Step 4 of pipeline)
-    // purchase_summary is rewritten by AI in Step 5 to be <101 chars for Nutshell limits.
-    $t_leads = $wpdb->prefix . 'zl_leads';
-    dbDelta( "CREATE TABLE {$t_leads} (
-        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-        batch_id bigint(20) unsigned NOT NULL,
-        freshbooks_client_id varchar(50) DEFAULT NULL,
-        nutshell_contact_id varchar(100) DEFAULT NULL,
-        nutshell_lead_id varchar(100) DEFAULT NULL,
-        first_name varchar(255) NOT NULL DEFAULT '',
-        last_name varchar(255) NOT NULL DEFAULT '',
-        email varchar(255) DEFAULT '',
-        phone varchar(100) DEFAULT '',
-        city varchar(255) DEFAULT '',
-        organization varchar(255) DEFAULT '',
-        territory varchar(50) DEFAULT '',
-        purchase_summary text,
-        purchase_history longtext,
-        nutshell_interests text,
-        nutshell_custom_fields longtext DEFAULT NULL,
-        nutshell_status varchar(50) DEFAULT NULL,
-        nutshell_synced_at datetime DEFAULT NULL,
-        salesperson_notes longtext DEFAULT NULL,
-        score decimal(5,2) DEFAULT 0.00,
-        status varchar(50) NOT NULL DEFAULT 'pending',
-        contact_status varchar(20) NOT NULL DEFAULT 'pending',
-        contact_notes text DEFAULT NULL,
-        contacted_at datetime DEFAULT NULL,
-        assigned_user_id bigint(20) unsigned DEFAULT NULL,
-        assigned_at datetime DEFAULT NULL,
-        assigned_by bigint(20) unsigned DEFAULT NULL,
-        created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY  (id),
-        KEY idx_batch_id (batch_id),
-        KEY idx_contact_status (contact_status),
-        KEY idx_score (score),
-        KEY idx_nutshell_status (nutshell_status),
-        KEY idx_assigned_user (assigned_user_id, assigned_at)
-    ) {$charset};" );
-
-    // Lead history (de-duplication): Tracks when a client was last generated.
-    // Enforces the cooldown period (default 90 days) so salespeople aren't spammed with the same leads.
-    $t_history = $wpdb->prefix . 'zl_lead_history';
-    dbDelta( "CREATE TABLE {$t_history} (
-        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-        freshbooks_client_id varchar(50) NOT NULL,
-        email varchar(255) DEFAULT NULL,
-        last_generated_at datetime NOT NULL,
-        last_batch_id bigint(20) unsigned NOT NULL,
-        times_generated int(11) unsigned NOT NULL DEFAULT 1,
-        last_contact_status varchar(20) DEFAULT 'pending',
-        PRIMARY KEY  (id),
-        UNIQUE KEY idx_fb_client (freshbooks_client_id),
-        KEY idx_email (email),
-        KEY idx_last_generated (last_generated_at)
-    ) {$charset};" );
-
-    // 1.10.2: activation no longer stamps zl_db_version itself. Stamping the current version
-    // here meant zl_maybe_upgrade() returned early on every fresh install, so the version-gated
-    // steps never ran: no zl_lead_forwards table, no updated_at / error_message /
-    // status_updated_by / callback_date columns (db/migrate-2.0.0.php), and no default
-    // permission seed. zl_maybe_upgrade() is called at the end of activation instead; it syncs
-    // the schema, runs every migration the stored version has not seen, and stamps the version
-    // only after its own table failsafe passes.
-
-    // Operational tuning defaults only (batch size / lookback / cooldown). NO business data
-    // is seeded: the roster resolves through ZDZ_Party and the territory map ships empty.
-    if ( ! get_option( 'zl_leads_per_batch' ) ) {
-        update_option( 'zl_leads_per_batch', 50 );
+    foreach ( array( 'zl_leads_per_batch' => 50, 'zl_lookback_days' => 730, 'zl_cooldown_days' => 90 ) as $option => $start ) {
+        if ( ! get_option( $option ) ) {
+            update_option( $option, $start );
+        }
     }
-    if ( ! get_option( 'zl_lookback_days' ) ) {
-        update_option( 'zl_lookback_days', 730 );
-    }
-    if ( ! get_option( 'zl_cooldown_days' ) ) {
-        update_option( 'zl_cooldown_days', 90 );
-    }
-
     zl_maybe_upgrade();
 }
 
-// ── Deactivation ───────────────────────────────────────────────────
-register_deactivation_hook( __FILE__, 'zl_deactivate' );
-
 /**
- * Plugin deactivation hook.
- * Currently does not drop tables to prevent accidental data loss.
- */
-function zl_deactivate() {
-    // Nothing to clean up for now
-}
-
-// ── DB Upgrade ─────────────────────────────────────────────────────
-add_action( 'plugins_loaded', 'zl_maybe_upgrade', 5 );
-
-/**
- * Handles database schema sync and version-gated migrations.
- * Runs on every page load (plugins_loaded), checks version, and applies patches.
+ * Make or complete every table. dbDelta adds what is missing and leaves the rest alone, so this runs at activation and
+ * once after every update. The names of the tables come back.
  *
- * v1.8.2: Replaced zl_activate() call with proper dbDelta schema sync + table failsafe.
- * Old pattern called the full activation hook on every version mismatch, which:
- *   1. Stamps db_version inside zl_activate() before migrations run
- *   2. Re-runs default option initialization unnecessarily
- * New pattern: dbDelta for schema sync, version-gated migrations, table failsafe.
+ * @return string[]
  */
-function zl_maybe_upgrade() {
-    $db_ver = get_option( 'zl_db_version', '0' );
-    if ( version_compare( $db_ver, ZL_VERSION, '>=' ) ) {
-        return;
-    }
-
+function zl_create_tables(): array {
     global $wpdb;
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-
     $charset = $wpdb->get_charset_collate();
+    $p       = $wpdb->prefix;
 
-    // ── Schema sync via dbDelta (idempotent — safe to re-run every upgrade) ──
-    // Handles column additions across versions without individual ALTER TABLE statements.
-
-    $t_batches = $wpdb->prefix . 'zl_batches';
-    dbDelta( "CREATE TABLE {$t_batches} (
+    dbDelta( "CREATE TABLE {$p}zl_batches (
         id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
         batch_tag varchar(255) NOT NULL,
         status varchar(20) NOT NULL DEFAULT 'generating',
@@ -441,18 +321,27 @@ function zl_maybe_upgrade() {
         lookback_days int(11) unsigned NOT NULL DEFAULT 730,
         product_filter varchar(500) DEFAULT '',
         city_zip_filter varchar(500) DEFAULT '',
-        demographic_filter varchar(20) DEFAULT '',
-        spend_min decimal(10,2) DEFAULT NULL,
-        spend_max decimal(10,2) DEFAULT NULL,
+        spend_min decimal(15,2) DEFAULT NULL,
+        spend_max decimal(15,2) DEFAULT NULL,
         ai_summary longtext DEFAULT NULL,
+        error_message text DEFAULT NULL,
         created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at datetime DEFAULT NULL,
+        created_by bigint(20) unsigned DEFAULT NULL,
+        owner_user_id bigint(20) unsigned DEFAULT NULL,
+        premise varchar(255) DEFAULT '',
+        filed_at datetime DEFAULT NULL,
+        filed_by bigint(20) unsigned DEFAULT NULL,
+        closed_at datetime DEFAULT NULL,
+        pv_test bigint(20) unsigned NOT NULL DEFAULT 0,
         PRIMARY KEY  (id),
         KEY idx_status (status),
-        KEY idx_assigned (assigned_to)
+        KEY idx_assigned (assigned_to),
+        KEY idx_owner (owner_user_id)
     ) {$charset};" );
 
-    $t_leads = $wpdb->prefix . 'zl_leads';
-    dbDelta( "CREATE TABLE {$t_leads} (
+    // purchase_summary is what the CRM shows as the lead's description: at most 100 characters once the Ai wrote it.
+    dbDelta( "CREATE TABLE {$p}zl_leads (
         id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
         batch_id bigint(20) unsigned NOT NULL,
         freshbooks_client_id varchar(50) DEFAULT NULL,
@@ -477,20 +366,26 @@ function zl_maybe_upgrade() {
         contact_status varchar(20) NOT NULL DEFAULT 'pending',
         contact_notes text DEFAULT NULL,
         contacted_at datetime DEFAULT NULL,
+        status_updated_by bigint(20) unsigned DEFAULT NULL,
+        callback_date datetime DEFAULT NULL,
         assigned_user_id bigint(20) unsigned DEFAULT NULL,
         assigned_at datetime DEFAULT NULL,
         assigned_by bigint(20) unsigned DEFAULT NULL,
         created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ns_state varchar(12) NOT NULL DEFAULT '',
+        ns_attempts tinyint(3) unsigned NOT NULL DEFAULT 0,
+        ns_retry_at datetime DEFAULT NULL,
+        callback_on date DEFAULT NULL,
         PRIMARY KEY  (id),
         KEY idx_batch_id (batch_id),
         KEY idx_contact_status (contact_status),
         KEY idx_score (score),
         KEY idx_nutshell_status (nutshell_status),
-        KEY idx_assigned_user (assigned_user_id, assigned_at)
+        KEY idx_assigned_user (assigned_user_id, assigned_at),
+        KEY idx_ns_state (ns_state)
     ) {$charset};" );
 
-    $t_history = $wpdb->prefix . 'zl_lead_history';
-    dbDelta( "CREATE TABLE {$t_history} (
+    dbDelta( "CREATE TABLE {$p}zl_lead_history (
         id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
         freshbooks_client_id varchar(50) NOT NULL,
         email varchar(255) DEFAULT NULL,
@@ -504,247 +399,105 @@ function zl_maybe_upgrade() {
         KEY idx_last_generated (last_generated_at)
     ) {$charset};" );
 
-    // ── Version-gated migrations ─────────────────────────────────────
+    dbDelta( "CREATE TABLE {$p}zl_lead_forwards (
+        id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+        lead_id bigint(20) unsigned NOT NULL,
+        batch_id bigint(20) unsigned NOT NULL DEFAULT 0,
+        sender_id bigint(20) unsigned NOT NULL,
+        recipient_id bigint(20) unsigned NOT NULL,
+        note_text text NOT NULL,
+        is_task tinyint(1) NOT NULL DEFAULT 0,
+        status varchar(20) NOT NULL DEFAULT 'pending',
+        completed_at datetime DEFAULT NULL,
+        created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY  (id),
+        KEY idx_lead_id (lead_id),
+        KEY idx_recipient_id (recipient_id),
+        KEY idx_status (status)
+    ) {$charset};" );
 
-    // v1.6.0 migration — Theme v2.3.0 alignment: zdz_owner + zdz_sales roles
-    if ( version_compare( $db_ver, '1.6.0', '<' ) ) {
-        // Update the permissions config to include zdz_owner and zdz_sales roles
-        $perm_config = get_option( 'zl_permissions' );
-        if ( is_array( $perm_config ) && isset( $perm_config['roles'] ) ) {
-            $changed = false;
-            // Add zdz_owner with full access if not present
-            if ( ! isset( $perm_config['roles']['zdz_owner'] ) ) {
-                $perm_config['roles']['zdz_owner'] = array( 'all' );
-                $changed = true;
-            }
-            // Add zdz_sales with same permissions as zdz_operator if not present
-            if ( ! isset( $perm_config['roles']['zdz_sales'] ) ) {
-                $perm_config['roles']['zdz_sales'] = isset( $perm_config['roles']['zdz_operator'] )
-                    ? $perm_config['roles']['zdz_operator']
-                    : array(
-                        'can_generate_test',
-                        'can_edit_filters',
-                        'can_sync_nutshell',
-                        'can_mark_contacted',
-                        'view_batch_history',
-                        'view_lead_details',
-                        'view_contact_info',
-                        'view_pricing',
-                    );
-                $changed = true;
-            }
-            if ( $changed ) {
-                update_option( 'zl_permissions', $perm_config, false );
-            }
-        }
-        // Grant zdz_access_app to zdz_sales role (same as zdz_operator)
-        $sales_role = get_role( 'zdz_sales' );
-        if ( $sales_role && ! $sales_role->has_cap( 'zdz_access_app' ) ) {
-            $sales_role->add_cap( 'zdz_access_app' );
-        }
-        error_log( 'ZL v1.6.0 migration: Added zdz_owner and zdz_sales roles, theme v2.3.0 alignment.' );
+    dbDelta( zl_lead_events_schema( "{$p}zl_lead_events", $charset ) );
+    dbDelta( zl_lead_emails_schema( "{$p}zl_lead_emails", $charset ) );
+    dbDelta( zl_no_email_schema( "{$p}zl_no_email", $charset ) );
+
+    return array( "{$p}zl_batches", "{$p}zl_leads", "{$p}zl_lead_history", "{$p}zl_lead_forwards", "{$p}zl_lead_events", "{$p}zl_lead_emails", "{$p}zl_no_email" );
+}
+
+// ── After an update ────────────────────────────────────────────────
+
+add_action( 'plugins_loaded', 'zl_maybe_upgrade', 5 );
+
+/**
+ * An updated site finds the same customers in the same order: the usual choices are written into its settings, where they
+ * can be changed. $was: the version it had.
+ */
+function zl_keep_earlier_choices( string $was ): void {
+    add_option( 'zl_crm_territory_field', 'Territory' );
+    // Invoice lines that are no purchase.
+    add_option( 'zl_ignored_line_words', implode( "\n", array( 'address:', 'adjustment', 'appointment summary', 'appt summary', 'appt. summary', 'balance', 'contact:', 'credit',
+        'deposit', 'discount', 'downpayment', 'location', 'lockbox', 'misc', 'miscellaneous', 'note:', 'notes:', 'payment', 'sales tax', 'service call', 'subtotal', 'tax &', 'tax and',
+        'tax included', 'tax is included', 'tenant:', 'total' ) ) );
+    if ( version_compare( $was, '2.13.0', '>=' ) ) {
+        return;
     }
+    add_option( 'zl_score_value_steps', '5000, 2000, 1000, 500' );
+    $out = array( 'property management', 'property mgmt', 'prop mgmt', 'prop management', 'real estate', 'realty', 'hoa', 'homeowners association',
+        'home owners association', 'management company', 'mgmt company', 'management co', 'mgmt co', 'management group', 'mgmt group', 'management llc',
+        'mgmt llc', 'management inc', 'mgmt inc', 'property group', 'properties llc', 'properties inc', 'apartment', 'commercial', 'industrial',
+        'construction co', 'construction llc', 'construction inc', 'builders', 'building co', 'general contractor' );
+    $own = array_filter( array_map( 'trim', explode( "\n", (string) get_option( 'zl_excluded_companies', '' ) ) ), 'strlen' );
+    update_option( 'zl_excluded_companies', implode( "\n", array_unique( array_merge( $own, $out ) ) ) );
+}
 
-    // v1.7.0 migration — Sales view: strip generation permissions from zdz_sales role
-    if ( version_compare( $db_ver, '1.7.0', '<' ) ) {
-        $perm_config = get_option( 'zl_permissions' );
-        if ( is_array( $perm_config ) && isset( $perm_config['roles']['zdz_sales'] ) ) {
-            $sales_features = $perm_config['roles']['zdz_sales'];
-            $remove = array( 'can_generate_test', 'can_generate_full', 'can_edit_filters' );
-            $perm_config['roles']['zdz_sales'] = array_values(
-                array_diff( $sales_features, $remove )
-            );
-            update_option( 'zl_permissions', $perm_config, false );
-        }
-        error_log( 'ZL v1.7.0 migration: Stripped generation permissions from zdz_sales role for read-only sales view.' );
+/**
+ * The first request after an update completes the tables. The version is stamped only once every table is there, so a
+ * failed attempt is made again.
+ */
+function zl_maybe_upgrade() {
+    $was = (string) get_option( 'zl_db_version', '0' );
+    if ( version_compare( $was, ZL_DB_VERSION, '>=' ) ) {
+        return;
     }
-
-    // v2.0.0 migration — Lead interaction model, forward-to-team, new permission features
-    if ( version_compare( $db_ver, '2.0.0', '<' ) ) {
-        require_once ZL_PLUGIN_DIR . 'db/migrate-2.0.0.php';
-        zl_migrate_200();
-
-        // Update zdz_sales permissions to include new interaction features
-        $perm_config = get_option( 'zl_permissions' );
-        if ( is_array( $perm_config ) && isset( $perm_config['roles'] ) ) {
-            $perm_config['roles']['zdz_sales'] = array(
-                'can_generate_test',
-                'can_generate_full',
-                'can_sync_nutshell',
-                'can_mark_contacted',
-                'can_update_status',
-                'can_forward_note',
-                'can_view_notes',
-                'view_batch_history',
-                'view_lead_details',
-                'view_contact_info',
-                'view_pricing',
-            );
-            // Update zdz_operator with new features too
-            if ( isset( $perm_config['roles']['zdz_operator'] ) ) {
-                $perm_config['roles']['zdz_operator'] = array(
-                    'can_generate_test',
-                    'can_edit_filters',
-                    'can_choose_salesperson',
-                    'can_sync_nutshell',
-                    'can_mark_contacted',
-                    'can_update_status',
-                    'can_forward_note',
-                    'can_view_notes',
-                    'view_batch_history',
-                    'view_lead_details',
-                    'view_contact_info',
-                    'view_pricing',
-                );
-            }
-            update_option( 'zl_permissions', $perm_config, false );
-        }
-
-        // Grant zdz_access_app to zdz_sales role (in case it was removed)
-        $sales_role = get_role( 'zdz_sales' );
-        if ( $sales_role && ! $sales_role->has_cap( 'zdz_access_app' ) ) {
-            $sales_role->add_cap( 'zdz_access_app' );
-        }
-
-        error_log( 'ZL v2.0.0 migration: Lead interaction model enabled, forward-to-team table created, permissions updated.' );
-    }
-
-    // v1.5.0 migration — Full-parity widget + permission system.
-    // Skipped on a fresh install ($db_ver '0'): this seed is the 1.5-era permission set, and
-    // the later blocks that would update it ran first (they are ordered newest-first), so on a
-    // fresh install it would freeze the old set in place. With zl_permissions unset,
-    // ZL_Permissions::get_config() falls back to the current get_defaults().
-    if ( '0' !== (string) $db_ver && version_compare( $db_ver, '1.5.0', '<' ) ) {
-        // Initialize default permission configuration if not set
-        if ( ! get_option( 'zl_permissions' ) ) {
-            update_option( 'zl_permissions', array(
-                'roles' => array(
-                    'zdz_owner'    => array( 'all' ),
-                    'zdz_admin'    => array( 'all' ),
-                    'zdz_sales'    => array(
-                        'can_generate_test',
-                        'can_edit_filters',
-                        'can_sync_nutshell',
-                        'can_mark_contacted',
-                        'view_batch_history',
-                        'view_lead_details',
-                        'view_contact_info',
-                        'view_pricing',
-                    ),
-                    'zdz_operator' => array(
-                        'can_generate_test',
-                        'can_edit_filters',
-                        'can_sync_nutshell',
-                        'can_mark_contacted',
-                        'view_batch_history',
-                        'view_lead_details',
-                        'view_contact_info',
-                        'view_pricing',
-                    ),
-                ),
-                'users' => array(),
-            ), false );
-        }
-        error_log( 'ZL v1.5.0 migration: Permission system initialized, full-parity widget enabled.' );
-    }
-
-    // v1.4.0 migration — the app compatibility (Administrator + Operator roles)
-    if ( version_compare( $db_ver, '1.4.0', '<' ) ) {
-        // Grant zdz_operate_app capability to operator role so they can use the AJAX endpoints.
-        // zdz_admin already has manage_options, so no changes needed for admins.
-        $operator_role = get_role( 'zdz_operator' );
-        if ( $operator_role && ! $operator_role->has_cap( 'zdz_access_app' ) ) {
-            $operator_role->add_cap( 'zdz_access_app' );
-            error_log( 'ZL v1.4.0 migration: Granted zdz_access_app capability to zdz_operator role.' );
-        }
-        error_log( 'ZL v1.4.0 migration: the app role compatibility applied (zdz_admin + zdz_operator).' );
-    }
-
-    // v1.2.0 migration — extend lookback option and add new filter columns
-    if ( version_compare( $db_ver, '1.2.0', '<' ) ) {
-        // Extend lookback to support the longest window (all history)
-        $current_lookback = (int) get_option( 'zl_lookback_days', 730 );
-        // No forced change — just ensure new options are available via UI
-        error_log( 'ZL v1.2.0 migration: Schema updated with new filter columns, extended lookback support.' );
-    }
-
-    // No migration rewrites a territory alias or the admin's stored AI model: a territory
-    // alias is the business's declared data (the territory map / zl_zip_territories filter),
-    // and the AI model is the business's choice the platform never rewrites (a retired model
-    // is forward-resolved at read time via a settings alias table, never mutated in place).
-
-    // ── Failsafe: Verify all 3 required tables exist before stamping version ──
-    $required_tables = array( $t_batches, $t_leads, $t_history );
-    foreach ( $required_tables as $tbl ) {
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tbl ) ) !== $tbl ) {
-            error_log( 'ZL FAILSAFE: Table ' . $tbl . ' missing after dbDelta — skipping version stamp.' );
+    global $wpdb;
+    foreach ( zl_create_tables() as $table ) {
+        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+            error_log( 'Zorderz Leads: the table ' . $table . ' could not be made; it is tried again on the next request.' );
             return;
         }
     }
-
-    // v2.4.0 migration — per-user lead assignment.
-    // The new assigned_user_id/assigned_at/assigned_by columns were added by the
-    // dbDelta above. Here we BACKFILL ownership for existing rows by resolving
-    // each lead's batch salesperson CODE (zl_batches.assigned_to, e.g. "NW")
-    // to a WP user via the explicit map in ZL_Lead_Assignment. This is a
-    // one-time seed only: it runs solely for rows still NULL, never overwrites an
-    // explicit assignment, and leaves rows NULL when the code can't be resolved
-    // (NULL = unassigned, visible to admins only). Fuzzy resolution is acceptable
-    // for a backfill seed; it is NOT used for authoritative assignment going
-    // forward (admins assign explicitly).
-    if ( version_compare( $db_ver, '2.4.0', '<' ) ) {
-        // Only attempt if the helper is loaded (it lives in includes/, loaded on
-        // plugins_loaded; on the upgrade tick it may not be yet, so guard).
-        if ( class_exists( 'ZL_Lead_Assignment' ) && method_exists( 'ZL_Lead_Assignment', 'backfill_from_batches' ) ) {
-            $seeded = ZL_Lead_Assignment::backfill_from_batches();
-            error_log( 'ZL v2.4.0 migration: per-lead assignment backfill seeded ' . (int) $seeded . ' lead(s) from batch codes.' );
-        } else {
-            // Defer: stamp a marker so a later request (with the class loaded) can
-            // run it. We DON'T block the version stamp on the backfill — the
-            // columns exist and new assignments work regardless; the seed is a
-            // convenience for pre-existing rows.
-            update_option( 'zl_assignment_backfill_pending', 1, false );
-            error_log( 'ZL v2.4.0 migration: assignment columns ready; backfill deferred (helper not yet loaded).' );
-        }
+    if ( '0' === $was ) {
+        ZL_Sells::start();
+    } else {
+        zl_keep_earlier_choices( $was );
+        delete_option( 'zl_assignment_backfill_pending' );
     }
-
-    update_option( 'zl_db_version', ZL_VERSION );
+    update_option( 'zl_db_version', ZL_DB_VERSION );
 }
 
-// ── Load all class files ───────────────────────────────────────────
+// ── The classes ───────────────────────────────────────────────────
 add_action( 'plugins_loaded', 'zl_load_includes' );
 
-/**
- * Autoloader for plugin classes.
- * Loads all PHP files in the /includes/ directory.
- * Order of loading does not matter as classes are instantiated via hooks.
- */
 function zl_load_includes() {
     $dir = ZL_PLUGIN_DIR . 'includes/';
-    // Load the CRM-port interface FIRST: the includes glob is alphabetical, so the
-    // nutshell-crm-port class (which implements it) would otherwise load before the
-    // interface file. The guarded pre-load below makes the later glob pass a no-op.
+    // The interface first: the files load in the order of the alphabet, and the class that implements it comes earlier.
     $iface = $dir . 'interface-zl-crm-port.php';
     if ( is_file( $iface ) ) {
-        require_once $iface;
+        zdz_app_file( $iface );
     }
     foreach ( glob( $dir . '*.php' ) as $file ) {
-        require_once $file;
+        zdz_app_file( $file );
     }
 
-    // v2.0.0: Initialize lead interaction class (registers AJAX + cron)
     if ( class_exists( 'ZL_Lead_Interaction' ) ) {
         ZL_Lead_Interaction::get_instance();
     }
 
-    // v2.5.0: Dashboard tile — register the salesperson's "leads to contact"
-    // item into the theme's unified action-items queue (and rep-mode helpers).
+    // "N leads to contact" on the home screen
     if ( class_exists( 'ZL_Dashboard_Tile' ) ) {
         ZL_Dashboard_Tile::init();
     }
 
-    // v2.8.0: register the recover-a-failed-lead AJAX endpoint
-    // (wp_ajax_zl_retry_lead). Duplicate-safe, CRM-only, read-only contact resolve.
+    // "Try again" on a lead the CRM did not take
     if ( class_exists( 'ZL_Lead_Recovery' ) ) {
         ZL_Lead_Recovery::init();
     }
@@ -755,21 +508,9 @@ function zl_load_includes() {
     }
 }
 
-/**
- * ────────────────────────────────────────────────────────
- * ZORDERZ THEME INTEGRATION
- * ────────────────────────────────────────────────────────
- *
- * IMPORTANT: This MUST run inside `after_setup_theme` because WordPress
- * loads plugins BEFORE themes. The Zorderz theme's interfaces
- * (\Zorderz\Widget_App_Interface, \Zorderz\App_Interface) are
- * defined in the theme's functions.php, which hasn't loaded yet when
- * this plugin file first executes. Deferring to `after_setup_theme`
- * guarantees the interfaces exist before we check for them.
- */
+/** The dashboard app. On after_setup_theme: WordPress loads plugins before the theme, whose interface this needs. */
 add_action( 'after_setup_theme', function() {
 
-    // ── TIER 2: Full inline widget (theme v2.0+) ──
     if ( interface_exists( '\Zorderz\Widget_App_Interface' ) ) {
 
         class ZL_App implements \Zorderz\Widget_App_Interface {
@@ -781,7 +522,7 @@ add_action( 'after_setup_theme', function() {
                     'icon'        => 'target',
                     'cat'         => 'Sales',
                     'cc'          => '#E69F00',
-                    'desc'        => 'Weekly sales lead generation.',
+                    'desc'        => 'Past customers worth contacting again.',
                     'roles'       => (array) apply_filters( 'zl_app_roles', [ 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales' ] ),
                     'bridge_type' => 'inline_widget',
                     'admin_url'   => admin_url( 'admin.php?page=zl-dashboard' ),
@@ -804,31 +545,20 @@ add_action( 'after_setup_theme', function() {
                 // Build permission-aware config for JavaScript
                 $user_features = ZL_Permissions::get_user_features( $user_id );
 
-                // Salespeople list for the dropdown — resolved through ZDZ_Party (never a
-                // local roster constant). Ships empty until the team is set up.
                 $salespeople = zl_salespeople();
 
-                // Lookback options
-                $lookback_options = array(
-                    array( 'value' => 180,  'label' => '6 Months' ),
-                    array( 'value' => 365,  'label' => '1 Year' ),
-                    array( 'value' => 730,  'label' => '2 Years' ),
-                    array( 'value' => 1095, 'label' => '3 Years' ),
-                    array( 'value' => 1825, 'label' => '5 Years' ),
-                    array( 'value' => 3650, 'label' => '10 Years' ),
-                    array( 'value' => 5475, 'label' => '15 Years' ),
-                    array( 'value' => 9500, 'label' => 'All history (~26 years)' ),
-                );
+                $lookback_options = array();
+                foreach ( ZL_Choices::lookbacks() as $days => $label ) {
+                    $lookback_options[] = array( 'value' => $days, 'label' => $label );
+                }
 
-                // v1.7.0 — Determine user role for conditional UI (sales view vs admin view)
                 $current_user  = wp_get_current_user();
                 $is_admin_user = current_user_can( 'manage_options' )
                     || in_array( 'zdz_admin', (array) $current_user->roles, true )
                     || in_array( 'zdz_owner', (array) $current_user->roles, true );
                 $is_sales_user = in_array( 'zdz_sales', (array) $current_user->roles, true )
-                    && ! $is_admin_user; // Admin overrides sales
+                    && ! $is_admin_user;
 
-                // v1.7.0 — Resolve primary role for JS-side view switching
                 $user_role = 'operator'; // default
                 if ( $is_admin_user ) {
                     $user_role = 'admin';
@@ -836,29 +566,20 @@ add_action( 'after_setup_theme', function() {
                     $user_role = 'sales';
                 }
 
-                // the Team leads panel, moved from the Estimate Creator. Same audience as its old tab
-                // (ZEST_Dashboard::lead_queue_gate): admin tier, subject to the theme's view_others_data. Shown only
-                // when the Estimate Creator is active, since its endpoints do the work.
+                // The Team leads panel, for the admin tier where the theme's view_others_data allows it (as
+                // ZEST_Dashboard::lead_queue_gate). Only with the Estimates app, whose requests do the work.
                 $show_team_leads = $is_admin_user && class_exists( 'ZEST_Dashboard' )
                     && has_action( 'wp_ajax_zest_list_assigned_leads' ) && has_action( 'wp_ajax_zest_list_ns_leads' )
                     && ( ! class_exists( 'ZDZ_Data_Permissions' )
                         || ZDZ_Data_Permissions::can( (int) $current_user->ID, 'view_others_data' ) );
 
-                // v2.0.0: Resolve current user's salesperson code for auto-assignment
                 $resolved_sp_code = '';
-                $territory_zips   = array();
                 if ( class_exists( 'ZL_Lead_Interaction' ) ) {
                     $resolved_sp_code = ZL_Lead_Interaction::resolve_salesperson_code( $user_id );
-                    if ( ! empty( $resolved_sp_code ) ) {
-                        $territory_zips = ZL_Lead_Interaction::get_territory_zips( $resolved_sp_code );
-                    }
                 }
 
-                // v2.1.0: Personalized email sign-off + phone for the email builder.
-                // Identity comes ONLY from the theme's ZDZ_Core_Settings / Business Profile
-                // (which cascade personal → company); nothing is hardcoded. Any value the
-                // profile doesn't supply stays EMPTY, and the email builder omits that line
-                // rather than inventing a name or a company phone number.
+                // Who an email is from, and the phone under the name: the person's own, else the company's (the theme's
+                // settings). What neither has is left out of the email.
                 $email_sign_name = '';
                 $user_phone      = '';
                 $company_phone   = '';
@@ -870,37 +591,33 @@ add_action( 'after_setup_theme', function() {
                         $company_phone = (string) ZDZ_Core_Settings::get_company_phone();
                     }
                     if ( method_exists( 'ZDZ_Core_Settings', 'get_user_phone' ) ) {
-                        // Personal phone → company phone (theme cascade).
                         $user_phone = (string) ZDZ_Core_Settings::get_user_phone( $user_id );
                     }
                 }
-                // Fallback for the sign-off name only: the signed-in user's display name.
                 if ( empty( $email_sign_name ) ) {
                     $u = get_userdata( $user_id );
                     $email_sign_name = $u ? $u->display_name : '';
                 }
-                // Phone falls back personal → company; if the profile has neither, it stays
-                // empty and the signature simply omits the phone line.
                 if ( empty( $user_phone ) ) {
                     $user_phone = $company_phone;
                 }
 
-                // Outbound email voice (Voice binding) + product humanization map (Item
-                // Engine binding). Core ships a NEUTRAL default voice and an EMPTY product
-                // map (a business's own voice comes from its pack). A tenant overrides
-                // via the zl_email_voice / zl_product_humanize_map filters.
-                $email_voice   = zl_email_voice();
-                $product_human = (array) apply_filters( 'zl_product_humanize_map', array() );
-                // Name-based gender demographic classifier is OFF by default (ethics review).
-                $gender_demographic = zl_gender_demographic_enabled();
+                // An account in Privacy View: no colleague's name, code or phone is on its page, and the buttons it gets are
+                // those of the requests Leads opens to it (ZL_Privacy_View).
+                if ( ZL_Lead_Groups::pv_on( (int) $user_id ) ) {
+                    $salespeople      = array();
+                    $resolved_sp_code = '';
+                    $email_sign_name  = '';
+                    $user_phone       = '';
+                    $company_phone    = '';
+                    $show_team_leads  = false;
+                    $user_features    = class_exists( 'ZL_Privacy_View' ) ? ZL_Privacy_View::features( $user_features ) : array();
+                }
 
-                // v2.5.0 — Rep mode + assigned-lead counts.
-                // Rep mode = a salesperson who sees ONLY their assigned leads and
-                // NOT the generate controls. Determined server-side (authoritative).
-                // Counts come from the lead-assignment data, rendered into the
-                // banner HTML below so it appears INSTANTLY with no layout shift
-                // (no fetch-then-pop). The numbers also ride in zlWidgetData so the
-                // JS can refresh them after the rep acts on a lead.
+                $email_voice   = zl_email_voice();
+                $product_human = (array) apply_filters( 'zl_product_humanize_map', array() ); // what an invoice calls it => what a customer does
+
+                // A salesperson sees only their own leads. Their counts are in the page itself, so the banner is there at once.
                 $is_rep_mode  = class_exists( 'ZL_Dashboard_Tile' )
                     ? ZL_Dashboard_Tile::is_rep_mode( $user_id )
                     : ( $is_sales_user );
@@ -920,41 +637,44 @@ add_action( 'after_setup_theme', function() {
                     'isSales'        => $is_sales_user,
                     'isAdmin'        => $is_admin_user,
                     'spCode'         => $resolved_sp_code,
-                    'territoryZips'  => $territory_zips,
-                    // v2.1.0 email personalization
                     'userEmailName'  => $email_sign_name,
                     'userPhone'      => $user_phone,
                     'companyPhone'   => $company_phone,
-                    // Voice profile (neutral default) + product humanization map (empty) +
-                    // gender-demographic flag (off) — all Core-neutral, tenant-overridable.
                     'emailVoice'     => $email_voice,
                     'productHumanize' => $product_human,
-                    'genderDemographic' => (bool) $gender_demographic,
-                    // v2.5.0 rep-mode + assigned-lead counts
+                    'ignoredLines'   => ZL_Choices::ignored_lines(),   // invoice lines that are no purchase
                     'isRepMode'      => (bool) $is_rep_mode,
-                    'myLeadsOnly'    => (bool) $is_rep_mode, // reps see only their leads
                     'myLeadCounts'   => $lead_counts,
-                    // the Estimate Creator's nonce, only for someone shown the Team leads panel.
+                    // the Estimates app's nonce, only for someone shown the Team leads panel.
                     'teamLeads'      => $show_team_leads ? array(
                         'nonce'    => wp_create_nonce( 'zest_nonce' ),
                         'currency' => class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'locale.currency', 'USD' ) : 'USD',
                         'locale'   => str_replace( '_', '-', (string) get_locale() ),
                     ) : null,
+                    // Lead groups: who I am (Assign to starts with me), whether I am a lead admin (Mine / All, Assign to,
+                    // Reassign), whether this is a Privacy View account (then only its own is asked for), and whether the Jobs
+                    // app shows a filed group on its owner's My next (then filing is "File to Jobs").
+                    'userId'         => (int) $user_id,
+                    'isLeadAdmin'    => ZL_Lead_Assignment::is_lead_admin( $user_id ),
+                    'pv'             => ZL_Lead_Groups::pv_on( (int) $user_id ),
+                    'jobs'           => ZL_Lead_Groups::in_jobs(),
                 ] );
 
+                // A list is drawn only for somebody it answers: for anybody else it would load for ever, or be refused.
+                $shows_searches = in_array( 'view_batch_history', $user_features, true );
+                $shows_groups   = ZL_Lead_Groups::answers_to( (int) $user_id );
+                $shows_leads    = $shows_searches || $shows_groups || $is_rep_mode;
+
+                $postcode_word = ZL_Place::postcode_word();
                 ob_start();
                 ?>
                 <div class="zl-w" id="zl-widget-wrap" data-role="<?php echo esc_attr( $user_role ); ?>"<?php echo $is_rep_mode ? ' data-rep-mode="1"' : ''; ?>>
 
                     <?php
-                    // v2.5.0 — "New leads today" banner (rep mode only). Rendered
-                    // server-side with the real count so it's instant + shift-free.
-                    // Clickable → switches the widget to "my leads" and loads them.
+                    // How many leads wait for this salesperson; a tap shows them.
                     if ( $is_rep_mode ) :
                         $new_today = (int) $lead_counts['new_today'];
                         $open_pend = (int) $lead_counts['open_pending'];
-                        // Show the banner whenever there's actionable work; keep a
-                        // calm "all caught up" state otherwise (no false urgency).
                         $banner_has_work = ( $open_pend > 0 );
                         ?>
                         <button type="button"
@@ -994,12 +714,9 @@ add_action( 'after_setup_theme', function() {
                         </button>
                     <?php endif; ?>
 
-                    <!-- Stats Bar (always visible, compact) -->
-                    <!-- v2.1.0: action-oriented metrics. "Ready to Email" is the
-                         primary call-to-action; tapping it filters the list below
-                         to just those leads (wired in widget.js). -->
+                    <!-- The figures. "Ready to Email" is a button: it shows just those leads below (widget.js). -->
                     <div class="zl-w-stats">
-                        <div class="zl-w-stat zl-w-stat-primary zl-w-stat-clickable" id="zl-stat-tile-ready" role="button" tabindex="0" aria-label="Show leads that are ready to email">
+                        <div class="zl-w-stat zl-w-stat-primary<?php echo $shows_leads ? ' zl-w-stat-clickable' : ''; ?>"<?php if ( $shows_leads ) : ?> id="zl-stat-tile-ready" role="button" tabindex="0" aria-label="Show leads that are ready to email"<?php endif; ?>>
                             <span class="zl-w-stat-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg></span>
                             <span class="zl-w-stat-val" id="zl-stat-ready">--</span>
                             <span class="zl-w-stat-label">Ready to Email</span>
@@ -1024,22 +741,19 @@ add_action( 'after_setup_theme', function() {
                     <!-- ═══ PANEL 1: GENERATE ═══ -->
                     <div class="zl-w-panel <?php echo $is_sales_user ? 'collapsed' : 'expanded'; ?>" id="zl-panel-generate">
                         <div class="zl-w-panel-header" id="zl-panel-generate-header">
-                            <span class="zl-w-panel-title">⚡ Generate Leads</span>
+                            <span class="zl-w-panel-title">Find leads</span>
                             <span class="zl-w-panel-toggle" id="zl-panel-generate-toggle">▼</span>
                         </div>
                         <div class="zl-w-panel-body" id="zl-panel-generate-body">
-                            <!-- Generation Summary (shown DURING generation, replaces form) -->
-                            <div class="zl-w-gen-summary" id="zl-gen-summary" style="display:none;"></div>
 
-                            <!-- Filters (permission-gated via PHP + JS) -->
+                            <!-- Filters -->
                             <div class="zl-w-filters" id="zl-filter-panel">
                                 <?php if ( ! $is_sales_user ) : ?>
                                 <div class="zl-w-filter-row" id="zl-row-salesperson">
                                     <label for="zl-filter-salesperson">Salesperson</label>
                                     <select id="zl-filter-salesperson"></select>
-                                    <!-- v2.6.0: the roster is Nutshell-linked reps only, by design -->
-                                    <p class="zl-w-field-hint">Only reps with linked Nutshell accounts are listed.</p>
-                                    <p class="zl-w-field-hint zl-w-field-hint-warn" id="zl-sp-unlinked-hint" hidden>Your Nutshell account isn’t linked: ask an admin to add your code on the Leads settings page.</p>
+                                    <p class="zl-w-field-hint">The people on the Leads settings page, by their code in the CRM.</p>
+                                    <p class="zl-w-field-hint zl-w-field-hint-warn" id="zl-sp-unlinked-hint" hidden>You have no code there yet: ask an administrator to add it on the Leads settings page.</p>
                                 </div>
                                 <?php endif; ?>
 
@@ -1049,11 +763,11 @@ add_action( 'after_setup_theme', function() {
                                 </div>
                                 <div class="zl-w-filter-row">
                                     <label for="zl-filter-product">Product Filter</label>
-                                    <input type="text" id="zl-filter-product" placeholder="e.g. a product or service keyword" />
+                                    <input type="text" id="zl-filter-product" placeholder="A product or service, or several with commas" />
                                 </div>
                                 <div class="zl-w-filter-row">
-                                    <label for="zl-filter-city-zip">City / Zip</label>
-                                    <input type="text" id="zl-filter-city-zip" placeholder="e.g. city or ZIP" />
+                                    <label for="zl-filter-city-zip"><?php echo esc_html( 'City or ' . $postcode_word ); ?></label>
+                                    <input type="text" id="zl-filter-city-zip" placeholder="<?php echo esc_attr( 'A city or ' . $postcode_word . ', or several with commas' ); ?>" />
                                 </div>
 
                                 <?php if ( ! $is_sales_user ) : ?>
@@ -1061,19 +775,9 @@ add_action( 'after_setup_theme', function() {
                                     <label>Spend Range</label>
                                     <div class="zl-w-spend-inputs">
                                         <span><?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'locale.currency_sign', '$' ) : '$' ); ?></span><input type="number" id="zl-filter-spend-min" min="0" step="50" placeholder="Min" />
-                                        <span>to <?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'locale.currency_sign', '$' ) : '$' ); ?></span><input type="number" id="zl-filter-spend-max" min="0" step="50" placeholder="Max" />
+                                        <span>to <?php echo esc_html( class_exists( 'ZDZ_Business_Profile' ) ? (string) ZDZ_Business_Profile::get( 'locale.currency_sign', '$' ) : '$' ); ?></span><input type="number" id="zl-filter-spend-max" min="0" step="50" placeholder="No limit" />
                                     </div>
                                 </div>
-                                <?php if ( $gender_demographic ) : /* OFF by default — ethics/product review (zl_gender_demographic_enabled) */ ?>
-                                <div class="zl-w-filter-row" id="zl-row-demographic">
-                                    <label for="zl-filter-demographic">Demographic</label>
-                                    <select id="zl-filter-demographic">
-                                        <option value="both" selected>Both</option>
-                                        <option value="male">Male</option>
-                                        <option value="female">Female</option>
-                                    </select>
-                                </div>
-                                <?php endif; ?>
                                 <?php endif; ?>
                             </div>
 
@@ -1085,7 +789,7 @@ add_action( 'after_setup_theme', function() {
                                 </button>
                                 <button id="zl-btn-full" class="zl-w-btn zl-w-btn-primary" type="button">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>
-                                    Full Batch
+                                    Full Search
                                 </button>
                                 <button id="zl-btn-sync" class="zl-w-btn zl-w-btn-outline" type="button">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
@@ -1097,10 +801,13 @@ add_action( 'after_setup_theme', function() {
                                 </button>
                             </div>
 
+                            <!-- "Pick the leads to work", after a search (filled by widget.js) -->
+                            <div id="zl-pick-panel" class="zl-lg-pickwrap" hidden></div>
+
                             <!-- Progress Panel (hidden) -->
                             <div id="zl-progress-panel" class="zl-w-progress" style="display:none;">
                                 <div class="zl-w-progress-header">
-                                    <span id="zl-progress-label">Generating...</span>
+                                    <span id="zl-progress-label">Searching…</span>
                                     <span id="zl-progress-pct">0%</span>
                                 </div>
                                 <div class="zl-w-progress-bar">
@@ -1112,21 +819,55 @@ add_action( 'after_setup_theme', function() {
                         </div>
                     </div>
 
+                    <?php if ( ! $shows_leads ) : ?>
+                    <div class="zl-w-empty"><?php echo esc_html( ZL_Lead_Assignment::is_kiosk( $user_id ) ? __( 'The shared device shows no leads. Sign in with your own account to see yours.', 'zorderz' ) : __( 'Leads is not open to this account. An administrator can change that on the Leads settings page.', 'zorderz' ) ); ?></div>
+                    <?php endif; ?>
+
+                    <?php if ( $shows_groups ) : ?>
+                    <!-- ═══ LEAD GROUPS: the searches somebody filed, one row each ═══ -->
+                    <div class="zl-w-panel expanded" id="zl-panel-groups">
+                        <div class="zl-w-panel-header" id="zl-panel-groups-header">
+                            <span class="zl-w-panel-title"><?php esc_html_e( 'Lead groups', 'zorderz' ); ?></span>
+                            <span class="zl-w-panel-toggle">▼</span>
+                        </div>
+                        <div class="zl-w-panel-body" id="zl-panel-groups-body">
+                            <div id="zl-lg" class="zl-lg">
+                                <div class="zl-w-loading"><?php esc_html_e( 'Loading groups…', 'zorderz' ); ?></div>
+                            </div>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
+                    <?php if ( $is_rep_mode ) : ?>
+                    <!-- ═══ EARLIER LEADS: assigned to this person and in no lead group; shown when there are any (widget.js) ═══ -->
+                    <div class="zl-w-panel expanded" id="zl-panel-mine" style="display:none;">
+                        <div class="zl-w-panel-header">
+                            <span class="zl-w-panel-title"><?php esc_html_e( 'Earlier leads', 'zorderz' ); ?></span>
+                            <span class="zl-w-panel-toggle">▼</span>
+                        </div>
+                        <div class="zl-w-panel-body">
+                            <div id="zl-my-leads" class="zl-w-batches-list"></div>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
+                    <?php if ( $shows_searches ) : ?>
                     <!-- ═══ PANEL 2: MY LEADS (primary surface) ═══ -->
-                    <div class="zl-w-panel <?php echo $is_sales_user ? 'expanded' : 'expanded'; ?>" id="zl-panel-leads">
+                    <div class="zl-w-panel expanded" id="zl-panel-leads">
                         <div class="zl-w-panel-header" id="zl-panel-leads-header">
                             <span class="zl-w-panel-title" id="zl-batch-section-title"><?php echo $is_sales_user ? 'My Leads' : 'All Leads'; ?></span>
                             <span class="zl-w-panel-toggle" id="zl-panel-leads-toggle">▼</span>
                         </div>
                         <div class="zl-w-panel-body" id="zl-panel-leads-body">
                             <div id="zl-batch-list" class="zl-w-batches-list">
-                                <div class="zl-w-loading">Loading batches...</div>
+                                <div class="zl-w-loading">Loading searches…</div>
                             </div>
                         </div>
                     </div>
+                    <?php endif; ?>
 
                     <?php if ( $show_team_leads ) : ?>
-                    <!-- ═══ PANEL 3: TEAM LEADS (the work runs in the Estimate Creator) ═══ -->
+                    <!-- ═══ PANEL 3: TEAM LEADS (the Estimates app does the work) ═══ -->
                     <div class="zl-w-panel collapsed" id="zl-panel-team">
                         <div class="zl-w-panel-header" id="zl-panel-team-header">
                             <span class="zl-w-panel-title">Team leads</span>
@@ -1135,7 +876,7 @@ add_action( 'after_setup_theme', function() {
                         <div class="zl-w-panel-body" id="zl-panel-team-body">
                             <div class="zl-tl-modebar" role="group" aria-label="Which leads">
                                 <button type="button" class="zl-tl-mode zl-tl-mode-active" data-mode="team" aria-pressed="true">By salesperson</button>
-                                <button type="button" class="zl-tl-mode" data-mode="ns" aria-pressed="false">Nutshell queue</button>
+                                <button type="button" class="zl-tl-mode" data-mode="ns" aria-pressed="false">CRM queue</button>
                             </div>
                             <div class="zl-tl-head">
                                 <div class="zl-tl-title" id="zl-tl-title">Assigned leads by salesperson</div>
@@ -1151,11 +892,11 @@ add_action( 'after_setup_theme', function() {
                     <?php endif; ?>
 
                     <!-- Full Dashboard Link (admin only) -->
-                    <?php if ( $is_admin_user ) : ?>
+                    <?php if ( $is_admin_user && ! ZL_Lead_Groups::pv_on( (int) $user_id ) ) : ?>
                     <a id="zl-admin-link" href="<?php echo esc_url( admin_url( 'admin.php?page=zl-dashboard' ) ); ?>"
                        class="zl-w-link" target="_blank">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                        Open Full Dashboard
+                        Open the Leads page
                     </a>
                     <?php endif; ?>
                 </div>
@@ -1168,71 +909,31 @@ add_action( 'after_setup_theme', function() {
             $apps['leads'] = new ZL_App();
             return $apps;
         } );
-
-    // ── TIER 1 FALLBACK: Standard iframe tile (theme v1.x) ──
-    } elseif ( interface_exists( '\Zorderz\App_Interface' ) ) {
-
-        class ZL_App implements \Zorderz\App_Interface {
-
-            public function get_config(): array {
-                return [
-                    'id'          => 'leads',
-                    'nm'          => 'Leads',
-                    'icon'        => 'target',
-                    'cat'         => 'Sales',
-                    'cc'          => '#E69F00',
-                    'desc'        => 'Weekly sales lead generation.',
-                    'roles'       => (array) apply_filters( 'zl_app_roles', [ 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales' ] ),
-                    'bridge_type' => 'iframe',
-                    'admin_url'   => admin_url( 'admin.php?page=zl-dashboard' ),
-                ];
-            }
-
-            public function render_mobile_view( int $user_id ): void {
-                echo '<iframe src="' . esc_url(
-                    admin_url( 'admin.php?page=zl-dashboard&zdz_mobile=1' )
-                ) . '" style="width:100%;height:100%;border:none;"></iframe>';
-            }
-        }
-
-        add_filter( 'zdz_register_apps', function( $apps ) {
-            $apps['leads'] = new ZL_App();
-            return $apps;
-        } );
     }
 
 } );
 
 /**
- * ─────────────────────────────────────────────────────────────────────────────
- * Capability registry registration
- * ─────────────────────────────────────────────────────────────────────────────
- * Each app declares its verbs on the `zdz_register_capabilities` filter. The
- * resolver (`ZDZ_Capabilities::invoke`) enforces tier/kiosk/side_effect centrally
- * and calls these same bridge methods. The security posture is declared here
- * (kiosk + side_effect) so the central gate is correct.
- *
- * The orchestrator HOST side — the `[ZL_LOOKUP]` marker handler in the Analytics
- * engine and the assistant's two-signal intent rule — belongs to the Analytics app;
- * this app ships everything that belongs to Leads.
+ * What the rest of the platform may ask of Leads. The registry (ZDZ_Capabilities::invoke) decides who may use each verb;
+ * the shared device gets a short answer without contact details or money, and a verb that changes something is confirmed
+ * by the person first.
  */
 add_filter( 'zdz_register_capabilities', function( $caps ) {
     if ( ! class_exists( 'ZL_ZANA_Bridge' ) ) {
         return $caps;
     }
 
-    // READ: a specific person's leads / pipeline status. Bounded on kiosk
-    // (name + city + stage + work-type; no contact/money) → kiosk_bounded.
+    // One customer's leads and where they stand.
     $caps['lead.lookup'] = array(
         'provider'      => 'leads',
-        'tier'          => 'sales',                                 // minimum tier
+        'tier'          => 'sales',
         'callback'      => array( 'ZL_ZANA_Bridge', 'lookup_for_zana' ),
-        'kiosk'         => false,                                   // forbidden on kiosk…
-        'kiosk_bounded' => true,                                    // …except the redacted variant
-        'side_effect'   => false,                                   // read-only → composes freely
+        'kiosk'         => false,
+        'kiosk_bounded' => true,
+        'side_effect'   => false,
     );
 
-    // READ: leads by filter (territory/zip, status, age, salesperson).
+    // Leads by territory or postal code, status, age or salesperson.
     $caps['lead.find'] = array(
         'provider'      => 'leads',
         'tier'          => 'sales',
@@ -1242,25 +943,47 @@ add_filter( 'zdz_register_capabilities', function( $caps ) {
         'side_effect'   => false,
     );
 
-    // SIDE-EFFECT (optional, currently a guarded stub): create a lead from chat.
-    // Declared honestly as side-effecting + kiosk-forbidden so the orchestrator
-    // requires preview-and-confirm and the central gate blocks it on kiosk.
+    // A new lead in the CRM, without an estimate.
     $caps['lead.create'] = array(
         'provider'      => 'leads',
         'tier'          => 'sales',
         'callback'      => array( 'ZL_ZANA_Bridge', 'create_lead_from_zana' ),
+        'preview'       => array( 'ZL_ZANA_Bridge', 'preview_create' ),
+        'summary'       => 'Adds a lead to the CRM without an estimate.',
         'kiosk'         => false,
         'kiosk_bounded' => false,
-        'side_effect'   => true,                                    // → preview-and-confirm
+        'side_effect'   => true,
+    );
+
+    // Leads given to somebody. Who may is Leads' own rule (administrators and operators), asked again in the callback.
+    $caps['lead.assign'] = array(
+        'provider'      => 'leads',
+        'app'           => 'leads',
+        'tier'          => 'sales',
+        'callback'      => array( 'ZL_ZANA_Bridge', 'assign_leads_from_zana' ),
+        'preview'       => array( 'ZL_ZANA_Bridge', 'preview_assign' ),
+        'summary'       => 'Gives leads to a person.',
+        'kiosk'         => false,
+        'kiosk_bounded' => false,
+        'side_effect'   => true,
+        'outside'       => false,
+        'needs_app'     => true,
     );
 
     return $caps;
 } );
 
-/**
- * The app's earlier id, kept in people's app grants by older Zorderz releases, becomes the current one
- * (the theme's ZDZ_Rename_Migration performs it; a fresh install has nothing to rename).
- */
+/** The product words typed under "What you sell" may be told to an outside Ai: they name things. */
+add_filter( 'zdz_outside_ai_products', static function ( $list ) {
+	$v = class_exists( 'ZL_Sells' ) ? ZL_Sells::get() : array();
+	$list = array_merge( is_array( $list ) ? $list : array(), array_map( 'strval', array_keys( $v['kinds'] ?? array() ) ), $v['general'] ?? array() );
+	foreach ( $v['kinds'] ?? array() as $words ) {
+		$list = array_merge( $list, (array) $words );
+	}
+	return $list;
+} );
+
+/** The app's other id, which people's app grants may hold on an updated site; the theme's ZDZ_Rename_Migration changes it. */
 add_filter( 'zdz_rename_map', function ( $map ) {
     $map['app_ids'] = array_merge( $map['app_ids'] ?? array(), array( 'lead-generator' => 'leads' ) );
     return $map;
@@ -1268,14 +991,14 @@ add_filter( 'zdz_rename_map', function ( $map ) {
 
 
 /*
- * this app's main actions, counted in the theme's Usage view (wp-admin -> User Management ->
+ * This app's main actions, counted in the theme's Usage view (wp-admin -> User Management ->
  * Usage, "What people do inside the apps"). Each is recorded on the server where the action succeeded, never on a
  * click that failed, through ZDZ_Usage::record(), which applies the
  * usage-records consent (ZDZ_Consent::may_record), keeps no IP and stores the item's number only, never a name.
  */
 add_filter( 'zdz_register_usage_actions', function ( $a ) {
 	$a['leads'] = array(
-		'leads_generated' => 'Generated a lead batch',
+		'leads_generated' => 'Generated leads',
 		'lead_contacted' => 'Contacted a lead',
 		'lead_forwarded' => 'Forwarded a lead',
 		'forward_completed' => 'Completed a forwarded task',

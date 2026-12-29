@@ -1,30 +1,19 @@
 <?php
 /**
- * ZEST_Pairs - a new stub that names TWO salespeople, "(AB & CD)".
+ * ZEST_Pairs - a new estimate for two people, where the business's territory rules may name two (`pairs: true` on
+ * territories.route_for).
  *
- * Territories may answer a pair to an asker that says it can write two (`pairs: true` on territories.route_for): a job
- * that needs a specialist for part of the work and another salesperson for the rest. The pair is written in one bracket
- * on the location line, the shape every reader of that line already takes as two people (ZEST_Salesperson, the line
- * edits, the jobs app's codes):
+ * Both codes go into one bracket, which every reader of a location line takes as two people (ZEST_Salesperson, the line
+ * edits, the Jobs app's codes). Each person hears of it once: Territories tells whoever ITS rules named, once the save
+ * reports the codes it wrote (zest_operator_routed); a second person who is this app's own pick is told by this class.
  *
- *     Location | 1 Example Way, Springfield - (AB & CD)
- *
- * WHO IS TOLD. Territories tells each person ITS rules named, once the save reports the codes it wrote
- * (zest_operator_routed). A pair's second person can instead be "keep this app's pick" (the rest of the work fell to
- * Territories' last rule): Territories answers that person's code with no user and tells nobody, because the pick is
- * this app's. This class tells that person, so each person on a pair hears of it once:
- *
- *     Territories' answer            location line   told by
- *     AB (rule) + QP (rule)          (AB & QP)       Territories, both
- *     AB (rule) + CD (this app)      (AB & CD)       Territories to AB; this app to CD
- *
- * Only for a NEW operator stub, a LIVE decision, and only when what was written is the pair that was answered (an edit
- * in review that changed the codes sends nothing, as Territories does). Never the operator who made it, never the
- * shared device, never someone off the team. The notice names the estimate by number, its postal code and the other
- * person's code: never the customer.
+ * Only for a new estimate, a LIVE decision, and only when what was written is the pair that was answered (an edit in review
+ * that changed the codes sends nothing, as Territories does). Never the person who made it, never the shared device, never
+ * someone off the team. The notice names the estimate by number, its postal code and the other person's code: never the
+ * customer.
  *
  * A pair is used only when BOTH people check out: each named person must be exactly one account with that code and the
- * account Territories named; an "own pick" person must carry this stub's own default code. Otherwise the whole answer is
+ * account Territories named; an "own pick" person must carry this estimate's own default code. Otherwise the whole answer is
  * set aside and the default stands, so the notice and the billing system never disagree.
  *
  * @package Zorderz\Estimate
@@ -47,7 +36,7 @@ class ZEST_Pairs {
 		if ( is_object( $router ) && method_exists( $router, 'register_type' ) ) {
 			$router->register_type( self::ALERT, array(
 				'label'            => __( 'Estimate stubs you share', 'zorderz' ),
-				'description'      => __( 'A new estimate stub names you with another salesperson.', 'zorderz' ),
+				'description'      => __( 'A new estimate stub (an estimate without prices yet) names you with another salesperson.', 'zorderz' ),
 				'default_channels' => array( 'in_app' ),
 				'source_plugin'    => 'estimate-creator',
 				'category'         => 'sales',
@@ -59,7 +48,7 @@ class ZEST_Pairs {
 
 	/**
 	 * "AB & CD", "(ab&cd)", "AB/CD", "AB, CD", "AB and CD" -> [ 'AB', 'CD' ]; "QP" -> [ 'QP' ]. [] when any part is not
-	 * 2-3 letters, when a code repeats, or when there are more than two.
+	 * 2-4 letters, when a code repeats, or when there are more than two.
 	 *
 	 * @return string[]
 	 */
@@ -71,7 +60,7 @@ class ZEST_Pairs {
 		$out = array();
 		foreach ( (array) preg_split( '/\s*(?:&|\/|,|\bAND\b)\s*/', $s ) as $p ) {
 			$p = trim( (string) $p );
-			if ( ! preg_match( '/^[A-Z]{2,3}$/', $p ) || in_array( $p, $out, true ) ) {
+			if ( ! preg_match( '/^[A-Z]{2,4}$/', $p ) || in_array( $p, $out, true ) ) {
 				return array();
 			}
 			$out[] = $p;

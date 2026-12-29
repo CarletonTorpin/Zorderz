@@ -11,7 +11,21 @@
 .zprj-tab { border: 1px solid var(--sys-border); background: var(--sys-bg); color: var(--sys-text-sec); border-radius: var(--ref-radius-sm, 6px); padding: 6px 12px; font-size: var(--ref-font-sm, 14px); font-weight: var(--sys-font-wt-sb, 600); cursor: pointer; }
 .zprj-tab.is-active { background: var(--sys-brand); border-color: var(--sys-brand); color: var(--sys-text-brand, #fff); }
 .zprj-search { flex: 1 1 180px; min-width: 0; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 7px 10px; font-size: 16px; background: var(--sys-bg); color: var(--sys-text); }
-.zprj-list { display: flex; flex-direction: column; gap: var(--ref-space-2, 8px); }
+.zprj-only { flex: 0 1 auto; min-width: 0; max-width: 100%; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 7px 8px; font-size: 16px; background: var(--sys-bg); color: var(--sys-text); }
+/* What stands beside the list (the materials desk, a repair, what happened lately): quieter than the views, on a line of their own. */
+.zprj-bar .zprj-btn.zprj-tool { color: var(--sys-text-sec); }
+.zprj-bar :is(.zprj-tool, .zprj-tab.zprj-tool) { min-height: 44px; padding: 6px 9px; font-size: max( 14px, calc( var(--zprj-lt-meta) * .875 ) ); font-weight: var(--sys-font-wt-sb, 600); }
+@media (max-width: 719px) {
+	.zprj-bar .zprj-search { flex-basis: 100%; min-height: 44px; box-sizing: border-box; }
+	.zprj-bar .zprj-only { flex: 1 1 130px; }
+}
+.zprj-list, .zprj-group { display: flex; flex-direction: column; gap: var(--ref-space-2, 8px); }
+.zprj-group + .zprj-group { margin-top: var(--ref-space-3, 12px); }
+.zprj-group-h { margin: 0; font-size: var(--ref-font-base, 17px); display: flex; align-items: baseline; gap: 8px; }
+.zprj-group-n { color: var(--sys-text-sec); font-weight: 400; }
+.zprj-group > .zprj-meta, .zprj-found { margin: 0; }
+.zprj-more { align-self: center; min-height: 44px; }
+.zprj-kinds { font-size: var(--ref-font-xs, 14px); color: var(--sys-text); }
 .zprj-empty { color: var(--sys-text-sec); padding: var(--ref-space-3, 12px); text-align: center; }
 .zprj-card { display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg); color: var(--sys-text); padding: 10px 12px; cursor: pointer; transition: border-color var(--ref-dur-fast, .12s) var(--ref-ease, ease); }
 .zprj-card:hover, .zprj-card:focus-visible { border-color: var(--sys-brand); }
@@ -23,12 +37,14 @@
 .zprj-chip svg, .zprj-chip i { width: 12px; height: 12px; }
 .zprj-chip-scheduled { background: var(--sys-tint-info-bg, var(--sys-bg-alt)); color: var(--sys-tint-info-fg, var(--sys-text)); }
 .zprj-chip-unscheduled { background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zprj-chip-done, .zprj-chip-ok { background: var(--sys-tint-success-bg, var(--sys-bg-alt)); color: var(--sys-tint-success-fg, var(--sys-text)); }
+.zprj-status.zprj-st-quote, .zprj-status.zprj-st-closed, .zprj-status.zprj-st-cancelled { color: var(--sys-text-sec); }
 .zprj-back { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--sys-brand); font-weight: var(--sys-font-wt-sb, 600); padding: 4px 0; cursor: pointer; }
 .zprj-head h3 { margin: 4px 0 2px; font-size: 1.15rem; }
 .zprj-gate { border: 1px solid var(--sys-tint-border, transparent); border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; font-size: var(--ref-font-sm, 14px); }
 .zprj-gate.is-ok { background: var(--sys-tint-success-bg, var(--sys-bg-alt)); color: var(--sys-tint-success-fg, var(--sys-text)); }
 .zprj-gate.is-wait { background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); }
-.zprj-sec { border-top: 1px solid var(--sys-border); padding-top: var(--ref-space-2, 8px); display: flex; flex-direction: column; gap: 6px; }
+.zprj-sec { border-top: 1px solid var(--sys-border); padding: var(--ref-space-2, 8px) 0; display: flex; flex-direction: column; gap: 6px; }
 .zprj-sec h4 { margin: 0; font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); text-transform: uppercase; letter-spacing: .04em; }
 .zprj-order { border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .zprj-steps { display: flex; gap: 6px; font-size: var(--ref-font-xs, 14px); }
@@ -43,6 +59,9 @@
 .zprj-via, .zprj-form, .zprj-kind { border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 5px 8px; font-size: 16px; background: var(--sys-bg); color: var(--sys-text); max-width: 100%; }
 .zprj-msg { color: var(--sys-tint-error-fg, var(--sys-error)); font-size: var(--ref-font-sm, 14px); }
 .zprj-problems { margin: 6px 0 0; padding-left: 18px; color: var(--sys-tint-warning-fg, var(--sys-text)); font-size: var(--ref-font-xs, 14px); }
+/* The browser's own calendar button follows the page's light or dark. */
+[data-theme="dark"] .zprj input[type="date"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { [data-theme="system"] .zprj input[type="date"] { color-scheme: dark; } }
 .zprj-in, .zprj-reason { border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 5px 8px; font-size: 16px; background: var(--sys-bg); color: var(--sys-text); min-width: 0; max-width: 100%; }
 .zprj-editor { display: flex; flex-direction: column; gap: 8px; }
 .zprj-ed-list { display: flex; flex-direction: column; gap: 6px; }
@@ -59,14 +78,15 @@
 
 /* A panel taken off the screen stays off it: each of these has a display of its own, which would otherwise win over
    the hidden attribute (an opened Project would sit under the whole list, and the desk under both). */
-.zprj-bar[hidden], .zprj-list[hidden], .zprj-detail[hidden], .zprj-desk[hidden], .zprj-search[hidden] { display: none; }
+.zprj-bar[hidden], .zprj-list[hidden], .zprj-detail[hidden], .zprj-desk[hidden], .zprj-search[hidden], .zprj-only[hidden], .zprj-side[hidden], .zprj-mkt[hidden] { display: none; }
 
 /* THE LIST AT THE THEME'S TYPE ROLES. The theme names what a piece of text IS (its stylesheet's TYPE ROLES), and each
    role follows the phone, the desktop and Larger text by itself. So every piece of text on the list (the buttons that
    pick which Projects, the search box, the cards) asks for a role:
-       the customer's name on a card, and the line that says nothing is here    --zdz-type-body       (phone 20px)
-       Mine / All I can see / Materials desk                                    --zdz-type-secondary  (phone 18px)
-       everything else on a card: where it stands, the address, the install
+       the customer's name on a card, the heading of a section, and the
+       line that says nothing is here                                           --zdz-type-body       (phone 20px)
+       Mine / All I can see / Materials desk, and Show more                      --zdz-type-secondary  (phone 18px)
+       everything else on a card: where it stands, the address, the kinds of work, the install
        chip, the project code, the small lines                                  --zdz-type-meta       (phone 16px)
    The name stays the largest line on a card. The px after each role is for a theme without the roles (then the
    scale's own tier, then a px size): never under 14.
@@ -76,16 +96,16 @@
 	--zprj-lt-sub:  var(--zdz-type-secondary, var(--ref-font-sm, 15px));
 	--zprj-lt-meta: var(--zdz-type-meta, var(--ref-font-xs, 14px));
 }
-.zprj-list .zprj-card strong, .zprj-list .zprj-empty { font-size: var(--zprj-lt-name); }
-.zprj-bar .zprj-tab { font-size: var(--zprj-lt-sub); }
-.zprj-list :is(.zprj-status, .zprj-addr, .zprj-chip, .zprj-code, .zprj-meta) { font-size: var(--zprj-lt-meta); }
+.zprj-list .zprj-card strong, .zprj-list .zprj-group-h, .zprj-list .zprj-empty { font-size: var(--zprj-lt-name); }
+.zprj-bar .zprj-tab, .zprj-list .zprj-btn { font-size: var(--zprj-lt-sub); }
+.zprj-list :is(.zprj-status, .zprj-addr, .zprj-chip, .zprj-code, .zprj-meta, .zprj-kinds) { font-size: var(--zprj-lt-meta); }
 /* The search box is never under 16px (a phone zooms the page in on a smaller field) and follows Larger text above it. */
-.zprj-bar .zprj-search { font-size: max( 16px, var(--zprj-lt-meta) ); }
+.zprj-bar :is(.zprj-search, .zprj-only) { font-size: max( 16px, var(--zprj-lt-meta) ); }
 /* A long name beside where the Project stands: the top row of a card may take two lines instead of pushing the status
    off the side, and a name, an address or a small line with no space in it wraps inside its card. */
 .zprj-list .zprj-card-top { flex-wrap: wrap; row-gap: 2px; }
 .zprj-list .zprj-card strong { min-width: 0; }
-.zprj-list :is(.zprj-card strong, .zprj-addr, .zprj-code, .zprj-meta) { overflow-wrap: anywhere; }
+.zprj-list :is(.zprj-card strong, .zprj-addr, .zprj-code, .zprj-meta, .zprj-kinds) { overflow-wrap: anywhere; }
 
 /* "Order something for this job": the one line an opened Project shows where the row that starts an order would be,
    on a job with nothing to order from a supplier (projects.js: formsTucked(), ordersQuiet()). A quiet link: 44px to
@@ -104,3 +124,153 @@
 .zprj-said-part { display: flex; flex-direction: column; gap: 2px; }
 .zprj-said-h { margin: 0; font-size: var(--zdz-type-meta, 14px); font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text-sec); }
 .zprj-said p { margin: 0; font-size: var(--zdz-type-meta, 14px); line-height: var(--zdz-type-lh-body, 1.45); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sys-text); }
+
+/* The address as a map link, and the holders other parts of an opened Project are drawn into (an empty one takes no room). */
+.zprj-map { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--sys-text-sec); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.zprj-map svg, .zprj-map i { width: 16px; height: 16px; flex: none; }
+.zprj-map:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }
+.zprj-slot:empty { display: none; }
+
+/* The next step of an opened Project (project-next.js): one large line, a button where a press opens the app that owns
+   the step and plain words where somebody else has the move; what stands beside it is a quiet link. 44px to press. */
+.zprj-next { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.zprj-sec h4[tabindex]:focus { outline: none; }
+.zprj-step { display: inline-flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; max-width: 100%; padding: 8px 14px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg); color: var(--sys-text); font: inherit; font-size: var(--ref-font-sm, 14px); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.zprj-step > span { font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-step em { font-style: normal; font-size: var(--ref-font-xs, 14px); color: var(--sys-text-sec); }
+.zprj-step.is-main { flex: 1 1 220px; font-size: var(--ref-font-base, 16px); }
+button.zprj-step.is-main { background: var(--sys-brand); border-color: var(--sys-brand); color: var(--sys-text-brand, #fff); }
+button.zprj-step.is-main em { color: inherit; }
+.zprj-step.is-said { background: var(--sys-bg-alt); cursor: default; }
+.zprj-step-move { flex: 0 0 auto; align-items: center; color: var(--sys-brand); }
+.zprj-next.is-more .zprj-step.is-link:not(.is-said) { color: var(--sys-brand); }
+button.zprj-step:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }
+
+/* Where a quote stands with its customer. One somebody has to act on carries a bar beside its words, so it reads the
+   same without colour. */
+.zprj-follow { display: block; padding-left: 8px; border-left: 3px solid transparent; font-size: var(--ref-font-xs, 14px); color: var(--sys-text-sec); overflow-wrap: anywhere; }
+.zprj-follow.is-due { border-left-color: var(--sys-tint-warning-fg, var(--sys-warning)); color: var(--sys-text); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-list .zprj-follow { font-size: var(--zprj-lt-meta); }
+.zprj-followbox { display: flex; flex-direction: column; gap: 8px; }
+
+/* CUSTOMERS OR MARKETING: two halves of one switch at the top of the hub, and the Marketing side's own lines
+   (marketing.js). Its cards are the list's cards, at the same type roles. A card that needs somebody carries a bar as
+   well as its words, so it reads the same without colour. */
+.zprj-side { display: flex; gap: 0; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); overflow: hidden; }
+.zprj-side-b { flex: 1 1 0; min-width: 0; min-height: 44px; border: 0; background: var(--sys-bg); color: var(--sys-text-sec); font: inherit; font-size: var(--zdz-type-secondary, 15px); font-weight: var(--sys-font-wt-sb, 600); cursor: pointer; }
+.zprj-side-b.is-active { background: var(--sys-brand); color: var(--sys-text-brand, #fff); }
+.zprj-side-b:focus-visible { outline: 3px solid var(--sys-text); outline-offset: -5px; }
+.zprj-mkt { display: flex; flex-direction: column; gap: var(--ref-space-3, 12px); }
+.zprj-mkt-week { margin: 0; line-height: 44px; font-size: var(--zdz-type-meta, 14px); color: var(--sys-text-sec); }
+.zprj-mkt-week b { color: var(--sys-text); }
+.zprj-mkt-wk { min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--sys-text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.zprj-mkt-wk.is-active { color: var(--sys-brand); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-mkt-need, .zprj-mkt-miss { color: var(--sys-text); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-mkt-card { position: relative; border-left-width: 4px; }
+.zprj-mkt-card.is-need { border-left-color: var(--sys-tint-warning-fg, var(--sys-warning)); }
+.zprj-mkt-card.has-pic { padding-right: 66px; min-height: 66px; }
+.zprj-mkt-pic { position: absolute; top: 10px; right: 10px; width: 44px; height: 44px; object-fit: cover; border-radius: var(--ref-radius-sm, 6px); }
+.zprj-list :is(.zprj-mkt-miss, .zprj-mkt-line, .zprj-pill) { font-size: var(--zprj-lt-meta); overflow-wrap: anywhere; }
+.zprj-pill { display: inline-block; font-size: var(--ref-font-xs, 14px); border: 1px solid var(--sys-tint-border, transparent); border-radius: var(--ref-radius-full, 999px); padding: 2px 8px; background: var(--sys-tint-neutral-bg, var(--sys-bg-alt)); color: var(--sys-tint-neutral-fg, var(--sys-text-sec)); }
+.zprj-pill.is-need { background: var(--sys-tint-warning-bg, var(--sys-bg-alt)); color: var(--sys-tint-warning-fg, var(--sys-text)); font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-pill.is-live { background: var(--sys-tint-info-bg, var(--sys-bg-alt)); color: var(--sys-tint-info-fg, var(--sys-text)); }
+.zprj-pill.is-done { background: var(--sys-tint-success-bg, var(--sys-bg-alt)); color: var(--sys-tint-success-fg, var(--sys-text)); }
+.zprj-mkt-sheet .zprj-row b { text-align: right; overflow-wrap: anywhere; }
+.zprj-mkt-sheet p { margin: 0; }
+.zprj-mkt-sheet .zprj-sec:empty { display: none; }
+
+/* The small Marketing card on the home screen (marketing-card.js). */
+.zjob-mc { display: flex; flex-direction: column; gap: 8px; }
+.zjob-mc .zprj-btn { min-height: 44px; }
+.zjob-mc-line { min-height: 44px; padding: 0 2px; border: 0; background: none; color: var(--sys-text); font: inherit; font-size: var(--ref-font-sm, 14px); text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.zjob-mc-line[hidden] { display: none; }
+.zjob-mc-line:focus-visible, .zprj-mkt-wk:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }
+.zjob-mc-msg { margin: 0; font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); }
+.zjob-mc-msg:empty { display: none; }
+
+/* THE PROGRESS BAR of an opened Project: a column of steps on a phone, a row of them where there is room. Its state is a
+   shape as well as a colour (full, half, ringed, empty), and is said in words for a reader. */
+.zprj-bar-steps { list-style: none; margin: var(--ref-space-2, 8px) 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.zprj-bar-step { display: grid; grid-template-columns: 16px auto 1fr; column-gap: 8px; align-items: baseline; font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); }
+.zprj-bar-dot { width: 12px; height: 12px; border: 2px solid var(--sys-text-sec); border-radius: var(--ref-radius-full, 999px); box-sizing: border-box; align-self: center; }
+.zprj-bar-step.is-done .zprj-bar-dot { background: var(--sys-brand); border-color: var(--sys-brand); }
+.zprj-bar-step.is-part .zprj-bar-dot { background: linear-gradient(90deg, var(--sys-brand) 50%, transparent 50%); border-color: var(--sys-brand); }
+.zprj-bar-step.is-now .zprj-bar-dot { border-color: var(--sys-brand); }
+.zprj-bar-step:is(.is-done, .is-part, .is-now) .zprj-bar-label { color: var(--sys-text); }
+.zprj-bar-step.is-now .zprj-bar-label { font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-bar-note { font-size: var(--ref-font-xs, 14px); overflow-wrap: anywhere; }
+.zprj-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 720px) {
+	.zprj-bar-steps { flex-direction: row; gap: 4px; }
+	.zprj-bar-step { flex: 1 1 0; min-width: 0; grid-template-columns: 1fr; justify-items: center; text-align: center; row-gap: 2px; align-content: start; }
+}
+
+/* "Mark installed" and "Close out": a line with a button, and a small form behind it. */
+.zprj-mark, .zprj-close { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: var(--ref-space-2, 8px) 0; }
+.zprj-mark .zprj-btn, .zprj-close .zprj-btn, .zprj-tests .zprj-btn, .zprj-sec > .zprj-actions .zprj-btn { min-height: 44px; }
+.zprj-part[data-part-name="reach"] .zprj-reach { margin: var(--ref-space-2, 8px) 0; padding: 0; }
+/* Side by side under the next step, while none of them has its form open. */
+.zprj-part:is([data-part-name="install"], [data-part-name="closeout"], [data-part-name="reach"]) { display: inline-block; vertical-align: top; max-width: 100%; margin-right: 6px; }
+.zprj-part:is([data-part-name="install"], [data-part-name="closeout"], [data-part-name="reach"]):has([aria-expanded="true"], details[open]) { display: block; margin-right: 0; }
+.zprj-mark .zprj-msg, .zprj-close .zprj-msg { flex: 1 0 100%; margin: 0; }
+.zprj-mark .zprj-msg:empty, .zprj-close .zprj-msg:empty { display: none; }
+.zprj-close-form { flex: 1 0 100%; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 10px; }
+.zprj-close-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.zprj-close-form legend { padding: 0; font-weight: var(--sys-font-wt-sb, 600); }
+.zprj-close-form p { margin: 0; }
+.zprj-close-log { flex: 1 0 100%; contain: inline-size; font-size: var(--ref-font-xs, 14px); color: var(--sys-text-sec); }
+.zprj-close-log ul { margin: 4px 0 0; padding-left: 18px; }
+.zprj-mark-form[hidden], .zprj-close-form[hidden], .zprj-close-day[hidden], .zprj-mark .zprj-btn[hidden], .zprj-close .zprj-btn[hidden] { display: none; }
+/* Billing (part-billing.js): an invoice of the Project, and which one its orders go by. */
+.zprj-bill { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--sys-border); border-radius: var(--ref-radius-sm, 6px); padding: 8px 10px; }
+.zprj-bill .zprj-row > span:last-child { text-align: right; overflow-wrap: anywhere; }
+.zprj-bill-state { font-weight: var(--sys-font-wt-sb, 600); font-size: var(--ref-font-sm, 14px); }
+.zprj-bill[data-state="paid"] .zprj-bill-state { color: var(--sys-tint-success-fg, var(--sys-text)); }
+.zprj-bill[data-state="overdue"] .zprj-bill-state { color: var(--sys-tint-warning-fg, var(--sys-text)); }
+.zprj-bill-po { display: flex; flex-direction: column; gap: 6px; }
+/* Under the search: estimates that are only in the billing system. They go where the list goes. */
+.zprj-offers { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.zprj-offers:empty, .zprj-list[hidden] ~ .zprj-offers { display: none; }
+.zprj-offers-h, .zprj-offers p { margin: 0; }
+.zprj-offers-h { font-size: var(--ref-font-sm, 14px); color: var(--sys-text-sec); }
+.zprj-offer { display: flex; flex-direction: column; gap: 4px; width: 100%; min-height: 44px; text-align: left; border: 1px dashed var(--sys-border); border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg); color: var(--sys-text); font: inherit; padding: 10px 12px; cursor: pointer; }
+.zprj-offer:hover, .zprj-offer:focus-visible { border-color: var(--sys-brand); }
+.zprj-offer[disabled] { cursor: default; opacity: .7; }
+.zprj-offer strong, .zprj-offer span { overflow-wrap: anywhere; }
+/* THE PEOPLE of an opened Project (part-people.js): the customer, then a step each, its name and why under it, its buttons
+   below. 44px to press; a long name wraps. */
+.zprj-person { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.zprj-person + .zprj-person { border-top: 1px solid var(--sys-border); }
+.zprj-person-step { font-size: var(--zdz-type-meta, 14px); font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text-sec); }
+.zprj-person-who { font-size: var(--ref-font-base, 16px); color: var(--sys-text); overflow-wrap: anywhere; }
+:is(.zprj-people, .zprj-reach) :is(.zprj-btn, .zprj-person-pick) { min-height: 44px; }
+:is(.zprj-people, .zprj-reach) a.zprj-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.zprj-reach a.zprj-step { text-decoration: none; }
+:is(.zprj-people, .zprj-reach) :is(.zprj-btn, .zprj-person-pick, .zprj-step):focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }
+.zprj-person .zprj-person-pick { flex: 1 1 120px; min-width: 120px; max-width: 200px; }
+.zprj-people [hidden], .zprj-reach [hidden] { display: none; }
+.zprj-person-msg { margin: 0; font-size: var(--ref-font-sm, 14px); line-height: 1.4; color: var(--sys-text); outline: none; }
+.zprj-person-msg.is-bad { color: var(--sys-tint-error-fg, var(--sys-error)); }
+.zprj-person-msg:empty { display: none; }
+.zprj-reach { display: flex; flex-direction: column; gap: 6px; padding-bottom: var(--ref-space-2, 8px); }
+
+/* WHAT WAS SOLD (part-sold.js): the sizes large, to be read at arm's length, then the lines and, for those who see money,
+   what they come to. Line breaks are kept. */
+.zprj-measure, .zprj-sold, .zprj-pnotes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.zprj-measure li, .zprj-sold li { padding: 6px 0; }
+.zprj-measure li + li, .zprj-sold li + li, .zprj-pnotes li + li { border-top: 1px solid var(--sys-border); }
+.zprj-measure-size { display: block; font-size: var(--ref-font-lg, 20px); font-weight: var(--sys-font-wt-sb, 600); color: var(--sys-text); overflow-wrap: anywhere; }
+.zprj-measure-size em { font-style: normal; font-size: var(--ref-font-base, 16px); color: var(--sys-text-sec); }
+.zprj-sold-name { min-width: 0; font-size: var(--ref-font-base, 16px); color: var(--sys-text); overflow-wrap: anywhere; }
+.zprj-sold-sum, .zprj-sold-totals .zprj-row span:last-child { flex: none; font-variant-numeric: tabular-nums; }
+.zprj-sold-more { margin: 2px 0 0; font-size: var(--zdz-type-meta, 14px); line-height: var(--zdz-type-lh-body, 1.45); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sys-text-sec); }
+.zprj-sold-totals { border-top: 1px solid var(--sys-border); padding-top: 6px; display: flex; flex-direction: column; gap: 2px; font-size: var(--ref-font-sm, 14px); }
+.zprj-sold-totals .is-total { font-size: var(--ref-font-base, 16px); font-weight: var(--sys-font-wt-sb, 600); }
+
+/* NOTES ON PHOTOS (part-marks.js): each opens its photo. */
+.zprj-pnotesec[hidden] { display: none; }
+.zprj-pnote { display: flex; gap: 10px; align-items: flex-start; width: 100%; min-height: 44px; padding: 8px 0; border: 0; background: none; color: var(--sys-text); font: inherit; text-align: left; cursor: pointer; }
+.zprj-pnote img { flex: none; width: 56px; height: 56px; object-fit: cover; border-radius: var(--ref-radius-sm, 6px); background: var(--sys-bg-alt); }
+.zprj-pnote > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.zprj-pnote-text { font-size: var(--ref-font-base, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.zprj-pnote:focus-visible { outline: 3px solid var(--sys-brand); outline-offset: 2px; }

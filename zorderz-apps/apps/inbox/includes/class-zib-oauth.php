@@ -2,18 +2,15 @@
 /**
  * ZIB_OAuth — per-user OAuth connect / callback / disconnect (Zorderz Inbox).
  *
- * A faithful clone of ZSCH_OAuth (the platform's first per-user OAuth surface),
- * narrowed to one provider (microsoft) and hardened one notch further: the
- * shared kiosk (`zdz_general`) is denied at EVERY door, because a mailbox is
- * personal and a kiosk is a shared device. There is no read-only seat
- * here — unlike the Scheduler, Zorderz Inbox admits nobody who cannot write.
+ * Works as ZSCH_OAuth (Scheduler) does, for one provider (microsoft), and with one rule more: the shared device
+ * (`zdz_general`) is refused at EVERY door, because a mailbox is personal. There is no read-only seat here.
  *
  * ROUTES (template_redirect, not REST — a cookie-authenticated top-level
  * navigation carries no REST nonce, and identity MUST come from the live WP
  * session):
  *
  *   GET /?zib_oauth=start&_wpnonce=…
- *        Logged-in + app access (kiosk DENIED) + feature enabled + nonce +
+ *        Logged-in + app access (never the shared device) + feature enabled + nonce +
  *        5/hr rate gate → 302 to Microsoft.
  *
  *   GET /?zib_oauth=callback&code=…&state=…
@@ -24,7 +21,6 @@
  *        dashboard. NO mailbox is read here — indexing is a separate, later
  *        step gated on the user's chosen mode.
  *
- * @since 0.1.0 (P0 — Connect)
  * @package Zorderz
  */
 
@@ -56,9 +52,9 @@ class ZIB_OAuth {
 
 	/**
 	 * The nonce-armed start URL the Connect button navigates to. Built with
-	 * add_query_arg so the ampersands stay LITERAL — a JS location assignment
-	 * does not decode '&amp;', and an entity-encoded URL breaks the flow with
-	 * invalid_grant (the Scheduler's v1.6.1 bug, carried forward as fixed).
+	 * add_query_arg so the ampersands stay LITERAL: a JS location assignment
+	 * does not decode '&amp;', and an entity-encoded URL ends the flow with
+	 * invalid_grant.
 	 */
 	public static function start_url(): string {
 		return add_query_arg( array(
@@ -89,8 +85,8 @@ class ZIB_OAuth {
 	// ── start ──────────────────────────────────────────────────────
 
 	private static function handle_start(): void {
-		// Session-derived identity + kiosk deny (zib_user_has_access excludes
-		// the read-only kiosk) + feature flag.
+		// The person signed in, never the shared device (zib_user_has_access excludes
+		// the read-only shared device) + feature flag.
 		if ( ! is_user_logged_in() || ! zib_user_has_access() || ! zib_user_can_write() || ! self::feature_enabled() ) {
 			self::bail_404();
 		}
@@ -98,7 +94,7 @@ class ZIB_OAuth {
 			self::bail_404();
 		}
 		if ( ! class_exists( 'ZDZ_Share_Link' ) ) {
-			self::log( 'start refused: ZDZ_Share_Link missing (theme < 2.36)' );
+			self::log( 'start refused: ZDZ_Share_Link missing: update the theme' );
 			self::land( 'err' );
 		}
 
@@ -214,8 +210,7 @@ class ZIB_OAuth {
 	// ── disconnect (called owner-scoped from ZIB_REST) ─────────────
 
 	/**
-	 * Best-effort revoke, then delete the account (and, from P1, purge its
-	 * Ballast). Owner-checked by the caller.
+	 * Best-effort revoke, then delete the account with everything indexed for it. Owner-checked by the caller.
 	 */
 	public static function disconnect( int $user_id, int $account_id ): bool {
 		global $wpdb;

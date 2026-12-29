@@ -1,7 +1,7 @@
 <?php
 /**
  * Prep remakes and per-job assignment: who may assign what to whom, which queue cards a
- * person sees, who may revoke, and how a remake request is validated. Neutral data only.
+ * person sees, who may revoke, and how a remake request is validated.
  *
  * @package Zorderz\Tests
  */
@@ -83,7 +83,7 @@ final class PrepRemakesAssignmentsTest extends TestCase {
 		$this->assertSame( 0, $n['force_roll'], 'only a configured width, else automatic' );
 		$this->assertSame( '', $n['parent_job_key'], 'a malformed parent key is dropped' );
 		$this->assertCount( 1, $n['pieces'] );
-		$this->assertSame( array( 'panela', 2, 12.35, '', 'light' ), array( $n['pieces'][0]['kind'], $n['pieces'][0]['qty'], $n['pieces'][0]['width'], $n['pieces'][0]['height'], $n['pieces'][0]['color'] ) );
+		$this->assertSame( array( 'panel-a', 2, 12.35, '', 'light' ), array( $n['pieces'][0]['kind'], $n['pieces'][0]['qty'], $n['pieces'][0]['width'], $n['pieces'][0]['height'], $n['pieces'][0]['color'] ) );
 		$ok = ZPREP_Remakes::normalize( array( 'customer_label' => 'Example Co', 'force_roll' => 48, 'color' => 'dark', 'parent_job_key' => 'lead:77', 'pieces' => array( array( 'qty' => 1 ) ) ), $colors, $widths, $reasons )['row'];
 		$this->assertSame( array( 48, 'dark', 'lead:77' ), array( $ok['force_roll'], $ok['color'], $ok['parent_job_key'] ) );
 	}

@@ -10,14 +10,10 @@
  *   Preview shows the actual diff; applying requires a typed confirmation; a
  *   snapshot is taken first so it can be reverted.
  *
- * WHY THE APPLY FLOW IS THIS DELIBERATE
- * Business data written into an install on activation, silently, is data nobody
- * chose and nothing recorded. So here: nothing is written without a preview, a
- * typed confirmation, a snapshot, and a log entry. That is not ceremony — it is
- * what makes every value traceable to a decision.
+ * Nothing of a pack is written without a preview, a typed confirmation, a snapshot,
+ * and a log entry, so every value can be traced to a decision and taken back.
  *
  * @package Zorderz
- * @since   1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -32,6 +28,9 @@ class ZDZ_Business_Profile_Admin {
 
 	/** Notices to render on the next page load of this request. */
 	private static $notices = [];
+
+	/** The pack that was just added on this request, whose changes the page shows at once. */
+	private static $uploaded = '';
 
 	public static function init() {
 		add_action( 'admin_menu', [ __CLASS__, 'add_pages' ] );
@@ -74,8 +73,8 @@ class ZDZ_Business_Profile_Admin {
 					'identity.short_name'   => [ __( 'Short name', 'zorderz' ), 'text', __( 'For tight spaces and the home-screen icon label.', 'zorderz' ) ],
 					'identity.short_code'   => [ __( 'Short code', 'zorderz' ), 'text', __( 'An internal abbreviation, e.g. on paperwork. Reserved so it can never be read as a person\'s initials.', 'zorderz' ) ],
 					'identity.tagline'      => [ __( 'Tagline', 'zorderz' ), 'text', '' ],
-					'identity.industry'     => [ __( 'Industry', 'zorderz' ), 'text', __( 'Plain words, e.g. "plumbing and heating". Used to describe the business, not to categorise it.', 'zorderz' ) ],
-					'identity.license'      => [ __( 'Licence line', 'zorderz' ), 'text', __( 'Rendered as-is where a registration number is shown.', 'zorderz' ) ],
+					'identity.industry'     => [ __( 'Industry', 'zorderz' ), 'text', __( 'Plain words, e.g. "furniture repair". Used to describe the business, not to categorise it.', 'zorderz' ) ],
+					'identity.license'      => [ __( 'License line', 'zorderz' ), 'text', __( 'Rendered as-is where a registration number is shown.', 'zorderz' ) ],
 					'identity.former_names' => [ __( 'Former names', 'zorderz' ), 'list', __( 'One per line. Shown as "formerly …" where old paperwork may not match.', 'zorderz' ) ],
 				],
 			],
@@ -98,13 +97,14 @@ class ZDZ_Business_Profile_Admin {
 				'fields' => [
 					'web.app_domain'       => [ __( 'App domain', 'zorderz' ), 'text', __( 'Where this app lives. Falls back to this site\'s host.', 'zorderz' ) ],
 					'web.marketing_domain' => [ __( 'Marketing domain', 'zorderz' ), 'text', __( 'The public website, if it is a different host.', 'zorderz' ) ],
+					'web.public_pages'     => [ __( 'Pages for visitors', 'zorderz' ), 'select', __( 'Is this WordPress also your public website? Then anyone may read its published pages and posts, and its feeds and sitemap list them. The home address stays the sign-in page of the app. Files, people, and what the apps keep are never shown to visitors.', 'zorderz' ) ],
 					'web.review_google'    => [ __( 'Google review link', 'zorderz' ), 'url', '' ],
 					'web.review_page'      => [ __( 'Own review page', 'zorderz' ), 'url', '' ],
 				],
 			],
 			'senders' => [
 				'label'  => __( 'Outgoing mail', 'zorderz' ),
-				'intro'  => __( 'Who mail appears to come from. Leave a purpose blank and it inherits the default; leave the default blank and it inherits WordPress. This exists because per-plugin hardcoded senders once put one employee\'s name on an entire category of company mail.', 'zorderz' ),
+				'intro'  => __( 'Who mail appears to come from. Leave a purpose blank and it inherits the default; leave the default blank and it inherits WordPress.', 'zorderz' ),
 				'fields' => [
 					'senders.default.name'    => [ __( 'Default from-name', 'zorderz' ), 'text', '' ],
 					'senders.default.email'   => [ __( 'Default from-address', 'zorderz' ), 'email', '' ],
@@ -134,11 +134,12 @@ class ZDZ_Business_Profile_Admin {
 					'locale.region_label'  => [ __( 'Region is called', 'zorderz' ), 'text', __( 'Leave it blank and it follows the country: State, County, Province or Region.', 'zorderz' ) ],
 				],
 			],
+			'paper' => ZDZ_Business_Profile_Paper::group(),
 			'legal' => [
 				'label'  => __( 'Legal', 'zorderz' ),
 				'intro'  => __( 'The legal pack an app uses for customer agreements: public law, chosen here, with the job address\'s state adding its own layer. Packs are a starting point, not legal advice: have your own lawyer review them.', 'zorderz' ),
 				'fields' => [
-					'legal.agreement_pack' => [ __( 'Legal pack', 'zorderz' ), 'select', __( 'The national standard for a business in the United States is the default. Choose none to make no agreements.', 'zorderz' ) ],
+					'legal.agreement_pack' => [ __( 'Legal pack', 'zorderz' ), 'select', __( 'Until you choose, it follows the country in Contact: the national standard for a business in the United States, none in any other country. Choose none to make no agreements.', 'zorderz' ) ],
 				],
 			],
 			'people' => [
@@ -149,11 +150,11 @@ class ZDZ_Business_Profile_Admin {
 			],
 			'logo' => [
 				'label'  => __( 'Logo artwork', 'zorderz' ),
-				'intro'  => __( 'Two shapes, each drawn in two ink colours. Paste the URL of an uploaded PNG: Media → Add New, then copy the file URL. "Dark ink" means the artwork itself is dark, so it goes on light surfaces; "light ink" is the pale or white version for dark surfaces like the topbar. Most brands need both, because a navy wordmark disappears on a navy topbar. Supplying only one of anything is fine: the app falls back in a declared order and lays out whatever it actually found rather than stretching it.', 'zorderz' ),
+				'intro'  => __( 'Two shapes, each drawn in two ink colors. Paste the URL of an uploaded PNG: Media → Add New, then copy the file URL. "Dark ink" means the artwork itself is dark, so it goes on light surfaces; "light ink" is the pale or white version for dark surfaces like the topbar. Most brands need both, because a dark wordmark disappears on a dark bar. Supplying only one of anything is fine: the app falls back in a declared order and lays out whatever it actually found rather than stretching it.', 'zorderz' ),
 				'fields' => [
-					'brand.logo.wide.dark'    => [ __( 'Wide 2:1, dark ink', 'zorderz' ), 'url', __( 'The main one. Your lockup (wordmark, or mark plus words) in its normal colours, for light surfaces: the login screen, document headers, email headers.', 'zorderz' ) ],
+					'brand.logo.wide.dark'    => [ __( 'Wide 2:1, dark ink', 'zorderz' ), 'url', __( 'The main one. Your lockup (wordmark, or mark plus words) in its normal colors, for light surfaces: the login screen, document headers, email headers.', 'zorderz' ) ],
 					'brand.logo.wide.light'   => [ __( 'Wide 2:1, light ink', 'zorderz' ), 'url', __( 'The same lockup in white or pale, for the topbar and other dark surfaces.', 'zorderz' ) ],
-					'brand.logo.square.dark'  => [ __( 'Square 1:1, dark ink', 'zorderz' ), 'url', __( 'The mark alone, in its normal colours. Used for the home-screen icon, the favicon, avatars, and any tight square slot.', 'zorderz' ) ],
+					'brand.logo.square.dark'  => [ __( 'Square 1:1, dark ink', 'zorderz' ), 'url', __( 'The mark alone, in its normal colors. Used for the home-screen icon, the favicon, avatars, and any tight square slot.', 'zorderz' ) ],
 					'brand.logo.square.light' => [ __( 'Square 1:1, light ink', 'zorderz' ), 'url', __( 'The mark in white or pale, for square slots on dark surfaces.', 'zorderz' ) ],
 					'brand.logo.favicon'      => [ __( 'Favicon', 'zorderz' ), 'url', __( 'Optional. Falls back to the square mark.', 'zorderz' ) ],
 				],
@@ -194,13 +195,23 @@ class ZDZ_Business_Profile_Admin {
 			case 'apply_pack':
 				self::apply_pack();
 				break;
+			case 'upload_pack':
+				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- read() checks each name, size, and content, and that PHP received the file
+				list( $slug, $said ) = ZDZ_Identity_Pack_Upload::take( isset( $_FILES['pack_files'] ) && is_array( $_FILES['pack_files'] ) ? $_FILES['pack_files'] : [] );
+				self::$uploaded = $slug;
+				self::notice( implode( '<br>', array_map( 'esc_html', $said ) ), '' === $slug ? 'error' : 'success' );
+				break;
+			case 'remove_pack':
+				$gone = ZDZ_Identity_Pack_Upload::remove( isset( $_POST['pack'] ) ? sanitize_key( wp_unslash( $_POST['pack'] ) ) : '' );
+				self::notice( $gone ? __( 'The pack\'s files are gone from the site. What was applied from it stays.', 'zorderz' ) : __( 'The files could not be removed.', 'zorderz' ), $gone ? 'success' : 'error' );
+				break;
 			case 'revert_pack':
 				$r = ZDZ_Identity_Pack::revert();
-				self::notice( implode( ' ', $r['messages'] ), $r['ok'] ? 'success' : 'error' );
+				self::notice( implode( '<br>', array_map( 'esc_html', $r['messages'] ) ), $r['ok'] ? 'success' : 'error' );
 				break;
 			case 'reset_profile':
 				delete_option( ZDZ_Business_Profile::OPTION );
-				self::notice( __( 'Business profile cleared. Every value is back to the neutral default.', 'zorderz' ), 'success' );
+				self::notice( __( 'Business profile cleared. Every value is back to its default.', 'zorderz' ), 'success' );
 				break;
 		}
 	}
@@ -209,6 +220,7 @@ class ZDZ_Business_Profile_Admin {
 		$posted = isset( $_POST['zdz_bp'] ) && is_array( $_POST['zdz_bp'] ) ? wp_unslash( $_POST['zdz_bp'] ) : [];
 		$values = [];
 		$count  = 0;
+		$kept   = []; // what could not be read: the stored value stays, and the person is told
 
 		foreach ( self::fields() as $group ) {
 			foreach ( $group['fields'] as $path => $def ) {
@@ -217,12 +229,19 @@ class ZDZ_Business_Profile_Admin {
 					continue;
 				}
 				$raw = $posted[ $key ];
+				$why = ZDZ_Business_Profile::refusal( $path, $raw );
+				if ( '' !== $why ) {
+					if ( trim( (string) $raw ) !== (string) self::stored_value( $path ) ) {
+						$kept[] = $def[0] . ': ' . $why;
+					}
+					continue;
+				}
 				switch ( $def[1] ) {
 					case 'email':
 						$clean = '' === trim( (string) $raw ) ? '' : sanitize_email( (string) $raw );
 						break;
 					case 'url':
-						$clean = '' === trim( (string) $raw ) ? '' : esc_url_raw( (string) $raw );
+						$clean = '' === trim( (string) $raw ) ? '' : esc_url_raw( trim( (string) $raw ) );
 						break;
 					case 'select':
 						// one of the choices an app offers for this path; anything else keeps the stored value
@@ -232,6 +251,14 @@ class ZDZ_Business_Profile_Admin {
 							continue 2;
 						}
 						$clean = $v;
+						break;
+					case 'rows':
+						$got = ZDZ_Business_Profile_Paper::read( $path, $raw );
+						if ( '' !== $got['why'] ) {
+							$kept[] = $def[0] . ': ' . $got['why'];
+							continue 2;
+						}
+						$clean = $got['rows'];
 						break;
 					case 'list':
 						// One per line, blanks dropped. A list replaces wholesale
@@ -249,9 +276,28 @@ class ZDZ_Business_Profile_Admin {
 			}
 		}
 
+		$zone = (string) ( $values['locale']['timezone'] ?? '' );
+		$zone = '' === $zone ? '' : ZDZ_Business_Profile::known_timezone( $zone );
+		if ( '' !== $zone ) {
+			$values['locale']['timezone'] = $zone; // "europe/berlin" is kept as "Europe/Berlin"
+		}
+		$new_zone = '' !== $zone && $zone !== (string) self::stored_value( 'locale.timezone' );
 		ZDZ_Business_Profile::set( $values, 'manual' );
 		/* translators: %d: number of fields saved. */
 		self::notice( sprintf( _n( '%d field saved.', '%d fields saved.', $count, 'zorderz' ), $count ), 'success' );
+		if ( $kept ) {
+			self::notice( esc_html__( 'Not changed, because it could not be read:', 'zorderz' ) . '<br>' . implode( '<br>', array_map( 'esc_html', $kept ) ), 'error' );
+		}
+		// One clock: a time zone typed here, or the box under it ticked, is WordPress's time zone too.
+		if ( '' !== $zone && ( $new_zone || ! empty( $_POST['zdz_bp_site_timezone'] ) ) && ZDZ_Business_Profile::share_timezone( $zone ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- handle_post() checked it
+			/* translators: %s: a time zone, "Europe/Berlin". */
+			self::notice( esc_html( sprintf( __( 'WordPress goes by %s now too (Settings → General), so every app has the same clock.', 'zorderz' ), $zone ) ), 'info' );
+		}
+		$country = trim( (string) ( $values['contact']['address']['country'] ?? '' ) );
+		if ( '' !== $country && '' === ZDZ_Business_Profile::known_country( $country ) ) {
+			/* translators: 1: a country as it was typed, 2: a two-letter country code. */
+			self::notice( esc_html( sprintf( __( 'Zorderz does not know the country "%1$s" by that name, so money, dates, and units follow %2$s. Type the two-letter code of your country, such as DE, or set each one under Locale.', 'zorderz' ), $country, ZDZ_Business_Profile::country() ) ), 'warning' );
+		}
 	}
 
 	private static function save_brand() {
@@ -282,7 +328,7 @@ class ZDZ_Business_Profile_Admin {
 			self::notice(
 				sprintf(
 					/* translators: %s: comma-separated list of field names. */
-					__( 'Not saved. These are not valid hex colours: %s', 'zorderz' ),
+					__( 'Not saved. These are not valid hex colors: %s', 'zorderz' ),
 					implode( ', ', $bad )
 				),
 				'error'
@@ -290,8 +336,7 @@ class ZDZ_Business_Profile_Admin {
 			return;
 		}
 		// Brand-contrast guard: a swapped brand colour must not silently ship below
-		// WCAG AA. We WARN (never silently rewrite a value the tenant explicitly set,
-		// and never block the save) — the accessibility half of white-labelling.
+		// WCAG AA. We WARN (never rewrite a value somebody set, and never block the save).
 		self::warn_low_contrast_brand( $values, $defaults );
 
 		ZDZ_Business_Profile::set( $values, 'manual' );
@@ -301,9 +346,7 @@ class ZDZ_Business_Profile_Admin {
 	/**
 	 * Emit an admin WARNING notice when the effective brand-500 fails WCAG AA
 	 * against the app surface or against on-brand ink. Advisory only: it never
-	 * blocks the save and never rewrites the chosen colour ("nothing silent") — it
-	 * tells the tenant so a low-contrast brand can't ship unnoticed. This is the
-	 * accessibility half of white-label rebranding.
+	 * blocks the save and never rewrites the chosen colour: it says so, and the business decides.
 	 *
 	 * @param array $values   The values about to be persisted (may hold brand.ramp.500).
 	 * @param array $defaults The shipped brand defaults.
@@ -316,7 +359,7 @@ class ZDZ_Business_Profile_Admin {
 			return;
 		}
 
-		// Defaults describe the shipped LIGHT theme, where brand chrome is most
+		// Defaults describe the LIGHT theme, where brand chrome is most
 		// exposed: surface is white and on-brand ink is white. All filterable so an
 		// install with a different surface/ink or threshold can retune the guard.
 		$surface  = (string) apply_filters( 'zdz_brand_contrast_surface', '#FFFFFF' );
@@ -351,7 +394,7 @@ class ZDZ_Business_Profile_Admin {
 		self::notice(
 			sprintf(
 				/* translators: 1: brand hex code, 2: semicolon-separated list of contrast problems */
-				__( 'Heads up: brand colour %1$s may be hard to read (%2$s). It was saved as chosen; a darker or lighter shade would clear AA.', 'zorderz' ),
+				__( 'Heads up: brand color %1$s may be hard to read (%2$s). It was saved as chosen; a darker or lighter shade would clear AA.', 'zorderz' ),
 				'<code>' . esc_html( strtoupper( (string) $brand500 ) ) . '</code>',
 				esc_html( implode( '; ', $problems ) )
 			),
@@ -433,12 +476,13 @@ class ZDZ_Business_Profile_Admin {
 				),
 				'warning'
 			);
+			self::$uploaded = $slug; // the same preview again, with the box to type in
 			return;
 		}
 		$r = ZDZ_Identity_Pack::apply( $slug, true );
 		self::notice(
 			esc_html( $r['ok'] ? __( 'Pack applied.', 'zorderz' ) : __( 'Pack not applied.', 'zorderz' ) )
-				. '<br>' . esc_html( implode( ' ', $r['messages'] ) ),
+				. '<br>' . implode( '<br>', array_map( 'esc_html', $r['messages'] ) ),
 			$r['ok'] ? 'success' : 'error'
 		);
 	}
@@ -454,7 +498,7 @@ class ZDZ_Business_Profile_Admin {
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Business Profile', 'zorderz' ); ?></h1>
 			<p style="max-width:46em">
-				<?php esc_html_e( 'This is where Zorderz learns who it is working for. Every field here replaces something that used to be typed into the code: a name in a page title, an address in an email footer, a colour in a stylesheet.', 'zorderz' ); ?>
+				<?php esc_html_e( 'This is where Zorderz learns who it is working for: the name in a page title, the address in an email footer, the color of a button.', 'zorderz' ); ?>
 			</p>
 			<?php self::render_notices(); ?>
 			<?php if ( $applied ) : ?>
@@ -465,7 +509,7 @@ class ZDZ_Business_Profile_Admin {
 							/* translators: 1: pack label, 2: date applied. */
 							esc_html__( 'Identity Pack %1$s was applied on %2$s. Editing a field here overrides that value; the pack itself is untouched.', 'zorderz' ),
 							'<strong>' . esc_html( $applied['label'] ) . '</strong>',
-							esc_html( $applied['applied_at'] )
+							esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) strtotime( (string) $applied['applied_at'] ) ) )
 						);
 						?>
 					</p>
@@ -498,6 +542,8 @@ class ZDZ_Business_Profile_Admin {
 											<option value="<?php echo esc_attr( (string) $value ); ?>" <?php selected( $current, (string) $value ); ?>><?php echo esc_html( (string) $choice_label ); ?></option>
 										<?php endforeach; ?>
 									</select>
+								<?php elseif ( 'rows' === $type ) : ?>
+									<?php ZDZ_Business_Profile_Paper::render_rows( $path, $name, $stored, self::form_key( $path ) ); ?>
 								<?php elseif ( 'list' === $type ) : ?>
 									<textarea id="<?php echo esc_attr( self::form_key( $path ) ); ?>" name="<?php echo esc_attr( $name ); ?>" rows="3" class="large-text code"><?php echo esc_textarea( implode( "\n", (array) $stored ) ); ?></textarea>
 								<?php else : ?>
@@ -505,8 +551,13 @@ class ZDZ_Business_Profile_Admin {
 										value="<?php echo esc_attr( is_array( $stored ) ? '' : (string) $stored ); ?>" class="regular-text"
 										<?php if ( '' === (string) ( is_array( $stored ) ? '' : $stored ) && ! is_array( $resolved ) && '' !== (string) $resolved ) : ?>
 											placeholder="<?php echo esc_attr( (string) $resolved ); ?>"
-										<?php endif; ?>>
+										<?php endif; ?><?php if ( 'locale.timezone' === $path ) : ?> list="zdz-bp-zones"<?php endif; ?>>
 								<?php endif; ?>
+								<?php
+								if ( 'locale.timezone' === $path ) {
+									self::render_timezone_help();
+								}
+								?>
 								<?php if ( $help ) : ?>
 									<p class="description"><?php echo esc_html( $help ); ?></p>
 								<?php endif; ?>
@@ -543,15 +594,37 @@ class ZDZ_Business_Profile_Admin {
 			<hr>
 			<h2><?php esc_html_e( 'Start over', 'zorderz' ); ?></h2>
 			<p class="description" style="max-width:46em">
-				<?php esc_html_e( 'Clears every stored value and returns to the neutral defaults. It does not touch roles, users, or app data.', 'zorderz' ); ?>
+				<?php esc_html_e( 'Clears every stored value and returns to the defaults. It does not touch roles, users, or app data.', 'zorderz' ); ?>
 			</p>
 			<form method="post" action="">
 				<?php wp_nonce_field( 'zdz_bp_reset_profile' ); ?>
 				<input type="hidden" name="zdz_bp_action" value="reset_profile">
+				<p><label><input type="checkbox" required> <?php esc_html_e( 'Yes, clear every name, address, sender, logo, and color on this page. This cannot be undone.', 'zorderz' ); ?></label></p>
 				<?php submit_button( __( 'Clear the profile', 'zorderz' ), 'delete', 'submit', false ); ?>
 			</form>
 		</div>
 		<?php
+	}
+
+	/** The time zones to choose from as the person types, and a word when WordPress goes by another one. */
+	private static function render_timezone_help() {
+		echo '<datalist id="zdz-bp-zones">';
+		foreach ( timezone_identifiers_list() as $z ) {
+			echo '<option value="' . esc_attr( $z ) . '"></option>';
+		}
+		echo '</datalist>';
+		if ( ZDZ_Business_Profile::same_clock() ) {
+			return;
+		}
+		printf(
+			'<p style="max-width:46em;color:#996800">%1$s<br><label><input type="checkbox" name="zdz_bp_site_timezone" value="1"> %2$s</label></p>',
+			esc_html( sprintf(
+				/* translators: %s: a time zone, "Europe/Berlin" or "+00:00". */
+				__( 'WordPress itself goes by %s (Settings → General), and most of the apps take today\'s date and the time from there.', 'zorderz' ),
+				wp_timezone_string()
+			) ),
+			esc_html__( 'Use this time zone for WordPress too', 'zorderz' )
+		);
 	}
 
 	/**
@@ -566,8 +639,9 @@ class ZDZ_Business_Profile_Admin {
 	 */
 	private static function render_logo_note( $path, $url ) {
 		printf(
-			'<p style="margin:.5em 0"><img src="%s" alt="" style="max-height:44px;max-width:220px;object-fit:contain;background:#f0f0f1;border:1px solid #dcdcde;padding:4px"></p>',
-			esc_url( $url )
+			'<p style="margin:.5em 0"><img src="%s" alt="" style="max-height:44px;max-width:220px;object-fit:contain;background:%s;border:1px solid #dcdcde;padding:4px"></p>',
+			esc_url( $url ),
+			str_ends_with( $path, '.light' ) ? '#1d2327' : '#f0f0f1' // pale artwork is made for a dark surface; on a light one nobody sees it
 		);
 
 		$slot = str_contains( $path, '.wide.' ) ? 'wide' : ( str_contains( $path, '.square.' ) ? 'square' : '' );
@@ -654,7 +728,7 @@ class ZDZ_Business_Profile_Admin {
 		<?php endforeach; ?>
 		</tbody></table>
 		<p class="description" style="max-width:46em">
-			<?php esc_html_e( 'Fallback order: the exact slot, then the same shape in the other ink, then the other shape in the right ink, then whatever exists, then the business name as text. A square standing in for a wide slot is laid out as a square and centred, never stretched to fill it. The home-screen icon is the one exception: it takes a square or nothing, because a wordmark squashed into a launcher tile looks worse than the default icon.', 'zorderz' ); ?>
+			<?php esc_html_e( 'Fallback order: the exact slot, then the same shape in the other ink, then the other shape in the right ink, then whatever exists, then the business name as text. A square standing in for a wide slot is laid out as a square and centered, never stretched to fill it. The home-screen icon is the one exception: it takes a square or nothing, because a wordmark squashed into a launcher tile looks worse than the default icon.', 'zorderz' ); ?>
 		</p>
 		<?php
 	}
@@ -664,17 +738,17 @@ class ZDZ_Business_Profile_Admin {
 		$groups   = [
 			'ramp'       => [
 				__( 'Brand ramp', 'zorderz' ),
-				__( 'Eleven steps from lightest to darkest. Every themed colour in the app is derived from these, in all four display modes, so replacing them re-skins the whole interface without touching CSS. 500 is the main brand colour and 600 is its hover and chrome shade. Keep white text readable on 500 and 600 (at least 4.5:1) and keep 400 readable on the dark background; the shipped indigo does both.', 'zorderz' ),
+				__( 'Eleven steps from lightest to darkest. Every themed color in the app is derived from these, in all four display modes, so replacing them re-skins the whole interface without touching CSS. 500 is the main brand color and 600 is its hover and chrome shade. Keep white text readable on 500 and 600 (at least 4.5:1) and keep 400 readable on the dark background; the shipped indigo does both.', 'zorderz' ),
 			],
 			'categories' => [
 				__( 'App categories', 'zorderz' ),
-				__( 'One colour per app category, for custom styles and add-ons (the --cat-* CSS variables). Each starts as the colour of the dashboard group that category sits in. The dashboard groups themselves use a fixed colour-blind-safe set and are not changed here.', 'zorderz' ),
+				__( 'One color per app category, for custom styles and add-ons (the --cat-* CSS variables). Each starts as the color of the dashboard group that category sits in. The dashboard groups themselves use a fixed color-blind-safe set and are not changed here.', 'zorderz' ),
 			],
 		];
 		?>
 		<h2><?php esc_html_e( 'Appearance', 'zorderz' ); ?></h2>
 		<p class="description" style="max-width:46em">
-			<?php esc_html_e( 'Leave a swatch blank to return it to the shipped default. Only colours you actually change are emitted, so an untouched palette costs nothing.', 'zorderz' ); ?>
+			<?php esc_html_e( 'Leave a swatch blank to return it to the shipped default. Only colors you actually change are emitted, so an untouched palette costs nothing.', 'zorderz' ); ?>
 		</p>
 		<form method="post" action="">
 			<?php wp_nonce_field( 'zdz_bp_save_brand' ); ?>
@@ -711,13 +785,17 @@ class ZDZ_Business_Profile_Admin {
 		}
 		$packs   = ZDZ_Identity_Pack::discover();
 		$applied = ZDZ_Identity_Pack::applied();
-		$preview = isset( $_GET['preview'] ) ? sanitize_key( wp_unslash( $_GET['preview'] ) ) : '';
+		$preview = '' !== self::$uploaded ? self::$uploaded : ( isset( $_GET['preview'] ) ? sanitize_key( wp_unslash( $_GET['preview'] ) ) : '' );
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Identity Pack', 'zorderz' ); ?></h1>
 			<p style="max-width:46em">
-				<?php esc_html_e( 'An Identity Pack is a business as data (names, brand, contact details, role labels) in plain files you can read, review and version. Applying one to a stock Zorderz install turns it into that business\'s app. Nothing is ever applied on its own; you preview the exact changes first.', 'zorderz' ); ?>
+				<?php esc_html_e( 'An Identity Pack is a business as data (names, brand, contact details, role labels) in plain files you can read, review and version. Applying one gives this site that business\'s names, colors, and settings. Nothing is ever applied on its own; you preview the exact changes first.', 'zorderz' ); ?>
 			</p>
+			<?php if ( class_exists( 'ZDZ_Turned_Off' ) ) : ?>
+				<p style="max-width:46em"><?php esc_html_e( 'What still waits for a switch or a value, with or without a pack, is listed here:', 'zorderz' ); ?>
+					<a href="<?php echo esc_url( ZDZ_Turned_Off::url() ); ?>"><?php esc_html_e( 'Turned off as it ships', 'zorderz' ); ?></a></p>
+			<?php endif; ?>
 			<?php self::render_notices(); ?>
 
 			<?php if ( $applied ) : ?>
@@ -728,21 +806,33 @@ class ZDZ_Business_Profile_Admin {
 							/* translators: 1: pack label, 2: timestamp. */
 							esc_html__( 'Currently applied: %1$s (%2$s).', 'zorderz' ),
 							'<strong>' . esc_html( $applied['label'] ) . '</strong>',
-							esc_html( $applied['applied_at'] )
+							esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) strtotime( (string) $applied['applied_at'] ) ) )
 						);
 						?>
 					</p>
 					<form method="post" action="" style="margin-bottom:1em">
 						<?php wp_nonce_field( 'zdz_bp_revert_pack' ); ?>
 						<input type="hidden" name="zdz_bp_action" value="revert_pack">
-						<?php submit_button( __( 'Revert to the snapshot taken before it was applied', 'zorderz' ), 'secondary', 'submit', false ); ?>
+						<?php submit_button( __( 'Take it back: everything as it was before', 'zorderz' ), 'secondary', 'submit', false ); ?>
 					</form>
 				</div>
 			<?php endif; ?>
 
+			<h2><?php esc_html_e( 'Add a pack from your computer', 'zorderz' ); ?></h2>
+			<form method="post" action="" enctype="multipart/form-data">
+				<?php wp_nonce_field( 'zdz_bp_upload_pack' ); ?>
+				<input type="hidden" name="zdz_bp_action" value="upload_pack">
+				<p>
+					<label for="zdz-pack-files"><?php esc_html_e( 'One .zip file, or the pack\'s .yml and .json files together:', 'zorderz' ); ?></label><br>
+					<input type="file" id="zdz-pack-files" name="pack_files[]" multiple accept=".zip,.yml,.yaml,.json">
+					<?php submit_button( __( 'Add and look at the changes', 'zorderz' ), 'secondary', 'submit', false ); ?>
+				</p>
+				<p class="description" style="max-width:46em"><?php esc_html_e( 'Adding a pack changes nothing yet. You see every change first, and nothing is applied until you type the word below it.', 'zorderz' ); ?></p>
+			</form>
+
 			<h2><?php esc_html_e( 'Available packs', 'zorderz' ); ?></h2>
 			<?php if ( ! $packs ) : ?>
-				<p><?php esc_html_e( 'No packs found. Put one in either of these folders and reload:', 'zorderz' ); ?></p>
+				<p><?php esc_html_e( 'No packs found. Add one above, or put one in either of these folders on the server and reload:', 'zorderz' ); ?></p>
 				<ul class="ul-disc">
 					<?php foreach ( ZDZ_Identity_Pack::search_paths() as $path ) : ?>
 						<li><code><?php echo esc_html( $path . '/<your-business>/' ); ?></code></li>
@@ -765,6 +855,15 @@ class ZDZ_Business_Profile_Admin {
 							<td>
 								<strong><?php echo esc_html( $pack['label'] ); ?></strong><br>
 								<code><?php echo esc_html( $slug ); ?></code>
+								<?php $added = ZDZ_Identity_Pack_Upload::added_at( (string) $slug ); ?>
+								<?php if ( $added ) : ?>
+									<br><span class="description">
+									<?php
+									/* translators: %s: date and time */
+									echo esc_html( sprintf( __( 'Added here on %s', 'zorderz' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $added ) ) );
+									?>
+									</span>
+								<?php endif; ?>
 							</td>
 							<td><?php echo esc_html( implode( ', ', $pack['files'] ) ); ?></td>
 							<td>
@@ -774,6 +873,14 @@ class ZDZ_Business_Profile_Admin {
 								<a class="button" href="<?php echo esc_url( add_query_arg( [ 'page' => self::PACK, 'preview' => $slug ], admin_url( 'admin.php' ) ) ); ?>">
 									<?php esc_html_e( 'Preview changes', 'zorderz' ); ?>
 								</a>
+								<?php if ( ZDZ_Identity_Pack_Upload::came_from_page( (string) $slug ) ) : ?>
+									<form method="post" action="" style="display:inline-block;margin-top:6px">
+										<?php wp_nonce_field( 'zdz_bp_remove_pack' ); ?>
+										<input type="hidden" name="zdz_bp_action" value="remove_pack">
+										<input type="hidden" name="pack" value="<?php echo esc_attr( $slug ); ?>">
+										<button class="button button-link-delete"><?php esc_html_e( 'Remove its files', 'zorderz' ); ?></button>
+									</form>
+								<?php endif; ?>
 							</td>
 						</tr>
 					<?php endforeach; ?>
@@ -810,7 +917,9 @@ class ZDZ_Business_Profile_Admin {
 			<div class="notice notice-error inline"><p><?php echo esc_html( $err ); ?></p></div>
 		<?php endforeach; ?>
 
-		<?php if ( ! $p['changes'] ) : ?>
+		<?php if ( ! $p['changes'] && $p['errors'] ) : ?>
+			<p><?php esc_html_e( 'Nothing of this pack can be applied as it is.', 'zorderz' ); ?></p>
+		<?php elseif ( ! $p['changes'] ) : ?>
 			<p><?php esc_html_e( 'Nothing would change: every value in this pack already matches what is stored.', 'zorderz' ); ?></p>
 		<?php else : ?>
 			<p class="description">
@@ -835,7 +944,7 @@ class ZDZ_Business_Profile_Admin {
 						<td><?php echo esc_html( $c['file'] ); ?></td>
 						<td><code><?php echo esc_html( $c['path'] ); ?></code></td>
 						<td><?php echo '' === $c['from'] ? '<em style="color:#646970">' . esc_html__( '(empty)', 'zorderz' ) . '</em>' : esc_html( $c['from'] ); ?></td>
-						<td><strong><?php echo esc_html( $c['to'] ); ?></strong></td>
+						<td><?php echo '' === $c['to'] ? '<em style="color:#646970">' . esc_html__( '(empty)', 'zorderz' ) . '</em>' : '<strong>' . esc_html( $c['to'] ) . '</strong>'; ?></td>
 					</tr>
 				<?php endforeach; ?>
 				</tbody>
@@ -935,10 +1044,10 @@ class ZDZ_Business_Profile_Admin {
 			<?php foreach ( array_reverse( $log ) as $row ) : ?>
 				<?php $user = get_userdata( (int) ( $row['by'] ?? 0 ) ); ?>
 				<tr>
-					<td><?php echo esc_html( (string) ( $row['at'] ?? '' ) ); ?></td>
-					<td><code><?php echo esc_html( (string) ( $row['pack'] ?? '' ) ); ?></code></td>
+					<td><?php echo esc_html( empty( $row['at'] ) ? '' : wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) strtotime( (string) $row['at'] ) ) ); ?></td>
+					<td><?php echo '(revert)' === ( $row['pack'] ?? '' ) ? esc_html__( 'Taken back', 'zorderz' ) : '<code>' . esc_html( (string) ( $row['pack'] ?? '' ) ) . '</code>'; ?></td>
 					<td><?php echo esc_html( $user ? $user->display_name : __( 'unknown', 'zorderz' ) ); ?></td>
-					<td><?php echo esc_html( implode( ' ', (array) ( $row['messages'] ?? [] ) ) ); ?></td>
+					<td><?php echo implode( '<br>', array_map( 'esc_html', array_map( 'strval', (array) ( $row['messages'] ?? [] ) ) ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- each line escaped ?></td>
 				</tr>
 			<?php endforeach; ?>
 			</tbody>

@@ -11,13 +11,12 @@
  * It is NEVER localized to JS, never returned by REST, and the admin screen
  * shows only whether it is set (not the value).
  *
- * v1.6.0 adds the Connected Calendars (per-user OAuth) config block: Google +
- * Microsoft delegated app credentials. Same posture — each secret lives in
+ * The Connected Calendars (per-user OAuth) config block: Google + Microsoft
+ * delegated app credentials. The same care: each secret lives in
  * its own isolated option (`zsch_google_secret`, `zsch_ms_delegated_secret`,
  * exactly like `zsch_graph_secret`), write-only from the admin screen,
  * never sent to the browser, never logged.
  *
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -30,7 +29,7 @@ class ZSCH_Settings {
 	const OPT_SECRET = 'zsch_graph_secret'; // client secret (isolated)
 	const OPT_TOKEN  = 'zsch_graph_token';  // cached app-only bearer + expiry
 
-	// v1.6.0 — Connected Calendars (per-user OAuth) config.
+	// Connected Calendars (per-user OAuth) config.
 	const OPT_CONNCAL_CONFIG    = 'zsch_conncal_config';      // google_client_id, ms_client_id, conflict_policy
 	const OPT_GOOGLE_SECRET     = 'zsch_google_secret';       // Google OAuth client secret (isolated)
 	const OPT_MS_DELEG_SECRET   = 'zsch_ms_delegated_secret'; // Microsoft delegated-app secret (isolated)
@@ -87,9 +86,8 @@ class ZSCH_Settings {
 		return wp_parse_args( $cfg, array(
 			'tenant_id'    => '',
 			'client_id'    => '',
-			// Ships EMPTY — the effective tenant time zone is resolved by
-			// default_tz() from the Business Profile / site config, never a
-			// hardcoded region. An admin may still pin one here explicitly.
+			// Empty: default_tz() takes the Business Profile's or the site's. An
+			// admin may pin one here.
 			'default_tz'   => '',
 			'sync_enabled' => false,
 		) );
@@ -153,32 +151,24 @@ class ZSCH_Settings {
 	}
 
 	/**
-	 * Default tenant time zone (IANA), used when a user's mailbox tz is unknown.
+	 * The business's time zone (IANA), used when a user's mailbox tz is unknown.
 	 *
 	 * @return string
 	 */
 	public static function default_tz() {
-		// 1) A future shared Core setting, if the theme ships one (so the plugin
-		//    and any shared ZDZ_Core_Graph client agree on the tenant tz).
-		if ( class_exists( 'ZDZ_Core_Settings' ) && method_exists( 'ZDZ_Core_Settings', 'get_graph_default_tz' ) ) {
-			$tz = (string) ZDZ_Core_Settings::get_graph_default_tz();
-			if ( '' !== $tz ) {
-				return $tz;
-			}
-		}
-		// 2) An explicit admin override on this app's settings screen.
+		// 1) What an administrator pinned on this app's settings screen.
 		$cfg = self::get_config();
 		if ( ! empty( $cfg['default_tz'] ) ) {
 			return $cfg['default_tz'];
 		}
-		// 3) The tenant's Business Profile time zone (Identity).
+		// 2) The Business Profile's time zone.
 		if ( class_exists( 'ZDZ_Business_Profile' ) ) {
 			$tz = (string) ZDZ_Business_Profile::get( 'locale.timezone', '' );
 			if ( '' !== $tz ) {
 				return $tz;
 			}
 		}
-		// 4) The WordPress site's configured time zone — never a hardcoded region.
+		// 3) The WordPress site's.
 		$tz = function_exists( 'wp_timezone_string' ) ? (string) wp_timezone_string() : '';
 		return '' !== $tz ? $tz : 'UTC';
 	}
@@ -212,7 +202,7 @@ class ZSCH_Settings {
 		delete_option( self::OPT_TOKEN );
 	}
 
-	// ── Connected Calendars (v1.6.0, per-user OAuth) ───────────────
+	// ── Connected Calendars (per-user OAuth) ───────────────
 
 	/**
 	 * Connected Calendars config (secrets excluded).
@@ -329,9 +319,9 @@ class ZSCH_Settings {
 	 *
 	 * Matching is EXACT equality against a configured domain, after lowercasing
 	 * and dropping a trailing root dot. Not a substring test, which would accept
-	 * `x@notexample.com` for `example.com`; not a prefix or suffix test, which
-	 * would accept `x@example.com.attacker.net`. Subdomains do NOT match either —
-	 * `x@sub.example.com` is a different mail domain and this function is not
+	 * `x@notours.example` for `ours.example`; not a prefix or suffix test, which
+	 * would accept `x@ours.example.attacker.example`. Subdomains do NOT match either —
+	 * `x@sub.ours.example` is a different mail domain and this function is not
 	 * the place to guess that it is ours.
 	 *
 	 * The domain is taken from the LAST '@', which is what RFC 5321 means by the
@@ -358,5 +348,23 @@ class ZSCH_Settings {
 			return false;
 		}
 		return in_array( $domain, $domains, true );
+	}
+
+	// ── Copies of appointments in people's own calendars ───────────
+
+	/** A person's own choice: "1" or "0", and nothing stored for somebody who never chose. */
+	const META_WRITEBACK_OWN = 'zsch_writeback_own';
+
+	/**
+	 * Do the appointments this person owns go into their own calendar too, or only those somebody else put them on? Yes
+	 * until they say no: most appointments have nobody else on them.
+	 */
+	public static function owner_writeback_for( $user_id ): bool {
+		$v = get_user_meta( (int) $user_id, self::META_WRITEBACK_OWN, true );
+		return ( '' === $v || false === $v || null === $v ) ? true : ( '1' === (string) $v );
+	}
+
+	public static function set_owner_writeback_for( $user_id, $on ): void {
+		update_user_meta( (int) $user_id, self::META_WRITEBACK_OWN, $on ? '1' : '0' );
 	}
 }

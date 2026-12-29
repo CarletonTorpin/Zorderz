@@ -24,7 +24,7 @@ if ( ! class_exists( 'ZTER_App' ) ) {
 				'icon'        => 'map',
 				'cat'         => 'sales',
 				'cc'          => '#E69F00', // the Sales group's colour; the group decides what is drawn
-				'desc'        => __( 'Who gets a new estimate stub and who does a won job: each salesperson\'s ZIP codes, the zones, the rules that pick a person, and what the rules would have chosen.', 'zorderz' ),
+				'desc'        => __( 'Who gets a new estimate stub (an estimate without prices yet) and who does a won job: each salesperson\'s ZIP codes, the zones, the rules that pick a person, and what the rules would have chosen.', 'zorderz' ),
 				'roles'       => array( 'administrator', 'zdz_owner', 'zdz_admin', 'zdz_sales' ), // others by the per-person grant; never the shared device
 				'bridge_type' => 'inline_widget',
 				'admin_url'   => admin_url( 'admin.php?page=zter-settings' ),

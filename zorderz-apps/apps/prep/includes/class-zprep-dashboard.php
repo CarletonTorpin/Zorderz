@@ -1,10 +1,9 @@
 <?php
 /**
- * Zorderz Prep — AJAX endpoints backing the dashboard widget.
+ * Zorderz Prep: the requests of the app's page, the list of jobs to cut, and who may work which job.
  *
- * Every write endpoint re-checks the nonce + real app-access (via ZDZ_Plugin_API, so the
- * shared kiosk can't reach the CRM write path). The heavy orchestration lives in the
- * engine / CRM / parser / billing adapters; this class is the transport.
+ * Every request checks the nonce and that the person may open Prep (ZDZ_Plugin_API), so the shared device never writes to
+ * the CRM. What a request asks for is done by the engine, the reader and the CRM and billing adapters.
  *
  * @package Zorderz\Prep
  */
@@ -12,6 +11,16 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-zprep-colors.php';     // the colour a job is cut in
+require_once __DIR__ . '/class-zprep-grades.php';     // ... and its grade, where the material has more than one
+require_once __DIR__ . '/class-zprep-marks.php';      // what happened to a job: printed, finished, kept in the list
+require_once __DIR__ . '/class-zprep-queue.php';      // which jobs stay in the list, and in which order
+require_once __DIR__ . '/class-zprep-projects.php';   // what the Jobs app knows of a job
+require_once __DIR__ . '/class-zprep-job-sizes.php';  // the sizes typed for a job
+require_once __DIR__ . '/class-zprep-bring.php';      // what goes with a job's ready-made pieces
+require_once __DIR__ . '/class-zprep-job-desk.php';   // a customer's job: opened without a lead, typed, printed, finished
+require_once __DIR__ . '/class-zprep-match-desk.php'; // a job is checked against its invoice or estimate
 
 class ZPREP_Dashboard {
 
@@ -29,9 +38,6 @@ class ZPREP_Dashboard {
 		add_action( 'wp_ajax_zprep_leftovers_update_bin', array( __CLASS__, 'ajax_leftovers_update_bin' ) );
 		add_action( 'wp_ajax_zprep_leftovers_discard', array( __CLASS__, 'ajax_leftovers_discard' ) );
 		add_action( 'wp_ajax_zprep_leftovers_export_csv', array( __CLASS__, 'ajax_leftovers_export_csv' ) );
-		add_action( 'wp_ajax_zprep_cut_state_get', array( __CLASS__, 'ajax_cut_state_get' ) );
-		add_action( 'wp_ajax_zprep_cut_state_mark', array( __CLASS__, 'ajax_cut_state_mark' ) );
-		add_action( 'wp_ajax_zprep_cut_state_reopen', array( __CLASS__, 'ajax_cut_state_reopen' ) );
 		add_action( 'wp_ajax_zprep_section_save', array( __CLASS__, 'ajax_section_save' ) );
 		add_action( 'wp_ajax_zprep_section_list', array( __CLASS__, 'ajax_section_list' ) );
 		add_action( 'wp_ajax_zprep_section_delete', array( __CLASS__, 'ajax_section_delete' ) );
@@ -62,13 +68,13 @@ class ZPREP_Dashboard {
 	/**
 	 * May $uid work this job (open its plan, read or tick its cut ledger, measure its sections, send it)?
 	 *
-	 * A SHOP JOB HAS ONE RULE, ASKED EVERYWHERE: for a remake or an internal order ('remake:<id>') anyone but a
-	 * manager must pass can_work_remake(), whichever handler is asked. Otherwise a person who could not mark another
-	 * person's shop job cut could still open its plan and tick its ledger (which the year-end page reads "cut by"
-	 * from) by posting its key.
+	 * A SHOP JOB HAS ONE RULE, ASKED EVERYWHERE: for a remake or an internal order ('remake:<id>') everyone must pass
+	 * can_work_remake(), whichever handler is asked. Otherwise a person who could not mark another person's shop job cut
+	 * could still open its plan and tick its ledger (which the year-end page reads "cut by" from) by posting its key.
 	 *
 	 * For a customer job: a person who only holds job assignments may work only those; managers and team members
-	 * pass. A job may be assigned under its estimate number or its CRM lead: either key counts.
+	 * pass. A job may be assigned under its estimate number, its invoice's, or its CRM lead: each key counts. A job that
+	 * only the Jobs app has is open to whoever Jobs lets open its Project.
 	 */
 	public static function job_scope_allows( int $uid, int $lead_id, string $source_job ): bool {
 		if ( $uid <= 0 ) {
@@ -76,16 +82,19 @@ class ZPREP_Dashboard {
 		}
 		$key = class_exists( 'ZPREP_Assignments' ) ? ZPREP_Assignments::job_key_for( $lead_id, $source_job ) : '';
 		if ( 0 === strpos( $key, 'remake:' ) ) {
-			if ( self::is_manager( $uid ) ) {
-				return true;
-			}
 			$rid = class_exists( 'ZPREP_Remakes' ) ? ZPREP_Remakes::id_from_job_key( $key ) : 0;
 			return $rid > 0 && self::can_work_remake( $uid, $rid );
+		}
+		if ( 0 === strpos( $key, ZPREP_Projects::PREFIX ) && ! ZPREP_Projects::may_open( $uid, ZPREP_Projects::id_of( $key ) ) ) {
+			return false;
 		}
 		if ( 'assignee' !== self::queue_mode( $uid ) ) {
 			return true;
 		}
 		$keys = array( $key );
+		if ( 0 === strpos( $key, 'inv:' ) ) {
+			$keys[] = 'est:' . substr( $key, 4 ); // a card from an invoice was given under this key before invoices had one of their own
+		}
 		if ( $lead_id > 0 ) {
 			$keys[] = 'lead:' . $lead_id;
 		}
@@ -98,7 +107,10 @@ class ZPREP_Dashboard {
 	}
 
 	/** Refuse the request when job_scope_allows() says no. */
-	private static function enforce_job_scope( int $lead_id, string $source_job ): void {
+	public static function enforce_job_scope( int $lead_id, string $source_job ): void {
+		if ( ! ZPREP_Test_Jobs::open_to( (int) get_current_user_id(), $lead_id, $source_job ) ) {
+			wp_send_json_error( array( 'message' => __( 'This job is not open to you.', 'zorderz' ) ), 403 );
+		}
 		if ( ! self::job_scope_allows( (int) get_current_user_id(), $lead_id, $source_job ) ) {
 			wp_send_json_error( array( 'message' => __( 'You can only work the jobs assigned to you.', 'zorderz' ) ), 403 );
 		}
@@ -116,6 +128,9 @@ class ZPREP_Dashboard {
 	 *                                    nobody's: a remake is not listed for everyone.
 	 *   a person who only holds assignments, a person without Prep, the shared device     no
 	 *
+	 * An order the shop sent that nobody has taken is nobody's to work yet, assigned or not. A test order is its maker's
+	 * and that account's administrator's, whatever anybody else's role is (ZPREP_Privacy_View::sees()).
+	 *
 	 * shop_jobs_for() and this must agree: a card is shown exactly to those whose press it will take.
 	 */
 	public static function can_work_remake( int $uid, int $remake_id ): bool {
@@ -125,14 +140,20 @@ class ZPREP_Dashboard {
 		if ( ZPREP_Assignments::is_shared_device( $uid ) ) {
 			return false; // the shared device is never a person who is given work, or named as having done it
 		}
+		$row = ZPREP_Remakes::get( $remake_id );
+		if ( ZPREP_Remakes::is_test( $row ) ) {
+			return ZPREP_Privacy_View::sees( $row, $uid );
+		}
 		if ( self::is_manager( $uid ) ) {
 			return true;
 		}
 		$key = ZPREP_Remakes::job_key( $remake_id );
+		if ( ZPREP_Remakes::is_asked( $row ) ) {
+			return false;
+		}
 		if ( ZPREP_Assignments::viewer_assigned_to_job( $uid, $key ) ) {
 			return true;
 		}
-		$row = ZPREP_Remakes::get( $remake_id );
 		if ( ! $row || ! ZPREP_Remakes::is_internal( $row ) ) {
 			return false;
 		}
@@ -151,8 +172,10 @@ class ZPREP_Dashboard {
 	}
 
 	/**
-	 * The shop's own jobs in $uid's cut list, as cards (no money on a card). An internal order is listed the
-	 * moment a manager saves it: there is no approval step, so "open" is the whole test.
+	 * The shop's own jobs in $uid's cut list, as cards (no money on a card). An internal order a manager saves is listed at
+	 * once: "open" is the whole test. One the shop SENT waits ('asked'): it is listed first of all, for whoever takes shop
+	 * orders and for the person who sent it, and for nobody else until it is taken. A test order is listed for its maker
+	 * and that account's administrator only.
 	 *
 	 *   a manager                 top: every open internal order. tail: every open or cut remake.
 	 *   anyone else with Prep     top: every open internal order that is theirs or nobody's (one assigned to
@@ -182,7 +205,16 @@ class ZPREP_Dashboard {
 			return $out;
 		}
 		$manager = 'manager' === $mode;
+		$takes   = ZPREP_Photo_Order::takes_orders( $uid );
+		foreach ( ZPREP_Remakes::list_asked_internal() as $row ) {
+			if ( ZPREP_Privacy_View::sees( $row, $uid ) && ( $takes || $uid === (int) $row['created_by'] ) ) {
+				$out['top'][] = ZPREP_Remakes::card( $row );
+			}
+		}
 		foreach ( ZPREP_Remakes::list_open_internal() as $row ) {
+			if ( ! ZPREP_Privacy_View::sees( $row, $uid ) ) {
+				continue;
+			}
 			$card = ZPREP_Remakes::card( $row );
 			$to   = (int) $card['assignee_id'];
 			if ( $manager || 0 === $to || $to === $uid ) {
@@ -218,19 +250,8 @@ class ZPREP_Dashboard {
 		return $row;
 	}
 
-	/**
-	 * The stock sheet a job is cut from: only an internal order that names one has one. Everything else, and
-	 * anything unreadable, is null (a roll). Read from the order's own row, never from a request.
-	 *
-	 * @return array{w:int,l:float}|null
-	 */
-	public static function stock_sheet_for_job( string $source_job ): ?array {
-		$row = self::internal_row_for_job( $source_job );
-		return $row ? ZPREP_Remakes::stock_sheet( $row ) : null;
-	}
-
 	/** Manager-only endpoints (owner/admin level), on top of the normal guard. */
-	private static function manager_guard(): void {
+	public static function manager_guard(): void {
 		self::guard();
 		if ( ! self::is_manager( (int) get_current_user_id() ) ) {
 			wp_send_json_error( array( 'message' => __( 'Only a manager can do that.', 'zorderz' ) ), 403 );
@@ -240,7 +261,7 @@ class ZPREP_Dashboard {
 	/**
 	 * Server-authoritative app-access check. Uses the theme's canonical resolver so only
 	 * users the platform would show the Prep tile to (owner/admin + explicitly-assigned
-	 * roles) pass; the shared kiosk is locked out.
+	 * roles) pass; the shared device never does.
 	 */
 	public static function user_can_access( ?int $user_id = null ): bool {
 		$user_id = $user_id ?? get_current_user_id();
@@ -253,14 +274,23 @@ class ZPREP_Dashboard {
 		return user_can( $user_id, 'manage_options' );
 	}
 
-	/** Guard: keep AJAX JSON clean, verify nonce, gate on real app-access. */
-	private static function guard(): void {
+	/**
+	 * Guard: keep AJAX JSON clean, verify nonce, gate on real app-access. For an account in Privacy View no buffer is ever
+	 * ENDED here: the ones below this point code its reply, and without them it would leave as it is.
+	 */
+	public static function guard(): void {
 		if ( ! headers_sent() ) {
 			@ini_set( 'display_errors', '0' );
-			while ( ob_get_level() > 0 ) {
-				@ob_end_clean();
+			if ( ZPREP_Privacy_View::on() ) {
+				if ( ob_get_level() > 0 ) {
+					@ob_clean();
+				}
+			} else {
+				while ( ob_get_level() > 0 ) {
+					@ob_end_clean();
+				}
+				ob_start();
 			}
-			ob_start();
 		}
 		check_ajax_referer( ZPREP_NONCE, 'nonce' );
 		if ( ! self::user_can_access() ) {
@@ -280,89 +310,112 @@ class ZPREP_Dashboard {
 	 * ================================================================ */
 	public static function ajax_lookup(): void {
 		self::guard();
-		if ( 'assignee' === self::queue_mode( (int) get_current_user_id() ) ) {
+		$viewer = (int) get_current_user_id();
+		$query  = isset( $_POST['query'] ) ? sanitize_text_field( wp_unslash( $_POST['query'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$card   = ZPREP_Job_Desk::posted_card();
+		$mine   = 'assignee' === self::queue_mode( $viewer );
+		// Somebody who works only the jobs given to them searches for nothing. A card of their own list, which came from
+		// billing and has no lead, still opens.
+		if ( $mine && ( '' === $card['key'] || ! self::job_scope_allows( $viewer, 0, $card['key'] ) ) ) {
 			wp_send_json_error( array( 'message' => __( 'You can only work the jobs assigned to you.', 'zorderz' ) ), 403 );
 		}
-		$query = isset( $_POST['query'] ) ? sanitize_text_field( wp_unslash( $_POST['query'] ) ) : '';
-		if ( '' === $query ) {
+		if ( '' === $query && '' === $card['key'] ) {
 			wp_send_json_error( array( 'message' => __( 'Please enter a search term.', 'zorderz' ) ) );
 		}
 
 		$crm = new ZPREP_Crm();
-		if ( $crm->is_ready() ) {
-			$all_leads = $crm->find_all_leads_for_query( $query );
-
-			if ( count( $all_leads ) === 1 ) {
-				$lead      = $all_leads[0];
-				$block     = $crm->pick_measurement_block( $lead['notes'] );
-				$meta      = self::extract_job_meta_from_note( $block );
-				$est_num   = $meta['estimate_number'] ?? $lead['meta']['estimate_number'] ?? '';
-				// Server-bake the install date (both arms) so the cut sheet's Install line paints
-				// without a second round trip. DISPLAY-ONLY; degrades to null when jobs is absent.
-				$install   = ZPREP_Install_Date::for_reference( (int) $lead['id'], (string) $est_num, (int) get_current_user_id() );
-				wp_send_json_success(
-					array(
-						'source'    => 'crm',
-						'query'     => $query,
-						'lead_id'   => $lead['id'],
-						'lead_desc' => $lead['description'],
-						'customer'  => array(
-							'name'            => $meta['customer'] ?? $lead['meta']['customer'] ?? $query,
-							'email'           => $meta['email'] ?? '',
-							'phone'           => $meta['phone'] ?? '',
-							'address'         => $meta['address'] ?? '',
-							'estimate_number' => $est_num,
-							'salesperson'     => $meta['salesperson'] ?? '',
-						),
-						'install'   => $install,
-						'notes'     => $lead['notes'],
-						'trace'     => $crm->get_last_trace(),
-					)
-				);
+		if ( '' !== $card['key'] ) { // a card of the list was tapped: that job, not whatever its number or its name also finds
+			$found = ZPREP_Job_Desk::open_card( $card, $crm, $viewer, $mine );
+			if ( ! $found ) {
+				wp_send_json_error( array( 'message' => __( 'No matching jobs found.', 'zorderz' ) ) );
 			}
-
-			if ( count( $all_leads ) > 1 ) {
-				$choices = array();
-				foreach ( $all_leads as $lead ) {
-					$choices[] = array(
-						'lead_id'      => $lead['id'],
-						'description'  => $lead['description'],
-						'customer'     => $lead['meta']['customer'] ?? '',
-						'city'         => $lead['meta']['city'] ?? '',
-						'date'         => $lead['meta']['date'] ?? '',
-						'cut_count' => (int) ( $lead['meta']['cut_count'] ?? 0 ),
-						'estimate_num' => $lead['meta']['estimate_number'] ?? '',
-						'notes'        => $lead['notes'],
-					);
-				}
-				// Server-bake the install date onto each picker row (both arms, one batch).
-				// DISPLAY-ONLY: annotate never reorders/filters the choices.
-				$choices = ZPREP_Install_Date::annotate_jobs( $choices, (int) get_current_user_id() );
-				wp_send_json_success( array( 'source' => 'crm_multi', 'query' => $query, 'leads' => $choices, 'trace' => $crm->get_last_trace() ) );
+			wp_send_json_success( $found );
+		}
+		if ( $crm->is_ready() ) {
+			$tests_out = 0;
+			$all_leads = ZPREP_Test_Jobs::leads( $crm->find_all_leads_for_query( $query ), $viewer, $tests_out );
+			$trace     = $tests_out > 0 ? array() : $crm->get_last_trace(); // its counts would tell of a lead left out
+			if ( $tests_out > 0 && ! $all_leads ) {
+				wp_send_json_error( array( 'message' => __( 'No matching jobs found.', 'zorderz' ) ) );
+			}
+			if ( $all_leads ) {
+				wp_send_json_success( self::leads_found( $crm, $all_leads, $query, $viewer ) + array( 'trace' => $trace ) );
 			}
 		}
 
-		// Fallback: billing.
-		$fb = new ZPREP_Billing();
-		if ( ! $fb->is_ready() ) {
-			$trace = $crm->is_ready() ? $crm->get_last_trace() : array( 'CRM not configured.' );
+		// Then billing, then the Projects of the Jobs app: a job either of them has is planned from sizes typed here.
+		$fb        = new ZPREP_Billing();
+		$result    = $fb->is_ready() ? $fb->search( $query ) : array();
+		$tests_out = 0;
+		$found     = ZPREP_Test_Jobs::estimates( (array) ( $result['matches'] ?? array() ), $viewer, $tests_out );
+		if ( $fb->is_ready() ) {
+			$found = array_merge( $found, ZPREP_Job_Desk::invoices_numbered( $fb, $query, $viewer, $found ) );
+		}
+		if ( $found ) {
+			wp_send_json_success( array( 'source' => 'billing', 'query' => $query, 'matches' => ZPREP_Job_Desk::matches( $found, $viewer ) ) );
+		}
+		$projects = $tests_out > 0 ? array() : ZPREP_Job_Desk::projects( $query, $viewer );
+		if ( $projects ) {
+			wp_send_json_success( array( 'source' => 'jobs', 'query' => $query, 'matches' => $projects ) );
+		}
+		if ( ! $fb->is_ready() || $tests_out > 0 ) {
+			$trace = $tests_out > 0 ? array() : ( $crm->is_ready() ? $crm->get_last_trace() : array( 'CRM not configured.' ) );
 			wp_send_json_error( array( 'message' => __( 'No matching jobs found.', 'zorderz' ), 'trace' => $trace ) );
 		}
-		$result = $fb->search( $query );
-		if ( 'ok' !== $result['status'] || empty( $result['matches'] ) ) {
-			wp_send_json_error( array( 'message' => $result['message'] ?? __( 'No jobs found.', 'zorderz' ) ) );
+		wp_send_json_error( array( 'message' => $result['message'] ?? __( 'No jobs found.', 'zorderz' ) ) );
+	}
+
+	/** What the page is sent for the CRM leads a search or a card found: one opens at once, several are picked from. */
+	public static function leads_found( ZPREP_Crm $crm, array $leads, string $query, int $viewer, bool $sure = true ): array {
+		if ( 1 === count( $leads ) && $sure ) {
+			$lead      = $leads[0];
+			$block     = $crm->pick_measurement_block( $lead['notes'] );
+			$meta      = self::extract_job_meta_from_note( $block );
+			$est_num   = $meta['estimate_number'] ?? $lead['meta']['estimate_number'] ?? '';
+			return array(
+				'source'    => 'crm',
+				'query'     => $query,
+				'lead_id'   => $lead['id'],
+				'lead_desc' => $lead['description'],
+				'customer'  => array(
+					'name'            => $meta['customer'] ?? $lead['meta']['customer'] ?? $query,
+					'email'           => $meta['email'] ?? '',
+					'phone'           => $meta['phone'] ?? '',
+					'address'         => $meta['address'] ?? '',
+					'estimate_number' => $est_num,
+					'salesperson'     => $meta['salesperson'] ?? '',
+				),
+				// The install date goes with the job, for the cut sheet's Install line; null without the Jobs app.
+				'install'   => ZPREP_Install_Date::for_reference( (int) $lead['id'], (string) $est_num, $viewer ),
+				'notes'     => $lead['notes'],
+			);
 		}
-		// Server-bake the install date onto each billing match (estimate arm only — a billing
-		// record carries no CRM lead id). DISPLAY-ONLY; degrades to null when jobs is absent.
-		$viewer  = (int) get_current_user_id();
-		$matches = array();
-		foreach ( (array) $result['matches'] as $match ) {
-			if ( is_array( $match ) ) {
-				$match['install_fallback'] = ZPREP_Install_Date::for_reference( 0, (string) ( $match['number'] ?? '' ), $viewer );
+		$choices = array();
+		foreach ( $leads as $lead ) {
+			$choices[] = array(
+				'lead_id'      => $lead['id'],
+				'description'  => $lead['description'],
+				'customer'     => $lead['meta']['customer'] ?? '',
+				'city'         => $lead['meta']['city'] ?? '',
+				'date'         => $lead['meta']['date'] ?? '',
+				'cut_count'    => (int) ( $lead['meta']['cut_count'] ?? 0 ),
+				'estimate_num' => $lead['meta']['estimate_number'] ?? '',
+				'notes'        => $lead['notes'],
+			);
+		}
+		// The install date on each row of the picker, and which of them goes in first (several together show the earliest). The
+		// rows and their order stay as they are.
+		$choices = ZPREP_Install_Date::annotate_jobs( $choices, $viewer, true );
+		$at      = array_filter( array_map( static function ( $c ) { return (int) ( $c['install_ts'] ?? 0 ); }, $choices ) );
+		sort( $at );
+		foreach ( $choices as $i => $c ) {
+			$rank = array_search( (int) ( $c['install_ts'] ?? 0 ), $at, true );
+			unset( $choices[ $i ]['install_ts'], $choices[ $i ]['install_day'] );
+			if ( false !== $rank ) {
+				$choices[ $i ]['install_rank'] = $rank;
 			}
-			$matches[] = $match;
 		}
-		wp_send_json_success( array( 'source' => 'billing', 'query' => $query, 'matches' => $matches ) );
+		return array( 'source' => 'crm_multi', 'query' => $query, 'leads' => $choices );
 	}
 
 	private static function extract_job_meta_from_note( string $block ): array {
@@ -379,8 +432,8 @@ class ZPREP_Dashboard {
 		if ( preg_match( '/Email:\s*(\S+)/i', $block, $m ) ) {
 			$meta['email'] = trim( $m[1] );
 		}
-		if ( preg_match( '/Estimate\s*#?:?\s*(\d+)/i', $block, $m ) ) {
-			$meta['estimate_number'] = trim( $m[1] );
+		if ( '' !== ZPREP_Notes::block_number( $block ) ) {
+			$meta['estimate_number'] = ZPREP_Notes::block_number( $block );
 		}
 		if ( preg_match( '/Salesperson:\s*(.+)/i', $block, $m ) ) {
 			$meta['salesperson'] = trim( $m[1] );
@@ -398,10 +451,13 @@ class ZPREP_Dashboard {
 			wp_send_json_error( array( 'message' => __( 'Missing customer payload.', 'zorderz' ) ) );
 		}
 		$cached_notes = json_decode( isset( $_POST['notes'] ) ? wp_unslash( $_POST['notes'] ) : '', true );
+		$cached_notes = ZPREP_Match_Desk::browser_notes( $cached_notes );
 
 		$crm     = new ZPREP_Crm();
 		$lead_id = isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0;
-		self::enforce_job_scope( $lead_id, isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : (string) ( $customer['estimate_number'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$ref     = is_scalar( $customer['estimate_number'] ?? '' ) ? (string) ( $customer['estimate_number'] ?? '' ) : '';
+		$src     = isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : $ref; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		self::enforce_job_scope( $lead_id, $src );
 		$notes   = array();
 
 		if ( is_array( $cached_notes ) && ! empty( $cached_notes ) ) {
@@ -414,33 +470,48 @@ class ZPREP_Dashboard {
 			}
 		} elseif ( $crm->is_ready() ) {
 			$lead = $crm->find_lead_for_customer( $customer );
-			if ( $lead ) {
+			if ( $lead && ZPREP_Job_Desk::lead_fits( $lead, $customer ) ) { // a search finds whatever holds the number: another customer's sizes are never this job's
 				$lead_id = $lead['id'];
 				$notes   = $lead['notes'];
 			}
 		}
 
-		if ( empty( $notes ) ) {
+		$block = $notes ? $crm->pick_measurement_block( $notes ) : '';
+		// The lead may have been found by a name or an e-mail, so a test is asked about here too, as the queue asks about its
+		// card: by the lead, and by the number its note names. Anyone but the two is answered as for a lead with no notes.
+		$number = self::extract_job_meta_from_note( $block )['estimate_number'] ?? $ref;
+		if ( ! ZPREP_Test_Jobs::open_to( (int) get_current_user_id(), (int) $lead_id, (string) $number ) ) {
 			wp_send_json_error( array( 'message' => __( 'No measurement notes found.', 'zorderz' ) ) );
 		}
-
-		$block = $crm->pick_measurement_block( $notes );
-		if ( '' === $block ) {
-			wp_send_json_error( array( 'message' => __( 'Lead found but no measurement notes posted yet.', 'zorderz' ) ) );
+		// Sizes typed for this job here stand until its lead has measurements of its own.
+		$typed = ZPREP_Job_Sizes::for_job( (int) $lead_id, ZPREP_Test_Jobs::book( (int) $lead_id, $src ) );
+		if ( $typed && ! ZPREP_Notes::reads_as_block( $block ) ) {
+			wp_send_json_success( ZPREP_Job_Desk::typed_reply( $typed, (int) $lead_id, $src, $customer ) );
 		}
+		if ( '' === $block ) {
+			$why = $lead_id > 0 ? __( 'Lead found but no measurement notes posted yet.', 'zorderz' ) : __( 'No measurement notes found.', 'zorderz' );
+			wp_send_json_error( array( 'message' => $why, 'lead_id' => (int) $lead_id, 'can_type' => ZPREP_Job_Desk::may_type( (int) $lead_id, $src ) ) );
+		}
+		// Notes without a measurement block may still say the sizes, in somebody's own words. When nobody can read them, they are typed.
+		$typing = ZPREP_Notes::reads_as_block( $block ) ? array() : array( 'lead_id' => (int) $lead_id, 'can_type' => ZPREP_Job_Desk::may_type( (int) $lead_id, $src ) );
 
 		$parse_input = $crm->build_parse_input( $notes, $block );
+		$check       = ZPREP_Match_Desk::open( $notes, $lead_id, $customer ); // ends the request at a job that is with the office
 
 		$parser = new ZPREP_Parser();
 		if ( ! $parser->is_ready() ) {
-			wp_send_json_error( array( 'message' => __( 'The Ai service is not configured.', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => __( 'The Ai service is not configured.', 'zorderz' ) ) + $typing );
 		}
-		$parsed = $parser->parse_measurements( $parse_input );
+		$parsed = ZPREP_AI::read_notes( $parser, $parse_input, (int) $lead_id, ZPREP_AI::deadline() );
 		if ( ! is_array( $parsed ) ) {
-			wp_send_json_error( array( 'message' => __( 'Ai parser returned no usable data.', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => ZPREP_AI::failure_message( __( 'the notes', 'zorderz' ) ) ) + $typing );
+		}
+		$parsed = ZPREP_Match_Desk::read( $check, $parsed );
+		if ( isset( $parsed['measurements'] ) && is_array( $parsed['measurements'] ) ) {
+			$parsed['measurements'] = ZPREP_Grades::mark( $parsed['measurements'] );
 		}
 
-		wp_send_json_success(
+		wp_send_json_success( ZPREP_Match_Desk::reply( $check,
 			array(
 				'lead_id'             => $lead_id,
 				'raw_note'            => $block,
@@ -448,8 +519,12 @@ class ZPREP_Dashboard {
 				'applied_adjustments' => ( $parse_input !== $block ),
 				'note_count'          => count( $notes ),
 				'parsed'              => $parsed,
-			)
-		);
+				'ai'                  => ZPREP_AI::for_page(),
+				'cut_color'           => ZPREP_Job_Desk::color_for( (int) $lead_id, $src, $customer, ZPREP_Job_Desk::posted_card() ),
+				'bring'               => ZPREP_Bring::for_notes( $notes ),
+				'can_type'            => empty( $parsed['measurements'] ) && ZPREP_Job_Desk::may_type( (int) $lead_id, $src ),
+			) + ( $typed ? array( 'typed_unused' => ZPREP_Job_Sizes::for_page( $typed ) ) : array() )
+		) );
 	}
 
 	/* ================================================================
@@ -463,12 +538,18 @@ class ZPREP_Dashboard {
 		}
 		$use_leftovers = ! empty( $_POST['use_leftovers'] ) && '0' !== $_POST['use_leftovers'];
 		$source_job    = isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : '';
-		$workspace     = isset( $_POST['workspace'] ) ? sanitize_text_field( wp_unslash( $_POST['workspace'] ) ) : 'flat';
+		$workspace     = isset( $_POST['workspace'] ) ? sanitize_text_field( wp_unslash( $_POST['workspace'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::guard()
 		$force_roll    = isset( $_POST['force_roll'] ) ? (int) $_POST['force_roll'] : 0;
 		$debug         = ! empty( $_POST['debug'] ) && '0' !== $_POST['debug'];
 
 		$lead_id = isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0;
 		self::enforce_job_scope( $lead_id, $source_job );
+		// A test is planned without the shop's leftover stock; its offcuts are not logged, nor is it counted or remembered.
+		$test = self::is_test( $lead_id, $source_job );
+		$book = ZPREP_Test_Jobs::book( $lead_id, $source_job ); // what its own records go by
+		if ( $test ) {
+			$use_leftovers = false;
+		}
 
 		// An internal order is planned from its own saved rows and stock, whatever the request carries: the plan on
 		// the screen is then always the order that was saved (and that the year-end page counts).
@@ -490,12 +571,29 @@ class ZPREP_Dashboard {
 			return ! is_array( $m ) || 'section' !== strtolower( (string) ( $m['measure'] ?? '' ) );
 		} ) );
 		if ( class_exists( 'ZPREP_Sections' ) && ! $io_row && ( $lead_id > 0 || '' !== $source_job ) ) {
-			foreach ( ZPREP_Sections::for_job( $lead_id, $source_job ) as $sec ) {
+			foreach ( ZPREP_Sections::for_job( $lead_id, $book ) as $sec ) {
 				foreach ( ZPREP_Sections::to_measurements( $sec ) as $m ) {
 					$measurements[] = $m;
 				}
 			}
 		}
+
+		// With no roll listed there is nothing to plan on: that is said, and the job's records stay as they are.
+		if ( null === $stock_sheet && ! ZPREP_Settings::rolls() ) {
+			wp_send_json_error( array( 'message' => ZPREP_Settings::no_roll_message() ) );
+		}
+
+		// One colour, and where the material has grades one grade, for the whole job: picked on the page, or what its paper says
+		// (ZPREP_Job_Desk::color_for()). It is asked of every row, the measured sections too; a roll there is none of is
+		// refused, never quietly replaced by another. An internal order has its own.
+		$cut_color = $io_row ? '' : strtolower( isset( $_POST['force_color'] ) ? sanitize_text_field( wp_unslash( $_POST['force_color'] ) ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$color_by  = isset( $_POST['force_color_from'] ) ? sanitize_key( wp_unslash( $_POST['force_color_from'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+		$cut_grade = $io_row ? '' : strtolower( isset( $_POST['force_grade'] ) ? sanitize_text_field( wp_unslash( $_POST['force_grade'] ) ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+		$cut_from  = ZPREP_Grades::cut_in( $measurements, $cut_color, $cut_grade, ZPREP_Remakes::id_from_job_key( $source_job ) <= 0 );
+		if ( '' !== $cut_from['missing'] ) {
+			wp_send_json_error( array( 'message' => $cut_from['missing'] ) );
+		}
+		$measurements = $cut_from['rows'];
 
 		$engine = new ZPREP_Engine();
 		$plan   = $engine->compute_plan(
@@ -503,7 +601,7 @@ class ZPREP_Dashboard {
 			array(
 				'use_leftovers' => $use_leftovers,
 				'source_job'    => $source_job,
-				'workspace'     => in_array( $workspace, array( 'flat', 'roller' ), true ) ? $workspace : 'flat',
+				'workspace'     => ZPREP_Engine::TABLE_LARGE === $workspace ? ZPREP_Engine::TABLE_LARGE : ZPREP_Engine::TABLE_SMALL,
 				'force_roll'    => $force_roll,
 				'debug'         => $debug,
 				'stock_sheet'   => $stock_sheet,
@@ -511,25 +609,29 @@ class ZPREP_Dashboard {
 		);
 
 		// A sheet's offcut is not a roll strip: it stays out of the leftover library.
-		if ( '' !== $source_job && null === $stock_sheet ) {
+		if ( '' !== $source_job && null === $stock_sheet && ! $test ) {
 			ZPREP_Leftovers::auto_log_from_plan( $plan, $source_job, get_current_user_id() );
 		}
 		// The job's cut-state rows follow its latest plan (totals; cut counts are kept).
 		if ( class_exists( 'ZPREP_Cut_State' ) && ( $lead_id > 0 || '' !== $source_job ) ) {
-			$plan['cut_state'] = ZPREP_Cut_State::sync_from_plan( $lead_id, $source_job, $plan )['state'];
+			$plan['cut_state'] = ZPREP_Cut_State::sync_from_plan( $lead_id, $book, $plan )['state'];
 		}
-		zprep_usage( 'cut_plan_computed', $lead_id, array( 'once' => 'day' ) );
+		if ( ! $test ) {
+			zprep_usage( 'cut_plan_computed', $lead_id, array( 'once' => 'day' ) );
+		}
 		// Remember this job's plan for its queue card (keyed per job, never by name alone).
 		$customer = isset( $_POST['customer_name'] ) ? sanitize_text_field( wp_unslash( $_POST['customer_name'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
 		// (Not for an internal order: it is not a customer, and its name must never stand in for one here.)
-		if ( class_exists( 'ZPREP_Plan_Preview' ) && '' !== $customer && ! $io_row ) {
+		if ( class_exists( 'ZPREP_Plan_Preview' ) && '' !== $customer && ! $io_row && ! $test ) {
 			ZPREP_Plan_Preview::remember(
 				$customer,
 				isset( $_POST['customer_id'] ) ? sanitize_text_field( wp_unslash( $_POST['customer_id'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
 				$plan,
 				isset( $_POST['card_ref'] ) ? sanitize_text_field( wp_unslash( $_POST['card_ref'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
 				$source_job,
-				$lead_id
+				$lead_id,
+				ZPREP_Colors::PAPER === $color_by ? '' : $cut_color, // picked by hand, now or before: it holds for this job. The paper is read again each time
+				$cut_grade
 			);
 		}
 		wp_send_json_success( $plan );
@@ -542,38 +644,50 @@ class ZPREP_Dashboard {
 		self::guard();
 		$lead_id = isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0;
 		$body    = isset( $_POST['body'] ) ? wp_kses_post( wp_unslash( $_POST['body'] ) ) : '';
-		self::enforce_job_scope( $lead_id, isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
-		if ( $lead_id <= 0 || '' === $body ) {
+		$job     = isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$card    = ZPREP_Job_Desk::posted_card(); // the card of the list it was opened from: that one leaves the list too
+		$uid     = (int) get_current_user_id();
+		self::enforce_job_scope( $lead_id, $job );
+		// A job that came from billing or from Jobs may have no lead: then its cut is recorded here, and there is no note to post.
+		$here = $lead_id <= 0 && ZPREP_Remakes::id_from_job_key( $job ) <= 0 && '' !== ZPREP_Cut_State::default_job_key( 0, $job );
+		if ( '' === $body || ( $lead_id <= 0 && ! $here ) ) {
 			wp_send_json_error( array( 'message' => __( 'Missing lead or note body.', 'zorderz' ) ) );
 		}
+		if ( ZPREP_Test_Jobs::of_job( $lead_id, $job ) > 0 ) { // before anything is recorded or written
+			wp_send_json_error( array( 'message' => ZPREP_Test_Jobs::not_to_crm() ), 403 );
+		}
 		$crm = new ZPREP_Crm();
-		if ( ! $crm->is_ready() ) {
+		if ( ! $here && ! $crm->is_ready() ) {
 			wp_send_json_error( array( 'message' => __( 'The CRM is not configured.', 'zorderz' ) ) );
 		}
 		// "Finished" means the shop's bench work is done: every bench item of the job is
 		// marked cut. Field runs keep their own state (they are cut on site).
-		$source_sync = isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
-		self::mark_bench_complete( $lead_id, $source_sync );
-		$res = $crm->sync_completion( $lead_id, $body );
+		self::mark_bench_complete( $lead_id, $job );
+		$res = $here
+			? array( 'note_ok' => true, 'advance_ok' => false, 'new_stage' => '', 'advance_status' => 'no_lead', 'errors' => array() )
+			: $crm->sync_completion( $lead_id, $body );
 
 		if ( $res['note_ok'] && ! empty( $_POST['reserved_leftover_ids'] ) ) {
 			$ids_raw = wp_unslash( $_POST['reserved_leftover_ids'] );
 			$ids     = is_array( $ids_raw ) ? $ids_raw : json_decode( $ids_raw, true );
-			$source  = isset( $_POST['source_job'] ) ? sanitize_text_field( wp_unslash( $_POST['source_job'] ) ) : '';
 			if ( is_array( $ids ) ) {
 				foreach ( $ids as $lid ) {
-					ZPREP_Leftovers::commit_reservation( (int) $lid, $source );
+					ZPREP_Leftovers::commit_reservation( (int) $lid, $job );
 				}
 			}
 		}
+		// The bench work is done whether or not the CRM took the note, so the other apps are told either way.
+		ZPREP_Job_Desk::finished( $lead_id, $job, $card, $uid );
 
 		if ( ! $res['note_ok'] ) {
-			wp_send_json_error( array( 'message' => __( 'Failed to post note to the CRM.', 'zorderz' ) ) );
+			$why = trim( (string) ( $res['errors'][0] ?? '' ) );
+			wp_send_json_error( array( 'message' => __( 'The pieces are marked as cut, but nothing was posted to the CRM.', 'zorderz' ) . ( '' !== $why ? ' ' . $why : '' ), 'cut' => true ) );
 		}
 		zprep_usage( 'cut_completed', $lead_id );
 		wp_send_json_success(
 			array(
-				'message'        => __( 'Synced to the CRM.', 'zorderz' ),
+				'message'        => $here ? __( 'Recorded as cut.', 'zorderz' ) : __( 'Synced to the CRM.', 'zorderz' ),
+				'here'           => $here,
 				'note_ok'        => $res['note_ok'],
 				'advance_ok'     => $res['advance_ok'],
 				'new_stage'      => $res['new_stage'],
@@ -588,29 +702,48 @@ class ZPREP_Dashboard {
 	 * ================================================================ */
 	public static function ajax_approved_to_cut(): void {
 		self::guard();
-		$q = self::build_queue( (int) get_current_user_id(), true );
+		$me    = (int) get_current_user_id();
+		$pv    = ZPREP_Privacy_View::on(); // an account in Privacy View sets off no billing work
+		$fresh = ! $pv && ! empty( $_POST['fresh'] ) && self::may_ask_billing_again( $me ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above; the value is only looked at for being there.
+		$q     = self::build_queue( $me, ! $pv, false, ! empty( $_POST['all'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
 		wp_send_json_success(
 			array(
 				'configured' => $q['configured'],
 				'stage'      => $q['stage'],
 				'jobs'       => $q['jobs'],
-				'mode'       => self::queue_mode( (int) get_current_user_id() ),
+				'mode'       => self::queue_mode( $me ),
 				'is_admin'   => current_user_can( 'manage_options' ),
 				'trace'      => $q['trace'],
-			)
+				'fresh'      => $fresh,
+			) + array_intersect_key( $q, array( 'match' => 1, 'billing_health' => 1, 'shown' => 1, 'total' => 1, 'more' => 1, 'cleared' => 1, 'billing_age_s' => 1 ) ) // the job check, for a manager; did billing answer; what the list leaves out
 		);
 	}
 
+	/** May this press ask the billing system again? Once in twenty seconds for a person, and in fifteen for everybody together. */
+	private static function may_ask_billing_again( int $uid ): bool {
+		if ( false !== get_transient( 'zprep_fresh_' . $uid ) || false !== get_transient( 'zprep_fresh_any' ) ) {
+			return false; // what was read a moment ago is what there is
+		}
+		set_transient( 'zprep_fresh_' . $uid, 1, 20 );
+		set_transient( 'zprep_fresh_any', 1, 15 );
+		delete_transient( 'zprep_billing_sync_ran' ); // and approved work is looked for again at once
+		ZPREP_Billing::ask_again();
+		return true;
+	}
+
 	/**
-	 * The Approved-to-Cut queue for one person: the CRM cut stage, the billing invoice arm
-	 * (de-duplicated), the billing chain (paperwork date guess, done/paid), the per-job plan
-	 * preview, the install date (jobs answer first) and, for a person who only holds job
-	 * assignments, only their own jobs plus their remakes. Read-only apart from the optional
-	 * billing ground-truth sync, which runs only when $self_heal is true.
+	 * The Approved-to-Cut queue for one person: the CRM cut stage, the billing arms (an approved estimate whose lead is not
+	 * there yet, recent invoices; each de-duplicated), the billing chain (paperwork date guess, done/paid, the colour it
+	 * names), the per-job plan preview, the install date (jobs answer first) and, for a person who only holds job
+	 * assignments, only their own jobs plus their remakes. What is cut leaves it, and so does what is paid and printed; the
+	 * soonest install comes first (ZPREP_Queue). Read-only apart from the optional billing ground-truth sync, which runs only
+	 * when $self_heal is true.
 	 *
+	 * @param bool $with_ts for the counts: every job, with the time of its date.
+	 * @param bool $all     do not stop at the number of jobs the settings name.
 	 * @return array{configured:bool,stage:string,jobs:array,trace:array}
 	 */
-	public static function build_queue( int $me, bool $self_heal, bool $with_ts = false ): array {
+	public static function build_queue( int $me, bool $self_heal, bool $with_ts = false, bool $all = false ): array {
 		$crm  = new ZPREP_Crm();
 		$mode = self::queue_mode( $me );
 		$out  = array( 'configured' => true, 'stage' => ZPREP_Settings::cut_stage_name(), 'jobs' => array(), 'trace' => array() );
@@ -626,8 +759,8 @@ class ZPREP_Dashboard {
 
 		$jobs = $crm->list_leads_by_stage( 100 );
 
-		// Optional billing ground-truth union (off by default).
-		if ( $self_heal && 'yes' === get_option( 'zprep_billing_ground_truth', 'no' ) ) {
+		// Leads whose estimate is approved in billing come to the cut stage first, where the business switched that on.
+		if ( $self_heal && ZPREP_Billing::sync_on() ) {
 			if ( false === get_transient( 'zprep_billing_sync_ran' ) ) {
 				set_transient( 'zprep_billing_sync_ran', 1, MINUTE_IN_SECONDS );
 				$synced = ZPREP_Billing::run_approved_sync( 'widget-open' );
@@ -636,17 +769,16 @@ class ZPREP_Dashboard {
 				}
 			}
 		}
+		$more = $crm->may_be_more();
 
-		// INVOICE ARM — fold recent QUEUE invoices in, deduped against the CRM cards. A job that
-		// HAS an invoice but whose estimate never read accepted/invoiced still surfaces, and never
-		// as a second card for a job already shown (classify_invoice_card). An invoice dedupes only
-		// against OTHER-SOURCE (CRM) cards by customer, and against another invoice only when they
-		// share a billing estimate id — so two distinct invoices for one customer stay two cards.
-		// Degrades to nothing when billing is not configured (list returns []).
+		// Recent invoices are listed too, so that a job whose lead was never moved is not missed, and
+		// never as a second card for a job already shown (classify_invoice_card()). An invoice is the
+		// same job as a CRM card of the same customer, and as another invoice only when both came from
+		// one estimate: two invoices of one customer stay two cards. Without billing there are none.
 		$fbc       = new ZPREP_Billing();
 		$seen_cust = array();
 		$shown     = array(); // [ name, cid ] pairs for the fuzzy fallback
-		$seen_est  = array(); // billing estimate ids shown by the invoice arm (invoice-vs-invoice de-dup)
+		$seen_est  = array(); // billing estimate ids that have a card of their own (invoice-vs-invoice de-dup)
 		foreach ( $jobs as $j ) {
 			$cid0 = (string) ( $j['customer_id'] ?? '' );
 			if ( '' !== $cid0 ) { $seen_cust[ 'c:' . $cid0 ] = true; }
@@ -654,6 +786,18 @@ class ZPREP_Dashboard {
 			if ( '' !== $nm0 ) { $seen_cust[ 'n:' . $nm0 ] = true; }
 			$shown[] = array( (string) ( $j['customer'] ?? '' ), $cid0 );
 		}
+
+		// An estimate approved in billing whose lead the sync could not bring (none was found, or the CRM did not take the
+		// move) gets a card too, where the business has that sync on: the approval is what counts, not the CRM's stage.
+		$approved = $fbc->is_ready() ? $fbc->list_approved_queue_estimates( ZPREP_Match_Desk::lookback_days() ) : null;
+		if ( null !== $approved && ZPREP_Billing::sync_on() ) {
+			$noted = get_option( 'zprep_billing_promotions', array() );
+			foreach ( ZPREP_Queue::approved_cards( $approved, $jobs, is_array( $noted ) ? $noted : array() ) as $card ) {
+				if ( '' !== $card['billing_estimateid'] ) { $seen_est[ $card['billing_estimateid'] ] = true; }
+				$jobs[] = $card;
+			}
+		}
+
 		$possible_days = (int) apply_filters( 'zprep_atc_possible_days', 30 );
 		$invoices      = $fbc->list_recent_queue_invoices();
 		foreach ( $invoices as $inv ) {
@@ -679,25 +823,31 @@ class ZPREP_Dashboard {
 				'estimate_number'    => $inum, // tap/lookup key — an invoice # resolves too
 				'city'               => '',
 				'date'               => '',
-				'screen_count'       => 0,
-				'mesh'               => null,
-				'fb_pending'         => true,
-				'fb_possible'        => $possible,
+				'billing_only'         => true,
+				'billing_possible'        => $possible,
 				'install_fallback'   => null,
 				'billing_source'     => 'invoice',
 				'billing_estimateid' => $eid,
-				'fb_note'            => $possible ? __( 'Possible, not yet approved', 'zorderz' ) : __( 'Invoiced · not yet cut', 'zorderz' ),
+				'billing_note'            => $possible ? __( 'Possible, not yet approved', 'zorderz' ) : __( 'Invoiced · not yet cut', 'zorderz' ),
 			);
 		}
 
 		// BILLING CHAIN — the newest billing document of each card gives its paperwork date
 		// guess and its done/paid state. Display and retirement only; the jobs app's date
 		// still wins (ZPREP_Install_Date::precedence()).
-		if ( class_exists( 'ZPREP_Billing_Chain' ) && $fbc->is_ready() ) {
-			$chain = ZPREP_Billing_Chain::apply( $jobs, $fbc->list_approved_queue_estimates( 60 ), $invoices );
-			$jobs  = $chain['jobs'];
+		if ( null !== $approved ) {
+			$chain = ZPREP_Billing_Chain::apply( $jobs, $approved, $invoices );
+			$jobs  = ZPREP_Queue::with_estimate_behind( $chain['jobs'], $approved );
 			$out['trace'] = array_merge( $out['trace'], $chain['trace'] );
 		}
+
+		// A job Jobs names a test is the two's who may see it; for them it is marked. Asked before any date is looked up.
+		$tests_out = 0;
+		$jobs      = ZPREP_Test_Jobs::cards( $jobs, $approved, $me, $tests_out );
+
+		// What is cut leaves the list, whichever road its card came by.
+		$to_cut = ZPREP_Queue::without_cut( $jobs, $me );
+		$jobs   = $to_cut['jobs'];
 
 		// PLAN PREVIEW — each card's own last plan (pieces · area), matched per job; a customer
 		// with two jobs on the queue never shows one job's plan on the other's card.
@@ -705,14 +855,36 @@ class ZPREP_Dashboard {
 			$jobs = ZPREP_Plan_Preview::annotate_jobs( $jobs );
 		}
 
-		// FIRST-PAINT SERVER BAKE: resolve the install date for the whole queue via the
-		// two published resolver arms (both lead + estimate keys) and write install_fallback onto
-		// each card, so the install chip paints on first render with no second async round trip.
-		// DISPLAY-ONLY: this ADDS a key and never reorders/filters/drops a card (install is not a
-		// gate or a sort). Degrades to no install line when the jobs resolver is absent.
-		$out['jobs']  = ZPREP_Install_Date::annotate_jobs( $jobs, $me, $with_ts );
-		$out['trace'] = array_merge( $out['trace'], $crm->get_last_trace() );
-		return self::finish_queue( $out, $me, $mode );
+		// The install date on each card, asked once for the whole list: it orders the list, and says whether a paid job is done.
+		// Without the Jobs app there is no install line, and the list keeps the order it came in.
+		$jobs = ZPREP_Install_Date::annotate_jobs( $jobs, $me, true );
+		if ( ZPREP_Queue::scheduled_only() && ZPREP_Install_Date::available() ) {
+			$jobs = ZPREP_Queue::with_a_day( $jobs );
+		}
+		$paid        = ZPREP_Queue::without_paid( $jobs, $to_cut['planned_lead'], $to_cut['planned_est'] );
+		$out['jobs'] = ZPREP_Queue::soonest_first( $paid['jobs'] );
+		// Said to whoever the whole list is for: not to somebody working only their own jobs, nor to somebody who is told nothing
+		// of the jobs that wait for the office.
+		if ( $paid['cleared'] && in_array( $mode, array( 'manager', 'team' ), true ) && ! ZPREP_Match_Desk::strict( $me ) && ! ZPREP_Privacy_View::on( $me ) ) {
+			$out['cleared'] = $paid['cleared'];
+		}
+		$out['trace'] = $tests_out > 0 ? array() : array_merge( $out['trace'], $crm->get_last_trace() ); // its counts would tell of a job left out
+		// THE JOB CHECK: each card held against its invoice or estimate. Off until an administrator switches it on.
+		$out = ZPREP_Match_Desk::queue_step( $out, $approved, $invoices, $me, $mode, $crm );
+		if ( $fbc->is_ready() && ! ZPREP_Billing::lists_answered() && ! ZPREP_Privacy_View::on( $me ) ) {
+			$out['billing_health'] = 'degraded'; // the page says that the list may be missing a job
+		}
+		if ( ZPREP_Billing::read_at() > 0 && ! ZPREP_Privacy_View::on( $me ) ) {
+			$out['billing_age_s'] = max( 0, time() - ZPREP_Billing::read_at() );
+		}
+		if ( $more ) {
+			$out['more'] = true; // the CRM had more leads than one read holds
+		}
+		$out = self::finish_queue( $out, $me, $mode, $with_ts || $all ? 0 : ZPREP_Queue::most() );
+		if ( ! $with_ts ) {
+			$out['jobs'] = ZPREP_Queue::to_send( $out['jobs'] );
+		}
+		return $out;
 	}
 
 	/**
@@ -720,13 +892,21 @@ class ZPREP_Dashboard {
 	 * sees only the jobs assigned to them; a job assigned to someone else is hidden from other
 	 * non-managers. The shop's own jobs are added (shop_jobs_for()): open internal orders and a
 	 * person's assigned remakes above the customer jobs, marked `pinned` so the screen always
-	 * shows them; a manager's remake cards after. Customer cards are never reordered.
+	 * shows them; a manager's remake cards after. Of the customers' jobs the first $most stay (0:
+	 * all), and the answer then says how many there are (`shown`, `total`), counted after everything
+	 * this person may not see was left out.
 	 */
-	private static function finish_queue( array $out, int $me, string $mode ): array {
+	private static function finish_queue( array $out, int $me, string $mode, int $most = 0 ): array {
 		$jobs = $out['jobs'];
 		if ( class_exists( 'ZPREP_Assignments' ) ) {
 			$jobs = ZPREP_Assignments::filter_cards( $jobs, $me, $mode );
 		}
+		$first = ZPREP_Queue::first( $jobs, $most );
+		if ( count( $first['jobs'] ) < $first['total'] ) {
+			$out['shown'] = count( $first['jobs'] );
+			$out['total'] = $first['total'];
+		}
+		$jobs = $first['jobs'];
 		$shop = self::shop_jobs_for( $me, $mode );
 		$top  = array();
 		foreach ( $shop['top'] as $card ) {
@@ -792,6 +972,23 @@ class ZPREP_Dashboard {
 		);
 	}
 
+	/**
+	 * The job a request is about, refused here when it is not this person's: its CRM lead, the number its own records go by
+	 * (ZPREP_Test_Jobs::book()), and whether it is a test, which is counted in no usage.
+	 *
+	 * @return array{0:int,1:string,2:bool}
+	 */
+	private static function own_job(): array {
+		list( $lead_id, $source_job ) = self::job_args();
+		self::enforce_job_scope( $lead_id, $source_job );
+		return array( $lead_id, ZPREP_Test_Jobs::book( $lead_id, $source_job ), self::is_test( $lead_id, $source_job ) );
+	}
+
+	/** Is this job a test: an account's own test order, or a customer's job that Jobs marks as one? */
+	private static function is_test( int $lead_id, string $source_job ): bool {
+		return ZPREP_Privacy_View::is_test_job( $source_job ) || ZPREP_Test_Jobs::of_job( $lead_id, $source_job ) > 0;
+	}
+
 	/** Mark every bench item of a job cut (the shop finished its part). */
 	private static function mark_bench_complete( int $lead_id, string $source_job ): void {
 		if ( ! class_exists( 'ZPREP_Cut_State' ) ) {
@@ -815,51 +1012,19 @@ class ZPREP_Dashboard {
 		}
 	}
 
-	public static function ajax_cut_state_get(): void {
-		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
-		wp_send_json_success( array( 'state' => ZPREP_Cut_State::for_job( $lead_id, $source_job ) ) );
-	}
-
-	public static function ajax_cut_state_mark(): void {
-		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
-		$items = json_decode( isset( $_POST['items'] ) ? (string) wp_unslash( $_POST['items'] ) : '[]', true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce checked in self::guard() above; each decoded item is validated and cast in ZPREP_Cut_State::mark_cut().
-		if ( ! is_array( $items ) || empty( $items ) || count( $items ) > 200 ) {
-			wp_send_json_error( array( 'message' => __( 'Nothing to mark.', 'zorderz' ) ) );
-		}
-		$where = ( isset( $_POST['where'] ) && 'site' === $_POST['where'] ) ? ZPREP_Cut_State::WHERE_SITE : ZPREP_Cut_State::WHERE_SHOP; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::guard() above; the value is only compared to a literal.
-		$res   = ZPREP_Cut_State::mark_cut( $lead_id, $source_job, $items, (int) get_current_user_id(), $where );
-		if ( $res['changed'] > 0 ) {
-			zprep_usage( 'cut_marked', $lead_id );
-		}
-		wp_send_json_success( $res );
-	}
-
-	public static function ajax_cut_state_reopen(): void {
-		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
-		$keys = json_decode( isset( $_POST['item_keys'] ) ? (string) wp_unslash( $_POST['item_keys'] ) : '[]', true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce checked in self::guard() above; each decoded key is cast to a string, capped and used only as a prepared value in ZPREP_Cut_State::reopen().
-		if ( ! is_array( $keys ) || empty( $keys ) ) {
-			wp_send_json_error( array( 'message' => __( 'Nothing to reopen.', 'zorderz' ) ) );
-		}
-		wp_send_json_success( ZPREP_Cut_State::reopen( $lead_id, $source_job, array_slice( $keys, 0, 200 ), (int) get_current_user_id() ) );
-	}
-
 	/* ================================================================
 	 * 5b2. SECTIONS (field measurements of a long run)
 	 * ================================================================ */
 
 	public static function ajax_section_save(): void {
 		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
+		list( $lead_id, $source_job, $test ) = self::own_job();
 		$t   = static function ( string $k ): string {
 			return isset( $_POST[ $k ] ) ? sanitize_text_field( wp_unslash( $_POST[ $k ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- this reader runs after self::guard() above checked the nonce.
 		};
+		if ( 'photo' === $t( 'source' ) && '1' !== $t( 'photo_checked' ) ) { // numbers read from a photo are cut from only once a person has compared them
+			wp_send_json_error( array( 'message' => __( 'These panels were read from a photo. Check each one against the photo, tick that you did, then save.', 'zorderz' ) ) );
+		}
 		$res = ZPREP_Sections::save(
 			array(
 				'id'            => isset( $_POST['id'] ) ? (int) $_POST['id'] : 0, // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
@@ -878,21 +1043,21 @@ class ZPREP_Dashboard {
 		if ( empty( $res['ok'] ) ) {
 			wp_send_json_error( array( 'message' => (string) ( $res['message'] ?? __( 'The section could not be saved.', 'zorderz' ) ) ) );
 		}
-		zprep_usage( 'section_saved', $lead_id );
+		if ( ! $test ) {
+			zprep_usage( 'section_saved', $lead_id );
+		}
 		wp_send_json_success( $res );
 	}
 
 	public static function ajax_section_list(): void {
 		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
-		wp_send_json_success( array( 'sections' => ZPREP_Sections::for_job( $lead_id, $source_job ), 'grace_in' => ZPREP_Sections::grace_in() ) );
+		list( $lead_id, $source_job ) = self::own_job();
+		wp_send_json_success( array( 'sections' => ZPREP_Sections::for_job( $lead_id, $source_job ), 'grace_in' => ZPREP_Sections::grace_in(), 'height_grace_in' => ZPREP_Sections::height_grace_in() ) );
 	}
 
 	public static function ajax_section_delete(): void {
 		self::guard();
-		list( $lead_id, $source_job ) = self::job_args();
-		self::enforce_job_scope( $lead_id, $source_job );
+		list( $lead_id, $source_job ) = self::own_job();
 		$id = isset( $_POST['id'] ) ? (int) $_POST['id'] : 0;
 		if ( $id <= 0 ) {
 			wp_send_json_error( array( 'message' => __( 'Missing section.', 'zorderz' ) ) );
@@ -904,10 +1069,10 @@ class ZPREP_Dashboard {
 	 * 5c. REMAKES + ASSIGNMENTS (managers)
 	 * ================================================================ */
 
-	private static function read_remake_args(): array {
-		$rows = json_decode( isset( $_POST['pieces'] ) ? (string) wp_unslash( $_POST['pieces'] ) : '[]', true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- private helper, called only after self::manager_guard(); the decoded pieces are validated and cast in ZPREP_Remakes::normalize_pieces().
+	public static function read_remake_args(): array {
+		$rows = json_decode( isset( $_POST['pieces'] ) ? (string) wp_unslash( $_POST['pieces'] ) : '[]', true ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- read only after the caller's guard (self::manager_guard(), or ZPREP_Shop_Desk's); the decoded pieces are validated and cast in ZPREP_Remakes::normalize_pieces().
 		$t    = static function ( string $k ): string {
-			return isset( $_POST[ $k ] ) ? sanitize_text_field( wp_unslash( $_POST[ $k ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- private helper, called only after self::manager_guard() checked the nonce.
+			return isset( $_POST[ $k ] ) ? sanitize_text_field( wp_unslash( $_POST[ $k ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read only after the caller's guard checked the nonce.
 		};
 		return array(
 			'parent_job_key' => $t( 'parent_job_key' ),
@@ -915,9 +1080,9 @@ class ZPREP_Dashboard {
 			'customer_label' => $t( 'customer_label' ),
 			'reason_code'    => sanitize_key( $t( 'reason_code' ) ),
 			'reason_text'    => $t( 'reason_text' ),
-			'standard_note'  => isset( $_POST['standard_note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['standard_note'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- private helper, called only after self::manager_guard() checked the nonce.
+			'standard_note'  => isset( $_POST['standard_note'] ) ? sanitize_textarea_field( wp_unslash( $_POST['standard_note'] ) ) : '', // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read only after the caller's guard checked the nonce.
 			'color'          => $t( 'color' ),
-			'force_roll'     => isset( $_POST['force_roll'] ) ? (int) $_POST['force_roll'] : 0, // phpcs:ignore WordPress.Security.NonceVerification.Missing -- private helper, called only after self::manager_guard() checked the nonce.
+			'force_roll'     => isset( $_POST['force_roll'] ) ? (int) $_POST['force_roll'] : 0, // phpcs:ignore WordPress.Security.NonceVerification.Missing -- read only after the caller's guard checked the nonce.
 			'install_date'   => $t( 'install_date' ),
 			'pieces'         => is_array( $rows ) ? $rows : array(),
 			// An internal order's own fields; ZPREP_Remakes::create() checks every one.
@@ -927,6 +1092,9 @@ class ZPREP_Dashboard {
 			'sheet_w'        => $t( 'sheet_w' ),
 			'sheet_l'        => $t( 'sheet_l' ),
 			'stock'          => 'sheet' === $t( 'stock' ) ? 'sheet' : '',
+			// Read from a photo, and each row compared with it by the person saving.
+			'source'         => 'photo' === $t( 'source' ) ? 'photo' : '',
+			'photo_checked'  => '1' === $t( 'photo_checked' ),
 		);
 	}
 
@@ -961,10 +1129,13 @@ class ZPREP_Dashboard {
 		if ( ! $parser->is_ready() ) {
 			wp_send_json_error( array( 'message' => __( 'The Ai reader is not set up. Add the rows by hand below.', 'zorderz' ) ) );
 		}
-		$parsed = $parser->parse_measurements( $text );
+		$parsed = ZPREP_AI::read_cut_list( $parser, $text, ZPREP_AI::deadline( true ) );
+		if ( null === $parsed ) {
+			wp_send_json_error( array( 'message' => ZPREP_AI::failure_message( __( 'the cut list', 'zorderz' ), __( 'Try again, or add the pieces by hand below.', 'zorderz' ) ) ) );
+		}
 		$rows   = ( is_array( $parsed ) && isset( $parsed['measurements'] ) && is_array( $parsed['measurements'] ) ) ? array_values( $parsed['measurements'] ) : array();
 		if ( empty( $rows ) ) {
-			wp_send_json_error( array( 'message' => __( 'No pieces were found in that text. Add them by hand below.', 'zorderz' ) ) );
+			wp_send_json_error( array( 'message' => trim( __( 'No pieces were found in that text. Add them by hand below.', 'zorderz' ) . ' ' . (string) ( ZPREP_AI::for_page()['check'] ?? '' ) ) ) );
 		}
 		$colors = ZPREP_Settings::roll_colors();
 		$out    = array();
@@ -981,8 +1152,8 @@ class ZPREP_Dashboard {
 			);
 		}
 		$parent = array( 'type' => '', 'num' => '' );
-		if ( preg_match( '/\b(?:estimate|est)\s*#?\s*(\d{3,8})\b/i', $text, $mm ) ) {
-			$parent = array( 'type' => 'est', 'num' => $mm[1] );
+		if ( preg_match( '/\b(?:estimate|est)\s*#?\s*' . ZDZ_Doc_Number::TYPED . '/iu', $text, $mm ) ) {
+			$parent = array( 'type' => 'est', 'num' => end( $mm ) );
 		} elseif ( preg_match( '/\blead\s*#?\s*(\d{3,8})\b/i', $text, $mm ) ) {
 			$parent = array( 'type' => 'lead', 'num' => $mm[1] );
 		}
@@ -990,7 +1161,7 @@ class ZPREP_Dashboard {
 		foreach ( $out as $r ) {
 			$pieces += (int) $r['qty'];
 		}
-		wp_send_json_success( array( 'pieces' => $out, 'count' => $pieces, 'parent' => $parent ) );
+		wp_send_json_success( array( 'pieces' => $out, 'count' => $pieces, 'parent' => $parent, 'ai' => ZPREP_AI::for_page() ) );
 	}
 
 	public static function ajax_remakes_list(): void {
@@ -998,7 +1169,7 @@ class ZPREP_Dashboard {
 		$uid  = (int) get_current_user_id();
 		$mode = self::queue_mode( $uid );
 		if ( 'manager' === $mode ) {
-			$cards = array_map( array( 'ZPREP_Remakes', 'card' ), ZPREP_Remakes::list_open() );
+			$cards = array_map( array( 'ZPREP_Remakes', 'card' ), array_filter( ZPREP_Remakes::list_open(), static function ( $row ) use ( $uid ) { return ZPREP_Privacy_View::sees( $row, $uid ); } ) );
 		} elseif ( 'assignee' === $mode || 'team' === $mode ) {
 			$cards = ZPREP_Remakes::cards_for( $uid, false );
 		} else {
@@ -1016,17 +1187,28 @@ class ZPREP_Dashboard {
 		);
 	}
 
+	/**
+	 * Move a shop job on, or remove it: a manager's, for any job they may see; and an account in Privacy View may remove its
+	 * own test order.
+	 */
 	public static function ajax_remake_set_status(): void {
-		self::manager_guard();
-		$id     = isset( $_POST['remake_id'] ) ? (int) $_POST['remake_id'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and manager role checked in self::manager_guard() above.
-		$status = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( $_POST['status'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and manager role checked in self::manager_guard() above.
-		if ( ! ZPREP_Remakes::set_status( $id, $status ) ) {
+		self::guard();
+		$id     = isset( $_POST['remake_id'] ) ? (int) $_POST['remake_id'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$status = isset( $_POST['status'] ) ? sanitize_key( wp_unslash( $_POST['status'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and app access checked in self::guard() above.
+		$uid    = (int) get_current_user_id();
+		$row    = $id > 0 ? ZPREP_Remakes::get( $id ) : null;
+		$may    = ZPREP_Privacy_View::on( $uid ) ? 'void' === $status && ZPREP_Privacy_View::mine( $row, $uid ) : self::is_manager( $uid );
+		if ( ! $may ) {
+			wp_send_json_error( array( 'message' => __( 'Only a manager can do that.', 'zorderz' ) ), 403 );
+		}
+		if ( ! ZPREP_Privacy_View::sees( $row, $uid ) || ! ZPREP_Remakes::set_status( $id, $status ) ) {
 			wp_send_json_error( array( 'message' => __( 'Could not update the status.', 'zorderz' ) ) );
 		}
 		// A removed job is nobody's to cut: its assignment goes with it, so the person it was given to is not left
-		// holding a job that no longer shows.
+		// holding a job that no longer shows, and a notice that it is waiting is taken back.
 		if ( 'void' === $status ) {
-			ZPREP_Assignments::revoke_job( (int) get_current_user_id(), ZPREP_Remakes::job_key( $id ) );
+			ZPREP_Assignments::revoke_job( $uid, ZPREP_Remakes::job_key( $id ), true );
+			ZPREP_Shop_Notice::clear( $id );
 		}
 		$row = ZPREP_Remakes::get( $id );
 		wp_send_json_success( array( 'remake' => $row ? ZPREP_Remakes::card( $row ) : null ) );
@@ -1048,9 +1230,12 @@ class ZPREP_Dashboard {
 		if ( ! $row || 'void' === (string) $row['status'] || ! self::can_work_remake( $uid, $id ) ) {
 			wp_send_json_error( array( 'message' => __( 'That job was not found.', 'zorderz' ) ), 404 );
 		}
+		if ( ZPREP_Remakes::is_asked( $row ) ) { // taking it is what clears the notice about it
+			wp_send_json_error( array( 'message' => __( 'This order is still waiting to be taken. Take it, or give it to someone, before you mark it cut.', 'zorderz' ) ), 409 );
+		}
 		$out = self::mark_remake_cut( $row, $uid, $undo );
 		if ( $out['changed'] > 0 ) {
-			if ( ! $undo ) {
+			if ( ! $undo && ! ZPREP_Remakes::is_test( $row ) ) {
 				zprep_usage( 'cut_marked', 0 );
 			}
 			// The home tile counts open internal orders: have this person's count read again.
@@ -1074,6 +1259,19 @@ class ZPREP_Dashboard {
 		$id       = (int) $row['id'];
 		$job_key  = ZPREP_Remakes::job_key( $id );
 		$internal = ZPREP_Remakes::is_internal( $row );
+
+		// Every piece was cut before the order was entered: there is no plan to record against, so the order itself is.
+		if ( ! $undo && ZPREP_Remakes::nothing_left( $row ) ) {
+			ZPREP_Remakes::set_status( $id, 'cut' );
+			return array(
+				'remake'    => ZPREP_Remakes::card( ZPREP_Remakes::get( $id ) ?? $row ),
+				'cut_state' => ZPREP_Cut_State::pick( ZPREP_Cut_State::rows_for_job( $job_key ) ),
+				'changed'   => 0,
+				'complete'  => true,
+				'nothing'   => true,
+				'refused'   => '',
+			);
+		}
 
 		$plan = null;
 		if ( empty( ZPREP_Cut_State::rows_for_job( $job_key ) ) || ( ! $undo && $internal && ZPREP_Remakes::stock_sheet( $row ) ) ) {
@@ -1172,7 +1370,7 @@ class ZPREP_Dashboard {
 	public static function ajax_assign(): void {
 		self::manager_guard();
 		$job_key = isset( $_POST['job_key'] ) ? sanitize_text_field( wp_unslash( $_POST['job_key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and manager role checked in self::manager_guard() above.
-		if ( ! preg_match( '/^(est|lead|remake):[A-Za-z0-9._-]{1,60}$/', $job_key ) ) {
+		if ( ! preg_match( '/^(?:(est|inv):' . ZDZ_Doc_Number::PART . '|(lead|remake|project):[A-Za-z0-9._-]{1,60})$/uD', $job_key ) ) {
 			wp_send_json_error( array( 'message' => __( 'No job to assign.', 'zorderz' ) ) );
 		}
 		$res = ZPREP_Assignments::create(
@@ -1196,7 +1394,7 @@ class ZPREP_Dashboard {
 	public static function ajax_unassign(): void {
 		self::manager_guard();
 		$job_key = isset( $_POST['job_key'] ) ? sanitize_text_field( wp_unslash( $_POST['job_key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce, app access and manager role checked in self::manager_guard() above.
-		if ( ! ZPREP_Assignments::revoke_job( (int) get_current_user_id(), $job_key ) ) {
+		if ( ! ZPREP_Assignments::may_hold( $job_key, (int) get_current_user_id() ) || ! ZPREP_Assignments::revoke_job( (int) get_current_user_id(), $job_key ) ) {
 			wp_send_json_error( array( 'message' => __( 'Nothing to unassign.', 'zorderz' ) ) );
 		}
 		$out = array( 'unassigned' => true );
@@ -1207,19 +1405,31 @@ class ZPREP_Dashboard {
 		wp_send_json_success( $out );
 	}
 
-	/** People a manager may assign Prep work to: never the shared device; able, when configured. */
+	/**
+	 * People Prep work may be given to: never the shared device; able, when configured. For a manager, and for whoever shop
+	 * orders go to, who picks the person each one is given to.
+	 */
 	public static function ajax_users_list(): void {
-		self::manager_guard();
+		self::guard();
+		if ( ! ZPREP_Photo_Order::takes_orders( (int) get_current_user_id() ) ) {
+			wp_send_json_error( array( 'message' => __( 'Only a manager can do that.', 'zorderz' ) ), 403 );
+		}
 		$labels = ( class_exists( 'ZDZ_User_Roles' ) && method_exists( 'ZDZ_User_Roles', 'get_role_labels' ) ) ? ZDZ_User_Roles::get_role_labels() : array();
 		$out    = array();
-		foreach ( get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 500, 'orderby' => 'display_name' ) ) as $u ) {
+		$admin  = (int) get_current_user_id() === ZPREP_Privacy_View::admin_id(); // the one who can give an account in Privacy View its test orders
+		$everybody = (array) get_users( array( 'fields' => array( 'ID', 'display_name' ), 'number' => 500, 'orderby' => 'display_name' ) );
+		if ( function_exists( 'zdz_people_ready' ) ) {
+			zdz_people_ready( $everybody );
+		}
+		foreach ( $everybody as $u ) {
 			$id = (int) $u->ID;
-			if ( ZPREP_Assignments::is_shared_device( $id ) || ! ZPREP_Assignments::is_able( $id ) ) {
+			$pv = ZPREP_Privacy_View::on( $id );
+			if ( ZPREP_Assignments::is_shared_device( $id ) || ! ZPREP_Assignments::is_able( $id ) || ( $pv && ! $admin ) ) {
 				continue;
 			}
 			$ud    = get_userdata( $id );
 			$role  = $ud ? (string) ( $ud->roles[0] ?? '' ) : '';
-			$out[] = array( 'id' => $id, 'name' => (string) $u->display_name, 'role_label' => (string) ( $labels[ $role ] ?? $role ) );
+			$out[] = array( 'id' => $id, 'name' => (string) $u->display_name, 'role_label' => $pv ? __( 'Privacy View: test orders only', 'zorderz' ) : (string) ( $labels[ $role ] ?? $role ) );
 		}
 		wp_send_json_success( array( 'users' => $out ) );
 	}
@@ -1235,15 +1445,15 @@ class ZPREP_Dashboard {
 		$lead    = isset( $_POST['lead_id'] ) ? (int) $_POST['lead_id'] : 0;
 
 		$when = current_time( 'mysql' );
-		error_log( sprintf( '[Zorderz Prep] PROBLEM REPORT [%s] by %s (uid %d) context="%s" lead=%d detail="%s"', $when, $user->display_name ?: 'unknown', (int) $user->ID, $context, $lead, $detail ) );
-
 		$emailed = false;
 		$admin_email = get_option( 'admin_email', '' );
 		if ( $admin_email ) {
 			$body    = "A Prep user reported a problem.\n\nWhen: {$when}\nUser: " . ( $user->display_name ?: 'unknown' ) . "\nContext: {$context}\n" . ( $lead ? "Lead: #{$lead}\n" : '' ) . "\nNote:\n{$detail}\n";
 			$emailed = (bool) wp_mail( $admin_email, __( 'Zorderz Prep: problem report', 'zorderz' ), $body );
 		}
-		wp_send_json_success( array( 'reported' => true, 'emailed' => $emailed, 'message' => __( 'Thanks, your report was sent to the admin.', 'zorderz' ) ) );
+		// The email holds the words; the log keeps them only where no email went, or the report would be lost.
+		error_log( sprintf( '[Zorderz Prep] PROBLEM REPORT by user %d, lead %d, %s', (int) $user->ID, $lead, $emailed ? 'emailed to the administrator' : sprintf( 'not emailed. In "%s": "%s"', $context, $detail ) ) );
+		wp_send_json_success( array( 'reported' => true, 'emailed' => $emailed, 'message' => $emailed ? __( 'Thanks, your report was sent to the admin.', 'zorderz' ) : __( 'The email to the administrator could not be sent. Your report is kept in the site\'s log: please tell them.', 'zorderz' ) ) );
 	}
 
 	/* ================================================================
@@ -1251,8 +1461,7 @@ class ZPREP_Dashboard {
 	 * ================================================================ */
 	public static function ajax_test_crm(): void {
 		self::admin_guard();
-		$crm = new ZPREP_Crm();
-		wp_send_json_success( array( 'result' => array( 'ok' => $crm->is_ready(), 'message' => $crm->is_ready() ? __( 'CRM configured.', 'zorderz' ) : __( 'CRM not configured (set credentials in Core Settings).', 'zorderz' ) ) ) );
+		wp_send_json_success( array( 'result' => ( new ZPREP_Crm() )->test() ) );
 	}
 
 	public static function ajax_test_billing(): void {
@@ -1263,8 +1472,7 @@ class ZPREP_Dashboard {
 
 	public static function ajax_test_ai(): void {
 		self::admin_guard();
-		$ai = new ZPREP_Parser();
-		wp_send_json_success( array( 'result' => array( 'ok' => $ai->is_ready(), 'message' => $ai->is_ready() ? __( 'Ai service configured.', 'zorderz' ) : __( 'Ai service not configured.', 'zorderz' ) ) ) );
+		wp_send_json_success( array( 'result' => ZPREP_AI::test() ) );
 	}
 
 	/* ================================================================
@@ -1367,8 +1575,7 @@ class ZPREP_Dashboard {
 	 * differently) — but a soundalike surname folds ONLY when a given name also agrees,
 	 * so it never merges two different people who merely sound alike. A soundalike
 	 * surname with surname-only on either side stays DISTINCT (no given to corroborate;
-	 * never merge on sound alone). Guarded by ZDZ_Name_Match — absent, only EXACT
-	 * surnames fold, exactly as before.
+	 * never merge on sound alone). Without ZDZ_Name_Match only exact surnames count.
 	 */
 	public static function same_customer( string $name_a, string $cid_a, string $name_b, string $cid_b ): bool {
 		if ( $cid_a !== '' && $cid_b !== '' ) { return $cid_a === $cid_b; }
@@ -1388,8 +1595,7 @@ class ZPREP_Dashboard {
 	/**
 	 * How does an invoice-sourced card relate to what is already shown?
 	 *
-	 * The Approved-to-Cut queue folds recent queue invoices in AFTER the CRM /
-	 * approved-estimate pass. An invoice that bills a job ALREADY shown from one of
+	 * The list of jobs to cut takes recent invoices AFTER the CRM's jobs. An invoice that bills a job ALREADY shown from one of
 	 * those sources folds into it (dedupe). But two DISTINCT invoices for the SAME
 	 * customer are two different jobs and must each surface — so an invoice dedupes
 	 * ONLY against the OTHER-SOURCE cards (customer match), and against another INVOICE

@@ -1,35 +1,13 @@
 <?php
 /**
- * ZL Dashboard Tile — surface a salesperson's assigned leads on their dashboard.
+ * ZL_Dashboard_Tile: "N leads to contact" on a salesperson's home screen, and who is a salesperson here.
  *
- * ─────────────────────────────────────────────────────────────────────────────
- * WHAT THIS IS
- * ─────────────────────────────────────────────────────────────────────────────
- * Two jobs, both server-authoritative:
+ * The item goes onto the theme's list of things to do (`zdz_dashboard_action_items`). Its numbers are the signed-in person's
+ * own assigned leads, counted on the server, kept for two minutes and counted again when one of them changes. When they
+ * cannot be counted they read zero: a tile must never break the page. The CRM is not asked.
  *
- *  1. REGISTER into the theme's `zdz_dashboard_action_items` filter so a rep's
- *     "you have N leads to contact" item flows into the platform's unified
- *     "Today's Queue" (the theme exposes the filter + GET zorderz/v1/dashboard-items;
- *     the unified frontend render is deferred theme-side, but registering now
- *     means leads light up the moment it ships — and other surfaces can read it).
- *
- *  2. Provide the single, FINDABLE source of truth for "rep mode" decisions:
- *     who is a salesperson (vs admin/operator/kiosk), and what counts they see.
- *     The widget render + AJAX both call these, so the rule lives in one place.
- *
- * ─────────────────────────────────────────────────────────────────────────────
- * RELIABILITY PATTERNS (from the robust-systems research)
- * ─────────────────────────────────────────────────────────────────────────────
- *  • CACHED with a grace fallback. The per-user count is cached in a short
- *    transient (TTL ~2 min) so a dashboard that polls doesn't hammer the DB; the
- *    count query itself is cheap (indexed on assigned_user_id, assigned_at), so
- *    the cache is a courtesy, not a crutch. On any error we return a SAFE zeroed
- *    structure rather than throwing — a dashboard tile must never break the page.
- *  • SERVER-AUTHORITATIVE. Counts are computed from the signed-in user's own
- *    assignment rows (ZL_Lead_Assignment). The UI never decides what a rep may
- *    see; the server scopes it. (RBAC defense-in-depth: the UI adapts for
- *    usability, the server enforces.)
- *  • DECOUPLED from Nutshell. Everything here reads the app's own tables; no CRM call.
+ * is_rep_mode() is the one place that says who sees only their own leads: whoever has the app and is no administrator, no
+ * operator and not the shared device. The widget and its requests both ask it.
  *
  * @package Zorderz\Leads
  */
@@ -64,15 +42,11 @@ class ZL_Dashboard_Tile {
 	}
 
 	/* ═══════════════════════════════════════════════════════════════════════
-	 * REP-MODE DETERMINATION (single source of truth)
+	 * WHO SEES ONLY THEIR OWN LEADS
 	 * ═══════════════════════════════════════════════════════════════════════ */
 
 	/**
-	 * Is this user in "rep mode" for the Leads widget — i.e. a salesperson who
-	 * should see ONLY their assigned leads and NOT the generate controls?
-	 *
-	 * Rep mode = has the app, is NOT an admin/operator, is NOT kiosk.
-	 * (Admins/operators get full mode; kiosk gets no per-user view at all.)
+	 * Does this person see only the leads assigned to them?
 	 *
 	 * @param int|null $user_id
 	 * @return bool
@@ -85,19 +59,17 @@ class ZL_Dashboard_Tile {
 		if ( ! class_exists( 'ZL_Lead_Assignment' ) ) {
 			return false;
 		}
-		// Kiosk is never a rep; admins/operators are full-mode, not rep-mode.
 		if ( ZL_Lead_Assignment::is_kiosk( $user_id ) ) {
 			return false;
 		}
 		if ( ZL_Lead_Assignment::is_lead_admin( $user_id ) ) {
 			return false;
 		}
-		// Anyone else who can use the app is a rep (zdz_sales, zdz_tech, etc.).
 		return user_can( $user_id, 'zdz_access_app' ) || user_can( $user_id, 'read' );
 	}
 
 	/* ═══════════════════════════════════════════════════════════════════════
-	 * COUNTS (cached, safe, authoritative)
+	 * COUNTS
 	 * ═══════════════════════════════════════════════════════════════════════ */
 
 	/**
@@ -129,7 +101,7 @@ class ZL_Dashboard_Tile {
 			set_transient( $key, $counts, self::CACHE_TTL );
 			return $counts;
 		} catch ( \Throwable $e ) {
-			error_log( 'ZL_Dashboard_Tile::get_counts error: ' . $e->getMessage() );
+			error_log( 'Zorderz Leads: _Dashboard_Tile::get_counts error: ' . $e->getMessage() );
 			return $safe;
 		}
 	}
@@ -156,9 +128,7 @@ class ZL_Dashboard_Tile {
 	 * Item shape per the theme contract (handle_dashboard_items):
 	 *   plugin, label, count, app_id, icon, color, urgency.
 	 *
-	 * We surface the rep's OPEN PENDING assigned leads (the actionable backlog),
-	 * highlighting when some arrived today. Returns the items array unchanged
-	 * (with our item appended) so we compose cleanly with other plugins.
+	 * It counts the leads that still wait to be contacted, and says how many of them are new today.
 	 *
 	 * @param array $items   Items registered so far.
 	 * @param int   $user_id The dashboard's current user.
@@ -173,7 +143,6 @@ class ZL_Dashboard_Tile {
 			return $items;
 		}
 
-		// Kiosk gets no per-user queue item (most-restrictive-wins).
 		if ( class_exists( 'ZL_Lead_Assignment' ) && ZL_Lead_Assignment::is_kiosk( $user_id ) ) {
 			return $items;
 		}
@@ -181,7 +150,7 @@ class ZL_Dashboard_Tile {
 		$counts = self::get_counts( $user_id );
 		$open   = (int) $counts['open_pending'];
 		if ( $open <= 0 ) {
-			return $items; // nothing pending → no clutter on the dashboard
+			return $items;
 		}
 
 		$today = (int) $counts['new_today'];

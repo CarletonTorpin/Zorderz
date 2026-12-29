@@ -270,15 +270,6 @@ class ZSCH_Recurrence {
 	}
 
 	/**
-	 * Convenience: just the local wall-clock strings.
-	 *
-	 * @param string $dtstart_local
-	 * @param string $tz
-	 * @param string $rule
-	 * @param array  $opts
-	 * @return array {ok:bool, local?:string[], ...}
-	 */
-	/**
 	 * Expand a BOUNDED rule to its real end, whatever horizon that takes.
 	 *
 	 * ── WHY THIS EXISTS ───────────────────────────────────────────────────────
@@ -394,6 +385,15 @@ class ZSCH_Recurrence {
 		return max( 1, $y ) + 1;
 	}
 
+	/**
+	 * Convenience: just the local wall-clock strings.
+	 *
+	 * @param string $dtstart_local
+	 * @param string $tz
+	 * @param string $rule
+	 * @param array  $opts
+	 * @return array {ok:bool, local?:string[], ...}
+	 */
 	public static function expand_local( $dtstart_local, $tz, $rule, array $opts = array() ) {
 		$r = self::expand( $dtstart_local, $tz, $rule, $opts );
 		if ( empty( $r['ok'] ) ) {
@@ -829,7 +829,6 @@ class ZSCH_Recurrence {
 
 	/* ══ small date helpers — UTC only, so no transition can reach them ═ */
 
-	/** @return string 'Y-m-d' */
 	/**
 	 * A wall-clock time in $zone as an instant (ZSCH_Tzdata::resolve()), or null.
 	 *
@@ -848,6 +847,7 @@ class ZSCH_Recurrence {
 		}
 	}
 
+	/** @return string 'Y-m-d' */
 	private static function add_days( $date, $n ) {
 		$t = strtotime( $date . ' 00:00:00 UTC' ) + ( (int) $n * 86400 );
 		return gmdate( 'Y-m-d', $t );

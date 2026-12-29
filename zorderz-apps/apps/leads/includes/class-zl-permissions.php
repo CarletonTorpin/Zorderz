@@ -1,24 +1,10 @@
 <?php
 /**
- * ZL Permissions — Role-based & username-based feature gating.
+ * ZL_Permissions: what each person may do in Leads.
  *
- * ARCHITECTURE ROLE:
- * Central permission authority for all plugin features. Determines what each
- * user can see and do in both the backend dashboard and the frontend widget.
- *
- * DESIGN:
- * - Permissions are stored in wp_options as JSON (zl_permissions).
- * - Each "feature" is a string key (e.g. 'can_generate_full', 'view_pricing').
- * - Roles get a default set of features.
- * - Per-username overrides can grant ('+feature') or revoke ('!feature') specific capabilities.
- * - Admin (manage_options or zdz_admin) always has all features unless explicitly revoked by username.
- *
- * FUTURE-PROOFING:
- * The 'view_pricing' and 'edit_pricing' features are defined now but unused until
- * the estimate pricing module is built. When that happens, the permission checks
- * are already wired into the AJAX responses and JS rendering.
- *
- * @since 1.5.0
+ * The settings (the option zl_permissions, edited on the settings page) give each role a list of features ("all" for
+ * everything), and one person a feature more ("can_generate_full") or less ("!view_pricing"). A person's own row wins over
+ * their role; an administrator of the site and an owner have everything that is not taken from them by name.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -33,108 +19,98 @@ class ZL_Permissions {
 	const OPTION_KEY = 'zl_permissions';
 
 	/**
-	 * All known feature keys with human-readable labels and descriptions.
-	 * Grouped by category for the admin settings UI.
+	 * Every feature, in groups, with what the settings page says about it.
 	 *
 	 * @return array
 	 */
 	public static function get_feature_definitions() {
 		return array(
 			'generation' => array(
-				'label'    => 'Lead Generation',
+				'label'    => 'Searches',
 				'features' => array(
 					'can_generate_test' => array(
-						'label' => 'Generate Test Batches',
-						'desc'  => 'Run test generation (3 leads, not pushed to CRM).',
+						'label' => 'Run a test search',
+						'desc'  => 'Three leads, not sent to the CRM.',
 					),
 					'can_generate_full' => array(
-						'label' => 'Generate Full Batches',
-						'desc'  => 'Run full generation (pushes leads to Nutshell CRM).',
+						'label' => 'Run a full search',
+						'desc'  => 'The leads it finds may go to the CRM.',
 					),
 					'can_edit_filters' => array(
-						'label' => 'Edit Generation Filters',
-						'desc'  => 'Change salesperson, lookback, product filter, city/zip, spend, demographic.',
+						'label' => 'Change the filters',
+						'desc'  => 'How far back, products, places, and spend.',
 					),
 				),
 			),
 			'crm' => array(
-				'label'    => 'CRM & Lead Management',
+				'label'    => 'The CRM and the leads',
 				'features' => array(
 					'can_sync_nutshell' => array(
-						'label' => 'Sync with Nutshell',
-						'desc'  => 'Pull latest lead statuses from Nutshell CRM.',
+						'label' => 'Read the CRM again',
+						'desc'  => 'Where each lead stands there now.',
 					),
 					'can_send_to_nutshell' => array(
-						'label' => 'Send Test to Nutshell',
-						'desc'  => 'Promote test batch leads to real Nutshell leads.',
+						'label' => 'Send test leads to the CRM',
+						'desc'  => 'The leads of a test search become real ones.',
 					),
 					'can_mark_contacted' => array(
-						'label' => 'Mark Leads Contacted/Skipped',
-						'desc'  => 'Update the contact status of individual leads.',
+						'label' => 'Mark a lead contacted or skipped',
+						'desc'  => 'One lead at a time.',
 					),
 					'can_delete_batch' => array(
-						'label' => 'Delete Batches',
-						'desc'  => 'Permanently remove batches and their leads.',
+						'label' => 'Delete a search',
+						'desc'  => 'With its leads, for good.',
 					),
 				),
 			),
 			'viewing' => array(
-				'label'    => 'Data Visibility',
+				'label'    => 'What is shown',
 				'features' => array(
 					'view_batch_history' => array(
-						'label' => 'View Batch History',
-						'desc'  => 'See the list of past batches and their stats.',
+						'label' => 'See past searches',
+						'desc'  => 'The list, with its figures.',
 					),
 					'view_lead_details' => array(
-						'label' => 'View Lead Details',
-						'desc'  => 'Expand batches to see individual lead cards.',
+						'label' => 'See the leads of a search',
+						'desc'  => 'Each lead\'s card.',
 					),
 					'view_contact_info' => array(
-						'label' => 'View Contact Info',
-						'desc'  => 'See email addresses and phone numbers on lead cards.',
+						'label' => 'See contact details',
+						'desc'  => 'Email addresses and phone numbers.',
 					),
 					'view_pricing' => array(
-						'label' => 'View Pricing / Amounts',
-						'desc'  => 'See dollar amounts in purchase history and spend data. (Future: estimate pricing.)',
-					),
-					'edit_pricing' => array(
-						'label' => 'Edit Pricing / Amounts',
-						'desc'  => 'Modify estimate pricing values. (Future feature; reserved.)',
+						'label' => 'See amounts',
+						'desc'  => 'What a customer bought for how much.',
 					),
 				),
 			),
-			// v2.0.0: Filter visibility and interaction features
 			'filters' => array(
-				'label'    => 'Filter Controls',
+				'label'    => 'Filters that are shown',
 				'features' => array(
 					'can_choose_salesperson' => array(
-						'label' => 'Choose Salesperson',
-						'desc'  => 'Show the salesperson dropdown. Sales users are auto-assigned.',
+						'label' => 'Choose the salesperson',
+						'desc'  => 'Without it a search is for the person who runs it.',
 					),
 					'can_filter_spend' => array(
-						'label' => 'Filter by Spend Range',
-						'desc'  => 'Show the spend range filter fields.',
-					),
-					'can_filter_demographic' => array(
-						'label' => 'Filter by Demographic',
-						'desc'  => 'Show the gender/demographic filter.',
+						'label' => 'Filter by spend',
+						'desc'  => 'From and to an amount.',
 					),
 				),
 			),
 			'interaction' => array(
-				'label'    => 'Lead Interaction',
+				'label'    => 'Working a lead',
 				'features' => array(
 					'can_update_status' => array(
-						'label' => 'Update Lead Status',
-						'desc'  => 'Mark leads as contacted, skipped, or schedule callbacks.',
+						'label' => 'Say how a contact went',
+						'desc'  => 'Contacted, skipped, or call again on a day.',
 					),
 					'can_forward_note' => array(
-						'label' => 'Forward Notes',
-						'desc'  => 'Forward lead info to team members.',
+						'label' => 'Send a lead to a colleague',
+						'desc'  => 'With a note, or as a task.',
 					),
 					'can_view_notes' => array(
-						'label' => 'View Nutshell Notes',
-						'desc'  => 'See Nutshell CRM timeline notes for leads.',
+						'label' => 'See the CRM\'s notes',
+						'desc'  => 'What was written on the lead there.',
 					),
 				),
 			),
@@ -155,8 +131,7 @@ class ZL_Permissions {
 	}
 
 	/**
-	 * Default permission configuration.
-	 * Used on first install (v1.5.0 migration) or if option is missing.
+	 * What each role may do until somebody changes it on the settings page.
 	 *
 	 * @return array
 	 */
@@ -165,8 +140,7 @@ class ZL_Permissions {
 			'roles' => array(
 				'zdz_owner' => array( 'all' ),
 				'zdz_admin' => array( 'all' ),
-				// v2.0.0 — Sales users can generate leads (territory-locked) and interact with them.
-				// They cannot change salesperson, spend range, or demographic filters.
+				// A salesperson searches in their own territories and works what they find.
 				'zdz_sales' => array(
 					'can_generate_test',
 					'can_generate_full',
@@ -196,9 +170,7 @@ class ZL_Permissions {
 				),
 			),
 			'users' => array(
-				// Example: 'john_doe' => array( '!view_pricing' ),
-				// '!' prefix revokes a feature for that specific user.
-				// Without prefix, grants a feature even if their role doesn't have it.
+				// 'alex' => array( '!view_pricing', 'can_generate_full' )
 			),
 		);
 	}
@@ -306,7 +278,7 @@ class ZL_Permissions {
 		if ( user_can( $user_id, 'manage_options' ) ) {
 			return true;
 		}
-		// v1.6.0 — zdz_owner role has full access (the super-admin role)
+		// zdz_owner role has full access (the super-admin role)
 		if ( in_array( 'zdz_owner', (array) $user->roles, true ) ) {
 			return true;
 		}
@@ -328,16 +300,6 @@ class ZL_Permissions {
 	}
 
 	/**
-	 * Convenience: check if CURRENT user has a feature.
-	 *
-	 * @param string $feature
-	 * @return bool
-	 */
-	public static function current_user_can_feature( $feature ) {
-		return self::user_can( $feature );
-	}
-
-	/**
 	 * Get all features the current user has access to.
 	 * Used to build the permission-aware JS config sent to the widget.
 	 *
@@ -356,9 +318,7 @@ class ZL_Permissions {
 	}
 
 	/**
-	 * Scrub pricing/dollar amounts from a text string.
-	 * Used when view_pricing is revoked — prevents data leakage through
-	 * purchase summaries, spend figures, etc.
+	 * A text without its amounts, for someone who may not see them.
 	 *
 	 * @param string $text
 	 * @return string
@@ -367,8 +327,14 @@ class ZL_Permissions {
 		if ( empty( $text ) ) {
 			return $text;
 		}
-		// Replace $1,234.56 patterns with [HIDDEN]
-		return preg_replace( '/\$[\d,]+(?:\.\d{1,2})?/', '[HIDDEN]', $text );
+		// Replace $1,234.56 patterns with [HIDDEN], and sums in the business's own currency, whichever side its sign is on.
+		$find = '\$[\d,]+(?:\.\d{1,2})?';
+		$sign = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::sign() ) : '$';
+		if ( ! in_array( $sign, array( '', '$' ), true ) ) {
+			$sign  = preg_quote( $sign, '/' );
+			$find .= "|{$sign} ?\d(?:[\d.,]*\d)?|\d(?:[\d.,]*\d)? ?{$sign}(?! ?\d)";
+		}
+		return preg_replace( '/' . $find . '/', '[HIDDEN]', $text );
 	}
 
 	/**

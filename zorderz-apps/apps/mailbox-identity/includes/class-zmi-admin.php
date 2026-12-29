@@ -1,19 +1,14 @@
 <?php
 /**
- * ZMI_Admin — the backend surface for the mailbox identity.
+ * ZMI_Admin: the screens for mailbox identities, for administrators only (edit_users, manage_options).
  *
- *   • On the WP user-profile screen (admin editing an account): "Exchange mailbox & aliases"
- *     — primary mailbox (UPN), aliases (CSV), and a "Pull from Microsoft" button. Seeds from
- *     the legacy stores on first view so nothing is lost. All writes go through
- *     ZMI_Store::save_identity() (validated + collision-guarded).
- *   • Settings → Zorderz Mailbox Identity: internal-domain fallback, the service-mailbox
- *     reader roles, the service-mailbox registry, feature flags, and a "seed all from
- *     legacy" action.
+ *   A person's profile: their primary mailbox and other addresses, and "Pull from Microsoft" when it is switched on.
+ *   Settings, Zorderz Mailbox Identity: the business's own domains, who may read a shared mailbox, the shared mailboxes,
+ *   a list to import, and "Fill in everyone" for accounts that have no identity yet.
  *
- * Admin-only throughout (edit_users / manage_options). Nothing here reads mail.
+ * Every write goes through ZMI_Store::save_identity(). Nothing here reads mail.
  *
  * @package Zorderz\Mailbox_Identity
- * @since 1.0.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -45,13 +40,13 @@ class ZMI_Admin {
 		if ( ! current_user_can( 'edit_users' ) || ! ( $user instanceof WP_User ) ) {
 			return;
 		}
-		ZMI_Store::seed_from_legacy( (int) $user->ID ); // idempotent; never clobbers an existing identity
+		ZMI_Store::seed_from_settings( (int) $user->ID ); // an existing identity is left alone
 		$id      = ZMI_Store::identity( (int) $user->ID );
 		$aliases = implode( ', ', $id['aliases'] );
-		$pull_on = ZMI_Store::flag( 'autofill' ); // gated: only offer Pull when auto-fill is switched on
+		$pull_on = ZMI_Store::flag( 'autofill' );
 		?>
-		<h2>Exchange mailbox &amp; aliases</h2>
-		<p class="description">The addresses that <strong>are</strong> this person. Read by the Scheduler (calendar), the Inbox (mail attribution), and login, so mail/invites to any of these map to this one account. Comma-separate aliases.</p>
+		<h2>Mailbox and other addresses</h2>
+		<p class="description">The addresses that <strong>are</strong> this person. The Inbox reads them, so mail to any of them is known as this person's. They change nothing about signing in: which other addresses this person may sign in with is set under Backup sign-in addresses. Separate aliases with commas.</p>
 		<table class="form-table" role="presentation">
 			<tr>
 				<th><label for="zmi_upn">Primary mailbox (UPN)</label></th>
@@ -59,14 +54,14 @@ class ZMI_Admin {
 					<input type="text" name="zmi_upn" id="zmi_upn" class="regular-text"
 						value="<?php echo esc_attr( $id['upn'] ); ?>"
 						placeholder="<?php echo esc_attr( $user->user_email ); ?>" />
-					<p class="description">Defaults to the WP account email if left blank.</p>
+					<p class="description">Left blank: the account's email. Whose calendar the company's Microsoft 365 connection syncs is confirmed under Settings → Zorderz Scheduler → Mailboxes.</p>
 				</td>
 			</tr>
 			<tr>
 				<th><label for="zmi_aliases">Aliases</label></th>
 				<td>
 					<textarea name="zmi_aliases" id="zmi_aliases" class="large-text" rows="2"><?php echo esc_textarea( $aliases ); ?></textarea>
-					<p class="description">Other addresses that land in this mailbox (proxy aliases, a personal alias, etc.). One account per address: a duplicate is rejected and names the current owner.</p>
+					<p class="description">Other addresses that arrive in this mailbox. An address belongs to one account: a duplicate is refused, and you are told who has it.</p>
 				</td>
 			</tr>
 			<?php wp_nonce_field( 'zmi_save_profile_' . (int) $user->ID, 'zmi_profile_nonce' ); ?>
@@ -95,7 +90,7 @@ class ZMI_Admin {
 		$aliases = self::split_csv( isset( $_POST['zmi_aliases'] ) ? sanitize_textarea_field( wp_unslash( $_POST['zmi_aliases'] ) ) : '' );
 
 		$res = ZMI_Store::save_identity( $user_id, $upn, $aliases );
-		self::note( is_wp_error( $res ) ? $res->get_error_message() : 'Exchange identity saved.', is_wp_error( $res ) ? 'error' : 'success' );
+		self::note( is_wp_error( $res ) ? $res->get_error_message() : 'Mailbox and addresses saved.', is_wp_error( $res ) ? 'error' : 'success' );
 	}
 
 	public static function handle_pull(): void {
@@ -120,7 +115,7 @@ class ZMI_Admin {
 				array( 'oid' => $res['oid'] ?: $cur['oid'] )
 			);
 			self::note(
-				is_wp_error( $save ) ? $save->get_error_message() : sprintf( 'Pulled %d alias(es) from Microsoft.', count( $res['aliases'] ) ),
+				is_wp_error( $save ) ? $save->get_error_message() : ( 1 === count( $res['aliases'] ) ? 'Pulled 1 alias from Microsoft.' : sprintf( 'Pulled %d aliases from Microsoft.', count( $res['aliases'] ) ) ),
 				is_wp_error( $save ) ? 'error' : 'success'
 			);
 		}
@@ -138,16 +133,13 @@ class ZMI_Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		$domains  = implode( ', ', ZMI_Store::internal_domains_fallback() );
+		$domains  = implode( ', ', ZMI_Store::internal_domains() );
 		$readers  = ZMI_Store::service_mailbox_reader_roles();
 		$services = ZMI_Store::service_mailboxes();
 		$autofill = ZMI_Store::flag( 'autofill' );
 		$svc_text = '';
 		foreach ( $services as $s ) {
-			$svc_text .= $s['address'] . ' | ' . $s['index_mode'] . ' | ' . ( $s['automated'] ? 'automated' : 'human' ) . ' | ' . (int) $s['owner_service_user'] . "\n";
-		}
-		if ( null === get_option( ZMI_Store::OPT_SERVICE, null ) ) {
-			$svc_text = ZMI_Store::default_service_text(); // pre-seed until first save (ships empty)
+			$svc_text .= $s['address'] . "\n";
 		}
 		$bp_domain = ( class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'get' ) )
 			? strtolower( trim( (string) ZDZ_Business_Profile::get( 'web.app_domain', '' ) ) )
@@ -155,25 +147,21 @@ class ZMI_Admin {
 		?>
 		<div class="wrap">
 			<h1>Zorderz Mailbox Identity</h1>
-			<p class="description">One per-account address book for Microsoft Exchange. This screen sets policy; per-person mailboxes &amp; aliases live on each user's profile.</p>
-
-			<h2>Consumer wiring</h2>
-			<p>Resolver available: <strong><?php echo class_exists( 'ZDZ_Mailbox_Identity' ) ? 'yes' : 'no'; ?></strong>.
-			The Scheduler, the Inbox, and login each read this resolver behind a <code>class_exists()</code> guard, adopted independently. Until a consumer reads it, this module only provides the API and this admin surface. Nothing here reads mail.</p>
+			<p class="description">One address book for the team: which mailbox each person has, and which other addresses reach it. A person's own addresses are on their profile; the settings here hold for everyone. Nothing here reads mail.</p>
 
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="zmi_save_settings" />
 				<?php wp_nonce_field( 'zmi_save_settings' ); ?>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th><label for="zmi_domains">Internal domains (fallback)</label></th>
+						<th><label for="zmi_domains">Your own domains</label></th>
 						<td>
 							<input type="text" name="zmi_domains" id="zmi_domains" class="regular-text" value="<?php echo esc_attr( $domains ); ?>" placeholder="example.com" />
-							<p class="description">Comma-separated; used first. When left blank, falls back to the Business Profile's app domain<?php echo ( '' !== $bp_domain ) ? ' (currently <code>' . esc_html( $bp_domain ) . '</code>)' : ' when the theme provides one'; ?>, else no domain is treated as internal.</p>
+							<p class="description">The Inbox completes a colleague's name with them in a search: alex finds alex@example.com. Separate them with commas. Left blank: the Business Profile's app domain<?php echo ( '' !== $bp_domain ) ? ' (now <code>' . esc_html( $bp_domain ) . '</code>)' : ''; ?>, or none if it has none.</p>
 						</td>
 					</tr>
 					<tr>
-						<th>Service-mailbox readers</th>
+						<th>Who may read shared mailboxes</th>
 						<td>
 							<?php foreach ( get_editable_roles() as $slug => $role ) : ?>
 								<label style="display:inline-block;min-width:220px;">
@@ -181,28 +169,28 @@ class ZMI_Admin {
 									<?php echo esc_html( $role['name'] ); ?>
 								</label>
 							<?php endforeach; ?>
-							<p class="description">Roles permitted to read a shared service mailbox. Company mail, not owner-private; default administrators only.</p>
+							<p class="description">The roles that may read a shared mailbox in the Inbox. Administrators only, unless you choose more.</p>
 						</td>
 					</tr>
 					<tr>
-						<th><label for="zmi_services">Service / shared mailboxes</label></th>
+						<th><label for="zmi_services">Shared mailboxes</label></th>
 						<td>
-							<textarea name="zmi_services" id="zmi_services" class="large-text code" rows="4" placeholder="help@example.com | all | automated | 0"><?php echo esc_textarea( trim( $svc_text ) ); ?></textarea>
-							<p class="description">One per line: <code>address | index_mode(none|external|all) | automated|human | owner_service_user_id</code>. These are internal, never-a-person addresses. Ships empty; indexing them is a later, separately flagged step; here you only register them.</p>
+							<textarea name="zmi_services" id="zmi_services" class="large-text code" rows="4" placeholder="help@example.com"><?php echo esc_textarea( trim( $svc_text ) ); ?></textarea>
+							<p class="description">One address per line. A shared mailbox belongs to the business and is never a person's address.</p>
 						</td>
 					</tr>
 					<tr>
-						<th>Auto-fill</th>
+						<th>Microsoft 365</th>
 						<td><label><input type="checkbox" name="zmi_autofill" value="1" <?php checked( $autofill ); ?> /> Show "Pull aliases from Microsoft" on profiles</label>
-						<p class="description">Needs the Scheduler's Microsoft app to have <code>User.Read.All</code> (application) with admin consent. Off = hand-entry only.</p></td>
+						<p class="description">Needs the Scheduler's Microsoft app to have <code>User.Read.All</code> (application) with admin consent. Off: addresses are typed by hand.</p></td>
 					</tr>
 				</table>
 				<?php submit_button( 'Save settings' ); ?>
 			</form>
 
 			<hr />
-			<h2>Import roster: Exchange mailboxes &amp; aliases</h2>
-			<p class="description">One person per line: <code>Display Name | primary mailbox | alias(es)</code>. <strong>Preview</strong> matches each line to a WP user by email (then exact display name); <strong>Import</strong> writes identities for confident matches only; unmatched lines are reported, never guessed. Shared/service boxes (a support inbox, a sales inbox…) go in the registry above, not here.</p>
+			<h2>Import a list of people</h2>
+			<p class="description">One person per line: <code>Display Name | primary mailbox | other addresses</code>. <strong>Preview</strong> matches each line to an account by address, then by exact display name. <strong>Import</strong> writes the matched lines only; the others are reported, never guessed. Shared mailboxes go in the box above, not here.</p>
 			<?php
 			$pv_key = 'zmi_preview_' . get_current_user_id();
 			$pv     = get_transient( $pv_key );
@@ -222,12 +210,12 @@ class ZMI_Admin {
 			</form>
 
 			<hr />
-			<h2>Seed from legacy</h2>
-			<p>Backfill every user's identity from the existing <code>zsch_mailbox</code> + <code>zdz_login_aliases</code> metas. Idempotent: it never overwrites an identity that's already set.</p>
+			<h2>Fill in everyone</h2>
+			<p>Give every account that has no mailbox identity yet one from what the site already knows: its calendar mailbox and backup sign-in addresses, else its email. An identity that is set stays as it is.</p>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="zmi_seed_all" />
 				<?php wp_nonce_field( 'zmi_seed_all' ); ?>
-				<?php submit_button( 'Seed all users from legacy', 'secondary' ); ?>
+				<?php submit_button( 'Fill in everyone', 'secondary' ); ?>
 			</form>
 		</div>
 		<?php
@@ -244,12 +232,31 @@ class ZMI_Admin {
 		$readers = array_map( 'sanitize_text_field', (array) wp_unslash( $_POST['zmi_readers'] ?? array() ) );
 		update_option( ZMI_Store::OPT_READER_ROLES, $readers ?: array( 'administrator' ) );
 
-		ZMI_Store::set_service_mailboxes( self::parse_services( sanitize_textarea_field( wp_unslash( $_POST['zmi_services'] ?? '' ) ) ) );
+		$shared = self::parse_services( sanitize_textarea_field( wp_unslash( $_POST['zmi_services'] ?? '' ) ) );
+		ZMI_Store::set_service_mailboxes( $shared );
 		ZMI_Store::set_flag( 'autofill', ! empty( $_POST['zmi_autofill'] ) );
 
-		self::note( 'Settings saved.', 'success' );
+		$said = self::about_shared( $shared );
+		self::note( trim( 'Settings saved. ' . $said ), '' === $said ? 'success' : 'warning' );
 		wp_safe_redirect( add_query_arg( 'page', 'zmi-settings', admin_url( 'options-general.php' ) ) );
 		exit;
+	}
+
+	/** What an administrator should know about the shared mailboxes just saved: lines left out, and addresses that are somebody's own. */
+	public static function about_shared( array $rows ): string {
+		$say = array();
+		foreach ( $rows as $r ) {
+			$addr = ZDZ_Mailbox_Identity::normalize( (string) $r['address'] );
+			if ( ! is_email( $addr ) ) {
+				$say[] = sprintf( 'Left out, because it is not an email address: %s.', $r['address'] );
+				continue;
+			}
+			$u = get_user_by( 'email', $addr );
+			if ( $u instanceof WP_User ) {
+				$say[] = sprintf( '%1$s is also the account email of %2$s: while it stands here, it cannot be saved as one of their own addresses.', $addr, $u->display_name );
+			}
+		}
+		return implode( ' ', $say );
 	}
 
 	public static function handle_seed_all(): void {
@@ -259,15 +266,15 @@ class ZMI_Admin {
 		check_admin_referer( 'zmi_seed_all' );
 		$n = 0;
 		foreach ( get_users( array( 'fields' => array( 'ID' ) ) ) as $u ) {
-			ZMI_Store::seed_from_legacy( (int) $u->ID );
+			ZMI_Store::seed_from_settings( (int) $u->ID );
 			$n++;
 		}
-		self::note( sprintf( 'Seeded %d user(s) from legacy metadata.', $n ), 'success' );
+		self::note( 1 === $n ? 'Looked at 1 account.' : sprintf( 'Looked at %d accounts.', $n ), 'success' );
 		wp_safe_redirect( add_query_arg( 'page', 'zmi-settings', admin_url( 'options-general.php' ) ) );
 		exit;
 	}
 
-	/** Roster importer: Preview (dry-run) or Apply (write matched identities). */
+	/** The import: a preview that writes nothing, or the matched lines written. */
 	public static function handle_import(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( 'Denied.' );
@@ -279,9 +286,9 @@ class ZMI_Admin {
 
 		if ( 'apply' === $mode ) {
 			$r   = ZMI_Import::apply( $text );
-			$msg = sprintf( 'Imported %d identity(ies); skipped %d unmatched.', (int) $r['applied'], (int) $r['skipped'] );
+			$msg = sprintf( 'Lines saved: %1$d. Lines that match nobody, left out: %2$d.', (int) $r['applied'], (int) $r['skipped'] );
 			if ( ! empty( $r['errors'] ) ) {
-				$msg .= ' Issues: ' . implode( '; ', array_map( 'strval', $r['errors'] ) );
+				$msg .= ' Not saved: ' . implode( ' ', array_map( 'strval', $r['errors'] ) );
 			}
 			self::note( $msg, empty( $r['errors'] ) ? 'success' : 'error' );
 		} else {
@@ -291,9 +298,9 @@ class ZMI_Admin {
 		exit;
 	}
 
-	/** Render the dry-run preview table. */
+	/** The preview's table. */
 	private static function render_preview( array $preview ): void {
-		echo '<table class="widefat striped" style="max-width:1040px;margin:12px 0;"><thead><tr><th>Name</th><th>Primary (Exchange mailbox)</th><th>Alias(es)</th><th>Matched WP user</th><th>Matched by</th></tr></thead><tbody>';
+		echo '<table class="widefat striped" style="max-width:1040px;margin:12px 0;"><thead><tr><th>Name</th><th>Primary mailbox</th><th>Aliases</th><th>Matched account</th><th>Matched by</th></tr></thead><tbody>';
 		foreach ( $preview as $r ) {
 			$ok   = (int) ( $r['uid'] ?? 0 ) > 0;
 			$cell = $ok ? esc_html( (string) $r['user'] ) : '<span style="color:#a00;">(no match)</span>';
@@ -306,12 +313,12 @@ class ZMI_Admin {
 				esc_html( (string) ( $r['by'] ?? '' ) )
 			);
 		}
-		echo '</tbody></table><p class="description">Only rows with a matched WP user are written on Import.</p>';
+		echo '</tbody></table><p class="description">Only rows with a matched account are written on Import.</p>';
 	}
 
 	// ── helpers ─────────────────────────────────────────────────────
 
-	/** Parse the service-mailbox textarea (address | index_mode | automated|human | owner_id). */
+	/** The shared mailboxes' box: one address per line; anything after a "|" is left out. */
 	private static function parse_services( string $text ): array {
 		$rows = array();
 		foreach ( preg_split( '/\r?\n/', $text ) as $line ) {
@@ -319,13 +326,7 @@ class ZMI_Admin {
 			if ( '' === $line ) {
 				continue;
 			}
-			$parts = array_map( 'trim', explode( '|', $line ) );
-			$rows[] = array(
-				'address'            => $parts[0] ?? '',
-				'index_mode'         => $parts[1] ?? 'all',
-				'automated'          => isset( $parts[2] ) ? ( 'human' !== strtolower( $parts[2] ) ? 1 : 0 ) : 1,
-				'owner_service_user' => isset( $parts[3] ) ? (int) $parts[3] : 0,
-			);
+			$rows[] = array( 'address' => trim( explode( '|', $line )[0] ) );
 		}
 		return $rows;
 	}

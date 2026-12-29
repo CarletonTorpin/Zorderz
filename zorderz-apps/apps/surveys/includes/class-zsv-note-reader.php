@@ -8,7 +8,7 @@
  * follow-up, somebody else to reach. Whether the instruction stands is read sentence by sentence
  * and clause by clause:
  *
- *   SENTENCES. A stop typed with no space after it still ends a sentence ("again.Send the
+ *   SENTENCES. A stop typed with no space after it still ends a sentence ("Good.Send the
  *   link"), so a note typed quickly reads like the same note typed carefully. Abbreviations,
  *   decimals, titles and web addresses are left whole.
  *
@@ -79,7 +79,7 @@ class ZSV_Note_Reader {
 	}
 
 	/**
-	 * Put a space after a sentence stop that was typed with none ("again.Send", "Great!Send"), so
+	 * Put a space after a sentence stop that was typed with none ("Good.Send", "Great!Send"), so
 	 * the sentence split sees two sentences. Only after a word of two or more letters, so "p.m.",
 	 * "a.m." and "e.g." stay whole; never after a title ("Mr.", "St.") and never before a
 	 * web-address ending (".com", ".co.uk"). Numbers are untouched ("5.5").
@@ -106,7 +106,7 @@ class ZSV_Note_Reader {
 	/** The note ready to be split: straight quotes, single spaces, a leading call date dropped, sentences un-glued. */
 	public static function clean( string $text ): string {
 		$clean = trim( (string) preg_replace( '/\s+/', ' ', self::straighten( $text ) ) );
-		$clean = (string) preg_replace( '/^\d{1,2}\/\d{1,2}(\/\d{2,4})?\s*/', '', $clean );
+		$clean = (string) preg_replace( '/^(?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4})\s*/', '', $clean );
 		return self::unglue_sentences( $clean );
 	}
 
@@ -170,7 +170,7 @@ class ZSV_Note_Reader {
 		if ( empty( $tokens ) ) {
 			return false;
 		}
-		$negators = ZSV_Settings::negation_words();
+		$negators = array_merge( ZSV_Settings::negation_words(), array( 'nothing' ) );
 		foreach ( array_slice( $tokens, -self::NEGATOR_WORDS ) as $tok ) {
 			if ( in_array( $tok, $negators, true ) ) {
 				return true;
@@ -219,7 +219,7 @@ class ZSV_Note_Reader {
 	 *
 	 * Nothing else is soft: "will call back later", "will call when it comes in", a named person
 	 * who will call back, "wants a callback", "call her back", "I'll call back", a call back "for
-	 * the rest", "if it acts up again", "to schedule" all mean a call still owed or work not done,
+	 * the rest", "if it comes loose", "to schedule" all mean a call still owed or work not done,
 	 * and "the owner to call back" means the account holder was not the one reached.
 	 */
 	public static function is_soft_callback_clause( string $clause ): bool {
@@ -267,6 +267,57 @@ class ZSV_Note_Reader {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The words with every "no problems", "without any issue" taken out: an issue word right after one of the all-clear
+	 * words says there is none, so it is no evidence of one. $lower as lower() makes it.
+	 */
+	public static function without_all_clear( string $lower, array $issues ): string {
+		$clear = self::alt( ZSV_Settings::note_reading()['all_clear'] );
+		$what  = self::alt( $issues );
+		if ( '' === $clear || '' === $what ) {
+			return $lower;
+		}
+		$out = preg_replace( '/\b' . $clear . '\s+' . $what . '\w*/', ' ', $lower );
+		return null === $out ? $lower : $out;
+	}
+
+	/**
+	 * The sentence that tells of something broken or unfinished, or '' when none does. A defect that is negated in its own
+	 * clause ("nothing broken"), or put right in the same sentence, there or after it ("we replaced the torn seal"), is
+	 * none, and neither is one that only may come ("if it comes loose"); one named after the repair is ("fixed the frame, the door
+	 * is bent").
+	 */
+	public static function open_defect( string $text ): string {
+		$words = self::alt( ZSV_Settings::note_reading()['defects'] );
+		if ( '' === $words ) {
+			return '';
+		}
+		$right = ZSV_Settings::resolution_phrases();
+		foreach ( self::sentences( $text ) as $sentence ) {
+			$clauses = self::split_clauses( strtolower( $sentence ) );
+			$fixed   = -1;
+			foreach ( $clauses as $i => $clause ) {
+				$fixed = self::contains_any( $clause, $right ) ? $i : $fixed;
+			}
+			foreach ( $clauses as $i => $clause ) {
+				if ( $fixed < $i && ! self::is_conditional( $clause ) && 1 === preg_match( '/\b' . $words . '\b/', $clause, $m, PREG_OFFSET_CAPTURE ) && ! self::has_negator_before( $clause, (int) $m[0][1] ) ) {
+					return $sentence;
+				}
+			}
+		}
+		return '';
+	}
+
+	/** The first sentence of the note that holds one of $phrases, for a person who asks why it was held; '' when none does. */
+	public static function sentence_with( string $text, array $phrases ): string {
+		foreach ( self::sentences( $text ) as $sentence ) {
+			if ( self::contains_any( self::lower( $sentence ), $phrases ) ) {
+				return $sentence;
+			}
+		}
+		return '';
 	}
 
 	/** Does the note name unfinished work or money anywhere (a word that begins with an open_work entry)? */

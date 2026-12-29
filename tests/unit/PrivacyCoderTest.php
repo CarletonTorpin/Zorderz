@@ -69,6 +69,49 @@ final class PrivacyCoderTest extends TestCase {
 
 	/* ── the coder ────────────────────────────────────────────────────────── */
 
+	/** A customer named after a person and a trade, or after one of the business's own things: the person's name alone is hidden too. */
+	public function test_a_persons_name_in_a_business_name_is_hidden_alone(): void {
+		$GLOBALS['wpdb'] = new class() extends ZDZ_Test_Vault_DB {
+			public function get_results( $sql, $out = null ) {
+				$rows = array();
+				foreach ( false === strpos( $sql, 'customer_name' ) ? array() : array( 'Bramblett Bakery', 'Tamsin Lamp', 'Orrin Construction' ) as $i => $n ) {
+					$rows[] = array( 'customer_id' => $i + 1, 'customer_name' => $n );
+				}
+				return $rows;
+			}
+		};
+		$GLOBALS['zdz_test_options'][ ZDZ_Private::PLAIN_WORDS_OPT ] = array( 'lamp' );
+		ZDZ_Private::flush_lists();
+		$c = $this->coder();
+		$this->assertSame( 'called [code] today', $this->outside_codes( $c->encode( 'called Bramblett today', $c->index() ) ) );
+		$this->assertSame( 'called [code] today', $this->outside_codes( $c->encode( 'called Tamsin today', $c->index() ) ), 'the last name is one of the business\'s own words' );
+		$this->assertArrayNotHasKey( 'orrin', $c->index()['first'], 'a building firm\'s name gives no name alone' );
+		foreach ( array( 'measure', 'visit', 'delivery' ) as $w ) {
+			$this->assertSame( "the [code] $w", $this->outside_codes( $c->encode( "the Bramblett $w", array( 'surname' => array( 'bramblett' => true ), 'first' => array(), 'ledger' => array(), 'other' => array(), 'team' => array(), 'sig' => '' ) ) ), $w );
+		}
+	}
+
+	/** A piece coded inside an address or a link leaves the rest readable, and the link no longer opens when it is decoded. */
+	public function test_an_address_or_a_link_with_a_detail_in_it_is_one_code(): void {
+		$c = $this->coder();
+		foreach ( array( "Jos\u{00E9}.R@lamps.example", 'r.k@alex.example', 'https://lamps.example/Alex_Example?with=Alex Example', 'https://lamps.example/?for=Alex+Example&by=r.k', 'https://lamps.example/call/555-555-0142/r-k', 'www.lamps.example/?mail=r.k@lamps.example&x=1', 'https://lamps.example/?q=Alex%20Example' ) as $x ) {
+			$x   = explode( ' Example', $x )[0];   // a link ends at a space
+			$out = $c->encode( "See $x, please", $this->idx() );
+			if ( $out === "See $x, please" ) {
+				$this->assertStringNotContainsString( '@', $x, 'only a link in which no rule finds anything stays: ' . $x );
+				continue;
+			}
+			$this->assertSame( 'See [code], please', $this->outside_codes( $out ), $x );
+			$this->assertSame( "See $x, please", $c->decode( $out, true ), $x );
+			$this->assertSame( 1, substr_count( $out, ZDZ_Private::OPEN ), $x );
+			$this->assertSame( $out, $c->encode( $out, $this->idx(), true ), 'coding it again changes nothing' );
+		}
+		$this->assertSame( 'See [code], please', $this->outside_codes( $c->encode( 'See https://lamps.example/call/555-555-0142/r-k, please', $this->idx() ) ) );
+		$this->assertSame( 'See [code], please', $this->outside_codes( $c->encode( 'See https://lamps.example/?for=Alex+Example&by=r.k, please', $this->idx() ) ) );
+		$plain = 'See https://lamps.test/how-to-hang-a-lamp?size=12x24, please';   // ("example" is a customer's surname here)
+		$this->assertSame( $plain, $c->encode( $plain, $this->idx() ), 'a link that names nobody is read as it is' );
+	}
+
 	public function test_coded_text_carries_no_detail_and_decodes_back_for_the_writer(): void {
 		$c    = $this->coder();
 		$text = 'Called Jordan Sample at 555-555-0142, wrote to jordan@example.com, met at 1450 Oak St. Alex Example paid. Robin Casey took it.';
@@ -169,14 +212,14 @@ final class PrivacyCoderTest extends TestCase {
 	}
 
 	public function test_team_and_the_business_own_names_are_never_coded(): void {
-		$GLOBALS['zdz_test_filters']['zdz_private_own_names'] = function () { return array( 'Example Screen Co' ); };
-		$GLOBALS['zdz_test_transients']['zdz_ask_customer_names'] = array( 'sam screen', 'jordan sample' );
+		$GLOBALS['zdz_test_filters']['zdz_private_own_names'] = function () { return array( 'Example Lamp Co' ); };
+		$GLOBALS['zdz_test_transients']['zdz_ask_customer_names'] = array( 'sam lamp', 'jordan sample' );
 		$c   = $this->coder( 'unit-own' );
 		$idx = $c->index();
-		$this->assertArrayHasKey( 'screen', $idx['team'], 'a word of the business name is set aside' );
-		$out = $c->encode( 'Example Screen Co finished the Screen job. Sam Screen called. Spoke to Robin. The Sample job is next.' );
-		$this->assertStringContainsString( 'Example Screen Co finished the Screen job', $out );
-		$this->assertStringNotContainsString( 'Sam Screen', $out, 'a whole customer name is still coded' );
+		$this->assertArrayHasKey( 'lamp', $idx['team'], 'a word of the business name is set aside' );
+		$out = $c->encode( 'Example Lamp Co finished the Lamp job. Sam Lamp called. Spoke to Robin. The Sample job is next.' );
+		$this->assertStringContainsString( 'Example Lamp Co finished the Lamp job', $out );
+		$this->assertStringNotContainsString( 'Sam Lamp', $out, 'a whole customer name is still coded' );
 		$this->assertStringContainsString( 'Spoke to Robin', $out, "a team member's first name is never coded" );
 		$this->assertStringNotContainsString( 'Sample job', $out, 'a customer surname in a work phrase is coded' );
 	}

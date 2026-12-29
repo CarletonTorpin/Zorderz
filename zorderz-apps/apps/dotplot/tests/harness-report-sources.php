@@ -14,7 +14,7 @@
  *       builder trips an assertion under zend.assertions=1.
  *   (5) attribution reuses the compensation contract; an unresolvable dot lands on the explicit
  *       Unattributed row (never hidden); a missing override resolver logs a disposition.
- *   (6) the reader makes ZERO network calls; the UTC->tenant-tz day-bucket has no off-by-one.
+ *   (6) the reader makes ZERO network calls; the day an event falls on is the business's own.
  */
 
 error_reporting( E_ALL );
@@ -105,7 +105,7 @@ class Harness_Sources extends ZDZ_Report_Sources {
 	public static function expose_build( $clean, $source ) { return static::build_query_args( $clean, $source ); }
 }
 
-/* ── register synthetic sources (Core ships EMPTY; a tenant would do this) ─ */
+/* ── register synthetic sources (as a business does) ─ */
 add_filter( 'zdz_report_sources', function ( $s ) {
 	$s[] = array(
 		'key'              => 'sale_events',
@@ -263,14 +263,14 @@ check( isset( $r['cells']['__unattributed'] ) && 2 === array_sum( $r['cells']['_
 $warned = 0; foreach ( $GLOBALS['__disp'] as $d ) { if ( ( $d[1]['code'] ?? '' ) === 'override_lookup_unavailable' ) { $warned++; } }
 check( $warned >= 1, 'a disposition warns that override_row is unwired (never a silent fall-through)' );
 
-echo "\n== (6) no network; tenant-tz day-bucket has no off-by-one ==\n";
+echo "\n== (6) no network; an event falls on the business's own day ==\n";
 
 check( 0 === $GLOBALS['__net'], 'read path made ZERO network calls' );
 
-ZDZ_Business_Profile::$tz = 'America/Los_Angeles';
-Harness_Sources::$rows   = array( ev( 'internal', '2026-03-02T02:00:00Z', array( 'sales_code' => 'AB' ) ) ); // 02:00 UTC = 2026-03-01 18:00 PST
+ZDZ_Business_Profile::$tz = 'America/Chicago';
+Harness_Sources::$rows   = array( ev( 'internal', '2026-03-02T02:00:00Z', array( 'sales_code' => 'AB' ) ) ); // 02:00 UTC = 2026-03-01 20:00 there
 $r = Harness_Sources::read( array( 'source' => 'sale_events', 'entity' => 'rep', 'window' => array( 'from' => '2026-02-25', 'to' => '2026-03-05' ), '__viewer' => 7 ) );
-check( isset( $r['cells']['p:11']['2026-03-01'] ), 'a 02:00Z event buckets to 2026-03-01 in America/Los_Angeles (no UTC shift)' );
+check( isset( $r['cells']['p:11']['2026-03-01'] ), 'a 02:00Z event buckets to 2026-03-01 in America/Chicago (no UTC shift)' );
 ZDZ_Business_Profile::$tz = 'UTC';
 
 echo "\n---------------------------------------------\n";

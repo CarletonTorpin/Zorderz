@@ -19,7 +19,7 @@
  *   - a change to the WordPress salts leaves everything sealed under the app's key readable;
  *   - no key, in any spelling, in anything a moment prints, stores or logs (checked after every moment).
  *
- * Made-up keys only, drawn on every run. Neutral data only.
+ * Made-up keys only, drawn on every run.
  *
  * @package Zorderz\Tests
  */

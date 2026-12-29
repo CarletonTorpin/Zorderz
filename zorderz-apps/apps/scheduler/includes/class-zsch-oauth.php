@@ -1,22 +1,22 @@
 <?php
 /**
  * ZSCH_OAuth — per-user OAuth connect/callback/disconnect for Connected
- * Calendars. The platform's FIRST per-user OAuth surface, so the hardening
- * here is deliberate and heavier than the code around it.
+ * Calendars.
  *
  * ROUTES (template_redirect, not REST — cookie-authenticated top-level
  * navigations carry no REST nonce, and identity MUST come from the live WP
- * session, INV-Session):
+ * session):
  *
  *   GET /?zsch_oauth=start&provider={google|microsoft}&_wpnonce=…
- *        Logged-in + app access + can_write (kiosk = read-only = DENIED) +
- *        feature enabled + nonce + 5/hr rate gate → 302 to the provider.
+ *        Logged-in + app access + can_write (kiosk = read-only = DENIED; an
+ *        account in Privacy View too) + feature enabled + nonce + 5/hr rate
+ *        gate → 302 to the provider. &want=write asks for writing as well.
  *
  *   GET /?zsch_oauth=callback&provider={google|microsoft}&code=…&state=…
  *        The registered redirect URI. State is verified constant-time
- *        (ZDZ_Share_Link 'zsch-oauth' namespace — its first runtime caller),
+ *        (ZDZ_Share_Link 'zsch-oauth' namespace),
  *        bound to a single-use 10-minute transient holding the initiating
- *        user id; ANY mismatch renders a bare 404 (never 403 — INV-Token,
+ *        user id; ANY mismatch renders a bare 404 (never 403,
  *        non-enumerable). Success exchanges the code server-side, stores the
  *        account + encrypted tokens, defaults the primary calendar ON as a
  *        conflict feed, and lands back on the dashboard.
@@ -24,7 +24,6 @@
  * Provider error payloads are never echoed to the browser; failures log one
  * line and land on the dashboard with a neutral "didn't complete" flag.
  *
- * @since 1.6.0 (Connected Calendars)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -35,6 +34,9 @@ class ZSCH_OAuth {
 
 	const STATE_NS  = 'zsch-oauth';
 	const STATE_TTL = 600; // 10 minutes.
+
+	/** What the last state that passed consume_state() said. */
+	private static $last_state = array();
 
 	/** Wire the front-end routes. Called from the bootstrap after includes load. */
 	public static function register(): void {
@@ -84,15 +86,17 @@ class ZSCH_OAuth {
 	 * `?zsch_oauth=start&amp;provider=…` — the server then sees the params
 	 * keyed `amp;provider` / `amp;_wpnonce`, the real provider + nonce go
 	 * missing, and the whole authorize→callback→exchange chain fails with
-	 * invalid_grant. (v1.6.1 fix.)
+	 * invalid_grant.
+	 *
+	 * @param bool $write Ask for writing too: for a person who wants their appointments put into their calendar.
 	 */
-	public static function start_url( string $provider ): string {
+	public static function start_url( string $provider, bool $write = false ): string {
 		return add_query_arg(
 			array(
 				'zsch_oauth' => 'start',
 				'provider'    => $provider,
 				'_wpnonce'    => wp_create_nonce( 'zsch_oauth_start' ),
-			),
+			) + ( $write ? array( 'want' => 'write' ) : array() ),
 			home_url( '/' )
 		);
 	}
@@ -126,7 +130,8 @@ class ZSCH_OAuth {
 	private static function handle_start( string $provider ): void {
 		// Session-derived identity + explicit kiosk deny (read-only users can
 		// never initiate a connect) + feature flag.
-		if ( ! is_user_logged_in() || ! zsch_user_has_access() || ! zsch_user_can_write() || ! self::feature_enabled() ) {
+		if ( ! is_user_logged_in() || ! zsch_user_has_access() || ! zsch_user_can_write() || ! self::feature_enabled()
+			|| ( class_exists( 'ZSCH_Privacy_View' ) && ZSCH_Privacy_View::is_on() ) ) {
 			self::bail_404();
 		}
 		// CSRF on the initiation itself.
@@ -155,16 +160,21 @@ class ZSCH_OAuth {
 			self::land( 'err' );
 			return;
 		}
+		/* Whether writing is asked for is kept in the STATE. The exchange must ask for
+		 * the same as the sign-in page did, and what stands in the callback's address
+		 * is anybody's to write. */
+		$write = 'write' === sanitize_key( wp_unslash( $_GET['want'] ?? '' ) ) && class_exists( 'ZSCH_Writeback' ) && ZSCH_Writeback::is_enabled();
 		set_transient( 'zsch_oauth_state_' . $state_id, array(
 			'user_id'  => $uid,
 			'provider' => $provider,
+			'want'     => $write ? 'write' : 'read',
 			'created'  => time(),
 		), self::STATE_TTL );
 		$state = $state_id . '.' . ZDZ_Share_Link::sign( self::STATE_NS, $state_id );
 
 		$url = ( 'microsoft' === $provider )
-			? ZSCH_Graph_Delegated::auth_url( $state )
-			: ZSCH_Google::auth_url( $state );
+			? ZSCH_Graph_Delegated::auth_url( $state, $write )
+			: ZSCH_Google::auth_url( $state, $write );
 		if ( is_wp_error( $url ) ) {
 			self::log( 'start refused: ' . $url->get_error_code() );
 			self::land( 'err' );
@@ -207,7 +217,7 @@ class ZSCH_OAuth {
 
 		// ── code → tokens (server-side, secret never leaves the server) ──
 		$tokens = ( 'microsoft' === $provider )
-			? ZSCH_Graph_Delegated::exchange_code( $code )
+			? ZSCH_Graph_Delegated::exchange_code( $code, 'write' === ( self::$last_state['want'] ?? 'read' ) )
 			: ZSCH_Google::exchange_code( $code );
 		if ( is_wp_error( $tokens ) ) {
 			self::log( "callback {$provider}: exchange failed — " . $tokens->get_error_code() );
@@ -245,6 +255,11 @@ class ZSCH_OAuth {
 			self::land( 'err' );
 		}
 
+		// What waited for this account to be connected again can go on.
+		if ( class_exists( 'ZSCH_Writeback' ) ) {
+			ZSCH_Writeback::wake( $account_id );
+		}
+
 		// ── default: the account's primary calendar ON as a conflict feed ──
 		$cals = ( 'microsoft' === $provider )
 			? ZSCH_Graph_Delegated::calendar_list( $account_id )
@@ -276,7 +291,8 @@ class ZSCH_OAuth {
 		if ( ! preg_match( '/^(\d{1,19})\.([a-f0-9]{32})$/', $raw, $m ) ) {
 			return false;
 		}
-		$state_id = (int) $m[1];
+		$state_id         = (int) $m[1];
+		self::$last_state = array();
 		if ( ! ZDZ_Share_Link::verify_signed( self::STATE_NS, $state_id, $m[2] ) ) {
 			return false;
 		}
@@ -288,13 +304,20 @@ class ZSCH_OAuth {
 			|| (string) $payload['provider'] !== $provider ) {
 			return false;
 		}
+		self::$last_state = $payload;
 		return true;
+	}
+
+	/** What the last state that passed said; empty when none did. */
+	public static function last_state(): array {
+		return self::$last_state;
 	}
 
 	// ── disconnect (called from the REST layer, owner-scoped there) ──
 
 	/**
-	 * Best-effort provider revoke, then delete the account + feeds + mirror.
+	 * Take our copies out, best-effort provider revoke, then delete the account + feeds + mirror. In this order: Google's
+	 * revoke ends the whole grant, and after it nothing of ours in that calendar could be reached any more.
 	 *
 	 * @return bool
 	 */
@@ -303,6 +326,11 @@ class ZSCH_OAuth {
 		$row = ZSCH_Connections::get_owned_account( $user_id, $account_id );
 		if ( ! $row ) {
 			return false;
+		}
+		if ( class_exists( 'ZSCH_Writeback' ) ) {
+			foreach ( (array) $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}zsch_calendar_feeds WHERE account_id = %d", $account_id ) ) as $fid ) {
+				ZSCH_Writeback::purge_feed( (int) $fid );
+			}
 		}
 		// Revoke needs the raw refresh token — fetch it before deletion.
 		$enc = $wpdb->get_var( $wpdb->prepare(
@@ -320,7 +348,7 @@ class ZSCH_OAuth {
 
 	// ── terminal helpers ───────────────────────────────────────────
 
-	/** Bare 404 — never 403, never a hint (INV-Token). Does not return. */
+	/** Bare 404 — never 403, never a hint. Does not return. */
 	private static function bail_404(): void {
 		if ( class_exists( 'ZDZ_Share_Link' ) ) {
 			ZDZ_Share_Link::not_found();

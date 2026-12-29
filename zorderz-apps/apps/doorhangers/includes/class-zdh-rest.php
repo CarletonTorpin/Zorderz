@@ -58,6 +58,10 @@ class ZDH_REST {
 		register_rest_route( self::ns(), self::BASE . '/import', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'import_backup' ), 'permission_callback' => $admin ) );
 		register_rest_route( self::ns(), self::BASE . '/people', array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'people' ), 'permission_callback' => $use ) );
 		register_rest_route( self::ns(), self::BASE . '/nosolicit', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'nosolicit' ), 'permission_callback' => $use ) );
+		register_rest_route( self::ns(), self::BASE . '/nosolicit/undo', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'nosolicit_undo' ), 'permission_callback' => $use ) );
+		// what is known about getting into a private street, and a report from the gate (anyone walking may make one)
+		register_rest_route( self::ns(), self::BASE . '/gates/status', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'gates_status' ), 'permission_callback' => $use ) );
+		register_rest_route( self::ns(), self::BASE . '/gates/report', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'gates_report' ), 'permission_callback' => $use ) );
 		register_rest_route( self::ns(), self::BASE . '/find-addresses', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'find_addresses' ), 'permission_callback' => $use ) );
 		register_rest_route( self::ns(), self::BASE . '/find-in-area', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'find_in_area' ), 'permission_callback' => $use ) );
 		register_rest_route( self::ns(), self::BASE . '/georeference', array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'georeference' ), 'permission_callback' => $use ) );
@@ -123,9 +127,9 @@ class ZDH_REST {
 				'error'    => is_array( $f['error'] ) ? $f['error'][ $i ] : $f['error'],
 				'size'     => is_array( $f['size'] ) ? $f['size'][ $i ] : $f['size'],
 			);
-			$id = media_handle_upload( 'zdh_single', 0, array(
+			$id = media_handle_upload( 'zdh_single', 0, zdz_team_file_post( array(
 				'post_title' => 'Door hanger screenshot ' . current_time( 'Y-m-d H:i' ),
-			), array( 'test_form' => false, 'mimes' => $mimes ) );
+			) ), zdz_team_file_overrides( array( 'mimes' => $mimes ) ) );
 			unset( $_FILES['zdh_single'] );
 			if ( is_wp_error( $id ) ) {
 				return new WP_Error( 'upload_failed', 'Upload failed for ' . sanitize_file_name( $name ) . ': ' . $id->get_error_message(), array( 'status' => 400 ) );
@@ -134,6 +138,17 @@ class ZDH_REST {
 			$out[] = array( 'id' => (int) $id, 'url' => wp_get_attachment_url( $id ), 'thumb' => wp_get_attachment_image_url( $id, 'medium' ) ?: wp_get_attachment_url( $id ) );
 		}
 		return rest_ensure_response( array( 'files' => $out ) );
+	}
+
+	/** zdz_team_file_ids: the screenshots stored here, which keep no row in the media store. Each carries the mark upload() sets. */
+	public static function team_files( $mine, $ids ) {
+		global $wpdb;
+		$mine = is_array( $mine ) ? $mine : array();
+		$in   = implode( ',', array_filter( array_map( 'intval', (array) $ids ) ) );
+		if ( '' === $in ) {
+			return $mine;
+		}
+		return array_merge( $mine, (array) $wpdb->get_col( "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_zdh' AND post_id IN ({$in})" ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in is whole numbers cast above
 	}
 
 	/** Downscale an attachment to a JPEG the model can read quickly and return it base64-encoded. */
@@ -167,9 +182,9 @@ class ZDH_REST {
 	private static function hints_from( $req ) {
 		$h = (array) $req->get_param( 'hints' );
 		return array(
-			'zip'          => isset( $h['zip'] ) ? preg_replace( '/[^0-9]/', '', (string) $h['zip'] ) : '',
+			'zip'          => ZDZ_Postcode::kept( $h['zip'] ?? '' ),
 			'city'         => isset( $h['city'] ) ? sanitize_text_field( $h['city'] ) : '',
-			'state'        => isset( $h['state'] ) && '' !== trim( (string) $h['state'] ) ? strtoupper( substr( sanitize_text_field( $h['state'] ), 0, 10 ) ) : zdh_area_defaults()['state'],
+			'state'        => isset( $h['state'] ) && '' !== trim( (string) $h['state'] ) ? zdh_state_text( $h['state'] ) : zdh_area_defaults()['state'],
 			'date'         => isset( $h['date'] ) ? sanitize_text_field( $h['date'] ) : '',
 			'time'         => isset( $h['time'] ) ? sanitize_text_field( $h['time'] ) : '',
 			'notes'        => isset( $h['notes'] ) ? sanitize_textarea_field( $h['notes'] ) : '',
@@ -206,10 +221,10 @@ class ZDH_REST {
 		}
 		$hints = self::hints_from( $req );
 		if ( ! ZDH_LLM::ready() ) {
-			return new WP_Error( 'no_key', 'No Poe key is set (Zorderz -> Credentials).', array( 'status' => 400 ) );
+			return new WP_Error( 'no_key', __( 'The Ai is not available on this site.', 'zorderz' ), array( 'status' => 400 ) );
 		}
 		// The browser gave up waiting on a queued job and asks for the direct call: that job is cancelled first, so the
-		// cron run never makes a SECOND Poe call for the same images.
+		// cron run never makes a SECOND reading for the same images.
 		$cancel = preg_replace( '/[^A-Za-z0-9]/', '', (string) $req->get_param( 'cancel' ) );
 		if ( '' !== $cancel ) {
 			$old = get_transient( 'zdh_job_' . $cancel );
@@ -327,7 +342,7 @@ class ZDH_REST {
 
 		$images = self::images_for( $data['ids'] );
 		if ( $images ) {
-			$data['stage'] = 'waiting for the map reader (' . ZDH_LLM::model() . ')';
+			$data['stage'] = 'waiting for the map reader';
 			$data['kb']    = (int) round( strlen( $images[0]['data'] ) * 0.75 / 1024 );
 			set_transient( 'zdh_job_' . $job, $data, 20 * MINUTE_IN_SECONDS );
 		}
@@ -448,7 +463,15 @@ class ZDH_REST {
 		if ( is_wp_error( $res ) ) {
 			return new WP_Error( $res->get_error_code(), $res->get_error_message(), array( 'status' => 502 ) );
 		}
-		return rest_ensure_response( $res );
+		return rest_ensure_response( self::with_walk_facts( $res ) );
+	}
+
+	/** An answer that gives out road segments for planning, with what each street is like to walk (ZDH_Walk_Facts). */
+	private static function with_walk_facts( $res ) {
+		if ( ! empty( $res['segments'] ) && is_array( $res['segments'] ) && class_exists( 'ZDH_Walk_Facts' ) ) {
+			$res['segments'] = ZDH_Walk_Facts::attach( $res['segments'], (string) ( $res['source'] ?? '' ) );
+		}
+		return $res;
 	}
 
 	/** Houses inside hand-drawn shapes (map pen) or everything in an envelope (screenshot georeferencing). */
@@ -483,7 +506,7 @@ class ZDH_REST {
 		}
 		$res['shapes'] = $shapes;
 		if ( ! empty( $res['addresses'] ) && is_array( $res['addresses'] ) ) { $res['addresses'] = ZDH_NoSolicit::tag( $res['addresses'], 'selected' ); } // a No Soliciting house is offered red and unticked
-		return rest_ensure_response( $res );
+		return rest_ensure_response( self::with_walk_facts( $res ) );
 	}
 
 	/** Resolve the screenshot's intersection anchors to coordinates. */
@@ -507,7 +530,7 @@ class ZDH_REST {
 	public static function zip_extent( WP_REST_Request $req ) {
 		$env = ZDH_Geo::zip_extent( (string) $req->get_param( 'zip' ) );
 		if ( ! $env ) {
-			return new WP_Error( 'not_found', __( 'That ZIP is not on the address source\'s map.', 'zorderz' ), array( 'status' => 404 ) );
+			return new WP_Error( 'not_found', ZDZ_Postcode::say( __( 'That ZIP is not on the address source\'s map.', 'zorderz' ) ), array( 'status' => 404 ) );
 		}
 		return rest_ensure_response( array( 'envelope' => $env ) );
 	}
@@ -589,7 +612,7 @@ class ZDH_REST {
 			$d['cluster_done'] = true;
 			return rest_ensure_response( $d );
 		}
-		// since 1.8 the finish carries every tick and the unsent track, so nothing depends on the earlier syncs having got through
+		// the finish carries every tick and the unsent track, so nothing depends on the earlier syncs having got through
 		self::apply_progress( $req, $id );
 		if ( $walk > 0 ) {
 			// one walk of several: close it; the cluster only completes when the last walk is done
@@ -625,7 +648,7 @@ class ZDH_REST {
 		if ( ! $addresses ) {
 			return new WP_Error( 'empty', 'Select at least one house.', array( 'status' => 400 ) );
 		}
-		$summary = substr( sanitize_text_field( (string) $req->get_param( 'streets_summary' ) ), 0, 255 );
+		$summary = mb_substr( sanitize_text_field( (string) $req->get_param( 'streets_summary' ) ), 0, 255 );
 		ZDH_DB::replace_houses( $id, $addresses, $streets, self::clean_geometry( $req->get_param( 'geometry' ) ), $summary, self::clean_walks( $req->get_param( 'walks' ) ) );
 		return rest_ensure_response( ZDH_DB::get_drop( $id ) );
 	}
@@ -689,8 +712,8 @@ class ZDH_REST {
 			}
 			$unit  = isset( $a['unit'] ) ? sanitize_text_field( (string) $a['unit'] ) : '';
 			$city  = isset( $a['city'] ) ? sanitize_text_field( (string) $a['city'] ) : '';
-			$state = isset( $a['state'] ) ? strtoupper( substr( sanitize_text_field( (string) $a['state'] ), 0, 10 ) ) : $def_state;
-			$zip   = isset( $a['zip'] ) ? preg_replace( '/[^0-9\-]/', '', (string) $a['zip'] ) : '';
+			$state = isset( $a['state'] ) ? zdh_state_text( $a['state'] ) : $def_state;
+			$zip   = ZDZ_Postcode::zip() ? preg_replace( '/[^0-9\-]/', '', (string) ( $a['zip'] ?? '' ) ) : ZDZ_Postcode::kept( $a['zip'] ?? '' );
 			$full  = trim( $number . ' ' . $street . ( $unit !== '' ? ' #' . $unit : '' ) . ', ' . $city . ', ' . $state . ' ' . $zip, ', ' );
 			$out[] = array(
 				'number'     => $number,
@@ -705,7 +728,7 @@ class ZDH_REST {
 				'source'     => in_array( $a['source'] ?? '', array( 'region', 'osm', 'manual' ), true ) ? $a['source'] : 'manual',
 				'confidence' => in_array( $a['confidence'] ?? '', array( 'verified', 'estimated', 'manual' ), true ) ? $a['confidence'] : 'verified',
 				'seg'        => isset( $a['seg'] ) && is_numeric( $a['seg'] ) ? (int) $a['seg'] : null,
-				'apn'        => isset( $a['apn'] ) ? substr( preg_replace( '/[^0-9A-Za-z\-]/', '', (string) $a['apn'] ), 0, 20 ) : '',
+				'parcel'     => substr( preg_replace( '/[^0-9A-Za-z\-]/', '', (string) ( $a['parcel'] ?? $a[ ZDH_DB::PARCEL_BEFORE ] ?? '' ) ), 0, 20 ), // a phone that still runs the page of before sends the older name
 				'walk'       => isset( $a['walk'] ) && is_numeric( $a['walk'] ) ? max( 1, min( 250, (int) $a['walk'] ) ) : 1,
 				'walk_order' => isset( $a['walk_order'] ) && is_numeric( $a['walk_order'] ) ? max( 0, (int) $a['walk_order'] ) : 0,
 			);
@@ -713,7 +736,10 @@ class ZDH_REST {
 		return $out;
 	}
 
-	/** The walk list a cluster was split into: {size, style, per_hour, list: [{n, count, est_min, streets, status, started_at?, finished_at?}]} or null. */
+	/**
+	 * The walk list a cluster was split into, or null: {size, style, per_hour, v?, list: [{n, count, est_min, streets, status,
+	 * started_at?, finished_at?, park?: [lat, lng], len_m?, private?}]}. v 2 = planned as a loop from a parking corner.
+	 */
 	private static function clean_walks( $w ) {
 		if ( ! is_array( $w ) || empty( $w['list'] ) || ! is_array( $w['list'] ) ) {
 			return null;
@@ -725,12 +751,12 @@ class ZDH_REST {
 				'n'       => isset( $x['n'] ) ? max( 1, (int) $x['n'] ) : $i + 1,
 				'count'   => isset( $x['count'] ) ? max( 0, (int) $x['count'] ) : 0,
 				'est_min' => isset( $x['est_min'] ) ? max( 0, (int) $x['est_min'] ) : 0,
-				'streets' => isset( $x['streets'] ) ? substr( sanitize_text_field( (string) $x['streets'] ), 0, 200 ) : '',
+				'streets' => isset( $x['streets'] ) ? mb_substr( sanitize_text_field( (string) $x['streets'] ), 0, 200 ) : '',
 				'status'  => isset( $x['status'] ) && in_array( $x['status'], array( 'planned', 'in_progress', 'done' ), true ) ? $x['status'] : 'planned',
 			);
 			foreach ( array( 'started_at', 'finished_at' ) as $k ) { $v = self::clean_datetime( $x[ $k ] ?? '' ); if ( $v ) { $row[ $k ] = $v; } }
 			if ( isset( $x['delivered'] ) && is_numeric( $x['delivered'] ) ) { $row['delivered'] = (int) $x['delivered']; }
-			$list[] = $row;
+			$list[] = $row + ZDH_Plan::walk_facts_of( $x );   // where to park, the length back to the car, a private street
 		}
 		if ( ! $list ) { return null; }
 		return array(
@@ -738,7 +764,7 @@ class ZDH_REST {
 			'style'    => isset( $w['style'] ) && 'street' === $w['style'] ? 'street' : 'loop',
 			'per_hour' => isset( $w['per_hour'] ) ? max( 0, (int) $w['per_hour'] ) : 0,
 			'list'     => $list,
-		);
+		) + ( isset( $w['v'] ) && 2 === (int) $w['v'] ? array( 'v' => 2 ) : array() );
 	}
 
 	private static function clean_streets( $list ) {
@@ -750,7 +776,7 @@ class ZDH_REST {
 			$out[] = array(
 				'street'   => sanitize_text_field( (string) $s['street'] ),
 				'city'     => isset( $s['city'] ) ? sanitize_text_field( (string) $s['city'] ) : '',
-				'zip'      => isset( $s['zip'] ) ? preg_replace( '/[^0-9]/', '', (string) $s['zip'] ) : '',
+				'zip'      => ZDZ_Postcode::kept( $s['zip'] ?? '' ),
 				'coverage' => ( isset( $s['coverage'] ) && 'partial' === $s['coverage'] ) ? 'partial' : 'full',
 				'low'      => isset( $s['low'] ) && is_numeric( $s['low'] ) ? (int) $s['low'] : null,
 				'high'     => isset( $s['high'] ) && is_numeric( $s['high'] ) ? (int) $s['high'] : null,
@@ -775,11 +801,16 @@ class ZDH_REST {
 				}
 			}
 			if ( count( $path ) >= 2 ) {
-				$out['segments'][] = array(
-					'id'   => isset( $seg['id'] ) ? (int) $seg['id'] : 0,
-					'name' => isset( $seg['name'] ) ? sanitize_text_field( (string) $seg['name'] ) : '',
-					'path' => $path,
-				);
+				// its corners and its kind of road too, so the walk can be drawn and weighed along the streets
+				$out['segments'][] = ZDH_Geo::segment_row( array(
+					'id'    => $seg['id'] ?? 0,
+					'name'  => isset( $seg['name'] ) ? sanitize_text_field( (string) $seg['name'] ) : '',
+					'path'  => $path,
+					'fnode' => $seg['fnode'] ?? null,
+					'tnode' => $seg['tnode'] ?? null,
+					'kind'  => $seg['kind'] ?? '',
+					'busy'  => $seg['busy'] ?? 0,
+				) );
 			}
 		}
 		$out['strokes'] = array();
@@ -824,17 +855,15 @@ class ZDH_REST {
 		// a Quick Start walk is saved to the server the moment it starts (status in_progress, no houses yet) and
 		// its track is appended as it goes, so a phone that loses the walk can still have it counted from any device
 		$live = isset( $d['method'], $d['status'] ) && 'quick' === $d['method'] && 'in_progress' === $d['status'];
-		// a finished Quick Start walk with a trace but no county houses on its streets is saved too (the walk is the record;
+		// a finished Quick Start walk with a trace but no mapped houses on its streets is saved too (the walk is the record;
 		// houses can be added later) -- the phone asks the walker first
 		$track_in  = $req->get_param( 'track' );
 		$walk_only = isset( $d['method'] ) && 'quick' === $d['method'] && is_array( $track_in ) && count( $track_in ) > 1;
 		if ( ! $addresses && ! $streets && ! $live && ! $walk_only ) {
 			return new WP_Error( 'empty', 'Nothing to save: select at least one address or street.', array( 'status' => 400 ) );
 		}
-		// one Quick Start walk is one record. A walk counted on the site (via "Count the houses") could be saved again
-		// later from the walker's phone, which still had the walk, and every hanger would count twice. A walk is
-		// identified by its start time to the second; if it is already saved, nothing new is written and the phone is
-		// told so.
+		// one Quick Start walk is one record, known by its start time to the second: one counted on the site ("Count the
+		// houses") and sent again by the phone that still has it is not written twice, and the phone is told so
 		if ( isset( $d['method'] ) && 'quick' === $d['method'] ) {
 			$st = self::clean_datetime( $d['started_at'] ?? '' );
 			if ( $st ) {
@@ -870,7 +899,7 @@ class ZDH_REST {
 		$revisit = isset( $d['revisit_days'] ) && is_numeric( $d['revisit_days'] ) ? max( 0, (int) $d['revisit_days'] ) : (int) $s['revisit_days'];
 		// 'paper' = an old route read off a photo or scan of its printed sheet
 		$method = isset( $d['method'] ) && in_array( $d['method'], array( 'screenshot', 'map', 'import', 'quick', 'paper' ), true ) ? $d['method'] : 'screenshot';
-		$name   = isset( $d['name'] ) ? substr( sanitize_text_field( (string) $d['name'] ), 0, 150 ) : '';
+		$name   = isset( $d['name'] ) ? mb_substr( sanitize_text_field( (string) $d['name'] ), 0, 150 ) : '';
 
 		// centre: mean of the saved addresses, else the value the client computed
 		$lat = null; $lng = null; $n = 0;
@@ -884,7 +913,7 @@ class ZDH_REST {
 		}
 
 		// most common ZIP / city among the addresses beats whatever was typed
-		$zip  = isset( $d['zip'] ) ? preg_replace( '/[^0-9]/', '', (string) $d['zip'] ) : '';
+		$zip  = ZDZ_Postcode::kept( $d['zip'] ?? '' );
 		$city = isset( $d['city'] ) ? sanitize_text_field( $d['city'] ) : '';
 		$zc = array(); $cc = array();
 		foreach ( $addresses as $a ) {
@@ -903,10 +932,10 @@ class ZDH_REST {
 			'service'         => isset( $d['service'] ) && $d['service'] !== '' ? sanitize_text_field( $d['service'] ) : $s['service'],
 			'quantity'        => isset( $d['quantity'] ) && is_numeric( $d['quantity'] ) ? (int) $d['quantity'] : null,
 			'city'            => $city ?: $area['city'],
-			'state'           => isset( $d['state'] ) && $d['state'] ? strtoupper( substr( sanitize_text_field( $d['state'] ), 0, 10 ) ) : $area['state'],
+			'state'           => isset( $d['state'] ) && $d['state'] ? zdh_state_text( $d['state'] ) : $area['state'],
 			'zip'             => $zip,
 			'county'          => isset( $d['county'] ) && $d['county'] ? sanitize_text_field( $d['county'] ) : $area['county'],
-			'streets_summary' => isset( $d['streets_summary'] ) ? substr( sanitize_text_field( $d['streets_summary'] ), 0, 255 ) : '',
+			'streets_summary' => isset( $d['streets_summary'] ) ? mb_substr( sanitize_text_field( $d['streets_summary'] ), 0, 255 ) : '',
 			'description'     => isset( $d['description'] ) ? sanitize_textarea_field( $d['description'] ) : '',
 			'notes'           => isset( $d['notes'] ) ? sanitize_textarea_field( $d['notes'] ) : '',
 			'lat'             => $lat,
@@ -925,6 +954,16 @@ class ZDH_REST {
 			'track'           => self::clean_track( $req->get_param( 'track' ) ),
 			'walks'           => 'planned' === $status ? self::clean_walks( $req->get_param( 'walks' ) ) : null,
 		);
+		// a route planned here is the person's who saved it, so it is in their own next steps like a route sent from the
+		// Route Planner; only the admin tier gives it to the person named as the deliverer. Due on the day it is planned for.
+		if ( 'planned' === $status ) {
+			$me  = (int) get_current_user_id();
+			$who = (int) $data['delivered_by_uid'];
+			$data['assigned_uid'] = ( $who > 0 && $who !== $me && zdh_user_is_admin( $me ) && zdh_user_can_use( $who ) ) ? $who : $me;
+			if ( $date ) {
+				$data['due_by'] = $date;
+			}
+		}
 		$id = ZDH_DB::insert_drop( $data, $addresses, $streets );
 		if ( ! $id ) {
 			return new WP_Error( 'db', 'Could not save the drop.', array( 'status' => 500 ) );
@@ -1044,12 +1083,11 @@ class ZDH_REST {
 		$name = sanitize_text_field( (string) $name );
 		if ( $uid > 0 ) {
 			$u = get_userdata( $uid );
-			return $u ? substr( (string) $u->display_name, 0, 100 ) : $name;
+			return $u ? mb_substr( (string) $u->display_name, 0, 100 ) : $name;
 		}
-		return substr( $name, 0, 100 );
+		return mb_substr( $name, 0, 100 );
 	}
-	/** The people who hold the app: id, initials and display name (for the "who delivered" choice). Never e-mails. */
-	/** "No-Solicit House" -- where the walker stands becomes the house that is never delivered. */
+	/** "No-Solicit House": where the walker stands becomes the house that is never delivered. */
 	public static function nosolicit( WP_REST_Request $req ) {
 		$r = ZDH_NoSolicit::add( array(
 			'lat'        => $req->get_param( 'lat' ),
@@ -1063,13 +1101,45 @@ class ZDH_REST {
 		return rest_ensure_response( $r );
 	}
 
+	/** Take back one's own No Soliciting press, until the walk is finished. */
+	public static function nosolicit_undo( WP_REST_Request $req ) {
+		$r = ZDH_NoSolicit::undo( array(
+			'id'         => (int) $req->get_param( 'id' ),
+			'drop_id'    => (int) $req->get_param( 'drop_id' ),
+			'address_id' => (int) $req->get_param( 'address_id' ),
+			'uid'        => get_current_user_id(),
+		) );
+		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+	}
+
+	/** What is known about getting in on these streets (never a code). */
+	public static function gates_status( WP_REST_Request $req ) {
+		$r = ZDH_Gates::status( $req->get_param( 'streets' ), get_current_user_id() );
+		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+	}
+
+	/** A gate report from the walk. */
+	public static function gates_report( WP_REST_Request $req ) {
+		$r = ZDH_Gates::report( array(
+			'uid'     => get_current_user_id(),
+			'drop_id' => (int) $req->get_param( 'drop_id' ),
+			'kind'    => $req->get_param( 'kind' ),
+			'streets' => $req->get_param( 'streets' ),
+			'lat'     => $req->get_param( 'lat' ),
+			'lng'     => $req->get_param( 'lng' ),
+			'at'      => $req->get_param( 'at' ),   // the phone's clock: when the report was made
+		) );
+		return is_wp_error( $r ) ? $r : rest_ensure_response( $r );
+	}
+
+	/** The people who hold the app: id, initials and display name (for the "who delivered" choice). Never e-mails. */
 	public static function people() {
 		return rest_ensure_response( array( 'people' => zdh_people() ) );
 	}
 
 	/* ------------------------------------------------------------- import */
 
-	/** The old plugin's JSON backup (Export -> Full backup in Door Hanger Tracker 1.x), or the old map page, into these tables. Admin tier. */
+	/** A full backup (Export -> Full backup, a .json) into these tables. Admin tier. */
 	public static function import_backup( WP_REST_Request $req ) {
 		@set_time_limit( 300 );
 		$files = $req->get_file_params();
@@ -1227,12 +1297,12 @@ class ZDH_REST {
 		$fh = fopen( 'php://output', 'w' );
 		fwrite( $fh, "\xEF\xBB\xBF" ); // UTF-8 BOM so Excel opens it cleanly
 		if ( $rows ) {
-			fputcsv( $fh, array_keys( $rows[0] ), ',', '"', '\\' );
+			ZDZ_Csv::put( $fh, array_keys( $rows[0] ) );
 			foreach ( $rows as $r ) {
-				fputcsv( $fh, array_map( array( 'ZDH_DB', 'csv_safe' ), $r ), ',', '"', '\\' );
+				ZDZ_Csv::put( $fh, $r );
 			}
 		} else {
-			fputcsv( $fh, array( 'no data yet' ), ',', '"', '\\' );
+			ZDZ_Csv::put( $fh, array( 'no data yet' ) );
 		}
 		fclose( $fh );
 		exit;
@@ -1295,8 +1365,7 @@ class ZDH_REST {
 	public static function nutshell_users( WP_REST_Request $req ) {
 		$u = ZDH_Nutshell::users( ! empty( $req->get_param( 'refresh' ) ) );
 		if ( is_wp_error( $u ) ) {
-			$u->add_data( array( 'status' => 502 ) );
-			return $u;
+			return new WP_Error( $u->get_error_code(), ZDH_Nutshell::why( $u ), array( 'status' => 502 ) );   // (the settings page: administrators only)
 		}
 		return rest_ensure_response( array( 'users' => $u, 'cross_check_for' => ZDH_Nutshell::owner() ) );
 	}
@@ -1314,11 +1383,11 @@ class ZDH_REST {
 		// The probes use the business's own area: its postal code and the point the map opens at. With neither set, a
 		// probe that needs one says so instead of asking about a place of the platform's choosing.
 		$area   = zdh_area_defaults();
-		$zip    = preg_replace( '/[^0-9]/', '', (string) $area['zip'] );
+		$zip    = ZDZ_Postcode::kept( $area['zip'] );
 		$center = zdh_map_center();
-		$zip_q  = '' !== $zip ? array( 'where' => ZDH_Geo::f( 'addresses', 'zip' ) . " = '" . $zip . "'", 'returnCountOnly' => 'true' ) : null;
+		$zip_q  = '' !== $zip ? array( 'where' => ZDH_Geo::w_zip( $zip ), 'returnCountOnly' => 'true' ) : null;
 
-		// A local mirror answers the house lists and the walk log's neighborhood, fire and coast figures first.
+		// A local mirror answers the house lists and the walk log's neighborhood figures, past events and the coast first.
 		$hits0 = ZDH_Local::$hits;
 		$mc    = $zip_q ? ZDH_Local::answer( 'addresses', $zip_q ) : null;
 		$mp    = $center ? ZDH_Local::place( $center[0], $center[1] ) : null;
@@ -1327,7 +1396,7 @@ class ZDH_REST {
 		} elseif ( null === $mc ) {
 			$out['local_mirror'] = array( 'ok' => false, 'error' => '' === $zip ? 'Set a postal code on the Business Profile to test the mirror.' : 'The local mirror did not answer; the address source is used meanwhile.' );
 		} else {
-			$out['local_mirror'] = array( 'ok' => ZDH_Local::$hits > $hits0, 'sample_count' => $mc['count'] ?? null, 'figures_by_zip' => is_array( $mp ) && ! empty( $mp['zip_facts'] ), 'fire_history' => is_array( $mp ) && isset( $mp['fires'] ) );
+			$out['local_mirror'] = array( 'ok' => ZDH_Local::$hits > $hits0, 'sample_count' => $mc['count'] ?? null, 'figures_by_zip' => is_array( $mp ) && ! empty( $mp['zip_facts'] ), 'past_events' => is_array( $mp ) && isset( $mp['past_events'] ) );
 		}
 
 		if ( ! ZDH_Geo::configured() ) {
@@ -1371,7 +1440,7 @@ class ZDH_REST {
 		if ( ! ZDH_Geo::hazard_layers() ) {
 			$out['hazard_zones'] = array( 'ok' => true, 'note' => 'No hazard layer is set.' );
 		} elseif ( $center ) {
-			$f = ZDH_Geo::fire_zone( $center[0], $center[1] );
+			$f = ZDH_Geo::hazard_zone( $center[0], $center[1] );
 			$out['hazard_zones'] = is_wp_error( $f ) ? array( 'ok' => false, 'error' => $f->get_error_message() ) : array( 'ok' => true, 'sample' => $f );
 		} else {
 			$out['hazard_zones'] = array( 'ok' => false, 'error' => 'Set where the map opens to test the hazard layers.' );
@@ -1379,12 +1448,12 @@ class ZDH_REST {
 
 		if ( ZDH_Nutshell::configured() ) {
 			$nu = ZDH_Nutshell::users();
-			$out['crm'] = is_wp_error( $nu ) ? array( 'ok' => false, 'error' => $nu->get_error_message() ) : array( 'ok' => true, 'users' => count( $nu ), 'cross_check_for' => ZDH_Nutshell::owner_label(), 'read_only' => true );
+			$out['crm'] = is_wp_error( $nu ) ? array( 'ok' => false, 'error' => ZDH_Nutshell::why( $nu ) ) : array( 'ok' => true, 'users' => count( $nu ), 'cross_check_for' => ZDH_Nutshell::owner_label(), 'read_only' => true );
 		} elseif ( ZDH_Nutshell::has_key() ) {
 			// the key is there; what's missing is which CRM user's customers to check for this person
 			$out['crm'] = array( 'ok' => false, 'error' => 'The CRM login is set, but your account isn\'t matched to a CRM user, and no default user is chosen.', 'how_to_fix' => 'An administrator matches you to a CRM user on your profile, or picks a site default on Zorderz → Doorhangers (CRM cross-check).' );
 		} else {
-			$out['crm'] = array( 'ok' => false, 'error' => 'not set up (the CRM login on Zorderz → Settings)' );
+			$out['crm'] = array( 'ok' => false, 'error' => 'not set up (the CRM login on Zorderz → Credentials)' );
 		}
 
 		$out['php'] = array( 'version' => PHP_VERSION, 'max_execution_time' => ini_get( 'max_execution_time' ), 'upload_max_filesize' => ini_get( 'upload_max_filesize' ), 'post_max_size' => ini_get( 'post_max_size' ), 'image_editor' => class_exists( 'Imagick' ) ? 'Imagick' : ( function_exists( 'gd_info' ) ? 'GD' : 'none' ) );

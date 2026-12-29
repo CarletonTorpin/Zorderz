@@ -98,6 +98,8 @@ def _natural(token, anchor, first):
         a, b = t.split("..", 1)
         sa = first if a in ("", "start") else _natural(a, anchor, first)[0]
         eb = anchor if b in ("", "now", "today") else _natural(b, anchor, first)[1]
+        if sa > eb and a in ("", "start"):
+            raise PeriodError(f"the first invoice is from {_fmt_day(first)}")
         if sa > eb:
             raise PeriodError(f"the range {token} ends before it starts")
         if b in ("", "now", "today"):
@@ -157,7 +159,13 @@ def resolve(token, anchor, first=None):
         s = first
         end = min(e, anchor)
         head = str(s.year) if s.year == end.year else f"{s.year}–{end.year}"
-        label = f"{head} (data from {_fmt_day(s)} to {_fmt_day(end)})"
+        whole = ".." in token or re.fullmatch(r"\d{4}", token.strip()) or not re.match(r"\d{4}-", token.strip())
+        if not whole:                                  # "Q1 2025 (from Jan 4)"
+            label = f"{label} (from {_fmt_day(s, year=False)})"
+        elif end == e and s.year == e.year and ".." not in token:
+            label = f"{head} (from {_fmt_day(s, year=False)})"
+        else:
+            label = f"{head} (data from {_fmt_day(s)} to {_fmt_day(end)})"
     partial = e > anchor
     if s > anchor:
         raise PeriodError(f"no data yet for {label}")

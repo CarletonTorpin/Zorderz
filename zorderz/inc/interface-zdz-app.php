@@ -35,15 +35,9 @@ interface App_Interface {
 }
 
 /**
- * Extended interface for apps that provide an inline dashboard widget.
- *
- * Plugins implementing this interface will have their widget rendered
- * directly on the main SPA dashboard (no bottom sheet required).
- *
- * Backwards-compatible: existing plugins that only implement App_Interface
- * continue to work as app tiles with bridge_type iframe/ajax_html/redirect.
- *
- * @since 2.0.0
+ * An app with an inline dashboard widget: its widget is drawn on the dashboard
+ * itself. An app that implements only App_Interface is a tile that opens by its
+ * bridge_type (iframe, ajax_html or redirect).
  */
 interface Widget_App_Interface extends App_Interface {
 

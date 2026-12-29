@@ -1,0 +1,712 @@
+# made
+GET /users/clients {"search":{"email":"a@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"a@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":71,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0001","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/901 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+# opened
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+# changed by hand
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+PUT /estimates/estimates/901 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"4","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nRing twice.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/901 {"include":["lines"]}
+# changed in words
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+PUT /estimates/estimates/901 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"4","unit_cost":{"amount":"40.00","code":"USD"}},{"type":0,"name":"Shelf","description":"","qty":"1","unit_cost":{"amount":"12.35","code":"USD"}}],"create_date":"{day}"}}
+# approved and sent
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/901 {"include":["lines"]}
+PUT /estimates/estimates/901 {"estimate":{"action_email":true,"email_recipients":["a@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# its customer corrected
+GET /users/clients/71
+PUT /users/clients/71 {"client":{"mob_phone":"555-555-0111","p_street":"9 Elm Street"}}
+PUT /users/clients/71 {"client":{"email":"a2@example.com"}}
+# marked accepted
+GET /estimates/estimates/901 {"include":["lines"]}
+PUT /estimates/estimates/901 {"estimate":{"ui_status":"accepted"}}
+GET /estimates/estimates/901 {"include":["lines"]}
+# one without prices, and prices put on it
+GET /users/clients {"search":{"email":"z@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"z@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":72,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: CC","po_number":"EST-0002","lines":[{"type":0,"name":"Widget","description":"","qty":"1","unit_cost":{"amount":"0.00","code":"USD"}}]}}
+PUT /estimates/estimates/902 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/902 {"include":["lines"]}
+GET /estimates/estimates/902 {"include":["lines"]}
+GET /estimates/estimates/902 {"include":["lines"]}
+PUT /estimates/estimates/902 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"","qty":"2","unit_cost":{"amount":"150.00","code":"USD"}}],"notes":"By the door.\nThank you.\nSubmitted by: CC","create_date":"{day}"}}
+# a customer picked who has no email address there
+GET /users/clients/72
+GET /users/clients/72
+POST /estimates/estimates {"estimate":{"customerid":72,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: CC","po_number":"EST-0003","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/903 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+PUT /users/clients/72 {"client":{"email":"typed@example.com"}}
+# the leads
+GET /estimates/estimates/901 {"include":["lines"]}
+GET /estimates/estimates/902 {"include":["lines"]}
+GET /estimates/estimates/903 {"include":["lines"]}
+CRM searchByEmail {"emailAddressString":"a2@example.com"}
+CRM newContact {"contact":{"name":{"givenName":"Riley Example","familyName":""},"email":[{"address":"a2@example.com"}],"phone":[{"number":"5555550111"}],"address":[{"address_1":"9 Elm Street","city":"Springfield","state":"NY","postalCode":"10001"}]}}
+CRM newLead {"lead":{"description":"3 Widget & 4 Fitting for Riley Example in Springfield","contacts":[{"id":501}],"value":{"amount":1072.35,"currency":"USD"}}}
+CRM newNote {"entity":{"entityType":"Leads","id":502},"note":"=== ZDZ Measurements - FULL MEASUREMENTS ===\n(Lead made by Estimates when estimate #1001 was made.)\nCustomer: Riley Example\nAddress: 9 Elm Street, Springfield, NY 10001\nPhone: 555-555-0111\nEmail: a2@example.com\nEstimate #: 1001\nSalesperson: User 81\nEstimate total: $1,072.35\nNote written: {day}T{time}Z\n\n-- LINE ITEMS (with measurements) --\n1. Widget - white × 3\n   Price: $300.00 each\n2. Fitting × 4\n   Price: $40.00 each\n3. Shelf × 1\n   Price: $12.35 each"}
+CRM searchByEmail {"emailAddressString":"z@example.com"}
+CRM newContact {"contact":{"name":{"givenName":"Riley Example","familyName":""},"email":[{"address":"z@example.com"}],"phone":[{"number":"5555550110"}],"address":[{"address_1":"7 Oak Street","city":"Springfield","state":"NY","postalCode":"10001"}]}}
+CRM newLead {"lead":{"description":"2 Widget for Riley Example in Springfield","contacts":[{"id":504}],"value":{"amount":300,"currency":"USD"}}}
+CRM newNote {"entity":{"entityType":"Leads","id":505},"note":"=== ZDZ Measurements - FULL MEASUREMENTS ===\n(Lead made by Estimates when estimate #1002 was made.)\nCustomer: Riley Example\nAddress: 7 Oak Street, Springfield, NY 10001\nPhone: 555-555-0110\nEmail: z@example.com\nEstimate #: 1002\nSalesperson: User 85\nEstimate total: $300.00\nNote written: {day}T{time}Z\n\n-- LINE ITEMS (with measurements) --\n1. Widget × 2\n   Price: $150.00 each"}
+CRM searchByEmail {"emailAddressString":"typed@example.com"}
+CRM newContact {"contact":{"name":{"givenName":"Riley Example","familyName":""},"email":[{"address":"typed@example.com"}],"phone":[{"number":"5555550110"}],"address":[{"address_1":"7 Oak Street","city":"Springfield","state":"NY","postalCode":"10001"}]}}
+CRM newLead {"lead":{"description":"3 Widget & Fitting for Riley Example in Springfield","contacts":[{"id":507}],"value":{"amount":960,"currency":"USD"}}}
+CRM newNote {"entity":{"entityType":"Leads","id":508},"note":"=== ZDZ Measurements - FULL MEASUREMENTS ===\n(Lead made by Estimates when estimate #1003 was made.)\nCustomer: Riley Example\nAddress: 7 Oak Street, Springfield, NY 10001\nPhone: 555-555-0110\nEmail: typed@example.com\nEstimate #: 1003\nSalesperson: User 85\nEstimate total: $960.00\nNote written: {day}T{time}Z\n\n-- LINE ITEMS (with measurements) --\n1. Widget - white × 3\n   Price: $300.00 each\n2. Fitting × 1.5\n   Price: $40.00 each"}
+# made; away at GET /users
+GET /users/clients {"search":{"email":"m02791285457@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0004"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m02791285457@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0004"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m02791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m02791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":73,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0004","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/904 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/904 {"include":["lines"]}
+GET /estimates/estimates/904 {"include":["lines"]}
+GET /estimates/estimates/904 {"include":["lines"]}
+GET /estimates/estimates/904 {"include":["lines"]}
+PUT /estimates/estimates/904 {"estimate":{"action_email":true,"email_recipients":["m02791285457@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; away at POST /users
+GET /users/clients {"search":{"email":"m12791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0005"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m12791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0005"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m12791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":74,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0005","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/905 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/905 {"include":["lines"]}
+GET /estimates/estimates/905 {"include":["lines"]}
+GET /estimates/estimates/905 {"include":["lines"]}
+GET /estimates/estimates/905 {"include":["lines"]}
+PUT /estimates/estimates/905 {"estimate":{"action_email":true,"email_recipients":["m12791285457@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; away at POST /estimates
+GET /users/clients {"search":{"email":"m22791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m22791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":75,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0006","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0006"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m22791285457@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":75,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0006","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0006"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m22791285457@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":75,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0006","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/906 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/906 {"include":["lines"]}
+GET /estimates/estimates/906 {"include":["lines"]}
+GET /estimates/estimates/906 {"include":["lines"]}
+GET /estimates/estimates/906 {"include":["lines"]}
+PUT /estimates/estimates/906 {"estimate":{"action_email":true,"email_recipients":["m22791285457@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; away at PUT /estimates
+GET /users/clients {"search":{"email":"m32791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m32791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":76,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0007","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/907 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/907 {"include":["lines"]}
+# approved and sent while it is so
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+PUT /estimates/estimates/907 {"estimate":{"action_email":true,"email_recipients":["m32791285457@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+GET /estimates/estimates/907 {"include":["lines"]}
+PUT /estimates/estimates/907 {"estimate":{"action_email":true,"email_recipients":["m32791285457@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; slow at GET /users
+GET /users/clients {"search":{"email":"m0889680349@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0008"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m0889680349@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0008"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m0889680349@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m0889680349@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":77,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0008","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/908 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/908 {"include":["lines"]}
+GET /estimates/estimates/908 {"include":["lines"]}
+GET /estimates/estimates/908 {"include":["lines"]}
+GET /estimates/estimates/908 {"include":["lines"]}
+PUT /estimates/estimates/908 {"estimate":{"action_email":true,"email_recipients":["m0889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; slow at POST /users
+GET /users/clients {"search":{"email":"m1889680349@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m1889680349@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0009"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m1889680349@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":78,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0009","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/909 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+PUT /estimates/estimates/909 {"estimate":{"action_email":true,"email_recipients":["m1889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+GET /estimates/estimates/909 {"include":["lines"]}
+PUT /estimates/estimates/909 {"estimate":{"action_email":true,"email_recipients":["m1889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; slow at POST /estimates
+GET /users/clients {"search":{"email":"m2889680349@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m2889680349@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":79,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0010","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0010"},"per_page":"100","page":"1"}
+PUT /estimates/estimates/910 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+PUT /estimates/estimates/910 {"estimate":{"action_email":true,"email_recipients":["m2889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+GET /estimates/estimates/910 {"include":["lines"]}
+PUT /estimates/estimates/910 {"estimate":{"action_email":true,"email_recipients":["m2889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; slow at PUT /estimates
+GET /users/clients {"search":{"email":"m3889680349@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m3889680349@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":80,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0011","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/911 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/911 {"include":["lines"]}
+# approved and sent while it is so
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+PUT /estimates/estimates/911 {"estimate":{"action_email":true,"email_recipients":["m3889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+GET /estimates/estimates/911 {"include":["lines"]}
+PUT /estimates/estimates/911 {"estimate":{"action_email":true,"email_recipients":["m3889680349@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; busy at GET /users
+GET /users/clients {"search":{"email":"m03483019650@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0012"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m03483019650@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0012"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m03483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m03483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":81,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0012","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/912 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/912 {"include":["lines"]}
+GET /estimates/estimates/912 {"include":["lines"]}
+GET /estimates/estimates/912 {"include":["lines"]}
+GET /estimates/estimates/912 {"include":["lines"]}
+PUT /estimates/estimates/912 {"estimate":{"action_email":true,"email_recipients":["m03483019650@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; busy at POST /users
+GET /users/clients {"search":{"email":"m13483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0013"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m13483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0013"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m13483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":82,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0013","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/913 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/913 {"include":["lines"]}
+GET /estimates/estimates/913 {"include":["lines"]}
+GET /estimates/estimates/913 {"include":["lines"]}
+GET /estimates/estimates/913 {"include":["lines"]}
+PUT /estimates/estimates/913 {"estimate":{"action_email":true,"email_recipients":["m13483019650@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; busy at POST /estimates
+GET /users/clients {"search":{"email":"m23483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m23483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":83,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0014","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0014"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m23483019650@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":83,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0014","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0014"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m23483019650@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":83,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0014","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/914 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/914 {"include":["lines"]}
+GET /estimates/estimates/914 {"include":["lines"]}
+GET /estimates/estimates/914 {"include":["lines"]}
+GET /estimates/estimates/914 {"include":["lines"]}
+PUT /estimates/estimates/914 {"estimate":{"action_email":true,"email_recipients":["m23483019650@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; busy at PUT /estimates
+GET /users/clients {"search":{"email":"m33483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m33483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":84,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0015","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/915 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/915 {"include":["lines"]}
+# approved and sent while it is so
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+PUT /estimates/estimates/915 {"estimate":{"action_email":true,"email_recipients":["m33483019650@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+GET /estimates/estimates/915 {"include":["lines"]}
+PUT /estimates/estimates/915 {"estimate":{"action_email":true,"email_recipients":["m33483019650@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; a page at GET /users
+GET /users/clients {"search":{"email":"m02263169892@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0016"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m02263169892@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0016"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m02263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m02263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":85,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0016","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/916 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/916 {"include":["lines"]}
+GET /estimates/estimates/916 {"include":["lines"]}
+GET /estimates/estimates/916 {"include":["lines"]}
+GET /estimates/estimates/916 {"include":["lines"]}
+PUT /estimates/estimates/916 {"estimate":{"action_email":true,"email_recipients":["m02263169892@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; a page at POST /users
+GET /users/clients {"search":{"email":"m12263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0017"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m12263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0017"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m12263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m12263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":86,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0017","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/917 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/917 {"include":["lines"]}
+GET /estimates/estimates/917 {"include":["lines"]}
+GET /estimates/estimates/917 {"include":["lines"]}
+GET /estimates/estimates/917 {"include":["lines"]}
+PUT /estimates/estimates/917 {"estimate":{"action_email":true,"email_recipients":["m12263169892@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; a page at POST /estimates
+GET /users/clients {"search":{"email":"m22263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m22263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":87,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0018","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0018"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m22263169892@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":87,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0018","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0018"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m22263169892@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":87,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0018","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/918 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/918 {"include":["lines"]}
+GET /estimates/estimates/918 {"include":["lines"]}
+GET /estimates/estimates/918 {"include":["lines"]}
+GET /estimates/estimates/918 {"include":["lines"]}
+PUT /estimates/estimates/918 {"estimate":{"action_email":true,"email_recipients":["m22263169892@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; a page at PUT /estimates
+GET /users/clients {"search":{"email":"m32263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m32263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":88,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0019","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/919 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/919 {"include":["lines"]}
+# approved and sent while it is so
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+PUT /estimates/estimates/919 {"estimate":{"action_email":true,"email_recipients":["m32263169892@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+GET /estimates/estimates/919 {"include":["lines"]}
+PUT /estimates/estimates/919 {"estimate":{"action_email":true,"email_recipients":["m32263169892@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; signed out at GET /users
+GET /users/clients {"search":{"email":"m03716262873@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0020"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m03716262873@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0020"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m03716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m03716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":89,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0020","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/920 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/920 {"include":["lines"]}
+GET /estimates/estimates/920 {"include":["lines"]}
+GET /estimates/estimates/920 {"include":["lines"]}
+GET /estimates/estimates/920 {"include":["lines"]}
+PUT /estimates/estimates/920 {"estimate":{"action_email":true,"email_recipients":["m03716262873@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; signed out at POST /users
+GET /users/clients {"search":{"email":"m13716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0021"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m13716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0021"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m13716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m13716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":90,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0021","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/921 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/921 {"include":["lines"]}
+GET /estimates/estimates/921 {"include":["lines"]}
+GET /estimates/estimates/921 {"include":["lines"]}
+GET /estimates/estimates/921 {"include":["lines"]}
+PUT /estimates/estimates/921 {"estimate":{"action_email":true,"email_recipients":["m13716262873@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; signed out at POST /estimates
+GET /users/clients {"search":{"email":"m23716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m23716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":91,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0022","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0022"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m23716262873@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":91,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0022","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0022"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m23716262873@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":91,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0022","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/922 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/922 {"include":["lines"]}
+GET /estimates/estimates/922 {"include":["lines"]}
+GET /estimates/estimates/922 {"include":["lines"]}
+GET /estimates/estimates/922 {"include":["lines"]}
+PUT /estimates/estimates/922 {"estimate":{"action_email":true,"email_recipients":["m23716262873@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; signed out at PUT /estimates
+GET /users/clients {"search":{"email":"m33716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m33716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":92,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0023","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/923 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/923 {"include":["lines"]}
+# approved and sent while it is so
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+PUT /estimates/estimates/923 {"estimate":{"action_email":true,"email_recipients":["m33716262873@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+GET /estimates/estimates/923 {"include":["lines"]}
+PUT /estimates/estimates/923 {"estimate":{"action_email":true,"email_recipients":["m33716262873@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; refused at GET /users
+GET /users/clients {"search":{"email":"m04040408700@example.com"},"per_page":"100"}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0024"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m04040408700@example.com"},"per_page":"100"}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0024"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m04040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m04040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":93,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0024","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/924 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/924 {"include":["lines"]}
+GET /estimates/estimates/924 {"include":["lines"]}
+GET /estimates/estimates/924 {"include":["lines"]}
+GET /estimates/estimates/924 {"include":["lines"]}
+PUT /estimates/estimates/924 {"estimate":{"action_email":true,"email_recipients":["m04040408700@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; refused at POST /users
+GET /users/clients {"search":{"email":"m14040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m14040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0025"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m14040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m14040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0025"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m14040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m14040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":94,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0025","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/925 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/925 {"include":["lines"]}
+GET /estimates/estimates/925 {"include":["lines"]}
+GET /estimates/estimates/925 {"include":["lines"]}
+GET /estimates/estimates/925 {"include":["lines"]}
+PUT /estimates/estimates/925 {"estimate":{"action_email":true,"email_recipients":["m14040408700@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; refused at POST /estimates
+GET /users/clients {"search":{"email":"m24040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m24040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":95,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0026","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# approved and sent while it is so
+GET /estimates/estimates {"search":{"po_number":"EST-0026"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m24040408700@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":95,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0026","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+# and again when it answers
+GET /estimates/estimates {"search":{"po_number":"EST-0026"},"per_page":"100","page":"1"}
+GET /users/clients {"search":{"email":"m24040408700@example.com"},"per_page":"100"}
+POST /estimates/estimates {"estimate":{"customerid":95,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0026","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/926 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/926 {"include":["lines"]}
+GET /estimates/estimates/926 {"include":["lines"]}
+GET /estimates/estimates/926 {"include":["lines"]}
+GET /estimates/estimates/926 {"include":["lines"]}
+PUT /estimates/estimates/926 {"estimate":{"action_email":true,"email_recipients":["m24040408700@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# made; refused at PUT /estimates
+GET /users/clients {"search":{"email":"m34040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"m34040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":96,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0027","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/927 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+# approved and sent while it is so
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+PUT /estimates/estimates/927 {"estimate":{"action_email":true,"email_recipients":["m34040408700@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# and again when it answers
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+GET /estimates/estimates/927 {"include":["lines"]}
+PUT /estimates/estimates/927 {"estimate":{"action_email":true,"email_recipients":["m34040408700@example.com"],"estimate_customized_email":{"subject":"::company name:: sent you an estimate (::estimate number::)","body":"::company name:: sent you an estimate (::estimate number::)"}}}
+# changed; away at GET /estimates
+GET /users/clients {"search":{"email":"c2791285457@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c2791285457@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":97,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0028","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/928 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /users/clients/97
+PUT /users/clients/97 {"client":{"mob_phone":"555-555-0138"}}
+# changed; away at PUT /estimates
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /estimates/estimates/928 {"include":["lines"]}
+PUT /estimates/estimates/928 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/928 {"include":["lines"]}
+# changed; away at PUT /users
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /estimates/estimates/928 {"include":["lines"]}
+PUT /estimates/estimates/928 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /users/clients/97
+PUT /users/clients/97 {"client":{"mob_phone":"555-555-0134"}}
+# changed; away at GET /users
+GET /estimates/estimates/928 {"include":["lines"]}
+GET /estimates/estimates/928 {"include":["lines"]}
+# marked accepted; away
+GET /estimates/estimates/928 {"include":["lines"]}
+# changed; slow at GET /estimates
+GET /users/clients {"search":{"email":"c889680349@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c889680349@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":98,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0029","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/929 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /users/clients/98
+PUT /users/clients/98 {"client":{"mob_phone":"555-555-0138"}}
+# changed; slow at PUT /estimates
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /estimates/estimates/929 {"include":["lines"]}
+PUT /estimates/estimates/929 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /estimates/estimates/929 {"include":["lines"]}
+# changed; slow at PUT /users
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /users/clients/98
+PUT /users/clients/98 {"client":{"mob_phone":"555-555-0134"}}
+# changed; slow at GET /users
+GET /estimates/estimates/929 {"include":["lines"]}
+GET /estimates/estimates/929 {"include":["lines"]}
+# marked accepted; slow
+GET /estimates/estimates/929 {"include":["lines"]}
+# changed; busy at GET /estimates
+GET /users/clients {"search":{"email":"c3483019650@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c3483019650@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":99,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0030","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/930 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /users/clients/99
+PUT /users/clients/99 {"client":{"mob_phone":"555-555-0138"}}
+# changed; busy at PUT /estimates
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /estimates/estimates/930 {"include":["lines"]}
+PUT /estimates/estimates/930 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/930 {"include":["lines"]}
+# changed; busy at PUT /users
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /estimates/estimates/930 {"include":["lines"]}
+PUT /estimates/estimates/930 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /users/clients/99
+PUT /users/clients/99 {"client":{"mob_phone":"555-555-0134"}}
+# changed; busy at GET /users
+GET /estimates/estimates/930 {"include":["lines"]}
+GET /estimates/estimates/930 {"include":["lines"]}
+# marked accepted; busy
+GET /estimates/estimates/930 {"include":["lines"]}
+# changed; a page at GET /estimates
+GET /users/clients {"search":{"email":"c2263169892@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c2263169892@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":100,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0031","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/931 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /users/clients/100
+PUT /users/clients/100 {"client":{"mob_phone":"555-555-0140"}}
+# changed; a page at PUT /estimates
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /estimates/estimates/931 {"include":["lines"]}
+PUT /estimates/estimates/931 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/931 {"include":["lines"]}
+# changed; a page at PUT /users
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /estimates/estimates/931 {"include":["lines"]}
+PUT /estimates/estimates/931 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /users/clients/100
+PUT /users/clients/100 {"client":{"mob_phone":"555-555-0136"}}
+# changed; a page at GET /users
+GET /estimates/estimates/931 {"include":["lines"]}
+GET /estimates/estimates/931 {"include":["lines"]}
+# marked accepted; a page
+GET /estimates/estimates/931 {"include":["lines"]}
+# changed; signed out at GET /estimates
+GET /users/clients {"search":{"email":"c3716262873@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c3716262873@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":101,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0032","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/932 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /users/clients/101
+PUT /users/clients/101 {"client":{"mob_phone":"555-555-0144"}}
+# changed; signed out at PUT /estimates
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /estimates/estimates/932 {"include":["lines"]}
+PUT /estimates/estimates/932 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/932 {"include":["lines"]}
+# changed; signed out at PUT /users
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /estimates/estimates/932 {"include":["lines"]}
+PUT /estimates/estimates/932 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /users/clients/101
+PUT /users/clients/101 {"client":{"mob_phone":"555-555-0140"}}
+# changed; signed out at GET /users
+GET /estimates/estimates/932 {"include":["lines"]}
+GET /estimates/estimates/932 {"include":["lines"]}
+# marked accepted; signed out
+GET /estimates/estimates/932 {"include":["lines"]}
+# changed; refused at GET /estimates
+GET /users/clients {"search":{"email":"c4040408700@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Riley","lname":"Example","organization":"","email":"c4040408700@example.com","mob_phone":"555-555-0110","p_street":"7 Oak Street","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":102,"create_date":"{day}","currency_code":"USD","language":"en","terms":"","notes":"Thank you.\nSubmitted by: AA","po_number":"EST-0033","lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00","code":"USD"}},{"type":0,"name":"Fitting","description":"","qty":"1.5","unit_cost":{"amount":"40.00","code":"USD"}}]}}
+PUT /estimates/estimates/933 {"estimate":{"po_number":"LAMP-7","create_date":"{day}"}}
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /users/clients/102
+PUT /users/clients/102 {"client":{"mob_phone":"555-555-0141"}}
+# changed; refused at PUT /estimates
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /estimates/estimates/933 {"include":["lines"]}
+PUT /estimates/estimates/933 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+# changed; refused at PUT /users
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /estimates/estimates/933 {"include":["lines"]}
+PUT /estimates/estimates/933 {"estimate":{"lines":[{"type":0,"name":"Widget","description":"white","qty":"3","unit_cost":{"amount":"300.00"}},{"type":0,"name":"Fitting","description":"","qty":"5","unit_cost":{"amount":"40.00"}}],"notes":"Thank you.\nSubmitted by: AA","create_date":"{day}"}}
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /users/clients/102
+PUT /users/clients/102 {"client":{"mob_phone":"555-555-0137"}}
+# changed; refused at GET /users
+GET /estimates/estimates/933 {"include":["lines"]}
+GET /estimates/estimates/933 {"include":["lines"]}
+# marked accepted; refused
+GET /estimates/estimates/933 {"include":["lines"]}
+# the leads
+GET /estimates/estimates/907 {"include":["lines"]}
+CRM searchByEmail {"emailAddressString":"m32791285457@example.com"}
+CRM newContact {"contact":{"name":{"givenName":"Riley Example","familyName":""},"email":[{"address":"m32791285457@example.com"}],"phone":[{"number":"5555550110"}],"address":[{"address_1":"7 Oak Street","city":"Springfield","state":"NY","postalCode":"10001"}]}}
+CRM newLead {"lead":{"description":"3 Widget & Fitting for Riley Example in Springfield","contacts":[{"id":510}],"value":{"amount":960,"currency":"USD"}}}
+CRM newNote {"entity":{"entityType":"Leads","id":511},"note":"=== ZDZ Measurements - FULL MEASUREMENTS ===\n(Lead made by Estimates when estimate #1007 was made.)\nCustomer: Riley Example\nAddress: 7 Oak Street, Springfield, NY 10001\nPhone: 555-555-0110\nEmail: m32791285457@example.com\nEstimate #: 1007\nSalesperson: User 81\nEstimate total: $960.00\nNote written: {day}T{time}Z\n\n-- LINE ITEMS (with measurements) --\n1. Widget - white × 3\n   Price: $300.00 each\n2. Fitting × 1.5\n   Price: $40.00 each"}
+# two estimates typed on the desk, and its line
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q1@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q1@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":103,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-AAAA\nSubmitted by: AA","po_number":"DESK-E-0105-AAAA","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+PUT /estimates/estimates/934 {"estimate":{"po_number":"Q-estimate","create_date":"{day}"}}
+GET /users/clients {"search":{"email":"a@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"a@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":104,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-BBBB\nSubmitted by: AA","po_number":"DESK-E-0105-BBBB","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+PUT /estimates/estimates/935 {"estimate":{"po_number":"Q-estimate","create_date":"{day}"}}
+# one more; away
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-0@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-0@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":105,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCA\nSubmitted by: AA","po_number":"DESK-E-0105-CCCA","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+GET /estimates/estimates {"search":{"po_number":"DESK-E-0105-CCCA"},"per_page":"100","page":"1"}
+POST /estimates/estimates {"estimate":{"customerid":105,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCA\nSubmitted by: AA","po_number":"DESK-E-0105-CCCA","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+# and when it answers
+GET /users/clients {"per_page":"1"}
+GET /estimates/estimates {"search":{"po_number":"DESK-E-0105-CCCA"},"per_page":"100","page":"1"}
+POST /estimates/estimates {"estimate":{"customerid":105,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCA\nSubmitted by: AA","po_number":"DESK-E-0105-CCCA","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+PUT /estimates/estimates/936 {"estimate":{"po_number":"Q-estimate","create_date":"{day}"}}
+# one more; slow
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-1@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-1@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":106,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCB\nSubmitted by: AA","po_number":"DESK-E-0105-CCCB","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+# and when it answers
+GET /users/clients {"per_page":"1"}
+# one more; busy
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-2@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-2@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":107,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCC\nSubmitted by: AA","po_number":"DESK-E-0105-CCCC","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+# and when it answers
+GET /users/clients {"per_page":"1"}
+# one more; a page
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-3@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-3@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":108,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCD\nSubmitted by: AA","po_number":"DESK-E-0105-CCCD","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+# and when it answers
+GET /users/clients {"per_page":"1"}
+# one more; signed out
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-4@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-4@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":109,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCE\nSubmitted by: AA","po_number":"DESK-E-0105-CCCE","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+GET /estimates/estimates {"search":{"po_number":"DESK-E-0105-CCCE"},"per_page":"100","page":"1"}
+POST /estimates/estimates {"estimate":{"customerid":109,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCE\nSubmitted by: AA","po_number":"DESK-E-0105-CCCE","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+# and when it answers
+GET /users/clients {"per_page":"1"}
+GET /estimates/estimates {"search":{"po_number":"DESK-E-0105-CCCE"},"per_page":"100","page":"1"}
+POST /estimates/estimates {"estimate":{"customerid":109,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCE\nSubmitted by: AA","po_number":"DESK-E-0105-CCCE","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+PUT /estimates/estimates/938 {"estimate":{"po_number":"Q-estimate","create_date":"{day}"}}
+# one more; refused
+GET /users/clients {"per_page":"1"}
+GET /users/clients {"search":{"email":"q-5@example.com"},"per_page":"100"}
+POST /users/clients {"client":{"fname":"Quinn","lname":"Example","email":"q-5@example.com","mob_phone":"555-555-0130","p_street":"3 Ash Lane","p_street2":"","p_city":"Springfield","p_province":"NY","p_code":"10001","p_country":"US"}}
+POST /estimates/estimates {"estimate":{"customerid":110,"create_date":"{day}","currency_code":"USD","language":"en","terms":"Due upon completion","notes":"Ring the bell\nEarlier number: DESK-E-0105-CCCF\nSubmitted by: AA","po_number":"DESK-E-0105-CCCF","lines":[{"type":0,"name":"Lamps","description":"Two","qty":"2","unit_cost":{"amount":"125.00","code":"USD"}}]}}
+GET /users/clients {"per_page":"1"}
+# and when it answers
+GET /users/clients {"per_page":"1"}
