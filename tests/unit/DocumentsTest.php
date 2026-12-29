@@ -17,7 +17,7 @@ final class DocumentsTest extends TestCase {
 
 	/** The documents a person or an Ai agent reads, from the repository's root. */
 	const DOCUMENTS = array(
-		'README.md', 'AGENTS.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/INSTALL-FOR-AI.md', 'docs/SECURITY-REVIEW.md',
+		'README.md', 'AGENTS.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/INSTALL-FOR-AI.md', 'docs/HUB-FOR-AI.md', 'docs/SECURITY-REVIEW.md',
 		'hub/README.md', 'gateway/README.md', 'gateway/docs-gate/RESTORE.md', 'zorderz/identity-packs/README.md',
 	);
 
@@ -98,10 +98,16 @@ final class DocumentsTest extends TestCase {
 		}
 	}
 
+	/** A host that keeps pages for visitors answers /wp-json/ with a copy from before the install: every check asks for a new address. */
+	public function test_the_guide_never_reads_a_kept_copy(): void {
+		preg_match_all( '#^\s*curl .*"\$?SITE/(?:wp-json/|zdz-manifest\.json)(?:"|\s).*$#m', self::read( 'docs/INSTALL-FOR-AI.md' ), $m );
+		$this->assertSame( array(), $m[0] );
+	}
+
 	/** The install guide's check for the REST namespace finds it in the answer WordPress really writes ("zorderz\/v1"). */
 	public function test_the_guide_s_namespace_check_finds_what_wordpress_writes(): void {
-		preg_match_all( '#wp-json/" \| grep -oE \'([^\']+)\'#', self::read( 'docs/INSTALL-FOR-AI.md' ), $m );
-		$this->assertCount( 2, $m[1], 'steps 4 and 7' );
+		preg_match_all( '#wp-json/\?n=\$\(date \+%s\)" \| grep -oE \'([^\']+)\'#', self::read( 'docs/INSTALL-FOR-AI.md' ), $m );
+		$this->assertCount( 3, $m[1], 'the short path, and steps 4 and 7' );
 		foreach ( $m[1] as $pattern ) {
 			foreach ( array( JSON_UNESCAPED_SLASHES, 0 ) as $how ) {
 				$this->assertSame( 1, preg_match( '~' . $pattern . '~', (string) json_encode( array( 'namespaces' => array( 'wp/v2', 'zorderz/v1' ) ), $how ) ) );

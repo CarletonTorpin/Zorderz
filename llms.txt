@@ -4,8 +4,9 @@
 
 ## Install (for an Ai agent)
 
-- [Install guide for an Ai agent](https://raw.githubusercontent.com/CarletonTorpin/Zorderz/main/docs/INSTALL-FOR-AI.md): the canonical, ordered, start-to-finish install procedure, with an action and a verification for every step, and WP-CLI, REST, and browser paths.
-- [AGENTS.md](https://raw.githubusercontent.com/CarletonTorpin/Zorderz/main/AGENTS.md): the agent entry point, for installing Zorderz and for contributing to it.
+- [AGENTS.md](https://raw.githubusercontent.com/CarletonTorpin/Zorderz/main/AGENTS.md): start here. Which path fits your tools, what the person does, and what done looks like; also for contributing to Zorderz.
+- [Install guide for an Ai agent](https://raw.githubusercontent.com/CarletonTorpin/Zorderz/main/docs/INSTALL-FOR-AI.md): the canonical, ordered, start-to-finish install procedure, with an action and a verification for every step, and WP-CLI, REST, and browser paths. "The short path" is a first install on one page; step 8 is how to set it up together with the person.
+- [Hub guide for an Ai agent](https://raw.githubusercontent.com/CarletonTorpin/Zorderz/main/docs/HUB-FOR-AI.md): the optional Charts hub, on a Mac or a Linux computer the business owns, from nothing to the first chart.
 - [Latest release](https://github.com/CarletonTorpin/Zorderz/releases/latest): the source of truth for the current version and the zip assets (theme + apps, plus the optional Charts hub and gateways). Never hardcode a version; resolve it from the latest release, by the release tags (`git ls-remote --tags https://github.com/CarletonTorpin/Zorderz.git`) or GitHub's API, not from a cached copy of a page (step 2 of the install guide).
 
 ## Docs
