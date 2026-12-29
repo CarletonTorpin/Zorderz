@@ -29,7 +29,8 @@ small services a business runs in its own Cloudflare account.
   to a first estimate.
 - **`docs/HUB-FOR-AI.md`:** the Charts hub on a Mac or a Linux computer, from nothing to the first chart.
 - **`docs/SECURITY-REVIEW.md`** says where many of the ideas behind the checks come from: which part of Zorderz puts each one
-  to work, since which version, and a video of IBM Technology's that explains it. IBM has no part in Zorderz.
+  to work, since which version, and a video of IBM Technology's that explains it. The check for a bug fix that is really an
+  exploit began with a video of Veritasium's. Neither channel has a part in Zorderz.
 
 ## [2.2.0] - 2026-12-28
 

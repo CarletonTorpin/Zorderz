@@ -278,5 +278,10 @@ Two things to keep in mind:
 - **IBM has no part in Zorderz.** It has not reviewed, approved, or sponsored it, and these checks are not a standard of IBM's.
   A mistake in how an idea was put to work is Zorderz' own.
 
-The check for the "bug fix that is really an exploit", at the top of this guide, has another source: a review of Zorderz' own
-code in August 2026, with the attack on xz-utils as its example. The coding rules in the gate are the WordPress community's.
+The check for the "bug fix that is really an exploit", at the top of this guide, began with another channel's video:
+Veritasium's [The Internet Was Weeks Away From Disaster And No One Knew](https://www.youtube.com/watch?v=aoag03mSuXQ). It
+tells how xz-utils got its back door: one overworked volunteer checked everything, and the helper he was pressed to accept
+put it in. In August 2026 Zorderz' own code was read with that in mind, and what came out are the tells above and the gate
+that looks for them, so that the first look at a change never depends on how tired somebody is. The name "hypocrite commit"
+is older: it is from [a paper about the Linux kernel](https://www-users.cse.umn.edu/~kjlu/misc), later withdrawn by its
+authors. The coding rules in the gate are the WordPress community's.
