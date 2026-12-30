@@ -748,8 +748,10 @@ get_header(); ?>
 				<div class="zdz-code-error" id="zdz-code-error"></div>
 			</div>
 
-			<!-- Secondary escape hatch: reveal the email/link login form. -->
+			<?php if ( function_exists( 'magic_login' ) || shortcode_exists( 'magic_login_form' ) ) : ?>
+			<!-- Secondary escape hatch: reveal the email/link login form. Only where a plugin brings that form. -->
 			<button type="button" class="zdz-code-back" id="zdz-code-back">Use email login instead</button>
+			<?php endif; ?>
 		</div>
 
 		<!-- Polling state (shown only after the email/link form is used in PWA) -->

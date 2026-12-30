@@ -79,7 +79,7 @@ hub import                                 # -> Store rebuilt: ... 'invoices_cle
 hub selfcheck --accept                     # -> Self-check OK (...)
 ```
 
-**Do not leave the last line out.** The hub checks itself three minutes after it starts and every night: past years must not change. `--accept` writes down the numbers it compares with (`~/zorderz-hub/golden_numbers.json`). Without that file the website tells the administrator "The accepted numbers file (golden_numbers.json) wasn't found", although Charts works. Look at the totals with the person before you accept them.
+**Do not leave the last line out.** The hub checks itself three minutes after it starts and every night: past years must not change. `--accept` writes down the numbers it compares with (`~/zorderz-hub/golden_numbers.json`). Without that file nobody notices when the total of a past year changes, and sooner or later the website tells the administrator "The accepted numbers file (golden_numbers.json) wasn't found", although Charts works. Look at the totals with the person before you accept them.
 
 For the real thing the person exports their invoices and puts the files there. Take the made-up file out first, delete `~/zorderz-hub/golden_numbers.json`, and run the last two lines again: the accepted numbers were those of the made-up invoices. The hub notices a changed folder within a minute. The names of their own products go into a copy of the example pack: `hub/README.md`, "The business's data".
 
@@ -161,7 +161,7 @@ A named tunnel has a service of its own (`cloudflared service install`); the per
 | "No website public key in the hub config" | `hub keys site` was not run | Step 4 |
 | "It did not answer just now", or "Charts hub unavailable", and `https://THE-ADDRESS/` does not say 404 | The hub or the tunnel is not running, the computer sleeps, or a trial tunnel has got a new address | Start both; put the new address into Charts -> Settings |
 | The same, and `https://THE-ADDRESS/` does say 404 | The address in Charts -> Settings lacks `/v1/rpc`, one of the two public keys is not the other side's, or the hub was not restarted after `hub keys site` | Compare the address and both keys, restart the hub |
-| "The accepted numbers file (golden_numbers.json) wasn't found" | A new hub: nobody has accepted its numbers yet. Charts works | `hub selfcheck --accept`, beside the running hub; no restart |
+| "The accepted numbers file (golden_numbers.json) wasn't found" | Nobody has accepted this hub's numbers yet (2.2.0 says so after three minutes, later versions after a week), or the file is gone. Charts works | `hub selfcheck --accept`, beside the running hub; no restart |
 | "A past year's totals no longer match the accepted numbers" | The exports of past years changed: a correction, or another set of files | Look at what changed with the person. If it is right, delete `~/zorderz-hub/golden_numbers.json` and run `hub selfcheck --accept` |
 | "no analytics key at ...", or the import says that the key is another one | The key file was moved or made anew | Put the saved copy back. Never make a new one on a hub that has data |
 | `hub keys hub` "refused: ... already exists" | The hub has its key | That is as it should be. `hub keys hub-public` shows the public half again |

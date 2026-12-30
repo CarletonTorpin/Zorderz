@@ -50,6 +50,7 @@ QUESTIONS = (
 )
 ACCESS = {"caller": "ui", "ops": ["health", "ask"], "scope": None, "money": True, "by_person": True,
           "line_items": "all", "kiosk": False}
+ACCEPT_WITHIN_DAYS = 7            # a new hub is left alone this long before it asks for `selfcheck --accept`
 FEED_BUSINESS_DAYS = 2            # full business days with no invoice batch from the website (live mode only)
 DATA_BUSINESS_DAYS = 5            # full business days since the newest invoice's date (live mode only); a business that
                                   # bills less often says so in the config: "selfcheck": {"quiet_business_days": 15}
@@ -67,7 +68,8 @@ MESSAGES = {
     "website_silent": "The website's scheduled jobs haven't reached the hub for over {silent_limit} hours.",
     "data_stale": "The newest invoice is from {as_of}.",
     "model_missing": "The question model isn't loaded in the local model server; Charts answers with its rules only.",
-    "golden_missing": "The accepted numbers file (golden_numbers.json) wasn't found, so past years weren't checked.",
+    "golden_missing": "The accepted numbers file (golden_numbers.json) wasn't found, so past years weren't checked. If the "
+                      "numbers in Charts are right, run on the hub computer: zorderz_hub selfcheck --accept",
     "error": "Part of the self-check couldn't run ({what}).",
     # NOAA's newest day is normally 3-5 days old
     "weather_stale": "The weather (NOAA) hasn't updated for over 10 days. On the hub computer: zorderz_hub weather update",
@@ -248,6 +250,18 @@ class SelfCheck:
         if base.get("version") != VERSION or not isinstance(base.get("answers"), dict):
             base = {"version": VERSION, "answers": {}}
         return base
+
+    def _should_have_been_accepted(self, now):
+        """Is a missing file of accepted numbers worth a word? Yes where numbers were accepted before (the file is gone), and
+        on a hub that has checked itself for a week without anybody accepting them. Not three minutes after the first start."""
+        if self._baseline().get("set_at"):
+            return True
+        try:
+            with open(self.folder / "selfcheck.jsonl", encoding="utf-8") as f:
+                first = dt.datetime.fromisoformat(json.loads(f.readline())["at"])
+            return now.replace(tzinfo=None) - first.replace(tzinfo=None) > dt.timedelta(days=ACCEPT_WITHIN_DAYS)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False                                               # the first check of all
 
     # ------------------------------------------------------------ the checks
     def _answers(self, today):
@@ -436,7 +450,10 @@ class SelfCheck:
                 if accept and data is not None and not self.golden.exists():
                     self._write_golden(data, today)
                 if not self.golden.exists():
-                    problems.append("golden_missing")
+                    if self._should_have_been_accepted(now):
+                        problems.append("golden_missing")
+                    else:
+                        facts["golden"] = "not accepted yet"           # a new hub: no reason to alarm anybody
                     return
                 past["n"] = self._past_years(data, today)
                 facts["past_year_differences"] = past["n"]
@@ -454,7 +471,7 @@ class SelfCheck:
                 if failed:
                     broke.append("questions")
                 # a baseline only from a clean run: every question answered by the rules, past years matching
-                clean = not failed and not skipped and not past.get("n") and "golden_missing" not in problems
+                clean = not failed and not skipped and not past.get("n") and self.golden.exists()
                 if accept and clean:
                     base["answers"] = dict(got)
                     changed, new = [], []

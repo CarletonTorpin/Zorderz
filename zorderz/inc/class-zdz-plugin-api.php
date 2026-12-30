@@ -127,6 +127,27 @@ class ZDZ_Plugin_API {
 	}
 
 	/**
+	 * What each app is called where a person chooses among all of them (the permissions): its short name, and its long one
+	 * where two share the short one (Media's card and Media's full screen).
+	 *
+	 * @return array<string,string> app id => name
+	 */
+	public function app_names(): array {
+		$short = array();
+		$long  = array();
+		foreach ( $this->get_all_apps() as $id => $app ) {
+			$c            = $app->get_config();
+			$short[ $id ] = (string) ( $c['nm'] ?? $c['name'] ?? $id );
+			$long[ $id ]  = (string) ( $c['name'] ?? $short[ $id ] );
+		}
+		$often = array_count_values( $short );
+		foreach ( $short as $id => $name ) {
+			$short[ $id ] = $often[ $name ] > 1 ? $long[ $id ] : $name;
+		}
+		return $short;
+	}
+
+	/**
 	 * Was app <app_id> available at boot? False once it has been declined because a
 	 * declared hot-path class was undefined (a half-installed / partial-zip app).
 	 * Other surfaces (tiles, gates) can consult this to stay consistent with the skip.

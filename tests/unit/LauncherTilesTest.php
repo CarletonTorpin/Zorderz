@@ -53,6 +53,28 @@ final class LauncherTilesTest extends TestCase {
 		}
 	}
 
+	/** Where an administrator chooses who gets which app: two entries of one name cannot be told apart. */
+	public function test_two_parts_of_one_app_have_two_names_under_permissions(): void {
+		$GLOBALS['zdz_test_filters']['zdz_register_apps'] = static function () {
+			$app = static function ( array $c ) {
+				return new class( $c ) implements \Zorderz\App_Interface {
+					private $c;
+					public function __construct( $c ) { $this->c = $c; }
+					public function get_config(): array { return $this->c; }
+					public function render_mobile_view( int $user_id ): void {}
+				};
+			};
+			return array(
+				$app( array( 'id' => 'zdz-media', 'nm' => 'Media', 'name' => 'Media' ) ),
+				$app( array( 'id' => 'zdz-media-all', 'nm' => 'Media', 'name' => 'Media Library' ) ),
+				$app( array( 'id' => 'zdz-est', 'nm' => 'Estimates', 'name' => 'Estimates and invoices' ) ),
+				$app( array( 'id' => 'bare' ) ),
+			);
+		};
+		$api = ( new ReflectionClass( 'ZDZ_Plugin_API' ) )->newInstanceWithoutConstructor();
+		$this->assertSame( array( 'zdz-media' => 'Media', 'zdz-media-all' => 'Media Library', 'zdz-est' => 'Estimates', 'bare' => 'bare' ), $api->app_names() );
+	}
+
 	public function test_an_app_with_nothing_to_display_has_no_tile(): void {
 		$GLOBALS['zdz_test_filters']['zdz_register_apps'] = static function () {
 			return array(

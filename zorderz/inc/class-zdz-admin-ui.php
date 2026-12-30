@@ -50,7 +50,8 @@ class ZDZ_Admin_UI {
 			$allowed_apps = [];
 		}
 
-		$all_apps = class_exists( 'ZDZ_Plugin_API' ) ? ZDZ_Plugin_API::get_instance()->get_all_apps() : [];
+		$all_apps  = class_exists( 'ZDZ_Plugin_API' ) ? ZDZ_Plugin_API::get_instance()->get_all_apps() : [];
+		$app_names = $all_apps ? ZDZ_Plugin_API::get_instance()->app_names() : [];
 
 		wp_nonce_field( 'zdz_save_app_permissions', 'zdz_app_permissions_nonce' );
 		?>
@@ -66,12 +67,11 @@ class ZDZ_Admin_UI {
 							<p><?php esc_html_e( 'No apps registered.', 'zorderz' ); ?></p>
 						<?php else : ?>
 							<?php foreach ( $all_apps as $app_id => $app ) :
-								$config = $app->get_config();
 								$checked = in_array( $app_id, $allowed_apps, true ) ? 'checked' : '';
 							?>
 								<label style="display:block; margin-bottom:5px;">
 									<input type="checkbox" name="zdz_allowed_apps[]" value="<?php echo esc_attr( $app_id ); ?>" <?php echo $checked; ?>>
-									<?php echo esc_html( $config['nm'] ?? $app_id ); ?>
+									<?php echo esc_html( $app_names[ $app_id ] ?? $app_id ); ?>
 								</label>
 							<?php endforeach; ?>
 						<?php endif; ?>

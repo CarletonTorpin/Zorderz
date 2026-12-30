@@ -699,7 +699,32 @@ def part_command(ap, args, extra, offered):
     return cmd
 
 
+def accepted_words(r):
+    """What `selfcheck --accept` accepted, in a sentence."""
+    f = r["facts"]
+    if f.get("accepted"):
+        return f"Baseline: {f['accepted']} answers accepted"
+    if not r["ok"]:
+        return "Baseline: 0 answers accepted (not a clean run: see the problems below)"
+    n, of = f.get("questions_not_by_rules", 0), f.get("questions", 0)
+    return (f"The totals of past years are accepted. {n} of the {of} test questions could not be answered by this business's "
+            "rules alone, so the nightly check compares the totals only")
+
+
+def key_with_a_dash(argv):
+    """A public key can begin with a dash, and argparse would take it for an option: `keys site -Ab...` works like
+    `keys site -- -Ab...`."""
+    argv = list(argv)
+    for i in range(len(argv) - 2):
+        if argv[i:i + 2] == ["keys", "site"]:
+            if argv[i + 2].startswith("-") and argv[i + 2] not in ("--", "-h", "--help"):
+                argv.insert(i + 2, "--")
+            break
+    return argv
+
+
 def main(argv=None):
+    argv = key_with_a_dash(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="zorderz_hub", description=f"Charts hub {HUB_VERSION}")
     ap.add_argument("--config", default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -872,8 +897,7 @@ def main(argv=None):
         if args.cmd == "selfcheck":
             r = hub.selfcheck.run(accept=args.accept)
             if args.accept:
-                print(f"Baseline: {r['facts'].get('accepted', 0)} answers accepted"
-                      + ("" if r["facts"].get("accepted") else " (not a clean run: see the problems below)"))
+                print(accepted_words(r))
             print(f"Self-check {'OK' if r['ok'] else 'needs attention: ' + ', '.join(r['problems'])} "
                   f"({r['ms']} ms; {r['facts']})")
             if not r["ok"]:

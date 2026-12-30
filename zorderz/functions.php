@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.2.0' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.2.1' );
 }
 /**
  * The REST namespace, in exactly one place.
@@ -632,7 +632,7 @@ add_action( 'wp_enqueue_scripts', function() {
 		'themeVersion'   => $version,
 		'homeUrl'        => home_url( '/' ),
 		'adminUrl'       => admin_url(),
-		'logoutUrl'      => wp_logout_url( home_url( '/login/' ) ),
+		'logoutUrl'      => wp_logout_url( zdz_login_page_url() ),
 		'userFirstName'  => $first_name,
 		'customLogoUrl'  => $custom_logo_url,
 		'logoLight'      => $logo_light,
@@ -1118,6 +1118,18 @@ add_action( 'template_redirect', function() {
 	}
 } );
 
+/**
+ * The sign-in page's own address: "/login/", or "/index.php/login/" on a server that cannot rewrite addresses. There
+ * "/login/" answers with the sign-in address again, and the browser goes round in circles.
+ *
+ * @param object|null $page The page, where the caller has it already.
+ */
+function zdz_login_page_url( $page = null ): string {
+	$page = $page ? $page : get_page_by_path( 'login' );
+	$own  = $page ? get_permalink( $page ) : '';
+	return is_string( $own ) && '' !== $own ? $own : home_url( '/login/' );
+}
+
 add_filter( 'login_url', function( $login_url, $redirect, $force_reauth ) {
 	// Only use the custom login page if it exists and is published.
 	$login_page = get_page_by_path( 'login' );
@@ -1128,7 +1140,7 @@ add_filter( 'login_url', function( $login_url, $redirect, $force_reauth ) {
 	// Return the clean login URL without redirect_to in the query string.
 	// The login form's hidden field already handles post-login redirect to home_url('/').
 	// Passing redirect_to here causes infinite nesting when multiple redirects interact.
-	return home_url( '/login/' );
+	return zdz_login_page_url( $login_page );
 }, 10, 3 );
 
 // Hide WP admin bar on the frontend — this is an app, not a dashboard.
