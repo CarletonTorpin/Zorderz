@@ -666,7 +666,7 @@ One real first install, on WP Engine, with a browser and no shell. Other hosts d
 7. Appearance -> Themes -> Add Theme -> Upload Theme. The browser tool's limit was 3.8 MB, so the zip went in four parts, joined in the page, with its checksum compared. **Install Now**, "Theme installed successfully.", **Activate**.
 8. The Themes page shows "Zorderz Apps were installed and activated automatically." and Active: Zorderz Core. Plugins shows Zorderz Apps with the same version.
 9. **host** `/wp-json/` without a number still showed the answer from step 4 for ten minutes, without `zorderz/v1`. `/wp-json/?n=2` showed it at once.
-10. Tools -> Zorderz Integration Health -> Run All Checks: after about 15 seconds, 14/14 checks passed.
+10. Tools -> Zorderz Integration Health -> Run All Checks: after about 15 seconds, 14/14 checks passed (a later version may count more).
 11. Signed out: `SITE/` and `SITE/wp-admin/` show the sign-in page. The portal's button goes on signing the person in.
 
 **What changes on other hosts**

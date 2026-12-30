@@ -17,6 +17,16 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+### Security
+
+- **A PHP setting that gives wrong answers is switched off for Zorderz.** PHP can compile code while it runs (its JIT). It ships
+  with that off, and the usual mode ("tracing") gave no wrong answers in our tests. A server set to the other mode ("function":
+  `opcache.jit=function`, `1205`, `1235`) now and then answered one visit wrongly after a restart: a count was a meaningless
+  number, or text that an email hides reached the Ai. Zorderz now switches the JIT off for itself on such a server, before it
+  reads any other file.
+- **Tools → Zorderz Integration Health and WordPress' Site Health say so,** and what to ask the host for: `opcache.jit_buffer_size=0`
+  or `opcache.jit=tracing`. That repair is the better one, because WordPress and other plugins run with the server's setting.
+
 ### Documentation
 
 - **The install guides, tried again from the start** on a managed host, on Apache, and with WP-CLI, and corrected where
@@ -37,7 +47,7 @@ small services a business runs in its own Cloudflare account.
 - **Nine tests that could fail by chance no longer can.** Eight looked for a short code, or for a link, in a text that also
   carries random hashes, and sooner or later a hash spells it. One went wrong in the first minutes after midnight, UTC.
 - **The unit tests run on PHP as WordPress sites do,** without its JIT. The test computer had it on in a mode ("function") that
-  gives wrong answers at random on PHP 8.2 and 8.3. If you turned the JIT on yourself, use `opcache.jit=tracing` or leave it off.
+  gives wrong answers at random on PHP 8.2 and 8.3 (see "Security" above).
 
 ## [2.2.0] - 2026-12-28
 

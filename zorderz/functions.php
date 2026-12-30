@@ -69,7 +69,8 @@ if ( defined( 'DOING_AJAX' ) && DOING_AJAX ) {
 }
 
 // Load all inc/ class files explicitly
-require_once get_template_directory() . '/inc/missing-php-functions.php'; // First: the mb_ and ctype_ functions, on a server whose PHP lacks them
+require_once get_template_directory() . '/inc/php-jit.php'; // Before any other file: PHP's JIT is off for Zorderz where the server runs it in the mode that gives wrong answers
+require_once get_template_directory() . '/inc/missing-php-functions.php'; // Then: the mb_ and ctype_ functions, on a server whose PHP lacks them
 require_once get_template_directory() . '/inc/request-path.php'; // zdz_request_path(): the asked-for address below this site's home, also when WordPress is in a subfolder
 require_once get_template_directory() . '/inc/table-collation.php'; // A new table can be compared with the ones that are there, also on a site that was moved
 require_once get_template_directory() . '/inc/named-locks.php'; // A site on SQLite has the locks that MySQL has
