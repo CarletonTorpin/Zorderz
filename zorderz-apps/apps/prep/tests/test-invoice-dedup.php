@@ -85,8 +85,9 @@ ok( ZPREP_Dashboard::same_customer( 'Alex Rivera', '900001', 'Alex Rivera', '900
 section( "the parser reads the exact 'Sched. M/D & M/D - 9 AM' lines" );
 $first  = 'Downtown - (MC) (RV) Building A - Sched. 9/13 & 9/14 - 9 AM';
 $second = 'Downtown - (MC) (RV) Building B - Sched. 9/16 & 9/17 - 9 AM';
-$rc = ZPREP_Install_Fallback::from_text( $first );
-$rl = ZPREP_Install_Fallback::from_text( $second );
+$paper  = gmmktime( 12, 0, 0, 9, 2, 2026 );   // the date of the paper the lines stand on gives them their year
+$rc = ZPREP_Install_Fallback::from_text( $first, $paper );
+$rl = ZPREP_Install_Fallback::from_text( $second, $paper );
 ok( is_array( $rc ) && strpos( (string) $rc['start_utc'], '2026-09-13' ) === 0, "\"9/13 & 9/14\" -> 2026-09-13 (first day), start_utc set" );
 ok( is_array( $rl ) && strpos( (string) $rl['start_utc'], '2026-09-16' ) === 0, "\"9/16 & 9/17\" -> 2026-09-16, start_utc set" );
 

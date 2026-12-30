@@ -100,7 +100,15 @@ $r = est_site_post( 'zest_create', array( 'job' => (string) $one, 'estimate' => 
 ok( $r->ok && $made === (int) $r->data['row_id'] && $had + 1 === rows(), 'the same press again leads to the same one', $r->data );
 same( array(), readings(), 'and it waits no longer' );
 $two = (int) parse( read_as( 'Morgan Example', array( line( 'Lamp' ) ) ), 2 )->data['job'];
-same( row( $made )['billing_doc_num'], readings()[0]['twin'], 'a second reading for the same name says that one was made meanwhile' );
+/** The second reading, begun so many seconds before (or, with a minus, after) the estimate was made. */
+function begun_before( int $job, int $seconds, int $made ): void {
+	global $db;
+	$db->query( 'UPDATE ' . ZEST_DB::jobs_table() . " SET created_at = '" . gmdate( 'Y-m-d H:i:s', strtotime( row( $made )['created_at'] . ' UTC' ) - $seconds ) . "' WHERE id = {$job}" );
+}
+begun_before( $two, -5, $made );
+same( '', readings()[0]['twin'], 'a second reading for the same name, begun after that one was made, is new work' );
+begun_before( $two, 5, $made );
+same( row( $made )['billing_doc_num'], readings()[0]['twin'], 'one begun before says that an estimate was made meanwhile' );
 $db->query( 'UPDATE ' . ZEST_DB::jobs_table() . " SET status = 'making', updated_at = '" . current_time( 'mysql' ) . "' WHERE id = {$two}" );
 $had = rows();
 $r   = est_site_post( 'zest_create', array( 'job' => (string) $two, 'estimate' => json_encode( read_as( 'Morgan Example', array( line( 'Lamp' ) ) ) ) ) );

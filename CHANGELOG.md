@@ -39,6 +39,15 @@ small services a business runs in its own Cloudflare account.
 - **`docs/HUB-FOR-AI.md`:** how to end a test, what the two emails mean, and that a new trial address can take about five minutes
   until it is found.
 
+### Tests
+
+- **Two more tests that could fail by chance no longer can.** One, about an estimate that was made while a reading waited, counted on
+  both falling into the same second, and about one run in a hundred the clock ticked between them. The other looked at a receipt's
+  approval before the browser had worked out the page's fingerprint, about one run in six on a busy computer.
+- **Three tests would have failed from 1 January 2027 on, or on that day:** they had a year or that very date written into them. The
+  apps were right. The tests were then run on ten dates up to February 2028, and with a clock several times as fast.
+- When a test script fails, the log names the check that failed, not only the script's last lines.
+
 ## [2.2.1] - 2026-12-29
 
 A small release. The one thing to know: on a server that runs a rare PHP setting, 2.2.0 could give a wrong answer now and then,

@@ -164,7 +164,7 @@ ob_start();
 ZRCPT_Photo_Check::render();
 $shown = (string) ob_get_clean();
 check( 1 === preg_match( '/Receipts looked at: 5\. To look at: 1\. Checked already: 1\./', $shown ), 'then it says how many', substr( $shown, 0, 900 ) );
-check( false !== strpos( $shown, '1 could be of another house' ) && false !== strpos( $shown, 'zdz_media=1&' ) && false !== strpos( $shown, 'zdz_media=902&' ) && false !== strpos( $shown, 'Riley Example, 2026-' ) && false !== strpos( $shown, 'Checked: correct' ) && false !== strpos( $shown, '>Undo<' ), 'with the photos, the button, and who has looked', $shown );
+check( false !== strpos( $shown, '1 could be of another house' ) && false !== strpos( $shown, 'zdz_media=1&' ) && false !== strpos( $shown, 'zdz_media=902&' ) && 1 === preg_match( '/Riley Example, \d{4}-\d\d-\d\d/', $shown ) && false !== strpos( $shown, 'Checked: correct' ) && false !== strpos( $shown, '>Undo<' ), 'with the photos, the button, and who has looked', $shown );
 $GLOBALS['zrcpt_test_menus'] = array();
 ZRCPT_Photo_Check::menu();
 ZRCPT_Test_WP::$user_meta[7]['zdz_privacy_view'] = '1';

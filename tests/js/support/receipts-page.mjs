@@ -140,8 +140,10 @@ export async function open(widget, answers = {}) {
   const page = { sent: [], dialogs: 0, answers, errors: [] };
   const timers = [];
   let now = 0;
+  const busy = new Set();   // what the browser works out in the background: settle() waits for it, however busy the computer is
+  const digest = (...a) => { const p = webcrypto.subtle.digest(...a); busy.add(p); p.finally(() => busy.delete(p)).catch(() => {}); return p; };
   const win = {
-    zrcptWidgetData: widget.data, ZDZ: { ui: { locale: () => 'en-GB', money: (v) => '\u00A3' + Number(v).toFixed(2) } }, navigator: {}, crypto: webcrypto, TextEncoder, FormData, Promise, Object, JSON, Math, Date, Number, String, Array, RegExp, parseInt, parseFloat, isNaN, Error, Uint8Array,
+    zrcptWidgetData: widget.data, ZDZ: { ui: { locale: () => 'en-GB', money: (v) => '\u00A3' + Number(v).toFixed(2) } }, navigator: {}, crypto: { subtle: { digest } }, TextEncoder, FormData, Promise, Object, JSON, Math, Date, Number, String, Array, RegExp, parseInt, parseFloat, isNaN, Error, Uint8Array,
     setTimeout: (fn, ms = 0) => { timers.push({ id: timers.length + 1, at: now + ms, fn }); return timers.length; },
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
     setInterval: (fn, ms) => { const again = () => { fn(); timers[id - 1].at = now + ms; }; const id = win.setTimeout(again, ms); timers[id - 1].every = true; return id; },
@@ -167,7 +169,9 @@ export async function open(widget, answers = {}) {
   page.$ = (sel) => win.document.querySelector(sel);
   page.$$ = (sel) => win.document.querySelectorAll(sel);
   /** Let every answer that has come arrive. */
-  page.settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
+  page.settle = async () => {
+    do { await Promise.allSettled([...busy]); for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); } while (busy.size);
+  };
   /** Move the clock. */
   page.pass = async (ms) => {
     const end = now + ms;
