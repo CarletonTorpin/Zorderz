@@ -1160,6 +1160,8 @@ def group_rows(data, pack, spec, rows, notes=None, windows=None):
         # filters, so that none is a bar (or a place on the map) of its own
         canon = {v.casefold(): a for a in pack.areas for v in pack.area_variants(a)}
         rows["group"] = rows["area"].fillna("").map(lambda a: canon.get(str(a).casefold(), a) if a else "(unknown)")
+        if len(rows) and rows["group"].eq("(unknown)").all():
+            notes.append("None of these jobs names a town that this business's pack knows, so there is nothing to compare by town.")
     elif split == "region":
         # each job in the region its town is in ("(other)" for a town the pack lists in no region)
         rows["group"] = _town_of_rows(data, pack, rows).map(pack.region_of_area)

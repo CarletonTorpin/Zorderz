@@ -45,7 +45,7 @@ if ( 'draw' === ( $argv[1] ?? '' ) ) {
 		function rest_url( $p = '' ) { return 'https://app.example.com/wp-json/' . ltrim( (string) $p, '/' ); }
 	}
 	if ( ! function_exists( 'shortcode_exists' ) ) {
-		function shortcode_exists( $s ) { return true; }
+		function shortcode_exists( $s ) { return 'plain' !== ( $GLOBALS['argv'][2] ?? '' ); }   // plain: no plugin brings an email link
 	}
 	if ( ! function_exists( 'language_attributes' ) ) {
 		function language_attributes() { echo 'lang="en-US"'; }
@@ -182,6 +182,12 @@ $open = (string) substr( $js, (int) strpos( $js, "noMailLink.addEventListener('c
 ok( false !== strpos( $open, "noMailHelp.style.display = 'block';" ) && false !== strpos( $open, "haveBlock.style.display = 'block';" ), 'pressing it opens the help and the code box' );
 ok( false !== strpos( $open, "if (otpSection) otpSection.style.display = '';" ) && false !== strpos( $open, 'otpSend.disabled = false;' ) && false !== strpos( $open, 'otpSend.textContent = zdzLoginText.sendCode;' ), '... and brings the request box back, so a backup address can be typed' );
 ok( false !== strpos( $js, '"sendCode":"Send me a code"' ) && false !== strpos( $js, '"checkEmail":"Check your email, then enter the code"' ), 'the words the script shows come from the page' );
+
+echo "\nThe email link\n";
+$plain = draw( 'plain' );
+ok( false !== strpos( inside( $page, 'zdz-code-back' ), 'Use email login instead' ), 'offered where a plugin brings its form' );
+ok( '' === tag( $plain, 'zdz-code-back' ) && false === strpos( $plain, '>Use email login instead<' ), 'not offered where none does: it led to "Login is currently unavailable"' );
+ok( hidden( $plain, 'zdz-login-form-wrap' ) && false !== strpos( $plain, 'id="zdz-otp-email"' ) && ! preg_match( '/Fatal error|Warning:|Notice:|Deprecated:/', $plain ), '... and the rest of the screen is the same' );
 
 echo "\nThe \"You're logged in\" page\n";
 $bridge = draw( 'bridge' );

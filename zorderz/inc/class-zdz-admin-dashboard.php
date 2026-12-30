@@ -768,15 +768,16 @@ class ZDZ_Admin_Dashboard {
 			return [];
 		}
 
-		$all  = ZDZ_Plugin_API::get_instance()->get_all_apps();
-		$list = [];
+		$all   = ZDZ_Plugin_API::get_instance()->get_all_apps();
+		$names = ZDZ_Plugin_API::get_instance()->app_names();
+		$list  = [];
 
 		foreach ( $all as $app_id => $app ) {
 			$config = $app->get_config();
-			// Handle both compact keys (nm, cat, cc) and full keys (name, category, color)
+			// Handle both compact keys (cat, cc) and full keys (category, color)
 			$list[] = [
 				'id'       => $app_id,
-				'name'     => $config['nm'] ?? $config['name'] ?? $app_id,
+				'name'     => $names[ $app_id ] ?? $app_id,
 				'icon'     => $config['icon'] ?? '',
 				'category' => $config['cat'] ?? $config['category'] ?? '',
 				'color'    => $config['cc'] ?? $config['color'] ?? '',

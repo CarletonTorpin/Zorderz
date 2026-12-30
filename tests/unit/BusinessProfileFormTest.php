@@ -89,6 +89,24 @@ final class BusinessProfileFormTest extends TestCase {
 		$this->assertArrayNotHasKey( 'timezone_string', $GLOBALS['zdz_test_options'] );
 	}
 
+	/** The page sends all of its boxes every time. */
+	public function test_only_what_is_different_is_counted(): void {
+		$boxes = array( 'identity__trading_name' => 'Example Lamps', 'contact__email' => '', 'contact__phone' => '555-0100', 'locale__currency' => 'NZD', 'web__review_page' => '' );
+		$this->assertSame( 'success: 3 fields saved.', $this->save( $boxes )[1] );
+		$this->assertSame( 'info: Nothing was changed.', $this->save( $boxes )[1] );
+		list( $p, $said ) = $this->save( array( 'contact__phone' => '555-0111' ) + $boxes );
+		$this->assertSame( array( '555-0111', 'Example Lamps', 'success: 1 field saved.' ), array( $p['contact']['phone'], $p['identity']['trading_name'], $said ) );
+	}
+
+	public function test_a_number_and_its_digits_are_the_same_value(): void {
+		$m = new ReflectionMethod( 'ZDZ_Business_Profile_Admin', 'differs' );
+		$m->setAccessible( true );
+		foreach ( array( array( '8.5', 8.5, false ), array( '', '', false ), array( '', array(), false ), array( array(), '', false ), array( array( 'a' ), array( 'a' ), false ), array( array( 'a' ), array( 'b' ), true ),
+			array( array( array( 'rate' => 8.5 ) ), array( array( 'rate' => '8.5' ) ), false ), array( 'x', '', true ), array( '', 'x', true ), array( array(), array( 'a' ), true ) ) as list( $sent, $stored, $is ) ) {
+			$this->assertSame( $is, $m->invoke( null, $sent, $stored ), json_encode( array( $sent, $stored ) ) );
+		}
+	}
+
 	public function test_an_emptied_box_goes_back_to_inheriting(): void {
 		$this->save( array( 'contact__email' => 'office@example.com', 'brand__logo__wide__dark' => '/wp-content/uploads/logo.png' ) );
 		list( $p, $said ) = $this->save( array( 'contact__email' => '', 'brand__logo__wide__dark' => '' ) );

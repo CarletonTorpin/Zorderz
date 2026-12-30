@@ -272,7 +272,9 @@ class ZDZ_Business_Profile_Admin {
 						$clean = sanitize_text_field( (string) $raw );
 				}
 				self::plant( $values, $path, $clean );
-				$count++;
+				if ( self::differs( $clean, self::stored_value( $path ) ) ) {
+					$count++;
+				}
 			}
 		}
 
@@ -283,8 +285,10 @@ class ZDZ_Business_Profile_Admin {
 		}
 		$new_zone = '' !== $zone && $zone !== (string) self::stored_value( 'locale.timezone' );
 		ZDZ_Business_Profile::set( $values, 'manual' );
+		// The page sends every box, so the ones that say something new are counted, not all of them.
 		/* translators: %d: number of fields saved. */
-		self::notice( sprintf( _n( '%d field saved.', '%d fields saved.', $count, 'zorderz' ), $count ), 'success' );
+		$said = $count ? sprintf( _n( '%d field saved.', '%d fields saved.', $count, 'zorderz' ), $count ) : __( 'Nothing was changed.', 'zorderz' );
+		self::notice( $said, $count ? 'success' : 'info' );
 		if ( $kept ) {
 			self::notice( esc_html__( 'Not changed, because it could not be read:', 'zorderz' ) . '<br>' . implode( '<br>', array_map( 'esc_html', $kept ) ), 'error' );
 		}
@@ -1067,6 +1071,14 @@ class ZDZ_Business_Profile_Admin {
 			$node = $node[ $seg ];
 		}
 		return $node;
+	}
+
+	/** Is what was sent something else than what is stored? A number and its digits, or an empty box and no value, are the same. */
+	private static function differs( $sent, $stored ): bool {
+		if ( is_array( $sent ) || is_array( $stored ) ) {
+			return (array) ( '' === $sent ? array() : $sent ) != (array) ( '' === $stored ? array() : $stored ); // phpcs:ignore Universal.Operators.StrictComparisons.LooseNotEqual -- "8.5" and 8.5 are one rate
+		}
+		return (string) $sent !== (string) $stored;
 	}
 
 	/** A dot path as a form-safe key, and back. */

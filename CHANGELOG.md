@@ -17,6 +17,13 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-29
+
+A small release. The one thing to know: on a server that runs a rare PHP setting, 2.2.0 could give a wrong answer now and then,
+and this version switches that setting off for itself. The rest repairs small faults found while installing 2.2.0 from its
+own guide. Nothing to set, and no table changes. Install the theme first, then the apps; the Charts hub, if you run one, when it
+suits you.
+
 ### Security
 
 - **A PHP setting that gives wrong answers is switched off for Zorderz.** PHP can compile code while it runs (its JIT). It ships
@@ -26,6 +33,22 @@ small services a business runs in its own Cloudflare account.
   reads any other file.
 - **Tools → Zorderz Integration Health and WordPress' Site Health say so,** and what to ask the host for: `opcache.jit_buffer_size=0`
   or `opcache.jit=tracing`. That repair is the better one, because WordPress and other plugins run with the server's setting.
+
+### Fixed
+
+- **Signing in on a server that cannot rewrite addresses** (permalinks with `/index.php/` in them): `/wp-admin/` and other pages
+  that ask for a sign-in sent the browser round in circles. They lead to the sign-in page's own address now, and so does signing out.
+- **The sign-in page** offers "Use email login instead" only where a plugin brings that form. Without one it led to "Login is
+  currently unavailable".
+- **Business Profile:** Save says how many fields you changed, not how many the page has, and "Nothing was changed." where that is so.
+- **Permissions:** Media's card and Media's full screen no longer have the same name ("Media" and "Media Library").
+- **Charts hub, a new one:** it no longer warns the website three minutes after its first start that its accepted numbers were not
+  found. It says so after a week, or at once where accepted numbers are gone, and names the command that accepts them.
+- **Charts hub, `selfcheck --accept`:** where the business's rules cannot answer all of the test questions, it says what was
+  accepted, in place of "not a clean run" followed by "OK".
+- **Charts hub, `keys site`** takes a public key that begins with a dash.
+- **Charts, a chart by town** says so when none of the jobs names a town that the business's pack knows.
+- **Charts hub, `see learn`:** stopped halfway, it no longer begins another photo. Up to now the other helpers could still take a few.
 
 ### Documentation
 
@@ -42,10 +65,6 @@ small services a business runs in its own Cloudflare account.
   to work, since which version, and a video of IBM Technology's that explains it. The check for a bug fix that is really an
   exploit began with a video of Veritasium's. Neither channel has a part in Zorderz.
 
-### Fixed
-
-- **Charts hub, `see learn`:** stopped halfway, it no longer begins another photo. Up to now the other helpers could still take a few.
-
 ### Tests
 
 - **Nine tests that could fail by chance no longer can.** Eight looked for a short code, or for a link, in a text that also
@@ -54,6 +73,12 @@ small services a business runs in its own Cloudflare account.
   "Fixed" above; in the other, two helpers could start the second run at the same moment.
 - **The unit tests run on PHP as WordPress sites do,** without its JIT. The test computer had it on in a mode ("function") that
   gives wrong answers at random on PHP 8.2 and 8.3 (see "Security" above).
+
+### Versions
+Theme and apps bundle 2.2.1, Charts hub 2.2.1. The gateways are those of 2.2.0: documents gateway 1.1.0, media gateway 1.0.0. The
+32 apps keep their own version numbers.
+
+---
 
 ## [2.2.0] - 2026-12-28
 
