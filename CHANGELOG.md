@@ -17,6 +17,37 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+### Changed
+
+- **The two emails about the Charts hub say why they come and whether there is anything to do.** "Charts hub unavailable" told
+  whoever got it to check a computer, and not what a hub is, what still works, or how to end the emails. Now each names the website
+  that writes, says in a sentence what the hub is, that only Charts waits, and what to do in each case: after a test, nothing, and
+  how to disconnect the hub; where Charts is used, three steps; and how to get no more of them. A trial tunnel's address is
+  recognized, and the email says that it ends with its window.
+- **Fewer of them.** An outage is one email, as before. A hub that comes and goes now writes once a day at most, not each time it
+  goes away; a trial address once in all; a hub that has never answered, after a day. The self-check's same finding comes once a
+  week, not every day.
+- **Charts → Settings** has a switch, "Send an email when the hub needs a look". When the hub does not answer, the page says how to
+  disconnect one that was only a test, and it shows what the hub's self-check found.
+
+### Fixed
+
+- **Charts, another hub address:** an outage of the hub before is no longer counted as the new one's.
+
+### Documentation
+
+- **`docs/HUB-FOR-AI.md`:** how to end a test, what the two emails mean, and that a new trial address can take about five minutes
+  until it is found.
+
+### Tests
+
+- **Two more tests that could fail by chance no longer can.** One, about an estimate that was made while a reading waited, counted on
+  both falling into the same second, and about one run in a hundred the clock ticked between them. The other looked at a receipt's
+  approval before the browser had worked out the page's fingerprint, about one run in six on a busy computer.
+- **Three tests would have failed from 1 January 2027 on, or on that day:** they had a year or that very date written into them. The
+  apps were right. The tests were then run on ten dates up to February 2028, and with a clock several times as fast.
+- When a test script fails, the log names the check that failed, not only the script's last lines.
+
 ## [2.2.1] - 2026-12-29
 
 A small release. The one thing to know: on a server that runs a rare PHP setting, 2.2.0 could give a wrong answer now and then,

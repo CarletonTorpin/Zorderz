@@ -222,12 +222,20 @@ class ZCH_Admin {
 		$d      = is_array( $reply ) && ! empty( $reply['ok'] ) && is_array( $reply['data'] ?? null ) ? $reply['data'] : null;
 		if ( null === $d ) {
 			/* translators: %s: what the business calls the hub's machine */
-			return sprintf( __( 'It did not answer just now: %s may be asleep or offline.', 'zorderz' ), ZCH_Config::hub_label() );
+			$text = sprintf( __( 'It did not answer just now: %s may be asleep or offline.', 'zorderz' ), ZCH_Config::hub_label() );
+			if ( ! ZCH_Config::from_constants() && ! ZCH_Config::managed() ) {
+				$text .= ' ' . __( 'If this hub was only a test, empty "Hub address" below and save: this site then stops asking, and sends no email about it.', 'zorderz' );
+			}
+			return $text;
 		}
 		$mine = '' !== $mine ? $mine : ( defined( 'ZDZ_APPS_VERSION' ) ? (string) ZDZ_APPS_VERSION : '' );
 		$hub  = is_string( $d['hub_version'] ?? null ) && preg_match( '/^\d+\.\d+(?:\.\d+)?\z/', $d['hub_version'] ) ? $d['hub_version'] : '';
+		// what its nightly self-check found, for a site that has these emails off too
+		$found = is_string( $d['attention'] ?? null ) ? trim( mb_substr( wp_strip_all_tags( $d['attention'] ), 0, 400 ) ) : '';
+		/* translators: %s: one sentence of the hub's own check of itself */
+		$found = '' !== $found ? ' ' . sprintf( __( 'Its self-check says: %s', 'zorderz' ), $found ) : '';
 		if ( '' === $hub ) {
-			return __( 'It answers.', 'zorderz' );
+			return __( 'It answers.', 'zorderz' ) . $found;
 		}
 		/* translators: %s: a version, e.g. 2.2.0 */
 		$text  = sprintf( __( 'It answers, and runs version %s.', 'zorderz' ), $hub );
@@ -242,7 +250,7 @@ class ZCH_Admin {
 			/* translators: %s: this site's version */
 			$text .= ' ' . sprintf( __( 'This site runs %s: update Zorderz on this site too.', 'zorderz' ), $mine );
 		}
-		return $text;
+		return $text . $found;
 	}
 
 	/** This site's public key (what the hub's configuration lists), or '' when there is no site secret. */
@@ -354,8 +362,10 @@ class ZCH_Admin {
 			<tr><th><?php esc_html_e( 'Privacy View account: totals', 'zorderz' ); ?></th><td><label><input type="checkbox" name="pv_totals" value="1" <?php checked( $s['pv_totals'] ); ?>>
 				<?php esc_html_e( 'Let an account in Privacy View see totals.', 'zorderz' ); ?></label>
 				<p class="description"><?php esc_html_e( 'Off: such an account gets nothing from Charts. On: it may ask a small Charts card of its own for counts, units, revenue and averages over groups of 5 or more customers, and nothing else: no name, no address, no invoice, no list, no saved chart. A smaller group is never shown, not even as "a few" in a table. Three more things must hold: the account is at Aggregate figures (Zorderz → Privacy View), its session has passed its passkey, and the hub has this level on ("agg" in its settings; it is off there too until you turn it on). Money needs both "Money figures" and "Whole-company figures" on the account\'s profile, because the figures are the whole company\'s. Every request is in the audit log.', 'zorderz' ); ?></p></td></tr>
-			<tr><th><label for="zch-alert"><?php esc_html_e( 'Alert email', 'zorderz' ); ?></label></th><td><input type="email" id="zch-alert" name="alert_email" value="<?php echo esc_attr( $s['alert_email'] ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>">
-				<p class="description"><?php esc_html_e( 'Emailed when the hub has been down more than 30 minutes during business hours.', 'zorderz' ); ?></p></td></tr>
+			<tr><th><label for="zch-alert"><?php esc_html_e( 'Alert email', 'zorderz' ); ?></label></th><td>
+				<label><input type="checkbox" name="alerts" value="1" <?php checked( $s['alerts'] ); ?>> <?php echo esc_html( ZCH_Notice::switch_words() ); ?></label><br>
+				<input type="email" id="zch-alert" name="alert_email" value="<?php echo esc_attr( $s['alert_email'] ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>">
+				<p class="description"><?php esc_html_e( 'One email when the hub has been away for more than 30 minutes during business hours, never more than one a day, and one when its nightly self-check finds something. Each says what it means and whether there is anything to do. Untick it for a hub that is only switched on now and then.', 'zorderz' ); ?></p></td></tr>
 			<tr><th><label for="zch-cp"><?php esc_html_e( 'Measured counts', 'zorderz' ); ?></label></th><td>
 				<input type="text" id="zch-cp" name="counts_product" value="<?php echo esc_attr( $s['counts_product'] ); ?>" placeholder="<?php esc_attr_e( 'A product name on the hub', 'zorderz' ); ?>">
 				<input type="text" name="counts_match" value="<?php echo esc_attr( $s['counts_match'] ); ?>" placeholder="<?php esc_attr_e( 'Word in an estimate (optional)', 'zorderz' ); ?>">
@@ -422,6 +432,7 @@ class ZCH_Admin {
 		$s['bot_records']    = ! empty( $_POST['bot_records'] );
 		$s['records_common'] = ZCH_Records_Verb::clean_words( sanitize_textarea_field( wp_unslash( $_POST['records_common'] ?? '' ) ) );
 		$s['pv_totals']      = ! empty( $_POST['pv_totals'] );
+		$s['alerts']         = ! empty( $_POST['alerts'] );
 		$s['alert_email']    = sanitize_email( wp_unslash( $_POST['alert_email'] ?? '' ) );
 		$s['counts_product'] = mb_substr( sanitize_text_field( wp_unslash( $_POST['counts_product'] ?? '' ) ), 0, 80 );
 		$s['counts_match']   = mb_substr( sanitize_text_field( wp_unslash( $_POST['counts_match'] ?? '' ) ), 0, 40 );
@@ -492,70 +503,13 @@ class ZCH_Admin {
 
 	/* ── The monitor ────────────────────────────────────────────────────── */
 
-	/** Is it business hours (the settings' hours and days) right now? */
-	private static function business_now() {
-		$s    = ZCH_Store::settings();
-		$hour = (int) wp_date( 'G' );
-		$day  = (int) wp_date( 'N' );
-		return $hour >= $s['business_hours'][0] && $hour < $s['business_hours'][1] && in_array( $day, $s['business_days'], true );
-	}
-
-	/**
-	 * The hub's nightly self-check puts one plain sentence in /health when something needs a
-	 * person (an answer about a finished period moved, past years no longer match, the invoice
-	 * feed or the data is old, the model is not loaded). One email per sentence, at most once a
-	 * day, in business hours. The sentence carries codes' wording only: no figures, no names.
-	 */
-	public static function selfcheck_alert( $data ) {
-		$text = isset( $data['attention'] ) && is_string( $data['attention'] ) ? trim( $data['attention'] ) : '';
-		if ( '' === $text ) {
-			delete_option( 'zch_selfcheck_alerted' );
-			return false;
-		}
-		$text = mb_substr( wp_strip_all_tags( $text ), 0, 240 );
-		$key  = md5( preg_replace( '/\s*\(self-check [^)]*\)$/', '', $text ) ) . '|' . wp_date( 'Y-m-d' );
-		if ( get_option( 'zch_selfcheck_alerted' ) === $key ) {
-			return false;
-		}
-		if ( ! self::business_now() ) {
-			return false;
-		}
-		$s  = ZCH_Store::settings();
-		$to = $s['alert_email'] ? $s['alert_email'] : get_option( 'admin_email' );
-		/* translators: %s: what the business calls the hub machine */
-		wp_mail( $to, __( 'Charts self-check: needs a look', 'zorderz' ), $text . "\n\n" . sprintf( __( "Charts still answers questions. The hub's self-check log on %s has the details.", 'zorderz' ), ZCH_Config::hub_label() ) );
-		update_option( 'zch_selfcheck_alerted', $key, false );
-		return true;
-	}
-
+	/** Every five minutes: does the hub answer? Who hears of it, when, and in which words is ZCH_Notice's. */
 	public static function health_check() {
 		$client = ZCH_Hub_Client::from_config();
 		if ( ! $client ) {
+			ZCH_Notice::no_hub();
 			return;
 		}
-		$reply = $client->call( 'health', array(), 'wp_cron', wp_date( 'Y-m-d' ) );
-		if ( ! empty( $reply['ok'] ) ) {
-			delete_option( 'zch_down_since' );
-			delete_option( 'zch_alerted' );
-			update_option( 'zch_last_ok', time(), false );
-			self::selfcheck_alert( isset( $reply['data'] ) && is_array( $reply['data'] ) ? $reply['data'] : array() );
-			return;
-		}
-		$since = (int) get_option( 'zch_down_since' );
-		if ( ! $since ) {
-			update_option( 'zch_down_since', time(), false );
-			return;
-		}
-		if ( self::business_now() && time() - $since > 1800 && ! get_option( 'zch_alerted' ) ) {
-			$s  = ZCH_Store::settings();
-			$to = $s['alert_email'] ? $s['alert_email'] : get_option( 'admin_email' );
-			wp_mail(
-				$to,
-				__( 'Charts hub unavailable', 'zorderz' ),
-				/* translators: 1: since when, 2: what the business calls the hub machine */
-				sprintf( __( "The Charts hub has not answered since %1\$s.\n\nCheck that %2\$s is awake and online, and that the hub service and anything in front of it (a tunnel or proxy) are running.", 'zorderz' ), wp_date( class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_text( 'D, M j, g:i a' ) : 'D, M j, g:i a', $since ), ZCH_Config::hub_label() )
-			);
-			update_option( 'zch_alerted', 1, false );
-		}
+		ZCH_Notice::heard( $client->call( 'health', array(), 'wp_cron', wp_date( 'Y-m-d' ) ) );
 	}
 }

@@ -187,6 +187,7 @@ return array(
 		'charts/includes/class-zch-feed.php' => 'ZCH_Feed',
 		'charts/includes/class-zch-invoice-doc.php' => 'ZCH_Invoice_Doc',
 		'charts/includes/class-zch-ledger.php' => 'ZCH_Ledger',
+		'charts/includes/class-zch-notice.php' => 'ZCH_Notice',
 		'charts/includes/class-zch-rest.php' => 'ZCH_Rest',
 		'charts/includes/class-zch-store.php' => 'ZCH_Store',
 		'charts/includes/class-zch-territories.php' => 'ZCH_Territories',

@@ -197,7 +197,7 @@ m3_ok( 'scan' === $a['kind'] && 'application/octet-stream' === $open( $a['ticket
 $GLOBALS['zdz_test_user_meta'][ M3_TECH ]['zml_3d_day'] = array( 'd' => current_time( 'Y-m-d' ), 'n' => 300 );
 $r = $begin( M3_TECH, 'IMG_1003.MOV' );
 m3_ok( $r && ! $r->ok && false !== strpos( (string) $r->data, 'tomorrow' ), '2  a day\'s limit of uploads begun' );
-$GLOBALS['zdz_test_user_meta'][ M3_TECH ]['zml_3d_day'] = array( 'd' => '2027-01-01', 'n' => 300 );
+$GLOBALS['zdz_test_user_meta'][ M3_TECH ]['zml_3d_day'] = array( 'd' => '2001-01-01', 'n' => 300 );
 m3_ok( $begin( M3_TECH, 'IMG_1003.MOV' )->ok, '2  a new day counts from nothing' );
 m3_ok( ! preg_match( ZML_3D::KEY_RE, 'v1/2027/03/' . str_repeat( 'a', 32 ) . ".mov\n" ) && '' === ZML_3D::grant( '../wp-config.php' ), '2  a key with a line break after it, or a path, is no key' );
 

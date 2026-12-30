@@ -61,7 +61,7 @@ final class OnScreenWordsTest extends TestCase {
 				return ! is_array( $t ) || ! in_array( $t[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true );
 			} ) );
 			foreach ( $sig as $i => $t ) {
-				if ( ! is_array( $t ) || ! in_array( $t[0], array( T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML ), true ) || ! preg_match( '/\bAI\b/', $t[1] ) ) {
+				if ( ! is_array( $t ) || ! in_array( $t[0], array( T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML ), true ) || ! preg_match( '/\bAI\b/', str_replace( '-FOR-AI.md', '', $t[1] ) ) ) {   // the address of a guide is spelled as its file is
 					continue;
 				}
 				if ( '/inc/data/countries.php' === substr( $file, -23 ) && "'AI'" === $t[1] ) {

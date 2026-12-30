@@ -55,6 +55,15 @@ final class StandaloneScriptsTest extends TestCase {
 		return 1 === preg_match( '/[1-9]\d*[^\d\n]{0,60}\b(?:pass|check|ok\b|assert|green)|\b(?:pass|check|ok\b|assert)[a-z]*[^\d\n]{0,20}[1-9]|all green/i', $end );
 	}
 
+	/** The lines above a script's last ones that say which check failed: without them a log names the script and no check. */
+	private static function what_failed( array $lines ): array {
+		return array_map( static function ( $l ) { return mb_strcut( $l, 0, 400 ); }, array_slice( array_values( preg_grep( '/^\s*(?:FAIL|not ok\b|✗|✘|PHP |Fatal|Warning:)/u', $lines ) ?: array() ), 0, 20 ) );
+	}
+
+	public function test_a_failing_script_names_its_check(): void {
+		$this->assertSame( array( '  FAIL the second one   [""]', '  ✗ and this' ), self::what_failed( array( '  ok   the first one', '  FAIL the second one   [""]', '  ok   nothing failed here', '  ✗ and this', '3 passed, 2 failed' ) ) );
+	}
+
 	/**
 	 * @dataProvider scripts
 	 */
@@ -64,7 +73,7 @@ final class StandaloneScriptsTest extends TestCase {
 		$rc  = 0;
 		exec( $cmd, $out, $rc ); // sentinel:allow every argument is escapeshellarg()'d; runs repo test scripts only
 		$end = implode( "\n", array_slice( $out, -25 ) );
-		$this->assertSame( 0, $rc, basename( $path ) . " failed:\n" . $end );
+		$this->assertSame( 0, $rc, basename( $path ) . " failed:\n" . implode( "\n", self::what_failed( array_slice( $out, 0, -25 ) ) ) . "\n...\n" . $end );
 		if ( preg_match( '/^(?:SKIPPED|Nothing to check)\b.*/m', $end, $m ) ) {
 			$this->markTestSkipped( basename( $path ) . ': ' . $m[0] );
 		}

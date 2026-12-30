@@ -139,6 +139,7 @@ class ZCH_Store {
 		$window = self::usual_window();
 		$d      = array(
 			'snapshots'         => false,               // keep dated aggregates for an offline hub: the business decides.
+			'alerts'            => true,                // email somebody when the hub needs a look (ZCH_Notice).
 			'alert_email'       => '',                  // empty = the site admin email.
 			'business_hours'    => $window[0],          // alert only between these hours (the business's usual hours).
 			'business_days'     => $window[1],
