@@ -42,6 +42,10 @@ small services a business runs in its own Cloudflare account.
   to work, since which version, and a video of IBM Technology's that explains it. The check for a bug fix that is really an
   exploit began with a video of Veritasium's. Neither channel has a part in Zorderz.
 
+### Fixed
+
+- **Charts hub, `see learn`:** stopped halfway, it no longer begins another photo. Up to now the other helpers could still take a few.
+
 ### Tests
 
 - **Nine tests that could fail by chance no longer can.** Eight looked for a short code, or for a link, in a text that also

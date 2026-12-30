@@ -242,7 +242,7 @@ class CommandTest(Folder):
         self.assertEqual((code, self.state(), self.kept()), (130, "ready", ["match"]))
         self.assertIn("Stopped.", said)
         self.assertIn("stays in use", said)
-        self.assertLess(len(self.calls) - n, 12)                                                # and at once, not after the other photos
+        self.assertLessEqual(len(self.calls) - n, see_learn.AT_ONCE)                            # and at once: only those that were being read
 
     def test_the_computer_was_switched_off_as_the_new_one_was_put_in_place(self):
         self.assertEqual(self.run_(self.photos)[0], 0)
