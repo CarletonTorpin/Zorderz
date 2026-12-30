@@ -80,7 +80,7 @@ final class EstimateSealedTest extends TestCase {
 	}
 
 	private function assertNoCode( $v, string $msg = '' ): void {
-		$this->assertStringNotContainsString( self::CODE, is_string( $v ) ? $v : (string) json_encode( $v ), $msg );
+		$this->assertStringNotContainsString( self::CODE, zdz_test_but_hashes( is_string( $v ) ? $v : (string) json_encode( $v ) ), $msg );
 	}
 
 	public function test_the_vault_is_ready_here(): void {

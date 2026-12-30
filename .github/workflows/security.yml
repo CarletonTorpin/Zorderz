@@ -59,6 +59,9 @@ jobs:
         with:
           php-version: '8.2'
           coverage: none
+          # PHP as WordPress sites run it. setup-php turns on the JIT in its "function" mode, which PHP itself leaves off and
+          # which gives wrong answers at random on 8.2 and 8.3 (a memory address where a count belongs).
+          ini-values: opcache.jit=disable, opcache.jit_buffer_size=0
           tools: composer
       - run: composer install --no-interaction --prefer-dist
       - name: PHPUnit unit suite

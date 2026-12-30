@@ -28,6 +28,14 @@ if ( ! function_exists( 'apply_filters' ) ) {
 		return $value;
 	}
 }
+/**
+ * A text without its hashes and keys (12 hex digits or more in a row, some of them letters). They are drawn by chance, or as good
+ * as, so sooner or later one of them spells the "4821" or the "555" that a test is sure nobody wrote. A check that a short code
+ * is NOT in a text that carries hashes looks at this.
+ */
+function zdz_test_but_hashes( string $text ): string {
+	return (string) preg_replace( '/(?<![0-9A-Za-z])[g-z]?(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{12,}(?![0-9A-Za-z])/', '#', $text );
+}
 // One shared WP_Error stand-in for every test file, so whichever test loads first cannot
 // leave a thinner one behind for the rest of the run.
 if ( ! class_exists( 'WP_Error' ) ) {

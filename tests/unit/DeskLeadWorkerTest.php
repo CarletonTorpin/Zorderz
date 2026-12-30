@@ -133,7 +133,7 @@ final class DeskLeadWorkerTest extends ZDZ_Test_DeskOld_LeadCase {
 		$this->assertStringContainsString( 'was made under its desk number', $said );
 		$this->assertStringContainsString( 'given up after 5 tries', $said );
 		foreach ( array( 'morgan', 'example', '555', 'first street', 'springfield', '@' ) as $w ) {
-			$this->assertStringNotContainsString( $w, strtolower( $raw . $said ), $w );
+			$this->assertStringNotContainsString( $w, zdz_test_but_hashes( strtolower( $raw . $said ) ), $w );
 		}
 	}
 

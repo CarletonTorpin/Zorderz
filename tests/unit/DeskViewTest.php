@@ -95,6 +95,14 @@ final class DeskViewTest extends TestCase {
 		return ZEST_Desk_View::handle( $token, $method, array(), $post, array( 'REMOTE_ADDR' => $ip ), $kind );
 	}
 
+	/**
+	 * A page without what chance writes on it: the document's own link (43 characters drawn at random) and the form's token (64
+	 * hex digits). Either can spell "href" or the digits of a gate code, and then a check for those finds what nobody wrote.
+	 */
+	private static function but_chance( string $page, string $token ): string {
+		return zdz_test_but_hashes( str_replace( $token, 'the-link', $page ) );
+	}
+
 	private function form( string $token, string $act, int $v = 1, array $more = array() ): array {
 		return $more + array( 'act' => $act, 'v' => (string) $v, 'pt' => ZEST_Desk_View::page_token( hash( 'sha256', $token ), $v ) );
 	}
@@ -300,9 +308,12 @@ final class DeskViewTest extends TestCase {
 			'Alex &lt;b&gt;Bold&lt;/b&gt; &amp; &quot;Sons&quot; O&#039;Example', 'Line 2 &lt; 3 &amp; 4 &gt; 1', 'A &lt;script&gt;alert(1)&lt;/script&gt; note' ) as $w ) {
 			$this->assertStringContainsString( $w, $h );
 		}
-		$this->assertStringNotContainsString( '4321', $h, 'a gate code is cut' );
+		$bare = self::but_chance( $h, $t );
+		$this->assertStringContainsString( '<form method="post" action="', $bare );
+		$this->assertStringNotContainsString( '4321', $bare, 'a gate code is cut' );
 		$this->assertStringNotContainsString( 'alex@example.com', $h, 'the email address is never shown' );
-		$this->assertSame( 0, preg_match( '/<a[\s>]|href|tel:|mailto:|<svg|<iframe|\son[a-z]+=|javascript:|<b>|<i>/i', $h ), 'nothing on the page is a link, and nothing typed is markup' );
+		preg_match_all( '/<a[\s>]|href|tel:|mailto:|<svg|<iframe|\son[a-z]+=|javascript:|<b>|<i>/i', $bare, $found );
+		$this->assertSame( array(), $found[0], 'nothing on the page is a link, and nothing typed is markup' );
 		$this->assertSame( 1, preg_match_all( '/<img\s/i', $h ) );
 		$this->assertStringContainsString( '<img src="' . self::HOME . '/wp-content/uploads/logo.png"', $h );
 		$this->assertLessThanOrEqual( 1, substr_count( strtolower( $h ), '<script' ) );
@@ -409,7 +420,7 @@ final class DeskViewTest extends TestCase {
 		}
 		$this->assertStringNotContainsString( '$999.00', $h, 'a voided payment is no payment' );
 		$this->assertStringNotContainsString( 'Approve', $h );
-		$this->assertSame( 0, preg_match( '/<a[\s>]|href/i', $h ) );
+		$this->assertSame( 0, preg_match( '/<a[\s>]|href/i', self::but_chance( $h, $t ) ) );
 		$no = $this->ask( $t, 'POST', $this->form( $t, 'approve' ), 'invoice' );
 		$this->assertSame( 400, $no['status'], 'an invoice is never approved' );
 		$this->assertNotContains( 'doc.approve', $this->store->ops() );

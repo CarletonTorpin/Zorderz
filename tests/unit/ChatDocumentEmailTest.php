@@ -163,8 +163,8 @@ final class ChatDocumentEmailTest extends TestCase {
 		$card = $this->say( 'Send the truck title to casey@example.com as a link for 30 days', array( 'subject' => '' ) + self::ARGS );
 		$this->assertStringContainsString( 'the private document for "truck title", as a link that stops working after 30 days', $card );
 		$this->assertStringContainsString( 'Subject: A document for you', $card );
-		$this->assertStringNotContainsString( '1001', $card );
-		$this->assertStringNotContainsString( '1001', json_encode( $GLOBALS['zdz_test_transients'] ) );
+		$this->assertStringNotContainsString( '1001', zdz_test_but_hashes( $card ) );
+		$this->assertStringNotContainsString( '1001', zdz_test_but_hashes( json_encode( $GLOBALS['zdz_test_transients'] ) ) );
 		$this->assertSame( array(), $this->links, 'no link before the press' );
 		$this->assertTrue( ZANA_Actions::confirm( self::ALEX, self::SID, self::id( $card ) )['success'] );
 		$this->assertSame( array( array( 5, 30 ) ), $this->links );

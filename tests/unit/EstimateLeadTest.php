@@ -540,7 +540,7 @@ final class EstimateLeadTest extends ZDZ_Test_DeskOld_LeadCase {
 		$this->assertStringContainsString( '1001 (row ' . $id . ') is to have a lead: it was made in Estimates.', $said );
 		$this->assertStringContainsString( 'was made under its number', $said );
 		foreach ( array( 'morgan', 'example', '555', 'first street', 'springfield', '@' ) as $w ) {
-			$this->assertStringNotContainsString( $w, strtolower( $raw . $said ), $w );
+			$this->assertStringNotContainsString( $w, zdz_test_but_hashes( strtolower( $raw . $said ) ), $w );
 		}
 	}
 
