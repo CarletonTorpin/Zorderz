@@ -58,6 +58,32 @@ final class DocumentsTest extends TestCase {
 		}
 	}
 
+	/** "Where many of these ideas come from": each row names a part that is there, a version that came out, and a video. */
+	public function test_the_table_of_ideas_names_parts_that_are_there(): void {
+		$root = dirname( __DIR__, 2 );
+		$doc  = self::read( 'docs/SECURITY-REVIEW.md' );
+		$doc  = substr( $doc, (int) strpos( $doc, '## Where many of these ideas come from' ) );
+		$this->assertGreaterThan( 10, preg_match_all( '/^\| ([^|]+\.) \| ([^|]+) \| ([\d., ]+) \| ([^|]+) \|$/m', $doc, $rows, PREG_SET_ORDER ) );
+		$this->assertSame( preg_match_all( '/^\| /m', $doc ) - 1, count( $rows ), 'every row of the table is read' );
+		$seen = array();
+		foreach ( $rows as $r ) {
+			$this->assertGreaterThan( 0, preg_match_all( '#`([a-z][\w./-]*(?:\.(?:php|py|md)|/))`#', $r[2], $m ), $r[1] );
+			foreach ( $m[1] as $name ) {
+				$hits = array();
+				foreach ( array( '', 'zorderz/', 'zorderz/inc/', 'hub/zorderz_hub/', 'zorderz-apps/apps/*/includes/' ) as $dir ) {
+					$hits = array_merge( $hits, glob( $root . '/' . $dir . rtrim( $name, '/' ) ) ?: array() );
+				}
+				$this->assertNotEmpty( $hits, "$name is named for \"{$r[1]}\" and is not in the repository" );
+			}
+			foreach ( explode( ', ', $r[3] ) as $version ) {
+				$this->assertStringContainsString( "\n## [$version] - ", self::read( 'CHANGELOG.md' ), $r[1] );
+			}
+			$this->assertSame( substr_count( $r[4], '](' ), preg_match_all( '#\]\(https://www\.youtube\.com/watch\?v=([\w-]{11})\)#', $r[4], $v ), $r[1] );
+			$seen = array_merge( $seen, $v[1] );
+		}
+		$this->assertSame( array_values( array_unique( $seen ) ), $seen, 'a video stands beside one idea' );
+	}
+
 	/** Each sample names its files in comments ("# rules.yml"), so that a reader knows where a key goes. */
 	private static function samples(): array {
 		preg_match_all( '/^```yaml\n(.*?)^```$/ms', self::read( 'zorderz/identity-packs/README.md' ), $m );
