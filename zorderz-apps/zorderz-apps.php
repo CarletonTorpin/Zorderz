@@ -63,6 +63,7 @@ if ( ! defined( 'ZDZ_APPS_VERSION' ) ) {
 }
 define( 'ZDZ_APPS_FILE', __FILE__ );
 define( 'ZDZ_APPS_DIR', plugin_dir_path( __FILE__ ) );
+require_once ZDZ_APPS_DIR . 'php-jit.php'; // before any other file: PHP's JIT is off for Zorderz where the server runs it in the mode that gives wrong answers
 require_once ZDZ_APPS_DIR . 'team-files.php'; // how every app stores a file the team made: private, under a random name
 require_once ZDZ_APPS_DIR . 'table-collation.php'; // a new table can be compared with the ones that are there
 require_once ZDZ_APPS_DIR . 'named-locks.php'; // a site on SQLite has the locks that MySQL has

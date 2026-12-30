@@ -49,6 +49,8 @@ zorderz/inc/class-zdz-client-ip.php                 @CarletonTorpin
 # --- What an account in Privacy View may ask for, and what it is sent ---
 zorderz/inc/class-zdz-privacy-*.php                 @CarletonTorpin
 zorderz/inc/class-zdz-private.php                   @CarletonTorpin
+zorderz/inc/php-jit.php                             @CarletonTorpin
+zorderz-apps/php-jit.php                            @CarletonTorpin
 zorderz/mu-plugin/                                  @CarletonTorpin
 zorderz-apps/apps/*/includes/class-*-privacy-view.php @CarletonTorpin
 zorderz-apps/apps/media/inc/class-zml-privacy-view.php @CarletonTorpin

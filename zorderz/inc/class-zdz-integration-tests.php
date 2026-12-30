@@ -19,6 +19,7 @@ class ZDZ_Integration_Tests {
 	public function __construct() {
 		add_action( 'admin_menu', [ $this, 'add_admin_page' ] );
 		add_action( 'rest_api_init', [ $this, 'register_routes' ] );
+		add_filter( 'site_status_tests', [ $this, 'site_health' ] );
 	}
 
 	public function add_admin_page() {
@@ -147,6 +148,7 @@ class ZDZ_Integration_Tests {
 		$checks[] = $this->check_pricing_documents();
 		$checks[] = $this->check_clock();
 		$checks[] = $this->check_stored_files();
+		$checks[] = $this->check_php_jit();
 
 		return rest_ensure_response( [ 'checks' => $checks ] );
 	}
@@ -321,6 +323,38 @@ class ZDZ_Integration_Tests {
 			'detail' => $pass
 				? 'Every app goes by ' . esc_html( function_exists( 'wp_timezone_string' ) ? wp_timezone_string() : 'UTC' )
 				: 'The Business Profile says ' . esc_html( $own ) . ' and WordPress says ' . esc_html( wp_timezone_string() ) . ': tick the box under Zorderz → Business Profile → Locale → Timezone and save',
+		];
+	}
+
+	/** PHP's JIT in the mode that gives wrong answers (php-jit.php). The server's setting counts, also where Zorderz switched it off for itself. */
+	private function check_php_jit() {
+		$says = class_exists( 'ZDZ_PHP_Jit' ) ? ZDZ_PHP_Jit::in_words() : [ true, 'Not looked at' ];
+		return [
+			'name'   => 'PHP speed setting (JIT)',
+			'pass'   => $says[0],
+			'detail' => esc_html( $says[1] ),
+		];
+	}
+
+	/** The same in WordPress' own Site Health, which an administrator sees without pressing anything here. */
+	public function site_health( $tests ) {
+		if ( is_array( $tests ) && class_exists( 'ZDZ_PHP_Jit' ) ) {
+			$tests['direct']['zdz_php_jit'] = [ 'label' => 'Zorderz: PHP speed setting (JIT)', 'test' => [ $this, 'site_health_result' ] ];
+		}
+		return $tests;
+	}
+
+	/** @param array|null $state null: this server's (ZDZ_PHP_Jit::state()) */
+	public function site_health_result( $state = null ) {
+		$state = is_array( $state ) ? $state : ZDZ_PHP_Jit::state();
+		$says  = ZDZ_PHP_Jit::in_words( $state );
+		return [
+			'label'       => $says[0] ? 'PHP\'s JIT is off or in a mode that gives right answers' : 'PHP\'s JIT runs in a mode that can give wrong answers',
+			'status'      => $says[0] ? 'good' : ( $state['quiet'] ? 'recommended' : 'critical' ),
+			'badge'       => [ 'label' => 'Security', 'color' => $says[0] ? 'blue' : ( $state['quiet'] ? 'orange' : 'red' ) ],
+			'description' => '<p>' . esc_html( $says[1] ) . ( $says[0] ? '.' : '' ) . '</p>',
+			'actions'     => '',
+			'test'        => 'zdz_php_jit',
 		];
 	}
 

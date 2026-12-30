@@ -114,8 +114,9 @@ final class LeanHostTest extends TestCase {
 			}
 		}
 		$this->assertSame( array(), $lack );
-		$first = strpos( self::shipped()['zorderz/functions.php'], 'require_once' );
-		$this->assertSame( $first, strpos( self::shipped()['zorderz/functions.php'], "require_once get_template_directory() . '/inc/missing-php-functions.php'" ), 'loaded before anything that may call one' );
+		preg_match_all( "#^require_once get_template_directory\(\) \. '/inc/([^']+)'#m", self::shipped()['zorderz/functions.php'], $order );
+		$this->assertSame( array( 'php-jit.php', 'missing-php-functions.php' ), array_slice( $order[1], 0, 2 ), 'loaded before anything that may call one' );
+		$this->assertSame( 0, preg_match( '/\b(?:mb_|ctype_|set_time_limit)/', self::shipped()['zorderz/inc/php-jit.php'] ), 'the one file before it calls none' );
 	}
 
 	/** Parts of PHP a server may lack, each used only after asking for it. */
