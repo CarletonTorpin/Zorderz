@@ -123,6 +123,7 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 			'lineNotes'   => ZEST_Sizes::notes_on_paper() ? 'paper' : 'team',   // where what is said about one line goes
 			'sizesApart'  => ZEST_Sizes::team_only(),   // a line's size is the team's alone
 			'alone'       => class_exists( 'ZEST_Followup_Ajax' ) && ZEST_Followup_Ajax::alone( $user_id ),   // nobody else here an estimate could be given to
+			'solo'        => ZEST_Sheet::alone(),   // one person runs everything: nobody approves for somebody else
 			'reader'      => ZEST_Background::reads(),   // is there an Ai to ask again?
 			'me'          => $user_id,
 			'pdfTool'     => ZEST_Sale_Paper::tool(),   // loaded when somebody fills in the paper sale form

@@ -585,7 +585,7 @@ class ZJOB_Ask_Finished {
 			if ( empty( $r['ok'] ) ) {
 				return $no( 'photos_required' === $r['error'] ? __( 'Its photos could not be found. Finish it in Jobs.', 'zorderz' ) : $moved );
 			}
-			$say = __( 'Marked complete. It can now be signed off.', 'zorderz' );
+			$say = ZJOB_Jobs::closes_itself( $row, $uid ) ? __( 'Finished.', 'zorderz' ) : __( 'Marked complete. It can now be signed off.', 'zorderz' );   // it closes when Undo is over: tell()
 		} else {
 			$r = ZJOB_Jobs::change_status( $job, 'done', $uid, $ask['expect'] );
 			if ( empty( $r['ok'] ) ) {
@@ -619,19 +619,22 @@ class ZJOB_Ask_Finished {
 		return array( 'ok' => true, 'message' => __( 'Undone. The job is as it was.', 'zorderz' ) );
 	}
 
-	/** Two minutes on: the CRM's note and the message that it can be signed off, as when it is finished in Jobs. */
+	/** Two minutes on: closed where nobody else has a word in it, the CRM's note, and the message that it can be signed off, as when it is finished in Jobs. */
 	public static function tell( $job = 0, $uid = 0, $at = '' ): void {
 		$row = ZJOB_Jobs::get( (int) $job );
 		if ( ! $row || 'pending_close' !== (string) $row['status'] || (string) $row['worker_done_at'] !== (string) $at || (int) $row['assigned_user_id'] !== (int) $uid ) {
 			return; // undone, or finished another way: whoever did that has told
 		}
+		$status = ZJOB_Jobs::close_own( (int) $job, (int) $uid );
 		try {
 			$photos = class_exists( 'ZJOB_Photos' ) ? ZJOB_Photos::links_for( array_map( 'intval', (array) json_decode( (string) $row['finish_media_ids'], true ) ) ) : array();
 			ZJOB_CRM::provider()->post_completion_note( $row, $photos, 1 === (int) $row['finish_verified'], (int) $uid );
 		} catch ( \Throwable $e ) {
 			error_log( 'Zorderz Jobs: a finished job was not noted in the CRM (' . get_class( $e ) . ').' );
 		}
-		ZJOB_Notify::ready_to_close( $row, (int) $uid );
+		if ( 'done' !== $status ) {
+			ZJOB_Notify::ready_to_close( $row, (int) $uid );
+		}
 	}
 
 	/* ── The requests ────────────────────────────────────────────────────────────────────────────────────── */

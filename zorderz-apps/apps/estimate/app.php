@@ -6,7 +6,7 @@
  *   the CRM. What the Ai is told is put together for each call from the Business Profile,
  *   the Item Engine's catalog and prices, the roster and the business's own rules. How the
  *   business writes its paperwork (its own first and last lines, rounding, reference codes) is applied to the finished estimate by ZDZ_Doc_Conventions.
- * Version:     1.30.0
+ * Version:     1.31.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,7 +55,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 /* ── Identity ──────────────────────────────────────────────────────── */
-define( 'ZEST_VERSION', '1.30.0' );
+define( 'ZEST_VERSION', '1.31.0' );
 define( 'ZEST_FILE', __FILE__ );
 define( 'ZEST_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZEST_URL', plugin_dir_url( __FILE__ ) );
@@ -225,6 +225,8 @@ zdz_app_file( ZEST_DIR . 'includes/class-zest-desk-door.php' );   // from an ope
 zdz_app_file( ZEST_DIR . 'includes/class-zest-estimate-lead.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-rows-note.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-lead-queue.php' );
+zdz_app_file( ZEST_DIR . 'includes/class-zest-own-invoice.php' );   // the site's own invoice, emailed and marked paid from its estimate
+zdz_app_file( ZEST_DIR . 'includes/class-zest-home-day.php' );   // what is owed and what waits for a yes, on the day at the top of home
 zdz_app_file( ZEST_DIR . 'includes/class-zest-accept-crm.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-dotplot-source.php' );   // what Dot Plot may show of estimates
 
@@ -412,6 +414,8 @@ add_action( 'plugins_loaded', function () {
 	ZEST_Crm_Lead_Settings::init();
 	ZEST_Estimate_Lead::init();
 	ZEST_Lead_Queue::init();
+	ZEST_Home_Day::init();
+	ZEST_Own_Invoice::init();
 	ZEST_Rows_Note::init();
 
 	// Publish this module's chat markers to the orchestrator as one map.

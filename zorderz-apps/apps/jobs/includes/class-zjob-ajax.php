@@ -466,6 +466,7 @@ class ZJOB_AJAX {
 
 		$source_ref = $estimate_num !== '' ? ( 'estimate #' . $estimate_num ) : 'estimate';
 		$results    = [];
+		$whole      = ! empty( $_POST['whole'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::gate() above.
 
 		// A line that only says where the work is, at no price, is not work: nobody can do it or close it.
 		$lines = array_filter( $lines, static function ( $ln ) {
@@ -473,6 +474,14 @@ class ZJOB_AJAX {
 		} );
 		if ( empty( $lines ) ) {
 			wp_send_json_error( [ 'message' => 'not_job_lines' ], 400 );
+		}
+		// The whole estimate as one job, once: a press that is repeated, or a second device, finds it there.
+		if ( $whole ) {
+			$there = self::job_there( $estimate_id );
+			if ( $there > 0 ) {
+				wp_send_json_error( [ 'message' => 'job_there', 'id' => $there ], 409 );
+			}
+			$lines = [ self::one_line( $lines ) ];
 		}
 
 		foreach ( $lines as $ln ) {
@@ -486,10 +495,10 @@ class ZJOB_AJAX {
 			$component = ( ! empty( $ln['component'] ) ) ? sanitize_key( (string) $ln['component'] ) : self::guess_component( $desc . ' ' . $sub );
 			$brand     = self::guess_brand( $desc . ' ' . $sub );
 			$line_index = isset( $ln['line_index'] ) ? (int) $ln['line_index'] : -1;
-			$line_sig   = ZJOB_Jobs::line_sig( $desc, $sub, $dims, $qty );
+			$line_sig   = $whole ? ZJOB_Jobs::WHOLE : ZJOB_Jobs::line_sig( $desc, $sub, $dims, $qty );
 
 			$note = implode( "\n", array_filter( [
-				$desc,
+				$whole ? sanitize_textarea_field( (string) $ln['said'] ) : $desc,
 				$sub,
 				( $dims !== '' ? ( 'Size: ' . $dims ) : '' ),
 				( $context_note !== '' ? ( 'Note: ' . $context_note ) : '' ),
@@ -514,7 +523,18 @@ class ZJOB_AJAX {
 				'estimate_line_sig' => $line_sig,
 			];
 
-			$id = ZJOB_Jobs::create( $data, $uid );
+			if ( $whole ) {   // two presses in the same moment: looked at again and made as one step (a minus: the job that is there)
+				$make = static function () use ( $estimate_id, $data, $uid ) {
+					$there = self::job_there( $estimate_id );
+					return $there > 0 ? -$there : ZJOB_Jobs::create( $data, $uid );
+				};
+				$id = (int) ( class_exists( 'ZDZ_One_At_A_Time' ) ? ZDZ_One_At_A_Time::with( 'zjob_whole_' . $estimate_id, $make, 0 ) : $make() );   // the theme may be the version before
+				if ( $id < 0 ) {
+					wp_send_json_error( [ 'message' => 'job_there', 'id' => -$id ], 409 );
+				}
+			} else {
+				$id = ZJOB_Jobs::create( $data, $uid );
+			}
 			if ( $id <= 0 ) {
 				$results[] = [ 'ok' => false, 'error' => 'create_failed', 'desc' => $desc ];
 				continue;
@@ -536,6 +556,9 @@ class ZJOB_AJAX {
 				'desc'          => $desc,
 			];
 		}
+		if ( $whole ) {
+			self::whole_made( $results, $uid );
+		}
 
 		$created = count( array_filter( $results, static function ( $r ) { return ! empty( $r['ok'] ); } ) );
 		wp_send_json_success( [
@@ -545,6 +568,57 @@ class ZJOB_AJAX {
 			'results'          => $results,
 			'message'          => self::sent_words( (int) $created, count( $results ) ),
 		] );
+	}
+
+	/** The first job of an estimate that was not cancelled, or 0. */
+	private static function job_there( int $estimate_id ): int {
+		foreach ( ZJOB_Jobs::jobs_for_estimate( $estimate_id ) as $j ) {
+			if ( 'cancelled' !== (string) $j['status'] ) {
+				return (int) $j['id'];
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * All the lines of an estimate as one line: what the job is called after (the first one), and `said`, every line with how
+	 * many of it, one below the other. Its kind is the first kind a line names. PURE.
+	 */
+	public static function one_line( array $lines ): array {
+		$said = [];
+		$kind = '';
+		$desc = '';
+		foreach ( $lines as $ln ) {
+			$d = trim( (string) ( $ln['description'] ?? '' ) );
+			if ( '' === $d ) {
+				continue;
+			}
+			$n      = ZJOB_Jobs::count_of( $ln['quantity'] ?? ( $ln['qty'] ?? 0 ) );
+			$sub    = trim( (string) ( $ln['sub_description'] ?? '' ) );
+			$dims   = trim( (string) ( $ln['dimensions'] ?? '' ) );
+			$said[] = ( $n > 0 && 1 !== $n ? $n . ' × ' : '' ) . $d . ( '' !== $sub ? ' (' . $sub . ')' : '' ) . ( '' !== $dims ? ', ' . $dims : '' );
+			$desc   = '' !== $desc ? $desc : $d;
+			$c      = sanitize_key( (string) ( $ln['component'] ?? '' ) );
+			$kind   = '' !== $kind || '' === $c || 'other' === $c ? $kind : $c;
+		}
+		return [ 'description' => $desc, 'sub_description' => '', 'dimensions' => '', 'quantity' => 1, 'component' => $kind, 'line_index' => -1, 'said' => implode( "\n", $said ) ];
+	}
+
+	/** The answer after a whole estimate was made one job: its id, and the time it was given in the same press, when it was. */
+	private static function whole_made( array $results, int $uid ): void {
+		$id = (int) ( $results[0]['id'] ?? 0 );
+		if ( $id <= 0 ) {
+			wp_send_json_error( [ 'message' => 'create_failed' ], 500 );
+		}
+		$out   = [ 'created' => 1, 'total' => 1, 'id' => $id, 'scheduled' => false, 'message' => __( 'The job is made.', 'zorderz' ) ];
+		$start = isset( $_POST['start_local'] ) ? sanitize_text_field( wp_unslash( $_POST['start_local'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce checked in self::gate(), by the only caller
+		if ( '' !== $start ) {
+			$min = isset( $_POST['duration_min'] ) ? max( 15, min( 1440, (int) $_POST['duration_min'] ) ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above
+			$res = ZJOB_Jobs::set_schedule( $id, $start, $min, $uid );
+			$out['scheduled'] = ! empty( $res['ok'] );
+			$out['message']   = $out['scheduled'] ? __( 'The job is made and on your schedule.', 'zorderz' ) : __( 'The job is made. Its time could not be set, so set it in Jobs.', 'zorderz' );
+		}
+		wp_send_json_success( $out );
 	}
 
 	/**
@@ -610,6 +684,7 @@ class ZJOB_AJAX {
 			wp_send_json_error( [ 'message' => (string) $res['error'] ], $code );
 		}
 
+		$res['status'] = ZJOB_Jobs::close_own( $id, $uid );   // where nobody else has a word in it, finishing it closes it
 		$crm         = [ 'ok' => false, 'error' => 'skipped' ];
 		$row         = ZJOB_Jobs::get( $id );
 		$photo_links = class_exists( 'ZJOB_Photos' ) ? ZJOB_Photos::links_for( $res['media_ids'] ) : [];
@@ -617,7 +692,7 @@ class ZJOB_AJAX {
 			$crm = ZJOB_CRM::provider()->post_completion_note( $row, $photo_links, (bool) $res['verified'], $uid );
 		}
 
-		if ( $row && class_exists( 'ZJOB_Notify' ) ) {
+		if ( $row && class_exists( 'ZJOB_Notify' ) && 'done' !== $res['status'] ) {
 			ZJOB_Notify::ready_to_close( $row, $uid );
 		}
 
@@ -628,7 +703,7 @@ class ZJOB_AJAX {
 			'location' => (string) ( $res['location'] ?? '' ),
 			'photos'   => $photo_links,
 			'crm'      => [ 'ok' => (bool) ( $crm['ok'] ?? false ), 'error' => (string) ( $crm['error'] ?? '' ) ],
-			'message'  => 'Marked complete. It can now be closed out.',
+			'message'  => 'done' === $res['status'] ? __( 'Finished.', 'zorderz' ) : 'Marked complete. It can now be closed out.',
 		] );
 	}
 
@@ -725,6 +800,21 @@ class ZJOB_AJAX {
 			'count'          => (int) ( $res['count'] ?? 0 ),
 			'message'        => 'Deadline extended.',
 		] );
+	}
+
+	/**
+	 * What the sheet of a whole estimate starts with (Schedule → Visits): when the business usually opens ("08:00"), the steps
+	 * its visits go in, and how long the work usually takes, both in minutes. The length is one hour where nobody has said.
+	 *
+	 * @return array{ usual:string, step:int, usual_min:int }
+	 */
+	public static function usual_visit(): array {
+		$t = class_exists( 'ZSCH_Visits' ) ? ZSCH_Visits::times() : array( 'usual' => 540, 'step' => 15 );
+		return array(
+			'usual'     => sprintf( '%02d:%02d', intdiv( (int) $t['usual'], 60 ), (int) $t['usual'] % 60 ),
+			'step'      => max( 5, (int) $t['step'] ),
+			'usual_min' => max( 15, min( 720, (int) apply_filters( 'zdz_job_appt_duration_min', 60, array() ) ) ),
+		);
 	}
 
 	/**

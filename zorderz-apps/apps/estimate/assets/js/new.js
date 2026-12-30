@@ -961,7 +961,7 @@
 		open();
 		function open() {
 			if ( d.bill ) { window.ZESTDash.openDocument( 'estimate', { id: d.bill, number: d.number } ); return; }
-			window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note, d.message ? '' : ( bare ? T( 'It has no prices yet: put them on before it goes to the customer.' ) : T( 'Check it, approve it, then send it.' ) ) ].filter( Boolean ).join( ' ' ), bad: !! d.message && ! c.target } );
+			window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note, d.message ? '' : ( bare ? T( 'It has no prices yet: put them on before it goes to the customer.' ) : ( on( cfg().solo ) ? T( 'Check it, then email it.' ) : T( 'Check it, approve it, then send it.' ) ) ) ].filter( Boolean ).join( ' ' ), bad: !! d.message && ! c.target } );
 		}
 	}
 

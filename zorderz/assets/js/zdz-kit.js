@@ -612,6 +612,7 @@
    *   body: '<p>…</p>' | Node,
    *   actions: [{label:'Save', kind:'primary', onClick(sheet){ return ZDZ.ui.ajax(…) }}, {label:'Cancel'}],
    *   dismissible: true,        // backdrop, Escape and Back close it (default true)
+   *   above: Node,              // an app's own layer it is opened from (an opened estimate): it stands above that one
    *   saves: false,             // true when what is typed is kept anyway: closing then never asks
    *   onClose(reason){}         // 'action' | 'back' | 'escape' | 'backdrop' | 'close' | 'api'
    * }) → {el, body, close(), closed: Promise<reason>, status(text, kind), saved()}
@@ -690,6 +691,8 @@
     root.appendChild(backdrop);
     root.appendChild(panel);
     (opts.mount || d.body).appendChild(root);
+    // Opened from an app's own layer (an opened estimate), it stands above that layer: opts.above is that layer.
+    if (opts.above && w.getComputedStyle) { root.style.zIndex = String(Math.max(1200, (parseInt(w.getComputedStyle(opts.above).zIndex, 10) || 0) + 1)); }
 
     function setStatus(text, kind) {
       status.className = 'zdz-inline-status zdz-sheet-status' + (text ? ' is-visible' : '') + (kind ? ' is-' + kind : '');

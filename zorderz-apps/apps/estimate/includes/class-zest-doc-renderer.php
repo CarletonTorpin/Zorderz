@@ -39,6 +39,11 @@ class ZEST_Doc_Renderer {
 			: htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' );
 	}
 
+	/** An amount as the business writes money, for a sentence. */
+	public static function amount( float $v ): string {
+		return html_entity_decode( strip_tags( (string) self::money( $v ) ), ENT_QUOTES, 'UTF-8' );
+	}
+
 	/**
 	 * Money as billing paperwork prints it: "$1,080.00", "−$175.00", or ($signed false) "1,080.00"; the business's sign and
 	 * number format ("€1.080,00"), and no cents in a currency that has none.

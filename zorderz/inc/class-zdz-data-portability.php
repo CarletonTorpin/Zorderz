@@ -255,7 +255,7 @@ class ZDZ_Data_Portability {
 	 * Settings that say who gets in, or who may let others in. A file sets them on a new site; on one with a setting of its own,
 	 * or with more than one account, the site's own word stands: the accounts of another site are other people.
 	 */
-	const DOORS = array( 'zdz_signin_managers', 'zdz_signin_issuer' );
+	const DOORS = array( 'zdz_signin_managers', 'zdz_signin_issuer', 'zdz_second_way_in' );
 
 	/** Is this setting decided here already, or is somebody else here? The accounts in a file come after its settings. */
 	private static function runs_already( string $name ): bool {

@@ -682,11 +682,16 @@ get_header(); ?>
 			<?php endif; ?>
 		</div>
 
+		<?php
+		$zdz_link_login = function_exists( 'magic_login' ) || shortcode_exists( 'magic_login_form' );   // the plugin that signs in by a link in an email: optional, the code below needs nothing
+		$zdz_pw_login   = class_exists( 'ZDZ_Password_Signin' ) && ZDZ_Password_Signin::on();
+		?>
+
 		<!-- The email-link form, hidden until "Use email login instead" is pressed: the
 		     code below is the way in this page offers first. The shortcode is rendered
 		     either way, because "Send me a code" fills its email from it. -->
 		<div id="zdz-login-form-wrap" style="display:none;">
-		<?php if ( function_exists( 'magic_login' ) || shortcode_exists( 'magic_login_form' ) ) : ?>
+		<?php if ( $zdz_link_login ) : ?>
 			<div class="magic-login-section">
 				<?php echo do_shortcode( '[magic_login_form redirect_to="' . esc_url( $bridge_redirect ) . '"]' ); ?>
 			</div>
@@ -725,8 +730,13 @@ get_header(); ?>
 			<div id="zdz-no-mail-help" style="display:none;text-align:left;font-size:14px;line-height:1.5;color:#374151;background:#f3f4f6;border-radius:12px;padding:12px 14px;margin-top:8px;">
 				<strong><?php esc_html_e( 'If your work email is down:', 'zorderz' ); ?></strong>
 				<ol style="margin:6px 0 0 18px;padding:0;">
+					<?php if ( $zdz_pw_login ) : ?>
+					<li><?php echo wp_kses( __( 'Use your <strong>password</strong>, if you set one. The button is below.', 'zorderz' ), array( 'strong' => array() ) ); ?></li>
+					<?php endif; ?>
 					<li><?php echo wp_kses( __( 'Type your <strong>backup address</strong> in the box above and press Send me a code, if one has been set up for you.', 'zorderz' ), array( 'strong' => array() ) ); ?></li>
-					<li><?php echo wp_kses( __( 'Or ask the person who looks after sign-in for your team for a <strong>one-time sign-in code</strong> (8 digits), and enter it below with your email.', 'zorderz' ), array( 'strong' => array() ) ); ?></li>
+					<?php if ( ! class_exists( 'ZDZ_Home_Start' ) || ! ZDZ_Home_Start::only_one() ) : // with nobody else here, nobody can give one ?>
+					<li><?php echo wp_kses( class_exists( 'ZDZ_Home_Start' ) && ZDZ_Home_Start::alone() ? __( 'Or ask whoever set this up for you for a <strong>one-time sign-in code</strong> (8 digits), and enter it below with your email.', 'zorderz' ) : __( 'Or ask the person who looks after sign-in for your team for a <strong>one-time sign-in code</strong> (8 digits), and enter it below with your email.', 'zorderz' ), array( 'strong' => array() ) ); ?></li>
+					<?php endif; ?>
 				</ol>
 			</div>
 
@@ -748,11 +758,62 @@ get_header(); ?>
 				<div class="zdz-code-error" id="zdz-code-error"></div>
 			</div>
 
-			<?php if ( function_exists( 'magic_login' ) || shortcode_exists( 'magic_login_form' ) ) : ?>
+			<?php if ( $zdz_link_login ) : ?>
 			<!-- Secondary escape hatch: reveal the email/link login form. Only where a plugin brings that form. -->
 			<button type="button" class="zdz-code-back" id="zdz-code-back">Use email login instead</button>
 			<?php endif; ?>
+			<?php if ( $zdz_pw_login ) : ?>
+			<button type="button" class="zdz-have-code-link" id="zdz-pw-link" style="margin-top:2px;"><?php esc_html_e( 'Use a password', 'zorderz' ); ?></button>
+			<?php endif; ?>
 		</div>
+
+		<?php if ( $zdz_pw_login ) : ?>
+		<!-- The second way in (ZDZ_Password_Signin): in place of the code, never beside it, so one thing is asked at a time. -->
+		<form id="zdz-pw-form" style="display:none;text-align:center;" novalidate>
+			<div class="zdz-code-entry-label"><?php esc_html_e( 'Sign in with your password', 'zorderz' ); ?></div>
+			<input type="email" id="zdz-pw-email" name="email" autocomplete="username" autocapitalize="none" inputmode="email" placeholder="<?php esc_attr_e( 'Your email', 'zorderz' ); ?>" aria-label="<?php esc_attr_e( 'Your email', 'zorderz' ); ?>"
+				style="display:block;width:100%;padding:16px 18px;border:2px solid #d1d5db;border-radius:14px;font-size:18px;min-height:58px;box-sizing:border-box;margin:0 0 10px;background:#f9fafb;color:#111827;">
+			<input type="password" id="zdz-pw" name="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="<?php esc_attr_e( 'Password', 'zorderz' ); ?>" aria-label="<?php esc_attr_e( 'Password', 'zorderz' ); ?>"
+				style="display:block;width:100%;padding:16px 18px;border:2px solid #d1d5db;border-radius:14px;font-size:18px;min-height:58px;box-sizing:border-box;margin:0 0 6px;background:#f9fafb;color:#111827;">
+			<label style="display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;color:#374151;"><input type="checkbox" id="zdz-pw-show" style="width:20px;height:20px;"> <?php esc_html_e( 'Show the password', 'zorderz' ); ?></label>
+			<button type="submit" class="zdz-code-submit" id="zdz-pw-go"><?php esc_html_e( 'Sign in', 'zorderz' ); ?></button>
+			<div class="zdz-code-error" id="zdz-pw-error" role="alert"></div>
+			<button type="button" class="zdz-have-code-link" id="zdz-pw-back"><?php esc_html_e( 'Get a code by email instead', 'zorderz' ); ?></button>
+		</form>
+		<script>
+		(function () {
+			var form = document.getElementById('zdz-pw-form'), entry = document.getElementById('zdz-code-entry'), link = document.getElementById('zdz-pw-link');
+			var mail = document.getElementById('zdz-pw-email'), pw = document.getElementById('zdz-pw'), go = document.getElementById('zdz-pw-go'), err = document.getElementById('zdz-pw-error');
+			if (!form || !entry || !link) { return; }
+			var label = go.textContent;
+			function say(words) { err.textContent = words || ''; err.style.display = words ? 'block' : 'none'; }
+			link.addEventListener('click', function () {
+				var typed = document.getElementById('zdz-otp-email');
+				if (!mail.value && typed) { mail.value = typed.value.trim(); }
+				entry.style.display = 'none';
+				form.style.display = 'block';
+				(mail.value ? pw : mail).focus();
+			});
+			document.getElementById('zdz-pw-back').addEventListener('click', function () { form.style.display = 'none'; entry.style.display = ''; pw.value = ''; say(''); });
+			document.getElementById('zdz-pw-show').addEventListener('change', function () { pw.type = this.checked ? 'text' : 'password'; });
+			form.addEventListener('submit', function (e) {
+				e.preventDefault();
+				if (go.disabled) { return; }
+				say('');
+				go.disabled = true;
+				go.textContent = <?php echo wp_json_encode( __( 'Signing in…', 'zorderz' ) ); ?>;
+				var wrong = function (words) { go.disabled = false; go.textContent = label; say(words); };
+				fetch(<?php echo wp_json_encode( esc_url_raw( rest_url( ZDZ_REST_NS . '/password/sign-in' ) ) ); ?>, {
+					method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ email: mail.value.trim(), password: pw.value })
+				}).then(function (r) { return r.json(); }).then(function (d) {
+					if (d && d.success) { window.location.href = d.redirect; return; }
+					wrong((d && d.message) || <?php echo wp_json_encode( __( 'That did not work. Try again.', 'zorderz' ) ); ?>);
+				}).catch(function () { wrong(<?php echo wp_json_encode( __( 'No connection. Check your signal and try again.', 'zorderz' ) ); ?>); });
+			});
+		})();
+		</script>
+		<?php endif; ?>
 
 		<!-- Polling state (shown only after the email/link form is used in PWA) -->
 		<div id="zdz-bridge-polling" class="zdz-bridge-polling">

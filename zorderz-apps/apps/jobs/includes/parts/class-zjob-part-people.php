@@ -31,6 +31,9 @@ class ZJOB_Part_People {
 
 	public static function detail( array $project, array $jobs, int $uid, array $visible ): ?array {
 		unset( $visible );
+		if ( ZJOB_Jobs::solo() ) {
+			return null;   // one person does every step: there is nobody to suggest or to confirm
+		}
 		return ZJOB_Project_People::view( $project, $jobs, $uid );
 	}
 
@@ -44,7 +47,8 @@ class ZJOB_Part_People {
 	}
 
 	public static function words( $w ) {
-		return ( is_array( $w ) ? $w : array() ) + array(
+		$own = ZJOB_Jobs::solo() ? array( 'saidWords' => __( 'What you wrote or said', 'zorderz' ) ) : array();   // the salesperson is the one who reads it
+		return ( is_array( $w ) ? $w : array() ) + $own + array(
 			'people'         => __( 'People', 'zorderz' ),
 			'someone'        => __( 'Someone', 'zorderz' ),
 			'suggested'      => __( 'Suggested:', 'zorderz' ),

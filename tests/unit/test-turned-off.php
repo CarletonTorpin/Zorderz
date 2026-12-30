@@ -107,6 +107,8 @@ $on = array(
 		'Place names'                 => array( 'zdz_place_names' => array( 'file' => 'places-abcdefgh.tsv' ) ),
 		'One price for a whole job'   => array( 'zdz_price_book_packages' => array( array( 'name' => 'Room', 'price' => 100, 'parts' => array( array( 'name' => 'Work', 'qty' => 1 ) ) ) ) ),
 		'Show the usage-records card' => array( 'zdz_consent_card_on' => '1' ),
+		'Show my day at the top'      => array( 'zdz_home_day' => '1' ),
+		'Sign in with a password'     => array( 'zdz_second_way_in' => '1' ),
 		'Review Bridge URL'           => array( 'zdz_core_review_bridge_url' => 'https://www.example.com' ),
 		'Who opens a stored file'     => array( 'zdz_file_door' => array( 'on' => true ) ),
 		'A second reader'             => array( 'zdz_privacy_view_second_reader' => 'on' ),

@@ -55,6 +55,7 @@
 
 /* ---- the estimate screens (dashboard.js) ---- */
 .zest-sheet-wrap { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 100000; display: flex; align-items: flex-end; justify-content: center; }
+body:has(.zest-sheet-wrap) #toast-container { z-index: 100003; } /* what a press on an opened estimate answered is said above it */
 .zest-sheet { background: var(--sys-surface, #fff); color: var(--sys-text, #111); width: 100%; max-width: 760px; max-height: 92vh; overflow: auto; border-radius: 14px 14px 0 0; box-shadow: 0 -4px 24px rgba(0, 0, 0, .25); }
 .zest-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; position: sticky; top: 0; z-index: 2; background: inherit; border-bottom: 1px solid var(--sys-border, #ddd); }
 .zest-sheet-title { font-weight: 600; }

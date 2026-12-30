@@ -15,6 +15,9 @@
  * Estimates app's localized config, for its nonce). Degrades to a no-op if either
  * is absent.
  *
+ * ONE PERSON (zjob.solo): the whole estimate becomes one job. One sheet says what the work is and asks when, how long, and
+ * for a note: no list of lines to tick, nobody to assign it to. The time can wait.
+ *
  * @package Zorderz\Jobs
  */
 (function () {
@@ -60,6 +63,8 @@
 	function typed(n) { var K = window.ZDZ && window.ZDZ.ui; return K && K.typedNumber ? K.typedNumber(String(n)) : String(n); }
 
 	function estCfg() { return window.zestWidget || null; }
+	/* One person runs everything here, and this page has the sheet. WordPress hands a yes over as "1". */
+	function solo() { return (J.solo === '1' || J.solo === true || J.solo === 1) && !!(window.ZDZ && window.ZDZ.ui && window.ZDZ.ui.sheet); }
 
 	function jobsPost(action, data) {
 		var body = new URLSearchParams();
@@ -111,7 +116,7 @@
 			b.type = 'button';
 			b.className = 'zest-btn zjobx-send';
 			b.setAttribute('data-id', id);
-			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job';
+			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> ' + (solo() ? 'Make it a job' : 'Send as job');
 			(function (eid) {
 				b.addEventListener('click', function (e) {
 					e.preventDefault(); e.stopPropagation();
@@ -131,7 +136,7 @@
 			var b = document.createElement('button');
 			b.type = 'button';
 			b.className = 'zest-btn zjobx-send zjobx-send-sheet';
-			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> Send as job';
+			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> ' + (solo() ? 'Make it a job' : 'Send as job');
 			(function (eid) { b.addEventListener('click', function (e) { e.preventDefault(); openPicker(eid); }); })(places[i].getAttribute('data-estimate'));
 			places[i].appendChild(b);
 		}
@@ -201,11 +206,12 @@
 			if (!sentBySig[it.sig] && sentBySig[it.whole]) { it.sent = sentBySig[it.whole]; currentSigs[it.whole] = true; }
 			currentSigs[it.sig] = true;
 		});
-		var orphans = jobs.filter(function (jb) { return jb.line_sig && !currentSigs[jb.line_sig]; });
+		var whole = jobs.filter(function (jb) { return jb.line_sig === '*' && jb.status !== 'cancelled'; })[0]; // made while one person ran everything: it holds every line
+		var orphans = jobs.filter(function (jb) { return jb.line_sig && jb.line_sig !== '*' && !currentSigs[jb.line_sig]; }); // '*': a job of the whole estimate
 
 		var rowsHtml = items.map(function (it) {
 			if (it.skip) { return ''; }
-			var sentJob = sentBySig[it.sig] || it.sent;
+			var sentJob = sentBySig[it.sig] || it.sent || whole;
 			var checked = it.checked && !sentJob; // never default-check a line already sent
 			var label = esc(it.description) + (it.sub ? ' <span class="zjobx-sub">' + esc(it.sub) + '</span>' : '');
 			var meta = [];
@@ -278,6 +284,102 @@
 		});
 	}
 
+	/* ---- one person: the whole estimate is one job ------------------------- */
+
+	/* The hours a customer is charged for are how long it takes; without any, what the business usually takes. In half hours, a day at the most. */
+	function hoursOf(items) {
+		var h = items.reduce(function (sum, it) { return sum + (/\b(hours?|hrs?)\b/i.test(it.description + ' ' + it.sub) ? it.qty : 0); }, 0);
+		return Math.min(12, Math.max(0.5, Math.ceil((h || (parseInt(J.usual_min, 10) || 60) / 60) * 2) / 2));
+	}
+
+	function field(label, node) {
+		var l = document.createElement('label'), s = document.createElement('span');
+		l.className = 'zjobx-one-field';
+		s.textContent = label;
+		l.appendChild(s);
+		l.appendChild(node);
+		return l;
+	}
+
+	function oneJob(d, items, rollup) {
+		var ui = window.ZDZ.ui, above = document.querySelector('.zest-sheet-wrap'), num = d.fb_estimate_num || d.estimate_number || '';
+		var work = items.filter(function (it) { return !it.skip && it.description; });
+		var there = ((rollup && rollup.jobs) || []).filter(function (j) { return j.status !== 'cancelled'; });
+		var body = document.createElement('div'), who = document.createElement('p'), list = document.createElement('ul');
+		body.className = 'zjobx-one';
+		who.className = 'zjobx-one-who';
+		who.textContent = [d.customer_name || '', num ? 'Estimate #' + num : ''].filter(Boolean).join(' \u00b7 ');
+		body.appendChild(who);
+		work.forEach(function (it) {
+			var li = document.createElement('li');
+			li.textContent = (it.qty && it.qty !== 1 ? typed(it.qty) + ' \u00d7 ' : '') + it.description + (it.sub ? ' (' + it.sub + ')' : '');
+			list.appendChild(li);
+		});
+		body.appendChild(list);
+		if (there.length) {
+			var p = document.createElement('p');
+			p.textContent = 'This estimate is a job already (' + (STATUS_LABEL[there[0].status] || there[0].status).toLowerCase() + ').';
+			body.appendChild(p);
+			ui.sheet({ title: 'Already a job', body: body, above: above, actions: [
+				{ label: 'Close', kind: 'secondary' },
+				{ label: 'Open Jobs', kind: 'primary', onClick: function () {
+					setTimeout(function () {
+						var x = above ? above.querySelector('.zest-sheet-close') : null;   // Jobs opens under the estimate: that goes first, by its own button, which asks when something is not saved
+						if (x) { x.click(); if (above.parentNode) { return; } }
+						window.openApp('jobs');
+					}, 320);
+				} }
+			] });
+			return;
+		}
+		if (!work.length) { flashError(humanErr('no_lines')); return; }
+
+		var day = document.createElement('input'), time = document.createElement('input'), long = document.createElement('select'), note = document.createElement('textarea'), row = document.createElement('div');
+		day.type = 'date'; time.type = 'time'; time.step = (parseInt(J.step, 10) || 15) * 60; time.value = J.usual || '09:00';
+		var now = new Date();
+		day.min = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+		var want = hoursOf(work);
+		for (var h = 0.5; h <= 12; h += 0.5) {
+			var o = document.createElement('option');
+			o.setAttribute('value', String(h * 60));
+			o.textContent = typed(h) + (h === 1 ? ' hour' : ' hours');
+			long.appendChild(o);
+		}
+		long.value = String(want * 60);
+		note.rows = 2;
+		note.placeholder = 'Access, parking, what to bring';
+		row.className = 'zjobx-one-row';
+		row.appendChild(field('Day', day));
+		row.appendChild(field('Time', time));
+		row.appendChild(field('How long', long));
+		body.appendChild(row);
+		var later = document.createElement('p');
+		later.className = 'zjobx-one-later';
+		later.textContent = 'No day yet? Leave it empty and set it later in Jobs.';
+		body.appendChild(later);
+		body.appendChild(field('Note for the job (optional)', note));
+
+		ui.sheet({ title: 'Make it a job', body: body, above: above, actions: [
+			{ label: 'Cancel', kind: 'secondary' },
+			{ label: 'Make the job', kind: 'primary', onClick: function () {
+				if (day.value && !time.value) { throw new Error('Pick a time for that day.'); }
+				return jobsPost('zjob_create_from_estimate', {
+					whole: 1, assigned_user_id: J.me, context_note: note.value || '',
+					customer_name: d.customer_name || '', ns_lead_id: d.ns_lead_id || '', ns_contact_id: d.ns_contact_id || '',
+					estimate_id: d.id || '', estimate_num: num,
+					start_local: day.value ? day.value + ' ' + time.value : '', duration_min: long.value,
+					lines_json: JSON.stringify(work.map(function (it) {
+						return { description: it.description, sub_description: it.sub, dimensions: it.dims, quantity: it.qty, unit_price: it.price, component: it.component, line_index: it.i };
+					}))
+				}).then(function (res) {
+					if (!res || !res.success) { throw new Error(humanErr(res && res.data && res.data.message)); }
+					if (window.showToast) { window.showToast(res.data.message, 4000); }
+					document.querySelectorAll('.zest-beside[data-estimate="' + parseInt(d.id, 10) + '"] .zjobx-send, .zjobx-send[data-id="' + parseInt(d.id, 10) + '"]').forEach(function (b) { b.textContent = 'It is a job'; });
+				});
+			} }
+		] });
+	}
+
 	function setStatus(modal, msg, kind) {
 		var el = modal.querySelector('.zjobx-status');
 		if (el) { el.textContent = msg; el.className = 'zjobx-status' + (kind ? ' is-' + kind : ''); }
@@ -338,6 +440,7 @@
 			bad_assignee: 'Pick a valid specialist.',
 			no_lines: 'No lines to send.',
 			not_job_lines: 'Those lines only say where the work is. Pick a line of work to send.',
+			job_there: 'This estimate is a job already. Open Jobs to see it.',
 			kiosk_forbidden: 'Not available on the shared device.'
 		};
 		return m[code] || (code ? String(code) : 'Something went wrong.');
@@ -366,6 +469,7 @@
 		]).then(function (r) {
 			var rollup = (r[2] && r[2].success) ? r[2].data : null;
 			if (!r[0]) { flashError('Could not load that estimate.'); return; }
+			if (solo()) { oneJob(r[0].d, parseItems(r[0].d, r[0].types), rollup); return; }
 			renderModal(r[0].d, parseItems(r[0].d, r[0].types), r[1], rollup);
 		}).catch(function () { flashError('Could not load that estimate.'); });
 	}

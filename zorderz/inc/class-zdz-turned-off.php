@@ -74,6 +74,18 @@ final class ZDZ_Turned_Off {
 				'on'    => static function () { return ZDZ_Consent::enabled(); },
 			),
 			array(
+				'label' => __( 'Show my day at the top', 'zorderz' ),
+				'what'  => __( 'The next visit, what you are owed, and what waits for a yes, at the top of the home screen.', 'zorderz' ),
+				'in'    => __( 'The home screen: Settings, then Choose the apps on home', 'zorderz' ),
+				'on'    => static function () { return ZDZ_Home_Start::day_on(); },
+			),
+			array(
+				'label' => __( 'Sign in with a password', 'zorderz' ),
+				'what'  => __( 'Let people sign in with a strong password when the emailed code does not come', 'zorderz' ),
+				'page'  => $page,
+				'on'    => static function () { return ZDZ_Password_Signin::on(); },
+			),
+			array(
 				'label' => __( 'Review Bridge URL', 'zorderz' ),
 				'what'  => __( 'Ask your own website whether a customer left a review there, and how many it shows. It needs an address on that website that answers, and its key.', 'zorderz' ),
 				'page'  => $page,

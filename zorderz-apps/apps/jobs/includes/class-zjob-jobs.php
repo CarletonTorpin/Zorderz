@@ -397,6 +397,9 @@ class ZJOB_Jobs {
 		return mb_substr( $norm( $desc . ' ' . $sub ) . '||' . $norm( $dims ) . '||q' . self::count_of( $qty ), 0, 191 );
 	}
 
+	/** The line a job of a WHOLE estimate names: all of them. No line's own signature looks like this (they hold two "||"). */
+	const WHOLE = '*';
+
 	/** How many, as a job keeps it: a whole number where it is one (int), else with at most two decimals (1.5 hours); 0 for none. */
 	public static function count_of( $v ) {
 		$n = is_numeric( $v ) ? round( (float) $v, 2 ) : 0.0;
@@ -1200,6 +1203,27 @@ class ZJOB_Jobs {
 	 *
 	 * @return array{ok:bool,error:string,status?:string,assurance?:string}
 	 */
+	/** One person runs everything, made this job, and did it: nobody else has a word in it, so finishing it closes it. */
+	public static function closes_itself( array $row, int $uid ): bool {
+		return self::solo() && $uid > 0 && (int) ( $row['created_by'] ?? 0 ) === $uid;
+	}
+
+	/**
+	 * Close a finished job that closes itself, recorded as what it is: one person's word, never two. Any other waits: the site
+	 * may have a second person by now.
+	 *
+	 * @return string its status afterwards
+	 */
+	public static function close_own( int $id, int $uid ): string {
+		$row = self::get( $id );
+		if ( ! $row || ! self::closes_itself( $row, $uid ) ) {
+			return (string) ( $row['status'] ?? '' );
+		}
+		$only = is_callable( array( 'ZDZ_Home_Start', 'only_one' ) ) && ZDZ_Home_Start::only_one();
+		$shut = self::worker_self_attest_close( $id, $only ? __( 'Finished by the one person who runs everything here.', 'zorderz' ) : __( 'Finished by the person who made this job and did it.', 'zorderz' ), $uid );
+		return ! empty( $shut['ok'] ) ? (string) $shut['status'] : (string) $row['status'];
+	}
+
 	public static function worker_self_attest_close( int $id, string $reason, int $actor_id ): array {
 		global $wpdb;
 		$out = [ 'ok' => false, 'error' => '' ];

@@ -181,7 +181,8 @@ class ZEST_Lists {
 		if ( 'sent' === $st || 'sent' === $seen || ! empty( $row['sent_at'] ) ) {
 			return __( 'Sent', 'zorderz' );
 		}
-		return ! empty( $row['approved_at'] ) ? __( 'Approved, not sent', 'zorderz' ) : __( 'Not sent', 'zorderz' );
+		$own = class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone();   // whoever works alone approves by sending
+		return ! empty( $row['approved_at'] ) && ! $own ? __( 'Approved, not sent', 'zorderz' ) : __( 'Not sent', 'zorderz' );
 	}
 
 	/** Whose it is: the names of the people it names, or their codes where nobody here has them. */
@@ -219,6 +220,29 @@ class ZEST_Lists {
 			$where = '(' . $where . ' OR ( id IN (' . implode( ',', $with ) . ") AND doc_type = 'estimate' AND accepted_at IS NULL AND status NOT IN ('accepted','converted','void') ))";
 		}
 		return self::rows_for( $uid, $where, self::OPEN_MAX, self::sent_to_me( $uid ), self::sees_all( $uid ) );
+	}
+
+	/**
+	 * The person's undecided estimates, for a count: { id, out: the customer has it, total }. The Open list's rows, without the
+	 * ones the customer has said yes or no to.
+	 *
+	 * @return array[]
+	 */
+	public static function undecided( int $uid ): array {
+		$out = array();
+		foreach ( self::open_rows( $uid ) as $row ) {
+			$st     = (string) ( $row['status'] ?? '' );
+			$signal = class_exists( 'ZEST_FreshBooks' ) ? ZEST_FreshBooks::follow_signal( (int) ( $row['billing_status'] ?? 0 ) ) : '';
+			if ( ! empty( $row['accepted_at'] ) || in_array( $st, array( 'accepted', 'converted', 'declined', 'void', 'imported' ), true ) || (int) ( $row['converted_invoice_id'] ?? 0 ) > 0 || 'accepted' === $signal ) {
+				continue;
+			}
+			$out[] = array(
+				'id'    => (int) $row['id'],
+				'out'   => 'sent' === $st || ! empty( $row['sent_at'] ) || in_array( $signal, array( 'sent', 'viewed', 'replied' ), true ),
+				'total' => ZEST_Doc_Renderer::row_total( $row ),
+			);
+		}
+		return $out;
 	}
 
 	/**

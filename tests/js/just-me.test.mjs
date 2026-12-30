@@ -1,0 +1,266 @@
+/*
+ * One person who runs everything: the day at the top of home and "Add apps" (zdz-home.js), an estimate that becomes one job
+ * in one sheet (Jobs' estimate-bridge.js), and one press that approves an estimate and brings its email up (Estimates'
+ * sheet.js). On a team each of them is as it was.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { page, read } from './support/mini-dom.mjs';
+
+const TEXT = { askTitle: 'Who is this for?', askLead: 'x', alone: 'Just me', aloneSays: 'few', team: 'Me and a team', teamSays: 'all', add: 'Add apps', addTitle: 'Apps on your home screen', addLead: 'y', ready: 'Ready to use', connect: 'Connect something first', forTeam: 'For when you have a team', needs: 'Needs %s', dayTop: 'Show my day', dayTopSays: 'z', every: 'Show every app', save: 'Save', one: 'Leave at least one app on.', saved: 'ok', failed: 'no', next: 'Next', now: 'Now', today: 'today', tomorrow: 'tomorrow', started: 'Started', open: 'Open', directions: 'Directions', call: 'Call', later: 'and %d more today', free: 'Nothing booked yet', freeSays: 'f', newOne: 'New estimate', steps: 'First steps', done: 'Done', phone: 'Put this app on your phone', hide: 'Hide these', hired: 'I have a team now', hiredSays: 'h' };
+const APPS = [{ id: 'estimate-creator', nm: 'Estimates', desc: 'd', icon: 'x' }, { id: 'jobs', nm: 'Jobs', desc: 'd', icon: 'x' }, { id: 'charts', nm: 'Charts', desc: 'd', icon: 'x' }, { id: 'team-roles', nm: 'Team Roles', desc: 'd', icon: 'x' }];
+const LIST = [{ id: 'estimate-creator', on: true, needs: '', team: false, start: 2 }, { id: 'jobs', on: true, needs: '', team: false, start: 1 }, { id: 'charts', on: false, needs: 'a <b>computer</b>', team: false }, { id: 'team-roles', on: false, needs: '', team: true }];
+const DAY = { visit: { name: 'Riley <b>Example</b>', what: 'Service visit', address: '12 Sample St', phone: '(555) 555-0188', app: 'jobs', open: { project_id: 'P1' }, started: false, near: 'today', day: '', time: '3:30 pm', act: { label: 'Start', action: 'zjob_set_status', data: { nonce: 'n', id: 7, status: 'in_progress', expected: 'open' } } }, later: 1, notes: [{ key: 'to_bill', text: '1 finished job has no invoice yet', app: 'estimate-creator', open: { estimate_id: 3 } }], tiles: [{ key: 'owed', value: 352.5, money: true, label: 'Owed to you', app: 'estimate-creator', open: { tab: 'invoices' } }, { key: 'waiting', value: 2, label: 'Waiting for a yes', app: 'estimate-creator', open: { tab: 'open' } }], steps: [] };
+const words = (n) => (n ? n.textContent.replace(/\u00a0/g, ' ') : '');
+
+function home(own = {}, answer = {}) {
+  const sent = [], opened = [];
+  const p = page({ html: '<div id="sv-dash"><div id="dash-top"></div><div id="app-grid-container"></div></div><button id="zdz-install-how"></button>', globals: {
+    zdzData: { locale: 'en-US', currencySign: '$', userId: 5, apiUrl: 'https://app.example.com/wp-json/zorderz/v1/', ajaxUrl: '/ajax', nonce: 'n', apps: APPS, home: { apps: ['jobs', 'estimate-creator'], may: true, ask: false, day: true, now: DAY, list: LIST, url: 'https://app.example.com/wp-json/zorderz/v1/home', text: TEXT, ...own } },
+    openApp: (id, o) => opened.push([id, o ? JSON.parse(JSON.stringify(o)) : null]), refreshIcons() {}, showToast() {}, zdzMapsUrl: (a, o) => 'https://maps.example.com/' + (o.directions ? 'go?' : '?') + encodeURIComponent(a), zdzDeviceClass: () => 'phone',
+    fetch: async (url, o) => { sent.push({ url: String(url), body: o.body && typeof o.body === 'string' ? JSON.parse(o.body) : Object.fromEntries(o.body || []) }); const a = typeof answer === 'function' ? answer(String(url)) : answer; return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(a), json: async () => a }; },
+  } });
+  p.run('zorderz/assets/js/zdz-kit.js').run('zorderz/assets/js/zdz-home.js');
+  p.doc.dispatchEvent(new p.win.Event('DOMContentLoaded'));
+  const btn = (t) => [...p.doc.body.querySelectorAll('button')].filter((b) => words(b) === t || words(b).startsWith(t)).pop();
+  return { p, sent, opened, btn, at: () => p.doc.getElementById('zdz-day') };
+}
+
+/* ---- the day */
+
+test('the day says who is next, where, and what can be done about it, as text', async () => {
+  const h = home();
+  assert.match(words(h.at()), /^Next today, 3:30 pmRiley <b>Example<\/b>Service visit12 Sample St/);
+  assert.equal(h.at().querySelector('b'), null, 'a customer\'s name is never markup');
+  assert.match(words(h.at()), /and 1 more today/);
+  assert.deepEqual([...h.at().querySelectorAll('a')].map((a) => a.href), ['https://maps.example.com/go?12%20Sample%20St', 'tel:5555550188']);
+  assert.match(words(h.at()), /\$352\.50Owed to you2Waiting for a yes/);
+  h.btn('Open').click(); h.btn('$352.50').click(); h.btn('1 finished job').click(); h.btn('New estimate').click();
+  assert.deepEqual(h.opened, [['jobs', { project_id: 'P1' }], ['estimate-creator', { tab: 'invoices' }], ['estimate-creator', { estimate_id: 3 }], ['estimate-creator', { tab: 'new' }]]);
+});
+
+test('Start is the app\'s own request, and the day is asked for again', async () => {
+  const h = home({}, (url) => (/ajax/.test(url) ? { success: true, data: {} } : { ...DAY, visit: { ...DAY.visit, started: true } }));
+  h.btn('Start').click();
+  await h.p.after(50);
+  assert.equal(h.sent[0].body.action, 'zjob_set_status');
+  assert.equal(h.sent[0].body.expected, 'open');
+  assert.match(h.sent[1].url, /home\/day$/);
+  assert.match(words(h.at()), /^Now · Started/);
+  assert.ok(!h.btn('Start') || words(h.btn('Start')) !== 'Start', 'once is enough');
+});
+
+test('with nothing yet it is still of use: the first steps, or a plain word, and New estimate', () => {
+  const empty = { visit: null, later: 0, notes: [], tiles: [], steps: [{ key: 'prices', label: 'Put in your prices', done: true }, { key: 'estimate', label: 'Write your first estimate', done: false, app: 'estimate-creator', open: { tab: 'new' } }] };
+  const h = home({ now: empty });
+  assert.match(words(h.at()), /First steps.*Put in your pricesDone.*Write your first estimate.*Put this app on your phone/);
+  assert.doesNotMatch(words(h.at()), /Nothing booked/);
+  h.btn('Write your first').click();
+  assert.deepEqual(h.opened, [['estimate-creator', { tab: 'new' }]]);
+  h.btn('Hide these').click();
+  assert.doesNotMatch(words(h.at()), /First steps/);
+  assert.match(words(home({ now: { ...empty, steps: [] } }).at()), /Nothing booked yet/);
+});
+
+test('a home without the day, or without a choice, draws nothing at the top', () => {
+  assert.equal(home({ day: false, now: null }).at(), null);
+});
+
+/* ---- the question, and Add apps */
+
+test('the question is two answers, and the page starts again with the one that was given', async () => {
+  const h = home({ ask: true, day: false, now: null }, { success: true });
+  assert.match(words(h.at()), /Who is this for\?.*Just me.*Me and a team/);
+  h.btn('Just me').click();
+  await h.p.after(20);
+  assert.deepEqual(h.sent.map((s) => [s.url.split('/').pop(), s.body]), [['choice', { who: 'alone' }]]);
+});
+
+test('Add apps says what is ready, what needs a connection, and what is for a team, and keeps the order', async () => {
+  const h = home({}, { success: true });
+  h.p.win.ZDZHome.add();
+  await h.p.after(40);
+  const sheet = h.p.doc.querySelector('.zdz-sheet');
+  assert.match(words(sheet), /Ready to use.*Jobs.*Estimates.*Connect something first.*Charts.*Needs a <b>computer<\/b>\..*For when you have a team.*Team Roles/s);
+  const box = (id) => [...sheet.querySelectorAll('input')].find((i) => i.value === id);
+  box('charts').checked = true;
+  h.btn('Save').click();
+  await h.p.after(40);
+  assert.deepEqual(h.sent[0].body, { apps: ['jobs', 'estimate-creator', 'charts'], day: true });
+});
+
+test('home never loses its last app', async () => {
+  const h = home({}, { success: true });
+  h.p.win.ZDZHome.add();
+  await h.p.after(40);
+  h.p.doc.querySelectorAll('.zdz-sheet input').forEach((i) => { i.checked = false; });
+  h.btn('Save').click();
+  await h.p.after(40);
+  assert.equal(h.sent.length, 0);
+  assert.match(words(h.p.doc.querySelector('.zdz-sheet-status')), /at least one app/);
+});
+
+test('only an administrator gets the tile, and only the launcher follows the list', () => {
+  assert.equal(home({ may: false }).p.win.ZDZHome.addTile(), '');
+  assert.match(home().p.win.ZDZHome.addTile(), /Add apps/);
+  const app = read('zorderz/assets/js/app.js');
+  assert.equal(app.match(/= getHomeApps\(\)/g).length, 3, 'the tiles, the dock and the strip');
+  for (const asks of ['var visible = (typeof getVisibleApps', 'var can = (typeof getVisibleApps', 'var hasTile = getVisibleApps()']) { assert.ok(app.includes(asks), 'search and a link still find what is put away: ' + asks); }
+});
+
+/* ---- one estimate, one job */
+
+const DETAIL = { id: 3, estimate_number: 'EST-0001', customer_name: 'Riley Example', items: [{ description: 'Service visit', quantity: 1, unit_price: 125 }, { description: 'Labor, per hour', quantity: 2.5, unit_price: 75 }, { description: 'Lamp', quantity: 2, unit_price: 9 }] };
+async function bridge(solo, jobs = [], own = {}, detail = DETAIL) {
+  const sent = [];
+  const p = page({ html: '<div class="zest-sheet-wrap"><div class="zest-beside" data-estimate="3"></div></div>', globals: {
+    zdzData: { locale: 'en-US', currencySign: '$', l10n: { decimal: '.', thousands: ',' } }, zjob: { ajaxurl: '/ajax', nonce: 'n', canHandoff: '1', solo: solo ? '1' : '', me: '5', components: { visits: 'Visits' }, bookkeeping: [], ...own }, zestWidget: { ajaxurl: '/ajax', nonce: 'e' }, showToast() {}, openApp() {},
+    fetch: async (url, o) => { const f = Object.fromEntries(o.body); sent.push(f); const a = { zest_detail: detail, zjob_line_types: { types: ['', 'visits', ''] }, zjob_assignees: { assignees: [{ id: 5, name: 'Me', me: true }] }, zjob_estimate_rollup: { total: jobs.length, counts: {}, jobs }, zjob_create_from_estimate: { id: 9, message: 'The job is made.' } }[f.action]; return { json: async () => ({ success: true, data: a }) }; },
+  } });
+  p.doc.querySelector('.zest-sheet-wrap').style.zIndex = '100000';   // as Estimates' own stylesheet has it
+  p.run('zorderz/assets/js/zdz-kit.js').run('zorderz-apps/apps/jobs/assets/js/estimate-bridge.js');
+  await p.after(100);
+  const btn = (t) => [...p.doc.body.querySelectorAll('button')].filter((b) => words(b).includes(t)).pop();
+  return { p, sent, btn };
+}
+
+test('alone: one sheet, one job, its time and how long from the hours on the estimate', async () => {
+  const b = await bridge(true);
+  b.btn('Make it a job').click();
+  await b.p.after(60);
+  const s = b.p.doc.querySelector('.zdz-sheet');
+  assert.match(words(s), /Riley Example · Estimate #EST-0001Service visit2\.5 × Labor, per hour2 × Lamp/);
+  assert.doesNotMatch(words(s), /Assign|specialist|Job type/);
+  assert.equal(b.p.doc.querySelector('.zdz-sheet-root').style.zIndex, '100001', 'above the estimate it is opened from');
+  assert.equal(s.querySelector('select').value, '150');
+  s.querySelector('input[type=date]').value = '2027-03-11';
+  b.btn('Make the job').click();
+  await b.p.after(60);
+  const made = b.sent.filter((f) => f.action === 'zjob_create_from_estimate');
+  assert.equal(made.length, 1);
+  assert.deepEqual([made[0].whole, made[0].assigned_user_id, made[0].start_local, made[0].duration_min, JSON.parse(made[0].lines_json).length], ['1', '5', '2027-03-11 09:00', '150', 3]);
+});
+
+test('alone: a job starts when the business opens, and takes what it usually takes where no hours are charged', async () => {
+  const b = await bridge(true, [], { usual: '07:30', step: '30', usual_min: '90' }, { ...DETAIL, items: [DETAIL.items[2]] });
+  b.btn('Make it a job').click();
+  await b.p.after(60);
+  const s = b.p.doc.querySelector('.zdz-sheet'), t = s.querySelector('input[type=time]');
+  assert.deepEqual([t.value, Number(t.step), s.querySelector('select').value], ['07:30', 1800, '90']);
+});
+
+test('alone: an estimate that is a job already is not made one again', async () => {
+  const b = await bridge(true, [{ id: 9, status: 'open', line_sig: '*' }]);
+  b.btn('Make it a job').click();
+  await b.p.after(60);
+  assert.match(words(b.p.doc.querySelector('.zdz-sheet')), /Already a job/);
+  assert.equal(b.btn('Make the job'), undefined);
+});
+
+test('on a team the lines are picked and handed out as before, and a job of the whole estimate is no orphan', async () => {
+  const b = await bridge(false, [{ id: 9, status: 'open', line_sig: '*' }]);
+  b.btn('Send as job').click();
+  await b.p.after(60);
+  const m = b.p.doc.getElementById('zjobx-modal');
+  assert.match(words(m), /Send as jobs.*Assign to/s);
+  assert.doesNotMatch(words(m), /changed\/removed/);
+  assert.deepEqual([[...m.querySelectorAll('.zjobx-pick')].map((i) => i.checked), (words(m).match(/Sent ·/g) || []).length], [[false, false, false], 3], 'that job holds every line: none is made twice by one press');
+  const c = await bridge(false, [{ id: 9, status: 'cancelled', line_sig: '*' }]);
+  c.btn('Send as job').click();
+  await c.p.after(60);
+  assert.ok([...c.p.doc.querySelectorAll('.zjobx-pick')].some((i) => i.checked), 'a cancelled one holds nothing');
+});
+
+test('alone: from a job that is there already, Jobs opens over nothing, and an estimate with unsaved words stays', async () => {
+  for (const asks of [false, true]) {
+    const b = await bridge(true, [{ id: 9, status: 'open', line_sig: '*' }]);
+    const opened = [], est = b.p.doc.querySelector('.zest-sheet-wrap'), x = b.p.doc.createElement('button');
+    x.className = 'zest-sheet-close';
+    x.addEventListener('click', () => { if (!asks) est.parentNode.removeChild(est); });
+    est.appendChild(x);
+    b.p.win.openApp = (id) => opened.push([id, !!b.p.doc.querySelector('.zest-sheet-wrap')]);
+    b.btn('Make it a job').click();
+    await b.p.after(60);
+    b.btn('Open Jobs').click();
+    await b.p.after(700);
+    assert.deepEqual(opened, asks ? [] : [['jobs', false]]);
+  }
+});
+
+/* ---- one press to send */
+
+const STATE = { word: 'Not sent', approved: 'no', approved_by: '', approved_on: '', sent_on: '', accepted: '', email: 'riley@example.com', needs_email: false, own_mail: true, needs_price: false, fp: 'f', invoice: null, may: { approve: true, send: true, accept: true, person: true } };
+function sheet(state) {
+  const posts = [], opened = [];
+  const p = page({ globals: { zdzData: {} } });
+  p.run('zorderz-apps/apps/estimate/assets/js/sheet.js');
+  const h = (t, c, x) => { const n = p.doc.createElement(t); if (c) { n.className = c; } if (x) { n.textContent = x; } return n; };
+  const kit = { h, btn: (l, c, fn) => { const b = h('button', c, l); b.addEventListener('click', fn); return b; }, note: (host, t) => host.appendChild(h('div', '', t)), money: (n) => '$' + n, errText: () => 'err', post: async (a, d) => { posts.push([a, d]); return { success: true, data: { message: 'Approved.' } }; }, confirmBox() {} };
+  const est = { id: 3, d: { state: { ...STATE, ...state } }, busy: () => false, saved() {}, reopen: (...a) => opened.push(a) };
+  p.win.ZESTSheet.stand(p.doc.body, est, kit);
+  return { p, posts, opened, btn: (t) => [...p.doc.body.querySelectorAll('button')].find((b) => words(b) === t) };
+}
+
+test('alone: one press approves it on the server and brings the email up; the word approve is not there', async () => {
+  const s = sheet({ alone: true });
+  assert.doesNotMatch(words(s.p.doc.body), /[Aa]pprove/);
+  assert.equal(s.p.doc.querySelector('input'), null, 'nothing to tick');
+  s.btn('Email it').click();
+  await s.p.after(10);
+  assert.equal(s.posts[0][0], 'zest_approve');
+  assert.equal(s.posts[0][1].fp, 'f', 'what is approved is what was on the screen');
+  assert.deepEqual(s.opened, [['', false, '.zest-send-go']]);
+});
+
+test('alone, without an address or a price there is nothing to press yet; on a team it is ticked, then approved', () => {
+  assert.equal(sheet({ alone: true, needs_email: true }).btn('Email it'), undefined);
+  assert.equal(sheet({ alone: true, needs_price: true }).btn('Email it'), undefined);
+  const t = sheet({ alone: false });
+  assert.match(words(t.p.doc.body), /Not approved yet\./);
+  assert.equal(t.btn('Approve').disabled, true);
+  assert.equal(t.btn('Email it'), undefined);
+});
+
+test('whoever works alone can say later that there is a team', async () => {
+  const h = home({ alone: true });
+  h.p.win.ZDZHome.add();
+  h.btn('I have a team now').click();
+  await h.p.after(20);
+  assert.deepEqual([h.sent[0].url.replace(/.*\/v1/, ''), h.sent[0].body], ['/home/choice', { who: 'team' }]);
+  const t = home();
+  t.p.win.ZDZHome.add();
+  assert.equal(t.btn('I have a team now'), undefined);
+});
+
+/* ---- the site's own invoice, from the estimate it was made of */
+
+const BILL = { id: 7, number: '1002', url: '/x', facts: { owed: 352.5, paid: 0, due: '01/26/2027', sent_on: '', email: 'riley@example.com', ways: [{ key: 'check', label: 'Check' }, { key: 'other', label: 'Other' }] } };
+
+test('an invoice this site keeps is emailed and marked paid from its estimate; nothing of it shows where another way does that', async () => {
+  const s = sheet({ alone: true, approved: 'yes', accepted: 'Accepted', sent_on: 'today', invoice: BILL, may: { approve: true, send: true, invoice: true, person: true } });
+  assert.match(words(s.p.doc.body), /Invoice #1002: .*352\.5.* to come, due 01\/26\/2027\./);
+  s.btn('Email the invoice').click();
+  await s.p.after(10);
+  assert.deepEqual(s.posts.map((x) => x[0]), ['zest_invoice_preview'], 'read before it goes');
+  s.btn('Record a payment').click();
+  assert.match(words(s.p.doc.body), /It does not charge anybody\./);
+  const box = [...s.p.doc.querySelectorAll('input')].pop();
+  assert.equal(box.value, '352.50');
+  box.value = '0';
+  s.btn('Record it').click();
+  assert.equal(s.posts.length, 1, 'no amount, nothing recorded');
+  box.value = '100';
+  s.btn('Record it').click();
+  await s.p.after(10);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.posts[1])), ['zest_invoice_paid', { id: 3, amount: '100', method: 'check', owed: '352.5' }]);
+
+  assert.doesNotMatch(words(s.p.doc.body), /estimate changed/);
+  const moved = sheet({ approved: 'yes', invoice: { ...BILL, facts: { ...BILL.facts, moved: true } }, may: { invoice: true } });
+  assert.match(words(moved.p.doc.body), /The estimate changed after this invoice was made\. The invoice still has the old amount\./);
+  const paid = sheet({ approved: 'yes', invoice: { ...BILL, facts: { ...BILL.facts, owed: 0, sent_on: 'today' } }, may: { invoice: true } });
+  assert.match(words(paid.p.doc.body), /Invoice #1002 is paid\./);
+  assert.equal(paid.btn('Record a payment'), undefined);
+  const other = sheet({ approved: 'yes', invoice: { ...BILL, facts: null }, may: { invoice: true } });
+  assert.equal(other.btn('Email the invoice'), undefined);
+  assert.ok(other.btn('Open invoice #1002'));
+});

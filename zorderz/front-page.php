@@ -99,6 +99,8 @@ get_header(); ?>
 		</div>
 		<?php // Notifications, right under Appearance. Drawn by assets/js/zdz-push.js; stays hidden on a shared device and in Demo Mode. ?>
 		<div class="settings-section zdz-push-section" id="settings-notify" hidden></div>
+		<?php // Password: the second way in. Drawn by assets/js/zdz-password.js where it is turned on (ZDZ_Password_Signin). ?>
+		<div class="settings-section" id="settings-password" hidden></div>
 		<?php // Usage records: agree or withdraw. Drawn by assets/js/zdz-consent.js only while the card is switched on; never on a shared device. ?>
 		<div class="settings-section zdz-consent-section" id="settings-consent" hidden></div>
 		<?php // Your app use: what is recorded about this person, and "Reset my order" where home learns from use. Drawn by assets/js/zdz-usage.js; never on a shared device or in Demo Mode. ?>

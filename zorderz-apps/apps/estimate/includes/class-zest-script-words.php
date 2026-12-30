@@ -392,6 +392,7 @@ final class ZEST_Script_Words {
 			'Estimate #%s is made.' => __( 'Estimate #%s is made.', 'zorderz' ),
 			'Open it' => __( 'Open it', 'zorderz' ),
 			'Check it, approve it, then send it.' => __( 'Check it, approve it, then send it.', 'zorderz' ),
+			'Check it, then email it.' => __( 'Check it, then email it.', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */
 			'%s waiting' => __( '%s waiting', 'zorderz' ),
 			'1 photo' => __( '1 photo', 'zorderz' ),

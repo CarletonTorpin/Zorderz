@@ -757,6 +757,9 @@ class ZDZ_Tour {
 
 	/** The team tours' switch and a preview link for each role an administrator can preview; null for anyone else. */
 	private static function team_controls( int $uid, array $p ): ?array {
+		if ( class_exists( 'ZDZ_Home_Start' ) && ZDZ_Home_Start::alone() ) {
+			return null;   // there is no team to show around
+		}
 		if ( $uid <= 0 || '' !== $p['preview'] || ! function_exists( 'user_can' ) || ! user_can( $uid, 'manage_options' ) ) {
 			return null;
 		}

@@ -8,7 +8,7 @@
  *   photo-gated completion, with a recorded single-party attestation path for a solo
  *   operator. Consumes the theme's crew-lead hierarchy (ZDZ_Hierarchy), party roster
  *   (ZDZ_Party), media store (ZDZ_User_Media) and geocoder (ZDZ_Media_Geocoder).
- * Version:     1.23.0
+ * Version:     1.24.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -58,7 +58,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 // ── Constants ──────────────────────────────────────────────────────
-define( 'ZJOB_VERSION', '1.23.0' );
+define( 'ZJOB_VERSION', '1.24.0' );
 define( 'ZJOB_FILE', __FILE__ );
 define( 'ZJOB_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZJOB_URL', plugin_dir_url( __FILE__ ) );
@@ -207,6 +207,7 @@ zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-follow.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-my-next.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-next.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-my-counts.php' );
+zdz_app_file( ZJOB_DIR . 'includes/class-zjob-home-day.php' );   // the person's own jobs, on the day at the top of home
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-installed-counts.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-upcoming.php' );
 zdz_app_file( ZJOB_DIR . 'includes/class-zjob-project-homes.php' );
@@ -226,6 +227,7 @@ ZJOB_Projects_Ajax::init();
 ZJOB_My_Next::init();
 ZJOB_Admin_People::init();
 ZJOB_My_Counts::init();
+ZJOB_Home_Day::init();
 ZJOB_Installed_Counts::init();
 ZJOB_Upcoming::init();
 ZJOB_Project_Homes::init();
@@ -493,7 +495,10 @@ add_action( 'wp_enqueue_scripts', function () {
 		'canHandoff' => class_exists( 'ZJOB_Jobs' ) && ! ZJOB_Privacy_View::on() && ZJOB_Jobs::user_can_hand_off( $uid ),
 		'components' => function_exists( 'zjob_components' ) ? zjob_components() : array( 'other' => 'Other' ),
 		'bookkeeping' => ZJOB_AJAX::bookkeeping_lines(),
-	) );
+		// One person runs everything: an estimate becomes one job, with its time, in one sheet (estimate-bridge.js).
+		'solo'        => class_exists( 'ZJOB_Jobs' ) && ZJOB_Jobs::solo(),
+		'me'          => $uid,
+	) + ZJOB_AJAX::usual_visit() );
 	wp_enqueue_style(
 		'zjob-estimate-bridge',
 		ZJOB_URL . 'assets/css/estimate-bridge.css',
