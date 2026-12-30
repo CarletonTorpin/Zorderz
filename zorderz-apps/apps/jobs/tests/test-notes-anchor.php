@@ -128,19 +128,27 @@ for ( $i = 0, $n = 0; $i < ZJOB_Notes_Anchor::MAX_ASKS + 5; $i++ ) {
 same( array(), $here( BLAKE, $pt( $A_AT ) ), 'the question is counted by the day' );
 
 section( 'A note, by the writer\'s own photos' );
-$m = photo( SAM, away( $A_AT, 2 ), $now( '-5 minutes' ), array( 'meta' => array( 'gps_accuracy' => 6 ) ) );
+// In a zone where it is about noon now: "a photo of five minutes ago" is today's at any hour these tests run, midnight too. A
+// photo keeps the wall clock's time.
+$noon          = 12 - (int) gmdate( 'G' );
+$GLOBALS['tz'] = 'Etc/GMT' . ( $noon < 0 ? '+' : '-' ) . abs( $noon );
+$wall          = static function ( string $shift ): string {
+	return ( new DateTimeImmutable( 'now', wp_timezone() ) )->modify( $shift )->format( 'Y-m-d H:i:s' );
+};
+$m = photo( SAM, away( $A_AT, 2 ), $wall( '-5 minutes' ), array( 'meta' => array( 'gps_accuracy' => 6 ) ) );
 $r = $here( SAM, null );
 ok( 1 === count( $r ) && $A === $r[0]['id'] && 'photos' === $r[0]['why'] && $r[0]['sure'], 'a photo of five minutes ago says where they are', $r );
 flush_all();
 ok( true === apply_filters( 'zdz_notes_at_project', null, SAM, $A ), 'and that they are at it today' );
 ok( false === apply_filters( 'zdz_notes_at_project', null, SAM, $B ) && false === apply_filters( 'zdz_notes_at_project', null, ALEX, $A ), 'not at another, and nobody else is' );
-$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $now( '-70 minutes' ) ), array( 'id' => $m ) );
+$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $wall( '-70 minutes' ) ), array( 'id' => $m ) );
 $r = $here( SAM, null );
 ok( 1 === count( $r ) && ! $r[0]['sure'], 'an hour later it is only a guess', $r );
-$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $now( '-5 hours' ) ), array( 'id' => $m ) );
+$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $wall( '-5 hours' ) ), array( 'id' => $m ) );
 same( array(), $here( SAM, null ), 'and later still, nothing' );
-$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $now( '-5 minutes' ), 'meta_json' => '{}' ), array( 'id' => $m ) );
+$wpdb->update( 'wp_zdz_user_media', array( 'captured_at' => $wall( '-5 minutes' ), 'meta_json' => '{}' ), array( 'id' => $m ) );
 same( array(), $here( SAM, null ), 'a photo that does not say how sharp its place is, says nothing' );
+$GLOBALS['tz'] = 'UTC';
 $wpdb->delete( 'wp_zdz_user_media', array( 'id' => $m ) );
 
 section( 'A note, by a few words' );

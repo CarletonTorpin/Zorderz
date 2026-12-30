@@ -345,7 +345,7 @@ final class EstimateDeskSendTest extends TestCase {
 		$p = $r->data['doc']['pays'][0];
 		$this->assertSame( array( '50.00', 'check', '1234', 'in person', 'Jordan', true ), array( $p['amount'], $p['method'], $p['check_no'], $p['note'], $p['by'], $p['can_void'] ) );
 		$this->assertSame( array( '200.00', '50.00', '150.00' ), array( $r->data['doc']['totals']['total'], $r->data['doc']['totals']['paid'], $r->data['doc']['totals']['due'] ) );
-		$this->assertStringNotContainsString( '1234', json_encode( $this->store->pays ), 'the store reads none of it' );
+		$this->assertStringNotContainsString( '1234', zdz_test_but_hashes( json_encode( $this->store->pays ) ), 'the store reads none of it' );
 	}
 
 	public function test_an_id_of_another_payment_is_not_this_one(): void {

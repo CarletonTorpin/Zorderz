@@ -154,13 +154,13 @@ final class EstimateRowsNoteTest extends ZDZ_Test_DeskOld_LeadCase {
 	public function test_what_never_goes(): void {
 		$this->update( array( 'Kitchen [24 x 36] $450.00', "Side \u{00D7} 2, gate code 4821", '   ', array( 'x' ), str_repeat( 'a', 400 ) ) );
 		$kept = json_encode( $this->waiting() );
-		$this->assertStringNotContainsString( '4821', $kept, 'a code is not even kept' );
+		$this->assertStringNotContainsString( '4821', zdz_test_but_hashes( $kept ), 'a code is not even kept' );
 		$this->cron_runs();
 		$note = $this->crm->notes( $this->lead )[0];
 		$this->assertStringContainsString( "\n\u{2022} Kitchen (24 x 36)\n\u{2022} Side x 2", $note );
 		$this->assertStringContainsString( "\n\u{2022} " . str_repeat( 'a', 300 ) . "\n", $note );
 		foreach ( array( '$', '[', "\u{00D7}", '4821', "\u{2022} \n" ) as $no ) {
-			$this->assertStringNotContainsString( $no, $note );
+			$this->assertStringNotContainsString( $no, zdz_test_but_hashes( $note ) );
 		}
 	}
 

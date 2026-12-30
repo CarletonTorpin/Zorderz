@@ -32,6 +32,13 @@ small services a business runs in its own Cloudflare account.
   to work, since which version, and a video of IBM Technology's that explains it. The check for a bug fix that is really an
   exploit began with a video of Veritasium's. Neither channel has a part in Zorderz.
 
+### Tests
+
+- **Nine tests that could fail by chance no longer can.** Eight looked for a short code, or for a link, in a text that also
+  carries random hashes, and sooner or later a hash spells it. One went wrong in the first minutes after midnight, UTC.
+- **The unit tests run on PHP as WordPress sites do,** without its JIT. The test computer had it on in a mode ("function") that
+  gives wrong answers at random on PHP 8.2 and 8.3. If you turned the JIT on yourself, use `opcache.jit=tracing` or leave it off.
+
 ## [2.2.0] - 2026-12-28
 
 Two new apps, **Notes** and **Lessons**, bring Zorderz to 32, and Estimates gains the **Document desk**, where a team
