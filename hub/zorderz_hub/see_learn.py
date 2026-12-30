@@ -47,6 +47,7 @@ import math
 import os
 import re
 import shutil
+import threading
 import time
 import types
 import unicodedata
@@ -646,11 +647,22 @@ class Learn:
         """The photos that can be read, their numbers, and their four positions (None when the tool does not give them)."""
         np = self.np
         self.say("Reading %d photos with this computer's picture reader (%s)." % (len(photos), _minutes(0.35 * len(photos) / 2)))
+        stopped = threading.Event()
+
+        def one(p):
+            if stopped.is_set():                             # (another photo ended it: its error is the one that is said)
+                return None
+            try:
+                return self._numbers(p)
+            except BaseException:
+                stopped.set()
+                raise
         pool = ThreadPoolExecutor(AT_ONCE)
         try:
-            got = list(pool.map(self._numbers, photos))
-        finally:
-            pool.shutdown(cancel_futures=True)               # stopped, or no room left: the other photos are not read first
+            got = list(pool.map(one, photos))
+        finally:                                             # stopped, or no room left: the other photos are not read first
+            stopped.set()
+            pool.shutdown(cancel_futures=True)
         made = next((g[0] for g in got if g), None)
         keep = [i for i, g in enumerate(got) if g and g[0] == made]
         if len(keep) < len(photos):

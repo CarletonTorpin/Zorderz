@@ -9,6 +9,7 @@ import math
 import os
 import re
 import stat
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -242,7 +243,7 @@ class CommandTest(Folder):
         self.assertEqual((code, self.state(), self.kept()), (130, "ready", ["match"]))
         self.assertIn("Stopped.", said)
         self.assertIn("stays in use", said)
-        self.assertLess(len(self.calls) - n, 12)                                                # and at once, not after the other photos
+        self.assertLessEqual(len(self.calls) - n, see_learn.AT_ONCE)                            # and at once: only those that were being read
 
     def test_the_computer_was_switched_off_as_the_new_one_was_put_in_place(self):
         self.assertEqual(self.run_(self.photos)[0], 0)
@@ -270,14 +271,15 @@ class CommandTest(Folder):
     def test_two_runs_at_once(self):
         """The second one says so and touches nothing; so does --forget."""
         self.assertEqual(self.run_(self.photos)[0], 0)
-        real, seen = self.tool, []
+        real, seen, gate = self.tool, [], threading.RLock()
 
         def tool(args, **kw):
-            if not seen and (see.home() / "match-new").exists():
-                seen.append(None)
-                r, lm, asked, shown = self.r, self.lm, self.asked, self.shown
-                seen[:] = [self.run_(self.photos), self.run_("--forget"), self.leftovers()]
-                self.r, self.lm, self.asked, self.shown = r, lm, asked, shown
+            with gate:                                                                          # several helpers call this at once: one of them alone
+                if not seen and (see.home() / "match-new").exists():                            # starts the second run, and the others wait for it, or
+                    r, lm, asked, shown = self.r, self.lm, self.asked, self.shown               # what it prints would be caught by the wrong one
+                    seen[:] = [None]
+                    seen[:] = [self.run_(self.photos), self.run_("--forget"), self.leftovers()]
+                    self.r, self.lm, self.asked, self.shown = r, lm, asked, shown
             return real(args, **kw)
         self.tool = tool
         self.assertEqual(self.run_(self.photos)[0], 0)

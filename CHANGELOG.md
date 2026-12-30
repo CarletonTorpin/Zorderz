@@ -42,10 +42,16 @@ small services a business runs in its own Cloudflare account.
   to work, since which version, and a video of IBM Technology's that explains it. The check for a bug fix that is really an
   exploit began with a video of Veritasium's. Neither channel has a part in Zorderz.
 
+### Fixed
+
+- **Charts hub, `see learn`:** stopped halfway, it no longer begins another photo. Up to now the other helpers could still take a few.
+
 ### Tests
 
 - **Nine tests that could fail by chance no longer can.** Eight looked for a short code, or for a link, in a text that also
   carries random hashes, and sooner or later a hash spells it. One went wrong in the first minutes after midnight, UTC.
+- **Two tests of the Charts hub's `see learn` no longer depend on how busy the computer is.** One of them had found the fault under
+  "Fixed" above; in the other, two helpers could start the second run at the same moment.
 - **The unit tests run on PHP as WordPress sites do,** without its JIT. The test computer had it on in a mode ("function") that
   gives wrong answers at random on PHP 8.2 and 8.3 (see "Security" above).
 
