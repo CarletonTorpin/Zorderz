@@ -17,8 +17,42 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-30
+
+For somebody who works alone. A new site asks one question, "Who is this for?", and "Just me" starts with seven apps and the
+day at the top, instead of every app at once. On a site with a team nothing changes by itself. A site that is in single-operator
+mode already keeps its home screen, and goes the shorter way from an estimate to a job (see "Changed"). No table changes. Install
+the theme first, then the apps; the Charts hub, if you run one, when it suits you.
+
+### Added
+
+- **The apps on home.** A business chooses which apps stand on its home screen. The others are put away, not turned off:
+  search and links still open them, and "Add apps" at the end of the tiles brings them back. The list says which apps are
+  ready, which need something connected first, and which are for a team. An administrator finds it under Settings too.
+- **The day at the top of home** (off as it ships): the next visit with Start, Directions, and Call, what is owed, what waits
+  for a yes, what needs doing, and the first steps on a new site. Estimates, Jobs, and the Schedule fill it, so nothing has to
+  be connected. While the site has no time zone, "Set your clock" is the first of those steps. Another app can say its part
+  on the filter `zdz_home_day`.
+- **"Who is this for?"** asked once of the administrator of a site with one person and no work on it. "Just me" sets ordinary
+  settings that a setup file carries as well: the starting apps, the day, single-operator mode, and the password below. After
+  a setup file that says nothing of home, it is still asked. `SetupContractTest` holds the names such a file counts on.
+  Whoever hires somebody later presses "I have a team now" under "Add apps".
+- **Sign in with a password** (Zorderz → Settings, off as it ships), for when the emailed code does not come. The code stays
+  the first way in. A password needs 15 characters or more and is refused when it is easy to guess; "Make one for me" puts
+  five random words together. After ten wrong tries this way in rests for 15 minutes where they were made, after a hundred for
+  one address everywhere, and the emailed code still works. A setup file turns it on only on a new site. Never for the shared
+  device or an account in Privacy View.
+- **An invoice emailed and marked paid from its estimate**, on a site without a billing system. The email is shown before it
+  goes, with the invoice as a PDF. A payment recorded on two devices is kept once, and an estimate that changed after its
+  invoice was made says so.
+
 ### Changed
 
+- **In single-operator mode** an estimate becomes one job, with its day, its time, and how long it takes, in one sheet;
+  finishing a job closes it (from the camera's question too), recorded as one person's word, unless somebody else handed it over; one press approves an
+  estimate and brings its email up; and what is only for a team is not shown (people to confirm, "Clear test jobs", the bug
+  button, the tours for a team).
+- **A one-person site** keeps an administrator signed in for WordPress's own two weeks, in place of three days.
 - **The two emails about the Charts hub say why they come and whether there is anything to do.** "Charts hub unavailable" told
   whoever got it to check a computer, and not what a hub is, what still works, or how to end the emails. Now each names the website
   that writes, says in a sentence what the hub is, that only Charts waits, and what to do in each case: after a test, nothing, and
@@ -36,6 +70,7 @@ small services a business runs in its own Cloudflare account.
 
 ### Documentation
 
+- **`docs/INSTALL-FOR-AI.md`:** setting up a business of one begins with the question on the home screen, before the first estimate.
 - **`docs/HUB-FOR-AI.md`:** how to end a test, what the two emails mean, and that a new trial address can take about five minutes
   until it is found.
 
@@ -47,6 +82,11 @@ small services a business runs in its own Cloudflare account.
 - **Three tests would have failed from 1 January 2027 on, or on that day:** they had a year or that very date written into them. The
   apps were right. The tests were then run on ten dates up to February 2028, and with a clock several times as fast.
 - When a test script fails, the log names the check that failed, not only the script's last lines.
+
+### Versions
+Theme and apps bundle 2.3.0, Charts hub 2.3.0 (nothing in it changed since 2.2.1 but the number). The gateways are those of 2.2.0:
+documents gateway 1.1.0, media gateway 1.0.0. Estimates 1.31.0, Jobs 1.24.0, Schedule 1.14.0, Charts 1.4.0; the other apps keep
+their version numbers.
 
 ## [2.2.1] - 2026-12-29
 

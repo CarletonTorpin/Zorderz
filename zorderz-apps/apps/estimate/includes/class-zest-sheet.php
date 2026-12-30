@@ -57,7 +57,7 @@ final class ZEST_Sheet {
 	}
 
 	/** A stored moment (UTC) as the business writes a day and a time, or ''. */
-	private static function moment( string $utc ): string {
+	public static function moment( string $utc ): string {
 		$t = '' !== $utc ? (int) strtotime( $utc . ' UTC' ) : 0;
 		$f = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::date_format() . ' ' . ZDZ_Business_Profile::time_format() : 'n/j/Y g:i a';
 		return $t > 0 ? ( function_exists( 'wp_date' ) ? (string) wp_date( $f, $t ) : gmdate( $f, $t ) ) : '';
@@ -109,7 +109,8 @@ final class ZEST_Sheet {
 
 	/**
 	 * @return array{ word:string, approved:string, approved_by:string, approved_on:string, sent_on:string, sent_desk:bool, accepted:string, email:string, needs_email:bool,
-	 *                own_mail:bool (this site emails it itself), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string, may:array<string,bool> }
+	 *                own_mail:bool (this site emails it itself), alone:bool (alone()), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string,
+	 *                may:array<string,bool> }
 	 */
 	public static function state( array $row, array $doc, string $from, int $uid ): array {
 		$unread = '' !== (string) ( $row['billing_doc_id'] ?? '' ) && 'billing' !== $from;   // the billing system's, and not read just now
@@ -134,6 +135,7 @@ final class ZEST_Sheet {
 			'email'       => $email,
 			'needs_email' => ZEST_Lists::needs_email( $row ) || ( $own && '' === $email ),
 			'own_mail'    => $own,
+			'alone'       => self::alone(),
 			'invoice'     => self::own_invoice( $row ),
 			'elsewhere'   => self::elsewhere( $row ),
 			'needs_price' => ZEST_Line_Edits::total( ZEST_Line_Edits::lines_from_doc( $doc ) ) <= 0.004,
@@ -151,13 +153,22 @@ final class ZEST_Sheet {
 		);
 	}
 
+	/**
+	 * Does one person run everything here? Then nobody approves for somebody else: the press that sends it is the approval. The
+	 * server approves and checks it like any other; only the screen asks once in place of three times.
+	 */
+	public static function alone(): bool {
+		return class_exists( 'ZDZ_Home_Start' ) && ZDZ_Home_Start::alone();
+	}
+
 	/** Does the billing system or the CRM have something of this estimate, which taking it off the lists here leaves there? */
 	private static function elsewhere( array $row ): bool {
 		return '' !== trim( (string) ( $row['billing_doc_id'] ?? '' ) ) || '' !== ZEST_Crm_Lead::id( $row['nutshell_lead_id'] ?? '' );
 	}
 
 	/**
-	 * The invoice this site makes of the estimate itself, where no billing system does: { id (0: none yet), number, url }, for whoever
+	 * The invoice this site makes of the estimate itself, where no billing system does: { id (0: none yet), number, url, facts
+	 * (ZEST_Own_Invoice::facts(), where this site sends it and notes its payments) }, for whoever
 	 * may keep invoices here (as on the page of all documents); null for anybody else, for an estimate that is not this site's alone, and
 	 * for one the Document desk makes the invoice of (ZEST_Desk_Door).
 	 */
@@ -171,7 +182,7 @@ final class ZEST_Sheet {
 			global $wpdb;
 			$no = $wpdb->get_var( $wpdb->prepare( 'SELECT invoice_number FROM ' . ZEST_DB::invoices_table() . ' WHERE id = %d', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; the id is a placeholder
 			if ( null !== $no ) {
-				return array( 'id' => $id, 'number' => (string) $no, 'url' => home_url( '/?zdz_docs=1#invoice-' . $id ) );
+				return array( 'id' => $id, 'number' => (string) $no, 'url' => home_url( '/?zdz_docs=1#invoice-' . $id ), 'facts' => class_exists( 'ZEST_Own_Invoice' ) ? ZEST_Own_Invoice::facts( $id, $row ) : null );
 			}
 		}
 		if ( ZEST_FreshBooks::is_configured() ) {
@@ -201,7 +212,7 @@ final class ZEST_Sheet {
 			wp_send_json_error( array( 'message' => __( 'The invoice could not be made just now. Try again in a minute.', 'zorderz' ) ) );
 		}
 		/* translators: %s: an invoice's number */
-		wp_send_json_success( $now + array( 'message' => sprintf( __( 'Invoice #%s is made. Open it to print it and to record what was paid.', 'zorderz' ), $now['number'] ) ) );
+		wp_send_json_success( $now + array( 'message' => sprintf( __( 'Invoice #%s is made.', 'zorderz' ), $now['number'] ) ) );
 	}
 
 	/** Around the lines, as the customer's copy has it. */

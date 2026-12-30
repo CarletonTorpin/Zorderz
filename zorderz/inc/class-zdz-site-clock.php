@@ -6,6 +6,8 @@
  * visits, "today", and the quiet hours of notices are then hours away from the business's own day, and nothing says so.
  * So Home shows an administrator one card: what the site's clock says, what this device says, and a button that gives
  * the site the device's zone (assets/js/site-clock.js). It is gone as soon as a zone is set, here or anywhere else.
+ * On a home that a business chose, nothing but the day stands above the apps: there it is one of the first steps
+ * (ZDZ_Home_Start), and it waits until "Who is this for?" is answered.
  *
  * The device's zone is only offered: nothing is changed before the press, and only while no zone is set.
  *
@@ -43,7 +45,9 @@ class ZDZ_Site_Clock {
 	}
 
 	public static function for_js(): array {
+		$home = class_exists( 'ZDZ_Home_Start' ) && ( ZDZ_Home_Start::day_on() || ZDZ_Home_Start::asks( (int) get_current_user_id() ) );
 		return array(
+			'card'     => $home ? '0' : '1',
 			'url'      => rest_url( ZDZ_REST_NS . '/site-clock' ),
 			'settings' => admin_url( 'options-general.php#timezone_string' ),
 			't'        => array(

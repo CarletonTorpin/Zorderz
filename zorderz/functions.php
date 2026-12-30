@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.2.1' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.3.0' );
 }
 /**
  * The REST namespace, in exactly one place.
@@ -332,6 +332,8 @@ require_once get_template_directory() . '/inc/class-zdz-place-names.php';      /
 require_once get_template_directory() . '/inc/class-zdz-geocoder-settings.php'; // ZDZ_Geocoder_Settings: which service finds addresses on the map (off until an administrator chooses)
 ZDZ_Place_Names::boot();
 ZDZ_Geocoder_Settings::boot();
+require_once get_template_directory() . '/inc/class-zdz-home-start.php';       // ZDZ_Home_Start: which apps stand on home, the day at the top, and the one question a new site asks
+ZDZ_Home_Start::init();
 require_once get_template_directory() . '/inc/class-zdz-turned-off.php';       // Zorderz → Turned off as it ships: every feature that waits for a switch or a value, and whether it is on here
 ZDZ_Turned_Off::init();
 require_once get_template_directory() . '/inc/class-zdz-media-location.php';   // ZDZ_Media_Location — media-set location classifier (answers with one word, never a coordinate).
@@ -339,6 +341,9 @@ require_once get_template_directory() . '/inc/class-zdz-magic-link-bridge.php'; 
 require_once get_template_directory() . '/inc/class-zdz-login-next.php';         // ZDZ_Login_Next — signing in returns to the in-app page that asked for it (same-site, allow-listed paths only)
 require_once get_template_directory() . '/inc/class-zdz-signin-routes.php';      // ZDZ_Signin_Routes — sign-in codes kept per account, backup sign-in addresses, the one-time code a person gives; Zorderz → Sign-in routes
 ZDZ_Signin_Routes::boot();
+require_once get_template_directory() . '/inc/class-zdz-one-at-a-time.php';      // ZDZ_One_At_A_Time::with(): look and change as one step, for two requests in the same moment
+require_once get_template_directory() . '/inc/class-zdz-password-signin.php';    // ZDZ_Password_Signin: a strong password as the second way in, off as it ships
+ZDZ_Password_Signin::init();
 require_once get_template_directory() . '/inc/class-zdz-alert-router.php'; // Cross-plugin alert routing + notification delivery
 require_once get_template_directory() . '/inc/class-zdz-alert-grants-setting.php'; // ZDZ_Alert_Grants_Setting: "Notices for the field and the shop" on Zorderz -> Settings
 ZDZ_Alert_Grants_Setting::boot();
@@ -492,6 +497,13 @@ add_action( 'wp_enqueue_scripts', function() {
 		/* translators: %d: how many notices are unread */
 		'unread'  => __( 'Notices, %d unread', 'zorderz' ),
 	] );
+	// The day at the top of home, "Add apps", and the one question of a new site. After the kit, and before the page starts.
+	wp_enqueue_style( 'zdz-home-css', get_template_directory_uri() . '/assets/css/home.css', [ 'zdz-app-css', 'zdz-kit-css' ], $asset_ver( '/assets/css/home.css' ) );
+	wp_enqueue_script( 'zdz-home-js', get_template_directory_uri() . '/assets/js/zdz-home.js', [ 'zdz-app-js', 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-home.js' ), true );
+	// Settings → Password, where a password is a second way in.
+	if ( ZDZ_Password_Signin::may( (int) get_current_user_id() ) ) {
+		wp_enqueue_script( 'zdz-password-js', get_template_directory_uri() . '/assets/js/zdz-password.js', [ 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-password.js' ), true );
+	}
 	// Contacts made from the page: marked Call / Text / E-mail taps, and "How did the call go?".
 	wp_enqueue_script( 'zdz-contacts-js', get_template_directory_uri() . '/assets/js/zdz-contacts.js', [ 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-contacts.js' ), true );
 	// Settings → Your app use: this person's own last 30 days (draws nothing for the shared device or in Demo Mode).
@@ -628,6 +640,9 @@ add_action( 'wp_enqueue_scripts', function() {
 		'forYou'         => ( class_exists( 'ZDZ_For_You' ) && method_exists( 'ZDZ_For_You', 'for_js' ) ) ? ZDZ_For_You::for_js( $user_id, $effective_role ) : null,
 		'askPhrases'     => ( is_user_logged_in() && class_exists( 'ZDZ_Ask_Phrases' ) && method_exists( 'ZDZ_Ask_Phrases', 'for_js' ) ) ? ZDZ_Ask_Phrases::for_js( (int) $user_id ) : null,
 		'askHint'        => ZDZ_Orchestrator::quick_hint_pattern(),
+		// The apps this business keeps on home (null: every app), the day at the top, and the question a new site asks.
+		'home'           => ZDZ_Home_Start::for_js( (int) $user_id ),
+		'password'       => ZDZ_Password_Signin::for_js( (int) $user_id ),   // Settings → Password; null where a password opens nothing here
 		// ── end home screen ──
 		'themeVersion'   => $version,
 		'homeUrl'        => home_url( '/' ),
@@ -1269,7 +1284,9 @@ add_action( 'after_password_reset', function ( $user ) {
 }, 10, 1 );
 
 add_filter( 'auth_cookie_expiration', function ( $seconds, $user_id, $remember ) {
-	if ( $remember && user_can( $user_id, 'manage_options' ) ) {
+	// Whoever works alone is always the administrator: signing in twice a week, on their own phone, would be all it asks. They
+	// keep WordPress's own two weeks.
+	if ( $remember && user_can( $user_id, 'manage_options' ) && ! ZDZ_Home_Start::only_one() ) {
 		return min( $seconds, 3 * DAY_IN_SECONDS );
 	}
 	return $seconds;

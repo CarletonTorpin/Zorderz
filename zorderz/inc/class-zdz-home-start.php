@@ -1,0 +1,490 @@
+<?php
+/**
+ * ZDZ_Home_Start: which apps stand on the home screen, and the day at the top of it.
+ *
+ * A new site has every app, which is a lot to look at for somebody who works alone. So a business may choose:
+ *
+ *   - THE APPS ON HOME (option zdz_home_apps, a list of app ids). Only these have a tile, a place in the dock and a tab at
+ *     the bottom. The others are put away, not turned off: the search box still finds them, a link between two apps still
+ *     opens them, and "Add apps" at the end of the tiles brings them back. No option means every app, as Zorderz ships.
+ *     Who may open an app at all is somebody else's decision (User Management, the filter zdz_withheld_apps).
+ *   - THE DAY (option zdz_home_day, '1'): the next visit, what is owed, what waits for a yes, and the first steps, above the
+ *     tiles. Each app says its own part on the filter zdz_home_day; an app that is not there says nothing. The parts:
+ *       visits  the person's visits ahead: { key, at, end (time stamps), name, what, address, phone, app, open (what openApp()
+ *               is told), started, act: { label, action, data }, one request of the app's own }. Two with one key are one
+ *               visit: the app that spoke first knows more of it
+ *       over    the keys of visits that are finished before their time was up
+ *       tiles   { key, value, label, app, open, order }: one figure each
+ *       notes   { key, text, app, open, order }: a sentence with something to do in it
+ *       steps   { key, label, done, app, open, url, order }: what a new site needs once; gone when all are done
+ *
+ * ONE QUESTION ("Who is this for?") is asked once, at the top of the home screen, of the administrator of a site with one
+ * person and no work in it yet. "Just me" sets the starting apps, the day, single-operator mode in Jobs, and the password
+ * as a second way to sign in. "Me and a team" changes nothing on a site as it ships. Both are ordinary settings that a setup file carries, and
+ * each can be changed by itself.
+ *
+ * Filters: zdz_home_start_apps (the starting apps), zdz_home_needs (what an app needs before it does anything),
+ * zdz_home_day (the parts of the day), zdz_home_ask (whether the question is asked).
+ *
+ * @package Zorderz
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class ZDZ_Home_Start {
+
+	const APPS   = 'zdz_home_apps';
+	const CHOICE = 'zdz_home_choice';   // 'alone', 'team', or not there: never asked
+	const DAY    = 'zdz_home_day';
+	const SOLO   = 'zjob_solo_operator'; // Jobs' own switch: one person runs everything here
+	const MAX    = 80;
+
+	/** What a person who works alone uses in the first week, in the order it is used. Seven, so "Add apps" ends the second row of a phone. */
+	const START = array( 'estimate-creator', 'jobs', 'scheduler', 'hours', 'zdz-camera', 'zdz-media', 'zdz-notes' );
+
+	/** Apps that have no tile, but a tab at the bottom: they are in the list too. */
+	const TABS = array( 'sales-analytics' => 'ni-chat', 'internal-messaging' => 'ni-team', 'jobs' => 'ni-jobs' );
+
+	public static function init(): void {
+		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
+		add_filter( 'body_class', array( __CLASS__, 'body_class' ) );
+		add_filter( self::DAY, array( __CLASS__, 'own_steps' ), 5, 2 );
+	}
+
+	/* ------------------------------------------------------------------ which apps */
+
+	/** Only what can be an app id. */
+	public static function clean( $ids ): array {
+		$out = array();
+		foreach ( is_array( $ids ) ? $ids : array() as $id ) {
+			if ( is_string( $id ) && 1 === preg_match( '/^[a-z0-9_\-]{1,64}$/', $id ) ) {
+				$out[ $id ] = true;
+			}
+		}
+		return array_slice( array_map( 'strval', array_keys( $out ) ), 0, self::MAX );
+	}
+
+	/** The apps on home, or null: every app. An empty or a broken list is "every app" too, so home is never empty. */
+	public static function apps(): ?array {
+		$ids = self::clean( get_option( self::APPS, null ) );
+		return $ids ? $ids : null;
+	}
+
+	/** Is this app on home here? */
+	public static function has( string $app ): bool {
+		$ids = self::apps();
+		return null === $ids || in_array( $app, $ids, true );
+	}
+
+	/** @return string[] */
+	public static function start_apps(): array {
+		$ids = self::clean( apply_filters( 'zdz_home_start_apps', self::START ) );
+		return $ids ? $ids : self::START;
+	}
+
+	/** Does one person run everything here? */
+	public static function alone(): bool {
+		return (bool) get_option( self::SOLO, false );
+	}
+
+	/** ... and is nobody else here? With somebody hired, what is safe or true only for one person ends by itself. */
+	public static function only_one(): bool {
+		return self::alone() && self::people() <= 1;
+	}
+
+	public static function day_on(): bool {
+		return '1' === (string) get_option( self::DAY, '0' );
+	}
+
+	/** Who may choose for the business. Never the shared device, never an account in Privacy View. */
+	public static function may_choose( int $uid ): bool {
+		return $uid > 0 && user_can( $uid, 'manage_options' ) && self::may_see_day( $uid );
+	}
+
+	/** The day has names, addresses and money in it. */
+	public static function may_see_day( int $uid ): bool {
+		return $uid > 0
+			&& ! ( class_exists( 'ZDZ_User_Roles' ) && ZDZ_User_Roles::is_shared_device( $uid ) )
+			&& ! ( class_exists( 'ZDZ_Privacy_View' ) && ZDZ_Privacy_View::is_on( $uid ) )
+			&& ! ( class_exists( 'ZDZ_Kiosk_Demo' ) && ZDZ_Kiosk_Demo::is_active() )
+			&& ! ( class_exists( 'ZDZ_View_As' ) && ( ZDZ_View_As::is_emulating() || ( method_exists( 'ZDZ_View_As', 'get_emulated_user_id' ) && ZDZ_View_As::get_emulated_user_id() ) ) );   // a role, or one person
+	}
+
+	/* ------------------------------------------------------------------ the question */
+
+	/** Is it asked now? Only on a site that has not begun: a business at work is not asked what it is. */
+	public static function asks( int $uid ): bool {
+		// Single-operator mode alone is no answer: a setup file made before this question was there turns it on and says no more.
+		if ( '' !== (string) get_option( self::CHOICE, '' ) || null !== self::apps() || ! self::may_choose( $uid ) ) {
+			return false;
+		}
+		if ( class_exists( 'ZDZ_Tour' ) && ZDZ_Tour::sample_loaded() ) {
+			return false;
+		}
+		if ( ! has_filter( 'zdz_home_has_work' ) ) {
+			return false;   // half an update: apps from before this question cannot say that there is work
+		}
+		$there = array_column( ZDZ_Plugin_API::get_instance()->get_user_app_configs( $uid ), 'id' );   // before the apps are there, there is nothing to choose from
+		return (bool) apply_filters( 'zdz_home_ask', array_intersect( self::START, $there ) && self::people() <= 1 && ! self::has_work(), $uid );
+	}
+
+	/** How many accounts there are, the shared device apart. More than two is all this needs to know. */
+	private static function people(): int {
+		$n = 0;
+		foreach ( (array) get_users( array( 'number' => 5, 'fields' => 'ID' ) ) as $id ) {
+			$n += class_exists( 'ZDZ_User_Roles' ) && ZDZ_User_Roles::is_shared_device( (int) $id ) ? 0 : 1;
+		}
+		return $n;
+	}
+
+	/** Has anything been made here? Each app that keeps work says so. */
+	private static function has_work(): bool {
+		return (bool) apply_filters( 'zdz_home_has_work', false );
+	}
+
+	/**
+	 * What the answer sets. "Just me" writes four ordinary settings; "team" writes that it was answered, and ends single-operator
+	 * mode where a setup file had turned it on.
+	 *
+	 * @return bool was it an answer?
+	 */
+	public static function choose( string $who ): bool {
+		if ( 'alone' !== $who && 'team' !== $who ) {
+			return false;
+		}
+		update_option( self::CHOICE, $who );
+		/** Somebody said who this is for: an app sets what is its own ('alone' or 'team'). */
+		do_action( 'zdz_home_chosen', $who );
+		if ( 'alone' === $who ) {
+			update_option( self::APPS, self::start_apps() );
+			update_option( self::DAY, '1' );
+			update_option( self::SOLO, 1 );
+			if ( class_exists( 'ZDZ_Password_Signin' ) ) {
+				update_option( ZDZ_Password_Signin::OPTION, '1' );
+			}
+		} elseif ( self::alone() ) {
+			update_option( self::SOLO, 0 );
+		}
+		return true;
+	}
+
+	/* ------------------------------------------------------------------ what an app needs first */
+
+	/**
+	 * What an app needs before it does anything: app id => { needs: in a few words, ready: a function, team: for more than
+	 * one person }. An app that is not named here works as it is.
+	 */
+	public static function needs(): array {
+		$billing = static function () { return class_exists( 'ZDZ_Core_FreshBooks' ) && ( new ZDZ_Core_FreshBooks() )->is_configured(); };
+		$crm     = static function () { return class_exists( 'ZDZ_Core_Nutshell' ) && ( new ZDZ_Core_Nutshell() )->is_configured(); };
+		$hub     = static function () { return class_exists( 'ZCH_Config' ) && 'connected' === ZCH_Config::state(); };
+		$fb      = __( 'FreshBooks', 'zorderz' );
+		$all     = array(
+			'sales-analytics'       => array( 'needs' => __( 'an Ai key', 'zorderz' ), 'ready' => array( __CLASS__, 'ai_ready' ) ),
+			'ai-workspace'          => array( 'needs' => __( 'a Charts computer', 'zorderz' ), 'ready' => $hub ),
+			'charts'                => array( 'needs' => __( 'a Charts computer', 'zorderz' ), 'ready' => $hub ),
+			'commission-calculator' => array( 'needs' => $fb, 'ready' => $billing, 'team' => true ),
+			'receipts'              => array( 'needs' => $fb, 'ready' => $billing ),
+			'surveys'               => array( 'needs' => $fb, 'ready' => $billing ),
+			'leads'                 => array( 'needs' => __( 'a customer list (CRM)', 'zorderz' ), 'ready' => $crm ),
+			'inbox'                 => array( 'needs' => __( 'Microsoft 365 email', 'zorderz' ), 'ready' => static function () { return 'yes' === get_option( 'zib_enabled', 'no' ); } ),
+			'internal-messaging'    => array( 'team' => true ),
+			'team-roles'            => array( 'team' => true ),
+			'territories'           => array( 'team' => true ),
+			'zdz-lessons'           => array( 'team' => true ),
+		);
+		return (array) apply_filters( 'zdz_home_needs', $all );
+	}
+
+	/** Can the chat answer a question here? */
+	public static function ai_ready(): bool {
+		return class_exists( 'ZDZ_Core_LLM' ) && '' !== (string) ( ZDZ_Core_LLM::role( 'reason' )['model'] ?? '' );   // as the chat itself decides (ZANA_Surface::no_ai(), which is its own)
+	}
+
+	/** One app's need, in words, or '' when it can be used as it is. */
+	private static function lacks( array $row ): string {
+		$words = (string) ( $row['needs'] ?? '' );
+		if ( '' === $words || ! is_callable( $row['ready'] ?? null ) ) {
+			return $words;
+		}
+		try {
+			return call_user_func( $row['ready'] ) ? '' : $words;
+		} catch ( \Throwable $e ) {
+			return $words;
+		}
+	}
+
+	/** Every app this person has, for the "Add apps" list: { id, on, needs, team, start: its place among the starting apps, or 0 }. */
+	public static function listing( int $uid ): array {
+		$needs = self::needs();
+		$on    = self::apps();
+		$out   = array();
+		foreach ( ZDZ_Plugin_API::get_instance()->get_user_app_configs( $uid ) as $a ) {
+			$id = (string) ( $a['id'] ?? '' );
+			if ( '' === $id || '' === (string) ( $a['nm'] ?? '' ) || ( false === ( $a['springboard'] ?? true ) && ! isset( self::TABS[ $id ] ) ) ) {
+				continue;
+			}
+			$row   = is_array( $needs[ $id ] ?? null ) ? $needs[ $id ] : array();
+			$out[] = array(
+				'id'    => $id,
+				'on'    => null === $on || in_array( $id, $on, true ),
+				'needs' => self::lacks( $row ),
+				'team'  => ! empty( $row['team'] ),
+				'start' => (int) array_search( $id, array_merge( array( '' ), self::start_apps() ), true ),
+			);
+		}
+		return $out;
+	}
+
+	/* ------------------------------------------------------------------ the page */
+
+	/** What the home screen is told (zdzData.home). */
+	public static function for_js( int $uid ): array {
+		$may = self::may_choose( $uid );
+		$day = self::day_on() && self::may_see_day( $uid );
+		return array(
+			'apps'  => self::apps(),
+			'may'   => $may,
+			'ask'   => $may && self::asks( $uid ),
+			'day'   => $day,
+			'now'   => $day ? self::day( $uid, time() ) : null,   // drawn with the page; asked again when the person comes back to it
+			'alone' => self::alone(),
+			// The number tiles come from the billing system, the CRM and the business's website: with none of them they are a row of dashes.
+			'quiet' => $day && self::no_figures(),
+			'list'  => $may ? self::listing( $uid ) : array(),
+			'tabs'  => self::TABS,
+			'url'   => esc_url_raw( rest_url( ZDZ_REST_NS . '/home' ) ),
+			'text'  => self::words(),
+		);
+	}
+
+	/** Is there nothing the number tiles could count? */
+	private static function no_figures(): bool {
+		try {
+			return ! ( class_exists( 'ZDZ_Core_FreshBooks' ) && ( new ZDZ_Core_FreshBooks() )->is_configured() )
+				&& ! ( class_exists( 'ZDZ_Core_Nutshell' ) && ( new ZDZ_Core_Nutshell() )->is_configured() )
+				&& ! ( class_exists( 'ZDZ_Core_ReviewBridge' ) && ( new ZDZ_Core_ReviewBridge() )->is_configured() );
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
+
+	/** The tabs at the bottom follow the same list, from the first paint on; and one person has nobody to report a bug to. */
+	public static function body_class( $classes ) {
+		$classes = is_array( $classes ) ? $classes : array();
+		$on      = self::apps();
+		if ( null !== $on ) {
+			$classes[] = 'zdz-home-set';
+			foreach ( self::TABS as $app => $tab ) {
+				if ( ! in_array( $app, $on, true ) ) {
+					$classes[] = 'zdz-no-' . $tab;
+				}
+			}
+		}
+		if ( self::alone() ) {
+			$classes[] = 'zdz-alone';
+		}
+		return $classes;
+	}
+
+	private static function words(): array {
+		return array(
+			'askTitle'   => __( 'Who is this for?', 'zorderz' ),
+			'askLead'    => __( 'It decides what you see first. You can change it any time.', 'zorderz' ),
+			'alone'      => __( 'Just me', 'zorderz' ),
+			/* translators: %d: how many apps */
+			'aloneSays'  => 7 === count( self::start_apps() ) ? __( 'Seven apps to start, and your day at the top. Add more when you need them.', 'zorderz' ) : sprintf( _n( '%d app to start, and your day at the top. Add more when you need them.', '%d apps to start, and your day at the top. Add more when you need them.', count( self::start_apps() ), 'zorderz' ), count( self::start_apps() ) ),
+			'team'       => __( 'Me and a team', 'zorderz' ),
+			'teamSays'   => __( 'Every app, with jobs to hand out and sign off.', 'zorderz' ),
+			'add'        => __( 'Add apps', 'zorderz' ),
+			'addTitle'   => __( 'Apps on your home screen', 'zorderz' ),
+			'addLead'    => __( 'Turn on what you want to see. The rest are put away, and search still finds them.', 'zorderz' ),
+			'ready'      => __( 'Ready to use', 'zorderz' ),
+			'connect'    => __( 'Connect something first', 'zorderz' ),
+			'forTeam'    => __( 'For when you have a team', 'zorderz' ),
+			/* translators: %s: what an app needs first ("an Ai key") */
+			'needs'      => __( 'Needs %s', 'zorderz' ),
+			'dayTop'     => __( 'Show my day at the top', 'zorderz' ),
+			'dayTopSays' => __( 'The next visit, what you are owed, and what waits for a yes.', 'zorderz' ),
+			'every'      => __( 'Show every app', 'zorderz' ),
+			'hired'      => __( 'I have a team now', 'zorderz' ),
+			'hiredSays'  => __( 'Jobs are handed out and signed off again. The apps on home stay as they are.', 'zorderz' ),
+			'save'       => __( 'Save', 'zorderz' ),
+			'one'        => __( 'Leave at least one app on.', 'zorderz' ),
+			'saved'      => __( 'Home screen saved', 'zorderz' ),
+			'failed'     => __( 'That did not save. Check the signal and try again.', 'zorderz' ),
+			'choose'     => __( 'Choose the apps on home', 'zorderz' ),
+			'next'       => __( 'Next', 'zorderz' ),
+			'now'        => __( 'Now', 'zorderz' ),
+			'today'      => __( 'today', 'zorderz' ),
+			'tomorrow'   => __( 'tomorrow', 'zorderz' ),
+			'started'    => __( 'Started', 'zorderz' ),
+			'open'       => __( 'Open', 'zorderz' ),
+			'directions' => __( 'Directions', 'zorderz' ),
+			'call'       => __( 'Call', 'zorderz' ),
+			/* translators: %d: how many more visits there are today */
+			'later'      => __( 'and %d more today', 'zorderz' ),
+			'free'       => __( 'Nothing booked yet', 'zorderz' ),
+			'freeSays'   => __( 'Your next visit shows here, with the address and a button to call.', 'zorderz' ),
+			'newOne'     => __( 'New estimate', 'zorderz' ),
+			'steps'      => __( 'First steps', 'zorderz' ),
+			'done'       => __( 'Done', 'zorderz' ),
+			'phone'      => __( 'Put this app on your phone', 'zorderz' ),
+			'hide'       => __( 'Hide these', 'zorderz' ),
+		);
+	}
+
+	/* ------------------------------------------------------------------ its address */
+
+	public static function routes(): void {
+		$choose = static function () { return self::may_choose( (int) get_current_user_id() ); };
+		register_rest_route( ZDZ_REST_NS, '/home/choice', array(
+			'methods'             => 'POST',
+			'callback'            => array( __CLASS__, 'rest_choice' ),
+			'permission_callback' => $choose,
+		) );
+		register_rest_route( ZDZ_REST_NS, '/home/apps', array(
+			'methods'             => 'POST',
+			'callback'            => array( __CLASS__, 'rest_apps' ),
+			'permission_callback' => $choose,
+		) );
+		register_rest_route( ZDZ_REST_NS, '/home/day', array(
+			'methods'             => 'GET',
+			'callback'            => array( __CLASS__, 'rest_day' ),
+			'permission_callback' => static function () { return self::day_on() && self::may_see_day( (int) get_current_user_id() ); },
+		) );
+	}
+
+	public static function rest_choice( WP_REST_Request $r ) {
+		if ( ! self::choose( (string) $r->get_param( 'who' ) ) ) {
+			return new WP_Error( 'zdz_home_choice', __( 'Choose one of the two.', 'zorderz' ), array( 'status' => 400 ) );
+		}
+		return rest_ensure_response( array( 'success' => true ) );
+	}
+
+	/** { apps: [ids], or "all"; day: true or false }. */
+	public static function rest_apps( WP_REST_Request $r ) {
+		$apps = $r->get_param( 'apps' );
+		if ( 'all' === $apps ) {
+			delete_option( self::APPS );
+		} elseif ( null !== $apps ) {
+			$own = array_column( ZDZ_Plugin_API::get_instance()->get_user_app_configs( (int) get_current_user_id() ), 'id' );
+			$ids = array_values( array_intersect( self::clean( $apps ), array_map( 'strval', $own ) ) );
+			if ( ! $ids ) {
+				return new WP_Error( 'zdz_home_apps', self::words()['one'], array( 'status' => 400 ) );
+			}
+			$ids = array_merge( $ids, array_values( array_diff( (array) self::apps(), $own ) ) );   // what they cannot see they cannot have taken off
+			update_option( self::APPS, $ids );
+		}
+		if ( null !== $r->get_param( 'day' ) ) {
+			update_option( self::DAY, rest_sanitize_boolean( $r->get_param( 'day' ) ) ? '1' : '0' );
+		}
+		return rest_ensure_response( array( 'success' => true, 'apps' => self::apps(), 'day' => self::day_on() ) );
+	}
+
+	/* ------------------------------------------------------------------ the day */
+
+	public static function rest_day() {
+		$res = rest_ensure_response( self::day( (int) get_current_user_id(), time() ) );
+		$res->header( 'Cache-Control', 'no-store' );
+		return $res;
+	}
+
+	/**
+	 * The parts every app gave, put in order: { visit, later, tiles, notes, steps }. A visit is the first one that is not
+	 * over; one that was started comes before one that has not. An app that breaks costs only its own part.
+	 */
+	public static function day( int $uid, int $now ): array {
+		$day = array( 'visits' => array(), 'tiles' => array(), 'notes' => array(), 'steps' => array() );
+		try {
+			$got = apply_filters( self::DAY, $day, $uid, $now );
+			$day = is_array( $got ) ? $got + $day : $day;
+		} catch ( \Throwable $e ) {
+			error_log( 'Zorderz home day: ' . $e->getMessage() );
+		}
+		$visits = array_values( array_filter( (array) $day['visits'], static function ( $v ) use ( $now ) {
+			return is_array( $v ) && (int) ( $v['at'] ?? 0 ) > 0 && ( ! empty( $v['started'] ) || max( (int) ( $v['end'] ?? 0 ), (int) $v['at'] ) > $now );
+		} ) );
+		$seen   = array_fill_keys( array_map( 'strval', (array) ( $day['over'] ?? array() ) ), true );
+		$visits = array_values( array_filter( $visits, static function ( $v ) use ( &$seen ) {
+			$k = (string) ( $v['key'] ?? '' );
+			if ( '' !== $k && isset( $seen[ $k ] ) ) {
+				return false;
+			}
+			$seen[ $k ] = true;
+			return true;
+		} ) );
+		usort( $visits, static function ( $a, $b ) {
+			return array( empty( $a['started'] ) ? 1 : 0, (int) $a['at'] ) <=> array( empty( $b['started'] ) ? 1 : 0, (int) $b['at'] );
+		} );
+		$tz    = wp_timezone();
+		$date  = static function ( int $t ) use ( $tz ): string { return (string) wp_date( 'Y-m-d', $t, $tz ); };
+		$first = $visits[0] ?? null;
+		$later = count( array_filter( array_slice( $visits, 1 ), static function ( $v ) use ( $date, $now ) { return $date( (int) $v['at'] ) === $date( $now ); } ) );
+		if ( $first ) {
+			$d    = $date( (int) $first['at'] );
+			$next = ( new DateTimeImmutable( '@' . $now ) )->setTimezone( $tz )->modify( 'tomorrow noon' )->getTimestamp();   // not 24 hours on: when the clocks change, a day has 23 or 25
+			$near = $d === $date( $now ) ? 'today' : ( $d === $date( $next ) ? 'tomorrow' : '' );
+			$first += array( 'name' => '', 'what' => '', 'address' => '', 'phone' => '', 'app' => '', 'open' => null, 'started' => false );
+			$first['near'] = $near;
+			$first['day']  = '' === $near ? (string) wp_date( ZDZ_Business_Profile::date_text( 'l, F j' ), (int) $first['at'], $tz ) : '';
+			$first['time'] = (string) wp_date( ZDZ_Business_Profile::time_format(), (int) $first['at'], $tz );   // the day and the clock as the business writes them
+		}
+		$steps = self::in_order( $day['steps'] );
+		return array(
+			'visit' => $first,
+			'later' => $later,
+			'tiles' => array_slice( self::in_order( $day['tiles'] ), 0, 4 ),
+			'notes' => array_slice( self::in_order( $day['notes'] ), 0, 3 ),
+			'steps' => array_filter( $steps, static function ( $s ) { return empty( $s['done'] ); } ) ? $steps : array(),
+		);
+	}
+
+	private static function in_order( $rows ): array {
+		$rows = array_values( array_filter( (array) $rows, 'is_array' ) );
+		usort( $rows, static function ( $a, $b ) { return (int) ( $a['order'] ?? 50 ) <=> (int) ( $b['order'] ?? 50 ); } );
+		return $rows;
+	}
+
+	/** The theme's own steps: the time zone, the business's name, and the prices, for whoever may set them. */
+	public static function own_steps( $day, $uid = 0 ) {
+		if ( ! is_array( $day ) || ! user_can( (int) $uid, 'manage_options' ) ) {
+			return $day;
+		}
+		$phone = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::get( 'contact.phone', '' ) ) : '';   // the name is never empty: the site's own stands in
+		if ( class_exists( 'ZDZ_Site_Clock' ) && ZDZ_Site_Clock::unset_yet() ) { // one that was set, by a setup file or by hand, was never a step
+			$day['steps'][] = array(
+				'key'   => 'clock',
+				'label' => __( 'Set your clock', 'zorderz' ),
+				'done'  => false,
+				'url'   => admin_url( 'options-general.php#timezone_string' ),
+				'order' => 5,
+			);
+		}
+		$day['steps'][] = array(
+			'key'   => 'business',
+			'label' => __( 'Put in your business name and phone', 'zorderz' ),
+			'done'  => '' !== $phone,
+			'url'   => admin_url( 'admin.php?page=zdz-business-profile' ),
+			'order' => 10,
+		);
+		$day['steps'][] = array(
+			'key'   => 'prices',
+			'label' => __( 'Put in your prices', 'zorderz' ),
+			'done'  => self::has_prices(),
+			'url'   => admin_url( 'admin.php?page=zdz-item-engine' ),
+			'order' => 20,
+		);
+		return $day;
+	}
+
+	private static function has_prices(): bool {
+		try {
+			return class_exists( 'ZDZ_Item_Engine' ) && ZDZ_Item_Engine::item_count() > 0;
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
+}

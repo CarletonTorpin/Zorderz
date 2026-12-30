@@ -11,9 +11,10 @@
  *     a few minutes, once, for that account only;
  *   - a SECOND ISSUER: one more account that may give such codes, for when the manager can't be reached.
  *
- * There is no password, text message, authenticator app or printed code here. A further route would be one more
+ * There is no text message, authenticator app or printed code here. A further route would be one more
  * kind in put_code() and one more branch of "which codes fit" in claim(); the page and the login bridge stay as
- * they are. The shared device and an account in Privacy View get no route at all.
+ * they are. The shared device and an account in Privacy View get no route at all. A password is a route of its own, off as
+ * it ships: ZDZ_Password_Signin, which asks this class who may have one.
  *
  * What lives here:
  *   1. EVERY SIGN-IN CODE, KEPT PER ACCOUNT (user meta zdz_signin_codes): a salted one-way hash, an expiry, a kind
@@ -1571,6 +1572,7 @@ class ZDZ_Signin_Routes {
 						'backup' => __( 'backup address', 'zorderz' ),
 						'issued' => __( 'one-time code', 'zorderz' ),
 						'bridge' => __( 'Home Screen app code', 'zorderz' ),
+						'password' => __( 'password', 'zorderz' ),
 					);
 					echo esc_html( self::when( (int) $last['t'] ) ) . '<br><span class="description">' . esc_html( $how[ (string) ( $last['route'] ?? '' ) ] ?? '' ) . '</span>';
 				} else {

@@ -475,11 +475,14 @@
 			'<i data-lucide="' + icon + '"></i><span>' + label + '</span></button>';
 	}
 
+	/* One person runs everything here (single-operator mode): they start and finish a job; nobody is told, nobody signs it off. */
+	function solo() { var s = cfg().solo; return s === true || s === 1 || s === '1'; }
+
 	/* The worker completes THEIR part through the photo-gated capture flow
 	   (not a plain status flip). Shown only on their own active job. */
 	function completeBtn(id) {
 		return '<button class="zjob-mini zjob-mini-primary" data-act="complete" data-id="' + parseInt(id, 10) + '">' +
-			'<i data-lucide="camera"></i><span>Mark my part complete</span></button>';
+			'<i data-lucide="camera"></i><span>' + (solo() ? 'Finish the job' : 'Mark my part complete') + '</span></button>';
 	}
 
 	/* The originator's close-out button (only where can_close). */
@@ -736,7 +739,7 @@
 		// Component meta.
 		var meta = [];
 		if (r.brand) { meta.push(esc(r.brand)); }
-		if (r.qty)   { meta.push('&times;' + esc(typed(r.qty))); }
+		if (r.qty && !(solo() && parseFloat(r.qty) === 1)) { meta.push('&times;' + esc(typed(r.qty))); }
 		if (r.source_ref) { meta.push(esc(r.source_ref)); }
 		var metaRow = meta.length
 			? '<div class="zjob-item-meta">' + meta.join('<span class="zjob-dot">&middot;</span>') + '</div>'
@@ -748,7 +751,7 @@
 			  '<i data-lucide="link-2"></i>Lead #' + parseInt(r.child_lead_id, 10) + '</span>'
 			: '';
 		var people = '<div class="zjob-item-people">' +
-				'<span title="Doing it"><i data-lucide="user"></i>' + (mine ? 'You' : esc(r.assignee_name)) + '</span>' +
+				(mine && solo() ? '' : '<span title="Doing it"><i data-lucide="user"></i>' + (mine ? 'You' : esc(r.assignee_name)) + '</span>') +
 				(r.creator_name ? '<span title="Handed off by"><i data-lucide="user-plus"></i>' + esc(r.creator_name) + '</span>' : '') +
 				nut +
 			'</div>';
@@ -761,8 +764,8 @@
 		var actions = [];
 		// Worker inbox: the worker's own OPEN job starts via "On my way" (no separate Start);
 		// a manager viewing someone else's open job keeps the plain Start.
-		if (r.status === 'open' && !mine) { actions.push(statusBtn(r.id, 'in_progress', 'Start', 'play', '', r.status)); }
-		if (mine && active) {
+		if (r.status === 'open' && (!mine || solo())) { actions.push(statusBtn(r.id, 'in_progress', 'Start', 'play', '', r.status)); }
+		if (mine && active && !solo()) {
 			if (r.eta_status !== 'on_my_way') { actions.push(etaBtn(r.id, 'on_my_way')); }
 			if (r.eta_status !== 'running_late') { actions.push(etaBtn(r.id, 'running_late')); }
 		}
@@ -786,7 +789,7 @@
 		var extForm = ( r.status === 'pending_close' && canClose ) ? extendForm(r.id) : '';
 		var attForm = ( r.status === 'pending_close' && !canClose && canSelfAttest ) ? attestForm(r.id) : '';
 
-		var mineChip = mine ? '<span class="zjob-mine">Yours</span>' : '';
+		var mineChip = mine && !solo() ? '<span class="zjob-mine">Yours</span>' : '';
 		var finish = finishHtml(r);
 		var etaChip = etaChipHtml(r);
 
@@ -1170,9 +1173,9 @@
 		var ov = document.createElement('div');
 		ov.className = 'zjobc-overlay';
 		ov.innerHTML =
-			'<div class="zjobc-dialog" role="dialog" aria-modal="true" aria-label="Mark my part complete">' +
+			'<div class="zjobc-dialog" role="dialog" aria-modal="true" aria-label="' + (solo() ? 'Finish the job' : 'Mark my part complete') + '">' +
 				'<div class="zjobc-head">' +
-					'<span class="zjobc-title">Finish photos</span>' +
+					'<span class="zjobc-title">' + (solo() ? 'Finish the job' : 'Finish photos') + '</span>' +
 					'<button class="zjobc-x" type="button" aria-label="Close">&times;</button>' +
 				'</div>' +
 				'<div class="zjobc-sub">' + (minP ? 'Add at least ' + minP + ' photo' + (minP === 1 ? '' : 's') +
@@ -1186,7 +1189,7 @@
 				'<div class="zjobc-foot">' +
 					'<span class="zjobc-status" id="zjobc-status" aria-live="polite"></span>' +
 					'<button class="zjobc-cancel" type="button">Cancel</button>' +
-					'<button class="zjobc-go" type="button" id="zjobc-go" disabled><i data-lucide="check"></i><span>Complete job</span></button>' +
+					'<button class="zjobc-go" type="button" id="zjobc-go" disabled><i data-lucide="check"></i><span>' + (solo() ? 'Finish' : 'Complete job') + '</span></button>' +
 				'</div>' +
 			'</div>';
 		document.body.appendChild(ov);

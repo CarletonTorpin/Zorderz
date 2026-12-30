@@ -804,7 +804,7 @@
 			id: id, number: number, d: d, busy: s.busy,
 			here: function () { return sheet === s; },
 			saved: function () { estimateSaved = true; },
-			reopen: function ( said, bad ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
+			reopen: function ( said, bad, press ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad, press: press } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
 		};
 		if ( S && d.state && d.customer ) { S.person( person, est, kit ); }
 		var bar = S && d.state ? S.stand( body, est, kit ) : null;
@@ -1466,7 +1466,11 @@
 	document.addEventListener( 'zdz_app_launch', function ( e ) {
 		var d = ( e && e.detail ) || {};
 		var id = parseInt( ( d.options || {} ).estimate_id, 10 ) || 0;
-		if ( d.appId === 'estimate-creator' && id > 0 ) { setTimeout( function () { openEstimate( id, '' ); }, 0 ); }
+		if ( d.appId !== 'estimate-creator' ) { return; }
+		if ( id > 0 ) { setTimeout( function () { openEstimate( id, '' ); }, 0 ); }
+		// openApp( 'estimate-creator', { tab: 'new' } ): the day at the top of home leads to one of its lists.
+		var tab = String( ( d.options || {} ).tab || '' ), root = /^[a-z]{2,12}$/.test( tab ) ? document.querySelector( '.zest-w-tab[data-tab="' + tab + '"]' ) : null;
+		if ( root ) { root.click(); }
 	} );
 	if ( ! boot() ) {
 		var tries = 0;

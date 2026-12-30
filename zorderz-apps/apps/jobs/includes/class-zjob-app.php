@@ -96,6 +96,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 			'canHandoff'   => (bool) $can_handoff,
 			'isLead'       => (bool) $is_lead,
 			'isAdmin'      => (bool) $is_admin,
+			'solo'         => ZJOB_Jobs::solo(),   // one person runs everything: nothing that is only for a team
 			'minPhotos'    => (int) ZJOB_Jobs::min_finish_photos(),
 			'accuracyMax'  => (int) ZJOB_Jobs::gps_accuracy_max_m(),
 			'closeMaxDays' => (int) ZJOB_Jobs::close_max_days(),
@@ -182,7 +183,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 				<div class="zjob-w-list" id="zjob-list" aria-live="polite">
 					<div class="zjob-empty zjob-loading"><?php esc_html_e( 'Loading', 'zorderz' ); ?>&hellip;</div>
 				</div>
-				<?php if ( $is_admin ) : ?>
+				<?php if ( $is_admin && ! ZJOB_Jobs::solo() ) : ?>
 				<div class="zjob-admin-tools">
 					<button type="button" class="zjob-mini zjob-mini-ghost" data-act="clear-tests"><span><?php esc_html_e( 'Clear test jobs', 'zorderz' ); ?></span></button>
 				</div>

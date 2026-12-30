@@ -89,14 +89,17 @@ Zorderz is a two-layer system: a GPL **platform** (the Core theme plus the apps)
 
 The one hard rule for any change: **it names no specific company, person, customer, or brand anywhere**, in code, comments, prompts, schemas, examples, or docs. What varies between businesses is configuration, and configuration lives in the Business Profile or an Identity Pack, never in the source. When in doubt, ask the one question: would another business's copy differ here? If yes, it is identity, and it does not belong in the code.
 
-Four rules a test holds you to, so read them before you add something:
+Five rules a test holds you to, so read them before you add or rename something:
 
 - **A new app, table, setting, or post type:** say in the app's `company-data.php` what of it stays on its site; everything else goes into the Company Data file. `CompanyDataEveryAppTest` fails until it is decided.
 - **A question to an Ai:** `ZDZ_LLM_Road::ask()` or `ZDZ_Core_LLM`, never a request of your own.
 - **A photo or a paper somebody uploads:** store it as a private item under a random name with `zdz_team_file_post()`. `tests/unit/test-team-files.php` reads every upload in the code.
 - **A class file of an app:** load it with `zdz_app_file()` and run `php bin/class-files.php`, so that it is read only when its class is used. `ClassFilesTest` fails while the list is old.
+- **A name that is counted on from outside** (a setting, a price column, or an app's id in a setup file; a release file that an updater looks for): when you change it, keep reading the old one too. `SetupContractTest` holds them.
 
-One more that no test can see for a new app: what a widget shows by itself it asks for when it is on the screen, `( window.zdzWhenShown || function ( el, fn ) { fn(); } )( element, load )`, not when the page starts. Ask at the start only for what is seen elsewhere, such as the number on an icon.
+Two more that no test can see for a new app. What a widget shows by itself it asks for when it is on the screen, `( window.zdzWhenShown || function ( el, fn ) { fn(); } )( element, load )`, not when the page starts. Ask at the start only for what is seen elsewhere, such as the number on an icon.
+
+**An app that does nothing until something is connected, or that is only for a team**, says so in `ZDZ_Home_Start::needs()` or on the filter `zdz_home_needs`. "Add apps" then tells the person before they turn it on.
 
 Before you open a pull request, the security gate must be green. The must-pass checks are the sentinel (a scan of the added lines for changes that weaken security), the security unit suite, and PHP lint; the phpcs security ruleset (scoped to the lines your change touches) and the WordPress-harness integration tests add depth. Run `composer lint` and `composer test` locally, and never invent business data in a test or a fixture. See [`SECURITY.md`](SECURITY.md) and [`docs/SECURITY-REVIEW.md`](docs/SECURITY-REVIEW.md).
 

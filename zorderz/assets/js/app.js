@@ -539,7 +539,8 @@ function renderQuickStats() {
 
   // The number tiles are the role's own set (ZDZ_KPI_Metrics::SETS). A role with no set, the shared device's among
   // them, has no strip; the REST route decides again who is answered.
-  var kpiSet = zdzKpiSetFor(state.role);
+  // With the day at the top they wait until something is connected that they can count (home.quiet).
+  var kpiSet = typeof zdzData !== 'undefined' && zdzData.home && zdzData.home.quiet ? null : zdzKpiSetFor(state.role);
   if (!kpiSet) {
     el.style.display = 'none';
     return;
@@ -1067,6 +1068,21 @@ function getVisibleApps() {
   return apps;
 }
 
+// The apps that stand on home: every visible app, or the ones the business chose (zdzData.home.apps). The others are put
+// away, not turned off: the ask bar, a link and openApp() still open them, so those ask getVisibleApps().
+function zdzHomeSet() {
+  var h = (typeof zdzData !== 'undefined' && zdzData && zdzData.home) || {};
+  return Array.isArray(h.apps) && h.apps.length ? h.apps : null;
+}
+function getHomeApps() {
+  var set = zdzHomeSet(), apps = getVisibleApps();
+  if (!set) return apps;
+  var own = Array.isArray(zdzData.appOrder) ? zdzData.appOrder : [];
+  var at = function (id) { var i = own.indexOf(id); return i !== -1 ? i : own.length + set.indexOf(id); };   // the person's own order, else the set's
+  var mine = apps.filter(function (a) { return set.indexOf(a.id) !== -1; }).sort(function (a, b) { return at(a.id) - at(b.id); });
+  return mine.length ? mine : apps;   // a person who has none of them still sees their own
+}
+
 // Persist dock/sticky bar order to localStorage + server
 function saveAppOrder(order) {
   try { localStorage.setItem('zdz_app_order', JSON.stringify(order)); } catch(e) {}
@@ -1086,10 +1102,11 @@ function saveAppOrder(order) {
 function renderAppGrid() {
   const container = document.getElementById('app-grid-container');
   if (!container) return;
-  const apps = getVisibleApps();
+  const apps = getHomeApps();
+  const set = zdzHomeSet();
 
   // Role-adaptive: ≤4 apps → large action cards (zero-scroll, instant access)
-  if (apps.length > 0 && apps.length <= 4) {
+  if (!set && apps.length > 0 && apps.length <= 4) {
     let html = '<div class="app-grid-hero">';
     html += apps.map(a => `
       <button class="action-card" onclick="openApp('${a.id}')" aria-label="Open ${a.nm}">
@@ -1120,7 +1137,7 @@ function renderAppGrid() {
           </button>`;
   let html = '';
   let rest = apps;
-  const fy = zdzForYouPick(apps);
+  const fy = set ? null : zdzForYouPick(apps);
   // A redraw keeps the keyboard where it was: on the same tile, or on the switch.
   const ae = document.activeElement;
   const keep = (ae && container.contains(ae))
@@ -1138,6 +1155,16 @@ function renderAppGrid() {
       if (el && typeof el.focus === 'function') { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } }
     }
   };
+  // The apps the business chose stand together, in its order, with no headings: they are few, and "Add apps" ends them.
+  if (set) {
+    container.innerHTML = `<div class="cat-section zdz-home-apps">
+      <div class="app-grid">${apps.map(tile).join('')}${window.ZDZHome ? ZDZHome.addTile() : ''}
+      </div>
+    </div>`;
+    finish();
+    return;
+  }
+
   if (fy) {
     const taken = {};
     fy.apps.forEach(a => { taken[a.id] = 1; });
@@ -2164,6 +2191,11 @@ function renderSettings() {
         <div class="sr-left"><i data-lucide="layout-grid"></i><span class="sr-label">Apps Available</span></div>
         <div class="sr-right">${getVisibleApps().length}</div>
       </div>
+      ${window.ZDZHome && zdzData.home && zdzData.home.may ? `<div class="settings-row mt-4">
+        <button class="btn btn-outline w-full" onclick="ZDZHome.add()">
+          <i data-lucide="layout-grid"></i> ${escapeHtml(zdzData.home.text.choose)}
+        </button>
+      </div>` : ''}
       ${state.isAdmin ? `<div class="settings-row mt-4">
         <button class="btn btn-outline w-full" onclick="window.location.href=(window.zdzData && zdzData.adminUrl) || '/wp-admin/'">
           <i data-lucide="settings-2"></i> WordPress Admin
@@ -3179,7 +3211,7 @@ function formatTimeAgo(ts) {
 function renderAppDock() {
   var dock = document.getElementById('app-dock');
   if (!dock) return;
-  var allApps = getVisibleApps();
+  var allApps = getHomeApps();
   if (!allApps.length) { dock.style.display = 'none'; return; }
   if (allApps.length >= 7) dock.classList.add('dock-many');
   else dock.classList.remove('dock-many');
@@ -3429,7 +3461,7 @@ function initStickyAppBar() {
     return;
   }
 
-  var allApps = getVisibleApps();
+  var allApps = getHomeApps();
   if (!allApps.length) { sticky.style.display = 'none'; return; }
   var last = allApps.length - 1;
 
@@ -5073,12 +5105,15 @@ function initInstallBanner() {
                      window.navigator.standalone === true;
   if (isStandalone) return;
 
+  // A home with its first steps on it (zdz-home.js) has this as one of them: the bar waits, its button works.
+  var held = !!(zdzData.home && (zdzData.home.day || zdzData.home.ask));
+
   // dismissed: not again for 7 days
   try {
     var dismissed = localStorage.getItem('zdz_install_dismissed');
     if (dismissed) {
       var dismissedAt = parseInt(dismissed, 10);
-      if (dismissedAt && (Date.now() - dismissedAt) < 7 * 24 * 60 * 60 * 1000) {
+      if (!held && dismissedAt && (Date.now() - dismissedAt) < 7 * 24 * 60 * 60 * 1000) {
         return; // Still within 7-day cooldown
       }
       // Expired — remove and re-show
@@ -5120,9 +5155,11 @@ function initInstallBanner() {
   }
 
   // Show after a brief delay so it doesn't flash on first paint
-  setTimeout(function () {
-    banner.style.display = 'flex';
-  }, 2000);
+  if (!held) {
+    setTimeout(function () {
+      banner.style.display = 'flex';
+    }, 2000);
+  }
 
   if (howBtn) {
     howBtn.addEventListener('click', function () {
@@ -5151,7 +5188,7 @@ function initInstallBanner() {
           var backdrop = guide.querySelector('.zdz-ios-guide-backdrop');
           function closeGuide() {
             guide.style.display = 'none';
-            banner.style.display = 'flex';
+            if (!held) banner.style.display = 'flex';
             var arrow2 = document.getElementById('zdz-ios-guide-arrow');
             if (arrow2) arrow2.classList.remove('zdz-arrow-bounce');
           }
@@ -5171,7 +5208,7 @@ function initInstallBanner() {
           var nsBackdrop = document.getElementById('zdz-nonsafari-backdrop');
           function closeNsGuide() {
             nsGuide.style.display = 'none';
-            banner.style.display = 'flex';
+            if (!held) banner.style.display = 'flex';
           }
           if (nsCopy) {
             nsCopy.addEventListener('click', function() {
@@ -5232,7 +5269,7 @@ function initInstallBanner() {
       textEl.textContent = 'Install the app for faster loading';
     }
     // Show banner immediately if it was hidden
-    banner.style.display = 'flex';
+    if (!held) banner.style.display = 'flex';
   });
 
   // Hide banner if app gets installed
@@ -5240,7 +5277,7 @@ function initInstallBanner() {
     banner.style.display = 'none';
     window._zdzDeferredPrompt = null;
     try { localStorage.setItem('zdz_install_dismissed', String(Date.now())); } catch(e) {}
-    showToast('✓ Zorderz installed');
+    showToast('✓ ' + installName() + ' installed');
   });
 }
 

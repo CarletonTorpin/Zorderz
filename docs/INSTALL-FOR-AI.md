@@ -398,9 +398,11 @@ The install is the smaller half. An empty Zorderz means little to somebody who h
 | Answer | What you do | Step |
 |---|---|---|
 | 1. Looking around | Load TestCo, the made-up company, and show them the guided tour. **Only on a site they can throw away:** nothing takes it out again, so the real business starts on a fresh site | 8C |
-| 2. Alone | Read in their setup file if they have one (8D). Otherwise do the walk below without its fourth stop, then put away the apps they do not need: Zorderz -> User Management, the pencil beside their name, Permissions, **Deny**, **Save Permissions**. A good start for one person: keep Estimates, Jobs, Schedule, Hours, Camera, Media, and Notes | 8D or 8B |
-| 3. A team | The walk below | 8B |
+| 2. Alone | Open the home screen first. It asks **"Who is this for?"**, and they press **Just me** (see below). Then read in their setup file if they have one (8D), or do the walk below without its fourth stop | 8D or 8B |
+| 3. A team | Open the home screen first and let them press **Me and a team**. Then the walk below | 8B |
 | 4. Moving | Import the Company Data file | 8A |
+
+**"Who is this for?"** A new site asks this once, on the home screen, and only its administrator, while there is one person and no work on it. So let them answer before the walk makes the first estimate. **Just me** keeps seven apps on home (Estimates, Jobs, Schedule, Hours, Camera, Media, and Notes), puts their day at the top, leaves out every step that needs a second person, and lets a strong password open the app when email is down. The other apps are put away, not turned off: search still opens them, and **Add apps** at the end of the tiles brings them back. **Me and a team** keeps every app on home. Neither is final: somebody who hires later presses **I have a team now** under Add apps. If the question does not come, there is already work or a second person on the site. Then **Choose the apps on home**, under Settings on the home screen, sets the apps and the day, and wp-admin -> Settings -> Zorderz Jobs has **Single-operator mode**.
 
 **The walk, for a real business.** One stop at a time. Ask for what a stop needs in one message, use only what they tell you, and show them the result before you go on. They can stop after any of these and come back another day.
 
@@ -527,7 +529,7 @@ A setup file is a small `.json` that a person filled in on a page: business deta
 1. Look inside the file. It holds `options`, `wp_settings`, `tables`, and `taxonomies`. It holds no users and nothing like a key; if it does, stop and ask.
 2. Do the trial run and the real import as in step 8A. The administrator account stays as it is, because the file brings no people. Read the trial run's numbers to the person and wait for their yes.
 3. Do it once, on a new install. Reading it in again puts prices and business details back to the file's.
-4. Turn off the apps the person will not use: Zorderz -> User Management, their name, Permissions, Deny, then **Save Permissions**.
+4. Open the home screen. If it still asks **"Who is this for?"** (step 8), let the person answer. A setup file may bring that answer along; then nothing is asked.
 5. No provider is needed. Without a billing system, Estimates keeps estimates, invoices, and payments on this site and can email an estimate. Step 9 is optional here.
 6. **Verify:** the Item Engine's catalog answers `empty:false`, and the person can give a job to "Me".
 

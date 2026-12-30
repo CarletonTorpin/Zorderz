@@ -7,6 +7,7 @@
  *   letter( row, uid )   the email as it would go: to whom, from whom, the words, and what is attached. Shown before a press
  *   send( row, uid )     the same letter through the site's own mail (wp_mail)
  *   pdf( doc )           the paper as a PDF file (ZEST_Desk_Pdf), also at /?zest_doc=<id>&pdf=1
+ *   compose(), deliver() the envelope and the sending, which the site's own invoices use too (ZEST_Own_Invoice)
  *
  * Who may send which copy is decided before it comes here, as for every other way (ZEST_Approve::send()): only the copy
  * that was approved, once in a minute, never by itself. The customer's address is the one on the estimate, never one from
@@ -55,7 +56,26 @@ final class ZEST_Own_Mail {
 	 *         file: the attached PDF's name, '' when the page itself is the email (html).
 	 */
 	public static function letter( array $row, int $uid ): array {
-		$doc   = ZEST_Doc_Renderer::from_estimate_row( $row );
+		return self::compose( ZEST_Doc_Renderer::from_estimate_row( $row ), $row['customer_email'] ?? '', (string) ( $row['customer_name'] ?? '' ), $uid, array(
+			/* translators: 1: an estimate's number, 2: the business's name */
+			'subject'  => __( 'Estimate #%1$s from %2$s', 'zorderz' ),
+			/* translators: 1: an estimate's number, 2: the business's name */
+			'attached' => __( 'Your estimate #%1$s from %2$s is attached.', 'zorderz' ),
+			/* translators: 1: an estimate's number, 2: the business's name */
+			'inside'   => __( 'Here is your estimate #%1$s from %2$s.', 'zorderz' ),
+			/* translators: %s: a phone number */
+			'call'     => __( 'To go ahead, or if you have a question, answer this email or call %s.', 'zorderz' ),
+			'answer'   => __( 'To go ahead, or if you have a question, answer this email.', 'zorderz' ),
+		) );
+	}
+
+	/**
+	 * One paper in one email. $say: { subject, attached, inside: with the number and the business's name in them; call: with the
+	 * phone number; answer: without one; more: a sentence of its own, or none }.
+	 *
+	 * @param mixed $email the customer's address, as it is kept
+	 */
+	public static function compose( array $doc, $email, string $to, int $uid, array $say ): array {
 		$pdf   = self::pdf( $doc );
 		$from  = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::sender( 'documents' ) : array( 'name' => (string) get_bloginfo( 'name' ), 'email' => (string) get_option( 'admin_email' ) );
 		$name  = self::bare( (string) $from['name'] );
@@ -64,16 +84,12 @@ final class ZEST_Own_Mail {
 		$who   = get_userdata( $uid );
 		$reply = ZDZ_Mail_Address::ok( $own ) ? $own : ( $who && ZDZ_Mail_Address::ok( $who->user_email ) ? (string) $who->user_email : '' );
 		$no    = (string) $doc['number'];
-		$to    = trim( (string) ( $row['customer_name'] ?? '' ) );
+		$to    = trim( $to );
 		$text  = array(
 			/* translators: %s: a customer's name */
 			'' !== $to ? sprintf( __( 'Hello %s,', 'zorderz' ), $to ) : __( 'Hello,', 'zorderz' ),
-			/* translators: 1: an estimate's number, 2: the business's name */
-			sprintf( $pdf['ok'] ? __( 'Your estimate #%1$s from %2$s is attached.', 'zorderz' ) : __( 'Here is your estimate #%1$s from %2$s.', 'zorderz' ), $no, $name ),
-			'' !== $phone
-				/* translators: %s: a phone number */
-				? sprintf( __( 'To go ahead, or if you have a question, answer this email or call %s.', 'zorderz' ), $phone )
-				: __( 'To go ahead, or if you have a question, answer this email.', 'zorderz' ),
+			trim( sprintf( $pdf['ok'] ? $say['attached'] : $say['inside'], $no, $name ) . ' ' . ( $say['more'] ?? '' ) ),
+			'' !== $phone ? sprintf( $say['call'], $phone ) : $say['answer'],
 			$name,
 		);
 		$text  = implode( "\n\n", array_filter( $text, 'strlen' ) );
@@ -85,12 +101,11 @@ final class ZEST_Own_Mail {
 			}, $page, 1 );
 		}
 		return array(
-			'to'        => class_exists( 'ZEST_FreshBooks' ) ? ZEST_FreshBooks::clean_email( $row['customer_email'] ?? '' ) : sanitize_email( (string) ( $row['customer_email'] ?? '' ) ),
+			'to'        => class_exists( 'ZEST_FreshBooks' ) ? ZEST_FreshBooks::clean_email( $email ) : sanitize_email( (string) $email ),
 			'from_name' => $name,
 			'from'      => is_email( (string) $from['email'] ) ? (string) $from['email'] : '',
 			'reply'     => $reply,
-			/* translators: 1: an estimate's number, 2: the business's name */
-			'subject'   => self::bare( sprintf( __( 'Estimate #%1$s from %2$s', 'zorderz' ), $no, $name ) ),
+			'subject'   => self::bare( sprintf( $say['subject'], $no, $name ) ),
 			'text'      => $text,
 			'html'      => $html,
 			'file'      => $pdf['ok'] ? $pdf['name'] : '',
@@ -100,7 +115,11 @@ final class ZEST_Own_Mail {
 
 	/** Emails it: { ok, error }. The caller has checked the person, the copy, and the last send. */
 	public static function send( array $row, int $uid ): array {
-		$l = self::letter( $row, $uid );
+		return self::deliver( self::letter( $row, $uid ) );
+	}
+
+	/** Sends one letter as letter() and compose() make it: { ok, error }. */
+	public static function deliver( array $l ): array {
 		if ( ! is_email( $l['to'] ) ) {
 			return array( 'ok' => false, 'error' => __( 'There is no email address for the customer. Add it first.', 'zorderz' ) );
 		}
@@ -128,7 +147,7 @@ final class ZEST_Own_Mail {
 				return null !== self::$mailer ? (bool) call_user_func( self::$mailer, $l['to'], $l['subject'], $body, $head, $with ) : (bool) wp_mail( $l['to'], $l['subject'], $body, $head, $with );
 			}, $l['reply'] )['sent'];
 		} catch ( \Throwable $e ) {
-			error_log( 'Zorderz Estimates: an estimate was not emailed (' . get_class( $e ) . ').' );   // never an address
+			error_log( 'Zorderz Estimates: a paper was not emailed (' . get_class( $e ) . ').' );   // never an address
 			$ok = false;
 		} finally {
 			if ( '' !== $file && is_file( $file ) ) {
@@ -138,7 +157,7 @@ final class ZEST_Own_Mail {
 				rmdir( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- the folder made above
 			}
 		}
-		return array( 'ok' => $ok, 'error' => $ok ? '' : __( 'This website could not send the email. Its mail may not be set up: ask your web host, or print the estimate and send it yourself. Nothing was marked as sent.', 'zorderz' ) );
+		return array( 'ok' => $ok, 'error' => $ok ? '' : __( 'This website could not send the email. Its mail may not be set up: ask your web host, or print it and send it yourself. Nothing was marked as sent.', 'zorderz' ) );
 	}
 
 	/** zest_mail_preview { id }: the email before it goes. Nothing is sent or kept. */
@@ -148,14 +167,19 @@ final class ZEST_Own_Mail {
 			wp_send_json_error( array( 'message' => __( 'This estimate is sent another way.', 'zorderz' ) ) );
 		}
 		$l = self::letter( $row, $uid );
-		wp_send_json_success( array(
+		wp_send_json_success( self::shown( $l, ! empty( ZEST_Access::field_permissions( $uid )['view_pricing'] ) ? home_url( '/?zest_doc=' . (int) $row['id'] . ( '' !== $l['file'] ? '&pdf=1' : '' ) ) : '' ) );
+	}
+
+	/** A letter as the page shows it before the press. $paper: where the paper itself can be looked at, or ''. */
+	public static function shown( array $l, string $paper ): array {
+		return array(
 			'to'      => $l['to'],
 			'from'    => trim( $l['from_name'] . ( '' !== $l['from'] ? ' <' . $l['from'] . '>' : '' ) ),
 			'reply'   => $l['reply'],
 			'subject' => $l['subject'],
 			'text'    => $l['text'],
 			'file'    => $l['file'],
-			'paper'   => ! empty( ZEST_Access::field_permissions( $uid )['view_pricing'] ) ? home_url( '/?zest_doc=' . (int) $row['id'] . ( '' !== $l['file'] ? '&pdf=1' : '' ) ) : '',
-		) );
+			'paper'   => $paper,
+		);
 	}
 }

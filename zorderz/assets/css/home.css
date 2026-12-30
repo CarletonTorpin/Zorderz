@@ -1,0 +1,60 @@
+/* The day at the top of home, "Who is this for?", and "Add apps" (zdz-home.js, ZDZ_Home_Start). */
+.zdz-day{display:grid;gap:var(--ref-space-3);margin:var(--ref-space-2) 0 var(--ref-space-5)}
+.zdz-day-card{background:var(--sys-surface);border:1px solid var(--sys-border);border-radius:var(--ref-radius-lg);padding:var(--ref-space-4)}
+.zdz-day h3{margin:0;font-size:var(--ref-font-lg,20px);line-height:1.25;color:var(--sys-text);overflow-wrap:anywhere}
+.zdz-day-sub{margin:var(--ref-space-1) 0 0;font-size:var(--ref-font-sm);line-height:1.4;color:var(--sys-text-sec);overflow-wrap:anywhere}
+.zdz-day-when{font-size:var(--ref-font-sm);font-weight:var(--sys-font-wt-sb);color:var(--sys-text-sec);margin-bottom:var(--ref-space-1)}
+.zdz-day-acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ref-space-2);margin-top:var(--ref-space-3)}
+.zdz-day-acts>*{text-decoration:none}
+.zdz-day-acts>:last-child:nth-child(odd){grid-column:1/-1}
+.zdz-day-later{border-top:1px solid var(--sys-border);margin-top:var(--ref-space-3);padding-top:var(--ref-space-2)}
+.zdz-day-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ref-space-3)}
+.zdz-day-tile,.zdz-day-note,.zdz-who,.zdz-step{font:inherit;color:inherit;text-align:left;cursor:pointer}
+.zdz-day-tile{display:flex;flex-direction:column;background:var(--sys-surface);border:1px solid var(--sys-border);border-radius:var(--ref-radius-lg);padding:var(--ref-space-3) var(--ref-space-4)}
+.zdz-day-num{font-size:var(--ref-font-lg,20px);font-weight:var(--sys-font-wt-b);line-height:1.25;color:var(--sys-text);overflow-wrap:anywhere}
+.zdz-day-note{display:flex;align-items:center;justify-content:space-between;gap:var(--ref-space-2);min-height:44px;background:var(--sys-tint-warning-bg);color:var(--sys-tint-warning-fg);border:1px solid var(--sys-tint-border);border-radius:var(--ref-radius-lg);padding:var(--ref-space-2) var(--ref-space-4);font-weight:var(--sys-font-wt-md)}
+.zdz-day-note svg,.zdz-step svg{flex:none;width:20px;height:20px}
+.zdz-day-steps-top{display:flex;align-items:center;justify-content:space-between;gap:var(--ref-space-2)}
+.zdz-day-steps ul{list-style:none;margin:var(--ref-space-1) 0 0;padding:0}
+.zdz-day-steps li+li{border-top:1px solid var(--sys-border)}
+.zdz-step{display:flex;align-items:center;gap:var(--ref-space-3);width:100%;min-height:48px;padding:var(--ref-space-2) 0;background:none;border:0;font-size:var(--ref-font-sm);color:var(--sys-text)}
+.zdz-step>span:first-of-type{flex:1;min-width:0}
+li.is-done .zdz-step{cursor:default;color:var(--sys-text-sec)}
+li.is-done .zdz-step svg{color:var(--sys-tint-success-fg)}
+.zdz-step-said{font-size:var(--ref-font-xs,16px);color:var(--sys-text-sec)}
+.zdz-who{display:block;width:100%;margin-top:var(--ref-space-3);padding:var(--ref-space-3) var(--ref-space-4);background:var(--sys-surface-raised);border:1px solid var(--sys-border-strong);border-radius:var(--ref-radius-lg)}
+.zdz-who span{display:block}
+.zdz-who-name{font-weight:var(--sys-font-wt-b);color:var(--sys-text)}
+.zdz-day button:focus-visible,.zdz-day a:focus-visible{outline:3px solid var(--sys-brand);outline-offset:2px}
+@media (hover:hover){.zdz-day-tile:hover,.zdz-who:hover{border-color:var(--sys-brand)}}
+
+/* the last tile of a chosen home */
+.zdz-add-apps .ic{background:var(--sys-surface)!important;color:var(--sys-text-sec)!important;border:2px dashed var(--sys-border-strong);box-shadow:none}
+
+/* its sheet */
+.zdz-add-title{margin:var(--ref-space-4) 0 var(--ref-space-1);font-size:var(--ref-font-sm);color:var(--sys-text-sec)}
+.zdz-app-row{display:flex;align-items:center;gap:var(--ref-space-3);padding:var(--ref-space-3) 0;border-top:1px solid var(--sys-border);cursor:pointer}
+.zdz-app-row--day{margin-top:var(--ref-space-3)}
+.zdz-app-plate{flex:none;width:44px;height:44px;border-radius:var(--ref-radius-md,10px);display:grid;place-items:center}
+.zdz-app-plate svg{width:22px;height:22px}
+.zdz-app-words{flex:1;min-width:0}
+.zdz-app-words>span{display:block}
+.zdz-app-name{font-weight:var(--sys-font-wt-sb);color:var(--sys-text)}
+.zdz-app-row input{flex:none;width:24px;height:24px;accent-color:var(--sys-brand)}
+
+/* the tabs at the bottom follow the same list (body classes: ZDZ_Home_Start::body_class) */
+body.zdz-no-ni-chat .bnav .ni-chat,body.zdz-no-ni-team .bnav #ni-team,body.zdz-no-ni-jobs .bnav .ni-jobs,body.zdz-alone .bnav .bnav-bug{display:none!important}
+
+@media (min-width:820px){
+  .zdz-day{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;max-width:980px}
+  .zdz-day-visit,.zdz-day-free,.zdz-day-steps,.zdz-ask-who,.zdz-day-note{grid-column:1/-1}
+  .zdz-day-acts{display:flex}
+  .zdz-day-acts>*{min-width:130px}
+  .zdz-day-tiles:has(+ .zdz-day-new){grid-column:1}
+  .zdz-day-new.zdz-btn--block{width:auto;min-width:220px;align-self:center;justify-self:start}
+}
+
+/* Settings → Password (zdz-password.js) */
+.zdz-pw-sheet label{display:block;margin-bottom:var(--ref-space-1);font-weight:var(--sys-font-wt-sb)}
+.zdz-pw-sheet input:not([hidden]){width:100%;min-height:52px;box-sizing:border-box;padding:var(--ref-space-2) var(--ref-space-3);font:inherit;color:var(--sys-text);background:var(--sys-surface);border:1px solid var(--sys-border-strong);border-radius:var(--ref-radius-md)}
+.zdz-pw-row{display:flex;flex-wrap:wrap;gap:var(--ref-space-2);margin:var(--ref-space-3) 0}

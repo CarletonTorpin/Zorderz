@@ -189,7 +189,7 @@ class ZJOB_Job_Sheet {
 			}
 			$many  = $it['quantity'] ?? ( $it['qty'] ?? 0 );
 			$words = array( sanitize_text_field( (string) ( $it['description'] ?? '' ) ), sanitize_text_field( (string) ( $it['sub_description'] ?? '' ) ), sanitize_text_field( (string) ( $it['dimensions'] ?? '' ) ) );
-			$own   = '' !== $mine && ( ZJOB_Jobs::line_sig( $words[0], $words[1], $words[2], $many ) === $mine || ZJOB_Jobs::line_sig( $words[0], $words[1], $words[2], (int) $many ) === $mine );   // the second: a job made when a count was whole
+			$own   = ZJOB_Jobs::WHOLE === $mine || '' !== $mine && ( ZJOB_Jobs::line_sig( $words[0], $words[1], $words[2], $many ) === $mine || ZJOB_Jobs::line_sig( $words[0], $words[1], $words[2], (int) $many ) === $mine );   // the second: a job made when a count was whole
 			$sum  += (float) ( $l['total'] ?? 0 );
 			$out[] = array_intersect_key( $l, array_flip( array( 'name', 'detail', 'size', 'qty', 'unit', 'total' ) ) ) + array( 'mine' => $own );
 		}
@@ -273,6 +273,7 @@ class ZJOB_Job_Sheet {
 		$estimate = self::estimate( (int) ( $job['estimate_id'] ?? 0 ) );
 		$got      = ZJOB_Media::for_job_judged( $id, true, $uid );
 		$address  = trim( (string) ( $job['customer_address'] ?? '' ) );
+		$solo     = ZJOB_Jobs::solo();
 		$hub      = $project && ( ! class_exists( 'ZDZ_Plugin_API' ) || ZDZ_Plugin_API::user_can_access_app( $uid, 'projects' ) );
 		return array(
 			'id'           => $id,
@@ -288,10 +289,11 @@ class ZJOB_Job_Sheet {
 			'ready'        => ZJOB_Job_Stage::ready_words( $job ),
 			'stage'        => ZJOB_Job_Stage::said( $job ),
 			'source'       => ZJOB_Lead_Source::known( $job, $estimate ),
-			'does'         => self::person( (int) $job['assigned_user_id'] ),
-			'handed'       => self::person( (int) $job['created_by'] ),
+			// one person does everything: who does it, and who handed it to them, says nothing
+			'does'         => $solo && (int) $job['assigned_user_id'] === $uid ? '' : self::person( (int) $job['assigned_user_id'] ),
+			'handed'       => $solo && (int) $job['created_by'] === $uid ? '' : self::person( (int) $job['created_by'] ),
 			'brand'        => (string) ( $job['brand'] ?? '' ),
-			'qty'          => ZJOB_Jobs::count_of( $job['qty'] ?? 0 ),
+			'qty'          => ZJOB_Jobs::WHOLE === (string) ( $job['estimate_line_sig'] ?? '' ) ? 0 : ZJOB_Jobs::count_of( $job['qty'] ?? 0 ),   // a job of the whole estimate is not "1" of anything
 			'from'         => (string) ( $job['source_ref'] ?? '' ),
 			'words'        => (string) ( $job['notes'] ?? '' ),
 			'scope'        => self::scope( $job, $estimate, $project, $uid ),
