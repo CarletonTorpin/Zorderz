@@ -106,7 +106,7 @@ brew install cloudflared                   # on Linux: Cloudflare's own package
 cloudflared tunnel --url http://127.0.0.1:8787
 ```
 
-It prints an address like `https://some-random-words.trycloudflare.com`. Such an address is for testing only: it changes each time the command starts. It does not work while `~/.cloudflared/config.yml` exists, which is there when the computer already has a tunnel of its own.
+It prints an address like `https://some-random-words.trycloudflare.com`. Such an address is for testing only: it changes each time the command starts, and it ends when that window is closed. A new one can take about five minutes until the website finds it. It does not work while `~/.cloudflared/config.yml` exists, which is there when the computer already has a tunnel of its own.
 
 **For daily use** the person makes a named tunnel in their own Cloudflare account, with a name of their own domain, and points it at `http://127.0.0.1:8787`. They do that step: it needs their account.
 
@@ -122,6 +122,8 @@ Then on the website, **Charts -> Settings**:
 | Live site | leave it blank the first time: it becomes this site |
 
 **Save hub connection.** The page says **"Connected ... It answers, and runs version VER."** Then open the Charts app and ask "garden lamps by month": a line chart comes up. The hub is installed.
+
+**Was it only a test?** Then end it on the website too, before you close the windows: **Charts -> Settings**, empty **Hub address**, **Save hub connection**. Otherwise the website goes on asking a hub that is gone, and tells the person so by email. The keys stay, so a later test needs only the new address.
 
 ## 6. Let it start by itself
 
@@ -159,6 +161,8 @@ A named tunnel has a service of its own (`cloudflared service install`); the per
 |---|---|---|
 | "this copy of the site is not the live site, so the hub is not used here" | The staging guard is on, or the site's name is not under **Live site** | Ask the person whether the guard may go off here (`define( 'ZDZ_STAGING_GUARD', 'off' );`); name the site under Live site |
 | "No website public key in the hub config" | `hub keys site` was not run | Step 4 |
+| An email, "Charts has no answer from its hub" | The website asks its hub every five minutes, and the hub has been away for more than half an hour in business hours. One email for an outage, never two in a day; up to 2.2.1 it was called "Charts hub unavailable" and came each time the hub went away | After a test: nothing to repair, empty **Hub address** and save. A hub that is only switched on now and then: untick **Send an email when the hub needs a look** under Charts -> Settings. Otherwise the next two lines |
+| An email, "The Charts hub asks for a look" | The hub's nightly self-check found what the email quotes. Charts works. The same finding comes again after a week | Look for the sentence in this table; most of them name the command to run |
 | "It did not answer just now", or "Charts hub unavailable", and `https://THE-ADDRESS/` does not say 404 | The hub or the tunnel is not running, the computer sleeps, or a trial tunnel has got a new address | Start both; put the new address into Charts -> Settings |
 | The same, and `https://THE-ADDRESS/` does say 404 | The address in Charts -> Settings lacks `/v1/rpc`, one of the two public keys is not the other side's, or the hub was not restarted after `hub keys site` | Compare the address and both keys, restart the hub |
 | "The accepted numbers file (golden_numbers.json) wasn't found" | Nobody has accepted this hub's numbers yet (2.2.0 says so after three minutes, later versions after a week), or the file is gone. Charts works | `hub selfcheck --accept`, beside the running hub; no restart |

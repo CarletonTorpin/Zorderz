@@ -27,6 +27,7 @@ return array(
 		'zch_agg_on'            => array( 'state', __( 'How the hub answered lately.', 'zorderz' ) ),
 		'zch_see_look'          => array( 'state', __( 'How the hub answered lately.', 'zorderz' ) ),
 		'zch_down_since'        => array( 'state', __( 'How the hub answered lately.', 'zorderz' ) ),
+		'zch_hub_at'            => array( 'state', __( 'How the hub answered lately.', 'zorderz' ) ),
 		'zch_alerted'           => array( 'state', __( 'Which notice about the hub went out.', 'zorderz' ) ),
 		'zch_selfcheck_alerted' => array( 'state', __( 'Which notice about the hub went out.', 'zorderz' ) ),
 		'zch_db_version'        => array( 'state', __( 'Which version of its tables this site has.', 'zorderz' ) ),

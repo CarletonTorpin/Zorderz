@@ -43,7 +43,8 @@
  *   includes/class-zch-walk.php          the registry verb charts.walk_facts: what a street is like to walk
  *   includes/class-zch-agg.php           totals only: the one door for an account in Privacy View (and assets/charts-agg.*)
  *   includes/class-zch-agg-shape.php     what may cross that door, in either direction
- *   includes/class-zch-admin.php         screens, settings, the health monitor
+ *   includes/class-zch-admin.php         screens, settings, the five-minute check of the hub
+ *   includes/class-zch-notice.php        the emails about the hub: when one goes out, and what it says
  *   includes/class-zch-app.php           the dashboard tile (required after the theme)
  *
  * Business vocabulary (products, towns, people, colours) never lives here: the hub's identity
@@ -97,6 +98,7 @@ zdz_app_file( ZCH_DIR . 'includes/class-zch-ledger.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-invoice-doc.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-store.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-rest.php' );
+zdz_app_file( ZCH_DIR . 'includes/class-zch-notice.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-admin.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-counts.php' );
 zdz_app_file( ZCH_DIR . 'includes/class-zch-feed.php' );
