@@ -219,21 +219,4 @@ final class HomeStartTest extends TestCase {
 		$this->assertSame( array( 'appt:1', 'appt:3' ), array_column( $v, 'key' ) );
 		$this->assertSame( strtotime( '2026-12-28 18:00:00 UTC' ), $v[0]['at'] );
 	}
-
-	/** The time zone is a step only while nobody has set one; a setup file or a person who did is not told of it. */
-	public function test_the_clock_is_a_first_step_while_it_is_not_set(): void {
-		require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-site-clock.php';
-		$was  = $GLOBALS['zdz_test_options'] ?? array();
-		$caps = $GLOBALS['zdz_test_user_caps'] ?? array();
-		$GLOBALS['zdz_test_user_caps'][1] = array( 'manage_options' );
-		$keys = static function (): array { return array_column( ZDZ_Home_Start::own_steps( array( 'steps' => array() ), 1 )['steps'], 'key' ); };
-		$GLOBALS['zdz_test_options']['timezone_string'] = '';
-		$there = $keys();
-		$GLOBALS['zdz_test_options']['timezone_string'] = 'Europe/Lisbon';
-		$gone = $keys();
-		$GLOBALS['zdz_test_options']   = $was;
-		$GLOBALS['zdz_test_user_caps'] = $caps;
-		$this->assertContains( 'clock', $there );
-		$this->assertSame( array_values( array_diff( $there, array( 'clock' ) ) ), $gone );
-	}
 }

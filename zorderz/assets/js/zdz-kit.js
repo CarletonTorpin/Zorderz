@@ -615,7 +615,7 @@
    *   above: Node,              // an app's own layer it is opened from (an opened estimate): it stands above that one
    *   saves: false,             // true when what is typed is kept anyway: closing then never asks
    *   onClose(reason){}         // 'action' | 'back' | 'escape' | 'backdrop' | 'close' | 'api'
-   * }) → {el, body, close(), closed: Promise<reason>, status(text, kind), saved()}
+   * }) → {el, body, close(), closed: Promise<reason>, status(text, kind), saved(), typed()}
    *
    * When words were typed in it and nothing has saved them, a tap beside it, the ×, Escape, and Back ask once, in the sheet:
    * "Close without saving?" An action's own button (Cancel too), close(), and a sheet nobody typed in ask nothing. Whoever saves
@@ -709,6 +709,7 @@
       _pushed: false,
       _dismissible: dismissible,
       saved: typed.clear,
+      typed: typed.any,
       /** Must it ask before it goes? Then it does, and says true. */
       _asks: function (reason) {
         if (opts.saves || !typed.any()) { return false; }

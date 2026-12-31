@@ -1247,9 +1247,12 @@ class ZDZ_Business_Profile {
 		return [ 'w' => (int) $size[0], 'h' => (int) $size[1], 'ratio' => round( $size[0] / $size[1], 3 ) ];
 	}
 
-	/** Formatted single-line address, or '' when unset. */
+	/** Formatted single-line address, or '' when unset. A country alone is none: it may only be there for the money sign and the dates. */
 	public static function address_line() {
 		$a = self::get( 'contact.address', [] );
+		if ( '' === trim( ( $a['street'] ?? '' ) . ( $a['locality'] ?? '' ) . ( $a['region'] ?? '' ) . ( $a['postal'] ?? '' ) ) ) {
+			return '';
+		}
 		$parts = array_filter( [
 			$a['street'] ?? '',
 			trim( ( $a['locality'] ?? '' ) . ' ' . ( $a['region'] ?? '' ) . ' ' . ( $a['postal'] ?? '' ) ),

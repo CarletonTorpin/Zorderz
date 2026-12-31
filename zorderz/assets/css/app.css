@@ -370,6 +370,7 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   padding:0 5px;line-height:1;pointer-events:none;
   box-shadow:0 1px 3px rgba(0,0,0,.2)}
 .ni-badge:empty{width:10px;height:10px;min-width:10px;padding:0}
+.ni-badge[hidden]{display:none} /* nothing to say yet: an empty dot is no news */
 [data-theme="sunlight"] .ni-badge{background:#000;color:#fff;border:1.5px solid #fff}
 
 /* ================================================================
@@ -685,7 +686,10 @@ h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
   color:var(--sys-brand);letter-spacing:-.02em}
 /* Logo contrast. A dark-inked logo belongs on the light surfaces (zdz_logo_light, see DATA-THEME-CONTRACT). When a site has
    only a light-inked one, it would disappear on a near-white bar, so the light modes (light and sunlight) paint a faint
-   neutral chip behind the logo. With the right artwork the chip is hardly seen. Dark mode has none. */
+   neutral chip behind the logo. With the right artwork the chip is hardly seen. Dark mode has one only for a logo that
+   came for paper alone (is-dark-ink): a white one, as the paper. */
+:root[data-theme="dark"] .bnav-logo img.is-dark-ink{background:#fff;padding:3px 6px;border-radius:var(--ref-radius-sm,8px)}
+@media (prefers-color-scheme:dark){:root[data-theme="system"] .bnav-logo img.is-dark-ink{background:#fff;padding:3px 6px;border-radius:var(--ref-radius-sm,8px)}}
 :root[data-theme="light"] .bnav-logo,
 :root[data-theme="sunlight"] .bnav-logo{
   background:var(--sys-surface-subtle);border-radius:var(--ref-radius-md)}
@@ -1038,6 +1042,7 @@ body.app-active #view-main{pointer-events:none}
     max-height: 64px;
     object-fit: contain;
   }
+  .bnav-logo-text { font-size: 22px; } /* three wide letters ("MWW") fit the bar */
   .bnav-logo.settings-active::after {
     bottom: auto;
     left: 0;

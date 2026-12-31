@@ -458,9 +458,10 @@ final class JustMeTest extends ZDZ_Database_Case {
 		update_option( 'timezone_string', '' );
 		update_option( 'gmt_offset', 0 );
 		update_option( ZDZ_Home_Start::APPS, array( 'jobs', 'scheduler' ) );
-		$this->assertSame( '1', ZDZ_Site_Clock::for_js()['card'], 'the apps were chosen without the day: no first step says it' );
+		$this->assertTrue( ZDZ_Site_Clock::page_needs( $alex ), 'the apps were chosen without the day: nothing else on home says it' );
 		update_option( ZDZ_Home_Start::DAY, '1' );
-		$this->assertSame( '0', ZDZ_Site_Clock::for_js()['card'], 'with the day it is a first step' );
+		$this->assertFalse( ZDZ_Site_Clock::page_needs( $alex ), 'with the day it is a part of "Fill it all in"' );
+		$this->assertContains( 'clock', array_column( array_filter( ZDZ_Home_Start::day( $alex, time() )['steps'], static function ( $s ) { return ! $s['done']; } ), 'key' ) );
 	}
 
 	public function test_a_setup_file_opens_the_second_way_in_on_a_new_site_only(): void {

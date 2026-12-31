@@ -115,10 +115,13 @@
 		var box = kit.h( 'section', 'zest-stand' );
 		box.setAttribute( 'aria-label', 'Where it stands' );
 		body.appendChild( box );
+		var last = null;
 		draw( est.d.state );
 
+		function alone() { return !! ( last && last.alone ); }
 		function draw( s ) {
 			if ( ! s ) { return; }
+			last = s;
 			box.innerHTML = '';
 			var top = kit.h( 'div', 'zest-stand-top' );
 			top.appendChild( kit.h( 'div', 'zest-row-name', 'Where it stands' ) );
@@ -159,6 +162,13 @@
 			box.appendChild( out );
 		}
 
+		/** The first time something goes to a customer, whoever runs the business is asked what it is called. Once, and nothing waits for the answer. */
+		function named( go ) {
+			var S = window.ZDZSetup;
+			if ( ! S || ! S.need ) { go(); return; }
+			S.need( 'name', box.closest ? box.closest( '.zest-sheet-wrap' ) : null ).then( function () { go(); }, function () { go(); } );
+		}
+
 		/** Words typed or changed and not saved would be lost, and what is approved or sent is what is saved. */
 		function unsaved( out, what ) {
 			if ( ! est.busy() ) { return false; }
@@ -172,7 +182,7 @@
 			var go = kit.btn( s.alone ? ( s.sent_on ? 'Email it again' : 'Email it' ) : ( s.approved === 'changed' ? 'Approve again' : 'Approve' ), s.accepted && s.alone ? 'zest-btn-secondary' : 'zest-btn-primary', function () {
 				if ( unsaved( out, s.alone ? 'send it' : 'approve it' ) ) { return; }
 				out.innerHTML = '';
-				ask( {} );
+				if ( s.alone ) { named( function () { ask( {} ); } ); } else { ask( {} ); }
 			} );
 			if ( ! s.alone ) {
 				var tick = kit.h( 'input', '' ), wrap = kit.h( 'label', 'zest-tick' );
@@ -229,18 +239,18 @@
 		function letter( button, out, s ) {
 			if ( unsaved( out, 'send it' ) ) { return; }
 			out.innerHTML = '';
-			once( button, function () { return kit.post( 'zest_mail_preview', { id: est.id } ); }, function ( res ) {
+			named( function () { once( button, function () { return kit.post( 'zest_mail_preview', { id: est.id } ); }, function ( res ) {
 				out.innerHTML = '';
 				if ( ! good( res ) ) { kit.note( out, kit.errText( res, 'The email could not be shown just now.' ), 'is-error' ); return; }
-				shown( out, res.data, 'See the estimate', 'The estimate itself stands under these words.' );
+				shown( out, res.data, 'See the estimate', 'The estimate itself stands under these words.', function () { letter( button, out, s ); } );
 				kit.confirmBox( out, 'Send this email to ' + res.data.to + ( s.sent_on ? ' once more' : '' ) + '? This can\'t be undone.', s.sent_on ? 'Yes, send it again' : 'Yes, send it', function () {
 					send( button, out, res.data.to );
 				}, function () { out.innerHTML = ''; } );
-			} );
+			} ); } );
 		}
 
-		/** An email as it would go, whole. */
-		function shown( out, l, look, inside ) {
+		/** An email as it would go, whole. afresh: brings it up once more, for whoever adds to it what the business has not said yet. */
+		function shown( out, l, look, inside, afresh ) {
 			var mail = kit.h( 'div', 'zest-letter' );
 			[ [ 'To', l.to ], [ 'From', l.from ], [ 'Answers go to', l.reply ], [ 'Subject', l.subject ] ].forEach( function ( r ) {
 				if ( ! r[ 1 ] ) { return; }
@@ -252,6 +262,8 @@
 			mail.appendChild( kit.h( 'div', 'zest-pre', l.text ) );
 			mail.appendChild( kit.h( 'div', 'zest-line-meta', l.file ? 'Attached: ' + l.file : inside ) );
 			if ( l.paper ) { mail.appendChild( kit.btn( l.file && look === 'See the estimate' ? 'See the PDF' : look, 'zest-btn-secondary', function () { window.open( l.paper, '_blank', 'noopener' ); } ) ); }
+			var S = window.ZDZSetup;   // the paper is the place to miss them
+			if ( alone() && afresh && S && S.left && S.left() ) { mail.appendChild( kit.btn( S.text.yours, 'zest-btn-secondary', function () { S.open( null, { above: box.closest( '.zest-sheet-wrap' ), changed: afresh } ); } ) ); }
 			out.appendChild( mail );
 		}
 
@@ -264,10 +276,10 @@
 		function invoiceLetter( button, out, inv ) {
 			if ( unsaved( out, 'send the invoice' ) ) { return; }
 			out.innerHTML = '';
-			once( button, function () { return kit.post( 'zest_invoice_preview', { id: est.id } ); }, function ( res ) {
+			named( function () { once( button, function () { return kit.post( 'zest_invoice_preview', { id: est.id } ); }, function ( res ) {
 				out.innerHTML = '';
 				if ( ! good( res ) ) { kit.note( out, kit.errText( res, 'The email could not be shown just now.' ), 'is-error' ); return; }
-				shown( out, res.data, 'See the invoice', 'The invoice itself stands under these words.' );
+				shown( out, res.data, 'See the invoice', 'The invoice itself stands under these words.', function () { invoiceLetter( button, out, inv ); } );
 				kit.confirmBox( out, 'Send invoice #' + inv.number + ' to ' + res.data.to + ( inv.facts.sent_on ? ' once more' : '' ) + '? This can\'t be undone.', inv.facts.sent_on ? 'Yes, send it again' : 'Yes, send it', function () {
 					once( button, function () { return kit.post( 'zest_invoice_send', { id: est.id, to: res.data.to } ); }, function ( r ) {
 						if ( good( r ) ) { est.saved(); est.reopen( r.data.message ); return; }
@@ -275,7 +287,7 @@
 						kit.note( out, kit.errText( r, 'Not sent.' ), 'is-error' );
 					} );
 				}, function () { out.innerHTML = ''; } );
-			} );
+			} ); } );
 		}
 
 		/** Money that came in some other way is noted; none is moved. */

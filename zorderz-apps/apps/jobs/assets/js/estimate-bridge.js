@@ -357,6 +357,12 @@
 		later.className = 'zjobx-one-later';
 		later.textContent = 'No day yet? Leave it empty and set it later in Jobs.';
 		body.appendChild(later);
+		var where = null;
+		if (d.has_address === false) {   // nobody was asked for it before: it is needed from here on, for "Directions"
+			where = document.createElement('input');
+			where.type = 'text'; where.maxLength = 200; where.autocomplete = 'off';
+			body.appendChild(field('Address (optional)', where));
+		}
 		body.appendChild(field('Note for the job (optional)', note));
 
 		ui.sheet({ title: 'Make it a job', body: body, above: above, actions: [
@@ -366,6 +372,7 @@
 				return jobsPost('zjob_create_from_estimate', {
 					whole: 1, assigned_user_id: J.me, context_note: note.value || '',
 					customer_name: d.customer_name || '', ns_lead_id: d.ns_lead_id || '', ns_contact_id: d.ns_contact_id || '',
+					customer_address: where ? where.value.trim() : '',
 					estimate_id: d.id || '', estimate_num: num,
 					start_local: day.value ? day.value + ' ' + time.value : '', duration_min: long.value,
 					lines_json: JSON.stringify(work.map(function (it) {

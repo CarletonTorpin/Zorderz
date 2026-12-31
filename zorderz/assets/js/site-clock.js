@@ -45,26 +45,16 @@
     return here === there ? fill(T.together, name) : fill(T.apart, there, here, name);
   }
 
-  /** The same question in a sheet, for the first steps of a chosen home (zdz-home.js). false: not here, use the step's address. */
-  function ask() {
-    var tz = zone(), K = w.ZDZ && w.ZDZ.ui, body = el('div', '');
-    var tell = function (z) { return send(z).catch(function () { throw new Error(T.failed); }); };
-    if (!known(tz) || !K || !K.sheet) { return false; }
-    body.appendChild(el('p', '', both(tz)));
-    var other = el('a', '', T.other), line = el('p', '');
-    other.href = C.settings || '#';
-    line.appendChild(other); body.appendChild(line);
-    K.sheet({ title: T.title, body: body, actions: [
-      { label: T.keep, kind: 'secondary', onClick: function () { return tell('UTC'); } },
-      { label: fill(T.use, tz.replace(/_/g, ' ')), kind: 'primary', onClick: function () { return tell(tz); } }
-    ] });
-    return true;
+  /** "Choose another": the list of zones on the front, for whoever may set the business up; else WordPress's own page. */
+  function choose(e) {
+    if (!w.ZDZSetup || !w.ZDZSetup.may()) { return; }
+    e.preventDefault();
+    w.ZDZSetup.screen('clock').then(function (saved) { if (saved) { w.location.reload(); } });
   }
-  w.ZDZClock = { ask: ask };
 
   function draw() {
     var tz = zone(), dash = d.getElementById('sv-dash'), top = d.getElementById('dash-top');
-    if (C.card === '0' || !dash || !known(tz) || d.getElementById('zdz-site-clock')) { return; }
+    if (!dash || !known(tz) || d.getElementById('zdz-site-clock')) { return; }
     var name = tz.replace(/_/g, ' ');
     var box = el('section', 'zdz-tour-offer'), text = el('div', 'zdz-tour-offer-text'), bar = el('div', 'zdz-tour-bar');
     box.id = 'zdz-site-clock';
@@ -76,6 +66,7 @@
     use.addEventListener('click', function () { set(tz, box); });
     keep.addEventListener('click', function () { set('UTC', box); });
     other.href = C.settings || '#';
+    other.addEventListener('click', choose);
     bar.appendChild(use); bar.appendChild(other); bar.appendChild(keep);
     box.appendChild(text); box.appendChild(bar);
     if (top && top.parentNode === dash) { dash.insertBefore(box, top.nextSibling); } else { dash.insertBefore(box, dash.firstChild); }

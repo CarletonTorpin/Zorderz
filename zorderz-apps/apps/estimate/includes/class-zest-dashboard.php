@@ -662,6 +662,7 @@ class ZEST_Dashboard {
 		wp_send_json_success( array(
 			'id'              => (int) $row['id'],
 			'customer_name'   => (string) $row['customer_name'],
+			'has_address'     => '' !== trim( (string) ( $row['customer_street'] ?? '' ) . (string) ( $row['customer_city'] ?? '' ) ),   // Jobs asks for it when it is not there
 			'estimate_number' => (string) $row['billing_doc_num'],
 			'fb_estimate_num' => (string) $row['billing_doc_num'],
 			'ns_lead_id'      => (string) $row['crm_lead_id'],
