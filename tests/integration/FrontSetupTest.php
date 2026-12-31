@@ -83,6 +83,9 @@ final class FrontSetupTest extends ZDZ_Database_Case {
 		$this->assertSame( 150.0, ZDZ_Setup::amount( '£150' ) );
 		$this->assertSame( '', ZDZ_Business_Profile::address_line(), 'nobody typed an address' );
 		$this->assertSame( 'INR', $at( 'Asia/Calcutta' )[1], 'the old name, as browsers say it' );
+		$this->assertSame( 'Asia/Kolkata', get_option( 'timezone_string' ), 'kept by today\'s name: many servers know no other' );
+		$at( 'America/Indianapolis' );
+		$this->assertSame( 'America/Indiana/Indianapolis', get_option( 'timezone_string' ) );
 		$this->assertSame( array( 'CA', 'CAD', 'CA' ), $at( 'Europe/London', array( 'contact' => array( 'address' => array( 'country' => 'Canada' ) ) ) ), 'what the business said counts' );
 		$this->assertSame( 'EUR', $at( 'Europe/London', array( 'locale' => array( 'currency' => 'EUR' ) ) )[1] );
 		update_option( ZDZ_Business_Profile::OPTION, array() );

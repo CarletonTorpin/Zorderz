@@ -56,6 +56,21 @@ final class SiteClockTest extends TestCase {
 		$this->assertSame( 'America/Argentina/Buenos_Aires', $GLOBALS['zdz_test_options']['timezone_string'] );
 	}
 
+	/** What a browser calls a zone is a name this server may not have: PHP on many systems knows only today's. */
+	public function test_an_older_name_of_a_zone_is_taken_by_the_one_it_has_today(): void {
+		$today = timezone_identifiers_list();
+		foreach ( ZDZ_Business_Profile::OLD_ZONES as $old => $now ) {
+			$this->assertContains( ZDZ_Business_Profile::known_timezone( $old ), array( $now, $old ), $old );
+			if ( in_array( $now, $today, true ) ) {
+				$this->assertSame( array( $now, $now ), array( ZDZ_Business_Profile::known_timezone( $old ), ZDZ_Business_Profile::known_timezone( str_replace( '_', ' ', strtolower( $old ) ) ) ) );
+			}
+			$this->assertNotContains( $old, $today, 'it is not old' );
+		}
+		$this->assertSame( 'Asia/Kolkata', ZDZ_Site_Clock::set( 'Asia/Calcutta' ) );
+		$this->assertSame( 'Asia/Kolkata', $GLOBALS['zdz_test_options']['timezone_string'] );
+		$this->assertSame( array( '', '+05:30', 'Europe/Berlin' ), array( ZDZ_Business_Profile::known_timezone( 'Nowhere/Land' ), ZDZ_Business_Profile::known_timezone( '+05:30' ), ZDZ_Business_Profile::known_timezone( 'europe/berlin' ) ) );
+	}
+
 	public function test_only_who_may_change_the_setting_is_asked_and_only_then_is_the_script_loaded(): void {
 		$src = (string) file_get_contents( dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-site-clock.php' );
 		$this->assertStringContainsString( "'permission_callback' => function () { return current_user_can( 'manage_options' ); }", $src );

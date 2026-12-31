@@ -52,6 +52,8 @@ you run one, when it suits you.
 
 ### Fixed
 
+- **"Set your clock" did nothing in some places**, among them Indiana, Louisville, India, and Ukraine. Browsers report 19 time zones by an
+  older name that many servers don't have. They are taken by today's name now, in the Business Profile too.
 - **An empty red dot on Team**, before the site had looked for messages the first time.
 - **Three wide initials** ("MWW", which every new WordPress starts with) were cut off in the side bar on a computer.
 

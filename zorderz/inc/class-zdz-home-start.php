@@ -397,15 +397,18 @@ final class ZDZ_Home_Start {
 		if ( is_array( $own ) && ( trim( (string) ( $own['contact']['address']['country'] ?? '' ) ) . trim( (string) ( $own['locale']['currency'] ?? '' ) ) ) !== '' ) {
 			return;
 		}
-		$cc = class_exists( 'IntlTimeZone' ) ? (string) IntlTimeZone::getRegion( $zone ) : '';   // it knows the old names, which browsers still use
+		$zone = ZDZ_Business_Profile::known_timezone( $zone );   // by the name it has today, which every server knows
+		if ( '' === $zone ) {
+			return;
+		}
+		$cc = class_exists( 'IntlTimeZone' ) ? (string) IntlTimeZone::getRegion( $zone ) : '';
 		if ( 1 !== preg_match( '/^[A-Z]{2}$/', $cc ) ) {
-			$old = array( 'Asia/Calcutta' => 'IN', 'Europe/Kiev' => 'UA', 'Asia/Saigon' => 'VN', 'America/Buenos_Aires' => 'AR', 'Asia/Katmandu' => 'NP', 'Asia/Rangoon' => 'MM' );
 			try {
 				$at = ( new DateTimeZone( $zone ) )->getLocation();
 			} catch ( \Throwable $e ) {
 				return;   // an offset like "+02:00" is no place
 			}
-			$cc = $old[ $zone ] ?? strtoupper( (string) ( is_array( $at ) ? ( $at['country_code'] ?? '' ) : '' ) );
+			$cc = strtoupper( (string) ( is_array( $at ) ? ( $at['country_code'] ?? '' ) : '' ) );
 		}
 		if ( 1 !== preg_match( '/^[A-Z]{2}$/', $cc ) || 'ZZ' === $cc || $cc === ZDZ_Business_Profile::country() || $cc !== ZDZ_Business_Profile::known_country( $cc ) ) {
 			return;
