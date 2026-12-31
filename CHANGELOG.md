@@ -17,6 +17,13 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The guides for Ai agents start where the home screen starts.** `AGENTS.md` still sent an agent to walk somebody who works alone
+  through the business's details and prices, and it looked for app tiles on a new home screen that asks a question first. It says
+  now what 2.4.0 does: the person answers "Who is this for?", the tiles come with the answer, and after "Just me" no form comes
+  before the first estimate. The install guide's short path and last checks, and the README's quick start, say the same. Documents only.
+
 ## [2.4.0] - 2026-12-31
 
 Nothing to fill in before the first estimate. In 2.3.0 somebody who works alone was sent from the home screen to long forms in
