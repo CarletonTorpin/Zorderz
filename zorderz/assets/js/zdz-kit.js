@@ -132,6 +132,14 @@
     return s.replace(/ /g, '');
   }
 
+  /** An iPhone shows a date nobody has chosen as an empty box. The words stand in it until there is one (app.css). */
+  function emptyDate(input, words) {
+    function look() { if (input.value) { input.removeAttribute('data-zdz-empty'); } else { input.setAttribute('data-zdz-empty', words); } }
+    ['input', 'change', 'blur'].forEach(function (e) { input.addEventListener(e, look); });
+    look();
+    return input;
+  }
+
   /** A plain number ("1234.50") as the business types it: "1234,50" with a decimal comma. Any other text as it is. */
   function typedNumber(plain) {
     var s = plain == null ? '' : String(plain);
@@ -2452,6 +2460,7 @@
     num: num,
     readNumber: readNumber,
     typedNumber: typedNumber,
+    emptyDate: emptyDate,
     numberExample: numberExample,
     minorDigits: minorDigits,
     moneyPlaces: moneyPlaces,

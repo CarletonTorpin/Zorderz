@@ -327,6 +327,25 @@ final class JustMeTest extends ZDZ_Database_Case {
 		}
 	}
 
+	/** Nobody typed a name: the email address alone sends it, and a name that comes with it goes on the invoice that has none. */
+	public function test_an_estimate_without_a_name_is_sent_and_its_invoice_gets_the_first_name(): void {
+		$me = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		update_option( 'zjob_solo_operator', 1 );
+		$name = function ( int $es ) { return (string) $this->value( 'SELECT customer_name FROM ' . ZEST_DB::invoices_table() . ' WHERE id = %d', (int) ZEST_Access::row( $es )['converted_invoice_id'] ); };
+		foreach ( array( '' => '', 'Riley Example' => 'Riley Example' ) as $typed => $kept ) {
+			$es = $this->estimate( $me, array( 'customer_name' => '', 'customer_email' => '' ) );
+			$this->assertTrue( $this->ask( $me, 'zest_make_invoice', ZEST_NONCE, array( 'id' => $es ) )[0] );
+			$got = $this->ask( $me, 'zest_sheet_email', ZEST_NONCE, array( 'id' => $es, 'email' => 'riley@example.com' ) + ( '' !== $typed ? array( 'name' => $typed ) : array() ) );
+			$this->assertTrue( $got[0], (string) wp_json_encode( $got[1] ) );
+			$this->assertSame( $kept, $name( $es ) );
+			$look = $this->ask( $me, 'zest_invoice_preview', ZEST_NONCE, array( 'id' => $es ) );
+			$this->assertSame( 'riley@example.com', $look[1]['to'] );
+			$this->assertStringStartsWith( '' !== $kept ? 'Hello Riley Example,' : 'Hello,', $look[1]['text'] );
+		}
+		$this->ask( $me, 'zest_sheet_customer', ZEST_NONCE, array( 'id' => $es, 'seen' => ZEST_Sheet_Customer::print_of( (array) ZEST_Access::row( $es ) ), 'name' => 'Casey Example' ) );
+		$this->assertSame( array( 'Casey Example', 'Riley Example' ), array( (string) ZEST_Access::row( $es )['customer_name'], $name( $es ) ), 'an invoice that has a name keeps the one it was made or sent with' );
+	}
+
 	public function test_only_a_job_nobody_handed_over_closes_itself(): void {
 		update_option( 'zjob_solo_operator', 1 );
 		update_option( ZJOB_Rules::OPTION, array( 'finish_photos' => 0 ) );

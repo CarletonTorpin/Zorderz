@@ -338,6 +338,15 @@
 		day.type = 'date'; time.type = 'time'; time.step = (parseInt(J.step, 10) || 15) * 60; time.value = J.usual || '09:00';
 		var now = new Date();
 		day.min = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+		if (ui.emptyDate) { ui.emptyDate(day, 'Choose a day'); }
+		var chose = false;
+		time.addEventListener('change', function () { chose = true; });
+		day.addEventListener('change', function () {   // the usual hour is over by the evening: a job for today would be late the moment it is made
+			if (chose) { return; }
+			var t = new Date(), step = parseInt(J.step, 10) || 15, at = Math.ceil((t.getHours() * 60 + t.getMinutes() + 1) / step) * step, usual = J.usual || '09:00';
+			var next = ('0' + Math.floor(at / 60)).slice(-2) + ':' + ('0' + at % 60).slice(-2);
+			time.value = day.value === day.min && next > usual && at < 1440 ? next : usual;
+		});
 		var want = hoursOf(work);
 		for (var h = 0.5; h <= 12; h += 0.5) {
 			var o = document.createElement('option');

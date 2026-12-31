@@ -167,6 +167,7 @@
 .zjobx-one-who { margin: 0; font-weight: 600; }
 .zjobx-one ul { margin: 8px 0 16px; padding-left: 20px; }
 .zjobx-one-field { display: block; min-width: 0; }
+.zjobx-one > .zjobx-one-field + .zjobx-one-field { margin-top: 16px; }
 .zjobx-one-field > span { display: block; margin-bottom: 4px; font-size: var(--ref-font-xs, 16px); color: var(--sys-text-sec, #475569); }
 .zjobx-one-field > input, .zjobx-one-field > select, .zjobx-one-field > textarea { width: 100%; min-height: 48px; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 17px; color: var(--sys-text, #0F172A); background: var(--sys-surface, #FFFFFF); border: 1px solid var(--sys-border-strong, #CBD5E1); border-radius: 10px; }
 .zjobx-one-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

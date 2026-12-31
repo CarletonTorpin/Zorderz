@@ -114,9 +114,9 @@ test('only an administrator gets the tile, and only the launcher follows the lis
 /* ---- one estimate, one job */
 
 const DETAIL = { id: 3, estimate_number: 'EST-0001', customer_name: 'Riley Example', items: [{ description: 'Service visit', quantity: 1, unit_price: 125 }, { description: 'Labor, per hour', quantity: 2.5, unit_price: 75 }, { description: 'Lamp', quantity: 2, unit_price: 9 }] };
-async function bridge(solo, jobs = [], own = {}, detail = DETAIL) {
+async function bridge(solo, jobs = [], own = {}, detail = DETAIL, now = undefined) {
   const sent = [];
-  const p = page({ html: '<div class="zest-sheet-wrap"><div class="zest-beside" data-estimate="3"></div></div>', globals: {
+  const p = page({ now, html: '<div class="zest-sheet-wrap"><div class="zest-beside" data-estimate="3"></div></div>', globals: {
     zdzData: { locale: 'en-US', currencySign: '$', l10n: { decimal: '.', thousands: ',' } }, zjob: { ajaxurl: '/ajax', nonce: 'n', canHandoff: '1', solo: solo ? '1' : '', me: '5', components: { visits: 'Visits' }, bookkeeping: [], ...own }, zestWidget: { ajaxurl: '/ajax', nonce: 'e' }, showToast() {}, openApp() {},
     fetch: async (url, o) => { const f = Object.fromEntries(o.body); sent.push(f); const a = { zest_detail: detail, zjob_line_types: { types: ['', 'visits', ''] }, zjob_assignees: { assignees: [{ id: 5, name: 'Me', me: true }] }, zjob_estimate_rollup: { total: jobs.length, counts: {}, jobs }, zjob_create_from_estimate: { id: 9, message: 'The job is made.' } }[f.action]; return { json: async () => ({ success: true, data: a }) }; },
   } });
@@ -150,6 +150,49 @@ test('alone: a job starts when the business opens, and takes what it usually tak
   await b.p.after(60);
   const s = b.p.doc.querySelector('.zdz-sheet'), t = s.querySelector('input[type=time]');
   assert.deepEqual([t.value, Number(t.step), s.querySelector('select').value], ['07:30', 1800, '90']);
+});
+
+test('alone: a job for today is not late the moment it is made; a time somebody chose stays', async () => {
+  const at = async (hour, minute, own = {}) => {
+    const b = await bridge(true, [], own, DETAIL, new Date(2027, 2, 10, hour, minute).getTime());
+    b.btn('Make it a job').click();
+    await b.p.after(60);
+    const s = b.p.doc.querySelector('.zdz-sheet'), day = s.querySelector('input[type=date]'), time = s.querySelector('input[type=time]');
+    const say = (i, v) => { i.value = v; i.dispatchEvent(new b.p.win.Event('change')); };
+    return { day, time, say };
+  };
+  const evening = await at(20, 16);
+  assert.equal(evening.time.value, '09:00');
+  evening.say(evening.day, '2027-03-10');
+  assert.equal(evening.time.value, '20:30', 'the next free quarter hour');
+  evening.say(evening.day, '2027-03-11');
+  assert.equal(evening.time.value, '09:00', 'another day starts when the business does');
+  evening.say(evening.time, '08:00');
+  evening.say(evening.day, '2027-03-10');
+  assert.equal(evening.time.value, '08:00', 'chosen by hand: work that was done this morning');
+  const early = await at(6, 5);
+  early.say(early.day, '2027-03-10');
+  assert.equal(early.time.value, '09:00', 'the usual hour is still to come');
+  const last = await at(23, 50);
+  last.say(last.day, '2027-03-10');
+  assert.equal(last.time.value, '09:00', 'nothing is left of today');
+  const half = await at(20, 31, { usual: '07:30', step: '30' });
+  half.say(half.day, '2027-03-10');
+  assert.equal(half.time.value, '21:00', 'in the business\'s own steps');
+});
+
+test('a day nobody has chosen says so, for the phones that show an empty box', async () => {
+  const b = await bridge(true);
+  b.btn('Make it a job').click();
+  await b.p.after(60);
+  const day = b.p.doc.querySelector('.zdz-sheet input[type=date]');
+  assert.equal(day.getAttribute('data-zdz-empty'), 'Choose a day');
+  day.value = '2027-03-11';
+  day.dispatchEvent(new b.p.win.Event('change'));
+  assert.equal(day.getAttribute('data-zdz-empty'), null);
+  day.value = '';
+  day.dispatchEvent(new b.p.win.Event('input'));
+  assert.equal(day.getAttribute('data-zdz-empty'), 'Choose a day');
 });
 
 test('alone: the job asks where it is when the estimate does not say, and only then', async () => {

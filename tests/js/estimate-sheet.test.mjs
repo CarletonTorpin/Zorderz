@@ -199,6 +199,43 @@ test('an email address that is missing is typed on the sheet; what the billing s
   assert.equal(a.p.$('.zest-needs-email'), null);
 });
 
+test('alone, and nobody typed a name: an email address is enough, a name can go with it, and the email comes up by itself', async () => {
+  const none = { print: 'p1', boxes: { name: '', org: '', email: '', phone: '', street: '', city: '', state: '', zip: '' } };
+  const bare = loaded({ customer: none, state: { alone: true, own_mail: true, email: '', needs_email: true } });
+  const ready = loaded({ customer: none, state: { alone: true, own_mail: true } });
+  const read = loaded({ customer: none, state: { alone: true, own_mail: true, approved: 'yes' } });
+  for (const name of ['', 'Riley Example']) {
+    const a = await app({ replies: { zest_line_edits_load: [bare, ready, read], zest_sheet_email: { message: 'Saved.' }, zest_approve: { message: 'Approved.' }, zest_mail_preview: { to: 'riley@example.com', from: 'x', reply: 'x', subject: 'Estimate', text: 'Hello,', file: 'E.pdf', paper: '' } } });
+    await a.open();
+    const [who, mail] = a.p.$$('.zest-needs-email input');
+    assert.equal(who.placeholder, 'Name (optional)');
+    who.value = name;
+    mail.value = 'riley@example.com';
+    assert.equal(a.button('Save the address'), undefined);
+    await a.press('Go on');
+    await a.p.after(60);
+    assert.deepEqual(a.of('zest_sheet_email').map((f) => [f.email, f.name]), [['riley@example.com', name || undefined]]);
+    assert.match(a.p.$('.zest-letter').textContent, /riley@example\.com/, 'to be read before it goes');
+    assert.equal(a.of('zest_send').length, 0, 'and nothing went');
+  }
+});
+
+test('a customer with a name, or a company, is asked for the email address alone; one without a price is only saved', async () => {
+  const boxes = loaded().customer.boxes;
+  for (const has of [{ ...boxes, email: '' }, { ...boxes, name: '', org: 'Example Co', email: '' }]) {
+    const a = await app({ replies: { zest_line_edits_load: loaded({ customer: { print: 'p1', boxes: has }, state: { alone: true, email: '', needs_email: true } }) } });
+    await a.open();
+    assert.equal(a.p.$$('.zest-needs-email input').length, 1);
+  }
+  const a = await app({ replies: { zest_line_edits_load: [loaded({ state: { alone: true, email: '', needs_email: true, needs_price: true } }), loaded({ state: { alone: true, needs_price: true } })], zest_sheet_email: { message: 'Saved.' } } });
+  await a.open();
+  a.p.$('.zest-needs-email input').value = 'morgan@example.com';
+  await a.press('Go on');
+  await a.p.after(60);
+  assert.match(a.p.$('.zest-said').textContent, /Saved\./);
+  assert.equal(a.of('zest_approve').length, 0);
+});
+
 test('the customer is corrected with the copy that was looked at', async () => {
   const a = await app({ replies: { zest_line_edits_load: loaded(), zest_sheet_customer: { message: 'Saved. The billing system has it too.' } } });
   await a.open();

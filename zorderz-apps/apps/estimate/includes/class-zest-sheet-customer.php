@@ -3,7 +3,8 @@
  * ZEST_Sheet_Customer - the customer of a saved estimate, corrected by the person who works on it: an email address added so that
  * the estimate can be sent, or a name, a phone number and an address put right.
  *
- *   zest_sheet_email { id, email }
+ *   zest_sheet_email { id, email, name }
+ *                             name: only for a customer who has none yet; an estimate may do without
  *   zest_sheet_customer { id, seen, name, org, email, phone, street, city, state, zip, sure }
  *                             seen: the customer as the screen showed them (print()); one that somebody else changed meanwhile
  *                             is not written over. An answer with `ask` true wants the question put to the person first,
@@ -139,7 +140,8 @@ final class ZEST_Sheet_Customer {
 		if ( '' !== $coded ) {
 			return array( 'code' => 'coded', 'message' => $coded ) + $out;
 		}
-		if ( '' === ( $diff['name'] ?? $had['name'] ) . ( $diff['org'] ?? $had['org'] ) ) {
+		// Whoever has a name keeps one. An estimate that was saved without it is not held up for it here: an email address alone is enough to send it.
+		if ( '' !== $had['name'] . $had['org'] && '' === ( $diff['name'] ?? $had['name'] ) . ( $diff['org'] ?? $had['org'] ) ) {
 			return array( 'code' => 'name', 'message' => __( 'The customer needs a name, or a company.', 'zorderz' ) ) + $out;
 		}
 		$fields = self::fields( $diff );
@@ -166,6 +168,11 @@ final class ZEST_Sheet_Customer {
 		$data = array_intersect_key( (array) apply_filters( 'zest_row_data', $data, $uid ), $data );
 		if ( false === $wpdb->update( ZEST_DB::estimates_table(), $data, array( 'id' => (int) $row['id'] ) ) ) {
 			return array( 'code' => 'not_saved', 'message' => __( 'That could not be saved just now. Try again in a minute.', 'zorderz' ) ) + $out;
+		}
+		// The invoice this site made of it has a copy of the customer. One without a name gets the first there is; one that has a name is left as it is.
+		$inv = (int) ( $row['converted_invoice_id'] ?? 0 );
+		foreach ( $inv > 0 && '' === $had['name'] . $had['org'] ? array_intersect_key( $diff, array( 'name' => 1, 'org' => 1 ) ) : array() as $k => $v ) {
+			$wpdb->update( ZEST_DB::invoices_table(), array( self::COLUMNS[ $k ][0] => $v ), array( 'id' => $inv, self::COLUMNS[ $k ][0] => '' ) );
 		}
 		if ( '' !== $cid ) {
 			$there        = class_exists( 'ZEST_Away_Client' ) ? ZEST_Away_Client::save( $cid, $diff, $row, $uid ) : '';
@@ -199,7 +206,12 @@ final class ZEST_Sheet_Customer {
 		if ( '' === trim( $email ) ) {
 			wp_send_json_error( array( 'code' => 'email', 'message' => __( 'Type the email address first.', 'zorderz' ) ) );
 		}
-		self::answer( self::save( $row, $uid, array( 'email' => $email ), self::sure() ) );
+		$in  = array( 'email' => $email );
+		$had = self::boxes( $row );
+		if ( '' === $had['name'] . $had['org'] && isset( $_POST['name'] ) && is_string( $_POST['name'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
+			$in['name'] = sanitize_text_field( wp_unslash( $_POST['name'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above
+		}
+		self::answer( self::save( $row, $uid, $in, self::sure() ) );
 	}
 
 	public static function ajax_customer(): void {

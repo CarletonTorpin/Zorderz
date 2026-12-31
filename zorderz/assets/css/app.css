@@ -29,6 +29,22 @@ button:focus-visible{box-shadow:var(--sys-focus);border-radius:var(--ref-radius-
 input,textarea,select{font:inherit;color:inherit;border:none;outline:none;
   background:none;-webkit-tap-highlight-color:transparent}
 input:focus-visible,textarea:focus-visible,select:focus-visible{box-shadow:var(--sys-focus)}
+/* An iPhone draws a date or a time as a button of its own and, while it does, puts the padding outside the width, whatever the
+   page says: the field ran out of its sheet, or over the one beside it. Without that look it keeps to its column. No computer's
+   browser does this, so it can't be seen there. */
+input:where([type="date"],[type="time"],[type="datetime-local"],[type="month"],[type="week"]){-webkit-appearance:none;appearance:none;box-sizing:border-box}
+input:where([type="date"],[type="time"],[type="datetime-local"],[type="month"],[type="week"])::-webkit-date-and-time-value{text-align:start}
+/* Only on an iPhone or iPad: an empty one has no text to be as wide as, so it gets a width; and where ZDZ.ui.emptyDate gave it
+   words, they stand in it. Other browsers write their own "mm/dd/yyyy". */
+@supports (-webkit-touch-callout:none){
+  input:where([type="date"],[type="month"]){min-width:7.5em}
+  input:where([type="time"],[type="week"]){min-width:5.5em}
+  input:where([type="datetime-local"]){min-width:12em}
+  input[data-zdz-empty]::before{content:attr(data-zdz-empty);color:var(--sys-text-ter);white-space:nowrap}
+}
+/* The arrow of a list is the browser's: on a dark field it has to be a light one. */
+:where([data-theme="dark"]) :where(select){color-scheme:dark}
+@media(prefers-color-scheme:dark){:where([data-theme="system"]) :where(select){color-scheme:dark}}
 a{color:var(--sys-brand);text-decoration:none;touch-action:manipulation}
 h1,h2,h3,h4,h5,h6{font-weight:var(--sys-font-wt-sb);line-height:1.25}
 /* Utility classes for the settings templates in app.js */
