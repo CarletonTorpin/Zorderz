@@ -2,8 +2,8 @@
  * ZDZHome: the top of the home screen for a business that chose what stands on it.
  *
  *   the question   "Who is this for?", once, on a site that has not begun (zdzData.home.ask)
- *   the day        the next visit, what needs doing, what is owed and what waits for a yes, "New estimate", and the first
- *                  steps (zdzData.home.day). Drawn with the page from zdzData.home.now, asked again (GET home/day) when an
+ *   the day        the next visit, what needs doing, what is owed and what waits for a yes, "New estimate", and one line
+ *                  about the setup (zdzData.home.day; ZDZHome.setup() opens it, zdz-setup.js). Drawn with the page from zdzData.home.now, asked again (GET home/day) when an
  *                  app is closed or the person comes back to the page
  *   Add apps       the tile that ends the grid, and its sheet: which apps stand on home (ZDZHome.add())
  *
@@ -59,8 +59,11 @@
 
   /* ------------------------------------------------------------ the question */
 
+  function zone() { try { return String(Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch (e) { return ''; } }
+
   function drawAsk(box) {
     box.innerHTML = '';
+    d.body.classList.add('zdz-asks');   // one question, and nothing to choose from under it: the answer decides what is there
     var card = el('div', 'zdz-day-card zdz-ask-who');
     card.appendChild(el('h3', '', T.askTitle));
     card.appendChild(el('p', 'zdz-day-sub', T.askLead));
@@ -71,8 +74,9 @@
       b.appendChild(el('span', 'zdz-day-sub', w[2]));
       b.addEventListener('click', function () {
         card.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
-        ui().busy(b, function () { return rest('/choice', { who: w[0] }); }).then(function () { window.location.reload(); }, function () {
+        ui().busy(b, function () { return rest('/choice', { who: w[0], zone: zone() }); }).then(function () { window.location.reload(); }, function () {
           card.querySelectorAll('button').forEach(function (x) { x.disabled = false; });
+          d.body.classList.remove('zdz-asks');   // it does not get through: the apps are there all the same
           say(T.failed);
         });
       });
@@ -142,40 +146,55 @@
     return b;
   }
 
-  /* the first steps: the server's, and "on your phone", which only the phone knows */
+  /*
+   * The setup: never in the way. On a site without an estimate one card says that somebody can start; after that it is one
+   * line, until everything is filled in or somebody takes it off. What a step is and where it leads: ZDZ_Home_Start.
+   */
+  function S() { return (window.ZDZSetup && ZDZSetup.may()) ? ZDZSetup.text : null; }
   function hiddenKey() { return 'zdz_steps_off_' + (zdzData.userId || 0); }
-  function steps(list) {
-    try { if (localStorage.getItem(hiddenKey())) { return null; } } catch (e) { /* storage blocked */ }
-    var all = (list || []).slice();
-    if (!all.length) { return null; }
-    if (onPhone()) { all.push({ key: 'phone', label: T.phone, done: standalone() }); }
-    if (!all.some(function (s) { return !s.done; })) { return null; }
-    var card = el('div', 'zdz-day-card zdz-day-steps'), top = el('div', 'zdz-day-steps-top'), ol = el('ul', '');
-    top.appendChild(el('h3', '', T.steps));
-    top.appendChild(btn(T.hide, 'quiet zdz-btn--sm', function () {
-      try { localStorage.setItem(hiddenKey(), '1'); } catch (e) { /* only for now */ }
-      if (card.parentNode) { card.parentNode.removeChild(card); }
-    }));
-    card.appendChild(top);
-    all.forEach(function (s) {
-      var li = el('li', s.done ? 'is-done' : ''), b = el(s.done ? 'span' : 'button', 'zdz-step');
-      b.appendChild(icon(s.done ? 'circle-check' : 'circle'));
-      b.appendChild(el('span', '', s.label));
-      if (s.done) {
-        b.appendChild(el('span', 'zdz-step-said', T.done));
-      } else {
-        b.type = 'button';
-        b.appendChild(icon('chevron-right'));
-        b.addEventListener('click', function () { step(s); });
-      }
-      li.appendChild(b);
-      ol.appendChild(li);
-    });
-    card.appendChild(ol);
-    return card;
+  function off() { try { return !!localStorage.getItem(hiddenKey()); } catch (e) { return false; } }
+  /** Every part of the setup: the server's, and "on your phone", which only the phone knows. Work in an app is none. */
+  function parts(list) {
+    var all = (list || []).filter(function (s) { return !s.app; });
+    if (all.length && onPhone() && d.getElementById('zdz-install-how')) { all.push({ key: 'phone', label: T.phone, done: standalone() }); }
+    return all;
   }
-  function step(s) {
-    if (s.key === 'clock' && window.ZDZClock && window.ZDZClock.ask()) { return; }
+  function steps(list) {
+    var t = S(), all = parts(list), begun = !(list || []).some(function (s) { return s.app && !s.done; }), done = all.filter(function (s) { return s.done; }).length;
+    if (!t || off() || !all.length || done === all.length) { return null; }
+    if (!begun) {
+      var card = el('div', 'zdz-day-card zdz-day-start');
+      card.appendChild(el('h3', '', t.start));
+      card.appendChild(el('p', 'zdz-day-sub', t.startSays));
+      card.appendChild(btn(t.all, 'secondary', function () { setup(list); }));
+      return card;
+    }
+    var row = el('button', 'zdz-day-setup');
+    row.type = 'button';
+    row.appendChild(el('span', '', t.all));
+    row.appendChild(el('span', 'zdz-day-sub', String(t.progress).replace('%1$d', done).replace('%2$d', all.length)));
+    row.appendChild(icon('chevron-right'));
+    row.addEventListener('click', function () { setup(list); });
+    return row;
+  }
+  /** "Fill it all in", from home, from Settings, or once more after the page started again. */
+  var coming = false;
+  function setup(list) {
+    if (!S() || coming) { return; }
+    var go = function (all) {
+      coming = false;
+      ZDZSetup.open(parts(all), {
+        hide: H.day && !off() ? function () { try { localStorage.setItem(hiddenKey(), '1'); } catch (e) { /* only for now */ } load(true); } : null,
+        changed: function () { if (H.day) { load(true); } },
+        other: elsewhere
+      });
+    };
+    if (list && list.length) { go(list); return; }
+    if (H.day) { coming = true; rest('/day').then(function (day) { go(day.steps); }, function () { coming = false; ZDZSetup.open(null, { other: elsewhere }); }); return; }
+    ZDZSetup.open(null, { other: elsewhere });
+  }
+  function elsewhere(s) {
+    if (s.key === 'password' && window.ZDZPassword) { ZDZPassword.ask(ZDZSetup.again); return; }
     if (s.key === 'phone') { var how = d.getElementById('zdz-install-how'); if (how) { how.click(); } return; }
     if (s.settings) {
       if (typeof window.switchView === 'function') { window.switchView('sv-settings'); }
@@ -183,8 +202,19 @@
       if (at) { setTimeout(function () { at.scrollIntoView({ block: 'start' }); }, 60); }
       return;
     }
-    if (s.app) { open(s.app, s.open); return; }
     if (s.url) { window.location.href = s.url; }
+  }
+
+  /** A site from before "Just me" set the clock may still go by world time: then every visit stands at the wrong hour. */
+  function clockNote(list) {
+    var t = S(), tz = zone(), open_ = (list || []).some(function (s) { return s.key === 'clock' && !s.done; });
+    if (!t || !open_ || !tz || /^(Etc\/|GMT|UTC|UCT|Zulu|Universal)/i.test(tz)) { return null; }
+    var b = el('button', 'zdz-day-note');
+    b.type = 'button';
+    b.appendChild(el('span', '', t.clockAsk));
+    b.appendChild(icon('chevron-right'));
+    b.addEventListener('click', function () { ZDZSetup.screen('clock').then(function (saved) { if (saved) { window.location.reload(); } }); });
+    return b;
   }
 
   function draw(day) {
@@ -192,7 +222,10 @@
     if (!box || !day) { return; }
     box.innerHTML = '';
     var first = steps(day.steps);
-    if (day.visit) { box.appendChild(visitCard(day.visit, day.later)); } else if (!first) { box.appendChild(freeCard()); }
+    var fresh = first && first.classList.contains('zdz-day-start');   // before the first estimate there is no calendar to speak of
+    if (day.visit) { box.appendChild(visitCard(day.visit, day.later)); } else if (!fresh) { box.appendChild(freeCard()); }
+    var world = clockNote(day.steps);
+    if (world) { box.appendChild(world); }
     (day.notes || []).forEach(function (n) { box.appendChild(note(n)); });
     if ((day.tiles || []).length) {
       var row = el('div', 'zdz-day-tiles');
@@ -291,7 +324,7 @@
 
   /* ------------------------------------------------------------ start */
 
-  window.ZDZHome = { add: add, addTile: addTile, load: load, _: { draw: draw, when: when } };
+  window.ZDZHome = { add: add, addTile: addTile, load: load, setup: setup, _: { draw: draw, when: when } };
 
   d.addEventListener('DOMContentLoaded', function () {
     var box = (H.ask || H.day) ? host() : null;

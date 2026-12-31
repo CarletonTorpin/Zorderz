@@ -300,6 +300,7 @@ final class ZEST_Script_Words {
 			'Name' => __( 'Name', 'zorderz' ),
 			'Email' => __( 'Email', 'zorderz' ),
 			'Phone' => __( 'Phone', 'zorderz' ),
+			'Phone and address' => __( 'Phone and address', 'zorderz' ),
 			'Address' => __( 'Address', 'zorderz' ),
 			'City' => __( 'City', 'zorderz' ),
 			'State' => __( 'State', 'zorderz' ),

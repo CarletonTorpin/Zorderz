@@ -504,15 +504,48 @@ class ZDZ_Business_Profile {
 
 	// ─────────────────────────────────────────────── the clock
 
-	/** A time zone as PHP writes it ("europe/berlin" → "Europe/Berlin"), or an offset ("+05:30"); '' for any other text. Pure. */
+	/**
+	 * Zones that browsers still report by an older name (Unicode keeps it for good), and their name today. Many servers know
+	 * only today's: PHP there goes by the system's own list, which leaves the old names out.
+	 */
+	const OLD_ZONES = [
+		'Africa/Asmera'        => 'Africa/Asmara',
+		'America/Buenos_Aires' => 'America/Argentina/Buenos_Aires',
+		'America/Catamarca'    => 'America/Argentina/Catamarca',
+		'America/Coral_Harbour' => 'America/Atikokan',
+		'America/Cordoba'      => 'America/Argentina/Cordoba',
+		'America/Godthab'      => 'America/Nuuk',
+		'America/Indianapolis' => 'America/Indiana/Indianapolis',
+		'America/Jujuy'        => 'America/Argentina/Jujuy',
+		'America/Louisville'   => 'America/Kentucky/Louisville',
+		'America/Mendoza'      => 'America/Argentina/Mendoza',
+		'Asia/Calcutta'        => 'Asia/Kolkata',
+		'Asia/Katmandu'        => 'Asia/Kathmandu',
+		'Asia/Rangoon'         => 'Asia/Yangon',
+		'Asia/Saigon'          => 'Asia/Ho_Chi_Minh',
+		'Atlantic/Faeroe'      => 'Atlantic/Faroe',
+		'Europe/Kiev'          => 'Europe/Kyiv',
+		'Pacific/Enderbury'    => 'Pacific/Kanton',
+		'Pacific/Ponape'       => 'Pacific/Pohnpei',
+		'Pacific/Truk'         => 'Pacific/Chuuk',
+	];
+
+	/**
+	 * A time zone as PHP writes it ("europe/berlin" → "Europe/Berlin"), by the name it has today ("Asia/Calcutta" →
+	 * "Asia/Kolkata"), or an offset ("+05:30"); '' for any other text. Pure.
+	 */
 	public static function known_timezone( $typed ) {
 		$t = str_replace( ' ', '_', trim( (string) $typed ) );
 		if ( preg_match( '/^[+-](?:0\d|1[0-4]):(?:00|30|45)$/', $t ) ) {
 			return $t;
 		}
-		foreach ( timezone_identifiers_list( DateTimeZone::ALL_WITH_BC ) as $z ) {
-			if ( 0 === strcasecmp( $z, $t ) ) {
-				return $z;
+		$known = timezone_identifiers_list( DateTimeZone::ALL_WITH_BC );
+		$now   = array_change_key_case( self::OLD_ZONES )[ strtolower( $t ) ] ?? '';
+		foreach ( '' !== $now ? [ $now, $t ] : [ $t ] as $name ) {   // a server with an older list may know only the old one
+			foreach ( $known as $z ) {
+				if ( 0 === strcasecmp( $z, $name ) ) {
+					return $z;
+				}
 			}
 		}
 		return '';
@@ -525,6 +558,7 @@ class ZDZ_Business_Profile {
 			return true;
 		}
 		$site = (string) wp_timezone_string();
+		$site = self::known_timezone( $site ) ?: $site;   // stored by its older name it is the same clock
 		return $site === $own || ( in_array( $own, [ 'UTC', '+00:00' ], true ) && in_array( $site, [ 'UTC', '+00:00' ], true ) );
 	}
 
@@ -1247,9 +1281,12 @@ class ZDZ_Business_Profile {
 		return [ 'w' => (int) $size[0], 'h' => (int) $size[1], 'ratio' => round( $size[0] / $size[1], 3 ) ];
 	}
 
-	/** Formatted single-line address, or '' when unset. */
+	/** Formatted single-line address, or '' when unset. A country alone is none: it may only be there for the money sign and the dates. */
 	public static function address_line() {
 		$a = self::get( 'contact.address', [] );
+		if ( '' === trim( ( $a['street'] ?? '' ) . ( $a['locality'] ?? '' ) . ( $a['region'] ?? '' ) . ( $a['postal'] ?? '' ) ) ) {
+			return '';
+		}
 		$parts = array_filter( [
 			$a['street'] ?? '',
 			trim( ( $a['locality'] ?? '' ) . ' ' . ( $a['region'] ?? '' ) . ' ' . ( $a['postal'] ?? '' ) ),

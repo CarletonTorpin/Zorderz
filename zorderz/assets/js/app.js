@@ -2191,6 +2191,11 @@ function renderSettings() {
         <div class="sr-left"><i data-lucide="layout-grid"></i><span class="sr-label">Apps Available</span></div>
         <div class="sr-right">${getVisibleApps().length}</div>
       </div>
+      ${window.ZDZHome && window.ZDZSetup && ZDZSetup.may() ? `<div class="settings-row mt-4">
+        <button class="btn btn-outline w-full" onclick="ZDZHome.setup()">
+          <i data-lucide="store"></i> ${escapeHtml(ZDZSetup.text.settings)}
+        </button>
+      </div>` : ''}
       ${window.ZDZHome && zdzData.home && zdzData.home.may ? `<div class="settings-row mt-4">
         <button class="btn btn-outline w-full" onclick="ZDZHome.add()">
           <i data-lucide="layout-grid"></i> ${escapeHtml(zdzData.home.text.choose)}

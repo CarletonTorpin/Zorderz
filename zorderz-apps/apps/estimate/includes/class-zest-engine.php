@@ -136,6 +136,9 @@ class ZEST_Estimate_Engine {
 		foreach ( $typed['phrases'] as $p ) {
 			$item = ZEST_Catalog::match( $p['words'] );
 			$item = is_array( $item ) ? $item : null;
+			if ( $item && null !== $p['price'] && ! empty( $item['attributes']['own_words'] ) && class_exists( 'ZDZ_Setup' ) && ! ZDZ_Setup::says_only( $p['words'], $item ) ) {
+				$item = null;   // a price remembered for "Door" does not make "door trim repair $80" a door
+			}
 			$why  = self::left_out( $p, null !== $item );
 			if ( $why ) {
 				$rejected[] = array( 'text' => $p['text'] ) + $why;
@@ -180,7 +183,7 @@ class ZEST_Estimate_Engine {
 			$gone = implode( '; ', array_filter( array_column( array_filter( $rejected, static function ( $r ) use ( $unknown ) { return $unknown !== $r['reason']; } ), 'reason' ) ) );
 			$out['error'] = trim( ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'is_empty' ) && ZDZ_Item_Engine::is_empty()
 				/* translators: %s: an amount of money */
-				? sprintf( __( 'Your price list is empty. Type a price after each thing, like "fix the stairs %s", or fill the list under Zorderz → Item Engine.', 'zorderz' ), $like )
+				? sprintf( __( 'Your price list is empty. Type a price after each thing, like "fix the stairs %s".', 'zorderz' ), $like )
 				/* translators: %s: an amount of money */
 				: sprintf( __( 'Nothing here is in your price list. Name things as they are called there, or type a price after each, like "fix the stairs %s".', 'zorderz' ), $like ) ) . ' ' . $gone );
 			$out['rejected'] = $rejected;
@@ -197,6 +200,9 @@ class ZEST_Estimate_Engine {
 					$unused[] = $li['description'];
 				}
 				unset( $items[ $k ]['typed'] );
+				if ( '' === (string) ( $li['item_id'] ?? '' ) && empty( $li['pb'] ) ) {
+					$items[ $k ]['own_price'] = true;   // the person's own words and price: "Remember these prices" may offer it (new.js)
+				}
 			} elseif ( (float) ( $li['unit_price'] ?? 0 ) <= 0 && ! in_array( $k, $inside, true ) ) {
 				$bare[] = $li['description'];
 			}

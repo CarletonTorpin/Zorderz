@@ -17,6 +17,49 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-31
+
+Nothing to fill in before the first estimate. In 2.3.0 somebody who works alone was sent from the home screen to long forms in
+wp-admin for the business's name, the prices, and the clock. Now all of it is on the front, one short screen at a time, asked for
+when it is needed, and every screen can be passed by. No table changes. Install the theme first, then the apps; the Charts hub, if
+you run one, when it suits you.
+
+### Added
+
+- **"Fill it all in"**: the business's name and phone, address, logo, prices, ways to pay, and clock, as six short screens in the
+  app. "Go through them" takes one after the other; Skip goes past any of them; each is saved by itself. It stands on home as one
+  line until everything is in or somebody takes it off, and for good under Settings → **Your business**, on a site with a team too.
+  The Business Profile and the Item Engine in wp-admin keep every other setting, and both write to the same places.
+- **The name is asked for when it matters**: once, before the first estimate or invoice is emailed. "Not now" holds nothing up.
+- **"Remember these prices for next time"** (single-operator mode): a price typed on an estimate for something the price list does not
+  have goes into the list when the estimate is saved. The next estimate finds it, one or several of it ("1 shelf" after
+  "2 shelves"), by whole words. Only what a person typed is offered: never a price that the list or an Ai put there. Where an Ai reads the words, that is what is typed
+  or changed in the lines afterwards. A price that is in
+  the list already is not changed this way.
+- **The job asks where it is**, when the estimate does not say, so that "Directions" is there on the day.
+
+### Changed
+
+- **"Just me" sets the clock** of the device it is pressed on, while the site has none. Until now that was a step of its own. Outside the
+  United States the country of that clock comes with it, while the business has named none, so the money sign and the dates are right from
+  the first estimate. A site that chose "Just me" earlier and still goes by world time gets one line about it on home.
+- **The home screen of a new site**: "Who is this for?" stands alone until it is answered. After "Just me" there is "New estimate" and
+  one card that says so, in place of the list of first steps.
+- **New estimate in single-operator mode** asks for a name and an email. The phone and the address are one press away.
+- A price typed after words that hold more than the name of a remembered item stays a line of its own ("door trim repair $80" is not a "Door").
+- "Choose another" on the "Set your clock" card opens the list of time zones on the front.
+- A logo with dark letters stands on white in the bottom bar when the app is dark.
+
+### Fixed
+
+- **"Set your clock" did nothing in some places**, among them Indiana, Louisville, India, and Ukraine. Browsers report 19 time zones by an
+  older name that many servers don't have. They are taken by today's name now, in the Business Profile too.
+- **An empty red dot on Team**, before the site had looked for messages the first time.
+- **Three wide initials** ("MWW", which every new WordPress starts with) were cut off in the side bar on a computer.
+
+Theme and apps bundle 2.4.0, Charts hub 2.4.0 (nothing in it changed but the number). The gateways are those of 2.2.0:
+documents gateway 1.1.0, media gateway 1.0.0. Estimates 1.32.0, Jobs 1.25.0; the other apps keep their version numbers.
+
 ## [2.3.0] - 2026-12-30
 
 For somebody who works alone. A new site asks one question, "Who is this for?", and "Just me" starts with seven apps and the

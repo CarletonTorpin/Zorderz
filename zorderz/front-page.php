@@ -122,8 +122,11 @@ get_header(); ?>
 	$bnav_logo_src      = '';
 	$bnav_name          = get_bloginfo( 'name' );
 	$bnav_monogram      = '';
+	$bnav_dark_ink      = false;   // artwork made for paper only: the dark bar puts a white chip behind it
 	if ( class_exists( 'ZDZ_Business_Profile' ) ) {
-		$bnav_logo_src = ZDZ_Business_Profile::logo( 'square', 'dark' )['url'];
+		$bnav_logo     = ZDZ_Business_Profile::logo( 'square', 'dark' );
+		$bnav_logo_src = $bnav_logo['url'];
+		$bnav_dark_ink = '' !== $bnav_logo_src && 'dark' === $bnav_logo['ink'];
 		$bnav_name     = ZDZ_Business_Profile::name();
 		$bnav_monogram = ZDZ_Business_Profile::initials();
 	}
@@ -138,7 +141,7 @@ get_header(); ?>
 		</button>
 		<button class="bnav-logo" id="bnav-logo" aria-label="<?php esc_attr_e( 'Settings', 'zorderz' ); ?>">
 			<?php if ( $bnav_logo_src ) : ?>
-				<img id="bnav-logo-img"
+				<img id="bnav-logo-img"<?php echo $bnav_dark_ink ? ' class="is-dark-ink"' : ''; ?>
 					src="<?php echo esc_url( $bnav_logo_src ); ?>"
 					alt="<?php echo esc_attr( $bnav_name ); ?>"
 					data-logo-dark="<?php echo esc_attr( $bnav_logo_dark ); ?>"

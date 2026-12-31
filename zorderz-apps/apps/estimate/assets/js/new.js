@@ -396,7 +396,9 @@
 			row.appendChild( K.btn( T( 'Not them' ), 'zest-btn-secondary', function () { c.pick = null; delete c.est.billing_cust_id; delete c.est.picked; c.asked = ''; drawWho( c ); drawSame( c ); keep( c ); } ) );
 			set.appendChild( row );
 		}
-		var known = !! ( c.pick || c.target ), boxes = K.h( 'div', 'zest-who' ), fold = known ? K.h( 'details', '' ) : null, sum = known ? fold.appendChild( K.h( 'summary', '' ) ) : null;
+		// Whoever works alone needs a name and an email to begin with: the rest is a press away, and the job asks for the address.
+		var more = on( cfg().solo ) && ! c.pick && ! c.target ? K.h( 'details', 'zest-who-more' ) : null, rest = K.h( 'div', 'zest-who' );
+		var known = !! ( c.pick || c.target ), boxes = K.h( 'div', 'zest-who' + ( more ? ' is-short' : '' ) ), fold = known ? K.h( 'details', '' ) : null, sum = known ? fold.appendChild( K.h( 'summary', '' ) ) : null;
 		function facts() {   // what is known of them, on one line
 			var held = c.pick && c.pick.withheld;
 			return [ c.pick ? '' : ( ( c.target && c.target.customer ) || w.name ), w.email || ( held && c.pick.mail ? T( 'email on file' ) : '' ), w.phone || ( held && c.pick.tel ? T( 'phone on file' ) : '' ), w.street, [ w.city, [ w.state, w.zip ].filter( Boolean ).join( ' ' ) ].filter( Boolean ).join( ', ' ) ].filter( Boolean ).join( ' \u00b7 ' ) || T( 'Email, phone, and address' );
@@ -418,15 +420,21 @@
 				if ( ! c.pick && ! c.target && [ 'name', 'email', 'phone' ].indexOf( b[ 0 ] ) !== -1 ) { find( c, false ); }
 			} );
 			l.appendChild( i );
-			boxes.appendChild( l );
+			( more && b[ 0 ] !== 'name' && b[ 0 ] !== 'email' ? rest : boxes ).appendChild( l );
 		} );
+		if ( more ) {
+			more.appendChild( K.h( 'summary', '', T( 'Phone and address' ) ) );
+			more.open = c.moreOpen === undefined ? !! ( w.phone || w.street || w.city || w.zip ) : c.moreOpen;
+			more.addEventListener( 'toggle', function () { c.moreOpen = more.open; } );
+			more.appendChild( rest );
+		}
 		if ( fold ) {
 			sum.textContent = facts();
 			fold.open = c.whoOpen === undefined ? ! ( w.email || ( c.pick && c.pick.withheld && c.pick.mail ) || ( c.target && c.target.priced !== undefined ) ) : c.whoOpen;   // nothing to write to them by: the boxes stand open
 			fold.addEventListener( 'toggle', function () { c.whoOpen = fold.open; } );
 			fold.appendChild( boxes );
 			set.appendChild( fold );
-		} else { set.appendChild( boxes ); }
+		} else { set.appendChild( boxes ); if ( more ) { set.appendChild( more ); } }
 		if ( c.pick && c.pick.withheld && ( c.pick.mail || c.pick.tel ) ) { set.appendChild( K.h( 'div', 'zest-note', T( 'What is on file is kept for their salesperson. The estimate still goes to them.' ) ) ); }
 		host.appendChild( set );
 	}
@@ -577,7 +585,18 @@
 		}
 		if ( c.form && c.form.i === -1 ) { host.appendChild( c.form.node ); }
 		if ( focus && focus.focus ) { focus.focus(); }
+		offerKeep( c );
 	}
+
+	/**
+	 * Prices somebody typed for things the price list does not have: not the ones that the list or an Ai put there. Whoever works alone fills the list this way, by writing estimates
+	 * (ZDZSetup.keep()); a team's list is kept by whoever keeps it.
+	 */
+	function typedPrices( c ) {
+		if ( ! on( cfg().solo ) || ! window.ZDZSetup || ! window.ZDZSetup.may() || ! sees() ) { return []; }
+		return c.est.line_items.filter( function ( li ) { return li.own_price && ! li.item_id && ! li.pb && ! li.is_discount && li.description && Number( li.unit_price ) > 0; } ).map( function ( li ) { return { name: li.description, price: Number( li.unit_price ) }; } );
+	}
+	function offerKeep( c ) { if ( c.keepRow ) { c.keepRow.hidden = ! typedPrices( c ).length; } }
 
 	/** A line with a price that the business puts on each of its estimates: the server puts it on when this is saved, so there is nothing to change on it here. */
 	function ours( c, li ) {
@@ -677,6 +696,7 @@
 				var p = i < 0 && ! get.price.value.trim() ? '' : figure( get.price, true );
 				if ( p === null ) { return; }
 				if ( i >= 0 && m.price === undefined ) { m.price = Number( li.unit_price ) || 0; }
+				if ( p !== '' && ( i < 0 || Number( p ) !== ( Number( li.unit_price ) || 0 ) ) ) { now.own_price = true; }   // see typedPrices()
 				now.unit_price = p === '' ? null : Number( p );   // null: the server looks for one
 			} else if ( i < 0 ) { now.unit_price = null; }
 			if ( get.size ) { now.dimensions = get.size.value.trim(); }
@@ -868,6 +888,17 @@
 		if ( ! c.target ) { whose( host, c.whose, function ( id ) { c.whose = id; } ); }
 		c.go = K.btn( c.target ? T( 'Put it on #%s', c.target.number ) : ( on( cfg().billing ) ? T( 'Send to billing' ) : T( 'Save the estimate' ) ), 'zest-btn-primary', function () { press( c, false ); } );
 		c.go.id = 'zest-create';
+		if ( window.ZDZSetup ) {
+			var tick = K.h( 'input', '' );
+			c.keepRow = K.h( 'label', 'zest-tick zest-keep-prices' );
+			tick.type = 'checkbox';
+			tick.checked = c.keepIt !== false;
+			tick.addEventListener( 'change', function () { c.keepIt = tick.checked; } );
+			c.keepRow.appendChild( tick );
+			c.keepRow.appendChild( K.h( 'span', '', window.ZDZSetup.text.keep ) );
+			host.appendChild( c.keepRow );
+			offerKeep( c );
+		}
 		row.appendChild( c.go );
 		host.appendChild( row );
 		c.say = K.h( 'div', 'zest-note' );
@@ -883,6 +914,7 @@
 	 * its answer was lost: the reading is given to one press only, so nothing is made twice.
 	 */
 	function make( its, tried ) {
+		its.est = Object.assign( {}, its.est, { line_items: ( its.est.line_items || [] ).map( function ( li ) { li = Object.assign( {}, li ); delete li.own_price; return li; } ) } );   // it says who typed the price, for this screen only
 		var n = tried || 0, data = its.target ? { id: its.target.id, estimate: its.est, job: its.job, over: its.over ? '1' : '' } : { estimate: its.est, job: its.job };
 		if ( its.target && its.target.bill ) { data.bill = its.target.bill; }
 		if ( ! its.target && its.whose ) { data.for_user = its.whose; }
@@ -948,6 +980,8 @@
 
 	/** It is an estimate now: its own sheet opens, and the box is empty for the next one. */
 	function made( c, d ) {
+		var kept = c.keepRow && c.keepIt !== false ? typedPrices( c ) : [];
+		if ( kept.length ) { window.ZDZSetup.keep( kept ); }
 		if ( cur === c ) { cur = null; compose(); }
 		if ( c.words !== undefined && E.input.value === c.words ) { emptyBox(); }
 		wipe( E.asks );

@@ -131,7 +131,7 @@ foreach ( $it as $f ) {
 			check( str_contains( $args, 'zdz_team_file_post(' ) || 1 === preg_match( "/'post_status'\\s*=>\\s*'private'/", $args ), "$where stores a private media item" );
 		}
 		// The name: random by the helpers, by the app's own callback, or made just before (the paper's pages and the chat).
-		$own = array( 'class-zagr-paper.php' => 'self::random_name(', 'class-zim-attachments.php' => 'bin2hex( random_bytes( 16 ) )' )[ basename( $p ) ] ?? '';
+		$own = array( 'class-zagr-paper.php' => 'self::random_name(', 'class-zim-attachments.php' => 'bin2hex( random_bytes( 16 ) )', 'class-zdz-setup.php' => 'bin2hex( random_bytes( 16 ) )' )[ basename( $p ) ] ?? '';
 		if ( 'wp_insert_attachment' !== $call[1] ) {
 			check( str_contains( $args, 'zdz_team_file_overrides(' ) || str_contains( $args, 'zdz_team_file_name(' ) || str_contains( $args, 'unique_filename_callback' ) || ( str_contains( $args, '$file_array' ) && str_contains( $src, 'zdz_team_file_name(' ) ) || ( '' !== $own && str_contains( $src, $own ) ), "$where stores it under a random name" );
 		}

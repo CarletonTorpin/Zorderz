@@ -16,11 +16,14 @@
  *       over    the keys of visits that are finished before their time was up
  *       tiles   { key, value, label, app, open, order }: one figure each
  *       notes   { key, text, app, open, order }: a sentence with something to do in it
- *       steps   { key, label, done, app, open, url, order }: what a new site needs once; gone when all are done
+ *       steps   { key, label, done, says, order }: what a new site needs once. None of it stands in anybody's way: home says one
+ *               line about it ("Fill it all in"), and each thing is asked for when it is needed (ZDZ_Setup). Where a step
+ *               leads: `screen` (a screen of assets/js/zdz-setup.js), `settings` (a part of the Settings screen), app and open (work to
+ *               do in an app: not a part of the setup), or `url`
  *
  * ONE QUESTION ("Who is this for?") is asked once, at the top of the home screen, of the administrator of a site with one
- * person and no work in it yet. "Just me" sets the starting apps, the day, single-operator mode in Jobs, and the password
- * as a second way to sign in. "Me and a team" changes nothing on a site as it ships. Both are ordinary settings that a setup file carries, and
+ * person and no work in it yet. "Just me" sets the starting apps, the day, single-operator mode in Jobs, the password
+ * as a second way to sign in, and the clock of the device it was pressed on while the site has none. "Me and a team" changes nothing on a site as it ships. Both are ordinary settings that a setup file carries, and
  * each can be changed by itself.
  *
  * Filters: zdz_home_start_apps (the starting apps), zdz_home_needs (what an app needs before it does anything),
@@ -50,7 +53,6 @@ final class ZDZ_Home_Start {
 	public static function init(): void {
 		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
 		add_filter( 'body_class', array( __CLASS__, 'body_class' ) );
-		add_filter( self::DAY, array( __CLASS__, 'own_steps' ), 5, 2 );
 	}
 
 	/* ------------------------------------------------------------------ which apps */
@@ -329,10 +331,7 @@ final class ZDZ_Home_Start {
 			'free'       => __( 'Nothing booked yet', 'zorderz' ),
 			'freeSays'   => __( 'Your next visit shows here, with the address and a button to call.', 'zorderz' ),
 			'newOne'     => __( 'New estimate', 'zorderz' ),
-			'steps'      => __( 'First steps', 'zorderz' ),
-			'done'       => __( 'Done', 'zorderz' ),
 			'phone'      => __( 'Put this app on your phone', 'zorderz' ),
-			'hide'       => __( 'Hide these', 'zorderz' ),
 		);
 	}
 
@@ -358,10 +357,64 @@ final class ZDZ_Home_Start {
 	}
 
 	public static function rest_choice( WP_REST_Request $r ) {
-		if ( ! self::choose( (string) $r->get_param( 'who' ) ) ) {
+		$who = (string) $r->get_param( 'who' );
+		if ( ! self::choose( $who ) ) {
 			return new WP_Error( 'zdz_home_choice', __( 'Choose one of the two.', 'zorderz' ), array( 'status' => 400 ) );
 		}
-		return rest_ensure_response( array( 'success' => true ) );
+		$zone = 'alone' === $who ? self::clock_of( (string) $r->get_param( 'zone' ) ) : '';
+		return rest_ensure_response( array( 'success' => true, 'zone' => $zone ) );
+	}
+
+	/**
+	 * Somebody who works alone stands where the business is: their device's time zone is the site's, while it has none. World
+	 * time is no answer, a device on it knows no better. The zone, or ''.
+	 */
+	private static function clock_of( string $zone ): string {
+		if ( ! class_exists( 'ZDZ_Site_Clock' ) ) {
+			return '';
+		}
+		if ( ! ZDZ_Site_Clock::unset_yet() ) {
+			self::country_of( (string) wp_timezone_string() );   // set in WordPress before the app was opened
+			return '';
+		}
+		if ( '' === $zone || 1 === preg_match( '#^(?:Etc/|GMT|UTC|UCT|Zulu|Universal)#i', $zone ) ) {
+			return '';
+		}
+		$set = ZDZ_Site_Clock::set( $zone );
+		if ( is_wp_error( $set ) ) {
+			return '';
+		}
+		self::country_of( $set );
+		return $set;
+	}
+
+	/**
+	 * A clock in London says pounds, too: the country of the zone is the business's while it has named none and the one it
+	 * would go by is another. The money sign, the dates, and the words of an address follow it (Fill it all in → Your address).
+	 */
+	private static function country_of( string $zone ): void {
+		$own = get_option( ZDZ_Business_Profile::OPTION, array() );
+		if ( is_array( $own ) && ( trim( (string) ( $own['contact']['address']['country'] ?? '' ) ) . trim( (string) ( $own['locale']['currency'] ?? '' ) ) ) !== '' ) {
+			return;
+		}
+		$zone = ZDZ_Business_Profile::known_timezone( $zone );   // by the name it has today, which every server knows
+		if ( '' === $zone ) {
+			return;
+		}
+		$cc = class_exists( 'IntlTimeZone' ) ? (string) IntlTimeZone::getRegion( $zone ) : '';
+		if ( 1 !== preg_match( '/^[A-Z]{2}$/', $cc ) ) {
+			try {
+				$at = ( new DateTimeZone( $zone ) )->getLocation();
+			} catch ( \Throwable $e ) {
+				return;   // an offset like "+02:00" is no place
+			}
+			$cc = strtoupper( (string) ( is_array( $at ) ? ( $at['country_code'] ?? '' ) : '' ) );
+		}
+		if ( 1 !== preg_match( '/^[A-Z]{2}$/', $cc ) || 'ZZ' === $cc || $cc === ZDZ_Business_Profile::country() || $cc !== ZDZ_Business_Profile::known_country( $cc ) ) {
+			return;
+		}
+		$name = class_exists( 'Locale' ) ? (string) Locale::getDisplayRegion( '-' . $cc, 'en' ) : '';
+		ZDZ_Business_Profile::set( array( 'contact' => array( 'address' => array( 'country' => $cc === ZDZ_Business_Profile::known_country( $name ) ? $name : $cc ) ) ), 'setup' );
 	}
 
 	/** { apps: [ids], or "all"; day: true or false }. */
@@ -446,45 +499,5 @@ final class ZDZ_Home_Start {
 		$rows = array_values( array_filter( (array) $rows, 'is_array' ) );
 		usort( $rows, static function ( $a, $b ) { return (int) ( $a['order'] ?? 50 ) <=> (int) ( $b['order'] ?? 50 ); } );
 		return $rows;
-	}
-
-	/** The theme's own steps: the time zone, the business's name, and the prices, for whoever may set them. */
-	public static function own_steps( $day, $uid = 0 ) {
-		if ( ! is_array( $day ) || ! user_can( (int) $uid, 'manage_options' ) ) {
-			return $day;
-		}
-		$phone = class_exists( 'ZDZ_Business_Profile' ) ? trim( (string) ZDZ_Business_Profile::get( 'contact.phone', '' ) ) : '';   // the name is never empty: the site's own stands in
-		if ( class_exists( 'ZDZ_Site_Clock' ) && ZDZ_Site_Clock::unset_yet() ) { // one that was set, by a setup file or by hand, was never a step
-			$day['steps'][] = array(
-				'key'   => 'clock',
-				'label' => __( 'Set your clock', 'zorderz' ),
-				'done'  => false,
-				'url'   => admin_url( 'options-general.php#timezone_string' ),
-				'order' => 5,
-			);
-		}
-		$day['steps'][] = array(
-			'key'   => 'business',
-			'label' => __( 'Put in your business name and phone', 'zorderz' ),
-			'done'  => '' !== $phone,
-			'url'   => admin_url( 'admin.php?page=zdz-business-profile' ),
-			'order' => 10,
-		);
-		$day['steps'][] = array(
-			'key'   => 'prices',
-			'label' => __( 'Put in your prices', 'zorderz' ),
-			'done'  => self::has_prices(),
-			'url'   => admin_url( 'admin.php?page=zdz-item-engine' ),
-			'order' => 20,
-		);
-		return $day;
-	}
-
-	private static function has_prices(): bool {
-		try {
-			return class_exists( 'ZDZ_Item_Engine' ) && ZDZ_Item_Engine::item_count() > 0;
-		} catch ( \Throwable $e ) {
-			return false;
-		}
 	}
 }

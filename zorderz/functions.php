@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.3.0' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.4.0' );
 }
 /**
  * The REST namespace, in exactly one place.
@@ -334,6 +334,8 @@ ZDZ_Place_Names::boot();
 ZDZ_Geocoder_Settings::boot();
 require_once get_template_directory() . '/inc/class-zdz-home-start.php';       // ZDZ_Home_Start: which apps stand on home, the day at the top, and the one question a new site asks
 ZDZ_Home_Start::init();
+require_once get_template_directory() . '/inc/class-zdz-setup.php';            // ZDZ_Setup: what a business says about itself, on the front and as it goes
+ZDZ_Setup::init();
 require_once get_template_directory() . '/inc/class-zdz-turned-off.php';       // Zorderz → Turned off as it ships: every feature that waits for a switch or a value, and whether it is on here
 ZDZ_Turned_Off::init();
 require_once get_template_directory() . '/inc/class-zdz-media-location.php';   // ZDZ_Media_Location — media-set location classifier (answers with one word, never a coordinate).
@@ -500,6 +502,10 @@ add_action( 'wp_enqueue_scripts', function() {
 	// The day at the top of home, "Add apps", and the one question of a new site. After the kit, and before the page starts.
 	wp_enqueue_style( 'zdz-home-css', get_template_directory_uri() . '/assets/css/home.css', [ 'zdz-app-css', 'zdz-kit-css' ], $asset_ver( '/assets/css/home.css' ) );
 	wp_enqueue_script( 'zdz-home-js', get_template_directory_uri() . '/assets/js/zdz-home.js', [ 'zdz-app-js', 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-home.js' ), true );
+	// "Fill it all in", and the one thing that is asked when it is needed: for whoever may set the business up. Before the apps, which ask it.
+	if ( ZDZ_Setup::may( (int) get_current_user_id() ) ) {
+		wp_enqueue_script( 'zdz-setup-js', get_template_directory_uri() . '/assets/js/zdz-setup.js', [ 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-setup.js' ), true );
+	}
 	// Settings → Password, where a password is a second way in.
 	if ( ZDZ_Password_Signin::may( (int) get_current_user_id() ) ) {
 		wp_enqueue_script( 'zdz-password-js', get_template_directory_uri() . '/assets/js/zdz-password.js', [ 'zdz-kit-js' ], $asset_ver( '/assets/js/zdz-password.js' ), true );
@@ -642,6 +648,7 @@ add_action( 'wp_enqueue_scripts', function() {
 		'askHint'        => ZDZ_Orchestrator::quick_hint_pattern(),
 		// The apps this business keeps on home (null: every app), the day at the top, and the question a new site asks.
 		'home'           => ZDZ_Home_Start::for_js( (int) $user_id ),
+		'setup'          => ZDZ_Setup::for_js( (int) $user_id ),   // null for whoever may not
 		'password'       => ZDZ_Password_Signin::for_js( (int) $user_id ),   // Settings → Password; null where a password opens nothing here
 		// ── end home screen ──
 		'themeVersion'   => $version,

@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { page, read } from './support/mini-dom.mjs';
 
-const TEXT = { askTitle: 'Who is this for?', askLead: 'x', alone: 'Just me', aloneSays: 'few', team: 'Me and a team', teamSays: 'all', add: 'Add apps', addTitle: 'Apps on your home screen', addLead: 'y', ready: 'Ready to use', connect: 'Connect something first', forTeam: 'For when you have a team', needs: 'Needs %s', dayTop: 'Show my day', dayTopSays: 'z', every: 'Show every app', save: 'Save', one: 'Leave at least one app on.', saved: 'ok', failed: 'no', next: 'Next', now: 'Now', today: 'today', tomorrow: 'tomorrow', started: 'Started', open: 'Open', directions: 'Directions', call: 'Call', later: 'and %d more today', free: 'Nothing booked yet', freeSays: 'f', newOne: 'New estimate', steps: 'First steps', done: 'Done', phone: 'Put this app on your phone', hide: 'Hide these', hired: 'I have a team now', hiredSays: 'h' };
+const TEXT = { askTitle: 'Who is this for?', askLead: 'x', alone: 'Just me', aloneSays: 'few', team: 'Me and a team', teamSays: 'all', add: 'Add apps', addTitle: 'Apps on your home screen', addLead: 'y', ready: 'Ready to use', connect: 'Connect something first', forTeam: 'For when you have a team', needs: 'Needs %s', dayTop: 'Show my day', dayTopSays: 'z', every: 'Show every app', save: 'Save', one: 'Leave at least one app on.', saved: 'ok', failed: 'no', next: 'Next', now: 'Now', today: 'today', tomorrow: 'tomorrow', started: 'Started', open: 'Open', directions: 'Directions', call: 'Call', later: 'and %d more today', free: 'Nothing booked yet', freeSays: 'f', newOne: 'New estimate', phone: 'Put this app on your phone', hired: 'I have a team now', hiredSays: 'h' };
 const APPS = [{ id: 'estimate-creator', nm: 'Estimates', desc: 'd', icon: 'x' }, { id: 'jobs', nm: 'Jobs', desc: 'd', icon: 'x' }, { id: 'charts', nm: 'Charts', desc: 'd', icon: 'x' }, { id: 'team-roles', nm: 'Team Roles', desc: 'd', icon: 'x' }];
 const LIST = [{ id: 'estimate-creator', on: true, needs: '', team: false, start: 2 }, { id: 'jobs', on: true, needs: '', team: false, start: 1 }, { id: 'charts', on: false, needs: 'a <b>computer</b>', team: false }, { id: 'team-roles', on: false, needs: '', team: true }];
 const DAY = { visit: { name: 'Riley <b>Example</b>', what: 'Service visit', address: '12 Sample St', phone: '(555) 555-0188', app: 'jobs', open: { project_id: 'P1' }, started: false, near: 'today', day: '', time: '3:30 pm', act: { label: 'Start', action: 'zjob_set_status', data: { nonce: 'n', id: 7, status: 'in_progress', expected: 'open' } } }, later: 1, notes: [{ key: 'to_bill', text: '1 finished job has no invoice yet', app: 'estimate-creator', open: { estimate_id: 3 } }], tiles: [{ key: 'owed', value: 352.5, money: true, label: 'Owed to you', app: 'estimate-creator', open: { tab: 'invoices' } }, { key: 'waiting', value: 2, label: 'Waiting for a yes', app: 'estimate-creator', open: { tab: 'open' } }], steps: [] };
@@ -50,16 +50,12 @@ test('Start is the app\'s own request, and the day is asked for again', async ()
   assert.ok(!h.btn('Start') || words(h.btn('Start')) !== 'Start', 'once is enough');
 });
 
-test('with nothing yet it is still of use: the first steps, or a plain word, and New estimate', () => {
-  const empty = { visit: null, later: 0, notes: [], tiles: [], steps: [{ key: 'prices', label: 'Put in your prices', done: true }, { key: 'estimate', label: 'Write your first estimate', done: false, app: 'estimate-creator', open: { tab: 'new' } }] };
+test('with nothing yet it is of use at once: New estimate, and nothing to fill in first (setup.test.mjs has the rest)', () => {
+  const empty = { visit: null, later: 0, notes: [], tiles: [], steps: [] };
   const h = home({ now: empty });
-  assert.match(words(h.at()), /First steps.*Put in your pricesDone.*Write your first estimate.*Put this app on your phone/);
-  assert.doesNotMatch(words(h.at()), /Nothing booked/);
-  h.btn('Write your first').click();
+  assert.match(words(h.at()), /Nothing booked yet/);
+  h.btn('New estimate').click();
   assert.deepEqual(h.opened, [['estimate-creator', { tab: 'new' }]]);
-  h.btn('Hide these').click();
-  assert.doesNotMatch(words(h.at()), /First steps/);
-  assert.match(words(home({ now: { ...empty, steps: [] } }).at()), /Nothing booked yet/);
 });
 
 test('a home without the day, or without a choice, draws nothing at the top', () => {
@@ -68,12 +64,19 @@ test('a home without the day, or without a choice, draws nothing at the top', ()
 
 /* ---- the question, and Add apps */
 
-test('the question is two answers, and the page starts again with the one that was given', async () => {
+test('the question is two answers, alone on its screen, and the page starts again with the one that was given', async () => {
   const h = home({ ask: true, day: false, now: null }, { success: true });
+  assert.ok(h.p.doc.body.classList.contains('zdz-asks'), 'the apps wait for the answer');
+  assert.ok(!home().p.doc.body.classList.contains('zdz-asks'));
+  const off = home({ ask: true, day: false, now: null });
+  off.p.win.fetch = async () => { throw new Error('no signal'); };
+  off.btn('Just me').click();
+  await off.p.after(20);
+  assert.ok(!off.p.doc.body.classList.contains('zdz-asks'), 'when it does not get through, the apps are there');
   assert.match(words(h.at()), /Who is this for\?.*Just me.*Me and a team/);
   h.btn('Just me').click();
   await h.p.after(20);
-  assert.deepEqual(h.sent.map((s) => [s.url.split('/').pop(), s.body]), [['choice', { who: 'alone' }]]);
+  assert.deepEqual(h.sent.map((s) => [s.url.split('/').pop(), s.body]), [['choice', { who: 'alone', zone: Intl.DateTimeFormat().resolvedOptions().timeZone }]], 'with the clock of this device');
 });
 
 test('Add apps says what is ready, what needs a connection, and what is for a team, and keeps the order', async () => {
@@ -147,6 +150,36 @@ test('alone: a job starts when the business opens, and takes what it usually tak
   await b.p.after(60);
   const s = b.p.doc.querySelector('.zdz-sheet'), t = s.querySelector('input[type=time]');
   assert.deepEqual([t.value, Number(t.step), s.querySelector('select').value], ['07:30', 1800, '90']);
+});
+
+test('alone: the job asks where it is when the estimate does not say, and only then', async () => {
+  const b = await bridge(true, [], {}, { ...DETAIL, has_address: false });
+  b.btn('Make it a job').click();
+  await b.p.after(60);
+  const s = b.p.doc.querySelector('.zdz-sheet'), at = [...s.querySelectorAll('label')].find((l) => /^Address \(optional\)/.test(words(l)));
+  at.querySelector('input').value = ' 12 Sample St, Springfield ';
+  b.btn('Make the job').click();
+  await b.p.after(60);
+  assert.equal(b.sent.find((f) => f.action === 'zjob_create_from_estimate').customer_address, '12 Sample St, Springfield');
+  for (const known of [{ has_address: true }, {}]) {   // it is there, or an Estimates from before this one does not say
+    const k = await bridge(true, [], {}, { ...DETAIL, ...known });
+    k.btn('Make it a job').click();
+    await k.p.after(60);
+    assert.doesNotMatch(words(k.p.doc.querySelector('.zdz-sheet')), /Address/);
+  }
+});
+
+test('alone: before the first email the business\'s name is asked for; the email waits for the answer and for nothing else', async () => {
+  const s = sheet({ alone: true });
+  let answer = null;
+  const asked = [];
+  s.p.win.ZDZSetup = { need: (what) => { asked.push(what); return new Promise((done) => { answer = done; }); } };
+  s.btn('Email it').click();
+  await s.p.after(10);
+  assert.deepEqual([asked, s.posts.length], [['name'], 0]);
+  answer(false);
+  await s.p.after(10);
+  assert.equal(s.posts[0][0], 'zest_approve');
 });
 
 test('alone: an estimate that is a job already is not made one again', async () => {

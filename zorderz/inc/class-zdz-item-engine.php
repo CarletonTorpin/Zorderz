@@ -678,11 +678,13 @@ class ZDZ_Item_Engine {
 			// The display name is always an implicit alias.
 			$aliases = $item['aliases'];
 			if ( '' !== $item['display_name'] ) {
-				$aliases[] = $item['display_name'];
+				// One made on the front (ZDZ_Setup) is known by whole words only: nobody chose its words with care, and "tap" is not in "tape".
+				$aliases[] = empty( $item['attributes']['own_words'] ) ? $item['display_name'] : [ 'value' => $item['display_name'], 'match_mode' => 'word_boundary' ];
 			}
 			foreach ( $aliases as $a ) {
 				$value = is_array( $a ) ? ( $a['value'] ?? '' ) : $a;
 				$mode  = is_array( $a ) ? ( $a['match_mode'] ?? 'substring' ) : 'substring';
+				$mode  = 'word_boundary' === $mode && ! empty( $item['attributes']['own_words'] ) ? 'whole_words' : $mode;
 				$norm  = self::normalize( $value );
 				if ( '' === $norm ) {
 					continue;
@@ -692,7 +694,7 @@ class ZDZ_Item_Engine {
 					'len'      => mb_strlen( $norm ),
 					'id'       => $item['id'],
 					'priority' => $item['match_priority'],
-					'mode'     => in_array( $mode, [ 'substring', 'word_boundary', 'exact' ], true ) ? $mode : 'substring',
+					'mode'     => in_array( $mode, [ 'substring', 'word_boundary', 'whole_words', 'exact' ], true ) ? $mode : 'substring',
 					'type'     => $item['type'],
 					'subtype'  => $item['subtype'],
 				];
@@ -709,6 +711,8 @@ class ZDZ_Item_Engine {
 		switch ( $mode ) {
 			case 'exact':
 				return $alias === $text;
+			case 'whole_words':   // as word_boundary, in every script: "кран" is not in "крановщик"
+				return (bool) preg_match( '/(?<![\p{L}\p{M}\p{N}])' . preg_quote( $alias, '/' ) . '(?![\p{L}\p{M}\p{N}])/u', $text );
 			case 'word_boundary':
 				return (bool) preg_match( '/(?<![a-z0-9])' . preg_quote( $alias, '/' ) . '(?![a-z0-9])/u', $text );
 			case 'substring':

@@ -23,11 +23,12 @@
     var b = el('button', 'btn btn-outline w-full', P.has ? T.change : T.set);
     b.type = 'button';
     b.style.marginTop = '12px';
-    b.addEventListener('click', ask);
+    b.addEventListener('click', function () { ask(); });
     host.appendChild(b);
   }
 
-  function ask() {
+  /** before: called when it is saved, before the page starts again. */
+  function ask(before) {
     var T = P.text, body = el('form', 'zdz-pw-sheet'), label = el('label', '', T.box), box = el('input'), user = el('input'), row = el('div', 'zdz-pw-row'), keep = el('p', 'zdz-day-sub', T.keep);
     // the phone's own password keeper needs to know whose it is
     user.type = 'email'; user.autocomplete = 'username'; user.value = P.email || ''; user.hidden = true; user.tabIndex = -1;
@@ -49,6 +50,7 @@
     var save = function () {
       return rest('/set', { password: box.value }).then(function () {
         if (window.showToast) { window.showToast(T.saved); }
+        if (typeof before === 'function') { before(); }
         setTimeout(function () { window.location.reload(); }, 600);   // this device has a new sign-in: the page starts again with it
       });
     };
@@ -57,5 +59,6 @@
     setTimeout(function () { box.focus(); }, 300);
   }
 
+  window.ZDZPassword = { ask: ask, may: function () { return !!P; } };
   d.addEventListener('DOMContentLoaded', draw);
 })();
