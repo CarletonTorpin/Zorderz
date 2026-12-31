@@ -45,11 +45,11 @@ Plan for these hand-offs and ask for them at the moment you need them:
 | They say | You do |
 |---|---|
 | Just looking around | Load **TestCo**, the made-up company (Tools -> Zorderz Data), on a site they can throw away. The Home Screen then offers a guided tour: tell them about it, and let them take it |
-| My own business, and I work alone | Read in their setup file if they have one; otherwise the walk below. Then put away the apps they do not need |
-| My own business, with a team | The walk below |
+| My own business, and I work alone | Open the home screen. It asks **"Who is this for?"**, and they press **Just me**. Read in their setup file if they have one. Then they write their first estimate. No form comes first: Zorderz asks for the rest when it needs it |
+| My own business, with a team | Open the home screen and let them press **Me and a team**. Then the walk below |
 | Moving from another Zorderz | Import the Company Data file (a trial run first) |
 
-The walk is one stop at a time: who they are, three things they sell with prices, a first estimate made together, their people, signing in on their phones, and what to connect later. **Step 8 of the install guide has each stop, with the screens and the buttons.** Ask for what a stop needs in one message, show the result, and let them stop whenever they like. Never invent business data. Connect providers through the hand-offs in section 2, only when they ask for what a provider brings.
+The walk, for a business with a team, is one stop at a time: who they are, three things they sell with prices, a first estimate made together, their people, signing in on their phones, and what to connect later. **Step 8 of the install guide has each stop, with the screens and the buttons.** Ask for what a stop needs in one message, show the result, and let them stop whenever they like. Never invent business data. Connect providers through the hand-offs in section 2, only when they ask for what a provider brings.
 
 Charts of the business's own sales come from the optional hub, on a Mac or a Linux computer that stays on: [`docs/HUB-FOR-AI.md`](docs/HUB-FOR-AI.md).
 
@@ -59,8 +59,8 @@ Charts of the business's own sales come from the optional hub, on a Mac or a Lin
 - `SITE/zdz-manifest.json?n=1` returns JSON (signed out too), and `SITE/wp-json/?n=1` lists `zorderz/v1`. Put a new number there each time: managed hosts keep copies of these pages, and an old copy looks like a failed install. Signed-in checks need no Application Password in a browser: send the nonce from `SITE/wp-admin/admin-ajax.php?action=rest-nonce` as `X-WP-Nonce` with the session's cookies.
 - **Tools -> Zorderz Integration Health -> Run All Checks** passes every check. A fresh install passes them all once the time zone is set; the billing check passes while billing is not connected. Its "Plugin Discovery" line counts app screens, not apps, so it need not match the 32 apps: some apps work in the background with no screen, and an app can have two.
 - No admin notice about a missing theme or a failed app.
-- The home screen (the site's front page, signed in) shows the app tiles, and an app opens with a Back button.
-- Signed out, in a private window, `SITE/` and `SITE/wp-admin/` show the sign-in page with the business's name, and the person knows how to sign in.
+- The home screen (the site's front page, signed in) shows the app tiles, and an app opens with a Back button. On a new site it first asks **"Who is this for?"**, and the tiles come with the answer. The answer is the person's, not yours.
+- Signed out, in a private window, `SITE/` and `SITE/wp-admin/` show the sign-in page with the business's name (the site's title, until the business has one), and the person knows how to sign in.
 - **Zorderz -> Ai usage** says what is still missing, until the person has finished setup.
 - The person has answered the question of section 4, and has seen the result on their own screen.
 

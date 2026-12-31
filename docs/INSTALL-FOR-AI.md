@@ -20,7 +20,7 @@ There are two independent choices. Make both before you start.
 
 **How the install gets its data:**
 - **Import a Company Data bundle (fast, complete).** If you have a bundle exported from another Zorderz install, import it. It restores the entire business (settings, catalog, roster, estimates, orders, receipts, chats, knowledge base, internal messaging, media files) and the WordPress site settings in one step. This is the fastest way to a populated, ready-to-use install. See step 8A.
-- **Configure by hand (fresh business).** No bundle? Give the install an identity through the Business Profile or an Identity Pack, then fill the catalog and roster yourself. See step 8B.
+- **Configure by hand (fresh business).** No bundle? Give the install an identity through the Business Profile or an Identity Pack, then fill the catalog and roster yourself. See step 8B. Somebody who works alone needs none of that first: see step 8.
 - **Load the bundled sample company (to explore only).** Just evaluating? A build that ships the seed exposes a one-click loader for a *fictional* demo company, so you can look around before entering any real data. This is for evaluation, not production. See step 8C.
 - **Read in a setup file (a business of one).** A small `.json` that a person filled in on a page: business details, prices, and kinds of work, with no people and no records. See step 8D.
 
@@ -89,9 +89,9 @@ Ask the person to sign in to wp-admin in the browser you drive. If it has no win
 5. **Appearance -> Themes -> Add Theme -> Upload Theme**, the theme zip, **Install Now**, **Activate**. A green notice says "Zorderz Apps were installed and activated automatically."
 6. **Appearance -> Themes** (click Zorderz Core) and **Plugins** (the Zorderz Apps row) show the same version, the release's.
 7. `SITE/zdz-manifest.json?n=3` opens as JSON, and `SITE/wp-json/?n=3` lists `zorderz/v1`. (The number keeps you from reading a copy the host made earlier; take a new one each time.)
-8. **Zorderz -> Business Profile**: at least the business's name, main phone, city, and country, as the person gave them, then **Save Business Profile** (step 8B).
+8. **Zorderz -> Business Profile**: at least the business's name, main phone, city, and country, as the person gave them, then **Save Business Profile** (step 8B). Leave this out for somebody who works alone: Zorderz asks for the name before their first email goes (step 8).
 9. **Tools -> Zorderz Integration Health -> Run All Checks**: every check passes.
-10. In a private window, `SITE/` and `SITE/wp-admin/` both show the sign-in page with the business's name. Tell the person how sign-in works from now on (end of step 4).
+10. In a private window, `SITE/` and `SITE/wp-admin/` both show the sign-in page with the business's name (the site's title, until the business has one). Tell the person how sign-in works from now on (end of step 4).
 
 Then set it up with them: step 8.
 
@@ -597,14 +597,15 @@ The install is **done** when all of the following hold:
 - [ ] `wp theme get zorderz --field=version` equals `$VER` (the version resolved in step 2), and the theme is active.
 - [ ] `wp plugin get zorderz-apps --field=version` equals `$VER` too (theme and apps ship in lockstep), and the plugin is active (auto-installed, or by step 6).
 - [ ] No admin notice about a missing theme or a failed app load.
+- [ ] The home screen shows the app tiles. On a new site it first asks **"Who is this for?"** (step 8): the person answers, and the tiles come with the answer.
 - [ ] `SITE/zdz-manifest.json` returns JSON (not HTML).
 - [ ] `SITE/wp-json/` lists `zorderz/v1`.
 - [ ] `GET zorderz/v1/party/people` returns 200.
 - [ ] `GET zorderz/v1/item-engine/catalog` returns 200 with `types: ["product","service"]`.
-- [ ] Data supplied: a bundle was imported (step 8A) with matching counts, an identity was configured (step 8B), a setup file was read in (step 8D), or, on a site for trying Zorderz, the sample company was loaded (step 8C).
+- [ ] Data supplied: a bundle was imported (step 8A) with matching counts, an identity was configured (step 8B), a setup file was read in (step 8D), or, on a site for trying Zorderz, the sample company was loaded (step 8C). For somebody who works alone and brings no file, "Just me" is enough: their first estimates bring the rest (step 8).
 - [ ] Providers reconnected (step 9), if the operator supplied credentials, especially after an import.
 - [ ] Tools -> **Zorderz Integration Health** -> **Run All Checks** reports every check passed (a fresh install passes them all once the time zone of step 3 is set; a billing check passes while billing is not connected). Its "Plugin Discovery" line counts **app screens**, not apps, so it need not match the bundle's app count: apps that work in the background have no screen, and an app can have two. Without a browser, `GET zorderz/v1/integration-health` answers the same checks except the last one, "Pages customers open", which only a browser can see (the command is in "The short path").
-- [ ] Signed out (a private window), `SITE/` and `SITE/wp-admin/` both show the sign-in page with the business's name.
+- [ ] Signed out (a private window), `SITE/` and `SITE/wp-admin/` both show the sign-in page with the business's name (the site's title, until the business has one).
 - [ ] The person knows how to sign in from now on (step 4), and a sign-in code reached them by email, or they know that the staging guard holds it.
 - [ ] An Application Password made for the setup is deleted again.
 

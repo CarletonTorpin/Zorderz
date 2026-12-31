@@ -140,4 +140,24 @@ final class DocumentsTest extends TestCase {
 			}
 		}
 	}
+
+	/**
+	 * What an agent reads first starts where a new site starts: with the question on the home screen, in the words that stand on
+	 * the buttons. Somebody who works alone is led to the first estimate, not through a walk of forms.
+	 */
+	public function test_the_guides_start_where_the_home_screen_starts(): void {
+		$home = self::read( 'zorderz/inc/class-zdz-home-start.php' );
+		foreach ( array( 'askTitle' => 'Who is this for?', 'alone' => 'Just me', 'team' => 'Me and a team' ) as $key => $words ) {
+			$this->assertMatchesRegularExpression( "/'$key'\s*=>\s*__\( '" . preg_quote( $words, '/' ) . "', 'zorderz' \)/", $home, "the button or question \"$words\"" );
+			foreach ( array( 'README.md', 'AGENTS.md', 'docs/INSTALL-FOR-AI.md' ) as $file ) {
+				$this->assertStringContainsString( $words, self::read( $file ), "$file names \"$words\"" );
+			}
+		}
+		foreach ( array( 'AGENTS.md' => '/^\| My own business, and I work alone \|(.+)\|$/m', 'docs/INSTALL-FOR-AI.md' => '/^\| 2\. Alone \|(.+)\|$/m' ) as $file => $row ) {
+			$this->assertSame( 1, preg_match( $row, self::read( $file ), $m ), "$file says what to do for somebody who works alone" );
+			$this->assertStringContainsString( '**Just me**', $m[1], $file );
+			$this->assertStringContainsString( 'first estimate', $m[1], $file );
+			$this->assertStringNotContainsString( 'walk', $m[1], "$file: no walk for somebody who works alone" );
+		}
+	}
 }
