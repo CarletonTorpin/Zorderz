@@ -17,12 +17,36 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-31
+
+Repairs from the first evening with 2.4.0 on an iPhone. No table changes. Install the theme first, then the apps; the Charts hub, if
+you run one, when it suits you.
+
 ### Fixed
 
+- **Date and time fields on an iPhone and an iPad** ran out of their sheet, or over the field beside them ("Make it a job": Day and
+  Time). Safari puts the padding outside such a field while it draws it its own way. All of them, in every app, keep to their column
+  now. A day nobody has chosen says "Choose a day" there, where an empty box stood.
+- **An estimate that was saved without a name could not be emailed.** Typing the customer's email address was refused with "The
+  customer needs a name, or a company.", and there was no place for a name. An email address alone is enough now. A customer without
+  a name can be given one in the same box, and does not have to; it goes on an invoice that has none too. Whoever has a name still
+  keeps one.
+- **A job made in the evening for the same day** was past its time the moment it was made, because the time stood at the usual
+  hour of the morning. For today the next free quarter hour is offered, until a time is chosen.
+- **The arrow of a list** was black on dark on an iPhone.
 - **The guides for Ai agents start where the home screen starts.** `AGENTS.md` still sent an agent to walk somebody who works alone
   through the business's details and prices, and it looked for app tiles on a new home screen that asks a question first. It says
   now what 2.4.0 does: the person answers "Who is this for?", the tiles come with the answer, and after "Just me" no form comes
-  before the first estimate. The install guide's short path and last checks, and the README's quick start, say the same. Documents only.
+  before the first estimate. The install guide's short path and last checks, and the README's quick start, say the same.
+
+### Changed
+
+- **In single-operator mode, "Go on" stands where "Save the address" stood** when an estimate has no email address yet. It saves the
+  address and brings up the email, to be read before it goes.
+
+### Versions
+Theme and apps bundle 2.4.1, Charts hub 2.4.1 (nothing in it changed but the number). The gateways are those of 2.2.0: documents
+gateway 1.1.0, media gateway 1.0.0. Estimates 1.32.1, Jobs 1.25.1; the other apps keep their version numbers.
 
 ## [2.4.0] - 2026-12-31
 

@@ -130,7 +130,7 @@
 			var says = kit.h( 'div', 'zest-stand-says' ), acts = kit.h( 'div', 'zest-action-row zest-est-actions' ), out = kit.h( 'div', 'zest-est-out' );
 			lines( says, kit, standing( s ) );
 			box.appendChild( says );
-			if ( s.needs_email && s.may.person ) { emailBox( box, est, kit ); }
+			if ( s.needs_email && s.may.person ) { emailBox( box, est, kit, s ); }
 			out.setAttribute( 'aria-live', 'polite' );
 			if ( s.may.approve && s.approved !== 'yes' && s.approved !== 'unread' && ! ( s.invoice && s.invoice.id ) && ( ! s.alone || ( s.may.send && ! s.needs_email && ! s.needs_price ) ) ) { approving( box, acts, out, s ); }
 			if ( s.may.send && s.approved === 'yes' ) {
@@ -179,7 +179,7 @@
 
 		function approving( host, acts, out, s ) {
 			// Whoever works alone presses once: it is approved, and the email comes up to be read before it goes.
-			var go = kit.btn( s.alone ? ( s.sent_on ? 'Email it again' : 'Email it' ) : ( s.approved === 'changed' ? 'Approve again' : 'Approve' ), s.accepted && s.alone ? 'zest-btn-secondary' : 'zest-btn-primary', function () {
+			var go = kit.btn( s.alone ? ( s.sent_on ? 'Email it again' : 'Email it' ) : ( s.approved === 'changed' ? 'Approve again' : 'Approve' ), s.accepted && s.alone ? 'zest-btn-secondary zest-approve-go' : 'zest-btn-primary zest-approve-go', function () {
 				if ( unsaved( out, s.alone ? 'send it' : 'approve it' ) ) { return; }
 				out.innerHTML = '';
 				if ( s.alone ) { named( function () { ask( {} ); } ); } else { ask( {} ); }
@@ -368,16 +368,26 @@
 		} );
 	}
 
-	function emailBox( host, est, kit ) {
-		var f = kit.h( 'div', 'zest-confirm zest-needs-email' ), inp = kit.h( 'input', 'zest-input' ), out = kit.h( 'div', '' );
+	/** Whoever works alone goes from here straight on to the email. A customer without a name can be given one, and does not have to. */
+	function emailBox( host, est, kit, s ) {
+		var f = kit.h( 'div', 'zest-confirm zest-needs-email' ), inp = kit.h( 'input', 'zest-input' ), out = kit.h( 'div', '' ), who = null, has = ( est.d.customer || {} ).boxes || {};
 		inp.type = 'email';
 		inp.autocomplete = 'off';
 		inp.setAttribute( 'aria-label', 'The customer\'s email address' );
 		inp.placeholder = 'name@example.com';
 		f.appendChild( kit.h( 'div', 'zest-confirm-q', 'It needs an email address before it can be sent' ) );
+		if ( ! has.name && ! has.org ) {
+			who = kit.h( 'input', 'zest-input zest-needs-name' );
+			who.type = 'text';
+			who.autocomplete = 'off';
+			who.maxLength = 200;
+			who.placeholder = 'Name (optional)';
+			who.setAttribute( 'aria-label', 'The customer\'s name, optional' );
+			f.appendChild( who );
+		}
 		f.appendChild( inp );
-		var save = kit.btn( 'Save the address', 'zest-btn-primary', go );
-		inp.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); go(); } } );
+		var save = kit.btn( s.alone ? 'Go on' : 'Save the address', 'zest-btn-primary', go );
+		[ who, inp ].forEach( function ( i ) { if ( i ) { i.addEventListener( 'keydown', function ( e ) { if ( e.key === 'Enter' ) { e.preventDefault(); go(); } } ); } } );
 		f.appendChild( save );
 		f.appendChild( out );
 		host.appendChild( f );
@@ -385,10 +395,13 @@
 			out.innerHTML = '';
 			if ( ! inp.value.trim() ) { inp.focus(); return; }
 			if ( est.busy() ) { kit.note( out, 'You have changes that are not saved. Save them first.', 'is-error' ); return; }
-			sureOf( kit, out, save, 'zest_sheet_email', { id: est.id, email: inp.value }, function ( res ) {
+			var data = { id: est.id, email: inp.value };
+			if ( who && who.value.trim() ) { data.name = who.value; }
+			sureOf( kit, out, save, 'zest_sheet_email', data, function ( res ) {
 				if ( ! good( res ) ) { kit.note( out, kit.errText( res, 'Not saved.' ), 'is-error' ); return; }
 				est.saved();
-				est.reopen( res.data.message );
+				if ( ! s.alone || s.needs_price ) { est.reopen( res.data.message ); return; }
+				est.reopen( '', false, s.invoice && s.invoice.id ? '.zest-invoice-go' : ( s.approved === 'yes' ? '.zest-send-go' : '.zest-approve-go' ) );
 			} );
 		}
 	}

@@ -233,6 +233,16 @@ $r = est_site_post( 'zest_sheet_customer', array( 'id' => (string) $id, 'seen' =
 ok( $r->ok && 'not_saved' === $r->data['there'] && '00002' === row( $id )['customer_zip'], 'the billing system does not take it: the estimate has it, and the answer says so', $r->data );
 Sheet_Billing::$refuses = false;
 ok( 'name' === est_site_post( 'zest_sheet_customer', array( 'id' => (string) $id, 'seen' => load( $id )->data['customer']['print'], 'name' => ' ', 'org' => '' ) )->data['code'], 'a customer keeps a name' );
+est_site_post( 'zest_sheet_email', array( 'id' => (string) $id, 'email' => 'morgan2@example.com', 'name' => 'Somebody Else', 'sure' => '1' ) );
+ok( 'morgan2@example.com' === row( $id )['customer_email'] && 'Somebody Else' !== row( $id )['customer_name'], 'and the box for a missing email address does not rename anybody', row( $id )['customer_name'] );
+$bare = array( 'customer_name' => '', 'customer_email' => '', 'customer_phone' => '', 'customer_street' => '', 'customer_city' => '', 'customer_state' => '', 'customer_zip' => '', 'billing_doc_id' => '', 'billing_cust_id' => '' );
+$id   = made( $bare );
+$r    = est_site_post( 'zest_sheet_email', array( 'id' => (string) $id, 'email' => 'riley@example.com' ) );
+ok( $r->ok && 'riley@example.com' === row( $id )['customer_email'] && '' === row( $id )['customer_name'], 'an estimate that was saved without a name takes an email address without one', $r->data );
+$id = made( $bare );
+$r  = est_site_post( 'zest_sheet_email', array( 'id' => (string) $id, 'email' => 'riley@example.com', 'name' => ' Riley  Example ' ) );
+ok( $r->ok && array( 'riley@example.com', 'Riley Example' ) === array( row( $id )['customer_email'], row( $id )['customer_name'] ), 'or with one', $r->data );
+ok( 'name' === est_site_post( 'zest_sheet_customer', array( 'id' => (string) $id, 'seen' => load( $id )->data['customer']['print'], 'name' => '', 'org' => '' ) )->data['code'], 'which it keeps from then on' );
 
 echo "== the reference and the notes\n";
 $id = made();
