@@ -6,7 +6,7 @@
  *   the CRM. What the Ai is told is put together for each call from the Business Profile,
  *   the Item Engine's catalog and prices, the roster and the business's own rules. How the
  *   business writes its paperwork (its own first and last lines, rounding, reference codes) is applied to the finished estimate by ZDZ_Doc_Conventions.
- * Version:     1.32.1
+ * Version:     1.32.2
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,7 +55,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 /* ── Identity ──────────────────────────────────────────────────────── */
-define( 'ZEST_VERSION', '1.32.1' );
+define( 'ZEST_VERSION', '1.32.2' );
 define( 'ZEST_FILE', __FILE__ );
 define( 'ZEST_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZEST_URL', plugin_dir_url( __FILE__ ) );

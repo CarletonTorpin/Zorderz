@@ -57,6 +57,82 @@ final class EstimateTypedWordsTest extends TestCase {
 		$this->assertSame( array_fill_keys( ZEST_Typed_Estimate::FIELDS, '' ), self::read( "10 lamps\n2 shelf" )['customer'], 'nobody is made up' );
 	}
 
+	/** What a text comes to: the items with their count and price, and the customer's fields that are filled. */
+	private static function both( string $text, ?callable $is_item = null ): array {
+		$r = ZEST_Typed_Estimate::read( $text, $is_item ?? static function (): bool { return false; } );
+		return array(
+			implode( ', ', array_map( static function ( $p ) { return $p['qty'] . ' ' . $p['words'] . ( null === $p['price'] ? '' : ' ' . $p['price'] ); }, $r['phrases'] ) ),
+			implode( ' / ', array_filter( $r['customer'], 'strlen' ) ),
+			$r['named'],
+			$r['left'],
+		);
+	}
+
+	public function test_the_items_and_the_customer_may_stand_on_one_line(): void {
+		$two = '1 TV mount 150, 2 rugs 45';
+		foreach ( array(
+			'TV mount $150, 2 rugs $45, Avery Example, avery@example.com'          => 'Avery Example / avery@example.com',
+			'Avery Example, avery@example.com, TV mount $150, 2 rugs $45'          => 'Avery Example / avery@example.com',
+			'Avery Example, TV mount $150, 2 rugs $45, avery@example.com'          => 'Avery Example / avery@example.com',
+			'TV mount $150, 2 rugs $45, avery example, avery@example.com'          => 'avery example / avery@example.com',
+			'TV mount $150, 2 rugs $45 avery@example.com'                          => 'avery@example.com',
+			'TV mount $150, 2 rugs $45, 701-555-0133'                              => '701-555-0133',
+			'TV mount $150, 2 rugs $45 701-555-0133'                               => '701-555-0133',
+			'Avery Example 701-555-0133 TV mount $150, 2 rugs $45'                 => 'Avery Example / 701-555-0133',
+			'TV mount $150, 2 rugs $45, Dr. A. van Example, +44 20 7946 0958'      => 'Dr. A. van Example / +44 20 7946 0958',
+			'TV mount $150, 2 rugs $45, Avery Example, 14 Rug Street, Fargo, ND 58102' => 'Avery Example / 14 Rug Street / Fargo / ND / 58102',
+			'TV mount $150, 2 rugs $45, Avery Example, Fargo, ND 58102'            => 'Avery Example / Fargo / ND / 58102',
+			'tv mount $150, 2 rugs $45, avery example, avery@example.com, 14 example lane, unit 4, fargo, nd 58102' => 'avery example / avery@example.com / 14 example lane, unit 4 / fargo / nd / 58102',
+		) as $typed => $who ) {
+			$is = self::both( $typed );
+			$this->assertSame( array( strtolower( $two ), $who, '', array() ), array( strtolower( $is[0] ), $is[1], $is[2], $is[3] ), $typed );
+			$this->assertSame( strtolower( $two ), strtolower( self::both( $typed, static function ( string $w ): bool { return 1 === preg_match( '/tv|rug/i', $w ); } )[0] ), $typed . ' (with a price list)' );
+		}
+	}
+
+	public function test_on_one_line_a_count_or_the_price_list_says_what_an_item_is(): void {
+		$list = static function ( string $w ): bool { return 1 === preg_match( '/tv|rug|bath|lamp/i', $w ); };
+		foreach ( array(
+			'TV mount, 2 rugs, Avery Example, avery@example.com'                   => array( '1 TV mount, 2 rugs', 'Avery Example / avery@example.com' ),
+			'2 rugs, Avery Example, avery@example.com'                             => array( '2 rugs', 'Avery Example / avery@example.com' ),
+			'Rug, Avery Example, avery@example.com'                                => array( '1 Rug', 'Avery Example / avery@example.com' ),
+			'TV mount $150, 3 hooks, fix the gate, Avery Example, avery@example.com' => array( '1 TV mount 150, 3 hooks, 1 fix the gate', 'Avery Example / avery@example.com' ),
+			'Avery Example, avery@example.com, 14 Rug Street, Bath, ME 04530'      => array( '', 'Avery Example / avery@example.com / 14 Rug Street / Bath / ME / 04530' ),
+			"Lamp World, info@example.com\n2 rugs"                                => array( '2 rugs', 'Lamp World / info@example.com' ),
+			'2 rugs $40, model 12345'                                              => array( '2 rugs 40, 1 model 12345', '' ),
+			'2 rugs $40, 10% off, Avery Example, avery@example.com'                => array( '2 rugs 40, 1 10% off', 'Avery Example / avery@example.com' ),
+		) as $typed => $is ) {
+			$this->assertSame( $is, array_slice( self::both( $typed, $list ), 0, 2 ), $typed );
+		}
+	}
+
+	public function test_a_name_alone_is_the_customer_only_where_it_is_the_one_name(): void {
+		foreach ( array(
+			'2 rugs $45, Avery Example'             => array( '2 rugs 45', 'Avery Example' ),
+			'Avery Example, 2 rugs $45'             => array( '2 rugs 45', 'Avery Example' ),
+			'Customer: Avery Example, 2 rugs $45'   => array( '2 rugs 45', 'Avery Example' ),
+			'2 rugs $45 for Avery Example'          => array( '2 rugs 45', 'Avery Example' ),
+			"2 rugs \$45\nAvery and Pat Example"  => array( '2 rugs 45', 'Avery and Pat Example' ),
+			'2 rugs $45 Avery Example 701-555-0133' => array( '2 rugs 45', 'Avery Example' ),
+		) as $typed => $is ) {
+			$r = self::both( $typed );
+			$this->assertSame( $is, array( $r[0], $r[2] ), $typed );
+			$this->assertStringStartsWith( $is[1], $r[1], $typed );
+		}
+		foreach ( array(
+			'2 rugs $45, Drywall Repair'               => '2 rugs 45, 1 Drywall Repair',
+			'2 rugs $45, TV Mount'                     => '2 rugs 45, 1 TV Mount',
+			'2 rugs $45, swing hung'                   => '2 rugs 45, 1 swing hung',
+			'2 rugs $45, Avery'                        => '2 rugs 45, 1 Avery',
+			'$40 for Example Paint'                    => '1 Example Paint 40',
+			'Avery Example, 2 rugs $45, Pat Example'   => '1 Avery Example, 2 rugs 45, 1 Pat Example',
+		) as $typed => $items ) {
+			$this->assertSame( array( $items, '', '' ), array_slice( self::both( $typed ), 0, 3 ), $typed );
+		}
+		$this->assertSame( array( '2 rugs 45, 1 Pat Example', 'Avery Example / avery@example.com', '' ), array_slice( self::both( "Avery Example, avery@example.com\n2 rugs \$45, Pat Example" ), 0, 3 ), 'the customer is known: a second name is told, not taken' );
+		$this->assertSame( '', ZEST_Typed_Estimate::read( '24x36, Living Room', static function (): bool { return false; }, null, false )['named'], 'measurements have rooms, not customers' );
+	}
+
 	public function test_a_quantity_is_what_was_typed_or_nothing_is_guessed(): void {
 		$this->assertSame( array( '3 lamps', '2.5 rugs', '1200 answer sheets', '10 bench' ), self::phrases( "3 lamps\n2.5 rugs, 1,200 answer sheets; 10 x bench" ) );
 		$this->assertSame( array( '3 lamps', '10 rug', '4 benches' ), self::phrases( '3x lamps, rug x 10, 4 of benches' ) );

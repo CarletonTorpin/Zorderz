@@ -129,7 +129,7 @@ class ZEST_Estimate_Engine {
 		$unknown  = __( 'Not in your price list.', 'zorderz' );
 		$typed    = ZEST_Typed_Estimate::read( $input, static function ( string $words ): bool {
 			return is_array( ZEST_Catalog::match( $words ) );
-		}, array( 'ZEST_Catalog', 'units_of' ) );
+		}, array( 'ZEST_Catalog', 'units_of' ), empty( $context['measure'] ) );
 		$rejected = array_map( static function ( string $words ) use ( $unknown ): array {
 			return array( 'text' => $words, 'reason' => $unknown );
 		}, $typed['left'] );
@@ -220,6 +220,10 @@ class ZEST_Estimate_Engine {
 			'input_text'     => $input,
 		);
 		$say = array( empty( $context['measure'] ) ? __( 'Read from your price list, without Ai. Check the quantities and the prices.', 'zorderz' ) : __( 'Read without Ai. Check every size and count.', 'zorderz' ) );
+		if ( '' !== $typed['named'] ) {
+			/* translators: %s: a name */
+			$say[] = sprintf( __( 'Read as the customer: %s. If it is work, type a price after it.', 'zorderz' ), $typed['named'] );
+		}
 		if ( $sized && empty( $context['measure'] ) ) {
 			/* translators: %s: what the person typed */
 			$say[] = sprintf( __( 'Read as a size, so there is one of each: %s. For more than one, start with how many.', 'zorderz' ), implode( '; ', $sized ) );
