@@ -422,6 +422,67 @@ final class JustMeTest extends ZDZ_Database_Case {
 		}
 	}
 
+	private function day_open( int $uid ): array {
+		wp_set_current_user( $uid );
+		return array_column( ZDZ_Home_Start::day( $uid, time() )['notes'], 'open', 'key' );
+	}
+
+	/** Home, Jobs and My next lead to the thing to do: where its time is set, where it is finished, and its invoice. */
+	public function test_home_and_jobs_lead_to_the_very_thing_to_do(): void {
+		$me = $this->person( 'Alex Reed', 'administrator' );
+		wp_set_current_user( $me );
+		ZDZ_Home_Start::choose( 'alone' );
+		$es  = $this->estimate( $me, array( 'status' => 'created' ) );
+		$say = $this->day_open( $me );
+		$this->assertSame( array( 'tab' => 'open', 'estimate_id' => $es, 'do' => 'send' ), $say['to_send'] ?? $say );
+		$more = $this->estimate( $me, array( 'status' => 'created' ) );
+		$this->assertSame( array( 'tab' => 'open' ), $this->day_open( $me )['to_send'], 'of two, the list' );
+		$GLOBALS['wpdb']->delete( ZEST_DB::estimates_table(), array( 'id' => $more ) );
+
+		$job = (int) $this->whole( $me, $es )[1]['id'];
+		$pid = ZJOB_Home_Day::project_of( $es );
+		$this->assertNotSame( '', $pid );
+		$this->assertSame( array( 'bucket' => 'present', 'project_id' => $pid, 'set_time' => $job ), $this->day_open( $me )['no_time'] );
+		$roll = $this->ask( $me, 'zjob_estimate_rollup', ZJOB_NONCE, array( 'estimate_id' => $es ) );
+		$this->assertSame( array( $pid, 1 ), array( $roll[1]['project_id'], $roll[1]['total'] ) );
+
+		$this->assertTrue( $this->ask( $me, 'zjob_set_status', ZJOB_NONCE, array( 'id' => $job, 'status' => 'in_progress', 'expected' => 'open' ) )[0] );
+		$visit = ZDZ_Home_Start::day( $me, time() )['visit'];
+		$this->assertSame( array( 'Finish', array( 'project_id' => $pid, 'bucket' => 'present', 'finish' => $job ) ), array( $visit['then']['label'] ?? '', $visit['then']['open'] ?? null ) );
+		$this->assertTrue( $this->ask( $me, 'zjob_worker_complete', ZJOB_NONCE, array( 'id' => $job ) )[0] );
+
+		$this->assertSame( array( 'estimate_id' => $es, 'do' => 'bill' ), $this->day_open( $me )['to_bill'] );
+		$card = function ( string $bucket ) use ( $me ): array { return array_column( $this->ask( $me, 'zjob_list', ZJOB_NONCE, array( 'bucket' => $bucket ) )[1]['jobs'], 'to_bill', 'id' ); };
+		$this->assertSame( array( array( $job => $es ), array() ), array( $card( 'present' ), $card( 'past' ) ), 'it stays in sight until it has its invoice' );
+		update_option( 'zjob_solo_operator', 0 );
+		$this->assertSame( array( array(), array( $job => $es ) ), array( $card( 'present' ), $card( 'past' ) ), 'a team finds it where finished work is' );
+		update_option( 'zjob_solo_operator', 1 );
+		$this->assertTrue( $this->ask( $me, 'zest_make_invoice', ZEST_NONCE, array( 'id' => $es ) )[0] );
+		$this->assertSame( array( array(), array( $job => 0 ) ), array( $card( 'present' ), $card( 'past' ) ) );
+		$own = ZEST_Sheet::own_invoice( (array) ZEST_Access::row( $es ) );
+		$this->assertSame( home_url( '/?zest_inv=' . $own['id'] ), $own['url'], 'the invoice itself' );
+		update_option( 'zjob_solo_operator', 0 );
+		$this->assertStringContainsString( 'zdz_docs=1', ZEST_Sheet::own_invoice( (array) ZEST_Access::row( $es ) )['url'] );
+	}
+
+	/** Who recorded the customer's yes is for the business: the customer's own papers do not say it. */
+	public function test_the_customer_does_not_read_who_recorded_the_yes(): void {
+		$me = $this->person( 'Alex Reed', 'administrator' );
+		$es = $this->estimate( $me, array( 'status' => 'created', 'notes' => 'Leave it by the door.' ) );
+		$this->assertTrue( $this->ask( $me, 'zest_mark_accepted', ZEST_NONCE, array( 'id' => $es ) )[0] );
+		$this->assertStringContainsString( 'recorded by', (string) ZEST_Access::row( $es )['notes'], 'it is kept' );
+		$this->ask( $me, 'zest_make_invoice', ZEST_NONCE, array( 'id' => $es ) );
+		$papers = array( ZEST_Doc_Renderer::render_estimate( $es ), ZEST_Doc_Renderer::render_invoice( (int) ZEST_Access::row( $es )['converted_invoice_id'] ) );
+		foreach ( $papers as $html ) {
+			$this->assertStringContainsString( 'Leave it by the door.', $html );
+			$this->assertStringNotContainsString( 'recorded by', $html );
+		}
+		$own = static function () { return array( 'estimate' => array( 'accepted_by_line' => 'Agreed with {initials} on {date}' ) ); };
+		update_option( ZDZ_Doc_Conventions::OPTION, $own() );
+		ZDZ_Doc_Conventions::flush();
+		$this->assertSame( 'Agreed with AR on 1/5/2027', ZEST_Accept_Record::kept_inside( 'Agreed with AR on 1/5/2027' ), 'a business that wrote its own words for it wants them read' );
+	}
+
 	public function test_what_is_only_for_one_person_ends_with_the_second(): void {
 		foreach ( get_users( array( 'fields' => 'ID' ) ) as $id ) {
 			if ( 1 !== (int) $id ) {

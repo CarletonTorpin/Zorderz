@@ -156,6 +156,27 @@ test('without a billing system the invoice is made here, once asked, and opened 
   assert.ok(!with_billing.button('Make the invoice'));
 });
 
+test('what was pressed under "Where it stands" is answered there, and another app opens it there', async () => {
+  const none = { approved: 'yes', own_mail: true, may: { invoice: true }, invoice: { id: 0, number: '', url: '' } };
+  const a = await app({ replies: { zest_line_edits_load: loaded({ state: none }), zest_mark_accepted: { message: 'Recorded as accepted.' } } });
+  const shown = [];
+  const open = async (o) => { const e = new a.p.win.Event('zdz_app_launch'); e.detail = { appId: 'estimate-creator', options: { estimate_id: 7, ...o } }; a.p.doc.dispatchEvent(e); await a.p.after(30); };
+  a.p.win.Element && (a.p.win.Element.prototype.scrollIntoView = function () { shown.push(this.className); });
+  await a.open();
+  await a.press('Mark accepted');
+  await a.press('Yes, they accepted');
+  const said = a.p.$('.zest-said');
+  assert.equal(said.textContent, 'Recorded as accepted.');
+  assert.equal(said.nextElementSibling && said.nextElementSibling.className, 'zest-stand', 'right above what comes next');
+  await open({ do: 'bill' });
+  assert.match(a.p.$('.zest-stand').textContent, /Make the invoice from this estimate\?/, 'at the question for its invoice');
+  assert.equal(a.of('zest_make_invoice').length, 0, 'and nothing is made by looking');
+  await open({ do: 'send' });
+  assert.doesNotMatch(a.p.$('.zest-stand').textContent, /Make the invoice from/);
+  await open({ do: 'anything' });
+  assert.ok(a.p.$('.zest-stand'));
+});
+
 test('Mark accepted asks first, records once, and the sheet says so', async () => {
   const a = await app({ replies: { zest_line_edits_load: [loaded(), loaded({ state: { word: 'Accepted', accepted: 'Accepted 1/6/2026, recorded by AA', may: { accept: false } } })], zest_mark_accepted: { message: 'Recorded as accepted.' } } });
   await a.open();

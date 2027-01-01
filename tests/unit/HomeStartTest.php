@@ -67,13 +67,20 @@ final class HomeStartTest extends TestCase {
 		$this->assertCount( ZDZ_Home_Start::MAX, ZDZ_Home_Start::clean( array_map( static function ( $i ) { return 'a' . $i; }, range( 1, 300 ) ) ) );
 	}
 
-	public function test_just_me_sets_ordinary_settings_and_a_team_changes_nothing(): void {
+	public function test_just_me_sets_ordinary_settings_and_a_team_gets_the_day_with_every_app(): void {
 		$this->assertFalse( ZDZ_Home_Start::choose( 'nobody' ) );
 		$this->assertSame( '', (string) get_option( ZDZ_Home_Start::CHOICE, '' ) );
 		$this->assertTrue( ZDZ_Home_Start::choose( 'team' ) );
-		$this->assertSame( array( 'team', null, false, false ), array( get_option( ZDZ_Home_Start::CHOICE ), ZDZ_Home_Start::apps(), ZDZ_Home_Start::day_on(), ZDZ_Home_Start::alone() ) );
+		$this->assertSame( array( 'team', null, true, false ), array( get_option( ZDZ_Home_Start::CHOICE ), ZDZ_Home_Start::apps(), ZDZ_Home_Start::day_on(), ZDZ_Home_Start::alone() ) );
 		$this->assertTrue( ZDZ_Home_Start::choose( 'alone' ) );
 		$this->assertSame( array( ZDZ_Home_Start::START, true, true ), array( ZDZ_Home_Start::apps(), ZDZ_Home_Start::day_on(), ZDZ_Home_Start::alone() ) );
+	}
+
+	public function test_a_day_that_somebody_took_off_stays_off_when_they_hire(): void {
+		ZDZ_Home_Start::choose( 'alone' );
+		update_option( ZDZ_Home_Start::DAY, '0' );
+		ZDZ_Home_Start::choose( 'team' );
+		$this->assertSame( array( false, false ), array( ZDZ_Home_Start::day_on(), ZDZ_Home_Start::alone() ) );
 	}
 
 	public function test_the_tabs_at_the_bottom_follow_the_same_list(): void {

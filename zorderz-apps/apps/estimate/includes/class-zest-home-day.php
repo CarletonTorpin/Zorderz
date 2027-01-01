@@ -23,6 +23,7 @@ class ZEST_Home_Day {
 	public static function init(): void {
 		add_filter( 'zdz_home_day', array( __CLASS__, 'say' ), 20, 2 );
 		add_filter( 'zdz_home_has_work', array( __CLASS__, 'has_work' ) );
+		add_filter( 'zest_to_bill', array( __CLASS__, 'bill_these' ), 10, 2 );
 	}
 
 	/** Is there an estimate here at all? */
@@ -80,6 +81,11 @@ class ZEST_Home_Day {
 		return array_map( 'intval', (array) $rows );
 	}
 
+	/** Filter zest_to_bill: the same for Jobs, whose finished card has "Make the invoice". */
+	public static function bill_these( $ids, $uid = 0 ): array {
+		return array_merge( (array) $ids, self::to_bill( (int) $uid ) );
+	}
+
 	/** Filter zdz_home_day. */
 	public static function say( $day, $uid = 0 ) {
 		$uid = (int) $uid;
@@ -94,7 +100,8 @@ class ZEST_Home_Day {
 		$open = ZEST_Lists::undecided( $uid );
 		/** The estimates among these ids that work was begun on: the customer said yes, whatever the paper says. Jobs answers. */
 		$begun = array_map( 'intval', (array) apply_filters( 'zest_work_begun', array(), array_column( $open, 'id' ) ) );
-		$n     = self::divide( array_filter( $open, static function ( $r ) use ( $begun ) { return ! in_array( $r['id'], $begun, true ); } ) );
+		$still = array_values( array_filter( $open, static function ( $r ) use ( $begun ) { return ! in_array( $r['id'], $begun, true ); } ) );
+		$n     = self::divide( $still );
 		if ( ZEST_Billing_View::sees_prices( $uid ) && ZEST_Access::is_admin_tier( $uid ) && ! ( class_exists( 'ZEST_Desk' ) && ZEST_Desk::links_live() ) ) {   // the desk's invoices are read over the network: no figure is better than one without them
 			$book           = ZEST_Book::invoices();
 			$owed           = self::owed( (array) ( $book['rows'] ?? array() ) );
@@ -107,18 +114,19 @@ class ZEST_Home_Day {
 				/* translators: %d: how many finished jobs */
 				'text'  => sprintf( _n( '%d finished job has no invoice yet', '%d finished jobs have no invoice yet', count( $bill ), 'zorderz' ), count( $bill ) ),
 				'app'   => 'estimate-creator',
-				'open'  => array( 'estimate_id' => $bill[0] ),
+				'open'  => array( 'estimate_id' => $bill[0], 'do' => 'bill' ),
 				'order' => 8,
 			);
 		}
 		$day['tiles'][] = array( 'key' => 'waiting', 'value' => $n['waiting'], 'label' => __( 'Waiting for a yes', 'zorderz' ), 'app' => 'estimate-creator', 'open' => array( 'tab' => 'open' ), 'order' => 20 );
 		if ( $n['to_send'] > 0 ) {
+			$one            = 1 === $n['to_send'] ? array_values( array_filter( $still, static function ( $r ) { return self::divide( array( $r ) )['to_send'] > 0; } ) ) : array();
 			$day['notes'][] = array(
 				'key'   => 'to_send',
 				/* translators: %d: how many estimates */
 				'text'  => sprintf( _n( '%d estimate is not sent yet', '%d estimates are not sent yet', $n['to_send'], 'zorderz' ), $n['to_send'] ),
 				'app'   => 'estimate-creator',
-				'open'  => array( 'tab' => 'open' ),
+				'open'  => array( 'tab' => 'open' ) + ( $one ? array( 'estimate_id' => (int) $one[0]['id'], 'do' => 'send' ) : array() ),
 				'order' => 20,
 			);
 		}

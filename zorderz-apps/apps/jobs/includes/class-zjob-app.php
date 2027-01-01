@@ -115,6 +115,10 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 				'noneHere' => __( 'No jobs of this project that you can open.', 'zorderz' ),
 				'cancelled' => __( 'Cancelled', 'zorderz' ),
 				'noPhoto'     => __( 'Finished without a photo', 'zorderz' ),
+				'bill'        => __( 'Make the invoice', 'zorderz' ),
+				'toBill'      => __( 'Finished, no invoice yet', 'zorderz' ),
+				'cancelJob'   => __( 'Cancel the job', 'zorderz' ),
+				'cancelSure'  => __( 'Press again to cancel the job', 'zorderz' ),
 				// a time somebody else set
 				'askTitle'    => __( 'Ask for another time', 'zorderz' ),
 				'askTime'     => __( 'The time you would like', 'zorderz' ),
@@ -144,7 +148,7 @@ class ZJOB_App implements \Zorderz\Widget_App_Interface {
 				'askNoDone'   => __( 'The time stays as it is. Whoever asked is told.', 'zorderz' ),
 				'askBackDone' => __( 'Taken back. The time stays as it is.', 'zorderz' ),
 				'askFailed'   => __( 'That was not sent. Try again.', 'zorderz' ),
-				'photoIfYouCan' => __( 'Add a photo if one may be taken here. Without one, the job is marked as finished without a photo.', 'zorderz' ),
+				'photoIfYouCan' => ZJOB_Jobs::solo() ? __( 'Add a photo if you like. You can finish without one.', 'zorderz' ) : __( 'Add a photo if one may be taken here. Without one, the job is marked as finished without a photo.', 'zorderz' ),
 			),
 		) );
 

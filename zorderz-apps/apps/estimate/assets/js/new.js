@@ -167,7 +167,7 @@
 		if ( flight ) { return; }
 		var text = E.input.value.trim(), number = E.number.value.trim().replace( /^#/, '' ), done = settled || {};
 		wipe( E.asks );
-		if ( ! text && ! shots.count() ) { say( T( 'Type or say what the estimate is for, or choose a photo of a note.' ), true ); E.input.focus(); return; }
+		if ( ! text && ! shots.count() ) { say( on( cfg().reader ) ? T( 'Type or say what the estimate is for, or choose a photo of a note.' ) : T( 'Type what the estimate is for.' ), true ); E.input.focus(); return; }
 		if ( number && ( ! named || ! named.state || named.typed !== number ) ) {
 			say( T( 'Looking for estimate #%s…', number ) );
 			look( number ).then( function ( n ) { say( '' ); if ( n && n.state !== 'mine' ) { return; } if ( n && ! n.closed && ! n.blind && ! n.priced ) { read( done ); } } );

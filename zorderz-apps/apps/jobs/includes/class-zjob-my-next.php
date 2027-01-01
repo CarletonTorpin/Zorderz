@@ -378,6 +378,24 @@ class ZJOB_My_Next {
 	}
 
 	/**
+	 * For somebody who works alone a Project has nothing that the job does not have: the step opens the job itself, and a missing
+	 * day is set right there.
+	 */
+	private static function for_one( array $item ): array {
+		if ( ! in_array( $item['step'] ?? '', array( 'schedule', 'install' ), true ) || ! class_exists( 'ZDZ_Home_Start' ) || ! ZDZ_Home_Start::alone() ) {
+			return $item;
+		}
+		$set           = 'schedule' === $item['step'];
+		$item['label'] = $set ? __( 'Set the day', 'zorderz' ) : $item['label'];
+		$item['start'] = array(
+			'app'     => 'jobs',
+			'options' => array( 'project_id' => (string) $item['project']['id'] ) + ( $set ? array( 'set_time' => 'first' ) : array() ),
+			'label'   => $set ? __( 'Set the day', 'zorderz' ) : __( 'Open the job', 'zorderz' ),
+		);
+		return $item;
+	}
+
+	/**
 	 * The order a person reads: what another app marked for the top (due today, or late), soonest first; then a visit by
 	 * its date, shop prep, orders, scheduling, follow-ups, walks, groups of leads, money, and any other app's steps. Within a
 	 * kind the newest Project first (by its id, which sorts by time); steps on no Project keep the order they came in. PURE.
@@ -647,7 +665,7 @@ class ZJOB_My_Next {
 			}
 			foreach ( self::steps( $p, $owners, $rules ) as $s ) {
 				if ( ( ! $lean || empty( $s['money'] ) ) && self::is_mine( $s, $uid, $my_codes ) ) {
-					$present[] = self::present_item( $s['step'], $p, $s );
+					$present[] = self::for_one( self::present_item( $s['step'], $p, $s ) );
 				}
 			}
 		}
@@ -662,7 +680,7 @@ class ZJOB_My_Next {
 				$p['cut_by_name']     = ! empty( $st['cut_by'] ) ? self::first_name( (int) $st['cut_by'] ) : '';
 				foreach ( self::steps( $p, $owners, $rules ) as $s ) {
 					if ( empty( $s['money'] ) && self::is_mine( $s, $uid, $my_codes ) ) {
-						$present[] = self::present_item( $s['step'], $p, $s );
+						$present[] = self::for_one( self::present_item( $s['step'], $p, $s ) );
 					}
 				}
 			}

@@ -361,6 +361,7 @@ final class ZDZ_Setup {
 		return array(
 			'url'   => esc_url_raw( rest_url( ZDZ_REST_NS . '/setup' ) ),
 			'named' => self::named(),
+			'pays'  => '' === (string) get_option( ZDZ_Home_Start::CHOICE, '' ) || (bool) self::ways(),   // asked before the first invoice, on a site that began with the question on home
 			'left'  => self::left(),
 			'parts' => array_column( self::parts(), 'label', 'key' ),
 			'text'  => self::words(),
@@ -426,6 +427,12 @@ final class ZDZ_Setup {
 			// how customers pay
 			'paySays'    => __( 'They stand on your estimates and invoices.', 'zorderz' ),
 			'payOther'   => __( 'Another way', 'zorderz' ),
+			'payLike'    => __( 'Zelle to 555 0100', 'zorderz' ),
+			'due'        => __( 'An invoice is due', 'zorderz' ),
+			'dueNow'     => __( 'When the customer gets it', 'zorderz' ),
+			/* translators: %d: how many days */
+			'dueIn'      => __( 'In %d days', 'zorderz' ),
+			'dueIn1'     => __( 'In 1 day', 'zorderz' ),
 			'ways'       => array( __( 'Check', 'zorderz' ), __( 'Cash', 'zorderz' ), __( 'Card', 'zorderz' ), __( 'Bank transfer', 'zorderz' ) ),
 			// the clock
 			'clockSays'  => __( 'Hours, visits, and "today" go by it.', 'zorderz' ),
@@ -486,6 +493,7 @@ final class ZDZ_Setup {
 			'logo'     => is_array( $logo ) ? (string) ( $logo['url'] ?? '' ) : '',
 			'prices'   => self::prices(),
 			'pay'      => self::ways(),
+			'due'      => self::due(),
 			'zone'     => ZDZ_Site_Clock::unset_yet() ? '' : $zone,
 		) );
 	}
@@ -541,7 +549,16 @@ final class ZDZ_Setup {
 		return is_wp_error( $ok ) ? $ok : self::answer( array( 'labels' => array( 'region' => ZDZ_Business_Profile::region_label(), 'postal' => ZDZ_Business_Profile::postcode_label() ) ) );
 	}
 
+	/** In how many days an invoice is due, or null where this site makes none (Estimates is not there). */
+	private static function due(): ?int {
+		return class_exists( 'ZEST_Doc_Renderer' ) && method_exists( 'ZEST_Doc_Renderer', 'due_days' ) ? (int) ZEST_Doc_Renderer::due_days() : null;
+	}
+
 	public static function rest_pay( WP_REST_Request $r ) {
+		$due = $r->get_param( 'due' );
+		if ( null !== self::due() && is_numeric( $due ) && (int) $due >= 0 && (int) $due <= 365 && (int) $due !== self::due() ) {
+			update_option( ZEST_Doc_Renderer::DUE_DAYS_OPT, (string) (int) $due );   // Estimates' own setting, Zorderz → Estimates → When it is due
+		}
 		$ways = array();
 		foreach ( (array) $r->get_param( 'ways' ) as $w ) {
 			$w = is_scalar( $w ) ? trim( sanitize_text_field( (string) $w ) ) : '';
@@ -550,7 +567,7 @@ final class ZDZ_Setup {
 			}
 		}
 		ZDZ_Business_Profile::set( array( 'documents' => array( 'payment_methods' => array_slice( array_values( $ways ), 0, 10 ) ) ), 'setup' );
-		return self::answer( array( 'pay' => self::ways() ) );
+		return self::answer( array( 'pay' => self::ways(), 'due' => self::due() ) );
 	}
 
 	/** Here the zone may be changed as well: it is the person's own choice from a list, as under Settings → General. */

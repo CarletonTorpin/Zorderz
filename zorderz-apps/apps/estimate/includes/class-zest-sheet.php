@@ -182,7 +182,7 @@ final class ZEST_Sheet {
 			global $wpdb;
 			$no = $wpdb->get_var( $wpdb->prepare( 'SELECT invoice_number FROM ' . ZEST_DB::invoices_table() . ' WHERE id = %d', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; the id is a placeholder
 			if ( null !== $no ) {
-				return array( 'id' => $id, 'number' => (string) $no, 'url' => home_url( '/?zdz_docs=1#invoice-' . $id ), 'facts' => class_exists( 'ZEST_Own_Invoice' ) ? ZEST_Own_Invoice::facts( $id, $row ) : null );
+				return array( 'id' => $id, 'number' => (string) $no, 'url' => home_url( self::alone() ? '/?zest_inv=' . $id : '/?zdz_docs=1#invoice-' . $id ), 'facts' => class_exists( 'ZEST_Own_Invoice' ) ? ZEST_Own_Invoice::facts( $id, $row ) : null );
 			}
 		}
 		if ( ZEST_FreshBooks::is_configured() ) {
@@ -226,7 +226,7 @@ final class ZEST_Sheet {
 			'to'     => array_values( array_filter( array( $s( $row['customer_name'] ?? '' ), $s( $row['customer_org'] ?? '' ) !== $s( $row['customer_name'] ?? '' ) ? $s( $row['customer_org'] ?? '' ) : '', $s( $row['customer_street'] ?? '' ), $city ), 'strlen' ) ),
 			'date'   => self::day( $date ),
 			'terms'  => $s( $doc['terms'] ?? '' ),
-			'notes'  => $s( $doc['notes'] ?? '' ),
+			'notes'  => $bill ? $s( $doc['notes'] ?? '' ) : ZEST_Accept_Record::kept_inside( $s( $doc['notes'] ?? '' ) ),   // who recorded the yes stands under "Where it stands"
 		);
 	}
 

@@ -53,9 +53,14 @@ final class FrontSetupTest extends ZDZ_Database_Case {
 		return $got;
 	}
 
+	public function test_a_team_starts_with_the_day_and_the_devices_clock(): void {
+		$this->assertSame( 'America/Chicago', $this->ask( '', array( 'who' => 'team', 'zone' => 'America/Chicago' ), '/home/choice' )->get_data()['zone'] );
+		$this->assertSame( array( true, false, null ), array( ZDZ_Home_Start::day_on(), ZDZ_Home_Start::alone(), ZDZ_Home_Start::apps() ), 'every app, and a first step above them' );
+		$this->ask( '', array( 'who' => 'team', 'zone' => 'Europe/Lisbon' ), '/home/choice' );
+		$this->assertSame( 'America/Chicago', get_option( 'timezone_string' ), 'one that is set stays' );
+	}
+
 	public function test_just_me_takes_the_devices_clock_while_there_is_none(): void {
-		$this->assertSame( '', $this->ask( '', array( 'who' => 'team', 'zone' => 'America/Chicago' ), '/home/choice' )->get_data()['zone'], 'a team is asked on its home' );
-		$this->assertTrue( ZDZ_Site_Clock::unset_yet() );
 		$this->assertSame( '', $this->ask( '', array( 'who' => 'alone', 'zone' => 'Etc/UTC' ), '/home/choice' )->get_data()['zone'], 'a device on world time knows no better' );
 		$this->assertSame( '', $this->ask( '', array( 'who' => 'alone', 'zone' => 'Nowhere/Land' ), '/home/choice' )->get_data()['zone'] );
 		$this->assertTrue( ZDZ_Site_Clock::unset_yet() );
@@ -101,6 +106,16 @@ final class FrontSetupTest extends ZDZ_Database_Case {
 		$this->assertSame( 200, $this->ask( '', array( 'who' => 'alone', 'zone' => 'Europe/London' ), '/home/choice' )->get_status(), 'an offset is no place' );
 	}
 
+	/** How customers pay is asked before the first invoice where a site began with the question on home; one at work is left alone. */
+	public function test_only_a_site_that_began_with_the_question_is_asked_how_customers_pay(): void {
+		wp_set_current_user( $this->owner );
+		$this->assertTrue( ZDZ_Setup::for_js( $this->owner )['pays'] );
+		ZDZ_Home_Start::choose( 'team' );
+		$this->assertFalse( ZDZ_Setup::for_js( $this->owner )['pays'] );
+		$this->ask( '/pay', array( 'ways' => array( 'Check' ) ) );
+		$this->assertTrue( ZDZ_Setup::for_js( $this->owner )['pays'] );
+	}
+
 	public function test_ways_to_pay_that_the_paper_names_already_are_there(): void {
 		update_option( ZEST_Doc_Renderer::PAY_NAMES_OPT, array( 'Check', 'Venmo' ) );
 		$r = $this->ask( '' );
@@ -124,6 +139,12 @@ final class FrontSetupTest extends ZDZ_Database_Case {
 		$pay = $this->ask( '/pay', array( 'ways' => array( 'Check', ' check ', 'Zelle', '', array( 'x' ), '<i>Card</i>' ) ) );
 		$this->assertSame( array( 'check', 'Zelle', 'Card' ), $pay->get_data()['pay'] );
 		$this->assertSame( array( 'business', 'address', 'pay' ), self::done( $pay ) );
+		$this->assertSame( array( 30, false ), array( $pay->get_data()['due'], get_option( ZEST_Doc_Renderer::DUE_DAYS_OPT ) ), 'nothing said about when: the usual 30 days, and no setting' );
+		$this->ask( '/pay', array( 'ways' => array( 'Check' ), 'due' => 30 ) );
+		$this->assertFalse( get_option( ZEST_Doc_Renderer::DUE_DAYS_OPT ), 'what it is already is no choice' );
+		foreach ( array( array( 0, 0 ), array( 14, 14 ), array( -1, 14 ), array( 900, 14 ), array( 'soon', 14 ), array( array( 7 ), 14 ) ) as $due ) {
+			$this->assertSame( array( 200, $due[1] ), array( $this->ask( '/pay', array( 'ways' => array( 'Check' ), 'due' => $due[0] ) )->get_status(), ZEST_Doc_Renderer::due_days() ), (string) wp_json_encode( $due[0] ) );
+		}
 		$this->assertSame( '555-0142', ZDZ_Business_Profile::get( 'contact.phone' ), 'one screen leaves what another one saved' );
 	}
 

@@ -169,13 +169,17 @@ class ZJOB_AJAX {
 		// Whose the time of each is: set here, or asked about; and what is asked.
 		$times = ZJOB_Set_Time::for_cards( (int) $uid, $rows );
 
-		$out = array_map( static function ( $r ) use ( $uid, $times ) {
+		/** The estimates this person can make the invoice of now, because their work is finished. Estimates answers. */
+		$to_bill = array_map( 'intval', (array) apply_filters( 'zest_to_bill', [], (int) $uid ) );
+
+		$out = array_map( static function ( $r ) use ( $uid, $times, $to_bill ) {
 			$time     = $times[ (int) $r['id'] ];
 			$r        = $time['job'];
 			$assignee = get_userdata( (int) $r['assigned_user_id'] );
 			$creator  = get_userdata( (int) $r['created_by'] );
 			$is_mine  = ( (int) $r['assigned_user_id'] === (int) $uid );
 			$status   = (string) $r['status'];
+			$bill_id  = 'done' === $status && in_array( (int) ( $r['estimate_id'] ?? 0 ), $to_bill, true ) ? (int) $r['estimate_id'] : 0;
 
 			$finish_photos = [];
 			$finish_done   = in_array( $status, [ 'pending_close', 'done' ], true );
@@ -214,7 +218,7 @@ class ZJOB_AJAX {
 				// Named only where somebody else handed it over: who gave a job to themselves is the person on it already.
 				'creator_name'      => (int) $r['created_by'] === (int) $r['assigned_user_id'] ? '' : ( $creator ? $creator->display_name : ( (int) $r['created_by'] > 0 ? __( 'Someone who left', 'zorderz' ) : '' ) ),
 				'is_mine'           => $is_mine,
-				'bucket'            => ! empty( $time['ask']['can_answer'] ) ? 'present' : ZJOB_Jobs::bucket_for( $r, (int) $uid, $time['can_schedule'] ),   // who asks for another time waits for this person
+				'bucket'            => ! empty( $time['ask']['can_answer'] ) || ( $bill_id && ZJOB_Jobs::solo() ) ? 'present' : ZJOB_Jobs::bucket_for( $r, (int) $uid, $time['can_schedule'] ),   // who asks for another time waits for this person
 				'can_schedule'      => $time['can_schedule'],
 				'asks'              => $time['asks'],        // somebody else set the time: this person asks for another one
 				'time_set'          => $time['set_words'],
@@ -235,6 +239,7 @@ class ZJOB_AJAX {
 				'finish_verified'   => (int) ( $r['finish_verified'] ?? 0 ) === 1,
 				'finish_photos'     => $finish_photos,
 				'no_photo'          => $finish_done && ZJOB_Jobs::without_photo( $r ),
+				'to_bill'           => $bill_id,
 				'closed_at'         => $r['closed_at'] ?? '',
 				'closed_by_name'    => $closer ? $closer->display_name : '',
 				'close_deadline'      => $r['close_deadline'] ?? '',
@@ -655,7 +660,8 @@ class ZJOB_AJAX {
 		if ( $estimate_id <= 0 ) {
 			wp_send_json_error( [ 'message' => 'bad_request' ], 400 );
 		}
-		wp_send_json_success( ZJOB_Jobs::rollup_for_estimate( $estimate_id, $uid ) );
+		$all = ZJOB_Jobs::rollup_for_estimate( $estimate_id, $uid );
+		wp_send_json_success( $all + [ 'project_id' => $all['jobs'] ? ZJOB_Home_Day::project_of( $estimate_id ) : '' ] );
 	}
 
 	/* =======================================================================

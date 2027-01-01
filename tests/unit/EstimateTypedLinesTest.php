@@ -187,26 +187,89 @@ final class EstimateTypedLinesTest extends TestCase {
 
 	public function test_a_number_or_a_second_thing_that_was_not_used_is_said(): void {
 		$say = static function ( string $t ): string { return implode( ' ', self::parse( $t )['warnings'] ); };
-		foreach ( array( 'hang 3 shelves', 'install two doors', 'TV mount 200', '2-3 shelves', '2 rooms 12 ft baseboard', 'shelf (2) $45', '3 hours labor x 2' ) as $t ) {
+		foreach ( array( 'TV mount 200', '2-3 shelves', '2 rooms 12 ft baseboard', '3 hours labor x 2', 'room 4 TV mount', 'hang 3 or 4 shelves' ) as $t ) {
 			$this->assertStringContainsString( 'A number here was not used: ' . $t . '.', $say( $t ), $t );
 		}
-		foreach ( array( '2 shelves and 3 TV mounts', 'mount 2 TVs & hang 3 shelves', 'TV mount plus door' ) as $t ) {
-			$this->assertStringContainsString( 'Only one thing was taken from each of these: ' . $t . '.', $say( $t ), $t );
-			$this->assertStringNotContainsString( 'A number here', $say( $t ), $t );
-		}
-		foreach ( array( '3 shelves', 'shelf x 3', 'two shelves', '3 65 inch TV mounts', 'TV mount 65"', 'door 24 x 36', '2 2x4 shelves', 'door B12', '5/8 interior door', 'labor 3 hours', 'shelf and bracket', 'TV mount with one bracket', '2 shelves $90 for both' ) as $t ) {
+		$this->assertStringContainsString( 'Only one thing was taken from each of these: TV mount with a door.', $say( 'TV mount with a door' ) );
+		foreach ( array( '3 shelves', 'shelf x 3', 'two shelves', '3 65 inch TV mounts', 'TV mount 65"', 'door 24 x 36', '2 2x4 shelves', 'door B12', '5/8 interior door', 'labor 3 hours', 'shelf and bracket', 'TV mount with one bracket', '2 shelves $90 for both', 'shelf (2) $45' ) as $t ) {
 			$this->assertDoesNotMatchRegularExpression( '/number here|Only one thing/', $say( $t ), $t );
 		}
 	}
 
-	public function test_a_count_that_was_not_read_beside_a_price_for_each_is_said_also_without_a_price_list(): void {
+	/** Two things joined by a word are two items, and one price for two of them is not guessed. Never a wrong total that nobody is told of. */
+	public function test_two_things_joined_by_a_word_are_two(): void {
+		foreach ( array(
+			'3 lamps $45 and a mirror $185'                 => array( '3 x Lamps @ 45', '1 x Mirror @ 185' ),
+			'mirror $180, and 4 lamps $40'                  => array( '1 x Mirror @ 180', '4 x Lamps @ 40' ),
+			'mirror $180 & 4 lamps $40'                     => array( '1 x Mirror @ 180', '4 x Lamps @ 40' ),
+			'mirror $180+4 lamps $40'                       => array( '1 x Mirror @ 180', '4 x Lamps @ 40' ),
+			'mirror $180 plus trip charge $40'              => array( '1 x Mirror @ 180', '1 x Trip charge @ 40' ),
+			'mirror $180 with a frame $60'                  => array( '1 x Mirror @ 180', '1 x Frame @ 60' ),
+			'2 mirrors $180 each and 4 lamps $40 each'      => array( '2 x Mirrors @ 180', '4 x Lamps @ 40' ),
+			'2 lamps $20 and a mirror $30 and 3 hooks $4'   => array( '2 x Lamps @ 20', '1 x Mirror @ 30', '3 x Hooks @ 4' ),
+			'2 shelves and 3 TV mounts'                     => array( '2 x Shelf install @ 75', '3 x TV mount @ 150' ),
+			'mount 2 TVs & hang 3 shelves'                  => array( '2 x TV mount @ 150', '3 x Shelf install @ 75' ),
+			'TV mount plus door'                            => array( '1 x TV mount @ 150', '1 x Interior door install @ 265' ),
+			'2 shelves and 3 lamps $20 each'                => array( '2 x Shelf install @ 75', '3 x Lamps @ 20' ),
+			'24x36 mirrors (5) $40 & 65 inch screens x 2 $700' => array( '5 x 24x36 mirrors @ 40', '2 x 65 inch screens @ 700' ),
+			// one thing, although it has such a word
+			'supply and hang the mirror $200'               => array( '1 x Supply and hang the mirror @ 200' ),
+			'fix the gate $80 and the latch'                => array( '1 x Fix the gate and the latch @ 80' ),
+			'2 lamps and shades $45'                        => array( '2 x Lamps and shades @ 45' ),
+			'lamp with a shade $45'                         => array( '1 x Lamp with a shade @ 45' ),
+			'shelf and bracket'                             => array( '1 x Shelf install @ 75' ),
+			// one price that says it is for all of it
+			'2 lamps and a mirror $650 total'               => array( '1 x 2 lamps and a mirror @ 650' ),
+			'TV mount and 2 shelves $300 for everything'    => array( '1 x TV mount and 2 shelves @ 300' ),
+		) as $typed => $lines ) {
+			$this->assertSame( $lines, self::lines( $typed ), $typed );
+		}
+	}
+
+	public function test_one_price_for_two_things_is_not_guessed(): void {
+		foreach ( array( 'two lamps 24x36 and a mirror $650', '2 lamps and 1 mirror $185', 'TV mount and 2 shelves $300', 'a lamp and a mirror $90' ) as $typed ) {
+			$r = self::parse( $typed );
+			$this->assertFalse( $r['ok'], $typed );
+			$this->assertSame( '"' . $typed . '": One price for more than one thing. Type a price after each, or "total" after the price when it is for all of it.', $r['error'] );
+			$r = self::parse( 'fix the stairs $120, ' . $typed );
+			$this->assertSame( array( 'Fix the stairs' ), array_column( $r['estimate']['line_items'], 'description' ) );
+			$this->assertSame( array( $typed ), array_column( $r['rejected'], 'text' ), 'and beside something that is read it is named' );
+		}
+	}
+
+	public function test_a_count_after_a_first_word_counts_and_is_said(): void {
 		$say = static function ( string $t ): string { return implode( ' ', self::parse( $t )['warnings'] ); };
-		foreach ( array( 'Hang 2 frames $45 each', 'hang two frames at $45 each', 'Put up 3 signs $20 apiece' ) as $t ) {
-			$this->assertStringContainsString( 'A number here was not used: ' . $t . '.', $say( $t ), $t );
+		foreach ( array(
+			'hang 3 shelves'                 => '3 x Shelf install @ 75',
+			'install two doors'              => '2 x Interior door install @ 265',
+			'Hang 2 frames $45 each'         => '2 x Hang frames @ 45',
+			'hang two frames at $45 each'    => '2 x Hang frames @ 45',
+			'Put up 3 signs $20 apiece'      => '3 x Put up signs @ 20',
+			'hang 2 24x36 frames $45 each'   => '2 x Hang 24x36 frames @ 45',
+		) as $typed => $line ) {
+			$this->assertSame( array( $line ), self::lines( $typed ), $typed );
+			$this->assertStringContainsString( 'The number is read as how many: ' . $typed . '.', $say( $typed ), $typed );
 		}
-		foreach ( array( 'Hang 2 frames $90', '2 frames hung $45 each', 'Hang the 24x36 sign $45 each', 'Paint the porch $80' ) as $t ) {
-			$this->assertStringNotContainsString( 'was not used', $say( $t ), $t );
+		foreach ( array( 'Hang 2 frames $90', 'paint the porch and 2 windows $300' ) as $t ) {
+			$this->assertSame( 1, self::parse( $t )['estimate']['line_items'][0]['quantity'], $t );
+			$this->assertStringContainsString( 'One price for all of it: ' . $t . '. If it is for each one, type "each" after the price.', $say( $t ) );
 		}
+		foreach ( array( '2 frames hung $45 each', 'Hang the 24x36 sign $45 each', 'Paint the porch $80', '2nd floor sink $90' ) as $t ) {
+			$this->assertDoesNotMatchRegularExpression( '/was not used|read as how many|One price for all/', $say( $t ), $t );
+		}
+	}
+
+	public function test_a_price_without_its_sign_is_asked_for(): void {
+		self::price_list( array() );
+		foreach ( array( 'mirror 180' => 'If 180 is the price, type it as $180.', '3 lamps 45 each' => 'If 45 is the price, type it as $45.', 'mirror 1,250.50' => 'If 1,250.50 is the price, type it as $1,250.50.' ) as $typed => $says ) {
+			$this->assertSame( '"' . $typed . '": ' . $says, self::parse( $typed )['error'] );
+		}
+		$this->assertStringContainsString( 'type a price after each, like', self::parse( 'mirror' )['error'] );
+	}
+
+	public function test_without_a_price_list_nothing_says_that_there_is_one(): void {
+		$this->assertSame( 'Read without Ai. Check the quantities and the prices.', self::parse( 'fix the stairs $120' )['warnings'][0] );
+		$this->assertSame( 'Read from your price list, without Ai. Check the quantities and the prices.', self::parse( 'fix the stairs $120, 2 shelves' )['warnings'][0] );
 	}
 
 	public function test_a_typed_price_in_a_job_at_one_price_is_said_not_to_count(): void {

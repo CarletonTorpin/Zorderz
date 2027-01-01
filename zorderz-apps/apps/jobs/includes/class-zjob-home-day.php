@@ -3,8 +3,9 @@
  * ZJOB_Home_Day: what Jobs says on the day at the top of the home screen (the theme's ZDZ_Home_Start), for the person who
  * looks at it: their own jobs.
  *
- *   visits   the jobs that have a time and are not done, with the address, the phone, and "Start"
- *   notes    the jobs whose time has gone by and are not finished, and the ones that have no time yet
+ *   visits   the jobs that have a time and are not done, with the address, the phone, and "Start", then "Finish"
+ *   notes    the jobs whose time has gone by and are not finished, and the ones that have no time yet: one of them opens where its
+ *            time is set
  *
  * Nothing is written by looking. "Start" is the Jobs app's own request, asked again on the server like any other press.
  *
@@ -99,6 +100,8 @@ class ZJOB_Home_Day {
 					'action' => 'zjob_set_status',
 					'data'   => array( 'nonce' => wp_create_nonce( ZJOB_NONCE ), 'id' => (int) $v['job'], 'status' => 'in_progress', 'expected' => 'open' ),
 				);
+			} else {
+				$v['then'] = array( 'label' => __( 'Finish', 'zorderz' ), 'open' => array_filter( array( 'project_id' => $pid, 'bucket' => 'present', 'finish' => (int) $v['job'] ) ) );   // Jobs asks for the photo
 			}
 			$day['visits'][] = $v;
 		}
@@ -108,17 +111,18 @@ class ZJOB_Home_Day {
 				/* translators: %d: how many jobs */
 				'text'  => sprintf( _n( '%d job is past its time. Finish it, or give it a new one', '%d jobs are past their time. Finish them, or give them a new one', $got['late'], 'zorderz' ), $got['late'] ),
 				'app'   => 'jobs',
-				'open'  => null,
+				'open'  => array( 'bucket' => 'present' ),
 				'order' => 5,
 			);
 		}
 		if ( $got['no_time'] > 0 ) {
+			$one            = 1 === $got['no_time'] ? $got['untimed'] : array();
 			$day['notes'][] = array(
 				'key'   => 'no_time',
 				/* translators: %d: how many jobs */
 				'text'  => sprintf( _n( '%d job has no time yet', '%d jobs have no time yet', $got['no_time'], 'zorderz' ), $got['no_time'] ),
 				'app'   => 'jobs',
-				'open'  => null,
+				'open'  => array_filter( array( 'bucket' => 'present', 'project_id' => $one ? self::project_of( $one['estimate_id'] ) : '', 'set_time' => $one['job'] ?? 0 ) ),
 				'order' => 10,
 			);
 		}
@@ -126,7 +130,7 @@ class ZJOB_Home_Day {
 	}
 
 	/**
-	 * One person's jobs as the day shows them: { visits, late, no_time, over }. Two jobs on one visit (two lines of one
+	 * One person's jobs as the day shows them: { visits, late, no_time, untimed (the first of those: { job, estimate_id }), over }. Two jobs on one visit (two lines of one
 	 * estimate done together) are one visit. over: the visits whose jobs are all finished or cancelled, before their time was
 	 * up: they stay on the calendar, and are not what comes next. One that was started without a time is what is being done
 	 * now, for half a day like any other. PURE.
@@ -134,7 +138,7 @@ class ZJOB_Home_Day {
 	 * @param array[] $rows the app's rows
 	 */
 	public static function parts( array $rows, int $now ): array {
-		$out  = array( 'visits' => array(), 'late' => 0, 'no_time' => 0 );
+		$out  = array( 'visits' => array(), 'late' => 0, 'no_time' => 0, 'untimed' => array() );
 		$over = array();
 		foreach ( $rows as $r ) {
 			$st = (string) ( $r['status'] ?? '' );
@@ -152,6 +156,7 @@ class ZJOB_Home_Day {
 			}
 			if ( 0 === $at ) {
 				++$out['no_time'];
+				$out['untimed'] = $out['untimed'] ? $out['untimed'] : array( 'job' => (int) ( $r['id'] ?? 0 ), 'estimate_id' => (int) ( $r['estimate_id'] ?? 0 ) );
 				continue;
 			}
 			$end = max( $at, self::utc( $r['scheduled_end_utc'] ?? '' ) );
@@ -209,7 +214,7 @@ class ZJOB_Home_Day {
 	}
 
 	/** The Project of an estimate, so the visit opens on its own jobs; '' when it has none. */
-	private static function project_of( int $estimate_id ): string {
+	public static function project_of( int $estimate_id ): string {
 		try {
 			return $estimate_id > 0 && class_exists( 'Zdz_Flow_Refs' ) && class_exists( 'Zjob_Project' )
 				? (string) Zdz_Flow_Refs::get( 'estimate', Zjob_Project::entity_for( 'estimate' ), (string) $estimate_id ) : '';

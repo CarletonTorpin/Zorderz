@@ -703,10 +703,16 @@
 			}
 			var d = res.data;
 			token = d.token || '';
-			if ( more && more.said ) { note( body, more.said, 'zest-said' + ( more.bad ? ' is-error' : '' ) ).setAttribute( 'role', 'status' ); }
+			if ( more && more.said && ! ( more.stay && window.ZESTSheet && d.state ) ) { saidNote( body, more ); }
 			if ( d.lost ) { note( body, d.lost, 'zest-said' ).setAttribute( 'role', 'status' ); }   // a change that got no answer, and is there
 			drawEstimate( s, id, number || ( d.paper && d.paper.number ) || '', d, more || {} );
 		} );
+	}
+
+	function saidNote( host, more ) {
+		var n = note( host, more.said, 'zest-said' + ( more.bad ? ' is-error' : '' ) );
+		n.setAttribute( 'role', 'status' );
+		return n;
 	}
 
 	/** A test estimate, for the administrator of the account that made it: { id, number, customer, state, paper, may_accept, may_remove }. */
@@ -804,9 +810,11 @@
 			id: id, number: number, d: d, busy: s.busy,
 			here: function () { return sheet === s; },
 			saved: function () { estimateSaved = true; },
-			reopen: function ( said, bad, press ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad, press: press } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
+			/** Drawn afresh, with what was done in words. press: the next question, asked at once. stay: what was pressed stands under "Where it stands", so the words and the sheet stay there. */
+			reopen: function ( said, bad, press, stay ) { if ( sheet === s ) { openEstimate( id, number, { said: said, bad: bad, press: press, stay: stay } ); } else if ( estimateSaved ) { estimateSaved = false; listsAgain(); } }
 		};
 		if ( S && d.state && d.customer ) { S.person( person, est, kit ); }
+		var told = S && d.state && more.stay && more.said ? saidNote( body, more ) : null;
 		var bar = S && d.state ? S.stand( body, est, kit ) : null;
 		var acts = h( 'div', 'zest-action-row' );
 		var out = h( 'div', 'zest-est-out' );
@@ -824,6 +832,8 @@
 		if ( more.ready ) { more.ready( est, said, done ); }
 		if ( S && d.state ) { S.more( body, est, kit, bar ); }
 		if ( d.changes && window.ZESTDocChanges ) { window.ZESTDocChanges.draw( body, d.changes, changesKit() ); }
+		if ( bar && ( more.stay || more.todo ) ) { bar.show( told ); }
+		if ( more.todo === 'bill' && bar ) { bar.press( '.zest-make-invoice, .zest-invoice-go' ); }
 		if ( press && bar && ! bar.press( press ) && d.state.accepted ) { note( body, d.state.accepted + '.' ); }
 	}
 
@@ -1364,9 +1374,10 @@
 		return cards;
 	}
 
+	/** The customers are the billing system's. Without one there is nobody to find: the customer is typed with the items, and the review offers what an estimate made here knows (new.js, here()). */
 	function clientSearch( panel ) {
-		var input = document.getElementById( 'zest-input' );
-		if ( ! panel || ! input || panel.querySelector( '.zest-client-search' ) ) { return; }
+		var input = document.getElementById( 'zest-input' ), there = cfg().billing;
+		if ( ! ( there === true || there === 1 || there === '1' ) || ! panel || ! input || panel.querySelector( '.zest-client-search' ) ) { return; }
 		var box = h( 'div', 'zest-client-search' );
 		var q = h( 'input', 'zest-input' ); q.placeholder = 'Find a customer (name, email or phone)'; q.setAttribute( 'aria-label', 'Find a customer' );
 		var list = h( 'div', 'zest-w-list' );
@@ -1385,10 +1396,8 @@
 		}
 		/** Nobody in this site's copy of the customer list: said, with a look in the billing system itself (it may be a new one). */
 		function nobody( res, p, searched, my ) {
-			var on = cfg().billing, live = on === true || on === 1 || on === '1';
 			var own = 'Type the name and the email yourself, on the first line.';
 			if ( ! res || ! res.success ) { note( list, errText( res ), 'is-error' ); return; }
-			if ( ! live ) { note( list, 'Customers are looked up in the billing system, and none is connected. ' + own ); return; }
 			note( list, res.data.ready === false ? 'The customer list is still being copied.' : 'Nobody like this in the customer list.' );
 			list.appendChild( btn( 'Look in the billing system', 'zest-btn-secondary', function ( e ) {
 				e.target.disabled = true;
@@ -1462,12 +1471,13 @@
 	/** The document view under the name other apps call: open({ kind, id, number, onClose({ saved }) }). */
 	window.ZESTBillingView = { open: function ( o ) { openDocument( o.kind === 'invoice' ? 'invoice' : 'estimate', { id: o.id || '', number: o.number || '' }, function ( saved ) { if ( o.onClose ) { o.onClose( { saved: saved } ); } } ); } };
 	window.ZESTDash = { openEstimate: openEstimate, openDocument: openDocument, kit: kit, _match: { key: matchKey, near: namesNearSame, order: matchOrder, upFront: matchUpFront, draw: drawMatches }, _cleanEmail: cleanEmail };
-	/** Another app opens one estimate: openApp( 'estimate-creator', { estimate_id: 7 } ). Its sheet comes up over this app's page. */
+	/** Another app opens one estimate: openApp( 'estimate-creator', { estimate_id: 7 } ). Its sheet comes up over this app's page; with do: 'send' where it stands, with do: 'bill' at its invoice. */
 	document.addEventListener( 'zdz_app_launch', function ( e ) {
 		var d = ( e && e.detail ) || {};
 		var id = parseInt( ( d.options || {} ).estimate_id, 10 ) || 0;
 		if ( d.appId !== 'estimate-creator' ) { return; }
-		if ( id > 0 ) { setTimeout( function () { openEstimate( id, '' ); }, 0 ); }
+		var todo = ( d.options || {} )[ 'do' ];
+		if ( id > 0 ) { setTimeout( function () { openEstimate( id, '', todo === 'bill' || todo === 'send' ? { todo: todo } : undefined ); }, 0 ); }
 		// openApp( 'estimate-creator', { tab: 'new' } ): the day at the top of home leads to one of its lists.
 		var tab = String( ( d.options || {} ).tab || '' ), root = /^[a-z]{2,12}$/.test( tab ) ? document.querySelector( '.zest-w-tab[data-tab="' + tab + '"]' ) : null;
 		if ( root ) { root.click(); }

@@ -17,6 +17,51 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.4.3] - 2027-01-01
+
+Repairs from a walk through the whole app as somebody who signs up alone, from the first tap to a paid invoice. No table changes.
+Install the theme first, then the apps; the Charts hub, if you run one, when it suits you.
+
+### Fixed
+
+- **An invoice and an estimate told the customer who had pressed "Mark accepted"** ("Accepted for the customer, recorded by ...").
+  It is kept in the business's own notes and stays off the customer's papers, unless the business wrote its own words for that line.
+- **"Cancel" on a job's card cancelled the job at once.** It says "Cancel the job" now, and the second press does it.
+
+Where an estimate is typed on a site without an Ai connection:
+
+- **A number after the first word, or behind the thing, was not counted**, and the total was too low: "hang 2 shelves $45 each" came
+  to $45, and "hooks (3) $5" to $5. They are 2 and 3 now, and the screen says how it read them.
+- **One price for two things was taken without a word.** "TV mount and 2 shelves $240" is not guessed at any more: the screen asks for
+  a price after each, or for "total" behind the price when it is for all of it.
+- **Two things joined by "and", each with its price, were refused.** "TV mount $150 and 2 shelves $45" is two items now, and so are
+  things with "plus", "with", "+", or "&" between them.
+- **What cannot be read says why.** "Faucet 180" shows how to type it with its money sign, where "Not in your price list." stood.
+  A business without a price list is not sent to one any more.
+
+### Changed
+
+- **New estimate** shows how to type one ("Like this: TV mount $150, 2 shelves $45, Pat Example, pat@example.com", in the business's
+  own money) where there is no Ai. What cannot work there is not offered: photos without an Ai, and "Find a customer" without a
+  billing system.
+- **"Me and a team" has a first step.** The day stands at the top of home, above every app, with "New estimate", and the clock comes
+  from the device where the site has none. A day somebody took off stays off.
+- **A job's day is set where it is missing.** "1 job has no time yet" on home, and "Set the day" under My next for somebody who works
+  alone, open that job with the box for its time, filled with the next hour of a working day.
+- **From the work to the money, one press leads to the next.** A visit that was started has "Finish" on home. A finished job has
+  "Make the invoice", and for somebody who works alone it stays under Present until it has one. What is pressed under "Where it
+  stands" is answered there, beside what comes next. "1 estimate is not sent yet" and "1 finished job has no invoice yet" open that
+  estimate at the very question.
+- **Before the first invoice the app asks how customers pay, and when it is due**, on a site that began with "Who is this for?". Both
+  can be passed by. They stand on the invoice and in its email, and under Your business, How customers pay you.
+- **For somebody who works alone** a finished job says nothing about a missing photo, an unverified location, or who closed it, and
+  no location is asked for where no photo is needed. "Open the job" on an estimate opens its job, and "Open invoice" the invoice
+  itself.
+
+### Versions
+Theme and apps bundle 2.4.3, Charts hub 2.4.3 (nothing in it changed but the number). The gateways are those of 2.2.0: documents
+gateway 1.1.0, media gateway 1.0.0. Estimates 1.33.0, Jobs 1.26.0; the other apps keep their version numbers.
+
 ## [2.4.2] - 2027-01-01
 
 One repair: an estimate can be typed on one line, customer and all. No table changes. Install the theme first, then the apps; the

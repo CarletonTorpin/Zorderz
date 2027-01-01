@@ -13,6 +13,9 @@
  * ONE PROJECT'S JOBS. openApp('jobs', { project_id: id }) shows that Project's jobs alone, whatever their bucket, with a line
  * that says so and "Show all jobs". The server decides which of them this person sees.
  *
+ * WHAT TO DO THERE. With it, or with { bucket: 'present' } alone: set_time: a job's id, or 'first' for the first one without a
+ * time, opens its time; finish: a job's id opens "Finish the job". Home and My next lead straight to the thing to do.
+ *
  * Globals via wp_localize_script (zjobWidget):
  *   ajaxurl, nonce, version, canHandoff (bool), isLead (bool)
  *
@@ -164,8 +167,12 @@
 	/* A sensible default when opening the picker on an unscheduled job: next hour,
 	   in the BROWSER's local tz (the admin will adjust as needed). */
 	function defaultLocalInput() {
-		var d = new Date(Date.now() + 3600 * 1000);
+		var d = new Date(Date.now() + 3600 * 1000), early = d.getHours() < 7;
 		d.setMinutes(0, 0, 0);
+		if (early || d.getHours() > 18) {   // nobody plans a job for the night: the next morning
+			if (!early) { d.setDate(d.getDate() + 1); }
+			d.setHours(8);
+		}
 		var p = function (n) { return String(n).length < 2 ? '0' + n : '' + n; };
 		return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
 	}
@@ -230,6 +237,7 @@
 
 		if (root.getAttribute('data-can-handoff') === '1') { loadAssignees(root); }
 		if (wanted) { focusProject(root, wanted); }
+		else if (listed) { pickChip(root, 'present'); loadList(root, 'present'); }
 		else {
 			(window.zdzWhenShown || function (el, fn) { fn(); })(root, function () {
 				if (asked) { return; }   // a link opened the app on a list of its own
@@ -296,6 +304,7 @@
 
 	function setFilter(root, chip) {
 		var bucket = chip.getAttribute('data-bucket') || 'present';
+		todo = null;
 		pickChip(root, bucket);
 		loadList(root, bucket);
 	}
@@ -345,13 +354,31 @@
 	}
 
 	document.addEventListener('zdz_app_launch', function (e) {
-		var d = (e && e.detail) || {}, id = String((d.options || {}).project_id || '');
-		if (d.appId !== 'jobs' || !id) { return; }
+		var d = (e && e.detail) || {}, o = d.options || {}, id = String(o.project_id || ''), list = o.bucket === 'present' || !!id;
+		if (d.appId !== 'jobs' || !list) { return; }
 		var root = document.getElementById('zjob-widget');
 		if (root && !hasChip(root, 'present')) { return; } // My next alone (Privacy View): no list of jobs here
-		if (!root || !root.dataset.tsjInited) { wanted = id; initWidget(); return; } // shown as the widget starts
+		todo = o.set_time || o.finish ? { time: String(o.set_time || ''), finish: parseInt(o.finish, 10) || 0 } : null;
+		if (!root || !root.dataset.tsjInited) { wanted = id; listed = true; initWidget(); return; } // shown as the widget starts
+		if (!id) { pickChip(root, 'present'); }
 		focusProject(root, id);
 	});
+
+	/* What somebody came here to do, once their list is there: set a time, or finish a job. Done once. */
+	var todo = null, listed = false;
+	function begin(root) {
+		var t = todo;
+		todo = null;
+		if (!t) { return; }
+		var form = t.time ? root.querySelector(t.time === 'first' ? '.zjob-sched-form[data-cur=""]:not(.zjob-ask-form)' : '.zjob-sched-form[data-id="' + (parseInt(t.time, 10) || 0) + '"]') : null;
+		if (form) {
+			schedEdit(root, form.getAttribute('data-id'), true);
+			var card = form.closest('.zjob-item');
+			if (card && card.scrollIntoView) { card.scrollIntoView({ block: 'nearest' }); }
+		} else if (t.finish && root.querySelector('[data-act="complete"][data-id="' + t.finish + '"]')) {
+			openComplete(root, t.finish);
+		}
+	}
 
 	/* ---- list ------------------------------------------------------------ */
 	var asked = 0; // the list asked for last: an answer to an earlier one is not drawn over it
@@ -382,6 +409,7 @@
 		drawAbove(root, data);
 		renderList(root, (data && data.jobs) || []);
 		chipCount(root, 'present', data ? data.pending_close_count : 0);
+		begin(root);
 	}
 
 	/* My next. `first`: the widget has just opened, so with nothing waiting it goes on to Present, asked for at the same
@@ -418,6 +446,7 @@
 	/* Worker inbox: which day-bucket a job belongs to. */
 	function jobDayGroup(r) {
 		if (r.status === 'cancelled') { return { o: 10, key: 'cancelled', label: word('cancelled', 'Cancelled') }; } // work that is off is not work that is done
+		if (r.status === 'done' && solo() && parseInt(r.to_bill, 10) > 0) { return { o: 4.5, key: 'tobill', label: word('toBill', 'Finished, no invoice yet') }; }
 		if (r.status === 'done') { return { o: 9, key: 'done', label: 'Completed' }; }
 		if (r.status === 'pending_close') { return { o: 5, key: 'closeout', label: 'Awaiting close-out' }; }
 		var scheduled = parseInt(r.scheduled_appt_id || 0, 10) > 0 && r.scheduled_start_utc;
@@ -574,6 +603,8 @@
 	function finishHtml(r) {
 		if (r.status !== 'pending_close' && r.status !== 'done') { return ''; }
 		var photos = Array.isArray(r.finish_photos) ? r.finish_photos : [];
+		var self = solo() && r.status === 'done';   // nobody checks on somebody who works alone: the photos, and no word about proof
+		if (self && !photos.length) { return ''; }
 		var thumbs = photos.map(function (p) {
 			var full = esc(p.url || '');
 			var th   = esc(p.thumb_url || p.url || '');
@@ -587,7 +618,7 @@
 			(verified ? 'Location verified' : 'Location unverified') + '</span>';
 		var none = r.no_photo ? '<span class="zjob-fp-badge is-warn"><i data-lucide="camera-off"></i>' + esc((cfg().words || {}).noPhoto || 'Finished without a photo') + '</span>' : '';
 		var label = (r.status === 'done') ? (r.no_photo ? 'Finish' : 'Finish photos') : ('Submitted' + (when ? ' &middot; ' + esc(when) : ''));
-		var head = '<div class="zjob-fp-head"><i data-lucide="camera"></i><span>' + label + '</span>' + none + badge + '</div>';
+		var head = '<div class="zjob-fp-head"><i data-lucide="camera"></i><span>' + label + '</span>' + (self ? '' : none + badge) + '</div>';
 		var strip = thumbs ? '<div class="zjob-fp-strip">' + thumbs + '</div>' : '';
 		var note = '';
 		if (r.status === 'pending_close') {
@@ -597,7 +628,7 @@
 			var ext = extc > 0 ? ' <span class="zjob-ext-badge">Extended ' + extc + '&times;</span>' : '';
 			var alone = r.can_self_attest === true || r.can_self_attest === 1 || r.can_self_attest === '1'; // nobody else is there to close it
 			note = '<div class="zjob-fp-note">' + (alone ? 'Finished. Close it when nothing is left to do.' : 'Awaiting originator close-out.') + flag + ext + '</div>';
-		} else if (r.status === 'done' && r.closed_by_name) {
+		} else if (r.status === 'done' && r.closed_by_name && !self) {
 			note = '<div class="zjob-fp-note">Closed out by ' + esc(r.closed_by_name) + '.</div>';
 		}
 		return '<div class="zjob-finish">' + head + strip + note + '</div>';
@@ -783,8 +814,11 @@
 		// Solo operator: no distinct second party, so the two-party Close is not offered;
 		// the worker records a single-party attestation instead (server-gated + logged).
 		else if (r.status === 'pending_close' && canSelfAttest) { actions.push(selfAttestBtn(r.id)); }
+		if (parseInt(r.to_bill, 10) > 0) {   // the work is done and nobody was asked for the money yet
+			actions.push('<button class="zjob-mini zjob-mini-primary" data-act="bill" data-id="' + parseInt(r.id, 10) + '" data-est="' + parseInt(r.to_bill, 10) + '"><i data-lucide="file-text"></i><span>' + esc(word('bill', 'Make the invoice')) + '</span></button>');
+		}
 		if (r.status === 'done' || r.status === 'cancelled' || r.status === 'pending_close') { actions.push(statusBtn(r.id, 'open', 'Reopen', 'rotate-ccw', '', r.status)); }
-		if (active) { actions.push(statusBtn(r.id, 'cancelled', 'Cancel', 'x', 'ghost', r.status)); }
+		if (active) { actions.push(statusBtn(r.id, 'cancelled', esc(word('cancelJob', 'Cancel the job')), 'x', 'ghost', r.status)); }
 		var actionsRow = actions.length ? '<div class="zjob-item-actions">' + actions.join('') + '</div>' : '';
 		var extForm = ( r.status === 'pending_close' && canClose ) ? extendForm(r.id) : '';
 		var attForm = ( r.status === 'pending_close' && !canClose && canSelfAttest ) ? attestForm(r.id) : '';
@@ -825,6 +859,7 @@
 		if (act === 'clear-tests')  { return clearTests(root, el); }
 		if (act === 'all-jobs')     { return focusProject(root, ''); }
 		if (act === 'complete')     { return openComplete(root, id); }
+		if (act === 'bill')         { if (typeof window.openApp === 'function') { window.openApp('estimate-creator', { estimate_id: parseInt(el.getAttribute('data-est'), 10), 'do': 'bill' }); } return; }
 		if (act === 'eta')          { return doEta(root, el, id); }
 		if (act === 'close')        { return doClose(root, el, id); }
 		if (act === 'extend')        { return extendToggle(root, id, true); }
@@ -947,9 +982,26 @@
 		});
 	}
 
+	/* The first press asks, the second one does it; after four seconds it is a first press again. */
+	function sure(el, question) {
+		if (el.getAttribute('data-confirm') === '1') { return true; }
+		var s = el.querySelector('span'), was = s ? s.textContent : '';
+		el.setAttribute('data-confirm', '1');
+		el.classList.add('is-confirm');
+		if (s) { s.textContent = question; }
+		setTimeout(function () {
+			if (!el.parentNode || el.disabled) { return; }
+			el.setAttribute('data-confirm', '0');
+			el.classList.remove('is-confirm');
+			if (s) { s.textContent = was; }
+		}, 4000);
+		return false;
+	}
+
 	function doStatus(root, el, id) {
 		var status = el.getAttribute('data-status');
 		var from = el.getAttribute('data-from') || '';
+		if (status === 'cancelled' && !sure(el, word('cancelSure', 'Press again to cancel the job'))) { return; }
 		el.disabled = true;
 		post('zjob_set_status', { id: id, status: status, expected: from }).then(function (res) {
 			if (res && res.success) {
@@ -1335,7 +1387,7 @@
 		if (cState.photos.length < minP) { cStatus('Add at least ' + minP + ' photo' + (minP === 1 ? '' : 's') + '.', 'warn'); return; }
 		cState.busy = true;
 		refreshGo();
-		if (cState.photos.length || cState.bestGps) { sendComplete(); return; }
+		if (cState.photos.length || cState.bestGps || solo()) { sendComplete(); return; }   // nobody asks somebody who works alone where they were
 		// No photo carries where they are, so it is asked for by itself.
 		var mine = cState;
 		cStatus('Getting your location\u2026', 'busy');

@@ -271,6 +271,7 @@ final class ZEST_Script_Words {
 			'What to do with estimate #%s' => __( 'What to do with estimate #%s', 'zorderz' ),
 			'Change it as I say here' => __( 'Change it as I say here', 'zorderz' ),
 			'Put new lines in place of the ones it has' => __( 'Put new lines in place of the ones it has', 'zorderz' ),
+			'Type what the estimate is for.' => __( 'Type what the estimate is for.', 'zorderz' ),
 			'Type or say what the estimate is for, or choose a photo of a note.' => __( 'Type or say what the estimate is for, or choose a photo of a note.', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */
 			'Looking for estimate #%s…' => __( 'Looking for estimate #%s…', 'zorderz' ),
