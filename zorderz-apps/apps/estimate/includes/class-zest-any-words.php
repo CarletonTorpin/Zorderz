@@ -26,14 +26,6 @@ final class ZEST_Any_Words {
 
 	/** Below this, a number at the end of the words may as well be how many. */
 	const LEAST = 10;
-	/** Letters in a line that was made of a message. */
-	const LONGEST = 110;
-
-	const HELLO = '/\A\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|greetings)\b(?:\s+there\b)?(?:\s+\pL[\pL\'\-]*(?=\s*[,!.:\n]|\s+(?:it\'?s|this|i\'?m|i|my|we|can|could|would)\b))?[\s,!.:;\-]*/iu';
-	const BYE   = '/[\s,.!?;\-]*\b(?:thanks|thank\s+you|thx|cheers|kind\s+regards|best\s+regards|regards|sincerely)\b(?:\s+(?:so\s+much|very\s+much|again|in\s+advance|a\s+lot))?[\s,.!:;\-]*(?<name>\pL[\pL\'\-]+(?:\s+\pL[\pL\'\-]+)?)?[\s.,!]*\z/iu';
-	const SELF  = '/(?:\A|(?<=[\s,.!]))(?:this\s+is|my\s+name\s+is|i\s+am|i\'?m|it\'?s)\s+(?-i:(?<name>\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}\p{Ll}[\pL\'\-]*)?))(?=\s*(?:[,.!;\-]|\z|and\b|from\b))(?:\s+from\s+[^,.!;]{2,40})?[\s,.!;\-]*(?:and\s+)?/iu';
-	const ASKS  = '/\A(?:just\s+)?(?:(?:can|could|would|will)\s+(?:you|u|someone|somebody)\s+(?:please\s+|pls\s+)?(?:be\s+able\s+to\s+)?(?:(?:come|stop|swing)\s+(?:over\s+|by\s+|out\s+)?(?:and\s+|to\s+)?)?(?:give\s+me\s+(?:a\s+)?(?:price|quote|estimate)\s+(?:for|on|to)\s+)?|(?:i|we)(?:\s+am|\s+are|\'?m|\'?re)?\s+(?:need|needing|want|wanting|would\s+like|\'?d\s+like|looking)\s+(?:for\s+)?(?:(?:you|someone|somebody)\s+)?(?:to\s+)?(?:(?:have|get)\s+)?|please\s+|pls\s+|how\s+much\s+(?:would\s+(?:it|you)\s+(?:be|cost|charge)\s+|(?:do|would)\s+you\s+charge\s+|is\s+it\s+)?(?:for\s+(?:you\s+)?)?(?:to\s+)?)/iu';
-
 	/** What work begins with, also where a phone wrote each word with a capital letter: "Fix Fence" is nobody's name. */
 	const DOES = '/\A(?:re)?(?:fix|repair|replace|install|hang|mount|paint|clean|build|remove|move|put|cut|mow|trim|wash|haul|patch|check|service|change|swap|set|add|make|deliver|do|tile|seal|caulk|unclog|assemble|screen|stain|sand|weld|wire|plumb|pour|dig|plant|prune|rake|sweep|tune|tow|sew|hem|print|design|write|edit|photograph|cook|bake|cater|drive|pick|drop|test|inspect|treat|spray|refinish|resurface|power|pressure|demo|frame|insulate|level|adjust|align|tighten|lubricate|grease|oil|sharpen|polish|detail|groom|walk|train|teach|tutor|organize|pack|unpack|load|unload)(?:s|ed|ing)?\b/iu';
 
@@ -44,20 +36,25 @@ final class ZEST_Any_Words {
 	const NO_NAME = '/\A(?:christmas|easter|halloween|thanksgiving|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december|kitchen|bathroom|bedroom|garage|basement|attic|office|living|dining|front|back|both|all|each|free|the|a|an|my|our|me|you|us|them|him|her)\z/iu';
 
 	/**
-	 * @return array{ text:string, name:string, street:string, tax:?array, priced:string[], message:bool }
-	 *         text: for the reader; name, street: the customer's, where the words say so; tax: { name, percent };
-	 *         priced: what was given the sign of a price, as it was typed; message: these are a customer's own words
+	 * @return array{ text:string, name:string, street:string, city:string, state:string, zip:string, sure:bool, tax:?array, priced:string[], message:bool, rest:string[] }
+	 *         text: for the reader; name, street and so on: the customer's, where the words say so; tax: { name, percent };
+	 *         priced: what was given the sign of a price, as it was typed; message: these are a customer's own words; rest: what they
+	 *         wrote beside the work
 	 */
 	public static function ready( string $typed ): array {
-		$out  = array( 'text' => $typed, 'name' => '', 'street' => '', 'tax' => null, 'priced' => array(), 'message' => false );
+		$out  = array( 'text' => $typed, 'name' => '', 'street' => '', 'city' => '', 'state' => '', 'zip' => '', 'sure' => true, 'tax' => null, 'priced' => array(), 'message' => false, 'rest' => array() );
 		$sign = self::sign();
-		$text = self::phone_numbers( $typed );
+		$at   = ZEST_Typed_Address::take( self::phone_numbers( $typed ) );   // first of all: a town between the work and its price is no work
+		$text = $at['text'];
+		unset( $at['text'] );
+		$out  = array_merge( $out, $at );
 		$text = (string) preg_replace_callback( '/(?<![\pL\d.@\-])(tv|hvac|led|pvc|usb)(s?)(?![\pL\d@]|\.\pL)/u', static function ( array $m ): string { return strtoupper( $m[1] ) . $m[2]; }, $text );   // "TV mount" on the paper, however it was typed
 		$text = (string) preg_replace( '/(?:' . preg_quote( $sign, '/' ) . '\s*|(?<![\pL\d.,' . preg_quote( $sign, '/' ) . ']))(\d[\d.,]*)\s*(?:' . self::spoken( $sign ) . ')\b/iu', $sign . '$1', $text );
 		$text = (string) preg_replace( '/(?<![\pL\d.,\/' . preg_quote( $sign, '/' ) . '])(\d[\d.,]*)(\s*\/\s*|\s+per\s+)(?=(?:visit|hour|hr|day|week|month|time|mow|foot|ft|sq|yard|yd|room|window|door|screen|panel|person|head|load|trip|piece|item)\b)/iu', $sign . '$1$2', $text );   // "60/visit"
+		$text = (string) preg_replace_callback( '/(?<=\pL\s)(?<!\bat\s)(\d{2,4}(?:\.\d\d)?)(?=\s+(?:every\s+(?:other\s+)?(?:week|month|day|visit|time)|(?:a|per)\s+(?:week|month|day|visit|hour)|(?:bi-?)?(?:weekly|monthly))\b(?!\s+\pL+s\b))/iu', static function ( array $m ) use ( $sign ): string { return (float) $m[1] >= 15 ? $sign . $m[1] : $m[1]; }, $text );   // "mow lawn 45 every week"
 		$text = (string) preg_replace( '/(?<=\pL)[ \t]+(\d{3}[\-.]\d{4})(?![\d\-])[ \t]*/u', ', $1, ', $text );   // a number without its area code between the words
 		$text = (string) preg_replace( '/(' . preg_quote( $sign, '/' ) . '\s*\d[\d.,]*(?:\s*(?:each|ea|apiece|total))?)[.\s]+(?=' . ZEST_Typed_Estimate::PHONE . '(?!\d)|' . ZEST_Typed_Estimate::MAIL . ')/iu', '$1, ', $text );
-		$text = self::message( $text, $out );
+		$text = ZEST_Customer_Words::read( $text, $out );
 		if ( ! $out['message'] ) {
 			$text = (string) preg_replace( '/(' . ZEST_Typed_Estimate::PHONE . ')[ \t]*[\-\x{2013}:][ \t]+/iu', '$1, ', $text );   // "701 555 0133 - Jo - replace the lock"
 			$text = (string) preg_replace( '/(?<!\bmr)(?<!\bms)(?<!\bdr)(?<!\bst)(?<!\brd)(?<!\bno)(?<!\bsq)(?<!\bft)(?<!\bin)(?<!\bea)(?<!\bmrs)(?<!\bave)(?<!\bapt)(?<=[\pL\d]{2})\.(?:[ \t]+(?=\S)|[ \t]*$)/imu', ', ', $text );   // "Fence. 200. Mike."
@@ -154,7 +151,7 @@ final class ZEST_Any_Words {
 	}
 
 	/** The sign money is written with here. */
-	private static function sign(): string {
+	public static function sign(): string {
 		$s = class_exists( 'ZDZ_Business_Profile' ) && method_exists( 'ZDZ_Business_Profile', 'sign' ) ? trim( (string) ZDZ_Business_Profile::sign() ) : '$';
 		return '' !== $s ? $s : '$';
 	}
@@ -170,59 +167,6 @@ final class ZEST_Any_Words {
 			return $s;
 		}
 		return (string) preg_replace( '/(?<![\pL\d.,$#@\-])(?:\+?1[\s\-.]?)?([2-9]\d{2})(\d{3})(\d{4})(?![\pL\d@]|[.,]\d)/u', '$1-$2-$3', $s );
-	}
-
-	/**
-	 * A customer's own words, pasted in: what they want done, and who they are. Told by its greeting, its thanks, its name, or the
-	 * way it asks; an ordinary line has none of these and stays as it is.
-	 */
-	private static function message( string $text, array &$out ): string {
-		$flat = trim( $text );
-		$is   = 0;
-		$s    = (string) preg_replace( self::HELLO, '', $flat, 1, $n );
-		$is  += $n;
-		// An address or a number behind the thanks stands in the way of the name: both are taken aside, and put back.
-		$own  = array();
-		$s    = (string) preg_replace_callback( '/[\s,]*(' . ZEST_Typed_Estimate::MAIL . '|' . ZEST_Typed_Estimate::PHONE . ')(?!\d)[\s,.]*/iu', static function ( array $m ) use ( &$own ): string {
-			$own[] = trim( $m[1], " \t\n\r.," );
-			return ' ';
-		}, $s );
-		if ( preg_match( self::BYE, $s, $m, PREG_OFFSET_CAPTURE ) ) {
-			++$is;
-			$name = isset( $m['name'] ) && $m['name'][1] >= 0 ? (string) $m['name'][0] : '';
-			$s    = substr( $s, 0, (int) $m[0][1] );
-			if ( '' !== $name && 1 !== preg_match( self::NO_NAME, $name ) ) {
-				$out['name'] = self::capital( $name );
-			}
-		}
-		if ( preg_match( self::SELF, $s, $m ) && 1 !== preg_match( self::NO_NAME, $m['name'] ) ) {
-			++$is;
-			$out['name'] = $m['name'];
-			$s           = (string) preg_replace( self::SELF, '', $s, 1 );
-		}
-		$s   = trim( (string) preg_replace( self::HELLO, '', $s ) );
-		$s   = trim( (string) preg_replace( self::ASKS, '', $s, 1, $n ) );
-		$is += $n;
-		if ( 0 === $is ) {
-			return $text;
-		}
-		if ( '' === $out['name'] && preg_match( '/[\-\x{2013}\x{2014}\r\n]\s*(\p{Lu}\p{Ll}[\pL\'\-]*(?:\s+\p{Lu}[\pL\'.\-]*)?)\s*\z/u', $s, $m ) && self::may_be_a_name( $m[1] ) ) {
-			$out['name'] = $m[1];   // signed at the end: "... - Lee"
-			$s           = substr( $s, 0, -strlen( $m[0] ) );
-		}
-		$out['message'] = true;
-		if ( 1 === preg_match( '/' . preg_quote( self::sign(), '/' ) . '\s*\d/u', $s ) ) {
-			return trim( $s . ( $own ? ', ' . implode( ', ', $own ) : '' ) );   // prices stand in it: the reader takes the rest
-		}
-		$s = (string) preg_replace( '/(?<=\pL{3})\s*[,.;\-]?\s*\b(?:can|could|would|will|when\s+can)\s+(?:you|someone|somebody)\b.*\z/isu', '', $s );   // "the door is torn, can you fix it?"
-		$s = (string) preg_replace( array( '/\A(?:my|our|an?|the)\s+(?=\pL{2})/iu', '/\b(?:my|our)\b/iu' ), array( '', 'the' ), $s );
-		$s = (string) preg_replace( '/\s+/u', ' ', $s );
-		$s = trim( (string) preg_replace( '/([.?!])\s.*\z/su', '', mb_strlen( $s ) > self::LONGEST ? $s : (string) preg_replace( '/\?.*\z/su', '', $s ) ), " \t,.;:!?-" );
-		if ( mb_strlen( $s ) > self::LONGEST ) {
-			$s = trim( (string) preg_replace( '/\s+\S*\z/u', '', mb_substr( $s, 0, self::LONGEST ) ), " \t,.;:!?-" );
-		}
-		$s = (string) preg_replace( '/\s*[,;]\s*/u', ' - ', $s );   // one thing, whatever stands between its words
-		return trim( $s . ( $own ? "\n" . implode( ', ', $own ) : '' ) );
 	}
 
 	/** "mow the lawn 45 / sam / 701 555 0133": one word or two right before a number or an address, beside work with a price, is who it is for. */
@@ -300,19 +244,27 @@ final class ZEST_Any_Words {
 			return $text;
 		}
 		$sign = self::sign();
+		$at   = ZEST_Typed_Address::take( $text );
+		$no   = array( $at['zip'], (string) strtok( $at['street'], ' ' ) );   // "..., Fargo, ND 58102" ends with no price, and "at 300 Main St" has none
 		$bits = (array) preg_split( '/([\r\n;]+|,(?!(?<=\d,)\d{3}\b)|\s*[+&]\s*|\s+(?:and|plus)\s+|(?<=[\pL\d])\.(?=\s|\z))/iu', $text, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$work = false;
 		foreach ( $bits as $k => $bit ) {
 			if ( 1 === $k % 2 ) {
 				continue;
 			}
-			$price = static function ( string $n ): bool {
+			$price = static function ( string $n ) use ( $no ): bool {
+				if ( in_array( $n, $no, true ) ) {
+					return false;
+				}
 				$v = ZEST_Typed_Estimate::amount( $n );
 				return null !== $v && $v >= self::LEAST && '0' !== $n[0] && ( $v < 1000 || 0.0 === fmod( $v, 5.0 ) );
 			};
-			if ( preg_match( '/\A(.*\pL)(\s*[:\-=]?\s*)(\d[\d.,]*)((?:\s*(?:each|ea|apiece|total|dollars?|bucks?)|\s+for\s+\p{Lu}[\pL .]*)?\s*)\z/su', $bit, $m ) ) {
+			if ( preg_match( '/\A(\s*\pL[^\d]*\pL)\s+(\d[\d.,]*)(\s+(?:for\s+)?\pL[\pL\'\-]+\s*(?:\z|\d.*))\z/su', $bit, $m ) && 1 === preg_match( self::DOES, trim( $bit ) ) && $price( rtrim( $m[2], '.,' ) ) && (float) ZEST_Typed_Estimate::amount( rtrim( $m[2], '.,' ) ) >= 5 * self::LEAST && 1 !== preg_match( self::NO_PRICE, $m[1] ) && 1 !== preg_match( '/\A\s+' . ZEST_Typed_Estimate::MEASURE . '/iu', $m[3] ) ) {
+				$bits[ $k ] = $m[1] . ' ' . $sign . $m[2] . $m[3];   // "fix gate 200 mike 14 elm st"
+				$work       = false;
+			} elseif ( preg_match( '/\A(.*\pL)(\s*[:\-=]?\s*)(\d[\d.,]*)((?:\s*(?:each|ea|apiece|total|dollars?|bucks?)|\s+for\s+\p{Lu}[\pL .]*)?\s*)\z/su', $bit, $m ) ) {
 				$only = '/\A\s*(?:(?:the|a|an|front|back|side|rear|main|pool|community|garage|entry|entrance|access|alley|yard|white|black|north|south|east|west)\s+)*(?:gates?|locks?|door|lock\s?box|key\s?(?:pad|box|safe)|alarm|garage|pool|intercom|buzzer|call\s?box|padlock|entry|entrance|access|community)\s*(?:is|at|on|by)?\s*\z/iu';
-				if ( $price( rtrim( $m[3], '.,' ) ) && '' !== $m[2] && 1 !== preg_match( $only, $m[1] ) && 1 !== preg_match( ZEST_Typed_Estimate::LABEL, $m[1] ) && 1 !== preg_match( self::NO_PRICE, $m[1] ) && 1 !== preg_match( '/' . preg_quote( $sign, '/' ) . '/u', $m[1] ) ) {
+				if ( $price( rtrim( $m[3], '.,' ) ) && '' !== $m[2] && 1 !== preg_match( $only, $m[1] ) && 1 !== preg_match( '/\d\s*(?:x|\x{D7}|by)\z/iu', $m[1] ) && 1 !== preg_match( ZEST_Typed_Estimate::LABEL, $m[1] ) && 1 !== preg_match( self::NO_PRICE, $m[1] ) && 1 !== preg_match( '/' . preg_quote( $sign, '/' ) . '/u', $m[1] ) ) {
 					$bits[ $k ] = $m[1] . ' ' . $sign . $m[3] . $m[4];
 				}
 				$work = false;
@@ -402,7 +354,7 @@ final class ZEST_Any_Words {
 			return null;   // "1500 down 500": two sums, and no telling which one it costs
 		}
 		if ( null === $n || ( $n < self::LEAST && 1 !== preg_match( '/\A\s*(?:each|ea|apiece)/iu', $m[4] ?? '' ) ) || ZEST_Typed_Estimate::is_phone( $m[3] ) || '' === $m[2]
-			|| 1 === preg_match( ZEST_Typed_Estimate::LABEL, $m[1] ) || 1 === preg_match( self::NO_PRICE, $m[1] ) || ( $n < 13 && 1 === preg_match( '/\bat\z/iu', $m[1] ) ) || 1 === preg_match( '/#\s*\z|\b\pL{2}\z(?<=\p{Lu}{2})/u', $m[1] ) || 1 === preg_match( '/\d\s*(?:x|\x{D7})\s*\z/iu', $m[1] . $m[2] ) || 1 === preg_match( '/\b(?:x|\x{D7})\z/iu', $m[1] ) ) {
+			|| 1 === preg_match( ZEST_Typed_Estimate::LABEL, $m[1] ) || 1 === preg_match( self::NO_PRICE, $m[1] ) || ( $n < 13 && 1 === preg_match( '/\bat\z/iu', $m[1] ) ) || 1 === preg_match( '/#\s*\z/u', $m[1] ) || ( $n >= 1000 && 1 === preg_match( '/\b(?:' . ZEST_Typed_Address::STATES . ')\z/u', $m[1] ) ) || 1 === preg_match( '/\d\s*(?:x|\x{D7})\s*\z/iu', $m[1] . $m[2] ) || 1 === preg_match( '/\b(?:x|\x{D7})\z/iu', $m[1] ) ) {
 			return null;
 		}
 		return $m[1] . ' ' . $sign . rtrim( $m[3], '.,' ) . ( $m[4] ?? '' );
@@ -413,7 +365,7 @@ final class ZEST_Any_Words {
 		return 1 === preg_match( '/\p{Lu}|\d/u', $s ) ? $s : self::capital( $s );
 	}
 
-	private static function capital( string $s ): string {
+	public static function capital( string $s ): string {
 		return function_exists( 'mb_convert_case' ) ? mb_convert_case( $s, MB_CASE_TITLE, 'UTF-8' ) : ucwords( $s );
 	}
 }

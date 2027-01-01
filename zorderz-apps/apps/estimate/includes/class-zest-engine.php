@@ -31,6 +31,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/class-zest-typed-estimate.php';   // typed words, taken apart without an Ai
 require_once __DIR__ . '/class-zest-any-words.php';        // and those of somebody in a hurry, made ready for it
+require_once __DIR__ . '/class-zest-typed-address.php';    // the address in the middle of them
+require_once __DIR__ . '/class-zest-customer-words.php';   // and a customer's own message
 require_once __DIR__ . '/class-zest-added-measurements.php';
 require_once __DIR__ . '/class-zest-price-book-lines.php';
 require_once __DIR__ . '/class-zest-sizes.php';            // what was measured, kept apart from the words
@@ -268,6 +270,11 @@ class ZEST_Estimate_Engine {
 				/* translators: %s: what the person typed */
 				$say[] = sprintf( __( 'The number at the end is read as the price: %s.', 'zorderz' ), implode( '; ', $any['priced'] ) );
 			}
+			if ( $any['rest'] ) {
+				$rest = implode( ' ', $any['rest'] );
+				/* translators: %s: words of a customer's message that name no work */
+				$say[] = sprintf( __( 'Also in the message: "%s"', 'zorderz' ), mb_strlen( $rest ) > 200 ? rtrim( mb_substr( $rest, 0, 200 ) ) . '…' : $rest );
+			}
 			if ( $any['tax'] ) {
 				$out['tax_typed'] = $any['tax'];
 			}
@@ -323,11 +330,23 @@ class ZEST_Estimate_Engine {
 	/** The customer as the words say it beside the boxes ("for Riley at 14 Elm St", "Thanks, Mike"), and what nobody else claimed as work. */
 	private static function whose_words( array $typed, array $any ): array {
 		$who = &$typed['customer'];
-		if ( '' !== $who['street'] && '' === $who['zip'] && 1 !== preg_match( '/\A\d|\b' . ZEST_Typed_Estimate::STREET . '\b/iu', $who['street'] ) ) {   // "cake 3 tier 250 pickup saturday, Jo": no street, and no town behind it
-			foreach ( array( 'street', 'city', 'state' ) as $k ) {
-				if ( '' !== $who[ $k ] ) {
+		if ( 1 === preg_match( '/\[[^\[\]]+\]/u', $who['name'] ) ) {   // a code that was put away is nobody's name
+			array_unshift( $typed['left'], $who['name'] );
+			$who['name'] = '';
+		}
+		if ( '' === $who['zip'] && ( '' !== $any['street'] || '' === $who['street'] ) ) {   // a town without a street is none: "[...], Mike"
+			foreach ( array( 'city', 'state' ) as $k ) {
+				if ( '' !== $who[ $k ] && ( '' !== $any['street'] || ( '' === $who['name'] && ZEST_Any_Words::may_be_a_name( $who[ $k ] ) ) ) ) {
 					$typed['left'][] = $who[ $k ];
 					$who[ $k ]       = '';
+				}
+			}
+		}
+		if ( '' !== $who['street'] && '' === $who['zip'] && 1 !== preg_match( '/' . ( $any['message'] ? '' : '\A\d|' ) . '\b' . ZEST_Typed_Estimate::STREET . '\b/iu', $who['street'] ) ) {   // "cake 3 tier 250 pickup saturday, Jo": no street, and no town behind it
+			foreach ( array( 'street', 'city', 'state' ) as $k ) {
+				if ( '' !== $who[ $k ] ) {
+					$typed['left'] = array_merge( $typed['left'], $any['message'] ? explode( ', ', $who[ $k ] ) : array( $who[ $k ] ) );
+					$who[ $k ]     = '';
 				}
 			}
 		}
@@ -341,15 +360,30 @@ class ZEST_Estimate_Engine {
 		$is   = ZEST_Typed_Estimate::reads_like_a_name( $name ) && ! ZEST_Any_Words::is_work( $name );
 		$many = 2 < count( (array) preg_split( '/\s+/u', $name ) ) && '' === $who['email'] . $who['phone'] . $who['street'];
 		if ( '' !== $name && ! $is && ( ZEST_Any_Words::is_work( $name ) || $many || '' !== $any['name'] || ( ! $typed['phrases'] && ! $typed['left'] ) ) ) {
-			array_unshift( $typed['phrases'], ZEST_Typed_Estimate::phrase( $name ) );   // "fix the gate" above "shelf 45", or alone: the work, and nobody's name
+			foreach ( array_reverse( $any['message'] ? explode( ', ', $name ) : array( $name ) ) as $words ) {
+				array_unshift( $typed['phrases'], ZEST_Typed_Estimate::phrase( $words ) );   // "fix the gate" above "shelf 45", or alone: the work, and nobody's name
+			}
 			$who['name'] = '';
 		}
 		$who['name']   = ZEST_Any_Words::as_a_name( '' !== $any['name'] && ! $is ? $any['name'] : $who['name'] );
-		$who['street'] = '' === $who['street'] ? $any['street'] : $who['street'];
+		if ( ! $any['sure'] && ! $any['message'] && '' === $who['name'] && '' !== $any['city'] && ZEST_Any_Words::may_be_a_name( $any['city'] ) ) {
+			$typed['left'][] = $any['city'];   // "14 Elm St, Mike": the person says which
+			$any['city']     = '';
+		}
+		if ( '' !== $any['street'] && '' === $who['street'] ) {
+			foreach ( array( 'street', 'city', 'state', 'zip' ) as $k ) {
+				$who[ $k ] = '' !== $any[ $k ] ? $any[ $k ] : $who[ $k ];
+			}
+		}
 		foreach ( $typed['left'] as $words ) {
 			$typed['phrases'][] = ZEST_Typed_Estimate::phrase( $words );
 		}
 		$typed['left'] = array();
+		$at            = array_map( static function ( array $p ) use ( $any ): int {
+			$i = strpos( $any['text'], (string) $p['text'] );
+			return false === $i ? PHP_INT_MAX : $i;
+		}, $typed['phrases'] );
+		array_multisort( $at, array_keys( $at ), $typed['phrases'] );   // in the order they were written
 		return $typed;
 	}
 
