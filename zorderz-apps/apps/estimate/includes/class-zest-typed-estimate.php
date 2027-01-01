@@ -5,6 +5,8 @@
  *
  *   Avery Example, avery@example.com, 555 0100 200      the customer: the lines above the first item, and any line with an
  *   14 Example Lane, Fargo, ND 58102                  email address or a phone number
+ *   lamp $40, 2 rugs $15, Avery Example, avery@example.com     both on one line: what has a price or a count is an item
+ *   lamp $40 for Avery Example                        a name alone: taken when it is the only one, and told to the person
  *   3 clipboards                                      a quantity, then the item
  *   2.5 pencils, 1,200 answer sheets                  several on a line; a comma between digits belongs to the number
  *   10 x calculator · calculator x 10 · two calculators     the same with other marks
@@ -53,39 +55,191 @@ class ZEST_Typed_Estimate {
 	/** More than this many of one thing is not written "13 x 80 inch ...": the first number is a side. */
 	const MOST_BEFORE_SIZE = 12;
 
+	/** An email address, and a phone number with its area code, where other words stand around them. */
+	const MAIL  = '[^\s,;<>()"]+@[^\s,;<>()"]+\.\pL{2,}';
+	const PHONE = '(?:\b(?:tel|telephone|phone|mobile|cell|ph)\b[.:\s]*)?(?<![\d\pL\p{Sc}.\-])(?:\+?\d{1,3}[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}';
+
+	/** Words in front of the customer's name: "Customer: Avery Example". */
+	const SAYS_WHO = '/\A(?:customer|client|name|for)\s*[:\-]\s*/i';
+
+	/** The last word of work, also where each word has a capital letter: "Drywall Repair" is nobody's name. */
+	const WORK = '/\b(?:repairs?|install(?:ation|ed|s)?|replacement|removal|cleaning|painting|plumbing|flooring|roofing|mounting|wiring|tiling|hauling|assembly|delivery|services?|visit|labou?r|materials?|supplies|parts|work|fee|charge|hours?|doors?|windows?|floors?|fences?|gates?|sinks?|faucets?|toilets?|shelf|shelves|lamps?|fans?)\.?\s*\z/i';
+
+	/** What the street of an address ends with. */
+	const STREET = '(?:street|st|road|rd|avenue|ave|boulevard|blvd|lane|ln|drive|dr|court|ct|circle|cir|place|pl|plaza|terrace|ter|trail|trl|way|parkway|pkwy|highway|hwy|square|sq|alley|loop|row|hill|crescent|close)';
+
 	/**
 	 * @param string        $text    What was typed.
 	 * @param callable      $is_item ( string $words ): bool, whether an item of the catalog is meant.
 	 * @param callable|null $units   ( string $words ): string[], the words the item these name is counted in ("hour", "hours", "per foot").
-	 * @return array{ customer:array<string,string>, phrases:array<int,array>, left:string[] }
-	 *         phrases: the items asked for, each as phrase() says it; left: words that are neither.
+	 * @param bool          $names   may a name without an email address or a phone number be the customer's?
+	 * @return array{ customer:array<string,string>, phrases:array<int,array>, left:string[], named:string }
+	 *         phrases: the items asked for, each as phrase() says it; left: words that are neither; named: the customer's name when
+	 *         only its capital letters say that it is one.
 	 */
-	public static function read( string $text, callable $is_item, ?callable $units = null ): array {
-		$out  = array( 'customer' => array_fill_keys( self::FIELDS, '' ), 'phrases' => array(), 'left' => array() );
-		$top  = true;   // above the first item
-		$head = array();
+	public static function read( string $text, callable $is_item, ?callable $units = null, bool $names = true ): array {
+		$out   = array( 'customer' => array_fill_keys( self::FIELDS, '' ), 'phrases' => array(), 'left' => array(), 'named' => '' );
+		$top   = true;   // above the first item
+		$head  = array();
+		$maybe = array();   // phrases that name somebody: which one => { name, what the phrase is without it }
 		foreach ( array_merge( array(), ...array_map( array( __CLASS__, 'after_contact' ), (array) preg_split( '/[\r\n;]+/', $text ) ) ) as $line ) {
 			$line = trim( (string) $line );
 			if ( '' === $line ) {
 				continue;
 			}
-			$phrases = array_map( static function ( string $p ) use ( $is_item, $units ): array { return self::phrase( $p, $is_item, $units ); }, self::parts( $line ) );
-			$found   = array_filter( $phrases, static function ( $p ) use ( $is_item ) { return $p['money'] || $is_item( $p['words'] ); } );
-			$theirs  = '' !== self::email_in( $line ) || array_filter( self::parts( $line ), array( __CLASS__, 'is_phone' ) )
-				|| ( $top && preg_match( '/,\s*\pL[\pL .]{0,30}\s+\d{4,6}(?:-\d{3,4})?\z/u', $line ) );   // an address: "..., ND 58102"
-			if ( $theirs || ( $top && ! $found ) ) {
-				$head[] = $line;
-				continue;
+			$both    = self::both_on( $line, $is_item, $units );
+			$parts   = $both ? $both['items'] : self::parts( $line );
+			$phrases = array_map( static function ( string $p ) use ( $is_item, $units ): array { return self::phrase( $p, $is_item, $units ); }, $parts );
+			if ( $both ) {
+				$head[] = implode( ', ', $both['theirs'] );
+			} else {
+				$found  = array_filter( $phrases, static function ( $p ) use ( $is_item ) { return $p['money'] || $is_item( $p['words'] ); } );
+				$theirs = '' !== self::email_in( $line ) || array_filter( $parts, array( __CLASS__, 'is_phone' ) )
+					|| ( $top && ! array_filter( array_column( $phrases, 'money' ) ) && preg_match( '/,\s*\pL[\pL .]{0,30}\s+\d{4,6}(?:-\d{3,4})?\z/u', $line ) );   // an address: "..., ND 58102"
+				if ( $theirs || ( $top && ! $found ) ) {
+					$head[] = $line;
+					continue;
+				}
 			}
 			$top = false;
-			foreach ( $phrases as $p ) {
+			foreach ( $phrases as $k => $p ) {
+				$whose = self::for_whom( $p['text'], null !== $both );
+				if ( ! $whose && ! $both && ( 0 === $k || count( $phrases ) - 1 === $k ) && ! $p['money'] && self::is_name( $p['text'] ) && ! $is_item( $p['words'] ) ) {
+					$whose = array( $p['text'], '' );   // "2 rugs $15, Avery Example"
+				}
+				if ( $whose ) {
+					$maybe[ count( $out['phrases'] ) ] = $whose;
+				}
 				$out['phrases'][] = $p;
 			}
 		}
 		$who             = self::customer( $head );
 		$out['customer'] = $who['customer'];
 		$out['left']     = $who['left'];
+		if ( $names && '' === $out['customer']['name'] && 1 === count( array_unique( array_column( $maybe, 0 ) ) ) ) {   // two names: neither is guessed
+			foreach ( $maybe as $at => $whose ) {
+				$out['named'] = trim( (string) preg_replace( self::SAYS_WHO, '', $whose[0] ) );
+				if ( '' === $whose[1] ) {
+					unset( $out['phrases'][ $at ] );
+				} else {
+					$out['phrases'][ $at ] = self::phrase( $whose[1], $is_item, $units );
+				}
+			}
+			$out['customer']['name'] = $out['named'];
+			$out['phrases']          = array_values( $out['phrases'] );
+		}
 		return $out;
+	}
+
+	/**
+	 * A line that has items and the customer on it: { items, theirs }, the parts of each in their order; null when it is only one of
+	 * the two. The customer's are an email address, a phone number, an address, and what stands with them. An item here has a price, or
+	 * is known by a name from the price list, and then it also has a count ("2 rugs"), or is plainly no name beside one ("rug cleaning,
+	 * Avery Example, avery@example.com"). What is neither, between the items and the name, stays with the items: there it is told.
+	 */
+	private static function both_on( string $line, callable $is_item, ?callable $units ): ?array {
+		$cut   = (string) preg_replace( '/' . self::MAIL . '|' . self::PHONE . '(?:\s*(?:x|ext\.?)\s*\d{1,6}\b(?!\s*\pL))?(?!\d)/iu', ',$0,', $line );
+		$parts = array_values( array_filter( self::parts( $cut ), static function ( string $p ): bool { return 1 === preg_match( '/[\pL\d]/u', $p ); } ) );
+		$is    = array();
+		foreach ( $parts as $k => $p ) {
+			$is[ $k ] = '' !== self::email_in( $p ) || self::is_phone( $p ) ? 'theirs' : ( self::money_in( $p ) || '' !== self::off( $p, null ) ? 'item' : '' );
+		}
+		foreach ( self::address_in( $parts, $is, $is_item ) as $k ) {
+			$is[ $k ] = 'theirs';
+		}
+		if ( ! in_array( 'theirs', $is, true ) ) {
+			return null;
+		}
+		$names = array_keys( array_filter( $parts, static function ( string $p ): bool { return self::is_name( $p ); } ) );
+		foreach ( $parts as $k => $p ) {
+			if ( '' !== $is[ $k ] ) {
+				continue;
+			}
+			if ( self::is_street( $p, $is_item, false ) ) {
+				$is[ $k ] = 'theirs';
+			} elseif ( preg_match( '/\b(?:llc|inc|ltd|corp|co|gmbh)\.?\z/i', $p ) || ! $is_item( self::phrase( $p, $is_item, $units )['words'] ) ) {
+				continue;
+			} elseif ( preg_match( '/\A(?:\d|(?:a dozen|dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s)|\s(?:x|\x{D7})\s*\d+\z/iu', $p ) ) {
+				$is[ $k ] = 'item';
+			} elseif ( array_diff( $names, array( $k ) ) && ! preg_match( '/\d/', $p ) && ( 0 === $k || preg_match( '/(?<![\pL\d])\p{Ll}/u', $p ) ) && ! in_array( $k, $names, true ) ) {
+				$is[ $k ] = 'item';
+			}
+		}
+		if ( ! in_array( 'item', $is, true ) ) {
+			return null;
+		}
+		$name = $names ? min( $names ) : -1;
+		foreach ( array( array_keys( $parts ), array_reverse( array_keys( $parts ) ) ) as $way ) {
+			foreach ( $way as $k ) {
+				$beside = 'item' === ( $is[ $k - 1 ] ?? '' ) || 'item' === ( $is[ $k + 1 ] ?? '' );
+				if ( '' === $is[ $k ] && ! self::is_name( $parts[ $k ] ) && ( preg_match( '/\d/', $parts[ $k ] ) ? 1 === preg_match( '/\A\d[\d.,\/\sx]*(?!(?:st|nd|rd|th)\b)\p{Ll}{2,}/u', $parts[ $k ] ) : $beside && $k < $name ) ) {
+					$is[ $k ] = 'item';   // "3 hooks" without a price, "fix the gate" before the name
+				}
+			}
+		}
+		$out = array( 'items' => array(), 'theirs' => array() );
+		foreach ( $parts as $k => $p ) {
+			$out[ 'item' === $is[ $k ] ? 'items' : 'theirs' ][] = $p;
+		}
+		return $out;
+	}
+
+	/** Which of these parts are an address: from its street, or from its town where there is only "ND 58102", to its postal code. */
+	private static function address_in( array $parts, array $is, callable $is_item ): array {
+		foreach ( $parts as $k => $p ) {
+			if ( '' !== $is[ $k ] || 1 !== preg_match( '/\A(?:\pL[\pL .]{0,30}\s+)?\d{4,6}(?:-\d{3,4})?\z/u', $p ) ) {
+				continue;
+			}
+			for ( $i = $k - 1; $i >= max( 0, $k - 4 ) && '' === $is[ $i ]; $i-- ) {
+				if ( self::is_street( $parts[ $i ], $is_item, true ) ) {
+					return range( $i, $k );
+				}
+			}
+			if ( preg_match( '/\A\p{Lu}{2}\s+\d{5}(?:-\d{4})?\z/u', $p ) ) {
+				return $k > 0 && '' === $is[ $k - 1 ] && ! preg_match( '/\d/', $parts[ $k - 1 ] ) && ! self::is_name( $parts[ $k - 1 ] ) && ! $is_item( $parts[ $k - 1 ] ) ? array( $k - 1, $k ) : array( $k );
+			}
+		}
+		return array();
+	}
+
+	/** A house number and a street? $near: a postal code follows it. An item can have a street's word, too: "2 loop hooks". */
+	private static function is_street( string $p, callable $is_item, bool $near ): bool {
+		if ( 1 !== preg_match( '/\A\d[\d\-\/]*\pL?\s+(?:[NSEW]{1,2}\.?\s+)?\pL/u', $p ) ) {
+			return false;
+		}
+		$word = 1 === preg_match( '/\s' . self::STREET . '\b\.?(?:\s+(?:[NSEW]{1,2}\b\.?|(?:unit|apt|suite|ste|#)\.?\s*[\pL\d\-]+))*\z/iu', $p );
+		return $near ? $word || ! $is_item( $p ) : $word && ( ! $is_item( $p ) || 1 === preg_match( '/\A\S+\s+\p{Lu}.*\s\p{Lu}/u', $p ) );
+	}
+
+	/** Words that read like somebody's name: two or more with a capital letter and not all of capitals ("Avery Example", "Dr. A. van Example"). */
+	private static function is_name( string $s ): bool {
+		$words = (array) preg_split( '/\s+/u', trim( (string) preg_replace( self::SAYS_WHO, '', trim( $s ) ) ), -1, PREG_SPLIT_NO_EMPTY );
+		$big   = 0;
+		foreach ( $words as $w ) {
+			if ( preg_match( '/\A\p{Lu}(?:\.|[\pL\p{M}\x{27}\x{2019}\-]*\.?)\z/u', $w ) && ! preg_match( '/\A\p{Lu}{2,}\z/u', $w ) ) {
+				++$big;
+			} elseif ( 1 !== preg_match( '/\A(?:and|&|of|de|del|della|der|den|di|da|dos|du|la|le|van|von|ter|bin|al|el|y)\z/u', $w ) ) {
+				return false;
+			}
+		}
+		return $big >= 2 && count( $words ) <= 6 && 1 !== preg_match( self::WORK, $s );
+	}
+
+	/**
+	 * Whom an item's phrase is for: { name, the phrase without it }, or null. "2 rugs $15 for Avery Example"; where the customer stands
+	 * on the same line also without the "for": "2 rugs $15 Avery Example, avery@example.com".
+	 */
+	private static function for_whom( string $text, bool $beside ): ?array {
+		$name = preg_match( '/\A(.*\S)\s+for\s+(\p{Lu}.*)\z/su', $text, $m ) ? array( trim( $m[2] ), trim( $m[1] ) ) : null;
+		if ( ! $name && $beside ) {
+			$m    = self::money_in( $text );
+			$name = $m && '' !== $m['after'] && '' !== $m['before'] ? array( $m['after'], trim( substr( $text, 0, -strlen( $m['after'] ) ) ) ) : null;
+		}
+		if ( ! $name || ! self::is_name( $name[0] ) ) {
+			return null;
+		}
+		$m = self::money_in( $name[1] );
+		return preg_match( '/\pL/u', $m ? $m['words'] : $name[1] ) ? $name : null;   // "$40 for Example Paint" is an item
 	}
 
 	/**
@@ -93,11 +247,9 @@ class ZEST_Typed_Estimate {
 	 * them where a sentence does, or where a count begins.
 	 */
 	private static function after_contact( string $line ): array {
-		$phone  = '(?:\b(?:tel|telephone|phone|mobile|cell|ph)\b[.:\s]*)?(?<![\d\pL.\-])(?:\+?\d{1,3}[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}';
-		$mail   = '[^\s,;<>()"]+@[^\s,;<>()"]+\.\pL{2,}';
 		$abroad = '(?<![\d\pL$.\-])\+[\d\s()\/\-]{7,22}\d';
 		$short  = '(?:\A|,)\s*(?:\d[\s()\/\-]{0,2}){6,14}\d(?=\s*[.:]\s)';   // without its area code: only where the sentence ends after it
-		$parts  = preg_split( '/(?:' . $phone . '|' . $mail . '|' . $abroad . '|' . $short . ')\K(?:\s*[.:]\s+(?=\S)|\s+(?=\d+(?:[.,]\d+)?\s+\pL))/iu', $line );
+		$parts  = preg_split( '/(?:' . self::PHONE . '|' . self::MAIL . '|' . $abroad . '|' . $short . ')\K(?:\s*[.:]\s+(?=\S)|\s+(?=\d+(?:[.,]\d+)?\s+\pL))/iu', $line );
 		return is_array( $parts ) ? $parts : array( $line );
 	}
 
@@ -408,7 +560,7 @@ class ZEST_Typed_Estimate {
 			}
 		}
 		if ( $parts && 1 !== preg_match( '/\d/', $parts[0] ) ) {
-			$c['name'] = trim( (string) preg_replace( '/\A(?:customer|client|name|for)\s*[:\-]\s*/i', '', (string) array_shift( $parts ) ) );
+			$c['name'] = trim( (string) preg_replace( self::SAYS_WHO, '', (string) array_shift( $parts ) ) );
 		}
 		$last = $parts ? (string) end( $parts ) : '';
 		if ( preg_match( '/\A(\pL[\pL .]{0,30})\s+(\d{4,6}(?:-\d{3,4})?)\z/u', $last, $m ) ) {   // "ND 58102"

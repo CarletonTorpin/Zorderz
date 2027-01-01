@@ -63,13 +63,13 @@ final class EstimateTypedLinesTest extends TestCase {
 		$GLOBALS['zdz_test_filters']['zdz_pricing_resolve'] = static function ( $v, $scheme ) use ( $items ) { return array( 'amount' => (float) $items[ substr( (string) $scheme, 6 ) ][4] ); };
 	}
 
-	private static function parse( string $text ): array {
+	private static function parse( string $text, array $context = array() ): array {
 		$ai = new class() implements ZEST_AI_Provider {
 			public function is_configured(): bool { return false; }
 			public function complete( array $messages, array $opts = array() ): array { throw new LogicException( 'no Ai here' ); }
 			public function parse_json( string $text ): ?array { return null; }
 		};
-		return ( new ZEST_Estimate_Engine( $ai ) )->parse( $text );
+		return ( new ZEST_Estimate_Engine( $ai ) )->parse( $text, $context );
 	}
 
 	/** "2 x Shelf install @ 75" for every line. */
@@ -91,6 +91,26 @@ final class EstimateTypedLinesTest extends TestCase {
 		$r = self::parse( "Avery Example 701-555-0133 14 Example Lane, Fargo, ND 58102\n2 lamps \$41.30" );
 		$this->assertSame( array( 'Avery Example', '14 Example Lane', 'Fargo', '58102' ), array( $r['estimate']['customer']['name'], $r['estimate']['customer']['street'], $r['estimate']['customer']['city'], $r['estimate']['customer']['zip'] ), 'an address after it is still the address' );
 		$this->assertSame( array( '1 x Fix the stairs @ 120' ), self::lines( 'fix the stairs $120' ), 'and nothing else is another line' );
+	}
+
+	public function test_items_and_the_customer_on_one_line_make_an_estimate(): void {
+		foreach ( array( self::ITEMS, array() ) as $list ) {
+			self::price_list( $list );
+			$r = self::parse( 'TV mount $150, 2 lamps $45, Avery Example, avery@example.com' );
+			$this->assertTrue( $r['ok'] );
+			$this->assertSame( array( '1 x TV mount @ 150', '2 x Lamps @ 45' ), array_map( static function ( $l ) { return $l['quantity'] . ' x ' . $l['description'] . ' @ ' . (float) $l['unit_price']; }, $r['estimate']['line_items'] ) );
+			$this->assertSame( array( 'Avery Example', 'avery@example.com' ), array( $r['estimate']['customer_name'], $r['estimate']['customer_email'] ) );
+			$this->assertSame( array(), $r['rejected'] );
+			$this->assertStringNotContainsString( 'Read as the customer', implode( ' ', $r['warnings'] ), 'the email address says whose it is' );
+		}
+	}
+
+	public function test_a_name_that_was_taken_for_the_customer_is_said(): void {
+		$r = self::parse( '2 lamps $45, Avery Example' );
+		$this->assertSame( array( 'Avery Example', array() ), array( $r['estimate']['customer_name'], $r['rejected'] ) );
+		$this->assertStringContainsString( 'Read as the customer: Avery Example. If it is work, type a price after it.', implode( ' ', $r['warnings'] ) );
+		$r = self::parse( '2 lamps $45, Living Room', array( 'measure' => true ) );
+		$this->assertSame( array( '', array( 'Living Room' ) ), array( $r['estimate']['customer_name'], array_column( $r['rejected'], 'text' ) ), 'a room, where sizes are read' );
 	}
 
 	public function test_how_many_of_what(): void {

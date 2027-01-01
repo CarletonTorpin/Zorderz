@@ -17,6 +17,31 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.4.2] - 2027-01-01
+
+One repair: an estimate can be typed on one line, customer and all. No table changes. Install the theme first, then the apps; the
+Charts hub, if you run one, when it suits you.
+
+### Fixed
+
+- **Items and the customer on one line lost the items**, on a site without an Ai connection. "TV mount $150, 2 shelves $45, Avery
+  Example, avery@example.com" was answered with "Your price list is empty", because a line with an email address, a phone number, or
+  an address on it was read as the customer's from end to end. What has a price on such a line is an item now, and so is what the
+  price list knows, when it has a count or stands beside a name. The rest is the customer's: the name, the email address, the phone
+  number, the address. It works in any order, also without a comma before the email address or the phone number. A word that is
+  neither stands under what was left out, as before.
+
+### Changed
+
+- **A customer's name needs no email address beside it.** "2 shelves $45, Avery Example", or "for Avery Example" behind the last
+  price, fills in the customer, and the screen says "Read as the customer: Avery Example. If it is work, type a price after it."
+  Only two or more words with capital letters count as a name, only when no other customer is named, and never where two names
+  could be meant.
+
+### Versions
+Theme and apps bundle 2.4.2, Charts hub 2.4.2 (nothing in it changed but the number). The gateways are those of 2.2.0: documents
+gateway 1.1.0, media gateway 1.0.0. Estimates 1.32.2; the other apps keep their version numbers.
+
 ## [2.4.1] - 2026-12-31
 
 Repairs from the first evening with 2.4.0 on an iPhone. No table changes. Install the theme first, then the apps; the Charts hub, if
