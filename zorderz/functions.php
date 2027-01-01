@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.5.0' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.5.1' );
 }
 /**
  * The REST namespace, in exactly one place.

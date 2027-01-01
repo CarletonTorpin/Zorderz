@@ -17,6 +17,30 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.5.1] - 2027-01-01
+
+A customer's message, read whole. For one person ("Just me") without a billing system; a team reads as before. No table changes.
+Install the theme first, then the apps; the Charts hub changed only in its number.
+
+### Added
+
+- **Each job in a message is a line of its own.** "Could you fix the gate? Also the fence needs painting." made one line, and the
+  second job was gone. Lists with dashes or numbers are read the same way, in the order they were written.
+- **What a contact form sends** ("Name: ... Phone: ... Address: ... Message: ...") fills in the customer.
+- **More ways people ask:** "Could I get a quote to ...", "Need someone to ...", "I was wondering if you could ...", "Do you fix
+  ...?", "hey its riley can u ...".
+- **What names no work is told:** *Also in the message: "It won't close anymore."*
+
+### Fixed
+
+- **The address in a message was left out without a word.** "We are at 14 Elm St, Fargo", "the house is at 45 Pine Road in Fargo",
+  or an address on lines of its own goes to the customer now.
+- **A town became an item:** "fix the gate at 14 Elm St, Fargo, $200" had a line "Fargo" at $200. So did "ND 58102".
+- A name signed at the end, before or after a phone number, was left out.
+- "install TV 150", "mow lawn 45 every week", and "fix gate 200 mike" lost their price. A postal code or a house number in words about
+  a gate or a door could be taken for one.
+- A name in a message keeps its capital letters.
+
 ## [2.5.0] - 2027-01-01
 
 For somebody who works alone and wants one thing: type an estimate, send it, and get on with the day. And each estimate leaves the
