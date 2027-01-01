@@ -105,7 +105,9 @@
         ui().busy(b, function () { return ui().ajax(v.act.action, v.act.data); }).then(function () { load(true); }, function (e) { say((e && e.message) || T.failed); });
       }));
     }
-    row.appendChild(btn(T.open, v.act && !v.started ? 'secondary' : 'primary', function () { open(v.app, v.open); }));
+    var then = v.started && v.then && v.then.label ? v.then : null;   // it is going on: what comes next is to finish it
+    if (then) { row.appendChild(btn(then.label, 'primary', function () { open(v.app, then.open); })); }
+    row.appendChild(btn(T.open, then || (v.act && !v.started) ? 'secondary' : 'primary', function () { open(v.app, v.open); }));
     if (v.address && typeof window.zdzMapsUrl === 'function') {
       row.appendChild(link(T.directions, window.zdzMapsUrl(v.address, { directions: true }), true));
     }

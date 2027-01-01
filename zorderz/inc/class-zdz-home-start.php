@@ -11,7 +11,8 @@
  *   - THE DAY (option zdz_home_day, '1'): the next visit, what is owed, what waits for a yes, and the first steps, above the
  *     tiles. Each app says its own part on the filter zdz_home_day; an app that is not there says nothing. The parts:
  *       visits  the person's visits ahead: { key, at, end (time stamps), name, what, address, phone, app, open (what openApp()
- *               is told), started, act: { label, action, data }, one request of the app's own }. Two with one key are one
+ *               is told), started, act: { label, action, data }, one request of the app's own, then: { label, open }, where its
+ *               next press leads once it is started }. Two with one key are one
  *               visit: the app that spoke first knows more of it
  *       over    the keys of visits that are finished before their time was up
  *       tiles   { key, value, label, app, open, order }: one figure each
@@ -23,7 +24,7 @@
  *
  * ONE QUESTION ("Who is this for?") is asked once, at the top of the home screen, of the administrator of a site with one
  * person and no work in it yet. "Just me" sets the starting apps, the day, single-operator mode in Jobs, the password
- * as a second way to sign in, and the clock of the device it was pressed on while the site has none. "Me and a team" changes nothing on a site as it ships. Both are ordinary settings that a setup file carries, and
+ * as a second way to sign in, and the clock of the device it was pressed on while the site has none. "Me and a team" keeps every app and sets the day and the clock. Both are ordinary settings that a setup file carries, and
  * each can be changed by itself.
  *
  * Filters: zdz_home_start_apps (the starting apps), zdz_home_needs (what an app needs before it does anything),
@@ -147,8 +148,8 @@ final class ZDZ_Home_Start {
 	}
 
 	/**
-	 * What the answer sets. "Just me" writes four ordinary settings; "team" writes that it was answered, and ends single-operator
-	 * mode where a setup file had turned it on.
+	 * What the answer sets. "Just me" writes four ordinary settings; "team" writes that it was answered, puts the day at the top
+	 * where nobody has said whether it goes there, and ends single-operator mode where a setup file had turned it on.
 	 *
 	 * @return bool was it an answer?
 	 */
@@ -166,8 +167,13 @@ final class ZDZ_Home_Start {
 			if ( class_exists( 'ZDZ_Password_Signin' ) ) {
 				update_option( ZDZ_Password_Signin::OPTION, '1' );
 			}
-		} elseif ( self::alone() ) {
-			update_option( self::SOLO, 0 );
+		} else {
+			if ( false === get_option( self::DAY, false ) ) {
+				update_option( self::DAY, '1' );   // without it a new team looks at every app there is and at no first step
+			}
+			if ( self::alone() ) {
+				update_option( self::SOLO, 0 );
+			}
 		}
 		return true;
 	}
@@ -361,12 +367,12 @@ final class ZDZ_Home_Start {
 		if ( ! self::choose( $who ) ) {
 			return new WP_Error( 'zdz_home_choice', __( 'Choose one of the two.', 'zorderz' ), array( 'status' => 400 ) );
 		}
-		$zone = 'alone' === $who ? self::clock_of( (string) $r->get_param( 'zone' ) ) : '';
+		$zone = self::clock_of( (string) $r->get_param( 'zone' ) );
 		return rest_ensure_response( array( 'success' => true, 'zone' => $zone ) );
 	}
 
 	/**
-	 * Somebody who works alone stands where the business is: their device's time zone is the site's, while it has none. World
+	 * Whoever starts a site stands where the business is: their device's time zone is the site's, while it has none. World
 	 * time is no answer, a device on it knows no better. The zone, or ''.
 	 */
 	private static function clock_of( string $zone ): string {

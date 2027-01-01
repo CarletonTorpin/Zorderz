@@ -24,6 +24,7 @@
 .zest-tick input { width: 22px; height: 22px; flex: none; accent-color: var(--sys-brand, Highlight); }
 .zest-btn[disabled] { opacity: .5; cursor: not-allowed; }
 .zest-said { padding: 8px 12px; border-radius: 10px; background: var(--sys-tint-info-bg, Canvas); color: var(--sys-tint-info-fg, CanvasText); opacity: 1; }
+.zest-sheet .zest-said, .zest-sheet .zest-stand { scroll-margin-top: 82px; }   /* the sheet's head stands over whatever is scrolled up to it */
 .zest-said.is-error { background: var(--sys-tint-warning-bg, Canvas); color: var(--sys-tint-warning-fg, CanvasText); }
 
 .zest-message { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--sys-brand, Highlight); }

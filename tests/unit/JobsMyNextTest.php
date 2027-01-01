@@ -15,6 +15,7 @@
 
 use PHPUnit\Framework\TestCase;
 
+require_once dirname( __DIR__, 2 ) . '/zorderz/inc/class-zdz-home-start.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-my-next.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-my-counts.php';
 require_once dirname( __DIR__, 2 ) . '/zorderz-apps/apps/jobs/includes/class-zjob-installed-counts.php';
@@ -203,6 +204,24 @@ class JobsMyNextTest extends TestCase {
 		$prep = ZJOB_My_Next::present_item( 'cut', $p + array( 'cut_lead' => 5 ), array() );
 		$this->assertSame( 5, $prep['start']['options']['lead_id'] );
 		$this->assertNotSame( 'projects', $prep['start']['app'] );
+	}
+
+	/** Whoever works alone has nothing in a Project that the job does not have: the step opens the job, and a missing day is set there. */
+	public function test_for_one_person_a_step_opens_the_job_itself() {
+		$for_one = new ReflectionMethod( 'ZJOB_My_Next', 'for_one' );
+		$for_one->setAccessible( true );
+		$item = static function ( string $step ) { return array( 'step' => $step, 'label' => 'x', 'project' => array( 'id' => 'P1' ), 'start' => array( 'app' => 'projects' ) ); };
+		$GLOBALS['zdz_test_options']['zjob_solo_operator'] = 1;
+		try {
+			$set = $for_one->invoke( null, $item( 'schedule' ) );
+			$this->assertSame( array( 'Set the day', 'jobs', array( 'project_id' => 'P1', 'set_time' => 'first' ) ), array( $set['label'], $set['start']['app'], $set['start']['options'] ) );
+			$go = $for_one->invoke( null, $item( 'install' ) );
+			$this->assertSame( array( 'x', 'jobs', array( 'project_id' => 'P1' ) ), array( $go['label'], $go['start']['app'], $go['start']['options'] ) );
+			$this->assertSame( $item( 'order' ), $for_one->invoke( null, $item( 'order' ) ) );
+		} finally {
+			unset( $GLOBALS['zdz_test_options']['zjob_solo_operator'] );
+		}
+		$this->assertSame( $item( 'schedule' ), $for_one->invoke( null, $item( 'schedule' ) ), 'a team opens the Project' );
 	}
 
 	/* ── jobs.my_next_counts ─────────────────────────────────────────── */

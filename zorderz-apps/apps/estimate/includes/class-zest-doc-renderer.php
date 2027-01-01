@@ -339,8 +339,9 @@ class ZEST_Doc_Renderer {
 
 		// ── notes / terms ──
 		$tail = '';
-		if ( ! empty( $doc['notes'] ) ) {
-			$tail .= '<div class="section"><div class="lab">' . $w( 'notes' ) . '</div><p>' . self::e( $doc['notes'] ) . '</p></div>';
+		$notes = self::for_customer( $doc['notes'] ?? '' );
+		if ( '' !== $notes ) {
+			$tail .= '<div class="section"><div class="lab">' . $w( 'notes' ) . '</div><p>' . self::e( $notes ) . '</p></div>';
 		}
 		if ( ! empty( $doc['terms'] ) ) {
 			$tail .= '<div class="section"><div class="lab">' . $w( 'terms' ) . '</div><p>' . self::e( $doc['terms'] ) . '</p></div>';
@@ -426,7 +427,7 @@ class ZEST_Doc_Renderer {
 			'how'         => array_map( static function ( $p ) { return array( $p, '' ); }, array_values( $pay ) ),
 			'how_note'    => '',
 			'notes_label' => $say( 'notes' ),
-			'notes'       => (string) ( $doc['notes'] ?? '' ),
+			'notes'       => self::for_customer( $doc['notes'] ?? '' ),
 			'terms_label' => $say( 'terms' ),
 			'terms'       => (string) ( $doc['terms'] ?? '' ),
 			'lang'        => ZEST_Paper_Words::lang(),
@@ -454,6 +455,12 @@ class ZEST_Doc_Renderer {
 		$own = 'desk' === get_option( self::TERMS_FOR_OPT, 'all' ) ? '' : get_option( 'zest_default_terms', '' );
 		/** The terms of a paper that has none of its own; '' prints none. */
 		return (string) apply_filters( 'zdz_doc_terms', is_scalar( $own ) ? trim( (string) $own ) : '' );
+	}
+
+	/** The notes as the customer reads them: who recorded a yes is for the business (ZEST_Accept_Record::kept_inside()). */
+	private static function for_customer( $notes ): string {
+		$notes = (string) $notes;
+		return class_exists( 'ZEST_Accept_Record' ) ? ZEST_Accept_Record::kept_inside( $notes ) : $notes;
 	}
 
 	/** In how many days an invoice made from an estimate is due, when nobody says: the business's number, else 30. */

@@ -50,6 +50,16 @@ test('Start is the app\'s own request, and the day is asked for again', async ()
   assert.ok(!h.btn('Start') || words(h.btn('Start')) !== 'Start', 'once is enough');
 });
 
+test('a visit that is going on is finished from home, in the app that it belongs to', () => {
+  const then = { label: 'Finish', open: { project_id: 'P1', bucket: 'present', finish: 7 } };
+  const h = home({ now: { ...DAY, visit: { ...DAY.visit, started: true, act: undefined, then } } });
+  h.btn('Finish').click(); h.btn('Open').click();
+  assert.deepEqual(h.opened, [['jobs', then.open], ['jobs', { project_id: 'P1' }]]);
+  assert.match(h.btn('Open').className, /secondary/);
+  const before = home({ now: { ...DAY, visit: { ...DAY.visit, then } } });
+  assert.doesNotMatch(words(before.at()), /Finish/, 'not before it is started');
+});
+
 test('with nothing yet it is of use at once: New estimate, and nothing to fill in first (setup.test.mjs has the rest)', () => {
   const empty = { visit: null, later: 0, notes: [], tiles: [], steps: [] };
   const h = home({ now: empty });
@@ -118,7 +128,7 @@ async function bridge(solo, jobs = [], own = {}, detail = DETAIL, now = undefine
   const sent = [];
   const p = page({ now, html: '<div class="zest-sheet-wrap"><div class="zest-beside" data-estimate="3"></div></div>', globals: {
     zdzData: { locale: 'en-US', currencySign: '$', l10n: { decimal: '.', thousands: ',' } }, zjob: { ajaxurl: '/ajax', nonce: 'n', canHandoff: '1', solo: solo ? '1' : '', me: '5', components: { visits: 'Visits' }, bookkeeping: [], ...own }, zestWidget: { ajaxurl: '/ajax', nonce: 'e' }, showToast() {}, openApp() {},
-    fetch: async (url, o) => { const f = Object.fromEntries(o.body); sent.push(f); const a = { zest_detail: detail, zjob_line_types: { types: ['', 'visits', ''] }, zjob_assignees: { assignees: [{ id: 5, name: 'Me', me: true }] }, zjob_estimate_rollup: { total: jobs.length, counts: {}, jobs }, zjob_create_from_estimate: { id: 9, message: 'The job is made.' } }[f.action]; return { json: async () => ({ success: true, data: a }) }; },
+    fetch: async (url, o) => { const f = Object.fromEntries(o.body); sent.push(f); const a = { zest_detail: detail, zjob_line_types: { types: ['', 'visits', ''] }, zjob_assignees: { assignees: [{ id: 5, name: 'Me', me: true }] }, zjob_estimate_rollup: { total: jobs.length, counts: {}, jobs, project_id: 'P1' }, zjob_create_from_estimate: { id: 9, message: 'The job is made.' } }[f.action]; return { json: async () => ({ success: true, data: a }) }; },
   } });
   p.doc.querySelector('.zest-sheet-wrap').style.zIndex = '100000';   // as Estimates' own stylesheet has it
   p.run('zorderz/assets/js/zdz-kit.js').run('zorderz-apps/apps/jobs/assets/js/estimate-bridge.js');
@@ -225,12 +235,14 @@ test('alone: before the first email the business\'s name is asked for; the email
   assert.equal(s.posts[0][0], 'zest_approve');
 });
 
-test('alone: an estimate that is a job already is not made one again', async () => {
-  const b = await bridge(true, [{ id: 9, status: 'open', line_sig: '*' }]);
-  b.btn('Make it a job').click();
-  await b.p.after(60);
-  assert.match(words(b.p.doc.querySelector('.zdz-sheet')), /Already a job/);
-  assert.equal(b.btn('Make the job'), undefined);
+test('alone: an estimate that is a job already is not made one again; the button says what it does', async () => {
+  for (const status of ['open', 'done']) {
+    const b = await bridge(true, [{ id: 9, status, line_sig: '*' }]);
+    assert.equal(b.btn('Make it a job'), undefined);
+    assert.ok(b.btn('Open the job'), status);
+  }
+  assert.ok((await bridge(true, [{ id: 9, status: 'cancelled', line_sig: '*' }])).btn('Make it a job'), 'a cancelled one is none');
+  assert.ok((await bridge(false, [{ id: 9, status: 'open', line_sig: 'x' }])).btn('Send as job'), 'a team sends the other lines');
 });
 
 test('on a team the lines are picked and handed out as before, and a job of the whole estimate is no orphan', async () => {
@@ -247,19 +259,17 @@ test('on a team the lines are picked and handed out as before, and a job of the 
   assert.ok([...c.p.doc.querySelectorAll('.zjobx-pick')].some((i) => i.checked), 'a cancelled one holds nothing');
 });
 
-test('alone: from a job that is there already, Jobs opens over nothing, and an estimate with unsaved words stays', async () => {
+test('alone: from a job that is there already, Jobs opens on it, over nothing, and an estimate with unsaved words stays', async () => {
   for (const asks of [false, true]) {
     const b = await bridge(true, [{ id: 9, status: 'open', line_sig: '*' }]);
     const opened = [], est = b.p.doc.querySelector('.zest-sheet-wrap'), x = b.p.doc.createElement('button');
     x.className = 'zest-sheet-close';
     x.addEventListener('click', () => { if (!asks) est.parentNode.removeChild(est); });
     est.appendChild(x);
-    b.p.win.openApp = (id) => opened.push([id, !!b.p.doc.querySelector('.zest-sheet-wrap')]);
-    b.btn('Make it a job').click();
-    await b.p.after(60);
-    b.btn('Open Jobs').click();
+    b.p.win.openApp = (id, o) => opened.push([id, JSON.stringify(o), !!b.p.doc.querySelector('.zest-sheet-wrap')]);
+    b.btn('Open the job').click();
     await b.p.after(700);
-    assert.deepEqual(opened, asks ? [] : [['jobs', false]]);
+    assert.deepEqual(opened, asks ? [] : [['jobs', '{"project_id":"P1"}', false]]);
   }
 });
 
@@ -271,7 +281,7 @@ function sheet(state) {
   const p = page({ globals: { zdzData: {} } });
   p.run('zorderz-apps/apps/estimate/assets/js/sheet.js');
   const h = (t, c, x) => { const n = p.doc.createElement(t); if (c) { n.className = c; } if (x) { n.textContent = x; } return n; };
-  const kit = { h, btn: (l, c, fn) => { const b = h('button', c, l); b.addEventListener('click', fn); return b; }, note: (host, t) => host.appendChild(h('div', '', t)), money: (n) => '$' + n, errText: () => 'err', post: async (a, d) => { posts.push([a, d]); return { success: true, data: { message: 'Approved.' } }; }, confirmBox() {} };
+  const kit = { h, btn: (l, c, fn) => { const b = h('button', c, l); b.addEventListener('click', fn); return b; }, note: (host, t) => host.appendChild(h('div', '', t)), money: (n) => '$' + n, errText: () => 'err', post: async (a, d) => { posts.push([a, d]); return { success: true, data: { message: 'Approved.' } }; }, confirmBox: (...a) => { if (state.yes) { a[3](); } } };
   const est = { id: 3, d: { state: { ...STATE, ...state } }, busy: () => false, saved() {}, reopen: (...a) => opened.push(a) };
   p.win.ZESTSheet.stand(p.doc.body, est, kit);
   return { p, posts, opened, btn: (t) => [...p.doc.body.querySelectorAll('button')].find((b) => words(b) === t) };
@@ -285,7 +295,7 @@ test('alone: one press approves it on the server and brings the email up; the wo
   await s.p.after(10);
   assert.equal(s.posts[0][0], 'zest_approve');
   assert.equal(s.posts[0][1].fp, 'f', 'what is approved is what was on the screen');
-  assert.deepEqual(s.opened, [['', false, '.zest-send-go']]);
+  assert.deepEqual(s.opened, [['', false, '.zest-send-go', true]], 'and the sheet stays at "Where it stands"');
 });
 
 test('alone, without an address or a price there is nothing to press yet; on a team it is ticked, then approved', () => {
@@ -309,6 +319,21 @@ test('whoever works alone can say later that there is a team', async () => {
 });
 
 /* ---- the site's own invoice, from the estimate it was made of */
+
+test('before the invoice is made the one thing it lacks is asked: how customers pay; then its email comes up', async () => {
+  const s = sheet({ yes: true, alone: true, approved: 'yes', accepted: 'Accepted', sent_on: 'today', invoice: { id: 0, number: '', url: '' }, may: { approve: true, send: true, invoice: true, person: true } });
+  const asked = [];
+  let answer = null;
+  s.p.win.ZDZSetup = { need: (what) => { asked.push(what); return new Promise((done) => { answer = done; }); } };
+  assert.match(s.btn('Make the invoice').className, /primary/);
+  assert.match(s.btn('Email it again').className, /secondary/, 'it is sent: the next step is another one');
+  s.btn('Make the invoice').click();
+  await s.p.after(10);
+  assert.deepEqual([asked, s.posts.length], [['pay'], 0], 'when it is due stands on it, so this comes first');
+  answer(false);
+  await s.p.after(10);
+  assert.deepEqual([s.posts[0][0], s.opened[0].slice(1)], ['zest_make_invoice', [false, '.zest-invoice-go', true]]);
+});
 
 const BILL = { id: 7, number: '1002', url: '/x', facts: { owed: 352.5, paid: 0, due: '01/26/2027', sent_on: '', email: 'riley@example.com', ways: [{ key: 'check', label: 'Check' }, { key: 'other', label: 'Other' }] } };
 

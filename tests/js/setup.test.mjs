@@ -18,10 +18,10 @@ const FIRST = { key: 'estimate', label: 'Write your first estimate', done: false
 /** A page with the setup: `server(path, body)` answers what follows /setup, and says what is done from then on. */
 function site(o = {}) {
   const sent = [], said = [], store = {}, state = { done: o.done || [], named: !!o.named };
-  const all = () => ({ success: true, steps: steps(state.done), named: state.named, left: 4 - state.done.length, initials: 'OSH', business: { name: o.name || '', phone: '', email: '' }, address: {}, labels: { region: 'State', postal: 'ZIP' }, logo: '', prices: o.prices || [], pay: [], zone: o.zone || '' });
+  const all = () => ({ success: true, steps: steps(state.done), named: state.named, left: 4 - state.done.length, initials: 'OSH', business: { name: o.name || '', phone: '', email: '' }, address: {}, labels: { region: 'State', postal: 'ZIP' }, logo: '', prices: o.prices || [], pay: [], due: o.due, zone: o.zone || '' });
   const p = page({ html: '<div id="sv-dash"><div id="dash-top"></div></div><div class="bnav"><span class="bnav-logo-text">MWW</span></div><button id="zdz-install-how"></button>', globals: {
     zdzData: { locale: 'en-US', currencySign: '$', l10n: { decimal: '.', thousands: ',' }, userId: 5, apiUrl: 'https://app.example.com/wp-json/zorderz/v1/', nonce: 'n', apps: [{ id: 'estimate-creator', nm: 'Estimates' }],
-      setup: o.may === false ? null : { url: 'https://app.example.com/wp-json/zorderz/v1/setup', named: state.named, left: 4, text: TEXT },
+      setup: o.may === false ? null : { url: 'https://app.example.com/wp-json/zorderz/v1/setup', named: state.named, pays: !!o.pays, left: 4, parts: Object.fromEntries(PARTS), text: TEXT },
       home: { apps: ['estimate-creator'], may: true, ask: false, day: true, now: { visit: null, later: 0, notes: [], tiles: [], steps: o.home || [] }, list: [], url: 'https://app.example.com/wp-json/zorderz/v1/home', text: { free: 'Nothing booked yet', freeSays: 'f', newOne: 'New estimate', phone: 'Put this app on your phone' } } },
     localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
     openApp() {}, refreshIcons() {}, showToast: (t) => said.push(t), zdzDeviceClass: () => (o.computer ? 'desktop' : 'phone'),
@@ -217,6 +217,32 @@ test('the name is asked for once, before the first email, and "Not now" holds no
   assert.deepEqual([went, t.said, t.sent], [true, ['Saved'], [['/business', { name: 'Oak Street Handyman', phone: '' }]]]);
   assert.equal(await t.setup.need('name'), false, 'it is known from here on');
   for (const own of [{ named: true }, { may: false }]) { const q = site(own); assert.equal(await q.setup.need('name'), false); assert.equal(q.sheet(), undefined); }
+});
+
+test('how customers pay, and when, is asked for once before the first invoice', async () => {
+  const s = site({ due: 30 });
+  let went = null;
+  s.setup.need('pay').then((x) => { went = x; });
+  await s.p.after(60);
+  assert.equal(s.title(), 'How customers pay you');
+  const due = s.sheet().querySelector('select');
+  assert.deepEqual([...due.querySelectorAll('option')].map(words), ['When the customer gets it', 'In 7 days', 'In 14 days', 'In 30 days']);
+  s.sheet().querySelectorAll('input')[0].checked = true;
+  s.box('other').value = 'Zelle to 555 0100';
+  due.value = '0';
+  await s.press('Save'); await s.p.after(500);
+  assert.deepEqual([went, s.sent], [true, [['/pay', { ways: ['Check', 'Zelle to 555 0100'], due: 0 }]]]);
+  assert.equal(await s.setup.need('pay'), false, 'it is known from here on');
+  const own = site({ due: 45 });
+  own.setup.screen('pay');
+  await own.p.after(60);
+  assert.deepEqual([...own.sheet().querySelectorAll('option')].map(words).pop(), 'In 45 days', 'a number of the business\'s own stays');
+  const none = site();
+  none.setup.screen('pay');
+  await none.p.after(60);
+  assert.equal(none.sheet().querySelector('select'), null, 'no invoices here, nothing to ask about them');
+  assert.equal(await site({ pays: true }).setup.need('pay'), false);
+  assert.equal(await site().setup.need('something else'), false);
 });
 
 test('prices typed on an estimate are sent once, and a site that does not answer takes nothing with it', async () => {

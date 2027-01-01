@@ -131,6 +131,13 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 			+ ( ZEST_Screen_Lines::house_prices() ? array( 'house' => true ) : array() )   // the business puts a priced line on each estimate: the server says which
 			+ ( ZEST_Own_Lines::words() ? array( 'always' => ZEST_Own_Lines::words() ) : array() ) );   // and those without a price
 
+		$reads = ZEST_Background::reads();
+		// Without an Ai nothing can be read from a photo, and a price has to stand with each thing: the box shows how by an example.
+		$like  = $reads ? __( 'Type or say the items, sizes, and the customer, or choose a photo of a note.', 'zorderz' )
+			: ( ! empty( ZEST_Dashboard::get_resolved_permissions( $user_id )['view_pricing'] )
+				/* translators: 1 and 2: amounts of money. The example is read as it stands here: keep its commas. */
+				? sprintf( __( 'Like this: TV mount %1$s, 2 shelves %2$s, Pat Example, pat@example.com', 'zorderz' ), ZDZ_Business_Profile::money( 150, 0 ), ZDZ_Business_Profile::money( 45, 0 ) )
+				: __( 'Type the items, sizes, and the customer.', 'zorderz' ) );
 		ob_start();
 		?>
 		<div class="zest-w" id="zest-widget" data-admin="<?php echo $is_admin_tier ? '1' : '0'; ?>">
@@ -162,15 +169,15 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 				<div id="zest-box">
 					<div id="zest-pick"></div>
 					<textarea id="zest-input" class="zest-textarea" rows="4" aria-label="<?php esc_attr_e( 'What the estimate is for', 'zorderz' ); ?>"
-						placeholder="<?php esc_attr_e( 'Type or say the items, sizes, and the customer, or choose a photo of a note.', 'zorderz' ); ?>"></textarea>
+						placeholder="<?php echo esc_attr( $like ); ?>"></textarea>
 					<div id="zest-shots" class="zest-shots" hidden></div>
 					<div class="zest-action-row">
-						<label class="zest-upload">
+						<label class="zest-upload"<?php echo $reads ? '' : ' hidden'; ?>>
 							<input type="file" id="zest-file" class="zest-hidden-file" accept="image/*" multiple />
 							<svg class="zest-upload-icon" data-icon="camera" aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="4"/></svg>
 							<span><?php esc_html_e( 'Photos', 'zorderz' ); ?></span>
 						</label>
-						<label class="zest-number"><span class="zest-label"><?php esc_html_e( 'Estimate number', 'zorderz' ); ?></span>
+						<label class="zest-number"<?php echo $reads || ! ZEST_Sheet::alone() ? '' : ' hidden'; // somebody who works alone opens the estimate itself to change it ?>><span class="zest-label"><?php esc_html_e( 'Estimate number', 'zorderz' ); ?></span>
 							<input type="text" id="zest-number" class="zest-input" placeholder="<?php esc_attr_e( 'If it has one', 'zorderz' ); ?>" maxlength="40" autocomplete="off" /></label>
 					</div>
 					<div id="zest-named"></div>

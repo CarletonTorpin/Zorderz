@@ -181,7 +181,7 @@ final class EstimateViewTest extends TestCase {
 	public function test_the_new_estimate_screen_has_a_camera_and_no_box_a_phone_would_zoom(): void {
 		$root = dirname( __DIR__, 2 ) . '/zorderz-apps/apps/estimate/';
 		$app  = (string) file_get_contents( $root . 'includes/class-zest-app.php' );
-		$this->assertMatchesRegularExpression( '/<label class="zest-upload">\s*<input type="file" id="zest-file" class="zest-hidden-file" accept="image\/\*" multiple \/>\s*<svg class="zest-upload-icon" data-icon="camera" aria-hidden="true"/', $app,
+		$this->assertMatchesRegularExpression( '/<label class="zest-upload"<\?php echo \$reads \? \'\' : \' hidden\'; \?>>\s*<input type="file" id="zest-file" class="zest-hidden-file" accept="image\/\*" multiple \/>\s*<svg class="zest-upload-icon" data-icon="camera" aria-hidden="true"/', $app,
 			'the camera is on the control that still opens the phone\'s own picker for several images' );
 		$css = (string) file_get_contents( $root . 'assets/css/widget.css' );
 		$this->assertMatchesRegularExpression( '/\.zest-w \.zest-textarea, \.zest-w \.zest-input, \.zest-w select,\s*\.zest-sheet \.zest-textarea, \.zest-sheet \.zest-input, \.zest-sheet select \{ font-size: max\(16px, 1em\); \}/', $css );

@@ -14,6 +14,9 @@
  *   65 inch screen, 24x36 board, 24in ruler           a size: there is one. Several with a size: 2 24x36 boards
  *   12 feet of ribbon, ribbon 12 ft                   a length counts only where the item is sold by the foot; else it is a size
  *   ribbon $40 · 3 hooks at $4 each · $15 for tape    a typed price: of one, unless it says "total" or "for all"
+ *   lamp $40 and 2 rugs $15 · lamp $40 + 2 rugs $15   two things joined by a word, each with its price, are two items
+ *   2 rugs and a lamp $40                             one price for two things is not guessed; "$40 total" is for all of it
+ *   hang 2 shelves $45 each                           a count after a first word, where the price is for each one
  *   discount $20, $15 off, -$10                       money coming off: never a charge, and told to the person
  *
  * Quantities and prices are read in the business's own number format and currency sign (Business Profile, Locale); the words for
@@ -52,8 +55,17 @@ class ZEST_Typed_Estimate {
 	/** Numbers people write as a word before an item. */
 	const WORDS = array( 'one' => 1, 'two' => 2, 'three' => 3, 'four' => 4, 'five' => 5, 'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10, 'eleven' => 11, 'twelve' => 12, 'a dozen' => 12, 'dozen' => 12 );
 
+	/** The same words as a pattern, and a count or an article at the beginning: what stands after it is a thing of its own. */
+	const WORD_COUNT = '(?:a\s+dozen|dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+
+	/** Words a number belongs to that counts nothing: "room 4 TV mount". */
+	const LABEL = '/\b(?:room|apt|apartment|unit|suite|ste|floor|level|bldg|building|lot|house|no|nr|number|phase|step|stage|zone|bay|route|hwy|highway|size|type|model|grade|schedule|class|version|step|line|page|job|order|estimate|invoice)\.?\s*\z/iu';
+
 	/** More than this many of one thing is not written "13 x 80 inch ...": the first number is a side. */
 	const MOST_BEFORE_SIZE = 12;
+
+	/** More than this, and a number between words is no count: "ND 58102 TV mount". */
+	const MOST_INSIDE = 500;
 
 	/** An email address, and a phone number with its area code, where other words stand around them. */
 	const MAIL  = '[^\s,;<>()"]+@[^\s,;<>()"]+\.\pL{2,}';
@@ -70,7 +82,7 @@ class ZEST_Typed_Estimate {
 
 	/**
 	 * @param string        $text    What was typed.
-	 * @param callable      $is_item ( string $words ): bool, whether an item of the catalog is meant.
+	 * @param callable      $is_item ( string $words ): string, the id of the item of the catalog that is meant, or ''.
 	 * @param callable|null $units   ( string $words ): string[], the words the item these name is counted in ("hour", "hours", "per foot").
 	 * @param bool          $names   may a name without an email address or a phone number be the customer's?
 	 * @return array{ customer:array<string,string>, phrases:array<int,array>, left:string[], named:string }
@@ -89,7 +101,12 @@ class ZEST_Typed_Estimate {
 			}
 			$both    = self::both_on( $line, $is_item, $units );
 			$parts   = $both ? $both['items'] : self::parts( $line );
-			$phrases = array_map( static function ( string $p ) use ( $is_item, $units ): array { return self::phrase( $p, $is_item, $units ); }, $parts );
+			$phrases = array();
+			foreach ( $parts as $p ) {
+				foreach ( self::things( $p, $is_item ) as $thing ) {
+					$phrases[] = self::phrase( $thing['text'], $is_item, $units, $thing['price'] );
+				}
+			}
 			if ( $both ) {
 				$head[] = implode( ', ', $both['theirs'] );
 			} else {
@@ -258,6 +275,111 @@ class ZEST_Typed_Estimate {
 		return array_values( array_filter( array_map( 'trim', (array) preg_split( '/,(?!(?<=\d,)\d)/', $line ) ), 'strlen' ) );
 	}
 
+	/**
+	 * The things on one part of a line that "and", "plus", "&" or "+" joins: each { text, price: '', 'all' or 'two' }.
+	 *   lamp $40 and 2 rugs $15      two things: each has its price
+	 *   2 rugs and 3 hooks           two things: each has a count, or is in the price list
+	 *   supply and hang the lamp $40, door and frame $200      one thing: one price, and nothing says that there are two
+	 *   2 rugs and a lamp $40        'two': for the lamp, or for all of it? Not guessed
+	 *   2 rugs and a lamp $40 total  'all': one price for all of it
+	 */
+	private static function things( string $part, callable $is_item ): array {
+		$part = (string) preg_replace( '/\A(?:(?:and|plus)\s+|[&+]\s*)(?=\S)/iu', '', $part );
+		$cut  = preg_split( '/(\s+(?:and|plus|with)\s+|\s+[&+]\s*|(?<=\d)\s*\+\s*(?=[\pL\d]))(?=\S)/iu', $part, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$one  = array( array( 'text' => $part, 'price' => '' ) );
+		if ( ! is_array( $cut ) || count( $cut ) < 3 ) {
+			return $one;
+		}
+		$paid  = static function ( string $t ): bool { return null !== self::money_in( $t ); };
+		$named = static function ( string $t ): bool { $m = self::money_in( $t ); return 1 === preg_match( '/\pL/u', (string) preg_replace( '/\A(?:between|from|about|around)\z/i', '', $m ? $m['words'] : $t ) ); };   // "between $40 and $60"
+		$segs  = array( $cut[0] );
+		$marks = array();
+		for ( $i = 1; $i + 1 < count( $cut ); $i += 2 ) {
+			$last  = count( $segs ) - 1;
+			$apart = $named( $cut[ $i + 1 ] ) && $named( $segs[ $last ] ) && ( 'with' !== strtolower( trim( $cut[ $i ] ) ) || ( $paid( $segs[ $last ] ) && $paid( $cut[ $i + 1 ] ) ) );
+			if ( $apart ) {
+				$segs[]  = $cut[ $i + 1 ];
+				$marks[] = $cut[ $i ];
+			} else {
+				$segs[ $last ] .= $cut[ $i ] . $cut[ $i + 1 ];   // "$15 and $20", "a door with a window"
+			}
+		}
+		if ( 1 === count( $segs ) ) {
+			return $one;
+		}
+		$ids   = array_map( static function ( string $t ) use ( $is_item ) { $m = self::money_in( $t ); return $is_item( $m ? $m['words'] : $t ); }, $segs );
+		$m     = self::money_in( $part );
+		$whole = $is_item( $m ? $m['words'] : $part );
+		if ( $whole && ! in_array( $whole, $ids, true ) ) {
+			return $one;   // the price list has "Door and frame"
+		}
+		$glue   = static function ( int $from, int $to ) use ( $segs, $marks ): string {
+			$t = $segs[ $from ];
+			for ( $k = $from + 1; $k <= $to; $k++ ) {
+				$t .= $marks[ $k - 1 ] . $segs[ $k ];
+			}
+			return $t;
+		};
+		$counts = array_map( array( __CLASS__, 'is_counted' ), $segs );
+		// Without a price: apart where something that is counted or in the price list follows something that is.
+		$bare = static function ( int $from, int $to ) use ( $glue, $counts, $ids ): array {
+			$out = array();
+			for ( $k = $from + 1; $k <= $to; $k++ ) {
+				if ( ( $counts[ $k ] || ( $ids[ $k ] && $ids[ $k ] !== $ids[ $k - 1 ] ) ) && ( $counts[ $k - 1 ] || $ids[ $k - 1 ] ) ) {
+					$out[] = array( 'text' => $glue( $from, $k - 1 ), 'price' => '' );
+					$from  = $k;
+				}
+			}
+			$out[] = array( 'text' => $glue( $from, $to ), 'price' => '' );
+			return $out;
+		};
+		$out  = array();
+		$from = 0;
+		$end  = count( $segs ) - 1;
+		foreach ( $segs as $k => $seg ) {
+			$m = self::money_in( $seg );
+			if ( ! $m ) {
+				continue;
+			}
+			$group = range( $from, $k );
+			$known = array_filter( array_intersect_key( $ids, array_flip( $group ) ) );
+			$many  = count( $known ) === count( $group ) && count( array_unique( $known, SORT_REGULAR ) ) === count( $group );   // each of them is something else that is sold
+			$later = array_filter( array_slice( $counts, $from + 1, $k - $from ) );
+			if ( 1 === count( $group ) ) {
+				$out[] = array( 'text' => $seg, 'price' => '' );
+			} elseif ( $m['all'] ) {
+				$out[] = array( 'text' => $glue( $from, $k ), 'price' => 'all' );
+			} elseif ( $m['each'] && ( $counts[ $k ] || $many ) ) {
+				$out   = array_merge( $out, $bare( $from, $k - 1 ) );
+				$out[] = array( 'text' => $seg, 'price' => '' );
+			} elseif ( ( $later && ( $counts[ $from ] || $many ) ) || ( $counts[ $from ] && $ids[ $from ] && $ids[ $k ] !== $ids[ $from ] ) ) {
+				$out[] = array( 'text' => $glue( $from, $k ), 'price' => 'two' );
+			} else {
+				$out[] = array( 'text' => $glue( $from, $k ), 'price' => $many ? 'all' : '' );
+			}
+			$from = $k + 1;
+		}
+		if ( 0 === $from ) {
+			return $bare( 0, $end );
+		}
+		for ( $k = $from; $k <= $end; $k++ ) {   // behind the last price: "lamp $40 and 2 rugs", but "lamp $40 and the shade"
+			if ( $counts[ $k ] || $ids[ $k ] ) {
+				return array_merge( $out, $bare( $k, $end ) );
+			}
+			$out[ count( $out ) - 1 ]['text'] .= $marks[ $k - 1 ] . $segs[ $k ];
+		}
+		return $out;
+	}
+
+	/** Does it have a count, or begin with a size or an article, like a thing of its own: "2 rugs", "a lamp", "65 inch screen", "rugs x 2", "hang 2 rugs $15 each"? */
+	private static function is_counted( string $text ): bool {
+		$m = self::money_in( $text );
+		if ( self::count_behind( $m ? $m['words'] : $text ) || ( $m && $m['each'] && self::count_inside( $m['words'], true, null ) ) ) {
+			return true;
+		}
+		return 1 === preg_match( '/\A\s*(?:\d|' . self::WORD_COUNT . '\s|(?:an?|another)\s)/iu', $text );
+	}
+
 	/** A whole or decimal number as a pattern, with the marks between its digits. */
 	private static function figure(): string {
 		return '\d[\d.,\'\x{2019}]*' . ( ' ' === self::group_mark() ? '(?:[ \x{A0}\x{202F}]\d{3}(?!\d))*' : '' );
@@ -273,10 +395,14 @@ class ZEST_Typed_Estimate {
 	 *   price   what one costs, or null: none is typed, or it cannot be read in one way (money is true then)
 	 *   each    the price says of itself that it is for one
 	 *   off     money coming off: '', 'sure', or 'maybe' (its words can also name a thing that is sold: "shut-off valve $45")
+	 *   inside  its quantity stands after another word: "hang 2 shelves $45 each"
+	 *   one     'all': its price is for all it names; 'two': one price for two things, so there is no telling what one costs
+	 *
+	 * @param string $one What things() says of its price.
 	 */
-	public static function phrase( string $text, ?callable $is_item = null, ?callable $units = null ): array {
+	public static function phrase( string $text, ?callable $is_item = null, ?callable $units = null, string $one = '' ): array {
 		$text = trim( (string) preg_replace( '/\A\s*[*\x{2022}\x{00B7}]\s*|\A\s*-\s+(?=\pL|\d)/u', '', $text ) );   // a list's own mark
-		$out  = array( 'text' => $text, 'words' => $text, 'qty' => 1.0, 'sized' => false, 'money' => false, 'price' => null, 'each' => false, 'off' => '' );
+		$out  = array( 'text' => $text, 'words' => $text, 'qty' => 1.0, 'sized' => false, 'money' => false, 'price' => null, 'each' => false, 'off' => '', 'inside' => false, 'one' => $one );
 		$m    = self::money_in( $text );
 		if ( $m ) {
 			$out['money'] = true;
@@ -288,10 +414,16 @@ class ZEST_Typed_Estimate {
 		if ( 'sure' === $out['off'] ) {
 			return $out;
 		}
-		$n            = self::count_of( $out['words'], $m ? $m['unit'] : '', $is_item, $units, $out['money'] );
-		$out['words'] = $n['words'];
-		$out['qty']   = $n['qty'];
-		$out['sized'] = $n['sized'];
+		if ( '' !== $one ) {
+			$out['price'] = 'two' === $one ? null : $out['price'];
+			$out['each']  = false;
+			return $out;
+		}
+		$n             = self::count_of( $out['words'], $m ? $m['unit'] : '', $is_item, $units, $out['money'], $out['each'] );
+		$out['words']  = $n['words'];
+		$out['qty']    = $n['qty'];
+		$out['sized']  = $n['sized'];
+		$out['inside'] = $n['inside'] ?? false;
 		if ( null !== $out['price'] && null !== $out['qty'] && $m['all'] && 1.0 !== $out['qty'] ) {   // "3 shelves $90 total": 30 each, when that comes out even
 			$one          = round( $out['price'] / $out['qty'], 2 );
 			$out['price'] = abs( $one * $out['qty'] - $out['price'] ) < 0.001 ? $one : null;
@@ -334,8 +466,8 @@ class ZEST_Typed_Estimate {
 		$whole = 1 === preg_match( '/total|altogether|\Afor\b/', $tail );
 		$minus = '' !== trim( $get( 'minus' ) ) || '' !== trim( $get( 'neg' ) );
 		$start = substr( $text, 0, $from );
-		if ( '' === trim( $start ) ) {   // "$40 for materials"
-			$rest = (string) preg_replace( '/\A\s*(?:worth\s+of|for|of|in)\s+/i', '', $rest );
+		if ( '' === trim( $start ) ) {   // "$40 for materials", "$45 x 3 hooks"
+			$rest = (string) preg_replace( array( '/\A\s*(?:worth\s+of|for|of|in)\s+/i', '/\A\s*(?:x|\x{D7})\s*(?=\d)/iu' ), '', $rest );
 		}
 		$words = trim( (string) preg_replace( array( '/\(\s*\)/', '/\s+/u' ), array( ' ', ' ' ), $start . ' ' . ltrim( $rest, ')' ) ), " \t\n\r:=,-" );
 		return array( 'price' => $price, 'each' => ( '' !== $tail && ! $whole ) || 0 === strpos( ltrim( $get( 'lead' ) ), '@' ), 'all' => $whole, 'unit' => $unit, 'minus' => $minus, 'words' => $words, 'before' => trim( $start ), 'after' => trim( $rest ) );
@@ -367,12 +499,17 @@ class ZEST_Typed_Estimate {
 	/**
 	 * How many of what: { words, qty, sized }.
 	 *
-	 * @param string $by What its typed price is for ("foot", "hour"), or ''.
+	 * @param string $by   What its typed price is for ("foot", "hour"), or ''.
+	 * @param bool   $each Does its typed price say that it is for each one?
 	 */
-	private static function count_of( string $text, string $by, ?callable $is_item, ?callable $units, bool $money ): array {
+	private static function count_of( string $text, string $by, ?callable $is_item, ?callable $units, bool $money, bool $each = false ): array {
 		$fig  = self::figure();
 		$frac = '\d{1,3}(?:\s+|-)\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}|\d{0,3}\s?[\x{BC}-\x{BE}]';
 		$one  = static function ( string $words, ?float $qty = 1.0, bool $sized = false ): array { return array( 'words' => trim( $words ), 'qty' => $qty, 'sized' => $sized ); };
+		$size = static function ( string $words ) use ( $one ): array {   // there is one of a size, unless a count stands behind it: "24x36 frames (5)"
+			$n = self::count_behind( $words );
+			return $n ? $one( $n['words'], $n['qty'] ) : $one( $words, 1.0, true );
+		};
 		$text = trim( $text );
 		if ( 1 !== preg_match( '/\pL/u', $text ) ) {
 			return $one( $text );
@@ -406,12 +543,12 @@ class ZEST_Typed_Estimate {
 				}
 				return $one( $text, null );   // "3 x 7 ft door": three of them, or a size
 			}
-			return $one( $text, 1.0, true );
+			return $size( $text );
 		}
 		// a number and a measure: how many of an item that is sold by it, else a size
 		if ( preg_match( '/\A(' . $frac . '|' . $fig . ')(?:\s*|-)(' . self::MEASURE . ')\s*(?:of\b\s*)?(.*)\z/isu', $text, $m ) && '' !== trim( $m[3] ) ) {
 			$sold = $units ? (array) $units( $m[3] ) : array();
-			return self::same_unit( $m[2], $sold ) ? $one( $m[3], self::value( $m[1] ) ) : $one( $text, 1.0, true );
+			return self::same_unit( $m[2], $sold ) ? $one( $m[3], self::value( $m[1] ) ) : $size( $text );
 		}
 		// a fraction counts before what is counted; before anything else it is a size ("5/8 board")
 		if ( preg_match( '/\A(' . $frac . ')\s*(?:of\s+|(?=\pL))((?:an?\s+)?(\pL+).*)\z/isu', $text, $m ) ) {
@@ -421,20 +558,58 @@ class ZEST_Typed_Estimate {
 				return $one( $text );   // "24/7 labor"
 			}
 			$mine = $units ? (array) $units( $m[2] ) : array();
-			return preg_match( '/\A(?:hours?|hrs?|days?|weeks?|months?)\z/', $what ) || in_array( $what, array_map( 'strtolower', $mine ), true ) ? $one( $m[2], $half ) : $one( $text, 1.0, true );
+			return preg_match( '/\A(?:hours?|hrs?|days?|weeks?|months?)\z/', $what ) || in_array( $what, array_map( 'strtolower', $mine ), true ) ? $one( $m[2], $half ) : $size( $text );
 		}
 		if ( preg_match( '/\A(' . $fig . ')\s*(?:(?:x|\x{D7}|of)\s+|\s)(\S.*)\z/isu', $text, $m ) && preg_match( '/\pL/u', $m[2] ) ) {
 			return $one( $m[2], self::quantity( $m[1] ) );
 		}
-		if ( preg_match( '/\A(.*\pL.*?)\s*(?:\bx|\x{D7})\s*(' . $fig . ')\z/isu', $text, $m ) && ! preg_match( '/\d\s*' . self::MEASURE . '?\z/iu', $m[1] ) ) {   // but "mirror 24 x 36" is a size
-			return $one( $m[1], self::quantity( $m[2] ) );
+		$n = self::count_behind( $text );
+		if ( $n ) {
+			return $one( $n['words'], $n['qty'] );
 		}
 		// "labor 3 hours", "ribbon 12 ft": at the end, in what the item is sold by
 		if ( $units && preg_match( '/\A(\D*\pL\D*?)[\s:\-]+(' . $frac . '|' . $fig . ')\s*(' . self::MEASURE . '|\pL+\.?)\z/isu', $text, $m ) && self::same_unit( $m[3], (array) $units( $m[1] ) ) ) {
 			$many = self::value( $m[2] );
 			return $one( $m[1], false === $many ? null : $many );
 		}
-		return $one( $text );
+		$in   = $each || ! $money ? self::count_inside( $text, $each, $is_item ) : null;
+		$text = $money ? (string) preg_replace( '/\Aan?\s+(?=\pL{2})/iu', '', $text ) : $text;   // "a lamp $40" is a lamp
+		return $in ? $one( $in['words'], $in['qty'] ) + array( 'inside' => true ) : $one( $text );
+	}
+
+	/** A count at the end: "hooks x 3", "hooks (3)", but not "mirror 24 x 36": { words, qty }, or null. */
+	private static function count_behind( string $text ): ?array {
+		$fig = self::figure();
+		if ( ( preg_match( '/\A(.*\pL.*?)\s*(?:\bx|\x{D7})\s*(' . $fig . ')\z/isu', $text, $m ) && ! preg_match( '/\d\s*' . self::MEASURE . '?\z/iu', $m[1] ) )
+			|| ( preg_match( '/\A(.*\pL.*?)\s*\(\s*(' . $fig . ')\s*(?:x|pcs?\.?|ea\.?)?\s*\)\z/isu', $text, $m ) && ! preg_match( '/\A[\d\s.,x]+\z/i', $m[1] ) ) ) {
+			return array( 'words' => $m[1], 'qty' => self::quantity( $m[2] ) );
+		}
+		return null;
+	}
+
+	/**
+	 * A count after a first word: "hang 2 shelves $45 each", and without a price where the price list has what is counted ("hang 2
+	 * shelves"). Only where it is the one number there, and no size and no room: { words, qty }, or null.
+	 */
+	private static function count_inside( string $text, bool $each, ?callable $is_item ): ?array {
+		$plain = (string) preg_replace_callback( '/\d[\d.,\/]*(?:\s*' . self::MEASURE . ')?(?:\s*(?:x|\x{D7})\s*\d[\d.,\/]*(?:\s*' . self::MEASURE . ')?)+|\d[\d.,\/]*[\s\-]*' . self::MEASURE . '|[\pL\d.\-]*(?:\pL[\-.]?\d|\d\pL)[\pL\d.\-]*/iu', static function ( array $m ): string {
+			return str_repeat( '_', strlen( $m[0] ) );
+		}, $text );   // as long as it was: sizes and "B12" are no counts
+		if ( 1 !== preg_match_all( '/(?<![\pL\d])(?:\d[\d.,\/]*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?![\pL\d])/iu', $plain, $m, PREG_OFFSET_CAPTURE ) ) {
+			return null;
+		}
+		$at     = (int) $m[0][0][1];
+		$typed  = (string) $m[0][0][0];
+		$before = rtrim( substr( $text, 0, $at ) );
+		$after  = ltrim( substr( $text, $at + strlen( $typed ) ) );
+		if ( ! preg_match( '/\pL/u', $before ) || ! preg_match( '/\A(?:\pL{2}|_)/u', ltrim( substr( $plain, $at + strlen( $typed ) ) ) ) || preg_match( '/[#\-]\z/', $before ) || preg_match( self::LABEL, $before ) ) {
+			return null;
+		}
+		$qty = self::WORDS[ strtolower( $typed ) ] ?? self::quantity( $typed );
+		if ( null === $qty || $qty > self::MOST_INSIDE || floor( $qty ) !== (float) $qty || ( ! $each && ( ! $is_item || ! $is_item( $after ) || $is_item( $before ) ) ) ) {
+			return null;
+		}
+		return array( 'words' => $before . ' ' . $after, 'qty' => (float) $qty );
 	}
 
 	/**

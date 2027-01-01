@@ -139,7 +139,23 @@
 			b.innerHTML = '<span class="zjobx-send-ic">&rarr;</span> ' + (solo() ? 'Make it a job' : 'Send as job');
 			(function (eid) { b.addEventListener('click', function (e) { e.preventDefault(); openPicker(eid); }); })(places[i].getAttribute('data-estimate'));
 			places[i].appendChild(b);
+			if (solo()) { known(b, places[i].getAttribute('data-estimate')); }
 		}
+	}
+
+	/* One person: the button says what it does. An estimate that is a job already opens that job. */
+	function known(b, estimateId) {
+		jobsPost('zjob_estimate_rollup', { estimate_id: estimateId }).then(function (r) {
+			if (r && r.success && alive(r.data).length && document.body.contains(b)) { b.textContent = 'Open the job'; }
+		}).catch(function () { /* it asks again when it is pressed */ });
+	}
+	function alive(rollup) { return ((rollup && rollup.jobs) || []).filter(function (j) { return j.status !== 'cancelled'; }); }
+
+	/* Jobs, on this estimate's own job. It opens under an estimate: that goes first, by its own button, which asks when something is not saved. */
+	function openJob(rollup) {
+		var above = document.querySelector('.zest-sheet-wrap'), x = above ? above.querySelector('.zest-sheet-close') : null;
+		if (x) { x.click(); if (above.parentNode) { return; } }
+		window.openApp('jobs', rollup && rollup.project_id ? { project_id: rollup.project_id } : { bucket: 'present' });
 	}
 
 	/* ---- picker modal ------------------------------------------------------ */
@@ -304,7 +320,7 @@
 	function oneJob(d, items, rollup) {
 		var ui = window.ZDZ.ui, above = document.querySelector('.zest-sheet-wrap'), num = d.fb_estimate_num || d.estimate_number || '';
 		var work = items.filter(function (it) { return !it.skip && it.description; });
-		var there = ((rollup && rollup.jobs) || []).filter(function (j) { return j.status !== 'cancelled'; });
+		if (alive(rollup).length) { openJob(rollup); return; }
 		var body = document.createElement('div'), who = document.createElement('p'), list = document.createElement('ul');
 		body.className = 'zjobx-one';
 		who.className = 'zjobx-one-who';
@@ -316,22 +332,6 @@
 			list.appendChild(li);
 		});
 		body.appendChild(list);
-		if (there.length) {
-			var p = document.createElement('p');
-			p.textContent = 'This estimate is a job already (' + (STATUS_LABEL[there[0].status] || there[0].status).toLowerCase() + ').';
-			body.appendChild(p);
-			ui.sheet({ title: 'Already a job', body: body, above: above, actions: [
-				{ label: 'Close', kind: 'secondary' },
-				{ label: 'Open Jobs', kind: 'primary', onClick: function () {
-					setTimeout(function () {
-						var x = above ? above.querySelector('.zest-sheet-close') : null;   // Jobs opens under the estimate: that goes first, by its own button, which asks when something is not saved
-						if (x) { x.click(); if (above.parentNode) { return; } }
-						window.openApp('jobs');
-					}, 320);
-				} }
-			] });
-			return;
-		}
 		if (!work.length) { flashError(humanErr('no_lines')); return; }
 
 		var day = document.createElement('input'), time = document.createElement('input'), long = document.createElement('select'), note = document.createElement('textarea'), row = document.createElement('div');
@@ -390,7 +390,7 @@
 				}).then(function (res) {
 					if (!res || !res.success) { throw new Error(humanErr(res && res.data && res.data.message)); }
 					if (window.showToast) { window.showToast(res.data.message, 4000); }
-					document.querySelectorAll('.zest-beside[data-estimate="' + parseInt(d.id, 10) + '"] .zjobx-send, .zjobx-send[data-id="' + parseInt(d.id, 10) + '"]').forEach(function (b) { b.textContent = 'It is a job'; });
+					document.querySelectorAll('.zest-beside[data-estimate="' + parseInt(d.id, 10) + '"] .zjobx-send, .zjobx-send[data-id="' + parseInt(d.id, 10) + '"]').forEach(function (b) { b.textContent = 'Open the job'; });
 				});
 			} }
 		] });

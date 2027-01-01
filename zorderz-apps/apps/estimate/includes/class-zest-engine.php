@@ -124,18 +124,21 @@ class ZEST_Estimate_Engine {
 		$items    = array();
 		$sized    = array();
 		$each     = array();
+		$within   = array();
+		$all      = array();
 		$unread   = array();
 		$second   = array();
 		$unknown  = __( 'Not in your price list.', 'zorderz' );
-		$typed    = ZEST_Typed_Estimate::read( $input, static function ( string $words ): bool {
-			return is_array( ZEST_Catalog::match( $words ) );
+		$typed    = ZEST_Typed_Estimate::read( $input, static function ( string $words ): string {
+			$is = ZEST_Catalog::match( $words );
+			return is_array( $is ) ? (string) ( $is['id'] ?? 'item' ) : '';
 		}, array( 'ZEST_Catalog', 'units_of' ), empty( $context['measure'] ) );
 		$rejected = array_map( static function ( string $words ) use ( $unknown ): array {
 			return array( 'text' => $words, 'reason' => $unknown );
 		}, $typed['left'] );
 		foreach ( $typed['phrases'] as $p ) {
 			$item = ZEST_Catalog::match( $p['words'] );
-			$item = is_array( $item ) ? $item : null;
+			$item = is_array( $item ) && 'all' !== $p['one'] ? $item : null;   // one price for several things is a line of its own
 			if ( $item && null !== $p['price'] && ! empty( $item['attributes']['own_words'] ) && class_exists( 'ZDZ_Setup' ) && ! ZDZ_Setup::says_only( $p['words'], $item ) ) {
 				$item = null;   // a price remembered for "Door" does not make "door trim repair $80" a door
 			}
@@ -165,10 +168,17 @@ class ZEST_Estimate_Engine {
 					$each[] = $p['text'];
 				}
 			}
-			// Of an item: any number that is not in its name. Of anything else: only with a price for each one ("hang 2 shelves $45 each" is
-			// one so far), since a price for the whole work needs no count.
-			if ( ( $item || $p['each'] ) && ! $p['sized'] && ZEST_Typed_Estimate::has_unread_number( $p['words'], $item ? $line['description'] : '', $item ? ZEST_Catalog::units_of( $p['words'] ) : array() ) ) {
-				$unread[] = $p['text'];
+			if ( $p['inside'] ) {
+				$within[] = $p['text'];
+			}
+			// A number in the words that is no count so far. With a typed price that does not say "each", the price is for all of it, and
+			// that is told ("hang 2 shelves $45"); else the number was not used: of an item, or with a price for each one.
+			if ( ! $p['sized'] && ZEST_Typed_Estimate::has_unread_number( $p['words'], $item ? $line['description'] : '', $item ? ZEST_Catalog::units_of( $p['words'] ) : array() ) ) {
+				if ( null !== $p['price'] && ! $p['each'] && 1.0 === $p['qty'] && 'all' !== $p['one'] ) {
+					$all[] = $p['text'];
+				} elseif ( $item || $p['each'] ) {
+					$unread[] = $p['text'];
+				}
 			}
 			if ( $item && self::names_another( $p['words'], $line['item_id'] ) ) {
 				$second[] = $p['text'];
@@ -179,13 +189,20 @@ class ZEST_Estimate_Engine {
 			$items[] = $line;
 		}
 		if ( empty( $items ) ) {
+			$bare = '' === $typed['customer']['street'] ? array_filter( array_map( array( __CLASS__, 'without_a_sign' ), (array) preg_split( '/[\r\n;]+|,(?!\d)/', $input ) ) ) : array();
+			if ( $bare && ! array_filter( array_column( $rejected, 'reason' ), static function ( $r ) use ( $unknown ) { return $unknown !== $r; } ) ) {
+				$rejected = array_values( $bare );   // a first line like "mirror 180" reads like words about the customer
+			}
 			$like = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( 120, 0 ) : '$120';
-			$gone = implode( '; ', array_filter( array_column( array_filter( $rejected, static function ( $r ) use ( $unknown ) { return $unknown !== $r['reason']; } ), 'reason' ) ) );
-			$out['error'] = trim( ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'is_empty' ) && ZDZ_Item_Engine::is_empty()
+			$gone = implode( ' ', array_map( static function ( $r ) {
+				/* translators: 1: what the person typed, 2: a sentence that says what is missing there */
+				return sprintf( __( '"%1$s": %2$s', 'zorderz' ), $r['text'], $r['reason'] );
+			}, array_filter( $rejected, static function ( $r ) use ( $unknown ) { return $unknown !== $r['reason']; } ) ) );
+			$out['error'] = '' !== $gone ? $gone : ( class_exists( 'ZDZ_Item_Engine' ) && method_exists( 'ZDZ_Item_Engine', 'is_empty' ) && ZDZ_Item_Engine::is_empty()
 				/* translators: %s: an amount of money */
 				? sprintf( __( 'Your price list is empty. Type a price after each thing, like "fix the stairs %s".', 'zorderz' ), $like )
 				/* translators: %s: an amount of money */
-				: sprintf( __( 'Nothing here is in your price list. Name things as they are called there, or type a price after each, like "fix the stairs %s".', 'zorderz' ), $like ) ) . ' ' . $gone );
+				: sprintf( __( 'Nothing here is in your price list. Name things as they are called there, or type a price after each, like "fix the stairs %s".', 'zorderz' ), $like ) );
 			$out['rejected'] = $rejected;
 			return $out;
 		}
@@ -219,7 +236,8 @@ class ZEST_Estimate_Engine {
 			'notes'          => '',
 			'input_text'     => $input,
 		);
-		$say = array( empty( $context['measure'] ) ? __( 'Read from your price list, without Ai. Check the quantities and the prices.', 'zorderz' ) : __( 'Read without Ai. Check every size and count.', 'zorderz' ) );
+		$listed = array_filter( array_column( $items, 'item_id' ), 'strlen' );   // a first estimate has nothing from a price list yet
+		$say    = array( ! empty( $context['measure'] ) ? __( 'Read without Ai. Check every size and count.', 'zorderz' ) : ( $listed ? __( 'Read from your price list, without Ai. Check the quantities and the prices.', 'zorderz' ) : __( 'Read without Ai. Check the quantities and the prices.', 'zorderz' ) ) );
 		if ( '' !== $typed['named'] ) {
 			/* translators: %s: a name */
 			$say[] = sprintf( __( 'Read as the customer: %s. If it is work, type a price after it.', 'zorderz' ), $typed['named'] );
@@ -231,6 +249,14 @@ class ZEST_Estimate_Engine {
 		if ( $each ) {
 			/* translators: %s: what the person typed */
 			$say[] = sprintf( __( 'The price is for each one, not for all of them: %s.', 'zorderz' ), implode( '; ', $each ) );
+		}
+		if ( $within ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'The number is read as how many: %s.', 'zorderz' ), implode( '; ', $within ) );
+		}
+		if ( $all ) {
+			/* translators: %s: what the person typed */
+			$say[] = sprintf( __( 'One price for all of it: %s. If it is for each one, type "each" after the price.', 'zorderz' ), implode( '; ', $all ) );
 		}
 		if ( $unused ) {
 			/* translators: %s: names of items */
@@ -268,13 +294,33 @@ class ZEST_Estimate_Engine {
 			}
 			return $off;
 		}
+		if ( 'two' === $p['one'] ) {
+			return array( 'reason' => __( 'One price for more than one thing. Type a price after each, or "total" after the price when it is for all of it.', 'zorderz' ) );
+		}
 		if ( null === $p['qty'] ) {
 			return array( 'reason' => __( 'It is not clear how many. Start with how many, like "3 shelves".', 'zorderz' ) );
 		}
 		if ( $p['money'] && null === $p['price'] ) {
 			return array( 'reason' => __( 'It is not clear what one costs. Type one price after it.', 'zorderz' ) );
 		}
-		return $known || ( null !== $p['price'] && 1 === preg_match( '/\pL/u', $p['words'] ) ) ? array() : array( 'reason' => __( 'Not in your price list.', 'zorderz' ) );
+		if ( $known || ( null !== $p['price'] && 1 === preg_match( '/\pL/u', $p['words'] ) ) ) {
+			return array();
+		}
+		$bare = $p['money'] ? null : self::without_a_sign( $p['text'] );
+		return array( 'reason' => $bare ? $bare['reason'] : __( 'Not in your price list.', 'zorderz' ) );
+	}
+
+	/** A number at the end that looks like a price without its sign, "mirror 180" (on a phone the sign is two keys away): { text, reason }, or null. */
+	private static function without_a_sign( string $text ): ?array {
+		$text = trim( $text );
+		$n    = preg_match( '/\pL.*\s(\d[\d.,]*)(?:\s*(?:each|ea\.?|apiece))?\z/isu', $text, $m ) && ! preg_match( '/\A\pL{2}\s+\d{5}\z/u', $text ) ? ZEST_Typed_Estimate::amount( $m[1] ) : null;
+		if ( null === $n || ZEST_Typed_Estimate::is_phone( $m[1] ) ) {
+			return null;
+		}
+		$cents = floor( $n ) === $n ? 0 : 2;
+		$sum   = class_exists( 'ZDZ_Business_Profile' ) ? ZDZ_Business_Profile::money( $n, $cents ) : '$' . number_format( $n, $cents );
+		/* translators: 1: a number as the person typed it, 2: the same as an amount of money */
+		return array( 'text' => $text, 'reason' => sprintf( __( 'If %1$s is the price, type it as %2$s.', 'zorderz' ), rtrim( $m[1], '.,' ), $sum ) );
 	}
 
 	/** Do these words name something else that is sold, beside the item they were read as ("2 shelves and 3 TV mounts")? */

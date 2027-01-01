@@ -181,7 +181,7 @@
       };
     },
     pay: function () {
-      var boxes = [], other = null;
+      var boxes = [], other = null, due = null;
       return {
         title: null, says: T.paySays,
         draw: function (body, data) {
@@ -196,11 +196,24 @@
             set.appendChild(l);
             boxes.push(x);
           });
-          other = field({ label: T.payOther, name: 'other', max: 40, maybe: true });
+          other = field({ label: T.payOther, like: T.payLike, name: 'other', max: 40, maybe: true });
           body.appendChild(set);
           body.appendChild(other.node);
+          if (typeof data.due === 'number') {
+            var when = el('label', 'zdz-set-field'), all = [0, 7, 14, 30];
+            if (all.indexOf(data.due) === -1) { all.push(data.due); all.sort(function (a, b) { return a - b; }); }
+            due = el('select', 'zdz-set-input');
+            all.forEach(function (n) { var o = el('option', '', n ? fill(n === 1 ? T.dueIn1 : T.dueIn, n) : T.dueNow); o.value = String(n); o.selected = n === data.due; due.appendChild(o); });
+            when.appendChild(el('span', 'zdz-set-label', T.due));
+            when.appendChild(due);
+            body.appendChild(when);
+          }
         },
-        save: function () { return rest('/pay', { ways: boxes.filter(function (x) { return x.checked; }).map(function (x) { return x.value; }).concat(other.input.value.split(',')) }); }
+        save: function () {
+          var send = { ways: boxes.filter(function (x) { return x.checked; }).map(function (x) { return x.value; }).concat(other.input.value.split(',')) };
+          if (due) { send.due = parseInt(due.value, 10); }
+          return rest('/pay', send);
+        }
       };
     },
     clock: function () {
@@ -273,6 +286,7 @@
       if (!r) { return; }
       if (r.steps) { r.steps.forEach(function (n) { steps.forEach(function (s) { if (s.key === n.key) { s.done = n.done; s.says = n.says; } }); }); }
       if (r.named !== undefined) { S.named = r.named; }
+      (r.steps || []).forEach(function (p) { if (p.key === 'pay' && p.done) { S.pays = true; } });
       if (r.left !== undefined) { S.left = r.left; }
       var logo = d.querySelector('.bnav-logo-text');   // the letters at the bottom right are the business's own from here on
       if (logo && r.initials) { logo.textContent = r.initials; }
@@ -410,9 +424,10 @@
     });
   }
 
+  /** What a paper needs before it goes to a customer ('name': what the business is called; 'pay': how they pay it). Asked once, and nothing waits for the answer. */
   function need(what, above) {
-    if (!may() || what !== 'name' || S.named || mark(ASKED + what)) { return Promise.resolve(false); }
-    return screen('business', above).then(function (saved) { if (!saved) { mark(ASKED + what, true); } return saved; });
+    if (!may() || (what === 'name' ? S.named : what !== 'pay' || S.pays) || mark(ASKED + what)) { return Promise.resolve(false); }
+    return screen(what === 'pay' ? 'pay' : 'business', above).then(function (saved) { if (!saved) { mark(ASKED + what, true); } return saved; });
   }
 
   function keep(rows) {

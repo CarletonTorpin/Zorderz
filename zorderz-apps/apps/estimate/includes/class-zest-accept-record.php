@@ -81,6 +81,12 @@ final class ZEST_Accept_Record {
 		return $had ? rtrim( $out ) : $notes;
 	}
 
+	/** Notes for the customer's own paper: without the built-in line. A business that wrote its own words for it wants them read. */
+	public static function kept_inside( string $notes ): string {
+		$own = class_exists( 'ZDZ_Doc_Conventions' ) ? trim( (string) ZDZ_Doc_Conventions::get( 'estimate.accepted_by_line', '' ) ) : '';
+		return self::usable( $own ) && self::LINE !== $own ? $notes : self::without_line( $notes );
+	}
+
 	/** Who recorded it, as the line names them: their code, else their name in the letters is_line() knows. */
 	private static function who( int $uid ): string {
 		$code = ZEST_Salesperson::initials_of( $uid );
