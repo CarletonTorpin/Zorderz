@@ -11,6 +11,8 @@
  *                  the button is pressed
  *   made           the estimate opens in its own sheet (dashboard.js), where it is approved and sent
  *
+ * For whoever works alone, easy.js adds what makes it quick: see there.
+ *
  * A slow answer never lands on another estimate: each belongs to the reading, or the review, it was asked for, and is dropped
  * when that is not the one on the screen. One press makes one estimate: the server gives a reading to one press only, so a press
  * whose answer was lost is asked again without making a second one.
@@ -50,6 +52,7 @@
 	function sees() { return may( 'view_pricing' ); }
 	function good( res ) { return !! ( res && res.success ); }
 	function el( id ) { return document.getElementById( id ); }
+	function easy() { var Z = window.ZESTEasy; return Z && Z.on() ? Z : null; }   // one person, who sees and sets the prices
 	function wipe( host ) { host.innerHTML = ''; return host; }
 
 	/* ------------------------------------------------------------ the box */
@@ -298,7 +301,7 @@
 
 	/** r: { job, res: the reader's answer, words: what stood in the box, target, ref, pick, card: its card, for one of several with photos } */
 	function review( r ) {
-		var est = Object.assign( {}, r.res.estimate ), c = cur = { job: r.job || 0, est: est, warnings: r.res.warnings || [], left: ( r.res.rejected || [] ).slice(), tax: r.res.tax || null, house: r.res.house || [], words: r.words, target: r.target || null, over: false,
+		var est = Object.assign( {}, r.res.estimate ), c = cur = { job: r.job || 0, est: est, warnings: r.res.warnings || [], left: ( r.res.rejected || [] ).slice(), tax: r.res.tax || null, taxTyped: r.res.tax_typed || null, house: r.res.house || [], words: r.words, target: r.target || null, over: false,
 			pick: null, whose: '', editing: false, form: null, rev: 0, stale: false, lineSays: [], asked: '', busy: false, key: window.ZESTReading.key(), pending: null, s: {} };
 		est.line_items = ( est.line_items || [] ).slice();
 		est.customer = Object.assign( {}, est.customer && typeof est.customer === 'object' && ! Array.isArray( est.customer ) ? est.customer : {} );
@@ -307,11 +310,12 @@
 		if ( ! est.customer.street && est.customer.address ) { est.customer.street = est.customer.address; }
 		if ( ! est.reference && r.ref ) { est.reference = r.ref; }
 		c.marks = est.line_items.map( function () { return {}; } );
+		if ( easy() ) { easy().mark( c ); }
 		if ( c.target && c.target.priced ) { c.over = true; }
 		if ( r.card && r.card.pool ) { est.image_urls = window.ZESTMany.given( r.card ); }
 		E.box.hidden = true;
 		wipe( E.view ).hidden = false;
-		[ 'head', 'same', 'found', 'who', 'lines', 'sum', 'left', 'words', 'photos', 'acts' ].forEach( function ( k ) { c.s[ k ] = E.view.appendChild( K.h( 'div', 'zest-new-' + k ) ); } );
+		[ 'head', 'same', 'found', 'who', 'lines', 'sum', 'left', 'words', 'photos', 'acts', 'go' ].forEach( function ( k ) { c.s[ k ] = E.view.appendChild( K.h( 'div', 'zest-new-' + k ) ); } );
 		if ( r.pick ) { take( c, r.pick ); }
 		else if ( est.billing_cust_id ) { c.pick = est.picked && est.picked.id ? est.picked : { id: String( est.billing_cust_id ), name: est.customer.name || '', place: '' }; }
 		drawHead( c ); drawSame( c ); drawWho( c ); drawLines( c ); drawSum( c ); drawLeft( c ); drawWords( c ); drawActs( c );
@@ -320,6 +324,7 @@
 		if ( ! c.pick && ! c.target ) { find( c, true ); }
 		same( c );
 		if ( E.view.scrollIntoView ) { E.view.scrollIntoView( { block: 'start' } ); }
+		if ( easy() && easy().missing( c ) ) { easy().to( c, easy().missing( c ) ); }   // the one thing that is still to be said
 	}
 
 	/** The estimate as it goes to the server. */
@@ -396,7 +401,7 @@
 			row.appendChild( K.btn( T( 'Not them' ), 'zest-btn-secondary', function () { c.pick = null; delete c.est.billing_cust_id; delete c.est.picked; c.asked = ''; drawWho( c ); drawSame( c ); keep( c ); } ) );
 			set.appendChild( row );
 		}
-		// Whoever works alone needs a name and an email to begin with: the rest is a press away, and the job asks for the address.
+		// Whoever works alone needs a name, and an email or a phone number to send it to: the address is a press away, and the job asks for it.
 		var more = on( cfg().solo ) && ! c.pick && ! c.target ? K.h( 'details', 'zest-who-more' ) : null, rest = K.h( 'div', 'zest-who' );
 		var known = !! ( c.pick || c.target ), boxes = K.h( 'div', 'zest-who' + ( more ? ' is-short' : '' ) ), fold = known ? K.h( 'details', '' ) : null, sum = known ? fold.appendChild( K.h( 'summary', '' ) ) : null;
 		function facts() {   // what is known of them, on one line
@@ -413,18 +418,20 @@
 			i.setAttribute( 'data-who', b[ 0 ] );
 			i.value = w[ b[ 0 ] ] || '';
 			if ( kept ) { i.placeholder = T( 'On file' ); }
+			if ( b[ 0 ] === 'city' ) { i.addEventListener( 'change', function () { if ( easy() ) { easy().town( c, function () { var at = host.querySelector( '[data-who="state"]' ); if ( at && ! at.value ) { at.value = w.state; } keep( c ); } ); } } ); }
 			i.addEventListener( 'input', function () {
 				w[ b[ 0 ] ] = i.value.trim();
 				if ( sum ) { sum.textContent = facts(); }
 				keep( c );
+				c.box = b[ 0 ];
 				if ( ! c.pick && ! c.target && [ 'name', 'email', 'phone' ].indexOf( b[ 0 ] ) !== -1 ) { find( c, false ); }
 			} );
 			l.appendChild( i );
-			( more && b[ 0 ] !== 'name' && b[ 0 ] !== 'email' ? rest : boxes ).appendChild( l );
+			( more && [ 'name', 'email', 'phone' ].indexOf( b[ 0 ] ) === -1 ? rest : boxes ).appendChild( l );
 		} );
 		if ( more ) {
-			more.appendChild( K.h( 'summary', '', T( 'Phone and address' ) ) );
-			more.open = c.moreOpen === undefined ? !! ( w.phone || w.street || w.city || w.zip ) : c.moreOpen;
+			more.appendChild( K.h( 'summary', '', T( 'Address' ) ) );
+			more.open = c.moreOpen === undefined ? !! ( w.street || w.city || w.zip ) : c.moreOpen;
 			more.addEventListener( 'toggle', function () { c.moreOpen = more.open; } );
 			more.appendChild( rest );
 		}
@@ -442,6 +449,7 @@
 	/** Is this customer in the billing system already? Asked by itself after a reading (live), and as somebody types (its copy here). */
 	function find( c, live ) {
 		clearTimeout( c.looking );
+		if ( easy() ) { before( c, live ); return; }
 		if ( ! on( cfg().billing ) ) { here( c, live ); return; }
 		var w = c.est.customer, words = String( w.name || '' ).trim().split( /\s+/ ).filter( Boolean );
 		var q = { fname: words.length > 1 ? words[ 0 ] : '', lname: words.length > 1 ? words.slice( 1 ).join( ' ' ) : ( words[ 0 ] || '' ), email: K.cleanEmail( w.email ), phone: String( w.phone || '' ).trim() };
@@ -466,6 +474,21 @@
 				if ( likely ) { draw(); return; }
 				host.appendChild( K.btn( found.length === 1 ? T( 'One customer has a name like this. See who' ) : T( '%s customers have a name like this. See who', found.length ), 'zest-btn-secondary', draw ) );   // nobody under this very name: they look only if they want to
 			} );
+		}, live ? 0 : LOOK_MS );
+	}
+
+	/** The place right under one of the customer's boxes: what stands there moves nothing that is being typed in. */
+	function under( c, box ) {
+		var at = c.s.who.querySelector( '[data-who="' + box + '"]' ), l = at && at.parentNode, n = c.s.who.querySelector( '.zest-who-found' ) || K.h( 'div', 'zest-who-found' );
+		if ( l && l.nextSibling !== n ) { l.parentNode.insertBefore( n, l.nextSibling ); }
+		return n;
+	}
+
+	/** For one person: the customers they wrote to before, by what stands in the box they are typing in, or by what was just read. */
+	function before( c, live ) {
+		var mine = c.search = ( c.search || 0 ) + 1, w = c.est.customer, box = live ? '' : c.box;
+		c.looking = setTimeout( function () {
+			easy().people( c, { typed: box ? w[ box ] || '' : undefined, box: box, host: function () { return under( c, box || 'name' ); }, off: function () { return cur !== c || mine !== c.search || !! c.target; }, fill: function () { c.search++; drawWho( c ); keep( c ); } } );
 		}, live ? 0 : LOOK_MS );
 	}
 
@@ -546,7 +569,11 @@
 		team.forEach( function ( t ) { left.appendChild( K.h( 'div', 'zest-team-only', T( 'Team only:' ) + ' ' + t ) ); } );
 	}
 
+	/** The lines as the server worked them out: not over the box they are typing in, but once they leave it. */
+	function linesAgain( c ) { if ( easy() && easy().typing( c ) ) { c.drawLater = true; } else { drawLines( c ); } }
+
 	function drawLines( c ) {
+		c.drawLater = false;
 		var focus = c.form && c.form.node.contains( document.activeElement ) ? document.activeElement : null, host = wipe( c.s.lines ), items = c.est.line_items, n = items.length + c.house.length;
 		var top = K.h( 'div', 'zest-new-lines-head' );
 		top.appendChild( K.h( 'span', 'zest-row-name', n === 1 ? T( '1 line' ) : T( '%s lines', n ) ) );
@@ -574,6 +601,8 @@
 			row.appendChild( right );
 			if ( c.editing ) { row.appendChild( tools( c, li, i ) ); }
 			host.appendChild( row );
+			var asks = easy() && ! c.editing ? easy().row( c, i, { sum: function () { c.dirty = true; drawSum( c ); offerKeep( c ); }, again: function () { again( c ); }, lines: function () { drawLines( c ); drawSum( c ); }, who: function ( name ) { c.est.customer.name = name; drawWho( c ); drawLines( c ); find( c, true ); keep( c ); } } ) : null;
+			if ( asks ) { host.appendChild( asks ); }
 			if ( c.form && c.form.i === i ) { host.appendChild( c.form.node ); }
 		} );
 		if ( ! items.length ) { host.appendChild( K.h( 'div', 'zest-empty', T( 'There are no lines on it yet.' ) ) ); }
@@ -594,9 +623,21 @@
 	 */
 	function typedPrices( c ) {
 		if ( ! on( cfg().solo ) || ! window.ZDZSetup || ! window.ZDZSetup.may() || ! sees() ) { return []; }
-		return c.est.line_items.filter( function ( li ) { return li.own_price && ! li.item_id && ! li.pb && ! li.is_discount && li.description && Number( li.unit_price ) > 0; } ).map( function ( li ) { return { name: li.description, price: Number( li.unit_price ) }; } );
+		return c.est.line_items.filter( function ( li ) { return li.own_price && ! li.said && ! li.item_id && ! li.pb && ! li.is_discount && li.description && Number( li.unit_price ) > 0; } ).map( function ( li ) { return { name: li.description, price: Number( li.unit_price ) }; } );
 	}
-	function offerKeep( c ) { if ( c.keepRow ) { c.keepRow.hidden = ! typedPrices( c ).length; } }
+	/** Prices of the list that were changed on this estimate: [ { id, name, price } ]. For once, unless they say that it costs so from now on. */
+	function otherPrices( c ) {
+		if ( ! easy() || ! window.ZDZSetup || ! window.ZDZSetup.may() ) { return []; }
+		return c.est.line_items.filter( function ( li ) { return li.own_price && li.item_id && ! li.pb && ! li.is_discount && Number( li.unit_price ) > 0; } ).map( function ( li ) { return { id: String( li.item_id ), name: li.description, price: Number( li.unit_price ) }; } );
+	}
+	function offerKeep( c ) {
+		if ( c.keepRow ) { c.keepRow.hidden = ! typedPrices( c ).length; }
+		if ( c.usualRow ) {
+			var other = otherPrices( c );
+			c.usualRow.hidden = ! other.length;
+			c.usualRow.querySelector( 'span' ).textContent = window.ZDZSetup.text.usual.replace( '%s', other.map( function ( p ) { return p.name + ' ' + K.money( p.price ); } ).join( ', ' ) );
+		}
+	}
 
 	/** A line with a price that the business puts on each of its estimates: the server puts it on when this is saved, so there is nothing to change on it here. */
 	function ours( c, li ) {
@@ -684,6 +725,7 @@
 					if ( ! sees() && now.was_words === undefined ) { now.was_words = String( li.description || '' ).trim() + '\n' + String( li.sub_description || '' ).trim(); }   // by which the server knows its price
 				}
 				now.description = get.name.value.trim();
+				delete now.said;   // in their own words now
 				now.sub_description = get.text.value.trim();
 			}
 			if ( get.qty ) {
@@ -696,6 +738,7 @@
 				var p = i < 0 && ! get.price.value.trim() ? '' : figure( get.price, true );
 				if ( p === null ) { return; }
 				if ( i >= 0 && m.price === undefined ) { m.price = Number( li.unit_price ) || 0; }
+				if ( Number( p ) > 0 ) { delete now.included; }
 				if ( p !== '' && ( i < 0 || Number( p ) !== ( Number( li.unit_price ) || 0 ) ) ) { now.own_price = true; }   // see typedPrices()
 				now.unit_price = p === '' ? null : Number( p );   // null: the server looks for one
 			} else if ( i < 0 ) { now.unit_price = null; }
@@ -712,7 +755,8 @@
 	function again( c, put ) {
 		var mine = ++c.rev;
 		clearTimeout( c.later );
-		drawLines( c ); drawSum( c );
+		if ( put ) { drawLines( c ); } else { linesAgain( c ); }
+		drawSum( c );
 		c.dirty = true;
 		var ask = { estimate: out( c ), job: c.job };
 		if ( ( on( cfg().rounds ) || on( cfg().house ) ) && c.target && c.target.id ) { ask[ 'for' ] = c.target.id; }   // a line that stands there keeps its price
@@ -723,14 +767,16 @@
 			c.stale = false;
 			if ( res.data.line_items.length !== c.est.line_items.length ) { c.marks = res.data.line_items.map( function () { return {}; } ); }
 			c.est.line_items = res.data.line_items;
+			if ( easy() ) { easy().mark( c ); }
 			if ( res.data.price_hold ) { c.est.price_hold = res.data.price_hold; }
 			if ( res.data.seal_hold ) { c.est.seal_hold = res.data.seal_hold; }
 			c.tax = res.data.tax || null;
 			c.house = res.data.house || [];
 			c.lineSays = res.data.warnings || [];
-			drawLines( c ); drawSum( c );
+			if ( put ) { drawLines( c ); } else { linesAgain( c ); }
+			drawSum( c );
 			var last = c.est.line_items.length - 1;
-			if ( put && ! c.form && last >= 0 && ! Number( c.est.line_items[ last ].unit_price ) ) { priceOf( c, last ); }   // nobody has a price for it but them
+			if ( put && easy() ) { easy().to( c, easy().missing( c ) ); } else if ( put && ! c.form && last >= 0 && ! Number( c.est.line_items[ last ].unit_price ) ) { priceOf( c, last ); }   // nobody has a price for it but them
 		} );
 	}
 
@@ -752,12 +798,14 @@
 
 	function drawSum( c ) {
 		var host = wipe( c.s.sum ), all = c.est.line_items.concat( c.house ).reduce( function ( n, li ) { return n + sum( li ); }, 0 ), t = c.stale ? null : c.tax;
+		var levy = easy() && ! c.stale ? easy().tax( c, function () { again( c ); } ) : null;
 		if ( all && sees() ) {
 			var box = K.h( 'div', 'zest-totals' );
 			( ( t && t.rows ) || [] ).forEach( function ( r ) { box.appendChild( K.h( 'div', '', r.label + ': ' + K.money( r.amount ) ) ); } );
 			box.appendChild( K.h( 'div', 'zest-row-name', T( 'Total %s', K.money( t && typeof t.total === 'number' ? t.total : Math.round( all * 100 ) / 100 ) ) ) );
 			host.appendChild( box );
 		}
+		if ( levy ) { host.appendChild( levy ); }
 		var too = always( c );
 		if ( too.length ) { host.appendChild( K.h( 'div', 'zest-line-meta', T( 'Also on it, as always: %s.', too.join( '; ' ) ) ) ); }
 		if ( c.stale ) { host.appendChild( K.h( 'div', 'zest-hint', c.no || T( 'There was no answer just now, so prices and taxes were not worked out again. They are when you save.' ) ) ); }
@@ -783,9 +831,18 @@
 			one.appendChild( K.h( 'div', '', leftWords( r ) ) );
 			one.appendChild( said );
 			var row = K.h( 'div', 'zest-action-row' );
+			if ( r.maybe_name && ! c.est.customer.name ) {
+				row.appendChild( K.btn( T( 'It is the customer' ), 'zest-btn-secondary', function () {
+					c.est.customer.name = leftWords( r ).replace( /(^|\s)\S/g, function ( x ) { return x.toUpperCase(); } );
+					gone( r );
+					drawWho( c );
+					find( c, true );
+					keep( c );
+				} ) );
+			}
 			var put = K.btn( T( 'Put it on' ), 'zest-btn-secondary', function () {
 				var li = Object.assign( {}, r ), text = leftWords( r ), q = Number( li.quantity );
-				[ 'text', 'reason', 'reject_reason', 'tier' ].forEach( function ( k ) { delete li[ k ]; } );
+				[ 'text', 'reason', 'reject_reason', 'tier', 'maybe_name' ].forEach( function ( k ) { delete li[ k ]; } );
 				li.description = String( li.description || text ).trim();
 				li.sub_description = String( li.sub_description || '' ).trim();
 				li.quantity = q > 0 ? q : 1;
@@ -884,10 +941,11 @@
 	}
 
 	function drawActs( c ) {
-		var host = wipe( c.s.acts ), row = K.h( 'div', 'zest-action-row' );
+		var host = wipe( c.s.acts ), row = K.h( 'div', 'zest-action-row' ), foot = easy() ? wipe( c.s.go ) : host;   // one person's button stays in reach at the foot of the screen
 		if ( ! c.target ) { whose( host, c.whose, function ( id ) { c.whose = id; } ); }
-		c.go = K.btn( c.target ? T( 'Put it on #%s', c.target.number ) : ( on( cfg().billing ) ? T( 'Send to billing' ) : T( 'Save the estimate' ) ), 'zest-btn-primary', function () { press( c, false ); } );
+		c.go = K.btn( c.target ? T( 'Put it on #%s', c.target.number ) : ( on( cfg().billing ) ? T( 'Send to billing' ) : ( easy() ? T( 'Save and send it' ) : T( 'Save the estimate' ) ) ), 'zest-btn-primary', function () { c.sends = !! easy() && ! c.target; press( c, false ); } );
 		c.go.id = 'zest-create';
+		c.later_ = easy() && ! c.target ? K.btn( T( 'Save for later' ), 'zest-btn-secondary', function () { c.sends = false; press( c, false ); } ) : null;
 		if ( window.ZDZSetup ) {
 			var tick = K.h( 'input', '' );
 			c.keepRow = K.h( 'label', 'zest-tick zest-keep-prices' );
@@ -897,16 +955,27 @@
 			c.keepRow.appendChild( tick );
 			c.keepRow.appendChild( K.h( 'span', '', window.ZDZSetup.text.keep ) );
 			host.appendChild( c.keepRow );
+			if ( easy() ) {
+				var so = K.h( 'input', '' );
+				c.usualRow = K.h( 'label', 'zest-tick zest-usual-price' );
+				so.type = 'checkbox';
+				so.checked = !! c.usualIt;
+				so.addEventListener( 'change', function () { c.usualIt = so.checked; } );
+				c.usualRow.appendChild( so );
+				c.usualRow.appendChild( K.h( 'span', '', '' ) );
+				host.appendChild( c.usualRow );
+			}
 			offerKeep( c );
 		}
 		row.appendChild( c.go );
-		host.appendChild( row );
+		if ( c.later_ ) { row.appendChild( c.later_ ); }
+		foot.appendChild( row );
 		c.say = K.h( 'div', 'zest-note' );
 		c.say.id = 'zest-create-say';
 		c.say.setAttribute( 'role', 'status' );
-		host.appendChild( c.say );
-		c.ways = host.appendChild( K.h( 'div', '' ) );   // the ways on, when it was not saved
-		host.appendChild( K.h( 'div', 'zest-line-meta', T( 'Nothing is sent to the customer before you approve it and send it.' ) ) );
+		foot.appendChild( c.say );
+		c.ways = foot.appendChild( K.h( 'div', '' ) );   // the ways on, when it was not saved
+		host.appendChild( K.h( 'div', 'zest-line-meta', easy() ? T( 'You see it once more before it goes.' ) : T( 'Nothing is sent to the customer before you approve it and send it.' ) ) );
 	}
 
 	/**
@@ -914,7 +983,7 @@
 	 * its answer was lost: the reading is given to one press only, so nothing is made twice.
 	 */
 	function make( its, tried ) {
-		its.est = Object.assign( {}, its.est, { line_items: ( its.est.line_items || [] ).map( function ( li ) { li = Object.assign( {}, li ); delete li.own_price; return li; } ) } );   // it says who typed the price, for this screen only
+		its.est = Object.assign( {}, its.est, { line_items: ( its.est.line_items || [] ).map( function ( li ) { li = Object.assign( {}, li ); [ 'own_price', 'said', 'maybe_name' ].forEach( function ( k ) { delete li[ k ]; } ); return li; } ) } );   // they say who typed what, for this screen only
 		var n = tried || 0, data = its.target ? { id: its.target.id, estimate: its.est, job: its.job, over: its.over ? '1' : '' } : { estimate: its.est, job: its.job };
 		if ( its.target && its.target.bill ) { data.bill = its.target.bill; }
 		if ( ! its.target && its.whose ) { data.for_user = its.whose; }
@@ -936,8 +1005,17 @@
 	function press( c, zero ) {
 		if ( cur !== c || c.busy ) { return; }
 		if ( c.form ) { sayMake( c, T( 'Finish the line you are changing first.' ), true ); return; }
+		var waits = easy() ? easy().missing( c ) : null;
+		if ( waits ) {
+			sayMake( c, waits.what === 'words' ? T( 'Say what it is for first.' ) : T( 'Type what it costs first.' ), true );
+			withoutPrice( c, [ { at: waits.i } ], true );
+			if ( c.editing ) { c.editing = false; drawLines( c ); }
+			easy().to( c, waits );
+			return;
+		}
 		c.busy = true;
 		c.go.disabled = true;
+		if ( c.later_ ) { c.later_.disabled = true; }
 		clearTimeout( c.later );
 		sayMake( c, T( 'Saving…' ) );
 		var shown = prices( c );
@@ -948,6 +1026,7 @@
 			c.busy = false;
 			if ( r.ok ) { made( c, r.data ); return; }
 			c.go.disabled = false;
+			if ( c.later_ ) { c.later_.disabled = false; }
 			sayMake( c, r.message, ! r.ask );
 			if ( r.ask && ! zero ) {
 				var b = K.btn( T( 'Save without prices' ), 'zest-btn-secondary', function () { press( c, true ); } );
@@ -959,11 +1038,11 @@
 		} );
 	}
 
-	/** Some lines have no price, which stops the save: type it, or save the rest. bare: { at, name } of each, as they were sent. */
-	function withoutPrice( c, bare ) {
-		var all = c.est.line_items, there = bare.filter( function ( b ) { return all[ b.at ] && ! Number( all[ b.at ].unit_price ); } ), row = K.h( 'div', 'zest-action-row' );
+	/** Some lines have no price, which stops the save: type it, or save the rest. bare: { at, name } of each, as they were sent. there_: the box for it is on the screen. */
+	function withoutPrice( c, bare, there_ ) {
+		var all = c.est.line_items, there = bare.filter( function ( b ) { return all[ b.at ] && ( there_ || ! Number( all[ b.at ].unit_price ) ); } ), row = K.h( 'div', 'zest-action-row' );
 		if ( ! there.length ) { return; }
-		if ( sees() && may( 'edit_pricing' ) ) { row.appendChild( K.btn( T( 'Type the price' ), 'zest-btn-primary', function () { sayMake( c, '' ); priceOf( c, there[ 0 ].at ); } ) ); }
+		if ( ! there_ && sees() && may( 'edit_pricing' ) ) { row.appendChild( K.btn( T( 'Type the price' ), 'zest-btn-primary', function () { sayMake( c, '' ); priceOf( c, there[ 0 ].at ); } ) ); }
 		if ( all.length > there.length && may( 'edit_quantity' ) && ( may( 'edit_pricing' ) || ! sees() ) ) {
 			row.appendChild( K.btn( there.length === 1 ? T( 'Save without that line' ) : T( 'Save without those lines' ), 'zest-btn-secondary', function () {
 				var off = there.map( function ( b ) { return all[ b.at ]; } );
@@ -980,8 +1059,8 @@
 
 	/** It is an estimate now: its own sheet opens, and the box is empty for the next one. */
 	function made( c, d ) {
-		var kept = c.keepRow && c.keepIt !== false ? typedPrices( c ) : [];
-		if ( kept.length ) { window.ZDZSetup.keep( kept ); }
+		var kept = c.keepRow && c.keepIt !== false ? typedPrices( c ) : [], so = c.usualRow && c.usualIt ? otherPrices( c ) : [];
+		if ( kept.length || so.length ) { window.ZDZSetup.keep( kept, so ); }
 		if ( cur === c ) { cur = null; compose(); }
 		if ( c.words !== undefined && E.input.value === c.words ) { emptyBox(); }
 		wipe( E.asks );
@@ -992,10 +1071,12 @@
 		E.asks.appendChild( row );
 		K.listsAgain();
 		loadCards();
+		if ( E.usual ) { window.ZESTEasy.usual( E.usual, E.input ); }   // it knows one more
+		if ( c.sends && ! d.bill && ! bare ) { window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note ].filter( Boolean ).join( ' ' ), bad: !! d.message, stay: true, press: 'next' } ); return; }
 		open();
 		function open() {
 			if ( d.bill ) { window.ZESTDash.openDocument( 'estimate', { id: d.bill, number: d.number } ); return; }
-			window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note, d.message ? '' : ( bare ? T( 'It has no prices yet: put them on before it goes to the customer.' ) : ( on( cfg().solo ) ? T( 'Check it, then email it.' ) : T( 'Check it, approve it, then send it.' ) ) ) ].filter( Boolean ).join( ' ' ), bad: !! d.message && ! c.target } );
+			window.ZESTDash.openEstimate( d.row_id, d.number, { said: [ said, d.note, d.message ? '' : ( bare ? T( 'It has no prices yet: put them on before it goes to the customer.' ) : ( on( cfg().solo ) ? T( 'Check it, then send it.' ) : T( 'Check it, approve it, then send it.' ) ) ) ].filter( Boolean ).join( ' ' ), bad: !! d.message && ! c.target } );
 		}
 	}
 
@@ -1015,7 +1096,7 @@
 	function going( r ) { return r.status === 'queued' || r.status === 'running'; }
 
 	/** Those that are not on the screen already. */
-	function waiting() { return cards.filter( function ( r ) { return ! ( cur && cur.job === r.job ) && ! ( flight && flight.job === r.job ); } ); }
+	function waiting() { return cards.filter( function ( r ) { return ! ( cur && cur.job === r.job ) && ! ( flight && flight.job === r.job ) && ! ( easy() && r.twin && r.status === 'done' ); } ); }   // one person who wrote that estimate since has no use for it
 
 	function drawCards() {
 		var host = wipe( E.cards ), all = waiting(), groups = {}, order = [];
@@ -1024,11 +1105,16 @@
 			if ( ! groups[ r.group ] ) { groups[ r.group ] = []; order.push( groups[ r.group ] ); }
 			groups[ r.group ].unshift( r );   // as they were written
 		} );
-		order.forEach( function ( r ) {
+		order.forEach( function ( r, i ) {
+			if ( easy() && i === 1 ) {   // the newest stands there, the rest is a press away: the box is what they came for
+				var more = K.h( 'details', 'zest-original' );
+				more.appendChild( K.h( 'summary', '', order.length === 2 ? T( '1 more is waiting' ) : T( '%s more are waiting', order.length - 1 ) ) );
+				host = host.appendChild( more );
+			}
 			if ( ! Array.isArray( r ) || r.length === 1 ) { host.appendChild( card( Array.isArray( r ) ? r[ 0 ] : r ) ); return; }   // the last one of several stands by itself
 			host.appendChild( window.ZESTMany.group( r, K, { card: card, make: make, whose: whose, done: function () { K.listsAgain(); loadCards(); }, left: mark, result: result } ) );
 		} );
-		host.hidden = ! all.length;
+		E.cards.hidden = ! all.length;
 		mark( all.length );
 		clearTimeout( polling );
 		if ( all.some( going ) ) { polling = setTimeout( poll, 4000 ); }
@@ -1124,7 +1210,7 @@
 		root.setAttribute( 'data-zest-new', '1' );
 		K = window.ZESTDash.kit;
 		E = { root: root, panel: root.querySelector( '.zest-w-panel[data-panel="new"]' ), input: input, cards: el( 'zest-cards' ), box: el( 'zest-box' ), pick: el( 'zest-pick' ), number: el( 'zest-number' ), named: el( 'zest-named' ), read: el( 'zest-parse' ),
-			status: el( 'zest-status' ), said: el( 'zest-status-text' ), more: el( 'zest-more' ), asks: el( 'zest-asks' ), view: el( 'zest-preview' ) };
+			status: el( 'zest-status' ), said: el( 'zest-status-text' ), more: el( 'zest-more' ), asks: el( 'zest-asks' ), usual: el( 'zest-usual' ), view: el( 'zest-preview' ) };
 		E.read.setAttribute( 'data-words', E.read.textContent );
 		shots = window.ZESTPhotos.box( el( 'zest-shots' ), el( 'zest-file' ), K );
 		try { if ( ! input.value ) { input.value = sessionStorage.getItem( draftKey() ) || ''; } } catch ( e ) { /* an empty box */ }
@@ -1143,7 +1229,7 @@
 			drawNamed();
 		} );
 		document.addEventListener( 'visibilitychange', function () { if ( document.hidden ) { if ( cur && cur.dirty && ! cur.busy ) { keep( cur, true ); } } else if ( cards.some( going ) ) { loadCards(); } } );
-		( window.zdzWhenShown || function ( el, fn ) { fn(); } )( root, function () { loadCards(); } );
+		( window.zdzWhenShown || function ( el, fn ) { fn(); } )( root, function () { loadCards(); if ( E.usual && window.ZESTEasy ) { window.ZESTEasy.usual( E.usual, E.input ); } } );
 		return true;
 	}
 

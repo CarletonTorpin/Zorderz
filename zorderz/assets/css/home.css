@@ -90,6 +90,9 @@ body.zdz-asks #sv-dash>:not(#dash-top):not(#zdz-day):not(#dash-widget-zone),body
 .zdz-set-pick:focus-within{outline:3px solid var(--sys-brand);outline-offset:2px}
 .zdz-set-add{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:var(--ref-space-2) var(--ref-space-3)}
 .zdz-set-row{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--ref-space-2)}
+.zdz-set-after{margin-top:var(--ref-space-3);padding:var(--ref-space-3);border:1px solid var(--sys-border);border-radius:var(--ref-radius-md,10px)}
+.zdz-set-after-q{margin:0 0 var(--ref-space-2);font-weight:600}
+.zdz-set-after-row{display:flex;flex-wrap:wrap;gap:var(--ref-space-2)}
 .zdz-set-enter{position:absolute;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none}
 .zdz-set-list{border-top:1px solid var(--sys-border)}
 .zdz-set-list>.zdz-day-sub{padding:var(--ref-space-3) 0}

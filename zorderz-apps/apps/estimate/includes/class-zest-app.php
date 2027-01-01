@@ -75,7 +75,8 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 		wp_enqueue_style( 'zest-new', ZEST_URL . 'assets/css/new.css', array( 'zest-sheet' ), zest_asset_ver( 'assets/css/new.css' ) );
 		wp_enqueue_script( 'zest-change', ZEST_URL . 'assets/js/change.js', array( 'zest-dashboard', 'zest-reading' ), zest_asset_ver( 'assets/js/change.js' ), true );
 		wp_enqueue_script( 'zest-many', ZEST_URL . 'assets/js/many.js', array( 'zest-dashboard', 'zest-reading' ), zest_asset_ver( 'assets/js/many.js' ), true );
-		wp_enqueue_script( 'zest-new', ZEST_URL . 'assets/js/new.js', array( 'zest-change', 'zest-many' ), zest_asset_ver( 'assets/js/new.js' ), true );
+		wp_enqueue_script( 'zest-easy', ZEST_URL . 'assets/js/easy.js', array( 'zest-widget', 'zest-doc-changes' ), zest_asset_ver( 'assets/js/easy.js' ), true );   // the quick side of it, for whoever works alone
+		wp_enqueue_script( 'zest-new', ZEST_URL . 'assets/js/new.js', array( 'zest-change', 'zest-many', 'zest-easy' ), zest_asset_ver( 'assets/js/new.js' ), true );
 		// Follow-ups on the lists: on the platform's kit of parts when the theme has it.
 		$fu_deps = array( 'zest-widget' );
 		if ( wp_script_is( 'zdz-kit-js', 'registered' ) || wp_script_is( 'zdz-kit-js', 'enqueued' ) ) {
@@ -135,8 +136,11 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 		// Without an Ai nothing can be read from a photo, and a price has to stand with each thing: the box shows how by an example.
 		$like  = $reads ? __( 'Type or say the items, sizes, and the customer, or choose a photo of a note.', 'zorderz' )
 			: ( ! empty( ZEST_Dashboard::get_resolved_permissions( $user_id )['view_pricing'] )
+				? ( ZEST_Sheet::alone()
+				/* translators: %s: an amount of money. The example is read as it stands here: keep its commas. */
+				? sprintf( __( 'Like this: fix the fence %s, Pat Example, 701 555 0133. Or paste what your customer wrote.', 'zorderz' ), ZDZ_Business_Profile::money( 200, 0 ) )
 				/* translators: 1 and 2: amounts of money. The example is read as it stands here: keep its commas. */
-				? sprintf( __( 'Like this: TV mount %1$s, 2 shelves %2$s, Pat Example, pat@example.com', 'zorderz' ), ZDZ_Business_Profile::money( 150, 0 ), ZDZ_Business_Profile::money( 45, 0 ) )
+				: sprintf( __( 'Like this: TV mount %1$s, 2 shelves %2$s, Pat Example, pat@example.com', 'zorderz' ), ZDZ_Business_Profile::money( 150, 0 ), ZDZ_Business_Profile::money( 45, 0 ) ) )
 				: __( 'Type the items, sizes, and the customer.', 'zorderz' ) );
 		ob_start();
 		?>
@@ -186,6 +190,7 @@ class ZEST_App implements \Zorderz\Widget_App_Interface {
 						<button type="button" class="zest-btn zest-btn-secondary" id="zest-more" hidden><?php esc_html_e( 'Start another meanwhile', 'zorderz' ); ?></button>
 					</div>
 					<div class="zest-status" id="zest-status" role="status" hidden><span id="zest-status-text"></span></div>
+					<div id="zest-usual" class="zest-usual" hidden></div>
 				</div>
 				<div class="zest-preview" id="zest-preview" hidden></div>
 			</div>

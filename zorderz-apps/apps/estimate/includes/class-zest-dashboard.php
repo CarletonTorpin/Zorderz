@@ -1105,6 +1105,7 @@ class ZEST_Dashboard {
 	 *   an item whose own price in the catalog is 0 counts as a forgotten price too, unless an operator types it in.
 	 *   a line whose price is in the one price of a job (ZEST_Price_Book_Lines::in_the_price()) is priced.
 	 *   a line that stood there without a price ($ctx['stood']: the lines as they stand) is no forgotten one: a heading, a gift.
+	 *   a line that one person, working alone, marked as included in the price of the others is none either.
 	 *
 	 * @return array{ allow:bool, kind:string, refuse_message:string, ask?:bool, lines?:array } lines: { at, name } of those without a price, when they are what stops it; ask: refuse_message is a question
 	 */
@@ -1127,6 +1128,9 @@ class ZEST_Dashboard {
 			if ( class_exists( 'ZDZ_Doc_Conventions' )
 				&& ZDZ_Doc_Conventions::is_metadata_line( (string) ( $li['description'] ?? '' ), $price ) ) {
 				continue; // a $0 metadata/context line by description is not billable
+			}
+			if ( 0.0 === $price && ! empty( $li['included'] ) && class_exists( 'ZEST_Sheet' ) && ZEST_Sheet::alone() ) {
+				continue; // "It is included" (easy.js)
 			}
 			if ( $price < 0 ) {
 				continue; // money off: a price somebody gave, and nothing that is sold

@@ -12,7 +12,7 @@ const APPS = new URL('../../zorderz-apps/apps/', import.meta.url);
 const read = (path) => readFileSync(new URL(path, APPS), 'utf8');
 const plain = (s) => s.replace(/\\(.)/g, '$1');
 const PAIRS = [
-  ['estimate/includes/class-zest-script-words.php', ['estimate/assets/js/doc-changes.js', 'estimate/assets/js/measurements.js', 'estimate/assets/js/book.js', 'estimate/assets/js/new.js', 'estimate/assets/js/reading.js', 'estimate/assets/js/change.js', 'estimate/assets/js/many.js', 'estimate/assets/js/sale-form.js']],
+  ['estimate/includes/class-zest-script-words.php', ['estimate/assets/js/doc-changes.js', 'estimate/assets/js/measurements.js', 'estimate/assets/js/book.js', 'estimate/assets/js/new.js', 'estimate/assets/js/easy.js', 'estimate/assets/js/reading.js', 'estimate/assets/js/change.js', 'estimate/assets/js/many.js', 'estimate/assets/js/sale-form.js']],
   ['prep/includes/class-zprep-script-words.php', ['prep/assets/js/match.js']],
   ['commission/includes/class-zcc-script-words.php', ['commission/assets/js/widget.js', 'commission/assets/js/sales.js']],
   ['team-roles/includes/class-zro-script-words.php', ['team-roles/assets/vehicles.js']],

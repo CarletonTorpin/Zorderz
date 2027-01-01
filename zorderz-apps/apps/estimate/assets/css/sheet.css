@@ -65,3 +65,5 @@
 .zest-letter-row .zest-label { margin: 0; }
 .zest-letter-row span:last-child { overflow-wrap: anywhere; }
 .zest-letter .zest-btn { justify-self: start; }
+.zest-letter a.zest-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.zest-text .zest-textarea { width: 100%; }

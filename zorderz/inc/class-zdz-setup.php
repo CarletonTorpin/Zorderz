@@ -272,6 +272,25 @@ final class ZDZ_Setup {
 		return $n;
 	}
 
+	/**
+	 * What costs something else from now on: a price of the list that was changed on an estimate, and whoever changed it said so.
+	 * Only what is there already, with a price that is one number.
+	 *
+	 * @param array $rows { id, price } of each
+	 * @return int how many were changed
+	 */
+	public static function usual( array $rows ): int {
+		$n = 0;
+		foreach ( array_slice( $rows, 0, self::MOST ) as $r ) {
+			$has   = is_array( $r ) && is_string( $r['id'] ?? null ) ? ZDZ_Item_Engine::get( $r['id'] ) : null;
+			$price = is_array( $r ) && is_numeric( $r['price'] ?? null ) ? (float) $r['price'] : 0.0;
+			if ( $has && $price > 0 ) {
+				$n += is_wp_error( self::save_price( (string) $has['display_name'], round( $price, 2 ), (string) $has['id'] ) ) ? 0 : 1;
+			}
+		}
+		return $n;
+	}
+
 	private static function name_of( $v ): string {
 		$v = is_scalar( $v ) ? trim( (string) preg_replace( '/\s+/u', ' ', sanitize_text_field( (string) $v ) ) ) : '';
 		$v = function_exists( 'mb_substr' ) ? mb_substr( $v, 0, self::LONGEST ) : substr( $v, 0, self::LONGEST );
@@ -363,6 +382,7 @@ final class ZDZ_Setup {
 			'named' => self::named(),
 			'pays'  => '' === (string) get_option( ZDZ_Home_Start::CHOICE, '' ) || (bool) self::ways(),   // asked before the first invoice, on a site that began with the question on home
 			'left'  => self::left(),
+			'empty' => self::empty_parts(),
 			'parts' => array_column( self::parts(), 'label', 'key' ),
 			'text'  => self::words(),
 		);
@@ -444,6 +464,18 @@ final class ZDZ_Setup {
 			'keep'       => __( 'Remember these prices for next time', 'zorderz' ),
 			/* translators: %d: how many prices */
 			'kept'       => __( 'Prices remembered: %d', 'zorderz' ),
+			/* translators: %s: something the business does and its price, "TV mount $160.00" */
+			'usual'      => __( 'This is my price from now on: %s', 'zorderz' ),
+			// one small question after something went well
+			'afterLogo'    => __( 'Want your logo on the next one?', 'zorderz' ),
+			'afterLogoGo'  => __( 'Add my logo', 'zorderz' ),
+			'afterAddress' => __( 'Want your address on the next one?', 'zorderz' ),
+			'afterAddressGo' => __( 'Add my address', 'zorderz' ),
+			'afterPay'     => __( 'How can customers pay you? It stands on your papers.', 'zorderz' ),
+			'afterPayGo'   => __( 'Choose the ways', 'zorderz' ),
+			/* translators: %s: a way to pay, "Zelle" */
+			'afterWay'     => __( 'Put %s on your papers as a way to pay you?', 'zorderz' ),
+			'afterWayGo'   => __( 'Yes, add it', 'zorderz' ),
 		);
 	}
 
@@ -461,18 +493,26 @@ final class ZDZ_Setup {
 			array( '/price', 'POST', 'rest_price' ),
 			array( '/price/remove', 'POST', 'rest_remove' ),
 			array( '/prices', 'POST', 'rest_keep' ),
+			array( '/pay/add', 'POST', 'rest_pay_add' ),
+			array( '/tax', 'POST', 'rest_tax' ),
 		) as $r ) {
 			register_rest_route( ZDZ_REST_NS, '/setup' . $r[0], array( 'methods' => $r[1], 'callback' => array( __CLASS__, $r[2] ), 'permission_callback' => $may ) );
 		}
 	}
 
-	/** How many of the things that stand on an estimate are still empty. */
+	/** The things that stand on an estimate and are still empty, as they are asked for one at a time after something went well. */
+	private static function empty_parts(): array {
+		$done = array_column( self::parts(), 'done', 'key' );
+		return array_values( array_filter( array( 'business', 'logo', 'address', 'pay' ), static function ( $k ) use ( $done ) { return empty( $done[ $k ] ); } ) );
+	}
+
+	/** How many of them. */
 	private static function left(): int {
-		return count( array_filter( self::parts(), static function ( $p ) { return ! $p['done'] && in_array( $p['key'], array( 'business', 'address', 'logo', 'pay' ), true ); } ) );
+		return count( self::empty_parts() );
 	}
 
 	private static function answer( array $more = array() ) {
-		$res = rest_ensure_response( array( 'success' => true, 'steps' => self::parts(), 'named' => self::named(), 'left' => self::left(), 'initials' => ZDZ_Business_Profile::initials() ) + $more );
+		$res = rest_ensure_response( array( 'success' => true, 'steps' => self::parts(), 'named' => self::named(), 'left' => self::left(), 'empty' => self::empty_parts(), 'initials' => ZDZ_Business_Profile::initials() ) + $more );
 		$res->header( 'Cache-Control', 'no-store' );
 		return $res;
 	}
@@ -598,7 +638,32 @@ final class ZDZ_Setup {
 	}
 
 	public static function rest_keep( WP_REST_Request $r ) {
-		return self::answer( array( 'kept' => self::keep( (array) $r->get_param( 'list' ) ) ) );
+		return self::answer( array( 'kept' => self::keep( (array) $r->get_param( 'list' ) ) + self::usual( (array) $r->get_param( 'usual' ) ) ) );
+	}
+
+	/** One more way to pay, beside those that stand on the papers already: it was just used. */
+	public static function rest_pay_add( WP_REST_Request $r ) {
+		$way  = $r->get_param( 'way' );
+		$way  = is_scalar( $way ) ? mb_substr( trim( sanitize_text_field( (string) $way ) ), 0, 40 ) : '';
+		$ways = self::ways();
+		if ( '' !== $way && count( $ways ) < 10 && ! in_array( mb_strtolower( $way ), array_map( 'mb_strtolower', $ways ), true ) ) {
+			$ways[] = $way;
+			ZDZ_Business_Profile::set( array( 'documents' => array( 'payment_methods' => $ways ) ), 'setup' );
+		}
+		return self::answer( array( 'pay' => self::ways() ) );
+	}
+
+	/** The first tax this business charges, as somebody typed it on an estimate. A list that is there is kept in the Business Profile, and not changed here. */
+	public static function rest_tax( WP_REST_Request $r ) {
+		if ( ZDZ_Business_Profile_Paper::rates() ) {
+			return new WP_Error( 'zdz_setup_tax_there', __( 'You charge a tax already. Change it in the Business Profile, under "On your paper".', 'zorderz' ), array( 'status' => 409 ) );
+		}
+		$is = ZDZ_Business_Profile_Paper::check_rates( array( array( 'name' => $r->get_param( 'name' ), 'percent' => $r->get_param( 'percent' ), 'usual' => true ) ) );
+		if ( '' !== $is['why'] || ! $is['rows'] ) {
+			return new WP_Error( 'zdz_setup_tax', '' !== $is['why'] ? $is['why'] : __( 'Type a percent, like 8.', 'zorderz' ), array( 'status' => 400 ) );
+		}
+		ZDZ_Business_Profile::set( array( 'tax' => array( 'rates' => $is['rows'] ) ), 'setup' );
+		return self::answer( array( 'tax' => $is['rows'][0] ) );
 	}
 
 	/** A picture for the paper and the sign-in page, kept in WordPress's own media library. */

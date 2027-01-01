@@ -40,8 +40,13 @@ final class ZEST_Own_Mail {
 		if ( empty( $r['ok'] ) ) {
 			return array( 'ok' => false );
 		}
+		return array( 'ok' => true, 'pdf' => (string) $r['pdf'], 'name' => self::file_name( $doc ) );
+	}
+
+	/** What a paper's file is called: "Estimate-EST-0001.pdf". Letters, digits, and hyphens alone. */
+	public static function file_name( array $doc ): string {
 		$no = trim( (string) preg_replace( '/[^A-Za-z0-9]+/', '-', (string) ( $doc['number'] ?? '' ) ), '-' );
-		return array( 'ok' => true, 'pdf' => (string) $r['pdf'], 'name' => ( 'invoice' === ( $doc['kind'] ?? '' ) ? 'Invoice-' : 'Estimate-' ) . $no . '.pdf' );
+		return ( 'invoice' === ( $doc['kind'] ?? '' ) ? 'Invoice-' : 'Estimate-' ) . $no . '.pdf';
 	}
 
 	/** One line of a header: nothing that could begin another one, or an address. */

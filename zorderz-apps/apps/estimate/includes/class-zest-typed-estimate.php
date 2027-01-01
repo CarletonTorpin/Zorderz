@@ -228,6 +228,11 @@ class ZEST_Typed_Estimate {
 		return $near ? $word || ! $is_item( $p ) : $word && ( ! $is_item( $p ) || 1 === preg_match( '/\A\S+\s+\p{Lu}.*\s\p{Lu}/u', $p ) );
 	}
 
+	/** is_name(), for ZEST_Any_Words. */
+	public static function reads_like_a_name( string $s ): bool {
+		return self::is_name( $s );
+	}
+
 	/** Words that read like somebody's name: two or more with a capital letter and not all of capitals ("Avery Example", "Dr. A. van Example"). */
 	private static function is_name( string $s ): bool {
 		$words = (array) preg_split( '/\s+/u', trim( (string) preg_replace( self::SAYS_WHO, '', trim( $s ) ) ), -1, PREG_SPLIT_NO_EMPTY );

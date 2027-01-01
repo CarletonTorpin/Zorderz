@@ -6,7 +6,11 @@
  *   ZDZSetup.screen(key)      one part alone; a promise of true (saved) or false (not now)
  *   ZDZSetup.need('name')     before something goes to a customer: asks what the business is called, once. The promise always
  *                             ends, saved or not: nothing is held up by it.
- *   ZDZSetup.keep(rows)       remembers prices that were typed on an estimate: [{ name, price }]
+ *   ZDZSetup.keep(rows, usual) remembers prices that were typed on an estimate: [{ name, price }]; usual: those of the list that
+ *                             cost something else from now on: [{ id, price }]
+ *   ZDZSetup.after(host, way) one small question once something went well (an estimate is on its way): the logo, the address, how
+ *                             they are paid, or a way to pay that was just used. One a day at the most; "Not now" rests it.
+ *   ZDZSetup.tax(name, pct)   the first tax this business charges
  *   ZDZSetup.may()            may this person?
  *   ZDZSetup.left()           how many of the things that stand on the paper are still empty
  *
@@ -288,6 +292,7 @@
       if (r.named !== undefined) { S.named = r.named; }
       (r.steps || []).forEach(function (p) { if (p.key === 'pay' && p.done) { S.pays = true; } });
       if (r.left !== undefined) { S.left = r.left; }
+      if (r.empty) { S.empty = r.empty; }
       var logo = d.querySelector('.bnav-logo-text');   // the letters at the bottom right are the business's own from here on
       if (logo && r.initials) { logo.textContent = r.initials; }
       data = null;   // what a screen shows is asked for again
@@ -430,12 +435,49 @@
     return screen(what === 'pay' ? 'pay' : 'business', above).then(function (saved) { if (!saved) { mark(ASKED + what, true); } return saved; });
   }
 
-  function keep(rows) {
-    if (!may() || !rows || !rows.length) { return Promise.resolve(0); }
-    return rest('/prices', { list: rows }).then(function (r) { if (r.kept) { say(fill(T.kept, r.kept)); } return r.kept || 0; }, function () { return 0; });
+  function keep(rows, usual) {
+    rows = rows || [];
+    usual = usual || [];
+    if (!may() || !(rows.length + usual.length)) { return Promise.resolve(0); }
+    return rest('/prices', usual.length ? { list: rows, usual: usual } : { list: rows }).then(function (r) { if (r.kept) { say(fill(T.kept, r.kept)); } return r.kept || 0; }, function () { return 0; });
   }
 
-  w.ZDZSetup = { left: function () { return may() ? (S.left || 0) : 0; }, open: open, screen: screen, need: need, keep: keep, may: may, text: T, again: function () { try { w.sessionStorage.setItem(AGAIN, '1'); } catch (e) { /* it is found under Settings */ } }, _: { smaller: smaller, zones: zones } };
+  /* One small question after something went well. What was asked when is kept on this device. */
+  var AFTER = 'zdz_setup_after', REST_D = 14;
+  function notes(set) {
+    try { if (set) { w.localStorage.setItem(AFTER, JSON.stringify(set)); } return JSON.parse(w.localStorage.getItem(AFTER) || '{}') || {}; } catch (e) { return set || { day: today() }; }   // storage refused: nothing is asked twice, so nothing is asked
+  }
+  function today() { var t = new Date(); return t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate(); }
+  function after(host, way) {
+    if (!may() || !host) { return false; }
+    var n = notes(), off = n.off || {}, now = Date.now(), rests = function (k) { return off[k] && now - off[k] < REST_D * 86400000; };
+    var ask = null;
+    if (way && !rests('way:' + way)) {
+      ask = { key: 'way:' + way, says: fill(T.afterWay, way), go: T.afterWayGo, run: function () { return rest('/pay/add', { way: way }).then(function (r) { S.pays = true; S.left = r.left; S.empty = r.empty; say(T.saved); return true; }); } };
+    } else if (n.day !== today()) {
+      (S.empty || []).some(function (k) {
+        var words = { logo: [T.afterLogo, T.afterLogoGo], address: [T.afterAddress, T.afterAddressGo], pay: [T.afterPay, T.afterPayGo] }[k];
+        if (!words || rests(k)) { return false; }
+        ask = { key: k, says: words[0], go: words[1], run: function () { return screen(k, host.closest ? host.closest('.zest-sheet-wrap') : null); } };
+        return true;
+      });
+    }
+    if (!ask) { return false; }
+    n.day = today();
+    notes(n);
+    var box = el('div', 'zdz-set-after'), row = el('div', 'zdz-set-after-row');
+    var gone = function (rest_) { if (rest_) { var m = notes(); m.off = m.off || {}; m.off[ask.key] = Date.now(); notes(m); } if (box.parentNode) { box.parentNode.removeChild(box); } };
+    box.appendChild(el('p', 'zdz-set-after-q', ask.says));
+    row.appendChild(button(ask.go, 'secondary', function (b) { ui().busy(b, ask.run).then(function (done) { gone(!done); }, function (e) { say((e && e.message) || T.failed); }); }));
+    row.appendChild(button(T.later, 'quiet', function () { gone(true); }));
+    box.appendChild(row);
+    host.appendChild(box);
+    return true;
+  }
+
+  function tax(name, percent) { return may() ? rest('/tax', { name: name, percent: percent }) : Promise.reject(new Error(T.failed)); }
+
+  w.ZDZSetup = { after: after, tax: tax, left: function () { return may() ? (S.left || 0) : 0; }, open: open, screen: screen, need: need, keep: keep, may: may, text: T, again: function () { try { w.sessionStorage.setItem(AGAIN, '1'); } catch (e) { /* it is found under Settings */ } }, _: { smaller: smaller, zones: zones } };
 
   d.addEventListener('DOMContentLoaded', function () {
     try { if (may() && w.sessionStorage.getItem(AGAIN)) { w.sessionStorage.removeItem(AGAIN); setTimeout(function () { w.ZDZHome && w.ZDZHome.setup ? w.ZDZHome.setup() : open(); }, 400); } } catch (e) { /* storage blocked */ }

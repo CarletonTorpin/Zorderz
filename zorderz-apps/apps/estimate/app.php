@@ -6,7 +6,7 @@
  *   the CRM. What the Ai is told is put together for each call from the Business Profile,
  *   the Item Engine's catalog and prices, the roster and the business's own rules. How the
  *   business writes its paperwork (its own first and last lines, rounding, reference codes) is applied to the finished estimate by ZDZ_Doc_Conventions.
- * Version:     1.33.0
+ * Version:     1.34.0
  * Author:      Zorderz
  * License:     GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,7 +55,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once dirname( __DIR__, 2 ) . '/class-loader.php';
 
 /* ── Identity ──────────────────────────────────────────────────────── */
-define( 'ZEST_VERSION', '1.33.0' );
+define( 'ZEST_VERSION', '1.34.0' );
 define( 'ZEST_FILE', __FILE__ );
 define( 'ZEST_DIR', plugin_dir_path( __FILE__ ) );
 define( 'ZEST_URL', plugin_dir_url( __FILE__ ) );
@@ -194,6 +194,7 @@ zdz_app_file( ZEST_DIR . 'includes/class-zest-returning-client.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-screen-lines.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-put-lines.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-known-here.php' );
+zdz_app_file( ZEST_DIR . 'includes/class-zest-usual.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-crm-keep.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-estimate-photos.php' );
 zdz_app_file( ZEST_DIR . 'includes/class-zest-lead-stub.php' );
@@ -369,6 +370,7 @@ add_action( 'plugins_loaded', function () {
 	ZEST_Paper_Signing::init();
 	ZEST_Approve::init();
 	ZEST_Own_Mail::init();
+	ZEST_Own_Text::init();
 	ZEST_Edit_Token::init();
 	ZEST_Line_Edits::init();
 	ZEST_Client_Index::init();
@@ -394,6 +396,8 @@ add_action( 'plugins_loaded', function () {
 	ZEST_Screen_Lines::init();
 	ZEST_Put_Lines::init();
 	ZEST_Known_Here::init();
+	ZEST_Usual::init();
+	add_filter( 'zest_parse_input', array( 'ZEST_Any_Words', 'gates' ), 5 );   // "fix the gate 200" is a price, before codes are cut
 	ZEST_Estimate_Photos::init();
 	ZEST_Crm_Keep::init();
 	ZEST_Billing_View::init();
@@ -453,6 +457,18 @@ add_action( 'zest_daily_sync', function () {
 } );
 
 /* ── The printable document, and the import of one ── */
+/** A paper as a PDF file, as ZEST_Own_Mail::pdf() makes it, and the end of the request; nothing when there is none: then the page shows the paper itself. */
+function zest_show_pdf( array $pdf ): void {
+	if ( empty( $pdf['ok'] ) ) {
+		return;
+	}
+	nocache_headers();
+	header( 'Content-Type: application/pdf' );
+	header( 'X-Content-Type-Options: nosniff' );
+	header( 'Content-Disposition: inline; filename="' . $pdf['name'] . '"' );   // letters, digits, and hyphens alone
+	echo $pdf['pdf']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a PDF file, drawn from escaped strings (ZEST_Desk_Pdf)
+	exit;
+}
 // A logged-in, access-gated printable page for an estimate: /?zest_doc=<id>.
 // No rewrite rules needed. The renderer escapes its own inputs.
 add_action( 'template_redirect', function () {
@@ -479,15 +495,7 @@ add_action( 'template_redirect', function () {
 	}
 	if ( isset( $_GET['pdf'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a page that is read, as the printed one
 		$row = ZEST_Access::row( $id, get_current_user_id() );
-		$pdf = $row ? ZEST_Own_Mail::pdf( ZEST_Doc_Renderer::from_estimate_row( $row ) ) : array( 'ok' => false );
-		if ( $pdf['ok'] ) {
-			nocache_headers();
-			header( 'Content-Type: application/pdf' );
-			header( 'X-Content-Type-Options: nosniff' );
-			header( 'Content-Disposition: inline; filename="' . $pdf['name'] . '"' );   // letters, digits, and hyphens alone
-			echo $pdf['pdf']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a PDF file, drawn from escaped strings (ZEST_Desk_Pdf)
-			exit;
-		}
+		zest_show_pdf( $row ? ZEST_Own_Mail::pdf( ZEST_Doc_Renderer::from_estimate_row( $row ) ) : array( 'ok' => false ) );
 	}
 	$html = ZEST_Doc_Renderer::render_estimate( $id );
 	if ( '' === $html ) {
@@ -597,6 +605,10 @@ add_action( 'template_redirect', function () {
 	}
 	if ( ! ZEST_Access::may_print( 'invoice', $id, get_current_user_id() ) ) {
 		wp_die( esc_html__( 'This document is not yours to open. You can ask an administrator for access to it.', 'zorderz' ), 403 );
+	}
+	if ( isset( $_GET['pdf'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a page that is read, as the printed one
+		$inv = ZEST_Own_Invoice::invoice( $id );
+		zest_show_pdf( $inv ? ZEST_Own_Mail::pdf( ZEST_Doc_Renderer::from_invoice_row( $inv ) ) : array( 'ok' => false ) );
 	}
 	$html = ZEST_Doc_Renderer::render_invoice( $id );
 	if ( '' === $html ) {
