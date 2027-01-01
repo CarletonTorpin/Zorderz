@@ -824,11 +824,19 @@
 		var desk = deskButton( d.desk, s.busy, function () { done( '' ); } );
 		if ( desk ) { acts.appendChild( desk ); }
 		if ( d.may_measure !== false ) { acts.appendChild( btn( 'Add measurements', 'zest-btn-secondary', function () { out.innerHTML = ''; measurements( out, id ); } ) ); }
-		body.appendChild( acts );
-		body.appendChild( out );
+		var one = S && d.state && d.state.alone;   // for one person the next step stands alone, and the rest is a press away
+		if ( ! one ) { body.appendChild( acts ); body.appendChild( out ); }
 		var beside = h( 'div', 'zest-action-row zest-beside' );   // what another app can do with it puts its button here ("Send as job")
 		beside.setAttribute( 'data-estimate', id );
+		if ( one && ! d.state.accepted ) { beside.className += ' is-later'; }
 		body.appendChild( beside );
+		if ( one ) {
+			var rest = h( 'details', 'zest-original zest-more-ways' );
+			rest.appendChild( h( 'summary', '', 'Print and more' ) );
+			rest.appendChild( acts );
+			rest.appendChild( out );
+			body.appendChild( rest );
+		}
 		if ( more.ready ) { more.ready( est, said, done ); }
 		if ( S && d.state ) { S.more( body, est, kit, bar ); }
 		if ( d.changes && window.ZESTDocChanges ) { window.ZESTDocChanges.draw( body, d.changes, changesKit() ); }

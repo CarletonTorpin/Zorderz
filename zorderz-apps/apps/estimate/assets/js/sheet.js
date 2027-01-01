@@ -132,13 +132,27 @@
 			var says = kit.h( 'div', 'zest-stand-says' ), acts = kit.h( 'div', 'zest-action-row zest-est-actions' ), out = kit.h( 'div', 'zest-est-out' );
 			lines( says, kit, standing( s ) );
 			box.appendChild( says );
-			if ( s.needs_email && s.may.person ) { emailBox( box, est, kit, s ); }
+			var texts = s.by_text && s.may.send;   // whoever works alone can send it from their own phone
+			if ( s.needs_email && s.may.person && ! ( texts && s.tel ) ) { emailBox( box, est, kit, s ); }
 			out.setAttribute( 'aria-live', 'polite' );
 			if ( s.may.approve && s.approved !== 'yes' && s.approved !== 'unread' && ! ( s.invoice && s.invoice.id ) && ( ! s.alone || ( s.may.send && ! s.needs_email && ! s.needs_price ) ) ) { approving( box, acts, out, s ); }
-			if ( s.may.send && s.approved === 'yes' ) {
+			if ( s.may.send && s.approved === 'yes' && ! ( texts && s.tel && s.needs_email ) ) {
 				var send = kit.btn( s.own_mail ? ( s.sent_on ? 'Email it again' : 'Email it' ) : ( s.sent_on ? 'Send again' : 'Send' ), ( s.accepted || ( s.alone && s.sent_on ) ? 'zest-btn-secondary' : 'zest-btn-primary' ) + ' zest-send-go', function () { ( s.own_mail ? letter : sending )( send, out, s ); } );
 				if ( s.needs_email ) { send.disabled = true; }
 				acts.appendChild( send );
+			}
+			var byMail = function () { if ( s.needs_email && s.may.person ) { acts.appendChild( kit.btn( 'Email it instead', 'zest-btn-secondary', function () { out.innerHTML = ''; emailBox( out, est, kit, s ); } ) ); } };
+			if ( texts && s.tel && ! s.needs_price && s.approved !== 'unread' && ! ( s.invoice && s.invoice.id ) ) {   // once there is an invoice, that is what goes
+				var text = kit.btn( s.sent_on ? 'Text it again' : 'Text it', ( s.needs_email && ! s.sent_on && ! s.accepted ? 'zest-btn-primary' : 'zest-btn-secondary' ) + ' zest-text-go', function () {
+					if ( unsaved( out, 'send it' ) ) { return; }
+					out.innerHTML = '';
+					named( function () {
+						if ( s.approved === 'yes' ) { texting( text, out, s.tel ); return; }
+						approve( text, out, s, {}, function () { again( '', false, '.zest-text-go' ); } );
+					} );
+				} );
+				acts.appendChild( text );
+				byMail();
 			}
 			if ( s.may.accept ) {
 				var yes = kit.btn( 'Mark accepted', 'zest-btn-secondary zest-mark-accepted', function () { accepting( yes, out ); } );
@@ -150,8 +164,17 @@
 				var mail = kit.btn( bill.sent_on ? 'Email the invoice again' : 'Email the invoice', ( bill.owed > 0 && ! bill.sent_on ? 'zest-btn-primary' : 'zest-btn-secondary' ) + ' zest-invoice-go', function () { invoiceLetter( mail, out, s.invoice ); } );
 				acts.appendChild( mail );
 			}
+			if ( bill && bill.tel ) {
+				var words = kit.btn( bill.sent_on ? 'Text the invoice again' : 'Text the invoice', ( bill.owed > 0 && ! bill.sent_on && ! bill.email ? 'zest-btn-primary' : 'zest-btn-secondary' ) + ( bill.email ? '' : ' zest-invoice-go' ), function () {
+					if ( unsaved( out, 'send the invoice' ) ) { return; }
+					out.innerHTML = '';
+					named( function () { first( 'pay', function () { texting( words, out, bill.tel, s.invoice ); } ); } );
+				} );
+				acts.appendChild( words );
+				if ( bill.owed > 0 && ! bill.sent_on ) { byMail(); }
+			}
 			if ( bill && bill.owed > 0 ) {
-				var money = kit.btn( 'Record a payment', bill.sent_on || ! bill.email ? 'zest-btn-primary' : 'zest-btn-secondary', function () { paying( out, bill ); } );
+				var money = kit.btn( 'Record a payment', bill.sent_on || ! ( bill.email || bill.tel ) ? 'zest-btn-primary' : 'zest-btn-secondary', function () { paying( out, bill ); } );
 				acts.appendChild( money );
 			}
 			if ( s.may.invoice && s.invoice ) {
@@ -162,6 +185,10 @@
 			}
 			box.appendChild( acts );
 			box.appendChild( out );
+			if ( worked && worked.id === est.id && window.ZDZSetup && window.ZDZSetup.after ) { window.ZDZSetup.after( box, worked.way ); }   // it went well: one small question, for next time
+			worked = null;
+			var left = waiting( est.id );   // a phone that read the page anew on the way back from Messages still asks
+			if ( left && ( left.invoice ? bill && bill.tel : texts && s.tel ) ) { wentAsk( out, left.to, left.invoice ? s.invoice : null ); }
 		}
 
 		/** The first time something goes to a customer, whoever runs the business is asked what it is called, and before an invoice how it is paid. Once, and nothing waits for the answer. */
@@ -185,7 +212,8 @@
 			var go = kit.btn( s.alone ? ( s.sent_on ? 'Email it again' : 'Email it' ) : ( s.approved === 'changed' ? 'Approve again' : 'Approve' ), s.accepted && s.alone ? 'zest-btn-secondary zest-approve-go' : 'zest-btn-primary zest-approve-go', function () {
 				if ( unsaved( out, s.alone ? 'send it' : 'approve it' ) ) { return; }
 				out.innerHTML = '';
-				if ( s.alone ) { named( function () { ask( {} ); } ); } else { ask( {} ); }
+				var then = function ( res ) { if ( s.alone ) { again( '', false, '.zest-send-go' ); } else { again( res.data.message ); } };
+				if ( s.alone ) { named( function () { approve( go, out, s, {}, then ); } ); } else { approve( go, out, s, {}, then ); }
 			} );
 			if ( ! s.alone ) {
 				var tick = kit.h( 'input', '' ), wrap = kit.h( 'label', 'zest-tick' );
@@ -197,25 +225,100 @@
 				tick.addEventListener( 'change', function () { go.disabled = ! tick.checked; } );
 			}
 			acts.appendChild( go );
+		}
 
-			function ask( answers ) {
-				var send = { id: est.id, fp: s.fp, answers: answers.more || {} };
-				if ( answers.language_ok ) { send.language_ok = answers.language_ok; }
-				once( go, function () { return kit.post( 'zest_approve', send ); }, function ( res ) {
-					if ( good( res ) ) { est.saved(); if ( s.alone ) { again( '', false, '.zest-send-go' ); } else { again( res.data.message ); } return; }
-					var d = res && res.data;
-					if ( d && d.code === 'ask' && d.ask ) {
-						kit.yesNo( out, d.message, function ( a ) {
-							var next = { language_ok: answers.language_ok, more: Object.assign( {}, answers.more || {} ) };
-							if ( d.ask === 'language' ) { next.language_ok = a; } else { next.more[ d.ask ] = a; }
-							ask( next );
-						} );
-						return;
-					}
-					if ( d && d.code === 'moved' ) { again( d.message, true ); return; }
-					kit.note( out, kit.errText( res, 'Not approved.' ), 'is-error' );
+		/** The copy on the screen is approved, whatever it still asks is asked, and then it goes on. */
+		function approve( go, out, s, answers, then ) {
+			var send = { id: est.id, fp: s.fp, answers: answers.more || {} };
+			if ( answers.language_ok ) { send.language_ok = answers.language_ok; }
+			once( go, function () { return kit.post( 'zest_approve', send ); }, function ( res ) {
+				if ( good( res ) ) { est.saved(); then( res ); return; }
+				var d = res && res.data;
+				if ( d && d.code === 'ask' && d.ask ) {
+					kit.yesNo( out, d.message, function ( a ) {
+						var next = { language_ok: answers.language_ok, more: Object.assign( {}, answers.more || {} ) };
+						if ( d.ask === 'language' ) { next.language_ok = a; } else { next.more[ d.ask ] = a; }
+						approve( go, out, s, next, then );
+					} );
+					return;
+				}
+				if ( d && d.code === 'moved' ) { again( d.message, true ); return; }
+				kit.note( out, kit.errText( res, 'Not approved.' ), 'is-error' );
+			} );
+		}
+
+		/**
+		 * By text, from the phone in their hand: the words stand here to be read and changed, Messages opens with them, and whoever
+		 * pressed send there says so when they come back. This site sends nothing and notes nothing before that. inv: its invoice.
+		 */
+		function texting( button, out, to, inv ) {
+			out.innerHTML = '';
+			once( button, function () { return kit.post( 'zest_text_preview', Object.assign( { id: est.id }, inv ? { invoice: 1 } : {} ) ); }, function ( res ) {
+				out.innerHTML = '';
+				if ( ! good( res ) ) { kit.note( out, kit.errText( res, 'The text could not be put together just now.' ), 'is-error' ); return; }
+				var d = res.data, f = kit.h( 'div', 'zest-letter zest-text' ), row = kit.h( 'div', 'zest-letter-row' ), words = kit.h( 'textarea', 'zest-textarea' ), acts = kit.h( 'div', 'zest-action-row' );
+				row.appendChild( kit.h( 'span', 'zest-label', 'To' ) );
+				row.appendChild( kit.h( 'span', '', d.to ) );
+				f.appendChild( row );
+				words.value = d.text;
+				words.rows = Math.min( 14, d.text.split( '\n' ).length + 2 );
+				words.setAttribute( 'aria-label', 'The text message' );
+				f.appendChild( words );
+				var go = kit.h( 'a', 'zest-btn zest-btn-primary zest-open-messages', 'Open Messages' );
+				go.href = '#';
+				go.addEventListener( 'click', function () {
+					go.href = 'sms:' + String( d.to ).replace( /[^\d+]/g, '' ) + '?&body=' + encodeURIComponent( words.value );   // the one form both kinds of phone read
+					wait( est.id, d.to, !! inv );
+					setTimeout( function () { wentAsk( out, d.to, inv ); }, 400 );
 				} );
-			}
+				acts.appendChild( go );
+				if ( window.matchMedia && window.matchMedia( '(pointer: fine)' ).matches && navigator.clipboard ) {   // a computer may have no Messages
+					var copy = kit.btn( 'Copy the words', 'zest-btn-secondary', function () {
+						navigator.clipboard.writeText( words.value ).then( function () { wait( est.id, d.to, !! inv ); wentAsk( out, d.to, inv, 'Copied. Paste it into a text to ' + d.to + '.' ); }, function () { words.select(); } );
+					} );
+					acts.appendChild( copy );
+				}
+				f.appendChild( acts );
+				f.appendChild( kit.h( 'div', 'zest-line-meta', 'Messages opens with these words. You press send there.' ) );
+				out.appendChild( f );
+				withPdf( acts, d, words, function () { wait( est.id, d.to, !! inv ); wentAsk( out, d.to, inv ); } );
+				if ( words.scrollHeight > words.clientHeight ) { words.style.height = Math.min( words.scrollHeight + 4, 520 ) + 'px'; }   // all of it is read before it goes
+				if ( f.scrollIntoView ) { f.scrollIntoView( { block: 'nearest' } ); }
+			} );
+		}
+
+		/** Where the phone can hand a file to another app, the PDF goes along: fetched beforehand, since the phone wants the press itself to open its list. */
+		function withPdf( acts, d, words, then ) {
+			if ( ! window.File || ! navigator.canShare || ! navigator.share ) { return; }
+			fetch( d.paper, { credentials: 'same-origin' } ).then( function ( r ) { return r.ok && /pdf/.test( r.headers.get( 'content-type' ) || '' ) ? r.blob() : null; } ).then( function ( b ) {
+				var file = b && new File( [ b ], d.file, { type: 'application/pdf' } );
+				if ( ! file || ! acts.isConnected || ! navigator.canShare( { files: [ file ] } ) ) { return; }
+				acts.appendChild( kit.btn( 'Share the PDF', 'zest-btn-secondary', function () {
+					navigator.share( { files: [ file ], text: words.value } ).then( then, function ( e ) { if ( ! e || e.name !== 'AbortError' ) { window.open( d.paper, '_blank', 'noopener' ); } } );   // closed by them: nothing; not allowed here: the paper itself
+				} ) );
+			} ).catch( function () { /* the words alone do */ } );
+		}
+
+		function wentAsk( out, to, inv, said ) {
+			out.innerHTML = '';
+			if ( said ) { kit.note( out, said ); }
+			var f = kit.h( 'div', 'zest-confirm zest-went' ), row = kit.h( 'div', 'zest-action-row' ), told = kit.h( 'div', '' );
+			f.appendChild( kit.h( 'div', 'zest-confirm-q', 'Did your text to ' + to + ' go?' ) );
+			var yes = kit.btn( 'Yes, it went', 'zest-btn-primary', function () {
+				told.innerHTML = '';
+				once( yes, function () { return kit.post( 'zest_texted', Object.assign( { id: est.id, to: to }, inv ? { invoice: 1 } : {} ) ); }, function ( res ) {
+					if ( ! good( res ) ) { kit.note( told, kit.errText( res, 'Not noted. Try again.' ), 'is-error' ); return; }
+					wait( est.id );
+					est.saved();
+					worked = { id: est.id };
+					again( res.data.message );
+				} );
+			} );
+			row.appendChild( yes );
+			row.appendChild( kit.btn( 'No', 'zest-btn-secondary', function () { wait( est.id ); out.innerHTML = ''; } ) );
+			f.appendChild( row );
+			f.appendChild( told );
+			out.appendChild( f );
 		}
 
 		function sending( button, out, s ) {
@@ -229,7 +332,7 @@
 		/** Off it goes, to the address that was just read here: when the estimate has another one by now, the server sends nothing. */
 		function send( button, out, to ) {
 			once( button, function () { return kit.post( 'zest_send', { id: est.id, to: to } ); }, function ( res ) {
-				if ( good( res ) ) { est.saved(); again( res.data.message ); return; }
+				if ( good( res ) ) { est.saved(); if ( alone() ) { worked = { id: est.id }; } again( res.data.message ); return; }
 				var code = ( ( res && res.data ) || {} ).code;
 				if ( res && res.lost ) { est.saved(); again( 'No answer came, so it may have been sent. Look at what stands here before you send it again.', true ); return; }
 				if ( code === 'other_address' || code === 'just_sent' || code === 'moved' ) { est.saved(); again( res.data.message, true ); return; }
@@ -272,7 +375,7 @@
 
 		/** Where the site's own invoice stands, one short sentence each. */
 		function billed( inv, b ) {
-			return [ 'Invoice #' + inv.number + ( b.owed > 0 ? ': ' + kit.money( b.owed ) + ' to come' + ( b.due ? ', due ' + b.due : '' ) + '.' : ' is paid.' ), b.moved ? 'The estimate changed after this invoice was made. The invoice still has the old amount.' : '', b.sent_on ? 'Invoice emailed ' + b.sent_on + '.' : '' ];
+			return [ 'Invoice #' + inv.number + ( b.owed > 0 ? ': ' + kit.money( b.owed ) + ' to come' + ( b.due ? ', due ' + b.due : '' ) + '.' : ' is paid.' ), b.moved ? 'The estimate changed after this invoice was made. The invoice still has the old amount.' : '', b.sent_on ? ( b.tel ? 'Invoice sent ' : 'Invoice emailed ' ) + b.sent_on + '.' : '' ];
 		}
 
 		/** The site's own invoice, by the site's own email, shown whole before it goes. */
@@ -285,7 +388,7 @@
 				shown( out, res.data, 'See the invoice', 'The invoice itself stands under these words.', function () { invoiceLetter( button, out, inv ); } );
 				kit.confirmBox( out, 'Send invoice #' + inv.number + ' to ' + res.data.to + ( inv.facts.sent_on ? ' once more' : '' ) + '? This can\'t be undone.', inv.facts.sent_on ? 'Yes, send it again' : 'Yes, send it', function () {
 					once( button, function () { return kit.post( 'zest_invoice_send', { id: est.id, to: res.data.to } ); }, function ( r ) {
-						if ( good( r ) ) { est.saved(); again( r.data.message ); return; }
+						if ( good( r ) ) { est.saved(); if ( alone() ) { worked = { id: est.id }; } again( r.data.message ); return; }
 						if ( r && r.lost ) { est.saved(); again( 'No answer came, so it may have been sent. Look at what stands here before you send it again.', true ); return; }
 						kit.note( out, kit.errText( r, 'Not sent.' ), 'is-error' );
 					} );
@@ -310,7 +413,7 @@
 				var n = K.readNumber ? K.readNumber( amount.value ) : parseFloat( amount.value );
 				if ( ! ( n > 0 ) ) { kit.note( said, 'Type the amount that came in.', 'is-error' ); amount.focus(); return; }
 				once( go, function () { return kit.post( 'zest_invoice_paid', { id: est.id, amount: String( n ), method: way.value, owed: String( b.owed ) } ); }, function ( r ) {
-					if ( good( r ) ) { est.saved(); again( r.data.message ); return; }
+					if ( good( r ) ) { est.saved(); if ( alone() ) { worked = { id: est.id, way: r.data.way || '' }; } again( r.data.message ); return; }
 					if ( r && r.data && r.data.code === 'moved' ) { est.saved(); again( r.data.message, true ); return; }
 					if ( r && r.lost ) { est.saved(); again( 'No answer came, so it may have been recorded. Look at what stands here before you do it again.', true ); return; }
 					kit.note( said, kit.errText( r, 'Not recorded.' ), 'is-error' );
@@ -355,11 +458,25 @@
 			show: function ( from ) { var n = from || box; if ( n.scrollIntoView ) { n.scrollIntoView( { block: 'start' } ); } },
 			/** Opens the question a button asks, as if it was pressed. */
 			press: function ( cls ) {
+				if ( cls === 'next' ) { cls = ! last || last.needs_price ? '.zest-none' : ( last.needs_email ? ( last.tel && last.by_text ? '.zest-text-go' : '.zest-needs-email input' ) : '.zest-approve-go, .zest-send-go' ); }   // whatever sends it
 				var b = box.querySelector( cls );
+				if ( b && b.tagName === 'INPUT' ) { b.focus(); if ( box.scrollIntoView ) { box.scrollIntoView( { block: 'start' } ); } return true; }
 				if ( b && ! b.disabled ) { b.click(); if ( box.scrollIntoView ) { box.scrollIntoView( { block: 'nearest' } ); } }
 				return !! b;
 			}
 		};
+	}
+
+	/* What just went well on an opened estimate: { id, way: a way to pay that was used for the first time }. */
+	var worked = null;
+
+	/* Messages was opened for this estimate, and whether the text went is still to be said: kept in this tab, for half an hour. */
+	var WAITS = 'zestTextWaits';
+	function waiting( id ) {
+		try { var w = JSON.parse( window.sessionStorage.getItem( WAITS ) || 'null' ); return w && w.id === id && Date.now() - w.at < 1800000 ? w : null; } catch ( e ) { return null; }
+	}
+	function wait( id, to, invoice ) {
+		try { if ( to ) { window.sessionStorage.setItem( WAITS, JSON.stringify( { id: id, to: to, invoice: !! invoice, at: Date.now() } ) ); } else { window.sessionStorage.removeItem( WAITS ); } } catch ( e ) { /* it is asked while it is on the screen */ }
 	}
 
 	/** Sends the same thing again with sure=1 once the person said yes to what the server asks. */
@@ -376,11 +493,13 @@
 	/** Whoever works alone goes from here straight on to the email. A customer without a name can be given one, and does not have to. */
 	function emailBox( host, est, kit, s ) {
 		var f = kit.h( 'div', 'zest-confirm zest-needs-email' ), inp = kit.h( 'input', 'zest-input' ), out = kit.h( 'div', '' ), who = null, has = ( est.d.customer || {} ).boxes || {};
-		inp.type = 'email';
+		var either = s.by_text && ! s.tel;   // a phone number does as well: then it goes by text
+		inp.type = either ? 'text' : 'email';
+		if ( either ) { inp.inputMode = 'email'; inp.autocapitalize = 'off'; inp.spellcheck = false; }
 		inp.autocomplete = 'off';
-		inp.setAttribute( 'aria-label', 'The customer\'s email address' );
-		inp.placeholder = 'name@example.com';
-		f.appendChild( kit.h( 'div', 'zest-confirm-q', 'It needs an email address before it can be sent' ) );
+		inp.setAttribute( 'aria-label', either ? 'The customer\'s email address or mobile number' : 'The customer\'s email address' );
+		inp.placeholder = either ? 'Email or mobile number' : 'name@example.com';
+		f.appendChild( kit.h( 'div', 'zest-confirm-q', either ? 'Where should it go?' : ( s.by_text ? 'Their email address' : 'It needs an email address before it can be sent' ) ) );
 		if ( ! has.name && ! has.org ) {
 			who = kit.h( 'input', 'zest-input zest-needs-name' );
 			who.type = 'text';
@@ -406,7 +525,7 @@
 				if ( ! good( res ) ) { kit.note( out, kit.errText( res, 'Not saved.' ), 'is-error' ); return; }
 				est.saved();
 				if ( ! s.alone || s.needs_price ) { est.reopen( res.data.message, false, undefined, true ); return; }
-				est.reopen( '', false, s.invoice && s.invoice.id ? '.zest-invoice-go' : ( s.approved === 'yes' ? '.zest-send-go' : '.zest-approve-go' ), true );
+				est.reopen( '', false, s.invoice && s.invoice.id ? '.zest-invoice-go' : 'next', true );
 			} );
 		}
 	}

@@ -18,6 +18,8 @@
 }
 .zjobx-send:hover { background: var(--sys-brand-hover, #433FBD) !important; border-color: var(--sys-brand-hover, #433FBD) !important; }
 .zjobx-send-ic { font-weight: 700; }
+/* For one person the estimate goes out first: until the customer said yes, the job is not the button that stands out. */
+.zest-beside.is-later .zjobx-send, .zest-beside.is-later .zjobx-send:hover { color: inherit !important; background: transparent !important; border-color: var(--sys-border, currentColor) !important; }
 
 /* ==========================================================================
  * MODAL

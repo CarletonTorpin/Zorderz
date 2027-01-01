@@ -118,7 +118,7 @@ class ZEST_Doc_Renderer {
 	}
 
 	/** Normalize a raw items array: fill kind, rate, line_total. */
-	private static function normalize_items( array $items ) {
+	public static function normalize_items( array $items ) {
 		$out = array();
 		foreach ( $items as $li ) {
 			if ( ! is_array( $li ) ) {

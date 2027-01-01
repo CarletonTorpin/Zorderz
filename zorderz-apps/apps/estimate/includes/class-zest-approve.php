@@ -364,16 +364,23 @@ class ZEST_Approve {
 		if ( 'billing' !== $from && ! $own && ! $away ) {
 			return array( 'ok' => false, 'code' => 'no_billing', 'message' => __( 'This estimate is not in a billing system that can email it. Print it or send it from there.', 'zorderz' ) );
 		}
-		$before = '' !== (string) ( $row['sent_at'] ?? '' ) || 'sent' === (string) ( $row['status'] ?? '' );
-		$r      = $own ? ZEST_Own_Mail::send( $row, $uid ) : ( $away ? ZEST_Away::email( $row, $uid ) : ZEST_Billing_Doc::email( (string) $row['billing_doc_id'], (string) ( $row['customer_email'] ?? '' ) ) );
+		$r = $own ? ZEST_Own_Mail::send( $row, $uid ) : ( $away ? ZEST_Away::email( $row, $uid ) : ZEST_Billing_Doc::email( (string) $row['billing_doc_id'], (string) ( $row['customer_email'] ?? '' ) ) );
 		if ( empty( $r['ok'] ) ) {
 			return array( 'ok' => false, 'code' => 'send', 'message' => (string) $r['error'] );
 		}
-		$done = ! empty( $row['accepted_at'] ) || in_array( (string) ( $row['status'] ?? '' ), array( 'accepted', 'converted' ), true );
-		$data = array( 'sent_at' => current_time( 'mysql', true ) ) + ( $done ? array() : array( 'status' => 'sent' ) );   // an accepted one sent once more stays accepted
+		$before = self::went( $row, (int) ( $r['status'] ?? 0 ) );
+		/* translators: %s: an email address */
+		return array( 'ok' => true, 'code' => 'ok', 'message' => $before ? sprintf( __( 'Sent again to %s.', 'zorderz' ), (string) $row['customer_email'] ) : sprintf( __( 'Sent to %s.', 'zorderz' ), (string) $row['customer_email'] ) );
+	}
+
+	/** It went to the customer: noted on the estimate. $status: what the billing system gave the new email, or 0. Was it sent before? */
+	public static function went( array $row, int $status = 0 ): bool {
+		$before = '' !== (string) ( $row['sent_at'] ?? '' ) || 'sent' === (string) ( $row['status'] ?? '' );
+		$done   = ! empty( $row['accepted_at'] ) || in_array( (string) ( $row['status'] ?? '' ), array( 'accepted', 'converted' ), true );
+		$data   = array( 'sent_at' => current_time( 'mysql', true ) ) + ( $done ? array() : array( 'status' => 'sent' ) );   // an accepted one sent once more stays accepted
 		if ( class_exists( 'ZEST_Follow_Clock' ) ) {
 			// The follow-up line starts again from this send, on the status the billing system gave the new email.
-			$data += ZEST_Follow_Clock::on() && (int) ( $r['status'] ?? 0 ) > 0 ? ZEST_Follow_Clock::status_fields( (int) $r['status'], (int) ( $row['billing_status'] ?? 0 ) ) : array();
+			$data += ZEST_Follow_Clock::on() && $status > 0 ? ZEST_Follow_Clock::status_fields( $status, (int) ( $row['billing_status'] ?? 0 ) ) : array();
 		}
 		self::update_row( $row, $data );
 		if ( class_exists( 'ZEST_Follow_Clock' ) ) {
@@ -382,8 +389,7 @@ class ZEST_Approve {
 		if ( function_exists( 'zest_usage' ) ) {
 			zest_usage( $before ? 'estimate_resent' : 'estimate_sent', (int) $row['id'] );
 		}
-		/* translators: %s: an email address */
-		return array( 'ok' => true, 'code' => 'ok', 'message' => $before ? sprintf( __( 'Sent again to %s.', 'zorderz' ), (string) $row['customer_email'] ) : sprintf( __( 'Sent to %s.', 'zorderz' ), (string) $row['customer_email'] ) );
+		return $before;
 	}
 
 	public static function ajax_approve(): void {

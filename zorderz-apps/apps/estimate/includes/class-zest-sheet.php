@@ -28,6 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 require_once __DIR__ . '/class-zest-own-mail.php';   // the site's own email, where nothing else sends
+require_once __DIR__ . '/class-zest-own-text.php';   // and a text from the phone of whoever works alone
 
 final class ZEST_Sheet {
 
@@ -109,7 +110,7 @@ final class ZEST_Sheet {
 
 	/**
 	 * @return array{ word:string, approved:string, approved_by:string, approved_on:string, sent_on:string, sent_desk:bool, accepted:string, email:string, needs_email:bool,
-	 *                own_mail:bool (this site emails it itself), alone:bool (alone()), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string,
+	 *                own_mail:bool (this site emails it itself), by_text:bool, tel:string (ZEST_Own_Text: from their own phone), alone:bool (alone()), invoice:array|null (own_invoice()), elsewhere:bool, needs_price:bool, fp:string,
 	 *                may:array<string,bool> }
 	 */
 	public static function state( array $row, array $doc, string $from, int $uid ): array {
@@ -135,6 +136,8 @@ final class ZEST_Sheet {
 			'email'       => $email,
 			'needs_email' => ZEST_Lists::needs_email( $row ) || ( $own && '' === $email ),
 			'own_mail'    => $own,
+			'tel'         => ZEST_Own_Text::offered( $row ) ? ZEST_Own_Text::number( $row ) : '',
+			'by_text'     => ZEST_Own_Text::offered( $row ),
 			'alone'       => self::alone(),
 			'invoice'     => self::own_invoice( $row ),
 			'elsewhere'   => self::elsewhere( $row ),

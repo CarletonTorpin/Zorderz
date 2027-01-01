@@ -594,4 +594,128 @@ final class JustMeTest extends ZDZ_Database_Case {
 		add_filter( 'zdz_home_start_apps', static function () { return array( 'estimate-creator', 'jobs', 'stock' ); } );
 		$this->assertStringStartsWith( '3 apps', $says() );
 	}
+
+	/* ------------------------------------------------------------ by text, and what it learns by being used */
+
+	/** One person, nobody else on the site's estimates. */
+	private function alone(): int {
+		$me = $this->person( 'Alex Reed', 'administrator' );
+		wp_set_current_user( $me );
+		ZDZ_Home_Start::choose( 'alone' );
+		ZEST_Tax::flush();
+		return $me;
+	}
+
+	private function setup_of( string $path, array $body ): array {
+		$r = new WP_REST_Request( 'POST', '/' . ZDZ_REST_NS . '/setup' . $path );
+		$r->set_header( 'Content-Type', 'application/json' );
+		$r->set_body( (string) wp_json_encode( $body ) );
+		$a = rest_do_request( $r );
+		return array( $a->get_status(), $a->get_data() );
+	}
+
+	public function test_an_estimate_goes_by_text_and_only_their_word_marks_it_sent(): void {
+		$me = $this->alone();
+		$es = $this->estimate( $me, array( 'customer_email' => '', 'customer_phone' => '', 'status' => 'pending_push' ) );
+		$go = function ( string $what, array $more = array() ) use ( $me, $es ) { return $this->ask( $me, $what, ZEST_NONCE, array( 'id' => $es ) + $more ); };
+		$this->assertSame( 'no_number', $go( 'zest_text_preview', array( 'approved' => $go( 'zest_approve' )[0] ) )[1]['code'] );
+		$this->assertTrue( $go( 'zest_sheet_email', array( 'email' => '701 555 0133' ) )[0], 'asked where it should go, a number is an answer' );
+		$row = (array) ZEST_Access::row( $es );
+		$this->assertSame( array( '', '701 555 0133' ), array( (string) $row['customer_email'], $row['customer_phone'] ) );
+		$this->assertFalse( $go( 'zest_sheet_email', array( 'email' => 'not an address' ) )[0] );
+		$go( 'zest_approve' );
+		$look = $go( 'zest_text_preview' );
+		$this->assertTrue( $look[0], (string) wp_json_encode( $look[1] ) );
+		$this->assertSame( '701 555 0133', $look[1]['to'] );
+		$this->assertStringStartsWith( 'Hi Morgan, here is your estimate', $look[1]['text'] );
+		$this->assertStringContainsString( "2 x Shelf: $200.00\nTotal: $200.00\n", $look[1]['text'] );
+		$this->assertNull( ZEST_Access::row( $es )['sent_at'], 'looking at it, and opening Messages, marks nothing' );
+		$this->assertSame( 'moved', $go( 'zest_texted', array( 'to' => '701 555 0199' ) )[1]['code'] );
+		$this->assertTrue( $go( 'zest_texted', array( 'to' => '(701) 555-0133' ) )[0] );
+		$row = (array) ZEST_Access::row( $es );
+		$this->assertSame( array( 'sent', true ), array( $row['status'], '' !== (string) $row['sent_at'] ) );
+
+		$this->ask( $me, 'zest_make_invoice', ZEST_NONCE, array( 'id' => $es ) );
+		$bill = $go( 'zest_text_preview', array( 'invoice' => 1 ) );
+		$this->assertStringContainsString( 'here is invoice #', $bill[1]['text'] );
+		$this->assertTrue( $go( 'zest_texted', array( 'invoice' => 1, 'to' => $bill[1]['to'] ) )[0] );
+		$facts = ZEST_Own_Invoice::facts( (int) ZEST_Access::row( $es )['converted_invoice_id'], (array) ZEST_Access::row( $es ) );
+		$this->assertSame( array( '701 555 0133', '', true ), array( $facts['tel'], $facts['email'], '' !== $facts['sent_on'] ) );
+
+		ZDZ_Home_Start::choose( 'team' );
+		$this->assertFalse( $go( 'zest_text_preview' )[0], 'a team sends the way it did' );
+	}
+
+	public function test_a_copy_that_changed_is_not_texted_before_it_is_looked_at(): void {
+		$me = $this->alone();
+		$es = $this->estimate( $me, array( 'customer_email' => '', 'customer_phone' => '701 555 0133', 'status' => 'pending_push' ) );
+		$this->ask( $me, 'zest_approve', ZEST_NONCE, array( 'id' => $es ) );
+		$GLOBALS['wpdb']->update( ZEST_DB::estimates_table(), array( 'items_json' => '[{"description":"Shelf","unit_price":500,"quantity":2}]' ), array( 'id' => $es ) );
+		$this->assertFalse( $this->ask( $me, 'zest_text_preview', ZEST_NONCE, array( 'id' => $es ) )[0] );
+		$free = $this->estimate( $me, array( 'customer_phone' => '701 555 0133', 'items_json' => '[{"description":"Shelf","unit_price":0,"quantity":1}]' ) );
+		$this->assertFalse( $this->ask( $me, 'zest_texted', ZEST_NONCE, array( 'id' => $free, 'to' => '701 555 0133' ) )[0] );
+	}
+
+	public function test_the_next_estimate_knows_the_customer_the_work_and_where_it_was(): void {
+		$me = $this->alone();
+		$es = $this->estimate( $me, array( 'customer_name' => 'Mike Alvarez', 'customer_email' => '', 'customer_phone' => '701 555 0133', 'billing_doc_num' => 'EST-1' ) );
+		$this->estimate( $me, array( 'customer_name' => 'Gone Example', 'customer_phone' => '701 555 0177', 'status' => 'void' ) );
+		$this->job( array( 'estimate_id' => $es, 'assigned_user_id' => $me, 'created_by' => $me, 'status' => 'open', 'component' => 'other', 'customer_name' => 'Mike Alvarez', 'customer_address' => '22 Oak Lane, Fargo, ND 58102', 'notes' => '', 'created_at' => gmdate( 'Y-m-d H:i:s' ), 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ) );
+		$who = function ( string $q ) use ( $me ) { return $this->ask( $me, 'zest_people', ZEST_NONCE, array( 'q' => $q ) )[1]['people']; };
+		$this->assertSame( array( 'Mike Alvarez', '701 555 0133', '22 Oak Lane', 'Fargo', 'ND', '58102', 'EST-1', false ), array_map( static function ( $k ) use ( $who ) { return $who( 'mi' )[0][ $k ]; }, array( 'name', 'phone', 'street', 'city', 'state', 'zip', 'number', 'sure' ) ) );
+		$this->assertTrue( $who( '7015550133' )[0]['sure'] );
+		$this->assertSame( array(), $who( '7015550177' ), 'what was taken off the lists is not brought up' );
+		$this->assertSame( 'ND', $this->ask( $me, 'zest_town', ZEST_NONCE, array( 'city' => 'fargo' ) )[1]['state'] );
+		$this->assertSame( array( array( 'name' => 'Shelf', 'price' => 100 ) ), $this->ask( $me, 'zest_usual', ZEST_NONCE, array() )[1]['lines'] );
+		$read = $this->ask( $me, 'zest_parse', ZEST_NONCE, array( 'text' => 'mow lawn 45, mike', 'key' => 'k1' ) );
+		$this->assertSame( array( 'Mike Alvarez', 'Mow lawn', 45 ), array( $read[1]['estimate']['customer']['name'], $read[1]['estimate']['line_items'][0]['description'], $read[1]['estimate']['line_items'][0]['unit_price'] ) );
+
+		$them = $this->person( 'Robin Hale', 'zdz_sales', 'RH' );
+		$this->assertSame( array(), $this->ask( $them, 'zest_people', ZEST_NONCE, array( 'q' => 'mi' ) )[1]['people'] ?? array(), 'only among the estimates this person may open' );
+		wp_set_current_user( $me );
+		ZDZ_Home_Start::choose( 'team' );
+		$this->assertSame( array( array(), array() ), array( $who( 'mi' ), $this->ask( $me, 'zest_usual', ZEST_NONCE, array() )[1]['lines'] ), 'a team has its own ways' );
+	}
+
+	public function test_a_tax_a_way_to_pay_and_a_new_price_are_taken_up_from_use(): void {
+		$me = $this->alone();
+		$this->assertSame( array( 400, 400 ), array( $this->setup_of( '/tax', array( 'name' => 'Sales tax', 'percent' => 0 ) )[0], $this->setup_of( '/tax', array( 'name' => '', 'percent' => 8 ) )[0] ) );
+		$this->assertSame( 200, $this->setup_of( '/tax', array( 'name' => 'Sales tax', 'percent' => 8.25 ) )[0] );
+		$this->assertSame( array( array( 'name' => 'Sales tax', 'percent' => 8.25, 'usual' => true ) ), ZDZ_Business_Profile_Paper::rates() );
+		$this->assertSame( 409, $this->setup_of( '/tax', array( 'name' => 'Other', 'percent' => 5 ) )[0], 'a list that is there is not written over' );
+
+		$this->setup_of( '/pay', array( 'ways' => array( 'Cash' ) ) );
+		$es  = $this->estimate( $me );
+		$this->ask( $me, 'zest_make_invoice', ZEST_NONCE, array( 'id' => $es ) );
+		$inv = (int) ZEST_Access::row( $es )['converted_invoice_id'];
+		$this->assertSame( 'Cash', ZEST_Own_Invoice::facts( $inv, (array) ZEST_Access::row( $es ) )['ways'][0]['label'], 'what stands on the papers goes first' );
+		$this->assertSame( '', $this->ask( $me, 'zest_invoice_paid', ZEST_NONCE, array( 'id' => $es, 'amount' => 20, 'method' => 'cash' ) )[1]['way'] );
+		$this->assertSame( 'Check', $this->ask( $me, 'zest_invoice_paid', ZEST_NONCE, array( 'id' => $es, 'amount' => 20, 'method' => 'check' ) )[1]['way'] );
+		$this->assertSame( array( 'Cash', 'Check' ), $this->setup_of( '/pay/add', array( 'way' => 'Check' ) )[1]['pay'] );
+		$this->assertSame( array( 'Cash', 'Check' ), $this->setup_of( '/pay/add', array( 'way' => 'check' ) )[1]['pay'], 'once' );
+		$this->assertSame( array( '', 'check' ), array( $this->ask( $me, 'zest_invoice_paid', ZEST_NONCE, array( 'id' => $es, 'amount' => 20, 'method' => 'check' ) )[1]['way'], ZEST_Own_Invoice::facts( $inv, (array) ZEST_Access::row( $es ) )['ways'][0]['key'] ) );
+
+		$this->setup_of( '/prices', array( 'list' => array( array( 'name' => 'TV mount', 'price' => 150 ) ) ) );
+		$id = ZDZ_Setup::prices()[0]['id'];
+		$this->setup_of( '/prices', array( 'list' => array( array( 'name' => 'TV mount', 'price' => 160 ) ) ) );
+		$this->assertSame( 150.0, ZDZ_Setup::prices()[0]['price'], 'for once' );
+		$this->assertSame( 1, $this->setup_of( '/prices', array( 'list' => array(), 'usual' => array( array( 'id' => $id, 'price' => 160 ), array( 'id' => 'nothing', 'price' => 9 ), array( 'id' => $id, 'price' => 0 ) ) ) )[1]['kept'] );
+		$this->assertSame( array( array( 'TV mount', 160.0 ) ), array_map( static function ( $p ) { return array( $p['name'], $p['price'] ); }, ZDZ_Setup::prices() ) );
+		$them = $this->person( 'Robin Hale', 'zdz_sales', 'RH' );
+		wp_set_current_user( $them );
+		$this->assertSame( array( 403, 403 ), array( $this->setup_of( '/tax', array( 'name' => 'x', 'percent' => 1 ) )[0], $this->setup_of( '/pay/add', array( 'way' => 'x' ) )[0] ) );
+	}
+
+	public function test_the_next_job_starts_at_their_usual_hour(): void {
+		$me  = $this->alone();
+		$set = array( 'usual' => '09:00', 'step' => 15, 'usual_min' => 60 );
+		$job = function ( string $from, string $to, string $status = 'open' ) use ( $me ) { $this->job( array( 'assigned_user_id' => $me, 'created_by' => $me, 'status' => $status, 'component' => 'other', 'customer_name' => 'X Example', 'notes' => '', 'scheduled_start_utc' => $from, 'scheduled_end_utc' => $to, 'scheduled_tz' => 'America/Chicago', 'created_at' => gmdate( 'Y-m-d H:i:s' ), 'updated_at' => gmdate( 'Y-m-d H:i:s' ) ) ); };
+		$job( '2027-01-04 19:00:00', '2027-01-04 21:00:00' );
+		$job( '2027-01-05 19:00:00', '2027-01-05 21:00:00', 'cancelled' );
+		$this->assertSame( $set, ZJOB_Usual::learned( $set ), 'once is no habit, and a cancelled one is none' );
+		$job( '2027-01-06 19:00:00', '2027-01-06 21:00:00' );
+		$this->assertSame( array( 'usual' => '13:00', 'step' => 15, 'usual_min' => 120 ), ZJOB_Usual::learned( $set ) );
+		ZDZ_Home_Start::choose( 'team' );
+		$this->assertSame( $set, ZJOB_Usual::learned( $set ) );
+	}
 }

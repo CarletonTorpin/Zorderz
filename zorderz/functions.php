@@ -11,7 +11,7 @@
  * not for order.
  */
 if ( ! defined( 'ZDZ_THEME_VER_FLOOR' ) ) {
-	define( 'ZDZ_THEME_VER_FLOOR', '2.4.3' );
+	define( 'ZDZ_THEME_VER_FLOOR', '2.5.0' );
 }
 /**
  * The REST namespace, in exactly one place.
@@ -577,7 +577,8 @@ add_action( 'wp_enqueue_scripts', function() {
 
 	$first_name = $user->first_name;
 	if ( empty( $first_name ) ) {
-		$first_name = explode( ' ', $display_name )[0];
+		// Many have only the name WordPress gave the account: "Good evening" is better than "Good evening, admin".
+		$first_name = $display_name === $user->user_login && ( 'admin' === strtolower( $display_name ) || ( class_exists( 'ZDZ_Home_Start' ) && ZDZ_Home_Start::alone() ) ) ? '' : explode( ' ', $display_name )[0];
 	}
 
 	// View-As: override effective role for frontend rendering

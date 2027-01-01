@@ -3,7 +3,7 @@
  * ZEST_Sheet_Customer - the customer of a saved estimate, corrected by the person who works on it: an email address added so that
  * the estimate can be sent, or a name, a phone number and an address put right.
  *
- *   zest_sheet_email { id, email, name }
+ *   zest_sheet_email { id, email (or a phone number, where it can go by text), name }
  *                             name: only for a customer who has none yet; an estimate may do without
  *   zest_sheet_customer { id, seen, name, org, email, phone, street, city, state, zip, sure }
  *                             seen: the customer as the screen showed them (print()); one that somebody else changed meanwhile
@@ -206,7 +206,8 @@ final class ZEST_Sheet_Customer {
 		if ( '' === trim( $email ) ) {
 			wp_send_json_error( array( 'code' => 'email', 'message' => __( 'Type the email address first.', 'zorderz' ) ) );
 		}
-		$in  = array( 'email' => $email );
+		// Whoever works alone is asked where it should go, and a phone number is an answer too: then it goes by text.
+		$in  = ZEST_Own_Text::offered( $row ) && false === strpos( $email, '@' ) && '' !== ZEST_Own_Text::number( array( 'customer_phone' => $email ) ) && 1 !== preg_match( '/\pL/u', $email ) ? array( 'phone' => $email ) : array( 'email' => $email );
 		$had = self::boxes( $row );
 		if ( '' === $had['name'] . $had['org'] && isset( $_POST['name'] ) && is_string( $_POST['name'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified in ZEST_Access::load_owned() above
 			$in['name'] = sanitize_text_field( wp_unslash( $_POST['name'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above

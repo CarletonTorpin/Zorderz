@@ -1,7 +1,7 @@
 <?php
 /**
  * The sentences of Estimates' scripts that can speak another language: a document's own changes (assets/js/doc-changes.js),
- * measurements added later (measurements.js), the owner's lists (book.js), New estimate (new.js, with reading.js,
+ * measurements added later (measurements.js), the owner's lists (book.js), New estimate (new.js, with easy.js, reading.js,
  * change.js, and many.js), and the paper sale form (sale-form.js).
  *
  * The scripts carry every one of these in English and look a sentence up by its English words, so an English site sends
@@ -301,7 +301,6 @@ final class ZEST_Script_Words {
 			'Name' => __( 'Name', 'zorderz' ),
 			'Email' => __( 'Email', 'zorderz' ),
 			'Phone' => __( 'Phone', 'zorderz' ),
-			'Phone and address' => __( 'Phone and address', 'zorderz' ),
 			'Address' => __( 'Address', 'zorderz' ),
 			'City' => __( 'City', 'zorderz' ),
 			'State' => __( 'State', 'zorderz' ),
@@ -394,7 +393,6 @@ final class ZEST_Script_Words {
 			'Estimate #%s is made.' => __( 'Estimate #%s is made.', 'zorderz' ),
 			'Open it' => __( 'Open it', 'zorderz' ),
 			'Check it, approve it, then send it.' => __( 'Check it, approve it, then send it.', 'zorderz' ),
-			'Check it, then email it.' => __( 'Check it, then email it.', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */
 			'%s waiting' => __( '%s waiting', 'zorderz' ),
 			'1 photo' => __( '1 photo', 'zorderz' ),
@@ -414,6 +412,36 @@ final class ZEST_Script_Words {
 			'Dismiss' => __( 'Dismiss', 'zorderz' ),
 			'Put it away? No estimate was made from it.' => __( 'Put it away? No estimate was made from it.', 'zorderz' ),
 			'Yes, put it away' => __( 'Yes, put it away', 'zorderz' ),
+			// New estimate, for whoever works alone.
+			'It is the customer' => __( 'It is the customer', 'zorderz' ),
+			'Save and send it' => __( 'Save and send it', 'zorderz' ),
+			'Save for later' => __( 'Save for later', 'zorderz' ),
+			'You see it once more before it goes.' => __( 'You see it once more before it goes.', 'zorderz' ),
+			'Say what it is for first.' => __( 'Say what it is for first.', 'zorderz' ),
+			'Type what it costs first.' => __( 'Type what it costs first.', 'zorderz' ),
+			'Check it, then send it.' => __( 'Check it, then send it.', 'zorderz' ),
+			'What you do most' => __( 'What you do most', 'zorderz' ),
+			'What is it for?' => __( 'What is it for?', 'zorderz' ),
+			'Fix the fence' => __( 'Fix the fence', 'zorderz' ),
+			'What does one cost?' => __( 'What does one cost?', 'zorderz' ),
+			'What does it cost?' => __( 'What does it cost?', 'zorderz' ),
+			/* translators: the words %s stands for are put in by the page */
+			'%s is the customer' => __( '%s is the customer', 'zorderz' ),
+			/* translators: the words %s stands for are put in by the page */
+			'Filled in from estimate #%s.' => __( 'Filled in from estimate #%s.', 'zorderz' ),
+			'Undo' => __( 'Undo', 'zorderz' ),
+			'Somebody you wrote to before?' => __( 'Somebody you wrote to before?', 'zorderz' ),
+			/* translators: what %1$s, %2$s and so on stand for is put in by the page */
+			'You typed a tax of %1$s. What you charge is on it: %2$s.' => __( 'You typed a tax of %1$s. What you charge is on it: %2$s.', 'zorderz' ),
+			/* translators: what %1$s, %2$s and so on stand for is put in by the page */
+			'%1$s (%2$s) is not on it yet.' => __( '%1$s (%2$s) is not on it yet.', 'zorderz' ),
+			'Put it on my estimates' => __( 'Put it on my estimates', 'zorderz' ),
+			'That did not save. Try again.' => __( 'That did not save. Try again.', 'zorderz' ),
+			'It is included' => __( 'It is included', 'zorderz' ),
+			'Included' => __( 'Included', 'zorderz' ),
+			'1 more is waiting' => __( '1 more is waiting', 'zorderz' ),
+			/* translators: the words %s stands for are put in by the page */
+			'%s more are waiting' => __( '%s more are waiting', 'zorderz' ),
 			// Photos on their way, and a reading that takes a while.
 			'The photo could not be sent. Check the connection and try again.' => __( 'The photo could not be sent. Check the connection and try again.', 'zorderz' ),
 			/* translators: the words %s stands for are put in by the page */

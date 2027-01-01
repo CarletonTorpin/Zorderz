@@ -35,7 +35,7 @@ final class ZEST_Own_Invoice {
 		return ! ZEST_FreshBooks::is_configured() && ! ( class_exists( 'ZEST_Desk' ) && ZEST_Desk::on() );
 	}
 
-	private static function invoice( int $id ): ?array {
+	public static function invoice( int $id ): ?array {
 		global $wpdb;
 		$row = $id > 0 ? $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . ZEST_DB::invoices_table() . ' WHERE id = %d', $id ), ARRAY_A ) : null; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- the app's own table name; the id is a placeholder
 		return is_array( $row ) && 'void' !== (string) $row['status'] ? $row : null;
@@ -64,18 +64,37 @@ final class ZEST_Own_Invoice {
 			return null;
 		}
 		$ways = array();
+		$last = self::last_way();
+		$own  = array_map( static function ( $n ) { return mb_strtolower( (string) $n ); }, ZEST_Doc_Renderer::pay_names() );
+		$at   = static function ( array $w ) use ( $last, $own ): int { return $w['key'] === $last ? 0 : ( in_array( mb_strtolower( $w['label'] ), $own, true ) ? 1 : 2 ); };
 		foreach ( ZEST_Doc_Renderer::pay_ways() as $k => $label ) {
 			$ways[] = array( 'key' => (string) $k, 'label' => (string) $label );
 		}
+		usort( $ways, static function ( $a, $b ) use ( $at ) { return $at( $a ) <=> $at( $b ); } );   // the way the last one was paid first, then those that stand on the papers
 		return array(
 			'owed'    => self::owed( $inv ),
 			'paid'    => round( (float) $inv['amount_paid'], 2 ),
 			'due'     => (string) ZEST_Doc_Renderer::from_invoice_row( $inv )['due_date'],
 			'sent_on' => ! empty( $inv['sent_at'] ) ? ZEST_Sheet::moment( (string) $inv['sent_at'] ) : '',
 			'email'   => self::address( $inv, $est ),
+			'tel'     => ZEST_Own_Text::offered( $est ) ? ZEST_Own_Text::number( $est ) : '',   // by text from their own phone
 			'ways'    => $ways,
 			'moved'   => abs( ZEST_Doc_Renderer::row_total( $est ) - (float) $inv['total_amount'] ) > 0.004,   // the estimate was changed after the invoice was made of it
 		);
+	}
+
+	/** How the last payment here came in, or ''. */
+	private static function last_way(): string {
+		global $wpdb;
+		$t = ZEST_DB::payments_table();
+		return (string) $wpdb->get_var( "SELECT method FROM {$t} ORDER BY id DESC LIMIT 1" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $t is ZEST_DB::payments_table()
+	}
+
+	/** A way that was just used and does not stand on this business's papers yet: its name, or ''. Only where one person runs everything. */
+	private static function new_way( string $method ): string {
+		$label = (string) ( ZEST_Doc_Renderer::pay_ways()[ $method ] ?? '' );
+		$has   = array_map( static function ( $n ) { return mb_strtolower( (string) $n ); }, ZEST_Doc_Renderer::pay_names() );
+		return ZEST_Sheet::alone() && '' !== $label && 'other' !== $method && ! in_array( mb_strtolower( $label ), $has, true ) ? $label : '';
 	}
 
 	/** The email as it would go, in the shape of ZEST_Own_Mail::letter(). */
@@ -183,7 +202,7 @@ final class ZEST_Own_Invoice {
 		if ( empty( $r['ok'] ) ) {
 			wp_send_json_error( array( 'message' => __( 'The payment could not be saved just now.', 'zorderz' ) ), 503 );
 		}
-		wp_send_json_success( array( 'message' => $r['amount_due'] > 0
+		wp_send_json_success( array( 'way' => self::new_way( $method ), 'message' => $r['amount_due'] > 0
 			/* translators: 1: an amount of money, 2: what is still to come */
 			? sprintf( __( '%1$s is recorded. %2$s is still to come.', 'zorderz' ), ZEST_Doc_Renderer::amount( $amount ), ZEST_Doc_Renderer::amount( (float) $r['amount_due'] ) )
 			/* translators: %s: an amount of money */

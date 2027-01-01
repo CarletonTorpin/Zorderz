@@ -17,6 +17,52 @@ small services a business runs in its own Cloudflare account.
 
 ## [Unreleased]
 
+## [2.5.0] - 2027-01-01
+
+For somebody who works alone and wants one thing: type an estimate, send it, and get on with the day. And each estimate leaves the
+next one with less to type. A team's screens stay as they are. No table changes. Install the theme first, then the apps; the Charts
+hub, if you run one, when it suits you.
+
+### Added
+
+For one person ("Just me"):
+
+- **An estimate goes out by text.** A customer with a phone number and no email address was the end of the road. **Text it** puts the
+  words together, with the lines and the total. Messages opens with them on the phone in their hand, and they press send there.
+  Zorderz sends no text itself: it asks "Did your text go?" when they come back, and notes it as sent when they say so. Where the
+  phone can, **Share the PDF** hands the paper to another app. An invoice goes the same way with **Text the invoice**.
+- **"Where should it go?"** takes an email address or a mobile number.
+- **What they do most is a tap.** New estimate offers it with its price, from the estimates they already wrote.
+- **Customers they wrote to before come up after two letters** of a name, or a few digits of a number. A tap fills in the rest. Their
+  very number or address fills it in at once, which is said and can be undone. An address that was given for the job counts too, and
+  a town brings its state.
+- **A tax typed on an estimate ("tax 8%") can stand on every estimate** with one press.
+- **One small question after something went well**, one a day at the most: the logo, the address, or how customers pay. "Not now" rests
+  it for two weeks. After a payment in a way that is not on the papers yet, the app offers to put it there.
+- **A price of the list that was changed on an estimate** can be made the usual one. It is not, unless they say so.
+- **A new job starts with the hour and the length** their last ones had.
+- **"It is included"** beside a line without a price, when the others have one.
+
+### Changed
+
+- **Whatever is typed comes to something to look at**, for one person on a site without an Ai. "fix fence 200", "200 dollars", a
+  price on a line of its own, ten digits in a row, "for Riley at 14 Elm St", and a customer's own message, pasted in, are read. What
+  was taken for the price is said. A line without a price asks for it where it stands, where the whole estimate was refused before.
+- **One press in place of three.** "Save and send it" goes on to the email or the text, which is shown before it goes, and "Save for
+  later" stands beside it. Both stay in reach at the foot of the screen.
+- **On an opened estimate the next step stands alone.** Print, the sale form, and the paper signing are under "Print and more", and
+  "Make it a job" stands back until the customer said yes.
+- **What was read and left lying stays out of the way.** The newest stands above the box, the rest is a press away, and what became
+  an estimate since is not shown.
+- **The phone number stands beside the email address** on New estimate, and the address is a press away.
+- **"Record a payment" starts with the way the last one came in.**
+
+### Fixed
+
+- **"fix the gate 200" lost its price**, for one person on a site without an Ai: the number was taken for the code of a gate and
+  sealed. Behind work that is done on it, it is a price now. A code stays sealed, and so does every number a team types there.
+- **Home greeted people by the name of their login** ("Good evening, admin") where nobody had typed another one.
+
 ## [2.4.3] - 2027-01-01
 
 Repairs from a walk through the whole app as somebody who signs up alone, from the first tap to a paid invoice. No table changes.

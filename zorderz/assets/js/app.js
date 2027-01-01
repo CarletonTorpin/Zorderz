@@ -52,7 +52,7 @@ function zdzStartApps() {
 const state = {
   role: zdzData.userRole,
   isAdmin: !!zdzData.isAdmin,
-  user: { name: zdzData.userName, ini: zdzData.userInitial, label: zdzData.userRoleLabel || zdzData.userRole, firstName: zdzData.userFirstName || zdzData.userName.split(' ')[0] },
+  user: { name: zdzData.userName, ini: zdzData.userInitial, label: zdzData.userRoleLabel || zdzData.userRole, firstName: typeof zdzData.userFirstName === 'string' ? zdzData.userFirstName : zdzData.userName.split(' ')[0] },
   currentView: 'sv-dash',
   recentApps: [],
   theme: 'system'
@@ -441,7 +441,7 @@ function renderGreeting() {
   else if (hour >= 12 && hour < 17) greeting = 'Good afternoon';
   else                               greeting = 'Good evening';
   el.innerHTML = `<div class="greeting-row-inner">
-    <h2>${greeting}, ${state.user.firstName}</h2>
+    <h2>${greeting}${state.user.firstName ? ', ' + state.user.firstName : ''}</h2>
     <button class="zdz-refresh-btn" id="zdz-refresh-btn" aria-label="Refresh" title="Refresh">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
     </button>
